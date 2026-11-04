@@ -47,6 +47,8 @@ export interface DomesticTrace {
 export interface DomesticFilterOption { value: string; label: string }
 export interface DomesticFilterOptions {
   stores: DomesticFilterOption[]; owners: DomesticFilterOption[];
+  /** Local warehouses with a current publication; older servers omit it. */
+  warehouses?: DomesticFilterOption[];
   statuses: (DomesticFilterOption & { disabled: boolean; reason: string })[];
   owner_basis: "current_product_owner";
 }
