@@ -7,7 +7,6 @@ import pytest
 from pydantic import JsonValue
 from sqlalchemy.orm import Session
 
-from app.core.api import ApiError
 from app.integrations.lingxing.client import LingxingRawEnvelope
 from app.integrations.lingxing.pmc_purchase_contracts import (
     PURCHASE_ORDER_ENDPOINT,
@@ -31,7 +30,7 @@ from app.modules.integration_sync.models import (
 )
 from app.modules.integration_sync.pmc_purchase_catalog import PMC_PURCHASE_SPECS_BY_INTERFACE_KEY
 from app.modules.integration_sync.repository import RECOVERABLE_INTERFACE_KEYS
-from app.modules.integration_sync.schemas import TriggerRequest
+from app.modules.integration_sync.schemas import BackfillRequest, TriggerRequest
 from app.modules.integration_sync.service import IntegrationSyncService
 from app.modules.pmc_purchase.models import (
     LingxingPurchaseOrderItemOds,
@@ -512,7 +511,7 @@ def test_execution_service_dispatches_purchase_runs_to_the_handler(
     assert executed == [(run, interface)]
 
 
-def test_manual_trigger_gate_admits_purchase_interfaces_but_not_schedules() -> None:
+def test_manual_trigger_gate_admits_purchase_interfaces_with_schedule_enabled() -> None:
     session = MagicMock(spec=Session)
     service = IntegrationSyncService(session)
     service.repository = MagicMock()
@@ -543,13 +542,44 @@ def test_manual_trigger_gate_admits_purchase_interfaces_but_not_schedules() -> N
     assert created.run_id == RUN_ID
     assert created.status.value == "queued"
 
+    # 立即同步 keeps working once the schedule is switched on in the task center.
     config.schedule_enabled = True
-    with pytest.raises(ApiError) as scheduled:
-        service.create_manual_run(
-            CONFIG_ID,
-            TriggerRequest(reason="synthetic"),
-            actor_ref="synthetic-user",
-            request_id="synthetic-request",
-            account_refs=frozenset({"primary"}),
-        )
-    assert scheduled.value.code == "SYNC_PRODUCTLIST_MANUAL_ONLY"
+    again = service.create_manual_run(
+        CONFIG_ID,
+        TriggerRequest(reason="synthetic"),
+        actor_ref="synthetic-user",
+        request_id="synthetic-request",
+        account_refs=frozenset({"primary"}),
+    )
+    assert again.status.value == "queued"
+
+
+def test_backfill_purchase_run_is_admitted_and_executes_its_own_window() -> None:
+    session = MagicMock(spec=Session)
+    service = IntegrationSyncService(session)
+    service.repository = MagicMock()
+    service.repository.get_config.return_value = SimpleNamespace(
+        id=CONFIG_ID,
+        interface_id=INTERFACE_ID,
+        source_account_ref="primary",
+        is_enabled=True,
+        schedule_enabled=True,
+    )
+    service.repository.get_interface.return_value = _interface("purchaseOrderList")
+    service.repository.find_run_by_idempotency.return_value = None
+    service.repository.add_run.side_effect = lambda run: setattr(run, "id", RUN_ID) or run
+
+    created = service.create_backfill_run(
+        CONFIG_ID,
+        BackfillRequest(reason="synthetic", window_start=WINDOW_START, window_end=WINDOW_END),
+        actor_ref="synthetic-user",
+        request_id="synthetic-request",
+        account_refs=frozenset({"primary"}),
+    )
+    assert created.status.value == "queued"
+
+    run = _run("purchasePlanList")
+    run.trigger_type = "backfill"
+    handler, _, _ = _handler(LingxingPurchasePlanListSyncHandler, FakePageClient([]))
+    _, _, window = handler._preflight(run, _interface("purchasePlanList"))
+    assert window == (WINDOW_START.date(), WINDOW_END.date())

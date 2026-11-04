@@ -367,3 +367,58 @@ def test_publish_does_nothing_without_a_pair(monkeypatch):
     session = MagicMock()
     assert auto.publish_latest_inbound(session, uuid4(), "account", "Asia/Shanghai") == []
     assert not session.commit.called
+
+
+@pytest.mark.parametrize("interface_key", sorted(module.PMC_DOMESTIC_HANDLERS))
+def test_task_center_admits_every_trigger_for_domestic_interfaces(interface_key):
+    from app.modules.integration_sync.models import IntegrationInterface
+    from app.modules.integration_sync.pmc_domestic_catalog import (
+        PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY,
+    )
+    from app.modules.integration_sync.repository import RECOVERABLE_INTERFACE_KEYS
+    from app.modules.integration_sync.schemas import BackfillRequest, TriggerRequest
+    from app.modules.integration_sync.service import IntegrationSyncService
+
+    spec = PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY[interface_key]
+    interface = IntegrationInterface(
+        id=uuid4(),
+        provider="lingxing",
+        interface_key=interface_key,
+        method="POST",
+        endpoint_path=spec.endpoint_path,
+        request_kind=spec.request_kind,
+        handler_key=spec.handler_key,
+        outbound_enabled=True,
+    )
+    config = SimpleNamespace(
+        id=uuid4(),
+        interface_id=interface.id,
+        source_account_ref="account",
+        is_enabled=True,
+        schedule_enabled=True,
+        max_pages=None,
+    )
+    service = IntegrationSyncService(MagicMock())
+    service.repository = MagicMock()
+    service.repository.get_config.return_value = config
+    service.repository.get_interface.return_value = interface
+    service.repository.find_run_by_idempotency.return_value = None
+    service.repository.add_run.side_effect = lambda run: setattr(run, "id", uuid4()) or run
+    common = {
+        "actor_ref": "synthetic-user",
+        "request_id": "synthetic-request",
+        "account_refs": frozenset({"account"}),
+    }
+    manual = service.create_manual_run(config.id, TriggerRequest(reason="synthetic"), **common)
+    backfill = service.create_backfill_run(
+        config.id,
+        BackfillRequest(
+            reason="synthetic",
+            window_start=datetime(2026, 9, 1, tzinfo=UTC),
+            window_end=datetime(2026, 9, 30, tzinfo=UTC),
+        ),
+        **common,
+    )
+    assert manual.status.value == "queued"
+    assert backfill.status.value == "queued"
+    assert interface_key in RECOVERABLE_INTERFACE_KEYS
