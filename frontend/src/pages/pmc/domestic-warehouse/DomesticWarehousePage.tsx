@@ -16,7 +16,7 @@ import PackingApprovalPanel from "./approval/PackingApprovalPanel";
 import PackingWarehousePanel from "./packing/PackingWarehousePanel";
 import { domesticErrorText } from "./domesticWarehouseApi";
 import { useDomesticBoard, useDomesticFilterOptions } from "./domesticWarehouseQueries";
-import { defaultColumnKeys, domesticColumns, initialDomesticFilters, type DomesticFilters, type BatchSort, type InventoryStatus } from "./domesticWarehouseTypes";
+import { defaultColumnKeys, domesticColumns, initialDomesticFilters, type DomesticFilters, type BatchSort } from "./domesticWarehouseTypes";
 import { readDomesticColumns, domesticColumnPreferenceKey, domesticColumnPreferenceVersion, type DomesticColumnSettings } from "./domesticColumnPreferences";
 import "./DomesticWarehousePage.css";
 
@@ -102,9 +102,7 @@ export default function DomesticWarehousePage({ page, preferenceScope = "anonymo
           commitFilters({ ...filters, warehouseIds }); setMoreOpen(false); }}>应用筛选</Button></Space>}>
         <Typography.Paragraph>仓库 ID（一行一个；留空查询权限范围内已发布仓库）</Typography.Paragraph>
         <Input.TextArea aria-label="仓库 ID" value={warehouseText} onChange={(event) => setWarehouseText(event.target.value)} rows={6} />
-        <Space direction="vertical" className="domestic-board__more-options"><Typography.Text>余额数据状态</Typography.Text>
-          <Select<InventoryStatus> aria-label="余额数据状态" placeholder="全部" allowClear value={filters.inventoryStatus} options={[{ value: "known", label: "余额已知（包含零）" }, { value: "unknown", label: "余额未知" }]}
-            onChange={(inventoryStatus) => commitFilters({ ...filters, inventoryStatus })} /><Typography.Text>排序</Typography.Text>
+        <Space direction="vertical" className="domestic-board__more-options"><Typography.Text>排序</Typography.Text>
           <Select<BatchSort> aria-label="排序" value={filters.sort} options={[{ value: "inbound_date_desc", label: "入库日期：新到旧" }, { value: "inbound_date_asc", label: "入库日期：旧到新" }, { value: "balance_desc", label: "批次余额：多到少" }]}
             onChange={(sort) => commitFilters({ ...filters, sort })} /></Space>
       </Drawer>

@@ -71,8 +71,6 @@ export const domesticColumns = [
   { key: "quantity", title: "入库总量（IB×SKU）", width: 175 },
   { key: "balance", title: "当前批次余额", width: 140 }, { key: "batches", title: "批次号", width: 180 },
   { key: "age", title: "在仓天数", width: 110 }, { key: "warehouse", title: "仓库", width: 150 },
-  { key: "account", title: "来源账号", width: 150 }, { key: "inventory", title: "余额数据状态", width: 130 },
-  { key: "source", title: "入库来源", width: 140 },
 ];
 export const defaultColumnKeys = domesticColumns.map(({ key }) => key);
 export const defaultColumnWidths = Object.fromEntries(domesticColumns.map(({ key, width }) => [key, width]));

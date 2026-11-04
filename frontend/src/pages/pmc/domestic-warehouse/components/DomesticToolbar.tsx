@@ -1,6 +1,6 @@
 /** Filters send only fields supported by the inbound contract. */
 import { FilterOutlined, SettingOutlined } from "@ant-design/icons";
-import { Badge, Button, DatePicker, Select, Space, Tooltip, message } from "antd";
+import { Button, DatePicker, Select, Space, Tooltip, message } from "antd";
 import zhCN from "antd/es/date-picker/locale/zh_CN";
 import dayjs from "dayjs";
 import CommittedSearch from "@/components/report-table/CommittedSearch";
@@ -61,9 +61,7 @@ export default function DomesticToolbar({ filters, filterOptions, optionsLoading
     <div className="domestic-board__filter-actions">
       <ResetButton onClick={onReset} />
       <Button onClick={onToggleStats}>{showStats ? "隐藏统计" : "显示统计"}</Button>
-      <Badge count={filters.inventoryStatus ? 1 : 0}>
-        <Button icon={<FilterOutlined aria-hidden="true" />} onClick={onMore}>更多筛选</Button>
-      </Badge>
+      <Button icon={<FilterOutlined aria-hidden="true" />} onClick={onMore}>更多筛选</Button>
       <Space className="domestic-board__toolbar-actions">
         <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={onColumns} />
       </Space>

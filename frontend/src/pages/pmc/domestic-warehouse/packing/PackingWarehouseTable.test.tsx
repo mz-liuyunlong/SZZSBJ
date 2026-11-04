@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import PackingWarehouseTable from "./PackingWarehouseTable";
-import type { PackingWarehouseRow } from "./packingWarehouseTypes";
+import { packingWarehouseFields, type PackingWarehouseRow } from "./packingWarehouseTypes";
 
 function row(overrides: Partial<PackingWarehouseRow> = {}): PackingWarehouseRow {
   return {
@@ -49,6 +49,7 @@ function row(overrides: Partial<PackingWarehouseRow> = {}): PackingWarehouseRow 
 }
 
 const base = {
+  columnKeys: packingWarehouseFields.map(({ key }) => key) as string[],
   pagination: { page: 1, pageSize: 20 },
   widths: {},
   sort: "approved_desc" as const,
