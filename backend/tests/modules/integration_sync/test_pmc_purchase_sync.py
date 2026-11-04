@@ -305,7 +305,7 @@ def test_receipt_sync_reads_nested_list_and_skips_duplicate_keys_across_pages() 
     ("mutate", "expected"),
     [
         (
-            lambda run, iface: setattr(run, "trigger_type", "schedule"),
+            lambda run, iface: setattr(run, "trigger_type", "unknown"),
             "SYNC_PURCHASE_EXECUTION_NOT_AUTHORIZED",
         ),
         (
@@ -337,14 +337,69 @@ def test_preflight_rejections_fail_run_without_calling_provider(mutate, expected
     assert client.calls == []
 
 
-def test_config_disabled_or_scheduled_is_manual_only() -> None:
+def test_disabled_config_fails_before_any_request() -> None:
     run = _run("purchasePlanList")
     handler, repository, _ = _handler(LingxingPurchasePlanListSyncHandler, FakePageClient([]))
     repository.get_config.return_value = SimpleNamespace(
-        is_enabled=True, schedule_enabled=True, page_size=2, max_pages=5
+        is_enabled=False, schedule_enabled=False, page_size=2, max_pages=5
     )
     result = handler.execute(run, _interface("purchasePlanList"))
-    assert result.status == "failed" and run.error_code == "SYNC_PURCHASE_MANUAL_ONLY"
+    assert result.status == "failed" and run.error_code == "SYNC_PURCHASE_CONFIG_DISABLED"
+
+
+@pytest.mark.parametrize("trigger", ["schedule", "retry", "manual"])
+def test_scheduled_run_without_window_uses_rolling_seven_days_and_refreshes_board(
+    trigger: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.integration_sync.handlers import lingxing_pmc_purchase_sync as module
+
+    refreshed: list[tuple[UUID, str]] = []
+    monkeypatch.setattr(
+        module,
+        "refresh_purchase_board",
+        lambda session, run_id, account: refreshed.append((run_id, account)) or "ok",
+    )
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 11, 4, 20, 0, tzinfo=UTC))
+    client = FakePageClient(
+        [
+            _envelope(
+                PURCHASE_PLAN_ENDPOINT,
+                page_no=1,
+                page_size=2,
+                payload={"code": 0, "total": 0, "data": []},
+            )
+        ]
+    )
+    run = _run("purchasePlanList", with_window=False)
+    run.trigger_type = trigger
+    handler, repository, _ = _handler(LingxingPurchasePlanListSyncHandler, client, run=run)
+    repository.get_config.return_value = SimpleNamespace(
+        is_enabled=True, schedule_enabled=True, page_size=2, max_pages=5
+    )
+
+    result = handler.execute(run, _interface("purchasePlanList"))
+
+    assert result.status == "succeeded"
+    # 2026-11-04 20:00 UTC is 2026-11-05 in Asia/Shanghai: window = 10-30 .. 11-05.
+    assert run.window_start == datetime(2026, 10, 30, tzinfo=UTC)
+    assert run.window_end == datetime(2026, 11, 5, tzinfo=UTC)
+    assert client.calls[0]["start_date"] == date(2026, 10, 30)
+    assert client.calls[0]["end_date"] == date(2026, 11, 5)
+    assert refreshed == [(RUN_ID, "primary")]
+
+
+def test_failed_run_does_not_refresh_board(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.integration_sync.handlers import lingxing_pmc_purchase_sync as module
+
+    refreshed: list[object] = []
+    monkeypatch.setattr(
+        module, "refresh_purchase_board", lambda *args: refreshed.append(args) or "ok"
+    )
+    run = _run("purchasePlanList")
+    run.trigger_type = "unknown"
+    handler, _, _ = _handler(LingxingPurchasePlanListSyncHandler, FakePageClient([]))
+    assert handler.execute(run, _interface("purchasePlanList")).status == "failed"
+    assert refreshed == []
 
 
 def test_total_change_and_parse_failure_mark_work_item_failed() -> None:
