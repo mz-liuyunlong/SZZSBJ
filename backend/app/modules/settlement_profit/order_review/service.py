@@ -36,6 +36,7 @@ from app.modules.settlement_profit.order_review.calc import (
     month_is_closed,
     periods_for_recalc,
 )
+from app.modules.settlement_profit.order_review.recalc_queue import resolve_failed
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryCreate,
     CostEntryRead,
@@ -923,6 +924,10 @@ def recalc(session: Session, payload: RecalcRequest) -> RecalcResultData:
     results: list[RecalcResult] = []
     for store_id, period_key in pairs:
         results.append(calculator.recalc_period(store_id, period_key))
+        # 手动补算成功：队列里这一期算失败的行标成已完成（迁移 0105 回滚保护靠它解开）
+        resolve_failed(
+            session, source_account_ref=SOURCE_REF, store_id=store_id, period_key=period_key
+        )
         session.commit()
     return RecalcResultData(
         items=[

@@ -182,6 +182,37 @@ def finish(
     return "requeued" if requeue else row.status
 
 
+def resolve_failed(
+    session: Session,
+    *,
+    source_account_ref: str,
+    store_id: str,
+    period_key: str,
+    now: datetime | None = None,
+) -> int:
+    """页面手动重算这一期成功后：队列里这一期的 failed 行标成 done（已补算）。不提交。
+
+    queued 的行不动（sweep 会照常再算一次，结果一样）；running 的行归正在算的 worker。
+    不这么做的话，failed 的行永远不会自己变，迁移 0105 的回滚保护会一直挡着。
+    """
+    at = now or utc_now()
+    queue = SettlementRecalcQueue
+    rows = session.scalars(
+        select(queue).where(
+            queue.source_account_ref == source_account_ref,
+            queue.store_id == store_id,
+            queue.period_key == period_key,
+            queue.status == "failed",
+        )
+    ).all()
+    for row in rows:
+        row.status = "done"
+        row.last_error = None
+        row.finished_at = at
+        row.updated_at = at
+    return len(rows)
+
+
 def drain(
     session: Session,
     *,

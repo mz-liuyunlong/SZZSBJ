@@ -1,4 +1,6 @@
-"""迁移 0105 回滚保护（#377 终审）：还有 queued / running 的期就拒绝回滚；只剩 done 才删表。
+"""迁移 0105 回滚保护（#377 终审）。
+
+还有 queued / running / failed 的期就拒绝回滚；只剩 done 才删表。
 
 一次性 PostgreSQL 库，从空库升级到 head 再回滚；
 需要 DOMESTIC_CHAIN_DB_TESTS=1（CI 的 Domestic chain job 显式列入本文件）。
@@ -38,6 +40,12 @@ def test_downgrade_is_refused_while_periods_are_still_pending() -> None:
             with engine.connect() as conn:
                 version = conn.execute(sa.text("select version_num from alembic_version"))
                 assert version.scalar_one() == QUEUE_0105
+            # 算失败（failed）同样是待补的期：仍然拒绝
+            with engine.begin() as conn:
+                conn.execute(sa.text("update settlement_recalc_queue set status = 'failed'"))
+            still_denied = _alembic(url, database, BEFORE_0105, command="downgrade")
+            assert still_denied.returncode != 0
+            assert "ROLLBACK BLOCKED" in still_denied.stderr + still_denied.stdout
             # 算完（done）就可以回滚，表随之删掉
             with engine.begin() as conn:
                 conn.execute(sa.text("update settlement_recalc_queue set status = 'done'"))

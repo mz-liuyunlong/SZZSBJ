@@ -315,5 +315,5 @@ def test_recalc_queue_is_registered_outside_the_prp_tables() -> None:
     )
     code = (ast.get_source_segment(text_, downgrade) or "").upper()
     assert "ROLLBACK BLOCKED" in code
-    assert "'QUEUED', 'RUNNING'" in code
+    assert "'QUEUED', 'RUNNING', 'FAILED'" in code
     assert "DELETE" not in code and "TRUNCATE" not in code

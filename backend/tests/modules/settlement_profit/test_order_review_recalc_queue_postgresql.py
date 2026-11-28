@@ -316,3 +316,22 @@ def test_two_threads_draining_together_recalc_each_period_once(engine: Engine) -
         assert sorted(statuses) == ["done"] * len(pairs)
     finally:
         _cleanup(engine, account)
+
+
+def test_resolve_failed_only_touches_failed_rows_of_that_period(session: Session) -> None:
+    enqueue(session, [(STORE_A, P1), (STORE_A, P2)])
+
+    def boom(store: str, period: str) -> None:
+        raise RuntimeError("synthetic")
+
+    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=boom)
+    assert queue_row(session, STORE_A, P1).status == "failed"
+    assert queue_row(session, STORE_A, P2).status == "failed"
+    resolved = recalc_queue.resolve_failed(
+        session, source_account_ref=ACCOUNT, store_id=STORE_A, period_key=P1
+    )
+    session.commit()
+    assert resolved == 1
+    row = queue_row(session, STORE_A, P1)
+    assert (row.status, row.last_error) == ("done", None)
+    assert queue_row(session, STORE_A, P2).status == "failed"
