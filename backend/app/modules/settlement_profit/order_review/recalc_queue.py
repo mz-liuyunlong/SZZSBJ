@@ -150,12 +150,21 @@ def claim_next(
 
 
 def finish(
-    session: Session, claim: Claim, *, error: str | None = None, now: datetime | None = None
+    session: Session,
+    claim: Claim,
+    *,
+    error: str | None = None,
+    skipped: bool = False,
+    now: datetime | None = None,
 ) -> str:
     """算完收尾，返回 requeued / done / failed / lost。
 
     先锁行、按 claim_token 认领权：行已被别的 worker 重取（token 换了）或行没了 → lost，
-    不改任何字段；认领权还在：期间又被投递过（generation 变了）回到 queued；否则 done / failed。
+    不改任何字段。认领权还在：
+    - 算成功：清掉 last_error，期间又被投递过（generation 变了）回到 queued，否则 done；
+    - 出错：记 last_error，回到 queued（被再投递过）或 failed；
+    - skipped（没真算：已结账跳过、没有这一期）：last_error 原样保留。以前算失败过
+      （last_error 有值）就仍是 failed，不能因为跳过就当成算完；没失败过的才 done。
     """
     at = now or utc_now()
     queue = SettlementRecalcQueue
@@ -169,13 +178,16 @@ def finish(
         log.warning("recalc_claim_lost (%s)", claim.period_key)
         return "lost"
     requeue = row.generation != claim.generation
+    if error is not None:
+        row.last_error = error
+    elif not skipped:
+        row.last_error = None
     if requeue:
         row.status = "queued"
-    elif error is not None:
+    elif error is not None or (skipped and row.last_error is not None):
         row.status = "failed"
     else:
         row.status = "done"
-    row.last_error = error
     row.finished_at = at
     row.updated_at = at
     session.commit()
@@ -190,8 +202,10 @@ def resolve_failed(
     period_key: str,
     now: datetime | None = None,
 ) -> int:
-    """页面手动重算这一期成功后：队列里这一期的 failed 行标成 done（已补算）。不提交。
+    """页面手动重算这一期**真的算成功**后：队列里这一期的 failed 行标成 done（已补算）。不提交。
 
+    只在 recalc_period 返回 calculated 时调用；已结账跳过、没有这一期都不算成功，不能调用——
+    failed 和 last_error 要原样留着（已结账的期要补算，走解锁 → 重算 → 再结账）。
     queued 的行不动（sweep 会照常再算一次，结果一样）；running 的行归正在算的 worker。
     不这么做的话，failed 的行永远不会自己变，迁移 0105 的回滚保护会一直挡着。
     """
@@ -220,23 +234,28 @@ def drain(
     recalc: Callable[[str, str], object],
     max_items: int = MAX_ITEMS_PER_DRAIN,
 ) -> DrainResult:
-    """一直取到队列空（或到上限）；recalc(store_id, period_key) 由调用方给，算完调用方不提交。"""
+    """一直取到队列空（或到上限）；recalc(store_id, period_key) 由调用方给，算完调用方不提交。
+
+    recalc 返回的结果带 status 且不是 calculated（已结账跳过、没有这一期）→ 按 skipped 收尾。
+    """
     result = DrainResult()
     for _ in range(max_items):
         claim = claim_next(session, source_account_ref=source_account_ref)
         if claim is None:
             break
         error: str | None = None
+        skipped = False
         try:
-            recalc(claim.store_id, claim.period_key)
+            outcome_of_calc = recalc(claim.store_id, claim.period_key)
             session.commit()
+            skipped = getattr(outcome_of_calc, "status", "calculated") != "calculated"
             result.calculated += 1
         except Exception as exc:
             session.rollback()
             error = type(exc).__name__[:64]
             result.failed += 1
             log.exception("order review recalc failed for one period (%s)", claim.period_key)
-        outcome = finish(session, claim, error=error)
+        outcome = finish(session, claim, error=error, skipped=skipped)
         if outcome == "requeued":
             result.requeued += 1
         elif outcome == "lost":

@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -335,3 +336,27 @@ def test_resolve_failed_only_touches_failed_rows_of_that_period(session: Session
     row = queue_row(session, STORE_A, P1)
     assert (row.status, row.last_error) == ("done", None)
     assert queue_row(session, STORE_A, P2).status == "failed"
+
+
+def test_skipped_period_keeps_an_earlier_failure_but_fresh_rows_finish(session: Session) -> None:
+    # 自动路径同样：以前算失败过的期，再投递后碰上"已结账跳过"，仍是 failed、失败原因不清
+    enqueue(session, [(STORE_A, P1)])
+
+    def boom(store: str, period: str) -> None:
+        raise RuntimeError("synthetic")
+
+    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=boom)
+    enqueue(session, [(STORE_A, P1), (STORE_B, P1)], "arrived_after_close")
+    assert queue_row(session, STORE_A, P1).status == "queued"
+    skipped = SimpleNamespace(status="skipped_closed")
+    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=lambda s, p: skipped)
+    failed_before = queue_row(session, STORE_A, P1)
+    assert (failed_before.status, failed_before.last_error) == ("failed", "RuntimeError")
+    # 没失败过的期跳过就是 done
+    assert queue_row(session, STORE_B, P1).status == "done"
+    # 真的算成功了才清掉失败原因
+    enqueue(session, [(STORE_A, P1)], "after_unlock")
+    done = SimpleNamespace(status="calculated")
+    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=lambda s, p: done)
+    row = queue_row(session, STORE_A, P1)
+    assert (row.status, row.last_error) == ("done", None)

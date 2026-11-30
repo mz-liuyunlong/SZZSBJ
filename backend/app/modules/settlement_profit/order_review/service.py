@@ -923,11 +923,14 @@ def recalc(session: Session, payload: RecalcRequest) -> RecalcResultData:
     calculator = OrderReviewCalculator(session, source_account_ref=SOURCE_REF)
     results: list[RecalcResult] = []
     for store_id, period_key in pairs:
-        results.append(calculator.recalc_period(store_id, period_key))
-        # 手动补算成功：队列里这一期算失败的行标成已完成（迁移 0105 回滚保护靠它解开）
-        resolve_failed(
-            session, source_account_ref=SOURCE_REF, store_id=store_id, period_key=period_key
-        )
+        result = calculator.recalc_period(store_id, period_key)
+        results.append(result)
+        # 只有真的算成功，才把队列里这一期算失败的行标成已完成（迁移 0105 回滚保护靠它解开）；
+        # 已结账跳过 / 没有这一期不算成功，failed 和失败原因原样保留
+        if result.status == "calculated":
+            resolve_failed(
+                session, source_account_ref=SOURCE_REF, store_id=store_id, period_key=period_key
+            )
         session.commit()
     return RecalcResultData(
         items=[
