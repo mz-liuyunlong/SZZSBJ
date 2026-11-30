@@ -15,10 +15,11 @@ from app.modules.settlement_profit.models import (
     SettlementCostEntry,
     SettlementMonthClose,
     SettlementOrderReview,
+    SettlementRecalcQueue,
     SettlementReviewAction,
     SettlementSetting,
 )
-from app.modules.settlement_profit.order_review import service
+from app.modules.settlement_profit.order_review import recalc_queue, service
 from app.modules.settlement_profit.order_review.calc import OrderReviewCalculator
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryCreate,
@@ -488,3 +489,58 @@ def test_override_requires_reason_and_revoke_checks_version(session: Session) ->
         )
     entry = session.get(SettlementCostEntry, created.entry.id)
     assert entry is not None and entry.status == "pending_first"
+
+
+def test_manual_recalc_resolves_failed_queue_rows_of_that_period(session: Session) -> None:
+    # 迁移 0105 的回滚保护挡 failed 的期：页面手动重算成功后，这一期的 failed 要变 done
+    base.seed_all(session)
+    other_period = "2026-11-17"
+    recalc_queue.enqueue(
+        session,
+        source_account_ref=base.ACCOUNT,
+        pairs=[(STORE, PERIOD), (STORE, other_period)],
+        reason="test",
+    )
+    session.flush()
+    session.execute(
+        SettlementRecalcQueue.__table__.update()
+        .where(SettlementRecalcQueue.period_key == PERIOD)
+        .values(status="failed", last_error="RuntimeError")
+    )
+    result = service.recalc(session, RecalcRequest(store_ids=[STORE]))
+    assert [item.period_key for item in result.items] == [PERIOD]
+    session.expire_all()
+    rows = {
+        row.period_key: (row.status, row.last_error)
+        for row in session.scalars(select(SettlementRecalcQueue)).all()
+    }
+    assert rows[PERIOD] == ("done", None)
+    # 没被手动重算的期不动（queued 照常由 sweep 处理）
+    assert rows[other_period] == ("queued", None)
+
+
+def test_closed_month_recalc_keeps_failed_queue_row_and_its_error(session: Session) -> None:
+    # 已结账跳过不算算成功：failed 和失败原因都要留着（要补算走解锁 → 重算 → 再结账）
+    base.seed_all(session)
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE,
+            bill_month=date(2026, 10, 1),
+            seq=1,
+            action="close",
+            actor_id="tester",
+            actor_role="finance",
+        )
+    )
+    recalc_queue.enqueue(
+        session, source_account_ref=base.ACCOUNT, pairs=[(STORE, PERIOD)], reason="test"
+    )
+    session.flush()
+    session.execute(
+        SettlementRecalcQueue.__table__.update().values(status="failed", last_error="RuntimeError")
+    )
+    result = service.recalc(session, RecalcRequest(store_ids=[STORE]))
+    assert [item.status for item in result.items] == ["skipped_closed"]
+    session.expire_all()
+    row = session.scalars(select(SettlementRecalcQueue)).one()
+    assert (row.status, row.last_error) == ("failed", "RuntimeError")
