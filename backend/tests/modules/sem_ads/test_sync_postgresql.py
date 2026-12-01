@@ -141,6 +141,8 @@ class FakeWalmart:
             request_id = path.rsplit("/", 1)[1]
             states = self.status.get(request_id, ["RECEIVED"])
             state = states.pop(0) if len(states) > 1 else states[0]
+            if state.startswith("HTTP"):
+                return Result(int(state[4:]), {"error": "synthetic"})
             return Result(200, {"requestId": request_id, "requestStatus": state})
         if path == p.REPORT_DOWNLOAD_PATH:
             assert response_kind == "zip"
@@ -768,3 +770,53 @@ def test_default_no_wait_with_three_runs_a_day_downloads_every_run(session: Sess
     assert [r.report_date for r in perf_rows(session) if r.missing_since is None] == [
         date(2026, 11, 21)
     ]
+
+
+def test_failed_status_check_keeps_the_old_request_and_submits_nothing(session: Session) -> None:
+    """查状态本身失败：不提交新请求，旧请求留给下次再查（复审 P3-1）。"""
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-1", "req-2"]}
+    fake.status = {"req-1": ["INPROGRESS", "HTTP520", "READY"]}
+    fake.zips["req-1"] = report_zip(["2026-11-20,9001,a,S,90000001,1,0,,1.00,0,"])
+    clock = Clock(NOW)
+    execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
+    clock.now += timedelta(hours=8)
+    run, _ = execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
+    items = work_items(session, run)
+    assert items["SYN01:report_carry"].error_code == "WALMART_SEM_HTTP_520"
+    assert "SYN01:report" not in items
+    assert len(fake.report_bodies("SYN01")) == 1
+    assert requests(session)["req-1"].status == "submitted"
+    clock.now += timedelta(hours=8)
+    execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
+    state = requests(session)
+    assert (state["req-1"].status, state["req-2"].status) == ("downloaded", "submitted")
+
+
+def test_backfill_downloads_a_ready_carried_request_then_submits_its_range(
+    session: Session,
+) -> None:
+    """补数据碰上上一次已生成好的请求：先下载它，再提交补数据的范围（复审 P3-2）。"""
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-1", "req-2"]}
+    fake.status = {"req-1": ["INPROGRESS", "READY"], "req-2": ["READY"]}
+    fake.zips["req-1"] = report_zip([])
+    fake.zips["req-2"] = report_zip(["2026-05-01,9001,a,S,90000001,1,0,,1.00,0,"])
+    clock = Clock(NOW)
+    execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
+    clock.now += timedelta(hours=2)
+    window = (datetime(2026, 4, 1, tzinfo=UTC), datetime(2026, 10, 31, tzinfo=UTC))
+    run, _ = execute(
+        session,
+        fake,
+        clock,
+        stores={STORE_A: "SYN01"},
+        trigger="backfill",
+        window=window,
+        wait=timedelta(0),
+    )
+    assert fake.report_bodies("SYN01")[-1] == p.report_body(date(2026, 4, 1), date(2026, 10, 31))
+    state = requests(session)
+    assert (state["req-1"].status, state["req-2"].status) == ("downloaded", "downloaded")
+    assert run.status == "succeeded"
+    assert [r.report_date for r in perf_rows(session)] == [date(2026, 5, 1)]

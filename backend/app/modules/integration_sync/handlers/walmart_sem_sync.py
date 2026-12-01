@@ -9,7 +9,8 @@
      超过 REPORT_EXPIRE 的记 expired。
    - 否则提交新请求。日期范围：补数据 = 运行窗口（到昨天为止）；其他 = 最近 ROLLING_DAYS 天到昨天。
      上一次提交在 RATE_WINDOW 内（沃尔玛同类报表每店每小时 1 次）就这次不提交，明细写明原因；
-     补数据碰上这两种情况记失败（WALMART_SEM_BACKFILL_BUSY），1 小时后在任务中心「重试」即可。
+     补数据先照常下载上一次的请求；上一次的还没好、或 1 小时内刚提交过，记失败
+     （WALMART_SEM_BACKFILL_BUSY），之后在任务中心「重试」即可。
    - 提交完统一等：每 poll_seconds 查一次全部在等的请求，READY 就下载写入（每店单独提交），
      ERROR 记失败；最多等 report_wait，还没好的留给下次运行下载（明细写明）。等待时间和轮询间隔
      是配置项（settings.walmart_sem_report_wait_minutes / walmart_sem_poll_seconds，
@@ -58,6 +59,9 @@ RATE_WINDOW: Final = timedelta(minutes=65)
 NOTE_PENDING: Final = "报表还没生成，下次同步下载"
 NOTE_RATE: Final = "1 小时内已提交过报表，本次不提交"
 ERR_BACKFILL_BUSY: Final = "WALMART_SEM_BACKFILL_BUSY"
+DONE: Final = "done"
+WAITING: Final = "waiting"
+CHECK_FAILED: Final = "check_failed"
 
 
 class WalmartSemSyncError(RuntimeError):
@@ -253,16 +257,10 @@ class WalmartSemSyncHandler:
         latest = sem.latest_request(self.session, store_id=store_id)
         if latest is not None and latest.status == "submitted":
             if now - latest.requested_at < REPORT_EXPIRE:
-                if backfill:
-                    # 补数据不能顶掉还在等的请求，也不能等它（范围不是这次要补的）：
-                    # 记失败，让人在 1 小时后用「重试」再补（重试沿用这次的窗口）
-                    self.session.commit()
-                    work = self._start_work(run, code, "report", params)
-                    self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
-                    return None
-                # 上一次运行提交的请求：先查一次，好了就下载；还没好就接着等它，这次不再提交。
-                # 下载（或失败）之后照常提交这次的新请求，这样默认不等待时每次运行都能拿到
-                # 上一次的报表，并为下一次准备一份新的。
+                # 上一次运行提交的请求：先查一次，好了就下载，然后照常提交这次的请求（补数据也一样：
+                # 下载那一份不影响补数据自己的范围）。还没好：定时 / 手动接着等它、这次不提交；
+                # 补数据记 BUSY。查状态本身失败：结论未知，这次不提交新的，免得留下没人再查的旧请求
+                # （#381 复审 P3-1 / P3-2）。
                 carry = self._start_work(
                     run,
                     code,
@@ -276,8 +274,16 @@ class WalmartSemSyncHandler:
                     },
                 )
                 item = _Pending(latest, carry)
-                if not self._check_one(run, walmart, code, item):
-                    return item
+                outcome = self._check_one(run, walmart, code, item)
+                if outcome == CHECK_FAILED:
+                    return None
+                if outcome == WAITING:
+                    if not backfill:
+                        return item
+                    self._done_work(run, carry, 0, 0, NOTE_PENDING)
+                    work = self._start_work(run, code, "report", params)
+                    self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
+                    return None
                 latest = sem.latest_request(self.session, store_id=store_id)
             else:
                 latest.status = "expired"
@@ -316,7 +322,7 @@ class WalmartSemSyncHandler:
         while pending:
             for code in sorted(pending):
                 item = pending[code]
-                if self._check_one(run, walmart, code, item):
+                if self._check_one(run, walmart, code, item) != WAITING:
                     del pending[code]
             if not pending or self._clock() + timedelta(seconds=self._poll_seconds) > deadline:
                 break
@@ -327,8 +333,9 @@ class WalmartSemSyncHandler:
 
     def _check_one(
         self, run: IntegrationSyncRun, walmart: sem.WalmartCall, code: str, item: _Pending
-    ) -> bool:
-        """查一次。返回这家店是否已经有结果（下载成功或失败）。"""
+    ) -> str:
+        """查一次。返回 DONE（下载成功或报表失败，请求已有结论）、WAITING（还没生成好）、
+        CHECK_FAILED（查状态本身失败：请求仍是 submitted，结论未知，留给下次运行再查）。"""
         request = item.request
         now = self._clock()
         try:
@@ -336,17 +343,17 @@ class WalmartSemSyncHandler:
         except Exception as error:
             self.session.rollback()
             self._fail_work(run, item.work, code, "report", sem.error_code(error))
-            return True
+            return CHECK_FAILED
         if status in sem.FAILED_STATUSES:
             request.status = "failed"
             request.finished_at = now
             request.error = f"WALMART_SEM_REPORT_{status}"
             self.session.commit()
             self._fail_work(run, item.work, code, "report", request.error)
-            return True
+            return DONE
         if status != sem.READY:
             self.session.commit()
-            return False
+            return WAITING
         savepoint = self.session.begin_nested()
         try:
             counts = sem.download_report(self.session, walmart, request, now=now)
@@ -360,10 +367,10 @@ class WalmartSemSyncHandler:
             request.error = code_text
             self.session.commit()
             self._fail_work(run, item.work, code, "report", code_text)
-            return True
+            return DONE
         self.session.commit()
         self._done_work(run, item.work, counts.rows, counts.inserted + counts.updated, None)
-        return True
+        return DONE
 
     # ------------------------------------------------------------------ 运行记录
 
