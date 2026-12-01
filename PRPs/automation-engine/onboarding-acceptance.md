@@ -60,17 +60,21 @@
 | A23 | 完整页面 E2E：新建→真实隔离数据预览→发布→模拟送达→暂停→记录查询 | API实连隔离环境，不以静态 demo 冒充；loading/error/empty可用 |
 | A24 | 真实飞书单员工/批准群，钉钉及站内各自验收 | 另授权；验证身份、权限、消息ID、用户确认；区分受理/实际送达；未验收关闭 |
 
-## 4. 实施阶段准入/退出
-| 阶段 | 进入门禁 | 退出证据 |
+## 4. 实施阶段准入/退出（Rev 2，以总 PRP §13 的任务 DAG 为准）
+| 阶段/任务包 | 进入门禁 | 退出证据（组件验证非端到端签收） |
 |---|---|---|
-| P0 五份设计 | 当前文档授权 | 负责人逐项批准，明确待决项与实施范围 |
-| P1 DB+注册 | 数据源/DB PRP 独立批准 | A01/02/17/18 schema 合同，migration isolated；无外发 |
-| P2 编译与预览 | 已批准候选源 | A03/04/06/22，source fixture 与真实隔离 read model 对照 |
-| P3 持久化调度 | runtime PRP批准 | A05/07/12/13/15/21；outbox、lease、故障恢复 |
-| P4 发送与权限 | IAM/渠道 PRP批准 | A08/09/10/11/14/19/24；真实外发单独批准 |
-| P5 UI/版本 | 已通过后端契约 | A16/23 + API docs、SOP、Playwright、共享组件复用 |
-| P6 业务接入与负载 | 每个 source decision READY_FOR_PRP | A20/22，真实口径验收；PMC/未知 source 证实核心不变 |
-| P7 接入治理 | 负责人审批规则/CI变更 | 新模块检查标准化接入、registry/owner 和证据；禁止扩大权限 |
+| S01 T01 架构与契约 | 本 docs 授权，后续实施另授权 | 五份设计批准、schema/ABI、实际 allowlist、待决项及数据源调查 |
+| S02 T02 存储 | 设计及 DB PRP 批准 | A18/26/27 组件；迁移器 T02.04 等 T04/T06/T08.01 后交付 A17 |
+| S03 T03 权限与身份 | IAM owner 批准、基础仓储 | A08/09/19/28 后端合同；preview 前完成读权限 |
+| S04 T04 注册中心 | T03 scope/身份 | A01/02/25 后端 catalog/扩展合同；UI 验收留 S10 |
+| S05 T05 读取与首源 | B01 独立 READY_FOR_PRP；provider SDK | A04/22/29 真实隔离 read model；T05.04 依赖 T06.01 编译合同 |
+| S06 T06 编译与预览 | T05.01/02、T03 权限；T05.04 后完成分支计划 | A03/04/06 的 preview 部分、A31；不提前验收启用运行 |
+| S07 T07 运行 | T06 编译/preview、DB runtime | A05/07/12/13/15/30/32/33 的 runtime 组件；动作测试留 S08 |
+| S08 T08 动作 | T07 runtime、T03身份；T08.01 可提前 | A08/10/11/14/19/27/28/34 模拟渠道，零真实外发 |
+| S09 T09 渠道 | T08、独立 IAM/渠道 PRP | 飞书合同及真实单目标/群另授权；钉钉/站内分别 A24，未验收禁用 |
+| S10 T10 UI | 对应 API/运行契约、至少隔离飞书通道验收 | A01/02 UI、A06/16/17/23/31/33/34 全流程；迁移/切换另批准 |
+| S11 T11 业务逐源接入 | Bxx 单独 READY_FOR_PRP；可提前并行 provider | B01–B24 逐源证据，PMC 与跨源 A22/30/35；未批准保持 BLOCKED |
+| S12 T12 治理、性能、最终验收 | 批准范围内前项完整 | A01–A36 适用全链路、A20/36压测/留存/恢复、SOP/Registry，owner 签收 |
 各阶段可拆多个实施 PR，当前只一个设计 PR。全局/渠道/规则三级开关，逐源/逐渠道发布，先 shadow 再启用，小范围试点；失败立即停外发并保留记录。不要把 PRP merge 当实现批准。
 
 ## 5. 性能与运维验收建议（待批准，非现有测量）
@@ -78,10 +82,34 @@
 验证命令：repo root bash scripts/ci-preflight.sh all，适用时 rules/backend/frontend；隔离环境后端 Ruff/pytest/Alembic、PostgreSQL/Redis workflow、前端 lint/typecheck/test/build/E2E；OpenAPI、registry、SOP、secret/old-system scope 检查，具体脚本按当时仓库核实。每项记录 PASS/FAIL/NOT RUN、SHA、证据与限制。只验 docs diff 不等价于功能测试。
 
 ## 6. Owner 验收清单
-- [ ] 总架构、17表职责、无需修改业务表、稳定数据契约和 JSONB 边界认可。
+- [ ] 总架构、29表职责、无需修改业务表、稳定数据契约和 JSONB 边界认可。
 - [ ] 确认首次启用静默、复用 IAM 和任务中心、跨群敏感字段策略、失败/未知发送处理。
 - [ ] 确认数据源 gate 未通过时不能进入业务 API 实施；按源批准，不把现有 READY_FOR_PRP 扩大授权。
 - [ ] 确认飞书先用已授权应用；钉钉/站内接口及权限待独立验收。
 - [ ] 确认性能/配额/保留期建议与实施阶段。
 - [ ] 另行给实施授权（本次仅设计 PR，未改代码/数据/配置，未执行测试）。
 验收最终判据：新增合规 PMC/其他业务 adapter 后，核心规则引擎/通用 UI/通知 schema 无专项改动，管理人员可创建和变更业务规则而不部署。若需新事实、新运算能力或新外部渠道，仅标准扩展点另行实现与批准；不承诺任意无数据的规则。所有真实生产操作单独审批。
+
+## 7. 补充强制验收 A25–A36
+与原 A01–A24 共同构成 36 项验收矩阵。全部仍为 planned，未执行。
+| ID | 操作与输入 | 必须通过标准 |
+|---|---|---|
+| A25 扩展 ABI 与 schema | 以 AUTO-PRP-04 §7 合法 fixture、完整无升级/含升级恢复分支；新增未知 source、trigger、function、resolver、action、channel、template component mock adapter；再输入非法 schema | 通用 catalog/UI 发现全部 descriptor，核心无专项枚举或改动；合法结构通过，非法引用/循环/混币/越权拒绝；未来非通知动作默认禁用 |
+| A26 配置、命令幂等 | 两管理员并发修改 settings/rule/channel，重复相同 Idempotency-Key 及不同 hash、撤销 grant | CAS 仅一成功，重复同 key 返回原结果，不同 hash 409；开关、版本、审计一致，撤权立即 fail closed |
+| A27 汇总与配额竞争 | 多 worker 同时入窗/关闭/生成 part/claim，多层 quota 预占，模拟 crash/明确拒绝/受理/未知 | 一成员一窗口/occurrence，一确定性 part；bucket/reservation 一致，明确失败释放，未知保留，过期/重试有据，不超发 |
+| A28 目标解析 | 固定员工、商品/店铺/业务负责人、审批人、主管、部门、角色、群；同名、重复、离职、未绑定、跨 app、群授权过期、偏好与静默冲突 | 内部ID唯一、去重、scope/field 交集；缺人/未授权群阻断并记原因；偏好不扩大授权，历史收件人不改 |
+| A29 数据质量/版本 | source stale/missing/null/invalid、迟到、无历史、混合 snapshot、零分母，兼容和 breaking 契约变更 | 正确 UNKNOWN/无恢复；质量规则独立；breaking 依赖阻断；不伪造0或原口径 |
+| A30 跨源反向重算 | Listing 根规则依赖 PMC、库存；修改非根数据、旧/新映射、删除、N:M、不同账户同 SKU | 按依赖索引和 reverse locator 只重算受影响 root，旧/新组都覆盖；无映射 bounded rescan/阻断；权限不串，不漏算/放大 |
+| A31 真实预览明细与发布 | 1000对象、多个结果状态、分页/截断、变更授权/版本/渠道后使用旧 preview publish | 真实隔离 read model，按权限分页、fingerprint/有效期校验，过期/不完整明确阻断或人工确认；0 event/instance/action/send |
+| A32 时间与数据去重 | 固定数据 revision V100 连续四个日 slot，逾期阈值第4天跨越；同日 event+schedule，重复 event，DST | 第4天正常命中；时间 slot 不被 revision 去重；动作层只一次，同 slot retry 幂等 |
+| A33 实例历史与变更 | UNKNOWN 插入 active episode，ACK、升级、恢复、重新异常；改模板/接收人、改语义、暂停/恢复、归属撤销 | 当前实例+append-only transition 历史齐全，UNKNOWN 不丢 episode，文案变更不重发，语义变更默认静默，ACK 不改变事实 |
+| A34 模板能力与发送安全 | text/card/table/summary，超长分片、变量含特殊字符、无权限字段、未知组件/渠道不支持、deep link | 正确转义/限长/确定性分片/权限重验；不支持阻断或已批准替代；不泄露 secret；跳转服务端再次鉴权 |
+| A35 无代码扩展最终门禁 | 配置已接入业务新规则、加已暴露字段、建指标、改时间/模板/对象；增加未见过的 PMC 子模块 provider 与动态 resolver；添加通用 function/channel adapter | 规则/字段/指标配置不需要部署或业务表列；新 provider/resolver/function/channel 仅标准扩展实现，核心、通用 UI、通知 schema 无业务专项 diff；新事实/新能力仍需批准与必要 adapter 部署 |
+| A36 留存及灾难恢复 | 按批准策略归档/清理、active/UNCERTAIN/hold/引用版本、重放已清理 key、备份恢复、重启 | 不删除保护数据，FK/幂等 tombstone 有效，恢复后 cursor/episode/queue 不丢，清理审计完整；隔离压测达到 D06 签收预算 |
+
+A25/A35 为独立硬门禁，不能以“支持配置”文字或静态 mock 页面代替；A31/A22 必须使用隔离真实 read model 数据及原业务页面口径，不允许生产连接；真实渠道 A24 另授权、分渠道记录 API 受理与人工收件确认。A12 中 Redis flush 仅测试隔离实例，禁止清理生产 Redis。
+
+## 8. 无代码扩展证据和任务闭环
+T12.01/T12.05 必须提供 before/after git diff 文件清单：新增通知规则、修改条件/文案/接收人/时间、已暴露字段登记、自定义指标、店铺动态扩张均为配置数据变化，核心源码/DB schema 不变，且不需部署；新增未知业务或 resolver/function/channel 的 adapter 源码和 manifest 可变，但 core evaluator/dispatcher/action planner、通用 UI、已有 schema 不应新增特定业务 if/switch。新能力确需通用核心协议升级时，不伪称零改动；须独立 PRP、兼容版本、回归及负责人批准。
+最终任务账本列：任务编号、当前状态、owner、依赖任务/commit SHA、批准记录、实际 allowlist、PR URL/head、测试命令与结果、验收 ID 与证据、回滚步骤、剩余阻塞。任何未实现/未批准/未验收 source 或渠道必须标 BLOCKED/NOT RUN，不能计入完成。设计验收不等于运行验收。复核 36 个 Axx 覆盖 T01–T12，B01–B24 与 T11.01–24 一一对应；完成时 owner 审批适用业务集合，不能用未确定范围偷换“全部完成”。
+业务准入顺序：T05.02 最先批准 B01 的少量字段及真实隔离 read model；其余 Bxx 可并行调查，按数据源门禁逐个批准；任意 source 不准用生产验证替代隔离测试。真实发送/部署仍另授权。

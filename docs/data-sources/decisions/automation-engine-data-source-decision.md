@@ -90,3 +90,41 @@ label 改名不影响 stable ID；添加 optional 字段为兼容候选，发布
 
 ## 7. 决策与批准门禁
 本轮无真实 source adapter 测试、旧库调查、数据库连接或外发。建议负责人批准统一契约设计，但保留 source-by-source gate：实际字段、角色、权限、时区、币种、关联和 SLA 完整证据后再逐个签字。负责人决定栏：待确认（批准设计不授权写代码/迁移/真实 API）；接口总体状态继续 BLOCKED_BY_OWNER_DECISION 直至解决上述待决项。后续正式实施 PRP 必须引用批准的 source decision、分类和证据，未获批源不得纳入运行。
+
+## 8. 全量业务接入工作包（B01–B24；对应 T11.01–T11.24）
+下面是仓库模块/决策文件的只读证据与候选字段，不是已经开放的数据目录。此次树检查确认列出的后端模块目录存在；未逐字段、写入方、事件或生产数据核实。B01 作为首个最小可用真实源由 T05.02 批准后提前实施；每项独立 Source Decision（可引用本表已有决策并补通知用途）、字段血缘、权限和真实隔离数据验收。默认全部 NEED_OWNER_DECISION / BLOCKED，未知的业务源不能为赶进度用 mock 代替。业务 owner 与自动化 owner 对接，后者不修改业务公式。
+
+| 编号/业务 | 源码候选归属（backend/app/modules/） | 候选能力/粒度/触发/角色（待核） | 既有证据或调查入口 |
+|---|---|---|---|
+| B01 Listing | data_pages, listing_rule_config, walmart_monitor | Listing 账户+店铺+Item ID；购物车、上下架、评分、评论、跟卖、售价、等级/生命周期；监控发布/定时；Listing负责人 | data-pages-daily-sales-listing-order-profit-decision.md、walmart-monitor-listing-projection-decision.md |
+| B02 新品测评 | new_products | listing/测评对象；首售、观察期、等级、风险、测评结果；评分/确认事件；运营负责人 | 新品 module、现有评估规则/registry 待查 |
+| B03 新品采购审批 | new_products, approvals | 申请/审批实例；申请、批准、驳回、待审批时长、采购数量；审批状态变化；当前审批人/申请人 | sku-progress-listing-purchase-0103-decision.md |
+| B04 每日销售 | data_pages | LA business day + listing；销量、销售额、订单、环比；MART 发布；店铺/商品负责人 | data-pages-daily-sales-listing-order-profit-decision.md |
+| B05 订单利润 | data_pages, settlement_profit | 正式利润粒度、成本完整性/退款/利润率；重算发布；授权财务/运营 | 同上；成本、送样等口径必须复用 |
+| B06 广告 | data_pages, keyword_planning, integration_sync | 广告日事实/活动/关键词（实际粒度待查）；ACOS/ROAS/点击/转化/花费；同步发布；广告负责人 | 销售数据源决策含广告日事实，具体 source/字段待核 |
+| B07 产品主数据 | product_management, products, sku_detail | 产品/SKU 主键；标签、采购价、头程、负责人；变更；产品负责人 | product-management-product-detail-sync-decision.md、products-basic-information-query-decision.md |
+| B08 库存/WFS | warehouse_wfs, integration_sync | 仓库+商品/Listing 及平台账户；可售/在途/库存周转/缺货；库存更新/时间；仓库/运营 | warehouse-wfs-inventory-claim-decision.md |
+| B09 独立站 | woocommerce_products, woocommerce_config | 站点+商品/Listing 映射；上架状态、售价、链接；目录同步/发布；运营 | woocommerce-products-catalog-rules-decision.md |
+| B10 回款对账 | finance_cashflow, walmart_bills | 店铺/账单周期；账单失败、未回款、差异；账单同步/确认；授权财务 | finance-walmart-recon-payout-decision.md、finance-cashflow-statement-import-decision.md |
+| B11 结算利润 | settlement_profit, walmart_bills | 结算周期/订单；差异、重算状态、成本缺失；计算完成；授权财务 | finance-settlement-profit-v3-decision.md、finance-walmart-settlement-sync-decision.md |
+| B12 同步与任务中心 | integration_sync | 任务运行/账号/店铺；失败、超时、长期未更新、重试；任务终态/时间；任务owner | Task Registry、integration module 实际 run schema |
+| B13 PMC 补货 | pmc_replenishment | 补货对象；建议量、预测售罄、已申请；计算发布/时间；PMC负责人 | calculations.py；可用 read model/权威待确认，不假设已接线 |
+| B14 PMC 采购计划 | pmc_purchase | 采购计划/明细；待采购、审批、超时、数量；状态/时间；采购/审批人 | pmc-purchase-board-decision.md、dwd_purchase_plan |
+| B15 PMC 采购单与到货 | pmc_purchase | 单/明细；交期、采购数量、收货、进度、逾期；刷新/时间；采购负责人 | 同上，dws_purchase_board、dws_purchase_sku_cycle |
+| B16 PMC 国内批次 | pmc_domestic | 国内批次/明细；批次归属、进度；刷新；批次负责人 | pmc-domestic-board-identity-decision.md |
+| B17 PMC 国内入库 | pmc_domestic | 入库单/明细；待处理、实收、差异、到货时间；发布/时间；仓库负责人 | pmc-domestic-inbound-board-decision.md |
+| B18 PMC 打包审批 | pmc_domestic, approvals | 打包单/审批；申请、状态、等待；变更/时间；审批人 | pmc-domestic-packing-approval-decision.md、pmc-domestic-packing-approval-m2-decision.md |
+| B19 PMC 打包/仓库 | pmc_domestic | 打包明细/仓库库存；计划/实包、分配、异常；发布；仓库负责人 | pmc-packing-warehouse-decision.md、pmc-packing-approval-allocation-arrival-decision.md |
+| B20 PMC 发货/物流/海外到仓 | pmc_domestic, warehouse_wfs, integration_sync（候选） | 货件/跟踪/仓库；计划发货、轨迹、到仓差异；事件/时间；物流/PMC | 实际货件、物流 provider 及权限待查；无已批准统一数据源则 BLOCKED |
+| B21 售后 | after_sales | 售后/订单；退款、退货、异常跟进；状态/时间；授权售后 | module/既有 Source Decision 待核 |
+| B22 WFS 费用与异常 | wfs_fees, warehouse_wfs | 费用异常/Case；状态、金额、追回、待处理；状态/时间；授权财务/仓库 | module/正式费用与 Case 数据决策待核 |
+| B23 清货及运营计划 | clearance, operation_plans, operation_logs | 商品/计划/任务；清货状态、计划期限、跟进；发布/时间；运营 | module/正式计划及清货决策待核 |
+| B24 跨模块审批/AI 任务 | approvals, ai_runtime | 审批实例/AI task；待办、终态、超时；事件/时间；申请人/审批人/任务 owner | module/实际权限、任务记录及数据决策待核 |
+
+每个 Bxx 交付顺序：①调查真实 router/service/repository/models/registry/同步发布者、当前 main 和现有决策；②确认唯一权威、粒度/复合键、每字段类型/单位/公式/时间/缺失、来源和角色、权限/字段敏感性，明确事件或可重放 cursor；③owner 签署 READY_FOR_PRP；④提交 provider manifest/contract test（不改引擎核心）；⑤隔离真实 read model 与页面正式口径比对，至少一条规则 dry-run；⑥如获单独授权再启用事件/发送；⑦证据回填 Data Interface/Task Registry。若不适用，owner 书面排除，不标完成。B20 等未证实源可先提供调查结论并 BLOCKED；不可捏造字段。T11 每项以本编号为粒度拆审批、适配、验收子步骤；先批准 B01 最小字段，其他源可并行调查。
+
+## 9. 扩展能力注册契约与跨源反向影响
+catalog 提供统一 ExtensionDescriptor：kind、key、version、schema_version、owner_ref、approval_ref、config_schema、input/output_contract、capabilities、permission_refs、limits、compatibility、implementation_ref、lifecycle。kind ∈ source/field_projection/relation/metric/function/trigger/recipient_resolver/action/channel/template_component；field_projection/metric/relation/模板参数可以配置化（仅已批准 provider/primitive），可执行 plugin 由部署的 allowlisted factory 提供，不允许动态执行页面代码。新 plugin 增加本域/业务 adapter 和注册声明，核心 evaluator/router/UI 无业务枚举或 switch；启动/发布验证重复 key/version、缺实现、版本、依赖环；未批准、缺 provider、停用时返回 CAPABILITY_NOT_READY，配置仅可保存草稿。模板组件声明渲染输入、支持渠道、长度/转义规则；前端通用 schema 控件，不为 PMC 写专属编辑器。自定义函数必须确定性、无 IO、类型/单位/资源有界，动作必须经过授权、幂等、可审计、明确失败/未知恢复策略；未来业务写动作必须独立高危 PRP，不属于第一期。
+
+编译器从 rule AST/指标/模板/收件人/关系/触发器提取 transitive dependency closure，包含所有 source/version/field、关系路径、time/history、权限与身份，持久化 automation_rule_dependencies。事件以 source+changed fields 定位候选规则；关系声明 forward lookup 与 reverse locator（输入 changed target keys/old+new key、scope、revision，输出 root keys + completeness + cursor），聚合分组变化同时重算旧、新 group。反向定位仅走批准映射和 scope；多跳受限；无法准确定位时标 incomplete，执行有界分片重扫或暂停，而非无限扫/漏算；没有可靠旧键的删除/归属变更不允许声称完整增量。例：PMC 收货变更→经采购明细到批准产品/Listing 映射→定位受影响账户/店铺/Item ID→对引用 PMC 的 Listing 根规则增量重算。缓存键包含权限、source/contract、as_of、selection；禁止跨租户共享未过滤结果。T05.04/T06.03/T07.03 联合验证 A30。
+版本升级支持 provider compare_revision(a,b) 及 stable change cursor；不能比较时使用事件 ID + 已批准 snapshot semantics，禁止字符串大小排序。时间触发依赖 scheduler slot/as_of，即使 source_revision 不变也重新计算。源提供事件能力需声明可靠性（transactional_outbox/replayable_bridge/snapshot_only）；snapshot_only 不能声称捕获瞬时变化。

@@ -65,7 +65,7 @@ page:settings:business-config:view（现有映射需复核）；建议独立动�
 内部 event ingest/adapter 不开放任意外部写接口；若需 webhook 另立 PRP，认证、签名、重放防护。复用 SuccessEnvelope；返回 request_id、meta.source/source_tables（经安全映射）、契约版本、as_of、cursor；错误示例 SOURCE_NOT_APPROVED、FIELD_NOT_ALLOWED、CONTRACT_STALE、RULE_VERSION_CONFLICT、SCOPE_DENIED、PREVIEW_REQUIRED、CHANNEL_NOT_READY、RATE_LIMITED、DELIVERY_UNCERTAIN、OUTBOUND_DISABLED。401/403/409/422/429/503 语义明确；返回不得携带 token/原始供应商错误。API doc、OpenAPI metadata、SOP helpUrl、PAGE/DATA_INTERFACE/TASK registry 与模块目录更新为实施交付门禁，本 PR 不虚报 implemented。
 
 ## 9. Implementation plan（独立批准的实施 PRP / 可分批 PR）
-P0 负责人验收五份设计及数据决策；P1 存储、版本、迁移和注册加载（关外发）；P2 类型化编译、聚合、关联、真实数据只读预览；P3 durable event / schedule / instance / action outbox，重启补偿；P4 权限、身份、模板、飞书 adapter 与模拟钉钉/站内契约，真实渠道分别授权验收；P5 原 Tab UI、记录、监控、兼容切换；P6 按数据源批准接入 Listing/销售/新品/PMC 等并完成故障、安全、性能验收；P7 项目开发规范及 CI 接入门禁由 owner 单独批准。阶段依赖与验收见 AUTO-PRP-05。不得借本 docs PR 进入实现。
+以 §13 的 12 个任务包（T01–T12）、细任务 DAG 和 AUTO-PRP-05 的阶段准入为唯一实施顺序。先架构/DB、权限/身份、能力注册，再接入首个已批准真实只读源和计算，之后持久化调度、动作及渠道，最后完整 UI、其余业务、治理和最终验收。各 source 的证据调查可提前并行，但任何业务接口实现必须过独立数据源决策门禁。不得借本 docs PR 进入实现。
 
 ## 10. Validation gates
 本轮只核对文档和 Git diff；未执行项目测试/生产测试。未来独立 checkout 中运行 repo root `bash scripts/ci-preflight.sh all`（或按适用项 rules/backend/frontend，并明确未运行项），backend 在 backend 目录 `uv run ruff check .`、`uv run pytest`、`uv run alembic check`，CI PostgreSQL/Redis 隔离环境迁移、并发和重启测试；frontend 在 frontend 目录 `npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`、`npm run test:e2e`（以实际脚本存在为准），OpenAPI、secret scan、old-system scope gate。Playwright 真实隔离后端覆盖完整配置和权限拒绝；第三方 API 版本与能力开发前查官方文档/Context7；真实发送另授权。
@@ -75,9 +75,80 @@ P0 负责人验收五份设计及数据决策；P1 存储、版本、迁移和�
 
 ## 12. Owner decisions / acceptance
 已确认：一次设计完整、配置驱动；飞书两人测试成功，钉钉授权前提；一个 docs branch/PR。
-待确认：专属存储17表设计、授权主体和群范围、具体 source 字段/口径/事件、跨店关联与映射、站内能力复用、钉钉接口及权限、首次启用是否通知存量（建议静默）、配额/留存/性能预算；建议值非现行制度。
+待确认：专属存储29表设计、授权主体和群范围、具体 source 字段/口径/事件、跨店关联与映射、站内能力复用、钉钉接口及权限、首次启用是否通知存量（建议静默）、配额/留存/性能预算；建议值非现行制度。
 - [ ] 五份设计相互一致，批准边界和数据源门禁。
 - [ ] 后续实施：PMC 等新增合规业务通过 manifest，无核心改动、无业务通知字段。
 - [ ] 真实数据试运行、启停、版本恢复、跨模块聚合、权限、并发/补偿/重试、消息发送均按 AUTO-PRP-05 验收。
 - [ ] registry、SOP、API 文档、CODEX_HANDOFF、测试完成；未通过不宣称 ready。
 完成报告使用 AI_DAILY_RULES 的 Done / Files changed / Commands run / Tests run / Context / Risk / Acceptance / Next step。
+
+## 13. 实施任务账本（Rev 2，全部 PLANNED / NOT AUTHORIZED）
+
+本节为实施任务唯一编号；AUTO-PRP-02/03/04 约束设计，AUTO-PRP-05 定义测试。每个任务交付对应代码、合同/文档、测试证据、回滚说明，不能仅以“完成阶段”关闭。任务级实施 PRP 必须从当时最新 main 明确 exact allowlist（下表为预期归属而非授权路径）、依赖 SHA、测试命令、数据源批准及 owner；一个任务/可原子回滚任务包一个 worktree/branch/PR，禁止跨域顺手修改。后续实际实施按批准范围拆 PR，不改变本次一个 docs PR。每项状态可为 PLANNED/BLOCKED/READY/IN_PROGRESS/VERIFIED/ACCEPTED；当前所有实现任务 PLANNED，涉及数据源/真实发送等标 BLOCKED。只有代码、测试、验收证据齐全才改 VERIFIED；owner 签收才 ACCEPTED。未满足依赖禁止开始后继实现，允许只读调查并行。
+
+### 文件范围与责任代码
+- A = 架构师/自动化 owner；B = 后端自动化工程师；F = 前端工程师；D = 对应业务/data owner；I = IAM/集成 owner；Q = 测试/运维负责人；O = 项目负责人。
+- CORE = 拟新 backend/app/modules/automation/ 下按 contracts/catalog/compiler/evaluator/runtime/actions/adapters/repository/router/schemas/models 分层；复用 notification_rules 纯函数经合同测试，不直接复用静态事件枚举。API facade 仅 backend/app/modules/notification_rules/；接线 backend/app/main.py、backend/app/celery_app.py、backend/app/db/model_registry.py 仅所需最小改动，经共享变更审批。
+- DB = CORE models + backend/alembic/versions/ 当期新 revision；SEC = 既有 IAM/permission_policy_v2 配置及经批准的最小集成；不硬编码角色。UI = frontend/src/pages/settings/NotificationRulesPanel*、BusinessConfigPage.tsx（仅必要接线）、frontend/src/api/notificationRulesApi.ts 及同域子组件/类型；复用 Shared，不新增一级菜单。SRC = 经批准的业务 provider 归属模块（AUTO-PRP-03）；TEST = backend/tests/modules/automation/、同域 frontend tests/E2E（按现有测试结构确认）；DOC = PRP、API/SOP、Data Interface/Page/Task Registry、组件/模块目录、CODEX_HANDOFF 的适用条目。禁止未经 owner 同意改业务公式/业务表/旧通知队列/生产配置。
+- 下表验收 ID 对应 AUTO-PRP-05；出现“合同/单测”是阶段级组件测试，整链路 Axx 必须待所有依赖完成；不能提前标端到端通过。
+
+| 任务 | 主责 / 范围 | 前置 | 交付物及验收证据 |
+|---|---|---|---|
+| T01.01 设计与批准 | A/O DOC | 无 | 本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED |
+| T01.02 契约与扩展 ABI | A CORE/DOC | T01.01 | RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25 |
+| T01.03 数据源及能力调查 | D/I DOC | T01.01 | AUTO-PRP-03 B01–B24 各源调查与批准计划、IAM/通道复用清单；待批准源保持 BLOCKED |
+| T01.04 执行计划及安全预算 | A/Q DOC | T01.02 | 各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收 |
+| T02.01 存储模型和迁移 | B DB/TEST | T01.02,T01.04 | AUTO-PRP-02 29表逻辑落点最终核实；DDL additive、FK/check/index、空与非空回退；A18 |
+| T02.02 配置版本及审计仓储 | B CORE/DB | T02.01 | CAS、不可变版本、命令幂等、审计、全局配置；A16组件/A26 |
+| T02.03 运行存储及并发原语 | B CORE/DB | T02.01 | lease/fence、队列、窗口、历史/预览分页、quota reservation；A12/A27组件 |
+| T02.04 历史草稿迁移器 | B CORE/DB | T02.02,T04.01,T06.01,T08.01 | nr2_/nc2_ 映射、dry-run/hash、重复迁移、禁用、旧记录保留；A17；实际迁移另批准 |
+| T03.01 权限 key 与授权主体 | I/B SEC/CORE | T01.02,T01.03,T02.02 | 当前 policy 映射核实，动作权限、rule grant、撤权 fail closed；A09/A19组件 |
+| T03.02 源/行/字段权限与读执行上下文 | I/B SEC/CORE | T03.01 | scope 编译、交集、权限缓存失效，preview/export 同控；A04/A09/A22组件 |
+| T03.03 员工及组织身份适配 | I/B SEC/CORE | T03.01,T01.03 | 内部 ID、现有 IAM 映射引用、离职/主管/部门/角色解析；A08组件 |
+| T03.04 渠道绑定、群授权、偏好 | I/B SEC/CORE | T03.03,T02.02 | app/tenant scope、目标授权、首选渠道/免打扰、群范围、不可证即拒绝；A09/A28 |
+| T04.01 注册中心与版本加载 | B CORE | T01.02,T02.02,T03.02 | manifest validator、approved provider allowlist、动态 catalog、缓存失效；A01/02组件 |
+| T04.02 触发器/函数/指标注册 | B CORE | T04.01 | typed registry、函数签名/版本、指标 DAG/cycle check；A03/A25组件 |
+| T04.03 关系/身份/接收对象注册 | B CORE | T04.01,T03.03 | relation 与 resolver contract、scope/cardinality 校验；A04/A08组件 |
+| T04.04 动作/渠道/模板组件注册 | B/I CORE | T04.01,T03.04 | capability descriptors、配置 schema、未知插件 fail closed；A25组件 |
+| T05.01 provider SDK 与只读查询 | B CORE | T04.01,T03.02 | scan/get/history/change/aggregate/resolve，参数化、分页、超时；A04/A22组件 |
+| T05.02 首个真实只读源 | D SRC/DOC | T01.03,T05.01,T04.03；B01独立批准 | Listing 首个获批字段子集及隔离真实 read model 测试；无批准则 BLOCKED，不用 mock 顶替 |
+| T05.03 数据质量与一致读 | B CORE | T05.01,T05.02 | freshness、source revision、缺失/迟到、snapshot/cohort；A03/A22/A29 |
+| T05.04 跨源 join/aggregate 与影响定位 | B CORE | T04.03,T05.01,T06.01 | 依赖索引、逆向 key、基数、有限重扫、时间依赖；A04/A30组件 |
+| T06.01 AST 编译及 schema | B CORE | T04.02,T04.04,T05.01 | discriminated union、类型/单位/权限/资源验证、合法及非法 fixtures；A03/A25 |
+| T06.02 纯函数计算及三态 | B CORE | T06.01,T05.03 | 比较、逻辑、数值/日期、历史窗口、连续、聚合；A03/A29 |
+| T06.03 规则依赖/分支/动作计划 | B CORE | T06.02,T05.04 | reverse deps、grain、branch priority、不可变计划；A04/A30 |
+| T06.04 真实只读预览 API | B CORE/facade | T06.03,T03.02,T02.03 | preview run/明细分页、fingerprint、零动作；A06 preview 部分/A31 |
+| T07.01 持久化事件及 fanout | B CORE | T02.03,T06.03 | transactional outbox、commit bridge、event schema、冲突隔离；A05/A30 |
+| T07.02 通用调度/水位/时间周期 | B CORE | T07.01,T04.02 | dispatcher、DST slot、deadline/sustained、catch-up；A15/A32 |
+| T07.03 运行 worker 与增量执行 | B CORE | T07.02,T05.04 | bounded scan、lease、cursor 原子推进、跨源重算；A05/A12/A30/A32 |
+| T07.04 异常实例与历史 | B CORE | T07.03,T06.02 | episode、unknown、恢复、ACK、提醒/升级意图、历史分页；A07组件/A33 |
+| T07.05 发布/暂停/恢复及补偿 | B CORE/facade | T07.04,T06.04,T02.02 | preview CAS、epoch、baseline、reconcile、旧任务取消；A06/A13/A21组件 |
+| T08.01 动态接收对象解析 | B/I CORE/SEC | T04.03,T03.04,T05.01 | 固定/动态/部门/角色/主管/群、去重、缺人诊断；A08/A28 |
+| T08.02 模板与消息渲染 | B CORE | T04.04,T08.01,T06.02 | 模板版本、变量白名单、text/card/table/summary、深链及预览；A19/A34 |
+| T08.03 汇总、窗口与发送计划 | B CORE | T07.04,T08.01,T08.02 | group/member occurrence、冻结/分片/重验权限；A14/A27 |
+| T08.04 限流/配额/时间策略 | B CORE | T08.03,T02.03 | 多层配额 reserve/finalize/release、quiet/cooldown、延期/过期；A15/A27 |
+| T08.05 通用动作执行与重试 | B CORE | T08.04,T07.05,T04.04 | 独立 action/task、sender、unknown/reconcile、开关、fallback；A10/11/13/21 |
+| T09.01 飞书人员与群适配 | I/B CORE/SEC | T08.05,T03.04 | 复用现有授权和目录、私聊/获批群、mock/契约测试；真实外发仍 BLOCKED |
+| T09.02 钉钉适配 | I/B CORE/SEC | T08.05,T03.04,T01.03 | 核实授权/API/群/身份、adapter，未验收不可启用；A10组件 |
+| T09.03 站内通知适配 | I/B CORE/SEC | T08.05,T01.03 | 核实已有 inbox/权限；若缺存储另批准设计，不伪造支持；A10组件 |
+| T09.04 渠道健康/测试发送/真实验收 | I/Q CORE | T09.01；分别 T09.02/03 | 健康检查、限额、故障监控、单目标测试、A24每渠道独立签收；真实外发另授权 |
+| T10.01 配置壳与目录/指标 UI | F UI | T06.01,T04.01,T03.02 | 动态字段/类型/函数/关联/指标、简单高级模式；A01/02 UI |
+| T10.02 规则编辑与模板 UI | F UI | T10.01,T08.02,T06.03 | WHEN/IF/THEN、分支、动态对象/渠道策略、模板变量、导入复制；A25/A34 |
+| T10.03 真实预览、发布、版本 UI | F UI | T10.02,T06.04,T07.05 | 分页明细、预估、确认、CAS、暂停/恢复/归档；A06/16/31 |
+| T10.04 实例/发送/日志/监控 UI | F UI | T10.03,T08.05,T09.04 | 过滤分页、episode 历史、ACK、受控补发、错误解释、任务中心链接；A23/A33 |
+| T10.05 旧 UI 兼容切换与 E2E | F/B UI/facade | T10.04,T02.04 | facade 单写、旧规则只读/禁用、UI E2E、回退开关；A17/23 |
+| T11.01–T11.24 业务逐源接入 | D SRC/DOC | T05.01,T04.03,T03.02；对应 Bxx 批准 | 与 AUTO-PRP-03 B01–B24 一一映射；B01 初始接入由 T05.02 完成，T11.01 只做完整字段扩展及复验；禁止核心专项改动 |
+| T12.01 新业务接入门禁 | A/O DOC/TEST | T10.05,T11.01、至少一 PMC Bxx | SDK/契约模板、registry/CI 检查提案、未知 source 扩展验收 A25/A35；规范变更另批准 |
+| T12.02 安全与故障验收 | Q/I TEST | T08.05,T10.05,T09.04 | A09/11/12/13/19/21/26/27/28/33 全链路证据；无高风险未关闭问题 |
+| T12.03 性能及留存/恢复 | Q/B TEST | T11已批准范围,T12.02 | 10/50/200店压测、SLA、备份恢复、留存与 dedupe；A20/A36 |
+| T12.04 文档、运维和交接 | A/Q DOC | T10.05,T12.02,T12.03 | API/OpenAPI/SOP/help/registry/catalog/CODEX_HANDOFF、运行告警、启停回滚演练 |
+| T12.05 最终验收与灰度计划 | O/Q DOC | T12.01–04、所有已承诺 Bxx 验收 | A01–A36（按明确批准范围）；未验收渠道/数据源标 BLOCKED，单独授权生产迁移/发布/外发 |
+
+### 依赖与阶段交付说明
+关键路径 T01→T02→T03→T04→T05.01/02→T06→T07→T08→T09→T10→T11→T12。T05.04 只依赖 T06.01（编译合同），T06.03 再使用影响定位，无环；T08.01 可在 T07 之前并行，T02.04 在新 schema、规则编译、身份解析齐备后执行，不阻塞基础计算；T11 已批准源可在 T05.01 后并行 provider，但正式运行待 T08/09/10。T09 各渠道独立，T10.04 的 T09.04 依赖为受控接口及至少飞书隔离验收，不要求真实钉钉/站内已开；其他渠道仍可保持 BLOCKED。T12 以 owner 明确批准的接入范围为验收集合，不能把未批准任务当已完成。任何任务需要改变既有业务表或公共权限策略时先暂停，提供单独变更 PRP。
+
+## 14. API 和配置覆盖补齐
+原 §8 的目标 API 需要补齐：GET/PUT /settings（CAS、全局开关）；GET /channels、PUT /channels/{id}、POST /channels/{id}/health-test；GET/POST /recipient-bindings、/recipient-preferences、/group-grants，按资源 ID PUT/撤销；GET /capabilities（类型、函数、触发器、动作、模板组件与 schema）；GET /sources/{key}/dependencies、/metrics/{id}/versions、/templates/{id}/versions、POST 对应 publish/retire；GET /runs/{id}/preview-items、/runs/{id}；GET /instances/{id}/history；GET /aggregation-windows（受审计权限）、/health（只读健康与队列水位）；POST /{rule_id}/resume、/import、/{rule_id}/export（导出改 GET 或 POST 明确请求，敏感字段权限）；POST /deliveries/{id}/reconcile（仅有证据才能解除 UNCERTAIN）、POST /deliveries/{id}/cancel；GET /audit。所有写操作必须有 expected_revision 或 Idempotency-Key，资源 ID、作用域、分页、错误码、权限和审计在 T01.02/T03.01 对应 schema、OpenAPI 和 API 测试锁定。通用配置不得绕过渠道凭据管理；测试发送需确认单目标与限额。新增功能只注册能力，不扩展核心路由为每业务专属 API。
+
+## 15. 负责人决策表（不把建议当批准）
+D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主体与群范围；D03 各 Bxx 数据源、字段、事件、关系及新鲜度；D04 真实飞书群/钉钉/站内能力和是否第一期启用；D05 首次静默、版本切换 baseline、历史回放；D06 配额、最大延迟、留存、备份、SLA；D07 旧规则迁移及旧 Webhook 兼容；D08 是否允许新增规范/CI 门禁；D09 生产迁移、部署、外发独立批准。每项状态默认 PENDING，负责人签署日期、决定、适用范围、证据；不能以本轮设计文档修改代替批准。
