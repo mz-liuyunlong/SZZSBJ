@@ -1,0 +1,405 @@
+"""任务中心处理器：沃尔玛 SEM 同步（PR-SEM-1，Rocky 2026-12-01）。
+
+一次运行（定时 / 手动 / 重试 / 补数据）逐店两步，每步一条任务明细
+（scope = 店铺编码:billing / 店铺编码:report）：
+1. 扣费记录：全量翻页、写入（sem_ads.sync.fetch_billing / write_billing），每店单独提交。
+2. 效果报表：
+   - 这家店有还在等的请求（submitted，未超过 REPORT_EXPIRE）：不再提交，接着等它；超时的记 expired。
+   - 否则提交新请求。日期范围：补数据 = 运行窗口（到昨天为止）；其他 = 最近 ROLLING_DAYS 天到昨天。
+     上一次提交在 RATE_WINDOW 内（沃尔玛同类报表每店每小时 1 次）就这次不提交，明细写明原因；
+     补数据碰上这两种情况记失败（WALMART_SEM_BACKFILL_BUSY），1 小时后在任务中心「重试」即可。
+   - 提交完统一等：每 POLL_SECONDS 查一次全部在等的请求，READY 就下载写入（每店单独提交），
+     ERROR 记失败；最多等 REPORT_WAIT，还没好的留给下次运行下载（明细写明）。
+任何一家店任何一步失败，运行记为失败（错误码 WALMART_SEM_STORES_FAILED，消息列出店铺和错误码），
+其他店已写入的数据保留。只记稳定错误码和条数，不记金额、凭据。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Final
+from uuid import uuid4
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.modules.integration_sync.models import (
+    IntegrationInterface,
+    IntegrationSyncRun,
+    IntegrationSyncRunWorkItem,
+)
+from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.integration_sync.walmart_sem_catalog import (
+    WALMART_SEM_PROVIDER,
+    WALMART_SEM_SYNC_SPEC,
+)
+from app.modules.sem_ads import sync as sem
+from app.modules.sem_ads.models import WalmartSemReportRequest
+
+logger = logging.getLogger("app.integration_sync.walmart_sem")
+
+SPEC = WALMART_SEM_SYNC_SPEC
+EXECUTABLE_TRIGGERS: Final = frozenset({"manual", "schedule", "retry", "backfill"})
+ROLLING_DAYS: Final = 35
+REPORT_EXPIRE: Final = timedelta(hours=6)
+RATE_WINDOW: Final = timedelta(minutes=65)
+POLL_SECONDS: Final = 60
+REPORT_WAIT: Final = timedelta(minutes=25)
+NOTE_PENDING: Final = "报表还没生成，下次同步下载"
+NOTE_RATE: Final = "1 小时内已提交过报表，本次不提交"
+ERR_BACKFILL_BUSY: Final = "WALMART_SEM_BACKFILL_BUSY"
+
+
+class WalmartSemSyncError(RuntimeError):
+    """args[0] 是稳定错误码。"""
+
+
+@dataclass(slots=True)
+class WalmartSemSyncResult:
+    run_id: object
+    status: str
+    failed: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Pending:
+    request: WalmartSemReportRequest
+    work: IntegrationSyncRunWorkItem
+
+
+class WalmartSemSyncHandler:
+    handler_key = SPEC.handler_key
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        walmart: sem.WalmartCall | None = None,
+        store_codes: Mapping[str, str] | None = None,
+        clock: Callable[[], datetime] = sem.utc_now,
+        sleep: Callable[[float], None] = time.sleep,
+        poll_seconds: float = POLL_SECONDS,
+        report_wait: timedelta = REPORT_WAIT,
+    ) -> None:
+        self.session = session
+        self.repository = IntegrationSyncRepository(session)
+        self._walmart = walmart
+        self._store_codes = store_codes
+        self._clock = clock
+        self._sleep = sleep
+        self._poll_seconds = poll_seconds
+        self._report_wait = report_wait
+        self._ordinal = 0
+        self._failed: list[str] = []
+
+    # ------------------------------------------------------------------ 入口
+
+    def execute(
+        self, run: IntegrationSyncRun, interface: IntegrationInterface
+    ) -> WalmartSemSyncResult:
+        try:
+            self._preflight(run, interface)
+            walmart = self._walmart or sem.production_call()
+            stores = dict(self._store_codes or sem.production_store_codes())
+            if not stores:
+                raise WalmartSemSyncError("WALMART_SEM_STORES_NOT_CONFIGURED")
+        except WalmartSemSyncError as error:
+            return self._fail_run(run, str(error))
+        except Exception as error:
+            return self._fail_run(run, sem.error_code(error))
+        try:
+            run.status = "running"
+            run.started_at = self._clock()
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            recovered = self.repository.get_run_for_update(run.id)
+            if recovered is None:
+                raise WalmartSemSyncError("WALMART_SEM_RUN_MISSING") from None
+            return self._fail_run(recovered, "WALMART_SEM_ALREADY_RUNNING")
+        try:
+            ordered = sorted(stores.items(), key=lambda item: item[1])
+            start, end = self._report_range(run)
+            for store_id, code in ordered:
+                self._billing(run, walmart, store_id, code)
+            pending: dict[str, _Pending] = {}
+            for store_id, code in ordered:
+                waiting = self._report_start(
+                    run, walmart, store_id, code, start, end, backfill=run.window_start is not None
+                )
+                if waiting is not None:
+                    pending[code] = waiting
+            self._wait_reports(run, walmart, pending)
+            return self._finish(run)
+        except Exception:
+            # 意外错误（如数据库断开）：不让运行一直停在 running；已提交的店铺数据保留
+            self.session.rollback()
+            logger.exception("walmart_sem_sync_unexpected run_id=%s", run.id)
+            return self._fail_run(run, "WALMART_SEM_UNEXPECTED_ERROR")
+
+    def _preflight(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
+        if (
+            run.trigger_type not in EXECUTABLE_TRIGGERS
+            or run.provider != WALMART_SEM_PROVIDER
+            or run.interface_key != SPEC.interface_key
+            or interface.handler_key != SPEC.handler_key
+            or not interface.outbound_enabled
+            or run.config_id is None
+        ):
+            raise WalmartSemSyncError("WALMART_SEM_NOT_AUTHORIZED")
+        config = self.repository.get_config(run.config_id, frozenset({run.source_account_ref}))
+        if config is None or not config.is_enabled:
+            raise WalmartSemSyncError("WALMART_SEM_CONFIG_DISABLED")
+
+    def _report_range(self, run: IntegrationSyncRun) -> tuple[date, date]:
+        """到昨天为止（报表晚约 2 天，今天的一定没有）。带窗口的运行（补数据，以及补数据失败后的
+        重试，重试会沿用原窗口）用窗口，其他用最近 35 天。"""
+        yesterday = self._clock().date() - timedelta(days=1)
+        if run.window_start is not None:
+            end = yesterday
+            if run.window_end is not None:
+                end = min(yesterday, run.window_end.date())
+            return min(run.window_start.date(), end), end
+        return yesterday - timedelta(days=ROLLING_DAYS - 1), yesterday
+
+    # ------------------------------------------------------------------ 扣费记录
+
+    def _billing(
+        self, run: IntegrationSyncRun, walmart: sem.WalmartCall, store_id: str, code: str
+    ) -> None:
+        work = self._start_work(run, code, "billing", {"store": code, "step": "billing"})
+        try:
+            rows, complete = sem.fetch_billing(walmart, code)
+            savepoint = self.session.begin_nested()
+            try:
+                counts = sem.write_billing(
+                    self.session,
+                    store_id=store_id,
+                    store_code=code,
+                    rows=rows,
+                    complete=complete,
+                    now=self._clock(),
+                )
+                savepoint.commit()
+            except Exception:
+                savepoint.rollback()
+                raise
+        except Exception as error:
+            self._fail_work(run, work, code, "billing", sem.error_code(error))
+            return
+        note = None if complete else "扣费记录条数和接口总数不一致，本次不标记缺失行"
+        self._done_work(run, work, counts.rows, counts.inserted + counts.updated, note)
+
+    # ------------------------------------------------------------------ 效果报表
+
+    def _report_start(
+        self,
+        run: IntegrationSyncRun,
+        walmart: sem.WalmartCall,
+        store_id: str,
+        code: str,
+        start: date,
+        end: date,
+        *,
+        backfill: bool,
+    ) -> _Pending | None:
+        params: dict[str, object] = {
+            "store": code,
+            "step": "report",
+            "from": start.isoformat(),
+            "to": end.isoformat(),
+        }
+        work = self._start_work(run, code, "report", params)
+        now = self._clock()
+        try:
+            latest = sem.latest_request(self.session, store_id=store_id)
+            if latest is not None and latest.status == "submitted":
+                if now - latest.requested_at < REPORT_EXPIRE:
+                    self.session.commit()
+                    if backfill:
+                        # 补数据不能顶掉还在等的请求，也不能等它（范围不是这次要补的）：
+                        # 记失败，让人在 1 小时后用「重试」再补（重试沿用这次的窗口）
+                        self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
+                        return None
+                    return _Pending(latest, work)
+                latest.status = "expired"
+                latest.finished_at = now
+                latest.error = "WALMART_SEM_REPORT_NOT_READY"
+                self.session.commit()
+            if latest is not None and now - latest.requested_at < RATE_WINDOW:
+                self.session.commit()
+                if backfill:
+                    self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
+                else:
+                    self._done_work(run, work, 0, 0, NOTE_RATE)
+                return None
+            request = sem.submit_report(
+                self.session,
+                walmart,
+                store_id=store_id,
+                store_code=code,
+                start=start,
+                end=end,
+                now=now,
+            )
+            self.session.commit()
+            return _Pending(request, work)
+        except Exception as error:
+            self.session.rollback()
+            self._fail_work(run, work, code, "report", sem.error_code(error))
+            return None
+
+    def _wait_reports(
+        self, run: IntegrationSyncRun, walmart: sem.WalmartCall, pending: dict[str, _Pending]
+    ) -> None:
+        deadline = self._clock() + self._report_wait
+        while pending:
+            for code in sorted(pending):
+                item = pending[code]
+                if self._check_one(run, walmart, code, item):
+                    del pending[code]
+            if not pending or self._clock() + timedelta(seconds=self._poll_seconds) > deadline:
+                break
+            self._sleep(self._poll_seconds)
+        for item in pending.values():
+            self._done_work(run, item.work, 0, 0, NOTE_PENDING)
+
+    def _check_one(
+        self, run: IntegrationSyncRun, walmart: sem.WalmartCall, code: str, item: _Pending
+    ) -> bool:
+        """查一次。返回这家店是否已经有结果（下载成功或失败）。"""
+        request = item.request
+        now = self._clock()
+        try:
+            status = sem.check_report(walmart, request, now=now)
+        except Exception as error:
+            self.session.rollback()
+            self._fail_work(run, item.work, code, "report", sem.error_code(error))
+            return True
+        if status in sem.FAILED_STATUSES:
+            request.status = "failed"
+            request.finished_at = now
+            request.error = f"WALMART_SEM_REPORT_{status}"
+            self.session.commit()
+            self._fail_work(run, item.work, code, "report", request.error)
+            return True
+        if status != sem.READY:
+            self.session.commit()
+            return False
+        savepoint = self.session.begin_nested()
+        try:
+            counts = sem.download_report(self.session, walmart, request, now=now)
+            savepoint.commit()
+        except Exception as error:
+            savepoint.rollback()
+            code_text = sem.error_code(error)
+            # 下载或解析失败：这次请求作废，下次运行重新提交；已有数据不动
+            request.status = "failed"
+            request.finished_at = now
+            request.error = code_text
+            self.session.commit()
+            self._fail_work(run, item.work, code, "report", code_text)
+            return True
+        self.session.commit()
+        self._done_work(run, item.work, counts.rows, counts.inserted + counts.updated, None)
+        return True
+
+    # ------------------------------------------------------------------ 运行记录
+
+    def _start_work(
+        self, run: IntegrationSyncRun, code: str, step: str, params: dict[str, object]
+    ) -> IntegrationSyncRunWorkItem:
+        self._ordinal += 1
+        work = IntegrationSyncRunWorkItem(
+            id=uuid4(),
+            run_id=run.id,
+            ordinal=self._ordinal,
+            request_kind=SPEC.request_kind,
+            scope_key=f"{code}:{step}",
+            status="running",
+            attempt_count=1,
+            offset_value=0,
+            length_value=SPEC.default_page_size,
+            request_safe_params=params,
+            started_at=self._clock(),
+        )
+        self.repository.add_work_items([work])
+        run.work_items_total += 1
+        self.session.commit()
+        return work
+
+    def _done_work(
+        self,
+        run: IntegrationSyncRun,
+        work: IntegrationSyncRunWorkItem,
+        seen: int,
+        written: int,
+        note: str | None,
+    ) -> None:
+        work.status = "succeeded"
+        work.response_count = seen
+        work.provider_message = note
+        work.finished_at = self._clock()
+        run.work_items_succeeded += 1
+        run.records_seen += seen
+        run.records_written += written
+        self.session.commit()
+
+    def _fail_work(
+        self,
+        run: IntegrationSyncRun,
+        work: IntegrationSyncRunWorkItem,
+        code: str,
+        step: str,
+        error: str,
+    ) -> None:
+        work.status = "failed"
+        work.error_code = error[:128]
+        work.error_message = "Walmart SEM sync step failed"
+        if error == "WALMART_SEM_RATE_LIMITED":
+            work.http_status = 429
+        work.finished_at = self._clock()
+        run.work_items_failed += 1
+        self._failed.append(f"{code}:{step}:{error}")
+        self.session.commit()
+        logger.warning(
+            "walmart_sem_step_failed run_id=%s store=%s step=%s error_code=%s",
+            run.id,
+            code,
+            step,
+            error,
+        )
+
+    def _finish(self, run: IntegrationSyncRun) -> WalmartSemSyncResult:
+        run.finished_at = self._clock()
+        if self._failed:
+            run.status = "failed"
+            run.error_code = "WALMART_SEM_STORES_FAILED"
+            run.error_message = ("failed: " + ";".join(self._failed))[:2000]
+        else:
+            run.status = "succeeded"
+            run.error_message = (
+                f"stores={run.work_items_total // 2} seen={run.records_seen} "
+                f"written={run.records_written}"
+            )
+        self.session.commit()
+        logger.info(
+            "walmart_sem_sync_finished run_id=%s status=%s failed=%s",
+            run.id,
+            run.status,
+            ",".join(self._failed) or "-",
+        )
+        return WalmartSemSyncResult(run_id=run.id, status=run.status, failed=list(self._failed))
+
+    def _fail_run(self, run: IntegrationSyncRun, error: str) -> WalmartSemSyncResult:
+        run.status = "failed"
+        run.error_code = error[:128]
+        run.error_message = "Walmart SEM sync failed"
+        run.finished_at = self._clock()
+        self.session.commit()
+        logger.warning("walmart_sem_sync_failed run_id=%s error_code=%s", run.id, error)
+        return WalmartSemSyncResult(run_id=run.id, status="failed", failed=[error])

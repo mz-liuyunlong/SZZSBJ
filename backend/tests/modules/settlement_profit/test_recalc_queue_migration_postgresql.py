@@ -21,7 +21,8 @@ def test_downgrade_is_refused_while_periods_are_still_pending() -> None:
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1
     database = create_database(url, "recalcqueue")
     try:
-        upgraded = _alembic(url, database, "head")
+        # 升到 0105 为止（后面的迁移各自测自己的回滚保护）
+        upgraded = _alembic(url, database, QUEUE_0105)
         assert upgraded.returncode == 0, upgraded.stderr
         engine = sa.create_engine(url.set(database=database), hide_parameters=True)
         try:

@@ -1,0 +1,70 @@
+# 沃尔玛 SEM 同步运行手册（PR-SEM-1）
+
+## 做什么
+
+登记在任务中心（数据中心 → 同步任务），接口 `walmart` / `walmartSemAds`。每次运行逐店两步，任务明细里每店两条（`店铺编码:billing`、`店铺编码:report`）：
+
+| 表 | 内容 |
+|---|---|
+| `ods_walmart_sem_billing_records` | SEM 扣费记录：每店每天一笔扣费（负数），返还是正数行 |
+| `ods_walmart_sem_performance_daily` | SEM 效果报表：日期 × 广告活动 × 商品的展示、点击、花费、销售额 |
+| `ods_walmart_sem_report_requests` | 效果报表请求的状态和日期范围（提交 → 下载 / 失败 / 过期） |
+
+走通用签名通道（`call_walmart`，第 4 版协议，和回款对账拉打款额是同一条），生产不用改网关配置。只允许调用四个路径，全部只读：
+
+- `POST /v3/advertising/sem/billing-history`（扣费记录）
+- `POST /v3/reports/reportRequests?reportType=SEM_PERFORMANCE&reportVersion=v1`（提交报表请求；只是生成报表，不改卖家数据）
+- `GET /v3/reports/reportRequests/{requestId}`（查报表状态）
+- `GET /v3/reports/downloadReport?requestId=…`（下载报表 ZIP）
+
+## 一次运行
+
+1. **扣费记录**：每店全量翻页（请求体 `{"page": {"offset": 页码, "limit": 200}}`，`offset` 是页码，从 0 开始）。按「店铺 + 扣费时间」写入；全部拉齐（条数等于接口总数）才把本次没再返回的旧行记 `missing_since`（不删）。
+2. **效果报表**：
+   - 这家店有还在等的请求（6 小时内提交的）：不再提交，接着等它；超过 6 小时的记过期，重新提交。
+   - 上一次提交在 65 分钟内：这次不提交（沃尔玛同类报表每店每小时 1 次），任务明细写明。
+   - 补数据碰上上面两种情况（还有在等的请求、1 小时内提交过）：这一步记失败 `WALMART_SEM_BACKFILL_BUSY`，1 小时后在任务中心对这次运行点「重试」即可（重试沿用原窗口）。
+   - 否则提交新请求。日期范围：定时 / 手动 / 重试 = 最近 35 天到昨天；补数据 = 运行窗口的日期范围（到昨天为止）。
+   - 提交完统一等：每分钟查一次全部在等的请求，READY 就下载写入，ERROR 记失败；最多等 25 分钟（实测生成约 12 分钟），还没好的留给下次运行下载，任务明细写明。
+   - 写入：按「店铺 + 日期 + 广告活动 + 商品 ID」覆盖；请求的日期范围内本次没再出现的旧行记 `missing_since`，范围外的不动。报表为空（"No Content found"）时什么都不改；报表里有范围外的日期则整份拒绝。
+3. 任何一家店任何一步失败，运行记为失败（错误码 `WALMART_SEM_STORES_FAILED`，消息里列出店铺、步骤和错误码），其他店已写入的数据保留。
+
+## 上线步骤（每一步都要负责人批准）
+
+1. 合并并部署 PR-SEM-1（迁移 0106 新建三张表）。
+2. 用服务正在运行的解释器执行 `backend/scripts/bootstrap_walmart_sem_governance.py`（需要授权环境变量，见脚本）。只登记任务，不调沃尔玛；登记后任务是关闭的。
+3. 在任务中心打开这个任务，先手动运行一次，看任务明细和三张表。
+4. 补历史：任务中心「补数据」，窗口填要补的效果报表日期范围（起始日期由 Rocky 定）。每家店一次请求拉整段；和别的运行间隔 1 小时以上，否则会被沃尔玛限流。
+5. 打开定时：建议每天 3 次，cron `17 1,9,17 * * *`（UTC，即上海时间 09:17 / 17:17 / 01:17），任务中心里可以改。
+
+关闭：任务中心关掉任务或定时即可，已拉到的数据保留。
+
+## 检查
+
+```sql
+-- 各店最近一次报表请求
+select distinct on (store_code) store_code, status, walmart_status, requested_at,
+       data_start_date, data_end_date, row_count, error
+from ods_walmart_sem_report_requests order by store_code, requested_at desc;
+
+-- 各店扣费记录条数和最新扣费日期
+select store_code, count(*), max(invoice_date) from ods_walmart_sem_billing_records
+where missing_since is null group by store_code order by store_code;
+```
+
+## 常见错误码
+
+| 码 | 说明 | 处理 |
+|---|---|---|
+| `WALMART_SEM_RATE_LIMITED` | 沃尔玛限流（HTTP 429，沃尔玛码 REQUEST_THRESHOLD_VIOLATED） | 不用处理，下次自动再来 |
+| `WALMART_SEM_HTTP_<码>` | 沃尔玛返回非 2xx（内部错误时是 520） | 连续出现时查这家店的接口权限 |
+| `WALMART_GATEWAY_REJECTED…` | 云函数拒绝 | 查云函数和签名配置 |
+| `WALMART_SEM_REPORT_ERROR` | 沃尔玛生成报表失败 | 下次自动重新提交 |
+| `WALMART_SEM_REPORT_COLUMNS_CHANGED` | 报表列变了 | 停下来改解析，不要硬跑 |
+| `WALMART_SEM_REPORT_OUT_OF_RANGE` | 报表里有请求范围外的日期 | 停下来核对日期筛选写法 |
+| `WALMART_SEM_BILLING_PAGING_MISMATCH` | 翻页参数不再生效 | 停下来核对接口文档 |
+| `WALMART_SEM_CONFIG_DISABLED` | 任务中心里任务没打开 | 按上线步骤打开 |
+
+## 回滚
+
+迁移 0106 只新建这三张表。回滚前会检查：任何一张表有数据就拒绝回滚。确实要回滚：先在任务中心关掉任务，导出数据备份，经负责人确认后再处理。

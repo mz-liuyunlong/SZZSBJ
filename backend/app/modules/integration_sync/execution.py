@@ -74,6 +74,7 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementSyncError,
 )
+from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
 from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
     IntegrationSyncLock,
@@ -83,6 +84,7 @@ from app.modules.integration_sync.models import (
 )
 from app.modules.integration_sync.product_info_runner import ProductInfoOneTimeRunError
 from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.integration_sync.walmart_sem_catalog import WALMART_SEM_PROVIDER
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
@@ -134,6 +136,12 @@ class SyncRunExecutionService:
             and interface.handler_key == FeishuFinanceApprovalSyncHandler.handler_key
         ):
             FeishuFinanceApprovalSyncHandler(self.session).execute(run, interface)
+            return
+        if (
+            run.provider == WALMART_SEM_PROVIDER
+            and interface.handler_key == WalmartSemSyncHandler.handler_key
+        ):
+            WalmartSemSyncHandler(self.session).execute(run, interface)
             return
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
