@@ -410,13 +410,14 @@ def test_billing_missing_rows_are_marked_only_when_complete(session: Session) ->
         session,
         store_id=STORE_A,
         store_code="SYN01",
-        rows=sync.fetch_billing(fake, "SYN01")[0],
+        rows=sync.fetch_billing(fake, "SYN01").rows,
         complete=True,
         now=NOW,
     )
     # 一行金额变了，一行不再返回；没拉齐时不标缺失
     fake.billing["SYN01"] = [billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-11.00")]
-    rows, complete = sync.fetch_billing(fake, "SYN01")
+    fetched = sync.fetch_billing(fake, "SYN01")
+    rows, complete = fetched.rows, fetched.complete
     counts = sync.write_billing(
         session, store_id=STORE_A, store_code="SYN01", rows=rows, complete=False, now=later
     )
@@ -746,8 +747,63 @@ def test_wait_settings_default_to_not_waiting(session: Session) -> None:
 def test_empty_billing_answer_is_not_complete() -> None:
     fake = FakeWalmart()
     fake.billing["SYN01"] = []
-    rows, complete = sync.fetch_billing(fake, "SYN01")
-    assert rows == [] and complete is False
+    fetched = sync.fetch_billing(fake, "SYN01")
+    assert fetched.rows == [] and fetched.total_count == 0 and fetched.complete is False
+
+
+ONE_PAGE = {"pageNo": 0, "pageSize": 200, "totalCount": 1, "totalPages": 1}
+
+
+class ShortBilling(FakeWalmart):
+    """接口报的总数比实际给的行多（模拟没拉完整）。"""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Result:
+        result = super().__call__(*args, **kwargs)
+        if args[2] == p.BILLING_PATH and isinstance(result.data, dict):
+            result.data["pagination"]["totalCount"] += 50
+        return result
+
+
+def test_incomplete_billing_keeps_rows_but_fails_the_step_and_the_run(session: Session) -> None:
+    """拉到 2 条、接口说有 52 条：拉到的照存、不标缺失，这一步和运行都记失败（#381 终审问题一）。"""
+    old = billing_item("2026-11-01T08:00:00.000", "2026-10-30", "-7.00")
+    sync.write_billing(
+        session,
+        store_id=STORE_A,
+        store_code="SYN01",
+        rows=p.parse_billing_page({"data": [old], "pagination": ONE_PAGE}).rows,
+        complete=True,
+        now=NOW,
+    )
+    fake = ShortBilling()
+    fake.billing["SYN01"] = [
+        billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-10.00"),
+        billing_item("2026-11-29T08:30:00.000", "2026-11-27", "-9.00"),
+    ]
+    run, result = execute(session, fake, Clock(NOW), stores={STORE_A: "SYN01"})
+    item = work_items(session, run)["SYN01:billing"]
+    assert (item.status, item.error_code, item.response_count) == (
+        "failed",
+        "WALMART_SEM_BILLING_INCOMPLETE",
+        2,
+    )
+    assert (run.status, run.error_code) == ("failed", "WALMART_SEM_STORES_FAILED")
+    assert result.failed[0] == "SYN01:billing:WALMART_SEM_BILLING_INCOMPLETE"
+    rows = billing_rows(session)
+    assert len(rows) == 3 and all(r.missing_since is None for r in rows)
+
+
+def test_empty_billing_with_existing_rows_fails_without_writing(session: Session) -> None:
+    """接口突然返回 0 条而库里已有记录：不写、不标缺失，记失败；从没有记录的店返回 0 条算正常。"""
+    fake = FakeWalmart()
+    fake.billing["SYN01"] = [billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-10.00")]
+    execute(session, fake, Clock(NOW), stores={STORE_A: "SYN01"})
+    fake.billing["SYN01"] = []
+    run, _ = execute(session, fake, Clock(NOW), stores=CODES)
+    items = work_items(session, run)
+    assert items["SYN01:billing"].error_code == "WALMART_SEM_BILLING_EMPTY_UNEXPECTED"
+    assert items["SYN02:billing"].status == "succeeded"
+    assert [r.missing_since for r in billing_rows(session)] == [None]
 
 
 def test_default_no_wait_with_three_runs_a_day_downloads_every_run(session: Session) -> None:

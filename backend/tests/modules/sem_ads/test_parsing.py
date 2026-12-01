@@ -111,10 +111,19 @@ def test_no_content_report_is_empty() -> None:
     assert report.rows == [] and report.start_date is None
 
 
-def test_report_rows_without_numeric_item_id_are_skipped_and_counted() -> None:
-    text = HEADER + "\n2026-11-02,9001,syn,SYN-SKU-1,,1,0,,0.10,0,\n"
-    report = p.parse_report_csv(text)
-    assert report.rows == [] and report.skipped_rows == 1
+@pytest.mark.parametrize(
+    "line",
+    [
+        "2026-11-02,9001,syn,SYN-SKU-1,,1,0,,0.10,0,",
+        "2026-11-02,9001,syn,SYN-SKU-1,ITEM-X,1,0,,0.10,0,",
+        "2026-11-02,,syn,SYN-SKU-1,90000001,1,0,,0.10,0,",
+    ],
+)
+def test_report_with_any_bad_item_or_campaign_id_is_refused(line: str) -> None:
+    """一行商品 ID / 广告活动 ID 不对，整份报表拒绝，不跳过（#381 终审问题二）。"""
+    good = "2026-11-01,9001,syn,SYN-SKU-1,90000001,1,0,,0.10,0,"
+    with pytest.raises(p.SemParseError, match="WALMART_SEM_REPORT_ROW_INVALID"):
+        p.parse_report_csv(HEADER + "\n" + good + "\n" + line + "\n")
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,8 @@
 一次运行（定时 / 手动 / 重试 / 补数据）逐店两步，每步一条任务明细
 （scope = 店铺编码:billing / 店铺编码:report）：
 1. 扣费记录：全量翻页、写入（sem_ads.sync.fetch_billing / write_billing），每店单独提交。
+   条数和接口总数对不上：拉到的照存、不标缺失，这一步记失败 WALMART_SEM_BILLING_INCOMPLETE；
+   接口返回 0 条而库里已有记录：不写，记失败 WALMART_SEM_BILLING_EMPTY_UNEXPECTED。
 2. 效果报表：
    - 这家店有上一次运行提交、还没下载的请求（未超过 REPORT_EXPIRE）：先查一次，好了就下载
      （明细 店铺编码:report_carry），然后照常提交这次的新请求；还没好就接着等它，这次不提交。
@@ -59,6 +61,8 @@ RATE_WINDOW: Final = timedelta(minutes=65)
 NOTE_PENDING: Final = "报表还没生成，下次同步下载"
 NOTE_RATE: Final = "1 小时内已提交过报表，本次不提交"
 ERR_BACKFILL_BUSY: Final = "WALMART_SEM_BACKFILL_BUSY"
+ERR_BILLING_INCOMPLETE: Final = "WALMART_SEM_BILLING_INCOMPLETE"
+ERR_BILLING_EMPTY: Final = "WALMART_SEM_BILLING_EMPTY_UNEXPECTED"
 DONE: Final = "done"
 WAITING: Final = "waiting"
 CHECK_FAILED: Final = "check_failed"
@@ -207,15 +211,22 @@ class WalmartSemSyncHandler:
     ) -> None:
         work = self._start_work(run, code, "billing", {"store": code, "step": "billing"})
         try:
-            rows, complete = sem.fetch_billing(walmart, code)
+            fetched = sem.fetch_billing(walmart, code)
+            if not fetched.rows and fetched.total_count == 0:
+                # 接口说这家店一条都没有：库里也没有就是真没有；库里有就是接口异常，不写、记失败
+                if sem.has_billing(self.session, store_id=store_id):
+                    raise sem.SemSyncError(ERR_BILLING_EMPTY)
+                self.session.commit()
+                self._done_work(run, work, 0, 0, None)
+                return
             savepoint = self.session.begin_nested()
             try:
                 counts = sem.write_billing(
                     self.session,
                     store_id=store_id,
                     store_code=code,
-                    rows=rows,
-                    complete=complete,
+                    rows=fetched.rows,
+                    complete=fetched.complete,
                     now=self._clock(),
                 )
                 savepoint.commit()
@@ -223,16 +234,18 @@ class WalmartSemSyncHandler:
                 savepoint.rollback()
                 raise
         except Exception as error:
+            self.session.rollback()
             self._fail_work(run, work, code, "billing", sem.error_code(error))
             return
-        note = None
-        if not complete:
-            note = (
-                "扣费记录条数和接口总数不一致，本次不标记缺失行"
-                if rows
-                else "接口没有返回扣费记录，本次不标记缺失行"
-            )
-        self._done_work(run, work, counts.rows, counts.inserted + counts.updated, note)
+        if not fetched.complete:
+            # 没拉齐（#381 终审问题一）：拉到的行照常保存（都是接口原样的记录），不标缺失；
+            # 这一步记失败，运行跟着失败，任务中心可见、可重试
+            work.response_count = counts.rows
+            run.records_seen += counts.rows
+            run.records_written += counts.inserted + counts.updated
+            self._fail_work(run, work, code, "billing", ERR_BILLING_INCOMPLETE)
+            return
+        self._done_work(run, work, counts.rows, counts.inserted + counts.updated, None)
 
     # ------------------------------------------------------------------ 效果报表
 

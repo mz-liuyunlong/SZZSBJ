@@ -221,7 +221,6 @@ class PerformanceRow:
 class PerformanceReport:
     rows: list[PerformanceRow]
     csv_sha256: str
-    skipped_rows: int = 0
 
     @property
     def start_date(self) -> date | None:
@@ -252,7 +251,8 @@ def read_report_csv(zip_bytes: bytes) -> str:
 def parse_report_csv(text: str) -> PerformanceReport:
     """表头必须包含 REPORT_COLUMNS；"No Content found" 提示行 → 空报表。
 
-    商品 ID 不是纯数字的行跳过并计数（实测没有）；数字列格式不对 → 整个报表拒绝。
+    商品 ID 不是纯数字、广告活动 ID 为空、日期或数字列格式不对 → 整份报表拒绝，不写任何数据
+    （#381 终审问题二：跳过会少算花费，还会把范围内对应的旧数据标成缺失）。
     同一日期 × 广告活动 × 商品出现两次 → 拒绝（实测唯一）。
     """
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -263,7 +263,6 @@ def parse_report_csv(text: str) -> PerformanceReport:
         raise SemParseError("WALMART_SEM_REPORT_COLUMNS_CHANGED")
     rows: list[PerformanceRow] = []
     seen: set[tuple[date, str, str]] = set()
-    skipped = 0
     for raw in reader:
         item = {(k or "").strip(): (v or "").strip() for k, v in raw.items()}
         if item.get("Date", "").startswith(NO_CONTENT_PREFIX):
@@ -273,8 +272,7 @@ def parse_report_csv(text: str) -> PerformanceReport:
         item_id = item.get("Item ID", "")
         campaign_id = item.get("Campaign ID", "")
         if not _DIGITS.match(item_id) or not campaign_id:
-            skipped += 1
-            continue
+            raise SemParseError("WALMART_SEM_REPORT_ROW_INVALID")
         try:
             report_date = date.fromisoformat(item["Date"])
         except ValueError:
@@ -300,7 +298,7 @@ def parse_report_csv(text: str) -> PerformanceReport:
             raise SemParseError("WALMART_SEM_REPORT_DUPLICATE_ROW")
         seen.add(row.key)
         rows.append(row)
-    return PerformanceReport(rows=rows, csv_sha256=digest, skipped_rows=skipped)
+    return PerformanceReport(rows=rows, csv_sha256=digest)
 
 
 def request_id_of(payload: Any) -> str | None:

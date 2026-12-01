@@ -120,11 +120,23 @@ class WriteCounts:
 # --------------------------------------------------------------------------- 扣费记录
 
 
-def fetch_billing(walmart: WalmartCall, store_code: str) -> tuple[list[BillingRow], bool]:
-    """翻完所有页。返回 (行, 是否拉齐)；拉齐 = 有行且行数等于 totalCount。
+@dataclass(slots=True)
+class BillingFetch:
+    rows: list[BillingRow]
+    total_count: int
+
+    @property
+    def complete(self) -> bool:
+        """拉齐 = 有行且行数等于接口给的总数（0 条不算拉齐：不当作"全部历史都没了"）。"""
+        return bool(self.rows) and len(self.rows) == self.total_count
+
+
+def fetch_billing(walmart: WalmartCall, store_code: str) -> BillingFetch:
+    """翻完所有页。
 
     请求体 {"page": {"offset": 页码, "limit": 200}}（offset 实测是页码）。返回的页码和请求的
-    不一致说明翻页参数不再生效，整店拒绝。扣费时间重复也拒绝（实测全量无重复）。"""
+    不一致说明翻页参数不再生效，整店拒绝。扣费时间重复也拒绝（实测全量无重复）。
+    是否拉齐由调用方看 complete：没拉齐不能算成功（#381 终审问题一）。"""
     rows: list[BillingRow] = []
     total_count = 0
     for page_no in range(MAX_BILLING_PAGES):
@@ -140,8 +152,21 @@ def fetch_billing(walmart: WalmartCall, store_code: str) -> tuple[list[BillingRo
         raise SemSyncError("WALMART_SEM_BILLING_TOO_MANY_PAGES")
     if len({r.invoice_at for r in rows}) != len(rows):
         raise SemSyncError("WALMART_SEM_BILLING_DUPLICATE_ROW")
-    # 接口偶发返回 0 条时不当作"全部历史都没了"去标缺失（#381 审核 P3-5）
-    return rows, bool(rows) and len(rows) == total_count
+    return BillingFetch(rows=rows, total_count=total_count)
+
+
+def has_billing(session: Session, *, store_id: str, source_ref: str = SOURCE_REF) -> bool:
+    return (
+        session.scalar(
+            select(WalmartSemBillingRecord.id)
+            .where(
+                WalmartSemBillingRecord.source_account_ref == source_ref,
+                WalmartSemBillingRecord.store_id == store_id,
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def write_billing(
