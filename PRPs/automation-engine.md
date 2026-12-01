@@ -176,7 +176,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T01.01 设计与批准 — IN_PROGRESS；交付/验收：本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED
 - [ ] T01.02 契约与扩展 ABI — TESTING；交付/验收：RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25
 - [ ] T01.03 数据源及能力调查 — IN_PROGRESS；交付/验收：AUTO-PRP-03 B01–B24 各源调查与批准计划、IAM/通道复用清单；待批准源保持 BLOCKED
-- [ ] T01.04 执行计划及安全预算 — PLANNED；交付/验收：各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收
+- [ ] T01.04 执行计划及安全预算 — TESTING；交付/验收：各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收
 
 ### T02 数据库基础设施（0/4）
 - [ ] T02.01 存储模型和迁移 — PLANNED；交付/验收：AUTO-PRP-02 29表逻辑落点最终核实；DDL additive、FK/check/index、空与非空回退；A18
@@ -339,3 +339,7 @@ Task ID：T04.02；主执行角色：后端工程师；起始基线 `6ce395e`；
 Task ID：T06.01；主执行角色：后端工程师；起始基线 `db4ba26`。本批 exact allowlist：`backend/app/modules/automation/semantic_validation.py`、`backend/tests/modules/automation/test_automation_semantic_validation.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。仅验证已准入的 catalog/source 快照内的字段、指标和函数表达式；调用方必须提供字段权限验证器，缺少验证器一律拒绝；未实现的 relation/aggregate/list 操作一律拒绝。验收条件：合成合法条件可推导布尔类型；未知/越权字段、混币、非布尔条件拒绝；指标嵌套不能绕开字段权限；无 SQL、IO、生产数据或外发。完整 IAM scope、真实 provider、关系/聚合成本及可执行计划仍受前置任务和 D01–D09 门禁限制，不能视为已实现的规则发布。自动化隔离测试 118 passed；现有锁定 Python 3.13 虚拟环境直接运行的完整后端检查 4317 passed / 508 skipped / 3 既有 warnings，Ruff 1283 files、应用导入及 rule-pack PASS。`ci-preflight.sh backend` 包装器在本沙箱无法写入 `~/.cache/uv`，其 `uv sync --frozen` 未执行；本批未声称该命令通过。最新 CI 待提交后核。当前仅局部组件 TESTING，正式进度仍 0/72。
 
 后续独立补强：同一离线组件增加整份 RuleSpec 的 scope、主条件、恢复条件、每个分支条件与 detection_grain 字段检查。测试验证不能利用未检查分支或未知检测键绕开权限；自动化隔离测试 120 passed，完整后端 4319 passed / 508 skipped / 3 既有 warnings，Ruff 和应用导入通过；远端 CI 待本提交核验。此检查仍非完整发布许可。
+
+## 27. T01.04 静态执行成本切片（2026-12-01）
+
+Task ID：T01.04；主执行角色：架构师/后端工程师；起始基线 `1805d1d`。exact allowlist：`backend/app/modules/automation/static_budget.py`、`backend/tests/modules/automation/test_automation_static_budget.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。仅统计作用范围、条件和各分支的 AST 节点、函数 max_cost 与指标递归展开；未知版本拒绝，指标递归依赖必须先由注册组件校验。D06 配额制度尚未批准，因此调用方必须显式传入受权威验证器确认的成本上限；缺失上限、验证器或批准即拒绝，不采用建议值当正式政策。合成测试覆盖精确计数、传递指标、缺失版本与无批准上限；自动化隔离测试 123 passed、现有锁定 Python 3.13 虚拟环境完整后端 4322 passed / 508 skipped / 3 既有 warnings，Ruff 1285 files、应用导入和 rule-pack PASS。该成本不包含来源 scan、跨源 fanout、查询耗时、消息配额或实际 SLA，不能独立授权规则发布。完整 T01.04 仍缺各任务最终 allowlist、配额/保留期/SLA/审计和 owner 签收，状态 TESTING，正式进度仍 0/72。
