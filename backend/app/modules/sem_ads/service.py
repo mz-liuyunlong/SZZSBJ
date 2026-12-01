@@ -293,11 +293,17 @@ class CampaignPage:
     fx_missing_months: list[str]
 
 
+def _like(value: str) -> str:
+    """包含匹配；用户输入里的 % _ \\ 当普通字符（#381 审核 P3-2）。"""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _owner_keys(pattern: str) -> Any:
     """负责人包含 pattern 的 (店铺, 归一化 msku)：产品管理负责人或 Listing 负责人。"""
     listing = ListingManagementCurrentMart
     product = LingxingSkuProductInfoCurrent
-    like = f"%{pattern}%"
+    like = _like(pattern)
     return (
         select(listing.store_id, func.lower(func.btrim(listing.msku)))
         .outerjoin(
@@ -309,7 +315,10 @@ def _owner_keys(pattern: str) -> Any:
         )
         .where(
             listing.source_account_ref == SOURCE_REF,
-            or_(product.owner_name.ilike(like), listing.owner_ref.ilike(like)),
+            or_(
+                product.owner_name.ilike(like, escape="\\"),
+                listing.owner_ref.ilike(like, escape="\\"),
+            ),
         )
     )
 
@@ -346,7 +355,9 @@ def campaign_page(
         conditions.append(perf.store_id.in_(store_ids))
     if campaign:
         value = campaign.strip()
-        conditions.append(or_(perf.campaign_id == value, perf.campaign_name.ilike(f"%{value}%")))
+        conditions.append(
+            or_(perf.campaign_id == value, perf.campaign_name.ilike(_like(value), escape="\\"))
+        )
     if sku_or_item:
         value = sku_or_item.strip()
         conditions.append(

@@ -1,0 +1,342 @@
+"""SEM 页面查询（sem_ads.service）口径（#381 审核 P2-2）：
+归桶、逐月汇率、店铺名、商品匹配、筛选、排序分页。
+
+合成数据，日期放在 2031 年，避开测试库里可能已有的数据。没配测试库时跳过。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
+
+from app.core.config import Settings, SettingsError, get_test_database_url
+from app.modules.data_pages.models import LingxingStoreDimension, ListingManagementCurrentMart
+from app.modules.data_pages.store_names import store_names
+from app.modules.fx_rates.models import LingxingFxRate
+from app.modules.sem_ads import service
+from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
+from app.modules.walmart_bills.models import WalmartBillLine
+
+ACCOUNT = "primary"
+STORE_A = "990000000000000101"
+STORE_B = "990000000000000102"
+NOW = datetime(2031, 3, 1, tzinfo=UTC)
+SEM = ("Campaigns", "SEM Marketing", "SEM Marketing Fee")
+
+
+@pytest.fixture
+def session() -> Iterator[Session]:
+    try:
+        url = get_test_database_url(Settings())  # type: ignore[call-arg]
+    except (SettingsError, ValidationError):
+        pytest.skip("isolated PostgreSQL test database is not configured")
+    engine = create_engine(url, poolclass=NullPool, hide_parameters=True)
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        with Session(bind=connection, join_transaction_mode="create_savepoint") as db:
+            yield db
+        transaction.rollback()
+    engine.dispose()
+
+
+def bill_line(
+    session: Session,
+    day: str,
+    amount: str,
+    *,
+    store: str = STORE_A,
+    kind: tuple[str, str, str] = SEM,
+    missing: bool = False,
+) -> None:
+    posted = date.fromisoformat(day)
+    index = len(session.new) + 1
+    session.add(
+        WalmartBillLine(
+            source_account_ref=ACCOUNT,
+            store_id=store,
+            line_key=f"syn-{day}-{amount}-{index}",
+            lx_line_id=str(index),
+            report_key="syn-report",
+            report_date=posted,
+            posted_at=datetime(posted.year, posted.month, posted.day),
+            posted_date=posted,
+            transaction_type=kind[0],
+            transaction_description=kind[1],
+            amount_type=kind[2],
+            amount=Decimal(amount),
+            currency_code="USD",
+            delete_flag=0,
+            row_hash=f"h-{day}-{amount}-{index}",
+            first_seen_at=NOW,
+            last_seen_at=NOW,
+            missing_since=NOW if missing else None,
+        )
+    )
+
+
+def api_record(session: Session, day: str, amount: str, *, store: str = STORE_A) -> None:
+    invoice = date.fromisoformat(day)
+    session.add(
+        WalmartSemBillingRecord(
+            source_account_ref=ACCOUNT,
+            store_id=store,
+            store_code="SYN01" if store == STORE_A else "SYN02",
+            invoice_at=datetime(invoice.year, invoice.month, invoice.day, 8, len(session.new)),
+            invoice_date=invoice,
+            billing_date_from=invoice,
+            billing_date_to=invoice,
+            amount=Decimal(amount),
+            kind="refund" if Decimal(amount) > 0 else "charge",
+            currency_code="USD",
+            status="SUCCESS",
+            payment_mode="SETTLEMENT",
+            row_hash=f"h{len(session.new)}",
+            first_seen_at=NOW,
+            last_seen_at=NOW,
+        )
+    )
+
+
+def perf(
+    session: Session,
+    day: str,
+    campaign: str,
+    item: str,
+    sku: str,
+    spend: str,
+    *,
+    missing: bool = False,
+) -> None:
+    session.add(
+        WalmartSemPerformanceDaily(
+            source_account_ref=ACCOUNT,
+            store_id=STORE_A,
+            store_code="SYN01",
+            report_date=date.fromisoformat(day),
+            campaign_id=campaign,
+            campaign_name=f"syn-campaign-{campaign}",
+            sku=sku,
+            item_id=item,
+            impressions=100,
+            clicks=4,
+            ad_spend=Decimal(spend),
+            sales=Decimal(spend) * 3,
+            row_hash=f"h-{day}-{campaign}-{item}",
+            first_seen_at=NOW,
+            last_seen_at=NOW,
+            missing_since=NOW if missing else None,
+        )
+    )
+
+
+def store_dim(session: Session, store: str, name: str) -> None:
+    session.add(
+        LingxingStoreDimension(
+            source_account_ref=ACCOUNT,
+            platform_code_raw="walmart",
+            store_id=store,
+            store_name=name,
+            synced_at=NOW,
+        )
+    )
+
+
+def seed_billing(session: Session) -> None:
+    bill_line(session, "2031-01-31", "-10.00")
+    bill_line(session, "2031-02-01", "-5.00")
+    bill_line(session, "2031-02-01", "2.00")
+    bill_line(session, "2031-02-01", "-99.00", missing=True)  # 已缺失：不算
+    bill_line(session, "2031-02-01", "50.00", kind=("Sale", "Purchase", "Product Price"))
+    api_record(session, "2031-01-31", "-10.00")
+    api_record(session, "2031-02-02", "2.00")
+    api_record(session, "2031-02-03", "-1.00", store=STORE_B)
+    store_dim(session, STORE_A, "SYN01-合成店")
+    session.flush()
+
+
+def rows_by(summary: service.BillingSummary) -> dict[tuple[date, str], service.BillingSummaryRow]:
+    return {(r.period, r.store_id): r for r in summary.rows}
+
+
+def summary(session: Session, granularity: Any, currency: Any = "USD") -> service.BillingSummary:
+    return service.billing_summary(
+        session,
+        granularity=granularity,
+        start=date(2031, 1, 1),
+        end=date(2031, 2, 28),
+        currency=currency,
+        store_ids=[STORE_A, STORE_B],
+    )
+
+
+def test_billing_day_buckets_use_posted_date_and_invoice_date(session: Session) -> None:
+    seed_billing(session)
+    rows = rows_by(summary(session, "day"))
+    jan31 = rows[(date(2031, 1, 31), STORE_A)]
+    assert (jan31.bill_charge, jan31.api_charge, jan31.charge_diff) == (
+        Decimal("-10.00"),
+        Decimal("-10.00"),
+        Decimal("0"),
+    )
+    feb1 = rows[(date(2031, 2, 1), STORE_A)]
+    assert (feb1.bill_charge, feb1.bill_refund, feb1.bill_net) == (
+        Decimal("-5.00"),
+        Decimal("2.00"),
+        Decimal("-3.00"),
+    )
+    assert feb1.api_refund == 0 and feb1.refund_diff == Decimal("2.00")
+    feb2 = rows[(date(2031, 2, 2), STORE_A)]
+    assert (feb2.bill_refund, feb2.api_refund, feb2.refund_diff) == (0, Decimal("2.00"), -2)
+    # 店铺名只从维表取：A 有名，B 维表里没有 → 空
+    assert feb1.store_name == "SYN01-合成店"
+    assert rows[(date(2031, 2, 3), STORE_B)].store_name is None
+
+
+def test_billing_month_and_week_buckets(session: Session) -> None:
+    seed_billing(session)
+    month = rows_by(summary(session, "month"))
+    feb = month[(date(2031, 2, 1), STORE_A)]
+    assert (feb.bill_charge, feb.bill_refund, feb.api_refund, feb.refund_diff) == (
+        Decimal("-5.00"),
+        Decimal("2.00"),
+        Decimal("2.00"),
+        Decimal("0"),
+    )
+    assert month[(date(2031, 1, 1), STORE_A)].bill_charge == Decimal("-10.00")
+    # 周从周一开始：01-31（五）、02-01（六）、02-02（日）同属 01-27 那一周；02-03（一）是下一周
+    week = rows_by(summary(session, "week"))
+    assert set(week) == {(date(2031, 1, 27), STORE_A), (date(2031, 2, 3), STORE_B)}
+    first = week[(date(2031, 1, 27), STORE_A)]
+    assert (first.bill_charge, first.api_charge, first.api_refund) == (
+        Decimal("-15.00"),
+        Decimal("-10.00"),
+        Decimal("2.00"),
+    )
+
+
+def test_cny_uses_each_months_rate_and_lists_missing_months(session: Session) -> None:
+    seed_billing(session)
+    session.add(
+        LingxingFxRate(
+            rate_month="2031-01", currency_code="USD", my_rate=Decimal("7"), source="seed"
+        )
+    )
+    session.flush()
+    result = summary(session, "month", "CNY")
+    rows = rows_by(result)
+    assert rows[(date(2031, 1, 1), STORE_A)].bill_charge == Decimal("-70.00")
+    feb = rows[(date(2031, 2, 1), STORE_A)]
+    assert feb.bill_charge is None and feb.bill_net is None and feb.charge_diff is None
+    assert result.fx_missing_months == ["2031-02"]
+    assert result.totals is not None and result.totals.bill_charge is None
+    usd = summary(session, "month")
+    assert usd.fx_missing_months == []
+    assert usd.totals is not None and usd.totals.bill_charge == Decimal("-15.00")
+
+
+def test_store_names_come_only_from_the_store_dimension(session: Session) -> None:
+    store_dim(session, STORE_A, "SYN01-合成店")
+    session.flush()
+    assert store_names(session, [STORE_A, STORE_B, ""]) == {STORE_A: "SYN01-合成店"}
+
+
+def seed_campaigns(session: Session) -> None:
+    perf(session, "2031-01-10", "9001", "90000001", "SYN-SKU-1", "3.00")
+    perf(session, "2031-01-10", "9001", "90000002", "SYN-SKU-2", "1.00")
+    perf(session, "2031-01-10", "9002", "90000001", "SYN-SKU-1", "5.00")
+    perf(session, "2031-01-10", "9003", "90000001", "SYN-SKU-1", "100.00", missing=True)
+    perf(session, "2031-01-11", "9001", "90000001", "SYN-SKU-1", "2.00")
+    session.add(
+        ListingManagementCurrentMart(
+            source_account_ref=ACCOUNT,
+            store_id=STORE_A,
+            item_id="90000001",
+            msku=" syn-sku-1",
+            local_sku="LOC-SYN-1",
+            owner_ref="listing-owner",
+            tags_json=[],
+            calculated_at=NOW,
+        )
+    )
+    store_dim(session, STORE_A, "SYN01-合成店")
+    session.flush()
+
+
+def page(session: Session, **kwargs: Any) -> service.CampaignPage:
+    return service.campaign_page(
+        session,
+        granularity="day",
+        start=date(2031, 1, 1),
+        end=date(2031, 1, 31),
+        store_ids=[STORE_A],
+        **kwargs,
+    )
+
+
+def test_campaigns_sort_page_and_exclude_missing_rows(session: Session) -> None:
+    seed_campaigns(session)
+    first = page(session, page=1, page_size=2)
+    assert first.total == 3
+    assert [(r.period, r.campaign_id) for r in first.rows] == [
+        (date(2031, 1, 11), "9001"),
+        (date(2031, 1, 10), "9002"),
+    ]
+    assert first.totals.ad_spend == Decimal("11.00")
+    second = page(session, page=2, page_size=2)
+    assert [(r.period, r.campaign_id) for r in second.rows] == [(date(2031, 1, 10), "9001")]
+    row = second.rows[0]
+    assert row.metrics.ad_spend == Decimal("4.00") and row.store_name == "SYN01-合成店"
+    assert row.metrics.ctr == Decimal("0.0400") and row.metrics.roas == Decimal("3.0000")
+    assert [i.item_id for i in row.sorted_items()] == ["90000001", "90000002"]
+
+
+def test_items_get_local_sku_product_name_and_owner(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_campaigns(session)
+    monkeypatch.setattr(
+        service,
+        "_product_names",
+        lambda _session, skus: {"LOC-SYN-1": "合成品名"} if "LOC-SYN-1" in set(skus) else {},
+    )
+    row = page(session, page=2, page_size=2).rows[0]
+    matched, unmatched = row.sorted_items()
+    assert (matched.local_sku, matched.product_name, matched.owner) == (
+        "LOC-SYN-1",
+        "合成品名",
+        "listing-owner",
+    )
+    assert (unmatched.local_sku, unmatched.product_name, unmatched.owner) == (None, None, None)
+    # 产品资料有负责人时优先于 Listing 负责人
+    real = service.load_store_listings
+
+    def with_info_owner(session: Session, **kwargs: Any) -> Any:
+        index = real(session, **kwargs)
+        index.owners["LOC-SYN-1"] = "info-owner"
+        return index
+
+    monkeypatch.setattr(service, "load_store_listings", with_info_owner)
+    row = page(session, page=2, page_size=2).rows[0]
+    assert row.sorted_items()[0].owner == "info-owner"
+
+
+def test_campaign_filters(session: Session) -> None:
+    seed_campaigns(session)
+    by_owner = page(session, owner="listing-own")
+    assert {i for r in by_owner.rows for i in r.items} == {"90000001"}
+    assert by_owner.total == 3
+    by_sku = page(session, sku_or_item="syn-sku-2")
+    assert [(r.campaign_id, list(r.items)) for r in by_sku.rows] == [("9001", ["90000002"])]
+    by_campaign = page(session, campaign="campaign-9002")
+    assert [r.campaign_id for r in by_campaign.rows] == ["9002"]
+    # % 当普通字符，不是"匹配全部"
+    assert page(session, campaign="%").total == 0
+    assert page(session, owner="%").total == 0

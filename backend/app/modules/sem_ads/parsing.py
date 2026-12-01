@@ -239,10 +239,12 @@ def read_report_csv(zip_bytes: bytes) -> str:
             names = [n for n in archive.namelist() if n.lower().endswith(".csv")]
             if not names:
                 raise SemParseError("WALMART_SEM_REPORT_EMPTY_ZIP")
-            info = archive.getinfo(names[0])
-            if info.file_size > MAX_CSV_BYTES:
+            # ZIP 头里的大小可以不真实：流式读，读到上限多一个字节就拒绝（#381 审核 P3-1）
+            with archive.open(names[0]) as handle:
+                raw = handle.read(MAX_CSV_BYTES + 1)
+            if len(raw) > MAX_CSV_BYTES:
                 raise SemParseError("WALMART_SEM_REPORT_TOO_LARGE")
-            return archive.read(names[0]).decode("utf-8-sig")
+            return raw.decode("utf-8-sig")
     except (zipfile.BadZipFile, UnicodeDecodeError):
         raise SemParseError("WALMART_SEM_REPORT_INVALID_ZIP") from None
 

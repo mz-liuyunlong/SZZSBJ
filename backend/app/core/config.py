@@ -192,6 +192,20 @@ class Settings(BaseSettings):
         le=31,
         validation_alias="WFS_DETECT_SETTLEMENT_LAG_DAYS",
     )
+    # 沃尔玛 SEM 同步（#381 审核 P2-3）：一次运行里最多等效果报表生成多少分钟、多久查一次。
+    # 0 = 不在任务里等，报表留给下一次运行下载（不占后台任务名额）。实测生成约 12 分钟。
+    walmart_sem_report_wait_minutes: int = Field(
+        default=0,
+        ge=0,
+        le=30,
+        validation_alias="WALMART_SEM_REPORT_WAIT_MINUTES",
+    )
+    walmart_sem_poll_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=300,
+        validation_alias="WALMART_SEM_POLL_SECONDS",
+    )
     wfs_detect_min_sample_units: int = Field(
         default=10,
         ge=1,

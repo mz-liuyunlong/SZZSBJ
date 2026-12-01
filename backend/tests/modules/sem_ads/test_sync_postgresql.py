@@ -22,13 +22,16 @@ from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
 from app.modules.integration_sync.catalog import IntegrationCatalogService
+from app.modules.integration_sync.execution import SyncRunExecutionService
 from app.modules.integration_sync.handlers import walmart_sem_sync as handler_module
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
 from app.modules.integration_sync.models import (
     IntegrationInterface,
+    IntegrationSyncLock,
     IntegrationSyncRun,
     IntegrationSyncRunWorkItem,
 )
+from app.modules.integration_sync.product_info_runner import ProductInfoOneTimeRunError
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
@@ -240,7 +243,9 @@ def make_run(
     *,
     enabled: bool = True,
     window: tuple[datetime, datetime] | None = None,
+    status: str = "running",
 ) -> tuple[IntegrationSyncRun, IntegrationInterface]:
+    """默认造一条已在 running 的运行（执行层拿到租约后才调处理器）。"""
     IntegrationCatalogService(session).bootstrap_walmart_sem_governance()
     repository = IntegrationSyncRepository(session)
     interface = repository.get_interface_by_key(
@@ -257,7 +262,8 @@ def make_run(
         interface_key=WALMART_SEM_SYNC_SPEC.interface_key,
         source_account_ref=WALMART_SEM_SOURCE_REF,
         trigger_type=trigger,
-        status="queued",
+        status=status,
+        started_at=NOW if status == "running" else None,
         idempotency_key=f"test:{uuid4()}",
         requested_by="test",
         request_id="req",
@@ -613,3 +619,124 @@ def test_backfill_does_not_take_over_a_pending_or_recent_request(session: Sessio
     )
     assert fake.report_bodies("SYN01")[-1] == p.report_body(date(2026, 4, 1), date(2026, 10, 31))
     assert retry.status == "succeeded"
+
+
+# --------------------------------------------------------------------------- 租约（#381 审核 P2-1）
+
+
+def _production_fakes(monkeypatch: pytest.MonkeyPatch, fake: FakeWalmart) -> None:
+    monkeypatch.setattr(sync, "production_call", lambda: fake)
+    monkeypatch.setattr(sync, "production_store_codes", lambda environ=None: {STORE_A: "SYN01"})
+    # 测试里业务事务不提交，独立 session 续租看不到锁；这里只验证执行层的拿锁 / 回收
+    monkeypatch.setattr(
+        SyncRunExecutionService, "_heartbeat_data_pages_lock", staticmethod(lambda run_id: None)
+    )
+
+
+def test_execution_takes_the_lease_runs_and_releases_it(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-a"]}
+    _production_fakes(monkeypatch, fake)
+    run, _ = make_run(session, "manual", status="queued")
+    SyncRunExecutionService(session).execute(run.id)
+    session.refresh(run)
+    assert run.status == "succeeded"
+    assert set(work_items(session, run)) == {"SYN01:billing", "SYN01:report"}
+    locks = session.scalars(
+        select(IntegrationSyncLock).where(IntegrationSyncLock.run_id == run.id)
+    ).all()
+    assert locks == []
+
+
+def test_run_left_running_by_a_killed_worker_does_not_block_the_next_run(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-a"]}
+    _production_fakes(monkeypatch, fake)
+    stale, _ = make_run(session, "schedule")
+    expired = datetime.now(UTC) - timedelta(minutes=30)
+    session.add(
+        IntegrationSyncLock(
+            id=uuid4(),
+            provider=WALMART_SEM_PROVIDER,
+            interface_key=WALMART_SEM_SYNC_SPEC.interface_key,
+            run_id=stale.id,
+            lock_token_hash="0" * 64,
+            acquired_at=expired,
+            heartbeat_at=expired,
+            expires_at=expired,
+        )
+    )
+    session.flush()
+    run, _ = make_run(session, "manual", status="queued")
+    SyncRunExecutionService(session).execute(run.id)
+    session.refresh(stale)
+    session.refresh(run)
+    assert (stale.status, stale.error_code) == ("failed", "SYNC_LOCK_LEASE_EXPIRED")
+    assert run.status == "succeeded"
+
+
+def test_lost_lease_stops_without_writing_more(session: Session) -> None:
+    fake = FakeWalmart()
+    calls = {"n": 0}
+
+    def heartbeat() -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+
+    run, interface = make_run(session)
+    handler = WalmartSemSyncHandler(
+        session, walmart=fake, store_codes=CODES, heartbeat=heartbeat, report_wait=timedelta(0)
+    )
+    with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+        handler.execute(run, interface)
+    # 第一家店扣费做完；第二家店开始前续租失败，之后什么都没写
+    assert set(work_items(session, run)) == {"SYN01:billing"}
+    assert run.status == "running"
+
+
+def test_unexpected_error_fails_the_run(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(WalmartSemSyncHandler, "_billing", boom)
+    run, result = execute(session, FakeWalmart(), Clock(NOW))
+    assert (result.status, run.status, run.error_code) == (
+        "failed",
+        "failed",
+        "WALMART_SEM_UNEXPECTED_ERROR",
+    )
+
+
+def test_wait_settings_default_to_not_waiting(session: Session) -> None:
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-a"]}
+    fake.status = {"req-a": ["INPROGRESS"]}
+    clock = Clock(NOW)
+    run, interface = make_run(session)
+    handler = WalmartSemSyncHandler(
+        session, walmart=fake, store_codes={STORE_A: "SYN01"}, clock=clock, sleep=clock.sleep
+    )
+    handler.execute(run, interface)
+    assert clock.sleeps == 0
+    item = work_items(session, run)["SYN01:report"]
+    assert item.provider_message == handler_module.NOTE_PENDING
+    # 接着等的运行：明细写实际要下载的范围
+    clock.now += timedelta(hours=2)
+    run2, interface2 = make_run(session)
+    WalmartSemSyncHandler(
+        session, walmart=fake, store_codes={STORE_A: "SYN01"}, clock=clock, sleep=clock.sleep
+    ).execute(run2, interface2)
+    params = work_items(session, run2)["SYN01:report"].request_safe_params
+    assert params["continued"] is True and params["from"] == ROLLING_START.isoformat()
+
+
+def test_empty_billing_answer_is_not_complete() -> None:
+    fake = FakeWalmart()
+    fake.billing["SYN01"] = []
+    rows, complete = sync.fetch_billing(fake, "SYN01")
+    assert rows == [] and complete is False

@@ -8,8 +8,12 @@
    - 否则提交新请求。日期范围：补数据 = 运行窗口（到昨天为止）；其他 = 最近 ROLLING_DAYS 天到昨天。
      上一次提交在 RATE_WINDOW 内（沃尔玛同类报表每店每小时 1 次）就这次不提交，明细写明原因；
      补数据碰上这两种情况记失败（WALMART_SEM_BACKFILL_BUSY），1 小时后在任务中心「重试」即可。
-   - 提交完统一等：每 POLL_SECONDS 查一次全部在等的请求，READY 就下载写入（每店单独提交），
-     ERROR 记失败；最多等 REPORT_WAIT，还没好的留给下次运行下载（明细写明）。
+   - 提交完统一等：每 poll_seconds 查一次全部在等的请求，READY 就下载写入（每店单独提交），
+     ERROR 记失败；最多等 report_wait，还没好的留给下次运行下载（明细写明）。等待时间和轮询间隔
+     是配置项（settings.walmart_sem_report_wait_minutes / walmart_sem_poll_seconds，
+     #381 审核 P2-3）。
+运行走任务中心标准租约（execution.py 拿锁、置 running；#381 审核 P2-1）：每店每步开始前、等报表的
+每一轮都续租；续租失败（锁已被回收）立即停下，不再写库，由执行层把运行记失败。
 任何一家店任何一步失败，运行记为失败（错误码 WALMART_SEM_STORES_FAILED，消息列出店铺和错误码），
 其他店已写入的数据保留。只记稳定错误码和条数，不记金额、凭据。
 """
@@ -24,9 +28,9 @@ from datetime import date, datetime, timedelta
 from typing import Final
 from uuid import uuid4
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.modules.integration_sync.models import (
     IntegrationInterface,
     IntegrationSyncRun,
@@ -47,8 +51,6 @@ EXECUTABLE_TRIGGERS: Final = frozenset({"manual", "schedule", "retry", "backfill
 ROLLING_DAYS: Final = 35
 REPORT_EXPIRE: Final = timedelta(hours=6)
 RATE_WINDOW: Final = timedelta(minutes=65)
-POLL_SECONDS: Final = 60
-REPORT_WAIT: Final = timedelta(minutes=25)
 NOTE_PENDING: Final = "报表还没生成，下次同步下载"
 NOTE_RATE: Final = "1 小时内已提交过报表，本次不提交"
 ERR_BACKFILL_BUSY: Final = "WALMART_SEM_BACKFILL_BUSY"
@@ -56,6 +58,14 @@ ERR_BACKFILL_BUSY: Final = "WALMART_SEM_BACKFILL_BUSY"
 
 class WalmartSemSyncError(RuntimeError):
     """args[0] 是稳定错误码。"""
+
+
+class _LeaseLost(Exception):
+    """续租失败：原异常在 __cause__，原样交给执行层。"""
+
+
+def _no_heartbeat() -> None:
+    return None
 
 
 @dataclass(slots=True)
@@ -71,6 +81,10 @@ class _Pending:
     work: IntegrationSyncRunWorkItem
 
 
+def _iso(value: date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
 class WalmartSemSyncHandler:
     handler_key = SPEC.handler_key
 
@@ -80,10 +94,11 @@ class WalmartSemSyncHandler:
         *,
         walmart: sem.WalmartCall | None = None,
         store_codes: Mapping[str, str] | None = None,
+        heartbeat: Callable[[], None] = _no_heartbeat,
         clock: Callable[[], datetime] = sem.utc_now,
         sleep: Callable[[float], None] = time.sleep,
-        poll_seconds: float = POLL_SECONDS,
-        report_wait: timedelta = REPORT_WAIT,
+        poll_seconds: float | None = None,
+        report_wait: timedelta | None = None,
     ) -> None:
         self.session = session
         self.repository = IntegrationSyncRepository(session)
@@ -91,6 +106,13 @@ class WalmartSemSyncHandler:
         self._store_codes = store_codes
         self._clock = clock
         self._sleep = sleep
+        self._heartbeat = heartbeat
+        if poll_seconds is None or report_wait is None:
+            settings = get_settings()
+            if poll_seconds is None:
+                poll_seconds = settings.walmart_sem_poll_seconds
+            if report_wait is None:
+                report_wait = timedelta(minutes=settings.walmart_sem_report_wait_minutes)
         self._poll_seconds = poll_seconds
         self._report_wait = report_wait
         self._ordinal = 0
@@ -112,22 +134,14 @@ class WalmartSemSyncHandler:
         except Exception as error:
             return self._fail_run(run, sem.error_code(error))
         try:
-            run.status = "running"
-            run.started_at = self._clock()
-            self.session.commit()
-        except IntegrityError:
-            self.session.rollback()
-            recovered = self.repository.get_run_for_update(run.id)
-            if recovered is None:
-                raise WalmartSemSyncError("WALMART_SEM_RUN_MISSING") from None
-            return self._fail_run(recovered, "WALMART_SEM_ALREADY_RUNNING")
-        try:
             ordered = sorted(stores.items(), key=lambda item: item[1])
             start, end = self._report_range(run)
             for store_id, code in ordered:
+                self._beat()
                 self._billing(run, walmart, store_id, code)
             pending: dict[str, _Pending] = {}
             for store_id, code in ordered:
+                self._beat()
                 waiting = self._report_start(
                     run, walmart, store_id, code, start, end, backfill=run.window_start is not None
                 )
@@ -135,15 +149,27 @@ class WalmartSemSyncHandler:
                     pending[code] = waiting
             self._wait_reports(run, walmart, pending)
             return self._finish(run)
+        except _LeaseLost as lost:
+            # 锁已被回收：不再写库，原异常交给执行层（执行层把还在 running 的运行记失败）
+            self.session.rollback()
+            cause = lost.__cause__
+            raise cause if cause is not None else lost from None
         except Exception:
             # 意外错误（如数据库断开）：不让运行一直停在 running；已提交的店铺数据保留
             self.session.rollback()
             logger.exception("walmart_sem_sync_unexpected run_id=%s", run.id)
             return self._fail_run(run, "WALMART_SEM_UNEXPECTED_ERROR")
 
+    def _beat(self) -> None:
+        try:
+            self._heartbeat()
+        except Exception as error:
+            raise _LeaseLost from error
+
     def _preflight(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
         if (
-            run.trigger_type not in EXECUTABLE_TRIGGERS
+            run.status != "running"
+            or run.trigger_type not in EXECUTABLE_TRIGGERS
             or run.provider != WALMART_SEM_PROVIDER
             or run.interface_key != SPEC.interface_key
             or interface.handler_key != SPEC.handler_key
@@ -191,7 +217,13 @@ class WalmartSemSyncHandler:
         except Exception as error:
             self._fail_work(run, work, code, "billing", sem.error_code(error))
             return
-        note = None if complete else "扣费记录条数和接口总数不一致，本次不标记缺失行"
+        note = None
+        if not complete:
+            note = (
+                "扣费记录条数和接口总数不一致，本次不标记缺失行"
+                if rows
+                else "接口没有返回扣费记录，本次不标记缺失行"
+            )
         self._done_work(run, work, counts.rows, counts.inserted + counts.updated, note)
 
     # ------------------------------------------------------------------ 效果报表
@@ -219,6 +251,14 @@ class WalmartSemSyncHandler:
             latest = sem.latest_request(self.session, store_id=store_id)
             if latest is not None and latest.status == "submitted":
                 if now - latest.requested_at < REPORT_EXPIRE:
+                    if not backfill:
+                        # 接着等上一次运行提交的请求：明细写实际要下载的范围
+                        work.request_safe_params = {
+                            **params,
+                            "from": _iso(latest.data_start_date),
+                            "to": _iso(latest.data_end_date),
+                            "continued": True,
+                        }
                     self.session.commit()
                     if backfill:
                         # 补数据不能顶掉还在等的请求，也不能等它（范围不是这次要补的）：
@@ -265,6 +305,7 @@ class WalmartSemSyncHandler:
             if not pending or self._clock() + timedelta(seconds=self._poll_seconds) > deadline:
                 break
             self._sleep(self._poll_seconds)
+            self._beat()
         for item in pending.values():
             self._done_work(run, item.work, 0, 0, NOTE_PENDING)
 

@@ -121,7 +121,7 @@ class WriteCounts:
 
 
 def fetch_billing(walmart: WalmartCall, store_code: str) -> tuple[list[BillingRow], bool]:
-    """翻完所有页。返回 (行, 是否拉齐)；拉齐 = 行数等于 totalCount。
+    """翻完所有页。返回 (行, 是否拉齐)；拉齐 = 有行且行数等于 totalCount。
 
     请求体 {"page": {"offset": 页码, "limit": 200}}（offset 实测是页码）。返回的页码和请求的
     不一致说明翻页参数不再生效，整店拒绝。扣费时间重复也拒绝（实测全量无重复）。"""
@@ -140,7 +140,8 @@ def fetch_billing(walmart: WalmartCall, store_code: str) -> tuple[list[BillingRo
         raise SemSyncError("WALMART_SEM_BILLING_TOO_MANY_PAGES")
     if len({r.invoice_at for r in rows}) != len(rows):
         raise SemSyncError("WALMART_SEM_BILLING_DUPLICATE_ROW")
-    return rows, len(rows) == total_count
+    # 接口偶发返回 0 条时不当作"全部历史都没了"去标缺失（#381 审核 P3-5）
+    return rows, bool(rows) and len(rows) == total_count
 
 
 def write_billing(
