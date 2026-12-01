@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from app.modules.automation.catalog import CatalogSnapshot
-from app.modules.automation.contracts import ContractError, ContractModel, StableKey
+from app.modules.automation.contracts import ContractError, ContractModel, StableKey, Version
 from app.modules.automation.dependency_lock import expression_nodes
 from app.modules.automation.expressions import (
     CompareExpr,
@@ -76,6 +76,54 @@ class MetricInput(ContractModel):
         return self
 
 
+class TriggerInput(ContractModel):
+    type: Literal[
+        "schedule",
+        "data_published",
+        "task_completed",
+        "record_created",
+        "state_changed",
+        "field_changed",
+        "registered_external_event",
+        "deadline",
+        "sustained",
+        "stale",
+    ]
+    source_ref: VersionedRef | None = None
+    event_key: StableKey | None = None
+    event_version: Version | None = None
+    field_ids: list[StableKey] = Field(default_factory=list, max_length=16)
+    max_cost: Annotated[int, Field(ge=1, le=1000)]
+
+    @model_validator(mode="after")
+    def validate_trigger_shape(self) -> TriggerInput:
+        event_types = {
+            "data_published",
+            "task_completed",
+            "record_created",
+            "state_changed",
+            "field_changed",
+            "registered_external_event",
+        }
+        if self.type in event_types and (
+            self.source_ref is None or self.event_key is None or self.event_version is None
+        ):
+            raise ValueError("EVENT_TRIGGER_SOURCE_REQUIRED")
+        if self.type in {"deadline", "sustained", "stale"} and self.source_ref is None:
+            raise ValueError("TEMPORAL_TRIGGER_SOURCE_REQUIRED")
+        if self.type in {"state_changed", "field_changed"} and not self.field_ids:
+            raise ValueError("CHANGED_FIELDS_REQUIRED")
+        if self.type not in {"state_changed", "field_changed"} and self.field_ids:
+            raise ValueError("UNEXPECTED_CHANGED_FIELDS")
+        if self.type not in event_types and (
+            self.event_key is not None or self.event_version is not None
+        ):
+            raise ValueError("UNEXPECTED_EVENT_KEY")
+        if len(set(self.field_ids)) != len(self.field_ids):
+            raise ValueError("DUPLICATE_CHANGED_FIELD")
+        return self
+
+
 @dataclass(frozen=True, slots=True)
 class ComputationRegistry:
     """Reparse exact versions on access so nested contract mutation fails closed."""
@@ -83,6 +131,7 @@ class ComputationRegistry:
     catalog: CatalogSnapshot
     function_refs: frozenset[tuple[str, int]]
     metric_refs: frozenset[tuple[str, int]]
+    trigger_refs: frozenset[tuple[str, int]]
 
     def function(self, key: str, version: int) -> tuple[FunctionInput, ValueContract]:
         if (key, version) not in self.function_refs:
@@ -103,6 +152,15 @@ class ComputationRegistry:
             metric,
             ValueContract.model_validate(entry.output_contract),
         )
+
+    def trigger(self, key: str, version: int) -> TriggerInput:
+        if (key, version) not in self.trigger_refs:
+            raise ContractError("CAPABILITY_NOT_READY")
+        entry = self.catalog.extension("trigger", key, version)
+        trigger = TriggerInput.model_validate(entry.input_contract)
+        if trigger.source_ref is not None:
+            self.catalog.source(trigger.source_ref.key, trigger.source_ref.version)
+        return trigger
 
 
 def _compatible(actual: ValueContract | None, expected: ValueContract) -> bool:
@@ -152,10 +210,11 @@ def build_computation_registry(catalog: CatalogSnapshot) -> ComputationRegistry:
     """
     functions: dict[tuple[str, int], tuple[FunctionInput, ValueContract]] = {}
     metrics: dict[tuple[str, int], tuple[MetricInput, ValueContract]] = {}
+    triggers: dict[tuple[str, int], TriggerInput] = {}
     if len(catalog.extensions) > 500:
         raise ContractError("COMPUTATION_REGISTRY_LIMIT")
     for kind, key, version in catalog.extensions:
-        if kind not in {"function", "metric"}:
+        if kind not in {"function", "metric", "trigger"}:
             continue
         descriptor = catalog.extension(kind, key, version)
         if kind == "function":
@@ -163,7 +222,7 @@ def build_computation_registry(catalog: CatalogSnapshot) -> ComputationRegistry:
                 FunctionInput.model_validate(descriptor.input_contract),
                 ValueContract.model_validate(descriptor.output_contract),
             )
-        else:
+        elif kind == "metric":
             payload: JsonValue = descriptor.input_contract
             if not isinstance(payload, dict) or "expression" not in payload:
                 raise ContractError("METRIC_EXPRESSION_REQUIRED")
@@ -172,6 +231,22 @@ def build_computation_registry(catalog: CatalogSnapshot) -> ComputationRegistry:
                 MetricInput.model_validate(payload),
                 ValueContract.model_validate(descriptor.output_contract),
             )
+        else:
+            trigger = TriggerInput.model_validate(descriptor.input_contract)
+            output = ValueContract.model_validate(descriptor.output_contract)
+            if output.type != "boolean" or output.nullable:
+                raise ContractError("TRIGGER_OUTPUT_MUST_BE_BOOLEAN")
+            if trigger.source_ref is not None:
+                source = catalog.source(trigger.source_ref.key, trigger.source_ref.version)
+                if trigger.event_key is not None and (
+                    trigger.event_key,
+                    trigger.event_version,
+                ) not in {(event.event_key, event.version) for event in source.events}:
+                    raise ContractError("TRIGGER_EVENT_NOT_IN_SOURCE")
+                fields = {field.field_id for field in source.fields}
+                if any(field_id not in fields for field_id in trigger.field_ids):
+                    raise ContractError("TRIGGER_FIELD_NOT_IN_SOURCE")
+            triggers[(key, version)] = trigger
 
     edges: dict[tuple[str, int], set[tuple[str, int]]] = {}
     for identity, (metric, _) in metrics.items():
@@ -225,4 +300,5 @@ def build_computation_registry(catalog: CatalogSnapshot) -> ComputationRegistry:
         catalog=catalog,
         function_refs=frozenset(functions),
         metric_refs=frozenset(metrics),
+        trigger_refs=frozenset(triggers),
     )
