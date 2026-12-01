@@ -322,3 +322,8 @@ T01.03：主执行角色架构师（只读源码调查），基线 `27d1670`；�
 Task ID：T06.02；主执行角色：后端工程师；起始基线 `27d1670`；前置依赖 T06.01/T05.03 尚未完成，本批仅实现不接业务事实的独立三态布尔代数原语，不冒认完整表达式执行器。allowlist：`backend/app/modules/automation/tri_state.py`、`backend/tests/modules/automation/test_automation_tri_state.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收条件：AND/OR/NOT 的 TRUE/FALSE/UNKNOWN 真值表、UNKNOWN 原因保留、空表达式拒绝、无外部 IO；全量函数/历史窗口/权限/数据质量仍需前置任务。当前状态 IN_PROGRESS，正式进度不变。
 
 实现记录：三态 AND/OR/NOT 的纯函数计算、UNKNOWN 原因枚举和非法状态拒绝已加入本域模块；合成测试覆盖九组双值真值表、短路胜出、原因传播、非法结果及 100 子条件上限。全自动化隔离测试 87 passed，后端 1277 文件 Ruff format/check PASS。未接 AST 编译器、真实字段、数据库或渠道，故 T06.02 仍为 TESTING，不勾选；A03/A29 仅是纯逻辑组件证据。最新提交远端 CI 待实际结果，不以本地测试代替。
+
+## 24. T04.01 已批准能力快照校验切片启动记录（2026-12-01）
+Task ID：T04.01；主执行角色：后端工程师；起始基线 `e35add1`；前置 T01.02 结构契约已有局部测试，T02.02/T03.02 仍未完成。本批仅实现纯内存的启动/发布前快照校验，不接持久化、权限或业务读取，不冒认完整注册中心。allowlist：`backend/app/modules/automation/catalog.py`、`backend/tests/modules/automation/test_automation_catalog.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收条件：缺权威批准验证器默认拒绝；候选/停用/重复版本拒绝；implementation 与 adapter 必须在部署代码显式 allowlist；未知版本不可降级到最新；合成新业务无核心硬编码。完整版本化存储、真实批准、字段权限及缓存失效需后续任务。
+
+实现记录：纯内存 `build_catalog_snapshot` 接受显式部署 allowlist 和调用方权威批准验证器，缺任一条件即安全拒绝；已检查重复身份、跨 source 描述符与 manifest 哈希覆盖、未知版本、嵌套配置被后续改写等。合成人事/绩效 key 可通过同一泛型接口登记，不含业务专项分支。隔离测试累计 93 passed、Ruff format/check PASS。当前没有真实批准验证器、数据库版本存储、权限上下文和运行时加载，因此 T04.01 仍为 TESTING，A01/A02 只是组件测试，不勾选；构造 synthetic verifier 绝不代表正式批准。
