@@ -1,11 +1,11 @@
 # 业务数据源统一注册协议及数据源决策草案（AUTO-PRP-03）
-> Status: Draft / Owner Approval Required / Implementation: NOT AUTHORIZED
+> Status: D03 24 源接入开发范围获批准；每源的权威字段、粒度、关联、权限及通知用途仍须逐项确认，未确认源不得上线
 > Baseline: e67984b600c71723b44ff2dc1039aa1a969cdd36 (main, PR #377); 2026-12-01。
 > 本文件只用于方案验收，不是实现、迁移、外发或部署许可。五份文件须作为同一设计包审查，冲突时以 AGENTS.md 和已批准的数据契约为准。
 
 关联 [总 PRP](../../../PRPs/automation-engine.md)、[DB](../../../PRPs/automation-engine/database-design.md)、[执行](../../../PRPs/automation-engine/rule-execution.md)、[验收](../../../PRPs/automation-engine/onboarding-acceptance.md)。
 - 调查日期：2026-12-01；调查人：AI Architect（只读 GitHub）；目标：自动化 catalog、preview、internal event、runtime reads；method/path 见总 PRP。
-- 接口总体状态：BLOCKED_BY_OWNER_DECISION；contains NEED_OWNER_DECISION: yes；负责人批准：待确认。现有已批准业务决策不自动授权新通知用途。当前仅设计文档可验收，后端接口实施门禁未通过。
+- 接口总体状态：PARTIAL_OWNER_APPROVAL；contains NEED_OWNER_DECISION: yes；负责人批准 24 源的接入开发范围，**未批准具体字段、敏感通知用途或群聊数据权限**。现有已批准业务决策不自动授权新通知用途；真实业务 adapter 必须逐源过字段与权限门禁。
 - 旧系统：未读 old-system、未读 legacy MySQL，在线使用不适用；不调用外部 API、不连接生产库。短/长期均从新系统获批 read model 和标准事件读取，不建立旧库 fallback。遗留退出条件不适用。
 
 ## 1. 前置证据与数据集决策

@@ -1,7 +1,7 @@
 # 业务自动化引擎总体架构 PRP（AUTO-PRP-01）
-> Status: Draft / Owner Approval Required / Implementation: NOT AUTHORIZED
+> Status: D01–D08 本地开发获原则授权；D01 29 表映射及隔离迁移获专项批准；D03 字段/用途、D04 群范围和 D09 生产/真实外发仍受独立门禁
 > Baseline: e67984b600c71723b44ff2dc1039aa1a969cdd36 (main, PR #377); 2026-12-01。
-> 本文件只用于方案验收，不是实现、迁移、外发或部署许可。五份文件须作为同一设计包审查，冲突时以 AGENTS.md 和已批准的数据契约为准。
+> 本文件最初为设计审查件；2026-12-01 负责人后续授权在原 PR #380 分支进行 D01–D08 本地开发和隔离测试。该授权不包含生产迁移、部署、真实外发或未批准源字段。五份文件作为同一设计包审查，冲突时以 AGENTS.md 和已批准的数据契约为准。
 
 ## 1. Goal / Why
 底层能力一次性设计完整，业务规则永远通过配置实现。建设与业务域解耦的通用触发、计算、状态、动作、审计基础设施。第一期动作限定通知；可扩展待办、审批等，但不自动修改业务事实或审批状态。后续新增 PMC、客服等模块只需按标准提供已批准数据/事件/身份关系，不得改引擎核心或前端字段枚举。未提供的数据或新的动作适配器仍须开发与批准，不承诺任意未来需求零代码。
@@ -26,7 +26,7 @@
 钉钉授权由用户确认，实际目录、身份与发送未验收；站内通知现有可复用存储待核实。所有以下新增能力均为目标设计，非上线事实。
 
 ## 3. Scope
-本次 PR 仅五份 Markdown；无代码、DDL、registry 生效条目、权限或配置变更。拟实施范围（需另行授权）：
+原始设计阶段仅五份 Markdown。负责人后续批准在同一 PR #380 实施 D01–D08 的本地代码及隔离测试；下列为目标范围，具体进度见 §17：
 - 动态数据源/字段/关联/指标，安全表达式、事件/定时/人工试运行；跨已登记维度，分支、多动作、静默、汇总、提醒、恢复。
 - 持久化事件、运行水位、对象异常状态、动作任务、独立发送尝试、日志；幂等、权限、限流、补偿、版本、停止开关。
 - 飞书应用私聊和获批群聊；钉钉、站内渠道同等适配契约，按真实能力分别验收后启用；渠道未验收时不可选为生效动作。
@@ -41,11 +41,11 @@ Out of scope：任意 SQL/Python/JS、直接扫描 RAW/旧库、改变财务/库
 现有 /settings/business-config 的通知规则 Tab，保留名称（不擅自改导航）；目标状态 planned，发布后需独立验收。保留现有紧凑列表和 Modal + Tab 交互；不将既有弹窗替换为抽屉或强制分步流程。普通配置沿现有标签页，进阶能力在同风格控件中按需展开聚合、跨域、恢复、多分支。列表列：规则名、数据源、触发、接收对象、渠道、状态、最近/下次运行、命中/失败；筛选状态/业务/渠道/搜索；编辑、复制、试运行、发布、暂停、回滚、归档；记录页可按规则、对象、员工、渠道、run ID、失败原因查找。真实试运行展示数据截至时间、命中/未命中/未知/过期、预估接收人/消息数、缺负责人及权限过滤原因，分页限量且零外发。导入只创建禁用草稿、版本校验、无秘密；导出受数据与字段权限控制。
 Component Reuse Plan：PageShell（既有页面容器与帮助入口，避免嵌套）；ReportTableShell/CommittedSearch/ConnectedSearch（表格/筛选）；复用现有状态、抽屉、分页和 backendRequest；检查 UI_COMPONENT_CATALOG、ADMIN_LAYOUT_RULES、DESIGN_SYSTEM_AND_COMPONENT_REUSE_RULES，未经批准不造共享组件。页面维持业务配置既有访问入口，不把 UI 隐藏当授权。空/加载/错误/部分失败分别显示；不得使用 demo 作为真实数据。
 
-## 6. Permissions（拟定 key，非现有权限）
+## 6. Permissions（原始草案；实际 IAM key 以本 PR 的 catalog 为准）
 page:settings:business-config:view（现有映射需复核）；建议独立动作 automation.rules.read/edit/publish/pause/archive、automation.sources.manage、automation.metrics.manage、automation.templates.manage、automation.preview、automation.send_test、automation.retry、automation.audit.read、automation.channel.manage；最终 key 由 IAM owner 审批并遵循实际命名。默认超管可管理，普通员工仅有获授权限；角色名不写死。规则的授权主体、来源及最大数据范围在发布快照中记录；动态范围仅在授权内扩张；调度服务身份不能借超管通配权限读取全部业务。创建、试运行、发布、生成动作、每次实际发送/重试均校验源权限、行/店铺/source_account_ref、字段权限和接收对象；收件人的当前授权与规则授权取交集；群需审批群范围及字段白名单，无法证明可见范围时拒绝敏感字段或整条发送；离职、缺映射、权限变化 fail closed；身份使用内部 employee ID，渠道 ID 带 app/tenant scope，不按姓名自动长期绑定。启用、批量测试、重发、群敏感范围变更需高危确认/审计。凭据仅 secret_ref，日志脱敏；不新增或输出真实密钥。
 
 ## 7. Data Source gate
-参见 AUTO-PRP-03，设计审查状态 BLOCKED_BY_OWNER_DECISION（未获通知用途字段、权限、事件及来源逐项批准）。现有数据页与 PMC 的 READY_FOR_PRP 只适用于原业务，不扩大到通知。不读 old-system、legacy MySQL、RAW、临时表或生产数据。新库写入仅 AUTO-PRP-02 的自动化专属表；业务表新增通知字段=0。若业务缺少事实由其 owner 单独决策。数据源门禁解决并获得执行授权前禁止写业务接口代码。
+参见 AUTO-PRP-03，24 源接入开发范围已批准；具体通知用途字段、权限、事件及来源仍须逐项批准。现有数据页与 PMC 的 READY_FOR_PRP 只适用于原业务，不扩大到通知。不读 old-system、legacy MySQL、RAW、临时表或生产数据。新库写入仅 AUTO-PRP-02 的自动化专属表；业务表新增通知字段=0。若业务缺少事实由其 owner 单独决策；未过源字段门禁不得开放真实业务接口。
 
 ## 8. API Contract（提议，详细 OpenAPI 须在实施 PRP 固化）
 兼容基址 /api/business-rules/notification-rules；新增子资源命名需防止动态路径吞静态路由。以下相对路径为目标：
@@ -65,24 +65,24 @@ page:settings:business-config:view（现有映射需复核）；建议独立动�
 内部 event ingest/adapter 不开放任意外部写接口；若需 webhook 另立 PRP，认证、签名、重放防护。复用 SuccessEnvelope；返回 request_id、meta.source/source_tables（经安全映射）、契约版本、as_of、cursor；错误示例 SOURCE_NOT_APPROVED、FIELD_NOT_ALLOWED、CONTRACT_STALE、RULE_VERSION_CONFLICT、SCOPE_DENIED、PREVIEW_REQUIRED、CHANNEL_NOT_READY、RATE_LIMITED、DELIVERY_UNCERTAIN、OUTBOUND_DISABLED。401/403/409/422/429/503 语义明确；返回不得携带 token/原始供应商错误。API doc、OpenAPI metadata、SOP helpUrl、PAGE/DATA_INTERFACE/TASK registry 与模块目录更新为实施交付门禁，本 PR 不虚报 implemented。
 
 ## 9. Implementation plan（独立批准的实施 PRP / 可分批 PR）
-以 §13 的 12 个任务包（T01–T12）、细任务 DAG 和 AUTO-PRP-05 的阶段准入为唯一实施顺序。先架构/DB、权限/身份、能力注册，再接入首个已批准真实只读源和计算，之后持久化调度、动作及渠道，最后完整 UI、其余业务、治理和最终验收。各 source 的证据调查可提前并行，但任何业务接口实现必须过独立数据源决策门禁。不得借本 docs PR 进入实现。
+以 §13 的 12 个任务包（T01–T12）、细任务 DAG 和 AUTO-PRP-05 的阶段准入为实施顺序。负责人已特批在同一 #380 原分支分切片开发；各 source 的证据调查可提前进行，但真实业务接口必须过逐源数据源决策门禁。生产及真实外发仍禁止。
 
 ## 10. Validation gates
-本轮只核对文档和 Git diff；未执行项目测试/生产测试。未来独立 checkout 中运行 repo root `bash scripts/ci-preflight.sh all`（或按适用项 rules/backend/frontend，并明确未运行项），backend 在 backend 目录 `uv run ruff check .`、`uv run pytest`、`uv run alembic check`，CI PostgreSQL/Redis 隔离环境迁移、并发和重启测试；frontend 在 frontend 目录 `npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`、`npm run test:e2e`（以实际脚本存在为准），OpenAPI、secret scan、old-system scope gate。Playwright 真实隔离后端覆盖完整配置和权限拒绝；第三方 API 版本与能力开发前查官方文档/Context7；真实发送另授权。
+实施切片必须运行适用的规则包、后端定向/全量、Ruff、隔离 PostgreSQL 迁移及并发测试；有前端改动再跑前端检查及 Playwright。真实发送另授权。历史纯文档验收结果不替代本 PR 当前代码验收。
 
 ## 11. Rollback / 禁止动作
 全局/渠道/规则三级开关，默认停止外发；暂停时取消未开始动作，in-flight 必须记录未知状态，已发不可撤回。先停新 dispatcher 和 sender，隔离旧队列；保留 DB 新表及历史，代码可回退到旧草稿 UI，不再写双份规则；旧表不删除。新表有数据拒绝 destructive downgrade；迁移采用 Alembic additive only，编号在实施时重读 main/生产版本后确定。禁止连接生产、改 .env、读取密钥、调用真实外部 API、部署、合并、直接改 main 或 old-system。不得把规则发布/通知送达当成业务审批。详见 AUTO-PRP-02/04。
 
 ## 12. Owner decisions / acceptance
-已确认：一次设计完整、配置驱动；飞书两人测试成功，钉钉授权前提；一个 docs branch/PR。
-待确认：专属存储29表设计、授权主体和群范围、具体 source 字段/口径/事件、跨店关联与映射、站内能力复用、钉钉接口及权限、首次启用是否通知存量（建议静默）、配额/留存/性能预算；建议值非现行制度。
+已确认：一次设计完整、配置驱动；#380 原分支实施；D01 29 张专属物理表与隔离迁移；D02 复用 IAM 不扩权；D03 24 源接入开发范围；D04 三渠道开发/隔离测试；D05 首次静默；D06 参数可配置；D07 旧规则及记录保留、迁入默认禁用；D08 专项规范/测试可增。飞书两人旧测试记录不是本轮外发授权。
+待确认：D03 各源权威字段/粒度/关联/敏感用途、群聊权限范围、站内 inbox 权威存储、钉钉实际接口与权限、D06 正式配额/留存/性能预算。D09 生产迁移、部署、真实通知和生产数据处理未批准。
 - [ ] 五份设计相互一致，批准边界和数据源门禁。
 - [ ] 后续实施：PMC 等新增合规业务通过 manifest，无核心改动、无业务通知字段。
 - [ ] 真实数据试运行、启停、版本恢复、跨模块聚合、权限、并发/补偿/重试、消息发送均按 AUTO-PRP-05 验收。
 - [ ] registry、SOP、API 文档、CODEX_HANDOFF、测试完成；未通过不宣称 ready。
 完成报告使用 AI_DAILY_RULES 的 Done / Files changed / Commands run / Tests run / Context / Risk / Acceptance / Next step。
 
-## 13. 实施任务账本（Rev 2，全部 PLANNED / NOT AUTHORIZED）
+## 13. 实施任务账本（Rev 2；具体进度以 §17 和 Task Registry 为准）
 
 本节为实施任务唯一编号；AUTO-PRP-02/03/04 约束设计，AUTO-PRP-05 定义测试。每个任务交付对应代码、合同/文档、测试证据、回滚说明，不能仅以“完成阶段”关闭。任务级实施 PRP 必须从当时最新 main 明确 exact allowlist（下表为预期归属而非授权路径）、依赖 SHA、测试命令、数据源批准及 owner；一个任务/可原子回滚任务包一个 worktree/branch/PR，禁止跨域顺手修改。后续实际实施按批准范围拆 PR，不改变本次一个 docs PR。每项状态可为 PLANNED/BLOCKED/READY/IN_PROGRESS/VERIFIED/ACCEPTED；当前所有实现任务 PLANNED，涉及数据源/真实发送等标 BLOCKED。只有代码、测试、验收证据齐全才改 VERIFIED；owner 签收才 ACCEPTED。未满足依赖禁止开始后继实现，允许只读调查并行。
 
@@ -158,7 +158,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 人事、绩效均作为未来独立业务的合成隔离 source（非本期业务模块开发，不创建正式人事/绩效业务表），验收员工/部门/主管、审批关系、日期/统计、跨源指标、敏感字段/群权限；核心、通用 UI、自动化 schema 无专项修改。T12.01/T12.05 增加 A37；不扩大 B01–B24 正式接入范围。所有规则阈值和数据均为测试示例。详细见 AUTO-PRP-05 §9。
 
 ## 17. 实施进度清单（负责人查看；72项，与 §13 唯一编号一致）
-**当前：0/72 已完成。** 此处是按任务的可读进度镜像，`docs/tasks/TASK_REGISTRY.md` 为仓库正式任务状态真源。设计交付和勾选清单不计为72项开发验收通过。T01.01 尚有 PRP 基线审批/合并及待决项排期；所有其他任务尚未实现。负责人授权开始推进不代替每项数据源、高危及生产授权。
+**当前：0/72 已完成。** 此处是按任务的可读进度镜像，`docs/tasks/TASK_REGISTRY.md` 为仓库正式任务状态真源。设计交付和勾选清单不计为72项开发验收通过。D01–D08 已获原则性开发授权；D01 具体物理映射、D03 敏感字段/权威来源、D04 群聊数据范围、D06 正式参数仍待专项确认。D09 生产操作未授权。部分组件已实现但完整依赖和端到端验收未齐，不能勾选。
 
 更新规则（每次实际完成必须执行）：
 - 开始每项任务前重读最新 main、PRP 和规则；在正式任务登记中记唯一任务 ID、主执行角色、worktree/branch、base、exact allowlist、批准和依赖。实施 PRP 明确纳入本进度镜像/registry 更新范围，不擅自修改其他任务。
@@ -170,7 +170,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [x] 五份设计及72项任务清单已编写。
 - [x] 样式保护与人事、绩效扩展验收纳入 Rev 3。
 - [ ] #380 最新 head CI 与负责人最终验收；负责人于 2026-12-01 明确指定在原 #380 分支直接实施，先合并文档 PR 的前置条件对本分支内纯契约实现不再适用。不得擅自合并 main。
-- [ ] D01–D09 按阶段取得批准，确定第一个实施任务的 allowlist、责任人及所需数据源门禁；生产相关批准不得提前冒认。
+- [ ] D01–D09 按阶段取得批准，确定第一个实施任务的 allowlist、责任人及所需数据源门禁；D01 29 表物理映射及隔离迁移开发已批准，D02–D08 依正文原则推进，D03 逐字段与群聊范围仍待审批，D09 生产操作未批准。
 
 ### T01 架构与契约（0/4）
 - [ ] T01.01 设计与批准 — IN_PROGRESS；交付/验收：本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED
@@ -179,13 +179,13 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T01.04 执行计划及安全预算 — TESTING；交付/验收：各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收
 
 ### T02 数据库基础设施（0/4）
-- [ ] T02.01 存储模型和迁移 — PLANNED；交付/验收：AUTO-PRP-02 29表逻辑落点最终核实；DDL additive、FK/check/index、空与非空回退；A18
-- [ ] T02.02 配置版本及审计仓储 — PLANNED；交付/验收：CAS、不可变版本、命令幂等、审计、全局配置；A16组件/A26
+- [ ] T02.01 存储模型和迁移 — TESTING；交付/验收：AUTO-PRP-02 29表逻辑落点最终核实；DDL additive、FK/check/index、空与非空回退；A18
+- [ ] T02.02 配置版本及审计仓储 — IN_PROGRESS；交付/验收：CAS、不可变版本、命令幂等、审计、全局配置；A16组件/A26
 - [ ] T02.03 运行存储及并发原语 — PLANNED；交付/验收：lease/fence、队列、窗口、历史/预览分页、quota reservation；A12/A27组件
 - [ ] T02.04 历史草稿迁移器 — PLANNED；交付/验收：nr2_/nc2_ 映射、dry-run/hash、重复迁移、禁用、旧记录保留；A17；实际迁移另批准
 
 ### T03 权限与身份底座（0/4）
-- [ ] T03.01 权限 key 与授权主体 — PLANNED；交付/验收：当前 policy 映射核实，动作权限、rule grant、撤权 fail closed；A09/A19组件
+- [ ] T03.01 权限 key 与授权主体 — IN_PROGRESS；交付/验收：当前 policy 映射核实，动作权限、rule grant、撤权 fail closed；A09/A19组件
 - [ ] T03.02 源/行/字段权限与读执行上下文 — PLANNED；交付/验收：scope 编译、交集、权限缓存失效，preview/export 同控；A04/A09/A22组件
 - [ ] T03.03 员工及组织身份适配 — PLANNED；交付/验收：内部 ID、现有 IAM 映射引用、离职/主管/部门/角色解析；A08组件
 - [ ] T03.04 渠道绑定、群授权、偏好 — PLANNED；交付/验收：app/tenant scope、目标授权、首选渠道/免打扰、群范围、不可证即拒绝；A09/A28
@@ -212,7 +212,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T07.01 持久化事件及 fanout — PLANNED；交付/验收：transactional outbox、commit bridge、event schema、冲突隔离；A05/A30
 - [ ] T07.02 通用调度/水位/时间周期 — PLANNED；交付/验收：dispatcher、DST slot、deadline/sustained、catch-up；A15/A32
 - [ ] T07.03 运行 worker 与增量执行 — PLANNED；交付/验收：bounded scan、lease、cursor 原子推进、跨源重算；A05/A12/A30/A32
-- [ ] T07.04 异常实例与历史 — PLANNED；交付/验收：episode、unknown、恢复、ACK、提醒/升级意图、历史分页；A07组件/A33
+- [ ] T07.04 异常实例与历史 — IN_PROGRESS；交付/验收：episode、unknown、恢复、ACK、提醒/升级意图、历史分页；A07组件/A33
 - [ ] T07.05 发布/暂停/恢复及补偿 — PLANNED；交付/验收：preview CAS、epoch、baseline、reconcile、旧任务取消；A06/A13/A21组件
 
 ### T08 通知动作引擎（0/5）
@@ -349,3 +349,11 @@ Task ID：T01.04；主执行角色：架构师/后端工程师；起始基线 `1
 Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。exact allowlist：`backend/app/modules/automation/relation_registry.py`、`backend/tests/modules/automation/test_automation_relation_registry.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。本批仅对已通过 catalog 快照的 source manifest 关系做结构校验：精确目标版本、双侧 scope 键完整映射、join 键类型及唯一性/cardinality；无法证明的 N:M 关系拒绝。不得执行 join、访问真实业务表、注册收件人或授予字段权限。验收：合成来源允许合法 1:1 / 1:N / N:1 关系；缺范围、错类型、无唯一性证明、缺目标版本均安全拒绝；源快照变更在后续查询时被发现。完整关系审批、反向定位、受权身份解析、数据范围和实际查询待 D02/D03 与 T03/T05 前置任务，不能标记 T04.03 完成。
 
 实现记录：仅对 synthetic source manifest 建立离线关系索引；双侧 scope 映射、join 类型、声明唯一键和版本检查通过后可读取原声明，快照嵌套修改后拒绝。N:M、缺 scope、错误目标类型或无法证明的 1:1 均安全拒绝。自动化隔离测试 131 passed、现有锁定 Python 3.13 虚拟环境完整后端 4330 passed / 508 skipped / 3 既有 warnings，Ruff 1287 files、应用导入和 rule-pack PASS；未执行关系查询、收件人解析或实际数据读取。状态 TESTING，正式进度仍 0/72。
+
+## 29. D01–D08 授权后的物理存储、IAM 与静默基线切片（2026-12-01）
+
+负责人批准 D01 的 29 项新 `automation_*` 物理表映射及隔离迁移开发；D02 复用 IAM 且不扩张其他业务权限；D03 允许调查和开发 24 源，但具体字段/敏感通知用途仍需批准；D04 渠道可开发和隔离测试但不可真实外发；D05 首次静默；D06 参数可配置且推荐值待审；D07 旧规则/记录保留、迁移后禁用；D08 可做专项测试。D09 生产迁移、部署、真实通知及数据处理未授权。具体映射与零业务表影响见 `physical-storage-decision.md`。
+
+本切片起始 main `d05eb64536763cd2c3ddc23dca721ab0b0239b59`，旧唯一 Alembic head `20261201_0106_walmart_sem_ads`。新增 `0107` 迁移在**临时 PostgreSQL 16 隔离库**从空库完整升级成功；29 张表、关键 FK/唯一/CHECK、复合 rate bucket PK、8 个自动化 IAM key 且零旧角色授权、两个运行/外发开关默认关闭、非空拒绝降级、空表降级并重新升级由专项测试验证。新增 IAM 组合授权要求自动化操作 key、原源权限、账号范围及字段权限共同通过；旧业务读权限不能由自动化 key 推导。纯 episode 逻辑覆盖首次确定观测静默、UNKNOWN 不恢复、去重、恢复/再开及旧观测拒绝。全局设置缺失时默认关闭，初始化幂等。
+
+自动化离线测试本切片 `140 passed / 1 skipped`（该 skip 为需显式隔离库 URL 的迁移测试，已单独在隔离 PostgreSQL 执行 `1 passed`）；迁移 head 测试更新后完整后端 `4339 passed / 509 skipped / 3 既有 warnings`，Ruff 和 rule-pack PASS；最新远端 CI 待提交后核验。T02.01、T02.02、T03.01、T07.04 均未完成全部依赖/验收，**不勾选**，正式计数仍 0/72。迁移未在生产执行；未修改前端、业务表、旧系统或环境配置，未触发同步/外发。后续先完善事务仓储、模型及并发，再完成真实源字段审批、运行与 UI 全链路。

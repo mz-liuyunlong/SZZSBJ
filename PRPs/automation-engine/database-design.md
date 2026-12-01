@@ -1,5 +1,5 @@
 # 数据库表结构及数据关系设计（AUTO-PRP-02）
-> Status: Draft / Owner Approval Required / Implementation: NOT AUTHORIZED
+> Status: D01 总体架构获负责人批准；29 项物理映射见 `physical-storage-decision.md`，具体映射确认前不编写迁移；D09 生产操作未授权
 > Baseline: e67984b600c71723b44ff2dc1039aa1a969cdd36 (main, PR #377); 2026-12-01。
 > 本文件只用于方案验收，不是实现、迁移、外发或部署许可。五份文件须作为同一设计包审查，冲突时以 AGENTS.md 和已批准的数据契约为准。
 
