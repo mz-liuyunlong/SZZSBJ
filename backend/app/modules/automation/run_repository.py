@@ -41,6 +41,86 @@ class RunPage:
     next_cursor: tuple[datetime, UUID] | None
 
 
+@dataclass(frozen=True, slots=True)
+class PreviewSummary:
+    item_id: UUID
+    result: str
+    reason_codes: tuple[str, ...]
+    as_of: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewPage:
+    items: tuple[PreviewSummary, ...]
+    next_cursor: UUID | None
+
+
+def list_preview_summaries(
+    session: Session,
+    *,
+    rule_id: UUID,
+    run_id: UUID,
+    allowed_scope_keys: frozenset[str],
+    limit: int = 50,
+    after_id: UUID | None = None,
+) -> PreviewPage:
+    """Page only authorized-scope preview summaries without object or payload fields.
+
+    The service layer must derive allowed_scope_keys from current IAM rights;
+    callers must not accept this set directly from an HTTP request.
+    """
+    if (
+        not isinstance(rule_id, UUID)
+        or not isinstance(run_id, UUID)
+        or type(limit) is not int
+        or not 1 <= limit <= 100
+        or not isinstance(allowed_scope_keys, frozenset)
+        or not 1 <= len(allowed_scope_keys) <= 100
+        or any(
+            not isinstance(key, str) or not key or key != key.strip() or len(key) > 200
+            for key in allowed_scope_keys
+        )
+        or (after_id is not None and not isinstance(after_id, UUID))
+    ):
+        raise ContractError("INVALID_PREVIEW_PAGE")
+    rows = session.execute(
+        text("""
+            SELECT item.id, item.result, item.reason_codes, item.as_of
+            FROM automation_preview_items AS item
+            JOIN automation_runs AS run ON run.id = item.run_id
+            JOIN automation_rule_versions AS version ON version.id = run.rule_version_id
+            WHERE version.rule_id = :rule_id AND run.id = :run_id
+              AND item.scope_key = ANY(:scope_keys)
+              AND (CAST(:after_id AS uuid) IS NULL OR item.id > CAST(:after_id AS uuid))
+            ORDER BY item.id
+            LIMIT :limit
+        """),
+        {
+            "rule_id": rule_id,
+            "run_id": run_id,
+            "scope_keys": list(allowed_scope_keys),
+            "after_id": after_id,
+            "limit": limit + 1,
+        },
+    ).all()
+    page = rows[:limit]
+    summaries: list[PreviewSummary] = []
+    for row in page:
+        reasons = row.reason_codes
+        if (
+            not isinstance(reasons, list)
+            or any(
+                not isinstance(value, str) or not SAFE_ERROR_CODE_PATTERN.fullmatch(value)
+                for value in reasons
+            )
+            or not SAFE_ERROR_CODE_PATTERN.fullmatch(row.result)
+        ):
+            raise ContractError("UNSAFE_PREVIEW_RESULT")
+        summaries.append(PreviewSummary(row.id, row.result, tuple(reasons), row.as_of))
+    cursor = summaries[-1].item_id if len(rows) > limit else None
+    return PreviewPage(tuple(summaries), cursor)
+
+
 def enqueue_evaluation_run(
     session: Session,
     *,

@@ -17,6 +17,7 @@ from app.modules.automation.run_repository import (
     claim_due_run,
     enqueue_evaluation_run,
     finish_claimed_run,
+    list_preview_summaries,
     list_rule_runs,
 )
 
@@ -150,6 +151,60 @@ def test_run_lease_requires_switch_and_exact_epoch_and_fence() -> None:
             assert [item.run_id for item in second_page.items] == [run_id]
             assert second_page.next_cursor is None
             assert list_rule_runs(session, rule_id=uuid4()).items == ()
+            preview_ids = sorted((uuid4(), uuid4(), uuid4()))
+            conn.execute(
+                text("""
+                    INSERT INTO automation_preview_items (
+                        id, run_id, item_key, scope_key, object_key, result,
+                        reason_codes, as_of
+                    ) VALUES (
+                        :id, :run_id, :item_key, :scope_key, 'synthetic-object',
+                        'MATCH', '["SYNTHETIC_MATCH"]'::jsonb, now()
+                    )
+                """),
+                [
+                    {
+                        "id": item_id,
+                        "run_id": run_id,
+                        "item_key": f"synthetic-item-{index}",
+                        "scope_key": "synthetic-allowed" if index < 2 else "synthetic-denied",
+                    }
+                    for index, item_id in enumerate(preview_ids)
+                ],
+            )
+            preview_first = list_preview_summaries(
+                session,
+                rule_id=rule_id,
+                run_id=run_id,
+                allowed_scope_keys=frozenset({"synthetic-allowed"}),
+                limit=1,
+            )
+            assert [item.item_id for item in preview_first.items] == [preview_ids[0]]
+            assert preview_first.next_cursor == preview_ids[0]
+            assert preview_first.items[0].reason_codes == ("SYNTHETIC_MATCH",)
+            preview_second = list_preview_summaries(
+                session,
+                rule_id=rule_id,
+                run_id=run_id,
+                allowed_scope_keys=frozenset({"synthetic-allowed"}),
+                limit=1,
+                after_id=preview_first.next_cursor,
+            )
+            assert [item.item_id for item in preview_second.items] == [preview_ids[1]]
+            assert preview_second.next_cursor is None
+            assert (
+                list_preview_summaries(
+                    session,
+                    rule_id=uuid4(),
+                    run_id=run_id,
+                    allowed_scope_keys=frozenset({"synthetic-allowed"}),
+                ).items
+                == ()
+            )
+            with pytest.raises(ContractError, match="INVALID_PREVIEW_PAGE"):
+                list_preview_summaries(
+                    session, rule_id=rule_id, run_id=run_id, allowed_scope_keys=frozenset()
+                )
             with pytest.raises(ContractError, match="INVALID_RUN_CURSOR"):
                 list_rule_runs(session, rule_id=rule_id, before=("unsafe", run_id))
             conn.execute(
