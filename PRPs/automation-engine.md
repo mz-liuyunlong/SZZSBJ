@@ -174,8 +174,8 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 
 ### T01 架构与契约（0/4）
 - [ ] T01.01 设计与批准 — IN_PROGRESS；交付/验收：本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED
-- [ ] T01.02 契约与扩展 ABI — IN_PROGRESS；交付/验收：RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25
-- [ ] T01.03 数据源及能力调查 — PLANNED；交付/验收：AUTO-PRP-03 B01–B24 各源调查与批准计划、IAM/通道复用清单；待批准源保持 BLOCKED
+- [ ] T01.02 契约与扩展 ABI — TESTING；交付/验收：RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25
+- [ ] T01.03 数据源及能力调查 — IN_PROGRESS；交付/验收：AUTO-PRP-03 B01–B24 各源调查与批准计划、IAM/通道复用清单；待批准源保持 BLOCKED
 - [ ] T01.04 执行计划及安全预算 — PLANNED；交付/验收：各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收
 
 ### T02 数据库基础设施（0/4）
@@ -191,8 +191,8 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T03.04 渠道绑定、群授权、偏好 — PLANNED；交付/验收：app/tenant scope、目标授权、首选渠道/免打扰、群范围、不可证即拒绝；A09/A28
 
 ### T04 统一能力注册（0/4）
-- [ ] T04.01 注册中心与版本加载 — PLANNED；交付/验收：manifest validator、approved provider allowlist、动态 catalog、缓存失效；A01/02组件
-- [ ] T04.02 触发器/函数/指标注册 — PLANNED；交付/验收：typed registry、函数签名/版本、指标 DAG/cycle check；A03/A25组件
+- [ ] T04.01 注册中心与版本加载 — TESTING；交付/验收：manifest validator、approved provider allowlist、动态 catalog、缓存失效；A01/02组件
+- [ ] T04.02 触发器/函数/指标注册 — TESTING；交付/验收：typed registry、函数签名/版本、指标 DAG/cycle check；A03/A25组件
 - [ ] T04.03 关系/身份/接收对象注册 — PLANNED；交付/验收：relation 与 resolver contract、scope/cardinality 校验；A04/A08组件
 - [ ] T04.04 动作/渠道/模板组件注册 — PLANNED；交付/验收：capability descriptors、配置 schema、未知插件 fail closed；A25组件
 
@@ -204,7 +204,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 
 ### T06 核心计算引擎（0/4）
 - [ ] T06.01 AST 编译及 schema — PLANNED；交付/验收：discriminated union、类型/单位/权限/资源验证、合法及非法 fixtures；A03/A25
-- [ ] T06.02 纯函数计算及三态 — PLANNED；交付/验收：比较、逻辑、数值/日期、历史窗口、连续、聚合；A03/A29
+- [ ] T06.02 纯函数计算及三态 — TESTING；交付/验收：比较、逻辑、数值/日期、历史窗口、连续、聚合；A03/A29
 - [ ] T06.03 规则依赖/分支/动作计划 — PLANNED；交付/验收：reverse deps、grain、branch priority、不可变计划；A04/A30
 - [ ] T06.04 真实只读预览 API — PLANNED；交付/验收：preview run/明细分页、fingerprint、零动作；A06 preview 部分/A31
 
@@ -316,7 +316,7 @@ Task ID：T01.02；主执行角色：后端工程师；起始基线：`d761758c3
 ## 22. T01.02 文档 fixture 与 T01.03 只读证据（2026-12-01）
 T01.02：主执行角色后端工程师，基线 `27d1670`（已合入最新 main），前置及批准范围沿用 §21；本批 allowlist 为 `PRPs/automation-engine/rule-execution.md`、`backend/tests/modules/automation/test_automation_documented_fixtures.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。修正文档中 repeat 缺少 action_keys 的结构错误，新增机器测试直接解析两份设计文档的三段合成 JSON 示例，`parse_rule`/`parse_manifest` 均成功，候选 source 不被误认为批准。自动化隔离测试 75 passed、Ruff format/check PASS；合入最新 main 后全后端 `pytest -q` → 4274 passed、508 skipped（后续新增三态测试前执行），单一 Alembic head `20261201_0106_walmart_sem_ads`，应用导入、rule-pack PASS。A03/A25 的文档与结构一致性组件已验证，语义/权限/注册实现仍未完成，T01.02 保持 TESTING，不勾选。
 
-T01.03：主执行角色架构师（只读源码调查），基线 `27d1670`；前置为本轮实施授权和最新 main 差异核对；allowlist 仅 `docs/data-sources/decisions/automation-engine-data-source-decision.md`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。目标是逐源记录权威、粒度、身份、权限及通知用途批准缺口。当前已核实 B01、B04、B05、B06、B12 和 IAM/旧通知的源码候选证据，详见数据源决策 §10；其余 Bxx 和全部通知用途批准未完成。T01.03 状态 IN_PROGRESS，正式进度仍 0/72，不允许真实 source adapter/API/发送。
+T01.03：主执行角色架构师（只读源码调查），基线 `27d1670`；前置为本轮实施授权和最新 main 差异核对；allowlist 仅 `docs/data-sources/decisions/automation-engine-data-source-decision.md`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。目标是逐源记录权威、粒度、身份、权限及通知用途批准缺口。现已对 B01–B24 做源码候选调查，详见数据源决策 §10；B13、B20、B23、B24 尚无已证实的完整权威 read model，所有 Bxx 都缺逐字段血缘、写入方、scope、敏感字段通知用途批准与隔离数据验证。模型存在不等于来源批准。T01.03 状态 IN_PROGRESS，正式进度仍 0/72，不允许真实 source adapter/API/发送。
 
 ## 23. T06.02 三态纯函数切片启动记录（2026-12-01）
 Task ID：T06.02；主执行角色：后端工程师；起始基线 `27d1670`；前置依赖 T06.01/T05.03 尚未完成，本批仅实现不接业务事实的独立三态布尔代数原语，不冒认完整表达式执行器。allowlist：`backend/app/modules/automation/tri_state.py`、`backend/tests/modules/automation/test_automation_tri_state.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收条件：AND/OR/NOT 的 TRUE/FALSE/UNKNOWN 真值表、UNKNOWN 原因保留、空表达式拒绝、无外部 IO；全量函数/历史窗口/权限/数据质量仍需前置任务。当前状态 IN_PROGRESS，正式进度不变。
@@ -327,3 +327,9 @@ Task ID：T06.02；主执行角色：后端工程师；起始基线 `27d1670`；
 Task ID：T04.01；主执行角色：后端工程师；起始基线 `e35add1`；前置 T01.02 结构契约已有局部测试，T02.02/T03.02 仍未完成。本批仅实现纯内存的启动/发布前快照校验，不接持久化、权限或业务读取，不冒认完整注册中心。allowlist：`backend/app/modules/automation/catalog.py`、`backend/tests/modules/automation/test_automation_catalog.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收条件：缺权威批准验证器默认拒绝；候选/停用/重复版本拒绝；implementation 与 adapter 必须在部署代码显式 allowlist；未知版本不可降级到最新；合成新业务无核心硬编码。完整版本化存储、真实批准、字段权限及缓存失效需后续任务。
 
 实现记录：纯内存 `build_catalog_snapshot` 接受显式部署 allowlist 和调用方权威批准验证器，缺任一条件即安全拒绝；已检查重复身份、跨 source 描述符与 manifest 哈希覆盖、未知版本、嵌套配置被后续改写等。合成人事/绩效 key 可通过同一泛型接口登记，不含业务专项分支。隔离测试累计 93 passed、Ruff format/check PASS。当前没有真实批准验证器、数据库版本存储、权限上下文和运行时加载，因此 T04.01 仍为 TESTING，A01/A02 只是组件测试，不勾选；构造 synthetic verifier 绝不代表正式批准。
+
+## 25. T04.02 计算能力类型注册切片启动记录（2026-12-01）
+
+Task ID：T04.02；主执行角色：后端工程师；起始基线 `6ce395e`；T04.01 的快照合同已有局部测试，但权威批准/持久化/权限尚未齐备。本批只实现离线的函数签名与指标依赖 DAG 校验，不加载生产能力、不执行公式、不把 T04.02 冒认为完成。exact allowlist：`backend/app/modules/automation/computation_registry.py`、`backend/tests/modules/automation/test_automation_computation_registry.py`、`backend/tests/modules/automation/test_automation_rule_spec.py`（T01.02 golden hash）、`docs/BACKEND_MODULE_CATALOG.md`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收：仅从已通过 CatalogSnapshot 版本加载函数/指标声明；签名和单位/币种有类型；指标必须精确锁定依赖；缺失版本、循环、重复定义及过大 DAG 拒绝；无动态代码执行；合成人事/绩效测试无核心业务分支。后续触发器注册、真实批准/权限/数据读取待前置任务。
+
+实现记录：`computation_registry.py` 仅解析已通过 catalog 准入的精确版本声明，函数参数、返回类型、确定性与最大成本有严格契约；指标绑定根源、grain、表达式及已注册版本，DAG 的缺失依赖、循环与过深链被拒绝；金额币种与参数类型不符被拒绝。后续读取时重新校验 catalog 哈希，避免已登记声明被嵌套修改。合成人事和绩效 fixture 不使用真实业务源；自动化隔离测试 108 passed、锁定依赖完整后端预检 4307 passed / 508 skipped / 3 既有 warnings，后端 Ruff format/check 1281 files、应用导入和 rule-pack PASS；远端 CI 待本批提交后核。本任务仍缺触发器、真实批准、权限和运行时注册，状态 TESTING，不勾选。

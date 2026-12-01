@@ -25,6 +25,7 @@
 | Audit Log | `backend/app/models/audit_log.py` | 操作日志 |
 | LLM Adapter | `backend/app/integrations/llm/` | 模型调用封装 |
 | External Client Base | `backend/app/integrations/base.py` | 第三方 API 基类 |
+| Business Automation Engine (PR #380 candidate) | `backend/app/modules/automation/` | 当前仅离线 RuleSpec/Manifest/Extension 契约、依赖锁、三态逻辑、需权威批准的 catalog 快照校验和函数/指标类型注册组件；无路由、数据库读写、调度、发送或生产能力。完整权限/来源/存储/运行/渠道接入仍受 AUTO-PRP-01–05 与 D01–D09 门禁约束。 |
 
 新增通用后端模块后，AI 必须更新本文件。
 

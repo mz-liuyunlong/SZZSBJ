@@ -53,6 +53,7 @@ def fixture():
 def test_complete_rule_and_default_hash():
     raw = fixture()
     assert parse_rule(raw).branches[0].actions[1].key == "supervisor_message"
+    assert rule_hash(raw) == "c8f9b0baf6ebb91a4f22a6f1129b4ca4840e59107ea5a6ee82df8a2a738b73f3"
     explicit = deepcopy(raw)
     explicit["branch_mode"] = "first_match"
     assert rule_hash(raw) == rule_hash(explicit)
