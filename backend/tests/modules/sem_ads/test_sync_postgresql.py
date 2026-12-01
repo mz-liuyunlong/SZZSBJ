@@ -469,20 +469,24 @@ def test_report_submitted_polled_and_downloaded_in_one_run(session: Session) -> 
 
 def test_report_not_ready_is_carried_to_the_next_run(session: Session) -> None:
     fake = FakeWalmart()
-    fake.request_ids = {"SYN01": ["req-a"]}
-    fake.status = {"req-a": ["INPROGRESS"]}
+    fake.request_ids = {"SYN01": ["req-a", "req-b"]}
+    fake.status = {"req-a": ["INPROGRESS"], "req-b": ["INPROGRESS"]}
     clock = Clock(NOW)
     run, _ = execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(minutes=3))
     item = work_items(session, run)["SYN01:report"]
     assert (item.status, item.provider_message) == ("succeeded", handler_module.NOTE_PENDING)
     assert requests(session)["req-a"].status == "submitted"
-    # 下一次运行：不再提交，直接接着查、下载
+    # 下一次运行：先下载上次的请求，再提交这次的新请求
     fake.status["req-a"] = ["READY"]
     fake.zips["req-a"] = report_zip(["2026-11-03,9001,a,S,90000001,1,0,,1.00,0,"])
     clock.now += timedelta(hours=2)
-    run2, _ = execute(session, fake, clock, stores={STORE_A: "SYN01"})
-    assert len(fake.report_bodies("SYN01")) == 1
-    assert requests(session)["req-a"].status == "downloaded"
+    run2, _ = execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
+    assert len(fake.report_bodies("SYN01")) == 2
+    state = requests(session)
+    assert (state["req-a"].status, state["req-b"].status) == ("downloaded", "submitted")
+    items = work_items(session, run2)
+    assert items["SYN01:report_carry"].response_count == 1
+    assert items["SYN01:report"].provider_message == handler_module.NOTE_PENDING
     assert len(perf_rows(session)) == 1 and run2.status == "succeeded"
 
 
@@ -732,8 +736,9 @@ def test_wait_settings_default_to_not_waiting(session: Session) -> None:
     WalmartSemSyncHandler(
         session, walmart=fake, store_codes={STORE_A: "SYN01"}, clock=clock, sleep=clock.sleep
     ).execute(run2, interface2)
-    params = work_items(session, run2)["SYN01:report"].request_safe_params
+    params = work_items(session, run2)["SYN01:report_carry"].request_safe_params
     assert params["continued"] is True and params["from"] == ROLLING_START.isoformat()
+    assert "SYN01:report" not in work_items(session, run2)
 
 
 def test_empty_billing_answer_is_not_complete() -> None:
@@ -741,3 +746,25 @@ def test_empty_billing_answer_is_not_complete() -> None:
     fake.billing["SYN01"] = []
     rows, complete = sync.fetch_billing(fake, "SYN01")
     assert rows == [] and complete is False
+
+
+def test_default_no_wait_with_three_runs_a_day_downloads_every_run(session: Session) -> None:
+    """每天 3 次、默认不在任务里等：每次运行下载上一次的报表、再提交一份新的（自审 2026-12-01）。"""
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-1", "req-2", "req-3"]}
+    fake.status = {"req-1": ["INPROGRESS", "READY"], "req-2": ["INPROGRESS", "READY"]}
+    fake.zips["req-1"] = report_zip(["2026-11-20,9001,a,S,90000001,1,0,,1.00,0,"])
+    fake.zips["req-2"] = report_zip(["2026-11-21,9001,a,S,90000001,1,0,,2.00,0,"])
+    clock = Clock(NOW)
+    for _ in range(3):
+        execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
+        clock.now += timedelta(hours=8)
+    state = requests(session)
+    assert (state["req-1"].status, state["req-2"].status, state["req-3"].status) == (
+        "downloaded",
+        "downloaded",
+        "submitted",
+    )
+    assert [r.report_date for r in perf_rows(session) if r.missing_since is None] == [
+        date(2026, 11, 21)
+    ]

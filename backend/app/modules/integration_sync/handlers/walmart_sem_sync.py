@@ -4,7 +4,9 @@
 （scope = 店铺编码:billing / 店铺编码:report）：
 1. 扣费记录：全量翻页、写入（sem_ads.sync.fetch_billing / write_billing），每店单独提交。
 2. 效果报表：
-   - 这家店有还在等的请求（submitted，未超过 REPORT_EXPIRE）：不再提交，接着等它；超时的记 expired。
+   - 这家店有上一次运行提交、还没下载的请求（未超过 REPORT_EXPIRE）：先查一次，好了就下载
+     （明细 店铺编码:report_carry），然后照常提交这次的新请求；还没好就接着等它，这次不提交。
+     超过 REPORT_EXPIRE 的记 expired。
    - 否则提交新请求。日期范围：补数据 = 运行窗口（到昨天为止）；其他 = 最近 ROLLING_DAYS 天到昨天。
      上一次提交在 RATE_WINDOW 内（沃尔玛同类报表每店每小时 1 次）就这次不提交，明细写明原因；
      补数据碰上这两种情况记失败（WALMART_SEM_BACKFILL_BUSY），1 小时后在任务中心「重试」即可。
@@ -49,7 +51,9 @@ logger = logging.getLogger("app.integration_sync.walmart_sem")
 SPEC = WALMART_SEM_SYNC_SPEC
 EXECUTABLE_TRIGGERS: Final = frozenset({"manual", "schedule", "retry", "backfill"})
 ROLLING_DAYS: Final = 35
-REPORT_EXPIRE: Final = timedelta(hours=6)
+# 沃尔玛报表文件保留 30 天；这里按 3 天算过期（每天 3 次、默认不在任务里等时，请求要隔一次运行
+# 才下载，6 小时就过期会永远下载不到——自审发现，2026-12-01）
+REPORT_EXPIRE: Final = timedelta(hours=72)
 RATE_WINDOW: Final = timedelta(minutes=65)
 NOTE_PENDING: Final = "报表还没生成，下次同步下载"
 NOTE_RATE: Final = "1 小时内已提交过报表，本次不提交"
@@ -245,31 +249,43 @@ class WalmartSemSyncHandler:
             "from": start.isoformat(),
             "to": end.isoformat(),
         }
-        work = self._start_work(run, code, "report", params)
         now = self._clock()
-        try:
-            latest = sem.latest_request(self.session, store_id=store_id)
-            if latest is not None and latest.status == "submitted":
-                if now - latest.requested_at < REPORT_EXPIRE:
-                    if not backfill:
-                        # 接着等上一次运行提交的请求：明细写实际要下载的范围
-                        work.request_safe_params = {
-                            **params,
-                            "from": _iso(latest.data_start_date),
-                            "to": _iso(latest.data_end_date),
-                            "continued": True,
-                        }
+        latest = sem.latest_request(self.session, store_id=store_id)
+        if latest is not None and latest.status == "submitted":
+            if now - latest.requested_at < REPORT_EXPIRE:
+                if backfill:
+                    # 补数据不能顶掉还在等的请求，也不能等它（范围不是这次要补的）：
+                    # 记失败，让人在 1 小时后用「重试」再补（重试沿用这次的窗口）
                     self.session.commit()
-                    if backfill:
-                        # 补数据不能顶掉还在等的请求，也不能等它（范围不是这次要补的）：
-                        # 记失败，让人在 1 小时后用「重试」再补（重试沿用这次的窗口）
-                        self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
-                        return None
-                    return _Pending(latest, work)
+                    work = self._start_work(run, code, "report", params)
+                    self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
+                    return None
+                # 上一次运行提交的请求：先查一次，好了就下载；还没好就接着等它，这次不再提交。
+                # 下载（或失败）之后照常提交这次的新请求，这样默认不等待时每次运行都能拿到
+                # 上一次的报表，并为下一次准备一份新的。
+                carry = self._start_work(
+                    run,
+                    code,
+                    "report_carry",
+                    {
+                        "store": code,
+                        "step": "report_carry",
+                        "from": _iso(latest.data_start_date),
+                        "to": _iso(latest.data_end_date),
+                        "continued": True,
+                    },
+                )
+                item = _Pending(latest, carry)
+                if not self._check_one(run, walmart, code, item):
+                    return item
+                latest = sem.latest_request(self.session, store_id=store_id)
+            else:
                 latest.status = "expired"
                 latest.finished_at = now
                 latest.error = "WALMART_SEM_REPORT_NOT_READY"
-                self.session.commit()
+            self.session.commit()
+        work = self._start_work(run, code, "report", params)
+        try:
             if latest is not None and now - latest.requested_at < RATE_WINDOW:
                 self.session.commit()
                 if backfill:
@@ -423,10 +439,7 @@ class WalmartSemSyncHandler:
             run.error_message = ("failed: " + ";".join(self._failed))[:2000]
         else:
             run.status = "succeeded"
-            run.error_message = (
-                f"stores={run.work_items_total // 2} seen={run.records_seen} "
-                f"written={run.records_written}"
-            )
+            run.error_message = f"seen={run.records_seen} written={run.records_written}"
         self.session.commit()
         logger.info(
             "walmart_sem_sync_finished run_id=%s status=%s failed=%s",
