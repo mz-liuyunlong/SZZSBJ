@@ -11,7 +11,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.modules.automation.contracts import ContractError
-from app.modules.automation.run_repository import RunLease, claim_due_run, finish_claimed_run
+from app.modules.automation.run_repository import (
+    RunLease,
+    claim_due_run,
+    finish_claimed_run,
+    list_rule_runs,
+)
 
 
 def test_run_lease_requires_switch_and_exact_epoch_and_fence() -> None:
@@ -119,6 +124,38 @@ def test_run_lease_requires_switch_and_exact_epoch_and_fence() -> None:
             ).one() == ("SUCCEEDED", 1, None)
             with pytest.raises(ContractError, match="RUN_LEASE_LOST"):
                 finish_claimed_run(session, lease=lease, status="SUCCEEDED")
+            second_run_id = uuid4()
+            conn.execute(
+                text("""
+                    INSERT INTO automation_runs (
+                        id, rule_version_id, epoch, trigger_key, run_kind,
+                        trigger_identity, shard_key, status, as_of, due_at,
+                        auth_snapshot, created_at
+                    ) VALUES (
+                        :id, :version_id, 1, 'synthetic', 'evaluation',
+                        'synthetic-event-2', 'synthetic-shard', 'SUCCEEDED',
+                        now(), now(), '{}'::jsonb, now() + interval '1 second'
+                    )
+                """),
+                {"id": second_run_id, "version_id": version_id},
+            )
+            first_page = list_rule_runs(session, rule_id=rule_id, limit=1)
+            assert [item.run_id for item in first_page.items] == [second_run_id]
+            assert first_page.next_cursor is not None
+            second_page = list_rule_runs(
+                session, rule_id=rule_id, limit=1, before=first_page.next_cursor
+            )
+            assert [item.run_id for item in second_page.items] == [run_id]
+            assert second_page.next_cursor is None
+            assert list_rule_runs(session, rule_id=uuid4()).items == ()
+            with pytest.raises(ContractError, match="INVALID_RUN_CURSOR"):
+                list_rule_runs(session, rule_id=rule_id, before=("unsafe", run_id))
+            conn.execute(
+                text("UPDATE automation_runs SET error_code = 'unsafe detail' WHERE id = :id"),
+                {"id": second_run_id},
+            )
+            with pytest.raises(ContractError, match="UNSAFE_RUN_ERROR_CODE"):
+                list_rule_runs(session, rule_id=rule_id, limit=1)
             conn.rollback()
         with engine.connect() as conn:
             assert (

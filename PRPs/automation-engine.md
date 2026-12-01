@@ -384,4 +384,8 @@ Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。
 
 ## 35. 0107 迁移的 CI 回归门禁（2026-12-01）
 
-新 0107 迁移加入后，原 CI 中两处 `alembic upgrade head` 验证仍把唯一 head 写死为 0106，导致 AI runtime 与 Walmart order identity PostgreSQL 作业失败。现将仅这两处**升级到 head 后**的期望改为 0107；历史定点升级/降级断言仍保持原 revision。另增独立 PostgreSQL 16 作业，使用空的 `automation_isolated_ci` 库升级到 head，运行 5 个自动化迁移、事务、并发和租约用例，明确拒绝 skipped。最新提交的 CI 结果仍需确认，不把本地通过冒充 GitHub PASS。
+新 0107 迁移加入后，原 CI 中两处 `alembic upgrade head` 验证仍把唯一 head 写死为 0106，导致 AI runtime 与 Walmart order identity PostgreSQL 作业失败。现将仅这两处**升级到 head 后**的期望改为 0107；历史定点升级/降级断言仍保持原 revision。另增独立 PostgreSQL 16 作业，使用空的 `automation_isolated_ci` 库升级到 head，运行 5 个自动化迁移、事务、并发和租约用例，明确拒绝 skipped。`201d01e` 的 GitHub 检查为 17/18 PASS，新自动化 PostgreSQL 作业通过，但前端通用检查失败；公开日志 API 返回 403，只有通用 exit 1 注释，实际失败阶段待查。本地隔离 Node 24 完整前端 preflight 通过（Vitest 659 passed，Playwright 31 passed/7 skipped）。不能把本地通过冒充 GitHub 全部 PASS，也不能在缺错误日志时推断前端失败根因。
+
+## 36. T02.03 运行历史安全分页（2026-12-01）
+
+`list_rule_runs` 在已有 IAM 授权的调用方事务内按 `rule_id` 查询，使用 `(created_at,id)` 键集游标和 1–100 行上限；只返回 run ID、状态、创建/到期/结束时间和符合安全格式的错误码，不读取授权快照、对象键或业务载荷。隔离 PostgreSQL 验证两页顺序、规则隔离、非法游标/错误码拒绝及事务回滚。当前无 HTTP 路由，不能据此开放运行历史给用户；完整 T02.03 仍缺队列创建、窗口、预览分页和配额预占。
