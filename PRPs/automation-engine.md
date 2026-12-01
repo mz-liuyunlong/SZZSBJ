@@ -429,3 +429,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 44. T02.02 历史规则复制为新草稿（2026-12-02）
 
 `copy_historical_rule_to_draft` 从同一规则的既有不可变版本读取定义，经现有 `parse_rule` 与 `save_rule_draft` 重新验证并追加新版本；调用方必须重新提供经过当前权威校验的依赖锁和 scope 快照，不沿用历史授权。旧版本、发布指针及原有 Run 均不改。隔离 PostgreSQL 测试覆盖不存在的历史版本拒绝、历史定义复制、新快照、幂等回放、审计及事务回滚，定向 `3 passed`。该方法仅是仓储能力，尚无 IAM 授权服务或 API；T02.02 的配置/通道并发、撤权及 A26 完整验收仍需补齐，保持 TESTING。
+
+## 45. T02.02 两管理员配置 CAS 争用（2026-12-02）
+
+隔离 PostgreSQL 双连接并发测试让两个管理员基于相同 revision 修改关闭态全局策略：第二个事务等待行锁，第一笔提交后只第一笔成功，第二笔得到 `SETTINGS_REVISION_CONFLICT`；最终 revision/policy_version 均为 2，运行和外发开关仍关闭，仅有一条成功审计及一条命令回执。测试使用合成身份并在结束时清理隔离库记录；自动化 PostgreSQL 仓储全套 `10 passed / 0 skipped`。通道 CAS、撤权及正式权限服务尚未验收，T02.02 继续 TESTING。

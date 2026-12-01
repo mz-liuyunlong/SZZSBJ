@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
@@ -441,4 +443,100 @@ def test_disabled_policy_cas_idempotency_audit_and_rollback() -> None:
                 == 0
             )
     finally:
+        engine.dispose()
+
+
+def test_two_admin_policy_updates_serialize_and_audit_only_the_winner() -> None:
+    url = os.getenv("AUTOMATION_ISOLATED_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set AUTOMATION_ISOLATED_TEST_DATABASE_URL for disposable PostgreSQL")
+    if os.getenv("APP_ENV") != "test" or not (make_url(url).database or "").startswith(
+        "automation_isolated_"
+    ):
+        pytest.fail("Refusing concurrency test outside isolated automation database")
+    engine = create_engine(url, hide_parameters=True)
+    test_key = f"synthetic-policy-{uuid4().hex}"
+    quotas = IsolatedQuotaPolicy(
+        source_chunk_rows=500,
+        source_query_timeout_seconds=30,
+        max_objects_per_run=10_000,
+    )
+    retention = IsolatedRetentionPolicy(
+        preview_detail_days=7,
+        run_detail_days=90,
+        audit_summary_days=365,
+    )
+    common = dict(expected_revision=1, quotas=quotas, retention=retention)
+    try:
+        with engine.begin() as conn:
+            assert conn.scalar(text("SELECT current_database()")) == make_url(url).database
+            initialize_disabled_settings(
+                Session(bind=conn), actor_ref=test_key, request_id=f"{test_key}-init"
+            )
+
+        def contender() -> str:
+            with Session(engine) as session, session.begin():
+                try:
+                    save_disabled_policy(
+                        session,
+                        **common,
+                        actor_ref=f"{test_key}-second",
+                        request_id=f"{test_key}-second",
+                        idempotency_key=f"{test_key}-second",
+                    )
+                except ContractError as exc:
+                    return str(exc)
+                return "unexpected success"
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with Session(engine) as session, session.begin():
+                save_disabled_policy(
+                    session,
+                    **common,
+                    actor_ref=f"{test_key}-first",
+                    request_id=f"{test_key}-first",
+                    idempotency_key=f"{test_key}-first",
+                )
+                future = pool.submit(contender)
+                time.sleep(0.1)
+                assert not future.done()
+            assert future.result(timeout=10) == "SETTINGS_REVISION_CONFLICT"
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("""
+                SELECT revision, policy_version, runtime_enabled, global_outbound_enabled
+                FROM automation_settings WHERE singleton_key = 'global'
+            """)
+            ).one() == (2, 2, False, False)
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM automation_audit_events
+                    WHERE request_id IN (:first, :second)
+                """),
+                    {"first": f"{test_key}-first", "second": f"{test_key}-second"},
+                )
+                == 1
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM automation_command_receipts
+                    WHERE idempotency_key IN (:first, :second)
+                """),
+                    {"first": f"{test_key}-first", "second": f"{test_key}-second"},
+                )
+                == 1
+            )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM automation_command_receipts WHERE idempotency_key LIKE :key"),
+                {"key": f"{test_key}%"},
+            )
+            conn.execute(
+                text("DELETE FROM automation_audit_events WHERE request_id LIKE :key"),
+                {"key": f"{test_key}%"},
+            )
+            conn.execute(text("DELETE FROM automation_settings WHERE singleton_key = 'global'"))
         engine.dispose()
