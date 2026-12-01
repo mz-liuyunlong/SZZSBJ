@@ -376,7 +376,7 @@ Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。
 
 ## 33. 自动化迁移的 autogenerate 防误删（2026-12-01）
 
-当前 29 张新表由 0107 和事务 SQL 仓储管理，尚未注册完整 ORM metadata。为防止下一次 Alembic autogenerate 把这些已存在表当作“未映射”而生成 DROP，`alembic/env.py` 仅在比较阶段忽略**数据库已反射且 metadata 未映射**的 0107 精确 29 张表，不影响正常 upgrade/downgrade；其它未知 `automation_*` 表仍会被报告。测试动态核对 env 列表与迁移列表均为 29 且完全相同，Alembic scaffold 定向测试 `14 passed`。隔离库执行 `alembic check` 后，自动化表的差异建议为 0；仓库其余历史 schema 与 metadata 存在 667 条差异，因此该命令整体不通过，不能声称全库 autogenerate 干净。正式迁移继续手工审查且禁止凭 autogenerate 直接执行生产 DDL。
+当时 29 张新表由 0107 和事务 SQL 仓储管理，尚未注册完整 ORM metadata。为防止下一次 Alembic autogenerate 把这些已存在表当作“未映射”而生成 DROP，`alembic/env.py` 曾仅在比较阶段忽略**数据库已反射且 metadata 未映射**的 0107 精确 29 张表，不影响正常 upgrade/downgrade；其它未知 `automation_*` 表仍会被报告。测试动态核对 env 列表与迁移列表均为 29 且完全相同，Alembic scaffold 定向测试 `14 passed`。隔离库执行 `alembic check` 后，自动化表的差异建议为 0；仓库其余历史 schema 与 metadata 存在 667 条差异，因此该命令整体不通过，不能声称全库 autogenerate 干净。此临时保护已由 §39 的完整 metadata 取代。正式迁移继续手工审查且禁止凭 autogenerate 直接执行生产 DDL。
 
 ## 34. T02.02 默认关闭配置的创建审计（2026-12-01）
 
@@ -399,3 +399,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 38. T04.02 触发器版本声明与源字段约束（2026-12-02）
 
 在现有函数签名和指标 DAG 注册组件中增加类型化触发器声明：事件型声明必须锁定来源版本、事件名与事件版本，字段变化型必须声明且验证字段，定时型不能带事件标识；输出必须为不可空布尔值，未知源/事件版本/字段安全拒绝。合成定向测试 `21 passed`，不读取真实业务源、不调用外部 API。T04.02 的离线合同已补齐，但 T04.01 权威批准、持久化/权限上下文和运行时注册仍未完成，故 T04.02 继续 TESTING，不把合成批准断言当成正式能力开放。
+
+## 39. T02.01 29 表 SQLAlchemy metadata 对齐（2026-12-02）
+
+为 0107 已批准的 29 张独立 `automation_*` 表补齐静态 SQLAlchemy `Base.metadata`，覆盖字段类型、可空性、默认值、PK、FK、唯一约束、CHECK 和索引；Alembic 与应用 model registry 均显式导入。删除 §33 只供过渡使用的 29 表 autogenerate 忽略名单，未知表仍正常报告。一次性隔离 PostgreSQL 16 上执行 0107 升降级及事务专项 `3 passed`，其中 metadata 测试逐表比对字段、可空性、外键结构、约束和索引。对该隔离库执行 Alembic metadata comparison，自动化表差异为 `0`；不代表仓库其他历史表均无差异。未改 0107 历史迁移、旧业务表或生产库。T02.01 待本次提交的最新 CI 验证后终审。

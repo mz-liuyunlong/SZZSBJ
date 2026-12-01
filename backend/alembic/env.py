@@ -6,6 +6,7 @@ from sqlalchemy import Column, MetaData, PrimaryKeyConstraint, String, Table, cr
 from sqlalchemy.engine import URL, Connection
 
 import app.models.raw_lingxing_api  # noqa: F401  # Register approved RAW metadata.
+import app.modules.automation.models  # noqa: F401  # Register automation 0107 metadata.
 import app.modules.data_pages.business_models  # noqa: F401  # Register sample/refund business models.
 import app.modules.data_pages.models  # noqa: F401  # Register DATA-PAGES DIM/FACT/MART.
 import app.modules.finance_cashflow.models  # noqa: F401  # Register finance cashflow.
@@ -47,54 +48,6 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-AUTOMATION_MIGRATION_MANAGED_TABLES = frozenset(
-    {
-        "automation_settings",
-        "automation_sources",
-        "automation_source_versions",
-        "automation_metrics",
-        "automation_metric_versions",
-        "automation_templates",
-        "automation_template_versions",
-        "automation_rules",
-        "automation_rule_versions",
-        "automation_channels",
-        "automation_recipient_bindings",
-        "automation_recipient_preferences",
-        "automation_group_grants",
-        "automation_events",
-        "automation_trigger_state",
-        "automation_runs",
-        "automation_instances",
-        "automation_actions",
-        "automation_action_items",
-        "automation_action_attempts",
-        "automation_rate_buckets",
-        "automation_rate_reservations",
-        "automation_audit_events",
-        "automation_preview_items",
-        "automation_instance_history",
-        "automation_aggregation_windows",
-        "automation_aggregation_members",
-        "automation_rule_dependencies",
-        "automation_command_receipts",
-    }
-)
-
-
-def include_object(object, name, type_, reflected, compare_to):
-    # The 0107 automation tables are migration-managed and accessed through
-    # transaction-scoped SQL repositories. Until ORM metadata covers all 29,
-    # autogenerate must never propose dropping them as "unmapped" tables.
-    if (
-        type_ == "table"
-        and reflected
-        and compare_to is None
-        and name in AUTOMATION_MIGRATION_MANAGED_TABLES
-    ):
-        return False
-    return True
-
 
 class ProjectPostgresqlImpl(PostgresqlImpl):
     """Create a version table that can hold the repository's historical revision ids."""
@@ -134,7 +87,6 @@ def run_migrations_offline() -> None:
     context.configure(
         url=migration_url(),
         target_metadata=target_metadata,
-        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
@@ -148,7 +100,6 @@ def run_migrations(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        include_object=include_object,
         compare_type=True,
     )
 

@@ -1,5 +1,6 @@
 def register_productlist_sync_models() -> None:
     """Register ProductList ORM metadata; these imports are not business dependencies."""
+    import app.modules.automation.models  # noqa: F401
     import app.modules.finance_cashflow.models
     import app.modules.fx_rates.models
     import app.modules.integration_sync.models

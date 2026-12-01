@@ -9,11 +9,13 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import ForeignKeyConstraint, PrimaryKeyConstraint, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import app.modules.automation.models  # noqa: F401
+from app.db.base import Base
 from app.modules.automation.contracts import ContractError
 from app.modules.automation.settings_repository import (
     IsolatedQuotaPolicy,
@@ -26,6 +28,73 @@ from app.modules.automation.settings_repository import (
 
 BACKEND = Path(__file__).resolve().parents[3]
 REVISION = "20261201_0107_automation_engine_storage"
+
+
+def test_automation_metadata_matches_isolated_database() -> None:
+    url = os.getenv("AUTOMATION_ISOLATED_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set AUTOMATION_ISOLATED_TEST_DATABASE_URL for disposable PostgreSQL")
+    if os.getenv("APP_ENV") != "test" or not (make_url(url).database or "").startswith(
+        "automation_isolated_"
+    ):
+        pytest.fail("Refusing metadata test outside an isolated automation test database")
+    engine = create_engine(url, hide_parameters=True)
+    try:
+        inspector = inspect(engine)
+        names = {name for name in Base.metadata.tables if name.startswith("automation_")}
+        assert len(names) == 29
+        assert names == {
+            name for name in inspector.get_table_names() if name.startswith("automation_")
+        }
+        for name in names:
+            table = Base.metadata.tables[name]
+            database_columns = {column["name"]: column for column in inspector.get_columns(name)}
+            assert set(table.c.keys()) == set(database_columns), name
+            assert all(
+                column.nullable == database_columns[column.name]["nullable"] for column in table.c
+            ), name
+            database_constraints = {
+                constraint["name"]
+                for getter in (
+                    inspector.get_unique_constraints,
+                    inspector.get_check_constraints,
+                )
+                for constraint in getter(name)
+            }
+            model_constraints = {
+                constraint.name
+                for constraint in table.constraints
+                if constraint.name
+                and not isinstance(constraint, (PrimaryKeyConstraint, ForeignKeyConstraint))
+            }
+            assert model_constraints == database_constraints, name
+            database_foreign_keys = {
+                (
+                    tuple(key["constrained_columns"]),
+                    key["referred_table"],
+                    tuple(key["referred_columns"]),
+                    key["options"].get("ondelete"),
+                )
+                for key in inspector.get_foreign_keys(name)
+            }
+            model_foreign_keys = {
+                (
+                    tuple(element.parent.name for element in key.elements),
+                    key.referred_table.name,
+                    tuple(element.column.name for element in key.elements),
+                    key.ondelete,
+                )
+                for key in table.foreign_key_constraints
+            }
+            assert model_foreign_keys == database_foreign_keys, name
+            database_indexes = {
+                index["name"]
+                for index in inspector.get_indexes(name)
+                if not index.get("duplicates_constraint")
+            }
+            assert {index.name for index in table.indexes} == database_indexes, name
+    finally:
+        engine.dispose()
 
 
 def test_isolated_automation_storage_and_downgrade_guards() -> None:
