@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import ForeignKeyConstraint, PrimaryKeyConstraint, create_engine, inspect, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,18 @@ from app.modules.automation.settings_repository import (
 
 BACKEND = Path(__file__).resolve().parents[3]
 REVISION = "20261201_0107_automation_engine_storage"
+
+
+def _business_columns(conn: Connection) -> list[tuple[str, str, str, str]]:
+    return conn.execute(
+        text("""
+        SELECT table_name, column_name, data_type, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name NOT LIKE 'automation\\_%' ESCAPE '\\'
+        ORDER BY table_name, ordinal_position
+    """)
+    ).all()
 
 
 def test_automation_metadata_matches_isolated_database() -> None:
@@ -109,6 +121,7 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
     engine = create_engine(url, hide_parameters=True)
     try:
         with engine.connect() as conn:
+            business_columns_before = _business_columns(conn)
             assert conn.scalar(text("select current_database()")) == make_url(url).database
             assert conn.scalar(text("select version_num from alembic_version")) == REVISION
             assert (
@@ -246,6 +259,7 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
             assert conn.scalar(text("select version_num from alembic_version")) == (
                 "20261201_0106_walmart_sem_ads"
             )
+            assert _business_columns(conn) == business_columns_before
             assert (
                 conn.scalar(
                     text("""
@@ -276,6 +290,7 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
         assert upgraded.returncode == 0, upgraded.stderr[-1000:]
         with engine.connect() as conn:
             assert conn.scalar(text("select version_num from alembic_version")) == REVISION
+            assert _business_columns(conn) == business_columns_before
             assert (
                 conn.scalar(
                     text("""

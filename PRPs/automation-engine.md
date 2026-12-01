@@ -402,7 +402,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 
 ## 39. T02.01 29 表 SQLAlchemy metadata 对齐（2026-12-02）
 
-为 0107 已批准的 29 张独立 `automation_*` 表补齐静态 SQLAlchemy `Base.metadata`，覆盖字段类型、可空性、默认值、PK、FK、唯一约束、CHECK 和索引；Alembic 与应用 model registry 均显式导入。删除 §33 只供过渡使用的 29 表 autogenerate 忽略名单，未知表仍正常报告。一次性隔离 PostgreSQL 16 上执行 0107 升降级及事务专项 `3 passed`，其中 metadata 测试逐表比对字段、可空性、外键结构、约束和索引。对该隔离库执行 Alembic metadata comparison，自动化表差异为 `0`；不代表仓库其他历史表均无差异。未改 0107 历史迁移、旧业务表或生产库。T02.01 待本次提交的最新 CI 验证后终审。
+为 0107 已批准的 29 张独立 `automation_*` 表补齐静态 SQLAlchemy `Base.metadata`，覆盖字段类型、可空性、默认值、PK、FK、唯一约束、CHECK 和索引；Alembic 与应用 model registry 均显式导入。删除 §33 只供过渡使用的 29 表 autogenerate 忽略名单，未知表仍正常报告。一次性隔离 PostgreSQL 16 上执行 0107 升降级及事务专项 `3 passed`，其中 metadata 测试逐表比对字段、可空性、外键结构、约束和索引。对该隔离库执行 Alembic metadata comparison，自动化表差异为 `0`；不代表仓库其他历史表均无差异。`3c7272c` 的 GitHub CI 17/17 PASS。本次增加迁移前后原业务表列清单相等断言，隔离 PostgreSQL 专项 `3 passed`；本次修改仍待最新提交 CI。未改 0107 历史迁移、旧业务表或生产库。T02.01 还需 T01.04 正式签收与本次最新 CI，不提前勾选。
 
 ## 40. T02.03 运行队列写入及 CI 专项断言修复（2026-12-02）
 
@@ -421,3 +421,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 运行仓储增加预览摘要键集分页：必须同时给出规则 ID、run ID 和调用方从现有 IAM 解析出的非空 scope 集合；SQL 在读取时按 scope 过滤，返回结果状态、安全原因码和观察时间，不加载对象键、原始证据、接收人或业务载荷。游标与页大小有界，未知规则、无 scope、非法结果均安全拒绝。隔离 PostgreSQL 测试验证跨 scope 隐藏、两页读取、规则隔离及事务回滚。此仓储函数不是 API；当前没有服务端 IAM 取数与字段权限定稿，不能把调用者自填的 scope 当作正式授权。T02.03 仍缺聚合窗口和配额预占的事务闭环。
 
 本次代码定稿后的后端全量回归 `4350 passed / 516 skipped / 4 warnings`，Ruff format/check、rule-pack、`git diff --check` 通过；跳过项未计通过。
+
+## 43. T02.03 聚合窗口身份存储（2026-12-02）
+
+增加独立的事务仓储 `open_aggregation_window`：只有全局 runtime 开启、规则精确发布版本和 epoch 有效、通道已启用且 ready 时，才能建立一个 OPEN 窗口。相同身份重复请求返回同一 ID；窗口终止时间改变或窗口已冻结时显式拒绝；输入时间必须带时区且结束晚于开始。隔离 PostgreSQL 合成测试验证默认关闭、草稿、未启用通道、幂等、冲突、冻结及回滚，自动化 PostgreSQL 仓储全套 `9 passed / 0 skipped`，CI 专项明确纳入窗口测试。后端全量 `4350 passed / 517 skipped / 4 warnings`，Ruff format/check 和 rule-pack PASS；跳过项未计通过。函数不接收业务数据、不发送通知，所有写入仅在调用方事务；生产调度保持禁用。T02.03 仍缺成员入窗/冻结及配额预占，保持 IN_PROGRESS。
