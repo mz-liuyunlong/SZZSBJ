@@ -116,8 +116,47 @@ jobs:
           grep -F "Forward-only permission catalog migration: do not revoke role grants automatically" /tmp/role-rollback-check.log
           test "$role_before" = "$(uv run python -c "$read_head")"
           uv run alembic upgrade head
-          test "$(uv run python -c "$read_head")" = "20261201_0106_walmart_sem_ads"
+          test "$(uv run python -c "$read_head")" = "20261201_0107_automation_engine_storage"
           uv run pytest -q -rs tests/modules/ai_runtime/test_postgresql_acceptance.py
+
+  automation-storage-postgresql:
+    name: Automation 0107 PostgreSQL migration and transaction safety
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: automation_isolated_ci
+          POSTGRES_USER: automation_isolated_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U automation_isolated_ci -d automation_isolated_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      TEST_DATABASE_URL: postgresql+psycopg://automation_isolated_ci:local_ci_only@127.0.0.1:5432/automation_isolated_ci
+      AUTOMATION_ISOLATED_TEST_DATABASE_URL: postgresql+psycopg://automation_isolated_ci:local_ci_only@127.0.0.1:5432/automation_isolated_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Verify isolated automation storage and transactional repositories
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run alembic upgrade head
+          uv run pytest -q \
+            tests/modules/automation/test_automation_storage_pg.py \
+            tests/modules/automation/test_automation_rule_draft_pg.py \
+            tests/modules/automation/test_automation_run_repository_pg.py \
+            --junitxml=automation-storage-results.xml
+          uv run python -c "import xml.etree.ElementTree as E; r=E.parse('automation-storage-results.xml'); assert len(r.findall('.//testcase')) == 5 and not r.findall('.//skipped'), 'Automation PostgreSQL acceptance must run all five cases'"
 
   frontend-if-present:
     runs-on: ubuntu-latest
@@ -398,7 +437,7 @@ jobs:
 
           engine = create_engine(get_test_database_url(Settings()))
           with engine.connect() as connection:
-              assert connection.scalar(text("select version_num from alembic_version")) == "20261201_0106_walmart_sem_ads"
+              assert connection.scalar(text("select version_num from alembic_version")) == "20261201_0107_automation_engine_storage"
               assert connection.scalar(text("select to_regclass('public.audit_walmart_order_item_conflicts')")) is not None
               assert connection.scalar(text("select to_regclass('public.biz_finance_sample_disputes')")) is not None
               assert connection.scalar(text("select to_regclass('public.biz_finance_unallocated_sem_lines')")) is not None

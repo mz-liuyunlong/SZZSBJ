@@ -381,3 +381,7 @@ Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。
 ## 34. T02.02 默认关闭配置的创建审计（2026-12-01）
 
 首次创建 `automation_settings` 的关闭态 singleton 时，同一调用方事务追加脱敏 `automation_audit_events`；重复初始化不追加审计，失败事务整体回滚。要求明确 actor 与 request ID，未提供则拒绝。隔离 PostgreSQL 验证默认双开关关闭、只写一次审计及回滚后配置/审计均无持久化记录。此组件不提供启用、发布或真实发送能力；T02.02 的正式配置 CAS、策略版本与审计完整链仍待完成。
+
+## 35. 0107 迁移的 CI 回归门禁（2026-12-01）
+
+新 0107 迁移加入后，原 CI 中两处 `alembic upgrade head` 验证仍把唯一 head 写死为 0106，导致 AI runtime 与 Walmart order identity PostgreSQL 作业失败。现将仅这两处**升级到 head 后**的期望改为 0107；历史定点升级/降级断言仍保持原 revision。另增独立 PostgreSQL 16 作业，使用空的 `automation_isolated_ci` 库升级到 head，运行 5 个自动化迁移、事务、并发和租约用例，明确拒绝 skipped。最新提交的 CI 结果仍需确认，不把本地通过冒充 GitHub PASS。
