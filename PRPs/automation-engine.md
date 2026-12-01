@@ -38,7 +38,7 @@ Out of scope：任意 SQL/Python/JS、直接扫描 RAW/旧库、改变财务/库
 业务模块拥有业务事实、读模型、身份映射及事件；自动化拥有规则和运行状态。规则计算无外部 IO 副作用，provider 读取通过 adapter；发送 Worker 不读取任意业务表，只获取经过权限校验的动作投影，发送前复核权限。分层 Router / Schema / Service / Repository / Model；核心不得 import PMC/Listing/销售等具体业务实现，以注册入口加载 provider。可使用单独 automation namespace；现有 notification_rules API 通过兼容 facade 切换，避免双引擎同时发送。禁止新增每规则 Celery task。统一 dispatcher/evaluate/send/reconcile 任务；PostgreSQL 为真源，Redis/Celery 只调度；复用现有 notifications 路由需先确认吞吐、隔离和旧任务兼容（不改变旧任务配置）。失败与重试隔离，发送不回滚业务。通知 ACK 不是业务处理完成。
 
 ## 5. Navigation / UI
-现有 /settings/business-config 的通知规则 Tab，保留名称（不擅自改导航）；目标状态 planned，发布后需独立验收。紧凑列表和抽屉/分步编辑，普通模式只展示 WHEN/IF/THEN，进阶模式展开聚合、跨域、恢复、多分支。列表列：规则名、数据源、触发、接收对象、渠道、状态、最近/下次运行、命中/失败；筛选状态/业务/渠道/搜索；编辑、复制、试运行、发布、暂停、回滚、归档；记录页可按规则、对象、员工、渠道、run ID、失败原因查找。真实试运行展示数据截至时间、命中/未命中/未知/过期、预估接收人/消息数、缺负责人及权限过滤原因，分页限量且零外发。导入只创建禁用草稿、版本校验、无秘密；导出受数据与字段权限控制。
+现有 /settings/business-config 的通知规则 Tab，保留名称（不擅自改导航）；目标状态 planned，发布后需独立验收。保留现有紧凑列表和 Modal + Tab 交互；不将既有弹窗替换为抽屉或强制分步流程。普通配置沿现有标签页，进阶能力在同风格控件中按需展开聚合、跨域、恢复、多分支。列表列：规则名、数据源、触发、接收对象、渠道、状态、最近/下次运行、命中/失败；筛选状态/业务/渠道/搜索；编辑、复制、试运行、发布、暂停、回滚、归档；记录页可按规则、对象、员工、渠道、run ID、失败原因查找。真实试运行展示数据截至时间、命中/未命中/未知/过期、预估接收人/消息数、缺负责人及权限过滤原因，分页限量且零外发。导入只创建禁用草稿、版本校验、无秘密；导出受数据与字段权限控制。
 Component Reuse Plan：PageShell（既有页面容器与帮助入口，避免嵌套）；ReportTableShell/CommittedSearch/ConnectedSearch（表格/筛选）；复用现有状态、抽屉、分页和 backendRequest；检查 UI_COMPONENT_CATALOG、ADMIN_LAYOUT_RULES、DESIGN_SYSTEM_AND_COMPONENT_REUSE_RULES，未经批准不造共享组件。页面维持业务配置既有访问入口，不把 UI 隐藏当授权。空/加载/错误/部分失败分别显示；不得使用 demo 作为真实数据。
 
 ## 6. Permissions（拟定 key，非现有权限）
@@ -138,11 +138,11 @@ page:settings:business-config:view（现有映射需复核）；建议独立动�
 | T10.04 实例/发送/日志/监控 UI | F UI | T10.03,T08.05,T09.04 | 过滤分页、episode 历史、ACK、受控补发、错误解释、任务中心链接；A23/A33 |
 | T10.05 旧 UI 兼容切换与 E2E | F/B UI/facade | T10.04,T02.04 | facade 单写、旧规则只读/禁用、UI E2E、回退开关；A17/23 |
 | T11.01–T11.24 业务逐源接入 | D SRC/DOC | T05.01,T04.03,T03.02；对应 Bxx 批准 | 与 AUTO-PRP-03 B01–B24 一一映射；B01 初始接入由 T05.02 完成，T11.01 只做完整字段扩展及复验；禁止核心专项改动 |
-| T12.01 新业务接入门禁 | A/O DOC/TEST | T10.05,T11.01、至少一 PMC Bxx | SDK/契约模板、registry/CI 检查提案、未知 source 扩展验收 A25/A35；规范变更另批准 |
+| T12.01 新业务接入门禁 | A/O DOC/TEST | T10.05,T11.01、至少一 PMC Bxx | SDK/契约模板、registry/CI 检查提案、未知 source 扩展验收 A25/A35/A37；规范变更另批准 |
 | T12.02 安全与故障验收 | Q/I TEST | T08.05,T10.05,T09.04 | A09/11/12/13/19/21/26/27/28/33 全链路证据；无高风险未关闭问题 |
 | T12.03 性能及留存/恢复 | Q/B TEST | T11已批准范围,T12.02 | 10/50/200店压测、SLA、备份恢复、留存与 dedupe；A20/A36 |
 | T12.04 文档、运维和交接 | A/Q DOC | T10.05,T12.02,T12.03 | API/OpenAPI/SOP/help/registry/catalog/CODEX_HANDOFF、运行告警、启停回滚演练 |
-| T12.05 最终验收与灰度计划 | O/Q DOC | T12.01–04、所有已承诺 Bxx 验收 | A01–A36（按明确批准范围）；未验收渠道/数据源标 BLOCKED，单独授权生产迁移/发布/外发 |
+| T12.05 最终验收与灰度计划 | O/Q DOC | T12.01–04、所有已承诺 Bxx 验收 | A01–A38（按明确批准范围）；未验收渠道/数据源标 BLOCKED，单独授权生产迁移/发布/外发 |
 
 ### 依赖与阶段交付说明
 关键路径 T01→T02→T03→T04→T05.01/02→T06→T07→T08→T09→T10→T11→T12。T05.04 只依赖 T06.01（编译合同），T06.03 再使用影响定位，无环；T08.01 可在 T07 之前并行，T02.04 在新 schema、规则编译、身份解析齐备后执行，不阻塞基础计算；T11 已批准源可在 T05.01 后并行 provider，但正式运行待 T08/09/10。T09 各渠道独立，T10.04 的 T09.04 依赖为受控接口及至少飞书隔离验收，不要求真实钉钉/站内已开；其他渠道仍可保持 BLOCKED。T12 以 owner 明确批准的接入范围为验收集合，不能把未批准任务当已完成。任何任务需要改变既有业务表或公共权限策略时先暂停，提供单独变更 PRP。
@@ -152,3 +152,122 @@ page:settings:business-config:view（现有映射需复核）；建议独立动�
 
 ## 15. 负责人决策表（不把建议当批准）
 D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主体与群范围；D03 各 Bxx 数据源、字段、事件、关系及新鲜度；D04 真实飞书群/钉钉/站内能力和是否第一期启用；D05 首次静默、版本切换 baseline、历史回放；D06 配额、最大延迟、留存、备份、SLA；D07 旧规则迁移及旧 Webhook 兼容；D08 是否允许新增规范/CI 门禁；D09 生产迁移、部署、外发独立批准。每项状态默认 PENDING，负责人签署日期、决定、适用范围、证据；不能以本轮设计文档修改代替批准。
+
+## 16. 负责人确认的前端保护及未来业务扩展验收（Rev 3）
+2026-12-01：负责人确认按 #380 推进，前提是先交付可逐项勾选的任务清单；确认保持现有前端样式/交互为基线，并增加人事、绩效扩展验收。此次变更仅文档，未批准合并、生产、真实外发、具体数据源/权限及物理 DDL；D01–D09 仍按实际批准记录关闭。以最新 main `e67984b600c71723b44ff2dc1039aa1a969cdd36` 的 `frontend/src/pages/settings/NotificationRulesPanel.tsx`、`NotificationRulesPanel.css`、`BusinessConfigPage.tsx` 及 `frontend/src/api/notificationRulesApi.ts` 为视觉和交互基线。保留设置→业务配置→通知规则、现有卡片/紧凑表格、刷新/新增/编辑/复制/版本入口、1050px 编辑 Modal、固定 Tab 与滚动区域、底部取消/保存按钮、条件组及分支、接收对象、发送策略、通知内容和模拟验证交互。已有编辑器数据结构可重构、接口可兼容升级，但不得擅自更改弹窗形式/宽度、全局主题、字体/颜色/间距、其他配置 Tab 或原有操作习惯。动态字段、跨源条件、真实预览、渠道与历史等能力以原布局局部扩展；新增管理界面复用系统公共组件；明显布局或流程变化须单独提交差异说明及负责人确认。T01.04 固定源码与后续隔离环境截图基线，T02–T09 后端任务不修改现有前端；T10.01–05 在接口稳定后接入，T12.02/T12.05 验收 A38。已有功能若需调整以完成新能力，先证明最小差异；未经批准不做视觉重设计。测试截图不可包含真实敏感数据，实际截图待隔离环境执行。
+人事、绩效均作为未来独立业务的合成隔离 source（非本期业务模块开发，不创建正式人事/绩效业务表），验收员工/部门/主管、审批关系、日期/统计、跨源指标、敏感字段/群权限；核心、通用 UI、自动化 schema 无专项修改。T12.01/T12.05 增加 A37；不扩大 B01–B24 正式接入范围。所有规则阈值和数据均为测试示例。详细见 AUTO-PRP-05 §9。
+
+## 17. 实施进度清单（负责人查看；72项，与 §13 唯一编号一致）
+**当前：0/72 已完成。** 此处是按任务的可读进度镜像，`docs/tasks/TASK_REGISTRY.md` 为仓库正式任务状态真源。设计交付和勾选清单不计为72项开发验收通过。T01.01 尚有 PRP 基线审批/合并及待决项排期；所有其他任务尚未实现。负责人授权开始推进不代替每项数据源、高危及生产授权。
+
+更新规则（每次实际完成必须执行）：
+- 开始每项任务前重读最新 main、PRP 和规则；在正式任务登记中记唯一任务 ID、主执行角色、worktree/branch、base、exact allowlist、批准和依赖。实施 PRP 明确纳入本进度镜像/registry 更新范围，不擅自修改其他任务。
+- 未开始 `[ ] PLANNED`；等待依赖/审批 `[ ] BLOCKED`；开发中 `[ ] IN_PROGRESS`；代码写完但验证未通过 `[ ] TESTING`。只有实际交付物、所要求验证（含最新 head CI 适用检查）及证据齐全，才 `[x] VERIFIED`；负责人签收及合并状态单独记 ACCEPTED/merge commit，不把勾选等同已上线。若回归失败，撤销勾选并记录原因；未批准或 NOT RUN 项保持未勾选。
+- 每完成一个任务，在同一已批准任务 PR 内更新 registry 与本 §17（或按项目批准的独立 docs 进度 PR 维护镜像），填写 PR URL/head SHA、实际测试与验收 ID、PASS/FAIL/NOT RUN、负责人确认及剩余风险；同步聊天报告「本轮完成/累计 x/72/下一任务/阻塞」。新会话从 Git 事实恢复。禁止直接写 main 或复用已经合并的旧分支作为实施分支。
+- 一次只勾选已经验证的任务；T11.01–24 各自独立计数；Axx 组件阶段与最终端到端验收区分。新增需求通过批准变更单更新总数，不偷偷把计划任务计为完成。此清单固定72项；A37/A38 为既有 T12/T10/T01 任务新增验收要求，不另计任务。
+
+### 开发前置检查（不计入72项）
+- [x] 五份设计及72项任务清单已编写。
+- [x] 样式保护与人事、绩效扩展验收纳入 Rev 3。
+- [ ] #380 最新 head 文档检查/CI 通过，负责人完成基线验收与合并（未授权不得代为合并）。
+- [ ] D01–D09 按阶段取得批准，确定第一个实施任务的 allowlist、责任人及所需数据源门禁；生产相关批准不得提前冒认。
+
+### T01 架构与契约（0/4）
+- [ ] T01.01 设计与批准 — PLANNED；交付/验收：本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED
+- [ ] T01.02 契约与扩展 ABI — PLANNED；交付/验收：RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25
+- [ ] T01.03 数据源及能力调查 — PLANNED；交付/验收：AUTO-PRP-03 B01–B24 各源调查与批准计划、IAM/通道复用清单；待批准源保持 BLOCKED
+- [ ] T01.04 执行计划及安全预算 — PLANNED；交付/验收：各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收
+
+### T02 数据库基础设施（0/4）
+- [ ] T02.01 存储模型和迁移 — PLANNED；交付/验收：AUTO-PRP-02 29表逻辑落点最终核实；DDL additive、FK/check/index、空与非空回退；A18
+- [ ] T02.02 配置版本及审计仓储 — PLANNED；交付/验收：CAS、不可变版本、命令幂等、审计、全局配置；A16组件/A26
+- [ ] T02.03 运行存储及并发原语 — PLANNED；交付/验收：lease/fence、队列、窗口、历史/预览分页、quota reservation；A12/A27组件
+- [ ] T02.04 历史草稿迁移器 — PLANNED；交付/验收：nr2_/nc2_ 映射、dry-run/hash、重复迁移、禁用、旧记录保留；A17；实际迁移另批准
+
+### T03 权限与身份底座（0/4）
+- [ ] T03.01 权限 key 与授权主体 — PLANNED；交付/验收：当前 policy 映射核实，动作权限、rule grant、撤权 fail closed；A09/A19组件
+- [ ] T03.02 源/行/字段权限与读执行上下文 — PLANNED；交付/验收：scope 编译、交集、权限缓存失效，preview/export 同控；A04/A09/A22组件
+- [ ] T03.03 员工及组织身份适配 — PLANNED；交付/验收：内部 ID、现有 IAM 映射引用、离职/主管/部门/角色解析；A08组件
+- [ ] T03.04 渠道绑定、群授权、偏好 — PLANNED；交付/验收：app/tenant scope、目标授权、首选渠道/免打扰、群范围、不可证即拒绝；A09/A28
+
+### T04 统一能力注册（0/4）
+- [ ] T04.01 注册中心与版本加载 — PLANNED；交付/验收：manifest validator、approved provider allowlist、动态 catalog、缓存失效；A01/02组件
+- [ ] T04.02 触发器/函数/指标注册 — PLANNED；交付/验收：typed registry、函数签名/版本、指标 DAG/cycle check；A03/A25组件
+- [ ] T04.03 关系/身份/接收对象注册 — PLANNED；交付/验收：relation 与 resolver contract、scope/cardinality 校验；A04/A08组件
+- [ ] T04.04 动作/渠道/模板组件注册 — PLANNED；交付/验收：capability descriptors、配置 schema、未知插件 fail closed；A25组件
+
+### T05 业务数据读取（0/4）
+- [ ] T05.01 provider SDK 与只读查询 — PLANNED；交付/验收：scan/get/history/change/aggregate/resolve，参数化、分页、超时；A04/A22组件
+- [ ] T05.02 首个真实只读源 — PLANNED；交付/验收：Listing 首个获批字段子集及隔离真实 read model 测试；无批准则 BLOCKED，不用 mock 顶替
+- [ ] T05.03 数据质量与一致读 — PLANNED；交付/验收：freshness、source revision、缺失/迟到、snapshot/cohort；A03/A22/A29
+- [ ] T05.04 跨源 join/aggregate 与影响定位 — PLANNED；交付/验收：依赖索引、逆向 key、基数、有限重扫、时间依赖；A04/A30组件
+
+### T06 核心计算引擎（0/4）
+- [ ] T06.01 AST 编译及 schema — PLANNED；交付/验收：discriminated union、类型/单位/权限/资源验证、合法及非法 fixtures；A03/A25
+- [ ] T06.02 纯函数计算及三态 — PLANNED；交付/验收：比较、逻辑、数值/日期、历史窗口、连续、聚合；A03/A29
+- [ ] T06.03 规则依赖/分支/动作计划 — PLANNED；交付/验收：reverse deps、grain、branch priority、不可变计划；A04/A30
+- [ ] T06.04 真实只读预览 API — PLANNED；交付/验收：preview run/明细分页、fingerprint、零动作；A06 preview 部分/A31
+
+### T07 自动运行引擎（0/5）
+- [ ] T07.01 持久化事件及 fanout — PLANNED；交付/验收：transactional outbox、commit bridge、event schema、冲突隔离；A05/A30
+- [ ] T07.02 通用调度/水位/时间周期 — PLANNED；交付/验收：dispatcher、DST slot、deadline/sustained、catch-up；A15/A32
+- [ ] T07.03 运行 worker 与增量执行 — PLANNED；交付/验收：bounded scan、lease、cursor 原子推进、跨源重算；A05/A12/A30/A32
+- [ ] T07.04 异常实例与历史 — PLANNED；交付/验收：episode、unknown、恢复、ACK、提醒/升级意图、历史分页；A07组件/A33
+- [ ] T07.05 发布/暂停/恢复及补偿 — PLANNED；交付/验收：preview CAS、epoch、baseline、reconcile、旧任务取消；A06/A13/A21组件
+
+### T08 通知动作引擎（0/5）
+- [ ] T08.01 动态接收对象解析 — PLANNED；交付/验收：固定/动态/部门/角色/主管/群、去重、缺人诊断；A08/A28
+- [ ] T08.02 模板与消息渲染 — PLANNED；交付/验收：模板版本、变量白名单、text/card/table/summary、深链及预览；A19/A34
+- [ ] T08.03 汇总、窗口与发送计划 — PLANNED；交付/验收：group/member occurrence、冻结/分片/重验权限；A14/A27
+- [ ] T08.04 限流/配额/时间策略 — PLANNED；交付/验收：多层配额 reserve/finalize/release、quiet/cooldown、延期/过期；A15/A27
+- [ ] T08.05 通用动作执行与重试 — PLANNED；交付/验收：独立 action/task、sender、unknown/reconcile、开关、fallback；A10/11/13/21
+
+### T09 通知渠道（0/4）
+- [ ] T09.01 飞书人员与群适配 — PLANNED；交付/验收：复用现有授权和目录、私聊/获批群、mock/契约测试；真实外发仍 BLOCKED
+- [ ] T09.02 钉钉适配 — PLANNED；交付/验收：核实授权/API/群/身份、adapter，未验收不可启用；A10组件
+- [ ] T09.03 站内通知适配 — PLANNED；交付/验收：核实已有 inbox/权限；若缺存储另批准设计，不伪造支持；A10组件
+- [ ] T09.04 渠道健康/测试发送/真实验收 — PLANNED；交付/验收：健康检查、限额、故障监控、单目标测试、A24每渠道独立签收；真实外发另授权
+
+### T10 前端功能（0/5）
+- [ ] T10.01 配置壳与目录/指标 UI — PLANNED；交付/验收：动态字段/类型/函数/关联/指标、简单高级模式；A01/02 UI
+- [ ] T10.02 规则编辑与模板 UI — PLANNED；交付/验收：WHEN/IF/THEN、分支、动态对象/渠道策略、模板变量、导入复制；A25/A34
+- [ ] T10.03 真实预览、发布、版本 UI — PLANNED；交付/验收：分页明细、预估、确认、CAS、暂停/恢复/归档；A06/16/31
+- [ ] T10.04 实例/发送/日志/监控 UI — PLANNED；交付/验收：过滤分页、episode 历史、ACK、受控补发、错误解释、任务中心链接；A23/A33
+- [ ] T10.05 旧 UI 兼容切换与 E2E — PLANNED；交付/验收：facade 单写、旧规则只读/禁用、UI E2E、回退开关；A17/23
+
+### T11 业务逐源接入（0/24）
+- [ ] T11.01 Listing — PLANNED；交付/验收：对应 B01；逐源审批/适配/真实隔离验收
+- [ ] T11.02 新品测评 — PLANNED；交付/验收：对应 B02；逐源审批/适配/真实隔离验收
+- [ ] T11.03 新品采购审批 — PLANNED；交付/验收：对应 B03；逐源审批/适配/真实隔离验收
+- [ ] T11.04 每日销售 — PLANNED；交付/验收：对应 B04；逐源审批/适配/真实隔离验收
+- [ ] T11.05 订单利润 — PLANNED；交付/验收：对应 B05；逐源审批/适配/真实隔离验收
+- [ ] T11.06 广告 — PLANNED；交付/验收：对应 B06；逐源审批/适配/真实隔离验收
+- [ ] T11.07 产品主数据 — PLANNED；交付/验收：对应 B07；逐源审批/适配/真实隔离验收
+- [ ] T11.08 库存/WFS — PLANNED；交付/验收：对应 B08；逐源审批/适配/真实隔离验收
+- [ ] T11.09 独立站 — PLANNED；交付/验收：对应 B09；逐源审批/适配/真实隔离验收
+- [ ] T11.10 回款对账 — PLANNED；交付/验收：对应 B10；逐源审批/适配/真实隔离验收
+- [ ] T11.11 结算利润 — PLANNED；交付/验收：对应 B11；逐源审批/适配/真实隔离验收
+- [ ] T11.12 同步与任务中心 — PLANNED；交付/验收：对应 B12；逐源审批/适配/真实隔离验收
+- [ ] T11.13 PMC 补货 — PLANNED；交付/验收：对应 B13；逐源审批/适配/真实隔离验收
+- [ ] T11.14 PMC 采购计划 — PLANNED；交付/验收：对应 B14；逐源审批/适配/真实隔离验收
+- [ ] T11.15 PMC 采购单与到货 — PLANNED；交付/验收：对应 B15；逐源审批/适配/真实隔离验收
+- [ ] T11.16 PMC 国内批次 — PLANNED；交付/验收：对应 B16；逐源审批/适配/真实隔离验收
+- [ ] T11.17 PMC 国内入库 — PLANNED；交付/验收：对应 B17；逐源审批/适配/真实隔离验收
+- [ ] T11.18 PMC 打包审批 — PLANNED；交付/验收：对应 B18；逐源审批/适配/真实隔离验收
+- [ ] T11.19 PMC 打包/仓库 — PLANNED；交付/验收：对应 B19；逐源审批/适配/真实隔离验收
+- [ ] T11.20 PMC 发货/物流/海外到仓 — PLANNED；交付/验收：对应 B20；逐源审批/适配/真实隔离验收
+- [ ] T11.21 售后 — PLANNED；交付/验收：对应 B21；逐源审批/适配/真实隔离验收
+- [ ] T11.22 WFS 费用与异常 — PLANNED；交付/验收：对应 B22；逐源审批/适配/真实隔离验收
+- [ ] T11.23 清货及运营计划 — PLANNED；交付/验收：对应 B23；逐源审批/适配/真实隔离验收
+- [ ] T11.24 跨模块审批/AI 任务 — PLANNED；交付/验收：对应 B24；逐源审批/适配/真实隔离验收
+
+### T12 治理及最终验收（0/5）
+- [ ] T12.01 新业务接入门禁 — PLANNED；交付/验收：SDK/契约模板、registry/CI 检查提案、未知 source 扩展验收 A25/A35；规范变更另批准
+- [ ] T12.02 安全与故障验收 — PLANNED；交付/验收：A09/11/12/13/19/21/26/27/28/33 全链路证据；无高风险未关闭问题
+- [ ] T12.03 性能及留存/恢复 — PLANNED；交付/验收：10/50/200店压测、SLA、备份恢复、留存与 dedupe；A20/A36
+- [ ] T12.04 文档、运维和交接 — PLANNED；交付/验收：API/OpenAPI/SOP/help/registry/catalog/CODEX_HANDOFF、运行告警、启停回滚演练
+- [ ] T12.05 最终验收与灰度计划 — PLANNED；交付/验收：A01–A36（按明确批准范围）；未验收渠道/数据源标 BLOCKED，单独授权生产迁移/发布/外发
+
+### 每次任务完成回填格式
+`任务 ID | VERIFIED/ACCEPTED/BLOCKED | PR URL | head/merge SHA | 实际交付 | 验收编号与测试命令/结果 | 负责人确认 | 未完成/风险`
+当前无任何已完成实施任务的证据记录；不得填写虚假 SHA/测试/负责人确认。
