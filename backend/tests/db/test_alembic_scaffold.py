@@ -92,6 +92,24 @@ def run_offline_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return configured
 
 
+def test_automation_migration_tables_are_protected_from_autogenerate_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("TEST_DATABASE_URL", SYNTHETIC_DATABASE_URL)
+    configured = run_offline_env(monkeypatch)
+    include_object = configured["include_object"]
+    migration = runpy.run_path(
+        str(BACKEND_ROOT / "alembic/versions/20261201_0107_automation_engine_storage.py")
+    )
+    names = migration["TABLE_NAMES"]
+    assert len(names) == 29
+    assert all(not include_object(None, name, "table", True, None) for name in names)
+    assert include_object(None, "automation_unrecognized", "table", True, None)
+    assert include_object(None, "automation_rules", "table", False, None)
+    assert include_object(None, "automation_rules", "table", True, object())
+
+
 def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     script = ScriptDirectory.from_config(config)

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
+from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
 from app.core.auth import Principal
+from app.modules.automation import authorization
 from app.modules.automation.authorization import require_automation_access
 from app.modules.iam.permission_catalog_v2 import ACTIONS, PERMISSION_KEYS, action_permission_key
 
@@ -12,13 +16,21 @@ FIELD = "field:sales:order-profit:gross-profit"
 VIEW = action_permission_key("settings_business_config", "automation-view")
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_iam_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.modules.automation.authorization.require_source_account_scope",
+        lambda _principal, _provider, _session: frozenset({"synthetic-account"}),
+    )
+
+
 def _check(principal: Principal, *, fields: tuple[str, ...] = ()) -> None:
     require_automation_access(
+        session=MagicMock(spec=Session),
         principal=principal,
         action="view",
         source_permission_key=SOURCE,
         source_account_ref="synthetic-account",
-        allowed_source_accounts=frozenset({"synthetic-account"}),
         field_permission_keys=fields,
     )
 
@@ -50,17 +62,77 @@ def test_source_scope_and_unknown_action_fail_closed() -> None:
     principal = Principal("1", frozenset({VIEW, SOURCE}))
     with pytest.raises(ApiError):
         require_automation_access(
+            session=MagicMock(spec=Session),
             principal=principal,
             action="view",
             source_permission_key=SOURCE,
             source_account_ref="other-account",
-            allowed_source_accounts=frozenset({"synthetic-account"}),
         )
     with pytest.raises(ApiError):
         require_automation_access(
+            session=MagicMock(spec=Session),
             principal=principal,
             action="unknown",
             source_permission_key=SOURCE,
             source_account_ref="synthetic-account",
-            allowed_source_accounts=frozenset({"synthetic-account"}),
         )
+
+
+def test_scope_is_resolved_from_existing_iam_not_caller_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = MagicMock(spec=Session)
+    principal = Principal("1", frozenset({VIEW, SOURCE}))
+    resolver = MagicMock(return_value=frozenset())
+    monkeypatch.setattr(
+        "app.modules.automation.authorization.require_source_account_scope", resolver
+    )
+    with pytest.raises(ApiError):
+        require_automation_access(
+            session=session,
+            principal=principal,
+            action="view",
+            source_permission_key=SOURCE,
+            source_account_ref="synthetic-account",
+        )
+    resolver.assert_called_once_with(principal, None, session)
+
+
+def test_persisted_iam_scope_intersects_configured_account_universe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Exercise the real existing dependency instead of the synthetic scope stub.
+    from app.modules.integration_sync import dependencies
+
+    monkeypatch.setattr(
+        authorization,
+        "require_source_account_scope",
+        dependencies.require_source_account_scope,
+    )
+    configured = MagicMock()
+    configured.list_configured_source_account_refs.return_value = {
+        "synthetic-account",
+        "other-account",
+    }
+    scoped = MagicMock()
+    scoped.resolve_user_data_scope.return_value = {"synthetic-account"}
+    monkeypatch.setattr(dependencies, "IntegrationSyncRepository", lambda _session: configured)
+    monkeypatch.setattr(dependencies, "RbacRepository", lambda _session: scoped)
+    session = MagicMock(spec=Session)
+    principal = Principal("1", frozenset({VIEW, SOURCE}))
+    require_automation_access(
+        session=session,
+        principal=principal,
+        action="view",
+        source_permission_key=SOURCE,
+        source_account_ref="synthetic-account",
+    )
+    with pytest.raises(ApiError):
+        require_automation_access(
+            session=session,
+            principal=principal,
+            action="view",
+            source_permission_key=SOURCE,
+            source_account_ref="other-account",
+        )
+    scoped.resolve_user_data_scope.assert_called_with(user_id=1, scope_type="source_account")
