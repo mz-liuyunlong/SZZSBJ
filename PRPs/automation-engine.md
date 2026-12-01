@@ -203,7 +203,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T05.04 跨源 join/aggregate 与影响定位 — PLANNED；交付/验收：依赖索引、逆向 key、基数、有限重扫、时间依赖；A04/A30组件
 
 ### T06 核心计算引擎（0/4）
-- [ ] T06.01 AST 编译及 schema — PLANNED；交付/验收：discriminated union、类型/单位/权限/资源验证、合法及非法 fixtures；A03/A25
+- [ ] T06.01 AST 编译及 schema — TESTING；交付/验收：discriminated union、类型/单位/权限/资源验证、合法及非法 fixtures；A03/A25
 - [ ] T06.02 纯函数计算及三态 — TESTING；交付/验收：比较、逻辑、数值/日期、历史窗口、连续、聚合；A03/A29
 - [ ] T06.03 规则依赖/分支/动作计划 — PLANNED；交付/验收：reverse deps、grain、branch priority、不可变计划；A04/A30
 - [ ] T06.04 真实只读预览 API — PLANNED；交付/验收：preview run/明细分页、fingerprint、零动作；A06 preview 部分/A31
@@ -333,3 +333,7 @@ Task ID：T04.01；主执行角色：后端工程师；起始基线 `e35add1`；
 Task ID：T04.02；主执行角色：后端工程师；起始基线 `6ce395e`；T04.01 的快照合同已有局部测试，但权威批准/持久化/权限尚未齐备。本批只实现离线的函数签名与指标依赖 DAG 校验，不加载生产能力、不执行公式、不把 T04.02 冒认为完成。exact allowlist：`backend/app/modules/automation/computation_registry.py`、`backend/tests/modules/automation/test_automation_computation_registry.py`、`backend/tests/modules/automation/test_automation_rule_spec.py`（T01.02 golden hash）、`docs/BACKEND_MODULE_CATALOG.md`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收：仅从已通过 CatalogSnapshot 版本加载函数/指标声明；签名和单位/币种有类型；指标必须精确锁定依赖；缺失版本、循环、重复定义及过大 DAG 拒绝；无动态代码执行；合成人事/绩效测试无核心业务分支。后续触发器注册、真实批准/权限/数据读取待前置任务。
 
 实现记录：`computation_registry.py` 仅解析已通过 catalog 准入的精确版本声明，函数参数、返回类型、确定性与最大成本有严格契约；指标绑定根源、grain、表达式及已注册版本，DAG 的缺失依赖、循环与过深链被拒绝；金额币种与参数类型不符被拒绝。后续读取时重新校验 catalog 哈希，避免已登记声明被嵌套修改。合成人事和绩效 fixture 不使用真实业务源；自动化隔离测试 108 passed、锁定依赖完整后端预检 4307 passed / 508 skipped / 3 既有 warnings，后端 Ruff format/check 1281 files、应用导入和 rule-pack PASS；远端 CI 待本批提交后核。本任务仍缺触发器、真实批准、权限和运行时注册，状态 TESTING，不勾选。
+
+## 26. T06.01 离线字段类型与权限语义校验切片（2026-12-01）
+
+Task ID：T06.01；主执行角色：后端工程师；起始基线 `db4ba26`。本批 exact allowlist：`backend/app/modules/automation/semantic_validation.py`、`backend/tests/modules/automation/test_automation_semantic_validation.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。仅验证已准入的 catalog/source 快照内的字段、指标和函数表达式；调用方必须提供字段权限验证器，缺少验证器一律拒绝；未实现的 relation/aggregate/list 操作一律拒绝。验收条件：合成合法条件可推导布尔类型；未知/越权字段、混币、非布尔条件拒绝；指标嵌套不能绕开字段权限；无 SQL、IO、生产数据或外发。完整 IAM scope、真实 provider、关系/聚合成本及可执行计划仍受前置任务和 D01–D09 门禁限制，不能视为已实现的规则发布。自动化隔离测试 118 passed；现有锁定 Python 3.13 虚拟环境直接运行的完整后端检查 4317 passed / 508 skipped / 3 既有 warnings，Ruff 1283 files、应用导入及 rule-pack PASS。`ci-preflight.sh backend` 包装器在本沙箱无法写入 `~/.cache/uv`，其 `uv sync --frozen` 未执行；本批未声称该命令通过。最新 CI 待提交后核。当前仅局部组件 TESTING，正式进度仍 0/72。
