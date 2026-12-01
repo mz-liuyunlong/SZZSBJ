@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.modules.automation.contracts import ContractError
-from app.modules.automation.rule_draft_repository import save_rule_draft
+from app.modules.automation.rule_draft_repository import create_disabled_rule, save_rule_draft
 
 ROOT = Path(__file__).resolve().parents[4]
 REVISION = "20261201_0107_automation_engine_storage"
@@ -27,6 +27,70 @@ def _synthetic_rule() -> dict:
     document = (ROOT / "PRPs/automation-engine/rule-execution.md").read_text(encoding="utf-8")
     examples = re.findall(r"~~~json\n(.*?)\n~~~", document, re.DOTALL)
     return json.loads(examples[1])
+
+
+def test_create_rule_is_disabled_audited_idempotent_and_rolled_back() -> None:
+    url = os.getenv("AUTOMATION_ISOLATED_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set AUTOMATION_ISOLATED_TEST_DATABASE_URL for disposable PostgreSQL")
+    if os.getenv("APP_ENV") != "test" or not (make_url(url).database or "").startswith(
+        "automation_isolated_"
+    ):
+        pytest.fail("Refusing rule test outside isolated automation database")
+    engine = create_engine(url, hide_parameters=True)
+    key = f"synthetic.created.{uuid4().hex}"
+    command = dict(
+        rule_key=key,
+        name="synthetic rule",
+        owner_ref="synthetic owner",
+        actor_ref="synthetic actor",
+        request_id="synthetic request",
+        idempotency_key="synthetic key",
+    )
+    try:
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT current_database()")) == make_url(url).database
+            session = Session(bind=conn)
+            rule_id = create_disabled_rule(session, **command)
+            assert create_disabled_rule(session, **command) == rule_id
+            with pytest.raises(ContractError, match="IDEMPOTENCY_KEY_CONFLICT"):
+                create_disabled_rule(session, **{**command, "name": "changed rule"})
+            with pytest.raises(ContractError, match="RULE_KEY_EXISTS"):
+                create_disabled_rule(session, **{**command, "idempotency_key": "other key"})
+            assert conn.execute(
+                text("""
+                    SELECT status, draft_version_id, published_version_id, revision
+                    FROM automation_rules WHERE id = :id
+                """),
+                {"id": rule_id},
+            ).one() == ("disabled", None, None, 1)
+            assert (
+                conn.scalar(
+                    text(
+                        "SELECT count(*) FROM automation_command_receipts WHERE resource_key = :key"
+                    ),
+                    {"key": key},
+                )
+                == 1
+            )
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_audit_events WHERE resource_id = :id"),
+                    {"id": str(rule_id)},
+                )
+                == 1
+            )
+            conn.rollback()
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_rules WHERE rule_key = :key"),
+                    {"key": key},
+                )
+                == 0
+            )
+    finally:
+        engine.dispose()
 
 
 def test_draft_versions_cas_idempotency_audit_and_rollback() -> None:

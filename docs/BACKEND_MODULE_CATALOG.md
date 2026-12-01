@@ -25,7 +25,7 @@
 | Audit Log | `backend/app/models/audit_log.py` | 操作日志 |
 | LLM Adapter | `backend/app/integrations/llm/` | 模型调用封装 |
 | External Client Base | `backend/app/integrations/base.py` | 第三方 API 基类 |
-| Business Automation Engine (PR #380 candidate) | `backend/app/modules/automation/` | 已有离线 RuleSpec/Manifest/Extension 契约、依赖锁、三态逻辑、需权威批准的 catalog 快照校验、函数/指标类型注册、字段语义/权限验证、静态成本及关系结构校验；新增 29 张专属表的隔离迁移、自动化专属 IAM 权限及源权限复合校验、首次静默 episode 纯函数和默认关闭的设置仓储。尚无真实 source adapter、路由、调度或发送能力；D03 敏感字段/群范围和 D09 生产/真实外发仍受门禁约束。 |
+| Business Automation Engine (PR #380 candidate) | `backend/app/modules/automation/` | 已有离线 RuleSpec/Manifest/Extension 契约、依赖锁、三态逻辑、需权威批准的 catalog 快照校验、函数/指标类型注册、字段语义/权限验证、静态成本及关系结构校验；新增 29 张专属表的隔离迁移、自动化专属 IAM 权限及源权限复合校验、首次静默 episode 纯函数和默认关闭的设置仓储。规则创建默认禁用，草稿仓储具备事务/CAS/幂等/审计，运行仓储有默认关闭的租约/fence 原语；尚无真实 source adapter、路由、调度或发送能力；D03 敏感字段/群范围和 D09 生产/真实外发仍受门禁约束。 |
 
 新增通用后端模块后，AI 必须更新本文件。
 

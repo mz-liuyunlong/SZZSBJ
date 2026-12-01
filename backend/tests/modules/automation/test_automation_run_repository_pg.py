@@ -82,6 +82,15 @@ def test_run_lease_requires_switch_and_exact_epoch_and_fence() -> None:
                 """),
                 {"id": uuid4()},
             )
+            conn.execute(
+                text("UPDATE automation_rules SET activation_epoch = 2 WHERE id = :id"),
+                {"id": rule_id},
+            )
+            assert claim_due_run(session) is None
+            conn.execute(
+                text("UPDATE automation_rules SET activation_epoch = 1 WHERE id = :id"),
+                {"id": rule_id},
+            )
             lease = claim_due_run(session)
             assert lease is not None and lease.run_id == run_id and lease.fence == 1
             assert claim_due_run(session) is None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -19,6 +20,105 @@ class SavedDraft:
     version: int
     rule_revision: int
     replayed: bool = False
+
+
+def create_disabled_rule(
+    session: Session,
+    *,
+    rule_key: str,
+    name: str,
+    owner_ref: str,
+    actor_ref: str,
+    request_id: str,
+    idempotency_key: str,
+) -> UUID:
+    """Create only a disabled rule shell with an atomic audit and receipt.
+
+    Rule names and owner references are never placed in audit details. The
+    caller must enforce its existing IAM scope and transaction boundary.
+    """
+    if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", rule_key) or not 2 <= len(name) <= 120:
+        raise ContractError("INVALID_RULE_IDENTITY")
+    if any(
+        not value or value != value.strip() or len(value) > 200
+        for value in (owner_ref, actor_ref, request_id, idempotency_key)
+    ):
+        raise ContractError("INVALID_DRAFT_COMMAND")
+    request_hash = config_hash({"rule_key": rule_key, "name": name, "owner_ref": owner_ref})
+    receipt_params = {
+        "actor": actor_ref,
+        "operation": "create_disabled_rule",
+        "resource": rule_key,
+        "key": idempotency_key,
+    }
+
+    def replay() -> UUID | None:
+        receipt = session.execute(
+            text("""
+                SELECT request_hash, response_ref, state
+                FROM automation_command_receipts
+                WHERE actor_ref = :actor AND operation = :operation
+                  AND resource_key = :resource AND idempotency_key = :key
+            """),
+            receipt_params,
+        ).one_or_none()
+        if receipt is None:
+            return None
+        if receipt.request_hash != request_hash:
+            raise ContractError("IDEMPOTENCY_KEY_CONFLICT")
+        if receipt.state != "COMPLETED" or not receipt.response_ref:
+            raise ContractError("COMMAND_NOT_COMPLETED")
+        return UUID(receipt.response_ref)
+
+    existing = replay()
+    if existing is not None:
+        return existing
+    rule_id = uuid4()
+    inserted = session.execute(
+        text("""
+            INSERT INTO automation_rules (
+                id, rule_key, name, owner_ref, status, created_by, updated_by
+            ) VALUES (
+                :id, :key, :name, :owner, 'disabled', :actor, :actor
+            ) ON CONFLICT (rule_key) DO NOTHING RETURNING id
+        """),
+        {"id": rule_id, "key": rule_key, "name": name, "owner": owner_ref, "actor": actor_ref},
+    ).scalar_one_or_none()
+    if inserted is None:
+        existing = replay()
+        if existing is not None:
+            return existing
+        raise ContractError("RULE_KEY_EXISTS")
+    session.execute(
+        text("""
+            INSERT INTO automation_audit_events (
+                id, actor_ref, actor_kind, operation, resource_type, resource_id,
+                request_id, outcome, redacted_details
+            ) VALUES (
+                :id, :actor, 'user', 'create_disabled_rule', 'rule', :rule_id,
+                :request_id, 'succeeded', '{}'::jsonb
+            )
+        """),
+        {"id": uuid4(), "actor": actor_ref, "rule_id": str(rule_id), "request_id": request_id},
+    )
+    session.execute(
+        text("""
+            INSERT INTO automation_command_receipts (
+                id, actor_ref, operation, resource_key, idempotency_key,
+                request_hash, response_ref, state
+            ) VALUES (
+                :id, :actor, :operation, :resource, :key,
+                :request_hash, :response_ref, 'COMPLETED'
+            )
+        """),
+        {
+            **receipt_params,
+            "id": uuid4(),
+            "request_hash": request_hash,
+            "response_ref": str(rule_id),
+        },
+    )
+    return rule_id
 
 
 def save_rule_draft(
