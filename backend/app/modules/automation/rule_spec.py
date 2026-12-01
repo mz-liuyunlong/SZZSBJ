@@ -160,7 +160,13 @@ class Recipient(ContractModel):
             "union": "items",
         }.get(self.kind)
         fields = (
-            "employee_ids", "department_ids", "role_ids", "group_refs", "key", "base", "items"
+            "employee_ids",
+            "department_ids",
+            "role_ids",
+            "group_refs",
+            "key",
+            "base",
+            "items",
         )
         supplied = {key for key in fields if getattr(self, key) is not None}
         if required is not None and supplied != {required}:
@@ -243,7 +249,10 @@ class Action(ContractModel):
         unique(self.channels)
         unique(self.group_by)
         if self.parameters.get("phase", "enter") not in (
-            "enter", "repeat", "escalation", "recovery"
+            "enter",
+            "repeat",
+            "escalation",
+            "recovery",
         ):
             raise ValueError("INVALID_ACTION_PHASE")
         return self

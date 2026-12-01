@@ -88,9 +88,7 @@ def test_depth_and_node_budgets():
     with pytest.raises(ContractError, match="EXPRESSION_COMPLEXITY_LIMIT"):
         parse_expression(value)
     with pytest.raises(ContractError, match="EXPRESSION_COMPLEXITY_LIMIT"):
-        parse_expression(
-            {"kind": "logic", "op": "AND", "args": [literal("boolean", True)] * 100}
-        )
+        parse_expression({"kind": "logic", "op": "AND", "args": [literal("boolean", True)] * 100})
 
 
 def test_valid_literals():

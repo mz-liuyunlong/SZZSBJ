@@ -296,3 +296,12 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] 完整版本锁定、注册能力/权限真实批准及跨引用类型/单位语义编译，按 T04/T06 边界交付；T01.02 golden schema/fixtures 完整性终审。
 - [ ] 最新提交完整 CI 及本地全仓 Preflight（当前私有仓库 checkout 不可用；NOT RUN）。
 本批仅后端纯契约及对应测试、任务镜像/登记；不新增数据库表、业务接口、注册运行接线、前端或生产写入。T01.02 保持 IN_PROGRESS，累计 0/72。子项勾选仅表示本批实际代码及隔离验证完成，不代表正式任务 VERIFIED。后续不等待无关 CI 才开始隔离开发；PR 合并及正式任务验收仍要求最新提交的适用检查通过。回滚仅撤销本批提交及对应进度记录。
+
+## 20. T01.02 第三批：版本依赖锁与 CI 修复（2026-12-01）
+基线 e5a1c5c4af23eda3054ddbd3ffcdf0aea8a27e00 的 backend-if-present 在 job 142586052970 因 Ruff format（rule_spec.py 与 test_automation_expressions.py）失败，尚未进入全量 pytest。本批按日志修复这两份文件的明确格式差异。新增 dependency_lock.py 和 test_automation_dependency_lock.py：收集规则直接结构引用及显式 extension_refs，要求固定版本与 SHA-256 内容哈希，拒绝缺失、冲突、非法哈希，确定性排序；支持未来 HR/绩效 source key，不含业务枚举。真实 registry 权威验证、间接字段/关联/事件/指标/模板组件依赖闭包及语义/权限编译仍待 T04/T06 完成；不可将锁定哈希当授权。前端/数据库/业务模块/生产均不动。
+- [x] 直接引用版本锁、缺失/冲突拒绝、哈希验证及隔离 fixture。
+- [x] 隔离测试累计 70 passed，compileall PASS，全部4个本批代码文件的 Git blob 对照通过。
+- [x] 上一失败 CI 原始日志定位及两文件明确格式修复。
+- [ ] Ruff 0.16.5 本地不可用（uvx --offline 无缓存），完整 checkout/preflight NOT RUN；修复和新增代码的最新 CI 必须重新验证。
+- [ ] 完整 RuleSpec/Manifest/Action/Extension schema 与 golden fixture 契约终审；T01.02 未勾选。
+本批 exact allowlist：backend/app/modules/automation/rule_spec.py、dependency_lock.py；backend/tests/modules/automation/test_automation_expressions.py、test_automation_dependency_lock.py；PRPs/automation-engine.md；docs/tasks/TASK_REGISTRY.md。主执行角色：后端工程师。隔离验证命令：`PYTHONPATH=. pytest -q --confcutdir=tests/modules/automation tests/modules/automation` → 70 passed；`python -m compileall -q app/modules/automation tests/modules/automation` → PASS。累计仍 0/72；不把源码与隔离测试冒认完整仓库验收。旧 head 检查不能代替新 head。
