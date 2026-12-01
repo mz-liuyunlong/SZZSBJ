@@ -312,3 +312,13 @@ Task ID：T01.02；主执行角色：后端工程师；起始基线：`d761758c3
 已修复 backend-if-present 在 `test_automation_dependency_lock.py` 的 Ruff 格式错误。依赖收集现覆盖表达式中的 relation 节点、字段/聚合的 relation_path，并要求这些关系有显式版本；`lock_dependency_closure` 对调用方提供的固定注册快照逐层锁定哈希，拒绝缺失、同名多版本和依赖环。注册快照是否有真实批准、权限、语义或可执行实现仍由后续 T04/T06 校验，闭包结果本身不授权发布。合成 HR/绩效 fixture 只用于 A25/A37 的契约验证，不是正式数据源。
 
 本批局部验收：Ruff 0.16.5 `format --check` 和 `check` 覆盖后端 1256 文件，均 PASS；隔离 `pytest -q --confcutdir=tests/modules/automation tests/modules/automation` → 73 passed；全后端 `pytest -q` → 4235 passed、477 skipped（最后一个深度边界测试添加前执行，故隔离测试单独补跑）；`import app.main` PASS；rule-pack PASS。最新提交远端 CI 尚未执行。T01.02 暂为 TESTING，正式进度仍 0/72；T01.03 数据源只读调查已开始，B01–B24 各自的通知用途及权限批准仍缺失，不标完成。对应验收 A03/A25 的结构组件已有测试，完整语义与端到端验收尚未通过。
+
+## 22. T01.02 文档 fixture 与 T01.03 只读证据（2026-12-01）
+T01.02：主执行角色后端工程师，基线 `27d1670`（已合入最新 main），前置及批准范围沿用 §21；本批 allowlist 为 `PRPs/automation-engine/rule-execution.md`、`backend/tests/modules/automation/test_automation_documented_fixtures.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。修正文档中 repeat 缺少 action_keys 的结构错误，新增机器测试直接解析两份设计文档的三段合成 JSON 示例，`parse_rule`/`parse_manifest` 均成功，候选 source 不被误认为批准。自动化隔离测试 75 passed、Ruff format/check PASS；合入最新 main 后全后端 `pytest -q` → 4274 passed、508 skipped（后续新增三态测试前执行），单一 Alembic head `20261201_0106_walmart_sem_ads`，应用导入、rule-pack PASS。A03/A25 的文档与结构一致性组件已验证，语义/权限/注册实现仍未完成，T01.02 保持 TESTING，不勾选。
+
+T01.03：主执行角色架构师（只读源码调查），基线 `27d1670`；前置为本轮实施授权和最新 main 差异核对；allowlist 仅 `docs/data-sources/decisions/automation-engine-data-source-decision.md`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。目标是逐源记录权威、粒度、身份、权限及通知用途批准缺口。当前已核实 B01、B04、B05、B06、B12 和 IAM/旧通知的源码候选证据，详见数据源决策 §10；其余 Bxx 和全部通知用途批准未完成。T01.03 状态 IN_PROGRESS，正式进度仍 0/72，不允许真实 source adapter/API/发送。
+
+## 23. T06.02 三态纯函数切片启动记录（2026-12-01）
+Task ID：T06.02；主执行角色：后端工程师；起始基线 `27d1670`；前置依赖 T06.01/T05.03 尚未完成，本批仅实现不接业务事实的独立三态布尔代数原语，不冒认完整表达式执行器。allowlist：`backend/app/modules/automation/tri_state.py`、`backend/tests/modules/automation/test_automation_tri_state.py`、本 PRP、`docs/tasks/TASK_REGISTRY.md`。验收条件：AND/OR/NOT 的 TRUE/FALSE/UNKNOWN 真值表、UNKNOWN 原因保留、空表达式拒绝、无外部 IO；全量函数/历史窗口/权限/数据质量仍需前置任务。当前状态 IN_PROGRESS，正式进度不变。
+
+实现记录：三态 AND/OR/NOT 的纯函数计算、UNKNOWN 原因枚举和非法状态拒绝已加入本域模块；合成测试覆盖九组双值真值表、短路胜出、原因传播、非法结果及 100 子条件上限。全自动化隔离测试 87 passed，后端 1277 文件 Ruff format/check PASS。未接 AST 编译器、真实字段、数据库或渠道，故 T06.02 仍为 TESTING，不勾选；A03/A29 仅是纯逻辑组件证据。最新提交远端 CI 待实际结果，不以本地测试代替。

@@ -128,3 +128,16 @@ catalog 提供统一 ExtensionDescriptor：kind、key、version、schema_version
 
 编译器从 rule AST/指标/模板/收件人/关系/触发器提取 transitive dependency closure，包含所有 source/version/field、关系路径、time/history、权限与身份，持久化 automation_rule_dependencies。事件以 source+changed fields 定位候选规则；关系声明 forward lookup 与 reverse locator（输入 changed target keys/old+new key、scope、revision，输出 root keys + completeness + cursor），聚合分组变化同时重算旧、新 group。反向定位仅走批准映射和 scope；多跳受限；无法准确定位时标 incomplete，执行有界分片重扫或暂停，而非无限扫/漏算；没有可靠旧键的删除/归属变更不允许声称完整增量。例：PMC 收货变更→经采购明细到批准产品/Listing 映射→定位受影响账户/店铺/Item ID→对引用 PMC 的 Listing 根规则增量重算。缓存键包含权限、source/contract、as_of、selection；禁止跨租户共享未过滤结果。T05.04/T06.03/T07.03 联合验证 A30。
 版本升级支持 provider compare_revision(a,b) 及 stable change cursor；不能比较时使用事件 ID + 已批准 snapshot semantics，禁止字符串大小排序。时间触发依赖 scheduler slot/as_of，即使 source_revision 不变也重新计算。源提供事件能力需声明可靠性（transactional_outbox/replayable_bridge/snapshot_only）；snapshot_only 不能声称捕获瞬时变化。
+
+## 10. 2026-12-01 源码复核增量（T01.03，调查中）
+在本 PR 分支合入 main `d05eb64536763cd2c3ddc23dca721ab0b0239b59` 后，仅检查新系统源码；以下是候选能力证据，不改变本决策的 `BLOCKED_BY_OWNER_DECISION` 状态，也不批准通知用途或真实数据读取。
+
+| 候选范围 | 已核对的源码事实 | 尚未满足的发布门禁 |
+|---|---|---|
+| B01 Listing | `backend/app/modules/data_pages/models.py` 的 `ListingManagementCurrentMart` 以 `source_account_ref + store_id + item_id` 设唯一约束，含 `calculated_at`、`owner_ref` 和 `source_lineage_json`；`backend/app/modules/data_pages/registry.py` 将其登记为 Listing 只读 MART，页面权限为 `products:read`。 | 必须逐字段确认可通知字段、owner 的内部身份映射、行与字段权限、刷新 SLA、事件可靠性；现有页面读权限不等于群发权限。 |
+| B04 每日销售、B05 订单利润 | 同一 registry 指向 `mart_daily_sales_item_day` 和 `mart_order_profit_sku_day`，声明 LA business day、source account scope 和缺成本状态；模型见同一 `models.py`。 | 成本/利润字段敏感；通知用途、币种、日期闭合性、退款重算和历史版本仍须 owner 审核。 |
+| B06 广告 | 最新 main 新增 `backend/app/modules/sem_ads/{models,router,service,sync}.py` 及 `backend/alembic/versions/20261201_0106_walmart_sem_ads.py`；原有 Data Pages 广告事实仍是独立口径。 | 不得将新增 SEM 模块自动视为 B06 的唯一权威；需比对粒度、字段、权限和同步完成语义。 |
+| B12 同步与任务中心 | `backend/app/modules/integration_sync/models.py` 存在 `IntegrationSyncRun`、`IntegrationSyncRunEvent` 等治理表。 | 只读事件候选已存在，但通知用途、可重放事件键、scope、异常语义和任务 owner 仍未批准。 |
+| 人员、部门和旧通知 | `backend/app/modules/iam/feishu_directory_service.py` 声明员工、部门等目录字段；`backend/app/modules/notification_rules/engine.py` 的旧规则字段集合按事件类型固定。 | 目录字段不等于已授权群聊或有效收件人；通用引擎不直接复用旧硬编码事件字段作为动态 catalog。 |
+
+B02–B03、B07–B11、B13–B24 仍只有 §8 所列目录/决策入口，尚无逐字段、粒度、权限、通知用途和隔离数据验证；不得标为已接入。下一步按 Bxx 单独记录 source decision 与字段字典证据，由 owner 逐项签收后再实现真实 provider。

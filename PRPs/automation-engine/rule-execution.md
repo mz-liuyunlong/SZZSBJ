@@ -19,7 +19,7 @@
   ]},
   "branch_mode":"first_match",
   "branches":[{"key":"overdue","priority":10,"when":{"kind":"literal","type":"boolean","value":true},"actions":[{"key":"owner_message","type":"notify","recipient":{"kind":"dynamic_role","key":"purchase_owner","missing":"block"},"channels":["feishu"],"channel_policy":"all","template":{"key":"purchase_overdue","version":1},"group_by":["recipient"],"delivery":{"mode":"daily","local_time":"09:30","timezone":"Asia/Taipei"}}]}],
-  "episode":{"mode":"on_enter","initial":"baseline_silent","debounce":{"samples":1},"repeat":{"interval_hours":24},"escalation":[],"recovery":true}
+  "episode":{"mode":"on_enter","initial":"baseline_silent","debounce":{"samples":1},"repeat":{"interval_hours":24,"action_keys":["owner_message"]},"escalation":[],"recovery":true}
 }
 ~~~
 示例说明：假定字段均已登记；本例为无升级动作的合法结构示例；若启用升级，须定义并引用同版存在的 supervisor_message，完整带升级/恢复示例见 §7。空 AND 仅 scope 允许表示已授权全集，不允许空触发条件无意全量命中；必须显式 true 并审批。触发样例 event 与字段为拟定，不代表已实现。时间统一采用来源时区/配置时区，项目默认展示 Asia/Taipei，Walmart 业务日 America/Los_Angeles；不要混用自然日和滚动24h。
