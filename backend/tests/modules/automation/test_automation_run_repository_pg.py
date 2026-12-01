@@ -1,0 +1,122 @@
+"""Run lease safety against a disposable PostgreSQL database only."""
+
+from __future__ import annotations
+
+import os
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+from app.modules.automation.contracts import ContractError
+from app.modules.automation.run_repository import RunLease, claim_due_run, finish_claimed_run
+
+
+def test_run_lease_requires_switch_and_exact_epoch_and_fence() -> None:
+    url = os.getenv("AUTOMATION_ISOLATED_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set AUTOMATION_ISOLATED_TEST_DATABASE_URL for disposable PostgreSQL")
+    if os.getenv("APP_ENV") != "test" or not (make_url(url).database or "").startswith(
+        "automation_isolated_"
+    ):
+        pytest.fail("Refusing lease test outside isolated automation database")
+    engine = create_engine(url, hide_parameters=True)
+    rule_id, version_id, run_id = uuid4(), uuid4(), uuid4()
+    try:
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT current_database()")) == make_url(url).database
+            conn.execute(
+                text("""
+                    INSERT INTO automation_rules (
+                        id, rule_key, name, owner_ref, status, activation_epoch,
+                        created_by, updated_by
+                    ) VALUES (
+                        :id, :key, 'synthetic rule', 'synthetic owner', 'draft', 1,
+                        'synthetic actor', 'synthetic actor'
+                    )
+                """),
+                {"id": rule_id, "key": f"synthetic.lease.{rule_id.hex}"},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO automation_rule_versions (
+                        id, rule_id, version, definition, dependency_lock,
+                        scope_snapshot, config_hash, schema_version, validation_result
+                    ) VALUES (
+                        :id, :rule_id, 1, '{}'::jsonb, '{}'::jsonb,
+                        '{}'::jsonb, 'synthetic hash', 1, '{}'::jsonb
+                    )
+                """),
+                {"id": version_id, "rule_id": rule_id},
+            )
+            conn.execute(
+                text("""
+                    UPDATE automation_rules
+                    SET status = 'active', published_version_id = :version_id
+                    WHERE id = :rule_id
+                """),
+                {"version_id": version_id, "rule_id": rule_id},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO automation_runs (
+                        id, rule_version_id, epoch, trigger_key, run_kind,
+                        trigger_identity, shard_key, status, as_of, due_at, auth_snapshot
+                    ) VALUES (
+                        :id, :version_id, 1, 'synthetic', 'evaluation',
+                        'synthetic-event', 'synthetic-shard', 'PENDING', now(), now(), '{}'::jsonb
+                    )
+                """),
+                {"id": run_id, "version_id": version_id},
+            )
+            session = Session(bind=conn)
+            assert claim_due_run(session) is None  # no global settings row
+            conn.execute(
+                text("""
+                    INSERT INTO automation_settings (
+                        id, singleton_key, runtime_enabled, global_outbound_enabled,
+                        created_by, updated_by
+                    ) VALUES (:id, 'global', true, false, 'synthetic', 'synthetic')
+                """),
+                {"id": uuid4()},
+            )
+            lease = claim_due_run(session)
+            assert lease is not None and lease.run_id == run_id and lease.fence == 1
+            assert claim_due_run(session) is None
+            with pytest.raises(ContractError, match="RUN_LEASE_LOST"):
+                finish_claimed_run(
+                    session,
+                    lease=RunLease(run_id, uuid4(), 1),
+                    status="SUCCEEDED",
+                )
+            with pytest.raises(ContractError, match="INVALID_RUN_ERROR_CODE"):
+                finish_claimed_run(session, lease=lease, status="FAILED", error_code="secret text")
+            conn.execute(
+                text("UPDATE automation_rules SET activation_epoch = 2 WHERE id = :id"),
+                {"id": rule_id},
+            )
+            with pytest.raises(ContractError, match="RUN_LEASE_LOST"):
+                finish_claimed_run(session, lease=lease, status="SUCCEEDED")
+            conn.execute(
+                text("UPDATE automation_rules SET activation_epoch = 1 WHERE id = :id"),
+                {"id": rule_id},
+            )
+            finish_claimed_run(session, lease=lease, status="SUCCEEDED")
+            assert conn.execute(
+                text("SELECT status, fence, lease_token FROM automation_runs WHERE id = :id"),
+                {"id": run_id},
+            ).one() == ("SUCCEEDED", 1, None)
+            with pytest.raises(ContractError, match="RUN_LEASE_LOST"):
+                finish_claimed_run(session, lease=lease, status="SUCCEEDED")
+            conn.rollback()
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_runs WHERE id = :id"), {"id": run_id}
+                )
+                == 0
+            )
+    finally:
+        engine.dispose()

@@ -1,0 +1,180 @@
+"""Transaction-scoped rule drafts; this module never publishes or runs a rule."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from uuid import UUID, uuid4
+
+from pydantic import JsonValue
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.modules.automation.contracts import ContractError, canonical_json, config_hash
+from app.modules.automation.rule_spec import parse_rule
+
+
+@dataclass(frozen=True, slots=True)
+class SavedDraft:
+    version_id: UUID
+    version: int
+    rule_revision: int
+    replayed: bool = False
+
+
+def save_rule_draft(
+    session: Session,
+    *,
+    rule_id: UUID,
+    expected_revision: int,
+    definition: JsonValue,
+    dependency_lock: JsonValue,
+    scope_snapshot: JsonValue,
+    actor_ref: str,
+    request_id: str,
+    idempotency_key: str,
+) -> SavedDraft:
+    """Append a version, move the draft pointer, and audit in the caller's transaction.
+
+    The caller must supply authorization and a validated dependency lock. This
+    storage primitive deliberately has no publish/activate/outbound operation.
+    On any exception the caller must roll back the whole transaction.
+    """
+    if expected_revision < 1 or any(
+        not value or value != value.strip() or len(value) > 200
+        for value in (actor_ref, request_id, idempotency_key)
+    ):
+        raise ContractError("INVALID_DRAFT_COMMAND")
+    parsed = parse_rule(definition)
+    normalized = parsed.model_dump(mode="json", exclude_none=True)
+    definition_json = canonical_json(normalized).decode("utf-8")
+    lock_json = canonical_json(dependency_lock).decode("utf-8")
+    scope_json = canonical_json(scope_snapshot).decode("utf-8")
+    request_hash = config_hash(
+        {
+            "rule_id": str(rule_id),
+            "expected_revision": expected_revision,
+            "definition_hash": config_hash(normalized),
+            "dependency_hash": config_hash(dependency_lock),
+            "scope_hash": config_hash(scope_snapshot),
+        }
+    )
+    rule = session.execute(
+        text("""
+            SELECT revision, status, draft_version_id
+            FROM automation_rules WHERE id = :rule_id FOR UPDATE
+        """),
+        {"rule_id": rule_id},
+    ).one_or_none()
+    if rule is None:
+        raise ContractError("RULE_NOT_FOUND")
+    receipt_params = {
+        "actor": actor_ref,
+        "operation": "save_rule_draft",
+        "resource": str(rule_id),
+        "key": idempotency_key,
+    }
+    receipt = session.execute(
+        text("""
+            SELECT request_hash, response_ref, state
+            FROM automation_command_receipts
+            WHERE actor_ref = :actor AND operation = :operation
+              AND resource_key = :resource AND idempotency_key = :key
+        """),
+        receipt_params,
+    ).one_or_none()
+    if receipt is not None:
+        if receipt.request_hash != request_hash:
+            raise ContractError("IDEMPOTENCY_KEY_CONFLICT")
+        if receipt.state != "COMPLETED" or not receipt.response_ref:
+            raise ContractError("COMMAND_NOT_COMPLETED")
+        version_id, version, revision = receipt.response_ref.split(":")
+        return SavedDraft(UUID(version_id), int(version), int(revision), replayed=True)
+    if rule.status not in ("disabled", "draft"):
+        raise ContractError("RULE_NOT_EDITABLE")
+    if rule.revision != expected_revision:
+        raise ContractError("RULE_REVISION_CONFLICT")
+    version = int(
+        session.execute(
+            text("""
+                SELECT COALESCE(MAX(version), 0) + 1
+                FROM automation_rule_versions WHERE rule_id = :id
+            """),
+            {"id": rule_id},
+        ).scalar_one()
+    )
+    version_id = uuid4()
+    session.execute(
+        text("""
+            INSERT INTO automation_rule_versions (
+                id, rule_id, version, definition, dependency_lock, scope_snapshot,
+                config_hash, schema_version, validation_result
+            ) VALUES (
+                :id, :rule_id, :version, CAST(:definition AS jsonb),
+                CAST(:dependency_lock AS jsonb), CAST(:scope_snapshot AS jsonb),
+                :config_hash, :schema_version, '{}'::jsonb
+            )
+        """),
+        {
+            "id": version_id,
+            "rule_id": rule_id,
+            "version": version,
+            "definition": definition_json,
+            "dependency_lock": lock_json,
+            "scope_snapshot": scope_json,
+            "config_hash": config_hash(normalized),
+            "schema_version": parsed.schema_version,
+        },
+    )
+    new_revision = expected_revision + 1
+    session.execute(
+        text("""
+            UPDATE automation_rules
+            SET draft_version_id = :version_id, revision = :new_revision,
+                status = 'draft', updated_by = :actor, updated_at = now()
+            WHERE id = :rule_id AND revision = :expected_revision
+        """),
+        {
+            "version_id": version_id,
+            "new_revision": new_revision,
+            "actor": actor_ref,
+            "rule_id": rule_id,
+            "expected_revision": expected_revision,
+        },
+    )
+    session.execute(
+        text("""
+            INSERT INTO automation_audit_events (
+                id, actor_ref, actor_kind, operation, resource_type, resource_id,
+                before_version, after_version, request_id, outcome, redacted_details
+            ) VALUES (
+                :id, :actor, 'user', 'save_rule_draft', 'rule', :rule_id,
+                :before_version, :after_version, :request_id, 'succeeded', '{}'::jsonb
+            )
+        """),
+        {
+            "id": uuid4(),
+            "actor": actor_ref,
+            "rule_id": str(rule_id),
+            "before_version": str(version - 1) if version > 1 else None,
+            "after_version": str(version),
+            "request_id": request_id,
+        },
+    )
+    session.execute(
+        text("""
+            INSERT INTO automation_command_receipts (
+                id, actor_ref, operation, resource_key, idempotency_key,
+                request_hash, response_ref, state
+            ) VALUES (
+                :id, :actor, :operation, :resource, :key,
+                :request_hash, :response_ref, 'COMPLETED'
+            )
+        """),
+        {
+            **receipt_params,
+            "id": uuid4(),
+            "request_hash": request_hash,
+            "response_ref": f"{version_id}:{version}:{new_revision}",
+        },
+    )
+    return SavedDraft(version_id, version, new_revision)

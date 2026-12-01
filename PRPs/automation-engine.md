@@ -181,7 +181,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 ### T02 数据库基础设施（0/4）
 - [ ] T02.01 存储模型和迁移 — TESTING；交付/验收：AUTO-PRP-02 29表逻辑落点最终核实；DDL additive、FK/check/index、空与非空回退；A18
 - [ ] T02.02 配置版本及审计仓储 — IN_PROGRESS；交付/验收：CAS、不可变版本、命令幂等、审计、全局配置；A16组件/A26
-- [ ] T02.03 运行存储及并发原语 — PLANNED；交付/验收：lease/fence、队列、窗口、历史/预览分页、quota reservation；A12/A27组件
+- [ ] T02.03 运行存储及并发原语 — IN_PROGRESS；交付/验收：lease/fence、队列、窗口、历史/预览分页、quota reservation；A12/A27组件
 - [ ] T02.04 历史草稿迁移器 — PLANNED；交付/验收：nr2_/nc2_ 映射、dry-run/hash、重复迁移、禁用、旧记录保留；A17；实际迁移另批准
 
 ### T03 权限与身份底座（0/4）
@@ -357,3 +357,9 @@ Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。
 本切片起始 main `d05eb64536763cd2c3ddc23dca721ab0b0239b59`，旧唯一 Alembic head `20261201_0106_walmart_sem_ads`。新增 `0107` 迁移在**临时 PostgreSQL 16 隔离库**从空库完整升级成功；29 张表、关键 FK/唯一/CHECK、复合 rate bucket PK、8 个自动化 IAM key 且零旧角色授权、两个运行/外发开关默认关闭、非空拒绝降级、空表降级并重新升级由专项测试验证。新增 IAM 组合授权要求自动化操作 key、原源权限、账号范围及字段权限共同通过；旧业务读权限不能由自动化 key 推导。纯 episode 逻辑覆盖首次确定观测静默、UNKNOWN 不恢复、去重、恢复/再开及旧观测拒绝。全局设置缺失时默认关闭，初始化幂等。
 
 自动化离线测试本切片 `140 passed / 1 skipped`（该 skip 为需显式隔离库 URL 的迁移测试，已单独在隔离 PostgreSQL 执行 `1 passed`）；迁移 head 测试更新后完整后端 `4339 passed / 509 skipped / 3 既有 warnings`，Ruff 和 rule-pack PASS；最新远端 CI 待提交后核验。T02.01、T02.02、T03.01、T07.04 均未完成全部依赖/验收，**不勾选**，正式计数仍 0/72。迁移未在生产执行；未修改前端、业务表、旧系统或环境配置，未触发同步/外发。后续先完善事务仓储、模型及并发，再完成真实源字段审批、运行与 UI 全链路。
+
+## 30. T02.02/T02.03 事务仓储切片（2026-12-01）
+
+在同一 #380 分支追加 `rule_draft_repository.py` 和 `run_repository.py`。草稿保存要求已有规则、CAS 修订号、结构合法 RuleSpec、调用方提供的依赖锁及范围快照；同一命令在一笔调用方事务内追加不可变版本、改草稿指针、写脱敏审计和幂等回执。相同 key/相同请求返回首次结果，不同请求返回冲突；并发保存按规则行锁串行，旧修订号拒绝。此仓储**不发布规则**，不将调用方提供的锁/范围视为权威批准；正式 API 前仍需 T03/T04 校验。
+
+运行仓储仅提供到期 run 的 `SKIP LOCKED` 租约与 fence、精确发布版本/epoch 门禁，以及持有有效租约时的终结操作。缺全局设置或 runtime=false 时不认领；没有创建正式运行队列、窗口、历史分页、配额预占或 Celery 接线，不能启用自动运行。隔离 PostgreSQL 合成测试覆盖事务回滚、幂等/CAS、两连接并发争用、默认关闭、租约令牌与失效后拒绝；迁移专项另检查索引及约束数量：`4 passed`。完整后端 `4339 passed / 512 skipped / 3 既有 warnings`；Ruff `1299 files already formatted` 与 check、rule-pack、diff check PASS。T02.02、T02.03 仍为 IN_PROGRESS，不勾选；正式完成还需权限/发布集成、配置审计及上述运行存储余项。D09 仍禁止。

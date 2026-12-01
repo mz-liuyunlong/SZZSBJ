@@ -78,6 +78,27 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
             assert (
                 conn.scalar(
                     text("""
+                    select count(*) from pg_indexes
+                    where schemaname = 'public'
+                      and tablename like 'automation\\_%' escape '\\'
+                """)
+                )
+                >= 80
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                    select count(*) from pg_constraint c
+                    join pg_class t on t.oid = c.conrelid
+                    where t.relname like 'automation\\_%' escape '\\'
+                      and c.contype in ('u', 'c')
+                """)
+                )
+                >= 90
+            )
+            assert (
+                conn.scalar(
+                    text("""
                 select array_length(c.conkey, 1)
                 from pg_constraint c join pg_class t on t.oid = c.conrelid
                 where t.relname = 'automation_rate_buckets' and c.contype = 'p'
