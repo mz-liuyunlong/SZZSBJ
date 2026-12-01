@@ -193,7 +193,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 ### T04 统一能力注册（0/4）
 - [ ] T04.01 注册中心与版本加载 — TESTING；交付/验收：manifest validator、approved provider allowlist、动态 catalog、缓存失效；A01/02组件
 - [ ] T04.02 触发器/函数/指标注册 — TESTING；交付/验收：typed registry、函数签名/版本、指标 DAG/cycle check；A03/A25组件
-- [ ] T04.03 关系/身份/接收对象注册 — PLANNED；交付/验收：relation 与 resolver contract、scope/cardinality 校验；A04/A08组件
+- [ ] T04.03 关系/身份/接收对象注册 — TESTING；交付/验收：relation 与 resolver contract、scope/cardinality 校验；A04/A08组件
 - [ ] T04.04 动作/渠道/模板组件注册 — PLANNED；交付/验收：capability descriptors、配置 schema、未知插件 fail closed；A25组件
 
 ### T05 业务数据读取（0/4）
@@ -343,3 +343,9 @@ Task ID：T06.01；主执行角色：后端工程师；起始基线 `db4ba26`。
 ## 27. T01.04 静态执行成本切片（2026-12-01）
 
 Task ID：T01.04；主执行角色：架构师/后端工程师；起始基线 `1805d1d`。exact allowlist：`backend/app/modules/automation/static_budget.py`、`backend/tests/modules/automation/test_automation_static_budget.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。仅统计作用范围、条件和各分支的 AST 节点、函数 max_cost 与指标递归展开；未知版本拒绝，指标递归依赖必须先由注册组件校验。D06 配额制度尚未批准，因此调用方必须显式传入受权威验证器确认的成本上限；缺失上限、验证器或批准即拒绝，不采用建议值当正式政策。合成测试覆盖精确计数、传递指标、缺失版本与无批准上限；自动化隔离测试 123 passed、现有锁定 Python 3.13 虚拟环境完整后端 4322 passed / 508 skipped / 3 既有 warnings，Ruff 1285 files、应用导入和 rule-pack PASS。该成本不包含来源 scan、跨源 fanout、查询耗时、消息配额或实际 SLA，不能独立授权规则发布。完整 T01.04 仍缺各任务最终 allowlist、配额/保留期/SLA/审计和 owner 签收，状态 TESTING，正式进度仍 0/72。
+
+## 28. T04.03 离线关系结构校验切片（2026-12-01）
+
+Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。exact allowlist：`backend/app/modules/automation/relation_registry.py`、`backend/tests/modules/automation/test_automation_relation_registry.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。本批仅对已通过 catalog 快照的 source manifest 关系做结构校验：精确目标版本、双侧 scope 键完整映射、join 键类型及唯一性/cardinality；无法证明的 N:M 关系拒绝。不得执行 join、访问真实业务表、注册收件人或授予字段权限。验收：合成来源允许合法 1:1 / 1:N / N:1 关系；缺范围、错类型、无唯一性证明、缺目标版本均安全拒绝；源快照变更在后续查询时被发现。完整关系审批、反向定位、受权身份解析、数据范围和实际查询待 D02/D03 与 T03/T05 前置任务，不能标记 T04.03 完成。
+
+实现记录：仅对 synthetic source manifest 建立离线关系索引；双侧 scope 映射、join 类型、声明唯一键和版本检查通过后可读取原声明，快照嵌套修改后拒绝。N:M、缺 scope、错误目标类型或无法证明的 1:1 均安全拒绝。自动化隔离测试 131 passed、现有锁定 Python 3.13 虚拟环境完整后端 4330 passed / 508 skipped / 3 既有 warnings，Ruff 1287 files、应用导入和 rule-pack PASS；未执行关系查询、收件人解析或实际数据读取。状态 TESTING，正式进度仍 0/72。
