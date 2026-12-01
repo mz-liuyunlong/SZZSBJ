@@ -251,7 +251,8 @@ def read_report_csv(zip_bytes: bytes) -> str:
 def parse_report_csv(text: str) -> PerformanceReport:
     """表头必须包含 REPORT_COLUMNS；"No Content found" 提示行 → 空报表。
 
-    商品 ID 不是纯数字、广告活动 ID 为空、日期或数字列格式不对 → 整份报表拒绝，不写任何数据
+    商品 ID / 广告活动 ID 不是纯数字、花费为空、日期或数字列格式不对、"没有内容"提示和数据行
+    同时出现 → 整份报表拒绝，不写任何数据
     （#381 终审问题二：跳过会少算花费，还会把范围内对应的旧数据标成缺失）。
     同一日期 × 广告活动 × 商品出现两次 → 拒绝（实测唯一）。
     """
@@ -263,15 +264,18 @@ def parse_report_csv(text: str) -> PerformanceReport:
         raise SemParseError("WALMART_SEM_REPORT_COLUMNS_CHANGED")
     rows: list[PerformanceRow] = []
     seen: set[tuple[date, str, str]] = set()
+    no_content = False
     for raw in reader:
         item = {(k or "").strip(): (v or "").strip() for k, v in raw.items()}
         if item.get("Date", "").startswith(NO_CONTENT_PREFIX):
+            no_content = True
             continue
         if not any(item.values()):
             continue
         item_id = item.get("Item ID", "")
         campaign_id = item.get("Campaign ID", "")
-        if not _DIGITS.match(item_id) or not campaign_id:
+        # 广告活动 ID 和商品 ID 都必须是纯数字（实测如此）；花费不能为空（空花费当 0 会少算）
+        if not _DIGITS.match(item_id) or not _DIGITS.match(campaign_id) or not item.get("Ad Spend"):
             raise SemParseError("WALMART_SEM_REPORT_ROW_INVALID")
         try:
             report_date = date.fromisoformat(item["Date"])
@@ -279,13 +283,13 @@ def parse_report_csv(text: str) -> PerformanceReport:
             raise SemParseError("WALMART_SEM_REPORT_ROW_INVALID") from None
         impressions = _int(item.get("Impressions") or "0")
         clicks = _int(item.get("Clicks") or "0")
-        spend = _decimal(item.get("Ad Spend") or "0")
+        spend = _decimal(item["Ad Spend"])
         sales = _decimal(item.get("Sales") or "0")
         if impressions is None or clicks is None or spend is None or sales is None:
             raise SemParseError("WALMART_SEM_REPORT_ROW_INVALID")
         row = PerformanceRow(
             report_date=report_date,
-            campaign_id=campaign_id[:32],
+            campaign_id=campaign_id,
             campaign_name=item.get("Campaign Name") or None,
             sku=(item.get("SKU") or None) and item["SKU"][:128],
             item_id=item_id,
@@ -298,6 +302,9 @@ def parse_report_csv(text: str) -> PerformanceReport:
             raise SemParseError("WALMART_SEM_REPORT_DUPLICATE_ROW")
         seen.add(row.key)
         rows.append(row)
+    if no_content and rows:
+        # "没有内容"提示和数据行同时出现，报表形状不对
+        raise SemParseError("WALMART_SEM_REPORT_ROW_INVALID")
     return PerformanceReport(rows=rows, csv_sha256=digest)
 
 

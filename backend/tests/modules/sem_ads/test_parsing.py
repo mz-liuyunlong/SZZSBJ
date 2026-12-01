@@ -117,6 +117,9 @@ def test_no_content_report_is_empty() -> None:
         "2026-11-02,9001,syn,SYN-SKU-1,,1,0,,0.10,0,",
         "2026-11-02,9001,syn,SYN-SKU-1,ITEM-X,1,0,,0.10,0,",
         "2026-11-02,,syn,SYN-SKU-1,90000001,1,0,,0.10,0,",
+        "2026-11-02,CAMP-X,syn,SYN-SKU-1,90000001,1,0,,0.10,0,",
+        "2026-11-02,9001,syn,SYN-SKU-1,90000001,1,0,,,0,",
+        "No Content found. Either you do not have report data,,,,,,,,,,",
     ],
 )
 def test_report_with_any_bad_item_or_campaign_id_is_refused(line: str) -> None:
