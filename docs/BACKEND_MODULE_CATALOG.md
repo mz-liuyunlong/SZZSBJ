@@ -40,6 +40,20 @@
 | PRP | `PRPs/system-config-woocommerce-integration.md` |
 | Status | Local acceptance candidate; not merged or deployed |
 
+## Walmart SEM Ads V1
+
+| 项目 | 内容 |
+|---|---|
+| Module name | Walmart SEM Ads V1（沃尔玛 SEM 广告：扣费记录 + 效果报表） |
+| Module key | `walmart-sem-ads-v1` |
+| Status | `in_review`；Rocky 2026-12-01 定口径；未上线，任务中心里默认关闭 |
+| Purpose | 从沃尔玛 API 拉 SEM 扣费记录（含返还）和 SEM_PERFORMANCE 效果报表（日期 × 广告活动 × 商品），给「广告 → SEM」两页和结算利润的 SEM 分摊用 |
+| Backend files | `backend/app/modules/sem_ads/`；`backend/app/modules/integration_sync/walmart_sem_catalog.py`、`handlers/walmart_sem_sync.py`；`backend/scripts/bootstrap_walmart_sem_governance.py`；`backend/app/modules/data_pages/store_names.py`（全系统店铺名称唯一入口）；Alembic `20261201_0106_walmart_sem_ads` |
+| Permission | 暂时只给超管（Rocky 2026-12-01），以后统一设计权限时再加权限点 |
+| Documentation | `docs/api/ads-sem.md`、`docs/runbooks/walmart-sem-sync.md` |
+| PR | TBD（PR-SEM-1 后端；PR-SEM-2 前端） |
+| Not in scope | SP / SB / SV 广告；结算利润里的 SEM 分摊（PR-SP） |
+
 ## Finance Walmart Bills V1
 
 | 项目 | 内容 |

@@ -74,6 +74,7 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementSyncError,
 )
+from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
 from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
     IntegrationSyncLock,
@@ -83,6 +84,10 @@ from app.modules.integration_sync.models import (
 )
 from app.modules.integration_sync.product_info_runner import ProductInfoOneTimeRunError
 from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.integration_sync.walmart_sem_catalog import (
+    WALMART_SEM_PROVIDER,
+    WALMART_SEM_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
@@ -180,6 +185,16 @@ class SyncRunExecutionService:
             and run.interface_key == WFS_COST_VALUATION_SYNC_SPEC.interface_key
             and interface.handler_key == LingxingWfsCostValuationSyncHandler.handler_key
         )
+        # 沃尔玛 SEM（#381 审核 P2-1）：一次运行最长要等报表几十分钟，走标准租约，
+        # 进程被杀后由锁过期回收，不会永久卡在 running
+        is_walmart_sem = (
+            run.provider == WALMART_SEM_PROVIDER
+            and run.interface_key == WALMART_SEM_SYNC_SPEC.interface_key
+            and interface.handler_key == WalmartSemSyncHandler.handler_key
+        )
+        if is_walmart_sem and not interface.outbound_enabled:
+            self._fail(run, "SYNC_INTERFACE_DISABLED")
+            return
 
         purchase_handler = PMC_PURCHASE_HANDLERS.get(run.interface_key)
         if (
@@ -237,6 +252,7 @@ class SyncRunExecutionService:
             or is_walmart_bill
             or is_wfs_cost_flow
             or is_fin
+            or is_walmart_sem
         ):
             if run.trigger_type not in {"manual", "schedule", "retry", "backfill"}:
                 self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
@@ -347,6 +363,14 @@ class SyncRunExecutionService:
                 # 成本计价流水整段替换只在批次成功时生效；失败批次的 affected 为空
                 if flow_result.status == "succeeded":
                     self._recalc_affected(run, flow_result.affected, "wfs_cost_flow_sync")
+                return
+
+            if is_walmart_sem:
+                # 处理器按店提交；续租用独立 session，不提交业务事务
+                WalmartSemSyncHandler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
+                ).execute(run, interface)
                 return
 
             if is_fx:

@@ -62,6 +62,10 @@ from app.modules.integration_sync.schemas import (
     WorkItemRead,
 )
 from app.modules.integration_sync.walmart_bill_catalog import WALMART_BILL_SYNC_SPEC
+from app.modules.integration_sync.walmart_sem_catalog import (
+    WALMART_SEM_PROVIDER,
+    WALMART_SEM_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VALUATION_SYNC_SPEC
 from app.modules.integration_sync.wfs_cost_valuation_window import (
     wfs_cost_valuation_rolling_window,
@@ -635,6 +639,13 @@ class IntegrationSyncService:
             and interface.handler_key == spec.handler_key
             for spec in FIN_SHIPPING_SYNC_SPECS
         )
+        # 沃尔玛 SEM（PR-SEM-1）：走沃尔玛通用签名通道；补数据 = 补效果报表的日期范围
+        is_walmart_sem = (
+            interface.provider == WALMART_SEM_PROVIDER
+            and interface.interface_key == WALMART_SEM_SYNC_SPEC.interface_key
+            and interface.endpoint_path == WALMART_SEM_SYNC_SPEC.endpoint_path
+            and interface.handler_key == WALMART_SEM_SYNC_SPEC.handler_key
+        )
         if productlist_only and not (
             is_productlist
             or is_productinfo
@@ -646,6 +657,7 @@ class IntegrationSyncService:
             or is_wfs_cost_flow
             or is_fin_shipping
             or is_woo
+            or is_walmart_sem
         ):
             raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         if is_pmc_purchase and (trigger is not TriggerType.MANUAL or config.schedule_enabled):
