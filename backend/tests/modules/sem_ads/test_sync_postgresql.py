@@ -657,7 +657,8 @@ def test_run_left_running_by_a_killed_worker_does_not_block_the_next_run(
     fake.request_ids = {"SYN01": ["req-a"]}
     _production_fakes(monkeypatch, fake)
     stale, _ = make_run(session, "schedule")
-    expired = datetime.now(UTC) - timedelta(minutes=30)
+    # 35 分钟前拿到锁、最后一次续租后 5 分钟过期（约束要求 expires_at > acquired_at）
+    acquired = datetime.now(UTC) - timedelta(minutes=35)
     session.add(
         IntegrationSyncLock(
             id=uuid4(),
@@ -665,9 +666,9 @@ def test_run_left_running_by_a_killed_worker_does_not_block_the_next_run(
             interface_key=WALMART_SEM_SYNC_SPEC.interface_key,
             run_id=stale.id,
             lock_token_hash="0" * 64,
-            acquired_at=expired,
-            heartbeat_at=expired,
-            expires_at=expired,
+            acquired_at=acquired,
+            heartbeat_at=acquired,
+            expires_at=acquired + timedelta(minutes=5),
         )
     )
     session.flush()
