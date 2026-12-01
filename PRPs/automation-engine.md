@@ -163,18 +163,18 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 更新规则（每次实际完成必须执行）：
 - 开始每项任务前重读最新 main、PRP 和规则；在正式任务登记中记唯一任务 ID、主执行角色、worktree/branch、base、exact allowlist、批准和依赖。实施 PRP 明确纳入本进度镜像/registry 更新范围，不擅自修改其他任务。
 - 未开始 `[ ] PLANNED`；等待依赖/审批 `[ ] BLOCKED`；开发中 `[ ] IN_PROGRESS`；代码写完但验证未通过 `[ ] TESTING`。只有实际交付物、所要求验证（含最新 head CI 适用检查）及证据齐全，才 `[x] VERIFIED`；负责人签收及合并状态单独记 ACCEPTED/merge commit，不把勾选等同已上线。若回归失败，撤销勾选并记录原因；未批准或 NOT RUN 项保持未勾选。
-- 每完成一个任务，在同一已批准任务 PR 内更新 registry 与本 §17（或按项目批准的独立 docs 进度 PR 维护镜像），填写 PR URL/head SHA、实际测试与验收 ID、PASS/FAIL/NOT RUN、负责人确认及剩余风险；同步聊天报告「本轮完成/累计 x/72/下一任务/阻塞」。新会话从 Git 事实恢复。禁止直接写 main 或复用已经合并的旧分支作为实施分支。
+- 每完成一个任务，在同一已批准任务 PR 内更新 registry 与本 §17（或按项目批准的独立 docs 进度 PR 维护镜像），填写 PR URL/head SHA、实际测试与验收 ID、PASS/FAIL/NOT RUN、负责人确认及剩余风险；同步聊天报告「本轮完成/累计 x/72/下一任务/阻塞」。新会话从 Git 事实恢复。禁止直接写 main 或复用已经合并的旧分支作为实施分支。本项目负责人特批例外：当前尚未合并的 #380 作为自动化建设单一实施分支，按任务边界逐次提交并验证，不另建分支/PR；不扩大权限、业务数据源、生产或实际外发批准。
 - 一次只勾选已经验证的任务；T11.01–24 各自独立计数；Axx 组件阶段与最终端到端验收区分。新增需求通过批准变更单更新总数，不偷偷把计划任务计为完成。此清单固定72项；A37/A38 为既有 T12/T10/T01 任务新增验收要求，不另计任务。
 
 ### 开发前置检查（不计入72项）
 - [x] 五份设计及72项任务清单已编写。
 - [x] 样式保护与人事、绩效扩展验收纳入 Rev 3。
-- [ ] #380 最新 head 文档检查/CI 通过，负责人完成基线验收与合并（未授权不得代为合并）。
+- [ ] #380 最新 head CI 与负责人最终验收；负责人于 2026-12-01 明确指定在原 #380 分支直接实施，先合并文档 PR 的前置条件对本分支内纯契约实现不再适用。不得擅自合并 main。
 - [ ] D01–D09 按阶段取得批准，确定第一个实施任务的 allowlist、责任人及所需数据源门禁；生产相关批准不得提前冒认。
 
 ### T01 架构与契约（0/4）
-- [ ] T01.01 设计与批准 — PLANNED；交付/验收：本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED
-- [ ] T01.02 契约与扩展 ABI — PLANNED；交付/验收：RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25
+- [ ] T01.01 设计与批准 — IN_PROGRESS；交付/验收：本五份 PRP 终审、待决项签收；无实施授权默认 BLOCKED
+- [ ] T01.02 契约与扩展 ABI — IN_PROGRESS；交付/验收：RuleSpec/Manifest/Extension/Action schema、版本及 canonical hash、valid/invalid fixtures；A03/A25
 - [ ] T01.03 数据源及能力调查 — PLANNED；交付/验收：AUTO-PRP-03 B01–B24 各源调查与批准计划、IAM/通道复用清单；待批准源保持 BLOCKED
 - [ ] T01.04 执行计划及安全预算 — PLANNED；交付/验收：各任务 exact allowlist、责任人、配额/SLA/保留期/审计/部署授权清单；owner 签收
 
@@ -271,3 +271,17 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 ### 每次任务完成回填格式
 `任务 ID | VERIFIED/ACCEPTED/BLOCKED | PR URL | head/merge SHA | 实际交付 | 验收编号与测试命令/结果 | 负责人确认 | 未完成/风险`
 当前无任何已完成实施任务的证据记录；不得填写虚假 SHA/测试/负责人确认。
+
+## 18. 原分支连续实施授权及首批进度（2026-12-01）
+负责人明确要求“你直接在380的分支上完成任务清单”。单分支例外仅限本自动化建设、按任务边界逐次提交；不得修改 main、自动合并、部署、生产迁移或真实发送。五份原设计保持历史 Draft/待决项说明；本节记录实施授权范围：允许不接数据库、不接业务 API、不外发的纯通用契约先行实现。具体 D01–D09、B01–B24 仍按实际证据和门禁处理。不是对全部数据源、权限、物理 DDL 或渠道的无条件批准。
+
+| ID | 状态 | 本轮交付与证据 | 未完成 |
+|---|---|---|---|
+| T01.01 | IN_PROGRESS，未勾选 | 记录原分支实施授权、最新 main e67984b600c71723b44ff2dc1039aa1a969cdd36、原设计 head e46b9bcc4e48eae40d0c10c136164bfdf747b863 | D01–D09 各阶段决策、完整验收 |
+| T01.02 | IN_PROGRESS，未勾选 | 新增 automation/contracts.py，ExtensionRef、ExtensionDescriptor、受限 canonical JSON/SHA-256、严格结构校验及未知业务 fixture；Python 3.13.5/Pydantic 2.13.5 隔离测试 20 passed；compileall PASS；文件 SHA 对照后提交 #380 | 完整 RuleSpec/Manifest/Action 机器 schema、跨引用及插件 allowlist/授权校验、golden fixtures、完整仓库 CI 和 A03/A25 验收 |
+| T01.03 | PLANNED，未勾选 | 已有 Listing 候选模型/registry 只读证据 | 全24源、权限及通道复用调查与签收 |
+| T01.04及其余 | PLANNED，未勾选 | 本轮未实施 | 按依赖推进 |
+
+本轮 exact allowlist：backend/app/modules/automation/__init__.py；backend/app/modules/automation/contracts.py；backend/tests/modules/automation/test_automation_contracts.py；PRPs/automation-engine.md；docs/tasks/TASK_REGISTRY.md。主执行角色：后端工程师（纯契约子任务）。不修改现有前端、其他模块、迁移、权限、Celery、API router、生产配置。ExtensionDescriptor 只校验声明结构，不等于真实批准、可执行 plugin 注册或 JSON Schema 语义验证；任何 approval_ref 字符串不能作为实际授权。所有能力仍未接线。
+
+验证：隔离容器 /tmp/automation-380/backend 执行 `PYTHONPATH=. pytest -q --confcutdir=tests/modules/automation tests/modules/automation/test_automation_contracts.py` → 20 passed；`python -m compileall -q app/modules/automation tests/modules/automation` → PASS。完整私有仓库 checkout 因当前容器无法解析 github.com 未取得；`bash scripts/ci-preflight.sh all` / Ruff / 完整 pytest / app import / PostgreSQL / 前端 E2E → NOT RUN。当前 PR 保持 Draft，最新 head CI 必须实际验证，不能沿用旧 head 结果。回滚：仅撤销本次独立提交及对应进度记录；无运行时或数据变更。累计已验收任务仍 0/72。
