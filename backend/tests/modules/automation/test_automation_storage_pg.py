@@ -14,10 +14,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.automation.contracts import ContractError
 from app.modules.automation.settings_repository import (
+    IsolatedQuotaPolicy,
+    IsolatedRetentionPolicy,
     RuntimeSwitches,
     initialize_disabled_settings,
     read_runtime_switches,
+    save_disabled_policy,
 )
 
 BACKEND = Path(__file__).resolve().parents[3]
@@ -252,6 +256,94 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
                     text("""
                     SELECT count(*) FROM automation_audit_events
                     WHERE operation = 'initialize_disabled_settings'
+                """)
+                )
+                == 0
+            )
+    finally:
+        engine.dispose()
+
+
+def test_disabled_policy_cas_idempotency_audit_and_rollback() -> None:
+    url = os.getenv("AUTOMATION_ISOLATED_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set AUTOMATION_ISOLATED_TEST_DATABASE_URL for disposable PostgreSQL")
+    if os.getenv("APP_ENV") != "test" or not (make_url(url).database or "").startswith(
+        "automation_isolated_"
+    ):
+        pytest.fail("Refusing settings test outside isolated automation database")
+    engine = create_engine(url, hide_parameters=True)
+    command = dict(
+        expected_revision=1,
+        quotas=IsolatedQuotaPolicy(
+            source_chunk_rows=500,
+            source_query_timeout_seconds=30,
+            max_objects_per_run=10_000,
+        ),
+        retention=IsolatedRetentionPolicy(
+            preview_detail_days=7,
+            run_detail_days=90,
+            audit_summary_days=365,
+        ),
+        actor_ref="synthetic-actor",
+        request_id="synthetic-request",
+        idempotency_key=f"synthetic-{uuid4().hex}",
+    )
+    try:
+        with engine.connect() as conn:
+            assert conn.scalar(text("select current_database()")) == make_url(url).database
+            assert conn.scalar(text("select version_num from alembic_version")) == REVISION
+            session = Session(bind=conn)
+            initialize_disabled_settings(
+                session, actor_ref="synthetic-actor", request_id="synthetic-init"
+            )
+            saved = save_disabled_policy(session, **command)
+            assert (saved.revision, saved.policy_version, saved.replayed) == (2, 2, False)
+            assert save_disabled_policy(session, **command).replayed is True
+            with pytest.raises(ContractError, match="IDEMPOTENCY_KEY_CONFLICT"):
+                save_disabled_policy(
+                    session,
+                    **{
+                        **command,
+                        "quotas": command["quotas"].model_copy(update={"source_chunk_rows": 400}),
+                    },
+                )
+            with pytest.raises(ContractError, match="SETTINGS_REVISION_CONFLICT"):
+                save_disabled_policy(session, **{**command, "idempotency_key": "synthetic-other"})
+            row = conn.execute(
+                text("""
+                    SELECT runtime_enabled, global_outbound_enabled, quotas,
+                           retention_policy, policy_version, revision
+                    FROM automation_settings WHERE singleton_key = 'global'
+                """)
+            ).one()
+            assert row[:2] == (False, False)
+            assert row.quotas["source_chunk_rows"] == 500
+            assert row.retention_policy["run_detail_days"] == 90
+            assert row[4:] == (2, 2)
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM automation_audit_events
+                    WHERE operation = 'save_disabled_policy'
+                      AND redacted_details = '{}'::jsonb
+                """)
+                )
+                == 1
+            )
+            conn.rollback()
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_settings WHERE singleton_key = 'global'")
+                )
+                == 0
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM automation_audit_events
+                    WHERE operation = 'save_disabled_policy'
                 """)
                 )
                 == 0
