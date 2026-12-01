@@ -278,3 +278,44 @@ def save_rule_draft(
         },
     )
     return SavedDraft(version_id, version, new_revision)
+
+
+def copy_historical_rule_to_draft(
+    session: Session,
+    *,
+    rule_id: UUID,
+    source_version_id: UUID,
+    expected_revision: int,
+    dependency_lock: JsonValue,
+    scope_snapshot: JsonValue,
+    actor_ref: str,
+    request_id: str,
+    idempotency_key: str,
+) -> SavedDraft:
+    """Append a new draft from a historical definition; never revive old grants.
+
+    The service must revalidate and supply a fresh dependency lock and scope
+    snapshot. Authorization and transaction ownership remain with that service.
+    """
+    if not isinstance(rule_id, UUID) or not isinstance(source_version_id, UUID):
+        raise ContractError("INVALID_DRAFT_COMMAND")
+    definition = session.execute(
+        text("""
+            SELECT definition FROM automation_rule_versions
+            WHERE id = :version_id AND rule_id = :rule_id
+        """),
+        {"version_id": source_version_id, "rule_id": rule_id},
+    ).scalar_one_or_none()
+    if definition is None:
+        raise ContractError("RULE_VERSION_NOT_FOUND")
+    return save_rule_draft(
+        session,
+        rule_id=rule_id,
+        expected_revision=expected_revision,
+        definition=definition,
+        dependency_lock=dependency_lock,
+        scope_snapshot=scope_snapshot,
+        actor_ref=actor_ref,
+        request_id=request_id,
+        idempotency_key=idempotency_key,
+    )

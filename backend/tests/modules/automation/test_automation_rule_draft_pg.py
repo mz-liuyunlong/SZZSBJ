@@ -18,7 +18,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.modules.automation.contracts import ContractError
-from app.modules.automation.rule_draft_repository import create_disabled_rule, save_rule_draft
+from app.modules.automation.rule_draft_repository import (
+    copy_historical_rule_to_draft,
+    create_disabled_rule,
+    save_rule_draft,
+)
 
 ROOT = Path(__file__).resolve().parents[4]
 REVISION = "20261201_0107_automation_engine_storage"
@@ -151,23 +155,44 @@ def test_draft_versions_cas_idempotency_audit_and_rollback() -> None:
                 },
             )
             assert (second.version, second.rule_revision) == (2, 3)
+            copy_command = dict(
+                rule_id=rule_id,
+                source_version_id=first.version_id,
+                expected_revision=3,
+                dependency_lock={"synthetic": "current-lock"},
+                scope_snapshot={"synthetic": "current-scope"},
+                actor_ref="synthetic actor",
+                request_id="synthetic request 3",
+                idempotency_key="synthetic key 3",
+            )
+            with pytest.raises(ContractError, match="RULE_VERSION_NOT_FOUND"):
+                copy_historical_rule_to_draft(
+                    session, **{**copy_command, "source_version_id": uuid4()}
+                )
+            copied = copy_historical_rule_to_draft(session, **copy_command)
+            assert (copied.version, copied.rule_revision, copied.replayed) == (3, 4, False)
+            assert copy_historical_rule_to_draft(session, **copy_command).replayed is True
             assert conn.execute(
                 text("""
                     SELECT status, revision, draft_version_id, published_version_id
                     FROM automation_rules WHERE id = :id
                 """),
                 {"id": rule_id},
-            ).one() == ("draft", 3, second.version_id, None)
+            ).one() == ("draft", 4, copied.version_id, None)
             versions = conn.execute(
                 text("""
-                    SELECT version, definition, validation_result
+                    SELECT version, definition, dependency_lock, scope_snapshot,
+                           validation_result
                     FROM automation_rule_versions WHERE rule_id = :id ORDER BY version
                 """),
                 {"id": rule_id},
             ).all()
-            assert len(versions) == 2
+            assert len(versions) == 3
             assert versions[0].definition.get("name") is None
             assert versions[1].definition["name"] == "synthetic revision two"
+            assert versions[2].definition == versions[0].definition
+            assert versions[2].dependency_lock == {"synthetic": "current-lock"}
+            assert versions[2].scope_snapshot == {"synthetic": "current-scope"}
             assert all(version.validation_result == {} for version in versions)
             with pytest.raises(DBAPIError, match="AUTOMATION_VERSION_IMMUTABLE"):
                 with conn.begin_nested():
@@ -189,7 +214,7 @@ def test_draft_versions_cas_idempotency_audit_and_rollback() -> None:
                     text("SELECT count(*) FROM automation_audit_events WHERE resource_id = :id"),
                     {"id": str(rule_id)},
                 )
-                == 2
+                == 3
             )
             assert (
                 conn.scalar(
@@ -198,7 +223,7 @@ def test_draft_versions_cas_idempotency_audit_and_rollback() -> None:
                     ),
                     {"id": str(rule_id)},
                 )
-                == 2
+                == 3
             )
             conn.rollback()
         with engine.connect() as conn:

@@ -425,3 +425,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 43. T02.03 聚合窗口身份存储（2026-12-02）
 
 增加独立的事务仓储 `open_aggregation_window`：只有全局 runtime 开启、规则精确发布版本和 epoch 有效、通道已启用且 ready 时，才能建立一个 OPEN 窗口。相同身份重复请求返回同一 ID；窗口终止时间改变或窗口已冻结时显式拒绝；输入时间必须带时区且结束晚于开始。隔离 PostgreSQL 合成测试验证默认关闭、草稿、未启用通道、幂等、冲突、冻结及回滚，自动化 PostgreSQL 仓储全套 `9 passed / 0 skipped`，CI 专项明确纳入窗口测试。后端全量 `4350 passed / 517 skipped / 4 warnings`，Ruff format/check 和 rule-pack PASS；跳过项未计通过。函数不接收业务数据、不发送通知，所有写入仅在调用方事务；生产调度保持禁用。T02.03 仍缺成员入窗/冻结及配额预占，保持 IN_PROGRESS。
+
+## 44. T02.02 历史规则复制为新草稿（2026-12-02）
+
+`copy_historical_rule_to_draft` 从同一规则的既有不可变版本读取定义，经现有 `parse_rule` 与 `save_rule_draft` 重新验证并追加新版本；调用方必须重新提供经过当前权威校验的依赖锁和 scope 快照，不沿用历史授权。旧版本、发布指针及原有 Run 均不改。隔离 PostgreSQL 测试覆盖不存在的历史版本拒绝、历史定义复制、新快照、幂等回放、审计及事务回滚，定向 `3 passed`。该方法仅是仓储能力，尚无 IAM 授权服务或 API；T02.02 的配置/通道并发、撤权及 A26 完整验收仍需补齐，保持 TESTING。
