@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.modules.automation.contracts import ContractError
@@ -168,6 +169,21 @@ def test_draft_versions_cas_idempotency_audit_and_rollback() -> None:
             assert versions[0].definition.get("name") is None
             assert versions[1].definition["name"] == "synthetic revision two"
             assert all(version.validation_result == {} for version in versions)
+            with pytest.raises(DBAPIError, match="AUTOMATION_VERSION_IMMUTABLE"):
+                with conn.begin_nested():
+                    conn.execute(
+                        text("""
+                            UPDATE automation_rule_versions
+                            SET config_hash = 'changed' WHERE id = :id
+                        """),
+                        {"id": first.version_id},
+                    )
+            with pytest.raises(DBAPIError, match="AUTOMATION_VERSION_IMMUTABLE"):
+                with conn.begin_nested():
+                    conn.execute(
+                        text("DELETE FROM automation_rule_versions WHERE id = :id"),
+                        {"id": first.version_id},
+                    )
             assert (
                 conn.scalar(
                     text("SELECT count(*) FROM automation_audit_events WHERE resource_id = :id"),
@@ -268,13 +284,7 @@ def test_concurrent_drafts_serialize_on_rule_revision() -> None:
                 text("DELETE FROM automation_audit_events WHERE resource_id = :id"),
                 {"id": str(rule_id)},
             )
-            conn.execute(
-                text("UPDATE automation_rules SET draft_version_id = NULL WHERE id = :id"),
-                {"id": rule_id},
-            )
-            conn.execute(
-                text("DELETE FROM automation_rule_versions WHERE rule_id = :id"),
-                {"id": rule_id},
-            )
-            conn.execute(text("DELETE FROM automation_rules WHERE id = :id"), {"id": rule_id})
+            # This database is disposable and dedicated to this test suite;
+            # version rows are intentionally not deletable via ordinary DML.
+            conn.execute(text("TRUNCATE automation_rules CASCADE"))
         engine.dispose()

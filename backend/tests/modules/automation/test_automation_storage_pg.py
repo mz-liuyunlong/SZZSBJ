@@ -184,6 +184,20 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
         assert upgraded.returncode == 0, upgraded.stderr[-1000:]
         with engine.connect() as conn:
             assert conn.scalar(text("select version_num from alembic_version")) == REVISION
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM pg_trigger
+                    WHERE tgname IN (
+                        'tr_automation_source_versions_immutable',
+                        'tr_automation_metric_versions_immutable',
+                        'tr_automation_template_versions_immutable',
+                        'tr_automation_rule_versions_immutable'
+                    ) AND NOT tgisinternal
+                """)
+                )
+                == 4
+            )
             try:
                 session = Session(bind=conn)
                 assert read_runtime_switches(session) == RuntimeSwitches()

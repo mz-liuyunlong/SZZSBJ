@@ -304,6 +304,28 @@ def upgrade() -> None:
         unique=(("rule_id", "version"), ("rule_id", "id")),
         checks=("version > 0", "schema_version > 0"),
     )
+    # Published or draft versions are append-only. Editing a draft creates a
+    # new row; any direct UPDATE/DELETE would invalidate old runs and audit.
+    op.execute("""
+        CREATE FUNCTION automation_reject_version_mutation() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'AUTOMATION_VERSION_IMMUTABLE';
+            RETURN NULL;
+        END;
+        $$
+    """)
+    for version_table in (
+        "automation_source_versions",
+        "automation_metric_versions",
+        "automation_template_versions",
+        "automation_rule_versions",
+    ):
+        op.execute(f"""
+            CREATE TRIGGER tr_{version_table}_immutable
+            BEFORE UPDATE OR DELETE ON {version_table}
+            FOR EACH ROW EXECUTE FUNCTION automation_reject_version_mutation()
+        """)
     for stable, version, owner, pointers in (
         ("sources", "source_versions", "source_id", ("active_version_id",)),
         ("metrics", "metric_versions", "metric_id", ("active_version_id",)),
@@ -834,6 +856,7 @@ def downgrade() -> None:
     )
     for name in reversed(TABLE_NAMES):
         op.drop_table(name)
+    op.execute("DROP FUNCTION IF EXISTS automation_reject_version_mutation()")
     bind.execute(
         sa.text("""
         DELETE FROM app_permissions
