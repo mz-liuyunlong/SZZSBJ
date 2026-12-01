@@ -45,6 +45,13 @@ class LockedDependency(DependencyRef):
     content_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class ResolvedDependency(ContractModel):
+    """Immutable registry result; evidence and approval must be checked by its caller."""
+
+    content_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    requires: tuple[DependencyRef, ...] = Field(default=(), max_length=100)
+
+
 def expression_nodes(root: Expr) -> Iterable[Expr]:
     pending = [root]
     while pending:
@@ -118,8 +125,16 @@ def collect_dependencies(rule: RuleSpec) -> tuple[DependencyRef, ...]:
                 add("function", node.name, node.version)
             elif isinstance(node, MetricExpr):
                 add("metric", node.key, node.version)
-            elif isinstance(node, FieldExpr) and node.source_ref is not None:
-                add("source", node.source_ref.key, node.source_ref.version)
+            elif isinstance(node, FieldExpr):
+                if node.source_ref is not None:
+                    add("source", node.source_ref.key, node.source_ref.version)
+                for relation_key in node.relation_path:
+                    add("relation", relation_key)
+            elif isinstance(node, RelationExpr):
+                add("relation", node.relation_key)
+            elif isinstance(node, AggregateExpr):
+                for relation_key in node.relation_path:
+                    add("relation", relation_key)
     return tuple(versions[key] for key in sorted(versions))
 
 
@@ -143,3 +158,49 @@ def lock_dependencies(
             LockedDependency(kind=ref.kind, key=ref.key, version=ref.version, content_hash=digest)
         )
     return tuple(locked)
+
+
+def lock_dependency_closure(
+    rule: RuleSpec,
+    resolved: Mapping[tuple[str, str, int], ResolvedDependency],
+) -> tuple[LockedDependency, ...]:
+    """Lock direct and transitive references supplied by a vetted registry snapshot.
+
+    This checks closure integrity, not provider approval, permissions or execution safety.
+    The caller must validate the registry snapshot and persist it with the rule version.
+    """
+    versions: dict[tuple[str, str], int] = {}
+    locked: dict[tuple[str, str, int], LockedDependency] = {}
+    visiting: set[tuple[str, str, int]] = set()
+
+    def visit(ref: DependencyRef, depth: int) -> None:
+        if depth > 16:
+            raise ContractError("DEPENDENCY_COMPLEXITY_LIMIT")
+        identity = (ref.kind, ref.key, ref.version)
+        name = (ref.kind, ref.key)
+        previous = versions.setdefault(name, ref.version)
+        if previous != ref.version:
+            raise ContractError(f"CONFLICTING_DEPENDENCY_VERSION:{ref.kind}:{ref.key}")
+        if identity in visiting:
+            raise ContractError(f"CYCLIC_DEPENDENCY:{ref.kind}:{ref.key}")
+        if identity in locked:
+            return
+        if len(locked) + len(visiting) >= 500:
+            raise ContractError("DEPENDENCY_COMPLEXITY_LIMIT")
+        descriptor = resolved.get(identity)
+        if descriptor is None:
+            raise ContractError(f"UNRESOLVED_DEPENDENCY:{ref.kind}:{ref.key}:{ref.version}")
+        visiting.add(identity)
+        for required in descriptor.requires:
+            visit(required, depth + 1)
+        visiting.remove(identity)
+        locked[identity] = LockedDependency(
+            kind=ref.kind,
+            key=ref.key,
+            version=ref.version,
+            content_hash=descriptor.content_hash,
+        )
+
+    for ref in collect_dependencies(rule):
+        visit(ref, 1)
+    return tuple(locked[key] for key in sorted(locked))

@@ -305,3 +305,10 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] Ruff 0.16.5 本地不可用（uvx --offline 无缓存），完整 checkout/preflight NOT RUN；修复和新增代码的最新 CI 必须重新验证。
 - [ ] 完整 RuleSpec/Manifest/Action/Extension schema 与 golden fixture 契约终审；T01.02 未勾选。
 本批 exact allowlist：backend/app/modules/automation/rule_spec.py、dependency_lock.py；backend/tests/modules/automation/test_automation_expressions.py、test_automation_dependency_lock.py；PRPs/automation-engine.md；docs/tasks/TASK_REGISTRY.md。主执行角色：后端工程师。隔离验证命令：`PYTHONPATH=. pytest -q --confcutdir=tests/modules/automation tests/modules/automation` → 70 passed；`python -m compileall -q app/modules/automation tests/modules/automation` → PASS。累计仍 0/72；不把源码与隔离测试冒认完整仓库验收。旧 head 检查不能代替新 head。
+
+## 21. T01.02 第四批：间接依赖闭包与最新 CI 修复（2026-12-01）
+Task ID：T01.02；主执行角色：后端工程师；起始基线：`d761758c351c280f6c3174f758fff8f3eb5c714a`；前置：负责人本次同 PR 实施授权，T01.01 的 D01–D09 专项决定仍各自独立。仅允许修改 `backend/app/modules/automation/dependency_lock.py`、`backend/tests/modules/automation/test_automation_dependency_lock.py`、本 PRP 与 `docs/tasks/TASK_REGISTRY.md`。本批只处理纯契约和 CI，不接数据库、业务源、运行时或外发。
+
+已修复 backend-if-present 在 `test_automation_dependency_lock.py` 的 Ruff 格式错误。依赖收集现覆盖表达式中的 relation 节点、字段/聚合的 relation_path，并要求这些关系有显式版本；`lock_dependency_closure` 对调用方提供的固定注册快照逐层锁定哈希，拒绝缺失、同名多版本和依赖环。注册快照是否有真实批准、权限、语义或可执行实现仍由后续 T04/T06 校验，闭包结果本身不授权发布。合成 HR/绩效 fixture 只用于 A25/A37 的契约验证，不是正式数据源。
+
+本批局部验收：Ruff 0.16.5 `format --check` 和 `check` 覆盖后端 1256 文件，均 PASS；隔离 `pytest -q --confcutdir=tests/modules/automation tests/modules/automation` → 73 passed；全后端 `pytest -q` → 4235 passed、477 skipped（最后一个深度边界测试添加前执行，故隔离测试单独补跑）；`import app.main` PASS；rule-pack PASS。最新提交远端 CI 尚未执行。T01.02 暂为 TESTING，正式进度仍 0/72；T01.03 数据源只读调查已开始，B01–B24 各自的通知用途及权限批准仍缺失，不标完成。对应验收 A03/A25 的结构组件已有测试，完整语义与端到端验收尚未通过。
