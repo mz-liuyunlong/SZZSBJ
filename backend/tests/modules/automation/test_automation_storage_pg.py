@@ -172,6 +172,24 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
             assert conn.scalar(text("select version_num from alembic_version")) == (
                 "20261201_0106_walmart_sem_ads"
             )
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM app_permissions
+                    WHERE permission_key LIKE 'action:settings:business-config:automation-%'
+                """)
+                )
+                == 8
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM app_role_permissions
+                    WHERE permission_key LIKE 'action:settings:business-config:automation-%'
+                """)
+                )
+                == 0
+            )
         upgraded = subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
             cwd=BACKEND,

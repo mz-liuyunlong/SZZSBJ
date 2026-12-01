@@ -813,6 +813,7 @@ def upgrade() -> None:
                     'settings', 'settings_business_config', :action, NULL, :risk,
                     :sort_order, true, now(), now()
                 )
+                ON CONFLICT (permission_key) DO NOTHING
             """),
             {
                 "key": f"action:settings:business-config:automation-{action}",
@@ -823,6 +824,27 @@ def upgrade() -> None:
                 "sort_order": order,
             },
         )
+        existing = (
+            op.get_bind()
+            .execute(
+                sa.text("""
+                SELECT permission_type, module_key, page_key, action_key,
+                       risk_level, is_active
+                FROM app_permissions WHERE permission_key = :key
+            """),
+                {"key": f"action:settings:business-config:automation-{action}"},
+            )
+            .one()
+        )
+        if existing != (
+            "action",
+            "settings",
+            "settings_business_config",
+            f"automation-{action}",
+            risk,
+            True,
+        ):
+            raise RuntimeError("AUTOMATION_PERMISSION_CATALOG_CONFLICT")
 
 
 def downgrade() -> None:
@@ -857,13 +879,10 @@ def downgrade() -> None:
     for name in reversed(TABLE_NAMES):
         op.drop_table(name)
     op.execute("DROP FUNCTION IF EXISTS automation_reject_version_mutation()")
-    bind.execute(
-        sa.text("""
-        DELETE FROM app_permissions
-        WHERE permission_key = ANY(:keys)
-    """),
-        {"keys": list(AUTOMATION_PERMISSION_KEYS)},
-    )
+    # 0038 imports the current permission catalog when upgrading an empty DB.
+    # We cannot distinguish those rows from 0107-created rows on downgrade;
+    # preserve all eight inactive-for-roles definitions rather than delete an
+    # earlier migration's data. They remain unassigned to existing roles.
 
 
 TABLE_NAMES = (
