@@ -219,10 +219,42 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
             try:
                 session = Session(bind=conn)
                 assert read_runtime_switches(session) == RuntimeSwitches()
-                first = initialize_disabled_settings(session, actor_ref="synthetic-actor")
+                first = initialize_disabled_settings(
+                    session, actor_ref="synthetic-actor", request_id="synthetic-request"
+                )
                 assert first == RuntimeSwitches(False, False, 1)
-                assert initialize_disabled_settings(session, actor_ref="synthetic-actor") == first
+                assert (
+                    initialize_disabled_settings(
+                        session, actor_ref="synthetic-actor", request_id="synthetic-request"
+                    )
+                    == first
+                )
+                assert (
+                    session.scalar(
+                        text("""
+                        SELECT count(*) FROM automation_audit_events
+                        WHERE operation = 'initialize_disabled_settings'
+                    """)
+                    )
+                    == 1
+                )
             finally:
                 conn.rollback()
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_settings WHERE singleton_key = 'global'")
+                )
+                == 0
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                    SELECT count(*) FROM automation_audit_events
+                    WHERE operation = 'initialize_disabled_settings'
+                """)
+                )
+                == 0
+            )
     finally:
         engine.dispose()

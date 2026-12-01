@@ -377,3 +377,7 @@ Task ID：T04.03；主执行角色：后端工程师；起始基线 `0787be4`。
 ## 33. 自动化迁移的 autogenerate 防误删（2026-12-01）
 
 当前 29 张新表由 0107 和事务 SQL 仓储管理，尚未注册完整 ORM metadata。为防止下一次 Alembic autogenerate 把这些已存在表当作“未映射”而生成 DROP，`alembic/env.py` 仅在比较阶段忽略**数据库已反射且 metadata 未映射**的 0107 精确 29 张表，不影响正常 upgrade/downgrade；其它未知 `automation_*` 表仍会被报告。测试动态核对 env 列表与迁移列表均为 29 且完全相同，Alembic scaffold 定向测试 `14 passed`。隔离库执行 `alembic check` 后，自动化表的差异建议为 0；仓库其余历史 schema 与 metadata 存在 667 条差异，因此该命令整体不通过，不能声称全库 autogenerate 干净。正式迁移继续手工审查且禁止凭 autogenerate 直接执行生产 DDL。
+
+## 34. T02.02 默认关闭配置的创建审计（2026-12-01）
+
+首次创建 `automation_settings` 的关闭态 singleton 时，同一调用方事务追加脱敏 `automation_audit_events`；重复初始化不追加审计，失败事务整体回滚。要求明确 actor 与 request ID，未提供则拒绝。隔离 PostgreSQL 验证默认双开关关闭、只写一次审计及回滚后配置/审计均无持久化记录。此组件不提供启用、发布或真实发送能力；T02.02 的正式配置 CAS、策略版本与审计完整链仍待完成。

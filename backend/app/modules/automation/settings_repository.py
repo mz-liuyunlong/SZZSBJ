@@ -35,18 +35,43 @@ def read_runtime_switches(session: Session) -> RuntimeSwitches:
     )
 
 
-def initialize_disabled_settings(session: Session, *, actor_ref: str) -> RuntimeSwitches:
+def initialize_disabled_settings(
+    session: Session, *, actor_ref: str, request_id: str
+) -> RuntimeSwitches:
     """Idempotently create the disabled singleton in the caller's transaction."""
-    if not actor_ref or actor_ref != actor_ref.strip():
-        raise ContractError("ACTOR_REQUIRED")
-    session.execute(
+    if any(
+        not value or value != value.strip() or len(value) > 200 for value in (actor_ref, request_id)
+    ):
+        raise ContractError("INVALID_SETTINGS_COMMAND")
+    settings_id = uuid4()
+    inserted = session.execute(
         text("""
             INSERT INTO automation_settings (
                 id, singleton_key, runtime_enabled, global_outbound_enabled,
                 created_by, updated_by
             ) VALUES (:id, 'global', false, false, :actor, :actor)
-            ON CONFLICT (singleton_key) DO NOTHING
+            ON CONFLICT (singleton_key) DO NOTHING RETURNING id
         """),
-        {"id": uuid4(), "actor": actor_ref},
-    )
+        {"id": settings_id, "actor": actor_ref},
+    ).scalar_one_or_none()
+    if inserted is not None:
+        session.execute(
+            text("""
+                INSERT INTO automation_audit_events (
+                    id, actor_ref, actor_kind, operation, resource_type,
+                    resource_id, after_version, request_id, outcome,
+                    redacted_details
+                ) VALUES (
+                    :id, :actor, 'user', 'initialize_disabled_settings',
+                    'settings', :settings_id, '1', :request_id, 'succeeded',
+                    '{}'::jsonb
+                )
+            """),
+            {
+                "id": uuid4(),
+                "actor": actor_ref,
+                "settings_id": str(settings_id),
+                "request_id": request_id,
+            },
+        )
     return read_runtime_switches(session)
