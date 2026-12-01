@@ -337,3 +337,5 @@ Task ID：T04.02；主执行角色：后端工程师；起始基线 `6ce395e`；
 ## 26. T06.01 离线字段类型与权限语义校验切片（2026-12-01）
 
 Task ID：T06.01；主执行角色：后端工程师；起始基线 `db4ba26`。本批 exact allowlist：`backend/app/modules/automation/semantic_validation.py`、`backend/tests/modules/automation/test_automation_semantic_validation.py`、本 PRP、`docs/BACKEND_MODULE_CATALOG.md`、`docs/tasks/TASK_REGISTRY.md`。仅验证已准入的 catalog/source 快照内的字段、指标和函数表达式；调用方必须提供字段权限验证器，缺少验证器一律拒绝；未实现的 relation/aggregate/list 操作一律拒绝。验收条件：合成合法条件可推导布尔类型；未知/越权字段、混币、非布尔条件拒绝；指标嵌套不能绕开字段权限；无 SQL、IO、生产数据或外发。完整 IAM scope、真实 provider、关系/聚合成本及可执行计划仍受前置任务和 D01–D09 门禁限制，不能视为已实现的规则发布。自动化隔离测试 118 passed；现有锁定 Python 3.13 虚拟环境直接运行的完整后端检查 4317 passed / 508 skipped / 3 既有 warnings，Ruff 1283 files、应用导入及 rule-pack PASS。`ci-preflight.sh backend` 包装器在本沙箱无法写入 `~/.cache/uv`，其 `uv sync --frozen` 未执行；本批未声称该命令通过。最新 CI 待提交后核。当前仅局部组件 TESTING，正式进度仍 0/72。
+
+后续独立补强：同一离线组件增加整份 RuleSpec 的 scope、主条件、恢复条件、每个分支条件与 detection_grain 字段检查。测试验证不能利用未检查分支或未知检测键绕开权限；自动化隔离测试 120 passed，完整后端 4319 passed / 508 skipped / 3 既有 warnings，Ruff 和应用导入通过；远端 CI 待本提交核验。此检查仍非完整发布许可。

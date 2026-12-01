@@ -19,6 +19,7 @@ from app.modules.automation.expressions import (
     RelationExpr,
     VersionedRef,
 )
+from app.modules.automation.rule_spec import RuleSpec
 
 FieldPermissionVerifier = Callable[[str, str], bool]
 _ORDERED = frozenset({"integer", "decimal", "percent", "money", "date", "timestamp", "duration"})
@@ -152,3 +153,44 @@ def validate_expression_semantics(
             "BOOLEAN_CONDITION_REQUIRED" if require_boolean else "NULL_RESULT_NOT_READY"
         )
     return result
+
+
+def validate_rule_field_semantics(
+    rule: RuleSpec,
+    *,
+    catalog: CatalogSnapshot,
+    computations: ComputationRegistry,
+    verify_field_permission: FieldPermissionVerifier | None,
+) -> None:
+    """Validate every rule condition and detection key; not a publish decision.
+
+    Action, trigger, recipient, relation and IAM data-scope checks remain separate
+    gates. This must never be used as the sole rule publication check.
+    """
+    if verify_field_permission is None:
+        raise ContractError("FIELD_PERMISSION_VERIFIER_REQUIRED")
+    source = catalog.source(rule.root_source.key, rule.root_source.version)
+    fields = {field.field_id: field for field in source.fields}
+    for name in rule.detection_grain:
+        field = fields.get(name)
+        if field is None or field.nullable:
+            raise ContractError("DETECTION_GRAIN_NOT_IN_SOURCE")
+        try:
+            permitted = verify_field_permission(source.source_key, field.field_permission)
+        except Exception:
+            raise ContractError("FIELD_PERMISSION_CHECK_FAILED") from None
+        if permitted is not True:
+            raise ContractError("FIELD_NOT_ALLOWED")
+    conditions = [rule.scope.filter, rule.condition]
+    if rule.recovery_condition is not None:
+        conditions.append(rule.recovery_condition)
+    conditions.extend(branch.when for branch in rule.branches)
+    for condition in conditions:
+        validate_expression_semantics(
+            condition,
+            source_ref=rule.root_source,
+            catalog=catalog,
+            computations=computations,
+            verify_field_permission=verify_field_permission,
+            require_boolean=True,
+        )

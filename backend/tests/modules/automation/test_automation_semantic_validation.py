@@ -7,7 +7,11 @@ from app.modules.automation.computation_registry import build_computation_regist
 from app.modules.automation.contracts import ContractError, ExtensionDescriptor
 from app.modules.automation.expressions import VersionedRef, parse_expression
 from app.modules.automation.manifest import SourceManifest
-from app.modules.automation.semantic_validation import validate_expression_semantics
+from app.modules.automation.rule_spec import parse_rule
+from app.modules.automation.semantic_validation import (
+    validate_expression_semantics,
+    validate_rule_field_semantics,
+)
 
 
 def _source():
@@ -180,3 +184,76 @@ def test_permission_verifier_exception_is_safe_error():
 
     with pytest.raises(ContractError, match="FIELD_PERMISSION_CHECK_FAILED"):
         _validate(_field("profit"), grant=fail)
+
+
+def _rule():
+    return {
+        "schema_version": 1,
+        "root_source": {"key": "synthetic.sales", "version": 1},
+        "scope": {
+            "mode": "dynamic",
+            "max_grant_ref": "fixture-scope",
+            "filter": {"kind": "literal", "type": "boolean", "value": True},
+        },
+        "triggers": [{"key": "daily", "type": "schedule", "cron": "0 9 * * *", "timezone": "UTC"}],
+        "detection_grain": ["item_id"],
+        "condition": {
+            "kind": "compare",
+            "op": "gt",
+            "left": _field("profit"),
+            "right": _money("1.0000"),
+        },
+        "branches": [
+            {
+                "key": "alert",
+                "priority": 1,
+                "when": {"kind": "literal", "type": "boolean", "value": True},
+                "actions": [
+                    {
+                        "key": "message",
+                        "type": "notify",
+                        "recipient": {"kind": "employee_ids", "employee_ids": ["fixture-employee"]},
+                        "channels": ["fixture-channel"],
+                        "template": {"key": "fixture-template", "version": 1},
+                        "delivery": {"mode": "immediate"},
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _validate_rule(raw):
+    catalog = build_catalog_snapshot(
+        [],
+        [_source()],
+        implementation_allowlist={},
+        adapter_allowlist=frozenset({"fixture.sales"}),
+        verify_approval=lambda _entry: True,
+    )
+    return validate_rule_field_semantics(
+        parse_rule(raw),
+        catalog=catalog,
+        computations=build_computation_registry(catalog),
+        verify_field_permission=lambda _s, p: p == "read",
+    )
+
+
+def test_rule_checks_all_conditions_and_detection_grain():
+    raw = _rule()
+    assert _validate_rule(raw) is None
+    raw["branches"][0]["when"] = {
+        "kind": "compare",
+        "op": "gt",
+        "left": _field("private_profit"),
+        "right": _money("1.0000"),
+    }
+    with pytest.raises(ContractError, match="FIELD_NOT_ALLOWED"):
+        _validate_rule(raw)
+
+
+def test_rule_rejects_unknown_detection_grain():
+    raw = _rule()
+    raw["detection_grain"] = ["missing_id"]
+    with pytest.raises(ContractError, match="DETECTION_GRAIN_NOT_IN_SOURCE"):
+        _validate_rule(raw)
