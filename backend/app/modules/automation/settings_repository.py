@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -55,6 +55,15 @@ class SavedPolicy:
     replayed: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class PolicySnapshot:
+    revision: int
+    policy_version: int
+    quotas: IsolatedQuotaPolicy
+    retention: IsolatedRetentionPolicy
+    config_hash: str
+
+
 def read_runtime_switches(session: Session) -> RuntimeSwitches:
     """Missing or incomplete configuration is disabled, never implicitly on."""
     row = session.execute(
@@ -69,6 +78,37 @@ def read_runtime_switches(session: Session) -> RuntimeSwitches:
         raise ContractError("AUTOMATION_SETTINGS_INCOMPLETE")
     return RuntimeSwitches(
         bool(row.runtime_enabled), bool(row.global_outbound_enabled), int(row.revision)
+    )
+
+
+def read_policy_snapshot(session: Session) -> PolicySnapshot | None:
+    """Read a typed saved policy; an unconfigured singleton has no policy."""
+    row = session.execute(
+        text("""
+            SELECT revision, policy_version, quotas, retention_policy
+            FROM automation_settings WHERE singleton_key = 'global'
+        """)
+    ).one_or_none()
+    if row is None:
+        return None
+    if not row.quotas and not row.retention_policy:
+        return None
+    try:
+        quotas = IsolatedQuotaPolicy.model_validate(row.quotas)
+        retention = IsolatedRetentionPolicy.model_validate(row.retention_policy)
+    except ValidationError as exc:
+        raise ContractError("INVALID_STORED_POLICY") from exc
+    return PolicySnapshot(
+        revision=int(row.revision),
+        policy_version=int(row.policy_version),
+        quotas=quotas,
+        retention=retention,
+        config_hash=config_hash(
+            {
+                "quotas": quotas.model_dump(mode="json"),
+                "retention": retention.model_dump(mode="json"),
+            }
+        ),
     )
 
 

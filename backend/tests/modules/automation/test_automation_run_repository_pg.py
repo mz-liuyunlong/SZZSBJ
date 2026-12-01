@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,7 @@ from app.modules.automation.contracts import ContractError
 from app.modules.automation.run_repository import (
     RunLease,
     claim_due_run,
+    enqueue_evaluation_run,
     finish_claimed_run,
     list_rule_runs,
 )
@@ -156,6 +158,100 @@ def test_run_lease_requires_switch_and_exact_epoch_and_fence() -> None:
             )
             with pytest.raises(ContractError, match="UNSAFE_RUN_ERROR_CODE"):
                 list_rule_runs(session, rule_id=rule_id, limit=1)
+            conn.rollback()
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_runs WHERE id = :id"), {"id": run_id}
+                )
+                == 0
+            )
+    finally:
+        engine.dispose()
+
+
+def test_enqueue_run_requires_active_version_and_rejects_identity_conflict() -> None:
+    url = os.getenv("AUTOMATION_ISOLATED_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set AUTOMATION_ISOLATED_TEST_DATABASE_URL for disposable PostgreSQL")
+    if os.getenv("APP_ENV") != "test" or not (make_url(url).database or "").startswith(
+        "automation_isolated_"
+    ):
+        pytest.fail("Refusing run queue test outside isolated automation database")
+    engine = create_engine(url, hide_parameters=True)
+    rule_id, version_id = uuid4(), uuid4()
+    as_of = datetime.now(UTC).replace(microsecond=0)
+    due_at = as_of + timedelta(minutes=1)
+    try:
+        with engine.connect() as conn:
+            session = Session(bind=conn)
+            conn.execute(
+                text("""
+                    INSERT INTO automation_rules (
+                        id, rule_key, name, owner_ref, status, activation_epoch,
+                        created_by, updated_by
+                    ) VALUES (
+                        :id, :key, 'synthetic rule', 'synthetic owner', 'draft', 1,
+                        'synthetic actor', 'synthetic actor'
+                    )
+                """),
+                {"id": rule_id, "key": f"synthetic.queue.{rule_id.hex}"},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO automation_rule_versions (
+                        id, rule_id, version, definition, dependency_lock,
+                        scope_snapshot, config_hash, schema_version, validation_result
+                    ) VALUES (
+                        :id, :rule_id, 1, '{}'::jsonb, '{}'::jsonb,
+                        '{}'::jsonb, 'synthetic hash', 1, '{}'::jsonb
+                    )
+                """),
+                {"id": version_id, "rule_id": rule_id},
+            )
+            args = dict(
+                rule_version_id=version_id,
+                epoch=1,
+                trigger_key="synthetic",
+                trigger_identity="synthetic-event",
+                shard_key="synthetic-shard",
+                as_of=as_of,
+                due_at=due_at,
+                auth_snapshot={"scope": "synthetic"},
+            )
+            assert enqueue_evaluation_run(session, **args) is None
+            conn.execute(
+                text("""
+                    INSERT INTO automation_settings (
+                        id, singleton_key, runtime_enabled, global_outbound_enabled,
+                        created_by, updated_by
+                    ) VALUES (:id, 'global', true, false, 'synthetic', 'synthetic')
+                """),
+                {"id": uuid4()},
+            )
+            assert enqueue_evaluation_run(session, **args) is None  # draft, not active
+            conn.execute(
+                text("""
+                    UPDATE automation_rules
+                    SET status = 'active', published_version_id = :version_id
+                    WHERE id = :rule_id
+                """),
+                {"version_id": version_id, "rule_id": rule_id},
+            )
+            assert enqueue_evaluation_run(session, **{**args, "epoch": 2}) is None
+            run_id = enqueue_evaluation_run(session, **args)
+            assert run_id is not None
+            assert enqueue_evaluation_run(session, **args) == run_id
+            with pytest.raises(ContractError, match="RUN_IDENTITY_CONFLICT"):
+                enqueue_evaluation_run(session, **{**args, "due_at": due_at + timedelta(days=1)})
+            with pytest.raises(ContractError, match="INVALID_RUN_COMMAND"):
+                enqueue_evaluation_run(session, **{**args, "trigger_key": "unsafe key"})
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM automation_runs WHERE id = :id"), {"id": run_id}
+                )
+                == 1
+            )
             conn.rollback()
         with engine.connect() as conn:
             assert (

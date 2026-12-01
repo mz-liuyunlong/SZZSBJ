@@ -403,3 +403,15 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 39. T02.01 29 表 SQLAlchemy metadata 对齐（2026-12-02）
 
 为 0107 已批准的 29 张独立 `automation_*` 表补齐静态 SQLAlchemy `Base.metadata`，覆盖字段类型、可空性、默认值、PK、FK、唯一约束、CHECK 和索引；Alembic 与应用 model registry 均显式导入。删除 §33 只供过渡使用的 29 表 autogenerate 忽略名单，未知表仍正常报告。一次性隔离 PostgreSQL 16 上执行 0107 升降级及事务专项 `3 passed`，其中 metadata 测试逐表比对字段、可空性、外键结构、约束和索引。对该隔离库执行 Alembic metadata comparison，自动化表差异为 `0`；不代表仓库其他历史表均无差异。未改 0107 历史迁移、旧业务表或生产库。T02.01 待本次提交的最新 CI 验证后终审。
+
+## 40. T02.03 运行队列写入及 CI 专项断言修复（2026-12-02）
+
+`enqueue_evaluation_run` 仅在全局运行开关打开、规则状态为 active、精确发布版本和 epoch 匹配时插入一条 PENDING run；同一触发身份幂等返回原 run ID，不同时间或授权快照复用身份则拒绝。输入长度、UTC 感知时间和 JSON 快照大小有界；所有操作留在调用方事务，失败或回滚无持久化 run。隔离 PostgreSQL 事务测试覆盖关闭态、草稿、旧 epoch、重复、冲突和回滚；本地自动化 PostgreSQL 套件共 `8 passed / 0 skipped`。此方法不启用调度，也不授权调用方自行提供正式权限快照；T02.03 仍缺窗口、预览分页与配额预占。
+
+本次代码定稿后的本地后端全量测试 `4350 passed / 516 skipped / 4 warnings`；跳过项未计通过。Ruff format/check、rule-pack 与 `git diff --check` PASS。
+
+提交 `602b7ec` 的 GitHub 自动化 PostgreSQL 作业失败原因已由公开日志确认：新增 metadata 测试使实际用例数从 6 增为 7，工作流仍断言恰好 6 项；测试本身未失败。工作流现改为至少 8 项且零 skipped，与新增运行队列测试一致。最新提交的 CI 待重新验证，不把旧失败描述成通过。
+
+## 41. T02.02 全局配置读回合同（2026-12-02）
+
+在关闭态配置的 CAS 写入、幂等回执和审计基础上增加严格类型的 `read_policy_snapshot`：尚未配置时返回无策略，不把空 JSON 解释为生产批准；保存后读回修订号、策略版本、配额、留存及 canonical hash。数据库数据若不符合同一版本的类型合同则显式拒绝。隔离 PostgreSQL 的同事务读回与回滚测试通过；配置 API、权限校验和正式启用仍属于后续任务，不能因为可读回而启动调度或清理。T02.02 等待 T02.01 最新 CI 和仓储终审。

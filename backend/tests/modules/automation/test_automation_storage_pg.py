@@ -22,6 +22,7 @@ from app.modules.automation.settings_repository import (
     IsolatedRetentionPolicy,
     RuntimeSwitches,
     initialize_disabled_settings,
+    read_policy_snapshot,
     read_runtime_switches,
     save_disabled_policy,
 )
@@ -366,8 +367,15 @@ def test_disabled_policy_cas_idempotency_audit_and_rollback() -> None:
             initialize_disabled_settings(
                 session, actor_ref="synthetic-actor", request_id="synthetic-init"
             )
+            assert read_policy_snapshot(session) is None
             saved = save_disabled_policy(session, **command)
             assert (saved.revision, saved.policy_version, saved.replayed) == (2, 2, False)
+            snapshot = read_policy_snapshot(session)
+            assert snapshot is not None
+            assert (snapshot.revision, snapshot.policy_version) == (2, 2)
+            assert snapshot.quotas == command["quotas"]
+            assert snapshot.retention == command["retention"]
+            assert len(snapshot.config_hash) == 64
             assert save_disabled_policy(session, **command).replayed is True
             with pytest.raises(ContractError, match="IDEMPOTENCY_KEY_CONFLICT"):
                 save_disabled_policy(

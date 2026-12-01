@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,6 +15,7 @@ from app.modules.automation.contracts import ContractError
 from app.modules.automation.settings_repository import read_runtime_switches
 
 SAFE_ERROR_CODE_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
+SAFE_RUN_KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +39,116 @@ class RunSummary:
 class RunPage:
     items: tuple[RunSummary, ...]
     next_cursor: tuple[datetime, UUID] | None
+
+
+def enqueue_evaluation_run(
+    session: Session,
+    *,
+    rule_version_id: UUID,
+    epoch: int,
+    trigger_key: str,
+    trigger_identity: str,
+    shard_key: str,
+    as_of: datetime,
+    due_at: datetime,
+    auth_snapshot: dict[str, object],
+) -> UUID | None:
+    """Idempotently queue one exact active rule version in the caller transaction.
+
+    Closed runtime, stale versions and stale epochs create no rows. An identity
+    collision with different inputs fails rather than silently reusing a run.
+    """
+    if (
+        not isinstance(rule_version_id, UUID)
+        or type(epoch) is not int
+        or epoch < 0
+        or any(
+            not isinstance(key, str) or not SAFE_RUN_KEY_PATTERN.fullmatch(key)
+            for key in (trigger_key, trigger_identity, shard_key)
+        )
+        or not isinstance(as_of, datetime)
+        or as_of.tzinfo is None
+        or not isinstance(due_at, datetime)
+        or due_at.tzinfo is None
+        or not isinstance(auth_snapshot, dict)
+    ):
+        raise ContractError("INVALID_RUN_COMMAND")
+    try:
+        snapshot_json = json.dumps(
+            auth_snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+    except (TypeError, ValueError) as exc:
+        raise ContractError("INVALID_RUN_COMMAND") from exc
+    if len(snapshot_json) > 65_536:
+        raise ContractError("INVALID_RUN_COMMAND")
+    if not read_runtime_switches(session).runtime_enabled:
+        return None
+    identity = {
+        "version_id": rule_version_id,
+        "epoch": epoch,
+        "trigger_key": trigger_key,
+        "trigger_identity": trigger_identity,
+        "shard_key": shard_key,
+    }
+    row = session.execute(
+        text("""
+            INSERT INTO automation_runs (
+                id, rule_version_id, epoch, trigger_key, run_kind,
+                trigger_identity, shard_key, status, as_of, due_at, auth_snapshot
+            )
+            SELECT :id, version.id, :epoch, :trigger_key, 'evaluation',
+                   :trigger_identity, :shard_key, 'PENDING', :as_of, :due_at,
+                   CAST(:auth_snapshot AS jsonb)
+            FROM automation_rule_versions AS version
+            JOIN automation_rules AS rule ON rule.id = version.rule_id
+            WHERE version.id = :version_id
+              AND rule.published_version_id = version.id
+              AND rule.activation_epoch = :epoch
+              AND rule.status = 'active'
+              AND EXISTS (
+                  SELECT 1 FROM automation_settings
+                  WHERE singleton_key = 'global' AND runtime_enabled = true
+              )
+            ON CONFLICT (
+                rule_version_id, epoch, trigger_key, trigger_identity, shard_key, run_kind
+            ) DO NOTHING
+            RETURNING id
+        """),
+        {
+            **identity,
+            "id": uuid4(),
+            "as_of": as_of,
+            "due_at": due_at,
+            "auth_snapshot": snapshot_json,
+        },
+    ).scalar_one_or_none()
+    if row is not None:
+        return row
+    existing = session.execute(
+        text("""
+            SELECT run.id, run.as_of, run.due_at, run.auth_snapshot
+            FROM automation_runs AS run
+            JOIN automation_rule_versions AS version ON version.id = run.rule_version_id
+            JOIN automation_rules AS rule ON rule.id = version.rule_id
+            WHERE run.rule_version_id = :version_id AND run.epoch = :epoch
+              AND run.trigger_key = :trigger_key
+              AND run.trigger_identity = :trigger_identity
+              AND run.shard_key = :shard_key AND run.run_kind = 'evaluation'
+              AND rule.status = 'active'
+              AND rule.published_version_id = version.id
+              AND rule.activation_epoch = run.epoch
+        """),
+        identity,
+    ).one_or_none()
+    if existing is None:
+        return None
+    if (
+        existing.as_of != as_of
+        or existing.due_at != due_at
+        or existing.auth_snapshot != auth_snapshot
+    ):
+        raise ContractError("RUN_IDENTITY_CONFLICT")
+    return existing.id
 
 
 def list_rule_runs(
