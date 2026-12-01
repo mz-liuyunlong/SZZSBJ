@@ -285,3 +285,14 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 本轮 exact allowlist：backend/app/modules/automation/__init__.py；backend/app/modules/automation/contracts.py；backend/tests/modules/automation/test_automation_contracts.py；PRPs/automation-engine.md；docs/tasks/TASK_REGISTRY.md。主执行角色：后端工程师（纯契约子任务）。不修改现有前端、其他模块、迁移、权限、Celery、API router、生产配置。ExtensionDescriptor 只校验声明结构，不等于真实批准、可执行 plugin 注册或 JSON Schema 语义验证；任何 approval_ref 字符串不能作为实际授权。所有能力仍未接线。
 
 验证：隔离容器 /tmp/automation-380/backend 执行 `PYTHONPATH=. pytest -q --confcutdir=tests/modules/automation tests/modules/automation/test_automation_contracts.py` → 20 passed；`python -m compileall -q app/modules/automation tests/modules/automation` → PASS。完整私有仓库 checkout 因当前容器无法解析 github.com 未取得；`bash scripts/ci-preflight.sh all` / Ruff / 完整 pytest / app import / PostgreSQL / 前端 E2E → NOT RUN。当前 PR 保持 Draft，最新 head CI 必须实际验证，不能沿用旧 head 结果。回滚：仅撤销本次独立提交及对应进度记录；无运行时或数据变更。累计已验收任务仍 0/72。
+
+## 19. T01.02 第二批实际交付（2026-12-01）
+上一提交 c86b9c87673ed6f9bde29f7c4d48aff8924f90b7 的17项 GitHub 检查全部 SUCCESS（提交前核查）。本次按负责人继续开发授权，将此前暂存的 8 文件补丁交付同一 #380 分支；源补丁 SHA256 d065bac967bc69aa9ce54a771993ac235ca8d2ded9521623327c6b5d3ef346c8，提交前核对原始 blob 与补丁目标 blob。
+- [x] ExtensionDescriptor/schema_version 严格类型与 canonical config identity。
+- [x] expressions.py 有界 AST 结构、literal/field/metric/compare/logic/function/aggregate/relation 语法。
+- [x] rule_spec.py 规则、范围、触发器、接收对象、发送策略、动作/提醒/升级/恢复引用结构。
+- [x] manifest.py 业务源、字段、关联、角色、事件和身份键的声明结构。
+- [x] 隔离测试再次实际运行 66 passed；compileall PASS。
+- [ ] 完整版本锁定、注册能力/权限真实批准及跨引用类型/单位语义编译，按 T04/T06 边界交付；T01.02 golden schema/fixtures 完整性终审。
+- [ ] 最新提交完整 CI 及本地全仓 Preflight（当前私有仓库 checkout 不可用；NOT RUN）。
+本批仅后端纯契约及对应测试、任务镜像/登记；不新增数据库表、业务接口、注册运行接线、前端或生产写入。T01.02 保持 IN_PROGRESS，累计 0/72。子项勾选仅表示本批实际代码及隔离验证完成，不代表正式任务 VERIFIED。后续不等待无关 CI 才开始隔离开发；PR 合并及正式任务验收仍要求最新提交的适用检查通过。回滚仅撤销本批提交及对应进度记录。

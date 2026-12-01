@@ -67,6 +67,7 @@ def test_unknown_business_descriptor_requires_no_business_enum():
         {"version": True},
         {"version": 0},
         {"schema_version": 2},
+        {"schema_version": True},
         {"kind": "unknown"},
         {"key": "HR Employee"},
         {"owner_ref": " "},

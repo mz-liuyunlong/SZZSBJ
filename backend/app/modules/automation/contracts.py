@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 MAX_CONFIG_BYTES = 256 * 1024
 MAX_JSON_DEPTH = 32
@@ -92,6 +92,13 @@ class ExtensionDescriptor(ExtensionRef):
     compatibility: Literal["compatible", "breaking"]
     implementation_ref: StableKey
     lifecycle: Literal["candidate", "approved", "deprecated", "blocked"] = "candidate"
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def validate_schema_version(cls, value: JsonValue) -> JsonValue:
+        if type(value) is not int or value != 1:
+            raise ValueError("UNSUPPORTED_SCHEMA_VERSION")
+        return value
 
     @model_validator(mode="after")
     def validate_descriptor(self) -> ExtensionDescriptor:
