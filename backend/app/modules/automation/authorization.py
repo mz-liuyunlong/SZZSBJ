@@ -10,6 +10,7 @@ from app.core.api import ApiError, ErrorCode
 from app.core.auth import Principal
 from app.core.permissions import has_permission
 from app.modules.iam.permission_catalog_v2 import action_permission_key
+from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.integration_sync.dependencies import require_source_account_scope
 
 AUTOMATION_PAGE = "settings_business_config"
@@ -45,6 +46,22 @@ def require_automation_access(
         or any(not has_permission(principal, key) for key in required)
     ):
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
-    allowed_source_accounts = require_source_account_scope(principal, None, session)
+    try:
+        user_id = int(principal.user_id)
+    except (TypeError, ValueError):
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403) from None
+    iam = RbacRepository(session)
+    user = iam.get_user(user_id)
+    if user is None or not user["is_active"]:
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+    current_permissions = (
+        frozenset({"*"})
+        if user["is_super_admin"]
+        else frozenset(iam.permissions_for_roles(iam.user_role_keys(user_id)))
+    )
+    current = Principal(principal.user_id, current_permissions)
+    if any(not has_permission(current, key) for key in required):
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+    allowed_source_accounts = require_source_account_scope(current, None, session)
     if source_account_ref not in allowed_source_accounts:
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)

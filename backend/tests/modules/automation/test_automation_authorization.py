@@ -17,11 +17,17 @@ VIEW = action_permission_key("settings_business_config", "automation-view")
 
 
 @pytest.fixture(autouse=True)
-def _synthetic_iam_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+def _synthetic_iam_scope(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    iam = MagicMock()
+    iam.get_user.return_value = {"is_active": 1, "is_super_admin": 0}
+    iam.user_role_keys.return_value = ("synthetic-role",)
+    iam.permissions_for_roles.return_value = {VIEW, SOURCE, FIELD}
+    monkeypatch.setattr(authorization, "RbacRepository", lambda _session: iam)
     monkeypatch.setattr(
         "app.modules.automation.authorization.require_source_account_scope",
         lambda _principal, _provider, _session: frozenset({"synthetic-account"}),
     )
+    return iam
 
 
 def _check(principal: Principal, *, fields: tuple[str, ...] = ()) -> None:
@@ -95,7 +101,35 @@ def test_scope_is_resolved_from_existing_iam_not_caller_input(
             source_permission_key=SOURCE,
             source_account_ref="synthetic-account",
         )
-    resolver.assert_called_once_with(principal, None, session)
+    assert resolver.call_count == 1
+    assert resolver.call_args.args[0].user_id == principal.user_id
+    assert resolver.call_args.args[1:] == (None, session)
+
+
+def test_role_revocation_and_disabled_user_reject_stale_principal(
+    _synthetic_iam_scope: MagicMock,
+) -> None:
+    principal = Principal("1", frozenset({VIEW, SOURCE, FIELD}))
+    _check(principal, fields=(FIELD,))
+    _synthetic_iam_scope.permissions_for_roles.return_value = {VIEW, SOURCE}
+    with pytest.raises(ApiError):
+        _check(principal, fields=(FIELD,))
+    _synthetic_iam_scope.permissions_for_roles.return_value = {VIEW, SOURCE, FIELD}
+    _synthetic_iam_scope.get_user.return_value = {"is_active": 0, "is_super_admin": 0}
+    with pytest.raises(ApiError):
+        _check(principal, fields=(FIELD,))
+
+
+def test_demoted_admin_does_not_keep_wildcard(
+    _synthetic_iam_scope: MagicMock,
+) -> None:
+    principal = Principal("1", frozenset({"*"}))
+    _synthetic_iam_scope.get_user.return_value = {"is_active": 1, "is_super_admin": 1}
+    _check(principal)
+    _synthetic_iam_scope.get_user.return_value = {"is_active": 1, "is_super_admin": 0}
+    _synthetic_iam_scope.permissions_for_roles.return_value = set()
+    with pytest.raises(ApiError):
+        _check(principal)
 
 
 def test_persisted_iam_scope_intersects_configured_account_universe(

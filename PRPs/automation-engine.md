@@ -449,3 +449,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 49. T02.02 通道停用的 CAS 与审计（2026-12-02）
 
 新增 `channel_repository.disable_channel`，只提供停用：按 `channel_id` 锁定通道行、检查 expected revision，原子置 `enabled=false` 并递增 revision；同事务记录脱敏审计和幂等命令回执。相同命令重放返回原结果，不同请求复用 key 拒绝。隔离 PostgreSQL 覆盖单事务回滚及两个管理员争用：第二个事务不能抢锁，首个提交后旧 revision 拒绝，最终仅一条审计。没有启用通道、配置凭据或网络请求入口。T02.02 的配置版本与审计**仓储**任务独立验收；真实 IAM、撤权、发布与发送继续由 T03/T07/T09 负责。CI PostgreSQL 专项增至 14 个用例且不接受 skipped；D04/D06/D09 仍待批准。
+
+## 50. T03.01 执行时 IAM 撤权复核（2026-12-02）
+
+自动化动作、来源和字段权限在执行时同时核对请求 Principal 与当前持久化 IAM 用户/角色；用户停用、角色授权撤回或超管降级均拒绝旧 Principal 快照，账号范围也使用复核后的 Principal 求交。合成定向测试 `7 passed`，隔离 PostgreSQL 用真实 IAM 角色权限删除验证旧快照无法继续访问；隔离 PostgreSQL 专项 `15 passed / 0 skipped`，后端全量 `4352 passed / 523 skipped / 4 warnings`，Ruff、rule-pack 和 diff 检查通过。CI PostgreSQL 专项纳入此用例且不接受 skipped。该组件尚未接入真实自动化路由、规则级授权及发送前复核，T03.01 保持 IN_PROGRESS；不把单次事务内权限复核解释为跨事务权限锁定。
