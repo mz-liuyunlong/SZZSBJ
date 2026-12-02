@@ -298,6 +298,26 @@ def test_shipment_with_valid_detail_and_non_wfs_carrier_auto_passes() -> None:
     assert line.content_hash == content_hash(line)
 
 
+def test_zero_head_stock_price_with_firstlet_cost_auto_passes() -> None:
+    """非 WFS 物流商的货件：头程单价为 0、头程全在头程运费里。
+
+    四项之和 = 单位成本 → 明细完整（Rocky 2026-12-02）。
+    """
+    lookups = DictLookups()
+    lookups.flows = [flow()]
+    lookups.details[(CODE, MSKU)] = detail(
+        head_stock_price=Decimal("0"),
+        per_firstlet_cost=Decimal("3.50"),
+        wfs_stock_price=Decimal("6.50"),
+    )
+    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "合成物流商")
+    line = compute(sale_rows(), lookups)
+    assert line.reasons == []
+    assert line.auto_passed is True
+    assert (line.purchase_cny, line.head_cny) == (Decimal("3.0000"), Decimal("3.5000"))
+    assert line.cost_total_cny == Decimal("6.5000")
+
+
 @pytest.mark.parametrize(
     ("header", "cfg", "way"),
     [
@@ -329,6 +349,9 @@ def test_wfs_carrier_shipment_is_pending(
     [
         {"purchase_price": None},
         {"purchase_price": Decimal("0")},
+        {"head_stock_price": Decimal("-0.01"), "wfs_stock_price": Decimal("4.99")},
+        {"per_firstlet_cost": Decimal("0"), "wfs_stock_price": Decimal("4.50")},
+        {"head_stock_price": None},
         {"per_tax": Decimal("-1")},
         {"wfs_stock_price": Decimal("6.60")},
         {"currency_code": "USD"},
