@@ -51,7 +51,7 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize =
   /** 合计行（固定在表格底部）：按列 key 给内容，没给的列留空 */
   totals?: Record<string, ReactNode>;
   /** 后端分页（行数太多、只取当前页时）：给了就用它的页码 / 总数，不在前端再切页 */
-  serverPage?: { current: number; pageSize: number; total: number; onChange: (page: number, pageSize: number) => void };
+  serverPage?: { current: number; pageSize: number; total: number; onChange: (page: number, pageSize: number) => void; /** 后端每页上限比公共选项小时传（如 SEM 最多 200） */ pageSizeOptions?: string[] };
 }) {
   // 和 ProTable 渲染时同一个顺序：固定在左的在前、固定在右的在后（列配置里存的顺序可能把右固定列排在前面），
   // 合计行按这个顺序出格子，才不会错位
@@ -95,7 +95,7 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize =
       />
       {serverPage && (
         <Pagination locale={PAGER_LOCALE} current={serverPage.current} pageSize={serverPage.pageSize} total={serverPage.total} onChange={serverPage.onChange}
-          showSizeChanger showQuickJumper pageSizeOptions={REPORT_TABLE_PAGE_SIZE_OPTIONS} showTotal={(count) => `共 ${count.toLocaleString()} 条`} />
+          showSizeChanger showQuickJumper pageSizeOptions={serverPage.pageSizeOptions ?? REPORT_TABLE_PAGE_SIZE_OPTIONS} showTotal={(count) => `共 ${count.toLocaleString()} 条`} />
       )}
     </ReportTableShell>
   );

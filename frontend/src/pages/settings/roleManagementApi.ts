@@ -87,6 +87,9 @@ export interface RolePermissionCatalog {
   activeBackendPermissionKeys: ReadonlySet<string>;
 }
 
+/** 只给超管（*）的页面权限点：不出现在角色管理里，不分配给任何角色（资金 汇率；广告 → SEM，Rocky 2026-12-01）。 */
+export const SUPER_ADMIN_ONLY_PAGE_KEYS: ReadonlySet<string> = new Set(["page:finance:fx-rates:view", "page:ads:sem:view"]);
+
 export const emptyRolePermissionCatalog: RolePermissionCatalog = {
   pagePermissionGroups: [],
   actionPermissionGroups: [],
@@ -155,8 +158,8 @@ export function buildRolePermissionCatalog(
     if (allowed && !allowed.includes(page.key)) return;
     if (page.status === "hidden" || page.status === "disabled") return;
     const key = getPagePermissionKey(page);
-    // The exchange-rate route is intentionally super-admin-only.
-    if (key === "page:finance:fx-rates:view") return;
+    // The exchange-rate and SEM routes are intentionally super-admin-only.
+    if (SUPER_ADMIN_ONLY_PAGE_KEYS.has(key)) return;
     const titles = liveRoutes.get(key) ?? [];
     if (!titles.includes(page.title)) titles.push(page.title);
     liveRoutes.set(key, titles);

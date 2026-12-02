@@ -1,0 +1,142 @@
+/**
+ * 广告 → SEM 接口层（/api/ads/sem，PR-SEM-1 后端）。只读，暂时只给超管（Rocky 2026-12-01）。
+ * 金额后端给字符串；人民币换不了的月份金额为 null（页面显示「—」并提示缺汇率的月份）。
+ * 账单扣费 / 返还以沃尔玛账单为准；接口扣费 / 返还只用于核对。返还是公司收入，不分摊到产品。
+ */
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import dayjs from "dayjs";
+import { backendRequest, BackendRequestError } from "@/api/backendApi";
+
+const BASE = "/api/ads/sem";
+export const SEM_ROOT_KEY = ["ads-sem"] as const;
+
+export type Granularity = "day" | "week" | "month" | "year";
+export type Currency = "USD" | "CNY";
+
+export const GRANULARITY_TEXT: Record<Granularity, string> = { day: "按日", week: "按周", month: "按月", year: "按年" };
+export const CURRENCY_TEXT: Record<Currency, string> = { USD: "美元", CNY: "人民币" };
+
+export interface SemBaseFilter {
+  granularity: Granularity;
+  start: string;
+  end: string;
+  currency: Currency;
+  storeIds: string[];
+}
+export interface SemCampaignFilter extends SemBaseFilter {
+  campaign?: string;
+  skuOrItem?: string;
+  owner?: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface ApiBillingRow {
+  period: string; store_id: string; store_name: string | null;
+  bill_charge: string | null; bill_refund: string | null; bill_net: string | null;
+  api_charge: string | null; api_refund: string | null; charge_diff: string | null; refund_diff: string | null;
+}
+export interface ApiBillingList {
+  granularity: Granularity; currency: Currency; start: string; end: string;
+  rows: ApiBillingRow[]; totals: ApiBillingRow | null; fx_missing_months: string[];
+}
+export interface ApiMetrics { impressions: number; clicks: number; ctr: string | null; ad_spend: string | null; sales: string | null; roas: string | null }
+export interface ApiCampaignItem { item_id: string; sku: string | null; local_sku: string | null; product_name: string | null; owner: string | null; metrics: ApiMetrics }
+export interface ApiCampaignRow {
+  period: string; store_id: string; store_name: string | null; campaign_id: string; campaign_name: string | null;
+  metrics: ApiMetrics; items: ApiCampaignItem[];
+}
+export interface ApiCampaignList {
+  granularity: Granularity; currency: Currency; start: string; end: string; page: number; page_size: number;
+  total: number; totals: ApiMetrics; rows: ApiCampaignRow[]; fx_missing_months: string[];
+}
+export interface ApiFreshness { latest_report_date: string | null; latest_invoice_date: string | null; last_synced_at: string | null }
+
+/** 页面默认：按日、当月 1 日到今天（Rocky 2026-12-01）。 */
+export const defaultBaseFilter = (today = dayjs()): SemBaseFilter => ({
+  granularity: "day",
+  start: today.startOf("month").format("YYYY-MM-DD"),
+  end: today.format("YYYY-MM-DD"),
+  currency: "USD",
+  storeIds: [],
+});
+
+/** 查询串：空值不传；店铺可重复（store_id=a&store_id=b）。 */
+export function semQuery(filter: SemBaseFilter | SemCampaignFilter): string {
+  const search = new URLSearchParams();
+  search.set("granularity", filter.granularity);
+  search.set("start", filter.start);
+  search.set("end", filter.end);
+  search.set("currency", filter.currency);
+  for (const id of filter.storeIds) search.append("store_id", id);
+  if ("page" in filter) {
+    if (filter.campaign?.trim()) search.set("campaign", filter.campaign.trim());
+    if (filter.skuOrItem?.trim()) search.set("sku_or_item", filter.skuOrItem.trim());
+    if (filter.owner?.trim()) search.set("owner", filter.owner.trim());
+    search.set("page", String(filter.page));
+    search.set("page_size", String(filter.pageSize));
+  }
+  return `?${search.toString()}`;
+}
+
+export const num = (value: string | null | undefined): number | null => (value == null || value === "" ? null : Number(value));
+
+export function useSemBilling(filter: SemBaseFilter) {
+  return useQuery({
+    queryKey: [...SEM_ROOT_KEY, "billing", filter],
+    queryFn: async () => (await backendRequest<ApiBillingList>(`${BASE}/billing${semQuery(filter)}`)).data,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+export function useSemCampaigns(filter: SemCampaignFilter) {
+  return useQuery({
+    queryKey: [...SEM_ROOT_KEY, "campaigns", filter],
+    queryFn: async () => (await backendRequest<ApiCampaignList>(`${BASE}/campaigns${semQuery(filter)}`)).data,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+export function useSemFreshness() {
+  return useQuery({
+    queryKey: [...SEM_ROOT_KEY, "freshness"],
+    queryFn: async () => (await backendRequest<ApiFreshness>(`${BASE}/freshness`)).data,
+    staleTime: 300_000,
+    retry: false,
+  });
+}
+
+const CODE_TEXT: Record<string, string> = {
+  SEM_RANGE_INVALID: "日期区间不合格：结束日期不能早于开始日期，区间不超过 3 年",
+  SEM_PAGE_INVALID: "分页参数不合格",
+  SEM_STORE_INVALID: "店铺参数不合格",
+};
+
+export function semErrorText(error: unknown): string {
+  if (!(error instanceof BackendRequestError)) return "加载失败，请稍后重试";
+  if (error.code && CODE_TEXT[error.code]) return CODE_TEXT[error.code];
+  if (error.status === 401) return "登录已过期，请重新登录";
+  if (error.status === 403) return "没有权限：SEM 页面暂时只开放给超级管理员";
+  return "加载失败，请稍后重试";
+}
+
+/** 数据新鲜度提示：从没同步过 → 提示去任务中心；否则写到哪天、效果报表晚约 2 天。 */
+export function freshnessText(data: ApiFreshness | undefined): string {
+  if (!data) return "";
+  if (!data.last_synced_at) return "还没有同步过 SEM 数据：在「数据中心 → 任务中心」里打开「沃尔玛 SEM 广告同步」";
+  const parts = [];
+  if (data.latest_invoice_date) parts.push(`扣费记录到 ${data.latest_invoice_date}`);
+  parts.push(data.latest_report_date ? `效果报表到 ${data.latest_report_date}（约晚 2 天）` : "效果报表还没下载（下一次同步下载）");
+  parts.push(`最后同步 ${dayjs(data.last_synced_at).format("YYYY-MM-DD HH:mm")}`);
+  return parts.join(" · ");
+}
+
+/** 时间列：按日原样；按周写「起始日 起一周」；按月写「YYYY-MM」；按年写「YYYY」。 */
+export function periodText(period: string, granularity: Granularity): string {
+  if (granularity === "month") return period.slice(0, 7);
+  if (granularity === "year") return period.slice(0, 4);
+  if (granularity === "week") return `${period} 起一周`;
+  return period;
+}
