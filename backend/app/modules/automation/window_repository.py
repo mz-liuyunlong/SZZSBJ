@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
+from hashlib import sha256
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -122,3 +124,117 @@ def open_aggregation_window(
     if existing.status != "OPEN":
         raise ContractError("AGGREGATION_WINDOW_NOT_OPEN")
     return existing.id
+
+
+def add_aggregation_member(
+    session: Session,
+    *,
+    window_id: UUID,
+    occurrence_key: str,
+    member_key: str,
+    source_scope_key: str,
+    source_revision: str,
+) -> bool:
+    """Add one member to an open window, with a stable replay identity.
+
+    The window row lock serializes insertion against freeze. A repeated identity
+    with changed source evidence is rejected instead of silently replacing it.
+    """
+    if not isinstance(window_id, UUID) or any(
+        not isinstance(key, str) or not _KEY.fullmatch(key)
+        for key in (occurrence_key, member_key, source_scope_key, source_revision)
+    ):
+        raise ContractError("INVALID_AGGREGATION_MEMBER")
+    window = session.execute(
+        text("""
+            SELECT status, scope_key FROM automation_aggregation_windows
+            WHERE id = :id FOR UPDATE
+        """),
+        {"id": window_id},
+    ).one_or_none()
+    if window is None or window.status != "OPEN":
+        raise ContractError("AGGREGATION_WINDOW_NOT_OPEN")
+    if window.scope_key != source_scope_key:
+        raise ContractError("AGGREGATION_MEMBER_SCOPE_MISMATCH")
+    params = {
+        "id": uuid4(),
+        "window_id": window_id,
+        "occurrence_key": occurrence_key,
+        "member_key": member_key,
+        "source_scope_key": source_scope_key,
+        "source_revision": source_revision,
+    }
+    inserted = session.execute(
+        text("""
+            INSERT INTO automation_aggregation_members (
+                id, window_id, occurrence_key, member_key,
+                source_scope_key, source_revision
+            ) VALUES (
+                :id, :window_id, :occurrence_key, :member_key,
+                :source_scope_key, :source_revision
+            )
+            ON CONFLICT (window_id, occurrence_key, member_key) DO NOTHING
+            RETURNING id
+        """),
+        params,
+    ).scalar_one_or_none()
+    if inserted is not None:
+        return True
+    existing = session.execute(
+        text("""
+            SELECT source_scope_key, source_revision
+            FROM automation_aggregation_members
+            WHERE window_id = :window_id AND occurrence_key = :occurrence_key
+              AND member_key = :member_key
+        """),
+        params,
+    ).one()
+    if (existing.source_scope_key, existing.source_revision) != (
+        source_scope_key,
+        source_revision,
+    ):
+        raise ContractError("AGGREGATION_MEMBER_IDENTITY_CONFLICT")
+    return False
+
+
+def freeze_aggregation_window(session: Session, *, window_id: UUID) -> str:
+    """Freeze a nonempty window and bind a hash of its member identities.
+
+    The returned hash is safe for manifests. The caller controls the enclosing
+    transaction and may roll it back; no delivery is created here.
+    """
+    if not isinstance(window_id, UUID):
+        raise ContractError("INVALID_AGGREGATION_WINDOW")
+    window = session.execute(
+        text("""
+            SELECT status FROM automation_aggregation_windows
+            WHERE id = :id FOR UPDATE
+        """),
+        {"id": window_id},
+    ).one_or_none()
+    if window is None or window.status != "OPEN":
+        raise ContractError("AGGREGATION_WINDOW_NOT_OPEN")
+    members = session.execute(
+        text("""
+            SELECT occurrence_key, member_key, source_scope_key, source_revision
+            FROM automation_aggregation_members
+            WHERE window_id = :id
+            ORDER BY occurrence_key, member_key
+        """),
+        {"id": window_id},
+    ).all()
+    if not members:
+        raise ContractError("AGGREGATION_WINDOW_EMPTY")
+    manifest = sha256(
+        json.dumps([tuple(row) for row in members], separators=(",", ":")).encode()
+    ).hexdigest()
+    session.execute(
+        text("""
+            UPDATE automation_aggregation_windows
+            SET status = 'FROZEN', freeze_revision = freeze_revision + 1,
+                manifest_hash = :manifest
+            WHERE id = :id
+        """),
+        {"id": window_id, "manifest": manifest},
+    )
+    return manifest

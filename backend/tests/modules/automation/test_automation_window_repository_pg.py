@@ -12,7 +12,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.modules.automation.contracts import ContractError
-from app.modules.automation.window_repository import open_aggregation_window
+from app.modules.automation.window_repository import (
+    add_aggregation_member,
+    freeze_aggregation_window,
+    open_aggregation_window,
+)
 
 
 def test_window_requires_live_rule_channel_and_preserves_identity() -> None:
@@ -111,10 +115,34 @@ def test_window_requires_live_rule_channel_and_preserves_identity() -> None:
                     session,
                     **{**params, "window_end": start + timedelta(minutes=45)},
                 )
-            conn.execute(
-                text("UPDATE automation_aggregation_windows SET status = 'FROZEN' WHERE id = :id"),
+            with pytest.raises(ContractError, match="AGGREGATION_WINDOW_EMPTY"):
+                freeze_aggregation_window(session, window_id=window_id)
+            member = {
+                "window_id": window_id,
+                "occurrence_key": "synthetic.occurrence",
+                "member_key": "synthetic.member",
+                "source_scope_key": params["scope_key"],
+                "source_revision": "synthetic.revision.1",
+            }
+            with pytest.raises(ContractError, match="AGGREGATION_MEMBER_SCOPE_MISMATCH"):
+                add_aggregation_member(session, **{**member, "source_scope_key": "synthetic.other"})
+            assert add_aggregation_member(session, **member)
+            assert not add_aggregation_member(session, **member)
+            with pytest.raises(ContractError, match="AGGREGATION_MEMBER_IDENTITY_CONFLICT"):
+                add_aggregation_member(
+                    session, **{**member, "source_revision": "synthetic.revision.2"}
+                )
+            manifest = freeze_aggregation_window(session, window_id=window_id)
+            assert len(manifest) == 64
+            assert conn.execute(
+                text("""
+                    SELECT status, freeze_revision, manifest_hash
+                    FROM automation_aggregation_windows WHERE id = :id
+                """),
                 {"id": window_id},
-            )
+            ).one() == ("FROZEN", 1, manifest)
+            with pytest.raises(ContractError, match="AGGREGATION_WINDOW_NOT_OPEN"):
+                add_aggregation_member(session, **{**member, "member_key": "synthetic.new"})
             with pytest.raises(ContractError, match="AGGREGATION_WINDOW_NOT_OPEN"):
                 open_aggregation_window(session, **params)
             conn.rollback()
