@@ -158,3 +158,16 @@ catalog 提供统一 ExtensionDescriptor：kind、key、version、schema_version
 | 人员、部门和旧通知 | `backend/app/modules/iam/feishu_directory_service.py` 声明员工、部门等目录字段；`backend/app/modules/notification_rules/engine.py` 的旧规则字段集合按事件类型固定。 | 目录字段不等于已授权群聊或有效收件人；通用引擎不直接复用旧硬编码事件字段作为动态 catalog。 |
 
 B01–B24 现有源码候选证据如上，但仍未完成逐字段血缘、实际写入方、权限、通知用途和隔离数据验证；B13、B20、B23、B24 的权威读取模型尤其不明。全部不得标为已接入。下一步按 Bxx 单独记录 source decision 与字段字典证据，由 owner 逐项签收后再实现真实 provider。
+
+## 11. B01 Listing 首批字段决策表（待负责人批准；不开放真实读取）
+
+候选读取层为 L9 `mart_listing_management_current`，一行代表一个 `source_account_ref + store_id + item_id` Listing；该组合在 `data_pages/models.py` 有唯一约束。`integration_sync/data_pages_real_sync.py` 的 `_listing_mart_refresh_sql()` 从 `dim_walmart_listings` 读取状态和 WFS 库存并 upsert 到该 MART；`calculated_at` 是 MART 计算时点，不是平台事件时点。`data_pages/registry.py` 登记页面读取权限 `products:read` 和账户范围，但这**不**授权自动化群发。MART 属于可重建读模型，权威仍在既有 DIM/事实及其原同步链；本引擎不得直接调外部 API 或把刷新时间冒充事件版本。
+
+| 字段组 | 首批建议用途 | 只读源码证据 | 仍需批准/校验 |
+|---|---|---|---|
+| `source_account_ref, store_id, item_id` | 仅内部复合身份和 IAM 账户过滤；不进入消息正文 | `ListingManagementCurrentMart` 唯一约束；页面 registry 的账号 scope | 店铺 scope 与 Item ID 的前端/通知展示权限；跨账号绝不合并 |
+| `listing_status` | 站内安全试算的状态条件，保留 NULL=UNKNOWN；不外发 | `data_pages_real_sync._listing_mart_refresh_sql()` 写 `l.standard_status` | 原始到标准状态的映射版本、迟到及缺失行为，业务 owner 批准条件语义 |
+| `wfs_available_quantity` | 站内安全试算的 WFS 数量条件，NULL=UNKNOWN、0 才是明确零 | 同一 SQL 写 `l.wfs_available_quantity`；模型为 `numeric(18,4)` | 库存采集完整性、单位/时效、是否允许数字进入消息正文 |
+| `calculated_at` | 仅展示或校验 MART 新鲜度，不作为来源事件或业务时间 | 同一 upsert 写计算时间；registry 明示 freshness | 正式 SLA、旧快照处理与定时扫描间隔 |
+
+首批**明确不纳入**：`title`、SKU/MSKU、URL、价格、利润/广告、`owner_ref`、标签、GPT 链接、`source_lineage_json`、`listing_start_at_utc`、购物车/跟卖/评级/生命周期及监控派生值。这些字段涉及另一条来源、人工字段、敏感内容或不同业务语义，必须逐字段血缘和用途批准。初期声明为 `snapshot_only`，只能做有界快照试算；不能声称捕获瞬时状态变化，不能生成真实通知或外部发送。需由负责人选择是否批准上述四组作为 B01 的**隔离只读试算字段**；未批准前状态保持 `NEED_OWNER_DECISION`，不得实现真实 provider/API。D04 群聊字段范围和 D06 正式生产参数另行集中签收。
