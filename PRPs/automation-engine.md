@@ -433,3 +433,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 45. T02.02 两管理员配置 CAS 争用（2026-12-02）
 
 隔离 PostgreSQL 双连接并发测试让两个管理员基于相同 revision 修改关闭态全局策略：第二个事务等待行锁，第一笔提交后只第一笔成功，第二笔得到 `SETTINGS_REVISION_CONFLICT`；最终 revision/policy_version 均为 2，运行和外发开关仍关闭，仅有一条成功审计及一条命令回执。测试使用合成身份并在结束时清理隔离库记录；自动化 PostgreSQL 仓储全套 `10 passed / 0 skipped`。通道 CAS、撤权及正式权限服务尚未验收，T02.02 继续 TESTING。
+
+## 46. T02.03 配额桶与预占事务原语（2026-12-02）
+
+新增 `quota_repository.py`，在调用方事务内按 scope、策略桶和窗口复用 PostgreSQL 复合主键桶，锁定桶后检查显式上限并预占 action 尝试。全局 runtime/outbound 未启用、action 非待发送、规则版本或 epoch 不再有效时拒绝；同一尝试幂等，变更数量冲突。受理后可转已消耗，明确拒绝可释放，网络结果未知保持占额且不能直接释放；重试消费不会重复计数。`limit` 必须由后续权限/策略服务按批准版本提供，本仓储不把 D06 隔离初值当正式政策，不负责外发。隔离 PostgreSQL 覆盖默认关闭、草稿、超额、UNKNOWN 保留、消费、释放及 rollback，全套仓储 `11 passed / 0 skipped`，CI 专项已纳入；后端全量 `4350 passed / 519 skipped / 4 warnings`，Ruff 与规则检查通过。T02.03 仍需多 worker 竞争、跨层 bucket 一事务预占、聚合成员与冻结及正式服务接线，保持 IN_PROGRESS；D09 生产自动运行和外发仍禁用。
