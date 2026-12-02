@@ -164,6 +164,39 @@ def reserve_action_quota(
     return "RESERVED"
 
 
+def reserve_action_quotas(
+    session: Session,
+    *,
+    action_id: UUID,
+    attempt_no: int,
+    buckets: tuple[QuotaBucket, ...],
+    quantity: int = 1,
+) -> None:
+    """Reserve every required layer or none, in stable lock order."""
+    if not isinstance(buckets, tuple) or not 1 <= len(buckets) <= 8:
+        raise ContractError("INVALID_QUOTA_LAYERS")
+    for bucket in buckets:
+        _validate_bucket(bucket)
+    ordered = sorted(
+        buckets,
+        key=lambda item: (item.scope_key, item.bucket_key, item.window_start),
+    )
+    identities = [(item.scope_key, item.bucket_key, item.window_start) for item in ordered]
+    if len(set(identities)) != len(identities):
+        raise ContractError("DUPLICATE_QUOTA_BUCKET")
+    with session.begin_nested():
+        for bucket in ordered:
+            state = reserve_action_quota(
+                session,
+                action_id=action_id,
+                attempt_no=attempt_no,
+                bucket=bucket,
+                quantity=quantity,
+            )
+            if state != "RESERVED":
+                raise ContractError("QUOTA_RESERVATION_NOT_ACTIVE")
+
+
 def settle_action_quota(
     session: Session,
     *,

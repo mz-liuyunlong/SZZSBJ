@@ -15,6 +15,7 @@ from app.modules.automation.contracts import ContractError
 from app.modules.automation.quota_repository import (
     QuotaBucket,
     reserve_action_quota,
+    reserve_action_quotas,
     settle_action_quota,
 )
 
@@ -178,6 +179,48 @@ def test_quota_reserve_unknown_consume_release_and_rollback() -> None:
             """),
                 {"window_start": second_bucket.window_start},
             ).one() == (0, 0)
+            third_start = start + timedelta(hours=3)
+            free_bucket = QuotaBucket(
+                bucket.scope_key,
+                "synthetic.policy.a",
+                third_start,
+                third_start + timedelta(hours=1),
+                1,
+            )
+            full_bucket = QuotaBucket(
+                bucket.scope_key,
+                "synthetic.policy.z",
+                third_start,
+                third_start + timedelta(hours=1),
+                1,
+            )
+            assert (
+                reserve_action_quota(session, action_id=action_a, attempt_no=2, bucket=full_bucket)
+                == "RESERVED"
+            )
+            with pytest.raises(ContractError, match="DUPLICATE_QUOTA_BUCKET"):
+                reserve_action_quotas(
+                    session,
+                    action_id=action_b,
+                    attempt_no=2,
+                    buckets=(free_bucket, free_bucket),
+                )
+            with pytest.raises(ContractError, match="QUOTA_LIMIT_REACHED"):
+                reserve_action_quotas(
+                    session,
+                    action_id=action_b,
+                    attempt_no=2,
+                    buckets=(full_bucket, free_bucket),
+                )
+            assert (
+                conn.scalar(
+                    text("""
+                SELECT count(*) FROM automation_rate_buckets
+                WHERE bucket_key = 'synthetic.policy.a'
+            """)
+                )
+                == 0
+            )
             conn.rollback()
         with engine.connect() as conn:
             assert conn.scalar(text("SELECT count(*) FROM automation_rate_buckets")) == 0
