@@ -11,7 +11,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.modules.automation.contracts import ContractError
-from app.modules.automation.settings_repository import read_runtime_switches
 
 _KEY = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
@@ -65,8 +64,17 @@ def reserve_action_quota(
         or not 1 <= quantity <= bucket.limit
     ):
         raise ContractError("INVALID_QUOTA_RESERVATION")
-    switches = read_runtime_switches(session)
-    if not (switches.runtime_enabled and switches.outbound_enabled):
+    # Hold the switches through the caller transaction so a concurrent disable
+    # cannot commit between the check and reservation.
+    enabled = session.scalar(
+        text("""
+            SELECT 1 FROM automation_settings
+            WHERE singleton_key = 'global'
+              AND runtime_enabled = true AND global_outbound_enabled = true
+            FOR SHARE
+        """)
+    )
+    if enabled != 1:
         raise ContractError("AUTOMATION_OUTBOUND_DISABLED")
     params = {
         "action_id": action_id,

@@ -436,4 +436,4 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 
 ## 46. T02.03 配额桶与预占事务原语（2026-12-02）
 
-新增 `quota_repository.py`，在调用方事务内按 scope、策略桶和窗口复用 PostgreSQL 复合主键桶，锁定桶后检查显式上限并预占 action 尝试。全局 runtime/outbound 未启用、action 非待发送、规则版本或 epoch 不再有效时拒绝；同一尝试幂等，变更数量冲突。受理后可转已消耗，明确拒绝可释放，网络结果未知保持占额且不能直接释放；重试消费不会重复计数。`limit` 必须由后续权限/策略服务按批准版本提供，本仓储不把 D06 隔离初值当正式政策，不负责外发。隔离 PostgreSQL 覆盖默认关闭、草稿、超额、UNKNOWN 保留、消费、释放及 rollback，全套仓储 `11 passed / 0 skipped`，CI 专项已纳入；后端全量 `4350 passed / 519 skipped / 4 warnings`，Ruff 与规则检查通过。T02.03 仍需多 worker 竞争、跨层 bucket 一事务预占、聚合成员与冻结及正式服务接线，保持 IN_PROGRESS；D09 生产自动运行和外发仍禁用。
+新增 `quota_repository.py`，在调用方事务内按 scope、策略桶和窗口复用 PostgreSQL 复合主键桶，锁定桶后检查显式上限并预占 action 尝试。全局 runtime/outbound 未启用、action 非待发送、规则版本或 epoch 不再有效时拒绝；全局开关在调用方事务内取共享锁，防止检查后、预占提交前被并发关闭；同一尝试幂等，变更数量冲突。受理后可转已消耗，明确拒绝可释放，网络结果未知保持占额且不能直接释放；重试消费不会重复计数。`limit` 必须由后续权限/策略服务按批准版本提供，本仓储不把 D06 隔离初值当正式政策，不负责外发。隔离 PostgreSQL 覆盖默认关闭、草稿、超额、UNKNOWN 保留、消费、释放及 rollback，全套仓储 `11 passed / 0 skipped`，CI 专项已纳入；后端全量 `4350 passed / 519 skipped / 4 warnings`，Ruff 与规则检查通过。T02.03 仍需多 worker 竞争、跨层 bucket 一事务预占、聚合成员与冻结及正式服务接线，保持 IN_PROGRESS；D09 生产自动运行和外发仍禁用。
