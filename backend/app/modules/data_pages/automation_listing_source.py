@@ -18,6 +18,10 @@ LISTING_VIEW_PERMISSION = "page:products:listing-management:view"
 MAX_PAGE = 500
 
 
+def _valid_key(value: object) -> bool:
+    return isinstance(value, str) and 1 <= len(value) <= 128 and value == value.strip()
+
+
 @dataclass(frozen=True, slots=True)
 class ListingSnapshot:
     # Identity is internal to evaluation and must never be rendered in a notification.
@@ -68,14 +72,15 @@ def scan_listing_snapshots(
     snapshot-only source has no change cursor and makes no completeness claim.
     """
     if (
-        type(limit) is not int
+        not _valid_key(source_account_ref)
+        or type(limit) is not int
         or not 1 <= limit <= MAX_PAGE
         or (
             after is not None
             and (
                 not isinstance(after, tuple)
                 or len(after) != 2
-                or any(not isinstance(value, str) or not value for value in after)
+                or any(not _valid_key(value) for value in after)
             )
         )
     ):
@@ -106,12 +111,13 @@ def get_listing_snapshots_by_keys(
 ) -> tuple[ListingSnapshot, ...]:
     """Fetch exact Listing keys without a cross-account fallback or fuzzy match."""
     if (
-        not isinstance(keys, tuple)
+        not _valid_key(source_account_ref)
+        or not isinstance(keys, tuple)
         or not 1 <= len(keys) <= MAX_PAGE
         or any(
             not isinstance(key, tuple)
             or len(key) != 2
-            or any(not isinstance(value, str) or not value for value in key)
+            or any(not _valid_key(value) for value in key)
             for key in keys
         )
     ):

@@ -114,6 +114,19 @@ def test_listing_snapshot_is_scoped_paginated_and_read_only(
                     source_account_ref="synthetic-account-a",
                     limit=501,
                 )
+            with pytest.raises(ContractError, match="INVALID_LISTING_PAGE"):
+                scan_listing_snapshots(
+                    session,
+                    principal=principal,
+                    source_account_ref="x" * 129,
+                )
+            with pytest.raises(ContractError, match="INVALID_LISTING_KEYS"):
+                get_listing_snapshots_by_keys(
+                    session,
+                    principal=principal,
+                    source_account_ref="synthetic-account-a",
+                    keys=(("store-a", "x" * 129),),
+                )
             conn.rollback()
         with engine.connect() as conn:
             assert (
