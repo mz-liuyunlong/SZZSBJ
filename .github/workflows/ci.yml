@@ -154,11 +154,12 @@ jobs:
           uv run pytest -q \
             tests/modules/automation/test_automation_storage_pg.py \
             tests/modules/automation/test_automation_rule_draft_pg.py \
+            tests/modules/automation/test_automation_channel_repository_pg.py \
             tests/modules/automation/test_automation_run_repository_pg.py \
             tests/modules/automation/test_automation_window_repository_pg.py \
             tests/modules/automation/test_automation_quota_repository_pg.py \
             --junitxml=automation-storage-results.xml
-          uv run python -c "import xml.etree.ElementTree as E; r=E.parse('automation-storage-results.xml'); assert len(r.findall('.//testcase')) >= 12 and not r.findall('.//skipped'), 'Automation PostgreSQL acceptance must run at least twelve cases without skips'"
+          uv run python -c "import xml.etree.ElementTree as E; r=E.parse('automation-storage-results.xml'); assert len(r.findall('.//testcase')) >= 14 and not r.findall('.//skipped'), 'Automation PostgreSQL acceptance must run at least fourteen cases without skips'"
 
   frontend-if-present:
     runs-on: ubuntu-latest
