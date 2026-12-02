@@ -1,5 +1,7 @@
 # 业务数据源统一注册协议及数据源决策草案（AUTO-PRP-03）
 > Status: D03 24 源接入开发范围获批准；每源的权威字段、粒度、关联、权限及通知用途仍须逐项确认，未确认源不得上线
+
+> B01 专项决定（2026-12-02）：负责人批准 Listing 首批只读字段用于隔离内部试算；本文件其余 Bxx、真实通知及生产运行仍按未批准处理。
 > Baseline: e67984b600c71723b44ff2dc1039aa1a969cdd36 (main, PR #377); 2026-12-01。
 > 本文件只用于方案验收，不是实现、迁移、外发或部署许可。五份文件须作为同一设计包审查，冲突时以 AGENTS.md 和已批准的数据契约为准。
 
@@ -14,7 +16,7 @@
 |---|---|---|---|---|
 | 自动化配置、版本、事件和运行记录 | 新引擎，AUTO-PRP-02 | NEW_SYSTEM_OWNED | 本域写入、审计 | schema/保留/权限 |
 | 旧规则 nr2_ | 0059 biz_notification_templates，notification_rules/router.py | MIGRATE_ONCE | 预览映射核对、旧行保留，切换后新规则单一写入 | 迁移授权与映射 |
-| Listing | mart_listing_management_current；data_pages registry；integration_sync/DIM/FACT/MART 血缘 | NEED_OWNER_DECISION | 批准后复用新 MART，不重复同步 | 字段/数据新鲜度/权限/owner/事件 |
+| Listing | mart_listing_management_current；data_pages registry；integration_sync/DIM/FACT/MART 血缘 | APPROVED_FOR_ISOLATED_READ（仅 §11 四组字段） | 复用新 MART，不重复同步；不开放通知 | 字段之外的来源、时效 SLA、owner/事件、群发仍待决定 |
 | 每日销售 | mart_daily_sales_item_day，refund facts 由原口径处理；data_pages registry | NEED_OWNER_DECISION | 同上，原指标公式不变 | 日期、币种、粒度、已结算/缺成本 |
 | 订单利润 | mart_order_profit_sku_day；data_pages registry | NEED_OWNER_DECISION | 同上 | 金额币种、成本缺失、权限/群 |
 | PMC 采购 | dws_purchase_board、dws_purchase_sku_cycle、dwd_purchase_plan；pmc_purchase registry/决策；DWD/DWS 刷新 | NEED_OWNER_DECISION | 原 read model；不发起领星调用 | 采购键、计划/单/明细粒度、负责人、到货语义 |
@@ -159,15 +161,15 @@ catalog 提供统一 ExtensionDescriptor：kind、key、version、schema_version
 
 B01–B24 现有源码候选证据如上，但仍未完成逐字段血缘、实际写入方、权限、通知用途和隔离数据验证；B13、B20、B23、B24 的权威读取模型尤其不明。全部不得标为已接入。下一步按 Bxx 单独记录 source decision 与字段字典证据，由 owner 逐项签收后再实现真实 provider。
 
-## 11. B01 Listing 首批字段决策表（待负责人批准；不开放真实读取）
+## 11. B01 Listing 首批字段决策表（已批准隔离只读试算）
 
 候选读取层为 L9 `mart_listing_management_current`，一行代表一个 `source_account_ref + store_id + item_id` Listing；该组合在 `data_pages/models.py` 有唯一约束。`integration_sync/data_pages_real_sync.py` 的 `_listing_mart_refresh_sql()` 从 `dim_walmart_listings` 读取状态和 WFS 库存并 upsert 到该 MART；`calculated_at` 是 MART 计算时点，不是平台事件时点。`data_pages/registry.py` 登记页面读取权限 `products:read` 和账户范围，但这**不**授权自动化群发。MART 属于可重建读模型，权威仍在既有 DIM/事实及其原同步链；本引擎不得直接调外部 API 或把刷新时间冒充事件版本。
 
-| 字段组 | 首批建议用途 | 只读源码证据 | 仍需批准/校验 |
+| 字段组 | 已批准的首批用途 | 只读源码证据 | 后续正式通知仍需批准/校验 |
 |---|---|---|---|
 | `source_account_ref, store_id, item_id` | 仅内部复合身份和 IAM 账户过滤；不进入消息正文 | `ListingManagementCurrentMart` 唯一约束；页面 registry 的账号 scope | 店铺 scope 与 Item ID 的前端/通知展示权限；跨账号绝不合并 |
 | `listing_status` | 站内安全试算的状态条件，保留 NULL=UNKNOWN；不外发 | `data_pages_real_sync._listing_mart_refresh_sql()` 写 `l.standard_status` | 原始到标准状态的映射版本、迟到及缺失行为，业务 owner 批准条件语义 |
 | `wfs_available_quantity` | 站内安全试算的 WFS 数量条件，NULL=UNKNOWN、0 才是明确零 | 同一 SQL 写 `l.wfs_available_quantity`；模型为 `numeric(18,4)` | 库存采集完整性、单位/时效、是否允许数字进入消息正文 |
 | `calculated_at` | 仅展示或校验 MART 新鲜度，不作为来源事件或业务时间 | 同一 upsert 写计算时间；registry 明示 freshness | 正式 SLA、旧快照处理与定时扫描间隔 |
 
-首批**明确不纳入**：`title`、SKU/MSKU、URL、价格、利润/广告、`owner_ref`、标签、GPT 链接、`source_lineage_json`、`listing_start_at_utc`、购物车/跟卖/评级/生命周期及监控派生值。这些字段涉及另一条来源、人工字段、敏感内容或不同业务语义，必须逐字段血缘和用途批准。初期声明为 `snapshot_only`，只能做有界快照试算；不能声称捕获瞬时状态变化，不能生成真实通知或外部发送。需由负责人选择是否批准上述四组作为 B01 的**隔离只读试算字段**；未批准前状态保持 `NEED_OWNER_DECISION`，不得实现真实 provider/API。D04 群聊字段范围和 D06 正式生产参数另行集中签收。
+首批**明确不纳入**：`title`、SKU/MSKU、URL、价格、利润/广告、`owner_ref`、标签、GPT 链接、`source_lineage_json`、`listing_start_at_utc`、购物车/跟卖/评级/生命周期及监控派生值。这些字段涉及另一条来源、人工字段、敏感内容或不同业务语义，必须逐字段血缘和用途批准。负责人在本任务中明确批准上述四组字段**仅用于现有账号权限内的隔离只读试算**；不批准生产数据读取、真实通知、群聊或其他字段。初期声明为 `snapshot_only`，只能做有界快照试算；不能声称捕获瞬时状态变化，不能生成真实通知或外部发送。状态为 `APPROVED_FOR_ISOLATED_READ`，其余用途仍是 `NEED_OWNER_DECISION`。D04 群聊字段范围和 D06 正式生产参数另行集中签收。

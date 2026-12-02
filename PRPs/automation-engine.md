@@ -198,7 +198,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 
 ### T05 业务数据读取（0/4）
 - [ ] T05.01 provider SDK 与只读查询 — PLANNED；交付/验收：scan/get/history/change/aggregate/resolve，参数化、分页、超时；A04/A22组件
-- [ ] T05.02 首个真实只读源 — PLANNED；交付/验收：Listing 首个获批字段子集及隔离真实 read model 测试；无批准则 BLOCKED，不用 mock 顶替
+- [ ] T05.02 首个真实只读源 — TESTING；负责人已批准 B01 四组字段仅供隔离只读试算，固定 Listing MART 适配器和隔离 PostgreSQL 查询已实现；仍需 T05.01 SDK、T04.03 注册及规则试算验收，不把首次读取当作完整源接入
 - [ ] T05.03 数据质量与一致读 — PLANNED；交付/验收：freshness、source revision、缺失/迟到、snapshot/cohort；A03/A22/A29
 - [ ] T05.04 跨源 join/aggregate 与影响定位 — PLANNED；交付/验收：依赖索引、逆向 key、基数、有限重扫、时间依赖；A04/A30组件
 
@@ -453,3 +453,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 50. T03.01 执行时 IAM 撤权复核（2026-12-02）
 
 自动化动作、来源和字段权限在执行时同时核对请求 Principal 与当前持久化 IAM 用户/角色；用户停用、角色授权撤回或超管降级均拒绝旧 Principal 快照，账号范围也使用复核后的 Principal 求交。合成定向测试 `7 passed`，隔离 PostgreSQL 用真实 IAM 角色权限删除验证旧快照无法继续访问；隔离 PostgreSQL 专项 `15 passed / 0 skipped`，后端全量 `4352 passed / 523 skipped / 4 warnings`，Ruff、rule-pack 和 diff 检查通过。CI PostgreSQL 专项纳入此用例且不接受 skipped。该组件尚未接入真实自动化路由、规则级授权及发送前复核，T03.01 保持 IN_PROGRESS；不把单次事务内权限复核解释为跨事务权限锁定。
+
+## 51. B01 Listing 首批真实读模型接入（2026-12-02）
+
+负责人批准仅 `source_account_ref + store_id + item_id` 内部键、`listing_status`、`wfs_available_quantity`、`calculated_at` 用于隔离只读试算。数据源决策 §11 已限定权限与用途；`data_pages/automation_listing_source.py` 只从现有 L9 Listing MART 按账户和稳定业务键进行参数化、限页读取，先复核自动化预览动作权限、原 Listing 页面权限及当前 IAM 账号范围。返回值仅含获批字段；NULL 状态和库存原样保留，不把缺失当零；`calculated_at` 只表示 MART 新鲜度。没有外部 API、同步、业务表写入、公共路由或真实通知。隔离 PostgreSQL 实表测试覆盖两账户隔离、键集分页、精确取键、NULL、未授权拒绝及 rollback；自动化隔离套件 `16 passed / 0 skipped`，后端全量 `4352 passed / 524 skipped / 4 warnings`，Ruff、rule-pack、diff 检查通过。T05.02 仍待通用 provider SDK、注册和规则试算闭环，暂不勾选。
