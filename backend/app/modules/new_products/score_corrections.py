@@ -90,14 +90,17 @@ def calculate_effective(
         number = _dec(value)
         if not Decimal("0") <= number <= Decimal("10") or number != number.quantize(TWO):
             raise ValueError("invalid corrected score")
-        if dimensions.get(name) is None:
+        # Only verified exclusion of ads permits manual supplementation.
+        if dimensions.get(name) is None and not (
+            name == "ad" and system.get("ad_excluded") is True
+        ):
             raise ValueError("missing verified dimension")
         dimensions[name] = str(number)
     if system.get("total") is None or system.get("grade") is None:
         return {"dimensions": dimensions, "total": None, "grade": None}
     weights = config["weights"]
     active = ["market", *DIMENSIONS]
-    if system.get("ad_excluded"):
+    if system.get("ad_excluded") and "ad" not in overrides:
         active.remove("ad")
     numerator = Decimal("0")
     denominator = Decimal("0")
@@ -137,6 +140,30 @@ def calculate_effective(
         elif ORDER.index(original_grade) > ORDER.index(unconstrained_original):
             selected = ORDER[max(ORDER.index(selected), ORDER.index(original_grade))]
     return {"dimensions": dimensions, "total": str(total), "grade": selected}
+
+
+def rebase_provisional_correction(
+    block: dict, dimensions: dict, ad_excluded: bool, config: dict, version: int
+) -> dict:
+    """Refresh only an open baseline from verified automatic evidence."""
+    system = block["system"]
+    if (
+        system.get("total") is not None
+        or system.get("grade") is not None
+        or system.get("rule_version") != version
+        or not isinstance(block.get("overrides"), dict)
+        or not isinstance(block.get("history"), list)
+    ):
+        raise ValueError("invalid provisional baseline")
+    current = deepcopy(block)
+    for name in DIMENSIONS:
+        value = dimensions[name]
+        if value is not None and not Decimal("0") <= _dec(value) <= Decimal("10"):
+            raise ValueError("invalid automatic dimension")
+        current["system"]["dimensions"][name] = value
+    current["system"]["ad_excluded"] = ad_excluded
+    current["effective"] = calculate_effective(current["system"], current["overrides"], config)
+    return current
 
 
 def public_correction(block: dict, *, system=None, effective=None) -> dict:
@@ -180,6 +207,8 @@ def resolved_system(evaluation: dict, system: dict, *, exact_total: bool = False
         return deepcopy(system)
     official = deepcopy(system)
     official["dimensions"] = deepcopy(published)
+    if "ad_excluded" in evaluation:
+        official["ad_excluded"] = bool(evaluation["ad_excluded"])
     if evaluation.get("total") is not None and evaluation.get("grade") is not None:
         official["total"] = evaluation["total"]
         official["grade"] = evaluation["grade"]
