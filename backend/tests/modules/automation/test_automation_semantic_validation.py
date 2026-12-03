@@ -122,6 +122,28 @@ def test_authorized_money_comparison_is_boolean():
     assert result.type == "boolean"
 
 
+def test_approved_id_list_and_timestamp_order_have_boolean_contracts():
+    def grant(_source, permission):
+        return permission == "read"
+
+    member = {
+        "kind": "compare",
+        "op": "in",
+        "left": _field("item_id"),
+        "right": {"kind": "literal", "type": "list", "value": ["synthetic-a", "synthetic-b"]},
+    }
+    assert _validate(member, grant=grant, boolean=True).type == "boolean"
+    before = {
+        "kind": "compare",
+        "op": "before",
+        "left": _field("as_of"),
+        "right": {"kind": "literal", "type": "timestamp", "value": "2026-01-15T00:00:00+00:00"},
+    }
+    assert _validate(before, grant=grant, boolean=True).type == "boolean"
+    with pytest.raises(ContractError, match="COMPARISON_TYPE_MISMATCH"):
+        _validate({**member, "left": _field("profit")}, grant=grant, boolean=True)
+
+
 @pytest.mark.parametrize(
     ("expression", "error"),
     [

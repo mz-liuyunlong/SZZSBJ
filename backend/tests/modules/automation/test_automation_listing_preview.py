@@ -90,8 +90,8 @@ def test_unapproved_fields_and_unimplemented_operations_fail_closed() -> None:
             "right": {"kind": "literal", "type": "string", "value": "a"},
         }
     )
-    with pytest.raises(ContractError, match="EXPRESSION_NOT_READY"):
-        evaluate_listing_condition(expression, _row(None))
+    with pytest.raises(ContractError, match="LISTING_PREVIEW_EXPRESSION_UNSUPPORTED"):
+        _validate_preview_expression(expression)
 
 
 def test_type_mismatch_is_unknown_not_a_false_match() -> None:

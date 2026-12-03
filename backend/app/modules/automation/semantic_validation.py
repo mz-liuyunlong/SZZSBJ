@@ -124,6 +124,24 @@ def validate_expression_semantics(
             left = resolve(node.left)
             if node.op in {"is_null", "is_not_null"}:
                 return ValueContract(type="boolean")
+            if node.op in {"in", "not_in"}:
+                if (
+                    left is None
+                    or not isinstance(node.right, LiteralExpr)
+                    or node.right.type != "list"
+                ):
+                    raise ContractError("LIST_REQUIRED")
+                values = node.right.value
+                if not isinstance(values, list) or not values:
+                    raise ContractError("LIST_REQUIRED")
+                item_type = type(values[0])
+                if not (
+                    (item_type is str and left.type in _TEXT)
+                    or (item_type is int and left.type == "integer")
+                    or (item_type is bool and left.type == "boolean")
+                ):
+                    raise ContractError("COMPARISON_TYPE_MISMATCH")
+                return ValueContract(type="boolean")
             right = resolve(node.right) if node.right is not None else None
             bounds = [resolve(value) for value in node.bounds or []]
             if left is None or (right is None and not bounds):
@@ -140,8 +158,6 @@ def validate_expression_semantics(
             elif node.op in {"contains", "starts_with"}:
                 if left.type not in _TEXT:
                     raise ContractError("COMPARISON_OPERATOR_NOT_ALLOWED")
-            elif node.op in {"in", "not_in"}:
-                raise ContractError("LIST_COMPARISON_NOT_READY")
             return ValueContract(type="boolean")
         if isinstance(node, (AggregateExpr, RelationExpr)):
             raise ContractError("RELATION_OR_AGGREGATE_NOT_READY")

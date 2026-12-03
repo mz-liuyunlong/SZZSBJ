@@ -475,3 +475,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 55. T04.01 持久化活跃来源版本加载（2026-12-03）
 
 `catalog_repository.load_approved_source_catalog` 从 `automation_sources` 和活跃 `automation_source_versions` 的同一 SQL 快照读取候选，逐项核对 approved 状态、精确版本、manifest 中的来源/owner/contract/authority/approval 字段、SHA-256 checksum 和固定 adapter allowlist；缺少权威批准验证器直接拒绝，批准引用字符串本身不算授权。每次调用重新读取数据库，不使用可能过期的进程缓存；可按精确 source key 选择，未知或候选版本安全拒绝。隔离 PostgreSQL 合成测试验证成功加载、缺批准、非 allowlist、错 checksum、候选版本、未知源及事务 rollback；自动化套件 `190 passed / 0 skipped`，CI 同款 PostgreSQL 专项 `19 passed / 0 skipped`，定向 mypy、Ruff 和 diff check 通过。该代码是未开放路由的加载原语，尚无真实 owner/admin 批准证据、运行时 IAM 权限上下文、实际 provider 绑定或真实源开放；B01 的 `calculated_at` 不能充当权威 revision。T04.01 仍为 TESTING，不将合成 verifier 视为真实批准。
+
+## 56. T06.01/T06.02 有界比较运算切片（2026-12-03）
+
+共享表达式执行器增加精确列表成员、文本包含/前缀和日期前后比较；语义校验仅接受与已授权字段类型一致的同类型非空列表，不猜类型或时区。缺失值保留 UNKNOWN，类型不匹配保留 INVALID；关系、聚合、未获批准字段及不支持的函数继续拒绝。Listing B01 预览维持自身更窄的运算符白名单，不因共享引擎扩展而开放文本包含。合成测试覆盖正反列表、大小写精确匹配、时间比较、缺失和类型不匹配；隔离 PostgreSQL 自动化套件 `193 passed / 0 skipped`，完整后端 `4365 passed / 536 skipped / 4 warnings`，Ruff、rule-pack 和 diff check 通过。尚缺完整算术、历史窗口、连续/聚合及发布时实际 IAM 语义，T06.01/T06.02 仍为 TESTING。

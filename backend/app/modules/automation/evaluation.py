@@ -26,7 +26,23 @@ from app.modules.automation.tri_state import (
 
 FieldResolver = Callable[[str], object]
 _SUPPORTED_COMPARE_OPS = frozenset(
-    {"eq", "ne", "gt", "gte", "lt", "lte", "between", "is_null", "is_not_null"}
+    {
+        "eq",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "between",
+        "is_null",
+        "is_not_null",
+        "in",
+        "not_in",
+        "contains",
+        "starts_with",
+        "before",
+        "after",
+    }
 )
 
 
@@ -42,6 +58,10 @@ def _value(node: Expr, resolve_field: FieldResolver) -> object:
             return date.fromisoformat(node.value)
         if node.type == "timestamp":
             return datetime.fromisoformat(node.value)
+        if node.type == "list":
+            return tuple(node.value)
+        if node.type == "duration":
+            return node.value
         if node.type in {"null", "integer", "boolean", "string", "enum", "id"}:
             return node.value
     raise ContractError("EXPRESSION_NOT_READY")
@@ -57,17 +77,30 @@ def _compare(node: CompareExpr, resolve_field: FieldResolver) -> TruthResult:
         return FALSE if left is None else TRUE
     right = _value(node.right, resolve_field) if node.right is not None else None
     bounds = tuple(_value(bound, resolve_field) for bound in node.bounds or ())
+    if node.op in {"in", "not_in"}:
+        if not isinstance(node.right, LiteralExpr) or node.right.type != "list":
+            raise ContractError("LIST_REQUIRED")
+        if left is None:
+            return unknown(UnknownReason.MISSING)
+        if not isinstance(right, tuple) or any(type(item) is not type(left) for item in right):
+            return unknown(UnknownReason.INVALID)
+        present = left in right
+        return TRUE if present == (node.op == "in") else FALSE
     operands = bounds if bounds else (right,)
     if left is None or any(value is None for value in operands):
         return unknown(UnknownReason.MISSING)
     if any(type(left) is not type(value) for value in operands):
         return unknown(UnknownReason.INVALID)
-    if node.op in {"gt", "gte", "lt", "lte", "between"} and type(left) not in {
+    if node.op in {"gt", "gte", "lt", "lte", "between", "before", "after"} and type(left) not in {
         int,
         Decimal,
         date,
         datetime,
     }:
+        raise ContractError("EXPRESSION_NOT_READY")
+    if node.op in {"before", "after"} and type(left) not in {date, datetime}:
+        raise ContractError("EXPRESSION_NOT_READY")
+    if node.op in {"contains", "starts_with"} and type(left) is not str:
         raise ContractError("EXPRESSION_NOT_READY")
     try:
         result = {
@@ -78,6 +111,10 @@ def _compare(node: CompareExpr, resolve_field: FieldResolver) -> TruthResult:
             "lt": lambda: left < right,
             "lte": lambda: left <= right,
             "between": lambda: bounds[0] <= left <= bounds[1],
+            "before": lambda: left < right,
+            "after": lambda: left > right,
+            "contains": lambda: right in left,
+            "starts_with": lambda: left.startswith(right),
         }[node.op]()
     except (KeyError, TypeError, ValueError):
         raise ContractError("EXPRESSION_NOT_READY") from None
