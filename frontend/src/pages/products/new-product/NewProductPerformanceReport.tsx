@@ -1,3 +1,4 @@
+import ReportExportButton from "@/pages/products/components/ReportExportButton";
 import { WooListingLinkBadge } from "@/pages/products/woocommerce/WooListingLinks";
 import { useWooListingLinks } from "@/pages/products/woocommerce/useWooListingLinks";
 /* PR337_APPROVED_CARD_FILTER_V53 */
@@ -15,8 +16,9 @@ import ReportFacetSelect from "@/shared/report-filters";
 import type { ReportFilterOption } from "@/shared/report-filters";
 import { grade, score, type Config, type Product } from "./newProductModel";
 import PurchaseReapplyButton from "./PurchaseReapplyButton";
+import NewProductRemarkCell from "./NewProductRemarkCell";
 import { passedPurchaseView } from "./newProductPassedPurchaseView";
-import { performanceFlowStatus, performanceStageStatuses } from "./newProductPerformanceStages";
+import { performanceFlowStatus, performanceStageStatuses, performanceStatusParam } from "./newProductPerformanceStages";
 import { prefetchNewProductDetail, type FirstWfsDateRange } from "./newProductBusinessApi";
 
 type Action = "assessment" | "detail" | "market" | "purchase" | "approval" | "resultApproval" | 'calculate' | 'evaluationReview' | 'recheck';
@@ -24,6 +26,7 @@ export type PerformanceReportQuery = {
   page:number; pageSize:number; statuses:string[]; owners:string[];
   ratings:string[]; searchField:string; keyword:string;
   phase:string;
+  elapsedDaysOrder?:"asc"|"desc";
 };
 export type PerformanceRemote = {
   loading:boolean; total:number; error?:string;
@@ -327,6 +330,9 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
   const [searchField, setSearchField] = useState(focusItemId && phase === "approval" ? "item" : initial?.searchField ?? "sku");
   const [keyword, setKeyword] = useState(focusItemId && phase === "approval" ? focusItemId : initial?.keyword ?? "");
   const [currentPage, setCurrentPage] = useState(1);
+  const [elapsedDaysOrder, setElapsedDaysOrder] = useState<"asc"|"desc"|undefined>(
+    () => phase === "passed" || phase === "failed" ? undefined : initial?.elapsedDaysOrder,
+  );
   const [localFirstWfsRange,setLocalFirstWfsRange]=useState<FirstWfsDateRange>();
   const firstWfsDateRange=remote?remote.firstWfsDateRange:localFirstWfsRange;
   const changeFirstWfsRange=(range:FirstWfsDateRange|undefined)=>{
@@ -366,12 +372,12 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
     queueMicrotask(() => {
       if (active) remoteQueryChanged({
         page: currentPage, pageSize, statuses, owners, ratings,
-        searchField, keyword, phase,
+        searchField, keyword, phase, elapsedDaysOrder,
       });
     });
     return () => { active = false; };
   }, [remoteQueryChanged, currentPage, pageSize,
-      statuses, owners, ratings, searchField, keyword, phase]);
+      statuses, owners, ratings, searchField, keyword, phase, elapsedDaysOrder]);
 
 
 
@@ -416,6 +422,7 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
   }), [items, config, phase, statuses, owners, ratings, searchField, keyword, focusItemId, remote, firstWfsDateRange]);
 
   const reset = () => {
+    setElapsedDaysOrder(undefined);
     setStatuses([]);
     setOwners([]);
     setRatings([]);
@@ -499,6 +506,9 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
       title: "测评进度",
       key: "progress",
       width: 165,
+      sorter: true,
+      sortOrder: elapsedDaysOrder === "asc" ? "ascend" : elapsedDaysOrder === "desc" ? "descend" : null,
+      sortDirections: ["descend", "ascend"],
       render: (_value, row) => (
         <>
           <div className="strong">
@@ -509,6 +519,14 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
           <div className="cell-sub">首单日期：{row.backend?.firstOrderDate || '—'}</div>
         </>
       ),
+    },
+    {
+      title: "WFS数量",
+      key: "wfsInventory",
+      width: 105,
+      render: (_value, row) => <span className="strong">
+        {row.backend && !row.backend.available.inventory ? "—" : `${row.inventory} 件`}
+      </span>,
     },
     {
       title: "自动评分",
@@ -644,6 +662,10 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
         </span>;
         return <Tag color={color}>{current}</Tag>;
       },
+    },
+    {
+      title: "备注", key: "performanceRemark", width: 190,
+      render: (_value, row) => <NewProductRemarkCell key={row.id} product={row} />,
     },
     {
       title: "操作", key: "actions", width: 184, fixed: "right",
@@ -785,6 +807,16 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
       column.key === "status" ? [...(phase === "passed" ? purchaseColumns : failedColumns), column] : [column]
   ) : columns;
 
+  const displayedRows = useMemo(() => {
+    if (remote || !elapsedDaysOrder) return filtered;
+    return [...filtered].sort((a, b) => {
+      const left = a.backend && !a.backend.available.elapsedDays ? null : a.days;
+      const right = b.backend && !b.backend.available.elapsedDays ? null : b.days;
+      if (left === null || right === null) return left === right ? 0 : left === null ? 1 : -1;
+      return (elapsedDaysOrder === "asc" ? left - right : right - left) || a.id.localeCompare(b.id);
+    });
+  }, [filtered, remote, elapsedDaysOrder]);
+
   return <section className={phase==="approved"?"np-performance-report np-approved-report":"np-performance-report"} aria-label="新品表现明细">
     <div className="np-performance-toolbar" role="search" aria-label="新品表现筛选">
       <ReportFacetSelect mode="multiple" ariaLabel="流程状态" placeholder="全部状态"
@@ -815,6 +847,12 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
           setCurrentPage(1);
         }} />
       <ResetButton onClick={reset} />
+      {remote && <ReportExportButton report="performance" filters={{
+        np_statuses:performanceStatusParam(phase,statuses),np_owners:owners.join(","),np_ratings:ratings.join(","),
+        keyword:searchField==="owner"?"":keyword,search_field:searchField==="item"?"item_id":searchField==="name"?"title":"sku",
+        np_owner_keyword:searchField==="owner"?keyword:"",first_wfs_start_date:firstWfsDateRange?.[0],first_wfs_end_date:firstWfsDateRange?.[1],
+        elapsed_days_order:elapsedDaysOrder,
+      }}/>}
     </div>
     {phase==="approved"&&<div className="np-performance-heading np-approved-heading"><strong>已通过商品</strong><span>仅展示已审批通过的商品 · 可查看评分与采购建议</span></div>}
     <ReportTableShell label={phase==="approved"?"已通过商品表格":"新品测品结果表格"} className="np-performance-table-shell">
@@ -823,13 +861,20 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
         className="np-performance-protable"
         rowKey="id"
         columns={visibleColumns}
-        dataSource={filtered}
+        dataSource={displayedRows}
+        onChange={(_pagination, _filters, sorter, extra) => {
+          if (extra.action !== "sort") return;
+          const active = Array.isArray(sorter) ? sorter.find(value => value.columnKey === "progress") : sorter;
+          const next = active?.order === "ascend" ? "asc" : active?.order === "descend" ? "desc" : undefined;
+          setElapsedDaysOrder(next);
+          setCurrentPage(1);
+        }}
         loading={remote?.loading ?? false}
         locale={remote?.error ? {emptyText: "商品读取失败，请点击刷新重试"} : undefined}
         search={false}
         options={false}
         toolBarRender={false}
-        scroll={{ x: phase === "passed" ? 1696 : phase === "failed" ? 1655 : 1480, y: "100%" }}
+        scroll={{ x: phase === "passed" ? 1991 : phase === "failed" ? 1950 : 1775, y: "100%" }}
         pagination={{
           current: currentPage,
           pageSize,

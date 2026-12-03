@@ -31,6 +31,7 @@ export type ScoreCorrectionView = {
   history: Array<{revision:number;dimension:string;actor_id:string;at:string;system_score:string;before:string;after:string;delta:string;reason:string}>;
 };
 export type NewProductListing = {
+  performance_remark?: PerformanceRemark;
   system_risk_display?: SystemRiskDisplay | null;
   evaluation_status?: "待到货"|"测评中"|"待市场评分"|"待等级确认"|"待测评确认"|"测评通过"|"测评未通过";
   evaluation_decision?: {decision:"passed"|"failed";reason:string;actor_id:string;confirmed_at:string;grade:string;total:string;revision:number}|null;
@@ -83,6 +84,7 @@ export type NewProductListing = {
   tracking_status?: string | null;
   tracking_initial_grade?: RealScore["grade"] | "待评分";
   tracking_page_decision?: string | null;
+  tracking_replenishment?: {id:string;status:string;requested_qty:number;approved_qty:number|null} | null;
   purchase_version?: number | null;
   requested_qty?: number | null;
   approved_qty?: number | null;
@@ -156,7 +158,7 @@ export async function getNewProductSummary(init?:RequestInit, firstWfsDateRange?
 }
 export type RuleResponse = { kind: "performance" | "tracking"; version: number; config: RuleDraft | Record<string, unknown> | null; source: string; applied_at: string | null };
 export type RuleApplyResult = RuleResponse & { unchanged: boolean };
-export async function listNewProducts(params: {page?:number;pageSize?:number;storeId?:string;keyword?:string;searchField?:"sku"|"msku"|"item_id"|"title";npStatuses?:string;npOwners?:string;npRatings?:string;npOwnerKeyword?:string;firstWfsStartDate?:string;firstWfsEndDate?:string} = {},init?:RequestInit):Promise<PageResponse> {
+export async function listNewProducts(params: {page?:number;pageSize?:number;storeId?:string;keyword?:string;searchField?:"sku"|"msku"|"item_id"|"title";npStatuses?:string;npOwners?:string;npRatings?:string;npOwnerKeyword?:string;firstWfsStartDate?:string;firstWfsEndDate?:string;elapsedDaysOrder?:"asc"|"desc"} = {},init?:RequestInit):Promise<PageResponse> {
   const query = new URLSearchParams({page:String(params.page??1),page_size:String(params.pageSize??50)});
   if(params.storeId) query.set("store_id",params.storeId);
   if(params.keyword) query.set("keyword",params.keyword);
@@ -165,6 +167,7 @@ export async function listNewProducts(params: {page?:number;pageSize?:number;sto
   if(params.npOwners) query.set("np_owners",params.npOwners);
   if(params.npRatings) query.set("np_ratings",params.npRatings);
   if(params.npOwnerKeyword) query.set("np_owner_keyword",params.npOwnerKeyword);
+  if(params.elapsedDaysOrder) query.set("elapsed_days_order",params.elapsedDaysOrder);
   if(params.firstWfsStartDate) query.set("first_wfs_start_date",params.firstWfsStartDate);
   if(params.firstWfsEndDate) query.set("first_wfs_end_date",params.firstWfsEndDate);
   const envelope = await backendRequest<PageResponse>(`/api/new-products/listings?${query}`,init);
@@ -254,6 +257,14 @@ export async function saveNewProductTrackingDecision(identity:Identity,decision:
     method:"PUT",body:JSON.stringify({...identity,decision,reason,expected_version:expectedVersion})
   })).data;
 }
+export type TrackingReplenishmentInput = {request_id:string;requested_qty:number;reason:string};
+export async function submitTrackingReplenishment(identity:Identity, purchase:TrackingReplenishmentInput,
+  tracking?:{reason:string;version:number}) {
+  return (await backendRequest<{application_id:string;status:string;version:number;tracking_result:string}>(
+    "/api/new-products/tracking/replenishment", {method:"POST", body:JSON.stringify({
+      ...identity,...purchase,...(tracking ? {tracking_reason:tracking.reason,tracking_version:tracking.version} : {})
+    })})).data;
+}
 export async function submitNewProductPurchase(identity:Identity,requestedQty:number,reason:string,ruleVersion:number) {
   return (await backendRequest<{application_id:string;status:string;version:number}>("/api/new-products/purchase-applications",{
     method:"POST",body:JSON.stringify({...identity,requested_qty:requestedQty,reason,expected_rule_version:ruleVersion})
@@ -338,4 +349,22 @@ export async function listTrackingProducts(query:TrackingListParams,init?:Reques
     if(value!==undefined&&value!==null&&String(value)!=='')params.set(key,String(value));
   }
   return (await backendRequest<TrackingListPage>(`/api/new-products/tracking/listings?${params}`,init)).data;
+}
+
+export type PerformanceRemark = {remark:string;version:number;updated_at:string|null};
+
+export async function savePerformanceRemark(identity:Identity, remark:string, expectedVersion:number):Promise<PerformanceRemark> {
+  const result = (await backendRequest<PerformanceRemark>("/api/new-products/performance/remark", {
+    method:"PUT",body:JSON.stringify({...identity,remark,expected_version:expectedVersion}),
+  })).data;
+  // Cancel any stale in-flight page response before writing the server-confirmed value.
+  await queryClient.cancelQueries({queryKey:["np-performance","page"]});
+  queryClient.setQueriesData<PageResponse>({queryKey:["np-performance","page"]}, old => old && ({
+    ...old, items:old.items.map(row => row.listing.source_account_ref===identity.source_account_ref &&
+      row.listing.store_id===identity.store_id && row.listing.item_id===identity.item_id &&
+      (row.performance_remark?.version??0)<=result.version ? {...row,performance_remark:result}:row),
+  }));
+  // Mark cached pages stale without issuing another GET on Save.
+  void queryClient.invalidateQueries({queryKey:["np-performance","page"],refetchType:"none"});
+  return result;
 }

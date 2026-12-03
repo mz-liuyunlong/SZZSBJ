@@ -33,6 +33,8 @@ import {
 import { riskNames, statusNames } from "../approvalTypes";
 import { WfsCaseApprovalDetail } from "./WfsCaseApprovalDetail";
 import BusinessApprovalDetail from "./BusinessApprovalDetail";
+import PurchaseApprovalDecisionDrawer from "./PurchaseApprovalDecisionDrawer";
+import { evaluationReviewIdentity, reviewPresentation, verifiedReviewPreload } from "../evaluationReviewPresentation";
 
 type ReviewAction = Decision | "resubmit";
 
@@ -89,8 +91,11 @@ function ApprovalDetailDrawerInner({
   const [identityConfirmed, setIdentityConfirmed] = useState(false);
   const [messageApi, holder] = message.useMessage();
 
+  // Normal detail opens use the already-authorized current-page payload,
+  // exactly like purchase. Direct table decisions retain their fresh read.
+  const cachedReview = reviewOnly ? undefined : verifiedReviewPreload(selected);
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || cachedReview) return;
     let live = true;
     const fetcher = selected.case_review
       ? fetchWfsCaseReviewDetail(selected.id)
@@ -106,9 +111,17 @@ function ApprovalDetailDrawerInner({
       if (live) setLoading(false);
     });
     return () => { live = false; };
-  }, [selected, messageApi]);
+  }, [selected, messageApi, cachedReview]);
 
-  const shown = detail?.id === selected?.id ? detail : undefined;
+  const isEvaluationReview = selected?.approval_type === "new_product_evaluation_review";
+  const candidate = cachedReview?.detail ?? detail;
+  const shown = candidate?.id === selected?.id && (!isEvaluationReview ||
+    (candidate?.approval_type === selected?.approval_type && candidate?.source_account_ref === selected?.source_account_ref &&
+      candidate?.business_ref === selected?.business_ref && Boolean(evaluationReviewIdentity(candidate)))) ? candidate : undefined;
+  // NP_REVIEW_SHARED_DRAWER_FAST_OPEN_V2: mount the same shell from the authorized list row.
+  // Only the verified detail may enable review actions or supply snapshot evidence.
+  const reviewView = isEvaluationReview && selected ? reviewPresentation(shown ?? selected, selected) : undefined;
+  const reviewDetailState = shown ? 'ready' : failedDetailId === selected?.id || detail ? 'error' : 'loading';
   const mayApprove = Boolean(
     shown && !shown.requires_verification && (shown.status === "submitted" || (shown.case_review && shown.status === "info_required")) &&
     shown.can_review && !shown.data_changed &&
@@ -197,15 +210,15 @@ function ApprovalDetailDrawerInner({
   return <>
     {holder}
     <Drawer
-      className="approval-review-drawer"
+      className={isEvaluationReview ? undefined : "approval-review-drawer"}
       title={null}
       closable={false}
       open={Boolean(selected) && !reviewOnly}
-      width={1040}
+      width={isEvaluationReview ? "min(1120px, 96vw)" : 1040}
       destroyOnHidden
       onClose={onClose}
       styles={{ header: { display: "none" }, body: { padding: 0, overflow: "hidden" }, footer: { padding: 0 } }}
-      footer={shown ? <div className="approval-review__footer">
+      footer={shown && !isEvaluationReview ? <div className="approval-review__footer">
         <div className="approval-review__footer-context">
           <strong>{shown.title}</strong>
           <span>{`申请人 ${shown.applicant_name || "申请人待核实"} · ${timeText(shown.submitted_at)}`}</span>
@@ -222,7 +235,13 @@ function ApprovalDetailDrawerInner({
         </Space>
       </div> : undefined}
     >
-      <div className="approval-review__shell">
+      {isEvaluationReview ? <div className="approval-demo approval-demo--purchase">
+        {selected && reviewView ? <PurchaseApprovalDecisionDrawer record={shown ?? selected} seed={reviewView.seed}
+          profile={reviewView.profile} reviewDetail={shown} evaluationIdentity={evaluationReviewIdentity(shown)}
+          preloadedRead={cachedReview?.read}
+          detailState={reviewDetailState}
+          onClose={onClose} onAction={mayApprove ? (_item,next) => openAction(next === 'approve' ? 'approved' : 'rejected') : undefined}/> : null}
+      </div> : <div className="approval-review__shell">
         <header className="approval-review__header">
           <div className="approval-review__header-main">
             <div className="approval-review__tags">
@@ -253,7 +272,7 @@ function ApprovalDetailDrawerInner({
               <div className="approval-review__generic"><BusinessApprovalDetail detail={shown} /></div>}
           </> : null}
         </div>
-      </div>
+      </div>}
     </Drawer>
 
     <Modal

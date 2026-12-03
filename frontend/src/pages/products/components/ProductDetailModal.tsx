@@ -1,4 +1,4 @@
-import { Button, Modal, Progress, Tag, Typography } from "antd";
+import { Button, Image, Modal, Progress, Tag, Typography } from "antd";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ProductManagementRow } from "@/pages/products/productManagementTypes";
 
@@ -26,11 +26,19 @@ const getDetailImageUrl = (row: ProductManagementRow) => {
   return isDisplayableImageUrl(candidate) ? candidate : null;
 };
 
-const renderDetailProductImage = (row: ProductManagementRow) => {
+const renderDetailProductImage = (row: ProductManagementRow, onPreview: () => void) => {
   const imageUrl = getDetailImageUrl(row);
 
   return (
-    <div className="product-detail-modal__cover-media">
+    <button
+      type="button"
+      className="product-detail-modal__cover-media"
+      disabled={!imageUrl}
+      aria-label="放大产品主图"
+      title={imageUrl ? "点击放大" : undefined}
+      style={{ border: 0, padding: 0, background: "transparent", cursor: imageUrl ? "zoom-in" : "default" }}
+      onClick={onPreview}
+    >
       {imageUrl ? (
         <img
           className="product-detail-modal__cover-img"
@@ -53,7 +61,7 @@ const renderDetailProductImage = (row: ProductManagementRow) => {
       >
         暂无图片
       </span>
-    </div>
+    </button>
   );
 };
 
@@ -155,7 +163,23 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
     ? sectionOverride.section
     : "basic";
 
+  const [imagePreview, setImagePreview] = useState<{ rowId: string; index: number }>();
+  const coverUrl = row ? getDetailImageUrl(row) : null;
+  const galleryUrls = row?.images ?? [];
+  const coverIsSeparate = coverUrl !== null && !galleryUrls.includes(coverUrl);
+  const previewUrls = coverIsSeparate && coverUrl ? [coverUrl, ...galleryUrls] : galleryUrls;
+  const coverIndex = coverUrl ? previewUrls.indexOf(coverUrl) : -1;
+  const galleryOffset = coverIsSeparate ? 1 : 0;
+  const previewOpen = Boolean(row && imagePreview?.rowId === row.id);
+
+  const openPreview = (index: number) => {
+    if (row && index >= 0 && index < previewUrls.length) {
+      setImagePreview({ rowId: row.id, index });
+    }
+  };
+
   const closeModal = () => {
+    setImagePreview(undefined);
     setSectionOverride(undefined);
     onClose();
   };
@@ -169,9 +193,16 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
           <div className="product-management__image-gallery">
             {row.images.map((url, index) => (
               <div key={`${row.id}-${index}`} className="product-management__image-card">
-                <div className="product-management__image-thumb">
+                <button
+                  type="button"
+                  className="product-management__image-thumb"
+                  aria-label={`放大产品图片 ${index + 1}`}
+                  title="点击放大"
+                  style={{ border: 0, padding: 0, cursor: "zoom-in" }}
+                  onClick={() => openPreview(index + galleryOffset)}
+                >
                   <img src={url} alt={`产品图片 ${index + 1}`} />
-                </div>
+                </button>
                 <Typography.Text strong>{index === 0 ? "主图" : `图片 ${index + 1}`}</Typography.Text>
               </div>
             ))}
@@ -284,6 +315,7 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
   };
 
   return (
+    <>
     <Modal
       className="product-management__detail-modal"
       title="产品详情"
@@ -291,6 +323,7 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
       width={1050}
       centered
       destroyOnHidden
+      keyboard={!previewOpen}
       footer={row ? (
         <div className="product-management__detail-footer">
           <Button type="primary" onClick={closeModal}>关闭</Button>
@@ -303,7 +336,7 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
           <div className="product-management__detail-layout">
             <aside className="product-management__detail-aside">
               <div className="product-management__detail-product-card">
-                <div className="product-management__detail-image-modern">{renderDetailProductImage(row)}</div>
+                <div className="product-management__detail-image-modern">{renderDetailProductImage(row, () => openPreview(coverIndex))}</div>
                 <div className="product-management__detail-progress-box">
                   <div><span>基础资料完整度</span><b>{row.dataCompleteness ?? "-"}{row.dataCompleteness === null ? "" : "%"}</b></div>
                   <Progress percent={normalizeDetailPercent(row.dataCompleteness)} showInfo={false} size="small" />
@@ -327,6 +360,21 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
         </div>
       )}
     </Modal>
+    {row && previewOpen && imagePreview && (
+      <Image.PreviewGroup
+        items={previewUrls.map((src) => ({ src, referrerPolicy: "no-referrer" }))}
+        preview={{
+          visible: true,
+          current: imagePreview.index,
+          getContainer: () => document.body,
+          onVisibleChange: (visible) => {
+            if (!visible) setImagePreview(undefined);
+          },
+          onChange: (index) => setImagePreview({ rowId: row.id, index }),
+        }}
+      />
+    )}
+    </>
   );
 }
 

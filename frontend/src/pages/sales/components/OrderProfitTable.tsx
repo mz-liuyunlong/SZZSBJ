@@ -172,7 +172,7 @@ function createColumns(
   currency: OrderProfitCurrency,
 ): ProColumns<OrderProfitRow>[] {
   return [
-    { title: "图片", key: "image", width: 72, fixed: "left", render: () => <ImageCell label="订单利润商品图片占位" /> },
+    { title: "图片", key: "image", width: 72, fixed: "left", render: (_, row) => <ImageCell image={row.pictureUrl ?? undefined} label={`订单利润商品图片：${row.productName}`} /> },
     {
       title: "商品ID/品名",
       key: "productIdName",

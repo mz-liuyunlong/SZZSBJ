@@ -10,9 +10,9 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from app.core.api import SuccessEnvelope, success_response
+from app.core.api import ApiError, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import is_approval_admin
+from app.core.permissions import has_permission, is_approval_admin, require_permission
 from app.db.session import get_db_session
 
 from .evaluation_schemas import (
@@ -21,6 +21,7 @@ from .evaluation_schemas import (
     EvaluationReviewRequest,
 )
 from .read_source import get_new_product_read_session, require_new_product_scope
+from .remark_schemas import PerformanceRemarkRead, PerformanceRemarkWrite
 from .schemas import (
     AssessmentPurchaseWrite,
     AssessmentWrite,
@@ -32,6 +33,7 @@ from .schemas import (
     RuleApply,
     RulePreview,
     ScoreCorrectionWrite,
+    TrackingReplenishmentWrite,
     TrackingWrite,
 )
 from .service import NewProductService
@@ -100,7 +102,6 @@ def new_product_board_summary(
     accounts: Scope,
     source: Source,
 ):
-    from app.core.api import ApiError
 
     from .performance_list_scope import board_summary
 
@@ -159,7 +160,6 @@ def tracking_listings(
     start_date: Annotated[date | None, Query(alias="from")] = None,
     end_date: Annotated[date | None, Query(alias="to")] = None,
 ):
-    from app.core.api import ApiError
 
     from .tracking_read import detail_list
 
@@ -198,7 +198,7 @@ def listings(
     request: Request,
     query: Annotated[ListingQuery, Query()],
     db: DB,
-    _: Read,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -208,10 +208,34 @@ def listings(
     from .evaluation_workflow import decorate_page
 
     data = decorate_page(db, data)
+    if has_permission(principal, "page:products:new-product-analysis:view"):
+        from .remark_service import attach_page
+
+        data = attach_page(db, data, accounts)
     return success_response(
         request,
         data=data,
         meta={"source": "listing-management", "tag": "小批量测品", "page_size": query.page_size},
+    )
+
+
+@router.put("/performance/remark", response_model=SuccessEnvelope[PerformanceRemarkRead, dict])
+def save_performance_remark(
+    request: Request,
+    payload: PerformanceRemarkWrite,
+    db: DB,
+    principal: Annotated[
+        Principal, Depends(require_permission("page:products:new-product-analysis:view"))
+    ],
+    accounts: Scope,
+    source: Source,
+):
+    from .remark_service import save
+
+    return success_response(
+        request,
+        data=save(db, source, accounts, payload, principal.user_id, get_request_id(request)),
+        meta={"source": "manual_new_product_performance_remarks"},
     )
 
 
@@ -430,6 +454,27 @@ def save_operator_score_correction(
         data=NewProductService(db, read_session=source).save_score_correction(
             accounts, payload, principal.user_id
         ),
+        meta={"source": "database"},
+    )
+
+
+# NP_TRACKING_OPTIONAL_REPLENISHMENT_V1: separate post-success procurement.
+@router.post("/tracking/replenishment", response_model=SuccessEnvelope[dict, dict])
+def submit_tracking_replenishment(
+    request: Request,
+    payload: TrackingReplenishmentWrite,
+    db: DB,
+    principal: PurchaseRequester,
+    accounts: Scope,
+    source: Source,
+):
+    from .replenishment import submit
+
+    # Same submission access as initial purchase: authenticated and account-scoped.
+    # The service still validates the exact Listing, result, version and pending requests.
+    return success_response(
+        request,
+        data=submit(db, source, accounts, payload, principal.user_id),
         meta={"source": "database"},
     )
 

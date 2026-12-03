@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -21,6 +22,7 @@ class Strict(BaseModel):
 
 
 class ListingQuery(Strict):
+    elapsed_days_order: Literal["asc", "desc"] | None = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=200)
     store_id: str = Field(default="", max_length=128)
@@ -133,6 +135,27 @@ class TrackingWrite(Identity):
         if len("".join(trimmed.split())) < 10:
             raise ValueError("复盘说明 / 判定依据至少填写10个字")
         return trimmed
+
+
+class TrackingReplenishmentWrite(Identity):
+    request_id: UUID
+    requested_qty: int = Field(ge=1, le=100000)
+    reason: str = Field(min_length=1, max_length=4000)
+    tracking_reason: str | None = Field(default=None, max_length=4000)
+    tracking_version: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_submission(self):
+        self.reason = self.reason.strip()
+        if not self.reason:
+            raise ValueError("采购备注不能为空")
+        if (self.tracking_reason is None) != (self.tracking_version is None):
+            raise ValueError("打品确认说明和版本必须同时提供")
+        if self.tracking_reason is not None:
+            self.tracking_reason = self.tracking_reason.strip()
+            if len("".join(self.tracking_reason.split())) < 10:
+                raise ValueError("复盘说明至少10个非空白字符")
+        return self
 
 
 class AssessmentWrite(Identity):

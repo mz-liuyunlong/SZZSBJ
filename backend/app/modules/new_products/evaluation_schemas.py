@@ -33,5 +33,11 @@ class EvaluationReviewRequest(Identity):
 
 class EvaluationReviewDecision(Strict):
     decision: Literal["approved", "rejected"]
-    reason: str = Field(min_length=5, max_length=4000)
+    reason: str = Field(default="", max_length=4000)
     expected_version: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def rejection_reason_required(self):
+        if self.decision == "rejected" and len(self.reason.strip()) < 5:
+            raise ValueError("驳回原因至少5个字符")
+        return self

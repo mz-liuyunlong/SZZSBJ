@@ -19,3 +19,23 @@ describe("tracking review reason", () => {
     expect(source).toContain('reviewReadOnly ? "仅供查看" : `');
   });
 });
+
+// NP_TRACKING_INDEPENDENT_RESULT_V1
+it("allows all four outcomes to save independently of purchase", () => {
+  expect(source).toContain('!reviewReadOnly && ["打品成功","继续观察","需要优化","打品失败"].includes(trackingChosenResult)');
+  expect(source).toContain('打品成功已确认，本次未申请采购');
+  expect(source).not.toContain('打品结果已保存，请填写采购数量及备注');
+  expect(source).toContain('const [applyPurchase,setApplyPurchase]=useState(false)');
+  expect(source).toContain('同时提交采购申请');
+  expect(source).toContain('确认结果并申请采购');
+  expect(source).toContain('提交采购申请');
+  expect(source).toContain('成功或失败已锁定，不能修改');
+});
+
+it("treats a refresh error after a saved result as a refresh failure", () => {
+  const block = source.slice(source.indexOf('const saveReview=async'), source.indexOf('const calculateGrade=async'));
+  expect(block).toContain('await saveNewProductTrackingDecision(');
+  expect(block).toContain('close();');
+  expect(block).toContain('打品结果已保存，列表刷新失败，请刷新列表');
+  expect(block).not.toContain('submitNewProductPurchase(');
+});

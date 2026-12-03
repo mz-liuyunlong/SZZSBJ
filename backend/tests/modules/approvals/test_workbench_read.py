@@ -1,5 +1,5 @@
 from app.modules.approvals.schemas import ApprovalQuery
-from app.modules.approvals.workbench_purchase_read import _page_sql
+from app.modules.approvals.workbench_purchase_read import _display_owner, _page_sql
 from app.modules.approvals.workbench_read import _clearance_match, _merge_page
 from app.modules.new_products.testing_profit import _ADS_SQL, _DAILY_SQL
 
@@ -49,3 +49,69 @@ def test_exact_filters_and_per_identity_profit_cutoff():
     for stmt in (_DAILY_SQL, _ADS_SQL):
         sql = _page_sql(stmt).text
         assert "w.cutoff" in sql and ":cutoff" not in sql and "cutoff date" in sql
+
+
+def test_purchase_display_owner_prefers_recorded_and_scoped_listing():
+    assert _display_owner("Recorded", "Current", "Catalog") == "Recorded"
+    for empty in (None, "", " ", "-", "—", "未分配", "负责人待确认"):
+        assert _display_owner(empty, "Current", "Catalog") == "Current"
+        assert _display_owner(empty, None, "Catalog") == "Catalog"
+        assert _display_owner(empty, None, None) == empty
+
+
+def test_purchase_catalog_matches_canonical_page_permission(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.api import ApiError, ErrorCode
+    from app.modules.approvals import workbench_purchase_read as mod
+
+    account, sku = "account-a", "SKU-1"
+    keys = {(account, sku)}
+    calls = []
+
+    class FakeService:
+        def __init__(self, session):
+            pass
+
+        def list_skus(self, query, accounts, *, include_costs):
+            calls.append((accounts, include_costs))
+            rows = [
+                SimpleNamespace(
+                    source_account_ref=account,
+                    sku=sku,
+                    owner_name="Owner",
+                    purchase_cost_cny="12.34",
+                ),
+                SimpleNamespace(
+                    source_account_ref="account-b",
+                    sku=sku,
+                    owner_name="Other",
+                    purchase_cost_cny="99.99",
+                ),
+            ]
+            return SimpleNamespace(items=rows), len(rows), None, None
+
+    monkeypatch.setattr(mod, "ProductManagementService", FakeService)
+    monkeypatch.setattr(mod, "get_product_scope_provider", lambda: None)
+    monkeypatch.setattr(mod, "require_product_scope", lambda principal, provider: None)
+    page = "page:products:product-management:view"
+    field = mod.PURCHASE_COST_PERMISSION
+    scope = frozenset({account})
+
+    def read(*permissions):
+        return mod._catalog(None, SimpleNamespace(permissions=permissions), scope, keys)
+
+    assert read("page:data-center:approval-workspace:view") == {}
+    assert read("products:read", field) == {}
+    assert calls == []
+    assert read(page) == {(account, sku): ("Owner", None)}
+    assert read(page, field) == {(account, sku): ("Owner", "12.34")}
+    assert read("*") == {(account, sku): ("Owner", "12.34")}
+    assert calls == [(scope, False), (scope, True), (scope, True)]
+
+    def deny_scope(principal, provider):
+        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
+
+    monkeypatch.setattr(mod, "require_product_scope", deny_scope)
+    assert read(page, field) == {}
+    assert len(calls) == 3

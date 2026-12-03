@@ -91,6 +91,9 @@ def test_tracking_list_date_range_is_scoped_before_counts(monkeypatch):
 
 
 def test_tracking_list_fetches_only_page_identities(monkeypatch):
+    from app.modules.new_products import replenishment
+
+    monkeypatch.setattr(replenishment, "latest_for_keys", lambda *a: {})
     from app.modules.new_products import evaluation_workflow
 
     rows = [_row(str(i), "打品成功") for i in range(82)]

@@ -44,7 +44,14 @@ _DETAIL_SUMS = (
     "first_leg_cost_total_usd",
     "storage_fee_total_amount",
 )
-_DETAIL_FIRST = ("business_timezone", "local_sku", "local_name", "title", "calc_version")
+_DETAIL_FIRST = (
+    "business_timezone",
+    "local_sku",
+    "local_name",
+    "title",
+    "calc_version",
+    "picture_url",
+)
 _LISTS = ("store_id", "store_name", "owner_ref", "msku")
 _WEIGHTED = {
     "return_rate_30d": "sales_qty",

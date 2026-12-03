@@ -576,6 +576,7 @@ class OrderProfitService:
             owner_refs=_string_list(getattr(row, "owner_refs_json", [])),
             mskus=_string_list(getattr(row, "mskus_json", [])),
             product_name=getattr(row, "product_name", None),
+            picture_url=getattr(row, "picture_url", None),
             store_count=row.store_count,
             item_count=row.item_count,
             sales_qty=_decimal(row.sales_qty),

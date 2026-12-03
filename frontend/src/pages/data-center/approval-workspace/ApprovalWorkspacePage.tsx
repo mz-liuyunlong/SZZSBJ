@@ -50,6 +50,7 @@ const defaultFilters: ApprovalFilters = {
  tab: "pending", view: "mine", page: 1, page_size: 50,
 };
 const defaultWidths: Record<string, number> = {
+ reviewProduct: 200, reviewStoreOwner: 190, reviewSource: 130, reviewReason: 300,
    title: 280, approval_type: 138, business_ref: 200, follow_log: 300, risk_level: 110, amount: 128,
  case_opened_at: 165, follow_count: 105,
  applicant_id: 135, submitted_at: 173, status: 120, action: 94,
@@ -170,7 +171,17 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
    setDemoActionError(false);
   });
   if (demoColumns) return demoColumns;
+  const reviewClipped = {display:"block",width:"100%",minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"} as const;
+  const reviewStacked = (main: string, secondary: string) => <div style={{width:"100%",minWidth:0,overflow:"hidden"}}>
+    <Tooltip title={main}><strong style={reviewClipped}>{main}</strong></Tooltip>
+    <Tooltip title={secondary}><small style={reviewClipped}>{secondary}</small></Tooltip>
+  </div>;
+  // NP_REVIEW_TABLE_FIELDS_20261203: only the newProduct category uses these keys.
   const map: Record<string, ProColumns<ApprovalItem>> = {
+   reviewProduct: { key:"reviewProduct", render:(_,r) => reviewStacked(r.review_details?.sku || "—", r.review_details?.product_name || "商品待关联") },
+   reviewStoreOwner: { key:"reviewStoreOwner", render:(_,r) => reviewStacked(r.review_details?.store_name || "—", r.review_details?.owner_name || "—") },
+   reviewSource: { key:"reviewSource", render:(_,r) => <span>{r.review_details?.application_source === "operator" ? "运营主动申请" : "来源待确认"}</span> },
+   reviewReason: { key:"reviewReason", render:(_,row) => <Tooltip title={<span style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{row.reason || "暂无申请说明"}</span>}><span style={{display:"-webkit-box",WebkitBoxOrient:"vertical",WebkitLineClamp:2,overflow:"hidden",overflowWrap:"anywhere"}}>{row.reason || "—"}</span></Tooltip> },
    approval_type: { key:"approval_type", render:(_,r) => <div className="approval-list__type"><span className={`approval-list__category approval-list__category--${r.approval_type === "wfs_case_abandon" ? "wfs" : "other"}`}>{approvalBusinessLabel(r.approval_type)}</span><span className="approval-list__reference" title={r.id}>{r.id.slice(0,8)}</span></div> },
    business_ref: { key:"business_ref", render:(_,r) => <Tooltip title={r.business_ref}><span className="approval-list__single-line">{r.business_ref || "—"}</span></Tooltip> },
    title: { key:"title", dataIndex:"title", render:(_,row) => <div className="approval-list__subject">
