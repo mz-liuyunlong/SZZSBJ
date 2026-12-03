@@ -109,18 +109,18 @@ def test_local_warehouses_are_undeleted_type_1_rows_of_the_latest_list():
     run_id = uuid4()
     rows = [
         SimpleNamespace(
-            source_warehouse_id="27645", warehouse_type="1", payload_json={"is_delete": 0}
+            source_warehouse_id="90001", warehouse_type="1", payload_json={"is_delete": 0}
         ),
         SimpleNamespace(source_warehouse_id="16168", warehouse_type="1", payload_json={}),
         SimpleNamespace(
-            source_warehouse_id="26724", warehouse_type="1", payload_json={"is_delete": 1}
+            source_warehouse_id="90002", warehouse_type="1", payload_json={"is_delete": 1}
         ),
         SimpleNamespace(
             source_warehouse_id="900", warehouse_type="3", payload_json={"is_delete": 0}
         ),
     ]
     session.scalars.side_effect = [MagicMock(first=MagicMock(return_value=run_id)), rows]
-    assert local_warehouse_ids(session, "account") == ("16168", "27645")
+    assert local_warehouse_ids(session, "account") == ("16168", "90001")
 
 
 def test_local_warehouses_empty_without_a_successful_list():
@@ -160,7 +160,7 @@ def _stub_pages(handler):
 def test_execute_pulls_every_local_warehouse_then_auto_publishes(monkeypatch, interface_key):
     monkeypatch.setattr(module, "sleep", lambda _: None)
     monkeypatch.setattr(module, "utc_now", lambda: NOW)
-    monkeypatch.setattr(module, "local_warehouse_ids", lambda session, account: ("16168", "27645"))
+    monkeypatch.setattr(module, "local_warehouse_ids", lambda session, account: ("16168", "90001"))
     published = []
     monkeypatch.setattr(
         module, "publish_latest_inbound", lambda *args: published.append(args) or []
@@ -175,11 +175,11 @@ def test_execute_pulls_every_local_warehouse_then_auto_publishes(monkeypatch, in
 
     assert result.status == "succeeded"
     bodies = [c.kwargs["body"] for c in client.fetch_inbound_page.call_args_list]
-    assert [b["wids"] for b in bodies] == ["16168", "27645"]
+    assert [b["wids"] for b in bodies] == ["16168", "90001"]
     if interface_key == "domesticBatchDetailList":
         assert all(b["show_zero_stock"] == 1 for b in bodies)
     assert [w.ordinal for w in works] == [1, 2]
-    assert [w.wids for w in works] == ["16168", "27645"]
+    assert [w.wids for w in works] == ["16168", "90001"]
     assert len(published) == 1 and published[0][1:] == (run.id, "account", "Asia/Shanghai")
 
 
@@ -198,7 +198,7 @@ def test_execute_without_local_warehouses_fails_before_any_request(monkeypatch):
 def test_one_warehouse_failing_fails_the_whole_run_and_skips_publish(monkeypatch):
     monkeypatch.setattr(module, "sleep", lambda _: None)
     monkeypatch.setattr(module, "utc_now", lambda: NOW)
-    monkeypatch.setattr(module, "local_warehouse_ids", lambda session, account: ("16168", "27645"))
+    monkeypatch.setattr(module, "local_warehouse_ids", lambda session, account: ("16168", "90001"))
     published = []
     monkeypatch.setattr(module, "publish_latest_inbound", lambda *a: published.append(a))
     client = _page_client()
@@ -251,11 +251,11 @@ def _plan(monkeypatch, batch, statement, batch_wh, statement_wh):
 def test_plan_pairs_latest_runs_and_intersects_their_warehouses(monkeypatch):
     batch = _sync_run(auto.BATCH_INTERFACE, NOW)
     statement = _sync_run(auto.STATEMENT_INTERFACE, NOW - timedelta(minutes=5))
-    _plan(monkeypatch, batch, statement, {"16168", "27645"}, {"16168", "27645", "1"})
+    _plan(monkeypatch, batch, statement, {"16168", "90001"}, {"16168", "90001", "1"})
     assert auto.plan_inbound_publication(MagicMock(), "account") == (
         batch,
         statement,
-        ["16168", "27645"],
+        ["16168", "90001"],
     )
 
 
@@ -283,7 +283,7 @@ def _publish_setup(monkeypatch, fail_warehouse=None):
     monkeypatch.setattr(
         auto,
         "plan_inbound_publication",
-        lambda s, a: (batch, statement, ["16168", "27645", "30000"]),
+        lambda s, a: (batch, statement, ["16168", "90001", "90003"]),
     )
     unchanged = SimpleNamespace(batch_run_id=batch.id, statement_run_ids=[str(statement.id)])
     session = MagicMock()
@@ -320,10 +320,10 @@ def test_publish_changed_warehouses_together_and_skip_unchanged(monkeypatch):
 
     assert [(o.warehouse_id, o.status, o.code) for o in outcomes] == [
         ("16168", "unchanged", "INBOUND_AUTO_UNCHANGED"),
-        ("27645", "published", "INBOUND_AUTO_PUBLISHED"),
-        ("30000", "published", "INBOUND_AUTO_PUBLISHED"),
+        ("90001", "published", "INBOUND_AUTO_PUBLISHED"),
+        ("90003", "published", "INBOUND_AUTO_PUBLISHED"),
     ]
-    assert [c["warehouse"] for c in calls] == ["27645", "30000"]
+    assert [c["warehouse"] for c in calls] == ["90001", "90003"]
     assert all(c["commit"] is False for c in calls)
     assert calls[0]["batch_run_id"] == batch.id
     assert calls[0]["statement_run_ids"] == [statement.id]
@@ -336,14 +336,14 @@ def test_publish_changed_warehouses_together_and_skip_unchanged(monkeypatch):
 
 
 def test_one_warehouse_failing_rolls_back_every_warehouse(monkeypatch):
-    session, outcomes, calls, events, _, _, _ = _publish_setup(monkeypatch, fail_warehouse="30000")
+    session, outcomes, calls, events, _, _, _ = _publish_setup(monkeypatch, fail_warehouse="90003")
 
     assert [(o.warehouse_id, o.status, o.code) for o in outcomes] == [
         ("16168", "unchanged", "INBOUND_AUTO_UNCHANGED"),
-        ("27645", "rolled_back", "INBOUND_AUTO_ROLLED_BACK"),
-        ("30000", "failed", "INBOUND_ZERO_STOCK_SNAPSHOT_REQUIRED"),
+        ("90001", "rolled_back", "INBOUND_AUTO_ROLLED_BACK"),
+        ("90003", "failed", "INBOUND_ZERO_STOCK_SNAPSHOT_REQUIRED"),
     ]
-    assert [c["warehouse"] for c in calls] == ["27645", "30000"]
+    assert [c["warehouse"] for c in calls] == ["90001", "90003"]
     session.rollback.assert_called_once()
     assert all(e.safe_details["publication_id"] is None for e in events)
     # Only the events are committed; no board version is.
@@ -351,13 +351,13 @@ def test_one_warehouse_failing_rolls_back_every_warehouse(monkeypatch):
 
 
 def test_first_warehouse_failing_stops_before_the_rest(monkeypatch):
-    session, outcomes, calls, _, _, _, _ = _publish_setup(monkeypatch, fail_warehouse="27645")
+    session, outcomes, calls, _, _, _, _ = _publish_setup(monkeypatch, fail_warehouse="90001")
 
-    assert [c["warehouse"] for c in calls] == ["27645"]
+    assert [c["warehouse"] for c in calls] == ["90001"]
     assert [(o.warehouse_id, o.status) for o in outcomes] == [
         ("16168", "unchanged"),
-        ("27645", "failed"),
-        ("30000", "rolled_back"),
+        ("90001", "failed"),
+        ("90003", "rolled_back"),
     ]
     session.rollback.assert_called_once()
 
