@@ -197,7 +197,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T04.04 动作/渠道/模板组件注册 — PLANNED；交付/验收：capability descriptors、配置 schema、未知插件 fail closed；A25组件
 
 ### T05 业务数据读取（0/4）
-- [ ] T05.01 provider SDK 与只读查询 — IN_PROGRESS；已实现获批 catalog 的 scan/get、同一只读快照跨页扫描、字段/身份权限和输出契约校验；history/change/aggregate/resolve 与正式源注册尚未实现，暂不勾选
+- [ ] T05.01 provider SDK 与只读查询 — IN_PROGRESS；已实现获批 catalog 的 scan/get/history、同一只读快照跨页扫描、字段/身份权限和输出契约校验；change/aggregate/resolve 与正式源注册尚未实现，暂不勾选
 - [ ] T05.02 首个真实只读源 — TESTING；负责人已批准 B01 四组字段仅供隔离只读试算，固定 Listing MART 适配器和隔离 PostgreSQL 查询已实现；仍需 T05.01 SDK、T04.03 注册及规则试算验收，不把首次读取当作完整源接入
 - [ ] T05.03 数据质量与一致读 — PLANNED；交付/验收：freshness、source revision、缺失/迟到、snapshot/cohort；A03/A22/A29
 - [ ] T05.04 跨源 join/aggregate 与影响定位 — PLANNED；交付/验收：依赖索引、逆向 key、基数、有限重扫、时间依赖；A04/A30组件
@@ -464,4 +464,6 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 
 ## 53. 通用获批源只读 SDK（2026-12-03）
 
-`automation/provider_sdk.py` 仅从已核验的 `CatalogSnapshot` 选择固定代码绑定的 adapter。`scan`、`get_by_keys` 和 `scan_snapshot` 逐次复核自动化预览动作、来源账号及所有返回字段（含内部身份、范围、revision 和 as_of）的现有 IAM 权限；请求不能提供 SQL、表名或动态模块。PostgreSQL 事务设为 `REPEATABLE READ, READ ONLY`，按 manifest 设置语句超时并始终 rollback；跨页扫描在同一事务内执行，超页、超总数、重复或乱序键、越账号/越字段返回、无进展游标均拒绝。未声明的能力返回 `UNSUPPORTED_CAPABILITY`，未实现 history/change/aggregate/resolve 不伪装成已接入。合成获批源在独立 PostgreSQL 测试验证只读拒写、权限传递和跨页一致性；自动化套件 `185 passed / 0 skipped`。后端全量在最终取键顺序补丁前 `4362 passed / 530 skipped / 4 warnings`；最终定向套件已复测通过。B01 Listing 尚无权威 source revision，仍是受控本地预览，不得借 SDK 将它标记为正式 approved manifest 或开放真实通知。T05.01 继续 IN_PROGRESS；T05.02 继续 TESTING。后端全量、CI 状态以后续执行结果为准。
+`automation/provider_sdk.py` 仅从已核验的 `CatalogSnapshot` 选择固定代码绑定的 adapter。`scan`、`get_by_keys` 和 `scan_snapshot` 逐次复核自动化预览动作、来源账号及所有返回字段（含内部身份、范围、revision 和 as_of）的现有 IAM 权限；请求不能提供 SQL、表名或动态模块。PostgreSQL 事务设为 `REPEATABLE READ, READ ONLY`，按 manifest 设置语句超时并始终 rollback；跨页扫描在同一事务内执行，超页、超总数、重复或乱序键、越账号/越字段返回、无进展游标均拒绝。未声明的能力返回 `UNSUPPORTED_CAPABILITY`，未实现 change/aggregate/resolve 不伪装成已接入。合成获批源在独立 PostgreSQL 测试验证只读拒写、权限传递和跨页一致性；自动化套件 `185 passed / 0 skipped`。后端全量在最终取键顺序补丁前 `4362 passed / 530 skipped / 4 warnings`；最终定向套件已复测通过。B01 Listing 尚无权威 source revision，仍是受控本地预览，不得借 SDK 将它标记为正式 approved manifest 或开放真实通知。T05.01 继续 IN_PROGRESS；T05.02 继续 TESTING。后端全量、CI 状态以后续执行结果为准。
+
+补充：`history_snapshot` 只在 manifest 声明 history 且配置窗口上限后可用，按源业务时区限制请求窗口，并分开传入历史窗口和运行快照时间；固定对象键允许多个观察版本，但拒绝重复 `(object_key, as_of, revision)`、越账号/越字段/越版本返回和截断。所有历史分页在同一个 `REPEATABLE READ, READ ONLY` 事务内，始终 rollback。隔离 PostgreSQL 自动化套件更新为 `188 passed / 0 skipped`，后端全量 `4362 passed / 533 skipped / 4 warnings`。历史业务日期过滤及参数化查询仍由获批固定 adapter 实现；当前没有真实历史源、自动通知或生产读取。 change cursor 必须先有获批的可重放源和 provider revision 比较规则，aggregate/resolve 还需已审核的聚合口径与人员/群权限契约；目前不能用字符串游标大小、页面数据或假接收对象补齐。

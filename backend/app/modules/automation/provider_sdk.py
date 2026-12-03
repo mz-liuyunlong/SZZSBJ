@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, TypeVar
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ from app.modules.automation.manifest import SourceManifest
 class SourceRecord:
     object_key: tuple[str, ...]
     scope_key: str
+    source_version: int
     source_revision: str
     as_of: datetime
     values: Mapping[str, object]
@@ -57,6 +59,20 @@ class ReadAdapter(Protocol):
         fields: frozenset[str],
         as_of: datetime,
     ) -> tuple[SourceRecord, ...]: ...
+
+    def history(
+        self,
+        session: Session,
+        *,
+        source_account_ref: str,
+        keys: tuple[tuple[str, ...], ...],
+        fields: frozenset[str],
+        snapshot_at: datetime,
+        start_at: datetime,
+        end_at: datetime,
+        cursor: str | None,
+        limit: int,
+    ) -> SourcePage: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +164,8 @@ class ProviderReader:
                 or not isinstance(record.values, Mapping)
                 or not isinstance(record.quality, str)
                 or not isinstance(record.tombstone, bool)
+                or type(record.source_version) is not int
+                or record.source_version != manifest.version
                 or not isinstance(record.source_revision, str)
                 or len(record.object_key) != len(manifest.identity)
                 or any(not isinstance(value, str) or not value for value in record.object_key)
@@ -269,6 +287,7 @@ class ProviderReader:
             )
             found: list[SourceRecord] = []
             seen: set[tuple[str, ...]] = set()
+            seen_cursors: set[str] = set()
             cursor: str | None = None
             while True:
                 remaining = max_records - len(found)
@@ -303,13 +322,14 @@ class ProviderReader:
                 if (
                     not isinstance(page.next_cursor, str)
                     or not page.next_cursor
-                    or page.next_cursor == cursor
+                    or page.next_cursor in seen_cursors
                     or len(page.next_cursor) > 256
                     or not page.records
                 ):
                     raise ContractError("SOURCE_CURSOR_INVALID")
                 if len(found) >= max_records:
                     raise ContractError("SOURCE_SCAN_LIMIT_EXCEEDED")
+                seen_cursors.add(page.next_cursor)
                 cursor = page.next_cursor
 
         return self._read(read, timeout_seconds=manifest.limits.timeout_seconds)
@@ -378,5 +398,118 @@ class ProviderReader:
             ):
                 raise ContractError("SOURCE_RECORD_CONTRACT_FAILED")
             return records
+
+        return self._read(read, timeout_seconds=manifest.limits.timeout_seconds)
+
+    def history_snapshot(
+        self,
+        *,
+        principal: Principal,
+        source_key: str,
+        version: int,
+        source_account_ref: str,
+        keys: tuple[tuple[str, ...], ...],
+        fields: frozenset[str],
+        snapshot_at: datetime,
+        start_at: datetime,
+        end_at: datetime,
+        max_records: int,
+    ) -> tuple[SourceRecord, ...]:
+        """Read bounded history in one snapshot; preserve distinct observed revisions."""
+        if not isinstance(fields, frozenset) or not all(isinstance(field, str) for field in fields):
+            raise ContractError("SOURCE_FIELD_NOT_ALLOWED")
+        manifest, binding, permissions = self._prepare(
+            source_key=source_key, version=version, capability="history", fields=fields
+        )
+        if (
+            not isinstance(start_at, datetime)
+            or start_at.tzinfo is None
+            or not isinstance(end_at, datetime)
+            or end_at.tzinfo is None
+            or not isinstance(snapshot_at, datetime)
+            or snapshot_at.tzinfo is None
+            or start_at >= end_at
+            or not isinstance(keys, tuple)
+            or not keys
+            or len(keys) > manifest.limits.max_page
+            or any(
+                not isinstance(key, tuple)
+                or len(key) != len(manifest.identity)
+                or any(not isinstance(value, str) or not value for value in key)
+                for key in keys
+            )
+            or len(set(keys)) != len(keys)
+            or type(max_records) is not int
+            or not 1 <= max_records <= manifest.limits.max_scan
+        ):
+            raise ContractError("INVALID_SOURCE_HISTORY_REQUEST")
+        local_zone = ZoneInfo(manifest.freshness.timezone)
+        business_days = (
+            end_at.astimezone(local_zone).date() - start_at.astimezone(local_zone).date()
+        ).days
+        if manifest.limits.history_days == 0 or business_days > manifest.limits.history_days:
+            raise ContractError("SOURCE_HISTORY_WINDOW_EXCEEDED")
+        history_method = getattr(binding.adapter, "history", None)
+        if not callable(history_method):
+            raise ContractError("ADAPTER_CAPABILITY_NOT_BOUND")
+
+        def read(session: Session) -> tuple[SourceRecord, ...]:
+            require_automation_access(
+                session=session,
+                principal=principal,
+                action="preview",
+                source_permission_key=binding.source_permission_key,
+                source_account_ref=source_account_ref,
+                field_permission_keys=permissions,
+            )
+            requested = set(keys)
+            found: list[SourceRecord] = []
+            seen: set[tuple[tuple[str, ...], datetime, str]] = set()
+            seen_cursors: set[str] = set()
+            cursor: str | None = None
+            while True:
+                page = history_method(
+                    session,
+                    source_account_ref=source_account_ref,
+                    keys=keys,
+                    fields=fields,
+                    snapshot_at=snapshot_at,
+                    start_at=start_at,
+                    end_at=end_at,
+                    cursor=cursor,
+                    limit=min(manifest.limits.max_page, max_records - len(found)),
+                )
+                if not isinstance(page, SourcePage):
+                    raise ContractError("SOURCE_PAGE_CONTRACT_FAILED")
+                if len(page.records) > min(manifest.limits.max_page, max_records - len(found)):
+                    raise ContractError("SOURCE_PAGE_LIMIT_EXCEEDED")
+                for record in page.records:
+                    self._validate_records(
+                        (record,),
+                        manifest=manifest,
+                        source_account_ref=source_account_ref,
+                        fields=fields,
+                        as_of=snapshot_at,
+                        limit=1,
+                    )
+                    identity = (record.object_key, record.as_of, record.source_revision)
+                    if record.object_key not in requested or identity in seen:
+                        raise ContractError("SOURCE_RECORD_CONTRACT_FAILED")
+                    seen.add(identity)
+                    found.append(record)
+                if page.next_cursor is None:
+                    return tuple(found)
+                if (
+                    not isinstance(page.next_cursor, str)
+                    or not page.next_cursor
+                    or page.next_cursor in seen_cursors
+                    or len(page.next_cursor) > 256
+                    or not page.records
+                ):
+                    raise ContractError("SOURCE_CURSOR_INVALID")
+                if len(found) >= max_records:
+                    raise ContractError("SOURCE_SCAN_LIMIT_EXCEEDED")
+                seen_cursors.add(page.next_cursor)
+                cursor = page.next_cursor
 
         return self._read(read, timeout_seconds=manifest.limits.timeout_seconds)

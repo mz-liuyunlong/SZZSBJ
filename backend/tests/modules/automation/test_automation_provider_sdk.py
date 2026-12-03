@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
@@ -27,7 +28,9 @@ _SOURCE = "synthetic.provider"
 _ACCOUNT = "synthetic-account"
 
 
-def _manifest(*, capabilities: list[str] | None = None) -> SourceManifest:
+def _manifest(
+    *, capabilities: list[str] | None = None, history_days: int = 0, max_scan: int = 2
+) -> SourceManifest:
     common = {
         "label": "Synthetic",
         "dictionary_ref": "synthetic-dictionary",
@@ -66,16 +69,21 @@ def _manifest(*, capabilities: list[str] | None = None) -> SourceManifest:
                 {"field_id": "metric", "type": "integer", **common},
             ],
             "freshness": {"max_age_seconds": 86400, "timezone": "UTC"},
-            "limits": {"max_page": 2, "max_scan": 2, "timeout_seconds": 3},
+            "limits": {
+                "max_page": 2,
+                "max_scan": max_scan,
+                "timeout_seconds": 3,
+                "history_days": history_days,
+            },
             "approval_ref": "synthetic-approval",
         }
     )
 
 
-def _reader(engine, adapter, *, capabilities=None) -> ProviderReader:
+def _reader(engine, adapter, *, capabilities=None, history_days=0, max_scan=2) -> ProviderReader:
     catalog = build_catalog_snapshot(
         [],
-        [_manifest(capabilities=capabilities)],
+        [_manifest(capabilities=capabilities, history_days=history_days, max_scan=max_scan)],
         implementation_allowlist={},
         adapter_allowlist=frozenset({"synthetic.adapter"}),
         verify_approval=lambda _entry: True,  # Test double, not a production approval.
@@ -87,12 +95,20 @@ def _reader(engine, adapter, *, capabilities=None) -> ProviderReader:
     )
 
 
-def _record(*, account: str = _ACCOUNT, key: str = "synthetic-object", fields=None) -> SourceRecord:
+def _record(
+    *,
+    account: str = _ACCOUNT,
+    key: str = "synthetic-object",
+    fields=None,
+    as_of: datetime = _NOW,
+    revision: str = "synthetic-revision",
+) -> SourceRecord:
     return SourceRecord(
         object_key=(key,),
         scope_key=account,
-        source_revision="synthetic-revision",
-        as_of=_NOW,
+        source_version=1,
+        source_revision=revision,
+        as_of=as_of,
         values=fields if fields is not None else {"metric": 1},
     )
 
@@ -259,6 +275,11 @@ def test_provider_rejects_cross_account_and_extra_field(monkeypatch: pytest.Monk
         with pytest.raises(ContractError, match="SOURCE_RECORD_CONTRACT_FAILED"):
             reader.scan(**args)
         Adapter.scan = lambda self, *_args, **_kwargs: SourcePage(
+            (replace(_record(), source_version=2),)
+        )
+        with pytest.raises(ContractError, match="SOURCE_RECORD_CONTRACT_FAILED"):
+            reader.scan(**args)
+        Adapter.scan = lambda self, *_args, **_kwargs: SourcePage(
             (_record(fields={"private_field": "secret"}),)
         )
         with pytest.raises(ContractError, match="SOURCE_RECORD_CONTRACT_FAILED"):
@@ -340,5 +361,117 @@ def test_snapshot_scan_uses_one_transaction_and_rejects_truncation(
         assert len(set(snapshots)) == 1
         with pytest.raises(ContractError, match="SOURCE_SCAN_LIMIT_EXCEEDED"):
             reader.scan_snapshot(**args, max_records=1)
+    finally:
+        engine.dispose()
+
+
+def test_history_snapshot_is_bounded_and_keeps_distinct_observations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _engine()
+    monkeypatch.setattr(
+        "app.modules.automation.provider_sdk.require_automation_access", lambda **_: None
+    )
+    first_at = datetime(2026, 1, 14, 12, tzinfo=UTC)
+    second_at = datetime(2026, 1, 14, 18, tzinfo=UTC)
+    start_at = datetime(2026, 1, 14, tzinfo=UTC)
+    observed_transactions: list[tuple[int, str]] = []
+
+    class Adapter:
+        def history(self, session, *, keys, cursor, limit, **_kwargs):
+            assert keys == (("synthetic-object",),)
+            assert session.scalar(text("SHOW transaction_read_only")) == "on"
+            observed_transactions.append(
+                (
+                    session.scalar(text("SELECT pg_backend_pid()")),
+                    session.scalar(text("SELECT txid_current_snapshot()")),
+                )
+            )
+            if cursor is None:
+                assert limit in {1, 2}
+                return SourcePage((_record(as_of=first_at),), "synthetic-history-next")
+            assert cursor == "synthetic-history-next" and limit == 1
+            return SourcePage((_record(as_of=second_at),))
+
+    try:
+        reader = _reader(engine, Adapter(), capabilities=["history"], history_days=1)
+        args = dict(
+            principal=Principal("synthetic-user", frozenset()),
+            source_key=_SOURCE,
+            version=1,
+            source_account_ref=_ACCOUNT,
+            keys=(("synthetic-object",),),
+            fields=frozenset({"metric"}),
+            snapshot_at=_NOW,
+            start_at=start_at,
+            end_at=_NOW,
+        )
+        rows = reader.history_snapshot(**args, max_records=2)
+        assert [row.as_of for row in rows] == [first_at, second_at]
+        assert len(set(observed_transactions)) == 1
+        with pytest.raises(ContractError, match="SOURCE_SCAN_LIMIT_EXCEEDED"):
+            reader.history_snapshot(**args, max_records=1)
+        with pytest.raises(ContractError, match="SOURCE_HISTORY_WINDOW_EXCEEDED"):
+            reader.history_snapshot(
+                **{**args, "start_at": datetime(2026, 1, 13, tzinfo=UTC)},
+                max_records=2,
+            )
+        with pytest.raises(ContractError, match="SOURCE_RECORD_CONTRACT_FAILED"):
+            reader.history_snapshot(**{**args, "snapshot_at": first_at}, max_records=2)
+    finally:
+        engine.dispose()
+
+
+def test_history_requires_declared_and_bound_capability() -> None:
+    engine = _engine()
+    args = dict(
+        principal=Principal("synthetic-user", frozenset()),
+        source_key=_SOURCE,
+        version=1,
+        source_account_ref=_ACCOUNT,
+        keys=(("synthetic-object",),),
+        fields=frozenset({"metric"}),
+        snapshot_at=_NOW,
+        start_at=datetime(2026, 1, 14, tzinfo=UTC),
+        end_at=_NOW,
+        max_records=1,
+    )
+    try:
+        with pytest.raises(ContractError, match="UNSUPPORTED_CAPABILITY"):
+            _reader(engine, Mock()).history_snapshot(**args)
+        with pytest.raises(ContractError, match="ADAPTER_CAPABILITY_NOT_BOUND"):
+            _reader(engine, object(), capabilities=["history"], history_days=1).history_snapshot(
+                **args
+            )
+    finally:
+        engine.dispose()
+
+
+def test_snapshot_scan_rejects_cursor_cycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _engine()
+    monkeypatch.setattr(
+        "app.modules.automation.provider_sdk.require_automation_access", lambda **_: None
+    )
+
+    class Adapter:
+        def scan(self, _session, *, cursor, **_kwargs):
+            if cursor is None:
+                return SourcePage((_record(key="synthetic-a"),), "cursor-a")
+            if cursor == "cursor-a":
+                return SourcePage((_record(key="synthetic-b"),), "cursor-b")
+            return SourcePage((_record(key="synthetic-c"),), "cursor-a")
+
+    try:
+        reader = _reader(engine, Adapter(), max_scan=3)
+        with pytest.raises(ContractError, match="SOURCE_CURSOR_INVALID"):
+            reader.scan_snapshot(
+                principal=Principal("synthetic-user", frozenset()),
+                source_key=_SOURCE,
+                version=1,
+                source_account_ref=_ACCOUNT,
+                fields=frozenset({"metric"}),
+                as_of=_NOW,
+                max_records=3,
+            )
     finally:
         engine.dispose()
