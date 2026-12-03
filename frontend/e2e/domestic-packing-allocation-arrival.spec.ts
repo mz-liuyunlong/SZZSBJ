@@ -33,7 +33,7 @@ test("shows WFS blocked advice and independent batch filter", async ({ page }) =
   await expect(page.getByText("100 / 60 / 40", { exact: true })).toBeVisible();
   await expect(page.getByText("第 2 批 / 2 批", { exact: true })).toBeVisible();
   await expect(page.getByText("30 / 60", { exact: true })).toBeVisible();
-  await page.getByText("待补资料", { exact: true }).hover();
+  await page.locator(".ant-tag", { hasText: "待补资料" }).first().hover();
   await expect(page.getByRole("tooltip")).toContainText("尚未完成 WFS 转换");
   await page.getByTitle("分批到货（全部）", { exact: true }).click();
   await page.getByText("已观测分批", { exact: true }).last().click();
