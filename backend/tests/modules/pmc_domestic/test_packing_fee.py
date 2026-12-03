@@ -401,7 +401,7 @@ def test_seed_catalog_has_specs_only():
     assert ("48", "38", "31.5") in m.CARTONS
     # No prices in the public repository (Rocky 2026-12-03).
     assert not hasattr(m, "LABOR_SEED") and not hasattr(m, "EFFECTIVE")
-    assert m.down_revision == "20261201_0106_walmart_sem_ads"
+    assert m.down_revision == "20261203_0107_np_performance_remarks"  # main latest (#391)
 
 
 def rebox(account, row, lines):
