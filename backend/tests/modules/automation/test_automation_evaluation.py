@@ -8,8 +8,9 @@ from decimal import Decimal
 import pytest
 
 from app.modules.automation.contracts import ContractError
-from app.modules.automation.evaluation import evaluate_condition
+from app.modules.automation.evaluation import evaluate_condition, plan_rule_branches
 from app.modules.automation.expressions import parse_expression
+from app.modules.automation.rule_spec import parse_rule
 from app.modules.automation.tri_state import Truth, UnknownReason
 
 
@@ -136,3 +137,74 @@ def test_ordering_a_string_is_not_a_valid_condition() -> None:
     )
     with pytest.raises(ContractError, match="EXPRESSION_NOT_READY"):
         evaluate_condition(condition, resolve_field=lambda _field: "inactive")
+
+
+def _synthetic_branch_rule(*, mode: str = "first_match"):
+    yes = {"kind": "literal", "type": "boolean", "value": True}
+    comparison = {
+        "kind": "compare",
+        "op": "eq",
+        "left": {"kind": "field", "id": "synthetic_status"},
+        "right": {"kind": "literal", "type": "string", "value": "ready"},
+    }
+
+    def branch(key: str, priority: int, when: dict):
+        return {
+            "key": key,
+            "priority": priority,
+            "when": when,
+            "actions": [
+                {
+                    "key": f"{key}_action",
+                    "type": "notify",
+                    "recipient": {"kind": "employee_ids", "employee_ids": ["synthetic-employee"]},
+                    "channels": ["feishu"],
+                    "template": {"key": "synthetic.template", "version": 1},
+                    "delivery": {"mode": "immediate"},
+                }
+            ],
+        }
+
+    return {
+        "schema_version": 1,
+        "root_source": {"key": "synthetic.source", "version": 1},
+        "scope": {"mode": "dynamic", "max_grant_ref": "synthetic-grant", "filter": yes},
+        "triggers": [{"key": "daily", "type": "schedule", "cron": "0 9 * * *", "timezone": "UTC"}],
+        "detection_grain": ["synthetic_key"],
+        "condition": yes,
+        "branches": [branch("later", 20, yes), branch("earlier", 10, comparison)],
+        "branch_mode": mode,
+    }
+
+
+def test_branch_plan_respects_priority_and_first_match() -> None:
+    rule = parse_rule(_synthetic_branch_rule())
+    selected = plan_rule_branches(rule, resolve_field=lambda _: "ready")
+    assert selected.result.value is Truth.TRUE
+    assert selected.branch_keys == ("earlier",)
+    assert selected.enter_action_keys == ("earlier_action",)
+    later = plan_rule_branches(rule, resolve_field=lambda _: "other")
+    assert later.branch_keys == ("later",)
+    assert later.enter_action_keys == ("later_action",)
+
+
+def test_branch_plan_blocks_unknown_and_uses_explicit_order_on_tie() -> None:
+    raw = _synthetic_branch_rule()
+    rule = parse_rule(raw)
+    blocked = plan_rule_branches(rule, resolve_field=lambda _: None)
+    assert blocked.result.value is Truth.UNKNOWN
+    assert blocked.result.reasons == frozenset({UnknownReason.MISSING})
+    assert blocked.enter_action_keys == ()
+    raw["branches"][1]["priority"] = 20
+    tied = plan_rule_branches(parse_rule(raw), resolve_field=lambda _: "ready")
+    assert tied.branch_keys == ("later",)
+
+
+def test_all_match_plan_requires_every_branch_to_be_known() -> None:
+    rule = parse_rule(_synthetic_branch_rule(mode="all_match"))
+    selected = plan_rule_branches(rule, resolve_field=lambda _: "ready")
+    assert selected.branch_keys == ("earlier", "later")
+    assert selected.enter_action_keys == ("earlier_action", "later_action")
+    blocked = plan_rule_branches(rule, resolve_field=lambda _: None)
+    assert blocked.result.value is Truth.UNKNOWN
+    assert blocked.enter_action_keys == ()

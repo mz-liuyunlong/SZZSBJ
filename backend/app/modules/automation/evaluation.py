@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -14,9 +15,11 @@ from app.modules.automation.expressions import (
     LiteralExpr,
     LogicExpr,
 )
+from app.modules.automation.rule_spec import RuleSpec
 from app.modules.automation.tri_state import (
     FALSE,
     TRUE,
+    Truth,
     TruthResult,
     UnknownReason,
     tri_logic,
@@ -139,3 +142,49 @@ def evaluate_condition(expression: Expr, *, resolve_field: FieldResolver) -> Tru
     if isinstance(expression, LiteralExpr) and expression.type == "boolean":
         return TRUE if expression.value else FALSE
     raise ContractError("EXPRESSION_NOT_READY")
+
+
+@dataclass(frozen=True, slots=True)
+class BranchPlan:
+    """Safe aggregate decision only; never contains recipients or send instructions."""
+
+    result: TruthResult
+    branch_keys: tuple[str, ...] = ()
+    enter_action_keys: tuple[str, ...] = ()
+
+
+def plan_rule_branches(rule: RuleSpec, *, resolve_field: FieldResolver) -> BranchPlan:
+    """Select deterministic enter actions; uncertainty blocks the whole plan.
+
+    This pure helper does not authorize a rule, read data, or execute an action.
+    Publication must separately validate dependencies, permissions and costs.
+    """
+    condition = evaluate_condition(rule.condition, resolve_field=resolve_field)
+    if condition.value is not Truth.TRUE:
+        return BranchPlan(condition)
+    selected = []
+    unknown_reasons = set()
+    # Equal priorities retain the explicit order of branches in the rule.
+    for _, branch in sorted(enumerate(rule.branches), key=lambda pair: (pair[1].priority, pair[0])):
+        result = evaluate_condition(branch.when, resolve_field=resolve_field)
+        if result.value is Truth.UNKNOWN:
+            unknown_reasons.update(result.reasons)
+            continue
+        if result.value is Truth.TRUE:
+            selected.append(branch)
+            if rule.branch_mode == "first_match":
+                break
+    if unknown_reasons:
+        # A higher-priority unknown might win first_match. In all_match, the
+        # selected action set could still change. Neither is safe to execute.
+        return BranchPlan(TruthResult(Truth.UNKNOWN, frozenset(unknown_reasons)))
+    return BranchPlan(
+        TRUE if selected else FALSE,
+        tuple(branch.key for branch in selected),
+        tuple(
+            action.key
+            for branch in selected
+            for action in branch.actions
+            if action.parameters.get("phase", "enter") == "enter"
+        ),
+    )

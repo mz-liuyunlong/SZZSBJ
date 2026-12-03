@@ -205,7 +205,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 ### T06 核心计算引擎（0/4）
 - [ ] T06.01 AST 编译及 schema — TESTING；交付/验收：discriminated union、类型/单位/权限/资源验证、合法及非法 fixtures；A03/A25
 - [ ] T06.02 纯函数计算及三态 — TESTING；交付/验收：比较、逻辑、数值/日期、历史窗口、连续、聚合；A03/A29
-- [ ] T06.03 规则依赖/分支/动作计划 — PLANNED；交付/验收：reverse deps、grain、branch priority、不可变计划；A04/A30
+- [ ] T06.03 规则依赖/分支/动作计划 — IN_PROGRESS；已完成纯函数分支优先级与三态动作键计划；仍缺 reverse deps、grain、获批依赖及运行计划集成，不计完成；A04/A30
 - [ ] T06.04 真实只读预览 API — PLANNED；交付/验收：preview run/明细分页、fingerprint、零动作；A06 preview 部分/A31
 
 ### T07 自动运行引擎（0/5）
@@ -483,3 +483,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 57. B01 Listing 只读 SDK 适配切片（2026-12-03）
 
 `automation/listing_adapter.py` 将既有 L9 `mart_listing_management_current` 的获批首批字段接入通用 `ProviderReader` 合同。它只读账号/店铺/Item ID 内部键、平台状态、WFS 库存和 MART 计算时间；MART UUID 仅作分页游标，不进入记录字段或通知正文。`snapshot_revision` 是对这些获批值的技术指纹，库存变化时会变化，但不是同步事件序列或源事件时间，不声明 change/history 能力。`ProviderReader` 在同一隔离 PostgreSQL 只读快照内执行账号和字段权限复核、跨页 scan、精确 get_by_keys；测试用合成批准 verifier，不注册真实 source，不开放路由或外发。隔离自动化套件 `194 passed / 0 skipped`；后端全量 `4365 passed / 537 skipped / 4 warnings`。单测试涵盖两账号隔离、NULL 库存、字段白名单、版本指纹变化和冻结快照；CI PostgreSQL 专项加入此测试，至少 20 项且零 skipped。T05.02 仍缺真实权威 source approval、正式权限/版本注册及完整规则试算，维持 TESTING；`calculated_at` 和技术指纹均不能替代可靠事件 cursor。
+
+## 58. T06.03 分支动作键计划切片（2026-12-04）
+
+`automation/evaluation.py` 在既有三态求值器之上，按 priority 升序、同级按规则原始顺序生成 `first_match` 或 `all_match` 的分支键与 enter 动作键。条件未知或尚有可能改变选中分支的未知结果时不生成动作键；其他阶段动作不在此计划内。它不读取业务数据、不解析接收人、不发送，也不绕过来源权限和版本校验。合成测试覆盖优先级、并列顺序、未知阻断和 all_match；定向 27 passed，自动化套件 168 passed / 29 PostgreSQL opt-in skipped，后端全量 4368 passed / 537 skipped / 4 warnings，Ruff/rule-pack/diff PASS。T06.03 仍缺 reverse deps、grain 与获批运行计划集成，保持 IN_PROGRESS；正式完成数仍为 5/72。
