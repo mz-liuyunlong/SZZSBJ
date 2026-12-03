@@ -1,4 +1,5 @@
 """Explicit single-product price edits; never use catalog page reads to mutate upstream."""
+
 from __future__ import annotations
 
 import base64
@@ -13,18 +14,22 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
-from sqlalchemy.exc import SQLAlchemyError
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.session import get_session_factory
 from app.modules.woocommerce_config import repository
 from app.modules.woocommerce_config.client import (
-    ProbeFailure, _PinnedHTTPSConnection, _resolve_public_ips,
+    ProbeFailure,
+    _PinnedHTTPSConnection,
+    _resolve_public_ips,
 )
 from app.modules.woocommerce_config.schemas import normalize_store_url
 from app.modules.woocommerce_config.service import WooCommerceConfigError, _decrypt
+
 from .catalog import MAX_BYTES, normalize_product, request_json
-from .models import dim_woocommerce_products as products, raw_woocommerce_products as raw
+from .models import dim_woocommerce_products as products
+from .models import raw_woocommerce_products as raw
 
 log = logging.getLogger(__name__)
 
@@ -62,10 +67,17 @@ def put_price_once(host, address, key, secret, path, value):
     conn = _PinnedHTTPSConnection(host, address)
     conn.timeout = 25
     try:
-        conn.request("PUT", path, body=json.dumps({"regular_price": value}).encode(), headers={
-            "Authorization": "Basic " + auth, "Content-Type": "application/json",
-            "Accept": "application/json", "User-Agent": "SZZSBJ-WooCommerce-Connector/1.0",
-        })
+        conn.request(
+            "PUT",
+            path,
+            body=json.dumps({"regular_price": value}).encode(),
+            headers={
+                "Authorization": "Basic " + auth,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "SZZSBJ-WooCommerce-Connector/1.0",
+            },
+        )
         res = conn.getresponse()
         body = res.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:
@@ -79,11 +91,18 @@ def put_price_once(host, address, key, secret, path, value):
 
 def audit(session, actor, store_id, product_id, before, after, state):
     # Existing configuration audit, no schema changes. No credential or response body.
-    session.execute(sa.text("""
+    session.execute(
+        sa.text("""
         INSERT INTO biz_config_audit (id, actor, action, object_id)
         VALUES (:id, :actor, :action, :object_id)
-    """), {"id": uuid4(), "actor": actor, "action": "woocommerce.price." + state,
-           "object_id": f"{store_id}:{product_id}:{before}:{after}"})
+    """),
+        {
+            "id": uuid4(),
+            "actor": actor,
+            "action": "woocommerce.price." + state,
+            "object_id": f"{store_id}:{product_id}:{before}:{after}",
+        },
+    )
 
 
 def update_price(store_id: UUID, product_id: int, payload: PriceEditRequest, *, actor: str):
@@ -98,15 +117,26 @@ def update_price(store_id: UUID, product_id: int, payload: PriceEditRequest, *, 
     try:
         with get_session_factory()() as session:
             # Same store lock as the existing full/incremental catalog sync.
-            if not session.execute(sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
-                                   {"k": "woo-catalog:" + str(store_id)}).scalar_one():
+            if not session.execute(
+                sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+                {"k": "woo-catalog:" + str(store_id)},
+            ).scalar_one():
                 fail("WOO_SYNC_ALREADY_RUNNING", 409)
             cfg = repository.get_store(session, store_id, for_update=True)
             if not cfg or not cfg["enabled"] or cfg["last_test_ok"] is not True:
                 fail("WOO_STORE_NOT_ENABLED_AND_VERIFIED", 409)
-            current = session.execute(sa.select(products).where(
-                products.c.store_id == store_id, products.c.woo_product_id == product_id,
-            ).with_for_update()).mappings().first()
+            current = (
+                session.execute(
+                    sa.select(products)
+                    .where(
+                        products.c.store_id == store_id,
+                        products.c.woo_product_id == product_id,
+                    )
+                    .with_for_update()
+                )
+                .mappings()
+                .first()
+            )
             if not current or current["publish_status"] == "missing":
                 fail("WOO_PRICE_PRODUCT_NOT_FOUND", 404)
             if current["price"] != old_price or current["currency_code"] != payload.currency:
@@ -122,8 +152,9 @@ def update_price(store_id: UUID, product_id: int, payload: PriceEditRequest, *, 
             key = _decrypt(cfg["consumer_key_ciphertext"])
             secret = _decrypt(cfg["consumer_secret_ciphertext"])
             path = f"/wp-json/wc/v3/products/{product_id}"
-            currency, _, _ = request_json(host, addresses, key, secret,
-                                          "/wp-json/wc/v3/settings/general/woocommerce_currency")
+            currency, _, _ = request_json(
+                host, addresses, key, secret, "/wp-json/wc/v3/settings/general/woocommerce_currency"
+            )
             if not isinstance(currency, dict) or currency.get("value") != payload.currency:
                 fail("WOO_PRICE_CURRENCY_CHANGED", 409)
             before, _, _ = request_json(host, addresses, key, secret, path)
@@ -143,7 +174,10 @@ def update_price(store_id: UUID, product_id: int, payload: PriceEditRequest, *, 
             try:
                 after, _, _ = request_json(host, addresses, key, secret, path)
                 assert_editable(after, product_id)
-                if parse_price(after.get("price")) != new_price or parse_price(after.get("regular_price")) != new_price:
+                if (
+                    parse_price(after.get("price")) != new_price
+                    or parse_price(after.get("regular_price")) != new_price
+                ):
                     fail("WOO_PRICE_READBACK_MISMATCH", 502)
                 evidence, values = normalize_product(after, payload.currency)
                 if values["source_modified_at"] is None:
@@ -152,19 +186,42 @@ def update_price(store_id: UUID, product_id: int, payload: PriceEditRequest, *, 
                 audit(session, actor, store_id, product_id, old_price, new_price, "unverified")
                 session.commit()
                 fail("WOO_PRICE_WRITE_UNVERIFIED", 502)
-            digest = hashlib.sha256(json.dumps(evidence, ensure_ascii=False, sort_keys=True,
-                                               separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            digest = hashlib.sha256(
+                json.dumps(
+                    evidence,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode()
+            ).hexdigest()
             now = datetime.now(UTC)
             raw_id = uuid4()
-            session.execute(raw.insert().values(id=raw_id, store_id=store_id,
-                woo_product_id=product_id, sync_run_id=str(uuid4()), payload_hash=digest,
-                raw_payload=evidence, source_modified_at=values["source_modified_at"], fetched_at=now))
-            session.execute(products.update().where(products.c.store_id == store_id,
-                products.c.woo_product_id == product_id).values(**values, raw_id=raw_id, last_synced_at=now))
+            session.execute(
+                raw.insert().values(
+                    id=raw_id,
+                    store_id=store_id,
+                    woo_product_id=product_id,
+                    sync_run_id=str(uuid4()),
+                    payload_hash=digest,
+                    raw_payload=evidence,
+                    source_modified_at=values["source_modified_at"],
+                    fetched_at=now,
+                )
+            )
+            session.execute(
+                products.update()
+                .where(products.c.store_id == store_id, products.c.woo_product_id == product_id)
+                .values(**values, raw_id=raw_id, last_synced_at=now)
+            )
             audit(session, actor, store_id, product_id, old_price, new_price, "verified")
             session.commit()
-            return {"price": desired, "currency": payload.currency, "changed": True,
-                    "upstream_acknowledged": acknowledged}
+            return {
+                "price": desired,
+                "currency": payload.currency,
+                "changed": True,
+                "upstream_acknowledged": acknowledged,
+            }
     except SQLAlchemyError:
         # No database exception text or remote credentials in API/logs.
         log.warning("Woo price edit persistence error; remote_attempted=%s", attempted)

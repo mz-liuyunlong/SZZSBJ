@@ -43,7 +43,6 @@ function DescriptionContent({ row }: { row: WooProductRow }) {
   useEffect(() => {
     if (!open || !truncated || detail) return;
     const controller = new AbortController();
-    setError(false);
     void fetchWooDescription(row.storeId, row.id, controller.signal).then(value => {
       if (!controller.signal.aborted) setDetail(value);
     }).catch(() => { if (!controller.signal.aborted) setError(true); });
@@ -66,5 +65,5 @@ function DescriptionContent({ row }: { row: WooProductRow }) {
     <div><Text type={count === 5 ? "success" : count ? "warning" : "secondary"}>{count ? `五点 ${count}/5` : "五点未识别"}</Text>{hasContent && <EyeOutlined style={{ marginLeft: 6, color: "#1677ff" }} />}</div>
     <div><Text type={hasLong ? "success" : "secondary"}>{hasLong ? "长描述已填写" : "长描述未填写"}</Text></div>
   </div>;
-  return hasContent ? <Popover trigger={["hover", "focus"]} placement="right" content={content} open={open} onOpenChange={setOpen}><span tabIndex={0} style={{ display: "block", cursor: "help" }} aria-label="查看完整商品描述">{summary}</span></Popover> : summary;
+  return hasContent ? <Popover trigger={["hover", "focus"]} placement="right" content={content} open={open} onOpenChange={next => { if (next && !open) setError(false); setOpen(next); }}><span tabIndex={0} style={{ display: "block", cursor: "help" }} aria-label="查看完整商品描述">{summary}</span></Popover> : summary;
 }

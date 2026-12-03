@@ -1,7 +1,7 @@
 from decimal import Decimal
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy import and_
+from sqlalchemy.dialects import postgresql
 
 from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.woocommerce_products.service import (
@@ -33,10 +33,21 @@ def test_linked_listing_projection_keeps_exact_identity_and_no_strike_flag():
 
 
 def test_missing_price_is_not_zero_and_amount_is_decimal_string():
-    result = _linked_listing_fields({
-        "listing_msku": "YC00001-1A", "listing_brand": "BRAND",
-        "listing_sale_price": Decimal("0.0000"), "listing_sale_currency": "USD",
-        "listing_strike_price": None, "listing_strike_currency": None,
-    })
-    assert result == {"msku": "YC00001-1A", "brand": "BRAND", "salePrice": "0.0000",
-                      "saleCurrency": "USD", "strikePrice": None, "strikeCurrency": None}
+    result = _linked_listing_fields(
+        {
+            "listing_msku": "YC00001-1A",
+            "listing_brand": "BRAND",
+            "listing_sale_price": Decimal("0.0000"),
+            "listing_sale_currency": "USD",
+            "listing_strike_price": None,
+            "listing_strike_currency": None,
+        }
+    )
+    assert result == {
+        "msku": "YC00001-1A",
+        "brand": "BRAND",
+        "salePrice": "0.0000",
+        "saleCurrency": "USD",
+        "strikePrice": None,
+        "strikeCurrency": None,
+    }

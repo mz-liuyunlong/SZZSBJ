@@ -7,21 +7,20 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal, require_principal
-from app.modules.woocommerce_config.service import WooCommerceConfigError
 from app.core.permissions import require_super_admin
+from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .price_edit import PriceEditRequest, update_price
-
 from .service import (
     ListingLookup,
     RuleWrite,
     read_catalog,
     read_listing_links,
+    read_product_description,
     read_rules,
     read_sync_stores,
     save_rules,
 )
-from .service import read_product_description
 
 router = APIRouter(prefix="/api/woocommerce/products", tags=["WooCommerce products"])
 User = Annotated[Principal, Depends(require_principal)]
@@ -119,25 +118,39 @@ def sync_store_labels(request: Request, _: User):
     return success_response(request, data=read_sync_stores(), meta=None)
 
 
-@router.get('/description/{store_id}/{product_id}', response_model=SuccessEnvelope[dict[str, object], None], operation_id='getWooProductDescription')
+@router.get(
+    "/description/{store_id}/{product_id}",
+    response_model=SuccessEnvelope[dict[str, object], None],
+    operation_id="getWooProductDescription",
+)
 def product_description(request: Request, store_id: UUID, product_id: int, _: User):
     if not 0 < product_id <= 9223372036854775807:
-        raise ApiError(code='WOO_PRODUCT_ID_INVALID', status_code=422)
+        raise ApiError(code="WOO_PRODUCT_ID_INVALID", status_code=422)
     try:
-        return success_response(request, data=read_product_description(store_id, product_id), meta=None)
+        return success_response(
+            request, data=read_product_description(store_id, product_id), meta=None
+        )
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None
+
 
 @router.put(
     "/{store_id}/{product_id}/price",
     response_model=SuccessEnvelope[dict[str, object], None],
     operation_id="updateWooProductPrice",
 )
-def put_product_price(request: Request, store_id: UUID, product_id: int,
-                      payload: PriceEditRequest,
-                      principal: Annotated[Principal, Depends(require_super_admin)]):
+def put_product_price(
+    request: Request,
+    store_id: UUID,
+    product_id: int,
+    payload: PriceEditRequest,
+    principal: Annotated[Principal, Depends(require_super_admin)],
+):
     try:
-        return success_response(request, data=update_price(
-            store_id, product_id, payload, actor=principal.user_id), meta=None)
+        return success_response(
+            request,
+            data=update_price(store_id, product_id, payload, actor=principal.user_id),
+            meta=None,
+        )
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None

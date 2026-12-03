@@ -1,5 +1,5 @@
 import WooPriceEditCell from "./WooPriceEditCell";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Empty, Typography } from "antd";
 import { ExportOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
@@ -61,15 +61,13 @@ function WooLinkReasonCell({ reason }: { reason: WooProductRow["linkReason"] }) 
 }
 
 const statuses = [{ value: "all", label: "全部商品" }, { value: "publish", label: "已发布" }, { value: "draft", label: "草稿" }, { value: "pending", label: "待审核" }, { value: "private", label: "私密" }, { value: "other", label: "其他状态" }];
-const stockOptions = [{ value: "instock", label: "有货" }, { value: "outofstock", label: "缺货" }, { value: "onbackorder", label: "缺货可订购" }];
 const statusLabel = (status: string) => status === "missing" ? "独立站未返回" : statuses.find(item => item.value === status)?.label ?? status;
 
 
 export default function WooCommerceProductManagementPage({ page }: { page: NavigationPage }) {
   const [catalog, setCatalog] = useState<WooCatalog>({items: [], total: 0, summary: {}, stores: [], brands: []});
   const [rulesPreviewOpen, setRulesPreviewOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [settledRequest, setSettledRequest] = useState<{ query: URLSearchParams; error: string } | null>(null);
   const [reload, setReload] = useState(0);
   const [keyword, setKeyword] = useState("");
   const [searchDraft, setSearchDraft] = useState("");
@@ -82,18 +80,32 @@ export default function WooCommerceProductManagementPage({ page }: { page: Navig
   const [pageSize, setPageSize] = useState(REPORT_TABLE_DEFAULT_PAGE_SIZE);
   const [sortKey, setSortKey] = useState("createdAt");
   const [sortOrder, setSortOrder] = useState<"ascend" | "descend">("descend");
-  useEffect(() => {
-    const controller = new AbortController();
+  // Each filter/refresh change creates a new request identity. Derive loading
+  // from that identity so effects only update state when the request settles.
+  const request = useMemo(() => {
     const query = new URLSearchParams({page:String(current), page_size:String(pageSize), keyword, search_type:appliedSearchType, status, sort_key:sortKey, sort_order:sortOrder});
     for (const [key, values] of [["brand",brand]] as const) values.forEach(v => query.append(key,v));
     if (linkStatus !== "all") query.set("link_status", linkStatus);
-    setLoading(true); setError("");
-    void fetchWooProducts(query, controller.signal).then(data => {
-      if (!controller.signal.aborted) { setCatalog(data); if (current > Math.max(1,Math.ceil(data.total/pageSize))) setCurrent(1); }
-    }).catch(err => { if (!controller.signal.aborted) { setCatalog({items:[],total:0,summary:{},stores:[],brands:[]}); setError(err instanceof BackendRequestError ? String(err.code || "BACKEND_ERROR") : "NETWORK_ERROR"); } })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    return { query, current, pageSize, reload };
   }, [reload, keyword, appliedSearchType, brand, linkStatus, status, current, pageSize, sortKey, sortOrder]);
+  const loading = settledRequest?.query !== request.query;
+  const error = loading ? "" : settledRequest?.error ?? "";
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchWooProducts(request.query, controller.signal).then(data => {
+      if (!controller.signal.aborted) {
+        setCatalog(data);
+        setSettledRequest({ query: request.query, error: "" });
+        if (request.current > Math.max(1, Math.ceil(data.total / request.pageSize))) setCurrent(1);
+      }
+    }).catch(err => {
+      if (!controller.signal.aborted) {
+        setCatalog({items:[],total:0,summary:{},stores:[],brands:[]});
+        setSettledRequest({ query: request.query, error: err instanceof BackendRequestError ? String(err.code || "BACKEND_ERROR") : "NETWORK_ERROR" });
+      }
+    });
+    return () => controller.abort();
+  }, [request]);
   const {items:rows, brands} = catalog;
   const applyFacet = (setter: (values: string[]) => void, value: ReportFacetSelectValue) => {
     setter(Array.isArray(value) ? value : typeof value === "string" ? [value] : []);

@@ -1,4 +1,5 @@
 """Read-side description evidence; no DB writes and no rendered upstream HTML."""
+
 from __future__ import annotations
 
 import re
@@ -6,9 +7,30 @@ from html.parser import HTMLParser
 
 PREVIEW_LIMIT = 1800
 _HIDDEN = {"script", "style", "template", "head", "noscript", "iframe", "svg"}
-_BLOCK = {"p", "div", "section", "article", "blockquote", "td", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
-_HEADING = re.compile(r"^(?:key\s+features|product\s+(?:features|highlights)|features|highlights|bullet\s+points|five\s+(?:bullet\s+)?points|5\s+(?:bullet\s+)?points|五点描述|五点|产品特点|产品特性|主要特点|产品卖点)\s*[:：]?\s*$", re.I)
-_MARKER = re.compile(r"^(?:[•●▪‣◦✓✔*]|[-–—](?=\s)|(?:\d{1,2}[.)、：:]|[（(]\d{1,2}[）)]))\s*(\S.*)$")
+_BLOCK = {
+    "p",
+    "div",
+    "section",
+    "article",
+    "blockquote",
+    "td",
+    "tr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+}
+_HEADING = re.compile(
+    r"^(?:key\s+features|product\s+(?:features|highlights)|features|highlights|"
+    r"bullet\s+points|five\s+(?:bullet\s+)?points|5\s+(?:bullet\s+)?points|"
+    r"五点描述|五点|产品特点|产品特性|主要特点|产品卖点)\s*[:：]?\s*$",
+    re.I,
+)
+_MARKER = re.compile(
+    r"^(?:[•●▪‣◦✓✔*]|[-–—](?=\s)|(?:\d{1,2}[.)、：:]|[（(]\d{1,2}[）)]))\s*(\S.*)$"
+)
 
 
 class DescriptionParser(HTMLParser):
@@ -66,7 +88,11 @@ def description_lines(value: str | None) -> list[tuple[str, str]]:
     if not re.search(r"<\s*/?\s*[a-zA-Z][^>]*>", value):
         from html import unescape
 
-        return [("text", line) for raw in unescape(value).splitlines() if (line := " ".join(raw.split()))]
+        return [
+            ("text", line)
+            for raw in unescape(value).splitlines()
+            if (line := " ".join(raw.split()))
+        ]
     parser = DescriptionParser()
     parser.feed(value)
     parser.close()
@@ -89,14 +115,23 @@ def _points(lines: list[tuple[str, str]], *, short: bool) -> list[str]:
         if not _HEADING.fullmatch(value):
             continue
         selected = []
-        for kind, text in lines[i + 1:]:
-            if kind == "heading" or _HEADING.fullmatch(text) or re.fullmatch(r"(?:specifications?|package contents?|dimensions?|technical details|规格参数|包装清单)\s*[:：]?", text, re.I):
+        for kind, text in lines[i + 1 :]:
+            if (
+                kind == "heading"
+                or _HEADING.fullmatch(text)
+                or re.fullmatch(
+                    r"(?:specifications?|package contents?|dimensions?|technical details|"
+                    r"规格参数|包装清单)\s*[:：]?",
+                    text,
+                    re.I,
+                )
+            ):
                 break
             selected.append(_marked((kind, text)) or text)
         if selected:
             # Marked items are preferred. Unmarked paragraphs require exactly five.
             marked = []
-            for line in lines[i + 1:i + 1 + len(selected)]:
+            for line in lines[i + 1 : i + 1 + len(selected)]:
                 item = _marked(line)
                 if item:
                     marked.append(item)
@@ -131,7 +166,9 @@ def bullets(value: str | None) -> list[str]:
     return _points(description_lines(value), short=True)
 
 
-def product_descriptions(short_description: str | None, description: str | None) -> tuple[list[str], str, str]:
+def product_descriptions(
+    short_description: str | None, description: str | None
+) -> tuple[list[str], str, str]:
     short_lines = description_lines(short_description)
     long_lines = description_lines(description)
     points = _points(short_lines, short=True)
@@ -141,7 +178,9 @@ def product_descriptions(short_description: str | None, description: str | None)
     return points, "\n".join(v for _, v in short_lines), "\n".join(v for _, v in long_lines)
 
 
-def description_payload(short_description: str | None, description: str | None, *, preview: bool = True) -> dict:
+def description_payload(
+    short_description: str | None, description: str | None, *, preview: bool = True
+) -> dict:
     points, short, long = product_descriptions(short_description, description)
     if not preview:
         return {"points": points, "shortDescription": short, "longDescription": long}
@@ -152,5 +191,8 @@ def description_payload(short_description: str | None, description: str | None, 
         "shortDescription": short[:PREVIEW_LIMIT],
         "longDescription": long[:PREVIEW_LIMIT],
         "descriptionLength": len(long),
-        "descriptionTruncated": len(short) > PREVIEW_LIMIT or len(long) > PREVIEW_LIMIT or len(points) > 10 or any(len(v) > PREVIEW_LIMIT for v in points),
+        "descriptionTruncated": len(short) > PREVIEW_LIMIT
+        or len(long) > PREVIEW_LIMIT
+        or len(points) > 10
+        or any(len(v) > PREVIEW_LIMIT for v in points),
     }
