@@ -10,7 +10,7 @@
 | `ods_walmart_sem_billing_records` | 每店每天一笔扣费 / 返还；行身份 店铺 + 扣费时间；不再返回的行记 `missing_since` | in_review |
 | `ods_walmart_sem_performance_daily` | 日期 × 广告活动 × 商品的展示、点击、花费、销售额；按请求日期范围覆盖 | in_review |
 | `ods_walmart_sem_report_requests` | 报表请求状态和日期范围，跨运行下载 | in_review |
-| `GET /api/ads/sem/billing`、`/campaigns`、`/freshness` | 只读，超管；账单扣费 / 返还以沃尔玛账单为准，接口数据只核对；可切人民币（财务月汇率） | in_review |
+| `GET /api/ads/sem/billing`、`/campaigns`、`/freshness`、`/stores` | 只读，超管；账单扣费 / 返还以沃尔玛账单为准，接口数据只核对；可切人民币（财务月汇率）；`/stores`（PR-SEM-3）= 店铺下拉，只列账单 SEM 行、扣费记录、效果报表任一有数据的店，店名只从店铺维表取 | in_review |
 
 ## 2026-11-28 新品管理 Listing 独立首批采购（0103，本地候选）
 
