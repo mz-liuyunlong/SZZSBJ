@@ -6,14 +6,17 @@
 - 初审 / 撤销初审：action:finance:order-review:review1
 - 终审 / 撤销终审：action:finance:order-review:review2
 - 重算：action:finance:order-review:recalc
+- 导出 Excel：看的权限即可（只读，同查询）
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
@@ -21,11 +24,14 @@ from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.settlement_profit.order_review import service
+from app.modules.settlement_profit.order_review.export import BEIJING, XLSX_MEDIA_TYPE
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryCreate,
     CostEntryRead,
     CostEntryResult,
     CostEntryRevoke,
+    LineExportRequest,
+    LineFilterBody,
     LineListData,
     LineListMeta,
     LineQueryRequest,
@@ -63,6 +69,23 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 
 def _api_error(exc: service.OrderReviewError) -> ApiError:
     return ApiError(code=exc.code, status_code=exc.status_code, message=exc.message)
+
+
+def _body_filters(payload: LineFilterBody) -> service.LineFilters:
+    return service.LineFilters(
+        periods=[(p.store_id, p.period_key) for p in payload.periods],
+        store_ids=payload.store_ids,
+        statuses=payload.statuses,
+        reasons=payload.reasons,
+        transaction_types=payload.transaction_types,
+        line_kinds=payload.line_kinds,
+        fulfillment_types=payload.fulfillment_types,
+        source_kinds=payload.source_kinds,
+        has_source=payload.has_source,
+        search_field=payload.search_field,
+        search_values=payload.search_values,
+        search_exact=payload.search_exact,
+    )
 
 
 def _csv(values: list[str] | None) -> list[str]:
@@ -173,24 +196,10 @@ def query_lines(
     payload: LineQueryRequest,
 ) -> SuccessEnvelope[LineListData, LineListMeta]:
     del principal
-    filters = service.LineFilters(
-        periods=[(p.store_id, p.period_key) for p in payload.periods],
-        store_ids=payload.store_ids,
-        statuses=payload.statuses,
-        reasons=payload.reasons,
-        transaction_types=payload.transaction_types,
-        line_kinds=payload.line_kinds,
-        fulfillment_types=payload.fulfillment_types,
-        source_kinds=payload.source_kinds,
-        has_source=payload.has_source,
-        search_field=payload.search_field,
-        search_values=payload.search_values,
-        search_exact=payload.search_exact,
-    )
     try:
         items, total = service.list_lines(
             session,
-            filters=filters,
+            filters=_body_filters(payload),
             page=payload.page,
             page_size=payload.page_size,
             sort_by=payload.sort_by,
@@ -202,6 +211,43 @@ def query_lines(
         request,
         data=LineListData(items=items),
         meta=LineListMeta(total=total, page=payload.page, page_size=payload.page_size),
+    )
+
+
+@router.post(
+    "/lines/export",
+    response_class=Response,
+    responses=ERRORS,
+    operation_id="exportFinanceOrderReviewLines",
+    summary="订单行导出 Excel（只读；同查询的筛选和排序，最多 5 万行，超过 422 请先缩小筛选）",
+)
+def export_lines(
+    session: db_session,
+    principal: reader,
+    payload: LineExportRequest,
+) -> Response:
+    del principal
+    try:
+        content, total = service.export_lines(
+            session,
+            filters=_body_filters(payload),
+            sort_by=payload.sort_by,
+            sort_order=payload.sort_order,
+        )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    stamp = datetime.now(BEIJING).strftime("%Y%m%d-%H%M")
+    filename = f"订单审核_{stamp}_{total}行.xlsx"
+    return Response(
+        content=content,
+        media_type=XLSX_MEDIA_TYPE,
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="order-review-{stamp}.xlsx"; '
+                f"filename*=UTF-8''{quote(filename)}"
+            ),
+            "X-Export-Rows": str(total),
+        },
     )
 
 
