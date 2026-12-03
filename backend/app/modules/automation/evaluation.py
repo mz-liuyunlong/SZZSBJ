@@ -1,0 +1,104 @@
+"""Pure, fail-closed evaluation of the currently supported expression subset."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date, datetime
+from decimal import Decimal
+
+from app.modules.automation.contracts import ContractError
+from app.modules.automation.expressions import (
+    CompareExpr,
+    Expr,
+    FieldExpr,
+    LiteralExpr,
+    LogicExpr,
+)
+from app.modules.automation.tri_state import (
+    FALSE,
+    TRUE,
+    TruthResult,
+    UnknownReason,
+    tri_logic,
+    tri_not,
+    unknown,
+)
+
+FieldResolver = Callable[[str], object]
+_SUPPORTED_COMPARE_OPS = frozenset(
+    {"eq", "ne", "gt", "gte", "lt", "lte", "between", "is_null", "is_not_null"}
+)
+
+
+def _value(node: Expr, resolve_field: FieldResolver) -> object:
+    if isinstance(node, FieldExpr):
+        if node.relation_path or node.source_ref is not None:
+            raise ContractError("RELATION_NOT_READY")
+        return resolve_field(node.id)
+    if isinstance(node, LiteralExpr):
+        if node.type in {"decimal", "percent", "money"}:
+            return Decimal(node.value)
+        if node.type == "date":
+            return date.fromisoformat(node.value)
+        if node.type == "timestamp":
+            return datetime.fromisoformat(node.value)
+        if node.type in {"null", "integer", "boolean", "string", "enum", "id"}:
+            return node.value
+    raise ContractError("EXPRESSION_NOT_READY")
+
+
+def _compare(node: CompareExpr, resolve_field: FieldResolver) -> TruthResult:
+    if node.op not in _SUPPORTED_COMPARE_OPS:
+        raise ContractError("EXPRESSION_NOT_READY")
+    left = _value(node.left, resolve_field)
+    if node.op == "is_null":
+        return TRUE if left is None else FALSE
+    if node.op == "is_not_null":
+        return FALSE if left is None else TRUE
+    right = _value(node.right, resolve_field) if node.right is not None else None
+    bounds = tuple(_value(bound, resolve_field) for bound in node.bounds or ())
+    operands = bounds if bounds else (right,)
+    if left is None or any(value is None for value in operands):
+        return unknown(UnknownReason.MISSING)
+    if any(type(left) is not type(value) for value in operands):
+        return unknown(UnknownReason.INVALID)
+    if node.op in {"gt", "gte", "lt", "lte", "between"} and type(left) not in {
+        int,
+        Decimal,
+        date,
+        datetime,
+    }:
+        raise ContractError("EXPRESSION_NOT_READY")
+    try:
+        result = {
+            "eq": lambda: left == right,
+            "ne": lambda: left != right,
+            "gt": lambda: left > right,
+            "gte": lambda: left >= right,
+            "lt": lambda: left < right,
+            "lte": lambda: left <= right,
+            "between": lambda: bounds[0] <= left <= bounds[1],
+        }[node.op]()
+    except (KeyError, TypeError, ValueError):
+        raise ContractError("EXPRESSION_NOT_READY") from None
+    return TRUE if result else FALSE
+
+
+def evaluate_condition(expression: Expr, *, resolve_field: FieldResolver) -> TruthResult:
+    """Evaluate without business reads or actions; unknown is never coerced to false.
+
+    Compilation and field authorization remain caller obligations. Unsupported
+    operators, relations, functions, metrics and aggregates reject explicitly.
+    """
+    if isinstance(expression, LogicExpr):
+        if expression.op == "NOT":
+            return tri_not(evaluate_condition(expression.args[0], resolve_field=resolve_field))
+        return tri_logic(
+            expression.op,
+            (evaluate_condition(child, resolve_field=resolve_field) for child in expression.args),
+        )
+    if isinstance(expression, CompareExpr):
+        return _compare(expression, resolve_field)
+    if isinstance(expression, LiteralExpr) and expression.type == "boolean":
+        return TRUE if expression.value else FALSE
+    raise ContractError("EXPRESSION_NOT_READY")

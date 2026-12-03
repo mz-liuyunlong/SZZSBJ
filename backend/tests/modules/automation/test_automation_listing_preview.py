@@ -9,7 +9,10 @@ import pytest
 
 from app.modules.automation.contracts import ContractError
 from app.modules.automation.expressions import parse_expression
-from app.modules.automation.listing_preview import evaluate_listing_condition
+from app.modules.automation.listing_preview import (
+    _validate_preview_expression,
+    evaluate_listing_condition,
+)
 from app.modules.automation.tri_state import Truth, UnknownReason
 from app.modules.data_pages.automation_listing_source import ListingSnapshot
 
@@ -87,7 +90,7 @@ def test_unapproved_fields_and_unimplemented_operations_fail_closed() -> None:
             "right": {"kind": "literal", "type": "string", "value": "a"},
         }
     )
-    with pytest.raises(ContractError, match="LISTING_PREVIEW_EXPRESSION_UNSUPPORTED"):
+    with pytest.raises(ContractError, match="EXPRESSION_NOT_READY"):
         evaluate_listing_condition(expression, _row(None))
 
 
@@ -103,3 +106,21 @@ def test_type_mismatch_is_unknown_not_a_false_match() -> None:
     result = evaluate_listing_condition(expression, _row(Decimal("2")))
     assert result.value is Truth.UNKNOWN
     assert result.reasons == frozenset({UnknownReason.INVALID})
+
+
+def test_preview_rejects_unapproved_operator_and_type_before_read() -> None:
+    for field, operation, literal_type, value in (
+        ("listing_status", "gt", "string", "active"),
+        ("wfs_available_quantity", "gte", "integer", 1),
+        ("title", "eq", "string", "synthetic"),
+    ):
+        expression = parse_expression(
+            {
+                "kind": "compare",
+                "op": operation,
+                "left": {"kind": "field", "id": field},
+                "right": {"kind": "literal", "type": literal_type, "value": value},
+            }
+        )
+        with pytest.raises(ContractError):
+            _validate_preview_expression(expression)
