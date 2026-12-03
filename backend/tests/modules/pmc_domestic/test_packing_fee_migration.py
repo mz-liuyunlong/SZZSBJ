@@ -1,4 +1,4 @@
-"""Migration 0107 on a disposable PostgreSQL database: matches the ORM and refuses a
+"""Migration 0108 on a disposable PostgreSQL database: matches the ORM and refuses a
 downgrade that would lose data entered after release (prices, monthly packing prices,
 page-maintained materials, new-format box lines).
 
@@ -68,15 +68,15 @@ def table_structure(conn, schema: str, tables) -> dict:
     return out
 
 
-BEFORE = "20261201_0106_walmart_sem_ads"
-REVISION = "20261204_0107_domestic_packing_materials"
-HEAD = "20261204_0108_domestic_bags_per_box_limit"
+BEFORE = "20261203_0107_np_performance_remarks"
+REVISION = "20261204_0108_domestic_packing_materials"
+HEAD = "20261204_0109_domestic_bags_per_box_limit"
 
 
 @pytest.fixture
 def migrated():
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
-    database = create_database(url, "packing_0107")
+    database = create_database(url, "packing_0108")
     try:
         upgraded = _alembic(url, database, REVISION)
         assert upgraded.returncode == 0, upgraded.stderr
@@ -85,13 +85,13 @@ def migrated():
         drop_database(url, database)
 
 
-def test_migration_0107_matches_orm(migrated):
+def test_migration_0108_matches_orm(migrated):
     url, database = migrated
-    # The ORM describes head: 0108 widens the bags_per_box check that 0107 creates.
+    # The ORM describes head: 0109 widens the bags_per_box check that 0108 creates.
     upgraded = _alembic(url, database, HEAD)
     assert upgraded.returncode == 0, upgraded.stderr
     register_productlist_sync_models()
-    orm = f"fee_orm0107_{uuid4().hex[:12]}"
+    orm = f"fee_orm0108_{uuid4().hex[:12]}"
     engine = create_engine(url.set(database=database), hide_parameters=True)
     try:
         with engine.begin() as c:
@@ -150,7 +150,7 @@ def test_downgrade_refuses_when_data_was_entered(migrated, kind):
 
 
 def test_downgrade_refuses_when_boxes_use_materials(monkeypatch):
-    """#390 复审 P2：仓库已用新装箱（选了清单纸箱）保存箱行后，回滚 0107 必须拒绝（真实隔离库）。"""
+    """#390 复审 P2：仓库已用新装箱（选了清单纸箱）保存箱行后，回滚 0108 必须拒绝（真实隔离库）。"""
     from sqlalchemy.orm import Session
 
     from app.modules.pmc_domestic import packing_service
@@ -159,7 +159,7 @@ def test_downgrade_refuses_when_boxes_use_materials(monkeypatch):
     from tests.modules.pmc_domestic.test_packing_fee import rebox, seed
 
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
-    database = create_database(url, "packing_0107_boxes")
+    database = create_database(url, "packing_0108_boxes")
     try:
         upgraded = _alembic(url, database, "head")
         assert upgraded.returncode == 0, upgraded.stderr
@@ -229,7 +229,7 @@ def test_downgrade_refuses_when_boxes_use_materials(monkeypatch):
         drop_database(url, database)
 
 
-def test_downgrade_of_untouched_0107_succeeds(migrated):
+def test_downgrade_of_untouched_0108_succeeds(migrated):
     url, database = migrated
     downgraded = _alembic(url, database, BEFORE, command="downgrade")
     assert downgraded.returncode == 0, downgraded.stderr

@@ -59,12 +59,12 @@ MIGRATION = (
     Path(__file__).resolve().parents[3]
     / "alembic"
     / "versions"
-    / ("20261204_0107_domestic_packing_materials.py")
+    / ("20261204_0108_domestic_packing_materials.py")
 )
 
 
 def _migration():
-    spec = importlib.util.spec_from_file_location("migration_0107_under_test", MIGRATION)
+    spec = importlib.util.spec_from_file_location("migration_0108_under_test", MIGRATION)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -355,7 +355,7 @@ def seed(s):
 
 
 def materials(db):
-    """0107 spec catalog + synthetic prices effective today (the migration seeds none)."""
+    """0108 spec catalog + synthetic prices effective today (the migration seeds none)."""
     m = _migration()
     existing = {(r.kind, r.spec): r for r in db.scalars(select(PackingMaterial)).all()}
     rows = [("carton", f"{ln}×{wd}×{ht}", ln, wd, ht) for ln, wd, ht in m.CARTONS]
@@ -729,12 +729,12 @@ def test_material_writes_follow_the_database_write_guard(env, monkeypatch):
     assert touched == []  # refused before anything was read or written
 
 
-def test_migration_0108_only_widens_the_bags_per_box_check(monkeypatch):
-    path = MIGRATION.with_name("20261204_0108_domestic_bags_per_box_limit.py")
-    spec = importlib.util.spec_from_file_location("migration_0108_under_test", path)
+def test_migration_0109_only_widens_the_bags_per_box_check(monkeypatch):
+    path = MIGRATION.with_name("20261204_0109_domestic_bags_per_box_limit.py")
+    spec = importlib.util.spec_from_file_location("migration_0109_under_test", path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    assert m.down_revision == "20261204_0107_domestic_packing_materials"
+    assert m.down_revision == "20261204_0108_domestic_packing_materials"
     calls = []
     monkeypatch.setattr(m.op, "drop_constraint", lambda *a, **k: calls.append(("drop", a, k)))
     monkeypatch.setattr(m.op, "create_check_constraint", lambda *a: calls.append(("create", a)))

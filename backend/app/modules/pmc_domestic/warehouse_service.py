@@ -95,7 +95,7 @@ class WarehouseService:
         sets, lines, notes, products, balances = self.repo.context(orders)
         receipts = self.repo.receipts(orders)
         # Price tables are read only when some order has boxes: a listing without box sets
-        # stays on the pre-0107 tables (historical migration-chain checks read it that way).
+        # stays on the pre-0108 tables (historical migration-chain checks read it that way).
         price_book: list[PackingPrices] = []
 
         def fee(box):

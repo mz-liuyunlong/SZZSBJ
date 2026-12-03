@@ -12,8 +12,8 @@ from sqlalchemy import text
 
 from alembic import op
 
-revision = "20261204_0108_domestic_bags_per_box_limit"
-down_revision = "20261204_0107_domestic_packing_materials"
+revision = "20261204_0109_domestic_bags_per_box_limit"
+down_revision = "20261204_0108_domestic_packing_materials"
 branch_labels = None
 depends_on = None
 

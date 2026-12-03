@@ -107,7 +107,7 @@ class PackingBoxLine(Base):
     width_cm: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
     height_cm: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
     gross_weight_kg: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
-    # Packing fee inputs (migration 0107). NULL on lines saved before the materials list:
+    # Packing fee inputs (migration 0108). NULL on lines saved before the materials list:
     # those orders are not charged (Rocky 2026-11-04 「旧单不处理」).
     packaging_mode: Mapped[str | None] = mapped_column(String(16))
     carton_material_id: Mapped[UUID | None] = mapped_column(

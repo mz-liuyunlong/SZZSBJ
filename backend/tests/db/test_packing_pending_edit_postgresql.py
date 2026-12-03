@@ -74,7 +74,7 @@ def test_0062_preserves_data_and_supports_atomic_draft_approval(start):
         engine = sa.create_engine(url.set(database=database), hide_parameters=True)
         with engine.begin() as conn:
             tables = {name for name in sa.inspect(conn).get_table_names() if "_domestic_" in name}
-            # head also carries the 0107 packing-material tables (D3); 0054-era tables are
+            # head also carries the 0108 packing-material tables (D3); 0054-era tables are
             # pinned by test_domestic_chain_postgresql, later ones are listed here.
             assert tables == set(DOMESTIC_TABLES) | {
                 PackingPendingEdit.__tablename__,

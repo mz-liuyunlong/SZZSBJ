@@ -728,7 +728,7 @@ def test_0052_refuses_nonempty_ows_history_and_rolls_back():
 
 
 # Columns added to 0054-era tables by later migrations; each has its own acceptance test
-# (0107: tests/modules/pmc_domestic/test_packing_fee_migration.py).
+# (0108: tests/modules/pmc_domestic/test_packing_fee_migration.py).
 LATER_COLUMNS = {
     "ops_domestic_packing_box_lines": {
         "packaging_mode",

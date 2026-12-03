@@ -23,8 +23,8 @@ from sqlalchemy import text
 
 from alembic import op
 
-revision = "20261204_0107_domestic_packing_materials"
-down_revision = "20261201_0106_walmart_sem_ads"
+revision = "20261204_0108_domestic_packing_materials"
+down_revision = "20261203_0107_np_performance_remarks"
 branch_labels = None
 depends_on = None
 
@@ -39,7 +39,7 @@ MATERIALS = "ops_domestic_packing_materials"
 PRICES = "ops_domestic_packing_material_prices"
 LABOR = "ops_domestic_packing_labor_rates"
 LINES = "ops_domestic_packing_box_lines"
-ACTOR = "migration:20261204_0107"
+ACTOR = "migration:20261204_0108"
 
 # (length, width, height) in 包装单价.xls order; prices are not seeded
 CARTONS = (

@@ -15,7 +15,7 @@
 | 禁止路径 | `pmc_wfs/**`（5173 版本里同期的 WFS 改动不带）、`integration_sync/**`、`old-system/**`、`.env` / `.secrets/`、任何领星 / 沃尔玛写接口 |
 | 外部调用 | **无**。不调领星、不调沃尔玛；打包费只在本系统计算，不回写领星 |
 | docs | 本 PRP；`docs/data-sources/decisions/pmc-domestic-packing-fee-decision.md`（新建）；`docs/api/pmc-domestic-packing-warehouse-api.md` 补接口；帮助页补「耗材清单 / 打印 / 打包费」三节；SOP |
-| 计划 | 两个 PR：**D3** 装箱改版 + 耗材清单 + 打包费列（迁移 0107、0108）→ **D4** 打印打包单 + 自定义规格 + 打包费审核页 + 延迟备注就地编辑（迁移 0109） |
+| 计划 | 两个 PR：**D3** 装箱改版 + 耗材清单 + 打包费列（迁移 0108、0109）→ **D4** 打印打包单 + 自定义规格 + 打包费审核页 + 延迟备注就地编辑（迁移 0109） |
 | 风险 | 见 §8；重点：初始价格数据是否进公开仓库（§10 Q2）、生产写入放行 guard_local（§10 Q3） |
 
 ## 1. Goal
@@ -50,39 +50,39 @@
 - **打包费页**（国内仓下新页，和仓库打包同级，Rocky 11-05）：按打包单列出包材费、人工费、合计、状态；可修改审核后金额（必须填原因，留修改记录）；审核通过后金额冻结，该单装箱锁定不能再改；页面不提供「退回」（Rocky 11-06 取消退回）。只给有「查看打包费审核」权限的人显示。
 - **延迟备注就地编辑**、操作记录精简、「未装处置」改名（显示文字）。
 
-## 4. 数据库（3 个迁移，按 main 现有最新 0106 往后排）
+## 4. 数据库（3 个迁移，按 main 现有最新往后排；12-04 main 合入 #391 的 0107 后改号为 0108–0110）
 
 | 新编号 | 来源（5173 版本） | 内容 | 写数据 |
 |---|---|---|---|
-| `20261204_0107_domestic_packing_materials` | 0081 | 新表 `ops_domestic_packing_materials`（耗材主表）、`ops_domestic_packing_material_prices`（价格，只追加）、`ops_domestic_packing_labor_rates`（每月打包单价，只追加）；箱行表 `ops_domestic_packing_box_lines` 加 `packaging_mode`、`carton_material_id`、`bag_material_id`、`bags_per_box`，`box_type` 允许 `carton` | 是：耗材 33 条（只有规格尺寸，**不带价格**，§10 Q2 已定）；权限 1 个 |
-| `20261204_0108_domestic_bags_per_box_limit` | 0083 | 只把 `bags_per_box` 的 CHECK 从 0–100 放宽到 0–100000（每箱袋数 = 每箱件数） | 否 |
-| `20261204_0109_domestic_packing_print_review` | 0084 | 新表 `ops_domestic_packing_print_logs`（打印记录，只追加）、`ops_domestic_packing_fee_reviews`（每单审核状态）、`ops_domestic_packing_fee_review_events`（修改 / 审核记录，只追加）；耗材表加 `source`（`catalog` / `warehouse_custom`）、`created_from_order_id` | 只登记权限 4 个 |
+| `20261204_0108_domestic_packing_materials` | 0081 | 新表 `ops_domestic_packing_materials`（耗材主表）、`ops_domestic_packing_material_prices`（价格，只追加）、`ops_domestic_packing_labor_rates`（每月打包单价，只追加）；箱行表 `ops_domestic_packing_box_lines` 加 `packaging_mode`、`carton_material_id`、`bag_material_id`、`bags_per_box`，`box_type` 允许 `carton` | 是：耗材 33 条（只有规格尺寸，**不带价格**，§10 Q2 已定）；权限 1 个 |
+| `20261204_0109_domestic_bags_per_box_limit` | 0083 | 只把 `bags_per_box` 的 CHECK 从 0–100 放宽到 0–100000（每箱袋数 = 每箱件数） | 否 |
+| `20261204_0110_domestic_packing_print_review` | 0084 | 新表 `ops_domestic_packing_print_logs`（打印记录，只追加）、`ops_domestic_packing_fee_reviews`（每单审核状态）、`ops_domestic_packing_fee_review_events`（修改 / 审核记录，只追加）；耗材表加 `source`（`catalog` / `warehouse_custom`）、`created_from_order_id` | 只登记权限 4 个 |
 
 - 迁移写法沿用 5173 版本：冻结的显式 DDL + 项目命名规范；`test_packing_fee_migration.py`、`test_packing_print_review.py` 把迁移和 ORM 对比。
-- **只改编号和 `down_revision`**：0107 接 main 的 `20261201_0106_walmart_sem_ads`；5173 版本里夹在中间的 0082（WFS 退役审批权限）不带，0108 直接接 0107。
+- **只改编号和 `down_revision`**：0108 接 main 的 `20261203_0107_np_performance_remarks`（#391）；5173 版本里夹在中间的 0082（WFS 退役审批权限）不带，0109 直接接 0108。
 - **已有数据不动**：老箱行的新列全是 NULL，不改写。
 - **回滚**：
-  - 0107：有箱行用了新列，或已录入任何价格 / 月打包单价 / 页面维护过耗材，就拒绝回滚；
-  - 0108：有箱行存了超过 100 袋就拒绝；
-  - 0109：有任何打印记录、审核、审核事件或仓库新增的耗材就拒绝回滚（删了会丢记录）。
+  - 0108：有箱行用了新列，或已录入任何价格 / 月打包单价 / 页面维护过耗材，就拒绝回滚；
+  - 0109：有箱行存了超过 100 袋就拒绝；
+  - 0110：有任何打印记录、审核、审核事件或仓库新增的耗材就拒绝回滚（删了会丢记录）。
   - 这三条要写进部署票。
-- 单 head：合并前按 main 当时最新编号再核一次，谁后合并谁改号（财务AI 12-03 确认 0107–0109 归 PMC）。
+- 单 head：合并前按 main 当时最新编号再核一次，谁后合并谁改号（财务AI 12-03 确认 0107–0109 归 PMC；12-04 #391 先合并占了 0107，PMC 改用 0108–0110）。
 
 ### 4.1 迁移执行细节（DATABASE_MIGRATION_RULES）
 
-| 项 | 0107 | 0108 |
+| 项 | 0108 | 0109 |
 |---|---|---|
 | 影响对象 | 新建 3 张表；`ops_domestic_packing_box_lines` 加 4 个可空列、2 个外键、替换 `warehouse_box_type` 检查、加 3 个检查；`app_permissions` 加 1 行 | 只替换 `warehouse_bags_per_box` 一个检查 |
 | 锁 / 性能 | 新表无锁风险；箱行表 `ADD COLUMN`（可空、无默认值）只改元数据；加外键和检查约束要扫描箱行表并持 `ACCESS EXCLUSIVE` 锁，箱行表行数小（只含已装箱的打包单），预计秒级；建议在非装箱时段执行 | 替换检查约束同样短暂锁箱行表，秒级 |
 | 数据写入 | 33 个耗材规格（无价格）+ 1 个权限；不改已有箱行 | 无 |
 | 回滚 | 有箱行用了新列、或已录入任何耗材价格 / 月打包单价、或耗材被页面新增 / 修改 / 停用过 → 拒绝（这些数据只在数据库里，不在 Git）；否则删检查 / 外键 / 列 / 3 表，并删除未被任何角色使用的权限行 | 有箱行超过 100 袋 → 拒绝；否则恢复 0–100 |
-| 备份 / 恢复 | 执行前全库备份并确认可 `pg_restore -l`；失败时整体回滚事务（Alembic 单事务），必要时用备份恢复 | 同 0107 |
-| 验证 | `alembic current` = 0108；三表存在且 `ops_domestic_packing_materials` 33 行、价格表 0 行；`app_permissions` 有 `packing-materials-manage`；仓库打包页能打开、旧单打包费显示「—」 | `bags_per_box` 检查为 0–100000 |
+| 备份 / 恢复 | 执行前全库备份并确认可 `pg_restore -l`；失败时整体回滚事务（Alembic 单事务），必要时用备份恢复 | 同 0108 |
+| 验证 | `alembic current` = 0109；三表存在且 `ops_domestic_packing_materials` 33 行、价格表 0 行；`app_permissions` 有 `packing-materials-manage`；仓库打包页能打开、旧单打包费显示「—」 | `bags_per_box` 检查为 0–100000 |
 | 授权 | 代码合并与生产执行是两次授权；生产迁移由部署票 + Rocky 书面批准，AI 不自动执行 | 同左 |
 
 ### 4.2 PR 规模说明（PR_REVIEW_AND_SCOPE_GATE_RULES）
 
-D3 同时改数据库、后端、前端、文档，超过 20 个文件。不拆的原因：D3 改了装箱接口的箱行格式（`packaging_mode` 等必填），旧前端提交的旧格式会被后端拒绝；后端与前端必须同一次上线，分开合并会出现中间状态的装箱失败。原子回滚边界：整个 PR 一起回退（代码回退 + 迁移 0108 → 0106，按 §4.1 的回滚条件）。
+D3 同时改数据库、后端、前端、文档，超过 20 个文件。不拆的原因：D3 改了装箱接口的箱行格式（`packaging_mode` 等必填），旧前端提交的旧格式会被后端拒绝；后端与前端必须同一次上线，分开合并会出现中间状态的装箱失败。原子回滚边界：整个 PR 一起回退（代码回退 + 迁移 0109 → 0106，按 §4.1 的回滚条件）。
 
 ## 5. 打包费计算规则（读时计算，不落表；审核通过时冻结快照）
 
@@ -151,7 +151,7 @@ D3 同时改数据库、后端、前端、文档，超过 20 个文件。不拆�
 
 ## 11. 验收
 
-- 后端：迁移 0107–0109 空库升级 + 降级拒绝条件测试（在 CI「Domestic chain」作业的一次性隔离库上跑，不连开发库）；`test_packing_fee.py`、`test_packing_print_review.py`、`test_packing_warehouse.py` 全过；单 head。
+- 后端：迁移 0108–0110 空库升级 + 降级拒绝条件测试（在 CI「Domestic chain」作业的一次性隔离库上跑，不连开发库）；`test_packing_fee.py`、`test_packing_print_review.py`、`test_packing_warehouse.py` 全过；单 head。
 - 前端：vitest（耗材清单、装箱表单、打印、打包费页）+ e2e（仓库打包、导航含「打包费」）。
 - 测试数据全部合成值（#378 规则）。
 - CI 全绿 → 审核AI 复审 → 刘云龙合并；生产迁移与备份单独部署票，Rocky 书面批准。
