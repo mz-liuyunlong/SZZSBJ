@@ -15,3 +15,9 @@
   gap: var(--ant-margin-xs, 8px);
   margin-bottom: var(--ant-margin-xs, 8px);
 }
+
+/* 差额不为 0 标红：公共 .report-table-metric 写死了文字颜色，这里在本页把差额里的金额改成错误色 */
+.ads-sem__diff .report-table-metric {
+  color: var(--ant-color-error, #ff4d4f);
+  font-weight: 600;
+}

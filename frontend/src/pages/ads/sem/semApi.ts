@@ -50,6 +50,7 @@ export interface ApiCampaignList {
   granularity: Granularity; currency: Currency; start: string; end: string; page: number; page_size: number;
   total: number; totals: ApiMetrics; rows: ApiCampaignRow[]; fx_missing_months: string[];
 }
+export interface ApiStore { store_id: string; store_name: string | null }
 export interface ApiFreshness { latest_report_date: string | null; latest_invoice_date: string | null; last_synced_at: string | null }
 
 /** 页面默认：按日、当月 1 日到今天（Rocky 2026-12-01）。 */
@@ -99,6 +100,31 @@ export function useSemCampaigns(filter: SemCampaignFilter) {
     queryFn: async () => (await backendRequest<ApiCampaignList>(`${BASE}/campaigns${semQuery(filter)}`)).data,
     retry: false,
   });
+}
+
+/** 店铺下拉：有 SEM 数据的店（后端从店铺维表取名），不随日期区间变；维表没有的店显示店铺 ID */
+export function useSemStores() {
+  return useQuery({
+    queryKey: [...SEM_ROOT_KEY, "stores"],
+    queryFn: async () => (await backendRequest<{ items: ApiStore[] }>(`${BASE}/stores`)).data.items,
+    staleTime: 300_000,
+    retry: false,
+  });
+}
+
+export const storeOptions = (items: ApiStore[] | undefined): [string, string][] =>
+  (items ?? []).map((s) => [s.store_id, s.store_name ?? `${s.store_id}（店铺维表无此店）`]);
+
+/** 后端点击率是比率（0.0123），PercentCell 要百分数（1.23） */
+export const ctrPercent = (value: string | null): number | null => {
+  const n = num(value);
+  return n == null ? null : n * 100;
+};
+
+/** 表格空态文案：加载中 / 有筛选没数据 / 区间里没数据 */
+export function emptyCopy(pending: boolean, filtered: boolean, noun: { title: string; filtered: string; empty: string }) {
+  if (pending) return { title: "正在加载", text: "正在按当前筛选取数，请稍候" };
+  return { title: noun.title, text: filtered ? noun.filtered : noun.empty };
 }
 
 export function useSemFreshness() {

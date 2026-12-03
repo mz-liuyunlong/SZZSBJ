@@ -24,6 +24,8 @@ from app.modules.sem_ads.schemas import (
     SemCampaignRowRead,
     SemFreshnessRead,
     SemMetricsRead,
+    SemStoreListData,
+    SemStoreRead,
 )
 
 ERR_STORE_INVALID: Final = "SEM_STORE_INVALID"
@@ -217,3 +219,19 @@ def get_sem_freshness(
             last_synced_at=fresh.last_synced_at,
         ),
     )
+
+
+@router.get(
+    "/stores",
+    responses=ERRORS,
+    operation_id="listAdsSemStores",
+    summary="有 SEM 数据的店铺（给页面店铺下拉；名称只从店铺维表取）",
+)
+def list_sem_stores(
+    request: Request, session: db_session, principal: admin_principal
+) -> SuccessEnvelope[SemStoreListData, None]:
+    items = [
+        SemStoreRead(store_id=s.store_id, store_name=s.store_name)
+        for s in service.sem_stores(session)
+    ]
+    return success_response(request, data=SemStoreListData(items=items))
