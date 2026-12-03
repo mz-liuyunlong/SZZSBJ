@@ -121,6 +121,27 @@ describe("secondary menu cleanup", () => {
     expect(keysFor(["*"])).toContain("finance-settings");
   });
 
+  it("lists the two SEM pages under the ads SEM section, for super admins only", () => {
+    const group = navigation.find((item) => item.key === "ads");
+    if (!group) throw new Error("ads group missing");
+    const section = (secondaryMenuItems(group, group.children) ?? []).find(
+      (item) => item && "key" in item && item.key === "ads-sem",
+    );
+    const children = section && "children" in section ? section.children ?? [] : [];
+    expect(children.flatMap((item) => (item && "key" in item ? [String(item.key)] : []))).toEqual(["ads_sem_campaigns", "ads_sem_billing"]);
+
+    const adsUser = ["ads:read", "page:ads:campaigns:view", "ads.campaigns.view"];
+    for (const key of ["ads_sem_campaigns", "ads_sem_billing"]) {
+      const semPage = group.children.find((item) => item.key === key);
+      if (!semPage) throw new Error(`${key} missing`);
+      expect(semPage.viewPermissionKey).toBe("page:ads:sem:view");
+      expect(isMockPageVisibleForRole("user", semPage, adsUser)).toBe(false);
+      expect(isMockPageAccessibleForRole("user", semPage, adsUser)).toBe(false);
+      expect(isMockPageVisibleForRole("admin", semPage, ["*"])).toBe(true);
+      expect(isMockPageAccessibleForRole("admin", semPage, ["*"])).toBe(true);
+    }
+  });
+
   it("restores operation logs and hides calendar only in the secondary menu", () => {
     expect(SECONDARY_MENU_HIDDEN_PAGE_KEYS.has("operations_log")).toBe(false);
     expect(SECONDARY_MENU_HIDDEN_PAGE_KEYS.has("operations_calendar")).toBe(true);
