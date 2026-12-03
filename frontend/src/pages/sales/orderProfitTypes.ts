@@ -59,6 +59,7 @@ export interface OrderProfitSourceRecord {
 
 export interface OrderProfitRow {
   id: string;
+  pictureUrl?: string | null;
   productId: string;
   productName: string;
   sku: string;

@@ -11,6 +11,7 @@ import type {
 
 interface BackendOrderProfitItem {
   id: string;
+  picture_url?: string | null;
   business_date_la: string;
   business_timezone: string;
   local_sku: string;
@@ -260,6 +261,7 @@ const toOrderProfitRow = (item: BackendOrderProfitItem): OrderProfitRow => {
     id: item.id,
     productId,
     productName: item.product_name ?? item.local_sku ?? productId,
+    pictureUrl: item.picture_url ?? null,
     sku: item.local_sku,
     skuFullText: item.local_sku,
     msku: joinedText(displayMskus),

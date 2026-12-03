@@ -71,7 +71,8 @@ vi.mock("@/pages/sales/dailySalesApi", async () => {
     });
 
     return {
-      rows: footerPageOnly.enabled ? rows.slice((params.page ?? 1) - 1, params.page ?? 1) : rows,
+      rows: (footerPageOnly.enabled ? rows.slice((params.page ?? 1) - 1, params.page ?? 1) : rows)
+        .map((row) => ({ ...row, pictureUrl: "https://example.invalid/daily-sales-test.png" })),
       summary: {
         tableTotals: {
           usd: { sales_qty: sum(rows, "salesVolume"), sales_amount: sum(rows, "salesAmount") },
@@ -787,8 +788,24 @@ describe("DailySalesPage", () => {
   it("renders shared hover previews and opens the shared listing analysis modal", async () => {
     await renderPage();
 
-    fireEvent.mouseEnter(screen.getByLabelText("每日销售商品图片占位"));
-    expect(document.querySelector(".report-table-image-preview")).toBeInTheDocument();
+    const thumbnail = screen.getByTestId("table-body")
+      .querySelector<HTMLElement>(".report-table-image");
+    expect(thumbnail).toBeInTheDocument();
+    if (!thumbnail) throw new Error("Missing product image cell");
+
+    const image = within(thumbnail).getByRole("img");
+    expect(image).toHaveAttribute("src", "https://example.invalid/daily-sales-test.png");
+
+    fireEvent.mouseEnter(thumbnail);
+
+    const preview = document.querySelector<HTMLElement>(".report-table-image-preview");
+    expect(preview).toBeInTheDocument();
+    if (!preview) throw new Error("Missing image preview");
+
+    expect(within(preview).getByRole("img"))
+      .toHaveAttribute("src", "https://example.invalid/daily-sales-test.png");
+
+    fireEvent.mouseLeave(thumbnail);
     fireEvent.mouseEnter(screen.getByRole("img", { name: "前7天销量趋势图" }));
     expect(screen.getByRole("img", { name: "销量图表" })).toBeVisible();
 

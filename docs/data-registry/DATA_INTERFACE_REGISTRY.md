@@ -1,5 +1,15 @@
 # Data Interface Registry
 
+## 2026-12-03 Sales report product image repair
+
+| Interface / consumer | Change / boundary | Status |
+|---|---|---|
+| Daily sales and order profit read models | Preserve existing product picture URL in report responses and aggregation; no new database table or migration | in_review |
+| Daily sales and order profit frontend | Map picture_url to pictureUrl and reuse the shared product image preview component | in_review |
+
+Existing calculation, pagination, authorization and report totals are unchanged. Production data and image availability remain subject to acceptance.
+
+
 ## 2026-12-01 沃尔玛 SEM 广告同步（PR-SEM-1，in_review）
 
 | 接口/数据集 | 来源/边界 | 状态 |

@@ -321,6 +321,7 @@ class OrderProfitItemRead(StrictSchema):
     owner_refs: list[str] = Field(default_factory=list)
     mskus: list[str] = Field(default_factory=list)
     product_name: str | None = None
+    picture_url: str | None = None
     store_count: int
     item_count: int
     sales_qty: Money
