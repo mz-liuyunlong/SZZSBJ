@@ -128,7 +128,7 @@ function SemCampaignsPage({ page }: { page: NavigationPage }) {
           <BoardTable<CampaignTableRow> label="SEM 广告活动表格" rowKey="key" rows={rows} columns={columns} resizeKey="ads-sem-campaigns" pageSize={PAGE_SIZE}
             totals={totalCells}
             serverPage={{ current: filter.page, pageSize: filter.pageSize, total: campaigns.data?.total ?? 0, pageSizeOptions: PAGE_SIZE_OPTIONS, onChange: (next, size) => setFilter((c) => ({ ...c, page: size === c.pageSize ? next : 1, pageSize: size })) }}
-            emptyTitle="没有 SEM 广告数据" emptyText={filtered ? "当前筛选下没有广告活动" : "这个日期区间还没有 SEM 效果报表数据"} />
+            emptyTitle={campaigns.isPending ? "正在加载" : "没有 SEM 广告数据"} emptyText={campaigns.isPending ? "正在按当前筛选取数，请稍候" : filtered ? "当前筛选下没有广告活动" : "这个日期区间还没有 SEM 效果报表数据"} />
         )}
       </FinanceBoardFrame>
     </PageShell>

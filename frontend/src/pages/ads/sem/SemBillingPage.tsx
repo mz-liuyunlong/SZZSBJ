@@ -94,7 +94,7 @@ function SemBillingPage({ page }: { page: NavigationPage }) {
         ) : undefined}>
         {billing.error ? <Alert type="error" showIcon message={semErrorText(billing.error)} /> : (
           <BoardTable<Row> label="SEM 账单表格" rowKey="key" rows={rows} columns={columns} resizeKey="ads-sem-billing" totals={totalCells}
-            emptyTitle="没有 SEM 账单" emptyText={filter.storeIds.length ? "当前筛选下没有 SEM 账单" : "这个日期区间没有 SEM 扣费或返还"} />
+            emptyTitle={billing.isPending ? "正在加载" : "没有 SEM 账单"} emptyText={billing.isPending ? "正在按当前筛选取数，请稍候" : filter.storeIds.length ? "当前筛选下没有 SEM 账单" : "这个日期区间没有 SEM 扣费或返还"} />
         )}
       </FinanceBoardFrame>
     </PageShell>

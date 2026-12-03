@@ -3,7 +3,7 @@
  * 金额后端给字符串；人民币换不了的月份金额为 null（页面显示「—」并提示缺汇率的月份）。
  * 账单扣费 / 返还以沃尔玛账单为准；接口扣费 / 返还只用于核对。返还是公司收入，不分摊到产品。
  */
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
 
@@ -81,11 +81,14 @@ export function semQuery(filter: SemBaseFilter | SemCampaignFilter): string {
 
 export const num = (value: string | null | undefined): number | null => (value == null || value === "" ? null : Number(value));
 
+/*
+ * 不保留上一轮数据占位（PR #383 审核 P2）：换店铺 / 日期 / 币种 / 分页后，新数据回来前表格清空、显示加载中，
+ * 不把上一轮的金额当作当前结果展示。
+ */
 export function useSemBilling(filter: SemBaseFilter) {
   return useQuery({
     queryKey: [...SEM_ROOT_KEY, "billing", filter],
     queryFn: async () => (await backendRequest<ApiBillingList>(`${BASE}/billing${semQuery(filter)}`)).data,
-    placeholderData: keepPreviousData,
     retry: false,
   });
 }
@@ -94,7 +97,6 @@ export function useSemCampaigns(filter: SemCampaignFilter) {
   return useQuery({
     queryKey: [...SEM_ROOT_KEY, "campaigns", filter],
     queryFn: async () => (await backendRequest<ApiCampaignList>(`${BASE}/campaigns${semQuery(filter)}`)).data,
-    placeholderData: keepPreviousData,
     retry: false,
   });
 }
