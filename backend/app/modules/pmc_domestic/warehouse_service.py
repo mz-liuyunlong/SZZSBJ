@@ -94,7 +94,15 @@ class WarehouseService:
             return []
         sets, lines, notes, products, balances = self.repo.context(orders)
         receipts = self.repo.receipts(orders)
-        prices = PackingPrices(self.session)
+        # Price tables are read only when some order has boxes: a listing without box sets
+        # stays on the pre-0107 tables (historical migration-chain checks read it that way).
+        price_book: list[PackingPrices] = []
+
+        def fee(box):
+            if not price_book:
+                price_book.append(PackingPrices(self.session))
+            return price_book[0].fee(lines[box.id], box.completed_at)
+
         cases = {
             r.order_id: r
             for r in self.session.scalars(
@@ -236,7 +244,7 @@ class WarehouseService:
                     )
                     if box
                     else None,
-                    packing_fee=prices.fee(lines[box.id], box.completed_at) if box else None,
+                    packing_fee=fee(box) if box else None,
                     current_note=NoteRead(
                         category=note.category,
                         category_label=NOTE_LABELS[note.category],

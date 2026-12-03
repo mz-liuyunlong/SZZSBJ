@@ -727,6 +727,18 @@ def test_0052_refuses_nonempty_ows_history_and_rolls_back():
         _drop(url, database)
 
 
+# Columns added to 0054-era tables by later migrations; each has its own acceptance test
+# (0107: tests/modules/pmc_domestic/test_packing_fee_migration.py).
+LATER_COLUMNS = {
+    "ops_domestic_packing_box_lines": {
+        "packaging_mode",
+        "carton_material_id",
+        "bag_material_id",
+        "bags_per_box",
+    },
+}
+
+
 def _assert_orm_tables(url, database):
     from app.db.base import Base
     from app.db.model_registry import register_productlist_sync_models
@@ -741,7 +753,10 @@ def _assert_orm_tables(url, database):
             actual = {name for name in sa.inspect(conn).get_table_names() if "_domestic_" in name}
             assert actual == tables
             for name in sorted(tables):
-                conn.execute(sa.select(Base.metadata.tables[name]).limit(0)).all()
+                table = Base.metadata.tables[name]
+                later = LATER_COLUMNS.get(name, set())
+                columns = [c for c in table.columns if c.name not in later]
+                conn.execute(sa.select(*columns).limit(0)).all()
             _migration("0054")._require_current_shape(conn)
     finally:
         engine.dispose()
