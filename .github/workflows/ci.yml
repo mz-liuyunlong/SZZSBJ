@@ -733,7 +733,25 @@ jobs:
         run: |
           uv sync --frozen
           uv run alembic upgrade head
-          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/db/test_alembic_scaffold.py
+          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
+      - name: PostgreSQL tests in this job must execute, never skip for a missing test database
+        working-directory: backend
+        run: |
+          # 负责人要求（PR #391 / #393 审核）：这个作业有隔离库，任何用例因「没配测试库」被跳过都判失败；
+          # 其他原因的跳过（显式 opt-in 的国内链用例等）只打印出来，不判失败
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("finance-results.xml").getroot()
+          cases = root.findall(".//testcase")
+          skips = [(c.get("classname"), c.get("name"), (c.find("skipped").get("message") or "")) for c in cases if c.find("skipped") is not None]
+          bad = [s for s in skips if "test database" in s[2]]
+          print(f"finance job: total={len(cases)} skipped={len(skips)} skipped_for_missing_db={len(bad)}")
+          for classname, name, message in skips:
+              print(f"  skipped {classname}::{name}: {message[:80]}")
+          assert cases, "finance job produced no test cases"
+          assert not bad, "PostgreSQL tests were skipped although the isolated test database exists"
+          PY
       - name: SEM PostgreSQL tests must execute without skips
         working-directory: backend
         run: |
