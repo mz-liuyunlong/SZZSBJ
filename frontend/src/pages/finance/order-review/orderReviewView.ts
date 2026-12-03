@@ -1,5 +1,5 @@
 /** 订单审核页面的纯显示逻辑（不调接口），单独放出来便于测试。 */
-import { SOURCE_KIND_TEXT, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
+import { SOURCE_KIND_TEXT, periodValue, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
 
 /** 店铺名：只用期列表里的店铺名（后端从店铺维表取）；维表没有这家店时显示店铺 ID */
 export const storeLabel = (p: Pick<ApiPeriod, "store_id" | "store_name">): string => p.store_name || `${p.store_id}（店铺维表无此店）`;
@@ -14,7 +14,7 @@ export function periodOptionsOf(periods: ApiPeriod[], storeIds: string[], latest
     .filter((p) => !picked.size || picked.has(p.store_id))
     .map((p) => ({ p, name: storeLabel(p) }))
     .sort((a, b) => (a.p.report_date === b.p.report_date ? a.name.localeCompare(b.name, "zh-CN") : b.p.report_date.localeCompare(a.p.report_date)))
-    .map(({ p, name }) => ({ value: p.period_key, label: `${p.report_date} · ${name}${p.report_date === latestDate ? "（最新）" : ""}` }));
+    .map(({ p, name }) => ({ value: periodValue(p.store_id, p.period_key), label: `${p.report_date} · ${name}${p.report_date === latestDate ? "（最新）" : ""}` }));
 }
 
 export interface SourcePart { kind: string; kindText: string; ref: string; quantity: number | null }

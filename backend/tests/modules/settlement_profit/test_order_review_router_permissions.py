@@ -90,7 +90,12 @@ def _entry() -> CostEntryRead:
 def fake(monkeypatch: pytest.MonkeyPatch) -> None:
     CALLS.clear()
     monkeypatch.setattr(service, "list_periods", lambda session, **kw: [])
-    monkeypatch.setattr(service, "list_lines", lambda session, **kw: ([], 0))
+
+    def list_lines(session, **kw):
+        CALLS.append(("lines", kw["filters"]))
+        return [], 0
+
+    monkeypatch.setattr(service, "list_lines", list_lines)
     monkeypatch.setattr(
         service, "lookup", lambda session, **kw: LookupData(kind="msku", items=[], truncated=False)
     )
@@ -131,6 +136,7 @@ def user(*permissions: str) -> Principal:
 ENDPOINTS = [
     ("GET", f"{BASE}/periods", None),
     ("GET", f"{BASE}/lines", None),
+    ("POST", f"{BASE}/lines/query", {}),
     ("GET", f"{BASE}/lookup?kind=msku", None),
     ("GET", f"{BASE}/transaction-types", None),
     ("GET", f"{BASE}/cost-entries/{ENTRY_ID}", None),
@@ -161,6 +167,9 @@ def test_page_permission_reads_but_cannot_write(client_for) -> None:
     assert client.post(f"{BASE}/cost-entries", json=COST_BODY).status_code == 403
     assert client.post(f"{BASE}/review", json=REVIEW_BODY).status_code == 403
     assert client.post(f"{BASE}/recalc", json={}).status_code == 403
+    # 订单行查询的 POST 是只读的：看的权限就够，不要 Idempotency-Key
+    del client.headers["Idempotency-Key"]
+    assert client.post(f"{BASE}/lines/query", json={}).status_code == 200
 
 
 def test_cost_entry_permission_and_idempotency_header(client_for) -> None:
@@ -207,7 +216,26 @@ def test_validation_errors_are_422(client_for) -> None:
     no_reason = {**COST_BODY, "entry_kind": "override"}
     assert client.post(f"{BASE}/cost-entries", json=no_reason).status_code == 201
     assert client.get(f"{BASE}/lines?page_size=500").status_code == 422
+    assert client.post(f"{BASE}/lines/query", json={"page_size": 500}).status_code == 422
+    assert client.post(f"{BASE}/lines/query", json={"keyword": "x"}).status_code == 422
+    no_period_key = {"periods": [{"store_id": "1"}]}
+    assert client.post(f"{BASE}/lines/query", json=no_period_key).status_code == 422
     assert client.post(f"{BASE}/review", json={**REVIEW_BODY, "review_ids": []}).status_code == 422
+
+
+def test_lines_query_passes_store_period_pairs_and_search_body(client_for) -> None:
+    """期按 (店铺, 期编号) 成对传；批量搜索的值放请求体，1000 个也不受查询串长度限制。"""
+    CALLS.clear()
+    body = {
+        "periods": [{"store_id": "9001", "period_key": "k1"}],
+        "search_field": "sku",
+        "search_values": [f"SYN-{i:04d}-{'X' * 50}" for i in range(1000)],
+        "search_exact": True,
+    }
+    assert client_for(user(READ)).post(f"{BASE}/lines/query", json=body).status_code == 200
+    filters = CALLS[-1][1]
+    assert list(filters.periods) == [("9001", "k1")]
+    assert len(filters.search_values) == 1000 and filters.search_exact is True
 
 
 def test_router_module_has_no_db_access_without_dependency() -> None:

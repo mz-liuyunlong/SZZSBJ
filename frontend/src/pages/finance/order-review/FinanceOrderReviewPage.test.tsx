@@ -53,6 +53,12 @@ const line = (store_id: string, order: string) => ({
   review_status: "pending", review_reasons: [], first_reviewed_by: null, first_reviewed_at: null, final_reviewed_by: null, final_reviewed_at: null, version: 1, calc_version: 1,
 });
 
+/** 最近一次订单行查询（POST /lines/query）的请求体 */
+const lastLinesBody = (): Record<string, unknown> => {
+  const call = [...vi.mocked(backendRequest).mock.calls].reverse().find(([u]) => String(u).endsWith("/lines/query"));
+  return call ? JSON.parse(String((call[1] as { body: string }).body)) : {};
+};
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => { resolve = r; });
@@ -87,8 +93,9 @@ describe("订单审核页", () => {
     expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
     expect(screen.getByText("2026-11-17 · SYN01（最新）")).toBeTruthy();
     expect(screen.getByText("2026-11-17 · SYN02（最新）")).toBeTruthy();
-    const linesUrl = new URLSearchParams(urls.find((u) => u.includes("/lines?"))?.split("?")[1]);
-    expect(linesUrl.getAll("period_keys")).toEqual(["k1", "k2"]);
+    expect(urls.some((u) => u.endsWith("/lines/query"))).toBe(true);
+    // 默认期 = 最新回款日的全部店铺，按 (店铺, 期编号) 成对传
+    expect(lastLinesBody().periods).toEqual([{ store_id: "9001", period_key: "k1" }, { store_id: "9002", period_key: "k2" }]);
     const row = screen.getByTestId("row");
     expect(row.textContent).toContain("900001");
     expect(row.textContent).not.toContain("/ 3");
@@ -100,10 +107,10 @@ describe("订单审核页", () => {
 
   it("换店铺后，新数据回来前不显示上一轮的行；点表头按后端字段排序", async () => {
     const later = deferred<unknown>();
-    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { body?: string }) => {
       if (url.endsWith("/periods")) return { data: { items: PERIODS } };
       if (url.includes("/transaction-types")) return { data: { items: [] } };
-      if (url.includes("store_ids=9002")) return later.promise;
+      if (init?.body && (JSON.parse(init.body) as { store_ids: string[] }).store_ids.includes("9002")) return later.promise;
       return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
     }) as never);
     show();
@@ -119,9 +126,8 @@ describe("订单审核页", () => {
     vi.mocked(backendRequest).mockClear();
     fireEvent.click(screen.getByText("表头店铺"));
     await waitFor(() => {
-      const url = vi.mocked(backendRequest).mock.calls.map(([u]) => String(u)).find((u) => u.includes("/lines?")) ?? "";
       // 店铺列按店铺名排（后端外连店铺维表）
-      expect(new URLSearchParams(url.split("?")[1]).get("sort_by")).toBe("store_name");
+      expect(lastLinesBody().sort_by).toBe("store_name");
     });
   });
 
@@ -138,8 +144,7 @@ describe("订单审核页", () => {
     vi.mocked(backendRequest).mockClear();
     fireEvent.click(screen.getByRole("button", { name: /^待审：/ }));
     await waitFor(() => {
-      const url = vi.mocked(backendRequest).mock.calls.map(([u]) => String(u)).find((u) => u.includes("/lines?")) ?? "";
-      expect(new URLSearchParams(url.split("?")[1]).getAll("status")).toEqual(["pending"]);
+      expect(lastLinesBody().statuses).toEqual(["pending"]);
     });
 
     fireEvent.click(screen.getByText("隐藏统计"));

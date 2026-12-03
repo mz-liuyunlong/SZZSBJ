@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Text, and_, cast, func, not_, or_, select, true
+from sqlalchemy import and_, cast, func, not_, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -112,8 +112,9 @@ NO_DOCUMENT_KINDS: Final = ("fixed_value", "last_received", "missing")
 FULFILLMENT_TYPES: Final = ("wfs", "seller")
 # 搜索框可选字段；document_no = 发货单号 / 出库单号 / 平台订单号（录入范围里的单据号）
 SEARCH_FIELDS: Final = ("order_no", "item_id", "msku", "sku", "document_no")
-# 批量粘贴走 GET 查询串：200 个订单号约 5 KB，留在反向代理默认的 8 KB 请求行限制以内
-SEARCH_MAX_VALUES: Final = 200
+# 批量搜索走 POST 请求体（POST /lines/query），不受查询串长度限制；单个值最长 128
+SEARCH_MAX_VALUES: Final = 1000
+SEARCH_VALUE_MAX_LENGTH: Final = 128
 SCOPE_PREFIXES: Final = ("shipping", "outbound", "order")
 
 
@@ -242,6 +243,8 @@ class LineFilters:
     search_field: str | None = None
     search_values: Sequence[str] = ()
     search_exact: bool = False
+    # 期 = (店铺, 期编号)：期编号只在店铺内唯一，按这一对筛（PR #387 终审 P2）
+    periods: Sequence[tuple[str, str]] = ()
 
 
 def _kind_is(kind: str) -> Any:
@@ -267,17 +270,20 @@ def _search_condition(field: str, values: Sequence[str], exact: bool) -> Any:
         if exact:
             return column.in_(list(values))
         return or_(*[column.ilike(_like(v), escape="\\") for v in values])
-    # 单据号在成本来源各段的录入范围里（scope_ref = 前缀:单号）
+    # 单据号 = 成本来源各段录入范围 scope_ref（前缀:单号）里的单号；只比单号本身，
+    # 不碰 MSKU、物流商名等其他字段（PR #387 终审 P2）
+    segment = (
+        func.jsonb_array_elements(SettlementOrderLine.cost_sources)
+        .table_valued("value")
+        .alias("doc_segment")
+    )
+    document = func.split_part(segment.c.value.op("->>")("scope_ref"), ":", 2)
+    matched: Any
     if exact:
-        return or_(
-            *[
-                SettlementOrderLine.cost_sources.contains([{"scope_ref": f"{prefix}:{v}"}])
-                for v in values
-                for prefix in SCOPE_PREFIXES
-            ]
-        )
-    text = cast(SettlementOrderLine.cost_sources, Text)
-    return or_(*[text.ilike(_like(v), escape="\\") for v in values])
+        matched = document.in_(list(values))
+    else:
+        matched = or_(*[document.ilike(_like(v), escape="\\") for v in values])
+    return select(1).select_from(segment).where(matched).exists()
 
 
 def _check_choices(values: Sequence[str], allowed: Sequence[str], label: str) -> None:
@@ -302,6 +308,12 @@ def _line_query(filters: LineFilters) -> Any:
     )
     if filters.period_keys:
         statement = statement.where(SettlementOrderLine.period_key.in_(list(filters.period_keys)))
+    if filters.periods:
+        statement = statement.where(
+            tuple_(SettlementOrderLine.store_id, SettlementOrderLine.period_key).in_(
+                list(filters.periods)
+            )
+        )
     if filters.store_ids:
         statement = statement.where(SettlementOrderLine.store_id.in_(list(filters.store_ids)))
     if filters.statuses:
@@ -363,6 +375,8 @@ def _line_query(filters: LineFilters) -> Any:
             raise OrderReviewError(422, ERR_VALIDATION, "搜索字段不支持")
         if len(values) > SEARCH_MAX_VALUES:
             raise OrderReviewError(422, ERR_VALIDATION, f"一次最多搜 {SEARCH_MAX_VALUES} 个值")
+        if any(len(v) > SEARCH_VALUE_MAX_LENGTH for v in values):
+            raise OrderReviewError(422, ERR_VALIDATION, "搜索的值太长")
         if values:
             statement = statement.where(_search_condition(field, values, filters.search_exact))
     keyword = (filters.keyword or "").strip()

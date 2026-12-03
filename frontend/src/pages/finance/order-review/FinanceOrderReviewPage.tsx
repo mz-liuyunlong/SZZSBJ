@@ -25,7 +25,7 @@ import ReportFacetSelect from "@/shared/report-filters";
 import CostEntryDrawer from "./CostEntryDrawer";
 import {
   BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PERMISSIONS, REASON_TEXT,
-  SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, n, postRecalc, postReview, reviewSignature, splitSearch,
+  SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
   useLines, useOrderReviewRefresh, usePeriods, useTransactionTypes,
   type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewStatus, type SearchField, type SourceKind,
 } from "./orderReviewApi";
@@ -36,7 +36,7 @@ import "./order-review.css";
 
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "按期（= 回款对账的期，一期一个账单日）审每一笔订单行的产品成本：采购价、头程、尾程。收入、佣金、WFS 配送费等从沃尔玛账单带出来只展示，不审。只显示已出账单的期，2026-10-01 起。" },
-  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 200 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
+  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 1000 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
   { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，定位到发货单；发货单明细里的采购价、出库头程、头程费用、税就是货本（单位成本 = 四项之和）。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
   { title: "自动通过", body: "发货单来源、物流商不是 WFS 承运（按设置里的 WFS 承运商清单）、发货单明细四项齐全（采购价、头程费用大于 0；出库头程可以为 0，非 WFS 物流商的货件领星把头程都记在头程费用里）且之和等于单位成本、币种人民币、商品有负责人 → 自动通过，不用人审。" },
   { title: "待审原因", body: "WFS 承运货件（确认头程）、自发货（录采购价 / 头程 / 尾程）、固定值、最近签收成本、没有成本来源、发货单明细不完整、商品无负责人、同期卖出又取消。一行可以有多个原因。" },
@@ -96,8 +96,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   }), [me.data?.permissions]);
   // 默认：最新回款日的全部店铺（Rocky 2026-12-02：期 = 回款日 + 店铺）
   const latestDate = periods[0]?.report_date;
-  const latestKeys = useMemo(() => periods.filter((p) => p.report_date === latestDate).map((p) => p.period_key), [periods, latestDate]);
-  const [filters, setFilters] = useState<LineFilters>({ ...DEFAULT_FILTERS, periodKeys: latestKeys });
+  const latestKeys = useMemo(() => periods.filter((p) => p.report_date === latestDate).map((p) => periodValue(p.store_id, p.period_key)), [periods, latestDate]);
+  const [filters, setFilters] = useState<LineFilters>({ ...DEFAULT_FILTERS, periods: latestKeys });
   const lines = useLines(filters);
   const types = useTransactionTypes();
   const [columnKeys, setColumnKeys] = useState<string[]>(readOrderReviewColumns);
@@ -122,8 +122,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   const periodOptions = useMemo(() => periodOptionsOf(periods, filters.storeIds, latestDate), [periods, filters.storeIds, latestDate]);
   /** 换店铺时，已选的期只留这些店的（期 = 回款日 + 店铺），免得「已选 N 期」里混着看不到的店 */
   const pickStores = (storeIds: string[]) => {
-    const keep = new Set(periods.filter((p) => !storeIds.length || storeIds.includes(p.store_id)).map((p) => p.period_key));
-    set({ storeIds, periodKeys: filters.periodKeys.filter((key) => keep.has(key)) });
+    set({ storeIds, periods: filters.periods.filter((value) => !storeIds.length || storeIds.includes(parsePeriod(value).store_id)) });
   };
   const applySearch = (values: string[]) => {
     if (values.length > SEARCH_MAX) {
@@ -132,9 +131,10 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     }
     set({ searchValues: values });
   };
-  const totals = useMemo(() => periods.filter((p) => (!filters.periodKeys.length || filters.periodKeys.includes(p.period_key)) && (!filters.storeIds.length || filters.storeIds.includes(p.store_id))).reduce((acc, p) => ({
+  // 统计卡片和查询用同一组 (店铺, 期编号)
+  const totals = useMemo(() => periods.filter((p) => (!filters.periods.length || filters.periods.includes(periodValue(p.store_id, p.period_key))) && (!filters.storeIds.length || filters.storeIds.includes(p.store_id))).reduce((acc, p) => ({
     pending: acc.pending + p.pending_count, auto: acc.auto + p.auto_count, first: acc.first + p.first_passed_count, final: acc.final + p.final_passed_count, rejected: acc.rejected + p.rejected_count,
-  }), { pending: 0, auto: 0, first: 0, final: 0, rejected: 0 }), [periods, filters.periodKeys, filters.storeIds]);
+  }), { pending: 0, auto: 0, first: 0, final: 0, rejected: 0 }), [periods, filters.periods, filters.storeIds]);
 
   const statCards: ManagementStatCardItem<StatKey>[] = [
     { key: "all", title: "全部", subtitle: "所选期、店铺的订单行", value: totals.pending + totals.auto + totals.first + totals.final + totals.rejected, unit: "行", tone: "normal", icon: STAT_ICON.all },
@@ -186,7 +186,12 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     });
     return Promise.resolve();
   };
-  const recalc = () => act(() => postRecalc(filters.storeIds, filters.periodKeys), (result) => {
+  // 重算接口按店铺 × 期编号取交集：店铺取所选期的店铺（没选期时用所选店铺）
+  const recalc = () => act(() => {
+    const picked = filters.periods.map(parsePeriod);
+    const storeIds = picked.length ? Array.from(new Set(picked.map((p) => p.store_id))) : filters.storeIds;
+    return postRecalc(storeIds, Array.from(new Set(picked.map((p) => p.period_key))));
+  }, (result) => {
     const r = result as { periods_total: number; items: { status: string }[] };
     const skipped = r.items.filter((i) => i.status === "skipped_closed").length;
     return `已重算 ${r.periods_total} 期${skipped ? `（${skipped} 期已结账跳过）` : ""}`;
@@ -284,8 +289,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
         subtitle={statisticsVisible ? undefined : `待审 ${totals.pending} · 自动通过 ${totals.auto} · 初审通过 ${totals.first} · 终审通过 ${totals.final} · 退回 ${totals.rejected}`}
         summary={statisticsVisible ? <ManagementStatCards<StatKey> ariaLabel="订单审核统计" className="fin-or__cards" cards={statCards} activeKey={activeStat} onCardClick={pickStat} /> : undefined}
         toolbar={<>
-          <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="期" value={filters.periodKeys} popupWidth={300}
-            options={periodOptions} onChange={(v) => set({ periodKeys: (v as string[] | undefined) ?? [] })} />
+          <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="期" value={filters.periods} popupWidth={300}
+            options={periodOptions} onChange={(v) => set({ periods: (v as string[] | undefined) ?? [] })} />
           <ReportFacetSelect mode="multiple" ariaLabel="店铺" placeholder="店铺" unit="家" value={filters.storeIds} popupWidth={260}
             options={stores.map(([value, label]) => ({ value, label }))} onChange={(v) => pickStores((v as string[] | undefined) ?? [])} />
           <ReportFacetSelect mode="multiple" ariaLabel="发货类型" placeholder="发货类型" unit="种" value={filters.fulfillmentTypes} showSearch={false}
@@ -310,7 +315,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
               value={searchText} onChange={(e) => setSearchText(e.target.value)} onSearch={(text) => applySearch(splitSearch(text))} />
             <Button onClick={() => { setBatchText(filters.searchValues.join("\n")); setBatchOpen(true); }}>批量</Button>
           </Space.Compact>
-          <ResetButton onClick={() => { setFilters({ ...DEFAULT_FILTERS, periodKeys: latestKeys }); setSearchText(""); setSelected([]); }} />
+          <ResetButton onClick={() => { setFilters({ ...DEFAULT_FILTERS, periods: latestKeys }); setSearchText(""); setSelected([]); }} />
           <Space className="finance-board__toolbar-actions" size={8}>
             <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
               {statisticsVisible ? "隐藏统计" : "显示统计"}

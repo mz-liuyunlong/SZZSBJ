@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS, lineQuery, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
+import { DEFAULT_FILTERS, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
 import { periodOptionsOf, sourceParts, storeLabel } from "./orderReviewView";
 
 const period = (store_id: string, store_name: string | null, period_key: string, report_date: string) =>
@@ -23,7 +23,8 @@ describe("期的下拉：回款日 · 店铺名", () => {
   });
 
   it("选了店铺只列这些店的期", () => {
-    expect(periodOptionsOf(periods, ["9001"]).map((o) => o.value)).toEqual(["k1", "k0"]);
+    // 选项的值 = 店铺 + 期编号（期编号只在店铺内唯一）
+    expect(periodOptionsOf(periods, ["9001"]).map((o) => o.value)).toEqual(["9001|k1", "9001|k0"]);
   });
 
   it("店铺名为空时显示店铺 ID 并注明", () => {
@@ -51,23 +52,27 @@ describe("搜索", () => {
     expect(splitSearch(" A1, A2\nA1；A3 ;; ")).toEqual(["A1", "A2", "A3"]);
   });
 
-  it("一个值模糊（不带 search_exact），多个值精确", () => {
-    const one = new URLSearchParams(lineQuery({ ...DEFAULT_FILTERS, searchField: "msku", searchValues: ["SYN"] }));
-    expect(one.get("search_field")).toBe("msku");
-    expect(one.getAll("search")).toEqual(["SYN"]);
-    expect(one.has("search_exact")).toBe(false);
-    const many = new URLSearchParams(lineQuery({ ...DEFAULT_FILTERS, searchField: "document_no", searchValues: ["SP1", "SP2"] }));
-    expect(many.getAll("search")).toEqual(["SP1", "SP2"]);
-    expect(many.get("search_exact")).toBe("true");
+  it("一个值模糊，多个值精确；1000 个值放请求体", () => {
+    const one = lineBody({ ...DEFAULT_FILTERS, searchField: "msku", searchValues: ["SYN"] });
+    expect([one.search_field, one.search_values, one.search_exact]).toEqual(["msku", ["SYN"], false]);
+    const values = Array.from({ length: 1000 }, (_, i) => `SYN-${i}`);
+    const many = lineBody({ ...DEFAULT_FILTERS, searchField: "document_no", searchValues: values });
+    expect(many.search_values).toHaveLength(1000);
+    expect(many.search_exact).toBe(true);
   });
 
-  it("新筛选带上；没填的不带", () => {
-    const q = new URLSearchParams(lineQuery({ ...DEFAULT_FILTERS, fulfillmentTypes: ["seller"], sourceKinds: ["missing", "fixed_value"], hasSource: "no" }));
-    expect(q.getAll("fulfillment_types")).toEqual(["seller"]);
-    expect(q.getAll("source_kinds")).toEqual(["missing", "fixed_value"]);
-    expect(q.get("has_source")).toBe("no");
-    const empty = new URLSearchParams(lineQuery(DEFAULT_FILTERS));
-    expect(empty.has("has_source")).toBe(false);
-    expect(empty.has("search_field")).toBe(false);
+  it("新筛选带上；没填的为空", () => {
+    const body = lineBody({ ...DEFAULT_FILTERS, fulfillmentTypes: ["seller"], sourceKinds: ["missing", "fixed_value"], hasSource: "no" });
+    expect(body.fulfillment_types).toEqual(["seller"]);
+    expect(body.source_kinds).toEqual(["missing", "fixed_value"]);
+    expect(body.has_source).toBe("no");
+    const empty = lineBody(DEFAULT_FILTERS);
+    expect([empty.has_source, empty.search_field]).toEqual([null, null]);
+  });
+
+  it("期按 店铺 + 期编号 成对传（期编号只在店铺内唯一）", () => {
+    const value = periodValue("9001", "k|1");
+    expect(parsePeriod(value)).toEqual({ store_id: "9001", period_key: "k|1" });
+    expect(lineBody({ ...DEFAULT_FILTERS, periods: [value] }).periods).toEqual([{ store_id: "9001", period_key: "k|1" }]);
   });
 });

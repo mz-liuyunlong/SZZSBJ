@@ -64,18 +64,19 @@ export const SOURCE_FILTER_TEXT: Record<SourceKind, string> = {
 };
 export const HAS_SOURCE_TEXT: Record<"yes" | "no", string> = { yes: "有源单", no: "无源单" };
 export const SEARCH_FIELD_TEXT: Record<SearchField, string> = { order_no: "订单号", item_id: "ItemID", msku: "MSKU", sku: "SKU", document_no: "单据号" };
-/** 一次最多搜多少个值（批量粘贴走查询串，后端同一上限） */
-export const SEARCH_MAX = 200;
+/** 一次最多搜多少个值（批量搜索走 POST 请求体，后端同一上限） */
+export const SEARCH_MAX = 1000;
 
 export interface LineFilters {
-  periodKeys: string[]; storeIds: string[]; statuses: ReviewStatus[]; reasons: Reason[]; transactionTypes: string[];
+  /** 期 = 店铺 + 期编号（期编号只在店铺内唯一），值为 periodValue(店铺, 期编号) */
+  periods: string[]; storeIds: string[]; statuses: ReviewStatus[]; reasons: Reason[]; transactionTypes: string[];
   lineKinds: LineKind[]; fulfillmentTypes: FulfillmentType[]; sourceKinds: SourceKind[]; hasSource?: "yes" | "no";
   searchField: SearchField; searchValues: string[];
   sortBy: string; sortOrder: "asc" | "desc"; page: number; pageSize: number;
 }
 
 export const DEFAULT_FILTERS: LineFilters = {
-  periodKeys: [], storeIds: [], statuses: [], reasons: [], transactionTypes: [], lineKinds: [],
+  periods: [], storeIds: [], statuses: [], reasons: [], transactionTypes: [], lineKinds: [],
   fulfillmentTypes: [], sourceKinds: [], hasSource: undefined, searchField: "order_no", searchValues: [],
   sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 50,
 };
@@ -84,30 +85,35 @@ export const DEFAULT_FILTERS: LineFilters = {
 export const splitSearch = (text: string): string[] =>
   Array.from(new Set(text.split(/[\s,，;；]+/).map((v) => v.trim()).filter(Boolean)));
 
-const list = (params: URLSearchParams, name: string, values: string[]) => values.forEach((v) => params.append(name, v));
+/** 期选项的值：店铺 ID + 期编号（期编号只在店铺内唯一，PR #387 终审 P2） */
+export const periodValue = (storeId: string, periodKey: string) => `${storeId}|${periodKey}`;
+export const parsePeriod = (value: string) => {
+  const at = value.indexOf("|");
+  return { store_id: value.slice(0, at), period_key: value.slice(at + 1) };
+};
 
-export function lineQuery(filters: LineFilters): string {
-  const params = new URLSearchParams();
-  list(params, "period_keys", filters.periodKeys);
-  list(params, "store_ids", filters.storeIds);
-  list(params, "status", filters.statuses);
-  list(params, "reason", filters.reasons);
-  list(params, "transaction_types", filters.transactionTypes);
-  list(params, "line_kinds", filters.lineKinds);
-  list(params, "fulfillment_types", filters.fulfillmentTypes);
-  list(params, "source_kinds", filters.sourceKinds);
-  if (filters.hasSource) params.set("has_source", filters.hasSource);
-  if (filters.searchValues.length) {
+/** 订单行查询的请求体（POST /lines/query，只读）：批量搜索的值放请求体，不受查询串长度限制 */
+export function lineBody(filters: LineFilters) {
+  const many = filters.searchValues.length > 1;
+  return {
+    periods: filters.periods.map(parsePeriod),
+    store_ids: filters.storeIds,
+    statuses: filters.statuses,
+    reasons: filters.reasons,
+    transaction_types: filters.transactionTypes,
+    line_kinds: filters.lineKinds,
+    fulfillment_types: filters.fulfillmentTypes,
+    source_kinds: filters.sourceKinds,
+    has_source: filters.hasSource ?? null,
     // 一个值模糊匹配，多个值（批量粘贴）精确匹配
-    params.set("search_field", filters.searchField);
-    list(params, "search", filters.searchValues);
-    if (filters.searchValues.length > 1) params.set("search_exact", "true");
-  }
-  params.set("sort_by", filters.sortBy);
-  params.set("sort_order", filters.sortOrder);
-  params.set("page", String(filters.page));
-  params.set("page_size", String(filters.pageSize));
-  return params.toString();
+    search_field: filters.searchValues.length ? filters.searchField : null,
+    search_values: filters.searchValues,
+    search_exact: many,
+    sort_by: filters.sortBy,
+    sort_order: filters.sortOrder,
+    page: filters.page,
+    page_size: filters.pageSize,
+  };
 }
 
 export function usePeriods() {
@@ -119,11 +125,13 @@ export function usePeriods() {
 }
 
 export function useLines(filters: LineFilters) {
-  const query = lineQuery(filters);
+  const body = lineBody(filters);
   return useQuery({
-    queryKey: [...ROOT_KEY, "lines", query],
+    queryKey: [...ROOT_KEY, "lines", body],
     queryFn: async () => {
-      const envelope = await backendRequest<{ items: ApiLine[] }, ApiLineMeta>(`${BASE}/lines?${query}`);
+      const envelope = await backendRequest<{ items: ApiLine[] }, ApiLineMeta>(`${BASE}/lines/query`, {
+        method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
+      });
       return { items: envelope.data.items, total: envelope.meta?.total ?? envelope.data.items.length };
     },
     // 不保留上一轮数据占位：换筛选 / 翻页后新数据回来前显示加载中，不把上一轮的行当作当前结果（同 PR #383 审核 P2）

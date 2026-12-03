@@ -152,6 +152,12 @@ def test_line_filters_fulfillment_source_and_search(session: Session) -> None:
     assert count(search_field="document_no", search_values=[CODE], search_exact=True) == 1
     assert count(search_field="document_no", search_values=[CODE[-4:]]) == 1
     assert count(search_field="document_no", search_values=["NOPE"], search_exact=True) == 0
+    # 单据号只比录入范围里的单号，不碰 MSKU 等其他字段（终审 P2）
+    assert count(search_field="document_no", search_values=[MSKU]) == 0
+    assert count(search_field="document_no", search_values=[MSKU], search_exact=True) == 0
+    # 期按 (店铺, 期编号) 成对筛：别的店同一个期编号不算（终审 P2）
+    assert count(periods=[(STORE, PERIOD)]) == 1
+    assert count(periods=[("990000000000000099", PERIOD)]) == 0
     # 新加的排序字段可用（store_name 按店铺维表的名字排，维表没有时按店铺 ID）
     for sort_by in ("store_id", "store_name", "fulfillment_type", "sku"):
         rows, _ = service.list_lines(
@@ -167,7 +173,8 @@ def test_line_filters_fulfillment_source_and_search(session: Session) -> None:
         {"source_kinds": ["x"]},
         {"source_kinds": ["outbound"]},
         {"search_field": "gtin", "search_values": ["1"]},
-        {"search_field": "order_no", "search_values": [str(i) for i in range(201)]},
+        {"search_field": "order_no", "search_values": [str(i) for i in range(1001)]},
+        {"search_field": "order_no", "search_values": ["9" * 129]},
     ):
         with pytest.raises(service.OrderReviewError):
             count(**bad)
