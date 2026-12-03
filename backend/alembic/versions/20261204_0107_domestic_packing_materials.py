@@ -12,7 +12,8 @@ monthly packing price are entered after release on the 耗材清单 page by hold
 ``packing-materials-manage``; until then the packing fee shows 「—」 with the missing prices.
 - Permission ``packing-materials-manage`` (维护耗材清单) in ``app_permissions`` only; no role
   or user grant is touched.
-Downgrade refuses once a box line uses the new columns.
+Downgrade refuses once a box line uses the new columns, or once any price, monthly packing
+price or page-maintained material exists (they live only in the database, not in Git).
 """
 
 from uuid import uuid4
@@ -272,6 +273,22 @@ def downgrade() -> None:
     ).scalar()
     if used:
         raise RuntimeError(f"{LINES} has boxes with packing materials; refusing to drop them")
+    # Prices, monthly packing prices and page-maintained materials are entered after release
+    # (they are not in the repository); dropping the tables would lose them silently.
+    entered = bind.execute(
+        text(
+            f"SELECT EXISTS (SELECT 1 FROM {PRICES})"
+            f" OR EXISTS (SELECT 1 FROM {LABOR})"
+            f" OR EXISTS (SELECT 1 FROM {MATERIALS}"
+            " WHERE created_by <> :actor OR updated_by <> :actor OR NOT is_active)"
+        ),
+        {"actor": ACTOR},
+    ).scalar()
+    if entered:
+        raise RuntimeError(
+            "packing materials have entered prices, monthly packing prices or page-maintained"
+            " materials; refusing to drop them"
+        )
     bind.execute(
         text(
             """

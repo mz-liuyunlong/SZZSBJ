@@ -121,7 +121,12 @@ class PackingPrices:
         charged = not reasons
         return PackingFeeRead(
             total=(material + labor).quantize(CENT, ROUND_HALF_UP) if charged else None,
-            material_fee=material.quantize(FOUR) if "LEGACY_BOXES" not in reasons else None,
+            # A partly priced material fee would understate the box cost: no number at all.
+            material_fee=(
+                material.quantize(FOUR)
+                if not {"LEGACY_BOXES", "MATERIAL_PRICE_MISSING"} & set(reasons)
+                else None
+            ),
             labor_fee=labor.quantize(FOUR) if labor is not None and charged else None,
             packed_units=units,
             labor_unit_price=labor_price,

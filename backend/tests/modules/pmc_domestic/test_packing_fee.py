@@ -1,9 +1,10 @@
 """仓库打包费（方案 2026-11-04）：费用计算、箱行包材校验、耗材清单维护。
 
 Unit tests run everywhere; the database tests reuse the WFS throwaway-schema fixtures and
-need PACKING_LOCAL_INTEGRATION=1 against the guarded local dev DB (same fixtures as
-test_packing_approval / test_packing_warehouse). All prices here are synthetic: the migration
-seeds specs only (Rocky 2026-12-03: 带价格的数据不能进 GitHub).
+run on a disposable PostgreSQL database migrated to head (the dedicated domestic_chain_ci
+cluster, opt-in DOMESTIC_CHAIN_DB_TESTS=1; the CI "Domestic chain" job runs them, never the dev
+or production database). All prices here are synthetic: the migration seeds specs only
+(Rocky 2026-12-03: 带价格的数据不能进 GitHub).
 """
 
 import importlib.util
@@ -14,15 +15,17 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-import test_packing_approval as approval
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
 from app.core.auth import Principal, get_optional_principal
 from app.db.session import get_db_session
 from app.main import create_app
+from app.modules.pmc_domestic import packing_service
 from app.modules.pmc_domestic.inbound_models import DomesticBoardPublication, DomesticInboundBoard
 from app.modules.pmc_domestic.packing_fee import (
     MANAGE_PERMISSION,
@@ -49,8 +52,8 @@ from app.modules.pmc_domestic.warehouse_schemas import (
     ReboxCommand,
 )
 from app.modules.pmc_domestic.warehouse_service import WarehouseService
-
-db = approval.db
+from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
+from tests.db.test_domestic_chain_postgresql import _alembic
 
 MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -181,9 +184,38 @@ def test_box_line_contract():
 # ---- database ----------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="module")
+def fee_engine():
+    """One disposable database at alembic head for this module; dropped afterwards."""
+    url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
+    database = create_database(url, "packing_fee")
+    engine = None
+    try:
+        upgraded = _alembic(url, database, "head")
+        assert upgraded.returncode == 0, upgraded.stderr
+        engine = sa.create_engine(url.set(database=database), hide_parameters=True)
+        yield engine
+    finally:
+        if engine is not None:
+            engine.dispose()
+        drop_database(url, database)
+
+
 @pytest.fixture
-def fee_db(db):
-    return db
+def fee_db(fee_engine, monkeypatch):
+    # The write guard only knows the local dev / test databases; this one is a disposable
+    # database on the CI cluster, created and dropped by this module.
+    monkeypatch.setattr(packing_service, "database_write_allowed", lambda env, url: True)
+    with fee_engine.connect() as conn:
+        outer = conn.begin()
+        session = Session(
+            bind=conn, join_transaction_mode="create_savepoint", expire_on_commit=False
+        )
+        try:
+            yield session
+        finally:
+            session.close()
+            outer.rollback()
 
 
 # Synthetic prices, effective today so they win over anything already in the local DB.
@@ -574,7 +606,7 @@ def test_material_list_maintenance(fee_db):
             kind="bag",
             length_cm=Decimal(12),
             width_cm=Decimal(90),
-            unit_price=Decimal("0.5"),
+            unit_price=Decimal("1.00"),
             effective_from=date(2026, 11, 1),
             color="白色",
         ),
@@ -582,7 +614,7 @@ def test_material_list_maintenance(fee_db):
     )
     data = svc.read(True)
     new = next(m for m in data.materials if m.spec == "12×90")
-    assert len(data.materials) == before + 1 and new.current_price == Decimal("0.5000")
+    assert len(data.materials) == before + 1 and new.current_price == Decimal("1.0000")
     with pytest.raises(ApiError) as error:
         svc.create(
             MaterialCreate(
@@ -597,16 +629,16 @@ def test_material_list_maintenance(fee_db):
     assert error.value.details["reason"] == "MATERIAL_SPEC_EXISTS"
     svc.add_price(
         new.id,
-        MaterialPriceCreate(unit_price=Decimal("0.6"), effective_from=date(2026, 11, 2)),
+        MaterialPriceCreate(unit_price=Decimal("2.00"), effective_from=date(2026, 11, 2)),
         "fixture",
     )
     assert next(m for m in svc.read(True).materials if m.id == new.id).current_price == Decimal(
-        "0.6000"
+        "2.0000"
     )
-    svc.add_labor_rate(LaborRateCreate(month="2026-11", unit_price=Decimal("0.63")), "fixture")
+    svc.add_labor_rate(LaborRateCreate(month="2026-11", unit_price=Decimal("3.00")), "fixture")
     current = svc.read(True).labor_current
     if current.month == "2026-11":
-        assert current.unit_price == Decimal("0.6300") and not current.estimated
+        assert current.unit_price == Decimal("3.0000") and not current.estimated
     with pytest.raises(ValidationError):
         LaborRateCreate(month="2026-13", unit_price=Decimal(1))
     with pytest.raises(ValidationError):
@@ -628,7 +660,7 @@ def test_materials_routes_read_for_viewers_write_only_with_manage(fee_db):
     actor = {"value": Principal(user_id="viewer", permissions=frozenset({VIEW}))}
     app.dependency_overrides[get_optional_principal] = lambda: actor["value"]
     prefix = "/api/pmc/domestic/packing-warehouse"
-    body = {"month": "2026-11", "unit_price": "0.63"}
+    body = {"month": "2026-11", "unit_price": "3.00"}
     with TestClient(app) as client:
         read = client.get(prefix + "/materials")
         assert read.status_code == 200 and read.json()["data"]["can_manage"] is False
