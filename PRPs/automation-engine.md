@@ -471,3 +471,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 54. T07.04 异常状态的原子持久化切片（2026-12-03）
 
 `episode_repository.record_episode_observation` 将现有首次静默、TRUE/FALSE/UNKNOWN 转移纯函数接入 `automation_instances` 与追加式 `automation_instance_history`。同一调用方事务内先锁全局运行开关、精确发布规则和有效 run 租约，再锁定目标 instance；按版本、epoch、fence、规则根来源和观察 key 拒绝失效 worker、preview run、跨源写入、旧观察或同 key 不同内容；新 episode 清空旧 ACK 与提醒槽。每次有效观察同时更新 instance 与不含商品明细的历史；首次基线不生成通知动作，运行开关默认关闭。隔离 PostgreSQL 合成测试覆盖禁用、基线、重复、进入、未知、恢复、错误租约、旧观察和整事务 rollback；自动化套件 `189 passed / 0 skipped`，完整后端 `4362 passed / 535 skipped / 4 warnings`，CI 同款隔离 PostgreSQL 专项 `18 passed / 0 skipped`；Ruff、rule-pack、diff check 通过。新增按当前 IAM 派生 scope 过滤的键集历史分页仓储，仅返回状态/时间摘要，不返回对象键或 evidence；隔离 PostgreSQL 验证跨 scope 隐藏及翻页。此切片不包含完整 T07.04 的 ACK、提醒/升级策略或 T07.03 worker 接线，也不启用调度、外发或生产操作；正式任务仍为 IN_PROGRESS。
+
+## 55. T04.01 持久化活跃来源版本加载（2026-12-03）
+
+`catalog_repository.load_approved_source_catalog` 从 `automation_sources` 和活跃 `automation_source_versions` 的同一 SQL 快照读取候选，逐项核对 approved 状态、精确版本、manifest 中的来源/owner/contract/authority/approval 字段、SHA-256 checksum 和固定 adapter allowlist；缺少权威批准验证器直接拒绝，批准引用字符串本身不算授权。每次调用重新读取数据库，不使用可能过期的进程缓存；可按精确 source key 选择，未知或候选版本安全拒绝。隔离 PostgreSQL 合成测试验证成功加载、缺批准、非 allowlist、错 checksum、候选版本、未知源及事务 rollback；自动化套件 `190 passed / 0 skipped`，CI 同款 PostgreSQL 专项 `19 passed / 0 skipped`，定向 mypy、Ruff 和 diff check 通过。该代码是未开放路由的加载原语，尚无真实 owner/admin 批准证据、运行时 IAM 权限上下文、实际 provider 绑定或真实源开放；B01 的 `calculated_at` 不能充当权威 revision。T04.01 仍为 TESTING，不将合成 verifier 视为真实批准。
