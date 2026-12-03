@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, cast, func, not_, or_, select, true, tuple_
+from sqlalchemy import and_, bindparam, cast, func, not_, or_, select, text, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -38,6 +38,13 @@ from app.modules.settlement_profit.order_review.calc import (
     month_is_closed,
     periods_for_recalc,
 )
+from app.modules.settlement_profit.order_review.export import (
+    EXPORT_MAX_ROWS,
+    ExportRow,
+    LastAction,
+    export_columns,
+    write_xlsx,
+)
 from app.modules.settlement_profit.order_review.recalc_queue import resolve_failed
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryCreate,
@@ -51,6 +58,7 @@ from app.modules.settlement_profit.order_review.schemas import (
     RecalcPeriodResult,
     RecalcRequest,
     RecalcResultData,
+    ReviewActionRead,
     ReviewLineResult,
     ReviewRequest,
     ReviewResultData,
@@ -78,6 +86,9 @@ ERR_ALREADY_PASSED: Final = "ALREADY_PASSED"
 ERR_CONFIRM_REQUIRED: Final = "CONFIRM_REQUIRED"
 ERR_IDEMPOTENCY_REUSED: Final = "IDEMPOTENCY_KEY_REUSED"
 ERR_LINE_NOT_IN_BILL: Final = "LINE_NOT_IN_BILL"
+ERR_EXPORT_TOO_LARGE: Final = "EXPORT_TOO_LARGE"
+# 导出时每批取多少行（流式读，边读边写 Excel）；查最近审核动作也按这一批
+EXPORT_BATCH: Final = 2000
 
 # PRP §5：批量审核 ≥ 20 行要前端二次确认 + 后端 confirm_token（沿用仓库固定令牌写法）
 BATCH_CONFIRM_THRESHOLD: Final = 20
@@ -393,21 +404,10 @@ def _line_query(filters: LineFilters) -> Any:
     return statement
 
 
-def list_lines(
-    session: Session,
-    *,
-    filters: LineFilters,
-    page: int,
-    page_size: int,
-    sort_by: str = "posted_date",
-    sort_order: Literal["asc", "desc"] = "desc",
-) -> tuple[list[LineRead], int]:
+def _ordered(statement: Any, sort_by: str, sort_order: Literal["asc", "desc"]) -> Any:
+    """排序：白名单字段，空值排最后，同值按 line_key 保证稳定；店铺按店铺名排。"""
     if sort_by not in SORTABLE:
         raise OrderReviewError(422, ERR_VALIDATION, "排序字段不支持")
-    if page < 1 or not 1 <= page_size <= MAX_PAGE_SIZE:
-        raise OrderReviewError(422, ERR_VALIDATION, "分页参数不合法")
-    statement = _line_query(filters)
-    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
     column = SORTABLE[sort_by]
     if sort_by == "store_name":
         dim = LingxingStoreDimension
@@ -423,15 +423,109 @@ def list_lines(
         statement = statement.outerjoin(names, names.c.store_id == SettlementOrderLine.store_id)
         column = func.coalesce(names.c.store_name, SettlementOrderLine.store_id)
     ordering = column.desc().nulls_last() if sort_order == "desc" else column.asc().nulls_last()
+    return statement.order_by(ordering, SettlementOrderLine.line_key)
+
+
+def list_lines(
+    session: Session,
+    *,
+    filters: LineFilters,
+    page: int,
+    page_size: int,
+    sort_by: str = "posted_date",
+    sort_order: Literal["asc", "desc"] = "desc",
+) -> tuple[list[LineRead], int]:
+    if sort_by not in SORTABLE:
+        raise OrderReviewError(422, ERR_VALIDATION, "排序字段不支持")
+    if page < 1 or not 1 <= page_size <= MAX_PAGE_SIZE:
+        raise OrderReviewError(422, ERR_VALIDATION, "分页参数不合法")
+    statement = _line_query(filters)
+    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
     rows = session.execute(
-        statement.order_by(ordering, SettlementOrderLine.line_key)
-        .offset((page - 1) * page_size)
-        .limit(page_size)
+        _ordered(statement, sort_by, sort_order).offset((page - 1) * page_size).limit(page_size)
     ).all()
-    return [line_read(line, review) for line, review in rows], int(total)
+    pairs = [(line, review) for line, review in rows]
+    last = _last_actions(session, [review for _, review in pairs])
+    names = _actor_names(session, [review for _, review in pairs], last.values())
+    return [
+        line_read(line, review, last=last.get(review.id), names=names) for line, review in pairs
+    ], int(total)
 
 
-def line_read(line: SettlementOrderLine, review: SettlementOrderReview) -> LineRead:
+def _last_actions(
+    session: Session, reviews: Sequence[SettlementOrderReview]
+) -> dict[UUID, SettlementReviewAction]:
+    """每行最近一次审核动作（初审 / 终审 / 退回 / 撤销，带备注）；按 1000 行一批查。"""
+    out: dict[UUID, SettlementReviewAction] = {}
+    for start in range(0, len(reviews), 1000):
+        chunk = reviews[start : start + 1000]
+        action = SettlementReviewAction
+        rows = session.scalars(
+            select(action)
+            .where(
+                action.target_kind == "order_line",
+                # line_key 走已有索引，target_id 精确到审核行
+                action.line_key.in_({review.line_key for review in chunk}),
+                action.target_id.in_([review.id for review in chunk]),
+            )
+            .order_by(action.target_id, action.acted_at.desc(), action.id.desc())
+            .distinct(action.target_id)
+        ).all()
+        out.update({row.target_id: row for row in rows if row.target_id is not None})
+    return out
+
+
+def _actor_names(
+    session: Session,
+    reviews: Iterable[SettlementOrderReview],
+    actions: Iterable[SettlementReviewAction],
+) -> dict[str, str | None]:
+    """审核人显示名（用户表的显示名 / 用户名）；取不到时页面和导出显示原编号。"""
+    ids: set[str] = set()
+    for review in reviews:
+        ids.update(x for x in (review.first_reviewed_by, review.final_reviewed_by) if x)
+    ids.update(a.actor_id for a in actions if a.actor_id)
+    # 用户编号是正整数字符串（同审批模块的取名方式）；本地预览身份等非数字编号不查
+    numbers = sorted({int(i) for i in ids if i.isascii() and i.isdecimal() and len(i) <= 18})
+    if not numbers:
+        return {}
+    rows = session.execute(
+        text("SELECT id, display_name, username FROM app_users WHERE id IN :ids").bindparams(
+            bindparam("ids", expanding=True)
+        ),
+        {"ids": numbers},
+    ).all()
+    return {
+        str(row.id): (
+            str(row.display_name or "").strip() or str(row.username or "").strip() or None
+        )
+        for row in rows
+    }
+
+
+def _action_read(
+    action: SettlementReviewAction | None, names: dict[str, str | None]
+) -> ReviewActionRead | None:
+    if action is None:
+        return None
+    return ReviewActionRead(
+        stage=action.stage,
+        decision=action.decision,
+        comment=action.comment,
+        actor_id=action.actor_id,
+        actor_name=names.get(action.actor_id),
+        acted_at=action.acted_at,
+    )
+
+
+def line_read(
+    line: SettlementOrderLine,
+    review: SettlementOrderReview,
+    *,
+    last: SettlementReviewAction | None = None,
+    names: dict[str, str | None] | None = None,
+) -> LineRead:
+    names = names or {}
     profit = None
     if line.cost_total_usd is not None:
         profit = line.settlement_amount_usd - line.cost_total_usd
@@ -478,12 +572,102 @@ def line_read(line: SettlementOrderLine, review: SettlementOrderReview) -> LineR
         review_status=review.review_status,
         review_reasons=list(review.reasons or []),
         first_reviewed_by=review.first_reviewed_by,
+        first_reviewed_by_name=names.get(review.first_reviewed_by or ""),
         first_reviewed_at=review.first_reviewed_at,
         final_reviewed_by=review.final_reviewed_by,
+        final_reviewed_by_name=names.get(review.final_reviewed_by or ""),
         final_reviewed_at=review.final_reviewed_at,
+        last_action=_action_read(last, names),
         version=review.version,
         calc_version=line.calc_version,
     )
+
+
+# --------------------------------------------------------------------------- 导出
+
+
+def export_lines(
+    session: Session,
+    *,
+    filters: LineFilters,
+    sort_by: str = "posted_date",
+    sort_order: Literal["asc", "desc"] = "desc",
+) -> tuple[bytes, int]:
+    """按当前筛选和排序导出 Excel（只读）；超过 5 万行拒绝，请先缩小筛选（Rocky 2026-12-03）。"""
+    statement = _line_query(filters)
+    ordered = _ordered(statement, sort_by, sort_order)
+    total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    if total > EXPORT_MAX_ROWS:
+        raise OrderReviewError(
+            422,
+            ERR_EXPORT_TOO_LARGE,
+            f"符合条件的有 {total} 行，超过 {EXPORT_MAX_ROWS} 行，请先缩小筛选再导出",
+        )
+    # 计数和读之间可能又有新行：读的时候再封顶一次，超出同样拒绝（审核 P3）
+    rows = _export_rows(session, ordered.limit(EXPORT_MAX_ROWS + 1))
+    content = write_xlsx("订单审核", export_columns(), _capped(rows))
+    return content, total
+
+
+def _capped(rows: Iterator[ExportRow]) -> Iterator[ExportRow]:
+    for index, row in enumerate(rows):
+        if index >= EXPORT_MAX_ROWS:
+            raise OrderReviewError(
+                422, ERR_EXPORT_TOO_LARGE, f"超过 {EXPORT_MAX_ROWS} 行，请先缩小筛选再导出"
+            )
+        yield row
+
+
+def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
+    """流式读订单行：每批补店铺名、回款日、交易类型中文名、审核人名和最近一次审核动作。"""
+    type_names = {t.code: t.name_zh or t.code for t in transaction_types(session)}
+    shops: dict[str, str | None] = {}
+    dates: dict[tuple[str, str], date] = {}
+    result = session.execute(ordered.execution_options(yield_per=EXPORT_BATCH))
+    for partition in result.partitions():
+        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview]] = [
+            (line, review) for line, review in partition
+        ]
+        new_stores = {line.store_id for line, _ in pairs} - shops.keys()
+        if new_stores:
+            found = store_names(session, new_stores, source_account_ref=SOURCE_REF)
+            shops.update({store: found.get(store) for store in new_stores})
+        new_periods = {(line.store_id, line.period_key) for line, _ in pairs} - dates.keys()
+        if new_periods:
+            period = WalmartBillPeriod
+            for store, key, report_date in session.execute(
+                select(period.store_id, period.report_key, period.report_date).where(
+                    period.source_account_ref == SOURCE_REF,
+                    tuple_(period.store_id, period.report_key).in_(list(new_periods)),
+                )
+            ).all():
+                dates[(store, key)] = report_date
+        reviews = [review for _, review in pairs]
+        last = _last_actions(session, reviews)
+        names = _actor_names(session, reviews, last.values())
+        for line, review in pairs:
+            action = last.get(review.id)
+            yield ExportRow(
+                line=line,
+                review=review,
+                store_name=shops.get(line.store_id),
+                report_date=dates.get((line.store_id, line.period_key)),
+                type_names=[type_names.get(t, t) for t in line.transaction_types],
+                first_name=names.get(review.first_reviewed_by or ""),
+                final_name=names.get(review.final_reviewed_by or ""),
+                last=None
+                if action is None
+                else LastAction(
+                    stage=action.stage,
+                    decision=action.decision,
+                    comment=action.comment,
+                    actor=names.get(action.actor_id) or action.actor_id,
+                    acted_at=action.acted_at,
+                ),
+            )
+        # 只读导出：写完一批就移出会话，5 万行时内存只留当前这一批
+        for obj in [*(line for line, _ in pairs), *reviews, *last.values()]:
+            session.expunge(obj)
 
 
 def _zero(currency: str) -> Any:

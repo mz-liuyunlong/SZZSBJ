@@ -25,3 +25,8 @@
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 }
+
+/* 审核备注列：一行省略，鼠标停留看完整内容和操作人 */
+.fin-or__note {
+  max-width: 100%;
+}

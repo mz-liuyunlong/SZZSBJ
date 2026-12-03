@@ -3,12 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { backendRequest } from "@/api/backendApi";
+import { backendDownload, backendRequest } from "@/api/backendApi";
 import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import FinanceOrderReviewPage from "./FinanceOrderReviewPage";
 
-vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn() }));
+vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn(), backendDownload: vi.fn() }));
 vi.mock("@/pages/auth/authApi", () => ({ fetchCurrentUser: vi.fn() }));
 vi.mock("@/components/page/PageShell", () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock("@/pages/finance/payout-recon/HelpButton", () => ({ default: () => null }));
@@ -76,6 +76,7 @@ const show = () => render(
 
 beforeEach(() => {
   vi.mocked(backendRequest).mockReset();
+  vi.mocked(backendDownload).mockReset().mockResolvedValue(undefined);
   vi.mocked(fetchCurrentUser).mockReset().mockResolvedValue({ permissions: ["*"] } as never);
 });
 afterEach(cleanup);
@@ -150,5 +151,64 @@ describe("订单审核页", () => {
     fireEvent.click(screen.getByText("隐藏统计"));
     expect(screen.queryByRole("button", { name: /^待审：/ })).toBeNull();
     expect(screen.getByText("显示统计")).toBeTruthy();
+  });
+});
+
+/** 期列表 + 交易类型 + 订单行（第二批用例共用） */
+const serveLines = (rows: ReturnType<typeof line>[], total = rows.length) =>
+  vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+    if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+    if (url.includes("/transaction-types")) return { data: { items: [] } };
+    if (url.endsWith("/review")) return { data: { items: [], succeeded: 1, failed: 0 } };
+    return { data: { items: rows }, meta: { total } };
+  }) as never);
+
+describe("订单审核页 · 第二批：备注、行上撤销、导出", () => {
+  it("审核备注列显示最近一次的备注；已终审的行可以在行上撤销终审，备注可不填", async () => {
+    const reviewed = {
+      ...line("9001", "900001"), review_status: "final_passed", final_reviewed_by: "7", final_reviewed_by_name: "合成用户乙", final_reviewed_at: "2026-12-03T01:00:00Z",
+      last_action: { stage: "final", decision: "pass", comment: "已核对发货单", actor_id: "7", actor_name: "合成用户乙", acted_at: "2026-12-03T01:00:00Z" },
+    };
+    serveLines([reviewed as unknown as ReturnType<typeof line>]);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    expect(screen.getByTestId("row").textContent).toContain("已核对发货单");
+
+    fireEvent.click(screen.getByRole("button", { name: "撤销终审" }));
+    // 弹窗：备注可不填；确定按钮也叫「撤销终审」，是第二个
+    expect(await screen.findByLabelText("审核备注")).toBeTruthy();
+    const buttons = screen.getAllByRole("button", { name: "撤销终审" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]);
+    await waitFor(() => {
+      const call = vi.mocked(backendRequest).mock.calls.find(([u]) => String(u).endsWith("/review"));
+      expect(call).toBeTruthy();
+      expect(JSON.parse(String((call?.[1] as { body: string }).body))).toEqual({
+        review_ids: ["r-900001"], stage: "final", decision: "revert", comment: null, confirm_token: null,
+      });
+    });
+  });
+
+  it("导出按当前筛选和排序、不带分页；超过 5 万行先提示，不发请求", async () => {
+    serveLines([line("9001", "900001")]);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /导出/ }));
+    await waitFor(() => expect(vi.mocked(backendDownload)).toHaveBeenCalledTimes(1));
+    const [url, , init] = vi.mocked(backendDownload).mock.calls[0] as [string, string, { method: string; body: string }];
+    expect(url).toBe("/api/finance/order-review/lines/export");
+    expect(init.method).toBe("POST");
+    const body = JSON.parse(init.body) as Record<string, unknown>;
+    expect(body.periods).toEqual([{ store_id: "9001", period_key: "k1" }, { store_id: "9002", period_key: "k2" }]);
+    expect(body).not.toHaveProperty("page");
+
+    cleanup();
+    vi.mocked(backendDownload).mockClear();
+    serveLines([line("9001", "900001")], 60000);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /导出/ }));
+    expect(await screen.findByText(/超过 5 万行/)).toBeTruthy();
+    expect(vi.mocked(backendDownload)).not.toHaveBeenCalled();
   });
 });

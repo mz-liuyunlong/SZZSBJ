@@ -3,7 +3,7 @@
  * 金额后端按字符串给（amount + currency_code），这里只做显示；写操作全部走接口，页面不留本地状态。
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { backendRequest, BackendRequestError } from "@/api/backendApi";
+import { backendDownload, backendRequest, BackendRequestError } from "@/api/backendApi";
 
 const BASE = "/api/finance/order-review";
 export const ROOT_KEY = ["finance-order-review"] as const;
@@ -43,6 +43,12 @@ export interface ApiLine {
   cost_sources: ApiCostSource[]; cost_entry_ids: string[]; reasons: Reason[]; auto_passed: boolean;
   review_status: ReviewStatus; review_reasons: string[]; first_reviewed_by: string | null; first_reviewed_at: string | null;
   final_reviewed_by: string | null; final_reviewed_at: string | null; version: number; calc_version: number;
+  first_reviewed_by_name?: string | null; final_reviewed_by_name?: string | null;
+  /** 最近一次审核动作和备注（第二批）；没审过为空 */
+  last_action?: ApiReviewAction | null;
+}
+export interface ApiReviewAction {
+  stage: ReviewStage; decision: ReviewDecision; comment: string | null; actor_id: string; actor_name: string | null; acted_at: string;
 }
 export interface ApiLineMeta { total: number; page: number; page_size: number }
 export interface ApiTransactionType { code: string; name_zh: string | null; name_en: string; category: string; translated: boolean }
@@ -115,6 +121,20 @@ export function lineBody(filters: LineFilters) {
     page_size: filters.pageSize,
   };
 }
+
+/** 导出的请求体：同查询的筛选和排序，不分页（后端一次最多 5 万行） */
+export function exportBody(filters: LineFilters) {
+  const body: Record<string, unknown> = { ...lineBody(filters) };
+  delete body.page;
+  delete body.page_size;
+  return body;
+}
+export const EXPORT_MAX = 50_000;
+/** 导出 Excel：后端按当前筛选和排序生成 .xlsx，文件名后端给（含时间和行数） */
+export const exportLines = (filters: LineFilters) =>
+  backendDownload(`${BASE}/lines/export`, "订单审核.xlsx", {
+    method: "POST", body: JSON.stringify(exportBody(filters)), headers: { "Content-Type": "application/json" },
+  });
 
 export function usePeriods() {
   return useQuery({
@@ -218,6 +238,7 @@ const CODE_TEXT: Record<string, string> = {
   LINE_NOT_IN_BILL: "这一行已不在账单里，审核结果已保留，不能再审",
   VALIDATION_ERROR: "填写的内容不符合要求",
   NOT_FOUND: "没有这条数据",
+  EXPORT_TOO_LARGE: "超过 5 万行，请先缩小筛选再导出",
 };
 
 export function errorText(error: unknown): string {

@@ -4,11 +4,12 @@ import { readUserPreference, writeUserPreference } from "@/shared/preferences/us
 
 export const OR_COLUMN_PREF_KEY = "finance-order-review:columns";
 // 2026-12-03 改版（订单号 / 行号拆开、加 SKU / 发货类型、成本来源拆两列）：版本 +1，旧的列配置作废、回到新默认
-export const OR_COLUMN_PREF_VERSION = 2;
+// 2026-12-03 第二批加「审核备注」列：版本再 +1，已存的列配置回到新默认，才看得到新列
+export const OR_COLUMN_PREF_VERSION = 3;
 export const OR_FIXED_KEYS = ["order", "status"];
 export const OR_DEFAULT_KEYS = [
   "order", "store", "item", "msku", "sku", "kind", "fulfillment", "qty", "posted", "sales", "refund", "promotion", "commission",
-  "wfsFee", "purchase", "head", "lastLeg", "sourceKind", "sourceDoc", "costTotal", "profit", "reasons", "status",
+  "wfsFee", "purchase", "head", "lastLeg", "sourceKind", "sourceDoc", "costTotal", "profit", "reasons", "note", "status",
 ];
 /** 能点表头排序的列 → 后端 sort_by 字段（后端白名单） */
 export const OR_SORT_FIELDS: Record<string, string> = {
@@ -34,7 +35,7 @@ export const OR_COLUMN_GROUPS: RuntimeColumnGroup[] = [
     { key: "fx", title: "汇率" }, { key: "profit", title: "利润（USD）" },
   ] },
   { title: "审核", fields: [
-    { key: "reasons", title: "待审原因" }, { key: "version", title: "版本" }, { key: "status", title: "状态 + 操作（固定右侧）" },
+    { key: "reasons", title: "待审原因" }, { key: "note", title: "审核备注" }, { key: "version", title: "版本" }, { key: "status", title: "状态 + 操作（固定右侧）" },
   ] },
 ];
 
