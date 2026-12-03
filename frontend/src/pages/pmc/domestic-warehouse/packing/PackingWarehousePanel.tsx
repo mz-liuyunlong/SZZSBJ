@@ -4,7 +4,9 @@ import { Alert, Button, Card, Space, Typography, message } from "antd";
 import { useRef, useState } from "react";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import { usePageStateCache } from "@/shared/page-state/pageStateCache";
+import PackingMaterialsDrawer from "./PackingMaterialsDrawer";
 import PackingWarehouseSummaryCards from "./PackingWarehouseSummaryCards";
+import { usePackingMaterials } from "./packingMaterialsApi";
 import { activePackingWarehouseCard, readPackingWarehouseColumns, writePackingWarehouseColumns, type PackingWarehouseCardKey } from "./packingWarehouseColumns";
 import PackingWarehouseTable, { type WarehouseDialogKind } from "./PackingWarehouseTable";
 import PackingWarehouseToolbar from "./PackingWarehouseToolbar";
@@ -22,6 +24,9 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
   const [widths, setWidths] = usePageStateCache<Record<string, number>>(`${scope}:widths`, {});
   const [columnKeys, setColumnKeys] = useState<string[]>(() => readPackingWarehouseColumns(preferenceScope));
   const [columnsOpen, setColumnsOpen] = useState(false);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const materials = usePackingMaterials(preferenceScope).query.data?.data.materials;
+  const materialSpecs = Object.fromEntries((materials ?? []).map((m) => [m.id, m.spec]));
   const [selected, setSelected] = useState<{ id: string; kind: WarehouseDialogKind }>();
   const [customsDraft, setCustomsDraft] = useState<Record<string, boolean | null>>({});
   const retry = useRef<{ signature: string; key: string } | undefined>(undefined);
@@ -62,14 +67,15 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
       if (key === "todo" || key === "packed") commitFilters({ ...filters, status: key, exception: undefined });
       else if (key === "overpack") commitFilters({ ...filters, status: "all", exception: filters.exception === "overpack" ? undefined : "overpack" });
     }} />
-    <Space className="domestic-packing__summary"><Typography.Text type="secondary">仅展示已审批 PK</Typography.Text><Button onClick={() => void api.refresh()}>刷新仓库列表</Button>
+    <Space className="domestic-packing__summary"><Typography.Text type="secondary">仅展示已审批 PK</Typography.Text><Button onClick={() => void api.refresh()}>刷新仓库列表</Button><Button onClick={() => setMaterialsOpen(true)}>耗材清单</Button>
       <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnsOpen(true)} /></Space>
-    <div className="domestic-board__table-wrap"><PackingWarehouseTable columnKeys={columnKeys} rows={api.list.error ? [] : api.list.data?.data.items ?? []} total={api.list.error ? 0 : api.list.data?.data.total ?? 0} loading={api.list.isFetching} busy={api.write.isPending} customsDraft={customsDraft} can={can} onAction={(row, kind) => { retry.current = undefined; setSelected({ id: row.id, kind }); }} onCustomsChange={(row, value) => { retry.current = undefined; void changeCustoms(row, value); }} pagination={pagination} widths={widths} sort={filters.sort}
+    <div className="domestic-board__table-wrap"><PackingWarehouseTable columnKeys={columnKeys} materialSpecs={materialSpecs} rows={api.list.error ? [] : api.list.data?.data.items ?? []} total={api.list.error ? 0 : api.list.data?.data.total ?? 0} loading={api.list.isFetching} busy={api.write.isPending} customsDraft={customsDraft} can={can} onAction={(row, kind) => { retry.current = undefined; setSelected({ id: row.id, kind }); }} onCustomsChange={(row, value) => { retry.current = undefined; void changeCustoms(row, value); }} pagination={pagination} widths={widths} sort={filters.sort}
       onPagination={(page, pageSize) => setPagination({ page, pageSize })} onResize={(key, width) => setWidths({ ...widths, [key]: width })} onSort={(sort) => commitFilters({ ...filters, sort })} /></div>
     <RuntimeColumnConfigDrawer open={columnsOpen} groups={[{ title: "仓库打包字段", fields: packingWarehouseFields.map(({ key, title }) => ({ key, title })) }]}
       fixedKeys={packingWarehouseFixedKeys} defaultKeys={packingWarehouseDefaultKeys} appliedKeys={columnKeys}
       onApply={(keys) => { setColumnKeys(keys); writePackingWarehouseColumns(preferenceScope, keys); }} onClose={() => setColumnsOpen(false)}
       onSaveTemplate={() => void messages.info("列配置仅保存在当前浏览器")} />
+    <PackingMaterialsDrawer open={materialsOpen} scope={preferenceScope} onClose={() => setMaterialsOpen(false)} />
     {selected && (selected.kind === "detail" ? <PackingWarehouseDetails key={selected.id} id={selected.id} scope={preferenceScope} onClose={() => setSelected(undefined)} /> : <PackingWarehouseActionDialog id={selected.id} kind={selected.kind} scope={preferenceScope} busy={api.write.isPending} onCancel={() => setSelected(undefined)} onSubmit={submit} />)}
   </section>;
 }

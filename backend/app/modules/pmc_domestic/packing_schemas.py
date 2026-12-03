@@ -184,7 +184,6 @@ class PackingOption(Strict):
 
 class PackingOptions(Strict):
     stores: list[PackingOption]
-    local_verification_only: bool = True
     manual_enabled: bool = False
 
 

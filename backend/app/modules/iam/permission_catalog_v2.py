@@ -260,6 +260,12 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("ai_center_keyword_rules", "publish", "发布关键词规则", 30, "high"),
     ActionDefinition("pmc_domestic_warehouse_board", "packing-approve", "通过打包审批", 10),
     ActionDefinition("pmc_domestic_warehouse_board", "packing-reject", "驳回打包审批", 20),
+    ActionDefinition(
+        "pmc_domestic_warehouse_board",
+        "packing-materials-manage",
+        "维护耗材清单（纸箱 / 快递袋 / 打包单价）",
+        30,
+    ),
     ActionDefinition("finance_settlement_reconciliation", "sync", "手动同步沃尔玛账单", 10),
     ActionDefinition(
         "finance_settlement_reconciliation", "review1", "回款对账初审（确认到账、配对）", 20
