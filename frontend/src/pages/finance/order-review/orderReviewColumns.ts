@@ -12,7 +12,7 @@ export const OR_DEFAULT_KEYS = [
 ];
 /** 能点表头排序的列 → 后端 sort_by 字段（后端白名单） */
 export const OR_SORT_FIELDS: Record<string, string> = {
-  order: "platform_order_no", store: "store_id", period: "period_key", item: "item_id", msku: "msku", sku: "sku",
+  order: "platform_order_no", store: "store_name", period: "period_key", item: "item_id", msku: "msku", sku: "sku",
   kind: "line_kind", fulfillment: "fulfillment_type", qty: "quantity", posted: "posted_date", sales: "sales_usd",
   settlement: "settlement_amount_usd", costTotal: "cost_total_cny", status: "review_status",
 };

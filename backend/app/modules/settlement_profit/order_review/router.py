@@ -113,6 +113,7 @@ def get_lines(
     source_kinds: Annotated[list[str] | None, Query()] = None,
     has_source: Annotated[Literal["yes", "no"] | None, Query()] = None,
     search_field: Annotated[str | None, Query(max_length=20)] = None,
+    # max_length 限的是每个值的长度；个数上限（SEARCH_MAX_VALUES）由服务层判断
     search: Annotated[list[str] | None, Query(max_length=service.SEARCH_MAX_VALUES)] = None,
     search_exact: bool = False,
     sort_by: Annotated[str, Query(max_length=40)] = "posted_date",

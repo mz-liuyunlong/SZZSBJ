@@ -18,3 +18,10 @@
   flex-direction: column;
   gap: 2px;
 }
+
+/* 统计卡片：全部 + 5 个审核状态，宽屏一行 6 张；窄屏沿用公共卡片的 3 / 2 列 */
+@media (min-width: 1501px) {
+  .fin-or__cards {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}

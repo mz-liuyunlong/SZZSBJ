@@ -15,8 +15,8 @@ vi.mock("@/pages/finance/payout-recon/HelpButton", () => ({ default: () => null 
 vi.mock("@/components/report-table/RuntimeColumnConfigDrawer", () => ({ default: () => null }));
 vi.mock("@/pages/finance/FinanceBoardFrame", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/pages/finance/FinanceBoardFrame")>()),
-  default: ({ toolbar, children, loading }: { toolbar?: ReactNode; children?: ReactNode; loading?: boolean }) => (
-    <div><output data-testid="loading">{loading ? "加载中" : "就绪"}</output>{toolbar}{children}</div>
+  default: ({ toolbar, summary, children, loading }: { toolbar?: ReactNode; summary?: ReactNode; children?: ReactNode; loading?: boolean }) => (
+    <div><output data-testid="loading">{loading ? "加载中" : "就绪"}</output>{toolbar}{summary}{children}</div>
   ),
 }));
 // 筛选下拉：只渲染一个按钮，点了选第一个选项（期的下拉把选项文字写出来，便于断言）
@@ -59,6 +59,9 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/** 首个用例要加载 antd / ProTable 等模块，默认 1 秒等不到首屏数据 */
+const LOAD_TIMEOUT = 5000;
+
 const show = () => render(
   <QueryClientProvider client={new QueryClient()}>
     <FinanceOrderReviewPage page={{ key: "finance_order_review", title: "订单审核" } as NavigationPage} />
@@ -81,7 +84,7 @@ describe("订单审核页", () => {
       return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
     }) as never);
     show();
-    expect(await screen.findAllByTestId("row")).toHaveLength(1);
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
     expect(screen.getByText("2026-11-17 · SYN01（最新）")).toBeTruthy();
     expect(screen.getByText("2026-11-17 · SYN02（最新）")).toBeTruthy();
     const linesUrl = new URLSearchParams(urls.find((u) => u.includes("/lines?"))?.split("?")[1]);
@@ -104,20 +107,43 @@ describe("订单审核页", () => {
       return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
     }) as never);
     show();
-    expect(await screen.findAllByTestId("row")).toHaveLength(1);
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
 
     fireEvent.click(screen.getByText("选店铺"));
     await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("加载中"));
     expect(screen.queryAllByTestId("row")).toHaveLength(0);
     expect(screen.getByText("正在加载")).toBeTruthy();
     later.resolve({ data: { items: [line("9002", "900002")] }, meta: { total: 1 } });
-    await waitFor(() => expect(screen.getByTestId("row").textContent).toContain("900002"));
+    await waitFor(() => expect(screen.getByTestId("row").textContent).toContain("900002"), { timeout: LOAD_TIMEOUT });
 
     vi.mocked(backendRequest).mockClear();
     fireEvent.click(screen.getByText("表头店铺"));
     await waitFor(() => {
       const url = vi.mocked(backendRequest).mock.calls.map(([u]) => String(u)).find((u) => u.includes("/lines?")) ?? "";
-      expect(new URLSearchParams(url.split("?")[1]).get("sort_by")).toBe("store_id");
+      // 店铺列按店铺名排（后端外连店铺维表）
+      expect(new URLSearchParams(url.split("?")[1]).get("sort_by")).toBe("store_name");
     });
+  });
+
+  it("统计卡片按所选期、店铺统计；点「待审」按状态筛选；可以隐藏", async () => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "全部：2 行" })).toBeTruthy();
+
+    vi.mocked(backendRequest).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /^待审：/ }));
+    await waitFor(() => {
+      const url = vi.mocked(backendRequest).mock.calls.map(([u]) => String(u)).find((u) => u.includes("/lines?")) ?? "";
+      expect(new URLSearchParams(url.split("?")[1]).getAll("status")).toEqual(["pending"]);
+    });
+
+    fireEvent.click(screen.getByText("隐藏统计"));
+    expect(screen.queryByRole("button", { name: /^待审：/ })).toBeNull();
+    expect(screen.getByText("显示统计")).toBeTruthy();
   });
 });

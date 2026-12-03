@@ -5,12 +5,13 @@
  * - 待审原因 9 种；录成本按 MSKU × 发货单（或出库单）；初审 → 终审，退回要原因，同一人不能既初审又终审。
  * 全部读写 /api/finance/order-review，没有本地预览数据。
  */
-import { ReloadOutlined, SettingOutlined } from "@ant-design/icons";
+import { EyeInvisibleOutlined, EyeOutlined, ReloadOutlined, SettingOutlined } from "@ant-design/icons";
 import type { ProColumns } from "@ant-design/pro-components";
 import { Alert, Button, Dropdown, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { MoneyCell } from "@/components/report-table/cells";
+import ManagementStatCards, { type ManagementStatCardItem } from "@/components/report-table/ManagementStatCards";
 import ResetButton from "@/components/report-table/ResetButton";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import PageShell from "@/components/page/PageShell";
@@ -35,7 +36,7 @@ import "./order-review.css";
 
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "按期（= 回款对账的期，一期一个账单日）审每一笔订单行的产品成本：采购价、头程、尾程。收入、佣金、WFS 配送费等从沃尔玛账单带出来只展示，不审。只显示已出账单的期，2026-10-01 起。" },
-  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单、出库单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 200 个。点表头可以排序。" },
+  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 200 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
   { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，定位到发货单；发货单明细里的采购价、出库头程、头程费用、税就是货本（单位成本 = 四项之和）。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
   { title: "自动通过", body: "发货单来源、物流商不是 WFS 承运（按设置里的 WFS 承运商清单）、发货单明细四项齐全（采购价、头程费用大于 0；出库头程可以为 0，非 WFS 物流商的货件领星把头程都记在头程费用里）且之和等于单位成本、币种人民币、商品有负责人 → 自动通过，不用人审。" },
   { title: "待审原因", body: "WFS 承运货件（确认头程）、自发货（录采购价 / 头程 / 尾程）、固定值、最近签收成本、没有成本来源、发货单明细不完整、商品无负责人、同期卖出又取消。一行可以有多个原因。" },
@@ -45,6 +46,19 @@ const HELP: HelpSection[] = [
 ];
 
 const EMPTY = "—";
+
+/** 统计卡片：全部 + 各审核状态；图标用线条 SVG（公共卡片按 stroke 画图标，同 WFS 费用页） */
+type StatKey = "all" | ReviewStatus;
+const statIcon = (paths: string[]) => <svg viewBox="0 0 24 24" aria-hidden="true">{paths.map((d) => <path key={d} d={d} />)}</svg>;
+const CIRCLE = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z";
+const STAT_ICON: Record<StatKey, ReactNode> = {
+  all: statIcon(["M4 6h16", "M4 12h16", "M4 18h10"]),
+  pending: statIcon([CIRCLE, "M12 7.5v5l3 2"]),
+  auto: statIcon([CIRCLE, "m8 12.5 2.7 2.7L16.5 9.5"]),
+  first_passed: statIcon([CIRCLE, "M10 8.5h2.5v7", "M10 15.5h5"]),
+  final_passed: statIcon([CIRCLE, "M7.5 12.5 10 15l6.5-6.5", "M12.5 15l1 1 4-4"]),
+  rejected: statIcon([CIRCLE, "m9 9 6 6", "m15 9-6 6"]),
+};
 const usd = (v: ApiMoney | null) => <MoneyCell value={n(v)} />;
 const cny = (v: ApiMoney | null) => <MoneyCell value={n(v)} currency="¥" />;
 
@@ -96,6 +110,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   const [rejectOpen, setRejectOpen] = useState<"first" | "final">();
   const [rejectReason, setRejectReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [statisticsVisible, setStatisticsVisible] = useState(true);
   const [reviewKey] = useState(() => new ReviewRequestKey());
 
   const set = (patch: Partial<LineFilters>) => { setFilters((f) => ({ ...f, ...patch, page: 1 })); setSelected([]); };
@@ -120,6 +135,18 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   const totals = useMemo(() => periods.filter((p) => (!filters.periodKeys.length || filters.periodKeys.includes(p.period_key)) && (!filters.storeIds.length || filters.storeIds.includes(p.store_id))).reduce((acc, p) => ({
     pending: acc.pending + p.pending_count, auto: acc.auto + p.auto_count, first: acc.first + p.first_passed_count, final: acc.final + p.final_passed_count, rejected: acc.rejected + p.rejected_count,
   }), { pending: 0, auto: 0, first: 0, final: 0, rejected: 0 }), [periods, filters.periodKeys, filters.storeIds]);
+
+  const statCards: ManagementStatCardItem<StatKey>[] = [
+    { key: "all", title: "全部", subtitle: "所选期、店铺的订单行", value: totals.pending + totals.auto + totals.first + totals.final + totals.rejected, unit: "行", tone: "normal", icon: STAT_ICON.all },
+    { key: "pending", title: STATUS_TEXT.pending.text, subtitle: "要录成本或审核", value: totals.pending, unit: "行", tone: totals.pending ? "warning" : "success", icon: STAT_ICON.pending },
+    { key: "auto", title: STATUS_TEXT.auto.text, subtitle: "不用人审", value: totals.auto, unit: "行", tone: "success", icon: STAT_ICON.auto },
+    { key: "first_passed", title: STATUS_TEXT.first_passed.text, subtitle: "等终审", value: totals.first, unit: "行", tone: "normal", icon: STAT_ICON.first_passed },
+    { key: "final_passed", title: STATUS_TEXT.final_passed.text, subtitle: "已完成", value: totals.final, unit: "行", tone: "success", icon: STAT_ICON.final_passed },
+    { key: "rejected", title: STATUS_TEXT.rejected.text, subtitle: "要重新处理", value: totals.rejected, unit: "行", tone: totals.rejected ? "danger" : "normal", icon: STAT_ICON.rejected },
+  ];
+  const activeStat: StatKey = filters.statuses.length === 1 ? filters.statuses[0] : "all";
+  /** 点卡片按审核状态筛选；再点一次同一张、或点「全部」取消 */
+  const pickStat = (key: StatKey) => set({ statuses: key === "all" || key === activeStat ? [] : [key] });
 
   const act = async (work: () => Promise<unknown>, done: (result: unknown) => string) => {
     setBusy(true);
@@ -254,7 +281,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
         title="订单审核"
         preview={false}
         loading={lines.isPending}
-        subtitle={`待审 ${totals.pending} · 自动通过 ${totals.auto} · 初审通过 ${totals.first} · 终审通过 ${totals.final} · 退回 ${totals.rejected}`}
+        subtitle={statisticsVisible ? undefined : `待审 ${totals.pending} · 自动通过 ${totals.auto} · 初审通过 ${totals.first} · 终审通过 ${totals.final} · 退回 ${totals.rejected}`}
+        summary={statisticsVisible ? <ManagementStatCards<StatKey> ariaLabel="订单审核统计" className="fin-or__cards" cards={statCards} activeKey={activeStat} onCardClick={pickStat} /> : undefined}
         toolbar={<>
           <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="期" value={filters.periodKeys} popupWidth={300}
             options={periodOptions} onChange={(v) => set({ periodKeys: (v as string[] | undefined) ?? [] })} />
@@ -277,13 +305,16 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
           <Space.Compact>
             <Select aria-label="搜索字段" className="fin-or__search-field" value={filters.searchField} popupMatchSelectWidth={false}
               options={(Object.keys(SEARCH_FIELD_TEXT) as SearchField[]).map((value) => ({ value, label: SEARCH_FIELD_TEXT[value] }))}
-              onChange={(field: SearchField) => set({ searchField: field })} />
+              onChange={(field: SearchField) => { setSearchText(""); set({ searchField: field, searchValues: [] }); }} />
             <Input.Search allowClear aria-label="搜索内容" className="fin-or__search" placeholder={filters.searchValues.length > 1 ? `已批量输入 ${filters.searchValues.length} 个` : "搜索内容；多个用空格或逗号隔开"}
               value={searchText} onChange={(e) => setSearchText(e.target.value)} onSearch={(text) => applySearch(splitSearch(text))} />
             <Button onClick={() => { setBatchText(filters.searchValues.join("\n")); setBatchOpen(true); }}>批量</Button>
           </Space.Compact>
           <ResetButton onClick={() => { setFilters({ ...DEFAULT_FILTERS, periodKeys: latestKeys }); setSearchText(""); setSelected([]); }} />
           <Space className="finance-board__toolbar-actions" size={8}>
+            <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
+              {statisticsVisible ? "隐藏统计" : "显示统计"}
+            </Button>
             {can.recalc && <Tooltip title="按当前选的期 / 店铺重算（已结账的月跳过）"><Button icon={<ReloadOutlined aria-hidden="true" />} loading={busy} onClick={() => void recalc()}>重算</Button></Tooltip>}
             {batch.length > 0 && <Dropdown menu={{ items: batch }} disabled={!selectedRows.length}><Button loading={busy}>批量审核（{selectedRows.length}）</Button></Dropdown>}
             <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnOpen(true)} />

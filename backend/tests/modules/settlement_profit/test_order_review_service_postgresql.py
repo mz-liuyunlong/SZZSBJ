@@ -15,6 +15,7 @@ from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.settlement_profit.models import (
     SettlementCostEntry,
     SettlementMonthClose,
+    SettlementOrderLine,
     SettlementOrderReview,
     SettlementRecalcQueue,
     SettlementReviewAction,
@@ -151,20 +152,47 @@ def test_line_filters_fulfillment_source_and_search(session: Session) -> None:
     assert count(search_field="document_no", search_values=[CODE], search_exact=True) == 1
     assert count(search_field="document_no", search_values=[CODE[-4:]]) == 1
     assert count(search_field="document_no", search_values=["NOPE"], search_exact=True) == 0
-    # 新加的排序字段可用
-    rows, _ = service.list_lines(
-        session, filters=service.LineFilters(), page=1, page_size=10, sort_by="store_id"
-    )
-    assert len(rows) == 1
+    # 新加的排序字段可用（store_name 按店铺维表的名字排，维表没有时按店铺 ID）
+    for sort_by in ("store_id", "store_name", "fulfillment_type", "sku"):
+        rows, _ = service.list_lines(
+            session, filters=service.LineFilters(), page=1, page_size=10, sort_by=sort_by
+        )
+        assert len(rows) == 1
+    # 模糊搜索里的 % _ 按字面匹配，不当通配符
+    assert count(search_field="order_no", search_values=["%"]) == 0
+    assert count(search_field="msku", search_values=["SYN_001"]) == 0
 
     for bad in (
         {"fulfillment_types": ["fba"]},
         {"source_kinds": ["x"]},
+        {"source_kinds": ["outbound"]},
         {"search_field": "gtin", "search_values": ["1"]},
         {"search_field": "order_no", "search_values": [str(i) for i in range(201)]},
     ):
         with pytest.raises(service.OrderReviewError):
             count(**bad)
+
+
+def test_has_source_no_and_mixed_segments(session: Session) -> None:
+    """有一段是固定值的行算无源单；混合行（发货单 + 固定值）也算无源单。"""
+    review = prepare_pending(session)
+    line = session.scalars(
+        select(SettlementOrderLine).where(
+            SettlementOrderLine.line_key == review.line_key,
+            SettlementOrderLine.is_current.is_(True),
+        )
+    ).one()
+    line.cost_sources = [*line.cost_sources, {"kind": "fixed_value", "quantity": "1"}]
+    session.flush()
+
+    def count(**kwargs: object) -> int:
+        filters = service.LineFilters(**kwargs)  # type: ignore[arg-type]
+        return service.list_lines(session, filters=filters, page=1, page_size=10)[1]
+
+    assert count(has_source="no") == 1
+    assert count(has_source="yes") == 0
+    assert count(source_kinds=["fixed_value"]) == 1
+    assert count(source_kinds=["shipment"]) == 1
 
 
 def test_cost_entry_confirm_then_review_flow(session: Session) -> None:

@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.data_pages.store_names import store_names
 from app.modules.settlement_profit.models import (
     REVIEW_STATUSES,
@@ -98,12 +99,15 @@ SORTABLE: Final[dict[str, Any]] = {
     "fulfillment_type": SettlementOrderLine.fulfillment_type,
     "line_kind": SettlementOrderLine.line_kind,
     "sku": SettlementOrderLine.sku,
+    # 按店铺名排（店铺维表），见 list_lines；维表没有的店按店铺 ID 排在一起
+    "store_name": SettlementOrderLine.store_id,
 }
 
 # 成本来源类型（cost_sources[].kind）。有源单 = 每段都来自单据 / 录入；
 # 无源单 = 有一段是配置值或没有来源（Rocky 2026-12-03）
-SOURCE_KINDS: Final = ("shipment", "outbound", "entry", "fixed_value", "last_received", "missing")
-DOCUMENT_KINDS: Final = ("shipment", "outbound", "entry")
+# 自发货的出库单信息挂在段的 outbound_order_nos 上，段 kind 不会是 outbound，所以不列
+SOURCE_KINDS: Final = ("shipment", "entry", "fixed_value", "last_received", "missing")
+DOCUMENT_KINDS: Final = ("shipment", "entry")
 NO_DOCUMENT_KINDS: Final = ("fixed_value", "last_received", "missing")
 FULFILLMENT_TYPES: Final = ("wfs", "seller")
 # 搜索框可选字段；document_no = 发货单号 / 出库单号 / 平台订单号（录入范围里的单据号）
@@ -244,6 +248,12 @@ def _kind_is(kind: str) -> Any:
     return SettlementOrderLine.cost_sources.contains([{"kind": kind}])
 
 
+def _like(value: str) -> str:
+    """模糊搜索的值：转义 %、_ 和反斜杠，按字面包含匹配。"""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _search_condition(field: str, values: Sequence[str], exact: bool) -> Any:
     """搜索框：选一个字段，一个值模糊匹配，多个值（批量粘贴）精确匹配。"""
     columns = {
@@ -256,7 +266,7 @@ def _search_condition(field: str, values: Sequence[str], exact: bool) -> Any:
         column = columns[field]
         if exact:
             return column.in_(list(values))
-        return or_(*[column.ilike(f"%{v}%") for v in values])
+        return or_(*[column.ilike(_like(v), escape="\\") for v in values])
     # 单据号在成本来源各段的录入范围里（scope_ref = 前缀:单号）
     if exact:
         return or_(
@@ -267,7 +277,7 @@ def _search_condition(field: str, values: Sequence[str], exact: bool) -> Any:
             ]
         )
     text = cast(SettlementOrderLine.cost_sources, Text)
-    return or_(*[text.ilike(f"%{v}%") for v in values])
+    return or_(*[text.ilike(_like(v), escape="\\") for v in values])
 
 
 def _check_choices(values: Sequence[str], allowed: Sequence[str], label: str) -> None:
@@ -386,6 +396,19 @@ def list_lines(
     statement = _line_query(filters)
     total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
     column = SORTABLE[sort_by]
+    if sort_by == "store_name":
+        dim = LingxingStoreDimension
+        names = (
+            select(
+                dim.store_id.label("store_id"),
+                func.max(func.nullif(func.btrim(dim.store_name), "")).label("store_name"),
+            )
+            .where(dim.source_account_ref == SOURCE_REF)
+            .group_by(dim.store_id)
+            .subquery()
+        )
+        statement = statement.outerjoin(names, names.c.store_id == SettlementOrderLine.store_id)
+        column = func.coalesce(names.c.store_name, SettlementOrderLine.store_id)
     ordering = column.desc().nulls_last() if sort_order == "desc" else column.asc().nulls_last()
     rows = session.execute(
         statement.order_by(ordering, SettlementOrderLine.line_key)

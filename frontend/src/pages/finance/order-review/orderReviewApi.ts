@@ -56,11 +56,11 @@ export interface ApiReviewResult { items: { review_id: string; line_key: string;
 export interface ApiRecalcResult { items: { store_id: string; period_key: string; status: string; lines_total: number; lines_new_version: number; auto_passed: number; pending: number }[]; periods_total: number }
 
 export type FulfillmentType = "wfs" | "seller";
-export type SourceKind = "shipment" | "outbound" | "entry" | "fixed_value" | "last_received" | "missing";
+export type SourceKind = "shipment" | "entry" | "fixed_value" | "last_received" | "missing";
 export type SearchField = "order_no" | "item_id" | "msku" | "sku" | "document_no";
 export const FULFILLMENT_TEXT: Record<FulfillmentType, string> = { wfs: "WFS", seller: "自发货" };
 export const SOURCE_FILTER_TEXT: Record<SourceKind, string> = {
-  shipment: "发货单", outbound: "出库单", entry: "已录入", fixed_value: "固定值", last_received: "最近签收", missing: "无来源",
+  shipment: "发货单", entry: "已录入", fixed_value: "固定值", last_received: "最近签收", missing: "无来源",
 };
 export const HAS_SOURCE_TEXT: Record<"yes" | "no", string> = { yes: "有源单", no: "无源单" };
 export const SEARCH_FIELD_TEXT: Record<SearchField, string> = { order_no: "订单号", item_id: "ItemID", msku: "MSKU", sku: "SKU", document_no: "单据号" };
