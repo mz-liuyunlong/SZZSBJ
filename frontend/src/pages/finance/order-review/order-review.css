@@ -1,0 +1,20 @@
+/* 财务 · 订单审核页局部样式；颜色、间距走 antd token，不另起主题。 */
+.fin-or__alert {
+  margin-bottom: var(--ant-margin-sm, 12px);
+}
+
+/* 本地布局变量：搜索字段下拉、搜索框宽度（没有对应的语义 token） */
+.fin-or__search-field {
+  width: 96px;
+}
+
+.fin-or__search {
+  width: 240px;
+}
+
+/* 成本来源两列：多段时一段一行 */
+.fin-or__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

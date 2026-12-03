@@ -132,14 +132,14 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
             <Radio.Group options={[{ value: "confirm", label: "确认（接受领星值）" }, { value: "override", label: "修正（改值，原因必填）" }]} />
           </Form.Item>
           <Form.Item name="purchase_cny" label="采购价（¥ / 件）" rules={[{ required: true, message: "必填" }]}>
-            <InputNumber min={0} precision={4} style={{ width: "100%" }} />
+            <InputNumber min={0} precision={2} style={{ width: "100%" }} />
           </Form.Item>
           <Form.Item name="head_cny" label="头程（¥ / 件，= 出库头程 + 头程费用 + 税）" rules={[{ required: true, message: "必填" }]}>
-            <InputNumber min={0} precision={4} style={{ width: "100%" }} />
+            <InputNumber min={0} precision={2} style={{ width: "100%" }} />
           </Form.Item>
           {seller && (
             <Form.Item name="last_leg_cny" label="尾程（¥ / 件；自发货订单，预填销售出库单物流费用）" rules={[{ required: true, message: "必填" }]}>
-              <InputNumber min={0} precision={4} style={{ width: "100%" }} />
+              <InputNumber min={0} precision={2} style={{ width: "100%" }} />
             </Form.Item>
           )}
           <Form.Item noStyle shouldUpdate={(prev, next) => prev.entry_kind !== next.entry_kind}>

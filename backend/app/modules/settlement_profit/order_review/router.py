@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
@@ -109,6 +109,12 @@ def get_lines(
     line_kinds: Annotated[list[str] | None, Query()] = None,
     owner_ids: Annotated[list[str] | None, Query()] = None,
     keyword: Annotated[str | None, Query(max_length=120)] = None,
+    fulfillment_types: Annotated[list[str] | None, Query()] = None,
+    source_kinds: Annotated[list[str] | None, Query()] = None,
+    has_source: Annotated[Literal["yes", "no"] | None, Query()] = None,
+    search_field: Annotated[str | None, Query(max_length=20)] = None,
+    search: Annotated[list[str] | None, Query(max_length=service.SEARCH_MAX_VALUES)] = None,
+    search_exact: bool = False,
     sort_by: Annotated[str, Query(max_length=40)] = "posted_date",
     sort_order: SortOrder = "desc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -127,6 +133,12 @@ def get_lines(
         line_kinds=_csv(line_kinds),
         owner_ids=_csv(owner_ids),
         keyword=keyword,
+        fulfillment_types=_csv(fulfillment_types),
+        source_kinds=_csv(source_kinds),
+        has_source=has_source,
+        search_field=search_field,
+        search_values=search or [],
+        search_exact=search_exact,
     )
     try:
         items, total = service.list_lines(
