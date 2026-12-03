@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -453,6 +454,37 @@ def test_seller_fulfilled_prefills_last_leg_from_outbound_in_usd() -> None:
     assert line.cost_sources[0]["last_leg_prefill_cny"] == "15.1200"  # 单价
     assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
     assert line.auto_passed is False
+
+
+def test_seller_outbound_found_by_purchase_order_no() -> None:
+    """领星出库单的平台单号是沃尔玛采购单号（PO），不是客户订单号（Rocky 2026-12-03）。"""
+    purchase = "800000000000000001"
+    lookups = DictLookups()
+    lookups.flows = [flow(qty=2)]
+    lookups.details[(CODE, MSKU)] = detail()
+    lookups.headers[CODE] = ShipmentHeader(CODE, "6899", "WFS")
+    lookups.outbound[purchase] = [outbound("WO1", (MSKU, 2, "4.20"), fee="4.20", currency="USD")]
+    rows = [replace(r, purchase_order_no=purchase) for r in sale_rows(SELLER, qty=2)]
+    line = compute(rows, lookups)
+    assert line.last_leg_cny == Decimal("30.2400")
+    assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
+    # 录入范围仍按客户订单号
+    assert line.cost_sources[0]["scope_ref"] == f"order:{ORDER}"
+
+
+def test_seller_same_outbound_under_both_numbers_counts_once() -> None:
+    purchase = "800000000000000001"
+    lookups = DictLookups()
+    lookups.flows = [flow(qty=2)]
+    lookups.details[(CODE, MSKU)] = detail()
+    lookups.headers[CODE] = ShipmentHeader(CODE, "6899", "WFS")
+    same = [outbound("WO1", (MSKU, 2, "4.20"), fee="4.20", currency="USD")]
+    lookups.outbound[ORDER] = same
+    lookups.outbound[purchase] = same
+    rows = [replace(r, purchase_order_no=purchase) for r in sale_rows(SELLER, qty=2)]
+    line = compute(rows, lookups)
+    assert line.last_leg_cny == Decimal("30.2400")  # 不翻倍
+    assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
 
 
 def test_seller_two_goods_one_outbound_each_gets_only_its_own_freight() -> None:
