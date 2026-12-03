@@ -363,16 +363,20 @@ def test_formal_recheck_archives_then_reopens_and_rolls_back_on_failure(monkeypa
 
 
 @pytest.mark.parametrize(
-    "grade,actor,decision,expect_error",
+    "grade,actor,decision,reason,expect_error",
     [
-        ("B", "leader", "approved", None),
-        ("B", "leader", "rejected", None),
-        ("D", "leader", "approved", "NP_ASSESSMENT_REVIEW_GRADE_BLOCKED"),
-        ("B", "operator", "approved", "NP_EVAL_SELF_REVIEW"),
+        ("B", "leader", "approved", "认真核验审批原因", None),
+        ("B", "leader", "approved", "", None),
+        ("B", "leader", "approved", "同意", None),
+        ("B", "leader", "rejected", "认真核验审批原因", None),
+        ("B", "leader", "rejected", "", "NP_EVAL_DECISION_REASON"),
+        ("B", "leader", "rejected", "  同意  ", "NP_EVAL_DECISION_REASON"),
+        ("D", "leader", "approved", "", "NP_ASSESSMENT_REVIEW_GRADE_BLOCKED"),
+        ("B", "operator", "approved", "", "NP_EVAL_SELF_REVIEW"),
     ],
 )
 def test_manual_review_approval_only_updates_verdict(
-    monkeypatch, grade, actor, decision, expect_error
+    monkeypatch, grade, actor, decision, reason, expect_error
 ):
     reg = SimpleNamespace(id=uuid4(), source_account_ref="acct", store_id="store", item_id="item")
     previous = {"decision": "failed", "reason": "原原因", "revision": 1}
@@ -426,10 +430,10 @@ def test_manual_review_approval_only_updates_verdict(
     db = Session()
     if expect_error:
         with pytest.raises(ApiError) as exc:
-            wf.decide_review(db, {"acct"}, uuid4(), actor, decision, "认真核验审批原因", 1)
+            wf.decide_review(db, {"acct"}, uuid4(), actor, decision, reason, 1)
         assert exc.value.code == expect_error and not db.writes and db.commits == 0
     else:
-        result = wf.decide_review(db, {"acct"}, uuid4(), actor, decision, "认真核验审批原因", 1)
+        result = wf.decide_review(db, {"acct"}, uuid4(), actor, decision, reason, 1)
         assert result["status"] == decision and db.commits == 1
         assert (
             perf.grade == grade
@@ -446,3 +450,47 @@ def test_manual_review_approval_only_updates_verdict(
             for x in db.writes
             if isinstance(x, str)
         )
+
+
+@pytest.mark.parametrize("reason", ["", "同意", "  ", "认真核验审批原因"])
+def test_evaluation_review_approval_opinion_is_optional(reason):
+    from app.modules.new_products.evaluation_schemas import EvaluationReviewDecision
+
+    payload = EvaluationReviewDecision(decision="approved", reason=reason, expected_version=1)
+    assert payload.reason == reason
+
+
+def test_evaluation_review_approval_opinion_may_be_omitted():
+    from app.modules.new_products.evaluation_schemas import EvaluationReviewDecision
+
+    assert EvaluationReviewDecision(decision="approved", expected_version=1).reason == ""
+
+
+@pytest.mark.parametrize("reason", ["", "  ", "同意", "  同意  "])
+def test_evaluation_review_rejection_requires_meaningful_reason(reason):
+    from pydantic import ValidationError
+
+    from app.modules.new_products.evaluation_schemas import EvaluationReviewDecision
+
+    with pytest.raises(ValidationError):
+        EvaluationReviewDecision(decision="rejected", reason=reason, expected_version=1)
+
+
+def test_evaluation_review_rejection_accepts_valid_reason():
+    from app.modules.new_products.evaluation_schemas import EvaluationReviewDecision
+
+    assert (
+        EvaluationReviewDecision(
+            decision="rejected", reason="证据不足需核实", expected_version=1
+        ).reason
+        == "证据不足需核实"
+    )
+
+
+def test_evaluation_review_opinion_length_limit_preserved():
+    from pydantic import ValidationError
+
+    from app.modules.new_products.evaluation_schemas import EvaluationReviewDecision
+
+    with pytest.raises(ValidationError):
+        EvaluationReviewDecision(decision="approved", reason="x" * 4001, expected_version=1)

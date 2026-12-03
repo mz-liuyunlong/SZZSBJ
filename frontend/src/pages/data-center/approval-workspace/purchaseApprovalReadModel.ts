@@ -55,6 +55,19 @@ export function verifiedUnitProfitUsd(value: unknown): number | null {
     units !== null && units > 0 && profit !== null ? profit / units : null;
 }
 
+// Display the verified forecast in its original currency when monthly FX is unavailable.
+export function selectEstimatedProfitDisplay(usd: number | null, cny: number | null): {
+  amount: number | null; currency: 'USD' | 'CNY'; description: string;
+} {
+  if (usd === null || !Number.isFinite(usd)) {
+    return {amount:null,currency:'CNY',description:''};
+  }
+  if (cny !== null && Number.isFinite(cny)) {
+    return {amount:cny,currency:'CNY',description:''};
+  }
+  return {amount:usd,currency:'USD',description:'当月汇率不可用，暂以美元展示'};
+}
+
 async function fetchUnitCost(sku: string): Promise<number | null> {
   // Preserve server-side product and purchase-cost field permissions. The raw
   // numeric CNY value avoids parsing rounded display strings or guessing a price.
@@ -65,7 +78,7 @@ async function fetchUnitCost(sku: string): Promise<number | null> {
   return verifiedUnitCost(result.data.items,result.meta?.total,sku);
 }
 
-export function usePurchaseApprovalReadModel(identity: Identity | undefined, snapshotSku?: string, preloaded?: PurchasePageRead) {
+export function usePurchaseApprovalReadModel(identity: Identity | undefined, snapshotSku?: string, preloaded?: PurchasePageRead, includePurchaseCost = true) {
   const key = identity ?? EMPTY_IDENTITY;
   const enabled = !preloaded && Boolean(identity && key.source_account_ref && key.store_id && key.item_id);
   const listing = useQuery({
@@ -79,7 +92,7 @@ export function usePurchaseApprovalReadModel(identity: Identity | undefined, sna
   const cost = useQuery({
     queryKey:["purchase-approval-unit-cost",key.source_account_ref,key.store_id,key.item_id,sku],
     queryFn:() => fetchUnitCost(sku!),
-    enabled:enabled && sku !== null, staleTime:30_000, gcTime:5 * 60_000, retry:0,
+    enabled:includePurchaseCost && enabled && sku !== null, staleTime:30_000, gcTime:5 * 60_000, retry:0,
   });
   // Query hooks remain unconditional; all three are disabled for a preloaded row.
   // Validate the exact triple again before using the transferred display data.
@@ -89,6 +102,7 @@ export function usePurchaseApprovalReadModel(identity: Identity | undefined, sna
       row.listing.store_id===key.store_id && row.listing.item_id===key.item_id ? row : null;
     const sku=verifiedPurchaseSku(valid,snapshotSku);
     return {
+      listingRow:valid,
       product:valid ? toPersistedProduct(valid) : null,
       daily:preloaded.daily ?? null,
       loading:false,costLoading:false,profitLoading:false,
@@ -109,14 +123,15 @@ export function usePurchaseApprovalReadModel(identity: Identity | undefined, sna
     validWarm.policy === 'returns_ignored_samples_excluded_sample_ads_included' &&
     Array.isArray(validWarm.rows) && Boolean(validWarm.totals) && typeof validWarm.totals === 'object';
   return {
+    listingRow:matched,
     product,
     // null prevents another GET after a failed or missing detail; undefined
     // lets the existing operating component consume the already-cached evidence.
     daily: useWarm ? daily : detail.isSuccess && daily != null ? undefined : null,
     loading: enabled && (listing.isPending || detail.isPending),
-    costLoading: enabled && (listing.isPending || (sku !== null && cost.isPending)),
+    costLoading: includePurchaseCost && enabled && (listing.isPending || (sku !== null && cost.isPending)),
     profitLoading: enabled && detail.isPending,
     unitProfitUsd: enabled ? verifiedUnitProfitUsd(daily) : null,
-    unitPurchaseCostCny: enabled && sku && cost.isSuccess ? cost.data : null,
+    unitPurchaseCostCny: includePurchaseCost && enabled && sku && cost.isSuccess ? cost.data : null,
   };
 }

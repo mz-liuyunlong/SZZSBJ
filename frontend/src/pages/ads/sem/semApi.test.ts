@@ -1,9 +1,8 @@
 import dayjs from "dayjs";
 import { describe, expect, it } from "vitest";
 import { BackendRequestError } from "@/api/backendApi";
-import { defaultBaseFilter, freshnessText, num, periodText, semErrorText, semQuery } from "./semApi";
+import { ctrPercent, defaultBaseFilter, emptyCopy, freshnessText, num, periodText, semErrorText, semQuery, storeOptions } from "./semApi";
 import { toCampaignRows } from "./semCampaignRows";
-import { mergeStores } from "./useStoreOptions";
 
 const metrics = { impressions: 10, clicks: 1, ctr: "0.1000", ad_spend: "2.00", sales: "8.00", roas: "4.0000" };
 
@@ -75,11 +74,24 @@ describe("toCampaignRows", () => {
   });
 });
 
-describe("mergeStores", () => {
-  it("keeps stores already seen when a filtered response has fewer", () => {
-    const first = mergeStores({}, [{ store_id: "9001", store_name: "SYN01" }, { store_id: "9002", store_name: null }]);
-    expect(first).toEqual({ "9001": "SYN01", "9002": "9002" });
-    expect(mergeStores(first, [{ store_id: "9001", store_name: "SYN01" }])).toBe(first);
-    expect(mergeStores(first, undefined)).toBe(first);
+describe("显示小工具", () => {
+  it("点击率比率转百分数", () => {
+    expect(ctrPercent("0.0500")).toBeCloseTo(5);
+    expect(ctrPercent(null)).toBeNull();
+  });
+
+  it("空态文案：加载中 / 有筛选 / 区间没数据", () => {
+    const noun = { title: "没有数据", filtered: "当前筛选下没有", empty: "区间里没有" };
+    expect(emptyCopy(true, true, noun)).toEqual({ title: "正在加载", text: "正在按当前筛选取数，请稍候" });
+    expect(emptyCopy(false, true, noun)).toEqual({ title: "没有数据", text: "当前筛选下没有" });
+    expect(emptyCopy(false, false, noun)).toEqual({ title: "没有数据", text: "区间里没有" });
+  });
+
+  it("店铺选项：维表没有的店显示店铺 ID 并注明", () => {
+    expect(storeOptions([{ store_id: "9001", store_name: "SYN01" }, { store_id: "9002", store_name: null }])).toEqual([
+      ["9001", "SYN01"],
+      ["9002", "9002（店铺维表无此店）"],
+    ]);
+    expect(storeOptions(undefined)).toEqual([]);
   });
 });

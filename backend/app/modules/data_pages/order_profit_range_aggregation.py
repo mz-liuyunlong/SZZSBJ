@@ -89,6 +89,7 @@ class OrderProfitRangeProjection:
     missing_cost_codes_json: list[str]
     calc_version: str
     calculated_at: datetime
+    picture_url: str | None = None
 
 
 def _coerce_decimal(value: object, default: Decimal = ZERO) -> Decimal:
@@ -409,6 +410,7 @@ def _projection_for_item(
         owner_refs_json=owner_refs,
         mskus_json=mskus,
         product_name=product_name,
+        picture_url=_first_nonblank(rows, "picture_url"),
         store_count=len(store_ids),
         item_count=1,
         sales_qty=_sum(rows, "sales_qty"),
@@ -540,6 +542,7 @@ _RANGE_COLUMNS = (
     DailySalesItemDayMart.msku,
     DailySalesItemDayMart.local_name,
     DailySalesItemDayMart.title,
+    DailySalesItemDayMart.picture_url,
     DailySalesItemDayMart.business_timezone,
     DailySalesItemDayMart.local_sku,
     DailySalesItemDayMart.sample_qty,

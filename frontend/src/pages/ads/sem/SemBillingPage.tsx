@@ -13,8 +13,7 @@ import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import SemFilterBar from "./SemFilterBar";
-import { defaultBaseFilter, freshnessText, num, periodText, semErrorText, useSemBilling, useSemFreshness, type ApiBillingRow, type SemBaseFilter } from "./semApi";
-import { useStoreOptions } from "./useStoreOptions";
+import { defaultBaseFilter, emptyCopy, freshnessText, num, periodText, semErrorText, storeOptions, useSemBilling, useSemFreshness, useSemStores, type ApiBillingRow, type SemBaseFilter } from "./semApi";
 import "./sem.css";
 
 const HELP: HelpSection[] = [
@@ -30,13 +29,17 @@ type Row = ApiBillingRow & { key: string };
 
 const Money = ({ value, currency }: { value: string | null; currency: string }) => <FinMoney value={num(value)} cur={currency} />;
 
-/** 差额：为 0 正常显示，不为 0 标红并提示原因 */
+/**
+ * 差额：为 0 正常显示，不为 0 标红并提示原因。
+ * 公共金额样式 .report-table-metric 写死了文字颜色，外面包一层 Typography 的红色会被盖掉，
+ * 所以用本页样式 ads-sem__diff 直接给里面的金额上红色（5174 预览发现）。
+ */
 function Diff({ value, currency }: { value: string | null; currency: string }) {
   const amount = num(value);
   if (amount == null || amount === 0) return <Money value={value} currency={currency} />;
   return (
-    <Tooltip title="账单和接口对不上：可能是账单还没出或接口还没同步到">
-      <Typography.Text type="danger"><Money value={value} currency={currency} /></Typography.Text>
+    <Tooltip title="账单和接口对不上：一般是这几天的账单还没出（沃尔玛两周出一期），或接口还没同步到">
+      <span className="ads-sem__diff"><Money value={value} currency={currency} /></span>
     </Tooltip>
   );
 }
@@ -45,7 +48,7 @@ function SemBillingPage({ page }: { page: NavigationPage }) {
   const [filter, setFilter] = useState<SemBaseFilter>(() => defaultBaseFilter());
   const billing = useSemBilling(filter);
   const freshness = useSemFreshness();
-  const stores = useStoreOptions(billing.data?.rows);
+  const stores = storeOptions(useSemStores().data);
   const currency = billing.data?.currency ?? filter.currency;
   const granularity = billing.data?.granularity ?? filter.granularity;
 
@@ -79,6 +82,7 @@ function SemBillingPage({ page }: { page: NavigationPage }) {
     refund_diff: <Diff value={totals.refund_diff} currency={currency} />,
   } : undefined;
 
+  const empty = emptyCopy(billing.isPending, filter.storeIds.length > 0, { title: "没有 SEM 账单", filtered: "当前筛选下没有 SEM 账单", empty: "这个日期区间没有 SEM 扣费或返还" });
   const fxMissing = billing.data?.fx_missing_months ?? [];
   const note = freshnessText(freshness.data);
   const subtitle = billing.data ? `${rows.length.toLocaleString()} 行${note ? ` · ${note}` : ""}` : note;
@@ -94,7 +98,7 @@ function SemBillingPage({ page }: { page: NavigationPage }) {
         ) : undefined}>
         {billing.error ? <Alert type="error" showIcon message={semErrorText(billing.error)} /> : (
           <BoardTable<Row> label="SEM 账单表格" rowKey="key" rows={rows} columns={columns} resizeKey="ads-sem-billing" totals={totalCells}
-            emptyTitle={billing.isPending ? "正在加载" : "没有 SEM 账单"} emptyText={billing.isPending ? "正在按当前筛选取数，请稍候" : filter.storeIds.length ? "当前筛选下没有 SEM 账单" : "这个日期区间没有 SEM 扣费或返还"} />
+            emptyTitle={empty.title} emptyText={empty.text} />
         )}
       </FinanceBoardFrame>
     </PageShell>

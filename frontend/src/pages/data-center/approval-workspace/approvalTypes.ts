@@ -63,6 +63,7 @@ export interface PurchaseApprovalDetails {
   item_id?: string | null;
   msku?: string | null;
   analysis?: {
+    stockAvailable?: number | null;
     sellingPrice?: number | null;
     grossMarginPct?: number | null;
     roi?: number | null;
@@ -85,6 +86,13 @@ export interface PurchasePageRead {
   unit_purchase_cost_cny:string|null;
 }
 export interface ApprovalItem {
+  /** Current Listing identity for an authorized evaluation review, not a purchase. */
+  review_details?: {
+    item_id: string; store_id: string; sku: string | null; product_name: string | null;
+    store_name: string | null; owner_name: string | null; application_source: "operator" | null;
+    /** Verified current-page read; same model as purchase, with independent review snapshot. */
+    preloaded?: {detail: ApprovalDetail; read: PurchasePageRead} | null;
+  } | null;
   purchase_read?: PurchasePageRead|null;
   purchase_details?: PurchaseApprovalDetails | null;
  /** Live clearance data supplied by the existing API, never by demo profiles. */
@@ -128,6 +136,10 @@ export interface ApprovalFilters {
  risk_level?: ApprovalRisk; page: number; page_size: number;
 }
 export const approvalColumnFields = [
+ { key: "reviewProduct", title: "商品信息" },
+ { key: "reviewStoreOwner", title: "店铺 / 负责人" },
+ { key: "reviewSource", title: "申请来源" },
+ { key: "reviewReason", title: "申请原因" },
  { key: "approval_type", title: "业务类型 / 编号" },
  { key: "title", title: "审批事项" },
  { key: "business_ref", title: "业务单号 / 对象" },

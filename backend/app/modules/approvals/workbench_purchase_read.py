@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text, tuple_
 
 from app.core.api import ApiError
+from app.core.permission_policy_v2 import permission_for_request
 from app.core.permissions import has_permission
 from app.modules.approvals.purchase_reference_evidence import purchase_reference_evidence
 from app.modules.fx_rates.reader import load_usd_cny_rates, month_key, usd_cny_rate_for
@@ -255,8 +256,19 @@ def _batch_evidence(session, applications):
     }
 
 
+def _display_owner(saved, listing_owner, catalog_owner):
+    """Keep a recorded owner; use only already-authorized display evidence."""
+    missing = {"", "-", "—", "未分配", "负责人待确认"}
+    for value in (saved, listing_owner, catalog_owner):
+        if isinstance(value, str) and value.strip() not in missing:
+            return value.strip()
+    return saved
+
+
 def _catalog(session, principal, accounts, keys):
-    if not keys or not has_permission(principal, "products:read"):
+    # Match the canonical permission of the product-management GET endpoint.
+    read_permission = permission_for_request("GET", "/api/product-management/skus", "products:read")
+    if not keys or not has_permission(principal, read_permission):
         return {}
     try:
         require_product_scope(principal, get_product_scope_provider())
@@ -384,16 +396,16 @@ def enrich_purchase_page(session, principal, accounts, provider, items, *, timin
         entry = listings.get(ident(app))
         sku = (entry["listing"].get("local_sku") or "").strip() if entry else ""
         snap = (details.get("sku") or "").strip()
-        owner, cost = (
-            catalog.get((app.source_account_ref, sku), (None, None))
-            if sku and (not snap or snap in {"-", "—"} or sku == snap)
-            else (None, None)
+        # The exact listing identity is already scoped and returned in purchase_read.
+        # Do not use a current SKU's owner/cost if the application SKU differs.
+        same_sku = bool(sku and sku not in {"-", "—"}) and (
+            not snap or snap in {"-", "—"} or sku == snap
         )
-        if owner and (
-            not details.get("owner_name")
-            or details["owner_name"] in {"—", "未分配", "负责人待确认"}
-        ):
-            details["owner_name"] = owner
+        owner, cost = (
+            catalog.get((app.source_account_ref, sku), (None, None)) if same_sku else (None, None)
+        )
+        listing_owner = entry["listing"].get("owner_name") if same_sku else None
+        details["owner_name"] = _display_owner(details.get("owner_name"), listing_owner, owner)
         amount = decimal_value(cost)
         if amount is not None and amount >= 0:
             details["amount"] = str(amount * app.requested_qty)

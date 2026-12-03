@@ -345,9 +345,20 @@ def new_product_purchase_workbench_detail(
     can_review = is_approval_admin(principal) or has_permission(
         principal, "action:products:new-product-analysis:review"
     )
-    result = NewProductPurchaseBridge(session).detail(
-        application_id, accounts, principal.user_id, can_review
+    from app.modules.new_products.replenishment import detail as replenishment_detail
+
+    result = replenishment_detail(
+        session,
+        accounts,
+        application_id,
+        principal.user_id,
+        can_review,
+        is_approval_admin(principal),
     )
+    if result is None:
+        result = NewProductPurchaseBridge(session).detail(
+            application_id, accounts, principal.user_id, can_review
+        )
     if is_approval_admin(principal):
         result.can_review = result.status == "submitted"
     return success_response(request, data=attach_approval_names(session, result), meta=None)
@@ -383,7 +394,22 @@ def new_product_purchase_store_options(
         )
     )
     if application is None:
-        raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
+        from app.modules.new_products.replenishment import carrier
+        from app.modules.new_products.replenishment import find as find_replenishment
+
+        found = find_replenishment(session, accounts, application_id)
+        if found is None:
+            raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
+        row, registry = found
+        from types import SimpleNamespace
+
+        app = carrier(row, registry)
+        application = SimpleNamespace(
+            source_account_ref=app.source_account_ref,
+            store_id=app.store_id,
+            applicant_id=row.applicant_id,
+            status=row.status,
+        )
     if application.applicant_id == principal.user_id and not is_approval_admin(principal):
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
     if application.status != "submitted":
@@ -444,6 +470,24 @@ def new_product_purchase_workbench_decision(
 
     if payload.decision not in ("approved", "rejected"):
         raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
+    # Independent replenishment row uses the same reviewer/store/provider safety gates.
+    from app.modules.new_products.replenishment import (
+        decide as decide_replenishment,
+    )
+    from app.modules.new_products.replenishment import (
+        find as find_replenishment,
+    )
+
+    if find_replenishment(session, accounts, application_id) is not None:
+        result = decide_replenishment(
+            session,
+            accounts,
+            application_id,
+            payload,
+            principal.user_id,
+            allow_self=is_approval_admin(principal),
+        )
+        return success_response(request, data=result, meta=None)
     # Source service owns locking, version check, self-review guard and audit.
     result = NewProductService(session).decide_purchase(
         accounts,

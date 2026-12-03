@@ -376,6 +376,9 @@ def detail_list(
         tuple(str(x["listing"][k]) for k in ("source_account_ref", "store_id", "item_id")): x
         for x in result["items"]
     }
+    from .replenishment import latest_for_keys
+
+    replenishments = latest_for_keys(db, accounts, keys)
     ordered = []
     for row in page_rows:
         saved = items_by_key.get(tuple(row["identity"]))
@@ -391,6 +394,7 @@ def detail_list(
         saved["tracking_page_decision"] = row["tracking"]
         saved["tracking_initial_grade"] = row["grade"]
         saved["suggested_qty"] = row.get("suggested_qty")
+        saved["tracking_replenishment"] = replenishments.get(tuple(row["identity"]))
         ordered.append(saved)
     return {
         "items": ordered,

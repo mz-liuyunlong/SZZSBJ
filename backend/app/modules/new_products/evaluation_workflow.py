@@ -1548,8 +1548,8 @@ def decide_review(
 ):
     if decision not in ("approved", "rejected"):
         _error("NP_EVAL_DECISION_INVALID", 422, "不支持的审批操作")
-    if len(reason.strip()) < 5:
-        _error("NP_EVAL_DECISION_REASON", 422, "审批说明至少5个字符")
+    if decision == "rejected" and len(reason.strip()) < 5:
+        _error("NP_EVAL_DECISION_REASON", 422, "驳回原因至少5个字符")
     row = (
         session.execute(
             text("""

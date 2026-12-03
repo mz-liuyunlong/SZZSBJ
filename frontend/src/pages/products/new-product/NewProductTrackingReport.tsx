@@ -1,7 +1,9 @@
+import ReportExportButton from "@/pages/products/components/ReportExportButton";
 import "./trackingSharedCommittedSearch.css";
 import CommittedSearch from "@/components/report-table/CommittedSearch";
 import { TrackingSystemRecommendation, TrackingTriggeredRules } from "./TrackingRuleSignals";
-import { EditOutlined, EyeOutlined } from "@ant-design/icons";
+import { EditOutlined, EyeOutlined, ShoppingCartOutlined, FileTextOutlined } from "@ant-design/icons";
+import { trackingPurchaseEntry, type TrackingEntry } from "./trackingPurchaseActions";
 // PR337_TRACKING_EDITABLE_PENDING_V4
 // PR337_TRACKING_OUTCOME_LOCK_V3
 import { useEffect, useRef, useState } from "react";
@@ -25,7 +27,7 @@ import "./newProductTrackingReport.css";
 type Props = {
   products: Product[];
   config: Config;
-  onReview: (id: string, sourceRow?: Product) => void;
+  onReview: (id: string, sourceRow?: Product, entry?: TrackingEntry) => void;
   drill?: TrackingDrillFilter | null;
   onClearDrill?:()=>void;
 };
@@ -243,7 +245,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         return <Tag color={color}>{row.tracking || "未判定"}</Tag>;
       },
     },
-    { title: "操作", key: "actions", width: 116, fixed: "right",
+    { title: "操作", key: "actions", width: 210, fixed: "right",
       render: (_unused, row) => {
         const terminal = row.tracking === "打品成功" || row.tracking === "打品失败";
         const undecided = row.tracking === "等待开售" || row.tracking === "未判定";
@@ -253,14 +255,16 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           undecided && !launched ? "查看阶段" :
           "人工判定";
         const isView = terminal || (undecided && !launched);
+        const purchaseEntry = trackingPurchaseEntry(row);
 
         return (
+          <div style={{display:"flex", alignItems:"center", gap:8, whiteSpace:"nowrap"}}>
           <Button
             type="link"
             size="small"
             icon={isView ? <EyeOutlined /> : <EditOutlined />}
             disabled={listingQuery.isPlaceholderData || listingQuery.isFetching}
-            onClick={() => onReview(row.id, row)}
+            onClick={() => onReview(row.id, row, "review")}
             style={{
               paddingInline: 2,
               minWidth: 0,
@@ -275,6 +279,14 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           >
             {label}
           </Button>
+          {purchaseEntry && <Button type="link" size="small"
+            icon={purchaseEntry.mode === "viewPurchase" ? <FileTextOutlined /> : <ShoppingCartOutlined />}
+            disabled={listingQuery.isPlaceholderData || listingQuery.isFetching}
+            onClick={() => onReview(row.id, row, purchaseEntry.mode)}
+            style={{paddingInline:2, minWidth:0, height:30, fontSize:13, fontWeight:500}}>
+            {purchaseEntry.label}
+          </Button>}
+          </div>
         );
       },
     },
@@ -317,6 +329,11 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         onCommit={({ keyword }) => { setSearch(keyword); setPage(1); }}
       />
       <Button size="small" onClick={()=>{setOwners([]);setGrades([]);setSearch('');setStat('all');setDateRange(undefined);setPage(1);onClearDrill?.();}}>重置</Button>
+      <ReportExportButton report="tracking" filters={{
+        keyword:search,owners:owners.join(","),grades:grades.join(","),outcome:stat,period,
+        drill_kind:drill?.kind,drill_value:drill?.value,parent_category:drill?.parentCategory,
+        start_date:dateRange?.[0],end_date:dateRange?.[1],
+      }}/>
       <div className="np-tracking-period">
         <span className="np-tracking-period-label">数据周期：</span>
         <Segmented
@@ -351,7 +368,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           search={false}
           options={false}
           toolBarRender={false}
-          scroll={{ x: 1531, y: scrollY }}
+          scroll={{ x: 1625, y: scrollY }}
           pagination={{
             current: page,
             pageSize,
