@@ -819,21 +819,15 @@ class NewProductService:
                 }
             # Rebase only an open correction from independently verified current
             # automatic evidence; never copy a previously corrected GET score.
-            if not pending_grade and isinstance(
-                coverage.get("new_products_authority_v2"), dict
-            ):
+            if not pending_grade and isinstance(coverage.get("new_products_authority_v2"), dict):
                 proof = _verified_proof(perf)
                 auto = coverage.get("auto_dimension_scores") or {}
                 facts = coverage.get("new_products_score_facts_v2") or {}
                 system = block["system"]
-                changed = (
-                    any(
-                        system["dimensions"].get(name)
-                        != (auto.get("dimensions") or {}).get(name)
-                        for name in ("speed", "ad", "profit", "trust")
-                    )
-                    or bool(system.get("ad_excluded")) != (facts.get("ad_status") == "not_run")
-                )
+                changed = any(
+                    system["dimensions"].get(name) != (auto.get("dimensions") or {}).get(name)
+                    for name in ("speed", "ad", "profit", "trust")
+                ) or bool(system.get("ad_excluded")) != (facts.get("ad_status") == "not_run")
                 if changed:
                     if (
                         not isinstance(proof, dict)
