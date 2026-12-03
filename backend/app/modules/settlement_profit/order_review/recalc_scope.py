@@ -18,6 +18,7 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.settlement_profit.models import SettlementOrderLine
+from app.modules.walmart_bills.models import WalmartBillLine
 
 CHUNK = 500
 
@@ -95,6 +96,40 @@ def _chunks(values: Sequence[Any]) -> Iterable[Sequence[Any]]:
         yield values[start : start + CHUNK]
 
 
+def _customer_orders_of_po(
+    session: Session,
+    *,
+    source_account_ref: str,
+    store_orders: Sequence[tuple[str, str]],
+    any_orders: Sequence[str],
+) -> set[tuple[str, str]]:
+    """账单里采购单号对得上这些号、客户订单号不同的行 → (店铺, 客户订单号)。"""
+    bill = WalmartBillLine
+    po = func.btrim(bill.purchase_order_no)
+    customer = func.btrim(bill.customer_order_no)
+    base = (
+        select(bill.store_id, customer)
+        .where(
+            bill.source_account_ref == source_account_ref,
+            bill.customer_order_no.is_not(None),
+            customer != po,
+        )
+        .distinct()
+    )
+    out: set[tuple[str, str]] = set()
+
+    def collect(condition: Any) -> None:
+        for store_id, order_no in session.execute(base.where(condition)).all():
+            if order_no:
+                out.add((store_id, order_no))
+
+    for part in _chunks(list(store_orders)):
+        collect(tuple_(bill.store_id, po).in_(list(part)))
+    for part in _chunks(list(any_orders)):
+        collect(po.in_(list(part)))
+    return out
+
+
 def affected_periods(
     session: Session, *, source_account_ref: str, keys: AffectedKeys
 ) -> list[tuple[str, str]]:
@@ -117,6 +152,15 @@ def affected_periods(
     any_mskus = sorted({m for s, m in keys.mskus if s is None})
     store_orders = sorted((s, o) for s, o in keys.orders if s is not None)
     any_orders = sorted({o for s, o in keys.orders if s is None})
+    # 领星出库单的平台单号常是沃尔玛采购单号（PO），订单行存的是客户订单号：
+    # 按账单行把 PO 换成同店的客户订单号，再一起对（Rocky 2026-12-03）
+    extra = _customer_orders_of_po(
+        session,
+        source_account_ref=source_account_ref,
+        store_orders=store_orders,
+        any_orders=any_orders,
+    )
+    store_orders = sorted(set(store_orders) | extra)
     for part in _chunks(store_mskus):
         collect(tuple_(line.store_id, msku).in_(list(part)))
     for part in _chunks(any_mskus):

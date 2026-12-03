@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,6 +26,7 @@ from app.core.config import Settings, SettingsError, get_test_database_url
 from app.modules.settlement_profit.models import SettlementOrderLine, SettlementRecalcQueue
 from app.modules.settlement_profit.order_review import recalc_queue
 from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys, affected_periods
+from app.modules.walmart_bills.models import WalmartBillLine
 
 ACCOUNT = "primary"
 STORE_A = "990000000000000001"
@@ -116,6 +118,47 @@ def test_one_msku_only_hits_periods_that_contain_it(session: Session) -> None:
     assert periods(session, keys(orders=((STORE_A, "900000000000000002"),))) == [(STORE_A, P2)]
     assert periods(session, keys(mskus=((STORE_A, "SYN-404"),))) == []
     assert periods(session, AffectedKeys()) == []
+
+
+def add_bill_line(session: Session, store: str, *, customer: str, purchase: str) -> None:
+    """合成账单行：只填 affected_periods 用到的客户订单号 / 采购单号和必填列。"""
+    now = datetime(2026, 11, 20, tzinfo=UTC)
+    session.add(
+        WalmartBillLine(
+            source_account_ref=ACCOUNT,
+            store_id=store,
+            line_key=f"{store}-{customer}-{purchase}",
+            lx_line_id="1",
+            report_key=P1,
+            report_date=date(2026, 11, 3),
+            posted_at=datetime(2026, 10, 20, 12, 0),
+            posted_date=date(2026, 10, 20),
+            amount=Decimal("1"),
+            currency_code="USD",
+            customer_order_no=customer,
+            purchase_order_no=purchase,
+            delete_flag=0,
+            row_hash="0" * 64,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+    )
+    session.flush()
+
+
+def test_outbound_purchase_order_no_hits_the_customer_order_line(session: Session) -> None:
+    """领星出库单的平台单号是沃尔玛采购单号（PO）：按账单把 PO 换成客户订单号再对。"""
+    customer, purchase = "900000000000000011", "800000000000000011"
+    add_line(session, STORE_A, P1, msku="SYN-001", order=customer)
+    add_line(session, STORE_B, P2, msku="SYN-002", order="900000000000000012")
+    add_bill_line(session, STORE_A, customer=customer, purchase=purchase)
+    assert periods(session, keys(orders=((STORE_A, purchase),))) == [(STORE_A, P1)]
+    # 店铺没认出也能换
+    assert periods(session, keys(orders=((None, purchase),))) == [(STORE_A, P1)]
+    # 别的店同一个 PO 号不串店
+    assert periods(session, keys(orders=((STORE_B, purchase),))) == []
+    # 客户订单号本身照旧能对上
+    assert periods(session, keys(orders=((STORE_A, customer),))) == [(STORE_A, P1)]
 
 
 def queue_row(session: Session, store: str = STORE_A, period: str = P1) -> SettlementRecalcQueue:
