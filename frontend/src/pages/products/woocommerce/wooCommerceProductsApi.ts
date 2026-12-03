@@ -24,3 +24,15 @@ export async function fetchWooRules(signal?: AbortSignal) {
 export async function saveWooRules(rules: Rules) {
   return (await backendRequest<RulesData>(`${base}/rules`, { method: "PUT", body: JSON.stringify(rules) })).data;
 }
+
+export type WooDescription = { points: string[]; shortDescription: string; longDescription: string };
+export async function fetchWooDescription(storeId: string, productId: string, signal?: AbortSignal) {
+  return (await backendRequest<WooDescription>(`${base}/description/${encodeURIComponent(storeId)}/${encodeURIComponent(productId)}`, { signal })).data;
+}
+
+export async function updateWooProductPrice(storeId: string, productId: string, price: string, expectedPrice: string, currency: string) {
+  return (await backendRequest<{ price: string; currency: string; changed: boolean }>(
+    `${base}/${encodeURIComponent(storeId)}/${encodeURIComponent(productId)}/price`,
+    { method: "PUT", body: JSON.stringify({ price, expected_price: expectedPrice, currency }) }
+  )).data;
+}
