@@ -339,7 +339,7 @@ export const navigation: NavigationGroup[] = [
         sidebarSection: 'pmc-domestic', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:domestic-warehouse-board:view',
       }),
-      page('pmc', 'packing_warehouse', '打包单（仓库）', '/pmc/domestic/packing-warehouse', {
+      page('pmc', 'packing_warehouse', '仓库打包', '/pmc/domestic/packing-warehouse', {
         sidebarSection: 'pmc-domestic', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:domestic-warehouse-board:view',
       }),
