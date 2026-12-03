@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import IO, Any, Final
 from xml.sax.saxutils import escape
@@ -80,7 +80,10 @@ def source_parts(sources: Iterable[dict[str, Any]]) -> list[tuple[str, str, Deci
         scope_ref = str(source.get("scope_ref") or "")
         ref = scope_ref.split(":", 1)[1] if ":" in scope_ref else ""
         raw = source.get("quantity")
-        quantity = None if raw in (None, "") else Decimal(str(raw))
+        try:
+            quantity = None if raw in (None, "") else Decimal(str(raw))
+        except InvalidOperation:  # 段上的件数不是数字：当没有件数，不让导出 500
+            quantity = None
         key = (kind, ref)
         if key not in merged:
             order.append(key)

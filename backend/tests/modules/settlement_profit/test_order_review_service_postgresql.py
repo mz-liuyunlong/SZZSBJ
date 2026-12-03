@@ -735,3 +735,9 @@ def test_last_review_note_on_rows_and_in_export(
     with pytest.raises(service.OrderReviewError) as too_many:
         service.export_lines(session, filters=service.LineFilters())
     assert too_many.value.code == service.ERR_EXPORT_TOO_LARGE
+    # 计数时没超、读的时候超了（计数后又进来行）：读到第 EXPORT_MAX_ROWS + 1 行同样拒绝
+    monkeypatch.setattr(service, "EXPORT_MAX_ROWS", 1)
+    assert service.export_lines(session, filters=service.LineFilters())[1] == 1
+    with pytest.raises(service.OrderReviewError) as late:
+        list(service._capped(iter([object(), object()])))
+    assert late.value.code == service.ERR_EXPORT_TOO_LARGE

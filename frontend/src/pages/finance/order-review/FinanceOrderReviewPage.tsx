@@ -382,7 +382,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
           placeholder={`一行一个${SEARCH_FIELD_TEXT[filters.searchField]}，也可以用空格或逗号隔开；一次最多 ${SEARCH_MAX} 个，多个时按完全相同匹配`} />
         <Typography.Text type="secondary">已输入 {splitSearch(batchText).length} 个</Typography.Text>
       </Modal>
-      <Modal open={!!dialog} title={dialog ? `${dialog.single ? "" : "批量"}${actionText(dialog.stage, dialog.decision)} · ${dialog.ids.length} 行` : ""}
+      <Modal open={!!dialog} title={dialog ? `${dialog.single ? "" : "批量"}${actionText(dialog.stage, dialog.decision)} · 将处理 ${dialog.ids.length} 行` : ""}
         okText={dialog ? actionText(dialog.stage, dialog.decision) : "确定"} okButtonProps={{ danger: noteRequired, disabled: noteRequired && !note.trim() }}
         onOk={submitDialog} onCancel={() => { setDialog(undefined); setNote(""); }}>
         {dialog && dialog.ids.length >= BATCH_CONFIRM_THRESHOLD && <Alert className="fin-or__alert" type="warning" showIcon message={`一次操作 ${dialog.ids.length} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交`} />}
