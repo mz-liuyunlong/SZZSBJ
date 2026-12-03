@@ -173,3 +173,5 @@ B01–B24 现有源码候选证据如上，但仍未完成逐字段血缘、实�
 | `calculated_at` | 仅展示或校验 MART 新鲜度，不作为来源事件或业务时间 | 同一 upsert 写计算时间；registry 明示 freshness | 正式 SLA、旧快照处理与定时扫描间隔 |
 
 首批**明确不纳入**：`title`、SKU/MSKU、URL、价格、利润/广告、`owner_ref`、标签、GPT 链接、`source_lineage_json`、`listing_start_at_utc`、购物车/跟卖/评级/生命周期及监控派生值。这些字段涉及另一条来源、人工字段、敏感内容或不同业务语义，必须逐字段血缘和用途批准。负责人在本任务中明确批准上述四组字段**仅用于现有账号权限内的隔离只读试算**；不批准生产数据读取、真实通知、群聊或其他字段。初期声明为 `snapshot_only`，只能做有界快照试算；不能声称捕获瞬时状态变化，不能生成真实通知或外部发送。状态为 `APPROVED_FOR_ISOLATED_READ`，其余用途仍是 `NEED_OWNER_DECISION`。D04 群聊字段范围和 D06 正式生产参数另行集中签收。
+
+本地适配验证：`backend/app/modules/automation/listing_adapter.py` 在通用 `ProviderReader` 的只读事务与 IAM 复核后，按稳定业务键读取以上四组字段。为满足快照合同，它在内存中对这些字段计算 `snapshot_revision` SHA-256；这是技术指纹，不是额外业务字段、源事件版本或可重放游标，不批准基于它发送状态变更通知。分页游标引用 MART UUID，仅供本次受权限保护的读取，不作为 Listing 业务键。当前仅以合成 catalog 批准器在隔离数据库测试，真实 manifest/运行注册仍未获准。

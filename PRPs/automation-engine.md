@@ -479,3 +479,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 56. T06.01/T06.02 有界比较运算切片（2026-12-03）
 
 共享表达式执行器增加精确列表成员、文本包含/前缀和日期前后比较；语义校验仅接受与已授权字段类型一致的同类型非空列表，不猜类型或时区。缺失值保留 UNKNOWN，类型不匹配保留 INVALID；关系、聚合、未获批准字段及不支持的函数继续拒绝。Listing B01 预览维持自身更窄的运算符白名单，不因共享引擎扩展而开放文本包含。合成测试覆盖正反列表、大小写精确匹配、时间比较、缺失和类型不匹配；隔离 PostgreSQL 自动化套件 `193 passed / 0 skipped`，完整后端 `4365 passed / 536 skipped / 4 warnings`，Ruff、rule-pack 和 diff check 通过。尚缺完整算术、历史窗口、连续/聚合及发布时实际 IAM 语义，T06.01/T06.02 仍为 TESTING。
+
+## 57. B01 Listing 只读 SDK 适配切片（2026-12-03）
+
+`automation/listing_adapter.py` 将既有 L9 `mart_listing_management_current` 的获批首批字段接入通用 `ProviderReader` 合同。它只读账号/店铺/Item ID 内部键、平台状态、WFS 库存和 MART 计算时间；MART UUID 仅作分页游标，不进入记录字段或通知正文。`snapshot_revision` 是对这些获批值的技术指纹，库存变化时会变化，但不是同步事件序列或源事件时间，不声明 change/history 能力。`ProviderReader` 在同一隔离 PostgreSQL 只读快照内执行账号和字段权限复核、跨页 scan、精确 get_by_keys；测试用合成批准 verifier，不注册真实 source，不开放路由或外发。隔离自动化套件 `194 passed / 0 skipped`；后端全量 `4365 passed / 537 skipped / 4 warnings`。单测试涵盖两账号隔离、NULL 库存、字段白名单、版本指纹变化和冻结快照；CI PostgreSQL 专项加入此测试，至少 20 项且零 skipped。T05.02 仍缺真实权威 source approval、正式权限/版本注册及完整规则试算，维持 TESTING；`calculated_at` 和技术指纹均不能替代可靠事件 cursor。
