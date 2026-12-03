@@ -5,12 +5,13 @@
  * - 待审原因 9 种；录成本按 MSKU × 发货单（或出库单）；初审 → 终审，退回要原因，同一人不能既初审又终审。
  * 全部读写 /api/finance/order-review，没有本地预览数据。
  */
-import { ReloadOutlined, SearchOutlined, SettingOutlined } from "@ant-design/icons";
+import { EyeInvisibleOutlined, EyeOutlined, ReloadOutlined, SettingOutlined } from "@ant-design/icons";
 import type { ProColumns } from "@ant-design/pro-components";
-import { Alert, Button, Dropdown, Input, Modal, Space, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Dropdown, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { MoneyCell } from "@/components/report-table/cells";
+import ManagementStatCards, { type ManagementStatCardItem } from "@/components/report-table/ManagementStatCards";
 import ResetButton from "@/components/report-table/ResetButton";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import PageShell from "@/components/page/PageShell";
@@ -22,17 +23,20 @@ import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import ReportFacetSelect from "@/shared/report-filters";
 import CostEntryDrawer from "./CostEntryDrawer";
-import ExactSearchModal from "./ExactSearchModal";
 import {
-  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, ReviewRequestKey, DEFAULT_FILTERS, KIND_TEXT, LAST_LEG_NOTE_TEXT, LOOKUP_LABEL, PERMISSIONS, REASON_TEXT, SOURCE_KIND_TEXT, STATUS_TEXT, errorText, n, postRecalc, postReview, reviewSignature,
+  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PERMISSIONS, REASON_TEXT,
+  SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
   useLines, useOrderReviewRefresh, usePeriods, useTransactionTypes,
-  type ApiLine, type ApiMoney, type ApiPeriod, type LineFilters, type LineKind, type LookupKind, type Reason, type ReviewStatus,
+  type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewStatus, type SearchField, type SourceKind,
 } from "./orderReviewApi";
-import { OR_COLUMN_GROUPS, OR_DEFAULT_KEYS, OR_FIXED_KEYS, readOrderReviewColumns, writeOrderReviewColumns } from "./orderReviewColumns";
+import { OR_COLUMN_GROUPS, OR_DEFAULT_KEYS, OR_FIXED_KEYS, OR_SORT_FIELDS, readOrderReviewColumns, writeOrderReviewColumns } from "./orderReviewColumns";
+import { periodOptionsOf, sourceParts, storeLabel } from "./orderReviewView";
 import "@/pages/finance/payout-recon/payout-recon.css";
+import "./order-review.css";
 
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "按期（= 回款对账的期，一期一个账单日）审每一笔订单行的产品成本：采购价、头程、尾程。收入、佣金、WFS 配送费等从沃尔玛账单带出来只展示，不审。只显示已出账单的期，2026-10-01 起。" },
+  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 1000 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
   { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，定位到发货单；发货单明细里的采购价、出库头程、头程费用、税就是货本（单位成本 = 四项之和）。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
   { title: "自动通过", body: "发货单来源、物流商不是 WFS 承运（按设置里的 WFS 承运商清单）、发货单明细四项齐全（采购价、头程费用大于 0；出库头程可以为 0，非 WFS 物流商的货件领星把头程都记在头程费用里）且之和等于单位成本、币种人民币、商品有负责人 → 自动通过，不用人审。" },
   { title: "待审原因", body: "WFS 承运货件（确认头程）、自发货（录采购价 / 头程 / 尾程）、固定值、最近签收成本、没有成本来源、发货单明细不完整、商品无负责人、同期卖出又取消。一行可以有多个原因。" },
@@ -42,9 +46,21 @@ const HELP: HelpSection[] = [
 ];
 
 const EMPTY = "—";
+
+/** 统计卡片：全部 + 各审核状态；图标用线条 SVG（公共卡片按 stroke 画图标，同 WFS 费用页） */
+type StatKey = "all" | ReviewStatus;
+const statIcon = (paths: string[]) => <svg viewBox="0 0 24 24" aria-hidden="true">{paths.map((d) => <path key={d} d={d} />)}</svg>;
+const CIRCLE = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z";
+const STAT_ICON: Record<StatKey, ReactNode> = {
+  all: statIcon(["M4 6h16", "M4 12h16", "M4 18h10"]),
+  pending: statIcon([CIRCLE, "M12 7.5v5l3 2"]),
+  auto: statIcon([CIRCLE, "m8 12.5 2.7 2.7L16.5 9.5"]),
+  first_passed: statIcon([CIRCLE, "M10 8.5h2.5v7", "M10 15.5h5"]),
+  final_passed: statIcon([CIRCLE, "M7.5 12.5 10 15l6.5-6.5", "M12.5 15l1 1 4-4"]),
+  rejected: statIcon([CIRCLE, "m9 9 6 6", "m15 9-6 6"]),
+};
 const usd = (v: ApiMoney | null) => <MoneyCell value={n(v)} />;
 const cny = (v: ApiMoney | null) => <MoneyCell value={n(v)} currency="¥" />;
-const period = (p: ApiPeriod) => `${p.report_date}${p.period_start_date ? `（${p.period_start_date.slice(5)}–${p.period_end_date?.slice(5) ?? ""}）` : ""}`;
 
 function statusTag(line: ApiLine): ReactNode {
   const meta = STATUS_TEXT[line.review_status];
@@ -55,13 +71,16 @@ function statusTag(line: ApiLine): ReactNode {
   return <Tooltip title={title || undefined}><Tag color={meta.color} bordered={false}>{meta.text}</Tag></Tooltip>;
 }
 
-function sourceCell(line: ApiLine): ReactNode {
-  if (!line.cost_sources.length) return EMPTY;
-  const parts = line.cost_sources.map((s) => {
-    const ref = s.scope_ref?.split(":", 2)[1];
-    return `${SOURCE_KIND_TEXT[s.kind] ?? s.kind}${ref ? ` ${ref}` : ""}${s.quantity ? ` ×${Number(s.quantity)}` : ""}`;
-  });
-  return <Tooltip title={parts.join("；")}><span>{parts.join("；")}</span></Tooltip>;
+/** 成本来源拆两列：来源类型 / 单据号（同类型同单据的段合并、件数相加） */
+function sourceKindCell(line: ApiLine): ReactNode {
+  const parts = sourceParts(line.cost_sources);
+  if (!parts.length) return EMPTY;
+  return <span className="fin-or__stack">{parts.map((p) => <span key={`${p.kind}|${p.ref}`}>{p.kindText}{p.quantity ? ` ×${p.quantity}` : ""}</span>)}</span>;
+}
+function sourceDocCell(line: ApiLine): ReactNode {
+  const parts = sourceParts(line.cost_sources).filter((p) => p.ref);
+  if (!parts.length) return EMPTY;
+  return <span className="fin-or__stack">{parts.map((p) => <Typography.Text key={`${p.kind}|${p.ref}`} copyable={{ text: p.ref }}>{p.ref}</Typography.Text>)}</span>;
 }
 
 function Workbench({ periods }: { periods: ApiPeriod[] }) {
@@ -75,28 +94,59 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     review2: hasPermission(me.data?.permissions, PERMISSIONS.review2),
     recalc: hasPermission(me.data?.permissions, PERMISSIONS.recalc),
   }), [me.data?.permissions]);
-  const latest = periods[0]?.period_key;
-  const [filters, setFilters] = useState<LineFilters>({ ...DEFAULT_FILTERS, periodKeys: latest ? [latest] : [] });
+  // 默认：最新回款日的全部店铺（Rocky 2026-12-02：期 = 回款日 + 店铺）
+  const latestDate = periods[0]?.report_date;
+  const latestKeys = useMemo(() => periods.filter((p) => p.report_date === latestDate).map((p) => periodValue(p.store_id, p.period_key)), [periods, latestDate]);
+  const [filters, setFilters] = useState<LineFilters>({ ...DEFAULT_FILTERS, periods: latestKeys });
   const lines = useLines(filters);
   const types = useTransactionTypes();
   const [columnKeys, setColumnKeys] = useState<string[]>(readOrderReviewColumns);
   const [columnOpen, setColumnOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [entryLine, setEntryLine] = useState<ApiLine>();
-  const [lookupKind, setLookupKind] = useState<LookupKind>();
+  const [searchText, setSearchText] = useState("");
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchText, setBatchText] = useState("");
   const [rejectOpen, setRejectOpen] = useState<"first" | "final">();
   const [rejectReason, setRejectReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [statisticsVisible, setStatisticsVisible] = useState(true);
   const [reviewKey] = useState(() => new ReviewRequestKey());
 
   const set = (patch: Partial<LineFilters>) => { setFilters((f) => ({ ...f, ...patch, page: 1 })); setSelected([]); };
   const rows = lines.data?.items ?? [];
   const selectedRows = rows.filter((r) => selected.includes(r.review_id));
-  const stores = useMemo(() => Array.from(new Map(periods.map((p) => [p.store_id, p.store_name ?? p.store_id]))), [periods]);
-  const periodOptions = useMemo(() => Array.from(new Map(periods.map((p) => [p.period_key, p])).values()), [periods]);
-  const totals = useMemo(() => periods.filter((p) => !filters.periodKeys.length || filters.periodKeys.includes(p.period_key)).reduce((acc, p) => ({
+  const storeNames = useMemo(() => new Map(periods.map((p) => [p.store_id, storeLabel(p)])), [periods]);
+  const stores = useMemo(() => Array.from(storeNames).sort((a, b) => a[1].localeCompare(b[1], "zh-CN")), [storeNames]);
+  const reportDates = useMemo(() => new Map(periods.map((p) => [`${p.store_id}|${p.period_key}`, p.report_date])), [periods]);
+  const periodOptions = useMemo(() => periodOptionsOf(periods, filters.storeIds, latestDate), [periods, filters.storeIds, latestDate]);
+  /** 换店铺时，已选的期只留这些店的（期 = 回款日 + 店铺），免得「已选 N 期」里混着看不到的店 */
+  const pickStores = (storeIds: string[]) => {
+    set({ storeIds, periods: filters.periods.filter((value) => !storeIds.length || storeIds.includes(parsePeriod(value).store_id)) });
+  };
+  const applySearch = (values: string[]) => {
+    if (values.length > SEARCH_MAX) {
+      void messageApi.warning(`一次最多搜 ${SEARCH_MAX} 个，已取前 ${SEARCH_MAX} 个`);
+      values = values.slice(0, SEARCH_MAX);
+    }
+    set({ searchValues: values });
+  };
+  // 统计卡片和查询用同一组 (店铺, 期编号)
+  const totals = useMemo(() => periods.filter((p) => (!filters.periods.length || filters.periods.includes(periodValue(p.store_id, p.period_key))) && (!filters.storeIds.length || filters.storeIds.includes(p.store_id))).reduce((acc, p) => ({
     pending: acc.pending + p.pending_count, auto: acc.auto + p.auto_count, first: acc.first + p.first_passed_count, final: acc.final + p.final_passed_count, rejected: acc.rejected + p.rejected_count,
-  }), { pending: 0, auto: 0, first: 0, final: 0, rejected: 0 }), [periods, filters.periodKeys]);
+  }), { pending: 0, auto: 0, first: 0, final: 0, rejected: 0 }), [periods, filters.periods, filters.storeIds]);
+
+  const statCards: ManagementStatCardItem<StatKey>[] = [
+    { key: "all", title: "全部", subtitle: "所选期、店铺的订单行", value: totals.pending + totals.auto + totals.first + totals.final + totals.rejected, unit: "行", tone: "normal", icon: STAT_ICON.all },
+    { key: "pending", title: STATUS_TEXT.pending.text, subtitle: "要录成本或审核", value: totals.pending, unit: "行", tone: totals.pending ? "warning" : "success", icon: STAT_ICON.pending },
+    { key: "auto", title: STATUS_TEXT.auto.text, subtitle: "不用人审", value: totals.auto, unit: "行", tone: "success", icon: STAT_ICON.auto },
+    { key: "first_passed", title: STATUS_TEXT.first_passed.text, subtitle: "等终审", value: totals.first, unit: "行", tone: "normal", icon: STAT_ICON.first_passed },
+    { key: "final_passed", title: STATUS_TEXT.final_passed.text, subtitle: "已完成", value: totals.final, unit: "行", tone: "success", icon: STAT_ICON.final_passed },
+    { key: "rejected", title: STATUS_TEXT.rejected.text, subtitle: "要重新处理", value: totals.rejected, unit: "行", tone: totals.rejected ? "danger" : "normal", icon: STAT_ICON.rejected },
+  ];
+  const activeStat: StatKey = filters.statuses.length === 1 ? filters.statuses[0] : "all";
+  /** 点卡片按审核状态筛选；再点一次同一张、或点「全部」取消 */
+  const pickStat = (key: StatKey) => set({ statuses: key === "all" || key === activeStat ? [] : [key] });
 
   const act = async (work: () => Promise<unknown>, done: (result: unknown) => string) => {
     setBusy(true);
@@ -136,23 +186,29 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     });
     return Promise.resolve();
   };
-  const recalc = () => act(() => postRecalc(filters.storeIds, filters.periodKeys), (result) => {
+  // 重算接口按店铺 × 期编号取交集：店铺取所选期的店铺（没选期时用所选店铺）
+  const recalc = () => act(() => {
+    const picked = filters.periods.map(parsePeriod);
+    const storeIds = picked.length ? Array.from(new Set(picked.map((p) => p.store_id))) : filters.storeIds;
+    return postRecalc(storeIds, Array.from(new Set(picked.map((p) => p.period_key))));
+  }, (result) => {
     const r = result as { periods_total: number; items: { status: string }[] };
     const skipped = r.items.filter((i) => i.status === "skipped_closed").length;
     return `已重算 ${r.periods_total} 期${skipped ? `（${skipped} 期已结账跳过）` : ""}`;
   });
 
   const all: Record<string, ProColumns<ApiLine>> = {
-    order: { key: "order", title: "订单号 / 行", width: 170, fixed: "left", render: (_, r) => <span>{r.platform_order_no} <Typography.Text type="secondary">/ {r.order_line_no}</Typography.Text></span> },
-    store: { key: "store", title: "店铺", width: 90, render: (_, r) => stores.find(([id]) => id === r.store_id)?.[1] ?? r.store_id },
-    period: { key: "period", title: "期", width: 100, render: (_, r) => r.period_key },
+    order: { key: "order", title: "订单号", width: 170, fixed: "left", render: (_, r) => <Typography.Text copyable={{ text: r.platform_order_no }}>{r.platform_order_no}</Typography.Text> },
+    orderLine: { key: "orderLine", title: "订单行号", width: 80, render: (_, r) => r.order_line_no },
+    store: { key: "store", title: "店铺", width: 150, render: (_, r) => storeNames.get(r.store_id) ?? r.store_id },
+    period: { key: "period", title: "回款日", width: 100, render: (_, r) => reportDates.get(`${r.store_id}|${r.period_key}`) ?? EMPTY },
     item: { key: "item", title: "ItemID", width: 120, render: (_, r) => r.item_id ?? EMPTY },
-    sku: { key: "sku", title: "本地SKU", width: 110, render: (_, r) => r.sku ?? EMPTY },
     msku: { key: "msku", title: "MSKU", width: 130, render: (_, r) => r.msku ?? EMPTY },
+    sku: { key: "sku", title: "SKU", width: 110, render: (_, r) => r.sku ?? EMPTY },
     gtin: { key: "gtin", title: "GTIN", width: 130, render: (_, r) => r.gtin ?? EMPTY },
     owner: { key: "owner", title: "负责人", width: 90, render: (_, r) => r.owner_id ?? EMPTY },
     kind: { key: "kind", title: "类型", width: 70, render: (_, r) => KIND_TEXT[r.line_kind] },
-    fulfillment: { key: "fulfillment", title: "履约", width: 70, render: (_, r) => (r.fulfillment_type === "wfs" ? "WFS" : "自发货") },
+    fulfillment: { key: "fulfillment", title: "发货类型", width: 80, render: (_, r) => FULFILLMENT_TEXT[r.fulfillment_type] },
     qty: { key: "qty", title: "件数", width: 60, align: "right", render: (_, r) => Number(r.quantity) },
     posted: { key: "posted", title: "结算时间", width: 100, render: (_, r) => r.posted_date ?? EMPTY },
     types: { key: "types", title: "交易类型", width: 220, render: (_, r) => r.transaction_types.map((t) => types.data?.find((x) => x.code === t)?.name_zh ?? t).join("；") },
@@ -168,7 +224,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     purchase: { key: "purchase", title: "采购价 ¥", width: 90, align: "right", render: (_, r) => (r.purchase ? cny(r.purchase) : EMPTY) },
     head: { key: "head", title: "头程 ¥", width: 90, align: "right", render: (_, r) => (r.head ? cny(r.head) : EMPTY) },
     lastLeg: { key: "lastLeg", title: "尾程 ¥", width: 90, align: "right", render: (_, r) => (r.fulfillment_type === "wfs" ? <Tooltip title="WFS 订单尾程见「WFS 配送费」列"><span>{EMPTY}</span></Tooltip> : r.last_leg ? cny(r.last_leg) : EMPTY) },
-    source: { key: "source", title: "成本来源", width: 200, render: (_, r) => sourceCell(r) },
+    sourceKind: { key: "sourceKind", title: "来源类型", width: 110, render: (_, r) => sourceKindCell(r) },
+    sourceDoc: { key: "sourceDoc", title: "单据号", width: 190, render: (_, r) => sourceDocCell(r) },
     costTotal: { key: "costTotal", title: "货本合计 ¥", width: 100, align: "right", render: (_, r) => (r.cost_total ? <Typography.Text strong>{cny(r.cost_total)}</Typography.Text> : EMPTY) },
     costUsd: { key: "costUsd", title: "货本 $", width: 90, align: "right", render: (_, r) => (r.fx_status === "missing" ? <Tag color="gold" bordered={false}>汇率缺失</Tag> : r.cost_total_usd ? usd(r.cost_total_usd) : EMPTY) },
     fx: { key: "fx", title: "汇率", width: 80, render: (_, r) => r.fx_rate ?? EMPTY },
@@ -188,8 +245,21 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
       </Space>
     ) },
   };
-  const shown = columnKeys.flatMap((key) => (all[key] ? [all[key]] : []));
-  const sortable = ["posted_date", "platform_order_no", "item_id", "msku", "sales_usd", "settlement_amount_usd", "cost_total_cny", "quantity", "review_status"];
+  // 点表头排序（后端排序）：只有能在后端排序的列才可点
+  const sortOf = (key: string) => OR_SORT_FIELDS[key];
+  const shown = columnKeys.flatMap((key) => {
+    const column = all[key];
+    if (!column) return [];
+    const field = sortOf(key);
+    if (!field) return [column];
+    const order = filters.sortBy === field ? (filters.sortOrder === "asc" ? "ascend" : "descend") : null;
+    return [{ ...column, sorter: true, sortOrder: order, sortDirections: ["descend", "ascend"] } as ProColumns<ApiLine>];
+  });
+  const onSort = (key: string, order: "ascend" | "descend" | null) => {
+    const field = sortOf(key);
+    if (!field || !order) set({ sortBy: DEFAULT_FILTERS.sortBy, sortOrder: DEFAULT_FILTERS.sortOrder });
+    else set({ sortBy: field, sortOrder: order === "ascend" ? "asc" : "desc" });
+  };
 
   // PRP §7A：无 action 权限的按钮不显示（后端仍按权限 403）
   const batch = [
@@ -210,34 +280,46 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     <>
       {holder}
       {modalHolder}
-      {missingTranslation.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={`有 ${missingTranslation.length} 种交易类型还没有中文名（${missingTranslation.map((t) => t.name_en).join("、")}），请通知代码维护补翻译`} />}
-      {lines.error && <Alert type="error" showIcon style={{ marginBottom: 12 }} message={errorText(lines.error)} />}
+      {missingTranslation.length > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`有 ${missingTranslation.length} 种交易类型还没有中文名（${missingTranslation.map((t) => t.name_en).join("、")}），请通知代码维护补翻译`} />}
+      {lines.error && <Alert className="fin-or__alert" type="error" showIcon message={errorText(lines.error)} />}
       <FinanceBoardFrame
         title="订单审核"
         preview={false}
-        subtitle={`待审 ${totals.pending} · 自动通过 ${totals.auto} · 初审通过 ${totals.first} · 终审通过 ${totals.final} · 退回 ${totals.rejected}`}
+        loading={lines.isPending}
+        subtitle={statisticsVisible ? undefined : `待审 ${totals.pending} · 自动通过 ${totals.auto} · 初审通过 ${totals.first} · 终审通过 ${totals.final} · 退回 ${totals.rejected}`}
+        summary={statisticsVisible ? <ManagementStatCards<StatKey> ariaLabel="订单审核统计" className="fin-or__cards" cards={statCards} activeKey={activeStat} onCardClick={pickStat} /> : undefined}
         toolbar={<>
-          <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="期" value={filters.periodKeys} showSearch={false}
-            options={periodOptions.map((p) => ({ value: p.period_key, label: p.period_key === latest ? `${period(p)}（最新）` : period(p) }))}
-            onChange={(v) => set({ periodKeys: (v as string[] | undefined) ?? [] })} />
-          <ReportFacetSelect mode="multiple" ariaLabel="店铺" placeholder="店铺" unit="家" value={filters.storeIds}
-            options={stores.map(([value, label]) => ({ value, label }))} onChange={(v) => set({ storeIds: (v as string[] | undefined) ?? [] })} />
-          <ReportFacetSelect mode="multiple" ariaLabel="状态" placeholder="状态" unit="项" value={filters.statuses}
+          <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="期" value={filters.periods} popupWidth={300}
+            options={periodOptions} onChange={(v) => set({ periods: (v as string[] | undefined) ?? [] })} />
+          <ReportFacetSelect mode="multiple" ariaLabel="店铺" placeholder="店铺" unit="家" value={filters.storeIds} popupWidth={260}
+            options={stores.map(([value, label]) => ({ value, label }))} onChange={(v) => pickStores((v as string[] | undefined) ?? [])} />
+          <ReportFacetSelect mode="multiple" ariaLabel="发货类型" placeholder="发货类型" unit="种" value={filters.fulfillmentTypes} showSearch={false}
+            options={(Object.keys(FULFILLMENT_TEXT) as FulfillmentType[]).map((value) => ({ value, label: FULFILLMENT_TEXT[value] }))} onChange={(v) => set({ fulfillmentTypes: (v as FulfillmentType[] | undefined) ?? [] })} />
+          <ReportFacetSelect mode="multiple" ariaLabel="状态" placeholder="状态" unit="项" value={filters.statuses} showSearch={false}
             options={(Object.keys(STATUS_TEXT) as ReviewStatus[]).map((value) => ({ value, label: STATUS_TEXT[value].text }))} onChange={(v) => set({ statuses: (v as ReviewStatus[] | undefined) ?? [] })} />
-          <ReportFacetSelect mode="multiple" ariaLabel="原因" placeholder="待审原因" unit="项" value={filters.reasons}
+          <ReportFacetSelect mode="multiple" ariaLabel="待审原因" placeholder="待审原因" unit="项" value={filters.reasons} popupWidth={280}
             options={[...(Object.keys(REASON_TEXT) as Reason[]).map((value) => ({ value: value as string, label: REASON_TEXT[value] })), { value: CHANGED_AFTER_REVIEW, label: "审核后数据有变" }]} onChange={(v) => set({ reasons: (v as Reason[] | undefined) ?? [] })} />
-          <ReportFacetSelect mode="multiple" ariaLabel="类型" placeholder="销售 / 退款 / MCF" unit="项" value={filters.lineKinds} showSearch={false}
+          <ReportFacetSelect mode="multiple" ariaLabel="成本来源类型" placeholder="成本来源类型" unit="种" value={filters.sourceKinds} showSearch={false}
+            options={(Object.keys(SOURCE_FILTER_TEXT) as SourceKind[]).map((value) => ({ value, label: SOURCE_FILTER_TEXT[value] }))} onChange={(v) => set({ sourceKinds: (v as SourceKind[] | undefined) ?? [] })} />
+          <ReportFacetSelect ariaLabel="有无源单" placeholder="有无源单" value={filters.hasSource} showSearch={false}
+            options={(["yes", "no"] as const).map((value) => ({ value, label: HAS_SOURCE_TEXT[value] }))} onChange={(v) => set({ hasSource: v === "yes" || v === "no" ? v : undefined })} />
+          <ReportFacetSelect mode="multiple" ariaLabel="销售 / 退款 / MCF" placeholder="销售 / 退款 / MCF" unit="项" value={filters.lineKinds} showSearch={false}
             options={(Object.keys(KIND_TEXT) as LineKind[]).map((value) => ({ value, label: KIND_TEXT[value] }))} onChange={(v) => set({ lineKinds: (v as LineKind[] | undefined) ?? [] })} />
-          <ReportFacetSelect mode="multiple" ariaLabel="交易类型" placeholder="交易类型" unit="种" value={filters.transactionTypes}
+          <ReportFacetSelect mode="multiple" ariaLabel="交易类型" placeholder="交易类型" unit="种" value={filters.transactionTypes} popupWidth={320}
             options={(types.data ?? []).map((t) => ({ value: t.code, label: `${t.name_zh ?? "（未翻译）"}（${t.name_en}）` }))} onChange={(v) => set({ transactionTypes: (v as string[] | undefined) ?? [] })} />
-          {(["item_id", "sku", "msku"] as LookupKind[]).map((kind) => {
-            const key = kind === "item_id" ? "itemIds" : kind === "sku" ? "skus" : "mskus";
-            const count = filters[key].length;
-            return <Button key={kind} icon={<SearchOutlined aria-hidden="true" />} onClick={() => setLookupKind(kind)}>{LOOKUP_LABEL[kind]}{count ? `（${count}）` : ""}</Button>;
-          })}
-          <Input.Search allowClear placeholder="订单号 / ItemID / MSKU / GTIN" style={{ width: 220 }} onSearch={(v) => set({ keyword: v })} />
-          <ResetButton onClick={() => { setFilters({ ...DEFAULT_FILTERS, periodKeys: latest ? [latest] : [] }); setSelected([]); }} />
+          <Space.Compact>
+            <Select aria-label="搜索字段" className="fin-or__search-field" value={filters.searchField} popupMatchSelectWidth={false}
+              options={(Object.keys(SEARCH_FIELD_TEXT) as SearchField[]).map((value) => ({ value, label: SEARCH_FIELD_TEXT[value] }))}
+              onChange={(field: SearchField) => { setSearchText(""); set({ searchField: field, searchValues: [] }); }} />
+            <Input.Search allowClear aria-label="搜索内容" className="fin-or__search" placeholder={filters.searchValues.length > 1 ? `已批量输入 ${filters.searchValues.length} 个` : "搜索内容；多个用空格或逗号隔开"}
+              value={searchText} onChange={(e) => setSearchText(e.target.value)} onSearch={(text) => applySearch(splitSearch(text))} />
+            <Button onClick={() => { setBatchText(filters.searchValues.join("\n")); setBatchOpen(true); }}>批量</Button>
+          </Space.Compact>
+          <ResetButton onClick={() => { setFilters({ ...DEFAULT_FILTERS, periods: latestKeys }); setSearchText(""); setSelected([]); }} />
           <Space className="finance-board__toolbar-actions" size={8}>
+            <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
+              {statisticsVisible ? "隐藏统计" : "显示统计"}
+            </Button>
             {can.recalc && <Tooltip title="按当前选的期 / 店铺重算（已结账的月跳过）"><Button icon={<ReloadOutlined aria-hidden="true" />} loading={busy} onClick={() => void recalc()}>重算</Button></Tooltip>}
             {batch.length > 0 && <Dropdown menu={{ items: batch }} disabled={!selectedRows.length}><Button loading={busy}>批量审核（{selectedRows.length}）</Button></Dropdown>}
             <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnOpen(true)} />
@@ -246,27 +328,21 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
       >
         <BoardTable<ApiLine>
           label="订单审核" resizeKey="finance-order-review:lines" rowKey="review_id" rows={rows} columns={shown}
-          emptyTitle="该期没有结算数据" emptyText="先同步沃尔玛账单并重算；账单同步状态见回款对账页"
+          emptyTitle={lines.isPending ? "正在加载" : "没有符合条件的订单行"} emptyText={lines.isPending ? "正在按当前筛选取数，请稍候" : "换个筛选条件试试；某期没有数据时，先同步沃尔玛账单并重算"}
+          onSort={onSort}
           rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
           serverPage={{ current: filters.page, pageSize: filters.pageSize, total: lines.data?.total ?? 0, onChange: (p, size) => setFilters((f) => ({ ...f, page: p, pageSize: size })) }}
         />
-        <Space size={8} style={{ marginTop: 8 }}>
-          <Typography.Text type="secondary">排序：</Typography.Text>
-          {sortable.map((key) => (
-            <a key={key} onClick={() => set({ sortBy: key, sortOrder: filters.sortBy === key && filters.sortOrder === "desc" ? "asc" : "desc" })}>
-              {key}{filters.sortBy === key ? (filters.sortOrder === "desc" ? " ↓" : " ↑") : ""}
-            </a>
-          ))}
-        </Space>
       </FinanceBoardFrame>
       <RuntimeColumnConfigDrawer open={columnOpen} groups={OR_COLUMN_GROUPS} fixedKeys={OR_FIXED_KEYS} defaultKeys={OR_DEFAULT_KEYS} appliedKeys={columnKeys}
         onApply={(keys) => { setColumnKeys(keys); writeOrderReviewColumns(keys); }} onClose={() => setColumnOpen(false)} onSaveTemplate={() => void messageApi.info("列配置只记在本浏览器")} />
       <CostEntryDrawer key={entryLine?.review_id ?? "none"} line={entryLine} onClose={() => setEntryLine(undefined)} onDone={() => void refresh()} />
-      {lookupKind && (
-        <ExactSearchModal kind={lookupKind} open value={lookupKind === "item_id" ? filters.itemIds : lookupKind === "sku" ? filters.skus : filters.mskus}
-          onClose={() => setLookupKind(undefined)}
-          onApply={(values) => set(lookupKind === "item_id" ? { itemIds: values } : lookupKind === "sku" ? { skus: values } : { mskus: values })} />
-      )}
+      <Modal open={batchOpen} title={`批量搜索 · ${SEARCH_FIELD_TEXT[filters.searchField]}`} okText="搜索" onCancel={() => setBatchOpen(false)}
+        onOk={() => { const values = splitSearch(batchText); setSearchText(values.length === 1 ? values[0] : ""); applySearch(values); setBatchOpen(false); }}>
+        <Input.TextArea rows={10} value={batchText} onChange={(e) => setBatchText(e.target.value)}
+          placeholder={`一行一个${SEARCH_FIELD_TEXT[filters.searchField]}，也可以用空格或逗号隔开；一次最多 ${SEARCH_MAX} 个，多个时按完全相同匹配`} />
+        <Typography.Text type="secondary">已输入 {splitSearch(batchText).length} 个</Typography.Text>
+      </Modal>
       <Modal open={!!rejectOpen} title={`退回（${rejectOpen === "first" ? "初审" : "终审"}）· ${selectedRows.length} 行`} okText="退回" okButtonProps={{ danger: true, disabled: !rejectReason.trim() }}
         onOk={() => { const stage = rejectOpen; setRejectOpen(undefined); if (stage) void review(stage, "reject", rejectReason.trim()); setRejectReason(""); }}
         onCancel={() => { setRejectOpen(undefined); setRejectReason(""); }}>

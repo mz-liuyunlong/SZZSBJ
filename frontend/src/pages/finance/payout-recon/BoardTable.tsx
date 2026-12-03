@@ -33,7 +33,7 @@ function useColumnWidths<T>(resizeKey: string | undefined, columns: ProColumns<T
   });
 }
 
-function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize = 50, emptyTitle, emptyText, onRow, resizeKey, autoHeight, rowSelection, totals, serverPage }: {
+function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize = 50, emptyTitle, emptyText, onRow, resizeKey, autoHeight, rowSelection, totals, serverPage, onSort }: {
   label: string;
   rowKey: string | ((row: T) => string);
   rows: T[];
@@ -52,6 +52,8 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize =
   totals?: Record<string, ReactNode>;
   /** 后端分页（行数太多、只取当前页时）：给了就用它的页码 / 总数，不在前端再切页 */
   serverPage?: { current: number; pageSize: number; total: number; onChange: (page: number, pageSize: number) => void; /** 后端每页上限比公共选项小时传（如 SEM 最多 200） */ pageSizeOptions?: string[] };
+  /** 后端排序：列上设 sorter: true 和受控的 sortOrder，点表头时回传列 key 和方向（取消排序时为 null） */
+  onSort?: (columnKey: string, order: "ascend" | "descend" | null) => void;
 }) {
   // 和 ProTable 渲染时同一个顺序：固定在左的在前、固定在右的在后（列配置里存的顺序可能把右固定列排在前面），
   // 合计行按这个顺序出格子，才不会错位
@@ -88,6 +90,10 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize =
         columns={shown}
         scroll={autoHeight ? { x: scrollX(shown) } : { x: scrollX(shown), y: "100%" }}
         onRow={onRow ? (row) => ({ onDoubleClick: () => onRow(row) }) : undefined}
+        onChange={onSort ? (_pagination, _filters, sorter) => {
+          const one = Array.isArray(sorter) ? sorter[0] : sorter;
+          onSort(String(one?.columnKey ?? ""), one?.order ?? null);
+        } : undefined}
         // 后端分页时表格自己不切页（一页里可能有平铺的分摊行，行数比每页条数多），
         // 分页条放在表格外框里、表格下面，样式和表格自带分页同一套（公共外框的 .ant-pagination 规则）
         pagination={serverPage ? false : { defaultPageSize: pageSize, showSizeChanger: true, showQuickJumper: true, showTotal: (count) => `共 ${count.toLocaleString()} 条` }}

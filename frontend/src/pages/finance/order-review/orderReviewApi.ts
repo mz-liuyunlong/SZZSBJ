@@ -2,7 +2,7 @@
  * 订单审核接口层（/api/finance/order-review，结算利润 V3 PR-OR）。
  * 金额后端按字符串给（amount + currency_code），这里只做显示；写操作全部走接口，页面不留本地状态。
  */
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
 
 const BASE = "/api/finance/order-review";
@@ -55,36 +55,65 @@ export interface ApiCostEntryResult { entry: ApiCostEntry; affected_lines: numbe
 export interface ApiReviewResult { items: { review_id: string; line_key: string; ok: boolean; review_status: string; version: number; error_code: string | null; message: string | null }[]; succeeded: number; failed: number }
 export interface ApiRecalcResult { items: { store_id: string; period_key: string; status: string; lines_total: number; lines_new_version: number; auto_passed: number; pending: number }[]; periods_total: number }
 
+export type FulfillmentType = "wfs" | "seller";
+export type SourceKind = "shipment" | "entry" | "fixed_value" | "last_received" | "missing";
+export type SearchField = "order_no" | "item_id" | "msku" | "sku" | "document_no";
+export const FULFILLMENT_TEXT: Record<FulfillmentType, string> = { wfs: "WFS", seller: "自发货" };
+export const SOURCE_FILTER_TEXT: Record<SourceKind, string> = {
+  shipment: "发货单", entry: "已录入", fixed_value: "固定值", last_received: "最近签收", missing: "无来源",
+};
+export const HAS_SOURCE_TEXT: Record<"yes" | "no", string> = { yes: "有源单", no: "无源单" };
+export const SEARCH_FIELD_TEXT: Record<SearchField, string> = { order_no: "订单号", item_id: "ItemID", msku: "MSKU", sku: "SKU", document_no: "单据号" };
+/** 一次最多搜多少个值（批量搜索走 POST 请求体，后端同一上限） */
+export const SEARCH_MAX = 1000;
+
 export interface LineFilters {
-  periodKeys: string[]; storeIds: string[]; statuses: ReviewStatus[]; reasons: Reason[]; transactionTypes: string[];
-  lineKinds: LineKind[]; itemIds: string[]; skus: string[]; mskus: string[]; keyword: string;
+  /** 期 = 店铺 + 期编号（期编号只在店铺内唯一），值为 periodValue(店铺, 期编号) */
+  periods: string[]; storeIds: string[]; statuses: ReviewStatus[]; reasons: Reason[]; transactionTypes: string[];
+  lineKinds: LineKind[]; fulfillmentTypes: FulfillmentType[]; sourceKinds: SourceKind[]; hasSource?: "yes" | "no";
+  searchField: SearchField; searchValues: string[];
   sortBy: string; sortOrder: "asc" | "desc"; page: number; pageSize: number;
 }
 
 export const DEFAULT_FILTERS: LineFilters = {
-  periodKeys: [], storeIds: [], statuses: [], reasons: [], transactionTypes: [], lineKinds: [],
-  itemIds: [], skus: [], mskus: [], keyword: "", sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 50,
+  periods: [], storeIds: [], statuses: [], reasons: [], transactionTypes: [], lineKinds: [],
+  fulfillmentTypes: [], sourceKinds: [], hasSource: undefined, searchField: "order_no", searchValues: [],
+  sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 50,
 };
 
-const list = (params: URLSearchParams, name: string, values: string[]) => values.forEach((v) => params.append(name, v));
+/** 搜索框 / 批量粘贴：按空白、逗号、分号拆开，去空、去重，保持原顺序 */
+export const splitSearch = (text: string): string[] =>
+  Array.from(new Set(text.split(/[\s,，;；]+/).map((v) => v.trim()).filter(Boolean)));
 
-export function lineQuery(filters: LineFilters): string {
-  const params = new URLSearchParams();
-  list(params, "period_keys", filters.periodKeys);
-  list(params, "store_ids", filters.storeIds);
-  list(params, "status", filters.statuses);
-  list(params, "reason", filters.reasons);
-  list(params, "transaction_types", filters.transactionTypes);
-  list(params, "line_kinds", filters.lineKinds);
-  list(params, "item_ids", filters.itemIds);
-  list(params, "skus", filters.skus);
-  list(params, "mskus", filters.mskus);
-  if (filters.keyword.trim()) params.set("keyword", filters.keyword.trim());
-  params.set("sort_by", filters.sortBy);
-  params.set("sort_order", filters.sortOrder);
-  params.set("page", String(filters.page));
-  params.set("page_size", String(filters.pageSize));
-  return params.toString();
+/** 期选项的值：店铺 ID + 期编号（期编号只在店铺内唯一，PR #387 终审 P2） */
+export const periodValue = (storeId: string, periodKey: string) => `${storeId}|${periodKey}`;
+export const parsePeriod = (value: string) => {
+  const at = value.indexOf("|");
+  return { store_id: value.slice(0, at), period_key: value.slice(at + 1) };
+};
+
+/** 订单行查询的请求体（POST /lines/query，只读）：批量搜索的值放请求体，不受查询串长度限制 */
+export function lineBody(filters: LineFilters) {
+  const many = filters.searchValues.length > 1;
+  return {
+    periods: filters.periods.map(parsePeriod),
+    store_ids: filters.storeIds,
+    statuses: filters.statuses,
+    reasons: filters.reasons,
+    transaction_types: filters.transactionTypes,
+    line_kinds: filters.lineKinds,
+    fulfillment_types: filters.fulfillmentTypes,
+    source_kinds: filters.sourceKinds,
+    has_source: filters.hasSource ?? null,
+    // 一个值模糊匹配，多个值（批量粘贴）精确匹配
+    search_field: filters.searchValues.length ? filters.searchField : null,
+    search_values: filters.searchValues,
+    search_exact: many,
+    sort_by: filters.sortBy,
+    sort_order: filters.sortOrder,
+    page: filters.page,
+    page_size: filters.pageSize,
+  };
 }
 
 export function usePeriods() {
@@ -96,14 +125,16 @@ export function usePeriods() {
 }
 
 export function useLines(filters: LineFilters) {
-  const query = lineQuery(filters);
+  const body = lineBody(filters);
   return useQuery({
-    queryKey: [...ROOT_KEY, "lines", query],
+    queryKey: [...ROOT_KEY, "lines", body],
     queryFn: async () => {
-      const envelope = await backendRequest<{ items: ApiLine[] }, ApiLineMeta>(`${BASE}/lines?${query}`);
+      const envelope = await backendRequest<{ items: ApiLine[] }, ApiLineMeta>(`${BASE}/lines/query`, {
+        method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
+      });
       return { items: envelope.data.items, total: envelope.meta?.total ?? envelope.data.items.length };
     },
-    placeholderData: keepPreviousData,
+    // 不保留上一轮数据占位：换筛选 / 翻页后新数据回来前显示加载中，不把上一轮的行当作当前结果（同 PR #383 审核 P2）
     retry: false,
   });
 }
@@ -115,14 +146,6 @@ export function useTransactionTypes() {
     retry: false,
     staleTime: 5 * 60 * 1000,
   });
-}
-
-export type LookupKind = "item_id" | "sku" | "msku" | "order_no";
-export const LOOKUP_LABEL: Record<LookupKind, string> = { item_id: "ItemID", sku: "本地SKU", msku: "MSKU", order_no: "订单号" };
-
-export async function lookup(kind: LookupKind, q: string, limit = 1000) {
-  const params = new URLSearchParams({ kind, q, limit: String(limit) });
-  return (await backendRequest<{ kind: string; items: string[]; truncated: boolean }>(`${BASE}/lookup?${params}`)).data;
 }
 
 export function useOrderReviewRefresh() {

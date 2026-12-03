@@ -248,6 +248,38 @@ class ReviewResultData(BaseModel):
     failed: int
 
 
+class PeriodRef(BaseModel):
+    """期 = 店铺 × 期编号（期编号只在店铺内唯一）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    store_id: str = Field(min_length=1, max_length=32)
+    period_key: str = Field(min_length=1, max_length=64)
+
+
+class LineQueryRequest(BaseModel):
+    """订单行查询（POST，只读）：批量搜索的值放请求体，不受查询串长度限制。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    periods: list[PeriodRef] = Field(default_factory=list, max_length=500)
+    store_ids: list[str] = Field(default_factory=list, max_length=100)
+    statuses: list[str] = Field(default_factory=list, max_length=10)
+    reasons: list[str] = Field(default_factory=list, max_length=20)
+    transaction_types: list[str] = Field(default_factory=list, max_length=200)
+    line_kinds: list[str] = Field(default_factory=list, max_length=5)
+    fulfillment_types: list[str] = Field(default_factory=list, max_length=5)
+    source_kinds: list[str] = Field(default_factory=list, max_length=10)
+    has_source: Literal["yes", "no"] | None = None
+    search_field: str | None = Field(default=None, max_length=20)
+    search_values: list[str] = Field(default_factory=list)
+    search_exact: bool = False
+    sort_by: str = Field(default="posted_date", max_length=40)
+    sort_order: SortOrder = "desc"
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+
+
 class RecalcRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

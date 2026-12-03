@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -11,9 +11,11 @@ import test_order_review_calc_postgresql as base
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.settlement_profit.models import (
     SettlementCostEntry,
     SettlementMonthClose,
+    SettlementOrderLine,
     SettlementOrderReview,
     SettlementRecalcQueue,
     SettlementReviewAction,
@@ -108,6 +110,96 @@ def test_periods_and_lines_listing(session: Session) -> None:
     types = service.transaction_types(session)
     assert {t.code for t in types} >= {"Sale|Purchase|Product Price"}
     assert all(t.translated for t in types)
+
+
+def test_period_store_name_comes_from_store_dimension_only(session: Session) -> None:
+    """期列表的店铺名只从店铺维表取；维表没有这家店时为空，页面显示店铺 ID（Rocky 2026-12-01）。"""
+    prepare_pending(session)
+    assert service.list_periods(session)[0].store_name is None
+    session.add(
+        LingxingStoreDimension(
+            source_account_ref=base.ACCOUNT,
+            platform_code_raw="walmart",
+            store_id=STORE,
+            store_name="SYN01 合成店铺",
+            synced_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+    )
+    session.flush()
+    assert service.list_periods(session)[0].store_name == "SYN01 合成店铺"
+
+
+def test_line_filters_fulfillment_source_and_search(session: Session) -> None:
+    prepare_pending(session)  # 一行：WFS、发货单来源（shipping:CODE）
+
+    def count(**kwargs: object) -> int:
+        filters = service.LineFilters(**kwargs)  # type: ignore[arg-type]
+        return service.list_lines(session, filters=filters, page=1, page_size=10)[1]
+
+    assert count(fulfillment_types=["wfs"]) == 1
+    assert count(fulfillment_types=["seller"]) == 0
+    assert count(source_kinds=["shipment"]) == 1
+    assert count(source_kinds=["fixed_value", "missing"]) == 0
+    assert count(has_source="yes") == 1
+    assert count(has_source="no") == 0
+    # 一个值模糊、多个值（批量粘贴）精确
+    assert count(search_field="order_no", search_values=[base.ORDER[-6:]]) == 1
+    assert count(search_field="order_no", search_values=[base.ORDER], search_exact=True) == 1
+    assert (
+        count(search_field="order_no", search_values=[base.ORDER[-6:], "x"], search_exact=True) == 0
+    )
+    assert count(search_field="msku", search_values=[MSKU, "SYN-404"], search_exact=True) == 1
+    assert count(search_field="document_no", search_values=[CODE], search_exact=True) == 1
+    assert count(search_field="document_no", search_values=[CODE[-4:]]) == 1
+    assert count(search_field="document_no", search_values=["NOPE"], search_exact=True) == 0
+    # 单据号只比录入范围里的单号，不碰 MSKU 等其他字段（终审 P2）
+    assert count(search_field="document_no", search_values=[MSKU]) == 0
+    assert count(search_field="document_no", search_values=[MSKU], search_exact=True) == 0
+    # 期按 (店铺, 期编号) 成对筛：别的店同一个期编号不算（终审 P2）
+    assert count(periods=[(STORE, PERIOD)]) == 1
+    assert count(periods=[("990000000000000099", PERIOD)]) == 0
+    # 新加的排序字段可用（store_name 按店铺维表的名字排，维表没有时按店铺 ID）
+    for sort_by in ("store_id", "store_name", "fulfillment_type", "sku"):
+        rows, _ = service.list_lines(
+            session, filters=service.LineFilters(), page=1, page_size=10, sort_by=sort_by
+        )
+        assert len(rows) == 1
+    # 模糊搜索里的 % _ 按字面匹配，不当通配符
+    assert count(search_field="order_no", search_values=["%"]) == 0
+    assert count(search_field="msku", search_values=["SYN_001"]) == 0
+
+    for bad in (
+        {"fulfillment_types": ["fba"]},
+        {"source_kinds": ["x"]},
+        {"source_kinds": ["outbound"]},
+        {"search_field": "gtin", "search_values": ["1"]},
+        {"search_field": "order_no", "search_values": [str(i) for i in range(1001)]},
+        {"search_field": "order_no", "search_values": ["9" * 129]},
+    ):
+        with pytest.raises(service.OrderReviewError):
+            count(**bad)
+
+
+def test_has_source_no_and_mixed_segments(session: Session) -> None:
+    """有一段是固定值的行算无源单；混合行（发货单 + 固定值）也算无源单。"""
+    review = prepare_pending(session)
+    line = session.scalars(
+        select(SettlementOrderLine).where(
+            SettlementOrderLine.line_key == review.line_key,
+            SettlementOrderLine.is_current.is_(True),
+        )
+    ).one()
+    line.cost_sources = [*line.cost_sources, {"kind": "fixed_value", "quantity": "1"}]
+    session.flush()
+
+    def count(**kwargs: object) -> int:
+        filters = service.LineFilters(**kwargs)  # type: ignore[arg-type]
+        return service.list_lines(session, filters=filters, page=1, page_size=10)[1]
+
+    assert count(has_source="no") == 1
+    assert count(has_source="yes") == 0
+    assert count(source_kinds=["fixed_value"]) == 1
+    assert count(source_kinds=["shipment"]) == 1
 
 
 def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
