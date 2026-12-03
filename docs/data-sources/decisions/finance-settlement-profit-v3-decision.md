@@ -77,7 +77,7 @@
      - 物流商 id 为空；
      - id 在 WFS 承运商清单里，或 `logisticsWay` 以 `WFS` 开头；
      - 清单还没配置；
-   - shippingDetail 里能找到该 MSKU 行，`purchasePrice`、`headStockPrice`、`perFirstletCost`、`perTax` 都存在且 ≥ 0 且前三项 > 0，四项之和 = `wfsStockPrice`（按列精度比较），币种 CNY。
+   - shippingDetail 里能找到该 MSKU 行，`purchasePrice`、`headStockPrice`、`perFirstletCost`、`perTax` 都存在且 ≥ 0，`purchasePrice`、`perFirstletCost` > 0（`headStockPrice` 可以为 0：领星对非 WFS 物流商的货件把头程全部记在 `perFirstletCost`，Rocky 2026-12-02），四项之和 = `wfsStockPrice`（按列精度比较），币种 CNY。
    任一不满足 → 待审（§8.4）。
 5. 退款行的货本：同一订单行在后续期出现退款（Product Price 冲回且退货入库）时，按退回件数 × 该订单行原货本单价冲回货本（负数），记在退款所在期；只退款不退货（件数不回仓）不冲货本。退款行不重新走成本来源判定，沿用原行的来源与审核结论。
 

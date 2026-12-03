@@ -366,7 +366,13 @@ class _Segment:
 
 
 def _four_valid(detail: ShipmentDetail) -> tuple[bool, Decimal | None, Decimal | None]:
-    """四项齐全、前三项 > 0、税 ≥ 0、之和 = 单位成本、币种 CNY、物流方式非空。"""
+    """发货单明细是否完整。
+
+    四项齐全；采购价 > 0、头程单价 ≥ 0、头程运费 > 0、税 ≥ 0；
+    四项之和 = 单位成本；币种 CNY；物流方式非空。
+    头程单价可以为 0（Rocky 2026-12-02）：领星对非 WFS 物流商的货件
+    把头程全部记在头程运费里，头程单价固定为 0，四项之和仍等于单位成本。
+    """
     values = (
         detail.purchase_price,
         detail.head_stock_price,
@@ -378,7 +384,7 @@ def _four_valid(detail: ShipmentDetail) -> tuple[bool, Decimal | None, Decimal |
     purchase, head_stock, firstlet, tax = (money(v) for v in values)
     assert purchase is not None and head_stock is not None and firstlet is not None
     assert tax is not None
-    if purchase <= 0 or head_stock <= 0 or firstlet <= 0 or tax < 0:
+    if purchase <= 0 or head_stock < 0 or firstlet <= 0 or tax < 0:
         return False, None, None
     total = money(purchase + head_stock + firstlet + tax)
     if total != money(detail.wfs_stock_price):
@@ -685,7 +691,8 @@ def _sale_cost(
     else:
         line.last_leg_cny = None
     parts = [line.purchase_cny, line.head_cny] + ([line.last_leg_cny] if seller else [])
-    line.cost_total_cny = None if any(p is None for p in parts) else money(sum(parts, ZERO))
+    present = [p for p in parts if p is not None]
+    line.cost_total_cny = money(sum(present, ZERO)) if len(present) == len(parts) else None
     if line.msku is None:
         line.msku = next((s.msku for s in segments if s.msku), None)
     if seller:
