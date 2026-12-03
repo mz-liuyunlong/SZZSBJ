@@ -96,6 +96,14 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> None:
         return [], 0
 
     monkeypatch.setattr(service, "list_lines", list_lines)
+
+    def export_lines(session, **kw):
+        CALLS.append(("export", kw))
+        if kw["filters"].store_ids == ["too-many"]:
+            raise service.OrderReviewError(422, service.ERR_EXPORT_TOO_LARGE, "超过")
+        return b"PK-synthetic", 3
+
+    monkeypatch.setattr(service, "export_lines", export_lines)
     monkeypatch.setattr(
         service, "lookup", lambda session, **kw: LookupData(kind="msku", items=[], truncated=False)
     )
@@ -137,6 +145,7 @@ ENDPOINTS = [
     ("GET", f"{BASE}/periods", None),
     ("GET", f"{BASE}/lines", None),
     ("POST", f"{BASE}/lines/query", {}),
+    ("POST", f"{BASE}/lines/export", {}),
     ("GET", f"{BASE}/lookup?kind=msku", None),
     ("GET", f"{BASE}/transaction-types", None),
     ("GET", f"{BASE}/cost-entries/{ENTRY_ID}", None),
@@ -250,3 +259,32 @@ def test_write_endpoints_require_idempotency_key(client_for) -> None:
     revoke = {"reason": "x", "expected_version": 1}
     entry = "00000000-0000-0000-0000-000000000001"
     assert client.post(f"{BASE}/cost-entries/{entry}/revoke", json=revoke).status_code == 422
+
+
+def test_export_is_read_only_xlsx_with_filters_and_sort(client_for) -> None:
+    """导出：看的权限就够、不要 Idempotency-Key；带筛选和排序，不收分页；超过上限 422。"""
+    client = client_for(user(READ))
+    del client.headers["Idempotency-Key"]
+    body = {
+        "periods": [{"store_id": "9001", "period_key": "k1"}],
+        "statuses": ["pending"],
+        "sort_by": "store_name",
+        "sort_order": "asc",
+    }
+    response = client.post(f"{BASE}/lines/export", json=body)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert response.headers["x-export-rows"] == "3"
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith('attachment; filename="order-review-')
+    assert "filename*=UTF-8''" in disposition
+    assert response.content == b"PK-synthetic"
+    kind, kw = CALLS[-1]
+    assert kind == "export"
+    assert list(kw["filters"].periods) == [("9001", "k1")]
+    assert (kw["sort_by"], kw["sort_order"]) == ("store_name", "asc")
+    assert client.post(f"{BASE}/lines/export", json={"page": 1}).status_code == 422
+    too_many = client.post(f"{BASE}/lines/export", json={"store_ids": ["too-many"]})
+    assert (too_many.status_code, too_many.json()["error"]["code"]) == (422, "EXPORT_TOO_LARGE")

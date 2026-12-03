@@ -5,7 +5,7 @@
  * - 待审原因 9 种；录成本按 MSKU × 发货单（或出库单）；初审 → 终审，退回要原因，同一人不能既初审又终审。
  * 全部读写 /api/finance/order-review，没有本地预览数据。
  */
-import { EyeInvisibleOutlined, EyeOutlined, ReloadOutlined, SettingOutlined } from "@ant-design/icons";
+import { DownloadOutlined, EyeInvisibleOutlined, EyeOutlined, ReloadOutlined, SettingOutlined } from "@ant-design/icons";
 import type { ProColumns } from "@ant-design/pro-components";
 import { Alert, Button, Dropdown, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -24,13 +24,13 @@ import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpB
 import ReportFacetSelect from "@/shared/report-filters";
 import CostEntryDrawer from "./CostEntryDrawer";
 import {
-  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PERMISSIONS, REASON_TEXT,
-  SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
+  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PERMISSIONS, REASON_TEXT,
+  SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, exportLines, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
   useLines, useOrderReviewRefresh, usePeriods, useTransactionTypes,
-  type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewStatus, type SearchField, type SourceKind,
+  type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewDecision, type ReviewStage, type ReviewStatus, type SearchField, type SourceKind,
 } from "./orderReviewApi";
 import { OR_COLUMN_GROUPS, OR_DEFAULT_KEYS, OR_FIXED_KEYS, OR_SORT_FIELDS, readOrderReviewColumns, writeOrderReviewColumns } from "./orderReviewColumns";
-import { periodOptionsOf, sourceParts, storeLabel } from "./orderReviewView";
+import { actionText, localTime, periodOptionsOf, revertStage, sourceParts, storeLabel } from "./orderReviewView";
 import "@/pages/finance/payout-recon/payout-recon.css";
 import "./order-review.css";
 
@@ -41,7 +41,8 @@ const HELP: HelpSection[] = [
   { title: "自动通过", body: "发货单来源、物流商不是 WFS 承运（按设置里的 WFS 承运商清单）、发货单明细四项齐全（采购价、头程费用大于 0；出库头程可以为 0，非 WFS 物流商的货件领星把头程都记在头程费用里）且之和等于单位成本、币种人民币、商品有负责人 → 自动通过，不用人审。" },
   { title: "待审原因", body: "WFS 承运货件（确认头程）、自发货（录采购价 / 头程 / 尾程）、固定值、最近签收成本、没有成本来源、发货单明细不完整、商品无负责人、同期卖出又取消。一行可以有多个原因。" },
   { title: "录成本", body: "点行上的「录成本」：范围 = MSKU × 发货单；自发货订单和流水没覆盖的差额是 MSKU × 平台订单号（一单拆多张出库单也只录一次）。一次录入覆盖范围内所有订单行（含跨期）。自发货尾程按出库单里本 MSKU 的分摊运费预填，找不到就留空待手填。「确认」= 接受领星发货单的值；「修正」= 改值，原因必填，系统不回写领星，请同时去领星改。录入后不自动通过，进待审 → 初审 → 终审；撤销录入退回待审。批量审核 20 行以上要二次确认。" },
-  { title: "审核", body: "初审、终审分开授权；同一人不能既初审又终审；退回要写原因；终审通过后要先撤销终审才能改。自动通过的行不用审。" },
+  { title: "审核", body: "初审、终审分开授权；同一人不能既初审又终审；退回要写原因，通过和撤销可以写备注（不写也行），「审核备注」列显示每行最近一次审核的备注，鼠标停留看是谁、什么时候、哪一步。终审通过后要先撤销终审才能改：行上点「撤销终审」/「撤销初审」，也可以勾选后在「批量审核」里撤销。自动通过的行不用审。" },
+  { title: "导出", body: "「导出」按当前的筛选、搜索和排序导出全部行（不只当前页），一次最多 5 万行，超过请先缩小筛选。Excel 里订单号、ItemID 按文字保存，金额是数字可以直接求和；另带审核状态、初审 / 终审人和时间、最近一次审核和备注（北京时间）。" },
   { title: "重算", body: "账单、发货单、出库单同步后会自动重算受影响的期；也可以点「重算」。内容没变不写新版本；已初审 / 终审的行计算值变了不自动改状态，版本号 +1 并红字提示「审核后数据有变」，请撤销后重审。已结账的月不重算。" },
 ];
 
@@ -64,9 +65,10 @@ const cny = (v: ApiMoney | null) => <MoneyCell value={n(v)} currency="¥" />;
 
 function statusTag(line: ApiLine): ReactNode {
   const meta = STATUS_TEXT[line.review_status];
+  const who = (name: string | null | undefined, id: string | null) => name || id || "";
   const title = [
-    line.first_reviewed_at ? `初审 ${line.first_reviewed_at.slice(0, 16).replace("T", " ")}` : null,
-    line.final_reviewed_at ? `终审 ${line.final_reviewed_at.slice(0, 16).replace("T", " ")}` : null,
+    line.first_reviewed_at ? `初审 ${who(line.first_reviewed_by_name, line.first_reviewed_by)} ${localTime(line.first_reviewed_at)}` : null,
+    line.final_reviewed_at ? `终审 ${who(line.final_reviewed_by_name, line.final_reviewed_by)} ${localTime(line.final_reviewed_at)}` : null,
   ].filter(Boolean).join(" · ");
   return <Tooltip title={title || undefined}><Tag color={meta.color} bordered={false}>{meta.text}</Tag></Tooltip>;
 }
@@ -83,10 +85,24 @@ function sourceDocCell(line: ApiLine): ReactNode {
   return <span className="fin-or__stack">{parts.map((p) => <Typography.Text key={`${p.kind}|${p.ref}`} copyable={{ text: p.ref }}>{p.ref}</Typography.Text>)}</span>;
 }
 
+/** 审核备注列：最近一次审核的备注；鼠标停留看哪一步、谁、什么时候 */
+function noteCell(line: ApiLine): ReactNode {
+  const last = line.last_action;
+  if (!last) return EMPTY;
+  const meta = `${actionText(last.stage, last.decision)} · ${last.actor_name || last.actor_id} · ${localTime(last.acted_at)}`;
+  return (
+    <Tooltip title={meta}>
+      {last.comment ? <Typography.Text ellipsis className="fin-or__note">{last.comment}</Typography.Text> : <Typography.Text type="secondary">{actionText(last.stage, last.decision)}</Typography.Text>}
+    </Tooltip>
+  );
+}
+
+/** 审核弹窗：批量（勾选的行）或单行（行上的撤销）；退回原因必填，通过 / 撤销的备注可不填 */
+interface ReviewDialog { stage: ReviewStage; decision: ReviewDecision; ids: string[]; single: boolean }
+
 function Workbench({ periods }: { periods: ApiPeriod[] }) {
   const refresh = useOrderReviewRefresh();
   const [messageApi, holder] = message.useMessage();
-  const [modal, modalHolder] = Modal.useModal();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
   const can = useMemo(() => ({
     costEntry: hasPermission(me.data?.permissions, PERMISSIONS.costEntry),
@@ -107,9 +123,10 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   const [searchText, setSearchText] = useState("");
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchText, setBatchText] = useState("");
-  const [rejectOpen, setRejectOpen] = useState<"first" | "final">();
-  const [rejectReason, setRejectReason] = useState("");
+  const [dialog, setDialog] = useState<ReviewDialog>();
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [statisticsVisible, setStatisticsVisible] = useState(true);
   const [reviewKey] = useState(() => new ReviewRequestKey());
 
@@ -161,9 +178,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
       setBusy(false);
     }
   };
-  const reviewNow = (stage: "first" | "final", decision: "pass" | "reject" | "revert", comment: string | undefined, confirmed: boolean) =>
+  const reviewNow = (ids: string[], stage: ReviewStage, decision: ReviewDecision, comment: string | undefined, confirmed: boolean) =>
     act(async () => {
-      const ids = selectedRows.map((r) => r.review_id);
       // 失败 / 超时后再点，内容没变就复用同一个请求编号；成功后才换（刘云龙 11-28 P2）
       const key = reviewKey.take(reviewSignature(ids, stage, decision, comment));
       const result = await postReview(ids, stage, decision, comment, confirmed, key);
@@ -172,19 +188,33 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     }, (result) => {
       const r = result as { succeeded: number; failed: number; items: { message: string | null }[] };
       const firstError = r.items.find((i) => i.message)?.message;
-      return `${stage === "first" ? "初审" : "终审"}${decision === "pass" ? "通过" : decision === "reject" ? "退回" : "撤销"} ${r.succeeded} 行${r.failed ? `，${r.failed} 行未成功${firstError ? `（${firstError}）` : ""}` : ""}`;
+      return `${actionText(stage, decision)} ${r.succeeded} 行${r.failed ? `，${r.failed} 行未成功${firstError ? `（${firstError}）` : ""}` : ""}`;
     });
-  /** PRP §5：≥ 20 行先二次确认，再带 confirm_token 提交 */
-  const review = (stage: "first" | "final", decision: "pass" | "reject" | "revert", comment?: string) => {
-    const count = selectedRows.length;
-    if (count < BATCH_CONFIRM_THRESHOLD) return reviewNow(stage, decision, comment, false);
-    modal.confirm({
-      title: `批量${stage === "first" ? "初审" : "终审"}${decision === "pass" ? "通过" : decision === "reject" ? "退回" : "撤销"} ${count} 行`,
-      content: `一次操作 ${count} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交。`,
-      okText: "确认提交",
-      onOk: () => reviewNow(stage, decision, comment, true),
-    });
-    return Promise.resolve();
+  /** 批量审核 / 行上撤销都先弹窗填备注；弹窗里写明行数，≥ 20 行时这一步就是 PRP §5 的二次确认 */
+  const openDialog = (stage: ReviewStage, decision: ReviewDecision, ids: string[], single = false) => { setNote(""); setDialog({ stage, decision, ids, single }); };
+  const submitDialog = () => {
+    if (!dialog) return;
+    const comment = note.trim() || undefined;
+    setDialog(undefined);
+    setNote("");
+    void reviewNow(dialog.ids, dialog.stage, dialog.decision, comment, dialog.ids.length >= BATCH_CONFIRM_THRESHOLD);
+  };
+  /** 导出：按当前筛选和排序，后端生成 Excel；超过 5 万行先提示缩小筛选 */
+  const total = lines.data?.total ?? 0;
+  const doExport = async () => {
+    if (total > EXPORT_MAX) {
+      void messageApi.warning(`符合条件的有 ${total} 行，超过 5 万行，请先缩小筛选再导出`);
+      return;
+    }
+    setExporting(true);
+    try {
+      await exportLines(filters);
+      void messageApi.success(`已导出 ${total} 行`);
+    } catch (error) {
+      void messageApi.error(errorText(error));
+    } finally {
+      setExporting(false);
+    }
   };
   // 重算接口按店铺 × 期编号取交集：店铺取所选期的店铺（没选期时用所选店铺）
   const recalc = () => act(() => {
@@ -233,17 +263,22 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     reasons: { key: "reasons", title: "待审原因", width: 220, render: (_, r) => (
       <>
         {r.review_reasons.includes(CHANGED_AFTER_REVIEW) && <Tooltip title="审核后计算值有变，请撤销后重审"><Tag color="red" bordered={false}>审核后数据有变</Tag></Tooltip>}
-        {Array.from(new Set(r.cost_sources.map((s) => s.last_leg_note).filter((x): x is string => !!x))).map((note) => <Tooltip key={note} title="自发货尾程没法自动算，请核实出库单后在「录成本」里手填"><Tag color="gold" bordered={false}>{LAST_LEG_NOTE_TEXT[note] ?? note}</Tag></Tooltip>)}
+        {Array.from(new Set(r.cost_sources.map((s) => s.last_leg_note).filter((x): x is string => !!x))).map((leg) => <Tooltip key={leg} title="自发货尾程没法自动算，请核实出库单后在「录成本」里手填"><Tag color="gold" bordered={false}>{LAST_LEG_NOTE_TEXT[leg] ?? leg}</Tag></Tooltip>)}
         {r.reasons.length ? r.reasons.map((x) => <Tag key={x} color="orange" bordered={false}>{REASON_TEXT[x] ?? x}</Tag>) : r.auto_passed ? <Tag color="green" bordered={false}>自动通过</Tag> : r.review_reasons.length ? null : EMPTY}
       </>
     ) },
+    note: { key: "note", title: "审核备注", width: 180, render: (_, r) => noteCell(r) },
     version: { key: "version", title: "版本", width: 70, render: (_, r) => `${r.version} / 算 ${r.calc_version}` },
-    status: { key: "status", title: "状态", width: 150, fixed: "right", render: (_, r) => (
-      <Space size={4}>
-        {statusTag(r)}
-        {can.costEntry && r.line_kind !== "refund" && r.review_status !== "final_passed" && <Button size="small" type="link" onClick={(e) => { e.stopPropagation(); setEntryLine(r); }}>录成本</Button>}
-      </Space>
-    ) },
+    status: { key: "status", title: "状态", width: 210, fixed: "right", render: (_, r) => {
+      const undo = revertStage(r.review_status, can);
+      return (
+        <Space size={4}>
+          {statusTag(r)}
+          {can.costEntry && r.line_kind !== "refund" && r.review_status !== "final_passed" && <Button size="small" type="link" onClick={(e) => { e.stopPropagation(); setEntryLine(r); }}>录成本</Button>}
+          {undo && <Button size="small" type="link" onClick={(e) => { e.stopPropagation(); openDialog(undo, "revert", [r.review_id], true); }}>{actionText(undo, "revert")}</Button>}
+        </Space>
+      );
+    } },
   };
   // 点表头排序（后端排序）：只有能在后端排序的列才可点
   const sortOf = (key: string) => OR_SORT_FIELDS[key];
@@ -262,24 +297,25 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   };
 
   // PRP §7A：无 action 权限的按钮不显示（后端仍按权限 403）
+  const selectedIds = selectedRows.map((r) => r.review_id);
   const batch = [
     ...(can.review1 ? [
-      { key: "first_pass", label: "批量初审通过", onClick: () => void review("first", "pass") },
-      { key: "first_reject", label: "退回（初审）", danger: true, onClick: () => setRejectOpen("first") },
-      { key: "first_revert", label: "撤销初审", onClick: () => void review("first", "revert") },
+      { key: "first_pass", label: "批量初审通过", onClick: () => openDialog("first", "pass", selectedIds) },
+      { key: "first_reject", label: "退回（初审）", danger: true, onClick: () => openDialog("first", "reject", selectedIds) },
+      { key: "first_revert", label: "撤销初审", onClick: () => openDialog("first", "revert", selectedIds) },
     ] : []),
     ...(can.review2 ? [
-      { key: "final_pass", label: "批量终审通过", onClick: () => void review("final", "pass") },
-      { key: "final_reject", label: "退回（终审）", danger: true, onClick: () => setRejectOpen("final") },
-      { key: "final_revert", label: "撤销终审", onClick: () => void review("final", "revert") },
+      { key: "final_pass", label: "批量终审通过", onClick: () => openDialog("final", "pass", selectedIds) },
+      { key: "final_reject", label: "退回（终审）", danger: true, onClick: () => openDialog("final", "reject", selectedIds) },
+      { key: "final_revert", label: "撤销终审", onClick: () => openDialog("final", "revert", selectedIds) },
     ] : []),
   ];
+  const noteRequired = dialog?.decision === "reject";
   const missingTranslation = (types.data ?? []).filter((t) => !t.translated);
 
   return (
     <>
       {holder}
-      {modalHolder}
       {missingTranslation.length > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`有 ${missingTranslation.length} 种交易类型还没有中文名（${missingTranslation.map((t) => t.name_en).join("、")}），请通知代码维护补翻译`} />}
       {lines.error && <Alert className="fin-or__alert" type="error" showIcon message={errorText(lines.error)} />}
       <FinanceBoardFrame
@@ -320,6 +356,9 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
             <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
               {statisticsVisible ? "隐藏统计" : "显示统计"}
             </Button>
+            <Tooltip title={`按当前筛选和排序导出全部行（最多 ${EXPORT_MAX / 10000} 万行）`}>
+              <Button icon={<DownloadOutlined aria-hidden="true" />} loading={exporting} disabled={!total} onClick={() => void doExport()}>导出</Button>
+            </Tooltip>
             {can.recalc && <Tooltip title="按当前选的期 / 店铺重算（已结账的月跳过）"><Button icon={<ReloadOutlined aria-hidden="true" />} loading={busy} onClick={() => void recalc()}>重算</Button></Tooltip>}
             {batch.length > 0 && <Dropdown menu={{ items: batch }} disabled={!selectedRows.length}><Button loading={busy}>批量审核（{selectedRows.length}）</Button></Dropdown>}
             <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnOpen(true)} />
@@ -331,7 +370,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
           emptyTitle={lines.isPending ? "正在加载" : "没有符合条件的订单行"} emptyText={lines.isPending ? "正在按当前筛选取数，请稍候" : "换个筛选条件试试；某期没有数据时，先同步沃尔玛账单并重算"}
           onSort={onSort}
           rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
-          serverPage={{ current: filters.page, pageSize: filters.pageSize, total: lines.data?.total ?? 0, onChange: (p, size) => setFilters((f) => ({ ...f, page: p, pageSize: size })) }}
+          serverPage={{ current: filters.page, pageSize: filters.pageSize, total, onChange: (p, size) => setFilters((f) => ({ ...f, page: p, pageSize: size })) }}
         />
       </FinanceBoardFrame>
       <RuntimeColumnConfigDrawer open={columnOpen} groups={OR_COLUMN_GROUPS} fixedKeys={OR_FIXED_KEYS} defaultKeys={OR_DEFAULT_KEYS} appliedKeys={columnKeys}
@@ -343,10 +382,12 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
           placeholder={`一行一个${SEARCH_FIELD_TEXT[filters.searchField]}，也可以用空格或逗号隔开；一次最多 ${SEARCH_MAX} 个，多个时按完全相同匹配`} />
         <Typography.Text type="secondary">已输入 {splitSearch(batchText).length} 个</Typography.Text>
       </Modal>
-      <Modal open={!!rejectOpen} title={`退回（${rejectOpen === "first" ? "初审" : "终审"}）· ${selectedRows.length} 行`} okText="退回" okButtonProps={{ danger: true, disabled: !rejectReason.trim() }}
-        onOk={() => { const stage = rejectOpen; setRejectOpen(undefined); if (stage) void review(stage, "reject", rejectReason.trim()); setRejectReason(""); }}
-        onCancel={() => { setRejectOpen(undefined); setRejectReason(""); }}>
-        <Input.TextArea rows={3} placeholder="退回原因（必填，写到每一行）" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} maxLength={2000} />
+      <Modal open={!!dialog} title={dialog ? `${dialog.single ? "" : "批量"}${actionText(dialog.stage, dialog.decision)} · ${dialog.ids.length} 行` : ""}
+        okText={dialog ? actionText(dialog.stage, dialog.decision) : "确定"} okButtonProps={{ danger: noteRequired, disabled: noteRequired && !note.trim() }}
+        onOk={submitDialog} onCancel={() => { setDialog(undefined); setNote(""); }}>
+        {dialog && dialog.ids.length >= BATCH_CONFIRM_THRESHOLD && <Alert className="fin-or__alert" type="warning" showIcon message={`一次操作 ${dialog.ids.length} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交`} />}
+        <Input.TextArea aria-label={noteRequired ? "退回原因" : "审核备注"} rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)}
+          placeholder={noteRequired ? "退回原因（必填，写到每一行）" : "审核备注（可不填，写到每一行）"} />
       </Modal>
     </>
   );

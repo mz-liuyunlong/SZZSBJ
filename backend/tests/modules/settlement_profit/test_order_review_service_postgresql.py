@@ -10,6 +10,7 @@ import pytest
 import test_order_review_calc_postgresql as base
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from test_order_review_export import read_xlsx
 
 from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.settlement_profit.models import (
@@ -636,3 +637,69 @@ def test_closed_month_recalc_keeps_failed_queue_row_and_its_error(session: Sessi
     session.expire_all()
     row = session.scalars(select(SettlementRecalcQueue)).one()
     assert (row.status, row.last_error) == ("failed", "RuntimeError")
+
+
+def test_last_review_note_on_rows_and_in_export(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """订单审核第二批：每行带最近一次审核动作和备注（通过可填可不填、退回必填）；
+    导出 Excel 同筛选同排序，带审核状态、最近审核和备注；超过上限拒绝。"""
+    review = prepare_pending(session)
+
+    def act(stage: str, decision: str, comment: str | None, actor: str, key: str) -> None:
+        result = service.review_lines(
+            session,
+            ReviewRequest(
+                review_ids=[review.id],
+                stage=stage,  # type: ignore[arg-type]
+                decision=decision,  # type: ignore[arg-type]
+                comment=comment,
+            ),
+            actor=actor,
+            actor_role="r",
+            request_id=None,
+            idempotency_key=key,
+        )
+        assert result.succeeded == 1, result
+
+    def last() -> tuple[str, str, str | None, str, str | None] | None:
+        rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+        action = rows[0].last_action
+        if action is None:
+            return None
+        return (action.stage, action.decision, action.comment, action.actor_id, action.actor_name)
+
+    assert last() is None
+    act("first", "pass", "  核对过发货单  ", "u1", "k1")
+    # 备注去掉首尾空格；用户表里查不到显示名时只给编号
+    assert last() == ("first", "pass", "核对过发货单", "u1", None)
+    act("first", "revert", None, "u2", "k2")
+    assert last() == ("first", "revert", None, "u2", None)
+    act("first", "reject", "头程不对", "u3", "k3")
+    assert last() == ("first", "reject", "头程不对", "u3", None)
+
+    content, total = service.export_lines(session, filters=service.LineFilters())
+    assert total == 1
+    (row,) = read_xlsx(content)
+    assert row["订单号"] == base.ORDER
+    assert row["店铺"] == f"{STORE}（店铺维表无此店）"
+    assert row["销售（USD）"] == Decimal("20.0000")
+    assert row["货本合计（CNY）"] == Decimal("6.5000")
+    assert str(row["来源类型"]).startswith("发货单")
+    assert row["单据号"] == CODE
+    assert "WFS 承运货件" in str(row["待审原因"])
+    assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
+        "退回",
+        "初审退回",
+        "头程不对",
+        "u3",
+    )
+
+    _, none = service.export_lines(session, filters=service.LineFilters(statuses=["auto"]))
+    assert none == 0
+    with pytest.raises(service.OrderReviewError, match="排序"):
+        service.export_lines(session, filters=service.LineFilters(), sort_by="x")
+    monkeypatch.setattr(service, "EXPORT_MAX_ROWS", 0)
+    with pytest.raises(service.OrderReviewError) as too_many:
+        service.export_lines(session, filters=service.LineFilters())
+    assert too_many.value.code == service.ERR_EXPORT_TOO_LARGE

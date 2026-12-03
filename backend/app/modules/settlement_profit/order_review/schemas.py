@@ -59,6 +59,17 @@ class CostSourceRead(BaseModel):
     entry_id: str | None = None
 
 
+class ReviewActionRead(BaseModel):
+    """这一行最近一次审核动作（初审 / 终审的通过、退回、撤销）和备注。"""
+
+    stage: str
+    decision: str
+    comment: str | None
+    actor_id: str
+    actor_name: str | None
+    acted_at: datetime
+
+
 class LineRead(BaseModel):
     id: UUID
     review_id: UUID
@@ -102,9 +113,13 @@ class LineRead(BaseModel):
     review_status: str
     review_reasons: list[str] = Field(default_factory=list)
     first_reviewed_by: str | None
+    first_reviewed_by_name: str | None = None
     first_reviewed_at: datetime | None
     final_reviewed_by: str | None
+    final_reviewed_by_name: str | None = None
     final_reviewed_at: datetime | None
+    # 最近一次审核动作和备注（订单审核第二批）；没审过为空
+    last_action: ReviewActionRead | None = None
     version: int
     calc_version: int
 
@@ -257,8 +272,8 @@ class PeriodRef(BaseModel):
     period_key: str = Field(min_length=1, max_length=64)
 
 
-class LineQueryRequest(BaseModel):
-    """订单行查询（POST，只读）：批量搜索的值放请求体，不受查询串长度限制。"""
+class LineFilterBody(BaseModel):
+    """订单行筛选 + 排序（查询和导出共用）：批量搜索的值放请求体，不受查询串长度限制。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -276,8 +291,17 @@ class LineQueryRequest(BaseModel):
     search_exact: bool = False
     sort_by: str = Field(default="posted_date", max_length=40)
     sort_order: SortOrder = "desc"
+
+
+class LineQueryRequest(LineFilterBody):
+    """订单行查询（POST，只读）。"""
+
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=200)
+
+
+class LineExportRequest(LineFilterBody):
+    """订单行导出 Excel（POST，只读）：同查询的筛选和排序，不分页，最多 5 万行。"""
 
 
 class RecalcRequest(BaseModel):
