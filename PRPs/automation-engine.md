@@ -457,3 +457,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 51. B01 Listing 首批真实读模型接入（2026-12-02）
 
 负责人批准仅 `source_account_ref + store_id + item_id` 内部键、`listing_status`、`wfs_available_quantity`、`calculated_at` 用于隔离只读试算。数据源决策 §11 已限定权限与用途；`data_pages/automation_listing_source.py` 只从现有 L9 Listing MART 按账户和稳定业务键进行参数化、限页读取，先复核自动化预览动作权限、原 Listing 页面权限及当前 IAM 账号范围。返回值仅含获批字段；NULL 状态和库存原样保留，不把缺失当零；`calculated_at` 只表示 MART 新鲜度。没有外部 API、同步、业务表写入、公共路由或真实通知。隔离 PostgreSQL 实表测试覆盖两账户隔离、键集分页、精确取键、NULL、未授权拒绝及 rollback；自动化隔离套件 `16 passed / 0 skipped`，后端全量 `4352 passed / 524 skipped / 4 warnings`，Ruff、rule-pack、diff 检查通过。T05.02 仍待通用 provider SDK、注册和规则试算闭环，暂不勾选。
+
+## 52. B01 只读条件试算与回滚验证（2026-12-03）
+
+`automation/listing_preview.py` 在独立 PostgreSQL `REPEATABLE READ, READ ONLY` 事务内扫描已批准的 Listing MART 字段，设置本地 30 秒语句超时、单页 500 行与单次 10,000 行开发上限，结束时始终 rollback；只返回匹配、不匹配和未知的聚合数量。条件只允许已批准的 `listing_status`、`wfs_available_quantity`、`calculated_at`，不允许在表达式中读取标题、价格或内部键；NULL 库存保持 UNKNOWN，不作为零库存。测试使用合成账户和隔离数据库，覆盖真实 MART 查询、账号拒绝、扫描上限、聚合结果、原始行保持及 PostgreSQL 拒绝写语句，定向 `6 passed / 0 skipped`。这不是公开 API、正式规则发布或事件/历史源，`calculated_at` 不充当源 revision。T05.02 仍缺通用 provider SDK、获批 catalog 注册与完整规则试算；T06.02 仍缺通用数值、日期、历史窗口及聚合计算，均继续 TESTING。旧本机虚拟环境缺少锁定的 `pypdf`，曾使无关财务 PDF 测试失败；改用 `/private/tmp` 中按 `uv.lock` 离线创建的独立虚拟环境后，后端全量 `4356 passed / 525 skipped / 4 warnings`，Ruff 全量、rule-pack、diff 检查通过。
