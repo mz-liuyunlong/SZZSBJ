@@ -18,7 +18,12 @@ from app.modules.sem_ads import service
 
 BASE = "/api/ads/sem"
 QUERY = "granularity=day&start=2026-11-01&end=2026-11-30"
-ENDPOINTS = [f"{BASE}/billing?{QUERY}", f"{BASE}/campaigns?{QUERY}", f"{BASE}/freshness"]
+ENDPOINTS = [
+    f"{BASE}/billing?{QUERY}",
+    f"{BASE}/campaigns?{QUERY}",
+    f"{BASE}/freshness",
+    f"{BASE}/stores",
+]
 
 
 @pytest.fixture
@@ -73,6 +78,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     monkeypatch.setattr(service, "billing_summary", billing)
     monkeypatch.setattr(service, "campaign_page", campaigns)
     monkeypatch.setattr(service, "freshness", freshness)
+    stores = [service.SemStore("900000000000000001", "SYN01"), service.SemStore("9", None)]
+    monkeypatch.setattr(service, "sem_stores", lambda session: stores)
     return calls
 
 
@@ -124,3 +131,11 @@ def test_super_admin_reads_campaigns_with_items(client_for, fake) -> None:
 )
 def test_bad_parameters_are_422(client_for, query: str) -> None:
     assert client_for(user("*")).get(f"{BASE}/billing?{query}").status_code == 422
+
+
+def test_super_admin_lists_sem_stores(client_for, fake) -> None:
+    items = client_for(user("*")).get(f"{BASE}/stores").json()["data"]["items"]
+    assert items == [
+        {"store_id": "900000000000000001", "store_name": "SYN01"},
+        {"store_id": "9", "store_name": None},
+    ]

@@ -22,12 +22,13 @@ vi.mock("./SemFilterBar", () => ({
   default: ({ onChange }: { onChange: (patch: { storeIds: string[] }) => void }) => <button type="button" onClick={() => onChange({ storeIds: ["9002"] })}>换店铺</button>,
 }));
 vi.mock("@/pages/finance/payout-recon/BoardTable", () => ({
-  default: ({ rows, columns, emptyTitle, totals }: { rows: Record<string, unknown>[]; columns: { key?: string; render?: (dom: unknown, row: unknown) => ReactNode }[]; emptyTitle: string; totals?: Record<string, ReactNode> }) => (
+  default: ({ rows, columns, emptyTitle, totals, serverPage }: { rows: Record<string, unknown>[]; columns: { key?: string; render?: (dom: unknown, row: unknown) => ReactNode }[]; emptyTitle: string; totals?: Record<string, ReactNode>; serverPage?: { total: number } }) => (
     <div>
       {rows.length === 0 ? <p>{emptyTitle}</p> : rows.map((row, index) => (
         <div key={index} data-testid="row">{columns.map((column) => <span key={column.key}>{column.render?.(null, row)}</span>)}</div>
       ))}
       {totals && <div data-testid="totals">{Object.values(totals)}</div>}
+      {serverPage && <output data-testid="page-total">{serverPage.total}</output>}
     </div>
   ),
 }));
@@ -36,11 +37,14 @@ const FRESH = { latest_report_date: "2026-11-29", latest_invoice_date: "2026-11-
 const metrics = { impressions: 100, clicks: 5, ctr: "0.0500", ad_spend: "10.00", sales: "40.00", roas: "4.0000" };
 const billingRow = { period: "2026-11-30", store_id: "9001", store_name: "SYN01", bill_charge: "-10.00", bill_refund: "1.00", bill_net: "-9.00", api_charge: "-10.00", api_refund: "0.00", charge_diff: "0.00", refund_diff: "1.00" };
 
+const STORES = { items: [{ store_id: "9001", store_name: "SYN01" }, { store_id: "9002", store_name: "SYN02" }] };
+
 const serve = (routes: Record<string, () => unknown>) => {
+  const all: Record<string, () => unknown> = { "/api/ads/sem/stores": () => STORES, ...routes };
   vi.mocked(backendRequest).mockImplementation((async (url: string) => {
-    const hit = Object.keys(routes).find((path) => url.startsWith(path));
+    const hit = Object.keys(all).find((path) => url.startsWith(path));
     if (!hit) throw new Error(`unexpected ${url}`);
-    return { data: routes[hit]() };
+    return { data: all[hit]() };
   }) as never);
 };
 
@@ -64,7 +68,8 @@ describe("SemBillingPage", () => {
     expect(url).toContain("currency=USD");
     expect(screen.getByText("SYN01")).toBeTruthy();
     // 返还差额 1.00 不为 0：标红（行里一个、合计里一个）；扣费差额 0 不标红
-    expect(document.querySelectorAll(".ant-typography-danger")).toHaveLength(2);
+    // 标红用本页样式 ads-sem__diff（公共金额样式会盖掉 Typography 的红色，5174 预览发现）
+    expect(document.querySelectorAll(".ads-sem__diff")).toHaveLength(2);
     expect(screen.getByText(/扣费记录到 2026-11-30/)).toBeTruthy();
   });
 
@@ -81,6 +86,7 @@ describe("SemBillingPage", () => {
   it("shows a plain-language error instead of the table", async () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.startsWith("/api/ads/sem/freshness")) return { data: FRESH };
+      if (url.startsWith("/api/ads/sem/stores")) return { data: STORES };
       throw new BackendRequestError(403, "FORBIDDEN");
     }) as never);
     show(<SemBillingPage page={page("ads_sem_billing", "SEM 账单")} />);
@@ -125,6 +131,7 @@ describe("switching filters while the next response is still loading", () => {
     const later = deferred<{ data: unknown }>();
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.startsWith("/api/ads/sem/freshness")) return { data: FRESH };
+      if (url.startsWith("/api/ads/sem/stores")) return { data: STORES };
       if (url.includes("store_id=9002")) return later.promise;
       return { data: { granularity: "day", currency: "USD", start: "2026-12-01", end: "2026-12-02", rows: [billingRow], totals: { ...billingRow }, fx_missing_months: [] } };
     }) as never);
@@ -152,6 +159,7 @@ describe("switching filters while the next response is still loading", () => {
     });
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.startsWith("/api/ads/sem/freshness")) return { data: FRESH };
+      if (url.startsWith("/api/ads/sem/stores")) return { data: STORES };
       if (url.includes("store_id=9002")) return later.promise;
       return { data: list("9001", "SYN01", "活动一") };
     }) as never);
@@ -164,6 +172,8 @@ describe("switching filters while the next response is still loading", () => {
     expect(screen.queryByTestId("totals")).toBeNull();
     expect(screen.getByText("正在加载")).toBeTruthy();
 
+    // 新数据回来前分页条保留上一次的总条数，不闪成 0
+    expect(screen.getByTestId("page-total").textContent).toBe("1");
     later.resolve({ data: list("9002", "SYN02", "活动二") });
     expect(await screen.findByText("活动二")).toBeTruthy();
     expect(screen.getByTestId("loading").textContent).toBe("就绪");

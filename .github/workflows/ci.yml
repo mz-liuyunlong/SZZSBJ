@@ -734,3 +734,21 @@ jobs:
           uv sync --frozen
           uv run alembic upgrade head
           uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/db/test_alembic_scaffold.py
+      - name: SEM PostgreSQL tests must execute without skips
+        working-directory: backend
+        run: |
+          # PR #391 负责人要求：SEM 数据库用例必须在隔离 PostgreSQL 上真跑，被跳过就判 CI 失败
+          uv run pytest -v -rs tests/modules/sem_ads/test_sem_service_postgresql.py tests/modules/sem_ads/test_sync_postgresql.py --junitxml=sem-postgresql-results.xml
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("sem-postgresql-results.xml").getroot()
+          cases = root.findall(".//testcase")
+          service = [c for c in cases if c.get("classname", "").endswith("test_sem_service_postgresql")]
+          skipped = root.findall(".//skipped")
+          failed = root.findall(".//failure") + root.findall(".//error")
+          print(f"SEM PostgreSQL: total={len(cases)} service={len(service)} skipped={len(skipped)} failed={len(failed)}")
+          assert len(service) >= 8, "SEM service PostgreSQL tests are missing"
+          assert not skipped, "SEM PostgreSQL tests must not be skipped"
+          assert not failed, "SEM PostgreSQL tests failed"
+          PY

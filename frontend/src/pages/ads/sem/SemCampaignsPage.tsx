@@ -14,9 +14,8 @@ import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import SemFilterBar from "./SemFilterBar";
-import { defaultBaseFilter, freshnessText, num, periodText, semErrorText, useSemCampaigns, useSemFreshness, type ApiMetrics, type SemBaseFilter, type SemCampaignFilter } from "./semApi";
+import { ctrPercent, defaultBaseFilter, emptyCopy, freshnessText, num, periodText, semErrorText, storeOptions, useSemCampaigns, useSemFreshness, useSemStores, type ApiMetrics, type SemBaseFilter, type SemCampaignFilter } from "./semApi";
 import { toCampaignRows, type CampaignTableRow } from "./semCampaignRows";
-import { useStoreOptions } from "./useStoreOptions";
 import "./sem.css";
 
 const PAGE_SIZE = 50;
@@ -36,14 +35,17 @@ const emptyFilter = (): SemCampaignFilter => ({ ...defaultBaseFilter(), page: 1,
 
 const dash = <span className="report-table-metric">—</span>;
 const count = (value: number) => <span className="report-table-metric">{value.toLocaleString()}</span>;
-const ctr = (value: string | null) => { const n = num(value); return <PercentCell value={n == null ? null : n * 100} />; };
+const ctr = (value: string | null) => <PercentCell value={ctrPercent(value)} />;
 
 function SemCampaignsPage({ page }: { page: NavigationPage }) {
   const [filter, setFilter] = useState<SemCampaignFilter>(emptyFilter);
   const [text, setText] = useState({ campaign: "", skuOrItem: "", owner: "" });
   const campaigns = useSemCampaigns(filter);
   const freshness = useSemFreshness();
-  const stores = useStoreOptions(campaigns.data?.rows);
+  const stores = storeOptions(useSemStores().data);
+  // 翻页 / 换筛选时新数据回来前，分页条保留上一次的总条数，不闪成「共 0 条」（PR #383 审核 P3）
+  const [shownTotal, setShownTotal] = useState(0);
+  if (campaigns.data && campaigns.data.total !== shownTotal) setShownTotal(campaigns.data.total);
   const currency = campaigns.data?.currency ?? filter.currency;
   const granularity = campaigns.data?.granularity ?? filter.granularity;
 
@@ -106,6 +108,7 @@ function SemCampaignsPage({ page }: { page: NavigationPage }) {
   );
 
   const filtered = filter.storeIds.length > 0 || Boolean(filter.campaign || filter.skuOrItem || filter.owner);
+  const empty = emptyCopy(campaigns.isPending, filtered, { title: "没有 SEM 广告数据", filtered: "当前筛选下没有广告活动", empty: "这个日期区间还没有 SEM 效果报表数据" });
   const fxMissing = campaigns.data?.fx_missing_months ?? [];
   const note = freshnessText(freshness.data);
   const subtitle = campaigns.data ? `${campaigns.data.total.toLocaleString()} 个活动行${note ? ` · ${note}` : ""}` : note;
@@ -127,8 +130,8 @@ function SemCampaignsPage({ page }: { page: NavigationPage }) {
         {campaigns.error ? <Alert type="error" showIcon message={semErrorText(campaigns.error)} /> : (
           <BoardTable<CampaignTableRow> label="SEM 广告活动表格" rowKey="key" rows={rows} columns={columns} resizeKey="ads-sem-campaigns" pageSize={PAGE_SIZE}
             totals={totalCells}
-            serverPage={{ current: filter.page, pageSize: filter.pageSize, total: campaigns.data?.total ?? 0, pageSizeOptions: PAGE_SIZE_OPTIONS, onChange: (next, size) => setFilter((c) => ({ ...c, page: size === c.pageSize ? next : 1, pageSize: size })) }}
-            emptyTitle={campaigns.isPending ? "正在加载" : "没有 SEM 广告数据"} emptyText={campaigns.isPending ? "正在按当前筛选取数，请稍候" : filtered ? "当前筛选下没有广告活动" : "这个日期区间还没有 SEM 效果报表数据"} />
+            serverPage={{ current: filter.page, pageSize: filter.pageSize, total: campaigns.data?.total ?? shownTotal, pageSizeOptions: PAGE_SIZE_OPTIONS, onChange: (next, size) => setFilter((c) => ({ ...c, page: size === c.pageSize ? next : 1, pageSize: size })) }}
+            emptyTitle={empty.title} emptyText={empty.text} />
         )}
       </FinanceBoardFrame>
     </PageShell>

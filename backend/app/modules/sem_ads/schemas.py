@@ -76,3 +76,12 @@ class SemFreshnessRead(BaseModel):
     latest_report_date: date | None
     latest_invoice_date: date | None
     last_synced_at: datetime | None
+
+
+class SemStoreRead(BaseModel):
+    store_id: str
+    store_name: str | None
+
+
+class SemStoreListData(BaseModel):
+    items: list[SemStoreRead]

@@ -340,3 +340,24 @@ def test_campaign_filters(session: Session) -> None:
     # % 当普通字符，不是"匹配全部"
     assert page(session, campaign="%").total == 0
     assert page(session, owner="%").total == 0
+
+
+def test_sem_stores_lists_stores_with_any_sem_data(session: Session) -> None:
+    """店铺下拉：账单 SEM 行、接口扣费记录、效果报表任一有数据的店。
+
+    已缺失的行不算；名称只从店铺维表取。
+    """
+    seed_billing(session)  # STORE_A：账单 + 接口；STORE_B：只有接口扣费记录
+    perf(session, "2031-01-10", "9001", "90000001", "SYN-SKU-1", "3.00")  # STORE_A 效果报表
+    other = "990000000000000103"  # 只有已缺失的 SEM 行和非 SEM 行：不列
+    bill_line(session, "2031-02-01", "-7.00", store=other, missing=True)
+    bill_line(
+        session, "2031-02-01", "8.00", store=other, kind=("Sale", "Purchase", "Product Price")
+    )
+    store_dim(session, other, "SYN03-合成店")
+    session.flush()
+    stores = service.sem_stores(session)
+    assert [(s.store_id, s.store_name) for s in stores] == [
+        (STORE_A, "SYN01-合成店"),
+        (STORE_B, None),
+    ]
