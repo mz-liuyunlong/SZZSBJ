@@ -159,7 +159,7 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
-      page('products', 'woocommerce_product_management', 'WooCommerce产品管理', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
+      page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
         status: 'testing', readOnly: true, migrationMode: 'native',
         viewPermissionKey: 'page:products:clearance-center:view',

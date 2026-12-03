@@ -494,7 +494,8 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 
 | Interface | Authority | Access |
 |---|---|---|
-| GET /api/woocommerce/products | DIM + exact Listing mapping, SQL pagination/count/filter | authenticated |
+| GET /api/woocommerce/products | DIM + exact Listing mapping; page-scoped current Listing MART / successful monitor MSKU, brand, sale and strike price + currencies (same Listing projection; explicit no-strike flag); SQL pagination/count/filter | authenticated |
+| GET /api/woocommerce/products/description/{store_id}/{product_id} | DIM plain-text descriptions, on-demand full content | authenticated |
 | GET /api/woocommerce/products/rules | Current local config | authenticated |
 | PUT /api/woocommerce/products/rules | Versioned new-system config | authenticated |
 | POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only) | authenticated |
