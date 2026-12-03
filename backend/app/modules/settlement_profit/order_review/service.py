@@ -115,7 +115,6 @@ SEARCH_FIELDS: Final = ("order_no", "item_id", "msku", "sku", "document_no")
 # 批量搜索走 POST 请求体（POST /lines/query），不受查询串长度限制；单个值最长 128
 SEARCH_MAX_VALUES: Final = 1000
 SEARCH_VALUE_MAX_LENGTH: Final = 128
-SCOPE_PREFIXES: Final = ("shipping", "outbound", "order")
 
 
 class OrderReviewError(Exception):
