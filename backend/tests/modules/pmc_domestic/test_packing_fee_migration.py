@@ -70,6 +70,7 @@ def table_structure(conn, schema: str, tables) -> dict:
 
 BEFORE = "20261201_0106_walmart_sem_ads"
 REVISION = "20261204_0107_domestic_packing_materials"
+HEAD = "20261204_0108_domestic_bags_per_box_limit"
 
 
 @pytest.fixture
@@ -86,6 +87,9 @@ def migrated():
 
 def test_migration_0107_matches_orm(migrated):
     url, database = migrated
+    # The ORM describes head: 0108 widens the bags_per_box check that 0107 creates.
+    upgraded = _alembic(url, database, HEAD)
+    assert upgraded.returncode == 0, upgraded.stderr
     register_productlist_sync_models()
     orm = f"fee_orm0107_{uuid4().hex[:12]}"
     engine = create_engine(url.set(database=database), hide_parameters=True)

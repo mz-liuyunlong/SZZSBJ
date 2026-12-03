@@ -674,7 +674,9 @@ def test_materials_routes_read_for_viewers_write_only_with_manage(fee_db):
         )
         saved = client.post(prefix + "/labor-rates", json=body)
         assert saved.status_code == 200 and saved.json()["data"]["can_manage"] is True
-        assert saved.json()["data"]["labor_rates"][0]["created_by"] == "manager"
+        # The fixture also holds a rate for the current month; find the one just saved.
+        rates = saved.json()["data"]["labor_rates"]
+        assert any(r["month"] == "2026-11" and r["created_by"] == "manager" for r in rates)
 
 
 def test_migration_0108_only_widens_the_bags_per_box_check(monkeypatch):
