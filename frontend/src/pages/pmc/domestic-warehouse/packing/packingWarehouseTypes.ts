@@ -30,13 +30,19 @@ export interface WarehouseEvent { id: string; kind: string; actor_uid: string; o
 export const packingWarehouseFields = [
   { key: "draft", title: "草稿号", width: 160 },
   { key: "approved", title: "审批日期", width: 120 }, { key: "number", title: "打包单", width: 160 },
-  { key: "arrival", title: "到仓日期（入库日）", width: 150 }, { key: "received", title: "实际收货日", width: 140 },
+  { key: "arrival", title: "到仓日期", width: 150 }, { key: "received", title: "实际收货日", width: 140 },
   { key: "inbound", title: "入库单号", width: 150 }, { key: "purchase", title: "采购单号", width: 150 },
   { key: "sku", title: "SKU / 产品", width: 170 }, { key: "store", title: "店铺", width: 140 },
   { key: "item", title: "ItemID / MSKU", width: 180 }, { key: "gtin", title: "GTIN", width: 170 },
-  { key: "quantity", title: "审批 / 装箱 / 余额", width: 150 }, { key: "boxes", title: "装箱数据", width: 240 },
-  { key: "status", title: "状态", width: 130 }, { key: "days", title: "打包 / 在仓天数", width: 130 },
+  { key: "boxes", title: "装箱数据", width: 240 },
+  { key: "status", title: "状态", width: 130 }, { key: "days", title: "打包天数", width: 110 },
   { key: "customs", title: "是否报关", width: 140 }, { key: "package", title: "单品包装 / 毛重", width: 190 },
   { key: "note", title: "延迟备注", width: 180 }, { key: "labels", title: "产品标签", width: 100 },
   { key: "actions", title: "操作", width: 340 },
 ] as const;
+export type PackingWarehouseColumnKey = typeof packingWarehouseFields[number]["key"];
+/** Columns shown until the user changes them; 打包单 and 操作 are always shown. */
+export const packingWarehouseFixedKeys: PackingWarehouseColumnKey[] = ["number", "actions"];
+export const packingWarehouseHiddenByDefault: PackingWarehouseColumnKey[] = ["received", "purchase", "customs"];
+export const packingWarehouseDefaultKeys: PackingWarehouseColumnKey[] = packingWarehouseFields
+  .map(({ key }) => key).filter((key) => !packingWarehouseHiddenByDefault.includes(key));

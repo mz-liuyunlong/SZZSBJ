@@ -7,8 +7,9 @@ item bookkeeping, raw blob / request-ref persistence and failure handling mirror
 run, header + line ODS rows, ``gov_parse_jobs`` / ``gov_data_lineage`` rows per page and
 an informational quality report.
 
-Preflight refuses anything but a manual run on an outbound-enabled interface whose
-config is enabled and not scheduled, with a window of at most 90 days.
+Preflight accepts any task-center trigger (manual, schedule, retry, backfill) on an
+outbound-enabled interface whose config is enabled, with a window of at most 90 days; a run
+without a window gets the rolling 7-day default.
 """
 
 from __future__ import annotations
@@ -18,9 +19,10 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import JsonValue
 from sqlalchemy.exc import IntegrityError
@@ -65,6 +67,7 @@ from app.modules.integration_sync.pmc_purchase_catalog import (
     PmcPurchaseSyncInterfaceSpec,
 )
 from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.pmc_purchase.auto_refresh import refresh_purchase_board
 from app.modules.pmc_purchase.models import (
     LingxingPurchaseOrderItemOds,
     LingxingPurchaseOrderOds,
@@ -84,6 +87,23 @@ PmcPurchaseOdsRow = (
 )
 
 DEFAULT_MAX_PAGES = 1000
+# Every task-center trigger may execute (Rocky 2026-11-04): manual, schedule, retry and
+# backfill. Backfill carries its own window; the per-run window cap still applies.
+EXECUTABLE_TRIGGERS = frozenset({"manual", "schedule", "retry", "backfill"})
+# Lingxing business calendar for the rolling window.
+SOURCE_TIMEZONE = "Asia/Shanghai"
+# Rolling window when a run carries none: the last 7 days including today, by update time.
+# DWD keeps the newest version of every document across all succeeded runs, so a short
+# window only has to cover documents changed since the last success (6 missed days heal).
+DEFAULT_PURCHASE_WINDOW_DAYS = 7
+
+
+def default_purchase_window(today: date) -> tuple[date, date]:
+    """``[today - 6, today]`` (both inclusive, like the one-time runner's window)."""
+
+    return today - timedelta(days=DEFAULT_PURCHASE_WINDOW_DAYS - 1), today
+
+
 # Provider time dimension used for the window per endpoint. Owner + Rocky decision
 # 2026-09-21: the incremental strategy is *update time* for all three, so later
 # windows re-fetch older documents whose status / quantity / arrival / receipt
@@ -217,9 +237,13 @@ class LingxingPmcPurchaseSyncHandler:
             return self._fail_run(recovered, None, "SYNC_PURCHASE_ALREADY_RUNNING")
 
         if self._client is not None:
-            return self._execute_pages(run, self._client, policy, window, page_size, max_pages)
-        with pmc_purchase_client() as client:
-            return self._execute_pages(run, client, policy, window, page_size, max_pages)
+            result = self._execute_pages(run, self._client, policy, window, page_size, max_pages)
+        else:
+            with pmc_purchase_client() as client:
+                result = self._execute_pages(run, client, policy, window, page_size, max_pages)
+        if result.status == "succeeded":
+            refresh_purchase_board(self.session, run.id, run.source_account_ref)
+        return result
 
     def _preflight(
         self,
@@ -228,7 +252,7 @@ class LingxingPmcPurchaseSyncHandler:
     ) -> tuple[IntegrationSyncConfig, RawRetentionPolicy, tuple[date, date]]:
         spec = self.spec
         if (
-            run.trigger_type != "manual"
+            run.trigger_type not in EXECUTABLE_TRIGGERS
             or run.provider != "lingxing"
             or run.interface_key != spec.interface_key
             or interface.provider != "lingxing"
@@ -244,10 +268,16 @@ class LingxingPmcPurchaseSyncHandler:
         policy = self.repository.get_retention_policy(spec.retention_policy_key)
         if config is None or policy is None:
             raise PmcPurchaseSyncError("SYNC_PURCHASE_METADATA_MISSING")
-        if not config.is_enabled or config.schedule_enabled:
-            raise PmcPurchaseSyncError("SYNC_PURCHASE_MANUAL_ONLY")
-        if run.window_start is None or run.window_end is None:
+        if not config.is_enabled:
+            raise PmcPurchaseSyncError("SYNC_PURCHASE_CONFIG_DISABLED")
+        if (run.window_start is None) != (run.window_end is None):
             raise PmcPurchaseSyncError("SYNC_PURCHASE_WINDOW_REQUIRED")
+        if run.window_start is None:
+            today = utc_now().astimezone(ZoneInfo(SOURCE_TIMEZONE)).date()
+            start, end = default_purchase_window(today)
+            run.window_start = datetime.combine(start, time.min, tzinfo=UTC)
+            run.window_end = datetime.combine(end, time.min, tzinfo=UTC)
+        assert run.window_start is not None and run.window_end is not None
         window = (run.window_start.date(), run.window_end.date())
         try:
             validate_pmc_purchase_window(*window)

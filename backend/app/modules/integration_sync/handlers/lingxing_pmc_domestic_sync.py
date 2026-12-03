@@ -7,12 +7,14 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from time import sleep
 from typing import Protocol
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import JsonValue
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -52,6 +54,7 @@ from app.modules.integration_sync.pmc_domestic_catalog import (
     PmcDomesticSyncInterfaceSpec,
 )
 from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.pmc_domestic.inbound_auto_publish import publish_latest_inbound
 from app.modules.pmc_domestic.inbound_models import DomesticWarehouseStatement
 from app.modules.pmc_domestic.models import (
     LingxingDomesticBatchOds,
@@ -71,6 +74,27 @@ DomesticOdsRow = (
 )
 
 DEFAULT_MAX_PAGES = 1000
+
+# Every task-center trigger may execute (Rocky 2026-11-04): manual, schedule, retry and
+# backfill. Backfill carries its own window; the per-run window cap still applies.
+EXECUTABLE_TRIGGERS = frozenset({"manual", "schedule", "retry", "backfill"})
+# The two feeds the batch board publishes from are pulled one local warehouse at a time,
+# batch details with zero stock, exactly as the owner-authorized one-time script does.
+WAREHOUSE_SCOPED_INTERFACES = frozenset({"domesticBatchDetailList", "domesticWarehouseStatement"})
+# Lingxing warehouse list ``type``: 1 = 本地仓. Only undeleted local warehouses are pulled.
+LOCAL_WAREHOUSE_TYPE = "1"
+# Source business calendar for statement windows (owner-confirmed Asia/Shanghai).
+SOURCE_TIMEZONE = "Asia/Shanghai"
+# Rolling statement window when a run carries none: the last 30 source days including
+# today (end_date is exclusive), the same span as the published board.
+DEFAULT_STATEMENT_WINDOW_DAYS = 30
+
+
+def default_statement_window(today: date) -> tuple[date, date]:
+    """``[today - 29, today + 1)`` in source business days."""
+
+    return today - timedelta(days=DEFAULT_STATEMENT_WINDOW_DAYS - 1), today + timedelta(days=1)
+
 
 ODS_MODELS: dict[str, tuple[type[DomesticOdsRow], str]] = {
     "domesticWarehouseStatement": (DomesticWarehouseStatement, "statement_id"),
@@ -137,6 +161,40 @@ def pmc_domestic_client() -> Iterator[LingxingReadonlyClient]:
         client.close()
 
 
+def local_warehouse_ids(session: Session, source_account_ref: str) -> tuple[str, ...]:
+    """Undeleted local warehouses from the account's latest successful warehouse list."""
+
+    latest = session.scalars(
+        select(IntegrationSyncRun.id)
+        .where(
+            IntegrationSyncRun.provider == "lingxing",
+            IntegrationSyncRun.interface_key == "domesticWarehouseList",
+            IntegrationSyncRun.source_account_ref == source_account_ref,
+            IntegrationSyncRun.status == "succeeded",
+        )
+        .order_by(IntegrationSyncRun.finished_at.desc())
+        .limit(1)
+    ).first()
+    if latest is None:
+        return ()
+    rows = session.scalars(
+        select(LingxingDomesticWarehouseOds).where(
+            LingxingDomesticWarehouseOds.run_id == latest,
+            LingxingDomesticWarehouseOds.source_account_ref == source_account_ref,
+        )
+    )
+    return tuple(
+        sorted(
+            {
+                row.source_warehouse_id
+                for row in rows
+                if (row.warehouse_type or "").strip() == LOCAL_WAREHOUSE_TYPE
+                and str((row.payload_json or {}).get("is_delete", 0)).strip() in {"0", ""}
+            }
+        )
+    )
+
+
 class LingxingPmcDomesticSyncHandler:
     spec: PmcDomesticSyncInterfaceSpec
     handler_key: str
@@ -160,7 +218,13 @@ class LingxingPmcDomesticSyncHandler:
             not in {"domesticBatchDetailList", "domesticWarehouseStatement"}
         ):
             raise PmcDomesticSyncError("SYNC_DOMESTIC_WAREHOUSE_SCOPE_INVALID")
-        self._warehouse_id = warehouse_id
+        # An explicit scope (one-time script) pins one warehouse; otherwise the warehouse
+        # scoped feeds resolve every local warehouse at run time.
+        self._warehouse_ids: tuple[str, ...] | None = (
+            (warehouse_id,) if warehouse_id is not None else None
+        )
+        self._warehouse_id: str | None = warehouse_id
+        self._current_work_id: UUID | None = None
 
     def execute(
         self, run: IntegrationSyncRun, interface: IntegrationInterface
@@ -173,6 +237,11 @@ class LingxingPmcDomesticSyncHandler:
         max_pages = config.max_pages or DEFAULT_MAX_PAGES
         if not 1 <= page_size <= self.spec.default_page_size:
             return self._fail_run(run, None, "SYNC_DOMESTIC_PAGE_SIZE_INVALID")
+        warehouses = self._warehouse_ids
+        if warehouses is None and self.spec.interface_key in WAREHOUSE_SCOPED_INTERFACES:
+            warehouses = local_warehouse_ids(self.session, run.source_account_ref)
+            if not warehouses:
+                return self._fail_run(run, None, "SYNC_DOMESTIC_LOCAL_WAREHOUSES_MISSING")
         try:
             run.status = "running"
             run.started_at = utc_now()
@@ -184,9 +253,23 @@ class LingxingPmcDomesticSyncHandler:
                 raise PmcDomesticSyncError("SYNC_DOMESTIC_RUN_MISSING") from None
             return self._fail_run(recovered, None, "SYNC_DOMESTIC_ALREADY_RUNNING")
         if self._client is not None:
-            return self._execute_pages(run, self._client, policy, window, page_size, max_pages)
-        with pmc_domestic_client() as client:
-            return self._execute_pages(run, client, policy, window, page_size, max_pages)
+            result = self._execute_pages(
+                run, self._client, policy, window, page_size, max_pages, warehouses
+            )
+        else:
+            with pmc_domestic_client() as client:
+                result = self._execute_pages(
+                    run, client, policy, window, page_size, max_pages, warehouses
+                )
+        if (
+            result.status == "succeeded"
+            and self._warehouse_ids is None
+            and self.spec.interface_key in WAREHOUSE_SCOPED_INTERFACES
+        ):
+            # Task-center runs publish the batch board once both feeds have a fresh
+            # success; one-time script runs keep the explicit publication script.
+            publish_latest_inbound(self.session, run.id, run.source_account_ref, SOURCE_TIMEZONE)
+        return result
 
     def _preflight(
         self,
@@ -195,7 +278,7 @@ class LingxingPmcDomesticSyncHandler:
     ) -> tuple[IntegrationSyncConfig, RawRetentionPolicy, tuple[date | None, date | None]]:
         spec = self.spec
         if (
-            run.trigger_type != "manual"
+            run.trigger_type not in EXECUTABLE_TRIGGERS
             or run.provider != "lingxing"
             or run.interface_key != spec.interface_key
             or interface.handler_key != spec.handler_key
@@ -205,12 +288,18 @@ class LingxingPmcDomesticSyncHandler:
             raise PmcDomesticSyncError("SYNC_DOMESTIC_EXECUTION_NOT_AUTHORIZED")
         config = self.repository.get_config(run.config_id, frozenset({run.source_account_ref}))
         policy = self.repository.get_retention_policy(spec.retention_policy_key)
-        if config is None or policy is None or not config.is_enabled or config.schedule_enabled:
-            raise PmcDomesticSyncError("SYNC_DOMESTIC_MANUAL_ONLY")
+        if config is None or policy is None or not config.is_enabled:
+            raise PmcDomesticSyncError("SYNC_DOMESTIC_CONFIG_DISABLED")
         window: tuple[date | None, date | None] = (None, None)
         if spec.requires_date_window:
-            if run.window_start is None or run.window_end is None:
+            if (run.window_start is None) != (run.window_end is None):
                 raise PmcDomesticSyncError("SYNC_DOMESTIC_WINDOW_REQUIRED")
+            if run.window_start is None:
+                today = utc_now().astimezone(ZoneInfo(SOURCE_TIMEZONE)).date()
+                start, end = default_statement_window(today)
+                run.window_start = datetime.combine(start, time.min, tzinfo=UTC)
+                run.window_end = datetime.combine(end, time.min, tzinfo=UTC)
+            assert run.window_start is not None and run.window_end is not None
             window = (run.window_start.date(), run.window_end.date())
             try:
                 validate_pmc_domestic_window(*window)
@@ -226,115 +315,148 @@ class LingxingPmcDomesticSyncHandler:
         window: tuple[date | None, date | None],
         page_size: int,
         max_pages: int,
+        warehouses: tuple[str, ...] | None = None,
     ) -> PmcDomesticSyncResult:
         seen_keys: set[str] = set()
+        written_total = 0
+        duplicates = 0
+        ordinal = 0
+        run_id = run.id
+        self._current_work_id = None
+        try:
+            for warehouse in warehouses or self._warehouse_ids or (None,):
+                self._warehouse_id = warehouse
+                outcome = self._collect_scope(
+                    run, client, policy, window, page_size, max_pages, seen_keys, ordinal
+                )
+                if not isinstance(outcome, tuple):
+                    return outcome
+                written, dup, ordinal = outcome
+                written_total += written
+                duplicates += dup
+            return self._succeed(run, written_total, duplicates)
+        except PmcDomesticSyncError as error:
+            self.session.rollback()
+            return self._recover_and_fail(run_id, self._current_work_id, str(error))
+
+    def _collect_scope(
+        self,
+        run: IntegrationSyncRun,
+        client: PmcDomesticPageClient,
+        policy: RawRetentionPolicy,
+        window: tuple[date | None, date | None],
+        page_size: int,
+        max_pages: int,
+        seen_keys: set[str],
+        ordinal: int,
+    ) -> PmcDomesticSyncResult | tuple[int, int, int]:
+        """Page one scope (one warehouse, or the whole account) until its total is reached.
+
+        Returns a failed result, or ``(written, duplicates, last work-item ordinal)``.
+        """
+
         written_total = 0
         duplicates = 0
         expected_total: int | None = None
         offset = 0
         run_id = run.id
-        current_work_id: UUID | None = None
-        try:
-            for page_no in range(1, max_pages + 1):
-                work = self._start_work_item(run, page_no, offset, page_size, window)
-                current_work_id = work.id
-                try:
-                    if self._warehouse_id is not None:
-                        # Governed scoped jobs share the provider single-request rate budget.
-                        sleep(1.25)
-                        extras: dict[str, JsonValue] = {"wids": self._warehouse_id}
-                        if self.spec.interface_key == "domesticBatchDetailList":
-                            extras["show_zero_stock"] = 1
-                        body = build_pmc_domestic_page_body(
-                            self.spec.endpoint_path,
-                            offset=offset,
-                            length=page_size,
-                            start_date=window[0],
-                            end_date=window[1],
-                            extra=extras,
-                        )
-                        assert isinstance(body, dict)
-                        envelope = client.fetch_inbound_page(
-                            api_path=self.spec.endpoint_path,
-                            body=body,
-                            source_account_ref=run.source_account_ref,
-                            run_id=str(run.id),
-                            work_item_id=str(work.id),
-                        )
-                    else:
-                        envelope = client.fetch_pmc_domestic_page(
-                            api_path=self.spec.endpoint_path,
-                            offset=offset,
-                            length=page_size,
-                            page_no=page_no,
-                            start_date=window[0],
-                            end_date=window[1],
-                            source_account_ref=run.source_account_ref,
-                            run_id=str(run.id),
-                            work_item_id=str(work.id),
-                        )
-                except Exception:
-                    return self._fail_run(run, work, "SYNC_DOMESTIC_TRANSPORT_FAILED")
-                if envelope.response_json is not None:
-                    self._persist_raw_response(run, work, policy, envelope)
+        for page_no in range(1, max_pages + 1):
+            ordinal += 1
+            work = self._start_work_item(run, ordinal, offset, page_size, window)
+            self._current_work_id = work.id
+            current_work_id = work.id
+            try:
+                if self._warehouse_id is not None:
+                    # Governed scoped jobs share the provider single-request rate budget.
+                    sleep(1.25)
+                    extras: dict[str, JsonValue] = {"wids": self._warehouse_id}
+                    if self.spec.interface_key == "domesticBatchDetailList":
+                        extras["show_zero_stock"] = 1
+                    body = build_pmc_domestic_page_body(
+                        self.spec.endpoint_path,
+                        offset=offset,
+                        length=page_size,
+                        start_date=window[0],
+                        end_date=window[1],
+                        extra=extras,
+                    )
+                    assert isinstance(body, dict)
+                    envelope = client.fetch_inbound_page(
+                        api_path=self.spec.endpoint_path,
+                        body=body,
+                        source_account_ref=run.source_account_ref,
+                        run_id=str(run.id),
+                        work_item_id=str(work.id),
+                    )
                 else:
-                    work.attempt_count = envelope.attempt_no
-                if not envelope.is_success or envelope.response_json is None:
-                    return self._fail_run(
-                        run, work, envelope.error_code or "SYNC_DOMESTIC_RESPONSE_FAILED"
+                    envelope = client.fetch_pmc_domestic_page(
+                        api_path=self.spec.endpoint_path,
+                        offset=offset,
+                        length=page_size,
+                        page_no=page_no,
+                        start_date=window[0],
+                        end_date=window[1],
+                        source_account_ref=run.source_account_ref,
+                        run_id=str(run.id),
+                        work_item_id=str(work.id),
                     )
-                try:
-                    parsed = parse_domestic_page(self.spec.endpoint_path, envelope.response_json)
-                except DomesticParseError as error:
-                    return self._fail_run(run, work, error.code)
-                if self.spec.returns_total and parsed.provider_total is not None:
-                    if expected_total is None:
-                        expected_total = parsed.provider_total
-                    elif parsed.provider_total != expected_total:
-                        return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_CHANGED")
-                if self._warehouse_id is not None and parsed.provider_total is None:
-                    return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_REQUIRED")
-                projected = offset + parsed.response_count
-                if (
-                    self._warehouse_id is not None
-                    and expected_total is not None
-                    and parsed.response_count < page_size
-                    and projected < expected_total
-                ):
-                    return self._fail_run(run, work, "SYNC_DOMESTIC_INCOMPLETE_PAGE")
-                if expected_total is not None and projected > expected_total:
-                    return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_MISMATCH")
-                try:
-                    written, dup = self._publish_page(
-                        run, work, envelope.pulled_at, parsed, seen_keys
-                    )
-                except PmcDomesticSyncError as error:
-                    self.session.rollback()
-                    return self._recover_and_fail(run_id, current_work_id, str(error))
-                except Exception:
-                    self.session.rollback()
-                    return self._recover_and_fail(
-                        run_id, current_work_id, "SYNC_DOMESTIC_PUBLISH_FAILED"
-                    )
-                written_total += written
-                duplicates += dup
-                offset = projected
-                if (
-                    parsed.response_count == 0
-                    and expected_total is not None
-                    and offset < expected_total
-                ):
-                    return self._fail_run(run, work, "SYNC_DOMESTIC_INCOMPLETE_PAGE")
-                if parsed.response_count == 0:
-                    return self._succeed(run, written_total, duplicates)
-                if expected_total is not None and offset >= expected_total:
-                    return self._succeed(run, written_total, duplicates)
-                if expected_total is None and parsed.response_count < page_size:
-                    return self._succeed(run, written_total, duplicates)
-            return self._fail_run(run, None, "SYNC_DOMESTIC_MAX_PAGES_REACHED")
-        except PmcDomesticSyncError as error:
-            self.session.rollback()
-            return self._recover_and_fail(run_id, current_work_id, str(error))
+            except Exception:
+                return self._fail_run(run, work, "SYNC_DOMESTIC_TRANSPORT_FAILED")
+            if envelope.response_json is not None:
+                self._persist_raw_response(run, work, policy, envelope)
+            else:
+                work.attempt_count = envelope.attempt_no
+            if not envelope.is_success or envelope.response_json is None:
+                return self._fail_run(
+                    run, work, envelope.error_code or "SYNC_DOMESTIC_RESPONSE_FAILED"
+                )
+            try:
+                parsed = parse_domestic_page(self.spec.endpoint_path, envelope.response_json)
+            except DomesticParseError as error:
+                return self._fail_run(run, work, error.code)
+            if self.spec.returns_total and parsed.provider_total is not None:
+                if expected_total is None:
+                    expected_total = parsed.provider_total
+                elif parsed.provider_total != expected_total:
+                    return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_CHANGED")
+            if self._warehouse_id is not None and parsed.provider_total is None:
+                return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_REQUIRED")
+            projected = offset + parsed.response_count
+            if (
+                self._warehouse_id is not None
+                and expected_total is not None
+                and parsed.response_count < page_size
+                and projected < expected_total
+            ):
+                return self._fail_run(run, work, "SYNC_DOMESTIC_INCOMPLETE_PAGE")
+            if expected_total is not None and projected > expected_total:
+                return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_MISMATCH")
+            try:
+                written, dup = self._publish_page(run, work, envelope.pulled_at, parsed, seen_keys)
+            except PmcDomesticSyncError as error:
+                self.session.rollback()
+                return self._recover_and_fail(run_id, current_work_id, str(error))
+            except Exception:
+                self.session.rollback()
+                return self._recover_and_fail(
+                    run_id, current_work_id, "SYNC_DOMESTIC_PUBLISH_FAILED"
+                )
+            written_total += written
+            duplicates += dup
+            offset = projected
+            if (
+                parsed.response_count == 0
+                and expected_total is not None
+                and offset < expected_total
+            ):
+                return self._fail_run(run, work, "SYNC_DOMESTIC_INCOMPLETE_PAGE")
+            if parsed.response_count == 0:
+                return written_total, duplicates, ordinal
+            if expected_total is not None and offset >= expected_total:
+                return written_total, duplicates, ordinal
+            if expected_total is None and parsed.response_count < page_size:
+                return written_total, duplicates, ordinal
+        return self._fail_run(run, None, "SYNC_DOMESTIC_MAX_PAGES_REACHED")
 
     def _start_work_item(
         self,

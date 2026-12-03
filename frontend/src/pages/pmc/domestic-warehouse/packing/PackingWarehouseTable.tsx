@@ -10,6 +10,7 @@ export type WarehouseDialogKind = "boxes" | "done" | "notes" | "unpacked" | "reb
 interface Props {
   pagination: { page: number; pageSize: number }; widths: Record<string, number>; sort: PackingWarehouseSort;
   rows: PackingWarehouseRow[]; total: number; loading: boolean; busy: boolean; customsDraft?: Record<string, boolean | null>;
+  columnKeys: string[];
   can: (kind: WarehouseDialogKind | "customs") => boolean; onAction: (row: PackingWarehouseRow, kind: WarehouseDialogKind) => void;
   onCustomsChange: (row: PackingWarehouseRow, value: boolean | null) => void;
   onPagination: (page: number, size: number) => void; onResize: (key: string, width: number) => void; onSort: (sort: PackingWarehouseSort) => void;
@@ -33,12 +34,11 @@ export default function PackingWarehouseTable(p: Props) {
       case "store": return row.store_name ?? row.store_id ?? "—";
       case "item": return <Space direction="vertical" size={0}>{row.item_id ? <WalmartProductIdCell productId={row.item_id} /> : "—"}<small>{row.msku ?? "—"}</small></Space>;
       case "gtin": return copy(row.gtin, "GTIN");
-      case "quantity": return <Tooltip title="审批量 / 本单装箱量 / 来源批次当前余额；同来源余额不能跨PK累加">{row.approved_quantity} / {row.box_set?.total_qty ?? "—"} / {row.stock_balance ?? "未知"}</Tooltip>;
       case "boxes": return row.box_set ? <Space direction="vertical" size={0}>{row.box_set.lines.map((line) => <span key={line.id}>{line.box_type}箱 {line.boxes}×{line.units_per_box}件 · {line.gross_weight_kg}kg/箱</span>)}{row.box_set.variance_qty !== 0 && <Tag color="warning">{row.box_set.variance_qty < 0 ? `未装 ${Math.abs(row.box_set.variance_qty)} 件${row.variance_case?.state === "pending" ? " · 待中台处理" : row.variance_case?.state === "released" ? " · 已回可发池" : row.variance_case?.state === "voided" ? " · 已作废未装" : ""}` : `超出 ${row.box_set.variance_qty} 件`}</Tag>}</Space> : "未填装箱";
       case "status": return <Space direction="vertical" size={0}>
         {row.variance_case?.kind === "over" && row.variance_case.state === "blocked" && <><Tag color="orange">超发 {row.variance_case.quantity} 件 · 待补入库单</Tag><small>缺口 {row.variance_case.gap_qty ?? "待核实"} 件</small><small>{warehouseSyncLabel(row.variance_case.last_sync_code)}{row.variance_case.last_sync_gap ? `，仍差 ${row.variance_case.last_sync_gap} 件` : ""}</small><small>通知：本地待配置</small></>}
         {row.variance_case?.kind === "over" && row.variance_case.state === "ready" && <Tag color="green">已解除，请再次确认</Tag>}<Tag color={row.status === "packed" ? "purple" : "processing"}>{row.status === "packed" ? "已打包待发" : "待打包"}</Tag><small>领星箱规：未接入</small></Space>;
-      case "days": return `${row.packing_days} / ${row.warehouse_days ?? "未知"} 天`;
+      case "days": return `${row.packing_days} 天`;
       case "customs": {
         const shown = p.customsDraft && row.id in p.customsDraft ? p.customsDraft[row.id] : row.customs_value;
         const current = shown === true ? "declare" : shown === false ? "skip" : "unknown";
@@ -63,7 +63,8 @@ export default function PackingWarehouseTable(p: Props) {
       </Space>;
     }
   };
-  const columns: ProColumns<PackingWarehouseRow>[] = packingWarehouseFields.map((field) => {
+  const fields = p.columnKeys.flatMap((key) => packingWarehouseFields.filter((field) => field.key === key));
+  const columns: ProColumns<PackingWarehouseRow>[] = fields.map((field) => {
     const width = field.key === "actions" ? Math.max(340, p.widths[field.key] ?? field.width) : p.widths[field.key] ?? field.width;
     return { key: field.key, dataIndex: field.key, width,
       title: <ResizableColumnTitle label={field.title} minWidth={field.key === "actions" ? 340 : 100} width={width} onWidthChange={(w) => p.onResize(field.key, w)} />,
@@ -72,7 +73,7 @@ export default function PackingWarehouseTable(p: Props) {
       render: (_, row) => render(field.key, row) };
   });
   return <ReportTableShell label="仓库打包单表格"><ProTable<PackingWarehouseRow> rowKey="id" search={false} options={false} toolBarRender={false} tableAlertRender={false} size="small" bordered columns={columns} dataSource={p.rows} loading={p.loading}
-    scroll={{ x: packingWarehouseFields.reduce((sum, field) => sum + (p.widths[field.key] ?? field.width), 0), y: "100%" }}
+    scroll={{ x: fields.reduce((sum, field) => sum + (p.widths[field.key] ?? field.width), 0), y: "100%" }}
     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前条件下暂无已审批打包单" /> }}
     onChange={(_, __, sorter, extra) => { if (extra.action === "sort" && !Array.isArray(sorter)) p.onSort(sorter.order === "ascend" ? "approved_asc" : "approved_desc"); }} pagination={false} />
     <Pagination className="ant-table-pagination" size="small" current={p.pagination.page} pageSize={p.pagination.pageSize} total={p.total} showSizeChanger showQuickJumper pageSizeOptions={[20, 50, 100, 200]} showTotal={(n) => `共 ${n} 条`} onChange={(page, size) => p.onPagination(size !== p.pagination.pageSize ? 1 : page, size)} />
