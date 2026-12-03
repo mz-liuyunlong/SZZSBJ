@@ -5,8 +5,9 @@ import ReportTableShell from "@/components/report-table/ReportTableShell";
 import ResizableColumnTitle from "@/components/report-table/ResizableColumnTitle";
 import { CopyableTextCell, WalmartProductIdCell } from "@/components/report-table/cells";
 import { materialReason, yuan } from "./packingMaterialsApi";
-import { packingWarehouseFields, type BoxLine, type PackingFee, type PackingWarehouseRow, type PackingWarehouseSort } from "./packingWarehouseTypes";
+import { packingWarehouseFields, type BoxLine, type NoteCategory, type PackingFee, type PackingWarehouseRow, type PackingWarehouseSort } from "./packingWarehouseTypes";
 import { warehouseSyncLabel } from "./packingWarehouseApi";
+import PackingNoteCell from "./PackingNoteCell";
 export type WarehouseDialogKind = "boxes" | "done" | "notes" | "unpacked" | "rebox" | "supplemental-inbound" | "supplemental-sync" | "detail";
 interface Props {
   pagination: { page: number; pageSize: number }; widths: Record<string, number>; sort: PackingWarehouseSort;
@@ -17,6 +18,11 @@ interface Props {
   can: (kind: WarehouseDialogKind | "customs") => boolean; onAction: (row: PackingWarehouseRow, kind: WarehouseDialogKind) => void;
   onCustomsChange: (row: PackingWarehouseRow, value: boolean | null) => void;
   onPagination: (page: number, size: number) => void; onResize: (key: string, width: number) => void; onSort: (sort: PackingWarehouseSort) => void;
+  /** 打印打包单（所有状态都能打）；勾选的行用于多张一起打印 */
+  onPrint?: (row: PackingWarehouseRow) => void;
+  /** 延迟备注在列里直接编辑；返回 true 表示保存成功 */
+  onNoteSave?: (row: PackingWarehouseRow, fields: { category: NoteCategory; text: string }) => Promise<boolean>;
+  selectedIds?: string[]; onSelect?: (rows: PackingWarehouseRow[], selected: boolean) => void;
 }
 const copy = (value: string | null, label: string) => value ? <CopyableTextCell text={value} label={label} /> : "—";
 const num = (value: number | string | null | undefined) => (value == null ? "?" : String(Number(value)));
@@ -32,7 +38,12 @@ const legacyBoxes = (row: PackingWarehouseRow) => row.status === "packed" && !!r
 const legacyTip = "上线前已装箱完成的单不计打包费，也不能再改装箱";
 function feeCell(fee: PackingFee | null | undefined) {
   if (!fee) return "—";
-  if (fee.total === null) return <Tooltip title={fee.missing.map(materialReason).join("；")}>—</Tooltip>;
+  if (fee.total === null) {
+    const unpriced = fee.missing.includes("MATERIAL_PRICE_MISSING");
+    const tip = [...fee.missing.map(materialReason), ...(fee.missing_materials?.length ? [`未设单价：${fee.missing_materials.join("、")}`] : [])].join("；");
+    return <Tooltip title={tip}>{unpriced ? <Tag color="gold">待定价</Tag> : "—"}</Tooltip>;
+  }
+  if (fee.review_state === "approved") return <Tooltip title="打包费已在「打包费」页审核通过，金额已冻结，装箱不能再改"><Space size={4}>{yuan(fee.total)}<Tag color="success">已审核</Tag></Space></Tooltip>;
   const labor = `人工 ${yuan(fee.labor_fee)}（${fee.packed_units} 件 × ${yuan(fee.labor_unit_price, 4)}${fee.labor_estimated ? `，沿用 ${fee.labor_rate_month} 预估` : ""}）`;
   return <Tooltip title={<>包材 {yuan(fee.material_fee)}<br />{labor}<br />计价日 {fee.priced_on}{fee.final ? "（打包完成日）" : "（未完成，按今天）"}</>}>
     <Space size={4}>{yuan(fee.total)}{(fee.labor_estimated || !fee.final) && <Tag>预估</Tag>}</Space></Tooltip>;
@@ -55,11 +66,12 @@ export default function PackingWarehouseTable(p: Props) {
       case "store": return row.store_name ?? row.store_id ?? "—";
       case "item": return <Space direction="vertical" size={0}>{row.item_id ? <WalmartProductIdCell productId={row.item_id} /> : "—"}<small>{row.msku ?? "—"}</small></Space>;
       case "gtin": return copy(row.gtin, "GTIN");
-      case "boxes": return row.box_set ? <Space direction="vertical" size={0}>{row.box_set.lines.map((line) => <span key={line.id}>{boxText(line, p.materialSpecs)}</span>)}{row.box_set.variance_qty !== 0 && <Tag color="warning">{row.box_set.variance_qty < 0 ? `未装 ${Math.abs(row.box_set.variance_qty)} 件${row.variance_case?.state === "pending" ? " · 待中台处理" : row.variance_case?.state === "released" ? " · 已回可发池" : row.variance_case?.state === "voided" ? " · 已作废未装" : ""}` : `超出 ${row.box_set.variance_qty} 件`}</Tag>}</Space> : "未填装箱";
+      case "boxes": return row.box_set ? <Space direction="vertical" size={0}>{row.box_set.lines.map((line) => <span key={line.id}>{boxText(line, p.materialSpecs)}</span>)}{row.box_set.variance_qty !== 0 && <Tag color="warning">{row.box_set.variance_qty < 0 ? `未装 ${Math.abs(row.box_set.variance_qty)} 件${row.variance_case?.state === "pending" ? " · 待中台处理" : row.variance_case?.state === "released" ? " · 供应商补发" : row.variance_case?.state === "voided" ? " · 供应商赔付" : ""}` : `超出 ${row.box_set.variance_qty} 件`}</Tag>}</Space> : "未填装箱";
       case "status": return <Space direction="vertical" size={0}>
         {row.variance_case?.kind === "over" && row.variance_case.state === "blocked" && <><Tag color="orange">超发 {row.variance_case.quantity} 件 · 待补入库单</Tag><small>缺口 {row.variance_case.gap_qty ?? "待核实"} 件</small><small>{warehouseSyncLabel(row.variance_case.last_sync_code)}{row.variance_case.last_sync_gap ? `，仍差 ${row.variance_case.last_sync_gap} 件` : ""}</small><small>通知：本地待配置</small></>}
         {row.variance_case?.kind === "over" && row.variance_case.state === "ready" && <Tag color="green">已解除，请再次确认</Tag>}<Tag color={row.status === "packed" ? "purple" : "processing"}>{row.status === "packed" ? "已打包待发" : "待打包"}</Tag><small>领星箱规：未接入</small></Space>;
       case "fee": return feeCell(row.packing_fee);
+      case "printed": return row.print_count ? <Tooltip title={`最后一次：${row.last_printed_by ?? "—"} · ${row.last_printed_at ? new Date(row.last_printed_at).toLocaleString("zh-CN", { hour12: false }) : "—"}`}>{row.print_count} 次</Tooltip> : "—";
       case "days": return `${row.packing_days} 天`;
       case "customs": {
         const shown = p.customsDraft && row.id in p.customsDraft ? p.customsDraft[row.id] : row.customs_value;
@@ -69,20 +81,20 @@ export default function PackingWarehouseTable(p: Props) {
           onChange={(choice: "declare" | "skip" | "unknown") => { const next = choice === "declare" ? true : choice === "skip" ? false : null; if (next !== shown) p.onCustomsChange(row, next); }} />;
       }
       case "package": { const values = row.box_set?.package_snapshot?.values ?? row.product_requirement.package; return values ? <span>{values.length_cm}×{values.width_cm}×{values.height_cm} cm<br />毛重 {values.gross_weight_g} g</span> : <Tag color="warning">缺资料，仓库须补填</Tag>; }
-      case "note": return row.current_note ? <Space direction="vertical" size={0}><Tag color={row.current_note.resolved ? "success" : "warning"}>{row.current_note.category_label}</Tag><span>{row.current_note.text}</span></Space> : "—";
+      case "note": return <PackingNoteCell row={row} editable={p.can("notes") && !!p.onNoteSave} busy={p.busy} onSave={p.onNoteSave ?? (async () => false)} />;
       case "labels": return <Tooltip title="标签PDF不在本轮范围"><Button size="small" disabled>标签 PDF</Button></Tooltip>;
       default: return <Space wrap size={8}>
         {legacyBoxes(row) ? <Tooltip title={legacyTip}><Button size="small" disabled>改装箱</Button></Tooltip> : <>
         <Button size="small" disabled={p.busy || !p.can("boxes") || row.status === "packed"} onClick={() => p.onAction(row, "boxes")}>{row.box_set ? "改装箱" : "填装箱"}</Button>
-        {row.status === "packed" && p.can("rebox") && <Button size="small" disabled={p.busy || ["released", "voided"].includes(row.variance_case?.state ?? "")} onClick={() => p.onAction(row, "rebox")}>改装箱</Button>}</>}
+        {row.status === "packed" && p.can("rebox") && <Tooltip title={row.packing_fee?.review_state === "approved" ? "打包费已审核通过，金额已冻结，不能再改装箱" : undefined}><Button size="small" disabled={p.busy || ["released", "voided"].includes(row.variance_case?.state ?? "") || row.packing_fee?.review_state === "approved"} onClick={() => p.onAction(row, "rebox")}>改装箱</Button></Tooltip>}</>}
         <Tooltip title={(row.box_set?.variance_qty ?? 0) > 0 ? "完成时校验额外库存；余量不足则记录待补入库" : !row.box_set ? "请先保存装箱" : row.product_requirement.state !== "complete" ? "完成前须补填单品尺寸及毛重" : "确认装箱和包装资料"}><Button size="small" type="primary" disabled={p.busy || !p.can("done") || row.status === "packed" || !row.box_set} onClick={() => p.onAction(row, "done")}>打包完成</Button></Tooltip>
-        {p.can("notes") && <Button size="small" disabled={p.busy} onClick={() => p.onAction(row, "notes")}>延迟备注</Button>}
         {p.can("unpacked") && row.variance_case?.kind === "under" && row.variance_case.state === "pending" && <Button size="small" disabled={p.busy} onClick={() => p.onAction(row, "unpacked")}>未装处置</Button>}
         {row.variance_case?.kind === "over" && row.variance_case.state === "blocked" && <>
           {p.can("supplemental-inbound") && <Button size="small" disabled={p.busy} onClick={() => p.onAction(row, "supplemental-inbound")}>已补入库单</Button>}
           {p.can("supplemental-sync") && <Button size="small" disabled={p.busy || !row.variance_case.supplemental_ib} onClick={() => p.onAction(row, "supplemental-sync")}>同步</Button>}
         </>}
         <Button size="small" onClick={() => p.onAction(row, "detail")}>详情</Button>
+        {p.onPrint && <Button size="small" onClick={() => p.onPrint!(row)}>打包单</Button>}
       </Space>;
     }
   };
@@ -95,7 +107,10 @@ export default function PackingWarehouseTable(p: Props) {
       sorter: field.key === "approved", sortOrder: field.key === "approved" ? p.sort === "approved_asc" ? "ascend" : "descend" : null,
       render: (_, row) => render(field.key, row) };
   });
-  return <ReportTableShell label="仓库打包单表格"><ProTable<PackingWarehouseRow> rowKey="id" search={false} options={false} toolBarRender={false} tableAlertRender={false} size="small" bordered columns={columns} dataSource={p.rows} loading={p.loading}
+  const rowSelection = p.onSelect ? { selectedRowKeys: p.selectedIds ?? [], preserveSelectedRowKeys: true,
+    onSelect: (row: PackingWarehouseRow, selected: boolean) => p.onSelect!([row], selected),
+    onSelectAll: (selected: boolean, _rows: PackingWarehouseRow[], changed: PackingWarehouseRow[]) => p.onSelect!(changed.filter(Boolean), selected) } : undefined;
+  return <ReportTableShell label="仓库打包单表格"><ProTable<PackingWarehouseRow> rowKey="id" rowSelection={rowSelection} search={false} options={false} toolBarRender={false} tableAlertRender={false} size="small" bordered columns={columns} dataSource={p.rows} loading={p.loading}
     scroll={{ x: fields.reduce((sum, field) => sum + (p.widths[field.key] ?? field.width), 0), y: "100%" }}
     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前条件下暂无已审批打包单" /> }}
     onChange={(_, __, sorter, extra) => { if (extra.action === "sort" && !Array.isArray(sorter)) p.onSort(sorter.order === "ascend" ? "approved_asc" : "approved_desc"); }} pagination={false} />

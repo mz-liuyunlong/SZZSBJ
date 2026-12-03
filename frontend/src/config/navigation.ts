@@ -343,6 +343,13 @@ export const navigation: NavigationGroup[] = [
         sidebarSection: 'pmc-domestic', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:domestic-warehouse-board:view',
       }),
+      // 打包费审核（Rocky 2026-11-05：放在国内仓下面，和仓库打包同级）。只给有「查看打包费审核」的人显示；
+      // 接口同时要国内仓看板查看权限。
+      page('pmc', 'packing_fee', '打包费', '/pmc/domestic/packing-fee', {
+        sidebarSection: 'pmc-domestic', status: 'testing', source: 'new_postgres', migrationMode: 'native',
+        viewPermissionKey: 'action:pmc:domestic-warehouse-board:packing-fee-view',
+        sourceTables: ['ops_domestic_packing_fee_reviews', 'ops_domestic_packing_fee_review_events'],
+      }),
       page('pmc', 'wfs_pending_packing', '待发货打包单', '/pmc/wfs/pending-packing', {
         sidebarSection: 'pmc-wfs', status: 'disabled', showWhenDisabled: true,
         viewPermissionKey: 'page:pmc:wfs:view',

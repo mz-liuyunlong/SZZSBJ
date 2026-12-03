@@ -168,14 +168,9 @@ class SupplementalSyncCommand(WarehouseCommand):
 
 
 class UnpackedDispositionCommand(WarehouseCommand):
+    # Rocky 2026-11-05：resend = 供应商补发，void = 供应商赔付；备注选填，只记处置结果。
     action: Literal["resend", "void"]
     reason: str | None = Field(default=None, max_length=500)
-
-    @model_validator(mode="after")
-    def void_reason(self):
-        if self.action == "void" and len((self.reason or "").strip()) < 2:
-            raise ValueError("void reason required")
-        return self
 
 
 class CustomsCommand(WarehouseCommand):
@@ -281,6 +276,9 @@ class PackingFeeRead(Strict):
     priced_on: date
     final: bool
     missing: list[str] = []
+    # 打包费 TAB（迁移 0110）：已审核通过的单读冻结金额，review_state = "approved"。
+    review_state: Literal["pending", "approved"] | None = None
+    missing_materials: list[str] = []
 
 
 class WarehouseOrderRead(Strict):
@@ -324,6 +322,11 @@ class WarehouseOrderRead(Strict):
     extra_available: int | None = None
     extra_publication_id: UUID | None = None
     command_outcome: Literal["saved", "completed", "blocked", "ready"] | None = None
+    # 打印打包单（迁移 0110）与产品主图（只读，来源产品资料主图）
+    product_image_url: str | None = None
+    print_count: int = 0
+    last_printed_at: datetime | None = None
+    last_printed_by: str | None = None
     can_complete: bool
     completion_blocked_reasons: list[str]
     shipment_status: Literal["not_connected"] = "not_connected"
@@ -355,6 +358,7 @@ class WarehouseEventRead(Strict):
     id: UUID
     kind: str
     actor_uid: str
+    actor_name: str
     order_version: int
     occurred_at: datetime
     reason: str | None = None
@@ -396,6 +400,13 @@ class MaterialRead(Strict):
     prices: list[MaterialPriceRead]
     updated_by: str
     updated_at: datetime
+    # 来源与新增人（迁移 0110）：catalog = 正式录入，warehouse_custom = 仓库现场新增
+    source: Literal["catalog", "warehouse_custom"] = "catalog"
+    created_by: str = ""
+    created_by_name: str = ""
+    created_at: datetime | None = None
+    created_from_order_pk: str | None = None
+    price_missing: bool = False
 
 
 class LaborRateRead(Strict):
@@ -418,6 +429,30 @@ class MaterialsRead(Strict):
     labor_rates: list[LaborRateRead]
     labor_current: CurrentLaborRead
     can_manage: bool = False
+    can_create_custom: bool = False
+    # 补价 / 改价后的影响（只读统计）：用到这个耗材、未冻结的打包单数，
+    # 以及其中从「待定价」变成有金额的单数
+    affected_orders: int | None = None
+    newly_priced_orders: int | None = None
+
+
+class UnpricedMaterialRead(Strict):
+    id: UUID
+    kind: MaterialKind
+    spec: str
+    source: str
+    created_by_name: str | None
+    created_at: datetime
+    created_from_order_pk: str | None
+    days_waiting: int
+    orders: int
+
+
+class UnpricedMaterials(Strict):
+    """「未设单价」提醒清单：页面横幅用，上线后飞书 / 钉钉推送也用同一份。"""
+
+    items: list[UnpricedMaterialRead]
+    total: int
 
 
 class MaterialCreate(Strict):
@@ -451,3 +486,175 @@ class LaborRateCreate(Strict):
     month: Month
     unit_price: LaborPrice
     reason: str | None = Field(default=None, max_length=500)
+
+
+class MaterialCustomCreate(Strict):
+    """填写装箱时新增自定义规格；单价选填，填了当天起生效（Rocky 2026-11-05）。"""
+
+    kind: MaterialKind
+    length_cm: Dimension
+    width_cm: Dimension
+    height_cm: Dimension | None = None
+    color: str | None = Field(default=None, max_length=32)
+    order_id: UUID
+    unit_price: Price | None = None
+
+    @model_validator(mode="after")
+    def shape(self):
+        if (self.kind == "carton") != (self.height_cm is not None):
+            raise ValueError("cartons have a height, bags do not")
+        return self
+
+
+class MaterialCustomRead(Strict):
+    material_id: UUID
+    created: bool
+    materials: MaterialsRead
+
+
+class PrintLogCreate(Strict):
+    order_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class PrintCountRead(Strict):
+    order_id: UUID
+    print_count: int
+    last_printed_at: datetime | None
+    last_printed_by: str | None
+
+
+class PrintLogRead(Strict):
+    batch_id: UUID
+    items: list[PrintCountRead]
+
+
+FeeState = Literal["pending", "approved"]
+FeeAmount = Annotated[Decimal, Field(ge=0, le=10000000, max_digits=14, decimal_places=2)]
+Reason = Annotated[str, Field(min_length=2, max_length=500)]
+
+
+class FeeQuery(Strict):
+    month: Month
+    store_id: str | None = Field(default=None, max_length=64)
+    state: FeeState | None = None
+    flag: Literal["unpriced", "adjusted", "estimated"] | None = None
+    keyword: str = Field(default="", max_length=200)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+
+
+class FeeLineRead(Strict):
+    line_no: int
+    packaging_mode: str
+    size: str
+    boxes: int
+    units_per_box: int
+    carton_spec: str | None = None
+    carton_price: Decimal | None = None
+    bag_spec: str | None = None
+    bag_price: Decimal | None = None
+    bags_per_box: int = 0
+    material_fee: Decimal | None = None
+
+
+class FeeAmountsRead(Strict):
+    material_fee: Decimal | None
+    labor_fee: Decimal | None
+    total: Decimal | None
+
+
+class FeeRowRead(Strict):
+    order_id: UUID
+    source_account_ref: str
+    pk: str
+    sku: str
+    product_name: str | None
+    store_id: str | None
+    store_name: str | None
+    completed_at: datetime
+    completed_date: date
+    box_set_version: int
+    boxes: int
+    packed_units: int
+    lines: list[FeeLineRead]
+    labor_unit_price: Decimal | None
+    labor_rate_month: str | None
+    labor_estimated: bool
+    priced_on: date
+    missing: list[str]
+    system: FeeAmountsRead
+    reviewed: FeeAmountsRead
+    frozen: bool
+    adjusted: bool
+    adjusted_material_fee: Decimal | None
+    adjusted_labor_fee: Decimal | None
+    adjust_reason: str | None
+    note: str | None
+    state: FeeState
+    stale: bool
+    reviewed_by: str | None
+    reviewed_at: datetime | None
+    updated_by: str | None
+    can_approve: bool
+    approve_blocked: list[str]
+
+
+class FeeSummaryRead(Strict):
+    orders: int = 0
+    packed_units: int = 0
+    system_total: Decimal = Decimal(0)
+    reviewed_total: Decimal = Decimal(0)
+    pending: int = 0
+    approved: int = 0
+    unpriced: int = 0
+    adjusted: int = 0
+    # 人工单价为预估、没改人工费、还没冻结的单（这些单「通过」是灰的）
+    estimated_blocked: int = 0
+
+
+class FeeList(Strict):
+    month: str
+    items: list[FeeRowRead]
+    total: int
+    summary: FeeSummaryRead
+    can_edit: bool = False
+    can_review: bool = False
+
+
+class FeeEditCommand(Strict):
+    """审核后金额：空 = 沿用系统金额。必须写原因（Rocky 2026-11-05：要能修改，要留痕）。"""
+
+    box_set_version: int = Field(ge=1)
+    adjusted_material_fee: FeeAmount | None = None
+    adjusted_labor_fee: FeeAmount | None = None
+    note: str | None = Field(default=None, max_length=500)
+    reason: Reason
+
+
+class FeeApproveItem(Strict):
+    order_id: UUID
+    box_set_version: int = Field(ge=1)
+
+
+class FeeApproveCommand(Strict):
+    items: list[FeeApproveItem] = Field(min_length=1, max_length=200)
+
+
+class FeeEventRead(Strict):
+    id: UUID
+    action: Literal["edit", "approve", "return"]
+    before: dict | None
+    after: dict
+    reason: str | None
+    actor: str
+    actor_name: str
+    created_at: datetime
+
+
+class FeeEvents(Strict):
+    items: list[FeeEventRead]
+
+
+class FeeApproveRead(Strict):
+    approved: list[UUID]
+    skipped: list[dict]

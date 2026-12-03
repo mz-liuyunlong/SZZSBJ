@@ -9,7 +9,7 @@ import { getWarehouseOrder, warehouseError, warehouseReason, warehouseSyncLabel 
 import { noteCategories, type BoxInput, type PackageData, type PackingWarehouseRow, type WarehouseAction, type WarehouseFields } from "./packingWarehouseTypes";
 interface Values { inbound_order_sn?: string; confirm_extra?: boolean; action?: "resend" | "void"; reason_category?: "shortage" | "damage" | "box_capacity" | "other"; lines: BoxInput[]; reason?: string; measure_package?: boolean; package?: PackageData; category?: WarehouseFields["category"]; text?: string }
 type DialogAction = Exclude<WarehouseAction, "customs">;
-interface Props { id: string; kind: DialogAction; scope: string; busy: boolean; onCancel: () => void; onSubmit: (row: PackingWarehouseRow, action: WarehouseAction, fields: WarehouseFields) => Promise<void> }
+interface Props { id: string; kind: DialogAction; scope: string; busy: boolean; onCancel: () => void; onSubmit: (row: PackingWarehouseRow, action: WarehouseAction, fields: WarehouseFields) => Promise<unknown> }
 const titles: Record<DialogAction, string> = { boxes: "填写装箱数据", done: "确认打包完成", notes: "填写延迟备注", unpacked: "处置未装数量", rebox: "改装箱（已完成单）", "supplemental-inbound": "已补入库单", "supplemental-sync": "同步校验补入库单" };
 /** Form values from saved lines. Lines from before 耗材清单 have no packaging_mode: the user picks 原箱 / 换箱 again. */
 const toFormLine = (line: BoxInput): BoxInput => ({
@@ -35,7 +35,7 @@ function ActionForm({ row, kind, scope, busy, onCancel, onSubmit }: Omit<Props, 
     else if (kind === "done") fields = { confirm_extra: values.confirm_extra ?? false, reason_category: values.reason_category, reason: values.reason?.trim() || undefined, expected_box_version: row.box_set!.version, requirement_version: row.product_requirement.version, ...(needsPackage ? { package: values.package } : {}) };
     else if (kind === "supplemental-inbound") fields = { inbound_order_sn: values.inbound_order_sn?.trim().toUpperCase() };
     else if (kind === "supplemental-sync") fields = {};
-    else if (kind === "unpacked") fields = { action: values.action, reason: values.reason?.trim() };
+    else if (kind === "unpacked") fields = { action: values.action, reason: values.reason?.trim() || undefined };
     else fields = { category: values.category, text: values.text?.trim() ?? "" };
     await onSubmit(row, kind, fields);
   };
@@ -60,9 +60,9 @@ function ActionForm({ row, kind, scope, busy, onCancel, onSubmit }: Omit<Props, 
         </>}
         <Alert type="info" message="完成后装箱冻结，进入已打包待发；本操作不代表发货，不写领星。" />{needsPackage ? <><Alert type="warning" message="产品包装资料缺失或未知，请补填单品尺寸和毛重" /><PackingPackageFields /></> : <p>产品包装资料完整，将随完成记录保存快照。</p>}</>}
       {kind === "unpacked" && <>
-        <Alert type="warning" message={`未装 ${row.variance_case?.quantity ?? 0} 件`} description="下次再发：释放未装占用，后续须重新审批新 PK；作废未装：填写原因并终结未装任务，保留库存排除占用，不改领星库存。" />
-        <Form.Item name="action" label="处置方式" rules={[{ required: true }]}><Select options={[{ value: "resend", label: "下次再发" }, { value: "void", label: "作废未装" }]} /></Form.Item>
-        <Form.Item noStyle shouldUpdate={(a, b) => a.action !== b.action}>{({ getFieldValue }) => <Form.Item name="reason" label="处置原因" rules={[{ required: getFieldValue("action") === "void", whitespace: true, min: getFieldValue("action") === "void" ? 2 : undefined, max: 500 }]}><Input.TextArea rows={2} maxLength={500} /></Form.Item>}</Form.Item>
+        <Alert type="warning" message={`未装 ${row.variance_case?.quantity ?? 0} 件`} description="供应商补发：释放未装占用，补来的货后续走新 PK；供应商赔付：终结未装任务，保留库存排除占用，不改领星库存。只记处置结果，不生成财务赔付记录。" />
+        <Form.Item name="action" label="处置方式" rules={[{ required: true }]}><Select options={[{ value: "resend", label: "供应商补发" }, { value: "void", label: "供应商赔付" }]} /></Form.Item>
+        <Form.Item name="reason" label="备注（选填）" rules={[{ max: 500 }]}><Input.TextArea rows={2} maxLength={500} /></Form.Item>
       </>}
       {kind === "notes" && <><Form.Item name="category" label="原因分类" rules={[{ required: true }]}><Select options={noteCategories.map((item) => ({ ...item, disabled: item.value === "resolved" && (!row.current_note || row.current_note.resolved) }))} /></Form.Item><Form.Item noStyle shouldUpdate={(before, after) => before.category !== after.category}>{({ getFieldValue }) => <Form.Item name="text" label="说明" rules={[{ required: getFieldValue("category") === "other", whitespace: true, min: getFieldValue("category") === "other" ? 2 : undefined, max: 500 }]}><Input.TextArea rows={3} maxLength={500} /></Form.Item>}</Form.Item></>}
     </Form>

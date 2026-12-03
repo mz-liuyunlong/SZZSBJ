@@ -19,9 +19,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
-from app.modules.pmc_domestic.packing_models import now
+from app.modules.pmc_domestic.packing_models import PackingOrder, now
 from app.modules.pmc_domestic.packing_service import conflict, missing, require_writable_database
+from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_models import (
+    PackingBoxLine,
+    PackingBoxSet,
+    PackingFeeReview,
     PackingLaborRate,
     PackingMaterial,
     PackingMaterialPrice,
@@ -32,6 +36,7 @@ from app.modules.pmc_domestic.warehouse_schemas import (
     LaborRateRead,
     MaterialActiveUpdate,
     MaterialCreate,
+    MaterialCustomCreate,
     MaterialPriceCreate,
     MaterialPriceRead,
     MaterialRead,
@@ -43,6 +48,7 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 CENT = Decimal("0.01")
 FOUR = Decimal("0.0001")
 MANAGE_PERMISSION = "action:pmc:domestic-warehouse-board:packing-materials-manage"
+CUSTOM_PERMISSION = "action:pmc:domestic-warehouse-board:packing-materials-custom-create"
 
 
 def business_day(moment: datetime) -> date:
@@ -99,6 +105,7 @@ class PackingPrices:
         units = sum(line.boxes * line.units_per_box for line in lines)
         labor_price, rate_month, estimated = self.labor_for(month)
         reasons: list[str] = []
+        unpriced: list[str] = []
         material = Decimal(0)
         if any(line.packaging_mode is None for line in lines):
             reasons.append("LEGACY_BOXES")
@@ -113,6 +120,8 @@ class PackingPrices:
                     price = self.price_row(material_id, day)
                     if price is None:
                         reasons.append("MATERIAL_PRICE_MISSING")
+                        known = self.materials.get(material_id)
+                        unpriced.append(known.spec if known is not None else str(material_id))
                         continue
                     material += price.unit_price * count * line.boxes
         if labor_price is None:
@@ -136,6 +145,7 @@ class PackingPrices:
             priced_on=day,
             final=completed_at is not None,
             missing=sorted(set(reasons)),
+            missing_materials=sorted(set(unpriced)),
         )
 
 
@@ -143,11 +153,22 @@ class PackingMaterialService:
     def __init__(self, session: Session):
         self.session = session
 
-    def read(self, can_manage: bool) -> MaterialsRead:
+    def read(self, can_manage: bool, can_create_custom: bool = False) -> MaterialsRead:
         prices = PackingPrices(self.session)
         today = business_day(now())
         materials = sorted(
             prices.materials.values(), key=lambda m: (m.kind, not m.is_active, m.sort_no, m.spec)
+        )
+        names = user_names(self.session, (m.created_by for m in materials))
+        order_ids = {m.created_from_order_id for m in materials if m.created_from_order_id}
+        pks = (
+            dict(
+                self.session.execute(
+                    select(PackingOrder.id, PackingOrder.pk).where(PackingOrder.id.in_(order_ids))
+                ).all()
+            )
+            if order_ids
+            else {}
         )
         result = []
         for m in materials:
@@ -177,6 +198,12 @@ class PackingMaterialService:
                     ],
                     updated_by=m.updated_by,
                     updated_at=m.updated_at,
+                    source=m.source,
+                    created_by=m.created_by,
+                    created_by_name=names.get(m.created_by, m.created_by),
+                    created_at=m.created_at,
+                    created_from_order_pk=pks.get(m.created_from_order_id),
+                    price_missing=not prices.prices.get(m.id),
                 )
             )
         rates = sorted(
@@ -202,6 +229,7 @@ class PackingMaterialService:
                 month=month, unit_price=price, rate_month=rate_month, estimated=estimated
             ),
             can_manage=can_manage,
+            can_create_custom=can_create_custom,
         )
 
     def create(self, body: MaterialCreate, actor: str) -> None:
@@ -250,6 +278,118 @@ class PackingMaterialService:
             )
         )
         self.session.commit()
+
+    def create_custom(
+        self, body: MaterialCustomCreate, actor: str, accounts: frozenset[str]
+    ) -> tuple[UUID, bool]:
+        """仓库填写装箱时新增规格，单价选填（填了从今天起生效）。
+
+        已有同规格就直接用那一条、不重复新增，也不改它的单价。
+        """
+        require_writable_database(self.session)  # same write protection as every packing write
+        order = self.session.get(PackingOrder, body.order_id)
+        if order is None or order.source_account_ref not in accounts or order.status != "approved":
+            missing()
+        spec, length, width = material_spec(
+            body.kind, body.length_cm, body.width_cm, body.height_cm
+        )
+        existing = self.session.scalar(
+            select(PackingMaterial).where(
+                PackingMaterial.kind == body.kind, PackingMaterial.spec == spec
+            )
+        )
+        if existing is not None:
+            if not existing.is_active:
+                conflict("MATERIAL_DISABLED")
+            return existing.id, False
+        last = self.session.scalar(
+            select(PackingMaterial.sort_no)
+            .where(PackingMaterial.kind == body.kind)
+            .order_by(PackingMaterial.sort_no.desc())
+            .limit(1)
+        )
+        row = PackingMaterial(
+            kind=body.kind,
+            spec=spec,
+            length_cm=length,
+            width_cm=width,
+            height_cm=body.height_cm,
+            color=(body.color or "").strip() or None,
+            is_active=True,
+            sort_no=(last or 0) + 10,
+            source="warehouse_custom",
+            created_from_order_id=order.id,
+            created_by=actor,
+            updated_by=actor,
+        )
+        self.session.add(row)
+        try:
+            self.session.flush()
+        except IntegrityError:
+            # Someone added the same spec at the same moment: use theirs.
+            self.session.rollback()
+            again = self.session.scalar(
+                select(PackingMaterial).where(
+                    PackingMaterial.kind == body.kind, PackingMaterial.spec == spec
+                )
+            )
+            if again is None:
+                conflict("MATERIAL_SPEC_EXISTS")
+            return again.id, False
+        ident = row.id
+        if body.unit_price is not None:
+            self.session.add(
+                PackingMaterialPrice(
+                    material_id=ident,
+                    unit_price=body.unit_price,
+                    effective_from=datetime.now(SHANGHAI).date(),
+                    reason="仓库新增规格时填写",
+                    created_by=actor,
+                )
+            )
+        self.session.commit()
+        return ident, True
+
+    def price_effect(self, ident: UUID, before: "PackingPrices") -> tuple[int, int]:
+        """用到这个耗材、没被打包费 TAB 冻结的单数，以及其中从「待定价」变成有金额的单数。"""
+        after = PackingPrices(self.session)
+        uses = (
+            (PackingBoxLine.carton_material_id == ident)
+            & (PackingBoxLine.packaging_mode == "replaced")
+        ) | (PackingBoxLine.bag_material_id == ident)
+        set_ids = set(self.session.scalars(select(PackingBoxLine.box_set_id).where(uses)))
+        if not set_ids:
+            return 0, 0
+        sets = {
+            b.id: b
+            for b in self.session.scalars(
+                select(PackingBoxSet).where(PackingBoxSet.id.in_(set_ids))
+            )
+        }
+        frozen = {
+            (r.order_id, r.box_set_version)
+            for r in self.session.scalars(
+                select(PackingFeeReview).where(
+                    PackingFeeReview.order_id.in_([b.order_id for b in sets.values()]),
+                    PackingFeeReview.state == "approved",
+                )
+            )
+        }
+        lines: dict[UUID, list] = defaultdict(list)
+        for line in self.session.scalars(
+            select(PackingBoxLine).where(PackingBoxLine.box_set_id.in_(set_ids))
+        ):
+            lines[line.box_set_id].append(line)
+        affected = newly = 0
+        for box in sets.values():
+            if (box.order_id, box.version) in frozen:
+                continue
+            affected += 1
+            old = before.fee(lines[box.id], box.completed_at)
+            new = after.fee(lines[box.id], box.completed_at)
+            if old is not None and new is not None and old.total is None and new.total is not None:
+                newly += 1
+        return affected, newly
 
     def add_price(self, ident: UUID, body: MaterialPriceCreate, actor: str) -> None:
         require_writable_database(self.session)  # same write protection as every packing write

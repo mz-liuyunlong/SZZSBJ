@@ -9,12 +9,16 @@ export interface MaterialPrice { unit_price: string; effective_from: string; rea
 export interface PackingMaterial {
   id: string; kind: MaterialKind; spec: string; length_cm: string; width_cm: string; height_cm: string | null; color: string | null;
   is_active: boolean; sort_no: number; current_price: string | null; current_effective_from: string | null; prices: MaterialPrice[]; updated_by: string; updated_at: string;
+  /** 来源（迁移 0110）：catalog = 正式录入，warehouse_custom = 仓库现场新增；price_missing = 还没设过单价 */
+  source?: "catalog" | "warehouse_custom"; created_by?: string; created_by_name?: string; created_at?: string | null; created_from_order_pk?: string | null; price_missing?: boolean;
 }
 export interface LaborRate { month: string; unit_price: string; reason: string | null; created_by: string; created_at: string }
 export interface PackingMaterials {
   materials: PackingMaterial[]; labor_rates: LaborRate[];
   labor_current: { month: string; unit_price: string | null; rate_month: string | null; estimated: boolean }; can_manage: boolean;
+  can_create_custom?: boolean; affected_orders?: number | null; newly_priced_orders?: number | null;
 }
+export interface CustomMaterialBody { kind: MaterialKind; length_cm: number; width_cm: number; height_cm?: number | null; color?: string | null; order_id: string; unit_price?: number | null }
 export interface MaterialCreateBody { kind: MaterialKind; length_cm: number; width_cm: number; height_cm?: number | null; color?: string | null; unit_price: number; effective_from: string; reason?: string | null }
 export interface PriceBody { unit_price: number; effective_from: string; reason?: string | null }
 export interface LaborBody { month: string; unit_price: number; reason?: string | null }
@@ -34,6 +38,15 @@ export function writePackingMaterials(write: MaterialWrite) {
   return post<PackingMaterials>("/labor-rates", write.body);
 }
 
+/** 填写装箱时新增自定义规格（单价选填）；已有同规格就返回那一条。 */
+export const createCustomMaterial = (body: CustomMaterialBody) =>
+  backendRequest<{ material_id: string; created: boolean; materials: PackingMaterials }>(`${base}/materials/custom`, { method: "POST", body: JSON.stringify(body) });
+
+/** 「未设单价」提醒清单（只有耗材维护人能拿到内容）；上线后飞书 / 钉钉推送用同一个接口的数据。 */
+export interface UnpricedMaterial { id: string; kind: MaterialKind; spec: string; source: string; created_by_name: string | null; created_at: string; created_from_order_pk: string | null; days_waiting: number; orders: number }
+export const getUnpricedMaterials = (signal?: AbortSignal) => backendRequest<{ items: UnpricedMaterial[]; total: number }>(`${base}/materials/unpriced`, { signal });
+export const useUnpricedMaterials = (scope: string) => useQuery({ queryKey: ["domestic-packing-materials", scope, "unpriced"], queryFn: ({ signal }) => getUnpricedMaterials(signal), staleTime: 60000 });
+
 export function usePackingMaterials(scope: string, enabled = true) {
   const client = useQueryClient(); const key = ["domestic-packing-materials", scope];
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => getPackingMaterials(signal), enabled, staleTime: 60000 });
@@ -41,11 +54,16 @@ export function usePackingMaterials(scope: string, enabled = true) {
     mutationFn: writePackingMaterials,
     onSuccess: async (data) => {
       client.setQueryData(key, data);
+      void client.invalidateQueries({ queryKey: [...key, "unpriced"] });
       // Fees are computed on read; refresh the warehouse list so 打包费 follows the new prices.
       await client.invalidateQueries({ queryKey: ["domestic-packing-warehouse", scope] });
     },
   });
-  return { query, write };
+  const custom = useMutation({
+    mutationFn: createCustomMaterial,
+    onSuccess: (data) => { client.setQueryData(key, { ...data, data: data.data.materials }); void client.invalidateQueries({ queryKey: [...key, "unpriced"] }); },
+  });
+  return { query, write, custom };
 }
 
 const reasons: Record<string, string> = {
@@ -61,7 +79,9 @@ const reasons: Record<string, string> = {
 export const materialReason = (reason: string) => reasons[reason] ?? reason;
 
 /** 54×40×35 纸箱 / 25×35 快递袋（灰黑色）; spec text comes from the backend. */
-export const materialLabel = (m: PackingMaterial) => `${m.spec}${m.color ? ` ${m.color}` : ""}${m.is_active ? "" : "（已停用）"}`;
+export const materialLabel = (m: PackingMaterial) => `${m.spec}${m.color ? ` ${m.color}` : ""}${m.source === "warehouse_custom" ? "（仓库新增）" : ""}${m.is_active ? "" : "（已停用）"}`;
+/** 「正式录入 · 张三 · 2026-11-05」/「仓库新增 · 李四 · PKxxxx · 2026-11-05」 */
+export const materialSource = (m: PackingMaterial) => [m.source === "warehouse_custom" ? "仓库新增" : "正式录入", m.created_by_name || m.created_by, m.created_from_order_pk, m.created_at?.slice(0, 10)].filter(Boolean).join(" · ");
 export const yuan = (value: string | number | null | undefined, digits = 2) =>
   value === null || value === undefined || value === "" ? "—" : `¥${Number(value).toFixed(digits)}`;
 

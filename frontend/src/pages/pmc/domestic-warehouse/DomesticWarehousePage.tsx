@@ -14,6 +14,7 @@ import DomesticBatchTable from "./components/DomesticBatchTable";
 import DomesticBatchDetail from "./components/DomesticBatchDetail";
 import PackingApprovalPanel from "./approval/PackingApprovalPanel";
 import PackingWarehousePanel from "./packing/PackingWarehousePanel";
+import PackingFeePanel from "./packing/PackingFeePanel";
 import { domesticErrorText } from "./domesticWarehouseApi";
 import { useDomesticBoard, useDomesticFilterOptions } from "./domesticWarehouseQueries";
 import { defaultColumnKeys, domesticColumns, initialDomesticFilters, type DomesticFilters, type BatchSort } from "./domesticWarehouseTypes";
@@ -22,7 +23,7 @@ import "./DomesticWarehousePage.css";
 
 const columnGroups = [{ title: "入库批次字段", fields: domesticColumns.map(({ key, title }) => ({ key, title })) }];
 
-export default function DomesticWarehousePage({ page, preferenceScope = "anonymous", view = "batches" }: { page: NavigationPage; preferenceScope?: string; view?: "batches" | "approval" | "packing" }) {
+export default function DomesticWarehousePage({ page, preferenceScope = "anonymous", view = "batches" }: { page: NavigationPage; preferenceScope?: string; view?: "batches" | "approval" | "packing" | "fees" }) {
   const { token } = theme.useToken();
   const scope = `domestic-board:${preferenceScope}`;
   const activeTab = view;
@@ -73,7 +74,8 @@ export default function DomesticWarehousePage({ page, preferenceScope = "anonymo
         <div className="domestic-board__title-row">
           <Typography.Title level={3}>{page.title}</Typography.Title>
         </div>
-        {activeTab === "packing" ? <PackingWarehousePanel preferenceScope={preferenceScope} />
+        {activeTab === "fees" ? <PackingFeePanel scope={preferenceScope} />
+          : activeTab === "packing" ? <PackingWarehousePanel preferenceScope={preferenceScope} />
           : activeTab === "approval" ? <PackingApprovalPanel preferenceScope={preferenceScope}
             storeOptions={options.data?.data?.stores ?? []} optionsLoading={options.isFetching} onListFetching={setApprovalFetching} />
           : <>

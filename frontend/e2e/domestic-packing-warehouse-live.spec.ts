@@ -21,7 +21,7 @@ test("read-only role sees approved PK with unavailable write actions", async ({ 
   await expect(page.getByRole("button", { name: "填装箱", exact: true }).first()).toBeDisabled();
   await expect(page.getByRole("button", { name: "改报关", exact: true })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: /是否报关/ }).first()).toBeDisabled();
-  await expect(page.getByRole("button", { name: "延迟备注", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /延迟备注$/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^详\s*情$/ }).first()).toBeEnabled();
   await expect(page.getByRole("columnheader", { name: /实际收货日/ })).toBeAttached();
 });
@@ -73,8 +73,8 @@ test("draft, package completion, customs and notes use real local endpoints", as
   expect(customsSaved.status()).toBe(200);
   expect(customsSaved.request().postDataJSON()).toMatchObject({ value: true });
   expect(customsSaved.request().postDataJSON().reason).toBeUndefined();
-  await row.getByRole("button", { name: "延迟备注", exact: true }).click();
-  modal = page.getByRole("dialog", { name: "填写延迟备注", exact: true });
+  await row.getByRole("button", { name: /^编辑 .+ 延迟备注$/ }).click(); // 延迟备注在列里直接编辑
+  modal = page.locator(".ant-popover").filter({ hasText: "延迟备注" });
   await modal.getByRole("combobox", { name: "原因分类" }).focus();
   await modal.getByRole("combobox", { name: "原因分类" }).press("ArrowDown");
   await page.locator('.ant-select-item-option[title="其他"]').click();

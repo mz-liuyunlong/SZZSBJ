@@ -70,7 +70,7 @@ def table_structure(conn, schema: str, tables) -> dict:
 
 BEFORE = "20261203_0107_np_performance_remarks"
 REVISION = "20261204_0108_domestic_packing_materials"
-HEAD = "20261204_0109_domestic_bags_per_box_limit"
+HEAD = "head"  # 0109 widens the bags_per_box check; 0110 adds source / created_from_order_id
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def migrated():
 
 def test_migration_0108_matches_orm(migrated):
     url, database = migrated
-    # The ORM describes head: 0109 widens the bags_per_box check that 0108 creates.
+    # The ORM describes head, so the later migrations that touch these tables run first.
     upgraded = _alembic(url, database, HEAD)
     assert upgraded.returncode == 0, upgraded.stderr
     register_productlist_sync_models()
