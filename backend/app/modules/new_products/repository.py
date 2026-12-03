@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import date
 from typing import Any
 
@@ -65,6 +65,9 @@ class NewProductRepository:
         item_ids: Collection[str] | None = None,
         item_keys: Collection[tuple[str, str, str]] | None = None,
         historical_keys: Collection[tuple[str, str, str]] = (),
+        progress_order: (
+            Callable[[list[tuple[str, str, str]]], list[tuple[str, str, str]]] | None
+        ) = None,
     ):
         # Stage 1 must only read existing Listing MART rows. Reusing the full
         # Listing Management page would COUNT/MAX/ORDER a six-table joined
@@ -140,20 +143,41 @@ class NewProductRepository:
                 )
         if conditions:
             stmt = stmt.where(or_(*conditions))
-        total = int(
-            self.session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
-            or 0
-        )
-        listing_rows = self.session.scalars(
-            stmt.order_by(
-                func.coalesce(mart.wfs_available_quantity, 0).desc(),
-                mart.store_name.asc(),
-                mart.local_sku.asc(),
-                mart.item_id.asc(),
+        if progress_order is not None:
+            # Apply all existing account/tag/status/owner/search/date filters first.
+            # Retrieve only identities globally, then hydrate only the selected page.
+            identity = (mart.source_account_ref, mart.store_id, mart.item_id)
+            candidates = [
+                tuple(row) for row in self.session.execute(stmt.with_only_columns(*identity)).all()
+            ]
+            candidates = list(dict.fromkeys(candidates))
+            total = len(candidates)
+            ordered = progress_order(candidates)
+            page_keys = ordered[(page - 1) * page_size : page * page_size]
+            by_key = {}
+            if page_keys:
+                page_rows = self.session.scalars(stmt.where(tuple_(*identity).in_(page_keys))).all()
+                by_key = {
+                    (row.source_account_ref, row.store_id, row.item_id): row for row in page_rows
+                }
+            listing_rows = [by_key[key] for key in page_keys if key in by_key]
+        else:
+            total = int(
+                self.session.scalar(
+                    select(func.count()).select_from(stmt.order_by(None).subquery())
+                )
+                or 0
             )
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        ).all()
+            listing_rows = self.session.scalars(
+                stmt.order_by(
+                    func.coalesce(mart.wfs_available_quantity, 0).desc(),
+                    mart.store_name.asc(),
+                    mart.local_sku.asc(),
+                    mart.item_id.asc(),
+                )
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            ).all()
         # Enrich only the already-paged identities. Never join these tables into
         # the full-tag COUNT or scan sales/ads/evaluation during a page GET.
         items = [self.listings._to_read(row) for row in listing_rows]
@@ -188,7 +212,27 @@ class NewProductRepository:
             }
 
         identity_keys = [(item.source_account_ref, item.store_id, item.item_id) for item in items]
-        first_by_item = {}
+        first_by_item = self.first_available_dates(identity_keys)
+
+        enriched = []
+        for item in items:
+            owner = owner_by_sku.get((item.source_account_ref, item.local_sku))
+            first_date = first_by_item.get((item.source_account_ref, item.store_id, item.item_id))
+            enriched.append(
+                item.model_copy(
+                    update={
+                        "owner_uid": owner["owner_uid"] if owner else None,
+                        "owner_name": owner["owner_name"] if owner else None,
+                        "first_wfs_available_date_la": first_date,
+                    }
+                )
+            )
+        return ListingManagementListData(items=enriched), total, None
+
+    def first_available_dates(self, identity_keys):
+        """Same locked-date precedence and historical fallback as the Listing page."""
+        if not identity_keys:
+            return {}
         locked_available = (
             self.session.scalar(
                 text("SELECT to_regclass('public.listing_wfs_first_stock_la_locked')")
@@ -212,7 +256,7 @@ class NewProductRepository:
             ).mappings()
         else:
             # Same historical first-positive-WFS fallback as Listing Management
-            # when the locked table is unavailable. Only these page identities.
+            # when the locked table is unavailable. Only the supplied scoped identities.
             inv = WalmartListingInventoryDailyFact
             first_rows = self.session.execute(
                 select(
@@ -227,25 +271,10 @@ class NewProductRepository:
                 )
                 .group_by(inv.source_account_ref, inv.store_id, inv.item_id)
             ).mappings()
-        first_by_item = {
+        return {
             (r["source_account_ref"], r["store_id"], r["item_id"]): r["first_wfs_available_date_la"]
             for r in first_rows
         }
-
-        enriched = []
-        for item in items:
-            owner = owner_by_sku.get((item.source_account_ref, item.local_sku))
-            first_date = first_by_item.get((item.source_account_ref, item.store_id, item.item_id))
-            enriched.append(
-                item.model_copy(
-                    update={
-                        "owner_uid": owner["owner_uid"] if owner else None,
-                        "owner_name": owner["owner_name"] if owner else None,
-                        "first_wfs_available_date_la": first_date,
-                    }
-                )
-            )
-        return ListingManagementListData(items=enriched), total, None
 
     def paid_order_days_for_list(
         self, rows, cutoff: date

@@ -19,6 +19,28 @@ DAILY_SALES_TABLE = "mart_daily_sales_item_day"
 INVENTORY_TABLE = "fact_walmart_listing_inventory_daily"
 
 
+_OP_PLAN_READ_SCOPE_CTES_V3 = """
+    authorized_plan_items as materialized (
+        select trim(scope_listing.item_id::text) as item_id
+        from mart_listing_management_current scope_listing
+        group by trim(scope_listing.item_id::text)
+        having bool_and(coalesce(
+            nullif(trim(scope_listing.source_account_ref::text), '') in :account_refs,
+            false
+        ))
+    ),
+    period_plan_items as materialized (
+        select distinct trim(p.item_id::text) as item_id
+        from ops_operation_product_plans p
+        where p.period_id = :period_id
+          and trim(p.item_id::text) in (select item_id from authorized_plan_items)
+    )
+"""
+_OP_PLAN_READ_SCOPE_PREDICATE_V3 = (
+    "trim(p.item_id::text) in (select item_id from authorized_plan_items)"
+)
+
+
 class OperationPlanRepository:
     """SQL repository for operation plan writes and BFF reads.
 
@@ -934,7 +956,7 @@ class OperationPlanRepository:
     ) -> tuple[list[RowMapping], int]:
         clauses = [
             "p.period_id = :period_id",
-            self._authorized_plan_scope_predicate(),
+            _OP_PLAN_READ_SCOPE_PREDICATE_V3,
         ]
         params: dict[str, Any] = {
             "period_id": period_id,
@@ -1115,7 +1137,8 @@ class OperationPlanRepository:
         listing_owner_cte_sql = self._listing_owner_cte_sql()
 
         actuals_cte = f"""
-            with period_bounds as (
+            with {_OP_PLAN_READ_SCOPE_CTES_V3},
+            period_bounds as (
                 select
                     period_start_date,
                     period_end_date,
@@ -1132,9 +1155,9 @@ class OperationPlanRepository:
             {inventory_cte_sql},
             {listing_owner_cte_sql},
             {self._listing_store_cte_sql()},
-            actuals as (
+            actuals_by_item_v3 as materialized (
                 select
-                    p.id as plan_id,
+                    trim(d.item_id::text) as item_id,
                     sum(coalesce(d.sales_amount, 0)) as sales_actual_amount,
                     sum(coalesce(d.sales_qty, 0)) as sales_actual_qty,
                     sum(coalesce(d.gross_profit_amount, 0)) as gross_profit_actual_amount,
@@ -1169,35 +1192,66 @@ class OperationPlanRepository:
                     max(nullif(d.local_name, '')) as actual_local_name,
                     max(nullif(d.title, '')) as actual_title,
                     sum(coalesce(d.wfs_available_quantity, 0)) filter (where d.business_date_la = b.data_end_date) as wfs_available_qty
-                from ops_operation_product_plans p
+                from mart_daily_sales_item_day d
                 join period_bounds b on true
-                left join mart_daily_sales_item_day d
-                  on trim(d.item_id::text) = trim(p.item_id::text)
-                 and d.source_account_ref in :account_refs
+                join period_plan_items pi
+                  on pi.item_id = trim(d.item_id::text)
+                where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
                  and d.business_date_la <= b.period_end_date
-                where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
-                group by p.id
+                group by trim(d.item_id::text)
             ),
-            last_actuals as (
+            actuals as (
                 select
                     p.id as plan_id,
-                    sum(coalesce(d.sales_amount, 0)) as last_sales_amount,
-                    sum(coalesce(d.gross_profit_amount, 0)) as last_gross_profit_amount
+                    coalesce(d.sales_actual_amount, 0) as sales_actual_amount,
+                    coalesce(d.sales_actual_qty, 0) as sales_actual_qty,
+                    coalesce(d.gross_profit_actual_amount, 0) as gross_profit_actual_amount,
+                    d.recent7_sales_amount as recent7_sales_amount,
+                    d.recent7_gross_profit_amount as recent7_gross_profit_amount,
+                    d.recent14_sales_amount as recent14_sales_amount,
+                    d.recent14_gross_profit_amount as recent14_gross_profit_amount,
+                    b.period_start_date as period_start_date,
+                    b.period_end_date as period_end_date,
+                    b.data_end_date as data_end_date,
+                    d.actual_owner_ref as actual_owner_ref,
+                    d.actual_local_name as actual_local_name,
+                    d.actual_title as actual_title,
+                    d.wfs_available_qty as wfs_available_qty
                 from ops_operation_product_plans p
                 join period_bounds b on true
-                left join mart_daily_sales_item_day d
-                  on trim(d.item_id::text) = trim(p.item_id::text)
-                 and d.source_account_ref in :account_refs
+                left join actuals_by_item_v3 d
+                  on d.item_id = trim(p.item_id::text)
+                where p.period_id = :period_id
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
+            ),
+            last_actuals_by_item_v3 as materialized (
+                select
+                    trim(d.item_id::text) as item_id,
+                    sum(coalesce(d.sales_amount, 0)) as last_sales_amount,
+                    sum(coalesce(d.gross_profit_amount, 0)) as last_gross_profit_amount
+                from mart_daily_sales_item_day d
+                join period_bounds b on true
+                join period_plan_items pi
+                  on pi.item_id = trim(d.item_id::text)
+                where d.source_account_ref in :account_refs
                  and d.business_date_la >= (
                      b.period_start_date - (b.period_end_date - b.period_start_date + 1)
                  )
                  and d.business_date_la < b.period_start_date
+                group by trim(d.item_id::text)
+            ),
+            last_actuals as (
+                select
+                    p.id as plan_id,
+                    coalesce(d.last_sales_amount, 0) as last_sales_amount,
+                    coalesce(d.last_gross_profit_amount, 0) as last_gross_profit_amount
+                from ops_operation_product_plans p
+                join period_bounds b on true
+                left join last_actuals_by_item_v3 d
+                  on d.item_id = trim(p.item_id::text)
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
-                group by p.id
-
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             ),
             computed_status as (
                 select
@@ -1278,7 +1332,7 @@ class OperationPlanRepository:
                 from ops_operation_product_plans p
                 left join actuals a on a.plan_id = p.id
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             )
         """
 
@@ -1294,15 +1348,38 @@ class OperationPlanRepository:
         """
         where_clause = f"where {where_sql}"
 
-        count_statement = text(
-            f"{actuals_cte} select count(*) {base_from} {where_clause}"
-        ).bindparams(bindparam("account_refs", expanding=True))
+        # Fast path: counting unfiltered plans does not need quarterly sales,
+        # inventory, owner or computed-status CTEs. Preserve authorization.
+        # All owner/status/stock/store filters still use the full query.
+        simple_count = not any(
+            (
+                query.owner_ref,
+                store_ids,
+                query.plan_status,
+                query.stock_status,
+            )
+        )
+        if simple_count:
+            count_statement = text(
+                f"""
+                with {_OP_PLAN_READ_SCOPE_CTES_V3}
+                select count(*)
+                from ops_operation_product_plans p
+                where p.period_id = :period_id
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
+                  {("and p.operation_status = :operation_status") if query.operation_status else ""}
+                  {("and coalesce(p." + {"item_id": "item_id", "sku": "sku", "msku": "msku", "product_name": "product_name_snapshot"}[query.search_field] + ", '') ilike :keyword") if query.keyword else ""}
+                  {("and coalesce(p." + {"item_id": "item_id", "sku": "sku", "msku": "msku", "product_name": "product_name_snapshot"}[query.search_field] + ", '') in :batch_values") if query.batch_values else ""}
+                """
+            ).bindparams(bindparam("account_refs", expanding=True))
+        else:
+            count_statement = text(
+                f"{actuals_cte} select count(*) {base_from} {where_clause}"
+            ).bindparams(bindparam("account_refs", expanding=True))
         if query.batch_values:
             count_statement = count_statement.bindparams(bindparam("batch_values", expanding=True))
-
-        if store_ids:
+        if store_ids and not simple_count:
             count_statement = count_statement.bindparams(bindparam("store_ids", expanding=True))
-
         total = int(self.session.execute(count_statement, params).scalar_one())
 
         forecast_sales_sql = """
@@ -1430,7 +1507,8 @@ class OperationPlanRepository:
     def summary(self, *, period_id: UUID, account_refs: frozenset[str]) -> RowMapping:
         statement = text(
             f"""
-            with period_bounds as (
+            with {_OP_PLAN_READ_SCOPE_CTES_V3},
+            period_bounds as (
                 select
                     period_start_date,
                     period_end_date,
@@ -1444,9 +1522,9 @@ class OperationPlanRepository:
                 from ops_operation_plan_periods p0
                 where p0.id = :period_id
             ),
-            plan_actuals as (
+            plan_actuals_by_item_v3 as materialized (
                 select
-                    p.id as plan_id,
+                    trim(d.item_id::text) as item_id,
                     sum(coalesce(d.sales_amount, 0)) as sales_actual_amount,
                     sum(coalesce(d.gross_profit_amount, 0)) as gross_profit_actual_amount,
                     sum(coalesce(d.sales_amount, 0)) filter (
@@ -1476,16 +1554,33 @@ class OperationPlanRepository:
                     max(b.period_start_date) as period_start_date,
                     max(b.period_end_date) as period_end_date,
                     max(b.data_end_date) as data_end_date
-                from ops_operation_product_plans p
+                from mart_daily_sales_item_day d
                 join period_bounds b on true
-                left join mart_daily_sales_item_day d
-                  on trim(d.item_id::text) = trim(p.item_id::text)
-                 and d.source_account_ref in :account_refs
+                join period_plan_items pi
+                  on pi.item_id = trim(d.item_id::text)
+                where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
                  and d.business_date_la <= b.period_end_date
+                group by trim(d.item_id::text)
+            ),
+            plan_actuals as (
+                select
+                    p.id as plan_id,
+                    coalesce(d.sales_actual_amount, 0) as sales_actual_amount,
+                    coalesce(d.gross_profit_actual_amount, 0) as gross_profit_actual_amount,
+                    d.recent7_sales_amount as recent7_sales_amount,
+                    d.recent7_gross_profit_amount as recent7_gross_profit_amount,
+                    d.recent14_sales_amount as recent14_sales_amount,
+                    d.recent14_gross_profit_amount as recent14_gross_profit_amount,
+                    b.period_start_date as period_start_date,
+                    b.period_end_date as period_end_date,
+                    b.data_end_date as data_end_date
+                from ops_operation_product_plans p
+                join period_bounds b on true
+                left join plan_actuals_by_item_v3 d
+                  on d.item_id = trim(p.item_id::text)
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
-                group by p.id
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             ),
             plan_forecast as (
                 select
@@ -1588,7 +1683,7 @@ class OperationPlanRepository:
             cross join period_bounds b
             left join plan_forecast a on a.plan_id = p.id
             where p.period_id = :period_id
-              and {self._authorized_plan_scope_predicate()}
+              and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             """
         ).bindparams(bindparam("account_refs", expanding=True))
         return (
@@ -1606,7 +1701,8 @@ class OperationPlanRepository:
 
         statement = text(
             f"""
-            with period_bounds as (
+            with {_OP_PLAN_READ_SCOPE_CTES_V3},
+            period_bounds as (
                 select
                     period_start_date,
                     period_end_date,
@@ -1622,9 +1718,9 @@ class OperationPlanRepository:
             ),
             {inventory_cte_sql},
             {listing_owner_cte_sql},
-            plan_actuals as (
+            plan_actuals_by_item_v3 as materialized (
                 select
-                    p.id as plan_id,
+                    trim(d.item_id::text) as item_id,
                     sum(coalesce(d.sales_amount, 0)) as sales_actual_amount,
                     sum(coalesce(d.gross_profit_amount, 0)) as gross_profit_actual_amount,
                     sum(coalesce(d.sales_qty, 0)) as sales_actual_qty,
@@ -1644,16 +1740,33 @@ class OperationPlanRepository:
                     max(b.period_start_date) as period_start_date,
                     max(b.period_end_date) as period_end_date,
                     max(b.data_end_date) as data_end_date
-                from ops_operation_product_plans p
+                from mart_daily_sales_item_day d
                 join period_bounds b on true
-                left join mart_daily_sales_item_day d
-                  on trim(d.item_id::text) = trim(p.item_id::text)
-                 and d.source_account_ref in :account_refs
+                join period_plan_items pi
+                  on pi.item_id = trim(d.item_id::text)
+                where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
                  and d.business_date_la <= b.period_end_date
+                group by trim(d.item_id::text)
+            ),
+            plan_actuals as (
+                select
+                    p.id as plan_id,
+                    coalesce(d.sales_actual_amount, 0) as sales_actual_amount,
+                    coalesce(d.gross_profit_actual_amount, 0) as gross_profit_actual_amount,
+                    coalesce(d.sales_actual_qty, 0) as sales_actual_qty,
+                    d.actual_owner_ref as actual_owner_ref,
+                    d.recent7_sales_amount as recent7_sales_amount,
+                    d.recent14_sales_amount as recent14_sales_amount,
+                    b.period_start_date as period_start_date,
+                    b.period_end_date as period_end_date,
+                    b.data_end_date as data_end_date
+                from ops_operation_product_plans p
+                join period_bounds b on true
+                left join plan_actuals_by_item_v3 d
+                  on d.item_id = trim(p.item_id::text)
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
-                group by p.id
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             ),
             plan_forecast as (
                 select
@@ -1758,7 +1871,7 @@ class OperationPlanRepository:
                 left join inventory_actuals inv
                   on trim(inv.item_id::text) = trim(p.item_id::text)
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             )
             select
                 owner_ref,
@@ -1806,7 +1919,8 @@ class OperationPlanRepository:
 
         statement = text(
             f"""
-            with period_bounds as (
+            with {_OP_PLAN_READ_SCOPE_CTES_V3},
+            period_bounds as (
                 select
                     period_start_date,
                     period_end_date,
@@ -1823,9 +1937,9 @@ class OperationPlanRepository:
             {inventory_cte_sql},
             {listing_owner_cte_sql},
             {self._listing_store_cte_sql()},
-            plan_actuals as (
+            plan_actuals_by_item_v3 as materialized (
                 select
-                    p.id as plan_id,
+                    trim(d.item_id::text) as item_id,
                     sum(coalesce(d.sales_amount, 0)) as sales_actual_amount,
                     sum(coalesce(d.sales_qty, 0)) as sales_actual_qty,
                     max(nullif(d.owner_ref, '')) as actual_owner_ref,
@@ -1844,16 +1958,32 @@ class OperationPlanRepository:
                     max(b.period_start_date) as period_start_date,
                     max(b.period_end_date) as period_end_date,
                     max(b.data_end_date) as data_end_date
-                from ops_operation_product_plans p
+                from mart_daily_sales_item_day d
                 join period_bounds b on true
-                left join mart_daily_sales_item_day d
-                  on trim(d.item_id::text) = trim(p.item_id::text)
-                 and d.source_account_ref in :account_refs
+                join period_plan_items pi
+                  on pi.item_id = trim(d.item_id::text)
+                where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
                  and d.business_date_la <= b.period_end_date
+                group by trim(d.item_id::text)
+            ),
+            plan_actuals as (
+                select
+                    p.id as plan_id,
+                    coalesce(d.sales_actual_amount, 0) as sales_actual_amount,
+                    coalesce(d.sales_actual_qty, 0) as sales_actual_qty,
+                    d.actual_owner_ref as actual_owner_ref,
+                    d.recent7_sales_amount as recent7_sales_amount,
+                    d.recent14_sales_amount as recent14_sales_amount,
+                    b.period_start_date as period_start_date,
+                    b.period_end_date as period_end_date,
+                    b.data_end_date as data_end_date
+                from ops_operation_product_plans p
+                join period_bounds b on true
+                left join plan_actuals_by_item_v3 d
+                  on d.item_id = trim(p.item_id::text)
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
-                group by p.id
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             ),
             forecast as (
                 select
@@ -1948,7 +2078,7 @@ class OperationPlanRepository:
                 left join inventory_actuals inv
                   on trim(inv.item_id::text) = trim(p.item_id::text)
                 where p.period_id = :period_id
-                  and {self._authorized_plan_scope_predicate()}
+                  and {_OP_PLAN_READ_SCOPE_PREDICATE_V3}
             )
             select 'owner' as kind, owner_value as value, max(owner_label) as label, count(*)::int as count
             from computed

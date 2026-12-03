@@ -74,7 +74,7 @@ Existing calculation, pagination, authorization and report totals are unchanged.
 
 ## 2026-11-26 审批工作台统一读取（本地候选）
 
-`GET /api/approvals/workbench/read`：当前页审批列表、分类计数、同版本新品采购预加载；复用现有审批记录、已保存测评快照、经营事实、产品管理字段权限及月汇率。无写入、新表或外部调用。候选，待本地验收、CI 和 PR 审核。参见 `docs/api/approval-workbench-unified-read-v1.md`。
+`GET /api/approvals/workbench/read`：当前页审批列表、分类计数、同版本新品采购预加载；复用现有审批记录、已保存测评快照、经营事实、产品管理字段权限及月汇率。负责人缺失时复用已授权且商品身份及SKU匹配的Listing负责人；采购成本按商品管理实际页面权限、现有数据范围及成本字段权限读取。无写入、新表或外部调用。候选，待本地验收、CI 和 PR 审核。参见 `docs/api/approval-workbench-unified-read-v1.md`。
 
 Registry Status: `draft; approved only after owner review and merge`
 
@@ -516,3 +516,57 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 | Manual CLI woocommerce_products.sync | Verified saved credentials; read-only upstream -> RAW / DIM | explicit operator |
 
 Automatic upstream catalog read scheduling is opt-in via the existing Task Center; default off. No publishing, submission, export, or notifications. See `docs/data-sources/decisions/woocommerce-products-catalog-rules-decision.md`.
+
+<!-- NP_REVIEW_TABLE_FIELDS_20261203 -->
+新品测评复核列表本地候选：`review_details` 为可空字段，仅对当前页已授权复核记录返回。以正式审批快照账号、店铺、Item ID 精确匹配 `mart_listing_management_current`，按同账号 SKU 读取 `dwd_lingxing_sku_product_info_current` 负责人；缺失或不唯一不猜测。申请来源为人工提交复核。仅补充展示字段，不读成本、不改快照、审批动作、数据范围或分页统计；沿用经营只读源及账号范围。新增批量查询而非逐行接口。真实数据、权限及性能验收、完整 CI 待执行。
+
+<!-- NP_REVIEW_WORKBENCH_PRELOAD_V1 -->
+Evaluation review current-page preload (local candidate): `review_details.preloaded` contains the same authorized review detail fields (snapshot, evidence, events, version) and a read model shaped like `PurchasePageRead`, with `unit_purchase_cost_cny=null`. Current Listing and operating data reuse the existing page-bounded purchase batch readers and read-only source scope; they are not the immutable review snapshot. Only exact account/store/Item ID and authorized review application/version/status/applicant are joined. Normal valid-cache drawer opens make no detail GET; missing/invalid cache keeps the old guarded fetch path. Direct review actions keep their fresh read and existing versioned review endpoint. No new endpoint, database write, external provider call or scoring change. List latency and full project tests pending local acceptance.
+
+<!-- NP_REVIEW_APPROVE_OPTIONAL_REASON_20261203 -->
+
+## 2026-12-03 新品测评复核审批意见（本地候选）
+
+既有 `POST /api/new-products/evaluation-reviews/{application_id}/decision`：`approved` 时 `reason` 选填（省略或空字符串均可）；`rejected` 时去除首尾空白后至少 5 个字符；最大长度 4000 不变。请求模型与业务服务同步校验。审批账号、版本、原始证据、风险、后续业务保护、审计及重新核算流程均不变。仅本地候选，完整项目测试及页面验收待完成。
+
+## 打品成功可选补货（本地实现候选）
+
+| 接口 | 权威来源及隔离 | 行为 |
+| --- | --- | --- |
+| `POST /api/new-products/tracking/replenishment` | 0088 独立补货申请及真实打品成功记录；登录、账号/店铺/Item ID 范围（与新品首采一致，不额外检查动作权限） | 可选组合确认，事务原子性，客户端 request_id 幂等，待审批防重复 |
+| `GET /api/new-products/tracking/listings` | 当前页独立补货状态 | 只读批量预加载，不覆盖首采状态 |
+| `GET /api/approvals/workbench/read` | 独立补货申请、账号及申请人/审批人可见范围 | 后续补货分类，随当前页返回 |
+| `GET /api/approvals/new-products/purchases/{id}`、`/stores`、`POST .../{id}/decision` | 独立补货与现有首采各自记录 | 复用店铺/数量审批和领星写入安全门禁，补货审批不改打品结果；待真实验收 |
+
+### 打品跟踪操作入口调整（本地候选）
+
+复用当前页 `tracking_replenishment` 和首采状态，待审批时只读显示当前采购摘要，成功商品可直接通过 `POST /api/new-products/tracking/replenishment` 申请补货；无需读取新的接口、无数据模型变更，不改变首采数量、审批权限和打品锁定。
+
+## 2026-12-03 新品表现人工备注（本地候选）
+
+`GET /api/new-products/listings` 当前页新增 `performance_remark`；`PUT /api/new-products/performance/remark` 按精确三元组写入独立 L10 人工版本表 `manual_new_product_performance_remarks`。仅已有新品表现页面权限及原数据范围，版本冲突拒绝覆盖；记录 before/after、actor、request_id、UTC 时间；无外部调用、无评分采购写入。候选迁移 0107，非空拒绝降级。见 `docs/api/new-product-performance-remark.md`。
+
+## 2026-12-03 新品表现测评进度排序及WFS展示
+
+`GET /api/new-products/listings` 新增可选参数 `elapsed_days_order=asc|desc`；现有 `listing.wfs_available_quantity` 用于 WFS数量列。排序在原有筛选后、分页前处理，复用测评天数证据及冻结快照；无数据结构变更。见 `docs/api/new-product-performance-progress-order.md`。
+
+## 2026-12-03 五个产品业务报表导出（candidate）
+
+| 接口 | 来源、权限与状态 |
+|---|---|
+| `GET /api/report-exports/{report}/columns` | 当前用户授权字段分组；page/action/field permission；candidate |
+| `POST /api/report-exports/new-products/performance` | 原新品表现列表及备注/Woo映射；现有 Listing export action；candidate |
+| `POST /api/report-exports/new-products/tracking` | 原打品详情、跟踪/采购记录；现有 Listing export action；candidate |
+| `POST /api/report-exports/new-products/sku-progress` | 原SKU进度列表；一SKU多Listing展开；现有 Product export action；candidate |
+| `POST /api/report-exports/clearance/clearance-analysis` | 原风险池列表、库存/销售/任务；完整筛选及全局排序；现有 Listing export action；candidate |
+| `POST /api/report-exports/clearance/clearance-management` | 原清货申请和经营数据；现有 Listing export action；candidate |
+| `iam_audit_events` | 复用已有审计记录，不新建表；操作者/范围/列/筛选指纹/状态/文件引用 |
+
+[数据源决策](../data-sources/decisions/product-report-exports-20261203.md)，[API](../api/product-report-exports-20261203.md)，[SOP](../sop/product-report-exports-20261203.md)。真实数据库、完整 CI、页面及性能验收未完成；不执行迁移。
+
+## 2026-12-03 每日销售 / 订单利润图片展示（本地候选）
+
+- 每日销售：既有 `GET /api/sales/daily-sales` 返回 `items[].picture_url`，来源为 `mart_daily_sales_item_day.picture_url`；前端接入原有 ImageCell。
+- 订单利润：既有 `GET /api/sales/order-profit` 增量返回可空 `items[].picture_url`，使用原有范围聚合的同账号、同 Item ID、已筛选的每日销售记录首个非空图片；单日、范围 SQL 聚合及排序读取路径统一传递该字段。缺失保持 null，不跨账号补图。
+- 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
+- 状态：本地补丁候选，完整项目测试与页面验收待执行。

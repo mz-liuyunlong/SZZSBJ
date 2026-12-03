@@ -187,7 +187,7 @@ export function toPersistedProduct(row: NewProductListing): PersistedProduct {
     developer:listing.product_developer_name || undefined,
     operator:listing.owner_name || undefined,
     imageUrl:listing.picture_url,msku:listing.msku,storeName:listing.store_name,
-    backend:{identity,scoreCorrection:row.score_correction??null,
+    backend:{identity,performanceRemark:row.performance_remark,scoreCorrection:row.score_correction??null,
       scoreCorrectionRevision:typeof row.score_correction_revision==="number"
         ?row.score_correction_revision:null,
       scoreCorrectionState:row.score_correction_state??null,
@@ -202,6 +202,7 @@ export function toPersistedProduct(row: NewProductListing): PersistedProduct {
       purchaseReviewedAt:row.purchase_reviewed_at??null,systemRiskDisplay:row.system_risk_display ?? null,
       marketVersion:row.market_version??0,evaluationDecision:row.evaluation_decision??null,failedAssessmentInfo:row.failed_assessment_info??null,ruleVersion:row.evaluation.rule_version,
       purchaseId:row.purchase_id??null,purchaseVersion:row.purchase_version??0,trackingVersion:row.tracking_version??0,
+      trackingReplenishment:row.tracking_replenishment??null,
       evaluation,reviewApplication:row.tracking_review_application ?? null,scoringFacts:{...f},suggestedQty:row.suggested_qty ?? null,firstWfsDate:day || null,
       automaticWeightedPoints:finite(f.automatic_weighted_points),
       automaticCoveredWeightPct:finite(f.automatic_covered_weight_pct),

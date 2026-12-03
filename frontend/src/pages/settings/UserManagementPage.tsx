@@ -571,6 +571,8 @@ function UserManagementPage({ page }: UserManagementPageProps) {
           value={selectedOwnerBindings}
           onChange={setSelectedOwnerBindings}
           placeholder="选择来源账号 / 领星负责人 / UID"
+          showSearch
+          optionFilterProp="label"
           options={ownerCandidates.map((item) => ({
             value: JSON.stringify([item.sourceAccountRef, item.ownerUid]),
             label: `${item.sourceAccountRef} / ${item.ownerName} / ${item.ownerUid}（${item.productCount}条）`,

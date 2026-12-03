@@ -25,6 +25,7 @@ from app.modules.approvals.schemas import (
 )
 from app.modules.approvals.service import ApprovalService
 from app.modules.approvals.workbench_purchase_read import enrich_purchase_page
+from app.modules.approvals.workbench_review_read import enrich_review_page
 from app.modules.clearance import hybrid_v28
 from app.modules.clearance import service as clearance_service
 from app.modules.clearance.batch_read import enrich_application_rows
@@ -56,6 +57,7 @@ class WorkbenchRow(ApprovalItem):
     risk_level: Literal["low", "medium", "high", "unknown", "none"]
     clearance_details: dict[str, Any] | None = None
     purchase_read: PurchasePageRead | None = None
+    review_details: dict[str, Any] | None = None
 
 
 class WorkbenchReadData(BaseModel):
@@ -70,8 +72,8 @@ def _merge_page(query, groups):
     followed by a duplicate fetch. Other categories only need a bounded head.
     """
     selected = {
-        "purchase_exception": {"np_purchase", "purchase"},
-        "new_product_purchase": {"np_purchase"},
+        "purchase_exception": {"np_purchase", "np_replenishment", "purchase"},
+        "new_product_purchase": {"np_purchase", "np_replenishment"},
         "clearance_request": {"clearance"},
         "new_product_evaluation_review": {"newProduct"},
         "wfs_case_abandon": {"wfs"},
@@ -125,7 +127,9 @@ def _merge_page(query, groups):
         total,
         {
             "all": sum(n for k, n in counts.items() if k != "finance"),
-            "purchase": counts.get("np_purchase", 0) + counts.get("purchase", 0),
+            "purchase": counts.get("np_purchase", 0)
+            + counts.get("np_replenishment", 0)
+            + counts.get("purchase", 0),
             "newProduct": counts.get("newProduct", 0),
             "wfs": counts.get("wfs", 0),
             "clearance": counts.get("clearance", 0),
@@ -257,6 +261,13 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
                     row.can_review = row.status == "submitted"
             return data.items, meta.total
 
+        def replenishment_fetch(page, size):
+            from app.modules.new_products.replenishment import list_page
+
+            q = query.model_copy(update={"page": page, "page_size": size})
+            data, meta = list_page(session, q, accounts, principal.user_id, reviewer, admin)
+            return data.items, meta.total
+
         def generic_fetch(kind):
             def fetch(page, size):
                 q = query.model_copy(
@@ -281,6 +292,7 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
 
         groups = [
             ("clearance", 100, clearance_fetch),
+            ("np_replenishment", 200, replenishment_fetch),
             ("np_purchase", 200, purchase_fetch),
             ("purchase", 200, generic_fetch("purchase_exception")),
             ("newProduct", 200, generic_fetch("new_product_evaluation_review")),
@@ -314,11 +326,40 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
         )
         timings["clearance_names"] = (perf_counter() - stage) * 1000
         stage = perf_counter()
-        reads = enrich_purchase_page(session, principal, accounts, provider, items, timings=timings)
+        # First-purchase evidence must never look up independent replenishment IDs.
+        first_purchase_items = [
+            r for r in items if (r.purchase_details or {}).get("purchase_kind") != "replenishment"
+        ]
+        reads = enrich_purchase_page(
+            session, principal, accounts, provider, first_purchase_items, timings=timings
+        )
+        # Replenishment details are frozen at submission and need no detail GET.
+        for r in items:
+            d = r.purchase_details or {}
+            if d.get("purchase_kind") == "replenishment":
+                reads[r.id] = {
+                    "application_id": r.id,
+                    "version": r.version,
+                    "source_account_ref": r.source_account_ref,
+                    "store_id": d["store_id"],
+                    "item_id": d["item_id"],
+                    "listing": None,
+                    "daily": None,
+                    "unit_purchase_cost_cny": None,
+                }
         timings["purchase_total"] = (perf_counter() - stage) * 1000
         stage = perf_counter()
+        review_details = enrich_review_page(session, principal, accounts, provider, items)
+        timings["review_identity"] = (perf_counter() - stage) * 1000
+        stage = perf_counter()
         result = [
-            WorkbenchRow.model_validate({**r.model_dump(), "purchase_read": reads.get(r.id)})
+            WorkbenchRow.model_validate(
+                {
+                    **r.model_dump(),
+                    "purchase_read": reads.get(r.id),
+                    "review_details": review_details.get(r.id),
+                }
+            )
             for r in items
         ]
         data = WorkbenchReadData(items=result, business_counts=counts)
