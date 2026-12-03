@@ -197,7 +197,7 @@ D01 29张逻辑表及现有 IAM/配置复用映射；D02 权限 key、授权主�
 - [ ] T04.04 动作/渠道/模板组件注册 — PLANNED；交付/验收：capability descriptors、配置 schema、未知插件 fail closed；A25组件
 
 ### T05 业务数据读取（0/4）
-- [ ] T05.01 provider SDK 与只读查询 — PLANNED；交付/验收：scan/get/history/change/aggregate/resolve，参数化、分页、超时；A04/A22组件
+- [ ] T05.01 provider SDK 与只读查询 — IN_PROGRESS；已实现获批 catalog 的 scan/get、同一只读快照跨页扫描、字段/身份权限和输出契约校验；history/change/aggregate/resolve 与正式源注册尚未实现，暂不勾选
 - [ ] T05.02 首个真实只读源 — TESTING；负责人已批准 B01 四组字段仅供隔离只读试算，固定 Listing MART 适配器和隔离 PostgreSQL 查询已实现；仍需 T05.01 SDK、T04.03 注册及规则试算验收，不把首次读取当作完整源接入
 - [ ] T05.03 数据质量与一致读 — PLANNED；交付/验收：freshness、source revision、缺失/迟到、snapshot/cohort；A03/A22/A29
 - [ ] T05.04 跨源 join/aggregate 与影响定位 — PLANNED；交付/验收：依赖索引、逆向 key、基数、有限重扫、时间依赖；A04/A30组件
@@ -461,3 +461,7 @@ T02.02 追加关闭态策略保存：`automation_settings` 行锁与修订号 CA
 ## 52. B01 只读条件试算与回滚验证（2026-12-03）
 
 `automation/listing_preview.py` 在独立 PostgreSQL `REPEATABLE READ, READ ONLY` 事务内扫描已批准的 Listing MART 字段，设置本地 30 秒语句超时、单页 500 行与单次 10,000 行开发上限，结束时始终 rollback；只返回匹配、不匹配和未知的聚合数量。条件只允许已批准的 `listing_status`、`wfs_available_quantity`、`calculated_at`，不允许在表达式中读取标题、价格或内部键；NULL 库存保持 UNKNOWN，不作为零库存。比较/布尔三态计算由共享 `automation/evaluation.py` 执行，Listing 仅提供获批字段解析；尚未实现的函数、关系和聚合 fail closed，不另起 Listing 专用规则算法。测试使用合成账户和隔离数据库，覆盖真实 MART 查询、账号拒绝、扫描上限、聚合结果、原始行保持及 PostgreSQL 拒绝写语句，最终定向 `12 passed / 0 skipped`。这不是公开 API、正式规则发布或事件/历史源，`calculated_at` 不充当源 revision。T05.02 仍缺通用 provider SDK、获批 catalog 注册与完整规则试算；T06.02 仍缺通用数值、日期、历史窗口及聚合计算，均继续 TESTING。旧本机虚拟环境缺少锁定的 `pypdf`，曾使无关财务 PDF 测试失败；改用 `/private/tmp` 中按 `uv.lock` 离线创建的独立虚拟环境后，共享计算初版后端全量 `4358 passed / 525 skipped / 4 warnings`；最终静态校验补丁经定向 12 例、Ruff 与 rule-pack 复核，最新 CI 待执行。
+
+## 53. 通用获批源只读 SDK（2026-12-03）
+
+`automation/provider_sdk.py` 仅从已核验的 `CatalogSnapshot` 选择固定代码绑定的 adapter。`scan`、`get_by_keys` 和 `scan_snapshot` 逐次复核自动化预览动作、来源账号及所有返回字段（含内部身份、范围、revision 和 as_of）的现有 IAM 权限；请求不能提供 SQL、表名或动态模块。PostgreSQL 事务设为 `REPEATABLE READ, READ ONLY`，按 manifest 设置语句超时并始终 rollback；跨页扫描在同一事务内执行，超页、超总数、重复或乱序键、越账号/越字段返回、无进展游标均拒绝。未声明的能力返回 `UNSUPPORTED_CAPABILITY`，未实现 history/change/aggregate/resolve 不伪装成已接入。合成获批源在独立 PostgreSQL 测试验证只读拒写、权限传递和跨页一致性；自动化套件 `185 passed / 0 skipped`。后端全量在最终取键顺序补丁前 `4362 passed / 530 skipped / 4 warnings`；最终定向套件已复测通过。B01 Listing 尚无权威 source revision，仍是受控本地预览，不得借 SDK 将它标记为正式 approved manifest 或开放真实通知。T05.01 继续 IN_PROGRESS；T05.02 继续 TESTING。后端全量、CI 状态以后续执行结果为准。
