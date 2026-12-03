@@ -6,6 +6,8 @@
 
 前缀 `/api/pmc/domestic/packing-warehouse`。所有接口需登录并有 `page:pmc:domestic-warehouse-board:view`；写接口另需 `action:pmc:domestic-warehouse-board:packing-materials-manage`（维护耗材清单）。权限只登记，不默认授予任何角色。
 
+所有写接口（新增耗材、追加单价、停用 / 启用、填月打包单价）和装箱写入一样，先过国内仓的数据库写入保护（`require_writable_database`：环境与数据库地址不匹配、或地址带查询参数时返回 403 `LOCAL_DATABASE_ONLY`）。
+
 ## 端点
 
 | 方法 | 路径 | 说明 |

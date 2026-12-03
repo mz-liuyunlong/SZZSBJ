@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
 from app.modules.pmc_domestic.packing_models import now
-from app.modules.pmc_domestic.packing_service import conflict, missing
+from app.modules.pmc_domestic.packing_service import conflict, missing, require_writable_database
 from app.modules.pmc_domestic.warehouse_models import (
     PackingLaborRate,
     PackingMaterial,
@@ -205,6 +205,7 @@ class PackingMaterialService:
         )
 
     def create(self, body: MaterialCreate, actor: str) -> None:
+        require_writable_database(self.session)  # same write protection as every packing write
         spec, length, width = material_spec(
             body.kind, body.length_cm, body.width_cm, body.height_cm
         )
@@ -251,6 +252,7 @@ class PackingMaterialService:
         self.session.commit()
 
     def add_price(self, ident: UUID, body: MaterialPriceCreate, actor: str) -> None:
+        require_writable_database(self.session)  # same write protection as every packing write
         row = self.session.get(PackingMaterial, ident, with_for_update=True)
         if row is None:
             missing()
@@ -267,6 +269,7 @@ class PackingMaterialService:
         self.session.commit()
 
     def set_active(self, ident: UUID, body: MaterialActiveUpdate, actor: str) -> None:
+        require_writable_database(self.session)  # same write protection as every packing write
         row = self.session.get(PackingMaterial, ident, with_for_update=True)
         if row is None:
             missing()
@@ -275,6 +278,7 @@ class PackingMaterialService:
         self.session.commit()
 
     def add_labor_rate(self, body: LaborRateCreate, actor: str) -> None:
+        require_writable_database(self.session)  # same write protection as every packing write
         self.session.add(
             PackingLaborRate(
                 month=body.month,

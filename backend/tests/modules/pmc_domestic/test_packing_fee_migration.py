@@ -149,6 +149,86 @@ def test_downgrade_refuses_when_data_was_entered(migrated, kind):
     assert _version(url, database) == [REVISION]
 
 
+def test_downgrade_refuses_when_boxes_use_materials(monkeypatch):
+    """#390 复审 P2：仓库已用新装箱（选了清单纸箱）保存箱行后，回滚 0107 必须拒绝（真实隔离库）。"""
+    from sqlalchemy.orm import Session
+
+    from app.modules.pmc_domestic import packing_service
+    from app.modules.pmc_domestic.warehouse_models import PackingMaterial
+    from app.modules.pmc_domestic.warehouse_service import WarehouseService
+    from tests.modules.pmc_domestic.test_packing_fee import rebox, seed
+
+    url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
+    database = create_database(url, "packing_0107_boxes")
+    try:
+        upgraded = _alembic(url, database, "head")
+        assert upgraded.returncode == 0, upgraded.stderr
+        head = _version(url, database)
+        monkeypatch.setattr(packing_service, "database_write_allowed", lambda env, url: True)
+        engine = create_engine(url.set(database=database), hide_parameters=True)
+        try:
+            with Session(engine) as db:
+                account, order, _box, _lines = seed(db)
+                scope = frozenset({account})
+                carton = db.scalar(
+                    sa.select(PackingMaterial).where(
+                        PackingMaterial.kind == "carton", PackingMaterial.spec == "42×32×35"
+                    )
+                )
+                svc = WarehouseService(db)
+                row = svc.detail(order.id, scope)
+                svc.command(
+                    order.id,
+                    "rebox",
+                    rebox(
+                        account,
+                        row,
+                        [
+                            dict(
+                                packaging_mode="replaced",
+                                carton_material_id=str(carton.id),
+                                bag_material_id=None,
+                                bags_per_box=0,
+                                boxes=1,
+                                units_per_box=10,
+                                gross_weight_kg=3,
+                            )
+                        ],
+                    ),
+                    "fixture",
+                    scope,
+                )
+                db.commit()
+            with engine.connect() as c:
+                packed = c.scalar(
+                    text(
+                        "select count(*) from ops_domestic_packing_box_lines"
+                        " where carton_material_id is not null"
+                    )
+                )
+                assert packed == 1
+        finally:
+            engine.dispose()
+        refused = _alembic(url, database, BEFORE, command="downgrade")
+        assert refused.returncode != 0
+        assert "boxes with packing materials; refusing to drop" in refused.stderr, refused.stderr
+        assert _version(url, database) == head  # nothing was rolled back, nothing was dropped
+        engine = create_engine(url.set(database=database), hide_parameters=True)
+        try:
+            with engine.connect() as c:
+                still = c.scalar(
+                    text(
+                        "select count(*) from ops_domestic_packing_box_lines"
+                        " where carton_material_id is not null"
+                    )
+                )
+                assert still == 1
+        finally:
+            engine.dispose()
+    finally:
+        drop_database(url, database)
+
+
 def test_downgrade_of_untouched_0107_succeeds(migrated):
     url, database = migrated
     downgraded = _alembic(url, database, BEFORE, command="downgrade")

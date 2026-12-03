@@ -92,6 +92,17 @@ def database_write_allowed(env, url) -> bool:
     return False
 
 
+def require_writable_database(session) -> None:
+    """Refuse every domestic-packing write unless the session points at an allowed database."""
+    url = session.get_bind().engine.url
+    if not database_write_allowed(get_settings().app_env.value, url):
+        raise ApiError(
+            code=ErrorCode.FORBIDDEN,
+            status_code=403,
+            details={"reason": "LOCAL_DATABASE_ONLY"},
+        )
+
+
 def verification_record(env: str) -> bool:
     """Production orders are formal. Local and test orders stay marked as verification records."""
     return env != "production"
@@ -158,13 +169,7 @@ class PackingService:
         self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": value})
 
     def guard_local(self):
-        url = self.session.get_bind().engine.url
-        if not database_write_allowed(get_settings().app_env.value, url):
-            raise ApiError(
-                code=ErrorCode.FORBIDDEN,
-                status_code=403,
-                details={"reason": "LOCAL_DATABASE_ONLY"},
-            )
+        require_writable_database(self.session)
 
     def decide(self, ident, cmd, kind, actor, accounts):
         if cmd.source_account_ref not in accounts:

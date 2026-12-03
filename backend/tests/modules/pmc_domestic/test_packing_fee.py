@@ -679,6 +679,56 @@ def test_materials_routes_read_for_viewers_write_only_with_manage(fee_db):
         assert any(r["month"] == "2026-11" and r["created_by"] == "manager" for r in rates)
 
 
+@pytest.mark.parametrize("env", ["local", "test", "production"])
+def test_material_writes_follow_the_database_write_guard(env, monkeypatch):
+    """#390 复审 P1：新增纸箱 / 改价 / 停用 / 填月单价和装箱一样，先过数据库写入保护。"""
+    from sqlalchemy.engine import make_url
+
+    # A URL the guard refuses in every environment (query parameters are never allowed).
+    url = make_url("postgresql+psycopg://user:x@127.0.0.1:55432/szzsbj_dev?options=-c%20x=1")
+    assert not packing_service.database_write_allowed(env, url)
+    monkeypatch.setattr(
+        packing_service, "get_settings", lambda: SimpleNamespace(app_env=SimpleNamespace(value=env))
+    )
+    touched = []
+    session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(engine=SimpleNamespace(url=url)),
+        get=lambda *a, **k: touched.append("get"),
+        add=lambda *a: touched.append("add"),
+        scalar=lambda *a: touched.append("scalar"),
+        commit=lambda: touched.append("commit"),
+    )
+    svc = PackingMaterialService(session)
+    ident = uuid4()
+    writes = [
+        lambda: svc.create(
+            MaterialCreate(
+                kind="bag",
+                length_cm=Decimal(30),
+                width_cm=Decimal(20),
+                unit_price=Decimal("0.1"),
+                effective_from=date(2026, 12, 1),
+            ),
+            "fixture",
+        ),
+        lambda: svc.add_price(
+            ident,
+            MaterialPriceCreate(unit_price=Decimal("0.2"), effective_from=date(2026, 12, 1)),
+            "fixture",
+        ),
+        lambda: svc.set_active(ident, MaterialActiveUpdate(is_active=False), "fixture"),
+        lambda: svc.add_labor_rate(
+            LaborRateCreate(month="2026-12", unit_price=Decimal("0.5")), "fixture"
+        ),
+    ]
+    for write in writes:
+        with pytest.raises(ApiError) as refused:
+            write()
+        assert refused.value.status_code == 403
+        assert refused.value.details["reason"] == "LOCAL_DATABASE_ONLY"
+    assert touched == []  # refused before anything was read or written
+
+
 def test_migration_0108_only_widens_the_bags_per_box_check(monkeypatch):
     path = MIGRATION.with_name("20261204_0108_domestic_bags_per_box_limit.py")
     spec = importlib.util.spec_from_file_location("migration_0108_under_test", path)
