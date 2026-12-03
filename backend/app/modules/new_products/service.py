@@ -39,7 +39,13 @@ from .persisted_projection import load_persisted_page, merge_persisted_page_row
 from .persisted_read import load_persisted, snapshot_row  # PR337_PERSISTED_DISPLAY_V1
 from .repository import NewProductRepository
 from .sale_stat_order_evidence import reconcile_sale_stat_order_evidence
-from .score_corrections import calculate_effective, overlay, public_correction, resolved_system
+from .score_corrections import (
+    calculate_effective,
+    overlay,
+    public_correction,
+    rebase_provisional_correction,
+    resolved_system,
+)
 from .scoring import evaluate
 from .testing_profit import FINAL_RESULTS, load_final_decisions, load_testing_profit_page
 from .testing_profit_projection import (
@@ -454,6 +460,7 @@ class NewProductService:
             saved_facts = coverage.get("new_products_score_facts_v2")
             if isinstance(saved_facts, dict):
                 facts.update(saved_facts)
+                ev["ad_excluded"] = saved_facts.get("ad_status") == "not_run"
             dims = old_score.get("dimensions")
             if isinstance(dims, dict):
                 ev["dimensions"].update(
@@ -713,7 +720,12 @@ class NewProductService:
                 row["suggested_qty"] = self._suggested_quantity(row["evaluation"], config)
 
     def save_score_correction(self, accounts, body, actor):
-        from .evaluation_workflow import _protected, _stored_grade_matches_snapshot
+        from .evaluation_workflow import (
+            _protected,
+            _ready,
+            _stored_grade_matches_snapshot,
+            _verified_proof,
+        )
 
         a, store, item = ident(body)
         self._listing(accounts, a, store, item)
@@ -805,6 +817,67 @@ class NewProductService:
                     },
                     "history": [],
                 }
+            # Rebase only an open correction from independently verified current
+            # automatic evidence; never copy a previously corrected GET score.
+            if not pending_grade and isinstance(coverage.get("new_products_authority_v2"), dict):
+                proof = _verified_proof(perf)
+                auto = coverage.get("auto_dimension_scores") or {}
+                facts = coverage.get("new_products_score_facts_v2") or {}
+                system = block["system"]
+                changed = any(
+                    system["dimensions"].get(name) != (auto.get("dimensions") or {}).get(name)
+                    for name in ("speed", "ad", "profit", "trust")
+                ) or bool(system.get("ad_excluded")) != (facts.get("ad_status") == "not_run")
+                if changed:
+                    if (
+                        not isinstance(proof, dict)
+                        or proof.get("__source") != "new_products_authority_v2"
+                        or not _ready(proof, config, current_rule_version)[0]
+                    ):
+                        problem(
+                            "NP_CORRECTION_REBASE_UNVERIFIED",
+                            409,
+                            "自动评分已更新，但最新证据尚未核实，请刷新后重试",
+                        )
+                    try:
+                        refreshed = rebase_provisional_correction(
+                            block,
+                            proof["dimensions"],
+                            facts.get("ad_status") == "not_run",
+                            config,
+                            current_rule_version,
+                        )
+                    except (KeyError, TypeError, ValueError, ArithmeticError):
+                        problem(
+                            "NP_CORRECTION_REBASE_UNVERIFIED",
+                            409,
+                            "最新自动评分与历史人工修正无法安全合并，请复核",
+                        )
+                    previous = deepcopy(block)
+                    archive = {
+                        "at": datetime.now(UTC).isoformat(),
+                        "actor_id": actor,
+                        "reason": "Refresh stale provisional scoring baseline",
+                        "previous": previous,
+                        "verified_cutoff_la": proof.get("authority_cutoff_la"),
+                    }
+                    coverage["operator_score_correction_rebase_history_v1"] = [
+                        *coverage.get("operator_score_correction_rebase_history_v1", []),
+                        archive,
+                    ]
+                    self._event(
+                        a,
+                        store,
+                        item,
+                        "score_correction_baseline_refreshed",
+                        actor,
+                        {
+                            "before": previous["system"],
+                            "after": refreshed["system"],
+                            "cutoff_la": proof.get("authority_cutoff_la"),
+                        },
+                    )
+                    block = refreshed
             frozen_risk = None
             if pending_grade:
                 snapshot = coverage.get("evaluation_final_snapshot")
@@ -818,14 +891,17 @@ class NewProductService:
                 problem("NP_CORRECTION_RULE_CONFLICT", 409, "评分规则已更新，原始快照需要核实")
             dimension = body.dimension
             original_dimension = system["dimensions"].get(dimension)
-            if original_dimension is None:
+            if original_dimension is None and not (
+                dimension == "ad" and system.get("ad_excluded") is True
+            ):
                 problem("NP_CORRECTION_MISSING_DIMENSION", 409, "未核实的维度不能人工修正")
-            before = Decimal(str(block["effective"]["dimensions"][dimension]))
+            before_raw = block["effective"]["dimensions"].get(dimension)
+            before = Decimal(str(before_raw)) if before_raw is not None else None
             after = body.new_score
             if after == before:
                 problem("NP_CORRECTION_UNCHANGED", 422, "修正分数与当前有效分数相同")
             overrides = dict(block["overrides"])
-            if after == Decimal(str(original_dimension)):
+            if original_dimension is not None and after == Decimal(str(original_dimension)):
                 overrides.pop(dimension, None)
             else:
                 overrides[dimension] = str(after)
@@ -841,10 +917,10 @@ class NewProductService:
                 "dimension": dimension,
                 "actor_id": actor,
                 "at": updated_at,
-                "system_score": str(original_dimension),
-                "before": str(before),
+                "system_score": str(original_dimension) if original_dimension is not None else None,
+                "before": str(before) if before is not None else None,
                 "after": str(after),
-                "delta": str(after - before),
+                "delta": str(after - before) if before is not None else None,
                 "reason": body.reason.strip(),
                 "system_total": system["total"],
                 "before_total": block["effective"].get("total"),
