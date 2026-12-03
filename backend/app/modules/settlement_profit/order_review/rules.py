@@ -707,6 +707,24 @@ def _sale_cost(
     )
 
 
+def _outbounds_of(group: OrderGroup, lookups: Lookups) -> list[OutboundOrder]:
+    """该订单的销售出库单：客户订单号、采购单号（PO）两个号都查，按出库单号去重。
+
+    领星销售出库单的平台单号存的常常是沃尔玛采购单号（1291…），客户订单号（2000…）
+    在领星是参考号；只按客户订单号查会找不到出库单（Rocky 2026-12-03，生产 35 / 55 行）。
+    """
+    order_nos = dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n)
+    seen: set[str] = set()
+    found: list[OutboundOrder] = []
+    for order_no in order_nos:
+        for outbound in lookups.outbound_orders(order_no):
+            if outbound.outbound_order_no in seen:
+                continue
+            seen.add(outbound.outbound_order_no)
+            found.append(outbound)
+    return found
+
+
 def _seller_last_leg(
     line: ComputedLine, group: OrderGroup, segments: list[_Segment], lookups: Lookups
 ) -> None:
@@ -720,7 +738,7 @@ def _seller_last_leg(
         return
     msku = line.msku or next((s.msku for s in segments if s.msku), None)
     unit, total, outbounds, note = _msku_freight(
-        msku, lookups.outbound_orders(group.order_no), line.report_date, lookups
+        msku, _outbounds_of(group, lookups), line.report_date, lookups
     )
     scope = f"{ORDER_SCOPE_PREFIX}{group.order_no}"
     for segment in segments:
