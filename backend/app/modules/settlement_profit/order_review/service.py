@@ -603,8 +603,19 @@ def export_lines(
             ERR_EXPORT_TOO_LARGE,
             f"符合条件的有 {total} 行，超过 {EXPORT_MAX_ROWS} 行，请先缩小筛选再导出",
         )
-    content = write_xlsx("订单审核", export_columns(), _export_rows(session, ordered))
+    # 计数和读之间可能又有新行：读的时候再封顶一次，超出同样拒绝（审核 P3）
+    rows = _export_rows(session, ordered.limit(EXPORT_MAX_ROWS + 1))
+    content = write_xlsx("订单审核", export_columns(), _capped(rows))
     return content, total
+
+
+def _capped(rows: Iterator[ExportRow]) -> Iterator[ExportRow]:
+    for index, row in enumerate(rows):
+        if index >= EXPORT_MAX_ROWS:
+            raise OrderReviewError(
+                422, ERR_EXPORT_TOO_LARGE, f"超过 {EXPORT_MAX_ROWS} 行，请先缩小筛选再导出"
+            )
+        yield row
 
 
 def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:

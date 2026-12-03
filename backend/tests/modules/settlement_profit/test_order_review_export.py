@@ -97,3 +97,5 @@ def test_small_helpers() -> None:
         ]
     )
     assert parts == [("shipment", "SP9001", Decimal("6")), ("missing", "", None)]
+    # 件数不是数字：当没有件数，不抛错
+    assert export.source_parts([{"kind": "entry", "quantity": "abc"}]) == [("entry", "", None)]
