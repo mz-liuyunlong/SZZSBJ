@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import require_super_admin
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .price_edit import PriceEditRequest, update_price
@@ -23,6 +22,7 @@ from .service import (
 )
 
 router = APIRouter(prefix="/api/woocommerce/products", tags=["WooCommerce products"])
+# The catalog page is available to authenticated users; price edits use the same gate.
 User = Annotated[Principal, Depends(require_principal)]
 
 
@@ -144,7 +144,7 @@ def put_product_price(
     store_id: UUID,
     product_id: int,
     payload: PriceEditRequest,
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: User,
 ):
     try:
         return success_response(

@@ -526,6 +526,7 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 | PUT /api/woocommerce/products/rules | Versioned new-system config | authenticated |
 | POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only) | authenticated |
 | GET /api/woocommerce/products/sync-stores | Store labels and task-account refs, no secrets | authenticated |
+| PUT /api/woocommerce/products/{store_id}/{product_id}/price | Explicit single-product USD regular price edit; verified upstream readback, RAW / DIM and audit; existing validation retained | same authenticated access as catalog page |
 | Task Center: woocommerce/woocommerceProducts | Verified stored credential; read-only upstream -> RAW / DIM | existing task-center permissions and account scope |
 | Manual CLI woocommerce_products.sync | Verified saved credentials; read-only upstream -> RAW / DIM | explicit operator |
 
