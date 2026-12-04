@@ -40,7 +40,13 @@ class InboundPublisher:
         batch_run_id: UUID,
         statement_run_ids: list[UUID],
         source_timezone: str | None = None,
+        commit: bool = True,
     ) -> UUID:
+        """Publish one warehouse version.
+
+        ``commit=False`` leaves the new version flushed in the open transaction so a caller
+        can publish several warehouses and commit or roll back them together.
+        """
         try:
             if not account.strip() or not warehouse.strip() or not statement_run_ids:
                 raise InboundDataError("INBOUND_PUBLICATION_SCOPE_INVALID")
@@ -131,7 +137,10 @@ class InboundPublisher:
                 end.date(),
                 observed,
             )
-            self.session.commit()
+            if commit:
+                self.session.commit()
+            else:
+                self.session.flush()
             return identity
         except Exception:
             self.session.rollback()

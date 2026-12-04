@@ -71,7 +71,6 @@ def pending(
             "page": query.page,
             "page_size": query.page_size,
             "total": data.total,
-            "local_verification_only": True,
         },
     )
 
@@ -185,7 +184,7 @@ def approve(
     return success_response(
         request,
         data=PackingService(session).decide(candidate_id, body, "approve", actor.user_id, accounts),
-        meta={"local_verification_only": True},
+        meta={},
     )
 
 
@@ -206,7 +205,7 @@ def reject(
     return success_response(
         request,
         data=PackingService(session).decide(candidate_id, body, "reject", actor.user_id, accounts),
-        meta={"local_verification_only": True},
+        meta={},
     )
 
 
@@ -226,7 +225,7 @@ def edit_options(
     return success_response(
         request,
         data=PackingService(session).edit_options(candidate_id, source_account_ref, accounts),
-        meta={"local_verification_only": True},
+        meta={},
     )
 
 
@@ -250,7 +249,7 @@ def listing_search(
         data=PackingService(session).listing_search(
             candidate_id, source_account_ref, item_id, accounts
         ),
-        meta={"local_verification_only": True},
+        meta={},
     )
 
 
@@ -270,7 +269,7 @@ def save_pending_edit(
     return success_response(
         request,
         data=PackingService(session).save_pending_edit(candidate_id, body, actor.user_id, accounts),
-        meta={"local_verification_only": True},
+        meta={},
     )
 
 
@@ -323,5 +322,5 @@ def manual_submit(
     return success_response(
         request,
         data=ManualPackingService(PackingService(session)).submit(body, actor.user_id, accounts),
-        meta={"local_verification_only": True},
+        meta={},
     )

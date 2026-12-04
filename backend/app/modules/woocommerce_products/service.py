@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from html.parser import HTMLParser
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -17,6 +16,8 @@ from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.woocommerce_config.models import WooCommerceStore
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
+from .description_fields import bullets as bullets
+from .description_fields import description_payload, product_descriptions
 from .models import (
     biz_woo_publish_brand_rules as brands,
 )
@@ -38,37 +39,183 @@ def fail(code, status=422):
     raise WooCommerceConfigError(code, status)
 
 
-class Bullets(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.depth = 0
-        self.pieces = []
-        self.points = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "li":
-            if self.depth == 0:
-                self.pieces = []
-            self.depth += 1
-
-    def handle_data(self, data):
-        if self.depth:
-            self.pieces.append(data)
-
-    def handle_endtag(self, tag):
-        if tag == "li" and self.depth:
-            self.depth -= 1
-            if not self.depth:
-                value = " ".join(" ".join(self.pieces).split())
-                if value:
-                    self.points.append(value)
+# WOO_LINK_REASON_V1: diagnostic display only; never create or alter links.
+_WOO_BRAND_ALIASES = {
+    "nyttu": "nytyu",
+    "llsngfow": "llsngfown",
+    "lylhzrmd": "lylhzrmdgc",
+    "ylhzrmdgc": "lylhzrmdgc",
+}
+_WOO_EMPTY_BRANDS = {"", "/", "//", "unbranded", "nobrand"}
 
 
-def bullets(value):
-    parser = Bullets()
-    parser.feed(value or "")
-    parser.close()
-    return parser.points
+def _woo_reason_brand(value):
+    normalized = (value or "").strip().lower()
+    if normalized in _WOO_EMPTY_BRANDS:
+        return ""
+    return _WOO_BRAND_ALIASES.get(normalized, normalized)
+
+
+def _woo_link_reason(row, sources, candidates):
+    """Reason for the absence of a persisted link, using the current Listing snapshot."""
+    if sources:
+        return None
+    sku = (row["sku"] or "").strip()
+    if not sku:
+        return "SKU_EMPTY"
+    if sku not in candidates:
+        return "SKU_NOT_FOUND_IN_LISTING"
+    terms = row["brands"] or []
+    if len(terms) != 1 or not isinstance(terms[0], dict):
+        return "WOO_BRAND_REVIEW"
+    brand = _woo_reason_brand(terms[0].get("name"))
+    if not brand:
+        return "WOO_BRAND_REVIEW"
+    matched = candidates[sku].get(brand, {})
+    if not matched:
+        return "NO_OWN_BRAND_LISTING"
+    if row["publish_status"] != "publish" or not (row["permalink"] or "").strip():
+        return "NOT_PUBLISHED_OR_NO_URL"
+    product_key = (row["store_id"], row["woo_product_id"])
+    # Every matching source is already attached to a different product at this site.
+    if all(
+        any(site == product_key[0] and product != product_key[1] for site, product in targets)
+        for targets in matched.values()
+    ):
+        return "SAME_SITE_ALREADY_LINKED"
+    return "MATCH_PENDING"
+
+
+def _woo_reason_candidates(session, rows, linked):
+    """One batched read for unlinked rows on the current page, inside its snapshot."""
+    linked_keys = {(r["woo_store_id"], r["woo_product_id"]) for r in linked}
+    skus = {
+        (r["sku"] or "").strip()
+        for r in rows
+        if (r["store_id"], r["woo_product_id"]) not in linked_keys and (r["sku"] or "").strip()
+    }
+    if not skus:
+        return {}
+    from app.modules.data_pages.models import ListingManagementCurrentMart
+
+    mart = ListingManagementCurrentMart.__table__
+    wm = WalmartListingDimension.__table__
+    sku_key = sa.func.btrim(mart.c.local_sku)
+    dim_identity = sa.and_(
+        mart.c.source_account_ref == wm.c.source_account_ref,
+        mart.c.store_id == wm.c.store_id,
+        mart.c.item_id == wm.c.item_id,
+    )
+    link_identity = sa.and_(
+        mart.c.source_account_ref == links.c.source_account_ref,
+        mart.c.store_id == links.c.source_store_id,
+        mart.c.item_id == links.c.source_item_id,
+    )
+    query = (
+        sa.select(
+            sku_key.label("local_sku"),
+            mart.c.brand,
+            mart.c.source_account_ref,
+            mart.c.store_id,
+            mart.c.item_id,
+            links.c.woo_store_id,
+            links.c.woo_product_id,
+        )
+        .select_from(mart.join(wm, dim_identity).outerjoin(links, link_identity))
+        .where(sku_key.in_(sorted(skus)))
+        .distinct()
+    )
+    candidates = {}
+    for match in session.execute(query).mappings():
+        source = (match["source_account_ref"], match["store_id"], match["item_id"])
+        targets = (
+            candidates.setdefault(match["local_sku"], {})
+            .setdefault(_woo_reason_brand(match["brand"]), {})
+            .setdefault(source, set())
+        )
+        if match["woo_store_id"] is not None:
+            targets.add((match["woo_store_id"], match["woo_product_id"]))
+    return candidates
+
+
+# WOO_LINKED_LISTING_FIELDS_V1
+# Keep the field precedence identical to ListingManagementRepository's effective
+# projection. Only the successful monitor's explicit no-strike flag is read
+# from RAW; no provider payload is returned, and no live calls are made.
+def _linked_listing_statement(ids, wm, identity):
+    from app.modules.data_pages.models import ListingManagementCurrentMart
+    from app.modules.walmart_monitor.models import (
+        RawWalmartMonitorEvent,
+        WalmartMonitorListingCurrent,
+    )
+
+    mart = ListingManagementCurrentMart.__table__
+    monitor = WalmartMonitorListingCurrent.__table__
+    raw = RawWalmartMonitorEvent.__table__
+    mart_identity = sa.and_(
+        links.c.source_account_ref == mart.c.source_account_ref,
+        links.c.source_store_id == mart.c.store_id,
+        links.c.source_item_id == mart.c.item_id,
+    )
+    monitor_identity = sa.and_(
+        mart.c.source_account_ref == monitor.c.source_account_ref,
+        mart.c.store_id == monitor.c.store_id,
+        mart.c.item_id == monitor.c.item_id,
+    )
+    raw_strike_flag = sa.func.jsonb_extract_path_text(
+        raw.c.payload_json["final_observation"]["parsed_result"], "hasStrikethrough"
+    )
+    return (
+        sa.select(
+            links.c.woo_store_id,
+            links.c.woo_product_id,
+            links.c.source_account_ref,
+            links.c.source_store_id,
+            links.c.source_item_id,
+            wm.c.store_name,
+            mart.c.msku.label("listing_msku"),
+            sa.func.coalesce(monitor.c.brand, mart.c.brand).label("listing_brand"),
+            sa.func.coalesce(monitor.c.sale_price_amount, mart.c.sale_price_amount).label(
+                "listing_sale_price"
+            ),
+            sa.func.coalesce(
+                monitor.c.sale_price_currency_code, mart.c.sale_price_currency_code
+            ).label("listing_sale_currency"),
+            sa.case(
+                (raw_strike_flag == "false", None),
+                else_=sa.func.coalesce(monitor.c.strike_price_amount, mart.c.strike_price_amount),
+            ).label("listing_strike_price"),
+            sa.case(
+                (raw_strike_flag == "false", None),
+                else_=sa.func.coalesce(
+                    monitor.c.strike_price_currency_code, mart.c.strike_price_currency_code
+                ),
+            ).label("listing_strike_currency"),
+        )
+        .select_from(
+            links.join(wm, identity)
+            .outerjoin(mart, mart_identity)
+            .outerjoin(monitor, monitor_identity)
+            .outerjoin(raw, raw.c.id == monitor.c.source_raw_event_id)
+        )
+        .where(sa.tuple_(links.c.woo_store_id, links.c.woo_product_id).in_(ids))
+        .order_by(links.c.source_account_ref, links.c.source_store_id, links.c.source_item_id)
+    )
+
+
+def _linked_listing_fields(row):
+    return {
+        "msku": row["listing_msku"],
+        "brand": row["listing_brand"],
+        "salePrice": str(row["listing_sale_price"])
+        if row["listing_sale_price"] is not None
+        else None,
+        "saleCurrency": row["listing_sale_currency"],
+        "strikePrice": str(row["listing_strike_price"])
+        if row["listing_strike_price"] is not None
+        else None,
+        "strikeCurrency": row["listing_strike_currency"],
+    }
 
 
 def read_catalog(
@@ -82,6 +229,7 @@ def read_catalog(
     stock_filter=(),
     status="all",
     description_filter=(),
+    link_status="all",
     sort_key="listedAt",
     sort_order="descend",
 ):
@@ -95,6 +243,21 @@ def read_catalog(
     )
     base = products.join(store, products.c.store_id == store.c.id)
     conditions = []
+    if link_status not in {"all", "linked", "unlinked"}:
+        fail("WOO_LINK_STATUS_INVALID")
+    if link_status != "all":
+        # Match exactly the same joined identities returned in each row's sources.
+        # EXISTS avoids duplicating a product with several Walmart Listing links.
+        has_link = sa.exists(
+            sa.select(1)
+            .select_from(links.join(wm, identity))
+            .where(
+                links.c.woo_store_id == products.c.store_id,
+                links.c.woo_product_id == products.c.woo_product_id,
+            )
+            .correlate(products)
+        )
+        conditions.append(has_link if link_status == "linked" else ~has_link)
     if stores_filter:
         conditions.append(products.c.store_id.in_(stores_filter))
     if stock_filter:
@@ -150,8 +313,7 @@ def read_catalog(
                 )
             )
         conditions.append(sa.or_(*choices))
-    # Match the rendered five-point count: actual nonempty list items are derived from HTML,
-    # never from the long description. Use the same parser for description-specific filtering.
+    # Use the same evidence parser for description filtering and rendered count.
     statuses = ("publish", "draft", "pending", "private")
 
     def status_condition(value):
@@ -166,12 +328,14 @@ def read_catalog(
         if description_filter and set(description_filter) != {"complete", "unconfirmed"}:
             accepted = []
             for r in session.execute(
-                sa.select(products.c.id, products.c.short_description)
+                sa.select(products.c.id, products.c.short_description, products.c.description)
                 .select_from(base)
                 .where(*conditions)
             ):
                 if (
-                    "complete" if len(bullets(r.short_description)) == 5 else "unconfirmed"
+                    "complete"
+                    if len(product_descriptions(r.short_description, r.description)[0]) == 5
+                    else "unconfirmed"
                 ) in description_filter:
                     accepted.append(r.id)
             conditions.append(products.c.id.in_(accepted))
@@ -198,6 +362,7 @@ def read_catalog(
             "price": products.c.price,
             "brand": sa.cast(products.c.brands, sa.Text),
             "listedAt": products.c.published_at,
+            "createdAt": products.c.source_created_at,
             "status": products.c.publish_status,
         }.get(sort_key, products.c.source_created_at)
         ordering = (sort.asc() if sort_order == "ascend" else sort.desc()).nulls_last()
@@ -221,26 +386,11 @@ def read_catalog(
         )
         ids = [(r["store_id"], r["woo_product_id"]) for r in rows]
         linked = (
-            session.execute(
-                sa.select(
-                    links.c.woo_store_id,
-                    links.c.woo_product_id,
-                    links.c.source_account_ref,
-                    links.c.source_store_id,
-                    links.c.source_item_id,
-                    wm.c.store_name,
-                )
-                .select_from(links.join(wm, identity))
-                .where(sa.tuple_(links.c.woo_store_id, links.c.woo_product_id).in_(ids))
-                .order_by(
-                    links.c.source_account_ref, links.c.source_store_id, links.c.source_item_id
-                )
-            )
-            .mappings()
-            .all()
+            session.execute(_linked_listing_statement(ids, wm, identity)).mappings().all()
             if ids
             else []
         )
+        reason_candidates = _woo_reason_candidates(session, rows, linked)
         stores = [
             dict(value=str(r.id), label=r.name)
             for r in session.execute(sa.select(store.c.id, store.c.name).order_by(store.c.name))
@@ -273,6 +423,7 @@ def read_catalog(
                 "storeId": row["source_store_id"],
                 "itemId": row["source_item_id"],
                 "storeName": row["store_name"] or row["source_store_id"],
+                **_linked_listing_fields(row),
                 "url": "https://www.walmart.com/ip/" + row["source_item_id"]
                 if row["source_item_id"].isascii() and row["source_item_id"].isdigit()
                 else "",
@@ -291,8 +442,8 @@ def read_catalog(
                 brands=[x["name"] for x in (row["brands"] or []) if x.get("name")],
                 images=len(images),
                 imageUrl=images[0] if images else None,
-                points=bullets(row["short_description"]),
-                descriptionLength=len(row["description"] or ""),
+                **description_payload(row["short_description"], row["description"]),
+                manageStock=row["manage_stock"],
                 stockStatus=row["stock_status"] or "unknown",
                 stockQuantity=row["stock_quantity"],
                 price=str(row["price"]) if row["price"] is not None else "",
@@ -303,6 +454,11 @@ def read_catalog(
                 status=row["publish_status"] or "unknown",
                 url=row["permalink"] or "",
                 lastSyncedAt=row["last_synced_at"].isoformat(),
+                linkReason=_woo_link_reason(
+                    row,
+                    grouped.get((row["store_id"], row["woo_product_id"]), []),
+                    reason_candidates,
+                ),
                 sources=grouped.get((row["store_id"], row["woo_product_id"]), []),
             )
         )
@@ -637,3 +793,15 @@ def read_sync_stores():
             {"value": "woo:" + str(r.id), "label": r.name}
             for r in session.execute(sa.select(store.c.id, store.c.name).order_by(store.c.name))
         ]
+
+
+def read_product_description(store_id: UUID, product_id: int):
+    with get_session_factory()() as session:
+        row = session.execute(
+            sa.select(products.c.short_description, products.c.description).where(
+                products.c.store_id == store_id, products.c.woo_product_id == product_id
+            )
+        ).one_or_none()
+        if row is None:
+            fail("WOO_PRODUCT_NOT_FOUND", 404)
+        return description_payload(row.short_description, row.description, preview=False)

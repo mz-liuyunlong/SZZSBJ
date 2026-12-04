@@ -1,7 +1,7 @@
 """Add isolated automation storage; runtime and outbound remain disabled.
 
-Revision ID: 20261201_0107_automation_engine_storage
-Revises: 20261201_0106_walmart_sem_ads
+Revision ID: 20261204_0110_automation_engine_storage
+Revises: 20261204_0109_domestic_bags_per_box_limit
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from alembic import op
 
-revision: str = "20261201_0107_automation_engine_storage"
-down_revision: str | Sequence[str] | None = "20261201_0106_walmart_sem_ads"
+revision: str = "20261204_0110_automation_engine_storage"
+down_revision: str | Sequence[str] | None = "20261204_0109_domestic_bags_per_box_limit"
 branch_labels = None
 depends_on = None
 
@@ -880,7 +880,7 @@ def downgrade() -> None:
         op.drop_table(name)
     op.execute("DROP FUNCTION IF EXISTS automation_reject_version_mutation()")
     # 0038 imports the current permission catalog when upgrading an empty DB.
-    # We cannot distinguish those rows from 0107-created rows on downgrade;
+    # We cannot distinguish those rows from 0110-created rows on downgrade;
     # preserve all eight inactive-for-roles definitions rather than delete an
     # earlier migration's data. They remain unassigned to existing roles.
 

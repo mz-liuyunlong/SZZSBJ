@@ -129,6 +129,8 @@ features/pmc-purchase/data/probe_20260915/  probe_20260917/                真�
 
 ## 9. 调度决策
 
+2026-11-04 更新（Rocky 确认）：采购计划 / 采购单 / 采购入库三项可由任务中心定时、立即同步、重试或补历史数据执行（补历史数据单次窗口 ≤90 天，更长按段补），上线时定时默认关闭，由 Rocky 在任务中心打开。运行未带日期时按上海日期取最近 7 天（含今天，按更新时间）。任一项同步成功后自动执行 ODS→DWD 发布和 DWD→DWS 刷新（与 `publish_pmc_purchase_dwd.py`、`refresh_pmc_purchase_dws.py` 同一服务），失败不影响同步结果、看板保留上一状态，结果记在触发运行的事件里。下面原文保留作历史。
+
 - 每日一次增量（`update_time` 近 90 天，按 30 天分段）；首启一次性 12 个月回填（约 1.5k 计划 / 1.2k 采购单 / 1.1k 收货单，各 ≤3 页/段）。
 - token_bucket_capacity=1，串行调用；`purchaseOrderList` 以"返回行数 < length"终止分页。
 - 生产调度默认 `schedule_enabled=false`，需单独书面授权。

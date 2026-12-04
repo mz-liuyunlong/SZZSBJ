@@ -61,6 +61,20 @@ describe("buildRolePermissionCatalog", () => {
       "action:settings:user-management:assign-role",
     )).toBe(true);
   });
+
+  it("never offers the super-admin-only exchange-rate and SEM pages to roles", () => {
+    const semPage = (key: string, name: string) => ({ page_key: key, name, permission_key: key === "ads_sem" ? "page:ads:sem:view" : "page:finance:fx-rates:view", sort_order: 10, actions: [], fields: [] });
+    const catalog = buildRolePermissionCatalog({
+      version: "2",
+      modules: [
+        { module_key: "ads", name: "广告", sort_order: 10, pages: [semPage("ads_sem", "SEM")] },
+        { module_key: "finance", name: "财务", sort_order: 20, pages: [semPage("finance_fx_rates", "汇率")] },
+      ],
+    });
+    const offered = catalog.pagePermissionGroups.flatMap((group) => group.items);
+    expect(offered).not.toContain("page:ads:sem:view");
+    expect(offered).not.toContain("page:finance:fx-rates:view");
+  });
 });
 
 describe("normalizeRoleDataScopes", () => {

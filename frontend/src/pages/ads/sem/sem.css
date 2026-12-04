@@ -1,0 +1,23 @@
+/* 广告 → SEM 两页的局部样式；颜色、字号走 antd token，不另起主题。 */
+
+/* 本地布局变量：搜索框宽度（没有对应的语义 token，筛选条里放三个搜索框需要固定宽度才不挤） */
+.ads-sem__search {
+  width: 200px;
+}
+
+.ads-sem__sub {
+  font-size: var(--ant-font-size-sm, 12px);
+}
+
+.ads-sem__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ant-margin-xs, 8px);
+  margin-bottom: var(--ant-margin-xs, 8px);
+}
+
+/* 差额不为 0 标红：公共 .report-table-metric 写死了文字颜色，这里在本页把差额里的金额改成错误色 */
+.ads-sem__diff .report-table-metric {
+  color: var(--ant-color-error, #ff4d4f);
+  font-weight: 600;
+}

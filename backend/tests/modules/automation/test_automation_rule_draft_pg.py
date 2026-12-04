@@ -25,7 +25,7 @@ from app.modules.automation.rule_draft_repository import (
 )
 
 ROOT = Path(__file__).resolve().parents[4]
-REVISION = "20261201_0107_automation_engine_storage"
+REVISION = "20261204_0110_automation_engine_storage"
 
 
 def _synthetic_rule() -> dict:

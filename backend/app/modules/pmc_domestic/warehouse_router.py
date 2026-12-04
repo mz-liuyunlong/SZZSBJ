@@ -8,14 +8,20 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission
+from app.core.permissions import has_permission, require_any_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
+from app.modules.pmc_domestic.packing_fee import MANAGE_PERMISSION, PackingMaterialService
 from app.modules.pmc_domestic.warehouse_overpack import current_board_publication
 from app.modules.pmc_domestic.warehouse_schemas import (
     BoxesCommand,
     CustomsCommand,
     DoneCommand,
+    LaborRateCreate,
+    MaterialActiveUpdate,
+    MaterialCreate,
+    MaterialPriceCreate,
+    MaterialsRead,
     NoteCommand,
     ReboxCommand,
     SupplementalInboundCommand,
@@ -51,10 +57,12 @@ Notes = Annotated[
     Principal,
     Depends(require_permission("action:pmc:domestic-warehouse-board:packing-note")),
 ]
+# 耗材清单 writes. require_any_permission checks this key itself: the request policy maps
+# every /api/pmc/domestic path without its own rule to the page view permission.
+Materials = Annotated[Principal, Depends(require_any_permission(MANAGE_PERMISSION))]
 ERRORS = {code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422, 500)}
 META = {
     "source": "new_system_postgresql",
-    "local_verification_only": True,
     "arrival_date_rule": "inbound_date",
     "shipment_status": "not_connected",
 }
@@ -308,3 +316,60 @@ def supplemental_sync(
         ),
         meta=META,
     )
+
+
+@router.get("/materials", response_model=SuccessEnvelope[MaterialsRead, dict], responses=ERRORS)
+def materials(request: Request, session: DB, viewer: Read):
+    """耗材清单（纸箱 / 快递袋 / 打包单价）。Everyone who can see the page can read it."""
+    data = PackingMaterialService(session).read(has_permission(viewer, MANAGE_PERMISSION))
+    return success_response(request, data=data, meta=META)
+
+
+@router.post("/materials", response_model=SuccessEnvelope[MaterialsRead, dict], responses=ERRORS)
+def create_material(request: Request, body: MaterialCreate, session: DB, _: Read, actor: Materials):
+    svc = PackingMaterialService(session)
+    svc.create(body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)
+
+
+@router.post(
+    "/materials/{ident}/prices",
+    response_model=SuccessEnvelope[MaterialsRead, dict],
+    responses=ERRORS,
+)
+def add_material_price(
+    request: Request,
+    ident: UUID,
+    body: MaterialPriceCreate,
+    session: DB,
+    _: Read,
+    actor: Materials,
+):
+    svc = PackingMaterialService(session)
+    svc.add_price(ident, body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)
+
+
+@router.post(
+    "/materials/{ident}/active",
+    response_model=SuccessEnvelope[MaterialsRead, dict],
+    responses=ERRORS,
+)
+def set_material_active(
+    request: Request,
+    ident: UUID,
+    body: MaterialActiveUpdate,
+    session: DB,
+    _: Read,
+    actor: Materials,
+):
+    svc = PackingMaterialService(session)
+    svc.set_active(ident, body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)
+
+
+@router.post("/labor-rates", response_model=SuccessEnvelope[MaterialsRead, dict], responses=ERRORS)
+def add_labor_rate(request: Request, body: LaborRateCreate, session: DB, _: Read, actor: Materials):
+    svc = PackingMaterialService(session)
+    svc.add_labor_rate(body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)

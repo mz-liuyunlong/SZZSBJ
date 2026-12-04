@@ -108,14 +108,24 @@ def _local_settings(session: Session, row: PurchaseApplication):
     return settings
 
 
-def _read_verified_payload(session: Session, row: PurchaseApplication, store_id: str, qty: int):
+def _read_verified_payload(
+    session: Session, row: PurchaseApplication, store_id: str, qty: int, *, replenishment=False
+):
     # Use a separate protected source when explicitly configured. Otherwise read
     # the same authoritative server database using the already locked session.
     # Never redirect a write to the read source or invent a fallback account.
     if os.getenv("NEW_PRODUCTS_READ_DATABASE_URL", "").strip():
         with contextmanager(get_new_product_read_session)() as source:
-            return _build_verified_payload(source, row, store_id, qty)
-    return _build_verified_payload(session, row, store_id, qty)
+            return (
+                _build_verified_payload(source, row, store_id, qty, replenishment=True)
+                if replenishment
+                else _build_verified_payload(source, row, store_id, qty)
+            )
+    return (
+        _build_verified_payload(session, row, store_id, qty, replenishment=True)
+        if replenishment
+        else _build_verified_payload(session, row, store_id, qty)
+    )
 
 
 def _verify_credential_account(refs: set[str], account: str) -> None:
@@ -126,7 +136,9 @@ def _verify_credential_account(refs: set[str], account: str) -> None:
         fail("NP_LX_CREDENTIAL_ACCOUNT_UNCONFIRMED", "领星密钥账号与采购申请账号不一致", 403)
 
 
-def _build_verified_payload(source: Session, row: PurchaseApplication, store_id: str, qty: int):
+def _build_verified_payload(
+    source: Session, row: PurchaseApplication, store_id: str, qty: int, *, replenishment=False
+):
     # Reuse the single configured Lingxing purchase-plan reader account context.
     # Never choose a default from several account references.
     refs = set(
@@ -155,7 +167,14 @@ def _build_verified_payload(source: Session, row: PurchaseApplication, store_id:
         fail("NP_LX_LISTING_MISSING", "Original Listing is missing; cannot resolve SKU/GTIN", 422)
     snapshot = row.score_snapshot if isinstance(row.score_snapshot, dict) else {}
     evaluation = snapshot.get("evaluation")
-    if not isinstance(evaluation, dict) or evaluation.get("grade") not in ("S", "A", "B", "C"):
+    if replenishment and (
+        snapshot.get("purchase_kind") != "replenishment"
+        or snapshot.get("tracking_result") != "打品成功"
+    ):
+        fail("NP_LX_REPLENISHMENT_BLOCKED", "后续补货缺少已确认打品成功证据", 422)
+    if not replenishment and (
+        not isinstance(evaluation, dict) or evaluation.get("grade") not in ("S", "A", "B", "C")
+    ):
         fail(
             "NP_LX_GRADE_BLOCKED",
             "Only confirmed S/A/B/C purchase applications can be written",
@@ -240,12 +259,22 @@ def _preflight_purchase_auth(settings) -> None:
 
 
 def create_and_record_local_plan(
-    session: Session, row: PurchaseApplication, actor: str, store_id: str, qty: int
+    session: Session,
+    row: PurchaseApplication,
+    actor: str,
+    store_id: str,
+    qty: int,
+    *,
+    replenishment_reload=None,
 ) -> dict:
     """Caller must already hold the purchase-application row lock."""
     settings = _local_settings(session, row)
     ensure_no_attempt(session, row)
-    payload = _read_verified_payload(session, row, store_id, qty)
+    payload = (
+        _read_verified_payload(session, row, store_id, qty, replenishment=True)
+        if replenishment_reload is not None
+        else _read_verified_payload(session, row, store_id, qty)
+    )
     try:
         validate_transport(settings, payload)
     except ValueError:
@@ -298,14 +327,18 @@ def create_and_record_local_plan(
         },
     )
     session.commit()
-    locked = session.scalar(
-        select(PurchaseApplication)
-        .where(
-            PurchaseApplication.id == row.id,
-            PurchaseApplication.source_account_ref == row.source_account_ref,
+    locked = (
+        replenishment_reload()
+        if replenishment_reload is not None
+        else session.scalar(
+            select(PurchaseApplication)
+            .where(
+                PurchaseApplication.id == row.id,
+                PurchaseApplication.source_account_ref == row.source_account_ref,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        .with_for_update()
-        .execution_options(populate_existing=True)
     )
     if locked is None or locked.status != "submitted" or locked.version != expected_version:
         fail(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -298,6 +299,26 @@ def test_shipment_with_valid_detail_and_non_wfs_carrier_auto_passes() -> None:
     assert line.content_hash == content_hash(line)
 
 
+def test_zero_head_stock_price_with_firstlet_cost_auto_passes() -> None:
+    """非 WFS 物流商的货件：头程单价为 0、头程全在头程运费里。
+
+    四项之和 = 单位成本 → 明细完整（Rocky 2026-12-02）。
+    """
+    lookups = DictLookups()
+    lookups.flows = [flow()]
+    lookups.details[(CODE, MSKU)] = detail(
+        head_stock_price=Decimal("0"),
+        per_firstlet_cost=Decimal("3.50"),
+        wfs_stock_price=Decimal("6.50"),
+    )
+    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "合成物流商")
+    line = compute(sale_rows(), lookups)
+    assert line.reasons == []
+    assert line.auto_passed is True
+    assert (line.purchase_cny, line.head_cny) == (Decimal("3.0000"), Decimal("3.5000"))
+    assert line.cost_total_cny == Decimal("6.5000")
+
+
 @pytest.mark.parametrize(
     ("header", "cfg", "way"),
     [
@@ -329,6 +350,9 @@ def test_wfs_carrier_shipment_is_pending(
     [
         {"purchase_price": None},
         {"purchase_price": Decimal("0")},
+        {"head_stock_price": Decimal("-0.01"), "wfs_stock_price": Decimal("4.99")},
+        {"per_firstlet_cost": Decimal("0"), "wfs_stock_price": Decimal("4.50")},
+        {"head_stock_price": None},
         {"per_tax": Decimal("-1")},
         {"wfs_stock_price": Decimal("6.60")},
         {"currency_code": "USD"},
@@ -430,6 +454,37 @@ def test_seller_fulfilled_prefills_last_leg_from_outbound_in_usd() -> None:
     assert line.cost_sources[0]["last_leg_prefill_cny"] == "15.1200"  # 单价
     assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
     assert line.auto_passed is False
+
+
+def test_seller_outbound_found_by_purchase_order_no() -> None:
+    """领星出库单的平台单号是沃尔玛采购单号（PO），不是客户订单号（Rocky 2026-12-03）。"""
+    purchase = "800000000000000001"
+    lookups = DictLookups()
+    lookups.flows = [flow(qty=2)]
+    lookups.details[(CODE, MSKU)] = detail()
+    lookups.headers[CODE] = ShipmentHeader(CODE, "6899", "WFS")
+    lookups.outbound[purchase] = [outbound("WO1", (MSKU, 2, "4.20"), fee="4.20", currency="USD")]
+    rows = [replace(r, purchase_order_no=purchase) for r in sale_rows(SELLER, qty=2)]
+    line = compute(rows, lookups)
+    assert line.last_leg_cny == Decimal("30.2400")
+    assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
+    # 录入范围仍按客户订单号
+    assert line.cost_sources[0]["scope_ref"] == f"order:{ORDER}"
+
+
+def test_seller_same_outbound_under_both_numbers_counts_once() -> None:
+    purchase = "800000000000000001"
+    lookups = DictLookups()
+    lookups.flows = [flow(qty=2)]
+    lookups.details[(CODE, MSKU)] = detail()
+    lookups.headers[CODE] = ShipmentHeader(CODE, "6899", "WFS")
+    same = [outbound("WO1", (MSKU, 2, "4.20"), fee="4.20", currency="USD")]
+    lookups.outbound[ORDER] = same
+    lookups.outbound[purchase] = same
+    rows = [replace(r, purchase_order_no=purchase) for r in sale_rows(SELLER, qty=2)]
+    line = compute(rows, lookups)
+    assert line.last_leg_cny == Decimal("30.2400")  # 不翻倍
+    assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
 
 
 def test_seller_two_goods_one_outbound_each_gets_only_its_own_freight() -> None:

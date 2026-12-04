@@ -24,6 +24,9 @@ from app.modules.integration_sync.models import (
     LingxingProductInfoBatchItem,
     utc_now,
 )
+from app.modules.integration_sync.pmc_domestic_catalog import (
+    PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY,
+)
 from app.modules.integration_sync.pmc_purchase_catalog import (
     PMC_PURCHASE_SPECS_BY_INTERFACE_KEY,
 )
@@ -646,10 +649,20 @@ class IntegrationSyncService:
             and interface.endpoint_path == WALMART_SEM_SYNC_SPEC.endpoint_path
             and interface.handler_key == WALMART_SEM_SYNC_SPEC.handler_key
         )
+        domestic_spec = PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY.get(interface.interface_key)
+        is_pmc_domestic = (
+            domestic_spec is not None
+            and interface.provider == "lingxing"
+            and interface.method == "POST"
+            and interface.endpoint_path == domestic_spec.endpoint_path
+            and interface.request_kind == domestic_spec.request_kind
+            and interface.handler_key == domestic_spec.handler_key
+        )
         if productlist_only and not (
             is_productlist
             or is_productinfo
             or is_pmc_purchase
+            or is_pmc_domestic
             or is_data_pages
             or is_finance_approval
             or is_fx
@@ -660,8 +673,9 @@ class IntegrationSyncService:
             or is_walmart_sem
         ):
             raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
-        if is_pmc_purchase and (trigger is not TriggerType.MANUAL or config.schedule_enabled):
-            raise ApiError(code=SYNC_PRODUCTLIST_MANUAL_ONLY, status_code=409)
+        # PMC purchase and domestic feeds run from the task center with every trigger
+        # (manual, schedule, retry, backfill; Rocky 2026-11-04). The handler fills a rolling
+        # window when a run carries none and keeps the per-run window cap.
         if is_productinfo and trigger is TriggerType.BACKFILL:
             raise ApiError(
                 code=SYNC_PRODUCTINFO_BACKFILL_NOT_SUPPORTED,

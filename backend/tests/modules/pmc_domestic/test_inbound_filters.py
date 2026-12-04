@@ -89,6 +89,7 @@ def test_options_cover_all_current_rows_and_exclude_wrong_scope_and_ambiguous_ow
     ]
     assert [x.value for x in data.owners] == ["0001", "0002"]
     assert [x.label for x in data.owners] == ["同名负责人", "同名负责人"]
+    assert [x.model_dump() for x in data.warehouses] == [{"value": "WH1", "label": "惠州仓库"}]
     assert service.list(InboundQuery(page_size=1), SCOPE)[0].total == 53
     assert len(data.owners) == 2  # SKU53 is outside the first page, but its owner is available.
     assert {s.value for s in data.statuses} == {

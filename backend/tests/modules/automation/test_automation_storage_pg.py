@@ -30,7 +30,7 @@ from app.modules.automation.settings_repository import (
 )
 
 BACKEND = Path(__file__).resolve().parents[3]
-REVISION = "20261201_0107_automation_engine_storage"
+REVISION = "20261204_0110_automation_engine_storage"
 
 
 def _business_columns(conn: Connection) -> list[tuple[str, str, str, str]]:
@@ -259,7 +259,7 @@ def test_isolated_automation_storage_and_downgrade_guards() -> None:
         assert empty.returncode == 0, empty.stderr[-1000:]
         with engine.connect() as conn:
             assert conn.scalar(text("select version_num from alembic_version")) == (
-                "20261201_0106_walmart_sem_ads"
+                "20261204_0109_domestic_bags_per_box_limit"
             )
             assert _business_columns(conn) == business_columns_before
             assert (

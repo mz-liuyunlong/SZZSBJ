@@ -159,7 +159,7 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
-      page('products', 'woocommerce_product_management', 'WooCommerce产品管理', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
+      page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
         status: 'testing', readOnly: true, migrationMode: 'native',
         viewPermissionKey: 'page:products:clearance-center:view',
@@ -188,6 +188,7 @@ export const navigation: NavigationGroup[] = [
     key: 'ads',
     title: '广告',
     icon: createElement(SoundOutlined, { 'aria-hidden': true }),
+    sidebarSections: [{ key: 'ads-sem', title: 'SEM' }],
     children: [
       page('ads', 'overview', '广告总览', '/ads/overview'),
       page('ads', 'campaigns', '广告活动', '/ads/campaigns'),
@@ -198,6 +199,14 @@ export const navigation: NavigationGroup[] = [
       page('ads', 'ai_optimization_log', 'AI优化记录', '/ads/ai-optimization-log'),
       page('ads', 'bid_adjustment_log', '调价记录', '/ads/bid-adjustment-log'),
       page('ads', 'operation_log', '操作日志', '/ads/operation-log'),
+      // 2026-12-01 Rocky：广告 → SEM 分组两页（PR-SEM-2），只读 /api/ads/sem。
+      // 用自己的权限点 page:ads:sem:view，暂时不分配给任何角色，只有超管（*）能看到入口和打开页面（同资金 汇率）。
+      page('ads', 'sem_campaigns', 'SEM 广告活动', '/ads/sem/campaigns', {
+        sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem:view',
+      }),
+      page('ads', 'sem_billing', 'SEM 账单', '/ads/sem/billing', {
+        sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem:view',
+      }),
     ],
   },
   {
@@ -330,7 +339,7 @@ export const navigation: NavigationGroup[] = [
         sidebarSection: 'pmc-domestic', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:domestic-warehouse-board:view',
       }),
-      page('pmc', 'packing_warehouse', '打包单（仓库）', '/pmc/domestic/packing-warehouse', {
+      page('pmc', 'packing_warehouse', '仓库打包', '/pmc/domestic/packing-warehouse', {
         sidebarSection: 'pmc-domestic', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:domestic-warehouse-board:view',
       }),

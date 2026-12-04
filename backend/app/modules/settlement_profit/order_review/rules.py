@@ -366,7 +366,13 @@ class _Segment:
 
 
 def _four_valid(detail: ShipmentDetail) -> tuple[bool, Decimal | None, Decimal | None]:
-    """四项齐全、前三项 > 0、税 ≥ 0、之和 = 单位成本、币种 CNY、物流方式非空。"""
+    """发货单明细是否完整。
+
+    四项齐全；采购价 > 0、头程单价 ≥ 0、头程运费 > 0、税 ≥ 0；
+    四项之和 = 单位成本；币种 CNY；物流方式非空。
+    头程单价可以为 0（Rocky 2026-12-02）：领星对非 WFS 物流商的货件
+    把头程全部记在头程运费里，头程单价固定为 0，四项之和仍等于单位成本。
+    """
     values = (
         detail.purchase_price,
         detail.head_stock_price,
@@ -378,7 +384,7 @@ def _four_valid(detail: ShipmentDetail) -> tuple[bool, Decimal | None, Decimal |
     purchase, head_stock, firstlet, tax = (money(v) for v in values)
     assert purchase is not None and head_stock is not None and firstlet is not None
     assert tax is not None
-    if purchase <= 0 or head_stock <= 0 or firstlet <= 0 or tax < 0:
+    if purchase <= 0 or head_stock < 0 or firstlet <= 0 or tax < 0:
         return False, None, None
     total = money(purchase + head_stock + firstlet + tax)
     if total != money(detail.wfs_stock_price):
@@ -685,7 +691,8 @@ def _sale_cost(
     else:
         line.last_leg_cny = None
     parts = [line.purchase_cny, line.head_cny] + ([line.last_leg_cny] if seller else [])
-    line.cost_total_cny = None if any(p is None for p in parts) else money(sum(parts, ZERO))
+    present = [p for p in parts if p is not None]
+    line.cost_total_cny = money(sum(present, ZERO)) if len(present) == len(parts) else None
     if line.msku is None:
         line.msku = next((s.msku for s in segments if s.msku), None)
     if seller:
@@ -698,6 +705,24 @@ def _sale_cost(
         and all(not s.reasons for s in segments)
         and covered >= sold
     )
+
+
+def _outbounds_of(group: OrderGroup, lookups: Lookups) -> list[OutboundOrder]:
+    """该订单的销售出库单：客户订单号、采购单号（PO）两个号都查，按出库单号去重。
+
+    领星销售出库单的平台单号存的常常是沃尔玛采购单号（1291…），客户订单号（2000…）
+    在领星是参考号；只按客户订单号查会找不到出库单（Rocky 2026-12-03，生产 35 / 55 行）。
+    """
+    order_nos = dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n)
+    seen: set[str] = set()
+    found: list[OutboundOrder] = []
+    for order_no in order_nos:
+        for outbound in lookups.outbound_orders(order_no):
+            if outbound.outbound_order_no in seen:
+                continue
+            seen.add(outbound.outbound_order_no)
+            found.append(outbound)
+    return found
 
 
 def _seller_last_leg(
@@ -713,7 +738,7 @@ def _seller_last_leg(
         return
     msku = line.msku or next((s.msku for s in segments if s.msku), None)
     unit, total, outbounds, note = _msku_freight(
-        msku, lookups.outbound_orders(group.order_no), line.report_date, lookups
+        msku, _outbounds_of(group, lookups), line.report_date, lookups
     )
     scope = f"{ORDER_SCOPE_PREFIX}{group.order_no}"
     for segment in segments:

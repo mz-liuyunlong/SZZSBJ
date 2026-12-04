@@ -11,6 +11,7 @@ export type DailySalesDatePreset = "today" | "week" | "month" | "year" | "custom
 
 export interface DailySalesRow {
   id: string;
+  pictureUrl?: string | null;
   date: string;
   store: string;
   storeId?: string;
