@@ -134,6 +134,7 @@ def build_relation_registry(catalog: CatalogSnapshot) -> RelationRegistry:
                 or contract.role_key != role.role_key
                 or set(contract.scope_fields) != set(source.scope_fields)
                 or len(contract.scope_fields) != len(source.scope_fields)
+                or role.permission_ref not in descriptor.permission_refs
             ):
                 raise ContractError("RESOLVER_SCOPE_OR_ROLE_MISMATCH")
             resolver_refs.add((source_key, version, role.role_key, descriptor.version))

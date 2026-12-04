@@ -84,7 +84,9 @@ def _snapshot(
     )
 
 
-def _resolver(*, version=1, source_version=1, scope_fields=None, role_key="owner"):
+def _resolver(
+    *, version=1, source_version=1, scope_fields=None, role_key="owner", permissions=None
+):
     return ExtensionDescriptor.model_validate(
         {
             "kind": "recipient_resolver",
@@ -93,6 +95,7 @@ def _resolver(*, version=1, source_version=1, scope_fields=None, role_key="owner
             "schema_version": 1,
             "owner_ref": "fixture-owner",
             "approval_ref": "fixture-approval",
+            "permission_refs": ["fixture-read"] if permissions is None else permissions,
             "config_schema": {},
             "input_contract": {
                 "source_ref": {"key": "synthetic.root", "version": source_version},
@@ -134,6 +137,7 @@ def test_approved_recipient_resolver_requires_exact_source_role_scope_and_versio
         ([_resolver(source_version=2)], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
         ([_resolver(scope_fields=["other_scope"])], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
         ([_resolver(role_key="other")], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
+        ([_resolver(permissions=[])], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
         ([_resolver(), _resolver(version=2)], "RESOLVER_VERSION_AMBIGUOUS_OR_MISSING"),
     ],
 )
