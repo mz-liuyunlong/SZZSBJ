@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from app.modules.automation.catalog import build_catalog_snapshot
-from app.modules.automation.contracts import ContractError
+from app.modules.automation.contracts import ContractError, ExtensionDescriptor
 from app.modules.automation.manifest import SourceManifest
 from app.modules.automation.relation_registry import build_relation_registry
 
@@ -36,7 +36,7 @@ def _relationship(cardinality="1:1"):
     }
 
 
-def _source(key, *, identity="item_id", relationship=None, extra_fields=()):
+def _source(key, *, identity="item_id", relationship=None, extra_fields=(), roles=()):
     fields = [
         _field("item_id"),
         _field("tenant_id"),
@@ -62,23 +62,89 @@ def _source(key, *, identity="item_id", relationship=None, extra_fields=()):
             "as_of": "as_of",
             "fields": fields,
             "relationships": [relationship] if relationship else [],
+            "recipient_roles": list(roles),
             "freshness": {"max_age_seconds": 3600, "timezone": "UTC"},
             "approval_ref": "fixture-approval",
         }
     )
 
 
-def _snapshot(relation=None, *, target_identity="item_id", target_fields=()):
+def _snapshot(
+    relation=None, *, target_identity="item_id", target_fields=(), roles=(), descriptors=()
+):
     return build_catalog_snapshot(
-        [],
+        descriptors,
         [
-            _source("synthetic.root", relationship=relation),
+            _source("synthetic.root", relationship=relation, roles=roles),
             _source("synthetic.target", identity=target_identity, extra_fields=target_fields),
         ],
-        implementation_allowlist={},
+        implementation_allowlist={"recipient_resolver": frozenset({"fixture.resolver"})},
         adapter_allowlist=frozenset({"fixture.root", "fixture.target"}),
         verify_approval=lambda _entry: True,  # Synthetic test double only.
     )
+
+
+def _resolver(*, version=1, source_version=1, scope_fields=None, role_key="owner"):
+    return ExtensionDescriptor.model_validate(
+        {
+            "kind": "recipient_resolver",
+            "key": "synthetic.owner_resolver",
+            "version": version,
+            "schema_version": 1,
+            "owner_ref": "fixture-owner",
+            "approval_ref": "fixture-approval",
+            "config_schema": {},
+            "input_contract": {
+                "source_ref": {"key": "synthetic.root", "version": source_version},
+                "role_key": role_key,
+                "scope_fields": scope_fields or ["tenant_id"],
+                "output_identity": "internal_employee_id",
+                "max_recipients": 10,
+            },
+            "output_contract": {"type": "internal_employee_ids"},
+            "compatibility": "compatible",
+            "implementation_ref": "fixture.resolver",
+            "lifecycle": "approved",
+        }
+    )
+
+
+def test_approved_recipient_resolver_requires_exact_source_role_scope_and_version():
+    role = {
+        "role_key": "owner",
+        "resolver_key": "synthetic.owner_resolver",
+        "permission_ref": "fixture-read",
+    }
+    snapshot = _snapshot(roles=[role], descriptors=[_resolver()])
+    registry = build_relation_registry(snapshot)
+    assert registry.resolver("synthetic.root", 1, "owner", 1).max_recipients == 10
+    with pytest.raises(ContractError, match="RESOLVER_NOT_READY"):
+        registry.resolver("synthetic.root", 1, "owner", 2)
+    snapshot.extensions[("recipient_resolver", "synthetic.owner_resolver", 1)].input_contract[
+        "max_recipients"
+    ] = 99
+    with pytest.raises(ContractError, match="CATALOG_SNAPSHOT_MUTATED"):
+        registry.resolver("synthetic.root", 1, "owner", 1)
+
+
+@pytest.mark.parametrize(
+    "descriptors,error",
+    [
+        ([], "RESOLVER_VERSION_AMBIGUOUS_OR_MISSING"),
+        ([_resolver(source_version=2)], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
+        ([_resolver(scope_fields=["other_scope"])], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
+        ([_resolver(role_key="other")], "RESOLVER_SCOPE_OR_ROLE_MISMATCH"),
+        ([_resolver(), _resolver(version=2)], "RESOLVER_VERSION_AMBIGUOUS_OR_MISSING"),
+    ],
+)
+def test_resolver_must_not_claim_unapproved_or_ambiguous_scope(descriptors, error):
+    role = {
+        "role_key": "owner",
+        "resolver_key": "synthetic.owner_resolver",
+        "permission_ref": "fixture-read",
+    }
+    with pytest.raises(ContractError, match=error):
+        build_relation_registry(_snapshot(roles=[role], descriptors=descriptors))
 
 
 def test_exact_approved_relation_can_be_loaded_and_mutation_is_detected():
