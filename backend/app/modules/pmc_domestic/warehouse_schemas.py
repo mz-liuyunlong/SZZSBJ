@@ -48,7 +48,14 @@ class WarehouseQuery(WarehouseFilter):
 
 
 class BoxLineInput(Strict):
-    box_type: Literal["A", "B", "C", "custom"]
+    """One box line. 换箱 picks a carton from 耗材清单 (sizes come from it); 原箱 types the
+    sizes. A bag is optional; one unit goes in one bag, so with a bag bags_per_box must equal
+    units_per_box (Rocky 2026-11-04). Lines saved earlier keep their stored count."""
+
+    packaging_mode: Literal["original", "replaced"]
+    carton_material_id: UUID | None = None
+    bag_material_id: UUID | None = None
+    bags_per_box: int = Field(default=0, strict=True, ge=0, le=100000)
     boxes: int = Field(strict=True, ge=1, le=9999)
     units_per_box: int = Field(strict=True, ge=1, le=100000)
     gross_weight_kg: Weight
@@ -57,15 +64,43 @@ class BoxLineInput(Strict):
     height_cm: Dimension | None = None
 
     @model_validator(mode="after")
-    def dimensions(self):
-        if self.box_type == "custom" and any(
-            v is None for v in (self.length_cm, self.width_cm, self.height_cm)
-        ):
-            raise ValueError("custom dimensions required")
+    def materials(self):
+        if self.packaging_mode == "replaced":
+            if self.carton_material_id is None:
+                raise ValueError("carton required")
+        else:
+            if self.carton_material_id is not None:
+                raise ValueError("original box takes no carton")
+            if any(v is None for v in (self.length_cm, self.width_cm, self.height_cm)):
+                raise ValueError("custom dimensions required")
+        if (self.bag_material_id is None) != (self.bags_per_box == 0):
+            raise ValueError("bag and bags_per_box go together")
+        if self.bag_material_id is not None and self.bags_per_box != self.units_per_box:
+            raise ValueError("bags_per_box must equal units_per_box (one unit per bag)")
         return self
 
+    @property
+    def box_type(self) -> str:
+        return "carton" if self.packaging_mode == "replaced" else "custom"
 
-class BoxLineRead(BoxLineInput):
+
+class BoxLineView(Strict):
+    """Stored line as read back. Lines saved before 耗材清单 keep A/B/C and no materials."""
+
+    box_type: str
+    packaging_mode: Literal["original", "replaced"] | None = None
+    carton_material_id: UUID | None = None
+    bag_material_id: UUID | None = None
+    bags_per_box: int | None = None
+    boxes: int
+    units_per_box: int
+    gross_weight_kg: Decimal
+    length_cm: Decimal | None = None
+    width_cm: Decimal | None = None
+    height_cm: Decimal | None = None
+
+
+class BoxLineRead(BoxLineView):
     id: UUID
     line_no: int
 
@@ -208,7 +243,7 @@ class NoteRead(Strict):
 
 
 class VarianceRead(Strict):
-    proposed_lines: list[BoxLineInput] | None = None
+    proposed_lines: list[BoxLineView] | None = None
     last_sync_code: str | None = None
     last_sync_gap: int | None = None
     notification_state: str | None = None
@@ -226,6 +261,26 @@ class ExtraAllocationRead(Strict):
     source_board_id: UUID
     inbound_order_sn: str
     quantity: int
+
+
+class PackingFeeRead(Strict):
+    """Computed on read (方案 2026-11-04): 包材费 + 打包单价 × 装箱件数, total to the cent.
+
+    ``total`` is None when the order is not charged (boxes saved before 耗材清单) or a price
+    is missing; ``missing`` says why. Prices are taken on ``priced_on`` (completion day, or
+    today while the order is still open)."""
+
+    total: Decimal | None
+    material_fee: Decimal | None
+    labor_fee: Decimal | None
+    packed_units: int
+    labor_unit_price: Decimal | None
+    labor_month: str
+    labor_rate_month: str | None
+    labor_estimated: bool
+    priced_on: date
+    final: bool
+    missing: list[str] = []
 
 
 class WarehouseOrderRead(Strict):
@@ -263,6 +318,7 @@ class WarehouseOrderRead(Strict):
     customs_src: str
     product_requirement: ProductRequirement
     box_set: BoxSetRead | None
+    packing_fee: PackingFeeRead | None = None
     current_note: NoteRead | None
     variance_case: VarianceRead | None = None
     extra_available: int | None = None
@@ -309,3 +365,89 @@ class WarehouseEventRead(Strict):
 class WarehouseEvents(Strict):
     items: list[WarehouseEventRead]
     total: int
+
+
+MaterialKind = Literal["carton", "bag"]
+Price = Annotated[Decimal, Field(ge=0, le=10000, max_digits=12, decimal_places=4)]
+LaborPrice = Annotated[Decimal, Field(ge=0, le=1000, max_digits=12, decimal_places=4)]
+Month = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+
+
+class MaterialPriceRead(Strict):
+    unit_price: Decimal
+    effective_from: date
+    reason: str | None
+    created_by: str
+    created_at: datetime
+
+
+class MaterialRead(Strict):
+    id: UUID
+    kind: MaterialKind
+    spec: str
+    length_cm: Decimal
+    width_cm: Decimal
+    height_cm: Decimal | None
+    color: str | None
+    is_active: bool
+    sort_no: int
+    current_price: Decimal | None
+    current_effective_from: date | None
+    prices: list[MaterialPriceRead]
+    updated_by: str
+    updated_at: datetime
+
+
+class LaborRateRead(Strict):
+    month: str
+    unit_price: Decimal
+    reason: str | None
+    created_by: str
+    created_at: datetime
+
+
+class CurrentLaborRead(Strict):
+    month: str
+    unit_price: Decimal | None
+    rate_month: str | None
+    estimated: bool
+
+
+class MaterialsRead(Strict):
+    materials: list[MaterialRead]
+    labor_rates: list[LaborRateRead]
+    labor_current: CurrentLaborRead
+    can_manage: bool = False
+
+
+class MaterialCreate(Strict):
+    kind: MaterialKind
+    length_cm: Dimension
+    width_cm: Dimension
+    height_cm: Dimension | None = None
+    color: str | None = Field(default=None, max_length=32)
+    unit_price: Price
+    effective_from: date
+    reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def shape(self):
+        if (self.kind == "carton") != (self.height_cm is not None):
+            raise ValueError("cartons have a height, bags do not")
+        return self
+
+
+class MaterialPriceCreate(Strict):
+    unit_price: Price
+    effective_from: date
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class MaterialActiveUpdate(Strict):
+    is_active: bool = Field(strict=True)
+
+
+class LaborRateCreate(Strict):
+    month: Month
+    unit_price: LaborPrice
+    reason: str | None = Field(default=None, max_length=500)

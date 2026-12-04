@@ -70,3 +70,16 @@ Registry Status: `draft; approved only after owner review and merge`
 ## PMC-PACKING-PR262-FINAL-REVIEW（2026-10-28）
 
 状态：in_review，未合并。当前分支 develop，PR #262；负责人明确要求沿用现有分支。范围：PMC 候选 Listing 资格一致、驳回后清理修改草稿、采购/库存查询范围优化及对应测试；列表审批通过/驳回入口隐藏。业务修复已推送提交 `9ddca54a5cb588b7c8d7a4b9a493ab434afd1b48` 的 push/PR CI 均为 12/12 任务通过。公共边界复核仅恢复 main 启动脚本、全局忽略规则、PR #242 原登记记录，删除 API 索引重复项，并重新整理本 PR 说明；这轮本地修正尚未提交/push，不沿用前一提交的 CI 结论。公共 CI 改动单独列出供负责人审核。没有修改业务代码、统一调度、其他模块或迁移版本，没有生产数据库或部署操作。证据见 `docs/delivery/pmc-packing-final-review-20261028.md`。提交/push 需负责人另行明确确认。
+
+## PMC 国内仓按业务流上线 D1–D4（2026-12-03）
+
+来源：5173 标准版本 `pmc/local-preview`（b3dfc4f4）。主执行角色：PMC 代码 AI（Backend + Frontend）。负责人确认：Rocky。
+
+| Task ID | 内容 | 状态 | 分支 | PR | Merge / 说明 | Explicitly not implemented |
+|---|---|---|---|---|---|---|
+| pmc-domestic-d1-20261203 | 国内仓 / 采购同步可定时 + 国内仓显示类改动 | merged | `pmc/domestic-d1-sync-display` | #388 | `b170ee6f`；合并前生产核对 8 个同步接口 `schedule_enabled` 全为 false | 不开任何定时；不改数据库 |
+| pmc-domestic-d2-20261203 | 「打包单（仓库）」改名「仓库打包」+ #388 复审 P3 | merged | `pmc/domestic-d2-rename` | #389 | `84b2d99f` | 只改名字和测试 / 文档 |
+| pmc-domestic-d3-20261203 | 耗材清单 + 装箱改版 + 打包费列（迁移 0108 / 0109） | in_review | `pmc/domestic-d3-packing-materials` | #390 | PRP `PRPs/pmc-domestic-packing-materials-print-fee.md` | 打印、自定义规格、打包费审核页（D4）；价格不进仓库；不执行生产迁移 |
+| pmc-domestic-d4 | 打印 + 自定义规格 + 打包费审核页 + 延迟备注就地编辑（迁移 0110） | planned | — | — | 同一 PRP | — |
+
+补记：D1–D3 推 PR 前没有执行 `bash scripts/ci-preflight.sh all`（违反 `docs/delivery/ai-ci-first-standard.md`），D1 / D3 前后端未分 PR；此登记为事后补记。D4 起按规则先本地预检再推送。

@@ -108,11 +108,17 @@ class WarehouseRepository:
             )
         }
         lines = {r.id: [] for r in sets.values()}
-        for row in self.session.scalars(
-            select(PackingBoxLine)
-            .where(PackingBoxLine.box_set_id.in_(list(lines)))
-            .order_by(PackingBoxLine.line_no)
-        ):
+        # No box sets → no line query (an empty IN still selects every ORM column).
+        rows = (
+            self.session.scalars(
+                select(PackingBoxLine)
+                .where(PackingBoxLine.box_set_id.in_(list(lines)))
+                .order_by(PackingBoxLine.line_no)
+            )
+            if lines
+            else ()
+        )
+        for row in rows:
             lines[row.box_set_id].append(row)
         notes = {
             r.order_id: r

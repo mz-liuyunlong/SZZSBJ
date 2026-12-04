@@ -12,7 +12,7 @@
 |---|---|---|
 | GET | /pending | items/total；当前尚未决定的候选，含阻断原因 |
 | GET | /pending/summary | pending、overdue、blocked、approved、rejected |
-| GET | /filter-options | stores(value,label)、local_verification_only=true、manual_enabled=false |
+| GET | /filter-options | stores(value,label)、manual_enabled=false |
 | GET | /orders | 已通过/驳回记录items/total，按审批时间倒序 |
 | GET | /orders/{order_id} | 决策详情及不可变来源快照 |
 | GET | /orders/{order_id}/events | items，事件ID/动作/actor_uid/order_version/occurred_at/note |

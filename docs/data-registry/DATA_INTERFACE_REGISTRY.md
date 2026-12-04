@@ -1,5 +1,19 @@
 # Data Interface Registry
 
+## 2026-12-03 国内仓耗材清单与打包费（D3，PR #390，in_review）
+
+PRP：`PRPs/pmc-domestic-packing-materials-print-fee.md`（Rocky 2026-12-03 确认）；数据源决策：`docs/data-sources/decisions/pmc-domestic-packing-fee-decision.md`（READY，无外部接口）；API：`docs/api/pmc-domestic-packing-materials-api.md`；SOP：`docs/sop/pmc-domestic-packing-warehouse.md`。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `ops_domestic_packing_materials`（迁移 0108） | NEW_SYSTEM_OWNED；纸箱 / 快递袋规格主表；迁移只写 15 + 18 个规格，**不写价格** | in_review |
+| `ops_domestic_packing_material_prices`（0108） | NEW_SYSTEM_OWNED，只追加；页面录入，按生效日取价 | in_review |
+| `ops_domestic_packing_labor_rates`（0108） | NEW_SYSTEM_OWNED，只追加；每月打包单价（元 / 件），页面录入 | in_review |
+| `ops_domestic_packing_box_lines` 新列 `packaging_mode`、`carton_material_id`、`bag_material_id`、`bags_per_box`（0108；0109 放宽 `bags_per_box` 上限） | 仓库装箱录入；上线前的箱行为空（不计费） | in_review |
+| `GET/POST /api/pmc/domestic/packing-warehouse/materials`、`POST …/materials/{id}/prices`、`…/materials/{id}/active`、`…/labor-rates` | 页面查看权限 `page:pmc:domestic-warehouse-board:view`；写另需 `action:pmc:domestic-warehouse-board:packing-materials-manage`（只登记不授权） | in_review |
+| 仓库打包列表 / 详情 `packing_fee` 字段 | 读时计算，不落表；不回写领星，不进财务凭证 | in_review |
+| 前端：仓库打包页「耗材清单」抽屉、装箱表单、「打包费」列 | `frontend/src/pages/pmc/domestic-warehouse/packing/`；React Query + backendRequest | in_review |
+
 ## 2026-12-03 Sales report product image repair
 
 | Interface / consumer | Change / boundary | Status |

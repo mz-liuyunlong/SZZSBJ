@@ -6,8 +6,12 @@ export const initialPackingWarehouseFilters = (): PackingWarehouseFilters => ({ 
 export const noteCategories = [{ value: "arrival_incomplete", label: "到货不齐" }, { value: "labels", label: "等标签" }, { value: "materials", label: "等包材" }, { value: "operations", label: "等运营确认" }, { value: "schedule", label: "仓库排期" }, { value: "quality", label: "质检问题" }, { value: "other", label: "其他" }, { value: "resolved", label: "已处理" }] as const;
 export type NoteCategory = typeof noteCategories[number]["value"];
 export interface PackageData { length_cm: number | string; width_cm: number | string; height_cm: number | string; gross_weight_g: number | string; net_weight_g?: number | string | null }
-export interface BoxInput { box_type: "A" | "B" | "C" | "custom"; boxes: number; units_per_box: number; gross_weight_kg: number | string; length_cm?: number | string | null; width_cm?: number | string | null; height_cm?: number | string | null }
-export interface BoxLine extends BoxInput { id: string; line_no: number }
+/** 原箱 = 手填尺寸、不收纸箱费；换箱 = 从耗材清单选纸箱。快递袋可不选。 */
+export type PackagingMode = "original" | "replaced";
+export interface BoxInput { packaging_mode?: PackagingMode | null; carton_material_id?: string | null; bag_material_id?: string | null; bags_per_box?: number | null; boxes: number; units_per_box: number; gross_weight_kg: number | string; length_cm?: number | string | null; width_cm?: number | string | null; height_cm?: number | string | null }
+/** Saved lines; those from before 耗材清单 keep box_type A/B/C/custom and no packaging_mode. */
+export interface BoxLine extends BoxInput { id: string; line_no: number; box_type: string }
+export interface PackingFee { total: string | null; material_fee: string | null; labor_fee: string | null; packed_units: number; labor_unit_price: string | null; labor_month: string; labor_rate_month: string | null; labor_estimated: boolean; priced_on: string; final: boolean; missing: string[] }
 export interface PackingWarehouseRow {
   id: string; source_account_ref: string; version: number; pk: string; is_test: boolean; approved_at: string; approved_date: string;
   inbound_order_sn: string; inbound_date: string | null; arrival_date: string | null; arrival_status: "inbound_date" | "unknown";
@@ -17,8 +21,9 @@ export interface PackingWarehouseRow {
   status: "todo" | "packed"; packing_days: number; customs_value: boolean | null; customs_src: string;
   product_requirement: { state: "complete" | "missing" | "unknown"; version: string; source_snapshot_id: string | null; package: PackageData | null; reason: string | null };
   box_set: { id: string; version: number; total_qty: number; variance_qty: number; variance_reason: string | null; lines: BoxLine[]; completed_at: string | null; completed_by: string | null; package_snapshot: { source?: string; values?: PackageData } | null } | null;
+  packing_fee?: PackingFee | null;
   current_note: { category: NoteCategory; category_label: string; text: string; resolved: boolean; actor_uid: string; updated_at: string } | null;
-  variance_case?: { kind: "under" | "over"; state: string; quantity: number; gap_qty: number | null; reason_category: string | null; reason: string | null; supplemental_ib: string | null; last_sync_code?: string | null; last_sync_gap?: number | null; notification_state?: string | null; proposed_lines?: BoxInput[] | null } | null;
+  variance_case?: { kind: "under" | "over"; state: string; quantity: number; gap_qty: number | null; reason_category: string | null; reason: string | null; supplemental_ib: string | null; last_sync_code?: string | null; last_sync_gap?: number | null; notification_state?: string | null; proposed_lines?: (BoxInput & { box_type?: string })[] | null } | null;
   extra_allocations?: { source_publication_id: string; source_board_id: string; inbound_order_sn: string; quantity: number }[];
   extra_available?: number | null; extra_publication_id?: string | null; command_outcome?: "saved" | "completed" | "blocked" | "ready" | null;
   can_complete: boolean; completion_blocked_reasons: string[]; shipment_status: "not_connected"; boxspec_sync_status: "not_connected";
@@ -34,7 +39,7 @@ export const packingWarehouseFields = [
   { key: "inbound", title: "入库单号", width: 150 }, { key: "purchase", title: "采购单号", width: 150 },
   { key: "sku", title: "SKU / 产品", width: 170 }, { key: "store", title: "店铺", width: 140 },
   { key: "item", title: "ItemID / MSKU", width: 180 }, { key: "gtin", title: "GTIN", width: 170 },
-  { key: "boxes", title: "装箱数据", width: 240 },
+  { key: "boxes", title: "装箱数据", width: 240 }, { key: "fee", title: "打包费", width: 130 },
   { key: "status", title: "状态", width: 130 }, { key: "days", title: "打包天数", width: 110 },
   { key: "customs", title: "是否报关", width: 140 }, { key: "package", title: "单品包装 / 毛重", width: 190 },
   { key: "note", title: "延迟备注", width: 180 }, { key: "labels", title: "产品标签", width: 100 },

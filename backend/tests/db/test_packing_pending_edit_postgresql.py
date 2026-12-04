@@ -28,6 +28,11 @@ from app.modules.pmc_domestic.packing_schemas import (
     RejectCommand,
 )
 from app.modules.pmc_domestic.packing_service import PackingService, split_child_id
+from app.modules.pmc_domestic.warehouse_models import (
+    PackingLaborRate,
+    PackingMaterial,
+    PackingMaterialPrice,
+)
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
 from tests.db.test_domestic_chain_postgresql import (
     DOMESTIC_0049,
@@ -69,7 +74,14 @@ def test_0062_preserves_data_and_supports_atomic_draft_approval(start):
         engine = sa.create_engine(url.set(database=database), hide_parameters=True)
         with engine.begin() as conn:
             tables = {name for name in sa.inspect(conn).get_table_names() if "_domestic_" in name}
-            assert tables == set(DOMESTIC_TABLES) | {PackingPendingEdit.__tablename__}
+            # head also carries the 0108 packing-material tables (D3); 0054-era tables are
+            # pinned by test_domestic_chain_postgresql, later ones are listed here.
+            assert tables == set(DOMESTIC_TABLES) | {
+                PackingPendingEdit.__tablename__,
+                PackingMaterial.__tablename__,
+                PackingMaterialPrice.__tablename__,
+                PackingLaborRate.__tablename__,
+            }
             require_domestic_table(conn, PackingPendingEdit.__table__)
         _exercise_draft_decision(engine)
         _exercise_split_draft(engine)
