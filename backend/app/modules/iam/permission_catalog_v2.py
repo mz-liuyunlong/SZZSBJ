@@ -254,6 +254,22 @@ MODULES: tuple[ModuleDefinition, ...] = (
 )
 
 ACTIONS: tuple[ActionDefinition, ...] = (
+    # Automation grants are independent of the existing business-config page grant.
+    # They are registered without assigning them to any existing role.
+    ActionDefinition("settings_business_config", "automation-view", "查看自动化规则", 100),
+    ActionDefinition("settings_business_config", "automation-edit", "编辑自动化草稿", 110),
+    ActionDefinition("settings_business_config", "automation-preview", "预览自动化规则", 120),
+    ActionDefinition(
+        "settings_business_config", "automation-publish", "发布自动化规则", 130, "high"
+    ),
+    ActionDefinition(
+        "settings_business_config", "automation-control", "暂停或恢复自动化规则", 140, "high"
+    ),
+    ActionDefinition(
+        "settings_business_config", "automation-channel", "配置自动化通道", 150, "high"
+    ),
+    ActionDefinition("settings_business_config", "automation-audit", "查看自动化审计", 160),
+    ActionDefinition("settings_business_config", "automation-retry", "重试自动化投递", 170, "high"),
     ActionDefinition("ai_center_keyword_launch", "manage", "维护关键词来源与分析", 10),
     ActionDefinition("ai_center_keyword_rules", "submit", "提交关键词规则裁决", 10, "high"),
     ActionDefinition("ai_center_keyword_rules", "review", "复核关键词规则裁决", 20, "high"),
