@@ -11,7 +11,17 @@ from unittest.mock import MagicMock
 
 from sqlalchemy.dialects import postgresql
 
+from app.modules.integration_sync.execution import (
+    DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
+    FIN_SHIPPING_HANDLERS,
+)
 from app.modules.integration_sync.finance_approval_catalog import FINANCE_APPROVAL_PROVIDER
+from app.modules.integration_sync.handlers.lingxing_pmc_domestic_sync import (
+    PMC_DOMESTIC_HANDLERS,
+)
+from app.modules.integration_sync.handlers.lingxing_pmc_purchase_sync import (
+    PMC_PURCHASE_HANDLERS,
+)
 from app.modules.integration_sync.repository import (
     RECOVERABLE_INTERFACE_KEYS,
     RECOVERABLE_RUNS,
@@ -39,6 +49,36 @@ def test_recoverable_runs_cover_every_scheduled_finance_and_ads_sync() -> None:
     assert len(set(RECOVERABLE_RUNS)) == len(RECOVERABLE_RUNS)
     # 旧的领星清单仍然整体包含在内（PMC 的测试还在引用它）
     assert {("lingxing", key) for key in RECOVERABLE_INTERFACE_KEYS} <= set(RECOVERABLE_RUNS)
+
+
+def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
+    """不变量（#395 审核 P3）：execution 能分派的每个分支都必须在补派名单里，多一个少一个都红。
+
+    execution.py 新增分支时，这里的集合要同步加；名单多出 execution 不认的项也会红。
+    """
+    lingxing_keys = (
+        set(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)
+        | set(FIN_SHIPPING_HANDLERS)
+        | set(PMC_PURCHASE_HANDLERS)
+        | set(PMC_DOMESTIC_HANDLERS)
+        | {
+            "productList",
+            "batchGetProductInfo",
+            "wfsProfitOrder",
+            "lingxingFxRate",
+            "walmartBillStatementList",
+            WFS_COST_VALUATION_SYNC_SPEC.interface_key,
+        }
+    )
+    expected = {("lingxing", key) for key in lingxing_keys} | {
+        (FINANCE_APPROVAL_PROVIDER, "financeApprovalInstances"),
+        (WALMART_SEM_PROVIDER, WALMART_SEM_SYNC_SPEC.interface_key),
+        ("woocommerce", "woocommerceProducts"),
+    }
+    assert set(RECOVERABLE_RUNS) == expected, {
+        "missing_from_list": sorted(expected - set(RECOVERABLE_RUNS)),
+        "not_dispatchable": sorted(set(RECOVERABLE_RUNS) - expected),
+    }
 
 
 def test_recovery_query_filters_by_provider_and_interface_pairs() -> None:
