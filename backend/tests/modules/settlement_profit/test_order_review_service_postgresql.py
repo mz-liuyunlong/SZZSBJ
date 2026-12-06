@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 import test_order_review_calc_postgresql as base
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from test_order_review_export import read_xlsx
 
@@ -788,3 +788,70 @@ def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
     )
     assert third.items[0].error_code == service.ERR_ENTRY_EXISTS
     assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+
+def seed_order_item(
+    session: Session,
+    *,
+    order_no: str,
+    purchase_raw: str | None,
+    store_id: str = STORE,
+    ordinal: int = 0,
+) -> None:
+    """领星订单明细一行（只填订单时间要用的列）：客户订单号 reference_no + 10 位秒级时间戳。"""
+    session.execute(
+        text(
+            "INSERT INTO fact_walmart_order_items (id, source_account_ref, store_id, "
+            "source_order_id, source_order_line_id, source_line_hash, canonical_identity_hash, "
+            "is_identity_current, source_line_ordinal, reference_no, source_purchase_at_raw, "
+            "synced_at, created_at, updated_at) VALUES (:id, :account, :store, :source_order, "
+            ":line, :line_hash, :identity, true, :ordinal, :order_no, :raw, now(), now(), now())"
+        ),
+        {
+            "id": uuid4(),
+            "account": base.ACCOUNT,
+            "store": store_id,
+            "source_order": f"103{order_no[-15:]}",
+            "line": f"{order_no}-{ordinal}",
+            "line_hash": f"{ordinal:064x}",
+            "identity": f"{uuid4().int:064x}",
+            "ordinal": ordinal,
+            "order_no": order_no,
+            "raw": purchase_raw,
+        },
+    )
+
+
+def test_order_time_comes_from_lingxing_order_items(session: Session) -> None:
+    """订单时间：按店铺 + 客户订单号取领星订单明细里最早的下单时间；
+
+    对不上 / 写法不对为空；可排序、进导出。
+    """
+    prepare_pending(session)
+    # 同一订单两行（两个 SKU）：取最早；别的店同号不算；时间戳写法不对的当没有
+    seed_order_item(session, order_no=base.ORDER, purchase_raw="1796000000", ordinal=0)
+    seed_order_item(session, order_no=base.ORDER, purchase_raw="1795990000", ordinal=1)
+    seed_order_item(
+        session, order_no=base.ORDER, purchase_raw="1700000000", store_id="990000000000000009"
+    )
+    seed_order_item(session, order_no="900000000000000009", purchase_raw="2026-11-01 00:00:00")
+    session.flush()
+
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].order_time == datetime.fromtimestamp(1795990000, tz=UTC)
+    by_time, _ = service.list_lines(
+        session, filters=service.LineFilters(), page=1, page_size=10, sort_by="order_time"
+    )
+    assert [r.platform_order_no for r in by_time] == [base.ORDER]
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert row["订单时间（北京）"] == "2026-11-30 06:06"
+
+
+def test_order_time_is_empty_when_no_order_item(session: Session) -> None:
+    prepare_pending(session)
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].order_time is None
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert "订单时间（北京）" not in row  # 空值不写格子

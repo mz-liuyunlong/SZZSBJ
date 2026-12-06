@@ -15,7 +15,22 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, bindparam, cast, func, not_, or_, select, text, true, tuple_
+from sqlalchemy import (
+    BigInteger,
+    and_,
+    bindparam,
+    case,
+    cast,
+    column,
+    func,
+    not_,
+    or_,
+    select,
+    table,
+    text,
+    true,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -101,8 +116,42 @@ EXPORT_BATCH: Final = 2000
 BATCH_CONFIRM_THRESHOLD: Final = 20
 BATCH_CONFIRM_TOKEN: Final = "CONFIRM_BATCH_REVIEW"
 
+# 领星订单明细（fact_walmart_order_items，每日销售同步写入）：账单上的订单号是沃尔玛客户订单号，
+# 对应这张表的 reference_no 列；下单时间 source_purchase_at_raw 是 10 位秒级时间戳。
+# 这两列 ORM 模型里没有（迁移 0013 加的），这里用轻量表定义只读取用
+# （Rocky 2026-12-07 要加「订单时间」列）
+ORDER_ITEMS: Final = table(
+    "fact_walmart_order_items",
+    column("store_id"),
+    column("reference_no"),
+    column("source_purchase_at_raw"),
+    column("is_identity_current"),
+)
+
+
+def _order_times() -> Any:
+    """每个店铺 + 客户订单号最早的下单时间；时间戳写法不对的当没有。"""
+    raw = ORDER_ITEMS.c.source_purchase_at_raw
+    purchase_at = case(
+        (raw.op("~")(r"^\d{10}$"), func.to_timestamp(cast(raw, BigInteger))), else_=None
+    )
+    return (
+        select(
+            ORDER_ITEMS.c.store_id.label("store_id"),
+            ORDER_ITEMS.c.reference_no.label("order_no"),
+            func.min(purchase_at).label("order_time"),
+        )
+        .where(ORDER_ITEMS.c.is_identity_current.is_(True), ORDER_ITEMS.c.reference_no.is_not(None))
+        .group_by(ORDER_ITEMS.c.store_id, ORDER_ITEMS.c.reference_no)
+        .subquery("order_times")
+    )
+
+
+ORDER_TIMES: Final = _order_times()
+
 SORTABLE: Final[dict[str, Any]] = {
     "posted_date": SettlementOrderLine.posted_date,
+    "order_time": ORDER_TIMES.c.order_time,
     "platform_order_no": SettlementOrderLine.platform_order_no,
     "item_id": SettlementOrderLine.item_id,
     "msku": SettlementOrderLine.msku,
@@ -310,13 +359,18 @@ def _check_choices(values: Sequence[str], allowed: Sequence[str], label: str) ->
 
 def _line_query(filters: LineFilters) -> Any:
     statement = (
-        select(SettlementOrderLine, SettlementOrderReview)
+        select(SettlementOrderLine, SettlementOrderReview, ORDER_TIMES.c.order_time)
         .join(
             SettlementOrderReview,
             (SettlementOrderReview.store_id == SettlementOrderLine.store_id)
             & (SettlementOrderReview.period_key == SettlementOrderLine.period_key)
             & (SettlementOrderReview.line_key == SettlementOrderLine.line_key)
             & (SettlementOrderReview.row_kind == "order"),
+        )
+        .outerjoin(
+            ORDER_TIMES,
+            (ORDER_TIMES.c.store_id == SettlementOrderLine.store_id)
+            & (ORDER_TIMES.c.order_no == SettlementOrderLine.platform_order_no),
         )
         .where(
             SettlementOrderLine.source_account_ref == SOURCE_REF,
@@ -451,11 +505,12 @@ def list_lines(
     rows = session.execute(
         _ordered(statement, sort_by, sort_order).offset((page - 1) * page_size).limit(page_size)
     ).all()
-    pairs = [(line, review) for line, review in rows]
-    last = _last_actions(session, [review for _, review in pairs])
-    names = _actor_names(session, [review for _, review in pairs], last.values())
+    reviews = [review for _, review, _ in rows]
+    last = _last_actions(session, reviews)
+    names = _actor_names(session, reviews, last.values())
     return [
-        line_read(line, review, last=last.get(review.id), names=names) for line, review in pairs
+        line_read(line, review, order_time=order_time, last=last.get(review.id), names=names)
+        for line, review, order_time in rows
     ], int(total)
 
 
@@ -529,6 +584,7 @@ def line_read(
     line: SettlementOrderLine,
     review: SettlementOrderReview,
     *,
+    order_time: datetime | None = None,
     last: SettlementReviewAction | None = None,
     names: dict[str, str | None] | None = None,
 ) -> LineRead:
@@ -553,6 +609,7 @@ def line_read(
         msku=line.msku,
         owner_id=line.owner_id,
         posted_date=line.posted_date,
+        order_time=order_time,
         quantity=f"{line.quantity:.4f}",
         transaction_types=list(line.transaction_types),
         sales=money(line.sales_usd, "USD") or _zero("USD"),
@@ -632,14 +689,14 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
     dates: dict[tuple[str, str], date] = {}
     result = session.execute(ordered.execution_options(yield_per=EXPORT_BATCH))
     for partition in result.partitions():
-        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview]] = [
-            (line, review) for line, review in partition
+        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview, datetime | None]] = [
+            (line, review, order_time) for line, review, order_time in partition
         ]
-        new_stores = {line.store_id for line, _ in pairs} - shops.keys()
+        new_stores = {line.store_id for line, _, _ in pairs} - shops.keys()
         if new_stores:
             found = store_names(session, new_stores, source_account_ref=SOURCE_REF)
             shops.update({store: found.get(store) for store in new_stores})
-        new_periods = {(line.store_id, line.period_key) for line, _ in pairs} - dates.keys()
+        new_periods = {(line.store_id, line.period_key) for line, _, _ in pairs} - dates.keys()
         if new_periods:
             period = WalmartBillPeriod
             for store, key, report_date in session.execute(
@@ -649,10 +706,10 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 )
             ).all():
                 dates[(store, key)] = report_date
-        reviews = [review for _, review in pairs]
+        reviews = [review for _, review, _ in pairs]
         last = _last_actions(session, reviews)
         names = _actor_names(session, reviews, last.values())
-        for line, review in pairs:
+        for line, review, order_time in pairs:
             action = last.get(review.id)
             yield ExportRow(
                 line=line,
@@ -660,6 +717,7 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 store_name=shops.get(line.store_id),
                 report_date=dates.get((line.store_id, line.period_key)),
                 type_names=[type_names.get(t, t) for t in line.transaction_types],
+                order_time=order_time,
                 first_name=names.get(review.first_reviewed_by or ""),
                 final_name=names.get(review.final_reviewed_by or ""),
                 last=None
@@ -673,7 +731,7 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 ),
             )
         # 只读导出：写完一批就移出会话，5 万行时内存只留当前这一批
-        for obj in [*(line for line, _ in pairs), *reviews, *last.values()]:
+        for obj in [*(line for line, _, _ in pairs), *reviews, *last.values()]:
             session.expunge(obj)
 
 

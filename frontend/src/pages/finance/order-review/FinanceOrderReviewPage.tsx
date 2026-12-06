@@ -44,6 +44,7 @@ const HELP: HelpSection[] = [
   { title: "录成本", body: "点行上的「录成本」：范围 = MSKU × 发货单；自发货订单和流水没覆盖的差额是 MSKU × 平台订单号（一单拆多张出库单也只录一次）。一次录入覆盖范围内所有订单行（含跨期）。自发货尾程按出库单里本 MSKU 的分摊运费预填，找不到就留空待手填。「确认」= 接受领星发货单的值；「修正」= 改值，原因必填，系统不回写领星，请同时去领星改。录入后不自动通过，进待审 → 初审 → 终审；撤销录入退回待审。批量审核 20 行以上要二次确认。" },
   { title: "审核", body: "初审、终审分开授权；同一人不能既初审又终审；退回要写原因，通过和撤销可以写备注（不写也行），「审核备注」列显示每行最近一次审核的备注，鼠标停留看是谁、什么时候、哪一步。终审通过后要先撤销终审才能改：行上点「撤销终审」/「撤销初审」，也可以勾选后在「批量审核」里撤销。自动通过的行不用审。" },
   { title: "批量 / 导入录成本", body: "批量：勾选同一本地 SKU 的行，点「批量录成本」，一组采购价 / 头程 / 尾程录到每个范围（店铺 × MSKU × 单据），不同本地 SKU 不能一起录。导入：点「导入录成本」下载模板，一行一条（店铺、MSKU、单号三选一、金额、原因），上传后先预览，标绿的行才录入，每行各管各的 MSKU，一次最多 500 行。两者一律按「修正」处理、原因必填，系统不回写领星；录入后进待审，不自动通过。" },
+  { title: "订单时间", body: "「订单时间」= 领星订单明细里的下单时间（按店铺 + 订单号对上；按本机时区显示，Excel 里是北京时间），「结算时间」是账单交易日期。订单明细由每日销售同步顺带拉回，目前只有 2026-10-18 起的订单，更早的行先是空的，回填后会补上。" },
   { title: "导出", body: "「导出」按当前的筛选、搜索和排序导出全部行（不只当前页），一次最多 5 万行，超过请先缩小筛选。Excel 里订单号、ItemID 按文字保存，金额是数字可以直接求和；另带审核状态、初审 / 终审人和时间、最近一次审核和备注（北京时间）。" },
   { title: "重算", body: "账单、发货单、出库单同步后会自动重算受影响的期；也可以点「重算」。内容没变不写新版本；已初审 / 终审的行计算值变了不自动改状态，版本号 +1 并红字提示「审核后数据有变」，请撤销后重审。已结账的月不重算。" },
 ];
@@ -251,6 +252,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     kind: { key: "kind", title: "类型", width: 70, render: (_, r) => KIND_TEXT[r.line_kind] },
     fulfillment: { key: "fulfillment", title: "发货类型", width: 80, render: (_, r) => FULFILLMENT_TEXT[r.fulfillment_type] },
     qty: { key: "qty", title: "件数", width: 60, align: "right", render: (_, r) => Number(r.quantity) },
+    orderTime: { key: "orderTime", title: "订单时间", width: 130, render: (_, r) => (r.order_time ? <Tooltip title="领星订单明细的下单时间，按本机时区显示；对不上订单的为空"><span>{localTime(r.order_time)}</span></Tooltip> : EMPTY) },
     posted: { key: "posted", title: "结算时间", width: 100, render: (_, r) => r.posted_date ?? EMPTY },
     types: { key: "types", title: "交易类型", width: 220, render: (_, r) => r.transaction_types.map((t) => types.data?.find((x) => x.code === t)?.name_zh ?? t).join("；") },
     sales: { key: "sales", title: "销售", width: 90, align: "right", render: (_, r) => usd(r.sales) },
