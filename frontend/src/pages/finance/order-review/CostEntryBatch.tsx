@@ -126,8 +126,10 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
         if (result.failed === 0) { reset(); onClose(); }
         else void messageApi.warning("失败的行请在表格里改好后重新上传、再预览提交");
         // 后端已经回了结果：下次再提交就是新的一批，换请求编号，不会把结果对到上一批去（#397 审核 P2-1）；
-        // 没收到结果（网络断了）时留着编号，重试能原样拿回上一次的结果
+        // 没收到结果（网络断了）时留着编号，重试能原样拿回上一次的结果。
+        // 有失败行时「确认录入」先关掉，必须重新预览（已录的行会标已存在），免得把绿行再发一遍（审核第二轮 P3-1）
         setKey(crypto.randomUUID());
+        setChecked(false);
       }
     } catch (e) {
       void messageApi.error(errorText(e));
