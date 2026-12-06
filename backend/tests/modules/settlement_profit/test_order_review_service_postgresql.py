@@ -821,6 +821,44 @@ def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
     assert third.items[0].error_code == service.ERR_ENTRY_EXISTS
     assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
 
+    # 同一批次只重试失败那条（序号从 1 变 0）：不能回放成第一条的录入，还是报自己的错
+    # （#397 审核 P2-1）
+    subset = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=[unused], reason="导入核对"),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r4",
+        idempotency_key="batch-k",
+    )
+    assert subset.items[0].ok is False and subset.items[0].replayed is False
+    assert subset.items[0].error_code == service.ERR_SCOPE_UNUSED
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+
+def test_batch_cost_entries_reject_duplicate_scope_in_same_batch(session: Session) -> None:
+    """同一批里同一范围两条：第二条预览就标「已存在」，提交也一样；只建一条录入（审核 P3-2）。"""
+    prepare_pending(session)
+    item = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+    )
+    request = CostEntryBatchRequest(items=[item, item.model_copy()], reason="重复行")
+    for dry_run in (True, False):
+        result = service.create_cost_entries(
+            session,
+            request.model_copy(update={"dry_run": dry_run}),
+            actor="u-cost",
+            actor_role="cost",
+            request_id="r5",
+            idempotency_key="batch-dup",
+        )
+        assert result.items[0].ok is True
+        assert result.items[1].ok is False
+        assert result.items[1].error_code == service.ERR_ENTRY_EXISTS
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
 
 def seed_order_item(
     session: Session,
