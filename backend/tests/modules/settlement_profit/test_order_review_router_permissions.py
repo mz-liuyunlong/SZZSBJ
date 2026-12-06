@@ -18,6 +18,8 @@ from app.main import create_app
 from app.modules.settlement_profit.order_review import router as order_router
 from app.modules.settlement_profit.order_review import service
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchItemResult,
+    CostEntryBatchResult,
     CostEntryRead,
     CostEntryResult,
     LookupData,
@@ -42,6 +44,17 @@ COST_BODY = {
     "head_cny": "3.5000",
 }
 REVIEW_BODY = {"review_ids": [REVIEW_ID], "stage": "first", "decision": "pass"}
+BATCH_BODY = {
+    "items": [
+        {k: v for k, v in COST_BODY.items() if k != "entry_kind"},
+        {
+            "store_id": "990000000000000001",
+            "scope": {"msku": "SYN-002", "platform_order_no": "900000000000000002"},
+            "purchase_cny": "4.0000",
+        },
+    ],
+    "reason": "导入",
+}
 
 
 @pytest.fixture
@@ -130,6 +143,23 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(service, "get_cost_entry", lambda session, entry_id: _entry())
     monkeypatch.setattr(service, "create_cost_entry", create)
+
+    def create_many(session, payload, **kw):
+        CALLS.append(("batch", kw["actor_role"], kw["idempotency_key"], payload.dry_run))
+        return CostEntryBatchResult(
+            items=[
+                CostEntryBatchItemResult(
+                    index=i, ok=i == 0, affected_lines=1 if i == 0 else 0, scope_ref="x"
+                )
+                for i in range(len(payload.items))
+            ],
+            succeeded=1,
+            failed=len(payload.items) - 1,
+            recalculated_periods=0 if payload.dry_run else 1,
+            dry_run=payload.dry_run,
+        )
+
+    monkeypatch.setattr(service, "create_cost_entries", create_many)
     monkeypatch.setattr(service, "revoke_cost_entry", revoke)
     monkeypatch.setattr(service, "review_lines", review)
     monkeypatch.setattr(
@@ -150,6 +180,7 @@ ENDPOINTS = [
     ("GET", f"{BASE}/transaction-types", None),
     ("GET", f"{BASE}/cost-entries/{ENTRY_ID}", None),
     ("POST", f"{BASE}/cost-entries", COST_BODY),
+    ("POST", f"{BASE}/cost-entries/batch", BATCH_BODY),
     ("POST", f"{BASE}/cost-entries/{ENTRY_ID}/revoke", {"reason": "x", "expected_version": 1}),
     ("POST", f"{BASE}/review", REVIEW_BODY),
     ("POST", f"{BASE}/recalc", {}),
@@ -288,3 +319,37 @@ def test_export_is_read_only_xlsx_with_filters_and_sort(client_for) -> None:
     assert client.post(f"{BASE}/lines/export", json={"page": 1}).status_code == 422
     too_many = client.post(f"{BASE}/lines/export", json={"store_ids": ["too-many"]})
     assert (too_many.status_code, too_many.json()["error"]["code"]) == (422, "EXPORT_TOO_LARGE")
+
+
+def test_batch_cost_entries_need_cost_permission_key_and_reason(client_for) -> None:
+    """批量 / 导入录成本：录成本权限、Idempotency-Key 必带；原因必填、一律修正；dry_run 透传。"""
+    assert (
+        client_for(user(READ)).post(f"{BASE}/cost-entries/batch", json=BATCH_BODY).status_code
+        == 403
+    )
+    client = client_for(user(READ, COST))
+    del client.headers["Idempotency-Key"]
+    assert client.post(f"{BASE}/cost-entries/batch", json=BATCH_BODY).status_code == 422
+    headers = {"Idempotency-Key": "batch-1"}
+    no_reason = {**BATCH_BODY, "reason": ""}
+    assert (
+        client.post(f"{BASE}/cost-entries/batch", json=no_reason, headers=headers).status_code
+        == 422
+    )
+    confirm = {**BATCH_BODY, "entry_kind": "confirm"}
+    assert (
+        client.post(f"{BASE}/cost-entries/batch", json=confirm, headers=headers).status_code == 422
+    )
+    too_many = {**BATCH_BODY, "items": [BATCH_BODY["items"][0]] * 501}
+    assert (
+        client.post(f"{BASE}/cost-entries/batch", json=too_many, headers=headers).status_code == 422
+    )
+
+    response = client.post(
+        f"{BASE}/cost-entries/batch", json={**BATCH_BODY, "dry_run": True}, headers=headers
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert (data["succeeded"], data["failed"], data["dry_run"]) == (1, 1, True)
+    assert [item["ok"] for item in data["items"]] == [True, False]
+    assert CALLS[-1] == ("batch", COST, "batch-1", True)

@@ -25,6 +25,8 @@ from app.modules.settlement_profit.models import (
 from app.modules.settlement_profit.order_review import recalc_queue, service
 from app.modules.settlement_profit.order_review.calc import OrderReviewCalculator
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchItem,
+    CostEntryBatchRequest,
     CostEntryCreate,
     CostEntryRevoke,
     CostEntryScope,
@@ -709,3 +711,80 @@ def test_last_review_note_on_rows_and_in_export(
     with pytest.raises(service.OrderReviewError) as late:
         list(service._capped(iter([object(), object()])))
     assert late.value.code == service.ERR_EXPORT_TOO_LARGE
+
+
+def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
+    """批量 / 导入录成本：预览只校验不写；提交每条各自成败、合并重算一次；重试原样返回。"""
+    review = prepare_pending(session)
+    good = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+        head_cny=Decimal("3.5"),
+    )
+    unused = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku="SYN-NOPE", shipping_list_code="SP2026T9999"),
+        purchase_cny=Decimal("1"),
+    )
+    request = CostEntryBatchRequest(items=[good, unused], reason="导入核对")
+
+    preview = service.create_cost_entries(
+        session,
+        request.model_copy(update={"dry_run": True}),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r0",
+        idempotency_key="batch-k",
+    )
+    assert (preview.succeeded, preview.failed, preview.dry_run, preview.recalculated_periods) == (
+        1,
+        1,
+        True,
+        0,
+    )
+    assert preview.items[0].ok and preview.items[0].affected_lines == 1
+    assert preview.items[0].entry is None  # 预览不建录入
+    assert preview.items[1].error_code == service.ERR_SCOPE_UNUSED
+    assert session.scalars(select(SettlementCostEntry)).all() == []
+
+    result = service.create_cost_entries(
+        session,
+        request,
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r1",
+        idempotency_key="batch-k",
+    )
+    assert (result.succeeded, result.failed, result.recalculated_periods) == (1, 1, 1)
+    entry = result.items[0].entry
+    assert entry is not None and entry.entry_kind == "override" and entry.reason == "导入核对"
+    assert base.current_lines(session)[0].purchase_cny == Decimal("4")
+    session.refresh(review)
+    assert review.review_status == "pending"
+
+    # 同一批次重试：已成功的那条原样返回 replayed，失败的那条再试仍失败，不重复建录入
+    again = service.create_cost_entries(
+        session,
+        request,
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r2",
+        idempotency_key="batch-k",
+    )
+    assert again.items[0].replayed is True and again.items[0].entry is not None
+    assert again.items[0].entry.id == entry.id
+    assert again.items[1].ok is False
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+    # 换批次再录同一范围：撞「已有未撤销的录入」，整条失败，其他条不受影响
+    third = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=[good], reason="再来一次"),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r3",
+        idempotency_key="batch-k2",
+    )
+    assert third.items[0].error_code == service.ERR_ENTRY_EXISTS
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
