@@ -11,7 +11,7 @@ export type PackagingMode = "original" | "replaced";
 export interface BoxInput { packaging_mode?: PackagingMode | null; carton_material_id?: string | null; bag_material_id?: string | null; bags_per_box?: number | null; boxes: number; units_per_box: number; gross_weight_kg: number | string; length_cm?: number | string | null; width_cm?: number | string | null; height_cm?: number | string | null }
 /** Saved lines; those from before 耗材清单 keep box_type A/B/C/custom and no packaging_mode. */
 export interface BoxLine extends BoxInput { id: string; line_no: number; box_type: string }
-export interface PackingFee { total: string | null; material_fee: string | null; labor_fee: string | null; packed_units: number; labor_unit_price: string | null; labor_month: string; labor_rate_month: string | null; labor_estimated: boolean; priced_on: string; final: boolean; missing: string[] }
+export interface PackingFee { total: string | null; material_fee: string | null; labor_fee: string | null; packed_units: number; labor_unit_price: string | null; labor_month: string; labor_rate_month: string | null; labor_estimated: boolean; priced_on: string; final: boolean; missing: string[]; review_state?: "pending" | "approved" | null; missing_materials?: string[] }
 export interface PackingWarehouseRow {
   id: string; source_account_ref: string; version: number; pk: string; is_test: boolean; approved_at: string; approved_date: string;
   inbound_order_sn: string; inbound_date: string | null; arrival_date: string | null; arrival_status: "inbound_date" | "unknown";
@@ -27,11 +27,13 @@ export interface PackingWarehouseRow {
   extra_allocations?: { source_publication_id: string; source_board_id: string; inbound_order_sn: string; quantity: number }[];
   extra_available?: number | null; extra_publication_id?: string | null; command_outcome?: "saved" | "completed" | "blocked" | "ready" | null;
   can_complete: boolean; completion_blocked_reasons: string[]; shipment_status: "not_connected"; boxspec_sync_status: "not_connected";
+  /** 产品主图（产品资料，打印打包单用）与打印次数（迁移 0110） */
+  product_image_url?: string | null; print_count?: number; last_printed_at?: string | null; last_printed_by?: string | null;
 }
 export interface WarehouseBase { source_account_ref: string; expected_version: number; idempotency_key: string }
 export type WarehouseAction = "boxes" | "done" | "customs" | "notes" | "unpacked" | "rebox" | "supplemental-inbound" | "supplemental-sync";
 export interface WarehouseFields { inbound_order_sn?: string; action?: "resend" | "void"; lines?: BoxInput[]; reason?: string; package?: PackageData; value?: boolean | null; category?: NoteCategory; text?: string; reason_category?: "shortage" | "damage" | "box_capacity" | "other"; confirm_extra?: boolean; expected_box_version?: number; requirement_version?: string }
-export interface WarehouseEvent { id: string; kind: string; actor_uid: string; order_version: number; occurred_at: string; reason: string | null; before: Record<string, unknown> | null; result: Record<string, unknown> }
+export interface WarehouseEvent { id: string; kind: string; actor_uid: string; actor_name: string; order_version: number; occurred_at: string; reason: string | null; before: Record<string, unknown> | null; result: Record<string, unknown> }
 export const packingWarehouseFields = [
   { key: "draft", title: "草稿号", width: 160 },
   { key: "approved", title: "审批日期", width: 120 }, { key: "number", title: "打包单", width: 160 },
@@ -40,6 +42,7 @@ export const packingWarehouseFields = [
   { key: "sku", title: "SKU / 产品", width: 170 }, { key: "store", title: "店铺", width: 140 },
   { key: "item", title: "ItemID / MSKU", width: 180 }, { key: "gtin", title: "GTIN", width: 170 },
   { key: "boxes", title: "装箱数据", width: 240 }, { key: "fee", title: "打包费", width: 130 },
+  { key: "printed", title: "已打印", width: 100 },
   { key: "status", title: "状态", width: 130 }, { key: "days", title: "打包天数", width: 110 },
   { key: "customs", title: "是否报关", width: 140 }, { key: "package", title: "单品包装 / 毛重", width: 190 },
   { key: "note", title: "延迟备注", width: 180 }, { key: "labels", title: "产品标签", width: 100 },

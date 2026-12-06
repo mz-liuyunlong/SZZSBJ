@@ -1,4 +1,4 @@
-# 国内仓 · 耗材清单与打包费 API（D3）
+# 国内仓 · 耗材清单与打包费 API（D3 / D4）
 
 2026-12-03。来源：`PRPs/pmc-domestic-packing-materials-print-fee.md`、`docs/data-sources/decisions/pmc-domestic-packing-fee-decision.md`。复用统一 `SuccessEnvelope`。不调领星、不调沃尔玛。
 
@@ -32,6 +32,24 @@
 | missing | 算不出的原因：`LEGACY_BOXES`（旧箱行）、`MATERIAL_PRICE_MISSING`（耗材缺当日价格）、`LABOR_RATE_MISSING`（没有可用的打包单价） |
 | missing_materials | 缺价格的耗材规格 |
 
+## D4：打印记录、仓库现场新增规格、打包费审核（迁移 0110）
+
+D4 的写接口（记打印、现场新增规格、修改 / 审核打包费）同样先过数据库写入保护（403 `LOCAL_DATABASE_ONLY`）。权限（只登记，不默认授予）：`action:pmc:domestic-warehouse-board:packing-materials-custom-create`（仓库现场新增耗材规格）、`…:packing-fee-view`（查看打包费审核）、`…:packing-fee-edit`（修改打包费）、`…:packing-fee-review`（审核打包费）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /print-logs | `{order_ids: [...]}`（1–100 张）。打开打印对话框时记一次，只写 `ops_domestic_packing_print_logs`，不改打包单、版本和箱行；返回每张单的 `print_count` / `last_printed_at` / `last_printed_by` |
+| POST | /materials/custom | 仓库现场新增规格（`kind`、长宽高或短边长边、`order_id` = 来自哪张打包单）。只建规格不填价，`source=warehouse_custom`；规格已存在时返回已有 id（`created=false`）。需 `packing-materials-custom-create` |
+| GET | /materials/unpriced | 「未设单价」提醒：启用中但一条单价都没有的耗材，含来源、谁加的、等了几天、牵涉几张单 |
+| GET | /fees | 打包费审核列表：`month`（必填，`YYYY-MM`，按打包完成日）、`store_id`、`state`（pending / approved）、`flag`（unpriced / adjusted / estimated）、`keyword`、分页。返回 `system`（系统算的）/ `reviewed`（审核后）金额、`state`、`frozen`、`stale`（装箱版本变了）、`can_approve` / `approve_blocked`、汇总 `summary`、`can_edit` / `can_review`。需 `packing-fee-view` |
+| GET | /fees/{order_id}/events | 修改 / 审核流水（append-only） |
+| POST | /fees/{order_id}/edit | `{box_set_version, adjusted_material_fee?, adjusted_labor_fee?, note?, reason}`：改审核后金额，原因必填；系统金额不变。版本不符 409 `BOX_SET_VERSION_CHANGED`，没改任何值 409 `NO_CHANGE`，已审核 409 `FEE_ALREADY_APPROVED`。需 `packing-fee-edit` |
+| POST | /fees/approve | `{items: [{order_id, box_set_version}]}`（1–200 张）：审核通过并冻结当时金额；打包单价是「预估」的单不能通过（`skipped` 里 `LABOR_RATE_ESTIMATED`，先用 edit 填人工费）。需 `packing-fee-review` |
+
+仓库打包列表 / 详情新增字段：`print_count`、`last_printed_at`、`last_printed_by`、`product_image_url`；`packing_fee` 新增 `review_state`（审核通过后显示冻结金额）。耗材清单每条新增 `source`、`created_by_name`、`created_from_order_pk`、`price_missing`。「退回」动作已取消：0110 之前（5173 本地版本）留下的 `returned` 记录按待审核显示。
+
 ## 上线说明
 
 迁移 0108 只建表并写入 15 种纸箱、18 种快递袋的**规格**，不写任何价格（价格不进公开仓库）。上线后由有「维护耗材清单」权限的人在页面录入单价和月打包单价；录入前打包费显示「—」并提示缺价。
+
+迁移 0110 只建 `ops_domestic_packing_print_logs`、`ops_domestic_packing_fee_reviews`、`ops_domestic_packing_fee_review_events` 三张表，给 `ops_domestic_packing_materials` 加 `source` / `created_from_order_id`（旧行一律 `catalog`），并登记 4 个权限；不动任何角色、用户授权。有打印记录、审核记录或仓库现场新增的规格时 0110 拒绝回滚。

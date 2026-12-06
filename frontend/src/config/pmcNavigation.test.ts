@@ -9,8 +9,11 @@ const grants = ["page:pmc:domestic-warehouse-board:view"];
 describe("PMC navigation contract", () => {
   it("preserves existing domestic grants while splitting page routes", () => {
     const pages = pmc.children.filter((p) => p.sidebarSection === "pmc-domestic" && p.status !== "disabled");
-    expect(pages.map((p) => p.title)).toEqual(["批次看板", "打包单审批", "仓库打包"]);
-    for (const page of pages) {
+    expect(pages.map((p) => p.title)).toEqual(["批次看板", "打包单审批", "仓库打包", "打包费"]);
+    const fee = pages.find((p) => p.key === "pmc_packing_fee")!;
+    expect(getPagePermissionKey(fee)).toBe("action:pmc:domestic-warehouse-board:packing-fee-view");
+    expect(isMockPageAccessibleForRole("user", fee, grants)).toBe(false);
+    for (const page of pages.filter((p) => p !== fee)) {
       expect(getPagePermissionKey(page)).toBe(grants[0]);
       expect(isMockPageAccessibleForRole("user", page, grants)).toBe(true);
       expect(isMockPageAccessibleForRole("user", page, [])).toBe(false);

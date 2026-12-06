@@ -126,6 +126,7 @@ class PackingMaterial(Base):
     __table_args__ = (
         UniqueConstraint("kind", "spec"),
         CheckConstraint("kind IN ('carton','bag')", name="packing_material_kind"),
+        CheckConstraint("source IN ('catalog','warehouse_custom')", name="packing_material_source"),
         CheckConstraint(
             "length_cm BETWEEN 1 AND 300 AND width_cm BETWEEN 1 AND 300 AND "
             "((kind='carton' AND height_cm BETWEEN 1 AND 300) OR "
@@ -142,12 +143,98 @@ class PackingMaterial(Base):
     color: Mapped[str | None] = mapped_column(String(32))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     sort_no: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 来源（迁移 0110，Rocky 2026-11-05）：catalog = 正式录入（维护人或初始数据），
+    # warehouse_custom = 仓库填写装箱时现场新增（不带价格）。
+    # created_from_order_id 记来自哪张打包单。
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="catalog")
+    created_from_order_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("ops_domestic_packing_orders.id", ondelete="RESTRICT")
+    )
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=now
     )
     updated_by: Mapped[str] = mapped_column(String(128), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now
+    )
+
+
+class PackingPrintLog(Base):
+    """打印打包单记录（迁移 0110）：只追加，一次多选打印共用一个 batch_id。不改打包单本身。"""
+
+    __tablename__ = "ops_domestic_packing_print_logs"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    order_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ops_domestic_packing_orders.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    batch_id: Mapped[UUID] = mapped_column(nullable=False)
+    printed_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    printed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now
+    )
+
+
+class PackingFeeReview(Base):
+    """打包费 TAB 的当前审核状态，一张打包单一行（迁移 0110）。
+
+    adjusted_* 为空表示沿用系统金额。approved 时把当时的系统金额写进 snapshot 冻结；
+    box_set_version 记审核或修改时的装箱版本，仓库改装箱后版本变了，这一行按「待审核」处理。
+    """
+
+    __tablename__ = "ops_domestic_packing_fee_reviews"
+    __table_args__ = (
+        CheckConstraint("state IN ('pending','approved','returned')", name="packing_fee_state"),
+        CheckConstraint(
+            "(adjusted_material_fee IS NULL OR adjusted_material_fee BETWEEN 0 AND 10000000) AND "
+            "(adjusted_labor_fee IS NULL OR adjusted_labor_fee BETWEEN 0 AND 10000000)",
+            name="packing_fee_adjusted",
+        ),
+        CheckConstraint(
+            "(state='approved') = (snapshot IS NOT NULL AND reviewed_by IS NOT NULL "
+            "AND reviewed_at IS NOT NULL)",
+            name="packing_fee_approved",
+        ),
+    )
+    order_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ops_domestic_packing_orders.id", ondelete="RESTRICT"), primary_key=True
+    )
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    box_set_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    adjusted_material_fee: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    adjusted_labor_fee: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    adjust_reason: Mapped[str | None] = mapped_column(String(500))
+    note: Mapped[str | None] = mapped_column(String(500))
+    snapshot: Mapped[dict | None] = mapped_column(J)
+    reviewed_by: Mapped[str | None] = mapped_column(String(128))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now
+    )
+
+
+class PackingFeeReviewEvent(Base):
+    """打包费 TAB 的操作留痕：只增不改不删。before / after 是改前改后的值。"""
+
+    __tablename__ = "ops_domestic_packing_fee_review_events"
+    __table_args__ = (
+        CheckConstraint("action IN ('edit','approve','return')", name="packing_fee_action"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    order_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ops_domestic_packing_orders.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    before: Mapped[dict | None] = mapped_column(J)
+    after: Mapped[dict] = mapped_column(J, nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=now
     )
 

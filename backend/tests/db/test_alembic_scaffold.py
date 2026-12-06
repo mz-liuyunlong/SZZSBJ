@@ -64,6 +64,7 @@ WALMART_SEM_ADS_0106_REVISION = "20261201_0106_walmart_sem_ads"
 NP_PERFORMANCE_REMARKS_0107_REVISION = "20261203_0107_np_performance_remarks"
 DOMESTIC_PACKING_MATERIALS_0108_REVISION = "20261204_0108_domestic_packing_materials"
 DOMESTIC_BAGS_PER_BOX_0109_REVISION = "20261204_0109_domestic_bags_per_box_limit"
+DOMESTIC_PACKING_PRINT_REVIEW_0110_REVISION = "20261204_0110_domestic_packing_print_review"
 FINANCE_0083_REVISION = "20261109_0083_finance_sem_unallocated_lines"
 WFS_DETECTION_HEAD_REVISION = "20261026_0061_wfs_fee_detection_evidence"
 SYNC_ANOMALY_HEAD_REVISION = "20261027_0062_sync_anomaly_center"
@@ -111,7 +112,11 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [DOMESTIC_BAGS_PER_BOX_0109_REVISION]
+    assert script.get_heads() == [DOMESTIC_PACKING_PRINT_REVIEW_0110_REVISION]
+    assert (
+        script.get_revision(DOMESTIC_PACKING_PRINT_REVIEW_0110_REVISION).down_revision
+        == DOMESTIC_BAGS_PER_BOX_0109_REVISION
+    )
     assert (
         script.get_revision(DOMESTIC_BAGS_PER_BOX_0109_REVISION).down_revision
         == DOMESTIC_PACKING_MATERIALS_0108_REVISION
@@ -507,7 +512,7 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [DOMESTIC_BAGS_PER_BOX_0109_REVISION]
+    assert script.get_heads() == [DOMESTIC_PACKING_PRINT_REVIEW_0110_REVISION]
     assert (
         script.get_revision("20261128_0103_sku_purchase_listing_identity").down_revision
         == "20261128_0102_woocommerce_store_config"

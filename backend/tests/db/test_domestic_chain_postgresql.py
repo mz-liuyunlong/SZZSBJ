@@ -655,6 +655,7 @@ def _seed_order(url, database):
 
 
 def _exercise_stock(url, database, order_id, *, warehouse_read):
+    from app.modules.pmc_domestic import warehouse_service
     from app.modules.pmc_domestic.packing_models import PackingOrder
     from app.modules.pmc_domestic.packing_stock_repository import PackingStockRepository
     from app.modules.pmc_domestic.warehouse_schemas import WarehouseQuery
@@ -679,8 +680,14 @@ def _exercise_stock(url, database, order_id, *, warehouse_read):
                 repo.budget(order.source_account_ref, order.warehouse_id, order.sku).available == 5
             )
             if warehouse_read:
-                service = WarehouseService(session)
-                listing = service.list(WarehouseQuery(), frozenset({order.source_account_ref}))
+                # This database is at 0054: the 0110 print-log / fee-review tables do not
+                # exist yet, and they have their own acceptance test
+                # (tests/modules/pmc_domestic/test_packing_print_review.py).
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setattr(warehouse_service, "print_counts", lambda *_a, **_k: {})
+                    mp.setattr(warehouse_service, "frozen_fees", lambda *_a, **_k: {})
+                    service = WarehouseService(session)
+                    listing = service.list(WarehouseQuery(), frozenset({order.source_account_ref}))
                 assert listing.total == 1
                 assert listing.items[0].extra_allocations[0].quantity == 2
                 with pytest.raises(ValueError, match="insufficient"):
