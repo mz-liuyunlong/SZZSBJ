@@ -229,6 +229,49 @@ class CostEntryResult(BaseModel):
     replayed: bool = False
 
 
+class CostEntryBatchItem(BaseModel):
+    """批量 / 导入录成本的一条：店铺 + 范围 + 三项成本；原因可单独给，不给用批次的。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    store_id: str = Field(pattern=r"^[0-9]{1,32}$")
+    scope: CostEntryScope
+    purchase_cny: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    head_cny: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    last_leg_cny: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class CostEntryBatchRequest(BaseModel):
+    """批量 / 导入录成本（订单审核第三批）：一律按修正处理，原因必填；dry_run 只校验不写。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[CostEntryBatchItem] = Field(min_length=1, max_length=500)
+    entry_kind: Literal["override"] = "override"
+    reason: str = Field(min_length=1, max_length=2000)
+    dry_run: bool = False
+
+
+class CostEntryBatchItemResult(BaseModel):
+    index: int
+    ok: bool
+    replayed: bool = False
+    scope_ref: str | None = None
+    entry: CostEntryRead | None = None
+    affected_lines: int = 0
+    error_code: str | None = None
+    message: str | None = None
+
+
+class CostEntryBatchResult(BaseModel):
+    items: list[CostEntryBatchItemResult]
+    succeeded: int
+    failed: int
+    recalculated_periods: int
+    dry_run: bool
+
+
 class CostEntryRevoke(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

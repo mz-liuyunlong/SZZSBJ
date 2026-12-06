@@ -47,10 +47,14 @@ from app.modules.settlement_profit.order_review.export import (
 )
 from app.modules.settlement_profit.order_review.recalc_queue import resolve_failed
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchItemResult,
+    CostEntryBatchRequest,
+    CostEntryBatchResult,
     CostEntryCreate,
     CostEntryRead,
     CostEntryResult,
     CostEntryRevoke,
+    CostEntryScope,
     CostSourceRead,
     LineRead,
     LookupData,
@@ -87,6 +91,9 @@ ERR_CONFIRM_REQUIRED: Final = "CONFIRM_REQUIRED"
 ERR_IDEMPOTENCY_REUSED: Final = "IDEMPOTENCY_KEY_REUSED"
 ERR_LINE_NOT_IN_BILL: Final = "LINE_NOT_IN_BILL"
 ERR_EXPORT_TOO_LARGE: Final = "EXPORT_TOO_LARGE"
+ERR_SCOPE_UNUSED: Final = "SCOPE_UNUSED"
+# 批量 / 导入录成本一次最多多少条（导入模板一行一条）
+COST_ENTRY_BATCH_MAX: Final = 500
 # 导出时每批取多少行（流式读，边读边写 Excel）；查最近审核动作也按这一批
 EXPORT_BATCH: Final = 2000
 
@@ -794,6 +801,54 @@ def create_cost_entry(
     request_id: str | None,
     idempotency_key: str | None,
 ) -> CostEntryResult:
+    key = (idempotency_key or "").strip() or None
+    replay = _replay_cost_entry(session, key)
+    if replay is not None:
+        return replay
+    try:
+        entry, lines = _prepare_cost_entry(
+            session, payload, actor=actor, actor_role=actor_role, request_id=request_id, key=key
+        )
+    except OrderReviewError:
+        session.rollback()
+        raise
+    periods = _recalc_lines(session, lines)
+    session.commit()
+    return CostEntryResult(
+        entry=entry_read(entry), affected_lines=len(lines), recalculated_periods=periods
+    )
+
+
+def _replay_cost_entry(session: Session, key: str | None) -> CostEntryResult | None:
+    if not key:
+        return None
+    existing = session.scalars(
+        select(SettlementCostEntry).where(SettlementCostEntry.idempotency_key == key)
+    ).one_or_none()
+    if existing is None:
+        return None
+    return CostEntryResult(
+        entry=entry_read(existing), affected_lines=0, recalculated_periods=0, replayed=True
+    )
+
+
+def _prepare_cost_entry(
+    session: Session,
+    payload: CostEntryCreate,
+    *,
+    actor: str,
+    actor_role: str,
+    request_id: str | None,
+    key: str | None,
+    persist: bool = True,
+    require_lines: bool = False,
+) -> tuple[SettlementCostEntry, list[SettlementOrderLine]]:
+    """校验 + 建一条录入并 flush（不 commit、不重算、不回滚）；persist=False 只校验不写。
+
+    校验顺序：范围合法 → 修正要原因 → 至少一项成本 → 范围没有未撤销的录入 →（批量 / 导入）
+    范围有订单行用到 → 所在月没结账。任何一条不过就抛 OrderReviewError，由调用方决定回滚到哪
+    （单条回滚整个事务，批量只回滚本条的保存点）。
+    """
     try:
         scope_ref = payload.scope.scope_ref()
     except ValueError as exc:
@@ -802,15 +857,6 @@ def create_cost_entry(
         raise OrderReviewError(422, ERR_VALIDATION, "修正必须填原因")
     if payload.purchase_cny is None and payload.head_cny is None and payload.last_leg_cny is None:
         raise OrderReviewError(422, ERR_VALIDATION, "至少录一项成本")
-    key = (idempotency_key or "").strip() or None
-    if key:
-        existing = session.scalars(
-            select(SettlementCostEntry).where(SettlementCostEntry.idempotency_key == key)
-        ).one_or_none()
-        if existing is not None:
-            return CostEntryResult(
-                entry=entry_read(existing), affected_lines=0, recalculated_periods=0, replayed=True
-            )
     active = session.scalars(
         select(SettlementCostEntry).where(
             SettlementCostEntry.store_id == payload.store_id,
@@ -824,6 +870,10 @@ def create_cost_entry(
     lines = _affected_lines(
         session, store_id=payload.store_id, msku=payload.scope.msku, scope_ref=scope_ref
     )
+    if require_lines and not lines:
+        raise OrderReviewError(
+            404, ERR_SCOPE_UNUSED, "没有订单行用到这个范围，请核对店铺、MSKU 和单号"
+        )
     for line in lines:
         if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
             raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
@@ -858,20 +908,151 @@ def create_cost_entry(
         actor_role=actor_role,
         request_id=request_id,
     )
+    if not persist:
+        return entry, lines
     session.add(entry)
     try:
         session.flush()
     except IntegrityError as exc:
         # 两个请求同时通过了上面的检查：撞部分唯一索引的那个转成 409（#373 复审 P3-7）
-        session.rollback()
         raise OrderReviewError(
             409, ERR_ENTRY_EXISTS, "这个范围已有未撤销的录入，先撤销再录"
         ) from exc
-    periods = _recalc_lines(session, lines)
-    session.commit()
-    return CostEntryResult(
-        entry=entry_read(entry), affected_lines=len(lines), recalculated_periods=periods
+    return entry, lines
+
+
+# --------------------------------------------------------------------------- 批量 / 导入录成本
+
+
+def _batch_item_key(batch_key: str, index: int) -> str:
+    """每条录入自己的幂等键：批次键的摘要 + 序号（录入表 idempotency_key 唯一、≤ 128）。"""
+    digest = hashlib.sha256(batch_key.encode("utf-8")).hexdigest()[:32]
+    return f"batch:{digest}:{index}"
+
+
+def create_cost_entries(
+    session: Session,
+    payload: CostEntryBatchRequest,
+    *,
+    actor: str,
+    actor_role: str,
+    request_id: str | None,
+    idempotency_key: str,
+) -> CostEntryBatchResult:
+    """批量 / 导入录成本（订单审核第三批，Rocky 2026-12-06）：每条各自校验、各自成败。
+
+    - 一律按「修正」处理，原因必填（Rocky 定）；一条失败不影响其他条；
+    - dry_run=True 只校验不写（导入预览），把每条的结果和影响行数返回；
+    - 幂等：每条用「批次键摘要 + 序号」做自己的键，重试同一批次已成功的条原样返回 replayed；
+    - 受影响的期在最后合并重算一次；全部处理完一次 commit。
+    """
+    batch_key = idempotency_key.strip()
+    if not batch_key:
+        raise OrderReviewError(422, ERR_VALIDATION, "批量录入必须带请求编号")
+    if payload.entry_kind != "override" or not (payload.reason or "").strip():
+        raise OrderReviewError(422, ERR_VALIDATION, "批量 / 导入录入一律按修正处理，原因必填")
+    reason = (payload.reason or "").strip()
+    items: list[CostEntryBatchItemResult] = []
+    touched: list[SettlementOrderLine] = []
+    for index, item in enumerate(payload.items):
+        key = _batch_item_key(batch_key, index)
+        create = CostEntryCreate(
+            store_id=item.store_id,
+            scope=item.scope,
+            entry_kind="override",
+            purchase_cny=item.purchase_cny,
+            head_cny=item.head_cny,
+            last_leg_cny=item.last_leg_cny,
+            reason=(item.reason or "").strip() or reason,
+        )
+        if not payload.dry_run:
+            replay = _replay_cost_entry(session, key)
+            if replay is not None:
+                items.append(
+                    CostEntryBatchItemResult(
+                        index=index,
+                        ok=True,
+                        replayed=True,
+                        entry=replay.entry,
+                        affected_lines=0,
+                        scope_ref=replay.entry.scope_ref,
+                    )
+                )
+                continue
+        try:
+            with session.begin_nested():
+                entry, lines = _prepare_cost_entry(
+                    session,
+                    create,
+                    actor=actor,
+                    actor_role=actor_role,
+                    request_id=request_id,
+                    key=key,
+                    persist=not payload.dry_run,
+                    require_lines=True,
+                )
+                if payload.dry_run:
+                    # 只校验：撤掉这一层保存点里可能的改动
+                    raise _DryRun(entry, lines)
+        except _DryRun as probe:
+            items.append(
+                CostEntryBatchItemResult(
+                    index=index,
+                    ok=True,
+                    affected_lines=len(probe.lines),
+                    scope_ref=probe.entry.scope_ref,
+                )
+            )
+            continue
+        except OrderReviewError as exc:
+            items.append(
+                CostEntryBatchItemResult(
+                    index=index,
+                    ok=False,
+                    error_code=exc.code,
+                    message=exc.message,
+                    scope_ref=_scope_ref_or_none(item.scope),
+                )
+            )
+            continue
+        touched.extend(lines)
+        items.append(
+            CostEntryBatchItemResult(
+                index=index,
+                ok=True,
+                entry=entry_read(entry),
+                affected_lines=len(lines),
+                scope_ref=entry.scope_ref,
+            )
+        )
+    periods = 0
+    if not payload.dry_run:
+        if touched:
+            periods = _recalc_lines(session, touched)
+        session.commit()
+    succeeded = sum(1 for i in items if i.ok)
+    return CostEntryBatchResult(
+        items=items,
+        succeeded=succeeded,
+        failed=len(items) - succeeded,
+        recalculated_periods=periods,
+        dry_run=payload.dry_run,
     )
+
+
+class _DryRun(Exception):
+    """导入预览：带着校验结果穿过保存点，让 begin_nested 回滚。"""
+
+    def __init__(self, entry: SettlementCostEntry, lines: list[SettlementOrderLine]) -> None:
+        self.entry = entry
+        self.lines = lines
+
+
+def _scope_ref_or_none(scope: CostEntryScope) -> str | None:
+    try:
+        return scope.scope_ref()
+    except ValueError:
+        return None
 
 
 def get_cost_entry(session: Session, entry_id: UUID) -> CostEntryRead:

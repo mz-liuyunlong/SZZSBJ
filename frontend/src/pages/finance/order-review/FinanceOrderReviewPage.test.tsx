@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backendDownload, backendRequest } from "@/api/backendApi";
 import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
@@ -29,8 +29,9 @@ vi.mock("@/shared/report-filters", () => ({
   ),
 }));
 vi.mock("@/pages/finance/payout-recon/BoardTable", () => ({
-  default: ({ rows, columns, emptyTitle, onSort }: { rows: Record<string, unknown>[]; columns: { key?: string; title?: unknown; sortOrder?: string | null; render?: (dom: unknown, row: unknown) => ReactNode }[]; emptyTitle: string; onSort?: (key: string, order: "ascend" | "descend" | null) => void }) => (
+  default: ({ rows, columns, emptyTitle, onSort, rowSelection }: { rows: Record<string, unknown>[]; columns: { key?: string; title?: unknown; sortOrder?: string | null; render?: (dom: unknown, row: unknown) => ReactNode }[]; emptyTitle: string; onSort?: (key: string, order: "ascend" | "descend" | null) => void; rowSelection?: { onChange: (keys: string[]) => void } }) => (
     <div>
+      <button type="button" onClick={() => rowSelection?.onChange(rows.map((r) => String(r.review_id)))}>全选</button>
       {columns.map((c) => <button key={c.key} type="button" data-sort={c.sortOrder ?? ""} onClick={() => onSort?.(String(c.key), "ascend")}>{`表头${String(c.title)}`}</button>)}
       {rows.length === 0 ? <p>{emptyTitle}</p> : rows.map((row, i) => <div key={i} data-testid="row">{columns.map((c) => <span key={c.key}>{c.render?.(null, row)}</span>)}</div>)}
     </div>
@@ -74,6 +75,16 @@ const show = () => render(
   </QueryClientProvider>,
 );
 
+// antd 的 Form / 响应式栅格要 matchMedia，jsdom 没有（同 AdsCampaignsPage.test）
+beforeAll(() => {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false, media: query, onchange: null,
+      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+    })),
+  });
+});
 beforeEach(() => {
   vi.mocked(backendRequest).mockReset();
   vi.mocked(backendDownload).mockReset().mockResolvedValue(undefined);
@@ -210,5 +221,56 @@ describe("订单审核页 · 第二批：备注、行上撤销、导出", () => 
     fireEvent.click(screen.getByRole("button", { name: /导出/ }));
     expect(await screen.findByText(/超过 5 万行/)).toBeTruthy();
     expect(vi.mocked(backendDownload)).not.toHaveBeenCalled();
+  });
+});
+
+describe("订单审核页 · 第三批：批量录成本", () => {
+  it("勾选同一本地 SKU 的行后，一组价格按范围去重录到每条；一律修正、原因必填", async () => {
+    const rows = [line("9001", "900001"), line("9001", "900002"), { ...line("9002", "900003"), sku: "SYN-OTHER" }];
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      if (url.endsWith("/cost-entries/batch")) return { data: { items: [{ index: 0, ok: true, replayed: false, scope_ref: "order:900001", entry: null, affected_lines: 1, error_code: null, message: null }, { index: 1, ok: true, replayed: false, scope_ref: "order:900002", entry: null, affected_lines: 1, error_code: null, message: null }], succeeded: 2, failed: 0, recalculated_periods: 1, dry_run: false } };
+      return { data: { items: rows.slice(0, 2) }, meta: { total: 2 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "全选" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
+    expect(await screen.findByText(/共 2 个范围/)).toBeTruthy();
+
+    const [purchase, head, lastLeg] = screen.getAllByRole("spinbutton");
+    fireEvent.change(purchase, { target: { value: "29" } });
+    fireEvent.change(head, { target: { value: "13.87" } });
+    fireEvent.change(lastLeg, { target: { value: "6.5" } });
+    fireEvent.change(screen.getByLabelText(/修正原因/), { target: { value: "按采购合同" } });
+    fireEvent.click(screen.getByRole("button", { name: /录\s*入/ }));
+    await waitFor(() => {
+      const call = vi.mocked(backendRequest).mock.calls.find(([u]) => String(u).endsWith("/cost-entries/batch"));
+      expect(call).toBeTruthy();
+      const init = call?.[1] as { body: string; headers: Record<string, string> };
+      expect(init.headers["Idempotency-Key"]).toBeTruthy();
+      const body = JSON.parse(init.body) as { items: unknown[]; entry_kind: string; reason: string; dry_run: boolean };
+      expect([body.entry_kind, body.reason, body.dry_run]).toEqual(["override", "按采购合同", false]);
+      expect(body.items).toEqual([
+        { store_id: "9001", scope: { msku: "SYN-SKU-1A", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900001" }, purchase_cny: "29", head_cny: "13.87", last_leg_cny: "6.5" },
+        { store_id: "9001", scope: { msku: "SYN-SKU-1A", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900002" }, purchase_cny: "29", head_cny: "13.87", last_leg_cny: "6.5" },
+      ]);
+    });
+  });
+
+  it("不同本地 SKU 一起勾选时不能批量录", async () => {
+    const rows = [line("9001", "900001"), { ...line("9001", "900002"), sku: "SYN-OTHER" }];
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      return { data: { items: rows }, meta: { total: 2 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "全选" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
+    expect(await screen.findByText(/只允许同一本地 SKU/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /录\s*入/ })).toHaveProperty("disabled", true);
   });
 });

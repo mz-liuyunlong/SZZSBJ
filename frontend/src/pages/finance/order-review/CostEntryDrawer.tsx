@@ -6,33 +6,11 @@
  */
 import { Alert, Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Typography, message } from "antd";
 import { useEffect, useMemo, useState } from "react";
-import { LAST_LEG_NOTE_TEXT, SOURCE_KIND_TEXT, errorText, getCostEntry, postCostEntry, revokeCostEntry, type ApiCostSource, type ApiLine } from "./orderReviewApi";
-
-interface Scope { msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null; label: string; source: ApiCostSource }
+import { LAST_LEG_NOTE_TEXT, errorText, getCostEntry, postCostEntry, revokeCostEntry, type ApiLine } from "./orderReviewApi";
+import { scopesOf } from "./orderReviewView";
 
 /** 已截单 / 已作废的出库单不计运费（与后端 OUTBOUND_EXCLUDED_STATUSES 一致） */
 const OUTBOUND_EXCLUDED = new Set(["已截单", "已作废", "已取消"]);
-const SCOPE_LABEL: Record<string, string> = { shipping: "发货单", outbound: "出库单", order: "平台订单" };
-
-function scopesOf(line: ApiLine): Scope[] {
-  const out: Scope[] = [];
-  const seen = new Set<string>();
-  for (const source of line.cost_sources) {
-    const msku = source.msku ?? line.msku;
-    const scope = source.scope_ref ?? "";
-    if (!msku || !scope) continue;
-    const [prefix, ref] = scope.split(":", 2);
-    if (!ref || !SCOPE_LABEL[prefix]) continue;
-    // 自发货订单各段共用一个范围（MSKU × 平台订单号），只列一次
-    if (seen.has(`${msku}|${scope}`)) continue;
-    seen.add(`${msku}|${scope}`);
-    const base = { msku, label: `${msku} × ${SCOPE_LABEL[prefix]} ${ref}（${SOURCE_KIND_TEXT[source.kind] ?? source.kind}）`, source };
-    if (prefix === "shipping") out.push({ ...base, shipping_list_code: ref });
-    else if (prefix === "outbound") out.push({ ...base, outbound_order_no: ref });
-    else out.push({ ...base, platform_order_no: ref });
-  }
-  return out;
-}
 
 const num = (value?: string | null) => (value == null || value === "" ? undefined : Number(value));
 

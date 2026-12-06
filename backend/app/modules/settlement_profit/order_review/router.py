@@ -7,6 +7,7 @@
 - 终审 / 撤销终审：action:finance:order-review:review2
 - 重算：action:finance:order-review:recalc
 - 导出 Excel：看的权限即可（只读，同查询）
+- 批量 / 导入录成本：同录成本权限（第三批）
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ from app.db.session import get_db_session
 from app.modules.settlement_profit.order_review import service
 from app.modules.settlement_profit.order_review.export import BEIJING, XLSX_MEDIA_TYPE
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchRequest,
+    CostEntryBatchResult,
     CostEntryCreate,
     CostEntryRead,
     CostEntryResult,
@@ -307,6 +310,33 @@ def post_cost_entry(
 ) -> SuccessEnvelope[CostEntryResult, None]:
     try:
         data = service.create_cost_entry(
+            session,
+            payload,
+            actor=principal.user_id,
+            actor_role=COST_ENTRY_PERMISSION,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key,
+        )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.post(
+    "/cost-entries/batch",
+    responses=ERRORS,
+    operation_id="createFinanceOrderReviewCostEntries",
+    summary="批量 / 导入录成本（一律按修正、原因必填；每条各自成败；dry_run 只校验不写）",
+)
+def post_cost_entries(
+    request: Request,
+    session: db_session,
+    principal: cost_writer,
+    payload: CostEntryBatchRequest,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[CostEntryBatchResult, None]:
+    try:
+        data = service.create_cost_entries(
             session,
             payload,
             actor=principal.user_id,
