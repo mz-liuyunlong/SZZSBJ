@@ -3,13 +3,13 @@
 - 列出打包完成在所选月份（北京时间）、按新格式装箱的打包单；上线前的旧单不计费，不列。
 - 系统金额 = 读时计算的打包费（packing_fee.PackingPrices）。审核后金额 = 改过的用改过的，
   没改的沿用系统金额。
-- 能改：审核后包材费、审核后人工费、备注，必须写原因。不能改装箱数据和单价（退回仓库 /
-  去耗材清单）。已审核的单先退回再改。
+- 能改：审核后包材费、审核后人工费、备注，必须写原因。不能改装箱数据和单价（改装箱去仓库 /
+  改价去耗材清单）。已审核通过的单不能再改，装箱也锁住（FEE_APPROVED_LOCKED）。
 - 审核通过：把当时的系统金额、审核后金额和明细写进 snapshot 冻结，之后改价不影响。
   待定价、打包单价还是预估的，要先把对应金额改成确定值才能通过。
-- 退回：必须写原因，解除冻结。仓库改装箱后装箱版本变了，这张单自动回到「待审核」，
-  之前的修改作废（留痕还在）。
-- 每次修改、通过、退回都写一条只追加的记录。
+- 「退回」动作已取消（Rocky 2026-11-05）。state / action 的 CHECK 仍保留 returned / return，
+  只为兼容 5173 本地版本留下的旧行：旧 returned 行按「待审核」显示，不冻结。
+- 每次修改、通过都写一条只追加的记录。
 - 修改 / 审核和所有国内仓写入一样先过数据库写入保护（require_writable_database），再靠
   packing-fee-edit / packing-fee-review 权限把关（和耗材维护一致）。
 """
@@ -22,6 +22,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.api import ApiError
 from app.modules.pmc_domestic.packing_fee import CENT, SHANGHAI, PackingPrices, business_day
 from app.modules.pmc_domestic.packing_models import PackingOrder, now
 from app.modules.pmc_domestic.packing_service import conflict, missing, require_writable_database
@@ -400,8 +401,12 @@ class PackingFeeReviewService:
         if review is None:
             review = PackingFeeReview(order_id=ident, state="pending", updated_by=actor)
             self.session.add(review)
-        elif review.box_set_version != box.version:
+        else:
+            # Not approved (checked above): a stale row from an earlier box version, or a legacy
+            # 5173 "returned" row, becomes an ordinary pending row again; the frozen fields must
+            # go with it or the packing_fee_approved CHECK would reject the row.
             review.state = "pending"
+            review.snapshot = review.reviewed_by = review.reviewed_at = None
         review.box_set_version = box.version
         review.adjusted_material_fee = cmd.adjusted_material_fee
         review.adjusted_labor_fee = cmd.adjusted_labor_fee
@@ -426,9 +431,9 @@ class PackingFeeReviewService:
         for item in cmd.items:
             try:
                 _order, box, review = self._locked(item.order_id, accounts, item.box_set_version)
-            except Exception as error:  # noqa: BLE001 - report per order, keep the batch going
+            except ApiError as error:  # report per order, keep the batch going
                 self.session.rollback()
-                reason = getattr(error, "details", None) or {}
+                reason = error.details or {}
                 skipped.append(
                     {"order_id": str(item.order_id), "reason": reason.get("reason", "NOT_FOUND")}
                 )

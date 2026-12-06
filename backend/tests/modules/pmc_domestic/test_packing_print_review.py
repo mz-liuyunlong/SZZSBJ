@@ -12,8 +12,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
 from app.core.auth import Principal, get_optional_principal
@@ -22,6 +24,7 @@ from app.db.model_registry import register_productlist_sync_models
 from app.db.session import get_db_session
 from app.main import create_app
 from app.modules.iam.permission_catalog_v2 import PERMISSION_KEYS
+from app.modules.pmc_domestic import packing_service
 from app.modules.pmc_domestic.packing_fee import CUSTOM_PERMISSION, PackingMaterialService
 from app.modules.pmc_domestic.packing_fee_review import (
     EDIT_PERMISSION,
@@ -35,8 +38,11 @@ from app.modules.pmc_domestic.packing_reminders import unpriced_materials
 from app.modules.pmc_domestic.warehouse_models import (
     PackingBoxSet,
     PackingFeeReview,
+    PackingFeeReviewEvent,
     PackingLaborRate,
+    PackingMaterial,
     PackingMaterialPrice,
+    PackingPrintLog,
 )
 from app.modules.pmc_domestic.warehouse_schemas import (
     FeeApproveCommand,
@@ -46,6 +52,8 @@ from app.modules.pmc_domestic.warehouse_schemas import (
     MaterialPriceCreate,
 )
 from app.modules.pmc_domestic.warehouse_service import WarehouseService
+from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
+from tests.db.test_domestic_chain_postgresql import _alembic, _version
 from tests.modules.pmc_domestic.test_packing_fee import (  # noqa: F401  (fixtures)
     TEST_BAG_PRICE,
     TEST_CARTON_PRICE,
@@ -116,6 +124,114 @@ def test_migration_0110_matches_orm(fee_engine):  # noqa: F811
         with fee_engine.begin() as c:
             assert orm.startswith("fee_orm0110_")
             c.execute(text(f'DROP SCHEMA IF EXISTS "{orm}" CASCADE'))
+
+
+HEAD_0110 = "20261204_0110_domestic_packing_print_review"
+BEFORE_0110 = "20261204_0109_domestic_bags_per_box_limit"
+
+
+def _write_after_0110(db, kind, order):
+    """One row of each kind that 0110's downgrade must refuse to drop."""
+    if kind == "print_log":
+        db.add(PackingPrintLog(order_id=order.id, batch_id=uuid4(), printed_by="fixture"))
+    elif kind == "fee_review":
+        db.add(
+            PackingFeeReview(
+                order_id=order.id, state="pending", box_set_version=1, updated_by="fixture"
+            )
+        )
+    elif kind == "review_event":
+        db.add(
+            PackingFeeReviewEvent(
+                order_id=order.id,
+                action="edit",
+                before={"state": "pending"},
+                after={"state": "pending", "note": "x"},
+                reason="fixture",
+                actor="fixture",
+            )
+        )
+    elif kind == "custom_material":
+        material = db.scalar(select(PackingMaterial).limit(1))
+        material.source, material.created_from_order_id = "warehouse_custom", order.id
+    else:  # pragma: no cover - parametrize guard
+        raise AssertionError(kind)
+    db.commit()
+
+
+ROLLBACK_BLOCKERS = ("print_log", "fee_review", "review_event", "custom_material")
+ROLLBACK_COUNTS = {
+    "print_log": "select count(*) from ops_domestic_packing_print_logs",
+    "fee_review": "select count(*) from ops_domestic_packing_fee_reviews",
+    "review_event": "select count(*) from ops_domestic_packing_fee_review_events",
+    "custom_material": (
+        "select count(*) from ops_domestic_packing_materials"
+        " where source = 'warehouse_custom' and created_from_order_id is not null"
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", ROLLBACK_BLOCKERS)
+def test_downgrade_0110_refuses_when_rows_were_written(kind, monkeypatch):
+    """同 #390 P2 的标准：真实隔离库上证明 0110 有数据时回滚被拒绝、版本不变、行还在。"""
+    url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
+    database = create_database(url, f"packing_0110_{kind}")
+    try:
+        upgraded = _alembic(url, database, "head")
+        assert upgraded.returncode == 0, upgraded.stderr
+        assert _version(url, database) == [HEAD_0110]
+        monkeypatch.setattr(packing_service, "database_write_allowed", lambda env, url: True)
+        engine = sa.create_engine(url.set(database=database), hide_parameters=True)
+        try:
+            with Session(engine) as db:
+                _account, order, _box, _lines = seed(db)
+                _write_after_0110(db, kind, order)
+            with engine.connect() as c:
+                assert c.scalar(text(ROLLBACK_COUNTS[kind])) == 1
+        finally:
+            engine.dispose()
+        refused = _alembic(url, database, BEFORE_0110, command="downgrade")
+        assert refused.returncode != 0
+        assert "written after 0109; refusing to drop" in refused.stderr, refused.stderr
+        assert _version(url, database) == [HEAD_0110]
+        engine = sa.create_engine(url.set(database=database), hide_parameters=True)
+        try:
+            with engine.connect() as c:
+                assert c.scalar(text(ROLLBACK_COUNTS[kind])) == 1  # nothing was dropped
+                for table in NEW:
+                    assert c.scalar(text(f"select to_regclass('public.{table}')")) == table
+        finally:
+            engine.dispose()
+    finally:
+        drop_database(url, database)
+
+
+def test_downgrade_0110_on_untouched_database_succeeds_and_upgrades_again():
+    url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
+    database = create_database(url, "packing_0110_clean")
+    try:
+        upgraded = _alembic(url, database, "head")
+        assert upgraded.returncode == 0, upgraded.stderr
+        downgraded = _alembic(url, database, BEFORE_0110, command="downgrade")
+        assert downgraded.returncode == 0, downgraded.stderr
+        assert _version(url, database) == [BEFORE_0110]
+        engine = sa.create_engine(url.set(database=database), hide_parameters=True)
+        try:
+            with engine.connect() as c:
+                for table in NEW:
+                    assert c.scalar(text(f"select to_regclass('public.{table}')")) is None
+                columns = {
+                    col["name"]
+                    for col in sa.inspect(c).get_columns("ops_domestic_packing_materials")
+                }
+                assert "source" not in columns and "created_from_order_id" not in columns
+        finally:
+            engine.dispose()
+        again = _alembic(url, database, "head")
+        assert again.returncode == 0, again.stderr
+        assert _version(url, database) == [HEAD_0110]
+    finally:
+        drop_database(url, database)
 
 
 def _priced_order(db):

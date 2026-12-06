@@ -14,6 +14,10 @@ Frozen explicit DDL on a local MetaData with the project naming convention (same
 
 Downgrade refuses while any print log, review, review event or warehouse-added material exists,
 because dropping them would lose records.
+
+``state`` keeps ``returned`` and ``action`` keeps ``return`` in their CHECK constraints only so the
+rows written by the 5173 local version (which had a 退回 action, cancelled 2026-11-05) still fit;
+the application never writes them again and shows such rows as pending.
 """
 
 import sqlalchemy as sa
@@ -66,7 +70,7 @@ PERMISSIONS = (
     (
         "packing-fee-review",
         "审核打包费",
-        "国内仓看板：在「打包费」页签审核通过（冻结金额）或退回打包费",
+        "国内仓看板：在「打包费」页签审核通过打包费（冻结金额）",
         100038,
     ),
 )

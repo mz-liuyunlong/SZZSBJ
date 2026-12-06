@@ -80,6 +80,6 @@ Registry Status: `draft; approved only after owner review and merge`
 | pmc-domestic-d1-20261203 | 国内仓 / 采购同步可定时 + 国内仓显示类改动 | merged | `pmc/domestic-d1-sync-display` | #388 | `b170ee6f`；合并前生产核对 8 个同步接口 `schedule_enabled` 全为 false | 不开任何定时；不改数据库 |
 | pmc-domestic-d2-20261203 | 「打包单（仓库）」改名「仓库打包」+ #388 复审 P3 | merged | `pmc/domestic-d2-rename` | #389 | `84b2d99f` | 只改名字和测试 / 文档 |
 | pmc-domestic-d3-20261203 | 耗材清单 + 装箱改版 + 打包费列（迁移 0108 / 0109） | merged | `pmc/domestic-d3-packing-materials` | #390 | `93662808`（12-06 squash）；PRP `PRPs/pmc-domestic-packing-materials-print-fee.md`；发版前核 `alembic current`、升到 0109 | 打印、自定义规格、打包费审核页（D4）；价格不进仓库；不执行生产迁移 |
-| pmc-domestic-d4-20261204 | 打印 + 现场新增规格 + 未设单价提醒 + 打包费审核页 + 延迟备注就地编辑（迁移 0110） | in_review | `pmc/domestic-d4-packing-print-fee` | 待开 | 同一 PRP；基于 main 93662808（#390 已合并） | 「退回」动作不做；价格不进仓库；不执行生产迁移；不授权任何角色 |
+| pmc-domestic-d4-20261204 | 打印 + 现场新增规格 + 未设单价提醒 + 打包费审核页 + 延迟备注就地编辑（迁移 0110） | in_review | `pmc/domestic-d4-packing-print-fee` | #396 | 同一 PRP；基于 main 93662808（#390 已合并） | 「退回」动作不做；价格不进仓库；不执行生产迁移；不授权任何角色 |
 
 补记：D1–D3 推 PR 前没有执行 `bash scripts/ci-preflight.sh all`（违反 `docs/delivery/ai-ci-first-standard.md`），D1 / D3 前后端未分 PR；此登记为事后补记。D4 起按规则先本地预检再推送。
