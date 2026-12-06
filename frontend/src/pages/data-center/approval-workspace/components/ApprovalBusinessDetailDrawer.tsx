@@ -331,17 +331,20 @@ function ApprovalBusinessDetailDrawerContent({selected: selectedInput,onClose,in
     ? {source_account_ref:livePurchase.source_account_ref,store_id:storeId,item_id:itemId}
     : undefined;
   const purchaseProfile: DemoBusinessProfile | undefined = livePurchase ? {
-    kind:"purchase", purchaseKind:"initial", applicationSource:"operator",
+    kind:"purchase", purchaseKind:liveInfo?.purchase_kind ?? "initial", applicationSource:"operator",
     product:liveInfo?.product_name ?? undefined,
     sku:liveInfo?.sku ?? undefined, msku:liveInfo?.msku ?? undefined,
     owner:liveInfo?.owner_name ?? undefined,
     quantity:liveInfo?.requested_qty ?? undefined,
+    sales30Qty:liveInfo?.sales_30d ?? undefined,
+    estimatedSellableDays:liveInfo?.estimated_sellable_days ?? undefined,
     suggestedQty:liveInfo?.suggested_qty ?? undefined,
     scoreTotal:liveInfo?.score_total ?? undefined,
     initialGrade:liveInfo?.initial_grade ?? undefined,
     supplier:liveInfo?.supplier_name ?? undefined,
     delivery:liveInfo?.required_delivery_date ?? undefined,
     purchaseAnalysis:analysis ? {
+      stockAvailable:analysis.stockAvailable ?? undefined,
       sellingPrice:analysis.sellingPrice ?? undefined,
       grossMarginPct:analysis.grossMarginPct ?? undefined,
       roi:analysis.roi ?? undefined,

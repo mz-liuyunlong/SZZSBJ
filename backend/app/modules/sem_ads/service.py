@@ -452,6 +452,44 @@ def _attach_products(session: Session, rows: list[CampaignRow]) -> None:
 # --------------------------------------------------------------------------- 数据新鲜度
 
 
+@dataclass(frozen=True, slots=True)
+class SemStore:
+    store_id: str
+    store_name: str | None
+
+
+def sem_stores(session: Session) -> list[SemStore]:
+    """有 SEM 数据的店铺（账单 SEM 行、接口扣费记录、效果报表任一有数据），名称只从店铺维表取。
+
+    给页面的店铺下拉用：不随当前日期区间变化，没出过数据的店不列（PR #383 审核 P3）。
+    """
+    line = WalmartBillLine
+    record = WalmartSemBillingRecord
+    perf = WalmartSemPerformanceDaily
+    queries = (
+        select(line.store_id).where(
+            line.source_account_ref == SOURCE_REF,
+            line.transaction_type == SEM_TRANSACTION_TYPE,
+            line.transaction_description == SEM_DESCRIPTION,
+            line.amount_type == SEM_AMOUNT_TYPE,
+            line.delete_flag == 0,
+            line.missing_since.is_(None),
+        ),
+        select(record.store_id).where(
+            record.source_account_ref == SOURCE_REF, record.missing_since.is_(None)
+        ),
+        select(perf.store_id).where(
+            perf.source_account_ref == SOURCE_REF, perf.missing_since.is_(None)
+        ),
+    )
+    ids: set[str] = set()
+    for query in queries:
+        ids.update(session.scalars(query.distinct()).all())
+    names = store_names(session, ids)
+    stores = [SemStore(store_id=i, store_name=names.get(i)) for i in ids]
+    return sorted(stores, key=lambda s: (s.store_name is None, s.store_name or "", s.store_id))
+
+
 @dataclass(slots=True)
 class Freshness:
     latest_report_date: date | None

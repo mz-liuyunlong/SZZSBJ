@@ -1,3 +1,4 @@
+import ReportExportButton from "@/pages/products/components/ReportExportButton";
 /** WFS clearance center: native React/AntD mock acceptance, no production API. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Card, Segmented, Select, Space, Tabs, Typography, message, Drawer } from "antd";
@@ -347,7 +348,10 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
  return <PageShell page={page}>
   <div className="clearance-center">
    <div className="clearance-heading"><div><Typography.Title level={4}>WFS 清货中心</Typography.Title><Typography.Text type="secondary">WFS 库存风险识别与主动清货申请 · 申请通过统一审批工作台审核</Typography.Text></div></div><Card size="small" className="clearance-main-card">
-    <div className="clearance-tabs"><Tabs activeKey={tab} onChange={selectTab} items={[{key:"analysis",label:"清货分析 " + (remoteTotal ?? candidates.length)},{key:"management",label:"清货管理 "+realTasks.reduce((n,t)=>n+t.lines.length,0)}]} tabBarExtraContent={<Space><Button type="text" size="small" icon={showStats?<EyeInvisibleOutlined/>:<EyeOutlined/>} onClick={()=>setShowStats(x=>!x)}>{showStats?"隐藏统计":"显示统计"}</Button><Button type={rulesOpen?"primary":"text"} icon={<SettingOutlined/>} onClick={()=>{if(!rulesOpen){setRulesReady(false);setRulesOpen(true);}}}>规则配置</Button></Space>}/></div>
+    <div className="clearance-tabs"><Tabs activeKey={tab} onChange={selectTab} items={[{key:"analysis",label:"清货分析 " + (remoteTotal ?? candidates.length)},{key:"management",label:"清货管理 "+realTasks.reduce((n,t)=>n+t.lines.length,0)}]} tabBarExtraContent={<Space><ReportExportButton key={tab} report={tab==="analysis"?"clearance-analysis":"clearance-management"}
+        filters={{keyword:filters.query,search_type:searchType,store_refs:filters.store,owner_names:filters.owner,
+          risk_levels:filters.risk,status:filters.status,quick:filters.quick,sort:filters.sort,period,high_coverage:data.rules.highCoverage}}/>
+      <Button type="text" size="small" icon={showStats?<EyeInvisibleOutlined/>:<EyeOutlined/>} onClick={()=>setShowStats(x=>!x)}>{showStats?"隐藏统计":"显示统计"}</Button><Button type={rulesOpen?"primary":"text"} icon={<SettingOutlined/>} onClick={()=>{if(!rulesOpen){setRulesReady(false);setRulesOpen(true);}}}>规则配置</Button></Space>}/></div>
     <>
      {showStats&&<ManagementStatCards ariaLabel={tab==="analysis"?"清货分析统计":"清货管理统计"} cards={metrics} activeKey={activeStat} onCardClick={onStat}/>}
      <div className="clearance-toolbar">

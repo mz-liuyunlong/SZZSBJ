@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { verifiedPurchaseListing, verifiedPurchaseSku, verifiedUnitCost, verifiedUnitProfitUsd } from './purchaseApprovalReadModel';
+import { verifiedPurchaseListing, verifiedPurchaseSku, verifiedUnitCost, verifiedUnitProfitUsd, selectEstimatedProfitDisplay } from './purchaseApprovalReadModel';
 import type { Identity, NewProductListing, PageResponse } from '@/pages/products/new-product/newProductBusinessApi';
 import parent from './components/ApprovalBusinessDetailDrawer.tsx?raw';
 import drawer from './components/PurchaseApprovalDecisionDrawer.tsx?raw';
@@ -39,5 +39,28 @@ describe('purchase drawer read performance', () => {
     expect(verifiedUnitProfitUsd(proof)).toBe(1.5);
     expect(verifiedUnitProfitUsd({...proof,status:'unverified'})).toBeNull();
     expect(verifiedUnitProfitUsd({...proof,totals:{sales_units:0,profit_usd:30}})).toBeNull();
+  });
+});
+
+describe('purchase profit forecast currency display', () => {
+  it('keeps the existing CNY amount when verified monthly FX exists', () => {
+    expect(selectEstimatedProfitDisplay(100, 665.8047)).toEqual({amount:665.8047,currency:'CNY',description:''});
+  });
+  it('shows verified USD when CNY cannot be computed, including zero and loss', () => {
+    for (const amount of [100, 0, -5]) {
+      expect(selectEstimatedProfitDisplay(amount, null)).toEqual({amount,currency:'USD',description:'当月汇率不可用，暂以美元展示'});
+    }
+    expect(selectEstimatedProfitDisplay(100, Infinity).currency).toBe('USD');
+  });
+  it('never invents a forecast for unverified or nonfinite USD evidence', () => {
+    expect(selectEstimatedProfitDisplay(null, null).amount).toBeNull();
+    expect(selectEstimatedProfitDisplay(null, 100).amount).toBeNull();
+    expect(selectEstimatedProfitDisplay(NaN, null).amount).toBeNull();
+    expect(selectEstimatedProfitDisplay(Infinity, null).amount).toBeNull();
+  });
+  it('preserves the drawer loading state and uses the selected currency', () => {
+    expect(drawer).toContain('money(profitDisplay.amount, profitDisplay.currency)');
+    expect(drawer).toContain('description={profitDisplay.description}');
+    expect(drawer).toContain('profitDisplay.amount === null && (detailState');
   });
 });

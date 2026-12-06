@@ -149,7 +149,26 @@ class InboundRepository:
                 for value, count, name in rows
             ]
 
-        return {"stores": options(stores), "owners": options(people)}
+        # Warehouse choices cover every visible current publication, whatever is selected.
+        everywhere = self.statement(InboundFilter(), accounts).subquery()
+        warehouse_name = func.nullif(
+            func.trim(everywhere.c.payload_json["warehouse_name"].as_string()), ""
+        )
+        warehouse_rows = self.session.execute(
+            select(
+                everywhere.c.source_warehouse_id,
+                func.count(func.distinct(warehouse_name)),
+                func.max(warehouse_name),
+            )
+            .group_by(everywhere.c.source_warehouse_id)
+            .order_by(everywhere.c.source_warehouse_id)
+        ).all()
+
+        return {
+            "stores": options(stores),
+            "owners": options(people),
+            "warehouses": options(warehouse_rows),
+        }
 
     def list(self, query: InboundQuery, accounts: frozenset[str]) -> tuple[list[Row], int]:
         stmt = self.statement(query, accounts)

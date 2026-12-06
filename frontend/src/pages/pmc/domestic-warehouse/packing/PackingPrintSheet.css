@@ -1,0 +1,45 @@
+/* 打印打包单，版式同模板样张 v2（2026-11-05）。只有 .pk-print-root 这一层会被打印。 */
+.pk-print-root { position: fixed; inset: 0; z-index: 2000; overflow: auto; background: #e9e9e9; color: #1f1f1f;
+  font: 12px/1.45 "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+.pk-print__bar { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; }
+.pk-print__page { width: 210mm; min-height: 297mm; margin: 16px auto; padding: 12mm 12mm 10mm; background: #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, .15); }
+.pk-print__page h1 { margin: 0 0 6px; text-align: center; font-size: 22px; font-weight: 500; letter-spacing: 1px; }
+.pk-print__sub { text-align: center; color: #666; margin-bottom: 10px; }
+.pk-print__meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px 12px; margin-bottom: 8px; }
+.pk-print__meta div, .pk-print__remark { display: flex; gap: 6px; }
+.pk-print__meta b, .pk-print__remark b { color: #666; font-weight: 400; white-space: nowrap; min-width: 64px; text-align: right; }
+.pk-print__remark { margin: 4px 0 10px; }
+.pk-print__page table { width: 100%; border-collapse: collapse; }
+.pk-print__box { border: 1px solid #333; border-radius: 4px; overflow: hidden; margin-bottom: 10px; }
+.pk-print__cap { background: #f3f3f3; padding: 4px 8px; font-weight: 600; border-bottom: 1px solid #333; }
+.pk-print__page th, .pk-print__page td { border-bottom: 1px solid #bbb; padding: 5px 6px; text-align: left; vertical-align: top; }
+.pk-print__page th { font-weight: 600; white-space: nowrap; border-bottom: 1px solid #333; }
+.pk-print__page tr:last-child td { border-bottom: none; }
+.pk-print__img { width: 72px; height: 72px; border: 1px solid #bbb; border-radius: 3px; overflow: hidden; }
+.pk-print__img img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pk-print__gtin { font: 600 17px/1.2 "SFMono-Regular", Menlo, Consolas, monospace; letter-spacing: 1px; }
+.pk-print__warn { color: #b42318; font-weight: 600; }
+.pk-print__line { margin-top: 6px; }
+.pk-print__line + .pk-print__line { margin-top: 10px; }
+.pk-print__label { width: 46mm; height: 34mm; border: 1.5px dashed #333; display: flex; align-items: center; justify-content: center; color: #999; text-align: center; }
+.pk-print__ck { display: inline-block; width: 12px; height: 12px; border: 1px solid #333; margin-right: 3px; vertical-align: -2px; }
+.pk-print__sq { display: inline-block; width: 30px; height: 20px; border: 1px solid #333; vertical-align: middle; }
+.pk-print__sq--w { width: 44px; }
+.pk-print__sq--s { width: 34px; }
+.pk-print__x { margin: 0 3px; color: #666; }
+.pk-print__pack td { white-space: nowrap; vertical-align: middle; padding: 7px 3px; }
+.pk-print__pack th { padding: 5px 3px; white-space: normal; }
+.pk-print__tot td { font-weight: 600; background: #f3f3f3; }
+.pk-print__signline { display: inline-block; width: 120px; border-bottom: 1px solid #333; height: 18px; vertical-align: bottom; }
+.pk-print__signline--short { width: 90px; }
+.pk-print__sign { display: grid; grid-template-columns: 1fr 1.4fr; gap: 24px; margin-top: 16px; color: #666; }
+.pk-print__foot { margin-top: 12px; color: #666; font-size: 10px; display: flex; justify-content: space-between; }
+
+@media print {
+  @page { size: A4 portrait; margin: 6mm; }
+  body.pk-print-open > *:not(.pk-print-root) { display: none !important; }
+  .pk-print-root { position: static; overflow: visible; background: #fff; }
+  .pk-print__bar { display: none; }
+  .pk-print__page { margin: 0; box-shadow: none; width: auto; min-height: auto; padding: 8mm; break-after: page; page-break-after: always; }
+  .pk-print__page:last-child { break-after: auto; page-break-after: auto; }
+}

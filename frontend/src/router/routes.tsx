@@ -218,9 +218,9 @@ function BusinessRoute({
           <WfsFeeAlertPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "pmc_purchase_board" ? (
           <PurchaseBoardPage page={page} preferenceScope={activeUser.username} />
-        ) : ["pmc_domestic_batches", "pmc_packing_approval", "pmc_packing_warehouse"].includes(page.key) ? (
+        ) : ["pmc_domestic_batches", "pmc_packing_approval", "pmc_packing_warehouse", "pmc_packing_fee"].includes(page.key) ? (
           <DomesticWarehousePage page={page} preferenceScope={activeUser.username}
-            view={page.key === "pmc_packing_approval" ? "approval" : page.key === "pmc_packing_warehouse" ? "packing" : "batches"} />
+            view={page.key === "pmc_packing_approval" ? "approval" : page.key === "pmc_packing_warehouse" ? "packing" : page.key === "pmc_packing_fee" ? "fees" : "batches"} />
         ) : page.key === "data_center_approval_workspace" ? (
           <ApprovalWorkspacePage page={page} permissions={activeUser.permissions} />
         ) : page.key.startsWith("finance_") ? (

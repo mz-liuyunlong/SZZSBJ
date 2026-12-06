@@ -1,3 +1,4 @@
+import ReportExportButton from "@/pages/products/components/ReportExportButton";
 import { useEffect, useRef, useState, type CSSProperties, type Key } from "react";
 import dayjs from "dayjs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -252,6 +253,8 @@ export default function NewProductSkuProgressPage(){
         <Button aria-expanded={moreOpen} onClick={()=>changeMoreOpen(!moreOpen)}>更多筛选{moreCount>0?` (${moreCount})`:""}</Button>
       </Popover>
       <ResetButton onClick={reset}/>
+      <ReportExportButton report="sku-progress" filters={{...filters,keyword:keyword.trim(),search_field:searchField,card,
+        start:dateRange?.[0],end:dateRange?.[1],sort_by:sort.key,sort_order:sort.order}}/>
     </div>
     <ReportTableShell label="新品管理表格" className="sku-p-table">
       <ProTable<Flat> className="sku-p-protable" rowKey="key" size="middle" bordered tableLayout="fixed"

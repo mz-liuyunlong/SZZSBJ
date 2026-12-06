@@ -64,6 +64,8 @@ class InboundStatusOption(InboundOption):
 class InboundOptions(BaseModel):
     stores: list[InboundOption]
     owners: list[InboundOption]
+    # Every local warehouse with a current publication (label = warehouse name).
+    warehouses: list[InboundOption] = []
     statuses: list[InboundStatusOption]
     owner_basis: Literal["current_product_owner"] = "current_product_owner"
 

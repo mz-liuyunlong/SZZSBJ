@@ -655,6 +655,7 @@ def _seed_order(url, database):
 
 
 def _exercise_stock(url, database, order_id, *, warehouse_read):
+    from app.modules.pmc_domestic import warehouse_service
     from app.modules.pmc_domestic.packing_models import PackingOrder
     from app.modules.pmc_domestic.packing_stock_repository import PackingStockRepository
     from app.modules.pmc_domestic.warehouse_schemas import WarehouseQuery
@@ -679,8 +680,14 @@ def _exercise_stock(url, database, order_id, *, warehouse_read):
                 repo.budget(order.source_account_ref, order.warehouse_id, order.sku).available == 5
             )
             if warehouse_read:
-                service = WarehouseService(session)
-                listing = service.list(WarehouseQuery(), frozenset({order.source_account_ref}))
+                # This database is at 0054: the 0110 print-log / fee-review tables do not
+                # exist yet, and they have their own acceptance test
+                # (tests/modules/pmc_domestic/test_packing_print_review.py).
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setattr(warehouse_service, "print_counts", lambda *_a, **_k: {})
+                    mp.setattr(warehouse_service, "frozen_fees", lambda *_a, **_k: {})
+                    service = WarehouseService(session)
+                    listing = service.list(WarehouseQuery(), frozenset({order.source_account_ref}))
                 assert listing.total == 1
                 assert listing.items[0].extra_allocations[0].quantity == 2
                 with pytest.raises(ValueError, match="insufficient"):
@@ -727,6 +734,18 @@ def test_0052_refuses_nonempty_ows_history_and_rolls_back():
         _drop(url, database)
 
 
+# Columns added to 0054-era tables by later migrations; each has its own acceptance test
+# (0108: tests/modules/pmc_domestic/test_packing_fee_migration.py).
+LATER_COLUMNS = {
+    "ops_domestic_packing_box_lines": {
+        "packaging_mode",
+        "carton_material_id",
+        "bag_material_id",
+        "bags_per_box",
+    },
+}
+
+
 def _assert_orm_tables(url, database):
     from app.db.base import Base
     from app.db.model_registry import register_productlist_sync_models
@@ -741,7 +760,10 @@ def _assert_orm_tables(url, database):
             actual = {name for name in sa.inspect(conn).get_table_names() if "_domestic_" in name}
             assert actual == tables
             for name in sorted(tables):
-                conn.execute(sa.select(Base.metadata.tables[name]).limit(0)).all()
+                table = Base.metadata.tables[name]
+                later = LATER_COLUMNS.get(name, set())
+                columns = [c for c in table.columns if c.name not in later]
+                conn.execute(sa.select(*columns).limit(0)).all()
             _migration("0054")._require_current_shape(conn)
     finally:
         engine.dispose()

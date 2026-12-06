@@ -1,14 +1,15 @@
 import { Alert, Button, Tag } from 'antd';
 import { StarOutlined, BarChartOutlined, RiseOutlined, InboxOutlined, FileTextOutlined, ClockCircleOutlined, DatabaseOutlined } from '@ant-design/icons';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import type { ApprovalItem, PurchasePageRead } from '../approvalTypes';
+import type { ApprovalDetail, ApprovalItem, PurchasePageRead } from '../approvalTypes';
 import type { DemoSeed } from '../approvalDemoData';
 import type { DemoBusinessProfile } from '../approvalDemoPresentation';
 import NewProductEvaluationData from '@/pages/products/new-product/NewProductEvaluationData';
 import type { Identity } from '@/pages/products/new-product/newProductBusinessApi';
-import { usePurchaseApprovalReadModel } from '../purchaseApprovalReadModel';
+import { selectEstimatedProfitDisplay, usePurchaseApprovalReadModel } from '../purchaseApprovalReadModel';
 import type { Product } from '@/pages/products/new-product/newProductModel';
 import PurchaseApprovalEvidence, { approvalScoreDisplay } from './PurchaseApprovalEvidence';
+import { reviewEvidence } from '../evaluationReviewPresentation';
 import './PurchaseApprovalDecisionDrawer.css';
 
 type DecisionAction = 'approve' | 'reject';
@@ -19,6 +20,7 @@ type Props = {
   evaluationIdentity?: Identity;
   detailState?: 'loading' | 'ready' | 'error';
   preloadedRead?: PurchasePageRead;
+  reviewDetail?: ApprovalDetail;
   onClose(): void;
   onAction?: (item: ApprovalItem, action: DecisionAction) => void;
 };
@@ -134,6 +136,7 @@ function ReplenishmentAnalysis({profile, seed}: {profile: DemoBusinessProfile; s
   const p = profile.purchaseAnalysis;
   return <>
     <DailySalesChart profile={profile} seed={seed}/>
+    <Panel title="申请说明" aside="运营提交时留存"><Fact label="申请原因" value={seed.reason || "—"}/></Panel>
     <div className="purchase-decision__two-panels">
       <Panel title="库存与补货" aside="提交申请时库存快照">
         <Fact label="当前可售库存" value={p?.stockAvailable == null ? '—' : `${numberText(p.stockAvailable)} 件`}/>
@@ -155,21 +158,28 @@ function ReplenishmentAnalysis({profile, seed}: {profile: DemoBusinessProfile; s
   </>;
 }
 
-export default function PurchaseApprovalDecisionDrawer({record, seed, profile, evaluationIdentity, detailState = 'ready', preloadedRead, onClose, onAction}: Props) {
+export default function PurchaseApprovalDecisionDrawer({record, seed:baseSeed, profile:baseProfile, evaluationIdentity, detailState = 'ready', preloadedRead, reviewDetail, onClose, onAction}: Props) {
   const purchaseScrollRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // Never reopen an approval half-scrolled under the fixed header.
     if (purchaseScrollRef.current) purchaseScrollRef.current.scrollTop = 0;
   }, [record.id]);
-  const kind = profile.purchaseKind;
+  // Review mode belongs to the record, not to the arrival of its detail response.
+  const isEvaluationReview = record.approval_type === 'new_product_evaluation_review';
+  const kind = baseProfile.purchaseKind;
   const isInitial = kind === 'initial';
   const isReplenishment = kind === 'replenishment';
-  const p = profile.purchaseAnalysis;
+  const p = baseProfile.purchaseAnalysis;
   const identityKey = evaluationIdentity ? JSON.stringify([
     evaluationIdentity.source_account_ref, evaluationIdentity.store_id, evaluationIdentity.item_id,
   ]) : null;
   const requestIdentity = isInitial && detailState === 'ready' ? evaluationIdentity : undefined;
-  const readModel = usePurchaseApprovalReadModel(requestIdentity, profile.sku, preloadedRead);
+  const readModel = usePurchaseApprovalReadModel(requestIdentity, baseProfile.sku, preloadedRead, !isEvaluationReview);
+  const reviewListing = isEvaluationReview ? readModel.listingRow?.listing : undefined;
+  const profile = isEvaluationReview ? {...baseProfile,product:reviewListing?.local_name || reviewListing?.title || baseProfile.product,
+    sku:reviewListing?.local_sku || baseProfile.sku,owner:reviewListing?.owner_name || baseProfile.owner} : baseProfile;
+  const seed = isEvaluationReview ? {...baseSeed,store:reviewListing?.store_name || baseSeed.store} : baseSeed;
+  const evidence = reviewDetail ? reviewEvidence(reviewDetail, readModel.listingRow) : undefined;
   const evaluationProduct = readModel.product;
   const evaluationLoading = detailState === 'loading' || readModel.loading;
   const canDecide = detailState === 'ready' && record.status === 'submitted' && !readModel.loading && Boolean(onAction) && (record.id.startsWith('DEMO-') || record.can_review);
@@ -220,6 +230,8 @@ export default function PurchaseApprovalDecisionDrawer({record, seed, profile, e
       ? estimatedTotalProfit * profitFxRate
       : null;
 
+  const profitDisplay = selectEstimatedProfitDisplay(estimatedTotalProfit, estimatedTotalProfitCny);
+
   // PURCHASE_APPROVAL_REFERENCE_V2: read-only frozen status for the top score card.
   const referenceEvidence = record.purchase_details?.approval_evidence;
   // NP_PURCHASE_SCORE_HOVER_HEADER_V2
@@ -228,23 +240,23 @@ export default function PurchaseApprovalDecisionDrawer({record, seed, profile, e
   const previousGrade = scoreDisplay.gradeChange && referenceEvidence?.system_grade
     && referenceEvidence.effective_grade === profile.initialGrade
     ? referenceEvidence.system_grade : null;
-  const scoreDescription = previousGrade
+  const scoreDescription = isEvaluationReview ? (profile.initialGrade ? `${profile.initialGrade} 级 · 申请时原始评级` : '申请时评级未核实') : previousGrade
     ? ''
     : scoreDisplay.revised && !referenceEvidence?.system_grade && profile.initialGrade
       ? `${profile.initialGrade} 级 · 原始等级未核实`
       : profile.initialGrade ? `${profile.initialGrade} 级 · 申请时评级` : '评级待确认';
   return <div className="purchase-decision">
-    {record.approval_type === 'new_product_purchase' && <div className="purchase-decision__modal-bar">
+    {(record.approval_type === 'new_product_purchase' || isEvaluationReview) && <div className="purchase-decision__modal-bar">
       <span className="purchase-decision__modal-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round"><rect x="7" y="6" width="19" height="23" rx="3"/><path d="M12 4h9v5h-9zM12 15h10M12 20h10"/></svg></span>
-      <strong>{"\u91c7\u8d2d\u7533\u8bf7\u5ba1\u6279"}</strong>
-      <button type="button" className="purchase-decision__modal-close" aria-label={"\u5173\u95ed\u91c7\u8d2d\u5ba1\u6279\u5f39\u6846"} onClick={onClose}>{"\u00d7"}</button>
+      <strong>{isEvaluationReview ? "新品测评复核" : "\u91c7\u8d2d\u7533\u8bf7\u5ba1\u6279"}</strong>
+      <button type="button" className="purchase-decision__modal-close" aria-label={isEvaluationReview ? "关闭复核详情" : "\u5173\u95ed\u91c7\u8d2d\u5ba1\u6279\u5f39\u6846"} onClick={onClose}>{"\u00d7"}</button>
     </div>}
     <header className="purchase-decision__header">
       <div className="purchase-decision__header-title">
         <h2><PurchaseLayerMark />{profile.product || seed.title}</h2>
         <div className="purchase-decision__header-tags">
-          <Tag color="blue">{isInitial ? '新品首采' : isReplenishment ? '后续补货' : '采购类型待确认'}</Tag>
-          <Tag>{source}</Tag>
+          <Tag color="blue">{isEvaluationReview ? '新品测评复核' : isInitial ? '新品首采' : isReplenishment ? '后续补货' : '采购类型待确认'}</Tag>
+          <Tag>{isEvaluationReview ? "运营主动申请" : source}</Tag>
           <Tag color={record.status === 'approved' ? 'success' : record.status === 'rejected' ? 'error' : 'warning'}>{statusNames[record.status] ?? record.status}</Tag>
           <span>{profile.sku || 'SKU 待关联'} · {seed.store && seed.store !== '—' ? seed.store : '店铺待关联'} · {profile.owner || '负责人待确认'}</span>
         </div>
@@ -252,7 +264,7 @@ export default function PurchaseApprovalDecisionDrawer({record, seed, profile, e
     </header>
 
     <div ref={purchaseScrollRef} className="purchase-decision__scroll">
-      {detailState === 'error' && <Alert type="error" showIcon message="采购审批详情加载失败，请关闭后重新打开。当前不可审批。"/>}
+      {detailState === 'error' && <Alert type="error" showIcon message={isEvaluationReview ? "新品复核详情加载失败，请关闭后重新打开。当前不可审批。" : "采购审批详情加载失败，请关闭后重新打开。当前不可审批。"}/>}
       <div className="purchase-decision__metrics">
         {isInitial ? <>
           <Metric label="综合测评分数" value={profile.scoreTotal == null ? '—' : numberText(profile.scoreTotal, 2)} description={scoreDescription} previousValue={scoreDisplay.previous} extra={<>
@@ -263,9 +275,9 @@ export default function PurchaseApprovalDecisionDrawer({record, seed, profile, e
       </div> : <span className="purchase-decision__score-grade">{profile.initialGrade}级</span>)}
       {referenceEvidence?.frozen && <span className={scoreDisplay.revised ? 'purchase-decision__score-revised' : 'purchase-decision__score-untouched'}>{scoreDisplay.revised ? '已修正' : scoreDisplay.verifiedUnchanged ? '未修改' : '未核实'}</span>}
     </>} />
-          <Metric label="申请采购数量" value={requestQty == null ? '—' : `${numberText(requestQty)} 件`} description={`系统建议 ${suggestQty == null ? '—' : `${numberText(suggestQty)} 件`}`} />
+          <Metric label="申请采购数量" value={requestQty == null ? '—' : `${numberText(requestQty)} 件`} description={isEvaluationReview ? "复核不涉及采购" : `系统建议 ${suggestQty == null ? '—' : `${numberText(suggestQty)} 件`}`} />
           <Metric label="预计采购金额" value={resolvedPurchaseAmount} description="" />
-          <Metric label="预计总利润" value={estimatedTotalProfitCny === null && (detailState === 'loading' || readModel.profitLoading) ? '加载中…' : money(estimatedTotalProfitCny, 'CNY')} description="" />
+          <Metric label="预计总利润" value={profitDisplay.amount === null && (detailState === 'loading' || readModel.profitLoading) ? '加载中…' : money(profitDisplay.amount, profitDisplay.currency)} description={profitDisplay.description} />
         </> : <>
           <Metric label="预计可售天数" value={profile.estimatedSellableDays == null ? '—' : `${numberText(profile.estimatedSellableDays)} 天`} description="申请时库存覆盖" attention={profile.estimatedSellableDays != null && profile.estimatedSellableDays <= 7}/>
           <Metric label="近30天销量" value={profile.sales30Qty == null ? '—' : `${numberText(profile.sales30Qty)} 件`} description={profile.sales30Qty == null ? '待评估' : `日均 ${numberText(profile.sales30Qty / 30, 1)} 件`}/>
@@ -276,7 +288,7 @@ export default function PurchaseApprovalDecisionDrawer({record, seed, profile, e
       <div className="purchase-decision__layout">
         {/* PR337_PURCHASE_DETAIL_GRID_V32: layout classes only */}
         <main className={`purchase-decision__main purchase-decision__main--${isInitial ? 'initial' : isReplenishment ? 'replenishment' : 'unknown'}`}>
-          {isInitial ? <>{/* PURCHASE_APPROVAL_REFERENCE_V1 */}<InitialAnalysis profile={profile} product={evaluationProduct} loading={evaluationLoading} hasIdentity={Boolean(identityKey)} preloadedDaily={readModel.daily}/>{detailState !== 'error' && <PurchaseApprovalEvidence record={record}/>}</> : isReplenishment ? <ReplenishmentAnalysis profile={profile} seed={seed}/> : <Panel title="经营分析"><div className="purchase-decision__empty">采购类型尚未确认，无法确定对应的审批评估指标。</div></Panel>}
+          {isInitial ? <>{/* PURCHASE_APPROVAL_REFERENCE_V1 */}<InitialAnalysis profile={profile} product={evaluationProduct} loading={evaluationLoading} hasIdentity={Boolean(identityKey)} preloadedDaily={readModel.daily}/>{detailState !== 'error' && <PurchaseApprovalEvidence record={record} reviewDetail={reviewDetail} reviewEvidence={evidence} reviewCurrent={Boolean(reviewDetail && readModel.listingRow)}/>}</> : isReplenishment ? <ReplenishmentAnalysis profile={profile} seed={seed}/> : <Panel title="经营分析"><div className="purchase-decision__empty">采购类型尚未确认，无法确定对应的审批评估指标。</div></Panel>}
         </main>
         <aside className="purchase-decision__aside">
           <Panel title="申请基础信息">
@@ -285,14 +297,17 @@ export default function PurchaseApprovalDecisionDrawer({record, seed, profile, e
             <Fact label="所属店铺" value={seed.store || '—'}/>
           </Panel>
           <Panel title="审批历史">
-            <div className="purchase-decision__timeline"><b>申请已提交</b><small>{dateTime(seed.submitted_at)}</small><span>{source} · {seed.id}</span></div>
-            {record.status === 'approved' || record.status === 'rejected' ? <div className="purchase-decision__timeline"><b>{statusNames[record.status]}</b><small>{dateTime(record.reviewed_at)}</small><span>{record.reviewed_by || '审批人员'}</span></div> : null}
+            {reviewDetail ? (reviewDetail.events.length ? reviewDetail.events.map((event,index)=><div className="purchase-decision__timeline" key={`${event.created_at}-${index}`}>
+              <b>{({submitted:'申请已提交',approved:'审批通过',rejected:'已驳回'} as Record<string,string>)[event.event_type] ?? event.event_type}</b>
+              <small>{dateTime(event.created_at)}</small><span>{event.actor_id} · {event.note || '—'}</span>
+            </div>) : <span>暂无审批历史事件</span>) : <><div className="purchase-decision__timeline"><b>申请已提交</b><small>{dateTime(seed.submitted_at)}</small><span>{source} · {seed.id}</span></div>
+            {record.status === 'approved' || record.status === 'rejected' ? <div className="purchase-decision__timeline"><b>{statusNames[record.status]}</b><small>{dateTime(record.reviewed_at)}</small><span>{record.reviewed_by || '审批人员'}</span></div> : null}</>}
           </Panel>
         </aside>
       </div>
     </div>
     <footer className="purchase-decision__footer">
-      <span>{record.approval_type === "new_product_purchase" ? "申请时真实评分快照 · 审批结果写入原采购申请" : "申请时分析快照 · 模拟审批，不写入生产业务数据"}</span>
+      <span>{isEvaluationReview ? "申请时原始评分保留 · 审批结果写入新品复核申请" : record.approval_type === "new_product_purchase" ? (isReplenishment ? "申请时真实补货快照 · 审批结果写入独立补货申请" : "申请时真实评分快照 · 审批结果写入原采购申请") : "申请时分析快照 · 模拟审批，不写入生产业务数据"}</span>
       <div className="purchase-decision__footer-actions">
         {/* PR337_PURCHASE_DETAIL_SYSTEM_UI_V33: use standard Ant Design actions and retained guard. */}
         <Button size="middle" onClick={onClose}>关闭</Button>

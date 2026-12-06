@@ -1065,6 +1065,12 @@ class NewProductService:
         try:
             preview = local_preview_item_ids()
             filters = {"item_ids": preview} if preview is not None else {}
+            if getattr(query, "elapsed_days_order", None) in ("asc", "desc"):
+                from .performance_progress_sort import order_progress
+
+                filters["progress_order"] = lambda keys: order_progress(
+                    self, keys, query.elapsed_days_order
+                )
             historical = (
                 historical_snapshots(self.db, accounts, item_keys)
                 if tracking_scope and item_keys
@@ -1202,6 +1208,12 @@ class NewProductService:
         try:
             preview = local_preview_item_ids()
             kwargs = {"item_ids": preview} if preview is not None else {}
+            if getattr(query, "elapsed_days_order", None) in ("asc", "desc"):
+                from .performance_progress_sort import order_progress
+
+                kwargs["progress_order"] = lambda keys: order_progress(
+                    self, keys, query.elapsed_days_order
+                )
             data, total, last = self.repo.page(
                 accounts,
                 page=query.page,
@@ -2014,6 +2026,10 @@ class NewProductService:
                 {"key": "PR337_PURCHASE_" + a + ":" + s + ":" + i},
             )
 
+            if self._final_decisions([(a, s, i)]).get((a, s, i)) is not None:
+                problem(
+                    "NEW_PRODUCT_PURCHASE_FINAL_LOCKED", 409, "最终打品结果已锁定，不允许再次申请"
+                )
             if self.write_repo.active_purchase(a, s, i, lock=True):
                 problem(
                     "NEW_PRODUCT_PURCHASE_PENDING",
@@ -2335,7 +2351,7 @@ class NewProductService:
             self.db.rollback()
             raise
 
-    def save_tracking(self, accounts, body, actor):
+    def save_tracking(self, accounts, body, actor, *, commit=True):
         a, s, i = ident(body)
         historical = (
             historical_snapshots(self.db, accounts, [(a, s, i)])
@@ -2410,7 +2426,10 @@ class NewProductService:
                     "rule_version": ver,
                 },
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            else:
+                self.db.flush()
             return {"decision": body.decision, "version": v + 1, "rule_version": ver}
         except Exception:
             self.db.rollback()

@@ -46,7 +46,15 @@ def boxes(row, qty=5, **extra):
         expected_version=row.version,
         idempotency_key=uuid4(),
         lines=[
-            BoxLineInput(box_type="A", boxes=1, units_per_box=qty, gross_weight_kg=Decimal("3.5"))
+            BoxLineInput(
+                packaging_mode="original",
+                boxes=1,
+                units_per_box=qty,
+                gross_weight_kg=Decimal("3.5"),
+                length_cm=Decimal(58),
+                width_cm=Decimal(40),
+                height_cm=Decimal(45),
+            )
         ],
         **extra,
     )
@@ -65,7 +73,15 @@ def done(row):
 @pytest.mark.parametrize("value", [True, 0, -1, 1.2, "2"])
 def test_box_quantity_is_strict(value):
     with pytest.raises(ValueError):
-        BoxLineInput(box_type="A", boxes=value, units_per_box=2, gross_weight_kg="1")
+        BoxLineInput(
+            packaging_mode="original",
+            boxes=value,
+            units_per_box=2,
+            gross_weight_kg="1",
+            length_cm=1,
+            width_cm=1,
+            height_cm=1,
+        )
 
 
 def test_product_three_states_and_weights():

@@ -62,7 +62,7 @@ test("uses inbound list, stable pagination, precise batch search, trace and help
   const requested = page.waitForRequest((r) => r.url().includes("/inbound-batches?") && new URL(r.url()).searchParams.getAll("inbound_order_sn").length === 2);
   await page.getByRole("button", { name: /^搜\s*索$/ }).last().click();
   const q = new URL((await requested).url()).searchParams; expect(q.getAll("inbound_order_sn")).toEqual(["IB-1", "IB-2"]); expect(q.get("page")).toBe("1");
-  await page.getByRole("button", { name: "核对详情" }).first().click();
+  await page.getByRole("button", { name: "详情", exact: true }).first().click();
   await expect(page.getByText("入库流水证据", { exact: true })).toBeVisible(); await expect(page.getByText("123456789012345678", { exact: true })).toBeVisible();
   await expect(page.getByText("未知（无分摊证据）", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close", exact: true }).last().click();

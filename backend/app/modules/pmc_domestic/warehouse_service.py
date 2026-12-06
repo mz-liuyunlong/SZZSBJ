@@ -1,5 +1,6 @@
 """Atomic warehouse commands with one-shot completion and explicit variance cases."""
 
+from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,9 @@ from sqlalchemy import delete, func, select, text
 from app.core.api import ApiError, ErrorCode
 from app.modules.pmc_domestic.draft_numbers import attach_draft_numbers
 from app.modules.pmc_domestic.inbound_models import DomesticInboundBoard
+from app.modules.pmc_domestic.packing_fee import PackingPrices, resolve_line_materials
+from app.modules.pmc_domestic.packing_fee_review import frozen_fees
+from app.modules.pmc_domestic.packing_images import primary_images
 from app.modules.pmc_domestic.packing_models import (
     PackingAllocation,
     PackingEvent,
@@ -16,10 +20,12 @@ from app.modules.pmc_domestic.packing_models import (
     PackingOrder,
     now,
 )
+from app.modules.pmc_domestic.packing_print import print_counts
 from app.modules.pmc_domestic.packing_rules import fingerprint
 from app.modules.pmc_domestic.packing_schemas import Candidate
 from app.modules.pmc_domestic.packing_service import PackingService, conflict, missing
 from app.modules.pmc_domestic.packing_stock_models import PackingExtraAllocation
+from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_completion_rules import UNDER_REASONS
 from app.modules.pmc_domestic.warehouse_models import (
     PackingBoxLine,
@@ -47,7 +53,24 @@ from app.modules.pmc_domestic.warehouse_schemas import (
     WarehouseSummary,
 )
 
-BOX_DIMENSIONS = {"A": (58, 40, 45), "B": (46, 46, 52), "C": (53, 43, 48)}
+
+def reviewed_fee(fee, review):
+    """打包费审核通过的单显示冻结的审核后金额；其余照常实时计算。"""
+    if fee is None or review is None:
+        return fee
+    if review["state"] == "approved" and review["snapshot"]:
+        reviewed = review["snapshot"]["reviewed"]
+        return fee.model_copy(
+            update={
+                "total": Decimal(reviewed["total"]),
+                "material_fee": Decimal(reviewed["material_fee"]),
+                "labor_fee": Decimal(reviewed["labor_fee"]),
+                "missing": [],
+                "missing_materials": [],
+                "review_state": "approved",
+            }
+        )
+    return fee.model_copy(update={"review_state": review["state"]})
 
 
 def requirement(rows):
@@ -95,6 +118,15 @@ class WarehouseService:
             return []
         sets, lines, notes, products, balances = self.repo.context(orders)
         receipts = self.repo.receipts(orders)
+        # Price tables are read only when some order has boxes: a listing without box sets
+        # stays on the pre-0108 tables (historical migration-chain checks read it that way).
+        price_book: list[PackingPrices] = []
+
+        def fee(box):
+            if not price_book:
+                price_book.append(PackingPrices(self.session))
+            return price_book[0].fee(lines[box.id], box.completed_at)
+
         cases = {
             r.order_id: r
             for r in self.session.scalars(
@@ -127,12 +159,24 @@ class WarehouseService:
         budgets = self.overpack.stock.budgets(
             {(o.source_account_ref, o.warehouse_id, o.sku) for o in orders}
         )
+        images = primary_images(
+            self.session,
+            {
+                rows[0].source_snapshot_id
+                for rows in products.values()
+                if len(rows) == 1 and rows[0].source_snapshot_id
+            },
+        )
+        prints = print_counts(self.session, [o.id for o in orders])
+        reviews = frozen_fees(self.session, {o.id: sets[o.id] for o in orders if o.id in sets})
         result = []
         for order in orders:
             snap = Candidate.model_validate(order.snapshot_json)
             box = sets.get(order.id)
             note = notes.get(order.id)
-            product = requirement(products.get((order.source_account_ref, order.sku), []))
+            product_rows = products.get((order.source_account_ref, order.sku), [])
+            product = requirement(product_rows)
+            printed = prints.get(order.id)
             balance = balances.get((order.source_account_ref, order.source_board_id))
             done = bool(box and box.completed_at)
             variance = cases.get(order.id)
@@ -220,6 +264,10 @@ class WarehouseService:
                                 id=r.id,
                                 line_no=r.line_no,
                                 box_type=r.box_type,
+                                packaging_mode=r.packaging_mode,
+                                carton_material_id=r.carton_material_id,
+                                bag_material_id=r.bag_material_id,
+                                bags_per_box=r.bags_per_box,
                                 boxes=r.boxes,
                                 units_per_box=r.units_per_box,
                                 gross_weight_kg=r.gross_weight_kg,
@@ -232,6 +280,13 @@ class WarehouseService:
                     )
                     if box
                     else None,
+                    packing_fee=reviewed_fee(fee(box), reviews.get(order.id)) if box else None,
+                    product_image_url=images.get(product_rows[0].source_snapshot_id)
+                    if len(product_rows) == 1
+                    else None,
+                    print_count=printed.print_count if printed else 0,
+                    last_printed_at=printed.last_printed_at if printed else None,
+                    last_printed_by=printed.last_printed_by if printed else None,
                     current_note=NoteRead(
                         category=note.category,
                         category_label=NOTE_LABELS[note.category],
@@ -340,17 +395,25 @@ class WarehouseService:
         )
         total = self.session.scalar(select(func.count()).select_from(stmt.subquery()))
         items = []
-        for event in self.session.scalars(
-            stmt.order_by(PackingEvent.order_version.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        ):
+        events = list(
+            self.session.scalars(
+                stmt.order_by(PackingEvent.order_version.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        )
+        # 操作人显示系统用户名；种子 / 迁移 / 预览等非用户来源统一显示「系统」
+        names = user_names(self.session, (e.actor_uid for e in events))
+        for event in events:
             request = event.request_json
             items.append(
                 WarehouseEventRead(
                     id=event.id,
                     kind=event.event_kind,
                     actor_uid=event.actor_uid,
+                    actor_name=names.get(event.actor_uid, event.actor_uid)
+                    if event.actor_uid.isdigit()
+                    else "系统",
                     order_version=event.order_version,
                     occurred_at=event.occurred_at,
                     reason=request.get("reason") or request.get("text") or request.get("note"),
@@ -410,6 +473,16 @@ class WarehouseService:
             if kind in {"boxes", "rebox"}:
                 if kind == "boxes" and box and box.completed_at:
                     conflict("ALREADY_COMPLETED")
+                # Rocky 2026-11-04: completed boxes saved before 耗材清单 (no packaging data)
+                # are not charged and can no longer be changed. A legacy draft may still be
+                # saved: the command replaces every line in the new format, so it is charged.
+                if (
+                    box
+                    and box.completed_at
+                    and before.box_set
+                    and any(line.packaging_mode is None for line in before.box_set.lines)
+                ):
+                    conflict("LEGACY_BOXES_LOCKED")
                 if kind == "rebox":
                     if not box or not box.completed_at:
                         conflict("COMPLETED_BOXES_REQUIRED")
@@ -418,7 +491,22 @@ class WarehouseService:
                     variance = s.get(PackingVarianceCase, ident)
                     if variance and variance.state in {"released", "voided"}:
                         conflict("UNPACKED_ALREADY_DISPOSED")
+                    # Rocky 2026-11-05：打包费审核通过后冻结，装箱不能再改；
+                    # 没通过的照常改，费用自动重算。
+                    if frozen_fees(s, {ident: box}).get(ident, {}).get("state") == "approved":
+                        conflict("FEE_APPROVED_LOCKED")
                 total = sum(row.boxes * row.units_per_box for row in cmd.lines)
+                kept = (
+                    {
+                        i
+                        for line in before.box_set.lines
+                        for i in (line.carton_material_id, line.bag_material_id)
+                        if i
+                    }
+                    if before.box_set
+                    else set()
+                )
+                cartons = resolve_line_materials(s, cmd.lines, kept)
                 reason = (cmd.reason or "").strip()
                 if kind == "rebox":
                     decision, budget = self.overpack.assess(order, total, cmd)
@@ -426,7 +514,10 @@ class WarehouseService:
                         pending = self.overpack.block(order, total, decision, budget, actor, reason)
                         pending.evidence = {
                             **pending.evidence,
-                            "proposed_lines": [r.model_dump(mode="json") for r in cmd.lines],
+                            "proposed_lines": [
+                                {**r.model_dump(mode="json"), "box_type": r.box_type}
+                                for r in cmd.lines
+                            ],
                         }
                         outcome = "blocked"
                     else:
@@ -495,11 +586,9 @@ class WarehouseService:
                             "source": "warehouse_measurement",
                             "values": cmd.package.model_dump(mode="json"),
                         }
-                    for index, row in enumerate(cmd.lines, 1):
-                        dims = BOX_DIMENSIONS.get(
-                            row.box_type, (row.length_cm, row.width_cm, row.height_cm)
-                        )
-                        if row.box_type != "custom" and any(
+                    for index, (row, carton) in enumerate(zip(cmd.lines, cartons, strict=True), 1):
+                        dims = carton or (row.length_cm, row.width_cm, row.height_cm)
+                        if carton is not None and any(
                             v is not None and v != expected
                             for v, expected in zip(
                                 (row.length_cm, row.width_cm, row.height_cm),
@@ -507,12 +596,16 @@ class WarehouseService:
                                 strict=True,
                             )
                         ):
-                            conflict("FIXED_BOX_DIMENSIONS_CHANGED")
+                            conflict("CARTON_DIMENSIONS_CHANGED")
                         s.add(
                             PackingBoxLine(
                                 box_set_id=box.id,
                                 line_no=index,
                                 box_type=row.box_type,
+                                packaging_mode=row.packaging_mode,
+                                carton_material_id=row.carton_material_id,
+                                bag_material_id=row.bag_material_id,
+                                bags_per_box=row.bags_per_box,
                                 boxes=row.boxes,
                                 units_per_box=row.units_per_box,
                                 gross_weight_kg=row.gross_weight_kg,

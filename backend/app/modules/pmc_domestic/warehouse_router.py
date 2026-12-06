@@ -8,19 +8,50 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission
+from app.core.permissions import has_permission, require_any_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
+from app.modules.pmc_domestic.packing_fee import (
+    CUSTOM_PERMISSION,
+    MANAGE_PERMISSION,
+    PackingMaterialService,
+    PackingPrices,
+)
+from app.modules.pmc_domestic.packing_fee_review import (
+    EDIT_PERMISSION,
+    REVIEW_PERMISSION,
+    VIEW_PERMISSION,
+    PackingFeeReviewService,
+)
+from app.modules.pmc_domestic.packing_print import record_prints
+from app.modules.pmc_domestic.packing_reminders import unpriced_materials
 from app.modules.pmc_domestic.warehouse_overpack import current_board_publication
 from app.modules.pmc_domestic.warehouse_schemas import (
     BoxesCommand,
     CustomsCommand,
     DoneCommand,
+    FeeApproveCommand,
+    FeeApproveRead,
+    FeeEditCommand,
+    FeeEvents,
+    FeeList,
+    FeeQuery,
+    FeeRowRead,
+    LaborRateCreate,
+    MaterialActiveUpdate,
+    MaterialCreate,
+    MaterialCustomCreate,
+    MaterialCustomRead,
+    MaterialPriceCreate,
+    MaterialsRead,
     NoteCommand,
+    PrintLogCreate,
+    PrintLogRead,
     ReboxCommand,
     SupplementalInboundCommand,
     SupplementalSyncCommand,
     UnpackedDispositionCommand,
+    UnpricedMaterials,
     WarehouseEvents,
     WarehouseFilter,
     WarehouseList,
@@ -51,10 +82,17 @@ Notes = Annotated[
     Principal,
     Depends(require_permission("action:pmc:domestic-warehouse-board:packing-note")),
 ]
+# 耗材清单 writes. require_any_permission checks this key itself: the request policy maps
+# every /api/pmc/domestic path without its own rule to the page view permission.
+Materials = Annotated[Principal, Depends(require_any_permission(MANAGE_PERMISSION))]
+# Rocky 2026-11-05: 新权限都按角色授权，可以给多个角色；代码不自动授予。
+CustomMaterial = Annotated[Principal, Depends(require_any_permission(CUSTOM_PERMISSION))]
+FeeView = Annotated[Principal, Depends(require_any_permission(VIEW_PERMISSION))]
+FeeEdit = Annotated[Principal, Depends(require_any_permission(EDIT_PERMISSION))]
+FeeReview = Annotated[Principal, Depends(require_any_permission(REVIEW_PERMISSION))]
 ERRORS = {code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422, 500)}
 META = {
     "source": "new_system_postgresql",
-    "local_verification_only": True,
     "arrival_date_rule": "inbound_date",
     "shipment_status": "not_connected",
 }
@@ -308,3 +346,171 @@ def supplemental_sync(
         ),
         meta=META,
     )
+
+
+@router.get("/materials", response_model=SuccessEnvelope[MaterialsRead, dict], responses=ERRORS)
+def materials(request: Request, session: DB, viewer: Read):
+    """耗材清单（纸箱 / 快递袋 / 打包单价）。Everyone who can see the page can read it."""
+    data = PackingMaterialService(session).read(
+        has_permission(viewer, MANAGE_PERMISSION), has_permission(viewer, CUSTOM_PERMISSION)
+    )
+    return success_response(request, data=data, meta=META)
+
+
+@router.get(
+    "/materials/unpriced",
+    response_model=SuccessEnvelope[UnpricedMaterials, dict],
+    responses=ERRORS,
+)
+def unpriced(request: Request, session: DB, viewer: Read):
+    """「未设单价」提醒：只给耗材维护人（packing-materials-manage）返回清单，其他人返回空。"""
+    data = (
+        unpriced_materials(session)
+        if has_permission(viewer, MANAGE_PERMISSION)
+        else UnpricedMaterials(items=[], total=0)
+    )
+    return success_response(request, data=data, meta=META)
+
+
+@router.post("/materials", response_model=SuccessEnvelope[MaterialsRead, dict], responses=ERRORS)
+def create_material(request: Request, body: MaterialCreate, session: DB, _: Read, actor: Materials):
+    svc = PackingMaterialService(session)
+    svc.create(body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)
+
+
+@router.post(
+    "/materials/{ident}/prices",
+    response_model=SuccessEnvelope[MaterialsRead, dict],
+    responses=ERRORS,
+)
+def add_material_price(
+    request: Request,
+    ident: UUID,
+    body: MaterialPriceCreate,
+    session: DB,
+    _: Read,
+    actor: Materials,
+):
+    svc = PackingMaterialService(session)
+    before = PackingPrices(session)
+    svc.add_price(ident, body, actor.user_id)
+    affected, newly = svc.price_effect(ident, before)
+    data = svc.read(True, has_permission(actor, CUSTOM_PERMISSION)).model_copy(
+        update={"affected_orders": affected, "newly_priced_orders": newly}
+    )
+    return success_response(request, data=data, meta=META)
+
+
+@router.post(
+    "/materials/{ident}/active",
+    response_model=SuccessEnvelope[MaterialsRead, dict],
+    responses=ERRORS,
+)
+def set_material_active(
+    request: Request,
+    ident: UUID,
+    body: MaterialActiveUpdate,
+    session: DB,
+    _: Read,
+    actor: Materials,
+):
+    svc = PackingMaterialService(session)
+    svc.set_active(ident, body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)
+
+
+@router.post("/labor-rates", response_model=SuccessEnvelope[MaterialsRead, dict], responses=ERRORS)
+def add_labor_rate(request: Request, body: LaborRateCreate, session: DB, _: Read, actor: Materials):
+    svc = PackingMaterialService(session)
+    svc.add_labor_rate(body, actor.user_id)
+    return success_response(request, data=svc.read(True), meta=META)
+
+
+@router.post(
+    "/materials/custom",
+    response_model=SuccessEnvelope[MaterialCustomRead, dict],
+    responses=ERRORS,
+)
+def create_custom_material(
+    request: Request,
+    body: MaterialCustomCreate,
+    session: DB,
+    _: Read,
+    actor: CustomMaterial,
+    accounts: Scope,
+):
+    """填写装箱时新增自定义规格（单价选填），新规格进耗材清单、标「仓库新增」和新增人。"""
+    svc = PackingMaterialService(session)
+    ident, created = svc.create_custom(body, actor.user_id, accounts)
+    data = MaterialCustomRead(
+        material_id=ident,
+        created=created,
+        materials=svc.read(has_permission(actor, MANAGE_PERMISSION), True),
+    )
+    return success_response(request, data=data, meta=META)
+
+
+@router.post("/print-logs", response_model=SuccessEnvelope[PrintLogRead, dict], responses=ERRORS)
+def print_logs(request: Request, body: PrintLogCreate, session: DB, actor: Read, accounts: Scope):
+    """打开打印对话框时记一次打印（可多张一起）。只记日志，不改打包单。"""
+    data = record_prints(session, body.order_ids, actor.user_id, accounts)
+    return success_response(request, data=data, meta=META)
+
+
+@router.get("/fees", response_model=SuccessEnvelope[FeeList, dict], responses=ERRORS)
+def fees(
+    request: Request,
+    q: Annotated[FeeQuery, Query()],
+    session: DB,
+    _: Read,
+    viewer: FeeView,
+    accounts: Scope,
+):
+    """打包费 TAB：打包完成在所选月份的单，系统金额 / 审核后金额 / 审核状态。"""
+    data = PackingFeeReviewService(session).list(
+        q,
+        accounts,
+        has_permission(viewer, EDIT_PERMISSION),
+        has_permission(viewer, REVIEW_PERMISSION),
+    )
+    return success_response(request, data=data, meta=META)
+
+
+@router.get(
+    "/fees/{ident}/events", response_model=SuccessEnvelope[FeeEvents, dict], responses=ERRORS
+)
+def fee_events(request: Request, ident: UUID, session: DB, _: Read, __: FeeView, accounts: Scope):
+    data = PackingFeeReviewService(session).events(ident, accounts)
+    return success_response(request, data=data, meta=META)
+
+
+@router.post(
+    "/fees/{ident}/edit", response_model=SuccessEnvelope[FeeRowRead, dict], responses=ERRORS
+)
+def fee_edit(
+    request: Request,
+    ident: UUID,
+    body: FeeEditCommand,
+    session: DB,
+    _: Read,
+    actor: FeeEdit,
+    accounts: Scope,
+):
+    data = PackingFeeReviewService(session).edit(ident, body, actor.user_id, accounts)
+    return success_response(request, data=data, meta=META)
+
+
+@router.post(
+    "/fees/approve", response_model=SuccessEnvelope[FeeApproveRead, dict], responses=ERRORS
+)
+def fee_approve(
+    request: Request,
+    body: FeeApproveCommand,
+    session: DB,
+    _: Read,
+    actor: FeeReview,
+    accounts: Scope,
+):
+    data = PackingFeeReviewService(session).approve(body, actor.user_id, accounts)
+    return success_response(request, data=data, meta=META)

@@ -14,6 +14,7 @@ interface BackendTrendPoint {
 
 interface BackendDailySalesItem {
   id: string;
+  picture_url?: string | null;
   business_date_la: string;
   store_id: string;
   source_account_ref: string;
@@ -206,6 +207,7 @@ const toDailySalesRow = (item: BackendDailySalesItem): DailySalesRow => {
     productId: item.item_id,
     sku: item.local_sku ?? "-",
     productName: item.local_name ?? item.title ?? "-",
+    pictureUrl: item.picture_url ?? null,
     platform: platformLabel(item.platform_code),
     currency: currencyLabel(item.sales_currency_code),
     grossSalesVolume: numberValue(item.gross_sales_qty),

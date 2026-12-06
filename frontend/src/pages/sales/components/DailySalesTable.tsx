@@ -256,7 +256,7 @@ function createColumns(
   onOpenLog?: (row: DailySalesRow, kind: "system" | "manual") => void,
 ): ProColumns<DailySalesRow>[] {
   return [
-    { title: "图片", key: "image", width: 72, fixed: "left", render: () => <ImageCell label="每日销售商品图片占位" /> },
+    { title: "图片", key: "image", width: 72, fixed: "left", render: (_, row) => <ImageCell image={row.pictureUrl ?? undefined} label={`每日销售商品图片：${row.productName}`} /> },
     { title: "日期", dataIndex: "date", key: "date", width: 112 },
     { title: "店铺", dataIndex: "store", key: "store", width: 120 },
     { title: "负责人", dataIndex: "owner", key: "owner", width: 96 },

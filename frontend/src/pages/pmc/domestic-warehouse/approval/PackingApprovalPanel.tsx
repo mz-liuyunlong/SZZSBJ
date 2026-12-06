@@ -3,6 +3,7 @@ import { Alert, Button, Card, Modal, Space, Typography, message } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { usePageStateCache } from "@/shared/page-state/pageStateCache";
 import PackingApprovalHistory from "./PackingApprovalHistory";
+import PackingApprovalSummaryCards from "./PackingApprovalSummaryCards";
 import ManualPackingModal from "./ManualPackingModal";
 import PackingApprovalTable from "./PackingApprovalTable";
 import PackingApprovalToolbar from "./PackingApprovalToolbar";
@@ -124,7 +125,11 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
       onChange={commitFilters} onReset={() => commitFilters(initialPackingApprovalFilters())} /></Card>
     {error && <Alert type="error" showIcon message={approvalErrorText(error)} action={<Button onClick={() => void api.refresh()}>重试</Button>} />}
     {api.user.error && <Alert type="warning" message="审批权限加载失败，请刷新登录状态；暂不开放审批操作" />}
-    <div className="domestic-approval__summary-row"><Typography.Text>待审批打包单（待审 {stats?.pending ?? "—"}，超时 {stats?.overdue ?? "—"}，待补资料 {stats?.blocked ?? "—"}；已审 {stats ? stats.approved + stats.rejected : "—"}）</Typography.Text>
+    <PackingApprovalSummaryCards summary={stats} overdueActive={filters.overdue === "overdue"} onCardClick={(key) => {
+      if (key === "overdue") commitFilters({ ...filters, overdue: filters.overdue === "overdue" ? "all" : "overdue" });
+      else if (key === "decided") setHistoryOpen(true);
+    }} />
+    <div className="domestic-approval__summary-row domestic-approval__summary-row--actions">
       <Space><Button type="primary" disabled={!permission("approve") || !selectedIds.length || !!batchProgress} onClick={() => setBatchOpen(true)}>{batchProgress ?? `批量审批（${selectedIds.length}）`}</Button><Button onClick={() => setHistoryOpen(true)}>审批记录</Button><Button onClick={() => void api.refresh()}>刷新</Button><Button disabled={!(perms.includes("*") || perms.includes("action:pmc:domestic-warehouse-board:packing-manual-create"))} onClick={() => setManualOpen(true)}>手工添加打包单</Button></Space></div>
     <div className="domestic-board__table-wrap"><PackingApprovalTable rows={listRows} total={api.list.error ? 0 : api.list.data?.data.total ?? 0}
       canApprove={permission("approve")} canReject={permission("reject")} busy={api.decision.isPending || savingDraft || !!batchProgress}

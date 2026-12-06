@@ -413,3 +413,22 @@ class NewProductReplenishmentApplication(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
+
+
+class NewProductPerformanceRemark(Base):
+    """Append-only manual remark revisions; daily scoring never owns these rows."""
+
+    __tablename__ = "manual_new_product_performance_remarks"
+    __table_args__ = (
+        CheckConstraint("version > 0", name="ck_np_remark_version"),
+        CheckConstraint("length(remark) <= 500", name="ck_np_remark_length"),
+    )
+    source_account_ref: Mapped[str] = mapped_column(String(128), primary_key=True)
+    store_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    remark: Mapped[str] = mapped_column(Text, nullable=False)
+    before_remark: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

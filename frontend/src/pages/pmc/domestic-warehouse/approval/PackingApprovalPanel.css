@@ -1,5 +1,6 @@
 .domestic-approval { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
 .domestic-approval__summary-row { position: relative; z-index: 90; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.domestic-approval__summary-row--actions { justify-content: flex-end; }
 .domestic-approval__created-range { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .domestic-approval__created-range > .ant-picker { width: 270px; }
 .domestic-approval__full-width { width: 100%; }

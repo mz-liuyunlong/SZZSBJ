@@ -72,9 +72,6 @@ function renderCell(key: string, row: DomesticBatch) {
     case "balance": return formatQuantity(row.balance_num);
     case "batches": return row.batch_nos.join(" / ") || "—";
     case "warehouse": return row.warehouse_name ? `${row.warehouse_name} (${row.source_warehouse_id})` : row.source_warehouse_id;
-    case "account": return row.source_account_ref;
-    case "inventory": return <Tag color={row.inventory_status === "known" ? "success" : "warning"}>{row.inventory_status === "known" ? "余额已知" : "余额未知"}</Tag>;
-    case "source": return <Tag>{row.source_kind === "inventory_statement" ? "库存流水" : "批次历史补充"}</Tag>;
     default: return "—";
   }
 }
@@ -89,7 +86,7 @@ export default function DomesticBatchTable({ rows, total, emptyTitle, emptyDescr
       onHeaderCell: () => ({ className: "report-table-resizable-header-cell" }), fixed: key === "arrival" ? "left" as const : undefined,
       ellipsis: true, sorter: key === "arrival" || key === "balance", sortOrder, render: (_, row) => renderCell(key, row) }];
   });
-  columns.push({ key: "actions", title: "操作", width: 80, fixed: "right", render: (_, row) => <Button type="link" size="small" onClick={() => onDetail(row.id)}>核对详情</Button> });
+  columns.push({ key: "actions", title: "操作", width: 80, fixed: "right", render: (_, row) => <Button type="link" size="small" onClick={() => onDetail(row.id)}>详情</Button> });
   return <ReportTableShell label="国内仓批次表格"><ProTable<DomesticBatch> rowKey="id" search={false} options={false} toolBarRender={false}
     tableAlertRender={false} bordered size="small" columns={columns} dataSource={rows}
     scroll={{ x: columns.reduce((sum, column) => sum + Number(column.width ?? 120), 0), y: "100%" }}

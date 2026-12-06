@@ -1,5 +1,42 @@
 # Data Interface Registry
 
+## 2026-12-03 国内仓耗材清单与打包费（D3，PR #390，merged 2026-12-06）
+
+PRP：`PRPs/pmc-domestic-packing-materials-print-fee.md`（Rocky 2026-12-03 确认）；数据源决策：`docs/data-sources/decisions/pmc-domestic-packing-fee-decision.md`（READY，无外部接口）；API：`docs/api/pmc-domestic-packing-materials-api.md`；SOP：`docs/sop/pmc-domestic-packing-warehouse.md`。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `ops_domestic_packing_materials`（迁移 0108） | NEW_SYSTEM_OWNED；纸箱 / 快递袋规格主表；迁移只写 15 + 18 个规格，**不写价格** | merged |
+| `ops_domestic_packing_material_prices`（0108） | NEW_SYSTEM_OWNED，只追加；页面录入，按生效日取价 | merged |
+| `ops_domestic_packing_labor_rates`（0108） | NEW_SYSTEM_OWNED，只追加；每月打包单价（元 / 件），页面录入 | merged |
+| `ops_domestic_packing_box_lines` 新列 `packaging_mode`、`carton_material_id`、`bag_material_id`、`bags_per_box`（0108；0109 放宽 `bags_per_box` 上限） | 仓库装箱录入；上线前的箱行为空（不计费） | merged |
+| `GET/POST /api/pmc/domestic/packing-warehouse/materials`、`POST …/materials/{id}/prices`、`…/materials/{id}/active`、`…/labor-rates` | 页面查看权限 `page:pmc:domestic-warehouse-board:view`；写另需 `action:pmc:domestic-warehouse-board:packing-materials-manage`（只登记不授权） | merged |
+| 仓库打包列表 / 详情 `packing_fee` 字段 | 读时计算，不落表；不回写领星，不进财务凭证 | merged |
+| 前端：仓库打包页「耗材清单」抽屉、装箱表单、「打包费」列 | `frontend/src/pages/pmc/domestic-warehouse/packing/`；React Query + backendRequest | merged |
+
+## 2026-12-04 国内仓打印 / 现场新增规格 / 打包费审核（D4，in_review）
+
+PRP：`PRPs/pmc-domestic-packing-materials-print-fee.md`（同 D3）；API：`docs/api/pmc-domestic-packing-materials-api.md` D4 节；SOP：`docs/sop/pmc-domestic-packing-warehouse.md`。叠在 D3（#390）之上，迁移 0110 接 0109。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `ops_domestic_packing_print_logs`（迁移 0110） | NEW_SYSTEM_OWNED，只追加；每打印一次一行，不改打包单 | in_review |
+| `ops_domestic_packing_fee_reviews`（0110） | NEW_SYSTEM_OWNED；每张单一行当前审核状态 + 审核通过时冻结的金额快照 | in_review |
+| `ops_domestic_packing_fee_review_events`（0110） | NEW_SYSTEM_OWNED，只追加；修改 / 审核流水 | in_review |
+| `ops_domestic_packing_materials` 新列 `source`、`created_from_order_id`（0110） | 区分正式录入 / 仓库现场新增；旧行一律 `catalog` | in_review |
+| `POST …/print-logs`、`POST …/materials/custom`、`GET …/materials/unpriced`、`GET …/fees`、`GET …/fees/{id}/events`、`POST …/fees/{id}/edit`、`POST …/fees/approve` | 前缀 `/api/pmc/domestic/packing-warehouse`；4 个新权限只登记不授权（custom-create / fee-view / fee-edit / fee-review） | in_review |
+| 前端：仓库打包页打印单 + 打印次数列 + 现场新增规格 + 未设单价提醒 + 延迟备注就地编辑；新页「打包费」`/pmc/domestic/packing-fee`（`pmc_packing_fee`，status testing） | `frontend/src/pages/pmc/domestic-warehouse/packing/`；价格仍只在页面录入，不进仓库 | in_review |
+
+## 2026-12-03 Sales report product image repair
+
+| Interface / consumer | Change / boundary | Status |
+|---|---|---|
+| Daily sales and order profit read models | Preserve existing product picture URL in report responses and aggregation; no new database table or migration | in_review |
+| Daily sales and order profit frontend | Map picture_url to pictureUrl and reuse the shared product image preview component | in_review |
+
+Existing calculation, pagination, authorization and report totals are unchanged. Production data and image availability remain subject to acceptance.
+
+
 ## 2026-12-01 沃尔玛 SEM 广告同步（PR-SEM-1，in_review）
 
 | 接口/数据集 | 来源/边界 | 状态 |
@@ -10,7 +47,7 @@
 | `ods_walmart_sem_billing_records` | 每店每天一笔扣费 / 返还；行身份 店铺 + 扣费时间；不再返回的行记 `missing_since` | in_review |
 | `ods_walmart_sem_performance_daily` | 日期 × 广告活动 × 商品的展示、点击、花费、销售额；按请求日期范围覆盖 | in_review |
 | `ods_walmart_sem_report_requests` | 报表请求状态和日期范围，跨运行下载 | in_review |
-| `GET /api/ads/sem/billing`、`/campaigns`、`/freshness` | 只读，超管；账单扣费 / 返还以沃尔玛账单为准，接口数据只核对；可切人民币（财务月汇率） | in_review |
+| `GET /api/ads/sem/billing`、`/campaigns`、`/freshness`、`/stores` | 只读，超管；账单扣费 / 返还以沃尔玛账单为准，接口数据只核对；可切人民币（财务月汇率）；`/stores`（PR-SEM-3）= 店铺下拉，只列账单 SEM 行、扣费记录、效果报表任一有数据的店，店名只从店铺维表取 | in_review |
 
 ## 2026-11-28 新品管理 Listing 独立首批采购（0103，本地候选）
 
@@ -64,7 +101,7 @@
 
 ## 2026-11-26 审批工作台统一读取（本地候选）
 
-`GET /api/approvals/workbench/read`：当前页审批列表、分类计数、同版本新品采购预加载；复用现有审批记录、已保存测评快照、经营事实、产品管理字段权限及月汇率。无写入、新表或外部调用。候选，待本地验收、CI 和 PR 审核。参见 `docs/api/approval-workbench-unified-read-v1.md`。
+`GET /api/approvals/workbench/read`：当前页审批列表、分类计数、同版本新品采购预加载；复用现有审批记录、已保存测评快照、经营事实、产品管理字段权限及月汇率。负责人缺失时复用已授权且商品身份及SKU匹配的Listing负责人；采购成本按商品管理实际页面权限、现有数据范围及成本字段权限读取。无写入、新表或外部调用。候选，待本地验收、CI 和 PR 审核。参见 `docs/api/approval-workbench-unified-read-v1.md`。
 
 Registry Status: `draft; approved only after owner review and merge`
 
@@ -301,6 +338,8 @@ Registry Status: `draft; approved only after owner review and merge`
 | `flow-finance-cashflow-statement-import-v1` | Human file import（finance） | 银行 / 平台原始导出（xls / xlsx / csv），按内容认账户 | `raw_finance_cashflow_files` + `MEDIA_STORAGE_ROOT/finance/cashflow/`（sha256） | `landing_finance_cashflow_imports` → `std_finance_cashflow_lines`（L3）+ `dq_run_finance_cashflow_import` | `import_id`（UUID）/ `file_id` | 文件 sha256；行 `line_uid` = sha1(account\|date\|time\|amount\|balance\|ref\|desc\|ordinal)[:16] | 财务每周二 15:00 前手动上传；无 schedule | 超级管理员（`require_super_admin`），不新增权限点 | Rocky 侧代码 AI（财务板块） | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | Source Decision `docs/data-sources/decisions/finance-cashflow-statement-import-decision.md`；不接任何银行 / 平台 API（Rocky 2026-10-31）；原件存储、上传入口、大小上限、xlrd 已由 Rocky 2026-11-04 定 |
 | `flow-finance-walmart-bill-sync-v1` | Formal server external sync | `ext-lingxing-walmart-bill-statement-v1` | `ods_api_raw_blobs` + `ods_api_raw_request_refs` | `ods_lingxing_walmart_bill_lines` → `mart_walmart_bill_periods` | `gov_integration_sync_runs`（一次运行全部店，一页一 work item） | store + 时间段 + offset；行 `line_key` | 手动同步 + 每周三 03:00 + 回填（均需负责人授权打开） | `action:finance:settlement-reconciliation:sync`；任务中心 `action:data-center:task-center:execute` | Rocky 侧代码 AI（财务板块） | `in_review` | `PRPs/finance-walmart-settlement-sync-v1.md` | TBD | 替代 Demo 侧逐期批准的 lx_pull；决策 `docs/data-sources/decisions/finance-walmart-settlement-sync-decision.md`（2026-11-08 变更） |
 | `flow-finance-settlement-pr2-sync-v1` | Formal server external sync | `ext-lingxing-fin-shipping-list-v2`、`ext-lingxing-fin-shipping-detail-v1`、`ext-lingxing-fin-wms-outbound-v1` | `ods_api_raw_blobs` + `ods_api_raw_request_refs` | `ods_lingxing_fin_shipping_lists` / `ods_lingxing_fin_shipping_detail_items` / `ods_lingxing_fin_wms_outbound_orders` | `gov_integration_sync_runs`（一次运行全部店，一页一工作项） | run id + 店铺 + 时间窗 + 页号（明细：店铺 + 发货单号） | 手动 / 每周三上海 04:00、04:30、05:00 错开 / 回填；默认关闭 | 沿用任务中心权限 | Rocky 侧代码 AI（财务板块） | `in_review` | `PRPs/finance-settlement-profit-v3.md` §10 PR-2 | TBD | 一个店失败不影响其他店；运行级 `SYNC_FIN_STORE_PARTIAL` / `SYNC_FIN_ALL_STORES_FAILED` |
+| `flow-pmc-domestic-task-center-sync-v1` | Governed task-center external sync | 领星仓库列表 / 批次明细 / 库存流水（入库） | `ods_api_raw_blobs` + `ods_api_raw_request_refs` | `ods_lingxing_domestic_batches`、`ods_lingxing_domestic_warehouse_statements` → 每个本地仓一版 `gov_domestic_board_publications` + `mart_domestic_inbound_batch_board` | `gov_integration_sync_runs`（manual / schedule / retry） | 调度槽 + config | 任务中心定时（上线默认关闭）或立即同步；流水默认最近 30 个上海日 | `integrations:execute` | Rocky | `approved_for_implementation` | `PRPs/pmc-domestic-inbound-board-m1.md` | TBD | 全部 type=1 未删除本地仓逐仓取数，批次带零库存；成功配对后各仓在同一事务里一起发布，任一仓失败则全部不发布、都保留上一版 |
+| `flow-pmc-purchase-task-center-sync-v1` | Governed task-center external sync | 领星采购计划 / 采购单 / 采购入库 | `ods_api_raw_blobs` + `ods_api_raw_request_refs` | 采购 ODS → `dwd_purchase_*` → `dws_purchase_board` 等 | `gov_integration_sync_runs`（manual / schedule / retry） | 调度槽 + config | 任务中心定时（上线默认关闭）或立即同步；默认最近 7 个上海日（更新时间） | `integrations:execute` | Rocky | `approved_for_implementation` | `PRPs/pmc-purchase-board.md` | TBD | 成功后自动 DWD 发布 + DWS 刷新，失败保留上一状态 |
 
 PR #61 merged the Integration Sync Governance + Lingxing SKU Detail Foundation V1 at `e8bc130`.
 The new server ProductList flow remains `approved_for_implementation`, not implemented or executed.
@@ -504,3 +543,57 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 | Manual CLI woocommerce_products.sync | Verified saved credentials; read-only upstream -> RAW / DIM | explicit operator |
 
 Automatic upstream catalog read scheduling is opt-in via the existing Task Center; default off. No publishing, submission, export, or notifications. See `docs/data-sources/decisions/woocommerce-products-catalog-rules-decision.md`.
+
+<!-- NP_REVIEW_TABLE_FIELDS_20261203 -->
+新品测评复核列表本地候选：`review_details` 为可空字段，仅对当前页已授权复核记录返回。以正式审批快照账号、店铺、Item ID 精确匹配 `mart_listing_management_current`，按同账号 SKU 读取 `dwd_lingxing_sku_product_info_current` 负责人；缺失或不唯一不猜测。申请来源为人工提交复核。仅补充展示字段，不读成本、不改快照、审批动作、数据范围或分页统计；沿用经营只读源及账号范围。新增批量查询而非逐行接口。真实数据、权限及性能验收、完整 CI 待执行。
+
+<!-- NP_REVIEW_WORKBENCH_PRELOAD_V1 -->
+Evaluation review current-page preload (local candidate): `review_details.preloaded` contains the same authorized review detail fields (snapshot, evidence, events, version) and a read model shaped like `PurchasePageRead`, with `unit_purchase_cost_cny=null`. Current Listing and operating data reuse the existing page-bounded purchase batch readers and read-only source scope; they are not the immutable review snapshot. Only exact account/store/Item ID and authorized review application/version/status/applicant are joined. Normal valid-cache drawer opens make no detail GET; missing/invalid cache keeps the old guarded fetch path. Direct review actions keep their fresh read and existing versioned review endpoint. No new endpoint, database write, external provider call or scoring change. List latency and full project tests pending local acceptance.
+
+<!-- NP_REVIEW_APPROVE_OPTIONAL_REASON_20261203 -->
+
+## 2026-12-03 新品测评复核审批意见（本地候选）
+
+既有 `POST /api/new-products/evaluation-reviews/{application_id}/decision`：`approved` 时 `reason` 选填（省略或空字符串均可）；`rejected` 时去除首尾空白后至少 5 个字符；最大长度 4000 不变。请求模型与业务服务同步校验。审批账号、版本、原始证据、风险、后续业务保护、审计及重新核算流程均不变。仅本地候选，完整项目测试及页面验收待完成。
+
+## 打品成功可选补货（本地实现候选）
+
+| 接口 | 权威来源及隔离 | 行为 |
+| --- | --- | --- |
+| `POST /api/new-products/tracking/replenishment` | 0088 独立补货申请及真实打品成功记录；登录、账号/店铺/Item ID 范围（与新品首采一致，不额外检查动作权限） | 可选组合确认，事务原子性，客户端 request_id 幂等，待审批防重复 |
+| `GET /api/new-products/tracking/listings` | 当前页独立补货状态 | 只读批量预加载，不覆盖首采状态 |
+| `GET /api/approvals/workbench/read` | 独立补货申请、账号及申请人/审批人可见范围 | 后续补货分类，随当前页返回 |
+| `GET /api/approvals/new-products/purchases/{id}`、`/stores`、`POST .../{id}/decision` | 独立补货与现有首采各自记录 | 复用店铺/数量审批和领星写入安全门禁，补货审批不改打品结果；待真实验收 |
+
+### 打品跟踪操作入口调整（本地候选）
+
+复用当前页 `tracking_replenishment` 和首采状态，待审批时只读显示当前采购摘要，成功商品可直接通过 `POST /api/new-products/tracking/replenishment` 申请补货；无需读取新的接口、无数据模型变更，不改变首采数量、审批权限和打品锁定。
+
+## 2026-12-03 新品表现人工备注（本地候选）
+
+`GET /api/new-products/listings` 当前页新增 `performance_remark`；`PUT /api/new-products/performance/remark` 按精确三元组写入独立 L10 人工版本表 `manual_new_product_performance_remarks`。仅已有新品表现页面权限及原数据范围，版本冲突拒绝覆盖；记录 before/after、actor、request_id、UTC 时间；无外部调用、无评分采购写入。候选迁移 0107，非空拒绝降级。见 `docs/api/new-product-performance-remark.md`。
+
+## 2026-12-03 新品表现测评进度排序及WFS展示
+
+`GET /api/new-products/listings` 新增可选参数 `elapsed_days_order=asc|desc`；现有 `listing.wfs_available_quantity` 用于 WFS数量列。排序在原有筛选后、分页前处理，复用测评天数证据及冻结快照；无数据结构变更。见 `docs/api/new-product-performance-progress-order.md`。
+
+## 2026-12-03 五个产品业务报表导出（candidate）
+
+| 接口 | 来源、权限与状态 |
+|---|---|
+| `GET /api/report-exports/{report}/columns` | 当前用户授权字段分组；page/action/field permission；candidate |
+| `POST /api/report-exports/new-products/performance` | 原新品表现列表及备注/Woo映射；现有 Listing export action；candidate |
+| `POST /api/report-exports/new-products/tracking` | 原打品详情、跟踪/采购记录；现有 Listing export action；candidate |
+| `POST /api/report-exports/new-products/sku-progress` | 原SKU进度列表；一SKU多Listing展开；现有 Product export action；candidate |
+| `POST /api/report-exports/clearance/clearance-analysis` | 原风险池列表、库存/销售/任务；完整筛选及全局排序；现有 Listing export action；candidate |
+| `POST /api/report-exports/clearance/clearance-management` | 原清货申请和经营数据；现有 Listing export action；candidate |
+| `iam_audit_events` | 复用已有审计记录，不新建表；操作者/范围/列/筛选指纹/状态/文件引用 |
+
+[数据源决策](../data-sources/decisions/product-report-exports-20261203.md)，[API](../api/product-report-exports-20261203.md)，[SOP](../sop/product-report-exports-20261203.md)。真实数据库、完整 CI、页面及性能验收未完成；不执行迁移。
+
+## 2026-12-03 每日销售 / 订单利润图片展示（本地候选）
+
+- 每日销售：既有 `GET /api/sales/daily-sales` 返回 `items[].picture_url`，来源为 `mart_daily_sales_item_day.picture_url`；前端接入原有 ImageCell。
+- 订单利润：既有 `GET /api/sales/order-profit` 增量返回可空 `items[].picture_url`，使用原有范围聚合的同账号、同 Item ID、已筛选的每日销售记录首个非空图片；单日、范围 SQL 聚合及排序读取路径统一传递该字段。缺失保持 null，不跨账号补图。
+- 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
+- 状态：本地补丁候选，完整项目测试与页面验收待执行。

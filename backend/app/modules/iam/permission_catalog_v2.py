@@ -260,6 +260,19 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("ai_center_keyword_rules", "publish", "发布关键词规则", 30, "high"),
     ActionDefinition("pmc_domestic_warehouse_board", "packing-approve", "通过打包审批", 10),
     ActionDefinition("pmc_domestic_warehouse_board", "packing-reject", "驳回打包审批", 20),
+    ActionDefinition(
+        "pmc_domestic_warehouse_board",
+        "packing-materials-manage",
+        "维护耗材清单（纸箱 / 快递袋 / 打包单价）",
+        30,
+    ),
+    # Rocky 2026-11-05：仓库现场新增规格、打包费 TAB（查看 / 修改 / 审核），按角色授权，可给多个角色
+    ActionDefinition(
+        "pmc_domestic_warehouse_board", "packing-materials-custom-create", "新增自定义耗材规格", 31
+    ),
+    ActionDefinition("pmc_domestic_warehouse_board", "packing-fee-view", "查看打包费审核", 32),
+    ActionDefinition("pmc_domestic_warehouse_board", "packing-fee-edit", "修改打包费", 33),
+    ActionDefinition("pmc_domestic_warehouse_board", "packing-fee-review", "审核打包费", 34),
     ActionDefinition("finance_settlement_reconciliation", "sync", "手动同步沃尔玛账单", 10),
     ActionDefinition(
         "finance_settlement_reconciliation", "review1", "回款对账初审（确认到账、配对）", 20

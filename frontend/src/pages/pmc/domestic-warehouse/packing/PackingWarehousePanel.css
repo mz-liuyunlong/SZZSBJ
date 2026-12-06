@@ -18,3 +18,25 @@
 .domestic-packing__box-line { border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px; margin: 12px 0; }
 .domestic-packing__input { width: 100%; }
 .domestic-packing__audit { max-height: 360px; max-width: 100%; white-space: pre-wrap; overflow: auto; }
+.domestic-packing__fees { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* 延迟备注就地编辑 */
+.domestic-packing__note-cell { cursor: pointer; min-height: 22px; padding: 2px 4px; margin: -2px -4px; border-radius: 4px; display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; }
+.domestic-packing__note-cell:hover { background: rgba(22, 119, 255, .06); }
+.domestic-packing__note-edit { color: #bfbfbf; margin-top: 4px; }
+.domestic-packing__note-cell:hover .domestic-packing__note-edit { color: #1677ff; }
+/* 打包费审核页（版式同仓库打包） */
+.domestic-packing__fee-amount { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.domestic-packing__fee-amount > span { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.domestic-packing__fee-amount .ant-typography-secondary, .domestic-packing__fee-amount .ant-typography-warning { font-size: 12px; }
+.domestic-packing__fee-actions { display: flex; flex-direction: column; gap: 4px; }
+.domestic-packing__fee-blocked { font-size: 12px; line-height: 1.4; }
+.domestic-packing__fee-bar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.domestic-packing__fee-bar-actions { margin-left: auto; }
+.domestic-packing__fee-lines { margin: 4px 0; }
+/* 展开行里的明细表不吃外层报表外壳的固定高度 / 内部滚动规则 */
+.report-table-shell .domestic-packing__fee-lines,
+.report-table-shell .domestic-packing__fee-lines .ant-spin-nested-loading,
+.report-table-shell .domestic-packing__fee-lines .ant-spin-container,
+.report-table-shell .domestic-packing__fee-lines .ant-table,
+.report-table-shell .domestic-packing__fee-lines .ant-table-container,
+.report-table-shell .domestic-packing__fee-lines .ant-table-content { display: block; height: auto; flex: none; overflow: visible !important; }

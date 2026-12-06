@@ -1,7 +1,8 @@
 /** Read-only as-submitted evidence for initial-purchase approval. Never rescore. */
 import { SafetyCertificateOutlined, BarChartOutlined, CheckSquareOutlined, InboxOutlined, UnorderedListOutlined, FileTextOutlined } from '@ant-design/icons';
-import type { ApprovalItem, PurchaseApprovalEvidenceView } from '../approvalTypes';
+import type { ApprovalDetail, ApprovalItem, PurchaseApprovalEvidenceView } from '../approvalTypes';
 import { Tooltip } from 'antd';
+import { reviewReasonType } from '../evaluationReviewPresentation';
 import './PurchaseApprovalEvidence.css';
 
 type Dimension = 'speed' | 'ad' | 'profit' | 'trust' | 'market';
@@ -104,7 +105,18 @@ function ConclusionRow({evidence, record}: {evidence:PurchaseApprovalEvidenceVie
   </div>;
 }
 
-function ReasonRow({record}: {record:ApprovalItem}) {
+function ReasonRow({record,reviewDetail}: {record:ApprovalItem;reviewDetail?:ApprovalDetail}) {
+  if (reviewDetail) return <div className="purchase-evidence__entry">
+    <div className="purchase-evidence__entry-label"><span className="purchase-evidence__entry-icon" aria-hidden="true"><InboxOutlined/></span>申请说明</div>
+    <div className="purchase-evidence__entry-body">
+      <p><strong>复核类型：</strong>{reviewReasonType(reviewDetail)}</p>
+      <p><strong>申请原因：</strong>{reviewDetail.reason || '未记录'}</p>
+      <p><strong>申请证据：</strong>{reviewDetail.evidence || '未附证据'}</p>
+      {reviewDetail.snapshot.operator_decision_requested === 'passed' || reviewDetail.snapshot.operator_decision_requested === 'failed' ?
+        <p><strong>申请调整为：</strong>{reviewDetail.snapshot.operator_decision_requested === 'passed' ? '测评通过' : '测评未通过'}</p> : null}
+      <p className="purchase-evidence__caption">纠错通过保留原分，等待真实证据修复；特殊情况特批不修改原系统评级。</p>
+    </div>
+  </div>;
   const requested = record.purchase_details?.requested_qty;
   const suggested = record.purchase_details?.suggested_qty;
   if (!shouldShowPurchaseReason(requested, suggested)) return null;
@@ -137,12 +149,14 @@ export function approvalScoreDisplay(evidence: PurchaseApprovalEvidenceView | nu
     previous:totalChanged ? shown(previous) : null, gradeChange};
 }
 
-export default function PurchaseApprovalEvidence({record}: {record: ApprovalItem}) {
-  const evidence = record.purchase_details?.approval_evidence;
+export default function PurchaseApprovalEvidence({record,reviewDetail,reviewEvidence,reviewCurrent}: {
+  record: ApprovalItem; reviewDetail?:ApprovalDetail; reviewEvidence?:PurchaseApprovalEvidenceView; reviewCurrent?:boolean;
+}) {
+  const evidence = reviewDetail ? reviewEvidence : record.purchase_details?.approval_evidence;
   // PURCHASE_APPROVAL_REFERENCE_V2: preserve frozen proof.
   // The list response intentionally lacks as-of audit details; do not show current data as a substitute.
-  if (!evidence?.frozen) return <section className="purchase-evidence purchase-evidence--pending">
-    <h3>审批依据摘要</h3><p>正在读取采购申请时的评分及审计记录；未核实的信息不展示。</p>
+  if (!evidence || (!reviewDetail && !evidence.frozen)) return <section className="purchase-evidence purchase-evidence--pending">
+    <h3>审批依据摘要</h3><p>{record.approval_type === "new_product_evaluation_review" ? "正在读取复核申请时的评分及审计记录；未核实的信息不展示。" : "正在读取采购申请时的评分及审计记录；未核实的信息不展示。"}</p>
   </section>;
   const states = dimensions.map(({key,label}) => ({key,label,...evidenceDimensionStatus(evidence,key)}));
   const changed = states.filter(s=>s.status==='changed').length;
@@ -153,7 +167,7 @@ export default function PurchaseApprovalEvidence({record}: {record: ApprovalItem
     <section className="purchase-evidence__scores" aria-label="五维测评分数（含人工修正记录）">
       <header className="purchase-evidence__heading">
         <h3><span className="purchase-evidence__heading-icon" aria-hidden="true"><UnorderedListOutlined/></span>五维测评分数（含人工修正记录）</h3>
-        <div className="purchase-evidence__stats">
+        <div className="purchase-evidence__stats">{reviewDetail && <span>{reviewCurrent ? "当前测评 · 非申请快照" : "申请时部分快照"}</span>}
           <span>已修改：{changed} 项</span><span>未修改：{unchanged} 项</span>
           <span>人工填写：{manual} 项</span>{missing>0&&<span>未核实：{missing} 项</span>}
         </div>
@@ -170,7 +184,7 @@ export default function PurchaseApprovalEvidence({record}: {record: ApprovalItem
               {status==='manual'?'人工填写':status==='changed'?'已修改':status==='unchanged'?'未修改':'未核实'}</div>
             <div className="purchase-evidence__score-numbers">
               {status==='changed'&&<><b>{shown(original)}</b><span className="purchase-evidence__arrow">→</span></>}
-              <strong>{shown(current)}</strong><span>/10</span>
+              <strong>{shown(reviewDetail && !reviewCurrent && current == null ? original : current)}</strong><span>/10</span>
             </div>
             {/* NP_PURCHASE_REASON_TOOLTIP_V3: use the existing two-line reason and default Ant Tooltip. */}
             {status==='changed' || (status==='unchanged' && hasHistory) ? <>
@@ -182,7 +196,7 @@ export default function PurchaseApprovalEvidence({record}: {record: ApprovalItem
                 </Tooltip>
               </div>
             </> : <div className="purchase-evidence__unchanged-caption">
-              {status==='manual'?'申请前人工填写的市场评分':status==='missing'?'评分证据未核实':'系统自动评分'}</div>}
+              {reviewDetail && !reviewCurrent && current == null && original != null ? '申请时系统分 · 修正后未核实' : status==='manual'?(reviewDetail?'人工填写的市场评分':'申请前人工填写的市场评分'):status==='missing'?'评分证据未核实':'系统自动评分'}</div>}
 
 
           </div>;
@@ -190,12 +204,12 @@ export default function PurchaseApprovalEvidence({record}: {record: ApprovalItem
       </div>
     </section>
     <section className="purchase-evidence__summary" aria-label="审批依据摘要">
-      <header className="purchase-evidence__heading"><h3><span className="purchase-evidence__heading-icon" aria-hidden="true"><FileTextOutlined/></span>审批依据摘要</h3><span className="purchase-evidence__caption">申请时留存 · 只读</span></header>
+      <header className="purchase-evidence__heading"><h3><span className="purchase-evidence__heading-icon" aria-hidden="true"><FileTextOutlined/></span>审批依据摘要</h3><span className="purchase-evidence__caption">{reviewDetail ? (reviewCurrent ? "当前测评 · 只读（原始评级及总分见顶部）" : "申请时部分快照 · 只读") : "申请时留存 · 只读"}</span></header>
       <div className="purchase-evidence__entries">
         <RiskRow evidence={evidence}/>
         <MarketRow evidence={evidence}/>
         <ConclusionRow evidence={evidence} record={record}/>
-        <ReasonRow record={record}/>
+        <ReasonRow record={record} reviewDetail={reviewDetail}/>
       </div>
     </section>
   </div>;
