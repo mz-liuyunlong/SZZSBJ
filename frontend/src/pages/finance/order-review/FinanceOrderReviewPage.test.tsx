@@ -7,7 +7,6 @@ import { backendDownload, backendRequest } from "@/api/backendApi";
 import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import FinanceOrderReviewPage from "./FinanceOrderReviewPage";
-import { localTime } from "./orderReviewView";
 
 vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn(), backendDownload: vi.fn() }));
 vi.mock("@/pages/auth/authApi", () => ({ fetchCurrentUser: vi.fn() }));
@@ -47,7 +46,7 @@ const money = (amount: string, currency_code = "USD") => ({ amount, currency_cod
 const line = (store_id: string, order: string) => ({
   id: order, review_id: `r-${order}`, store_id, period_key: store_id === "9001" ? "k1" : "k2", bill_month: "2026-11-01", line_key: order,
   line_kind: "sale", fulfillment_type: "seller", platform_order_no: order, order_line_no: "3", gtin: null, item_id: "1001", sku: "SYN-SKU", msku: "SYN-SKU-1A",
-  owner_id: null, posted_date: "2026-11-12", order_time: "2026-11-10T03:04:00Z", quantity: "1", transaction_types: [],
+  owner_id: null, posted_date: "2026-11-12", order_date: "2026-11-10", quantity: "1", transaction_types: [],
   sales: money("10"), refund: money("0"), promotion: money("0"), commission: money("-1"), return_fee: money("0"), tax_withheld: money("0"),
   wfs_fulfillment_fee: money("0"), mcf_fee: money("0"), settlement_amount: money("9"),
   purchase: null, head: null, last_leg: null, cost_total: null, cost_total_usd: null, profit_usd: null, fx_rate: null, fx_status: "final",
@@ -115,8 +114,8 @@ describe("订单审核页", () => {
     expect(row.textContent).toContain("SYN-SKU");
     expect(row.textContent).toContain("自发货");
     expect(row.textContent).toContain("无来源");
-    // 订单时间（领星下单时间）默认显示，按本机时区到分钟；结算时间照旧是账单日期
-    expect(row.textContent).toContain(localTime("2026-11-10T03:04:00Z"));
+    // 订单时间（领星下单日期）默认显示；结算时间照旧是账单日期
+    expect(row.textContent).toContain("2026-11-10");
     expect(row.textContent).toContain("2026-11-12");
     expect(screen.queryByText("排序：")).toBeNull();
   });

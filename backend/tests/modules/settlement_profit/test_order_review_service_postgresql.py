@@ -855,7 +855,7 @@ def seed_order_item(
 
 
 def test_order_time_comes_from_lingxing_order_items(session: Session) -> None:
-    """订单时间：按店铺 + 客户订单号取领星订单明细里最早的下单时间；
+    """订单时间：按店铺 + 客户订单号取领星订单明细里最早的下单时间，只留北京日期；
 
     对不上 / 写法不对为空；可排序、进导出。
     """
@@ -870,20 +870,20 @@ def test_order_time_comes_from_lingxing_order_items(session: Session) -> None:
     session.flush()
 
     rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
-    assert rows[0].order_time == datetime.fromtimestamp(1795990000, tz=UTC)
+    assert rows[0].order_date == date(2026, 11, 30)  # 1795990000 = 北京 11-30 06:06，UTC 还是 11-29
     by_time, _ = service.list_lines(
-        session, filters=service.LineFilters(), page=1, page_size=10, sort_by="order_time"
+        session, filters=service.LineFilters(), page=1, page_size=10, sort_by="order_date"
     )
     assert [r.platform_order_no for r in by_time] == [base.ORDER]
     content, _ = service.export_lines(session, filters=service.LineFilters())
     (row,) = read_xlsx(content)
-    assert row["订单时间（北京）"] == "2026-11-30 06:06"
+    assert row["订单时间"] == "2026-11-30"
 
 
 def test_order_time_is_empty_when_no_order_item(session: Session) -> None:
     prepare_pending(session)
     rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
-    assert rows[0].order_time is None
+    assert rows[0].order_date is None
     content, _ = service.export_lines(session, filters=service.LineFilters())
     (row,) = read_xlsx(content)
-    assert "订单时间（北京）" not in row  # 空值不写格子
+    assert "订单时间" not in row  # 空值不写格子
