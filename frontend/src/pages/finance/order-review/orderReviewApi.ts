@@ -35,7 +35,7 @@ export interface ApiLine {
   id: string; review_id: string; store_id: string; period_key: string; bill_month: string; line_key: string;
   line_kind: LineKind; fulfillment_type: "wfs" | "seller"; platform_order_no: string; order_line_no: string;
   gtin: string | null; item_id: string | null; sku: string | null; msku: string | null; owner_id: string | null;
-  posted_date: string | null; quantity: string; transaction_types: string[];
+  posted_date: string | null; order_time: string | null; quantity: string; transaction_types: string[];
   sales: ApiMoney; refund: ApiMoney; promotion: ApiMoney; commission: ApiMoney; return_fee: ApiMoney;
   tax_withheld: ApiMoney; wfs_fulfillment_fee: ApiMoney; mcf_fee: ApiMoney; settlement_amount: ApiMoney;
   purchase: ApiMoney | null; head: ApiMoney | null; last_leg: ApiMoney | null; cost_total: ApiMoney | null;

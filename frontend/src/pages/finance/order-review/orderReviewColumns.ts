@@ -5,16 +5,17 @@ import { readUserPreference, writeUserPreference } from "@/shared/preferences/us
 export const OR_COLUMN_PREF_KEY = "finance-order-review:columns";
 // 2026-12-03 改版（订单号 / 行号拆开、加 SKU / 发货类型、成本来源拆两列）：版本 +1，旧的列配置作废、回到新默认
 // 2026-12-03 第二批加「审核备注」列：版本再 +1，已存的列配置回到新默认，才看得到新列
-export const OR_COLUMN_PREF_VERSION = 3;
+// 2026-12-07 加「订单时间」列（默认显示，在结算时间前）：版本再 +1
+export const OR_COLUMN_PREF_VERSION = 4;
 export const OR_FIXED_KEYS = ["order", "status"];
 export const OR_DEFAULT_KEYS = [
-  "order", "store", "item", "msku", "sku", "kind", "fulfillment", "qty", "posted", "sales", "refund", "promotion", "commission",
+  "order", "store", "item", "msku", "sku", "kind", "fulfillment", "qty", "orderTime", "posted", "sales", "refund", "promotion", "commission",
   "wfsFee", "purchase", "head", "lastLeg", "sourceKind", "sourceDoc", "costTotal", "profit", "reasons", "note", "status",
 ];
 /** 能点表头排序的列 → 后端 sort_by 字段（后端白名单） */
 export const OR_SORT_FIELDS: Record<string, string> = {
   order: "platform_order_no", store: "store_name", period: "period_key", item: "item_id", msku: "msku", sku: "sku",
-  kind: "line_kind", fulfillment: "fulfillment_type", qty: "quantity", posted: "posted_date", sales: "sales_usd",
+  kind: "line_kind", fulfillment: "fulfillment_type", qty: "quantity", orderTime: "order_time", posted: "posted_date", sales: "sales_usd",
   settlement: "settlement_amount_usd", costTotal: "cost_total_cny", status: "review_status",
 };
 export const OR_COLUMN_GROUPS: RuntimeColumnGroup[] = [
@@ -22,7 +23,7 @@ export const OR_COLUMN_GROUPS: RuntimeColumnGroup[] = [
     { key: "order", title: "订单号" }, { key: "orderLine", title: "订单行号" }, { key: "store", title: "店铺" }, { key: "period", title: "回款日" },
     { key: "item", title: "ItemID" }, { key: "msku", title: "MSKU" }, { key: "sku", title: "SKU" }, { key: "gtin", title: "GTIN" },
     { key: "owner", title: "负责人" }, { key: "kind", title: "类型" }, { key: "fulfillment", title: "发货类型" }, { key: "qty", title: "件数" },
-    { key: "posted", title: "结算时间" }, { key: "types", title: "交易类型" },
+    { key: "orderTime", title: "订单时间" }, { key: "posted", title: "结算时间" }, { key: "types", title: "交易类型" },
   ] },
   { title: "收入与费用（USD）", fields: [
     { key: "sales", title: "销售" }, { key: "refund", title: "退款" }, { key: "promotion", title: "促销折扣" },
