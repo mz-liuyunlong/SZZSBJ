@@ -636,3 +636,35 @@ def test_closed_month_recalc_keeps_failed_queue_row_and_its_error(session: Sessi
     session.expire_all()
     row = session.scalars(select(SettlementRecalcQueue)).one()
     assert (row.status, row.last_error) == ("failed", "RuntimeError")
+
+
+def test_periods_filter_is_scoped_by_store_when_period_keys_collide(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #387 终审：期编号只在店铺内唯一。A、B 两店同一个期编号，A 1 行、B 2 行；
+    选 (A, 期) 只能回 A 的 1 行，选 (B, 期) 只回 B 的 2 行，两对都选回 3 行。"""
+    store_b = "990000000000000002"
+    base.seed_all(session)
+    # 用同一套造数函数给 B 店造同一期：改模块里的店铺编号再造，造完改回来
+    monkeypatch.setattr(base, "STORE", store_b)
+    base.seed_period(session)
+    base.seed_bill(session, base.SALE, order="900000000000000002")
+    base.seed_bill(session, base.SALE, order="900000000000000003")
+    monkeypatch.setattr(base, "STORE", STORE)
+    session.flush()
+    calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)
+    calculator.recalc_period(STORE, PERIOD)
+    calculator.recalc_period(store_b, PERIOD)
+
+    def count(pairs: list[tuple[str, str]]) -> tuple[int, set[str]]:
+        rows, total = service.list_lines(
+            session, filters=service.LineFilters(periods=pairs), page=1, page_size=50
+        )
+        return total, {row.store_id for row in rows}
+
+    assert count([(STORE, PERIOD)]) == (1, {STORE})
+    assert count([(store_b, PERIOD)]) == (2, {store_b})
+    assert count([(STORE, PERIOD), (store_b, PERIOD)]) == (3, {STORE, store_b})
+    # 期列表也按店分开：同一个期编号两条，各自的行数
+    periods = {(p.store_id, p.period_key): p.line_count for p in service.list_periods(session)}
+    assert periods == {(STORE, PERIOD): 1, (store_b, PERIOD): 2}
