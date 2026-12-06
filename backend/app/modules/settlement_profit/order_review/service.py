@@ -63,6 +63,7 @@ from app.modules.settlement_profit.order_review.export import (
 )
 from app.modules.settlement_profit.order_review.recalc_queue import resolve_failed
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchItem,
     CostEntryBatchItemResult,
     CostEntryBatchRequest,
     CostEntryBatchResult,
@@ -118,11 +119,11 @@ BATCH_CONFIRM_THRESHOLD: Final = 20
 BATCH_CONFIRM_TOKEN: Final = "CONFIRM_BATCH_REVIEW"
 
 # 领星订单明细（fact_walmart_order_items，每日销售同步写入）：账单上的订单号是沃尔玛客户订单号，
-# 对应这张表的 reference_no 列；下单时间 source_purchase_at_raw 是 10 位秒级时间戳。
-# 这两列 ORM 模型里没有（迁移 0013 加的），这里用轻量表定义只读取用
-# （Rocky 2026-12-07 要加「订单时间」列）
+# 对应这张表的 reference_no 列（迁移 0013 加的，ORM 模型里没有）；下单时间 source_purchase_at_raw
+# 是 10 位秒级时间戳。只读取这几列，用轻量表定义（Rocky 2026-12-07 要加「订单时间」列）
 ORDER_ITEMS: Final = table(
     "fact_walmart_order_items",
+    column("source_account_ref"),
     column("store_id"),
     column("reference_no"),
     column("source_purchase_at_raw"),
@@ -130,29 +131,34 @@ ORDER_ITEMS: Final = table(
 )
 
 
-def _order_dates() -> Any:
-    """每个店铺 + 客户订单号最早的下单时间，只留北京日期；时间戳写法不对的当没有。"""
+def _order_date_expr() -> Any:
+    """订单行的订单时间：同账号 + 店铺 + 客户订单号的最早下单时间，只留北京日期。
+
+    相关标量子查询，每行走 (source_account_ref, reference_no) 索引点查，不对整张订单表聚合
+    （#397 审核 P2-2）；时间戳写法不对的当没有。
+    """
     raw = ORDER_ITEMS.c.source_purchase_at_raw
     purchase_at = case(
         (raw.op("~")(r"^\d{10}$"), func.to_timestamp(cast(raw, BigInteger))), else_=None
     )
     return (
-        select(
-            ORDER_ITEMS.c.store_id.label("store_id"),
-            ORDER_ITEMS.c.reference_no.label("order_no"),
-            cast(func.timezone("Asia/Shanghai", func.min(purchase_at)), Date).label("order_date"),
+        select(cast(func.timezone("Asia/Shanghai", func.min(purchase_at)), Date))
+        .where(
+            ORDER_ITEMS.c.source_account_ref == SOURCE_REF,
+            ORDER_ITEMS.c.reference_no == SettlementOrderLine.platform_order_no,
+            ORDER_ITEMS.c.store_id == SettlementOrderLine.store_id,
+            ORDER_ITEMS.c.is_identity_current.is_(True),
         )
-        .where(ORDER_ITEMS.c.is_identity_current.is_(True), ORDER_ITEMS.c.reference_no.is_not(None))
-        .group_by(ORDER_ITEMS.c.store_id, ORDER_ITEMS.c.reference_no)
-        .subquery("order_dates")
+        .scalar_subquery()
     )
 
 
-ORDER_DATES: Final = _order_dates()
+# 取行时带上的列；排序用同一个 label，SQL 里按别名排，不把子查询再算一遍
+ORDER_DATE: Final = _order_date_expr().label("order_date")
 
 SORTABLE: Final[dict[str, Any]] = {
     "posted_date": SettlementOrderLine.posted_date,
-    "order_date": ORDER_DATES.c.order_date,
+    "order_date": ORDER_DATE,
     "platform_order_no": SettlementOrderLine.platform_order_no,
     "item_id": SettlementOrderLine.item_id,
     "msku": SettlementOrderLine.msku,
@@ -360,18 +366,13 @@ def _check_choices(values: Sequence[str], allowed: Sequence[str], label: str) ->
 
 def _line_query(filters: LineFilters) -> Any:
     statement = (
-        select(SettlementOrderLine, SettlementOrderReview, ORDER_DATES.c.order_date)
+        select(SettlementOrderLine, SettlementOrderReview)
         .join(
             SettlementOrderReview,
             (SettlementOrderReview.store_id == SettlementOrderLine.store_id)
             & (SettlementOrderReview.period_key == SettlementOrderLine.period_key)
             & (SettlementOrderReview.line_key == SettlementOrderLine.line_key)
             & (SettlementOrderReview.row_kind == "order"),
-        )
-        .outerjoin(
-            ORDER_DATES,
-            (ORDER_DATES.c.store_id == SettlementOrderLine.store_id)
-            & (ORDER_DATES.c.order_no == SettlementOrderLine.platform_order_no),
         )
         .where(
             SettlementOrderLine.source_account_ref == SOURCE_REF,
@@ -503,8 +504,11 @@ def list_lines(
         raise OrderReviewError(422, ERR_VALIDATION, "分页参数不合法")
     statement = _line_query(filters)
     total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    # 订单时间只在取行时带上（计数不用算它）
     rows = session.execute(
-        _ordered(statement, sort_by, sort_order).offset((page - 1) * page_size).limit(page_size)
+        _ordered(statement.add_columns(ORDER_DATE), sort_by, sort_order)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
     ).all()
     reviews = [review for _, review, _ in rows]
     last = _last_actions(session, reviews)
@@ -660,7 +664,7 @@ def export_lines(
 ) -> tuple[bytes, int]:
     """按当前筛选和排序导出 Excel（只读）；超过 5 万行拒绝，请先缩小筛选（Rocky 2026-12-03）。"""
     statement = _line_query(filters)
-    ordered = _ordered(statement, sort_by, sort_order)
+    ordered = _ordered(statement.add_columns(ORDER_DATE), sort_by, sort_order)
     total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
     if total > EXPORT_MAX_ROWS:
         raise OrderReviewError(
@@ -983,10 +987,20 @@ def _prepare_cost_entry(
 # --------------------------------------------------------------------------- 批量 / 导入录成本
 
 
-def _batch_item_key(batch_key: str, index: int) -> str:
-    """每条录入自己的幂等键：批次键的摘要 + 序号（录入表 idempotency_key 唯一、≤ 128）。"""
+def _batch_item_key(batch_key: str, item: CostEntryBatchItem, index: int) -> str:
+    """每条录入自己的幂等键：批次键摘要 + 内容摘要（店铺 / MSKU / 范围）；录入表该列唯一、≤ 128。
+
+    按内容而不是序号：同一批次只重试其中几条，序号变了也能对回原来那条（#397 审核 P2-1）；
+    范围写法不合法的条没法算内容，用序号占位，反正它过不了校验、不会落库。
+    """
     digest = hashlib.sha256(batch_key.encode("utf-8")).hexdigest()[:32]
-    return f"batch:{digest}:{index}"
+    scope_ref = _scope_ref_or_none(item.scope)
+    if scope_ref is None:
+        return f"batch:{digest}:i{index}"
+    content = hashlib.sha256(f"{item.store_id}|{item.scope.msku}|{scope_ref}".encode()).hexdigest()[
+        :16
+    ]
+    return f"batch:{digest}:{content}"
 
 
 def create_cost_entries(
@@ -1002,7 +1016,8 @@ def create_cost_entries(
 
     - 一律按「修正」处理，原因必填（Rocky 定）；一条失败不影响其他条；
     - dry_run=True 只校验不写（导入预览），把每条的结果和影响行数返回；
-    - 幂等：每条用「批次键摘要 + 序号」做自己的键，重试同一批次已成功的条原样返回 replayed；
+    - 幂等：每条用「批次键摘要 + 内容摘要」做自己的键，重试同一批次（哪怕只送其中几条）已成功的条
+      原样返回 replayed，回放前核对店铺和范围；
     - 受影响的期在最后合并重算一次；全部处理完一次 commit。
     """
     batch_key = idempotency_key.strip()
@@ -1013,8 +1028,23 @@ def create_cost_entries(
     reason = (payload.reason or "").strip()
     items: list[CostEntryBatchItemResult] = []
     touched: list[SettlementOrderLine] = []
+    seen: set[str] = set()
     for index, item in enumerate(payload.items):
-        key = _batch_item_key(batch_key, index)
+        key = _batch_item_key(batch_key, item, index)
+        scope_ref = _scope_ref_or_none(item.scope)
+        # 同一批里同一范围出现两次：第二条直接报已存在，预览和提交看到的一样（#397 审核 P3-2）
+        if key in seen:
+            items.append(
+                CostEntryBatchItemResult(
+                    index=index,
+                    ok=False,
+                    error_code=ERR_ENTRY_EXISTS,
+                    message="同一批里这个范围已经有一条，去掉重复的再提交",
+                    scope_ref=scope_ref,
+                )
+            )
+            continue
+        seen.add(key)
         create = CostEntryCreate(
             store_id=item.store_id,
             scope=item.scope,
@@ -1026,6 +1056,20 @@ def create_cost_entries(
         )
         if not payload.dry_run:
             replay = _replay_cost_entry(session, key)
+            if replay is not None and (
+                replay.entry.store_id != item.store_id or replay.entry.scope_ref != scope_ref
+            ):
+                # 键对上了但范围不一样（理论上只有摘要撞车才会）：不能拿别的范围冒充，整条报错
+                items.append(
+                    CostEntryBatchItemResult(
+                        index=index,
+                        ok=False,
+                        error_code=ERR_IDEMPOTENCY_REUSED,
+                        message="这个请求编号已用于另一个范围的录入，请换一个请求编号重试",
+                        scope_ref=scope_ref,
+                    )
+                )
+                continue
             if replay is not None:
                 items.append(
                     CostEntryBatchItemResult(

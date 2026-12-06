@@ -149,10 +149,11 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
       { 店铺: "SYN01", MSKU: "M5", 发货单号: "SP5" },
       { 店铺: "SYN01", MSKU: "M6", 发货单号: "SP6", 采购价: "-1" },
       { 店铺: "SYN01", MSKU: "", 发货单号: "SP7", 采购价: "1" },
+      { 店铺: "SYN01", MSKU: "M9", 发货单号: "SP9", 采购价: "1", __rowNum__: 11 }, // 表格中间有空行：用真实行号
     ], storeIdOf);
     expect(rows.map((r) => [r.row, r.error])).toEqual([
       [2, null], [3, null], [4, "找不到这个店铺（填店铺名或店铺编号）"], [5, "发货单号 / 出库单号 / 平台订单号要填一个、只能填一个"],
-      [6, "采购价 / 头程 / 尾程至少填一项"], [7, "金额要是不小于 0 的数字"], [8, "MSKU 没填"],
+      [6, "采购价 / 头程 / 尾程至少填一项"], [7, "金额要是不小于 0 的数字"], [8, "MSKU 没填"], [12, null],
     ]);
     expect(rows[0].item).toEqual({ store_id: "9001", scope: { msku: "M1", shipping_list_code: "SP1", outbound_order_no: null, platform_order_no: null }, purchase_cny: "29.0000", head_cny: "13.8700", last_leg_cny: null, reason: null });
     expect(rows[1].item).toEqual({ store_id: "9001", scope: { msku: "M2", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900000000000000001" }, purchase_cny: "1234.5000", head_cny: null, last_leg_cny: "6.5000", reason: "补尾程" });

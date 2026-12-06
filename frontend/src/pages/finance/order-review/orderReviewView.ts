@@ -126,7 +126,7 @@ export function batchScopesOf<R extends { store_id: string; sku: string | null; 
 
 /** 导入模板的列（第一行表头，顺序固定；店铺填店铺名或店铺编号；三个单号三选一） */
 export const IMPORT_HEADERS = ["店铺", "MSKU", "发货单号", "出库单号", "平台订单号", "采购价", "头程", "尾程", "原因"] as const;
-export type ImportRowInput = Record<(typeof IMPORT_HEADERS)[number], string>;
+export type ImportRowInput = Record<(typeof IMPORT_HEADERS)[number], string> & { __rowNum__?: number };
 export interface ImportRow {
   row: number; store: string; store_id: string | null; msku: string; ref: string; purchase: string; head: string; lastLeg: string; reason: string;
   error: string | null;
@@ -144,6 +144,7 @@ const money = (v: string): string | null | undefined => {
 /**
  * 把上传表格的行变成可提交的条目：店铺按店铺名或店铺编号找；三个单号必须且只能填一个；
  * 金额至少填一项、都 ≥ 0；原因可留空（用整批的原因）。每行各管各的，错误写在 error 里，不拦其他行。
+ * 行号用表格里的真实行号（xlsx 给的 __rowNum__，0 起算；中间有空行时不会偏），没有才按顺序算。
  */
 export function parseImportRows(rows: Partial<ImportRowInput>[], storeIdOf: (nameOrId: string) => string | null): ImportRow[] {
   return rows.map((raw, index) => {
@@ -166,7 +167,8 @@ export function parseImportRows(rows: Partial<ImportRowInput>[], storeIdOf: (nam
     else if (refs.length !== 1) error = "发货单号 / 出库单号 / 平台订单号要填一个、只能填一个";
     else if (Object.values(amounts).some((v) => v === undefined)) error = "金额要是不小于 0 的数字";
     else if (Object.values(amounts).every((v) => v === null)) error = "采购价 / 头程 / 尾程至少填一项";
-    const base = { row: index + 2, store, store_id, msku, ref: refs[0] ?? "", purchase, head, lastLeg, reason };
+    const row = typeof raw.__rowNum__ === "number" ? raw.__rowNum__ + 1 : index + 2;
+    const base = { row, store, store_id, msku, ref: refs[0] ?? "", purchase, head, lastLeg, reason };
     if (error) return { ...base, error, item: null };
     return {
       ...base, error: null,

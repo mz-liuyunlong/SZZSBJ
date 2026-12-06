@@ -56,7 +56,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
       {"error" in plan ? <Alert type="warning" showIcon message={plan.error} /> : (
         <>
           <Typography.Paragraph>
-            本地 SKU <Typography.Text strong>{plan.sku}</Typography.Text>，共 {plan.scopes.length} 个范围（店铺 × MSKU × 单据），同一组价格录到每个范围，覆盖范围内所有订单行（含跨期）。
+            本地 SKU <Typography.Text strong>{plan.sku}</Typography.Text>，共 {plan.scopes.length} 个范围（店铺 × MSKU × 单据），同一组价格录到每个范围，覆盖范围内所有订单行（含跨期）。批量一律整组录（采购价、头程都要填，自发货再填尾程）；只想改其中一项，用行上的「录成本」。
             {plan.skipped ? ` 另有 ${plan.skipped} 行没有可录范围，跳过。` : ""}
           </Typography.Paragraph>
           <Typography.Paragraph type="secondary" className="fin-or__stack">{plan.scopes.map((s) => <span key={`${s.store_id}|${s.msku}|${s.label}`}>{s.label}{s.rows > 1 ? ` × ${s.rows} 行` : ""}</span>)}</Typography.Paragraph>
@@ -99,6 +99,11 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
     }
     return false;
   };
+  /** 结果对回行：后端返回的范围要和这一行的单号一致，不一致当失败（#397 审核 P2-1） */
+  const matched = (r: PreviewRow, check: ApiCostEntryBatchItemResult | undefined): ApiCostEntryBatchItemResult | undefined => {
+    if (!check || !check.ok || !check.scope_ref || check.scope_ref.endsWith(`:${r.ref}`)) return check;
+    return { ...check, ok: false, replayed: false, error_code: "SCOPE_MISMATCH", message: "返回的范围和这一行对不上，请换个文件重新上传" };
+  };
   /** 预览 / 提交：只送表格本身没错的行；后端按行返回能不能录、影响几行 */
   const send = async (dryRun: boolean) => {
     // 预览送表格本身没错的全部行；正式提交只送预览标绿的行，两边用同一条件对回结果
@@ -111,7 +116,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
       const result = await postCostEntries(candidates.map((r) => r.item as CostEntryBatchItem), reason.trim(), dryRun, dryRun ? crypto.randomUUID() : key);
       const byIndex = new Map(result.items.map((i) => [i.index, i]));
       let cursor = 0;
-      setRows(rows.map((r) => (pick(r) ? { ...r, check: byIndex.get(cursor++) } : r)));
+      setRows(rows.map((r) => (pick(r) ? { ...r, check: matched(r, byIndex.get(cursor++)) } : r)));
       if (dryRun) {
         setChecked(true);
         void messageApi.info(`预览：${result.succeeded} 行可以录，${result.failed} 行有问题`);
@@ -119,6 +124,10 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
         void messageApi.success(resultSummary(result.items, result.recalculated_periods));
         onDone();
         if (result.failed === 0) { reset(); onClose(); }
+        else void messageApi.warning("失败的行请在表格里改好后重新上传、再预览提交");
+        // 后端已经回了结果：下次再提交就是新的一批，换请求编号，不会把结果对到上一批去（#397 审核 P2-1）；
+        // 没收到结果（网络断了）时留着编号，重试能原样拿回上一次的结果
+        setKey(crypto.randomUUID());
       }
     } catch (e) {
       void messageApi.error(errorText(e));
