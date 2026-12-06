@@ -101,13 +101,10 @@ def test_migration_0108_matches_orm(migrated):
             c.execute(text(f'CREATE SCHEMA "{orm}"'))
         with engine.begin() as c:
             c.execute(text(f'SET LOCAL search_path TO "{orm}"'))
-            # Only the box-line FK target is needed from outside this migration.
-            c.execute(
-                text(
-                    "CREATE TABLE ops_domestic_packing_box_sets "
-                    "(LIKE public.ops_domestic_packing_box_sets INCLUDING ALL)"
-                )
-            )
+            # Only the FK targets are needed from outside this migration: box sets for the
+            # box lines, orders for 耗材「来自哪张打包单」(0110).
+            for name in ("ops_domestic_packing_box_sets", "ops_domestic_packing_orders"):
+                c.execute(text(f"CREATE TABLE {name} (LIKE public.{name} INCLUDING ALL)"))
             Base.metadata.create_all(c, tables=[Base.metadata.tables[n] for n in (*NEW, LINES)])
         with engine.connect() as c:
             assert table_structure(c, "public", (*NEW, LINES)) == table_structure(
