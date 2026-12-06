@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, case, func, select, text
+from sqlalchemy import Select, case, func, select, text, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.integration_sync.models import (
@@ -47,6 +47,15 @@ RECOVERABLE_INTERFACE_KEYS: tuple[str, ...] = (
     "finShippingList",
     "finShippingDetail",
     "finWmsOutboundOrders",
+    "wfsCostValuationFlow",
+)
+# 补派资格按 (provider, interface_key) 对；execution.py 能执行的都要在这里，否则排队后一旦
+# 没赶上当轮派发就永远留在 queued（2026-12-04 / 12-05 飞书审批、沃尔玛 SEM、成本计价流水实际发生）
+RECOVERABLE_RUNS: tuple[tuple[str, str], ...] = (
+    *(("lingxing", key) for key in RECOVERABLE_INTERFACE_KEYS),
+    ("woocommerce", "woocommerceProducts"),
+    ("feishu", "financeApprovalInstances"),
+    ("walmart", "walmartSemAds"),
 )
 
 
@@ -877,21 +886,14 @@ class IntegrationSyncRepository:
         *,
         limit: int,
     ) -> list[UUID]:
-        # Only handlers that this worker can actually execute are eligible.
+        # Only handlers that this worker can actually execute are eligible (RECOVERABLE_RUNS).
         return list(
             self.session.scalars(
                 select(IntegrationSyncRun.id)
                 .where(
                     IntegrationSyncRun.status == "queued",
-                    (
-                        (
-                            (IntegrationSyncRun.provider == "lingxing")
-                            & IntegrationSyncRun.interface_key.in_(RECOVERABLE_INTERFACE_KEYS)
-                        )
-                        | (
-                            (IntegrationSyncRun.provider == "woocommerce")
-                            & (IntegrationSyncRun.interface_key == "woocommerceProducts")
-                        )
+                    tuple_(IntegrationSyncRun.provider, IntegrationSyncRun.interface_key).in_(
+                        list(RECOVERABLE_RUNS)
                     ),
                     IntegrationSyncRun.queued_at <= queued_before,
                 )
