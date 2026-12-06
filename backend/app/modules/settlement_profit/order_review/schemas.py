@@ -87,8 +87,9 @@ class LineRead(BaseModel):
     msku: str | None
     owner_id: str | None
     posted_date: date | None
-    # 下单时间：领星订单明细按店铺 + 客户订单号对上的最早一条；对不上为空（Rocky 2026-12-07）
-    order_time: datetime | None
+    # 订单时间：领星订单明细按店铺 + 客户订单号对上的最早下单时间，只留北京日期；
+    # 对不上为空（Rocky 2026-12-07）
+    order_date: date | None
     quantity: str
     transaction_types: list[str]
     sales: Money

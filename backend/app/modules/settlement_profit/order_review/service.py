@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
+    Date,
     and_,
     bindparam,
     case,
@@ -129,8 +130,8 @@ ORDER_ITEMS: Final = table(
 )
 
 
-def _order_times() -> Any:
-    """每个店铺 + 客户订单号最早的下单时间；时间戳写法不对的当没有。"""
+def _order_dates() -> Any:
+    """每个店铺 + 客户订单号最早的下单时间，只留北京日期；时间戳写法不对的当没有。"""
     raw = ORDER_ITEMS.c.source_purchase_at_raw
     purchase_at = case(
         (raw.op("~")(r"^\d{10}$"), func.to_timestamp(cast(raw, BigInteger))), else_=None
@@ -139,19 +140,19 @@ def _order_times() -> Any:
         select(
             ORDER_ITEMS.c.store_id.label("store_id"),
             ORDER_ITEMS.c.reference_no.label("order_no"),
-            func.min(purchase_at).label("order_time"),
+            cast(func.timezone("Asia/Shanghai", func.min(purchase_at)), Date).label("order_date"),
         )
         .where(ORDER_ITEMS.c.is_identity_current.is_(True), ORDER_ITEMS.c.reference_no.is_not(None))
         .group_by(ORDER_ITEMS.c.store_id, ORDER_ITEMS.c.reference_no)
-        .subquery("order_times")
+        .subquery("order_dates")
     )
 
 
-ORDER_TIMES: Final = _order_times()
+ORDER_DATES: Final = _order_dates()
 
 SORTABLE: Final[dict[str, Any]] = {
     "posted_date": SettlementOrderLine.posted_date,
-    "order_time": ORDER_TIMES.c.order_time,
+    "order_date": ORDER_DATES.c.order_date,
     "platform_order_no": SettlementOrderLine.platform_order_no,
     "item_id": SettlementOrderLine.item_id,
     "msku": SettlementOrderLine.msku,
@@ -359,7 +360,7 @@ def _check_choices(values: Sequence[str], allowed: Sequence[str], label: str) ->
 
 def _line_query(filters: LineFilters) -> Any:
     statement = (
-        select(SettlementOrderLine, SettlementOrderReview, ORDER_TIMES.c.order_time)
+        select(SettlementOrderLine, SettlementOrderReview, ORDER_DATES.c.order_date)
         .join(
             SettlementOrderReview,
             (SettlementOrderReview.store_id == SettlementOrderLine.store_id)
@@ -368,9 +369,9 @@ def _line_query(filters: LineFilters) -> Any:
             & (SettlementOrderReview.row_kind == "order"),
         )
         .outerjoin(
-            ORDER_TIMES,
-            (ORDER_TIMES.c.store_id == SettlementOrderLine.store_id)
-            & (ORDER_TIMES.c.order_no == SettlementOrderLine.platform_order_no),
+            ORDER_DATES,
+            (ORDER_DATES.c.store_id == SettlementOrderLine.store_id)
+            & (ORDER_DATES.c.order_no == SettlementOrderLine.platform_order_no),
         )
         .where(
             SettlementOrderLine.source_account_ref == SOURCE_REF,
@@ -509,8 +510,8 @@ def list_lines(
     last = _last_actions(session, reviews)
     names = _actor_names(session, reviews, last.values())
     return [
-        line_read(line, review, order_time=order_time, last=last.get(review.id), names=names)
-        for line, review, order_time in rows
+        line_read(line, review, order_date=order_date, last=last.get(review.id), names=names)
+        for line, review, order_date in rows
     ], int(total)
 
 
@@ -584,7 +585,7 @@ def line_read(
     line: SettlementOrderLine,
     review: SettlementOrderReview,
     *,
-    order_time: datetime | None = None,
+    order_date: date | None = None,
     last: SettlementReviewAction | None = None,
     names: dict[str, str | None] | None = None,
 ) -> LineRead:
@@ -609,7 +610,7 @@ def line_read(
         msku=line.msku,
         owner_id=line.owner_id,
         posted_date=line.posted_date,
-        order_time=order_time,
+        order_date=order_date,
         quantity=f"{line.quantity:.4f}",
         transaction_types=list(line.transaction_types),
         sales=money(line.sales_usd, "USD") or _zero("USD"),
@@ -689,8 +690,8 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
     dates: dict[tuple[str, str], date] = {}
     result = session.execute(ordered.execution_options(yield_per=EXPORT_BATCH))
     for partition in result.partitions():
-        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview, datetime | None]] = [
-            (line, review, order_time) for line, review, order_time in partition
+        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview, date | None]] = [
+            (line, review, order_date) for line, review, order_date in partition
         ]
         new_stores = {line.store_id for line, _, _ in pairs} - shops.keys()
         if new_stores:
@@ -709,7 +710,7 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
         reviews = [review for _, review, _ in pairs]
         last = _last_actions(session, reviews)
         names = _actor_names(session, reviews, last.values())
-        for line, review, order_time in pairs:
+        for line, review, order_date in pairs:
             action = last.get(review.id)
             yield ExportRow(
                 line=line,
@@ -717,7 +718,7 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 store_name=shops.get(line.store_id),
                 report_date=dates.get((line.store_id, line.period_key)),
                 type_names=[type_names.get(t, t) for t in line.transaction_types],
-                order_time=order_time,
+                order_date=order_date,
                 first_name=names.get(review.first_reviewed_by or ""),
                 final_name=names.get(review.final_reviewed_by or ""),
                 last=None

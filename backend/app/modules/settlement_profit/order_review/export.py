@@ -121,7 +121,7 @@ class ExportRow:
     store_name: str | None
     report_date: date | None
     type_names: list[str]
-    order_time: datetime | None
+    order_date: date | None
     first_name: str | None
     final_name: str | None
     last: LastAction | None
@@ -181,7 +181,7 @@ def export_columns() -> list[Column]:
             lambda r: FULFILLMENT_TEXT.get(r.line.fulfillment_type, r.line.fulfillment_type),
         ),
         Column("件数", 7, lambda r: r.line.quantity),
-        Column("订单时间（北京）", 16, lambda r: beijing_time(r.order_time)),
+        Column("订单时间", 12, lambda r: _iso(r.order_date)),
         Column("结算时间", 12, lambda r: _iso(r.line.posted_date)),
         Column("交易类型", 30, lambda r: "；".join(r.type_names)),
         _usd("sales_usd", "销售"),
