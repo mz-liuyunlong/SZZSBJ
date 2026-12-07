@@ -15,7 +15,23 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, bindparam, cast, func, not_, or_, select, text, true, tuple_
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    and_,
+    bindparam,
+    case,
+    cast,
+    column,
+    func,
+    not_,
+    or_,
+    select,
+    table,
+    text,
+    true,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -47,10 +63,15 @@ from app.modules.settlement_profit.order_review.export import (
 )
 from app.modules.settlement_profit.order_review.recalc_queue import resolve_failed
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchItem,
+    CostEntryBatchItemResult,
+    CostEntryBatchRequest,
+    CostEntryBatchResult,
     CostEntryCreate,
     CostEntryRead,
     CostEntryResult,
     CostEntryRevoke,
+    CostEntryScope,
     CostSourceRead,
     LineRead,
     LookupData,
@@ -87,6 +108,9 @@ ERR_CONFIRM_REQUIRED: Final = "CONFIRM_REQUIRED"
 ERR_IDEMPOTENCY_REUSED: Final = "IDEMPOTENCY_KEY_REUSED"
 ERR_LINE_NOT_IN_BILL: Final = "LINE_NOT_IN_BILL"
 ERR_EXPORT_TOO_LARGE: Final = "EXPORT_TOO_LARGE"
+ERR_SCOPE_UNUSED: Final = "SCOPE_UNUSED"
+# 批量 / 导入录成本一次最多多少条（导入模板一行一条）
+COST_ENTRY_BATCH_MAX: Final = 500
 # 导出时每批取多少行（流式读，边读边写 Excel）；查最近审核动作也按这一批
 EXPORT_BATCH: Final = 2000
 
@@ -94,8 +118,47 @@ EXPORT_BATCH: Final = 2000
 BATCH_CONFIRM_THRESHOLD: Final = 20
 BATCH_CONFIRM_TOKEN: Final = "CONFIRM_BATCH_REVIEW"
 
+# 领星订单明细（fact_walmart_order_items，每日销售同步写入）：账单上的订单号是沃尔玛客户订单号，
+# 对应这张表的 reference_no 列（迁移 0013 加的，ORM 模型里没有）；下单时间 source_purchase_at_raw
+# 是 10 位秒级时间戳。只读取这几列，用轻量表定义（Rocky 2026-12-07 要加「订单时间」列）
+ORDER_ITEMS: Final = table(
+    "fact_walmart_order_items",
+    column("source_account_ref"),
+    column("store_id"),
+    column("reference_no"),
+    column("source_purchase_at_raw"),
+    column("is_identity_current"),
+)
+
+
+def _order_date_expr() -> Any:
+    """订单行的订单时间：同账号 + 店铺 + 客户订单号的最早下单时间，只留北京日期。
+
+    相关标量子查询，每行走 (source_account_ref, reference_no) 索引点查，不对整张订单表聚合
+    （#397 审核 P2-2）；时间戳写法不对的当没有。
+    """
+    raw = ORDER_ITEMS.c.source_purchase_at_raw
+    purchase_at = case(
+        (raw.op("~")(r"^\d{10}$"), func.to_timestamp(cast(raw, BigInteger))), else_=None
+    )
+    return (
+        select(cast(func.timezone("Asia/Shanghai", func.min(purchase_at)), Date))
+        .where(
+            ORDER_ITEMS.c.source_account_ref == SOURCE_REF,
+            ORDER_ITEMS.c.reference_no == SettlementOrderLine.platform_order_no,
+            ORDER_ITEMS.c.store_id == SettlementOrderLine.store_id,
+            ORDER_ITEMS.c.is_identity_current.is_(True),
+        )
+        .scalar_subquery()
+    )
+
+
+# 取行时带上的列；排序用同一个 label，SQL 里按别名排，不把子查询再算一遍
+ORDER_DATE: Final = _order_date_expr().label("order_date")
+
 SORTABLE: Final[dict[str, Any]] = {
     "posted_date": SettlementOrderLine.posted_date,
+    "order_date": ORDER_DATE,
     "platform_order_no": SettlementOrderLine.platform_order_no,
     "item_id": SettlementOrderLine.item_id,
     "msku": SettlementOrderLine.msku,
@@ -441,14 +504,18 @@ def list_lines(
         raise OrderReviewError(422, ERR_VALIDATION, "分页参数不合法")
     statement = _line_query(filters)
     total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    # 订单时间只在取行时带上（计数不用算它）
     rows = session.execute(
-        _ordered(statement, sort_by, sort_order).offset((page - 1) * page_size).limit(page_size)
+        _ordered(statement.add_columns(ORDER_DATE), sort_by, sort_order)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
     ).all()
-    pairs = [(line, review) for line, review in rows]
-    last = _last_actions(session, [review for _, review in pairs])
-    names = _actor_names(session, [review for _, review in pairs], last.values())
+    reviews = [review for _, review, _ in rows]
+    last = _last_actions(session, reviews)
+    names = _actor_names(session, reviews, last.values())
     return [
-        line_read(line, review, last=last.get(review.id), names=names) for line, review in pairs
+        line_read(line, review, order_date=order_date, last=last.get(review.id), names=names)
+        for line, review, order_date in rows
     ], int(total)
 
 
@@ -522,6 +589,7 @@ def line_read(
     line: SettlementOrderLine,
     review: SettlementOrderReview,
     *,
+    order_date: date | None = None,
     last: SettlementReviewAction | None = None,
     names: dict[str, str | None] | None = None,
 ) -> LineRead:
@@ -546,6 +614,7 @@ def line_read(
         msku=line.msku,
         owner_id=line.owner_id,
         posted_date=line.posted_date,
+        order_date=order_date,
         quantity=f"{line.quantity:.4f}",
         transaction_types=list(line.transaction_types),
         sales=money(line.sales_usd, "USD") or _zero("USD"),
@@ -595,7 +664,7 @@ def export_lines(
 ) -> tuple[bytes, int]:
     """按当前筛选和排序导出 Excel（只读）；超过 5 万行拒绝，请先缩小筛选（Rocky 2026-12-03）。"""
     statement = _line_query(filters)
-    ordered = _ordered(statement, sort_by, sort_order)
+    ordered = _ordered(statement.add_columns(ORDER_DATE), sort_by, sort_order)
     total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
     if total > EXPORT_MAX_ROWS:
         raise OrderReviewError(
@@ -625,14 +694,14 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
     dates: dict[tuple[str, str], date] = {}
     result = session.execute(ordered.execution_options(yield_per=EXPORT_BATCH))
     for partition in result.partitions():
-        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview]] = [
-            (line, review) for line, review in partition
+        pairs: list[tuple[SettlementOrderLine, SettlementOrderReview, date | None]] = [
+            (line, review, order_date) for line, review, order_date in partition
         ]
-        new_stores = {line.store_id for line, _ in pairs} - shops.keys()
+        new_stores = {line.store_id for line, _, _ in pairs} - shops.keys()
         if new_stores:
             found = store_names(session, new_stores, source_account_ref=SOURCE_REF)
             shops.update({store: found.get(store) for store in new_stores})
-        new_periods = {(line.store_id, line.period_key) for line, _ in pairs} - dates.keys()
+        new_periods = {(line.store_id, line.period_key) for line, _, _ in pairs} - dates.keys()
         if new_periods:
             period = WalmartBillPeriod
             for store, key, report_date in session.execute(
@@ -642,10 +711,10 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 )
             ).all():
                 dates[(store, key)] = report_date
-        reviews = [review for _, review in pairs]
+        reviews = [review for _, review, _ in pairs]
         last = _last_actions(session, reviews)
         names = _actor_names(session, reviews, last.values())
-        for line, review in pairs:
+        for line, review, order_date in pairs:
             action = last.get(review.id)
             yield ExportRow(
                 line=line,
@@ -653,6 +722,7 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 store_name=shops.get(line.store_id),
                 report_date=dates.get((line.store_id, line.period_key)),
                 type_names=[type_names.get(t, t) for t in line.transaction_types],
+                order_date=order_date,
                 first_name=names.get(review.first_reviewed_by or ""),
                 final_name=names.get(review.final_reviewed_by or ""),
                 last=None
@@ -666,7 +736,7 @@ def _export_rows(session: Session, ordered: Any) -> Iterator[ExportRow]:
                 ),
             )
         # 只读导出：写完一批就移出会话，5 万行时内存只留当前这一批
-        for obj in [*(line for line, _ in pairs), *reviews, *last.values()]:
+        for obj in [*(line for line, _, _ in pairs), *reviews, *last.values()]:
             session.expunge(obj)
 
 
@@ -794,6 +864,67 @@ def create_cost_entry(
     request_id: str | None,
     idempotency_key: str | None,
 ) -> CostEntryResult:
+    key = (idempotency_key or "").strip() or None
+    replay = _replay_cost_entry(session, key, payload)
+    if replay is not None:
+        return replay
+    try:
+        entry, lines = _prepare_cost_entry(
+            session, payload, actor=actor, actor_role=actor_role, request_id=request_id, key=key
+        )
+    except OrderReviewError as exc:
+        # 只有写库撞唯一索引（flush 失败）才要回滚，和第三批之前一样；
+        # 校验不过时什么都没写，不回滚，免得把同一事务里调用方之前的改动一起撤掉
+        if isinstance(exc.__cause__, IntegrityError):
+            session.rollback()
+        raise
+    periods = _recalc_lines(session, lines)
+    session.commit()
+    return CostEntryResult(
+        entry=entry_read(entry), affected_lines=len(lines), recalculated_periods=periods
+    )
+
+
+def _replay_cost_entry(
+    session: Session, key: str | None, payload: CostEntryCreate
+) -> CostEntryResult | None:
+    """同一请求编号重放：内容和上次录的一样才原样返回；不一样报 409（#399 复审），
+    不能拿上次的结果冒充这次录成功。单条和批量共用。"""
+    if not key:
+        return None
+    existing = session.scalars(
+        select(SettlementCostEntry).where(SettlementCostEntry.idempotency_key == key)
+    ).one_or_none()
+    if existing is None:
+        return None
+    if not _same_content(existing, payload):
+        raise OrderReviewError(
+            409,
+            ERR_IDEMPOTENCY_REUSED,
+            "这个请求编号上次录的内容（范围、价格或原因）和这次不一样，请重新提交（会换新编号）",
+        )
+    return CostEntryResult(
+        entry=entry_read(existing), affected_lines=0, recalculated_periods=0, replayed=True
+    )
+
+
+def _prepare_cost_entry(
+    session: Session,
+    payload: CostEntryCreate,
+    *,
+    actor: str,
+    actor_role: str,
+    request_id: str | None,
+    key: str | None,
+    persist: bool = True,
+    require_lines: bool = False,
+) -> tuple[SettlementCostEntry, list[SettlementOrderLine]]:
+    """校验 + 建一条录入并 flush（不 commit、不重算、不回滚）；persist=False 只校验不写。
+
+    校验顺序：范围合法 → 修正要原因 → 至少一项成本 → 范围没有未撤销的录入 →（批量 / 导入）
+    范围有订单行用到 → 所在月没结账。任何一条不过就抛 OrderReviewError，由调用方决定回滚到哪
+    （单条回滚整个事务，批量只回滚本条的保存点）。
+    """
     try:
         scope_ref = payload.scope.scope_ref()
     except ValueError as exc:
@@ -802,15 +933,6 @@ def create_cost_entry(
         raise OrderReviewError(422, ERR_VALIDATION, "修正必须填原因")
     if payload.purchase_cny is None and payload.head_cny is None and payload.last_leg_cny is None:
         raise OrderReviewError(422, ERR_VALIDATION, "至少录一项成本")
-    key = (idempotency_key or "").strip() or None
-    if key:
-        existing = session.scalars(
-            select(SettlementCostEntry).where(SettlementCostEntry.idempotency_key == key)
-        ).one_or_none()
-        if existing is not None:
-            return CostEntryResult(
-                entry=entry_read(existing), affected_lines=0, recalculated_periods=0, replayed=True
-            )
     active = session.scalars(
         select(SettlementCostEntry).where(
             SettlementCostEntry.store_id == payload.store_id,
@@ -824,6 +946,10 @@ def create_cost_entry(
     lines = _affected_lines(
         session, store_id=payload.store_id, msku=payload.scope.msku, scope_ref=scope_ref
     )
+    if require_lines and not lines:
+        raise OrderReviewError(
+            404, ERR_SCOPE_UNUSED, "没有订单行用到这个范围，请核对店铺、MSKU 和单号"
+        )
     for line in lines:
         if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
             raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
@@ -858,20 +984,247 @@ def create_cost_entry(
         actor_role=actor_role,
         request_id=request_id,
     )
+    if not persist:
+        return entry, lines
     session.add(entry)
     try:
         session.flush()
     except IntegrityError as exc:
         # 两个请求同时通过了上面的检查：撞部分唯一索引的那个转成 409（#373 复审 P3-7）
-        session.rollback()
         raise OrderReviewError(
             409, ERR_ENTRY_EXISTS, "这个范围已有未撤销的录入，先撤销再录"
         ) from exc
-    periods = _recalc_lines(session, lines)
-    session.commit()
-    return CostEntryResult(
-        entry=entry_read(entry), affected_lines=len(lines), recalculated_periods=periods
+    return entry, lines
+
+
+# --------------------------------------------------------------------------- 批量 / 导入录成本
+
+
+def _batch_prefix(batch_key: str) -> str:
+    """同一个批次请求编号下所有条目键的共同前缀。"""
+    return f"batch:{hashlib.sha256(batch_key.encode('utf-8')).hexdigest()[:32]}:"
+
+
+def _amount_text(value: Decimal | None) -> str | None:
+    """金额按数值写进签名：29 和 29.0000 写法一样。"""
+    return None if value is None else str(value.normalize())
+
+
+def _batch_signature(items: Sequence[CostEntryBatchItem], reason: str) -> str:
+    """整批内容签名（#399 复审第 2 项）：每条的店铺、MSKU、范围（带单据类型）、三项成本、
+    实际用的原因，按提交顺序；同一个批次请求编号，签名变了就是内容变了。"""
+    rows = [
+        {
+            "store_id": item.store_id,
+            "msku": item.scope.msku,
+            "scope_ref": _scope_ref_or_none(item.scope) or f"i{index}",
+            "purchase_cny": _amount_text(item.purchase_cny),
+            "head_cny": _amount_text(item.head_cny),
+            "last_leg_cny": _amount_text(item.last_leg_cny),
+            "reason": (item.reason or "").strip() or reason,
+        }
+        for index, item in enumerate(items)
+    ]
+    body = json.dumps(rows, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+
+
+def _batch_item_key(batch_key: str, item: CostEntryBatchItem, index: int, signature: str) -> str:
+    """每条录入自己的幂等键：批次编号摘要 + 整批签名 + 内容摘要（店铺 / MSKU / 范围）；
+    录入表该列唯一，长 88 ≤ 128。范围写法不合法的条没法算内容，用序号占位，它过不了校验、不落库。
+    """
+    scope_ref = _scope_ref_or_none(item.scope)
+    if scope_ref is None:
+        return f"{_batch_prefix(batch_key)}{signature}:i{index}"
+    content = hashlib.sha256(f"{item.store_id}|{item.scope.msku}|{scope_ref}".encode()).hexdigest()[
+        :16
+    ]
+    return f"{_batch_prefix(batch_key)}{signature}:{content}"
+
+
+def create_cost_entries(
+    session: Session,
+    payload: CostEntryBatchRequest,
+    *,
+    actor: str,
+    actor_role: str,
+    request_id: str | None,
+    idempotency_key: str,
+) -> CostEntryBatchResult:
+    """批量 / 导入录成本（订单审核第三批，Rocky 2026-12-06）：每条各自校验、各自成败。
+
+    - 一律按「修正」处理，原因必填（Rocky 定）；一条失败不影响其他条；
+    - dry_run=True 只校验不写（导入预览），把每条的结果和影响行数返回；
+    - 幂等：每条用「批次编号摘要 + 整批签名 + 内容摘要」做自己的键；同一个批次编号整批原样重发，
+      已成功的条原样返回 replayed、上次失败的照常再试；整批内容有任何变化（店铺、MSKU、范围、
+      金额、原因、条数）整批 409、一条都不写（#399 复审第 2 项）；
+    - 受影响的期在最后合并重算一次；全部处理完一次 commit。
+    """
+    batch_key = idempotency_key.strip()
+    if not batch_key:
+        raise OrderReviewError(422, ERR_VALIDATION, "批量录入必须带请求编号")
+    if payload.entry_kind != "override" or not (payload.reason or "").strip():
+        raise OrderReviewError(422, ERR_VALIDATION, "批量 / 导入录入一律按修正处理，原因必填")
+    reason = (payload.reason or "").strip()
+    signature = _batch_signature(payload.items, reason)
+    if not payload.dry_run:
+        # 这个批次编号以前录成功过、但签名不同：内容变了，整批拒收（预览每次新编号，不查）
+        prefix = _batch_prefix(batch_key)
+        used = session.scalars(
+            select(SettlementCostEntry.idempotency_key)
+            .where(SettlementCostEntry.idempotency_key.startswith(prefix, autoescape=True))
+            .limit(1)
+        ).first()
+        if used is not None and not used.startswith(f"{prefix}{signature}:"):
+            raise OrderReviewError(
+                409,
+                ERR_IDEMPOTENCY_REUSED,
+                "这个批次请求编号上次提交的内容和这次不一样，请重新提交（会换新编号）",
+            )
+    items: list[CostEntryBatchItemResult] = []
+    touched: list[SettlementOrderLine] = []
+    seen: set[str] = set()
+    for index, item in enumerate(payload.items):
+        key = _batch_item_key(batch_key, item, index, signature)
+        scope_ref = _scope_ref_or_none(item.scope)
+        # 同一批里同一范围出现两次：第二条直接报已存在，预览和提交看到的一样（#397 审核 P3-2）
+        if key in seen:
+            items.append(
+                CostEntryBatchItemResult(
+                    index=index,
+                    ok=False,
+                    error_code=ERR_ENTRY_EXISTS,
+                    message="同一批里这个范围已经有一条，去掉重复的再提交",
+                    scope_ref=scope_ref,
+                )
+            )
+            continue
+        seen.add(key)
+        create = CostEntryCreate(
+            store_id=item.store_id,
+            scope=item.scope,
+            entry_kind="override",
+            purchase_cny=item.purchase_cny,
+            head_cny=item.head_cny,
+            last_leg_cny=item.last_leg_cny,
+            reason=(item.reason or "").strip() or reason,
+        )
+        if not payload.dry_run:
+            try:
+                replay = _replay_cost_entry(session, key, create)
+            except OrderReviewError as exc:
+                # 同一请求编号但内容和上次不一样：这一条失败，不影响其他条（#399 复审）
+                items.append(
+                    CostEntryBatchItemResult(
+                        index=index,
+                        ok=False,
+                        error_code=exc.code,
+                        message=exc.message,
+                        scope_ref=scope_ref,
+                    )
+                )
+                continue
+            if replay is not None:
+                items.append(
+                    CostEntryBatchItemResult(
+                        index=index,
+                        ok=True,
+                        replayed=True,
+                        entry=replay.entry,
+                        affected_lines=0,
+                        scope_ref=replay.entry.scope_ref,
+                    )
+                )
+                continue
+        try:
+            with session.begin_nested():
+                entry, lines = _prepare_cost_entry(
+                    session,
+                    create,
+                    actor=actor,
+                    actor_role=actor_role,
+                    request_id=request_id,
+                    key=key,
+                    persist=not payload.dry_run,
+                    require_lines=True,
+                )
+                if payload.dry_run:
+                    # 只校验：撤掉这一层保存点里可能的改动
+                    raise _DryRun(entry, lines)
+        except _DryRun as probe:
+            items.append(
+                CostEntryBatchItemResult(
+                    index=index,
+                    ok=True,
+                    affected_lines=len(probe.lines),
+                    scope_ref=probe.entry.scope_ref,
+                )
+            )
+            continue
+        except OrderReviewError as exc:
+            items.append(
+                CostEntryBatchItemResult(
+                    index=index,
+                    ok=False,
+                    error_code=exc.code,
+                    message=exc.message,
+                    scope_ref=_scope_ref_or_none(item.scope),
+                )
+            )
+            continue
+        touched.extend(lines)
+        items.append(
+            CostEntryBatchItemResult(
+                index=index,
+                ok=True,
+                entry=entry_read(entry),
+                affected_lines=len(lines),
+                scope_ref=entry.scope_ref,
+            )
+        )
+    periods = 0
+    if not payload.dry_run:
+        if touched:
+            periods = _recalc_lines(session, touched)
+        session.commit()
+    succeeded = sum(1 for i in items if i.ok)
+    return CostEntryBatchResult(
+        items=items,
+        succeeded=succeeded,
+        failed=len(items) - succeeded,
+        recalculated_periods=periods,
+        dry_run=payload.dry_run,
     )
+
+
+def _same_content(existing: SettlementCostEntry, payload: CostEntryCreate) -> bool:
+    """重放前核对：店铺、范围、MSKU、类型、三项成本、原因都和上次录的一样才算同一笔。
+    金额按数值比（29 和 29.0000 相同）；原因两边去掉首尾空格比，空和没填相同。"""
+    return (
+        existing.store_id == payload.store_id
+        and existing.scope_ref == _scope_ref_or_none(payload.scope)
+        and existing.msku == payload.scope.msku
+        and existing.entry_kind == payload.entry_kind
+        and existing.purchase_cny == payload.purchase_cny
+        and existing.head_cny == payload.head_cny
+        and existing.last_leg_cny == payload.last_leg_cny
+        and (existing.reason or "").strip() == (payload.reason or "").strip()
+    )
+
+
+class _DryRun(Exception):
+    """导入预览：带着校验结果穿过保存点，让 begin_nested 回滚。"""
+
+    def __init__(self, entry: SettlementCostEntry, lines: list[SettlementOrderLine]) -> None:
+        self.entry = entry
+        self.lines = lines
+
+
+def _scope_ref_or_none(scope: CostEntryScope) -> str | None:
+    try:
+        return scope.scope_ref()
+    except ValueError:
+        return None
 
 
 def get_cost_entry(session: Session, entry_id: UUID) -> CostEntryRead:

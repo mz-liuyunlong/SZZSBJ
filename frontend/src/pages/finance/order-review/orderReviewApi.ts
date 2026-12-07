@@ -35,7 +35,7 @@ export interface ApiLine {
   id: string; review_id: string; store_id: string; period_key: string; bill_month: string; line_key: string;
   line_kind: LineKind; fulfillment_type: "wfs" | "seller"; platform_order_no: string; order_line_no: string;
   gtin: string | null; item_id: string | null; sku: string | null; msku: string | null; owner_id: string | null;
-  posted_date: string | null; quantity: string; transaction_types: string[];
+  posted_date: string | null; order_date: string | null; quantity: string; transaction_types: string[];
   sales: ApiMoney; refund: ApiMoney; promotion: ApiMoney; commission: ApiMoney; return_fee: ApiMoney;
   tax_withheld: ApiMoney; wfs_fulfillment_fee: ApiMoney; mcf_fee: ApiMoney; settlement_amount: ApiMoney;
   purchase: ApiMoney | null; head: ApiMoney | null; last_leg: ApiMoney | null; cost_total: ApiMoney | null;
@@ -58,6 +58,17 @@ export interface ApiCostEntry {
   reason: string | null; status: string; version: number; actor_id: string; created_at: string;
 }
 export interface ApiCostEntryResult { entry: ApiCostEntry; affected_lines: number; recalculated_periods: number; replayed: boolean }
+export interface CostEntryBatchItem {
+  store_id: string;
+  scope: { msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null };
+  purchase_cny?: string | null; head_cny?: string | null; last_leg_cny?: string | null; reason?: string | null;
+}
+export interface ApiCostEntryBatchItemResult {
+  index: number; ok: boolean; replayed: boolean; scope_ref: string | null; entry: ApiCostEntry | null; affected_lines: number; error_code: string | null; message: string | null;
+}
+export interface ApiCostEntryBatchResult { items: ApiCostEntryBatchItemResult[]; succeeded: number; failed: number; recalculated_periods: number; dry_run: boolean }
+/** 批量 / 导入录成本一次最多多少条（后端同一上限） */
+export const COST_ENTRY_BATCH_MAX = 500;
 export interface ApiReviewResult { items: { review_id: string; line_key: string; ok: boolean; review_status: string; version: number; error_code: string | null; message: string | null }[]; succeeded: number; failed: number }
 export interface ApiRecalcResult { items: { store_id: string; period_key: string; status: string; lines_total: number; lines_new_version: number; auto_passed: number; pending: number }[]; periods_total: number }
 
@@ -184,6 +195,9 @@ export interface CostEntryInput {
 }
 export const postCostEntry = (input: CostEntryInput, idempotencyKey: string) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries`, input, { "Idempotency-Key": idempotencyKey });
+/** 批量 / 导入录成本：一律按修正、原因必填；dryRun 只校验不写（导入预览） */
+export const postCostEntries = (items: CostEntryBatchItem[], reason: string, dryRun: boolean, idempotencyKey: string) =>
+  post<ApiCostEntryBatchResult>(`${BASE}/cost-entries/batch`, { items, entry_kind: "override", reason, dry_run: dryRun }, { "Idempotency-Key": idempotencyKey });
 export const getCostEntry = async (entryId: string) => (await backendRequest<ApiCostEntry>(`${BASE}/cost-entries/${entryId}`)).data;
 export const revokeCostEntry = (entryId: string, reason: string, expectedVersion: number) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries/${entryId}/revoke`, { reason, expected_version: expectedVersion }, { "Idempotency-Key": crypto.randomUUID() });
@@ -239,6 +253,7 @@ const CODE_TEXT: Record<string, string> = {
   VALIDATION_ERROR: "填写的内容不符合要求",
   NOT_FOUND: "没有这条数据",
   EXPORT_TOO_LARGE: "超过 5 万行，请先缩小筛选再导出",
+  SCOPE_UNUSED: "没有订单行用到这个范围，请核对店铺、MSKU 和单号",
 };
 
 export function errorText(error: unknown): string {

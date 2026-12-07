@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 import test_order_review_calc_postgresql as base
-from sqlalchemy import select
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 from test_order_review_export import read_xlsx
 
@@ -25,6 +26,8 @@ from app.modules.settlement_profit.models import (
 from app.modules.settlement_profit.order_review import recalc_queue, service
 from app.modules.settlement_profit.order_review.calc import OrderReviewCalculator
 from app.modules.settlement_profit.order_review.schemas import (
+    CostEntryBatchItem,
+    CostEntryBatchRequest,
     CostEntryCreate,
     CostEntryRevoke,
     CostEntryScope,
@@ -741,3 +744,398 @@ def test_last_review_note_on_rows_and_in_export(
     with pytest.raises(service.OrderReviewError) as late:
         list(service._capped(iter([object(), object()])))
     assert late.value.code == service.ERR_EXPORT_TOO_LARGE
+
+
+def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
+    """批量 / 导入录成本：预览只校验不写；提交每条各自成败、合并重算一次；重试原样返回。"""
+    review = prepare_pending(session)
+    good = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+        head_cny=Decimal("3.5"),
+    )
+    unused = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku="SYN-NOPE", shipping_list_code="SP2026T9999"),
+        purchase_cny=Decimal("1"),
+    )
+    request = CostEntryBatchRequest(items=[good, unused], reason="导入核对")
+
+    preview = service.create_cost_entries(
+        session,
+        request.model_copy(update={"dry_run": True}),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r0",
+        idempotency_key="batch-k",
+    )
+    assert (preview.succeeded, preview.failed, preview.dry_run, preview.recalculated_periods) == (
+        1,
+        1,
+        True,
+        0,
+    )
+    assert preview.items[0].ok and preview.items[0].affected_lines == 1
+    assert preview.items[0].entry is None  # 预览不建录入
+    assert preview.items[1].error_code == service.ERR_SCOPE_UNUSED
+    assert session.scalars(select(SettlementCostEntry)).all() == []
+
+    result = service.create_cost_entries(
+        session,
+        request,
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r1",
+        idempotency_key="batch-k",
+    )
+    assert (result.succeeded, result.failed, result.recalculated_periods) == (1, 1, 1)
+    entry = result.items[0].entry
+    assert entry is not None and entry.entry_kind == "override" and entry.reason == "导入核对"
+    assert base.current_lines(session)[0].purchase_cny == Decimal("4")
+    session.refresh(review)
+    assert review.review_status == "pending"
+
+    # 同一批次重试：已成功的那条原样返回 replayed，失败的那条再试仍失败，不重复建录入
+    again = service.create_cost_entries(
+        session,
+        request,
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r2",
+        idempotency_key="batch-k",
+    )
+    assert again.items[0].replayed is True and again.items[0].entry is not None
+    assert again.items[0].entry.id == entry.id
+    assert again.items[1].ok is False
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+    # 换批次再录同一范围：撞「已有未撤销的录入」，整条失败，其他条不受影响
+    third = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=[good], reason="再来一次"),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r3",
+        idempotency_key="batch-k2",
+    )
+    assert third.items[0].error_code == service.ERR_ENTRY_EXISTS
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+    # 同一批次编号只发失败那条（子集）、或改了价格 / 原因：内容变了，整批 409、一条不写
+    # （#399 复审第 2 项：同一编号内容有任何变化都拒收）
+    for changed_items, reason in (
+        ([unused], "导入核对"),
+        ([good.model_copy(update={"purchase_cny": Decimal("5")}), unused], "导入核对"),
+        ([good, unused], "改了原因"),
+    ):
+        with pytest.raises(service.OrderReviewError) as reused:
+            service.create_cost_entries(
+                session,
+                CostEntryBatchRequest(items=changed_items, reason=reason),
+                actor="u-cost",
+                actor_role="cost",
+                request_id="r6",
+                idempotency_key="batch-k",
+            )
+        assert reused.value.status_code == 409
+        assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
+    stored = session.scalars(select(SettlementCostEntry)).one()
+    assert stored.purchase_cny == Decimal("4")
+
+
+def test_batch_item_key_keeps_document_types_apart() -> None:
+    """同店同 MSKU，发货单号和出库单号刚好一样：是两张单据，条目键不能相同（#399 复审）。"""
+    shipping = CostEntryBatchItem(
+        store_id=STORE, scope=CostEntryScope(msku=MSKU, shipping_list_code="SYN-ABC001")
+    )
+    outbound = CostEntryBatchItem(
+        store_id=STORE, scope=CostEntryScope(msku=MSKU, outbound_order_no="SYN-ABC001")
+    )
+    assert service._batch_item_key("k", shipping, 0, "s") != service._batch_item_key(
+        "k", outbound, 0, "s"
+    )
+
+
+def test_batch_key_reuse_with_changed_items_is_rejected(session: Session) -> None:
+    """同一批次编号：店铺 / MSKU / 单据类型 / 单号 / 价格 / 原因任何一项变了都整批 409、不写；
+    整批原样重发照常重放和再试；只发子集也 409；换新编号不拦（#399 复审第 2 项）。"""
+    prepare_pending(session)
+    good = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+    )
+    unused = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku="SYN-NOPE", shipping_list_code="SP2026T9999"),
+        purchase_cny=Decimal("1"),
+    )
+
+    def submit(items: list[CostEntryBatchItem], key: str = "batch-r", reason: str = "导入核对"):
+        return service.create_cost_entries(
+            session,
+            CostEntryBatchRequest(items=items, reason=reason),
+            actor="u-cost",
+            actor_role="cost",
+            request_id="r7",
+            idempotency_key=key,
+        )
+
+    first = submit([good, unused])
+    assert first.items[0].ok is True and first.items[1].error_code == service.ERR_SCOPE_UNUSED
+    entry_id = first.items[0].entry.id if first.items[0].entry else None
+
+    other_msku = CostEntryScope(msku="SYN-M2", shipping_list_code=CODE)
+    outbound_same_no = CostEntryScope(msku=MSKU, outbound_order_no=CODE)  # 发货单改出库单，同单号
+    other_no = CostEntryScope(msku=MSKU, shipping_list_code="SYN-S2")
+    variants: list[tuple[list[CostEntryBatchItem], str]] = [
+        ([good.model_copy(update={"store_id": "9000002"}), unused], "导入核对"),
+        ([good.model_copy(update={"scope": other_msku}), unused], "导入核对"),
+        ([good.model_copy(update={"scope": outbound_same_no}), unused], "导入核对"),
+        ([good.model_copy(update={"scope": other_no}), unused], "导入核对"),
+        ([good.model_copy(update={"purchase_cny": Decimal("5")}), unused], "导入核对"),
+        ([good, unused], "改了原因"),
+        ([good], "导入核对"),  # 只发子集
+        ([good, unused.model_copy(update={"scope": good.scope})], "导入核对"),  # 失败那条改了范围
+    ]
+    for items, reason in variants:
+        with pytest.raises(service.OrderReviewError) as reused:
+            submit(items, reason=reason)
+        assert reused.value.status_code == 409
+        assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+    # 整批原样重发：已录的重放，失败的照常再试、仍报自己的错
+    again = submit([good, unused])
+    assert again.items[0].replayed is True and again.items[0].entry is not None
+    assert again.items[0].entry.id == entry_id
+    assert again.items[1].error_code == service.ERR_SCOPE_UNUSED
+    # 金额写法不同（4 和 4.0000）不算内容变了
+    same = submit([good.model_copy(update={"purchase_cny": Decimal("4.0000")}), unused])
+    assert same.items[0].replayed is True
+
+    # 换新编号：不拦，走逐条校验（这个范围已有录入，报已存在）
+    fresh = submit([good], key="batch-r2")
+    assert fresh.items[0].error_code == service.ERR_ENTRY_EXISTS
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+
+def test_single_entry_replay_needs_same_content(session: Session) -> None:
+    """单条录成本：同一请求编号内容相同才重放（金额按数值、原因去空格比）；
+    内容不同报 409（#399 复审）。"""
+    prepare_pending(session)
+
+    def create(**overrides: object) -> service.CostEntryResult:
+        return service.create_cost_entry(
+            session,
+            entry_payload(**overrides),
+            actor="u",
+            actor_role="c",
+            request_id=None,
+            idempotency_key="single-k",
+        )
+
+    first = create(entry_kind="override", reason="领星值不对", purchase_cny=Decimal("29"))
+    again = create(entry_kind="override", reason=" 领星值不对 ", purchase_cny=Decimal("29.0000"))
+    assert again.replayed is True and again.entry.id == first.entry.id
+    for changed in (
+        {"purchase_cny": Decimal("35")},
+        {"reason": "改了原因"},
+        {"head_cny": None},
+        {"entry_kind": "confirm", "reason": None},
+    ):
+        values: dict[str, object] = {
+            "entry_kind": "override",
+            "reason": "领星值不对",
+            "purchase_cny": Decimal("29"),
+        }
+        values.update(changed)
+        with pytest.raises(service.OrderReviewError) as reused:
+            create(**values)
+        assert reused.value.status_code == 409
+        assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+
+def test_concurrent_same_scope_entry_still_rolls_back_with_409(session: Session) -> None:
+    """撞唯一索引（另一个请求抢先录了同一范围）时仍然回滚并报 409（#373 的并发保护，#399 复审）。"""
+    prepare_pending(session)
+    session.add(
+        SettlementSetting(
+            setting_key="wfs_carrier_provider_ids",
+            effective_month=date(2026, 4, 1),
+            value={"provider_ids": ["9998"]},
+            updated_by="tester",
+        )
+    )
+    session.flush()
+    fired: list[bool] = []
+
+    def other_request_wins(sess: Session, *_: object) -> None:
+        # 这次录入写库前一刻，另一个请求在同一事务外抢先写进了同一范围（这里用同连接模拟）
+        if fired:
+            return
+        fired.append(True)
+        sess.connection().execute(
+            SettlementCostEntry.__table__.insert().values(
+                store_id=STORE,
+                msku=MSKU,
+                shipping_list_code=base.CODE,
+                scope_ref=f"shipping:{base.CODE}",
+                entry_kind="confirm",
+                actor_id="other",
+                actor_role="cost",
+            )
+        )
+
+    event.listen(session, "before_flush", other_request_wins)
+    try:
+        with pytest.raises(service.OrderReviewError) as raced:
+            service.create_cost_entry(
+                session,
+                entry_payload(),
+                actor="u",
+                actor_role="c",
+                request_id=None,
+                idempotency_key="race-k",
+            )
+    finally:
+        event.remove(session, "before_flush", other_request_wins)
+    assert fired == [True]
+    assert (raced.value.status_code, raced.value.code) == (409, service.ERR_ENTRY_EXISTS)
+    # 回滚了：同一事务里之前的改动也撤掉，这次的录入没写进去
+    assert (
+        session.scalars(
+            select(SettlementSetting).where(SettlementSetting.effective_month == date(2026, 4, 1))
+        ).one_or_none()
+        is None
+    )
+    assert (
+        session.scalars(
+            select(SettlementCostEntry).where(SettlementCostEntry.idempotency_key == "race-k")
+        ).one_or_none()
+        is None
+    )
+
+
+def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: Session) -> None:
+    """单条录成本校验不过：不回滚同一事务里之前的改动，提交后还在（#399 复审第 3 项）。"""
+    review = prepare_pending(session)
+    session.add(
+        SettlementSetting(
+            setting_key="wfs_carrier_provider_ids",
+            effective_month=date(2026, 3, 1),
+            value={"provider_ids": ["9999"]},
+            updated_by="tester",
+        )
+    )
+    session.flush()
+    with pytest.raises(service.OrderReviewError, match="原因"):
+        service.create_cost_entry(
+            session,
+            entry_payload(entry_kind="override"),
+            actor="u",
+            actor_role="c",
+            request_id=None,
+            idempotency_key=None,
+        )
+    session.commit()
+    session.expire_all()
+    kept = session.scalars(
+        select(SettlementSetting).where(SettlementSetting.effective_month == date(2026, 3, 1))
+    ).one()
+    assert kept.value == {"provider_ids": ["9999"]}
+    assert session.get(SettlementOrderReview, review.id) is not None
+
+
+def test_batch_cost_entries_reject_duplicate_scope_in_same_batch(session: Session) -> None:
+    """同一批里同一范围两条：第二条预览就标「已存在」，提交也一样；只建一条录入（审核 P3-2）。"""
+    prepare_pending(session)
+    item = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+    )
+    request = CostEntryBatchRequest(items=[item, item.model_copy()], reason="重复行")
+    for dry_run in (True, False):
+        result = service.create_cost_entries(
+            session,
+            request.model_copy(update={"dry_run": dry_run}),
+            actor="u-cost",
+            actor_role="cost",
+            request_id="r5",
+            idempotency_key="batch-dup",
+        )
+        assert result.items[0].ok is True
+        assert result.items[1].ok is False
+        assert result.items[1].error_code == service.ERR_ENTRY_EXISTS
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+
+def seed_order_item(
+    session: Session,
+    *,
+    order_no: str,
+    purchase_raw: str | None,
+    store_id: str = STORE,
+    ordinal: int = 0,
+) -> None:
+    """领星订单明细一行（只填订单时间要用的列）：客户订单号 reference_no + 10 位秒级时间戳。"""
+    session.execute(
+        text(
+            "INSERT INTO fact_walmart_order_items (id, source_account_ref, store_id, "
+            "source_order_id, source_order_line_id, source_line_hash, canonical_identity_hash, "
+            "is_identity_current, source_line_ordinal, reference_no, source_purchase_at_raw, "
+            "synced_at, created_at, updated_at) VALUES (:id, :account, :store, :source_order, "
+            ":line, :line_hash, :identity, true, :ordinal, :order_no, :raw, now(), now(), now())"
+        ),
+        {
+            "id": uuid4(),
+            "account": base.ACCOUNT,
+            "store": store_id,
+            "source_order": f"103{order_no[-15:]}",
+            "line": f"{order_no}-{ordinal}",
+            # 唯一键是 账号 + 领星单号 + 行摘要：不同店同一订单号也要各是各的行
+            "line_hash": hashlib.sha256(f"{store_id}|{order_no}|{ordinal}".encode()).hexdigest(),
+            "identity": f"{uuid4().int:064x}",
+            "ordinal": ordinal,
+            "order_no": order_no,
+            "raw": purchase_raw,
+        },
+    )
+
+
+def test_order_time_comes_from_lingxing_order_items(session: Session) -> None:
+    """订单时间：按店铺 + 客户订单号取领星订单明细里最早的下单时间，只留北京日期；
+
+    对不上 / 写法不对为空；可排序、进导出。
+    """
+    prepare_pending(session)
+    # 同一订单两行（两个 SKU）：取最早；别的店同号不算；时间戳写法不对的当没有
+    seed_order_item(session, order_no=base.ORDER, purchase_raw="1796000000", ordinal=0)
+    seed_order_item(session, order_no=base.ORDER, purchase_raw="1795990000", ordinal=1)
+    seed_order_item(
+        session, order_no=base.ORDER, purchase_raw="1700000000", store_id="990000000000000009"
+    )
+    seed_order_item(session, order_no="900000000000000009", purchase_raw="2026-11-01 00:00:00")
+    session.flush()
+
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].order_date == date(2026, 11, 30)  # 1795990000 = 北京 11-30 06:06，UTC 还是 11-29
+    by_time, _ = service.list_lines(
+        session, filters=service.LineFilters(), page=1, page_size=10, sort_by="order_date"
+    )
+    assert [r.platform_order_no for r in by_time] == [base.ORDER]
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert row["订单时间"] == "2026-11-30"
+
+
+def test_order_time_is_empty_when_no_order_item(session: Session) -> None:
+    prepare_pending(session)
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].order_date is None
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert "订单时间" not in row  # 空值不写格子
