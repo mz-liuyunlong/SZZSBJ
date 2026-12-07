@@ -22,7 +22,7 @@ def sample_rows():
             "storeName": "Test Store",
             "storeId": STORE.store_id,
             "platformCode": "10008",
-            "transactionTypes": 0,
+            "transactionTypeS": 0,
             "currencyCode": "USD",
             "msku": "YC00115-1A",
             "platformOrderNo": f"order{n}",
@@ -30,8 +30,8 @@ def sample_rows():
         }
         rows.extend(
             [
-                {**base, "rowIndex": 1, "salesNum": 5, "platformLogisticsAmount": 0},
-                {**base, "rowIndex": 2, "salesNum": 0, "platformLogisticsAmount": "-34.75"},
+                {**base, "rowIndex": 1, "salesNum": 5, "platformLogisticsAmount": 0, "wfsShipmentFee": 0},
+                {**base, "rowIndex": 2, "salesNum": 0, "platformLogisticsAmount": 0, "wfsShipmentFee": "-34.75"},
             ]
         )
     return rows
