@@ -9,11 +9,11 @@ from decimal import Decimal
 from typing import Final
 from uuid import UUID
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import column, exists, func, or_, select, table
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import LingxingStoreDimension
-from app.modules.walmart_bills.models import WalmartBillPeriod
+from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.walmart_bills.payout_service import store_code
 from app.modules.wfs_fees.models import (
     SUPERSEDED_BY_KEY,
@@ -34,6 +34,64 @@ from app.modules.wfs_fees.schemas import (
 )
 
 MAX_PAGE_SIZE: Final = 1000  # 和报表通用分页一致：50 / 100 / 200 / 500 / 1000
+
+# 领星订单明细：platform_order_no = 沃尔玛 PO 号、reference_no = 客户订单号
+# （迁移 0013 加的列，ORM 模型里没有）
+ORDER_ITEMS: Final = table(
+    "fact_walmart_order_items",
+    column("store_id"),
+    column("platform_order_no"),
+    column("reference_no"),
+    column("is_identity_current"),
+)
+
+
+def customer_order_nos(session: Session, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """按 店铺 + PO 号 反查客户订单号：先账单明细，没有再领星订单明细；同一 PO 多行取最小。
+
+    费用报表只给 PO 号（配送费这类按订单收的），入库类填的是货件号，查不到就没有。
+    """
+    pairs = {(store, po) for store, po in pairs if store and po}
+    if not pairs:
+        return {}
+    stores = {store for store, _ in pairs}
+    numbers = {po for _, po in pairs}
+    found: dict[tuple[str, str], str] = {}
+    bill = select(
+        WalmartBillLine.store_id,
+        WalmartBillLine.purchase_order_no,
+        func.min(WalmartBillLine.customer_order_no),
+    ).where(
+        WalmartBillLine.store_id.in_(stores),
+        WalmartBillLine.purchase_order_no.in_(numbers),
+        WalmartBillLine.customer_order_no.is_not(None),
+        WalmartBillLine.delete_flag == 0,
+    )
+    for store, po, customer in session.execute(
+        bill.group_by(WalmartBillLine.store_id, WalmartBillLine.purchase_order_no)
+    ):
+        if (store, po) in pairs and customer:
+            found[(store, po)] = customer
+    missing = pairs - found.keys()
+    if missing:
+        orders = (
+            select(
+                ORDER_ITEMS.c.store_id,
+                ORDER_ITEMS.c.platform_order_no,
+                func.min(ORDER_ITEMS.c.reference_no),
+            )
+            .where(
+                ORDER_ITEMS.c.store_id.in_({store for store, _ in missing}),
+                ORDER_ITEMS.c.platform_order_no.in_({po for _, po in missing}),
+                ORDER_ITEMS.c.reference_no.is_not(None),
+                ORDER_ITEMS.c.is_identity_current.is_(True),
+            )
+            .group_by(ORDER_ITEMS.c.store_id, ORDER_ITEMS.c.platform_order_no)
+        )
+        for store, po, customer in session.execute(orders):
+            if (store, po) in missing and customer:
+                found[(store, po)] = customer
+    return found
 
 
 def _many(value: str | None) -> list[str]:
@@ -221,10 +279,14 @@ def list_lines(
                 )
             )
         )
+    customers = customer_order_nos(session, {(row.store_id, row.po_number.strip()) for row in rows})
     out = []
     for row in rows:
         item = _line(row, adjusted)
+        item.customer_order_no = customers.get((row.store_id, row.po_number.strip()))
         item.children = [_line(c, adjusted) for c in children.get(row.id, [])]
+        for child in item.children:
+            child.customer_order_no = item.customer_order_no
         out.append(item)
     return out, int(total)
 
@@ -241,6 +303,9 @@ def get_line(session: Session, line_id: UUID) -> WfsFeeLineRead | None:
         )
     )
     item = _line(row, adjusted)
+    item.customer_order_no = customer_order_nos(
+        session, {(row.store_id, row.po_number.strip())}
+    ).get((row.store_id, row.po_number.strip()))
     item.children = [
         _line(c, adjusted)
         for c in session.scalars(
@@ -249,6 +314,8 @@ def get_line(session: Session, line_id: UUID) -> WfsFeeLineRead | None:
             .order_by(WalmartWfsFeeLine.amount_usd)
         )
     ]
+    for child in item.children:
+        child.customer_order_no = item.customer_order_no
     return item
 
 

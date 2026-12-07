@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -849,3 +849,88 @@ def test_settlement_summary_rows_are_company_and_superseded_by_item_reports(serv
     check = checks[(RK_1020, "StorageFee")]
     assert check.report_rows == 2 and check.status == "ok"
     assert check.report_amount == Decimal("-30.00")
+
+
+def test_lines_carry_customer_order_no_looked_up_by_po(service, session):
+    """两个单号（Rocky 2026-12-07）：按 店铺 + PO 号 反查客户订单号——先账单明细，
+    没有再领星订单明细；入库货件号对不上为空；分摊子行跟父行一样。"""
+    po_in_bill, po_in_orders, po_unknown = "129000000000001", "129000000000002", "129000000000003"
+    customer_bill, customer_orders = "200000000000001", "200000000000002"
+    _bill(session, "RK-PO", "2026-10-20", "2026-10-06", "2026-10-19", [])
+    session.add(
+        WalmartBillLine(
+            source_account_ref="primary",
+            store_id=S.STORE_A,
+            line_key="po-line",
+            lx_line_id="po1",
+            report_key="RK-PO",
+            report_date=date(2026, 10, 20),
+            posted_at=datetime(2026, 10, 7),
+            posted_date=date(2026, 10, 7),
+            transaction_type="Sale",
+            transaction_description="Purchase",
+            amount=Decimal("1"),
+            currency_code="USD",
+            customer_order_no=customer_bill,
+            purchase_order_no=po_in_bill,
+            delete_flag=0,
+            row_hash="hpo1",
+            first_seen_at=NOW,
+            last_seen_at=NOW,
+        )
+    )
+    session.execute(
+        text(
+            "INSERT INTO fact_walmart_order_items (id, source_account_ref, store_id, "
+            "source_order_id, source_order_line_id, source_line_hash, canonical_identity_hash, "
+            "is_identity_current, source_line_ordinal, platform_order_no, reference_no, "
+            "synced_at, created_at, updated_at) VALUES (:id, 'primary', :store, :src, 'l0', "
+            ":line_hash, :identity, true, 0, :po, :customer, now(), now(), now())"
+        ),
+        {
+            "id": uuid4(),
+            "store": S.STORE_A,
+            "src": "103000000000000002",
+            "line_hash": "0" * 64,
+            "identity": f"{uuid4().int:064x}",
+            "po": po_in_orders,
+            "customer": customer_orders,
+        },
+    )
+    session.flush()
+    _upload(
+        service,
+        S.settlement(
+            [
+                S.fee(
+                    "LostInventory", "2026-10-07", "-5.00", gtin=S.GTIN_1, ref="F1", po=po_in_bill
+                ),
+                S.fee(
+                    "LostInventory", "2026-10-07", "-5.00", gtin=S.GTIN_1, ref="F2", po=po_in_orders
+                ),
+                S.fee(
+                    "LostInventory", "2026-10-07", "-5.00", gtin=S.GTIN_1, ref="F3", po=po_unknown
+                ),
+            ]
+        ),
+        store_id=S.STORE_A,
+    )
+    _upload(
+        service,
+        S.inbound(
+            [(S.CARGO, "2026-10-05", "Parcel", "Base", "$1.00")], ("2026-10-03", "2026-10-16")
+        ),
+        store_id=S.STORE_A,
+    )
+    listed, _ = reader.list_lines(
+        session, reader.LineFilter(store_id=S.STORE_A), page=1, page_size=50
+    )
+    by_po = {row.po_number: row.customer_order_no for row in listed}
+    assert by_po == {
+        po_in_bill: customer_bill,
+        po_in_orders: customer_orders,
+        po_unknown: None,
+        S.CARGO: None,
+    }
+    one = next(row for row in listed if row.po_number == po_in_bill)
+    assert reader.get_line(session, one.id).customer_order_no == customer_bill

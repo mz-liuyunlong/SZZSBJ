@@ -118,6 +118,7 @@ def seed_bill(
     fulfillment: str = "Walmart-fulfilled(WFS)",
     order: str = ORDER,
     item: str = BILL_SKU,
+    purchase_order: str | None = None,
 ) -> None:
     for index, (ttype, desc, atype, amount, qty) in enumerate(rows):
         session.add(
@@ -138,7 +139,7 @@ def seed_bill(
                 ship_qty=qty,
                 customer_order_no=order,
                 customer_order_line_no="1",
-                purchase_order_no=order,
+                purchase_order_no=purchase_order or order,
                 purchase_order_line_no="1",
                 partner_gtin=GTIN,
                 partner_item_id=item,

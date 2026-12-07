@@ -45,7 +45,7 @@ const PERIODS = [
 const money = (amount: string, currency_code = "USD") => ({ amount, currency_code });
 const line = (store_id: string, order: string) => ({
   id: order, review_id: `r-${order}`, store_id, period_key: store_id === "9001" ? "k1" : "k2", bill_month: "2026-11-01", line_key: order,
-  line_kind: "sale", fulfillment_type: "seller", platform_order_no: order, order_line_no: "3", gtin: null, item_id: "1001", sku: "SYN-SKU", msku: "SYN-SKU-1A",
+  line_kind: "sale", fulfillment_type: "seller", platform_order_no: order, order_line_no: "3", purchase_order_no: `129${order.slice(3)}`, gtin: null, item_id: "1001", sku: "SYN-SKU", msku: "SYN-SKU-1A",
   owner_id: null, posted_date: "2026-11-12", order_date: "2026-11-10", quantity: "1", transaction_types: [],
   sales: money("10"), refund: money("0"), promotion: money("0"), commission: money("-1"), return_fee: money("0"), tax_withheld: money("0"),
   wfs_fulfillment_fee: money("0"), mcf_fee: money("0"), settlement_amount: money("9"),
@@ -110,6 +110,7 @@ describe("订单审核页", () => {
     expect(lastLinesBody().periods).toEqual([{ store_id: "9001", period_key: "k1" }, { store_id: "9002", period_key: "k2" }]);
     const row = screen.getByTestId("row");
     expect(row.textContent).toContain("900001");
+    expect(row.textContent).toContain("129001"); // 采购订单号默认显示
     expect(row.textContent).not.toContain("/ 3");
     expect(row.textContent).toContain("SYN-SKU");
     expect(row.textContent).toContain("自发货");
