@@ -836,6 +836,62 @@ def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
     assert subset.items[0].error_code == service.ERR_SCOPE_UNUSED
     assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
 
+    # 同一批次、同一范围，但改了价格 / 原因再提交：不能当成上次录成功了（#399 复审第 2 项）
+    for changed, reason in (({"purchase_cny": Decimal("5")}, "导入核对"), ({}, "改了原因")):
+        retry = service.create_cost_entries(
+            session,
+            CostEntryBatchRequest(items=[good.model_copy(update=changed)], reason=reason),
+            actor="u-cost",
+            actor_role="cost",
+            request_id="r6",
+            idempotency_key="batch-k",
+        )
+        assert retry.items[0].ok is False and retry.items[0].replayed is False
+        assert retry.items[0].error_code == service.ERR_IDEMPOTENCY_REUSED
+    stored = session.scalars(select(SettlementCostEntry)).one()
+    assert stored.purchase_cny == Decimal("4")
+
+
+def test_batch_item_key_keeps_document_types_apart() -> None:
+    """同店同 MSKU，发货单号和出库单号刚好一样：是两张单据，条目键不能相同（#399 复审）。"""
+    shipping = CostEntryBatchItem(
+        store_id=STORE, scope=CostEntryScope(msku=MSKU, shipping_list_code="SYN-ABC001")
+    )
+    outbound = CostEntryBatchItem(
+        store_id=STORE, scope=CostEntryScope(msku=MSKU, outbound_order_no="SYN-ABC001")
+    )
+    assert service._batch_item_key("k", shipping, 0) != service._batch_item_key("k", outbound, 0)
+
+
+def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: Session) -> None:
+    """单条录成本校验不过：不回滚同一事务里之前的改动，提交后还在（#399 复审第 3 项）。"""
+    review = prepare_pending(session)
+    session.add(
+        SettlementSetting(
+            setting_key="wfs_carrier_provider_ids",
+            effective_month=date(2026, 3, 1),
+            value={"provider_ids": ["9999"]},
+            updated_by="tester",
+        )
+    )
+    session.flush()
+    with pytest.raises(service.OrderReviewError, match="原因"):
+        service.create_cost_entry(
+            session,
+            entry_payload(entry_kind="override"),
+            actor="u",
+            actor_role="c",
+            request_id=None,
+            idempotency_key=None,
+        )
+    session.commit()
+    session.expire_all()
+    kept = session.scalars(
+        select(SettlementSetting).where(SettlementSetting.effective_month == date(2026, 3, 1))
+    ).one()
+    assert kept.value == {"provider_ids": ["9999"]}
+    assert session.get(SettlementOrderReview, review.id) is not None
+
 
 def test_batch_cost_entries_reject_duplicate_scope_in_same_batch(session: Session) -> None:
     """同一批里同一范围两条：第二条预览就标「已存在」，提交也一样；只建一条录入（审核 P3-2）。"""

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_FILTERS, exportBody, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
-import { actionText, batchScopesOf, localTime, parseImportRows, periodOptionsOf, revertStage, sourceParts, storeLabel } from "./orderReviewView";
+import { actionText, batchScopesOf, localTime, parseImportRows, periodOptionsOf, revertStage, scopeRefOf, sourceParts, storeLabel } from "./orderReviewView";
 
 const period = (store_id: string, store_name: string | null, period_key: string, report_date: string) =>
   ({ store_id, store_name, period_key, report_date }) as ApiPeriod;
@@ -129,6 +129,17 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
     if (!("scopes" in plan)) throw new Error("expected scopes");
     expect(plan.skipped).toBe(1);
     expect(plan.scopes.map((s) => [s.store_id, s.rows, s.seller])).toEqual([["9001", 2, true], ["9002", 1, false]]);
+  });
+
+  it("发货单号和出库单号刚好一样：是两张单据，分开录（#399 复审第 1 项）", () => {
+    const twoKinds = () => [
+      { msku: "M1", shipping_list_code: "ABC001", label: "M1 × 发货单 ABC001" },
+      { msku: "M1", outbound_order_no: "ABC001", label: "M1 × 出库单 ABC001" },
+    ];
+    const plan = batchScopesOf([{ store_id: "9001", sku: "S1", fulfillment_type: "seller" as const }], twoKinds);
+    if (!("scopes" in plan)) throw new Error("expected scopes");
+    expect(plan.scopes.map(scopeRefOf)).toEqual(["shipping:ABC001", "outbound:ABC001"]);
+    expect(scopeRefOf({ platform_order_no: "900001" })).toBe("order:900001");
   });
 
   it("本地 SKU 不同、为空、没勾选、都没范围：给出原因", () => {

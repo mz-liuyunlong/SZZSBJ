@@ -1059,16 +1059,15 @@ def create_cost_entries(
         )
         if not payload.dry_run:
             replay = _replay_cost_entry(session, key)
-            if replay is not None and (
-                replay.entry.store_id != item.store_id or replay.entry.scope_ref != scope_ref
-            ):
-                # 键对上了但范围不一样（理论上只有摘要撞车才会）：不能拿别的范围冒充，整条报错
+            if replay is not None and not _same_entry(replay.entry, create, scope_ref):
+                # 同一请求编号、同一范围，但价格或原因和上次录的不一样：不能拿上次的结果冒充
+                # 这次录成功了，整条报错（#399 复审第 2 项）
                 items.append(
                     CostEntryBatchItemResult(
                         index=index,
                         ok=False,
                         error_code=ERR_IDEMPOTENCY_REUSED,
-                        message="这个请求编号已用于另一个范围的录入，请换一个请求编号重试",
+                        message="这个请求编号上次录的价格或原因和这次不一样，请重新提交（会换新编号）",
                         scope_ref=scope_ref,
                     )
                 )
@@ -1143,6 +1142,22 @@ def create_cost_entries(
         failed=len(items) - succeeded,
         recalculated_periods=periods,
         dry_run=payload.dry_run,
+    )
+
+
+def _same_entry(entry: CostEntryRead, create: CostEntryCreate, scope_ref: str | None) -> bool:
+    """重放前核对：店铺、范围、三项成本、原因都和上次录的一样才算同一笔。"""
+
+    def amount(value: Decimal | None) -> str | None:
+        return None if value is None else f"{value:.4f}"
+
+    return (
+        entry.store_id == create.store_id
+        and entry.scope_ref == scope_ref
+        and entry.purchase_cny == amount(create.purchase_cny)
+        and entry.head_cny == amount(create.head_cny)
+        and entry.last_leg_cny == amount(create.last_leg_cny)
+        and (entry.reason or "") == (create.reason or "").strip()
     )
 
 

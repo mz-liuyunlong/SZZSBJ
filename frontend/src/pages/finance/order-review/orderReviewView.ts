@@ -92,6 +92,13 @@ export function scopesOf(line: ApiLine): Scope[] {
 
 // --------------------------------------------------------------------------- 第三批：批量 / 导入录成本
 
+/** 范围的单据键：类型 + 单号（同后端 scope_ref）。发货单号和出库单号刚好一样也是两张单据，不能合并 */
+export function scopeRefOf(s: { shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null }): string {
+  if (s.shipping_list_code) return `shipping:${s.shipping_list_code}`;
+  if (s.outbound_order_no) return `outbound:${s.outbound_order_no}`;
+  return `order:${s.platform_order_no ?? ""}`;
+}
+
 export interface BatchScope { store_id: string; msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null; label: string; seller: boolean; rows: number }
 
 /**
@@ -113,8 +120,7 @@ export function batchScopesOf<R extends { store_id: string; sku: string | null; 
     const scopes = scopesOfRow(row);
     if (!scopes.length) { skipped += 1; continue; }
     for (const s of scopes) {
-      const ref = s.shipping_list_code ?? s.outbound_order_no ?? s.platform_order_no ?? "";
-      const key = `${row.store_id}|${s.msku}|${ref}`;
+      const key = `${row.store_id}|${s.msku}|${scopeRefOf(s)}`;
       const current = merged.get(key);
       if (current) { current.rows += 1; current.seller = current.seller || row.fulfillment_type === "seller"; continue; }
       merged.set(key, { store_id: row.store_id, msku: s.msku, shipping_list_code: s.shipping_list_code ?? null, outbound_order_no: s.outbound_order_no ?? null, platform_order_no: s.platform_order_no ?? null, label: s.label, seller: row.fulfillment_type === "seller", rows: 1 });

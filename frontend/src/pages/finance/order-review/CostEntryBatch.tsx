@@ -6,10 +6,10 @@
  */
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Space, Table, Tag, Typography, Upload, message } from "antd";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { downloadImportTemplate, readImportFile } from "./costEntryImport";
 import { COST_ENTRY_BATCH_MAX, errorText, postCostEntries, type ApiCostEntryBatchItemResult, type ApiLine, type CostEntryBatchItem } from "./orderReviewApi";
-import { batchScopesOf, parseImportRows, scopesOf, type ImportRow } from "./orderReviewView";
+import { batchScopesOf, parseImportRows, scopeRefOf, scopesOf, type ImportRow } from "./orderReviewView";
 
 const okText = (r: ApiCostEntryBatchItemResult) => (r.replayed ? "已录（重试）" : `影响 ${r.affected_lines} 行`);
 
@@ -26,6 +26,9 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
   const [busy, setBusy] = useState(false);
   const plan = useMemo(() => batchScopesOf(rows, scopesOf), [rows]);
   const seller = "scopes" in plan && plan.scopes.some((s) => s.seller);
+  // 请求编号：要提交的内容（范围、价格、原因）和上次一样就沿用上次的编号，网络超时后再点「录入」
+  // 后端能认出是重试；内容变了才换新编号；录成功后清掉（#399 复审第 2 项）
+  const lastSubmit = useRef<{ content: string; key: string } | null>(null);
 
   const submit = async () => {
     if (!("scopes" in plan)) return;
@@ -39,7 +42,12 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
     }));
     setBusy(true);
     try {
-      const result = await postCostEntries(items, values.reason.trim(), false, crypto.randomUUID());
+      const content = JSON.stringify([items, values.reason.trim()]);
+      const previous = lastSubmit.current;
+      const key = previous && previous.content === content ? previous.key : crypto.randomUUID();
+      lastSubmit.current = { content, key };
+      const result = await postCostEntries(items, values.reason.trim(), false, key);
+      lastSubmit.current = null;
       void messageApi.success(resultSummary(result.items, result.recalculated_periods));
       onDone();
       onClose();
@@ -101,7 +109,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
   };
   /** 结果对回行：后端返回的范围要和这一行的单号一致，不一致当失败（#397 审核 P2-1） */
   const matched = (r: PreviewRow, check: ApiCostEntryBatchItemResult | undefined): ApiCostEntryBatchItemResult | undefined => {
-    if (!check || !check.ok || !check.scope_ref || check.scope_ref.endsWith(`:${r.ref}`)) return check;
+    if (!check || !check.ok || !check.scope_ref || !r.item || check.scope_ref === scopeRefOf(r.item.scope)) return check;
     return { ...check, ok: false, replayed: false, error_code: "SCOPE_MISMATCH", message: "返回的范围和这一行对不上，请换个文件重新上传" };
   };
   /** 预览 / 提交：只送表格本身没错的行；后端按行返回能不能录、影响几行 */
@@ -171,7 +179,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
           </Upload>
           {rows.length > 0 && <Typography.Text type="secondary">{rows.length} 行{fileErrors ? `，其中 ${fileErrors} 行表格本身有错，不会提交` : ""}</Typography.Text>}
         </Space>
-        <Input.TextArea aria-label="修正原因" rows={2} maxLength={2000} placeholder="修正原因（必填，写到每一行；某行自己填了原因就用它自己的）" value={reason} onChange={(e) => { setReason(e.target.value); setChecked(false); }} />
+        <Input.TextArea aria-label="修正原因" rows={2} maxLength={2000} placeholder="修正原因（必填，写到每一行；某行自己填了原因就用它自己的）" value={reason} onChange={(e) => { setReason(e.target.value); setChecked(false); setKey(crypto.randomUUID()); }} />
         {rows.length > 0 && <Table<PreviewRow> size="small" rowKey="row" pagination={{ pageSize: 50, showSizeChanger: false }} columns={columns} dataSource={rows} scroll={{ x: 1000 }} />}
       </Space>
     </Drawer>
