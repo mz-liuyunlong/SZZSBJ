@@ -36,7 +36,7 @@ test("PMC has expanded groups and three independent pages without internal tabs"
   expect(page.url()).toBe(before);
   await expect(menu.getByRole("menuitem", { name: "批次看板", exact: true })).toBeVisible();
   await expect(menu.locator(".ant-menu-submenu")).toHaveCount(0);
-  await expect(menu.locator(".ant-menu-item-group-title")).toHaveText(["国内仓", "WFS"]);
+  await expect(menu.locator(".ant-menu-item-group-title")).toHaveText(["国内仓", "WFS", "PMC 设置"]);
   await menu.getByRole("menuitem", { name: "打包单审批", exact: true }).click();
   await expect(page).toHaveURL(/#\/pmc\/domestic\/packing-approval$/);
   await expect(page.getByRole("heading", { name: "打包单审批", exact: true })).toBeVisible();

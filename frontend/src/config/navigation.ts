@@ -315,7 +315,7 @@ export const navigation: NavigationGroup[] = [
   },
   {
     // PMC group approved by Rocky 2026-09-24 (PRP pmc-purchase-board §2, option A); owner review in PR.
-    sidebarSections: [{ key: 'pmc-domestic', title: '国内仓' }, { key: 'pmc-wfs', title: 'WFS' }],
+    sidebarSections: [{ key: 'pmc-domestic', title: '国内仓' }, { key: 'pmc-wfs', title: 'WFS' }, { key: 'pmc-settings', title: 'PMC 设置' }],
     key: 'pmc',
     title: 'PMC',
     icon: createElement(DeploymentUnitOutlined, { 'aria-hidden': true }),
@@ -357,6 +357,13 @@ export const navigation: NavigationGroup[] = [
       page('pmc', 'wfs_shipments', '系统货件', '/pmc/wfs/shipments', {
         sidebarSection: 'pmc-wfs', description: '写入 Walmart', status: 'disabled', showWhenDisabled: true,
         viewPermissionKey: 'page:pmc:wfs:view',
+      }),
+      // PMC 设置第一期只有「WFS 店铺设置」（Rocky 2026-12-08）：建 WFS 货件时自动带出的默认值。
+      page('pmc', 'wfs_store_settings', 'WFS 店铺设置', '/pmc/settings/wfs/stores', {
+        sidebarSection: 'pmc-settings', status: 'testing', source: 'new_postgres', migrationMode: 'native',
+        viewPermissionKey: 'page:pmc:wfs-store-settings:view',
+        sourceTables: ['ref_wfs_store_creation_defaults', 'evt_wfs_settings_changes'],
+        help: { enabled: true, title: 'WFS 店铺设置使用说明', helpUrl: '/help/pmc-wfs-store-settings.html', openInNewTab: true },
       }),
     ],
   },

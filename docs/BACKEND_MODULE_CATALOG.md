@@ -420,3 +420,7 @@ Module：既有pmc_domestic的独立入库模型（非收货行），inbound_rou
 
 
 > 占位名称说明：`LOCAL_DATABASE_NAME` 与 `ISOLATED_TEST_DATABASE_NAME` 分别表示负责人已批准的本地开发库和隔离测试库；执行前必须与获批本地配置中的实际数据库名逐字核对，并同时核对环境、host、port及连接后数据库身份。占位名称不是可直接执行的数据库名，也不授权其他本地库或生产库。历史数量、指纹及备份哈希保持原记录。
+
+## PMC WFS（pmc_wfs，2026-12-08 起）
+
+Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2 待创建货件后续加入本模块。PRP：`PRPs/pmc-wfs-creation.md`。
