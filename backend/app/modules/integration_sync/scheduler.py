@@ -22,7 +22,6 @@ QUEUED_RECOVERY_GRACE = timedelta(minutes=1)
 LEGACY_PRODUCTLIST_LEASE_GRACE = timedelta(minutes=5)
 
 
-
 class ScheduleExpressionError(ValueError):
     "Safe invalid-schedule error without echoing the cron expression."
 

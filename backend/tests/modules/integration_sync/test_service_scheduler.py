@@ -258,8 +258,8 @@ def test_execution_recovers_expired_lease_before_claiming_run() -> None:
     service.repository.get_interface.return_value = SimpleNamespace(handler_key="disabled")
     service.repository.get_lock_for_interface.return_value = expired_lock
     service.repository.get_lock_for_run.return_value = None
-    service.repository.list_running_work_items_for_update.side_effect = (
-        lambda run_id: [stale_work] if run_id == stale_run.id else []
+    service.repository.list_running_work_items_for_update.side_effect = lambda run_id: (
+        [stale_work] if run_id == stale_run.id else []
     )
     service.repository.next_event_sequence.return_value = 1
 

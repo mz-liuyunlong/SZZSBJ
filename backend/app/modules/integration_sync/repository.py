@@ -881,7 +881,9 @@ class IntegrationSyncRepository:
         lock_key = case(
             (
                 (IntegrationSyncRun.provider == "lingxing")
-                & IntegrationSyncRun.interface_key.in_(sorted(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)),
+                & IntegrationSyncRun.interface_key.in_(
+                    sorted(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)
+                ),
                 "dataPages",
             ),
             else_=IntegrationSyncRun.interface_key,

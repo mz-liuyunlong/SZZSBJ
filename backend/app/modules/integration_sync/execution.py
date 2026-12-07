@@ -10,10 +10,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_session_factory
-from app.modules.integration_sync.execution_registry import (
-    DATA_PAGES_EXECUTABLE_INTERFACE_KEYS as DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
-)
-from app.modules.integration_sync.execution_registry import EXECUTION_FAMILIES
 from app.modules.integration_sync.data_pages_ad_spend_recovery import recover_standard_ad_spend
 from app.modules.integration_sync.data_pages_business_rules_v4 import DataPagesRealSyncRunner
 from app.modules.integration_sync.data_pages_mart_invariants import (
@@ -28,6 +24,10 @@ from app.modules.integration_sync.data_pages_sample_isolation import (
     SampleIsolation,
     complete_sample_financial_review,
 )
+from app.modules.integration_sync.execution_registry import (
+    DATA_PAGES_EXECUTABLE_INTERFACE_KEYS as DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
+)
+from app.modules.integration_sync.execution_registry import EXECUTION_FAMILIES
 from app.modules.integration_sync.finance_approval_catalog import FINANCE_APPROVAL_PROVIDER
 from app.modules.integration_sync.handlers.feishu_finance_approval_sync import (
     FeishuFinanceApprovalSyncHandler,
@@ -107,7 +107,6 @@ DATA_PAGES_DEFAULT_PAGE_SIZE = 100
 DATA_PAGES_DEFAULT_CAMPAIGN_TYPE = "SP"
 DATA_PAGES_DEFAULT_MAX_ADVERTISERS = 20
 DATA_PAGES_MAX_BACKFILL_DAYS = 31
-
 
 
 FIN_SHIPPING_HANDLERS: dict[str, type[FinSyncHandlerType]] = {
@@ -286,9 +285,7 @@ class SyncRunExecutionService:
             if existing_lock.expires_at > now:
                 self.session.rollback()
                 return
-            stale_run = self.repository.get_run_for_update(
-                existing_lock.run_id, skip_locked=True
-            )
+            stale_run = self.repository.get_run_for_update(existing_lock.run_id, skip_locked=True)
             if stale_run is None:
                 self.session.rollback()
                 return
@@ -482,7 +479,11 @@ class SyncRunExecutionService:
                 recovered = self.repository.get_run_for_update(run_id)
                 if recovered is not None and recovered.status == "running":
                     self._fail(recovered, "SYNC_HANDLER_NON_TERMINAL")
-                if recovered is not None and recovered.status in {"succeeded", "failed", "canceled"}:
+                if recovered is not None and recovered.status in {
+                    "succeeded",
+                    "failed",
+                    "canceled",
+                }:
                     current_lock = self.repository.get_lock_for_run(run_id)
                     if current_lock is not None:
                         self.repository.delete_lock(current_lock)

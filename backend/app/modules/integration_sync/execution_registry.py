@@ -36,7 +36,9 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("walmart", "walmartSemAds"): "walmart_sem",
 }
 RECOVERABLE_RUNS = tuple(EXECUTION_FAMILIES)
-RECOVERABLE_INTERFACE_KEYS = tuple(key for provider, key in RECOVERABLE_RUNS if provider == "lingxing")
+RECOVERABLE_INTERFACE_KEYS = tuple(
+    key for provider, key in RECOVERABLE_RUNS if provider == "lingxing"
+)
 
 DISPATCH_RESERVATION_SECONDS = 600
 DEFAULT_SYNC_HARD_LIMIT = 6 * 60 * 60
