@@ -683,7 +683,7 @@ def test_last_review_note_on_rows_and_in_export(
     content, total = service.export_lines(session, filters=service.LineFilters())
     assert total == 1
     (row,) = read_xlsx(content)
-    assert row["订单号"] == base.ORDER
+    assert row["客户订单号"] == base.ORDER
     assert row["店铺"] == f"{STORE}（店铺维表无此店）"
     assert row["销售（USD）"] == Decimal("20.0000")
     assert row["货本合计（CNY）"] == Decimal("6.5000")
@@ -893,3 +893,47 @@ def test_order_time_is_empty_when_no_order_item(session: Session) -> None:
     content, _ = service.export_lines(session, filters=service.LineFilters())
     (row,) = read_xlsx(content)
     assert "订单时间" not in row  # 空值不写格子
+
+
+def test_purchase_order_no_is_stored_searched_sorted_and_exported(session: Session) -> None:
+    """两个单号（Rocky 2026-12-07）：结果行带采购订单号；订单号搜索两个号都认；可排序；导出两列。"""
+    purchase_order = "129000000000000001"
+    base.seed_period(session)
+    base.seed_bill(session, base.SALE, purchase_order=purchase_order)
+    base.seed_shipment(session)
+    base.seed_listing(session)
+    base.seed_fx(session)
+    base.seed_settings(session)
+    session.flush()
+    calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)
+    calculator.recalc_period(STORE, PERIOD)
+
+    def count(**kwargs: object) -> int:
+        filters = service.LineFilters(**kwargs)  # type: ignore[arg-type]
+        return service.list_lines(session, filters=filters, page=1, page_size=10)[1]
+
+    rows, _ = service.list_lines(
+        session, filters=service.LineFilters(), page=1, page_size=10, sort_by="purchase_order_no"
+    )
+    assert (rows[0].platform_order_no, rows[0].purchase_order_no) == (base.ORDER, purchase_order)
+    assert count(search_field="order_no", search_values=[purchase_order[-6:]]) == 1
+    assert count(search_field="order_no", search_values=[purchase_order], search_exact=True) == 1
+    assert count(search_field="order_no", search_values=[base.ORDER], search_exact=True) == 1
+    assert count(keyword=purchase_order[:9]) == 1
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert (row["客户订单号"], row["采购订单号"]) == (base.ORDER, purchase_order)
+
+    # 老行没有采购订单号（0111 之前算的）：再算一遍内容没变也补上，不写新版本
+    line = session.scalars(
+        select(SettlementOrderLine).where(SettlementOrderLine.is_current.is_(True))
+    ).one()
+    line.purchase_order_no = None
+    session.flush()
+    result = calculator.recalc_period(STORE, PERIOD)
+    session.expire_all()
+    line = session.scalars(
+        select(SettlementOrderLine).where(SettlementOrderLine.is_current.is_(True))
+    ).one()
+    assert (result.lines_unchanged, result.lines_new_version) == (1, 0)
+    assert line.purchase_order_no == purchase_order

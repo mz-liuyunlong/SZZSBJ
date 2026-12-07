@@ -35,7 +35,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 |---|---|---|
 | `GET /fee-types` | view | 费用类型中英文、来源 |
 | `GET /periods` | view | 店铺 × 账单期（领星同步的沃尔玛账单；店铺代码 = 店铺名横杠前编号），页面筛选用；没有账单的沃尔玛店铺（领星店铺表）和只有费用行的店铺也各给一行 |
-| `GET /lines?store_id&report_key&fee_type&fee_source&attribution&date_from&date_to&q&include_missing&page&page_size` | view | 原行分页（≤ 500），每行带 `children` 分摊子行；`store_id` / `report_key` / `fee_type` / `fee_source` / `attribution` 都可逗号分隔多选（summary / checks / files 同）；`split=yes|no` 筛有 / 无分摊子行的原行；`q` 搜 ITEM ID / MSKU / SKU / GTIN / 货件号 / Reference |
+| `GET /lines?store_id&report_key&fee_type&fee_source&attribution&date_from&date_to&q&include_missing&page&page_size` | view | 原行分页（≤ 500），每行带 `children` 分摊子行；每行另带 `customer_order_no`（客户订单号：按 店铺 + `po_number` 从账单明细 `ods_lingxing_walmart_bill_lines`（purchase_order_no → customer_order_no）反查，没有再查领星订单明细 `fact_walmart_order_items`（platform_order_no → reference_no），按页查、不落库；入库货件号对不上为空；子行同父行；Rocky 2026-12-07 两个单号）；`store_id` / `report_key` / `fee_type` / `fee_source` / `attribution` 都可逗号分隔多选（summary / checks / files 同）；`split=yes|no` 筛有 / 无分摊子行的原行；`q` 搜 ITEM ID / MSKU / SKU / GTIN / 货件号 / Reference |
 | `GET /summary`（参数同 `/lines`，不分页） | view | 店铺 × 账单期 × 类型 汇总 + 合计，筛选与明细同一口径 |
 | `GET /checks?store_id&report_key&only_problem` | view | 核对结果（默认只给没核实的问题） |
 | `GET /files?store_id&fee_source` | view | 文件记录 |

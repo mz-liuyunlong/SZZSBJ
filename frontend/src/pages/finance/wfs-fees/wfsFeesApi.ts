@@ -16,7 +16,7 @@ export interface ApiFeeType { code: string; name: string; source: FeeSource }
 export interface ApiLine {
   id: string; store_id: string; fee_source: FeeSource; fee_type: string; reason_code: string; detail: string; source_ref: string;
   transaction_date: string; date_charged: string; period_start: string | null; period_end: string | null;
-  report_key: string | null; report_date: string | null; bill_match: string; po_number: string; partner_id: string;
+  report_key: string | null; report_date: string | null; bill_match: string; po_number: string; customer_order_no: string | null; partner_id: string;
   gtin: string; item_id: string; msku: string; local_sku: string; quantity: string | null; amount_usd: string;
   original_amount: string | null; discount_savings: string | null; attribution: Attribution; allocation_basis: string;
   parent_line_id: string | null; missing_since: string | null; superseded_by_file_id?: string | null; raw_file_id: string; adjusted: boolean; children: ApiLine[];

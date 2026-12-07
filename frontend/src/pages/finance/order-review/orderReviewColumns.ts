@@ -6,21 +6,22 @@ export const OR_COLUMN_PREF_KEY = "finance-order-review:columns";
 // 2026-12-03 改版（订单号 / 行号拆开、加 SKU / 发货类型、成本来源拆两列）：版本 +1，旧的列配置作废、回到新默认
 // 2026-12-03 第二批加「审核备注」列：版本再 +1，已存的列配置回到新默认，才看得到新列
 // 2026-12-07 加「订单时间」列（领星下单日期，默认显示，在结算时间前）：版本再 +1
-export const OR_COLUMN_PREF_VERSION = 4;
+// 2026-12-07 两个单号：「订单号」改名「客户订单号」，加「采购订单号」默认显示：版本再 +1
+export const OR_COLUMN_PREF_VERSION = 5;
 export const OR_FIXED_KEYS = ["order", "status"];
 export const OR_DEFAULT_KEYS = [
-  "order", "store", "item", "msku", "sku", "kind", "fulfillment", "qty", "orderTime", "posted", "sales", "refund", "promotion", "commission",
+  "order", "purchaseOrder", "store", "item", "msku", "sku", "kind", "fulfillment", "qty", "orderTime", "posted", "sales", "refund", "promotion", "commission",
   "wfsFee", "purchase", "head", "lastLeg", "sourceKind", "sourceDoc", "costTotal", "profit", "reasons", "note", "status",
 ];
 /** 能点表头排序的列 → 后端 sort_by 字段（后端白名单） */
 export const OR_SORT_FIELDS: Record<string, string> = {
-  order: "platform_order_no", store: "store_name", period: "period_key", item: "item_id", msku: "msku", sku: "sku",
+  order: "platform_order_no", purchaseOrder: "purchase_order_no", store: "store_name", period: "period_key", item: "item_id", msku: "msku", sku: "sku",
   kind: "line_kind", fulfillment: "fulfillment_type", qty: "quantity", orderTime: "order_date", posted: "posted_date", sales: "sales_usd",
   settlement: "settlement_amount_usd", costTotal: "cost_total_cny", status: "review_status",
 };
 export const OR_COLUMN_GROUPS: RuntimeColumnGroup[] = [
   { title: "订单", fields: [
-    { key: "order", title: "订单号" }, { key: "orderLine", title: "订单行号" }, { key: "store", title: "店铺" }, { key: "period", title: "回款日" },
+    { key: "order", title: "客户订单号" }, { key: "purchaseOrder", title: "采购订单号" }, { key: "orderLine", title: "订单行号" }, { key: "store", title: "店铺" }, { key: "period", title: "回款日" },
     { key: "item", title: "ItemID" }, { key: "msku", title: "MSKU" }, { key: "sku", title: "SKU" }, { key: "gtin", title: "GTIN" },
     { key: "owner", title: "负责人" }, { key: "kind", title: "类型" }, { key: "fulfillment", title: "发货类型" }, { key: "qty", title: "件数" },
     { key: "orderTime", title: "订单时间" }, { key: "posted", title: "结算时间" }, { key: "types", title: "交易类型" },

@@ -164,7 +164,8 @@ def _cny(attr: str, title: str) -> Column:
 def export_columns() -> list[Column]:
     """导出的列：页面上能配的列全部导出，另加审核人、审核时间（北京时间）、最近审核和备注。"""
     return [
-        Column("订单号", 22, lambda r: r.line.platform_order_no),
+        Column("客户订单号", 22, lambda r: r.line.platform_order_no),
+        Column("采购订单号", 22, lambda r: r.line.purchase_order_no),
         Column("订单行号", 9, lambda r: r.line.order_line_no),
         Column("店铺", 20, lambda r: r.store_name or f"{r.line.store_id}（店铺维表无此店）"),
         Column("回款日", 12, lambda r: _iso(r.report_date)),
