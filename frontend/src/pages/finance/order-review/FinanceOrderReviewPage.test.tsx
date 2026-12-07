@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { backendRequest } from "@/api/backendApi";
+import type { NavigationPage } from "@/config/navigation";
+import { fetchCurrentUser } from "@/pages/auth/authApi";
+import FinanceOrderReviewPage from "./FinanceOrderReviewPage";
+
+vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn() }));
+vi.mock("@/pages/auth/authApi", () => ({ fetchCurrentUser: vi.fn() }));
+vi.mock("@/components/page/PageShell", () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock("@/pages/finance/payout-recon/HelpButton", () => ({ default: () => null }));
+vi.mock("@/components/report-table/RuntimeColumnConfigDrawer", () => ({ default: () => null }));
+vi.mock("@/pages/finance/FinanceBoardFrame", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/pages/finance/FinanceBoardFrame")>()),
+  default: ({ toolbar, summary, children, loading }: { toolbar?: ReactNode; summary?: ReactNode; children?: ReactNode; loading?: boolean }) => (
+    <div><output data-testid="loading">{loading ? "加载中" : "就绪"}</output>{toolbar}{summary}{children}</div>
+  ),
+}));
+// 筛选下拉：只渲染一个按钮，点了选第一个选项（期的下拉把选项文字写出来，便于断言）
+vi.mock("@/shared/report-filters", () => ({
+  default: ({ ariaLabel, options, onChange, mode }: { ariaLabel: string; options: { value: string; label: string }[]; onChange: (v: string | string[]) => void; mode?: string }) => (
+    <div>
+      <button type="button" onClick={() => onChange(mode === "multiple" ? [options[options.length - 1].value] : options[0].value)}>{`选${ariaLabel}`}</button>
+      {ariaLabel === "期" && options.map((o) => <span key={o.value}>{o.label}</span>)}
+    </div>
+  ),
+}));
+vi.mock("@/pages/finance/payout-recon/BoardTable", () => ({
+  default: ({ rows, columns, emptyTitle, onSort }: { rows: Record<string, unknown>[]; columns: { key?: string; title?: unknown; sortOrder?: string | null; render?: (dom: unknown, row: unknown) => ReactNode }[]; emptyTitle: string; onSort?: (key: string, order: "ascend" | "descend" | null) => void }) => (
+    <div>
+      {columns.map((c) => <button key={c.key} type="button" data-sort={c.sortOrder ?? ""} onClick={() => onSort?.(String(c.key), "ascend")}>{`表头${String(c.title)}`}</button>)}
+      {rows.length === 0 ? <p>{emptyTitle}</p> : rows.map((row, i) => <div key={i} data-testid="row">{columns.map((c) => <span key={c.key}>{c.render?.(null, row)}</span>)}</div>)}
+    </div>
+  ),
+}));
+
+const PERIODS = [
+  { store_id: "9001", store_name: "SYN01", period_key: "k1", report_date: "2026-11-17", period_start_date: null, period_end_date: null, bill_month: null, line_count: 1, pending_count: 1, auto_count: 0, first_passed_count: 0, final_passed_count: 0, rejected_count: 0, calc_version: 1, calculated_at: null },
+  { store_id: "9002", store_name: "SYN02", period_key: "k2", report_date: "2026-11-17", period_start_date: null, period_end_date: null, bill_month: null, line_count: 1, pending_count: 1, auto_count: 0, first_passed_count: 0, final_passed_count: 0, rejected_count: 0, calc_version: 1, calculated_at: null },
+];
+const money = (amount: string, currency_code = "USD") => ({ amount, currency_code });
+const line = (store_id: string, order: string) => ({
+  id: order, review_id: `r-${order}`, store_id, period_key: store_id === "9001" ? "k1" : "k2", bill_month: "2026-11-01", line_key: order,
+  line_kind: "sale", fulfillment_type: "seller", platform_order_no: order, order_line_no: "3", gtin: null, item_id: "1001", sku: "SYN-SKU", msku: "SYN-SKU-1A",
+  owner_id: null, posted_date: "2026-11-12", quantity: "1", transaction_types: [],
+  sales: money("10"), refund: money("0"), promotion: money("0"), commission: money("-1"), return_fee: money("0"), tax_withheld: money("0"),
+  wfs_fulfillment_fee: money("0"), mcf_fee: money("0"), settlement_amount: money("9"),
+  purchase: null, head: null, last_leg: null, cost_total: null, cost_total_usd: null, profit_usd: null, fx_rate: null, fx_status: "final",
+  cost_sources: [{ kind: "missing", scope_ref: `order:${order}`, quantity: "1" }], cost_entry_ids: [], reasons: ["self_fulfilled"], auto_passed: false,
+  review_status: "pending", review_reasons: [], first_reviewed_by: null, first_reviewed_at: null, final_reviewed_by: null, final_reviewed_at: null, version: 1, calc_version: 1,
+});
+
+/** 最近一次订单行查询（POST /lines/query）的请求体 */
+const lastLinesBody = (): Record<string, unknown> => {
+  const call = [...vi.mocked(backendRequest).mock.calls].reverse().find(([u]) => String(u).endsWith("/lines/query"));
+  return call ? JSON.parse(String((call[1] as { body: string }).body)) : {};
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+/** 首个用例要加载 antd / ProTable 等模块，默认 1 秒等不到首屏数据 */
+const LOAD_TIMEOUT = 5000;
+
+const show = () => render(
+  <QueryClientProvider client={new QueryClient()}>
+    <FinanceOrderReviewPage page={{ key: "finance_order_review", title: "订单审核" } as NavigationPage} />
+  </QueryClientProvider>,
+);
+
+beforeEach(() => {
+  vi.mocked(backendRequest).mockReset();
+  vi.mocked(fetchCurrentUser).mockReset().mockResolvedValue({ permissions: ["*"] } as never);
+});
+afterEach(cleanup);
+
+describe("订单审核页", () => {
+  it("期显示「回款日 · 店铺名」，默认选最新回款日全部店铺；订单号不带行号，SKU、发货类型、单据号单独显示", async () => {
+    const urls: string[] = [];
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      urls.push(url);
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    expect(screen.getByText("2026-11-17 · SYN01（最新）")).toBeTruthy();
+    expect(screen.getByText("2026-11-17 · SYN02（最新）")).toBeTruthy();
+    expect(urls.some((u) => u.endsWith("/lines/query"))).toBe(true);
+    // 默认期 = 最新回款日的全部店铺，按 (店铺, 期编号) 成对传
+    expect(lastLinesBody().periods).toEqual([{ store_id: "9001", period_key: "k1" }, { store_id: "9002", period_key: "k2" }]);
+    const row = screen.getByTestId("row");
+    expect(row.textContent).toContain("900001");
+    expect(row.textContent).not.toContain("/ 3");
+    expect(row.textContent).toContain("SYN-SKU");
+    expect(row.textContent).toContain("自发货");
+    expect(row.textContent).toContain("无来源");
+    expect(screen.queryByText("排序：")).toBeNull();
+  });
+
+  it("换店铺后，新数据回来前不显示上一轮的行；点表头按后端字段排序", async () => {
+    const later = deferred<unknown>();
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { body?: string }) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      if (init?.body && (JSON.parse(init.body) as { store_ids: string[] }).store_ids.includes("9002")) return later.promise;
+      return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+
+    fireEvent.click(screen.getByText("选店铺"));
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("加载中"));
+    expect(screen.queryAllByTestId("row")).toHaveLength(0);
+    expect(screen.getByText("正在加载")).toBeTruthy();
+    later.resolve({ data: { items: [line("9002", "900002")] }, meta: { total: 1 } });
+    await waitFor(() => expect(screen.getByTestId("row").textContent).toContain("900002"), { timeout: LOAD_TIMEOUT });
+
+    vi.mocked(backendRequest).mockClear();
+    fireEvent.click(screen.getByText("表头店铺"));
+    await waitFor(() => {
+      // 店铺列按店铺名排（后端外连店铺维表）
+      expect(lastLinesBody().sort_by).toBe("store_name");
+    });
+  });
+
+  it("统计卡片按所选期、店铺统计；点「待审」按状态筛选；可以隐藏", async () => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      return { data: { items: [line("9001", "900001")] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "全部：2 行" })).toBeTruthy();
+
+    vi.mocked(backendRequest).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /^待审：/ }));
+    await waitFor(() => {
+      expect(lastLinesBody().statuses).toEqual(["pending"]);
+    });
+
+    fireEvent.click(screen.getByText("隐藏统计"));
+    expect(screen.queryByRole("button", { name: /^待审：/ })).toBeNull();
+    expect(screen.getByText("显示统计")).toBeTruthy();
+  });
+});

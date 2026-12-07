@@ -15,11 +15,13 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import cast, func, or_, select, true
+from sqlalchemy import and_, cast, func, not_, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.data_pages.models import LingxingStoreDimension
+from app.modules.data_pages.store_names import store_names
 from app.modules.settlement_profit.models import (
     REVIEW_STATUSES,
     SettlementCostEntry,
@@ -92,7 +94,27 @@ SORTABLE: Final[dict[str, Any]] = {
     "quantity": SettlementOrderLine.quantity,
     "review_status": SettlementOrderReview.review_status,
     "updated_at": SettlementOrderReview.updated_at,
+    "store_id": SettlementOrderLine.store_id,
+    "period_key": SettlementOrderLine.period_key,
+    "fulfillment_type": SettlementOrderLine.fulfillment_type,
+    "line_kind": SettlementOrderLine.line_kind,
+    "sku": SettlementOrderLine.sku,
+    # 按店铺名排（店铺维表），见 list_lines；维表没有的店按店铺 ID 排在一起
+    "store_name": SettlementOrderLine.store_id,
 }
+
+# 成本来源类型（cost_sources[].kind）。有源单 = 每段都来自单据 / 录入；
+# 无源单 = 有一段是配置值或没有来源（Rocky 2026-12-03）
+# 自发货的出库单信息挂在段的 outbound_order_nos 上，段 kind 不会是 outbound，所以不列
+SOURCE_KINDS: Final = ("shipment", "entry", "fixed_value", "last_received", "missing")
+DOCUMENT_KINDS: Final = ("shipment", "entry")
+NO_DOCUMENT_KINDS: Final = ("fixed_value", "last_received", "missing")
+FULFILLMENT_TYPES: Final = ("wfs", "seller")
+# 搜索框可选字段；document_no = 发货单号 / 出库单号 / 平台订单号（录入范围里的单据号）
+SEARCH_FIELDS: Final = ("order_no", "item_id", "msku", "sku", "document_no")
+# 批量搜索走 POST 请求体（POST /lines/query），不受查询串长度限制；单个值最长 128
+SEARCH_MAX_VALUES: Final = 1000
+SEARCH_VALUE_MAX_LENGTH: Final = 128
 
 
 class OrderReviewError(Exception):
@@ -169,6 +191,8 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
             .group_by(SettlementOrderLine.store_id, SettlementOrderLine.period_key)
         ).all()
     }
+    # 店铺名只从店铺维表取（Rocky 2026-12-01）；维表没有的店铺返回空，页面显示店铺 ID
+    names = store_names(session, (p.store_id for p in periods), source_account_ref=SOURCE_REF)
     out: list[PeriodRead] = []
     for period in periods:
         key = (period.store_id, period.report_key)
@@ -177,7 +201,7 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
         out.append(
             PeriodRead(
                 store_id=period.store_id,
-                store_name=period.store_name,
+                store_name=names.get(period.store_id),
                 period_key=period.report_key,
                 report_date=period.report_date,
                 period_start_date=period.period_start_date,
@@ -212,6 +236,58 @@ class LineFilters:
     line_kinds: Sequence[str] = ()
     keyword: str | None = None
     owner_ids: Sequence[str] = ()
+    fulfillment_types: Sequence[str] = ()
+    source_kinds: Sequence[str] = ()
+    has_source: Literal["yes", "no"] | None = None
+    search_field: str | None = None
+    search_values: Sequence[str] = ()
+    search_exact: bool = False
+    # 期 = (店铺, 期编号)：期编号只在店铺内唯一，按这一对筛（PR #387 终审 P2）
+    periods: Sequence[tuple[str, str]] = ()
+
+
+def _kind_is(kind: str) -> Any:
+    return SettlementOrderLine.cost_sources.contains([{"kind": kind}])
+
+
+def _like(value: str) -> str:
+    """模糊搜索的值：转义 %、_ 和反斜杠，按字面包含匹配。"""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _search_condition(field: str, values: Sequence[str], exact: bool) -> Any:
+    """搜索框：选一个字段，一个值模糊匹配，多个值（批量粘贴）精确匹配。"""
+    columns = {
+        "order_no": SettlementOrderLine.platform_order_no,
+        "item_id": SettlementOrderLine.item_id,
+        "msku": SettlementOrderLine.msku,
+        "sku": SettlementOrderLine.sku,
+    }
+    if field in columns:
+        column = columns[field]
+        if exact:
+            return column.in_(list(values))
+        return or_(*[column.ilike(_like(v), escape="\\") for v in values])
+    # 单据号 = 成本来源各段录入范围 scope_ref（前缀:单号）里的单号；只比单号本身，
+    # 不碰 MSKU、物流商名等其他字段（PR #387 终审 P2）
+    segment = (
+        func.jsonb_array_elements(SettlementOrderLine.cost_sources)
+        .table_valued("value")
+        .alias("doc_segment")
+    )
+    document = func.split_part(segment.c.value.op("->>")("scope_ref"), ":", 2)
+    matched: Any
+    if exact:
+        matched = document.in_(list(values))
+    else:
+        matched = or_(*[document.ilike(_like(v), escape="\\") for v in values])
+    return select(1).select_from(segment).where(matched).exists()
+
+
+def _check_choices(values: Sequence[str], allowed: Sequence[str], label: str) -> None:
+    if set(values) - set(allowed):
+        raise OrderReviewError(422, ERR_VALIDATION, f"{label}不合法")
 
 
 def _line_query(filters: LineFilters) -> Any:
@@ -231,6 +307,12 @@ def _line_query(filters: LineFilters) -> Any:
     )
     if filters.period_keys:
         statement = statement.where(SettlementOrderLine.period_key.in_(list(filters.period_keys)))
+    if filters.periods:
+        statement = statement.where(
+            tuple_(SettlementOrderLine.store_id, SettlementOrderLine.period_key).in_(
+                list(filters.periods)
+            )
+        )
     if filters.store_ids:
         statement = statement.where(SettlementOrderLine.store_id.in_(list(filters.store_ids)))
     if filters.statuses:
@@ -269,6 +351,33 @@ def _line_query(filters: LineFilters) -> Any:
         statement = statement.where(SettlementOrderLine.line_kind.in_(list(filters.line_kinds)))
     if filters.owner_ids:
         statement = statement.where(SettlementOrderLine.owner_id.in_(list(filters.owner_ids)))
+    if filters.fulfillment_types:
+        _check_choices(filters.fulfillment_types, FULFILLMENT_TYPES, "发货类型")
+        statement = statement.where(
+            SettlementOrderLine.fulfillment_type.in_(list(filters.fulfillment_types))
+        )
+    if filters.source_kinds:
+        _check_choices(filters.source_kinds, SOURCE_KINDS, "成本来源类型")
+        statement = statement.where(or_(*[_kind_is(k) for k in filters.source_kinds]))
+    if filters.has_source is not None:
+        no_document = or_(*[_kind_is(k) for k in NO_DOCUMENT_KINDS])
+        if filters.has_source == "no":
+            statement = statement.where(no_document)
+        else:
+            statement = statement.where(
+                and_(not_(no_document), or_(*[_kind_is(k) for k in DOCUMENT_KINDS]))
+            )
+    values = [v.strip() for v in filters.search_values if v and v.strip()]
+    field = filters.search_field or ""
+    if field or values:
+        if field not in SEARCH_FIELDS:
+            raise OrderReviewError(422, ERR_VALIDATION, "搜索字段不支持")
+        if len(values) > SEARCH_MAX_VALUES:
+            raise OrderReviewError(422, ERR_VALIDATION, f"一次最多搜 {SEARCH_MAX_VALUES} 个值")
+        if any(len(v) > SEARCH_VALUE_MAX_LENGTH for v in values):
+            raise OrderReviewError(422, ERR_VALIDATION, "搜索的值太长")
+        if values:
+            statement = statement.where(_search_condition(field, values, filters.search_exact))
     keyword = (filters.keyword or "").strip()
     if keyword:
         pattern = f"%{keyword}%"
@@ -300,6 +409,19 @@ def list_lines(
     statement = _line_query(filters)
     total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
     column = SORTABLE[sort_by]
+    if sort_by == "store_name":
+        dim = LingxingStoreDimension
+        names = (
+            select(
+                dim.store_id.label("store_id"),
+                func.max(func.nullif(func.btrim(dim.store_name), "")).label("store_name"),
+            )
+            .where(dim.source_account_ref == SOURCE_REF)
+            .group_by(dim.store_id)
+            .subquery()
+        )
+        statement = statement.outerjoin(names, names.c.store_id == SettlementOrderLine.store_id)
+        column = func.coalesce(names.c.store_name, SettlementOrderLine.store_id)
     ordering = column.desc().nulls_last() if sort_order == "desc" else column.asc().nulls_last()
     rows = session.execute(
         statement.order_by(ordering, SettlementOrderLine.line_key)

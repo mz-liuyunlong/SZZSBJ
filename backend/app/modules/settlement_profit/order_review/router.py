@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
@@ -28,6 +28,7 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryRevoke,
     LineListData,
     LineListMeta,
+    LineQueryRequest,
     LookupData,
     PeriodListData,
     RecalcRequest,
@@ -109,6 +110,13 @@ def get_lines(
     line_kinds: Annotated[list[str] | None, Query()] = None,
     owner_ids: Annotated[list[str] | None, Query()] = None,
     keyword: Annotated[str | None, Query(max_length=120)] = None,
+    fulfillment_types: Annotated[list[str] | None, Query()] = None,
+    source_kinds: Annotated[list[str] | None, Query()] = None,
+    has_source: Annotated[Literal["yes", "no"] | None, Query()] = None,
+    search_field: Annotated[str | None, Query(max_length=20)] = None,
+    # max_length 限的是每个值的长度；个数上限由服务层判断。批量搜索请用 POST /lines/query
+    search: Annotated[list[str] | None, Query(max_length=service.SEARCH_VALUE_MAX_LENGTH)] = None,
+    search_exact: bool = False,
     sort_by: Annotated[str, Query(max_length=40)] = "posted_date",
     sort_order: SortOrder = "desc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -127,6 +135,12 @@ def get_lines(
         line_kinds=_csv(line_kinds),
         owner_ids=_csv(owner_ids),
         keyword=keyword,
+        fulfillment_types=_csv(fulfillment_types),
+        source_kinds=_csv(source_kinds),
+        has_source=has_source,
+        search_field=search_field,
+        search_values=search or [],
+        search_exact=search_exact,
     )
     try:
         items, total = service.list_lines(
@@ -143,6 +157,51 @@ def get_lines(
         request,
         data=LineListData(items=items),
         meta=LineListMeta(total=total, page=page, page_size=page_size),
+    )
+
+
+@router.post(
+    "/lines/query",
+    responses=ERRORS,
+    operation_id="queryFinanceOrderReviewLines",
+    summary="订单行查询（只读；条件放请求体，批量搜索不受查询串长度限制）",
+)
+def query_lines(
+    request: Request,
+    session: db_session,
+    principal: reader,
+    payload: LineQueryRequest,
+) -> SuccessEnvelope[LineListData, LineListMeta]:
+    del principal
+    filters = service.LineFilters(
+        periods=[(p.store_id, p.period_key) for p in payload.periods],
+        store_ids=payload.store_ids,
+        statuses=payload.statuses,
+        reasons=payload.reasons,
+        transaction_types=payload.transaction_types,
+        line_kinds=payload.line_kinds,
+        fulfillment_types=payload.fulfillment_types,
+        source_kinds=payload.source_kinds,
+        has_source=payload.has_source,
+        search_field=payload.search_field,
+        search_values=payload.search_values,
+        search_exact=payload.search_exact,
+    )
+    try:
+        items, total = service.list_lines(
+            session,
+            filters=filters,
+            page=payload.page,
+            page_size=payload.page_size,
+            sort_by=payload.sort_by,
+            sort_order=payload.sort_order,
+        )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(
+        request,
+        data=LineListData(items=items),
+        meta=LineListMeta(total=total, page=payload.page, page_size=payload.page_size),
     )
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request
 from starlette.responses import Response
@@ -19,6 +20,9 @@ from app.core.config import AppEnvironment, get_database_url, get_settings
 # SZZSBJ_LOCAL_SCOPED_WRITE_GUARD_V1
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _EXACT_POST_PATHS = frozenset(("/api/auth/login", "/api/auth/logout"))
+# 只读查询接口：条件放在请求体里（批量搜索不受 URL 长度限制），只查不写库，
+# 所以本地只读模式下照样放行（订单审核 PR #387）
+_READ_ONLY_POST_PATHS = frozenset(("/api/finance/order-review/lines/query",))
 
 # Explicit operation-log business-write allowlist.
 _EXACT_PUT_PATHS = frozenset(
@@ -63,6 +67,8 @@ def permitted_local_write(method: str, path: str) -> bool:
             return True
     if method == "PUT":
         return path in _EXACT_PUT_PATHS
+    if method == "POST" and path in _READ_ONLY_POST_PATHS:
+        return True
 
     return method == "POST" and (
         path in _EXACT_POST_PATHS or any(pattern.fullmatch(path) for pattern in _POST_PATH_PATTERNS)
@@ -106,7 +112,9 @@ def install_local_scoped_write_guard(app: FastAPI) -> None:
         return
 
     @app.middleware("http")
-    async def enforce_local_scoped_writes(request: Request, call_next) -> Response:
+    async def enforce_local_scoped_writes(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return await call_next(request)
         if permitted_local_write(request.method, request.url.path):

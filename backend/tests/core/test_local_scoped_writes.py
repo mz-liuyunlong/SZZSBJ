@@ -15,6 +15,8 @@ def test_explicitly_allowed_writes() -> None:
         f"/api/approvals/wfs-cases/{ID}/decision",
         f"/api/approvals/{ID}/decision",
         f"/api/approvals/{ID}/supplement",
+        # 只读查询：条件在请求体，不写库
+        "/api/finance/order-review/lines/query",
     )
     for path in allowed:
         assert permitted_local_write("POST", path)
@@ -32,8 +34,14 @@ def test_synchronization_and_other_mutations_are_denied() -> None:
         f"/api/approvals/wfs-cases/{ID}/decision/extra",
         "/api/auth/login/extra",
         "/api/products/sync",
+        # 订单审核只有查询放行；录成本、审核、重算等写操作仍拒绝
+        "/api/finance/order-review/lines/query/extra",
+        "/api/finance/order-review/cost-entries",
+        "/api/finance/order-review/review",
+        "/api/finance/order-review/recalc",
     )
     for path in forbidden:
         assert not permitted_local_write("POST", path), path
     assert not permitted_local_write("DELETE", "/api/auth/login")
     assert not permitted_local_write("PUT", f"/api/warehouse/wfs-fee-cases/{ID}/follow")
+    assert not permitted_local_write("PUT", "/api/finance/order-review/lines/query")
