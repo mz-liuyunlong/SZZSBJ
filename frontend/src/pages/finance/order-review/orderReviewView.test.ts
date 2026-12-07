@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
-import { periodOptionsOf, sourceParts, storeLabel } from "./orderReviewView";
+import { DEFAULT_FILTERS, exportBody, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
+import { actionText, localTime, periodOptionsOf, revertStage, sourceParts, storeLabel } from "./orderReviewView";
 
 const period = (store_id: string, store_name: string | null, period_key: string, report_date: string) =>
   ({ store_id, store_name, period_key, report_date }) as ApiPeriod;
@@ -74,5 +74,42 @@ describe("搜索", () => {
     const value = periodValue("9001", "k|1");
     expect(parsePeriod(value)).toEqual({ store_id: "9001", period_key: "k|1" });
     expect(lineBody({ ...DEFAULT_FILTERS, periods: [value] }).periods).toEqual([{ store_id: "9001", period_key: "k|1" }]);
+  });
+});
+
+describe("第二批：导出、撤销、备注的小工具", () => {
+  it("导出的请求体同查询的筛选和排序，但不带分页", () => {
+    const filters = { ...DEFAULT_FILTERS, periods: [periodValue("9001", "k1")], statuses: ["pending" as const], sortBy: "store_name", page: 3 };
+    const body = exportBody(filters);
+    expect(body).not.toHaveProperty("page");
+    expect(body).not.toHaveProperty("page_size");
+    const queryKeys = Object.keys(lineBody(filters)).filter((key) => key !== "page" && key !== "page_size");
+    expect(Object.keys(body).sort()).toEqual(queryKeys.sort());
+    expect([body.sort_by, body.statuses]).toEqual(["store_name", ["pending"]]);
+    expect(body.periods).toEqual([{ store_id: "9001", period_key: "k1" }]);
+  });
+
+  it("审核动作的中文", () => {
+    expect(actionText("first", "pass")).toBe("初审通过");
+    expect(actionText("final", "reject")).toBe("终审退回");
+    expect(actionText("final", "revert")).toBe("撤销终审");
+  });
+
+  it("时间按本机时区显示到分钟；空值、坏值原样", () => {
+    const at = new Date(2026, 11, 3, 9, 5);
+    expect(localTime(at.toISOString())).toBe("2026-12-03 09:05");
+    expect(localTime(null)).toBe("");
+    expect(localTime("坏值")).toBe("坏值");
+  });
+
+  it("行上撤销：已终审撤终审、已初审或退回撤初审，没权限不显示", () => {
+    const all = { review1: true, review2: true };
+    expect(revertStage("final_passed", all)).toBe("final");
+    expect(revertStage("first_passed", all)).toBe("first");
+    expect(revertStage("rejected", all)).toBe("first");
+    expect(revertStage("pending", all)).toBeUndefined();
+    expect(revertStage("auto", all)).toBeUndefined();
+    expect(revertStage("final_passed", { review1: true, review2: false })).toBeUndefined();
+    expect(revertStage("first_passed", { review1: false, review2: true })).toBeUndefined();
   });
 });

@@ -21,8 +21,10 @@ from app.core.config import AppEnvironment, get_database_url, get_settings
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _EXACT_POST_PATHS = frozenset(("/api/auth/login", "/api/auth/logout"))
 # 只读查询接口：条件放在请求体里（批量搜索不受 URL 长度限制），只查不写库，
-# 所以本地只读模式下照样放行（订单审核 PR #387）
-_READ_ONLY_POST_PATHS = frozenset(("/api/finance/order-review/lines/query",))
+# 所以本地只读模式下照样放行（订单审核 PR #387 查询；第二批导出 Excel）
+_READ_ONLY_POST_PATHS = frozenset(
+    ("/api/finance/order-review/lines/query", "/api/finance/order-review/lines/export")
+)
 
 # Explicit operation-log business-write allowlist.
 _EXACT_PUT_PATHS = frozenset(
