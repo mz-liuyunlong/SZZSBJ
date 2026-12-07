@@ -1000,20 +1000,46 @@ def _prepare_cost_entry(
 # --------------------------------------------------------------------------- 批量 / 导入录成本
 
 
-def _batch_item_key(batch_key: str, item: CostEntryBatchItem, index: int) -> str:
-    """每条录入自己的幂等键：批次键摘要 + 内容摘要（店铺 / MSKU / 范围）；录入表该列唯一、≤ 128。
+def _batch_prefix(batch_key: str) -> str:
+    """同一个批次请求编号下所有条目键的共同前缀。"""
+    return f"batch:{hashlib.sha256(batch_key.encode('utf-8')).hexdigest()[:32]}:"
 
-    按内容而不是序号：同一批次只重试其中几条，序号变了也能对回原来那条（#397 审核 P2-1）；
-    范围写法不合法的条没法算内容，用序号占位，反正它过不了校验、不会落库。
+
+def _amount_text(value: Decimal | None) -> str | None:
+    """金额按数值写进签名：29 和 29.0000 写法一样。"""
+    return None if value is None else str(value.normalize())
+
+
+def _batch_signature(items: Sequence[CostEntryBatchItem], reason: str) -> str:
+    """整批内容签名（#399 复审第 2 项）：每条的店铺、MSKU、范围（带单据类型）、三项成本、
+    实际用的原因，按提交顺序；同一个批次请求编号，签名变了就是内容变了。"""
+    rows = [
+        {
+            "store_id": item.store_id,
+            "msku": item.scope.msku,
+            "scope_ref": _scope_ref_or_none(item.scope) or f"i{index}",
+            "purchase_cny": _amount_text(item.purchase_cny),
+            "head_cny": _amount_text(item.head_cny),
+            "last_leg_cny": _amount_text(item.last_leg_cny),
+            "reason": (item.reason or "").strip() or reason,
+        }
+        for index, item in enumerate(items)
+    ]
+    body = json.dumps(rows, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+
+
+def _batch_item_key(batch_key: str, item: CostEntryBatchItem, index: int, signature: str) -> str:
+    """每条录入自己的幂等键：批次编号摘要 + 整批签名 + 内容摘要（店铺 / MSKU / 范围）；
+    录入表该列唯一，长 88 ≤ 128。范围写法不合法的条没法算内容，用序号占位，它过不了校验、不落库。
     """
-    digest = hashlib.sha256(batch_key.encode("utf-8")).hexdigest()[:32]
     scope_ref = _scope_ref_or_none(item.scope)
     if scope_ref is None:
-        return f"batch:{digest}:i{index}"
+        return f"{_batch_prefix(batch_key)}{signature}:i{index}"
     content = hashlib.sha256(f"{item.store_id}|{item.scope.msku}|{scope_ref}".encode()).hexdigest()[
         :16
     ]
-    return f"batch:{digest}:{content}"
+    return f"{_batch_prefix(batch_key)}{signature}:{content}"
 
 
 def create_cost_entries(
@@ -1029,8 +1055,9 @@ def create_cost_entries(
 
     - 一律按「修正」处理，原因必填（Rocky 定）；一条失败不影响其他条；
     - dry_run=True 只校验不写（导入预览），把每条的结果和影响行数返回；
-    - 幂等：每条用「批次键摘要 + 内容摘要」做自己的键，重试同一批次（哪怕只送其中几条）已成功的条
-      原样返回 replayed，回放前核对店铺和范围；
+    - 幂等：每条用「批次编号摘要 + 整批签名 + 内容摘要」做自己的键；同一个批次编号整批原样重发，
+      已成功的条原样返回 replayed、上次失败的照常再试；整批内容有任何变化（店铺、MSKU、范围、
+      金额、原因、条数）整批 409、一条都不写（#399 复审第 2 项）；
     - 受影响的期在最后合并重算一次；全部处理完一次 commit。
     """
     batch_key = idempotency_key.strip()
@@ -1039,11 +1066,26 @@ def create_cost_entries(
     if payload.entry_kind != "override" or not (payload.reason or "").strip():
         raise OrderReviewError(422, ERR_VALIDATION, "批量 / 导入录入一律按修正处理，原因必填")
     reason = (payload.reason or "").strip()
+    signature = _batch_signature(payload.items, reason)
+    if not payload.dry_run:
+        # 这个批次编号以前录成功过、但签名不同：内容变了，整批拒收（预览每次新编号，不查）
+        prefix = _batch_prefix(batch_key)
+        used = session.scalars(
+            select(SettlementCostEntry.idempotency_key)
+            .where(SettlementCostEntry.idempotency_key.startswith(prefix, autoescape=True))
+            .limit(1)
+        ).first()
+        if used is not None and not used.startswith(f"{prefix}{signature}:"):
+            raise OrderReviewError(
+                409,
+                ERR_IDEMPOTENCY_REUSED,
+                "这个批次请求编号上次提交的内容和这次不一样，请重新提交（会换新编号）",
+            )
     items: list[CostEntryBatchItemResult] = []
     touched: list[SettlementOrderLine] = []
     seen: set[str] = set()
     for index, item in enumerate(payload.items):
-        key = _batch_item_key(batch_key, item, index)
+        key = _batch_item_key(batch_key, item, index, signature)
         scope_ref = _scope_ref_or_none(item.scope)
         # 同一批里同一范围出现两次：第二条直接报已存在，预览和提交看到的一样（#397 审核 P3-2）
         if key in seen:

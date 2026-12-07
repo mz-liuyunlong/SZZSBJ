@@ -822,32 +822,24 @@ def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
     assert third.items[0].error_code == service.ERR_ENTRY_EXISTS
     assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
 
-    # 同一批次只重试失败那条（序号从 1 变 0）：不能回放成第一条的录入，还是报自己的错
-    # （#397 审核 P2-1）
-    subset = service.create_cost_entries(
-        session,
-        CostEntryBatchRequest(items=[unused], reason="导入核对"),
-        actor="u-cost",
-        actor_role="cost",
-        request_id="r4",
-        idempotency_key="batch-k",
-    )
-    assert subset.items[0].ok is False and subset.items[0].replayed is False
-    assert subset.items[0].error_code == service.ERR_SCOPE_UNUSED
-    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
-
-    # 同一批次、同一范围，但改了价格 / 原因再提交：不能当成上次录成功了（#399 复审第 2 项）
-    for changed, reason in (({"purchase_cny": Decimal("5")}, "导入核对"), ({}, "改了原因")):
-        retry = service.create_cost_entries(
-            session,
-            CostEntryBatchRequest(items=[good.model_copy(update=changed)], reason=reason),
-            actor="u-cost",
-            actor_role="cost",
-            request_id="r6",
-            idempotency_key="batch-k",
-        )
-        assert retry.items[0].ok is False and retry.items[0].replayed is False
-        assert retry.items[0].error_code == service.ERR_IDEMPOTENCY_REUSED
+    # 同一批次编号只发失败那条（子集）、或改了价格 / 原因：内容变了，整批 409、一条不写
+    # （#399 复审第 2 项：同一编号内容有任何变化都拒收）
+    for changed_items, reason in (
+        ([unused], "导入核对"),
+        ([good.model_copy(update={"purchase_cny": Decimal("5")}), unused], "导入核对"),
+        ([good, unused], "改了原因"),
+    ):
+        with pytest.raises(service.OrderReviewError) as reused:
+            service.create_cost_entries(
+                session,
+                CostEntryBatchRequest(items=changed_items, reason=reason),
+                actor="u-cost",
+                actor_role="cost",
+                request_id="r6",
+                idempotency_key="batch-k",
+            )
+        assert reused.value.status_code == 409
+        assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
     stored = session.scalars(select(SettlementCostEntry)).one()
     assert stored.purchase_cny == Decimal("4")
 
@@ -860,7 +852,73 @@ def test_batch_item_key_keeps_document_types_apart() -> None:
     outbound = CostEntryBatchItem(
         store_id=STORE, scope=CostEntryScope(msku=MSKU, outbound_order_no="SYN-ABC001")
     )
-    assert service._batch_item_key("k", shipping, 0) != service._batch_item_key("k", outbound, 0)
+    assert service._batch_item_key("k", shipping, 0, "s") != service._batch_item_key(
+        "k", outbound, 0, "s"
+    )
+
+
+def test_batch_key_reuse_with_changed_items_is_rejected(session: Session) -> None:
+    """同一批次编号：店铺 / MSKU / 单据类型 / 单号 / 价格 / 原因任何一项变了都整批 409、不写；
+    整批原样重发照常重放和再试；只发子集也 409；换新编号不拦（#399 复审第 2 项）。"""
+    prepare_pending(session)
+    good = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+    )
+    unused = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku="SYN-NOPE", shipping_list_code="SP2026T9999"),
+        purchase_cny=Decimal("1"),
+    )
+
+    def submit(items: list[CostEntryBatchItem], key: str = "batch-r", reason: str = "导入核对"):
+        return service.create_cost_entries(
+            session,
+            CostEntryBatchRequest(items=items, reason=reason),
+            actor="u-cost",
+            actor_role="cost",
+            request_id="r7",
+            idempotency_key=key,
+        )
+
+    first = submit([good, unused])
+    assert first.items[0].ok is True and first.items[1].error_code == service.ERR_SCOPE_UNUSED
+    entry_id = first.items[0].entry.id if first.items[0].entry else None
+
+    other_msku = CostEntryScope(msku="SYN-M2", shipping_list_code=CODE)
+    outbound_same_no = CostEntryScope(msku=MSKU, outbound_order_no=CODE)  # 发货单改出库单，同单号
+    other_no = CostEntryScope(msku=MSKU, shipping_list_code="SYN-S2")
+    variants: list[tuple[list[CostEntryBatchItem], str]] = [
+        ([good.model_copy(update={"store_id": "9000002"}), unused], "导入核对"),
+        ([good.model_copy(update={"scope": other_msku}), unused], "导入核对"),
+        ([good.model_copy(update={"scope": outbound_same_no}), unused], "导入核对"),
+        ([good.model_copy(update={"scope": other_no}), unused], "导入核对"),
+        ([good.model_copy(update={"purchase_cny": Decimal("5")}), unused], "导入核对"),
+        ([good, unused], "改了原因"),
+        ([good], "导入核对"),  # 只发子集
+        ([good, unused.model_copy(update={"scope": good.scope})], "导入核对"),  # 失败那条改了范围
+    ]
+    for items, reason in variants:
+        with pytest.raises(service.OrderReviewError) as reused:
+            submit(items, reason=reason)
+        assert reused.value.status_code == 409
+        assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+    # 整批原样重发：已录的重放，失败的照常再试、仍报自己的错
+    again = submit([good, unused])
+    assert again.items[0].replayed is True and again.items[0].entry is not None
+    assert again.items[0].entry.id == entry_id
+    assert again.items[1].error_code == service.ERR_SCOPE_UNUSED
+    # 金额写法不同（4 和 4.0000）不算内容变了
+    same = submit([good.model_copy(update={"purchase_cny": Decimal("4.0000")}), unused])
+    assert same.items[0].replayed is True
+
+    # 换新编号：不拦，走逐条校验（这个范围已有录入，报已存在）
+    fresh = submit([good], key="batch-r2")
+    assert fresh.items[0].error_code == service.ERR_ENTRY_EXISTS
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
 
 
 def test_single_entry_replay_needs_same_content(session: Session) -> None:
