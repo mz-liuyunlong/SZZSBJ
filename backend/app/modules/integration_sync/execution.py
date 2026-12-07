@@ -134,12 +134,10 @@ class SyncRunExecutionService:
         if interface is None:
             self._fail(run, "SYNC_INTERFACE_NOT_FOUND")
             return
-        if (
+        is_feishu = (
             run.provider == FINANCE_APPROVAL_PROVIDER
             and interface.handler_key == FeishuFinanceApprovalSyncHandler.handler_key
-        ):
-            FeishuFinanceApprovalSyncHandler(self.session).execute(run, interface)
-            return
+        )
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
         is_woo = (
@@ -197,22 +195,18 @@ class SyncRunExecutionService:
             return
 
         purchase_handler = PMC_PURCHASE_HANDLERS.get(run.interface_key)
-        if (
+        is_purchase = (
             run.provider == "lingxing"
             and purchase_handler is not None
             and interface.handler_key == purchase_handler.handler_key
-        ):
-            purchase_handler(self.session).execute(run, interface)
-            return
+        )
 
         domestic_handler = PMC_DOMESTIC_HANDLERS.get(run.interface_key)
-        if (
+        is_domestic = (
             run.provider == "lingxing"
             and domestic_handler is not None
             and interface.handler_key == domestic_handler.handler_key
-        ):
-            domestic_handler(self.session).execute(run, interface)
-            return
+        )
 
         is_productinfo = (
             run.provider == "lingxing"
@@ -323,6 +317,28 @@ class SyncRunExecutionService:
             return
 
         try:
+            # All task-center handlers share the durable lease and failure boundary.
+            if is_feishu:
+                FeishuFinanceApprovalSyncHandler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run_id),
+                    commit_guard=lambda: self._guard_managed_commit(run_id),
+                ).execute(run, interface)
+                return
+            if is_purchase and purchase_handler is not None:
+                purchase_handler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run_id),
+                    commit_guard=lambda: self._guard_managed_commit(run_id),
+                ).execute(run, interface)
+                return
+            if is_domestic and domestic_handler is not None:
+                domestic_handler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run_id),
+                    commit_guard=lambda: self._guard_managed_commit(run_id),
+                ).execute(run, interface)
+                return
             if is_woo:
                 from app.modules.woocommerce_products.task_center import execute_woo
 
@@ -435,10 +451,22 @@ class SyncRunExecutionService:
                 self._fail(recovered, "SYNC_EXECUTION_FAILED")
             raise
         finally:
-            current_lock = self.repository.get_lock_for_run(run_id)
-            if current_lock is not None:
-                self.repository.delete_lock(current_lock)
-                self.session.commit()
+            # A nonterminal return must not orphan its run. If status persistence
+            # fails, retain the lease for the recovery sweep.
+            try:
+                if run.status == "running":
+                    self.session.rollback()
+                    recovered = self.repository.get_run_for_update(run_id)
+                    if recovered is not None and recovered.status == "running":
+                        self._fail(recovered, "SYNC_HANDLER_NON_TERMINAL")
+                if run.status in {"succeeded", "failed", "canceled"}:
+                    current_lock = self.repository.get_lock_for_run(run_id)
+                    if current_lock is not None:
+                        self.repository.delete_lock(current_lock)
+                        self.session.commit()
+            except Exception:
+                self.session.rollback()
+                raise
 
     def _queue_product_info_child_run(
         self,
@@ -1121,10 +1149,30 @@ class SyncRunExecutionService:
         finally:
             heartbeat_session.close()
 
+    def _guard_managed_commit(self, run_id: UUID) -> None:
+        """Fence managed business commits against concurrent lease recovery."""
+        with self.session.no_autoflush:
+            lock = self.repository.get_lock_for_run_for_update(run_id)
+        if lock is None:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+        now = utc_now()
+        lock.heartbeat_at = now
+        lock.expires_at = now + LOCK_LEASE_DURATION
+        # The caller owns the transaction; never commit business changes here.
+
     def _fail(self, run: IntegrationSyncRun, error_code: str) -> None:
         from_status = run.status
+        now = utc_now()
+        if from_status == "running":
+            work_items = self.repository.list_running_work_items_for_update(run.id)
+            for work in work_items:
+                work.status = "failed"
+                work.finished_at = now
+                work.error_code = error_code
+                work.error_message = "同步执行失败"
+            run.work_items_failed += len(work_items)
         run.status = "failed"
-        run.finished_at = utc_now()
+        run.finished_at = now
         run.error_code = error_code
         run.error_message = "同步执行失败"
         self._event(run.id, from_status, "failed", error_code)

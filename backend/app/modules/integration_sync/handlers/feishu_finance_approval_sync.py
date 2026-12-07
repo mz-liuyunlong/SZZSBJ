@@ -115,10 +115,15 @@ class FeishuFinanceApprovalSyncHandler:
         *,
         client: FeishuApprovalClient | None = None,
         yc_client: FeishuApprovalClient | None = None,
+        heartbeat: Callable[[], None] | None = None,
+        commit_guard: Callable[[], None] | None = None,
     ) -> None:
         self.session = session
         self.repository = IntegrationSyncRepository(session)
         self._client = client
+        # Explicit standalone runners retain their existing contract.
+        self._heartbeat = heartbeat or (lambda: None)
+        self._commit_guard = commit_guard or (lambda: None)
         self._yc_client = yc_client
         self._names: dict[str, str] = {}
         self._names_off = False
@@ -154,8 +159,10 @@ class FeishuFinanceApprovalSyncHandler:
             return self._fail(run, None, error.code)
         try:
             try:
-                run.status = "running"
-                run.started_at = utc_now()
+                if run.status != "running":
+                    run.status = "running"
+                    run.started_at = utc_now()
+                self._commit_guard()
                 self.session.commit()
             except IntegrityError:
                 self.session.rollback()
@@ -210,6 +217,7 @@ class FeishuFinanceApprovalSyncHandler:
         for org, codes, client in orgs:
             for kind, code in codes.items():
                 for slice_no, (start_ms, end_ms) in enumerate(month_slices(start, end)):
+                    self._heartbeat()
                     ordinal += 1
                     failed = self._run_slice(
                         run, result, client, org, kind, code, ordinal, slice_no, start_ms, end_ms
@@ -217,6 +225,7 @@ class FeishuFinanceApprovalSyncHandler:
                     if failed is not None:
                         return failed
         try:
+            self._commit_guard()
             matched = ApprovalService(self.session).auto_match(request_id=str(run.id))
         except Exception:
             self.session.rollback()
@@ -226,6 +235,7 @@ class FeishuFinanceApprovalSyncHandler:
         run.status = result.status = "succeeded"
         run.finished_at = utc_now()
         run.error_message = f"listed={result.listed} written={result.written} auto={matched}"
+        self._commit_guard()
         self.session.commit()
         logger.info(
             "finance_approval_sync_succeeded run_id=%s listed=%s written=%s auto=%s",
@@ -250,6 +260,7 @@ class FeishuFinanceApprovalSyncHandler:
         end_ms: int,
     ) -> FinanceApprovalSyncResult | None:
         """拉一段；失败返回失败结果（整个任务停），成功返回 None。"""
+        self._commit_guard()
         work = self._start_work(run, ordinal, org, kind, slice_no, start_ms, end_ms)
         try:
             listed, written = self._sync_slice(run, client, org, kind, code, start_ms, end_ms)
@@ -274,6 +285,7 @@ class FeishuFinanceApprovalSyncHandler:
         run.work_items_succeeded += 1
         run.records_seen += listed
         run.records_written += written
+        self._commit_guard()
         self.session.commit()
         return None
 
@@ -306,6 +318,7 @@ class FeishuFinanceApprovalSyncHandler:
         )
         self.repository.add_work_items([work])
         run.work_items_total += 1
+        self._commit_guard()
         self.session.commit()
         return work
 
@@ -322,6 +335,7 @@ class FeishuFinanceApprovalSyncHandler:
         codes: list[str] = []
         token = ""
         for _ in range(SPEC.default_max_pages):
+            self._heartbeat()
             page = client.list_instances(
                 approval_code=code,
                 start_ms=start_ms,
@@ -342,6 +356,7 @@ class FeishuFinanceApprovalSyncHandler:
         for instance_code in codes:
             if instance_code in settled:
                 continue
+            self._heartbeat()
             detail = client.get_instance(instance_code)
             # 主公司的姓名不在这里定：读取时按员工表现查，员工表以后补了人，老单子也能显示名字。
             # 第二家公司的人不在员工表里，这里从它的通讯录查一次，存在这张单上。
@@ -369,6 +384,7 @@ class FeishuFinanceApprovalSyncHandler:
         for user_id in sorted(people):
             if user_id not in self._names and lookup is not None and not self._names_off:
                 try:
+                    self._heartbeat()
                     self._names[user_id] = lookup(user_id)
                 except FeishuApprovalError as error:
                     if NAME_LOOKUP_FATAL.search(error.code):
@@ -470,6 +486,7 @@ class FeishuFinanceApprovalSyncHandler:
         run.error_code = code
         run.error_message = "Finance approval sync failed"
         run.finished_at = now
+        self._commit_guard()
         self.session.commit()
         logger.warning("finance_approval_sync_failed run_id=%s error_code=%s", run.id, code)
         return FinanceApprovalSyncResult(run_id=run.id, status="failed")
