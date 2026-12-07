@@ -1,4 +1,4 @@
-# WFS 店铺设置 API（C1，迁移 0112）
+# WFS 店铺设置 API（C1，迁移 0113）
 
 2026-12-08。来源：`PRPs/pmc-wfs-creation.md`、`docs/data-sources/decisions/pmc-wfs-store-settings-decision.md`。复用统一 `SuccessEnvelope`。不调领星、不调 Walmart。
 

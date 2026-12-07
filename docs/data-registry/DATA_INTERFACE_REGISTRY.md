@@ -1,13 +1,13 @@
 # Data Interface Registry
 
-## 2026-12-08 WFS 店铺设置（C1，迁移 0112）
+## 2026-12-08 WFS 店铺设置（C1，迁移 0113）
 
 PRP：`PRPs/pmc-wfs-creation.md`（Rocky 2026-12-08 确认）；数据源决策：`docs/data-sources/decisions/pmc-wfs-store-settings-decision.md`（READY，无外部接口）；API：`docs/api/pmc-wfs-store-settings-api.md`；SOP：`docs/sop/pmc-wfs-store-settings.md`。
 
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
-| `ref_wfs_store_creation_defaults`（迁移 0112） | NEW_SYSTEM_OWNED；每来源账号 × 店铺一行，`store_id = '*'` 为全部店铺通用；迁移不写数据 | candidate |
-| `evt_wfs_settings_changes`（0112） | NEW_SYSTEM_OWNED，只追加；每次保存的改前 / 改后 / 原因 / 操作人 | candidate |
+| `ref_wfs_store_creation_defaults`（迁移 0113） | NEW_SYSTEM_OWNED；每来源账号 × 店铺一行，`store_id = '*'` 为全部店铺通用；迁移不写数据 | candidate |
+| `evt_wfs_settings_changes`（0113） | NEW_SYSTEM_OWNED，只追加；每次保存的改前 / 改后 / 原因 / 操作人 | candidate |
 | `GET /api/pmc/wfs/store-settings`、`PUT /api/pmc/wfs/store-settings/{store_id}` | 查看 `page:pmc:wfs-store-settings:view`；保存另需 `action:pmc:wfs-store-settings:manage`（只登记不授权）；店铺读 `dim_lingxing_stores`，按来源账号和店铺数据范围过滤 | candidate |
 | 前端：PMC 设置 › WFS 店铺设置 `/pmc/settings/wfs/stores`（`pmc_wfs_store_settings`，status testing） | `frontend/src/pages/pmc/wfs/`；React Query + backendRequest | candidate |
 

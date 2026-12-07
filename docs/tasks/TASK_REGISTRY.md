@@ -91,5 +91,5 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | 内容 | 状态 | 分支 | PR | Merge / 说明 | Explicitly not implemented |
 |---|---|---|---|---|---|---|
-| pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0112） | in_progress | `pmc/wfs-c1-store-settings` | TBD | 基于 main f522075e | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
+| pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0113） | in_review | `pmc/wfs-c1-store-settings` | #402 | 基于 main f4a57937 | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
 | pmc-wfs-c2-20261208 | 待创建货件（确认创建直接发 Walmart、回查、箱唛、满 3 天标红） | planned | TBD | TBD | 接 C1 | 「已发货」状态、本机模拟器、换店铺 / 换商品、探测 |

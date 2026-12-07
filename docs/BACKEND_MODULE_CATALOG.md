@@ -423,4 +423,4 @@ Module：既有pmc_domestic的独立入库模型（非收货行），inbound_rou
 
 ## PMC WFS（pmc_wfs，2026-12-08 起）
 
-Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0112）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2 待创建货件后续加入本模块。PRP：`PRPs/pmc-wfs-creation.md`。
+Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2 待创建货件后续加入本模块。PRP：`PRPs/pmc-wfs-creation.md`。

@@ -1,4 +1,4 @@
-"""WFS 店铺设置（Rocky 2026-12-08，迁移 0112）。
+"""WFS 店铺设置（Rocky 2026-12-08，迁移 0113）。
 
 Unit tests run everywhere; database tests need the disposable domestic_chain_ci cluster
 (DOMESTIC_CHAIN_DB_TESTS=1; the CI "Domestic chain" job), never the dev or production database.
@@ -49,10 +49,10 @@ MIGRATION = (
     Path(__file__).resolve().parents[3]
     / "alembic"
     / "versions"
-    / "20261208_0112_wfs_store_settings.py"
+    / "20261208_0113_wfs_store_settings.py"
 )
-HEAD_0112 = "20261208_0112_wfs_store_settings"
-BEFORE_0112 = "20261207_0111_review_action_comment_only_for_reject"
+HEAD_0113 = "20261208_0113_wfs_store_settings"
+BEFORE_0113 = "20261207_0112_settlement_order_lines_purchase_order_no"
 TABLES = ("ref_wfs_store_creation_defaults", "evt_wfs_settings_changes")
 ADDRESS = {
     "address_line1": "100 Test Way",
@@ -63,7 +63,7 @@ ADDRESS = {
 
 
 def _migration():
-    spec = importlib.util.spec_from_file_location("wfs_store_settings_0112", MIGRATION)
+    spec = importlib.util.spec_from_file_location("wfs_store_settings_0113", MIGRATION)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -191,9 +191,9 @@ def _account():
     return "wfs-store-fixture-" + uuid4().hex
 
 
-def test_migration_0112_matches_orm(wfs_engine):
+def test_migration_0113_matches_orm(wfs_engine):
     register_productlist_sync_models()
-    orm = f"wfs_orm0112_{uuid4().hex[:12]}"
+    orm = f"wfs_orm0113_{uuid4().hex[:12]}"
     try:
         with wfs_engine.begin() as c:
             c.execute(text(f'CREATE SCHEMA "{orm}"'))
@@ -210,7 +210,7 @@ def test_migration_0112_matches_orm(wfs_engine):
                 assert count == 1
     finally:
         with wfs_engine.begin() as c:
-            assert orm.startswith("wfs_orm0112_")
+            assert orm.startswith("wfs_orm0113_")
             c.execute(text(f'DROP SCHEMA IF EXISTS "{orm}" CASCADE'))
 
 
@@ -333,11 +333,11 @@ def test_routes_need_view_and_manage(db, monkeypatch):
 
 
 @pytest.mark.parametrize("table", TABLES)
-def test_downgrade_0112_refuses_when_rows_were_written(table):
+def test_downgrade_0113_refuses_when_rows_were_written(table):
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
-    database = create_database(url, f"wfs0112_{table[:6]}")
+    database = create_database(url, f"wfs0113_{table[:6]}")
     try:
-        upgraded = _alembic(url, database, HEAD_0112)
+        upgraded = _alembic(url, database, HEAD_0113)
         assert upgraded.returncode == 0, upgraded.stderr
         engine = sa.create_engine(url.set(database=database), hide_parameters=True)
         try:
@@ -362,23 +362,23 @@ def test_downgrade_0112_refuses_when_rows_were_written(table):
                     )
         finally:
             engine.dispose()
-        refused = _alembic(url, database, BEFORE_0112, command="downgrade")
+        refused = _alembic(url, database, BEFORE_0113, command="downgrade")
         assert refused.returncode != 0
-        assert "written after 0111; refusing to drop" in refused.stderr, refused.stderr
-        assert _version(url, database) == [HEAD_0112]
+        assert "written after 0112; refusing to drop" in refused.stderr, refused.stderr
+        assert _version(url, database) == [HEAD_0113]
     finally:
         drop_database(url, database)
 
 
-def test_downgrade_0112_on_untouched_database_succeeds_and_upgrades_again():
+def test_downgrade_0113_on_untouched_database_succeeds_and_upgrades_again():
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
-    database = create_database(url, "wfs0112_clean")
+    database = create_database(url, "wfs0113_clean")
     try:
-        upgraded = _alembic(url, database, HEAD_0112)
+        upgraded = _alembic(url, database, HEAD_0113)
         assert upgraded.returncode == 0, upgraded.stderr
-        downgraded = _alembic(url, database, BEFORE_0112, command="downgrade")
+        downgraded = _alembic(url, database, BEFORE_0113, command="downgrade")
         assert downgraded.returncode == 0, downgraded.stderr
-        assert _version(url, database) == [BEFORE_0112]
+        assert _version(url, database) == [BEFORE_0113]
         engine = sa.create_engine(url.set(database=database), hide_parameters=True)
         try:
             with engine.connect() as c:
@@ -392,8 +392,8 @@ def test_downgrade_0112_on_untouched_database_succeeds_and_upgrades_again():
                     assert count == 0
         finally:
             engine.dispose()
-        again = _alembic(url, database, HEAD_0112)
+        again = _alembic(url, database, HEAD_0113)
         assert again.returncode == 0, again.stderr
-        assert _version(url, database) == [HEAD_0112]
+        assert _version(url, database) == [HEAD_0113]
     finally:
         drop_database(url, database)

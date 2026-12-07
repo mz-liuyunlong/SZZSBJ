@@ -20,8 +20,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from alembic import op
 
-revision = "20261208_0112_wfs_store_settings"
-down_revision = "20261207_0111_review_action_comment_only_for_reject"
+revision = "20261208_0113_wfs_store_settings"
+down_revision = "20261207_0112_settlement_order_lines_purchase_order_no"
 branch_labels = None
 depends_on = None
 
@@ -51,7 +51,7 @@ PERMISSIONS = (
         "action",
         "manage",
         "维护 WFS 店铺设置",
-        "WFS 店铺设置：修改「全部店铺通用」和各店铺的建货件默认值",
+        "WFS 店铺设置：修改「全部店铺通用」和各店铺的建货件默认值（不含待创建货件页）",
         10,
     ),
 )
@@ -135,7 +135,7 @@ def downgrade() -> None:
     bind = op.get_bind()
     for table in (DEFAULTS, CHANGES):
         if bind.execute(text(f"SELECT EXISTS (SELECT 1 FROM {table})")).scalar():
-            raise RuntimeError(f"{table} has rows written after 0111; refusing to drop them")
+            raise RuntimeError(f"{table} has rows written after 0112; refusing to drop them")
     for key, *_ in PERMISSIONS:
         bind.execute(
             text(

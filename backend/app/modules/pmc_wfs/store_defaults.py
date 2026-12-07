@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.api import ApiError, ErrorCode
 from app.modules.data_pages.models import LingxingStoreDimension as Store
-from app.modules.pmc_domestic.packing_service import require_writable_database
+from app.modules.pmc_domestic.packing_service import conflict, require_writable_database
 from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_wfs.store_defaults_models import (
     COMMON_STORE,
@@ -168,7 +168,8 @@ class StoreDefaultsService:
                 raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
             account, _ = stores[store_id]
         values = cmd.model_dump(mode="json", exclude={"reason", "source_account_ref"})
-        row = self.s.get(WfsStoreCreationDefaults, (account, store_id))
+        # Lock an existing row so two people saving the same store keep a true before / after.
+        row = self.s.get(WfsStoreCreationDefaults, (account, store_id), with_for_update=True)
         before = None
         if row is None:
             self.s.add(
@@ -196,9 +197,7 @@ class StoreDefaultsService:
         except IntegrityError:
             # 两个人同时第一次保存同一家店：后到的那次让他刷新再改。
             self.s.rollback()
-            raise ApiError(
-                code=ErrorCode.INVALID_REQUEST, status_code=409, details={"reason": "CHANGED"}
-            ) from None
+            conflict("CHANGED")
         listed = self.list()
         if store_id == COMMON_STORE:
             return next(r for r in listed.common if r.source_account_ref == account)
@@ -212,10 +211,6 @@ class StoreDefaultsService:
                 raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
             return requested
         if len(accounts) != 1:
-            raise ApiError(
-                code=ErrorCode.INVALID_REQUEST,
-                status_code=409,
-                message="当前账号能看到多个来源账号，请指明「全部店铺通用」属于哪一个",
-                details={"reason": "ACCOUNT_REQUIRED"},
-            )
+            # 当前账号能看到多个来源账号，要指明「全部店铺通用」属于哪一个。
+            conflict("ACCOUNT_REQUIRED")
         return accounts[0]
