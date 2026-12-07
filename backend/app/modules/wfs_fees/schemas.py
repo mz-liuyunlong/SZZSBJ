@@ -27,6 +27,9 @@ class WfsFeeLineRead(BaseModel):
     report_date: date | None
     bill_match: str
     po_number: str
+    # 客户订单号：按 店铺 + PO 号 从账单明细（没有再从领星订单明细）反查；入库类的货件号对不上为空
+    # （Rocky 2026-12-07：财务有订单维度的页面都要两个单号）
+    customer_order_no: str | None = None
     partner_id: str
     gtin: str
     item_id: str

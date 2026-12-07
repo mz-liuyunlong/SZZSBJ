@@ -233,6 +233,8 @@ class ComputedLine:
     last_leg_cny: Decimal | None = None
     cost_total_cny: Decimal | None = None
     cost_total_usd: Decimal | None = None
+    # 采购订单号（PO 号）只是展示 / 搜索用，不进内容摘要：有没有它不算「内容变了」
+    purchase_order_no: str | None = None
     fx_rate: Decimal | None = None
     fx_month: date | None = None
     fx_status: str = "missing"
@@ -561,6 +563,7 @@ def compute_line(
         fulfillment_type=fulfillment,
         platform_order_no=group.order_no,
         order_line_no=group.line_no,
+        purchase_order_no=group.purchase_order_no,
         gtin=group.gtin,
         item_id=lookups.listing_item_id(store_sku),
         sku=lookups.local_sku_for_item(store_sku),

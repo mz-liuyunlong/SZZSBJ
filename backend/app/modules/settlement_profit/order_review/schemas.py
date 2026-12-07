@@ -81,6 +81,8 @@ class LineRead(BaseModel):
     fulfillment_type: str
     platform_order_no: str
     order_line_no: str
+    # 采购订单号（沃尔玛 PO 号）；platform_order_no 是客户订单号（Rocky 2026-12-07：两个号都要显示）
+    purchase_order_no: str | None
     gtin: str | None
     item_id: str | None
     sku: str | None

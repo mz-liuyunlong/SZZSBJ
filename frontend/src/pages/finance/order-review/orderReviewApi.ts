@@ -33,7 +33,7 @@ export interface ApiCostSource {
 }
 export interface ApiLine {
   id: string; review_id: string; store_id: string; period_key: string; bill_month: string; line_key: string;
-  line_kind: LineKind; fulfillment_type: "wfs" | "seller"; platform_order_no: string; order_line_no: string;
+  line_kind: LineKind; fulfillment_type: "wfs" | "seller"; platform_order_no: string; order_line_no: string; purchase_order_no: string | null;
   gtin: string | null; item_id: string | null; sku: string | null; msku: string | null; owner_id: string | null;
   posted_date: string | null; order_date: string | null; quantity: string; transaction_types: string[];
   sales: ApiMoney; refund: ApiMoney; promotion: ApiMoney; commission: ApiMoney; return_fee: ApiMoney;
@@ -80,7 +80,7 @@ export const SOURCE_FILTER_TEXT: Record<SourceKind, string> = {
   shipment: "发货单", entry: "已录入", fixed_value: "固定值", last_received: "最近签收", missing: "无来源",
 };
 export const HAS_SOURCE_TEXT: Record<"yes" | "no", string> = { yes: "有源单", no: "无源单" };
-export const SEARCH_FIELD_TEXT: Record<SearchField, string> = { order_no: "订单号", item_id: "ItemID", msku: "MSKU", sku: "SKU", document_no: "单据号" };
+export const SEARCH_FIELD_TEXT: Record<SearchField, string> = { order_no: "订单号（客户 / 采购）", item_id: "ItemID", msku: "MSKU", sku: "SKU", document_no: "单据号" };
 /** 一次最多搜多少个值（批量搜索走 POST 请求体，后端同一上限） */
 export const SEARCH_MAX = 1000;
 
