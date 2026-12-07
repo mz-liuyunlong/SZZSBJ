@@ -754,8 +754,9 @@ class SettlementReviewAction(_Actor, Base):
         CheckConstraint(_in("target_kind", REVIEW_TARGETS), name="target_kind"),
         CheckConstraint(_in("stage", REVIEW_STAGES), name="stage"),
         CheckConstraint(_in("decision", REVIEW_DECISIONS), name="decision"),
+        # 只有退回必须填备注；通过、撤销可不填（Rocky 2026-12-03，0111 改）
         CheckConstraint(
-            "decision = 'pass' OR coalesce(comment, '') <> ''", name="reject_needs_comment"
+            "decision <> 'reject' OR coalesce(comment, '') <> ''", name="reject_needs_comment"
         ),
     )
 

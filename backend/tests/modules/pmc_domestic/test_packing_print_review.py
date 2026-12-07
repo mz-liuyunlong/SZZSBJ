@@ -126,6 +126,7 @@ def test_migration_0110_matches_orm(fee_engine):  # noqa: F811
             c.execute(text(f'DROP SCHEMA IF EXISTS "{orm}" CASCADE'))
 
 
+# 升到 0110 为止测它的回滚（之后的迁移不归这个测试管；0111 起 head 不再是 0110）
 HEAD_0110 = "20261204_0110_domestic_packing_print_review"
 BEFORE_0110 = "20261204_0109_domestic_bags_per_box_limit"
 
@@ -177,7 +178,7 @@ def test_downgrade_0110_refuses_when_rows_were_written(kind, monkeypatch):
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
     database = create_database(url, f"packing_0110_{kind}")
     try:
-        upgraded = _alembic(url, database, "head")
+        upgraded = _alembic(url, database, HEAD_0110)
         assert upgraded.returncode == 0, upgraded.stderr
         assert _version(url, database) == [HEAD_0110]
         monkeypatch.setattr(packing_service, "database_write_allowed", lambda env, url: True)
@@ -210,7 +211,7 @@ def test_downgrade_0110_on_untouched_database_succeeds_and_upgrades_again():
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
     database = create_database(url, "packing_0110_clean")
     try:
-        upgraded = _alembic(url, database, "head")
+        upgraded = _alembic(url, database, HEAD_0110)
         assert upgraded.returncode == 0, upgraded.stderr
         downgraded = _alembic(url, database, BEFORE_0110, command="downgrade")
         assert downgraded.returncode == 0, downgraded.stderr
@@ -227,7 +228,7 @@ def test_downgrade_0110_on_untouched_database_succeeds_and_upgrades_again():
                 assert "source" not in columns and "created_from_order_id" not in columns
         finally:
             engine.dispose()
-        again = _alembic(url, database, "head")
+        again = _alembic(url, database, HEAD_0110)
         assert again.returncode == 0, again.stderr
         assert _version(url, database) == [HEAD_0110]
     finally:
