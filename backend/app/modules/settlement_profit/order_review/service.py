@@ -872,8 +872,11 @@ def create_cost_entry(
         entry, lines = _prepare_cost_entry(
             session, payload, actor=actor, actor_role=actor_role, request_id=request_id, key=key
         )
-    except OrderReviewError:
-        session.rollback()
+    except OrderReviewError as exc:
+        # 只有写库撞唯一索引（flush 失败）才要回滚，和第三批之前一样；
+        # 校验不过时什么都没写，不回滚，免得把同一事务里调用方之前的改动一起撤掉
+        if isinstance(exc.__cause__, IntegrityError):
+            session.rollback()
         raise
     periods = _recalc_lines(session, lines)
     session.commit()

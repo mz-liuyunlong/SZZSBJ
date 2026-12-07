@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -883,7 +884,8 @@ def seed_order_item(
             "store": store_id,
             "source_order": f"103{order_no[-15:]}",
             "line": f"{order_no}-{ordinal}",
-            "line_hash": f"{ordinal:064x}",
+            # 唯一键是 账号 + 领星单号 + 行摘要：不同店同一订单号也要各是各的行
+            "line_hash": hashlib.sha256(f"{store_id}|{order_no}|{ordinal}".encode()).hexdigest(),
             "identity": f"{uuid4().int:064x}",
             "ordinal": ordinal,
             "order_no": order_no,
