@@ -1,0 +1,253 @@
+"""Committed multi-connection lifecycle checks; no external provider calls."""
+
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import get_settings
+from app.modules.finance_cashflow.models import FinanceCashApproval
+from app.modules.integration_sync import execution
+from app.modules.integration_sync.execution import SyncRunExecutionService
+from app.modules.integration_sync.execution_registry import DISPATCH_RESERVATION_SECONDS
+from app.modules.integration_sync.models import (
+    IntegrationInterface,
+    IntegrationSyncConfig,
+    IntegrationSyncLock,
+    IntegrationSyncRun,
+    IntegrationSyncRunEvent,
+    IntegrationSyncRunWorkItem,
+)
+from app.modules.integration_sync.product_info_runner import ProductInfoOneTimeRunError
+from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.integration_sync.scheduler import IntegrationSchedulerService
+from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
+from tests.db.test_domestic_chain_postgresql import _alembic
+from tests.modules.finance_cashflow.test_approvals_postgresql import (
+    PAYMENT_CODE,
+    SERIAL,
+    TEST_CODES,
+    FakeClient,
+    detail,
+    handler_module,
+    make_run,
+)
+
+@pytest.fixture
+def lifecycle_engine() -> Iterator[sa.Engine]:
+    url = admin_url()
+    database = create_database(url, "sync_lifecycle")
+    engine = None
+    try:
+        upgraded = _alembic(url, database, "head")
+        assert upgraded.returncode == 0, upgraded.stderr
+        engine = sa.create_engine(url.set(database=database), hide_parameters=True)
+        yield engine
+    finally:
+        if engine is not None:
+            engine.dispose()
+        drop_database(url, database)
+
+
+def _seed_run(
+    session: Session, *, provider: str = "lingxing", key: str = "purchaseOrderList"
+) -> UUID:
+    interface = session.scalar(
+        sa.select(IntegrationInterface).where(
+            IntegrationInterface.provider == provider,
+            IntegrationInterface.interface_key == key,
+        )
+    )
+    if interface is None:
+        interface = IntegrationInterface(
+            provider=provider,
+            interface_key=key,
+            display_name="Synthetic",
+            method="POST",
+            endpoint_path="/synthetic/" + uuid4().hex,
+            request_kind="offset_page",
+            handler_key="synthetic",
+            contract_version="synthetic",
+            outbound_enabled=True,
+        )
+        session.add(interface)
+        session.flush()
+    config = IntegrationSyncConfig(
+        interface_id=interface.id,
+        source_account_ref="synthetic-" + uuid4().hex,
+        is_enabled=True,
+        schedule_enabled=True,
+        schedule_cron="0 * * * *",
+        schedule_timezone="UTC",
+        next_run_at=datetime.now(UTC) - timedelta(hours=1),
+    )
+    session.add(config)
+    session.flush()
+    run = IntegrationSyncRun(
+        config_id=config.id,
+        interface_id=interface.id,
+        provider=provider,
+        interface_key=key,
+        source_account_ref=config.source_account_ref,
+        trigger_type="manual",
+        status="queued",
+        idempotency_key=uuid4().hex,
+        queued_at=datetime.now(UTC) - timedelta(hours=1),
+    )
+    session.add(run)
+    session.commit()
+    return run.id
+
+
+def _running(session: Session, run_id: UUID, *, lease: bool, evidence: bool) -> None:
+    run = session.get(IntegrationSyncRun, run_id)
+    assert run is not None
+    started = datetime.now(UTC) - timedelta(minutes=20)
+    run.status = "running"
+    run.started_at = started
+    run.work_items_total = 1
+    session.add(
+        IntegrationSyncRunWorkItem(
+            run_id=run_id,
+            ordinal=1,
+            request_kind="offset_page",
+            status="running",
+            attempt_count=1,
+            request_safe_params={},
+            offset_value=0,
+            length_value=1,
+            started_at=started,
+        )
+    )
+    if evidence:
+        session.add(
+            IntegrationSyncRunEvent(
+                run_id=run_id,
+                sequence_no=1,
+                event_type="state_transition",
+                from_status="queued",
+                to_status="running",
+                message_code="SYNC_RUN_STARTED",
+                actor_ref="worker",
+                occurred_at=started,
+            )
+        )
+    if lease:
+        session.add(
+            IntegrationSyncLock(
+                provider=run.provider,
+                interface_key=run.interface_key,
+                run_id=run_id,
+                lock_token_hash="a" * 64,
+                acquired_at=started,
+                heartbeat_at=started,
+                expires_at=started + timedelta(minutes=5),
+            )
+        )
+    session.commit()
+
+
+def test_dispatch_reservation_serializes_and_expires(lifecycle_engine: sa.Engine) -> None:
+    now = datetime.now(UTC)
+    with Session(lifecycle_engine) as first, Session(lifecycle_engine) as second:
+        run_id = _seed_run(first)
+        original = IntegrationSyncRepository(first)
+        other = IntegrationSyncRepository(second)
+        assert original.reserve_dispatch(run_id, now) is not None
+        assert other.reserve_dispatch(run_id, now) is None
+        second.rollback()
+        first.commit()
+        assert other.reserve_dispatch(run_id, now) is None
+        second.rollback()
+        assert run_id not in other.list_recoverable_queued_run_ids(now, limit=100)
+        second.rollback()
+        future = now + timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 1)
+        assert other.reserve_dispatch(run_id, future) is not None
+        second.rollback()
+
+
+def test_due_config_waits_for_queued_and_running_runs(lifecycle_engine: sa.Engine) -> None:
+    now = datetime.now(UTC)
+    with Session(lifecycle_engine) as session:
+        run_id = _seed_run(session)
+        run = session.get(IntegrationSyncRun, run_id)
+        assert run is not None and run.config_id is not None
+        config_id = run.config_id
+        repository = IntegrationSyncRepository(session)
+        assert config_id not in {c.id for c in repository.list_due_configs(now, limit=100)}
+        run.status = "running"
+        run.started_at = now
+        session.commit()
+        assert config_id not in {c.id for c in repository.list_due_configs(now, limit=100)}
+        run.status = "succeeded"
+        run.finished_at = now
+        session.commit()
+        assert config_id in {c.id for c in repository.list_due_configs(now, limit=100)}
+
+
+def test_busy_run_is_not_recovered_until_transaction_releases(
+    lifecycle_engine: sa.Engine,
+) -> None:
+    with Session(lifecycle_engine) as first, Session(lifecycle_engine) as second:
+        run_id = _seed_run(first)
+        _running(first, run_id, lease=True, evidence=True)
+        assert IntegrationSyncRepository(first).get_run_for_update(run_id) is not None
+        second.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+        assert run_id not in IntegrationSchedulerService(second).recover_expired_runs()
+        busy = first.get(IntegrationSyncRun, run_id)
+        assert busy is not None and busy.status == "running"
+        first.rollback()
+        assert run_id in IntegrationSchedulerService(second).recover_expired_runs()
+        first.expire_all()
+        saved = first.get(IntegrationSyncRun, run_id)
+        assert saved is not None and saved.status == "failed"
+        assert saved.work_items_failed == 1
+        assert saved.error_code == "SYNC_LOCK_LEASE_EXPIRED"
+        assert IntegrationSyncRepository(first).get_lock_for_run(run_id) is None
+        with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+            SyncRunExecutionService(first)._guard_managed_commit(run_id)
+
+
+def test_only_managed_unleased_orphans_are_recovered(lifecycle_engine: sa.Engine) -> None:
+    with Session(lifecycle_engine) as session:
+        managed = _seed_run(session, key="purchaseOrderList")
+        _running(session, managed, lease=False, evidence=True)
+        legacy = _seed_run(session, key="domesticBatchDetailList")
+        _running(session, legacy, lease=False, evidence=False)
+        recovered = IntegrationSchedulerService(session).recover_expired_runs()
+        assert managed in recovered and legacy not in recovered
+        session.expire_all()
+        old = session.get(IntegrationSyncRun, legacy)
+        fixed = session.get(IntegrationSyncRun, managed)
+        assert old is not None and old.status == "running"
+        assert fixed is not None and fixed.error_code == "SYNC_LOCK_LEASE_MISSING"
+
+
+def test_feishu_real_handler_with_independent_committed_heartbeat(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = sessionmaker(lifecycle_engine)
+    monkeypatch.setenv("FINANCE_APPROVAL_CODES", TEST_CODES)
+    monkeypatch.setattr(execution, "get_session_factory", lambda: factory)
+    client = FakeClient({"inst1": (PAYMENT_CODE, detail())})
+    monkeypatch.setattr(handler_module, "client_factory", lambda: client)
+    get_settings.cache_clear()
+    try:
+        with factory() as session:
+            run = make_run(session)
+            session.commit()
+            run_id = run.id
+            SyncRunExecutionService(session).execute(run_id)
+        with factory() as observer:
+            saved = observer.get(IntegrationSyncRun, run_id)
+            assert saved is not None and saved.status == "succeeded", (
+                saved.error_code if saved is not None else None
+            )
+            assert saved.finished_at is not None
+            assert IntegrationSyncRepository(observer).get_lock_for_run(run_id) is None
+            assert observer.scalars(sa.select(FinanceCashApproval)).one().serial_number == SERIAL
+    finally:
+        get_settings.cache_clear()

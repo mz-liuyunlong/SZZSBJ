@@ -14,11 +14,11 @@
 
 ## 2. 新服务配置（部署负责人按实际路径填充后审核）
 
-新增专用 systemd 服务名建议为 `szzsbj-celery-sync-control.service`。以下为模板，尖括号字段必须替换为已核实的现有 release 信息，不是可直接安装的生产 unit：
+新增专用 systemd 服务名建议为 `integration-sync-control.service`。以下为模板，尖括号字段必须替换为已核实的现有 release 信息，不是可直接安装的生产 unit：
 
 ```ini
 [Unit]
-Description=SZZSBJ integration scheduler control worker
+Description=Integration scheduler control worker
 After=network-online.target
 Wants=network-online.target
 
@@ -37,7 +37,7 @@ TimeoutStopSec=120
 WantedBy=multi-user.target
 ```
 
-专用环境文件只增加 `SZZSBJ_SYNC_CONTROL_QUEUE_ENABLED=1`，不复制 secret。它必须在共享环境文件之后加载；环境文件权限沿用生产安全标准。Worker 启动时仅消费 `integration-control`，并发 1，不启动内嵌 Beat。
+专用环境文件只增加 `INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED=1`，不复制 secret。它必须在共享环境文件之后加载；环境文件权限沿用生产安全标准。Worker 启动时仅消费 `integration-control`，并发 1，不启动内嵌 Beat。
 保留原有业务 Worker 的队列与启动参数。先给专用 Worker 单独启用开关，原 Beat 仍按旧路径运行；禁止先切换 Beat 再创建消费者。不得在生产使用 uv run 安装或同步依赖。
 
 ## 3. 启动、只读消费者验证及切换
@@ -66,7 +66,7 @@ print("SYNC_CONTROL_WORKER_READY=YES")
 
 此外，对旧业务 Worker 执行同样的定向 active_queues 只读核对：与发版前队列集合相同，未消费 integration-control。若探针失败，不得切换。禁止用手动执行真实同步任务、purge、flushdb 作为健康探针。
 
-只有上述检查全部通过后，才给现有唯一 Beat 的独立环境配置增加 `SZZSBJ_SYNC_CONTROL_QUEUE_ENABLED=1`，并按批准的 release 切换流程重启 Beat。环境变量不得全局启用或覆盖其他 Worker 的参数。核对新 Beat 的实际加载配置：只有 `integration-sync-scheduler` 的 options.queue/routing_key 改成 integration-control，interval 仍为 60 秒，其余调度不变。生产部署时记录实际配置来源、unit 名称及结果，不记录密钥。
+只有上述检查全部通过后，才给现有唯一 Beat 的独立环境配置增加 `INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED=1`，并按批准的 release 切换流程重启 Beat。环境变量不得全局启用或覆盖其他 Worker 的参数。核对新 Beat 的实际加载配置：只有 `integration-sync-scheduler` 的 options.queue/routing_key 改成 integration-control，interval 仍为 60 秒，其余调度不变。生产部署时记录实际配置来源、unit 名称及结果，不记录密钥。
 
 ## 4. 发布后验收（必须全通过）
 
@@ -81,3 +81,7 @@ print("SYNC_CONTROL_WORKER_READY=YES")
 
 切换前失败：不改变现有 Beat 路由；处理专用 Worker 的错误后重新验证。
 切换后失败：按已审批的回滚流程先恢复 Beat 的旧路由配置，再重启唯一 Beat 并核对旧 integration 路由和原业务消费者，确保调度恢复；保留专用消费者至其在途工作安全完成，避免双 Beat 和未知任务中断。专用 Worker 停用必须确认没有活跃调度任务且不再收到新消息。不得清空 broker 或强制篡改 running 记录。紧急恢复共享调度仅是回滚，不满足本次最终交付，修复后必须重新启用独立调度并验收。
+
+## 6. 旧版本无租约任务处理
+
+新版本仅自动回收有过期租约或有持久 worker-start 事件且缺失租约的异常运行，保留原 ProductList 历史回收规则。旧版采购、国内仓、飞书可能没有这类证据；不能只按任务年龄将其判失败。发布前以只读查询列出旧 running 无租约记录及其分步状态，核对现有 worker active/reserved、独立补数进程、运行日志及已提交数据；记录明确的 run ID、负责人和停止证据。未能证明旧任务停止的，禁止修复该记录。任何一次性生产状态修复需单独审核、限定 run ID、保留审计及已成功分步，禁止批量盲改。发布验收须明确记录遗留任务是否已经处置，或由负责人接受未解决的阻塞。

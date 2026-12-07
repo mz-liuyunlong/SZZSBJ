@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, case, func, select, text, tuple_
+from sqlalchemy import Select, and_, case, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.modules.integration_sync.execution_registry import (
@@ -984,11 +984,28 @@ class IntegrationSyncRepository:
             self.session.scalars(
                 select(IntegrationSyncRun)
                 .where(
-                    IntegrationSyncRun.provider == "lingxing",
-                    IntegrationSyncRun.interface_key == "productList",
                     IntegrationSyncRun.status == "running",
                     IntegrationSyncRun.started_at.is_not(None),
                     IntegrationSyncRun.started_at <= started_before,
+                    or_(
+                        and_(
+                            IntegrationSyncRun.provider == "lingxing",
+                            IntegrationSyncRun.interface_key == "productList",
+                        ),
+                        and_(
+                            tuple_(
+                                IntegrationSyncRun.provider, IntegrationSyncRun.interface_key
+                            ).in_(list(RECOVERABLE_RUNS)),
+                            select(IntegrationSyncRunEvent.id)
+                            .where(
+                                IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
+                                IntegrationSyncRunEvent.event_type == "state_transition",
+                                IntegrationSyncRunEvent.message_code == "SYNC_RUN_STARTED",
+                                IntegrationSyncRunEvent.actor_ref == "worker",
+                            )
+                            .exists(),
+                        ),
+                    ),
                     ~select(IntegrationSyncLock.id)
                     .where(IntegrationSyncLock.run_id == IntegrationSyncRun.id)
                     .exists(),

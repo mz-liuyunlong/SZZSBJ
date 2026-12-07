@@ -167,7 +167,7 @@ def create_celery_app(
     )
     # Opt-in only after a dedicated consumer has been provisioned. Existing
     # queues and schedules stay intact on deployments without that consumer.
-    if _env_truthy(os.getenv("SZZSBJ_SYNC_CONTROL_QUEUE_ENABLED")):
+    if _env_truthy(os.getenv("INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED")):
         celery.conf.task_queues = (
             *celery.conf.task_queues,
             Queue(INTEGRATION_CONTROL_QUEUE, exchange, routing_key=INTEGRATION_CONTROL_QUEUE),

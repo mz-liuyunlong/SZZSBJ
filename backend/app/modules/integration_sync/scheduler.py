@@ -110,7 +110,7 @@ class IntegrationSchedulerService:
         limit: int = 100,
         now: datetime | None = None,
     ) -> list[UUID]:
-        """Fail expired leases and pre-lease ProductList orphan runs."""
+        """Fail expired leases and orphan runs with durable worker-start evidence."""
 
         if not 1 <= limit <= 100:
             raise ValueError("scheduler expired-run batch limit is invalid")

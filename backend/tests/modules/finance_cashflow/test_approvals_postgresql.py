@@ -321,8 +321,14 @@ def test_execution_service_routes_to_handler(session, monkeypatch):
     client = FakeClient({"inst1": (PAYMENT_CODE, detail())})
     monkeypatch.setattr(handler_module, "client_factory", lambda: client)
     run = make_run(session)
-    SyncRunExecutionService(session).execute(run.id)
-    assert run.status == "succeeded"
+    service = SyncRunExecutionService(session)
+    # This fixture intentionally keeps all writes inside an outer rollback-only
+    # transaction. A separate connection cannot see its uncommitted lease.
+    # The committed, independent heartbeat path is exercised by the lifecycle
+    # PostgreSQL suite in the dedicated domestic-chain CI database.
+    monkeypatch.setattr(service, "_heartbeat_data_pages_lock", service._guard_managed_commit)
+    service.execute(run.id)
+    assert run.status == "succeeded", run.error_code
     assert session.scalars(select(FinanceCashApproval)).one().serial_number == SERIAL
 
 
