@@ -92,6 +92,16 @@ export function scopesOf(line: ApiLine): Scope[] {
 
 // --------------------------------------------------------------------------- 第三批：批量 / 导入录成本
 
+/** 请求编号：这次要提交的内容（签名）和上次一样就沿用上次的编号，网络超时后再点后端能认出是重试；
+ * 内容变了才换新编号（#399 复审）。录成本抽屉、批量弹窗、导入抽屉共用；slot 用 useRef 存。 */
+export interface RequestKeySlot { current: { content: string; key: string } | null }
+export function requestKeyFor(slot: RequestKeySlot, content: string): string {
+  const previous = slot.current;
+  const key = previous && previous.content === content ? previous.key : crypto.randomUUID();
+  slot.current = { content, key };
+  return key;
+}
+
 /** 范围的单据键：类型 + 单号（同后端 scope_ref）。发货单号和出库单号刚好一样也是两张单据，不能合并 */
 export function scopeRefOf(s: { shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null }): string {
   if (s.shipping_list_code) return `shipping:${s.shipping_list_code}`;

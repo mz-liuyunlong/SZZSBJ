@@ -5,9 +5,9 @@
  * 撤销一条录入 → 受影响的行退回待审并重算。
  */
 import { Alert, Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Typography, message } from "antd";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LAST_LEG_NOTE_TEXT, errorText, getCostEntry, postCostEntry, revokeCostEntry, type ApiLine } from "./orderReviewApi";
-import { scopesOf } from "./orderReviewView";
+import { requestKeyFor, scopesOf, type RequestKeySlot } from "./orderReviewView";
 
 /** 已截单 / 已作废的出库单不计运费（与后端 OUTBOUND_EXCLUDED_STATUSES 一致） */
 const OUTBOUND_EXCLUDED = new Set(["已截单", "已作废", "已取消"]);
@@ -22,6 +22,8 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
   const scopes = useMemo(() => (line ? scopesOf(line) : []), [line]);
   const scope = scopes[scopeIndex];
   const seller = line?.fulfillment_type === "seller";
+  // 请求编号按提交内容签名：内容没变沿用上次的（网络超时后重试不会重复录），变了才换新（#399 复审）
+  const lastSubmit = useRef<RequestKeySlot["current"]>(null);
 
   // 父组件按 review_id 给 key，换一行就重新挂载，scopeIndex 自然回到 0
   useEffect(() => {
@@ -43,20 +45,18 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
   const submit = async () => {
     if (!scope) return;
     const values = await form.validateFields();
+    const body = {
+      store_id: line.store_id,
+      scope: { msku: scope.msku, shipping_list_code: scope.shipping_list_code ?? null, outbound_order_no: scope.outbound_order_no ?? null, platform_order_no: scope.platform_order_no ?? null },
+      entry_kind: values.entry_kind,
+      purchase_cny: values.purchase_cny == null ? null : String(values.purchase_cny),
+      head_cny: values.head_cny == null ? null : String(values.head_cny),
+      last_leg_cny: seller && values.last_leg_cny != null ? String(values.last_leg_cny) : null,
+      reason: values.reason?.trim() || null,
+    };
     setBusy(true);
     try {
-      const result = await postCostEntry(
-        {
-          store_id: line.store_id,
-          scope: { msku: scope.msku, shipping_list_code: scope.shipping_list_code ?? null, outbound_order_no: scope.outbound_order_no ?? null, platform_order_no: scope.platform_order_no ?? null },
-          entry_kind: values.entry_kind,
-          purchase_cny: values.purchase_cny == null ? null : String(values.purchase_cny),
-          head_cny: values.head_cny == null ? null : String(values.head_cny),
-          last_leg_cny: seller && values.last_leg_cny != null ? String(values.last_leg_cny) : null,
-          reason: values.reason?.trim() || null,
-        },
-        crypto.randomUUID(),
-      );
+      const result = await postCostEntry(body, requestKeyFor(lastSubmit, JSON.stringify(body)));
       void messageApi.success(`已${values.entry_kind === "confirm" ? "确认" : "修正"}，影响 ${result.affected_lines} 行、重算 ${result.recalculated_periods} 期${values.entry_kind === "override" ? "；请同时去领星把发货单的值改掉" : ""}`);
       onDone();
       onClose();

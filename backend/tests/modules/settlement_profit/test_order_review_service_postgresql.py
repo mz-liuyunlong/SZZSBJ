@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 import test_order_review_calc_postgresql as base
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 from test_order_review_export import read_xlsx
 
@@ -861,6 +861,104 @@ def test_batch_item_key_keeps_document_types_apart() -> None:
         store_id=STORE, scope=CostEntryScope(msku=MSKU, outbound_order_no="SYN-ABC001")
     )
     assert service._batch_item_key("k", shipping, 0) != service._batch_item_key("k", outbound, 0)
+
+
+def test_single_entry_replay_needs_same_content(session: Session) -> None:
+    """单条录成本：同一请求编号内容相同才重放（金额按数值、原因去空格比）；
+    内容不同报 409（#399 复审）。"""
+    prepare_pending(session)
+
+    def create(**overrides: object) -> service.CostEntryResult:
+        return service.create_cost_entry(
+            session,
+            entry_payload(**overrides),
+            actor="u",
+            actor_role="c",
+            request_id=None,
+            idempotency_key="single-k",
+        )
+
+    first = create(entry_kind="override", reason="领星值不对", purchase_cny=Decimal("29"))
+    again = create(entry_kind="override", reason=" 领星值不对 ", purchase_cny=Decimal("29.0000"))
+    assert again.replayed is True and again.entry.id == first.entry.id
+    for changed in (
+        {"purchase_cny": Decimal("35")},
+        {"reason": "改了原因"},
+        {"head_cny": None},
+        {"entry_kind": "confirm", "reason": None},
+    ):
+        values: dict[str, object] = {
+            "entry_kind": "override",
+            "reason": "领星值不对",
+            "purchase_cny": Decimal("29"),
+        }
+        values.update(changed)
+        with pytest.raises(service.OrderReviewError) as reused:
+            create(**values)
+        assert reused.value.status_code == 409
+        assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
+    assert len(session.scalars(select(SettlementCostEntry)).all()) == 1
+
+
+def test_concurrent_same_scope_entry_still_rolls_back_with_409(session: Session) -> None:
+    """撞唯一索引（另一个请求抢先录了同一范围）时仍然回滚并报 409（#373 的并发保护，#399 复审）。"""
+    prepare_pending(session)
+    session.add(
+        SettlementSetting(
+            setting_key="wfs_carrier_provider_ids",
+            effective_month=date(2026, 4, 1),
+            value={"provider_ids": ["9998"]},
+            updated_by="tester",
+        )
+    )
+    session.flush()
+    fired: list[bool] = []
+
+    def other_request_wins(sess: Session, *_: object) -> None:
+        # 这次录入写库前一刻，另一个请求在同一事务外抢先写进了同一范围（这里用同连接模拟）
+        if fired:
+            return
+        fired.append(True)
+        sess.connection().execute(
+            SettlementCostEntry.__table__.insert().values(
+                store_id=STORE,
+                msku=MSKU,
+                shipping_list_code=base.CODE,
+                scope_ref=f"shipping:{base.CODE}",
+                entry_kind="confirm",
+                actor_id="other",
+                actor_role="cost",
+            )
+        )
+
+    event.listen(session, "before_flush", other_request_wins)
+    try:
+        with pytest.raises(service.OrderReviewError) as raced:
+            service.create_cost_entry(
+                session,
+                entry_payload(),
+                actor="u",
+                actor_role="c",
+                request_id=None,
+                idempotency_key="race-k",
+            )
+    finally:
+        event.remove(session, "before_flush", other_request_wins)
+    assert fired == [True]
+    assert (raced.value.status_code, raced.value.code) == (409, service.ERR_ENTRY_EXISTS)
+    # 回滚了：同一事务里之前的改动也撤掉，这次的录入没写进去
+    assert (
+        session.scalars(
+            select(SettlementSetting).where(SettlementSetting.effective_month == date(2026, 4, 1))
+        ).one_or_none()
+        is None
+    )
+    assert (
+        session.scalars(
+            select(SettlementCostEntry).where(SettlementCostEntry.idempotency_key == "race-k")
+        ).one_or_none()
+        is None
+    )
 
 
 def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: Session) -> None:

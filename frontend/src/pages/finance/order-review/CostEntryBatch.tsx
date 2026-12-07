@@ -9,7 +9,7 @@ import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Space, Table, T
 import { useMemo, useRef, useState } from "react";
 import { downloadImportTemplate, readImportFile } from "./costEntryImport";
 import { COST_ENTRY_BATCH_MAX, errorText, postCostEntries, type ApiCostEntryBatchItemResult, type ApiLine, type CostEntryBatchItem } from "./orderReviewApi";
-import { batchScopesOf, parseImportRows, scopeRefOf, scopesOf, type ImportRow } from "./orderReviewView";
+import { batchScopesOf, parseImportRows, requestKeyFor, scopeRefOf, scopesOf, type ImportRow, type RequestKeySlot } from "./orderReviewView";
 
 const okText = (r: ApiCostEntryBatchItemResult) => (r.replayed ? "已录（重试）" : `影响 ${r.affected_lines} 行`);
 
@@ -28,7 +28,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
   const seller = "scopes" in plan && plan.scopes.some((s) => s.seller);
   // 请求编号：要提交的内容（范围、价格、原因）和上次一样就沿用上次的编号，网络超时后再点「录入」
   // 后端能认出是重试；内容变了才换新编号；录成功后清掉（#399 复审第 2 项）
-  const lastSubmit = useRef<{ content: string; key: string } | null>(null);
+  const lastSubmit = useRef<RequestKeySlot["current"]>(null);
 
   const submit = async () => {
     if (!("scopes" in plan)) return;
@@ -42,10 +42,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
     }));
     setBusy(true);
     try {
-      const content = JSON.stringify([items, values.reason.trim()]);
-      const previous = lastSubmit.current;
-      const key = previous && previous.content === content ? previous.key : crypto.randomUUID();
-      lastSubmit.current = { content, key };
+      const key = requestKeyFor(lastSubmit, JSON.stringify([items, values.reason.trim()]));
       const result = await postCostEntries(items, values.reason.trim(), false, key);
       lastSubmit.current = null;
       void messageApi.success(resultSummary(result.items, result.recalculated_periods));
@@ -89,11 +86,11 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState(false);
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  const lastSubmit = useRef<RequestKeySlot["current"]>(null);
   const ready = rows.filter((r) => r.item && (!r.check || r.check.ok));
   const fileErrors = rows.filter((r) => r.error).length;
 
-  const reset = () => { setRows([]); setReason(""); setChecked(false); setKey(crypto.randomUUID()); };
+  const reset = () => { setRows([]); setReason(""); setChecked(false); lastSubmit.current = null; };
   const load = async (file: File) => {
     try {
       const parsed = parseImportRows(await readImportFile(file), storeIdOf);
@@ -101,7 +98,6 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
       if (parsed.length > COST_ENTRY_BATCH_MAX) { void messageApi.warning(`一次最多 ${COST_ENTRY_BATCH_MAX} 行，表格里有 ${parsed.length} 行，请分开导`); return false; }
       setRows(parsed);
       setChecked(false);
-      setKey(crypto.randomUUID());
     } catch (e) {
       void messageApi.error(`读不了这个文件：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -121,7 +117,10 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
     if (!reason.trim()) { void messageApi.warning("请先填修正原因（写到每一行）"); return; }
     setBusy(true);
     try {
-      const result = await postCostEntries(candidates.map((r) => r.item as CostEntryBatchItem), reason.trim(), dryRun, dryRun ? crypto.randomUUID() : key);
+      const items = candidates.map((r) => r.item as CostEntryBatchItem);
+      // 预览不写库，每次新编号；正式提交按内容签名：内容没变沿用上次编号，网络超时重试能认出来
+      const key = dryRun ? crypto.randomUUID() : requestKeyFor(lastSubmit, JSON.stringify([items, reason.trim()]));
+      const result = await postCostEntries(items, reason.trim(), dryRun, key);
       const byIndex = new Map(result.items.map((i) => [i.index, i]));
       let cursor = 0;
       setRows(rows.map((r) => (pick(r) ? { ...r, check: matched(r, byIndex.get(cursor++)) } : r)));
@@ -133,10 +132,10 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
         onDone();
         if (result.failed === 0) { reset(); onClose(); }
         else void messageApi.warning("失败的行请在表格里改好后重新上传、再预览提交");
-        // 后端已经回了结果：下次再提交就是新的一批，换请求编号，不会把结果对到上一批去（#397 审核 P2-1）；
-        // 没收到结果（网络断了）时留着编号，重试能原样拿回上一次的结果。
+        // 后端已经回了结果：下次再提交就是新的一批，清掉编号，不会把结果对到上一批去（#397 审核 P2-1）；
+        // 没收到结果（网络断了）时编号留着，内容没变重试能原样拿回上一次的结果。
         // 有失败行时「确认录入」先关掉，必须重新预览（已录的行会标已存在），免得把绿行再发一遍（审核第二轮 P3-1）
-        setKey(crypto.randomUUID());
+        lastSubmit.current = null;
         setChecked(false);
       }
     } catch (e) {
@@ -179,7 +178,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
           </Upload>
           {rows.length > 0 && <Typography.Text type="secondary">{rows.length} 行{fileErrors ? `，其中 ${fileErrors} 行表格本身有错，不会提交` : ""}</Typography.Text>}
         </Space>
-        <Input.TextArea aria-label="修正原因" rows={2} maxLength={2000} placeholder="修正原因（必填，写到每一行；某行自己填了原因就用它自己的）" value={reason} onChange={(e) => { setReason(e.target.value); setChecked(false); setKey(crypto.randomUUID()); }} />
+        <Input.TextArea aria-label="修正原因" rows={2} maxLength={2000} placeholder="修正原因（必填，写到每一行；某行自己填了原因就用它自己的）" value={reason} onChange={(e) => { setReason(e.target.value); setChecked(false); }} />
         {rows.length > 0 && <Table<PreviewRow> size="small" rowKey="row" pagination={{ pageSize: 50, showSizeChanger: false }} columns={columns} dataSource={rows} scroll={{ x: 1000 }} />}
       </Space>
     </Drawer>

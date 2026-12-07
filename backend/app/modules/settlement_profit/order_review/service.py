@@ -865,7 +865,7 @@ def create_cost_entry(
     idempotency_key: str | None,
 ) -> CostEntryResult:
     key = (idempotency_key or "").strip() or None
-    replay = _replay_cost_entry(session, key)
+    replay = _replay_cost_entry(session, key, payload)
     if replay is not None:
         return replay
     try:
@@ -885,7 +885,11 @@ def create_cost_entry(
     )
 
 
-def _replay_cost_entry(session: Session, key: str | None) -> CostEntryResult | None:
+def _replay_cost_entry(
+    session: Session, key: str | None, payload: CostEntryCreate
+) -> CostEntryResult | None:
+    """同一请求编号重放：内容和上次录的一样才原样返回；不一样报 409（#399 复审），
+    不能拿上次的结果冒充这次录成功。单条和批量共用。"""
     if not key:
         return None
     existing = session.scalars(
@@ -893,6 +897,12 @@ def _replay_cost_entry(session: Session, key: str | None) -> CostEntryResult | N
     ).one_or_none()
     if existing is None:
         return None
+    if not _same_content(existing, payload):
+        raise OrderReviewError(
+            409,
+            ERR_IDEMPOTENCY_REUSED,
+            "这个请求编号上次录的内容（范围、价格或原因）和这次不一样，请重新提交（会换新编号）",
+        )
     return CostEntryResult(
         entry=entry_read(existing), affected_lines=0, recalculated_periods=0, replayed=True
     )
@@ -1058,16 +1068,16 @@ def create_cost_entries(
             reason=(item.reason or "").strip() or reason,
         )
         if not payload.dry_run:
-            replay = _replay_cost_entry(session, key)
-            if replay is not None and not _same_entry(replay.entry, create, scope_ref):
-                # 同一请求编号、同一范围，但价格或原因和上次录的不一样：不能拿上次的结果冒充
-                # 这次录成功了，整条报错（#399 复审第 2 项）
+            try:
+                replay = _replay_cost_entry(session, key, create)
+            except OrderReviewError as exc:
+                # 同一请求编号但内容和上次不一样：这一条失败，不影响其他条（#399 复审）
                 items.append(
                     CostEntryBatchItemResult(
                         index=index,
                         ok=False,
-                        error_code=ERR_IDEMPOTENCY_REUSED,
-                        message="这个请求编号上次录的价格或原因和这次不一样，请重新提交（会换新编号）",
+                        error_code=exc.code,
+                        message=exc.message,
                         scope_ref=scope_ref,
                     )
                 )
@@ -1145,19 +1155,18 @@ def create_cost_entries(
     )
 
 
-def _same_entry(entry: CostEntryRead, create: CostEntryCreate, scope_ref: str | None) -> bool:
-    """重放前核对：店铺、范围、三项成本、原因都和上次录的一样才算同一笔。"""
-
-    def amount(value: Decimal | None) -> str | None:
-        return None if value is None else f"{value:.4f}"
-
+def _same_content(existing: SettlementCostEntry, payload: CostEntryCreate) -> bool:
+    """重放前核对：店铺、范围、MSKU、类型、三项成本、原因都和上次录的一样才算同一笔。
+    金额按数值比（29 和 29.0000 相同）；原因两边去掉首尾空格比，空和没填相同。"""
     return (
-        entry.store_id == create.store_id
-        and entry.scope_ref == scope_ref
-        and entry.purchase_cny == amount(create.purchase_cny)
-        and entry.head_cny == amount(create.head_cny)
-        and entry.last_leg_cny == amount(create.last_leg_cny)
-        and (entry.reason or "") == (create.reason or "").strip()
+        existing.store_id == payload.store_id
+        and existing.scope_ref == _scope_ref_or_none(payload.scope)
+        and existing.msku == payload.scope.msku
+        and existing.entry_kind == payload.entry_kind
+        and existing.purchase_cny == payload.purchase_cny
+        and existing.head_cny == payload.head_cny
+        and existing.last_leg_cny == payload.last_leg_cny
+        and (existing.reason or "").strip() == (payload.reason or "").strip()
     )
 
 

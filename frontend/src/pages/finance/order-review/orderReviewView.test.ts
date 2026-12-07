@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_FILTERS, exportBody, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
-import { actionText, batchScopesOf, localTime, parseImportRows, periodOptionsOf, revertStage, scopeRefOf, sourceParts, storeLabel } from "./orderReviewView";
+import { actionText, batchScopesOf, localTime, parseImportRows, periodOptionsOf, requestKeyFor, revertStage, scopeRefOf, sourceParts, storeLabel } from "./orderReviewView";
 
 const period = (store_id: string, store_name: string | null, period_key: string, report_date: string) =>
   ({ store_id, store_name, period_key, report_date }) as ApiPeriod;
@@ -140,6 +140,15 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
     if (!("scopes" in plan)) throw new Error("expected scopes");
     expect(plan.scopes.map(scopeRefOf)).toEqual(["shipping:ABC001", "outbound:ABC001"]);
     expect(scopeRefOf({ platform_order_no: "900001" })).toBe("order:900001");
+  });
+
+  it("请求编号：内容没变沿用上次的，变了才换新（#399 复审）", () => {
+    const slot = { current: null };
+    const first = requestKeyFor(slot, "A");
+    expect(requestKeyFor(slot, "A")).toBe(first);
+    const second = requestKeyFor(slot, "B");
+    expect(second).not.toBe(first);
+    expect(requestKeyFor(slot, "B")).toBe(second);
   });
 
   it("本地 SKU 不同、为空、没勾选、都没范围：给出原因", () => {
