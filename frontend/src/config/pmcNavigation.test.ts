@@ -19,6 +19,15 @@ describe("PMC navigation contract", () => {
       expect(isMockPageAccessibleForRole("user", page, [])).toBe(false);
     }
   });
+  it("puts WFS 店铺设置 under PMC 设置 with its own view permission", () => {
+    const settings = pmc.children.filter((p) => p.sidebarSection === "pmc-settings");
+    expect(settings.map((p) => p.title)).toEqual(["WFS 店铺设置"]);
+    const page = settings[0];
+    expect(getPagePermissionKey(page)).toBe("page:pmc:wfs-store-settings:view");
+    expect(isMockPageAccessibleForRole("user", page, ["page:pmc:wfs-store-settings:view"])).toBe(true);
+    expect(isMockPageAccessibleForRole("user", page, grants)).toBe(false);
+    expect(resolveRoute("/pmc/settings/wfs/stores")).toMatchObject({ kind: "allowed", route: { page: { key: "pmc_wfs_store_settings" } } });
+  });
   it("shows planned leaves only to authorized users and never makes them routable", () => {
     const planned = pmc.children.filter((p) => p.status === "disabled");
     expect(planned).toHaveLength(2);

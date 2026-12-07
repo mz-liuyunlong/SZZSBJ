@@ -41,6 +41,7 @@ import FinancePageSwitch from "@/pages/finance/FinancePageSwitch";
 import WfsFeeAlertPage from "@/pages/warehouse/WfsFeeAlertPage";
 import PurchaseBoardPage from "@/pages/pmc/purchase-board/PurchaseBoardPage";
 import DomesticWarehousePage from "@/pages/pmc/domestic-warehouse/DomesticWarehousePage";
+import WfsStoreSettingsPage from "@/pages/pmc/wfs/WfsStoreSettingsPage";
 import UserManagementPage from "@/pages/settings/UserManagementPage";
 import RoleManagementPage from "@/pages/settings/RoleManagementPage";
 import FeeRulesPage from "@/pages/settings/FeeRulesPage";
@@ -221,6 +222,8 @@ function BusinessRoute({
         ) : ["pmc_domestic_batches", "pmc_packing_approval", "pmc_packing_warehouse", "pmc_packing_fee"].includes(page.key) ? (
           <DomesticWarehousePage page={page} preferenceScope={activeUser.username}
             view={page.key === "pmc_packing_approval" ? "approval" : page.key === "pmc_packing_warehouse" ? "packing" : page.key === "pmc_packing_fee" ? "fees" : "batches"} />
+        ) : page.key === "pmc_wfs_store_settings" ? (
+          <WfsStoreSettingsPage page={page} />
         ) : page.key === "data_center_approval_workspace" ? (
           <ApprovalWorkspacePage page={page} permissions={activeUser.permissions} />
         ) : page.key.startsWith("finance_") ? (
