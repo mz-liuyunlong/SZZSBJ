@@ -366,7 +366,7 @@ class SettlementOrderLine(_Calc, _Fx, _Created, Base):
     platform_order_no: Mapped[str] = mapped_column(String(64), nullable=False)
     order_line_no: Mapped[str] = mapped_column(String(32), nullable=False)
     # 沃尔玛采购订单号（PO 号）；platform_order_no 是客户订单号。
-    # 0111 加，不进内容摘要（Rocky 2026-12-07：两个号都要显示）
+    # 0112 加，不进内容摘要（Rocky 2026-12-07：两个号都要显示）
     purchase_order_no: Mapped[str | None] = mapped_column(String(64))
     gtin: Mapped[str | None] = mapped_column(String(64))
     item_id: Mapped[str | None] = mapped_column(String(64))

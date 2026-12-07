@@ -23,13 +23,13 @@ BACKFILL = """
 UPDATE fact_settlement_order_lines AS l
 SET purchase_order_no = b.purchase_order_no
 FROM (
-    SELECT source_account_ref, store_id, customer_order_no,
-           min(purchase_order_no) AS purchase_order_no
+    SELECT source_account_ref, store_id, btrim(customer_order_no) AS customer_order_no,
+           min(btrim(purchase_order_no)) AS purchase_order_no
     FROM ods_lingxing_walmart_bill_lines
     WHERE delete_flag = 0
       AND nullif(btrim(customer_order_no), '') IS NOT NULL
       AND nullif(btrim(purchase_order_no), '') IS NOT NULL
-    GROUP BY source_account_ref, store_id, customer_order_no
+    GROUP BY 1, 2, 3
 ) AS b
 WHERE l.purchase_order_no IS NULL
   AND l.source_account_ref = b.source_account_ref
