@@ -36,6 +36,7 @@ from tests.modules.finance_cashflow.test_approvals_postgresql import (
     make_run,
 )
 
+
 @pytest.fixture
 def lifecycle_engine() -> Iterator[sa.Engine]:
     url = admin_url()
