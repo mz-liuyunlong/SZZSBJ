@@ -611,7 +611,7 @@ def test_scheduler_tick_recovers_queued_runs_and_defers_remaining_after_dispatch
     monkeypatch.setattr(
         task_module.IntegrationSchedulerService,
         "recoverable_queued_run_ids",
-        MagicMock(return_value=[new_run, recovered_run]),
+        MagicMock(return_value=[recovered_run, new_run]),
     )
     monkeypatch.setattr(
         task_module.IntegrationSchedulerService,
@@ -623,14 +623,14 @@ def test_scheduler_tick_recovers_queued_runs_and_defers_remaining_after_dispatch
 
     def dispatch(run_id: UUID) -> None:
         attempted.append(run_id)
-        if run_id == new_run:
+        if run_id == recovered_run:
             raise task_module.TaskDispatchError("synthetic unavailable")
 
     monkeypatch.setattr(task_module, "dispatch_sync_run", dispatch)
 
     task_module.scheduler_tick.run()
 
-    assert attempted == [new_run]
+    assert attempted == [recovered_run]
 
 
 def test_order_pagination_must_not_silently_accept_short_page_below_provider_total() -> None:

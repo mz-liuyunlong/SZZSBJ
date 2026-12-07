@@ -6,6 +6,9 @@ from celery.schedules import ParseException, crontab
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.modules.integration_sync.execution_registry import (
+    DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
+)
 from app.modules.integration_sync.models import IntegrationSyncRun, IntegrationSyncRunEvent
 from app.modules.integration_sync.refund_window import refund_window
 from app.modules.integration_sync.repository import IntegrationSyncRepository
@@ -17,14 +20,7 @@ from app.modules.integration_sync.wfs_cost_valuation_window import (
 CRON_SEARCH_DAYS = 40 * 366
 QUEUED_RECOVERY_GRACE = timedelta(minutes=1)
 LEGACY_PRODUCTLIST_LEASE_GRACE = timedelta(minutes=5)
-DATA_PAGES_EXECUTABLE_INTERFACE_KEYS = frozenset(
-    {
-        "walmartListingList",
-        "saleStatPageList",
-        "walmartReturnOrderList",
-        "walmartAdItemSpList",
-    }
-)
+
 
 
 class ScheduleExpressionError(ValueError):
@@ -122,8 +118,12 @@ class IntegrationSchedulerService:
         current = (now or datetime.now(UTC)).astimezone(UTC)
         recovered: list[UUID] = []
         for lock in self.repository.list_expired_locks_for_update(current, limit=limit):
-            run = self.repository.get_run_for_update(lock.run_id)
-            if run is not None and run.status == "running":
+            run = self.repository.get_run_for_update(lock.run_id, skip_locked=True)
+            # A business transaction can hold the run row while fencing on the
+            # lease. Do not wait in the opposite lock order or delete a busy lease.
+            if run is None:
+                continue
+            if run.status == "running":
                 self._fail_running_run(run, current, "SYNC_LOCK_LEASE_EXPIRED")
                 recovered.append(run.id)
             self.repository.delete_lock(lock)

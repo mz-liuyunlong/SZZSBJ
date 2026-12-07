@@ -162,3 +162,22 @@ def test_sku_progress_refresh_beat_and_worker_share_gate(
     else:
         factory.assert_not_called()
         refresh.assert_not_called()
+
+
+def test_sync_control_queue_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.celery_app import INTEGRATION_CONTROL_QUEUE
+
+    monkeypatch.delenv("SZZSBJ_SYNC_CONTROL_QUEUE_ENABLED", raising=False)
+    default = create_celery_app(broker_url="memory://")
+    assert INTEGRATION_CONTROL_QUEUE not in {queue.name for queue in default.conf.task_queues}
+    monkeypatch.setenv("SZZSBJ_SYNC_CONTROL_QUEUE_ENABLED", "1")
+    isolated = create_celery_app(broker_url="memory://")
+    assert INTEGRATION_CONTROL_QUEUE in {queue.name for queue in isolated.conf.task_queues}
+    assert isolated.conf.beat_schedule["integration-sync-scheduler"]["options"] == {
+        "queue": INTEGRATION_CONTROL_QUEUE,
+        "routing_key": INTEGRATION_CONTROL_QUEUE,
+        "expires": 60,
+    }
+    for key, schedule in default.conf.beat_schedule.items():
+        if key != "integration-sync-scheduler":
+            assert isolated.conf.beat_schedule[key] == schedule

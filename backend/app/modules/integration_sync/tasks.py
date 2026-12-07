@@ -5,6 +5,14 @@ import app.modules.media_assets.tasks  # noqa: F401
 from app.celery_app import INTEGRATION_QUEUE, celery_app
 from app.db.session import get_session_factory
 from app.modules.integration_sync.execution import SyncRunExecutionService
+from app.modules.integration_sync.execution_registry import (
+    DEFAULT_SYNC_HARD_LIMIT,
+    DISPATCH_RESERVATION_SECONDS,
+    SOFT_LIMIT_GRACE_SECONDS,
+    execution_time_limits,
+)
+from app.modules.integration_sync.models import utc_now
+from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.scheduler import IntegrationSchedulerService
 
 logger = logging.getLogger("app.integration_sync.tasks")
@@ -14,7 +22,12 @@ class TaskDispatchError(RuntimeError):
     """Safe queue-dispatch failure without broker details."""
 
 
-@celery_app.task(name="integration_sync.execute_sync_run", ignore_result=True)  # type: ignore[misc]
+@celery_app.task(  # type: ignore[misc]
+    name="integration_sync.execute_sync_run",
+    ignore_result=True,
+    soft_time_limit=DEFAULT_SYNC_HARD_LIMIT - SOFT_LIMIT_GRACE_SECONDS,
+    time_limit=DEFAULT_SYNC_HARD_LIMIT,
+)
 def execute_sync_run(run_id: str) -> None:
     parsed_run_id = UUID(run_id)
     with get_session_factory()() as session:
@@ -29,7 +42,9 @@ def execute_sync_run(run_id: str) -> None:
         logger.warning("foundation_sku_task_failed error_type=%s", type(exc).__name__)
 
 
-@celery_app.task(name="integration_sync.scheduler_tick", ignore_result=True)  # type: ignore[misc]
+@celery_app.task(  # type: ignore[misc]
+    name="integration_sync.scheduler_tick", ignore_result=True, soft_time_limit=45, time_limit=55
+)
 def scheduler_tick() -> None:
     with get_session_factory()() as session:
         scheduler = IntegrationSchedulerService(session)
@@ -37,7 +52,8 @@ def scheduler_tick() -> None:
         new_run_ids = scheduler.create_due_runs()
         recovery_run_ids = scheduler.recoverable_queued_run_ids()
 
-    run_ids = list(dict.fromkeys((*new_run_ids, *recovery_run_ids)))
+    # Older runnable work goes first. Keep the conservative dispatch budget.
+    run_ids = list(dict.fromkeys((*recovery_run_ids, *new_run_ids)))
     if len(run_ids) > 1:
         logger.info(
             "integration_sync_dispatch_limited run_count=%s dispatched_run_id=%s deferred_count=%s",
@@ -57,10 +73,22 @@ def scheduler_tick() -> None:
 
 def dispatch_sync_run(run_id: UUID) -> None:
     try:
+        # Commit reservation before publishing; if publication is ambiguous or
+        # fails, the queued run becomes eligible again after a bounded delay.
+        with get_session_factory()() as session:
+            repository = IntegrationSyncRepository(session)
+            run = repository.reserve_dispatch(run_id, utc_now())
+            if run is None:
+                return
+            soft, hard = execution_time_limits(run.provider, run.interface_key)
+            session.commit()
         execute_sync_run.apply_async(
             args=(str(run_id),),
             queue=INTEGRATION_QUEUE,
             routing_key=INTEGRATION_QUEUE,
+            expires=DISPATCH_RESERVATION_SECONDS,
+            soft_time_limit=soft,
+            time_limit=hard,
         )
     except Exception:
         raise TaskDispatchError("task dispatch is unavailable") from None

@@ -1,12 +1,22 @@
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import Select, case, func, select, text, tuple_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
+from app.modules.integration_sync.execution_registry import (
+    DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
+    DISPATCH_RESERVATION_SECONDS,
+)
+from app.modules.integration_sync.execution_registry import (
+    RECOVERABLE_INTERFACE_KEYS as RECOVERABLE_INTERFACE_KEYS,
+)
+from app.modules.integration_sync.execution_registry import (
+    RECOVERABLE_RUNS as RECOVERABLE_RUNS,
+)
 from app.modules.integration_sync.models import (
     ApiRawBlob,
     ApiRawRequestRef,
@@ -24,39 +34,6 @@ from app.modules.integration_sync.models import (
     RawRetentionPolicy,
 )
 from app.modules.sku_detail.models import LingxingSkuIdentity
-
-# Only handlers this worker can dispatch (execution.py) may be recovered from "queued".
-RECOVERABLE_INTERFACE_KEYS: tuple[str, ...] = (
-    "productList",
-    "batchGetProductInfo",
-    "purchasePlanList",
-    "purchaseOrderList",
-    "purchaseReceiptOrderList",
-    "domesticWarehouseList",
-    "domesticInventoryDetails",
-    "domesticBatchDetailList",
-    "domesticBatchStatementList",
-    "domesticWarehouseStatement",
-    "walmartListingList",
-    "saleStatPageList",
-    "walmartReturnOrderList",
-    "walmartAdItemSpList",
-    "wfsProfitOrder",
-    "lingxingFxRate",
-    "walmartBillStatementList",
-    "finShippingList",
-    "finShippingDetail",
-    "finWmsOutboundOrders",
-    "wfsCostValuationFlow",
-)
-# 补派资格按 (provider, interface_key) 对；execution.py 能执行的都要在这里，否则排队后一旦
-# 没赶上当轮派发就永远留在 queued（2026-12-04 / 12-05 飞书审批、沃尔玛 SEM、成本计价流水实际发生）
-RECOVERABLE_RUNS: tuple[tuple[str, str], ...] = (
-    *(("lingxing", key) for key in RECOVERABLE_INTERFACE_KEYS),
-    ("woocommerce", "woocommerceProducts"),
-    ("feishu", "financeApprovalInstances"),
-    ("walmart", "walmartSemAds"),
-)
 
 
 class IntegrationSyncRepository:
@@ -197,9 +174,14 @@ class IntegrationSyncRepository:
             )
         )
 
-    def get_run_for_update(self, run_id: UUID) -> IntegrationSyncRun | None:
+    def get_run_for_update(
+        self, run_id: UUID, *, skip_locked: bool = False
+    ) -> IntegrationSyncRun | None:
         return self.session.scalar(
-            select(IntegrationSyncRun).where(IntegrationSyncRun.id == run_id).with_for_update()
+            select(IntegrationSyncRun)
+            .where(IntegrationSyncRun.id == run_id)
+            .with_for_update(skip_locked=skip_locked)
+            .execution_options(populate_existing=True)
         )
 
     def batch_size_for_run(self, run: IntegrationSyncRun) -> int | None:
@@ -873,6 +855,14 @@ class IntegrationSyncRepository:
                     IntegrationSyncConfig.schedule_enabled.is_(True),
                     IntegrationSyncConfig.next_run_at.is_not(None),
                     IntegrationSyncConfig.next_run_at <= now,
+                    # Leave the due slot pending, rather than accumulating scheduled
+                    # runs for a config whose previous execution has not finished.
+                    ~select(IntegrationSyncRun.id)
+                    .where(
+                        IntegrationSyncRun.config_id == IntegrationSyncConfig.id,
+                        IntegrationSyncRun.status.in_(("queued", "running")),
+                    )
+                    .exists(),
                 )
                 .order_by(IntegrationSyncConfig.next_run_at, IntegrationSyncConfig.id)
                 .with_for_update(skip_locked=True)
@@ -886,7 +876,17 @@ class IntegrationSyncRepository:
         *,
         limit: int,
     ) -> list[UUID]:
-        # Only handlers that this worker can actually execute are eligible (RECOVERABLE_RUNS).
+        # Skip blocked and recently dispatched runs to prevent starvation. The
+        # worker's atomic claim remains the final authority on execution.
+        lock_key = case(
+            (
+                (IntegrationSyncRun.provider == "lingxing")
+                & IntegrationSyncRun.interface_key.in_(sorted(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)),
+                "dataPages",
+            ),
+            else_=IntegrationSyncRun.interface_key,
+        )
+        active = aliased(IntegrationSyncRun)
         return list(
             self.session.scalars(
                 select(IntegrationSyncRun.id)
@@ -896,11 +896,65 @@ class IntegrationSyncRepository:
                         list(RECOVERABLE_RUNS)
                     ),
                     IntegrationSyncRun.queued_at <= queued_before,
+                    ~select(IntegrationSyncLock.id)
+                    .where(
+                        IntegrationSyncLock.provider == IntegrationSyncRun.provider,
+                        IntegrationSyncLock.interface_key == lock_key,
+                    )
+                    .exists(),
+                    ~select(active.id)
+                    .where(
+                        active.provider == IntegrationSyncRun.provider,
+                        active.interface_key == IntegrationSyncRun.interface_key,
+                        active.status == "running",
+                    )
+                    .exists(),
+                    ~select(IntegrationSyncRunEvent.id)
+                    .where(
+                        IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
+                        IntegrationSyncRunEvent.event_type == "dispatch_reserved",
+                        IntegrationSyncRunEvent.occurred_at
+                        > queued_before - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
+                    )
+                    .exists(),
                 )
                 .order_by(IntegrationSyncRun.queued_at, IntegrationSyncRun.id)
                 .limit(limit)
             ).all()
         )
+
+    def reserve_dispatch(self, run_id: UUID, now: datetime) -> IntegrationSyncRun | None:
+        """Serialize broker publication reservations on the durable queued run."""
+        run = self.get_run_for_update(run_id, skip_locked=True)
+        if run is None or run.status != "queued":
+            return None
+        if (run.provider, run.interface_key) not in RECOVERABLE_RUNS:
+            return None
+        recent = self.session.scalar(
+            select(IntegrationSyncRunEvent.id)
+            .where(
+                IntegrationSyncRunEvent.run_id == run_id,
+                IntegrationSyncRunEvent.event_type == "dispatch_reserved",
+                IntegrationSyncRunEvent.occurred_at
+                > now - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
+            )
+            .limit(1)
+        )
+        if recent is not None:
+            return None
+        self.add_event(
+            IntegrationSyncRunEvent(
+                run_id=run_id,
+                sequence_no=self.next_event_sequence(run_id),
+                event_type="dispatch_reserved",
+                from_status="queued",
+                to_status="queued",
+                message_code="SYNC_DISPATCH_RESERVED",
+                occurred_at=now,
+                actor_ref="dispatcher",
+            )
+        )
+        return run
 
     def list_expired_locks_for_update(
         self,

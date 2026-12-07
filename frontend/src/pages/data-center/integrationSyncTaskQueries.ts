@@ -37,13 +37,18 @@ export function useIntegrationSyncTasksQuery() {
     queryFn: listIntegrationSyncTasks,
     staleTime: SERVER_STATE_STALE_TIME.list,
     placeholderData: keepPreviousData,
-    refetchInterval: syncTaskPollIntervalMs,
+    // Idle polling still discovers future scheduled runs; active runs refresh quickly.
+    refetchInterval: (query) =>
+      query.state.data?.logs.some((log) => log.status === "运行中")
+        ? syncTaskPollIntervalMs
+        : 60_000,
   });
 }
 
 export function useIntegrationSyncRunWorkItemsQuery(
   runId?: string,
   enabled = true,
+  active = true,
 ) {
   return useQuery({
     queryKey: integrationSyncTaskKeys.workItems(runId ?? emptyRunId),
@@ -53,13 +58,14 @@ export function useIntegrationSyncRunWorkItemsQuery(
     },
     enabled: Boolean(runId) && enabled,
     staleTime: SERVER_STATE_STALE_TIME.detail,
-    refetchInterval: syncTaskPollIntervalMs,
+    refetchInterval: active ? syncTaskPollIntervalMs : false,
   });
 }
 
 export function useIntegrationSyncRunRawRequestRefsQuery(
   runId?: string,
   enabled = true,
+  active = true,
 ) {
   return useQuery({
     queryKey: integrationSyncTaskKeys.rawRequestRefs(runId ?? emptyRunId),
@@ -69,7 +75,7 @@ export function useIntegrationSyncRunRawRequestRefsQuery(
     },
     enabled: Boolean(runId) && enabled,
     staleTime: SERVER_STATE_STALE_TIME.detail,
-    refetchInterval: syncTaskPollIntervalMs,
+    refetchInterval: active ? syncTaskPollIntervalMs : false,
   });
 }
 

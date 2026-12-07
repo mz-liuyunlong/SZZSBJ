@@ -1,0 +1,53 @@
+"""Single dispatch contract for executable task-center interfaces.
+
+Catalog-only dependencies and import-only workflows deliberately do not register.
+A new handler family must implement a branch in execution.py; new PMC catalog
+entries automatically share their family's dispatch, recovery and time budget.
+"""
+
+from app.modules.integration_sync.pmc_domestic_catalog import (
+    PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY,
+)
+from app.modules.integration_sync.pmc_purchase_catalog import (
+    PMC_PURCHASE_SPECS_BY_INTERFACE_KEY,
+)
+
+DATA_PAGES_EXECUTABLE_INTERFACE_KEYS = frozenset(
+    {"walmartListingList", "saleStatPageList", "walmartReturnOrderList", "walmartAdItemSpList"}
+)
+
+# Pair keys prevent a provider with a coincidentally identical interface name
+# from acquiring another provider's execution authorization.
+EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
+    **{("lingxing", key): "data_pages" for key in sorted(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)},
+    **{("lingxing", key): "purchase" for key in PMC_PURCHASE_SPECS_BY_INTERFACE_KEY},
+    **{("lingxing", key): "domestic" for key in PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY},
+    ("lingxing", "productList"): "productlist",
+    ("lingxing", "batchGetProductInfo"): "productinfo",
+    ("lingxing", "wfsProfitOrder"): "wfs",
+    ("lingxing", "lingxingFxRate"): "fx",
+    ("lingxing", "walmartBillStatementList"): "walmart_bill",
+    ("lingxing", "finShippingList"): "fin",
+    ("lingxing", "finShippingDetail"): "fin",
+    ("lingxing", "finWmsOutboundOrders"): "fin",
+    ("lingxing", "wfsCostValuationFlow"): "wfs_cost_flow",
+    ("woocommerce", "woocommerceProducts"): "woo",
+    ("feishu", "financeApprovalInstances"): "feishu",
+    ("walmart", "walmartSemAds"): "walmart_sem",
+}
+RECOVERABLE_RUNS = tuple(EXECUTION_FAMILIES)
+RECOVERABLE_INTERFACE_KEYS = tuple(key for provider, key in RECOVERABLE_RUNS if provider == "lingxing")
+
+DISPATCH_RESERVATION_SECONDS = 600
+DEFAULT_SYNC_HARD_LIMIT = 6 * 60 * 60
+SOFT_LIMIT_GRACE_SECONDS = 120
+
+
+def execution_time_limits(provider: str, interface_key: str) -> tuple[int, int]:
+    """Conservative worker-level bounds; backfills retain the longer default."""
+    family = EXECUTION_FAMILIES.get((provider, interface_key))
+    hard = {
+        "fx": 60 * 60,
+        "walmart_sem": 2 * 60 * 60,
+    }.get(family or "", DEFAULT_SYNC_HARD_LIMIT)
+    return hard - SOFT_LIMIT_GRACE_SECONDS, hard

@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
+from app.modules.integration_sync.execution_registry import DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
 from app.modules.integration_sync.fin_shipping_catalog import FIN_SHIPPING_SYNC_SPECS
 from app.modules.integration_sync.finance_approval_catalog import (
     FINANCE_APPROVAL_PROVIDER,
@@ -82,14 +83,7 @@ SYNC_PRODUCTLIST_MANUAL_ONLY = "SYNC_PRODUCTLIST_MANUAL_ONLY"
 SYNC_PRODUCTINFO_RETRY_PLAN_INVALID = "SYNC_PRODUCTINFO_RETRY_PLAN_INVALID"
 SYNC_PRODUCTINFO_BACKFILL_NOT_SUPPORTED = "SYNC_PRODUCTINFO_BACKFILL_NOT_SUPPORTED"
 
-DATA_PAGES_EXECUTABLE_INTERFACE_KEYS = frozenset(
-    {
-        "walmartListingList",
-        "saleStatPageList",
-        "walmartReturnOrderList",
-        "walmartAdItemSpList",
-    }
-)
+
 
 audit_logger = logging.getLogger("app.audit.integration_sync")
 
