@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -494,21 +495,45 @@ def test_execution_service_dispatches_purchase_runs_to_the_handler(
     repository = MagicMock()
     repository.get_run_for_update.return_value = run
     repository.get_interface.return_value = interface
+    repository.get_lock_for_interface.return_value = None
+    repository.get_lock_for_run.side_effect = lambda _: repository.add_lock.call_args.args[0]
+    repository.next_event_sequence.return_value = 1
     service.repository = repository
     executed: list[tuple[IntegrationSyncRun, IntegrationInterface]] = []
 
     class StubHandler:
         handler_key = interface.handler_key
 
-        def __init__(self, session: Session) -> None:
-            del session
+        def __init__(
+            self,
+            handler_session: Session,
+            *,
+            heartbeat: Callable[[], None],
+            commit_guard: Callable[[], None],
+        ) -> None:
+            assert handler_session is session
+            self.heartbeat = heartbeat
+            self.commit_guard = commit_guard
 
         def execute(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
+            assert run.status == "running"
+            self.heartbeat()
+            self.commit_guard()
             executed.append((run, interface))
+            run.status = "succeeded"
 
+    heartbeat = MagicMock()
+    guard = MagicMock()
+    monkeypatch.setattr(service, "_heartbeat_data_pages_lock", heartbeat)
+    monkeypatch.setattr(service, "_guard_managed_commit", guard)
     monkeypatch.setitem(PMC_PURCHASE_HANDLERS, "purchaseOrderList", StubHandler)  # type: ignore[misc]
     service.execute(run.id)
     assert executed == [(run, interface)]
+    assert run.status == "succeeded"
+    heartbeat.assert_called_once_with(run.id)
+    guard.assert_called_once_with(run.id)
+    repository.add_lock.assert_called_once()
+    repository.delete_lock.assert_called_once_with(repository.add_lock.call_args.args[0])
 
 
 def test_manual_trigger_gate_admits_purchase_interfaces_with_schedule_enabled() -> None:

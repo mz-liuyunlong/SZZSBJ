@@ -282,6 +282,8 @@ function SyncTaskLogDrawer({
       createdTo: dateRange?.[1].endOf("day").format("YYYY-MM-DDTHH:mm:ssZ"),
     }),
     enabled: open,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => item.status === "运行中") ? 5_000 : 60_000,
   });
 
   const latestSuccessQuery = useQuery({
@@ -311,13 +313,18 @@ function SyncTaskLogDrawer({
     (item) => !task?.source || item.source_account_ref === task.source,
   );
   const detailRunId = detailLog?.id;
+  const refreshedDetail = logQuery.data?.items.find((item) => item.id === detailRunId)
+    ?? logs.find((item) => item.id === detailRunId);
+  const detailActive = (refreshedDetail ?? detailLog)?.status === "运行中";
   const workItemsQuery = useIntegrationSyncRunWorkItemsQuery(
     detailRunId,
-    Boolean(detailLog),
+    open && Boolean(detailLog),
+    detailActive,
   );
   const rawRefsQuery = useIntegrationSyncRunRawRequestRefsQuery(
     detailRunId,
-    Boolean(detailLog),
+    open && Boolean(detailLog),
+    detailActive,
   );
   const workItems = workItemsQuery.data ?? [];
   // 只有上游真的回了错误码的失败分页才算「上游失败」；本地校验失败只带 HTTP 状态，不算。

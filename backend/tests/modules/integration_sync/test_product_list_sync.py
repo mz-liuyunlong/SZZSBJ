@@ -587,6 +587,7 @@ def test_execution_routes_productlist_through_lock_and_heartbeat(
         def execute(self, handler_run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
             self.heartbeat()
             execute(handler_run, interface)
+            handler_run.status = "succeeded"
 
     monkeypatch.setattr(
         "app.modules.integration_sync.execution.LingxingProductListSyncHandler",

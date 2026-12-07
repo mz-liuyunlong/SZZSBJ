@@ -29,6 +29,7 @@ def _run(interface_key: str, trigger: str = "schedule", window: bool = False):
         interface_key=interface_key,
         source_account_ref="account",
         trigger_type=trigger,
+        status="queued",
         window_start=datetime(2026, 10, 1, tzinfo=UTC) if window else None,
         window_end=datetime(2026, 10, 31, tzinfo=UTC) if window else None,
         work_items_total=0,

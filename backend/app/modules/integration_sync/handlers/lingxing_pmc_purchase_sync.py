@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -197,11 +197,21 @@ class LingxingPmcPurchaseSyncHandler:
     handler_key: str
     request_kind = "offset_page"
 
-    def __init__(self, session: Session, *, client: PmcPurchasePageClient | None = None) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        client: PmcPurchasePageClient | None = None,
+        heartbeat: Callable[[], None] | None = None,
+        commit_guard: Callable[[], None] | None = None,
+    ) -> None:
         register_productlist_sync_models()
         self.session = session
         self.repository = IntegrationSyncRepository(session)
         self._client = client
+        # Explicit standalone runners retain their existing contract.
+        self._heartbeat = heartbeat or (lambda: None)
+        self._commit_guard = commit_guard or (lambda: None)
 
     # --- entry ------------------------------------------------------------------------
 
@@ -226,8 +236,10 @@ class LingxingPmcPurchaseSyncHandler:
             if app_env is not AppEnvironment.PRODUCTION:
                 return self._fail_run(run, None, "SYNC_PURCHASE_SERVER_ENVIRONMENT_REQUIRED")
         try:
-            run.status = "running"
-            run.started_at = utc_now()
+            if run.status != "running":
+                run.status = "running"
+                run.started_at = utc_now()
+            self._commit_guard()
             self.session.commit()
         except IntegrityError:
             self.session.rollback()
@@ -304,6 +316,8 @@ class LingxingPmcPurchaseSyncHandler:
         current_work_id: UUID | None = None
         try:
             for page_no in range(1, max_pages + 1):
+                self._heartbeat()
+                self._commit_guard()
                 work = self._start_work_item(run, page_no, offset, page_size, window)
                 current_work_id = work.id
                 try:
@@ -322,6 +336,7 @@ class LingxingPmcPurchaseSyncHandler:
                 except Exception:
                     return self._fail_run(run, work, "SYNC_PURCHASE_TRANSPORT_FAILED")
                 if envelope.response_json is not None:
+                    self._commit_guard()
                     self._persist_raw_response(run, work, policy, envelope)
                 else:
                     work.attempt_count = envelope.attempt_no
@@ -342,6 +357,7 @@ class LingxingPmcPurchaseSyncHandler:
                 if expected_total is not None and projected > expected_total:
                     return self._fail_run(run, work, "SYNC_PURCHASE_TOTAL_MISMATCH")
                 try:
+                    self._commit_guard()
                     written = self._publish_page(run, work, envelope.pulled_at, parsed, seen_keys)
                 except PmcPurchaseSyncError as error:
                     self.session.rollback()
@@ -411,6 +427,7 @@ class LingxingPmcPurchaseSyncHandler:
         )
         self.repository.add_work_items([work])
         run.work_items_total += 1
+        self._commit_guard()
         self.session.commit()
         return work
 
@@ -460,6 +477,7 @@ class LingxingPmcPurchaseSyncHandler:
         work.attempt_count = envelope.attempt_no
         work.response_count = response_count
         run.records_seen += response_count or 0
+        self._commit_guard()
         self.session.commit()
 
     def _publish_page(
@@ -541,6 +559,7 @@ class LingxingPmcPurchaseSyncHandler:
         work.finished_at = utc_now()
         run.work_items_succeeded += 1
         run.records_written += written.headers + written.lines
+        self._commit_guard()
         self.session.commit()
         return written
 
@@ -574,6 +593,7 @@ class LingxingPmcPurchaseSyncHandler:
         run.status = "succeeded"
         run.finished_at = utc_now()
         run.error_message = f"quality {totals.quality.as_message()}"
+        self._commit_guard()
         self.session.commit()
         logger.info(
             "pmc_purchase_sync_succeeded interface=%s run_id=%s pages=%s headers=%s lines=%s "
@@ -637,6 +657,7 @@ class LingxingPmcPurchaseSyncHandler:
         run.error_code = error_code
         run.error_message = "PMC purchase sync failed"
         run.finished_at = now
+        self._commit_guard()
         self.session.commit()
         logger.warning(
             "pmc_purchase_sync_failed interface=%s run_id=%s error_code=%s",

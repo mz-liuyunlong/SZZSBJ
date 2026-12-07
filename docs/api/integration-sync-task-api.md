@@ -121,3 +121,15 @@ review cannot be marked resolved/dismissed by PATCH; it returns
 `SYNC_SAMPLE_EVIDENCE_REVALIDATION_REQUIRED` (409).
 Use the existing authorized task center backfill for the affected LA day.
 No new endpoint, permission, or database migration is required.
+
+## 8. Task lifecycle and polling hardening (#400)
+
+Existing API paths, permissions, provider data and trigger semantics remain unchanged.
+Queued runs are reserved before broker publication, duplicate scheduling for a config
+with unfinished work is deferred, and older runnable runs receive dispatch priority.
+Task execution has bounded worker deadlines; expired leases and managed orphan runs
+are recovered with failed work-item state and audit evidence. Standalone historical
+imports without worker-start evidence are not automatically failed on age alone.
+The overview polls at 5 seconds while active and 60 seconds when idle; terminal run
+detail polling stops when the refreshed log confirms the final status. See
+`docs/operations/sync-control-worker-rollout.md` for mandatory deployment gates.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -205,11 +205,16 @@ class LingxingPmcDomesticSyncHandler:
         *,
         client: PmcDomesticPageClient | None = None,
         warehouse_id: str | None = None,
+        heartbeat: Callable[[], None] | None = None,
+        commit_guard: Callable[[], None] | None = None,
     ) -> None:
         register_productlist_sync_models()
         self.session = session
         self.repository = IntegrationSyncRepository(session)
         self._client = client
+        # Explicit standalone runners retain their existing contract.
+        self._heartbeat = heartbeat or (lambda: None)
+        self._commit_guard = commit_guard or (lambda: None)
         if warehouse_id is not None and (
             not warehouse_id.strip()
             or warehouse_id != warehouse_id.strip()
@@ -243,8 +248,10 @@ class LingxingPmcDomesticSyncHandler:
             if not warehouses:
                 return self._fail_run(run, None, "SYNC_DOMESTIC_LOCAL_WAREHOUSES_MISSING")
         try:
-            run.status = "running"
-            run.started_at = utc_now()
+            if run.status != "running":
+                run.status = "running"
+                run.started_at = utc_now()
+            self._commit_guard()
             self.session.commit()
         except IntegrityError:
             self.session.rollback()
@@ -361,7 +368,9 @@ class LingxingPmcDomesticSyncHandler:
         offset = 0
         run_id = run.id
         for page_no in range(1, max_pages + 1):
+            self._heartbeat()
             ordinal += 1
+            self._commit_guard()
             work = self._start_work_item(run, ordinal, offset, page_size, window)
             self._current_work_id = work.id
             current_work_id = work.id
@@ -403,6 +412,7 @@ class LingxingPmcDomesticSyncHandler:
             except Exception:
                 return self._fail_run(run, work, "SYNC_DOMESTIC_TRANSPORT_FAILED")
             if envelope.response_json is not None:
+                self._commit_guard()
                 self._persist_raw_response(run, work, policy, envelope)
             else:
                 work.attempt_count = envelope.attempt_no
@@ -432,6 +442,7 @@ class LingxingPmcDomesticSyncHandler:
             if expected_total is not None and projected > expected_total:
                 return self._fail_run(run, work, "SYNC_DOMESTIC_TOTAL_MISMATCH")
             try:
+                self._commit_guard()
                 written, dup = self._publish_page(run, work, envelope.pulled_at, parsed, seen_keys)
             except PmcDomesticSyncError as error:
                 self.session.rollback()
@@ -488,6 +499,7 @@ class LingxingPmcDomesticSyncHandler:
         )
         self.repository.add_work_items([work])
         run.work_items_total += 1
+        self._commit_guard()
         self.session.commit()
         return work
 
@@ -537,6 +549,7 @@ class LingxingPmcDomesticSyncHandler:
         work.attempt_count = envelope.attempt_no
         work.response_count = response_count
         run.records_seen += response_count or 0
+        self._commit_guard()
         self.session.commit()
 
     def _publish_page(
@@ -606,6 +619,7 @@ class LingxingPmcDomesticSyncHandler:
         work.finished_at = utc_now()
         run.work_items_succeeded += 1
         run.records_written += written
+        self._commit_guard()
         self.session.commit()
         return written, duplicates
 
@@ -614,6 +628,7 @@ class LingxingPmcDomesticSyncHandler:
     ) -> PmcDomesticSyncResult:
         run.status = "succeeded"
         run.finished_at = utc_now()
+        self._commit_guard()
         self.session.commit()
         logger.info(
             "pmc_domestic_sync_succeeded interface=%s run_id=%s written=%s duplicates=%s",
@@ -658,6 +673,7 @@ class LingxingPmcDomesticSyncHandler:
         run.status = "failed"
         run.error_code = error_code
         run.finished_at = now
+        self._commit_guard()
         self.session.commit()
         return PmcDomesticSyncResult(
             run_id=run.id,
