@@ -661,6 +661,9 @@ class OrderReviewCalculator:
             seen.add(line.line_key)
             existing = current.get(line.line_key)
             if existing is not None and existing.content_hash == line.content_hash:
+                # 采购订单号不进摘要：老行没有、这次算出来了就补上，不算新版本
+                if existing.purchase_order_no is None and line.purchase_order_no:
+                    existing.purchase_order_no = line.purchase_order_no
                 result.lines_unchanged += 1
                 continue
             if existing is not None:
@@ -778,6 +781,7 @@ def _fact_row(
         fulfillment_type=line.fulfillment_type,
         platform_order_no=line.platform_order_no,
         order_line_no=line.order_line_no,
+        purchase_order_no=line.purchase_order_no,
         gtin=line.gtin,
         item_id=line.item_id,
         sku=line.sku,

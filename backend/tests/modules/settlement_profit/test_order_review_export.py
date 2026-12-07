@@ -69,7 +69,7 @@ def test_empty_export_has_only_the_header() -> None:
     with ZipFile(BytesIO(content)) as archive:
         root = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
     header = ["".join(c.itertext()) for c in root.iterfind("x:sheetData/x:row/x:c", NS)]
-    assert header[:3] == ["订单号", "订单行号", "店铺"]
+    assert header[:4] == ["客户订单号", "采购订单号", "订单行号", "店铺"]
     assert header[-4:] == ["最近审核", "审核备注", "备注人", "备注时间（北京）"]
     assert len(header) == len(set(header))
 

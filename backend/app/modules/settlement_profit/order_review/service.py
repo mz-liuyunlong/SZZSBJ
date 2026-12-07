@@ -160,6 +160,7 @@ SORTABLE: Final[dict[str, Any]] = {
     "posted_date": SettlementOrderLine.posted_date,
     "order_date": ORDER_DATE,
     "platform_order_no": SettlementOrderLine.platform_order_no,
+    "purchase_order_no": SettlementOrderLine.purchase_order_no,
     "item_id": SettlementOrderLine.item_id,
     "msku": SettlementOrderLine.msku,
     "sales_usd": SettlementOrderLine.sales_usd,
@@ -333,16 +334,18 @@ def _like(value: str) -> str:
 def _search_condition(field: str, values: Sequence[str], exact: bool) -> Any:
     """搜索框：选一个字段，一个值模糊匹配，多个值（批量粘贴）精确匹配。"""
     columns = {
-        "order_no": SettlementOrderLine.platform_order_no,
-        "item_id": SettlementOrderLine.item_id,
-        "msku": SettlementOrderLine.msku,
-        "sku": SettlementOrderLine.sku,
+        "item_id": [SettlementOrderLine.item_id],
+        "msku": [SettlementOrderLine.msku],
+        "sku": [SettlementOrderLine.sku],
+        # 订单号：客户订单号、采购订单号哪个对上都算（Rocky 2026-12-07）
+        "order_no": [SettlementOrderLine.platform_order_no, SettlementOrderLine.purchase_order_no],
     }
     if field in columns:
-        column = columns[field]
         if exact:
-            return column.in_(list(values))
-        return or_(*[column.ilike(_like(v), escape="\\") for v in values])
+            return or_(*[column.in_(list(values)) for column in columns[field]])
+        return or_(
+            *[column.ilike(_like(v), escape="\\") for column in columns[field] for v in values]
+        )
     # 单据号 = 成本来源各段录入范围 scope_ref（前缀:单号）里的单号；只比单号本身，
     # 不碰 MSKU、物流商名等其他字段（PR #387 终审 P2）
     segment = (
@@ -458,6 +461,7 @@ def _line_query(filters: LineFilters) -> Any:
         statement = statement.where(
             or_(
                 SettlementOrderLine.platform_order_no.ilike(pattern),
+                SettlementOrderLine.purchase_order_no.ilike(pattern),
                 SettlementOrderLine.item_id.ilike(pattern),
                 SettlementOrderLine.msku.ilike(pattern),
                 SettlementOrderLine.sku.ilike(pattern),
@@ -608,6 +612,7 @@ def line_read(
         fulfillment_type=line.fulfillment_type,
         platform_order_no=line.platform_order_no,
         order_line_no=line.order_line_no,
+        purchase_order_no=line.purchase_order_no,
         gtin=line.gtin,
         item_id=line.item_id,
         sku=line.sku,
