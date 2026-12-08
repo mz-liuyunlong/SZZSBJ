@@ -935,9 +935,7 @@ class IntegrationSyncRepository:
         and becomes recoverable after the existing message expiration interval.
         """
         if self.session.get_bind().dialect.name == "postgresql":
-            acquired = self.session.scalar(
-                select(func.pg_try_advisory_xact_lock(20261208, 701))
-            )
+            acquired = self.session.scalar(select(func.pg_try_advisory_xact_lock(20261208, 701)))
             if not acquired:
                 return False
         busy = self.session.scalar(
