@@ -15,7 +15,6 @@ from app.modules.integration_sync.wfs_cost_valuation_window import (
     WFS_COST_VALUATION_INTERFACE_KEY,
     wfs_cost_valuation_rolling_window,
 )
-
 from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
 
 CRON_SEARCH_DAYS = 40 * 366

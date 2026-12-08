@@ -39,7 +39,6 @@ from app.modules.integration_sync.scheduler import (
     next_cron_instant,
     validate_cron_expression,
 )
-from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
 from app.modules.integration_sync.schemas import (
     BackfillRequest,
     IntegrationInterfaceRead,
@@ -80,6 +79,7 @@ from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VAL
 from app.modules.integration_sync.wfs_cost_valuation_window import (
     wfs_cost_valuation_rolling_window,
 )
+from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
 
 SYNC_INTERFACE_DISABLED = "SYNC_INTERFACE_DISABLED"
 SYNC_RUN_NOT_RETRYABLE = "SYNC_RUN_NOT_RETRYABLE"

@@ -99,9 +99,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
 
             for page in range(1, max_pages + 1):
                 offset = (page - 1) * size
-                work = self._start_work_item(
-                    run, scope, store_id, page, offset, size, start, end
-                )
+                work = self._start_work_item(run, scope, store_id, page, offset, size, start, end)
                 work.request_safe_params = {
                     **work.request_safe_params,
                     "endpoint": WFS_V2_ENDPOINT,
@@ -129,9 +127,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                         # new work item, not a silent overwrite of the attempt.
                         self._fail_work(run, work, "SYNC_WFS_V2_RESPONSE_TOO_LARGE")
                         return collect(start, end, orders, max(1, size // 2))
-                    self._fail_work(
-                        run, work, envelope.error_code or "SYNC_WFS_V2_RESPONSE_FAILED"
-                    )
+                    self._fail_work(run, work, envelope.error_code or "SYNC_WFS_V2_RESPONSE_FAILED")
                     raise WfsSettlementSyncError("SYNC_WFS_V2_RESPONSE_FAILED")
 
                 payload = envelope.response_json
@@ -283,8 +279,9 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
 
         fact_ids = dict(
             self.session.execute(
-                select(WalmartWfsFeeActualFact.source_line_ref, WalmartWfsFeeActualFact.id)
-                .where(WalmartWfsFeeActualFact.collection_id == collection.id)
+                select(WalmartWfsFeeActualFact.source_line_ref, WalmartWfsFeeActualFact.id).where(
+                    WalmartWfsFeeActualFact.collection_id == collection.id
+                )
             ).all()
         )
         for order, row in facts:
@@ -323,9 +320,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
             missing_store_count=0,
             duplicate_count=0,
             missing_identity_count=0,
-            latest_settlement_date=max(
-                (order.settlement_date for order, _ in facts), default=None
-            ),
+            latest_settlement_date=max((order.settlement_date for order, _ in facts), default=None),
         )
         run.records_written += len(facts)
         self.session.commit()

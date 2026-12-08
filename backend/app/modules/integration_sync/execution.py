@@ -168,7 +168,8 @@ class SyncRunExecutionService:
             family == "wfs"
             and run.provider == "lingxing"
             and run.interface_key == "wfsProfitOrder"
-            and interface.handler_key in {
+            and interface.handler_key
+            in {
                 LingxingWfsSettlementSyncHandler.handler_key,
                 LingxingWfsSettlementV2SyncHandler.handler_key,
             }
