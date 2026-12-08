@@ -74,6 +74,8 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         (FINANCE_APPROVAL_PROVIDER, "financeApprovalInstances"),
         (WALMART_SEM_PROVIDER, WALMART_SEM_SYNC_SPEC.interface_key),
         ("woocommerce", "woocommerceProducts"),
+        # PMC · WFS「WFS 创建结果拉取」（C2b）
+        ("walmart", "wfsCreationResultPoll"),
     }
     assert set(RECOVERABLE_RUNS) == expected, {
         "missing_from_list": sorted(expected - set(RECOVERABLE_RUNS)),
