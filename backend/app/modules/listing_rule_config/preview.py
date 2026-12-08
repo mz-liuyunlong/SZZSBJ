@@ -6,13 +6,15 @@ advertising, publish grades, or persist any calculation.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
@@ -23,9 +25,19 @@ from app.modules.data_pages.models import (
     WalmartListingInventoryDailyFact,
 )
 from app.modules.listing_rule_config.automation import evaluate_listing
-from app.modules.listing_rule_config.models import ListingGradeRuleVersion
+from app.modules.listing_rule_config.financial_read_check import financial_window_issues
+from app.modules.listing_rule_config.grade_publication import (
+    _all_stores_day_ad_spend_totals,
+    _day_is_attested,
+    verified_financial_result,
+)
+from app.modules.listing_rule_config.models import (
+    ListingEvaluationSnapshot,
+    ListingGradeRuleVersion,
+)
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
 
+logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 LOS_ANGELES = ZoneInfo("America/Los_Angeles")
 
@@ -37,6 +49,26 @@ def lifecycle_allows_grade(
     config: ListingGradeRuleConfig,
 ) -> bool:
     return not archived and stage in config.included_stages
+
+
+class SavedExplanation(BaseModel):
+    source: str
+    result: str
+    reason: str
+    cutoff_la: date | None = None
+    recorded_at: datetime | None = None
+    rule_version: int | None = None
+    evidence: dict[str, str] = Field(default_factory=dict)
+
+
+class FinancialWindowEvidence(BaseModel):
+    days: int
+    valid_days: int
+    sales_amount: Decimal | None
+    profit_amount: Decimal | None
+    margin_percent: Decimal | None
+    weight_percent: int
+    currency_code: str = "USD"
 
 
 class ListingEvaluationPreview(BaseModel):
@@ -65,14 +97,23 @@ class ListingEvaluationPreview(BaseModel):
     rule_source: str = "default"
     missing_evidence: list[str] = Field(default_factory=list)
     published: bool = False
+    lifecycle_history: SavedExplanation | None = None
+    grade_history: SavedExplanation | None = None
+    lifecycle_history_error: bool = False
+    grade_history_error: bool = False
+    preview_error: str | None = None
+    short_financial: FinancialWindowEvidence | None = None
+    medium_financial: FinancialWindowEvidence | None = None
+    weekly_valid_days: tuple[int, ...] | None = None
+    weekly_average_sales: tuple[Decimal | None, ...] | None = None
 
 
-def basic_financial_candidate(
+def _qualified_financial_rows(
     days: list[DailySalesItemDayMart],
     *,
     cutoff: date,
     config: ListingGradeRuleConfig,
-) -> tuple[str | None, int, int, Decimal | None]:
+) -> tuple[list[DailySalesItemDayMart], list[DailySalesItemDayMart]]:
     """Diagnostic margin *only*, never evidence of ad/fee finalization.
 
     The MART contains no trusted zero-business-day publication marker: absent
@@ -98,6 +139,34 @@ def basic_financial_candidate(
 
     medium = list(qualified.values())
     short = [row for row in medium if row.business_date_la >= start_short]
+    return short, medium
+
+
+def _financial_window(
+    rows: list[DailySalesItemDayMart], *, days: int, weight: int
+) -> FinancialWindowEvidence:
+    sales = sum((row.sales_amount or ZERO for row in rows), ZERO) if rows else None
+    profit = sum((row.gross_profit_amount or ZERO for row in rows), ZERO) if rows else None
+    margin = None
+    if sales is not None and sales > ZERO and profit is not None:
+        margin = profit / sales * 100
+    return FinancialWindowEvidence(
+        days=days,
+        valid_days=len(rows),
+        sales_amount=sales,
+        profit_amount=profit,
+        margin_percent=margin,
+        weight_percent=weight,
+    )
+
+
+def basic_financial_candidate(
+    days: list[DailySalesItemDayMart],
+    *,
+    cutoff: date,
+    config: ListingGradeRuleConfig,
+) -> tuple[str | None, int, int, Decimal | None]:
+    short, medium = _qualified_financial_rows(days, cutoff=cutoff, config=config)
     n_short, n_medium = len(short), len(medium)
     if n_short < config.short_min_valid_days or n_medium < config.medium_min_valid_days:
         return None, n_short, n_medium, None
@@ -165,6 +234,157 @@ class ListingEvaluationPreviewService:
 
     def __init__(self, session: Session) -> None:
         self.session = session
+        self._ad_totals = {}
+
+    def _saved_lifecycle(self, listing: ListingManagementCurrentMart) -> SavedExplanation | None:
+        identity = {
+            "account": listing.source_account_ref,
+            "store": listing.store_id,
+            "item": listing.item_id,
+        }
+        archive = self.session.scalar(
+            select(ListingArchiveState).where(
+                ListingArchiveState.listing_id == listing.id,
+                ListingArchiveState.source_account_ref == listing.source_account_ref,
+                ListingArchiveState.store_id == listing.store_id,
+                ListingArchiveState.item_id == listing.item_id,
+                ListingArchiveState.is_archived.is_(True),
+            )
+        )
+        if archive is not None:
+            return SavedExplanation(
+                source="archive",
+                result="已归档",
+                reason=archive.archive_reason or "已归档，原因未记录",
+                recorded_at=archive.archived_at,
+            )
+        manual = (
+            self.session.execute(
+                text("""
+                SELECT stage, reason, updated_at
+                FROM biz_listing_lifecycle_manual_states
+                WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+            """),
+                identity,
+            )
+            .mappings()
+            .first()
+        )
+        if manual is not None:
+            return SavedExplanation(
+                source="manual",
+                result=manual["stage"],
+                reason=manual["reason"],
+                recorded_at=manual["updated_at"],
+            )
+        auto = (
+            self.session.execute(
+                text("""
+                SELECT new_stage, previous_stage, reason, cutoff_date_la, created_at,
+                       rule_version, valid_stock_days_30, consecutive_low_stock_days,
+                       first_positive_date_la
+                FROM biz_listing_lifecycle_auto_history
+                WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                ORDER BY created_at DESC, id DESC LIMIT 1
+            """),
+                identity,
+            )
+            .mappings()
+            .first()
+        )
+        if auto is None or auto["new_stage"] != listing.lifecycle_status:
+            return None
+        # Only the latest matching recorded automatic event is evidence. It is
+        # not proof that every subsequent workflow event was recorded.
+        return SavedExplanation(
+            source="automatic",
+            result=auto["new_stage"],
+            reason=auto["reason"],
+            recorded_at=auto["created_at"],
+            cutoff_la=auto["cutoff_date_la"],
+            rule_version=auto["rule_version"],
+            evidence={
+                "原生命周期": auto["previous_stage"] or "未判定",
+                "原有效销量天数": str(auto["valid_stock_days_30"]),
+                "原连续低库存天数": str(auto["consecutive_low_stock_days"]),
+                "原首次有货日期": str(auto["first_positive_date_la"] or "缺失"),
+            },
+        )
+
+    def _saved_grade(self, listing: ListingManagementCurrentMart) -> SavedExplanation | None:
+        snap = self.session.scalar(
+            select(ListingEvaluationSnapshot)
+            .where(
+                ListingEvaluationSnapshot.listing_id == listing.id,
+                ListingEvaluationSnapshot.source_account_ref == listing.source_account_ref,
+                ListingEvaluationSnapshot.store_id == listing.store_id,
+                ListingEvaluationSnapshot.item_id == listing.item_id,
+                ListingEvaluationSnapshot.msku.is_not_distinct_from(listing.msku),
+                ListingEvaluationSnapshot.published.is_(True),
+                ListingEvaluationSnapshot.publication_status == "published",
+            )
+            .order_by(ListingEvaluationSnapshot.cutoff_date_la.desc())
+            .limit(1)
+        )
+        if snap is None or snap.grade_candidate != listing.product_grade:
+            return None
+        # The snapshot preserves candidate metrics, not the independent formal
+        # recalculation totals. Keep that distinction visible.
+        return SavedExplanation(
+            source="published_grade",
+            result=snap.grade_candidate,
+            reason="已找到正式发布批次；该批次的原试算指标如下，正式重算明细未单独保存。",
+            cutoff_la=snap.cutoff_date_la,
+            rule_version=snap.rule_version,
+            evidence={
+                "原试算短期有效天数": str(snap.valid_short),
+                "原试算中期有效天数": str(snap.valid_medium),
+                "原试算加权利润率": (
+                    str(snap.weighted_margin_percent) + "%"
+                    if snap.weighted_margin_percent is not None
+                    else "缺失"
+                ),
+            },
+        )
+
+    def explain(
+        self, *, listing_id: UUID, account_refs: frozenset[str], cutoff: date
+    ) -> ListingEvaluationPreview:
+        """Scoped current explanation; no publication or business writes."""
+        listing = self.session.scalar(
+            select(ListingManagementCurrentMart).where(
+                ListingManagementCurrentMart.id == listing_id,
+                ListingManagementCurrentMart.source_account_ref.in_(account_refs),
+            )
+        )
+        if listing is None:
+            raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
+        history = {}
+        for name, reader in (
+            ("lifecycle_history", self._saved_lifecycle),
+            ("grade_history", self._saved_grade),
+        ):
+            try:
+                with self.session.begin_nested():
+                    history[name] = reader(listing)
+            except (ApiError, SQLAlchemyError) as exc:
+                logger.warning("Listing saved explanation failed: %s", type(exc).__name__)
+                history[name + "_error"] = True
+        try:
+            with self.session.begin_nested():
+                result = self.evaluate(
+                    listing_id=listing_id, account_refs=account_refs, cutoff=cutoff
+                )
+        except (ApiError, SQLAlchemyError) as exc:
+            logger.warning("Listing current diagnostic failed: %s", type(exc).__name__)
+            result = ListingEvaluationPreview(
+                listing_id=listing_id,
+                cutoff_la=cutoff,
+                current_lifecycle=listing.lifecycle_status,
+                current_grade=listing.product_grade,
+                preview_error="LISTING_DIAGNOSTIC_READ_FAILED",
+            )
+        return result.model_copy(update=history)
 
     def evaluate(
         self,
@@ -252,7 +472,6 @@ class ListingEvaluationPreviewService:
         archive = self.session.scalar(
             select(ListingArchiveState).where(ListingArchiveState.listing_id == listing.id)
         )
-        archive_state_known = archive is not None
         archived = bool(archive is not None and archive.is_archived)
         grade, n_short, n_medium, margin = basic_financial_candidate(
             sales, cutoff=cutoff, config=config
@@ -264,6 +483,7 @@ class ListingEvaluationPreviewService:
         stage = decision.stage
         lifecycle_reason = decision.reason
         stock_valid30 = decision.valid_stock_days_30
+        short_rows, medium_rows = _qualified_financial_rows(sales, cutoff=cutoff, config=config)
         known_stages = {
             "测品期",
             "打品期",
@@ -276,19 +496,42 @@ class ListingEvaluationPreviewService:
             "清货期",
             "已归档",
         }
-        missing = [
-            "ADS_COST_PUBLICATION_PROOF_MISSING",
-            "HISTORICAL_LIFECYCLE_APPROVAL_EVENTS_UNVERIFIED",
-            "ZERO_SALES_DAY_COMPLETENESS_UNVERIFIED",
-        ]
+        missing = []
+        totals = {}
+        if sales and lifecycle_allows_grade(
+            listing.lifecycle_status, archived=archived, config=config
+        ):
+            key = (start, cutoff)
+            if key not in self._ad_totals:
+                self._ad_totals[key] = _all_stores_day_ad_spend_totals(self.session, start, cutoff)
+            totals = self._ad_totals[key]
+        verified = verified_financial_result(
+            sales,
+            cutoff=cutoff,
+            stage=listing.lifecycle_status,
+            config=config,
+            all_stores_ad_totals=totals,
+        )
+        if verified is None:
+            missing.append("DUPLICATE_FINANCIAL_DATES")
+        elif (
+            verified.valid_short < config.short_min_valid_days
+            or verified.valid_medium < config.medium_min_valid_days
+        ):
+            missing.append("ADS_COST_PUBLICATION_PROOF_MISSING")
+            missing.append("ZERO_SALES_DAY_COMPLETENESS_UNVERIFIED")
+            missing.extend(financial_window_issues(
+                sales, cutoff=cutoff, medium_days=config.medium_days,
+                attested=_day_is_attested, all_stores_ad_totals=totals,
+            ))
+        if stage is None and listing.lifecycle_status not in known_stages:
+            missing.append("HISTORICAL_LIFECYCLE_APPROVAL_EVENTS_UNVERIFIED")
         if lifecycle_reason and stage is None:
             missing.append(lifecycle_reason)
         if stock_valid30 < config.lifecycle.growth_min_valid_days_30:
             missing.append("SALES_TREND_VALID_STOCK_DAYS_INSUFFICIENT")
         if listing.lifecycle_status not in known_stages:
             missing.append("PREVIOUS_LIFECYCLE_STAGE_UNVERIFIED")
-        if not archive_state_known:
-            missing.append("ARCHIVE_STATE_UNVERIFIED")
         if not rule_version:
             missing.append("RULE_VERSION_NOT_PUBLISHED")
         if not lifecycle_allows_grade(
@@ -310,7 +553,17 @@ class ListingEvaluationPreviewService:
         if stage is None and listing.lifecycle_status is None:
             missing.append("LIFECYCLE_INITIAL_STATE_UNVERIFIED")
 
+        ready = bool(
+            grade in {"A", "B", "C", "D"}
+            and verified is not None
+            and verified.grade == grade
+            and not archived
+            and rule_version
+        )
+        if grade is not None and verified is not None and verified.grade != grade:
+            missing.append("VERIFIED_GRADE_DIFFERS_FROM_DIAGNOSTIC")
         return ListingEvaluationPreview(
+            grade_publication_status="verified_candidate" if ready else "upstream_unconfirmed",
             listing_id=listing.id,
             cutoff_la=cutoff,
             current_lifecycle=listing.lifecycle_status,
@@ -325,6 +578,14 @@ class ListingEvaluationPreviewService:
             valid_short=n_short,
             valid_medium=n_medium,
             weighted_margin_percent=margin,
+            short_financial=_financial_window(
+                short_rows, days=config.short_days, weight=config.short_weight_percent
+            ),
+            medium_financial=_financial_window(
+                medium_rows, days=config.medium_days, weight=config.medium_weight_percent
+            ),
+            weekly_valid_days=decision.weekly_valid_days,
+            weekly_average_sales=decision.weekly_average_sales,
             observed_stock_days_7=observed,
             low_stock_days_7=low,
             prior_effective_stock=prior is not None,

@@ -8,7 +8,7 @@ Manual lifecycle, clearance and archive states have higher authority.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -50,6 +50,8 @@ class LifecycleDecision:
     consecutive_low_stock_days: int = 0
     evidence_complete: bool = False
     first_positive_date_la: date | None = None
+    weekly_valid_days: tuple[int, ...] | None = None
+    weekly_average_sales: tuple[Decimal | None, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -468,7 +470,7 @@ def evaluate_listing(
                     and day.wfs_qty > config.inventory_repair.low_stock_max_units
                     and day.sales_qty is not None
                 )
-    return decide_lifecycle(
+    decision = decide_lifecycle(
         previous_stage=(
             None
             if listing.lifecycle_status == "清货期" and can_resume_lifecycle(session, listing)
@@ -483,6 +485,25 @@ def evaluate_listing(
         repair_stock_valid_days=repair_days,
         repair_reasons=repair_reasons,
         first_positive_source=first_positive_source or "unknown",
+    )
+    # Report precisely the same calendar windows as the existing evaluator.
+    recent = days[-28:]
+    valid_days: list[int] = []
+    averages: list[Decimal | None] = []
+    for i in range(0, 28, 7):
+        quantities = [
+            row.sales_qty
+            for row in recent[i : i + 7]
+            if row.wfs_qty is not None
+            and row.wfs_qty > config.inventory_repair.low_stock_max_units
+            and row.sales_qty is not None
+        ]
+        valid_days.append(len(quantities))
+        averages.append(sum(quantities, Decimal("0")) / len(quantities) if quantities else None)
+    return replace(
+        decision,
+        weekly_valid_days=tuple(valid_days),
+        weekly_average_sales=tuple(averages),
     )
 
 

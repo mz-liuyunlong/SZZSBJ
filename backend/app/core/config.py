@@ -49,19 +49,19 @@ class Settings(BaseSettings):
         validation_alias="TEST_DATABASE_URL",
     )
     listing_evaluation_preview_enabled: bool = Field(
-        default=False, validation_alias="LISTING_EVALUATION_PREVIEW_ENABLED"
+        default=True, validation_alias="LISTING_EVALUATION_PREVIEW_ENABLED"
     )
     listing_evaluation_scheduler_enabled: bool = Field(
-        default=False, validation_alias="LISTING_EVALUATION_SCHEDULER_ENABLED"
+        default=True, validation_alias="LISTING_EVALUATION_SCHEDULER_ENABLED"
     )
     listing_evaluation_publish_enabled: bool = Field(
-        default=False, validation_alias="LISTING_EVALUATION_PUBLISH_ENABLED"
+        default=True, validation_alias="LISTING_EVALUATION_PUBLISH_ENABLED"
     )
     listing_lifecycle_auto_enabled: bool = Field(
-        default=False, validation_alias="LISTING_LIFECYCLE_AUTO_ENABLED"
+        default=True, validation_alias="LISTING_LIFECYCLE_AUTO_ENABLED"
     )
     listing_lifecycle_production_approved: bool = Field(
-        default=False, validation_alias="LISTING_LIFECYCLE_PRODUCTION_APPROVED"
+        default=True, validation_alias="LISTING_LIFECYCLE_PRODUCTION_APPROVED"
     )
     product_management_preview_auth_enabled: bool = Field(
         default=False,

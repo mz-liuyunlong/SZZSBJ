@@ -1,5 +1,18 @@
 # Data Interface Registry
 
+## 2026-12-08 Listing 当前判定说明修复（candidate）
+
+| 接口或字段 | 数据来源与边界 |
+|---|---|
+| `POST /api/listings/evaluation-preview/batch`，`explain_current=true` | 当前已结束业务日；原页面权限和来源账号范围；最多50项；只读；原显式试算开关保持不变 |
+| `lifecycle_history` | 当前归档、人工状态或最近匹配自动变更记录；缺失时不补造 |
+| `grade_history` | 精确 Listing、账号、店铺、Item、MSKU 的最新正式发布快照；原试算指标不能当正式重算明细 |
+| `short_financial` / `medium_financial` | 现有每日销售合格日，USD 金额和百分比利润率，空样本为 null |
+| `weekly_valid_days` / `weekly_average_sales` | 同现有生命周期算法的四周有效销量样本，空样本均值为 null |
+| `failures` / `preview_error` / `*_history_error` | 单商品安全错误或独立读取错误；不返回敏感异常，不更新正式状态 |
+
+仅调整已有读取接口，不新增表、同步任务、外部调用，不改变评级、生命周期、财务或正式发布规则。
+
 ## 2026-12-08 WFS 店铺设置（C1，迁移 0113）
 
 PRP：`PRPs/pmc-wfs-creation.md`（Rocky 2026-12-08 确认）；数据源决策：`docs/data-sources/decisions/pmc-wfs-store-settings-decision.md`（READY，无外部接口）；API：`docs/api/pmc-wfs-store-settings-api.md`；SOP：`docs/sop/pmc-wfs-store-settings.md`。
@@ -548,7 +561,7 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 | GET /api/woocommerce/products/description/{store_id}/{product_id} | DIM plain-text descriptions, on-demand full content | authenticated |
 | GET /api/woocommerce/products/rules | Current local config | authenticated |
 | PUT /api/woocommerce/products/rules | Versioned new-system config | authenticated |
-| POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only) | authenticated |
+| POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only); Listing 主表独立站列（V21）按现有账号/店铺/Item 关联显示商品数量，无确认关联不等于未上架；仅展示，不新增导出、排序或筛选接口 | authenticated |
 | GET /api/woocommerce/products/sync-stores | Store labels and task-account refs, no secrets | authenticated |
 | Task Center: woocommerce/woocommerceProducts | Verified stored credential; read-only upstream -> RAW / DIM | existing task-center permissions and account scope |
 | Manual CLI woocommerce_products.sync | Verified saved credentials; read-only upstream -> RAW / DIM | explicit operator |
@@ -613,3 +626,14 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 
 - `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。
 - `PUT /api/new-products/performance/remark`：新增可选 `scope=tracking`，默认原 `performance`。校验对应页面权限、原数据范围及精确跟踪登记；复用原版本和审计记录，不新增数据源、迁移、外部调用或同步任务。候选实现，待隔离验收。
+
+
+## Listing 生命周期与等级任务中心（本地开发候选）
+
+- `internal/listingLifecycleGrade` 是内部全量计算任务，不调用外部 API；复用现有任务中心配置、运行记录、工作项、租约、失败记录及账号数据权限。
+- 业务规则配置时间为唯一时钟，默认北京时间 22:30。初次部署注册默认启用并排队首轮全量任务；再次注册不会重置管理员的暂停决策。
+- 先生命周期、后等级；同日、同 LA 截止日及同规则版本，严格检查生命周期结束时间。已发布快照不可因重试被删除。
+- 五项 Listing 环境配置默认 true，显式 false 仍为停用覆盖。现有两个独立 Beat 入口不再定时投递；不调整其他任务队列。
+- 仍依赖财务及广告完整性契约，不从普通同步成功状态或数字 0 生成可信凭证。缺证据的等级不写入，任务中心记录待处理数量和原因。
+- 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，只能在正式部署及真实来源凭证验收通过后执行。当前补丁不执行该命令。
+- 本候选尚未实现上游真实凭证生产链路，不属于生产可部署状态。

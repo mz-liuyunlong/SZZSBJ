@@ -134,14 +134,6 @@ def create_celery_app(
                 "task": "business_connectors.notification_tick",
                 "schedule": 60.0,
             },
-            "listing-evaluation-scheduler": {
-                "task": "listing_evaluation.scheduler_tick",
-                "schedule": 60.0,
-            },
-            "listing-lifecycle-scheduler": {
-                "task": "listing_lifecycle.scheduler_tick",
-                "schedule": 60.0,
-            },
             "ai-keyword-recovery": {
                 "task": "ai_runtime.recover_keyword_jobs",
                 "schedule": 60.0,

@@ -130,6 +130,10 @@ class IntegrationSyncService:
     ) -> SyncConfigRead:
         config = self._require_config(config_id, account_refs)
         values = payload.model_dump(exclude_unset=True)
+        if getattr(config, "source_account_ref", None) == "system:listing-evaluation":
+            from app.modules.listing_rule_config.task_center import validate_schedule_edit
+
+            validate_schedule_edit(config, values)
         # DATA-PAGES max_pages is a business-date window, not an API page limit.
         # Reject unsupported windows before persisting an inert schedule.
         if values.get("max_pages") is not None:
@@ -571,6 +575,11 @@ class IntegrationSyncService:
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
         is_woo = is_woo_interface(interface)
+        from app.modules.listing_rule_config.task_center import is_listing_interface
+
+        is_listing = is_listing_interface(interface)
+        if is_listing and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="LISTING_BACKFILL_NOT_SUPPORTED", status_code=409)
         if is_woo and trigger is TriggerType.BACKFILL:
             raise ApiError(code="WOO_BACKFILL_NOT_SUPPORTED", status_code=409)
         is_data_pages = (
@@ -662,6 +671,7 @@ class IntegrationSyncService:
             or is_wfs_cost_flow
             or is_fin_shipping
             or is_woo
+            or is_listing
             or is_walmart_sem
         ):
             raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
