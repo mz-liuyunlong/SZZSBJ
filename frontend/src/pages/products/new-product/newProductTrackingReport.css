@@ -287,10 +287,10 @@
 
 /* PR337_TRACKING_SIX_CARDS_SINGLE_ROW */
 
-/* 六张统计卡始终保持一行 */
+/* 四张统计卡始终保持一行 */
 .np-original-v4 .np-tracking-report .np-tracking-summary {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   width: 100%;
   min-width: 0;
@@ -299,7 +299,7 @@
 /* 窄屏允许横向滚动，不换行 */
 @media (max-width: 1020px) {
   .np-original-v4 .np-tracking-report .np-tracking-summary {
-    grid-template-columns: repeat(6, minmax(150px, 1fr));
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
     overflow-x: auto;
   }
 }

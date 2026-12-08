@@ -2,13 +2,12 @@ import ReportExportButton from "@/pages/products/components/ReportExportButton";
 import "./trackingSharedCommittedSearch.css";
 import CommittedSearch from "@/components/report-table/CommittedSearch";
 import { TrackingSystemRecommendation, TrackingTriggeredRules } from "./TrackingRuleSignals";
-import { EditOutlined, EyeOutlined, ShoppingCartOutlined, FileTextOutlined } from "@ant-design/icons";
 import { trackingPurchaseEntry, type TrackingEntry } from "./trackingPurchaseActions";
 // PR337_TRACKING_EDITABLE_PENDING_V4
 // PR337_TRACKING_OUTCOME_LOCK_V3
 import { useEffect, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Button, Segmented, Tag, Tooltip } from "antd";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Segmented, Tag, Tooltip, Select, Popconfirm, message } from "antd";
 import dayjs from "dayjs";
 import ReportDateRangePicker from "@/shared/date/ReportDateRangePicker";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
@@ -17,10 +16,11 @@ import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { ImageCell, ProductIdentityCell, SkuMskuIdentityCell } from "@/components/report-table/cells";
 import ReportFacetSelect from "@/shared/report-filters";
 import { suggestion, type Config, type Product } from "./newProductModel";
-import { trackingOwner, trackingGrade, type TrackingDrillFilter } from "./trackingBoardDrilldown";
-import { listTrackingProducts } from "./newProductBusinessApi";
+import { trackingOwner, type TrackingDrillFilter } from "./trackingBoardDrilldown";
+import { listTrackingProducts, saveTrackingArchive } from "./newProductBusinessApi";
 import { runWithoutBackendRequestBusy } from "@/shared/network/backendRequestBusy";
 import { toPersistedProduct } from "./newProductRealAdapter";
+import NewProductRemarkCell from "./NewProductRemarkCell";
 import "./newProductTrackingReport.css";
 
 // PR337_TRACKING_COMPONENTS_V1 — page-specific composition of shared components.
@@ -40,10 +40,13 @@ type DisplayProduct = Product & {
   store?: string | null;
 };
 
-type StatKey = "all" | "success" | "observe" | "optimize" | "failure" | "undecided";
+type StatKey = "all" | "success" | "failure" | "undecided";
 
 function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }: Props) {
   const [period, setPeriod] = useState<30 | 60 | 180>(30);
+  const [archiveStatus,setArchiveStatus]=useState<"active"|"archived">("active");
+  const [archiveBusy,setArchiveBusy]=useState<string|null>(null);
+  const queryClient=useQueryClient();
   // The parent keys this report by drill identity; inherit its dates on entry.
   // The existing API owns the date population and all counts, not the current UI page.
   const [dateRange, setDateRange] = useState<[string,string] | undefined>(
@@ -53,22 +56,55 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
   const [owners,setOwners] = useState<string[]>(() => drill?.kind==='owner'&&drill.value?[drill.value]:[]);
   const [search,setSearch] = useState(() => drill?.kind==='item'?drill.value??'':'');
   const [stat, setStat] = useState<StatKey>("all");
+  // NP_TRACKING_GLOBAL_SORT_V7: server-owned order, not a page-local comparator.
+  const [sortBy,setSortBy]=useState<"default"|"initial_grade"|"wfs_inventory"|"listing_days"|"tracking_start">("default");
+  const [sortOrder,setSortOrder]=useState<"asc"|"desc">("asc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [scrollY, setScrollY] = useState(360);
   const viewport = useRef<HTMLDivElement>(null);
 
   const listingQuery=useQuery({
-    queryKey:['np-tracking','listings',page,pageSize,owners,grades,search,stat,period,drill,dateRange],
+    queryKey:['np-tracking','listings',page,pageSize,owners,grades,search,stat,period,drill,dateRange,archiveStatus,sortBy,sortOrder,"sort-v10"],
     // This read has a table-local spinner; unrelated requests keep their normal global busy state.
     queryFn:({signal})=>runWithoutBackendRequestBusy(()=>listTrackingProducts({
       page,page_size:pageSize,keyword:search,owners:owners.join(','),grades:grades.join(','),
       outcome:stat,period,drill_kind:drill?.kind,drill_value:drill?.value,
-      parent_category:drill?.parentCategory,from:dateRange?.[0],to:dateRange?.[1],
+      sort_by:sortBy,sort_order:sortOrder,
+      parent_category:drill?.parentCategory,from:dateRange?.[0],to:dateRange?.[1],archive_status:archiveStatus,
     },{signal})),
     placeholderData:keepPreviousData,staleTime:15_000,retry:1,
   });
-  const filtered=(listingQuery.data?.items??[]).map(toPersistedProduct);
+  const sortConfirmed=sortBy==="default" || (listingQuery.data?.applied_sort?.version===10 &&
+    listingQuery.data.applied_sort.by===sortBy && listingQuery.data.applied_sort.order===sortOrder);
+  const filtered=(listingQuery.isError||!sortConfirmed?[]:(listingQuery.data?.items??[])).map(toPersistedProduct);
+  // NP_TRACKING_LISTING_DAYS_V8: same saved value is displayed, sorted and exported.
+  const listingDays=new Map((listingQuery.data?.items??[]).map(row=>[
+    String(`${row.listing.source_account_ref}::${row.listing.store_id}::${row.listing.item_id}`),
+    row.tracking_listing_days,
+  ] as const));
+  // NP_TRACKING_SORT_CONTRACT_V10: the start-date sort uses the displayed date.
+  const trackingStarts=new Map((listingQuery.data?.items??[]).map(row=>[
+    String(`${row.listing.source_account_ref}::${row.listing.store_id}::${row.listing.item_id}`),
+    row.tracking_start_date,
+  ] as const));
+  const initialGrades=new Map((listingQuery.data?.items??[]).map(row=>[
+    String(`${row.listing.source_account_ref}::${row.listing.store_id}::${row.listing.item_id}`),
+    row.tracking_initial_grade,
+  ] as const));
+  const changeArchive=async(row:Product)=>{
+    if(!row.backend || archiveBusy || listingQuery.isFetching || listingQuery.isPlaceholderData)return;
+    const state=row.backend.trackingArchive;
+    if(!state){message.error("归档状态未加载，请确认后端已更新");return;}
+    setArchiveBusy(row.id);
+    try{
+      await saveTrackingArchive(row.backend.identity,!state.archived,state.version);
+      setPage(1);
+      await queryClient.invalidateQueries({queryKey:["np-tracking"]});
+      message.success(state.archived?"已恢复归档":"已归档");
+    }catch(error){message.error(error instanceof Error?error.message:"归档操作失败，请刷新后重试");}
+    finally{setArchiveBusy(null);}
+  };
   const ownerOptions=listingQuery.data?.owner_options??[];
   const gradeOptions=listingQuery.data?.grade_options??[];
 
@@ -111,31 +147,15 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
     {
       key: "success" as const,
       title: "打品成功",
-      subtitle: "最终结果已锁定",
+      subtitle: "当前判定成功",
       value: countByOutcome("success"),
       tone: "success" as const,
       icon: <span>✓</span>,
     },
     {
-      key: "observe" as const,
-      title: "继续观察",
-      subtitle: "尚未形成最终结论",
-      value: countByOutcome("observe"),
-      tone: "normal" as const,
-      icon: <span>◷</span>,
-    },
-    {
-      key: "optimize" as const,
-      title: "需要优化",
-      subtitle: "可继续人工判定",
-      value: countByOutcome("optimize"),
-      tone: "warning" as const,
-      icon: <span>↗</span>,
-    },
-    {
       key: "failure" as const,
       title: "打品失败",
-      subtitle: "最终结果已锁定",
+      subtitle: "当前判定失败",
       value: countByOutcome("failure"),
       tone: "danger" as const,
       icon: <span>×</span>,
@@ -143,7 +163,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
     {
       key: "undecided" as const,
       title: "未判定",
-      subtitle: "包含等待开售",
+      subtitle: "尚未确认打品结果",
       value: countByOutcome("undecided"),
       tone: "normal" as const,
       icon: <span>•</span>,
@@ -172,10 +192,12 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           <div className="np-tracking-cell-sub">负责人：{trackingOwner(row)}</div></div>;
       },
     },
-    { title: "初始评级", key: "initialGrade", width: 88,
+    { title: "初始评级", key: "initialGrade", dataIndex: "initialGrade", width: 88, sorter: true,
+      sortDirections: ["descend","ascend"],
+      sortOrder: sortBy==="initial_grade" ? (sortOrder==="asc"?"ascend":"descend") : null,
       render: (_unused, row) => {
         // PR337's Mock does not persist an immutable initial-grade snapshot.
-        const value = trackingGrade(row,config);
+        const value = initialGrades.get(row.id) ?? "待评分";
         const textClass = value === "S" ? "s" : value === "A" ? "a" :
           value === "B" ? "b" : value === "C" ? "c" : "d";
         return <Tooltip title="有初始评级快照时优先使用；缺失时以当前评分作模拟参考">
@@ -189,11 +211,23 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         <div className="np-tracking-cell-sub">建议 / 已有采购数量</div>
       </div>,
     },
-    { title: "追踪起点", key: "arrival", dataIndex: "arrival", width: 142,
-      render: (_unused, row) => <div>
-        <div className="np-tracking-cell-main">{row.arrival || "等待到货 / 可售"}</div>
-        {row.arrival && <div className="np-tracking-cell-sub">{row.backend?'WFS首次可售日期':'到货日期（示例）'}</div>}
-      </div>,
+    { title: "追踪起点", key: "arrival", dataIndex: "arrival", width: 142, sorter: true,
+      sortDirections: ["descend","ascend"],
+      sortOrder: sortBy==="tracking_start" ? (sortOrder==="asc"?"ascend":"descend") : null,
+      render: (_unused, row) => {
+        const start=trackingStarts.has(row.id) && trackingStarts.get(row.id)!==undefined ? trackingStarts.get(row.id) : row.arrival;
+        return <div>
+        <div className="np-tracking-cell-main">{start || "等待到货 / 可售"}</div>
+        {start && <div className="np-tracking-cell-sub">{row.backend?'WFS首次可售日期':'到货日期（示例）'}</div>}
+      </div>; },
+    },
+    { title: "上架天数", key: "listingDays", dataIndex: "listingDays", width: 100, sorter: true,
+      sortDirections: ["descend","ascend"],
+      sortOrder: sortBy==="listing_days" ? (sortOrder==="asc"?"ascend":"descend") : null,
+      render: (_unused, row) => {
+        const days=listingDays.get(row.id);
+        return <span>{days==null?"—":`${days} 天`}</span>;
+      },
     },
     {
       title: `${period}天销量`,
@@ -217,7 +251,8 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
     { title: "ACOS", key: "acos", width: 79,
       render: (_unused, row) => <span>{row.backend ? (row.backend.available.acos ? `${row.acos}%` : '—') : `${row.acos60 || row.acos}%`}</span>,
     },
-    { title: "当前库存", key: "inventory", dataIndex: "inventory", width: 105,
+    { title: "WFS库存", key: "inventory", dataIndex: "inventory", width: 105, sorter: true,
+      sortOrder: sortBy==="wfs_inventory" ? (sortOrder==="asc"?"ascend":"descend") : null,
       render: (_unused, row) => <strong>{row.backend && !row.backend.available.inventory ? '—' : `${row.inventory} 件`}</strong>,
     },
     // PR337_RULE_SIGNAL_POPOVER_V1 — system advice never writes human decisions.
@@ -234,27 +269,27 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           const launched = row.backend ? Boolean(row.backend.firstWfsDate) : Boolean(row.launch?.trim() && row.arrival?.trim());
           return <div><Tag>未判定</Tag>
             <div className="np-tracking-cell-sub">
-              {launched ? "已开售 · 待人工判定" : "跟踪阶段：等待开售"}
+              {launched ? "已开售 · 待人工判定" : "等待开售 · 可人工判定"}
             </div>
           </div>;
         }
         const color = row.tracking === "打品成功" ? "green" :
           row.tracking === "打品失败" ? "red" :
-          row.tracking === "需要优化" ? "orange" :
-          row.tracking === "继续观察" ? "blue" : "default";
+          "default";
         return <Tag color={color}>{row.tracking || "未判定"}</Tag>;
       },
     },
-    { title: "操作", key: "actions", width: 210, fixed: "right",
+    { title: "备注", key: "performanceRemark", width: 190,
+      render: (_unused, row) => <NewProductRemarkCell key={row.id} product={row} scope="tracking"
+        disabled={listingQuery.isFetching || listingQuery.isPlaceholderData} />,
+    },
+    { title: "操作", key: "actions", width: 238, fixed: "right",
       render: (_unused, row) => {
-        const terminal = row.tracking === "打品成功" || row.tracking === "打品失败";
-        const undecided = row.tracking === "等待开售" || row.tracking === "未判定";
-        // Only a Mock proxy. Real implementation requires explicit Listing sellable flag.
-        const launched = row.backend ? Boolean(row.backend.firstWfsDate) : Boolean(row.launch?.trim() && row.arrival?.trim());
-        const label = terminal ? "查看结果" :
-          undecided && !launched ? "查看阶段" :
-          "人工判定";
-        const isView = terminal || (undecided && !launched);
+        const terminal = ["打品成功", "打品失败"].includes(row.tracking);
+        // Manual result entry does not require a first WFS date.
+        const archive=row.backend?.trackingArchive;
+        const isView=Boolean(archive?.archived)||!row.backend;
+        const label=isView?"查看结果":terminal?"修改结果":"人工判定";
         const purchaseEntry = trackingPurchaseEntry(row);
 
         return (
@@ -262,7 +297,6 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           <Button
             type="link"
             size="small"
-            icon={isView ? <EyeOutlined /> : <EditOutlined />}
             disabled={listingQuery.isPlaceholderData || listingQuery.isFetching}
             onClick={() => onReview(row.id, row, "review")}
             style={{
@@ -280,12 +314,23 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
             {label}
           </Button>
           {purchaseEntry && <Button type="link" size="small"
-            icon={purchaseEntry.mode === "viewPurchase" ? <FileTextOutlined /> : <ShoppingCartOutlined />}
             disabled={listingQuery.isPlaceholderData || listingQuery.isFetching}
             onClick={() => onReview(row.id, row, purchaseEntry.mode)}
             style={{paddingInline:2, minWidth:0, height:30, fontSize:13, fontWeight:500}}>
             {purchaseEntry.label}
           </Button>}
+          {archive && <Popconfirm title={archive.archived?"恢复该商品的打品跟踪？":"归档该 Listing？"}
+            description={archive.archived?"恢复后按当前打品结果重新参与统计。":"归档后不参与打品统计，原结果和采购记录保留。"}
+            okText={archive.archived?"恢复":"归档"} cancelText="取消" onConfirm={()=>changeArchive(row)}
+            disabled={Boolean(archiveBusy)||listingQuery.isFetching||listingQuery.isPlaceholderData}>
+            <Tooltip title={archive.archived?"恢复归档":"归档"}>
+              <Button type="link" size="small" aria-label={archive.archived?"恢复归档":"归档"}
+                style={{paddingInline:2,minWidth:0,height:30,fontSize:13,fontWeight:500}}
+                loading={archiveBusy===row.id} disabled={Boolean(archiveBusy)||listingQuery.isFetching||listingQuery.isPlaceholderData}>
+                {archive.archived?"恢复归档":"归档"}
+              </Button>
+            </Tooltip>
+          </Popconfirm>}
           </div>
         );
       },
@@ -293,9 +338,12 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
   ];
 
   return <div className="np-tracking-report">
-    <ManagementStatCards ariaLabel="打品跟踪统计" className="np-tracking-summary"
-      cards={cards} activeKey={stat} onCardClick={changeStat} />
+    {archiveStatus==="active" && <ManagementStatCards ariaLabel="打品跟踪统计" className="np-tracking-summary"
+      cards={cards} activeKey={stat} onCardClick={changeStat} />}
     <div className="np-tracking-toolbar" aria-label="打品筛选">
+      <Select size="small" aria-label="归档状态" style={{width:108,flex:"0 0 auto"}}
+        value={archiveStatus} options={[{label:"未归档",value:"active"},{label:"已归档",value:"archived"}]}
+        onChange={(value:"active"|"archived")=>{setArchiveStatus(value);setStat("all");setPage(1);}}/>
       <ReportFacetSelect mode="multiple" ariaLabel="负责人" placeholder="全部负责人"
         value={owners} options={ownerOptions} unit="人"
         onChange={(value)=>{setOwners(Array.isArray(value)?value:[]);setPage(1);}} />
@@ -328,11 +376,12 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         inputValue={search}
         onCommit={({ keyword }) => { setSearch(keyword); setPage(1); }}
       />
-      <Button size="small" onClick={()=>{setOwners([]);setGrades([]);setSearch('');setStat('all');setDateRange(undefined);setPage(1);onClearDrill?.();}}>重置</Button>
+      <Button size="small" onClick={()=>{setOwners([]);setGrades([]);setSearch('');setStat('all');setSortBy("default");setSortOrder("asc");setArchiveStatus('active');setDateRange(undefined);setPage(1);onClearDrill?.();}}>重置</Button>
       <ReportExportButton report="tracking" filters={{
         keyword:search,owners:owners.join(","),grades:grades.join(","),outcome:stat,period,
+        sort_by:sortBy,sort_order:sortOrder,
         drill_kind:drill?.kind,drill_value:drill?.value,parent_category:drill?.parentCategory,
-        start_date:dateRange?.[0],end_date:dateRange?.[1],
+        start_date:dateRange?.[0],end_date:dateRange?.[1],archive_status:archiveStatus,
       }}/>
       <div className="np-tracking-period">
         <span className="np-tracking-period-label">数据周期：</span>
@@ -351,7 +400,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         />
       </div>
     </div>
-    {listingQuery.isError&&<div role="alert">打品详情读取失败，请刷新重试</div>}
+    {listingQuery.isError&&<div role="alert">{listingQuery.error instanceof Error?listingQuery.error.message:"打品详情读取失败，请刷新重试"}</div>}
     {drill&&<div className="np-tracking-board-scope" role="status">
       <Tag closable onClose={()=>{setOwners([]);setGrades([]);setSearch('');setDateRange(undefined);setPage(1);onClearDrill?.();}}>
         来自打品看板：{drill.label}（{dateRange ? `${dateRange[0]} 至 ${dateRange[1]}` : "不限日期"}）
@@ -364,11 +413,24 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           rowKey="id"
           columns={columns}
           dataSource={filtered}
+          onChange={(_pagination,_filters,sorter,extra)=>{
+            if(extra?.action && extra.action!=="sort")return;
+            const active=Array.isArray(sorter)?sorter.find(item=>item.order):sorter;
+            const field=active?.columnKey??active?.field;
+            const key=Array.isArray(field)?String(field[0]??""):String(field??"");
+            const next=active?.order ? (
+              key==="initialGrade"?"initial_grade":key==="inventory"?"wfs_inventory":
+              key==="listingDays"?"listing_days":key==="arrival"?"tracking_start":"default"
+            ):"default";
+            setSortBy(next);
+            setSortOrder(active?.order==="descend"?"desc":"asc");
+            setPage(1);
+          }}
           loading={listingQuery.isFetching}
           search={false}
           options={false}
           toolBarRender={false}
-          scroll={{ x: 1625, y: scrollY }}
+          scroll={{ x: 1943, y: scrollY }}
           pagination={{
             current: page,
             pageSize,

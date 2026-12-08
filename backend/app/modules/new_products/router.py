@@ -33,6 +33,8 @@ from .schemas import (
     RuleApply,
     RulePreview,
     ScoreCorrectionWrite,
+    TrackingArchiveRead,
+    TrackingArchiveWrite,
     TrackingReplenishmentWrite,
     TrackingWrite,
 )
@@ -144,7 +146,7 @@ def tracking_board_summary(
 def tracking_listings(
     request: Request,
     db: DB,
-    _: Read,
+    principal: Read,
     accounts: Scope,
     source: Source,
     page: Annotated[int, Query(ge=1)] = 1,
@@ -157,6 +159,11 @@ def tracking_listings(
     drill_kind: str = "",
     drill_value: str = "",
     parent_category: str = "",
+    sort_by: Literal[
+        "default", "initial_grade", "wfs_inventory", "listing_days", "tracking_start"
+    ] = "default",
+    sort_order: Literal["asc", "desc"] = "asc",
+    archive_status: Literal["active", "archived"] = "active",
     start_date: Annotated[date | None, Query(alias="from")] = None,
     end_date: Annotated[date | None, Query(alias="to")] = None,
 ):
@@ -183,9 +190,16 @@ def tracking_listings(
         drill_kind=drill_kind,
         drill_value=drill_value,
         parent_category=parent_category,
+        sort_by=sort_by,
+        sort_order=sort_order,
         start_date=start_date,
         end_date=end_date,
+        archive_status=archive_status,
     )
+    if has_permission(principal, "page:products:launch-tracking:view"):
+        from .remark_service import attach_page
+
+        data = attach_page(db, data, accounts)
     return success_response(
         request,
         data=data,
@@ -224,17 +238,32 @@ def save_performance_remark(
     request: Request,
     payload: PerformanceRemarkWrite,
     db: DB,
-    principal: Annotated[
-        Principal, Depends(require_permission("page:products:new-product-analysis:view"))
-    ],
+    principal: Authenticated,
     accounts: Scope,
     source: Source,
+    scope: Literal["performance", "tracking"] = "performance",
 ):
     from .remark_service import save
 
+    # Same shared remark, but authorization follows the page and its data scope.
+    permission = (
+        "page:products:launch-tracking:view"
+        if scope == "tracking"
+        else "page:products:new-product-analysis:view"
+    )
+    if not has_permission(principal, permission):
+        raise ApiError(code="PERMISSION_DENIED", status_code=403, message="无备注编辑权限")
     return success_response(
         request,
-        data=save(db, source, accounts, payload, principal.user_id, get_request_id(request)),
+        data=save(
+            db,
+            source,
+            accounts,
+            payload,
+            principal.user_id,
+            get_request_id(request),
+            tracking_scope=(scope == "tracking"),
+        ),
         meta={"source": "manual_new_product_performance_remarks"},
     )
 
@@ -479,19 +508,38 @@ def submit_tracking_replenishment(
     )
 
 
+@router.put("/tracking/archive", response_model=SuccessEnvelope[TrackingArchiveRead, dict])
+def tracking_archive(
+    request: Request,
+    payload: TrackingArchiveWrite,
+    db: DB,
+    principal: Annotated[
+        Principal, Depends(require_permission("page:products:launch-tracking:view"))
+    ],
+    accounts: Scope,
+    source: Source,
+):
+    from .tracking_archive import save
+
+    result = save(db, source, accounts, payload, principal.user_id, get_request_id(request))
+    return success_response(request, data=result, meta={"source": "tracking_action_events"})
+
+
 @router.put("/tracking/decision", response_model=SuccessEnvelope[dict, dict])
 def tracking_decision(
     request: Request,
     payload: TrackingWrite,
     db: DB,
-    principal: Tracking,
+    principal: Annotated[
+        Principal, Depends(require_permission("page:products:launch-tracking:view"))
+    ],
     accounts: Scope,
     source: Source,
 ):
     return success_response(
         request,
         data=NewProductService(db, read_session=source).save_tracking(
-            accounts, payload, principal.user_id
+            accounts, payload, principal.user_id, allow_revision=True
         ),
         meta={"source": "database"},
     )

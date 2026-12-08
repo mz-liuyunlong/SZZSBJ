@@ -20,7 +20,8 @@ def settlement_row() -> SettlementFeeRow:
         msku="SKU-A",
         platform_order_no="order-a",
         sales_num=Decimal("1"),
-        platform_logistics_amount=Decimal("-6.95"),
+        platform_logistics_amount=Decimal("0"),
+        wfs_shipment_fee_amount=Decimal("-6.95"),
         settlement_date="2026-10-10",
         source_line_ref="store-a:source-a:1",
     )
@@ -45,6 +46,7 @@ def test_upsert_is_idempotent_only_for_the_same_source_identity() -> None:
     statement = session.execute.call_args_list[1].args[0]
     sql = str(statement.compile(dialect=postgresql.dialect()))
     assert "ON CONFLICT (source_account_ref, source_line_ref) DO UPDATE" in sql
+    assert "actual_fee_amount" in sql
     assert "fact_walmart_wfs_fee_actual.store_id = excluded.store_id" in sql
     assert "fact_walmart_wfs_fee_actual.item_id = excluded.item_id" in sql
     assert "fact_walmart_wfs_fee_actual.msku = excluded.msku" in sql
@@ -117,7 +119,8 @@ def test_large_batch_uses_one_listing_read_and_one_upsert() -> None:
             msku=f"SKU-{index}",
             platform_order_no=f"order-{index}",
             sales_num=Decimal("1"),
-            platform_logistics_amount=Decimal("-6.95"),
+            platform_logistics_amount=Decimal("0"),
+            wfs_shipment_fee_amount=Decimal("-6.95"),
             settlement_date="2026-10-10",
             source_line_ref=f"store-a:source-{index}:1",
         )

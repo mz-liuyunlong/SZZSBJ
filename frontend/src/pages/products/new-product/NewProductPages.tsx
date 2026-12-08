@@ -205,7 +205,7 @@ export default function NewProductPages({page,mode}:Props){
  const tab=savedTab==="sku-progress"&&!skuProgressEnabled?"board":savedTab;
  const setTab=(view:"list"|"board"|"sku-progress")=>setBoardViews((current)=>({...current,[mode]:view}));
  const [phase,setPhase]=useState("all"),[reportRevision,setReportRevision]=useState(0);
- const [modal,setModal]=useState<ModalType>(null),[selected,setSelected]=useState<string|null>(null),[scoreValue,setScoreValue]=useState<number|null>(null),[qty,setQty]=useState(0),[note,setNote]=useState(""),[review,setReview]=useState("继续观察");
+ const [modal,setModal]=useState<ModalType>(null),[selected,setSelected]=useState<string|null>(null),[scoreValue,setScoreValue]=useState<number|null>(null),[qty,setQty]=useState(0),[note,setNote]=useState(""),[review,setReview]=useState("");
  const [cfgTab,setCfgTab]=useState("weights"),[version,setVersion]=useState(0),[notice,setNotice]=useState("");
  const [ruleLoaded,setRuleLoaded]=useState(false);
  const [marketSaving,setMarketSaving]=useState(false);
@@ -339,13 +339,12 @@ export default function NewProductPages({page,mode}:Props){
  const trackingProducts=items;
  const activeItems=remoteEnabled?remoteProducts:(mode==="performance" && tab==="board" ? (boardActionItem?[boardActionItem]:[]):items);
  const p=detailSnapshot?.id===selected ? detailSnapshot : activeItems.find(x=>x.id===selected);
- const reviewFinal = p?.tracking === "打品成功" || p?.tracking === "打品失败";
- // PR337 local Mock only: launch date + arrival date act as the tracking-start proxy.
- // Production must use an explicit "Listing is sellable" field instead.
+ const reviewFinal = ["打品成功", "打品失败"].includes(p?.tracking ?? "");
+ // Waiting for first WFS sale is an informational stage, not a result-edit gate.
  const reviewWaiting = Boolean(p &&
    (p.tracking === "等待开售" || p.tracking === "未判定") &&
    (p.backend ? !p.backend.firstWfsDate : !(p.launch?.trim() && p.arrival?.trim())));
- const reviewReadOnly = reviewFinal || reviewWaiting;
+ const reviewReadOnly = !p?.backend || Boolean(p.backend.trackingArchive?.archived);
  const msg=(s:string)=>{setNotice(s);window.setTimeout(()=>setNotice(""),2600)};
  const patch=(id:string,change:Partial<Product>)=>setItems(prev=>prev.map(x=>x.id===id?{...x,...change}:x));
  const show=(kind:ModalType|"assessment",id?:string)=>{
@@ -442,7 +441,7 @@ export default function NewProductPages({page,mode}:Props){
      setScoreValue(item.market);
      setQty(item.requestQty??suggestion(item,cfg));
      setNote(item.marketReason||"");
-     setReview(item.tracking||"继续观察");
+     setReview(item.tracking||"");
    }
  };
  const submitEvaluationReview=async (reasonType:ReviewReasonType,reason:string,evidence:string)=>{
@@ -700,9 +699,8 @@ export default function NewProductPages({page,mode}:Props){
         finally{setFlowSaving(false);}
         return;
       }
-      if(reviewFinal){msg('成功或失败已锁定，不能修改');return;}
-      if(!p.backend.firstWfsDate){msg('缺少真实 WFS 首次可售日期，不能判定');return;}
-      if(!['继续观察','需要优化','打品成功','打品失败'].includes(review)){msg('请选择打品结果');return;}
+      if(p.backend.trackingArchive?.archived){msg('请先恢复归档，再修改结果');return;}
+      if(!['打品成功','打品失败'].includes(review)){msg('请选择打品结果');return;}
       if(!validTrackingReviewReason(note)){msg('复盘说明 / 判定依据至少填写10个字');return;}
       setFlowSaving(true);
       try{
@@ -725,11 +723,6 @@ export default function NewProductPages({page,mode}:Props){
     }
     if (!p) return;
 
-    if (p.tracking === "打品成功" ||
-        p.tracking === "打品失败") {
-      msg("最终打品结果已锁定，不可再次修改");
-      return;
-    }
 
     if ((p.tracking === "等待开售" || p.tracking === "未判定") &&
         !(p.launch?.trim() && p.arrival?.trim())) {
@@ -737,8 +730,7 @@ export default function NewProductPages({page,mode}:Props){
       return;
     }
 
-    if (!["继续观察", "需要优化",
-          "打品成功", "打品失败"].includes(review)) {
+    if (!["打品成功", "打品失败"].includes(review)) {
       msg("请选择有效的打品结果");
       return;
     }
@@ -1347,7 +1339,7 @@ function IsolatedTrackingReviewDrawer({
   const latestPurchase=p.backend?.trackingReplenishment;
   const purchasePending=Boolean(pendingTrackingPurchase(p));
   const trackingSelectedSuccess=!reviewReadOnly && trackingChosenResult==="打品成功";
-  const canChoosePurchase=Boolean(p.backend) && trackingSelectedSuccess && !purchasePending;
+  const canChoosePurchase=Boolean(p.backend?.firstWfsDate) && trackingSelectedSuccess && !purchasePending && !reviewFinal;
   const submitWithPurchase=canChoosePurchase && applyPurchase;
   const validPurchase=trackingPurchaseQty!==null && Number.isSafeInteger(trackingPurchaseQty) && trackingPurchaseQty>=1 && trackingPurchaseQty<=100000 && Boolean(trackingPurchaseRemark.trim());
   const submitResult=()=>{
@@ -1369,17 +1361,17 @@ function IsolatedTrackingReviewDrawer({
       rootClassName="np-tracking-review-root"
       title={
         <div className="np-review-heading">
-          <strong>{reviewFinal ? "查看打品结果" : reviewWaiting ? "查看跟踪阶段" : "人工判定打品结果"}</strong>
+          <strong>{reviewReadOnly ? "查看打品结果" : reviewFinal ? "修改打品结果" : "人工判定打品结果"}</strong>
           <span>{p.sku} · {p.name}</span>
         </div>
       }
       onClose={close}
       footer={
         <div className="np-review-footer">
-          <span className="np-review-footer-note">{reviewFinal ? "成功与失败为最终判定，已锁定" : reviewWaiting ? "尚未开售，不产生打品结果" : "保存后更新当前商品的打品结果"}</span>
+          <span className="np-review-footer-note">{p.backend?.trackingArchive?.archived ? "已归档，恢复后可修改" : reviewReadOnly ? "仅供查看" : reviewWaiting ? "尚未开售，可人工判定" : "保存后更新当前结果，保留历史判定及采购记录"}</span>
           <div className="np-review-footer-actions">
             <ReviewButton onClick={close} disabled={flowSaving}>{reviewReadOnly ? "关闭" : "取消"}</ReviewButton>
-            {!reviewReadOnly && ["打品成功","继续观察","需要优化","打品失败"].includes(trackingChosenResult) && <ReviewButton type="primary" onClick={submitResult} disabled={flowSaving || !validTrackingReviewReason(note) || !["继续观察","需要优化","打品成功","打品失败"].includes(review) || (submitWithPurchase && !validPurchase)}>{submitWithPurchase ? "确认结果并申请采购" : "保存打品结果"}</ReviewButton>}
+            {!reviewReadOnly && ["打品成功","打品失败"].includes(trackingChosenResult) && <ReviewButton type="primary" onClick={submitResult} disabled={flowSaving || !validTrackingReviewReason(note) || !["打品成功","打品失败"].includes(review) || (submitWithPurchase && !validPurchase)}>{submitWithPurchase ? "确认结果并申请采购" : "保存打品结果"}</ReviewButton>}
           </div>
         </div>
       }
@@ -1391,8 +1383,7 @@ function IsolatedTrackingReviewDrawer({
         </div>
         <ReviewTag color={p.tracking === "打品成功" ? "green" :
           p.tracking === "打品失败" ? "red" :
-          p.tracking === "需要优化" ? "orange" :
-          p.tracking === "继续观察" ? "blue" : "default"}>
+          "default"}>
           {reviewWaiting ? "跟踪阶段：等待开售" :
            (p.tracking === "等待开售" || p.tracking === "未判定")
              ? "当前结果：未判定（已开售）" : `当前结果：${p.tracking}`}
@@ -1425,9 +1416,7 @@ function IsolatedTrackingReviewDrawer({
           aria-label="人工选择打品结果"
           optionType="button"
           buttonStyle="solid"
-          value={reviewWaiting ? undefined :
-            reviewReadOnly ? review :
-            trackingChosenResult || undefined}
+          value={reviewReadOnly ? review : trackingChosenResult || undefined}
           disabled={reviewReadOnly}
           onChange={(event) => {
             setReview(event.target.value);
@@ -1436,8 +1425,6 @@ function IsolatedTrackingReviewDrawer({
           }}
           options={[
             {label:"打品成功", value:"打品成功"},
-            {label:"继续观察", value:"继续观察"},
-            {label:"需要优化", value:"需要优化"},
             {label:"打品失败", value:"打品失败"},
           ]}
         />
@@ -1445,10 +1432,8 @@ function IsolatedTrackingReviewDrawer({
           {!reviewReadOnly && !trackingChosenResult
             ? "请选择打品结果"
             : review === "打品成功" ? "已达成当前打品目标，可记录成功依据。" :
-            review === "继续观察" ? "暂不作成功或失败判定，继续跟踪经营数据。" :
-            review === "需要优化" ? "记录需要优化的具体原因和处理方向。" :
             review === "打品失败" ? "记录失败原因，便于后续复盘。" :
-            "等待开售属于跟踪阶段，不是打品结果；开售后才能人工判定。"}
+            "等待开售属于跟踪阶段，不影响人工判定。"}
         </div>
       </section>
 
@@ -1466,8 +1451,7 @@ function IsolatedTrackingReviewDrawer({
           readOnly={reviewReadOnly}
           onChange={(event) => setNote(event.target.value)}
           placeholder={review === "打品失败" ? "填写导致打品失败的经营原因" :
-            review === "需要优化" ? "填写需优化的问题及后续建议" :
-            "请填写判断依据、观察结论或下一步跟进情况（至少10个字）"}
+            "请填写打品判定依据（至少10个字）"}
           autoSize={{ minRows: 4, maxRows: 7 }}
           style={{ resize: "none" }}
         />
@@ -1489,14 +1473,14 @@ function IsolatedTrackingReviewDrawer({
                 <ReviewInput.TextArea value={trackingPurchaseRemark} onChange={event=>setTrackingPurchaseRemark(event.target.value)} disabled={flowSaving} maxLength={4000} autoSize={{minRows:3,maxRows:7}} placeholder="请填写采购原因" style={{marginTop:8,resize:"none"}}/>
               </div>
             </> : <p className="np-review-help">本次仅确认打品成功，不提交采购申请。</p>}
-          </> : <p className="np-review-help">{purchasePending?"已有待审批采购申请，请勿重复提交。":"当前商品没有真实业务身份，不能申请采购。"}</p>}
+          </> : <p className="np-review-help">{purchasePending?"已有待审批采购申请，请勿重复提交。":reviewFinal?"本次仅修改结果；如需补货，请保存成功结果后单独申请。":p.backend&&!p.backend.firstWfsDate?"尚未开售，本次仅保存打品结果，不同时提交采购申请。":"当前商品没有真实业务身份，不能申请采购。"}</p>}
         </section>
       )}
     </ReviewDrawer>
   );
 }
 
-/** Separate purchase entry for a locked success. No tracking result edits or new reads. */
+/** Separate purchase entry for a confirmed success. No tracking result edits or new reads. */
 function TrackingPurchaseDialog({p, entry, flowSaving, close, saveReview}: {
   p: Product;
   entry: "purchase" | "viewPurchase";

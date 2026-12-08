@@ -190,7 +190,8 @@ def tracking(row, period):
     return {
         **base,
         "initial_grade": row.get("tracking_initial_grade"),
-        "tracking_start": base["first_wfs"],
+        "tracking_start": row.get("tracking_start_date", base["first_wfs"]),
+        "listing_days": row.get("tracking_listing_days"),
         "tracking_stage": first(
             row.get("tracking_status"),
             row.get("tracking_start_status"),

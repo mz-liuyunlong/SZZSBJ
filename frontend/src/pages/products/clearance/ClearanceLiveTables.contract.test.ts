@@ -4,15 +4,15 @@ import { ANALYSIS_FIELDS, MANAGEMENT_FIELDS } from "./clearanceUiConfig";
 
 
 describe("Clearance original header/UI contract over live data", () => {
-  it("preserves the approved 21 analysis and 16 management columns", () => {
+  it("preserves the approved 21 analysis and 17 management columns", () => {
     expect(ANALYSIS_FIELDS).toHaveLength(21);
-    expect(MANAGEMENT_FIELDS).toHaveLength(16);
+    expect(MANAGEMENT_FIELDS).toHaveLength(17);
     expect(ANALYSIS_FIELDS.map(([key])=>key)).toEqual([
       "identity","sku","store","risk","source","wfs","age","coverage","stockCost","price",
       "daily","revenue","ads","adRate","profit","profitRate","returns","rating","units","status","action",
     ]);
     expect(MANAGEMENT_FIELDS.map(([key])=>key)).toEqual([
-      "identity","sku","store","source","reason","method","goal","sold","revenue","progress",
+      "identity","sku","store","source","reason","method","wfs","goal","sold","revenue","progress",
       "cost","plannedStart","due","status","submitted","action",
     ]);
   });

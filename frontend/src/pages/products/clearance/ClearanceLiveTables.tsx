@@ -160,6 +160,10 @@ export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loa
       case "source":return <Tag color="purple">运营主动申请</Tag>;
       case "reason":return row.reason;
       case "method":return row.methods_json.join(" / ");
+      case "wfs":{
+        const stock=number(row.wfs_available_quantity);
+        return stock===null||stock<0?"—":<strong>{count(stock)} 件</strong>;
+      }
       case "goal":return <strong>{count(target)} 件</strong>;
       case "sold":return sold===null?"—":`${count(sold)} 件`;
       case "revenue":return amount(row.plan_sales_amount_usd);

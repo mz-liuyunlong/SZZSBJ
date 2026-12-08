@@ -10,7 +10,7 @@ from app.modules.new_products.schemas import TrackingWrite
 from app.modules.new_products.service import NewProductService
 
 IDENTITY = {"source_account_ref": "primary", "store_id": "store", "item_id": "item"}
-OUTCOMES = ("打品成功", "继续观察", "需要优化", "打品失败")
+OUTCOMES = ("打品成功", "打品失败")
 
 
 @pytest.mark.parametrize("decision", OUTCOMES)

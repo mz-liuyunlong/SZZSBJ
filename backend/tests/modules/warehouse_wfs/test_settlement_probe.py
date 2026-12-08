@@ -82,8 +82,9 @@ def test_probe_parses_only_successful_bounded_shape() -> None:
                         "rowIndex": 0,
                         "currencyCode": "USD",
                         "platformCode": "10008",
-                        "transactionTypes": 0,
-                        "platformLogisticsAmount": "6.95",
+                        "transactionTypeS": 0,
+                        "platformLogisticsAmount": "0",
+                        "wfsShipmentFee": "6.95",
                     }
                 ],
                 "total": 1,
@@ -103,7 +104,7 @@ def test_probe_rejects_cross_scope_rows_and_provider_errors() -> None:
                     "msku": "YC00115-1A",
                     "currencyCode": "USD",
                     "platformCode": "10008",
-                    "transactionTypes": 0,
+                    "transactionTypeS": 0,
                 }
             ],
             config=config(),
@@ -123,13 +124,14 @@ def test_probe_rejects_non_sales_and_non_numeric_fee_fields() -> None:
         "rowIndex": 0,
         "currencyCode": "USD",
         "platformCode": "10008",
-        "transactionTypes": 0,
+        "transactionTypeS": 0,
+        "wfsShipmentFee": "6.95",
     }
     with pytest.raises(ProbeError, match="WFS_PROBE_BUSINESS_SCOPE_MISMATCH"):
-        _validate_scope([{**base_row, "transactionTypes": 4}], config=config())
+        _validate_scope([{**base_row, "transactionTypeS": 4}], config=config())
     with pytest.raises(ProbeError, match="WFS_PROBE_FEE_FIELD_TYPE_INVALID"):
         _validate_scope(
-            [{**base_row, "platformLogisticsAmount": "not-a-number"}],
+            [{**base_row, "wfsShipmentFee": "not-a-number"}],
             config=config(),
         )
 
@@ -147,7 +149,7 @@ def test_probe_rejects_missing_settlement_evidence() -> None:
                     "rowIndex": 0,
                     "currencyCode": "USD",
                     "platformCode": "10008",
-                    "transactionTypes": 0,
+                    "transactionTypeS": 0,
                 }
             ],
             config=config(),
