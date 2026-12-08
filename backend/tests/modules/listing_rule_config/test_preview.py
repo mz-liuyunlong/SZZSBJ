@@ -162,3 +162,62 @@ def test_preview_uses_authoritative_wfs_decision_even_for_stale_fbm_label() -> N
     assert result.lifecycle_evidence_reason == "WFS趋势已证实"
     assert result.valid_stock_days_30 == 21
     assert "NON_WFS_OR_UNKNOWN_FULFILLMENT" not in result.missing_evidence
+
+
+def test_current_listing_explanation_flag_off_and_partial_failure() -> None:
+    from unittest.mock import MagicMock, patch
+    from uuid import uuid4
+
+    from starlette.requests import Request
+
+    from app.core.api import ApiError
+    from app.modules.listing_rule_config.preview import ListingEvaluationPreview
+    from app.modules.listing_rule_config.preview_router import (
+        ListingEvaluationBatchRequest,
+        get_evaluation_preview_batch,
+    )
+
+    ids = [uuid4(), uuid4(), uuid4()]
+    result = ListingEvaluationPreview(
+        listing_id=ids[2], cutoff_la=CUTOFF, current_lifecycle="稳定期", current_grade="A"
+    )
+    session = MagicMock()
+    evaluator = MagicMock()
+    evaluator.explain.side_effect = [
+        ApiError(code="NOT_FOUND", status_code=404),
+        RuntimeError(),
+        result,
+    ]
+    request = Request({"type": "http"})
+    with (
+        patch(
+            "app.modules.listing_rule_config.preview_router.get_settings",
+            return_value=SimpleNamespace(listing_evaluation_preview_enabled=False),
+        ),
+        patch(
+            "app.modules.listing_rule_config.preview_router.ListingEvaluationPreviewService",
+            return_value=evaluator,
+        ),
+    ):
+        response = get_evaluation_preview_batch(
+            request,
+            ListingEvaluationBatchRequest(listing_ids=ids, explain_current=True),
+            session,
+            frozenset({"account-1"}),
+        )
+        assert response.data.items == [result]
+        assert response.data.failures == {
+            ids[0]: "NOT_FOUND",
+            ids[1]: "LISTING_DIAGNOSTIC_READ_FAILED",
+        }
+        with pytest.raises(ApiError) as exc:
+            get_evaluation_preview_batch(
+                request,
+                ListingEvaluationBatchRequest(listing_ids=[ids[0]]),
+                session,
+                frozenset({"account-1"}),
+            )
+        assert exc.value.code == "LISTING_EVALUATION_PREVIEW_DISABLED"
+    session.commit.assert_not_called()
+    session.add.assert_not_called()
+    assert evaluator.explain.call_count == 3

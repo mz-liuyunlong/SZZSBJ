@@ -148,6 +148,7 @@ const hiddenStandaloneInterfaceKeys = new Set([
 
 const shouldDisplayTaskRow = (task: SyncTaskRow) => (
   !hiddenStandaloneInterfaceKeys.has(task.interfaceKey)
+  && (task.interfaceKey !== "listingLifecycleGrade" || Boolean(task.configId))
 );
 
 
@@ -239,6 +240,9 @@ const chineseInterfaceNames: Record<string, string> = {
 };
 
 const descriptionForInterface = (item: InterfaceDto) => {
+  if (item.interface_key === "listingLifecycleGrade") {
+    return "按 Listing 规则配置时间执行：先生命周期、再评级；数据证据不足不发布。";
+  }
   if (item.interface_key === "productList") {
     return "前端只显示一个产品管理同步任务：同步 ProductList、ProductInfo，并刷新产品管理当前数据。";
   }

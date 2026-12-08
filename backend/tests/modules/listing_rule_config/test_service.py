@@ -14,6 +14,10 @@ class FakeSession:
         self.committed = False
         self.rolled_back = False
 
+    def scalar(self, _statement):
+        # No task-center registration in the isolated rule service fixture.
+        return None
+
     def commit(self) -> None:
         self.committed = True
 

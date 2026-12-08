@@ -14,7 +14,12 @@ from app.core.config import get_settings
 from app.db.session import get_engine
 from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
 from app.modules.listing_rule_config.evaluation import rating_cutoff_la
-from app.modules.listing_rule_config.models import ListingEvaluationRun, ListingGradeRuleVersion
+from app.modules.listing_rule_config.models import (
+    ListingEvaluationRun,
+    ListingEvaluationSnapshot,
+    ListingGradeFollowUpTask,
+    ListingGradeRuleVersion,
+)
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
 
 CHINA_TZ = ZoneInfo("Asia/Shanghai")
@@ -31,65 +36,154 @@ def rule_is_due(row: ListingGradeRuleVersion | None, now: datetime) -> bool:
     return now.astimezone(CHINA_TZ).strftime("%H:%M") >= config.execution_time
 
 
+def _lifecycle_ready(session, *, today, cutoff, version, before=None) -> bool:
+    """Require the same completed lifecycle run; optionally fence diagnostic chronology."""
+    # LISTING_AUTO_CHAIN_ORDER_GUARD_V2
+    row = (
+        session.execute(
+            text("""
+            SELECT status, cutoff_date_la, rule_version, finished_at
+            FROM biz_listing_lifecycle_auto_runs
+            WHERE schedule_date_cn=:today
+        """),
+            {"today": today},
+        )
+        .mappings()
+        .first()
+    )
+    return bool(
+        row
+        and row["status"] == "succeeded"
+        and row["cutoff_date_la"] == cutoff
+        and row["rule_version"] == version
+        and (before is None or (row["finished_at"] is not None and row["finished_at"] <= before))
+    )
+
+
+def _has_automatic_publication_work(session, run_id: UUID) -> bool:
+    pending = session.scalar(
+        select(ListingEvaluationSnapshot.id)
+        .where(
+            ListingEvaluationSnapshot.run_id == run_id,
+            ListingEvaluationSnapshot.published.is_(False),
+            ListingEvaluationSnapshot.publication_status == "candidate_only",
+        )
+        .limit(1)
+    )
+    if pending is not None:
+        return True
+    # Recover follow-ups if a worker exited after committing a C/D grade.
+    return (
+        session.scalar(
+            select(ListingEvaluationSnapshot.id)
+            .where(
+                ListingEvaluationSnapshot.run_id == run_id,
+                ListingEvaluationSnapshot.published.is_(True),
+                ListingEvaluationSnapshot.grade_candidate.in_(("C", "D")),
+                ~select(ListingGradeFollowUpTask.id)
+                .where(ListingGradeFollowUpTask.snapshot_id == ListingEvaluationSnapshot.id)
+                .exists(),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 @celery_app.task(name="listing_evaluation.scheduler_tick", ignore_result=True)
 def scheduler_tick() -> None:
-    """Run only when explicitly enabled and at the saved China-time minute."""
-    if not get_settings().listing_evaluation_scheduler_enabled:
+    """Daily lifecycle-first diagnostic and opt-in verified publication."""
+    settings = get_settings()
+    if not settings.listing_evaluation_scheduler_enabled:
         return
     now = datetime.now(UTC)
     local = now.astimezone(CHINA_TZ)
-    # Bind the ORM session to one explicit physical connection. Session-level
-    # advisory locks otherwise risk being unlocked on a different pooled
-    # connection after the batch commits between pages.
-    with (
-        get_engine().connect() as connection,
-        Session(
-            bind=connection,
-            autoflush=False,
-            expire_on_commit=False,
-        ) as session,
-    ):
-        locked = session.scalar(text("SELECT pg_try_advisory_lock(2406251026)"))
-        if not locked:
+    cutoff = rating_cutoff_la(now)
+    lifecycle_enabled = settings.listing_lifecycle_auto_enabled and (
+        settings.app_env != "production" or settings.listing_lifecycle_production_approved
+    )
+    # Dedicated lock connection: the business Session must own its commits.
+    # An implicit transaction on a shared Connection can swallow page commits.
+    engine = get_engine()
+    with engine.connect() as lock_connection:
+        if not lock_connection.scalar(text("SELECT pg_try_advisory_lock(2406251026)")):
             return
         try:
-            row = session.scalar(
-                select(ListingGradeRuleVersion)
-                .order_by(ListingGradeRuleVersion.version.desc())
-                .limit(1)
-            )
-            # A newly saved schedule supersedes the prior schedule immediately,
-            # while its explicit boundary prevents an earlier catch-up run.
-            if not rule_is_due(row, now):
-                return
-            existing_run = session.scalar(
-                select(ListingEvaluationRun).where(
-                    ListingEvaluationRun.schedule_date_cn == local.date()
+            with Session(bind=engine, autoflush=False, expire_on_commit=False) as session:
+                row = session.scalar(
+                    select(ListingGradeRuleVersion)
+                    .order_by(ListingGradeRuleVersion.version.desc())
+                    .limit(1)
                 )
-            )
-            if existing_run is not None and existing_run.status in {
-                "queued",
-                "running",
-                "succeeded",
-                "partial",
-            }:
-                return
-            if existing_run is not None:
-                if existing_run.attempt_count >= 3:
+                if not rule_is_due(row, now):
                     return
+                version = row.version if row is not None else 0
+                lifecycle_ready = lifecycle_enabled and _lifecycle_ready(
+                    session, today=local.date(), cutoff=cutoff, version=version
+                )
+                if lifecycle_enabled and not lifecycle_ready:
+                    return
+                existing_run = session.scalar(
+                    select(ListingEvaluationRun).where(
+                        ListingEvaluationRun.schedule_date_cn == local.date()
+                    )
+                )
+                if existing_run is not None:
+                    if existing_run.status in {"queued", "running", "partial"}:
+                        return
+                    if existing_run.status == "succeeded":
+                        run_id = existing_run.id
+                    else:
+                        if existing_run.attempt_count >= 3:
+                            return
+                        if (
+                            existing_run.last_dispatch_at is not None
+                            and existing_run.last_dispatch_at > now - timedelta(minutes=15)
+                        ):
+                            return
+                        run_id = ListingEvaluationBatchService(session).run_daily_diagnostic(
+                            schedule_date_cn=local.date(),
+                            cutoff_date_la=cutoff,
+                            expected_rule_version=version,
+                            batch_size=50,
+                        )
+                else:
+                    run_id = ListingEvaluationBatchService(session).run_daily_diagnostic(
+                        schedule_date_cn=local.date(),
+                        cutoff_date_la=cutoff,
+                        expected_rule_version=version,
+                        batch_size=50,
+                    )
+                # Recheck actual run, not just a returned UUID. A partial run
+                # or stale rule/cutoff must never publish grades automatically.
+                run = session.get(ListingEvaluationRun, run_id)
                 if (
-                    existing_run.last_dispatch_at is not None
-                    and existing_run.last_dispatch_at > now - timedelta(minutes=15)
+                    not settings.listing_evaluation_publish_enabled
+                    or not lifecycle_ready
+                    or run is None
+                    or run.status != "succeeded"
+                    or run.cutoff_date_la != cutoff
+                    or run.rule_version != version
+                    # A succeeded diagnostic from before lifecycle completion is stale.
+                    or run.started_at is None
+                    or not _lifecycle_ready(
+                        session,
+                        today=local.date(),
+                        cutoff=cutoff,
+                        version=version,
+                        before=run.started_at,
+                    )
+                    or not _has_automatic_publication_work(session, run_id)
                 ):
                     return
-            # The run has a unique China date; failed attempts are rate-limited.
-            ListingEvaluationBatchService(session).run_daily_diagnostic(
-                schedule_date_cn=local.date(),
-                cutoff_date_la=rating_cutoff_la(now),
-                batch_size=50,
-            )
+                from app.modules.listing_rule_config.grade_publication import (
+                    ListingGradePublicationService,
+                )
+
+                ListingGradePublicationService(session).publish_run(run_id=run_id, automatic=True)
         finally:
-            session.execute(text("SELECT pg_advisory_unlock(2406251026)"))
+            lock_connection.execute(text("SELECT pg_advisory_unlock(2406251026)"))
+            lock_connection.commit()
 
 
 @celery_app.task(name="listing_lifecycle.scheduler_tick", ignore_result=True)

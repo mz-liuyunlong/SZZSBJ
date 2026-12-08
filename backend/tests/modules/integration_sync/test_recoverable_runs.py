@@ -40,6 +40,7 @@ MUST_RECOVER = (
     ("lingxing", "walmartBillStatementList"),
     ("lingxing", "finWmsOutboundOrders"),
     ("woocommerce", "woocommerceProducts"),
+    ("internal", "listingLifecycleGrade"),
 )
 
 
@@ -74,6 +75,7 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         (FINANCE_APPROVAL_PROVIDER, "financeApprovalInstances"),
         (WALMART_SEM_PROVIDER, WALMART_SEM_SYNC_SPEC.interface_key),
         ("woocommerce", "woocommerceProducts"),
+        ("internal", "listingLifecycleGrade"),
     }
     assert set(RECOVERABLE_RUNS) == expected, {
         "missing_from_list": sorted(expected - set(RECOVERABLE_RUNS)),

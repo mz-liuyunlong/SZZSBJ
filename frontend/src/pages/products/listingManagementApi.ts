@@ -671,7 +671,26 @@ export async function setListingLifecycleBatch(
 
 // LISTING_DIAGNOSTIC_PRODUCTION_API_V1
 // The API returns read-only candidate evidence, never a published grade.
+interface ListingFinancialWindow {
+  days: number;
+  valid_days: number;
+  sales_amount: string | null;
+  profit_amount: string | null;
+  margin_percent: string | null;
+  weight_percent: number;
+  currency_code: string;
+}
+
 export interface ListingEvaluationPreviewResult {
+  lifecycle_history?: import("./listingManagementData").ListingSavedExplanation | null;
+  grade_history?: import("./listingManagementData").ListingSavedExplanation | null;
+  lifecycle_history_error?: boolean;
+  grade_history_error?: boolean;
+  preview_error?: string | null;
+  short_financial?: ListingFinancialWindow | null;
+  medium_financial?: ListingFinancialWindow | null;
+  weekly_valid_days?: number[] | null;
+  weekly_average_sales?: Array<string | null> | null;
   listing_id: string;
   cutoff_la: string;
   current_lifecycle: string | null;
@@ -707,6 +726,21 @@ export async function fetchListingEvaluationPreviews(
   return response.data.items;
 }
 
+export async function fetchListingCurrentExplanations(
+  listingIds: string[],
+  signal?: AbortSignal,
+): Promise<{ items: ListingEvaluationPreviewResult[]; failures: Record<string, string> }> {
+  if (!listingIds.length) return { items: [], failures: {} };
+  if (listingIds.length > 50) throw new Error("Listing diagnostic API accepts at most 50 IDs");
+  const response = await backendRequest<{
+    items: ListingEvaluationPreviewResult[]; total: number; failures?: Record<string, string>;
+  }>(
+    "/api/listings/evaluation-preview/batch",
+    { method: "POST", body: JSON.stringify({ listing_ids: listingIds, explain_current: true }), signal },
+  );
+  return { items: response.data.items, failures: response.data.failures ?? {} };
+}
+
 const diagnosticReasonCode = (reason: string | null, stage: string | null): string => {
   if (stage) return "TREND_CONFIRMED";
   if (!reason) return "OTHER_EVIDENCE_INCOMPLETE";
@@ -726,18 +760,50 @@ export function withPendingListingDiagnostics(row: ListingManagementRow): Listin
     gradePreviewCandidate: false,
     lifecycleDiagnostic: {
       reasonCode: "PREVIEW_NOT_AVAILABLE",
-      reasons: [{ code: "PREVIEW_NOT_AVAILABLE", title: "尚未获取判定数据", detail: "", advice: "" }],
+      reasons: [{ code: "PREVIEW_NOT_AVAILABLE", title: "点击图标读取判定数据", detail: "", advice: "" }],
       evidence: [],
       cutoffLa: "",
       ruleVersion: 0,
     },
     gradeDiagnostic: {
       reason: hasPublishedGrade
-        ? "已保存的正式等级保持不变；评级诊断尚未取得。"
-        : "评级诊断尚未取得；正式评级未发布。",
+        ? "已保存的正式等级保持不变；点击图标读取判定依据。"
+        : "点击图标读取判定依据；正式评级未发布。",
       cutoffLa: "",
       sourceVerified: false,
     },
+  };
+}
+
+export function withLoadingListingDiagnostics(row: ListingManagementRow): ListingManagementRow {
+  const pending = withPendingListingDiagnostics(row);
+  return {
+    ...pending,
+    lifecycleDiagnostic: {
+      reasonCode: "DIAGNOSTIC_LOADING",
+      reasons: [{ code: "DIAGNOSTIC_LOADING", title: "正在读取判定数据", detail: "", advice: "" }],
+      evidence: [], cutoffLa: "", ruleVersion: 0,
+    },
+    gradeDiagnostic: { reason: "正在读取判定数据…", cutoffLa: "", sourceVerified: false },
+  };
+}
+
+export function withListingDiagnosticError(row: ListingManagementRow, code: string): ListingManagementRow {
+  const pending = withPendingListingDiagnostics(row);
+  const reason = code === "NOT_FOUND" || code === "FORBIDDEN" || code === "DATA_SCOPE_DENIED"
+    ? "商品不存在或当前没有数据权限"
+    : code === "REQUEST_TIMEOUT"
+      ? "判定说明读取超时，请关闭弹窗后重新打开"
+      : "判定说明读取失败，请关闭弹窗后重新打开";
+  return {
+    ...pending,
+    lifecycleDiagnostic: {
+      reasonCode: "DIAGNOSTIC_READ_FAILED",
+      reasons: [{ code: "DIAGNOSTIC_READ_FAILED", title: reason, detail: code, advice: "" }],
+      evidence: [], cutoffLa: "", ruleVersion: 0,
+      latestError: reason + "（" + code + "）",
+    },
+    gradeDiagnostic: { reason: reason + "（" + code + "）", cutoffLa: "", sourceVerified: false },
   };
 }
 
@@ -749,6 +815,9 @@ export function applyListingEvaluationPreview(
   const candidate = preview.lifecycle_candidate;
   const reason = preview.lifecycle_evidence_reason;
   const reasonCode = diagnosticReasonCode(reason, candidate);
+  const lifecycleHistory = preview.lifecycle_history?.result === row.lifecycle ? preview.lifecycle_history : undefined;
+  const gradeHistory = preview.grade_history?.result === row.productGrade ? preview.grade_history : undefined;
+  const latestAvailable = !preview.preview_error;
   const evidence = [
     { label: "截止日WFS可售", value: preview.cutoff_wfs_available_quantity == null ? "缺失" : `${preview.cutoff_wfs_available_quantity} 件` },
     { label: "近30天有效销量日", value: `${preview.valid_stock_days_30} / 30 天` },
@@ -756,10 +825,28 @@ export function applyListingEvaluationPreview(
     { label: "历史首次有货观测", value: preview.first_positive_date_la ?? "缺失" },
   ];
   const hasPublishedGrade = !["", "未分级", "待评级"].includes(row.productGrade || "");
-  const validCandidate = !preview.published && ["A", "B", "C", "D"].includes(preview.grade_candidate ?? "");
+  if (preview.weekly_valid_days) {
+    evidence.push({ label: "四周销量有效天数（早→近）", value: preview.weekly_valid_days.join("/") });
+  }
+  if (preview.weekly_average_sales) {
+    evidence.push({
+      label: "四周日均销量（早→近）",
+      value: preview.weekly_average_sales.map((v) => v == null ? "缺失" : Number(v).toFixed(2)).join(" / "),
+    });
+  }
+  const financialEvidence = [preview.short_financial, preview.medium_financial].flatMap((window) => {
+    if (!window) return [];
+    const amount = (v: string | null) => v == null ? "缺失" : Number(v).toFixed(2) + " " + window.currency_code;
+    return [
+      { label: `近${window.days}天销售额`, value: amount(window.sales_amount) },
+      { label: `近${window.days}天利润`, value: amount(window.profit_amount) },
+      { label: `近${window.days}天权重`, value: String(window.weight_percent) + "%" },
+    ];
+  });
+  const validCandidate = latestAvailable && !preview.published && ["A", "B", "C", "D"].includes(preview.grade_candidate ?? "");
   const stageExcluded = preview.missing_evidence.includes("LIFECYCLE_EXCLUDED_FROM_GRADING");
   const gradeReason = hasPublishedGrade
-    ? "正式等级已保存；诊断试算仅供参考，不更改正式结果。"
+    ? (gradeHistory ? "正式等级已保存；以下区分发布批次与最新试算。" : "正式等级已保存；尚未找到原始判定依据，最新试算不是历史正式依据。")
     : stageExcluded
     ? "当前生命周期不参与评级。"
     : validCandidate
@@ -771,9 +858,17 @@ export function applyListingEvaluationPreview(
       reasonCode,
       candidateStage: candidate,
       reasons: [{ code: reasonCode, title: reason ?? "暂无可发布生命周期", detail: reason ?? "", advice: "" }],
-      evidence,
+      evidence: latestAvailable ? evidence.filter((entry) =>
+        preview.weekly_valid_days != null || !["近30天有效销量日", "当前连续低库存"].includes(entry.label)
+      ) : [],
       cutoffLa: preview.cutoff_la,
       ruleVersion: preview.rule_version,
+      history: lifecycleHistory ?? undefined,
+      historyError: preview.lifecycle_history_error,
+      latestAvailable,
+      weeklyValidDays: latestAvailable ? preview.weekly_valid_days : undefined,
+      weeklyAverageSales: latestAvailable ? preview.weekly_average_sales : undefined,
+      latestError: preview.preview_error ?? undefined,
     },
     // Candidate grades appear only inside the diagnostic popover.
     // The table always displays the officially saved grade.
@@ -783,9 +878,20 @@ export function applyListingEvaluationPreview(
       reason: gradeReason,
       cutoffLa: preview.cutoff_la,
       candidate: preview.grade_candidate ?? undefined,
-      valid7: preview.valid_short,
-      valid14: preview.valid_medium,
-      weightedMargin: preview.weighted_margin_percent,
+      valid7: latestAvailable ? preview.valid_short : undefined,
+      valid14: latestAvailable ? preview.valid_medium : undefined,
+      weightedMargin: latestAvailable ? preview.weighted_margin_percent : undefined,
+      shortWindow: latestAvailable ? preview.short_financial : undefined,
+      mediumWindow: latestAvailable ? preview.medium_financial : undefined,
+      ruleVersion: preview.rule_version,
+      shortDays: preview.short_financial?.days,
+      mediumDays: preview.medium_financial?.days,
+      margin7: preview.short_financial?.margin_percent,
+      margin14: preview.medium_financial?.margin_percent,
+      financialEvidence,
+      history: gradeHistory ?? undefined,
+      historyError: preview.grade_history_error,
+      latestError: preview.preview_error ?? undefined,
       sourceVerified: false,
     },
   };

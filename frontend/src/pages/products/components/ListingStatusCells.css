@@ -1,0 +1,318 @@
+/* Listing table status cells: illustrated compact pills and solid grades. */
+.listing-status-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+.listing-status-cell--grade { justify-content: center; }
+.listing-status-cell .listing-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--stage-bg);
+  color: var(--stage-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+
+
+
+
+
+
+
+
+.listing-status-cell .listing-stage-icon { width: 15px; height: 15px; flex: 0 0 15px; color: var(--stage-ink); }
+.listing-status-cell .listing-stage-pill--protected { justify-content: flex-start; }
+.listing-status-cell .listing-stage-pill .listing-stage-select.ant-select { flex: 1 1 0; width: 100%; min-width: 0; height: 24px; font-size: 12px; }
+.listing-status-cell .listing-stage-pill .listing-stage-select .ant-select-selector { padding-inline: 0 12px !important; color: inherit; background: transparent; border: 0; box-shadow: none; font-weight: inherit; }
+.listing-status-cell .listing-stage-select .ant-select-selection-item,
+.listing-status-cell .listing-stage-select .ant-select-selection-placeholder { color: inherit; padding-inline-end: 0; font-weight: 600; line-height: 24px; }
+.listing-status-cell .listing-stage-select .ant-select-arrow { color: var(--stage-ink); inset-inline-end: 0; font-size: 10px; }
+.listing-status-cell .listing-stage-pill:focus-within { outline: 2px solid #8bb8ef; outline-offset: 1px; }
+.listing-status-cell .listing-stage-pill:has(.ant-select-disabled) { opacity: .8; }
+.listing-status-cell .listing-grade-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #fff;
+  font-weight: 750;
+  font-size: 17px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.listing-status-cell .listing-grade-badge[data-tone="green"] { background: var(--grade-fill); border-color: var(--grade-border); }
+.listing-status-cell .listing-grade-badge[data-tone="blue"] { background: var(--grade-fill); border-color: var(--grade-border); }
+.listing-status-cell .listing-grade-badge[data-tone="orange"] { background: var(--grade-fill); border-color: var(--grade-border); }
+.listing-status-cell .listing-grade-badge[data-tone="red"] { background: var(--grade-fill); border-color: var(--grade-border); }
+.listing-status-cell .listing-grade-badge[data-tone="neutral"] { color: #64748b; background: var(--grade-fill); border-color: var(--grade-border); font-size: 12px; font-weight: 500; }
+.listing-status-cell .listing-status-info.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px;
+  width: 18px;
+  min-width: 18px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: #1677e8;
+  font-size: 15px;
+  background: transparent;
+  box-shadow: none;
+}
+.listing-status-cell .listing-status-info.ant-btn:hover,
+.listing-status-cell .listing-status-info.ant-btn:focus-visible,
+.listing-status-cell .listing-status-info.ant-btn[aria-expanded="true"] { background: #eaf3ff; color: #0958c5; }
+
+/* V15: reserve real text space and align both explanation buttons to the column edge. */
+.listing-status-cell--lifecycle,
+.listing-status-cell--grade { justify-content: flex-start; gap: 8px; }
+.listing-status-cell--lifecycle .listing-stage-pill {
+  flex: 0 0 112px;
+  width: 112px;
+  min-width: 112px;
+  max-width: none;
+  padding: 0 5px;
+  gap: 4px;
+  height: 26px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.listing-status-cell--lifecycle .listing-stage-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select.ant-select {
+  flex: 1 1 0;
+  width: auto !important;
+  min-width: 0 !important;
+  font-size: 14px;
+  font-weight: 600;
+}
+/* Ant Select already reserves space for the arrow in its selection item.
+   Do not reserve the same space again in the selector. */
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select .ant-select-selector {
+  padding-inline: 0 !important;
+  font-size: 14px;
+  font-weight: 600;
+}
+.listing-status-cell--lifecycle .listing-stage-select .ant-select-selection-wrap {
+  min-width: 0;
+}
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select .ant-select-selection-item,
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select .ant-select-selection-placeholder {
+  padding-inline-end: 15px !important;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: clip;
+}
+.listing-status-cell--lifecycle .listing-stage-select .ant-select-arrow {
+  font-size: 10px;
+  inset-inline-end: 0;
+}
+.listing-status-cell--lifecycle > .listing-status-info.ant-btn,
+.listing-status-cell--grade > .listing-status-info.ant-btn {
+  margin-inline-start: auto;
+  flex: 0 0 18px;
+  width: 18px;
+  min-width: 18px;
+}
+
+/* V16: shared Listing status visual tokens. */
+.listing-status-cell .listing-stage-pill, .lec-panel.lifecycle, .listing-stage-dropdown .listing-stage-menu-row, .listing-stage-confirm-pill { --stage-bg: #edf1f6; --stage-ink: #697b92; --stage-text: #45546a; }
+.listing-status-cell .listing-stage-pill[data-tone="test"], .lec-panel.lifecycle[data-tone="test"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="test"], .listing-stage-confirm-pill[data-tone="test"] { --stage-bg: #e8eef8; --stage-ink: #647995; --stage-text: #22354c; }
+.listing-status-cell .listing-stage-pill[data-tone="launch-test"], .lec-panel.lifecycle[data-tone="launch-test"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="launch-test"], .listing-stage-confirm-pill[data-tone="launch-test"] { --stage-bg: #e2efff; --stage-ink: #1677e8; --stage-text: #173b66; }
+.listing-status-cell .listing-stage-pill[data-tone="launch"], .lec-panel.lifecycle[data-tone="launch"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="launch"], .listing-stage-confirm-pill[data-tone="launch"] { --stage-bg: #e2efff; --stage-ink: #1879eb; --stage-text: #193b68; }
+.listing-status-cell .listing-stage-pill[data-tone="rise"], .lec-panel.lifecycle[data-tone="rise"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="rise"], .listing-stage-confirm-pill[data-tone="rise"] { --stage-bg: #e5f9df; --stage-ink: #25a336; --stage-text: #215d2b; }
+.listing-status-cell .listing-stage-pill[data-tone="stable"], .lec-panel.lifecycle[data-tone="stable"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="stable"], .listing-stage-confirm-pill[data-tone="stable"] { --stage-bg: #e0f6f3; --stage-ink: #0b9c98; --stage-text: #185552; }
+.listing-status-cell .listing-stage-pill[data-tone="decline"], .lec-panel.lifecycle[data-tone="decline"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="decline"], .listing-stage-confirm-pill[data-tone="decline"] { --stage-bg: #fff0dd; --stage-ink: #ed8819; --stage-text: #814a15; }
+.listing-status-cell .listing-stage-pill[data-tone="stockout"], .lec-panel.lifecycle[data-tone="stockout"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="stockout"], .listing-stage-confirm-pill[data-tone="stockout"] { --stage-bg: #eee8ff; --stage-ink: #7952d8; --stage-text: #51388b; }
+.listing-status-cell .listing-stage-pill[data-tone="repair"], .lec-panel.lifecycle[data-tone="repair"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="repair"], .listing-stage-confirm-pill[data-tone="repair"] { --stage-bg: #e2efff; --stage-ink: #197ce8; --stage-text: #214876; }
+.listing-status-cell .listing-stage-pill[data-tone="clearance"], .lec-panel.lifecycle[data-tone="clearance"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="clearance"], .listing-stage-confirm-pill[data-tone="clearance"] { --stage-bg: #ffe6e7; --stage-ink: #e13743; --stage-text: #982730; }
+.listing-status-cell .listing-grade-badge[data-tone="green"], .lec-panel.grade[data-tone="green"] { --grade-fill: linear-gradient(145deg, #38ce59, #16ac39); --grade-border: #20b745; --grade-ink: #16ac39; --grade-badge-text: #fff; --grade-text: color-mix(in srgb, var(--grade-ink) 65%, #172a42); }
+.listing-status-cell .listing-grade-badge[data-tone="blue"], .lec-panel.grade[data-tone="blue"] { --grade-fill: linear-gradient(145deg, #43a4ff, #1677ed); --grade-border: #2788ec; --grade-ink: #1677ed; --grade-badge-text: #fff; --grade-text: color-mix(in srgb, var(--grade-ink) 65%, #172a42); }
+.listing-status-cell .listing-grade-badge[data-tone="orange"], .lec-panel.grade[data-tone="orange"] { --grade-fill: linear-gradient(145deg, #ffc333, #efa000); --grade-border: #e9a217; --grade-ink: #efa000; --grade-badge-text: #fff; --grade-text: color-mix(in srgb, var(--grade-ink) 65%, #172a42); }
+.listing-status-cell .listing-grade-badge[data-tone="red"], .lec-panel.grade[data-tone="red"] { --grade-fill: linear-gradient(145deg, #ff6a70, #e5323d); --grade-border: #e64950; --grade-ink: #e5323d; --grade-badge-text: #fff; --grade-text: color-mix(in srgb, var(--grade-ink) 65%, #172a42); }
+.listing-status-cell .listing-grade-badge[data-tone="neutral"], .lec-panel.grade[data-tone="neutral"] { --grade-fill: #f0f3f7; --grade-border: #e3e8ef; --grade-ink: #64748b; --grade-badge-text: #64748b; --grade-text: color-mix(in srgb, var(--grade-ink) 65%, #172a42); }
+
+/* V17: Listing lifecycle dropdown, no stacked focus background. */
+/* The pill owns the background; Select must not draw a second surface. */
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select.ant-select,
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select.ant-select .ant-select-selector,
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select.ant-select .ant-select-selection-wrap {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+.listing-status-cell--lifecycle .listing-stage-pill:has(.listing-stage-select.ant-select-open) {
+  outline: none;
+  box-shadow: none;
+  border-color: transparent;
+}
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select.ant-select-open .ant-select-selection-item {
+  color: var(--stage-text) !important;
+  opacity: 1;
+  background: transparent !important;
+}
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select .ant-select-selection-search,
+.listing-status-cell--lifecycle .listing-stage-pill .listing-stage-select .ant-select-selection-search-input {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+/* Keep a single visible focus indicator when keyboard focus is on a closed Select. */
+.listing-status-cell--lifecycle .listing-stage-pill:focus-within:not(:has(.ant-select-open)) {
+  outline: 1px solid var(--stage-ink);
+  outline-offset: 1px;
+}
+/* Portalled popup: scoped to this Select, never global Ant Design selectors. */
+.listing-stage-dropdown.ant-select-dropdown {
+  padding: 5px;
+  border: 1px solid #e3e9f2;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(31, 57, 93, .13);
+}
+.listing-stage-dropdown .ant-select-item-option {
+  padding: 3px 4px;
+  min-height: 34px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  align-items: center;
+  font-size: 14px;
+}
+.listing-stage-dropdown .ant-select-item-option-content { overflow: visible; min-width: 0; }
+.listing-stage-dropdown .listing-stage-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  min-height: 26px;
+  border-radius: 6px;
+  background: var(--stage-bg);
+  color: var(--stage-text);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.listing-stage-dropdown .listing-stage-menu-row .listing-stage-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: var(--stage-ink);
+}
+.listing-stage-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: #f0f5fc;
+}
+.listing-stage-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: transparent;
+  border-color: #bad5f6;
+  font-weight: 600;
+}
+.listing-stage-dropdown .ant-select-item-option-selected.ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: #edf4ff;
+}
+.listing-stage-dropdown .ant-select-item-option-selected .ant-select-item-option-state {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 5px;
+  color: #1677e8;
+  font-size: 12px;
+}
+.listing-stage-dropdown .ant-select-item-option-disabled .listing-stage-menu-row { opacity: .55; }
+
+/* V18: distinguish the actual selected lifecycle from keyboard/hover focus. */
+.listing-stage-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled),
+.listing-stage-dropdown .ant-select-item-option-selected.ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: transparent;
+  border-color: transparent;
+}
+.listing-stage-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) .listing-stage-menu-row {
+  background: var(--stage-bg);
+  background: color-mix(in srgb, var(--stage-bg) 84%, var(--stage-ink) 16%);
+  box-shadow: inset 0 0 0 2px var(--stage-ink);
+  font-weight: 700;
+}
+.listing-stage-dropdown .listing-stage-menu-row > span:last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.listing-stage-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) .listing-stage-menu-row::after {
+  content: "\2713";
+  display: inline-flex;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background: var(--stage-ink);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 800;
+}
+/* Single-select can omit the native check; the selected row owns its indicator. */
+.listing-stage-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) .ant-select-item-option-state {
+  display: none;
+}
+/* Hover/keyboard-active is intentionally neutral, not a second selected state. */
+.listing-stage-dropdown .ant-select-item-option-active:not(.ant-select-item-option-selected):not(.ant-select-item-option-disabled) {
+  background: #f0f5fc;
+  border-color: #b9c9df;
+}
+
+/* V20: lifecycle change confirmation. */
+.listing-stage-confirm.ant-popover { max-width: calc(100vw - 20px); }
+.listing-stage-confirm .ant-popover-inner {
+  width: 330px; max-width: calc(100vw - 24px); box-sizing: border-box;
+  padding: 0 !important; overflow: hidden; border-radius: 13px;
+  border: 1px solid #e3e9f3; box-shadow: 0 6px 22px rgba(31,57,93,.14);
+}
+.listing-stage-confirm .ant-popconfirm-message { display: block; margin: 0; }
+.listing-stage-confirm .ant-popconfirm-message-icon { display: none; }
+.listing-stage-confirm .ant-popconfirm-message-text { width: 100%; min-width: 0; margin: 0 !important; }
+.listing-stage-confirm .ant-popconfirm-title, .listing-stage-confirm .ant-popconfirm-message-title, .listing-stage-confirm .ant-popconfirm-description { margin: 0 !important; }
+.listing-stage-confirm-heading { display: flex; align-items: center; gap: 9px; padding: 12px 14px; background: linear-gradient(100deg,#e9f0fc,#f0f5fe); color: #172f51; font-size: 16px; font-weight: 700; line-height: 1.4; }
+.listing-stage-confirm-warning { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 20px; height: 20px; background: #fa8c16; border-radius: 50%; color: #fff; font-size: 15px; font-weight: 750; }
+.listing-stage-confirm-content { padding: 12px 13px 0; font-size: 13px; color: #324258; }
+.listing-stage-confirm-product { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; background: #f3f5f8; border-radius: 7px; }
+.listing-stage-confirm-product > span { color: #68778c; flex-shrink: 0; }
+.listing-stage-confirm-product strong { color: #1e293b; font-weight: 650; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
+.listing-stage-confirm-transition { display: grid; grid-template-columns: minmax(0,1fr) 24px minmax(0,1fr); align-items: center; gap: 5px; margin-top: 10px; padding: 12px 8px; background: #f1f6fc; border-radius: 10px; }
+.listing-stage-confirm-side { display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0; }
+.listing-stage-confirm-label { color: #5e6e84; font-size: 12px; font-weight: 500; }
+.listing-stage-confirm-pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 94px; padding: 6px 10px; border-radius: 999px; background: var(--stage-bg); color: var(--stage-text); font-size: 14px; font-weight: 650; white-space: nowrap; line-height: 20px; box-sizing: border-box; }
+.listing-stage-confirm-pill .listing-stage-icon { flex: 0 0 18px; width: 18px; height: 18px; color: var(--stage-ink); }
+.listing-stage-confirm-arrow { align-self: end; text-align: center; padding-bottom: 5px; color: #6b7a8f; font-size: 22px; line-height: 22px; }
+.listing-stage-confirm .ant-popconfirm-buttons { display: flex; justify-content: flex-end; align-items: center; gap: 8px; border-top: 1px solid #e8edf3; margin: 12px 13px 0; padding: 10px 0 12px; }
+.listing-stage-confirm .ant-popconfirm-buttons .ant-btn { margin-inline-start: 0; height: 31px; min-width: 64px; padding-inline: 12px; border-radius: 7px; font-size: 13px; }
+.listing-stage-confirm .ant-popconfirm-buttons .ant-btn-primary { min-width: 90px; font-weight: 600; }
+@media (max-width: 360px) { .listing-stage-confirm-pill { min-width: 0; padding-inline: 6px; font-size: 13px; } .listing-stage-confirm-transition { gap: 3px; padding-inline: 4px; } }

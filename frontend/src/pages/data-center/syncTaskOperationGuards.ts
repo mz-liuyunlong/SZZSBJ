@@ -193,6 +193,12 @@ export function getAutoSyncGuard(row: SyncTaskRow, checked: boolean): SyncTaskOp
 }
 
 export function getSaveConfigGuard(row: SyncTaskRow): SyncTaskOperationGuard {
+  if (row.interfaceKey === "listingLifecycleGrade") {
+    return guard(
+      "saveConfig", false, "执行时间请在 Listing 规则配置中修改；任务中心可直接开启或关闭自动执行。",
+      "Listing 计算时间由业务规则统一管理", "避免两处配置时间产生冲突。",
+    );
+  }
   if (isNonExecutableDataPagesTask(row)) {
     return guard(
       "saveConfig",

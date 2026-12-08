@@ -124,6 +124,10 @@ class ListingGradeRuleService:
                 change_reason=request.change_reason.strip(),
             )
             self.repo.append(row)
+            # The rule page remains the sole authority for the daily execution time.
+            from app.modules.listing_rule_config.task_center import sync_rule_schedule
+
+            sync_rule_schedule(self.session, row)
             self.session.commit()
             return self._read(row, can_edit=True)
         except DBAPIError as error:

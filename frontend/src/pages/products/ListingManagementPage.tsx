@@ -43,9 +43,11 @@ import {
   exportListingManagementRows,
   fetchListingGptAnalysisLink,
   fetchListingManagementRows,
-  fetchListingEvaluationPreviews,
+  fetchListingCurrentExplanations,
   applyListingEvaluationPreview,
   withPendingListingDiagnostics,
+  withListingDiagnosticError,
+  withLoadingListingDiagnostics,
   fetchListingManagementSummary,
   fetchListingTags,
   restoreListingManagementRow,
@@ -188,6 +190,7 @@ const defaultColumnWidths: Record<string, number> = {
   productName: 190,
   title: 260,
   productType: 130,
+  wooListingLinks: 100,
   listPrice: 110,
   salePrice: 110,
   productStatus: 120,
@@ -200,7 +203,6 @@ const defaultColumnWidths: Record<string, number> = {
   inboundInventory: 130,
   sales90Days: 130,
   adSpend30Days: 140,
-  disabledReason: 130,
   listingStatus: 130,
   adEnabled: 106,
   buyBoxStatus: 130,
@@ -261,6 +263,8 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
   const [listingRefreshToken, setListingRefreshToken] = useState(0);
   // Ignore list and diagnostic responses created before a lifecycle write.
   const lifecycleMutationEpochRef = useRef(0);
+  const diagnosticRequestsRef = useRef(new Map<string, AbortController>());
+  const diagnosticPageEpochRef = useRef(0);
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [ruleConfigOpen, setRuleConfigOpen] = useState(false);
   const [evaluationMonitorOpen, setEvaluationMonitorOpen] = useState(false);
@@ -281,6 +285,9 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
   );
   const [productTagColumnInitialized, setProductTagColumnInitialized] = usePageStateCache(
     `${pageStateKey}:productTagsColumnInitialized:v1`, false,
+  );
+  const [wooListingColumnInitialized, setWooListingColumnInitialized] = usePageStateCache(
+    `${pageStateKey}:wooListingColumnInitialized:v1`, false,
   );
   const [columnWidths, setColumnWidths] = usePageStateCache<Record<string, number>>(`${pageStateKey}:columnWidths:original-20261124`, defaultColumnWidths);
   const [currentPage, setCurrentPage] = usePageStateCache(`${pageStateKey}:currentPage`, 1);
@@ -317,7 +324,6 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
   const [isTableRequesting, setIsTableRequesting] = useState(false);
   const [listingSorts, setListingSorts] = useState<ListingSort[]>([]);
   const [facetPrefetchReady, setFacetPrefetchReady] = useState(false);
-  const diagnosticPreviewDisabledRef = useRef(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [archiveDialog, setArchiveDialog] = useState<ListingArchiveDialogState | null>(null);
@@ -326,7 +332,7 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
   const [restoreDialog, setRestoreDialog] = useState<ListingRestoreDialogState | null>(null);
   const [restoreSubmitting, setRestoreSubmitting] = useState(false);
 
-  const isLargeListingPage = pageSize >= 50;
+  const isLargeListingPage = pageSize > 50; // V24 temporary native-scroll A/B at 50 rows.
   const listingTableWrapRef = useRef<HTMLDivElement | null>(null);
   const [virtualScrollY, setVirtualScrollY] = useState(360);
 
@@ -394,6 +400,20 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
     });
     setAdStatusColumnInitialized(true);
   }, [adStatusColumnInitialized, setAdStatusColumnInitialized, setAppliedColumnKeys]);
+
+  // Insert once into saved layouts; later hiding or reordering remains a user choice.
+  useEffect(() => {
+    if (wooListingColumnInitialized) return;
+    setAppliedColumnKeys((current) => {
+      if (current.includes("wooListingLinks")) return current;
+      const price = current.indexOf("listPrice");
+      const alternative = current.findIndex((key) => key === "hasStrikethrough" || key === "salePrice");
+      const next = [...current];
+      next.splice(price >= 0 ? price : alternative >= 0 ? alternative : next.length, 0, "wooListingLinks");
+      return next;
+    });
+    setWooListingColumnInitialized(true);
+  }, [wooListingColumnInitialized, setWooListingColumnInitialized, setAppliedColumnKeys]);
 
   const reloadListingTags = useCallback(async (options: { showError?: boolean } = {}) => {
     setIsTagManagerLoading(true);
@@ -480,6 +500,8 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
   useEffect(() => {
     let active = true;
     const requestEpoch = lifecycleMutationEpochRef.current;
+    diagnosticPageEpochRef.current += 1;
+    const diagnosticRequests = diagnosticRequestsRef.current;
     let paintFrame = 0;
     let nextPaintFrame = 0;
     let paintFallback = 0;
@@ -529,37 +551,6 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
                  lifecyclePreviewReason:"本地55433审批通过，15432真实数据仍只读"} : row));
           }).catch(()=>{});
 
-          // LISTING_DIAGNOSTIC_PRODUCTION_API_V1: enrich only the visible page,
-          // in bounded account-scoped API batches. A disabled/unavailable
-          // diagnostic endpoint must NEVER hide the explanation icons.
-          const loadDiagnostics = async () => {
-            if (diagnosticPreviewDisabledRef.current) return;
-            for (let offset = 0; offset < nextRows.length; offset += 50) {
-              if (!active || requestEpoch !== lifecycleMutationEpochRef.current) return;
-              const batch = nextRows.slice(offset, offset + 50);
-              let previews: Awaited<ReturnType<typeof fetchListingEvaluationPreviews>>;
-              try {
-                previews = await fetchListingEvaluationPreviews(batch.map((item) => item.id));
-              } catch (error) {
-                // An explicitly disabled feature must not be retried on every page.
-                // Other transport errors remain retryable on the next list load.
-                if (error instanceof BackendRequestError
-                  && error.code === "LISTING_EVALUATION_PREVIEW_DISABLED") {
-                  diagnosticPreviewDisabledRef.current = true;
-                }
-                // Keep the visible pending diagnostic and avoid retry storms
-                // when the production read-only feature flag is disabled.
-                return;
-              }
-              if (!active || requestEpoch !== lifecycleMutationEpochRef.current) return;
-              const byId = new Map(previews.map((result) => [result.listing_id, result]));
-              setRows((current) => current.map((row) => {
-                const preview = byId.get(row.id);
-                return preview ? applyListingEvaluationPreview(row, preview) : row;
-              }));
-            }
-          };
-          void loadDiagnostics();
         });
       })
       .catch(() => {
@@ -574,11 +565,59 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
 
     return () => {
       active = false;
+      diagnosticPageEpochRef.current += 1;
+      for (const controller of diagnosticRequests.values()) controller.abort();
+      diagnosticRequests.clear();
       window.cancelAnimationFrame(paintFrame);
       window.cancelAnimationFrame(nextPaintFrame);
       window.clearTimeout(paintFallback);
     };
   }, [currentPage, listingRefreshToken, normalizedFilters, pageSize, summaryFilterKey, listingSorts]);
+
+  // Explanation popovers query just the opened Listing. One in-flight request
+  // per identity; stale results from an older page or lifecycle mutation are ignored.
+  const loadListingExplanation = useCallback((row: ListingManagementRow) => {
+    const requests = diagnosticRequestsRef.current;
+    if (requests.has(row.id)) return;
+    const controller = new AbortController();
+    requests.set(row.id, controller);
+    const pageEpoch = diagnosticPageEpochRef.current;
+    const mutationEpoch = lifecycleMutationEpochRef.current;
+    const current = () => diagnosticPageEpochRef.current === pageEpoch
+      && lifecycleMutationEpochRef.current === mutationEpoch
+      && requests.get(row.id) === controller;
+    const update = (apply: (item: ListingManagementRow) => ListingManagementRow) => {
+      if (!current()) return;
+      setRows((items) => items.map((item) => item.id === row.id ? apply(item) : item));
+    };
+    update(withLoadingListingDiagnostics);
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      // Release this row immediately, even if a transport ignores cancellation.
+      update((item) => withListingDiagnosticError(item, "REQUEST_TIMEOUT"));
+      if (requests.get(row.id) === controller) requests.delete(row.id);
+      controller.abort();
+    }, 25000);
+    void fetchListingCurrentExplanations([row.id], controller.signal)
+      .then(({ items, failures }) => {
+        if (timedOut) return;
+        const preview = items.find((item) => item.listing_id === row.id);
+        update((item) => preview ? applyListingEvaluationPreview(item, preview)
+          : withListingDiagnosticError(item, failures[row.id] ?? "LISTING_DIAGNOSTIC_READ_FAILED"));
+      })
+      .catch((error: unknown) => {
+        if (timedOut || controller.signal.aborted) return;
+        const code = error instanceof BackendRequestError
+          ? (error.code ?? "LISTING_DIAGNOSTIC_READ_FAILED")
+          : "LISTING_DIAGNOSTIC_READ_FAILED";
+        update((item) => withListingDiagnosticError(item, code));
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+        if (requests.get(row.id) === controller) requests.delete(row.id);
+      });
+  }, []);
 
   const resetPageAndSelection = () => {
     setCurrentPage(1);
@@ -1053,6 +1092,7 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
             <RequestLoadingOverlay spinning={isTableRequesting} label="正在加载Listing数据，请稍候" />
             <ListingManagementTable
               rows={displayedRows}
+              onLoadExplanation={loadListingExplanation}
               sorts={listingSorts}
               onSortChange={handleListingSortChange}
               virtualScrollY={virtualScrollY}

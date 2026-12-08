@@ -1,5 +1,31 @@
 /** Listing-management No-API acceptance data; replace it when a real API is approved. */
+export interface ListingSavedExplanation {
+  source: string;
+  result: string;
+  reason: string;
+  cutoff_la: string | null;
+  recorded_at: string | null;
+  rule_version: number | null;
+  evidence: Record<string, string>;
+}
+
+export interface ListingFinancialWindowEvidence {
+  days: number;
+  valid_days: number;
+  sales_amount: string | null;
+  profit_amount: string | null;
+  margin_percent: string | null;
+  weight_percent: number;
+  currency_code: string;
+}
+
 export interface LifecyclePreviewDiagnostic {
+  weeklyValidDays?: number[] | null;
+  weeklyAverageSales?: Array<string | null> | null;
+  history?: ListingSavedExplanation;
+  historyError?: boolean;
+  latestError?: string;
+  latestAvailable?: boolean;
   reasonCode: string;
   candidateStage?: string | null;
   reasons: Array<{ code: string; title: string; detail: string; advice: string }>;
@@ -10,6 +36,15 @@ export interface LifecyclePreviewDiagnostic {
 
 // SZZSBJ_GRADE_LOCAL_PREVIEW_V1: only a non-published diagnostic, never a stored grade.
 export interface ListingGradePreviewDiagnostic {
+  shortWindow?: ListingFinancialWindowEvidence | null;
+  mediumWindow?: ListingFinancialWindowEvidence | null;
+  ruleVersion?: number;
+  history?: ListingSavedExplanation;
+  historyError?: boolean;
+  latestError?: string;
+  shortDays?: number;
+  mediumDays?: number;
+  financialEvidence?: Array<{ label: string; value: string }>;
   reason: string;
   cutoffLa: string;
   candidate?: string;
@@ -100,6 +135,7 @@ export const listingColumnFields = [
   { key: "storeOwner", title: "\u5e97\u94fa/\u8d1f\u8d23\u4eba" },
   { key: "title", title: "\u6807\u9898" },
   { key: "imageCount", title: "\u56fe\u7247\u6570\u91cf" },
+  { key: "wooListingLinks", title: "独立站" },
   { key: "listPrice", title: "\u5212\u7ebf\u4ef7" },
   { key: "hasStrikethrough", title: "\u6709\u65e0\u5212\u7ebf\u4ef7" },
   { key: "salePrice", title: "\u5728\u552e\u4ef7" },
@@ -111,7 +147,6 @@ export const listingColumnFields = [
   { key: "adSpend30Days", title: "\u8fd130\u5929\u5e7f\u544a\u8d39" },
   { key: "lifecycle", title: "\u751f\u547d\u5468\u671f" },
   { key: "productGrade", title: "listing\u7b49\u7ea7" },
-  { key: "disabledReason", title: "\u505c\u7528\u539f\u56e0" },
   { key: "listingStatus", title: "Listing\u72b6\u6001" },
   { key: "adEnabled", title: "广告状态" },
   { key: "buyBoxStatus", title: "\u8d2d\u7269\u8f66\u72b6\u6001" },
