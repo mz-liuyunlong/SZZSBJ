@@ -1,0 +1,367 @@
+"""待创建货件 · 单列表（Rocky 2026-11-04 第 12–16 条；2026-12-08 第一期）。
+
+一行 = 一个打包单 × 一个货件：
+* 还有箱子没建货件的打包单，每单一行（待创建）；被挡住的也列出来，写明原因、不能勾选。
+* 已确认创建的，每票一行；建成后一票有几个货件就几行（打包单号在几行里重复）。
+状态：待创建 / 提交中 / 创建失败 / 已创建未发货。「已发货」要接领星 SP 发货单，第一期不做
+（Rocky 2026-12-08），建成的一律停在「已创建未发货」。
+"""
+
+from __future__ import annotations
+
+import typing
+from datetime import UTC, date, datetime
+from typing import Literal
+
+from pydantic import Field
+from sqlalchemy import select
+
+from app.modules.pmc_domestic.warehouse_schemas import Strict
+from app.modules.pmc_wfs.creation_models import WfsCreation, WfsCreationTicket
+from app.modules.pmc_wfs.pending import PendingFilter, PendingReader, PendingRow
+
+POLL_MAX_ATTEMPTS = 10  # Rocky 2026-11-04: read back every 3 minutes, at most 10 times
+
+RowStatus = Literal["pending", "submitting", "failed", "created"]
+ROW_STATUSES: tuple[str, ...] = typing.get_args(RowStatus)
+STATUS_TEXT = {
+    "pending": "待创建",
+    "submitting": "提交中",
+    "failed": "创建失败",
+    "created": "已创建未发货",
+}
+BLOCKED_TEXT = {
+    "PACKING_NOT_COMPLETED": "没点打包完成",
+    "IDENTITY_MISSING": "缺店铺 / ItemID / MSKU",
+    "GTIN_INVALID": "GTIN 不是 14 位数字",
+    "BOXES_REQUIRED": "没有装箱",
+}
+
+
+class ShipmentRead(Strict):
+    shipment_id: str
+    label_state: Literal["PENDING", "READY", "FAILED"] = "PENDING"
+    fc: str | None = None  # Walmart 分配的仓库（回读后才有）
+
+
+class TicketRow(Strict):
+    operation_id: str
+    order_id: str
+    ticket_id: str
+    number: int
+    inbound_order_id: str | None = None  # 我方单号 = Walmart inboundOrderId（提交后才有）
+    state: str
+    status_label: str
+    pks: list[str]
+    skus: list[str]
+    store_id: str | None
+    store_name: str | None
+    source_account_ref: str
+    boxes: int
+    units: int
+    error_code: str | None = None
+    error_message: str | None = None
+    polls: int | None = None
+    max_polls: int | None = None
+    next_poll_at: datetime | None = None
+    shipments: list[ShipmentRead] = Field(default_factory=list)
+    expected_delivery_at: str | None = None
+    created_at: datetime
+    created_by: str  # 点「确认创建」的人
+
+
+class BoardRow(Strict):
+    key: str
+    kind: Literal["pending", "shipment"]
+    status: RowStatus
+    status_label: str
+    detail: str | None = None  # 可建箱数、提交中「已查询 x/10 次」、失败原因、被挡原因
+    sort_at: datetime | None = None
+    order_id: str
+    pk: str
+    store_id: str | None = None
+    store_name: str | None = None
+    sku: str | None = None
+    product_name: str | None = None
+    item_id: str | None = None
+    gtin: str | None = None
+    business_test: bool = False
+    pending: PendingRow | None = None  # kind = pending
+    ticket: TicketRow | None = None  # kind = shipment
+    shipment_id: str | None = None
+    fc: str | None = None
+    label_state: str | None = None
+    print_count: int = 0
+    printed_at: datetime | None = None
+    printed_by: str | None = None
+
+
+class BoardRowCounts(Strict):
+    pending: int = 0
+    submitting: int = 0
+    failed: int = 0
+    created: int = 0
+    overdue: int = 0  # 待创建里打包完成满 N 天的
+
+
+class BoardRowList(Strict):
+    items: list[BoardRow]
+    total: int
+    counts: BoardRowCounts
+
+
+class RowQuery(PendingFilter):
+    statuses: list[RowStatus] = Field(default_factory=list)
+    only_overdue: bool = False
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+
+
+def ticket_label(ticket) -> str:
+    polling = ticket.result.get("polling")
+    if ticket.state == "QUEUED":
+        return "已确认待提交"
+    if ticket.state == "RUNNING" and polling:
+        count, most = polling.get("count", 0), polling.get("max", POLL_MAX_ATTEMPTS)
+        return f"提交中 · 已查询 {count}/{most} 次"
+    if ticket.state == "RUNNING":
+        return "提交中"
+    if ticket.state == "UNKNOWN":
+        return "结果待核实"
+    if ticket.state == "FAILED":
+        return {
+            "WFS_RESULT_TIMEOUT": "查询超时",
+            "WFS_PLATFORM_REJECTED": "Walmart 拒绝",
+        }.get(ticket.error_code or "", "创建失败")
+    return STATUS_TEXT["created"]
+
+
+def ticket_status(ticket) -> RowStatus:
+    if ticket.state == "FAILED":
+        return "failed"
+    if ticket.state == "SUCCEEDED":
+        return "created"
+    return "submitting"
+
+
+def ticket_row(op, ticket) -> TicketRow:
+    ranges = ticket.allocation.get("ranges", [])
+    order = op.snapshot.get("order") or {}
+    shipments = ticket.result.get("shipments", {})
+    polling = ticket.result.get("polling") or {}
+    return TicketRow(
+        operation_id=str(op.id),
+        order_id=str(op.order_id),
+        ticket_id=str(ticket.id),
+        number=ticket.number,
+        inbound_order_id=ticket.inbound_order_id,
+        state=ticket.state,
+        status_label=ticket_label(ticket),
+        pks=list(dict.fromkeys(r.get("pk", "") for r in ranges if r.get("pk"))),
+        skus=list(dict.fromkeys(r.get("sku", "") for r in ranges if r.get("sku"))),
+        store_id=op.store_id,
+        store_name=order.get("store_name"),
+        source_account_ref=op.source_account_ref,
+        boxes=int(ticket.allocation.get("boxes", 0)),
+        units=int(ticket.allocation.get("units", 0)),
+        error_code=ticket.error_code,
+        error_message=ticket.result.get("error_message"),
+        polls=polling.get("count") if polling else None,
+        max_polls=polling.get("max", POLL_MAX_ATTEMPTS) if polling else None,
+        next_poll_at=polling.get("next_at") if polling else None,
+        shipments=[
+            ShipmentRead(
+                shipment_id=sid,
+                label_state=value.get("state", "PENDING"),
+                fc=(shipments.get(sid) or {}).get("fc"),
+            )
+            for sid, value in ticket.result.get("labels", {}).items()
+        ],
+        expected_delivery_at=op.snapshot.get("expected_delivery_at"),
+        created_at=op.created_at,
+        created_by=op.actor_uid,
+    )
+
+
+def _completed_on(snapshot_order: dict) -> date | None:
+    value = ((snapshot_order or {}).get("box_set") or {}).get("completed_at")
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    from app.modules.pmc_wfs.pending import BUSINESS_TZ
+
+    aware = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return aware.astimezone(BUSINESS_TZ).date()
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+class CreationRows:
+    """``GET /api/pmc/wfs/pending-packing/rows``：待创建行 + 货件行，按时间倒序、分页。"""
+
+    def __init__(self, reader: PendingReader):
+        self.reader = reader
+        self.s, self.accounts, self.stores = reader.session, reader.accounts, reader.stores
+
+    def _pending(self, query: RowQuery) -> list[BoardRow]:
+        rows = []
+        for row in self.reader.open_rows(query):
+            order = row.order
+            detail = (
+                "；".join(BLOCKED_TEXT.get(r, r) for r in row.blocked_reasons)
+                if row.blocked_reasons
+                else f"可建 {row.available_boxes} 箱 / {row.available_units} 件"
+            )
+            rows.append(
+                BoardRow(
+                    key=f"pending:{order.id}",
+                    kind="pending",
+                    status="pending",
+                    status_label=STATUS_TEXT["pending"],
+                    detail=detail,
+                    sort_at=order.box_set.completed_at if order.box_set else None,
+                    order_id=str(order.id),
+                    pk=order.pk,
+                    store_id=order.store_id,
+                    store_name=order.store_name,
+                    sku=order.sku,
+                    product_name=order.product_name,
+                    item_id=order.item_id,
+                    gtin=order.gtin,
+                    business_test=row.business_test,
+                    pending=row,
+                )
+            )
+        return rows
+
+    def _pairs(self, query: RowQuery):
+        stmt = (
+            select(WfsCreation, WfsCreationTicket)
+            .join(WfsCreationTicket, WfsCreationTicket.operation_id == WfsCreation.id)
+            .where(WfsCreation.source_account_ref.in_(self.accounts))
+            .order_by(WfsCreation.created_at.desc(), WfsCreationTicket.number)
+        )
+        if self.stores is not None:
+            stmt = stmt.where(WfsCreation.store_id.in_(self.stores))
+        if query.store_id:
+            stmt = stmt.where(WfsCreation.store_id == query.store_id)
+        pairs = []
+        for op, ticket in self.s.execute(stmt).all():
+            order = op.snapshot.get("order") or {}
+            if query.only_test and not order.get("is_test"):
+                continue
+            day = _completed_on(order)
+            if query.completed_from and (day is None or day < query.completed_from):
+                continue
+            if query.completed_to and (day is None or day > query.completed_to):
+                continue
+            pairs.append((op, ticket))
+        return pairs
+
+    def _shipments(self, query: RowQuery) -> list[BoardRow]:
+        rows = []
+        for op, ticket in self._pairs(query):
+            status = ticket_status(ticket)
+            info = ticket_row(op, ticket)
+            order = op.snapshot.get("order") or {}
+            detail = None
+            if status == "submitting":
+                detail = info.status_label
+            elif status == "failed":
+                detail = info.error_message or info.error_code
+            common = dict(
+                kind="shipment",
+                sort_at=op.created_at,
+                order_id=str(op.order_id),
+                pk=info.pks[0] if info.pks else str(order.get("pk") or ""),
+                store_id=op.store_id,
+                store_name=order.get("store_name"),
+                sku=", ".join(info.skus) or order.get("sku"),
+                product_name=order.get("product_name"),
+                item_id=order.get("item_id"),
+                gtin=order.get("gtin"),
+                business_test=bool(order.get("is_test")),
+                ticket=info,
+            )
+            result = ticket.result or {}
+            sids = (
+                list(
+                    dict.fromkeys([*(result.get("shipments") or {}), *(result.get("labels") or {})])
+                )
+                if status == "created"
+                else []
+            )
+            if not sids:
+                rows.append(
+                    BoardRow(
+                        key=f"ticket:{ticket.id}",
+                        status=status,
+                        status_label=STATUS_TEXT[status],
+                        detail=detail,
+                        **common,
+                    )
+                )
+                continue
+            shipments = result.get("shipments") or {}
+            labels = result.get("labels") or {}
+            for sid in sids:
+                label = labels.get(sid) or {}
+                fc = (shipments.get(sid) or {}).get("fc")
+                rows.append(
+                    BoardRow(
+                        key=f"ticket:{ticket.id}:{sid}",
+                        status="created",
+                        status_label=STATUS_TEXT["created"],
+                        detail=None if fc else "FC 待返回",
+                        shipment_id=sid,
+                        fc=fc,
+                        label_state=label.get("state"),
+                        print_count=int(label.get("prints", 0)),
+                        printed_at=label.get("printed_at"),
+                        printed_by=label.get("printed_by"),
+                        **common,
+                    )
+                )
+        return rows
+
+    @staticmethod
+    def _matches(row: BoardRow, keyword: str) -> bool:
+        if not keyword.strip() or row.kind == "pending":  # pending rows: filtered in SQL
+            return True
+        needle = keyword.strip().lower()
+        ticket = row.ticket
+        values = [
+            row.pk,
+            row.shipment_id or "",
+            row.store_name or "",
+            *(ticket.pks if ticket else []),
+            *(ticket.skus if ticket else []),
+            (ticket.inbound_order_id or "") if ticket else "",
+            *((s.shipment_id for s in ticket.shipments) if ticket else []),
+        ]
+        return any(needle in value.lower() for value in values)
+
+    def list(self, query: RowQuery) -> BoardRowList:
+        rows = [*self._pending(query), *self._shipments(query)]
+        rows = [r for r in rows if self._matches(r, query.keyword)]
+        counts = BoardRowCounts(
+            **{k: sum(r.status == k for r in rows) for k in ROW_STATUSES},
+            overdue=sum(bool(r.pending and r.pending.overdue) for r in rows),
+        )
+        wanted = set(query.statuses or ROW_STATUSES)
+        rows = [r for r in rows if r.status in wanted]
+        if query.only_overdue:
+            rows = [r for r in rows if r.pending and r.pending.overdue]
+        floor = datetime.min.replace(tzinfo=UTC)
+        rows.sort(key=lambda r: _aware(r.sort_at) or floor, reverse=True)
+        start = (query.page - 1) * query.page_size
+        return BoardRowList(
+            items=rows[start : start + query.page_size], total=len(rows), counts=counts
+        )

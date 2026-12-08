@@ -21,7 +21,7 @@
 | PR | 内容 | 迁移 |
 |---|---|---|
 | **C1 WFS 店铺设置** | PMC 设置下新页「WFS 店铺设置」：「全部店铺通用」+ 各店铺的建货件默认值（运输方式、发货日往后天数、每托盘 / 混装箱数、承运人、ITS、退货地址）；查看 / 维护分开授权；每次保存留修改记录 | 0113 |
-| **C2 待创建货件** | 待创建货件页（单列表、按店铺勾选、确认创建、失败原因、箱唛下载打印、满 3 天标红）、回查任务挂任务中心、右上角「WFS 店铺设置」按钮跳到 C1 页；菜单「待发货打包单」改名「待创建货件」，去掉「系统货件」占位 | C1 之后接 |
+| **C2 待创建货件**（拆 C2a 只读列表 + 表 + 权限 / C2b 确认创建与回查） | 待创建货件页（单列表、按店铺勾选、确认创建、失败原因、箱唛下载打印、满 3 天标红）、回查任务挂任务中心、右上角「WFS 店铺设置」按钮跳到 C1 页；菜单「待发货打包单」改名「待创建货件」，去掉「系统货件」占位 | 0114（C2a） |
 
 不做：「已发货」状态、WFS 货件看板、异常中心、物流、其余 PMC 设置（规则版本、FC 地区、渠道字典、通知）、国内仓设置页、本机模拟 Walmart、换店铺 / 换商品链接、探测仓库、取消 / 改数量 / 补运单号、旧的草稿路径。
 
@@ -42,9 +42,13 @@
 - 写入先过国内仓同一道数据库写入保护（`require_writable_database`）。
 - 回滚：两张表任一有数据就拒绝回退到 0112。
 
+## 5b. C2a 数据与接口（只读）
+
+见 `docs/api/pmc-wfs-pending-creation-api.md`。四张表一次建好（C2b 只写不改结构）；权限 `page:pmc:wfs-pending-packing:view`、`action:pmc:wfs-pending-packing:create`（high），只登记不授权。列表只读，「创建 WFS 货件」按钮 C2b 上线前置灰写原因。国内仓改箱类操作遇到已占箱子返回 409 `WFS_BOXES_OCCUPIED`。回滚：四张表任一有数据就拒绝回退到 0113。
+
 ## 6. 验证
 
-后端：`tests/modules/pmc_wfs/test_store_settings.py`（单元 + CI「Domestic chain」隔离库：迁移与 ORM 一致、取值顺序、修改记录、数据范围、多账号通用行、接口权限、回滚拒绝 / 空库回滚再升级）。前端：`WfsStoreSettingsPage.test.tsx`、导航契约测试、e2e 导航分组。合并前由部署AI 跑一次完整 CI。
+后端：`tests/modules/pmc_wfs/test_store_settings.py`（单元 + CI「Domestic chain」隔离库：迁移与 ORM 一致、取值顺序、修改记录、数据范围、多账号通用行、接口权限、回滚拒绝 / 空库回滚再升级）。C2a：`tests/modules/pmc_wfs/test_pending_creation.py`（单元 + Domestic chain：迁移与 ORM 一致、占箱后从待创建消失、范围过滤、满 3 天标红、国内仓占箱 409、接口权限、回滚拒绝 / 空库回滚再升级）。前端：`WfsStoreSettingsPage.test.tsx`、`PendingCreationPage.test.tsx`、导航契约测试、e2e 导航分组。合并前由部署AI 跑一次完整 CI。
 
 ## 7. 流程
 

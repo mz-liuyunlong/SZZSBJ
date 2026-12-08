@@ -91,5 +91,6 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | 内容 | 状态 | 分支 | PR | Merge / 说明 | Explicitly not implemented |
 |---|---|---|---|---|---|---|
-| pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0113） | in_review | `pmc/wfs-c1-store-settings` | #402 | 基于 main f4a57937 | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
-| pmc-wfs-c2-20261208 | 待创建货件（确认创建直接发 Walmart、回查、箱唛、满 3 天标红） | planned | TBD | TBD | 接 C1 | 「已发货」状态、本机模拟器、换店铺 / 换商品、探测 |
+| pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0113） | merged | `pmc/wfs-c1-store-settings` | #402 | main 2d86734c（2026-12-08 02:37）；生产待下一次发版 | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
+| pmc-wfs-c2a-20261208 | 待创建货件 · 只读列表（四张创建表、两个权限、满 3 天标红、跳 WFS 店铺设置、国内仓占箱保护，迁移 0114） | in_progress | `pmc/wfs-c2a-pending-list` | TBD | 基于 main 2d86734c | 不调领星 / Walmart；不写数据；「创建 WFS 货件」置灰；不授权任何角色 |
+| pmc-wfs-c2b-20261208 | 待创建货件 · 确认创建直接发 Walmart、回查（任务中心）、箱唛、重试 | planned | TBD | TBD | 接 C2a；上线开关 `WFS_CREATION_MODE` 默认关 | 「已发货」状态、本机模拟器、换店铺 / 换商品、探测 |
