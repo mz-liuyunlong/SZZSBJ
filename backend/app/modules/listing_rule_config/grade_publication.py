@@ -1,4 +1,4 @@
-"""Fail-closed, one-shot Listing grade publisher.
+"""Fail-closed Listing grade publisher for scheduled or explicit runs.
 
 A grade candidate is NEVER proof. Official grades require a per-day, upstream
 financial AND advertising closure contract written by trusted reconciliation.
@@ -23,6 +23,7 @@ from app.modules.data_pages.models import (
     ListingManagementCurrentMart,
 )
 from app.modules.listing_rule_config.evaluation import FinancialDay, grade_listing
+from app.modules.listing_rule_config.financial_read_check import financial_day_issues
 from app.modules.listing_rule_config.models import (
     ListingEvaluationRun,
     ListingEvaluationSnapshot,
@@ -95,12 +96,40 @@ def _day_is_attested(row: DailySalesItemDayMart) -> bool:
     )
 
 
+def verified_financial_result(rows, *, cutoff, stage, config, all_stores_ad_totals):
+    """Shared official-grade evidence calculation; never invent source proof."""
+    if len({row.business_date_la for row in rows}) != len(rows):
+        return None
+    days = [
+        FinancialDay(
+            day=row.business_date_la,
+            sales=row.sales_amount if row.sales_amount is not None else Decimal("-1"),
+            profit=row.gross_profit_amount,
+            cost_status=row.cost_status,
+            missing_cost_codes=tuple(row.missing_cost_codes_json or ()),
+            upstream_confirmed=not financial_day_issues(
+                row, attested=_day_is_attested, all_stores_ad_totals=all_stores_ad_totals
+            ),
+        )
+        for row in rows
+    ]
+    return grade_listing(cutoff=cutoff, stage=stage, days=days, config=config)
+
+
+def _mark_automatic_block(snap, reason, *, automatic):
+    if automatic:
+        # Terminal for this day's automatic attempt; manual re-verification
+        # may still retry the same snapshot. No invented grade or attestation.
+        snap.publication_status = "auto_blocked"
+        snap.evidence_json = list(dict.fromkeys([*(snap.evidence_json or []), reason]))
+
+
 class ListingGradePublicationService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def publish_run(self, *, run_id: UUID) -> GradePublishOutcome:
-        """Explicit invocation only; no scheduler or implicit backfill.
+    def publish_run(self, *, run_id: UUID, automatic: bool = False) -> GradePublishOutcome:
+        """Publish verified snapshots; automatic mode handles only ready candidates.
 
         Each Listing is committed independently. A failed run stops; prior
         commits remain in immutable snapshots so retry is idempotent.
@@ -123,12 +152,16 @@ class ListingGradePublicationService:
 
         if not run.cutoff_date_la:
             raise ValueError("LISTING_GRADE_CUTOFF_REQUIRED")
-        snapshot_ids = list(
-            self.session.scalars(
-                select(ListingEvaluationSnapshot.id)
-                .where(ListingEvaluationSnapshot.run_id == run_id)
-                .order_by(ListingEvaluationSnapshot.listing_id)
+        statement = select(ListingEvaluationSnapshot.id).where(
+            ListingEvaluationSnapshot.run_id == run_id
+        )
+        if automatic:
+            statement = statement.where(
+                ListingEvaluationSnapshot.published.is_(False),
+                ListingEvaluationSnapshot.publication_status == "candidate_only",
             )
+        snapshot_ids = list(
+            self.session.scalars(statement.order_by(ListingEvaluationSnapshot.listing_id))
         )
         self.session.commit()
 
@@ -157,6 +190,7 @@ class ListingGradePublicationService:
                     .with_for_update()
                 )
                 if listing is None:
+                    _mark_automatic_block(snap, "GRADE_LISTING_NOT_FOUND", automatic=automatic)
                     blocked += 1
                     continue
                 if (
@@ -164,7 +198,10 @@ class ListingGradePublicationService:
                     or listing.lifecycle_status in {"清货期", "已归档"}
                     or snap.cutoff_date_la != run.cutoff_date_la
                     or snap.rule_version != run.rule_version
+                    or listing.msku != snap.msku
+                    or (automatic and listing.lifecycle_status != snap.current_lifecycle)
                 ):
+                    _mark_automatic_block(snap, "GRADE_SCOPE_OR_STAGE_CHANGED", automatic=automatic)
                     blocked += 1
                     continue
                 archived = self.session.scalar(
@@ -173,6 +210,7 @@ class ListingGradePublicationService:
                     )
                 )
                 if archived:
+                    _mark_automatic_block(snap, "GRADE_ARCHIVED", automatic=automatic)
                     blocked += 1
                     continue
 
@@ -190,42 +228,27 @@ class ListingGradePublicationService:
                         )
                     )
                 )
-                days_seen = {row.business_date_la for row in rows}
-                if len(days_seen) != len(rows):
-                    blocked += 1
-                    continue
-                # Only a zero total across ALL Walmart stores is the business
-                # anomaly signal. Individual stores/Listings may spend zero.
-                # This global check supplements (never replaces) the scoped,
-                # upstream-authenticated finance and advertising day proof.
-                all_stores_ad_totals = _all_stores_day_ad_spend_totals(
-                    self.session, start, run.cutoff_date_la
+                # Avoid querying global ads for listings with no attested day.
+                all_stores_ad_totals = (
+                    _all_stores_day_ad_spend_totals(self.session, start, run.cutoff_date_la)
+                    if any(_day_is_attested(row) for row in rows)
+                    else {}
                 )
-                days = [
-                    FinancialDay(
-                        day=row.business_date_la,
-                        sales=row.sales_amount if row.sales_amount is not None else Decimal("-1"),
-                        profit=row.gross_profit_amount,
-                        cost_status=row.cost_status,
-                        missing_cost_codes=tuple(row.missing_cost_codes_json or ()),
-                        upstream_confirmed=(
-                            _day_is_attested(row)
-                            and _all_stores_day_ad_spend_positive(
-                                all_stores_ad_totals.get(row.business_date_la)
-                            )
-                        ),
-                    )
-                    for row in rows
-                ]
-                result = grade_listing(
+                result = verified_financial_result(
+                    rows,
                     cutoff=run.cutoff_date_la,
                     stage=listing.lifecycle_status,
-                    days=days,
                     config=config,
+                    all_stores_ad_totals=all_stores_ad_totals,
                 )
-                # Never promote provisional candidates when the independently
-                # attested financial calculation is different or insufficient.
-                if result.grade not in {"A", "B", "C", "D"} or result.grade != snap.grade_candidate:
+                if (
+                    result is None
+                    or result.grade not in {"A", "B", "C", "D"}
+                    or result.grade != snap.grade_candidate
+                ):
+                    _mark_automatic_block(
+                        snap, "GRADE_FINANCIAL_PROOF_OR_CANDIDATE_MISMATCH", automatic=automatic
+                    )
                     blocked += 1
                     continue
 
@@ -240,6 +263,9 @@ class ListingGradePublicationService:
                     .limit(1)
                 )
                 if newer is not None:
+                    _mark_automatic_block(
+                        snap, "GRADE_NEWER_PUBLICATION_EXISTS", automatic=automatic
+                    )
                     blocked += 1
                     continue
 
@@ -262,7 +288,7 @@ class ListingGradePublicationService:
 
         # The follow-up service is already idempotent and creates C/D actions
         # only for snapshots whose official publication committed successfully.
-        if published:
+        if published or already_published or automatic:
             from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
 
             ListingEvaluationBatchService(self.session).create_followups_for_published_run(

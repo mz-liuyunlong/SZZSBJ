@@ -146,6 +146,14 @@ class SyncRunExecutionService:
         if family is None:
             self._fail(run, "SYNC_HANDLER_NOT_EXECUTABLE")
             return
+        # LISTING_TASK_CENTER_V3: internal global calculation; no provider request.
+        if family == "listing_lifecycle_grade":
+            from app.modules.listing_rule_config.task_center import is_listing_interface
+
+            if not is_listing_interface(interface) or not interface.outbound_enabled:
+                self._fail(run, "LISTING_TASK_CONTRACT_INVALID")
+                return
+        is_listing = family == "listing_lifecycle_grade"
         is_feishu = (
             family == "feishu"
             and run.provider == FINANCE_APPROVAL_PROVIDER
@@ -268,6 +276,7 @@ class SyncRunExecutionService:
 
         if (
             is_woo
+            or is_listing
             or is_data_pages
             or is_wfs
             or is_fx
@@ -369,6 +378,11 @@ class SyncRunExecutionService:
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run_id),
                     commit_guard=lambda: self._guard_managed_commit(run_id),
                 ).execute(run, interface)
+                return
+            if is_listing:
+                from app.modules.listing_rule_config.task_center import execute_listing
+
+                execute_listing(self, run)
                 return
             if is_woo:
                 from app.modules.woocommerce_products.task_center import execute_woo

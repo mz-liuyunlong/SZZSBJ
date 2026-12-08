@@ -54,6 +54,7 @@ def test_batch_uses_keyset_pagination_and_one_fixed_rule(monkeypatch) -> None:
             calls.append(kwargs)
             return SimpleNamespace(
                 missing_evidence=[],
+                grade_publication_status="upstream_unconfirmed",
                 current_lifecycle="启动期",
                 current_grade=None,
                 lifecycle_candidate="启动期",

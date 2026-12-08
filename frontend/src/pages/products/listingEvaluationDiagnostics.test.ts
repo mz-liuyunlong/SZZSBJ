@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   applyListingEvaluationPreview,
   withPendingListingDiagnostics,
+  withListingDiagnosticError,
+  withLoadingListingDiagnostics,
   type ListingEvaluationPreviewResult,
 } from "@/pages/products/listingManagementApi";
 import type { ListingManagementRow } from "@/pages/products/listingManagementData";
@@ -92,4 +94,62 @@ describe("production Listing diagnostics", () => {
     expect(applyListingEvaluationPreview(listing, { ...preview, listing_id: "other" }))
       .toEqual(listing);
   });
+});
+
+
+it("keeps recorded explanations separate from current candidates", () => {
+  const saved = { ...listing, productGrade: "A", lifecycle: "稳定期" };
+  const row = applyListingEvaluationPreview(saved, {
+    ...preview,
+    lifecycle_candidate: "下滑期",
+    lifecycle_history: {
+      source: "automatic", result: "稳定期", reason: "四周销量稳定",
+      recorded_at: null, cutoff_la: "2026-11-01", rule_version: 1, evidence: {},
+    },
+    grade_history: {
+      source: "published_grade", result: "A", reason: "已发布批次",
+      recorded_at: null, cutoff_la: "2026-11-01", rule_version: 1, evidence: {},
+    },
+  });
+  expect(row.lifecycle).toBe("稳定期");
+  expect(row.lifecycleDiagnostic?.history?.result).toBe("稳定期");
+  expect(row.lifecycleDiagnostic?.candidateStage).toBe("下滑期");
+  expect(row.productGrade).toBe("A");
+  expect(row.gradeDiagnostic?.history?.result).toBe("A");
+  expect(row.gradeDiagnostic?.candidate).toBe("B");
+});
+
+it("reports failures without changing stored results", () => {
+  const row = withListingDiagnosticError({ ...listing, productGrade: "A" }, "NOT_FOUND");
+  expect(row.productGrade).toBe("A");
+  expect(row.lifecycleDiagnostic?.latestError).toContain("NOT_FOUND");
+  expect(row.gradeDiagnostic?.reason).toContain("NOT_FOUND");
+});
+
+
+it("shows loading and timeout without overwriting the saved result", () => {
+  const saved = { ...listing, productGrade: "A", lifecycle: "稳定期" };
+  const loading = withLoadingListingDiagnostics(saved);
+  expect(loading.lifecycleDiagnostic?.reasonCode).toBe("DIAGNOSTIC_LOADING");
+  expect(loading.productGrade).toBe("A");
+  const timedOut = withListingDiagnosticError(loading, "REQUEST_TIMEOUT");
+  expect(timedOut.lifecycle).toBe("稳定期");
+  expect(timedOut.productGrade).toBe("A");
+  expect(timedOut.lifecycleDiagnostic?.latestError).toContain("REQUEST_TIMEOUT");
+});
+
+
+it("passes real financial windows and weekly evidence through to the explanation cards", () => {
+  const financial = { days: 7, valid_days: 5, sales_amount: "100", profit_amount: "0", margin_percent: "0", weight_percent: 60, currency_code: "USD" };
+  const row = applyListingEvaluationPreview(listing, {
+    ...preview,
+    weekly_valid_days: [4, 0, 5, 7],
+    weekly_average_sales: ["2.5", null, "0", "4"],
+    short_financial: financial,
+  });
+  expect(row.lifecycleDiagnostic?.weeklyValidDays).toEqual([4, 0, 5, 7]);
+  expect(row.lifecycleDiagnostic?.weeklyAverageSales).toEqual(["2.5", null, "0", "4"]);
+  expect(row.gradeDiagnostic?.shortWindow).toEqual(financial);
+  expect(row.gradeDiagnostic?.ruleVersion).toBe(preview.rule_version);
+  expect(row.productGrade).toBe(listing.productGrade);
 });

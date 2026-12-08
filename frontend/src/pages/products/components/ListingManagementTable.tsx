@@ -1,3 +1,6 @@
+import { LifecycleDiagnosticCard, GradeDiagnosticCard } from "./ListingExplanationCards";
+import { ListingStageIcon } from "./ListingStatusVisuals";
+import { stageTone, listingGradeTone } from "./listingStatusPalette";
 import { WooListingLinkBadge } from "@/pages/products/woocommerce/WooListingLinks";
 import { useWooListingLinks, wooIdentity } from "@/pages/products/woocommerce/useWooListingLinks";
 import type { MouseEvent as HeaderMouseEvent, KeyboardEvent as HeaderKeyboardEvent } from "react";
@@ -62,10 +65,11 @@ const minColumnWidths: Record<string, number> = {
   productName: 190,
   title: 260,
   productType: 130,
+  wooListingLinks: 100,
   listPrice: 110,
   salePrice: 110,
   productStatus: 120,
-  lifecycle: 120,
+  lifecycle: 156,
   fulfillmentMethod: 120,
   gptAnalysis: 96,
   listedAt: 140,
@@ -74,7 +78,6 @@ const minColumnWidths: Record<string, number> = {
   inboundInventory: 130,
   sales90Days: 130,
   adSpend30Days: 140,
-  disabledReason: 130,
   listingStatus: 130,
   adEnabled: 106,
   buyBoxStatus: 130,
@@ -136,6 +139,7 @@ interface ListingManagementTableProps {
   onPageSizeChange: (pageSize: number) => void;
   onSelectionChange: (keys: Key[]) => void;
   onOpenDetail: (row: ListingManagementRow) => void;
+  onLoadExplanation?: (row: ListingManagementRow) => void;
   onOpenGptAnalysis?: (row: ListingManagementRow) => void;
   onArchiveListing?: (row: ListingManagementRow) => void;
   onRestoreListing?: (row: ListingManagementRow) => void;
@@ -187,9 +191,30 @@ function LifecycleStageSelect({
 
   return (
     <Popconfirm
-      title="确认修改生命周期？"
-      description={`${row.productId}：${row.lifecycle || "待判定"} → ${pendingStage ?? ""}`}
-      okText="确认修改"
+      overlayClassName="listing-stage-confirm"
+      icon={null}
+      title={<div className="listing-stage-confirm-heading"><span className="listing-stage-confirm-warning" aria-hidden="true">!</span><span>生命周期变更确认</span></div>}
+      description={(
+        <div className="listing-stage-confirm-content">
+          <div className="listing-stage-confirm-product"><span>商品 ID</span><strong>{row.productId}</strong></div>
+          <div className="listing-stage-confirm-transition">
+            <div className="listing-stage-confirm-side">
+              <span className="listing-stage-confirm-label">当前阶段</span>
+              <span className="listing-stage-confirm-pill" data-tone={stageTone(row.lifecycle)}>
+                <ListingStageIcon stage={row.lifecycle} /><span>{row.lifecycle || "待判定"}</span>
+              </span>
+            </div>
+            <span className="listing-stage-confirm-arrow" aria-hidden="true">→</span>
+            <div className="listing-stage-confirm-side">
+              <span className="listing-stage-confirm-label">变更为</span>
+              <span className="listing-stage-confirm-pill" data-tone={stageTone(pendingStage)}>
+                <ListingStageIcon stage={pendingStage} /><span>{pendingStage ?? "—"}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+      okText="确认变更"
       cancelText="取消"
       okButtonProps={{ loading: submitting }}
       placement="top"
@@ -200,16 +225,31 @@ function LifecycleStageSelect({
       onConfirm={() => void confirmChange()}
       onCancel={resetSelection}
     >
-      <span style={{ flex: "1 1 0", minWidth: 0, display: "block" }}>
+      <span className="listing-stage-pill" data-tone={stageTone(pendingStage ?? committedStage)}>
+        <ListingStageIcon stage={pendingStage ?? committedStage} />
         <Select
           size="small"
           variant="borderless"
+          className="listing-stage-select"
           aria-label={`修改 ${row.productId} 生命周期`}
           value={pendingStage ?? committedStage}
           placeholder="待判定"
           options={[...listingLifecycleOptions]}
           disabled={disabled || submitting || !onSave}
-          popupMatchSelectWidth={false}
+          placement="bottomLeft"
+          dropdownAlign={{ offset: [-26, 4] }}
+          popupMatchSelectWidth={156}
+          listHeight={360}
+          classNames={{ popup: { root: "listing-stage-dropdown" } }}
+          optionRender={(option) => {
+            const stage = String(option.value ?? "");
+            return (
+              <span className="listing-stage-menu-row" data-tone={stageTone(stage)}>
+                <ListingStageIcon stage={stage} />
+                <span>{option.label}</span>
+              </span>
+            );
+          }}
           onChange={(stage) => {
             if (stage === row.lifecycle) {
               setPendingStage(null);
@@ -224,188 +264,6 @@ function LifecycleStageSelect({
         />
       </span>
     </Popconfirm>
-  );
-}
-
-// LIFECYCLE_COMPACT_REASON_20261105: operational wording, concise evidence, no raw codes.
-const LIFECYCLE_REASON_WORDING: Record<string, { title: string; why: string; next: string }> = {
-  // LIFECYCLE_UI_INVENTORY_ONLY_V1: legacy/stale code never means "not WFS".
-  NON_WFS_NOT_ELIGIBLE: {
-    title: "WFS库存证据需刷新",
-    why: "历史试算结果未包含该商品的WFS每日库存记录，不能据此否认它有WFS库存。",
-    next: "刷新试算，核对WFS每日库存是否有正库存记录。",
-  },
-  WFS_DAILY_HISTORY_MISSING: {
-    title: "WFS每日库存记录不足",
-    why: "商品显示有WFS库存，但历史每日快照尚未核实，暂不判断阶段。",
-    next: "核对WFS库存同步记录及计算截止日期。",
-  },
-  PREVIEW_NOT_AVAILABLE: {
-    title: "尚未获取判定数据",
-    why: "当前还没有取得这件商品的最新计算记录。",
-    next: "刷新后重试。",
-  },
-  WORKFLOW_PROTECTED: {
-    title: "已由业务流程管理",
-    why: "商品已归档，或处于需要人工处理的业务阶段。",
-    next: "如需调整，请先通过对应的业务流程处理。",
-  },
-  PERSISTED_STAGE_PROTECTED: {
-    title: "已保存生命周期",
-    why: "该商品已有正式保存的生命周期，自动结果不会覆盖。",
-    next: "如需更改，请使用生命周期编辑功能。",
-  },
-  NO_POSITIVE_WFS_HISTORY: {
-    title: "缺少有货记录",
-    why: "历史记录中没有找到 WFS 库存大于零的日期。",
-    next: "检查库存同步是否完整，以及商品与库存记录是否对应。",
-  },
-  TREND_CONFIRMED: {
-    title: "已满足阶段判定条件",
-    why: "现有销量、库存或监控记录符合当前的生命周期规则。",
-    next: "以正式保存的状态为准。",
-  },
-  CUTOFF_WFS_MISSING: {
-    title: "当天库存记录缺失",
-    why: "计算截止日没有获取到 WFS 可售库存，无法确定商品状态。",
-    next: "检查当天的 WFS 库存同步。缺失不等于库存为零。",
-  },
-  STOCKOUT_EVIDENCE_INCOMPLETE: {
-    title: "断货天数还不够",
-    why: "当前库存为零，但连续低库存的记录尚未达到断货门槛。",
-    next: "继续同步每日库存，满足连续天数后再自动判定。",
-  },
-  LOW_STOCK_STREAK_INCOMPLETE: {
-    title: "低库存观察天数不足",
-    why: "当前库存较低，但尚不能确定已达到连续断货标准。",
-    next: "继续观察每日库存，暂不直接判为断货。",
-  },
-  SALES_IDENTITY_CONFLICT: {
-    title: "部分销量记录无法合计",
-    why: "同一天的部分 MSKU 记录无法安全合并，影响销量趋势判断。",
-    next: "检查重复或缺失的 MSKU 标识，确认实际销量。",
-  },
-  HISTORICAL_LAUNCH_UNVERIFIED: {
-    title: "首次有货日期未确认",
-    why: "只能找到历史上最早的一次有货记录，不能确定那天就是首次有货。",
-    next: "核实首次有货记录；已有充分趋势数据时仍可判定其他阶段。",
-  },
-  SALES_VALID_DAYS_INSUFFICIENT: {
-    title: "可用销量天数不足",
-    why: "能同时确认销量与库存的日期还不够，暂时无法判断趋势。",
-    next: "检查每日销量和库存同步，不要把缺失日期当作零销量。",
-  },
-  TREND_NOT_CONFIRMED: {
-    title: "销量趋势暂不明确",
-    why: "虽有销量记录，但还不满足上升、稳定或下滑的判定条件。",
-    next: "继续积累数据，或在规则配置中检查趋势阈值。",
-  },
-  MONITOR_EVIDENCE_MISSING: {
-    title: "监控记录不足",
-    why: "近期缺少有效的价格或购物车监控记录。",
-    next: "检查监控任务；这不一定影响销量趋势的判断。",
-  },
-  OTHER_EVIDENCE_INCOMPLETE: {
-    title: "暂时无法判定",
-    why: "已有部分数据，但还不满足安全判定的条件。",
-    next: "检查每日库存、销量和监控记录是否完整。",
-  },
-};
-
-const LIFECYCLE_EVIDENCE_LABELS: Record<string, string> = {
-  "截止日WFS可售": "当前可售库存",
-  "Listing当前WFS库存": "页面WFS库存",
-  "近30天有效库存": "有库存记录",
-  "近30天有效销量日": "可用销量天数",
-  "四周销量有效天数（早→近）": "近4周可用天数",
-  "当前连续低库存": "连续低库存",
-  "历史首次有货观测": "最早观察到有货",
-  "近30天有效监控日": "有效监控记录",
-};
-
-// Do not invent fractional "pieces": 0.0000 -> 0 件; non-integer pieces -> data anomaly.
-const displayLifecycleEvidenceValue = (label: string, raw: string): string => {
-  if (label === "截止日WFS可售" || label === "Listing当前WFS库存") {
-    const matched = /^\s*(-?\d+(?:\.\d+)?)\s*件\s*$/.exec(raw);
-    if (matched) {
-      const qty = Number(matched[1]);
-      return Number.isSafeInteger(qty) ? `${qty.toLocaleString("zh-CN")} 件` : "库存数量异常，请核对";
-    }
-    return raw === "缺失" ? "暂无数据" : raw;
-  }
-  if (label === "四周销量有效天数（早→近）" && /^\d+(?:\/\d+){3}$/.test(raw)) {
-    return `${raw.replace(/\//g, "、")} 天`;
-  }
-  return raw.replace(/(\d+)\/(\d+)天/g, "$1 / $2 天");
-};
-
-function LifecycleDiagnosticCard({
-  diagnostic,
-}: {
-  diagnostic: NonNullable<ListingManagementRow["lifecycleDiagnostic"]>;
-}) {
-  const main = diagnostic.reasons[0];
-  const primary = LIFECYCLE_REASON_WORDING[main?.code ?? ""] ?? {
-    title: "暂时无法判定",
-    why: "当前记录还不足以确定生命周期。",
-    next: "检查数据采集和当前规则配置。",
-  };
-  const otherReasons = diagnostic.reasons.slice(1);
-  const dailyEvidenceMissing = main?.code === "WFS_DAILY_HISTORY_MISSING";
-  const stockRelated = ["STOCKOUT_EVIDENCE_INCOMPLETE", "LOW_STOCK_STREAK_INCOMPLETE", "CUTOFF_WFS_MISSING"].includes(main?.code ?? "");
-  const trendRelated = main?.code === "TREND_CONFIRMED" || main?.code === "TREND_NOT_CONFIRMED" || main?.code === "SALES_VALID_DAYS_INSUFFICIENT";
-  const preferred = dailyEvidenceMissing
-    ? ["Listing当前WFS库存", "截止日WFS可售", "近30天有效库存", "历史首次有货观测"]
-    : stockRelated
-    ? ["截止日WFS可售", "当前连续低库存", "近30天有效库存", "近30天有效销量日"]
-    : trendRelated
-      ? ["近30天有效销量日", "四周销量有效天数（早→近）", "截止日WFS可售", "近30天有效库存"]
-      : ["截止日WFS可售", "历史首次有货观测", "近30天有效销量日", "近30天有效库存"];
-  const evidence = preferred.flatMap((label) => {
-    const match = diagnostic.evidence.find((row) => row.label === label);
-    return match ? [match] : [];
-  });
-  return (
-    <div style={{ width: 300, maxHeight: 370, overflowY: "auto", fontSize: 12, lineHeight: 1.55 }}>
-      <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>{primary.title}</div>
-      <div style={{ color: "#555", marginBottom: 10 }}>{primary.why}</div>
-      <div style={{ background: "#f4f8ff", padding: "8px 10px", borderRadius: 6, marginBottom: 10 }}>
-        <span style={{ color: "#1677ff", fontWeight: 600 }}>下一步：</span>
-        <span>{primary.next}</span>
-      </div>
-      {evidence.length > 0 && (
-        <div style={{ marginBottom: 8 }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>关键数据</div>
-          {evidence.map((entry) => (
-            <div key={entry.label} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, padding: "3px 0" }}>
-              <span style={{ color: "#777", minWidth: 0 }}>{LIFECYCLE_EVIDENCE_LABELS[entry.label] ?? entry.label}</span>
-              <span style={{ textAlign: "right", flexShrink: 0, fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>
-                {displayLifecycleEvidenceValue(entry.label, entry.value)}
-              </span>
-            </div>
-          ))}
-          {trendRelated && <div style={{ color: "#999", fontSize: 11, marginTop: 3 }}>可用销量天数：当天有销量记录，且库存高于低库存门槛；四周按由早到近排列。</div>}
-        </div>
-      )}
-      {otherReasons.length > 0 && (
-        <details style={{ borderTop: "1px solid #eee", paddingTop: 7, marginTop: 7 }}>
-          <summary style={{ color: "#555", cursor: "pointer", fontWeight: 500 }}>其他需要留意（{otherReasons.length}项）</summary>
-          <div style={{ padding: "5px 0 0 8px", color: "#777" }}>
-            {otherReasons.map((reason, index) => (
-              <div key={`${reason.code}-${index}`} style={{ marginTop: 4 }}>
-                · {LIFECYCLE_REASON_WORDING[reason.code]?.title ?? reason.title}
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-      {(diagnostic.cutoffLa || diagnostic.ruleVersion > 0) && (
-        <div style={{ borderTop: "1px solid #eee", paddingTop: 7, marginTop: 9, color: "#999", fontSize: 11 }}>
-          {diagnostic.cutoffLa ? `数据截止：${diagnostic.cutoffLa}（美国西部）` : ""}
-          {diagnostic.ruleVersion > 0 ? ` · 规则 V${diagnostic.ruleVersion}` : ""}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -425,6 +283,7 @@ function ListingManagementTable({
   onPageSizeChange,
   onSelectionChange,
   onOpenDetail,
+  onLoadExplanation,
   onOpenGptAnalysis,
   onArchiveListing,
   onRestoreListing,
@@ -437,16 +296,20 @@ function ListingManagementTable({
   lifecycleSaving = false,
   exporting = false,
 }: ListingManagementTableProps) {
-  const wooLinks = useWooListingLinks(rows.map(row=>wooIdentity(row.sourceAccountRef,row.storeId,row.productId)));
+  const wooLinks = useWooListingLinks(appliedColumnKeys.includes("wooListingLinks")
+    ? rows.map((row) => wooIdentity(row.sourceAccountRef, row.storeId, row.productId))
+    : []);
   // Only the large pages need row virtualization. Original columns, pinned columns,
   // sorters, selection and all per-row actions are kept unchanged in both modes.
-  const virtual = pageSize >= 50;
+  const virtual = pageSize > 50; // V24 temporary native-scroll A/B at 50 rows.
   const title = (key: string, label: string) => (
     <>
       <ResizableColumnTitle
         label={label}
         minWidth={minColumnWidths[key] ?? 96}
-        width={columnWidths[key] ?? minColumnWidths[key] ?? 112}
+        width={key === "lifecycle"
+          ? Math.max(columnWidths.lifecycle ?? 0, minColumnWidths.lifecycle)
+          : columnWidths[key] ?? minColumnWidths[key] ?? 112}
         onWidthChange={(width) => onColumnWidthChange(key, width)}
       />
       {listingLayoutQaHintsEnabled && listingLayoutQaTips[key] ? (
@@ -489,9 +352,7 @@ function ListingManagementTable({
       fixed: "left",
       onHeaderCell: headerCell,
       render: (_, row) => (
-        <div><ProductIdentityCell productId={row.productId} productName={row.productName} />
-          <WooListingLinkBadge links={wooLinks(wooIdentity(row.sourceAccountRef,row.storeId,row.productId))} />
-        </div>
+        <ProductIdentityCell productId={row.productId} productName={row.productName} />
       ),
     },
     skuMsku: {
@@ -611,6 +472,15 @@ function ListingManagementTable({
       width: columnWidths.productType,
       onHeaderCell: headerCell,
     },
+    wooListingLinks: {
+      key: "wooListingLinks",
+      title: title("wooListingLinks", fieldTitle.wooListingLinks),
+      width: Math.max(100, columnWidths.wooListingLinks ?? 100),
+      onHeaderCell: headerCell,
+      render: (_, row) => (
+        <WooListingLinkBadge compact links={wooLinks(wooIdentity(row.sourceAccountRef, row.storeId, row.productId), true)} />
+      ),
+    },
     listPrice: {
       key: "listPrice",
       dataIndex: "listPrice",
@@ -639,13 +509,15 @@ function ListingManagementTable({
       key: "lifecycle",
       dataIndex: "lifecycle",
       title: title("lifecycle", fieldTitle.lifecycle),
-      width: columnWidths.lifecycle,
+      width: Math.max(columnWidths.lifecycle ?? 0, minColumnWidths.lifecycle),
       onHeaderCell: headerCell,
       render: (_, row) => {
         const workflowProtected = row.isArchived || ["清货期", "已归档"].includes(row.lifecycle);
         return (
-          <span style={{ display: "flex", alignItems: "center", gap: 2, width: "100%" }}>
-          {workflowProtected ? (row.lifecycle || "—") : (
+          <span className="listing-status-cell listing-status-cell--lifecycle">
+          {workflowProtected ? (
+            <span className="listing-stage-pill listing-stage-pill--protected" data-tone={stageTone(row.lifecycle)}><ListingStageIcon stage={row.lifecycle} />{row.lifecycle || "—"}</span>
+          ) : (
             <LifecycleStageSelect row={row} disabled={lifecycleSaving} onSave={onSetLifecycle} />
           )}
           {/* LIFECYCLE_REASONS_LOCAL_V2: explain blank & predicted stages on click. */}
@@ -653,15 +525,16 @@ function ListingManagementTable({
             <Popover
               trigger="click"
               placement="left"
-              title="生命周期判定说明"
-              content={<LifecycleDiagnosticCard diagnostic={row.lifecycleDiagnostic} />}
+              fresh
+              onOpenChange={(open) => { if (open) onLoadExplanation?.(row); }}
+              content={<LifecycleDiagnosticCard diagnostic={row.lifecycleDiagnostic} stage={row.lifecycle} />}
             >
               <Button
                 type="text"
                 size="small"
                 aria-label={`查看 ${row.productId} 生命周期计算原因`}
-                icon={<InfoCircleOutlined style={{ fontSize: 14, color: "#1677ff" }} />}
-                style={{ flexShrink: 0, height: 22, width: 22, padding: 0 }}
+                className="listing-status-info"
+                icon={<InfoCircleOutlined />}
               />
             </Popover>
           )}
@@ -762,14 +635,6 @@ function ListingManagementTable({
       width: columnWidths.adSpend30Days,
       onHeaderCell: headerCell,
       render: (_, row) => `$${row.adSpend30Days.toFixed(2)}`,
-    },
-    disabledReason: {
-      key: "disabledReason",
-      dataIndex: "disabledReason",
-      title: title("disabledReason", fieldTitle.disabledReason),
-      width: columnWidths.disabledReason,
-      onHeaderCell: headerCell,
-      render: (_, row) => row.disabledReason || "-",
     },
     adEnabled: {
       key: "adEnabled",
@@ -985,38 +850,17 @@ function ListingManagementTable({
       // SZZSBJ_GRADE_LOCAL_PREVIEW_V1: compact, non-published candidate grade.
       render: (_, row) => {
         const grade = row.productGrade || "待评级";
-        const color = grade === "A" ? "green" : grade === "B" ? "blue" :
-          grade === "C" ? "orange" : grade === "D" ? "red" : "default";
         const info = row.gradeDiagnostic;
-        const percent = (value?: string | null) => {
-          if (value == null || value === "") return "暂无数据";
-          const number = Number(value);
-          return Number.isFinite(number) ? `${number.toFixed(2)}%` : "暂无数据";
-        };
         return (
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
-            <Tag color={color} style={{ marginInlineEnd: 0 }}>{grade}</Tag>
+          <span className="listing-status-cell listing-status-cell--grade">
+            <span className="listing-grade-badge" data-tone={listingGradeTone[grade] ?? "neutral"}>{grade}</span>
             {info && (
-              <Popover trigger="click" placement="left" title="产品等级判定说明"
-                content={<div style={{ width: 284, fontSize: 12, lineHeight: 1.65 }}>
-                  <div style={{ fontWeight: 600, marginBottom: 6 }}>{row.gradePreviewCandidate ? "仅供核对，尚未发布" : grade}</div>
-                  <div>{info.reason}</div>
-                  {(info.valid7 != null || info.valid14 != null) && (
-                    <div style={{ borderTop: "1px solid #eee", paddingTop: 7, marginTop: 8 }}>
-                      <div>近7天有效财务：{info.valid7 ?? "—"} 天</div>
-                      <div>近14天有效财务：{info.valid14 ?? "—"} 天</div>
-                      <div>近7天利润率：{percent(info.margin7)}</div>
-                      <div>近14天利润率：{percent(info.margin14)}</div>
-                      <div>加权利润率：{percent(info.weightedMargin)}</div>
-                    </div>
-                  )}
-                  <div style={{ color: "#888", borderTop: "1px solid #eee", marginTop: 8, paddingTop: 5 }}>
-                    {info.cutoffLa ? `LA数据截止日：${info.cutoffLa}` : "尚未取得截止日"}
-                  </div>
-                </div>}>
+              <Popover trigger="click" placement="left" fresh
+                onOpenChange={(open) => { if (open) onLoadExplanation?.(row); }}
+                content={<GradeDiagnosticCard diagnostic={info} grade={grade} />}>
                 <Button type="text" size="small" aria-label={`查看 ${row.productId} 等级判定说明`}
-                  icon={<InfoCircleOutlined style={{ color: "#1677ff", fontSize: 13 }}/>}
-                  style={{ height: 22, width: 22, padding: 0 }}/>
+                  className="listing-status-info"
+                  icon={<InfoCircleOutlined />}/>
               </Popover>
             )}
           </span>
@@ -1105,9 +949,11 @@ function ListingManagementTable({
           },
         }),
       } : {}),
-      shouldCellUpdate: (record: ListingManagementRow, previous: ListingManagementRow) => (
-        record !== previous
-      ),
+      ...(key === "wooListingLinks" ? {} : {
+        shouldCellUpdate: (record: ListingManagementRow, previous: ListingManagementRow) => (
+          record !== previous
+        ),
+      }),
     };
   });
   const scrollX = columns.reduce((sum, column) => sum + Number(column.width ?? 112), 56);
