@@ -2,15 +2,18 @@
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
+from celery import Celery
+from celery.contrib.testing.worker import start_worker
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
 from app.modules.finance_cashflow.models import FinanceCashApproval
-from app.modules.integration_sync import execution
+from app.modules.integration_sync import execution, tasks
 from app.modules.integration_sync.execution import SyncRunExecutionService
 from app.modules.integration_sync.execution_registry import DISPATCH_RESERVATION_SECONDS
 from app.modules.integration_sync.models import (
@@ -292,3 +295,106 @@ def test_dedicated_queue_serializes_distinct_runs_and_recovers_reservation(
         first.commit()
         assert other.reserve_dispatch(newest_id, future) is not None
         second.commit()
+
+
+def test_expired_redis_message_is_discarded_and_durable_run_can_be_republished(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The lifecycle fixture already enforces the dedicated local CI database.
+    # Use the same isolated Redis service as the packing acceptance tests,
+    # with a unique queue and prefix; never flush the shared Redis database.
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    factory = sessionmaker(lifecycle_engine)
+    with factory() as session:
+        run_id = _seed_run(session)
+    now = datetime.now(UTC)
+    queue = "sync-expiry-" + uuid4().hex
+    received: list[str] = []
+    barrier = Event()
+    completed = Event()
+    with Celery(
+        "sync_expiry_ci", broker="redis://127.0.0.1:6379/15", set_as_current=False
+    ) as broker_app:
+        broker_app.conf.update(
+            task_default_queue=queue,
+            task_default_routing_key=queue,
+            task_ignore_result=True,
+            worker_prefetch_multiplier=1,
+            broker_transport_options={"global_keyprefix": queue + ":"},
+        )
+
+        @broker_app.task(name=queue + ".probe", shared=False)
+        def probe(value: str) -> None:
+            received.append(value)
+            if value == "barrier":
+                barrier.set()
+            else:
+                completed.set()
+
+        monkeypatch.setattr(tasks, "get_session_factory", lambda: factory)
+        monkeypatch.setattr(tasks, "integration_sync_execution_queue", lambda: queue)
+        monkeypatch.setattr(tasks, "execute_sync_run", probe)
+        monkeypatch.setattr(tasks, "utc_now", lambda: now)
+        # Shorten only the outgoing Celery expiry; the PostgreSQL reservation
+        # retains its production TTL. Advance the test clock rather than wait
+        # ten minutes. A real Redis worker must discard the expired message.
+        monkeypatch.setattr(tasks, "DISPATCH_RESERVATION_SECONDS", -1)
+        try:
+            tasks.dispatch_sync_run(run_id)
+            probe.apply_async(args=("barrier",), queue=queue)
+            with start_worker(
+                broker_app, perform_ping_check=False, pool="solo", queues=[queue]
+            ):
+                assert barrier.wait(15), "Redis worker did not consume the barrier"
+                assert received == ["barrier"]
+                with factory() as session:
+                    run = session.get(IntegrationSyncRun, run_id)
+                    assert run is not None and run.status == "queued"
+                    repo = IntegrationSyncRepository(session)
+                    assert repo.reserve_dispatch(run_id, now) is None
+                future = now + timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 1)
+                monkeypatch.setattr(tasks, "utc_now", lambda: future)
+                monkeypatch.setattr(
+                    tasks, "DISPATCH_RESERVATION_SECONDS", DISPATCH_RESERVATION_SECONDS
+                )
+                tasks.dispatch_sync_run(run_id)
+                assert completed.wait(15), "Redis worker did not consume the recovered message"
+                assert received == ["barrier", str(run_id)]
+                with factory() as session:
+                    events = session.scalars(
+                        sa.select(IntegrationSyncRunEvent).where(
+                            IntegrationSyncRunEvent.run_id == run_id,
+                            IntegrationSyncRunEvent.event_type == "dispatch_reserved",
+                        )
+                    ).all()
+                    assert len(events) == 2
+        finally:
+            with broker_app.connection_for_write() as connection:
+                connection.default_channel.queue_delete(queue)
+
+
+def test_publish_failure_preserves_durable_run_for_recovery(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    factory = sessionmaker(lifecycle_engine)
+    with factory() as session:
+        run_id = _seed_run(session)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(tasks, "utc_now", lambda: now)
+
+    def unavailable(*args, **kwargs):
+        raise ConnectionError("synthetic broker outage")
+
+    monkeypatch.setattr(tasks.execute_sync_run, "apply_async", unavailable)
+    with pytest.raises(tasks.TaskDispatchError, match="task dispatch is unavailable"):
+        tasks.dispatch_sync_run(run_id)
+    with factory() as session:
+        run = session.get(IntegrationSyncRun, run_id)
+        assert run is not None and run.status == "queued"
+        repo = IntegrationSyncRepository(session)
+        assert repo.reserve_dispatch(run_id, now) is None
+        future = now + timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 1)
+        session.rollback()
+        assert repo.reserve_dispatch(run_id, future) is not None
