@@ -1,12 +1,13 @@
 """Fail-closed Listing grade publisher for scheduled or explicit runs.
 
-A grade candidate is NEVER proof. Official grades require a per-day, upstream
-financial AND advertising closure contract written by trusted reconciliation.
-This module does not issue attestations, enable schedules or modify lifecycle.
+Official ratings consume only the existing Daily Sales MART. Recheck actual
+amounts, costs, currency and day coverage before publishing; never fabricate
+missing days or claim independent upstream closure.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
@@ -69,7 +70,7 @@ def _all_stores_day_ad_spend_totals(session: Session, start, cutoff) -> dict:
 
 
 def _day_is_attested(row: DailySalesItemDayMart) -> bool:
-    """A numeric zero ad-spend is NOT evidence of source-day completeness."""
+    """Historical marker reader only; not a prerequisite for Daily Sales rating."""
     lineage = row.source_lineage_json
     if not isinstance(lineage, dict):
         return False
@@ -97,7 +98,7 @@ def _day_is_attested(row: DailySalesItemDayMart) -> bool:
 
 
 def verified_financial_result(rows, *, cutoff, stage, config, all_stores_ad_totals):
-    """Shared official-grade evidence calculation; never invent source proof."""
+    """Shared official-grade calculation from valid existing Daily Sales days."""
     if len({row.business_date_la for row in rows}) != len(rows):
         return None
     days = [
@@ -108,12 +109,38 @@ def verified_financial_result(rows, *, cutoff, stage, config, all_stores_ad_tota
             cost_status=row.cost_status,
             missing_cost_codes=tuple(row.missing_cost_codes_json or ()),
             upstream_confirmed=not financial_day_issues(
-                row, attested=_day_is_attested, all_stores_ad_totals=all_stores_ad_totals
+                row, all_stores_ad_totals=all_stores_ad_totals
             ),
         )
         for row in rows
     ]
     return grade_listing(cutoff=cutoff, stage=stage, days=days, config=config)
+
+
+def daily_sales_digest(rows, *, invalid_dates, all_stores_ad_totals):
+    """Audit hash of actual valid inputs; it is not a provider closure marker."""
+    evidence = [
+        {
+            "row_id": str(getattr(row, "id", "")),
+            "day": row.business_date_la.isoformat(),
+            "source_account_ref": getattr(row, "source_account_ref", None),
+            "store_id": getattr(row, "store_id", None),
+            "item_id": getattr(row, "item_id", None),
+            "msku": getattr(row, "msku", None),
+            "sales": str(row.sales_amount),
+            "profit": str(row.gross_profit_amount),
+            "sp": str(row.ad_spend_amount),
+            "sem": str(row.sem_ad_spend_amount),
+            "all_stores_ad": str(all_stores_ad_totals[row.business_date_la]),
+            "cost_status": row.cost_status,
+            "calculated_at": str(getattr(row, "calculated_at", "")),
+            "updated_at": str(getattr(row, "updated_at", "")),
+        }
+        for row in sorted(rows, key=lambda value: value.business_date_la)
+        if row.business_date_la not in invalid_dates
+    ]
+    payload = json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+    return sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _mark_automatic_block(snap, reason, *, automatic):
@@ -228,10 +255,10 @@ class ListingGradePublicationService:
                         )
                     )
                 )
-                # Avoid querying global ads for listings with no attested day.
+                # Re-read Daily Sales immediately before formal publication.
                 all_stores_ad_totals = (
                     _all_stores_day_ad_spend_totals(self.session, start, run.cutoff_date_la)
-                    if any(_day_is_attested(row) for row in rows)
+                    if rows
                     else {}
                 )
                 result = verified_financial_result(
@@ -247,7 +274,7 @@ class ListingGradePublicationService:
                     or result.grade != snap.grade_candidate
                 ):
                     _mark_automatic_block(
-                        snap, "GRADE_FINANCIAL_PROOF_OR_CANDIDATE_MISMATCH", automatic=automatic
+                        snap, "GRADE_DAILY_SALES_OR_CANDIDATE_MISMATCH", automatic=automatic
                     )
                     blocked += 1
                     continue
@@ -272,17 +299,15 @@ class ListingGradePublicationService:
                 listing.product_grade = result.grade
                 snap.published = True
                 snap.publication_status = "published"
-                # Preserve the original diagnostic rejection evidence and
-                # append immutable provenance for the later verified release.
-                proof_tokens = sorted(
-                    str(row.source_lineage_json[PROOF_KEY]["evidence_sha256"])
-                    for row in rows
-                    if _day_is_attested(row)
+                # Record the actual used Daily Sales inputs, not a fake upstream certificate.
+                digest = daily_sales_digest(
+                    rows,
+                    invalid_dates=result.invalid_dates,
+                    all_stores_ad_totals=all_stores_ad_totals,
                 )
-                proof_digest = sha256("|".join(proof_tokens).encode("ascii")).hexdigest()
                 snap.evidence_json = [
                     *(snap.evidence_json or []),
-                    f"GRADE_PUBLISHED_FINANCE_ADS_SHA256:{proof_digest}",
+                    f"GRADE_PUBLISHED_DAILY_SALES_SHA256:{digest}",
                 ]
                 published += 1
 
