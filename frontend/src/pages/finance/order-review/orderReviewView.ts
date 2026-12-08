@@ -1,5 +1,5 @@
 /** 订单审核页面的纯显示逻辑（不调接口），单独放出来便于测试。 */
-import { SOURCE_KIND_TEXT, periodValue, type ApiCostSource, type ApiLine, type ApiPeriod, type ReviewDecision, type ReviewStage, type ReviewStatus } from "./orderReviewApi";
+import { COST_ENTRY_BATCH_MAX, SOURCE_KIND_TEXT, periodValue, type ApiCostSource, type ApiLine, type ApiPeriod, type ReviewDecision, type ReviewStage, type ReviewStatus } from "./orderReviewApi";
 
 /** 店铺名：只用期列表里的店铺名（后端从店铺维表取）；维表没有这家店时显示店铺 ID */
 export const storeLabel = (p: Pick<ApiPeriod, "store_id" | "store_name">): string => p.store_name || `${p.store_id}（店铺维表无此店）`;
@@ -16,6 +16,67 @@ export function periodOptionsOf(periods: ApiPeriod[], storeIds: string[], latest
     .sort((a, b) => (a.p.report_date === b.p.report_date ? a.name.localeCompare(b.name, "zh-CN") : b.p.report_date.localeCompare(a.p.report_date)))
     .map(({ p, name }) => ({ value: periodValue(p.store_id, p.period_key), label: `${p.report_date} · ${name}${p.report_date === latestDate ? "（最新）" : ""}` }));
 }
+
+/** 期下拉里「这个结算日的全部店铺」那一行的值（店铺 ID 是数字，不会和期的值撞） */
+const DATE_PREFIX = "date:";
+export const dateValue = (reportDate: string) => `${DATE_PREFIX}${reportDate}`;
+
+const visiblePeriods = (periods: ApiPeriod[], storeIds: string[]) => {
+  const picked = new Set(storeIds);
+  return periods.filter((p) => !picked.size || picked.has(p.store_id));
+};
+
+/**
+ * 期的下拉（Rocky 2026-12-08）：每个结算日先一行「2026-12-01（4 家店）」一次选这天全部店铺，
+ * 下面照旧逐期列「回款日 · 店铺名」可单独勾；选了店铺时只算这些店。
+ */
+export function periodPickerOptions(periods: ApiPeriod[], storeIds: string[], latestDate?: string): { value: string; label: string }[] {
+  const shown = visiblePeriods(periods, storeIds);
+  const dateOf = new Map(shown.map((p) => [periodValue(p.store_id, p.period_key), p.report_date]));
+  const storesOn = new Map<string, Set<string>>();
+  for (const p of shown) storesOn.set(p.report_date, (storesOn.get(p.report_date) ?? new Set<string>()).add(p.store_id));
+  const out: { value: string; label: string }[] = [];
+  let current: string | undefined;
+  for (const option of periodOptionsOf(periods, storeIds, latestDate)) {
+    const date = dateOf.get(option.value) ?? "";
+    if (date !== current) {
+      current = date;
+      out.push({ value: dateValue(date), label: `${date}（${storesOn.get(date)?.size ?? 0} 家店${date === latestDate ? " · 最新" : ""}）` });
+    }
+    out.push(option);
+  }
+  return out;
+}
+
+/** 已选的期 → 下拉里显示的值：某个结算日的期（在所选店铺内）全选了，就显示成那一天的整行 */
+export function collapsePeriodValues(selected: string[], periods: ApiPeriod[], storeIds: string[]): string[] {
+  const chosen = new Set(selected);
+  const byDate = new Map<string, string[]>();
+  for (const p of visiblePeriods(periods, storeIds)) byDate.set(p.report_date, [...(byDate.get(p.report_date) ?? []), periodValue(p.store_id, p.period_key)]);
+  const dates: string[] = [];
+  const covered = new Set<string>();
+  for (const [date, values] of byDate) {
+    if (!values.every((v) => chosen.has(v))) continue;
+    dates.push(dateValue(date));
+    values.forEach((v) => covered.add(v));
+  }
+  return [...dates, ...selected.filter((v) => !covered.has(v))];
+}
+
+/** 下拉选中的值 → 要查的期：结算日整行展开成这一天（所选店铺内）的全部期，去重 */
+export function expandPeriodValues(values: string[], periods: ApiPeriod[], storeIds: string[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    if (!value.startsWith(DATE_PREFIX)) { out.push(value); continue; }
+    const date = value.slice(DATE_PREFIX.length);
+    for (const p of visiblePeriods(periods, storeIds)) if (p.report_date === date) out.push(periodValue(p.store_id, p.period_key));
+  }
+  return Array.from(new Set(out));
+}
+
+/** 来源类型一格：只列类型、不带件数，同类型只写一次，多种用顿号连（Rocky 2026-12-08：「发货单 ×2」只显示「发货单」） */
+export const sourceKindText = (sources: ApiCostSource[]): string =>
+  Array.from(new Set(sources.map((s) => SOURCE_KIND_TEXT[s.kind] ?? s.kind))).join("、");
 
 export interface SourcePart { kind: string; kindText: string; ref: string; quantity: number | null }
 
@@ -110,34 +171,43 @@ export function scopeRefOf(s: { shipping_list_code?: string | null; outbound_ord
 }
 
 export interface BatchScope { store_id: string; msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null; label: string; seller: boolean; rows: number }
+/** 批量录成本的一组：同一本地 SKU（没有本地 SKU 的按 MSKU）各填各的价格 */
+export interface BatchGroup { key: string; title: string; scopes: BatchScope[]; seller: boolean }
 
 /**
- * 勾选多行批量录成本（Rocky 2026-12-03：只允许同一本地 SKU）：
- * 所有行的本地 SKU 必须相同且不为空；范围按 店铺 × MSKU × 单据 去重（同一发货单的多行只录一条）；
- * 退款冲回 / 取消退款行没有可录范围，直接跳过。返回错误文案或可录范围清单。
+ * 勾选多行批量录成本（Rocky 2026-12-08 改：可勾不同本地 SKU，按本地 SKU 分组、每组各填各的价格）：
+ * 没有本地 SKU 的行按 MSKU 单独成组；范围按 店铺 × MSKU × 单据 去重（同一发货单的多行只录一条）；
+ * 退款冲回 / 取消退款行没有可录范围，直接跳过。返回错误文案或分组清单。
  */
-export function batchScopesOf<R extends { store_id: string; sku: string | null; fulfillment_type: "wfs" | "seller" }>(
+export function batchGroupsOf<R extends { store_id: string; sku: string | null; fulfillment_type: "wfs" | "seller" }>(
   rows: R[],
   scopesOfRow: (row: R) => { msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null; label: string }[],
-): { error: string } | { sku: string; scopes: BatchScope[]; skipped: number } {
+): { error: string } | { groups: BatchGroup[]; scopes: number; skipped: number } {
   if (!rows.length) return { error: "先勾选订单行" };
-  const skus = new Set(rows.map((r) => r.sku ?? ""));
-  if (skus.has("")) return { error: "有订单行没有本地 SKU，不能批量录成本" };
-  if (skus.size > 1) return { error: `勾选的行有 ${skus.size} 个不同的本地 SKU，只允许同一本地 SKU 批量录成本` };
-  const merged = new Map<string, BatchScope>();
+  const groups = new Map<string, BatchGroup>();
+  const seen = new Map<string, BatchScope>();
   let skipped = 0;
   for (const row of rows) {
     const scopes = scopesOfRow(row);
     if (!scopes.length) { skipped += 1; continue; }
+    const seller = row.fulfillment_type === "seller";
     for (const s of scopes) {
       const key = `${row.store_id}|${s.msku}|${scopeRefOf(s)}`;
-      const current = merged.get(key);
-      if (current) { current.rows += 1; current.seller = current.seller || row.fulfillment_type === "seller"; continue; }
-      merged.set(key, { store_id: row.store_id, msku: s.msku, shipping_list_code: s.shipping_list_code ?? null, outbound_order_no: s.outbound_order_no ?? null, platform_order_no: s.platform_order_no ?? null, label: s.label, seller: row.fulfillment_type === "seller", rows: 1 });
+      const current = seen.get(key);
+      if (current) { current.rows += 1; current.seller = current.seller || seller; continue; }
+      const groupKey = row.sku ? `sku:${row.sku}` : `msku:${s.msku}`;
+      const group = groups.get(groupKey) ?? { key: groupKey, title: row.sku ? `本地 SKU ${row.sku}` : `MSKU ${s.msku}（无本地 SKU）`, scopes: [], seller: false };
+      const scope = { store_id: row.store_id, msku: s.msku, shipping_list_code: s.shipping_list_code ?? null, outbound_order_no: s.outbound_order_no ?? null, platform_order_no: s.platform_order_no ?? null, label: s.label, seller, rows: 1 };
+      seen.set(key, scope);
+      group.scopes.push(scope);
+      groups.set(groupKey, group);
     }
   }
-  if (!merged.size) return { error: "勾选的行都没有可录入的范围（退款冲回 / 取消退款行不用录成本）" };
-  return { sku: [...skus][0], scopes: Array.from(merged.values()), skipped };
+  if (!seen.size) return { error: "勾选的行都没有可录入的范围（退款冲回 / 取消退款行不用录成本）" };
+  if (seen.size > COST_ENTRY_BATCH_MAX) return { error: `一次最多录 ${COST_ENTRY_BATCH_MAX} 个范围，勾选的行有 ${seen.size} 个，请分开录` };
+  const list = Array.from(groups.values());
+  for (const group of list) group.seller = group.scopes.some((s) => s.seller);
+  return { groups: list, scopes: seen.size, skipped };
 }
 
 /** 导入模板的列（第一行表头，顺序固定；店铺填店铺名或店铺编号；三个单号三选一） */
@@ -159,7 +229,7 @@ const money = (v: string): string | null | undefined => {
 
 /**
  * 把上传表格的行变成可提交的条目：店铺按店铺名或店铺编号找；三个单号必须且只能填一个；
- * 金额至少填一项、都 ≥ 0；原因可留空（用整批的原因）。每行各管各的，错误写在 error 里，不拦其他行。
+ * 金额至少填一项、都 ≥ 0；原因可留空（用整批的原因，整批也没填记「人工修正（未填原因）」）。每行各管各的，错误写在 error 里，不拦其他行。
  * 行号用表格里的真实行号（xlsx 给的 __rowNum__，0 起算；中间有空行时不会偏），没有才按顺序算。
  */
 export function parseImportRows(rows: Partial<ImportRowInput>[], storeIdOf: (nameOrId: string) => string | null): ImportRow[] {

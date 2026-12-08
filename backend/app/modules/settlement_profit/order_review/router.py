@@ -236,6 +236,7 @@ def export_lines(
             filters=_body_filters(payload),
             sort_by=payload.sort_by,
             sort_order=payload.sort_order,
+            columns=payload.columns,
         )
     except service.OrderReviewError as exc:
         raise _api_error(exc) from exc

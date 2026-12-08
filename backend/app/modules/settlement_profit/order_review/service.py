@@ -93,6 +93,8 @@ SOURCE_REF: Final = "primary"
 DISPLAY_FROM: Final = date(2026, 10, 1)
 MAX_PAGE_SIZE: Final = 200
 LOOKUP_LIMIT: Final = 1000
+# 修正没填原因时记的原因（Rocky 2026-12-08：原因一律不必填；库里约束修正必须有原因）
+DEFAULT_OVERRIDE_REASON: Final = "人工修正（未填原因）"
 
 ERR_NOT_FOUND: Final = "NOT_FOUND"
 ERR_VALIDATION: Final = "VALIDATION_ERROR"
@@ -666,8 +668,10 @@ def export_lines(
     filters: LineFilters,
     sort_by: str = "posted_date",
     sort_order: Literal["asc", "desc"] = "desc",
+    columns: Sequence[str] | None = None,
 ) -> tuple[bytes, int]:
-    """按当前筛选和排序导出 Excel（只读）；超过 5 万行拒绝，请先缩小筛选（Rocky 2026-12-03）。"""
+    """按当前筛选和排序导出 Excel（只读）；超过 5 万行拒绝，请先缩小筛选（Rocky 2026-12-03）。
+    columns = 页面选中的列键，只导这些列、按这个顺序；不给导出全部列（Rocky 2026-12-08）。"""
     statement = _line_query(filters)
     ordered = _ordered(statement.add_columns(ORDER_DATE), sort_by, sort_order)
     total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
@@ -679,7 +683,7 @@ def export_lines(
         )
     # 计数和读之间可能又有新行：读的时候再封顶一次，超出同样拒绝（审核 P3）
     rows = _export_rows(session, ordered.limit(EXPORT_MAX_ROWS + 1))
-    content = write_xlsx("订单审核", export_columns(), _capped(rows))
+    content = write_xlsx("订单审核", export_columns(columns), _capped(rows))
     return content, total
 
 
@@ -870,6 +874,8 @@ def create_cost_entry(
     idempotency_key: str | None,
 ) -> CostEntryResult:
     key = (idempotency_key or "").strip() or None
+    # 先补默认原因再比对重放：不填原因的重试和第一次记的是同一个原因
+    payload = _with_default_reason(payload)
     replay = _replay_cost_entry(session, key, payload)
     if replay is not None:
         return replay
@@ -888,6 +894,13 @@ def create_cost_entry(
     return CostEntryResult(
         entry=entry_read(entry), affected_lines=len(lines), recalculated_periods=periods
     )
+
+
+def _with_default_reason(payload: CostEntryCreate) -> CostEntryCreate:
+    """修正没填原因：记「人工修正（未填原因）」（Rocky 2026-12-08：原因一律不必填）。"""
+    if payload.entry_kind == "override" and not (payload.reason or "").strip():
+        return payload.model_copy(update={"reason": DEFAULT_OVERRIDE_REASON})
+    return payload
 
 
 def _replay_cost_entry(
@@ -926,16 +939,15 @@ def _prepare_cost_entry(
 ) -> tuple[SettlementCostEntry, list[SettlementOrderLine]]:
     """校验 + 建一条录入并 flush（不 commit、不重算、不回滚）；persist=False 只校验不写。
 
-    校验顺序：范围合法 → 修正要原因 → 至少一项成本 → 范围没有未撤销的录入 →（批量 / 导入）
-    范围有订单行用到 → 所在月没结账。任何一条不过就抛 OrderReviewError，由调用方决定回滚到哪
-    （单条回滚整个事务，批量只回滚本条的保存点）。
+    校验顺序：范围合法 →（修正没填原因补默认原因）→ 至少一项成本 → 范围没有未撤销的录入
+    →（批量 / 导入）范围有订单行用到 → 所在月没结账。任何一条不过就抛 OrderReviewError，
+    由调用方决定回滚到哪（单条回滚整个事务，批量只回滚本条的保存点）。
     """
     try:
         scope_ref = payload.scope.scope_ref()
     except ValueError as exc:
         raise OrderReviewError(422, ERR_VALIDATION, "录入范围要给发货单号或出库单号") from exc
-    if payload.entry_kind == "override" and not (payload.reason or "").strip():
-        raise OrderReviewError(422, ERR_VALIDATION, "修正必须填原因")
+    payload = _with_default_reason(payload)
     if payload.purchase_cny is None and payload.head_cny is None and payload.last_leg_cny is None:
         raise OrderReviewError(422, ERR_VALIDATION, "至少录一项成本")
     active = session.scalars(
@@ -1058,7 +1070,8 @@ def create_cost_entries(
 ) -> CostEntryBatchResult:
     """批量 / 导入录成本（订单审核第三批，Rocky 2026-12-06）：每条各自校验、各自成败。
 
-    - 一律按「修正」处理，原因必填（Rocky 定）；一条失败不影响其他条；
+    - 一律按「修正」处理；原因可不填，整批和这条都没填记「人工修正（未填原因）」
+      （Rocky 2026-12-08）；一条失败不影响其他条；
     - dry_run=True 只校验不写（导入预览），把每条的结果和影响行数返回；
     - 幂等：每条用「批次编号摘要 + 整批签名 + 内容摘要」做自己的键；同一个批次编号整批原样重发，
       已成功的条原样返回 replayed、上次失败的照常再试；整批内容有任何变化（店铺、MSKU、范围、
@@ -1068,9 +1081,9 @@ def create_cost_entries(
     batch_key = idempotency_key.strip()
     if not batch_key:
         raise OrderReviewError(422, ERR_VALIDATION, "批量录入必须带请求编号")
-    if payload.entry_kind != "override" or not (payload.reason or "").strip():
-        raise OrderReviewError(422, ERR_VALIDATION, "批量 / 导入录入一律按修正处理，原因必填")
-    reason = (payload.reason or "").strip()
+    if payload.entry_kind != "override":
+        raise OrderReviewError(422, ERR_VALIDATION, "批量 / 导入录入一律按修正处理")
+    reason = (payload.reason or "").strip() or DEFAULT_OVERRIDE_REASON
     signature = _batch_signature(payload.items, reason)
     if not payload.dry_run:
         # 这个批次编号以前录成功过、但签名不同：内容变了，整批拒收（预览每次新编号，不查）

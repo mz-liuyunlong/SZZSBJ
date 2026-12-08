@@ -95,8 +95,10 @@ export interface LineFilters {
 export const DEFAULT_FILTERS: LineFilters = {
   periods: [], storeIds: [], statuses: [], reasons: [], transactionTypes: [], lineKinds: [],
   fulfillmentTypes: [], sourceKinds: [], hasSource: undefined, searchField: "order_no", searchValues: [],
-  sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 50,
+  sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 200,
 };
+/** 每页条数（Rocky 2026-12-08：只给 20 / 50 / 100 / 200，默认 200；后端每页上限 200） */
+export const PAGE_SIZE_OPTIONS = ["20", "50", "100", "200"];
 
 /** 搜索框 / 批量粘贴：按空白、逗号、分号拆开，去空、去重，保持原顺序 */
 export const splitSearch = (text: string): string[] =>
@@ -133,18 +135,22 @@ export function lineBody(filters: LineFilters) {
   };
 }
 
-/** 导出的请求体：同查询的筛选和排序，不分页（后端一次最多 5 万行） */
-export function exportBody(filters: LineFilters) {
+/**
+ * 导出的请求体：同查询的筛选和排序，不分页（后端一次最多 5 万行）；
+ * columns = 列设置里选中的列（按页面顺序），只导这些列（Rocky 2026-12-08）
+ */
+export function exportBody(filters: LineFilters, columns?: string[]) {
   const body: Record<string, unknown> = { ...lineBody(filters) };
   delete body.page;
   delete body.page_size;
+  if (columns?.length) body.columns = columns;
   return body;
 }
 export const EXPORT_MAX = 50_000;
-/** 导出 Excel：后端按当前筛选和排序生成 .xlsx，文件名后端给（含时间和行数） */
-export const exportLines = (filters: LineFilters) =>
+/** 导出 Excel：后端按当前筛选、排序和所选列生成 .xlsx，文件名后端给（含时间和行数） */
+export const exportLines = (filters: LineFilters, columns?: string[]) =>
   backendDownload(`${BASE}/lines/export`, "订单审核.xlsx", {
-    method: "POST", body: JSON.stringify(exportBody(filters)), headers: { "Content-Type": "application/json" },
+    method: "POST", body: JSON.stringify(exportBody(filters, columns)), headers: { "Content-Type": "application/json" },
   });
 
 export function usePeriods() {
@@ -195,9 +201,9 @@ export interface CostEntryInput {
 }
 export const postCostEntry = (input: CostEntryInput, idempotencyKey: string) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries`, input, { "Idempotency-Key": idempotencyKey });
-/** 批量 / 导入录成本：一律按修正、原因必填；dryRun 只校验不写（导入预览） */
+/** 批量 / 导入录成本：一律按修正；原因可不填（不填后端记「人工修正（未填原因）」）；dryRun 只校验不写（导入预览） */
 export const postCostEntries = (items: CostEntryBatchItem[], reason: string, dryRun: boolean, idempotencyKey: string) =>
-  post<ApiCostEntryBatchResult>(`${BASE}/cost-entries/batch`, { items, entry_kind: "override", reason, dry_run: dryRun }, { "Idempotency-Key": idempotencyKey });
+  post<ApiCostEntryBatchResult>(`${BASE}/cost-entries/batch`, { items, entry_kind: "override", reason: reason.trim() || null, dry_run: dryRun }, { "Idempotency-Key": idempotencyKey });
 export const getCostEntry = async (entryId: string) => (await backendRequest<ApiCostEntry>(`${BASE}/cost-entries/${entryId}`)).data;
 export const revokeCostEntry = (entryId: string, reason: string, expectedVersion: number) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries/${entryId}/revoke`, { reason, expected_version: expectedVersion }, { "Idempotency-Key": crypto.randomUUID() });
