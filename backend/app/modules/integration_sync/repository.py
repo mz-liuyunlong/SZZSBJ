@@ -926,6 +926,125 @@ class IntegrationSyncRepository:
             ).all()
         )
 
+    @staticmethod
+    def _unstarted_wfs_schedule_conditions():
+        """Only WFS full-window replacement is verified to be safe to supersede.
+
+        Other interfaces can have incremental side effects even for identical
+        windows. Manual/retry/backfill runs and previously started work remain.
+        """
+        run = IntegrationSyncRun
+        return (
+            run.provider == "lingxing",
+            run.interface_key == "wfsCostValuationFlow",
+            run.trigger_type == "schedule",
+            run.status == "queued",
+            run.config_id.is_not(None),
+            run.parent_run_id.is_(None),
+            run.retry_of_run_id.is_(None),
+            run.started_at.is_(None),
+            run.finished_at.is_(None),
+            run.window_start.is_not(None),
+            run.window_end.is_not(None),
+            run.window_end >= run.window_start,
+            run.work_items_total == 0,
+            run.work_items_succeeded == 0,
+            run.work_items_failed == 0,
+            run.records_seen == 0,
+            run.records_written == 0,
+        )
+
+    @staticmethod
+    def _covering_wfs_run_query(now: datetime):
+        old = IntegrationSyncRun
+        newer = aliased(IntegrationSyncRun)
+        # A successful full-window WFS promotion is evidence, even for a
+        # legitimately empty window. Do not infer coverage from queued work,
+        # completion order alone or the mere presence of overlapping dates.
+        return (
+            select(newer.id)
+            .where(
+                newer.provider == old.provider,
+                newer.interface_key == old.interface_key,
+                newer.interface_id == old.interface_id,
+                newer.source_account_ref == old.source_account_ref,
+                newer.config_id == old.config_id,
+                newer.trigger_type.in_(("schedule", "manual", "backfill")),
+                newer.status == "succeeded",
+                newer.queued_at > old.queued_at,
+                newer.started_at >= newer.queued_at,
+                newer.finished_at >= newer.started_at,
+                newer.finished_at <= now,
+                newer.window_start <= old.window_start,
+                newer.window_end >= old.window_end,
+                newer.work_items_total > 0,
+                newer.work_items_succeeded == newer.work_items_total,
+                newer.work_items_failed == 0,
+            )
+            .order_by(newer.queued_at.desc(), newer.id)
+            .limit(1)
+            .correlate(old)
+        )
+
+    def cancel_covered_scheduled_run(
+        self, run: IntegrationSyncRun, *, now: datetime, actor_ref: str
+    ) -> bool:
+        """Caller owns the run row lock and commits the transition atomically."""
+        if (
+            run.provider != "lingxing"
+            or run.interface_key != "wfsCostValuationFlow"
+            or run.trigger_type != "schedule"
+            or run.status != "queued"
+        ):
+            return False
+        covering = self._covering_wfs_run_query(now).scalar_subquery()
+        replacement_id = self.session.scalar(
+            select(covering)
+            .select_from(IntegrationSyncRun)
+            .where(
+                IntegrationSyncRun.id == run.id,
+                *self._unstarted_wfs_schedule_conditions(),
+            )
+        )
+        if replacement_id is None:
+            return False
+        run.status = "canceled"
+        run.finished_at = now
+        run.error_code = "SYNC_SCHEDULE_SUPERSEDED"
+        run.error_message = "已由更新的成功同步完整覆盖，无需重复执行"
+        self.add_event(
+            IntegrationSyncRunEvent(
+                run_id=run.id,
+                sequence_no=self.next_event_sequence(run.id),
+                event_type="state_transition",
+                from_status="queued",
+                to_status="canceled",
+                message_code="SYNC_SCHEDULE_SUPERSEDED",
+                safe_details={"covering_run_id": str(replacement_id)},
+                occurred_at=now,
+                actor_ref=actor_ref,
+            )
+        )
+        return True
+
+    def cancel_covered_scheduled_runs(self, now: datetime, *, limit: int = 100) -> int:
+        """Bounded sweep: skip locked rows and leave all uncertain work intact."""
+        runs = self.session.scalars(
+            select(IntegrationSyncRun)
+            .where(
+                *self._unstarted_wfs_schedule_conditions(),
+                self._covering_wfs_run_query(now).exists(),
+            )
+            .order_by(IntegrationSyncRun.queued_at, IntegrationSyncRun.id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+            .limit(limit)
+        ).all()
+        return sum(
+            self.cancel_covered_scheduled_run(run, now=now, actor_ref="scheduler")
+            for run in runs
+        )
+
     def _dedicated_dispatch_available(self, now: datetime) -> bool:
         """Reserve at most one outstanding message for the single sync consumer.
 
