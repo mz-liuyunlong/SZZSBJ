@@ -112,6 +112,7 @@ def _require_wfs_runtime(settings: Settings) -> None:
 
 
 class LingxingWfsSettlementSyncHandler:
+    spec = WFS_SETTLEMENT_SYNC_SPEC
     handler_key = WFS_SETTLEMENT_SYNC_SPEC.handler_key
 
     def __init__(
@@ -151,9 +152,7 @@ class LingxingWfsSettlementSyncHandler:
         if page_size > 20 or max_pages > 500:
             raise WfsSettlementSyncError("SYNC_WFS_PAGINATION_INVALID")
 
-        client_context = (
-            _provided_client(self._client) if self._client is not None else wfs_settlement_client()
-        )
+        client_context = self._client_context()
         completed = 0
         failed = 0
         cases = 0
@@ -242,16 +241,21 @@ class LingxingWfsSettlementSyncHandler:
             cases_created_or_previewed=cases,
         )
 
+    def _client_context(self):
+        return (
+            _provided_client(self._client) if self._client is not None else wfs_settlement_client()
+        )
+
     def _preflight(
         self,
         run: IntegrationSyncRun,
         interface: IntegrationInterface,
     ) -> tuple[IntegrationSyncConfig, RawRetentionPolicy]:
-        spec = WFS_SETTLEMENT_SYNC_SPEC
+        spec = self.spec
         if (
             run.provider != "lingxing"
             or run.interface_key != spec.interface_key
-            or run.trigger_type not in {"manual", "schedule", "retry"}
+            or run.trigger_type not in {"manual", "schedule", "retry", "backfill"}
             or run.config_id is None
             or interface.endpoint_path != spec.endpoint_path
             or interface.handler_key != spec.handler_key
@@ -523,6 +527,10 @@ class LingxingWfsSettlementSyncHandler:
                 )
             )
         rows = _page_rows(payload)
+        if rows is None and isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            v2_rows = cast(dict[str, JsonValue], payload["data"]).get("dataList")
+            if isinstance(v2_rows, list) and all(isinstance(row, dict) for row in v2_rows):
+                rows = cast(list[dict[str, object]], v2_rows)
         ref = self.repository.add_raw_request_ref(
             ApiRawRequestRef(
                 id=uuid4(),
@@ -535,6 +543,11 @@ class LingxingWfsSettlementSyncHandler:
                     "store_id": store_id,
                     "offset": work.offset_value,
                     "length": work.length_value,
+                    "endpoint": envelope.api_path,
+                    "page_no": envelope.page_no,
+                    "start_date": work.request_safe_params.get("start_date"),
+                    "end_date": work.request_safe_params.get("end_date"),
+                    "scope_key": work.scope_key,
                 },
                 http_status=envelope.response_code,
                 provider_code=_provider_code(payload),
