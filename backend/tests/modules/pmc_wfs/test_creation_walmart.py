@@ -192,7 +192,7 @@ def test_create_sends_once_with_business_key_and_approval():
     gateway, walmart, audit = adapter(transport)
     assert gateway.create(TICKET, snapshot(), ALLOCATION)[0]["shipment_id"] == "SHIP123"
     sent = transport.requests[0]
-    assert sent.store == STORE and sent.ref == "rocky-written:test#1"
+    assert sent.store == STORE and sent.ref == "confirm:00000000-0000-4000-8000-000000000001"
     assert sent.request.path == "/v3/fulfillment/inbound-shipments"
     assert walmart.ledger.status(f"create:{TICKET}") == "ok"
     # Same ticket again: the ledger refuses before anything is sent -> read back instead.
