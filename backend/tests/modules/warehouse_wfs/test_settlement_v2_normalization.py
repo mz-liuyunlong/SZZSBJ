@@ -1,0 +1,145 @@
+"""Synthetic fixtures for the observed Lingxing V2 order/fee split."""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from app.modules.warehouse_wfs.settlement_v2 import (
+    WfsV2CollectionError,
+    normalize_v2_collection,
+)
+
+
+def row(uid, *, txn="销售", qty=0, fee=0, order="order-1", **overrides):
+    return {
+        "storeId": "123",
+        "platformCode": "10008",
+        "currency": "USD",
+        "uniqueId": uid,
+        "msku": "SKU-1",
+        "platformOrderNo": order,
+        "settlementTime": "2026-11-27",
+        "transactionType": txn,
+        "fulfilmentType": "平台发货",
+        "profitItems": {
+            "commonSalesVolume": qty,
+            "walmartWfsDeliveryFee": fee,
+        },
+        **overrides,
+    }
+
+
+def normalize(rows, *, expected_total=None):
+    return normalize_v2_collection(
+        rows,
+        expected_total=len(rows) if expected_total is None else expected_total,
+        expected_store_id="123",
+        window_start=date(2026, 11, 1),
+        window_end=date(2026, 11, 30),
+    )
+
+
+def test_fee_and_quantity_are_paired_across_rows():
+    result = normalize(
+        [
+            row("fee", txn="其他", fee="-10.35"),
+            row("sale", qty=2),
+        ]
+    )
+    assert result.eligible_for_detection
+    order = result.orders[0]
+    assert order.actual_fee == Decimal("10.35")
+    assert order.sales_units == Decimal("2")
+    assert order.sale_source_id == "sale"
+    assert order.fee_source_ids == ("fee",)
+
+
+def test_separate_skus_and_orders_never_borrow_quantity():
+    result = normalize(
+        [
+            row("fee", txn="其他", fee="-6.95"),
+            row("other-order", qty=1, order="order-2"),
+            row("other-sku", qty=1, msku="SKU-2"),
+        ]
+    )
+    assert result.missing_sales_count == 1
+    assert not result.orders
+    assert not result.eligible_for_detection
+
+
+def test_multiple_sales_not_guessed():
+    result = normalize(
+        [
+            row("fee", txn="其他", fee="-6.95"),
+            row("sale1", qty=1),
+            row("sale2", qty=1),
+        ]
+    )
+    assert result.multiple_sales_count == 1
+    assert not result.eligible_for_detection
+
+
+def test_multiple_charge_lines_aggregate_but_quantity_counted_once():
+    result = normalize(
+        [
+            row("sale", qty=2),
+            row("fee1", txn="其他", fee="-6.95"),
+            row("fee2", txn="其他", fee="-6.95"),
+        ]
+    )
+    assert result.orders[0].actual_fee == Decimal("13.90")
+    assert result.orders[0].sales_units == Decimal("2")
+
+
+def test_credit_never_becomes_charge():
+    result = normalize(
+        [
+            row("sale", qty=1),
+            row("fee", txn="其他", fee="-6.95"),
+            row("credit", txn="其他", fee="6.95"),
+        ]
+    )
+    assert result.credit_review_count == 1
+    assert not result.eligible_for_detection
+
+
+def test_sale_without_charge_not_zero_fee_evidence():
+    result = normalize([row("sale", qty=1)])
+    assert result.sale_without_fee_count == 1
+    assert not result.eligible_for_detection
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"storeId": "456"},
+        {"currency": "CNY"},
+        {"platformCode": "999"},
+        {"settlementTime": "2026-12-01"},
+        {"uniqueId": ""},
+        {"profitItems": {"commonSalesVolume": 1}},
+    ],
+)
+def test_rejects_unverified_provider_rows(overrides):
+    with pytest.raises(WfsV2CollectionError):
+        normalize([row("sale", qty=1, **overrides)])
+
+
+def test_rejects_incomplete_or_duplicate_collection():
+    with pytest.raises(WfsV2CollectionError, match="INCOMPLETE"):
+        normalize([row("sale", qty=1)], expected_total=2)
+    with pytest.raises(WfsV2CollectionError, match="DUPLICATE"):
+        normalize([row("sale", qty=1), row("sale", qty=1)])
+
+
+def test_ignores_unrelated_other_fee_without_order():
+    result = normalize(
+        [
+            row("sale", qty=1),
+            row("fee", txn="其他", fee="-6.95"),
+            row("storage", txn="其他", fee=0, order="", fulfilmentType=None),
+        ]
+    )
+    assert result.eligible_for_detection
+    assert result.orders[0].actual_fee == Decimal("6.95")
