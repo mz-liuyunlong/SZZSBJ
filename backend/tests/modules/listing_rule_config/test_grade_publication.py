@@ -115,7 +115,15 @@ def test_publisher_writes_verified_grade_from_daily_sales_without_marker(monkeyp
         grade_candidate="A",
         evidence_json=[],
     )
-    listing = SimpleNamespace(id=listing_id, msku="sku", lifecycle_status="稳定期", product_grade="B")
+    listing = SimpleNamespace(
+        id=listing_id,
+        source_account_ref=snap.source_account_ref,
+        store_id=snap.store_id,
+        item_id=snap.item_id,
+        msku="sku",
+        lifecycle_status="稳定期",
+        product_grade="B",
+    )
     rows = [
         _financial_day(
             id=uuid4(),
@@ -133,7 +141,9 @@ def test_publisher_writes_verified_grade_from_daily_sales_without_marker(monkeyp
     session.scalars.side_effect = [[snapshot_id], rows]
     session.scalar.side_effect = [snap, listing, None, None]
     monkeypatch.setattr(
-        publication, "get_settings", lambda: SimpleNamespace(listing_evaluation_publish_enabled=True)
+        publication,
+        "get_settings",
+        lambda: SimpleNamespace(listing_evaluation_publish_enabled=True),
     )
     monkeypatch.setattr(
         publication,
@@ -141,7 +151,9 @@ def test_publisher_writes_verified_grade_from_daily_sales_without_marker(monkeyp
         lambda *_: {row.business_date_la: Decimal("100") for row in rows},
     )
     followups = MagicMock()
-    monkeypatch.setattr(ListingEvaluationBatchService, "create_followups_for_published_run", followups)
+    monkeypatch.setattr(
+        ListingEvaluationBatchService, "create_followups_for_published_run", followups
+    )
     result = ListingGradePublicationService(session).publish_run(run_id=run_id, automatic=True)
     assert result.published == 1
     assert listing.product_grade == "A"

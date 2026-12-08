@@ -520,11 +520,7 @@ class ListingEvaluationPreviewService:
             # Show exactly the same valid-day sample that formal publication uses.
             # Invalid dates must not change the diagnostic grade or displayed margin.
             medium_rows = (
-                [
-                    row
-                    for row in sales
-                    if not financial_day_issues(row, all_stores_ad_totals=totals)
-                ]
+                [row for row in sales if not financial_day_issues(row, all_stores_ad_totals=totals)]
                 if verified is not None
                 else []
             )

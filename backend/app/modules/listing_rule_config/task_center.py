@@ -487,9 +487,7 @@ def execute_listing(service, run):
                     # Do not treat a queued yesterday's scheduled run as today's execution.
                     if current.queued_at.astimezone(CHINA).date() != today:
                         raise RuntimeError("LISTING_TASK_EXPIRED_DAY")
-                    cycle = resolve_listing_cycle(
-                        session, now=now, scheduled=trigger == "schedule"
-                    )
+                    cycle = resolve_listing_cycle(session, now=now, scheduled=trigger == "schedule")
                     config = cycle.config
                     version = cycle.rule_version
                     today = cycle.schedule_date_cn
