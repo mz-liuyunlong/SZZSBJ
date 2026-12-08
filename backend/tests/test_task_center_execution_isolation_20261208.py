@@ -1,4 +1,5 @@
 """Regression checks for the opt-in dedicated task-center execution queue."""
+
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 from uuid import uuid4
