@@ -7,6 +7,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import Select, and_, case, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session, aliased
 
+from app.celery_app import integration_sync_execution_queue_enabled
+
 from app.modules.integration_sync.execution_registry import (
     DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
     DISPATCH_RESERVATION_SECONDS,
@@ -925,8 +927,54 @@ class IntegrationSyncRepository:
             ).all()
         )
 
+    def _dedicated_dispatch_available(self, now: datetime) -> bool:
+        """Reserve at most one outstanding message for the single sync consumer.
+
+        The transaction lock serializes competing scheduler/API publishers, not
+        business execution. A committed reservation survives publisher failure
+        and becomes recoverable after the existing message expiration interval.
+        """
+        if self.session.get_bind().dialect.name == "postgresql":
+            acquired = self.session.scalar(
+                select(func.pg_try_advisory_xact_lock(20261208, 701))
+            )
+            if not acquired:
+                return False
+        busy = self.session.scalar(
+            select(IntegrationSyncRun.id)
+            .where(
+                IntegrationSyncRun.status == "running",
+                tuple_(IntegrationSyncRun.provider, IntegrationSyncRun.interface_key).in_(
+                    list(RECOVERABLE_RUNS)
+                ),
+            )
+            .limit(1)
+        )
+        if busy is not None:
+            return False
+        outstanding = self.session.scalar(
+            select(IntegrationSyncRunEvent.id)
+            .join(IntegrationSyncRun, IntegrationSyncRun.id == IntegrationSyncRunEvent.run_id)
+            .where(
+                IntegrationSyncRun.status == "queued",
+                IntegrationSyncRunEvent.event_type == "dispatch_reserved",
+                IntegrationSyncRunEvent.occurred_at
+                > now - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
+            )
+            .limit(1)
+        )
+        return outstanding is None
+
     def reserve_dispatch(self, run_id: UUID, now: datetime) -> IntegrationSyncRun | None:
         """Serialize broker publication reservations on the durable queued run."""
+        if integration_sync_execution_queue_enabled():
+            if not self._dedicated_dispatch_available(now):
+                return None
+            # All entry points share oldest-runnable selection. A newer manual
+            # request remains durable and the scheduler dispatches it in turn.
+            oldest = self.list_recoverable_queued_run_ids(now, limit=1)
+            if not oldest or oldest[0] != run_id:
+                return None
         run = self.get_run_for_update(run_id, skip_locked=True)
         if run is None or run.status != "queued":
             return None
