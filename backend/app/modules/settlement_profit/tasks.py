@@ -113,7 +113,7 @@ def dispatch_order_review_recalc(
 
 
 def recalc_paused(session: Session) -> bool:
-    """自动重算是否暂停（迁移 0114 种子 paused = true）；没有控制行按未暂停处理。"""
+    """自动重算是否暂停（迁移 0115 种子 paused = true）；没有控制行按未暂停处理。"""
     paused = session.scalar(
         select(OpsSettlementRecalcControl.paused).where(
             OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY

@@ -10,8 +10,8 @@
 降级：队列里有 running 行（有 worker 正在算）就拒绝；控制日志有记录也拒绝（删了就查不到谁停过、
 谁算过）。只删本迁移加的列和表，不动 0105 建的队列表本身和里面的行。
 
-Revision ID: 20261208_0114_settlement_recalc_governance
-Revises: 20261208_0113_wfs_store_settings
+Revision ID: 20261209_0115_settlement_recalc_governance
+Revises: 20261208_0114_wfs_pending_creation
 """
 
 from collections.abc import Sequence
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "20261208_0114_settlement_recalc_governance"
-down_revision: str | Sequence[str] | None = "20261208_0113_wfs_store_settings"
+revision: str = "20261209_0115_settlement_recalc_governance"
+down_revision: str | Sequence[str] | None = "20261208_0114_wfs_pending_creation"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -70,7 +70,7 @@ def upgrade() -> None:
     )
     op.execute(
         f"INSERT INTO {CONTROL} (control_key, paused, paused_by, paused_at, reason) "
-        "VALUES ('order_review_recalc', true, 'migration_0114', now(), "
+        "VALUES ('order_review_recalc', true, 'migration_0115', now(), "
         "'升级时保持暂停：部署负责人核对遗留账期后再恢复')"
     )
     op.create_table(

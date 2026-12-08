@@ -840,7 +840,7 @@ class SettlementRecalcQueue(_Timestamps, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(64))
-    # 重算修复 P0（迁移 0114）：租约按心跳判断；not_before 到点才领（短时合并）；输入摘要
+    # 重算修复 P0（迁移 0115）：租约按心跳判断；not_before 到点才领（短时合并）；输入摘要
     # 相同就跳过；最近一次结果（calculated / unchanged / skipped_closed / no_period / failed）
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -852,7 +852,7 @@ RECALC_CONTROL_KEY = "order_review_recalc"
 
 
 class OpsSettlementRecalcControl(_Timestamps, Base):
-    """订单审核自动重算的暂停 / 恢复（迁移 0114，单行）。暂停时同步照常入队，任务和 sweep 不领取；
+    """订单审核自动重算的暂停 / 恢复（迁移 0115，单行）。暂停时同步照常入队，任务和 sweep 不领取；
     存库，服务重启不改变状态。页面手动重算不受暂停限制（刘云龙 2026-12-08 定）。"""
 
     __tablename__ = "ops_settlement_recalc_control"
@@ -869,7 +869,7 @@ RECALC_CONTROL_ACTIONS = ("pause", "resume", "manual_recalc")
 
 
 class OpsSettlementRecalcControlLog(Base):
-    """暂停 / 恢复 / 手动重算的操作记录（迁移 0114），只增不改。"""
+    """暂停 / 恢复 / 手动重算的操作记录（迁移 0115），只增不改。"""
 
     __tablename__ = "ops_settlement_recalc_control_log"
     __table_args__ = (

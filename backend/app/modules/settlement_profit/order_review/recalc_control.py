@@ -1,4 +1,4 @@
-"""订单审核自动重算的暂停 / 恢复和操作记录（重算修复 P0-08，迁移 0114）。
+"""订单审核自动重算的暂停 / 恢复和操作记录（重算修复 P0-08，迁移 0115）。
 
 - 状态存 ops_settlement_recalc_control 单行，服务重启不变；暂停时同步照常入队，任务和 sweep
   不领取（tasks.recalc_paused）；页面手动重算不受暂停限制（刘云龙 2026-12-08 定）。
@@ -38,7 +38,7 @@ def _row(session: Session, *, lock: bool = False) -> OpsSettlementRecalcControl:
         statement = statement.with_for_update()
     row = session.scalars(statement).one_or_none()
     if row is None:
-        # 迁移 0114 已种好这一行；万一被删，按「未暂停」补一行，不让页面报错
+        # 迁移 0115 已种好这一行；万一被删，按「未暂停」补一行，不让页面报错
         row = OpsSettlementRecalcControl(control_key=RECALC_CONTROL_KEY, paused=False)
         session.add(row)
         session.flush()
