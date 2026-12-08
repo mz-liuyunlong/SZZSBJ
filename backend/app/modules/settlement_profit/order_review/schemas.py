@@ -248,13 +248,14 @@ class CostEntryBatchItem(BaseModel):
 
 
 class CostEntryBatchRequest(BaseModel):
-    """批量 / 导入录成本（订单审核第三批）：一律按修正处理，原因必填；dry_run 只校验不写。"""
+    """批量 / 导入录成本（订单审核第三批）：一律按修正处理；原因可不填（Rocky 2026-12-08，
+    不填记默认原因）；dry_run 只校验不写。"""
 
     model_config = ConfigDict(extra="forbid")
 
     items: list[CostEntryBatchItem] = Field(min_length=1, max_length=500)
     entry_kind: Literal["override"] = "override"
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: str | None = Field(default=None, max_length=2000)
     dry_run: bool = False
 
 
@@ -349,7 +350,20 @@ class LineQueryRequest(LineFilterBody):
 
 
 class LineExportRequest(LineFilterBody):
-    """订单行导出 Excel（POST，只读）：同查询的筛选和排序，不分页，最多 5 万行。"""
+    """订单行导出 Excel（POST，只读）：同查询的筛选和排序，不分页，最多 5 万行。
+
+    columns = 页面列设置里选中的列键（按页面顺序，Rocky 2026-12-08）；不给或为空导出全部列，
+    不认识的键跳过。
+    """
+
+    columns: list[str] | None = Field(default=None, max_length=100)
+
+    @field_validator("columns")
+    @classmethod
+    def _short_keys(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and any(len(key) > 40 for key in value):
+            raise ValueError("列键太长")
+        return value
 
 
 class RecalcRequest(BaseModel):

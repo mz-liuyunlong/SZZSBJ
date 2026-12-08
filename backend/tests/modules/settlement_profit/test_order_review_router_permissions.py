@@ -315,14 +315,21 @@ def test_export_is_read_only_xlsx_with_filters_and_sort(client_for) -> None:
     kind, kw = CALLS[-1]
     assert kind == "export"
     assert list(kw["filters"].periods) == [("9001", "k1")]
-    assert (kw["sort_by"], kw["sort_order"]) == ("store_name", "asc")
+    assert (kw["sort_by"], kw["sort_order"], kw["columns"]) == ("store_name", "asc", None)
+    # 页面选中的列按顺序透传（Rocky 2026-12-08）；列键过长 422
+    picked = {**body, "columns": ["purchaseOrder", "msku"]}
+    assert client.post(f"{BASE}/lines/export", json=picked).status_code == 200
+    assert CALLS[-1][1]["columns"] == ["purchaseOrder", "msku"]
+    long_key = {**body, "columns": ["x" * 41]}
+    assert client.post(f"{BASE}/lines/export", json=long_key).status_code == 422
     assert client.post(f"{BASE}/lines/export", json={"page": 1}).status_code == 422
     too_many = client.post(f"{BASE}/lines/export", json={"store_ids": ["too-many"]})
     assert (too_many.status_code, too_many.json()["error"]["code"]) == (422, "EXPORT_TOO_LARGE")
 
 
-def test_batch_cost_entries_need_cost_permission_key_and_reason(client_for) -> None:
-    """批量 / 导入录成本：录成本权限、Idempotency-Key 必带；原因必填、一律修正；dry_run 透传。"""
+def test_batch_cost_entries_need_cost_permission_and_key(client_for) -> None:
+    """批量 / 导入录成本：录成本权限、Idempotency-Key 必带；一律修正；原因可不填
+    （Rocky 2026-12-08）；dry_run 透传。"""
     assert (
         client_for(user(READ)).post(f"{BASE}/cost-entries/batch", json=BATCH_BODY).status_code
         == 403
@@ -331,11 +338,10 @@ def test_batch_cost_entries_need_cost_permission_key_and_reason(client_for) -> N
     del client.headers["Idempotency-Key"]
     assert client.post(f"{BASE}/cost-entries/batch", json=BATCH_BODY).status_code == 422
     headers = {"Idempotency-Key": "batch-1"}
-    no_reason = {**BATCH_BODY, "reason": ""}
-    assert (
-        client.post(f"{BASE}/cost-entries/batch", json=no_reason, headers=headers).status_code
-        == 422
-    )
+    without_reason = {k: v for k, v in BATCH_BODY.items() if k != "reason"}
+    for no_reason in ({**BATCH_BODY, "reason": ""}, without_reason):
+        response = client.post(f"{BASE}/cost-entries/batch", json=no_reason, headers=headers)
+        assert response.status_code == 200
     confirm = {**BATCH_BODY, "entry_kind": "confirm"}
     assert (
         client.post(f"{BASE}/cost-entries/batch", json=confirm, headers=headers).status_code == 422

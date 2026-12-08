@@ -30,7 +30,9 @@ from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
     IntegrationSyncLock,
     IntegrationSyncRun,
+    IntegrationSyncRunEvent,
 )
+from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VALUATION_SYNC_SPEC
 from app.modules.warehouse_wfs.inventory_flow_models import WfsCostValuationFlowOds
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
@@ -547,3 +549,98 @@ def test_sensitive_seller_name_only_lives_in_payload(session: Session) -> None:
         if column.name != "payload_json"
     }
     assert not any("seller" in name for name in columns)
+
+
+def _old_schedule(session: Session, *, window: tuple[date, date] = WINDOW) -> IntegrationSyncRun:
+    interface, config = bootstrap(session)
+    run = new_run(session, config, interface, status="queued", window=window)
+    run.trigger_type = "schedule"
+    run.queued_at = datetime.now(UTC) - timedelta(days=3)
+    session.commit()
+    return run
+
+
+def _newer_success(session: Session, *, window: tuple[date, date] = WINDOW) -> IntegrationSyncRun:
+    # Actual WFS promotion with a synthetic empty response, not a fabricated
+    # succeeded flag. A complete zero-row window is valid coverage.
+    run, client, _ = run_sync(session, [page([], 0, 1)], window=window)
+    assert run.status == "succeeded", run.error_code
+    assert len(client.calls) == 1
+    run.started_at = run.queued_at
+    session.commit()
+    return run
+
+
+def test_superseded_schedule_sweep_keeps_audit_and_is_idempotent(session: Session) -> None:
+    old = _old_schedule(session)
+    newer = _newer_success(session)
+    repository = IntegrationSyncRepository(session)
+    now = datetime.now(UTC)
+    assert repository.cancel_covered_scheduled_runs(now) == 1
+    session.commit()
+    session.refresh(old)
+    assert old.status == "canceled"
+    assert old.started_at is None
+    assert old.finished_at == now
+    assert old.error_code == "SYNC_SCHEDULE_SUPERSEDED"
+    event = session.scalars(
+        sa.select(IntegrationSyncRunEvent).where(
+            IntegrationSyncRunEvent.run_id == old.id,
+            IntegrationSyncRunEvent.message_code == "SYNC_SCHEDULE_SUPERSEDED",
+        )
+    ).one()
+    assert event.from_status == "queued"
+    assert event.to_status == "canceled"
+    assert event.safe_details == {"covering_run_id": str(newer.id)}
+    assert repository.cancel_covered_scheduled_runs(now) == 0
+
+
+@pytest.mark.parametrize("case", ["partial", "manual", "retry", "backfill", "started", "failed"])
+def test_superseded_sweep_retains_uncertain_or_explicit_work(session: Session, case: str) -> None:
+    old = _old_schedule(session)
+    if case in {"manual", "retry", "backfill"}:
+        old.trigger_type = case
+    if case == "started":
+        old.started_at = old.queued_at
+    session.commit()
+    window = (date(2026, 10, 2), WINDOW[1]) if case == "partial" else WINDOW
+    newer = _newer_success(session, window=window)
+    if case == "failed":
+        newer.status = "failed"
+        session.commit()
+    assert IntegrationSyncRepository(session).cancel_covered_scheduled_runs(datetime.now(UTC)) == 0
+    session.refresh(old)
+    assert old.status == "queued"
+    assert old.finished_at is None
+
+
+def test_worker_cancels_superseded_message_before_provider_call(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _old_schedule(session)
+    newer = _newer_success(session)
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("superseded run must never call provider")
+
+    monkeypatch.setattr(LingxingWfsCostValuationSyncHandler, "execute", unexpected_call)
+    SyncRunExecutionService(session).execute(old.id)
+    session.refresh(old)
+    assert old.status == "canceled"
+    assert old.error_code == "SYNC_SCHEDULE_SUPERSEDED"
+    assert IntegrationSyncRepository(session).get_lock_for_run(old.id) is None
+    event = session.scalars(
+        sa.select(IntegrationSyncRunEvent).where(IntegrationSyncRunEvent.run_id == old.id)
+    ).one()
+    assert event.actor_ref == "worker"
+    assert event.safe_details == {"covering_run_id": str(newer.id)}
+    SyncRunExecutionService(session).execute(old.id)
+    assert (
+        session.scalar(
+            sa.select(sa.func.count())
+            .select_from(IntegrationSyncRunEvent)
+            .where(IntegrationSyncRunEvent.run_id == old.id)
+        )
+        == 1
+    )

@@ -466,6 +466,13 @@ class WarehouseService:
                 conflict("ORDER_STATE_CHANGED")
             if order.version != cmd.expected_version:
                 conflict("ORDER_VERSION_CHANGED")
+            # Commands that change boxes, box version, customs or completion must not touch an
+            # order whose boxes are on a WFS shipment (Rocky 2026-12-08; same rule as the 5173
+            # version). note / ib / sync never change boxes, so they stay allowed.
+            if kind in {"boxes", "rebox", "customs", "done", "unpacked"}:
+                from app.modules.pmc_wfs.holds import assert_not_held
+
+                assert_not_held(s, ident)
             before = self.read_rows([order])[0]
             box = s.scalar(select(PackingBoxSet).where(PackingBoxSet.order_id == ident))
             event_id = uuid4()

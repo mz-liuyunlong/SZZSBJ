@@ -4,6 +4,16 @@
 
 `wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped collections only; unmatched or ambiguous orders block publication. See `docs/delivery/wfs-settlement-v2-20261208.md`. Not production enabled.
 
+## 2026-12-08 WFS 待创建货件（C2a 只读列表，迁移 0114）
+
+PRP：`PRPs/pmc-wfs-creation.md`；API：`docs/api/pmc-wfs-pending-creation-api.md`。C2a 不调领星 / Walmart、不写数据。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `ops_wfs_creation_operations` / `ops_wfs_creation_tickets` / `ops_wfs_box_holds` / `evt_wfs_creation_events`（迁移 0114） | NEW_SYSTEM_OWNED；C2a 只读（C2b 写入）；迁移不写数据，有数据时拒绝回滚 | candidate |
+| `GET /api/pmc/wfs/pending-packing/rows`、`/options` | 查看 `page:pmc:wfs-pending-packing:view`；创建 `action:pmc:wfs-pending-packing:create`（high，只登记不授权）；读国内仓打包单 / 装箱 + 上面四张表，按来源账号和店铺数据范围过滤 | candidate |
+| 前端：WFS › 待创建货件 `/pmc/wfs/pending-packing`（`pmc_wfs_pending_packing`，status testing） | `frontend/src/pages/pmc/wfs/PendingCreation*`；右上角跳 WFS 店铺设置；满 3 天标红；「创建 WFS 货件」C2b 前置灰 | candidate |
+
 ## 2026-12-08 Listing 当前判定说明修复（candidate）
 
 | 接口或字段 | 数据来源与边界 |

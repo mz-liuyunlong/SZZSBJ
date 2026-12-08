@@ -423,4 +423,4 @@ Module：既有pmc_domestic的独立入库模型（非收货行），inbound_rou
 
 ## PMC WFS（pmc_wfs，2026-12-08 起）
 
-Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2 待创建货件后续加入本模块。PRP：`PRPs/pmc-wfs-creation.md`。
+Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2a（迁移 0114）：`creation_models.py`（`ops_wfs_creation_operations` / `_tickets`、`ops_wfs_box_holds`、`evt_wfs_creation_events`）、`holds.py`（国内仓占箱保护 `assert_not_held`、与国内仓同一把锁的键）、`pending.py`（待创建读侧、满 3 天标红）、`board.py`（单列表）、`pending_router.py`（`/api/pmc/wfs/pending-packing`，只读）。C2b 确认创建 / 回查 / 箱唛后续加入。PRP：`PRPs/pmc-wfs-creation.md`。

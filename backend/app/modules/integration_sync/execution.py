@@ -9,6 +9,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.celery_app import integration_sync_execution_queue_enabled
 from app.db.session import get_session_factory
 from app.modules.integration_sync.data_pages_ad_spend_recovery import recover_standard_ad_spend
 from app.modules.integration_sync.data_pages_business_rules_v4 import DataPagesRealSyncRunner
@@ -129,6 +130,13 @@ class SyncRunExecutionService:
     def execute(self, run_id: UUID) -> None:
         run = self.repository.get_run_for_update(run_id)
         if run is None or run.status != "queued":
+            return
+        if (
+            integration_sync_execution_queue_enabled()
+            and self.repository.cancel_covered_scheduled_run(run, now=utc_now(), actor_ref="worker")
+        ):
+            self.session.commit()
+            logger.info("integration_sync_run_superseded run_id=%s", run.id)
             return
         interface = self.repository.get_interface(run.interface_id)
         if interface is None:
