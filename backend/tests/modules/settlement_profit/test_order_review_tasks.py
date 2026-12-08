@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -147,29 +149,75 @@ def test_kick_failure_keeps_the_committed_queue_rows(monkeypatch: pytest.MonkeyP
     assert session.commits == 1
 
 
-@pytest.mark.parametrize(
-    ("hit_limit", "pending", "kicks"), [(True, False, 1), (False, True, 1), (False, False, 0)]
-)
-def test_drain_kicks_itself_again_when_work_is_left(
-    monkeypatch: pytest.MonkeyPatch, hit_limit: bool, pending: bool, kicks: int
+class Calculator:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def recalc_period(self, store: str, period: str, **kwargs: Any) -> None:
+        return None
+
+
+def locked(acquired: bool) -> Any:
+    @contextmanager
+    def fake(_session: Any, *, wait: bool) -> Iterator[bool]:
+        yield acquired
+
+    return fake
+
+
+@pytest.mark.parametrize(("pending", "kicks"), [(True, 1), (False, 0)])
+def test_drain_continues_after_releasing_the_lock_when_work_is_left(
+    monkeypatch: pytest.MonkeyPatch, pending: bool, kicks: int
 ) -> None:
+    """重算修复 P0-04：算完 1 期、放锁之后还有可取的行，就 2 秒后续跑一次。"""
     calls: list[dict[str, Any]] = []
+    order: list[str] = []
 
-    class Calculator:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    @contextmanager
+    def lock(_session: Any, *, wait: bool) -> Iterator[bool]:
+        order.append(f"lock wait={wait}")
+        yield True
+        order.append("unlock")
 
-        def recalc_period(self, store: str, period: str) -> None:
-            return None
+    def drained(*args: Any, **kwargs: Any) -> DrainResult:
+        order.append(f"drain max={kwargs['max_items']}")
+        return DrainResult(calculated=1, hit_limit=True)
+
+    def pending_now(*args: Any, **kwargs: Any) -> bool:
+        order.append("pending?")
+        return pending
 
     monkeypatch.setattr(tasks, "OrderReviewCalculator", Calculator)
-    monkeypatch.setattr(tasks, "drain", lambda *a, **kw: DrainResult(hit_limit=hit_limit))
-    monkeypatch.setattr(tasks, "has_pending", lambda *a, **kw: pending)
+    monkeypatch.setattr(tasks, "recalc_paused", lambda _s: False)
+    monkeypatch.setattr(tasks, "drain_lock", lock)
+    monkeypatch.setattr(tasks, "drain", drained)
+    monkeypatch.setattr(tasks, "has_pending", pending_now)
     monkeypatch.setattr(
         tasks.order_review_recalc_task, "apply_async", lambda **kw: calls.append(kw)
     )
-    tasks.drain_queue(FakeSession(), reason="x", max_items=2)  # type: ignore[arg-type]
-    assert [call["kwargs"] for call in calls] == [{"reason": "drain_continue"}] * kicks
+    tasks.drain_queue(FakeSession(), reason="x", wait_lock=True)  # type: ignore[arg-type]
+    assert order == ["lock wait=True", "drain max=1", "unlock", "pending?"]
+    assert [(call["kwargs"], call.get("countdown")) for call in calls] == [
+        ({"reason": "drain_continue"}, 2)
+    ] * kicks
+
+
+@pytest.mark.parametrize(("paused", "acquired"), [(True, True), (False, False)])
+def test_paused_or_locked_elsewhere_claims_nothing(
+    monkeypatch: pytest.MonkeyPatch, paused: bool, acquired: bool
+) -> None:
+    """暂停时不拿锁、不领取；锁被别的扫描器拿着时直接退出（重算修复 P0-05 / P0-08）。"""
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("must not claim anything")
+
+    monkeypatch.setattr(tasks, "OrderReviewCalculator", Calculator)
+    monkeypatch.setattr(tasks, "recalc_paused", lambda _s: paused)
+    monkeypatch.setattr(tasks, "drain_lock", locked(acquired) if not paused else forbidden)
+    monkeypatch.setattr(tasks, "drain", forbidden)
+    monkeypatch.setattr(tasks, "has_pending", lambda *a, **kw: False)
+    result = tasks.drain_queue(FakeSession(), reason="x")  # type: ignore[arg-type]
+    assert result == DrainResult()
 
 
 @pytest.mark.parametrize("pending", [True, False])
@@ -178,6 +226,7 @@ def test_sweep_only_drains_when_something_is_pending(
 ) -> None:
     drained: list[str] = []
     monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: FakeSession())
+    monkeypatch.setattr(tasks, "recalc_paused", lambda _s: False)
     monkeypatch.setattr(tasks, "has_pending", lambda *a, **kw: pending)
     monkeypatch.setattr(tasks, "drain_queue", lambda _s, *, reason: drained.append(reason))
     tasks.order_review_recalc_sweep.run()

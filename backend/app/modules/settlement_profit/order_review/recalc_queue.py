@@ -11,6 +11,15 @@
   期本身的串行仍靠 recalc_period 里的期账单行锁。
 - has_pending：有 queued 或租约过期的 running 行。任务扫完仍有（到上限 / 算的时候进来的）
   就再踢一次；Beat 每 10 分钟的 sweep 也用它判断，投递（踢任务）失败最迟 10 分钟内被扫到。
+
+重算修复 P0（迁移 0114）：
+- 短时合并：入队把 not_before 设为 2 分钟后（已在排队的不推迟更早的），到点才领；
+- 一个任务只算 1 期（MAX_ITEMS_PER_DRAIN = 1），算完就提交、结束，剩下的靠续跑 / sweep；
+- 租约按心跳：领取时写 heartbeat_at，计算中按耗时（30 秒一次）用独立连接续心跳，
+  heartbeat_at 超过 10 分钟没更新才可重取；续不上（token 已换）抛 LeaseLost，本期回滚；
+- 收尾和计算结果同一事务：先 FOR UPDATE 核对 claim_token，对不上整体回滚，旧 worker 晚到的
+  结果不落库（行为变更：以前是先提交结果、再核对 token）；
+- 记 last_outcome（calculated / skipped_closed / no_period / failed）。
 """
 
 from __future__ import annotations
@@ -21,7 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -29,8 +38,13 @@ from app.modules.settlement_profit.models import SettlementRecalcQueue
 
 log = logging.getLogger(__name__)
 
-RUNNING_LEASE = timedelta(minutes=30)
-MAX_ITEMS_PER_DRAIN = 5000
+RUNNING_LEASE = timedelta(minutes=10)
+DEBOUNCE = timedelta(minutes=2)
+MAX_ITEMS_PER_DRAIN = 1
+
+
+class LeaseLost(RuntimeError):  # noqa: N818 - 业务信号：这一期已被别的 worker 重取
+    """续心跳时发现 claim_token 已换：本期计算作废、回滚。"""
 
 
 def utc_now() -> datetime:
@@ -57,14 +71,15 @@ class DrainResult:
 
 def _claimable(at: datetime) -> object:
     queue = SettlementRecalcQueue
+    alive = func.coalesce(queue.heartbeat_at, queue.started_at)
     return or_(
-        queue.status == "queued",
-        (queue.status == "running") & (queue.started_at < at - RUNNING_LEASE),
+        (queue.status == "queued") & (or_(queue.not_before.is_(None), queue.not_before <= at)),
+        (queue.status == "running") & (alive < at - RUNNING_LEASE),
     )
 
 
 def has_pending(session: Session, *, source_account_ref: str, now: datetime | None = None) -> bool:
-    """队列里还有可取的行（queued，或租约过期的 running）；一条 SELECT。"""
+    """队列里还有可取的行（到点的 queued，或租约过期的 running）；一条 SELECT。"""
     at = now or utc_now()
     queue = SettlementRecalcQueue
     found = session.scalar(
@@ -100,6 +115,7 @@ def enqueue(
                 "requested_count": 1,
                 "reason": reason[:128] or None,
                 "requested_at": at,
+                "not_before": at + DEBOUNCE,
                 "updated_at": at,
             }
             for store, period in unique
@@ -115,6 +131,11 @@ def enqueue(
                 "requested_at": excluded.requested_at,
                 "reason": excluded.reason,
                 "updated_at": excluded.updated_at,
+                # 已在排队的不推迟更早的到点时间；其余（done / failed / running）按这次重新计时
+                "not_before": case(
+                    (queue.status == "queued", func.least(queue.not_before, excluded.not_before)),
+                    else_=excluded.not_before,
+                ),
                 "status": case((queue.status == "running", queue.status), else_="queued"),
             },
         )
@@ -143,10 +164,25 @@ def claim_next(
     row.claimed_generation = row.generation
     row.claim_token = token
     row.started_at = at
+    row.heartbeat_at = at
     row.updated_at = at
     claim = Claim(row.id, row.store_id, row.period_key, row.generation, token)
     session.commit()
     return claim
+
+
+def heartbeat(session: Session, claim: Claim, *, now: datetime | None = None) -> bool:
+    """用独立连接续心跳并立即提交（不碰业务事务里还没提交的计算结果）；token 已换返回 False。"""
+    at = now or utc_now()
+    queue = SettlementRecalcQueue
+    with session.get_bind().connect() as connection:
+        result = connection.execute(
+            update(queue)
+            .where(queue.id == claim.queue_id, queue.claim_token == claim.token)
+            .values(heartbeat_at=at)
+        )
+        connection.commit()
+    return result.rowcount == 1
 
 
 def finish(
@@ -155,12 +191,14 @@ def finish(
     *,
     error: str | None = None,
     skipped: bool = False,
+    outcome: str | None = None,
     now: datetime | None = None,
 ) -> str:
     """算完收尾，返回 requeued / done / failed / lost。
 
-    先锁行、按 claim_token 认领权：行已被别的 worker 重取（token 换了）或行没了 → lost，
-    不改任何字段。认领权还在：
+    和本期计算结果在同一事务（重算修复 P0-06）：先锁行、按 claim_token 认领权：行已被别的
+    worker 重取（token 换了）或行没了 → lost，整个事务回滚（本期计算结果不落库），不改任何字段。
+    认领权还在：
     - 算成功：清掉 last_error，期间又被投递过（generation 变了）回到 queued，否则 done；
     - 出错：记 last_error，回到 queued（被再投递过）或 failed；
     - skipped（没真算：已结账跳过、没有这一期）：last_error 原样保留。以前算失败过
@@ -174,7 +212,7 @@ def finish(
         .with_for_update()
     ).one_or_none()
     if row is None:
-        session.commit()
+        session.rollback()
         log.warning("recalc_claim_lost (%s)", claim.period_key)
         return "lost"
     requeue = row.generation != claim.generation
@@ -188,6 +226,7 @@ def finish(
         row.status = "failed"
     else:
         row.status = "done"
+    row.last_outcome = "failed" if error is not None else (outcome or "calculated")[:16]
     row.finished_at = at
     row.updated_at = at
     session.commit()
@@ -227,17 +266,44 @@ def resolve_failed(
     return len(rows)
 
 
+class _Pacer:
+    """按耗时续心跳：距上次超过 HEARTBEAT_EVERY 才真正续一次（每组订单都调用，只取一次时钟）。"""
+
+    def __init__(self, beat: Callable[[], bool], clock: Callable[[], float]) -> None:
+        self.beat = beat
+        self.clock = clock
+        self.last = clock()
+
+    def __call__(self) -> None:
+        now = self.clock()
+        if now - self.last < HEARTBEAT_EVERY.total_seconds():
+            return
+        self.last = now
+        if not self.beat():
+            raise LeaseLost("recalc lease lost")
+
+
+HEARTBEAT_EVERY = timedelta(seconds=30)
+
+
 def drain(
     session: Session,
     *,
     source_account_ref: str,
-    recalc: Callable[[str, str], object],
+    recalc: Callable[..., object],
     max_items: int = MAX_ITEMS_PER_DRAIN,
+    beat: Callable[[Claim], bool] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> DrainResult:
-    """一直取到队列空（或到上限）；recalc(store_id, period_key) 由调用方给，算完调用方不提交。
+    """取到上限（默认 1 期）或队列空；recalc(store_id, period_key[, heartbeat=]) 由调用方给，
+    算完不提交——结果和收尾由 finish 在同一事务里提交（重算修复 P0-06）。
 
+    给了 beat（续心跳，返回 False = token 已换）就把按耗时节流的 heartbeat 传给 recalc；
     recalc 返回的结果带 status 且不是 calculated（已结账跳过、没有这一期）→ 按 skipped 收尾。
     """
+    import time
+
+    tick = clock or time.monotonic
     result = DrainResult()
     for _ in range(max_items):
         claim = claim_next(session, source_account_ref=source_account_ref)
@@ -245,21 +311,30 @@ def drain(
             break
         error: str | None = None
         skipped = False
+        outcome_name = "calculated"
         try:
-            outcome_of_calc = recalc(claim.store_id, claim.period_key)
-            session.commit()
-            skipped = getattr(outcome_of_calc, "status", "calculated") != "calculated"
-            result.calculated += 1
+            if beat is None:
+                outcome_of_calc = recalc(claim.store_id, claim.period_key)
+            else:
+                pacer = _Pacer(lambda claim=claim: beat(claim), tick)
+                outcome_of_calc = recalc(claim.store_id, claim.period_key, heartbeat=pacer)
+            outcome_name = str(getattr(outcome_of_calc, "status", "calculated"))
+            skipped = outcome_name != "calculated"
+            session.flush()
         except Exception as exc:
             session.rollback()
             error = type(exc).__name__[:64]
             result.failed += 1
             log.exception("order review recalc failed for one period (%s)", claim.period_key)
-        outcome = finish(session, claim, error=error, skipped=skipped)
-        if outcome == "requeued":
-            result.requeued += 1
-        elif outcome == "lost":
+        outcome = finish(session, claim, error=error, skipped=skipped, outcome=outcome_name)
+        if outcome == "lost":
             result.lost += 1
+        elif error is None:
+            result.calculated += 1
+            if outcome == "requeued":
+                result.requeued += 1
+        elif outcome == "requeued":
+            result.requeued += 1
     else:
         result.hit_limit = True
     return result

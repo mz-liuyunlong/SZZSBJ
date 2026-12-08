@@ -23,6 +23,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -839,6 +840,52 @@ class SettlementRecalcQueue(_Timestamps, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(64))
+    # 重算修复 P0（迁移 0114）：租约按心跳判断；not_before 到点才领（短时合并）；输入摘要
+    # 相同就跳过；最近一次结果（calculated / unchanged / skipped_closed / no_period / failed）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_input_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    last_outcome: Mapped[str | None] = mapped_column(String(16))
+
+
+RECALC_CONTROL_KEY = "order_review_recalc"
+
+
+class OpsSettlementRecalcControl(_Timestamps, Base):
+    """订单审核自动重算的暂停 / 恢复（迁移 0114，单行）。暂停时同步照常入队，任务和 sweep 不领取；
+    存库，服务重启不改变状态。页面手动重算不受暂停限制（刘云龙 2026-12-08 定）。"""
+
+    __tablename__ = "ops_settlement_recalc_control"
+    __table_args__ = (CheckConstraint(f"control_key = '{RECALC_CONTROL_KEY}'", name="single_row"),)
+
+    control_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    paused_by: Mapped[str | None] = mapped_column(String(255))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(String(500))
+
+
+RECALC_CONTROL_ACTIONS = ("pause", "resume", "manual_recalc")
+
+
+class OpsSettlementRecalcControlLog(Base):
+    """暂停 / 恢复 / 手动重算的操作记录（迁移 0114），只增不改。"""
+
+    __tablename__ = "ops_settlement_recalc_control_log"
+    __table_args__ = (
+        CheckConstraint(_in("action", RECALC_CONTROL_ACTIONS), name="action"),
+        Index("ix_ops_settlement_recalc_control_log_occurred_at", "occurred_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    request_id: Mapped[str | None] = mapped_column(String(128))
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
 
 
 class SettlementMonthClose(_Actor, Base):

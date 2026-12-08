@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -583,8 +583,16 @@ class OrderReviewCalculator:
         return self._store_listings[store_id]
 
     def recalc_period(
-        self, store_id: str, period_key: str, *, run_ids: Iterable[str] = ()
+        self,
+        store_id: str,
+        period_key: str,
+        *,
+        run_ids: Iterable[str] = (),
+        heartbeat: Callable[[], None] | None = None,
     ) -> RecalcResult:
+        """heartbeat：队列任务传进来的续心跳（按耗时节流，token 已换会抛错让本期回滚）；
+        每算完一组订单调一次，写结果前再调一次。页面手动重算不传。"""
+        beat = heartbeat or (lambda: None)
         # 锁住这一期：页面「重算」和账单同步后的任务可能同时跑同一期，串行化免得撞当前版本唯一索引
         period = self.session.scalars(
             select(WalmartBillPeriod)
@@ -613,10 +621,11 @@ class OrderReviewCalculator:
             report_date=period.report_date,
             listings=self._listings(store_id),
         )
-        lines = [
-            compute_line(group, store_id=store_id, lookups=lookups, settings=settings)
-            for group in group_order_rows(rows)
-        ]
+        lines = []
+        for group in group_order_rows(rows):
+            lines.append(compute_line(group, store_id=store_id, lookups=lookups, settings=settings))
+            beat()
+        beat()
         result = RecalcResult(
             store_id=store_id, period_key=period_key, status="calculated", lines_total=len(lines)
         )

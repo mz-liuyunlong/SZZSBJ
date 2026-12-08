@@ -45,6 +45,12 @@ def engine() -> Iterator[Engine]:
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def due_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """重算修复 P0-03 的短时合并（入队 2 分钟后才可领）单独有用例；其余用例入队即可领。"""
+    monkeypatch.setattr(recalc_queue, "DEBOUNCE", timedelta(days=-3650))
+
+
 @pytest.fixture
 def session(engine: Engine) -> Iterator[Session]:
     with engine.connect() as connection:
@@ -201,7 +207,7 @@ def test_new_request_while_running_is_recalculated_again(session: Session) -> No
             enqueue(session, [(store, period)], "arrived_while_running")
             assert queue_row(session).status == "running"
 
-    result = recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=recalc)
+    result = recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=recalc, max_items=10)
     assert calls == [P1, P1]
     assert (result.calculated, result.requeued) == (2, 1)
     assert queue_row(session).status == "done"
@@ -279,7 +285,9 @@ def test_drain_stops_at_the_limit_and_reports_it(session: Session) -> None:
     )
     assert (len(calls), result.hit_limit) == (2, True)
     assert recalc_queue.has_pending(session, source_account_ref=ACCOUNT)
-    rest = recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=lambda s, p: None)
+    rest = recalc_queue.drain(
+        session, source_account_ref=ACCOUNT, recalc=lambda s, p: None, max_items=10
+    )
     assert (rest.calculated, rest.hit_limit) == (1, False)
     assert not recalc_queue.has_pending(session, source_account_ref=ACCOUNT)
 
@@ -339,7 +347,7 @@ def test_two_threads_draining_together_recalc_each_period_once(engine: Engine) -
     def worker() -> None:
         try:
             with Session(engine) as db:
-                recalc_queue.drain(db, source_account_ref=account, recalc=recalc)
+                recalc_queue.drain(db, source_account_ref=account, recalc=recalc, max_items=100)
         except Exception as exc:  # 线程里的异常带回主线程断言
             errors.append(exc)
 
@@ -368,7 +376,7 @@ def test_resolve_failed_only_touches_failed_rows_of_that_period(session: Session
     def boom(store: str, period: str) -> None:
         raise RuntimeError("synthetic")
 
-    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=boom)
+    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=boom, max_items=10)
     assert queue_row(session, STORE_A, P1).status == "failed"
     assert queue_row(session, STORE_A, P2).status == "failed"
     resolved = recalc_queue.resolve_failed(
@@ -392,7 +400,9 @@ def test_skipped_period_keeps_an_earlier_failure_but_fresh_rows_finish(session: 
     enqueue(session, [(STORE_A, P1), (STORE_B, P1)], "arrived_after_close")
     assert queue_row(session, STORE_A, P1).status == "queued"
     skipped = SimpleNamespace(status="skipped_closed")
-    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=lambda s, p: skipped)
+    recalc_queue.drain(
+        session, source_account_ref=ACCOUNT, recalc=lambda s, p: skipped, max_items=10
+    )
     failed_before = queue_row(session, STORE_A, P1)
     assert (failed_before.status, failed_before.last_error) == ("failed", "RuntimeError")
     # 没失败过的期跳过就是 done
@@ -403,3 +413,98 @@ def test_skipped_period_keeps_an_earlier_failure_but_fresh_rows_finish(session: 
     recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=lambda s, p: done)
     row = queue_row(session, STORE_A, P1)
     assert (row.status, row.last_error) == ("done", None)
+
+
+def test_requests_close_together_are_claimed_once_when_due(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重算修复 P0-03：2 分钟内连发 3 次只算 1 次（到点按最早那次算）；之后再发再算。"""
+    monkeypatch.setattr(recalc_queue, "DEBOUNCE", timedelta(minutes=2))
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    for seconds in (0, 30, 60):
+        recalc_queue.enqueue(
+            session,
+            source_account_ref=ACCOUNT,
+            pairs=[(STORE_A, P1)],
+            reason="burst",
+            now=t0 + timedelta(seconds=seconds),
+        )
+        session.commit()
+    early = t0 + timedelta(minutes=1, seconds=59)
+    assert recalc_queue.claim_next(session, source_account_ref=ACCOUNT, now=early) is None
+    due = t0 + timedelta(minutes=2)
+    claim = recalc_queue.claim_next(session, source_account_ref=ACCOUNT, now=due)
+    assert claim is not None and claim.generation == 3
+    assert recalc_queue.finish(session, claim, now=due) == "done"
+    assert recalc_queue.claim_next(session, source_account_ref=ACCOUNT, now=due) is None
+    later = t0 + timedelta(minutes=10)
+    recalc_queue.enqueue(
+        session, source_account_ref=ACCOUNT, pairs=[(STORE_A, P1)], reason="later", now=later
+    )
+    session.commit()
+    assert recalc_queue.claim_next(session, source_account_ref=ACCOUNT, now=later) is None
+    again = recalc_queue.claim_next(
+        session, source_account_ref=ACCOUNT, now=later + timedelta(minutes=2)
+    )
+    assert again is not None and again.generation == 4
+
+
+def test_heartbeat_keeps_the_lease_and_a_replaced_token_cannot_beat(engine: Engine) -> None:
+    """重算修复 P0-06：租约按心跳判断；续过心跳的不被重取，心跳停了 10 分钟才可重取；
+    被重取后旧 worker 续不上心跳。"""
+    account = _committed_account(engine, [(STORE_A, P1)])
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    try:
+        with Session(engine) as first, Session(engine) as second:
+            claim = recalc_queue.claim_next(first, source_account_ref=account, now=t0)
+            assert claim is not None
+            assert recalc_queue.heartbeat(first, claim, now=t0 + timedelta(minutes=9))
+            at_15 = t0 + timedelta(minutes=15)
+            assert recalc_queue.claim_next(second, source_account_ref=account, now=at_15) is None
+            at_20 = t0 + timedelta(minutes=20)
+            taken = recalc_queue.claim_next(second, source_account_ref=account, now=at_20)
+            assert taken is not None and taken.token != claim.token
+            assert not recalc_queue.heartbeat(first, claim, now=at_20)
+    finally:
+        _cleanup(engine, account)
+
+
+def test_late_result_of_a_lost_worker_is_rolled_back(engine: Engine) -> None:
+    """重算修复 P0-06：收尾核对 claim_token 和计算结果同一事务。算的时候这一期被别的 worker 重取，
+    旧 worker 的结果整体回滚、不落库，队列行归新 worker（generation 不变）。"""
+    account = _committed_account(engine, [(STORE_A, P1)])
+    side = f"side-{uuid4().hex[:8]}"
+    try:
+        with Session(engine) as old_worker, Session(engine) as new_worker:
+            taken: list[recalc_queue.Claim] = []
+
+            def recalc(store: str, period: str) -> None:
+                # 本期计算写的结果（用另一账号的队列行代替），还没提交
+                recalc_queue.enqueue(
+                    old_worker, source_account_ref=side, pairs=[(store, period)], reason="x"
+                )
+                # 这时租约被判过期、新 worker 重取了这一期
+                later = recalc_queue.utc_now() + recalc_queue.RUNNING_LEASE * 2
+                claim = recalc_queue.claim_next(new_worker, source_account_ref=account, now=later)
+                assert claim is not None
+                taken.append(claim)
+
+            result = recalc_queue.drain(old_worker, source_account_ref=account, recalc=recalc)
+            assert (result.lost, result.calculated) == (1, 0)
+            with Session(engine) as probe:
+                leftover = probe.scalars(
+                    select(SettlementRecalcQueue).where(
+                        SettlementRecalcQueue.source_account_ref == side
+                    )
+                ).all()
+                assert leftover == []
+                row = probe.scalars(
+                    select(SettlementRecalcQueue).where(
+                        SettlementRecalcQueue.source_account_ref == account
+                    )
+                ).one()
+                assert (row.status, row.claim_token) == ("running", taken[0].token)
+                assert row.generation == taken[0].generation
+    finally:
+        _cleanup(engine, account)
+        _cleanup(engine, side)

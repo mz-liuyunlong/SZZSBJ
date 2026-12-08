@@ -8,6 +8,8 @@
 - 恢复路径（#377 终审 P1-01）：任务扫完队列里仍有可取的行（到上限、或算的时候又进来）就再踢自己
   一次；踢任务失败只是少一次触发，队列行已提交，Beat 每 10 分钟的 sweep
   （settlement_profit.order_review_recalc_sweep）有可取的行才扫，最迟 10 分钟内补上。
+- 重算修复 P0：一个任务只算 1 期；扫描前拿全局锁（同一时刻只有一个在算），暂停时不领取；
+  算完先放锁再续跑（countdown 2 秒），续跑任务拿锁最多等 30 秒。
 - 同步路径不允许投空范围：空 = 不投递，绝不退回全部店铺。全量重算只能由页面 / 接口
   POST /api/finance/order-review/recalc 显式发起（同步执行，不经这里）。没有外部调用。
 """
@@ -17,20 +19,24 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.celery_app import celery_app
 from app.db.session import get_session_factory
+from app.modules.settlement_profit.models import RECALC_CONTROL_KEY, OpsSettlementRecalcControl
 from app.modules.settlement_profit.order_review.calc import (
     OrderReviewCalculator,
     periods_for_recalc,
 )
+from app.modules.settlement_profit.order_review.recalc_lock import drain_lock
 from app.modules.settlement_profit.order_review.recalc_queue import (
     MAX_ITEMS_PER_DRAIN,
     DrainResult,
     drain,
     enqueue,
     has_pending,
+    heartbeat,
 )
 
 log = logging.getLogger(__name__)
@@ -38,17 +44,22 @@ log = logging.getLogger(__name__)
 TASK_NAME = "settlement_profit.order_review_recalc"
 SWEEP_TASK_NAME = "settlement_profit.order_review_recalc_sweep"
 SOURCE_REF = "primary"
+CONTINUE_COUNTDOWN = 2  # 秒：续跑前先放锁，给上一任务收尾留一点时间
 
 
-def kick_order_review_recalc(*, reason: str = "") -> bool:
+def kick_order_review_recalc(*, reason: str = "", countdown: int | None = None) -> bool:
     """踢一下扫队列的任务；投递失败只记日志（队列行已提交，Beat 的 sweep 最迟 10 分钟内扫到）。"""
     from app.celery_app import INTEGRATION_QUEUE
 
+    options: dict[str, object] = {}
+    if countdown:
+        options["countdown"] = countdown
     try:
         order_review_recalc_task.apply_async(
             kwargs={"reason": reason},
             queue=INTEGRATION_QUEUE,
             routing_key=INTEGRATION_QUEUE,
+            **options,
         )
     except Exception:
         log.warning("order review recalc dispatch failed (%s)", reason or "-")
@@ -101,28 +112,51 @@ def dispatch_order_review_recalc(
         return False
 
 
-def drain_queue(
-    session: Session, *, reason: str, max_items: int = MAX_ITEMS_PER_DRAIN
-) -> DrainResult:
-    """扫队列；扫完仍有可取的行（到上限，或算的时候又进来）就再踢一次自己。"""
-    calculator = OrderReviewCalculator(session, source_account_ref=SOURCE_REF)
-    result = drain(
-        session,
-        source_account_ref=SOURCE_REF,
-        recalc=calculator.recalc_period,
-        max_items=max_items,
+def recalc_paused(session: Session) -> bool:
+    """自动重算是否暂停（迁移 0114 种子 paused = true）；没有控制行按未暂停处理。"""
+    paused = session.scalar(
+        select(OpsSettlementRecalcControl.paused).where(
+            OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY
+        )
     )
-    if result.hit_limit or has_pending(session, source_account_ref=SOURCE_REF):
+    return bool(paused)
+
+
+def drain_queue(
+    session: Session,
+    *,
+    reason: str,
+    max_items: int = MAX_ITEMS_PER_DRAIN,
+    wait_lock: bool = False,
+) -> DrainResult:
+    """暂停就不领取；拿全局锁后算（默认 1 期）；放锁后还有可取的行就续跑一次。"""
+    if recalc_paused(session):
         session.rollback()
-        kick_order_review_recalc(reason="drain_continue")
+        log.info("order review recalc paused; nothing claimed (%s)", reason or "-")
+        return DrainResult()
+    session.rollback()
+    with drain_lock(session, wait=wait_lock) as locked:
+        if not locked:
+            log.info("order review recalc already running elsewhere (%s)", reason or "-")
+            return DrainResult()
+        calculator = OrderReviewCalculator(session, source_account_ref=SOURCE_REF)
+        result = drain(
+            session,
+            source_account_ref=SOURCE_REF,
+            recalc=calculator.recalc_period,
+            max_items=max_items,
+            beat=lambda claim: heartbeat(session, claim),
+        )
+    if has_pending(session, source_account_ref=SOURCE_REF):
+        session.rollback()
+        kick_order_review_recalc(reason="drain_continue", countdown=CONTINUE_COUNTDOWN)
     log.info(
-        "order review recalc (%s): calculated=%s requeued=%s failed=%s lost=%s hit_limit=%s",
+        "order review recalc (%s): calculated=%s requeued=%s failed=%s lost=%s",
         reason or "-",
         result.calculated,
         result.requeued,
         result.failed,
         result.lost,
-        result.hit_limit,
     )
     return result
 
@@ -136,14 +170,14 @@ def order_review_recalc_task(reason: str = "", store_ids: list[str] | None = Non
             pairs = periods_for_recalc(session, source_account_ref=SOURCE_REF, store_ids=stores)
             enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
             session.commit()
-        drain_queue(session, reason=reason)
+        drain_queue(session, reason=reason, wait_lock=True)
 
 
 @celery_app.task(name=SWEEP_TASK_NAME, ignore_result=True)  # type: ignore[misc]
 def order_review_recalc_sweep() -> None:
     """Beat 每 10 分钟：队列里有可取的行才扫（投递失败的兜底）；空队列只花一条 SELECT。"""
     with get_session_factory()() as session:
-        if not has_pending(session, source_account_ref=SOURCE_REF):
+        if recalc_paused(session) or not has_pending(session, source_account_ref=SOURCE_REF):
             return
         session.rollback()
         drain_queue(session, reason="sweep")
