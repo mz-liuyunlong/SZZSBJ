@@ -57,6 +57,7 @@ from app.modules.integration_sync.models import (
 )
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VALUATION_SYNC_SPEC
+from app.modules.settlement_profit.order_review.calc_inputs import FLOW_CALC_COLUMNS
 from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
 from app.modules.warehouse_wfs.inventory_flow_models import WfsCostValuationFlowOds
 
@@ -674,28 +675,33 @@ class LingxingWfsCostValuationSyncHandler:
         )
 
     def _changed_keys(self, run_id: UUID) -> AffectedKeys:
-        """本批次新行 和 本批次替换掉的旧行 逐行（店铺、MSKU、订单号、行 hash）比对，只记不一样的。
+        """本批次新行 和 本批次替换掉的旧行 只按计算实际读的列比对，按 (店铺, 订单号) 记键。
 
-        滚动窗口每天整段替换，绝大部分行内容没变；只按变了的行重算。比对出错不影响同步结果，
-        记成 1 行 unresolved，由执行层记日志、提示手动重算。
+        重算修复 P0-01 / P0-02：row_hash 含 serialNumber 等每次拉取会挪位的原始字段，跨天拉数
+        时大面积变化（12-06 一次判变 11.3 万行，按计算列只有约 4 千个键真变），所以不比 row_hash；
+        只看计算读得到的行（出库方向、带订单号），多重集合比对——旧有新无（领星删除）、新有旧无
+        （补到 / 滑入的日期）、计算列变了都算。键只记订单号：计算按订单号取流水，按 MSKU 记会把
+        一个 MSKU 的所有期都拉进来。比对出错不影响同步结果，记成 1 行 unresolved，由执行层记日志、
+        提示手动重算。
         """
         flow = WfsCostValuationFlowOds
-        columns = (flow.store_id, flow.msku, flow.order_number, flow.row_hash)
-        new = select(*columns).where(flow.run_id == run_id)
-        old = select(*columns).where(flow.superseded_by_run_id == run_id)
+        columns = [getattr(flow, name) for name in FLOW_CALC_COLUMNS]
+        readable = (flow.quantity < 0, flow.order_number.is_not(None))
+        new = select(*columns).where(flow.run_id == run_id, *readable)
+        old = select(*columns).where(flow.superseded_by_run_id == run_id, *readable)
         changed = union(new.except_all(old), old.except_all(new)).subquery()
         keys = AffectedKeys()
         try:
             rows = self.session.execute(
-                select(changed.c.store_id, changed.c.msku, changed.c.order_number).distinct()
+                select(changed.c.store_id, changed.c.order_number).distinct()
             ).all()
         except Exception:
             self.session.rollback()
             logger.warning("wfs_cost_valuation_changed_keys_failed run_id=%s", run_id)
             keys.unresolved = 1
             return keys
-        for store_id, msku, order_number in rows:
-            keys.add(store_id, mskus=[msku], orders=[order_number])
+        for store_id, order_number in rows:
+            keys.add(store_id, orders=[order_number])
         return keys
 
     # --------------------------------------------------------------- failure

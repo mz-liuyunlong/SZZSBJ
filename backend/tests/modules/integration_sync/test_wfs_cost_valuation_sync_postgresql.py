@@ -423,7 +423,7 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     recalcs: list[tuple[set[tuple[str | None, str]], str]] = []
 
     def fake_periods(_session: Session, *, source_account_ref: str, keys: object) -> object:
-        recalcs.append((set(keys.mskus), "periods"))  # type: ignore[attr-defined]
+        recalcs.append((set(keys.orders), "periods"))  # type: ignore[attr-defined]
         return [("store-x", "2026-10-07")]
 
     def fake_enqueue(_session: Session, pairs: object, *, reason: str) -> tuple[int, bool]:
@@ -460,8 +460,8 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     assert first_row is not None
     assert first_row.status == "succeeded", first_row.error_code
     assert lease_rows() == 0 and lock_free()
-    # 成功 → 只按变了的行投递（店铺没认出 = 任何店铺；MSKU 归一成小写）
-    assert recalcs == [({(None, "syn-msku-1")}, "wfs_cost_flow_sync")]
+    # 成功 → 只按变了的行、按订单号投递（店铺没认出 = 任何店铺）
+    assert recalcs == [({(None, "SYN-ORDER-1")}, "wfs_cost_flow_sync")]
 
     # ② a crashed run holding an expired lease: the execution layer fails it and runs the new one
     crashed = new_run(session, config, interface)
@@ -486,8 +486,8 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     third_row = session.get(IntegrationSyncRun, third.id)
     assert third_row is not None and third_row.status == "failed"
     assert lease_rows() == 0 and lock_free()
-    # ② 用 record(2) 整段替换 record(1)：新旧两边的 MSKU 都算受影响
-    assert recalcs[1] == ({(None, "syn-msku-1"), (None, "syn-msku-2")}, "wfs_cost_flow_sync")
+    # ② 用 record(2) 整段替换 record(1)：新旧两边的订单都算受影响（旧有新无 = 领星删除）
+    assert recalcs[1] == ({(None, "SYN-ORDER-1"), (None, "SYN-ORDER-2")}, "wfs_cost_flow_sync")
     # 失败批次不整段替换，不投递重算（①②各一次）
     assert len(recalcs) == 2
 
@@ -499,7 +499,8 @@ def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> 
     first, _, result = run_sync(session, [page(rows, 2, 1)], window=window)
     assert first.status == "succeeded", first.error_code
     affected = result.affected  # type: ignore[attr-defined]
-    assert affected.mskus == {(None, "syn-msku-1"), (None, "syn-msku-2")}
+    # 重算修复 P0-02：只按订单号记键，不再按 MSKU 把这个 MSKU 的所有期拉进来
+    assert affected.mskus == set()
     assert affected.orders == {(None, "SYN-ORDER-1"), (None, "SYN-ORDER-2")}
     # 同样的数据再拉一次：整段替换了，但内容一行没变 → 没有受影响的键
     again, _, same = run_sync(session, [page(rows, 2, 1)], window=window)
@@ -509,8 +510,34 @@ def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> 
     changed = [record(1), record(2, quantity=-2)]
     third, _, diff = run_sync(session, [page(changed, 2, 1)], window=window)
     assert third.status == "succeeded", third.error_code
-    assert diff.affected.mskus == {(None, "syn-msku-2")}  # type: ignore[attr-defined]
+    assert diff.affected.mskus == set()  # type: ignore[attr-defined]
     assert diff.affected.orders == {(None, "SYN-ORDER-2")}  # type: ignore[attr-defined]
+
+
+def test_affected_keys_ignore_raw_fields_the_calc_never_reads(session: Session) -> None:
+    """重算修复 P0-01：只比计算读的列。serialNumber、dateLocal、业务名称等原始字段变了、
+    入库方向（quantity > 0）或没有订单号的行变了，都不算；删掉一行、改一项计算列才算。"""
+    window = (date(2026, 10, 1), date(2026, 10, 31))
+    inbound = {**record(2, quantity=3), "orderNumber": ""}
+    first, _, _ = run_sync(session, [page([record(1), inbound], 2, 1)], window=window)
+    assert first.status == "succeeded", first.error_code
+    noise = [
+        {**record(1, serial="SYNSERIAL999999"), "dateLocal": "2026-10-02 09:30:00",
+         "businessName": "合成名称", "businessDesc": "Synthetic", "title": "changed"},
+        {**inbound, "quantity": 5, "costSource": "shipment:OTHER"},
+    ]  # fmt: skip
+    again, _, same = run_sync(session, [page(noise, 2, 1)], window=window)
+    assert again.status == "succeeded", again.error_code
+    assert same.affected.is_empty()  # type: ignore[attr-defined]
+    # 计算列（其他成本）变了 → 这一单入队
+    other = [{**noise[0], "otherTotalAmount": "-0.0100"}, noise[1]]
+    third, _, diff = run_sync(session, [page(other, 2, 1)], window=window)
+    assert third.status == "succeeded", third.error_code
+    assert diff.affected.orders == {(None, "SYN-ORDER-1")}  # type: ignore[attr-defined]
+    # 领星删了这一行（窗口内旧有新无）→ 这一单也入队
+    fourth, _, removed = run_sync(session, [page([noise[1]], 1, 1)], window=window)
+    assert fourth.status == "succeeded", fourth.error_code
+    assert removed.affected.orders == {(None, "SYN-ORDER-1")}  # type: ignore[attr-defined]
 
 
 def test_store_mapping_by_sid_by_store_code_and_unmapped(session: Session) -> None:
