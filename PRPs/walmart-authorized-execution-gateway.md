@@ -5,7 +5,7 @@
 - 状态：Draft / 待负责人审阅；本 PR 仅提交施工图及任务登记，不批准实施、合并或上线。
 - 主执行角色：Backend Engineer（公共集成基础设施专项；架构与安全评审由负责人确认）
 - Branch: `feat/walmart-authorized-execution-gateway-20261208`（本专项只使用一个分支及一个 PR，按阶段提交；不另开实现分支）
-- Base: `8952939b37f9df21921e7ba846ac6408c681f0f5`（#405，Alembic head 0113；实施前重新检查 main 及迁移链）
+- Base: `7d203f21e2d82f8883313aeeca1fc1681a5cebfb`（#406，Alembic head 0113；实施前重新检查 main 及迁移链）
 - 规则：AGENTS.md、AI_DAILY_RULES.md、PRPs/templates/prp_base.md、docs/delivery/ai-ci-first-standard.md、docs/OWNER_APPROVAL_AND_ESCALATION_RULES.md、docs/PR_REVIEW_AND_SCOPE_GATE_RULES.md。
 - 授权边界：负责人当前仅授权创建分支、PRP 和 PR。负责人明确批准本 PRP 后，才可开展其批准范围内的离线实施；真实 API、云端权限、生产配置、部署、历史回填与合并各须另行授权。任何设计条目都不代表现已实现。
 
