@@ -34,6 +34,13 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
   // 请求编号：要提交的内容（范围、价格、原因）和上次一样就沿用上次的编号，网络超时后再点「录入」
   // 后端能认出是重试；内容变了才换新编号；录成功后清掉（#399 复审第 2 项）
   const lastSubmit = useRef<RequestKeySlot["current"]>(null);
+  /** 关弹窗（取消或录完）一律清空：各组价格、原因、请求编号；下次打开不管勾的是不是同一批 SKU 都从空白开始，
+   * 旧价格不会带到下一批（#408 审核）。弹窗内容还在时先 resetFields，表单再设 preserve={false} 兜底 */
+  const close = () => {
+    form.resetFields();
+    lastSubmit.current = null;
+    onClose();
+  };
 
   const submit = async () => {
     if (!("groups" in plan)) return;
@@ -51,10 +58,9 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
     try {
       const key = requestKeyFor(lastSubmit, JSON.stringify([items, reason]));
       const result = await postCostEntries(items, reason, false, key);
-      lastSubmit.current = null;
       void messageApi.success(resultSummary(result.items, result.recalculated_periods));
       onDone();
-      onClose();
+      close();
     } catch (e) {
       void messageApi.error(errorText(e));
     } finally {
@@ -63,7 +69,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
   };
 
   return (
-    <Modal open={open} title={`批量录成本 · ${rows.length} 行`} okText="录入" width={720} confirmLoading={busy} okButtonProps={{ disabled: !("groups" in plan) }} onOk={() => void submit()} onCancel={onClose} destroyOnHidden>
+    <Modal open={open} title={`批量录成本 · ${rows.length} 行`} okText="录入" width={720} confirmLoading={busy} okButtonProps={{ disabled: !("groups" in plan) }} onOk={() => void submit()} onCancel={close} destroyOnHidden>
       {holder}
       {"error" in plan ? <Alert type="warning" showIcon message={plan.error} /> : (
         <>
@@ -71,7 +77,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
             按本地 SKU 分 {plan.groups.length} 组，共 {plan.scopes} 个范围（店铺 × MSKU × 单据）。每组填自己的价格，录到组里每个范围，覆盖范围内所有订单行（含跨期）。采购价、头程必填，组里有自发货订单再填尾程；只想改其中一项，用行上的「录成本」。
             {plan.skipped ? ` 另有 ${plan.skipped} 行没有可录范围，跳过。` : ""}
           </Typography.Paragraph>
-          <Form form={form} layout="vertical" initialValues={{ reason: "" }}>
+          <Form form={form} layout="vertical" preserve={false} initialValues={{ reason: "" }}>
             {plan.groups.map((group, index) => (
               <div key={group.key} className="fin-or__batch-group">
                 <Typography.Text strong>{group.title}</Typography.Text>

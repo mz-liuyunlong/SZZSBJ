@@ -270,6 +270,55 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     });
   });
 
+  it("关掉批量录成本弹窗、换一批 SKU 再打开：价格、原因全清空，提交只带新价格（#408 审核）", async () => {
+    const first = [line("9001", "900001"), { ...line("9001", "900002"), sku: "SYN-B", msku: "SYN-B-1A" }];
+    const second = [{ ...line("9002", "900003"), sku: "SYN-C", msku: "SYN-C-1A" }, { ...line("9002", "900004"), sku: "SYN-D", msku: "SYN-D-1A" }];
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { body?: string }) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      if (url.endsWith("/cost-entries/batch")) return { data: { items: [], succeeded: 2, failed: 0, recalculated_periods: 1, dry_run: false } };
+      const picked = init?.body ? (JSON.parse(init.body) as { store_ids: string[] }).store_ids : [];
+      const rows = picked.includes("9002") ? second : first;
+      return { data: { items: rows }, meta: { total: rows.length } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(2);
+
+    // 第一批 A、B：两组各填价格和原因，不提交，点取消
+    fireEvent.click(screen.getByRole("button", { name: "全选" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
+    expect(await screen.findByText("本地 SKU SYN-B")).toBeTruthy();
+    const old = ["29", "13", "6", "21", "9", "4"];
+    screen.getAllByRole("spinbutton").forEach((input, i) => fireEvent.change(input, { target: { value: old[i] } }));
+    fireEvent.change(screen.getByLabelText(/修正原因/), { target: { value: "上一批的原因" } });
+    // 弹窗没设 cancelText，测试里没有中文 locale 时取消按钮是「Cancel」，页面上是「取 消」
+    fireEvent.click(screen.getByRole("button", { name: /^(取\s*消|Cancel)$/ }));
+
+    // 换一批 C、D 再打开：采购价、头程、尾程、原因全部为空
+    fireEvent.click(screen.getByText("选店铺"));
+    await waitFor(() => expect(screen.getAllByTestId("row")[0].textContent).toContain("900003"), { timeout: LOAD_TIMEOUT });
+    fireEvent.click(screen.getByRole("button", { name: "全选" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
+    expect(await screen.findByText("本地 SKU SYN-D")).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByRole("spinbutton").map((input) => (input as HTMLInputElement).value)).toEqual(["", "", "", "", "", ""]));
+    expect((screen.getByLabelText(/修正原因/) as HTMLTextAreaElement).value).toBe("");
+
+    // 填新价格提交：请求里只有这次的价格，没有上一批的
+    const fresh = ["31", "15", "7", "33", "17", "8"];
+    screen.getAllByRole("spinbutton").forEach((input, i) => fireEvent.change(input, { target: { value: fresh[i] } }));
+    fireEvent.click(screen.getByRole("button", { name: /录\s*入/ }));
+    await waitFor(() => {
+      const call = vi.mocked(backendRequest).mock.calls.find(([u]) => String(u).endsWith("/cost-entries/batch"));
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String((call?.[1] as { body: string }).body)) as { items: { scope: { msku: string }; purchase_cny: string; head_cny: string; last_leg_cny: string }[]; reason: string | null };
+      expect(body.reason).toBeNull();
+      expect(body.items.map((item) => [item.scope.msku, item.purchase_cny, item.head_cny, item.last_leg_cny])).toEqual([
+        ["SYN-C-1A", "31", "15", "7"], ["SYN-D-1A", "33", "17", "8"],
+      ]);
+    });
+    expect(vi.mocked(backendRequest).mock.calls.filter(([u]) => String(u).endsWith("/cost-entries/batch"))).toHaveLength(1);
+  });
+
   it("不同本地 SKU 一起勾选：按 SKU 分组各填各的价；原因不填也能录（Rocky 2026-12-08）", async () => {
     const rows = [line("9001", "900001"), { ...line("9001", "900002"), sku: "SYN-OTHER", msku: "SYN-OTHER-1A" }];
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
