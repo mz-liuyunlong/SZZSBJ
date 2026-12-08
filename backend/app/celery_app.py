@@ -16,6 +16,7 @@ APP_ENV_ENV = "APP_ENV"
 MEDIA_QUEUE = "media"
 INTEGRATION_QUEUE = "integration"
 INTEGRATION_CONTROL_QUEUE = "integration-control"
+INTEGRATION_SYNC_QUEUE = "integration-sync"
 OPERATION_LOG_QUEUE = "operation-logs"
 NOTIFICATION_QUEUE = "notifications"
 AI_QUEUE = "ai-keyword"
@@ -60,6 +61,15 @@ TASK_ROUTES = {
 
 def _env_truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def integration_sync_execution_queue_enabled() -> bool:
+    """Enable only after the dedicated single-concurrency consumer is ready."""
+    return _env_truthy(os.getenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED"))
+
+
+def integration_sync_execution_queue() -> str:
+    return INTEGRATION_SYNC_QUEUE if integration_sync_execution_queue_enabled() else INTEGRATION_QUEUE
 
 
 def _is_production_env() -> bool:
@@ -182,6 +192,19 @@ def create_celery_app(
                     "expires": 60,
                 },
             },
+        }
+    if integration_sync_execution_queue_enabled():
+        celery.conf.task_queues = (
+            *celery.conf.task_queues,
+            Queue(INTEGRATION_SYNC_QUEUE, exchange, routing_key=INTEGRATION_SYNC_QUEUE),
+        )
+        # Exact route must precede the integration_sync.* wildcard.
+        celery.conf.task_routes = {
+            "integration_sync.execute_sync_run": {
+                "queue": INTEGRATION_SYNC_QUEUE,
+                "routing_key": INTEGRATION_SYNC_QUEUE,
+            },
+            **TASK_ROUTES,
         }
     # 0097 沃尔玛对账报表打款额：只有生产 + SZZSBJ_WALMART_RECON_PAYOUT_ENABLED=1 才排期；
     # 每周三上海 04:30（UTC 周二 20:30），在领星账单同步（周三 03:00）之后。
