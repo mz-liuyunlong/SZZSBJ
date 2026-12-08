@@ -391,3 +391,23 @@ class RecalcPeriodResult(BaseModel):
 class RecalcResultData(BaseModel):
     items: list[RecalcPeriodResult]
     periods_total: int
+
+
+class RecalcControlRead(BaseModel):
+    """自动重算暂停 / 恢复状态 + 队列统计（重算修复 P0-08；任务中心展示用同一份）。"""
+
+    paused: bool
+    paused_by: str | None
+    paused_at: datetime | None
+    reason: str | None
+    queued: int
+    running: int
+    failed: int
+    oldest_requested_at: datetime | None
+
+
+class RecalcControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["pause", "resume"]
+    reason: str | None = Field(default=None, max_length=500)

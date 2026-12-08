@@ -237,7 +237,10 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   }, (result) => {
     const r = result as { periods_total: number; items: { status: string }[] };
     const skipped = r.items.filter((i) => i.status === "skipped_closed").length;
-    return `已重算 ${r.periods_total} 期${skipped ? `（${skipped} 期已结账跳过）` : ""}`;
+    // 自动重算正在算的期这次没算（和自动重算互斥，重算修复 P0），稍后再点
+    const busy = r.items.filter((i) => i.status === "skipped_busy").length;
+    const notes = [skipped ? `${skipped} 期已结账跳过` : "", busy ? `${busy} 期自动重算正在算，稍后再试` : ""].filter(Boolean);
+    return `已重算 ${r.periods_total - busy} 期${notes.length ? `（${notes.join("；")}）` : ""}`;
   });
 
   const all: Record<string, ProColumns<ApiLine>> = {

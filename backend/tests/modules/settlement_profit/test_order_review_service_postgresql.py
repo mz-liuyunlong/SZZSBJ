@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session
 from test_order_review_export import read_xlsx
 
 from app.modules.data_pages.models import LingxingStoreDimension
+from app.modules.settlement_profit import tasks as tasks_module
 from app.modules.settlement_profit.models import (
+    OpsSettlementRecalcControlLog,
     SettlementCostEntry,
     SettlementMonthClose,
     SettlementOrderLine,
@@ -23,8 +25,9 @@ from app.modules.settlement_profit.models import (
     SettlementReviewAction,
     SettlementSetting,
 )
-from app.modules.settlement_profit.order_review import recalc_queue, service
+from app.modules.settlement_profit.order_review import recalc_control, recalc_queue, service
 from app.modules.settlement_profit.order_review.calc import OrderReviewCalculator
+from app.modules.settlement_profit.order_review.recalc_lock import lock_key
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchItem,
     CostEntryBatchRequest,
@@ -1236,3 +1239,66 @@ def test_purchase_order_no_is_stored_searched_sorted_and_exported(session: Sessi
     ).one()
     assert (result.lines_unchanged, result.lines_new_version) == (1, 0)
     assert line.purchase_order_no == purchase_order
+
+
+def control_logs(session: Session, *actions: str) -> list[OpsSettlementRecalcControlLog]:
+    log = OpsSettlementRecalcControlLog
+    return list(
+        session.scalars(
+            select(log).where(log.action.in_(actions)).order_by(log.occurred_at, log.request_id)
+        ).all()
+    )
+
+
+def test_manual_recalc_skips_periods_while_auto_recalc_holds_the_lock(session: Session) -> None:
+    """重算修复 §6-3：页面手动重算和自动重算抢同一把锁；自动重算正拿着锁时这一期记
+    skipped_busy、不算；放锁后照常算。每次手动重算记一笔操作日志（审核 P3-2）。"""
+    base.seed_all(session)
+    with session.get_bind().engine.connect() as holder:
+        holder.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_key()})
+        try:
+            busy = service.recalc(
+                session, RecalcRequest(store_ids=[STORE]), actor="u9", request_id="r1"
+            )
+        finally:
+            holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key()})
+    assert [item.status for item in busy.items] == ["skipped_busy"]
+    assert base.current_lines(session) == []
+    done = service.recalc(session, RecalcRequest(store_ids=[STORE]), actor="u9", request_id="r2")
+    assert [item.status for item in done.items] == ["calculated"]
+    logs = control_logs(session, "manual_recalc")
+    assert [(log.actor_id, log.request_id, log.details) for log in logs] == [
+        ("u9", "r1", {"periods_total": 1, "skipped_busy": 1}),
+        ("u9", "r2", {"periods_total": 1, "calculated": 1}),
+    ]
+
+
+def test_pause_and_resume_are_stored_logged_once_and_resume_kicks(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重算修复 P0-08：迁移种子是暂停；恢复 / 暂停存库、状态真的变了才记日志，重复点不重复记；
+    恢复后踢一次扫描任务；任务看到的暂停状态和这里一致。"""
+    kicks: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        tasks_module, "kick_order_review_recalc", lambda **kw: kicks.append(kw) or True
+    )
+    assert recalc_control.control_status(session).paused is True
+    resumed = recalc_control.set_paused(
+        session, action="resume", actor="u1", reason="遗留期已核", request_id="q1"
+    )
+    again = recalc_control.set_paused(
+        session, action="resume", actor="u1", reason=None, request_id="q2"
+    )
+    assert (resumed.paused, again.paused) == (False, False)
+    assert tasks_module.recalc_paused(session) is False
+    paused = recalc_control.set_paused(
+        session, action="pause", actor="u2", reason="排查", request_id="q3"
+    )
+    assert (paused.paused, paused.paused_by, paused.reason) == (True, "u2", "排查")
+    assert tasks_module.recalc_paused(session) is True
+    logs = control_logs(session, "pause", "resume")
+    assert [(log.action, log.actor_id, log.request_id) for log in logs] == [
+        ("resume", "u1", "q1"),
+        ("pause", "u2", "q3"),
+    ]
+    assert kicks == [{"reason": "resume"}]

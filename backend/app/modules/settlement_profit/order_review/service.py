@@ -61,6 +61,8 @@ from app.modules.settlement_profit.order_review.export import (
     export_columns,
     write_xlsx,
 )
+from app.modules.settlement_profit.order_review.recalc_control import log_manual_recalc
+from app.modules.settlement_profit.order_review.recalc_lock import try_xact_lock
 from app.modules.settlement_profit.order_review.recalc_queue import resolve_failed
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchItem,
@@ -1587,7 +1589,18 @@ def _apply_review(
 # --------------------------------------------------------------------------- 重算
 
 
-def recalc(session: Session, payload: RecalcRequest) -> RecalcResultData:
+def recalc(
+    session: Session,
+    payload: RecalcRequest,
+    *,
+    actor: str = "system",
+    request_id: str | None = None,
+) -> RecalcResultData:
+    """页面手动重算：只算所选的期、当场算完；暂停期间也允许（刘云龙 2026-12-08 定）。
+
+    重算修复 §6-3：每期先在本期事务上拿和自动重算同一把锁（xact 级，提交即释放）；拿不到说明
+    自动重算正在算，这一期记 skipped_busy 不算、不排队，页面提示稍后再试。最后记一笔操作日志。
+    """
     pairs = periods_for_recalc(
         session,
         source_account_ref=SOURCE_REF,
@@ -1600,6 +1613,11 @@ def recalc(session: Session, payload: RecalcRequest) -> RecalcResultData:
     calculator = OrderReviewCalculator(session, source_account_ref=SOURCE_REF)
     results: list[RecalcResult] = []
     for store_id, period_key in pairs:
+        if not try_xact_lock(session):
+            results.append(
+                RecalcResult(store_id=store_id, period_key=period_key, status="skipped_busy")
+            )
+            continue
         result = calculator.recalc_period(store_id, period_key)
         results.append(result)
         # 只有真的算成功，才把队列里这一期算失败的行标成已完成（迁移 0105 回滚保护靠它解开）；
@@ -1609,6 +1627,17 @@ def recalc(session: Session, payload: RecalcRequest) -> RecalcResultData:
                 session, source_account_ref=SOURCE_REF, store_id=store_id, period_key=period_key
             )
         session.commit()
+    statuses = [r.status for r in results]
+    log_manual_recalc(
+        session,
+        actor=actor,
+        request_id=request_id,
+        details={
+            "periods_total": len(results),
+            **{status: statuses.count(status) for status in sorted(set(statuses))},
+        },
+    )
+    session.commit()
     return RecalcResultData(
         items=[
             RecalcPeriodResult(

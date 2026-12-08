@@ -24,7 +24,7 @@ from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_i
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
-from app.modules.settlement_profit.order_review import service
+from app.modules.settlement_profit.order_review import recalc_control, service
 from app.modules.settlement_profit.order_review.export import BEIJING, XLSX_MEDIA_TYPE
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchRequest,
@@ -40,6 +40,8 @@ from app.modules.settlement_profit.order_review.schemas import (
     LineQueryRequest,
     LookupData,
     PeriodListData,
+    RecalcControlRead,
+    RecalcControlRequest,
     RecalcRequest,
     RecalcResultData,
     ReviewRequest,
@@ -443,9 +445,50 @@ def post_recalc(
     principal: recalculator,
     payload: RecalcRequest,
 ) -> SuccessEnvelope[RecalcResultData, None]:
-    del principal
     try:
-        data = service.recalc(session, payload)
+        data = service.recalc(
+            session, payload, actor=principal.user_id, request_id=get_request_id(request)
+        )
     except service.OrderReviewError as exc:
         raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/recalc-control",
+    responses=ERRORS,
+    operation_id="getFinanceOrderReviewRecalcControl",
+    summary="自动重算暂停 / 恢复状态和队列统计（只读）",
+)
+def get_recalc_control(
+    request: Request,
+    session: db_session,
+    principal: reader,
+) -> SuccessEnvelope[RecalcControlRead, None]:
+    del principal
+    return success_response(request, data=recalc_control.control_status(session))
+
+
+@router.post(
+    "/recalc-control",
+    responses=ERRORS,
+    operation_id="setFinanceOrderReviewRecalcControl",
+    summary="暂停 / 恢复自动重算（同步照常入队；页面手动重算不受影响）",
+)
+def post_recalc_control(
+    request: Request,
+    session: db_session,
+    principal: recalculator,
+    payload: RecalcControlRequest,
+    # 写接口一律要求 Idempotency-Key（PRP §5）：缺失 → 422；重复点状态不变、不重复记日志
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[RecalcControlRead, None]:
+    del idempotency_key
+    data = recalc_control.set_paused(
+        session,
+        action=payload.action,
+        actor=principal.user_id,
+        reason=payload.reason,
+        request_id=get_request_id(request),
+    )
     return success_response(request, data=data)
