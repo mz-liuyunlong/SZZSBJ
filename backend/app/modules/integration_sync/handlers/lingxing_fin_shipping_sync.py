@@ -42,7 +42,14 @@ from app.modules.integration_sync.models import (
     RawRetentionPolicy,
 )
 from app.modules.settlement_profit.models import FinShippingDetailItem, FinShippingList
-from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
+from app.modules.settlement_profit.order_review.calc_inputs import (
+    SHIPPING_DETAIL_CALC_COLUMNS,
+    SHIPPING_LIST_CALC_COLUMNS,
+)
+from app.modules.settlement_profit.order_review.recalc_scope import (
+    AffectedKeys,
+    add_shipment_orders,
+)
 from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore
 
 logger = logging.getLogger(__name__)
@@ -267,34 +274,33 @@ def note_shipping_list_changes(
     store_id: str,
     keys: AffectedKeys,
 ) -> None:
-    """发货单抬头新增或内容变了（物流商、渠道会影响审核）：按它当前的明细记 (店铺, MSKU)。
+    """发货单抬头新增或计算读的列（物流商，判 WFS 承运）变了：记用到这张单的订单。
 
-    还没有明细的新发货单不记：明细同步拉到后会自己记。
+    重算修复 P0-01 / P0-02：不再比整行 row_hash（时间、状态等计算不读的字段每天会变），只比
+    SHIPPING_LIST_CALC_COLUMNS；键按当前流水里成本来源 = 这张单的订单号记。没有流水用到的新单不记。
     """
-    hashes = {value["shipping_list_code"]: value["row_hash"] for value in values}
-    if not hashes:
+    after = {
+        value["shipping_list_code"]: tuple(value.get(name) for name in SHIPPING_LIST_CALC_COLUMNS)
+        for value in values
+    }
+    if not after:
         return
-    existing = {
-        code: digest
-        for code, digest in session.execute(
-            select(FinShippingList.shipping_list_code, FinShippingList.row_hash).where(
+    columns = [getattr(FinShippingList, name) for name in SHIPPING_LIST_CALC_COLUMNS]
+    before = {
+        row[0]: tuple(row[1:])
+        for row in session.execute(
+            select(FinShippingList.shipping_list_code, *columns).where(
                 FinShippingList.source_account_ref == source_account_ref,
                 FinShippingList.store_id == store_id,
-                FinShippingList.shipping_list_code.in_(list(hashes)),
+                FinShippingList.shipping_list_code.in_(list(after)),
             )
         ).all()
     }
-    changed = [code for code, digest in hashes.items() if existing.get(code) != digest]
-    if not changed:
-        return
-    rows = session.execute(
-        select(FinShippingDetailItem.store_id, FinShippingDetailItem.msku).where(
-            FinShippingDetailItem.source_account_ref == source_account_ref,
-            FinShippingDetailItem.shipping_list_code.in_(changed),
+    changed = [(code, None) for code, value in after.items() if before.get(code) != value]
+    if changed:
+        add_shipment_orders(
+            session, source_account_ref=source_account_ref, changed=changed, keys=keys
         )
-    ).all()
-    for item_store, msku in rows:
-        keys.add(item_store, mskus=[msku])
 
 
 def _upsert_shipping_lists(
@@ -467,31 +473,34 @@ def _replace_detail_items(
 ) -> int:
     """同一事务：upsert 新明细、删掉这张单不在新集合里的 MSKU 行、在发货单上记 detail_synced_at。
 
-    keys：新增、内容变了、被删掉的明细行记 (店铺, MSKU)，给订单审核按范围重算。
+    keys：新增、计算读的列变了、被删掉的明细行（重算修复 P0-01，只比
+    SHIPPING_DETAIL_CALC_COLUMNS），记当前流水里用这张单、这个 MSKU 的订单（P0-02）。
     """
     now = utc_now()
     if keys is not None:
+        columns = [getattr(FinShippingDetailItem, name) for name in SHIPPING_DETAIL_CALC_COLUMNS]
         before = {
-            msku: (item_store, digest)
-            for msku, item_store, digest in session.execute(
-                select(
-                    FinShippingDetailItem.msku,
-                    FinShippingDetailItem.store_id,
-                    FinShippingDetailItem.row_hash,
-                ).where(
+            row[0]: tuple(row[1:])
+            for row in session.execute(
+                select(FinShippingDetailItem.msku, *columns).where(
                     FinShippingDetailItem.source_account_ref == source_account_ref,
                     FinShippingDetailItem.shipping_list_code == shipping_list_code,
                 )
             ).all()
         }
-        after = {value["msku"]: (value["store_id"], value["row_hash"]) for value in values}
-        for msku in before.keys() | after.keys():
-            old, new = before.get(msku), after.get(msku)
-            if old == new:
-                continue
-            for entry in (old, new):
-                if entry is not None:
-                    keys.add(entry[0], mskus=[msku])
+        after = {
+            value["msku"]: tuple(value.get(name) for name in SHIPPING_DETAIL_CALC_COLUMNS)
+            for value in values
+        }
+        changed = [
+            (shipping_list_code, msku)
+            for msku in before.keys() | after.keys()
+            if before.get(msku) != after.get(msku)
+        ]
+        if changed:
+            add_shipment_orders(
+                session, source_account_ref=source_account_ref, changed=changed, keys=keys
+            )
     mskus = [value["msku"] for value in values]
     stale = delete(FinShippingDetailItem).where(
         FinShippingDetailItem.source_account_ref == source_account_ref,

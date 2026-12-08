@@ -26,6 +26,7 @@ from app.modules.integration_sync.fin_shipping_catalog import (
     FIN_WMS_OUTBOUND_SYNC_SPEC,
     FinShippingSyncInterfaceSpec,
 )
+from app.modules.integration_sync.handlers import lingxing_fin_shipping_sync as shipping_module
 from app.modules.integration_sync.handlers.lingxing_fin_shipping_sync import (
     LingxingFinShippingDetailSyncHandler,
     LingxingFinShippingListSyncHandler,
@@ -956,12 +957,17 @@ def test_wms_sync_reports_only_changed_rows_as_affected(session: Session) -> Non
     client = FakeLingxing()
     client.wms_pages[(STORE_A, 1)] = wms_body([wms_row("WO1"), wms_row("WO2")])
     first = wms_result(session, interface, client)
-    # 新出库单：明细 MSKU（归一成小写）和平台订单号都记上
-    assert first.affected.mskus == {(STORE_A, "syn-001")}
+    # 新出库单：只记平台订单号（重算修复 P0-02：不再按 MSKU 记）
+    assert first.affected.mskus == set()
     assert first.affected.orders == {(STORE_A, "PWO1"), (STORE_A, "PWO2")}
     # 内容没变再同步一次：一个键都没有
     second = wms_result(session, interface, client)
     assert second.affected.is_empty()
+    # 只改计算不读的字段（创建时间、买家备注、明细里的库存成本）：也一个键都没有（P0-01）
+    noisy = {**wms_row("WO1"), "create_at": "2026-11-12 11:00:00", "order_buyer_notes": "x"}
+    noisy["product_info"] = [{**noisy["product_info"][0], "stock_cost": "13.00", "sku": "SYN-X"}]
+    client.wms_pages[(STORE_A, 1)] = wms_body([noisy, wms_row("WO2")])
+    assert wms_result(session, interface, client).affected.is_empty()
     # 只改 WO2 的运费：只记 WO2
     client.wms_pages[(STORE_A, 1)] = wms_body([wms_row("WO1"), wms_row("WO2", fee="9.90")])
     third = wms_result(session, interface, client)
@@ -980,10 +986,20 @@ def test_partial_store_failure_keeps_affected_keys_of_the_successful_store(
     result = wms_result(session, interface, client)
     assert (result.status, result.stores_failed) == ("failed", 1)
     assert result.affected.orders == {(STORE_B, "PWOB1")}
-    assert result.affected.mskus == {(STORE_B, "syn-001")}
+    assert result.affected.mskus == set()
 
 
-def test_detail_sync_reports_changed_and_removed_mskus(session: Session) -> None:
+def test_detail_sync_reports_changed_and_removed_mskus(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重算修复 P0-01 / P0-02：明细只比计算读的列；变了、新增、删掉的 (发货单, MSKU) 交给
+    add_shipment_orders 按流水换成订单号（这里只看交过去的范围）。"""
+    sent: list[set[tuple[str, str | None]]] = []
+
+    def capture(_session: Session, *, source_account_ref: str, changed: Any, keys: Any) -> None:
+        sent.append(set(changed))
+
+    monkeypatch.setattr(shipping_module, "add_shipment_orders", capture)
     add_stores(session)
     seed_shipping_list(session, "SP2026T0001")
     interface = governed(session, FIN_SHIPPING_DETAIL_SYNC_SPEC)
@@ -992,9 +1008,9 @@ def test_detail_sync_reports_changed_and_removed_mskus(session: Session) -> None
     run = queued_run(session, interface)
     run.status = "running"
     handler = LingxingFinShippingDetailSyncHandler(session, client=client, now=lambda: NOW)
-    first = handler.execute(run, interface)
-    assert first.affected.mskus == {(STORE_A, "syn-001"), (STORE_A, "syn-002")}
-    # 同一张单再拉一次：SYN-001 价格变了，SYN-002 不在了 → 两个都记
+    handler.execute(run, interface)
+    assert sent == [{("SP2026T0001", "SYN-001"), ("SP2026T0001", "SYN-002")}]
+    # 同一张单再拉一次：SYN-001 价格变了，SYN-002 不在了 → 两个都交
     client.details["SP2026T0001"] = detail_body([detail_item("SYN-001", purchase="3.50")])
     session.execute(
         update(FinShippingList)
@@ -1004,8 +1020,9 @@ def test_detail_sync_reports_changed_and_removed_mskus(session: Session) -> None
     run = queued_run(session, interface)
     run.status = "running"
     handler = LingxingFinShippingDetailSyncHandler(session, client=client, now=lambda: NOW)
-    second = handler.execute(run, interface)
-    assert second.affected.mskus == {(STORE_A, "syn-001"), (STORE_A, "syn-002")}
+    handler.execute(run, interface)
+    assert sent[1] == {("SP2026T0001", "SYN-001"), ("SP2026T0001", "SYN-002")}
+    assert len(sent) == 2
 
 
 def stub_fin_handler(interface: IntegrationInterface, result: FinSyncResult) -> type:

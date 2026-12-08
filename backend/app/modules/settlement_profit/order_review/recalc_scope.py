@@ -1,8 +1,12 @@
 """订单审核：成本数据同步之后，算出真正受影响的 (店铺, 账期)，只重算这些期（#377 终审）。
 
-同步处理器只记"内容真的变了"的行（新行、行 hash 变了、被删掉的行），按两种键记：
-- (店铺, MSKU)：发货单明细、成本计价流水、出库单明细里的 MSKU；发货单抬头按它当前的明细取 MSKU。
-- (店铺, 平台订单号)：成本计价流水的订单号、出库单的平台订单号（自发货订单行按订单号找出库单）。
+同步处理器只记"计算读的列真的变了"的行（新行、计算列变了、被删掉的行；重算修复 P0-01，
+列清单见 calc_inputs），一律按 (店铺, 平台订单号) 记键（重算修复 P0-02）：
+- 成本计价流水：变了的出库方向行的订单号；
+- 发货单明细 / 抬头：当前流水里成本来源 = 这张发货单（明细还要 MSKU 对上）的订单号；
+  没有流水用到它，就没有订单行用到它，不用重算（add_shipment_orders）；
+- 出库单：新旧两份的平台订单号（自发货订单行按订单号找出库单）。
+(店铺, MSKU) 键仍保留给页面 / 人工用，同步不再按 MSKU 记。
 店铺为空（成本计价流水没认出店铺）= 任何店铺。MSKU 比较一律 lower(btrim())，
 和 Listing 匹配口径一致。两种键都拿不到的行记进 unresolved：不投递、不退回全量，
 由执行层记日志和运行事件，财务在页面「重算」补。
@@ -19,8 +23,10 @@ from sqlalchemy.orm import Session
 
 from app.modules.settlement_profit.models import SettlementOrderLine
 from app.modules.walmart_bills.models import WalmartBillLine
+from app.modules.warehouse_wfs.inventory_flow_models import WfsCostValuationFlowOds
 
 CHUNK = 500
+SHIPMENT_PREFIX = "shipment:"  # 同 rules.SHIPMENT_PREFIX：流水成本来源里的发货单
 
 
 def norm_msku(value: object) -> str | None:
@@ -94,6 +100,54 @@ class AffectedKeys:
 def _chunks(values: Sequence[Any]) -> Iterable[Sequence[Any]]:
     for start in range(0, len(values), CHUNK):
         yield values[start : start + CHUNK]
+
+
+def add_shipment_orders(
+    session: Session,
+    *,
+    source_account_ref: str,
+    changed: Iterable[tuple[str, str | None]],
+    keys: AffectedKeys,
+) -> None:
+    """发货单明细 / 抬头变了 → 记当前流水里用到它的订单（重算修复 P0-02）。
+
+    changed：(发货单号, MSKU)；MSKU 为 None 表示整张单（抬头变了，所有 MSKU 都算）。
+    计算只经流水「成本来源 = shipment:发货单号」读发货单，所以只看现行的出库方向、带订单号的流水；
+    明细还要 MSKU 对上（忽略大小写和首尾空格）。没有流水用到的发货单不记任何键。
+    """
+    wanted: dict[str, set[str] | None] = {}
+    for code, msku in changed:
+        if not code:
+            continue
+        if msku is None:
+            wanted[code] = None
+        elif code not in wanted:
+            wanted[code] = {m for m in [norm_msku(msku)] if m}
+        elif wanted[code] is not None:
+            normalized = norm_msku(msku)
+            if normalized:
+                wanted[code].add(normalized)  # type: ignore[union-attr]
+    if not wanted:
+        return
+    flow = WfsCostValuationFlowOds
+    source = func.btrim(flow.cost_source)
+    for part in _chunks(sorted(wanted)):
+        rows = session.execute(
+            select(flow.store_id, flow.order_number, flow.msku, source).where(
+                flow.source_account_ref == source_account_ref,
+                flow.is_current.is_(True),
+                flow.quantity < 0,
+                flow.order_number.is_not(None),
+                source.in_([SHIPMENT_PREFIX + code for code in part]),
+            )
+        ).all()
+        for store_id, order_number, msku, cost_source in rows:
+            code = cost_source[len(SHIPMENT_PREFIX) :]
+            if code not in wanted:
+                continue
+            mskus = wanted[code]
+            if mskus is None or norm_msku(msku) in mskus:
+                keys.add(store_id, orders=[order_number])
 
 
 def _customer_orders_of_po(

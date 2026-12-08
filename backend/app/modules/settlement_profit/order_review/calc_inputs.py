@@ -50,3 +50,36 @@ BILL_CALC_COLUMNS: Final[tuple[str, ...]] = (
     "partner_item_id",
     "fulfillment_type",
 )
+
+# 发货单明细：`DbLookups.shipment_detail` 按 (发货单号, MSKU) 取，读下面这些列。
+SHIPPING_DETAIL_CALC_COLUMNS: Final[tuple[str, ...]] = (
+    "purchase_price",
+    "head_stock_price",
+    "per_firstlet_cost",
+    "per_tax",
+    "wfs_stock_price",
+    "currency_code",
+    "logistics_way",
+)
+
+# 发货单抬头：`DbLookups.shipment_header` 只读物流商（判 WFS 承运），时间、状态等不读。
+SHIPPING_LIST_CALC_COLUMNS: Final[tuple[str, ...]] = (
+    "logistics_provider_id",
+    "logistics_provider_name",
+)
+
+# 销售出库单：`DbLookups.outbound_orders` 按 (店铺, 平台订单号) 取、按出库时间排序，读下面这些列；
+# items 只读 `calc._outbound_item` 用到的键。
+OUTBOUND_CALC_COLUMNS: Final[tuple[str, ...]] = (
+    "platform_order_no",
+    "order_status",
+    "logistics_fee",
+    "currency_code",
+    "outbound_at",
+)
+OUTBOUND_ITEM_CALC_KEYS: Final[tuple[str, ...]] = (
+    "seller_sku",
+    "count",
+    "apportion_freight",
+    "logistics_freight_currency_code",
+)
