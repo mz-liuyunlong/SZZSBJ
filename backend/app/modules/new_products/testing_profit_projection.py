@@ -162,7 +162,7 @@ def lock_closed_row(
     row["evaluation"]["observation_state"] = "frozen"
     row["system_recommendation"] = {
         "value": "Closed",
-        "reasons": ["Successful or failed testing is permanently frozen"],
+        "reasons": ["Current confirmed testing result is frozen until an authorized correction"],
     }
 
 

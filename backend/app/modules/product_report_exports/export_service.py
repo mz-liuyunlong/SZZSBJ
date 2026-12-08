@@ -24,7 +24,8 @@ class TrackingFilters(Strict):
     keyword: str = Field(default="", max_length=255)
     owners: str = Field(default="", max_length=4000)
     grades: str = Field(default="", max_length=128)
-    outcome: Literal["all", "success", "observe", "optimize", "failure", "undecided"] = "all"
+    outcome: Literal["all", "success", "failure", "undecided"] = "all"
+    archive_status: Literal["active", "archived"] = "active"
     period: Literal[30, 60, 180] = 30
     drill_kind: Literal[
         "", "all", "owner", "grade", "category", "secondary", "observation", "item"
@@ -33,6 +34,10 @@ class TrackingFilters(Strict):
     parent_category: str = Field(default="", max_length=512)
     start_date: date | None = None
     end_date: date | None = None
+    sort_by: Literal[
+        "default", "initial_grade", "wfs_inventory", "listing_days", "tracking_start"
+    ] = "default"
+    sort_order: Literal["asc", "desc"] = "asc"
 
 
 class SkuFilters(Strict):

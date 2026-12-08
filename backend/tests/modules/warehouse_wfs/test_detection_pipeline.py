@@ -36,7 +36,7 @@ def settlement_rows():
             "storeName": NAME,
             "storeId": STORE,
             "platformCode": "10008",
-            "transactionTypes": 0,
+            "transactionTypeS": 0,
             "currencyCode": "USD",
             "msku": MSKU,
             "platformOrderNo": f"order-{n}",
@@ -50,6 +50,7 @@ def settlement_rows():
                 "rowIndex": 1,
                 "salesNum": 5,
                 "platformLogisticsAmount": 0,
+                "wfsShipmentFee": 0,
             }
         )
         rows.append(
@@ -57,7 +58,8 @@ def settlement_rows():
                 **common,
                 "rowIndex": 2,
                 "salesNum": 0,
-                "platformLogisticsAmount": "-34.75",
+                "platformLogisticsAmount": 0,
+                "wfsShipmentFee": "-34.75",
             }
         )
 

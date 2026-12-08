@@ -20,16 +20,23 @@ describe("tracking review reason", () => {
   });
 });
 
-// NP_TRACKING_INDEPENDENT_RESULT_V1
-it("allows all four outcomes to save independently of purchase", () => {
-  expect(source).toContain('!reviewReadOnly && ["打品成功","继续观察","需要优化","打品失败"].includes(trackingChosenResult)');
+// NP_TRACKING_INDEPENDENT_RESULT_V2
+it("allows both final outcomes to save independently of purchase and permits unarchived results to be edited", () => {
+  expect(source).toContain('!reviewReadOnly && ["打品成功","打品失败"].includes(trackingChosenResult)');
+  expect(source).toContain('{label:"打品成功", value:"打品成功"}');
+  expect(source).toContain('{label:"打品失败", value:"打品失败"}');
+  expect(source).not.toContain('{label:"继续观察", value:"继续观察"}');
+  expect(source).not.toContain('{label:"需要优化", value:"需要优化"}');
   expect(source).toContain('打品成功已确认，本次未申请采购');
   expect(source).not.toContain('打品结果已保存，请填写采购数量及备注');
   expect(source).toContain('const [applyPurchase,setApplyPurchase]=useState(false)');
   expect(source).toContain('同时提交采购申请');
   expect(source).toContain('确认结果并申请采购');
   expect(source).toContain('提交采购申请');
-  expect(source).toContain('成功或失败已锁定，不能修改');
+  expect(source).toContain('const reviewReadOnly = !p?.backend || Boolean(p.backend.trackingArchive?.archived);');
+  expect(source).toContain('已归档，恢复后可修改');
+  expect(source).toContain('修改打品结果');
+  expect(source).not.toContain('成功或失败已锁定，不能修改');
 });
 
 it("treats a refresh error after a saved result as a refresh failure", () => {

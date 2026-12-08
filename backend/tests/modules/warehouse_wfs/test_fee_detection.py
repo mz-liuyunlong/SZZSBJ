@@ -18,6 +18,7 @@ def make_row(
     fee="0",
     date="2026-10-01",
     line="line-1",
+    platform_fee=None,
 ):
     return SettlementFeeRow(
         source_account_ref="account-a",
@@ -25,7 +26,8 @@ def make_row(
         msku="TEST-SKU",
         platform_order_no=order,
         sales_num=Decimal(qty),
-        platform_logistics_amount=Decimal(fee),
+        platform_logistics_amount=Decimal(fee if platform_fee is None else platform_fee),
+        wfs_shipment_fee_amount=Decimal(fee),
         settlement_date=date,
         source_line_ref=line,
     )
@@ -41,6 +43,11 @@ def test_order_fee_row_pairs_with_sales_row():
     assert result[0].unit_fee == Decimal("4.65")
     assert result[0].sample_units == Decimal("10")
     assert result[0].fee_orders == 1
+
+
+def test_wfs_shipment_fee_is_authoritative_over_generic_platform_logistics():
+    result = resolve_wfs_fees([make_row(qty="10", fee="-46.50", platform_fee="-999.00")])[0]
+    assert result.unit_fee == Decimal("4.65")
 
 
 def test_insufficient_units_returns_none():

@@ -20,6 +20,7 @@ class SettlementFeeRow:
     platform_order_no: str
     sales_num: Decimal
     platform_logistics_amount: Decimal
+    wfs_shipment_fee_amount: Decimal
     settlement_date: str
     source_line_ref: str
     fee_scope_status: str = "unverified"
@@ -143,7 +144,7 @@ def resolve_wfs_fees(
                 Decimal("0"),
             )
             amount = sum(
-                (row.platform_logistics_amount for row in order_rows),
+                (row.wfs_shipment_fee_amount for row in order_rows),
                 Decimal("0"),
             )
 
