@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import select
 
+from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_schemas import Strict
 from app.modules.pmc_wfs.creation_models import WfsCreation, WfsCreationTicket
 from app.modules.pmc_wfs.pending import PendingFilter, PendingReader, PendingRow
@@ -67,7 +68,8 @@ class TicketRow(Strict):
     shipments: list[ShipmentRead] = Field(default_factory=list)
     expected_delivery_at: str | None = None
     created_at: datetime
-    created_by: str  # 点「确认创建」的人
+    created_by: str  # 点「确认创建」的人（账号编号）
+    created_by_name: str | None = None  # 显示用姓名（Rocky 2026-11-05：页面显示姓名）
 
 
 class BoardRow(Strict):
@@ -144,7 +146,7 @@ def ticket_status(ticket) -> RowStatus:
     return "submitting"
 
 
-def ticket_row(op, ticket) -> TicketRow:
+def ticket_row(op, ticket, names: dict[str, str] | None = None) -> TicketRow:
     ranges = ticket.allocation.get("ranges", [])
     order = op.snapshot.get("order") or {}
     shipments = ticket.result.get("shipments", {})
@@ -180,6 +182,7 @@ def ticket_row(op, ticket) -> TicketRow:
         expected_delivery_at=op.snapshot.get("expected_delivery_at"),
         created_at=op.created_at,
         created_by=op.actor_uid,
+        created_by_name=(names or {}).get(op.actor_uid, op.actor_uid),
     )
 
 
@@ -267,9 +270,11 @@ class CreationRows:
 
     def _shipments(self, query: RowQuery) -> list[BoardRow]:
         rows = []
-        for op, ticket in self._pairs(query):
+        pairs = self._pairs(query)
+        names = user_names(self.s, (op.actor_uid for op, _ticket in pairs))
+        for op, ticket in pairs:
             status = ticket_status(ticket)
-            info = ticket_row(op, ticket)
+            info = ticket_row(op, ticket, names)
             order = op.snapshot.get("order") or {}
             detail = None
             if status == "submitting":

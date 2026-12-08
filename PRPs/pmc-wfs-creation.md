@@ -44,7 +44,7 @@
 
 ## 5b. C2a 数据与接口（只读）
 
-见 `docs/api/pmc-wfs-pending-creation-api.md`。四张表一次建好（C2b 只写不改结构）；权限 `page:pmc:wfs-pending-packing:view`、`action:pmc:wfs-pending-packing:create`（high），只登记不授权。列表只读，「创建 WFS 货件」按钮 C2b 上线前置灰写原因。国内仓改箱类操作遇到已占箱子返回 409 `WFS_BOXES_OCCUPIED`。回滚：四张表任一有数据就拒绝回退到 0113。
+见 `docs/api/pmc-wfs-pending-creation-api.md`。四张表一次建好（C2b 只写不改结构）；权限 `page:pmc:wfs-pending-packing:view`、`action:pmc:wfs-pending-packing:create`（high），只登记不授权。列表只读，「创建 WFS 货件」按钮 C2b 上线前置灰写原因。国内仓改箱类操作遇到已占箱子返回 409 `WFS_BOXES_OCCUPIED`。起算日 `WFS_PENDING_FROM`（默认 2026-12-08）：打包完成早于这天的历史单不列入、不补建（Rocky 2026-12-08 定）；被挡住的单满 3 天也标红（Rocky 2026-12-08 定）。回滚：四张表任一有数据就拒绝回退到 0113。
 
 ## 6. 验证
 

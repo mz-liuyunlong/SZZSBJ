@@ -16,6 +16,8 @@ export interface PendingRow {
   total_boxes: number; occupied_boxes: number; available_boxes: number; available_units: number;
   /** 打包完成到今天的天数（北京时间）；overdue = 满 3 天还有箱子没建货件。 */
   packed_days: number | null; overdue: boolean;
+  /** 点打包完成的人（姓名）。 */
+  completed_by_name: string | null;
 }
 export interface TicketRow {
   operation_id: string; order_id: string; ticket_id: string; number: number;
@@ -23,7 +25,7 @@ export interface TicketRow {
   pks: string[]; skus: string[]; store_id: string | null; store_name: string | null;
   source_account_ref: string; boxes: number; units: number;
   error_code: string | null; error_message: string | null;
-  expected_delivery_at: string | null; created_at: string; created_by: string;
+  expected_delivery_at: string | null; created_at: string; created_by: string; created_by_name: string | null;
 }
 export interface BoardRow {
   key: string; kind: "pending" | "shipment"; status: RowStatus; status_label: string;
@@ -37,6 +39,8 @@ export type BoardCounts = Record<RowStatus, number> & { overdue: number };
 export interface BoardRowList { items: BoardRow[]; total: number; counts: BoardCounts }
 export interface BoardMeta {
   creation_enabled: boolean; creation_reason: string; can_create: boolean; can_view_store_settings: boolean;
+  /** 起算日：打包完成早于这天的历史单不列入（YYYY-MM-DD）。 */
+  pending_from: string;
 }
 export interface BoardFilters {
   store_id?: string; keyword: string; only_test: boolean; statuses: RowStatus[];

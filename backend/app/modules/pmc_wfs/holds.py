@@ -21,6 +21,9 @@ def domestic_packing_lock_key(source_account_ref: str) -> str:
     ``f"{source_account_ref}\\0{warehouse_id}"``. WFS creation takes the same lock so a
     creation never interleaves with a domestic change to the same account's boxes. Do not
     change the format without changing the domestic side in the same commit.
+
+    Pass the returned string to ``PackingService.lock`` (``base.lock(...)``), which turns it
+    into the ``pg_advisory_xact_lock`` integer; never hash it yourself.
     """
     return f"{source_account_ref}\0{DOMESTIC_PACKING_WAREHOUSE_ID}"
 

@@ -67,7 +67,7 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
         <div className="wfs-create__title-row">
           <div>
             <h1>待创建货件</h1>
-            <Typography.Text type="secondary">国内仓打包完成 → 选择发货箱数 → 确认创建（直接提交 Walmart）→ 已创建未发货。</Typography.Text>
+            <Typography.Text type="secondary">国内仓打包完成 → 选择发货箱数 → 确认创建（直接提交 Walmart）→ 已创建未发货。{meta?.pending_from ? ` 只列 ${meta.pending_from} 及以后打包完成的单。` : ""}</Typography.Text>
           </div>
           <Space size={8} wrap>
             <Button disabled={list.isFetching} onClick={() => void refresh()}>刷新</Button>

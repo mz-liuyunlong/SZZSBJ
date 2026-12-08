@@ -41,8 +41,8 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
     { title: "Item ID / GTIN", width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
     { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
     { title: "打包完成 / 确认创建", width: 230, render: (_, r) => {
-      if (r.pending) return <span>{r.pending.order.box_set?.completed_by ?? "—"}<span className="wfs-create__sub">打包完成 {time(r.pending.order.box_set?.completed_at)}</span></span>;
-      return r.ticket ? <span>{r.ticket.created_by}<span className="wfs-create__sub">确认创建 {time(r.ticket.created_at)}</span></span> : "—";
+      if (r.pending) return <span>{r.pending.completed_by_name ?? r.pending.order.box_set?.completed_by ?? "—"}<span className="wfs-create__sub">打包完成 {time(r.pending.order.box_set?.completed_at)}</span></span>;
+      return r.ticket ? <span>{r.ticket.created_by_name ?? r.ticket.created_by}<span className="wfs-create__sub">确认创建 {time(r.ticket.created_at)}</span></span> : "—";
     } },
   ];
   return <ReportTableShell label="待创建货件表格" className="wfs-create__table-shell">

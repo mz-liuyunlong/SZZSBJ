@@ -6,7 +6,7 @@ Accounts, stores and packing orders are synthetic (``seed`` of the packing-fee t
 """
 
 import importlib.util
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -208,6 +208,18 @@ def test_other_accounts_and_stores_are_not_listed(db):
     assert CreationRows(inside).list(RowQuery()).total == 1
 
 
+def test_orders_packed_before_the_start_date_are_not_listed(db):
+    account, order, box, _lines = seed(db)
+    packed = datetime(2026, 12, 7, 15, 30, tzinfo=UTC)  # 北京 2026-12-07 23:30
+    db.get(PackingBoxSet, box.id).completed_at = packed
+    db.flush()
+    scope = frozenset({account})
+    on_the_day = PendingReader(db, scope, None, pending_from=date(2026, 12, 7))
+    assert CreationRows(on_the_day).list(RowQuery()).total == 1
+    later = PendingReader(db, scope, None, pending_from=date(2026, 12, 8))
+    assert CreationRows(later).list(RowQuery()).total == 0
+
+
 def test_packed_three_days_ago_is_flagged_overdue(db):
     account, order, box, _lines = seed(db)
     reader = PendingReader(db, frozenset({account}), None)
@@ -244,6 +256,7 @@ def test_domestic_box_changes_are_refused_once_boxes_are_held(db):
 def test_routes_need_the_page_permission(db, monkeypatch):
     account, order, _box, _lines = seed(db)
     monkeypatch.setattr(pending_router, "store_scope", lambda session, actor: None)
+    monkeypatch.setattr(pending_router, "pending_from", lambda: date(2026, 1, 1))
     app = create_app()
     app.dependency_overrides[get_db_session] = lambda: db
     app.dependency_overrides[require_source_account_scope] = lambda: frozenset({account})
@@ -261,6 +274,7 @@ def test_routes_need_the_page_permission(db, monkeypatch):
         assert body["meta"]["creation_enabled"] is False
         assert body["meta"]["can_create"] is False
         assert body["meta"]["can_view_store_settings"] is False
+        assert body["meta"]["pending_from"] == "2026-01-01"
         assert client.get(prefix + "/options").status_code == 200
         actor["value"] = Principal(
             user_id="1", permissions=frozenset({VIEW_PERMISSION, CREATE_PERMISSION})
@@ -271,6 +285,7 @@ def test_routes_need_the_page_permission(db, monkeypatch):
 def test_rows_reject_unknown_query_values(db, monkeypatch):
     account, *_ = seed(db)
     monkeypatch.setattr(pending_router, "store_scope", lambda session, actor: None)
+    monkeypatch.setattr(pending_router, "pending_from", lambda: date(2026, 1, 1))
     app = create_app()
     app.dependency_overrides[get_db_session] = lambda: db
     app.dependency_overrides[require_source_account_scope] = lambda: frozenset({account})

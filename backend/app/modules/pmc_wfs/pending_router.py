@@ -3,6 +3,7 @@
 确认创建 / 回查 / 箱唛（写 Walmart）在 C2b 加到同一个前缀下。
 """
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
+from app.core.config import get_settings
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
@@ -38,8 +40,13 @@ Read = Annotated[Principal, Depends(require_permission(VIEW_PERMISSION))]
 ERRORS = {code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422, 500)}
 
 
+def pending_from() -> date:
+    """打包完成早于这天的历史单不列入待创建（``WFS_PENDING_FROM``，Rocky 2026-12-08）。"""
+    return get_settings().wfs_pending_from
+
+
 def reader(session: DB, accounts: Accounts, actor: Read) -> PendingReader:
-    return PendingReader(session, accounts, store_scope(session, actor))
+    return PendingReader(session, accounts, store_scope(session, actor), pending_from())
 
 
 Reader = Annotated[PendingReader, Depends(reader)]
@@ -56,6 +63,7 @@ def _response(request: Request, data, actor: Principal):
             "creation_reason": CREATION_NOT_READY,
             "can_create": has_permission(actor, CREATE_PERMISSION),
             "can_view_store_settings": has_permission(actor, STORE_SETTINGS_VIEW),
+            "pending_from": pending_from().isoformat(),
         },
     )
 

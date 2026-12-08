@@ -5,7 +5,10 @@
 * 来源只有国内仓：惠州仓（16168）已审批、已点打包完成的打包单；箱子来自国内仓装箱。
 * 已占用的箱子 = ``ops_wfs_box_holds`` 里的行（本地版还看旧草稿表，旧草稿不搬，Rocky 2026-12-08）。
 * 不能建的原因：没点打包完成、缺店铺 / ItemID / MSKU、GTIN 不是 14 位数字、没有箱子。
-* 打包完成满 ``PENDING_OVERDUE_DAYS`` 天还有箱子没建货件 → 标红（Rocky 2026-11-02，先固定 3 天）。
+* 打包完成满 ``PENDING_OVERDUE_DAYS`` 天还有箱子没建货件 → 标红（Rocky 2026-11-02，先固定
+  3 天；被挡住的单也算，Rocky 2026-12-08）。
+* 起算日 ``pending_from``（配置 ``WFS_PENDING_FROM``）：打包完成日期早于它的历史单不列入
+  （Rocky 2026-12-08）。
 只读，不调领星、不调 Walmart。
 """
 
@@ -20,6 +23,7 @@ from sqlalchemy import String, cast, func, or_, select
 from app.modules.data_pages.models import LingxingStoreDimension as Store
 from app.modules.pmc_domestic.packing_models import PackingOrder
 from app.modules.pmc_domestic.packing_service import missing
+from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_models import PackingBoxSet
 from app.modules.pmc_domestic.warehouse_schemas import Strict, WarehouseOrderRead
 from app.modules.pmc_domestic.warehouse_service import WarehouseService
@@ -58,6 +62,7 @@ class PendingRow(Strict):
     available_units: int = 0
     packed_days: int | None = None
     overdue: bool = False
+    completed_by_name: str | None = None  # 点打包完成的人，显示姓名
 
 
 class StoreOption(Strict):
@@ -82,8 +87,15 @@ def _escape(word: str) -> str:
 
 
 class PendingReader:
-    def __init__(self, session, accounts: frozenset[str], stores: frozenset[str] | None):
+    def __init__(
+        self,
+        session,
+        accounts: frozenset[str],
+        stores: frozenset[str] | None,
+        pending_from: date | None = None,
+    ):
         self.session, self.accounts, self.stores = session, accounts, stores
+        self.pending_from = pending_from
         self.warehouse = WarehouseService(session)
 
     def query(self, q: PendingFilter):
@@ -104,6 +116,8 @@ class PendingReader:
         if q.only_test:
             stmt = stmt.where(PackingOrder.business_test.is_(True))
         day = func.date(func.timezone("Asia/Shanghai", PackingBoxSet.completed_at))
+        if self.pending_from is not None:
+            stmt = stmt.where(day >= self.pending_from)
         if q.completed_from is not None:
             stmt = stmt.where(day >= q.completed_from)
         if q.completed_to is not None:
@@ -146,7 +160,9 @@ class PendingReader:
             held[hold.box_line_id].add(hold.box_ordinal)
         today = datetime.now(BUSINESS_TZ).date()
         result = []
-        for raw, order in zip(orders, self.warehouse.read_rows(orders), strict=True):
+        read = self.warehouse.read_rows(orders)
+        names = user_names(self.session, (o.box_set.completed_by for o in read if o.box_set))
+        for raw, order in zip(orders, read, strict=True):
             box = order.box_set
             reasons = []
             if not box or not box.completed_at:
@@ -180,6 +196,11 @@ class PendingReader:
                     ),
                     packed_days=days,
                     overdue=days is not None and days >= PENDING_OVERDUE_DAYS and unplaced > 0,
+                    completed_by_name=(
+                        names.get(box.completed_by, box.completed_by)
+                        if box and box.completed_by
+                        else None
+                    ),
                 )
             )
         return result

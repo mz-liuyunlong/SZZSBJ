@@ -13,11 +13,17 @@
 | GET | `/rows` | 一行 = 一个打包单 × 一个货件。待创建行：惠州仓（16168）已审批、已点打包完成、还有箱子没被货件占用的打包单（被挡住的也列出并写明原因）；货件行：`ops_wfs_creation_tickets` 每票一行，建成后每个货件一行。参数：`store_id`、`keyword`（PK / SKU / ItemID / GTIN / MSKU / 单号 / 货件号）、`only_test`、`completed_from` / `completed_to`（北京日期）、`statuses`（可重复：`pending` / `submitting` / `failed` / `created`）、`only_overdue`、`page`、`page_size`（≤200）。返回 `items`、`total`、`counts`（四种状态 + `overdue`）。 |
 | GET | `/options` | 店铺下拉（`dim_lingxing_stores`）和标红天数 `overdue_days`（固定 3）。 |
 
-两个端点的 `meta`：`creation_enabled`（C2a 固定 `false`）、`creation_reason`（按钮置灰原因）、`can_create`、`can_view_store_settings`（决定是否显示「WFS 店铺设置」按钮）。
+## 起算日（Rocky 2026-12-08）
+
+只列打包完成（北京日期）不早于起算日的打包单；更早的历史单不列入、不在系统里补建。起算日由服务器环境变量 `WFS_PENDING_FROM`（YYYY-MM-DD）设置，默认 2026-12-08（国内仓 D1～D4 生产上线当天）。因此生产首日页面只会出现 12-08 及以后在新系统里点了打包完成的单；在那之前仓库还用老办法装箱，生产库里没有这样的历史单。本机预览可把起算日调早以看演示数据。
+
+两个端点的 `meta`：`creation_enabled`（C2a 固定 `false`）、`creation_reason`（按钮置灰原因）、`can_create`、`can_view_store_settings`（决定是否显示「WFS 店铺设置」按钮）、`pending_from`（起算日）。
 
 ## 标红
 
-打包完成（北京日期）到今天满 3 天、还有箱子没建货件的待创建行 `pending.overdue = true`，页面标红「打包完成 N 天未建货件」。天数固定，不做设置页（Rocky 2026-12-08）。
+打包完成（北京日期）到今天满 3 天、还有箱子没建货件的待创建行 `pending.overdue = true`（被挡住的单也算，Rocky 2026-12-08），页面标红「打包完成 N 天未建货件」。天数固定，不做设置页（Rocky 2026-12-08）。
+
+打包完成人、确认创建人都显示姓名（`completed_by_name`、`created_by_name`，取 `app_users`）。
 
 ## 国内仓联动
 

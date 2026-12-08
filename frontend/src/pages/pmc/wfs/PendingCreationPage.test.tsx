@@ -19,7 +19,7 @@ afterEach(() => { cleanup(); vi.mocked(backendRequest).mockReset(); });
 const page = { key: "pmc_wfs_pending_packing", title: "待创建货件", path: "/pmc/wfs/pending-packing" } as unknown as NavigationPage;
 const meta = (overrides: Partial<BoardMeta> = {}): BoardMeta => ({
   creation_enabled: false, creation_reason: "建 WFS 货件的功能还没开放（下一步上线），现在只能查看待创建的打包单",
-  can_create: false, can_view_store_settings: false, ...overrides,
+  can_create: false, can_view_store_settings: false, pending_from: "2026-11-01", ...overrides,
 });
 const pendingRow = (overdue: boolean): BoardRow => ({
   key: `pending:${overdue ? "o2" : "o1"}`, kind: "pending", status: "pending", status_label: "待创建", detail: "可建 2 箱 / 10 件",
@@ -27,9 +27,10 @@ const pendingRow = (overdue: boolean): BoardRow => ({
   store_id: overdue ? "9900000001" : "9900000002", store_name: overdue ? "测试店 A" : "测试店 B", sku: "TEST-SKU", product_name: "测试商品", item_id: "123456", gtin: "00000000000001",
   business_test: true, ticket: null, shipment_id: null, fc: null, label_state: null,
   pending: {
-    order: { box_set: { completed_by: "仓库测试", completed_at: "2026-12-04T03:00:00Z" } } as never,
+    order: { box_set: { completed_by: "7", completed_at: "2026-12-04T03:00:00Z" } } as never,
     business_test: true, occupied_line_ids: [], available_line_ids: ["l1"], blocked_reasons: [],
     total_boxes: 2, occupied_boxes: 0, available_boxes: 2, available_units: 10, packed_days: overdue ? 4 : 1, overdue,
+    completed_by_name: "仓库测试",
   },
 });
 const list = (): BoardRowList => ({
@@ -67,6 +68,8 @@ test("lists rows read-only, flags orders packed 3+ days ago, hides create and se
   expect(within(rows[0]).getByText("打包完成 4 天未建货件")).toBeInTheDocument();
   expect(within(rows[1]).queryByText(/天未建货件/)).not.toBeInTheDocument();
   expect(screen.getByText("超 3 天未建")).toBeInTheDocument();
+  expect(screen.getByText(/只列 2026-11-01 及以后打包完成的单/)).toBeInTheDocument();
+  expect(within(rows[0]).getByText("仓库测试")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "创建 WFS 货件" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /WFS 店铺设置/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: /选择/ })).not.toBeInTheDocument();
