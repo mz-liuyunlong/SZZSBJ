@@ -520,10 +520,15 @@ class ListingEvaluationPreviewService:
         ):
             missing.append("ADS_COST_PUBLICATION_PROOF_MISSING")
             missing.append("ZERO_SALES_DAY_COMPLETENESS_UNVERIFIED")
-            missing.extend(financial_window_issues(
-                sales, cutoff=cutoff, medium_days=config.medium_days,
-                attested=_day_is_attested, all_stores_ad_totals=totals,
-            ))
+            missing.extend(
+                financial_window_issues(
+                    sales,
+                    cutoff=cutoff,
+                    medium_days=config.medium_days,
+                    attested=_day_is_attested,
+                    all_stores_ad_totals=totals,
+                )
+            )
         if stage is None and listing.lifecycle_status not in known_stages:
             missing.append("HISTORICAL_LIFECYCLE_APPROVAL_EVENTS_UNVERIFIED")
         if lifecycle_reason and stage is None:

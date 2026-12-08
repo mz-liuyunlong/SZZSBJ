@@ -119,7 +119,13 @@ def test_scheduler_waits_for_lifecycle_then_uses_independent_session(monkeypatch
     session = session_factory.return_value.__enter__.return_value
     rule = SimpleNamespace(version=2)
     run_id = uuid4()
-    run = SimpleNamespace(started_at=tasks.datetime.now(tasks.UTC), id=run_id, status="succeeded", cutoff_date_la=CUTOFF, rule_version=2)
+    run = SimpleNamespace(
+        started_at=tasks.datetime.now(tasks.UTC),
+        id=run_id,
+        status="succeeded",
+        cutoff_date_la=CUTOFF,
+        rule_version=2,
+    )
     gate = MagicMock(return_value=False)
     publisher = MagicMock()
     diagnostic = MagicMock()

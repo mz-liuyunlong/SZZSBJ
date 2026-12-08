@@ -56,9 +56,7 @@ def _lifecycle_ready(session, *, today, cutoff, version, before=None) -> bool:
         and row["status"] == "succeeded"
         and row["cutoff_date_la"] == cutoff
         and row["rule_version"] == version
-        and (before is None or (
-            row["finished_at"] is not None and row["finished_at"] <= before
-        ))
+        and (before is None or (row["finished_at"] is not None and row["finished_at"] <= before))
     )
 
 
@@ -169,8 +167,11 @@ def scheduler_tick() -> None:
                     # A succeeded diagnostic from before lifecycle completion is stale.
                     or run.started_at is None
                     or not _lifecycle_ready(
-                        session, today=local.date(), cutoff=cutoff,
-                        version=version, before=run.started_at,
+                        session,
+                        today=local.date(),
+                        cutoff=cutoff,
+                        version=version,
+                        before=run.started_at,
                     )
                     or not _has_automatic_publication_work(session, run_id)
                 ):

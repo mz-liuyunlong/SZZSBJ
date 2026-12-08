@@ -3,6 +3,7 @@
 Never manufacture financial rows, a zero-day, a source attestation, or a grade.
 Reasons describe observed evidence; absence of data does not establish zero.
 """
+
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date, timedelta
 from decimal import Decimal
@@ -10,7 +11,11 @@ from typing import Any
 
 
 def _money(value: object) -> bool:
-    return isinstance(value, (int, Decimal)) and not isinstance(value, bool) and Decimal(value).is_finite()
+    return (
+        isinstance(value, (int, Decimal))
+        and not isinstance(value, bool)
+        and Decimal(value).is_finite()
+    )
 
 
 def financial_day_issues(
@@ -29,13 +34,15 @@ def financial_day_issues(
         issues.append("GRADE_SALES_AMOUNT_MISSING_OR_INVALID")
     if not _money(profit):
         issues.append("GRADE_GROSS_PROFIT_MISSING_OR_INVALID")
-    if getattr(row, "cost_status", None) != "complete" or getattr(
-        row, "missing_cost_codes_json", None
-    ) != []:
+    if (
+        getattr(row, "cost_status", None) != "complete"
+        or getattr(row, "missing_cost_codes_json", None) != []
+    ):
         issues.append("GRADE_COST_INCOMPLETE")
-    if any(getattr(row, field, None) != "USD" for field in (
-        "sales_currency_code", "gross_profit_currency_code", "ad_spend_currency_code"
-    )):
+    if any(
+        getattr(row, field, None) != "USD"
+        for field in ("sales_currency_code", "gross_profit_currency_code", "ad_spend_currency_code")
+    ):
         issues.append("GRADE_CURRENCY_NOT_CONFIRMED_USD")
     if not _money(sp) or sp < 0:
         issues.append("GRADE_SP_AMOUNT_MISSING_OR_INVALID")
@@ -71,9 +78,9 @@ def financial_window_issues(
         if day in seen:
             issues.add("DUPLICATE_FINANCIAL_DATES")
         seen.add(day)
-        issues.update(financial_day_issues(
-            row, attested=attested, all_stores_ad_totals=all_stores_ad_totals
-        ))
+        issues.update(
+            financial_day_issues(row, attested=attested, all_stores_ad_totals=all_stores_ad_totals)
+        )
     if len(seen) < medium_days:
         issues.add("GRADE_FINANCIAL_DATES_MISSING")
     return tuple(sorted(issues))
