@@ -159,6 +159,7 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
+      ...(import.meta.env.DEV ? [page('products', 'walmart_products', 'Walmart产品', '/products/walmart-products', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending', viewPermissionKey: 'page:products:walmart-products:view' })] : []),
       page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
         status: 'testing', readOnly: true, migrationMode: 'native',
@@ -232,6 +233,13 @@ export const navigation: NavigationGroup[] = [
       page('warehouse', 'inventory_alert', '库存预警', '/warehouse/inventory-alert'),
       page('warehouse', 'wfs_fee_alert', 'WFS费用异常', '/warehouse/wfs-fee-alert'),
       page('warehouse', 'storage_fee', '仓储费', '/warehouse/storage-fee'),
+      // Local DEV-only preview; normal startup, no custom Vite plugin or extra environment variables.
+      ...(import.meta.env.DEV ? [
+        page('warehouse', 'walmart_storage_fee', 'Walmart仓储费', '/warehouse/walmart-storage-fee', {
+          status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending',
+          viewPermissionKey: 'page:warehouse:walmart-storage-fee:view',
+        }),
+      ] : []),
       page('warehouse', 'inbound_transport', '入库运输', '/warehouse/inbound-transport'),
       page('warehouse', 'removal_disposal', '移除/弃置', '/warehouse/removal-disposal'),
       page('warehouse', 'pmc_dashboard', 'PMC看板', '/warehouse/pmc-dashboard'),

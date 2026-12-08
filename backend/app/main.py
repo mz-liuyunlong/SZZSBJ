@@ -62,6 +62,7 @@ from app.modules.walmart_monitor.router import router as walmart_monitor_router
 from app.modules.walmart_monitor_targets.router import router as walmart_monitor_targets_router
 from app.modules.walmart_remote.router import router as walmart_remote_router
 from app.modules.walmart_scf.router import router as walmart_scf_router
+from app.modules.warehouse_storage_fee.router import router as warehouse_storage_fee_router
 from app.modules.warehouse_wfs.router import router as warehouse_wfs_router
 from app.modules.wfs_fees.router import router as wfs_fees_router
 from app.modules.woocommerce_config.router import router as woocommerce_config_router
@@ -132,6 +133,7 @@ def create_app() -> FastAPI:
     application.include_router(products_router)
     application.include_router(sku_detail_router)
     application.include_router(warehouse_wfs_router)
+    application.include_router(warehouse_storage_fee_router)
     application.include_router(walmart_monitor_router)
     application.include_router(walmart_monitor_targets_router)
     application.include_router(walmart_scf_router)

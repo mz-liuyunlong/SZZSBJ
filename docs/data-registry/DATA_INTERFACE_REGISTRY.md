@@ -608,3 +608,16 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 订单利润：既有 `GET /api/sales/order-profit` 增量返回可空 `items[].picture_url`，使用原有范围聚合的同账号、同 Item ID、已筛选的每日销售记录首个非空图片；单日、范围 SQL 聚合及排序读取路径统一传递该字段。缺失保持 null，不跨账号补图。
 - 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
 - 状态：本地补丁候选，完整项目测试与页面验收待执行。
+
+## 2026-12-08 Walmart US 数据支撑平台 V1（候选，基于 #400 main）
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| Walmart ITEM v6 / Listing 官方当前资料 | SCF V3 signed gateway；店铺粒度 `source_account_ref + store_id + item_id`；不覆盖 Lingxing `dim_walmart_listings` | approved_for_implementation（代码待开发） |
+| CONTENT_QUALITY / LISTING_QUALITY / BUYBOX / INVENTORY / INVENTORY_RECOMMENDATIONS / ITEM_PERFORMANCE / PROMO / DISCOUNT / SEARCH_INSIGHTS / WFS_CUSTOMER_RETURNS / WFS_INVENTORY_LOG | 官方报表；各自版本、期间、grain、RAW ref 与 parser 独立登记；广告排除 | approved_for_implementation（逐报告合同与字段映射待开发） |
+| WFS_STORAGE_FEE | 复用 `raw_walmart_wfs_fee_files` / `fact_walmart_wfs_fee_lines`；保留20个官方字段及原报告期间；不新建重复费用事实 | approved_for_implementation（parser/API扩展待开发） |
+| `dim_walmart_products` / `dim_walmart_listing_official_current` / `fact_walmart_listing_source_snapshots` | 候选0112；公共身份与店铺可变字段分离；来源JSON、观察时间、raw request ref、parser version | PRP已批准，DDL待开发 |
+| Integration Sync `provider=walmart` | 复用#400执行租约、心跳、异常回写、integration-control；配置写数据库，初始化不覆盖人工配置 | PRP已批准，handler/catalog/config待开发 |
+| Product data center / WFS storage fee frontend | 正式FastAPI/PostgreSQL读取；移除Vite SSH与local snapshot | PRP已批准，页面迁移待开发 |
+| 完整副图、完整评论正文、卖家申报包装尺寸重量、完整跟卖列表 | 当前官方证据不足 | blocked / excluded from V1 |
+| Walmart Ads / SEM | 负责人明确排除 | excluded |

@@ -93,3 +93,17 @@ Registry Status: `draft; approved only after owner review and merge`
 |---|---|---|---|---|---|---|
 | pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0113） | in_review | `pmc/wfs-c1-store-settings` | #402 | 基于 main f4a57937 | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
 | pmc-wfs-c2-20261208 | 待创建货件（确认创建直接发 Walmart、回查、箱唛、满 3 天标红） | planned | TBD | TBD | 接 C1 | 「已发货」状态、本机模拟器、换店铺 / 换商品、探测 |
+
+## Walmart US 数据支撑平台 V1（2026-12-08，approved_for_implementation）
+
+- Task ID：`walmart-data-platform-foundation-20261208`
+- Main role：Backend Engineer + Frontend Engineer（仅正式页面接入）
+- DEV branch：`feat/walmart-data-foundation-20261208`
+- Base：`f522075ec6f74fed8e4dbe438391089d981c01d8`（#400 合并后 main）
+- PRP：`PRPs/walmart-data-platform-foundation-v1.md`
+- Data Source Decision：`docs/data-sources/decisions/walmart-data-platform-foundation-decision.md`
+- Allowed scope：复用现有 DIM/FACT/RAW/lineage/WFS fees/Integration Sync/#400 SCF gateway；增量官方数据模型；历史数据导入工具；产品/仓储费正式 API；移除 Vite SSH/local Snapshot；任务中心仅增加平台 Tab/业务分组，保留原有详情/配置/弹框交互；不采集广告。
+- Migration：候选 `20261208_0112_walmart_data_foundation`，接 `20261207_0111_review_action_comment_only_for_reject`；创建前重新核对远程 main、迁移编号占用和单 Head。
+- Validation：待本地 preflight、隔离 PostgreSQL、SCF MockTransport、完整 CI 和 PR 审查。
+- Explicitly not implemented：生产数据库/API调用、生产历史数据写入、凭证/SCF修改、启用生产任务、服务/Beat/Worker变更、部署、广告、完整评论/全图/申报包装/全部跟卖卖家能力。
+- Evidence：3,713 店铺 Listing 行 / 3,199 Item ID / 514 跨店重复行；127份官方 CSV/ZIP；40次探测含29次有效数据、3次空/消息型200、8次失败；来源行数不得当作独立商品数。
