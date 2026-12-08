@@ -608,3 +608,8 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 订单利润：既有 `GET /api/sales/order-profit` 增量返回可空 `items[].picture_url`，使用原有范围聚合的同账号、同 Item ID、已筛选的每日销售记录首个非空图片；单日、范围 SQL 聚合及排序读取路径统一传递该字段。缺失保持 null，不跨账号补图。
 - 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
 - 状态：本地补丁候选，完整项目测试与页面验收待执行。
+
+## 打品跟踪共享商品备注
+
+- `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。
+- `PUT /api/new-products/performance/remark`：新增可选 `scope=tracking`，默认原 `performance`。校验对应页面权限、原数据范围及精确跟踪登记；复用原版本和审计记录，不新增数据源、迁移、外部调用或同步任务。候选实现，待隔离验收。

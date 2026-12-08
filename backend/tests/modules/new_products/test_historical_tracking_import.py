@@ -69,6 +69,8 @@ def test_tracking_admits_only_enrolled_without_fake_purchase(monkeypatch):
             n: {"purchase_status": "approved", "initial_grade": "A"},
         },
     )
+    # This projection test intentionally has no database; archive state is empty.
+    monkeypatch.setattr(reader, "archive_states", lambda *a: {})
     out = reader._projection(None, None, frozenset({"a"}))
     assert [r["identity"] for r in out] == [h, n]
     assert out[0]["tracking"] == "未判定" and out[0]["grade"] == "D"

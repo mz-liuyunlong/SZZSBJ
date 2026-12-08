@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -20,6 +21,8 @@ from app.core.api import ApiError
 from .historical_tracking import snapshots as historical_snapshots
 from .performance_list_scope import scoped_projection
 from .service import NewProductService, local_preview_item_ids
+from .tracking_archive import EMPTY as ARCHIVE_EMPTY
+from .tracking_archive import states as archive_states
 
 LA = ZoneInfo("America/Los_Angeles")
 GRADES = ("S", "A", "B", "C", "D", "Pass", "待评分")
@@ -33,8 +36,23 @@ BUCKETS = (
     "180天及以上",
     "无到货时间",
 )
-OUTCOMES = ("success", "observe", "optimize", "failure", "undecided")
+OUTCOMES = ("success", "failure", "undecided")
+# NP_TRACKING_TWO_RESULTS_V12
 MAX_ROWS = 5000
+
+
+# NP_TRACKING_LISTING_DAYS_V8: actual Listing launch, independent of WFS and outcome.
+_LISTING_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def _listing_days(start, today: date) -> int | None:
+    if not isinstance(start, datetime):
+        return None
+    # The MART timestamp is UTC. Do not substitute a first-stock or decision date.
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    launched = start.astimezone(_LISTING_TZ).date()
+    return (today - launched).days + 1 if launched <= today else None
 
 
 def _iso(value: date | str | None) -> str:
@@ -59,8 +77,6 @@ def _outcome(row: dict) -> str:
     decision = row["tracking"]
     return {
         "打品成功": "success",
-        "继续观察": "observe",
-        "需要优化": "optimize",
         "打品失败": "failure",
     }.get(decision, "undecided")
 
@@ -105,7 +121,9 @@ def _saved_decisions(db: Session, keys: list[tuple[str, str, str]]) -> dict:
     return answer
 
 
-def _projection(source: Session, db: Session, accounts: frozenset[str]) -> list[dict]:
+def _projection(
+    source: Session, db: Session, accounts: frozenset[str], *, archive_status: str = "active"
+) -> list[dict]:
     """Small in-memory metadata only, never full item facts or detail JSON."""
     if not accounts:
         return []
@@ -118,10 +136,15 @@ def _projection(source: Session, db: Session, accounts: frozenset[str]) -> list[
         summary = [row for row in summary if row["identity"][2] in preview]
     keys = [tuple(item["identity"]) for item in summary]
     decisions = _saved_decisions(db, keys)
+    archives = archive_states(db, keys)
     result = []
+    listing_today = datetime.now(_LISTING_TZ).date()
     for item in summary:
         key = tuple(item["identity"])
         saved = decisions.get(key, {})
+        archive = archives.get(key, ARCHIVE_EMPTY)
+        if archive_status != "all" and archive["archived"] != (archive_status == "archived"):
+            continue
         purchase_status = saved.get("purchase_status")
         suggested_qty = saved.get("suggested_qty")
         approved_qty = int(saved.get("approved_qty") or 0)
@@ -160,13 +183,16 @@ def _projection(source: Session, db: Session, accounts: frozenset[str]) -> list[
                 # Only verified stored secondary taxonomy can be used; do not invent one.
                 "secondary": None,
                 "grade": grade,
+                "wfs_inventory": item.get("wfs_inventory"),
+                "listing_days": _listing_days(item.get("listing_started_at_utc"), listing_today),
                 "has_initial_grade": initial in GRADES,
                 "historical_import": key in history,
                 "suggested_qty": int(suggested_qty) if suggested_qty is not None else None,
                 "arrival": arrival,
                 "launch": launch,
                 "entry": arrival or launch,
-                "tracking": decision,
+                "tracking": "未判定" if decision in ("继续观察", "需要优化", "不做") else decision,
+                "archive": archive,
             }
         )
     return result
@@ -212,11 +238,7 @@ def board_summary(
     pool = _window(_projection(source, db, accounts), start, end)
     success = [r for r in pool if _outcome(r) == "success"]
     failed = [r for r in pool if _outcome(r) == "failure"]
-    due = [
-        r
-        for r in pool
-        if (_days(r["arrival"], end) or -1) > 45 and _outcome(r) not in ("success", "failure")
-    ]
+    due = [r for r in pool if (_days(r["arrival"], end) or -1) > 45 and _outcome(r) == "undecided"]
     due.sort(key=lambda r: (r["arrival"], r["id"]))
     observations = []
     for label in BUCKETS:
@@ -229,9 +251,11 @@ def board_summary(
                 "total": len(selected),
                 "success": kinds["success"],
                 "failed": kinds["failure"],
-                "stable": kinds["observe"],
-                "pending": kinds["optimize"] + sum(r["tracking"] == "等待开售" for r in selected),
-                "unknown": sum(r["tracking"] == "未判定" for r in selected),
+                "stable": 0,  # legacy response field, no longer a manual result
+                "pending": kinds["undecided"],
+                "unknown": sum(
+                    r["tracking"] in ("未判定", "继续观察", "需要优化", "不做") for r in selected
+                ),
                 "rate": _rate(kinds["success"], kinds["success"] + kinds["failure"]),
             }
         )
@@ -283,6 +307,46 @@ def _drill_match(row: dict, kind: str, value: str, parent: str, end: str) -> boo
     return True
 
 
+# NP_TRACKING_GLOBAL_SORT_V7: order all selected identities before slicing a page.
+_GRADE_RANK = {"S": 6, "A": 5, "B": 4, "C": 3, "D": 2, "Pass": 1}
+
+
+def _inventory_sort_value(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() and number >= 0 else None
+
+
+def _sort_tracking_rows(rows, sort_by, sort_order):
+    # Stable identity tie-breaker in both directions; NULL always comes last.
+    rows.sort(key=lambda row: row["id"])
+    if sort_by == "default":
+        return
+
+    def value(row):
+        if sort_by == "initial_grade":
+            return _GRADE_RANK.get(row.get("grade"))
+        if sort_by == "tracking_start":
+            raw = row.get("arrival")
+            try:
+                return date.fromisoformat(raw).toordinal() if raw else None
+            except (ValueError, TypeError):
+                return None
+        if sort_by == "listing_days":
+            return _inventory_sort_value(row.get("listing_days"))
+        return _inventory_sort_value(row.get("wfs_inventory"))
+
+    known = [(value(row), row) for row in rows]
+    present = [(v, row) for v, row in known if v is not None]
+    missing = [row for v, row in known if v is None]
+    present.sort(key=lambda pair: pair[0], reverse=sort_order == "desc")
+    rows[:] = [row for _, row in present] + missing
+
+
 def detail_list(
     source: Session,
     db: Session,
@@ -299,7 +363,20 @@ def detail_list(
     parent_category: str,
     start_date: date | None,
     end_date: date | None,
+    archive_status: str = "active",
+    sort_by: str = "default",
+    sort_order: str = "asc",
 ) -> dict:
+    if sort_by not in (
+        "default",
+        "initial_grade",
+        "wfs_inventory",
+        "listing_days",
+        "tracking_start",
+    ) or sort_order not in ("asc", "desc"):
+        raise ApiError(code="NP_TRACKING_SORT_INVALID", status_code=422)
+    if archive_status not in ("active", "archived"):
+        raise ApiError(code="NP_TRACKING_ARCHIVE_FILTER_INVALID", status_code=422)
     if bool(start_date) != bool(end_date) or (start_date and end_date and start_date > end_date):
         raise ApiError(code="NP_TRACKING_DATE_RANGE_INVALID", status_code=422)
     kinds = ("", "all", "owner", "grade", "category", "secondary", "observation", "item")
@@ -309,7 +386,11 @@ def detail_list(
         raise ApiError(code="NP_TRACKING_OUTCOME_INVALID", status_code=422)
     if page_size not in (20, 50) or page < 1:
         raise ApiError(code="NP_TRACKING_PAGE_INVALID", status_code=422)
-    pool = _projection(source, db, accounts)
+    pool = (
+        _projection(source, db, accounts)
+        if archive_status == "active"
+        else _projection(source, db, accounts, archive_status=archive_status)
+    )
     if start_date and end_date:
         pool = _window(pool, _iso(start_date), _iso(end_date))
     if drill_kind in ("category", "secondary", "observation"):
@@ -340,7 +421,7 @@ def detail_list(
     counts = Counter(_outcome(r) for r in filtered)
     counts_dict = {"all": len(filtered), **{o: counts[o] for o in OUTCOMES}}
     chosen = [r for r in filtered if outcome == "all" or _outcome(r) == outcome]
-    chosen.sort(key=lambda r: r["id"])
+    _sort_tracking_rows(chosen, sort_by, sort_order)
     total = len(chosen)
     page_rows = chosen[(page - 1) * page_size : page * page_size]
     if not page_rows:
@@ -353,6 +434,7 @@ def detail_list(
             "owner_options": owner_options,
             "grade_options": grade_options,
             "status_basis": "current_saved_tracking_not_historical_snapshot",
+            "applied_sort": {"by": sort_by, "order": sort_order, "version": 10},
         }
     # Reuse existing persisted-only bounded Listing DTO and workflow overlay;
     # fetching the full item payload is restricted to one page of exact identities.
@@ -393,8 +475,18 @@ def detail_list(
         saved["tracking_decision"] = row["tracking"]
         saved["tracking_page_decision"] = row["tracking"]
         saved["tracking_initial_grade"] = row["grade"]
+        saved["tracking_listing_days"] = row.get("listing_days")
+        # NP_TRACKING_SORT_CONTRACT_V10: display and sort use the same projection.
+        raw_start = row.get("arrival")
+        try:
+            saved["tracking_start_date"] = (
+                date.fromisoformat(raw_start).isoformat() if raw_start else None
+            )
+        except (ValueError, TypeError):
+            saved["tracking_start_date"] = None
         saved["suggested_qty"] = row.get("suggested_qty")
         saved["tracking_replenishment"] = replenishments.get(tuple(row["identity"]))
+        saved["tracking_archive"] = row.get("archive", ARCHIVE_EMPTY)
         ordered.append(saved)
     return {
         "items": ordered,
@@ -405,4 +497,5 @@ def detail_list(
         "owner_options": owner_options,
         "grade_options": grade_options,
         "status_basis": "current_saved_tracking_not_historical_snapshot",
+        "applied_sort": {"by": sort_by, "order": sort_order, "version": 10},
     }

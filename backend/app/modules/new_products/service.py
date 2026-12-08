@@ -31,6 +31,7 @@ from .models import (
     MarketScore,
     NewProductPerformanceCurrent,
     NewProductRegistry,
+    NewProductTrackingCurrent,
     PurchaseApplication,
     RuleVersion,
     TrackingDecision,
@@ -86,6 +87,47 @@ def local_preview_item_ids() -> frozenset[str] | None:
     if len(ids) != 4 or len(set(ids)) != 4 or any(not x.isascii() or not x.isdigit() for x in ids):
         problem("NEW_PRODUCT_PREVIEW_INVALID", 422, "测试商品必须是四个不重复的 Item ID")
     return frozenset(ids)
+
+
+def _same_tracking_database(write_session, read_session):
+    """Prove shared PostgreSQL database and business tables, not Engine identity.
+
+    Two engines/tunnels can address the same database. Transaction advisory
+    locks are scoped to a PostgreSQL database, not a client connection pool.
+    A fresh random lock, held by the writer and unavailable to the reader,
+    proves a shared lock domain. Matching table OIDs additionally rejects
+    different search paths. No business data is written by this probe.
+    """
+    if write_session.get_bind() is read_session.get_bind():
+        return True
+    if (
+        write_session.get_bind().dialect.name != "postgresql"
+        or read_session.get_bind().dialect.name != "postgresql"
+    ):
+        return False
+    # Positive signed bigint; independent from the existing int32 item locks.
+    probe = uuid4().int & ((1 << 63) - 1)
+    stmt = text("""
+        SELECT pg_try_advisory_xact_lock(CAST(:probe AS bigint)),
+               current_database(),
+               to_regclass('biz_new_product_registry')::oid,
+               to_regclass('biz_new_product_tracking_current')::oid,
+               to_regclass('biz_new_product_tracking_decisions')::oid,
+               to_regclass('biz_new_product_action_events')::oid
+    """)
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        writer = write_session.execute(stmt, {"probe": probe}).one()
+        if writer[0] is not True or any(value is None for value in writer[1:]):
+            return False
+        reader = read_session.execute(stmt, {"probe": probe}).one()
+        return reader[0] is False and tuple(reader[1:]) == tuple(writer[1:])
+    except SQLAlchemyError:
+        # Fail closed if the read endpoint cannot participate in the proof.
+        # The caller rolls back the write transaction; source dependency closes
+        # its read-only transaction independently.
+        return False
 
 
 class NewProductService:
@@ -397,6 +439,17 @@ class NewProductService:
         }, 0
 
     def _final_decisions(self, keys):
+        # When both sessions share the business DB, the write transaction is
+        # authoritative (also sees uncommitted corrections in a combined request).
+        if (
+            isinstance(self.db, Session)
+            and isinstance(self.repo.session, Session)
+            and (
+                self.db.get_bind() is self.repo.session.get_bind()
+                or getattr(self, "_tracking_shared_database_verified", False)
+            )
+        ):
+            return load_final_decisions(self.db, keys)
         final = load_final_decisions(self.repo.session, keys)
         if self.db is not self.repo.session:
             local = load_final_decisions(self.db, keys)
@@ -2351,42 +2404,114 @@ class NewProductService:
             self.db.rollback()
             raise
 
-    def save_tracking(self, accounts, body, actor, *, commit=True):
+    def save_tracking(self, accounts, body, actor, *, commit=True, allow_revision=False):
+        from .tracking_archive import EMPTY, lock, states
+
         a, s, i = ident(body)
+        key = (a, s, i)
         historical = (
-            historical_snapshots(self.db, accounts, [(a, s, i)])
-            if isinstance(self.db, Session)
-            else {}
+            historical_snapshots(self.db, accounts, [key]) if isinstance(self.db, Session) else {}
         )
         self._listing(accounts, a, s, i, **({"historical": historical} if historical else {}))
-        # Direct service callers must also supply evidence for every manual outcome.
+        # NP_TRACKING_TWO_RESULTS_V12: only these explicit manual conclusions are writable.
+        if body.decision not in ("打品成功", "打品失败"):
+            problem("NP_TRACKING_RESULT_INVALID", 422, "请选择打品成功或打品失败")
         if len("".join(body.reason.split())) < 10:
             problem(
                 "NEW_PRODUCT_TRACKING_REASON_REQUIRED", 422, "复盘说明 / 判定依据至少填写10个字"
             )
-        if self._final_decisions([(a, s, i)]).get((a, s, i)) is not None:
-            problem("NEW_PRODUCT_TRACKING_FINAL_LOCKED", 409, "Final testing result is locked")
-        first = self.repo.first_wfs_date(a, s, i)
-        if not first:
+        if not allow_revision and not self.repo.first_wfs_date(a, s, i):
             problem("NEW_PRODUCT_TRACKING_NOT_STARTED", 409, "WFS首次可售证据缺失，不能人工判定")
-        score = (
-            self.persisted_score(accounts, a, s, i) if historical else self.score(accounts, a, s, i)
-        )
         try:
+            # Use the same ordering as the existing combined replenishment flow.
             self.db.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-                {"key": "PR337_TRACKING_" + a + ":" + s + ":" + i},
+                {"key": "PR337_PURCHASE_" + ":".join(key)},
             )
-            if self._final_decisions([(a, s, i)]).get((a, s, i)) is not None:
-                problem("NEW_PRODUCT_TRACKING_FINAL_LOCKED", 409, "Final testing result is locked")
+            lock(self.db, key)
+            if states(self.db, [key]).get(key, EMPTY)["archived"]:
+                problem("NP_TRACKING_ARCHIVED", 409, "请先恢复归档，再修改打品结果")
+            if allow_revision:
+                # Match tracking_read enrollment exactly, even without a WFS date.
+                # A sample label alone must not enroll a product by writing a result.
+                from .tracking_read import _saved_decisions
+
+                saved = _saved_decisions(self.db, [key]).get(key, {})
+                decision = saved.get("final_result")
+                if decision not in FINAL_RESULTS:
+                    decision = saved.get("manual_decision")
+                if not (
+                    key in historical
+                    or int(saved.get("approved_qty") or 0) > 0
+                    or saved.get("purchase_status") == "approved"
+                    or decision not in (None, "", "等待开售", "未判定")
+                ):
+                    problem("NP_TRACKING_NOT_FOUND", 404, "商品不在打品跟踪范围内")
             row = self.write_repo.tracking(a, s, i)
             v = row.version if row else 0
             if body.expected_version != v:
                 problem("NEW_PRODUCT_TRACKING_CONFLICT", 409, "打品结果已被其他用户修改")
-            if row and row.decision in ("打品成功", "打品失败"):
-                problem("NEW_PRODUCT_TRACKING_FINAL_LOCKED", 409, "最终打品结果已锁定")
+            # Revisions are available only through the explicit result-edit endpoint.
+            prior = self._final_decisions([key]).get(key)
+            if prior is not None and not allow_revision:
+                problem("NEW_PRODUCT_TRACKING_FINAL_LOCKED", 409, "请通过修改打品结果单独修订")
+            if prior is not None and isinstance(self.db, Session):
+                if not _same_tracking_database(self.db, self.repo.session):
+                    problem(
+                        "NP_TRACKING_SOURCE_SPLIT",
+                        409,
+                        "经营读取库与业务写入库未能验证为同一数据库，已阻止最终结果修改",
+                    )
+                self._tracking_shared_database_verified = True
+                # Re-read through the authoritative write transaction after
+                # proving identity; do not reuse a different session's snapshot.
+                prior = load_final_decisions(self.db, [key]).get(key)
+                if prior is None:
+                    problem(
+                        "NEW_PRODUCT_TRACKING_CONFLICT", 409, "打品结果已变化，请刷新后重新修改"
+                    )
+            registry_id = self.db.scalar(
+                select(NewProductRegistry.id).where(
+                    tuple_(
+                        NewProductRegistry.source_account_ref,
+                        NewProductRegistry.store_id,
+                        NewProductRegistry.item_id,
+                    )
+                    == key
+                )
+            )
+            current = self.db.get(NewProductTrackingCurrent, registry_id) if registry_id else None
+            before = {
+                "decision": prior.result if prior is not None else (row.decision if row else None),
+                "reason": row.reason if row else None,
+                "version": v,
+                "decided_by": row.decided_by if row else None,
+                "decided_at": row.decided_at if row else (prior.decided_at if prior else None),
+                "rule_version": row.rule_version if row else None,
+                "evaluated_facts": row.evaluated_facts if row else None,
+                "final_snapshot": prior.snapshot if prior else None,
+                "current_final_result": current.final_result if current else None,
+                "current_final_result_at": current.final_result_at if current else None,
+                "current_final_snapshot": current.final_result_snapshot_json if current else None,
+                "current_final_review_id": current.final_review_application_id if current else None,
+            }
+            # Preserve the original evaluation snapshot during a final-to-final correction.
+            # Reopening removes the final cutoff, not the approved initial grade or purchase.
+            score = (
+                prior.snapshot
+                if prior is not None
+                and isinstance(prior.snapshot, dict)
+                and isinstance(prior.snapshot.get("facts"), dict)
+                and isinstance(prior.snapshot.get("evaluation"), dict)
+                else (
+                    self.persisted_score(accounts, a, s, i)
+                    if historical
+                    else self.score(accounts, a, s, i)
+                )
+            )
             rv = self.write_repo.rule_version("tracking")
             ver = rv.version if rv else 0
+            now = datetime.now(UTC)
             captured = serialized(score["facts"])
             if body.decision in FINAL_RESULTS:
                 captured["__test_final_score_v2"] = serialized(score)
@@ -2397,7 +2522,7 @@ class NewProductService:
                 row.rule_version = ver
                 row.evaluated_facts = captured
                 row.decided_by = actor
-                row.decided_at = datetime.now(UTC)
+                row.decided_at = now
             else:
                 row = TrackingDecision(
                     id=uuid4(),
@@ -2410,9 +2535,22 @@ class NewProductService:
                     rule_version=ver,
                     evaluated_facts=captured,
                     decided_by=actor,
-                    decided_at=datetime.now(UTC),
+                    decided_at=now,
                 )
                 self.db.add(row)
+            if current is not None and prior is not None:
+                current.final_result = body.decision if body.decision in FINAL_RESULTS else None
+                current.final_result_at = (
+                    (prior.decided_at if prior is not None and prior.decided_at else now)
+                    if current.final_result is not None
+                    else None
+                )
+                current.final_result_snapshot_json = (
+                    serialized(score) if current.final_result is not None else None
+                )
+                # A prior review remains in its own immutable historical application.
+                current.final_review_application_id = None
+                current.updated_at = now
             self._event(
                 a,
                 s,
@@ -2420,6 +2558,7 @@ class NewProductService:
                 "tracking_decision",
                 actor,
                 {
+                    "before": before,
                     "decision": body.decision,
                     "reason": body.reason.strip(),
                     "version": v + 1,
