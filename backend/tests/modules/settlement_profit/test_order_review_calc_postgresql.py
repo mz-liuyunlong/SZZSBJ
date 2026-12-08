@@ -407,7 +407,8 @@ def test_owner_comes_from_product_info_by_local_sku(
     seed_all(session)
     OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
     line = current_lines(session)[0]
-    assert calls == [(ACCOUNT, LOCAL_SKU)]
+    # 算的时候取一次、输入摘要再读一次（P0-03），都只按这个账号 + 本地 SKU 取
+    assert set(calls) == {(ACCOUNT, LOCAL_SKU)}
     assert line.owner_id == "owner-product"  # 优先于 Listing 业务填写的 owner-a
 
 
