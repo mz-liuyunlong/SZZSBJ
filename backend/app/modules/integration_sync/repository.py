@@ -8,7 +8,6 @@ from sqlalchemy import Select, and_, case, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.celery_app import integration_sync_execution_queue_enabled
-
 from app.modules.integration_sync.execution_registry import (
     DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
     DISPATCH_RESERVATION_SECONDS,
