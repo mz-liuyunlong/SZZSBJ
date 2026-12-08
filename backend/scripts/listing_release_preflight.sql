@@ -1,34 +1,15 @@
--- Authorized operator only. Read-only deployment diagnostics; never creates evidence.
-\set ON_ERROR_STOP on
-BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
-SET LOCAL statement_timeout = '120s';
-SET LOCAL lock_timeout = '5s';
-
-SELECT current_database() AS database,
-       current_setting('transaction_read_only') AS read_only,
-       (CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles')::date - 2 AS cutoff_la;
-
-SELECT version, effective_from, config_json
-FROM biz_listing_grade_rule_versions
-WHERE effective_from <= CURRENT_TIMESTAMP
-ORDER BY version DESC LIMIT 1;
-
--- Read the exact existing scoped Item/MSKU/date inputs. Readiness is a lower-level
--- input coverage diagnostic, not an official grade or a new source attestation.
+-- Bind only the shared calculation-cycle resolver's validated parameters.
+-- Executed inside the release_preflight module's read-only transaction.
+-- No independent clock, date offset, rule selection, or default thresholds.
 WITH rule AS (
-    SELECT COALESCE(
-        (SELECT config_json FROM biz_listing_grade_rule_versions
-         WHERE effective_from <= CURRENT_TIMESTAMP
-         ORDER BY version DESC LIMIT 1), '{}'::jsonb
-    ) AS cfg
+    SELECT CAST(:cycle_config_json AS jsonb) AS cfg
 ), params AS (
-    SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles')::date - 2 AS cutoff,
-           COALESCE((cfg->>'short_days')::int, 7) AS short_days,
-           COALESCE((cfg->>'medium_days')::int, 14) AS medium_days,
-           COALESCE((cfg->>'short_min_valid_days')::int, 4) AS short_min,
-           COALESCE((cfg->>'medium_min_valid_days')::int, 8) AS medium_min,
-           COALESCE(cfg->'included_stages',
-               '["打品期","启动期","上升期","稳定期","下滑期","修复期"]'::jsonb) AS stages
+    SELECT CAST(:cycle_cutoff AS date) AS cutoff,
+           (cfg->>'short_days')::int AS short_days,
+           (cfg->>'medium_days')::int AS medium_days,
+           (cfg->>'short_min_valid_days')::int AS short_min,
+           (cfg->>'medium_min_valid_days')::int AS medium_min,
+           cfg->'included_stages' AS stages
     FROM rule
 ), ads AS (
     SELECT d.business_date_la,
@@ -125,17 +106,3 @@ SELECT c.source_account_ref, c.store_id, COUNT(*) AS eligible_current_stage,
 FROM counts c CROSS JOIN params p
 GROUP BY c.source_account_ref, c.store_id
 ORDER BY c.source_account_ref, c.store_id;
-
-SELECT i.interface_key, i.outbound_enabled, c.source_account_ref, c.is_enabled,
-       c.schedule_enabled, c.schedule_cron, c.next_run_at
-FROM gov_integration_interfaces i
-LEFT JOIN gov_integration_sync_configs c ON c.interface_id = i.id
-WHERE i.provider = 'internal' AND i.interface_key = 'listingLifecycleGrade';
-
-SELECT status, trigger_type, queued_at, started_at, finished_at,
-       records_seen, records_written, error_code
-FROM gov_integration_sync_runs
-WHERE provider = 'internal' AND interface_key = 'listingLifecycleGrade'
-ORDER BY queued_at DESC LIMIT 10;
-
-ROLLBACK;

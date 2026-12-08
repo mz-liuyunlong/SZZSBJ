@@ -218,3 +218,42 @@ def test_monitor_history_gap_does_not_prove_a_new_cause():
         if i != 15
     ]
     assert not monitor_repair_reasons_since(days, entered_at=start, cutoff=CUTOFF, rule=rule)
+
+
+def test_unaccepted_long_stockout_survives_later_short_recovery():
+    rule = InventoryRepairRuleConfig()
+    days = _stock_days([10] + [0] * 30 + [12] * 3 + [0] * 7 + [12] * 2)
+    duration = stockout_recovery_days(days, cutoff=CUTOFF, entered_at=days[7].day, rule=rule)
+    assert duration == 30
+    result = lifecycle_listing(
+        cutoff=CUTOFF,
+        previous_stage="断货期",
+        days=days,
+        first_effective_stock=True,
+        stockout_days_before_recovery=duration,
+        stockout_previous_stage="稳定期",
+        config=ListingGradeRuleConfig(),
+    )
+    assert result.stage == "修复期"
+    assert result.evidence_complete
+
+
+def test_unaccepted_long_stockout_survives_later_ambiguous_recovery():
+    rule = InventoryRepairRuleConfig()
+    days = _stock_days([10] + [0] * 30 + [12] * 3 + [None] + [0] * 7 + [12])
+    duration = stockout_recovery_days(days, cutoff=CUTOFF, entered_at=days[7].day, rule=rule)
+    assert duration == 30
+
+
+def test_separate_short_stockouts_are_not_added_to_make_a_long_one():
+    rule = InventoryRepairRuleConfig()
+    days = _stock_days([10] + [0] * 20 + [12] + [0] * 7 + [12])
+    duration = stockout_recovery_days(days, cutoff=CUTOFF, entered_at=days[7].day, rule=rule)
+    assert duration == 7
+
+
+def test_long_stockout_before_current_episode_is_not_reused():
+    rule = InventoryRepairRuleConfig()
+    days = _stock_days([10] + [0] * 30 + [12] * 3 + [0] * 7 + [12])
+    duration = stockout_recovery_days(days, cutoff=CUTOFF, entered_at=days[-2].day, rule=rule)
+    assert duration == 7

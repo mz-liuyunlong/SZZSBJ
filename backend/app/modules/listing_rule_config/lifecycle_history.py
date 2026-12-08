@@ -36,7 +36,7 @@ def stockout_recovery_days(
 
     Exact short recovery requires known healthy observations on both sides of
     the low-stock run. A proven long streak needs no earlier healthy boundary.
-    An ambiguous later low-stock episode invalidates an earlier result.
+    A later short or ambiguous run cannot erase an unaccepted long stockout.
     """
     if entered_at is None or entered_at > cutoff:
         return None
@@ -46,6 +46,7 @@ def stockout_recovery_days(
     if today is None or today.wfs_qty is None or today.wfs_qty <= low:
         return None
     result = None
+    longest_proven = None
     streak = 0
     healthy_before = False
     previous_healthy = False
@@ -62,7 +63,7 @@ def stockout_recovery_days(
             last_low = cursor - timedelta(days=1)
             if last_low >= entered_at:
                 if streak > rule.long_stockout_days:
-                    result = streak
+                    longest_proven = max(longest_proven or 0, streak)
                 elif healthy_before and healthy:
                     if streak >= rule.stockout_consecutive_days:
                         result = streak
@@ -73,7 +74,7 @@ def stockout_recovery_days(
             streak = 0
         previous_healthy = healthy
         cursor += timedelta(days=1)
-    return result
+    return longest_proven if longest_proven is not None else result
 
 
 def monitor_repair_reasons_since(

@@ -8,9 +8,8 @@ schedule. This module consumes verified financial evidence; it never issues it.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import event, func, select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -30,7 +29,7 @@ from app.modules.integration_sync.models import (
 )
 from app.modules.listing_rule_config.automation import process_lifecycle_batch, verify_schema
 from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
-from app.modules.listing_rule_config.evaluation import rating_cutoff_la
+from app.modules.listing_rule_config.calculation_cycle import CHINA, resolve_listing_cycle
 from app.modules.listing_rule_config.grade_publication import ListingGradePublicationService
 from app.modules.listing_rule_config.models import (
     ListingEvaluationRun,
@@ -44,7 +43,6 @@ INTERFACE_KEY = "listingLifecycleGrade"
 HANDLER_KEY = "internal.listing.lifecycle_grade.v1"
 ACCOUNT = "system:listing-evaluation"
 ENDPOINT = "/internal/listing/lifecycle-grade"
-CHINA = ZoneInfo("Asia/Shanghai")
 LOCK_IDS = (2406251074, 2406251026)
 
 
@@ -489,32 +487,13 @@ def execute_listing(service, run):
                     # Do not treat a queued yesterday's scheduled run as today's execution.
                     if current.queued_at.astimezone(CHINA).date() != today:
                         raise RuntimeError("LISTING_TASK_EXPIRED_DAY")
-                    rule = session.scalar(
-                        select(ListingGradeRuleVersion)
-                        .where(ListingGradeRuleVersion.effective_from <= now)
-                        .order_by(ListingGradeRuleVersion.version.desc())
-                        .limit(1)
+                    cycle = resolve_listing_cycle(
+                        session, now=now, scheduled=trigger == "schedule"
                     )
-                    config = (
-                        ListingGradeRuleConfig.model_validate(rule.config_json)
-                        if rule
-                        else ListingGradeRuleConfig()
-                    )
-                    version = rule.version if rule else 0
-                    hour, minute = map(int, config.execution_time.split(":"))
-                    cycle = now.astimezone(CHINA).replace(
-                        hour=hour, minute=minute, second=0, microsecond=0
-                    )
-                    if now < cycle:
-                        if trigger == "schedule":
-                            raise RuntimeError("LISTING_SCHEDULE_NOT_DUE")
-                        cycle -= timedelta(days=1)
-                    # A manual launch before the daily time processes the latest
-                    # completed schedule cycle, never a future cutoff.
-                    if rule is not None and rule.effective_from > cycle:
-                        raise RuntimeError("LISTING_RULE_CYCLE_NOT_EFFECTIVE")
-                    today = cycle.date()
-                    cutoff = rating_cutoff_la(cycle)
+                    config = cycle.config
+                    version = cycle.rule_version
+                    today = cycle.schedule_date_cn
+                    cutoff = cycle.cutoff_date_la
                     current.work_items_total = 2
                     session.commit()
                     work = _step(session, run_id, 1, "lifecycle")
@@ -558,7 +537,16 @@ def execute_listing(service, run):
                             from_status="running",
                             to_status=current.status,
                             message_code=error or "SYNC_RUN_SUCCEEDED",
-                            safe_details={"lifecycle": lifecycle, "grade": grades},
+                            safe_details={
+                                "lifecycle": lifecycle,
+                                "grade": grades,
+                                "calculation_cycle": {
+                                    "rule_version": version,
+                                    "schedule_date_cn": today.isoformat(),
+                                    "scheduled_at": cycle.scheduled_at.isoformat(),
+                                    "cutoff_date_la": cutoff.isoformat(),
+                                },
+                            },
                             occurred_at=current.finished_at,
                             actor_ref="worker",
                         )
