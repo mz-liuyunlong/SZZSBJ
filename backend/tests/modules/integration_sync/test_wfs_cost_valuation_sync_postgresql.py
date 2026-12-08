@@ -560,9 +560,7 @@ def _old_schedule(session: Session, *, window: tuple[date, date] = WINDOW) -> In
     return run
 
 
-def _newer_success(
-    session: Session, *, window: tuple[date, date] = WINDOW
-) -> IntegrationSyncRun:
+def _newer_success(session: Session, *, window: tuple[date, date] = WINDOW) -> IntegrationSyncRun:
     # Actual WFS promotion with a synthetic empty response, not a fabricated
     # succeeded flag. A complete zero-row window is valid coverage.
     run, client, _ = run_sync(session, [page([], 0, 1)], window=window)
@@ -638,8 +636,11 @@ def test_worker_cancels_superseded_message_before_provider_call(
     assert event.actor_ref == "worker"
     assert event.safe_details == {"covering_run_id": str(newer.id)}
     SyncRunExecutionService(session).execute(old.id)
-    assert session.scalar(
-        sa.select(sa.func.count())
-        .select_from(IntegrationSyncRunEvent)
-        .where(IntegrationSyncRunEvent.run_id == old.id)
-    ) == 1
+    assert (
+        session.scalar(
+            sa.select(sa.func.count())
+            .select_from(IntegrationSyncRunEvent)
+            .where(IntegrationSyncRunEvent.run_id == old.id)
+        )
+        == 1
+    )
