@@ -450,7 +450,6 @@ def _shipment_segment(
             "logistics_provider_id": header.logistics_provider_id if header else None,
             "logistics_provider_name": header.logistics_provider_name if header else None,
             "logistics_way": detail.logistics_way if detail else None,
-            "flow_row_hash": flow.row_hash,
         },
     )
     if detail is None:
@@ -517,7 +516,6 @@ def _config_segment(
             "cost_source": flow.cost_source,
             "business_type": flow.business_type,
             "business_number": flow.business_number,
-            "flow_row_hash": flow.row_hash,
             "prefill": {"purchase_cny": _s(purchase), "head_cny": _s(head)},
         },
     )
