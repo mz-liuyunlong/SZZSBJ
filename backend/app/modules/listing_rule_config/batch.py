@@ -36,20 +36,38 @@ class ListingEvaluationBatchService:
         schedule_date_cn: date,
         cutoff_date_la: date,
         batch_size: int = 50,
+        expected_rule_version: int | None = None,
     ) -> UUID:
         """Create/reuse one run per China date and persist unpublished snapshots."""
         if not 1 <= batch_size <= 200:
             raise ValueError("batch_size must be between 1 and 200")
+
+        def ensure_run_identity(candidate):
+            if candidate.cutoff_date_la != cutoff_date_la or (
+                expected_rule_version is not None
+                and candidate.rule_version != expected_rule_version
+            ):
+                raise ValueError("LISTING_EVALUATION_RUN_IDENTITY_MISMATCH")
+
         existing = self.session.scalar(
             select(ListingEvaluationRun).where(
                 ListingEvaluationRun.schedule_date_cn == schedule_date_cn
             )
         )
+        if existing is not None:
+            ensure_run_identity(existing)
         if existing is not None and existing.status in {"succeeded", "partial"}:
             return existing.id
         retry_existing = existing is not None
         if existing is None:
-            selected_rule = self._latest_effective_rule()
+            if expected_rule_version is None:
+                selected_rule = self._latest_effective_rule()
+            elif expected_rule_version:
+                selected_rule = self.session.get(ListingGradeRuleVersion, expected_rule_version)
+                if selected_rule is None:
+                    raise ValueError("LISTING_EVALUATION_RULE_VERSION_NOT_FOUND")
+            else:
+                selected_rule = None
             latest_rule_version = selected_rule.version if selected_rule is not None else 0
             total = (
                 self.session.scalar(select(func.count()).select_from(ListingManagementCurrentMart))
@@ -76,6 +94,7 @@ class ListingEvaluationBatchService:
                 )
                 if existing is None:
                     raise
+                ensure_run_identity(existing)
                 if existing.status in {"succeeded", "partial"}:
                     return existing.id
                 run = existing
@@ -171,11 +190,9 @@ class ListingEvaluationBatchService:
                     rule_version=rule_version,
                 )
                 evidence = list(result.missing_evidence)
-                # This run is deliberately diagnostic-only until upstream ad/cost
-                # completeness and historical workflow contracts are approved.
-                if "ADS_COST_PUBLICATION_PROOF_MISSING" not in evidence:
-                    evidence.append("ADS_COST_PUBLICATION_PROOF_MISSING")
-                blocked = bool(evidence)
+                # Lifecycle warnings can coexist with a valid, independently
+                # attested grade. The preview reports actual publication readiness.
+                blocked = result.grade_publication_status != "verified_candidate"
                 snapshot = ListingEvaluationSnapshot(
                     run_id=run_id,
                     listing_id=listing.id,

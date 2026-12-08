@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -28,6 +29,7 @@ from app.modules.listing_rule_config.preview import (
     ListingEvaluationPreviewService,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/listings", tags=["Listing Evaluation Preview"])
 DB = Annotated[Session, Depends(get_db_session)]
 scope = Annotated[frozenset[str], Depends(require_source_account_scope)]
@@ -80,11 +82,13 @@ class ListingEvaluationBatchRequest(BaseModel):
 
     listing_ids: list[UUID] = Field(min_length=1, max_length=50)
     cutoff_la: date | None = None
+    explain_current: bool = False
 
 
 class ListingEvaluationBatchData(BaseModel):
     items: list[ListingEvaluationPreview]
     total: int
+    failures: dict[UUID, str] = Field(default_factory=dict)
 
 
 @router.post(
@@ -103,8 +107,8 @@ def get_evaluation_preview_batch(
     session: DB,
     account_refs: scope,
 ):
-    """Read only; fail the whole request if any ID is absent or out of scope."""
-    if not get_settings().listing_evaluation_preview_enabled:
+    """Current explanations are normal scoped reads; explicit trial stays gated."""
+    if not payload.explain_current and not get_settings().listing_evaluation_preview_enabled:
         raise ApiError(
             code="LISTING_EVALUATION_PREVIEW_DISABLED",
             status_code=503,
@@ -125,6 +129,32 @@ def get_evaluation_preview_batch(
             message="批量试算不能包含重复Listing",
         )
     evaluator = ListingEvaluationPreviewService(session)
+    if payload.explain_current:
+        if cutoff != latest:
+            raise ApiError(
+                code="LISTING_EVALUATION_CUTOFF_OUT_OF_RANGE",
+                status_code=422,
+                message="当前判定说明只支持最新已结束业务日",
+            )
+        items: list[ListingEvaluationPreview] = []
+        failures: dict[UUID, str] = {}
+        for listing_id in payload.listing_ids:
+            try:
+                with session.begin_nested():
+                    item = evaluator.explain(
+                        listing_id=listing_id, account_refs=account_refs, cutoff=cutoff
+                    )
+                items.append(item)
+            except ApiError as exc:
+                failures[listing_id] = exc.code
+            except Exception as exc:
+                logger.warning("Listing explanation failed: %s", type(exc).__name__)
+                failures[listing_id] = "LISTING_DIAGNOSTIC_READ_FAILED"
+        return success_response(
+            request,
+            data=ListingEvaluationBatchData(items=items, total=len(items), failures=failures),
+            meta={"source": "read_only_current_explanation"},
+        )
     items = [
         evaluator.evaluate(listing_id=listing_id, account_refs=account_refs, cutoff=cutoff)
         for listing_id in payload.listing_ids

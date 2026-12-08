@@ -32,6 +32,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("lingxing", "finWmsOutboundOrders"): "fin",
     ("lingxing", "wfsCostValuationFlow"): "wfs_cost_flow",
     ("woocommerce", "woocommerceProducts"): "woo",
+    ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("feishu", "financeApprovalInstances"): "feishu",
     ("walmart", "walmartSemAds"): "walmart_sem",
     # PMC · WFS 待创建货件：确认创建后发 Walmart、每 3 分钟回查（Rocky 2026-11-04 / 12-08）

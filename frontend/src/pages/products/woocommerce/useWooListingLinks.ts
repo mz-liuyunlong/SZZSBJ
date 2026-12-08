@@ -24,5 +24,8 @@ export function useWooListingLinks(identities: readonly (WooListingIdentity | un
       return grouped;
     },
   });
-  return (identity?: WooListingIdentity) => identity ? query.data?.get(key(identity)) : undefined;
+  return (identity?: WooListingIdentity, includeEmpty = false) => {
+    if (!identity) return undefined;
+    return query.data?.get(key(identity)) ?? (includeEmpty && query.isSuccess ? [] : undefined);
+  };
 }

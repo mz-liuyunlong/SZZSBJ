@@ -74,6 +74,10 @@ def require_source_account_scope(
                 else:
                     allowed = frozenset()
 
+    if "system:listing-evaluation" in allowed:
+        from app.modules.listing_rule_config.task_center import restrict_global_scope
+
+        allowed = restrict_global_scope(session, allowed)
     if not allowed or any(not value or value != value.strip() for value in allowed):
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
     return frozenset(allowed)

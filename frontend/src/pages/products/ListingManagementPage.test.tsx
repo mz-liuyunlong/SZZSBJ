@@ -104,10 +104,10 @@ describe("ListingManagementPage acceptance contract", () => {
     expect(new Set(listingManagementMockData.map((row) => row.id)).size).toBe(100);
     expect(listingColumnFields.map((field) => field.title)).toEqual([
       "图片", "商品ID/品名", "SKU/MSKU", "店铺/负责人",
-      "标题", "图片数量", "划线价", "有无划线价",
+      "标题", "图片数量", "独立站", "划线价", "有无划线价",
       "在售价", "类目", "WFS可售库存", "在途库存",
       "上架时间", "近30天销量", "近30天广告费", "生命周期",
-      "listing等级", "停用原因", "Listing状态", "广告状态", "购物车状态",
+      "listing等级", "Listing状态", "广告状态", "购物车状态",
       "品牌", "Walmart卖家", "卖家数量", "卖家列表",
       "是否被跟卖", "监控日期", "评分", "评论数",
       "五点描述", "标签", "产品标签", "发货方式",
@@ -170,7 +170,7 @@ describe("ListingManagementPage acceptance contract", () => {
       .map((option) => option.textContent)).toEqual(["50", "100", "200", "500", "1000"]);
   });
 
-  it.each([50, 100, 200, 500, 1000])("keeps pinned columns, sorting, selection and actions at %i rows with virtual scroll", (size) => {
+  it.each([50, 100, 200, 500, 1000])("keeps pinned columns, sorting, selection and actions at %i rows with the configured scroll mode", (size) => {
     const rows = listingManagementMockData.slice(0, 2);
     renderWithQueryClient(
       <ListingManagementTable
@@ -192,9 +192,9 @@ describe("ListingManagementPage acceptance contract", () => {
       />,
     );
 
-    expect(capturedTableProps?.virtual).toBe(true);
-    expect(capturedTableProps?.listItemHeight).toBe(61);
-    expect(capturedTableProps?.scroll?.y).toBe(456);
+    expect(capturedTableProps?.virtual).toBe(size > 50);
+    expect(capturedTableProps?.listItemHeight).toBe(size > 50 ? 61 : undefined);
+    expect(capturedTableProps?.scroll?.y).toBe(size > 50 ? 456 : "100%");
     expect(capturedTableProps?.rowSelection?.fixed).toBe(true);
     expect(capturedTableProps?.columns.find((col) => col.key === "productIdName")?.fixed).toBe("left");
     expect(capturedTableProps?.columns.find((col) => col.key === "actions")?.fixed).toBe("right");
