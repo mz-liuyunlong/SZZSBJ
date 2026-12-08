@@ -220,6 +220,52 @@ def test_paused_or_locked_elsewhere_claims_nothing(
     assert result == DrainResult()
 
 
+@pytest.mark.parametrize(
+    ("reason", "pending", "kicks"),
+    [("walmart_bill_sync", True, 1), ("walmart_bill_sync", False, 0), ("drain_retry", True, 0)],
+)
+def test_lock_held_elsewhere_retries_once_after_30_seconds(
+    monkeypatch: pytest.MonkeyPatch, reason: str, pending: bool, kicks: int
+) -> None:
+    """评审 P3-1：拿不到锁（多半是页面手动重算在算）且还有可取的行 → 30 秒后再试一次；
+    再试本身拿不到锁就不再踢，交给 sweep。"""
+    calls: list[dict[str, Any]] = []
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("must not claim anything")
+
+    monkeypatch.setattr(tasks, "OrderReviewCalculator", Calculator)
+    monkeypatch.setattr(tasks, "recalc_paused", lambda _s: False)
+    monkeypatch.setattr(tasks, "drain_lock", locked(False))
+    monkeypatch.setattr(tasks, "drain", forbidden)
+    monkeypatch.setattr(tasks, "has_pending", lambda *a, **kw: pending)
+    monkeypatch.setattr(
+        tasks.order_review_recalc_task, "apply_async", lambda **kw: calls.append(kw)
+    )
+    result = tasks.drain_queue(FakeSession(), reason=reason)  # type: ignore[arg-type]
+    assert result == DrainResult()
+    assert [(call["kwargs"], call.get("countdown")) for call in calls] == [
+        ({"reason": "drain_retry"}, 30)
+    ] * kicks
+
+
+@pytest.mark.parametrize(
+    ("reason", "wait"),
+    [("drain_continue", True), ("resume", True), ("walmart_bill_sync", False), ("sweep", False)],
+)
+def test_only_continue_and_resume_wait_for_the_lock(
+    monkeypatch: pytest.MonkeyPatch, reason: str, wait: bool
+) -> None:
+    """评审 P3-2：只有续跑和恢复原地等锁；同步后的触发拿不到锁立即退出，不占 worker 槽。"""
+    seen: list[bool] = []
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: FakeSession())
+    monkeypatch.setattr(
+        tasks, "drain_queue", lambda _s, *, reason, wait_lock: seen.append(wait_lock)
+    )
+    tasks.order_review_recalc_task.run(reason=reason)
+    assert seen == [wait]
+
+
 @pytest.mark.parametrize("pending", [True, False])
 def test_sweep_only_drains_when_something_is_pending(
     monkeypatch: pytest.MonkeyPatch, pending: bool

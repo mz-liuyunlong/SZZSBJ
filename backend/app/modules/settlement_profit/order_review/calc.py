@@ -327,6 +327,17 @@ def _entry_of(row: SettlementCostEntry) -> CostEntry:
     )
 
 
+def _original_of(row: SettlementOrderLine) -> OriginalLine:
+    return OriginalLine(
+        quantity=row.quantity,
+        purchase_cny=row.purchase_cny,
+        head_cny=row.head_cny,
+        last_leg_cny=row.last_leg_cny,
+        auto_passed=row.auto_passed,
+        msku=row.msku,
+    )
+
+
 class DbLookups(Lookups):
     def __init__(
         self,
@@ -514,6 +525,50 @@ class DbLookups(Lookups):
         for row in entries:
             self._entries[(row.msku, row.scope_ref)] = _entry_of(row)
         self._entries_loaded = True
+
+    def preload_originals(self, groups: Iterable[OrderGroup]) -> None:
+        """退款行要冲回的原行（sale / mcf）按订单号分块一次取齐（P0-07 补）：每个键取账单日最晚
+        的一行，和 original_line 逐条查同一条规则、同一个次序；查不到记 None，不再回库。"""
+        wanted = {
+            (g.order_no, g.line_no, g.gtin or "")
+            for g in groups
+            if g.order_no and g.line_no and _amounts(g)[3] == "refund"
+        }
+        wanted -= self._originals.keys()
+        if not wanted:
+            return
+        line, period = SettlementOrderLine, WalmartBillPeriod
+        found: dict[tuple[str, str, str], OriginalLine] = {}
+        for part in _chunked(sorted({order for order, _, _ in wanted})):
+            rows = self.session.scalars(
+                select(line)
+                .join(
+                    period,
+                    (period.store_id == line.store_id)
+                    & (period.report_key == line.period_key)
+                    & (period.source_account_ref == line.source_account_ref),
+                )
+                .where(
+                    line.source_account_ref == self.account,
+                    line.store_id == self.store_id,
+                    line.is_current.is_(True),
+                    line.line_kind.in_(("sale", "mcf")),
+                    line.platform_order_no.in_(part),
+                    line.period_key != self.period_key,
+                    period.report_date <= self.report_date,
+                )
+                .order_by(period.report_date.desc(), line.id)
+            ).all()
+            for row in rows:
+                # 键里没有 GTIN = 不按 GTIN 过滤；有 GTIN 只认同 GTIN 的行。按次序第一行胜出
+                for key in (
+                    (row.platform_order_no, row.order_line_no, ""),
+                    (row.platform_order_no, row.order_line_no, row.gtin or ""),
+                ):
+                    if key in wanted and key not in found and (key[2] == "" or row.gtin):
+                        found[key] = _original_of(row)
+        for key in wanted:
+            self._originals[key] = found.get(key)
 
     def flow_segments(self, order_nos: Iterable[str], gtin: str | None) -> list[FlowSegment]:
         numbers = [n for n in order_nos if n]
@@ -732,24 +787,14 @@ class DbLookups(Lookups):
                     SettlementOrderLine.period_key != self.period_key,
                     WalmartBillPeriod.report_date <= self.report_date,
                 )
-                .order_by(WalmartBillPeriod.report_date.desc())
+                # 同一天两行时按 id 定次序，和批量预载一致
+                .order_by(WalmartBillPeriod.report_date.desc(), SettlementOrderLine.id)
                 .limit(1)
             )
             if gtin:
                 statement = statement.where(SettlementOrderLine.gtin == gtin)
             row = self.session.scalars(statement).one_or_none()
-            self._originals[key] = (
-                None
-                if row is None
-                else OriginalLine(
-                    quantity=row.quantity,
-                    purchase_cny=row.purchase_cny,
-                    head_cny=row.head_cny,
-                    last_leg_cny=row.last_leg_cny,
-                    auto_passed=row.auto_passed,
-                    msku=row.msku,
-                )
-            )
+            self._originals[key] = None if row is None else _original_of(row)
         return self._originals[key]
 
 
@@ -855,6 +900,7 @@ class OrderReviewCalculator:
         )
         groups = group_order_rows(rows)
         lookups.preload(n for g in groups for n in (g.order_no, g.purchase_order_no) if n)
+        lookups.preload_originals(groups)
         fingerprint = lookups.fingerprint(
             rows=rows, groups=groups, settings=settings, bill_month=bill_month
         )

@@ -9,7 +9,8 @@
   一次；踢任务失败只是少一次触发，队列行已提交，Beat 每 10 分钟的 sweep
   （settlement_profit.order_review_recalc_sweep）有可取的行才扫，最迟 10 分钟内补上。
 - 重算修复 P0：一个任务只算 1 期；扫描前拿全局锁（同一时刻只有一个在算），暂停时不领取；
-  算完先放锁再续跑（countdown 2 秒），续跑任务拿锁最多等 30 秒。
+  算完先放锁再续跑（countdown 2 秒）。只有续跑和恢复两种触发拿锁最多等 30 秒，其余触发拿不到
+  锁立即退出；拿不到锁且还有可取的行，30 秒后再试一次（再试仍拿不到就交给 sweep）。
 - 同步路径不允许投空范围：空 = 不投递，绝不退回全部店铺。全量重算只能由页面 / 接口
   POST /api/finance/order-review/recalc 显式发起（同步执行，不经这里）。没有外部调用。
 """
@@ -45,6 +46,13 @@ TASK_NAME = "settlement_profit.order_review_recalc"
 SWEEP_TASK_NAME = "settlement_profit.order_review_recalc_sweep"
 SOURCE_REF = "primary"
 CONTINUE_COUNTDOWN = 2  # 秒：续跑前先放锁，给上一任务收尾留一点时间
+CONTINUE_REASON = "drain_continue"
+RESUME_REASON = "resume"
+RETRY_REASON = "drain_retry"
+RETRY_COUNTDOWN = 30  # 秒：锁被占（多半是页面手动重算，一期算完就放）时隔多久再试一次
+# 只有「上一任务刚放锁的续跑」和「刚恢复」值得原地等锁（最多 30 秒）；同步后的触发等拿不到锁
+# 就立即退出，不占 worker 槽轮询（评审 P3-2）
+WAIT_LOCK_REASONS = frozenset({CONTINUE_REASON, RESUME_REASON})
 
 
 def kick_order_review_recalc(*, reason: str = "", countdown: int | None = None) -> bool:
@@ -138,6 +146,11 @@ def drain_queue(
     with drain_lock(session, wait=wait_lock) as locked:
         if not locked:
             log.info("order review recalc already running elsewhere (%s)", reason or "-")
+            # 评审 P3-1：还有可取的行就 30 秒后再试一次，不干等 10 分钟的 sweep；再试本身拿不到锁
+            # 就不再踢（锁被长期占用时不一直踢自己），交给 sweep
+            if reason != RETRY_REASON and has_pending(session, source_account_ref=SOURCE_REF):
+                session.rollback()
+                kick_order_review_recalc(reason=RETRY_REASON, countdown=RETRY_COUNTDOWN)
             return DrainResult()
         calculator = OrderReviewCalculator(session, source_account_ref=SOURCE_REF)
         result = drain(
@@ -150,7 +163,7 @@ def drain_queue(
         )
     if has_pending(session, source_account_ref=SOURCE_REF):
         session.rollback()
-        kick_order_review_recalc(reason="drain_continue", countdown=CONTINUE_COUNTDOWN)
+        kick_order_review_recalc(reason=CONTINUE_REASON, countdown=CONTINUE_COUNTDOWN)
     log.info(
         "order review recalc (%s): calculated=%s requeued=%s failed=%s lost=%s",
         reason or "-",
@@ -171,7 +184,7 @@ def order_review_recalc_task(reason: str = "", store_ids: list[str] | None = Non
             pairs = periods_for_recalc(session, source_account_ref=SOURCE_REF, store_ids=stores)
             enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
             session.commit()
-        drain_queue(session, reason=reason, wait_lock=True)
+        drain_queue(session, reason=reason, wait_lock=reason in WAIT_LOCK_REASONS)
 
 
 @celery_app.task(name=SWEEP_TASK_NAME, ignore_result=True)  # type: ignore[misc]

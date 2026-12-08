@@ -103,9 +103,9 @@ def set_paused(
         )
     session.commit()
     if changed and not want:
-        from app.modules.settlement_profit.tasks import kick_order_review_recalc
+        from app.modules.settlement_profit.tasks import RESUME_REASON, kick_order_review_recalc
 
-        kick_order_review_recalc(reason="resume")
+        kick_order_review_recalc(reason=RESUME_REASON)
     return control_status(session)
 
 
