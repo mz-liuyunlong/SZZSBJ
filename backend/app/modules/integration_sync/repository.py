@@ -952,6 +952,15 @@ class IntegrationSyncRepository:
             run.work_items_failed == 0,
             run.records_seen == 0,
             run.records_written == 0,
+            ~select(IntegrationSyncRunWorkItem.id)
+            .where(IntegrationSyncRunWorkItem.run_id == run.id)
+            .exists(),
+            ~select(IntegrationSyncRunEvent.id)
+            .where(
+                IntegrationSyncRunEvent.run_id == run.id,
+                IntegrationSyncRunEvent.to_status == "running",
+            )
+            .exists(),
         )
 
     @staticmethod
@@ -980,6 +989,7 @@ class IntegrationSyncRepository:
                 newer.work_items_total > 0,
                 newer.work_items_succeeded == newer.work_items_total,
                 newer.work_items_failed == 0,
+                newer.records_seen == newer.records_written,
             )
             .order_by(newer.queued_at.desc(), newer.id)
             .limit(1)
@@ -1041,8 +1051,7 @@ class IntegrationSyncRepository:
             .limit(limit)
         ).all()
         return sum(
-            self.cancel_covered_scheduled_run(run, now=now, actor_ref="scheduler")
-            for run in runs
+            self.cancel_covered_scheduled_run(run, now=now, actor_ref="scheduler") for run in runs
         )
 
     def _dedicated_dispatch_available(self, now: datetime) -> bool:
