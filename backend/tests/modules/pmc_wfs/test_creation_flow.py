@@ -179,7 +179,18 @@ def _confirm(factory, gateway, boxes=(2,)):
         )
         preview = svc.preview(allocation)
         op = svc.confirm(_command(order, box, preview.preview_hash, account, boxes), "7")
+        # confirm() commits and expires the session; keep plain values for after it closes.
+        order = _plain(order)
     return account, order, box, op, dispatched
+
+
+def _plain(order):
+    return SimpleNamespace(
+        id=order.id,
+        version=order.version,
+        item_id=order.item_id,
+        source_account_ref=order.source_account_ref,
+    )
 
 
 def _tickets(factory, ident):
@@ -336,7 +347,8 @@ def test_switched_off_refuses_before_holding_anything(factory):
         with pytest.raises(ApiError) as caught:
             svc.confirm(_command(order, box, preview.preview_hash, account), "7")
         assert caught.value.code == "WFS_EXECUTION_DISABLED"
-    assert _holds(factory, order.id) == 0
+        order_id = order.id
+    assert _holds(factory, order_id) == 0
 
 
 def test_worker_refuses_an_operation_without_the_confirmation_record(factory):
