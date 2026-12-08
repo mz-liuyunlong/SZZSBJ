@@ -10,7 +10,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/rows` | 一行 = 一个打包单 × 一个货件。待创建行：惠州仓（16168）已审批、已点打包完成、还有箱子没被货件占用的打包单（被挡住的也列出并写明原因）；货件行：`ops_wfs_creation_tickets` 每票一行，建成后每个货件一行。参数：`store_id`、`keyword`（PK / SKU / ItemID / GTIN / MSKU / 单号 / 货件号）、`only_test`、`completed_from` / `completed_to`（北京日期）、`statuses`（可重复：`pending` / `submitting` / `failed` / `created`）、`only_overdue`、`page`、`page_size`（≤200）。返回 `items`、`total`、`counts`（四种状态 + `overdue`）。 |
+| GET | `/rows` | 一行 = 一个打包单 × 一个货件。待创建行：惠州仓（16168）已审批、已点打包完成、还有箱子没被货件占用的打包单（被挡住的也列出并写明原因）；货件行：`ops_wfs_creation_tickets` 每票一行，建成后每个货件一行。参数：`store_id`、`keyword`（PK / SKU / ItemID / GTIN / MSKU / 单号 / 货件号；四种状态都按这些字段搜）、`only_test`、`completed_from` / `completed_to`（北京日期）、`statuses`（可重复：`pending` / `submitting` / `failed` / `created`）、`only_overdue`、`page`、`page_size`（≤200）。返回 `items`、`total`、`counts`（四种状态 + `overdue`）。 |
 | GET | `/options` | 店铺下拉（`dim_lingxing_stores`）和标红天数 `overdue_days`（固定 3）。 |
 
 ## 起算日（Rocky 2026-12-08）

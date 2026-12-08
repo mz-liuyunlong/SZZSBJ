@@ -87,6 +87,7 @@ class BoardRow(Strict):
     product_name: str | None = None
     item_id: str | None = None
     gtin: str | None = None
+    msku: str | None = None
     business_test: bool = False
     pending: PendingRow | None = None  # kind = pending
     ticket: TicketRow | None = None  # kind = shipment
@@ -238,6 +239,7 @@ class CreationRows:
                     product_name=order.product_name,
                     item_id=order.item_id,
                     gtin=order.gtin,
+                    msku=order.msku,
                     business_test=row.business_test,
                     pending=row,
                 )
@@ -292,6 +294,7 @@ class CreationRows:
                 product_name=order.get("product_name"),
                 item_id=order.get("item_id"),
                 gtin=order.get("gtin"),
+                msku=order.get("msku"),
                 business_test=bool(order.get("is_test")),
                 ticket=info,
             )
@@ -342,8 +345,13 @@ class CreationRows:
             return True
         needle = keyword.strip().lower()
         ticket = row.ticket
+        # 和待创建行（SQL 里搜 PK / SKU / ItemID / GTIN / MSKU）同一套字段，四种状态都能搜到。
         values = [
             row.pk,
+            row.sku or "",
+            row.item_id or "",
+            row.gtin or "",
+            row.msku or "",
             row.shipment_id or "",
             row.store_name or "",
             *(ticket.pks if ticket else []),

@@ -31,7 +31,7 @@ export interface BoardRow {
   key: string; kind: "pending" | "shipment"; status: RowStatus; status_label: string;
   detail: string | null; sort_at: string | null; order_id: string; pk: string;
   store_id: string | null; store_name: string | null; sku: string | null; product_name: string | null;
-  item_id: string | null; gtin: string | null; business_test: boolean;
+  item_id: string | null; gtin: string | null; msku?: string | null; business_test: boolean;
   pending: PendingRow | null; ticket: TicketRow | null;
   shipment_id: string | null; fc: string | null; label_state: string | null;
 }

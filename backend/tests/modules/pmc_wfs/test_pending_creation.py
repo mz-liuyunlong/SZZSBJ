@@ -203,6 +203,49 @@ def test_completed_order_is_pending_until_every_box_is_held(db):
     assert listed.items == []
 
 
+def _ticket(db, order, state):
+    """One synthetic confirmed ticket in ``state`` whose snapshot carries the order identity."""
+    op = WfsCreation(
+        order_id=order.id,
+        source_account_ref=order.source_account_ref,
+        store_id=order.store_id,
+        idempotency_key=uuid4(),
+        request_hash="0" * 64,
+        snapshot={
+            "order": {
+                "pk": order.pk,
+                "sku": order.sku,
+                "item_id": order.item_id,
+                "gtin": order.snapshot_json["gtin"],
+                "msku": order.snapshot_json["msku"],
+                "is_test": True,
+            }
+        },
+        actor_uid="fixture",
+        state=state,
+    )
+    db.add(op)
+    db.flush()
+    db.add(WfsCreationTicket(operation_id=op.id, number=1, state=state, allocation={}, result={}))
+    db.flush()
+
+
+@pytest.mark.parametrize(
+    "keyword",
+    ["123456", "00000000000001", "TEST-MSKU", "TEST-SKU"],
+    ids=["item", "gtin", "msku", "sku"],
+)
+def test_item_id_and_gtin_find_the_order_in_every_status(db, keyword):
+    account, order, _box, _lines = seed(db)
+    for state in ("QUEUED", "FAILED", "SUCCEEDED"):
+        _ticket(db, order, state)
+    reader = PendingReader(db, frozenset({account}), None)
+    found = CreationRows(reader).list(RowQuery(keyword=keyword))
+    assert sorted(r.status for r in found.items) == ["created", "failed", "pending", "submitting"]
+    assert {r.order_id for r in found.items} == {str(order.id)}
+    assert CreationRows(reader).list(RowQuery(keyword="NO-SUCH-ITEM")).total == 0
+
+
 def test_other_accounts_and_stores_are_not_listed(db):
     account, order, _box, _lines = seed(db)
     assert CreationRows(PendingReader(db, frozenset({"other"}), None)).list(RowQuery()).total == 0
