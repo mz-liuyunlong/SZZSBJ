@@ -177,6 +177,20 @@ def _streak(records: list[BusinessDay], cutoff: date, field: str, value: bool) -
     return count
 
 
+def _monitor_repair_labels(
+    days: list[BusinessDay], cutoff: date, config: ListingGradeRuleConfig
+) -> list[str]:
+    rule = config.inventory_repair
+    return [
+        label + "异常持续超过门槛"
+        for field, label, threshold in (
+            ("strike_price_abnormal", "划线价", rule.strike_price_abnormal_days),
+            ("buybox_abnormal", "购物车", rule.buybox_abnormal_days),
+        )
+        if _streak(days, cutoff, field, True) > threshold
+    ]
+
+
 def lifecycle_listing(
     *,
     cutoff: date,
@@ -229,9 +243,8 @@ def lifecycle_listing(
         if stockout_days_before_recovery is None:
             return LifecycleResult("断货期", "缺少本轮断货持续天数", valid30, consecutive, False)
         if stockout_days_before_recovery > config.inventory_repair.long_stockout_days:
-            return LifecycleResult(
-                "修复期", "长期断货恢复，进入修复验收", valid30, consecutive, True
-            )
+            reasons = ["长期断货恢复，进入修复验收", *_monitor_repair_labels(days, cutoff, config)]
+            return LifecycleResult("修复期", "；".join(reasons), valid30, consecutive, True)
         if stockout_previous_stage is None:
             return LifecycleResult("断货期", "缺少断货前阶段快照", valid30, consecutive, False)
         previous_stage = stockout_previous_stage
@@ -243,6 +256,7 @@ def lifecycle_listing(
                 previous_stage, "短期断货已恢复，恢复断货前经营阶段", valid30, consecutive, True
             )
 
+    repair_completed = False
     if previous_stage == "修复期":
         if repair_stock_valid_days is None and "stockout" in repair_reasons:
             return LifecycleResult("修复期", "缺少修复累计有效有货日", valid30, consecutive, False)
@@ -261,15 +275,13 @@ def lifecycle_listing(
                     return LifecycleResult(
                         "修复期", reason + "恢复确认未完成", valid30, consecutive, False
                     )
-        # Leaving repair resets normal-stage evaluation to 启动期 if sample is inadequate.
+        # The repair itself is verified even when a fresh sales trend is unavailable.
+        repair_completed = bool(repair_reasons)
         previous_stage = "启动期"
 
-    for field, label, threshold in (
-        ("strike_price_abnormal", "划线价", config.inventory_repair.strike_price_abnormal_days),
-        ("buybox_abnormal", "购物车", config.inventory_repair.buybox_abnormal_days),
-    ):
-        if _streak(days, cutoff, field, True) > threshold:
-            return LifecycleResult("修复期", label + "异常持续超过门槛", valid30, consecutive, True)
+    monitor_reasons = _monitor_repair_labels(days, cutoff, config)
+    if monitor_reasons:
+        return LifecycleResult("修复期", "；".join(monitor_reasons), valid30, consecutive, True)
 
     # A stage cannot be inferred from a single latest sales/stock snapshot.
     recent28 = [by_day.get(cutoff - timedelta(days=i)) for i in range(27, -1, -1)]
@@ -333,6 +345,10 @@ def lifecycle_listing(
         return LifecycleResult("上升期", "有效销量连续增长", valid30, consecutive, True)
     if stable:
         return LifecycleResult("稳定期", "四周有效销量处于稳定区间", valid30, consecutive, True)
+    if repair_completed:
+        return LifecycleResult(
+            "启动期", "修复验收后重新判断，趋势证据不足", valid30, consecutive, True
+        )
     if previous_stage not in {"启动期", "上升期", "稳定期", "下滑期"}:
         return LifecycleResult(
             "启动期", "修复验收后重新判断，趋势证据不足", valid30, consecutive, False

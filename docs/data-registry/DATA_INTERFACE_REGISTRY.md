@@ -371,6 +371,12 @@ The new server ProductList flow remains `approved_for_implementation`, not imple
 It is limited to the 2026-09-13 Source Decision; no real `batchGetProductInfo`, other provider call,
 automatic schedule, legacy MySQL/`raw_lingxing_api` write, frontend change or RAW artifact commit is approved.
 
+## Listing 生命周期边界与发布前核查（后续候选）
+
+- 生命周期现有 Item 日库存、销量与成功监控事实读取窗口按已生效断货/修复规则延长；28 天趋势及 30 天有效日统计口径不变。累积修复有效日以已记录的进入日期为起点，仍禁止缺失数据补零。
+- `backend/scripts/listing_release_preflight.sql`：仅供授权部署人员使用的 PostgreSQL 只读统计；读取现有规则、Listing、每日销售与任务治理记录，统计现有闭合凭证及可用日覆盖，不生成凭证，不调用外部接口、不修改财务广告上游或业务表。
+- 验收及注册步骤见 `docs/sop/listing-auto-release-acceptance.md`；与 #411 配套，真实数据及 CI 尚需验收，不在此 PR 操作生产。
+
 ## Notification / Webhook Registry
 
 | Notification ID | Provider | Purpose | Source Event | Secret Ref | Recipient Scope | Dedup / Cooldown | Permission Key | Owner | Status | PRP | PR | Notes |
