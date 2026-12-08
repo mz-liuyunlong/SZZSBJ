@@ -1,5 +1,5 @@
 // WALMART_SPLIT_COLUMNS_V4
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Modal, Space, Tag, Typography, message } from "antd";
 import { SettingOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
@@ -181,21 +181,21 @@ function validate(x:unknown):Snapshot {
   for(const r of d.rows){if(!r||typeof r.store!=="string"||!storeSet.has(r.store)||!r.item||typeof r.item.SKU!=="string"||!r.item.SKU||typeof r.item["Item ID"]!=="string"||!r.item["Item ID"]||Object.values(r.item).some(v=>typeof v!=="string"&&v!==null))throw Error("商品身份或字段格式错误");if(r.quality&&(!Array.isArray(r.quality.attributes)||r.quality.itemId!==r.item["Item ID"]||r.quality.sku!==r.item.SKU))throw Error("详情匹配错误");const id=identity(r);if(ids.has(id))throw Error("重复商品身份");ids.add(id);}
   return d;
 }
+const facetValue=(r:Row,key:string)=>value(r,key)||"（未获取）";
+
 export default function WalmartProductsPage({page}:{page:NavigationPage}){
-  const [data,setData]=useState<Snapshot|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
+  const [data,setData]=useState<Snapshot|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState("");
   const [filters,setFilters]=useState<Record<string,string[]>>({});const [searchType,setSearchType]=useState("all"),[draft,setDraft]=useState(""),[search,setSearch]=useState({type:"all",keyword:""});
   const [current,setCurrent]=useState(1),[size,setSize]=useState(REPORT_TABLE_DEFAULT_PAGE_SIZE),[keys,setKeys]=useState(DEFAULT_KEYS),[config,setConfig]=useState(false);
   const [detail,setDetail]=useState<{title:string;row:Row;key:string}|null>(null);const [revision,setRevision]=useState(0);
   const rows=useMemo(()=>data?.rows??[],[data]);
   const searched=useMemo(()=>{const q=search.keyword.toLowerCase();return !q?rows:rows.filter(r=>(search.type==="all"?[r.item.SKU,r.item["Item ID"],r.item.GTIN,r.item["Product Name"]]:[value(r,search.type)]).some(x=>text(x).toLowerCase().includes(q)));},[rows,search]);
-  const facetValue=(r:Row,key:string)=>value(r,key)||"（未获取）";
-  const matches=(r:Row,except?:string)=>Object.entries(filters).every(([key,vs])=>key===except||!vs.length||vs.includes(facetValue(r,key)));
-  const filtered=useMemo(()=>searched.filter(r=>matches(r)),[searched,filters]);
-  const options=useMemo(()=>Object.fromEntries(FACETS.map(f=>{const counts=new Map<string,number>();for(const r of searched){if(matches(r,f.key)){const x=facetValue(r,f.key);counts.set(x,(counts.get(x)??0)+1);}}return [f.key,[...counts].sort(([a],[b])=>a.localeCompare(b)).map(([v,count]):ReportFilterOption=>({value:v,label:displayValue(f.key,v),count}))];})),[searched,filters]);
+  const matches=useCallback((r:Row,except?:string)=>Object.entries(filters).every(([key,vs])=>key===except||!vs.length||vs.includes(facetValue(r,key))),[filters]);
+  const filtered=useMemo(()=>searched.filter(r=>matches(r)),[searched,matches]);
+  const options=useMemo(()=>Object.fromEntries(FACETS.map(f=>{const counts=new Map<string,number>();for(const r of searched){if(matches(r,f.key)){const x=facetValue(r,f.key);counts.set(x,(counts.get(x)??0)+1);}}return [f.key,[...counts].sort(([a],[b])=>a.localeCompare(b)).map(([v,count]):ReportFilterOption=>({value:v,label:displayValue(f.key,v),count}))];})),[searched,matches]);
   const reset=()=>{setFilters({});setSearchType("all");setDraft("");setSearch({type:"all",keyword:""});setCurrent(1);};
   useEffect(()=>{
     const controller=new AbortController();
-    setLoading(true);setError("");
     void fetch("/__local/walmart-products",{signal:controller.signal,cache:"no-store"}).then(async response=>{
       if(!response.ok)throw Error(`本地商品数据读取失败 (${response.status})`);
       return validate(await response.json());
@@ -281,7 +281,7 @@ export default function WalmartProductsPage({page}:{page:NavigationPage}){
         </Space>
       </div>
       <Space size={8} style={{flexShrink:0}}>
-        <Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>setRevision(n=>n+1)}>刷新数据</Button>
+        <Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>{setLoading(true);setError("");setRevision(n=>n+1);}}>刷新数据</Button>
         <Button icon={<SettingOutlined/>} aria-label="列配置" onClick={()=>setConfig(true)}/>
       </Space>
     </div>
