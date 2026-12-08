@@ -202,7 +202,7 @@ export function toPersistedProduct(row: NewProductListing): PersistedProduct {
       purchaseReviewedAt:row.purchase_reviewed_at??null,systemRiskDisplay:row.system_risk_display ?? null,
       marketVersion:row.market_version??0,evaluationDecision:row.evaluation_decision??null,failedAssessmentInfo:row.failed_assessment_info??null,ruleVersion:row.evaluation.rule_version,
       purchaseId:row.purchase_id??null,purchaseVersion:row.purchase_version??0,trackingVersion:row.tracking_version??0,
-      trackingReplenishment:row.tracking_replenishment??null,
+      trackingReplenishment:row.tracking_replenishment??null,trackingArchive:row.tracking_archive,
       evaluation,reviewApplication:row.tracking_review_application ?? null,scoringFacts:{...f},suggestedQty:row.suggested_qty ?? null,firstWfsDate:day || null,
       automaticWeightedPoints:finite(f.automatic_weighted_points),
       automaticCoveredWeightPct:finite(f.automatic_covered_weight_pct),

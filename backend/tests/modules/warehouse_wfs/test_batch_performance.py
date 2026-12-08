@@ -144,9 +144,10 @@ def test_synthetic_collection_and_detection_scale(
                 "platformOrderNo": f"order-{index}",
                 "salesNum": 1,
                 "platformLogisticsAmount": "-6.95",
+                "wfsShipmentFee": "-6.95",
                 "currencyCode": "USD",
                 "platformCode": "10008",
-                "transactionTypes": 0,
+                "transactionTypeS": 0,
             }
         )
 

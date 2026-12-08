@@ -30,7 +30,9 @@ export type ScoreCorrectionView = {
   effective: {total:string|null;grade:string|null;dimensions:Record<string,string|null>};
   history: Array<{revision:number;dimension:string;actor_id:string;at:string;system_score:string;before:string;after:string;delta:string;reason:string}>;
 };
+export type TrackingArchiveState = {archived:boolean;version:number;reason?:string;actor?:string|null;updated_at?:string|null};
 export type NewProductListing = {
+  tracking_archive?: TrackingArchiveState;
   performance_remark?: PerformanceRemark;
   system_risk_display?: SystemRiskDisplay | null;
   evaluation_status?: "待到货"|"测评中"|"待市场评分"|"待等级确认"|"待测评确认"|"测评通过"|"测评未通过";
@@ -83,6 +85,8 @@ export type NewProductListing = {
   tracking_start_status?: string | null;
   tracking_status?: string | null;
   tracking_initial_grade?: RealScore["grade"] | "待评分";
+  tracking_listing_days?: number | null;
+  tracking_start_date?: string | null;
   tracking_page_decision?: string | null;
   tracking_replenishment?: {id:string;status:string;requested_qty:number;approved_qty:number|null} | null;
   purchase_version?: number | null;
@@ -257,6 +261,11 @@ export async function saveNewProductTrackingDecision(identity:Identity,decision:
     method:"PUT",body:JSON.stringify({...identity,decision,reason,expected_version:expectedVersion})
   })).data;
 }
+export async function saveTrackingArchive(identity:Identity,archived:boolean,expectedVersion:number) {
+  return (await backendRequest<TrackingArchiveState>("/api/new-products/tracking/archive",{
+    method:"PUT",body:JSON.stringify({...identity,archived,expected_version:expectedVersion})
+  })).data;
+}
 export type TrackingReplenishmentInput = {request_id:string;requested_qty:number;reason:string};
 export async function submitTrackingReplenishment(identity:Identity, purchase:TrackingReplenishmentInput,
   tracking?:{reason:string;version:number}) {
@@ -330,14 +339,16 @@ export type TrackingBoardSummary = {
 export type TrackingListParams = {
   page:number;page_size:number;keyword:string;owners:string;grades:string;outcome:string;
   period:30|60|180;drill_kind?:string;drill_value?:string;parent_category?:string;
-  from?:string;to?:string;
+  from?:string;to?:string;archive_status?:"active"|"archived";
+  sort_by?:"default"|"initial_grade"|"wfs_inventory"|"listing_days"|"tracking_start";sort_order?:"asc"|"desc";
 };
 export type TrackingListPage = {
   items:NewProductListing[];total:number;page:number;page_size:number;
-  counts:{all:number;success:number;observe:number;optimize:number;failure:number;undecided:number};
+  counts:{all:number;success:number;failure:number;undecided:number};
   owner_options:Array<{value:string;label:string;count:number}>;
   grade_options:Array<{value:string;label:string;count:number}>;
   status_basis:string;
+  applied_sort?: {by:NonNullable<TrackingListParams["sort_by"]>;order:"asc"|"desc";version:number};
 };
 export async function getTrackingBoardSummary(startDate:string,endDate:string,init?:RequestInit):Promise<TrackingBoardSummary>{
   const params=new URLSearchParams({start_date:startDate,end_date:endDate});
@@ -348,23 +359,39 @@ export async function listTrackingProducts(query:TrackingListParams,init?:Reques
   for(const [key,value] of Object.entries(query)){
     if(value!==undefined&&value!==null&&String(value)!=='')params.set(key,String(value));
   }
-  return (await backendRequest<TrackingListPage>(`/api/new-products/tracking/listings?${params}`,init)).data;
+  const data=(await backendRequest<TrackingListPage>(`/api/new-products/tracking/listings?${params}`,init)).data;
+  // NP_TRACKING_SORT_CONTRACT_V10: reject an old/mismatched backend rather than silently show unsorted data.
+  if(query.sort_by && query.sort_by!=="default" && (data.applied_sort?.version!==10 ||
+    data.applied_sort.by!==query.sort_by || data.applied_sort.order!==(query.sort_order??"asc"))){
+    throw new Error("打品排序后端版本不匹配，请重新加载 V10 后端");
+  }
+  return data;
 }
 
 export type PerformanceRemark = {remark:string;version:number;updated_at:string|null};
 
-export async function savePerformanceRemark(identity:Identity, remark:string, expectedVersion:number):Promise<PerformanceRemark> {
-  const result = (await backendRequest<PerformanceRemark>("/api/new-products/performance/remark", {
+export async function savePerformanceRemark(identity:Identity, remark:string, expectedVersion:number, scope:"performance"|"tracking"="performance"):Promise<PerformanceRemark> {
+  const result = (await backendRequest<PerformanceRemark>(`/api/new-products/performance/remark${scope==="tracking"?"?scope=tracking":""}`, {
     method:"PUT",body:JSON.stringify({...identity,remark,expected_version:expectedVersion}),
   })).data;
-  // Cancel any stale in-flight page response before writing the server-confirmed value.
-  await queryClient.cancelQueries({queryKey:["np-performance","page"]});
+  // Cancel stale page responses before publishing the server-confirmed shared note.
+  await Promise.all([
+    queryClient.cancelQueries({queryKey:["np-performance","page"]}),
+    queryClient.cancelQueries({queryKey:["np-tracking","listings"]}),
+  ]);
   queryClient.setQueriesData<PageResponse>({queryKey:["np-performance","page"]}, old => old && ({
     ...old, items:old.items.map(row => row.listing.source_account_ref===identity.source_account_ref &&
       row.listing.store_id===identity.store_id && row.listing.item_id===identity.item_id &&
-      (row.performance_remark?.version??0)<=result.version ? {...row,performance_remark:result}:row),
+      row.performance_remark!==undefined && row.performance_remark.version<=result.version ? {...row,performance_remark:result}:row),
+  }));
+  queryClient.setQueriesData<TrackingListPage>({queryKey:["np-tracking","listings"]}, old => old && ({
+    ...old, items:old.items.map(row => row.performance_remark!==undefined &&
+      row.listing.source_account_ref===identity.source_account_ref &&
+      row.listing.store_id===identity.store_id && row.listing.item_id===identity.item_id &&
+      row.performance_remark.version<=result.version ? {...row,performance_remark:result}:row),
   }));
   // Mark cached pages stale without issuing another GET on Save.
   void queryClient.invalidateQueries({queryKey:["np-performance","page"],refetchType:"none"});
+  void queryClient.invalidateQueries({queryKey:["np-tracking","listings"],refetchType:"none"});
   return result;
 }

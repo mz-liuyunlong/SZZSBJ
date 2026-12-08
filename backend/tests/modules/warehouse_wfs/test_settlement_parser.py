@@ -25,10 +25,11 @@ def row(index, qty, fee):
         "rowIndex": str(index),
         "platformOrderNo": "platform-order-1",
         "salesNum": qty,
-        "platformLogisticsAmount": fee,
+        "platformLogisticsAmount": 0,
+        "wfsShipmentFee": fee,
         "currencyCode": "USD",
         "platformCode": "10008",
-        "transactionTypes": 0,
+        "transactionTypeS": 0,
     }
 
 
@@ -45,6 +46,33 @@ def test_parse_and_resolve_fee():
 
     fees = resolve_wfs_fees(list(result.rows))
     assert fees[0].unit_fee == Decimal("4.65")
+
+
+def test_dedicated_wfs_fee_is_used_not_generic_logistics():
+    item = row(0, 10, "-46.50")
+    item["platformLogisticsAmount"] = "-999.00"
+    result = parse([item])
+    assert result.accepted_rows == 1
+    assert result.rows[0].platform_logistics_amount == Decimal("-999.00")
+    assert result.rows[0].wfs_shipment_fee_amount == Decimal("-46.50")
+    fees = resolve_wfs_fees(list(result.rows))
+    assert fees[0].unit_fee == Decimal("4.65")
+
+
+def test_old_transaction_types_alias_is_not_accepted():
+    item = row(0, 10, "-46.50")
+    item["transactionTypes"] = item.pop("transactionTypeS")
+    result = parse([item])
+    assert result.accepted_rows == 0
+    assert result.invalid_rows == 1
+
+
+def test_missing_wfs_shipment_fee_is_rejected():
+    item = row(0, 10, "-46.50")
+    item.pop("wfsShipmentFee")
+    result = parse([item])
+    assert result.accepted_rows == 0
+    assert result.invalid_rows == 1
 
 
 def test_unknown_store_is_not_assigned():
