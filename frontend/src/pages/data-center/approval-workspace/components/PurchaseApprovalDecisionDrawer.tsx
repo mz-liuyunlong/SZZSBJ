@@ -1,4 +1,5 @@
 import { Alert, Button, Tag } from 'antd';
+import { ImageCell } from '@/components/report-table/cells';
 import { StarOutlined, BarChartOutlined, RiseOutlined, InboxOutlined, FileTextOutlined, ClockCircleOutlined, DatabaseOutlined } from '@ant-design/icons';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { ApprovalDetail, ApprovalItem, PurchasePageRead } from '../approvalTypes';
@@ -252,8 +253,21 @@ export default function PurchaseApprovalDecisionDrawer({record, seed:baseSeed, p
       <button type="button" className="purchase-decision__modal-close" aria-label={isEvaluationReview ? "关闭复核详情" : "\u5173\u95ed\u91c7\u8d2d\u5ba1\u6279\u5f39\u6846"} onClick={onClose}>{"\u00d7"}</button>
     </div>}
     <header className="purchase-decision__header">
+      {/* NP_PURCHASE_HEADER_IMAGE_V1 */}
+      {record.approval_type === 'new_product_purchase' && isInitial && (
+        <div className="purchase-decision__product-image">
+          <ImageCell
+            image={readModel.listingRow?.listing.picture_url ?? undefined}
+            alt={profile.product || seed.title}
+            label="商品主图"
+            thumbnailSize={64}
+            previewSize={320}
+            placement="left"
+          />
+        </div>
+      )}
       <div className="purchase-decision__header-title">
-        <h2><PurchaseLayerMark />{profile.product || seed.title}</h2>
+        <h2>{!(record.approval_type === 'new_product_purchase' && isInitial) && <PurchaseLayerMark />}{profile.product || seed.title}</h2>
         <div className="purchase-decision__header-tags">
           <Tag color="blue">{isEvaluationReview ? '新品测评复核' : isInitial ? '新品首采' : isReplenishment ? '后续补货' : '采购类型待确认'}</Tag>
           <Tag>{isEvaluationReview ? "运营主动申请" : source}</Tag>

@@ -106,6 +106,7 @@ def scoped_projection(
         stmt = stmt.add_columns(
             m.local_name,
             m.title,
+            m.wfs_available_quantity,
             func.coalesce(
                 func.nullif(func.btrim(monitor.category), ""),
                 func.nullif(func.btrim(m.category), ""),
@@ -290,6 +291,8 @@ def scoped_projection(
                 "developer": str(developer_name) if developer_name else "未分配",
                 "first_wfs": first_wfs,
                 "launch_day": listing_day,
+                "listing_started_at_utc": raw_start,
+                "wfs_inventory": r.get("wfs_available_quantity"),
                 "category": r.get("category_raw"),
                 "sku": r["local_sku"],
                 "name": r.get("local_name") or r.get("title"),

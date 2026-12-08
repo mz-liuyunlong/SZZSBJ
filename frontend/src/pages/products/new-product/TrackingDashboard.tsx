@@ -84,7 +84,7 @@ export default function TrackingDashboard({onDrill}:Props){
     {title:'测评数',dataIndex:'total',key:'total',width:67,align:'center'},
     {title:'不通过数',dataIndex:'failed',key:'failed',width:75,align:'center'},
     {title:'通过数',dataIndex:'success',key:'success',width:67,align:'center'},
-    {title:<Tooltip title="通过率 = 打品成功数 ÷（成功数 + 失败数）；继续观察不算失败。">通过率 <InfoCircleOutlined/></Tooltip>,key:'rate',width:145,render:(_,row)=><Meter value={row.rate}/>},
+    {title:<Tooltip title="通过率 = 打品成功数 ÷（成功数 + 失败数）；未判定不算失败。">通过率 <InfoCircleOutlined/></Tooltip>,key:'rate',width:145,render:(_,row)=><Meter value={row.rate}/>},
     {title:'操作',key:'action',width:88,align:'center',render:(_,row)=><Button size="small" onClick={()=>drill('owner',`${row.name} · 打品商品`,row.name)}>查看商品</Button>},
   ];
   const categoryColumns:ColumnsType<TrackingBoardSummary["categories"][number]>=[
@@ -108,7 +108,6 @@ export default function TrackingDashboard({onDrill}:Props){
     {title:'样本',dataIndex:'total',key:'total',width:55,align:'center'},
     {title:'成功',dataIndex:'success',key:'success',width:55,align:'center'},
     {title:'淘汰',dataIndex:'failed',key:'failed',width:55,align:'center'},
-    {title:'稳定',dataIndex:'stable',key:'stable',width:55,align:'center'},
     {title:'待定',dataIndex:'pending',key:'pending',width:55,align:'center'},
     {title:<Tooltip title="成功率仅使用已有明确结果的样本。缺少完成结果时显示横杠。">判定率 <InfoCircleOutlined/></Tooltip>,key:'rate',width:126,render:(_,row)=><button className="np-track-inline-rate" onClick={()=>drill('observation',`${row.label} · 跟踪明细`,row.label)}>{rateText(row.rate)}</button>},
   ];
