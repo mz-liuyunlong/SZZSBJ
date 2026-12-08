@@ -342,9 +342,7 @@ def test_expired_redis_message_is_discarded_and_durable_run_can_be_republished(
         try:
             tasks.dispatch_sync_run(run_id)
             probe.apply_async(args=("barrier",), queue=queue)
-            with start_worker(
-                broker_app, perform_ping_check=False, pool="solo", queues=[queue]
-            ):
+            with start_worker(broker_app, perform_ping_check=False, pool="solo", queues=[queue]):
                 assert barrier.wait(15), "Redis worker did not consume the barrier"
                 assert received == ["barrier"]
                 with factory() as session:
