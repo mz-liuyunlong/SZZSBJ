@@ -1,15 +1,16 @@
 /**
  * 订单审核第三批（Rocky 2026-12-06）：批量录成本、导入录成本。
- * - 批量：勾选的行必须是同一本地 SKU；一组采购价 / 头程 / 尾程录到每个范围（店铺 × MSKU × 单据）；
+ * - 批量：勾选的行按本地 SKU 分组，每组填自己的采购价 / 头程 / 尾程，录到组里每个范围（店铺 × MSKU × 单据）
+ *   （Rocky 2026-12-08 改：可勾不同本地 SKU，方案 A）；
  * - 导入：下载模板 → 上传 → 先预览（后端只校验不写）→ 确认提交；每行各管各的 MSKU；
- * - 两者一律按「修正」处理，原因必填（Rocky 定）；录入后进待审，不自动通过。
+ * - 两者一律按「修正」处理；原因可不填（Rocky 2026-12-08），不填后端记「人工修正（未填原因）」；录入后进待审，不自动通过。
  */
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Space, Table, Tag, Typography, Upload, message } from "antd";
 import { useMemo, useRef, useState } from "react";
 import { downloadImportTemplate, readImportFile } from "./costEntryImport";
 import { COST_ENTRY_BATCH_MAX, errorText, postCostEntries, type ApiCostEntryBatchItemResult, type ApiLine, type CostEntryBatchItem } from "./orderReviewApi";
-import { batchScopesOf, parseImportRows, requestKeyFor, scopeRefOf, scopesOf, type ImportRow, type RequestKeySlot } from "./orderReviewView";
+import { batchGroupsOf, parseImportRows, requestKeyFor, scopeRefOf, scopesOf, type ImportRow, type RequestKeySlot } from "./orderReviewView";
 
 const okText = (r: ApiCostEntryBatchItemResult) => (r.replayed ? "已录（重试）" : `影响 ${r.affected_lines} 行`);
 
@@ -19,31 +20,37 @@ function resultSummary(items: ApiCostEntryBatchItemResult[], periods: number): s
   return `录入 ${ok} 条，失败 ${items.length - ok} 条${firstError ? `（${firstError}）` : ""}，重算 ${periods} 期；请同时去领星把发货单的值改掉`;
 }
 
-/** 批量录成本：勾选的行 → 范围清单 → 一组价格 + 原因 */
+interface GroupPrice { purchase_cny?: number | null; head_cny?: number | null; last_leg_cny?: number | null }
+const priceText = (value: number | null | undefined) => (value == null ? null : String(value));
+/** 每组下面最多列几个范围，多的写「等 N 个」 */
+const SCOPES_SHOWN = 5;
+
+/** 批量录成本：勾选的行 → 按本地 SKU 分组 → 每组一组价格（原因可不填） */
 export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[]; open: boolean; onClose: () => void; onDone: () => void }) {
   const [form] = Form.useForm();
   const [messageApi, holder] = message.useMessage();
   const [busy, setBusy] = useState(false);
-  const plan = useMemo(() => batchScopesOf(rows, scopesOf), [rows]);
-  const seller = "scopes" in plan && plan.scopes.some((s) => s.seller);
+  const plan = useMemo(() => batchGroupsOf(rows, scopesOf), [rows]);
   // 请求编号：要提交的内容（范围、价格、原因）和上次一样就沿用上次的编号，网络超时后再点「录入」
   // 后端能认出是重试；内容变了才换新编号；录成功后清掉（#399 复审第 2 项）
   const lastSubmit = useRef<RequestKeySlot["current"]>(null);
 
   const submit = async () => {
-    if (!("scopes" in plan)) return;
+    if (!("groups" in plan)) return;
     const values = await form.validateFields();
-    const items: CostEntryBatchItem[] = plan.scopes.map((s) => ({
+    const prices = (values.groups ?? []) as GroupPrice[];
+    const items: CostEntryBatchItem[] = plan.groups.flatMap((group, index) => group.scopes.map((s) => ({
       store_id: s.store_id,
       scope: { msku: s.msku, shipping_list_code: s.shipping_list_code ?? null, outbound_order_no: s.outbound_order_no ?? null, platform_order_no: s.platform_order_no ?? null },
-      purchase_cny: values.purchase_cny == null ? null : String(values.purchase_cny),
-      head_cny: values.head_cny == null ? null : String(values.head_cny),
-      last_leg_cny: s.seller && values.last_leg_cny != null ? String(values.last_leg_cny) : null,
-    }));
+      purchase_cny: priceText(prices[index]?.purchase_cny),
+      head_cny: priceText(prices[index]?.head_cny),
+      last_leg_cny: s.seller ? priceText(prices[index]?.last_leg_cny) : null,
+    })));
+    const reason = String(values.reason ?? "").trim();
     setBusy(true);
     try {
-      const key = requestKeyFor(lastSubmit, JSON.stringify([items, values.reason.trim()]));
-      const result = await postCostEntries(items, values.reason.trim(), false, key);
+      const key = requestKeyFor(lastSubmit, JSON.stringify([items, reason]));
+      const result = await postCostEntries(items, reason, false, key);
       lastSubmit.current = null;
       void messageApi.success(resultSummary(result.items, result.recalculated_periods));
       onDone();
@@ -56,20 +63,30 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
   };
 
   return (
-    <Modal open={open} title={`批量录成本 · ${rows.length} 行`} okText="录入" confirmLoading={busy} okButtonProps={{ disabled: !("scopes" in plan) }} onOk={() => void submit()} onCancel={onClose} destroyOnHidden>
+    <Modal open={open} title={`批量录成本 · ${rows.length} 行`} okText="录入" width={720} confirmLoading={busy} okButtonProps={{ disabled: !("groups" in plan) }} onOk={() => void submit()} onCancel={onClose} destroyOnHidden>
       {holder}
       {"error" in plan ? <Alert type="warning" showIcon message={plan.error} /> : (
         <>
           <Typography.Paragraph>
-            本地 SKU <Typography.Text strong>{plan.sku}</Typography.Text>，共 {plan.scopes.length} 个范围（店铺 × MSKU × 单据），同一组价格录到每个范围，覆盖范围内所有订单行（含跨期）。批量一律整组录（采购价、头程都要填，自发货再填尾程）；只想改其中一项，用行上的「录成本」。
+            按本地 SKU 分 {plan.groups.length} 组，共 {plan.scopes} 个范围（店铺 × MSKU × 单据）。每组填自己的价格，录到组里每个范围，覆盖范围内所有订单行（含跨期）。采购价、头程必填，组里有自发货订单再填尾程；只想改其中一项，用行上的「录成本」。
             {plan.skipped ? ` 另有 ${plan.skipped} 行没有可录范围，跳过。` : ""}
           </Typography.Paragraph>
-          <Typography.Paragraph type="secondary" className="fin-or__stack">{plan.scopes.map((s) => <span key={`${s.store_id}|${s.msku}|${s.label}`}>{s.label}{s.rows > 1 ? ` × ${s.rows} 行` : ""}</span>)}</Typography.Paragraph>
           <Form form={form} layout="vertical" initialValues={{ reason: "" }}>
-            <Form.Item name="purchase_cny" label="采购价（¥ / 件）" rules={[{ required: true, message: "必填" }]}><InputNumber min={0} precision={2} style={{ width: "100%" }} /></Form.Item>
-            <Form.Item name="head_cny" label="头程（¥ / 件，= 出库头程 + 头程费用 + 税）" rules={[{ required: true, message: "必填" }]}><InputNumber min={0} precision={2} style={{ width: "100%" }} /></Form.Item>
-            {seller && <Form.Item name="last_leg_cny" label="尾程（¥ / 件；只录到自发货订单的范围）" rules={[{ required: true, message: "必填" }]}><InputNumber min={0} precision={2} style={{ width: "100%" }} /></Form.Item>}
-            <Form.Item name="reason" label="修正原因（必填；批量 / 导入一律按修正处理，系统不回写领星）" rules={[{ required: true, whitespace: true, message: "必填" }]}><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
+            {plan.groups.map((group, index) => (
+              <div key={group.key} className="fin-or__batch-group">
+                <Typography.Text strong>{group.title}</Typography.Text>
+                <Typography.Paragraph type="secondary" className="fin-or__stack">
+                  {group.scopes.slice(0, SCOPES_SHOWN).map((s) => <span key={`${s.store_id}|${s.msku}|${s.label}`}>{s.label}{s.rows > 1 ? ` × ${s.rows} 行` : ""}</span>)}
+                  {group.scopes.length > SCOPES_SHOWN && <span>等 {group.scopes.length} 个范围</span>}
+                </Typography.Paragraph>
+                <Space wrap align="start">
+                  <Form.Item name={["groups", index, "purchase_cny"]} label="采购价（¥ / 件）" rules={[{ required: true, message: "必填" }]}><InputNumber min={0} precision={2} /></Form.Item>
+                  <Form.Item name={["groups", index, "head_cny"]} label="头程（¥ / 件）" tooltip="= 出库头程 + 头程费用 + 税" rules={[{ required: true, message: "必填" }]}><InputNumber min={0} precision={2} /></Form.Item>
+                  {group.seller && <Form.Item name={["groups", index, "last_leg_cny"]} label="尾程（¥ / 件）" tooltip="只录到自发货订单的范围" rules={[{ required: true, message: "必填" }]}><InputNumber min={0} precision={2} /></Form.Item>}
+                </Space>
+              </div>
+            ))}
+            <Form.Item name="reason" label="修正原因（可不填；批量 / 导入一律按修正处理，系统不回写领星）"><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
           </Form>
         </>
       )}
@@ -114,7 +131,6 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
     const pick = (r: PreviewRow) => !!r.item && (dryRun || !r.check || r.check.ok);
     const candidates = rows.filter(pick);
     if (!candidates.length) { void messageApi.warning("没有可提交的行"); return; }
-    if (!reason.trim()) { void messageApi.warning("请先填修正原因（写到每一行）"); return; }
     setBusy(true);
     try {
       const items = candidates.map((r) => r.item as CostEntryBatchItem);
@@ -170,7 +186,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
       </Space>}>
       {holder}
       <Space direction="vertical" size={12} style={{ width: "100%" }}>
-        <Alert type="info" showIcon message="一行一条：店铺（店铺名或店铺编号）、MSKU、发货单号 / 出库单号 / 平台订单号三选一、采购价 / 头程 / 尾程至少一项（¥ / 件）、原因（可留空，用下面整批的原因）。先预览，预览里标绿的行才会录入；一律按修正处理，录入后进待审。" />
+        <Alert type="info" showIcon message="一行一条：店铺（店铺名或店铺编号）、MSKU、发货单号 / 出库单号 / 平台订单号三选一、采购价 / 头程 / 尾程至少一项（¥ / 件）、原因（可留空）。先预览，预览里标绿的行才会录入；一律按修正处理，录入后进待审。" />
         <Space wrap>
           <Button icon={<DownloadOutlined aria-hidden="true" />} onClick={downloadImportTemplate}>下载模板</Button>
           <Upload accept=".xlsx,.xls,.csv" showUploadList={false} beforeUpload={(file) => load(file)}>
@@ -178,7 +194,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
           </Upload>
           {rows.length > 0 && <Typography.Text type="secondary">{rows.length} 行{fileErrors ? `，其中 ${fileErrors} 行表格本身有错，不会提交` : ""}</Typography.Text>}
         </Space>
-        <Input.TextArea aria-label="修正原因" rows={2} maxLength={2000} placeholder="修正原因（必填，写到每一行；某行自己填了原因就用它自己的）" value={reason} onChange={(e) => { setReason(e.target.value); setChecked(false); }} />
+        <Input.TextArea aria-label="修正原因" rows={2} maxLength={2000} placeholder="修正原因（可不填，写到每一行；某行自己填了原因就用它自己的；都没填记「人工修正（未填原因）」）" value={reason} onChange={(e) => { setReason(e.target.value); setChecked(false); }} />
         {rows.length > 0 && <Table<PreviewRow> size="small" rowKey="row" pagination={{ pageSize: 50, showSizeChanger: false }} columns={columns} dataSource={rows} scroll={{ x: 1000 }} />}
       </Space>
     </Drawer>

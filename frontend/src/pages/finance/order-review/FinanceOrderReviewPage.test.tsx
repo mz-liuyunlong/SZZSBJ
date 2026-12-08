@@ -7,6 +7,7 @@ import { backendDownload, backendRequest } from "@/api/backendApi";
 import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import FinanceOrderReviewPage from "./FinanceOrderReviewPage";
+import { OR_DEFAULT_KEYS } from "./orderReviewColumns";
 
 vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn(), backendDownload: vi.fn() }));
 vi.mock("@/pages/auth/authApi", () => ({ fetchCurrentUser: vi.fn() }));
@@ -105,9 +106,12 @@ describe("订单审核页", () => {
     expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
     expect(screen.getByText("2026-11-17 · SYN01（最新）")).toBeTruthy();
     expect(screen.getByText("2026-11-17 · SYN02（最新）")).toBeTruthy();
+    // 每个结算日一行，一次选这天全部店铺（Rocky 2026-12-08）
+    expect(screen.getByText("2026-11-17（2 家店 · 最新）")).toBeTruthy();
     expect(urls.some((u) => u.endsWith("/lines/query"))).toBe(true);
-    // 默认期 = 最新回款日的全部店铺，按 (店铺, 期编号) 成对传
+    // 默认期 = 最新回款日的全部店铺，按 (店铺, 期编号) 成对传；默认每页 200 条
     expect(lastLinesBody().periods).toEqual([{ store_id: "9001", period_key: "k1" }, { store_id: "9002", period_key: "k2" }]);
+    expect(lastLinesBody().page_size).toBe(200);
     const row = screen.getByTestId("row");
     expect(row.textContent).toContain("900001");
     expect(row.textContent).toContain("129001"); // 采购订单号默认显示
@@ -216,6 +220,9 @@ describe("订单审核页 · 第二批：备注、行上撤销、导出", () => 
     const body = JSON.parse(init.body) as Record<string, unknown>;
     expect(body.periods).toEqual([{ store_id: "9001", period_key: "k1" }, { store_id: "9002", period_key: "k2" }]);
     expect(body).not.toHaveProperty("page");
+    // 只导列设置里选中的列、按页面顺序（Rocky 2026-12-08）；采购订单号在最前
+    expect(body.columns).toEqual(OR_DEFAULT_KEYS);
+    expect((body.columns as string[])[0]).toBe("purchaseOrder");
 
     cleanup();
     vi.mocked(backendDownload).mockClear();
@@ -229,7 +236,7 @@ describe("订单审核页 · 第二批：备注、行上撤销、导出", () => 
 });
 
 describe("订单审核页 · 第三批：批量录成本", () => {
-  it("勾选同一本地 SKU 的行后，一组价格按范围去重录到每条；一律修正、原因必填", async () => {
+  it("勾选同一本地 SKU 的行后，一组价格按范围去重录到每条；一律修正、填了原因就带上", async () => {
     const rows = [line("9001", "900001"), line("9001", "900002"), { ...line("9002", "900003"), sku: "SYN-OTHER" }];
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.endsWith("/periods")) return { data: { items: PERIODS } };
@@ -263,18 +270,35 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     });
   });
 
-  it("不同本地 SKU 一起勾选时不能批量录", async () => {
-    const rows = [line("9001", "900001"), { ...line("9001", "900002"), sku: "SYN-OTHER" }];
+  it("不同本地 SKU 一起勾选：按 SKU 分组各填各的价；原因不填也能录（Rocky 2026-12-08）", async () => {
+    const rows = [line("9001", "900001"), { ...line("9001", "900002"), sku: "SYN-OTHER", msku: "SYN-OTHER-1A" }];
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.endsWith("/periods")) return { data: { items: PERIODS } };
       if (url.includes("/transaction-types")) return { data: { items: [] } };
+      if (url.endsWith("/cost-entries/batch")) return { data: { items: [], succeeded: 2, failed: 0, recalculated_periods: 1, dry_run: false } };
       return { data: { items: rows }, meta: { total: 2 } };
     }) as never);
     show();
     expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "全选" }));
     fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
-    expect(await screen.findByText(/只允许同一本地 SKU/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /录\s*入/ })).toHaveProperty("disabled", true);
+    expect(await screen.findByText(/分 2 组，共 2 个范围/)).toBeTruthy();
+    expect(screen.getByText("本地 SKU SYN-SKU")).toBeTruthy();
+    expect(screen.getByText("本地 SKU SYN-OTHER")).toBeTruthy();
+
+    const inputs = screen.getAllByRole("spinbutton");
+    expect(inputs).toHaveLength(6);
+    ["29", "13.87", "6.5", "21.93", "9.07", "4"].forEach((value, i) => fireEvent.change(inputs[i], { target: { value } }));
+    fireEvent.click(screen.getByRole("button", { name: /录\s*入/ }));
+    await waitFor(() => {
+      const call = vi.mocked(backendRequest).mock.calls.find(([u]) => String(u).endsWith("/cost-entries/batch"));
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String((call?.[1] as { body: string }).body)) as { items: unknown[]; reason: string | null };
+      expect(body.reason).toBeNull();
+      expect(body.items).toEqual([
+        { store_id: "9001", scope: { msku: "SYN-SKU-1A", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900001" }, purchase_cny: "29", head_cny: "13.87", last_leg_cny: "6.5" },
+        { store_id: "9001", scope: { msku: "SYN-OTHER-1A", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900002" }, purchase_cny: "21.93", head_cny: "9.07", last_leg_cny: "4" },
+      ]);
+    });
   });
 });

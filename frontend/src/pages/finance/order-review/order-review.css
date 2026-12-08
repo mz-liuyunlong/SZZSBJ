@@ -30,3 +30,10 @@
 .fin-or__note {
   max-width: 100%;
 }
+
+/* 批量录成本：按本地 SKU 分组，每组一块，组之间留间距、细分隔线 */
+.fin-or__batch-group {
+  padding-bottom: var(--ant-padding-sm, 12px);
+  margin-bottom: var(--ant-margin-sm, 12px);
+  border-bottom: 1px solid var(--ant-color-split, rgba(5, 5, 5, 0.06));
+}

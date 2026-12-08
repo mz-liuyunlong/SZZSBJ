@@ -69,9 +69,59 @@ def test_empty_export_has_only_the_header() -> None:
     with ZipFile(BytesIO(content)) as archive:
         root = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
     header = ["".join(c.itertext()) for c in root.iterfind("x:sheetData/x:row/x:c", NS)]
-    assert header[:4] == ["客户订单号", "采购订单号", "订单行号", "店铺"]
+    assert header[:4] == ["采购订单号", "客户订单号", "订单行号", "店铺"]
     assert header[-4:] == ["最近审核", "审核备注", "备注人", "备注时间（北京）"]
     assert len(header) == len(set(header))
+
+
+# 页面列设置里的全部列键（orderReviewColumns.ts 的 OR_COLUMN_GROUPS），导出要每个都认
+PAGE_KEYS = [
+    "purchaseOrder", "order", "orderLine", "store", "period", "item", "msku", "sku", "gtin",
+    "owner", "kind", "fulfillment", "qty", "orderTime", "posted", "types", "sales", "refund",
+    "promotion", "commission", "returnFee", "tax", "wfsFee", "mcfFee", "settlement", "purchase",
+    "head", "lastLeg", "sourceKind", "sourceDoc", "costTotal", "costUsd", "fx", "profit",
+    "reasons", "note", "version", "status",
+]  # fmt: skip
+
+
+def test_export_only_the_picked_columns_in_page_order() -> None:
+    """导出只导页面选中的列、按页面顺序（Rocky 2026-12-08）；一个页面列可以带几列；
+    不认识的键跳过；没给或一个都不认识导出全部列。"""
+    titles = [c.title for c in export.export_columns(["msku", "purchaseOrder", "x", "msku"])]
+    assert titles == ["MSKU", "采购订单号"]
+    status = [c.title for c in export.export_columns(["status"])]
+    assert status == ["审核状态", "初审人", "初审时间（北京）", "终审人", "终审时间（北京）"]
+    assert [c.title for c in export.export_columns(["period"])] == ["回款日", "账单月"]
+    every = [c.title for c in export.export_columns()]
+    assert [c.title for c in export.export_columns([])] == every
+    assert [c.title for c in export.export_columns(["x"])] == every
+    assert {c.key for c in export.export_columns()} == set(PAGE_KEYS)
+    assert sorted(c.title for c in export.export_columns(PAGE_KEYS)) == sorted(every)
+
+
+@dataclass
+class SourceRow:
+    line: object
+
+
+@dataclass
+class SourceLine:
+    cost_sources: list[dict[str, object]]
+
+
+def test_source_kinds_without_quantity() -> None:
+    """来源类型只列类型、不带件数，同类型去重，多种用顿号连（Rocky 2026-12-08）。"""
+    (column,) = export.export_columns(["sourceKind"])
+    row = SourceRow(
+        SourceLine(
+            [
+                {"kind": "shipment", "scope_ref": "shipping:SP9001", "quantity": "2"},
+                {"kind": "shipment", "scope_ref": "shipping:SP9002", "quantity": "1"},
+                {"kind": "missing", "scope_ref": "order:900001", "quantity": "1"},
+            ]
+        )
+    )
+    assert column.value(row) == "发货单、无来源"
 
 
 def test_labels_cover_every_code() -> None:

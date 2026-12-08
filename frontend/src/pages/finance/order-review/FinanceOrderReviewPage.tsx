@@ -25,28 +25,28 @@ import ReportFacetSelect from "@/shared/report-filters";
 import { BatchCostModal, ImportCostDrawer } from "./CostEntryBatch";
 import CostEntryDrawer from "./CostEntryDrawer";
 import {
-  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PERMISSIONS, REASON_TEXT,
+  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PAGE_SIZE_OPTIONS, PERMISSIONS, REASON_TEXT,
   SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, exportLines, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
   useLines, useOrderReviewRefresh, usePeriods, useTransactionTypes,
   type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewDecision, type ReviewStage, type ReviewStatus, type SearchField, type SourceKind,
 } from "./orderReviewApi";
 import { OR_COLUMN_GROUPS, OR_DEFAULT_KEYS, OR_FIXED_KEYS, OR_SORT_FIELDS, readOrderReviewColumns, writeOrderReviewColumns } from "./orderReviewColumns";
-import { actionText, localTime, periodOptionsOf, revertStage, sourceParts, storeLabel } from "./orderReviewView";
+import { actionText, collapsePeriodValues, expandPeriodValues, localTime, periodPickerOptions, revertStage, sourceKindText, sourceParts, storeLabel } from "./orderReviewView";
 import "@/pages/finance/payout-recon/payout-recon.css";
 import "./order-review.css";
 
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "按期（= 回款对账的期，一期一个账单日）审每一笔订单行的产品成本：采购价、头程、尾程。收入、佣金、WFS 配送费等从沃尔玛账单带出来只展示，不审。只显示已出账单的期，2026-10-01 起。" },
-  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 1000 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
+  { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺；下拉里每个回款日先有一行「回款日（N 家店）」，勾它就选这天全部店铺，下面也可以逐期单独勾。来源类型只写类型（发货单、最近签收……），不写件数，多种用顿号隔开。每页 20 / 50 / 100 / 200 条，默认 200。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 1000 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
   { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，定位到发货单；发货单明细里的采购价、出库头程、头程费用、税就是货本（单位成本 = 四项之和）。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
   { title: "自动通过", body: "发货单来源、物流商不是 WFS 承运（按设置里的 WFS 承运商清单）、发货单明细四项齐全（采购价、头程费用大于 0；出库头程可以为 0，非 WFS 物流商的货件领星把头程都记在头程费用里）且之和等于单位成本、币种人民币、商品有负责人 → 自动通过，不用人审。" },
   { title: "待审原因", body: "WFS 承运货件（确认头程）、自发货（录采购价 / 头程 / 尾程）、固定值、最近签收成本、没有成本来源、发货单明细不完整、商品无负责人、同期卖出又取消。一行可以有多个原因。" },
-  { title: "录成本", body: "点行上的「录成本」：范围 = MSKU × 发货单；自发货订单和流水没覆盖的差额是 MSKU × 平台订单号（一单拆多张出库单也只录一次）。一次录入覆盖范围内所有订单行（含跨期）。自发货尾程按出库单里本 MSKU 的分摊运费预填，找不到就留空待手填。「确认」= 接受领星发货单的值；「修正」= 改值，原因必填，系统不回写领星，请同时去领星改。录入后不自动通过，进待审 → 初审 → 终审；撤销录入退回待审。批量审核 20 行以上要二次确认。" },
+  { title: "录成本", body: "点行上的「录成本」：范围 = MSKU × 发货单；自发货订单和流水没覆盖的差额是 MSKU × 平台订单号（一单拆多张出库单也只录一次）。一次录入覆盖范围内所有订单行（含跨期）。自发货尾程按出库单里本 MSKU 的分摊运费预填，找不到就留空待手填。「确认」= 接受领星发货单的值；「修正」= 改值，原因可不填（不填记「人工修正（未填原因）」），系统不回写领星，请同时去领星改。录入后不自动通过，进待审 → 初审 → 终审；撤销录入退回待审。批量审核 20 行以上要二次确认。" },
   { title: "审核", body: "初审、终审分开授权；同一人不能既初审又终审；退回要写原因，通过和撤销可以写备注（不写也行），「审核备注」列显示每行最近一次审核的备注，鼠标停留看是谁、什么时候、哪一步。终审通过后要先撤销终审才能改：行上点「撤销终审」/「撤销初审」，也可以勾选后在「批量审核」里撤销。自动通过的行不用审。" },
-  { title: "批量 / 导入录成本", body: "批量：勾选同一本地 SKU 的行，点「批量录成本」，一组采购价 / 头程 / 尾程录到每个范围（店铺 × MSKU × 单据），批量一律整组录（采购价、头程必填，自发货再填尾程；只改一项用行上的「录成本」），不同本地 SKU 不能一起录。导入：点「导入录成本」下载模板，一行一条（店铺、MSKU、单号三选一、金额、原因），上传后先预览，标绿的行才录入，每行各管各的 MSKU，一次最多 500 行；提交后失败的行在表格里改好重新上传再预览提交。两者一律按「修正」处理、原因必填，系统不回写领星；录入后进待审，不自动通过。" },
-  { title: "两个单号", body: "沃尔玛一个订单两个号：「客户订单号」是账单（结算明细）上的订单号，「采购订单号」是沃尔玛 PO 号；两列都显示、都可以复制，订单号搜索两个号都认。极少数账单行没有客户订单号时，客户订单号列显示的是采购订单号（账单只给了这一个）。" },
+  { title: "批量 / 导入录成本", body: "批量：勾选要录的行（可以是不同本地 SKU），点「批量录成本」，弹窗按本地 SKU 分组（没有本地 SKU 的按 MSKU），每组填自己的采购价 / 头程 / 尾程，录到组里每个范围（店铺 × MSKU × 单据）；批量一律整组录（采购价、头程必填，组里有自发货订单再填尾程；只改一项用行上的「录成本」）。导入：点「导入录成本」下载模板，一行一条（店铺、MSKU、单号三选一、金额、原因），上传后先预览，标绿的行才录入，每行各管各的 MSKU，一次最多 500 行；提交后失败的行在表格里改好重新上传再预览提交。两者一律按「修正」处理，原因可不填（不填记「人工修正（未填原因）」），系统不回写领星；录入后进待审，不自动通过。" },
+  { title: "两个单号", body: "沃尔玛一个订单两个号：「采购订单号」是沃尔玛 PO 号，固定在最左、不能取消；「客户订单号」是账单（结算明细）上的订单号，默认显示，可在列设置里取消。两列都可以复制，订单号搜索两个号都认。极少数账单行没有客户订单号时，客户订单号列显示的是采购订单号（账单只给了这一个）。" },
   { title: "订单时间", body: "「订单时间」= 领星订单明细里的下单日期（北京时间的日期；按店铺 + 订单号对上，一单多行取最早），「结算时间」是账单交易日期。订单明细由每日销售同步顺带拉回，目前只有 2026-10-18 起的订单，更早的行先是空的，回填后会补上。" },
-  { title: "导出", body: "「导出」按当前的筛选、搜索和排序导出全部行（不只当前页），一次最多 5 万行，超过请先缩小筛选。Excel 里订单号、ItemID 按文字保存，金额是数字可以直接求和；另带审核状态、初审 / 终审人和时间、最近一次审核和备注（北京时间）。" },
+  { title: "导出", body: "「导出」按当前的筛选、搜索、排序和列设置里选中的列导出全部行（不只当前页），列的顺序和页面一致；「状态」列带初审 / 终审人和时间，「审核备注」列带最近一次审核和备注人。一次最多 5 万行，超过请先缩小筛选。Excel 里订单号、ItemID 按文字保存，金额是数字可以直接求和；时间按北京时间。" },
   { title: "重算", body: "账单、发货单、出库单同步后会自动重算受影响的期；也可以点「重算」。内容没变不写新版本；已初审 / 终审的行计算值变了不自动改状态，版本号 +1 并红字提示「审核后数据有变」，请撤销后重审。已结账的月不重算。" },
 ];
 
@@ -77,11 +77,9 @@ function statusTag(line: ApiLine): ReactNode {
   return <Tooltip title={title || undefined}><Tag color={meta.color} bordered={false}>{meta.text}</Tag></Tooltip>;
 }
 
-/** 成本来源拆两列：来源类型 / 单据号（同类型同单据的段合并、件数相加） */
+/** 成本来源拆两列：来源类型（只列类型、不带件数，多种用顿号连）/ 单据号 */
 function sourceKindCell(line: ApiLine): ReactNode {
-  const parts = sourceParts(line.cost_sources);
-  if (!parts.length) return EMPTY;
-  return <span className="fin-or__stack">{parts.map((p) => <span key={`${p.kind}|${p.ref}`}>{p.kindText}{p.quantity ? ` ×${p.quantity}` : ""}</span>)}</span>;
+  return sourceKindText(line.cost_sources) || EMPTY;
 }
 function sourceDocCell(line: ApiLine): ReactNode {
   const parts = sourceParts(line.cost_sources).filter((p) => p.ref);
@@ -149,7 +147,9 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     return null;
   };
   const reportDates = useMemo(() => new Map(periods.map((p) => [`${p.store_id}|${p.period_key}`, p.report_date])), [periods]);
-  const periodOptions = useMemo(() => periodOptionsOf(periods, filters.storeIds, latestDate), [periods, filters.storeIds, latestDate]);
+  // 期的下拉：每个结算日一行可一次选全部店铺，下面逐期可单独勾（Rocky 2026-12-08）
+  const periodOptions = useMemo(() => periodPickerOptions(periods, filters.storeIds, latestDate), [periods, filters.storeIds, latestDate]);
+  const periodPicked = useMemo(() => collapsePeriodValues(filters.periods, periods, filters.storeIds), [filters.periods, periods, filters.storeIds]);
   /** 换店铺时，已选的期只留这些店的（期 = 回款日 + 店铺），免得「已选 N 期」里混着看不到的店 */
   const pickStores = (storeIds: string[]) => {
     set({ storeIds, periods: filters.periods.filter((value) => !storeIds.length || storeIds.includes(parsePeriod(value).store_id)) });
@@ -221,7 +221,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     }
     setExporting(true);
     try {
-      await exportLines(filters);
+      await exportLines(filters, columnKeys);
       void messageApi.success(`已导出 ${total} 行`);
     } catch (error) {
       void messageApi.error(errorText(error));
@@ -241,8 +241,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   });
 
   const all: Record<string, ProColumns<ApiLine>> = {
-    order: { key: "order", title: "客户订单号", width: 170, fixed: "left", render: (_, r) => <Typography.Text copyable={{ text: r.platform_order_no }}>{r.platform_order_no}</Typography.Text> },
-    purchaseOrder: { key: "purchaseOrder", title: "采购订单号", width: 170, render: (_, r) => (r.purchase_order_no ? <Typography.Text copyable={{ text: r.purchase_order_no }}>{r.purchase_order_no}</Typography.Text> : EMPTY) },
+    order: { key: "order", title: "客户订单号", width: 170, render: (_, r) => <Typography.Text copyable={{ text: r.platform_order_no }}>{r.platform_order_no}</Typography.Text> },
+    purchaseOrder: { key: "purchaseOrder", title: "采购订单号", width: 170, fixed: "left", render: (_, r) => (r.purchase_order_no ? <Typography.Text copyable={{ text: r.purchase_order_no }}>{r.purchase_order_no}</Typography.Text> : EMPTY) },
     orderLine: { key: "orderLine", title: "订单行号", width: 80, render: (_, r) => r.order_line_no },
     store: { key: "store", title: "店铺", width: 150, render: (_, r) => storeNames.get(r.store_id) ?? r.store_id },
     period: { key: "period", title: "回款日", width: 100, render: (_, r) => reportDates.get(`${r.store_id}|${r.period_key}`) ?? EMPTY },
@@ -340,8 +340,8 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
         subtitle={statisticsVisible ? undefined : `待审 ${totals.pending} · 自动通过 ${totals.auto} · 初审通过 ${totals.first} · 终审通过 ${totals.final} · 退回 ${totals.rejected}`}
         summary={statisticsVisible ? <ManagementStatCards<StatKey> ariaLabel="订单审核统计" className="fin-or__cards" cards={statCards} activeKey={activeStat} onCardClick={pickStat} /> : undefined}
         toolbar={<>
-          <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="期" value={filters.periods} popupWidth={300}
-            options={periodOptions} onChange={(v) => set({ periods: (v as string[] | undefined) ?? [] })} />
+          <ReportFacetSelect mode="multiple" ariaLabel="期" placeholder="全部期" unit="项" value={periodPicked} popupWidth={320}
+            options={periodOptions} onChange={(v) => set({ periods: expandPeriodValues((v as string[] | undefined) ?? [], periods, filters.storeIds) })} />
           <ReportFacetSelect mode="multiple" ariaLabel="店铺" placeholder="店铺" unit="家" value={filters.storeIds} popupWidth={260}
             options={stores.map(([value, label]) => ({ value, label }))} onChange={(v) => pickStores((v as string[] | undefined) ?? [])} />
           <ReportFacetSelect mode="multiple" ariaLabel="发货类型" placeholder="发货类型" unit="种" value={filters.fulfillmentTypes} showSearch={false}
@@ -371,10 +371,10 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
             <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
               {statisticsVisible ? "隐藏统计" : "显示统计"}
             </Button>
-            <Tooltip title={`按当前筛选和排序导出全部行（最多 ${EXPORT_MAX / 10000} 万行）`}>
+            <Tooltip title={`按当前筛选、排序和所选列导出全部行（最多 ${EXPORT_MAX / 10000} 万行）`}>
               <Button icon={<DownloadOutlined aria-hidden="true" />} loading={exporting} disabled={!total} onClick={() => void doExport()}>导出</Button>
             </Tooltip>
-            {can.costEntry && <Tooltip title="勾选同一本地 SKU 的行后批量录成本（一律按修正、原因必填）"><Button disabled={!selectedRows.length} loading={busy} onClick={() => setBatchCostOpen(true)}>批量录成本（{selectedRows.length}）</Button></Tooltip>}
+            {can.costEntry && <Tooltip title="勾选的行按本地 SKU 分组，每组填自己的价格（一律按修正，原因可不填）"><Button disabled={!selectedRows.length} loading={busy} onClick={() => setBatchCostOpen(true)}>批量录成本（{selectedRows.length}）</Button></Tooltip>}
             {can.costEntry && <Button onClick={() => setImportOpen(true)}>导入录成本</Button>}
             {can.recalc && <Tooltip title="按当前选的期 / 店铺重算（已结账的月跳过）"><Button icon={<ReloadOutlined aria-hidden="true" />} loading={busy} onClick={() => void recalc()}>重算</Button></Tooltip>}
             {batch.length > 0 && <Dropdown menu={{ items: batch }} disabled={!selectedRows.length}><Button loading={busy}>批量审核（{selectedRows.length}）</Button></Dropdown>}
@@ -387,7 +387,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
           emptyTitle={lines.isPending ? "正在加载" : "没有符合条件的订单行"} emptyText={lines.isPending ? "正在按当前筛选取数，请稍候" : "换个筛选条件试试；某期没有数据时，先同步沃尔玛账单并重算"}
           onSort={onSort}
           rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
-          serverPage={{ current: filters.page, pageSize: filters.pageSize, total, onChange: (p, size) => setFilters((f) => ({ ...f, page: p, pageSize: size })) }}
+          serverPage={{ current: filters.page, pageSize: filters.pageSize, total, pageSizeOptions: PAGE_SIZE_OPTIONS, onChange: (p, size) => setFilters((f) => ({ ...f, page: p, pageSize: size })) }}
         />
       </FinanceBoardFrame>
       <RuntimeColumnConfigDrawer open={columnOpen} groups={OR_COLUMN_GROUPS} fixedKeys={OR_FIXED_KEYS} defaultKeys={OR_DEFAULT_KEYS} appliedKeys={columnKeys}

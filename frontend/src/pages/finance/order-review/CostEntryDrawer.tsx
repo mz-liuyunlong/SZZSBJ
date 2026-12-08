@@ -1,7 +1,7 @@
 /**
  * 录成本 / 确认（PRP §8.4）：范围 = MSKU × 发货单 / 出库单 / 平台订单号（自发货订单、流水没覆盖的差额），一次录入覆盖范围内所有订单行（含跨期）。
  * - 确认（confirm）：接受系统预填的四项（领星发货单值）；
- * - 修正（override）：改值，原因必填，系统提示同时去领星改；不回写领星。
+ * - 修正（override）：改值，原因可不填（Rocky 2026-12-08；不填后端记「人工修正（未填原因）」），系统提示同时去领星改；不回写领星。
  * 撤销一条录入 → 受影响的行退回待审并重算。
  */
 import { Alert, Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Typography, message } from "antd";
@@ -107,7 +107,7 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
           )}
           {existingEntry && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="这个范围已有一条录入；要改值先撤销它" />}
           <Form.Item name="entry_kind" label="方式" rules={[{ required: true }]}>
-            <Radio.Group options={[{ value: "confirm", label: "确认（接受领星值）" }, { value: "override", label: "修正（改值，原因必填）" }]} />
+            <Radio.Group options={[{ value: "confirm", label: "确认（接受领星值）" }, { value: "override", label: "修正（改值）" }]} />
           </Form.Item>
           <Form.Item name="purchase_cny" label="采购价（¥ / 件）" rules={[{ required: true, message: "必填" }]}>
             <InputNumber min={0} precision={2} style={{ width: "100%" }} />
@@ -122,7 +122,7 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
           )}
           <Form.Item noStyle shouldUpdate={(prev, next) => prev.entry_kind !== next.entry_kind}>
             {({ getFieldValue }) => getFieldValue("entry_kind") === "override" && (
-              <Form.Item name="reason" label="修正原因（必填；系统不回写领星，请同时去领星改）" rules={[{ required: true, message: "必填" }]}>
+              <Form.Item name="reason" label="修正原因（可不填；系统不回写领星，请同时去领星改）">
                 <Input.TextArea rows={3} maxLength={2000} />
               </Form.Item>
             )}
