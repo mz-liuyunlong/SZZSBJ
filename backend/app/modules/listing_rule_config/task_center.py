@@ -2,7 +2,7 @@
 
 There is one global configuration. Its synthetic source scope is available only
 with access to all real Listing source accounts. The business rule controls the
-schedule. This module consumes verified financial evidence; it never issues it.
+schedule. This module consumes validated Daily Sales input; it never modifies it.
 """
 
 from __future__ import annotations
@@ -420,7 +420,7 @@ def _grades(session, *, today, cutoff, version, finished, config, manual):
         or run.started_at < finished
     ):
         raise RuntimeError("LISTING_GRADE_RUN_NOT_VERIFIED")
-    # The existing publisher verifies each financial/ads attestation again.
+    # The existing publisher revalidates each Daily Sales input window.
     publication = ListingGradePublicationService(session).publish_run(run_id=run_id, automatic=True)
     # The authoritative snapshots, not candidate counters, determine publication.
     snapshots = session.scalars(

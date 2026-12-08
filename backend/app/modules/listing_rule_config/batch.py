@@ -190,8 +190,8 @@ class ListingEvaluationBatchService:
                     rule_version=rule_version,
                 )
                 evidence = list(result.missing_evidence)
-                # Lifecycle warnings can coexist with a valid, independently
-                # attested grade. The preview reports actual publication readiness.
+                # Lifecycle warnings can coexist with a valid Daily Sales grade.
+                # The preview reports actual publication readiness.
                 blocked = result.grade_publication_status != "verified_candidate"
                 snapshot = ListingEvaluationSnapshot(
                     run_id=run_id,

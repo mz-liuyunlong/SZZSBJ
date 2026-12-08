@@ -1,4 +1,4 @@
-"""Unit tests: only existing Listing financial values and proof are consumed."""
+"""Unit tests for authoritative Daily Sales inputs and publication guards."""
 
 from datetime import date, timedelta
 from decimal import Decimal
@@ -11,7 +11,6 @@ from app.modules.listing_rule_config.financial_read_check import (
 from app.modules.listing_rule_config.grade_publication import (
     PROOF_KEY,
     PROOF_ORIGIN,
-    _day_is_attested,
     verified_financial_result,
 )
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
@@ -46,14 +45,12 @@ def _row(**changes):
 
 
 def _issues(row, total=Decimal("100")):
-    return financial_day_issues(
-        row, attested=_day_is_attested, all_stores_ad_totals={row.business_date_la: total}
-    )
+    return financial_day_issues(row, all_stores_ad_totals={row.business_date_la: total})
 
 
-def test_explicit_zero_allowed_only_with_existing_proof_and_positive_global_total():
+def test_explicit_zero_allowed_with_positive_global_total_and_no_extra_marker():
     assert _issues(_row()) == ()
-    assert "GRADE_EXISTING_CLOSURE_UNVERIFIED" in _issues(_row(source_lineage_json={}))
+    assert _issues(_row(source_lineage_json={})) == ()
     assert "GRADE_ALL_STORE_AD_TOTAL_NONPOSITIVE" in _issues(_row(), Decimal("0"))
     assert "GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE" in _issues(_row(), None)
 
@@ -91,7 +88,6 @@ def test_window_does_not_invent_missing_days_or_hide_duplicate_identity():
         [row, row, _row(business_date_la=CUTOFF + timedelta(days=1))],
         cutoff=CUTOFF,
         medium_days=14,
-        attested=_day_is_attested,
         all_stores_ad_totals={CUTOFF: Decimal("100")},
     )
     assert result == ("DUPLICATE_FINANCIAL_DATES", "GRADE_FINANCIAL_DATES_MISSING")
@@ -106,7 +102,7 @@ def test_shared_publisher_uses_same_read_only_checks():
     assert verified_financial_result(rows, **kwargs).grade == "A"
     for row in rows:
         row.source_lineage_json = {}
-    assert verified_financial_result(rows, **kwargs).grade == "待评级"
+    assert verified_financial_result(rows, **kwargs).grade == "A"
     assert all(row.source_lineage_json == {} for row in rows)
 
 

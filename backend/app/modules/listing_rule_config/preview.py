@@ -25,10 +25,12 @@ from app.modules.data_pages.models import (
     WalmartListingInventoryDailyFact,
 )
 from app.modules.listing_rule_config.automation import evaluate_listing
-from app.modules.listing_rule_config.financial_read_check import financial_window_issues
+from app.modules.listing_rule_config.financial_read_check import (
+    financial_day_issues,
+    financial_window_issues,
+)
 from app.modules.listing_rule_config.grade_publication import (
     _all_stores_day_ad_spend_totals,
-    _day_is_attested,
     verified_financial_result,
 )
 from app.modules.listing_rule_config.models import (
@@ -129,6 +131,8 @@ def _qualified_financial_rows(
             day.cost_status != "complete"
             or day.gross_profit_amount is None
             or day.sales_amount is None
+            or not day.sales_amount.is_finite()
+            or not day.gross_profit_amount.is_finite()
             or day.sales_amount < ZERO
             or day.missing_cost_codes_json
             or day.sales_currency_code != "USD"
@@ -512,23 +516,38 @@ class ListingEvaluationPreviewService:
             config=config,
             all_stores_ad_totals=totals,
         )
-        if verified is None:
-            missing.append("DUPLICATE_FINANCIAL_DATES")
-        elif (
-            verified.valid_short < config.short_min_valid_days
-            or verified.valid_medium < config.medium_min_valid_days
-        ):
-            missing.append("ADS_COST_PUBLICATION_PROOF_MISSING")
-            missing.append("ZERO_SALES_DAY_COMPLETENESS_UNVERIFIED")
-            missing.extend(
-                financial_window_issues(
-                    sales,
-                    cutoff=cutoff,
-                    medium_days=config.medium_days,
-                    attested=_day_is_attested,
-                    all_stores_ad_totals=totals,
-                )
+        if lifecycle_allows_grade(listing.lifecycle_status, archived=archived, config=config):
+            # Show exactly the same valid-day sample that formal publication uses.
+            # Invalid dates must not change the diagnostic grade or displayed margin.
+            medium_rows = (
+                [
+                    row
+                    for row in sales
+                    if not financial_day_issues(row, all_stores_ad_totals=totals)
+                ]
+                if verified is not None
+                else []
             )
+            short_start = cutoff - timedelta(days=config.short_days - 1)
+            short_rows = [row for row in medium_rows if row.business_date_la >= short_start]
+            n_short, n_medium = len(short_rows), len(medium_rows)
+            grade = verified.grade if verified and verified.grade in {"A", "B", "C", "D"} else None
+            margin = verified.weighted_margin if grade is not None else None
+            if verified is None:
+                missing.append("DUPLICATE_FINANCIAL_DATES")
+            elif (
+                verified.valid_short < config.short_min_valid_days
+                or verified.valid_medium < config.medium_min_valid_days
+            ):
+                missing.append("DAILY_SALES_VALID_DAYS_INSUFFICIENT")
+                missing.extend(
+                    financial_window_issues(
+                        sales,
+                        cutoff=cutoff,
+                        medium_days=config.medium_days,
+                        all_stores_ad_totals=totals,
+                    )
+                )
         if stage is None and listing.lifecycle_status not in known_stages:
             missing.append("HISTORICAL_LIFECYCLE_APPROVAL_EVENTS_UNVERIFIED")
         if lifecycle_reason and stage is None:

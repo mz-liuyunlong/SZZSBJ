@@ -1,10 +1,10 @@
-"""Read-only diagnostics for the existing financial MART and existing closure proof.
+"""Read-only Listing rating input checks for the authoritative Daily Sales MART.
 
 Never manufacture financial rows, a zero-day, a source attestation, or a grade.
 Reasons describe observed evidence; absence of data does not establish zero.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -21,7 +21,6 @@ def _money(value: object) -> bool:
 def financial_day_issues(
     row: Any,
     *,
-    attested: Callable[[Any], bool],
     all_stores_ad_totals: Mapping[date, Decimal | None],
 ) -> tuple[str, ...]:
     """Check existing values only; no database writes or upstream requests."""
@@ -48,9 +47,8 @@ def financial_day_issues(
         issues.append("GRADE_SP_AMOUNT_MISSING_OR_INVALID")
     if not _money(sem) or sem < 0:
         issues.append("GRADE_SEM_AMOUNT_MISSING_OR_INVALID")
-    # Existing attestation contract remains mandatory. Never infer it from money.
-    if not attested(row):
-        issues.append("GRADE_EXISTING_CLOSURE_UNVERIFIED")
+    # Daily Sales owns finance/ads ingestion. Listing validates its published
+    # fields, not an independent provider-level closure certificate.
     global_spend = all_stores_ad_totals.get(row.business_date_la)
     if not _money(global_spend):
         issues.append("GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE")
@@ -64,7 +62,6 @@ def financial_window_issues(
     *,
     cutoff: date,
     medium_days: int,
-    attested: Callable[[Any], bool],
     all_stores_ad_totals: Mapping[date, Decimal | None],
 ) -> tuple[str, ...]:
     """Return distinct reasons from the configured LA-date window only."""
@@ -78,9 +75,7 @@ def financial_window_issues(
         if day in seen:
             issues.add("DUPLICATE_FINANCIAL_DATES")
         seen.add(day)
-        issues.update(
-            financial_day_issues(row, attested=attested, all_stores_ad_totals=all_stores_ad_totals)
-        )
+        issues.update(financial_day_issues(row, all_stores_ad_totals=all_stores_ad_totals))
     if len(seen) < medium_days:
         issues.add("GRADE_FINANCIAL_DATES_MISSING")
     return tuple(sorted(issues))
