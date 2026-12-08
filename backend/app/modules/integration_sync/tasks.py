@@ -2,7 +2,7 @@ import logging
 from uuid import UUID
 
 import app.modules.media_assets.tasks  # noqa: F401
-from app.celery_app import INTEGRATION_QUEUE, celery_app
+from app.celery_app import celery_app, integration_sync_execution_queue
 from app.db.session import get_session_factory
 from app.modules.integration_sync.execution import SyncRunExecutionService
 from app.modules.integration_sync.execution_registry import (
@@ -82,10 +82,11 @@ def dispatch_sync_run(run_id: UUID) -> None:
                 return
             soft, hard = execution_time_limits(run.provider, run.interface_key)
             session.commit()
+        queue = integration_sync_execution_queue()
         execute_sync_run.apply_async(
             args=(str(run_id),),
-            queue=INTEGRATION_QUEUE,
-            routing_key=INTEGRATION_QUEUE,
+            queue=queue,
+            routing_key=queue,
             expires=DISPATCH_RESERVATION_SECONDS,
             soft_time_limit=soft,
             time_limit=hard,
