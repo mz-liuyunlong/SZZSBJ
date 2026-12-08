@@ -69,7 +69,9 @@ def integration_sync_execution_queue_enabled() -> bool:
 
 
 def integration_sync_execution_queue() -> str:
-    return INTEGRATION_SYNC_QUEUE if integration_sync_execution_queue_enabled() else INTEGRATION_QUEUE
+    return (
+        INTEGRATION_SYNC_QUEUE if integration_sync_execution_queue_enabled() else INTEGRATION_QUEUE
+    )
 
 
 def _is_production_env() -> bool:
