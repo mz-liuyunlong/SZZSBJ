@@ -54,29 +54,33 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
     } }] : []),
     { title: "状态", width: 170, render: (_, r) => <span><Tag color={statusColor[r.status]} bordered={false}>{r.status_label}</Tag>{r.detail && <span className={r.status === "failed" || r.pending?.blocked_reasons.length ? "wfs-create__reason" : "wfs-create__sub"}>{r.detail}</span>}</span> },
     { title: "系统打包单", width: 210, render: (_, r) => <span className="wfs-create__strong">{r.pk}{r.business_test && <Tag color="orange">测试</Tag>}{r.pending?.overdue && <Tag color="red">打包完成 {r.pending.packed_days} 天未建货件</Tag>}{r.ticket && <span className="wfs-create__sub">计划货件 {r.ticket.number}</span>}</span> },
-    { title: "单号", width: 190, render: (_, r) => r.ticket?.inbound_order_id ?? <Typography.Text type="secondary">{r.ticket ? "提交后生成" : "—"}</Typography.Text> },
-    { title: "货件号 · 目的 FC", width: 190, render: (_, r) => r.shipment_id ? <span><span className="wfs-create__strong">{r.shipment_id}</span><Tag bordered={false}>{r.fc ?? "FC 待返回"}</Tag></span> : "—" },
+    { title: "单号 / 货件号 · FC", width: 210, render: (_, r) => {
+      if (!r.ticket) return "—";
+      return <span>
+        {r.ticket.inbound_order_id ?? <Typography.Text type="secondary">提交后生成单号</Typography.Text>}
+        {r.shipment_id && <span className="wfs-create__sub"><span className="wfs-create__strong">{r.shipment_id}</span> · {r.fc ?? "FC 待返回"}</span>}
+      </span>;
+    } },
     { title: "店铺", width: 150, render: (_, r) => r.store_name ?? r.store_id ?? "—" },
     { title: "SKU · 品名", width: 190, render: (_, r) => <span>{r.sku ?? "—"}<span className="wfs-create__sub">{r.product_name ?? "—"}</span></span> },
     { title: "Item ID / GTIN", width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
     { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
-    { title: "打包完成 / 确认创建", width: 230, render: (_, r) => {
+    { title: "打包完成 / 确认创建", width: 200, render: (_, r) => {
       if (r.pending) return <span>{r.pending.completed_by_name ?? r.pending.order.box_set?.completed_by ?? "—"}<span className="wfs-create__sub">打包完成 {time(r.pending.order.box_set?.completed_at)}</span></span>;
       return r.ticket ? <span>{r.ticket.created_by_name ?? r.ticket.created_by}<span className="wfs-create__sub">确认创建 {time(r.ticket.created_at)}</span></span> : "—";
     } },
-    { title: "箱唛", width: 160, render: (_, r) => {
-      if (!r.ticket) return "—";
-      const blocked = printBlocked(r);
+    { title: "操作", width: 200, render: (_, r) => {
       const ticket = r.ticket;
+      const blocked = ticket ? printBlocked(r) : undefined;
       return <span>
-        <Tooltip title={blocked}><span><Button size="small" disabled={!!blocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>
-        {r.print_count > 0 && <span className="wfs-create__sub">已打印 {r.print_count} 次</span>}
+        <Space size={0} wrap>
+          {ticket && <Tooltip title={blocked}><span><Button type="link" size="small" disabled={!!blocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
+          {r.status === "failed" && canSelect && ticket && <Button type="link" size="small" disabled={!!busy} loading={busy === `retry:${r.key}`} onClick={() => void perform(`retry:${r.key}`, () => recoverCreation(ticket.operation_id, "retry"), "已重新提交")}>重试</Button>}
+          <Button type="link" size="small" onClick={() => onOpenRecords(r.order_id)}>创建记录</Button>
+        </Space>
+        {r.print_count > 0 && <span className="wfs-create__sub">箱唛已打印 {r.print_count} 次</span>}
       </span>;
     } },
-    { title: "操作", width: 140, render: (_, r) => <Space size={0}>
-      {r.status === "failed" && canSelect && r.ticket && <Button type="link" size="small" disabled={!!busy} loading={busy === `retry:${r.key}`} onClick={() => void perform(`retry:${r.key}`, () => recoverCreation(r.ticket!.operation_id, "retry"), "已重新提交")}>重试</Button>}
-      <Button type="link" size="small" onClick={() => onOpenRecords(r.order_id)}>创建记录</Button>
-    </Space> },
   ];
   return <ReportTableShell label="待创建货件表格" className="wfs-create__table-shell">
     <ProTable<BoardRow>
