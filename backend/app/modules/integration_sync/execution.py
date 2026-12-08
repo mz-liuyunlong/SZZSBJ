@@ -9,6 +9,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.celery_app import integration_sync_execution_queue_enabled
 from app.db.session import get_session_factory
 from app.modules.integration_sync.data_pages_ad_spend_recovery import recover_standard_ad_spend
 from app.modules.integration_sync.data_pages_business_rules_v4 import DataPagesRealSyncRunner
@@ -79,6 +80,9 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementSyncError,
 )
+from app.modules.integration_sync.handlers.lingxing_wfs_settlement_v2_sync import (
+    LingxingWfsSettlementV2SyncHandler,
+)
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
 from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
@@ -127,6 +131,13 @@ class SyncRunExecutionService:
         run = self.repository.get_run_for_update(run_id)
         if run is None or run.status != "queued":
             return
+        if (
+            integration_sync_execution_queue_enabled()
+            and self.repository.cancel_covered_scheduled_run(run, now=utc_now(), actor_ref="worker")
+        ):
+            self.session.commit()
+            logger.info("integration_sync_run_superseded run_id=%s", run.id)
+            return
         interface = self.repository.get_interface(run.interface_id)
         if interface is None:
             self._fail(run, "SYNC_INTERFACE_NOT_FOUND")
@@ -165,7 +176,11 @@ class SyncRunExecutionService:
             family == "wfs"
             and run.provider == "lingxing"
             and run.interface_key == "wfsProfitOrder"
-            and interface.handler_key == LingxingWfsSettlementSyncHandler.handler_key
+            and interface.handler_key
+            in {
+                LingxingWfsSettlementSyncHandler.handler_key,
+                LingxingWfsSettlementV2SyncHandler.handler_key,
+            }
         )
         is_fx = (
             family == "fx"
@@ -413,7 +428,12 @@ class SyncRunExecutionService:
                 return
 
             if is_wfs:
-                LingxingWfsSettlementSyncHandler(
+                wfs_handler = (
+                    LingxingWfsSettlementV2SyncHandler
+                    if interface.handler_key == LingxingWfsSettlementV2SyncHandler.handler_key
+                    else LingxingWfsSettlementSyncHandler
+                )
+                wfs_handler(
                     self.session,
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)

@@ -554,25 +554,20 @@ def test_auto_passed_row_cannot_be_reviewed(session: Session) -> None:
     assert result.items[0].error_code == service.ERR_ALREADY_PASSED
 
 
-def test_override_requires_reason_and_revoke_checks_version(session: Session) -> None:
+def test_override_without_reason_records_default_and_revoke_checks_version(
+    session: Session,
+) -> None:
+    """修正不填原因也能录（Rocky 2026-12-08），记默认原因；撤销照旧核对版本。"""
     prepare_pending(session)
-    with pytest.raises(service.OrderReviewError, match="原因"):
-        service.create_cost_entry(
-            session,
-            entry_payload(entry_kind="override"),
-            actor="u",
-            actor_role="c",
-            request_id=None,
-            idempotency_key=None,
-        )
     created = service.create_cost_entry(
         session,
-        entry_payload(entry_kind="override", reason="领星值不对", purchase_cny=Decimal("4")),
+        entry_payload(entry_kind="override", reason="  ", purchase_cny=Decimal("4")),
         actor="u",
         actor_role="c",
         request_id=None,
         idempotency_key=None,
     )
+    assert created.entry.reason == service.DEFAULT_OVERRIDE_REASON
     assert base.current_lines(session)[0].purchase_cny == Decimal("4")
     with pytest.raises(service.OrderReviewError, match="刷新"):
         service.revoke_cost_entry(
@@ -720,7 +715,7 @@ def test_last_review_note_on_rows_and_in_export(
     assert row["店铺"] == f"{STORE}（店铺维表无此店）"
     assert row["销售（USD）"] == Decimal("20.0000")
     assert row["货本合计（CNY）"] == Decimal("6.5000")
-    assert str(row["来源类型"]).startswith("发货单")
+    assert row["来源类型"] == "发货单"  # 只列类型、不带件数（Rocky 2026-12-08）
     assert row["单据号"] == CODE
     assert "WFS 承运货件" in str(row["待审原因"])
     assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
@@ -729,6 +724,13 @@ def test_last_review_note_on_rows_and_in_export(
         "头程不对",
         "u3",
     )
+
+    # 只导页面选中的列、按页面顺序（Rocky 2026-12-08）
+    picked, _ = service.export_lines(
+        session, filters=service.LineFilters(), columns=["purchaseOrder", "msku", "sourceKind"]
+    )
+    (picked_row,) = read_xlsx(picked)
+    assert list(picked_row) == ["采购订单号", "MSKU", "来源类型"]
 
     _, none = service.export_lines(session, filters=service.LineFilters(statuses=["auto"]))
     assert none == 0
@@ -1019,6 +1021,57 @@ def test_concurrent_same_scope_entry_still_rolls_back_with_409(session: Session)
     )
 
 
+def test_entries_without_reason_replay_and_batch_uses_default(session: Session) -> None:
+    """不填原因：单条同一请求编号重试认得出（比对的是补好的默认原因）；批量整批没填原因、
+    这条也没填，记默认原因（Rocky 2026-12-08）。"""
+    prepare_pending(session)
+    first = service.create_cost_entry(
+        session,
+        entry_payload(entry_kind="override", reason=None, purchase_cny=Decimal("29")),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+        idempotency_key="no-reason-k",
+    )
+    again = service.create_cost_entry(
+        session,
+        entry_payload(entry_kind="override", reason=" ", purchase_cny=Decimal("29")),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+        idempotency_key="no-reason-k",
+    )
+    assert again.replayed is True and again.entry.id == first.entry.id
+    assert first.entry.reason == service.DEFAULT_OVERRIDE_REASON
+
+    revoked = service.revoke_cost_entry(
+        session,
+        first.entry.id,
+        CostEntryRevoke(reason="重录", expected_version=1),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+    )
+    assert revoked.entry.status == "revoked"
+    item = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+        head_cny=Decimal("3.5"),
+    )
+    result = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=[item]),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+        idempotency_key="batch-no-reason",
+    )
+    assert result.succeeded == 1
+    entry = result.items[0].entry
+    assert entry is not None and entry.reason == service.DEFAULT_OVERRIDE_REASON
+
+
 def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: Session) -> None:
     """单条录成本校验不过：不回滚同一事务里之前的改动，提交后还在（#399 复审第 3 项）。"""
     review = prepare_pending(session)
@@ -1031,10 +1084,10 @@ def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: 
         )
     )
     session.flush()
-    with pytest.raises(service.OrderReviewError, match="原因"):
+    with pytest.raises(service.OrderReviewError, match="至少录一项成本"):
         service.create_cost_entry(
             session,
-            entry_payload(entry_kind="override"),
+            entry_payload(entry_kind="override", purchase_cny=None, head_cny=None),
             actor="u",
             actor_role="c",
             request_id=None,

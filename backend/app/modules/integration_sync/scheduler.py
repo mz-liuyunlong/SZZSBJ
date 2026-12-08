@@ -1,6 +1,5 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from celery.schedules import ParseException, crontab
 from sqlalchemy.orm import Session
@@ -16,6 +15,7 @@ from app.modules.integration_sync.wfs_cost_valuation_window import (
     WFS_COST_VALUATION_INTERFACE_KEY,
     wfs_cost_valuation_rolling_window,
 )
+from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
 
 CRON_SEARCH_DAYS = 40 * 366
 QUEUED_RECOVERY_GRACE = timedelta(minutes=1)
@@ -222,15 +222,7 @@ class IntegrationSchedulerService:
                     window_end: datetime | None = None
                     if interface.interface_key == "wfsProfitOrder":
                         settings = self.settings or get_settings()
-                        business_date = current.astimezone(ZoneInfo("America/Los_Angeles")).date()
-                        end_date = business_date - timedelta(
-                            days=settings.wfs_detect_settlement_lag_days
-                        )
-                        start_date = end_date - timedelta(
-                            days=settings.wfs_detect_lookback_days - 1
-                        )
-                        window_start = datetime.combine(start_date, datetime.min.time(), UTC)
-                        window_end = datetime.combine(end_date, datetime.min.time(), UTC)
+                        window_start, window_end = wfs_settlement_rolling_window(current, settings)
                     if (
                         interface.interface_key == "walmartReturnOrderList"
                         and interface.provider == "lingxing"

@@ -101,6 +101,8 @@ class Column:
     value: Callable[[Any], object]
     # 0 = 普通；MONEY_STYLE = 金额显示两位小数、千分位（值仍是完整精度的数字）
     style: int = 0
+    # 页面列设置里对应的列键（orderReviewColumns.ts）；一个页面列可以对应几列导出
+    key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,85 +145,124 @@ def _profit(row: ExportRow) -> Decimal | None:
 
 
 def _sources(row: ExportRow) -> str:
-    return "；".join(
-        SOURCE_KIND_TEXT.get(kind, kind) + (f" ×{format(qty.normalize(), 'f')}" if qty else "")
-        for kind, _, qty in source_parts(row.line.cost_sources or [])
-    )
+    """来源类型只列类型、不带件数，多种用顿号连（Rocky 2026-12-08，同页面）。"""
+    parts = source_parts(row.line.cost_sources or [])
+    kinds = (SOURCE_KIND_TEXT.get(kind, kind) for kind, _, _ in parts)
+    return "、".join(dict.fromkeys(kinds))
 
 
 def _documents(row: ExportRow) -> str:
     return "；".join(ref for _, ref, _ in source_parts(row.line.cost_sources or []) if ref)
 
 
-def _usd(attr: str, title: str) -> Column:
-    return Column(f"{title}（USD）", 12, lambda r: getattr(r.line, attr), MONEY_STYLE)
+def _usd(key: str, attr: str, title: str) -> Column:
+    return Column(f"{title}（USD）", 12, lambda r: getattr(r.line, attr), MONEY_STYLE, key)
 
 
-def _cny(attr: str, title: str) -> Column:
-    return Column(f"{title}（CNY）", 12, lambda r: getattr(r.line, attr), MONEY_STYLE)
+def _cny(key: str, attr: str, title: str) -> Column:
+    return Column(f"{title}（CNY）", 12, lambda r: getattr(r.line, attr), MONEY_STYLE, key)
 
 
-def export_columns() -> list[Column]:
-    """导出的列：页面上能配的列全部导出，另加审核人、审核时间（北京时间）、最近审核和备注。"""
+def _fulfillment(row: ExportRow) -> str:
+    return FULFILLMENT_TEXT.get(row.line.fulfillment_type, row.line.fulfillment_type)
+
+
+def _last_action(row: ExportRow) -> str:
+    return action_text(row.last.stage, row.last.decision) if row.last else ""
+
+
+def _note_time(row: ExportRow) -> str:
+    return beijing_time(row.last.acted_at) if row.last and row.last.comment else ""
+
+
+def _all_columns() -> list[Column]:
+    """全部导出列，按页面默认顺序（采购订单号最左）；key = 页面列键。「状态」带审核人和时间，
+    「审核备注」带最近审核、备注人和时间（北京时间）。"""
     return [
-        Column("客户订单号", 22, lambda r: r.line.platform_order_no),
-        Column("采购订单号", 22, lambda r: r.line.purchase_order_no),
-        Column("订单行号", 9, lambda r: r.line.order_line_no),
-        Column("店铺", 20, lambda r: r.store_name or f"{r.line.store_id}（店铺维表无此店）"),
-        Column("回款日", 12, lambda r: _iso(r.report_date)),
-        Column("账单月", 10, lambda r: r.line.bill_month.strftime("%Y-%m")),
-        Column("ItemID", 14, lambda r: r.line.item_id),
-        Column("MSKU", 20, lambda r: r.line.msku),
-        Column("SKU", 18, lambda r: r.line.sku),
-        Column("GTIN", 16, lambda r: r.line.gtin),
-        Column("负责人", 12, lambda r: r.line.owner_id),
-        Column("类型", 8, lambda r: KIND_TEXT.get(r.line.line_kind, r.line.line_kind)),
+        Column("采购订单号", 22, lambda r: r.line.purchase_order_no, key="purchaseOrder"),
+        Column("客户订单号", 22, lambda r: r.line.platform_order_no, key="order"),
+        Column("订单行号", 9, lambda r: r.line.order_line_no, key="orderLine"),
         Column(
-            "发货类型",
+            "店铺",
+            20,
+            lambda r: r.store_name or f"{r.line.store_id}（店铺维表无此店）",
+            key="store",
+        ),
+        Column("回款日", 12, lambda r: _iso(r.report_date), key="period"),
+        Column("账单月", 10, lambda r: r.line.bill_month.strftime("%Y-%m"), key="period"),
+        Column("ItemID", 14, lambda r: r.line.item_id, key="item"),
+        Column("MSKU", 20, lambda r: r.line.msku, key="msku"),
+        Column("SKU", 18, lambda r: r.line.sku, key="sku"),
+        Column("GTIN", 16, lambda r: r.line.gtin, key="gtin"),
+        Column("负责人", 12, lambda r: r.line.owner_id, key="owner"),
+        Column("类型", 8, lambda r: KIND_TEXT.get(r.line.line_kind, r.line.line_kind), key="kind"),
+        Column("发货类型", 9, _fulfillment, key="fulfillment"),
+        Column("件数", 7, lambda r: r.line.quantity, key="qty"),
+        Column("订单时间", 12, lambda r: _iso(r.order_date), key="orderTime"),
+        Column("结算时间", 12, lambda r: _iso(r.line.posted_date), key="posted"),
+        Column("交易类型", 30, lambda r: "；".join(r.type_names), key="types"),
+        _usd("sales", "sales_usd", "销售"),
+        _usd("refund", "refund_usd", "退款"),
+        _usd("promotion", "promotion_usd", "促销折扣"),
+        _usd("commission", "commission_usd", "佣金"),
+        _usd("returnFee", "return_fee_usd", "退货处理费"),
+        _usd("tax", "tax_withheld_usd", "税费代收代缴"),
+        _usd("wfsFee", "wfs_fulfillment_fee_usd", "WFS 配送费"),
+        _usd("mcfFee", "mcf_fee_usd", "MCF 费"),
+        _usd("settlement", "settlement_amount_usd", "结算净额"),
+        _cny("purchase", "purchase_cny", "采购价"),
+        _cny("head", "head_cny", "头程"),
+        _cny("lastLeg", "last_leg_cny", "尾程"),
+        Column("来源类型", 20, _sources, key="sourceKind"),
+        Column("单据号", 26, _documents, key="sourceDoc"),
+        _cny("costTotal", "cost_total_cny", "货本合计"),
+        _usd("costUsd", "cost_total_usd", "货本"),
+        Column(
+            "汇率",
             9,
-            lambda r: FULFILLMENT_TEXT.get(r.line.fulfillment_type, r.line.fulfillment_type),
+            lambda r: "汇率缺失" if r.line.fx_status == "missing" else r.line.fx_rate,
+            key="fx",
         ),
-        Column("件数", 7, lambda r: r.line.quantity),
-        Column("订单时间", 12, lambda r: _iso(r.order_date)),
-        Column("结算时间", 12, lambda r: _iso(r.line.posted_date)),
-        Column("交易类型", 30, lambda r: "；".join(r.type_names)),
-        _usd("sales_usd", "销售"),
-        _usd("refund_usd", "退款"),
-        _usd("promotion_usd", "促销折扣"),
-        _usd("commission_usd", "佣金"),
-        _usd("return_fee_usd", "退货处理费"),
-        _usd("tax_withheld_usd", "税费代收代缴"),
-        _usd("wfs_fulfillment_fee_usd", "WFS 配送费"),
-        _usd("mcf_fee_usd", "MCF 费"),
-        _usd("settlement_amount_usd", "结算净额"),
-        _cny("purchase_cny", "采购价"),
-        _cny("head_cny", "头程"),
-        _cny("last_leg_cny", "尾程"),
-        Column("来源类型", 20, _sources),
-        Column("单据号", 26, _documents),
-        _cny("cost_total_cny", "货本合计"),
-        _usd("cost_total_usd", "货本"),
+        Column("利润（USD）", 12, _profit, MONEY_STYLE, key="profit"),
+        Column("待审原因", 32, _reasons, key="reasons"),
         Column(
-            "汇率", 9, lambda r: "汇率缺失" if r.line.fx_status == "missing" else r.line.fx_rate
+            "版本", 10, lambda r: f"{r.review.version} / 算 {r.line.calc_version}", key="version"
         ),
-        Column("利润（USD）", 12, _profit, MONEY_STYLE),
-        Column("待审原因", 32, _reasons),
-        Column("审核状态", 10, lambda r: STATUS_TEXT.get(r.review.review_status, "")),
-        Column("初审人", 12, lambda r: r.first_name or r.review.first_reviewed_by),
-        Column("初审时间（北京）", 17, lambda r: beijing_time(r.review.first_reviewed_at)),
-        Column("终审人", 12, lambda r: r.final_name or r.review.final_reviewed_by),
-        Column("终审时间（北京）", 17, lambda r: beijing_time(r.review.final_reviewed_at)),
+        Column("审核状态", 10, lambda r: STATUS_TEXT.get(r.review.review_status, ""), key="status"),
+        Column("初审人", 12, lambda r: r.first_name or r.review.first_reviewed_by, key="status"),
         Column(
-            "最近审核", 10, lambda r: action_text(r.last.stage, r.last.decision) if r.last else ""
-        ),
-        Column("审核备注", 32, lambda r: r.last.comment if r.last else ""),
-        Column("备注人", 12, lambda r: r.last.actor if r.last and r.last.comment else ""),
-        Column(
-            "备注时间（北京）",
+            "初审时间（北京）",
             17,
-            lambda r: beijing_time(r.last.acted_at) if r.last and r.last.comment else "",
+            lambda r: beijing_time(r.review.first_reviewed_at),
+            key="status",
         ),
+        Column("终审人", 12, lambda r: r.final_name or r.review.final_reviewed_by, key="status"),
+        Column(
+            "终审时间（北京）",
+            17,
+            lambda r: beijing_time(r.review.final_reviewed_at),
+            key="status",
+        ),
+        Column("最近审核", 10, _last_action, key="note"),
+        Column("审核备注", 32, lambda r: r.last.comment if r.last else "", key="note"),
+        Column(
+            "备注人", 12, lambda r: r.last.actor if r.last and r.last.comment else "", key="note"
+        ),
+        Column("备注时间（北京）", 17, _note_time, key="note"),
     ]
+
+
+def export_columns(keys: Sequence[str] | None = None) -> list[Column]:
+    """导出的列（Rocky 2026-12-08）：给了页面列键就只导这些列、按给的顺序；不认识的键跳过；
+    没给、或一个都不认识，导出全部列。"""
+    columns = _all_columns()
+    if not keys:
+        return columns
+    by_key: dict[str, list[Column]] = {}
+    for column in columns:
+        by_key.setdefault(column.key, []).append(column)
+    picked = [column for key in dict.fromkeys(keys) for column in by_key.get(key, [])]
+    return picked or columns
 
 
 # --------------------------------------------------------------------------- xlsx
