@@ -186,6 +186,43 @@ def build_saved_risk_display(
                 )
             else:
                 profit_reason = "累计利润率、销售额或广告费用缺少可靠证据"
+    # NP_VERIFIED_NO_AD_RISK_V1:
+    # Reuse the scoring publisher's verified cumulative no-ad evidence.
+    # Missing SP rows alone must never be treated as no advertising.
+    score_facts = coverage.get("new_products_score_facts_v2")
+    authority = coverage.get("new_products_authority_v2")
+    if (
+        not ad_ok
+        and profit_ok
+        and isinstance(ads, dict)
+        and ads.get("source") == "fact_walmart_ad_item_sp_daily"
+        and ads.get("status") == "no_source_rows_unverified"
+        and type(ads.get("source_campaigns")) is int
+        and ads["source_campaigns"] == 0
+        and ads.get("facts") == {}
+        and ads.get("window_start_la") == first_day
+        and ads.get("window_end_la") == cutoff
+        and isinstance(authority, dict)
+        and authority.get("status") == "ready"
+        and authority.get("cutoff_la") == cutoff
+        and authority.get("rule_version") == rule_version
+        and isinstance(score_facts, dict)
+        and score_facts.get("ad_status") == "not_run"
+        and score_facts.get("ad_evidence_source") == "verified_total_sp_sem_zero"
+        and score_facts.get("first_wfs_available_date_la") == first_day
+        and score_facts.get("ad_scoring_window_start_la") == first_day
+        and score_facts.get("ad_scoring_window_end_la") == cutoff
+        and _number(profit.get("ad_spend_usd")) == Decimal("0")
+    ):
+        ad_ok = True
+        facts.update(
+            {
+                "ad_status_cumulative": "not_run",
+                "ad_clicks_cumulative": "0",
+                "ad_orders_cumulative": "0",
+            }
+        )
+
     result = assess_risks(base_grade=None, facts=facts, risk_rules=rules)
     hits = {x["code"]: x for x in result["risk_hits"] if x["source"] == "system"}
     issues = {x["code"]: x["reason"] for x in result["risk_evidence_issues"]}
