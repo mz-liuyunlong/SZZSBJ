@@ -1,0 +1,332 @@
+"""Governed V2 collector. No facts are published before store/window proof."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any, cast
+
+from sqlalchemy import select
+
+from app.integrations.lingxing.token_manager import get_shared_lingxing_token_manager
+from app.integrations.lingxing.wfs_settlement_v2_client import (
+    WFS_V2_ENDPOINT,
+    WfsV2PageClient,
+)
+from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
+    LingxingWfsSettlementSyncHandler,
+    WfsSettlementPageClient,
+    WfsSettlementSyncError,
+    _require_wfs_runtime,
+)
+from app.modules.integration_sync.models import (
+    ApiRawRequestRef,
+    DataLineage,
+    IntegrationSyncRun,
+    RawRetentionPolicy,
+    utc_now,
+)
+from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_V2_SPEC
+from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
+from app.modules.warehouse_wfs.models import WalmartWfsFeeActualFact, WfsSettlementCollection
+from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository
+from app.modules.warehouse_wfs.settlement_v2 import normalize_v2_collection
+
+PRIOR_LOOKBACK_DAYS = 60
+ORDER_BATCH_SIZE = 10
+MAX_PRIOR_ORDER_LOOKUPS = 5000
+MAX_STORE_ROWS = 250000
+
+
+class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
+    spec = WFS_SETTLEMENT_V2_SPEC
+    handler_key = WFS_SETTLEMENT_V2_SPEC.handler_key
+
+    @contextmanager
+    def _client_context(self) -> Iterator[WfsSettlementPageClient]:
+        if self._client is not None:
+            yield self._client
+            return
+        _require_wfs_runtime(self.settings)
+        client = WfsV2PageClient(
+            self.settings,
+            token_provider=get_shared_lingxing_token_manager(self.settings),
+            heartbeat=self.heartbeat,
+        )
+        try:
+            yield client
+        finally:
+            client.close()
+
+    def _collect_store(
+        self,
+        run: IntegrationSyncRun,
+        client: WfsSettlementPageClient,
+        policy: RawRetentionPolicy,
+        *,
+        store_id: str,
+        start_date: date,
+        end_date: date,
+        page_size: int,
+        max_pages: int,
+        collection: WfsSettlementCollection,
+    ) -> None:
+        if not 1 <= page_size <= 20 or not 1 <= max_pages <= 500:
+            raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAGINATION")
+        if not 0 <= (end_date - start_date).days < 366:
+            raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_WINDOW")
+
+        refs: dict[str, tuple[ApiRawRequestRef, int]] = {}
+
+        def collect(
+            start: date,
+            end: date,
+            orders: tuple[str, ...] = (),
+            size: int = page_size,
+        ) -> list[dict[str, Any]]:
+            # The scope includes the query variant and size so discarded
+            # oversized pages and split-window probes have unique work items.
+            query_hash = hashlib.sha256(
+                json.dumps(orders, ensure_ascii=False).encode()
+            ).hexdigest()[:24]
+            scope = f"{store_id}:{start}:{end}:v2:{size}:{query_hash}"
+            output: list[dict[str, Any]] = []
+            total = None
+
+            for page in range(1, max_pages + 1):
+                offset = (page - 1) * size
+                work = self._start_work_item(
+                    run, scope, store_id, page, offset, size, start, end
+                )
+                work.request_safe_params = {
+                    **work.request_safe_params,
+                    "endpoint": WFS_V2_ENDPOINT,
+                    "order_lookup_count": len(orders),
+                    "order_lookup_hash": query_hash,
+                }
+                self.session.commit()
+                self.heartbeat()
+                envelope = cast(WfsV2PageClient, client).fetch_wfs_settlement_page(
+                    store_id=store_id,
+                    offset=offset,
+                    length=size,
+                    page_no=page,
+                    start_date=start,
+                    end_date=end,
+                    source_account_ref=run.source_account_ref,
+                    run_id=str(run.id),
+                    work_item_id=str(work.id),
+                    order_numbers=orders,
+                )
+                raw = self._persist_raw(run, work, policy, envelope, store_id)
+                if not envelope.is_success:
+                    if envelope.error_code == "RESPONSE_TOO_LARGE" and page == 1 and size > 1:
+                        # Raw failure is retained; the replacement query is a
+                        # new work item, not a silent overwrite of the attempt.
+                        self._fail_work(run, work, "SYNC_WFS_V2_RESPONSE_TOO_LARGE")
+                        return collect(start, end, orders, max(1, size // 2))
+                    self._fail_work(
+                        run, work, envelope.error_code or "SYNC_WFS_V2_RESPONSE_FAILED"
+                    )
+                    raise WfsSettlementSyncError("SYNC_WFS_V2_RESPONSE_FAILED")
+
+                payload = envelope.response_json
+                if not isinstance(payload, dict) or str(payload.get("code")) != "0":
+                    raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAYLOAD")
+                data = payload.get("data")
+                if not isinstance(data, dict):
+                    raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAYLOAD")
+                batch = data.get("dataList")
+                count = data.get("totalCount")
+                if (
+                    not isinstance(batch, list)
+                    or not all(isinstance(row, dict) for row in batch)
+                    or type(count) is not int
+                    or count < 0
+                    or len(batch) > size
+                    or (payload.get("total") is not None and payload["total"] != count)
+                ):
+                    raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAGE")
+                if total is None:
+                    total = count
+                if count != total:
+                    raise WfsSettlementSyncError("SYNC_WFS_V2_TOTAL_CHANGED")
+
+                work.status = "succeeded"
+                work.finished_at = utc_now()
+                work.response_count = len(batch)
+                run.work_items_succeeded += 1
+                self.session.commit()
+
+                if page == 1 and count > max_pages * size:
+                    if start == end:
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_DAY_PAGE_LIMIT")
+                    midpoint = start + timedelta(days=(end - start).days // 2)
+                    return collect(start, midpoint, orders, size) + collect(
+                        midpoint + timedelta(days=1), end, orders, size
+                    )
+
+                if offset + len(batch) > count or (
+                    offset + len(batch) < count and len(batch) != size
+                ):
+                    raise WfsSettlementSyncError("SYNC_WFS_V2_INCOMPLETE_PAGE")
+
+                for index, item in enumerate(batch):
+                    row = cast(dict[str, Any], item)
+                    uid = row.get("uniqueId")
+                    if not isinstance(uid, (str, int)) or isinstance(uid, bool):
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_MISSING_ID")
+                    identity = str(uid).strip()
+                    if not identity or identity in refs:
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_DUPLICATE_ID")
+                    if orders and str(row.get("platformOrderNo")) not in orders:
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_LOOKUP_SCOPE_MISMATCH")
+                    refs[identity] = (raw, index)
+                    output.append(row)
+                    if len(refs) > MAX_STORE_ROWS:
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_STORE_ROW_LIMIT")
+                run.records_seen += len(batch)
+                self.session.commit()
+                self.heartbeat()
+                if len(output) == count:
+                    return output
+
+            raise WfsSettlementSyncError("SYNC_WFS_V2_MAX_PAGES")
+
+        rows = collect(start_date, end_date)
+        collection.expected_total = len(rows)
+        collection.captured_count = len(rows)
+        self.session.commit()
+        result = normalize_v2_collection(
+            rows,
+            expected_total=len(rows),
+            expected_store_id=store_id,
+            window_start=start_date,
+            window_end=end_date,
+        )
+        prior_start = start_date - timedelta(days=PRIOR_LOOKBACK_DAYS)
+        missing_orders = sorted({key[1] for key in result.missing_sales_keys})
+        if len(missing_orders) > MAX_PRIOR_ORDER_LOOKUPS:
+            raise WfsSettlementSyncError("SYNC_WFS_V2_LOOKUP_LIMIT")
+        if missing_orders:
+            prior_rows = []
+            for offset in range(0, len(missing_orders), ORDER_BATCH_SIZE):
+                prior_rows.extend(
+                    collect(
+                        prior_start,
+                        start_date - timedelta(days=1),
+                        tuple(missing_orders[offset : offset + ORDER_BATCH_SIZE]),
+                    )
+                )
+            result = normalize_v2_collection(
+                rows,
+                expected_total=len(rows),
+                expected_store_id=store_id,
+                window_start=start_date,
+                window_end=end_date,
+                prior_rows=prior_rows,
+                prior_window_start=prior_start,
+            )
+
+        # Do not publish a partially attributable fee population as verified.
+        if (
+            result.missing_sales_count
+            or result.multiple_sales_count
+            or result.credit_review_count
+            or result.boundary_review_count
+        ):
+            raise WfsSettlementSyncError("SYNC_WFS_V2_ORDER_REVIEW_REQUIRED")
+
+        repository = WfsSettlementRepository(self.session)
+        facts = []
+        for order in result.orders:
+            # Snapshot identity keeps previously verified overlapping windows
+            # readable, without moving their facts into the newest collection.
+            source_hash = hashlib.sha256(
+                json.dumps(
+                    [str(collection.id), order.store_id, order.platform_order_no, order.msku],
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            row = SettlementFeeRow(
+                source_account_ref=run.source_account_ref,
+                store_id=store_id,
+                msku=order.msku,
+                platform_order_no=order.platform_order_no,
+                sales_num=order.sales_units,
+                platform_logistics_amount=Decimal("0"),
+                wfs_shipment_fee_amount=order.actual_fee,
+                settlement_date=order.settlement_date.isoformat(),
+                source_line_ref=f"v2:{source_hash}",
+                fee_scope_status=collection.wfs_scope_status,
+            )
+            facts.append((order, row))
+
+        # Batch listing resolution and insert by RAW reference; keep all writes
+        # in the same transaction as finalizing the store's collection.
+        by_raw: dict[object, list[SettlementFeeRow]] = {}
+        for order, row in facts:
+            raw, _ = refs[order.fee_source_ids[0]]
+            by_raw.setdefault(raw.id, []).append(row)
+        for raw_id, batch in by_raw.items():
+            for offset in range(0, len(batch), 500):
+                repository.upsert_rows(
+                    tuple(batch[offset : offset + 500]),
+                    raw_request_ref_id=cast(Any, raw_id),
+                    collection_id=collection.id,
+                    source_type="lingxing_profit_order_v2",
+                )
+
+        fact_ids = dict(
+            self.session.execute(
+                select(WalmartWfsFeeActualFact.source_line_ref, WalmartWfsFeeActualFact.id)
+                .where(WalmartWfsFeeActualFact.collection_id == collection.id)
+            ).all()
+        )
+        for order, row in facts:
+            for uid, field, provider_field in [
+                (order.sale_source_id, "sales_num", "commonSalesVolume"),
+                *[
+                    (uid, "actual_fee_amount", "walmartWfsDeliveryFee")
+                    for uid in order.fee_source_ids
+                ],
+            ]:
+                raw, index = refs[uid]
+                self.session.add(
+                    DataLineage(
+                        run_id=run.id,
+                        raw_request_ref_id=raw.id,
+                        raw_blob_id=raw.raw_blob_id,
+                        source_path=f"data.dataList[{index}].profitItems.{provider_field}",
+                        target_table="fact_walmart_wfs_fee_actual",
+                        target_record_id=str(fact_ids[row.source_line_ref]),
+                        target_field=field,
+                        transform_key="wfs_profit_order_v2",
+                        transform_version="v2",
+                    )
+                )
+
+        # V2 collection count convention: one normalized fact per matched
+        # order/MSKU; remaining in-window source rows are not fact rows.
+        # Raw page totals and prior-window reads remain independently auditable.
+        repository.finalize_collection(
+            collection,
+            expected_total=len(rows),
+            captured_count=len(rows),
+            accepted_count=len(facts),
+            business_excluded_count=len(rows) - len(facts),
+            invalid_count=0,
+            missing_store_count=0,
+            duplicate_count=0,
+            missing_identity_count=0,
+            latest_settlement_date=max(
+                (order.settlement_date for order, _ in facts), default=None
+            ),
+        )
+        run.records_written += len(facts)
+        self.session.commit()
+        self.heartbeat()
