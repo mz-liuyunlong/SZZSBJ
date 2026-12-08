@@ -24,7 +24,7 @@ const meta = (overrides: Partial<BoardMeta> = {}): BoardMeta => ({
 const pendingRow = (overdue: boolean): BoardRow => ({
   key: `pending:${overdue ? "o2" : "o1"}`, kind: "pending", status: "pending", status_label: "待创建", detail: "可建 2 箱 / 10 件",
   sort_at: "2026-12-04T03:00:00Z", order_id: overdue ? "o2" : "o1", pk: overdue ? "PK-TEST-0002" : "PK-TEST-0001",
-  store_id: "9900000001", store_name: "测试店 A", sku: "TEST-SKU", product_name: "测试商品", item_id: "123456", gtin: "00000000000001",
+  store_id: overdue ? "9900000001" : "9900000002", store_name: overdue ? "测试店 A" : "测试店 B", sku: "TEST-SKU", product_name: "测试商品", item_id: "123456", gtin: "00000000000001",
   business_test: true, ticket: null, shipment_id: null, fc: null, label_state: null,
   pending: {
     order: { box_set: { completed_by: "仓库测试", completed_at: "2026-12-04T03:00:00Z" } } as never,
@@ -92,4 +92,19 @@ test("clicking the overdue card asks only for overdue pending rows", async () =>
     expect(q.get("only_overdue")).toBe("true");
     expect(q.getAll("statuses")).toEqual(["pending"]);
   });
+});
+
+test("rows are ticked per order, one store at a time; the create button stays grey until creation opens", async () => {
+  mockApi(meta({ can_create: true }));
+  renderPage();
+  const first = await screen.findByRole("checkbox", { name: "选择PK-TEST-0002" });
+  const other = screen.getByRole("checkbox", { name: "选择PK-TEST-0001" });
+  fireEvent.click(first);
+  expect(first).toBeChecked();
+  expect(other).toBeDisabled(); // 测试店 B ≠ 测试店 A
+  expect(screen.getByText("已选 1 单 · 测试店 A · 可建 2 箱")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "创建 WFS 货件" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "清空" }));
+  expect(first).not.toBeChecked();
+  expect(other).not.toBeDisabled();
 });

@@ -2,7 +2,8 @@
  * WFS · 待创建货件（Rocky 2026-12-08：第一期 = 国内仓 + 这一页）。
  * 国内仓打包完成的打包单在这里等着建 WFS 货件；一行 = 一个打包单 × 一个货件。
  * 右上角「WFS 店铺设置」跳到 PMC 设置页；打包完成满 3 天还有箱子没建货件的标红。
- * 第一期 C2a 只读：「创建 WFS 货件」按钮在 C2b 上线前置灰并写明原因。页面不放帮助按钮。
+ * 建货件：勾选同一店铺的待创建行 → 「创建 WFS 货件」→ 弹窗里选箱数、分票 → 确认创建（弹窗在 C2b）。
+ * C2b 上线前按钮置灰并写明原因。页面不放帮助按钮。
  */
 import { SettingOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,6 +35,7 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
   const navigate = useNavigate();
   const [filters, setFilters] = useState(initialFilters);
   const [pagination, setPagination] = useState({ page: 1, size: 50 });
+  const [selected, setSelected] = useState<string[]>([]);
   const base = ["wfs-pending-creation", scope];
   const list = useQuery({ queryKey: [...base, "rows", filters, pagination], queryFn: ({ signal }) => listBoardRows(filters, pagination.page, pagination.size, signal), retry: false, refetchInterval: 60000 });
   const options = useQuery({ queryKey: [...base, "options"], queryFn: ({ signal }) => pendingOptions(signal), retry: false });
@@ -41,8 +43,11 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
   const overdueDays = options.data?.data.overdue_days ?? 3;
   const rows = list.data?.data.items ?? [];
   const counts = list.data?.data.counts;
-  const commit = (next: BoardFilters) => { setFilters(next); setPagination((p) => ({ ...p, page: 1 })); };
-  const refresh = () => client.invalidateQueries({ queryKey: base });
+  const commit = (next: BoardFilters) => { setFilters(next); setPagination((p) => ({ ...p, page: 1 })); setSelected([]); };
+  const refresh = () => { setSelected([]); return client.invalidateQueries({ queryKey: base }); };
+  const picked = rows.filter((r) => r.pending && selected.includes(r.order_id));
+  const pickedBoxes = picked.reduce((n, r) => n + (r.pending?.available_boxes ?? 0), 0);
+  const createHint = !meta?.creation_enabled ? meta?.creation_reason : selected.length ? undefined : "先在表格左边勾选要建货件的打包单（同一家店铺）";
   const loadError = list.error ? pendingError(list.error) : undefined;
   const active: CardKey | "" = filters.only_overdue ? "overdue" : filters.statuses.length === 1 ? filters.statuses[0] : "";
   const clickCard = (key: CardKey) => commit(active === key
@@ -82,9 +87,13 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
             <Checkbox checked={filters.only_test} onChange={(e) => commit({ ...filters, only_test: e.target.checked })}>只看测试单</Checkbox>
             <ResetButton aria-label="重置待创建货件筛选" onClick={() => commit(initialFilters())} />
             <span className="wfs-create__toolbar-actions">
-              {meta?.can_create && <Tooltip title={meta.creation_enabled ? undefined : meta.creation_reason}>
-                <span><Button type="primary" disabled={!meta.creation_enabled}>创建 WFS 货件</Button></span>
-              </Tooltip>}
+              {meta?.can_create && <Space size={8}>
+                {selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
+                {selected.length > 0 && <Button type="link" size="small" onClick={() => setSelected([])}>清空</Button>}
+                <Tooltip title={createHint}>
+                  <span><Button type="primary" disabled={!meta.creation_enabled || !selected.length}>创建 WFS 货件</Button></span>
+                </Tooltip>
+              </Space>}
             </span>
           </div>
         </Card>
@@ -96,7 +105,8 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
         <div className="wfs-create__table-wrap">
           <PendingCreationTable rows={rows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
             page={pagination.page} size={pagination.size} error={loadError}
-            onPageChange={(next, size) => setPagination({ page: next, size })} />
+            canSelect={!!meta?.can_create} selected={selected} onSelect={setSelected}
+            onPageChange={(next, size) => { setPagination({ page: next, size }); setSelected([]); }} />
         </div>
       </Card>
     </div>
