@@ -79,6 +79,9 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementSyncError,
 )
+from app.modules.integration_sync.handlers.lingxing_wfs_settlement_v2_sync import (
+    LingxingWfsSettlementV2SyncHandler,
+)
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
 from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
@@ -173,7 +176,11 @@ class SyncRunExecutionService:
             family == "wfs"
             and run.provider == "lingxing"
             and run.interface_key == "wfsProfitOrder"
-            and interface.handler_key == LingxingWfsSettlementSyncHandler.handler_key
+            and interface.handler_key
+            in {
+                LingxingWfsSettlementSyncHandler.handler_key,
+                LingxingWfsSettlementV2SyncHandler.handler_key,
+            }
         )
         is_fx = (
             family == "fx"
@@ -427,7 +434,12 @@ class SyncRunExecutionService:
                 return
 
             if is_wfs:
-                LingxingWfsSettlementSyncHandler(
+                wfs_handler = (
+                    LingxingWfsSettlementV2SyncHandler
+                    if interface.handler_key == LingxingWfsSettlementV2SyncHandler.handler_key
+                    else LingxingWfsSettlementSyncHandler
+                )
+                wfs_handler(
                     self.session,
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)

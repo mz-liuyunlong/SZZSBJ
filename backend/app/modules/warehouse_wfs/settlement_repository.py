@@ -34,9 +34,12 @@ class WfsSettlementRepository:
         raw_request_ref_id: UUID,
         collection_id: UUID,
         observed_at: datetime | None = None,
+        source_type: str = "lingxing_profit_order",
     ) -> int:
         """Upsert one canonical source line; RAW retains every response version."""
 
+        if source_type not in {"lingxing_profit_order", "lingxing_profit_order_v2"}:
+            raise WfsSettlementPersistenceError("WFS_SETTLEMENT_SOURCE_INVALID")
         if not rows:
             return 0
         source_identities = {(row.source_account_ref, row.source_line_ref) for row in rows}
@@ -86,7 +89,7 @@ class WfsSettlementRepository:
                     "settlement_date": date.fromisoformat(row.settlement_date),
                     "actual_fee_amount": abs(row.wfs_shipment_fee_amount),
                     "currency_code": "USD",
-                    "source_type": "lingxing_profit_order",
+                    "source_type": source_type,
                     "source_observed_at": now,
                     "source_raw_request_ref_id": raw_request_ref_id,
                     "collection_id": collection_id,

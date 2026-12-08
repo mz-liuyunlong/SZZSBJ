@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## 2026-12-08 WFS settlement V2 (PR #410, candidate)
+
+`wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped collections only; unmatched or ambiguous orders block publication. See `docs/delivery/wfs-settlement-v2-20261208.md`. Not production enabled.
+
 ## 2026-12-08 Listing 当前判定说明修复（candidate）
 
 | 接口或字段 | 数据来源与边界 |
