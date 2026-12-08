@@ -40,6 +40,8 @@ class WfsV2Result:
     multiple_sales_count: int
     credit_review_count: int
     sale_without_fee_count: int
+    missing_sales_keys: tuple[tuple[str, str, str], ...] = ()
+    boundary_review_count: int = 0
 
     @property
     def eligible_for_detection(self) -> bool:
@@ -47,6 +49,7 @@ class WfsV2Result:
             self.missing_sales_count
             or self.multiple_sales_count
             or self.credit_review_count
+            or self.boundary_review_count
         )
 
 
@@ -82,6 +85,8 @@ def normalize_v2_collection(
     expected_store_id: str,
     window_start: date,
     window_end: date,
+    prior_rows: list[dict[str, Any]] | None = None,
+    prior_window_start: date | None = None,
 ) -> WfsV2Result:
     """Pair complete API rows in one account/store/window, not one page.
 
@@ -102,7 +107,10 @@ def normalize_v2_collection(
     fees: dict[tuple[str, str, str], list[tuple[str, Decimal, date]]] = defaultdict(list)
     seen: set[str] = set()
 
-    for row in rows:
+    boundary_fee_keys: set[tuple[str, str, str]] = set()
+    if prior_rows and (prior_window_start is None or prior_window_start >= window_start):
+        raise WfsV2CollectionError("WFS_V2_PRIOR_SCOPE_INVALID")
+    for row, is_prior in [(r, False) for r in rows] + [(r, True) for r in prior_rows or []]:
         if not isinstance(row, dict):
             raise WfsV2CollectionError("WFS_V2_INVALID_ROW")
         if _identity(row.get("storeId")) != expected_store_id:
@@ -116,7 +124,10 @@ def normalize_v2_collection(
             raise WfsV2CollectionError("WFS_V2_MISSING_OR_DUPLICATE_ID")
         seen.add(uid)
         settled = _date(row.get("settlementTime"))
-        if not window_start <= settled <= window_end:
+        if is_prior:
+            if prior_window_start is None or not prior_window_start <= settled < window_start:
+                raise WfsV2CollectionError("WFS_V2_PRIOR_DATE_OUT_OF_SCOPE")
+        elif not window_start <= settled <= window_end:
             raise WfsV2CollectionError("WFS_V2_DATE_OUT_OF_SCOPE")
 
         items = row.get("profitItems")
@@ -150,17 +161,25 @@ def normalize_v2_collection(
             # nonzero fee types must not silently enter verified evidence.
             if txn != "其他":
                 raise WfsV2CollectionError("WFS_V2_UNEXPECTED_FEE_TRANSACTION")
-            fees[key].append((uid, fee, settled))
+            if is_prior:
+                boundary_fee_keys.add(key)
+            else:
+                fees[key].append((uid, fee, settled))
 
     orders = []
-    missing_sales = multiple_sales = credit_review = 0
+    missing_sales = multiple_sales = credit_review = boundary_review = 0
+    missing_keys: list[tuple[str, str, str]] = []
     for key, fee_rows in sorted(fees.items()):
         sale_rows = sales.get(key, [])
+        if key in boundary_fee_keys:
+            boundary_review += 1
+            continue
         if any(amount > 0 for _, amount, _ in fee_rows):
             credit_review += 1
             continue
         if not sale_rows:
             missing_sales += 1
+            missing_keys.append(key)
             continue
         if len(sale_rows) != 1:
             multiple_sales += 1
@@ -187,4 +206,6 @@ def normalize_v2_collection(
         multiple_sales_count=multiple_sales,
         credit_review_count=credit_review,
         sale_without_fee_count=len(sales.keys() - fees.keys()),
+        missing_sales_keys=tuple(missing_keys),
+        boundary_review_count=boundary_review,
     )
