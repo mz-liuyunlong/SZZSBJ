@@ -1,10 +1,11 @@
+import { walmartProductsLocalData } from './walmartProductsLocalData.ts'
 import react from '@vitejs/plugin-react'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { fileURLToPath, URL } from 'node:url'
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), walmartProductsLocalData()],
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
     testTimeout: 15_000,

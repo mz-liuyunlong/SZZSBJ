@@ -17,6 +17,7 @@ import OnboardingGuidePage from "@/pages/help/OnboardingGuidePage";
 import LoginPage from "@/pages/auth/LoginPage";
 import NotFoundPage from "@/pages/errors/NotFoundPage";
 import ListingManagementPage from "@/pages/products/ListingManagementPage";
+import WalmartProductsPage from "@/pages/products/WalmartProductsPage";
 import WooCommerceProductManagementPage from "@/pages/products/woocommerce/WooCommerceProductManagementPage";
 import NewProductPages from "@/pages/products/new-product/NewProductPages";
 import ClearanceCenterPage from "@/pages/products/ClearanceCenterPage";
@@ -39,6 +40,7 @@ import ApiDocsPage from "@/pages/data-center/ApiDocsPage";
 import DataImportPage from "@/pages/data-center/DataImportPage";
 import FinancePageSwitch from "@/pages/finance/FinancePageSwitch";
 import WfsFeeAlertPage from "@/pages/warehouse/WfsFeeAlertPage";
+import WalmartStorageFeePage from "@/pages/warehouse/walmart-storage-fee/WalmartStorageFeePage";
 import PurchaseBoardPage from "@/pages/pmc/purchase-board/PurchaseBoardPage";
 import DomesticWarehousePage from "@/pages/pmc/domestic-warehouse/DomesticWarehousePage";
 import WfsStoreSettingsPage from "@/pages/pmc/wfs/WfsStoreSettingsPage";
@@ -185,6 +187,8 @@ function BusinessRoute({
           <ProductManagementPage page={page} preferenceScope={activeUser.username} />
         ) : page.key === "products_woocommerce_product_management" ? (
           <WooCommerceProductManagementPage page={page} />
+        ) : import.meta.env.DEV && page.key === "products_walmart_products" ? (
+          <WalmartProductsPage page={page} />
         ) : page.key === "products_listing_management" ? (
           <ListingManagementPage page={page} />
         ) : page.key === "products_new_product_analysis" ? (
@@ -217,6 +221,8 @@ function BusinessRoute({
           <OperationPlanPage page={page} />
         ) : page.key === "warehouse_wfs_fee_alert" ? (
           <WfsFeeAlertPage page={page} permissions={activeUser.permissions} />
+        ) : page.key === "warehouse_walmart_storage_fee" ? (
+          <WalmartStorageFeePage page={page} />
         ) : page.key === "pmc_purchase_board" ? (
           <PurchaseBoardPage page={page} preferenceScope={activeUser.username} />
         ) : ["pmc_domestic_batches", "pmc_packing_approval", "pmc_packing_warehouse", "pmc_packing_fee"].includes(page.key) ? (
