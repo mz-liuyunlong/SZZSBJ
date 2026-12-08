@@ -12,6 +12,10 @@ from decimal import Decimal
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from app.modules.listing_rule_config.lifecycle_history import (
+    REPAIR_RESUME_PREFIX,
+    repair_cause_labels,
+)
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
 
 ZERO = Decimal("0")
@@ -243,10 +247,25 @@ def lifecycle_listing(
         if stockout_days_before_recovery is None:
             return LifecycleResult("断货期", "缺少本轮断货持续天数", valid30, consecutive, False)
         if stockout_days_before_recovery > config.inventory_repair.long_stockout_days:
-            reasons = ["长期断货恢复，进入修复验收", *_monitor_repair_labels(days, cutoff, config)]
+            reasons = [
+                "长期断货恢复，进入修复验收",
+                *repair_cause_labels(repair_reasons),
+                *_monitor_repair_labels(days, cutoff, config),
+            ]
             return LifecycleResult("修复期", "；".join(reasons), valid30, consecutive, True)
         if stockout_previous_stage is None:
             return LifecycleResult("断货期", "缺少断货前阶段快照", valid30, consecutive, False)
+        if stockout_previous_stage == "修复期":
+            labels = repair_cause_labels(repair_reasons)
+            if not labels:
+                return LifecycleResult("断货期", "缺少原修复期原因", valid30, consecutive, False)
+            return LifecycleResult(
+                "修复期",
+                REPAIR_RESUME_PREFIX + "：" + "、".join(labels),
+                valid30,
+                consecutive,
+                True,
+            )
         previous_stage = stockout_previous_stage
         # An observed recovery from a short stockout restores the recorded
         # pre-stockout operating stage. Incomplete sales trends must not keep

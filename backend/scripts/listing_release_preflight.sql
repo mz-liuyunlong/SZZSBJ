@@ -87,6 +87,13 @@ WITH rule AS (
            COUNT(*) FILTER (WHERE o.proof_rows > 0) AS proof_days,
            COUNT(*) FILTER (WHERE o.rows_per_day > 1) AS duplicate_days,
            COUNT(*) FILTER (
+               WHERE o.rows_per_day = 1 AND o.fields_ok_rows = 1
+           ) AS fields_valid_medium,
+           COUNT(*) FILTER (
+               WHERE o.rows_per_day = 1 AND o.fields_ok_rows = 1
+                 AND o.business_date_la >= p.cutoff - (p.short_days - 1)
+           ) AS fields_valid_short,
+           COUNT(*) FILTER (
                WHERE o.rows_per_day = 1 AND o.proof_rows = 1 AND o.fields_ok_rows = 1
            ) AS valid_medium,
            COUNT(*) FILTER (
@@ -102,6 +109,15 @@ SELECT c.source_account_ref, c.store_id, COUNT(*) AS eligible_current_stage,
        COUNT(*) FILTER (WHERE observed_days < p.medium_days) AS missing_dates,
        COUNT(*) FILTER (WHERE proof_days = 0) AS no_closure_proof,
        COUNT(*) FILTER (WHERE duplicate_days > 0) AS duplicate_dates,
+       COUNT(*) FILTER (
+           WHERE duplicate_days = 0 AND fields_valid_short >= p.short_min
+             AND fields_valid_medium >= p.medium_min
+             AND (valid_short < p.short_min OR valid_medium < p.medium_min)
+       ) AS blocked_by_closure_coverage,
+       COUNT(*) FILTER (
+           WHERE duplicate_days = 0 AND (fields_valid_short < p.short_min
+             OR fields_valid_medium < p.medium_min)
+       ) AS blocked_by_input_fields,
        COUNT(*) FILTER (
            WHERE duplicate_days = 0 AND valid_short >= p.short_min
              AND valid_medium >= p.medium_min

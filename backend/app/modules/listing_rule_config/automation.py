@@ -25,6 +25,11 @@ from app.modules.data_pages.models import (
     WalmartListingInventoryDailyFact,
 )
 from app.modules.listing_rule_config.evaluation import BusinessDay, lifecycle_listing
+from app.modules.listing_rule_config.lifecycle_history import (
+    REPAIR_RESUME_PREFIX,
+    monitor_repair_reasons_since,
+    stockout_recovery_days,
+)
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
 from app.modules.walmart_monitor.models import (
     RawWalmartMonitorEvent,
@@ -247,16 +252,16 @@ def _manual_override_exists(session: Session, listing: ListingManagementCurrentM
     )
 
 
-def _stockout_history(
-    session: Session, listing: ListingManagementCurrentMart
-) -> tuple[str | None, tuple[str, ...], date | None]:
-    row = (
+def _history_event(
+    session: Session, listing: ListingManagementCurrentMart, *, stage: str, cutoff: date
+):
+    return (
         session.execute(
             text("""
         SELECT previous_stage, reason, cutoff_date_la
         FROM public.biz_listing_lifecycle_auto_history
         WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
-          AND new_stage = CASE WHEN :stage='断货期' THEN '断货期' ELSE '修复期' END
+          AND new_stage=:stage AND cutoff_date_la<=:cutoff
         ORDER BY cutoff_date_la DESC
         LIMIT 1
     """),
@@ -264,16 +269,43 @@ def _stockout_history(
                 "account": listing.source_account_ref,
                 "store": listing.store_id,
                 "item": listing.item_id,
-                "stage": listing.lifecycle_status,
+                "stage": stage,
+                "cutoff": cutoff,
             },
         )
         .mappings()
         .first()
     )
-    if not row:
+
+
+def _stockout_history(
+    session: Session,
+    listing: ListingManagementCurrentMart,
+    *,
+    cutoff: date,
+    stage: str | None = None,
+) -> tuple[str | None, tuple[str, ...], date | None]:
+    target = stage or listing.lifecycle_status
+    row = _history_event(session, listing, stage=target, cutoff=cutoff)
+    if row is None:
         return None, (), None
+    previous = row["previous_stage"]
     reason = str(row["reason"] or "")
-    return row["previous_stage"], _repair_reasons_from_history(reason), row["cutoff_date_la"]
+    reasons = _repair_reasons_from_history(reason)
+    # A short stockout can interrupt a repair without ending that repair.
+    # Replay the continuation links to preserve its original cumulative start.
+    while target == "修复期" and reason.startswith(REPAIR_RESUME_PREFIX):
+        row = _history_event(
+            session,
+            listing,
+            stage=target,
+            cutoff=row["cutoff_date_la"] - timedelta(days=1),
+        )
+        if row is None:
+            return previous, (), None
+        reason = str(row["reason"] or "")
+        reasons = tuple(dict.fromkeys((*reasons, *_repair_reasons_from_history(reason))))
+    return previous, reasons, row["cutoff_date_la"]
 
 
 def _repair_reasons_from_history(reason: str) -> tuple[str, ...]:
@@ -294,6 +326,7 @@ def lifecycle_history_start(
     config: ListingGradeRuleConfig,
     *,
     repair_entered_at: date | None = None,
+    stockout_entered_at: date | None = None,
 ) -> date:
     """Keep the trend window fixed, but read enough days to prove repair/stockout."""
     rule = config.inventory_repair
@@ -307,14 +340,17 @@ def lifecycle_history_start(
     )
     start = cutoff - timedelta(days=lookback - 1)
     if repair_entered_at is not None:
-        # Cumulative valid stock days do not expire after 30 calendar days.
-        start = min(start, repair_entered_at)
+        # Include a streak that started before entry but crossed its threshold
+        # during repair, and preserve all cumulative valid stock days.
+        monitor_lookback = max(rule.strike_price_abnormal_days, rule.buybox_abnormal_days)
+        start = min(start, repair_entered_at - timedelta(days=monitor_lookback))
+    if stockout_entered_at is not None:
+        # Need the recorded low run, not merely yesterday's inventory.
+        start = min(start, stockout_entered_at - timedelta(days=rule.long_stockout_days + 1))
     return start
 
 
-def _repair_stock_days(
-    days: list[BusinessDay], entered_at: date, low_stock: int
-) -> int:
+def _repair_stock_days(days: list[BusinessDay], entered_at: date, low_stock: int) -> int:
     return sum(
         1
         for day in days
@@ -374,22 +410,33 @@ def evaluate_listing(
     if first_positive is None or first_positive > cutoff:
         return LifecycleDecision(None, "FIRST_WFS_POSITIVE_NOT_VERIFIED")
     stockout_previous = None
+    stockout_entered_at = None
+    repair_entered_at = None
     repair_reasons: tuple[str, ...] = ()
-    entered_at = None
-    if listing.lifecycle_status in {"断货期", "修复期"}:
-        stockout_previous, repair_reasons, entered_at = _stockout_history(session, listing)
-        if listing.lifecycle_status == "断货期" and stockout_previous is None:
-            return LifecycleDecision(None, "STOCKOUT_PREVIOUS_STAGE_UNKNOWN")
-        if listing.lifecycle_status == "修复期" and (entered_at is None or not repair_reasons):
+    if listing.lifecycle_status == "断货期":
+        stockout_previous, _, stockout_entered_at = _stockout_history(
+            session, listing, cutoff=cutoff
+        )
+        if stockout_entered_at is None:
+            return LifecycleDecision(None, "STOCKOUT_HISTORY_UNKNOWN")
+        if stockout_previous == "修复期":
+            _, repair_reasons, repair_entered_at = _stockout_history(
+                session,
+                listing,
+                cutoff=stockout_entered_at - timedelta(days=1),
+                stage="修复期",
+            )
+            if repair_entered_at is None or not repair_reasons:
+                return LifecycleDecision(None, "REPAIR_HISTORY_UNKNOWN")
+    elif listing.lifecycle_status == "修复期":
+        _, repair_reasons, repair_entered_at = _stockout_history(session, listing, cutoff=cutoff)
+        if repair_entered_at is None or not repair_reasons:
             return LifecycleDecision(None, "REPAIR_HISTORY_UNKNOWN")
     start = lifecycle_history_start(
         cutoff,
         config,
-        repair_entered_at=(
-            entered_at
-            if listing.lifecycle_status == "修复期" and "stockout" in repair_reasons
-            else None
-        ),
+        repair_entered_at=repair_entered_at,
+        stockout_entered_at=stockout_entered_at,
     )
     common = (
         WalmartListingInventoryDailyFact.source_account_ref == listing.source_account_ref,
@@ -443,7 +490,7 @@ def evaluate_listing(
         ).all()
     )
     monitor_by_day = {row.captured_at.astimezone(LA).date(): row for row in monitors}
-    raw_ids = {row.raw_event_id for row in monitors}
+    raw_ids = {row.raw_event_id for row in monitor_by_day.values()}
     raw_events = (
         list(
             session.scalars(
@@ -492,26 +539,25 @@ def evaluate_listing(
 
     stockout_days = None
     repair_days = None
-    if listing.lifecycle_status in {"断货期", "修复期"}:
-        if listing.lifecycle_status == "断货期":
-            if (
-                stock_by_day.get(cutoff) is not None
-                and stock_by_day[cutoff] > config.inventory_repair.low_stock_max_units
-            ):
-                previous_day = cutoff - timedelta(days=1)
-                streak = 0
-                while (
-                    previous_day in stock_by_day
-                    and stock_by_day[previous_day] is not None
-                    and stock_by_day[previous_day] <= config.inventory_repair.low_stock_max_units
-                ):
-                    streak += 1
-                    previous_day -= timedelta(days=1)
-                stockout_days = streak if streak > 0 else None
-        elif entered_at is not None and "stockout" in repair_reasons:
+    if repair_entered_at is not None:
+        newly_observed = monitor_repair_reasons_since(
+            days,
+            entered_at=repair_entered_at,
+            cutoff=cutoff,
+            rule=config.inventory_repair,
+        )
+        repair_reasons = tuple(dict.fromkeys((*repair_reasons, *newly_observed)))
+        if "stockout" in repair_reasons:
             repair_days = _repair_stock_days(
-                days, entered_at, config.inventory_repair.low_stock_max_units
+                days, repair_entered_at, config.inventory_repair.low_stock_max_units
             )
+    if listing.lifecycle_status == "断货期":
+        stockout_days = stockout_recovery_days(
+            days,
+            cutoff=cutoff,
+            entered_at=stockout_entered_at,
+            rule=config.inventory_repair,
+        )
     return decide_lifecycle(
         previous_stage=(
             None
