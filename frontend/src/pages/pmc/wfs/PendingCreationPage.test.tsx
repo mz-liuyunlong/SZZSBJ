@@ -26,6 +26,7 @@ const pendingRow = (overdue: boolean): BoardRow => ({
   sort_at: "2026-12-04T03:00:00Z", order_id: overdue ? "o2" : "o1", pk: overdue ? "PK-TEST-0002" : "PK-TEST-0001",
   store_id: overdue ? "9900000001" : "9900000002", store_name: overdue ? "测试店 A" : "测试店 B", sku: "TEST-SKU", product_name: "测试商品", item_id: "123456", gtin: "00000000000001",
   business_test: true, ticket: null, shipment_id: null, fc: null, label_state: null,
+  print_count: 0, printed_at: null, printed_by: null,
   pending: {
     order: {
       id: overdue ? "o2" : "o1", pk: overdue ? "PK-TEST-0002" : "PK-TEST-0001", version: 1,
