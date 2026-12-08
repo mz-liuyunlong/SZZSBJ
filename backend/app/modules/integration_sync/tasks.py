@@ -53,6 +53,11 @@ def scheduler_tick() -> None:
     with get_session_factory()() as session:
         scheduler = IntegrationSchedulerService(session)
         scheduler.recover_expired_runs()
+        if integration_sync_execution_queue_enabled():
+            canceled = IntegrationSyncRepository(session).cancel_covered_scheduled_runs(utc_now())
+            session.commit()
+            if canceled:
+                logger.info("integration_sync_superseded_schedules count=%s", canceled)
         new_run_ids = scheduler.create_due_runs()
         recovery_run_ids = scheduler.recoverable_queued_run_ids()
 
