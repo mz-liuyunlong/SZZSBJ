@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
+from app.core.config import get_settings
 from app.modules.integration_sync.execution_registry import DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
 from app.modules.integration_sync.fin_shipping_catalog import FIN_SHIPPING_SYNC_SPECS
 from app.modules.integration_sync.finance_approval_catalog import (
@@ -70,10 +71,15 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.wfs_catalog import (
+    WFS_SETTLEMENT_SYNC_SPEC,
+    WFS_SETTLEMENT_V2_SPEC,
+)
 from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VALUATION_SYNC_SPEC
 from app.modules.integration_sync.wfs_cost_valuation_window import (
     wfs_cost_valuation_rolling_window,
 )
+from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
 
 SYNC_INTERFACE_DISABLED = "SYNC_INTERFACE_DISABLED"
 SYNC_RUN_NOT_RETRYABLE = "SYNC_RUN_NOT_RETRYABLE"
@@ -623,6 +629,16 @@ class IntegrationSyncService:
             and interface.endpoint_path == WALMART_BILL_SYNC_SPEC.endpoint_path
             and interface.handler_key == WALMART_BILL_SYNC_SPEC.handler_key
         )
+        is_wfs_settlement = (
+            interface.provider == "lingxing"
+            and interface.method == "POST"
+            and any(
+                interface.interface_key == spec.interface_key
+                and interface.endpoint_path == spec.endpoint_path
+                and interface.handler_key == spec.handler_key
+                for spec in (WFS_SETTLEMENT_SYNC_SPEC, WFS_SETTLEMENT_V2_SPEC)
+            )
+        )
         is_wfs_cost_flow = (
             interface.provider == "lingxing"
             and interface.interface_key == WFS_COST_VALUATION_SYNC_SPEC.interface_key
@@ -660,6 +676,7 @@ class IntegrationSyncService:
             or is_fx
             or is_walmart_bill
             or is_wfs_cost_flow
+            or is_wfs_settlement
             or is_fin_shipping
             or is_woo
             or is_walmart_sem
@@ -682,6 +699,8 @@ class IntegrationSyncService:
         ):
             window_start, window_end = refund_window(utc_now(), config.max_pages)
         # 成本计价流水每次必须带窗口：手动同步也按最近 60 天，入队前定死，重试不漂移
+        if trigger is TriggerType.MANUAL and is_wfs_settlement:
+            window_start, window_end = wfs_settlement_rolling_window(utc_now(), get_settings())
         if trigger is TriggerType.MANUAL and is_wfs_cost_flow:
             window_start, window_end = wfs_cost_valuation_rolling_window(utc_now())
         run = self._new_run(
