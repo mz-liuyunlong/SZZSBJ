@@ -45,6 +45,7 @@ type LingxingEndpoint = Literal[
     "/erp/sc/routing/data/local_inventory/batchGetProductInfo",
     "/pb/mp/shop/v2/getSellerList",
     "/basicOpen/multiplatform/profit/report/order",
+    "/basicOpen/finance/settlement/profitList",
     "/erp/sc/routing/data/local_inventory/productList",
     "/erp/sc/routing/finance/currency/currencyMonth",
     "/basicOpen/multiplatformFinance/walmart/bill/statement/list",
