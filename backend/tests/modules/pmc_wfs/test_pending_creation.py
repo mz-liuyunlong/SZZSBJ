@@ -161,8 +161,12 @@ def test_migration_0114_matches_orm(wfs_engine):
         with wfs_engine.begin() as c:
             c.execute(text(f'CREATE SCHEMA "{orm}"'))
         with wfs_engine.begin() as c:
+            # public stays on the path so the foreign keys find the domestic tables; checkfirst
+            # must be off, otherwise create_all sees the migrated public tables and skips them.
             c.execute(text(f'SET LOCAL search_path TO "{orm}", public'))
-            Base.metadata.create_all(c, tables=[Base.metadata.tables[n] for n in TABLES])
+            Base.metadata.create_all(
+                c, tables=[Base.metadata.tables[n] for n in TABLES], checkfirst=False
+            )
         with wfs_engine.connect() as c:
             assert table_structure(c, "public", TABLES) == table_structure(c, orm, TABLES)
             for key, *_ in _migration().PERMISSIONS:
