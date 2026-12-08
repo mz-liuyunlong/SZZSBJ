@@ -70,15 +70,30 @@ def enqueue_affected(
     return count, kick_order_review_recalc(reason=reason)
 
 
-def dispatch_order_review_recalc(store_ids: Iterable[str] = (), *, reason: str = "") -> bool:
-    """账单同步后：只重算这些店铺有明细的期。空店铺清单直接返回 False，不投递（不再表示全部店）。"""
+def dispatch_order_review_recalc(
+    store_ids: Iterable[str] = (),
+    *,
+    reason: str = "",
+    periods: Iterable[tuple[str, str]] | None = None,
+) -> bool:
+    """账单同步后：只重算这些店铺有明细的期。空店铺清单直接返回 False，不投递（不再表示全部店）。
+
+    给了 periods（账单同步判出明细真的变了的 (店铺, 期)）就只重算其中的期（重算修复 P0-01）；
+    periods 为空直接返回 False、不碰数据库。不给 periods 保持原样（整店，给页面 / 人工用）。
+    """
     stores = sorted({store for store in store_ids if store})
     if not stores:
         log.warning("order review recalc skipped: empty store scope (%s)", reason or "-")
         return False
+    wanted = None if periods is None else {pair for pair in periods if pair[0] in stores}
+    if wanted is not None and not wanted:
+        log.info("order review recalc skipped: no changed periods (%s)", reason or "-")
+        return False
     try:
         with get_session_factory()() as session:
             pairs = periods_for_recalc(session, source_account_ref=SOURCE_REF, store_ids=stores)
+            if wanted is not None:
+                pairs = [pair for pair in pairs if pair in wanted]
             count, _kicked = enqueue_affected(session, pairs, reason=reason)
             return count > 0
     except Exception:

@@ -26,3 +26,27 @@ FLOW_CALC_COLUMNS: Final[tuple[str, ...]] = (
     "other_total_amount",
     "currency_code",
 )
+
+# 沃尔玛账单明细：`calc.load_bill_rows` 按 (店铺, reportKey) 取 delete_flag = 0、没标 missing 的行，
+# 按 posted_at、lx_line_id 排序，读下面这些列。row_hash、extra_fields、合计应付等不在清单里。
+BILL_CALC_COLUMNS: Final[tuple[str, ...]] = (
+    "report_key",
+    "report_date",
+    "lx_line_id",
+    "posted_at",
+    "posted_date",
+    "delete_flag",
+    "transaction_type",
+    "transaction_description",
+    "amount_type",
+    "amount",
+    "currency_code",
+    "ship_qty",
+    "customer_order_no",
+    "customer_order_line_no",
+    "purchase_order_no",
+    "purchase_order_line_no",
+    "partner_gtin",
+    "partner_item_id",
+    "fulfillment_type",
+)

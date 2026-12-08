@@ -77,6 +77,40 @@ def test_bill_sync_enqueues_periods_of_synced_stores_then_kicks(
     ]
 
 
+def test_bill_sync_with_changed_periods_enqueues_only_those(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重算修复 P0-01：账单同步给了变了的期，只入队其中的期（且仍限 2026-10-01 起、有明细）；
+    变了的期为空就不碰数据库、不投递。"""
+    session = FakeSession()
+    seen: dict[str, Any] = {}
+
+    def periods(_session: Any, *, source_account_ref: str, store_ids: list[str]) -> Any:
+        return [("a", "2026-11-03"), ("a", "2026-11-17"), ("b", "2026-11-03")]
+
+    def enqueue(_session: Any, *, source_account_ref: str, pairs: Any, reason: str) -> int:
+        seen["pairs"] = list(pairs)
+        return len(seen["pairs"])
+
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: session)
+    monkeypatch.setattr(tasks, "periods_for_recalc", periods)
+    monkeypatch.setattr(tasks, "enqueue", enqueue)
+    monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", lambda **kw: None)
+    changed = [("a", "2026-11-17"), ("a", "2026-09-01"), ("c", "2026-11-03")]
+    assert tasks.dispatch_order_review_recalc(
+        ["a", "b"], reason="walmart_bill_sync", periods=changed
+    )
+    assert seen["pairs"] == [("a", "2026-11-17")]
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("no changed periods must not reach the database")
+
+    monkeypatch.setattr(tasks, "get_session_factory", forbidden)
+    assert (
+        tasks.dispatch_order_review_recalc(["a"], reason="walmart_bill_sync", periods=()) is False
+    )
+
+
 def test_enqueue_affected_with_no_periods_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     session = FakeSession()
 

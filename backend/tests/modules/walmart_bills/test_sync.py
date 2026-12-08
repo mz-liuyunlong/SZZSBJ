@@ -896,10 +896,14 @@ def test_bill_sync_dispatches_order_review_recalc_for_synced_stores_only(
                 stores_failed=2 - len(synced),
                 periods_refreshed=len(synced),
                 succeeded_store_ids=synced,
+                changed_periods=tuple((store, "rk-b1") for store in synced),
             )
 
-    def fake_dispatch(stores: tuple[str, ...], *, reason: str) -> bool:
+    def fake_dispatch(
+        stores: tuple[str, ...], *, reason: str, periods: tuple[tuple[str, str], ...]
+    ) -> bool:
         sent.append((tuple(stores), reason))
+        assert periods == tuple((store, "rk-b1") for store in stores)
         return True
 
     monkeypatch.setattr(execution_module, "LingxingWalmartBillSyncHandler", StubHandler)
@@ -910,6 +914,37 @@ def test_bill_sync_dispatches_order_review_recalc_for_synced_stores_only(
     SyncRunExecutionService(session).execute(run.id)
     # 部分店失败时成功的店照样重算；一个店都没成功就不投递（空清单不投递，不表示全部店）
     assert sent == expected
+
+
+def test_changed_periods_only_cover_lines_the_calc_reads(session: Session) -> None:
+    """重算修复 P0-01：只把明细对计算来说真的变了的期报给执行层——第一次全是新的；
+    原样再拉一次一个都没有；计算不读的字段（商品名、城市）变了不算；改一笔金额只报那一期；
+    领星删了一笔报那一期。"""
+    add_stores(session)
+    interface = governed(session)
+
+    def sync(rows: list[dict[str, Any]]) -> WalmartBillSyncResult:
+        run = queued_run(session, interface)
+        run.status = "running"
+        handler = LingxingWalmartBillSyncHandler(
+            session, client=FakeLingxing(rows), now=lambda: NOW
+        )
+        return handler.execute(run, interface)
+
+    first = sync(base_rows())
+    assert set(first.changed_periods) == {
+        (STORE_A, "rk-a1"), (STORE_A, "rk-a2"), (STORE_A, "rk-a3"), (STORE_B, "rk-b1"),
+    }  # fmt: skip
+    assert sync(base_rows()).changed_periods == ()
+    renamed = [
+        {**row, "partnerItemName": "改了名", "shipToCity": "改了城市"} for row in base_rows()
+    ]
+    assert sync(renamed).changed_periods == ()
+    repriced = base_rows()
+    repriced[1] = {**repriced[1], "amount": "6.5"}
+    assert sync(repriced).changed_periods == ((STORE_A, "rk-a1"),)
+    without_second = [row for row in base_rows() if row["id"] != 2]
+    assert sync(without_second).changed_periods == ((STORE_A, "rk-a1"),)
 
 
 def test_lost_lock_stops_the_whole_run_before_the_next_store(session: Session) -> None:

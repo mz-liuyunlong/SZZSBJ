@@ -385,11 +385,15 @@ class SyncRunExecutionService:
                     self.session,
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
                 ).execute(run, interface)
-                # 账单变了 → 只对本次同步成功的店重算（§8.1；部分店失败时成功的店照样重算）。
-                # 没有成功的店就不投递（空清单不投递，不表示全部店）。投递失败只记日志。
+                # 账单变了 → 只对本次同步成功的店、明细真的变了的期重算（§8.1；重算修复
+                # P0-01：不再每次把成功店的全部期入队）。没有成功的店、或没有期变了就不投递。
+                # 投递失败只记日志。
                 synced = tuple(getattr(bill_result, "succeeded_store_ids", ()) or ())
-                if synced:
-                    dispatch_order_review_recalc(synced, reason="walmart_bill_sync")
+                changed = tuple(getattr(bill_result, "changed_periods", ()) or ())
+                if synced and changed:
+                    dispatch_order_review_recalc(
+                        synced, reason="walmart_bill_sync", periods=changed
+                    )
                 return
 
             if is_fin and fin_handler is not None:
