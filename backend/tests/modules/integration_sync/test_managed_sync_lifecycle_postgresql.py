@@ -252,3 +252,43 @@ def test_feishu_real_handler_with_independent_committed_heartbeat(
             assert observer.scalars(sa.select(FinanceCashApproval)).one().serial_number == SERIAL
     finally:
         get_settings.cache_clear()
+
+
+def test_dedicated_queue_serializes_distinct_runs_and_recovers_reservation(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    with Session(lifecycle_engine) as first, Session(lifecycle_engine) as second:
+        oldest_id = _seed_run(first)
+        newest_id = _seed_run(first, key="productList")
+        now = datetime.now(UTC)
+        oldest = first.get(IntegrationSyncRun, oldest_id)
+        assert oldest is not None
+        oldest.queued_at = now - timedelta(days=2)
+        first.commit()
+        original = IntegrationSyncRepository(first)
+        other = IntegrationSyncRepository(second)
+        assert other.reserve_dispatch(newest_id, now) is None
+        second.rollback()
+        assert original.reserve_dispatch(oldest_id, now) is not None
+        assert other.reserve_dispatch(newest_id, now) is None
+        second.rollback()
+        first.commit()
+        assert other.reserve_dispatch(oldest_id, now) is None
+        assert other.reserve_dispatch(newest_id, now) is None
+        second.rollback()
+        future = now + timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 1)
+        assert other.reserve_dispatch(oldest_id, future) is not None
+        second.commit()
+        oldest = first.get(IntegrationSyncRun, oldest_id)
+        assert oldest is not None
+        oldest.status = "running"
+        oldest.started_at = future
+        first.commit()
+        assert other.reserve_dispatch(newest_id, future) is None
+        second.rollback()
+        oldest.status = "succeeded"
+        oldest.finished_at = future
+        first.commit()
+        assert other.reserve_dispatch(newest_id, future) is not None
+        second.commit()
