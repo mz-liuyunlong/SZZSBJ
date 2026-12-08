@@ -130,9 +130,7 @@ class SyncRunExecutionService:
             return
         if (
             integration_sync_execution_queue_enabled()
-            and self.repository.cancel_covered_scheduled_run(
-                run, now=utc_now(), actor_ref="worker"
-            )
+            and self.repository.cancel_covered_scheduled_run(run, now=utc_now(), actor_ref="worker")
         ):
             self.session.commit()
             logger.info("integration_sync_run_superseded run_id=%s", run.id)
