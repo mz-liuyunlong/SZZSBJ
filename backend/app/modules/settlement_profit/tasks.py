@@ -146,6 +146,7 @@ def drain_queue(
             recalc=calculator.recalc_period,
             max_items=max_items,
             beat=lambda claim: heartbeat(session, claim),
+            use_fingerprint=True,
         )
     if has_pending(session, source_account_ref=SOURCE_REF):
         session.rollback()

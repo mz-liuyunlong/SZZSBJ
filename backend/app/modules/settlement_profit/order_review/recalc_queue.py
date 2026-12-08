@@ -58,6 +58,7 @@ class Claim:
     period_key: str
     generation: int
     token: UUID
+    fingerprint: str | None = None  # 上次算成功时的输入摘要（重算修复 P0-03）
 
 
 @dataclass(slots=True)
@@ -166,7 +167,9 @@ def claim_next(
     row.started_at = at
     row.heartbeat_at = at
     row.updated_at = at
-    claim = Claim(row.id, row.store_id, row.period_key, row.generation, token)
+    claim = Claim(
+        row.id, row.store_id, row.period_key, row.generation, token, row.last_input_fingerprint
+    )
     session.commit()
     return claim
 
@@ -192,6 +195,7 @@ def finish(
     error: str | None = None,
     skipped: bool = False,
     outcome: str | None = None,
+    fingerprint: str | None = None,
     now: datetime | None = None,
 ) -> str:
     """算完收尾，返回 requeued / done / failed / lost。
@@ -227,6 +231,8 @@ def finish(
     else:
         row.status = "done"
     row.last_outcome = "failed" if error is not None else (outcome or "calculated")[:16]
+    if error is None and fingerprint:
+        row.last_input_fingerprint = fingerprint
     row.finished_at = at
     row.updated_at = at
     session.commit()
@@ -294,12 +300,16 @@ def drain(
     max_items: int = MAX_ITEMS_PER_DRAIN,
     beat: Callable[[Claim], bool] | None = None,
     clock: Callable[[], float] | None = None,
+    use_fingerprint: bool = False,
 ) -> DrainResult:
     """取到上限（默认 1 期）或队列空；recalc(store_id, period_key[, heartbeat=]) 由调用方给，
     算完不提交——结果和收尾由 finish 在同一事务里提交（重算修复 P0-06）。
 
     给了 beat（续心跳，返回 False = token 已换）就把按耗时节流的 heartbeat 传给 recalc；
-    recalc 返回的结果带 status 且不是 calculated（已结账跳过、没有这一期）→ 按 skipped 收尾。
+    use_fingerprint：把上次的输入摘要传给 recalc（skip_if_fingerprint），输入没变就返回 unchanged、
+    不算不写；算成功把新摘要记回队列行（重算修复 P0-03）。
+    recalc 返回的结果带 status 且不是 calculated / unchanged（已结账跳过、没有这一期）→ 按 skipped
+    收尾。
     """
     import time
 
@@ -312,21 +322,31 @@ def drain(
         error: str | None = None
         skipped = False
         outcome_name = "calculated"
+        fingerprint: str | None = None
         try:
-            if beat is None:
-                outcome_of_calc = recalc(claim.store_id, claim.period_key)
-            else:
-                pacer = _Pacer(lambda claim=claim: beat(claim), tick)
-                outcome_of_calc = recalc(claim.store_id, claim.period_key, heartbeat=pacer)
+            options: dict[str, object] = {}
+            if beat is not None:
+                options["heartbeat"] = _Pacer(lambda claim=claim: beat(claim), tick)
+            if use_fingerprint:
+                options["skip_if_fingerprint"] = claim.fingerprint
+            outcome_of_calc = recalc(claim.store_id, claim.period_key, **options)
             outcome_name = str(getattr(outcome_of_calc, "status", "calculated"))
-            skipped = outcome_name != "calculated"
+            fingerprint = getattr(outcome_of_calc, "fingerprint", None)
+            skipped = outcome_name not in ("calculated", "unchanged")
             session.flush()
         except Exception as exc:
             session.rollback()
             error = type(exc).__name__[:64]
             result.failed += 1
             log.exception("order review recalc failed for one period (%s)", claim.period_key)
-        outcome = finish(session, claim, error=error, skipped=skipped, outcome=outcome_name)
+        outcome = finish(
+            session,
+            claim,
+            error=error,
+            skipped=skipped,
+            outcome=outcome_name,
+            fingerprint=fingerprint,
+        )
         if outcome == "lost":
             result.lost += 1
         elif error is None:

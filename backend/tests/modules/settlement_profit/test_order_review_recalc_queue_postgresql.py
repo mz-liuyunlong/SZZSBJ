@@ -508,3 +508,30 @@ def test_late_result_of_a_lost_worker_is_rolled_back(engine: Engine) -> None:
     finally:
         _cleanup(engine, account)
         _cleanup(engine, side)
+
+
+def test_input_fingerprint_is_stored_and_passed_back_next_time(session: Session) -> None:
+    """重算修复 P0-03：算成功把输入摘要记回队列行；下次把它传给计算，计算说 unchanged 就记
+    unchanged、照样收尾为 done。"""
+    enqueue(session, [(STORE_A, P1)])
+    seen: list[str | None] = []
+
+    def recalc(store: str, period: str, *, skip_if_fingerprint: str | None = None) -> object:
+        seen.append(skip_if_fingerprint)
+        status = "calculated" if skip_if_fingerprint is None else "unchanged"
+        return SimpleNamespace(status=status, fingerprint="f1")
+
+    recalc_queue.drain(session, source_account_ref=ACCOUNT, recalc=recalc, use_fingerprint=True)
+    row = queue_row(session)
+    assert (row.status, row.last_input_fingerprint, row.last_outcome) == (
+        "done",
+        "f1",
+        "calculated",
+    )
+    enqueue(session, [(STORE_A, P1)])
+    result = recalc_queue.drain(
+        session, source_account_ref=ACCOUNT, recalc=recalc, use_fingerprint=True
+    )
+    assert seen == [None, "f1"] and result.calculated == 1
+    row = queue_row(session)
+    assert (row.status, row.last_input_fingerprint, row.last_outcome) == ("done", "f1", "unchanged")

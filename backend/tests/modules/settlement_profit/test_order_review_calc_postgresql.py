@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -35,11 +36,16 @@ from app.modules.settlement_profit.order_review import calc as calc_module
 from app.modules.settlement_profit.order_review.calc import (
     DbLookups,
     OrderReviewCalculator,
+    load_bill_rows,
     load_settings,
     load_store_listings,
     periods_for_recalc,
 )
-from app.modules.settlement_profit.order_review.rules import FlowSegment
+from app.modules.settlement_profit.order_review.rules import (
+    FlowSegment,
+    compute_line,
+    group_order_rows,
+)
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 
 NOW = datetime(2026, 11, 20, 2, 0, tzinfo=UTC)
@@ -603,6 +609,7 @@ def test_flow_lookup_only_takes_outbound_rows() -> None:
     lookups.session = Capture()  # type: ignore[assignment]
     lookups.account = ACCOUNT
     lookups.store_id = STORE
+    lookups._flows_by_order = None  # 没预载：走逐条查的 SQL（重算修复 P0-07 前的路径）
     assert ORIGINAL_FLOW_SEGMENTS(lookups, [ORDER], GTIN) == []
     assert captured and "ods_lingxing_wfs_cost_valuation_flow.quantity < " in captured[0]
     assert "is_current IS true" in captured[0]
@@ -661,3 +668,137 @@ def test_periods_for_recalc_defaults_to_october_onwards(session: Session) -> Non
         )
         == 2
     )
+
+
+# --------------------------------------------------------------- 重算修复 P0-03 / P0-07
+
+
+def seed_outbound_and_entry(session: Session) -> None:
+    session.add(
+        FinWmsOutboundOrder(
+            source_account_ref=ACCOUNT,
+            store_id=STORE,
+            outbound_order_no="WO9",
+            platform_order_no=ORDER,
+            order_status="已出库",
+            logistics_fee=Decimal("2.00"),
+            currency_code="USD",
+            outbound_at=datetime(2026, 10, 3, tzinfo=UTC),
+            items=[{"seller_sku": MSKU, "count": 1, "apportion_freight": "2.00"}],
+            synced_at=NOW,
+            row_hash="9" * 64,
+            raw_row={},
+        )
+    )
+    session.add(
+        SettlementCostEntry(
+            store_id=STORE,
+            msku=MSKU,
+            scope_ref=f"shipping:{CODE}",
+            shipping_list_code=CODE,
+            purchase_cny=Decimal("3.10"),
+            head_cny=Decimal("3.40"),
+            entry_kind="override",
+            reason="合成",
+            prefilled={},
+            status="pending_first",
+            idempotency_key=f"syn-{CODE}",
+            actor_id="tester",
+            actor_role="finance",
+        )
+    )
+    session.flush()
+
+
+def period_lookups(session: Session, *, preload: bool) -> tuple[DbLookups, list[Any], Any]:
+    rows = load_bill_rows(session, source_account_ref=ACCOUNT, store_id=STORE, period_key=PERIOD)
+    groups = group_order_rows(rows)
+    lookups = DbLookups(
+        session,
+        source_account_ref=ACCOUNT,
+        store_id=STORE,
+        period_key=PERIOD,
+        report_date=REPORT,
+        listings=load_store_listings(session, source_account_ref=ACCOUNT, store_id=STORE),
+    )
+    if preload:
+        lookups.preload(n for g in groups for n in (g.order_no, g.purchase_order_no) if n)
+    return lookups, groups, rows
+
+
+def test_preloaded_lookups_give_the_same_lines_without_per_row_queries(session: Session) -> None:
+    """P0-07：批量预载后算出的每行 content_hash 和逐条查完全一样；算的时候不再逐条回库查
+    发货单 / 出库单 / 成本录入（旧的逐条查询路径保留做对照）。"""
+    seed_all(session)
+    seed_outbound_and_entry(session)
+    settings = load_settings(session, bill_month=REPORT)
+    old, groups, _ = period_lookups(session, preload=False)
+    expected = [
+        compute_line(g, store_id=STORE, lookups=old, settings=settings).content_hash for g in groups
+    ]
+    new, groups, _ = period_lookups(session, preload=True)
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        actual = [
+            compute_line(g, store_id=STORE, lookups=new, settings=settings).content_hash
+            for g in groups
+        ]
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    assert actual == expected and actual
+    per_row = [
+        s
+        for s in statements
+        if any(t in s for t in ("fin_shipping", "fin_wms_outbound", "settlement_cost_entries"))
+    ]
+    assert per_row == []
+
+
+def test_input_fingerprint_follows_calc_inputs_only(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-03：输入摘要只随计算读的输入变——流水 row_hash 变了不变；发货单单价、CALC_VERSION
+    变了就变。"""
+    seed_all(session)
+    settings = load_settings(session, bill_month=REPORT)
+
+    def fingerprint() -> str:
+        lookups, groups, rows = period_lookups(session, preload=True)
+        return lookups.fingerprint(
+            rows=rows, groups=groups, settings=settings, bill_month=date(2026, 11, 1)
+        )
+
+    first = fingerprint()
+    assert fingerprint() == first
+    FLOWS[ORDER] = [replace(flow(), row_hash="b" * 64)]
+    assert fingerprint() == first
+    detail = session.scalars(select(FinShippingDetailItem)).one()
+    detail.purchase_price = Decimal("3.01")
+    session.flush()
+    second = fingerprint()
+    assert second != first
+    monkeypatch.setattr(calc_module, "CALC_VERSION", "test-bump")
+    assert fingerprint() != second
+
+
+def test_unchanged_input_skips_the_period_and_writes_nothing(session: Session) -> None:
+    """P0-03：上次的输入摘要相同 → 返回 unchanged，不出新版本；不给摘要（页面手动重算）照常算。"""
+    seed_all(session)
+    calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
+    first = calculator.recalc_period(STORE, PERIOD)
+    assert first.status == "calculated" and first.fingerprint
+    version = first.calc_version
+    again = calculator.recalc_period(STORE, PERIOD, skip_if_fingerprint=first.fingerprint)
+    assert (again.status, again.fingerprint, again.lines_new_version) == (
+        "unchanged",
+        first.fingerprint,
+        0,
+    )
+    forced = calculator.recalc_period(STORE, PERIOD)
+    assert forced.status == "calculated" and forced.calc_version == version

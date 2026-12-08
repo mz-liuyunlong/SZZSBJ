@@ -9,6 +9,10 @@ from __future__ import annotations
 
 from typing import Final
 
+# 计算代码版本（重算修复 P0-03）：拼进每期的输入摘要。rules / calc 有任何影响结果的改动必须升号，
+# 否则输入没变的期会一直跳过、新口径永远算不出来（审核 P0 第一轮二-1）。订单审核 PR-B 上线时升号。
+CALC_VERSION: Final = "2026-12-08.1"
+
 # 成本计价流水：`DbLookups.flow_segments` 只读出库方向（quantity < 0）、带订单号的现行行，
 # 按订单号 + 店铺（或店铺为空）+ GTIN 过滤，读下面这些列。行顺序（source_item_ordinal）、
 # serialNumber、dateLocal 等原始字段每次拉取会挪位，不在清单里。
