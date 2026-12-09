@@ -143,9 +143,14 @@ def factory(engine, monkeypatch):
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
-def _service(session, account, gateway, dispatched):
+def _service(session, account, gateway, dispatched, dispatch=None):
     reader = PendingReader(session, frozenset({account}), None)
-    return CreationService(reader, gateway, lambda ident, action: dispatched.append(action))
+    if dispatch is None:
+
+        def dispatch(ident, action):
+            dispatched.append(action)
+
+    return CreationService(reader, gateway, dispatch)
 
 
 def _command(order, box, preview_hash, account, boxes=(2,), key=None):
@@ -163,12 +168,17 @@ def _command(order, box, preview_hash, account, boxes=(2,), key=None):
     )
 
 
-def _confirm(factory, gateway, boxes=(2,)):
-    """Seed one packing order (2 boxes, 4 + 6 pcs), preview and confirm; returns ids."""
+def _confirm(factory, gateway, boxes=(2,), dispatch=None, register=False):
+    """Seed one packing order (2 boxes, 4 + 6 pcs), preview and confirm; returns ids.
+
+    ``register`` registers the task-center task for the account first (as the deploy script
+    does); ``dispatch`` replaces the recording dispatcher (e.g. the real one)."""
     dispatched: list[str] = []
     with factory() as s:
         account, order, box, _lines = seed(s)
-        svc = _service(s, account, gateway, dispatched)
+        if register:
+            creation_task.bootstrap(s, account)
+        svc = _service(s, account, gateway, dispatched, dispatch)
         allocation = AllocationCommand(
             order_id=order.id,
             expected_version=order.version,
@@ -429,3 +439,114 @@ def test_task_run_with_the_switch_off_fails_with_the_reason(factory):
         handler.execute(run, interface)
     assert run.status == "failed" and run.error_code == "WFS_CREATION_DISABLED"
     assert "没打开" in run.error_message
+
+
+# ----- 任务中心真实运行（#413 审核 P1-1 / P2-1）---------------------------------------------
+
+
+@pytest.fixture
+def task_center(factory, monkeypatch):
+    """The real dispatcher and the real task-center execution, on this module's database.
+
+    Celery is not running here: ``dispatch_sync_run`` only records the run id, and the test
+    executes the queued run itself with ``SyncRunExecutionService`` (as the worker would)."""
+    import app.db.session as db_session
+    from app.modules.integration_sync import execution, tasks
+    from app.modules.pmc_wfs import gateway as gateway_module
+
+    queued: list = []
+    monkeypatch.setattr(tasks, "dispatch_sync_run", queued.append)
+    monkeypatch.setattr(execution, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(db_session, "get_session_factory", lambda: factory)
+    state = SimpleNamespace(queued=queued, run_ids=[], gateway=None)
+    monkeypatch.setattr(gateway_module, "get_creation_gateway", lambda: state.gateway)
+
+    def dispatch(ident, action):
+        state.run_ids.append(creation_task.dispatch_creation(ident, action, factory=factory))
+
+    state.dispatch = dispatch
+    return state
+
+
+def _execute(factory, run_id):
+    from app.modules.integration_sync.execution import SyncRunExecutionService
+    from app.modules.integration_sync.models import IntegrationSyncRun
+
+    with factory() as s:
+        SyncRunExecutionService(s).execute(run_id)
+    with factory() as s:
+        return s.get(IntegrationSyncRun, run_id)
+
+
+def test_confirm_queues_a_real_run_and_the_task_center_creates_the_shipment(factory, task_center):
+    from app.modules.integration_sync.models import IntegrationSyncRun
+
+    gateway = FakeWalmart(create=[shipped(fc="ATL1")])
+    task_center.gateway = gateway
+    _account, _order, _box, op, _ = _confirm(
+        factory, gateway, dispatch=task_center.dispatch, register=True
+    )
+    (run_id,) = task_center.run_ids
+    assert run_id is not None, "确认创建没有建出任务中心的立即运行"
+    assert task_center.queued == [run_id]
+    with factory() as s:
+        run = s.get(IntegrationSyncRun, run_id)
+        assert (run.status, run.trigger_type) == ("queued", "manual")
+        assert run.interface_key == creation_task.INTERFACE_KEY
+    run = _execute(factory, run_id)
+    assert run.status == "succeeded", (run.error_code, run.error_message)
+    assert (run.work_items_total, run.work_items_succeeded) == (1, 1)
+    (ticket,) = _tickets(factory, op.id)
+    assert ticket.state == "SUCCEEDED" and ticket.inbound_order_id.startswith(f"PMC-{STORE_CODE}-")
+    assert "create" in gateway.kinds()
+
+
+def test_task_center_refuses_a_backfill_of_the_creation_task(factory, task_center):
+    from app.modules.integration_sync.models import IntegrationSyncRun
+    from app.modules.integration_sync.schemas import BackfillRequest
+    from app.modules.integration_sync.service import IntegrationSyncService
+
+    gateway = FakeWalmart()
+    task_center.gateway = gateway
+    account, _order, _box, op, _ = _confirm(
+        factory, gateway, dispatch=task_center.dispatch, register=True
+    )
+    (run_id,) = task_center.run_ids
+    now = datetime.now(UTC)
+    with factory() as s:
+        _interface, config = creation_task.interface_and_config(s, account)
+        with pytest.raises(ApiError) as caught:
+            IntegrationSyncService(s).create_backfill_run(
+                config.id,
+                BackfillRequest(
+                    reason="测试补数据", window_start=now - timedelta(days=1), window_end=now
+                ),
+                actor_ref="fixture",
+                request_id=f"fixture:{uuid4()}",
+                account_refs=frozenset({account}),
+            )
+        assert caught.value.code == "WFS_CREATION_BACKFILL_NOT_SUPPORTED"
+        # A backfill row that reached the queue anyway is refused by the execution path too.
+        s.get(IntegrationSyncRun, run_id).trigger_type = "backfill"
+        s.commit()
+    gateway.calls.clear()
+    run = _execute(factory, run_id)
+    assert (run.status, run.error_code) == ("failed", "SYNC_TRIGGER_NOT_EXECUTABLE")
+    assert "create" not in gateway.kinds()
+    (ticket,) = _tickets(factory, op.id)
+    assert ticket.state == "QUEUED"
+
+
+def test_unregistered_task_records_why_no_run_was_queued(factory, task_center):
+    gateway = FakeWalmart()
+    task_center.gateway = gateway
+    _account, _order, _box, op, _ = _confirm(factory, gateway, dispatch=task_center.dispatch)
+    assert task_center.run_ids == [None] and task_center.queued == []
+    with factory() as s:
+        (event,) = s.scalars(
+            select(WfsCreationEvent).where(
+                WfsCreationEvent.operation_id == op.id,
+                WfsCreationEvent.kind == "waiting_task_center",
+            )
+        )
+        assert event.evidence == {"action": "execute", "code": "WFS_CREATION_TASK_NOT_REGISTERED"}

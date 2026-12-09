@@ -251,6 +251,15 @@ class WfsCreationResultPollHandler:
 # ----- 注册与立即运行 ----------------------------------------------------------------------
 
 
+def is_creation_interface(interface) -> bool:
+    """The task-center interface row of this task (provider, key and handler all match)."""
+    return (
+        interface.provider == PROVIDER
+        and interface.interface_key == INTERFACE_KEY
+        and interface.handler_key == HANDLER_KEY
+    )
+
+
 def interface_and_config(session, account: str):
     interface = session.scalar(
         select(IntegrationInterface).where(
@@ -312,17 +321,25 @@ def bootstrap(session, account: str) -> tuple[str, str]:
     return interface_status, config_status
 
 
-def request_run(session, account: str, actor: str, reason: str) -> UUID | None:
-    """Queue one immediate task-center run (like 「立即同步」); None when the task is not
-    registered or switched off, or one is already running (the next run picks it up)."""
+def request_run(session, account: str, actor: str, reason: str) -> tuple[UUID | None, str | None]:
+    """Queue one immediate task-center run (like 「立即同步」).
+
+    Returns (run id, None), or (None, why not) when no run was queued: the task is not
+    registered (``WFS_CREATION_TASK_NOT_REGISTERED``), switched off
+    (``SYNC_CONFIG_DISABLED`` / ``SYNC_INTERFACE_DISABLED``) or the task center refused it
+    (its error code, e.g. one already running). The next scheduled run picks the work up."""
     from app.core.api import ApiError
     from app.modules.integration_sync.schemas import TriggerRequest
     from app.modules.integration_sync.service import IntegrationSyncService
     from app.modules.integration_sync.tasks import TaskDispatchError, dispatch_sync_run
 
     interface, config = interface_and_config(session, account)
-    if config is None or not config.is_enabled or not interface.outbound_enabled:
-        return None
+    if interface is None or config is None:
+        return None, "WFS_CREATION_TASK_NOT_REGISTERED"
+    if not config.is_enabled:
+        return None, "SYNC_CONFIG_DISABLED"
+    if not interface.outbound_enabled:
+        return None, "SYNC_INTERFACE_DISABLED"
     try:
         created = IntegrationSyncService(session).create_manual_run(
             config.id,
@@ -331,14 +348,16 @@ def request_run(session, account: str, actor: str, reason: str) -> UUID | None:
             request_id=f"wfs-creation:{uuid4()}",
             account_refs=frozenset({account}),
         )
-    except ApiError:
+    except ApiError as error:
         session.rollback()
-        return None
+        code = str(getattr(error, "code", None) or "SYNC_RUN_NOT_CREATED")[:128]
+        logger.warning("wfs_creation_run_not_queued account=%s code=%s", account, code)
+        return None, code
     try:
         dispatch_sync_run(created.run_id)
     except TaskDispatchError:
         logger.warning("wfs_creation_run_dispatch_deferred run_id=%s", created.run_id)
-    return created.run_id
+    return created.run_id, None
 
 
 def dispatch_creation(operation_id, action="execute", factory=None):
@@ -369,14 +388,17 @@ def dispatch_creation(operation_id, action="execute", factory=None):
                 if wanted:
                     ticket.result = {**ticket.result, REQUESTED: action}
             session.commit()
-        run_id = request_run(session, op.source_account_ref, ACTOR, f"WFS 创建 {action}")
+        run_id, why = request_run(session, op.source_account_ref, ACTOR, f"WFS 创建 {action}")
         if run_id is None:
+            logger.warning(
+                "wfs_creation_waiting_task_center op=%s action=%s code=%s", ident, action, why
+            )
             session.add(
                 WfsCreationEvent(
                     operation_id=ident,
                     actor_uid=ACTOR,
                     kind="waiting_task_center",
-                    evidence={"action": action},
+                    evidence={"action": action, "code": why},
                 )
             )
             session.commit()
