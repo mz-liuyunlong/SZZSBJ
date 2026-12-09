@@ -1299,6 +1299,8 @@ def test_cost_entry_while_another_recalc_holds_the_lock_is_queued_not_lost(
         finally:
             holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key()})
     assert (result.recalculated_periods, result.queued_periods) == (0, 1)
+    # 评审 P3-3：迁移种子是暂停，排队的期要等恢复才算，页面据此提示「恢复后再算」
+    assert result.queued_until_resume is tasks_module.recalc_paused(session) is True
     queue = SettlementRecalcQueue
     row = session.scalars(
         select(queue).where(queue.store_id == STORE, queue.period_key == PERIOD)

@@ -233,6 +233,8 @@ class CostEntryResult(BaseModel):
     recalculated_periods: int
     # 全局锁 10 秒内没拿到、写进重算队列由任务算的期数（评审 P1-2）
     queued_periods: int = 0
+    # 排队时自动重算正暂停：这几期要等恢复后才算（评审 P3-3）
+    queued_until_resume: bool = False
     replayed: bool = False
 
 
@@ -278,6 +280,7 @@ class CostEntryBatchResult(BaseModel):
     failed: int
     recalculated_periods: int
     queued_periods: int = 0
+    queued_until_resume: bool = False
     dry_run: bool
 
 

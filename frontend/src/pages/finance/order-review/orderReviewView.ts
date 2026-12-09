@@ -268,7 +268,9 @@ export function parseImportRows(rows: Partial<ImportRowInput>[], storeIdOf: (nam
   });
 }
 
-/** 录成本后有别的重算正在算：这几期排进重算队列，由后台接着算（不会丢）。没有排队返回空串 */
-export function queuedText(queued: number | undefined): string {
-  return queued ? `，${queued} 期已排队，稍后自动重算` : "";
+/** 录成本后有别的重算正在算：这几期排进重算队列，由后台接着算（不会丢）。自动重算暂停中要等恢复。
+ *  没有排队返回空串 */
+export function queuedText(queued: number | undefined, untilResume?: boolean): string {
+  if (!queued) return "";
+  return untilResume ? `，${queued} 期已排队，自动重算恢复后再算` : `，${queued} 期已排队，稍后自动重算`;
 }

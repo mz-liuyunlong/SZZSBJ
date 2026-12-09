@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from app.celery_app import INTEGRATION_QUEUE
 from app.modules.settlement_profit import tasks
 from app.modules.settlement_profit.order_review.recalc_queue import DrainResult
 from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
@@ -30,88 +29,6 @@ class FakeSession:
 
     def rollback(self) -> None:
         return None
-
-
-def test_empty_store_scope_never_dispatches(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("empty scope must not reach the queue or the broker")
-
-    monkeypatch.setattr(tasks, "get_session_factory", forbidden)
-    monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", forbidden)
-    assert tasks.dispatch_order_review_recalc((), reason="walmart_bill_sync") is False
-    assert tasks.dispatch_order_review_recalc(["", ""], reason="walmart_bill_sync") is False
-
-
-def test_bill_sync_enqueues_periods_of_synced_stores_then_kicks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = FakeSession()
-    seen: dict[str, Any] = {}
-    calls: list[dict[str, Any]] = []
-
-    def periods(_session: Any, *, source_account_ref: str, store_ids: list[str]) -> Any:
-        seen["stores"] = store_ids
-        return [("a", "2026-11-03"), ("b", "2026-11-03")]
-
-    def enqueue(_session: Any, *, source_account_ref: str, pairs: Any, reason: str) -> int:
-        seen["pairs"] = list(pairs)
-        seen["reason"] = reason
-        return 2
-
-    monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: session)
-    monkeypatch.setattr(tasks, "periods_for_recalc", periods)
-    monkeypatch.setattr(tasks, "enqueue", enqueue)
-    monkeypatch.setattr(
-        tasks.order_review_recalc_task, "apply_async", lambda **kw: calls.append(kw)
-    )
-    assert tasks.dispatch_order_review_recalc(["b", "a", "", "a"], reason="walmart_bill_sync")
-    assert seen == {
-        "stores": ["a", "b"],
-        "pairs": [("a", "2026-11-03"), ("b", "2026-11-03")],
-        "reason": "walmart_bill_sync",
-    }
-    assert session.commits == 1
-    assert calls == [
-        {
-            "kwargs": {"reason": "walmart_bill_sync"},
-            "queue": INTEGRATION_QUEUE,
-            "routing_key": INTEGRATION_QUEUE,
-        }
-    ]
-
-
-def test_bill_sync_with_changed_periods_enqueues_only_those(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """重算修复 P0-01：账单同步给了变了的期，只入队其中的期（且仍限 2026-10-01 起、有明细）；
-    变了的期为空就不碰数据库、不投递。"""
-    session = FakeSession()
-    seen: dict[str, Any] = {}
-
-    def periods(_session: Any, *, source_account_ref: str, store_ids: list[str]) -> Any:
-        return [("a", "2026-11-03"), ("a", "2026-11-17"), ("b", "2026-11-03")]
-
-    def enqueue(_session: Any, *, source_account_ref: str, pairs: Any, reason: str) -> int:
-        seen["pairs"] = list(pairs)
-        return len(seen["pairs"])
-
-    monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: session)
-    monkeypatch.setattr(tasks, "periods_for_recalc", periods)
-    monkeypatch.setattr(tasks, "enqueue", enqueue)
-    monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", lambda **kw: None)
-    changed = [("a", "2026-11-17"), ("a", "2026-09-01"), ("c", "2026-11-03")]
-    assert tasks.dispatch_order_review_recalc(
-        ["a", "b"], reason="walmart_bill_sync", periods=changed
-    )
-    assert seen["pairs"] == [("a", "2026-11-17")]
-
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("no changed periods must not reach the database")
-
-    monkeypatch.setattr(tasks, "get_session_factory", forbidden)
-    assert (
-        tasks.dispatch_order_review_recalc(["a"], reason="walmart_bill_sync", periods=()) is False
-    )
 
 
 def test_sync_enqueue_helpers_write_in_the_callers_transaction(
@@ -178,18 +95,6 @@ def test_sync_enqueue_helpers_write_in_the_callers_transaction(
     )
 
 
-def test_enqueue_affected_with_no_periods_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = FakeSession()
-
-    def forbidden(**kwargs: Any) -> None:
-        raise AssertionError("nothing to recalc, nothing to kick")
-
-    monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", forbidden)
-    outcome = tasks.enqueue_affected(session, [], reason="x")  # type: ignore[arg-type]
-    assert outcome == (0, True)
-    assert session.commits == 0
-
-
 def test_kick_failure_is_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(**kwargs: Any) -> None:
         raise RuntimeError("broker down")
@@ -197,21 +102,6 @@ def test_kick_failure_is_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", boom)
     assert tasks.kick_order_review_recalc(reason="x") is False
     assert tasks.TASK_NAME == "settlement_profit.order_review_recalc"
-
-
-def test_kick_failure_keeps_the_committed_queue_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = FakeSession()
-
-    def boom(**kwargs: Any) -> None:
-        raise RuntimeError("broker down")
-
-    monkeypatch.setattr(tasks, "enqueue", lambda _s, **kw: len(list(kw["pairs"])))
-    monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", boom)
-    pairs = [("a", "2026-11-03"), ("b", "2026-11-03")]
-    outcome = tasks.enqueue_affected(session, pairs, reason="x")  # type: ignore[arg-type]
-    # 队列行已提交（sweep 会补上），调用方拿到"踢失败"去记运行事件
-    assert outcome == (2, False)
-    assert session.commits == 1
 
 
 class Calculator:

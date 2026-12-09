@@ -658,13 +658,19 @@ class LingxingWfsCostValuationSyncHandler:
             # 下次同步还会判出这些变化，不会出现「数据换了、重算没排上」
             from app.modules.settlement_profit.tasks import enqueue_changed_keys
 
-            affected = self._changed_keys(run.id)
-            enqueued = enqueue_changed_keys(
-                self.session,
-                source_account_ref=run.source_account_ref,
-                keys=affected,
-                reason="wfs_cost_flow_sync",
-            )
+            try:
+                affected = self._changed_keys(run.id)
+                enqueued = enqueue_changed_keys(
+                    self.session,
+                    source_account_ref=run.source_account_ref,
+                    keys=affected,
+                    reason="wfs_cost_flow_sync",
+                )
+            except Exception:
+                # 和替换本身失败分开记码，排障时分得清是判变 / 入队坏了（评审 P3-2）；回滚语义不变
+                self.session.rollback()
+                logger.exception("wfs_cost_valuation_recalc_enqueue_failed run_id=%s", run.id)
+                return self._recover_and_fail(run.id, None, "SYNC_WFS_FLOW_RECALC_ENQUEUE_FAILED")
             run.status = "succeeded"
             run.records_written += written
             run.finished_at = utc_now()

@@ -76,20 +76,6 @@ def kick_order_review_recalc(*, reason: str = "", countdown: int | None = None) 
     return True
 
 
-def enqueue_affected(
-    session: Session, pairs: Iterable[tuple[str, str]], *, reason: str
-) -> tuple[int, bool]:
-    """把受影响的 (店铺, 账期) 写进队列并提交，再踢任务；返回 (期数, 是否踢成功)。
-
-    没有期就什么都不做，返回 (0, True)。踢失败时队列行已提交，由 sweep 补上；调用方据此记事件。
-    """
-    count = enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
-    if count == 0:
-        return 0, True
-    session.commit()
-    return count, kick_order_review_recalc(reason=reason)
-
-
 def enqueue_changed_keys(
     session: Session, *, source_account_ref: str, keys: AffectedKeys, reason: str
 ) -> int:
@@ -116,37 +102,6 @@ def enqueue_changed_bill_periods(
         if pair[1] in wanted
     ]
     return enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
-
-
-def dispatch_order_review_recalc(
-    store_ids: Iterable[str] = (),
-    *,
-    reason: str = "",
-    periods: Iterable[tuple[str, str]] | None = None,
-) -> bool:
-    """账单同步后：只重算这些店铺有明细的期。空店铺清单直接返回 False，不投递（不再表示全部店）。
-
-    给了 periods（账单同步判出明细真的变了的 (店铺, 期)）就只重算其中的期（重算修复 P0-01）；
-    periods 为空直接返回 False、不碰数据库。不给 periods 保持原样（整店，给页面 / 人工用）。
-    """
-    stores = sorted({store for store in store_ids if store})
-    if not stores:
-        log.warning("order review recalc skipped: empty store scope (%s)", reason or "-")
-        return False
-    wanted = None if periods is None else {pair for pair in periods if pair[0] in stores}
-    if wanted is not None and not wanted:
-        log.info("order review recalc skipped: no changed periods (%s)", reason or "-")
-        return False
-    try:
-        with get_session_factory()() as session:
-            pairs = periods_for_recalc(session, source_account_ref=SOURCE_REF, store_ids=stores)
-            if wanted is not None:
-                pairs = [pair for pair in pairs if pair in wanted]
-            count, _kicked = enqueue_affected(session, pairs, reason=reason)
-            return count > 0
-    except Exception:
-        log.warning("order review recalc enqueue failed (%s)", reason or "-")
-        return False
 
 
 def recalc_paused(session: Session) -> bool:

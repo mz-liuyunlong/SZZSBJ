@@ -134,6 +134,16 @@ def set_paused(
     return control_status(session), False
 
 
+def is_paused(session: Session) -> bool:
+    """只读当前是否暂停（不锁）；没有开关行按未暂停。"""
+    paused = session.scalar(
+        select(OpsSettlementRecalcControl.paused).where(
+            OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY
+        )
+    )
+    return bool(paused)
+
+
 def paused_for_claim(session: Session) -> bool:
     """队列领取前在领取事务里 FOR SHARE 锁开关行再判断（评审 P2-4）：和 set_paused 的 FOR UPDATE
     互斥，暂停提交后的领取一定看到暂停；没有开关行按未暂停。"""

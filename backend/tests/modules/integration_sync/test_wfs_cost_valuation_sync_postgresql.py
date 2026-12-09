@@ -528,7 +528,8 @@ def test_flow_replacement_and_its_recalc_enqueue_commit_together(
 
     monkeypatch.setattr(tasks_module, "enqueue_changed_keys", broken)
     failed, _, _ = run_sync(session, [page([record(1)], 1, 1)], window=window)
-    assert failed.status == "failed"
+    # 和替换本身失败分开记码（评审 P3-2）
+    assert (failed.status, failed.error_code) == ("failed", "SYNC_WFS_FLOW_RECALC_ENQUEUE_FAILED")
     flow = WfsCostValuationFlowOds
     current = sa.select(sa.func.count()).select_from(flow).where(flow.is_current.is_(True))
     assert session.scalar(current) == 0

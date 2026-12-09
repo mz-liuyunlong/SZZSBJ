@@ -14,10 +14,10 @@ import { batchGroupsOf, parseImportRows, queuedText, requestKeyFor, scopeRefOf, 
 
 const okText = (r: ApiCostEntryBatchItemResult) => (r.replayed ? "已录（重试）" : `影响 ${r.affected_lines} 行`);
 
-function resultSummary(items: ApiCostEntryBatchItemResult[], periods: number, queued?: number): string {
+function resultSummary(items: ApiCostEntryBatchItemResult[], periods: number, queued?: number, untilResume?: boolean): string {
   const ok = items.filter((i) => i.ok).length;
   const firstError = items.find((i) => !i.ok)?.message;
-  return `录入 ${ok} 条，失败 ${items.length - ok} 条${firstError ? `（${firstError}）` : ""}，重算 ${periods} 期${queuedText(queued)}；请同时去领星把发货单的值改掉`;
+  return `录入 ${ok} 条，失败 ${items.length - ok} 条${firstError ? `（${firstError}）` : ""}，重算 ${periods} 期${queuedText(queued, untilResume)}；请同时去领星把发货单的值改掉`;
 }
 
 interface GroupPrice { purchase_cny?: number | null; head_cny?: number | null; last_leg_cny?: number | null }
@@ -58,7 +58,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
     try {
       const key = requestKeyFor(lastSubmit, JSON.stringify([items, reason]));
       const result = await postCostEntries(items, reason, false, key);
-      void messageApi.success(resultSummary(result.items, result.recalculated_periods, result.queued_periods));
+      void messageApi.success(resultSummary(result.items, result.recalculated_periods, result.queued_periods, result.queued_until_resume));
       onDone();
       close();
     } catch (e) {
@@ -150,7 +150,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
         setChecked(true);
         void messageApi.info(`预览：${result.succeeded} 行可以录，${result.failed} 行有问题`);
       } else {
-        void messageApi.success(resultSummary(result.items, result.recalculated_periods, result.queued_periods));
+        void messageApi.success(resultSummary(result.items, result.recalculated_periods, result.queued_periods, result.queued_until_resume));
         onDone();
         if (result.failed === 0) { reset(); onClose(); }
         else void messageApi.warning("失败的行请在表格里改好后重新上传、再预览提交");
