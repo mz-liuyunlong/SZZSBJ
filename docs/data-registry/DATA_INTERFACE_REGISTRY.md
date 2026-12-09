@@ -2,7 +2,7 @@
 
 ## 2026-12-08 WFS settlement V2 (PR #410, candidate)
 
-`wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped collections only; unmatched or ambiguous orders block publication. See `docs/delivery/wfs-settlement-v2-20261208.md`. Not production enabled.
+`wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped API pagination remains mandatory. Valid V2 order facts are persisted independently of unmatched, ambiguous, credited or unresolved Listing orders. Existing `gov_integration_sync_anomalies` records order-level reviews; immutable `gov_integration_sync_run_events` isolation evidence protects partial snapshots and excludes affected MSKUs from detection. Exact-window retries re-collect the provider data; snapshots and case uniqueness prevent repeat accumulation. No DDL or new API. See `docs/delivery/wfs-settlement-v2-20261208.md`. Not production enabled.
 
 ## 2026-12-08 WFS 待创建货件（C2a 只读列表，迁移 0114）
 
