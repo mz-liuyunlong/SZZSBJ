@@ -162,8 +162,7 @@ def test_mixed_orders_keep_valid_facts_and_review_identity():
     assert result.orders[0].platform_order_no == "good"
     assert result.orders[0].actual_fee == Decimal("13.90")
     assert {
-        (review.platform_order_no, review.msku, review.reason)
-        for review in result.order_reviews
+        (review.platform_order_no, review.msku, review.reason) for review in result.order_reviews
     } == {
         ("missing", "SKU-2", "missing_sales"),
         ("credit", "SKU-3", "fee_credit"),
