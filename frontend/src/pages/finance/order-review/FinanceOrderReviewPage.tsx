@@ -24,6 +24,7 @@ import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpB
 import ReportFacetSelect from "@/shared/report-filters";
 import { BatchCostModal, ImportCostDrawer } from "./CostEntryBatch";
 import CostEntryDrawer from "./CostEntryDrawer";
+import RecalcControl from "./RecalcControl";
 import {
   BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PAGE_SIZE_OPTIONS, PERMISSIONS, REASON_TEXT,
   SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, exportLines, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
@@ -379,6 +380,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
             </Tooltip>
             {can.costEntry && <Tooltip title="勾选的行按本地 SKU 分组，每组填自己的价格（一律按修正，原因可不填）"><Button disabled={!selectedRows.length} loading={busy} onClick={() => setBatchCostOpen(true)}>批量录成本（{selectedRows.length}）</Button></Tooltip>}
             {can.costEntry && <Button onClick={() => setImportOpen(true)}>导入录成本</Button>}
+            <RecalcControl canChange={can.recalc} />
             {can.recalc && <Tooltip title="按当前选的期 / 店铺重算（已结账的月跳过）"><Button icon={<ReloadOutlined aria-hidden="true" />} loading={busy} onClick={() => void recalc()}>重算</Button></Tooltip>}
             {batch.length > 0 && <Dropdown menu={{ items: batch }} disabled={!selectedRows.length}><Button loading={busy}>批量审核（{selectedRows.length}）</Button></Dropdown>}
             <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnOpen(true)} />

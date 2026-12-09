@@ -76,20 +76,3 @@ def try_xact_lock(session: Session) -> bool:
     if not _is_postgresql(session):
         return True
     return bool(session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_key()}))
-
-
-def wait_xact_lock(
-    session: Session,
-    *,
-    seconds: float = 10.0,
-    sleep: Callable[[float], None] = time.sleep,
-) -> bool:
-    """录成本 / 批量录入 / 撤销后的重算（评审 P1-2）：在当前事务上拿同一把锁，拿不到每 0.5 秒
-    再试，最多等 seconds 秒；事务结束自动释放。返回是否拿到。"""
-    step = 0.5
-    for attempt in range(int(seconds / step) + 1):
-        if try_xact_lock(session):
-            return True
-        if attempt * step < seconds:
-            sleep(step)
-    return False

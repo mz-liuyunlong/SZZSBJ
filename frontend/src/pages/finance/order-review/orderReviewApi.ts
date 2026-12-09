@@ -244,6 +244,15 @@ export const postReview = (
 export const postRecalc = (storeIds: string[], periodKeys: string[]) =>
   post<ApiRecalcResult>(`${BASE}/recalc`, { store_ids: storeIds, period_keys: periodKeys });
 
+/** 自动重算暂停 / 恢复（重算修复 P0，迁移 0115 种子是暂停）+ 队列统计 */
+export interface ApiRecalcControl {
+  paused: boolean; paused_by: string | null; paused_at: string | null; reason: string | null;
+  queued: number; running: number; failed: number; oldest_requested_at: string | null; replayed?: boolean;
+}
+export const getRecalcControl = async () => (await backendRequest<ApiRecalcControl>(`${BASE}/recalc-control`)).data;
+export const postRecalcControl = (action: "pause" | "resume", idempotencyKey: string) =>
+  post<ApiRecalcControl>(`${BASE}/recalc-control`, { action, reason: null }, { "Idempotency-Key": idempotencyKey });
+
 const CODE_TEXT: Record<string, string> = {
   MONTH_CLOSED: "该月已结账，先解锁",
   STALE_VERSION: "数据已被他人修改，请刷新",

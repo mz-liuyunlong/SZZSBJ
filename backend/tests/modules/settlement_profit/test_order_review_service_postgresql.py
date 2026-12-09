@@ -43,6 +43,21 @@ fake_flows = base.fake_flows
 STORE, PERIOD, MSKU, CODE = base.STORE, base.PERIOD, base.MSKU, base.CODE
 
 
+@pytest.fixture(autouse=True)
+def queued_recalc_runs_inline(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """录成本后只入队、提交后踢任务；用例里把「踢任务」换成当场扫一遍队列（不看暂停），
+    这样录入之后的断言照旧能看到重算结果。专门测入队本身的用例自己再换掉。"""
+
+    def drain_now(*, reason: str = "", countdown: int | None = None) -> bool:
+        calculator = OrderReviewCalculator(session, source_account_ref="primary")
+        recalc_queue.drain(
+            session, source_account_ref="primary", recalc=calculator.recalc_period, max_items=50
+        )
+        return True
+
+    monkeypatch.setattr(tasks_module, "kick_order_review_recalc", drain_now)
+
+
 def prepare_pending(session: Session) -> SettlementOrderReview:
     """承运商清单把 1234 列为 WFS → 行待审（wfs_carrier_shipment）。"""
     base.seed_all(session)
@@ -219,7 +234,9 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
         request_id="r1",
         idempotency_key="idem-1",
     )
-    assert (result.affected_lines, result.recalculated_periods, result.replayed) == (1, 1, False)
+    # 录成本后不当场重算：只入队（用例里踢任务 = 当场扫队列）
+    assert (result.affected_lines, result.recalculated_periods, result.replayed) == (1, 0, False)
+    assert result.queued_periods == 1
     assert result.entry.status == "pending_first"
     replay = service.create_cost_entry(
         session,
@@ -794,7 +811,8 @@ def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
         request_id="r1",
         idempotency_key="batch-k",
     )
-    assert (result.succeeded, result.failed, result.recalculated_periods) == (1, 1, 1)
+    assert (result.succeeded, result.failed, result.recalculated_periods) == (1, 1, 0)
+    assert result.queued_periods == 1
     entry = result.items[0].entry
     assert entry is not None and entry.entry_kind == "override" and entry.reason == "导入核对"
     assert base.current_lines(session)[0].purchase_cny == Decimal("4")
@@ -1273,33 +1291,32 @@ def test_manual_recalc_skips_periods_while_auto_recalc_holds_the_lock(session: S
     ]
 
 
-def test_cost_entry_while_another_recalc_holds_the_lock_is_queued_not_lost(
+def test_cost_entry_only_queues_its_periods_and_never_recalcs_inline(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """评审 P1-2：录成本后的重算也抢同一把全局锁。别的重算拿着锁、等不到时，把这一期写进重算
-    队列（马上可领），和成本录入一起提交，再踢任务——不跳过、不丢。"""
+    """生产 2026-12-09：录成本后当场重算跨 5 期，超过网关 60 秒（实际已录上，页面报失败）。
+    改为只把受影响的期写进重算队列（马上可领），和录入一起提交，再踢任务；不当场重算。
+    暂停期间返回 queued_until_resume，页面提示「自动重算恢复后再算」。"""
     prepare_pending(session)
     kicks: list[dict[str, object]] = []
     monkeypatch.setattr(
         tasks_module, "kick_order_review_recalc", lambda **kw: kicks.append(kw) or True
     )
-    real_wait = service.wait_xact_lock
-    monkeypatch.setattr(service, "wait_xact_lock", lambda s: real_wait(s, seconds=0.0))
-    with session.get_bind().engine.connect() as holder:
-        holder.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_key()})
-        try:
-            result = service.create_cost_entry(
-                session,
-                entry_payload(),
-                actor="u-cost",
-                actor_role="cost",
-                request_id="r1",
-                idempotency_key="idem-queued",
-            )
-        finally:
-            holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key()})
+
+    def no_inline(*args: object, **kwargs: object) -> None:
+        raise AssertionError("cost entry must not recalc inline")
+
+    monkeypatch.setattr(OrderReviewCalculator, "recalc_period", no_inline)
+    result = service.create_cost_entry(
+        session,
+        entry_payload(),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r1",
+        idempotency_key="idem-queued",
+    )
     assert (result.recalculated_periods, result.queued_periods) == (0, 1)
-    # 评审 P3-3：迁移种子是暂停，排队的期要等恢复才算，页面据此提示「恢复后再算」
+    # 迁移 0115 种子是暂停，排队的期要等恢复才算
     assert result.queued_until_resume is tasks_module.recalc_paused(session) is True
     queue = SettlementRecalcQueue
     row = session.scalars(
@@ -1309,6 +1326,32 @@ def test_cost_entry_while_another_recalc_holds_the_lock_is_queued_not_lost(
     assert row.not_before is not None and row.not_before <= datetime.now(UTC)
     assert session.get(SettlementCostEntry, result.entry.id) is not None
     assert kicks == [{"reason": "cost_entry"}]
+
+
+def test_cost_entry_also_queues_later_periods_whose_refunds_reverse_the_line(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """退款行按原行的成本冲回，常在后面的期：录成本后按订单号跨期求期，退款那一期也入队，
+    不让冲回值停在旧成本上。"""
+    prepare_pending(session)
+    later = base.seed_refund_period(session)
+    OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, later)
+    monkeypatch.setattr(tasks_module, "kick_order_review_recalc", lambda **kw: True)
+    result = service.create_cost_entry(
+        session,
+        entry_payload(),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r1",
+        idempotency_key="idem-refund",
+    )
+    queue = SettlementRecalcQueue
+    queued = set(
+        session.execute(
+            select(queue.store_id, queue.period_key).where(queue.status == "queued")
+        ).all()
+    )
+    assert queued == {(STORE, PERIOD), (STORE, later)} and result.queued_periods == 2
 
 
 def test_pause_and_resume_are_stored_logged_and_resume_kicks(
