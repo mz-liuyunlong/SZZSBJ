@@ -246,6 +246,8 @@ def test_partial_v2_preserves_facts_but_excludes_affected_msku() -> None:
     assert collection.verified_count == 2
     facts = [
         SimpleNamespace(
+            source_account_ref="account-a",
+            store_id="store-a",
             msku=sku,
             platform_order_no=sku,
             sales_num=Decimal("10"),
@@ -360,19 +362,23 @@ def test_review_recurrence_refreshes_reason_and_reopens_with_audit() -> None:
 @pytest.mark.parametrize("fee_ids", [(), ("different-fee",), ("fee-a", "fee-b")])
 def test_review_resolves_only_when_original_fee_is_matched(fee_ids: tuple[str, ...]) -> None:
     session, repository, collection, review, entry = _review_fixture()
-    accepted = [
-        WfsV2Order(
-            store_id=review.store_id,
-            msku=review.msku,
-            platform_order_no=review.platform_order_no,
-            currency="USD",
-            sales_units=Decimal("2"),
-            actual_fee=Decimal("13.90"),
-            sale_source_id="sale-a",
-            fee_source_ids=fee_ids,
-            settlement_date=review.settlement_date,
-        )
-    ] if fee_ids else []
+    accepted = (
+        [
+            WfsV2Order(
+                store_id=review.store_id,
+                msku=review.msku,
+                platform_order_no=review.platform_order_no,
+                currency="USD",
+                sales_units=Decimal("2"),
+                actual_fee=Decimal("13.90"),
+                sale_source_id="sale-a",
+                fee_source_ids=fee_ids,
+                settlement_date=review.settlement_date,
+            )
+        ]
+        if fee_ids
+        else []
+    )
 
     repository.reconcile_v2_order_reviews(collection, reviews=[], accepted_orders=accepted)
 
