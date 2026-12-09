@@ -231,6 +231,8 @@ class CostEntryResult(BaseModel):
     entry: CostEntryRead
     affected_lines: int
     recalculated_periods: int
+    # 全局锁 10 秒内没拿到、写进重算队列由任务算的期数（评审 P1-2）
+    queued_periods: int = 0
     replayed: bool = False
 
 
@@ -275,6 +277,7 @@ class CostEntryBatchResult(BaseModel):
     succeeded: int
     failed: int
     recalculated_periods: int
+    queued_periods: int = 0
     dry_run: bool
 
 
@@ -404,6 +407,8 @@ class RecalcControlRead(BaseModel):
     running: int
     failed: int
     oldest_requested_at: datetime | None
+    # 暂停 / 恢复：同一个 Idempotency-Key 的重复请求只回放当前状态，不再改状态
+    replayed: bool = False
 
 
 class RecalcControlRequest(BaseModel):

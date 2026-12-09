@@ -480,15 +480,25 @@ def post_recalc_control(
     session: db_session,
     principal: recalculator,
     payload: RecalcControlRequest,
-    # 写接口一律要求 Idempotency-Key（PRP §5）：缺失 → 422；重复点状态不变、不重复记日志
+    # 写接口一律要求 Idempotency-Key（PRP §5）：缺失 → 422；同一个编号再来只回放当前状态
+    # （replayed = true），不再改暂停 / 恢复；同一个编号换了动作或原因 → 409
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ) -> SuccessEnvelope[RecalcControlRead, None]:
-    del idempotency_key
-    data = recalc_control.set_paused(
-        session,
-        action=payload.action,
-        actor=principal.user_id,
-        reason=payload.reason,
-        request_id=get_request_id(request),
-    )
-    return success_response(request, data=data)
+    try:
+        data, replayed = recalc_control.set_paused(
+            session,
+            action=payload.action,
+            actor=principal.user_id,
+            reason=payload.reason,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key.strip(),
+        )
+    except recalc_control.RecalcControlConflict:
+        raise _api_error(
+            service.OrderReviewError(
+                409,
+                service.ERR_IDEMPOTENCY_REUSED,
+                "这个请求编号已用于另一种暂停 / 恢复请求",
+            )
+        ) from None
+    return success_response(request, data=data.model_copy(update={"replayed": replayed}))

@@ -7,7 +7,7 @@
 import { Alert, Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Typography, message } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LAST_LEG_NOTE_TEXT, errorText, getCostEntry, postCostEntry, revokeCostEntry, type ApiLine } from "./orderReviewApi";
-import { requestKeyFor, scopesOf, type RequestKeySlot } from "./orderReviewView";
+import { queuedText, requestKeyFor, scopesOf, type RequestKeySlot } from "./orderReviewView";
 
 /** 已截单 / 已作废的出库单不计运费（与后端 OUTBOUND_EXCLUDED_STATUSES 一致） */
 const OUTBOUND_EXCLUDED = new Set(["已截单", "已作废", "已取消"]);
@@ -57,7 +57,7 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
     setBusy(true);
     try {
       const result = await postCostEntry(body, requestKeyFor(lastSubmit, JSON.stringify(body)));
-      void messageApi.success(`已${values.entry_kind === "confirm" ? "确认" : "修正"}，影响 ${result.affected_lines} 行、重算 ${result.recalculated_periods} 期${values.entry_kind === "override" ? "；请同时去领星把发货单的值改掉" : ""}`);
+      void messageApi.success(`已${values.entry_kind === "confirm" ? "确认" : "修正"}，影响 ${result.affected_lines} 行、重算 ${result.recalculated_periods} 期${queuedText(result.queued_periods)}${values.entry_kind === "override" ? "；请同时去领星把发货单的值改掉" : ""}`);
       onDone();
       onClose();
     } catch (e) {
@@ -74,7 +74,7 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
     try {
       const entry = await getCostEntry(existingEntry);
       const result = await revokeCostEntry(existingEntry, reason.trim(), entry.version);
-      void messageApi.success(`已撤销，影响 ${result.affected_lines} 行，退回待审`);
+      void messageApi.success(`已撤销，影响 ${result.affected_lines} 行，退回待审${queuedText(result.queued_periods)}`);
       onDone();
       onClose();
     } catch (e) {

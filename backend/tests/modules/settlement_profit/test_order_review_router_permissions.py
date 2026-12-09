@@ -368,7 +368,8 @@ def test_recalc_control_read_needs_view_and_write_needs_recalc_and_key(
     client_for, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """重算修复 P0-08：看状态要订单审核查看权限；暂停 / 恢复要重算权限、Idempotency-Key 必带，
-    动作只认 pause / resume，原因可不填；操作人和请求编号交给服务层记日志。"""
+    动作只认 pause / resume，原因可不填；操作人、请求编号和 Idempotency-Key 交给服务层；
+    服务层判为回放时带 replayed = true，判为编号被另一种请求用过时 409（评审 P1-3）。"""
     status = RecalcControlRead(
         paused=True,
         paused_by=None,
@@ -381,9 +382,11 @@ def test_recalc_control_read_needs_view_and_write_needs_recalc_and_key(
     )
     calls: list[dict[str, Any]] = []
 
-    def set_paused(_session: Any, **kw: Any) -> RecalcControlRead:
+    def set_paused(_session: Any, **kw: Any) -> tuple[RecalcControlRead, bool]:
         calls.append(kw)
-        return status
+        if kw["idempotency_key"] == "control-conflict":
+            raise order_router.recalc_control.RecalcControlConflict
+        return status, kw["idempotency_key"] == "control-replay"
 
     monkeypatch.setattr(order_router.recalc_control, "control_status", lambda _session: status)
     monkeypatch.setattr(order_router.recalc_control, "set_paused", set_paused)
@@ -404,5 +407,16 @@ def test_recalc_control_read_needs_view_and_write_needs_recalc_and_key(
     assert response.status_code == 200
     assert calls[-1]["action"] == "pause" and calls[-1]["reason"] == "排查"
     assert calls[-1]["actor"] == "u1" and calls[-1]["request_id"]
+    assert calls[-1]["idempotency_key"] == "control-1"
+    assert response.json()["data"]["replayed"] is False
     assert client.post(path, json={"action": "resume"}, headers=headers).status_code == 200
     assert calls[-1]["reason"] is None
+    replay = client.post(
+        path, json={"action": "resume"}, headers={"Idempotency-Key": "control-replay"}
+    )
+    assert replay.status_code == 200 and replay.json()["data"]["replayed"] is True
+    conflict = client.post(
+        path, json={"action": "pause"}, headers={"Idempotency-Key": "control-conflict"}
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"

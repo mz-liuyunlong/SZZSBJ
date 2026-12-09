@@ -40,6 +40,8 @@ from app.modules.integration_sync.schemas import TriggerRequest
 from app.modules.integration_sync.service import IntegrationSyncService
 from app.modules.integration_sync.tasks import TaskDispatchError
 from app.modules.integration_sync.walmart_bill_catalog import WALMART_BILL_SYNC_SPEC
+from app.modules.settlement_profit.models import SettlementRecalcQueue
+from app.modules.settlement_profit.order_review.calc import periods_for_recalc
 from app.modules.walmart_bills import sync as bill_sync
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.walmart_bills.reader import list_periods
@@ -870,17 +872,19 @@ def test_task_centre_renews_the_lock_on_a_separate_session(
 
 @pytest.mark.parametrize(
     ("synced", "expected"),
-    [((STORE_B,), [((STORE_B,), "walmart_bill_sync")]), ((), [])],
+    [((STORE_B,), ["walmart_bill_sync"]), ((), [])],
 )
-def test_bill_sync_dispatches_order_review_recalc_for_synced_stores_only(
+def test_bill_sync_kicks_the_recalc_only_when_periods_were_enqueued(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
     synced: tuple[str, ...],
-    expected: list[tuple[tuple[str, ...], str]],
+    expected: list[str],
 ) -> None:
+    """评审 P1-1：入队已由处理器和各店明细同一事务提交（enqueued）；执行层只在有入队时踢任务。
+    部分店失败时成功的店照样算；一个店都没成功就没有入队、不踢。"""
     add_stores(session)
     run = queued_run(session, governed(session))
-    sent: list[tuple[tuple[str, ...], str]] = []
+    sent: list[str] = []
 
     class StubHandler:
         handler_key = LingxingWalmartBillSyncHandler.handler_key
@@ -897,22 +901,19 @@ def test_bill_sync_dispatches_order_review_recalc_for_synced_stores_only(
                 periods_refreshed=len(synced),
                 succeeded_store_ids=synced,
                 changed_periods=tuple((store, "rk-b1") for store in synced),
+                enqueued=len(synced),
             )
 
-    def fake_dispatch(
-        stores: tuple[str, ...], *, reason: str, periods: tuple[tuple[str, str], ...]
-    ) -> bool:
-        sent.append((tuple(stores), reason))
-        assert periods == tuple((store, "rk-b1") for store in stores)
+    def fake_kick(*, reason: str) -> bool:
+        sent.append(reason)
         return True
 
     monkeypatch.setattr(execution_module, "LingxingWalmartBillSyncHandler", StubHandler)
     monkeypatch.setattr(
         SyncRunExecutionService, "_heartbeat_data_pages_lock", staticmethod(lambda run_id: None)
     )
-    monkeypatch.setattr(execution_module, "dispatch_order_review_recalc", fake_dispatch)
+    monkeypatch.setattr(execution_module, "kick_order_review_recalc", fake_kick)
     SyncRunExecutionService(session).execute(run.id)
-    # 部分店失败时成功的店照样重算；一个店都没成功就不投递（空清单不投递，不表示全部店）
     assert sent == expected
 
 
@@ -935,7 +936,13 @@ def test_changed_periods_only_cover_lines_the_calc_reads(session: Session) -> No
     assert set(first.changed_periods) == {
         (STORE_A, "rk-a1"), (STORE_A, "rk-a2"), (STORE_A, "rk-a3"), (STORE_B, "rk-b1"),
     }  # fmt: skip
-    assert sync(base_rows()).changed_periods == ()
+    # 评审 P1-1：变了的期（在重算范围内：有明细、10 月起）已和明细一起写进重算队列
+    in_scope = set(
+        periods_for_recalc(session, source_account_ref="primary", store_ids=[STORE_A, STORE_B])
+    ) & set(first.changed_periods)
+    assert in_scope and queued_pairs(session) == in_scope and first.enqueued == len(in_scope)
+    unchanged = sync(base_rows())
+    assert (unchanged.changed_periods, unchanged.enqueued) == ((), 0)
     renamed = [
         {**row, "partnerItemName": "改了名", "shipToCity": "改了城市"} for row in base_rows()
     ]
@@ -945,6 +952,47 @@ def test_changed_periods_only_cover_lines_the_calc_reads(session: Session) -> No
     assert sync(repriced).changed_periods == ((STORE_A, "rk-a1"),)
     without_second = [row for row in base_rows() if row["id"] != 2]
     assert sync(without_second).changed_periods == ((STORE_A, "rk-a1"),)
+
+
+def queued_pairs(session: Session) -> set[tuple[str, str]]:
+    queue = SettlementRecalcQueue
+    return {
+        (store, period)
+        for store, period in session.execute(
+            select(queue.store_id, queue.period_key).where(queue.status == "queued")
+        ).all()
+    }
+
+
+def test_store_lines_and_their_recalc_enqueue_commit_together(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """评审 P1-1：一家店的明细和它变了的期写进重算队列在同一个保存点。入队出错 → 整店回滚、
+    明细没写、不算成功；下次同步照样判出变化并入队，不会「数据写了、重算没排上」。"""
+    from app.modules.settlement_profit import tasks as tasks_module
+
+    add_stores(session)
+    interface = governed(session)
+
+    def sync() -> WalmartBillSyncResult:
+        run = queued_run(session, interface)
+        run.status = "running"
+        handler = LingxingWalmartBillSyncHandler(
+            session, client=FakeLingxing(base_rows()), now=lambda: NOW
+        )
+        return handler.execute(run, interface)
+
+    def broken(_session: Session, *, store_id: str, period_keys: Any, reason: str) -> int:
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_bill_periods", broken)
+    failed = sync()
+    assert (failed.succeeded_store_ids, failed.changed_periods, failed.enqueued) == ((), (), 0)
+    assert session.scalar(select(func.count()).select_from(WalmartBillLine)) == 0
+    monkeypatch.undo()
+    retried = sync()
+    assert retried.changed_periods and retried.enqueued > 0
+    assert len(queued_pairs(session)) == retried.enqueued
 
 
 def test_lost_lock_stops_the_whole_run_before_the_next_store(session: Session) -> None:

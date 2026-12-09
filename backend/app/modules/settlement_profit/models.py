@@ -869,12 +869,21 @@ RECALC_CONTROL_ACTIONS = ("pause", "resume", "manual_recalc")
 
 
 class OpsSettlementRecalcControlLog(Base):
-    """暂停 / 恢复 / 手动重算的操作记录（迁移 0115），只增不改。"""
+    """暂停 / 恢复 / 手动重算的操作记录（迁移 0115），只增不改。
+
+    idempotency_key：暂停 / 恢复请求的 Idempotency-Key，唯一；同一个编号再来只回放、不再改状态。
+    """
 
     __tablename__ = "ops_settlement_recalc_control_log"
     __table_args__ = (
         CheckConstraint(_in("action", RECALC_CONTROL_ACTIONS), name="action"),
         Index("ix_ops_settlement_recalc_control_log_occurred_at", "occurred_at"),
+        Index(
+            "uq_ops_settlement_recalc_control_log_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -882,6 +891,7 @@ class OpsSettlementRecalcControlLog(Base):
     actor_id: Mapped[str] = mapped_column(String(255), nullable=False)
     reason: Mapped[str | None] = mapped_column(String(500))
     request_id: Mapped[str | None] = mapped_column(String(128))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")

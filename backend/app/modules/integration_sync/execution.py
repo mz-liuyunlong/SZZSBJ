@@ -100,8 +100,8 @@ from app.modules.integration_sync.walmart_sem_catalog import (
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
-from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys, affected_periods
-from app.modules.settlement_profit.tasks import dispatch_order_review_recalc, enqueue_affected
+from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
+from app.modules.settlement_profit.tasks import kick_order_review_recalc
 
 logger = logging.getLogger(__name__)
 
@@ -385,15 +385,11 @@ class SyncRunExecutionService:
                     self.session,
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
                 ).execute(run, interface)
-                # 账单变了 → 只对本次同步成功的店、明细真的变了的期重算（§8.1；重算修复
-                # P0-01：不再每次把成功店的全部期入队）。没有成功的店、或没有期变了就不投递。
-                # 投递失败只记日志。
-                synced = tuple(getattr(bill_result, "succeeded_store_ids", ()) or ())
-                changed = tuple(getattr(bill_result, "changed_periods", ()) or ())
-                if synced and changed:
-                    dispatch_order_review_recalc(
-                        synced, reason="walmart_bill_sync", periods=changed
-                    )
+                # 账单变了 → 只重算成功店里明细真的变了的期（§8.1；重算修复 P0-01）。入队已在
+                # 处理器里和明细同一事务提交（评审 P1-1），这里只踢任务。
+                self._kick_recalc(
+                    run, int(getattr(bill_result, "enqueued", 0) or 0), "walmart_bill_sync"
+                )
                 return
 
             if is_fin and fin_handler is not None:
@@ -402,8 +398,10 @@ class SyncRunExecutionService:
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)
                 # 发货单 / 明细 / 出库单内容变了的行（部分店失败时，成功店已提交的页也算）
-                # → 只重算这些行所在的期
-                self._recalc_affected(run, fin_result.affected, f"{run.interface_key}_sync")
+                # → 只重算这些行所在的期；入队已和各页数据一起提交（评审 P1-1）
+                self._after_recalc_enqueued(
+                    run, fin_result.affected, fin_result.enqueued, f"{run.interface_key}_sync"
+                )
                 return
 
             if is_wfs_cost_flow:
@@ -411,9 +409,11 @@ class SyncRunExecutionService:
                     self.session,
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)
-                # 成本计价流水整段替换只在批次成功时生效；失败批次的 affected 为空
+                # 成本计价流水整段替换只在批次成功时生效；入队和替换同一事务提交（评审 P1-1）
                 if flow_result.status == "succeeded":
-                    self._recalc_affected(run, flow_result.affected, "wfs_cost_flow_sync")
+                    self._after_recalc_enqueued(
+                        run, flow_result.affected, flow_result.enqueued, "wfs_cost_flow_sync"
+                    )
                 return
 
             if is_walmart_sem:
@@ -1229,13 +1229,12 @@ class SyncRunExecutionService:
         self._event(run.id, from_status, "failed", error_code)
         self.session.commit()
 
-    def _recalc_affected(self, run: IntegrationSyncRun, keys: AffectedKeys, reason: str) -> None:
-        """成本数据同步后只重算受影响的期（#377 终审）。
-
-        键为空 = 内容没变，不投递；有拿不到 MSKU / 订单号的行：不投递那部分、不退回全量，
-        记日志和运行事件 ORDER_REVIEW_RECALC_MANUAL_NEEDED，财务在页面「重算」补。
-        入队成功但踢任务失败：队列行已提交，记运行事件 ORDER_REVIEW_RECALC_KICK_FAILED，
-        由 Beat 的 sweep 最迟 10 分钟内补上。出错只记日志，不影响同步结果。
+    def _after_recalc_enqueued(
+        self, run: IntegrationSyncRun, keys: AffectedKeys, enqueued: int, reason: str
+    ) -> None:
+        """成本数据同步后（#377 终审；评审 P1-1）：受影响的期已由处理器和数据同一事务写进队列，
+        这里只做两件事——有拿不到 MSKU / 订单号的行：不投递那部分、不退回全量，记日志和运行事件
+        ORDER_REVIEW_RECALC_MANUAL_NEEDED，财务在页面「重算」补；有入队就踢任务。出错只记日志。
         """
         try:
             if keys.unresolved:
@@ -1245,16 +1244,22 @@ class SyncRunExecutionService:
                     keys.unresolved,
                 )
                 self._recalc_event(run, "ORDER_REVIEW_RECALC_MANUAL_NEEDED", keys.summary())
-            if not keys.mskus and not keys.orders:
-                return
-            account = run.source_account_ref
-            pairs = affected_periods(self.session, source_account_ref=account, keys=keys)
-            count, kicked = enqueue_affected(self.session, pairs, reason=reason)
-            if count and not kicked:
+        except Exception:
+            self.session.rollback()
+            logger.warning("order review recalc event failed (%s)", reason)
+        self._kick_recalc(run, enqueued, reason)
+
+    def _kick_recalc(self, run: IntegrationSyncRun, enqueued: int, reason: str) -> None:
+        """队列行已提交，踢一次任务；踢失败记运行事件 ORDER_REVIEW_RECALC_KICK_FAILED，由 Beat
+        的 sweep 最迟 10 分钟内补上（入队不会因踢失败丢）。"""
+        if not enqueued:
+            return
+        try:
+            if not kick_order_review_recalc(reason=reason):
                 self._recalc_event(run, "ORDER_REVIEW_RECALC_KICK_FAILED", {"reason": reason})
         except Exception:
             self.session.rollback()
-            logger.warning("order review recalc enqueue failed (%s)", reason)
+            logger.warning("order review recalc kick failed (%s)", reason)
 
     def _recalc_event(self, run: IntegrationSyncRun, code: str, details: dict[str, object]) -> None:
         self.repository.add_event(

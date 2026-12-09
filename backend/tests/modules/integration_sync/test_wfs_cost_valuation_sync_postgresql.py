@@ -419,23 +419,22 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     monkeypatch.setattr(module, "_require_runtime", lambda settings: None)
     monkeypatch.setattr(module, "wfs_cost_valuation_client", fake_client)
     from app.modules.integration_sync import execution as execution_module
+    from app.modules.settlement_profit import tasks as tasks_module
 
     recalcs: list[tuple[set[tuple[str | None, str]], str]] = []
+    kicks: list[str] = []
 
-    def fake_periods(_session: Session, *, source_account_ref: str, keys: object) -> object:
-        recalcs.append((set(keys.orders), "periods"))  # type: ignore[attr-defined]
-        return [("store-x", "2026-10-07")]
+    def fake_enqueue(
+        _session: Session, *, source_account_ref: str, keys: object, reason: str
+    ) -> int:
+        # 评审 P1-1：处理器在替换的同一事务里入队；执行层只在提交后踢任务
+        recalcs.append((set(keys.orders), reason))  # type: ignore[attr-defined]
+        return 1
 
-    def fake_enqueue(_session: Session, pairs: object, *, reason: str) -> tuple[int, bool]:
-        recalcs[-1] = (recalcs[-1][0], reason)
-        return 1, True
-
-    def no_full_recalc(*args: object, **kwargs: object) -> bool:
-        raise AssertionError("cost flow sync must never dispatch a store-wide recalc")
-
-    monkeypatch.setattr(execution_module, "affected_periods", fake_periods)
-    monkeypatch.setattr(execution_module, "enqueue_affected", fake_enqueue)
-    monkeypatch.setattr(execution_module, "dispatch_order_review_recalc", no_full_recalc)
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", fake_enqueue)
+    monkeypatch.setattr(
+        execution_module, "kick_order_review_recalc", lambda *, reason: kicks.append(reason) or True
+    )
 
     def lock_free() -> bool:
         with engine.connect() as probe:
@@ -488,8 +487,9 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     assert lease_rows() == 0 and lock_free()
     # ② 用 record(2) 整段替换 record(1)：新旧两边的订单都算受影响（旧有新无 = 领星删除）
     assert recalcs[1] == ({(None, "SYN-ORDER-1"), (None, "SYN-ORDER-2")}, "wfs_cost_flow_sync")
-    # 失败批次不整段替换，不投递重算（①②各一次）
+    # 失败批次不整段替换，不投递重算（①②各一次）；入队了才踢任务
     assert len(recalcs) == 2
+    assert kicks == ["wfs_cost_flow_sync", "wfs_cost_flow_sync"]
 
 
 def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> None:
@@ -512,6 +512,38 @@ def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> 
     assert third.status == "succeeded", third.error_code
     assert diff.affected.mskus == set()  # type: ignore[attr-defined]
     assert diff.affected.orders == {(None, "SYN-ORDER-2")}  # type: ignore[attr-defined]
+
+
+def test_flow_replacement_and_its_recalc_enqueue_commit_together(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """评审 P1-1：整段替换和受影响期入队在同一事务。入队出错 → 整批回滚、本批次失败、新行不
+    生效；下次同步照样判出变化并入队，不会「数据换了、重算没排上」。"""
+    from app.modules.settlement_profit import tasks as tasks_module
+
+    window = (date(2026, 10, 1), date(2026, 10, 31))
+
+    def broken(_session: Session, *, source_account_ref: str, keys: object, reason: str) -> int:
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", broken)
+    failed, _, _ = run_sync(session, [page([record(1)], 1, 1)], window=window)
+    assert failed.status == "failed"
+    flow = WfsCostValuationFlowOds
+    current = sa.select(sa.func.count()).select_from(flow).where(flow.is_current.is_(True))
+    assert session.scalar(current) == 0
+    calls: list[tuple[set[tuple[str | None, str]], str]] = []
+
+    def capture(_session: Session, *, source_account_ref: str, keys: object, reason: str) -> int:
+        calls.append((set(keys.orders), reason))  # type: ignore[attr-defined]
+        return 1
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", capture)
+    retried, _, result = run_sync(session, [page([record(1)], 1, 1)], window=window)
+    assert retried.status == "succeeded", retried.error_code
+    assert result.enqueued == 1  # type: ignore[attr-defined]
+    assert calls == [({(None, "SYN-ORDER-1")}, "wfs_cost_flow_sync")]
+    assert session.scalar(current) == 1
 
 
 def test_affected_keys_ignore_raw_fields_the_calc_never_reads(session: Session) -> None:

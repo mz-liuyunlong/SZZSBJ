@@ -5,7 +5,8 @@
   heartbeat_at = started_at，not_before = requested_at（已在队列里的行升级后照常可领）。
 - 新表 ops_settlement_recalc_control（单行）：自动重算暂停 / 恢复的当前状态。种子一行
   paused = true：生产升级前处于临时暂停，升级后保持暂停，由部署负责人核对遗留账期后再恢复。
-- 新表 ops_settlement_recalc_control_log：暂停 / 恢复 / 手动重算的操作记录，只增不改。
+- 新表 ops_settlement_recalc_control_log：暂停 / 恢复 / 手动重算的操作记录，只增不改；
+  idempotency_key（暂停 / 恢复请求的 Idempotency-Key）部分唯一，重复请求只回放、不再改状态。
 
 降级：队列里有 running 行（有 worker 正在算）就拒绝；控制日志有记录也拒绝（删了就查不到谁停过、
 谁算过）。只删本迁移加的列和表，不动 0105 建的队列表本身和里面的行。
@@ -80,6 +81,7 @@ def upgrade() -> None:
         sa.Column("actor_id", sa.String(255), nullable=False),
         sa.Column("reason", sa.String(500), nullable=True),
         sa.Column("request_id", sa.String(128), nullable=True),
+        sa.Column("idempotency_key", sa.String(128), nullable=True),
         sa.Column("details", sa.JSON(), nullable=True),
         sa.Column(
             "occurred_at",
@@ -91,6 +93,13 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name=op.f(f"pk_{CONTROL_LOG}")),
     )
     op.create_index(f"ix_{CONTROL_LOG}_occurred_at", CONTROL_LOG, ["occurred_at"])
+    op.create_index(
+        f"uq_{CONTROL_LOG}_idempotency_key",
+        CONTROL_LOG,
+        ["idempotency_key"],
+        unique=True,
+        postgresql_where=sa.text("idempotency_key IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
@@ -109,6 +118,7 @@ def downgrade() -> None:
             f"ROLLBACK BLOCKED: {CONTROL_LOG} has {logged} records of who paused, resumed or "
             "recalculated; dropping it would lose that audit trail"
         )
+    op.drop_index(f"uq_{CONTROL_LOG}_idempotency_key", table_name=CONTROL_LOG)
     op.drop_index(f"ix_{CONTROL_LOG}_occurred_at", table_name=CONTROL_LOG)
     op.drop_table(CONTROL_LOG)
     op.drop_table(CONTROL)

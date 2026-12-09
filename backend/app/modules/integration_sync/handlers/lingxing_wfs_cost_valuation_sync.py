@@ -117,6 +117,8 @@ class WfsCostValuationSyncResult:
     records_superseded: int
     # 和被替换的旧行相比内容真的变了的行（新增 / 变了 / 消失），换算成订单行键；只有成功批次有
     affected: AffectedKeys = field(default_factory=AffectedKeys)
+    # 和本批次一起提交进重算队列的期数（评审 P1-1）；执行层据此踢任务
+    enqueued: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -652,6 +654,17 @@ class LingxingWfsCostValuationSyncHandler:
                 .values(is_current=True)
                 .execution_options(synchronize_session=False)
             )
+            # 评审 P1-1：判变和入队在替换的同一事务里，和数据一起提交；出错整批回滚、本批次失败，
+            # 下次同步还会判出这些变化，不会出现「数据换了、重算没排上」
+            from app.modules.settlement_profit.tasks import enqueue_changed_keys
+
+            affected = self._changed_keys(run.id)
+            enqueued = enqueue_changed_keys(
+                self.session,
+                source_account_ref=run.source_account_ref,
+                keys=affected,
+                reason="wfs_cost_flow_sync",
+            )
             run.status = "succeeded"
             run.records_written += written
             run.finished_at = utc_now()
@@ -671,7 +684,8 @@ class LingxingWfsCostValuationSyncHandler:
             error_code=None,
             records_written=written,
             records_superseded=int(retired or 0),
-            affected=self._changed_keys(run.id),
+            affected=affected,
+            enqueued=enqueued,
         )
 
     def _changed_keys(self, run_id: UUID) -> AffectedKeys:
@@ -681,8 +695,7 @@ class LingxingWfsCostValuationSyncHandler:
         时大面积变化（12-06 一次判变 11.3 万行，按计算列只有约 4 千个键真变），所以不比 row_hash；
         只看计算读得到的行（出库方向、带订单号），多重集合比对——旧有新无（领星删除）、新有旧无
         （补到 / 滑入的日期）、计算列变了都算。键只记订单号：计算按订单号取流水，按 MSKU 记会把
-        一个 MSKU 的所有期都拉进来。比对出错不影响同步结果，记成 1 行 unresolved，由执行层记日志、
-        提示手动重算。
+        一个 MSKU 的所有期都拉进来。在替换的同一事务里调用（评审 P1-1）：出错往外抛，整批回滚。
         """
         flow = WfsCostValuationFlowOds
         columns = [getattr(flow, name) for name in FLOW_CALC_COLUMNS]
@@ -691,15 +704,9 @@ class LingxingWfsCostValuationSyncHandler:
         old = select(*columns).where(flow.superseded_by_run_id == run_id, *readable)
         changed = union(new.except_all(old), old.except_all(new)).subquery()
         keys = AffectedKeys()
-        try:
-            rows = self.session.execute(
-                select(changed.c.store_id, changed.c.order_number).distinct()
-            ).all()
-        except Exception:
-            self.session.rollback()
-            logger.warning("wfs_cost_valuation_changed_keys_failed run_id=%s", run_id)
-            keys.unresolved = 1
-            return keys
+        rows = self.session.execute(
+            select(changed.c.store_id, changed.c.order_number).distinct()
+        ).all()
         for store_id, order_number in rows:
             keys.add(store_id, orders=[order_number])
         return keys

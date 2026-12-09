@@ -2,8 +2,13 @@
 
 - 状态存 ops_settlement_recalc_control 单行，服务重启不变；暂停时同步照常入队，任务和 sweep
   不领取（tasks.recalc_paused）；页面手动重算不受暂停限制（刘云龙 2026-12-08 定）。
-- 每次暂停 / 恢复（状态真的变了才记）和每次页面手动重算写 ops_settlement_recalc_control_log，
-  只增不改：谁、什么时候、为什么、算了几期。
+- 每个暂停 / 恢复请求（带 Idempotency-Key）和每次页面手动重算写 ops_settlement_recalc_control_log，
+  只增不改：谁、什么时候、为什么、状态变没变 / 算了几期。
+- 请求幂等（评审 P1-3）：先锁开关行，再按 Idempotency-Key 查记录。同一个编号已处理过 → 原样返回
+  当前状态、不改状态、不踢任务（迟到的旧「恢复」重试不会把已重新暂停的开关又打开）；同一个编号
+  换了动作或原因 → 409。编号有部分唯一索引兜底。
+- 暂停和任务领取互斥（评审 P2-4）：这里 FOR UPDATE 锁开关行，队列领取时 FOR SHARE 锁同一行再判断，
+  暂停一提交，之后的领取一定看得到。
 - 恢复后提交，再踢一次扫描任务，按 requested_at 顺序逐期接续；踢失败由 Beat sweep 补上。
 """
 
@@ -73,6 +78,10 @@ def control_status(session: Session) -> RecalcControlRead:
     )
 
 
+class RecalcControlConflict(Exception):  # noqa: N818 - 业务信号：请求编号被另一种请求用过
+    """同一个 Idempotency-Key 已用于另一种动作或另一个原因。"""
+
+
 def set_paused(
     session: Session,
     *,
@@ -80,33 +89,60 @@ def set_paused(
     actor: str,
     reason: str | None,
     request_id: str | None,
-) -> RecalcControlRead:
-    """暂停 / 恢复并提交；状态没变（重复点）不写日志、不再踢任务。恢复成功后踢一次扫描任务。"""
+    idempotency_key: str,
+) -> tuple[RecalcControlRead, bool]:
+    """暂停 / 恢复并提交，返回 (当前状态, 是否回放)。
+
+    同一个 idempotency_key 已处理过：动作和原因一样就回放（不改状态、不写记录、不踢任务），
+    不一样抛 RecalcControlConflict。新请求不管状态变没变都记一笔（details.changed），编号就此占用；
+    状态从暂停变成恢复才踢一次扫描任务。
+    """
     row = _row(session, lock=True)
+    note = (reason or "").strip()[:500] or None
+    log = OpsSettlementRecalcControlLog
+    done = session.scalars(select(log).where(log.idempotency_key == idempotency_key)).one_or_none()
+    if done is not None:
+        session.rollback()
+        if done.action != action or done.reason != note:
+            raise RecalcControlConflict
+        return control_status(session), True
     want = action == "pause"
     changed = row.paused != want
+    at = _now()
     if changed:
-        at = _now()
         row.paused = want
         row.paused_by = actor
         row.paused_at = at
-        row.reason = (reason or "").strip()[:500] or None
+        row.reason = note
         row.updated_at = at
-        session.add(
-            OpsSettlementRecalcControlLog(
-                action=action,
-                actor_id=actor,
-                reason=row.reason,
-                request_id=request_id,
-                occurred_at=at,
-            )
+    session.add(
+        log(
+            action=action,
+            actor_id=actor,
+            reason=note,
+            request_id=request_id,
+            idempotency_key=idempotency_key,
+            details={"changed": changed},
+            occurred_at=at,
         )
+    )
     session.commit()
     if changed and not want:
         from app.modules.settlement_profit.tasks import RESUME_REASON, kick_order_review_recalc
 
         kick_order_review_recalc(reason=RESUME_REASON)
-    return control_status(session)
+    return control_status(session), False
+
+
+def paused_for_claim(session: Session) -> bool:
+    """队列领取前在领取事务里 FOR SHARE 锁开关行再判断（评审 P2-4）：和 set_paused 的 FOR UPDATE
+    互斥，暂停提交后的领取一定看到暂停；没有开关行按未暂停。"""
+    paused = session.scalar(
+        select(OpsSettlementRecalcControl.paused)
+        .where(OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY)
+        .with_for_update(read=True)
+    )
+    return bool(paused)
 
 
 def log_manual_recalc(

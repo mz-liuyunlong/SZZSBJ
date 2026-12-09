@@ -57,7 +57,7 @@ export interface ApiCostEntry {
   entry_kind: "confirm" | "override"; purchase_cny: string | null; head_cny: string | null; last_leg_cny: string | null;
   reason: string | null; status: string; version: number; actor_id: string; created_at: string;
 }
-export interface ApiCostEntryResult { entry: ApiCostEntry; affected_lines: number; recalculated_periods: number; replayed: boolean }
+export interface ApiCostEntryResult { entry: ApiCostEntry; affected_lines: number; recalculated_periods: number; queued_periods?: number; replayed: boolean }
 export interface CostEntryBatchItem {
   store_id: string;
   scope: { msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null };
@@ -66,7 +66,7 @@ export interface CostEntryBatchItem {
 export interface ApiCostEntryBatchItemResult {
   index: number; ok: boolean; replayed: boolean; scope_ref: string | null; entry: ApiCostEntry | null; affected_lines: number; error_code: string | null; message: string | null;
 }
-export interface ApiCostEntryBatchResult { items: ApiCostEntryBatchItemResult[]; succeeded: number; failed: number; recalculated_periods: number; dry_run: boolean }
+export interface ApiCostEntryBatchResult { items: ApiCostEntryBatchItemResult[]; succeeded: number; failed: number; recalculated_periods: number; queued_periods?: number; dry_run: boolean }
 /** 批量 / 导入录成本一次最多多少条（后端同一上限） */
 export const COST_ENTRY_BATCH_MAX = 500;
 export interface ApiReviewResult { items: { review_id: string; line_key: string; ok: boolean; review_status: string; version: number; error_code: string | null; message: string | null }[]; succeeded: number; failed: number }

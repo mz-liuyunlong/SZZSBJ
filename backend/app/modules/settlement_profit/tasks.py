@@ -1,8 +1,8 @@
 """结算利润 V3：订单审核重算的投递与 Celery 任务（§8.1 触发；#377 终审改为按范围 + 队列）。
 
-- 沃尔玛账单同步：只投递本次同步成功的店铺有明细的期（dispatch_order_review_recalc）。
-- 发货单 / 发货单明细 / 出库单 / 成本计价流水同步：执行层只投递内容真的变了的行所在的期
-  （enqueue_affected）。
+- 同步路径（评审 P1-1）：处理器在写库的同一事务里把真的变了的期写进队列
+  （enqueue_changed_keys / enqueue_changed_bill_periods，不提交），和数据一起提交——要么都成，
+  要么都不成（下次同步还会判出变化）；执行层只在提交后踢任务。
 - 投递 = 写进重算队列 settlement_recalc_queue（去重），再踢一下任务；任务把队列扫空为止，
   同一期同一时刻只有一个在算。
 - 恢复路径（#377 终审 P1-01）：任务扫完队列里仍有可取的行（到上限、或算的时候又进来）就再踢自己
@@ -39,6 +39,7 @@ from app.modules.settlement_profit.order_review.recalc_queue import (
     has_pending,
     heartbeat,
 )
+from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys, affected_periods
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +88,34 @@ def enqueue_affected(
         return 0, True
     session.commit()
     return count, kick_order_review_recalc(reason=reason)
+
+
+def enqueue_changed_keys(
+    session: Session, *, source_account_ref: str, keys: AffectedKeys, reason: str
+) -> int:
+    """发货单 / 明细 / 出库单 / 成本计价流水同步：在写库的同一事务里，把变了的行换算成的期写进
+    队列，不提交（评审 P1-1）。返回期数；没有键返回 0、不碰数据库。出错往外抛，让调用方整页 /
+    整批回滚，下次同步会再判出这些变化。"""
+    if not keys.mskus and not keys.orders:
+        return 0
+    pairs = affected_periods(session, source_account_ref=source_account_ref, keys=keys)
+    return enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
+
+
+def enqueue_changed_bill_periods(
+    session: Session, *, store_id: str, period_keys: Iterable[str], reason: str
+) -> int:
+    """沃尔玛账单同步：在这家店的保存点里（和明细同一事务）把明细真的变了、且在重算范围内
+    （有明细、2026-10-01 起）的期写进队列，不提交（评审 P1-1）。返回期数。"""
+    wanted = {key for key in period_keys if key}
+    if not wanted:
+        return 0
+    pairs = [
+        pair
+        for pair in periods_for_recalc(session, source_account_ref=SOURCE_REF, store_ids=[store_id])
+        if pair[1] in wanted
+    ]
+    return enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
 
 
 def dispatch_order_review_recalc(
@@ -160,6 +189,7 @@ def drain_queue(
             max_items=max_items,
             beat=lambda claim: heartbeat(session, claim),
             use_fingerprint=True,
+            pause_guard=True,
         )
     if has_pending(session, source_account_ref=SOURCE_REF):
         session.rollback()

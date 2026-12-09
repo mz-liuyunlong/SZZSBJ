@@ -23,7 +23,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
-from app.modules.settlement_profit.models import SettlementOrderLine, SettlementRecalcQueue
+from app.modules.settlement_profit.models import (
+    RECALC_CONTROL_KEY,
+    OpsSettlementRecalcControl,
+    SettlementOrderLine,
+    SettlementRecalcQueue,
+)
 from app.modules.settlement_profit.order_review import recalc_queue
 from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys, affected_periods
 from app.modules.walmart_bills.models import WalmartBillLine
@@ -535,3 +540,66 @@ def test_input_fingerprint_is_stored_and_passed_back_next_time(session: Session)
     assert seen == [None, "f1"] and result.calculated == 1
     row = queue_row(session)
     assert (row.status, row.last_input_fingerprint, row.last_outcome) == ("done", "f1", "unchanged")
+
+
+def _control(db: Session, *, lock: bool = False) -> OpsSettlementRecalcControl:
+    statement = select(OpsSettlementRecalcControl).where(
+        OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY
+    )
+    return db.scalars(statement.with_for_update() if lock else statement).one()
+
+
+def _set_paused(engine: Engine, paused: bool) -> bool:
+    """改开关并提交，返回原值（测试完放回去；迁移种子是 True）。"""
+    with Session(engine) as db:
+        row = _control(db, lock=True)
+        before = row.paused
+        row.paused = paused
+        db.commit()
+    return before
+
+
+def test_task_claim_rechecks_pause_inside_the_claim(session: Session) -> None:
+    """评审 P2-4：任务路径（pause_guard）领取时再判断暂停；暂停了不领，恢复后照常领。
+    不带 pause_guard 的调用（测试、旧路径）不受影响。"""
+    enqueue(session, [(STORE_A, P1)])
+    _control(session).paused = True
+    session.flush()
+    assert recalc_queue.claim_next(session, source_account_ref=ACCOUNT, pause_guard=True) is None
+    _control(session).paused = False
+    session.flush()
+    claim = recalc_queue.claim_next(session, source_account_ref=ACCOUNT, pause_guard=True)
+    assert claim is not None and claim.period_key == P1
+
+
+def test_pause_committed_while_a_claim_waits_is_seen_by_that_claim(engine: Engine) -> None:
+    """评审 P2-4：暂停拿着开关行（FOR UPDATE）还没提交时，任务的领取等它；暂停一提交，
+    这次领取看到暂停、不领。没有「检查时没暂停、领取时已暂停」的空档。"""
+    account = _committed_account(engine, [(STORE_A, P1)])
+    original = _set_paused(engine, False)
+    result: dict[str, object] = {}
+
+    def claim() -> None:
+        with Session(engine) as worker:
+            result["claim"] = recalc_queue.claim_next(
+                worker, source_account_ref=account, pause_guard=True
+            )
+
+    try:
+        with Session(engine) as admin:
+            _control(admin, lock=True).paused = True
+            admin.flush()
+            thread = threading.Thread(target=claim)
+            thread.start()
+            thread.join(timeout=1.0)
+            assert thread.is_alive()  # 领取在等开关行
+            admin.commit()
+        thread.join(timeout=10.0)
+        assert not thread.is_alive() and result["claim"] is None
+        _set_paused(engine, False)
+        with Session(engine) as worker:
+            again = recalc_queue.claim_next(worker, source_account_ref=account, pause_guard=True)
+            assert again is not None and again.period_key == P1
+    finally:
+        _set_paused(engine, original)
+        _cleanup(engine, account)

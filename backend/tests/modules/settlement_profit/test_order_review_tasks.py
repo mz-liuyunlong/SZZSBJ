@@ -12,6 +12,7 @@ import pytest
 from app.celery_app import INTEGRATION_QUEUE
 from app.modules.settlement_profit import tasks
 from app.modules.settlement_profit.order_review.recalc_queue import DrainResult
+from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
 
 
 class FakeSession:
@@ -110,6 +111,70 @@ def test_bill_sync_with_changed_periods_enqueues_only_those(
     monkeypatch.setattr(tasks, "get_session_factory", forbidden)
     assert (
         tasks.dispatch_order_review_recalc(["a"], reason="walmart_bill_sync", periods=()) is False
+    )
+
+
+def test_sync_enqueue_helpers_write_in_the_callers_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """评审 P1-1：同步处理器在写库的同一事务里入队——帮手只写、不提交、不踢任务；账单只入队
+    变了且在重算范围内的期；没有键 / 没有期不碰数据库。"""
+    session = FakeSession()
+    seen: list[tuple[str, list[tuple[str, str]]]] = []
+
+    def enqueue(_session: Any, *, source_account_ref: str, pairs: Any, reason: str) -> int:
+        seen.append((reason, list(pairs)))
+        return len(seen[-1][1])
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("must not touch the database or the broker")
+
+    monkeypatch.setattr(tasks, "enqueue", enqueue)
+    monkeypatch.setattr(tasks.order_review_recalc_task, "apply_async", forbidden)
+    monkeypatch.setattr(
+        tasks,
+        "periods_for_recalc",
+        lambda _s, **kw: [("a", "2026-11-03"), ("a", "2026-11-17")],
+    )
+    count = tasks.enqueue_changed_bill_periods(
+        session,  # type: ignore[arg-type]
+        store_id="a",
+        period_keys={"2026-11-17", "2026-09-01"},
+        reason="walmart_bill_sync",
+    )
+    assert (count, seen) == (1, [("walmart_bill_sync", [("a", "2026-11-17")])])
+
+    monkeypatch.setattr(tasks, "affected_periods", lambda _s, **kw: [("b", "2026-11-03")])
+    keys = AffectedKeys()
+    keys.add("b", orders=["900001"])
+    count = tasks.enqueue_changed_keys(
+        session,  # type: ignore[arg-type]
+        source_account_ref="primary",
+        keys=keys,
+        reason="wfs_cost_flow_sync",
+    )
+    assert (count, seen[-1]) == (1, ("wfs_cost_flow_sync", [("b", "2026-11-03")]))
+    assert session.commits == 0
+
+    monkeypatch.setattr(tasks, "periods_for_recalc", forbidden)
+    monkeypatch.setattr(tasks, "affected_periods", forbidden)
+    assert (
+        tasks.enqueue_changed_bill_periods(
+            session,  # type: ignore[arg-type]
+            store_id="a",
+            period_keys=(),
+            reason="x",
+        )
+        == 0
+    )
+    assert (
+        tasks.enqueue_changed_keys(
+            session,  # type: ignore[arg-type]
+            source_account_ref="primary",
+            keys=AffectedKeys(),
+            reason="x",
+        )
+        == 0
     )
 
 

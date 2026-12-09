@@ -19,7 +19,10 @@
   heartbeat_at 超过 10 分钟没更新才可重取；续不上（token 已换）抛 LeaseLost，本期回滚；
 - 收尾和计算结果同一事务：先 FOR UPDATE 核对 claim_token，对不上整体回滚，旧 worker 晚到的
   结果不落库（行为变更：以前是先提交结果、再核对 token）；
-- 记 last_outcome（calculated / skipped_closed / no_period / failed）。
+- 记 last_outcome（calculated / skipped_closed / no_period / failed）；
+- 暂停（评审 P2-4）：任务的领取（pause_guard=True）在领取事务里 FOR SHARE 锁开关行再判断，和
+  暂停的 FOR UPDATE 互斥；拿锁前那次检查只是省事，真正的判断在这里。已领走、正在算的那一期
+  算完为止，不中途打断。
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.modules.settlement_profit.models import SettlementRecalcQueue
+from app.modules.settlement_profit.order_review.recalc_control import paused_for_claim
 
 log = logging.getLogger(__name__)
 
@@ -98,8 +102,11 @@ def enqueue(
     pairs: Iterable[tuple[str, str]],
     reason: str,
     now: datetime | None = None,
+    due_now: bool = False,
 ) -> int:
-    """把 (店铺, 账期) 放进队列；返回涉及的期数。不提交，由调用方提交。"""
+    """把 (店铺, 账期) 放进队列；返回涉及的期数。不提交，由调用方提交。
+
+    due_now：不等 2 分钟合并、马上可领（录成本拿不到锁转排队时用，评审 P1-2）。"""
     unique = sorted({(store, period) for store, period in pairs if store and period})
     if not unique:
         return 0
@@ -116,7 +123,7 @@ def enqueue(
                 "requested_count": 1,
                 "reason": reason[:128] or None,
                 "requested_at": at,
-                "not_before": at + DEBOUNCE,
+                "not_before": at if due_now else at + DEBOUNCE,
                 "updated_at": at,
             }
             for store, period in unique
@@ -145,11 +152,18 @@ def enqueue(
 
 
 def claim_next(
-    session: Session, *, source_account_ref: str, now: datetime | None = None
+    session: Session,
+    *,
+    source_account_ref: str,
+    now: datetime | None = None,
+    pause_guard: bool = False,
 ) -> Claim | None:
-    """取一行置 running 并提交；没有可取的返回 None。"""
+    """取一行置 running 并提交；没有可取的返回 None。pause_guard：暂停了也返回 None。"""
     at = now or utc_now()
     queue = SettlementRecalcQueue
+    if pause_guard and paused_for_claim(session):
+        session.rollback()
+        return None
     row = session.scalars(
         select(queue)
         .where(queue.source_account_ref == source_account_ref, _claimable(at))
@@ -301,6 +315,7 @@ def drain(
     beat: Callable[[Claim], bool] | None = None,
     clock: Callable[[], float] | None = None,
     use_fingerprint: bool = False,
+    pause_guard: bool = False,
 ) -> DrainResult:
     """取到上限（默认 1 期）或队列空；recalc(store_id, period_key[, heartbeat=]) 由调用方给，
     算完不提交——结果和收尾由 finish 在同一事务里提交（重算修复 P0-06）。
@@ -309,14 +324,14 @@ def drain(
     use_fingerprint：把上次的输入摘要传给 recalc（skip_if_fingerprint），输入没变就返回 unchanged、
     不算不写；算成功把新摘要记回队列行（重算修复 P0-03）。
     recalc 返回的结果带 status 且不是 calculated / unchanged（已结账跳过、没有这一期）→ 按 skipped
-    收尾。
+    收尾。pause_guard：每次领取前在领取事务里再判断暂停（任务路径传 True）。
     """
     import time
 
     tick = clock or time.monotonic
     result = DrainResult()
     for _ in range(max_items):
-        claim = claim_next(session, source_account_ref=source_account_ref)
+        claim = claim_next(session, source_account_ref=source_account_ref, pause_guard=pause_guard)
         if claim is None:
             break
         error: str | None = None

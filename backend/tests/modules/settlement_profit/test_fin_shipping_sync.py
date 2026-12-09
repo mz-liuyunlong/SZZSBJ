@@ -989,6 +989,38 @@ def test_partial_store_failure_keeps_affected_keys_of_the_successful_store(
     assert result.affected.mskus == set()
 
 
+def test_page_data_and_its_recalc_enqueue_commit_together(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """评审 P1-1：当页数据和这页变了的期写进重算队列在同一事务。入队出错 → 整页回滚、这家店
+    算失败、数据没写；下次同步照样判出同样的变化并入队，不会「数据写了、重算没排上」。"""
+    from app.modules.settlement_profit import tasks as tasks_module
+
+    add_stores(session)
+    interface = governed(session, FIN_WMS_OUTBOUND_SYNC_SPEC)
+    client = FakeLingxing()
+    client.wms_pages[(STORE_A, 1)] = wms_body([wms_row("WO1")])
+
+    def broken(_session: Session, *, source_account_ref: str, keys: Any, reason: str) -> int:
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", broken)
+    failed = wms_result(session, interface, client)
+    assert (failed.status, failed.enqueued) == ("failed", 0)
+    assert list(session.scalars(select(FinWmsOutboundOrder.outbound_order_no)).all()) == []
+    calls: list[tuple[set[tuple[str | None, str]], str]] = []
+
+    def capture(_session: Session, *, source_account_ref: str, keys: Any, reason: str) -> int:
+        calls.append((set(keys.orders), reason))
+        return 1
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", capture)
+    retried = wms_result(session, interface, client)
+    assert (retried.status, retried.enqueued) == ("succeeded", 1)
+    assert calls == [({(STORE_A, "PWO1")}, f"{interface.interface_key}_sync")]
+    assert list(session.scalars(select(FinWmsOutboundOrder.outbound_order_no)).all()) == ["WO1"]
+
+
 def test_detail_sync_reports_changed_and_removed_mskus(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1039,9 +1071,12 @@ def stub_fin_handler(interface: IntegrationInterface, result: FinSyncResult) -> 
 
 
 @pytest.mark.parametrize("shape", ["changed", "unchanged", "unresolved", "kick_failed"])
-def test_fin_sync_enqueues_only_affected_periods(
+def test_fin_sync_kicks_only_after_pages_enqueued_their_periods(
     session: Session, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
+    """评审 P1-1：受影响的期已由处理器和各页数据同一事务写进队列（enqueued）；执行层只在有入队
+    时踢任务，踢失败记 ORDER_REVIEW_RECALC_KICK_FAILED（sweep 补）；拿不到键的行记
+    ORDER_REVIEW_RECALC_MANUAL_NEEDED。部分店失败也算：成功店已提交的页照样踢。"""
     from app.modules.integration_sync import execution as execution_module
     from app.modules.integration_sync.models import IntegrationSyncRunEvent
     from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
@@ -1053,7 +1088,6 @@ def test_fin_sync_enqueues_only_affected_periods(
         keys.add(STORE_A, mskus=["SYN-001"])
     elif shape == "unresolved":
         keys.add(STORE_A)  # 拿不到 MSKU 也拿不到订单号
-    # 部分店失败也算：成功店已提交的页照样投递
     result = FinSyncResult(
         run_id=run.id,
         status="failed",
@@ -1061,59 +1095,42 @@ def test_fin_sync_enqueues_only_affected_periods(
         stores_failed=1,
         records_written=3,
         affected=keys,
+        enqueued=1 if shape in ("changed", "kick_failed") else 0,
     )
-    scopes: list[AffectedKeys] = []
-    enqueued: list[tuple[list[tuple[str, str]], str]] = []
+    kicks: list[str] = []
 
-    def fake_periods(_session: Session, *, source_account_ref: str, keys: AffectedKeys) -> Any:
-        scopes.append(keys)
-        return [(STORE_A, "2026-11-03")]
-
-    def fake_enqueue(_session: Session, pairs: Any, *, reason: str) -> tuple[int, bool]:
-        enqueued.append((list(pairs), reason))
-        # kick_failed：队列行已提交，但踢 Celery 任务失败
-        return len(pairs), shape != "kick_failed"
-
-    def no_full_recalc(*args: Any, **kwargs: Any) -> bool:
-        raise AssertionError("cost sync must never dispatch a store-wide recalc")
+    def kick(*, reason: str) -> bool:
+        kicks.append(reason)
+        return shape != "kick_failed"
 
     monkeypatch.setitem(
         FIN_SHIPPING_HANDLERS, interface.interface_key, stub_fin_handler(interface, result)
     )
-    monkeypatch.setattr(execution_module, "affected_periods", fake_periods)
-    monkeypatch.setattr(execution_module, "enqueue_affected", fake_enqueue)
-    monkeypatch.setattr(execution_module, "dispatch_order_review_recalc", no_full_recalc)
+    monkeypatch.setattr(execution_module, "kick_order_review_recalc", kick)
     monkeypatch.setattr(SyncRunExecutionService, "_heartbeat_lock", lambda _self, run_id: None)
     SyncRunExecutionService(session).execute(run.id)
 
-    events = session.scalars(
-        select(IntegrationSyncRunEvent).where(
-            IntegrationSyncRunEvent.run_id == run.id,
-            IntegrationSyncRunEvent.message_code == "ORDER_REVIEW_RECALC_MANUAL_NEEDED",
+    def events(code: str) -> list[IntegrationSyncRunEvent]:
+        return list(
+            session.scalars(
+                select(IntegrationSyncRunEvent).where(
+                    IntegrationSyncRunEvent.run_id == run.id,
+                    IntegrationSyncRunEvent.message_code == code,
+                )
+            ).all()
         )
-    ).all()
-    kick_events = session.scalars(
-        select(IntegrationSyncRunEvent).where(
-            IntegrationSyncRunEvent.run_id == run.id,
-            IntegrationSyncRunEvent.message_code == "ORDER_REVIEW_RECALC_KICK_FAILED",
-        )
-    ).all()
+
     reason = f"{interface.interface_key}_sync"
-    if shape == "kick_failed":
-        # 入队照样做；只多记一条事件，sweep 会补上
-        assert enqueued == [([(STORE_A, "2026-11-03")], reason)]
-        assert [event.safe_details for event in kick_events] == [{"reason": reason}]
-        assert events == []
-        return
-    assert kick_events == []
-    if shape == "changed":
-        assert [k.mskus for k in scopes] == [{(STORE_A, "syn-001")}]
-        assert enqueued == [([(STORE_A, "2026-11-03")], reason)]
-        assert events == []
+    manual = events("ORDER_REVIEW_RECALC_MANUAL_NEEDED")
+    kick_failed = events("ORDER_REVIEW_RECALC_KICK_FAILED")
+    if shape in ("changed", "kick_failed"):
+        assert kicks == [reason] and manual == []
+        expected = [{"reason": reason}] if shape == "kick_failed" else []
+        assert [event.safe_details for event in kick_failed] == expected
     elif shape == "unchanged":
-        assert (scopes, enqueued, events) == ([], [], [])
+        assert (kicks, manual, kick_failed) == ([], [], [])
     else:
         # 拿不到键：不投递、不退回全量，记运行事件提示手动重算
-        assert (scopes, enqueued) == ([], [])
-        assert len(events) == 1
-        assert events[0].safe_details == {"msku_keys": 0, "order_keys": 0, "unresolved_rows": 1}
+        assert (kicks, kick_failed) == ([], [])
+        assert len(manual) == 1
+        assert manual[0].safe_details == {"msku_keys": 0, "order_keys": 0, "unresolved_rows": 1}

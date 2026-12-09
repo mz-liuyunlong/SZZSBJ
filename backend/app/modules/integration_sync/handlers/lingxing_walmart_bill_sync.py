@@ -118,6 +118,8 @@ class WalmartBillSyncResult:
     # 成功的店里，对订单审核计算来说明细真的变了的 (店铺, reportKey)：新出现、消失、
     # 消失后又出现、计算读的列变了（重算修复 P0-01）。执行层只重算这些期，不再整店全量。
     changed_periods: tuple[tuple[str, str], ...] = ()
+    # 和各店明细一起提交进重算队列的期数（评审 P1-1）；执行层据此踢任务
+    enqueued: int = 0
 
 
 class _LeaseLost(Exception):  # noqa: N818 - 内部信号，不对外
@@ -278,6 +280,7 @@ class LingxingWalmartBillSyncHandler:
         self._in_store = False
         self._changed: set[tuple[str, str]] = set()
         self._store_changed: set[str] = set()
+        self._enqueued = 0
 
     # ------------------------------------------------------------------ 入口
 
@@ -340,6 +343,7 @@ class LingxingWalmartBillSyncHandler:
             periods_refreshed=periods,
             succeeded_store_ids=tuple(succeeded),
             changed_periods=tuple(sorted(self._changed)),
+            enqueued=self._enqueued,
         )
 
     def _client_context(self) -> AbstractContextManager[WalmartBillPageClient]:
@@ -423,10 +427,21 @@ class LingxingWalmartBillSyncHandler:
                 store_names=names,
                 run_id=run.id,
             )
+            # 评审 P1-1：明细真的变了的期在这家店的保存点里写进重算队列，和明细一起提交；整店
+            # 回滚时一起撤掉，下次同步还会判出变化
+            from app.modules.settlement_profit.tasks import enqueue_changed_bill_periods
+
+            enqueued = enqueue_changed_bill_periods(
+                self.session,
+                store_id=store_id,
+                period_keys=self._store_changed,
+                reason="walmart_bill_sync",
+            )
             self._in_store = False
             savepoint.commit()
             self.session.commit()
-            # 整店成功才算数；失败整店回滚，这个店的变化也不投递
+            self._enqueued += enqueued
+            # 整店成功才算数；失败整店回滚，这个店的变化和入队一起撤掉
             self._changed |= {(store_id, key) for key in self._store_changed}
             return written
         except _LeaseLost as lost:
