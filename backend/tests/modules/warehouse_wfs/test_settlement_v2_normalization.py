@@ -181,9 +181,7 @@ def test_cross_window_fee_isolates_only_one_order(valid_count: int) -> None:
             row(f"fee-{index}", order=f"order-{index}", txn="其他", fee="-6.95"),
         )
     ]
-    current.append(
-        row("boundary-fee", order="boundary", msku="SKU-B", txn="其他", fee="-6.95")
-    )
+    current.append(row("boundary-fee", order="boundary", msku="SKU-B", txn="其他", fee="-6.95"))
     prior = [
         row(
             "boundary-sale",
@@ -220,6 +218,8 @@ def test_cross_window_fee_isolates_only_one_order(valid_count: int) -> None:
     assert len(result.order_reviews) == 1
     review = result.order_reviews[0]
     assert (review.platform_order_no, review.msku, review.reason) == (
-        "boundary", "SKU-B", "boundary_fee"
+        "boundary",
+        "SKU-B",
+        "boundary_fee",
     )
     assert review.fee_source_ids == ("boundary-fee",)
