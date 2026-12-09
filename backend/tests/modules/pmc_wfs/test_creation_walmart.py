@@ -17,6 +17,7 @@ from app.integrations.walmart.gateway import (
     InMemoryWriteLedger,
     WalmartGateway,
 )
+from app.integrations.walmart import gateway as walmart_gateway_routes
 from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.pmc_wfs import creation_config
 from app.modules.pmc_wfs.walmart_gateway import (
@@ -35,6 +36,13 @@ from app.modules.pmc_wfs.walmart_gateway import (
 STORE_ID, STORE = "lx-store-1", "HK9901"
 TICKET = "PMC-HK9901-20261104-01"  # our order id: same format as the 8088 creations
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def synthetic_store_route(monkeypatch):
+    """HK9901 is a made-up store: give it a route for this module only (documentation-range
+    address, no credential), so no test names a real store (#413 review P3-1)."""
+    monkeypatch.setitem(walmart_gateway_routes.STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
 
 
 class ScriptedTransport:
