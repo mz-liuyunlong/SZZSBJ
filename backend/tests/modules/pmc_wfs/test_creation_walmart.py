@@ -11,13 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.api import ApiError
+from app.integrations.walmart import gateway as walmart_gateway_routes
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.gateway import (
     GatewayError,
     InMemoryWriteLedger,
     WalmartGateway,
 )
-from app.integrations.walmart import gateway as walmart_gateway_routes
 from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.pmc_wfs import creation_config
 from app.modules.pmc_wfs.walmart_gateway import (
