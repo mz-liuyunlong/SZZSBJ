@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -7,12 +9,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from app.modules.integration_sync.models import IntegrationSyncAnomaly, IntegrationSyncAnomalyAudit
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.settlement_repository import (
     V2_ORDER_REVIEW_CODE,
     WfsSettlementPersistenceError,
     WfsSettlementRepository,
 )
+from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
 
 def settlement_row() -> SettlementFeeRow:
@@ -290,3 +294,110 @@ def test_partial_v2_without_isolation_proof_fails_closed() -> None:
             latest_settlement_date=date(2026, 10, 10),
             allow_v2_order_reviews=True,
         )
+
+
+def _review_fixture():
+    session = MagicMock()
+    repository = WfsSettlementRepository(session)
+    collection = repository.create_collection(
+        run_id=uuid4(),
+        source_account_ref="account-a",
+        store_id="store-a",
+        start_date=date(2026, 11, 25),
+        end_date=date(2026, 11, 26),
+    )
+    review = WfsV2OrderReview(
+        store_id="store-a",
+        platform_order_no="order-a",
+        msku="SKU-A",
+        reason="boundary_fee",
+        fee_source_ids=("fee-a",),
+        settlement_date=date(2026, 11, 25),
+    )
+    entry = IntegrationSyncAnomaly(
+        id=uuid4(),
+        run_id=uuid4(),
+        source_account_ref="account-a",
+        interface_key="wfsProfitOrder",
+        error_code=V2_ORDER_REVIEW_CODE,
+        store_id="store-a",
+        business_date=review.settlement_date,
+        subject_key=hashlib.sha256(
+            json.dumps(["store-a", "order-a", "SKU-A"], ensure_ascii=False).encode()
+        ).hexdigest(),
+        platform_order_no="order-a",
+        msku="SKU-A",
+        details={"reason": "missing_sales", "fee_source_ids": ["fee-a"]},
+        status="pending",
+        occurrence_count=1,
+    )
+    session.scalars.return_value.all.return_value = [entry]
+    session.add.reset_mock()
+    return session, repository, collection, review, entry
+
+
+def test_review_recurrence_refreshes_reason_and_reopens_with_audit() -> None:
+    session, repository, collection, review, entry = _review_fixture()
+    entry.status = "resolved"
+    entry.resolved_at = datetime(2026, 11, 26, tzinfo=UTC)
+
+    repository.reconcile_v2_order_reviews(collection, reviews=[review], accepted_orders=[])
+
+    assert entry.status == "pending"
+    assert entry.resolved_at is None
+    assert entry.run_id == collection.run_id
+    assert entry.occurrence_count == 2
+    assert entry.details == {
+        "reason": "boundary_fee",
+        "fee_source_ids": ["fee-a"],
+        "collection_id": str(collection.id),
+    }
+    audit = session.add.call_args.args[0]
+    assert isinstance(audit, IntegrationSyncAnomalyAudit)
+    assert (audit.from_status, audit.to_status) == ("resolved", "pending")
+
+
+@pytest.mark.parametrize("fee_ids", [(), ("different-fee",), ("fee-a", "fee-b")])
+def test_review_resolves_only_when_original_fee_is_matched(fee_ids: tuple[str, ...]) -> None:
+    session, repository, collection, review, entry = _review_fixture()
+    accepted = [
+        WfsV2Order(
+            store_id=review.store_id,
+            msku=review.msku,
+            platform_order_no=review.platform_order_no,
+            currency="USD",
+            sales_units=Decimal("2"),
+            actual_fee=Decimal("13.90"),
+            sale_source_id="sale-a",
+            fee_source_ids=fee_ids,
+            settlement_date=review.settlement_date,
+        )
+    ] if fee_ids else []
+
+    repository.reconcile_v2_order_reviews(collection, reviews=[], accepted_orders=accepted)
+
+    if "fee-a" not in fee_ids:
+        assert entry.status == "pending"
+        session.add.assert_not_called()
+    else:
+        assert entry.status == "resolved"
+        assert entry.resolved_at is not None
+        assert entry.details["resolution_collection_id"] == str(collection.id)
+        assert entry.details["resolution_fee_source_ids"] == list(fee_ids)
+        audit = session.add.call_args.args[0]
+        assert isinstance(audit, IntegrationSyncAnomalyAudit)
+        assert (audit.from_status, audit.to_status) == ("pending", "resolved")
+
+
+def test_new_review_is_created_without_mutating_old_isolation_events() -> None:
+    session, repository, collection, review, _entry = _review_fixture()
+    session.scalars.return_value.all.return_value = []
+
+    repository.reconcile_v2_order_reviews(collection, reviews=[review], accepted_orders=[])
+
+    entry = session.add.call_args.args[0]
+    assert isinstance(entry, IntegrationSyncAnomaly)
+    assert entry.status == "pending"
+    assert entry.occurrence_count == 1
+    assert entry.details["collection_id"] == str(collection.id)
+    assert entry.platform_order_no == review.platform_order_no
