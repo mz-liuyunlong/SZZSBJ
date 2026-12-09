@@ -7,16 +7,21 @@ from decimal import Decimal
 from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import WalmartListingDimension
+from app.modules.integration_sync.models import IntegrationSyncRunEvent
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
+
+
+V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
+V2_ORDER_REVIEW_EVENT = "wfs_v2_order_isolation"
 
 
 class WfsSettlementPersistenceError(ValueError):
@@ -146,13 +151,20 @@ class WfsSettlementRepository:
         )
         if (
             collection is None
-            or collection.collection_status != "verified"
+            or (
+                collection.collection_status != "verified"
+                and not (
+                    collection.collection_status == "partial"
+                    and collection.error_code == V2_ORDER_REVIEW_CODE
+                )
+            )
             or collection.source_account_ref != source_account_ref
             or collection.store_id != store_id
             or collection.window_start != start_date
             or collection.window_end != end_date
         ):
             raise WfsSettlementPersistenceError("WFS_COLLECTION_NOT_VERIFIED")
+        isolated_skus = self.isolated_skus(collection)
         facts = self.session.scalars(
             select(WalmartWfsFeeActualFact).where(
                 WalmartWfsFeeActualFact.collection_id == collection.id,
@@ -187,7 +199,86 @@ class WfsSettlementRepository:
             )
         if len(rows) != collection.verified_count:
             raise WfsSettlementPersistenceError("WFS_COLLECTION_FACT_COUNT_MISMATCH")
-        return tuple(rows)
+        # Order facts remain auditable even when another order for the same
+        # MSKU is unresolved; exclude the entire affected MSKU from modal fees.
+        return tuple(row for row in rows if row.msku not in isolated_skus)
+
+    def isolated_skus(self, collection: WfsSettlementCollection) -> frozenset[str]:
+        if collection.collection_status == "verified":
+            return frozenset()
+        if (
+            collection.collection_status != "partial"
+            or collection.error_code != V2_ORDER_REVIEW_CODE
+            or collection.expected_total != collection.captured_count
+            or collection.verified_count != collection.accepted_count
+            or collection.invalid_count <= 0
+            or collection.missing_store_count
+            or collection.duplicate_count
+            or collection.missing_identity_count
+            or collection.accepted_count
+            + collection.business_excluded_count
+            + collection.invalid_count
+            != collection.captured_count
+        ):
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_NOT_VERIFIED")
+        # Immutable run event, not mutable operator status: a later retry or
+        # dismissal must never make a historical partial snapshot detectable.
+        events = self.session.scalars(
+            select(IntegrationSyncRunEvent).where(
+                IntegrationSyncRunEvent.run_id == collection.run_id,
+                IntegrationSyncRunEvent.event_type == V2_ORDER_REVIEW_EVENT,
+                IntegrationSyncRunEvent.safe_details["collection_id"].astext
+                == str(collection.id),
+            )
+        ).all()
+        if len(events) != 1:
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_MISSING")
+        details = events[0].safe_details or {}
+        skus = details.get("isolated_mskus")
+        if (
+            details.get("store_id") != collection.store_id
+            or details.get("review_count") != collection.invalid_count
+            or not isinstance(skus, list)
+            or not skus
+            or any(not isinstance(sku, str) or not sku for sku in skus)
+            or len(set(skus)) != len(skus)
+            or len(skus) > collection.invalid_count
+        ):
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_INVALID")
+        return frozenset(skus)
+
+    def get_detection_collection(
+        self,
+        *,
+        source_account_ref: str,
+        store_id: str,
+        start_date: date,
+        end_date: date,
+    ) -> WfsSettlementCollection | None:
+        # Do not fall back to an older fully verified snapshot when the newest
+        # complete fetch identifies an unresolved order for the same window.
+        return self.session.scalar(
+            select(WfsSettlementCollection)
+            .where(
+                WfsSettlementCollection.source_account_ref == source_account_ref,
+                WfsSettlementCollection.store_id == store_id,
+                WfsSettlementCollection.window_start == start_date,
+                WfsSettlementCollection.window_end == end_date,
+                or_(
+                    WfsSettlementCollection.collection_status == "verified",
+                    and_(
+                        WfsSettlementCollection.collection_status == "partial",
+                        WfsSettlementCollection.error_code == V2_ORDER_REVIEW_CODE,
+                    ),
+                ),
+            )
+            .order_by(
+                WfsSettlementCollection.finished_at.desc(),
+                WfsSettlementCollection.created_at.desc(),
+                WfsSettlementCollection.id.desc(),
+            )
+            .limit(1)
+        )
 
     def create_collection(
         self,
@@ -239,6 +330,7 @@ class WfsSettlementRepository:
         duplicate_count: int,
         missing_identity_count: int,
         latest_settlement_date: date | None,
+        allow_v2_order_reviews: bool = False,
     ) -> None:
         classified = (
             accepted_count
@@ -275,6 +367,20 @@ class WfsSettlementRepository:
         ):
             collection.collection_status = "verified"
             collection.error_code = None
+            return
+        if (
+            allow_v2_order_reviews
+            and captured_count == expected_total
+            and classified == captured_count
+            and invalid_count > 0
+            and missing_store_count == 0
+            and duplicate_count == 0
+            and missing_identity_count == 0
+            and collection.verified_count == accepted_count
+        ):
+            collection.collection_status = "partial"
+            collection.error_code = V2_ORDER_REVIEW_CODE
+            self.isolated_skus(collection)
             return
         collection.collection_status = "partial"
         collection.error_code = "SYNC_WFS_COLLECTION_INCOMPLETE"
