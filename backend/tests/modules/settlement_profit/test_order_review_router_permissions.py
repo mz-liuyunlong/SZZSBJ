@@ -23,6 +23,7 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryRead,
     CostEntryResult,
     LookupData,
+    RecalcControlRead,
     RecalcResultData,
     ReviewLineResult,
     ReviewResultData,
@@ -163,7 +164,9 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service, "revoke_cost_entry", revoke)
     monkeypatch.setattr(service, "review_lines", review)
     monkeypatch.setattr(
-        service, "recalc", lambda session, payload: RecalcResultData(items=[], periods_total=0)
+        service,
+        "recalc",
+        lambda session, payload, **kw: RecalcResultData(items=[], periods_total=0),
     )
 
 
@@ -359,3 +362,61 @@ def test_batch_cost_entries_need_cost_permission_and_key(client_for) -> None:
     assert (data["succeeded"], data["failed"], data["dry_run"]) == (1, 1, True)
     assert [item["ok"] for item in data["items"]] == [True, False]
     assert CALLS[-1] == ("batch", COST, "batch-1", True)
+
+
+def test_recalc_control_read_needs_view_and_write_needs_recalc_and_key(
+    client_for, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重算修复 P0-08：看状态要订单审核查看权限；暂停 / 恢复要重算权限、Idempotency-Key 必带，
+    动作只认 pause / resume，原因可不填；操作人、请求编号和 Idempotency-Key 交给服务层；
+    服务层判为回放时带 replayed = true，判为编号被另一种请求用过时 409（评审 P1-3）。"""
+    status = RecalcControlRead(
+        paused=True,
+        paused_by=None,
+        paused_at=None,
+        reason=None,
+        queued=2,
+        running=1,
+        failed=0,
+        oldest_requested_at=None,
+    )
+    calls: list[dict[str, Any]] = []
+
+    def set_paused(_session: Any, **kw: Any) -> tuple[RecalcControlRead, bool]:
+        calls.append(kw)
+        if kw["idempotency_key"] == "control-conflict":
+            raise order_router.recalc_control.RecalcControlConflict
+        return status, kw["idempotency_key"] == "control-replay"
+
+    monkeypatch.setattr(order_router.recalc_control, "control_status", lambda _session: status)
+    monkeypatch.setattr(order_router.recalc_control, "set_paused", set_paused)
+    path = f"{BASE}/recalc-control"
+    assert client_for(user()).get(path).status_code == 403
+    viewer = client_for(user(READ))
+    response = viewer.get(path)
+    assert response.status_code == 200
+    assert (response.json()["data"]["paused"], response.json()["data"]["queued"]) == (True, 2)
+    assert viewer.post(path, json={"action": "pause"}).status_code == 403
+
+    client = client_for(user(READ, RECALC))
+    assert client.post(path, json={"action": "stop"}).status_code == 422
+    del client.headers["Idempotency-Key"]
+    assert client.post(path, json={"action": "pause"}).status_code == 422
+    headers = {"Idempotency-Key": "control-1"}
+    response = client.post(path, json={"action": "pause", "reason": "排查"}, headers=headers)
+    assert response.status_code == 200
+    assert calls[-1]["action"] == "pause" and calls[-1]["reason"] == "排查"
+    assert calls[-1]["actor"] == "u1" and calls[-1]["request_id"]
+    assert calls[-1]["idempotency_key"] == "control-1"
+    assert response.json()["data"]["replayed"] is False
+    assert client.post(path, json={"action": "resume"}, headers=headers).status_code == 200
+    assert calls[-1]["reason"] is None
+    replay = client.post(
+        path, json={"action": "resume"}, headers={"Idempotency-Key": "control-replay"}
+    )
+    assert replay.status_code == 200 and replay.json()["data"]["replayed"] is True
+    conflict = client.post(
+        path, json={"action": "pause"}, headers={"Idempotency-Key": "control-conflict"}
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"

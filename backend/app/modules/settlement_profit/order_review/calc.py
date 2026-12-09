@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+import hashlib
+import json
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -31,6 +33,7 @@ from app.modules.settlement_profit.models import (
     SettlementOrderReview,
     SettlementSetting,
 )
+from app.modules.settlement_profit.order_review.calc_inputs import CALC_VERSION
 from app.modules.settlement_profit.order_review.recalc_scope import norm_msku
 from app.modules.settlement_profit.order_review.rules import (
     BillRow,
@@ -38,12 +41,14 @@ from app.modules.settlement_profit.order_review.rules import (
     CostEntry,
     FlowSegment,
     Lookups,
+    OrderGroup,
     OriginalLine,
     OutboundItem,
     OutboundOrder,
     ReviewSettings,
     ShipmentDetail,
     ShipmentHeader,
+    _amounts,
     bill_month_of,
     compute_line,
     group_order_rows,
@@ -80,6 +85,8 @@ class RecalcResult:
     pending: int = 0
     calc_version: int = 0
     notes: list[str] = field(default_factory=list)
+    # 本期计算输入摘要（重算修复 P0-03）；队列据此判断下次输入没变就跳过
+    fingerprint: str | None = None
 
 
 def utc_now() -> datetime:
@@ -234,6 +241,103 @@ def load_store_listings(
     return StoreListingIndex(by_msku=by_msku, owners=owners)
 
 
+SHIPMENT_SOURCE = "shipment:"  # 同 rules.SHIPMENT_PREFIX
+
+
+def _jsonable(value: Any) -> Any:
+    """输入摘要的序列化：dataclass → dict，金额 → 字符串，日期 → ISO，集合 → 排序后的列表。"""
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    if isinstance(value, tuple):
+        return list(value)
+    return str(value)
+
+
+def _without_row_hash(flow: FlowSegment) -> dict[str, Any]:
+    """流水段进摘要时不带 row_hash：它跨天拉数会大面积变化，计算结果却不变（R2 / R10）。"""
+    values = asdict(flow)
+    values.pop("row_hash", None)
+    return values
+
+
+PRELOAD_CHUNK = 500
+
+
+def _chunked(values: list[str]) -> Iterable[list[str]]:
+    for start in range(0, len(values), PRELOAD_CHUNK):
+        yield values[start : start + PRELOAD_CHUNK]
+
+
+def _segment_of(row: WfsCostValuationFlowOds) -> FlowSegment:
+    return FlowSegment(
+        cost_source=row.cost_source,
+        msku=row.msku,
+        gtin=row.gtin,
+        quantity=qty(abs(row.quantity)),
+        business_number=row.business_number,
+        business_type=row.business_type,
+        purchase_total=row.purchase_total_amount,
+        logistics_total=row.logistics_total_amount,
+        other_total=row.other_total_amount,
+        currency_code=row.currency_code,
+        row_hash=row.row_hash,
+    )
+
+
+def _detail_of(row: FinShippingDetailItem) -> ShipmentDetail:
+    return ShipmentDetail(
+        shipping_list_code=row.shipping_list_code,
+        msku=row.msku,
+        purchase_price=row.purchase_price,
+        head_stock_price=row.head_stock_price,
+        per_firstlet_cost=row.per_firstlet_cost,
+        per_tax=row.per_tax,
+        wfs_stock_price=row.wfs_stock_price,
+        currency_code=row.currency_code,
+        logistics_way=row.logistics_way,
+    )
+
+
+def _outbound_of(row: FinWmsOutboundOrder) -> OutboundOrder:
+    return OutboundOrder(
+        outbound_order_no=row.outbound_order_no,
+        logistics_fee=row.logistics_fee,
+        currency_code=row.currency_code,
+        items=tuple(_outbound_item(item) for item in row.items or [] if item),
+        order_status=row.order_status,
+    )
+
+
+def _entry_of(row: SettlementCostEntry) -> CostEntry:
+    return CostEntry(
+        id=str(row.id),
+        msku=row.msku,
+        scope_ref=row.scope_ref,
+        purchase_cny=row.purchase_cny,
+        head_cny=row.head_cny,
+        last_leg_cny=row.last_leg_cny,
+        entry_kind=row.entry_kind,
+        status=row.status,
+    )
+
+
+def _original_of(row: SettlementOrderLine) -> OriginalLine:
+    return OriginalLine(
+        quantity=row.quantity,
+        purchase_cny=row.purchase_cny,
+        head_cny=row.head_cny,
+        last_leg_cny=row.last_leg_cny,
+        auto_passed=row.auto_passed,
+        msku=row.msku,
+    )
+
+
 class DbLookups(Lookups):
     def __init__(
         self,
@@ -259,11 +363,230 @@ class DbLookups(Lookups):
         self._outbound: dict[str, list[OutboundOrder]] = {}
         self._entries: dict[tuple[str, str], CostEntry | None] = {}
         self._originals: dict[tuple[str, str, str], OriginalLine | None] = {}
+        # 批量预载（重算修复 P0-07）：preload() 之后这些键都已装好，缓存里没有就是「库里没有」，
+        # 不再逐条回库。没预载（页面单独构造、测试）时照旧逐条查。
+        self._flows_by_order: dict[str, list[WfsCostValuationFlowOds]] | None = None
+        self._loaded_detail_codes: set[str] = set()
+        self._loaded_header_codes: set[str] = set()
+        self._loaded_outbound_orders: set[str] = set()
+        self._entries_loaded = False
+
+    # ------------------------------------------------------------ 输入摘要（P0-03）
+
+    def fingerprint(
+        self,
+        *,
+        rows: list[BillRow],
+        groups: list[OrderGroup],
+        settings: ReviewSettings,
+        bill_month: date,
+    ) -> str:
+        """本期计算会读到的全部输入的摘要（含 CALC_VERSION）：账单行、每组订单经同样的查询方法
+        取到的流水段 / 发货单明细和抬头 / 出库单 / Listing 与负责人 / 退款原行、本店成本录入、
+        设置、汇率。输入没变摘要就不变，队列据此跳过（重算修复 P0-03）。只读，查询走预载缓存。"""
+        per_group: list[dict[str, Any]] = []
+        for group in groups:
+            order_nos = list(
+                dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n)
+            )
+            flows = self.flow_segments(order_nos, group.gtin)
+            shipments = []
+            for flow in flows:
+                source = (flow.cost_source or "").strip()
+                if not source.startswith(SHIPMENT_SOURCE):
+                    continue
+                code = source[len(SHIPMENT_SOURCE) :]
+                msku = (flow.msku or "").strip() or None
+                shipments.append(
+                    [
+                        self.shipment_detail(code, msku) if msku else None,
+                        self.shipment_header(code),
+                    ]
+                )
+            items = sorted({row.partner_item_id or "" for row in group.rows})
+            listing = [
+                [
+                    item,
+                    self.owner_for_item(item),
+                    self.msku_for_item(item),
+                    self.listing_item_id(item),
+                    self.local_sku_for_item(item),
+                ]
+                for item in items
+            ]
+            kind = _amounts(group)[3]
+            original = (
+                self.original_line(group.order_no, group.line_no, group.gtin)
+                if kind == "refund"
+                else None
+            )
+            per_group.append(
+                {
+                    "flows": [_without_row_hash(flow) for flow in flows],
+                    "shipments": shipments,
+                    "outbound": [self.outbound_orders(number) for number in order_nos],
+                    "listing": listing,
+                    "original": original,
+                }
+            )
+        entries = sorted((key, entry) for key, entry in self._entries.items() if entry is not None)
+        payload = {
+            "calc_version": CALC_VERSION,
+            "bill_month": bill_month,
+            "settings": settings,
+            "fx": sorted(self._rates.items()),
+            "bill": rows,
+            "groups": per_group,
+            "entries": entries,
+        }
+        encoded = json.dumps(payload, default=_jsonable, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    # ------------------------------------------------------------ 批量预载（P0-07）
+
+    def preload(self, order_nos: Iterable[str]) -> None:
+        """一期开始时按本期全部订单号（客户订单号 + PO 号）一次取齐流水、发货单明细 / 抬头、
+        出库单和本店成本录入，分块 500；之后各查询方法只读内存，结果和逐条查完全一样。"""
+        numbers = sorted({n for n in order_nos if n})
+        flow = WfsCostValuationFlowOds
+        by_order: dict[str, list[WfsCostValuationFlowOds]] = {}
+        for part in _chunked(numbers):
+            rows = self.session.scalars(
+                select(flow)
+                .where(
+                    flow.source_account_ref == self.account,
+                    flow.is_current.is_(True),
+                    flow.order_number.in_(part),
+                    flow.quantity < 0,
+                    or_(flow.store_id == self.store_id, flow.store_id.is_(None)),
+                )
+                .order_by(flow.source_item_ordinal, flow.id)
+            ).all()
+            for row in rows:
+                by_order.setdefault(row.order_number or "", []).append(row)
+        self._flows_by_order = by_order
+        # 发货单号从「计算会拿到的流水段」取（经 flow_segments，同一条路径），不另读原始行
+        codes = sorted(
+            {
+                source[len(SHIPMENT_SOURCE) :]
+                for segment in self.flow_segments(numbers, None)
+                if (source := (segment.cost_source or "").strip()).startswith(SHIPMENT_SOURCE)
+            }
+        )
+        for part in _chunked(codes):
+            details = self.session.scalars(
+                select(FinShippingDetailItem).where(
+                    FinShippingDetailItem.source_account_ref == self.account,
+                    FinShippingDetailItem.shipping_list_code.in_(part),
+                )
+            ).all()
+            for row in details:
+                self._details[(row.shipping_list_code, row.msku)] = _detail_of(row)
+            headers = self.session.scalars(
+                select(FinShippingList)
+                .where(
+                    FinShippingList.source_account_ref == self.account,
+                    FinShippingList.shipping_list_code.in_(part),
+                )
+                .order_by(FinShippingList.shipping_list_code, FinShippingList.store_id)
+            ).all()
+            grouped: dict[str, list[FinShippingList]] = {}
+            for row in headers:
+                grouped.setdefault(row.shipping_list_code, []).append(row)
+            for code, rows_of_code in grouped.items():
+                self._headers[code] = self._header_of(rows_of_code)
+            self._loaded_detail_codes.update(part)
+            self._loaded_header_codes.update(part)
+        for part in _chunked(numbers):
+            outbound = self.session.scalars(
+                select(FinWmsOutboundOrder)
+                .where(
+                    FinWmsOutboundOrder.source_account_ref == self.account,
+                    FinWmsOutboundOrder.store_id == self.store_id,
+                    FinWmsOutboundOrder.platform_order_no.in_(part),
+                )
+                .order_by(
+                    FinWmsOutboundOrder.outbound_at.asc().nulls_last(),
+                    FinWmsOutboundOrder.outbound_order_no,
+                )
+            ).all()
+            found: dict[str, list[OutboundOrder]] = {}
+            for row in outbound:
+                found.setdefault(row.platform_order_no or "", []).append(_outbound_of(row))
+            for number in part:
+                self._outbound[number] = found.get(number, [])
+            self._loaded_outbound_orders.update(part)
+        entries = self.session.scalars(
+            select(SettlementCostEntry).where(
+                SettlementCostEntry.store_id == self.store_id,
+                SettlementCostEntry.status != "revoked",
+            )
+        ).all()
+        for row in entries:
+            self._entries[(row.msku, row.scope_ref)] = _entry_of(row)
+        self._entries_loaded = True
+
+    def preload_originals(self, groups: Iterable[OrderGroup]) -> None:
+        """退款行要冲回的原行（sale / mcf）按订单号分块一次取齐（P0-07 补）：每个键取账单日最晚
+        的一行，和 original_line 逐条查同一条规则、同一个次序；查不到记 None，不再回库。"""
+        wanted = {
+            (g.order_no, g.line_no, g.gtin or "")
+            for g in groups
+            if g.order_no and g.line_no and _amounts(g)[3] == "refund"
+        }
+        wanted -= self._originals.keys()
+        if not wanted:
+            return
+        line, period = SettlementOrderLine, WalmartBillPeriod
+        found: dict[tuple[str, str, str], OriginalLine] = {}
+        for part in _chunked(sorted({order for order, _, _ in wanted})):
+            rows = self.session.scalars(
+                select(line)
+                .join(
+                    period,
+                    (period.store_id == line.store_id)
+                    & (period.report_key == line.period_key)
+                    & (period.source_account_ref == line.source_account_ref),
+                )
+                .where(
+                    line.source_account_ref == self.account,
+                    line.store_id == self.store_id,
+                    line.is_current.is_(True),
+                    line.line_kind.in_(("sale", "mcf")),
+                    line.platform_order_no.in_(part),
+                    line.period_key != self.period_key,
+                    period.report_date <= self.report_date,
+                )
+                .order_by(period.report_date.desc(), line.id)
+            ).all()
+            for row in rows:
+                # 键里没有 GTIN = 不按 GTIN 过滤；有 GTIN 只认同 GTIN 的行。按次序第一行胜出
+                for key in (
+                    (row.platform_order_no, row.order_line_no, ""),
+                    (row.platform_order_no, row.order_line_no, row.gtin or ""),
+                ):
+                    if key in wanted and key not in found and (key[2] == "" or row.gtin):
+                        found[key] = _original_of(row)
+        for key in wanted:
+            self._originals[key] = found.get(key)
 
     def flow_segments(self, order_nos: Iterable[str], gtin: str | None) -> list[FlowSegment]:
         numbers = [n for n in order_nos if n]
         if not numbers:
             return []
+        if self._flows_by_order is not None:
+            # 预载过：同样的过滤（订单号、GTIN 为空或相同），同样按 source_item_ordinal 排
+            wanted = set(numbers)
+            rows = sorted(
+                (
+                    row
+                    for number in wanted
+                    for row in self._flows_by_order.get(number, [])
+                    if not gtin or row.gtin is None or row.gtin == gtin
+                ),
+                key=lambda row: (row.source_item_ordinal, str(row.id)),
+            )
+            return [_segment_of(row) for row in rows]
         # 只取出库方向（quantity < 0）：流水表全类型入库，客户退货入库行也带订单号，
         # 不能当成第二段发货（#373 复审 P2-1）。订单发货的 businessType 编码待首次探测后再收紧。
         statement = select(WfsCostValuationFlowOds).where(
@@ -284,27 +607,16 @@ class DbLookups(Lookups):
                 )
             )
         rows = self.session.scalars(
-            statement.order_by(WfsCostValuationFlowOds.source_item_ordinal)
-        ).all()
-        return [
-            FlowSegment(
-                cost_source=row.cost_source,
-                msku=row.msku,
-                gtin=row.gtin,
-                quantity=qty(abs(row.quantity)),
-                business_number=row.business_number,
-                business_type=row.business_type,
-                purchase_total=row.purchase_total_amount,
-                logistics_total=row.logistics_total_amount,
-                other_total=row.other_total_amount,
-                currency_code=row.currency_code,
-                row_hash=row.row_hash,
+            statement.order_by(
+                WfsCostValuationFlowOds.source_item_ordinal, WfsCostValuationFlowOds.id
             )
-            for row in rows
-        ]
+        ).all()
+        return [_segment_of(row) for row in rows]
 
     def shipment_detail(self, code: str, msku: str) -> ShipmentDetail | None:
         key = (code, msku)
+        if key not in self._details and code in self._loaded_detail_codes:
+            self._details[key] = None
         if key not in self._details:
             row = self.session.scalars(
                 select(FinShippingDetailItem).where(
@@ -313,43 +625,34 @@ class DbLookups(Lookups):
                     FinShippingDetailItem.msku == msku,
                 )
             ).one_or_none()
-            self._details[key] = (
-                None
-                if row is None
-                else ShipmentDetail(
-                    shipping_list_code=code,
-                    msku=msku,
-                    purchase_price=row.purchase_price,
-                    head_stock_price=row.head_stock_price,
-                    per_firstlet_cost=row.per_firstlet_cost,
-                    per_tax=row.per_tax,
-                    wfs_stock_price=row.wfs_stock_price,
-                    currency_code=row.currency_code,
-                    logistics_way=row.logistics_way,
-                )
-            )
+            self._details[key] = None if row is None else _detail_of(row)
         return self._details[key]
 
     def shipment_header(self, code: str) -> ShipmentHeader | None:
+        if code not in self._headers and code in self._loaded_header_codes:
+            self._headers[code] = None
         if code not in self._headers:
             rows = self.session.scalars(
-                select(FinShippingList).where(
+                select(FinShippingList)
+                .where(
                     FinShippingList.source_account_ref == self.account,
                     FinShippingList.shipping_list_code == code,
                 )
+                .order_by(FinShippingList.store_id)
             ).all()
-            # 多店发货单在每家店各有一行；优先本店那一行
-            row = next((r for r in rows if r.store_id == self.store_id), rows[0] if rows else None)
-            self._headers[code] = (
-                None
-                if row is None
-                else ShipmentHeader(
-                    shipping_list_code=code,
-                    logistics_provider_id=row.logistics_provider_id,
-                    logistics_provider_name=row.logistics_provider_name,
-                )
-            )
+            self._headers[code] = self._header_of(list(rows))
         return self._headers[code]
+
+    def _header_of(self, rows: list[FinShippingList]) -> ShipmentHeader | None:
+        # 多店发货单在每家店各有一行；优先本店那一行
+        row = next((r for r in rows if r.store_id == self.store_id), rows[0] if rows else None)
+        if row is None:
+            return None
+        return ShipmentHeader(
+            shipping_list_code=row.shipping_list_code,
+            logistics_provider_id=row.logistics_provider_id,
+            logistics_provider_name=row.logistics_provider_name,
+        )
 
     def outbound_orders(self, platform_order_no: str) -> list[OutboundOrder]:
         # 一单拆多个包裹会有多张出库单：全部取回，按 MSKU 累加分摊运费（#373 P1，不再 limit 1）
@@ -366,20 +669,13 @@ class DbLookups(Lookups):
                     FinWmsOutboundOrder.outbound_order_no,
                 )
             ).all()
-            self._outbound[platform_order_no] = [
-                OutboundOrder(
-                    outbound_order_no=row.outbound_order_no,
-                    logistics_fee=row.logistics_fee,
-                    currency_code=row.currency_code,
-                    items=tuple(_outbound_item(item) for item in row.items or [] if item),
-                    order_status=row.order_status,
-                )
-                for row in rows
-            ]
+            self._outbound[platform_order_no] = [_outbound_of(row) for row in rows]
         return self._outbound[platform_order_no]
 
     def cost_entry(self, msku: str, scope_ref: str) -> CostEntry | None:
         key = (msku, scope_ref)
+        if key not in self._entries and self._entries_loaded:
+            self._entries[key] = None
         if key not in self._entries:
             row = self.session.scalars(
                 select(SettlementCostEntry).where(
@@ -389,20 +685,7 @@ class DbLookups(Lookups):
                     SettlementCostEntry.status != "revoked",
                 )
             ).one_or_none()
-            self._entries[key] = (
-                None
-                if row is None
-                else CostEntry(
-                    id=str(row.id),
-                    msku=row.msku,
-                    scope_ref=row.scope_ref,
-                    purchase_cny=row.purchase_cny,
-                    head_cny=row.head_cny,
-                    last_leg_cny=row.last_leg_cny,
-                    entry_kind=row.entry_kind,
-                    status=row.status,
-                )
-            )
+            self._entries[key] = None if row is None else _entry_of(row)
         return self._entries[key]
 
     def _index(self) -> StoreListingIndex:
@@ -504,24 +787,14 @@ class DbLookups(Lookups):
                     SettlementOrderLine.period_key != self.period_key,
                     WalmartBillPeriod.report_date <= self.report_date,
                 )
-                .order_by(WalmartBillPeriod.report_date.desc())
+                # 同一天两行时按 id 定次序，和批量预载一致
+                .order_by(WalmartBillPeriod.report_date.desc(), SettlementOrderLine.id)
                 .limit(1)
             )
             if gtin:
                 statement = statement.where(SettlementOrderLine.gtin == gtin)
             row = self.session.scalars(statement).one_or_none()
-            self._originals[key] = (
-                None
-                if row is None
-                else OriginalLine(
-                    quantity=row.quantity,
-                    purchase_cny=row.purchase_cny,
-                    head_cny=row.head_cny,
-                    last_leg_cny=row.last_leg_cny,
-                    auto_passed=row.auto_passed,
-                    msku=row.msku,
-                )
-            )
+            self._originals[key] = None if row is None else _original_of(row)
         return self._originals[key]
 
 
@@ -583,8 +856,20 @@ class OrderReviewCalculator:
         return self._store_listings[store_id]
 
     def recalc_period(
-        self, store_id: str, period_key: str, *, run_ids: Iterable[str] = ()
+        self,
+        store_id: str,
+        period_key: str,
+        *,
+        run_ids: Iterable[str] = (),
+        heartbeat: Callable[[], None] | None = None,
+        skip_if_fingerprint: str | None = None,
     ) -> RecalcResult:
+        """heartbeat：队列任务传进来的续心跳（按耗时节流，token 已换会抛错让本期回滚）；
+        每算完一组订单调一次，写结果前再调一次。页面手动重算不传。
+
+        skip_if_fingerprint：队列记的上次输入摘要；这次摘要相同就不算、不写，返回 unchanged
+        （重算修复 P0-03）。页面手动重算不传，总是算。"""
+        beat = heartbeat or (lambda: None)
         # 锁住这一期：页面「重算」和账单同步后的任务可能同时跑同一期，串行化免得撞当前版本唯一索引
         period = self.session.scalars(
             select(WalmartBillPeriod)
@@ -613,12 +898,30 @@ class OrderReviewCalculator:
             report_date=period.report_date,
             listings=self._listings(store_id),
         )
-        lines = [
-            compute_line(group, store_id=store_id, lookups=lookups, settings=settings)
-            for group in group_order_rows(rows)
-        ]
+        groups = group_order_rows(rows)
+        lookups.preload(n for g in groups for n in (g.order_no, g.purchase_order_no) if n)
+        lookups.preload_originals(groups)
+        fingerprint = lookups.fingerprint(
+            rows=rows, groups=groups, settings=settings, bill_month=bill_month
+        )
+        if skip_if_fingerprint and fingerprint == skip_if_fingerprint:
+            return RecalcResult(
+                store_id=store_id,
+                period_key=period_key,
+                status="unchanged",
+                fingerprint=fingerprint,
+            )
+        lines = []
+        for group in groups:
+            lines.append(compute_line(group, store_id=store_id, lookups=lookups, settings=settings))
+            beat()
+        beat()
         result = RecalcResult(
-            store_id=store_id, period_key=period_key, status="calculated", lines_total=len(lines)
+            store_id=store_id,
+            period_key=period_key,
+            status="calculated",
+            lines_total=len(lines),
+            fingerprint=fingerprint,
         )
         self._write_fact(store_id, period_key, lines, result, run_ids=list(run_ids))
         self._write_review(store_id, period_key, bill_month, lines, result)
@@ -657,6 +960,7 @@ class OrderReviewCalculator:
         next_version = max_version + 1
         wrote_new = False
         seen: set[str] = set()
+        new_rows: list[SettlementOrderLine] = []
         for line in lines:
             seen.add(line.line_key)
             existing = current.get(line.line_key)
@@ -668,10 +972,14 @@ class OrderReviewCalculator:
                 continue
             if existing is not None:
                 existing.is_current = False
-                self.session.flush()
-            self.session.add(_fact_row(self.account, store_id, line, next_version, run_ids))
+            new_rows.append(_fact_row(self.account, store_id, line, next_version, run_ids))
             result.lines_new_version += 1
             wrote_new = True
+        # 重算修复 P0-07：旧版本一次全部置非当前、一次 flush，再一次加入新版本（以前每行 flush
+        # 一次）；先 flush 旧版本是因为「当前版本」有部分唯一索引
+        if new_rows:
+            self.session.flush()
+            self.session.add_all(new_rows)
         for line_key, existing in current.items():
             if line_key not in seen:
                 existing.is_current = False

@@ -231,6 +231,10 @@ class CostEntryResult(BaseModel):
     entry: CostEntryRead
     affected_lines: int
     recalculated_periods: int
+    # 全局锁 10 秒内没拿到、写进重算队列由任务算的期数（评审 P1-2）
+    queued_periods: int = 0
+    # 排队时自动重算正暂停：这几期要等恢复后才算（评审 P3-3）
+    queued_until_resume: bool = False
     replayed: bool = False
 
 
@@ -275,6 +279,8 @@ class CostEntryBatchResult(BaseModel):
     succeeded: int
     failed: int
     recalculated_periods: int
+    queued_periods: int = 0
+    queued_until_resume: bool = False
     dry_run: bool
 
 
@@ -391,3 +397,25 @@ class RecalcPeriodResult(BaseModel):
 class RecalcResultData(BaseModel):
     items: list[RecalcPeriodResult]
     periods_total: int
+
+
+class RecalcControlRead(BaseModel):
+    """自动重算暂停 / 恢复状态 + 队列统计（重算修复 P0-08；任务中心展示用同一份）。"""
+
+    paused: bool
+    paused_by: str | None
+    paused_at: datetime | None
+    reason: str | None
+    queued: int
+    running: int
+    failed: int
+    oldest_requested_at: datetime | None
+    # 暂停 / 恢复：同一个 Idempotency-Key 的重复请求只回放当前状态，不再改状态
+    replayed: bool = False
+
+
+class RecalcControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["pause", "resume"]
+    reason: str | None = Field(default=None, max_length=500)

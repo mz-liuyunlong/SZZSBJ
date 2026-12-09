@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_FILTERS, exportBody, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
 import {
   actionText, batchGroupsOf, collapsePeriodValues, dateValue, expandPeriodValues, localTime, parseImportRows, periodOptionsOf, periodPickerOptions,
-  requestKeyFor, revertStage, scopeRefOf, sourceKindText, sourceParts, storeLabel,
+  requestKeyFor, revertStage, scopeRefOf, sourceKindText, sourceParts, storeLabel, queuedText,
 } from "./orderReviewView";
 
 const period = (store_id: string, store_name: string | null, period_key: string, report_date: string) =>
@@ -224,5 +224,15 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
     ]);
     expect(rows[0].item).toEqual({ store_id: "9001", scope: { msku: "M1", shipping_list_code: "SP1", outbound_order_no: null, platform_order_no: null }, purchase_cny: "29.0000", head_cny: "13.8700", last_leg_cny: null, reason: null });
     expect(rows[1].item).toEqual({ store_id: "9001", scope: { msku: "M2", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900000000000000001" }, purchase_cny: "1234.5000", head_cny: null, last_leg_cny: "6.5000", reason: "补尾程" });
+  });
+});
+
+describe("录成本后的提示：排队的期", () => {
+  it("没有排队不加字，有排队写明几期稍后自动重算", () => {
+    expect(queuedText(0)).toBe("");
+    expect(queuedText(undefined)).toBe("");
+    expect(queuedText(2)).toBe("，2 期已排队，稍后自动重算");
+    expect(queuedText(2, true)).toBe("，2 期已排队，自动重算恢复后再算");
+    expect(queuedText(0, true)).toBe("");
   });
 });

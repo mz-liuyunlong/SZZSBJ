@@ -419,23 +419,22 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     monkeypatch.setattr(module, "_require_runtime", lambda settings: None)
     monkeypatch.setattr(module, "wfs_cost_valuation_client", fake_client)
     from app.modules.integration_sync import execution as execution_module
+    from app.modules.settlement_profit import tasks as tasks_module
 
     recalcs: list[tuple[set[tuple[str | None, str]], str]] = []
+    kicks: list[str] = []
 
-    def fake_periods(_session: Session, *, source_account_ref: str, keys: object) -> object:
-        recalcs.append((set(keys.mskus), "periods"))  # type: ignore[attr-defined]
-        return [("store-x", "2026-10-07")]
+    def fake_enqueue(
+        _session: Session, *, source_account_ref: str, keys: object, reason: str
+    ) -> int:
+        # 评审 P1-1：处理器在替换的同一事务里入队；执行层只在提交后踢任务
+        recalcs.append((set(keys.orders), reason))  # type: ignore[attr-defined]
+        return 1
 
-    def fake_enqueue(_session: Session, pairs: object, *, reason: str) -> tuple[int, bool]:
-        recalcs[-1] = (recalcs[-1][0], reason)
-        return 1, True
-
-    def no_full_recalc(*args: object, **kwargs: object) -> bool:
-        raise AssertionError("cost flow sync must never dispatch a store-wide recalc")
-
-    monkeypatch.setattr(execution_module, "affected_periods", fake_periods)
-    monkeypatch.setattr(execution_module, "enqueue_affected", fake_enqueue)
-    monkeypatch.setattr(execution_module, "dispatch_order_review_recalc", no_full_recalc)
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", fake_enqueue)
+    monkeypatch.setattr(
+        execution_module, "kick_order_review_recalc", lambda *, reason: kicks.append(reason) or True
+    )
 
     def lock_free() -> bool:
         with engine.connect() as probe:
@@ -460,8 +459,8 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     assert first_row is not None
     assert first_row.status == "succeeded", first_row.error_code
     assert lease_rows() == 0 and lock_free()
-    # 成功 → 只按变了的行投递（店铺没认出 = 任何店铺；MSKU 归一成小写）
-    assert recalcs == [({(None, "syn-msku-1")}, "wfs_cost_flow_sync")]
+    # 成功 → 只按变了的行、按订单号投递（店铺没认出 = 任何店铺）
+    assert recalcs == [({(None, "SYN-ORDER-1")}, "wfs_cost_flow_sync")]
 
     # ② a crashed run holding an expired lease: the execution layer fails it and runs the new one
     crashed = new_run(session, config, interface)
@@ -486,10 +485,11 @@ def test_execution_layer_path_releases_lease_and_lock_and_clears_expired_lease(
     third_row = session.get(IntegrationSyncRun, third.id)
     assert third_row is not None and third_row.status == "failed"
     assert lease_rows() == 0 and lock_free()
-    # ② 用 record(2) 整段替换 record(1)：新旧两边的 MSKU 都算受影响
-    assert recalcs[1] == ({(None, "syn-msku-1"), (None, "syn-msku-2")}, "wfs_cost_flow_sync")
-    # 失败批次不整段替换，不投递重算（①②各一次）
+    # ② 用 record(2) 整段替换 record(1)：新旧两边的订单都算受影响（旧有新无 = 领星删除）
+    assert recalcs[1] == ({(None, "SYN-ORDER-1"), (None, "SYN-ORDER-2")}, "wfs_cost_flow_sync")
+    # 失败批次不整段替换，不投递重算（①②各一次）；入队了才踢任务
     assert len(recalcs) == 2
+    assert kicks == ["wfs_cost_flow_sync", "wfs_cost_flow_sync"]
 
 
 def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> None:
@@ -499,7 +499,8 @@ def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> 
     first, _, result = run_sync(session, [page(rows, 2, 1)], window=window)
     assert first.status == "succeeded", first.error_code
     affected = result.affected  # type: ignore[attr-defined]
-    assert affected.mskus == {(None, "syn-msku-1"), (None, "syn-msku-2")}
+    # 重算修复 P0-02：只按订单号记键，不再按 MSKU 把这个 MSKU 的所有期拉进来
+    assert affected.mskus == set()
     assert affected.orders == {(None, "SYN-ORDER-1"), (None, "SYN-ORDER-2")}
     # 同样的数据再拉一次：整段替换了，但内容一行没变 → 没有受影响的键
     again, _, same = run_sync(session, [page(rows, 2, 1)], window=window)
@@ -509,8 +510,67 @@ def test_affected_keys_only_cover_rows_that_really_changed(session: Session) -> 
     changed = [record(1), record(2, quantity=-2)]
     third, _, diff = run_sync(session, [page(changed, 2, 1)], window=window)
     assert third.status == "succeeded", third.error_code
-    assert diff.affected.mskus == {(None, "syn-msku-2")}  # type: ignore[attr-defined]
+    assert diff.affected.mskus == set()  # type: ignore[attr-defined]
     assert diff.affected.orders == {(None, "SYN-ORDER-2")}  # type: ignore[attr-defined]
+
+
+def test_flow_replacement_and_its_recalc_enqueue_commit_together(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """评审 P1-1：整段替换和受影响期入队在同一事务。入队出错 → 整批回滚、本批次失败、新行不
+    生效；下次同步照样判出变化并入队，不会「数据换了、重算没排上」。"""
+    from app.modules.settlement_profit import tasks as tasks_module
+
+    window = (date(2026, 10, 1), date(2026, 10, 31))
+
+    def broken(_session: Session, *, source_account_ref: str, keys: object, reason: str) -> int:
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", broken)
+    failed, _, _ = run_sync(session, [page([record(1)], 1, 1)], window=window)
+    # 和替换本身失败分开记码（评审 P3-2）
+    assert (failed.status, failed.error_code) == ("failed", "SYNC_WFS_FLOW_RECALC_ENQUEUE_FAILED")
+    flow = WfsCostValuationFlowOds
+    current = sa.select(sa.func.count()).select_from(flow).where(flow.is_current.is_(True))
+    assert session.scalar(current) == 0
+    calls: list[tuple[set[tuple[str | None, str]], str]] = []
+
+    def capture(_session: Session, *, source_account_ref: str, keys: object, reason: str) -> int:
+        calls.append((set(keys.orders), reason))  # type: ignore[attr-defined]
+        return 1
+
+    monkeypatch.setattr(tasks_module, "enqueue_changed_keys", capture)
+    retried, _, result = run_sync(session, [page([record(1)], 1, 1)], window=window)
+    assert retried.status == "succeeded", retried.error_code
+    assert result.enqueued == 1  # type: ignore[attr-defined]
+    assert calls == [({(None, "SYN-ORDER-1")}, "wfs_cost_flow_sync")]
+    assert session.scalar(current) == 1
+
+
+def test_affected_keys_ignore_raw_fields_the_calc_never_reads(session: Session) -> None:
+    """重算修复 P0-01：只比计算读的列。serialNumber、dateLocal、业务名称等原始字段变了、
+    入库方向（quantity > 0）或没有订单号的行变了，都不算；删掉一行、改一项计算列才算。"""
+    window = (date(2026, 10, 1), date(2026, 10, 31))
+    inbound = {**record(2, quantity=3), "orderNumber": ""}
+    first, _, _ = run_sync(session, [page([record(1), inbound], 2, 1)], window=window)
+    assert first.status == "succeeded", first.error_code
+    noise = [
+        {**record(1, serial="SYNSERIAL999999"), "dateLocal": "2026-10-02 09:30:00",
+         "businessName": "合成名称", "businessDesc": "Synthetic", "title": "changed"},
+        {**inbound, "quantity": 5, "costSource": "shipment:OTHER"},
+    ]  # fmt: skip
+    again, _, same = run_sync(session, [page(noise, 2, 1)], window=window)
+    assert again.status == "succeeded", again.error_code
+    assert same.affected.is_empty()  # type: ignore[attr-defined]
+    # 计算列（其他成本）变了 → 这一单入队
+    other = [{**noise[0], "otherTotalAmount": "-0.0100"}, noise[1]]
+    third, _, diff = run_sync(session, [page(other, 2, 1)], window=window)
+    assert third.status == "succeeded", third.error_code
+    assert diff.affected.orders == {(None, "SYN-ORDER-1")}  # type: ignore[attr-defined]
+    # 领星删了这一行（窗口内旧有新无）→ 这一单也入队
+    fourth, _, removed = run_sync(session, [page([noise[1]], 1, 1)], window=window)
+    assert fourth.status == "succeeded", fourth.error_code
+    assert removed.affected.orders == {(None, "SYN-ORDER-1")}  # type: ignore[attr-defined]
 
 
 def test_store_mapping_by_sid_by_store_code_and_unmapped(session: Session) -> None:
