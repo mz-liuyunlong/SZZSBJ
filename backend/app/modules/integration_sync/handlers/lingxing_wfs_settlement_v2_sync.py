@@ -339,29 +339,11 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
         # Keep a durable order-level exception plus an immutable snapshot
         # isolation manifest. Retry uses a fresh provider collection, and the
         # detection reader never depends on mutable exception status.
-        for review in reviews:
-            subject = hashlib.sha256(
-                json.dumps(
-                    [review.store_id, review.platform_order_no, review.msku],
-                    ensure_ascii=False,
-                ).encode()
-            ).hexdigest()
-            self.repository.record_business_anomaly(
-                run_id=run.id,
-                account=run.source_account_ref,
-                interface_key=run.interface_key,
-                business_date=review.settlement_date,
-                error_code=V2_ORDER_REVIEW_CODE,
-                subject_key=subject,
-                store_id=review.store_id,
-                msku=review.msku,
-                platform_order_no=review.platform_order_no,
-                details={
-                    "reason": review.reason,
-                    "fee_source_ids": list(review.fee_source_ids),
-                    "collection_id": str(collection.id),
-                },
-            )
+        repository.reconcile_v2_order_reviews(
+            collection,
+            reviews=reviews,
+            accepted_orders=[order for order, _ in facts],
+        )
 
         if reviews:
             self.repository.add_event(
