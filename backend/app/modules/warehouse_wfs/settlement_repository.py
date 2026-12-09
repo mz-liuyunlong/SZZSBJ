@@ -227,8 +227,7 @@ class WfsSettlementRepository:
             select(IntegrationSyncRunEvent).where(
                 IntegrationSyncRunEvent.run_id == collection.run_id,
                 IntegrationSyncRunEvent.event_type == V2_ORDER_REVIEW_EVENT,
-                IntegrationSyncRunEvent.safe_details["collection_id"].astext
-                == str(collection.id),
+                IntegrationSyncRunEvent.safe_details["collection_id"].astext == str(collection.id),
             )
         ).all()
         if len(events) != 1:
