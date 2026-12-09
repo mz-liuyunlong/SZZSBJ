@@ -169,3 +169,57 @@ def test_mixed_orders_keep_valid_facts_and_review_identity():
         ("multi", "SKU-4", "multiple_sales"),
     }
     assert not result.eligible_for_detection
+
+
+@pytest.mark.parametrize("valid_count", [231, 518, 1554])
+def test_cross_window_fee_isolates_only_one_order(valid_count: int) -> None:
+    current = [
+        entry
+        for index in range(valid_count)
+        for entry in (
+            row(f"sale-{index}", order=f"order-{index}", qty=1),
+            row(f"fee-{index}", order=f"order-{index}", txn="其他", fee="-6.95"),
+        )
+    ]
+    current.append(
+        row("boundary-fee", order="boundary", msku="SKU-B", txn="其他", fee="-6.95")
+    )
+    prior = [
+        row(
+            "boundary-sale",
+            order="boundary",
+            msku="SKU-B",
+            qty=2,
+            settlementTime="2026-10-31",
+        ),
+        row(
+            "prior-fee",
+            order="boundary",
+            msku="SKU-B",
+            txn="其他",
+            fee="-6.95",
+            settlementTime="2026-10-31",
+        ),
+    ]
+    result = normalize_v2_collection(
+        current,
+        expected_total=len(current),
+        expected_store_id="123",
+        window_start=date(2026, 11, 1),
+        window_end=date(2026, 11, 30),
+        prior_rows=prior,
+        prior_window_start=date(2026, 9, 2),
+    )
+    assert len(result.orders) == valid_count
+    assert result.fee_order_count == valid_count + 1
+    assert result.boundary_review_count == 1
+    assert result.missing_sales_count == 0
+    assert result.multiple_sales_count == 0
+    assert result.credit_review_count == 0
+    assert sum(order.actual_fee for order in result.orders) == Decimal("6.95") * valid_count
+    assert len(result.order_reviews) == 1
+    review = result.order_reviews[0]
+    assert (review.platform_order_no, review.msku, review.reason) == (
+        "boundary", "SKU-B", "boundary_fee"
+    )
+    assert review.fee_source_ids == ("boundary-fee",)
