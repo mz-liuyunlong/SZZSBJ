@@ -88,7 +88,7 @@ def test_manual_detection_rejects_unverified_collection(
 ) -> None:
     session = MagicMock(spec=Session)
     repository = MagicMock()
-    repository.get_verified_collection.return_value = None
+    repository.get_detection_collection.return_value = None
     monkeypatch.setattr(
         "app.modules.warehouse_wfs.automation_service.WfsSettlementRepository",
         lambda _session: repository,
@@ -110,7 +110,7 @@ def test_manual_detection_rejects_unverified_collection(
         )
 
     repository.list_rows.assert_not_called()
-    repository.get_verified_collection.assert_called_once_with(
+    repository.get_detection_collection.assert_called_once_with(
         source_account_ref="account-a",
         store_id="store-a",
         start_date=date(2026, 8, 19),
@@ -139,8 +139,9 @@ def test_live_detection_uses_execution_date_and_requires_sales_through_window_en
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository = MagicMock()
-    repository.get_verified_collection.return_value = SimpleNamespace(id="collection-a")
+    repository.get_detection_collection.return_value = SimpleNamespace(id="collection-a")
     repository.list_rows.return_value = ()
+    repository.isolated_skus.return_value = frozenset()
     monkeypatch.setattr(
         "app.modules.warehouse_wfs.automation_service.WfsSettlementRepository",
         lambda _session: repository,
