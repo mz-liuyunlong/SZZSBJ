@@ -11,8 +11,10 @@ Per planned shipment (ticket), Rocky 2026-11-04:
   number), POST, then read back right away -- the destination FC (``fcName``) only comes back
   in the read-back, never in the create response.
 * No trustworthy answer (timeout, 5xx, accepted without ids) -> stays RUNNING ("提交中") and
-  is read back by our order id every 3 minutes, at most 10 times; still not
-  found after the 10th read -> FAILED ("查询超时"), boxes freed.
+  is read back by our order id every 3 minutes; after 10 read-backs that *succeeded* and
+  found nothing -> FAILED ("查询超时"), boxes freed. A read-back that itself fails
+  (timeout, 429, 5xx, network) is not a "not found": it is recorded, never counted, and the
+  ticket keeps its boxes and its duplicate-submission guard (#413 终审 P1-1).
 * Nothing here schedules itself: the 数据中心 · 任务中心 task 「WFS 创建结果拉取」
   (``creation_task``) runs every 3 minutes and calls ``run_operation`` for what is due.
 * Only operations with a 「确认创建」 record (``creation_service.confirmation``) ever reach
@@ -76,7 +78,7 @@ def _store_code(gateway, snapshot) -> str:
 
 TIMEOUT_REASON = (
     f"已每 {POLL_INTERVAL_SECONDS // 60} 分钟查询一次、共 {POLL_MAX_ATTEMPTS} 次，"
-    "仍未在 Walmart 查到这票货件，按失败处理"
+    "Walmart 都明确回复没有这票货件，按失败处理"
 )
 
 
@@ -432,11 +434,15 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
             except Exception:
                 pass  # created anyway; the 3-minute task fills the FC in later
     if mode in ("poll", "check"):
+        # #413 终审 P1-1: only a successful read-back that finds nothing counts as "missing".
+        # A read-back that itself failed (timeout, 429, 5xx, network) proves nothing: it never
+        # counts toward the 10 tries, never fails the ticket and never frees the boxes.
         try:
             found = gateway.reconcile(order, snapshot)
             outcome, payload = ("ok", shipments_of(found)) if found else ("missing", None)
         except Exception as error:
-            outcome, payload = "missing", getattr(error, "code", "WFS_RESULT_UNKNOWN")
+            outcome = "query_error"
+            payload = getattr(error, "code", None) or type(error).__name__
     poll_again = False
     with factory() as session:
         ticket = session.scalar(
@@ -476,6 +482,26 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
                 ticket.result = {**ticket.result, "polling": polling}
                 _event(session, ident, "polled", ticket_id=str(ticket_id), count=polling["count"])
                 poll_again = True
+        elif outcome == "query_error" and mode == "poll":
+            now = datetime.now(UTC)
+            polling = dict(ticket.result["polling"])
+            polling["errors"] = int(polling.get("errors", 0)) + 1
+            polling["last_error"] = str(payload)[:64]
+            polling["last_checked_at"] = now.isoformat()
+            polling["next_at"] = (now + timedelta(seconds=POLL_INTERVAL_SECONDS)).isoformat()
+            ticket.result = {**ticket.result, "polling": polling}
+            ticket.error_code = str(payload)[:64]
+            _event(
+                session,
+                ident,
+                "poll_query_failed",
+                ticket_id=str(ticket_id),
+                errors=polling["errors"],
+                code=str(payload)[:64],
+            )
+            poll_again = True
+        elif outcome == "query_error" and mode == "check" and ticket.state == "UNKNOWN":
+            poll_again = _start_polling(session, ident, ticket, str(payload))
         elif outcome == "missing" and mode == "check" and ticket.state == "UNKNOWN":
             # A pre-polling UNKNOWN ticket joins the regular 3-minute schedule.
             poll_again = _start_polling(session, ident, ticket, payload or "WFS_RESULT_UNKNOWN")

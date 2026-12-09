@@ -29,8 +29,8 @@ from app.modules.pmc_wfs.creation_schemas import (
     RecoverAction,
 )
 from app.modules.pmc_wfs.creation_service import CreationService
-from app.modules.pmc_wfs.creation_task import get_creation_dispatcher
-from app.modules.pmc_wfs.gateway import get_creation_gateway
+from app.modules.pmc_wfs.creation_task import get_creation_dispatcher, task_not_ready
+from app.modules.pmc_wfs.gateway import DisabledGateway, get_creation_gateway
 from app.modules.pmc_wfs.pending import PendingOptions, PendingReader
 from app.modules.pmc_wfs.store_defaults_router import VIEW_PERMISSION as STORE_SETTINGS_VIEW
 from app.modules.pmc_wfs.store_defaults_router import store_scope
@@ -51,7 +51,24 @@ DB = Annotated[Session, Depends(get_db_session)]
 Accounts = Annotated[frozenset[str], Depends(require_source_account_scope)]
 Read = Annotated[Principal, Depends(require_permission(VIEW_PERMISSION))]
 Create = Annotated[Principal, Depends(require_permission(CREATE_PERMISSION))]
-Gateway = Annotated[Any, Depends(get_creation_gateway)]
+
+
+def creation_gateway(
+    session: DB,
+    accounts: Accounts,
+    gateway: Annotated[Any, Depends(get_creation_gateway)],
+):
+    """The switch alone is not enough (#413 终审 P1-2): while the task-center task cannot carry
+    the work for any account in scope, the page shows creation as off, with the reason."""
+    if not gateway.enabled:
+        return gateway
+    reasons = [task_not_ready(session, account) for account in sorted(accounts)]
+    if reasons and all(reasons):
+        return DisabledGateway(f"{reasons[0]}，请联系管理员")
+    return gateway
+
+
+Gateway = Annotated[Any, Depends(creation_gateway)]
 ERRORS = {code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422, 500, 503)}
 PDF_HEADERS = {
     "Content-Disposition": 'attachment; filename="wfs-label.pdf"',

@@ -28,6 +28,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import or_, select
 
+from app.core.api import ApiError
 from app.modules.integration_sync.models import (
     IntegrationInterface,
     IntegrationSyncConfig,
@@ -278,6 +279,34 @@ def interface_and_config(session, account: str):
     return interface, config
 
 
+def task_not_ready(session, account: str) -> str | None:
+    """Why 「确认创建」 must wait for this account, or None when the task can carry it.
+
+    #413 终审 P1-2: confirmed work must never sit in the queue. A confirm queues an immediate
+    run, but when one is already running that request is refused and only the 3-minute
+    schedule picks the work up, so creation is allowed only while the task is registered,
+    switched on *and* its schedule is on."""
+    interface, config = interface_and_config(session, account)
+    if interface is None or config is None:
+        return "任务中心「WFS 创建结果拉取」还没登记"
+    if not interface.outbound_enabled or not config.is_enabled:
+        return "任务中心「WFS 创建结果拉取」已关闭"
+    if not config.schedule_enabled:
+        return "任务中心「WFS 创建结果拉取」每 3 分钟的定时没打开"
+    return None
+
+
+def require_task_ready(session, account: str) -> None:
+    reason = task_not_ready(session, account)
+    if reason:
+        raise ApiError(
+            code="WFS_CREATION_TASK_NOT_READY",
+            status_code=503,
+            message=f"{reason}，请联系管理员；未创建货件，也未占用箱子",
+            details={"reason": "WFS_CREATION_TASK_NOT_READY"},
+        )
+
+
 def bootstrap(session, account: str) -> tuple[str, str]:
     """Register the task for ``account`` (idempotent; existing rows are left as they are).
     The config is enabled (so 「确认创建」 can queue a run at once) but the 3-minute schedule
@@ -328,7 +357,6 @@ def request_run(session, account: str, actor: str, reason: str) -> tuple[UUID | 
     registered (``WFS_CREATION_TASK_NOT_REGISTERED``), switched off
     (``SYNC_CONFIG_DISABLED`` / ``SYNC_INTERFACE_DISABLED``) or the task center refused it
     (its error code, e.g. one already running). The next scheduled run picks the work up."""
-    from app.core.api import ApiError
     from app.modules.integration_sync.schemas import TriggerRequest
     from app.modules.integration_sync.service import IntegrationSyncService
     from app.modules.integration_sync.tasks import TaskDispatchError, dispatch_sync_run

@@ -143,14 +143,24 @@ def factory(engine, monkeypatch):
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
-def _service(session, account, gateway, dispatched, dispatch=None):
+def _service(session, account, gateway, dispatched, dispatch=None, task_check=None):
+    """``task_check`` None skips the task-center readiness check (tests that do not register
+    the task); pass ``creation_task.require_task_ready`` to exercise the real one."""
     reader = PendingReader(session, frozenset({account}), None)
     if dispatch is None:
 
         def dispatch(ident, action):
             dispatched.append(action)
 
-    return CreationService(reader, gateway, dispatch)
+    return CreationService(reader, gateway, dispatch, task_check or (lambda s, a: None))
+
+
+def _register(session, account, schedule=True):
+    """Register the task as the deploy script does; launch turns the 3-minute schedule on."""
+    creation_task.bootstrap(session, account)
+    _interface, config = creation_task.interface_and_config(session, account)
+    config.schedule_enabled = schedule
+    session.commit()
 
 
 def _command(order, box, preview_hash, account, boxes=(2,), key=None):
@@ -171,14 +181,17 @@ def _command(order, box, preview_hash, account, boxes=(2,), key=None):
 def _confirm(factory, gateway, boxes=(2,), dispatch=None, register=False):
     """Seed one packing order (2 boxes, 4 + 6 pcs), preview and confirm; returns ids.
 
-    ``register`` registers the task-center task for the account first (as the deploy script
-    does); ``dispatch`` replaces the recording dispatcher (e.g. the real one)."""
+    ``register`` registers the task-center task for the account first, schedule on, and
+    confirms through the real readiness check; ``dispatch`` replaces the recording dispatcher
+    (e.g. the real one)."""
     dispatched: list[str] = []
     with factory() as s:
         account, order, box, _lines = seed(s)
+        check = None
         if register:
-            creation_task.bootstrap(s, account)
-        svc = _service(s, account, gateway, dispatched, dispatch)
+            _register(s, account)
+            check = creation_task.require_task_ready
+        svc = _service(s, account, gateway, dispatched, dispatch, check)
         allocation = AllocationCommand(
             order_id=order.id,
             expected_version=order.version,
@@ -550,3 +563,99 @@ def test_unregistered_task_records_why_no_run_was_queued(factory, task_center):
             )
         )
         assert event.evidence == {"action": "execute", "code": "WFS_CREATION_TASK_NOT_REGISTERED"}
+
+
+# ----- 终审（#413）：回查失败不算「没有」；任务中心没准备好不让建 -------------------------------
+
+
+def _make_poll_due(factory, ticket_id):
+    with factory() as s:
+        t = s.get(WfsCreationTicket, ticket_id)
+        t.result = {
+            **t.result,
+            "polling": {**t.result["polling"], "next_at": datetime.now(UTC).isoformat()},
+        }
+        s.commit()
+
+
+def test_failed_read_backs_never_count_fail_or_free_the_boxes(factory):
+    errors = [ResultUnknown("WALMART_HTTP_429") for _ in range(POLL_MAX_ATTEMPTS + 2)]
+    gateway = FakeWalmart(
+        create=[ResultUnknown("WALMART_HTTP_504")],
+        reconcile=[None, *errors, shipped(sid="SHIP-LATE", fc="ATL1")],  # first = pre-check
+    )
+    _account, order, _box, op, _ = _confirm(factory, gateway)
+    run_operation(factory, gateway, op.id, "execute")
+    (ticket,) = _tickets(factory, op.id)
+    for _ in range(POLL_MAX_ATTEMPTS + 2):
+        _make_poll_due(factory, ticket.id)
+        run_operation(factory, gateway, op.id, "poll")
+    (ticket,) = _tickets(factory, op.id)
+    polling = ticket.result["polling"]
+    assert ticket.state == "RUNNING", "查询接口出错不能判失败"
+    assert (polling["count"], polling["errors"]) == (0, POLL_MAX_ATTEMPTS + 2)
+    assert polling["last_error"] == "WALMART_HTTP_429"
+    assert _holds(factory, order.id) == 2, "无法确认结果时不能放箱子"
+    # Walmart answers again and the shipment was there all along: no second create.
+    _make_poll_due(factory, ticket.id)
+    run_operation(factory, gateway, op.id, "poll")
+    (ticket,) = _tickets(factory, op.id)
+    assert ticket.state == "SUCCEEDED" and "SHIP-LATE" in ticket.result["shipments"]
+    assert gateway.kinds().count("create") == 1
+    with factory() as s:
+        kinds = list(
+            s.scalars(select(WfsCreationEvent.kind).where(WfsCreationEvent.operation_id == op.id))
+        )
+    assert kinds.count("poll_query_failed") == POLL_MAX_ATTEMPTS + 2
+
+
+def test_confirm_is_refused_until_the_task_schedule_is_on(factory):
+    gateway = FakeWalmart()
+    dispatched: list[str] = []
+    with factory() as s:
+        account, order, box, _lines = seed(s)
+        svc = _service(s, account, gateway, dispatched, task_check=creation_task.require_task_ready)
+        allocation = AllocationCommand(
+            order_id=order.id,
+            expected_version=order.version,
+            expected_box_version=box.version,
+            shipping_boxes=2,
+            shipment_count=1,
+            shipment_boxes=[2],
+        )
+        preview = svc.preview(allocation)
+        for registered in (False, True):  # not registered; registered with the schedule off
+            if registered:
+                _register(s, account, schedule=False)
+            with pytest.raises(ApiError) as caught:
+                svc.confirm(_command(order, box, preview.preview_hash, account, (2,)), "7")
+            assert caught.value.code == "WFS_CREATION_TASK_NOT_READY"
+            assert caught.value.status_code == 503
+        order_id = order.id
+        assert (
+            s.scalar(
+                select(func.count())
+                .select_from(WfsCreation)
+                .where(WfsCreation.order_id == order_id)
+            )
+            == 0
+        )
+    assert _holds(factory, order_id) == 0 and dispatched == []
+    with factory() as s:
+        assert "定时没打开" in (creation_task.task_not_ready(s, account) or "")
+
+
+def test_page_shows_creation_off_until_the_task_is_ready(factory):
+    from app.modules.pmc_wfs.pending_router import creation_gateway
+
+    gateway = FakeWalmart()
+    with factory() as s:
+        account, _order, _box, _lines = seed(s)
+        s.commit()
+        shown = creation_gateway(s, frozenset({account}), gateway)
+        assert not shown.enabled and "还没登记" in shown.reason
+        _register(s, account, schedule=False)
+        shown = creation_gateway(s, frozenset({account}), gateway)
+        assert not shown.enabled and "定时没打开" in shown.reason
+        _register(s, account, schedule=True)
+        assert creation_gateway(s, frozenset({account}), gateway) is gateway

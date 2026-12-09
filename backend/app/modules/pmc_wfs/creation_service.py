@@ -40,6 +40,7 @@ from app.modules.pmc_wfs.creation_schemas import (
     ShipmentRead,
     TicketRead,
 )
+from app.modules.pmc_wfs.creation_task import require_task_ready
 from app.modules.pmc_wfs.holds import domestic_packing_lock_key
 from app.modules.pmc_wfs.store_defaults import resolve_defaults
 
@@ -70,8 +71,10 @@ def _occupied(session, order_ids) -> set[tuple[UUID, int]]:
 class CreationService:
     """``reader`` = ``PendingReader`` (accounts, stores, order / detail in scope)."""
 
-    def __init__(self, reader, gateway, dispatch):
+    def __init__(self, reader, gateway, dispatch, task_check=require_task_ready):
         self.reader, self.s, self.gateway, self.dispatch = reader, reader.session, gateway, dispatch
+        # The task-center task must be able to carry the work before any box is held.
+        self.task_check = task_check
 
     # ----- read -------------------------------------------------------------------------
 
@@ -240,6 +243,7 @@ class CreationService:
             if not snapshot.get("expected_delivery_at"):
                 snapshot["expected_delivery_at"] = default_delivery_at(defaults).isoformat()
             self.gateway.validate(snapshot)  # refused before any hold when switched off
+            self.task_check(self.s, cmd.source_account_ref)
             snapshot["confirmation"] = {
                 "approval_ref": f"confirm:{cmd.idempotency_key}",
                 "by": actor,
@@ -357,6 +361,7 @@ class CreationService:
             if confirmation(op) is None:
                 conflict("WFS_CONFIRMATION_REQUIRED")
             self.gateway.validate(op.snapshot)
+            self.task_check(self.s, op.source_account_ref)
             PackingService(self.s).lock(domestic_packing_lock_key(op.source_account_ref))
             tickets = list(
                 self.s.scalars(
