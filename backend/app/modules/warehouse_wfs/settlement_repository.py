@@ -140,7 +140,7 @@ class WfsSettlementRepository:
         collection_id: UUID | None = None,
     ) -> tuple[SettlementFeeRow, ...]:
         collection = (
-            self.get_verified_collection(
+            self.get_detection_collection(
                 source_account_ref=source_account_ref,
                 store_id=store_id,
                 start_date=start_date,
@@ -257,27 +257,30 @@ class WfsSettlementRepository:
     ) -> WfsSettlementCollection | None:
         # Do not fall back to an older fully verified snapshot when the newest
         # complete fetch identifies an unresolved order for the same window.
-        return self.session.scalar(
-            select(WfsSettlementCollection)
-            .where(
-                WfsSettlementCollection.source_account_ref == source_account_ref,
-                WfsSettlementCollection.store_id == store_id,
-                WfsSettlementCollection.window_start == start_date,
-                WfsSettlementCollection.window_end == end_date,
-                or_(
-                    WfsSettlementCollection.collection_status == "verified",
-                    and_(
-                        WfsSettlementCollection.collection_status == "partial",
-                        WfsSettlementCollection.error_code == V2_ORDER_REVIEW_CODE,
+        return cast(
+            WfsSettlementCollection | None,
+            self.session.scalar(
+                select(WfsSettlementCollection)
+                .where(
+                    WfsSettlementCollection.source_account_ref == source_account_ref,
+                    WfsSettlementCollection.store_id == store_id,
+                    WfsSettlementCollection.window_start == start_date,
+                    WfsSettlementCollection.window_end == end_date,
+                    or_(
+                        WfsSettlementCollection.collection_status == "verified",
+                        and_(
+                            WfsSettlementCollection.collection_status == "partial",
+                            WfsSettlementCollection.error_code == V2_ORDER_REVIEW_CODE,
+                        ),
                     ),
-                ),
-            )
-            .order_by(
-                WfsSettlementCollection.finished_at.desc(),
-                WfsSettlementCollection.created_at.desc(),
-                WfsSettlementCollection.id.desc(),
-            )
-            .limit(1)
+                )
+                .order_by(
+                    WfsSettlementCollection.finished_at.desc(),
+                    WfsSettlementCollection.created_at.desc(),
+                    WfsSettlementCollection.id.desc(),
+                )
+                .limit(1)
+            ),
         )
 
     def create_collection(
