@@ -143,3 +143,30 @@ def test_ignores_unrelated_other_fee_without_order():
     )
     assert result.eligible_for_detection
     assert result.orders[0].actual_fee == Decimal("6.95")
+
+
+def test_mixed_orders_keep_valid_facts_and_review_identity():
+    result = normalize(
+        [
+            row("good-sale", qty=2, order="good"),
+            row("good-fee", txn="其他", fee="-13.90", order="good"),
+            row("missing-fee", txn="其他", fee="-6.95", order="missing", msku="SKU-2"),
+            row("credit-sale", qty=1, order="credit", msku="SKU-3"),
+            row("credit-fee", txn="其他", fee="6.95", order="credit", msku="SKU-3"),
+            row("multi-sale-a", qty=1, order="multi", msku="SKU-4"),
+            row("multi-sale-b", qty=1, order="multi", msku="SKU-4"),
+            row("multi-fee", txn="其他", fee="-6.95", order="multi", msku="SKU-4"),
+        ]
+    )
+    assert len(result.orders) == 1
+    assert result.orders[0].platform_order_no == "good"
+    assert result.orders[0].actual_fee == Decimal("13.90")
+    assert {
+        (review.platform_order_no, review.msku, review.reason)
+        for review in result.order_reviews
+    } == {
+        ("missing", "SKU-2", "missing_sales"),
+        ("credit", "SKU-3", "fee_credit"),
+        ("multi", "SKU-4", "multiple_sales"),
+    }
+    assert not result.eligible_for_detection
