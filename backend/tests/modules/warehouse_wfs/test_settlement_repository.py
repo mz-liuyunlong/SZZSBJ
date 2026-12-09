@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.settlement_repository import (
+    V2_ORDER_REVIEW_CODE,
     WfsSettlementPersistenceError,
     WfsSettlementRepository,
 )
@@ -199,3 +201,92 @@ def test_collection_with_unknown_store_row_cannot_be_verified() -> None:
 
     assert collection.collection_status == "partial"
     assert collection.error_code == "SYNC_WFS_COLLECTION_INCOMPLETE"
+
+
+def test_partial_v2_preserves_facts_but_excludes_affected_msku() -> None:
+    session = MagicMock()
+    repository = WfsSettlementRepository(session)
+    collection = repository.create_collection(
+        run_id=uuid4(),
+        source_account_ref="account-a",
+        store_id="store-a",
+        start_date=date(2026, 10, 1),
+        end_date=date(2026, 10, 17),
+        wfs_scope_status="verified_wfs",
+    )
+    proof = SimpleNamespace(
+        safe_details={
+            "collection_id": str(collection.id),
+            "store_id": collection.store_id,
+            "review_count": 1,
+            "isolated_mskus": ["SKU-B"],
+        }
+    )
+    session.scalar.return_value = 2
+    session.scalars.return_value.all.return_value = [proof]
+    repository.finalize_collection(
+        collection,
+        expected_total=6,
+        captured_count=6,
+        accepted_count=2,
+        business_excluded_count=3,
+        invalid_count=1,
+        missing_store_count=0,
+        duplicate_count=0,
+        missing_identity_count=0,
+        latest_settlement_date=date(2026, 10, 10),
+        allow_v2_order_reviews=True,
+    )
+    assert collection.collection_status == "partial"
+    assert collection.error_code == V2_ORDER_REVIEW_CODE
+    assert collection.verified_count == 2
+    facts = [
+        SimpleNamespace(
+            msku=sku,
+            platform_order_no=sku,
+            sales_num=Decimal("10"),
+            platform_logistics_amount=Decimal("0"),
+            actual_fee_amount=Decimal("69.50"),
+            settlement_date=date(2026, 10, 10),
+            source_line_ref=sku,
+        )
+        for sku in ("SKU-A", "SKU-B")
+    ]
+    session.get.return_value = collection
+    session.scalars.return_value.all.side_effect = [[proof], facts]
+    rows = repository.list_rows(
+        source_account_ref="account-a",
+        store_id="store-a",
+        start_date=date(2026, 10, 1),
+        end_date=date(2026, 10, 17),
+        collection_id=collection.id,
+    )
+    assert [entry.msku for entry in rows] == ["SKU-A"]
+
+
+def test_partial_v2_without_isolation_proof_fails_closed() -> None:
+    session = MagicMock()
+    repository = WfsSettlementRepository(session)
+    collection = repository.create_collection(
+        run_id=uuid4(),
+        source_account_ref="account-a",
+        store_id="store-a",
+        start_date=date(2026, 10, 1),
+        end_date=date(2026, 10, 17),
+    )
+    session.scalar.return_value = 1
+    session.scalars.return_value.all.return_value = []
+    with pytest.raises(WfsSettlementPersistenceError, match="ISOLATION_PROOF_MISSING"):
+        repository.finalize_collection(
+            collection,
+            expected_total=3,
+            captured_count=3,
+            accepted_count=1,
+            business_excluded_count=1,
+            invalid_count=1,
+            missing_store_count=0,
+            duplicate_count=0,
+            missing_identity_count=0,
+            latest_settlement_date=date(2026, 10, 10),
+            allow_v2_order_reviews=True,
+        )
