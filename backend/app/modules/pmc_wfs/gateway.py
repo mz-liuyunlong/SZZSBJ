@@ -30,15 +30,16 @@ class CreationGateway(Protocol):
 class DisabledGateway:
     enabled = False
 
-    def __init__(self, reason: str | None = None) -> None:
+    def __init__(self, reason: str | None = None, code: str = "WFS_EXECUTION_DISABLED") -> None:
         self.reason = reason or MODE_REASONS["off"]
+        self.code = code
 
     def validate(self, snapshot: dict) -> None:
         raise ApiError(
-            code="WFS_EXECUTION_DISABLED",
+            code=self.code,
             status_code=503,
             message=f"{self.reason}；未创建货件，也未占用箱子",
-            details={"reason": "WFS_EXECUTION_DISABLED"},
+            details={"reason": self.code},
         )
 
 

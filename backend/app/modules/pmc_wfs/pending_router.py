@@ -64,7 +64,7 @@ def creation_gateway(
         return gateway
     reasons = [task_not_ready(session, account) for account in sorted(accounts)]
     if reasons and all(reasons):
-        return DisabledGateway(f"{reasons[0]}，请联系管理员")
+        return DisabledGateway(f"{reasons[0]}，请联系管理员", code="WFS_CREATION_TASK_NOT_READY")
     return gateway
 
 

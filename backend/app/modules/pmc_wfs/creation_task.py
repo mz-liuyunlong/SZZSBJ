@@ -293,6 +293,13 @@ def task_not_ready(session, account: str) -> str | None:
         return "任务中心「WFS 创建结果拉取」已关闭"
     if not config.schedule_enabled:
         return "任务中心「WFS 创建结果拉取」每 3 分钟的定时没打开"
+    # A schedule that is on but cannot be parsed never fires (#413 review P3-3).
+    from app.modules.integration_sync.scheduler import next_cron_instant
+
+    try:
+        next_cron_instant(config.schedule_cron or "", _utc_now())
+    except Exception:
+        return "任务中心「WFS 创建结果拉取」的定时时间写得不对，不会触发"
     return None
 
 

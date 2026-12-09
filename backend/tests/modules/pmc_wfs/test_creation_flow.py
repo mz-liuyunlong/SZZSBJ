@@ -657,5 +657,38 @@ def test_page_shows_creation_off_until_the_task_is_ready(factory):
         _register(s, account, schedule=False)
         shown = creation_gateway(s, frozenset({account}), gateway)
         assert not shown.enabled and "定时没打开" in shown.reason
+        with pytest.raises(ApiError) as caught:  # same code as the service check (P3-2)
+            shown.validate({})
+        assert caught.value.code == "WFS_CREATION_TASK_NOT_READY"
         _register(s, account, schedule=True)
         assert creation_gateway(s, frozenset({account}), gateway) is gateway
+        # Schedule on but unparsable: it would never fire, so not ready (P3-3).
+        _interface, config = creation_task.interface_and_config(s, account)
+        config.schedule_cron = "not a cron"
+        s.commit()
+        assert "写得不对" in (creation_task.task_not_ready(s, account) or "")
+        assert not creation_gateway(s, frozenset({account}), gateway).enabled
+
+
+def test_ticket_stuck_inside_create_joins_the_read_back(factory):
+    """P3-1: the worker died inside the create call; the ticket must not stay 提交中 forever."""
+    gateway = FakeWalmart(reconcile=[ResultUnknown("WALMART_HTTP_503")])
+    _account, order, _box, op, _ = _confirm(factory, gateway)
+    (ticket,) = _tickets(factory, op.id)
+    with factory() as s:  # what a run that died after claiming the ticket leaves behind
+        t = s.get(WfsCreationTicket, ticket.id)
+        t.state = "RUNNING"
+        t.inbound_order_id = f"PMC-{STORE_CODE}-20261209-99"
+        t.result = {
+            **t.result,
+            "submissions": 1,
+            "attempt": str(uuid4()),
+            "started_at": (datetime.now(UTC) - timedelta(minutes=11)).isoformat(),
+        }
+        s.commit()
+    assert creation_task.due_actions(_tickets(factory, op.id), datetime.now(UTC)) == ["reconcile"]
+    run_operation(factory, gateway, op.id, "reconcile")
+    (ticket,) = _tickets(factory, op.id)
+    assert ticket.state == "RUNNING" and ticket.result["polling"]["count"] == 0
+    assert _holds(factory, order.id) == 2
+    assert "create" not in gateway.kinds()

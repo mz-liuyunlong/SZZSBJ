@@ -500,11 +500,21 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
                 code=str(payload)[:64],
             )
             poll_again = True
-        elif outcome == "query_error" and mode == "check" and ticket.state == "UNKNOWN":
-            poll_again = _start_polling(session, ident, ticket, str(payload))
-        elif outcome == "missing" and mode == "check" and ticket.state == "UNKNOWN":
-            # A pre-polling UNKNOWN ticket joins the regular 3-minute schedule.
-            poll_again = _start_polling(session, ident, ticket, payload or "WFS_RESULT_UNKNOWN")
+        elif (
+            outcome in ("missing", "query_error")
+            and mode == "check"
+            and (
+                ticket.state == "UNKNOWN"
+                # A worker died inside the create call (RUNNING, never polled, > 10 min):
+                # it may have been sent, so it joins the same read-back (#413 review P3-1).
+                or (ticket.state == "RUNNING" and not ticket.result.get("polling"))
+            )
+        ):
+            # Joins the regular 3-minute schedule: 10 clear "not found" fail it, read-back
+            # errors never count.
+            poll_again = _start_polling(
+                session, ident, ticket, str(payload) if payload else "WFS_RESULT_UNKNOWN"
+            )
         session.commit()
         succeeded = ticket.state == "SUCCEEDED"
     if succeeded:
