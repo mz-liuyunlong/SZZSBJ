@@ -45,7 +45,7 @@ def _rows(attested):
     return rows
 
 
-def test_verified_financial_grade_and_no_proof():
+def test_verified_financial_grade_does_not_require_extra_proof():
     rows = _rows(True)
     totals = {row.business_date_la: Decimal("100") for row in rows}
     kwargs = dict(
@@ -55,7 +55,7 @@ def test_verified_financial_grade_and_no_proof():
     assert result.grade == "A"
     assert result.valid_short == 7 and result.valid_medium == 14
     result = verified_financial_result(_rows(False), **kwargs)
-    assert result.grade == "待评级" and result.valid_medium == 0
+    assert result.grade == "A" and result.valid_medium == 14
     assert verified_financial_result(rows + [rows[0]], **kwargs) is None
     kwargs["all_stores_ad_totals"] = {}
     assert verified_financial_result(rows, **kwargs).grade == "待评级"
@@ -166,7 +166,7 @@ def test_current_preview_normal_listing_without_archive_event_can_be_verified(mo
         lifecycle_status="稳定期",
         product_grade="B",
     )
-    rows = _rows(True)
+    rows = _rows(False)
     totals = {row.business_date_la: Decimal("100") for row in rows}
     monkeypatch.setattr(preview_module, "_all_stores_day_ad_spend_totals", lambda *_: totals)
     monkeypatch.setattr(

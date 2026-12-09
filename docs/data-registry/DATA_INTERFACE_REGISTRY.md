@@ -384,6 +384,12 @@ The new server ProductList flow remains `approved_for_implementation`, not imple
 It is limited to the 2026-09-13 Source Decision; no real `batchGetProductInfo`, other provider call,
 automatic schedule, legacy MySQL/`raw_lingxing_api` write, frontend change or RAW artifact commit is approved.
 
+## Listing 生命周期边界与发布前核查（后续候选）
+
+- 生命周期现有 Item 日库存、销量与成功监控事实读取窗口按已生效断货/修复规则及实际历史进入时间延长；28 天趋势及 30 天有效日统计口径不变。断货恢复重放已有记录，修复期间新增异常同样接受验收，短期补货后恢复原修复期不重置累计有效日；缺失数据不补零、不猜测阶段。
+- `backend/scripts/listing_release_preflight.sql` 由 `app.modules.listing_rule_config.release_preflight` 在只读事务内执行，使用正式任务共用的周期解析器返回的规则版本、配置及 LA 截止日；读取现有规则、Listing、每日销售与任务治理记录，统计每日销售字段及有效日覆盖，不要求或生成额外凭证，不读取上游报表，不调用外部接口、不修改财务广告上游或业务表。
+- 验收及注册步骤见 `docs/sop/listing-auto-release-acceptance.md`；与 #411 配套，真实数据及 CI 尚需验收，不在此 PR 操作生产。
+
 ## Notification / Webhook Registry
 
 | Notification ID | Provider | Purpose | Source Event | Secret Ref | Recipient Scope | Dedup / Cooldown | Permission Key | Owner | Status | PRP | PR | Notes |
@@ -648,6 +654,6 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 业务规则配置时间为唯一时钟，默认北京时间 22:30。初次部署注册默认启用并排队首轮全量任务；再次注册不会重置管理员的暂停决策。
 - 先生命周期、后等级；同日、同 LA 截止日及同规则版本，严格检查生命周期结束时间。已发布快照不可因重试被删除。
 - 五项 Listing 环境配置默认 true，显式 false 仍为停用覆盖。现有两个独立 Beat 入口不再定时投递；不调整其他任务队列。
-- 仍依赖财务及广告完整性契约，不从普通同步成功状态或数字 0 生成可信凭证。缺证据的等级不写入，任务中心记录待处理数量和原因。
-- 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，只能在正式部署及真实来源凭证验收通过后执行。当前补丁不执行该命令。
-- 本候选尚未实现上游真实凭证生产链路，不属于生产可部署状态。
+- 评级仅使用每日销售的有效日数据，不再要求额外闭合凭证；缺失、重复、异常金额、成本或有效天数不足时阻止发布，任务中心记录原因。
+- 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，正式部署及每日销售真实数据验收后执行；本 PR 不操作生产。
+- 生产数据覆盖、CI 和任务注册尚需实际验收；不新增上游凭证生产链路。
