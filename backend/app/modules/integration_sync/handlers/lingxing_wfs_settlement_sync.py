@@ -26,6 +26,7 @@ from app.modules.integration_sync.models import (
     IntegrationInterface,
     IntegrationSyncConfig,
     IntegrationSyncRun,
+    IntegrationSyncRunEvent,
     IntegrationSyncRunWorkItem,
     RawRetentionPolicy,
     utc_now,
@@ -160,6 +161,7 @@ class LingxingWfsSettlementSyncHandler:
         failed = 0
         cases = 0
         isolated = 0
+        detection_failed = 0
         with client_context as client:
             for store in stores:
                 collection_repository = WfsSettlementRepository(self.session)
@@ -211,10 +213,38 @@ class LingxingWfsSettlementSyncHandler:
                         WfsSettlementCollection,
                         collection.id,
                     )
-                    if (
-                        persisted_collection is not None
-                        and persisted_collection.collection_status != "verified"
-                    ):
+                    # A detection failure must not invalidate a committed fee snapshot.
+                    # Validate the immutable isolation proof before preserving partial data.
+                    published = False
+                    if persisted_collection is not None:
+                        if persisted_collection.collection_status == "verified":
+                            published = True
+                        elif (
+                            persisted_collection.collection_status == "partial"
+                            and persisted_collection.error_code == V2_ORDER_REVIEW_CODE
+                        ):
+                            try:
+                                collection_repository.isolated_skus(persisted_collection)
+                                published = True
+                            except ValueError:
+                                pass
+                    if published:
+                        detection_failed += 1
+                        self.repository.add_event(
+                            IntegrationSyncRunEvent(
+                                run_id=run.id,
+                                sequence_no=self.repository.next_event_sequence(run.id),
+                                event_type="wfs_detection_failed",
+                                message_code=code,
+                                safe_details={
+                                    "store_id": store.store_id,
+                                    "collection_id": str(collection.id),
+                                },
+                                occurred_at=utc_now(),
+                                actor_ref="worker",
+                            )
+                        )
+                    elif persisted_collection is not None:
                         collection_repository.fail_collection(persisted_collection, code)
                     self._terminalize_store_work_items(run, store.store_id, code)
                     self.session.commit()
@@ -222,11 +252,17 @@ class LingxingWfsSettlementSyncHandler:
 
         # A partially collected run is not complete evidence and must not be
         # persisted as successful even when another store finished normally.
-        run.status = "succeeded" if completed and not failed and not isolated else "failed"
+        run.status = (
+            "succeeded" if completed and not failed and not isolated and not detection_failed
+            else "failed"
+        )
         run.finished_at = utc_now()
         if failed and completed:
             run.error_code = "SYNC_WFS_STORE_PARTIAL"
             run.error_message = "部分店铺的 WFS 结算采集未完成"
+        elif detection_failed:
+            run.error_code = "SYNC_WFS_DETECTION_FAILED"
+            run.error_message = "WFS 费用已入库，后续检测失败"
         elif isolated:
             run.error_code = V2_ORDER_REVIEW_CODE
             run.error_message = "部分 WFS 订单待核对，正常费用已入库"
@@ -238,7 +274,7 @@ class LingxingWfsSettlementSyncHandler:
             run_id=run.id,
             status=(
                 "completed"
-                if completed and not failed and not isolated
+                if completed and not failed and not isolated and not detection_failed
                 else "completed_with_warnings"
                 if completed
                 else "failed"
