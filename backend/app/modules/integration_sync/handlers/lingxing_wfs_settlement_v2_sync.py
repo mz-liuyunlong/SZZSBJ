@@ -27,14 +27,23 @@ from app.modules.integration_sync.models import (
     ApiRawRequestRef,
     DataLineage,
     IntegrationSyncRun,
+    IntegrationSyncRunEvent,
     RawRetentionPolicy,
     utc_now,
 )
 from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_V2_SPEC
+from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.models import WalmartWfsFeeActualFact, WfsSettlementCollection
-from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository
-from app.modules.warehouse_wfs.settlement_v2 import normalize_v2_collection
+from app.modules.warehouse_wfs.settlement_repository import (
+    V2_ORDER_REVIEW_CODE,
+    V2_ORDER_REVIEW_EVENT,
+    WfsSettlementRepository,
+)
+from app.modules.warehouse_wfs.settlement_v2 import (
+    WfsV2OrderReview,
+    normalize_v2_collection,
+)
 
 PRIOR_LOOKBACK_DAYS = 60
 ORDER_BATCH_SIZE = 10
@@ -206,8 +215,9 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
         )
         prior_start = start_date - timedelta(days=PRIOR_LOOKBACK_DAYS)
         missing_orders = sorted({key[1] for key in result.missing_sales_keys})
-        if len(missing_orders) > MAX_PRIOR_ORDER_LOOKUPS:
-            raise WfsSettlementSyncError("SYNC_WFS_V2_LOOKUP_LIMIT")
+        # Bound automatic historical lookups without discarding other orders.
+        # Remaining missing sales are explicitly isolated and can be retried.
+        missing_orders = missing_orders[:MAX_PRIOR_ORDER_LOOKUPS]
         if missing_orders:
             prior_rows = []
             for offset in range(0, len(missing_orders), ORDER_BATCH_SIZE):
@@ -228,18 +238,37 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                 prior_window_start=prior_start,
             )
 
-        # Do not publish a partially attributable fee population as verified.
-        if (
-            result.missing_sales_count
-            or result.multiple_sales_count
-            or result.credit_review_count
-            or result.boundary_review_count
-        ):
-            raise WfsSettlementSyncError("SYNC_WFS_V2_ORDER_REVIEW_REQUIRED")
+        reviews = list(result.order_reviews)
+        # Pre-resolve identity for all orders in bounded batches. A missing or
+        # ambiguous Listing is an order review, not a store-wide DB failure.
+        listing_counts: dict[str, int] = {}
+        mskus = sorted({order.msku for order in result.orders})
+        for offset in range(0, len(mskus), 500):
+            for msku, _item_id in self.session.execute(
+                select(WalmartListingDimension.msku, WalmartListingDimension.item_id).where(
+                    WalmartListingDimension.source_account_ref == run.source_account_ref,
+                    WalmartListingDimension.store_id == store_id,
+                    WalmartListingDimension.msku.in_(mskus[offset : offset + 500]),
+                )
+            ).all():
+                listing_counts[msku] = listing_counts.get(msku, 0) + 1
+            self.heartbeat()
 
         repository = WfsSettlementRepository(self.session)
         facts = []
         for order in result.orders:
+            if listing_counts.get(order.msku, 0) != 1:
+                reviews.append(
+                    WfsV2OrderReview(
+                        store_id=store_id,
+                        platform_order_no=order.platform_order_no,
+                        msku=order.msku,
+                        reason="listing_identity_unresolved",
+                        fee_source_ids=order.fee_source_ids,
+                        settlement_date=order.settlement_date,
+                    )
+                )
+                continue
             # Snapshot identity keeps previously verified overlapping windows
             # readable, without moving their facts into the newest collection.
             source_hash = hashlib.sha256(
@@ -307,20 +336,65 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                     )
                 )
 
-        # V2 collection count convention: one normalized fact per matched
-        # order/MSKU; remaining in-window source rows are not fact rows.
-        # Raw page totals and prior-window reads remain independently auditable.
+        # Keep a durable order-level exception plus an immutable snapshot
+        # isolation manifest. Retry uses a fresh provider collection, and the
+        # detection reader never depends on mutable exception status.
+        for review in reviews:
+            subject = hashlib.sha256(
+                json.dumps(
+                    [review.store_id, review.platform_order_no, review.msku],
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            self.repository.record_business_anomaly(
+                run_id=run.id,
+                account=run.source_account_ref,
+                interface_key=run.interface_key,
+                business_date=review.settlement_date,
+                error_code=V2_ORDER_REVIEW_CODE,
+                subject_key=subject,
+                store_id=review.store_id,
+                msku=review.msku,
+                platform_order_no=review.platform_order_no,
+                details={
+                    "reason": review.reason,
+                    "fee_source_ids": list(review.fee_source_ids),
+                    "collection_id": str(collection.id),
+                },
+            )
+
+        if reviews:
+            self.repository.add_event(
+                IntegrationSyncRunEvent(
+                    run_id=run.id,
+                    sequence_no=self.repository.next_event_sequence(run.id),
+                    event_type=V2_ORDER_REVIEW_EVENT,
+                    message_code=V2_ORDER_REVIEW_CODE,
+                    safe_details={
+                        "collection_id": str(collection.id),
+                        "store_id": store_id,
+                        "review_count": len(reviews),
+                        "isolated_mskus": sorted({review.msku for review in reviews}),
+                    },
+                    occurred_at=utc_now(),
+                    actor_ref="worker",
+                )
+            )
+
+        # Count one normalized fact or one isolated fee-order per raw
+        # population; remaining source rows are not facts.
         repository.finalize_collection(
             collection,
             expected_total=len(rows),
             captured_count=len(rows),
             accepted_count=len(facts),
-            business_excluded_count=len(rows) - len(facts),
-            invalid_count=0,
+            business_excluded_count=len(rows) - len(facts) - len(reviews),
+            invalid_count=len(reviews),
             missing_store_count=0,
             duplicate_count=0,
             missing_identity_count=0,
             latest_settlement_date=max((order.settlement_date for order, _ in facts), default=None),
+            allow_v2_order_reviews=bool(reviews),
         )
         run.records_written += len(facts)
         self.session.commit()
