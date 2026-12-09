@@ -253,7 +253,8 @@ class LingxingWfsSettlementSyncHandler:
         # A partially collected run is not complete evidence and must not be
         # persisted as successful even when another store finished normally.
         run.status = (
-            "succeeded" if completed and not failed and not isolated and not detection_failed
+            "succeeded"
+            if completed and not failed and not isolated and not detection_failed
             else "failed"
         )
         run.finished_at = utc_now()
