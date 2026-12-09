@@ -57,6 +57,7 @@ from app.modules.integration_sync.walmart_bill_catalog import (
     WALMART_BILL_ROLLING_DAYS,
     WALMART_BILL_SYNC_SPEC,
 )
+from app.modules.settlement_profit.order_review.calc_inputs import BILL_CALC_COLUMNS
 from app.modules.walmart_bills.models import WalmartBillLine
 from app.modules.walmart_bills.parsing import (
     BillRowError,
@@ -114,6 +115,11 @@ class WalmartBillSyncResult:
     periods_refreshed: int
     # 本次同步成功的店铺：执行层只对这些店触发订单审核重算（#373 复审 P3-5）
     succeeded_store_ids: tuple[str, ...] = ()
+    # 成功的店里，对订单审核计算来说明细真的变了的 (店铺, reportKey)：新出现、消失、
+    # 消失后又出现、计算读的列变了（重算修复 P0-01）。执行层只重算这些期，不再整店全量。
+    changed_periods: tuple[tuple[str, str], ...] = ()
+    # 和各店明细一起提交进重算队列的期数（评审 P1-1）；执行层据此踢任务
+    enqueued: int = 0
 
 
 class _LeaseLost(Exception):  # noqa: N818 - 内部信号，不对外
@@ -193,6 +199,7 @@ class _Segment:
     first_posted: dict[str, date] = field(default_factory=dict)  # reportKey -> 最早交易日期
     keys: set[str] = field(default_factory=set)
     report_dates: dict[str, date] = field(default_factory=dict)  # reportKey -> 账单日
+    changed: set[str] = field(default_factory=set)  # 对计算来说明细真的变了的 reportKey
 
 
 def walmart_bill_response_succeeded(
@@ -271,6 +278,9 @@ class LingxingWalmartBillSyncHandler:
         self._now = now
         self._failure: _Failure | None = None
         self._in_store = False
+        self._changed: set[tuple[str, str]] = set()
+        self._store_changed: set[str] = set()
+        self._enqueued = 0
 
     # ------------------------------------------------------------------ 入口
 
@@ -332,6 +342,8 @@ class LingxingWalmartBillSyncHandler:
             stores_failed=failed,
             periods_refreshed=periods,
             succeeded_store_ids=tuple(succeeded),
+            changed_periods=tuple(sorted(self._changed)),
+            enqueued=self._enqueued,
         )
 
     def _client_context(self) -> AbstractContextManager[WalmartBillPageClient]:
@@ -396,6 +408,7 @@ class LingxingWalmartBillSyncHandler:
         self._failure = None
         savepoint = self.session.begin_nested()
         self._in_store = True
+        self._store_changed = set()
         try:
             keys = self._sync_store(
                 run,
@@ -414,9 +427,22 @@ class LingxingWalmartBillSyncHandler:
                 store_names=names,
                 run_id=run.id,
             )
+            # 评审 P1-1：明细真的变了的期在这家店的保存点里写进重算队列，和明细一起提交；整店
+            # 回滚时一起撤掉，下次同步还会判出变化
+            from app.modules.settlement_profit.tasks import enqueue_changed_bill_periods
+
+            enqueued = enqueue_changed_bill_periods(
+                self.session,
+                store_id=store_id,
+                period_keys=self._store_changed,
+                reason="walmart_bill_sync",
+            )
             self._in_store = False
             savepoint.commit()
             self.session.commit()
+            self._enqueued += enqueued
+            # 整店成功才算数；失败整店回滚，这个店的变化和入队一起撤掉
+            self._changed |= {(store_id, key) for key in self._store_changed}
             return written
         except _LeaseLost as lost:
             self._in_store = False
@@ -474,6 +500,7 @@ class LingxingWalmartBillSyncHandler:
                 max_pages=max_pages,
             )
             touched |= segment.keys
+            self._store_changed |= segment.changed
             for key, posted in segment.first_posted.items():
                 first_posted[key] = min(posted, first_posted.get(key, posted))
 
@@ -498,6 +525,7 @@ class LingxingWalmartBillSyncHandler:
                 max_pages=max_pages,
             )
             touched |= segment.keys
+            self._store_changed |= segment.changed
             # 往前补到的段里新冒出来的账单，账单日落在本次窗口 [start, end] 里的也要接着追
             # （2026-11-11：回填从 10-01 起，10-06 那期是在往前补的段里才出现的，只追原来那批
             # 会停在 8 月 31 日，漏掉 8 月中旬的退款 / 扣费）。账单日在窗口之前或之后的不追，
@@ -612,6 +640,7 @@ class LingxingWalmartBillSyncHandler:
                 posted = line["posted_date"]
                 segment.first_posted[key] = min(posted, segment.first_posted.get(key, posted))
                 segment.report_dates[key] = line["report_date"]
+            segment.changed |= self._changed_report_keys(run, store_id, parsed)
             written = self._upsert(run, raw_ref, parsed)
             run.records_seen += len(page.rows)
             run.records_written += written
@@ -624,7 +653,9 @@ class LingxingWalmartBillSyncHandler:
         if expected == 0 and self._has_valid_lines(run, store_id, start, end):
             # 领星这段一条都没给、库里却有：多半是领星那边临时出问题，不能当成「全被删了」。
             self._fail(failure, "SYNC_WALMART_BILL_EMPTY_UNEXPECTED")
-        segment.keys |= self._mark_missing(run, store_id, start, end, started_at)
+        missing = self._mark_missing(run, store_id, start, end, started_at)
+        segment.keys |= missing
+        segment.changed |= missing
         return segment
 
     def _fail(self, failure: _Failure, code: str, cause: BaseException | None = None) -> None:
@@ -734,6 +765,36 @@ class LingxingWalmartBillSyncHandler:
             )
         )
         return len(values)
+
+    def _changed_report_keys(
+        self, run: IntegrationSyncRun, store_id: str, lines: list[dict[str, object]]
+    ) -> set[str]:
+        """这一页里对订单审核计算来说真的变了的明细所在的期（重算修复 P0-01，只读，写库照旧）。
+
+        新出现的、消失后又出现的、计算读的列（BILL_CALC_COLUMNS）有一项不同的都算；明细换了期的，
+        新旧两期都算。row_hash、extra_fields 等计算不读的字段变了不算。
+        """
+        if not lines:
+            return set()
+        bill = WalmartBillLine
+        columns = [getattr(bill, name) for name in BILL_CALC_COLUMNS]
+        rows = self.session.execute(
+            select(bill.line_key, bill.missing_since, *columns).where(
+                bill.source_account_ref == run.source_account_ref,
+                bill.store_id == store_id,
+                bill.line_key.in_([line["line_key"] for line in lines]),
+            )
+        ).all()
+        existing = {row.line_key: row for row in rows}
+        changed: set[str] = set()
+        for line in lines:
+            old = existing.get(line["line_key"])
+            if old is not None and old.missing_since is None:
+                if all(getattr(old, name) == line.get(name) for name in BILL_CALC_COLUMNS):
+                    continue
+                changed.add(old.report_key)
+            changed.add(str(line["report_key"]))
+        return changed
 
     def _mark_missing(
         self,
@@ -891,6 +952,7 @@ def _merge(first: _Segment, second: _Segment) -> _Segment:
         first_posted=dict(first.first_posted),
         keys=first.keys | second.keys,
         report_dates={**first.report_dates, **second.report_dates},
+        changed=first.changed | second.changed,
     )
     for key, posted in second.first_posted.items():
         merged.first_posted[key] = min(posted, merged.first_posted.get(key, posted))

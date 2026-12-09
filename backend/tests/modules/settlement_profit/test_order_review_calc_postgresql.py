@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -35,11 +36,16 @@ from app.modules.settlement_profit.order_review import calc as calc_module
 from app.modules.settlement_profit.order_review.calc import (
     DbLookups,
     OrderReviewCalculator,
+    load_bill_rows,
     load_settings,
     load_store_listings,
     periods_for_recalc,
 )
-from app.modules.settlement_profit.order_review.rules import FlowSegment
+from app.modules.settlement_profit.order_review.rules import (
+    FlowSegment,
+    compute_line,
+    group_order_rows,
+)
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 
 NOW = datetime(2026, 11, 20, 2, 0, tzinfo=UTC)
@@ -401,7 +407,8 @@ def test_owner_comes_from_product_info_by_local_sku(
     seed_all(session)
     OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
     line = current_lines(session)[0]
-    assert calls == [(ACCOUNT, LOCAL_SKU)]
+    # 算的时候取一次、输入摘要再读一次（P0-03），都只按这个账号 + 本地 SKU 取
+    assert set(calls) == {(ACCOUNT, LOCAL_SKU)}
     assert line.owner_id == "owner-product"  # 优先于 Listing 业务填写的 owner-a
 
 
@@ -560,20 +567,29 @@ def test_closed_month_is_skipped(session: Session) -> None:
     )
 
 
-def test_refund_in_later_period_reverses_the_original_line(session: Session) -> None:
-    seed_all(session)
-    later = "2026-11-17"
-    seed_period(session, report_key=later, report_date=date(2026, 11, 17))
+LATER = "2026-11-17"
+LATER_REPORT = date(2026, 11, 17)
+
+
+def seed_refund_period(session: Session) -> str:
+    """后一期退货退款，冲回 PERIOD 里的原行。"""
+    seed_period(session, report_key=LATER, report_date=LATER_REPORT)
     seed_bill(
         session,
         [
             ("Refund", "Return Refund", "Product Price", "-20.00", 1),
             ("Refund", "Return Refund", "Commission on Product", "3.00", 1),
         ],
-        report_key=later,
-        report_date=date(2026, 11, 17),
+        report_key=LATER,
+        report_date=LATER_REPORT,
     )
     session.flush()
+    return LATER
+
+
+def test_refund_in_later_period_reverses_the_original_line(session: Session) -> None:
+    seed_all(session)
+    later = seed_refund_period(session)
     calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
     calculator.recalc_period(STORE, PERIOD)
     calculator.recalc_period(STORE, later)
@@ -603,6 +619,7 @@ def test_flow_lookup_only_takes_outbound_rows() -> None:
     lookups.session = Capture()  # type: ignore[assignment]
     lookups.account = ACCOUNT
     lookups.store_id = STORE
+    lookups._flows_by_order = None  # 没预载：走逐条查的 SQL（重算修复 P0-07 前的路径）
     assert ORIGINAL_FLOW_SEGMENTS(lookups, [ORDER], GTIN) == []
     assert captured and "ods_lingxing_wfs_cost_valuation_flow.quantity < " in captured[0]
     assert "is_current IS true" in captured[0]
@@ -661,3 +678,235 @@ def test_periods_for_recalc_defaults_to_october_onwards(session: Session) -> Non
         )
         == 2
     )
+
+
+# --------------------------------------------------------------- 重算修复 P0-03 / P0-07
+
+
+def seed_outbound_and_entry(session: Session) -> None:
+    session.add(
+        FinWmsOutboundOrder(
+            source_account_ref=ACCOUNT,
+            store_id=STORE,
+            outbound_order_no="WO9",
+            platform_order_no=ORDER,
+            order_status="已出库",
+            logistics_fee=Decimal("2.00"),
+            currency_code="USD",
+            outbound_at=datetime(2026, 10, 3, tzinfo=UTC),
+            items=[{"seller_sku": MSKU, "count": 1, "apportion_freight": "2.00"}],
+            synced_at=NOW,
+            row_hash="9" * 64,
+            raw_row={},
+        )
+    )
+    session.add(
+        SettlementCostEntry(
+            store_id=STORE,
+            msku=MSKU,
+            scope_ref=f"shipping:{CODE}",
+            shipping_list_code=CODE,
+            purchase_cny=Decimal("3.10"),
+            head_cny=Decimal("3.40"),
+            entry_kind="override",
+            reason="合成",
+            prefilled={},
+            status="pending_first",
+            idempotency_key=f"syn-{CODE}",
+            actor_id="tester",
+            actor_role="finance",
+        )
+    )
+    session.flush()
+
+
+def period_lookups(
+    session: Session, *, preload: bool, period_key: str = PERIOD, report_date: date = REPORT
+) -> tuple[DbLookups, list[Any], Any]:
+    rows = load_bill_rows(
+        session, source_account_ref=ACCOUNT, store_id=STORE, period_key=period_key
+    )
+    groups = group_order_rows(rows)
+    lookups = DbLookups(
+        session,
+        source_account_ref=ACCOUNT,
+        store_id=STORE,
+        period_key=period_key,
+        report_date=report_date,
+        listings=load_store_listings(session, source_account_ref=ACCOUNT, store_id=STORE),
+    )
+    if preload:
+        lookups.preload(n for g in groups for n in (g.order_no, g.purchase_order_no) if n)
+        lookups.preload_originals(groups)
+    return lookups, groups, rows
+
+
+def test_preloaded_lookups_give_the_same_lines_without_per_row_queries(session: Session) -> None:
+    """P0-07：批量预载后算出的每行 content_hash 和逐条查完全一样；算的时候不再逐条回库查
+    发货单 / 出库单 / 成本录入（旧的逐条查询路径保留做对照）。"""
+    seed_all(session)
+    seed_outbound_and_entry(session)
+    settings = load_settings(session, bill_month=REPORT)
+    old, groups, _ = period_lookups(session, preload=False)
+    expected = [
+        compute_line(g, store_id=STORE, lookups=old, settings=settings).content_hash for g in groups
+    ]
+    new, groups, _ = period_lookups(session, preload=True)
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        actual = [
+            compute_line(g, store_id=STORE, lookups=new, settings=settings).content_hash
+            for g in groups
+        ]
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    assert actual == expected and actual
+    per_row = [
+        s
+        for s in statements
+        if any(t in s for t in ("fin_shipping", "fin_wms_outbound", "settlement_cost_entries"))
+    ]
+    assert per_row == []
+
+
+def test_input_fingerprint_follows_calc_inputs_only(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-03：输入摘要只随计算读的输入变——流水 row_hash 变了不变；发货单单价、CALC_VERSION
+    变了就变。"""
+    seed_all(session)
+    settings = load_settings(session, bill_month=REPORT)
+
+    def fingerprint() -> str:
+        lookups, groups, rows = period_lookups(session, preload=True)
+        return lookups.fingerprint(
+            rows=rows, groups=groups, settings=settings, bill_month=date(2026, 11, 1)
+        )
+
+    first = fingerprint()
+    assert fingerprint() == first
+    FLOWS[ORDER] = [replace(flow(), row_hash="b" * 64)]
+    assert fingerprint() == first
+    detail = session.scalars(select(FinShippingDetailItem)).one()
+    detail.purchase_price = Decimal("3.01")
+    session.flush()
+    second = fingerprint()
+    assert second != first
+    monkeypatch.setattr(calc_module, "CALC_VERSION", "test-bump")
+    assert fingerprint() != second
+
+
+def test_preloaded_refund_original_matches_per_row_lookup(session: Session) -> None:
+    """P0-07 补：退款行的原行也一次取齐，算出的每行和逐条查一样；算的时候不再查订单结果行。"""
+    seed_all(session)
+    later = seed_refund_period(session)
+    OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
+    settings = load_settings(session, bill_month=LATER_REPORT)
+    old, groups, _ = period_lookups(
+        session, preload=False, period_key=later, report_date=LATER_REPORT
+    )
+    expected = [
+        compute_line(g, store_id=STORE, lookups=old, settings=settings).content_hash for g in groups
+    ]
+    new, groups, _ = period_lookups(
+        session, preload=True, period_key=later, report_date=LATER_REPORT
+    )
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        actual = [
+            compute_line(g, store_id=STORE, lookups=new, settings=settings).content_hash
+            for g in groups
+        ]
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    assert actual == expected and actual
+    assert any(v is not None for v in new._originals.values())
+    assert [s for s in statements if "settlement_order_lines" in s] == []
+
+
+@pytest.mark.parametrize(
+    "change", ["settings", "fx", "cost_entry", "listing_owner", "refund_original"]
+)
+def test_input_fingerprint_changes_with_each_calc_input(session: Session, change: str) -> None:
+    """评审 P3-4：设置、汇率、本店成本录入、Listing 负责人、退款原行，各改一项摘要都必须变
+    （防以后有人从摘要里漏掉某项输入）。"""
+    seed_all(session)
+    later = seed_refund_period(session)
+    settings = load_settings(session, bill_month=REPORT)
+
+    def fingerprints(current: Any = settings) -> tuple[str, str]:
+        out = []
+        for key, report_date in ((PERIOD, REPORT), (later, LATER_REPORT)):
+            lookups, groups, rows = period_lookups(
+                session, preload=True, period_key=key, report_date=report_date
+            )
+            out.append(
+                lookups.fingerprint(
+                    rows=rows, groups=groups, settings=current, bill_month=date(2026, 11, 1)
+                )
+            )
+        return out[0], out[1]
+
+    before = fingerprints()
+    assert fingerprints() == before
+    current = settings
+    if change == "settings":
+        current = replace(settings, wfs_carrier_provider_ids=frozenset({"syn-other-carrier"}))
+    elif change == "fx":
+        session.scalars(select(LingxingFxRate)).one().my_rate = Decimal("7.3")
+    elif change == "cost_entry":
+        session.add(
+            SettlementCostEntry(
+                store_id=STORE,
+                msku=MSKU,
+                scope_ref=f"shipping:{CODE}",
+                shipping_list_code=CODE,
+                purchase_cny=Decimal("3.10"),
+                head_cny=Decimal("3.40"),
+                entry_kind="override",
+                reason="合成",
+                prefilled={},
+                status="pending_first",
+                idempotency_key=f"syn-fp-{CODE}",
+                actor_id="tester",
+                actor_role="finance",
+            )
+        )
+    elif change == "listing_owner":
+        session.scalars(select(ListingManagementCurrentMart)).one().owner_ref = "owner-b"
+    else:
+        OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
+    session.flush()
+    after = fingerprints(current)
+    # 退款原行只影响退款那一期；其余几项两期都读
+    changed = [a != b for a, b in zip(before, after, strict=True)]
+    assert changed == ([False, True] if change == "refund_original" else [True, True])
+
+
+def test_unchanged_input_skips_the_period_and_writes_nothing(session: Session) -> None:
+    """P0-03：上次的输入摘要相同 → 返回 unchanged，不出新版本；不给摘要（页面手动重算）照常算。"""
+    seed_all(session)
+    calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
+    first = calculator.recalc_period(STORE, PERIOD)
+    assert first.status == "calculated" and first.fingerprint
+    version = first.calc_version
+    again = calculator.recalc_period(STORE, PERIOD, skip_if_fingerprint=first.fingerprint)
+    assert (again.status, again.fingerprint, again.lines_new_version) == (
+        "unchanged",
+        first.fingerprint,
+        0,
+    )
+    forced = calculator.recalc_period(STORE, PERIOD)
+    assert forced.status == "calculated" and forced.calc_version == version
