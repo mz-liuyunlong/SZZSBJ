@@ -24,7 +24,6 @@ from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
-
 from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
 
@@ -123,14 +122,12 @@ class WfsSettlementRepository:
                     )
                 )
 
-        accepted = {
-            (order.platform_order_no, order.msku): order for order in accepted_orders
-        }
+        accepted = {(order.platform_order_no, order.msku): order for order in accepted_orders}
         for entry in existing:
-            if (
-                (entry.business_date, entry.subject_key) in reviewed
-                or entry.status in {"resolved", "dismissed"}
-            ):
+            if (entry.business_date, entry.subject_key) in reviewed or entry.status in {
+                "resolved",
+                "dismissed",
+            }:
                 continue
             order = accepted.get((entry.platform_order_no, entry.msku))
             old_ids = (entry.details or {}).get("fee_source_ids")
