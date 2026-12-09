@@ -74,7 +74,7 @@ def detect_store_from_persisted_evidence(
     repository = WfsSettlementRepository(session)
     if backtest and (execute_cases or persist_evidence):
         raise ValueError("WFS_BACKTEST_WRITE_FORBIDDEN")
-    collection = repository.get_verified_collection(
+    collection = repository.get_detection_collection(
         source_account_ref=source_account_ref,
         store_id=store_id,
         start_date=start_date,
@@ -98,7 +98,7 @@ def detect_store_from_persisted_evidence(
     candidates = 0
     would_create = 0
     already_exists = 0
-    review_required = 0
+    review_required = len(repository.isolated_skus(collection))
     skipped = 0
 
     item_rows = session.execute(
