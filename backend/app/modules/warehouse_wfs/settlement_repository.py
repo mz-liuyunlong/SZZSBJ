@@ -26,7 +26,6 @@ from app.modules.warehouse_wfs.models import (
 )
 from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
-
 V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
 V2_ORDER_REVIEW_EVENT = "wfs_v2_order_isolation"
 
