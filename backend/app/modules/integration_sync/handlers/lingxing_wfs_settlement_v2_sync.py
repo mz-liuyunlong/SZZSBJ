@@ -17,6 +17,7 @@ from app.integrations.lingxing.wfs_settlement_v2_client import (
     WFS_V2_ENDPOINT,
     WfsV2PageClient,
 )
+from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementPageClient,
@@ -32,7 +33,6 @@ from app.modules.integration_sync.models import (
     utc_now,
 )
 from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_V2_SPEC
-from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.models import WalmartWfsFeeActualFact, WfsSettlementCollection
 from app.modules.warehouse_wfs.settlement_repository import (
