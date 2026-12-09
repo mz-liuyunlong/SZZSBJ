@@ -32,6 +32,16 @@ class WfsV2Order:
 
 
 @dataclass(frozen=True)
+class WfsV2OrderReview:
+    store_id: str
+    platform_order_no: str
+    msku: str
+    reason: str
+    fee_source_ids: tuple[str, ...]
+    settlement_date: date
+
+
+@dataclass(frozen=True)
 class WfsV2Result:
     orders: tuple[WfsV2Order, ...]
     captured_count: int
@@ -42,6 +52,7 @@ class WfsV2Result:
     sale_without_fee_count: int
     missing_sales_keys: tuple[tuple[str, str, str], ...] = ()
     boundary_review_count: int = 0
+    order_reviews: tuple[WfsV2OrderReview, ...] = ()
 
     @property
     def eligible_for_detection(self) -> bool:
@@ -169,20 +180,34 @@ def normalize_v2_collection(
     orders = []
     missing_sales = multiple_sales = credit_review = boundary_review = 0
     missing_keys: list[tuple[str, str, str]] = []
+    reviews: list[WfsV2OrderReview] = []
     for key, fee_rows in sorted(fees.items()):
         sale_rows = sales.get(key, [])
+        reason = None
         if key in boundary_fee_keys:
             boundary_review += 1
-            continue
-        if any(amount > 0 for _, amount, _ in fee_rows):
+            reason = "boundary_fee"
+        elif any(amount > 0 for _, amount, _ in fee_rows):
             credit_review += 1
-            continue
-        if not sale_rows:
+            reason = "fee_credit"
+        elif not sale_rows:
             missing_sales += 1
             missing_keys.append(key)
-            continue
-        if len(sale_rows) != 1:
+            reason = "missing_sales"
+        elif len(sale_rows) != 1:
             multiple_sales += 1
+            reason = "multiple_sales"
+        if reason is not None:
+            reviews.append(
+                WfsV2OrderReview(
+                    store_id=key[0],
+                    platform_order_no=key[1],
+                    msku=key[2],
+                    reason=reason,
+                    fee_source_ids=tuple(sorted(uid for uid, _, _ in fee_rows)),
+                    settlement_date=max(day for _, _, day in fee_rows),
+                )
+            )
             continue
         sale_id, qty = sale_rows[0]
         orders.append(
@@ -208,4 +233,5 @@ def normalize_v2_collection(
         sale_without_fee_count=len(sales.keys() - fees.keys()),
         missing_sales_keys=tuple(missing_keys),
         boundary_review_count=boundary_review,
+        order_reviews=tuple(reviews),
     )
