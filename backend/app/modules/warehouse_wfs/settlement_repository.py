@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
@@ -12,12 +14,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import WalmartListingDimension
-from app.modules.integration_sync.models import IntegrationSyncRunEvent
+from app.modules.integration_sync.models import (
+    IntegrationSyncAnomaly,
+    IntegrationSyncAnomalyAudit,
+    IntegrationSyncRunEvent,
+)
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
+
+from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
 
 V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
@@ -31,6 +39,130 @@ class WfsSettlementPersistenceError(ValueError):
 class WfsSettlementRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def reconcile_v2_order_reviews(
+        self,
+        collection: WfsSettlementCollection,
+        *,
+        reviews: list[WfsV2OrderReview],
+        accepted_orders: list[WfsV2Order],
+    ) -> None:
+        """Refresh reviews and resolve only with positive, same-order fee proof.
+
+        A missing order, a shifted window or a failed fetch is not recovery.
+        Historical isolation manifests remain immutable. The caller owns the
+        transaction containing the new facts and the completed collection.
+        """
+        now = datetime.now(UTC)
+        existing = self.session.scalars(
+            select(IntegrationSyncAnomaly)
+            .where(
+                IntegrationSyncAnomaly.source_account_ref == collection.source_account_ref,
+                IntegrationSyncAnomaly.interface_key == "wfsProfitOrder",
+                IntegrationSyncAnomaly.error_code == V2_ORDER_REVIEW_CODE,
+                IntegrationSyncAnomaly.store_id == collection.store_id,
+                IntegrationSyncAnomaly.business_date >= collection.window_start,
+                IntegrationSyncAnomaly.business_date <= collection.window_end,
+            )
+            .with_for_update()
+        ).all()
+        by_key = {(entry.business_date, entry.subject_key): entry for entry in existing}
+        reviewed = set()
+        for review in reviews:
+            subject = hashlib.sha256(
+                json.dumps(
+                    [review.store_id, review.platform_order_no, review.msku],
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            key = (review.settlement_date, subject)
+            reviewed.add(key)
+            details = {
+                "reason": review.reason,
+                "fee_source_ids": list(review.fee_source_ids),
+                "collection_id": str(collection.id),
+            }
+            entry = by_key.get(key)
+            if entry is None:
+                self.session.add(
+                    IntegrationSyncAnomaly(
+                        id=uuid4(),
+                        run_id=collection.run_id,
+                        source_account_ref=collection.source_account_ref,
+                        interface_key="wfsProfitOrder",
+                        business_date=review.settlement_date,
+                        error_code=V2_ORDER_REVIEW_CODE,
+                        subject_key=subject,
+                        store_id=review.store_id,
+                        msku=review.msku,
+                        platform_order_no=review.platform_order_no,
+                        details=details,
+                        status="pending",
+                        first_seen_at=now,
+                        last_seen_at=now,
+                        occurrence_count=1,
+                    )
+                )
+                continue
+            entry.run_id = collection.run_id
+            entry.details = details
+            entry.last_seen_at = now
+            entry.occurrence_count += 1
+            if entry.status in {"resolved", "dismissed"}:
+                previous = entry.status
+                entry.status = "pending"
+                entry.resolved_at = None
+                entry.updated_by = "worker"
+                self.session.add(
+                    IntegrationSyncAnomalyAudit(
+                        anomaly_id=entry.id,
+                        actor_ref="worker",
+                        from_status=previous,
+                        to_status="pending",
+                        note=f"WFS V2 review recurred; collection={collection.id}",
+                    )
+                )
+
+        accepted = {
+            (order.platform_order_no, order.msku): order for order in accepted_orders
+        }
+        for entry in existing:
+            if (
+                (entry.business_date, entry.subject_key) in reviewed
+                or entry.status in {"resolved", "dismissed"}
+            ):
+                continue
+            order = accepted.get((entry.platform_order_no, entry.msku))
+            old_ids = (entry.details or {}).get("fee_source_ids")
+            if (
+                order is None
+                or not isinstance(old_ids, list)
+                or not old_ids
+                or any(not isinstance(uid, str) or not uid for uid in old_ids)
+                or not set(old_ids).issubset(order.fee_source_ids)
+            ):
+                continue
+            previous = entry.status
+            entry.status = "resolved"
+            entry.resolved_at = now
+            entry.last_seen_at = now
+            entry.updated_by = "worker"
+            entry.run_id = collection.run_id
+            entry.details = {
+                **entry.details,
+                "resolution_collection_id": str(collection.id),
+                "resolution_sale_source_id": order.sale_source_id,
+                "resolution_fee_source_ids": list(order.fee_source_ids),
+            }
+            self.session.add(
+                IntegrationSyncAnomalyAudit(
+                    anomaly_id=entry.id,
+                    actor_ref="worker",
+                    from_status=previous,
+                    to_status="resolved",
+                    note=f"WFS V2 order and fee proof matched; collection={collection.id}",
+                )
+            )
 
     def upsert_rows(
         self,
