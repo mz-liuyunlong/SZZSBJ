@@ -43,6 +43,8 @@ export interface ApiLine {
   cost_sources: ApiCostSource[]; cost_entry_ids: string[]; reasons: Reason[]; auto_passed: boolean;
   review_status: ReviewStatus; review_reasons: string[]; first_reviewed_by: string | null; first_reviewed_at: string | null;
   final_reviewed_by: string | null; final_reviewed_at: string | null; version: number; calc_version: number;
+  /** 这一期在等后台重算，成本可能还是旧的（录成本后只入队、不当场算） */
+  recalc_pending?: boolean;
   first_reviewed_by_name?: string | null; final_reviewed_by_name?: string | null;
   /** 最近一次审核动作和备注（第二批）；没审过为空 */
   last_action?: ApiReviewAction | null;

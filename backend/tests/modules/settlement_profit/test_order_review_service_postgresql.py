@@ -45,8 +45,9 @@ STORE, PERIOD, MSKU, CODE = base.STORE, base.PERIOD, base.MSKU, base.CODE
 
 @pytest.fixture(autouse=True)
 def queued_recalc_runs_inline(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
-    """录成本后只入队、提交后踢任务；用例里把「踢任务」换成当场扫一遍队列（不看暂停），
-    这样录入之后的断言照旧能看到重算结果。专门测入队本身的用例自己再换掉。"""
+    """录成本后只入队、提交后踢任务；用例里把「踢任务」换成当场扫一遍队列（不看暂停、不比输入
+    指纹），这样录入之后的断言照旧能看到重算结果。入队本身、暂停、指纹由专门的用例和 #414 的
+    队列真库用例覆盖；专门测入队的用例自己再换掉这里。"""
 
     def drain_now(*, reason: str = "", countdown: int | None = None) -> bool:
         calculator = OrderReviewCalculator(session, source_account_ref="primary")
@@ -1326,6 +1327,28 @@ def test_cost_entry_only_queues_its_periods_and_never_recalcs_inline(
     assert row.not_before is not None and row.not_before <= datetime.now(UTC)
     assert session.get(SettlementCostEntry, result.entry.id) is not None
     assert kicks == [{"reason": "cost_entry"}]
+
+
+def test_lines_waiting_for_a_queued_recalc_are_marked_pending(session: Session) -> None:
+    """#415 审核 P2-2：这一期在队列里排着或正在算、且排队晚于这行的计算时间 → recalc_pending；
+    算完（done）就不再标。页面据此标「重算中」，批量审核确认框提示。"""
+    prepare_pending(session)
+
+    def pending() -> list[bool]:
+        items, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+        return [item.recalc_pending for item in items]
+
+    assert pending() == [False]
+    recalc_queue.enqueue(
+        session, source_account_ref="primary", pairs=[(STORE, PERIOD)], reason="t", due_now=True
+    )
+    session.flush()
+    assert pending() == [True]
+    queue = SettlementRecalcQueue
+    row = session.scalars(select(queue).where(queue.period_key == PERIOD)).one()
+    row.status = "done"
+    session.flush()
+    assert pending() == [False]
 
 
 def test_cost_entry_also_queues_later_periods_whose_refunds_reverse_the_line(

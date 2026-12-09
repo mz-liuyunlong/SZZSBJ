@@ -14,7 +14,13 @@ const RECALC_CONTROL_KEY = ["finance-order-review", "recalc-control"] as const;
 export default function RecalcControl({ canChange }: { canChange: boolean }) {
   const [messageApi, holder] = message.useMessage();
   const [busy, setBusy] = useState(false);
-  const status = useQuery({ queryKey: RECALC_CONTROL_KEY, queryFn: getRecalcControl, refetchInterval: 30_000 });
+  // 拿不到（没权限 403 等）不重试、不再轮询，免得刷日志（审核 P3-1）
+  const status = useQuery({
+    queryKey: RECALC_CONTROL_KEY,
+    queryFn: getRecalcControl,
+    retry: false,
+    refetchInterval: (query) => (query.state.error ? false : 30_000),
+  });
   const data = status.data;
   if (!data || typeof data.paused !== "boolean") return null;
   const waiting = (data.queued ?? 0) + (data.running ?? 0);
@@ -22,6 +28,12 @@ export default function RecalcControl({ canChange }: { canChange: boolean }) {
   const toggle = async () => {
     setBusy(true);
     try {
+      // 点确认前先取一次最新状态：别人刚改过就不再按旧状态发（审核 P3-2）
+      const fresh = (await status.refetch()).data;
+      if (!fresh || fresh.paused !== data.paused) {
+        void messageApi.info(`自动重算刚被改成「${fresh?.paused ? "暂停中" : "运行中"}」，这次没有再改`);
+        return;
+      }
       await postRecalcControl(action, crypto.randomUUID());
       void messageApi.success(action === "resume" ? "已恢复自动重算，排队的期会一期一期算" : "已暂停自动重算（正在算的那一期会算完）");
       await status.refetch();

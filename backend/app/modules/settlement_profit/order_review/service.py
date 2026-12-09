@@ -43,6 +43,7 @@ from app.modules.settlement_profit.models import (
     SettlementCostEntry,
     SettlementOrderLine,
     SettlementOrderReview,
+    SettlementRecalcQueue,
     SettlementReviewAction,
     SettlementReviewRequest,
 )
@@ -522,10 +523,41 @@ def list_lines(
     reviews = [review for _, review, _ in rows]
     last = _last_actions(session, reviews)
     names = _actor_names(session, reviews, last.values())
+    pending = _recalc_pending(session, [line for line, _, _ in rows])
     return [
-        line_read(line, review, order_date=order_date, last=last.get(review.id), names=names)
+        line_read(
+            line,
+            review,
+            order_date=order_date,
+            last=last.get(review.id),
+            names=names,
+            recalc_pending=line.id in pending,
+        )
         for line, review, order_date in rows
     ], int(total)
+
+
+def _recalc_pending(session: Session, lines: Sequence[SettlementOrderLine]) -> set[UUID]:
+    """这一期在重算队列里排着或正在算，且排队时间晚于这行的计算时间 → 这行可能还是旧成本
+    （录成本后只入队、不当场算；同步后同理）。页面标「重算中」，批量审核确认框提示（#415 审核
+    P2-2）。按页内的 (店铺, 期) 一次查。"""
+    pairs = sorted({(line.store_id, line.period_key) for line in lines})
+    if not pairs:
+        return set()
+    queue = SettlementRecalcQueue
+    rows = session.execute(
+        select(queue.store_id, queue.period_key, queue.requested_at).where(
+            queue.source_account_ref == SOURCE_REF,
+            queue.status.in_(("queued", "running")),
+            tuple_(queue.store_id, queue.period_key).in_(pairs),
+        )
+    ).all()
+    latest = {(store, period): at for store, period, at in rows}
+    return {
+        line.id
+        for line in lines
+        if (at := latest.get((line.store_id, line.period_key))) is not None and at > line.created_at
+    }
 
 
 def _last_actions(
@@ -601,6 +633,7 @@ def line_read(
     order_date: date | None = None,
     last: SettlementReviewAction | None = None,
     names: dict[str, str | None] | None = None,
+    recalc_pending: bool = False,
 ) -> LineRead:
     names = names or {}
     profit = None
@@ -659,6 +692,7 @@ def line_read(
         last_action=_action_read(last, names),
         version=review.version,
         calc_version=line.calc_version,
+        recalc_pending=recalc_pending,
     )
 
 
@@ -865,6 +899,8 @@ def _recalc_lines(
     keys = AffectedKeys()
     for line in lines:
         keys.add(line.store_id, orders=[line.platform_order_no])
+    # affected_periods 按 (店铺, 订单号) 找，正常已含这些行自己的期；并上 own 是给订单号为空的行
+    # 兜底，不是重复（审核 P3-3）
     pairs = own | set(affected_periods(session, source_account_ref=SOURCE_REF, keys=keys))
     queued = enqueue(
         session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason, due_now=True
