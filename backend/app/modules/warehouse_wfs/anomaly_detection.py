@@ -222,7 +222,8 @@ def detect_wfs_anomalies(
             homogeneous = not missing and all(difference == diff for _, _, difference in priced)
             legacy_estimate = (
                 (diff * historical_units).quantize(MONEY, rounding=ROUND_HALF_UP)
-                if homogeneous and historical_units is not None
+                if homogeneous and historical_units is not None and sales is not None
+                and sales.coverage_status == "complete"
                 else None
             )
             if not positive:
