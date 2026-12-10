@@ -336,6 +336,7 @@ def item_failure(session: Session, exc: Exception, *, listing_id: UUID, phase: s
         "LISTING_EVALUATION_TRANSACTION_REQUIRED",
         "V3_RULE_VERSION_MISSING",
         "INVALID_RULE_VERSION",
+        "RULE_VERSION_NOT_FOUND",
         "V3_RUN_SCOPE_CHANGED",
         "V3_DIAGNOSTIC_RUN_NOT_RUNNING",
         "V3_DIAGNOSTIC_RUN_NOT_COMPLETE",
