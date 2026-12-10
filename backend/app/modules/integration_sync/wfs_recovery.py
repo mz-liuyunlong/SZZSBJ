@@ -379,6 +379,7 @@ def enqueue_wfs_retries(session: Session, now: datetime, *, limit: int = 20) -> 
     if not candidates:
         return
     repo = IntegrationSyncRepository(session)
+    changed = False
     for parent in candidates:
         chain = wfs_retry_chain(session, parent)
         if sum(row.reason == AUTO_REASON for row in [parent, *chain]) >= MAX_AUTO_RETRIES:
@@ -392,6 +393,7 @@ def enqueue_wfs_retries(session: Session, now: datetime, *, limit: int = 20) -> 
                     actor_ref="scheduler",
                 )
             )
+            changed = True
             continue
         if parent.config_id is None:
             continue
@@ -439,4 +441,6 @@ def enqueue_wfs_retries(session: Session, now: datetime, *, limit: int = 20) -> 
                 actor_ref="scheduler",
             )
         )
-    session.commit()
+        changed = True
+    if changed:
+        session.commit()

@@ -267,20 +267,6 @@ class LingxingWfsSettlementSyncHandler:
                                 pass
                     if published:
                         detection_failed += 1
-                        self.repository.add_event(
-                            IntegrationSyncRunEvent(
-                                run_id=run.id,
-                                sequence_no=self.repository.next_event_sequence(run.id),
-                                event_type="wfs_detection_failed",
-                                message_code=code,
-                                safe_details={
-                                    "store_id": store.store_id,
-                                    "collection_id": str(collection.id),
-                                },
-                                occurred_at=utc_now(),
-                                actor_ref="worker",
-                            )
-                        )
                     elif persisted_collection is not None:
                         collection_repository.fail_collection(persisted_collection, code)
                     self._terminalize_store_work_items(run, store.store_id, code)
@@ -288,10 +274,11 @@ class LingxingWfsSettlementSyncHandler:
                         IntegrationSyncRunEvent(
                             run_id=run.id,
                             sequence_no=self.repository.next_event_sequence(run.id),
-                            event_type="wfs_store_failed",
+                            event_type="wfs_detection_failed" if published else "wfs_store_failed",
                             message_code=code,
                             safe_details={
                                 "store_id": store.store_id,
+                                "collection_id": str(collection.id),
                                 "stage": self._failure_stage,
                                 "error_type": type(exc).__name__,
                             },
