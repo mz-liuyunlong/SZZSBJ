@@ -237,6 +237,8 @@ function WfsFeeAlertDetailModal({
         </div>
 
         <Descriptions size="small" bordered column={3}>
+          <Descriptions.Item label="单件应收费用">{formatWfsMoney(row.unitStandard, currency)}</Descriptions.Item>
+          <Descriptions.Item label="单件实收费用">{formatWfsMoney(row.unitCharged, currency)}</Descriptions.Item>
           <Descriptions.Item label="已收WFS费用">{formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
           <Descriptions.Item label="应收WFS费用">{formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
           <Descriptions.Item label="多收金额">{formatWfsMoney(row.overFee, currency)}</Descriptions.Item>
