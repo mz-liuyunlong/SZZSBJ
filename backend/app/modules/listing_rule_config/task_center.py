@@ -484,7 +484,7 @@ def _execute_evaluation_step(session, *, current, cycle):
     # Pending business evidence is not a failed execution. The evaluation run
     # still records partial, and the task event exposes the blocked count.
     pending = counts["blocked"] > 0
-    error = None
+    error = "LISTING_ITEM_EXECUTION_FAILED" if counts["failed"] else None
     finished = datetime.now(UTC)
     work.request_safe_params = {**work.request_safe_params, **counts}
     work.response_count = counts["examined"]
@@ -516,11 +516,14 @@ def _execute_evaluation_step(session, *, current, cycle):
             event_type="state_transition",
             from_status="running",
             to_status=current.status,
-            message_code="LISTING_V3_EVIDENCE_PENDING" if pending else "SYNC_RUN_SUCCEEDED",
+            message_code=error or (
+                "LISTING_V3_EVIDENCE_PENDING" if pending else "SYNC_RUN_SUCCEEDED"
+            ),
             safe_details={
                 "mode": "listing_evaluation",
                 "counts": counts,
                 "evidence_pending": pending,
+                "failed_listings": outcome["failed_listings"],
                 "evaluation_run_id": outcome["run_id"],
                 "production_ready": False,
                 "calculation_cycle": {
@@ -534,6 +537,16 @@ def _execute_evaluation_step(session, *, current, cycle):
             actor_ref="worker",
         )
     )
+    for failure in outcome["failed_listings"]:
+        repo.record_business_anomaly(
+            run_id=current.id,
+            account=ACCOUNT,
+            interface_key=INTERFACE_KEY,
+            business_date=cycle.cutoff_date_la,
+            error_code=failure["error_code"],
+            subject_key=f"listing:{failure['listing_id']}",
+            details=failure,
+        )
     # Existing before_commit lease fence covers all business and task writes.
     session.commit()
 
@@ -575,7 +588,10 @@ def execute_listing(service, run):
                 with Session(bind=bind, autoflush=False, expire_on_commit=False) as session:
 
                     def guard(s):
-                        _fence(s, run_id)
+                        # Releasing a SAVEPOINT is not an outer business commit.
+                        # Keep the lease fence on the authoritative commit only.
+                        if not s.in_nested_transaction():
+                            _fence(s, run_id)
 
                     event.listen(session, "before_commit", guard)
                     current = session.get(IntegrationSyncRun, run_id)

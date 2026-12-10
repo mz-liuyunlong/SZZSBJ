@@ -224,3 +224,122 @@ def test_real_manual_slow_stage_constraint(engine):
             )
             == "滞销期"
         )
+
+
+def test_real_single_listing_failures_do_not_rollback_successes(engine):
+    cycle = cycle_for(date(2026, 1, 14))
+    with Session(engine) as session, session.begin():
+        rows = sorted(
+            [seed(session, f"isolate-{i}") for i in range(4)],
+            key=lambda row: row.id,
+        )
+        ids = tuple(row.id for row in rows)
+        good_ids = (ids[0], ids[3])
+        diagnostic_failure, publication_failure = ids[1:3]
+        results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
+        publish = ListingEvaluationPublicationService.publish_snapshot
+
+        def workflow(s, listing, account_refs, *, methods):
+            if listing.id == diagnostic_failure:
+                listing.lifecycle_status = "清货期"
+                s.flush()
+                raise ValueError("ITEM_FIXTURE_FAILURE")
+            return WorkflowReview(
+                DecisionEvidence(
+                    (listing.source_account_ref, listing.store_id, listing.item_id),
+                    None,
+                    reason="NO_CONFIRMED_DECISION",
+                ),
+                ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
+            )
+
+        def read(_publisher, listing, run, startup_start=None):
+            return results[listing.id]
+
+        def publish_then_fail(publisher, *, snapshot_id, account_refs):
+            plan = publish(publisher, snapshot_id=snapshot_id, account_refs=account_refs)
+            snapshot = publisher.session.get(ListingEvaluationSnapshot, snapshot_id)
+            if snapshot.listing_id == publication_failure:
+                # Genuine PostgreSQL statement error after stage, grade and history writes.
+                publisher.session.execute(text("SELECT 1 / 0"))
+            return plan
+
+        with (
+            patch(MODULE + ".read_workflow", side_effect=workflow),
+            patch.object(ListingEvaluationPublicationService, "_read", read),
+            patch.object(
+                ListingEvaluationPublicationService, "publish_snapshot", publish_then_fail
+            ),
+        ):
+            outcome = execute_evaluation_cycle(
+                session, listing_ids=ids, account_refs=REFS, cycle=cycle
+            )
+        assert outcome["examined"] == 4
+        assert outcome["grade_published"] == outcome["stage_changes"] == 2
+        assert outcome["failed"] == 2 and outcome["blocked"] == 0
+        assert outcome["failed_listings"] == [
+            {
+                "listing_id": str(diagnostic_failure),
+                "phase": "diagnostic",
+                "error_code": "LISTING_ITEM_EXECUTION_FAILED",
+            },
+            {
+                "listing_id": str(publication_failure),
+                "phase": "publication",
+                "error_code": "LISTING_ITEM_DATABASE_DATA_ERROR",
+            },
+        ]
+    with Session(engine) as session:
+        for listing_id in good_ids:
+            row = session.get(ListingManagementCurrentMart, listing_id)
+            assert (row.lifecycle_status, row.product_grade) == ("滞销期", "E")
+        for listing_id in (diagnostic_failure, publication_failure):
+            row = session.get(ListingManagementCurrentMart, listing_id)
+            assert (row.lifecycle_status, row.product_grade) == ("稳定期", "A")
+        run = session.scalar(
+            select(ListingEvaluationRun).where(
+                ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+            )
+        )
+        assert run.status == "partial" and run.processed_listings == 4
+        assert run.error_code == "LISTING_ITEM_EXECUTION_FAILED"
+        snapshots = session.scalars(
+            select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.run_id == run.id)
+        ).all()
+        assert {snap.listing_id for snap in snapshots if snap.published} == set(good_ids)
+        failed = [snap for snap in snapshots if snap.publication_status == "v3_failed"]
+        assert len(failed) == 1 and failed[0].listing_id == publication_failure
+        history_ids = set(
+            session.scalars(
+                text(
+                    "SELECT listing_id FROM biz_listing_lifecycle_auto_history "
+                    "WHERE cutoff_date_la=:day AND source_account_ref=:account"
+                ),
+                {"day": cycle.cutoff_date_la, "account": ACCOUNT},
+            )
+        )
+        assert history_ids == set(good_ids)
+
+
+def test_real_shared_consistency_failure_still_rolls_back_cycle(engine):
+    cycle = cycle_for(date(2026, 1, 15))
+    with Session(engine) as session:
+        with pytest.raises(RuntimeError, match="V3_AD_TOTALS_CHANGED"), session.begin():
+            row = seed(session, "global-rollback")
+            with patch(
+                MODULE + ".WindowTotalsCache.assert_unchanged",
+                side_effect=RuntimeError("V3_AD_TOTALS_CHANGED_DURING_PUBLICATION"),
+            ):
+                run_cycle(session, row, cycle)
+    with Session(engine) as session:
+        assert session.scalar(
+            select(ListingEvaluationRun).where(
+                ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+            )
+        ) is None
+        assert session.scalar(
+            select(ListingManagementCurrentMart.id).where(
+                ListingManagementCurrentMart.source_account_ref == ACCOUNT,
+                ListingManagementCurrentMart.item_id == "global-rollback",
+            )
+        ) is None

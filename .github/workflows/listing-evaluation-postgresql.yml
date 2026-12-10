@@ -46,7 +46,7 @@ jobs:
           import xml.etree.ElementTree as ET
           root = ET.parse('/tmp/listing-evaluation.xml')
           cases = list(root.iter('testcase'))
-          assert len(cases) == 8, f'Expected 8 Listing acceptance cases, got {len(cases)}'
+          assert len(cases) == 10, f'Expected 10 Listing acceptance cases, got {len(cases)}'
           assert not list(root.iter('skipped')), 'Listing PostgreSQL acceptance must not skip'
           assert not list(root.iter('failure')) and not list(root.iter('error'))
           PYTEST_CHECK

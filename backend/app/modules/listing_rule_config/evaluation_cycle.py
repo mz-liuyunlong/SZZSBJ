@@ -292,6 +292,7 @@ TASK_COUNT_KEYS = (
     "grade_cleared",
     "workflow_exit_changes",
     "blocked",
+    "failed",
 )
 
 
@@ -304,7 +305,47 @@ def task_center_counts(outcome: dict) -> dict[str, int]:
         raise RuntimeError("LISTING_V3_RESULT_COUNTER_INVALID")
     if counts["grade_published"] + counts["grade_cleared"] > counts["examined"]:
         raise RuntimeError("LISTING_V3_RESULT_COUNTER_INVALID")
+    if counts["failed"] + counts["blocked"] > counts["examined"]:
+        raise RuntimeError("LISTING_V3_RESULT_COUNTER_INVALID")
     return counts
+
+
+def item_failure(session: Session, exc: Exception, *, listing_id: UUID, phase: str) -> dict:
+    """Only isolate a healthy savepoint rollback, never an infrastructure failure."""
+    from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+
+    if not session.is_active or not session.in_transaction():
+        raise exc
+    if isinstance(exc, DBAPIError):
+        state = getattr(exc.orig, "sqlstate", None)
+        if (
+            exc.connection_invalidated
+            or not isinstance(state, str)
+            or state[:2] not in {"22", "23"}
+        ):
+            raise exc
+        reason = "LISTING_ITEM_DATABASE_DATA_ERROR"
+    elif isinstance(exc, SQLAlchemyError):
+        raise exc
+    elif str(exc) in {
+        "LISTING_EVALUATION_WRITE_TARGET_BLOCKED",
+        "LISTING_FORMAL_EVALUATION_TARGET_BLOCKED",
+        "LISTING_TASK_LEASE_LOST",
+        "LISTING_CALCULATION_ALREADY_RUNNING",
+        "EXPLICIT_TRANSACTION_REQUIRED",
+        "LISTING_EVALUATION_TRANSACTION_REQUIRED",
+        "V3_RULE_VERSION_MISSING",
+        "INVALID_RULE_VERSION",
+        "V3_RUN_SCOPE_CHANGED",
+        "V3_DIAGNOSTIC_RUN_NOT_RUNNING",
+        "V3_DIAGNOSTIC_RUN_NOT_COMPLETE",
+        "V3_AD_TOTALS_CHANGED_DURING_PUBLICATION",
+    }:
+        raise exc
+    else:
+        reason = "LISTING_ITEM_EXECUTION_FAILED"
+    # Never persist raw exceptions, SQL parameters, credentials or customer data.
+    return {"listing_id": str(listing_id), "phase": phase, "error_code": reason}
 
 
 def assert_cycle_slot_available(existing) -> None:
@@ -403,10 +444,12 @@ def execute_evaluation_cycle(
     workflows = []
     workflow_stage_changes = 0
     workflow_exit_changes = 0
-    for listing_id in sorted(listing_ids):
+    failures = []
+
+    def diagnose_listing(listing_id: UUID) -> None:
+        nonlocal workflow_stage_changes, workflow_exit_changes
         listing = _load_listing(session, listing_id, account_refs, lock=True)
         review = read_workflow(session, listing, account_refs, methods=methods)
-        run.processed_listings += 1
         if (
             review.exit.reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION"
             and review.decision.effective_at is not None
@@ -430,7 +473,7 @@ def execute_evaluation_cycle(
                 )
                 workflow_stage_changes += 1
                 workflow_exit_changes += 1
-                continue
+                return
             if reversal == "pending":
                 review = read_workflow(session, listing, account_refs, methods=methods)
         if review.exit.action != "none":
@@ -448,7 +491,7 @@ def execute_evaluation_cycle(
                     }
                 )
                 run.blocked_count += 1
-                continue
+                return
             if review.exit.action == "pending":
                 outcome = review.exit
             else:
@@ -462,7 +505,7 @@ def execute_evaluation_cycle(
             run.blocked_count += int(outcome.action == "pending")
             workflow_exit_changes += int(outcome.action in {"archive", "archived", "approved"})
             # Never combine a workflow exit with a competing operating-stage publication.
-            continue
+            return
         if review.pass_stage:
             from app.modules.listing_rule_config.pass_workflow import apply_pass
 
@@ -483,7 +526,7 @@ def execute_evaluation_cycle(
             run.blocked_count += int(outcome.action == "pending")
             workflow_stage_changes += int(outcome.action == "apply")
             # Do not calculate grades from a competing pre-transition stage.
-            continue
+            return
         if review.pass_reason in {
             "MANUAL_STAGE_PROTECTED",
             "RESULT_REVERSAL_REQUIRES_RECONCILIATION",
@@ -492,12 +535,36 @@ def execute_evaluation_cycle(
                 {"listing_id": str(listing_id), "action": "pending", "reason": review.pass_reason}
             )
             run.blocked_count += 1
-            continue
+            return
         snapshots.append(
-            publisher.create_diagnostic(
-                run_id=run.id, listing_id=listing_id, account_refs=account_refs
+            (
+                listing_id,
+                publisher.create_diagnostic(
+                    run_id=run.id, listing_id=listing_id, account_refs=account_refs
+                ),
             )
         )
+
+    for listing_id in sorted(listing_ids):
+        run.processed_listings += 1
+        workflow_count = len(workflows)
+        snapshot_count = len(snapshots)
+        prior_stage_changes = workflow_stage_changes
+        prior_exit_changes = workflow_exit_changes
+        try:
+            # All writes for this Listing, including clearance and audit, are
+            # atomic. The outer lease-fenced transaction is still authoritative.
+            with session.begin_nested():
+                diagnose_listing(listing_id)
+        except Exception as exc:
+            # ORM counters roll back with the savepoint; Python accumulators do not.
+            del workflows[workflow_count:]
+            del snapshots[snapshot_count:]
+            workflow_stage_changes = prior_stage_changes
+            workflow_exit_changes = prior_exit_changes
+            failures.append(
+                item_failure(session, exc, listing_id=listing_id, phase="diagnostic")
+            )
     run.status = "succeeded"
     run.finished_at = datetime.now(UTC)
     session.flush()
@@ -505,10 +572,26 @@ def execute_evaluation_cycle(
     # publication and verify the shared window again before caller commit.
     publication_totals = WindowTotalsCache()
     publisher = ListingEvaluationPublicationService(session, window_totals=publication_totals)
-    plans = [
-        publisher.publish_snapshot(snapshot_id=snapshot, account_refs=account_refs)
-        for snapshot in snapshots
-    ]
+    plans = []
+    for listing_id, snapshot_id in snapshots:
+        try:
+            with session.begin_nested():
+                plan = publisher.publish_snapshot(
+                    snapshot_id=snapshot_id, account_refs=account_refs
+                )
+            plans.append(plan)
+        except Exception as exc:
+            failure = item_failure(session, exc, listing_id=listing_id, phase="publication")
+            failures.append(failure)
+            # Retain the diagnostic but never expose it as an eligible publication.
+            from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
+
+            snapshot = session.get(ListingEvaluationSnapshot, snapshot_id)
+            if snapshot is None or snapshot.published:
+                raise RuntimeError("LISTING_FAILED_SNAPSHOT_INVARIANT") from exc
+            snapshot.publication_status = "v3_failed"
+            snapshot.evidence_json = [*snapshot.evidence_json, failure["error_code"]]
+            session.flush()
     from app.modules.listing_rule_config.grade_publication import _all_stores_day_ad_spend_totals
 
     publication_totals.assert_unchanged(
@@ -517,8 +600,13 @@ def execute_evaluation_cycle(
     run.grade_candidate_count = sum(p.grade_action == "publish" for p in plans)
     run.lifecycle_candidate_count = workflow_stage_changes + sum(p.change_stage for p in plans)
     run.blocked_count += sum(plan_has_blocker(p) for p in plans)
-    if run.blocked_count:
+    if failures:
+        run.error_code = "LISTING_ITEM_EXECUTION_FAILED"
+    if len(failures) == run.processed_listings:
+        run.status = "failed"
+    elif run.blocked_count or failures:
         run.status = "partial"
+    run.finished_at = datetime.now(UTC)
     session.flush()
     return {
         "run_id": str(run.id),
@@ -527,6 +615,8 @@ def execute_evaluation_cycle(
         "grade_published": run.grade_candidate_count,
         "grade_cleared": sum(p.grade_action == "clear" for p in plans),
         "blocked": run.blocked_count,
+        "failed": len(failures),
+        "failed_listings": failures,
         "workflow_exit_changes": workflow_exit_changes,
         "workflow_results": workflows,
         "production_ready": False,

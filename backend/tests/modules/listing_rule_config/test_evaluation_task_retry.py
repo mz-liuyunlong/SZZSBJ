@@ -19,6 +19,7 @@ class TaskResultTests(TestCase):
                 grade_cleared=1,
                 workflow_exit_changes=1,
                 blocked=2,
+                failed=0,
                 **{},
             )
             | changes
@@ -45,6 +46,11 @@ class TaskResultTests(TestCase):
     def test_invalid_combined_grades(self):
         with self.assertRaisesRegex(RuntimeError, "COUNTER_INVALID"):
             task_center_counts(self.outcome(grade_published=5, grade_cleared=1))
+
+    def test_failed_and_blocked_are_distinct(self):
+        self.assertEqual(task_center_counts(self.outcome(failed=2))["failed"], 2)
+        with self.assertRaisesRegex(RuntimeError, "COUNTER_INVALID"):
+            task_center_counts(self.outcome(failed=4))
 
     def test_absent_slot_allows_retry_after_rollback(self):
         self.assertIsNone(assert_cycle_slot_available(None))
