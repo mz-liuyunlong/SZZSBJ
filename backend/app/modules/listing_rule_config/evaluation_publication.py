@@ -319,6 +319,44 @@ class ListingEvaluationPublicationService:
         s.flush()
         return snap_id
 
+    def mark_failed_snapshot(
+        self,
+        *,
+        snapshot_id: UUID,
+        run_id: UUID,
+        listing_id: UUID,
+        account_refs: frozenset[str],
+        error_code: str,
+    ) -> None:
+        """After item rollback, mark only the original unpublished diagnostic."""
+        assert_evaluation_write_target(self.session)
+        from sqlalchemy import select
+
+        from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
+
+        s = self.session
+        # A flushed ORM instance may have been garbage-collected and reloaded
+        # inside the savepoint. Rollback does not reliably expire that new
+        # identity-map entry. Refresh explicitly from the surviving transaction.
+        # No pending business writes may be flushed while checking this state.
+        with s.no_autoflush:
+            snap = s.scalar(
+                select(ListingEvaluationSnapshot)
+                .where(
+                    ListingEvaluationSnapshot.id == snapshot_id,
+                    ListingEvaluationSnapshot.run_id == run_id,
+                    ListingEvaluationSnapshot.listing_id == listing_id,
+                    ListingEvaluationSnapshot.source_account_ref.in_(account_refs),
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        if snap is None or snap.published or snap.publication_status != CANDIDATE:
+            raise RuntimeError("LISTING_FAILED_SNAPSHOT_INVARIANT")
+        snap.publication_status = "v3_failed"
+        snap.evidence_json = list(dict.fromkeys([*(snap.evidence_json or []), error_code]))
+        s.flush()
+
     def publish_snapshot(
         self, *, snapshot_id: UUID, account_refs: frozenset[str], verified_startup_start=None
     ) -> PublicationPlan:

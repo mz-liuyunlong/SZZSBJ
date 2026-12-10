@@ -800,15 +800,15 @@ def _execute_evaluation_batch(
         except Exception as exc:
             failure = item_failure(session, exc, listing_id=listing_id, phase="publication")
             failures.append(failure)
-            # Retain the diagnostic but never expose it as an eligible publication.
-            from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
-
-            snapshot = session.get(ListingEvaluationSnapshot, snapshot_id)
-            if snapshot is None or snapshot.published:
-                raise RuntimeError("LISTING_FAILED_SNAPSHOT_INVARIANT") from exc
-            snapshot.publication_status = "v3_failed"
-            snapshot.evidence_json = [*snapshot.evidence_json, failure["error_code"]]
-            session.flush()
+            # The savepoint has rolled back. Re-read the database state instead
+            # of trusting an ORM object reloaded inside the failed savepoint.
+            publisher.mark_failed_snapshot(
+                snapshot_id=snapshot_id,
+                run_id=run.id,
+                listing_id=listing_id,
+                account_refs=account_refs,
+                error_code=failure["error_code"],
+            )
     from app.modules.listing_rule_config.grade_publication import _all_stores_day_ad_spend_totals
 
     publication_totals.assert_unchanged(

@@ -239,6 +239,7 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
         diagnostic_failure, publication_failure = ids[1:3]
         results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
         publish = ListingEvaluationPublicationService.publish_snapshot
+        stale_snapshots = []
 
         def workflow(s, listing, account_refs, *, methods):
             if listing.id == diagnostic_failure:
@@ -261,6 +262,9 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
             plan = publish(publisher, snapshot_id=snapshot_id, account_refs=account_refs)
             snapshot = publisher.session.get(ListingEvaluationSnapshot, snapshot_id)
             if snapshot.listing_id == publication_failure:
+                # Retain the reloaded ORM identity through the savepoint rollback.
+                assert snapshot.published and snapshot.publication_status == "v3_applied"
+                stale_snapshots.append(snapshot)
                 # Genuine PostgreSQL statement error after stage, grade and history writes.
                 publisher.session.execute(text("SELECT 1 / 0"))
             return plan
@@ -275,6 +279,9 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
             outcome = execute_evaluation_cycle(
                 session, listing_ids=ids, account_refs=REFS, cycle=cycle
             )
+        assert len(stale_snapshots) == 1
+        assert not stale_snapshots[0].published
+        assert stale_snapshots[0].publication_status == "v3_failed"
         assert outcome["examined"] == 4
         assert outcome["grade_published"] == outcome["stage_changes"] == 2
         assert outcome["failed"] == 2 and outcome["blocked"] == 0
@@ -310,6 +317,22 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
         assert {snap.listing_id for snap in snapshots if snap.published} == set(good_ids)
         failed = [snap for snap in snapshots if snap.publication_status == "v3_failed"]
         assert len(failed) == 1 and failed[0].listing_id == publication_failure
+        assert not failed[0].published
+        assert "LISTING_ITEM_DATABASE_DATA_ERROR" in failed[0].evidence_json
+        assert any(e.startswith("V3_DIAGNOSTIC_SHA256:") for e in failed[0].evidence_json)
+        assert not any(e.startswith("V3_APPLIED_") for e in failed[0].evidence_json)
+        # A genuinely published snapshot must never be changed to failed.
+        published = next(snap for snap in snapshots if snap.published)
+        with pytest.raises(RuntimeError, match="LISTING_FAILED_SNAPSHOT_INVARIANT"):
+            ListingEvaluationPublicationService(session).mark_failed_snapshot(
+                snapshot_id=published.id,
+                run_id=run.id,
+                listing_id=published.listing_id,
+                account_refs=REFS,
+                error_code="LISTING_ITEM_DATABASE_DATA_ERROR",
+            )
+        session.refresh(published)
+        assert published.published and published.publication_status == "v3_applied"
         history_ids = set(
             session.scalars(
                 text(
@@ -644,6 +667,9 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
         assert sum(snap.published for snap in snapshots) == size - 1
         failed = [snap for snap in snapshots if snap.publication_status == "v3_failed"]
         assert len(failed) == 1 and failed[0].listing_id == failed_id
+        assert not failed[0].published
+        assert "LISTING_ITEM_DATABASE_DATA_ERROR" in failed[0].evidence_json
+        assert not any(e.startswith("V3_APPLIED_") for e in failed[0].evidence_json)
         history = observer.scalar(
             text(
                 "SELECT count(*) FROM biz_listing_lifecycle_auto_history "
