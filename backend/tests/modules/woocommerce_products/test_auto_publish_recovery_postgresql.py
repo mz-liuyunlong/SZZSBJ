@@ -16,11 +16,11 @@ from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.woocommerce_config.models import WooCommerceStore
 from app.modules.woocommerce_products.auto_publish_gateway import CreateRejected
 from app.modules.woocommerce_products.auto_publish_policy import (
+    SITE_BRANDS,
     Listing,
     PublishPolicy,
     make_plan,
     product_payload,
-    SITE_BRANDS,
 )
 from app.modules.woocommerce_products.auto_publish_repository import (
     claim_recovery_attempt,

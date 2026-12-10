@@ -19,9 +19,17 @@ from .auto_publish_policy import SITE_BRANDS, Listing, PublishPolicy, valid_imag
 from .catalog import normalize_product
 from .models import (
     biz_woo_auto_publish_items as items,
+)
+from .models import (
     biz_woo_publish_settings as settings,
+)
+from .models import (
     dim_woocommerce_products as products,
+)
+from .models import (
     map_woocommerce_listing as links,
+)
+from .models import (
     raw_woocommerce_products as raw,
 )
 
@@ -48,7 +56,7 @@ def load_policy(session):
 
 
 def load_sources(session):
-    """Listing mart owns price/identity; only successful monitor evidence supplies images/features."""
+    """Listing mart owns price/identity; successful monitor evidence supplies images/features."""
     sql = sa.text("""
         SELECT m.source_account_ref, m.store_id, m.item_id, m.msku, m.local_sku,
                m.title AS mart_title, m.picture_url, m.sale_price_amount,

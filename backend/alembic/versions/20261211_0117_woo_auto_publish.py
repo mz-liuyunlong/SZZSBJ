@@ -47,7 +47,8 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.CheckConstraint(
-            "state IN ('REVIEW','REJECTED','SUBMITTING','UNKNOWN','REMOTE_VERIFIED','SYNC_PENDING','SUCCEEDED')",
+            "state IN ('REVIEW','REJECTED','SUBMITTING','UNKNOWN',"
+            "'REMOTE_VERIFIED','SYNC_PENDING','SUCCEEDED')",
             name="ck_woo_auto_publish_state",
         ),
         sa.CheckConstraint(
