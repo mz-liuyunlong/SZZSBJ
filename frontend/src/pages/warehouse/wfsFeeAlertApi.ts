@@ -42,6 +42,7 @@ interface BackendWfsFeeCase {
   affected_sales_end_date: string | null;
   affected_units_source: string | null;
   estimated_recover_amount: NumericLike;
+  estimate_formula?: string | null;
   pending_recover_amount: NumericLike;
   valid_sample_units?: NumericLike;
   valid_fee_orders?: number | null;
@@ -153,6 +154,7 @@ const toRow = (item: BackendWfsFeeCase): WfsFeeAlertRow => {
     modeCount: item.mode_count ?? null,
     chargedFee: actualUnitFee * affectedUnits,
     standardFee: manualUnitFee * affectedUnits,
+    sampleRecoveryEstimate: item.estimate_formula === "verified_order_sample_overcharge",
     productUnitWfsFee:
       item.product_management_unit_wfs_fee == null
         ? null

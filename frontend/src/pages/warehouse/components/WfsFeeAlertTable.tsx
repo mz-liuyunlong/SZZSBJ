@@ -179,14 +179,16 @@ const createColumns = (
     key: "chargedFee",
     width: 128,
     sorter: numberSorter("chargedFee"),
-    render: moneyRender("chargedFee", currency),
+    render: (value, row) =>
+      row.sampleRecoveryEstimate ? "—" : moneyRender("chargedFee", currency)(value, row),
   },
   {
     title: "应收WFS费用",
     key: "standardFee",
     width: 128,
     sorter: numberSorter("standardFee"),
-    render: moneyRender("standardFee", currency),
+    render: (value, row) =>
+      row.sampleRecoveryEstimate ? "—" : moneyRender("standardFee", currency)(value, row),
   },
   {
     title: "预计追回",
@@ -334,12 +336,15 @@ function TotalCell({
     return <span className="report-table-metric">{sum(rows, columnKey as keyof WfsFeeAlertRow).toLocaleString("zh-CN")}</span>;
   }
   if (totalMoneyKeys.has(columnKey)) {
+    if ((columnKey === "chargedFee" || columnKey === "standardFee") &&
+        rows.some((row) => row.sampleRecoveryEstimate)) return <span>—</span>;
     return <span>{formatWfsMoney(sum(rows, columnKey as keyof WfsFeeAlertRow), currency)}</span>;
   }
   if (columnKey === "unitOverFee") {
     const units = sum(rows, "units");
     const overFee = sum(rows, "overFee");
-    return units ? <span>{formatWfsMoney(overFee / units, currency)}</span> : null;
+    return units && !rows.some((row) => row.sampleRecoveryEstimate)
+      ? <span>{formatWfsMoney(overFee / units, currency)}</span> : null;
   }
   return null;
 }

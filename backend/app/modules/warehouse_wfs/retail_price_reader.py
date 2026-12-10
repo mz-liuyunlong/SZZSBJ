@@ -26,6 +26,7 @@ def retail_unit_price_from_sale(
     msku: str,
     order_no: str,
     units: Decimal,
+    config_list: object = None,
 ) -> Decimal | None:
     """Use the original Product Price amount, not profit, tax or today's price.
 
@@ -51,8 +52,30 @@ def retail_unit_price_from_sale(
     items = row.get("profitItems")
     if not isinstance(items, dict) or _positive_decimal(items.get("commonSalesVolume")) != units:
         return None
+    fields = {"commonProductAmount", "salesAmount"}
+    # V2 returns a dynamic profit-item configuration. Use additional fields
+    # explicitly mapped to Walmart Product Price rather than guessing names.
+    if isinstance(config_list, list):
+        for config in config_list:
+            if not isinstance(config, dict) or config.get("itemField") != "salesAmount":
+                continue
+            children = config.get("fields")
+            if not isinstance(children, list):
+                continue
+            for field in children:
+                if not isinstance(field, dict) or field.get("displayName") != "商品金额":
+                    continue
+                platforms = field.get("platformCodes")
+                name = field.get("fieldName")
+                if (
+                    isinstance(platforms, list)
+                    and "10008" in {str(platform) for platform in platforms}
+                    and isinstance(name, str)
+                    and name
+                ):
+                    fields.add(name)
     amounts = []
-    for field in ("commonProductAmount", "salesAmount"):
+    for field in sorted(fields):
         if field not in items or items[field] in (None, ""):
             continue
         amount = _positive_decimal(items[field])
@@ -81,7 +104,8 @@ def read_v2_retail_unit_prices(
                    b.payload_json #> array[
                        'data', 'dataList',
                        split_part(split_part(l.source_path, '[', 2), ']', 1)
-                   ] as sale_row
+                   ] as sale_row,
+                   b.payload_json #> '{data,configList}' as config_list
             from fact_walmart_wfs_fee_actual f
             join gov_data_lineage l on l.target_record_id = f.id::text
              and l.target_table = 'fact_walmart_wfs_fee_actual'
@@ -123,6 +147,7 @@ def read_v2_retail_unit_prices(
             msku=record["msku"],
             order_no=record["platform_order_no"],
             units=record["sales_num"],
+            config_list=record["config_list"],
         )
         if price is not None:
             results[fact_id] = price

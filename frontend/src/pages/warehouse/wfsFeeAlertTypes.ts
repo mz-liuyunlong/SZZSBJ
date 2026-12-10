@@ -26,6 +26,7 @@ export interface WfsFeeAlertRow {
   unitCharged: number;
   unitStandard: number;
   overFee: number;
+  sampleRecoveryEstimate?: boolean;
   theoreticalOvercharge?: number | null;
   netSampleDifference?: number | null;
   unitOverFee: number;

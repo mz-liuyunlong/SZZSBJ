@@ -67,6 +67,7 @@ class WfsFeeCaseRead(StrictSchema):
     affected_sales_end_date: date | None
     affected_units_source: str | None
     estimated_recover_amount: Decimal
+    estimate_formula: str | None = None
     pending_recover_amount: Decimal
     valid_sample_units: Decimal | None = None
     valid_fee_orders: int | None = None

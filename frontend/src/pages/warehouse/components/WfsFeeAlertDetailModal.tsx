@@ -239,9 +239,9 @@ function WfsFeeAlertDetailModal({
         <Descriptions size="small" bordered column={3}>
           <Descriptions.Item label="单件应收费用">{formatWfsMoney(row.unitStandard, currency)}</Descriptions.Item>
           <Descriptions.Item label="单件实收费用">{formatWfsMoney(row.unitCharged, currency)}</Descriptions.Item>
-          <Descriptions.Item label="已收WFS费用">{formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
-          <Descriptions.Item label="应收WFS费用">{formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
-          <Descriptions.Item label="多收金额">{formatWfsMoney(row.overFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="已收WFS费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="应收WFS费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="预计追回">{formatWfsMoney(row.overFee, currency)}{row.sampleRecoveryEstimate ? "（有效结算样本）" : ""}</Descriptions.Item>
           <Descriptions.Item label="单件多收">{formatWfsMoney(row.unitOverFee, currency)}</Descriptions.Item>
           <Descriptions.Item label="已追回金额">{formatWfsMoney(row.recoveredAmount, currency)}</Descriptions.Item>
           <Descriptions.Item label="待追回金额">{formatWfsMoney(getPendingWfsAmount(row), currency)}</Descriptions.Item>

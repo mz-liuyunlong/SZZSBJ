@@ -1123,6 +1123,12 @@ class WfsFeeAlertService:
                           latest_evidence.theoretical_overcharge)
             else coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
           end estimated_recover_amount,
+          case when latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
+            then case when latest_evidence.legacy_estimated_overcharge is null
+              then 'verified_order_sample_overcharge'
+              else 'modal_fee_diff_x_lifetime_sales' end
+            else ops_wfs_fee_anomaly_cases.estimate_formula
+          end estimate_formula,
           greatest(
             (case when latest_evidence.detected_at is not null
               and latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
