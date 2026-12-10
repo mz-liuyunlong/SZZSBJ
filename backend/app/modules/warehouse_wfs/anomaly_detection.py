@@ -209,7 +209,17 @@ def detect_wfs_anomalies(
                 net_sample_difference=net_difference,
                 latest_settlement_date=actual.latest_settlement_date,
                 evidence_status=evidence_status,
-                case_eligible=evidence_status == "OVERCHARGE_CANDIDATE",
+                # Pending confirmation is distinct from a confirmed claim.
+                # Preserve the evidence status and coverage limitations.
+                case_eligible=(
+                    evidence_status in {
+                        "OVERCHARGE_CANDIDATE",
+                        "REVIEW_REQUIRED",
+                    }
+                    and actual.fee_scope_status == "verified_wfs"
+                    and not stale
+                    and not future_evidence
+                ),
                 standard_source=matched_standard.source,
                 rule_version=matched_standard.rule_version,
                 sales_coverage_status=(sales.coverage_status if sales is not None else "missing"),
