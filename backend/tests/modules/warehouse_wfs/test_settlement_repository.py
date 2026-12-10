@@ -246,6 +246,7 @@ def test_partial_v2_preserves_facts_but_excludes_affected_msku() -> None:
     assert collection.verified_count == 2
     facts = [
         SimpleNamespace(
+            id=uuid4(),
             source_account_ref="account-a",
             store_id="store-a",
             msku=sku,
