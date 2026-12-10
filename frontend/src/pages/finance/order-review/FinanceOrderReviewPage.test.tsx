@@ -125,6 +125,17 @@ describe("订单审核页", () => {
     expect(screen.queryByText("排序：")).toBeNull();
   });
 
+  it("这一期在等后台重算的行，待审原因里标「重算中」（录成本后只入队、不当场算）", async () => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      return { data: { items: [{ ...line("9001", "900001"), recalc_pending: true }] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    const row = await screen.findByTestId("row", {}, { timeout: LOAD_TIMEOUT });
+    expect(row.textContent).toContain("重算中");
+  });
+
   it("换店铺后，新数据回来前不显示上一轮的行；点表头按后端字段排序", async () => {
     const later = deferred<unknown>();
     vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { body?: string }) => {
@@ -241,7 +252,7 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.endsWith("/periods")) return { data: { items: PERIODS } };
       if (url.includes("/transaction-types")) return { data: { items: [] } };
-      if (url.endsWith("/cost-entries/batch")) return { data: { items: [{ index: 0, ok: true, replayed: false, scope_ref: "order:900001", entry: null, affected_lines: 1, error_code: null, message: null }, { index: 1, ok: true, replayed: false, scope_ref: "order:900002", entry: null, affected_lines: 1, error_code: null, message: null }], succeeded: 2, failed: 0, recalculated_periods: 1, dry_run: false } };
+      if (url.endsWith("/cost-entries/batch")) return { data: { items: [{ index: 0, ok: true, replayed: false, scope_ref: "order:900001", entry: null, affected_lines: 1, error_code: null, message: null }, { index: 1, ok: true, replayed: false, scope_ref: "order:900002", entry: null, affected_lines: 1, error_code: null, message: null }], succeeded: 2, failed: 0, recalculated_periods: 0, queued_periods: 1, queued_until_resume: false, dry_run: false } };
       return { data: { items: rows.slice(0, 2) }, meta: { total: 2 } };
     }) as never);
     show();
@@ -276,7 +287,7 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { body?: string }) => {
       if (url.endsWith("/periods")) return { data: { items: PERIODS } };
       if (url.includes("/transaction-types")) return { data: { items: [] } };
-      if (url.endsWith("/cost-entries/batch")) return { data: { items: [], succeeded: 2, failed: 0, recalculated_periods: 1, dry_run: false } };
+      if (url.endsWith("/cost-entries/batch")) return { data: { items: [], succeeded: 2, failed: 0, recalculated_periods: 0, queued_periods: 1, queued_until_resume: false, dry_run: false } };
       const picked = init?.body ? (JSON.parse(init.body) as { store_ids: string[] }).store_ids : [];
       const rows = picked.includes("9002") ? second : first;
       return { data: { items: rows }, meta: { total: rows.length } };
@@ -324,7 +335,7 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.endsWith("/periods")) return { data: { items: PERIODS } };
       if (url.includes("/transaction-types")) return { data: { items: [] } };
-      if (url.endsWith("/cost-entries/batch")) return { data: { items: [], succeeded: 2, failed: 0, recalculated_periods: 1, dry_run: false } };
+      if (url.endsWith("/cost-entries/batch")) return { data: { items: [], succeeded: 2, failed: 0, recalculated_periods: 0, queued_periods: 1, queued_until_resume: false, dry_run: false } };
       return { data: { items: rows }, meta: { total: 2 } };
     }) as never);
     show();

@@ -43,6 +43,7 @@ from app.modules.settlement_profit.models import (
     SettlementCostEntry,
     SettlementOrderLine,
     SettlementOrderReview,
+    SettlementRecalcQueue,
     SettlementReviewAction,
     SettlementReviewRequest,
 )
@@ -62,8 +63,9 @@ from app.modules.settlement_profit.order_review.export import (
     write_xlsx,
 )
 from app.modules.settlement_profit.order_review.recalc_control import is_paused, log_manual_recalc
-from app.modules.settlement_profit.order_review.recalc_lock import try_xact_lock, wait_xact_lock
+from app.modules.settlement_profit.order_review.recalc_lock import try_xact_lock
 from app.modules.settlement_profit.order_review.recalc_queue import enqueue, resolve_failed
+from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys, affected_periods
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchItem,
     CostEntryBatchItemResult,
@@ -521,10 +523,41 @@ def list_lines(
     reviews = [review for _, review, _ in rows]
     last = _last_actions(session, reviews)
     names = _actor_names(session, reviews, last.values())
+    pending = _recalc_pending(session, [line for line, _, _ in rows])
     return [
-        line_read(line, review, order_date=order_date, last=last.get(review.id), names=names)
+        line_read(
+            line,
+            review,
+            order_date=order_date,
+            last=last.get(review.id),
+            names=names,
+            recalc_pending=line.id in pending,
+        )
         for line, review, order_date in rows
     ], int(total)
+
+
+def _recalc_pending(session: Session, lines: Sequence[SettlementOrderLine]) -> set[UUID]:
+    """这一期在重算队列里排着或正在算，且排队时间晚于这行的计算时间 → 这行可能还是旧成本
+    （录成本后只入队、不当场算；同步后同理）。页面标「重算中」，批量审核确认框提示（#415 审核
+    P2-2）。按页内的 (店铺, 期) 一次查。"""
+    pairs = sorted({(line.store_id, line.period_key) for line in lines})
+    if not pairs:
+        return set()
+    queue = SettlementRecalcQueue
+    rows = session.execute(
+        select(queue.store_id, queue.period_key, queue.requested_at).where(
+            queue.source_account_ref == SOURCE_REF,
+            queue.status.in_(("queued", "running")),
+            tuple_(queue.store_id, queue.period_key).in_(pairs),
+        )
+    ).all()
+    latest = {(store, period): at for store, period, at in rows}
+    return {
+        line.id
+        for line in lines
+        if (at := latest.get((line.store_id, line.period_key))) is not None and at > line.created_at
+    }
 
 
 def _last_actions(
@@ -600,6 +633,7 @@ def line_read(
     order_date: date | None = None,
     last: SettlementReviewAction | None = None,
     names: dict[str, str | None] | None = None,
+    recalc_pending: bool = False,
 ) -> LineRead:
     names = names or {}
     profit = None
@@ -658,6 +692,7 @@ def line_read(
         last_action=_action_read(last, names),
         version=review.version,
         calc_version=line.calc_version,
+        recalc_pending=recalc_pending,
     )
 
 
@@ -837,45 +872,40 @@ def _affected_lines(
     )
 
 
-# 录成本 / 批量录入 / 撤销拿不到锁转排队时记的原因
+# 录成本 / 批量录入 / 撤销后排进重算队列时记的原因
 COST_ENTRY_REASON: Final = "cost_entry"
 
 
 @dataclass(frozen=True)
 class _Recalc:
-    done: int = 0
     queued: int = 0
-    # 排队时自动重算正暂停：要等恢复才算（评审 P3-3，页面提示据此改说法）
+    # 排队时自动重算正暂停：要等恢复才算（页面提示据此改说法）
     paused: bool = False
 
 
 def _recalc_lines(
-    session: Session,
-    lines: Iterable[SettlementOrderLine],
-    *,
-    reason: str,
-    locked: bool | None = None,
+    session: Session, lines: Iterable[SettlementOrderLine], *, reason: str
 ) -> _Recalc:
-    """录成本 / 批量录入 / 撤销后重算受影响的期（评审 P1-2）：和自动重算、页面重算抢同一把全局锁。
+    """录成本 / 批量录入 / 撤销后：受影响的期只写进重算队列（马上可领），和录入同一事务提交，
+    由后台任务一期一期算，不当场重算。
 
-    在本请求事务上等锁最多 10 秒：拿到就当场算（锁随提交释放）；拿不到（自动重算或别人正在算）
-    就把这几期写进重算队列、马上可领，和成本录入同一事务提交，由任务算——不跳过，录入的效果
-    不会丢。调用方提交后对排队的调用 _kick_queued。
-
-    locked：调用方已经先等过锁（撤销要在改审核行之前等，免得拿着审核行锁干等，评审 P3-4），
-    不再等第二次。"""
-    periods = sorted({(line.store_id, line.period_key) for line in lines})
-    if not periods:
+    生产 2026-12-09：一个发货单跨 5 期，当场重算超过网关 60 秒，页面报「操作失败」（实际已录上）。
+    期按订单号跨期求（affected_periods，和同步路径同一函数）：后面期里冲回原行成本的退款行也一起
+    重算；再并上这些行自己的期。调用方提交后调 _kick_queued。"""
+    lines = list(lines)
+    own = {(line.store_id, line.period_key) for line in lines}
+    if not own:
         return _Recalc()
-    if locked is None:
-        locked = wait_xact_lock(session)
-    if locked:
-        calculator = OrderReviewCalculator(session, source_account_ref=SOURCE_REF)
-        for store_id, period_key in periods:
-            calculator.recalc_period(store_id, period_key)
-        return _Recalc(done=len(periods))
-    enqueue(session, source_account_ref=SOURCE_REF, pairs=periods, reason=reason, due_now=True)
-    return _Recalc(queued=len(periods), paused=is_paused(session))
+    keys = AffectedKeys()
+    for line in lines:
+        keys.add(line.store_id, orders=[line.platform_order_no])
+    # affected_periods 按 (店铺, 订单号) 找，正常已含这些行自己的期；并上 own 是给订单号为空的行
+    # 兜底，不是重复（审核 P3-3）
+    pairs = own | set(affected_periods(session, source_account_ref=SOURCE_REF, keys=keys))
+    queued = enqueue(
+        session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason, due_now=True
+    )
+    return _Recalc(queued=queued, paused=is_paused(session))
 
 
 def _kick_queued(recalc: _Recalc, *, reason: str) -> None:
@@ -939,7 +969,8 @@ def create_cost_entry(
     return CostEntryResult(
         entry=entry_read(entry),
         affected_lines=len(lines),
-        recalculated_periods=recalc.done,
+        # 录成本后不再当场重算（只入队），这个字段恒为 0，留着兼容旧页面
+        recalculated_periods=0,
         queued_periods=recalc.queued,
         queued_until_resume=recalc.paused,
     )
@@ -1260,7 +1291,8 @@ def create_cost_entries(
         items=items,
         succeeded=succeeded,
         failed=len(items) - succeeded,
-        recalculated_periods=recalc.done,
+        # 录成本后不再当场重算（只入队），这个字段恒为 0，留着兼容旧页面
+        recalculated_periods=0,
         queued_periods=recalc.queued,
         queued_until_resume=recalc.paused,
         dry_run=payload.dry_run,
@@ -1333,8 +1365,6 @@ def revoke_cost_entry(
     for line in lines:
         if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
             raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
-    # 评审 P3-4：先等全局锁再改录入和审核行，不拿着审核行锁干等最多 10 秒
-    locked = wait_xact_lock(session) if lines else False
     entry.status = "revoked"
     entry.revoked_by = actor
     entry.revoked_at = utc_now()
@@ -1357,13 +1387,14 @@ def revoke_cost_entry(
             review.final_reviewed_by = review.final_reviewed_at = None
             review.reasons = [r for r in review.reasons if r != CHANGED_AFTER_REVIEW]
             review.version += 1
-    recalc = _recalc_lines(session, lines, reason=COST_ENTRY_REASON, locked=locked)
+    recalc = _recalc_lines(session, lines, reason=COST_ENTRY_REASON)
     session.commit()
     _kick_queued(recalc, reason=COST_ENTRY_REASON)
     return CostEntryResult(
         entry=entry_read(entry),
         affected_lines=len(lines),
-        recalculated_periods=recalc.done,
+        # 录成本后不再当场重算（只入队），这个字段恒为 0，留着兼容旧页面
+        recalculated_periods=0,
         queued_periods=recalc.queued,
         queued_until_resume=recalc.paused,
     )

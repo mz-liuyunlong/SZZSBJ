@@ -588,6 +588,13 @@ class IntegrationSyncService:
             raise ApiError(code="LISTING_BACKFILL_NOT_SUPPORTED", status_code=409)
         if is_woo and trigger is TriggerType.BACKFILL:
             raise ApiError(code="WOO_BACKFILL_NOT_SUPPORTED", status_code=409)
+        # PMC · WFS「WFS 创建结果拉取」（#413 审核 P1-1）：确认创建 / 重试 / 立即回查 /
+        # 补取箱唛要立即建一次手动运行；它只处理待办的票，没有日期窗口，不补数据
+        from app.modules.pmc_wfs.creation_task import is_creation_interface
+
+        is_wfs_creation = is_creation_interface(interface)
+        if is_wfs_creation and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="WFS_CREATION_BACKFILL_NOT_SUPPORTED", status_code=409)
         is_data_pages = (
             interface.provider == "lingxing"
             and interface.interface_key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
@@ -690,6 +697,7 @@ class IntegrationSyncService:
             or is_woo
             or is_listing
             or is_walmart_sem
+            or is_wfs_creation
         ):
             raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         # PMC purchase and domestic feeds run from the task center with every trigger

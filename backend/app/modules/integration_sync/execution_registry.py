@@ -35,6 +35,8 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("feishu", "financeApprovalInstances"): "feishu",
     ("walmart", "walmartSemAds"): "walmart_sem",
+    # PMC · WFS 待创建货件：确认创建后发 Walmart、每 3 分钟回查（Rocky 2026-11-04 / 12-08）
+    ("walmart", "wfsCreationResultPoll"): "wfs_creation",
 }
 RECOVERABLE_RUNS = tuple(EXECUTION_FAMILIES)
 RECOVERABLE_INTERFACE_KEYS = tuple(
@@ -53,5 +55,6 @@ def execution_time_limits(provider: str, interface_key: str) -> tuple[int, int]:
         "fx": 60 * 60,
         "wfs": 12 * 60 * 60,
         "walmart_sem": 2 * 60 * 60,
+        "wfs_creation": 30 * 60,
     }.get(family or "", DEFAULT_SYNC_HARD_LIMIT)
     return hard - SOFT_LIMIT_GRACE_SECONDS, hard

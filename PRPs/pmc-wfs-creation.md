@@ -46,6 +46,14 @@
 
 见 `docs/api/pmc-wfs-pending-creation-api.md`。四张表一次建好（C2b 只写不改结构）；权限 `page:pmc:wfs-pending-packing:view`、`action:pmc:wfs-pending-packing:create`（high），只登记不授权。列表只读，「创建 WFS 货件」按钮 C2b 上线前置灰写原因。国内仓改箱类操作遇到已占箱子返回 409 `WFS_BOXES_OCCUPIED`。起算日 `WFS_PENDING_FROM`（默认 2026-12-08）：打包完成早于这天的历史单不列入、不补建（Rocky 2026-12-08 定）；被挡住的单满 3 天也标红（Rocky 2026-12-08 定）。回滚：四张表任一有数据就拒绝回退到 0113。
 
+## 5c. C2b 确认创建与回查
+
+见 `docs/api/pmc-wfs-pending-creation-api.md` C2b 节。「确认创建 / 重试 / 立即回查 / 补取箱唛」都在任务中心「WFS 创建结果拉取」上立即建一次手动运行（任务中心手动运行白名单已收录这个任务；不支持补数据，补数据请求直接 409 `WFS_CREATION_BACKFILL_NOT_SUPPORTED`，执行端也只认手动 / 定时 / 重试）。没建出运行时（任务没注册、被关、任务中心拒绝）在操作记录里写一条「等任务中心」事件，带上原因代码，并写一条告警日志，等下一次定时运行。
+
+终审补充（#413）：① 回查只把「查询成功、Walmart 明确没有这票」计入 10 次；查询本身出错不计次、不判失败、不放箱子、不解除防重复提交，一直按 3 分钟再查，直到查到结果或 10 次明确没有。② 「确认创建」「重试」要求任务中心这个任务已登记、开着、定时已打开，否则不让建（页面置灰写原因）。上线顺序因此是：登记任务 → 在任务中心打开定时 → 再打开 `WFS_CREATION_MODE`。
+
+后续（不在本 PR）：箱唛 PDF 现在以 base64 存在票的结果字段里（单张上限 10MB）。上线后看票量，量大了改存对象存储，表里只留地址，单独开单。
+
 ## 6. 验证
 
 后端：`tests/modules/pmc_wfs/test_store_settings.py`（单元 + CI「Domestic chain」隔离库：迁移与 ORM 一致、取值顺序、修改记录、数据范围、多账号通用行、接口权限、回滚拒绝 / 空库回滚再升级）。C2a：`tests/modules/pmc_wfs/test_pending_creation.py`（单元 + Domestic chain：迁移与 ORM 一致、占箱后从待创建消失、范围过滤、满 3 天标红、国内仓占箱 409、接口权限、回滚拒绝 / 空库回滚再升级）。前端：`WfsStoreSettingsPage.test.tsx`、`PendingCreationPage.test.tsx`、导航契约测试、e2e 导航分组。合并前由部署AI 跑一次完整 CI。

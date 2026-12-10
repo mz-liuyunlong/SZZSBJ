@@ -231,8 +231,8 @@ describe("录成本后的提示：排队的期", () => {
   it("没有排队不加字，有排队写明几期稍后自动重算", () => {
     expect(queuedText(0)).toBe("");
     expect(queuedText(undefined)).toBe("");
-    expect(queuedText(2)).toBe("，2 期已排队，稍后自动重算");
-    expect(queuedText(2, true)).toBe("，2 期已排队，自动重算恢复后再算");
+    expect(queuedText(2)).toBe("，2 期稍后自动重算（约几十秒，刷新可见）");
+    expect(queuedText(2, true)).toBe("，2 期待自动重算恢复后再算");
     expect(queuedText(0, true)).toBe("");
   });
 });

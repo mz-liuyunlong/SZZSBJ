@@ -150,6 +150,10 @@ class PendingReader:
             missing()
         return row
 
+    def detail(self, ident: UUID, lock: bool = False) -> PendingRow:
+        """One approved packing order in scope, with its boxes and blocked reasons."""
+        return self.rows([self.order(ident, lock=lock)])[0]
+
     def rows(self, orders: list[PackingOrder]) -> list[PendingRow]:
         if not orders:
             return []

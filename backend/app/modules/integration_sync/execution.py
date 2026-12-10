@@ -227,6 +227,41 @@ class SyncRunExecutionService:
             self._fail(run, "SYNC_INTERFACE_DISABLED")
             return
 
+        # PMC · WFS「WFS 创建结果拉取」：确认创建后发 Walmart、每 3 分钟回查（不补数据）
+        from app.modules.pmc_wfs.creation_task import (
+            HANDLER_KEY as WFS_CREATION_HANDLER_KEY,
+        )
+        from app.modules.pmc_wfs.creation_task import (
+            INTERFACE_KEY as WFS_CREATION_INTERFACE_KEY,
+        )
+
+        is_wfs_creation = (
+            family == "wfs_creation"
+            and run.provider == "walmart"
+            and run.interface_key == WFS_CREATION_INTERFACE_KEY
+            and interface.handler_key == WFS_CREATION_HANDLER_KEY
+        )
+        if is_wfs_creation:
+            if not interface.outbound_enabled:
+                self._fail(run, "SYNC_INTERFACE_DISABLED")
+                return
+            if run.trigger_type not in {"manual", "schedule", "retry"}:
+                self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
+                return
+            if run.config_id is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            config = self.repository.get_config(
+                run.config_id,
+                frozenset({run.source_account_ref}),
+            )
+            if config is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            if not config.is_enabled:
+                self._fail(run, "SYNC_CONFIG_DISABLED")
+                return
+
         purchase_handler = PMC_PURCHASE_HANDLERS.get(run.interface_key)
         is_purchase = (
             family == "purchase"
@@ -428,6 +463,16 @@ class SyncRunExecutionService:
                     self._after_recalc_enqueued(
                         run, flow_result.affected, flow_result.enqueued, "wfs_cost_flow_sync"
                     )
+                return
+
+            if is_wfs_creation:
+                # 每个创建操作一条明细；续租用独立 session，不提交业务事务
+                from app.modules.pmc_wfs.creation_task import WfsCreationResultPollHandler
+
+                WfsCreationResultPollHandler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
+                ).execute(run, interface)
                 return
 
             if is_walmart_sem:
