@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.data_pages.models import WalmartListingDimension
-from app.modules.warehouse_wfs.anomaly_detection import detect_wfs_anomalies
+from app.modules.warehouse_wfs.anomaly_detection import WfsSalesEvidence, detect_wfs_anomalies
 from app.modules.warehouse_wfs.auto_case_writer import (
     create_wfs_case,
     record_wfs_detection_evidence,
@@ -149,8 +149,7 @@ def detect_store_from_persisted_evidence(
             continue
         sales = sales_by_identity.get(identity)
         if sales is None:
-            skipped += 1
-            continue
+            sales = WfsSalesEvidence(None, None, None, "missing", coverage_reason="sales_evidence_missing")
 
         key = (source_account_ref, store_id, actual.msku)
         detection = detect_wfs_anomalies(
@@ -159,8 +158,10 @@ def detect_store_from_persisted_evidence(
             {key: sales},
             as_of=effective_date,
             max_stale_days=settings.wfs_detect_max_stale_days,
+            min_sample_units=settings.wfs_detect_min_sample_units,
         )
         if not detection.candidates:
+            review_required += detection.unresolved_price
             skipped += 1
             continue
         candidate = detection.candidates[0]
