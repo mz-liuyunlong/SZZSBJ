@@ -147,7 +147,7 @@ const createColumns = (
     sorter: numberSorter("orders"),
   },
   {
-    title: "单件WFS费用",
+    title: "基础WFS费用",
     key: "productUnitWfsFee",
     width: 128,
     sorter: (a, b) => {
@@ -159,6 +159,13 @@ const createColumns = (
       row.productUnitWfsFee === null
         ? "—"
         : formatWfsMoney(row.productUnitWfsFee, currency),
+  },
+  {
+    title: "单件应收费用",
+    key: "unitStandard",
+    width: 128,
+    sorter: numberSorter("unitStandard"),
+    render: moneyRender("unitStandard", currency),
   },
   {
     title: "单价实收费用",
@@ -182,7 +189,7 @@ const createColumns = (
     render: moneyRender("standardFee", currency),
   },
   {
-    title: "多收金额",
+    title: "预计追回",
     key: "overFee",
     width: 112,
     sorter: numberSorter("overFee"),
