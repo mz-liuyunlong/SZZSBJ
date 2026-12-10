@@ -22,6 +22,7 @@ from app.modules.listing_rule_config.calculation_cycle import CHINA, ListingCalc
 from app.modules.listing_rule_config.clearance_workflow import ExitPlan
 from app.modules.listing_rule_config.evaluation_cycle import (
     WorkflowReview,
+    execute_batched_cycle,
     execute_evaluation_cycle,
 )
 from app.modules.listing_rule_config.evaluation_engine import EvaluationResult
@@ -343,3 +344,164 @@ def test_real_shared_consistency_failure_still_rolls_back_cycle(engine):
                 ListingManagementCurrentMart.item_id == "global-rollback",
             )
         ) is None
+
+
+def test_real_batched_commit_and_resume_after_interruption(engine):
+    from app.modules.listing_rule_config.task_center import LOCK_IDS
+
+    cycle = cycle_for(date(2026, 1, 16))
+    with Session(engine) as seed_session, seed_session.begin():
+        rows = sorted(
+            [seed(seed_session, f"checkpoint-{i}") for i in range(5)],
+            key=lambda row: row.id,
+        )
+        ids = tuple(row.id for row in rows)
+        results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
+
+    def workflow(s, listing, account_refs, *, methods):
+        return WorkflowReview(
+            DecisionEvidence(
+                (listing.source_account_ref, listing.store_id, listing.item_id),
+                None,
+                reason="NO_CONFIRMED_DECISION",
+            ),
+            ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
+        )
+
+    def read(_publisher, listing, run, startup_start=None):
+        return results[listing.id]
+
+    def interrupt_second_batch(result, counts):
+        if counts["examined"] == 4:
+            raise RuntimeError("TEST_INTERRUPTED_BEFORE_BATCH_COMMIT")
+
+    def no_new_scope():
+        raise AssertionError("Retry must use the original frozen scope")
+
+    with engine.connect() as connection:
+        for key in LOCK_IDS:
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
+        connection.commit()
+        try:
+            with (
+                patch(MODULE + ".read_workflow", side_effect=workflow),
+                patch.object(ListingEvaluationPublicationService, "_read", read),
+            ):
+                with Session(bind=connection, expire_on_commit=False) as session:
+                    session.begin()
+                    with pytest.raises(RuntimeError, match="TEST_INTERRUPTED"):
+                        execute_batched_cycle(
+                            session,
+                            cycle=cycle,
+                            load_scope=lambda: (ids, REFS),
+                            batch_size=2,
+                            on_batch=interrupt_second_batch,
+                        )
+                    session.rollback()
+                # A separate connection sees only the first committed batch.
+                with Session(engine) as observer:
+                    run = observer.scalar(
+                        select(ListingEvaluationRun).where(
+                            ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+                        )
+                    )
+                    run_id = run.id
+                    assert run.status == "running" and run.processed_listings == 2
+                    assert run.batch_checkpoint["cursor"] == 2
+                    for i, listing_id in enumerate(ids):
+                        row = observer.get(ListingManagementCurrentMart, listing_id)
+                        expected = ("滞销期", "E") if i < 2 else ("稳定期", "A")
+                        assert (row.lifecycle_status, row.product_grade) == expected
+                with Session(bind=connection, expire_on_commit=False) as session:
+                    session.begin()
+                    outcome = execute_batched_cycle(
+                        session, cycle=cycle, load_scope=no_new_scope, batch_size=2
+                    )
+                    assert outcome["run_id"] == str(run_id)
+                    assert outcome["examined"] == outcome["grade_published"] == 5
+                    session.commit()
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock_all()"))
+            connection.commit()
+    with Session(engine) as observer:
+        run = observer.get(ListingEvaluationRun, run_id)
+        assert run.status == "succeeded" and run.attempt_count == 2
+        assert run.batch_checkpoint["cursor"] == 5
+        snapshots = observer.scalars(
+            select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.run_id == run_id)
+        ).all()
+        assert len(snapshots) == 5
+        assert all(snapshot.published for snapshot in snapshots)
+        history = observer.scalar(
+            text(
+                "SELECT count(*) FROM biz_listing_lifecycle_auto_history "
+                "WHERE cutoff_date_la=:day AND source_account_ref=:account"
+            ),
+            {"day": cycle.cutoff_date_la, "account": ACCOUNT},
+        )
+        assert history == 5
+
+
+def test_real_batched_shared_totals_change_preserves_prior_commit(engine):
+    from app.modules.listing_rule_config.task_center import LOCK_IDS
+
+    cycle = cycle_for(date(2026, 1, 17))
+    with Session(engine) as session, session.begin():
+        rows = sorted(
+            [seed(session, f"shared-{i}") for i in range(3)],
+            key=lambda row: row.id,
+        )
+        ids = tuple(row.id for row in rows)
+        results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
+
+    def workflow(s, listing, account_refs, *, methods):
+        return WorkflowReview(
+            DecisionEvidence(
+                (listing.source_account_ref, listing.store_id, listing.item_id),
+                None,
+                reason="NO_CONFIRMED_DECISION",
+            ),
+            ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
+        )
+
+    def read(_publisher, listing, run, startup_start=None):
+        return results[listing.id]
+
+    totals = {}
+    with engine.connect() as connection:
+        for key in LOCK_IDS:
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
+        connection.commit()
+        try:
+            with (
+                Session(bind=connection, expire_on_commit=False) as session,
+                patch(MODULE + ".read_workflow", side_effect=workflow),
+                patch.object(ListingEvaluationPublicationService, "_read", read),
+                patch(MODULE + "._shared_totals", side_effect=lambda *_: dict(totals)),
+            ):
+                session.begin()
+
+                def change_after_first_batch(result, counts):
+                    totals["2026-01-17"] = "100"
+
+                with pytest.raises(RuntimeError, match="LISTING_BATCH_SHARED_TOTALS_CHANGED"):
+                    execute_batched_cycle(
+                        session,
+                        cycle=cycle,
+                        load_scope=lambda: (ids, REFS),
+                        batch_size=2,
+                        on_batch=change_after_first_batch,
+                    )
+                session.rollback()
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock_all()"))
+            connection.commit()
+    with Session(engine) as observer:
+        run = observer.scalar(
+            select(ListingEvaluationRun).where(
+                ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+            )
+        )
+        assert run.status == "running" and run.batch_checkpoint["cursor"] == 2
+        assert observer.get(ListingManagementCurrentMart, ids[0]).product_grade == "E"
+        assert observer.get(ListingManagementCurrentMart, ids[2]).product_grade == "A"

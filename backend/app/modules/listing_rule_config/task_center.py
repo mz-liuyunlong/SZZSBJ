@@ -381,6 +381,8 @@ def _grades(session, *, today, cutoff, version, finished, config, manual):
         select(ListingEvaluationRun).where(ListingEvaluationRun.schedule_date_cn == today)
     )
     if old is not None:
+        if old.batch_checkpoint is not None:
+            raise RuntimeError("LISTING_BATCH_LEGACY_RETRY_BLOCKED")
         if old.rule_version != version or old.cutoff_date_la != cutoff:
             raise RuntimeError("LISTING_GRADE_RUN_SCOPE_CHANGED")
         stale = old.started_at is None or old.started_at < finished
@@ -451,7 +453,7 @@ def _grades(session, *, today, cutoff, version, finished, config, manual):
 
 
 def _execute_evaluation_step(session, *, current, cycle):
-    """Existing task result + V3 business transaction commit together in a fixture."""
+    """Commit bounded Listing batches and durable progress under the task lease."""
     from app.modules.integration_sync.repository import IntegrationSyncRepository
     from app.modules.listing_rule_config.evaluation_cycle import (
         execute_task_center_cycle,
@@ -479,36 +481,53 @@ def _execute_evaluation_step(session, *, current, cycle):
         started_at=now,
     )
     session.add(work)
-    outcome = execute_task_center_cycle(session, cycle=cycle)
+    repo = IntegrationSyncRepository(session)
+
+    def update_progress(counts):
+        work.request_safe_params = {**work.request_safe_params, **counts}
+        work.response_count = counts["examined"]
+        current.records_seen = counts["examined"]
+        current.records_written = sum(
+            counts[key]
+            for key in (
+                "stage_changes",
+                "grade_published",
+                "grade_cleared",
+                "workflow_exit_changes",
+            )
+        )
+
+    def record_batch(result, counts):
+        update_progress(counts)
+        for failure in result["failed_listings"]:
+            repo.record_business_anomaly(
+                run_id=current.id,
+                account=ACCOUNT,
+                interface_key=INTERFACE_KEY,
+                business_date=cycle.cutoff_date_la,
+                error_code=failure["error_code"],
+                subject_key=f"listing:{failure['listing_id']}",
+                details=failure,
+            )
+
+    outcome = execute_task_center_cycle(session, cycle=cycle, on_batch=record_batch)
     counts = task_center_counts(outcome)
+    update_progress(counts)
     # Pending business evidence is not a failed execution. The evaluation run
     # still records partial, and the task event exposes the blocked count.
     pending = counts["blocked"] > 0
     error = "LISTING_ITEM_EXECUTION_FAILED" if counts["failed"] else None
     finished = datetime.now(UTC)
-    work.request_safe_params = {**work.request_safe_params, **counts}
-    work.response_count = counts["examined"]
     work.status = "failed" if error else "succeeded"
     work.error_code = error
     work.error_message = error
     work.finished_at = finished
     current.work_items_succeeded = 0 if error else 1
     current.work_items_failed = int(bool(error))
-    current.records_seen = counts["examined"]
-    current.records_written = sum(
-        counts[k]
-        for k in (
-            "stage_changes",
-            "grade_published",
-            "grade_cleared",
-            "workflow_exit_changes",
-        )
-    )
     current.status = "failed" if error else "succeeded"
     current.error_code = error
     current.error_message = error
     current.finished_at = finished
-    repo = IntegrationSyncRepository(session)
     session.add(
         IntegrationSyncRunEvent(
             run_id=current.id,
@@ -537,17 +556,7 @@ def _execute_evaluation_step(session, *, current, cycle):
             actor_ref="worker",
         )
     )
-    for failure in outcome["failed_listings"]:
-        repo.record_business_anomaly(
-            run_id=current.id,
-            account=ACCOUNT,
-            interface_key=INTERFACE_KEY,
-            business_date=cycle.cutoff_date_la,
-            error_code=failure["error_code"],
-            subject_key=f"listing:{failure['listing_id']}",
-            details=failure,
-        )
-    # Existing before_commit lease fence covers all business and task writes.
+    # Final evaluation status and terminal task event share the lease-fenced commit.
     session.commit()
 
 
