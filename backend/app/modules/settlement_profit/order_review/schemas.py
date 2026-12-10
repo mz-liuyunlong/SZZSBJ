@@ -70,6 +70,21 @@ class ReviewActionRead(BaseModel):
     acted_at: datetime
 
 
+class CellEntryRead(BaseModel):
+    """这一行当前生效的订单范围录入（成本格旁的「录」标记，PR-B §4）：录了哪几项、谁、什么时候、
+    改之前格子里是多少（before：采购价 / 头程 / 尾程，没有为 null）。"""
+
+    id: UUID
+    purchase_cny: str | None
+    head_cny: str | None
+    last_leg_cny: str | None
+    actor_id: str
+    actor_name: str | None = None
+    created_at: datetime
+    field: str | None = None
+    before: dict[str, str | None] = Field(default_factory=dict)
+
+
 class LineRead(BaseModel):
     id: UUID
     review_id: UUID
@@ -129,6 +144,11 @@ class LineRead(BaseModel):
     calc_version: int
     # 这一期在等后台重算（排队时间晚于这行的计算时间）：成本可能还是旧的，页面标「重算中」
     recalc_pending: bool = False
+    # 这一行录过成本（或撤销过录入）、还没按它重算（PR-B §2，行级）：初审 / 终审 409
+    # RECALC_PENDING；采购价 / 头程 / 尾程格先显示录入的值
+    pending_entry: bool = False
+    # 当前生效的订单范围录入（成本格「录」标记和悬停内容）；没有为 null
+    cost_entry: CellEntryRead | None = None
 
 
 class LineListMeta(BaseModel):
@@ -236,6 +256,26 @@ class CostEntryResult(BaseModel):
     # 全局锁 10 秒内没拿到、写进重算队列由任务算的期数（评审 P1-2）
     queued_periods: int = 0
     # 排队时自动重算正暂停：这几期要等恢复后才算（评审 P3-3）
+    queued_until_resume: bool = False
+    replayed: bool = False
+
+
+class LineCostUpdate(BaseModel):
+    """成本格直接录入（PR-B §3-1）：一次改一项。expected_entry_id = 页面看到的当前生效订单录入
+    （没有为 null），对不上说明别人改过，409 STALE_ENTRY。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: Literal["purchase", "head", "last_leg"]
+    value: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    expected_entry_id: UUID | None = None
+
+
+class LineCostResult(BaseModel):
+    entry: CellEntryRead
+    review_status: str
+    version: int
+    queued_periods: int = 0
     queued_until_resume: bool = False
     replayed: bool = False
 
