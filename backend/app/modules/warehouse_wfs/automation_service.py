@@ -149,7 +149,9 @@ def detect_store_from_persisted_evidence(
             continue
         sales = sales_by_identity.get(identity)
         if sales is None:
-            sales = WfsSalesEvidence(None, None, None, "missing", coverage_reason="sales_evidence_missing")
+            sales = WfsSalesEvidence(
+                None, None, None, "missing", coverage_reason="sales_evidence_missing"
+            )
 
         key = (source_account_ref, store_id, actual.msku)
         detection = detect_wfs_anomalies(
@@ -160,8 +162,21 @@ def detect_store_from_persisted_evidence(
             max_stale_days=settings.wfs_detect_max_stale_days,
             min_sample_units=settings.wfs_detect_min_sample_units,
         )
+        for normal in detection.normal_evidence:
+            if normal.evidence_status == "NO_OVERCHARGE":
+                record_wfs_detection_evidence(
+                    session,
+                    collection_id=collection.id,
+                    item_id=item_id,
+                    candidate=normal,
+                    case_id=None,
+                    business_as_of_date=effective_date,
+                    detected_at=executed_at,
+                    persist=persist_evidence,
+                    is_backtest=backtest,
+                )
+        review_required += detection.unresolved_price
         if not detection.candidates:
-            review_required += detection.unresolved_price
             skipped += 1
             continue
         candidate = detection.candidates[0]
