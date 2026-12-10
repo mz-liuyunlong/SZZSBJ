@@ -505,3 +505,163 @@ def test_real_batched_shared_totals_change_preserves_prior_commit(engine):
         assert run.status == "running" and run.batch_checkpoint["cursor"] == 2
         assert observer.get(ListingManagementCurrentMart, ids[0]).product_grade == "E"
         assert observer.get(ListingManagementCurrentMart, ids[2]).product_grade == "A"
+
+
+def test_real_production_size_batches_isolate_item_and_resume(engine):
+    """4000 synthetic Listings, real ORM writes and PostgreSQL commit boundaries."""
+    from time import monotonic
+
+    from app.modules.listing_rule_config.task_center import LOCK_IDS
+
+    cycle = cycle_for(date(2026, 1, 18))
+    size = 4000
+    with Session(engine) as session, session.begin():
+        rows = [
+            ListingManagementCurrentMart(
+                id=uuid4(),
+                source_account_ref=ACCOUNT,
+                store_id="scale-store",
+                item_id=f"scale-{i}",
+                msku=f"CI-scale-{i}",
+                calculated_at=datetime.now(UTC),
+                lifecycle_status="稳定期",
+                product_grade="A",
+            )
+            for i in range(size)
+        ]
+        session.add_all(rows)
+        session.flush()
+        rows.sort(key=lambda row: row.id)
+        ids = tuple(row.id for row in rows)
+        results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
+    failed_id = ids[2000]
+    publish = ListingEvaluationPublicationService.publish_snapshot
+    batch_times = []
+    last = monotonic()
+
+    def workflow(s, listing, account_refs, *, methods):
+        return WorkflowReview(
+            DecisionEvidence(
+                (listing.source_account_ref, listing.store_id, listing.item_id),
+                None,
+                reason="NO_CONFIRMED_DECISION",
+            ),
+            ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
+        )
+
+    def read(_publisher, listing, run, startup_start=None):
+        return results[listing.id]
+
+    def publish_with_bad_item(publisher, *, snapshot_id, account_refs):
+        plan = publish(publisher, snapshot_id=snapshot_id, account_refs=account_refs)
+        snapshot = publisher.session.get(ListingEvaluationSnapshot, snapshot_id)
+        if snapshot.listing_id == failed_id:
+            publisher.session.execute(text("SELECT 1 / 0"))
+        return plan
+
+    def observe_batch(result, counts):
+        nonlocal last
+        now = monotonic()
+        batch_times.append(now - last)
+        last = now
+        assert 0 < result["examined"] <= 50
+        if counts["examined"] == 2100 and len(batch_times) == 42:
+            raise RuntimeError("SCALE_INTERRUPTED_BEFORE_COMMIT")
+
+    def forbidden_rescope():
+        raise AssertionError("Resume must not enumerate a different scope")
+
+    started = monotonic()
+    with engine.connect() as connection:
+        for key in LOCK_IDS:
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
+        connection.commit()
+        try:
+            with (
+                patch(MODULE + ".read_workflow", side_effect=workflow),
+                patch.object(ListingEvaluationPublicationService, "_read", read),
+                patch.object(
+                    ListingEvaluationPublicationService, "publish_snapshot", publish_with_bad_item
+                ),
+            ):
+                with Session(bind=connection, autoflush=False, expire_on_commit=False) as session:
+                    session.begin()
+                    with pytest.raises(RuntimeError, match="SCALE_INTERRUPTED"):
+                        execute_batched_cycle(
+                            session,
+                            cycle=cycle,
+                            load_scope=lambda: (ids, REFS),
+                            on_batch=observe_batch,
+                        )
+                    session.rollback()
+                with Session(engine) as observer:
+                    run = observer.scalar(
+                        select(ListingEvaluationRun).where(
+                            ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+                        )
+                    )
+                    run_id = run.id
+                    assert run.batch_checkpoint["cursor"] == 2050
+                    assert run.grade_candidate_count == 2049
+                    assert run.batch_checkpoint["counts"]["failed"] == 1
+                    for key, expected in (
+                        (ids[1999], "E"),
+                        (failed_id, "A"),
+                        (ids[2049], "E"),
+                        (ids[2050], "A"),
+                    ):
+                        assert observer.get(ListingManagementCurrentMart, key).product_grade == (
+                            expected
+                        )
+                last = monotonic()
+                with Session(bind=connection, autoflush=False, expire_on_commit=False) as session:
+                    session.begin()
+                    outcome = execute_batched_cycle(
+                        session,
+                        cycle=cycle,
+                        load_scope=forbidden_rescope,
+                        on_batch=observe_batch,
+                    )
+                    assert outcome["run_id"] == str(run_id)
+                    assert outcome["examined"] == size
+                    assert outcome["grade_published"] == size - 1
+                    assert outcome["stage_changes"] == size - 1
+                    assert outcome["failed"] == 1
+                    assert outcome["failed_listings"][0]["listing_id"] == str(failed_id)
+                    session.commit()
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock_all()"))
+            connection.commit()
+
+    with Session(engine) as observer:
+        run = observer.get(ListingEvaluationRun, run_id)
+        assert run.status == "partial" and run.attempt_count == 2
+        assert run.batch_checkpoint["cursor"] == size
+        snapshots = observer.scalars(
+            select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.run_id == run_id)
+        ).all()
+        assert len(snapshots) == size
+        assert sum(snap.published for snap in snapshots) == size - 1
+        failed = [snap for snap in snapshots if snap.publication_status == "v3_failed"]
+        assert len(failed) == 1 and failed[0].listing_id == failed_id
+        history = observer.scalar(
+            text(
+                "SELECT count(*) FROM biz_listing_lifecycle_auto_history "
+                "WHERE cutoff_date_la=:day AND source_account_ref=:account"
+            ),
+            {"day": cycle.cutoff_date_la, "account": ACCOUNT},
+        )
+        assert history == size - 1
+        grades = observer.execute(
+            select(ListingManagementCurrentMart.id, ListingManagementCurrentMart.product_grade)
+            .where(ListingManagementCurrentMart.store_id == "scale-store")
+        ).all()
+        assert len(grades) == size
+        assert all(grade == ("A" if key == failed_id else "E") for key, grade in grades)
+    print(
+        f"LISTING_SCALE size={size} batches={len(batch_times)} "
+        f"elapsed_seconds={monotonic() - started:.2f} "
+        f"max_batch_seconds={max(batch_times):.2f}"
+    )
+    assert len(batch_times) == 81
+    assert max(batch_times) < 300

@@ -41,12 +41,12 @@ jobs:
         run: |
           uv sync --frozen
           uv run --locked alembic upgrade head
-          uv run --locked pytest -q -rs tests/modules/listing_rule_config/test_evaluation_formal_route.py tests/modules/listing_rule_config/test_evaluation_postgresql_acceptance.py --junitxml=/tmp/listing-evaluation.xml
+          uv run --locked pytest -q -rs -s --durations=10 tests/modules/listing_rule_config/test_evaluation_formal_route.py tests/modules/listing_rule_config/test_evaluation_postgresql_acceptance.py --junitxml=/tmp/listing-evaluation.xml
           uv run --locked python - <<'PYTEST_CHECK'
           import xml.etree.ElementTree as ET
           root = ET.parse('/tmp/listing-evaluation.xml')
           cases = list(root.iter('testcase'))
-          assert len(cases) == 12, f'Expected 12 Listing acceptance cases, got {len(cases)}'
+          assert len(cases) == 13, f'Expected 13 Listing acceptance cases, got {len(cases)}'
           assert not list(root.iter('skipped')), 'Listing PostgreSQL acceptance must not skip'
           assert not list(root.iter('failure')) and not list(root.iter('error'))
           PYTEST_CHECK
