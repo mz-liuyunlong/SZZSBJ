@@ -1249,6 +1249,7 @@ class WfsFeeAlertService:
             and e.store_id = ops_wfs_fee_anomaly_cases.store_id
             and e.item_id = ops_wfs_fee_anomaly_cases.item_id
             and e.msku = ops_wfs_fee_anomaly_cases.msku
+            and e.evidence_status <> 'NO_OVERCHARGE'
           order by e.detected_at desc, e.created_at desc
           limit 1
         ) latest_evidence on true
