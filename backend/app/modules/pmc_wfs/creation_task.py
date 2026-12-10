@@ -189,9 +189,12 @@ class WfsCreationResultPollHandler:
         with factory() as session:
             pending = pending_operations(session, run.source_account_ref, now)
         if pending and not gateway.enabled:
-            return self._fail(
-                run, "WFS_CREATION_DISABLED", getattr(gateway, "reason", None) or "WFS 创建未启用"
-            )
+            # 开关关着 → WFS_CREATION_DISABLED；别的原因（如通道只读）沿用网关自己的错误码，
+            # 与确认创建返回的一致（#420 审核 P1）
+            code = getattr(gateway, "code", None)
+            if code in (None, "WFS_EXECUTION_DISABLED"):
+                code = "WFS_CREATION_DISABLED"
+            return self._fail(run, code, getattr(gateway, "reason", None) or "WFS 创建未启用")
         failed = 0
         for ordinal, (ident, actions, count) in enumerate(pending, start=1):
             work = IntegrationSyncRunWorkItem(
