@@ -135,7 +135,6 @@ export const wfsFeeAlertColumnFields: WfsFeeAlertColumnField[] = [
   { key: "overFee", title: "预计追回" },
   { key: "unitOverFee", title: "单件多收" },
   { key: "latestSettlementDate", title: "最新结算" },
-  { key: "detectionStatus", title: "检测状态" },
   { key: "reason", title: "异常原因" },
   { key: "level", title: "优先级" },
   { key: "status", title: "Case状态" },
