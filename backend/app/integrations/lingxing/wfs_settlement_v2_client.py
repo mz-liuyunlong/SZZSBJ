@@ -178,19 +178,21 @@ class WfsV2PageClient(LingxingReadonlyClient):
             attempts += envelope.attempt_no
             payload = envelope.response_json
 
-            retryable = (
-                not envelope.is_success
-                and envelope.error_code == "PROVIDER_ERROR"
-                and envelope.response_code == 200
-                and isinstance(payload, dict)
-                and str(payload.get("code")).strip() == "500"
+            retryable = not envelope.is_success and (
+                (envelope.error_code == "HTTP_ERROR" and envelope.response_code == 429)
+                or (
+                    envelope.error_code == "PROVIDER_ERROR"
+                    and envelope.response_code == 200
+                    and isinstance(payload, dict)
+                    and str(payload.get("code")).strip() in {"429", "500"}
+                )
             )
 
             if not retryable or attempts >= 3:
                 return envelope.model_copy(update={"attempt_no": attempts})
 
             self._heartbeat()
-            self._wait(5.0 * attempts)
+            self._wait(60.0 if envelope.response_code == 429 else 5.0 * attempts)
             self._heartbeat()
 
         raise RuntimeError("WFS_V2_RETRY_BUDGET_EXHAUSTED")

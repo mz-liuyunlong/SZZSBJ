@@ -12,6 +12,7 @@ from typing import Protocol, cast
 from uuid import UUID, uuid4
 
 import httpx
+from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -40,7 +41,7 @@ from app.modules.warehouse_wfs.settlement_repository import (
     V2_ORDER_REVIEW_CODE,
     WfsSettlementRepository,
 )
-from app.modules.warehouse_wfs.store_discovery import discover_walmart_stores
+from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore, discover_walmart_stores
 
 logger = logging.getLogger("app.integration_sync.wfs")
 
@@ -156,6 +157,12 @@ class LingxingWfsSettlementSyncHandler:
         if page_size > 20 or max_pages > 500:
             raise WfsSettlementSyncError("SYNC_WFS_PAGINATION_INVALID")
 
+        stores = self._select_stores(run, stores)
+        if not stores and run.retry_of_run_id is not None:
+            run.status = "succeeded"
+            run.finished_at = utc_now()
+            self.session.commit()
+            return WfsSettlementSyncResult(run.id, "completed", 0, 0, 0, 0, 0)
         client_context = self._client_context()
         completed = 0
         failed = 0
@@ -178,6 +185,7 @@ class LingxingWfsSettlementSyncHandler:
                     ),
                 )
                 self.session.commit()
+                self._failure_stage = "collection"
                 try:
                     self._collect_store(
                         run,
@@ -190,6 +198,7 @@ class LingxingWfsSettlementSyncHandler:
                         max_pages=max_pages,
                         collection=collection,
                     )
+                    self._failure_stage = "detection"
                     preview = detect_store_from_persisted_evidence(
                         self.session,
                         settings=self.settings,
@@ -208,7 +217,16 @@ class LingxingWfsSettlementSyncHandler:
                         isolated += 1
                 except Exception as exc:
                     self.session.rollback()
-                    code = self._safe_error_code(exc)
+                    timed_out = isinstance(exc, SoftTimeLimitExceeded)
+                    code = "SYNC_EXECUTION_TIMEOUT" if timed_out else self._safe_error_code(exc)
+                    logger.warning(
+                        "wfs_store_failed run_id=%s store_id=%s stage=%s error_type=%s code=%s",
+                        run.id,
+                        store.store_id,
+                        self._failure_stage,
+                        type(exc).__name__,
+                        code,
+                    )
                     persisted_collection = self.session.get(
                         WfsSettlementCollection,
                         collection.id,
@@ -247,7 +265,24 @@ class LingxingWfsSettlementSyncHandler:
                     elif persisted_collection is not None:
                         collection_repository.fail_collection(persisted_collection, code)
                     self._terminalize_store_work_items(run, store.store_id, code)
+                    self.repository.add_event(
+                        IntegrationSyncRunEvent(
+                            run_id=run.id,
+                            sequence_no=self.repository.next_event_sequence(run.id),
+                            event_type="wfs_store_failed",
+                            message_code=code,
+                            safe_details={
+                                "store_id": store.store_id,
+                                "stage": self._failure_stage,
+                                "error_type": type(exc).__name__,
+                            },
+                            occurred_at=utc_now(),
+                            actor_ref="worker",
+                        )
+                    )
                     self.session.commit()
+                    if timed_out:
+                        raise
                     failed += 1
 
         # A partially collected run is not complete evidence and must not be
@@ -286,6 +321,11 @@ class LingxingWfsSettlementSyncHandler:
             records_captured=run.records_seen,
             cases_created_or_previewed=cases,
         )
+
+    def _select_stores(
+        self, run: IntegrationSyncRun, stores: tuple[WfsSettlementStore, ...]
+    ) -> tuple[WfsSettlementStore, ...]:
+        return stores
 
     def _client_context(self):
         return (
@@ -402,7 +442,12 @@ class LingxingWfsSettlementSyncHandler:
                 raw_ref = self._persist_raw(run, work, policy, envelope, store_id)
             except Exception as exc:
                 self.session.rollback()
-                self._fail_work(run, work, self._safe_error_code(exc))
+                code = (
+                    "SYNC_EXECUTION_TIMEOUT"
+                    if isinstance(exc, SoftTimeLimitExceeded)
+                    else self._safe_error_code(exc)
+                )
+                self._fail_work(run, work, code)
                 raise
             if not envelope.is_success or envelope.response_json is None:
                 self._fail_work(run, work, envelope.error_code or "SYNC_WFS_RESPONSE_FAILED")
@@ -645,7 +690,11 @@ class LingxingWfsSettlementSyncHandler:
     @staticmethod
     def _safe_error_code(exc: Exception) -> str:
         code = str(exc)
-        if code.startswith(("SYNC_WFS_", "WFS_")) and len(code) <= 128:
+        if (
+            code.startswith(("SYNC_WFS_", "WFS_"))
+            and len(code) <= 128
+            and all(char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for char in code)
+        ):
             return code
         return "SYNC_WFS_UNEXPECTED"
 

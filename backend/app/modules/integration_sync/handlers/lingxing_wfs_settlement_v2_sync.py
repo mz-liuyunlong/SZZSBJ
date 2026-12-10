@@ -33,6 +33,12 @@ from app.modules.integration_sync.models import (
     utc_now,
 )
 from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_V2_SPEC
+from app.modules.integration_sync.wfs_recovery import (
+    load_resume_pages,
+    persist_reused_page,
+    select_resume_stores,
+    wfs_retry_chain,
+)
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.models import WalmartWfsFeeActualFact, WfsSettlementCollection
 from app.modules.warehouse_wfs.settlement_repository import (
@@ -44,6 +50,7 @@ from app.modules.warehouse_wfs.settlement_v2 import (
     WfsV2OrderReview,
     normalize_v2_collection,
 )
+from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore
 
 PRIOR_LOOKBACK_DAYS = 60
 ORDER_BATCH_SIZE = 10
@@ -54,6 +61,11 @@ MAX_STORE_ROWS = 250000
 class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
     spec = WFS_SETTLEMENT_V2_SPEC
     handler_key = WFS_SETTLEMENT_V2_SPEC.handler_key
+
+    def _select_stores(
+        self, run: IntegrationSyncRun, stores: tuple[WfsSettlementStore, ...]
+    ) -> tuple[WfsSettlementStore, ...]:
+        return select_resume_stores(self.session, run, stores)
 
     @contextmanager
     def _client_context(self) -> Iterator[WfsSettlementPageClient]:
@@ -90,6 +102,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
             raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_WINDOW")
 
         refs: dict[str, tuple[ApiRawRequestRef, int]] = {}
+        ancestors = wfs_retry_chain(self.session, run)
 
         def collect(
             start: date,
@@ -105,6 +118,12 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
             scope = f"{store_id}:{start}:{end}:v2:{size}:{query_hash}"
             output: list[dict[str, Any]] = []
             total = None
+            cache = (
+                load_resume_pages(self.session, ancestors, scope, size)
+                if not orders and ancestors
+                else {}
+            )
+            last_cached = max(cache, default=-1)
 
             for page in range(1, max_pages + 1):
                 offset = (page - 1) * size
@@ -117,29 +136,42 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                 }
                 self.session.commit()
                 self.heartbeat()
-                envelope = cast(WfsV2PageClient, client).fetch_wfs_settlement_page(
-                    store_id=store_id,
-                    offset=offset,
-                    length=size,
-                    page_no=page,
-                    start_date=start,
-                    end_date=end,
-                    source_account_ref=run.source_account_ref,
-                    run_id=str(run.id),
-                    work_item_id=str(work.id),
-                    order_numbers=orders,
-                )
-                raw = self._persist_raw(run, work, policy, envelope, store_id)
-                if not envelope.is_success:
-                    if envelope.error_code == "RESPONSE_TOO_LARGE" and page == 1 and size > 1:
-                        # Raw failure is retained; the replacement query is a
-                        # new work item, not a silent overwrite of the attempt.
-                        self._fail_work(run, work, "SYNC_WFS_V2_RESPONSE_TOO_LARGE")
-                        return collect(start, end, orders, max(1, size // 2))
-                    self._fail_work(run, work, envelope.error_code or "SYNC_WFS_V2_RESPONSE_FAILED")
-                    raise WfsSettlementSyncError("SYNC_WFS_V2_RESPONSE_FAILED")
+                cached = cache.get(offset)
+                if cached is not None and offset not in {0, last_cached}:
+                    self._failure_stage = "raw_reuse"
+                    raw, payload = persist_reused_page(self.session, run, work, cached)
+                else:
+                    self._failure_stage = "provider_request"
+                    envelope = cast(WfsV2PageClient, client).fetch_wfs_settlement_page(
+                        store_id=store_id,
+                        offset=offset,
+                        length=size,
+                        page_no=page,
+                        start_date=start,
+                        end_date=end,
+                        source_account_ref=run.source_account_ref,
+                        run_id=str(run.id),
+                        work_item_id=str(work.id),
+                        order_numbers=orders,
+                    )
+                    self._failure_stage = "raw_persist"
+                    raw = self._persist_raw(run, work, policy, envelope, store_id)
+                    if not envelope.is_success:
+                        if envelope.error_code == "RESPONSE_TOO_LARGE" and page == 1 and size > 1:
+                            self._fail_work(run, work, "SYNC_WFS_V2_RESPONSE_TOO_LARGE")
+                            return collect(start, end, orders, max(1, size // 2))
+                        self._fail_work(
+                            run, work, envelope.error_code or "SYNC_WFS_V2_RESPONSE_FAILED"
+                        )
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_RESPONSE_FAILED")
+                    payload = envelope.response_json
+                    if cached is not None and not cached.matches(payload):
+                        if offset == 0:
+                            cache.clear()
+                        else:
+                            raise WfsSettlementSyncError("SYNC_WFS_V2_RESUME_ANCHOR_CHANGED")
 
-                payload = envelope.response_json
+                self._failure_stage = "page_validation"
                 if not isinstance(payload, dict) or str(payload.get("code")) != "0":
                     raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAYLOAD")
                 data = payload.get("data")
@@ -171,9 +203,12 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                     if start == end:
                         raise WfsSettlementSyncError("SYNC_WFS_V2_DAY_PAGE_LIMIT")
                     midpoint = start + timedelta(days=(end - start).days // 2)
-                    return collect(start, midpoint, orders, size) + collect(
+                    children = collect(start, midpoint, orders, size) + collect(
                         midpoint + timedelta(days=1), end, orders, size
                     )
+                    if len(children) != count:
+                        raise WfsSettlementSyncError("SYNC_WFS_V2_SPLIT_TOTAL_CHANGED")
+                    return children
 
                 if offset + len(batch) > count or (
                     offset + len(batch) < count and len(batch) != size
@@ -203,6 +238,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
             raise WfsSettlementSyncError("SYNC_WFS_V2_MAX_PAGES")
 
         rows = collect(start_date, end_date)
+        self._failure_stage = "normalization"
         collection.expected_total = len(rows)
         collection.captured_count = len(rows)
         self.session.commit()
@@ -238,6 +274,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                 prior_window_start=prior_start,
             )
 
+        self._failure_stage = "listing_resolution"
         reviews = list(result.order_reviews)
         # Pre-resolve identity for all orders in bounded batches. A missing or
         # ambiguous Listing is an order review, not a store-wide DB failure.
@@ -254,6 +291,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                 listing_counts[msku] = listing_counts.get(msku, 0) + 1
             self.heartbeat()
 
+        self._failure_stage = "fact_publication"
         repository = WfsSettlementRepository(self.session)
         facts = []
         for order in result.orders:
