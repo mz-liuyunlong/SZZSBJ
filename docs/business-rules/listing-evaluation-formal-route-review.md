@@ -11,7 +11,7 @@
 - The formal task uses batches of at most 50 Listings and one savepoint per
   Listing in each diagnosis/publication pass. A completed batch commits business
   writes, failure records and the durable cursor together under the task lease.
-- Revision 0117 adds one nullable JSONB checkpoint to the existing evaluation
+- Revision 0116 also adds one nullable JSONB checkpoint to the existing evaluation
   run. It freezes sorted Listing IDs, source scope, schedule and aggregate ad
   totals, records counters and isolated failures. Legacy diagnostics must not
   reset or delete a checkpointed run.
