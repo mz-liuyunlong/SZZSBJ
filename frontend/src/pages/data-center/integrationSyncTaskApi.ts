@@ -168,6 +168,16 @@ const pmcPurchaseInterfaceKeys = new Set([
   "purchaseReceiptOrderList",
 ]);
 
+// PMC 国内仓（领星）与 WFS 建货件回查：都归「仓库」，和采购三个同步放在一起
+const pmcWarehouseInterfaceKeys = new Set([
+  "domesticWarehouseList",
+  "domesticInventoryDetails",
+  "domesticBatchDetailList",
+  "domesticBatchStatementList",
+  "domesticWarehouseStatement",
+  "wfsCreationResultPoll",
+]);
+
 const financeInterfaceKeys = new Set([
   "lingxingFxRate",
   "walmartBillStatementList",
@@ -203,6 +213,7 @@ export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): S
   }
 
   if (pmcPurchaseInterfaceKeys.has(item.interface_key)) return "仓库";
+  if (pmcWarehouseInterfaceKeys.has(item.interface_key)) return "仓库";
   if (item.interface_key === "productList" || productDetailDependencyKeys.has(item.interface_key)) return "商品";
 
   return "商品";
@@ -222,6 +233,12 @@ const chineseTaskNames: Record<string, string> = {
   purchasePlanList: "采购计划同步",
   purchaseOrderList: "采购单同步",
   purchaseReceiptOrderList: "采购入库同步",
+  domesticWarehouseList: "国内仓－仓库资料同步",
+  domesticInventoryDetails: "国内仓－库存明细同步",
+  domesticBatchDetailList: "国内仓－批次库存同步",
+  domesticBatchStatementList: "国内仓－批次流水同步",
+  domesticWarehouseStatement: "国内仓－入库流水同步",
+  wfsCreationResultPoll: "WFS 创建结果拉取",
 };
 
 const chineseInterfaceNames: Record<string, string> = {
@@ -237,6 +254,11 @@ const chineseInterfaceNames: Record<string, string> = {
   purchasePlanList: "领星采购计划接口",
   purchaseOrderList: "领星采购单接口",
   purchaseReceiptOrderList: "领星采购入库接口",
+  domesticWarehouseList: "领星国内仓仓库列表接口",
+  domesticInventoryDetails: "领星国内仓库存明细接口",
+  domesticBatchDetailList: "领星国内仓批次明细接口",
+  domesticBatchStatementList: "领星国内仓批次流水接口",
+  domesticWarehouseStatement: "领星国内仓出入库流水接口",
 };
 
 const descriptionForInterface = (item: InterfaceDto) => {
@@ -283,7 +305,7 @@ const descriptionForInterface = (item: InterfaceDto) => {
 };
 
 
-const taskNameForInterface = (item: InterfaceDto) => (
+export const taskNameForInterface = (item: Pick<InterfaceDto, "interface_key" | "display_name">) => (
   chineseTaskNames[item.interface_key] ?? item.display_name
 );
 
