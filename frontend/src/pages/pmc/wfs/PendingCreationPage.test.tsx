@@ -26,8 +26,13 @@ const pendingRow = (overdue: boolean): BoardRow => ({
   sort_at: "2026-12-04T03:00:00Z", order_id: overdue ? "o2" : "o1", pk: overdue ? "PK-TEST-0002" : "PK-TEST-0001",
   store_id: overdue ? "9900000001" : "9900000002", store_name: overdue ? "测试店 A" : "测试店 B", sku: "TEST-SKU", product_name: "测试商品", item_id: "123456", gtin: "00000000000001",
   business_test: true, ticket: null, shipment_id: null, fc: null, label_state: null,
+  print_count: 0, printed_at: null, printed_by: null,
   pending: {
-    order: { box_set: { completed_by: "7", completed_at: "2026-12-04T03:00:00Z" } } as never,
+    order: {
+      id: overdue ? "o2" : "o1", pk: overdue ? "PK-TEST-0002" : "PK-TEST-0001", version: 1,
+      source_account_ref: "acct", store_id: overdue ? "9900000001" : "9900000002",
+      box_set: { version: 1, completed_by: "7", completed_at: "2026-12-04T03:00:00Z" },
+    } as never,
     business_test: true, occupied_line_ids: [], available_line_ids: ["l1"], blocked_reasons: [],
     total_boxes: 2, occupied_boxes: 0, available_boxes: 2, available_units: 10, packed_days: overdue ? 4 : 1, overdue,
     completed_by_name: "仓库测试",
@@ -40,7 +45,9 @@ const list = (): BoardRowList => ({
 function mockApi(m: BoardMeta) {
   vi.mocked(backendRequest).mockImplementation(((url: string) => Promise.resolve(url.includes("/options")
     ? { data: { stores: [{ value: "9900000001", label: "测试店 A" }], overdue_days: 3 }, meta: m }
-    : { data: list(), meta: m })) as never);
+    : url.includes("/creation-defaults")
+      ? { data: { source_account_ref: "acct", store_id: "9900000001", transport: "LTL", ship_date_offset: 15, pallet_boxes: 16, mixed_boxes: 0, carrier_opt: "own", its: false, return_address: null, level: "default", expected_delivery_date: "2026-12-23" }, meta: m }
+      : { data: list(), meta: m })) as never);
 }
 const renderPage = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
   <MemoryRouter initialEntries={["/pmc/wfs/pending-packing"]}>
@@ -110,4 +117,16 @@ test("rows are ticked per order, one store at a time; the create button stays gr
   fireEvent.click(screen.getByRole("button", { name: "清空" }));
   expect(first).not.toBeChecked();
   expect(other).not.toBeDisabled();
+});
+
+test("when creation is switched on, ticked rows open the create dialog with the defaults note", async () => {
+  mockApi(meta({ can_create: true, creation_enabled: true, creation_reason: null }));
+  renderPage();
+  fireEvent.click(await screen.findByRole("checkbox", { name: "选择PK-TEST-0002" }));
+  const create = screen.getByRole("button", { name: "创建 WFS 货件" });
+  expect(create).toBeEnabled();
+  fireEvent.click(create);
+  expect(await screen.findByText("创建 WFS 货件 · PK-TEST-0002")).toBeInTheDocument();
+  expect(await screen.findByText(/已按系统默认值带出退货地址/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled(); // 先核对分箱
 });
