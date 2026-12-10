@@ -163,7 +163,7 @@ def detect_store_from_persisted_evidence(
             min_sample_units=settings.wfs_detect_min_sample_units,
         )
         for normal in detection.normal_evidence:
-            if normal.evidence_status == "NO_OVERCHARGE":
+            if normal.evidence_status == "NO_OVERCHARGE" and persist_evidence:
                 record_wfs_detection_evidence(
                     session,
                     collection_id=collection.id,
