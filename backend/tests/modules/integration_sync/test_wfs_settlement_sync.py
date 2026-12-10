@@ -20,6 +20,10 @@ from app.modules.integration_sync.models import (
     RawRetentionPolicy,
 )
 from app.modules.warehouse_wfs.models import WfsSettlementCollection
+from app.modules.warehouse_wfs.settlement_repository import (
+    V2_ORDER_REVIEW_CODE,
+    WfsSettlementRepository,
+)
 from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore
 
 SYNTHETIC_DATABASE_URL = "postgresql+psycopg://synthetic@db.invalid/synthetic"
@@ -410,3 +414,61 @@ def test_transport_exception_is_safely_terminalized(
     assert client.calls == 1
     terminalize.assert_called_once_with(selected_run, "1", "SYNC_WFS_UNEXPECTED")
     assert selected_run.error_message == "WFS 结算采集未完成"
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_detection_failure_preserves_published_collection(
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
+) -> None:
+    handler, session = configured_handler(FakeClient([]))
+    selected_run = run()
+    repository = WfsSettlementRepository(session)
+    collection = repository.create_collection(
+        run_id=selected_run.id,
+        source_account_ref="primary",
+        store_id="1",
+        start_date=date(2026, 8, 19),
+        end_date=date(2026, 10, 17),
+    )
+
+    def collect(*_args: object, **_kwargs: object) -> None:
+        collection.collection_status = "partial" if partial else "verified"
+        collection.error_code = V2_ORDER_REVIEW_CODE if partial else None
+        collection.accepted_count = 231
+        collection.verified_count = 231
+        selected_run.records_written = 231
+
+    monkeypatch.setattr(
+        "app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync.discover_walmart_stores",
+        lambda *_args, **_kwargs: (WfsSettlementStore("primary", "1", "A", "1"),),
+    )
+    monkeypatch.setattr(WfsSettlementRepository, "create_collection", lambda *a, **k: collection)
+    monkeypatch.setattr(handler, "_collect_store", collect)
+    monkeypatch.setattr(
+        WfsSettlementRepository,
+        "isolated_skus",
+        lambda *_args: frozenset({"SKU-B"}),
+    )
+    fail_collection = MagicMock()
+    monkeypatch.setattr(WfsSettlementRepository, "fail_collection", fail_collection)
+    monkeypatch.setattr(
+        "app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync."
+        "detect_store_from_persisted_evidence",
+        MagicMock(side_effect=ValueError("WFS_DETECTION_TEST_FAILED")),
+    )
+    session.get.return_value = collection
+    handler.repository.next_event_sequence.return_value = 1
+
+    handler.execute(selected_run, interface(selected_run))
+
+    fail_collection.assert_not_called()
+    assert collection.collection_status == ("partial" if partial else "verified")
+    assert collection.error_code == (V2_ORDER_REVIEW_CODE if partial else None)
+    assert collection.verified_count == 231
+    assert selected_run.records_written == 231
+    assert selected_run.status == "failed"
+    assert selected_run.error_code == "SYNC_WFS_DETECTION_FAILED"
+    event = handler.repository.add_event.call_args.args[0]
+    assert event.event_type == "wfs_detection_failed"
+    assert event.safe_details["collection_id"] == str(collection.id)

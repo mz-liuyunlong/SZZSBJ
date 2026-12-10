@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import WalmartListingDimension
+from app.modules.integration_sync.models import (
+    IntegrationSyncAnomaly,
+    IntegrationSyncAnomalyAudit,
+    IntegrationSyncRunEvent,
+)
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
+from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
+
+V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
+V2_ORDER_REVIEW_EVENT = "wfs_v2_order_isolation"
 
 
 class WfsSettlementPersistenceError(ValueError):
@@ -26,6 +37,128 @@ class WfsSettlementPersistenceError(ValueError):
 class WfsSettlementRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def reconcile_v2_order_reviews(
+        self,
+        collection: WfsSettlementCollection,
+        *,
+        reviews: list[WfsV2OrderReview],
+        accepted_orders: list[WfsV2Order],
+    ) -> None:
+        """Refresh reviews and resolve only with positive, same-order fee proof.
+
+        A missing order, a shifted window or a failed fetch is not recovery.
+        Historical isolation manifests remain immutable. The caller owns the
+        transaction containing the new facts and the completed collection.
+        """
+        now = datetime.now(UTC)
+        existing = self.session.scalars(
+            select(IntegrationSyncAnomaly)
+            .where(
+                IntegrationSyncAnomaly.source_account_ref == collection.source_account_ref,
+                IntegrationSyncAnomaly.interface_key == "wfsProfitOrder",
+                IntegrationSyncAnomaly.error_code == V2_ORDER_REVIEW_CODE,
+                IntegrationSyncAnomaly.store_id == collection.store_id,
+                IntegrationSyncAnomaly.business_date >= collection.window_start,
+                IntegrationSyncAnomaly.business_date <= collection.window_end,
+            )
+            .with_for_update()
+        ).all()
+        by_key = {(entry.business_date, entry.subject_key): entry for entry in existing}
+        reviewed = set()
+        for review in reviews:
+            subject = hashlib.sha256(
+                json.dumps(
+                    [review.store_id, review.platform_order_no, review.msku],
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            key = (review.settlement_date, subject)
+            reviewed.add(key)
+            details = {
+                "reason": review.reason,
+                "fee_source_ids": list(review.fee_source_ids),
+                "collection_id": str(collection.id),
+            }
+            entry = by_key.get(key)
+            if entry is None:
+                self.session.add(
+                    IntegrationSyncAnomaly(
+                        id=uuid4(),
+                        run_id=collection.run_id,
+                        source_account_ref=collection.source_account_ref,
+                        interface_key="wfsProfitOrder",
+                        business_date=review.settlement_date,
+                        error_code=V2_ORDER_REVIEW_CODE,
+                        subject_key=subject,
+                        store_id=review.store_id,
+                        msku=review.msku,
+                        platform_order_no=review.platform_order_no,
+                        details=details,
+                        status="pending",
+                        first_seen_at=now,
+                        last_seen_at=now,
+                        occurrence_count=1,
+                    )
+                )
+                continue
+            entry.run_id = collection.run_id
+            entry.details = details
+            entry.last_seen_at = now
+            entry.occurrence_count += 1
+            if entry.status in {"resolved", "dismissed"}:
+                previous = entry.status
+                entry.status = "pending"
+                entry.resolved_at = None
+                entry.updated_by = "worker"
+                self.session.add(
+                    IntegrationSyncAnomalyAudit(
+                        anomaly_id=entry.id,
+                        actor_ref="worker",
+                        from_status=previous,
+                        to_status="pending",
+                        note=f"WFS V2 review recurred; collection={collection.id}",
+                    )
+                )
+
+        accepted = {(order.platform_order_no, order.msku): order for order in accepted_orders}
+        for entry in existing:
+            if (entry.business_date, entry.subject_key) in reviewed or entry.status in {
+                "resolved",
+                "dismissed",
+            }:
+                continue
+            order = accepted.get((entry.platform_order_no, entry.msku))
+            old_ids = (entry.details or {}).get("fee_source_ids")
+            if (
+                order is None
+                or not isinstance(old_ids, list)
+                or not old_ids
+                or any(not isinstance(uid, str) or not uid for uid in old_ids)
+                or not set(old_ids).issubset(order.fee_source_ids)
+            ):
+                continue
+            previous = entry.status
+            entry.status = "resolved"
+            entry.resolved_at = now
+            entry.last_seen_at = now
+            entry.updated_by = "worker"
+            entry.run_id = collection.run_id
+            entry.details = {
+                **entry.details,
+                "resolution_collection_id": str(collection.id),
+                "resolution_sale_source_id": order.sale_source_id,
+                "resolution_fee_source_ids": list(order.fee_source_ids),
+            }
+            self.session.add(
+                IntegrationSyncAnomalyAudit(
+                    anomaly_id=entry.id,
+                    actor_ref="worker",
+                    from_status=previous,
+                    to_status="resolved",
+                    note=f"WFS V2 order and fee proof matched; collection={collection.id}",
+                )
+            )
 
     def upsert_rows(
         self,
@@ -135,7 +268,7 @@ class WfsSettlementRepository:
         collection_id: UUID | None = None,
     ) -> tuple[SettlementFeeRow, ...]:
         collection = (
-            self.get_verified_collection(
+            self.get_detection_collection(
                 source_account_ref=source_account_ref,
                 store_id=store_id,
                 start_date=start_date,
@@ -146,13 +279,20 @@ class WfsSettlementRepository:
         )
         if (
             collection is None
-            or collection.collection_status != "verified"
+            or (
+                collection.collection_status != "verified"
+                and not (
+                    collection.collection_status == "partial"
+                    and collection.error_code == V2_ORDER_REVIEW_CODE
+                )
+            )
             or collection.source_account_ref != source_account_ref
             or collection.store_id != store_id
             or collection.window_start != start_date
             or collection.window_end != end_date
         ):
             raise WfsSettlementPersistenceError("WFS_COLLECTION_NOT_VERIFIED")
+        isolated_skus = self.isolated_skus(collection)
         facts = self.session.scalars(
             select(WalmartWfsFeeActualFact).where(
                 WalmartWfsFeeActualFact.collection_id == collection.id,
@@ -187,7 +327,88 @@ class WfsSettlementRepository:
             )
         if len(rows) != collection.verified_count:
             raise WfsSettlementPersistenceError("WFS_COLLECTION_FACT_COUNT_MISMATCH")
-        return tuple(rows)
+        # Order facts remain auditable even when another order for the same
+        # MSKU is unresolved; exclude the entire affected MSKU from modal fees.
+        return tuple(row for row in rows if row.msku not in isolated_skus)
+
+    def isolated_skus(self, collection: WfsSettlementCollection) -> frozenset[str]:
+        if collection.collection_status == "verified":
+            return frozenset()
+        if (
+            collection.collection_status != "partial"
+            or collection.error_code != V2_ORDER_REVIEW_CODE
+            or collection.expected_total != collection.captured_count
+            or collection.verified_count != collection.accepted_count
+            or collection.invalid_count <= 0
+            or collection.missing_store_count
+            or collection.duplicate_count
+            or collection.missing_identity_count
+            or collection.accepted_count
+            + collection.business_excluded_count
+            + collection.invalid_count
+            != collection.captured_count
+        ):
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_NOT_VERIFIED")
+        # Immutable run event, not mutable operator status: a later retry or
+        # dismissal must never make a historical partial snapshot detectable.
+        events = self.session.scalars(
+            select(IntegrationSyncRunEvent).where(
+                IntegrationSyncRunEvent.run_id == collection.run_id,
+                IntegrationSyncRunEvent.event_type == V2_ORDER_REVIEW_EVENT,
+                IntegrationSyncRunEvent.safe_details["collection_id"].astext == str(collection.id),
+            )
+        ).all()
+        if len(events) != 1:
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_MISSING")
+        details = events[0].safe_details or {}
+        skus = details.get("isolated_mskus")
+        if (
+            details.get("store_id") != collection.store_id
+            or details.get("review_count") != collection.invalid_count
+            or not isinstance(skus, list)
+            or not skus
+            or any(not isinstance(sku, str) or not sku for sku in skus)
+            or len(set(skus)) != len(skus)
+            or len(skus) > collection.invalid_count
+        ):
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_INVALID")
+        return frozenset(skus)
+
+    def get_detection_collection(
+        self,
+        *,
+        source_account_ref: str,
+        store_id: str,
+        start_date: date,
+        end_date: date,
+    ) -> WfsSettlementCollection | None:
+        # Do not fall back to an older fully verified snapshot when the newest
+        # complete fetch identifies an unresolved order for the same window.
+        return cast(
+            WfsSettlementCollection | None,
+            self.session.scalar(
+                select(WfsSettlementCollection)
+                .where(
+                    WfsSettlementCollection.source_account_ref == source_account_ref,
+                    WfsSettlementCollection.store_id == store_id,
+                    WfsSettlementCollection.window_start == start_date,
+                    WfsSettlementCollection.window_end == end_date,
+                    or_(
+                        WfsSettlementCollection.collection_status == "verified",
+                        and_(
+                            WfsSettlementCollection.collection_status == "partial",
+                            WfsSettlementCollection.error_code == V2_ORDER_REVIEW_CODE,
+                        ),
+                    ),
+                )
+                .order_by(
+                    WfsSettlementCollection.finished_at.desc(),
+                    WfsSettlementCollection.created_at.desc(),
+                    WfsSettlementCollection.id.desc(),
+                )
+                .limit(1)
+            ),
+        )
 
     def create_collection(
         self,
@@ -239,6 +460,7 @@ class WfsSettlementRepository:
         duplicate_count: int,
         missing_identity_count: int,
         latest_settlement_date: date | None,
+        allow_v2_order_reviews: bool = False,
     ) -> None:
         classified = (
             accepted_count
@@ -275,6 +497,20 @@ class WfsSettlementRepository:
         ):
             collection.collection_status = "verified"
             collection.error_code = None
+            return
+        if (
+            allow_v2_order_reviews
+            and captured_count == expected_total
+            and classified == captured_count
+            and invalid_count > 0
+            and missing_store_count == 0
+            and duplicate_count == 0
+            and missing_identity_count == 0
+            and collection.verified_count == accepted_count
+        ):
+            collection.collection_status = "partial"
+            collection.error_code = V2_ORDER_REVIEW_CODE
+            self.isolated_skus(collection)
             return
         collection.collection_status = "partial"
         collection.error_code = "SYNC_WFS_COLLECTION_INCOMPLETE"
