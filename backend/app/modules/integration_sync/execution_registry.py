@@ -32,6 +32,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("lingxing", "finWmsOutboundOrders"): "fin",
     ("lingxing", "wfsCostValuationFlow"): "wfs_cost_flow",
     ("woocommerce", "woocommerceProducts"): "woo",
+    ("woocommerce", "woocommerceAutoPublish"): "woo_publish",
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("feishu", "financeApprovalInstances"): "feishu",
     ("walmart", "walmartSemAds"): "walmart_sem",

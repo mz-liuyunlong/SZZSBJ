@@ -217,13 +217,13 @@ biz_woo_publish_settings = sa.Table(
     sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
     sa.Column("rule_version", sa.Integer(), nullable=False),
     sa.Column("is_current", sa.Boolean(), nullable=False, server_default=sa.true()),
-    sa.Column("auto_publish_enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
+    sa.Column("auto_publish_enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
     sa.Column("listing_status", sa.String(32), nullable=False, server_default="active"),
     sa.Column("price_mode", sa.String(16), nullable=False, server_default="fixed"),
     sa.Column("price_markup", sa.Numeric(18, 4), nullable=False, server_default="2.0000"),
     sa.Column("currency_code", sa.String(3), nullable=False, server_default="USD"),
     sa.Column("stock_quantity", sa.Integer()),
-    sa.Column("retry_enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
+    sa.Column("retry_enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
     sa.Column("retry_limit", sa.Integer(), nullable=False, server_default="3"),
     sa.Column("submission_interval_days", sa.Integer(), nullable=False, server_default="60"),
     sa.Column("updated_by", sa.String(128), nullable=False),
@@ -267,3 +267,49 @@ biz_woo_submission_store_configs = sa.Table(
         name="ck_woo_submission_nonblank",
     ),
 )
+
+
+biz_woo_auto_publish_items = sa.Table(
+    "biz_woo_auto_publish_items",
+    Base.metadata,
+    sa.Column("item_id", sa.String(128), primary_key=True),
+    sa.Column("state", sa.String(32), nullable=False),
+    sa.Column("target_store_id", postgresql.UUID(as_uuid=True)),
+    sa.Column("source_account_ref", sa.String(128)),
+    sa.Column("source_store_id", sa.String(128)),
+    sa.Column("source_price", sa.Numeric(18, 4)),
+    sa.Column("retail_price", sa.Numeric(18, 4)),
+    sa.Column("brand_id", sa.BigInteger()),
+    sa.Column("category_id", sa.BigInteger()),
+    sa.Column("woo_product_id", sa.BigInteger()),
+    sa.Column("rule_version", sa.Integer(), nullable=False),
+    sa.Column("run_id", postgresql.UUID(as_uuid=True), nullable=False),
+    sa.Column("error_code", sa.String(128)),
+    sa.Column("attempt_count", sa.Integer(), nullable=False, server_default="0"),
+    sa.Column("payload_hash", sa.String(64)),
+    sa.Column("recovery_count", sa.Integer(), nullable=False, server_default="0"),
+    sa.Column(
+        "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.ForeignKeyConstraint(
+        ["target_store_id"],
+        ["sys_woocommerce_stores.id"],
+        name="fk_woo_auto_publish_store",
+        ondelete="RESTRICT",
+    ),
+    sa.CheckConstraint(
+        "state IN ('REVIEW','REJECTED','SUBMITTING','UNKNOWN','REMOTE_VERIFIED','SYNC_PENDING','SUCCEEDED')",
+        name="ck_woo_auto_publish_state",
+    ),
+    sa.CheckConstraint(
+        "state = 'REVIEW' OR (target_store_id IS NOT NULL AND source_account_ref IS NOT NULL "
+        "AND source_store_id IS NOT NULL AND source_price > 0 AND retail_price > 0 "
+        "AND brand_id > 0 AND category_id > 0)",
+        name="ck_woo_auto_publish_claim",
+    ),
+    sa.CheckConstraint(
+        "state NOT IN ('REMOTE_VERIFIED','SYNC_PENDING','SUCCEEDED') OR woo_product_id > 0",
+        name="ck_woo_auto_publish_result",
+    ),
+)
+sa.Index("ix_woo_auto_publish_state", biz_woo_auto_publish_items.c.state)

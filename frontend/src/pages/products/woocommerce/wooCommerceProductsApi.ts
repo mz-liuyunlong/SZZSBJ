@@ -36,3 +36,15 @@ export async function updateWooProductPrice(storeId: string, productId: string, 
     { method: "PUT", body: JSON.stringify({ price, expected_price: expectedPrice, currency }) }
   )).data;
 }
+
+export type WooPublishRecord = {
+  item_id: string; state: string; retail_price: string | number | null;
+  error_code: string | null; woo_product_id: number | null;
+  updated_at: string; store_url: string | null;
+};
+export async function fetchWooPublishRecords(page: number, pageSize: number, signal?: AbortSignal) {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  return (await backendRequest<{ total: number; items: WooPublishRecord[] }>(
+    `${base}/publish-records?${params.toString()}`, { signal },
+  )).data;
+}

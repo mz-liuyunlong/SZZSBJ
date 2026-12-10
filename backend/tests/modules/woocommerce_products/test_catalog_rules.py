@@ -92,7 +92,8 @@ def test_submission_id_string_and_defaults():
     )
     assert rule.submission_stores[0].submission_store_id == "000123"
     assert rule.submission_interval_days == 60 and rule.price_markup == Decimal(2)
-    assert rule.auto_publish_enabled is False
+    assert rule.auto_publish_enabled is True
+    assert rule.retry_enabled is True
 
 
 def test_bullets_only_actual_list_items():
