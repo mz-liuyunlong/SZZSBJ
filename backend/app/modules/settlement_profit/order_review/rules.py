@@ -894,7 +894,7 @@ def content_hash(line: ComputedLine) -> str:
 
 # 审核关心的字段（PRP §1-4）：变了才标「审核后数据有变」；原因代码、成本来源明细结构、是否自动通过
 # 变了只升版本。套用录入用三项值而不是录入 id（后台撤销再录同样的值不该标）。
-_REVIEW_HASH_FIELDS = (
+REVIEW_HASH_FIELDS = (
     "quantity",
     "transaction_types",
     "bill_month",
@@ -920,7 +920,7 @@ _REVIEW_HASH_FIELDS = (
 
 
 def review_hash_of(values: dict[str, Any], cost_sources: Iterable[dict[str, Any]]) -> str:
-    """复审指纹：values 取 _REVIEW_HASH_FIELDS（计算结果或订单行表上的同名列都行，补齐历史行时用
+    """复审指纹：values 取 REVIEW_HASH_FIELDS（计算结果或订单行表上的同名列都行，补齐历史行时用
     订单行表），cost_sources 里套用了录入的段只取三项值。"""
 
     def norm(value: Any) -> Any:
@@ -935,7 +935,7 @@ def review_hash_of(values: dict[str, Any], cost_sources: Iterable[dict[str, Any]
             return [norm(v) for v in value]
         return value if isinstance(value, (str, int, bool)) else str(value)
 
-    payload = {name: norm(values.get(name)) for name in _REVIEW_HASH_FIELDS}
+    payload = {name: norm(values.get(name)) for name in REVIEW_HASH_FIELDS}
 
     def num(value: Any) -> Any:
         # cost_sources 里的金额是字符串（"4.0000"）：按数值比，不按写法
@@ -960,7 +960,7 @@ def review_hash_of(values: dict[str, Any], cost_sources: Iterable[dict[str, Any]
 
 def review_hash(line: ComputedLine) -> str:
     return review_hash_of(
-        {name: getattr(line, name) for name in _REVIEW_HASH_FIELDS}, line.cost_sources
+        {name: getattr(line, name) for name in REVIEW_HASH_FIELDS}, line.cost_sources
     )
 
 

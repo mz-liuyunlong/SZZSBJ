@@ -53,6 +53,7 @@ from app.modules.settlement_profit.order_review.rules import (
     compute_line,
     group_order_rows,
     qty,
+    review_hash,
 )
 from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
@@ -992,6 +993,7 @@ class OrderReviewCalculator:
             seen.add(line.line_key)
             row = existing.get(line.line_key)
             computed_status = "auto" if line.auto_passed else "pending"
+            new_review_hash = review_hash(line)
             flagged = row is not None and CHANGED_AFTER_REVIEW in (row.reasons or [])
             if row is None:
                 row = SettlementOrderReview(
@@ -1004,6 +1006,7 @@ class OrderReviewCalculator:
                     review_status=computed_status,
                     calc_version=result.calc_version,
                     content_hash=line.content_hash,
+                    review_hash=new_review_hash,
                 )
                 self.session.add(row)
             else:
@@ -1012,15 +1015,18 @@ class OrderReviewCalculator:
                     row.review_status = computed_status
                 elif changed and row.review_status == "rejected":
                     row.review_status = computed_status
-                # first_passed / final_passed 保持；计算值变了版本号 +1，并加差异提示
-                # changed_after_review（§8.4：已确认 / 修正的行不自动改，写差异提示；
-                # 撤销或重审后清掉）
+                # first_passed / final_passed 保持；计算值变了版本号 +1。差异提示
+                # changed_after_review（§8.4，撤销或重审后清掉）只看复审指纹（PR-B §1-4）：
+                # 审核要看的值（金额、成本、汇率、录入值等）变了才标；只是原因、成本来源明细
+                # 结构变了不标。指纹为空（还没补齐的老行）按首次写入，不标。
                 if changed:
                     row.version += 1
-                    if row.review_status in {"first_passed", "final_passed"}:
-                        flagged = True
+                review_changed = row.review_hash is not None and row.review_hash != new_review_hash
+                if review_changed and row.review_status in {"first_passed", "final_passed"}:
+                    flagged = True
                 row.calc_version = result.calc_version
                 row.content_hash = line.content_hash
+                row.review_hash = new_review_hash
                 row.bill_month = bill_month
             row.platform_order_no = line.platform_order_no
             row.item_id = line.item_id

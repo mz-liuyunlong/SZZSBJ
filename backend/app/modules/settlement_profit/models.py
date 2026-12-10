@@ -582,6 +582,9 @@ class SettlementOrderReview(_Calc, _Timestamps, Base):
     final_reviewed_by: Mapped[str | None] = mapped_column(String(255))
     final_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = _version()
+    # 复审指纹（PR-B，迁移 0116）：只含审核要看的值；已审行只在它变了时标「审核后数据有变」。
+    # 空 = 还没补齐（全量重算脚本第一步补齐），首次写入不标
+    review_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class SettlementReconcileStorePeriod(_Calc, _Timestamps, Base):
@@ -664,6 +667,11 @@ class SettlementCostEntry(_Actor, _Timestamps, Base):
         CheckConstraint(
             "entry_kind <> 'override' OR coalesce(reason, '') <> ''", name="override_reason"
         ),
+        # PR-B（迁移 0116）：按范围查录入历史；被哪条新录入替换
+        Index(
+            "ix_manual_settlement_cost_entry_history", "store_id", "msku", "scope_ref", "created_at"
+        ),
+        Index("ix_manual_settlement_cost_entry_replaces", "replaces_entry_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -691,6 +699,8 @@ class SettlementCostEntry(_Actor, _Timestamps, Base):
     revoke_reason: Mapped[str | None] = mapped_column(Text)
     # 撤销请求的 Idempotency-Key（PR-OR 迁移 0101）：同 key 重放返回首次结果
     revoke_idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    # 成本格改了又改（PR-B，迁移 0116）：新录入替换的那条旧录入（旧录入置 revoked）
+    replaces_entry_id: Mapped[UUID | None] = mapped_column()
 
 
 class SettlementSemMonth(_Timestamps, Base):

@@ -18,6 +18,10 @@ MIGRATION = BACKEND_ROOT / "alembic" / "versions" / f"{REVISION}.py"
 ORDER_REVIEW_MIGRATION = (
     BACKEND_ROOT / "alembic" / "versions" / "20261127_0101_finance_order_review_permissions.py"
 )
+# PR-B（迁移 0116）：录成本表加两个索引（查录入历史、被替换的录入）
+COST_CELL_MIGRATION = (
+    BACKEND_ROOT / "alembic" / "versions" / "20261211_0116_order_review_cost_cell_entry.py"
+)
 
 # PRP §6.2 的 18 张表与各自的业务键
 PRP_KEYS: dict[str, tuple[str, ...]] = {
@@ -245,11 +249,14 @@ def test_index_count_matches_migration() -> None:
     orm = sum(len(_table(name).indexes) for name in m.SETTLEMENT_PROFIT_TABLES)
     source = MIGRATION.read_text(encoding="utf-8")
     later = ORDER_REVIEW_MIGRATION.read_text(encoding="utf-8")
-    assert orm == 16
+    cost_cell = COST_CELL_MIGRATION.read_text(encoding="utf-8")
+    assert orm == 18
     assert source.count("op.create_index(") == 15
     assert source.count("op.drop_index(") == 15
     assert later.count("op.create_index(") == 1
     assert later.count("op.drop_index(") == 1
+    assert cost_cell.count("op.create_index(") == 2
+    assert cost_cell.count("op.drop_index(") == 2
 
 
 def test_manual_tables_reference_line_key_not_uuid() -> None:

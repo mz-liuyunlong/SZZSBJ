@@ -30,6 +30,7 @@ from app.modules.settlement_profit.models import (
     SettlementMonthClose,
     SettlementOrderLine,
     SettlementOrderReview,
+    SettlementRecalcQueue,
     SettlementSetting,
 )
 from app.modules.settlement_profit.order_review import calc as calc_module
@@ -40,6 +41,11 @@ from app.modules.settlement_profit.order_review.calc import (
     load_settings,
     load_store_listings,
     periods_for_recalc,
+)
+from app.modules.settlement_profit.order_review.full_recalc import (
+    FULL_RECALC_REASON,
+    backfill_review_hash,
+    enqueue_all_periods,
 )
 from app.modules.settlement_profit.order_review.rules import (
     LAST_RECEIVED_SOURCE,
@@ -364,6 +370,71 @@ def test_changed_input_flips_old_version_and_keeps_manual_review(session: Sessio
     session.refresh(review)
     assert "changed_after_review" in review.reasons
     assert review.version == 2
+
+
+def _first_passed_after_recalc(
+    session: Session,
+) -> tuple[OrderReviewCalculator, SettlementOrderReview]:
+    seed_all(session)
+    calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
+    calculator.recalc_period(STORE, PERIOD)
+    review = session.scalars(select(SettlementOrderReview)).one()
+    assert review.review_hash is not None
+    review.review_status = "first_passed"
+    review.first_reviewed_by = "tester"
+    session.flush()
+    return calculator, review
+
+
+def test_reason_only_change_bumps_version_without_review_flag(session: Session) -> None:
+    """PR-B §1-4：来源从发货单变成最近签收、成本不变——原因变了（出新版本、版本 +1），
+    审核要看的值没变，已审行不标「审核后数据有变」。"""
+    calculator, review = _first_passed_after_recalc(session)
+    before = review.review_hash
+    FLOWS[ORDER] = [last_received_flow()]
+    result = calculator.recalc_period(STORE, PERIOD)
+    assert result.lines_new_version == 1
+    session.refresh(review)
+    assert review.version == 2
+    assert review.reasons == ["last_received"]
+    assert review.review_hash == before
+    assert review.review_status == "first_passed"
+
+
+def test_missing_review_hash_is_filled_without_flag(session: Session) -> None:
+    """补齐前的老行（review_hash 为空）：这一轮只写指纹、不标；之后成本真变了才标。"""
+    calculator, review = _first_passed_after_recalc(session)
+    review.review_hash = None
+    session.flush()
+    FLOWS[ORDER] = [replace(flow(), purchase_total=Decimal("-3.10"))]
+    calculator.recalc_period(STORE, PERIOD)
+    session.refresh(review)
+    assert review.review_hash is not None
+    assert "changed_after_review" not in review.reasons
+    FLOWS[ORDER] = [replace(flow(), purchase_total=Decimal("-3.20"))]
+    calculator.recalc_period(STORE, PERIOD)
+    session.refresh(review)
+    assert "changed_after_review" in review.reasons
+
+
+def test_full_recalc_backfills_review_hash_then_queues_all_periods(session: Session) -> None:
+    """PR-B §6-2：补齐复审指纹只写为空的（幂等），按订单行表算出的和计算时写的一样；
+    再全部期入队。"""
+    seed_all(session)
+    OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
+    review = session.scalars(select(SettlementOrderReview)).one()
+    written = review.review_hash
+    review.review_hash = None
+    session.flush()
+    assert backfill_review_hash(session, source_account_ref=ACCOUNT) == 1
+    session.refresh(review)
+    assert review.review_hash == written
+    assert backfill_review_hash(session, source_account_ref=ACCOUNT) == 0
+    assert enqueue_all_periods(session, source_account_ref=ACCOUNT) == 1
+    queued = session.scalars(select(SettlementRecalcQueue)).all()
+    assert [(q.store_id, q.period_key, q.status, q.reason) for q in queued] == [
+        (STORE, PERIOD, "queued", FULL_RECALC_REASON)
+    ]
 
 
 def test_line_gone_from_bill_is_retired(session: Session) -> None:

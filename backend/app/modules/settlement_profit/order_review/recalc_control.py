@@ -135,7 +135,8 @@ def set_paused(
 
 
 def is_paused(session: Session) -> bool:
-    """只读当前是否暂停（不锁）；没有开关行按未暂停。"""
+    """只读当前是否暂停（不锁）；没有开关行按未暂停。任务扫描（tasks.recalc_paused）也用这一个
+    （PR-B §13 合并）。"""
     paused = session.scalar(
         select(OpsSettlementRecalcControl.paused).where(
             OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY
