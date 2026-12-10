@@ -356,17 +356,23 @@ def test_real_shared_consistency_failure_still_rolls_back_cycle(engine):
             ):
                 run_cycle(session, row, cycle)
     with Session(engine) as session:
-        assert session.scalar(
-            select(ListingEvaluationRun).where(
-                ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+        assert (
+            session.scalar(
+                select(ListingEvaluationRun).where(
+                    ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn
+                )
             )
-        ) is None
-        assert session.scalar(
-            select(ListingManagementCurrentMart.id).where(
-                ListingManagementCurrentMart.source_account_ref == ACCOUNT,
-                ListingManagementCurrentMart.item_id == "global-rollback",
+            is None
+        )
+        assert (
+            session.scalar(
+                select(ListingManagementCurrentMart.id).where(
+                    ListingManagementCurrentMart.source_account_ref == ACCOUNT,
+                    ListingManagementCurrentMart.item_id == "global-rollback",
+                )
             )
-        ) is None
+            is None
+        )
 
 
 def test_real_batched_commit_and_resume_after_interruption(engine):
@@ -679,8 +685,9 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
         )
         assert history == size - 1
         grades = observer.execute(
-            select(ListingManagementCurrentMart.id, ListingManagementCurrentMart.product_grade)
-            .where(ListingManagementCurrentMart.store_id == "scale-store")
+            select(
+                ListingManagementCurrentMart.id, ListingManagementCurrentMart.product_grade
+            ).where(ListingManagementCurrentMart.store_id == "scale-store")
         ).all()
         assert len(grades) == size
         assert all(grade == ("A" if key == failed_id else "E") for key, grade in grades)

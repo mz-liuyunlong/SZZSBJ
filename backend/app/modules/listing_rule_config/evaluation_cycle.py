@@ -778,9 +778,7 @@ def _execute_evaluation_batch(
             workflow_stage_changes = prior_stage_changes
             workflow_exit_changes = prior_exit_changes
             blocked = prior_blocked
-            failures.append(
-                item_failure(session, exc, listing_id=listing_id, phase="diagnostic")
-            )
+            failures.append(item_failure(session, exc, listing_id=listing_id, phase="diagnostic"))
     # Publication adapter requires a completed diagnostic. This is transient
     # inside the current transaction; the caller restores running before commit.
     run.status = "succeeded"

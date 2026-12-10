@@ -535,9 +535,8 @@ def _execute_evaluation_step(session, *, current, cycle):
             event_type="state_transition",
             from_status="running",
             to_status=current.status,
-            message_code=error or (
-                "LISTING_V3_EVIDENCE_PENDING" if pending else "SYNC_RUN_SUCCEEDED"
-            ),
+            message_code=error
+            or ("LISTING_V3_EVIDENCE_PENDING" if pending else "SYNC_RUN_SUCCEEDED"),
             safe_details={
                 "mode": "listing_evaluation",
                 "counts": counts,
