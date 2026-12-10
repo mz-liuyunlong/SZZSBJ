@@ -1117,11 +1117,19 @@ class WfsFeeAlertService:
             affected_sales_end_date,
           case when latest_evidence.detected_at is null then affected_units_source
             else 'mart_daily_sales_item_day_lifetime' end affected_units_source,
-          coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
-            estimated_recover_amount,
+          case when latest_evidence.detected_at is not null
+            and latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
+            then coalesce(latest_evidence.legacy_estimated_overcharge,
+                          latest_evidence.theoretical_overcharge)
+            else coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
+          end estimated_recover_amount,
           greatest(
-            coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
-              - recovered_amount,
+            (case when latest_evidence.detected_at is not null
+              and latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
+              then coalesce(latest_evidence.legacy_estimated_overcharge,
+                            latest_evidence.theoretical_overcharge)
+              else coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
+            end) - recovered_amount,
             0
           ) pending_recover_amount,
           coalesce(latest_evidence.sample_units, valid_sample_units) valid_sample_units,
@@ -1157,7 +1165,7 @@ class WfsFeeAlertService:
           latest_evidence.sales_source_watermark,
           latest_evidence.fee_scope_status,
           case when latest_evidence.evidence_status is null then null
-            else latest_evidence.evidence_status in ('OVERCHARGE_CANDIDATE','REVIEW_REQUIRED')
+            else latest_evidence.evidence_status = 'OVERCHARGE_CANDIDATE'
               and latest_evidence.fee_scope_status = 'verified_wfs'
           end automatic_case_eligible,
           claim_amount,
