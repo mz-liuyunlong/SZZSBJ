@@ -223,3 +223,28 @@ def test_cross_window_fee_isolates_only_one_order(valid_count: int) -> None:
         "boundary_fee",
     )
     assert review.fee_source_ids == ("boundary-fee",)
+
+
+def test_unverified_fulfilment_isolates_order_and_preserves_other_facts():
+    result = normalize(
+        [
+            row("bad-sale", qty=1, fulfilmentType=""),
+            row("bad-fee", txn="其他", fee="-10.55", fulfilmentType=""),
+            row("same-order-fee", txn="其他", fee="-2"),
+            row("good-sale", qty=1, order="good", msku="SKU-2"),
+            row("good-fee", txn="其他", fee="-6.95", order="good", msku="SKU-2"),
+        ]
+    )
+    assert len(result.orders) == 1
+    assert result.orders[0].msku == "SKU-2"
+    assert result.orders[0].actual_fee == Decimal("6.95")
+    assert len(result.order_reviews) == 1
+    review = result.order_reviews[0]
+    assert review.reason == "fulfilment_unverified"
+    assert set(review.fee_source_ids) == {"bad-fee", "same-order-fee"}
+    assert not result.eligible_for_detection
+
+
+def test_unverified_fulfilment_requires_order_identity():
+    with pytest.raises(WfsV2CollectionError, match="ORDER_IDENTITY_REQUIRED"):
+        normalize([row("fee", txn="其他", fee="-10.55", order="", fulfilmentType="")])

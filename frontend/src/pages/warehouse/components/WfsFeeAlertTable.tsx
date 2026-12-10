@@ -147,7 +147,7 @@ const createColumns = (
     sorter: numberSorter("orders"),
   },
   {
-    title: "单件WFS费用",
+    title: "基础WFS费用",
     key: "productUnitWfsFee",
     width: 128,
     sorter: (a, b) => {
@@ -161,6 +161,13 @@ const createColumns = (
         : formatWfsMoney(row.productUnitWfsFee, currency),
   },
   {
+    title: "单件应收费用",
+    key: "unitStandard",
+    width: 128,
+    sorter: numberSorter("unitStandard"),
+    render: moneyRender("unitStandard", currency),
+  },
+  {
     title: "单价实收费用",
     key: "unitCharged",
     width: 128,
@@ -172,17 +179,19 @@ const createColumns = (
     key: "chargedFee",
     width: 128,
     sorter: numberSorter("chargedFee"),
-    render: moneyRender("chargedFee", currency),
+    render: (value, row) =>
+      row.sampleRecoveryEstimate ? "—" : moneyRender("chargedFee", currency)(value, row),
   },
   {
     title: "应收WFS费用",
     key: "standardFee",
     width: 128,
     sorter: numberSorter("standardFee"),
-    render: moneyRender("standardFee", currency),
+    render: (value, row) =>
+      row.sampleRecoveryEstimate ? "—" : moneyRender("standardFee", currency)(value, row),
   },
   {
-    title: "多收金额",
+    title: "预计追回",
     key: "overFee",
     width: 112,
     sorter: numberSorter("overFee"),
@@ -200,16 +209,6 @@ const createColumns = (
     dataIndex: "latestSettlementDate",
     key: "latestSettlementDate",
     width: 112,
-  },
-  {
-    title: "检测状态",
-    key: "detectionStatus",
-    width: 132,
-    render: (_, row) => (
-      <Tag color={row.freshnessStatus === "stale" ? "warning" : "processing"}>
-        {row.detectionStatus ?? "历史案件"}
-      </Tag>
-    ),
   },
   {
     title: "异常原因",
@@ -337,12 +336,15 @@ function TotalCell({
     return <span className="report-table-metric">{sum(rows, columnKey as keyof WfsFeeAlertRow).toLocaleString("zh-CN")}</span>;
   }
   if (totalMoneyKeys.has(columnKey)) {
+    if ((columnKey === "chargedFee" || columnKey === "standardFee") &&
+        rows.some((row) => row.sampleRecoveryEstimate)) return <span>—</span>;
     return <span>{formatWfsMoney(sum(rows, columnKey as keyof WfsFeeAlertRow), currency)}</span>;
   }
   if (columnKey === "unitOverFee") {
     const units = sum(rows, "units");
     const overFee = sum(rows, "overFee");
-    return units ? <span>{formatWfsMoney(overFee / units, currency)}</span> : null;
+    return units && !rows.some((row) => row.sampleRecoveryEstimate)
+      ? <span>{formatWfsMoney(overFee / units, currency)}</span> : null;
   }
   return null;
 }

@@ -10,7 +10,7 @@ import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from threading import Barrier
 from uuid import UUID, uuid4
@@ -187,6 +187,59 @@ def test_wfs_case_projection_executes_on_postgresql(engine: Engine) -> None:
             text(projection + " where false and id=:case_id"),
             {"case_id": "00000000-0000-0000-0000-000000000000"},
         ).all()
+
+
+def test_case_list_orders_by_displayed_filing_date_before_pagination(engine: Engine) -> None:
+    from app.modules.warehouse_wfs.schemas import WfsFeeCaseQuery
+    from app.modules.warehouse_wfs.service import WfsFeeAlertService
+
+    def at(day: int) -> datetime:
+        return datetime(2026, 10, day, tzinfo=UTC)
+
+    with Session(engine) as session:
+        older = _seed_existing_case(
+            session,
+            "sort-older",
+            source_kind="manual",
+            status="following",
+            owner_ref="synthetic-owner",
+        )
+        older.first_alert_at = at(1)
+        older.estimated_recover_amount = Decimal("999")
+        newer = _seed_existing_case(
+            session,
+            "sort-newer",
+            source_kind="manual",
+            status="pending_confirm",
+            owner_ref="synthetic-owner",
+        )
+        newer.first_alert_at = at(2)
+        newer.case_opened_at = at(12)
+        fallback = _seed_existing_case(
+            session,
+            "sort-fallback",
+            source_kind="manual",
+            status="pending_confirm",
+            owner_ref="synthetic-owner",
+        )
+        fallback.first_alert_at = at(5)
+        undated = _seed_existing_case(
+            session,
+            "sort-undated",
+            source_kind="manual",
+            status="pending_confirm",
+            owner_ref="synthetic-owner",
+        )
+        undated.first_alert_at = None
+        undated.case_opened_at = None
+        session.flush()
+        scope = frozenset(row.source_account_ref for row in (older, newer, fallback, undated))
+        service = WfsFeeAlertService(session)
+        first, total = service._fetch_case_rows(WfsFeeCaseQuery(page=1, page_size=2), scope)
+        second, second_total = service._fetch_case_rows(WfsFeeCaseQuery(page=2, page_size=2), scope)
+        assert total == second_total == 4
+        assert [row["item_id"] for row in first] == [newer.item_id, fallback.item_id]
+        assert [row["item_id"] for row in second] == [older.item_id, undated.item_id]
 
 
 def test_postgresql_schema_has_0061_columns_and_unique_case_identity(engine: Engine) -> None:

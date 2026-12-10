@@ -142,3 +142,15 @@ def test_sync_window_gap_is_partial_not_complete() -> None:
 
     assert result.coverage_status == "partial"
     assert result.coverage_reason == "sync_window_gap"
+
+
+def test_sales_query_accepts_both_walmart_platform_encodings() -> None:
+    session = session_with(
+        listing_count=1,
+        aggregate=(Decimal("87"), date(2026, 7, 3), date(2026, 9, 22), 31),
+    )
+    result = read(session)
+    statement = session.execute.call_args_list[1].args[0]
+    sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
+    assert "lower(mart_daily_sales_item_day.platform_code) IN ('walmart', '10008')" in sql
+    assert result.historical_units == Decimal("87")

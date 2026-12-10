@@ -26,6 +26,7 @@ export interface WfsFeeAlertRow {
   unitCharged: number;
   unitStandard: number;
   overFee: number;
+  sampleRecoveryEstimate?: boolean;
   theoreticalOvercharge?: number | null;
   netSampleDifference?: number | null;
   unitOverFee: number;
@@ -128,14 +129,14 @@ export const wfsFeeAlertColumnFields: WfsFeeAlertColumnField[] = [
   { key: "store", title: "店铺" },
   { key: "owner", title: "负责人" },
   { key: "orders", title: "受影响销量" },
-  { key: "productUnitWfsFee", title: "单件WFS费用" },
+  { key: "productUnitWfsFee", title: "基础WFS费用" },
+  { key: "unitStandard", title: "单件应收费用" },
   { key: "unitCharged", title: "单价实收费用" },
   { key: "chargedFee", title: "实收费用" },
-  { key: "standardFee", title: "人工配送费测算" },
+  { key: "standardFee", title: "应收WFS费用" },
   { key: "overFee", title: "预计追回" },
   { key: "unitOverFee", title: "单件多收" },
   { key: "latestSettlementDate", title: "最新结算" },
-  { key: "detectionStatus", title: "检测状态" },
   { key: "reason", title: "异常原因" },
   { key: "level", title: "优先级" },
   { key: "status", title: "Case状态" },

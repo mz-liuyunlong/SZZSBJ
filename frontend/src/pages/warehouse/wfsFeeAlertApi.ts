@@ -42,6 +42,7 @@ interface BackendWfsFeeCase {
   affected_sales_end_date: string | null;
   affected_units_source: string | null;
   estimated_recover_amount: NumericLike;
+  estimate_formula?: string | null;
   pending_recover_amount: NumericLike;
   valid_sample_units?: NumericLike;
   valid_fee_orders?: number | null;
@@ -153,6 +154,7 @@ const toRow = (item: BackendWfsFeeCase): WfsFeeAlertRow => {
     modeCount: item.mode_count ?? null,
     chargedFee: actualUnitFee * affectedUnits,
     standardFee: manualUnitFee * affectedUnits,
+    sampleRecoveryEstimate: item.estimate_formula === "verified_order_sample_overcharge",
     productUnitWfsFee:
       item.product_management_unit_wfs_fee == null
         ? null
@@ -172,7 +174,7 @@ const toRow = (item: BackendWfsFeeCase): WfsFeeAlertRow => {
     recoveredAmount: numberValue(item.recovered_amount),
     status: statusLabelMap[item.status],
     caseNo: item.case_nos ?? "",
-    reason: item.reason ?? item.archive_reason ?? "实收费率高于人工配送费",
+    reason: item.reason ?? item.archive_reason ?? "实收配送费高于应收费用",
     discoveredAt,
     caseOpenedAt: dateValue(item.case_opened_at ?? item.first_alert_at),
     nextFollowAt: item.next_follow_at ?? "-",

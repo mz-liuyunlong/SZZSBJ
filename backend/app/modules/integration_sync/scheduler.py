@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -16,6 +17,8 @@ from app.modules.integration_sync.wfs_cost_valuation_window import (
     wfs_cost_valuation_rolling_window,
 )
 from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
+
+logger = logging.getLogger(__name__)
 
 CRON_SEARCH_DAYS = 40 * 366
 QUEUED_RECOVERY_GRACE = timedelta(minutes=1)
@@ -137,6 +140,13 @@ class IntegrationSchedulerService:
                 self._fail_running_run(run, current, "SYNC_LOCK_LEASE_MISSING")
                 recovered.append(run.id)
         self.session.commit()
+        try:
+            from app.modules.integration_sync.wfs_recovery import enqueue_wfs_retries
+
+            enqueue_wfs_retries(self.session, current, limit=limit)
+        except Exception as exc:
+            self.session.rollback()
+            logger.warning("wfs_auto_retry_queue_failed error_type=%s", type(exc).__name__)
         return recovered
 
     def _fail_running_run(

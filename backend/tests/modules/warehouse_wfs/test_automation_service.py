@@ -176,7 +176,9 @@ def test_live_detection_uses_execution_date_and_requires_sales_through_window_en
         "app.modules.warehouse_wfs.automation_service.read_walmart_lifetime_sales_batch",
         sales_reader,
     )
-    detector = MagicMock(return_value=SimpleNamespace(candidates=()))
+    detector = MagicMock(
+        return_value=SimpleNamespace(candidates=(), normal_evidence=(), unresolved_price=0)
+    )
     monkeypatch.setattr(
         "app.modules.warehouse_wfs.automation_service.detect_wfs_anomalies",
         detector,
