@@ -81,10 +81,12 @@ def test_conflicts_and_missing_data_fail_closed():
         == "PRICE_CONFLICT"
     )
     assert (
-        make_plan([listing(price=Decimal("0"))], sites(), PublishPolicy())[0].status == "PRICE_MISSING"
+        make_plan([listing(price=Decimal("0"))], sites(), PublishPolicy())[0].status
+        == "PRICE_MISSING"
     )
     assert (
-        make_plan([listing(images=())], sites(), PublishPolicy())[0].status == "TITLE_OR_IMAGE_MISSING"
+        make_plan([listing(images=())], sites(), PublishPolicy())[0].status
+        == "TITLE_OR_IMAGE_MISSING"
     )
     assert (
         make_plan(
