@@ -73,8 +73,7 @@ def review_run(session: Session, run_id: UUID) -> dict[str, object]:
             )
         ).all()
         identities = frozenset(
-            (case.source_account_ref, case.store_id, case.item_id, case.msku)
-            for case in cases
+            (case.source_account_ref, case.store_id, case.item_id, case.msku) for case in cases
         )
         standards = read_product_management_wfs_fees(session, identities=identities)
         prior_same_window = set(

@@ -73,9 +73,7 @@ def test_missing_or_invalid_price_never_becomes_high_price(value: Decimal | None
 
 
 def test_big_and_bulky_dimensions() -> None:
-    assert is_wfs_standard_item(
-        gross_weight_g=D("1000"), dimensions_cm=(D("20"), D("20"), D("20"))
-    )
+    assert is_wfs_standard_item(gross_weight_g=D("1000"), dimensions_cm=(D("20"), D("20"), D("20")))
     assert not is_wfs_standard_item(
         gross_weight_g=D("70000"), dimensions_cm=(D("20"), D("20"), D("20"))
     )
@@ -83,10 +81,7 @@ def test_big_and_bulky_dimensions() -> None:
         gross_weight_g=D("1000"), dimensions_cm=(D("300"), D("20"), D("20"))
     )
     assert (
-        is_wfs_standard_item(
-            gross_weight_g=None, dimensions_cm=(D("20"), D("20"), D("20"))
-        )
-        is None
+        is_wfs_standard_item(gross_weight_g=None, dimensions_cm=(D("20"), D("20"), D("20"))) is None
     )
 
 
@@ -201,9 +196,7 @@ def test_normal_low_price_fee_does_not_create_case() -> None:
 
 
 def test_exact_ten_overcharge_and_missing_sales_are_independent() -> None:
-    result = detect_wfs_anomalies(
-        [resolved(("high", "10", "10", "4.45"))], [standard()], as_of=DAY
-    )
+    result = detect_wfs_anomalies([resolved(("high", "10", "10", "4.45"))], [standard()], as_of=DAY)
     candidate = result.candidates[0]
     assert candidate.case_eligible
     assert candidate.standard_unit_fee == D("3.45")
