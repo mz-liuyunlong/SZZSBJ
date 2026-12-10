@@ -219,9 +219,7 @@ def detect_wfs_anomalies(
             ).quantize(MONEY, rounding=ROUND_HALF_UP)
             # Extrapolate only when all comparable samples share a single excess.
             # Otherwise use the known order-level amount, not a lifetime guess.
-            homogeneous = (
-                not missing and all(difference == diff for _, _, difference in priced)
-            )
+            homogeneous = not missing and all(difference == diff for _, _, difference in priced)
             legacy_estimate = (
                 (diff * historical_units).quantize(MONEY, rounding=ROUND_HALF_UP)
                 if homogeneous and historical_units is not None
@@ -255,11 +253,7 @@ def detect_wfs_anomalies(
                     if historical_units is not None
                     else None
                 )
-        evidence_age_days = (
-            (detection_date - latest_date).days
-            if latest_date is not None
-            else None
-        )
+        evidence_age_days = (detection_date - latest_date).days if latest_date is not None else None
         future_evidence = evidence_age_days is not None and evidence_age_days < 0
         stale = evidence_age_days is None or evidence_age_days > max_stale_days
         evidence_status = (
