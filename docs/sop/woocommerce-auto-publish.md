@@ -6,7 +6,7 @@
 - 不修改历史商品；禁止重复使用 V6 或其他临时刊登脚本。
 
 ## 独占刊登通道验收
-全局 PostgreSQL advisory lock 只覆盖 SZZSBJ 正式执行器，不覆盖 WordPress 后台、第三方插件、导入工具及其他 API 凭证。环境变量是负责人验收声明，不是远端权限锁。
+全局 PostgreSQL advisory lock 只覆盖 本系统正式执行器，不覆盖 WordPress 后台、第三方插件、导入工具及其他 API 凭证。环境变量是负责人验收声明，不是远端权限锁。
 
 逐站检查 aqdmz.com、buhelor.com、hijunmi.com、indigywve.com、llsngfown.com、lylhzrmdgc.com、nytyu.com、stlrmhawer.com：
 1. 审核 WordPress 用户、角色及 WooCommerce REST API keys，指定唯一受控刊登服务身份。移除普通运营账号的商品创建权限（保留必要查看权限）；管理员及其他有写权限的账号遵守维护流程。不得仅凭角色名称推断权限。
