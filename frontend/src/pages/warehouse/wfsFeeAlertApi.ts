@@ -172,7 +172,7 @@ const toRow = (item: BackendWfsFeeCase): WfsFeeAlertRow => {
     recoveredAmount: numberValue(item.recovered_amount),
     status: statusLabelMap[item.status],
     caseNo: item.case_nos ?? "",
-    reason: item.reason ?? item.archive_reason ?? "实收费率高于人工配送费",
+    reason: item.reason ?? item.archive_reason ?? "实收配送费高于应收费用",
     discoveredAt,
     caseOpenedAt: dateValue(item.case_opened_at ?? item.first_alert_at),
     nextFollowAt: item.next_follow_at ?? "-",
