@@ -204,9 +204,13 @@ def detect_wfs_anomalies(
             diff = max(raw_diff, Decimal("0"))
             sample_orders = len(priced)
             latest_date = max(sample.settlement_date for sample, _, _ in comparable)
+            if any(sample.settlement_date > detection_date for sample, _, _ in priced):
+                latest_date = max(sample.settlement_date for sample, _, _ in priced)
             theoretical = sum(
-                (max(difference, Decimal("0")) * sample.sales_units
-                 for sample, _, difference in priced),
+                (
+                    max(difference, Decimal("0")) * sample.sales_units
+                    for sample, _, difference in priced
+                ),
                 Decimal("0"),
             ).quantize(MONEY, rounding=ROUND_HALF_UP)
             net_difference = sum(
