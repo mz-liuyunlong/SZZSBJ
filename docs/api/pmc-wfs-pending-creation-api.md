@@ -1,4 +1,4 @@
-# WFS 待创建货件 API（C2a 只读列表，迁移 0114）
+# WFS 待创建货件 API（C2a 只读列表 + C2b 建货件，迁移 0114）
 
 2026-12-08。来源：`PRPs/pmc-wfs-creation.md`。复用统一 `SuccessEnvelope`。C2a 不调领星、不调 Walmart，也不写任何表。
 
@@ -32,3 +32,22 @@
 ## 表（迁移 0114，不写数据）
 
 `ops_wfs_creation_operations`（一次确认创建）、`ops_wfs_creation_tickets`（计划货件，`inbound_order_id` 唯一）、`ops_wfs_box_holds`（箱子占用，同一箱只能占一次）、`evt_wfs_creation_events`（只追加记录）。任一表有数据时拒绝回退到 0113。
+
+## C2b：建 WFS 货件（Rocky 2026-11-04 / 2026-12-08）
+
+运营有「创建 WFS 货件」权限（`action:pmc:wfs-pending-packing:create`，high）就能直接建，不再逐张批准；点「确认创建」的人和时间记在 `snapshot.confirmation`（`approval_ref = confirm:<幂等键>`），没有这条记录的操作 worker 一律不调 Walmart。是否真的调 Walmart 由服务器变量 `WFS_CREATION_MODE` 决定：`off`（默认）/ `single`（每次只建 1 票，上线单店测试用）/ `batch`。关着时 `meta.creation_enabled=false`、`meta.creation_reason` 写原因，确认创建返回 503 `WFS_EXECUTION_DISABLED`，不占箱子。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/creation-defaults?source_account_ref=&store_id=` | create | 弹窗带出的默认值（WFS 店铺设置：本店铺 → 全部店铺通用 → 系统默认），`expected_delivery_date` = 今天（北京）+ 发货日往后天数 |
+| POST | `/allocation-preview` | create | 按箱数分票预览（第一张打包单在顶层，同店铺其他打包单放 `additional_selections`），返回每票实际箱子和 `preview_hash` |
+| POST | `/creation-operations` | create | 「确认创建」：同一把国内仓锁下复核版本 / 分票（`preview_hash` 变了 409）→ 占箱 → 记操作；提交后立即在任务中心建一次运行发 Walmart。同一 `idempotency_key` 重放返回原操作，内容不同 409 |
+| GET | `/creation-operations?order_id=` | view | 一个打包单的创建记录 |
+| GET | `/creation-operations/{id}` | view | 一次确认创建：每票单号、状态、失败原因、回查次数、货件号、FC、箱唛状态、打印次数 |
+| POST | `/creation-operations/{id}/actions` `{"action": "retry" \| "reconcile" \| "labels"}` | create | retry：只重试失败的票，先重新占箱，worker 先按同一单号回查、查不到才重发；reconcile：立即回查；labels：补取箱唛 |
+| GET | `/creation-operations/{id}/labels/{shipment_id}` | view | 下载箱唛 PDF |
+| POST | `/creation-operations/{id}/labels/{shipment_id}/print` | view | 打印箱唛：返回 PDF 并记一次打印 |
+
+执行（`creation_worker`，与 8088 的 14 次真实创建同顺序）：首次提交前分配我方单号 `PMC-<店铺码>-<YYYYMMDD>-<序号>`（= Walmart `inboundOrderId`），先按单号查一次（Walmart 已有就换下一个号），再创建，创建后马上回读拿 FC，再取箱唛。Walmart 拒绝 → 创建失败、写原因、放回箱子；结果不明（超时 / 5xx）→ 提交中，每 3 分钟按单号回查一次，最多 10 次，仍查不到 → 失败、放回箱子。同一单号绝不盲目重发。
+
+任务中心：「WFS 创建结果拉取」（provider `walmart`，interface `wfsCreationResultPoll`，执行族 `wfs_creation`），发版时用 `scripts/bootstrap_wfs_creation_task.py <来源账号>` 登记（配置开、定时关），上线时在任务中心打开每 3 分钟的定时。这个任务只接手动 / 定时 / 重试，不接补数据（建补数据运行 409 `WFS_CREATION_BACKFILL_NOT_SUPPORTED`）。「确认创建」和「重试」只在这个任务已登记、开着、且每 3 分钟的定时已打开时才放行（否则 503 `WFS_CREATION_TASK_NOT_READY`，不占箱子；页面按钮置灰写原因；定时打开但时间写错、不会触发的也算没准备好），保证确认过的票不会停在队列里没人处理（#413 终审）。回查时只有 Walmart 明确回复「没有这票」才计入 10 次；回查本身失败（超时 / 429 / 5xx / 网络）只记一条 `poll_query_failed` 事件，不计次、不判失败、不放箱子，3 分钟后再查。提交过程中程序中途断掉的票（提交中、超过 10 分钟没有回查记录）同样并入 3 分钟回查。立即运行没建出来时，操作记录里有一条 `waiting_task_center` 事件，`evidence.code` 写原因（`WFS_CREATION_TASK_NOT_REGISTERED` / `SYNC_CONFIG_DISABLED` / `SYNC_INTERFACE_DISABLED` / 任务中心的错误码）。

@@ -33,12 +33,14 @@ export interface BoardRow {
   store_id: string | null; store_name: string | null; sku: string | null; product_name: string | null;
   item_id: string | null; gtin: string | null; msku?: string | null; business_test: boolean;
   pending: PendingRow | null; ticket: TicketRow | null;
-  shipment_id: string | null; fc: string | null; label_state: string | null;
+  shipment_id: string | null; fc: string | null; label_state: "PENDING" | "READY" | "FAILED" | null;
+  print_count: number; printed_at: string | null; printed_by: string | null;
 }
 export type BoardCounts = Record<RowStatus, number> & { overdue: number };
 export interface BoardRowList { items: BoardRow[]; total: number; counts: BoardCounts }
 export interface BoardMeta {
-  creation_enabled: boolean; creation_reason: string; can_create: boolean; can_view_store_settings: boolean;
+  creation_enabled: boolean; creation_reason: string | null; creation_mode?: "off" | "single" | "batch";
+  can_create: boolean; can_view_store_settings: boolean;
   /** 起算日：打包完成早于这天的历史单不列入（YYYY-MM-DD）。 */
   pending_from: string;
 }

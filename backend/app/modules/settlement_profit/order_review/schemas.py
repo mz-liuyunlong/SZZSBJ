@@ -127,6 +127,8 @@ class LineRead(BaseModel):
     last_action: ReviewActionRead | None = None
     version: int
     calc_version: int
+    # 这一期在等后台重算（排队时间晚于这行的计算时间）：成本可能还是旧的，页面标「重算中」
+    recalc_pending: bool = False
 
 
 class LineListMeta(BaseModel):

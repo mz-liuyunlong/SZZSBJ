@@ -24,6 +24,7 @@ import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpB
 import ReportFacetSelect from "@/shared/report-filters";
 import { BatchCostModal, ImportCostDrawer } from "./CostEntryBatch";
 import CostEntryDrawer from "./CostEntryDrawer";
+import RecalcControl from "./RecalcControl";
 import {
   BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PAGE_SIZE_OPTIONS, PERMISSIONS, REASON_TEXT,
   SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, exportLines, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
@@ -280,6 +281,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     profit: { key: "profit", title: "利润 $", width: 90, align: "right", render: (_, r) => (r.profit_usd ? <MoneyCell value={n(r.profit_usd)} tone="profit" /> : EMPTY) },
     reasons: { key: "reasons", title: "待审原因", width: 220, render: (_, r) => (
       <>
+        {r.recalc_pending && <Tooltip title="这一期在等后台重算（录成本或同步之后），成本可能还是旧的；算完再审，免得审完又被标「审核后数据有变」"><Tag color="blue" bordered={false}>重算中</Tag></Tooltip>}
         {r.review_reasons.includes(CHANGED_AFTER_REVIEW) && <Tooltip title="审核后计算值有变，请撤销后重审"><Tag color="red" bordered={false}>审核后数据有变</Tag></Tooltip>}
         {Array.from(new Set(r.cost_sources.map((s) => s.last_leg_note).filter((x): x is string => !!x))).map((leg) => <Tooltip key={leg} title="自发货尾程没法自动算，请核实出库单后在「录成本」里手填"><Tag color="gold" bordered={false}>{LAST_LEG_NOTE_TEXT[leg] ?? leg}</Tag></Tooltip>)}
         {r.reasons.length ? r.reasons.map((x) => <Tag key={x} color="orange" bordered={false}>{REASON_TEXT[x] ?? x}</Tag>) : r.auto_passed ? <Tag color="green" bordered={false}>自动通过</Tag> : r.review_reasons.length ? null : EMPTY}
@@ -329,6 +331,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     ] : []),
   ];
   const noteRequired = dialog?.decision === "reject";
+  const pendingInDialog = dialog ? rows.filter((r) => r.recalc_pending && dialog.ids.includes(r.review_id)).length : 0;
   const missingTranslation = (types.data ?? []).filter((t) => !t.translated);
 
   return (
@@ -379,6 +382,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
             </Tooltip>
             {can.costEntry && <Tooltip title="勾选的行按本地 SKU 分组，每组填自己的价格（一律按修正，原因可不填）"><Button disabled={!selectedRows.length} loading={busy} onClick={() => setBatchCostOpen(true)}>批量录成本（{selectedRows.length}）</Button></Tooltip>}
             {can.costEntry && <Button onClick={() => setImportOpen(true)}>导入录成本</Button>}
+            <RecalcControl canChange={can.recalc} />
             {can.recalc && <Tooltip title="按当前选的期 / 店铺重算（已结账的月跳过）"><Button icon={<ReloadOutlined aria-hidden="true" />} loading={busy} onClick={() => void recalc()}>重算</Button></Tooltip>}
             {batch.length > 0 && <Dropdown menu={{ items: batch }} disabled={!selectedRows.length}><Button loading={busy}>批量审核（{selectedRows.length}）</Button></Dropdown>}
             <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnOpen(true)} />
@@ -408,6 +412,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
         okText={dialog ? actionText(dialog.stage, dialog.decision) : "确定"} okButtonProps={{ danger: noteRequired, disabled: noteRequired && !note.trim() }}
         onOk={submitDialog} onCancel={() => { setDialog(undefined); setNote(""); }}>
         {dialog && dialog.ids.length >= BATCH_CONFIRM_THRESHOLD && <Alert className="fin-or__alert" type="warning" showIcon message={`一次操作 ${dialog.ids.length} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交`} />}
+        {pendingInDialog > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`其中 ${pendingInDialog} 行还在重算中，成本可能是旧的；现在审，算完可能被标「审核后数据有变」，建议等重算完再审`} />}
         <Input.TextArea aria-label={noteRequired ? "退回原因" : "审核备注"} rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)}
           placeholder={noteRequired ? "退回原因（必填，写到每一行）" : "审核备注（可不填，写到每一行）"} />
       </Modal>
