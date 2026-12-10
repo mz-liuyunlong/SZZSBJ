@@ -35,7 +35,7 @@
 
 ## C2b：建 WFS 货件（Rocky 2026-11-04 / 2026-12-08）
 
-运营有「创建 WFS 货件」权限（`action:pmc:wfs-pending-packing:create`，high）就能直接建，不再逐张批准；点「确认创建」的人和时间记在 `snapshot.confirmation`（`approval_ref = confirm:<幂等键>`），没有这条记录的操作 worker 一律不调 Walmart。是否真的调 Walmart 由服务器变量 `WFS_CREATION_MODE` 决定：`off`（默认）/ `single`（每次只建 1 票，上线单店测试用）/ `batch`。关着时 `meta.creation_enabled=false`、`meta.creation_reason` 写原因，确认创建返回 503 `WFS_EXECUTION_DISABLED`，不占箱子。
+运营有「创建 WFS 货件」权限（`action:pmc:wfs-pending-packing:create`，high）就能直接建，不再逐张批准；点「确认创建」的人和时间记在 `snapshot.confirmation`（`approval_ref = confirm:<幂等键>`），没有这条记录的操作 worker 一律不调 Walmart。是否真的调 Walmart 由服务器变量 `WFS_CREATION_MODE` 决定：`off`（默认）/ `single`（每次只建 1 票，上线单店测试用）/ `batch`。关着时 `meta.creation_enabled=false`、`meta.creation_reason` 写原因，确认创建返回 503 `WFS_EXECUTION_DISABLED`，不占箱子。开关打开但统一 Walmart 通道还是旧版协议（服务器 `SZZSBJ_WALMART_SCF_PROTOCOL` 未设或为 1，云函数只许 GET）时，同样置灰写原因，确认创建 503 `WFS_CHANNEL_READ_ONLY`，不占箱子：建货件、取箱唛都是 POST，必须 v3 签名契约（2026-12-11 生产预检）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
