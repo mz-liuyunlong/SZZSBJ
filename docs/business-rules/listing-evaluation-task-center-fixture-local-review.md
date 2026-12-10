@@ -1,0 +1,10 @@
+# Listing V3 task-center integration (isolated acceptance)
+
+Baseline: `15a382bc09897832a8d4a7e3ad99e9337b10983d`. Existing Listing task-center interface, scope, flags, cycle, and advisory locks are reused. No new task or endpoint is introduced.
+
+- Only local environment + a PostgreSQL URL named `listing_evaluation_test_*` + effective V3 rule options may select the isolated V3 branch. Existing task-center write-target and lease guards still apply. V2 and production selection remain unchanged. This does not authorize an isolated fixture connection merely because a hostname is local; the existing database target guard and actual fixture provisioning must both pass.
+- Use the same physical connection that holds task-center advisory locks for the isolated branch. The existing transaction-level lock request is reentrant on that connection. A fixture selects all its Listing identities (including accounts), not just the 50-item manual comparison limit.
+- One isolated V3 cycle commits the business data, evaluation snapshots, work item, and task result together under the task-center lease fence. An exception rolls the transaction back; do not fall through to V2. A previously committed calculation for the same date rejects duplicate execution; committed partial runs require a deliberate reconciliation/retry design before production use.
+- Non-rated stages with no grade to clear are not failed grade publications; rated stages still awaiting evidence remain blocked even when a lifecycle transition or incompatible-grade clear occurred.
+- The existing V3 forced-clearance and pass-event guards remain in effect. Production promotion receipt source, positive-stock infringement disposal, approved-clearance reversal policy, production retry/throughput, and PostgreSQL integration validation remain unresolved. No marketplace calls, production activation, migration, or backfill is performed.
+- Acceptance: run the isolated unit tests, project frontend build, and actual PostgreSQL fixture task through the existing task-center service before production review. The supplied installer tests are not a substitute for a live ORM transaction test.

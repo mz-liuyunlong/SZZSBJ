@@ -12,6 +12,7 @@ export function ListingStageIcon({ stage }: { stage?: string | null }) {
         : tone === "rise" ? <path d="m3 18 6-6 4 4 8-10m-6 0h6v6"/>
         : tone === "stable" ? <><path d="m12 3 10 5-10 5L2 8z"/><path d="m2 12 10 5 10-5M2 16l10 5 10-5"/></>
         : tone === "decline" ? <path d="m3 6 6 6 4-4 8 10m-6 0h6v-6"/>
+        : tone === "slow" ? <><path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/><path d="M6 15h3"/></>
         : tone === "stockout" ? <><path d="m12 2 9 5v6m-9 9-9-5V7l9-5M3 7l9 5 9-5M12 12v10M16 16l6 6m0-6-6 6"/></>
         : tone === "repair" ? <path d="M14.8 3.2a6 6 0 0 0-7.2 7.2L2.8 16.6a2.8 2.8 0 0 0 4 4l6.1-5.1a6 6 0 0 0 7.9-7.6l-4.2 4.2-3.5-1-1-3.5z" fill="currentColor" stroke="none"/>
         : tone === "clearance" ? <><path d="M3 13 13 3h8v8L11 21z"/><circle cx="17" cy="7" r="1.4" fill="currentColor" stroke="none"/></>

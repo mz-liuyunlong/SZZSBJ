@@ -843,7 +843,7 @@ export function applyListingEvaluationPreview(
       { label: `近${window.days}天权重`, value: String(window.weight_percent) + "%" },
     ];
   });
-  const validCandidate = latestAvailable && !preview.published && ["A", "B", "C", "D"].includes(preview.grade_candidate ?? "");
+  const validCandidate = latestAvailable && !preview.published && ["A", "B", "C", "D", "E"].includes(preview.grade_candidate ?? "");
   const stageExcluded = preview.missing_evidence.includes("LIFECYCLE_EXCLUDED_FROM_GRADING");
   const gradeReason = hasPublishedGrade
     ? (gradeHistory ? "正式等级已保存；以下区分发布批次与最新试算。" : "正式等级已保存；尚未找到原始判定依据，最新试算不是历史正式依据。")

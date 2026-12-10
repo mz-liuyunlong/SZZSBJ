@@ -1,5 +1,6 @@
 import { LifecycleDiagnosticCard, GradeDiagnosticCard } from "./ListingExplanationCards";
 import { ListingStageIcon } from "./ListingStatusVisuals";
+import ListingEvaluationPreview from "./ListingEvaluationPreview";
 import { stageTone, listingGradeTone } from "./listingStatusPalette";
 import { WooListingLinkBadge } from "@/pages/products/woocommerce/WooListingLinks";
 import { useWooListingLinks, wooIdentity } from "@/pages/products/woocommerce/useWooListingLinks";
@@ -527,7 +528,7 @@ function ListingManagementTable({
               placement="left"
               fresh
               onOpenChange={(open) => { if (open) onLoadExplanation?.(row); }}
-              content={<LifecycleDiagnosticCard diagnostic={row.lifecycleDiagnostic} stage={row.lifecycle} />}
+              content={<><LifecycleDiagnosticCard diagnostic={row.lifecycleDiagnostic} stage={row.lifecycle} /><ListingEvaluationPreview key={row.id} listingId={row.id} /></>}
             >
               <Button
                 type="text"
@@ -857,7 +858,7 @@ function ListingManagementTable({
             {info && (
               <Popover trigger="click" placement="left" fresh
                 onOpenChange={(open) => { if (open) onLoadExplanation?.(row); }}
-                content={<GradeDiagnosticCard diagnostic={info} grade={grade} />}>
+                content={<><GradeDiagnosticCard diagnostic={info} grade={grade} /><ListingEvaluationPreview key={row.id} listingId={row.id} /></>}>
                 <Button type="text" size="small" aria-label={`查看 ${row.productId} 等级判定说明`}
                   className="listing-status-info"
                   icon={<InfoCircleOutlined />}/>

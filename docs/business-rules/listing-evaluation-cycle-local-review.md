@@ -1,0 +1,10 @@
+# Listing V3 local cycle / read-only UI review
+
+Base: 15a382bc09897832a8d4a7e3ad99e9337b10983d. DEV branch: feat/listing-v3-dev-local.
+
+- Reuse Listing task-center calculation-cycle resolver, scoped existing Daily Sales MART, WFS inventory FACT, existing immutable rule versions, confirmed new-products decisions and clearance records. No upstream sources, financial computations, SEM/SP adapters, or queue configuration changed.
+- Local-only GET `/api/listings/evaluation-candidate-preview?listing_id=...`: same existing preview flag, Listing page permission and source-account scope, read-only, exact cycle, typed success envelope. The Listing table popovers expose an explicit click-to-load V3 comparison. The current fields and V2 explanations are not overwritten. Current workflow evidence is distinct from dated sales calculation.
+- `execute_local_cycle` calls the real V3 clearance and grade publication adapters in an explicit isolated PostgreSQL transaction, bounded to 50 exact Listing UUIDs, with the same advisory lock keys as the V2 task. Reject an already existing evaluation date rather than compete with V2. The caller owns rollback/commit; no production registration. The runner does not invent a default clearance method, write unverified pass transitions, auto-reverse existing clearances, or claim a WFS receipt.
+- Local endpoint is unavailable outside LOCAL app environment and gated by the existing preview flag. This is not permission to write through a production SSH tunnel. The transactional adapter remains restricted to the isolated database prefix `listing_evaluation_test_`.
+- Remaining gates: authoritative post-promotion receipt, reliable WFS debit split or approved proxy, inference horizon / mixed profit / startup long-stockout policy, forced-clearance method and compliant infringement disposal, reversal and immediate workflow hooks, durable history and live ORM validation, production task registration and full build/CI. No production-ready claim.
+- Reuse Ant Design Button, Space, Alert, Descriptions, Tag, existing popovers and backend request client. No new dependencies or shared-component changes.
