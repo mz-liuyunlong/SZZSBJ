@@ -24,6 +24,7 @@ from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
+from app.modules.warehouse_wfs.retail_price_reader import read_v2_retail_unit_prices
 from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
 V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
@@ -302,6 +303,13 @@ class WfsSettlementRepository:
                 WalmartWfsFeeActualFact.settlement_date <= end_date,
             )
         ).all()
+        prices = read_v2_retail_unit_prices(
+            self.session,
+            collection_id=collection.id,
+            run_id=collection.run_id,
+            source_account_ref=source_account_ref,
+            store_id=store_id,
+        )
         rows = []
         for fact in facts:
             if (
@@ -323,6 +331,7 @@ class WfsSettlementRepository:
                     settlement_date=fact.settlement_date.isoformat(),
                     source_line_ref=fact.source_line_ref,
                     fee_scope_status=collection.wfs_scope_status,
+                    retail_unit_price_usd=prices.get(fact.id),
                 )
             )
         if len(rows) != collection.verified_count:
