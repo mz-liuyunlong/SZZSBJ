@@ -167,10 +167,13 @@ class SyncRunExecutionService:
             and run.interface_key == "woocommerceProducts"
             and is_woo_interface(interface)
         )
-        if run.provider == "woocommerce" and not is_woo:
+        from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
+
+        is_woo_publish = family == "woo_publish" and is_publish_interface(interface)
+        if run.provider == "woocommerce" and not (is_woo or is_woo_publish):
             self._fail(run, "WOO_TASK_CONTRACT_CONFLICT")
             return
-        if is_woo and not interface.outbound_enabled:
+        if (is_woo or is_woo_publish) and not interface.outbound_enabled:
             self._fail(run, "SYNC_INTERFACE_DISABLED")
             return
         is_data_pages = (
@@ -311,6 +314,7 @@ class SyncRunExecutionService:
 
         if (
             is_woo
+            or is_woo_publish
             or is_listing
             or is_data_pages
             or is_wfs
@@ -418,6 +422,11 @@ class SyncRunExecutionService:
                 from app.modules.listing_rule_config.task_center import execute_listing
 
                 execute_listing(self, run)
+                return
+            if is_woo_publish:
+                from app.modules.woocommerce_products.auto_publish_task import execute_publish
+
+                execute_publish(self, run)
                 return
             if is_woo:
                 from app.modules.woocommerce_products.task_center import execute_woo

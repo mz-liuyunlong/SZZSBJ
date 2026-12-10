@@ -91,7 +91,11 @@ def get_rules(request: Request, _: User):
     response_model=SuccessEnvelope[dict[str, object], None],
     operation_id="saveWooProductRules",
 )
-def put_rules(request: Request, payload: RuleWrite, principal: User):
+def put_rules(
+    request: Request,
+    payload: RuleWrite,
+    principal: Annotated[Principal, Depends(require_super_admin)],
+):
     try:
         return success_response(
             request, data=save_rules(payload, actor=principal.user_id), meta=None
@@ -154,3 +158,19 @@ def put_product_price(
         )
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None
+
+
+@router.get(
+    "/publish-records",
+    response_model=SuccessEnvelope[dict[str, object], None],
+    operation_id="listWooPublishRecords",
+)
+def publish_records(
+    request: Request,
+    _: Annotated[Principal, Depends(require_super_admin)],
+    page: int = Query(1, ge=1, le=1000000),
+    page_size: int = Query(50, ge=1, le=200),
+):
+    from .auto_publish_repository import read_records
+
+    return success_response(request, data=read_records(page, page_size), meta=None)

@@ -581,12 +581,15 @@ class IntegrationSyncService:
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
         is_woo = is_woo_interface(interface)
+        from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
+
+        is_woo_publish = is_publish_interface(interface)
         from app.modules.listing_rule_config.task_center import is_listing_interface
 
         is_listing = is_listing_interface(interface)
         if is_listing and trigger is TriggerType.BACKFILL:
             raise ApiError(code="LISTING_BACKFILL_NOT_SUPPORTED", status_code=409)
-        if is_woo and trigger is TriggerType.BACKFILL:
+        if (is_woo or is_woo_publish) and trigger is TriggerType.BACKFILL:
             raise ApiError(code="WOO_BACKFILL_NOT_SUPPORTED", status_code=409)
         # PMC · WFS「WFS 创建结果拉取」（#413 审核 P1-1）：确认创建 / 重试 / 立即回查 /
         # 补取箱唛要立即建一次手动运行；它只处理待办的票，没有日期窗口，不补数据
@@ -695,6 +698,7 @@ class IntegrationSyncService:
             or is_wfs_settlement
             or is_fin_shipping
             or is_woo
+            or is_woo_publish
             or is_listing
             or is_walmart_sem
             or is_wfs_creation
