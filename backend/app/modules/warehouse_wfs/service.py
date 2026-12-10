@@ -1157,7 +1157,8 @@ class WfsFeeAlertService:
           latest_evidence.sales_source_watermark,
           latest_evidence.fee_scope_status,
           case when latest_evidence.evidence_status is null then null
-            else latest_evidence.evidence_status = 'OVERCHARGE_CANDIDATE'
+            else latest_evidence.evidence_status in ('OVERCHARGE_CANDIDATE','REVIEW_REQUIRED')
+              and latest_evidence.fee_scope_status = 'verified_wfs'
           end automatic_case_eligible,
           claim_amount,
           recovered_amount,
