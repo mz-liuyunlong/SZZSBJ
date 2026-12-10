@@ -106,14 +106,17 @@ def select_resume_stores(
     skipped_isolated = 0
     repo = WfsSettlementRepository(session)
     for parent in parents:
-        marked = session.scalar(
-            select(IntegrationSyncRunEvent.id)
-            .where(
-                IntegrationSyncRunEvent.run_id == parent.id,
-                IntegrationSyncRunEvent.event_type == PLAN_EVENT,
+        marked = (
+            session.scalar(
+                select(IntegrationSyncRunEvent.id)
+                .where(
+                    IntegrationSyncRunEvent.run_id == parent.id,
+                    IntegrationSyncRunEvent.event_type == PLAN_EVENT,
+                )
+                .limit(1)
             )
-            .limit(1)
-        ) is not None
+            is not None
+        )
         completed = {
             str((event.safe_details or {}).get("collection_id"))
             for event in session.scalars(

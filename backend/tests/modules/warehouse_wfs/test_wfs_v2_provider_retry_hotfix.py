@@ -51,6 +51,7 @@ def test_transport_attempts_share_provider_retry_budget():
     assert result.attempt_no == 3
     assert [call.kwargs["max_attempts"] for call in client._fetch_page.call_args_list] == [3, 1]
 
+
 def test_http_429_retries_with_cooldown():
     client = Mock()
     limited = envelope(429)
