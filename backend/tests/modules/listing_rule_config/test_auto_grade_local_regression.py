@@ -200,13 +200,16 @@ def test_batch_rejects_mismatched_cutoff_or_rule_before_writing():
     import pytest
 
     from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
+    from app.modules.listing_rule_config.models import ListingEvaluationRun
 
     for cutoff, version in ((CUTOFF - timedelta(days=1), 2), (CUTOFF, 1)):
         session = MagicMock()
-        session.scalar.return_value = SimpleNamespace(
+        session.scalar.return_value = ListingEvaluationRun(
+            schedule_date_cn=date(2026, 12, 8),
             cutoff_date_la=cutoff,
             rule_version=version,
             status="succeeded",
+            batch_checkpoint=None,
         )
         with pytest.raises(ValueError, match="LISTING_EVALUATION_RUN_IDENTITY_MISMATCH"):
             ListingEvaluationBatchService(session).run_daily_diagnostic(
@@ -216,3 +219,32 @@ def test_batch_rejects_mismatched_cutoff_or_rule_before_writing():
             )
         session.commit.assert_not_called()
         session.add.assert_not_called()
+
+
+def test_legacy_batch_never_overwrites_checkpointed_run():
+    import pytest
+
+    from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
+    from app.modules.listing_rule_config.models import ListingEvaluationRun
+
+    for status in ("running", "partial", "succeeded", "failed"):
+        session = MagicMock()
+        run = ListingEvaluationRun(
+            schedule_date_cn=date(2026, 12, 8),
+            cutoff_date_la=CUTOFF,
+            rule_version=2,
+            status=status,
+            batch_checkpoint={"version": 1, "cursor": 50},
+        )
+        session.scalar.return_value = run
+        with pytest.raises(ValueError, match="LISTING_BATCH_LEGACY_RETRY_BLOCKED"):
+            ListingEvaluationBatchService(session).run_daily_diagnostic(
+                schedule_date_cn=date(2026, 12, 8),
+                cutoff_date_la=CUTOFF,
+                expected_rule_version=2,
+            )
+        session.execute.assert_not_called()
+        session.add.assert_not_called()
+        session.commit.assert_not_called()
+        assert run.status == status
+        assert run.batch_checkpoint == {"version": 1, "cursor": 50}
