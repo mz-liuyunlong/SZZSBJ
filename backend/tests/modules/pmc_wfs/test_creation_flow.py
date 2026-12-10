@@ -30,7 +30,7 @@ from app.modules.pmc_wfs.creation_models import (
 from app.modules.pmc_wfs.creation_schemas import AllocationCommand, CreationCommand
 from app.modules.pmc_wfs.creation_service import CreationService, confirmation
 from app.modules.pmc_wfs.creation_worker import run_operation
-from app.modules.pmc_wfs.gateway import DisabledGateway
+from app.modules.pmc_wfs.gateway import CHANNEL_READ_ONLY_REASON, DisabledGateway
 from app.modules.pmc_wfs.pending import PendingReader
 from app.modules.pmc_wfs.walmart_gateway import DefinitiveRejection, ResultUnknown
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
@@ -429,7 +429,19 @@ def test_task_finds_due_work_and_bootstrap_is_idempotent(factory):
         assert config.is_enabled and not config.schedule_enabled
 
 
-def test_task_run_with_the_switch_off_fails_with_the_reason(factory):
+@pytest.mark.parametrize(
+    ("gateway", "code", "words"),
+    [
+        (DisabledGateway(), "WFS_CREATION_DISABLED", "没打开"),
+        # #420 审核 P1: the run carries the gateway's own code, same as 确认创建
+        (
+            DisabledGateway(CHANNEL_READ_ONLY_REASON, code="WFS_CHANNEL_READ_ONLY"),
+            "WFS_CHANNEL_READ_ONLY",
+            "只读协议",
+        ),
+    ],
+)
+def test_task_run_with_the_switch_off_fails_with_the_reason(factory, gateway, code, words):
     _account, _order, _box, op, _ = _confirm(factory, FakeWalmart())
     with Session(bind=factory.kw["bind"]) as s:
         account = s.get(WfsCreation, op.id).source_account_ref
@@ -445,13 +457,11 @@ def test_task_run_with_the_switch_off_fails_with_the_reason(factory):
             error_message=None,
         )
         interface = SimpleNamespace(handler_key=creation_task.HANDLER_KEY)
-        handler = creation_task.WfsCreationResultPollHandler(
-            s, gateway=DisabledGateway(), factory=factory
-        )
+        handler = creation_task.WfsCreationResultPollHandler(s, gateway=gateway, factory=factory)
         s.commit = lambda: None  # the fake run is not a database row
         handler.execute(run, interface)
-    assert run.status == "failed" and run.error_code == "WFS_CREATION_DISABLED"
-    assert "没打开" in run.error_message
+    assert run.status == "failed" and run.error_code == code
+    assert words in run.error_message
 
 
 # ----- 任务中心真实运行（#413 审核 P1-1 / P2-1）---------------------------------------------
