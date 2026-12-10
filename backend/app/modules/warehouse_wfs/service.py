@@ -659,12 +659,10 @@ class WfsFeeAlertService:
                 text(
                     self._case_select_sql()
                     + f" where {where_sql} "
-                    + " order by case status "
-                    + " when 'archive_pending' then 1 "
-                    + " when 'following' then 2 "
-                    + " when 'pending_confirm' then 3 "
-                    + " when 'recovered' then 4 "
-                    + " else 5 end, estimated_recover_amount desc, updated_at desc "
+                    + " order by coalesce(ops_wfs_fee_anomaly_cases.case_opened_at, "
+                    + "ops_wfs_fee_anomaly_cases.first_alert_at) desc nulls last, "
+                    + "ops_wfs_fee_anomaly_cases.created_at desc, "
+                    + "ops_wfs_fee_anomaly_cases.id desc "
                     + " limit :limit offset :offset"
                 ),
                 params,
