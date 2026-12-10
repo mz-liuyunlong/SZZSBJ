@@ -159,4 +159,38 @@ class WfsV2PageClient(LingxingReadonlyClient):
             self._wait(3.0)
         self._has_requested = True
         self._heartbeat()
-        return self._fetch_page(capture, page, _CONTRACT, max_attempts=3)
+        return self._fetch_v2_with_provider_retry(capture, page)
+
+    def _fetch_v2_with_provider_retry(
+        self,
+        capture: LingxingCaptureRequest,
+        page: LingxingPageRequest,
+    ) -> LingxingRawEnvelope:
+        """Retry transient V2 provider failures within the page attempt budget."""
+        attempts = 0
+        while attempts < 3:
+            envelope = self._fetch_page(
+                capture,
+                page,
+                _CONTRACT,
+                max_attempts=3 - attempts,
+            )
+            attempts += envelope.attempt_no
+            payload = envelope.response_json
+
+            retryable = (
+                not envelope.is_success
+                and envelope.error_code == "PROVIDER_ERROR"
+                and envelope.response_code == 200
+                and isinstance(payload, dict)
+                and str(payload.get("code")).strip() == "500"
+            )
+
+            if not retryable or attempts >= 3:
+                return envelope.model_copy(update={"attempt_no": attempts})
+
+            self._heartbeat()
+            self._wait(5.0 * attempts)
+            self._heartbeat()
+
+        raise RuntimeError("WFS_V2_RETRY_BUDGET_EXHAUSTED")
