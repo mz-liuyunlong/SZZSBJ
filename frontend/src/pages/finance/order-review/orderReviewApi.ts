@@ -43,6 +43,8 @@ export interface ApiLine {
   cost_sources: ApiCostSource[]; cost_entry_ids: string[]; reasons: Reason[]; auto_passed: boolean;
   review_status: ReviewStatus; review_reasons: string[]; first_reviewed_by: string | null; first_reviewed_at: string | null;
   final_reviewed_by: string | null; final_reviewed_at: string | null; version: number; calc_version: number;
+  /** 这一期在等后台重算，成本可能还是旧的（录成本后只入队、不当场算） */
+  recalc_pending?: boolean;
   first_reviewed_by_name?: string | null; final_reviewed_by_name?: string | null;
   /** 最近一次审核动作和备注（第二批）；没审过为空 */
   last_action?: ApiReviewAction | null;
@@ -243,6 +245,15 @@ export const postReview = (
   );
 export const postRecalc = (storeIds: string[], periodKeys: string[]) =>
   post<ApiRecalcResult>(`${BASE}/recalc`, { store_ids: storeIds, period_keys: periodKeys });
+
+/** 自动重算暂停 / 恢复（重算修复 P0，迁移 0115 种子是暂停）+ 队列统计 */
+export interface ApiRecalcControl {
+  paused: boolean; paused_by: string | null; paused_at: string | null; reason: string | null;
+  queued: number; running: number; failed: number; oldest_requested_at: string | null; replayed?: boolean;
+}
+export const getRecalcControl = async () => (await backendRequest<ApiRecalcControl>(`${BASE}/recalc-control`)).data;
+export const postRecalcControl = (action: "pause" | "resume", idempotencyKey: string) =>
+  post<ApiRecalcControl>(`${BASE}/recalc-control`, { action, reason: null }, { "Idempotency-Key": idempotencyKey });
 
 const CODE_TEXT: Record<string, string> = {
   MONTH_CLOSED: "该月已结账，先解锁",

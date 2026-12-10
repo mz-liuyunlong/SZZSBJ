@@ -57,7 +57,7 @@ function CostEntryDrawer({ line, onClose, onDone }: { line?: ApiLine; onClose: (
     setBusy(true);
     try {
       const result = await postCostEntry(body, requestKeyFor(lastSubmit, JSON.stringify(body)));
-      void messageApi.success(`已${values.entry_kind === "confirm" ? "确认" : "修正"}，影响 ${result.affected_lines} 行、重算 ${result.recalculated_periods} 期${queuedText(result.queued_periods, result.queued_until_resume)}${values.entry_kind === "override" ? "；请同时去领星把发货单的值改掉" : ""}`);
+      void messageApi.success(`已${values.entry_kind === "confirm" ? "确认" : "修正"}，影响 ${result.affected_lines} 行${queuedText(result.queued_periods, result.queued_until_resume)}${values.entry_kind === "override" ? "；请同时去领星把发货单的值改掉" : ""}`);
       onDone();
       onClose();
     } catch (e) {
