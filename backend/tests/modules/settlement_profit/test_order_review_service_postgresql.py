@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -60,17 +61,9 @@ def queued_recalc_runs_inline(session: Session, monkeypatch: pytest.MonkeyPatch)
 
 
 def prepare_pending(session: Session) -> SettlementOrderReview:
-    """承运商清单把 1234 列为 WFS → 行待审（wfs_carrier_shipment）。"""
+    """流水头程为 0 → 行待审（cost_zero，PR-B）；范围仍是发货单。"""
     base.seed_all(session)
-    session.add(
-        SettlementSetting(
-            setting_key="wfs_carrier_provider_ids",
-            effective_month=date(2026, 2, 1),
-            value={"provider_ids": ["1234"]},
-            updated_by="tester",
-        )
-    )
-    session.flush()
+    base.FLOWS[base.ORDER] = [replace(base.flow(), logistics_total=Decimal("0"))]
     OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
     review = session.scalars(select(SettlementOrderReview)).one()
     assert review.review_status == "pending"
@@ -102,9 +95,9 @@ def test_periods_and_lines_listing(session: Session) -> None:
     assert total == 1
     line = rows[0]
     assert line.review_status == "pending"
-    assert line.reasons == ["wfs_carrier_shipment"]
+    assert line.reasons == ["cost_zero"]
     assert line.sales.amount == "20.0000"
-    assert line.cost_total is not None and line.cost_total.amount == "6.5000"
+    assert line.cost_total is not None and line.cost_total.amount == "3.0000"
     assert line.profit_usd is not None
     assert line.cost_sources[0].scope_ref == f"shipping:{CODE}"
 
@@ -260,7 +253,7 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
 
     session.refresh(review)
     line = base.current_lines(session)[0]
-    assert line.reasons == [] and line.cost_entry_ids == [str(result.entry.id)]
+    assert line.reasons == ["manual_entry"] and line.cost_entry_ids == [str(result.entry.id)]
     # 录入后不自动通过，进初审 / 终审（§8.4；#373 复审 P1）
     assert review.review_status == "pending"
     version_before = review.version  # 录入触发重算，内容变了版本已 +1
@@ -735,10 +728,10 @@ def test_last_review_note_on_rows_and_in_export(
     assert row["客户订单号"] == base.ORDER
     assert row["店铺"] == f"{STORE}（店铺维表无此店）"
     assert row["销售（USD）"] == Decimal("20.0000")
-    assert row["货本合计（CNY）"] == Decimal("6.5000")
+    assert row["货本合计（CNY）"] == Decimal("3.0000")
     assert row["来源类型"] == "发货单"  # 只列类型、不带件数（Rocky 2026-12-08）
     assert row["单据号"] == CODE
-    assert "WFS 承运货件" in str(row["待审原因"])
+    assert "采购价 / 头程为 0" in str(row["待审原因"])
     assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
         "退回",
         "初审退回",

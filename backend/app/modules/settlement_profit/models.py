@@ -59,7 +59,10 @@ SCOPE_REF_MATCHES = (
 ONE_SCOPE = "num_nonnulls(shipping_list_code, outbound_order_no, platform_order_no) = 1"
 
 FX_STATUSES = ("final", "missing")
-# 订单行待审原因（§8.4 的 8 个 + 退款原行成本不全）；店铺级项目只有 price_missing（§8.6）。
+# 订单行待审原因（§8.4 的 8 个 + 退款原行成本不全 + PR-B 三个）；
+# 店铺级项目只有 price_missing（§8.6）。
+# PR-B 起不再产生 wfs_carrier_shipment / shipment_detail_invalid / fixed_value（全量重算后消失），
+# 留在清单里只为旧数据能显示、能筛选。没有数据库 CHECK。
 ORDER_LINE_REASONS = (
     "wfs_carrier_shipment",
     "self_fulfilled",
@@ -70,6 +73,9 @@ ORDER_LINE_REASONS = (
     "owner_missing",
     "cancelled_refund",
     "original_cost_incomplete",
+    "cost_zero",
+    "fixed_value_manual",
+    "manual_entry",
 )
 STORE_ITEM_REASONS = ("price_missing",)
 LINE_KINDS = ("sale", "refund", "mcf")

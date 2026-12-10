@@ -27,6 +27,8 @@ from app.modules.settlement_profit.order_review.rules import (
     content_hash,
     fulfillment_of,
     group_order_rows,
+    review_hash,
+    review_hash_of,
 )
 from app.modules.settlement_profit.transaction_types import categorize, describe
 
@@ -104,18 +106,27 @@ def detail(**overrides: object) -> ShipmentDetail:
     return ShipmentDetail(**values)  # type: ignore[arg-type]
 
 
-def flow(source: str | None = f"shipment:{CODE}", qty: int = 1, msku: str = MSKU) -> FlowSegment:
+def flow(
+    source: str | None = f"shipment:{CODE}",
+    qty: int = 1,
+    msku: str = MSKU,
+    *,
+    purchase: str | None = "-6.00",
+    logistics: str | None = "-2.00",
+    other: str | None = "0",
+    row_hash: str = "a" * 64,
+) -> FlowSegment:
     return FlowSegment(
         cost_source=source,
         msku=msku,
         gtin=GTIN,
         quantity=Decimal(qty),
         business_number="7600000001",
-        purchase_total=Decimal("-6.00"),
-        logistics_total=Decimal("-2.00"),
-        other_total=Decimal("0"),
+        purchase_total=None if purchase is None else Decimal(purchase),
+        logistics_total=None if logistics is None else Decimal(logistics),
+        other_total=None if other is None else Decimal(other),
         currency_code="CNY",
-        row_hash="a" * 64,
+        row_hash=row_hash,
     )
 
 
@@ -173,9 +184,7 @@ class DictLookups(Lookups):
 
 
 def settings(**overrides: object) -> ReviewSettings:
-    values: dict[str, object] = {"wfs_carrier_provider_ids": frozenset({"6899"})}
-    values.update(overrides)
-    return ReviewSettings(**values)  # type: ignore[arg-type]
+    return ReviewSettings(**overrides)  # type: ignore[arg-type]
 
 
 def compute(rows: list[BillRow], lookups: DictLookups, cfg: ReviewSettings | None = None):
@@ -267,11 +276,29 @@ def test_group_drops_store_level_and_excluded_rows() -> None:
 # --------------------------------------------------------------------------- 自动通过 / 待审
 
 
-def test_shipment_with_valid_detail_and_non_wfs_carrier_auto_passes() -> None:
+def entry(
+    scope: str, purchase: str | None, head: str | None, last_leg: str | None = None, **kw: str
+) -> CostEntry:
+    return CostEntry(
+        kw.get("id", "entry-1"),
+        MSKU,
+        scope,
+        None if purchase is None else Decimal(purchase),
+        None if head is None else Decimal(head),
+        None if last_leg is None else Decimal(last_leg),
+        kw.get("kind", "override"),
+        kw.get("status", "pending_first"),
+    )
+
+
+def test_shipment_cost_comes_from_the_flow_and_auto_passes() -> None:
+    """PR-B 第 1 项：成本一律取流水这一段（采购价 = 采购成本 ÷ 件数，头程 = (头程 + 其他) ÷ 件数），
+    不再用发货单明细四项，也不再看 WFS 承运商清单。"""
     lookups = DictLookups()
     lookups.flows = [flow()]
-    lookups.details[(CODE, MSKU)] = detail()
-    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "合成物流商")
+    # 发货单明细 / 抬头（承运商）随便给什么都不影响结果
+    lookups.details[(CODE, MSKU)] = detail(purchase_price=Decimal("99"))
+    lookups.headers[CODE] = ShipmentHeader(CODE, "6899", "WFS")
     line = compute(sale_rows(), lookups)
     assert line.line_kind == "sale"
     assert line.fulfillment_type == "wfs"
@@ -281,122 +308,79 @@ def test_shipment_with_valid_detail_and_non_wfs_carrier_auto_passes() -> None:
         Decimal("-3.00"),
         Decimal("-2.00"),
     )
-    assert line.tax_withheld_usd == Decimal("0")
     assert line.wfs_fulfillment_fee_usd == Decimal("-4.00")
     assert line.settlement_amount_usd == Decimal("11.00")
     assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
-        Decimal("3.0000"),
-        Decimal("3.5000"),
+        Decimal("6.0000"),
+        Decimal("2.0000"),
         None,
     )
-    assert line.cost_total_cny == Decimal("6.5000")
-    assert line.cost_total_usd == Decimal("0.9028")
+    assert line.cost_total_cny == Decimal("8.0000")
+    assert line.cost_total_usd == Decimal("1.1111")
     assert line.fx_status == "final"
     assert line.reasons == []
     assert line.auto_passed is True
     assert line.msku == MSKU
-    assert line.cost_sources[0]["kind"] == "shipment"
+    source = line.cost_sources[0]
+    assert (source["kind"], source["scope_ref"], source["shipping_list_code"]) == (
+        "shipment",
+        f"shipping:{CODE}",
+        CODE,
+    )
+    assert "prefill" not in source
     assert line.content_hash == content_hash(line)
 
 
-def test_zero_head_stock_price_with_firstlet_cost_auto_passes() -> None:
-    """非 WFS 物流商的货件：头程单价为 0、头程全在头程运费里。
-
-    四项之和 = 单位成本 → 明细完整（Rocky 2026-12-02）。
-    """
-    lookups = DictLookups()
-    lookups.flows = [flow()]
-    lookups.details[(CODE, MSKU)] = detail(
-        head_stock_price=Decimal("0"),
-        per_firstlet_cost=Decimal("3.50"),
-        wfs_stock_price=Decimal("6.50"),
-    )
-    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "合成物流商")
-    line = compute(sale_rows(), lookups)
-    assert line.reasons == []
-    assert line.auto_passed is True
-    assert (line.purchase_cny, line.head_cny) == (Decimal("3.0000"), Decimal("3.5000"))
-    assert line.cost_total_cny == Decimal("6.5000")
-
-
 @pytest.mark.parametrize(
-    ("header", "cfg", "way"),
+    "amounts",
     [
-        (ShipmentHeader(CODE, "6899", "WFS"), settings(), "合成-卡派"),
-        (ShipmentHeader(CODE, None, None), settings(), "合成-卡派"),
-        (ShipmentHeader(CODE, "1234", "x"), settings(wfs_carrier_provider_ids=None), "合成-卡派"),
-        (ShipmentHeader(CODE, "1234", "x"), settings(), "WFS-WFS-FedEx"),
-        (None, settings(), "合成-卡派"),
+        {"purchase": "0"},
+        {"purchase": None},
+        {"logistics": None, "other": None},
+        {"logistics": "0", "other": "0"},
     ],
 )
-def test_wfs_carrier_shipment_is_pending(
-    header: ShipmentHeader | None, cfg: ReviewSettings, way: str
-) -> None:
+def test_shipment_with_zero_or_missing_flow_cost_is_cost_zero(amounts: dict[str, str]) -> None:
+    """PR-B 第 2、5 项：任何来源采购价或头程为 0 / 缺失 → 待审「采购价 / 头程为 0（需补录）」。"""
     lookups = DictLookups()
-    lookups.flows = [flow()]
-    lookups.details[(CODE, MSKU)] = detail(logistics_way=way)
-    if header is not None:
-        lookups.headers[CODE] = header
-    line = compute(sale_rows(), lookups, cfg)
-    assert line.reasons == ["wfs_carrier_shipment"]
-    assert line.auto_passed is False
-    # 四项预填仍然带出来，财务点「确认」即可
-    assert line.purchase_cny == Decimal("3.0000")
-    assert line.cost_sources[0]["prefill"]["wfs_stock_price"] == "6.5000"
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        {"purchase_price": None},
-        {"purchase_price": Decimal("0")},
-        {"head_stock_price": Decimal("-0.01"), "wfs_stock_price": Decimal("4.99")},
-        {"per_firstlet_cost": Decimal("0"), "wfs_stock_price": Decimal("4.50")},
-        {"head_stock_price": None},
-        {"per_tax": Decimal("-1")},
-        {"wfs_stock_price": Decimal("6.60")},
-        {"currency_code": "USD"},
-        {"logistics_way": ""},
-    ],
-)
-def test_invalid_shipment_detail_is_pending(bad: dict[str, object]) -> None:
-    lookups = DictLookups()
-    lookups.flows = [flow()]
-    lookups.details[(CODE, MSKU)] = detail(**bad)
-    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "x")
+    lookups.flows = [flow(**amounts)]  # type: ignore[arg-type]
     line = compute(sale_rows(), lookups)
-    assert "shipment_detail_invalid" in line.reasons
+    assert line.reasons == ["cost_zero"]
     assert line.auto_passed is False
 
 
-def test_missing_detail_row_is_pending() -> None:
+def test_fixed_value_is_left_blank_for_manual_entry() -> None:
+    """PR-B 第 8 项（Rocky 2026-12-09）：固定值一定是错的——流水里的成本不用、不预填，
+    留空待人工录。"""
     lookups = DictLookups()
-    lookups.flows = [flow()]
-    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "x")
-    line = compute(sale_rows(), lookups)
-    assert line.reasons == ["shipment_detail_invalid"]
-    assert line.cost_total_cny is None
-
-
-@pytest.mark.parametrize(
-    ("source", "reason"),
-    [
-        ("无源单配置-固定值", "fixed_value"),
-        ("无源单配置-最近签收成本", "last_received"),
-        (None, "cost_missing"),
-        ("", "cost_missing"),
-    ],
-)
-def test_non_shipment_sources_are_pending_with_flow_prefill(
-    source: str | None, reason: str
-) -> None:
-    lookups = DictLookups()
-    lookups.flows = [flow(source=source, qty=2)]
+    lookups.flows = [flow(source="无源单配置-固定值", qty=2)]
     line = compute(sale_rows(qty=2), lookups)
-    assert line.reasons == [reason]
+    assert line.reasons == ["fixed_value_manual"]
+    assert (line.purchase_cny, line.head_cny, line.cost_total_cny) == (None, None, None)
+    assert line.auto_passed is False
+    source = line.cost_sources[0]
+    assert source["kind"] == "fixed_value" and "prefill" not in source
+    assert source["scope_ref"] == "outbound:7600000001"
+
+
+def test_last_received_brings_the_flow_cost_but_stays_pending() -> None:
+    """PR-B 第 1、2 项（Rocky 2026-12-09 11:26 维持）：最近签收按流水带出成本，待审，审核即确认。"""
+    lookups = DictLookups()
+    lookups.flows = [flow(source="无源单配置-最近签收成本", qty=2)]
+    line = compute(sale_rows(qty=2), lookups)
+    assert line.reasons == ["last_received"]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("6.0000"), Decimal("2.0000"))
+    assert line.cost_total_cny == Decimal("8.0000")
+    assert line.auto_passed is False
+
+
+@pytest.mark.parametrize("source", [None, "", "合成-未知来源"])
+def test_unknown_source_is_cost_missing_and_blank(source: str | None) -> None:
+    lookups = DictLookups()
+    lookups.flows = [flow(source=source)]
+    line = compute(sale_rows(), lookups)
+    assert line.reasons == ["cost_missing"]
     assert line.cost_total_cny is None
-    assert line.cost_sources[0]["prefill"] == {"purchase_cny": "3.0000", "head_cny": "1.0000"}
-    assert line.cost_sources[0]["scope_ref"] == "outbound:7600000001"
 
 
 def test_no_flow_row_at_all_is_cost_missing() -> None:
@@ -409,22 +393,66 @@ def test_no_flow_row_at_all_is_cost_missing() -> None:
 def test_two_segments_are_weighted_and_partial_coverage_is_missing() -> None:
     lookups = DictLookups()
     other = "SP2026T0002"
-    lookups.flows = [flow(qty=2), flow(source=f"shipment:{other}", qty=1)]
-    lookups.details[(CODE, MSKU)] = detail()
-    lookups.details[(other, MSKU)] = detail(
-        shipping_list_code=other, purchase_price=Decimal("6.00"), wfs_stock_price=Decimal("9.50")
-    )
-    lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "x")
-    lookups.headers[other] = ShipmentHeader(other, "1234", "x")
+    lookups.flows = [
+        flow(qty=2),  # 单价 3 / 1
+        flow(source=f"shipment:{other}", qty=1, purchase="-6.00", logistics="-3.00", other="-0.5"),
+    ]
     line = compute(sale_rows(qty=3), lookups)
     assert line.purchase_cny == Decimal("12.0000")  # 2×3 + 1×6
-    assert line.head_cny == Decimal("10.5000")  # 3×3.5
+    assert line.head_cny == Decimal("5.5000")  # 2×1 + 1×3.5
     assert line.auto_passed is True
 
     line = compute(sale_rows(qty=4), lookups)
     assert "cost_missing" in line.reasons
     assert line.cost_total_cny is None
     assert line.cost_sources[-1]["note"] == "flow_not_covering"
+
+
+def test_order_entry_overrides_only_the_items_it_has() -> None:
+    """PRP §1-3：订单范围录入按项覆盖，某项为空就用来源值；套用了录入 → manual_entry 待审。"""
+    lookups = DictLookups()
+    lookups.flows = [flow()]
+    lookups.entries[(MSKU, f"order:{ORDER}")] = entry(f"order:{ORDER}", "4", None)
+    line = compute(sale_rows(), lookups)
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.0000"), Decimal("2.0000"))
+    assert line.reasons == ["manual_entry"]
+    assert line.auto_passed is False
+    assert line.cost_entry_ids == ["entry-1"]
+    source = line.cost_sources[0]
+    assert (source["kind"], source["source_kind"], source["entry_scope"]) == (
+        "entry",
+        "shipment",
+        "order",
+    )
+
+
+def test_order_entry_fills_a_fixed_value_line_and_partial_entry_stays_cost_zero() -> None:
+    lookups = DictLookups()
+    lookups.flows = [flow(source="无源单配置-固定值")]
+    lookups.entries[(MSKU, f"order:{ORDER}")] = entry(f"order:{ORDER}", "4", "1.5")
+    line = compute(sale_rows(), lookups)
+    assert (line.purchase_cny, line.head_cny, line.cost_total_cny) == (
+        Decimal("4.0000"),
+        Decimal("1.5000"),
+        Decimal("5.5000"),
+    )
+    assert line.reasons == ["manual_entry"]
+    # 只录了采购价：头程仍空（固定值不回落到流水）→ 还要补录
+    lookups.entries[(MSKU, f"order:{ORDER}")] = entry(f"order:{ORDER}", "4", None)
+    line = compute(sale_rows(), lookups)
+    assert line.head_cny is None and line.cost_total_cny is None
+    assert line.reasons == ["cost_zero", "manual_entry"]
+
+
+def test_order_entry_wins_over_an_old_shipping_scope_entry() -> None:
+    lookups = DictLookups()
+    lookups.flows = [flow()]
+    lookups.entries[(MSKU, f"shipping:{CODE}")] = entry(f"shipping:{CODE}", "3", "3.5", id="old")
+    lookups.entries[(MSKU, f"order:{ORDER}")] = entry(f"order:{ORDER}", "5", None, id="new")
+    line = compute(sale_rows(), lookups)
+    # 采购价取订单录入；头程订单录入为空 → 用这一段当前的值（旧范围录入整体覆盖后的 3.5）
+    assert (line.purchase_cny, line.head_cny) == (Decimal("5.0000"), Decimal("3.5000"))
+    assert line.cost_entry_ids == ["new"]
 
 
 def test_owner_missing_blocks_auto_pass_and_tag_rules_are_the_lookups_job() -> None:
@@ -449,7 +477,8 @@ def test_seller_fulfilled_prefills_last_leg_from_outbound_in_usd() -> None:
     assert line.fulfillment_type == "seller"
     assert line.reasons == ["self_fulfilled"]  # 自发货不叠加 wfs_carrier_shipment
     assert line.last_leg_cny == Decimal("30.2400")  # 本 MSKU 分摊 4.20 × 7.2
-    assert line.cost_total_cny == Decimal("6.0000") + Decimal("7.0000") + Decimal("30.2400")
+    # 采购价 / 头程取流水（2 件：6 / 2），尾程照旧取出库单
+    assert line.cost_total_cny == Decimal("6.0000") + Decimal("2.0000") + Decimal("30.2400")
     assert line.cost_sources[0]["scope_ref"] == f"order:{ORDER}"
     assert line.cost_sources[0]["last_leg_prefill_cny"] == "15.1200"  # 单价
     assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
@@ -630,7 +659,7 @@ def test_cost_entry_on_platform_order_scope_covers_seller_line() -> None:
         "pending_first",
     )
     line = compute(sale_rows(SELLER), lookups)
-    assert line.reasons == ["self_fulfilled"]
+    assert line.reasons == ["manual_entry", "self_fulfilled"]
     assert line.cost_entry_ids == ["entry-1"]
     assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
         Decimal("3.5000"),
@@ -656,15 +685,16 @@ def test_cost_entry_on_shipping_scope_clears_shipment_reasons() -> None:
         "pending_first",
     )
     line = compute(sale_rows(), lookups)
-    assert line.reasons == []
+    # 旧的发货单范围录入照旧整体覆盖；套用了人工录入 → manual_entry，不自动通过（#373 复审 P1）
+    assert line.reasons == ["manual_entry"]
     assert line.cost_entry_ids == ["entry-2"]
     assert line.cost_total_cny == Decimal("6.5000")
-    # 套用了人工录入的段不自动通过，要走初审 / 终审（#373 复审 P1）
     assert line.auto_passed is False
     revoked = CostEntry("entry-2", MSKU, f"shipping:{CODE}", None, None, None, "confirm", "revoked")
     lookups.entries[(MSKU, f"shipping:{CODE}")] = revoked
     line = compute(sale_rows(), lookups)
-    assert "shipment_detail_invalid" in line.reasons
+    # 撤销后回到流水成本，发货单来源自动通过
+    assert (line.reasons, line.auto_passed, line.cost_total_cny) == ([], True, Decimal("8.0000"))
 
 
 def test_bill_store_sku_resolves_walmart_item_id_and_local_sku_via_listing() -> None:
@@ -807,7 +837,7 @@ def test_fx_missing_leaves_usd_cost_empty() -> None:
     lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "x")
     line = compute(sale_rows(), lookups)
     assert (line.fx_status, line.fx_rate, line.cost_total_usd) == ("missing", None, None)
-    assert line.cost_total_cny == Decimal("6.5000")
+    assert line.cost_total_cny == Decimal("8.0000")
 
 
 def test_content_hash_ignores_nothing_business_and_changes_with_cost() -> None:
@@ -818,8 +848,38 @@ def test_content_hash_ignores_nothing_business_and_changes_with_cost() -> None:
     first = compute(sale_rows(), lookups)
     second = compute(sale_rows(), lookups)
     assert first.content_hash == second.content_hash
-    lookups.details[(CODE, MSKU)] = detail(
-        purchase_price=Decimal("3.10"), wfs_stock_price=Decimal("6.60")
-    )
+    # 第 6 项（R10）：只有流水 row_hash 变 → 内容摘要不变（cost_sources 里照存）
+    lookups.flows = [flow(row_hash="b" * 64)]
+    moved = compute(sale_rows(), lookups)
+    assert moved.cost_sources[0]["flow_row_hash"] == "b" * 64
+    assert moved.content_hash == first.content_hash
+    lookups.flows = [flow(purchase="-6.20")]
     third = compute(sale_rows(), lookups)
     assert third.content_hash != first.content_hash
+
+
+def test_review_hash_only_follows_what_reviewers_care_about() -> None:
+    """PRP §1-4：复审指纹只随件数、金额、货本、汇率、录入的值变；原因代码、成本来源明细、
+    是否自动通过变了不变；库里 7.20000000 和算出的 7.2 算同一个数。"""
+    lookups = DictLookups()
+    lookups.flows = [flow()]
+    base = compute(sale_rows(), lookups)
+    same = replace(
+        base,
+        reasons=["cost_zero"],
+        auto_passed=False,
+        cost_sources=[{**base.cost_sources[0], "note": "x", "flow_row_hash": "c" * 64}],
+    )
+    assert review_hash(same) == review_hash(base)
+    assert review_hash(replace(base, purchase_cny=Decimal("6.1"))) != review_hash(base)
+    stored = {
+        "quantity": Decimal("1.0000"),
+        "fx_rate": Decimal("7.20000000"),
+        "purchase_cny": Decimal("6.0000"),
+    }
+    computed = {"quantity": Decimal("1"), "fx_rate": Decimal("7.2"), "purchase_cny": Decimal("6")}
+    assert review_hash_of(stored, []) == review_hash_of(computed, [])
+    # 套用录入按三项值，不按录入 id：撤销后再录同样的值不该标复审
+    one = [{"entry_id": "a", "purchase_cny": "4.0000", "head_cny": None, "last_leg_cny": None}]
+    two = [{"entry_id": "b", "purchase_cny": "4", "head_cny": None, "last_leg_cny": None}]
+    assert review_hash_of(computed, one) == review_hash_of(computed, two)

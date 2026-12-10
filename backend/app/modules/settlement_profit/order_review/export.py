@@ -38,6 +38,10 @@ REASON_TEXT: Final[dict[str, str]] = {
     "cancelled_refund": "同期卖出又取消（确认无成本）",
     "original_cost_incomplete": "退货原订单成本不全（货本留空）",
     "changed_after_review": "审核后数据有变",
+    # PR-B（Rocky 2026-12-08 / 12-09）
+    "cost_zero": "采购价 / 头程为 0（需补录）",
+    "fixed_value_manual": "固定值，需人工录成本",
+    "manual_entry": "人工录成本，待审",
 }
 KIND_TEXT: Final[dict[str, str]] = {"sale": "销售", "refund": "退款", "mcf": "MCF"}
 FULFILLMENT_TEXT: Final[dict[str, str]] = {"wfs": "WFS", "seller": "自发货"}

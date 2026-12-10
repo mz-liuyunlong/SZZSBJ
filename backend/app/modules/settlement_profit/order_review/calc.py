@@ -97,7 +97,8 @@ def utc_now() -> datetime:
 
 
 def load_settings(session: Session, *, bill_month: date) -> ReviewSettings:
-    """按生效月取最近一条；没有就是「清单未配置」/ 默认分界日。"""
+    """按生效月取最近一条；没有就是默认分界日。WFS 承运商清单（wfs_carrier_provider_ids）PR-B
+    起不再读取（Rocky 2026-12-10），库里那条旧设置保留不动。"""
 
     def latest(key: str) -> dict[str, Any] | None:
         row = session.scalars(
@@ -111,17 +112,11 @@ def load_settings(session: Session, *, bill_month: date) -> ReviewSettings:
         ).one_or_none()
         return None if row is None else row.value
 
-    carriers = latest("wfs_carrier_provider_ids")
-    provider_ids: frozenset[str] | None = None
-    if carriers is not None:
-        raw = carriers.get("provider_ids")
-        if isinstance(raw, list):
-            provider_ids = frozenset(str(v).strip() for v in raw if str(v).strip())
     cutoff = latest("bill_month_cutoff_day")
     cutoff_day = DEFAULT_CUTOFF_DAY
     if cutoff is not None and isinstance(cutoff.get("day"), int) and 1 <= cutoff["day"] <= 28:
         cutoff_day = int(cutoff["day"])
-    return ReviewSettings(wfs_carrier_provider_ids=provider_ids, bill_month_cutoff_day=cutoff_day)
+    return ReviewSettings(bill_month_cutoff_day=cutoff_day)
 
 
 def month_is_closed(session: Session, *, store_id: str, bill_month: date) -> bool:
@@ -382,27 +377,15 @@ class DbLookups(Lookups):
         bill_month: date,
     ) -> str:
         """本期计算会读到的全部输入的摘要（含 CALC_VERSION）：账单行、每组订单经同样的查询方法
-        取到的流水段 / 发货单明细和抬头 / 出库单 / Listing 与负责人 / 退款原行、本店成本录入、
-        设置、汇率。输入没变摘要就不变，队列据此跳过（重算修复 P0-03）。只读，查询走预载缓存。"""
+        取到的流水段 / 出库单 / Listing 与负责人 / 退款原行、本店成本录入、设置、汇率。
+        PR-B 起成本只取流水，不再读发货单明细和抬头，摘要也不再含它们。
+        输入没变摘要就不变，队列据此跳过（重算修复 P0-03）。只读，查询走预载缓存。"""
         per_group: list[dict[str, Any]] = []
         for group in groups:
             order_nos = list(
                 dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n)
             )
             flows = self.flow_segments(order_nos, group.gtin)
-            shipments = []
-            for flow in flows:
-                source = (flow.cost_source or "").strip()
-                if not source.startswith(SHIPMENT_SOURCE):
-                    continue
-                code = source[len(SHIPMENT_SOURCE) :]
-                msku = (flow.msku or "").strip() or None
-                shipments.append(
-                    [
-                        self.shipment_detail(code, msku) if msku else None,
-                        self.shipment_header(code),
-                    ]
-                )
             items = sorted({row.partner_item_id or "" for row in group.rows})
             listing = [
                 [
@@ -423,7 +406,6 @@ class DbLookups(Lookups):
             per_group.append(
                 {
                     "flows": [_without_row_hash(flow) for flow in flows],
-                    "shipments": shipments,
                     "outbound": [self.outbound_orders(number) for number in order_nos],
                     "listing": listing,
                     "original": original,
