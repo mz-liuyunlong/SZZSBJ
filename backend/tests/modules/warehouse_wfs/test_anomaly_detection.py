@@ -201,7 +201,7 @@ def test_unconfirmed_default_standard_requires_review() -> None:
     assert result.candidates[0].case_eligible is False
 
 
-def test_current_only_standard_keeps_theoretical_amount_but_blocks_case() -> None:
+def test_current_only_standard_allows_pending_confirmation() -> None:
     result = detect_wfs_anomalies(
         [
             actual(
@@ -216,7 +216,7 @@ def test_current_only_standard_keeps_theoretical_amount_but_blocks_case() -> Non
 
     candidate = result.candidates[0]
     assert candidate.evidence_status == "REVIEW_REQUIRED"
-    assert candidate.case_eligible is False
+    assert candidate.case_eligible is True
     assert candidate.theoretical_overcharge == Decimal("5.30")
 
 
@@ -286,3 +286,29 @@ def test_missing_latest_settlement_and_unverified_scope_fail_closed() -> None:
     assert missing_date.case_eligible is False
     assert unverified_scope.evidence_status == "REVIEW_REQUIRED"
     assert unverified_scope.case_eligible is False
+
+
+@pytest.mark.parametrize("coverage", ["missing", "unknown", "partial"])
+def test_incomplete_sales_coverage_allows_pending_confirmation(coverage: str) -> None:
+    candidate = detect_wfs_anomalies(
+        [
+            actual(
+                latest_settlement_date=date(2026, 10, 17),
+                fee_scope_status="verified_wfs",
+            )
+        ],
+        [standard(historical_applicability="current_only")],
+        {
+            ("account-a", "store-a", "SKU-TEST"): WfsSalesEvidence(
+                historical_units=None,
+                sales_start_date=None,
+                sales_end_date=None,
+                coverage_status=coverage,
+            )
+        },
+        as_of=date(2026, 10, 17),
+    ).candidates[0]
+    assert candidate.case_eligible is True
+    assert candidate.evidence_status == "REVIEW_REQUIRED"
+    assert candidate.sales_coverage_status == coverage
+    assert candidate.legacy_estimated_overcharge is None
