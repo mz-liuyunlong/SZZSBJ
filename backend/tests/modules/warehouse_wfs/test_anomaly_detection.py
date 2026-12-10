@@ -215,7 +215,7 @@ def test_current_only_standard_allows_pending_confirmation() -> None:
     )
 
     candidate = result.candidates[0]
-    assert candidate.evidence_status == "REVIEW_REQUIRED"
+    assert candidate.evidence_status == "OVERCHARGE_CANDIDATE"
     assert candidate.case_eligible is True
     assert candidate.theoretical_overcharge == Decimal("5.30")
 
@@ -309,6 +309,6 @@ def test_incomplete_sales_coverage_allows_pending_confirmation(coverage: str) ->
         as_of=date(2026, 10, 17),
     ).candidates[0]
     assert candidate.case_eligible is True
-    assert candidate.evidence_status == "REVIEW_REQUIRED"
+    assert candidate.evidence_status == "OVERCHARGE_CANDIDATE"
     assert candidate.sales_coverage_status == coverage
     assert candidate.legacy_estimated_overcharge is None
