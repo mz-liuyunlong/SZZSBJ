@@ -233,16 +233,10 @@ def test_case_list_orders_by_displayed_filing_date_before_pagination(engine: Eng
         undated.first_alert_at = None
         undated.case_opened_at = None
         session.flush()
-        scope = frozenset(
-            row.source_account_ref for row in (older, newer, fallback, undated)
-        )
+        scope = frozenset(row.source_account_ref for row in (older, newer, fallback, undated))
         service = WfsFeeAlertService(session)
-        first, total = service._fetch_case_rows(
-            WfsFeeCaseQuery(page=1, page_size=2), scope
-        )
-        second, second_total = service._fetch_case_rows(
-            WfsFeeCaseQuery(page=2, page_size=2), scope
-        )
+        first, total = service._fetch_case_rows(WfsFeeCaseQuery(page=1, page_size=2), scope)
+        second, second_total = service._fetch_case_rows(WfsFeeCaseQuery(page=2, page_size=2), scope)
         assert total == second_total == 4
         assert [row["item_id"] for row in first] == [newer.item_id, fallback.item_id]
         assert [row["item_id"] for row in second] == [older.item_id, undated.item_id]

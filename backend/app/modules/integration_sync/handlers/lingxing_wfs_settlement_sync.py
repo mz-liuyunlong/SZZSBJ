@@ -133,6 +133,7 @@ class LingxingWfsSettlementSyncHandler:
         self._client = client
         self.settings = settings or get_settings()
         self.heartbeat = heartbeat or (lambda: None)
+        self._resume_isolated_count = 0
 
     def execute(
         self,
@@ -159,15 +160,19 @@ class LingxingWfsSettlementSyncHandler:
 
         stores = self._select_stores(run, stores)
         if not stores and run.retry_of_run_id is not None:
-            run.status = "succeeded"
+            run.status = "failed" if self._resume_isolated_count else "succeeded"
+            if self._resume_isolated_count:
+                run.error_code = V2_ORDER_REVIEW_CODE
+                run.error_message = "部分 WFS 订单待核对，正常费用已入库"
             run.finished_at = utc_now()
             self.session.commit()
-            return WfsSettlementSyncResult(run.id, "completed", 0, 0, 0, 0, 0)
+            status = "completed_with_warnings" if self._resume_isolated_count else "completed"
+            return WfsSettlementSyncResult(run.id, status, 0, 0, 0, 0, 0)
         client_context = self._client_context()
         completed = 0
         failed = 0
         cases = 0
-        isolated = 0
+        isolated = self._resume_isolated_count
         detection_failed = 0
         with client_context as client:
             for store in stores:
@@ -209,6 +214,20 @@ class LingxingWfsSettlementSyncHandler:
                         execute_cases=self.settings.wfs_auto_case_create_enabled,
                         collection_id=collection.id,
                         persist_evidence=True,
+                    )
+                    self.repository.add_event(
+                        IntegrationSyncRunEvent(
+                            run_id=run.id,
+                            sequence_no=self.repository.next_event_sequence(run.id),
+                            event_type="wfs_store_completed",
+                            message_code="WFS_STORE_COLLECTION_AND_DETECTION_COMPLETE",
+                            safe_details={
+                                "store_id": store.store_id,
+                                "collection_id": str(collection.id),
+                            },
+                            occurred_at=utc_now(),
+                            actor_ref="worker",
+                        )
                     )
                     self.session.commit()
                     cases += preview.would_create

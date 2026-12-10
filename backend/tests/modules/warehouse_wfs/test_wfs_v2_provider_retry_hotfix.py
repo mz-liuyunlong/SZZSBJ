@@ -50,3 +50,16 @@ def test_transport_attempts_share_provider_retry_budget():
     assert result.is_success
     assert result.attempt_no == 3
     assert [call.kwargs["max_attempts"] for call in client._fetch_page.call_args_list] == [3, 1]
+
+def test_http_429_retries_with_cooldown():
+    client = Mock()
+    limited = envelope(429)
+    limited.error_code = "HTTP_ERROR"
+    limited.response_code = 429
+    client._fetch_page.side_effect = [limited, envelope(0)]
+
+    result = WfsV2PageClient._fetch_v2_with_provider_retry(client, Mock(), Mock())
+
+    assert result.is_success
+    assert result.attempt_no == 2
+    client._wait.assert_called_once_with(60.0)

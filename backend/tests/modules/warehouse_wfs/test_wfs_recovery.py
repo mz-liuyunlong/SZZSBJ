@@ -23,9 +23,7 @@ def test_resume_anchor_checks_rows_and_total() -> None:
     assert page.matches(payload)
     assert page.matches({**payload, "requestId": "fresh"})
     assert not page.matches({"code": 0, "data": {"totalCount": 3, "dataList": rows}})
-    assert not page.matches(
-        {"code": 0, "data": {"totalCount": 2, "dataList": [{"uniqueId": "b"}]}}
-    )
+    assert not page.matches({"code": 0, "data": {"totalCount": 2, "dataList": [{"uniqueId": "b"}]}})
 
 
 def test_retry_chain_rejects_cross_account() -> None:

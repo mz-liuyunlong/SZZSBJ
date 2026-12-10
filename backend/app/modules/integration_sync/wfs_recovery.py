@@ -28,6 +28,8 @@ from app.modules.warehouse_wfs.settlement_repository import WfsSettlementReposit
 from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore
 
 PLAN_EVENT = "wfs_v2_store_plan"
+STORE_COMPLETE_EVENT = "wfs_store_completed"
+AUTO_EXHAUSTED_EVENT = "wfs_auto_retry_exhausted"
 AUTO_REASON = "wfs_auto_resume"
 MAX_AUTO_RETRIES = 2
 REUSE_AGE = timedelta(hours=24)
@@ -77,7 +79,7 @@ def select_resume_stores(
     session: Session,
     run: IntegrationSyncRun,
     stores: tuple[WfsSettlementStore, ...],
-) -> tuple[WfsSettlementStore, ...]:
+) -> tuple[tuple[WfsSettlementStore, ...], int]:
     parents = wfs_retry_chain(session, run)
     allowed = {store.store_id for store in stores}
     planned = allowed
@@ -90,8 +92,10 @@ def select_resume_stores(
         )
         if plan is not None:
             ids = (plan.safe_details or {}).get("stores")
-            if not isinstance(ids, list) or not ids or any(
-                not isinstance(value, str) for value in ids
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or any(not isinstance(value, str) for value in ids)
             ):
                 raise ValueError("SYNC_WFS_V2_PLAN_INVALID")
             planned = set(ids)
@@ -99,8 +103,26 @@ def select_resume_stores(
                 raise ValueError("SYNC_WFS_V2_PLAN_STORE_MISSING")
     pending = set(planned)
     decided: set[str] = set()
+    skipped_isolated = 0
     repo = WfsSettlementRepository(session)
     for parent in parents:
+        marked = session.scalar(
+            select(IntegrationSyncRunEvent.id)
+            .where(
+                IntegrationSyncRunEvent.run_id == parent.id,
+                IntegrationSyncRunEvent.event_type == PLAN_EVENT,
+            )
+            .limit(1)
+        ) is not None
+        completed = {
+            str((event.safe_details or {}).get("collection_id"))
+            for event in session.scalars(
+                select(IntegrationSyncRunEvent).where(
+                    IntegrationSyncRunEvent.run_id == parent.id,
+                    IntegrationSyncRunEvent.event_type == STORE_COMPLETE_EVENT,
+                )
+            )
+        }
         failures = {
             str((event.safe_details or {}).get("store_id"))
             for event in session.scalars(
@@ -125,6 +147,7 @@ def select_resume_stores(
             decided.add(collection.store_id)
             if (
                 collection.store_id in failures
+                or (marked and str(collection.id) not in completed)
                 or collection.wfs_scope_status != "verified_wfs"
                 or collection.expected_total is None
                 or collection.captured_count != collection.expected_total
@@ -139,6 +162,7 @@ def select_resume_stores(
                 except ValueError:
                     continue
                 pending.discard(collection.store_id)
+                skipped_isolated += 1
 
     repository = IntegrationSyncRepository(session)
     repository.add_event(
@@ -151,13 +175,14 @@ def select_resume_stores(
                 "stores": sorted(planned),
                 "pending_stores": sorted(pending),
                 "skipped_count": len(planned - pending),
+                "skipped_isolated": skipped_isolated,
             },
             occurred_at=utc_now(),
             actor_ref="worker",
         )
     )
     session.commit()
-    return tuple(store for store in stores if store.store_id in pending)
+    return tuple(store for store in stores if store.store_id in pending), skipped_isolated
 
 
 def _page_data(payload: JsonValue) -> tuple[int, list[JsonValue]] | None:
@@ -210,11 +235,13 @@ def load_resume_pages(
         if parent.finished_at is None or parent.finished_at < cutoff:
             return {}
         invalidated = session.scalar(
-            select(IntegrationSyncRunEvent.id).where(
+            select(IntegrationSyncRunEvent.id)
+            .where(
                 IntegrationSyncRunEvent.run_id == parent.id,
                 IntegrationSyncRunEvent.message_code.in_(FRESH_CODES),
                 IntegrationSyncRunEvent.safe_details["store_id"].astext == store,
-            ).limit(1)
+            )
+            .limit(1)
         )
         if invalidated is not None:
             return {}
@@ -328,13 +355,21 @@ def enqueue_wfs_retries(session: Session, now: datetime, *, limit: int = 20) -> 
             IntegrationSyncRun.error_code.in_(RETRY_CODES),
             IntegrationSyncRun.finished_at >= now - REUSE_AGE,
             IntegrationSyncRun.finished_at <= now,
-            select(IntegrationSyncRunEvent.id).where(
+            select(IntegrationSyncRunEvent.id)
+            .where(
                 IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
                 IntegrationSyncRunEvent.event_type == PLAN_EVENT,
-            ).exists(),
+            )
+            .exists(),
             ~select(child.id).where(child.retry_of_run_id == IntegrationSyncRun.id).exists(),
+            ~select(IntegrationSyncRunEvent.id)
+            .where(
+                IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
+                IntegrationSyncRunEvent.event_type == AUTO_EXHAUSTED_EVENT,
+            )
+            .exists(),
         )
-        .order_by(IntegrationSyncRun.finished_at)
+        .order_by(IntegrationSyncRun.finished_at.desc())
         .limit(limit)
         .with_for_update(skip_locked=True)
     ).all()
@@ -344,6 +379,16 @@ def enqueue_wfs_retries(session: Session, now: datetime, *, limit: int = 20) -> 
     for parent in candidates:
         chain = wfs_retry_chain(session, parent)
         if sum(row.reason == AUTO_REASON for row in [parent, *chain]) >= MAX_AUTO_RETRIES:
+            repo.add_event(
+                IntegrationSyncRunEvent(
+                    run_id=parent.id,
+                    sequence_no=repo.next_event_sequence(parent.id),
+                    event_type=AUTO_EXHAUSTED_EVENT,
+                    message_code="WFS_V2_AUTO_RETRY_EXHAUSTED",
+                    occurred_at=now,
+                    actor_ref="scheduler",
+                )
+            )
             continue
         if parent.config_id is None:
             continue

@@ -65,7 +65,8 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
     def _select_stores(
         self, run: IntegrationSyncRun, stores: tuple[WfsSettlementStore, ...]
     ) -> tuple[WfsSettlementStore, ...]:
-        return select_resume_stores(self.session, run, stores)
+        selected, self._resume_isolated_count = select_resume_stores(self.session, run, stores)
+        return selected
 
     @contextmanager
     def _client_context(self) -> Iterator[WfsSettlementPageClient]:
@@ -193,13 +194,12 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                 if count != total:
                     raise WfsSettlementSyncError("SYNC_WFS_V2_TOTAL_CHANGED")
 
-                work.status = "succeeded"
-                work.finished_at = utc_now()
-                work.response_count = len(batch)
-                run.work_items_succeeded += 1
-                self.session.commit()
-
                 if page == 1 and count > max_pages * size:
+                    work.status = "succeeded"
+                    work.finished_at = utc_now()
+                    work.response_count = len(batch)
+                    run.work_items_succeeded += 1
+                    self.session.commit()
                     if start == end:
                         raise WfsSettlementSyncError("SYNC_WFS_V2_DAY_PAGE_LIMIT")
                     midpoint = start + timedelta(days=(end - start).days // 2)
@@ -229,6 +229,10 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                     output.append(row)
                     if len(refs) > MAX_STORE_ROWS:
                         raise WfsSettlementSyncError("SYNC_WFS_V2_STORE_ROW_LIMIT")
+                work.status = "succeeded"
+                work.finished_at = utc_now()
+                work.response_count = len(batch)
+                run.work_items_succeeded += 1
                 run.records_seen += len(batch)
                 self.session.commit()
                 self.heartbeat()
