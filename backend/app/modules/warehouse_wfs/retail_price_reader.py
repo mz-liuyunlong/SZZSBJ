@@ -33,7 +33,7 @@ def retail_unit_price_from_sale(
     Prefer the detailed commonProductAmount where present. A disagreement or
     missing identity/quantity is unresolved, not a zero-price or high-price sale.
     """
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or not units.is_finite():
         return None
     if (
         str(row.get("platformCode")) != "10008"
@@ -80,7 +80,7 @@ def read_v2_retail_unit_prices(
             select f.id, f.msku, f.platform_order_no, f.sales_num,
                    b.payload_json #> array[
                        'data', 'dataList',
-                       substring(l.source_path from '^data[.]dataList[[]([0-9]+)[]]')
+                       split_part(split_part(l.source_path, '[', 2), ']', 1)
                    ] as sale_row
             from fact_walmart_wfs_fee_actual f
             join gov_data_lineage l on l.target_record_id = f.id::text
@@ -99,7 +99,35 @@ def read_v2_retail_unit_prices(
               and f.currency_code = 'USD'
               and f.source_type = 'lingxing_profit_order_v2'
               and b.storage_mode = 'database'
-              and l.source_path ~ '^data[.]dataList[[][0-9]+[]][.]profitItems[.]commonSalesVolume$'
+              and l.source_path ~ '^data[.]dataList[[][0-9]+[]][.]profitItems[.]commonSalesVolume
+            """
+        ),
+        {
+            "collection_id": collection_id,
+            "run_id": run_id,
+            "source_account_ref": source_account_ref,
+            "store_id": store_id,
+        },
+    ).mappings()
+    results: dict[UUID, Decimal] = {}
+    seen: set[UUID] = set()
+    for record in rows:
+        fact_id = record["id"]
+        if fact_id in seen:
+            results.pop(fact_id, None)
+            continue
+        seen.add(fact_id)
+        price = retail_unit_price_from_sale(
+            record["sale_row"],
+            store_id=store_id,
+            msku=record["msku"],
+            order_no=record["platform_order_no"],
+            units=record["sales_num"],
+        )
+        if price is not None:
+            results[fact_id] = price
+    return results
+
             """
         ),
         {
