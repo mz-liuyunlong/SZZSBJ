@@ -219,16 +219,18 @@ def detect_wfs_anomalies(
             ).quantize(MONEY, rounding=ROUND_HALF_UP)
             # Extrapolate only when all comparable samples share a single excess.
             # Otherwise use the known order-level amount, not a lifetime guess.
-            homogeneous = not missing and all(difference == diff for _, _, difference in priced)
+            homogeneous = (
+                not missing and all(difference == diff for _, _, difference in priced)
+            )
             legacy_estimate = (
                 (diff * historical_units).quantize(MONEY, rounding=ROUND_HALF_UP)
                 if homogeneous and historical_units is not None
                 else None
             )
             if not positive:
-                normal += 1
                 if missing:
                     continue
+                normal += 1
                 is_normal = True
         else:
             if not is_wfs_overcharge(actual_unit_fee=actual_unit, standard_unit_fee=standard_unit):
