@@ -107,13 +107,17 @@ def sync_rule_schedule(session, row):
 
 
 def assert_write_target():
+    from app.modules.listing_rule_config.evaluation_publication import is_local_test_bind
+
     cfg = get_settings()
     url = get_database_url(cfg)
     if cfg.app_env is AppEnvironment.PRODUCTION:
         if url.database == "szzsbj_app" and cfg.listing_lifecycle_production_approved:
             return
+    elif cfg.app_env in {AppEnvironment.LOCAL, AppEnvironment.TEST} and is_local_test_bind(url):
+        return
     elif cfg.app_env is AppEnvironment.LOCAL:
-        # Never run this write path against the read-only production SSH tunnel.
+        # Preserve the existing legacy isolated-development contract.
         if url.host in ("localhost", "127.0.0.1", "::1") and url.port == 55433 and not url.query:
             return
     raise RuntimeError("LISTING_WRITE_TARGET_BLOCKED")
@@ -377,6 +381,8 @@ def _grades(session, *, today, cutoff, version, finished, config, manual):
         select(ListingEvaluationRun).where(ListingEvaluationRun.schedule_date_cn == today)
     )
     if old is not None:
+        if old.batch_checkpoint is not None:
+            raise RuntimeError("LISTING_BATCH_LEGACY_RETRY_BLOCKED")
         if old.rule_version != version or old.cutoff_date_la != cutoff:
             raise RuntimeError("LISTING_GRADE_RUN_SCOPE_CHANGED")
         stale = old.started_at is None or old.started_at < finished
@@ -446,6 +452,113 @@ def _grades(session, *, today, cutoff, version, finished, config, manual):
     }
 
 
+def _execute_evaluation_step(session, *, current, cycle):
+    """Commit bounded Listing batches and durable progress under the task lease."""
+    from app.modules.integration_sync.repository import IntegrationSyncRepository
+    from app.modules.listing_rule_config.evaluation_cycle import (
+        execute_task_center_cycle,
+        task_center_counts,
+    )
+    from app.modules.listing_rule_config.evaluation_publication import (
+        assert_evaluation_write_target,
+    )
+
+    assert_evaluation_write_target(session)
+    verify_schema(session)
+    current.work_items_total = 1
+    now = datetime.now(UTC)
+    work = IntegrationSyncRunWorkItem(
+        id=uuid4(),
+        run_id=current.id,
+        ordinal=1,
+        request_kind="offset_page",
+        scope_key="v3_lifecycle_grade_workflow",
+        status="running",
+        attempt_count=1,
+        offset_value=0,
+        length_value=1,
+        request_safe_params={"phase": "v3_lifecycle_grade_workflow"},
+        started_at=now,
+    )
+    session.add(work)
+    repo = IntegrationSyncRepository(session)
+
+    def update_progress(counts):
+        work.request_safe_params = {**work.request_safe_params, **counts}
+        work.response_count = counts["examined"]
+        current.records_seen = counts["examined"]
+        current.records_written = sum(
+            counts[key]
+            for key in (
+                "stage_changes",
+                "grade_published",
+                "grade_cleared",
+                "workflow_exit_changes",
+            )
+        )
+
+    def record_batch(result, counts):
+        update_progress(counts)
+        for failure in result["failed_listings"]:
+            repo.record_business_anomaly(
+                run_id=current.id,
+                account=ACCOUNT,
+                interface_key=INTERFACE_KEY,
+                business_date=cycle.cutoff_date_la,
+                error_code=failure["error_code"],
+                subject_key=f"listing:{failure['listing_id']}",
+                details=failure,
+            )
+
+    outcome = execute_task_center_cycle(session, cycle=cycle, on_batch=record_batch)
+    counts = task_center_counts(outcome)
+    update_progress(counts)
+    # Pending business evidence is not a failed execution. The evaluation run
+    # still records partial, and the task event exposes the blocked count.
+    pending = counts["blocked"] > 0
+    error = "LISTING_ITEM_EXECUTION_FAILED" if counts["failed"] else None
+    finished = datetime.now(UTC)
+    work.status = "failed" if error else "succeeded"
+    work.error_code = error
+    work.error_message = error
+    work.finished_at = finished
+    current.work_items_succeeded = 0 if error else 1
+    current.work_items_failed = int(bool(error))
+    current.status = "failed" if error else "succeeded"
+    current.error_code = error
+    current.error_message = error
+    current.finished_at = finished
+    session.add(
+        IntegrationSyncRunEvent(
+            run_id=current.id,
+            sequence_no=repo.next_event_sequence(current.id),
+            event_type="state_transition",
+            from_status="running",
+            to_status=current.status,
+            message_code=error
+            or ("LISTING_V3_EVIDENCE_PENDING" if pending else "SYNC_RUN_SUCCEEDED"),
+            safe_details={
+                "mode": "listing_evaluation",
+                "counts": counts,
+                "evidence_pending": pending,
+                "failed_listings": outcome["failed_listings"],
+                "evaluation_run_id": outcome["run_id"],
+                "production_ready": False,
+                "calculation_cycle": {
+                    "rule_version": cycle.rule_version,
+                    "schedule_date_cn": cycle.schedule_date_cn.isoformat(),
+                    "scheduled_at": cycle.scheduled_at.isoformat(),
+                    "cutoff_date_la": cycle.cutoff_date_la.isoformat(),
+                },
+            },
+            occurred_at=finished,
+            actor_ref="worker",
+        )
+    )
+    # Final evaluation status and terminal task event share the lease-fenced commit.
+    session.commit()
+
+
 def execute_listing(service, run):
     """Execute under the normal integration lease and both legacy advisory locks."""
     run_id = run.id
@@ -460,6 +573,9 @@ def execute_listing(service, run):
         }:
             raise RuntimeError("LISTING_TASK_SCOPE_INVALID")
         engine = get_engine()
+        from app.modules.listing_rule_config.evaluation_publication import select_evaluation_route
+
+        evaluation_route_selected = select_evaluation_route(engine, get_settings())
         # Use the existing worker's durable run, but independent physical advisory lock.
         trigger = run.trigger_type
         service.session.rollback()
@@ -473,10 +589,17 @@ def execute_listing(service, run):
                         raise RuntimeError("LISTING_CALCULATION_ALREADY_RUNNING")
                     held.append(key)
                 lock_connection.commit()
-                with Session(bind=engine, autoflush=False, expire_on_commit=False) as session:
+                # V3 fixture requests the same advisory keys transactionally.
+                # On the lock-owning physical connection these requests are reentrant;
+                # the normal V2 engine/session behavior is unchanged elsewhere.
+                bind = lock_connection if evaluation_route_selected else engine
+                with Session(bind=bind, autoflush=False, expire_on_commit=False) as session:
 
                     def guard(s):
-                        _fence(s, run_id)
+                        # Releasing a SAVEPOINT is not an outer business commit.
+                        # Keep the lease fence on the authoritative commit only.
+                        if not s.in_nested_transaction():
+                            _fence(s, run_id)
 
                     event.listen(session, "before_commit", guard)
                     current = session.get(IntegrationSyncRun, run_id)
@@ -492,6 +615,9 @@ def execute_listing(service, run):
                     version = cycle.rule_version
                     today = cycle.schedule_date_cn
                     cutoff = cycle.cutoff_date_la
+                    if evaluation_route_selected:
+                        _execute_evaluation_step(session, current=current, cycle=cycle)
+                        return
                     current.work_items_total = 2
                     session.commit()
                     work = _step(session, run_id, 1, "lifecycle")

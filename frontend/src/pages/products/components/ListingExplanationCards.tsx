@@ -100,6 +100,7 @@ const weekLabel = (cutoff: string, index: number) => {
 };
 
 const lifecycleMeaning = (stage?: string) => {
+  if (stage === "滞销期") return "库存达到有效经营门槛，但加权日均销量低于配置阈值。";
   if (stage?.includes("启动")) return "新品上市初期，销量和数据量较少，以验证市场需求为主。";
   if (stage?.includes("成长期")) return "销量开始爬升，商品进入持续放量阶段。";
   if (stage?.includes("稳定")) return "销量和库存相对稳定，维持正常经营。";
@@ -160,7 +161,7 @@ export function LifecycleDiagnosticCard({ diagnostic, stage }: {
   const loading = diagnostic.reasonCode === "DIAGNOSTIC_LOADING";
   const pending = diagnostic.reasonCode === "PREVIEW_NOT_AVAILABLE";
   const error = diagnostic.latestError;
-  const ready = !loading && !pending && !error && diagnostic.latestAvailable !== false;
+  const ready = stage !== "滞销期" && !loading && !pending && !error && diagnostic.latestAvailable !== false;
   const get = (label: string) => {
     const value = diagnostic.evidence.find((entry) => entry.label === label)?.value;
     return value == null ? "—" : displayValue(displayLifecycleEvidenceValue(label, value));
@@ -180,6 +181,7 @@ export function LifecycleDiagnosticCard({ diagnostic, stage }: {
       </div>
       <div className="lec-hero-art" aria-hidden="true"><ListingStageIcon stage={stage} /></div>
     </div>
+    {stage === "滞销期" && <div className="lec-info-row">当前为滞销期；正式判定依据尚未接入此说明接口。</div>}
     {error && <div className="lec-error" role="alert">{chineseText(error, "数据读取失败，请重新打开")}</div>}
     {(loading || pending) && <div className="lec-loading">读取中…</div>}
     {ready && <>
@@ -222,7 +224,7 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
 }) {
   const loading = diagnostic.reason.startsWith("正在读取判定数据");
   const pending = diagnostic.reason.includes("点击图标读取判定依据");
-  const ready = !loading && !pending && !diagnostic.latestError && (diagnostic.valid7 != null || diagnostic.valid14 != null);
+  const ready = grade !== "E" && !loading && !pending && !diagnostic.latestError && (diagnostic.valid7 != null || diagnostic.valid14 != null);
   const short = diagnostic.shortWindow;
   const medium = diagnostic.mediumWindow;
   const shortDays = short?.days ?? diagnostic.shortDays;
@@ -247,11 +249,12 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
       </div>
       <div className="lec-hero-divider" />
       <div className="lec-grade-summary">
-        <div className="lec-hero-label">近期加权利润率</div>
-        <div className="lec-grade-margin">{ready ? percent(diagnostic.weightedMargin) : "—"}</div>
+        <div className="lec-hero-label">{grade === "E" ? "等级含义" : "近期加权利润率"}</div>
+        <div className="lec-grade-margin">{grade === "E" ? "低动销、不亏损" : ready ? percent(diagnostic.weightedMargin) : "—"}</div>
       </div>
       <div className="lec-hero-art" aria-hidden="true"><span className="lec-grade-art-badge">{listingGradeTone[grade] ? grade : "—"}</span></div>
     </div>
+    {grade === "E" && <div className="lec-info-row">正式动销与利润依据尚未接入此说明接口；不使用旧版试算冒充历史依据。</div>}
     {diagnostic.latestError && <div className="lec-error" role="alert">{chineseText(diagnostic.latestError, "数据读取失败，请重新打开")}</div>}
     {(loading || pending) && <div className="lec-loading">读取中…</div>}
     {ready && <>

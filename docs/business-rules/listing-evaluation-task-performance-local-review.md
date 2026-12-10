@@ -1,0 +1,5 @@
+# V3 task performance preparation (phase 15A, local only)
+
+- Reuse the existing global Daily Sales ad totals for each date window within one diagnostic pass, and separately within one publication pass. Re-read totals before the caller commits; changed totals raise an error and require rollback. The individual Listing evidence still gets re-read, compared and locked in publication. No change to the underlying Daily Sales calculation or financial validation rules.
+- This reduces repeated whole-store aggregate reads to three for one shared window in a complete successful cycle with eligible snapshots. It does not guarantee production latency, memory use, lock duration, or throughput. Real PostgreSQL tests and measurements remain required.
+- Existing V3 local-only guards and V2 production route remain in place. Production activation, retry/recovery and transaction/lease verification are not completed by this patch. The same-day partial-run handling and pending-vs-failure reporting must be reviewed before enabling V3. No new task, migration, remote change or provider request.

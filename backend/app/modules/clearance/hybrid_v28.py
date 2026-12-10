@@ -523,6 +523,14 @@ def review_application(
     if decision not in {"approved", "rejected"} or (decision == "rejected" and not note.strip()):
         original.invalid(422)
     row = original._application_row(write, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["status"] != "pending" or row["version"] != expected_version:
         original.invalid()
     approval = (
@@ -664,6 +672,14 @@ def complete_application(
             read, app_id, accounts, actor, note, can_manage=can_manage
         )
     row = original._application_row(write, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["status"] != "running":
         original.invalid()
     listing = _source_listing(
@@ -702,6 +718,14 @@ def reconcile_application(read: Session, write: Session, app_id: UUID, accounts:
     if read is write:
         return original.reconcile_application(read, app_id, accounts)
     row = original._application_row(write, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["status"] not in {"running", "done"}:
         return {"id": str(app_id), "status": row["status"]}
     listing = _source_listing(
