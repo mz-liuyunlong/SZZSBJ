@@ -722,7 +722,8 @@ def seed_refund_period(session: Session) -> str:
     return LATER
 
 
-def test_refund_in_later_period_reverses_the_original_line(session: Session) -> None:
+def test_refund_in_later_period_does_not_reverse_the_original_line(session: Session) -> None:
+    """Rocky 2026-12-12：退款行一律不冲回成本（按 0），原销售行在不在、成本多少都一样。"""
     seed_all(session)
     later = seed_refund_period(session)
     calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
@@ -731,7 +732,7 @@ def test_refund_in_later_period_reverses_the_original_line(session: Session) -> 
     refund = next(line for line in current_lines(session) if line.period_key == later)
     assert refund.line_kind == "refund"
     assert refund.quantity == Decimal("-1")
-    assert refund.cost_total_cny == Decimal("-6.5")
+    assert refund.cost_total_cny == Decimal("0")
     assert refund.auto_passed is True
 
 
