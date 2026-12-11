@@ -1440,7 +1440,7 @@ def set_line_cost(
         session.rollback()
         raise OrderReviewError(409, ERR_STALE_ENTRY, "这一格刚被别人改过，请刷新后再改") from exc
     # 录入保存的同一事务里，受影响的审核行直接置待审（不等重算）：自动通过的行不会被勾进批量终审
-    _mark_entry_pending(reviews, now)
+    _mark_entry_pending(reviews, now, affected)
     recalc = _recalc_lines(session, affected, reason=COST_ENTRY_REASON)
     session.flush()
     data = LineCostResult(
@@ -1469,13 +1469,19 @@ def line_cost_history(session: Session, line_key: str) -> CostHistoryData:
     if line is None:
         raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行（可能已重算出新版本，请刷新）")
     touching = [e for e in _entries_touching(session, [line]) if _touches(e, line)]
-    # 新的在前；同一时刻录的（同一事务、或时钟相同）按替换关系排：被替换的那条排在后面
-    replaced = {e.replaces_entry_id for e in touching if e.replaces_entry_id}
-    entries = sorted(
-        touching,
-        key=lambda e: (e.created_at, e.id not in replaced),
-        reverse=True,
-    )
+    # 新的在前；同一时刻录的（同一事务、或时钟相同）按替换链的深度排：替换了几次就排多前
+    # （审核AI P3-1：A→B→C 三连改时只分「被替换 / 没被替换」两档，A、B 先后不定）
+    by_id = {e.id: e for e in touching}
+
+    def depth(entry: SettlementCostEntry) -> int:
+        hops, seen = 0, {entry.id}
+        while entry.replaces_entry_id in by_id and entry.replaces_entry_id not in seen:
+            entry = by_id[entry.replaces_entry_id]
+            seen.add(entry.id)
+            hops += 1
+        return hops
+
+    entries = sorted(touching, key=lambda e: (e.created_at, depth(e)), reverse=True)
     names = _actor_names(
         session,
         [],
@@ -1675,7 +1681,7 @@ def _prepare_order_entry(
         session.flush()
     except IntegrityError as exc:
         raise OrderReviewError(409, ERR_ENTRY_EXISTS, "这一单刚被别人录过，请刷新后再录") from exc
-    _mark_entry_pending(reviews, utc_now())
+    _mark_entry_pending(reviews, utc_now(), lines)
     return entry, lines
 
 
@@ -1710,10 +1716,21 @@ def _order_entry_guard(
     return reviews
 
 
-def _mark_entry_pending(reviews: Iterable[SettlementOrderReview], now: datetime) -> None:
+def _mark_entry_pending(
+    reviews: Iterable[SettlementOrderReview],
+    now: datetime,
+    lines: Iterable[SettlementOrderLine],
+) -> None:
+    """受影响的审核行置待审（重算前不能按旧成本终审）。只有录入会套上的行加「人工录成本，待审」；
+    同单的退款 / 取消行只置待审，不加这个原因（审核AI P3-2：免得以为退款行被录了成本），
+    重算后按计算结果回到原来的状态和原因。"""
+    takes = {
+        (line.store_id, line.period_key, line.line_key) for line in lines if _takes_entry(line)
+    }
     for review in reviews:
         review.review_status = "pending"
-        if "manual_entry" not in (review.reasons or []):
+        key = (review.store_id, review.period_key, review.line_key)
+        if key in takes and "manual_entry" not in (review.reasons or []):
             review.reasons = [*(review.reasons or []), "manual_entry"]
         review.version += 1
         review.updated_at = now

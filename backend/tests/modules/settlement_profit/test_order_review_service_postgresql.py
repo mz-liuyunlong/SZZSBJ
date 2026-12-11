@@ -1817,9 +1817,13 @@ def test_cost_history_lists_every_change_newest_first(session: Session) -> None:
     prepare_pending(session)
     first = set_cost(session, "purchase", "4.7", "cell-1")
     second = set_cost(session, "head", "3.6", "cell-2", expected=first.entry.id)
+    # 同一事务里三连改：三条录入时间相同，按替换链深度排（审核AI P3-1）
+    third = set_cost(session, "purchase", "4.8", "cell-3", expected=second.entry.id)
     line = base.current_lines(session)[0]
     history = service.line_cost_history(session, line.line_key).items
-    assert [h.id for h in history] == [second.entry.id, first.entry.id]
+    assert [h.id for h in history][1:] == [second.entry.id, first.entry.id]
+    assert history[0].id == third.entry.id
+    history = history[1:]
     assert (history[0].field, history[0].replaces_entry_id) == ("head", first.entry.id)
     assert (history[1].status, history[1].revoke_reason) == ("revoked", service.REPLACED_REASON)
     assert history[1].before["purchase_cny"] == "3.0000"

@@ -16,6 +16,7 @@
 
 - [ ] 1. 发布前：页面「自动重算」开关点「暂停」（生产平时是运行中），确认队列没有 running 的期。
 - [ ] 2. 发布前只读统计：订单审核行按审核状态 / 待审原因的行数、已初审 / 终审行数、套用旧发货单 / 出库单范围录入的行数。
+- [ ] 2a. 发布前只读核对：订单行 / 账单明细里客户订单号、采购订单号不是「字母、数字、短横线」的行数（如含下划线、空格）。不为 0 先停，这些订单的批量 / 导入会被拒（审核AI P3-4）。
 - [ ] 3. 发布代码，`alembic upgrade head` 到 `20261211_0118_order_review_cost_cell_entry`。
 - [ ] 4. 用服务正在运行的 Python 解释器跑 `scripts/enqueue_order_review_full_recalc.py`（不带参数 = 演练回滚），看 `review_hash_filled`、`periods_queued`。
 - [ ] 5. 负责人确认后带 `ORDER_REVIEW_FULL_RECALC_AUTHORIZED=true` 和 `--commit` 再跑一次（只补空的、重复入队只更新队列行，幂等）。
