@@ -54,6 +54,10 @@ def script_sha256() -> str:
 class StoreServerUnavailable(RuntimeError):
     """Stable, non-sensitive code; the outcome of a write is unknown."""
 
+    @property
+    def code(self) -> str:
+        return str(self)
+
 
 def parse_hosts(raw: str) -> dict[str, str]:
     """``{"HK2612": "wmt-hk2612"}``: store code -> the main server's existing SSH alias."""
