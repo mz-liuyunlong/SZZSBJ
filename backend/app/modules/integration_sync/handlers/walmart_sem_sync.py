@@ -36,6 +36,11 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.modules.integration_sync.data_pages_sem_source import (
+    OFFICIAL_START,
+    official_refresh_days,
+    refresh_official_sem_day,
+)
 from app.modules.integration_sync.models import (
     IntegrationInterface,
     IntegrationSyncRun,
@@ -129,6 +134,7 @@ class WalmartSemSyncHandler:
         self._report_wait = report_wait
         self._ordinal = 0
         self._failed: list[str] = []
+        self._downloaded_windows: list[tuple[date, date]] = []
 
     # ------------------------------------------------------------------ 入口
 
@@ -160,6 +166,7 @@ class WalmartSemSyncHandler:
                 if waiting is not None:
                     pending[code] = waiting
             self._wait_reports(run, walmart, pending)
+            self._refresh_sem_marts(run, start, end)
             return self._finish(run)
         except _LeaseLost as lost:
             # 锁已被回收：不再写库，原异常交给执行层（执行层把还在 running 的运行记失败）
@@ -382,8 +389,41 @@ class WalmartSemSyncHandler:
             self._fail_work(run, item.work, code, "report", code_text)
             return DONE
         self.session.commit()
+        if request.data_start_date is not None and request.data_end_date is not None:
+            self._downloaded_windows.append((request.data_start_date, request.data_end_date))
         self._done_work(run, item.work, counts.rows, counts.inserted + counts.updated, None)
         return DONE
+
+    def _refresh_sem_marts(self, run: IntegrationSyncRun, start: date, end: date) -> None:
+        windows = [(start, end), *self._downloaded_windows]
+        if max(right for _, right in windows) < OFFICIAL_START:
+            return
+        days = sorted(
+            {
+                day
+                for left, right in windows
+                for day in official_refresh_days(self.session, run.source_account_ref, left, right)
+            }
+        )
+        for day in days:
+            self._beat()
+            work = self._start_work(
+                run, day.isoformat(), "mart", {"day": day.isoformat(), "step": "mart"}
+            )
+            try:
+                rows = refresh_official_sem_day(
+                    self.session, run.source_account_ref, day, self._beat
+                )
+                self._beat()
+                self.session.commit()
+            except _LeaseLost:
+                self.session.rollback()
+                raise
+            except Exception as error:
+                self.session.rollback()
+                self._fail_work(run, work, day.isoformat(), "mart", sem.error_code(error))
+            else:
+                self._done_work(run, work, 0, rows, None)
 
     # ------------------------------------------------------------------ 运行记录
 
