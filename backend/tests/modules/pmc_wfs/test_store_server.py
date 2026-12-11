@@ -304,6 +304,97 @@ def test_route_not_ready_refuses_before_holding_boxes_and_before_sending(down, p
     assert _ran_executor(runner) == []
 
 
+# ----- 正式执行时在交出请求之前失败（#424 复审）：没发出，台账收成 failed、箱子放回 -------
+
+
+class FlipRunner(Runner):
+    """The executor checks out at the readiness check, then no longer at the real run."""
+
+    def __call__(self, args, *, data=None, timeout=120):
+        remote = args[args.index("--") + 1 :]
+        if remote[0] == "sha256sum" and sum(1 for a, _ in self.calls if "sha256sum" in a):
+            self.calls.append((args, data))
+            return 0, f"{'0' * 64}  {REMOTE_SCRIPT}\n"
+        return super().__call__(args, data=data, timeout=timeout)
+
+
+class Tokens:
+    """Token provider that fails on the given call numbers (1 = the readiness check)."""
+
+    def __init__(self, fail_at=()):
+        self.calls, self.fail_at = 0, set(fail_at)
+
+    def __call__(self, store):
+        self.calls += 1
+        if self.calls in self.fail_at:
+            raise RuntimeError("SCF said no")
+        return SimpleNamespace(access_token=TOKEN, store_code=store)
+
+
+@pytest.mark.parametrize(
+    ("runner", "provider", "code"),
+    [
+        (lambda: Runner(reply(200, {})), lambda: Tokens({2}), "WFS_STORE_TOKEN_UNAVAILABLE"),
+        (lambda: FlipRunner(reply(200, {})), None, "WFS_STORE_EXECUTOR_MISMATCH"),
+        (
+            lambda: Runner(reply(None, error="WFS_EXEC_BODY_DENIED", sent=False)),
+            None,
+            "WFS_EXEC_BODY_DENIED",
+        ),
+    ],
+)
+def test_failure_before_the_request_is_handed_over_is_not_sent(runner, provider, code):
+    from app.modules.pmc_wfs.walmart_gateway import NotSent
+
+    fake = runner()
+    gateway, walmart = creation(fake, provider=provider() if provider else None)
+    with pytest.raises(NotSent) as stopped:
+        gateway.create(TICKET, snapshot(), ALLOCATION)  # readiness passed, then this
+    assert stopped.value.code == code and "没有发出" in stopped.value.reason
+    # The unified gateway recorded "unknown"; the adapter closed it: nothing was sent.
+    assert walmart.ledger.status(f"create:{TICKET}") == "failed"
+    if code != "WFS_EXEC_BODY_DENIED":
+        assert _ran_executor(fake) == []
+
+
+def test_a_not_sent_failure_can_be_retried_with_the_same_order_id():
+    from app.modules.pmc_wfs.walmart_gateway import NotSent
+
+    walmart_answer = json.dumps(CREATED.data).replace("PMC-HK9901-20261104-01", TICKET).encode()
+    runner = Runner(walmart=FakeHttps((200, walmart_answer)))
+    gateway, walmart = creation(runner, provider=Tokens({2}))  # only the 2nd Token fails
+    with pytest.raises(NotSent):
+        gateway.create(TICKET, snapshot(), ALLOCATION)
+    assert _ran_executor(runner) == []
+    assert gateway.create(TICKET, snapshot(), ALLOCATION)[0]["shipment_id"] == "SHIP123"
+    assert walmart.ledger.status(f"create:{TICKET}") == "ok"
+
+
+def test_a_refusal_code_claimed_as_sent_stays_unknown():
+    from app.modules.pmc_wfs.walmart_gateway import ResultUnknown
+
+    gateway, walmart = creation(Runner(reply(None, error="WFS_EXEC_BODY_DENIED", sent=True)))
+    with pytest.raises(ResultUnknown):
+        gateway.create(TICKET, snapshot(), ALLOCATION)
+    assert walmart.ledger.status(f"create:{TICKET}") == "unknown"
+
+
+def test_no_reply_after_handing_over_stays_unknown():
+    from app.modules.pmc_wfs.walmart_gateway import ResultUnknown
+
+    class Silent(Runner):
+        def __call__(self, args, *, data=None, timeout=120):
+            if "python3" in args:
+                self.calls.append((args, data))
+                return 255, ""  # SSH dropped after the request was handed over
+            return super().__call__(args, data=data, timeout=timeout)
+
+    gateway, walmart = creation(Silent())
+    with pytest.raises(ResultUnknown):
+        gateway.create(TICKET, snapshot(), ALLOCATION)
+    assert walmart.ledger.status(f"create:{TICKET}") == "unknown"  # read back, never resend
+
+
 # ----- wiring in pmc_wfs.gateway -------------------------------------------------------
 
 

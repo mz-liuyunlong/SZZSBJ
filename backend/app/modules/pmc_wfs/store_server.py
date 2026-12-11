@@ -18,8 +18,11 @@
 
 ``readiness`` 只做 1–3（不调 Walmart）：确认创建 / 重试在占箱子之前、worker 在发建货件请求
 之前都先过一遍，线路没准备好就直接停下，箱子不占或马上放回（#424 终审）。
-真正发请求时拿不到可信答复，抛出带稳定错误码的 ``StoreServerUnavailable``（``RuntimeError``）：
-``WalmartGateway`` 会把写入台账记成 unknown，之后只能按单号回查，不会盲目重发。
+正式执行时如果在把请求交给执行脚本之前就失败（再取 Token 失败、脚本指纹不符、SSH 连不上），
+或脚本在联网前明确拒绝（``sent=false``），抛出的码在 ``NOT_SENT_CODES`` 里：一定没有发出。
+统一网关会先把台账记成 unknown，``WalmartCreationGateway`` 认出这些码后立刻把台账收成 failed
+（不改公共模块），票判失败、箱子放回（#424 复审）。
+请求交给执行脚本之后拿不到可信答复，抛出其他码：台账保持 unknown，只能按单号回查，不会盲目重发。
 Token 不进命令行、日志、异常或返回值。
 """
 
@@ -57,7 +60,32 @@ READINESS_REASONS = {
 }
 
 
+# 子服务器上的执行脚本在联网之前拒绝（``sent=false``）时回的码：一定没有发出。
+EXECUTOR_REFUSALS = frozenset(
+    {
+        "WFS_EXEC_TOKEN_INVALID",
+        "WFS_EXEC_REQUEST_INVALID",
+        "WFS_EXEC_CROSS_STORE_DENIED",
+        "WFS_EXEC_OPERATION_DENIED",
+        "WFS_EXEC_QUERY_DENIED",
+        "WFS_EXEC_BODY_DENIED",
+        "WFS_EXEC_STORE_INVALID",
+        "WFS_EXEC_INPUT_TOO_LARGE",
+    }
+)
+
+# 这些码只会在执行脚本收到请求之前抛出（或由脚本在联网前明确回 ``sent=false``），
+# 所以带这些码的失败一定没有向 Walmart 发出任何请求（#424 复审）。
+NOT_SENT_CODES = (
+    frozenset(READINESS_REASONS) | {"WFS_STORE_SERVER_OPERATION_DENIED"} | EXECUTOR_REFUSALS
+)
+
+
 def readiness_reason(code: str) -> str:
+    if code in EXECUTOR_REFUSALS:
+        return "子服务器上的执行脚本拒绝了这次请求（没有发出）"
+    if code == "WFS_STORE_SERVER_OPERATION_DENIED":
+        return "这个操作不走子服务器线路"
     return READINESS_REASONS.get(code, "子服务器线路检查没通过")
 
 
@@ -219,6 +247,12 @@ class StoreServerTransport:
         )
         del secret, token
         reply = _last_json(out)
+        if reply is not None and reply.get("v") == 1 and reply.get("sent") is False:
+            # 脚本在联网前明确拒绝：没有发出（不论退出码）
+            error = reply.get("error")
+            if error in EXECUTOR_REFUSALS:
+                raise StoreServerUnavailable(error)
+            raise StoreServerUnavailable("WFS_STORE_SERVER_RESULT_UNKNOWN")
         if rc != 0 or reply is None or reply.get("v") != 1:
             raise StoreServerUnavailable("WFS_STORE_SERVER_NO_REPLY")
         return _result(reply)
@@ -239,10 +273,9 @@ def _result(reply: Mapping[str, Any]) -> WalmartResult:
     error = reply.get("error")
     if not isinstance(status, int) or isinstance(status, bool):
         code = error if isinstance(error, str) and _CODE.fullmatch(error) else None
-        if reply.get("sent") is False and code:
-            # Refused on the store server before anything left: still reported as a failure
-            # code, never as a Walmart answer.
-            raise StoreServerUnavailable(code)
+        if code in NOT_SENT_CODES:
+            # A refusal code with sent=true would contradict itself: never read as "not sent".
+            code = None
         raise StoreServerUnavailable(code or "WFS_STORE_SERVER_RESULT_UNKNOWN")
     if error:
         # Walmart answered but the body could not be trusted (too large / invalid / sensitive).

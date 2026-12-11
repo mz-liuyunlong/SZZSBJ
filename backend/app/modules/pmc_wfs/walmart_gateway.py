@@ -275,6 +275,24 @@ class WalmartCreationGateway:
         try:
             return self._walmart.call(store, operation, actor=self._actor, **kwargs)
         except GatewayError as error:
+            from app.modules.pmc_wfs.store_server import NOT_SENT_CODES, readiness_reason
+
+            if error.code in NOT_SENT_CODES:
+                # 子服务器线路在交出请求之前就失败了（#424 复审）：一定没发出。统一网关已把
+                # 台账记成 unknown，这里收成 failed，票判失败、箱子放回；收不了就仍按结果不明。
+                if key is not None:
+                    try:
+                        if self._walmart.ledger.status(key) in ("attempting", "unknown"):
+                            self._walmart.ledger.resolve(
+                                key, outcome="failed", note=f"not sent: {error.code}"
+                            )
+                    except Exception:
+                        raise ResultUnknown(error.code) from None
+                raise NotSent(
+                    error.code,
+                    f"店铺 {store} 的子服务器线路出错，请求没有发出：{readiness_reason(error.code)}"
+                    f"（{error.code}）",
+                ) from None
             if key is None:
                 raise ResultUnknown(error.code) from None
             status = None
