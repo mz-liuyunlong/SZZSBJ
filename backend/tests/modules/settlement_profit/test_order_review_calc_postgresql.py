@@ -437,6 +437,22 @@ def test_full_recalc_backfills_review_hash_then_queues_all_periods(session: Sess
     ]
 
 
+def test_every_recalc_stamps_review_rows_even_when_nothing_changed(session: Session) -> None:
+    """审核AI P1-1：每轮重算都给本期审核行写 calculated_at（内容没变、没出新版本也写），
+    「录过成本还没重算」拿录入时间和它比，不拿订单行版本时间。"""
+    seed_all(session)
+    calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
+    calculator.recalc_period(STORE, PERIOD)
+    review = session.scalars(select(SettlementOrderReview)).one()
+    assert review.calculated_at is not None
+    review.calculated_at = None
+    session.flush()
+    again = calculator.recalc_period(STORE, PERIOD)
+    assert again.lines_new_version == 0
+    session.refresh(review)
+    assert review.calculated_at is not None
+
+
 def test_line_gone_from_bill_is_retired(session: Session) -> None:
     seed_all(session)
     calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)

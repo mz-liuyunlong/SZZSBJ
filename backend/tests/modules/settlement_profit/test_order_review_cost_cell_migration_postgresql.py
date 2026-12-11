@@ -63,7 +63,7 @@ def test_upgrade_adds_columns_and_indexes_matching_orm() -> None:
         try:
             with engine.connect() as conn:
                 assert "replaces_entry_id" in _columns(conn, ENTRIES)
-                assert "review_hash" in _columns(conn, REVIEW)
+                assert {"review_hash", "calculated_at"} <= _columns(conn, REVIEW)
                 assert {
                     "ix_manual_settlement_cost_entry_history",
                     "ix_manual_settlement_cost_entry_replaces",
@@ -135,7 +135,7 @@ def test_downgrade_refuses_while_replaced_or_hashed_then_drops_only_its_own() ->
             assert _version(url, database) == [BEFORE]
             with engine.connect() as conn:
                 assert "replaces_entry_id" not in _columns(conn, ENTRIES)
-                assert "review_hash" not in _columns(conn, REVIEW)
+                assert not {"review_hash", "calculated_at"} & _columns(conn, REVIEW)
                 assert not {
                     "ix_manual_settlement_cost_entry_history",
                     "ix_manual_settlement_cost_entry_replaces",

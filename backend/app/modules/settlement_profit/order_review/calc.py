@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import ListingManagementCurrentMart
@@ -428,8 +428,8 @@ class DbLookups(Lookups):
     # ------------------------------------------------------------ 批量预载（P0-07）
 
     def preload(self, order_nos: Iterable[str]) -> None:
-        """一期开始时按本期全部订单号（客户订单号 + PO 号）一次取齐流水、发货单明细 / 抬头、
-        出库单和本店成本录入，分块 500；之后各查询方法只读内存，结果和逐条查完全一样。"""
+        """一期开始时按本期全部订单号（客户订单号 + PO 号）一次取齐流水、出库单和本店成本录入，
+        分块 500；之后各查询方法只读内存，结果和逐条查完全一样。"""
         numbers = sorted({n for n in order_nos if n})
         flow = WfsCostValuationFlowOds
         by_order: dict[str, list[WfsCostValuationFlowOds]] = {}
@@ -448,38 +448,7 @@ class DbLookups(Lookups):
             for row in rows:
                 by_order.setdefault(row.order_number or "", []).append(row)
         self._flows_by_order = by_order
-        # 发货单号从「计算会拿到的流水段」取（经 flow_segments，同一条路径），不另读原始行
-        codes = sorted(
-            {
-                source[len(SHIPMENT_SOURCE) :]
-                for segment in self.flow_segments(numbers, None)
-                if (source := (segment.cost_source or "").strip()).startswith(SHIPMENT_SOURCE)
-            }
-        )
-        for part in _chunked(codes):
-            details = self.session.scalars(
-                select(FinShippingDetailItem).where(
-                    FinShippingDetailItem.source_account_ref == self.account,
-                    FinShippingDetailItem.shipping_list_code.in_(part),
-                )
-            ).all()
-            for row in details:
-                self._details[(row.shipping_list_code, row.msku)] = _detail_of(row)
-            headers = self.session.scalars(
-                select(FinShippingList)
-                .where(
-                    FinShippingList.source_account_ref == self.account,
-                    FinShippingList.shipping_list_code.in_(part),
-                )
-                .order_by(FinShippingList.shipping_list_code, FinShippingList.store_id)
-            ).all()
-            grouped: dict[str, list[FinShippingList]] = {}
-            for row in headers:
-                grouped.setdefault(row.shipping_list_code, []).append(row)
-            for code, rows_of_code in grouped.items():
-                self._headers[code] = self._header_of(rows_of_code)
-            self._loaded_detail_codes.update(part)
-            self._loaded_header_codes.update(part)
+        # PR-B 起成本只取流水，计算和输入摘要都不再读发货单明细 / 抬头，不再预载（审核AI P3-4）
         for part in _chunked(numbers):
             outbound = self.session.scalars(
                 select(FinWmsOutboundOrder)
@@ -1060,6 +1029,19 @@ class OrderReviewCalculator:
                 row.updated_at = utc_now()
             result.lines_kept_for_audit += 1
         self.session.flush()
+        # 本期全部订单审核行记一次「按这一轮算过」（重算事务开始时刻，内容没变的行也记）：
+        # 「录过成本还没重算」拿录入时间和它比（审核AI P1-1）。一条 UPDATE，不逐行
+        self.session.execute(
+            update(SettlementOrderReview)
+            .where(
+                SettlementOrderReview.store_id == store_id,
+                SettlementOrderReview.period_key == period_key,
+                SettlementOrderReview.row_kind == "order",
+            )
+            .values(calculated_at=func.now()),
+            # fetch：会话里已加载的审核行把这一列标成过期，再读时取库里的新值
+            execution_options={"synchronize_session": "fetch"},
+        )
 
 
 def _fact_row(

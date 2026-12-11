@@ -585,6 +585,9 @@ class SettlementOrderReview(_Calc, _Timestamps, Base):
     # 复审指纹（PR-B，迁移 0118）：只含审核要看的值；已审行只在它变了时标「审核后数据有变」。
     # 空 = 还没补齐（全量重算脚本第一步补齐），首次写入不标
     review_hash: Mapped[str | None] = mapped_column(String(64))
+    # 这一行最近一次被重算的时间（重算事务开始时刻；内容没变也更新，迁移 0118）：
+    # 「录过成本还没重算」拿录入时间和它比，为空回落到订单行 created_at
+    calculated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SettlementReconcileStorePeriod(_Calc, _Timestamps, Base):

@@ -534,7 +534,7 @@ def list_lines(
     reviews = [review for _, review, _ in rows]
     page_lines = [line for line, _, _ in rows]
     last = _last_actions(session, reviews)
-    pending_entry, active = _entry_states(session, page_lines)
+    pending_entry, active = _entry_states(session, page_lines, reviews)
     names = _actor_names(
         session, reviews, last.values(), extra=(e.actor_id for e in active.values())
     )
@@ -1254,24 +1254,33 @@ def _touches(entry: SettlementCostEntry, line: SettlementOrderLine) -> bool:
 
 
 def _entry_states(
-    session: Session, lines: Sequence[SettlementOrderLine]
+    session: Session,
+    lines: Sequence[SettlementOrderLine],
+    reviews: Iterable[SettlementOrderReview] = (),
 ) -> tuple[set[UUID], dict[UUID, SettlementCostEntry]]:
     """行级两件事（PR-B §2、§4）：
-    - pending_entry：有晚于这行计算时间的录入或撤销（录了 / 撤了还没按它重算）→ 不能审；
+    - pending_entry：有晚于这行最近一次重算的录入或撤销（录了 / 撤了还没按它重算）→ 不能审；
     - 当前生效的订单范围录入（成本格「录」标记）。
 
-    时间都是数据库 now()（各自事务开始时刻）：录入事务比重算事务开始得晚 → 重算可能没看到它。
-    录入事务开始得早、提交得晚的少见情况这里看不出，但录入时已把这一期入队（排队时间取执行时刻），
-    期级「重算中」会标出来，下一轮重算补上。"""
+    「最近一次重算」= 审核行 calculated_at（每轮重算都写，内容没变、没出新版本也写；审核AI
+    P1-1），为空（补齐前）回落到订单行 created_at。时间都是数据库 now()（各自事务开始时刻）：
+    录入事务比重算事务开始得晚 → 重算可能没看到它。录入事务开始得早、提交得晚的少见情况这里看不出，
+    但录入时已把这一期入队（排队时间取执行时刻），期级「重算中」会标出来，下一轮重算补上。"""
+    calculated = {
+        (r.store_id, r.period_key, r.line_key): r.calculated_at
+        for r in reviews
+        if r.calculated_at is not None
+    }
     entries = _entries_touching(session, lines)
     pending: set[UUID] = set()
     active: dict[UUID, SettlementCostEntry] = {}
     for line in lines:
+        anchor = calculated.get((line.store_id, line.period_key, line.line_key), line.created_at)
         for entry in entries:
             if not _touches(entry, line):
                 continue
-            if entry.created_at > line.created_at or (
-                entry.revoked_at is not None and entry.revoked_at > line.created_at
+            if entry.created_at > anchor or (
+                entry.revoked_at is not None and entry.revoked_at > anchor
             ):
                 pending.add(line.id)
             if entry.status != "revoked" and entry.scope_ref == _order_scope(line):
@@ -1338,6 +1347,8 @@ def set_line_cost(
     replay = _replay_line_cost(session, key, line, msku, scope_ref, payload)
     if replay is not None:
         return replay
+    # 锁顺序统一「咨询锁 → 审核行 → 录入行」，和批量 / 导入一致，交叉也不死锁（审核AI P2-1）
+    _lock_entry_scope(session, line.store_id, msku, scope_ref)
     review = session.scalars(
         select(SettlementOrderReview)
         .where(
@@ -1358,7 +1369,6 @@ def set_line_cost(
         raise OrderReviewError(422, ERR_VALIDATION, "尾程只有自发货的行能录")
     if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
         raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
-    _lock_entry_scope(session, line.store_id, msku, scope_ref)
     active = session.scalars(
         select(SettlementCostEntry)
         .where(
@@ -1540,11 +1550,13 @@ def _prepare_order_entry(
     for line in lines:
         if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
             raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
+    if persist:
+        # 锁顺序「咨询锁 → 审核行 → 录入行」，和成本格一致（审核AI P2-1）
+        _lock_entry_scope(session, payload.store_id, msku, scope_ref)
+    # 这一单任一行（含同单其他期的退款行）已初审 / 终审就整条不录：一条订单录入覆盖整单
     reviews = _order_reviews(session, lines)
     if any(r.review_status in {"first_passed", "final_passed"} for r in reviews):
         raise OrderReviewError(409, ERR_REVIEWED_LOCKED, "这一单有已审核的行，先退回再改")
-    if persist:
-        _lock_entry_scope(session, payload.store_id, msku, scope_ref)
     statement = select(SettlementCostEntry).where(
         SettlementCostEntry.store_id == payload.store_id,
         SettlementCostEntry.msku == msku,
@@ -2029,7 +2041,7 @@ def review_lines(
         ).all()
     }
     # 录过成本、还没按它重算的行（行级，PR-B §2）：通过要等重算完
-    pending_entry, _ = _entry_states(session, list(lines.values()))
+    pending_entry, _ = _entry_states(session, list(lines.values()), reviews.values())
     items: list[ReviewLineResult] = []
     for review_id in payload.review_ids:
         review = reviews.get(review_id)

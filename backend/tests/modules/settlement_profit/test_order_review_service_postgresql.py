@@ -1600,6 +1600,29 @@ def test_review_blocked_until_entry_is_recalculated(
     )
     assert blocked.items[0].error_code == service.ERR_RECALC_PENDING
 
+    # 审核AI P1-1：按这条录入重算过（审核行 calculated_at 晚于录入），哪怕订单行内容没变、
+    # 没出新版本（created_at 不动），也放开
+    session.execute(
+        text(
+            "UPDATE mart_settlement_order_review SET calculated_at = "
+            "(SELECT created_at FROM manual_settlement_cost_entries WHERE id = :id)"
+            " + interval '1 second' WHERE id = :review"
+        ),
+        {"id": result.entry.id, "review": review.id},
+    )
+    session.expire_all()
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].pending_entry is False
+    passed = service.review_lines(
+        session,
+        ReviewRequest(review_ids=[review.id], stage="first", decision="pass"),
+        actor="u1",
+        actor_role="r1",
+        request_id=None,
+        idempotency_key="p-2",
+    )
+    assert passed.succeeded == 1, passed.items[0].message
+
 
 # ----------------------------------------------------------------------- PR-B 批量 / 导入按订单录
 
