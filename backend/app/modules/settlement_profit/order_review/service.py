@@ -1468,9 +1468,12 @@ def line_cost_history(session: Session, line_key: str) -> CostHistoryData:
     ).one_or_none()
     if line is None:
         raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行（可能已重算出新版本，请刷新）")
+    touching = [e for e in _entries_touching(session, [line]) if _touches(e, line)]
+    # 新的在前；同一时刻录的（同一事务、或时钟相同）按替换关系排：被替换的那条排在后面
+    replaced = {e.replaces_entry_id for e in touching if e.replaces_entry_id}
     entries = sorted(
-        (e for e in _entries_touching(session, [line]) if _touches(e, line)),
-        key=lambda e: e.created_at,
+        touching,
+        key=lambda e: (e.created_at, e.id not in replaced),
         reverse=True,
     )
     names = _actor_names(
