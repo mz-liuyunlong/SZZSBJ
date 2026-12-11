@@ -12,7 +12,9 @@ export type ReviewStatus = "pending" | "auto" | "first_passed" | "final_passed" 
 export type LineKind = "sale" | "refund" | "mcf";
 export type Reason =
   | "wfs_carrier_shipment" | "self_fulfilled" | "fixed_value" | "last_received"
-  | "cost_missing" | "shipment_detail_invalid" | "owner_missing" | "cancelled_refund" | "original_cost_incomplete";
+  | "cost_missing" | "shipment_detail_invalid" | "owner_missing" | "cancelled_refund" | "original_cost_incomplete"
+  // PR-B 新增（旧的 wfs_carrier_shipment / shipment_detail_invalid / fixed_value 全量重算后不再出现，留着给旧数据显示）
+  | "cost_zero" | "fixed_value_manual" | "manual_entry";
 
 export interface ApiMoney { amount: string; currency_code: string }
 export interface ApiPeriod {
@@ -45,9 +47,26 @@ export interface ApiLine {
   final_reviewed_by: string | null; final_reviewed_at: string | null; version: number; calc_version: number;
   /** 这一期在等后台重算，成本可能还是旧的（录成本后只入队、不当场算） */
   recalc_pending?: boolean;
+  /** 这一行录过 / 撤过成本、还没按它重算（PR-B 行级）：成本格先显示录入的值，初审 / 终审通过会被拦（RECALC_PENDING） */
+  pending_entry?: boolean;
+  /** 当前生效的订单范围录入（成本格旁「录」标记和悬停内容）；没有为空 */
+  cost_entry?: ApiCellEntry | null;
   first_reviewed_by_name?: string | null; final_reviewed_by_name?: string | null;
   /** 最近一次审核动作和备注（第二批）；没审过为空 */
   last_action?: ApiReviewAction | null;
+}
+/** 成本格「录」标记：谁、什么时候、改的哪一项、改前三项 */
+export interface ApiCellEntry {
+  id: string; purchase_cny: string | null; head_cny: string | null; last_leg_cny: string | null;
+  actor_id: string; actor_name?: string | null; created_at: string; field?: CostField | null;
+  before?: Record<string, string | null>;
+}
+export type CostField = "purchase" | "head" | "last_leg";
+export const COST_FIELD_TEXT: Record<CostField, string> = { purchase: "采购价", head: "头程", last_leg: "尾程" };
+/** 成本格对应的订单行 / 录入字段 */
+export const COST_FIELD_KEY: Record<CostField, "purchase_cny" | "head_cny" | "last_leg_cny"> = { purchase: "purchase_cny", head: "head_cny", last_leg: "last_leg_cny" };
+export interface ApiLineCostResult {
+  entry: ApiCellEntry; review_status: string; version: number; queued_periods: number; queued_until_resume: boolean; replayed: boolean;
 }
 export interface ApiReviewAction {
   stage: ReviewStage; decision: ReviewDecision; comment: string | null; actor_id: string; actor_name: string | null; acted_at: string;
@@ -206,6 +225,15 @@ export const postCostEntry = (input: CostEntryInput, idempotencyKey: string) =>
 /** 批量 / 导入录成本：一律按修正；原因可不填（不填后端记「人工修正（未填原因）」）；dryRun 只校验不写（导入预览） */
 export const postCostEntries = (items: CostEntryBatchItem[], reason: string, dryRun: boolean, idempotencyKey: string) =>
   post<ApiCostEntryBatchResult>(`${BASE}/cost-entries/batch`, { items, entry_kind: "override", reason: reason.trim() || null, dry_run: dryRun }, { "Idempotency-Key": idempotencyKey });
+/**
+ * 成本格直接录入（PR-B，Rocky 2026-12-09）：改一行的一项，按订单录；只入队、不当场重算。
+ * expectedEntryId = 页面看到的当前生效订单录入（没有为 null），对不上后端 409 STALE_ENTRY
+ */
+export const putLineCost = async (lineKey: string, field: CostField, value: string, expectedEntryId: string | null, idempotencyKey: string) =>
+  (await backendRequest<ApiLineCostResult>(`${BASE}/lines/${encodeURIComponent(lineKey)}/cost`, {
+    method: "PUT", body: JSON.stringify({ field, value, expected_entry_id: expectedEntryId }),
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+  })).data;
 export const getCostEntry = async (entryId: string) => (await backendRequest<ApiCostEntry>(`${BASE}/cost-entries/${entryId}`)).data;
 export const revokeCostEntry = (entryId: string, reason: string, expectedVersion: number) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries/${entryId}/revoke`, { reason, expected_version: expectedVersion }, { "Idempotency-Key": crypto.randomUUID() });
@@ -271,6 +299,12 @@ const CODE_TEXT: Record<string, string> = {
   NOT_FOUND: "没有这条数据",
   EXPORT_TOO_LARGE: "超过 5 万行，请先缩小筛选再导出",
   SCOPE_UNUSED: "没有订单行用到这个范围，请核对店铺、MSKU 和单号",
+  REVIEWED_LOCKED: "已审核的行先退回再改",
+  STALE_ENTRY: "这一格已被别人改过，请刷新后再改",
+  COST_ZERO: "采购价 / 头程为 0 或没有成本，先录成本再审核",
+  RECALC_PENDING: "录过成本、还没重算完，稍后再审",
+  MSKU_MISSING: "这一行没有 MSKU，先补 Listing 映射",
+  MULTI_MSKU: "这一行有多个 MSKU，不能在成本格里录",
 };
 
 export function errorText(error: unknown): string {
@@ -303,7 +337,14 @@ export const REASON_TEXT: Record<Reason, string> = {
   owner_missing: "商品无负责人",
   cancelled_refund: "同期卖出又取消（确认无成本）",
   original_cost_incomplete: "退货原订单成本不全（货本留空）",
+  cost_zero: "采购价 / 头程为 0（需补录）",
+  fixed_value_manual: "固定值，需人工录成本",
+  manual_entry: "人工录成本，待审",
 };
+/** 待审原因下拉只列现在还会出现的原因（旧原因全量重算后消失，但旧数据照样能显示文字） */
+export const REASON_FILTER: Reason[] = [
+  "cost_zero", "fixed_value_manual", "last_received", "cost_missing", "manual_entry", "self_fulfilled", "owner_missing", "cancelled_refund", "original_cost_incomplete",
+];
 /** 自发货尾程留空的原因（cost_sources[].last_leg_note） */
 export const LAST_LEG_NOTE_TEXT: Record<string, string> = {
   outbound_status_unverified: "出库单状态待核实",

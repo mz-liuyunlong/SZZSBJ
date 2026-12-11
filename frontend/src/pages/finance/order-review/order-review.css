@@ -37,3 +37,29 @@
   margin-bottom: var(--ant-margin-sm, 12px);
   border-bottom: 1px solid var(--ant-color-split, rgba(5, 5, 5, 0.06));
 }
+
+/* 成本格直接录入（PR-B）：值 + 「录」标记 + 铅笔；铅笔平时淡、鼠标移到格子上才显出来 */
+.fin-or__cost-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.fin-or__entry-tag {
+  margin-inline-end: 0;
+  padding-inline: 4px;
+}
+
+.fin-or__pencil {
+  opacity: 0;
+}
+
+.fin-or__cost-cell:hover .fin-or__pencil,
+.fin-or__pencil:focus-visible {
+  opacity: 1;
+}
+
+.fin-or__cell-hint {
+  font-size: var(--ant-font-size-sm, 12px);
+}

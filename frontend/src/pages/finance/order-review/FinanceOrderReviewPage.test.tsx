@@ -259,7 +259,7 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "全选" }));
     fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
-    expect(await screen.findByText(/共 2 个范围/)).toBeTruthy();
+    expect(await screen.findByText(/共 2 个订单/)).toBeTruthy();
 
     const [purchase, head, lastLeg] = screen.getAllByRole("spinbutton");
     fireEvent.change(purchase, { target: { value: "29" } });
@@ -342,7 +342,7 @@ describe("订单审核页 · 第三批：批量录成本", () => {
     expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "全选" }));
     fireEvent.click(screen.getByRole("button", { name: /批量录成本/ }));
-    expect(await screen.findByText(/分 2 组，共 2 个范围/)).toBeTruthy();
+    expect(await screen.findByText(/分 2 组，共 2 个订单/)).toBeTruthy();
     expect(screen.getByText("本地 SKU SYN-SKU")).toBeTruthy();
     expect(screen.getByText("本地 SKU SYN-OTHER")).toBeTruthy();
 
@@ -360,5 +360,55 @@ describe("订单审核页 · 第三批：批量录成本", () => {
         { store_id: "9001", scope: { msku: "SYN-OTHER-1A", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900002" }, purchase_cny: "21.93", head_cny: "9.07", last_leg_cny: "4" },
       ]);
     });
+  });
+});
+
+describe("订单审核页 · PR-B：成本格直接录入", () => {
+  const cellResult = { entry: { id: "e-1", purchase_cny: "4.7000", head_cny: null, last_leg_cny: null, actor_id: "u1", created_at: "2026-12-11T02:00:00Z", field: "purchase", before: {} }, review_status: "pending", version: 2, queued_periods: 1, queued_until_resume: false, replayed: false };
+
+  it("点采购价格上的铅笔，填数字点「确定」：按订单录这一项，带当前录入编号和请求编号", async () => {
+    const row = { ...line("9001", "900001"), purchase: money("3", "CNY"), head: money("3.5", "CNY") };
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      if (url.endsWith("/cost")) return { data: cellResult };
+      return { data: { items: [row] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "改采购价" }));
+    const input = await screen.findByRole("spinbutton", { name: "采购价" });
+    expect((input as HTMLInputElement).value).toBe("3.0000");
+    fireEvent.change(input, { target: { value: "4.7" } });
+    fireEvent.click(screen.getByRole("button", { name: /^确\s*定$/ }));
+    await waitFor(() => {
+      const call = vi.mocked(backendRequest).mock.calls.find(([u]) => String(u).endsWith("/cost"));
+      expect(call).toBeTruthy();
+      expect(call?.[0]).toBe("/api/finance/order-review/lines/900001/cost");
+      const init = call?.[1] as { method: string; body: string; headers: Record<string, string> };
+      expect(init.method).toBe("PUT");
+      expect(init.headers["Idempotency-Key"]).toBeTruthy();
+      expect(JSON.parse(init.body)).toEqual({ field: "purchase", value: "4.7000", expected_entry_id: null });
+    });
+  });
+
+  it("已审核的行铅笔置灰；录过的格子标「录」，还没重算完标「录入待重算」", async () => {
+    const reviewed = { ...line("9001", "900001"), review_status: "first_passed" };
+    const entered = {
+      ...line("9001", "900002"), purchase: money("4.7", "CNY"), pending_entry: true,
+      cost_entry: { id: "e-1", purchase_cny: "4.7000", head_cny: null, last_leg_cny: null, actor_id: "u1", actor_name: "合成用户甲", created_at: "2026-12-11T02:00:00Z", field: "purchase", before: { purchase_cny: "3.0000" } },
+    };
+    serveLines([reviewed, entered] as unknown as ReturnType<typeof line>[]);
+    show();
+    const rows = await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT });
+    expect(rows).toHaveLength(2);
+    const pencils = screen.getAllByRole("button", { name: "改采购价" });
+    expect((pencils[0] as HTMLButtonElement).disabled).toBe(true);
+    expect((pencils[1] as HTMLButtonElement).disabled).toBe(false);
+    expect(rows[1].textContent).toContain("录");
+    expect(rows[1].textContent).toContain("录入待重算");
+    expect(rows[0].textContent).not.toContain("录入待重算");
+    // 「录成本」抽屉已去掉
+    expect(screen.queryByRole("button", { name: "录成本" })).toBeNull();
   });
 });
