@@ -154,6 +154,8 @@ def _fail(session, ident, ticket, code, reason):
 def _fail_unsent(session, ident, error) -> None:
     """Fail every QUEUED (never sent) ticket of the operation and release its boxes."""
     code = str(getattr(error, "code", None) or "WFS_EXECUTION_BLOCKED")[:64]
+    if code == "WFS_EXECUTION_DISABLED":
+        code = "WFS_CREATION_DISABLED"  # 与任务中心运行记录的错误码一致（#420 审核 P1）
     reason = str(getattr(error, "message", None) or code).split("；未创建货件")[0]
     reason = f"{reason}；未提交 Walmart，箱子已放回，可以点重试"
     tickets = session.scalars(
