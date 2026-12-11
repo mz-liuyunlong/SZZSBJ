@@ -1758,3 +1758,68 @@ def test_export_has_cost_entry_actor_and_time(session: Session) -> None:
     (row,) = read_xlsx(content)
     assert row["成本录入人"] == "u-cost"
     assert row["成本录入时间（北京）"]
+
+
+def test_cell_cost_guard_covers_refund_lines_in_other_periods(session: Session) -> None:
+    """Rocky 2026-12-11：成本格和批量同一套保护——改原销售行会连带后一期退款行的冲回成本，
+    这一单任一行已审核要先退回；任一行所在月已结账要先解锁。"""
+    prepare_pending(session)
+    later = base.seed_refund_period(session)
+    calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)
+    calculator.recalc_period(STORE, later)
+    refund_review = session.scalars(
+        select(SettlementOrderReview).where(SettlementOrderReview.period_key == later)
+    ).one()
+    refund_review.review_status = "final_passed"
+    session.flush()
+    with pytest.raises(service.OrderReviewError) as locked:
+        set_cost(session, "purchase", "4.7", "cell-1")
+    assert (locked.value.status_code, locked.value.code) == (409, service.ERR_REVIEWED_LOCKED)
+    batched = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(
+            items=[
+                CostEntryBatchItem(
+                    store_id=STORE,
+                    scope=CostEntryScope(msku=MSKU, platform_order_no=base.ORDER),
+                    purchase_cny=Decimal("4.7"),
+                )
+            ],
+            reason="导入",
+        ),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key="imp-locked",
+    )
+    assert batched.items[0].error_code == service.ERR_REVIEWED_LOCKED
+
+    refund_review.review_status = "pending"
+    refund_line = next(line for line in base.current_lines(session) if line.period_key == later)
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE,
+            bill_month=refund_line.bill_month,
+            seq=1,
+            action="close",
+            actor_id="tester",
+            actor_role="finance",
+        )
+    )
+    session.flush()
+    with pytest.raises(service.OrderReviewError) as closed:
+        set_cost(session, "purchase", "4.7", "cell-2")
+    assert (closed.value.status_code, closed.value.code) == (409, service.ERR_MONTH_CLOSED)
+
+
+def test_cost_history_lists_every_change_newest_first(session: Session) -> None:
+    """Rocky 2026-12-11：页面要看完整修改历史，不只最后一次——改了两次，两条都在，旧的标被替换。"""
+    prepare_pending(session)
+    first = set_cost(session, "purchase", "4.7", "cell-1")
+    second = set_cost(session, "head", "3.6", "cell-2", expected=first.entry.id)
+    line = base.current_lines(session)[0]
+    history = service.line_cost_history(session, line.line_key).items
+    assert [h.id for h in history] == [second.entry.id, first.entry.id]
+    assert (history[0].field, history[0].replaces_entry_id) == ("head", first.entry.id)
+    assert (history[1].status, history[1].revoke_reason) == ("revoked", service.REPLACED_REASON)
+    assert history[1].before["purchase_cny"] == "3.0000"

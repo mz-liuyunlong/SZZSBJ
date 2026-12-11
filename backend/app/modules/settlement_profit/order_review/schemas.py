@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
@@ -200,6 +201,14 @@ class CostEntryScope(BaseModel):
         value = value.strip()
         return value or None
 
+    @field_validator("platform_order_no")
+    @classmethod
+    def _order_no_text(cls, value: str | None) -> str | None:
+        # 长订单号被 Excel 当数字改成科学计数（1.29E+17）或带小数点就丢了精度（Rocky 2026-12-11）
+        if value is not None and not re.fullmatch(r"[0-9A-Za-z-]+", value):
+            raise ValueError("platform_order_no must be letters / digits / '-' only")
+        return value
+
     @model_validator(mode="after")
     def _exactly_one(self) -> CostEntryScope:
         given = [self.shipping_list_code, self.outbound_order_no, self.platform_order_no]
@@ -258,6 +267,34 @@ class CostEntryResult(BaseModel):
     # 排队时自动重算正暂停：这几期要等恢复后才算（评审 P3-3）
     queued_until_resume: bool = False
     replayed: bool = False
+
+
+class CostHistoryItem(BaseModel):
+    """一行的成本修改历史里的一条（PR-B，Rocky 2026-12-11：财务要看完整历史，不只最后一次）：
+    一条录入就是一次修改；按 replaces_entry_id 串起来，被替换 / 撤销的也列出。"""
+
+    id: UUID
+    scope_ref: str
+    scope_kind: str
+    purchase_cny: str | None
+    head_cny: str | None
+    last_leg_cny: str | None
+    field: str | None = None
+    before: dict[str, str | None] = Field(default_factory=dict)
+    reason: str | None
+    status: str
+    actor_id: str
+    actor_name: str | None = None
+    created_at: datetime
+    replaces_entry_id: UUID | None = None
+    revoked_by: str | None = None
+    revoked_by_name: str | None = None
+    revoked_at: datetime | None = None
+    revoke_reason: str | None = None
+
+
+class CostHistoryData(BaseModel):
+    items: list[CostHistoryItem]
 
 
 class LineCostUpdate(BaseModel):

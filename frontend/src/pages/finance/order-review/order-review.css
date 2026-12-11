@@ -63,3 +63,8 @@
 .fin-or__cell-hint {
   font-size: var(--ant-font-size-sm, 12px);
 }
+
+/* 「录」标记可以点开修改历史 */
+.fin-or__entry-tag[role="button"] {
+  cursor: pointer;
+}

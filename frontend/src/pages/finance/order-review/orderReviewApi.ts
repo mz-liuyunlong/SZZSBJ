@@ -14,7 +14,7 @@ export type Reason =
   | "wfs_carrier_shipment" | "self_fulfilled" | "fixed_value" | "last_received"
   | "cost_missing" | "shipment_detail_invalid" | "owner_missing" | "cancelled_refund" | "original_cost_incomplete"
   // PR-B 新增（旧的 wfs_carrier_shipment / shipment_detail_invalid / fixed_value 全量重算后不再出现，留着给旧数据显示）
-  | "cost_zero" | "fixed_value_manual" | "manual_entry";
+  | "cost_zero" | "fixed_value_manual" | "manual_entry" | "refund_original_missing";
 
 export interface ApiMoney { amount: string; currency_code: string }
 export interface ApiPeriod {
@@ -234,6 +234,15 @@ export const putLineCost = async (lineKey: string, field: CostField, value: stri
     method: "PUT", body: JSON.stringify({ field, value, expected_entry_id: expectedEntryId }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
   })).data;
+/** 一行的成本修改历史（Rocky 2026-12-11：要看完整历史，不只最后一次）：新的在前，含被替换 / 撤销的 */
+export interface ApiCostHistoryItem {
+  id: string; scope_ref: string; scope_kind: string; purchase_cny: string | null; head_cny: string | null; last_leg_cny: string | null;
+  field?: CostField | null; before?: Record<string, string | null>; reason: string | null; status: string;
+  actor_id: string; actor_name?: string | null; created_at: string; replaces_entry_id?: string | null;
+  revoked_by?: string | null; revoked_by_name?: string | null; revoked_at?: string | null; revoke_reason?: string | null;
+}
+export const getLineCostHistory = async (lineKey: string) =>
+  (await backendRequest<{ items: ApiCostHistoryItem[] }>(`${BASE}/lines/${encodeURIComponent(lineKey)}/cost-history`)).data.items;
 export const getCostEntry = async (entryId: string) => (await backendRequest<ApiCostEntry>(`${BASE}/cost-entries/${entryId}`)).data;
 export const revokeCostEntry = (entryId: string, reason: string, expectedVersion: number) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries/${entryId}/revoke`, { reason, expected_version: expectedVersion }, { "Idempotency-Key": crypto.randomUUID() });
@@ -299,7 +308,7 @@ const CODE_TEXT: Record<string, string> = {
   NOT_FOUND: "没有这条数据",
   EXPORT_TOO_LARGE: "超过 5 万行，请先缩小筛选再导出",
   SCOPE_UNUSED: "没有订单行用到这个范围，请核对店铺、MSKU 和单号",
-  REVIEWED_LOCKED: "已审核的行先退回再改",
+  REVIEWED_LOCKED: "这一单有已审核的行（含其他期的退款行），先退回再改",
   STALE_ENTRY: "这一格已被别人改过，请刷新后再改",
   COST_ZERO: "采购价 / 头程为 0 或没有成本，先录成本再审核",
   RECALC_PENDING: "录过成本、还没重算完，稍后再审",
@@ -337,13 +346,14 @@ export const REASON_TEXT: Record<Reason, string> = {
   owner_missing: "商品无负责人",
   cancelled_refund: "同期卖出又取消（确认无成本）",
   original_cost_incomplete: "退货原订单成本不全（货本留空）",
+  refund_original_missing: "退货找不到原销售行（待处理）",
   cost_zero: "采购价 / 头程为 0（需补录）",
   fixed_value_manual: "固定值，需人工录成本",
   manual_entry: "人工录成本，待审",
 };
 /** 待审原因下拉只列现在还会出现的原因（旧原因全量重算后消失，但旧数据照样能显示文字） */
 export const REASON_FILTER: Reason[] = [
-  "cost_zero", "fixed_value_manual", "last_received", "cost_missing", "manual_entry", "self_fulfilled", "owner_missing", "cancelled_refund", "original_cost_incomplete",
+  "cost_zero", "fixed_value_manual", "last_received", "cost_missing", "manual_entry", "self_fulfilled", "owner_missing", "cancelled_refund", "original_cost_incomplete", "refund_original_missing",
 ];
 /** 自发货尾程留空的原因（cost_sources[].last_leg_note） */
 export const LAST_LEG_NOTE_TEXT: Record<string, string> = {

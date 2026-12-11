@@ -76,6 +76,8 @@ ORDER_LINE_REASONS = (
     "cost_zero",
     "fixed_value_manual",
     "manual_entry",
+    # 退货入库找不到原销售行：异常待处理，不按 0 成本（Rocky 2026-12-11）
+    "refund_original_missing",
 )
 STORE_ITEM_REASONS = ("price_missing",)
 LINE_KINDS = ("sale", "refund", "mcf")

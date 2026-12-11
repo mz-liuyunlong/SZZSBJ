@@ -78,6 +78,8 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryResult,
     CostEntryRevoke,
     CostEntryScope,
+    CostHistoryData,
+    CostHistoryItem,
     CostSourceRead,
     LineCostResult,
     LineCostUpdate,
@@ -1195,7 +1197,9 @@ CELL_FIELDS: Final = {"purchase": "purchase_cny", "head": "head_cny", "last_leg"
 # 被成本格新录入替换掉的旧录入，撤销原因记这个
 REPLACED_REASON: Final = "被新录入替换"
 # 这几个原因挂着就不能审（PR-B §2）：成本为 0 / 没有成本 / 固定值待录
-COST_GATE_REASONS: Final = frozenset({"cost_zero", "cost_missing", "fixed_value_manual"})
+COST_GATE_REASONS: Final = frozenset(
+    {"cost_zero", "cost_missing", "fixed_value_manual", "refund_original_missing"}
+)
 # 一行全部段的 MSKU 不止一个：一条订单录入盖不全，成本格不支持（生产没见过，兜底）
 ERR_MULTI_MSKU: Final = "MULTI_MSKU"
 
@@ -1343,7 +1347,7 @@ def set_line_cost(
         raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行（可能已重算出新版本，请刷新）")
     # 退款行按原订单冲回、同期卖出又取消的行确认无成本：订单录入套不到它们身上，和页面口径一致
     # 直接拒绝（审核AI P3-1），免得建一条套到原销售行上的录入
-    if line.line_kind == "refund" or _only_cancelled(line):
+    if not _takes_entry(line):
         raise OrderReviewError(
             422, ERR_VALIDATION, "退款 / 取消的行不用录成本，要改请改原订单的销售行"
         )
@@ -1359,28 +1363,29 @@ def set_line_cost(
     replay = _replay_line_cost(session, key, line, msku, scope_ref, payload)
     if replay is not None:
         return replay
-    # 锁顺序统一「咨询锁 → 审核行 → 录入行」，和批量 / 导入一致，交叉也不死锁（审核AI P2-1）
-    _lock_entry_scope(session, line.store_id, msku, scope_ref)
-    review = session.scalars(
-        select(SettlementOrderReview)
-        .where(
-            SettlementOrderReview.store_id == line.store_id,
-            SettlementOrderReview.period_key == line.period_key,
-            SettlementOrderReview.line_key == line.line_key,
-            SettlementOrderReview.row_kind == "order",
-        )
-        .with_for_update()
-    ).one_or_none()
-    if review is None:
-        raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行的审核记录，请刷新")
-    if review.review_status in {"first_passed", "final_passed"}:
-        raise OrderReviewError(409, ERR_REVIEWED_LOCKED, "已审核的行先退回再改")
-    if LINE_NOT_IN_BILL in (review.reasons or []):
-        raise OrderReviewError(409, ERR_LINE_NOT_IN_BILL, "这一行已不在账单里，不能再改")
     if payload.field == "last_leg" and line.fulfillment_type != "seller":
         raise OrderReviewError(422, ERR_VALIDATION, "尾程只有自发货的行能录")
-    if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
-        raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
+    # 锁顺序统一「咨询锁 → 审核行 → 录入行」，和批量 / 导入一致，交叉也不死锁（审核AI P2-1）
+    _lock_entry_scope(session, line.store_id, msku, scope_ref)
+    # 和批量 / 导入同一套保护（Rocky 2026-12-11）：一条订单录入影响这一单用这个 MSKU 的全部行，
+    # 含其他期冲回原行成本的退款行——任一行已审核或所在月已结账都不能改
+    affected = _affected_lines(session, store_id=line.store_id, msku=msku, scope_ref=scope_ref)
+    if line.id not in {a.id for a in affected}:
+        affected.append(line)
+    reviews = _order_entry_guard(session, affected)
+    review = next(
+        (
+            r
+            for r in reviews
+            if (r.store_id, r.period_key, r.line_key)
+            == (line.store_id, line.period_key, line.line_key)
+        ),
+        None,
+    )
+    if review is None:
+        raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行的审核记录，请刷新")
+    if LINE_NOT_IN_BILL in (review.reasons or []):
+        raise OrderReviewError(409, ERR_LINE_NOT_IN_BILL, "这一行已不在账单里，不能再改")
     active = session.scalars(
         select(SettlementCostEntry)
         .where(
@@ -1434,13 +1439,9 @@ def set_line_cost(
     except IntegrityError as exc:
         session.rollback()
         raise OrderReviewError(409, ERR_STALE_ENTRY, "这一格刚被别人改过，请刷新后再改") from exc
-    # 录入保存的同一事务里，审核行直接置待审（不等重算）：自动通过的行不会被勾进批量终审
-    review.review_status = "pending"
-    if "manual_entry" not in (review.reasons or []):
-        review.reasons = [*(review.reasons or []), "manual_entry"]
-    review.version += 1
-    review.updated_at = now
-    recalc = _recalc_lines(session, [line], reason=COST_ENTRY_REASON)
+    # 录入保存的同一事务里，受影响的审核行直接置待审（不等重算）：自动通过的行不会被勾进批量终审
+    _mark_entry_pending(reviews, now)
+    recalc = _recalc_lines(session, affected, reason=COST_ENTRY_REASON)
     session.flush()
     data = LineCostResult(
         entry=cell_entry_read(entry),
@@ -1452,6 +1453,59 @@ def set_line_cost(
     session.commit()
     _kick_queued(recalc, reason=COST_ENTRY_REASON)
     return data
+
+
+def line_cost_history(session: Session, line_key: str) -> CostHistoryData:
+    """这一行的完整成本修改历史（Rocky 2026-12-11）：会套到这一行的录入——订单范围和旧的发货单 /
+    出库单范围——全部列出（含被新录入替换、被撤销的），新的在前。不另建日志表：一条录入就是一次修改，
+    replaces_entry_id 串起前后两次，prefilled.before 是改之前格子里的值。"""
+    line = session.scalars(
+        select(SettlementOrderLine).where(
+            SettlementOrderLine.source_account_ref == SOURCE_REF,
+            SettlementOrderLine.line_key == line_key,
+            SettlementOrderLine.is_current.is_(True),
+        )
+    ).one_or_none()
+    if line is None:
+        raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行（可能已重算出新版本，请刷新）")
+    entries = sorted(
+        (e for e in _entries_touching(session, [line]) if _touches(e, line)),
+        key=lambda e: e.created_at,
+        reverse=True,
+    )
+    names = _actor_names(
+        session,
+        [],
+        [],
+        extra=[x for e in entries for x in (e.actor_id, e.revoked_by) if x],
+    )
+    items = []
+    for entry in entries:
+        prefilled = entry.prefilled or {}
+        before = prefilled.get("before") if isinstance(prefilled.get("before"), dict) else {}
+        items.append(
+            CostHistoryItem(
+                id=entry.id,
+                scope_ref=entry.scope_ref,
+                scope_kind=entry.scope_ref.split(":", 1)[0],
+                purchase_cny=_amount_or_none(entry.purchase_cny),
+                head_cny=_amount_or_none(entry.head_cny),
+                last_leg_cny=_amount_or_none(entry.last_leg_cny),
+                field=prefilled.get("field") if isinstance(prefilled.get("field"), str) else None,
+                before={k: v if isinstance(v, str) else None for k, v in before.items()},
+                reason=entry.reason,
+                status=entry.status,
+                actor_id=entry.actor_id,
+                actor_name=names.get(entry.actor_id),
+                created_at=entry.created_at,
+                replaces_entry_id=entry.replaces_entry_id,
+                revoked_by=entry.revoked_by,
+                revoked_by_name=names.get(entry.revoked_by or ""),
+                revoked_at=entry.revoked_at,
+                revoke_reason=entry.revoke_reason,
+            )
+        )
+    return CostHistoryData(items=items)
 
 
 def _lock_entry_scope(session: Session, store_id: str, msku: str, scope_ref: str) -> None:
@@ -1559,16 +1613,14 @@ def _prepare_order_entry(
         raise OrderReviewError(
             404, ERR_SCOPE_UNUSED, "没有订单行用到这个范围，请核对店铺、MSKU 和订单号"
         )
-    for line in lines:
-        if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
-            raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
+    if lines and not any(_takes_entry(line) for line in lines):
+        raise OrderReviewError(
+            422, ERR_VALIDATION, "这一单只有退款 / 取消的行，不用录成本（改原订单的销售行）"
+        )
     if persist:
         # 锁顺序「咨询锁 → 审核行 → 录入行」，和成本格一致（审核AI P2-1）
         _lock_entry_scope(session, payload.store_id, msku, scope_ref)
-    # 这一单任一行（含同单其他期的退款行）已初审 / 终审就整条不录：一条订单录入覆盖整单
-    reviews = _order_reviews(session, lines)
-    if any(r.review_status in {"first_passed", "final_passed"} for r in reviews):
-        raise OrderReviewError(409, ERR_REVIEWED_LOCKED, "这一单有已审核的行，先退回再改")
+    reviews = _order_entry_guard(session, lines)
     statement = select(SettlementCostEntry).where(
         SettlementCostEntry.store_id == payload.store_id,
         SettlementCostEntry.msku == msku,
@@ -1620,13 +1672,48 @@ def _prepare_order_entry(
         session.flush()
     except IntegrityError as exc:
         raise OrderReviewError(409, ERR_ENTRY_EXISTS, "这一单刚被别人录过，请刷新后再录") from exc
+    _mark_entry_pending(reviews, utc_now())
+    return entry, lines
+
+
+def _takes_entry(line: SettlementOrderLine) -> bool:
+    """订单录入会套到这一行上：销售 / MCF 行。退款行按原行冲回、同期卖出又取消的行无成本，
+    都套不上。"""
+    return line.line_kind != "refund" and not _only_cancelled(line)
+
+
+def _order_entry_guard(
+    session: Session, lines: Sequence[SettlementOrderLine]
+) -> list[SettlementOrderReview]:
+    """成本格、单条、批量 / 导入共用的保护（Rocky 2026-12-11：两个入口必须同一规则）。
+
+    一条订单录入影响这一单用这个 MSKU 的全部行，含其他期冲回原行成本的退款行：任一行所在月已结账 →
+    MONTH_CLOSED；任一行已初审 / 终审 → REVIEWED_LOCKED（先退回再改）。返回锁住的审核行。"""
+    for line in lines:
+        if month_is_closed(session, store_id=line.store_id, bill_month=line.bill_month):
+            raise OrderReviewError(
+                409,
+                ERR_MONTH_CLOSED,
+                f"这一单有行在已结账的 {line.bill_month:%Y-%m}（含其他期的退款行），先解锁",
+            )
+    reviews = _order_reviews(session, lines)
+    locked = [r for r in reviews if r.review_status in {"first_passed", "final_passed"}]
+    if locked:
+        raise OrderReviewError(
+            409,
+            ERR_REVIEWED_LOCKED,
+            f"这一单有 {len(locked)} 行已审核（含其他期的退款行），先退回再改",
+        )
+    return reviews
+
+
+def _mark_entry_pending(reviews: Iterable[SettlementOrderReview], now: datetime) -> None:
     for review in reviews:
         review.review_status = "pending"
         if "manual_entry" not in (review.reasons or []):
             review.reasons = [*(review.reasons or []), "manual_entry"]
         review.version += 1
-        review.updated_at = utc_now()
-    return entry, lines
+        review.updated_at = now
 
 
 def _order_reviews(

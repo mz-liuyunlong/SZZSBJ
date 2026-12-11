@@ -730,7 +730,7 @@ def test_refund_line_reverses_original_cost_only_when_goods_came_back() -> None:
     line = compute(refund, lookups)
     assert line.line_kind == "refund"
     # 退货入库却找不到原订单行：货本冲不了，待审（#373 复审 P3-6）
-    assert line.reasons == ["cost_missing"]
+    assert line.reasons == ["refund_original_missing"]
     assert line.cost_total_cny is None
     assert line.auto_passed is False
     lookups.originals[(ORDER, "1", GTIN)] = OriginalLine(

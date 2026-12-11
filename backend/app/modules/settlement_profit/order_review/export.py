@@ -42,6 +42,7 @@ REASON_TEXT: Final[dict[str, str]] = {
     "cost_zero": "采购价 / 头程为 0（需补录）",
     "fixed_value_manual": "固定值，需人工录成本",
     "manual_entry": "人工录成本，待审",
+    "refund_original_missing": "退货找不到原销售行（待处理）",
 }
 KIND_TEXT: Final[dict[str, str]] = {"sale": "销售", "refund": "退款", "mcf": "MCF"}
 FULFILLMENT_TEXT: Final[dict[str, str]] = {"wfs": "WFS", "seller": "自发货"}

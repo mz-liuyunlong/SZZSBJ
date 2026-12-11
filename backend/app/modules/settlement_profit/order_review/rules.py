@@ -783,8 +783,9 @@ def _refund_cost(line: ComputedLine, group: OrderGroup, lookups: Lookups) -> Non
             line.msku = original.msku
         return
     if original is None or original.quantity <= 0:
-        # 退货入库却找不到原订单行（如 10 月前卖出 10 月退货）：货本冲不了，待审（#373 复审 P3-6）
-        line.reasons.append("cost_missing")
+        # 退货入库却找不到原订单行（如 10 月前卖出 10 月退货）：货本冲不了，单独的异常原因待处理，
+        # 不按 0 成本处理、不能审核通过（#373 复审 P3-6；Rocky 2026-12-11）
+        line.reasons.append("refund_original_missing")
         line.cost_sources[0]["note"] = "original_line_missing"
         return
     units = abs(line.quantity)

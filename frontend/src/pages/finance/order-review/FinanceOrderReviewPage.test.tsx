@@ -411,4 +411,27 @@ describe("订单审核页 · PR-B：成本格直接录入", () => {
     // 「录成本」抽屉已去掉
     expect(screen.queryByRole("button", { name: "录成本" })).toBeNull();
   });
+
+  it("点「录」看这一行完整的成本修改历史（Rocky 2026-12-11：不只最后一次）", async () => {
+    const entered = {
+      ...line("9001", "900002"), purchase: money("4.7", "CNY"),
+      cost_entry: { id: "e-2", purchase_cny: "4.7000", head_cny: "3.6000", last_leg_cny: null, actor_id: "u1", created_at: "2026-12-11T03:00:00Z", field: "head", before: { head_cny: "3.5000" } },
+    };
+    const history = [
+      { id: "e-2", scope_ref: "order:900002", scope_kind: "order", purchase_cny: "4.7000", head_cny: "3.6000", last_leg_cny: null, field: "head", before: { head_cny: "3.5000" }, reason: null, status: "pending_first", actor_id: "u1", actor_name: "合成用户甲", created_at: "2026-12-11T03:00:00Z", replaces_entry_id: "e-1" },
+      { id: "e-1", scope_ref: "order:900002", scope_kind: "order", purchase_cny: "4.7000", head_cny: null, last_leg_cny: null, field: "purchase", before: { purchase_cny: "3.0000" }, reason: null, status: "revoked", actor_id: "u1", actor_name: "合成用户甲", created_at: "2026-12-11T02:00:00Z", revoke_reason: "被新录入替换" },
+    ];
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.endsWith("/periods")) return { data: { items: PERIODS } };
+      if (url.includes("/transaction-types")) return { data: { items: [] } };
+      if (url.endsWith("/cost-history")) return { data: { items: history } };
+      return { data: { items: [entered] }, meta: { total: 1 } };
+    }) as never);
+    show();
+    expect(await screen.findAllByTestId("row", {}, { timeout: LOAD_TIMEOUT })).toHaveLength(1);
+    fireEvent.click(screen.getAllByRole("button", { name: "成本修改历史" })[0]);
+    expect(await screen.findByText(/已失效（被新录入替换）/)).toBeTruthy();
+    expect(screen.getByText("生效 · 待初审")).toBeTruthy();
+    expect(vi.mocked(backendRequest).mock.calls.some(([u]) => String(u) === "/api/finance/order-review/lines/900002/cost-history")).toBe(true);
+  });
 });

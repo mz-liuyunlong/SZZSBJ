@@ -23,6 +23,7 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchResult,
     CostEntryRead,
     CostEntryResult,
+    CostHistoryData,
     LineCostResult,
     LookupData,
     RecalcControlRead,
@@ -185,6 +186,9 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(service, "set_line_cost", set_cost)
+    monkeypatch.setattr(
+        service, "line_cost_history", lambda session, line_key: CostHistoryData(items=[])
+    )
     monkeypatch.setattr(service, "revoke_cost_entry", revoke)
     monkeypatch.setattr(service, "review_lines", review)
     monkeypatch.setattr(
@@ -209,6 +213,7 @@ ENDPOINTS = [
     ("POST", f"{BASE}/cost-entries", COST_BODY),
     ("POST", f"{BASE}/cost-entries/batch", BATCH_BODY),
     ("PUT", LINE_PATH, CELL_BODY),
+    ("GET", LINE_PATH.removesuffix("/cost") + "/cost-history", None),
     ("POST", f"{BASE}/cost-entries/{ENTRY_ID}/revoke", {"reason": "x", "expected_version": 1}),
     ("POST", f"{BASE}/review", REVIEW_BODY),
     ("POST", f"{BASE}/recalc", {}),
@@ -264,6 +269,9 @@ def test_cell_cost_needs_cost_entry_permission_and_idempotency_key(client_for) -
     assert CALLS == [
         ("cell", "990000000000000001|2026-11-03|900000000000000001|1|", "purchase", COST, "cell-1")
     ]
+    # 修改历史：看的权限就够
+    history = client_for(user(READ)).get(LINE_PATH.removesuffix("/cost") + "/cost-history")
+    assert (history.status_code, history.json()["data"]["items"]) == (200, [])
     assert client.put(LINE_PATH, json={**CELL_BODY, "field": "other"}).status_code == 422
     assert client.put(LINE_PATH, json={**CELL_BODY, "value": "-1"}).status_code == 422
     del client.headers["Idempotency-Key"]
@@ -297,6 +305,9 @@ def test_validation_errors_are_422(client_for) -> None:
         "scope": {"msku": "SYN-001", "shipping_list_code": "SP2026T0001", "platform_order_no": "9"},
     }
     assert client.post(f"{BASE}/cost-entries", json=two_scopes).status_code == 422
+    # 长订单号被 Excel 改成科学计数：结构层就拒（Rocky 2026-12-11）
+    mangled = {**COST_BODY, "scope": {"msku": "SYN-001", "platform_order_no": "1.29E+17"}}
+    assert client.post(f"{BASE}/cost-entries", json=mangled).status_code == 422
     no_reason = {**COST_BODY, "entry_kind": "override"}
     assert client.post(f"{BASE}/cost-entries", json=no_reason).status_code == 201
     assert client.get(f"{BASE}/lines?page_size=500").status_code == 422

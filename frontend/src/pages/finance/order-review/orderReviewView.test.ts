@@ -218,11 +218,15 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
       { 店铺: "SYN01", MSKU: "", 订单号: "9", 采购价: "1" },
       { 店铺: "SYN01", MSKU: "M8", 订单号: "", 采购价: "1" },
       { 店铺: "SYN01", MSKU: "M9", 平台订单号: "900000000000000009", 采购价: "1", __rowNum__: 11 }, // 旧模板的平台订单号也认；用真实行号
+      { 店铺: "SYN01", MSKU: "M10", 订单号: "1.29E+17", 采购价: "1" }, // Excel 把长订单号改成了科学计数
     ], storeIdOf);
     expect(rows.map((r) => [r.row, r.error])).toEqual([
       [2, null], [3, null], [4, "找不到这个店铺（填店铺名或店铺编号）"], [5, "现在只按订单录：这是旧模板，请重新下载模板，填订单号"],
       [6, "采购价 / 头程 / 尾程至少填一项"], [7, "金额要是不小于 0 的数字"], [8, "MSKU 没填"], [9, "订单号没填（客户订单号或采购订单号）"], [12, null],
+      [11, "订单号格式不对：Excel 可能把长数字改成了科学计数，请把订单号列设成文本后重填"],
     ]);
+    // 空白 = 这一项不改，不是 0
+    expect(rows[1].item?.head_cny).toBeNull();
     expect(rows[0].item).toEqual({ store_id: "9001", scope: { msku: "M1", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900000000000000001" }, purchase_cny: "29.0000", head_cny: "13.8700", last_leg_cny: null, reason: null });
     expect(rows[1].item).toEqual({ store_id: "9001", scope: { msku: "M2", shipping_list_code: null, outbound_order_no: null, platform_order_no: "129000000000000002" }, purchase_cny: "1234.5000", head_cny: null, last_leg_cny: "6.5000", reason: "补尾程" });
   });

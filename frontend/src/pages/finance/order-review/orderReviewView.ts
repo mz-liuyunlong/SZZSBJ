@@ -265,9 +265,10 @@ export function batchGroupsOf<R extends { store_id: string; sku: string | null; 
  */
 export const IMPORT_HEADERS = ["店铺", "MSKU", "订单号", "采购价", "头程", "尾程", "原因"] as const;
 export const IMPORT_TEMPLATE_HEADERS: Record<(typeof IMPORT_HEADERS)[number], string> = {
-  店铺: "店铺（必填）", MSKU: "MSKU（必填）", 订单号: "订单号（必填：客户订单号或采购订单号）",
-  采购价: "采购价（三项至少填一项）", 头程: "头程", 尾程: "尾程（自发货）", 原因: "原因（选填）",
+  店铺: "店铺（必填）", MSKU: "MSKU（必填）", 订单号: "订单号（必填）", 采购价: "采购价", 头程: "头程", 尾程: "尾程", 原因: "原因",
 };
+/** 订单号只能是字母、数字、短横线：长数字被 Excel 改成科学计数（1.29E+17）或带小数点就丢了精度 */
+export const ORDER_NO_PATTERN = /^[0-9A-Za-z-]+$/;
 /** 旧模板（发货单号 / 出库单号 / 平台订单号三选一）的列：认出来就提示重新下载模板 */
 const OLD_IMPORT_HEADERS = ["发货单号", "出库单号"];
 export type ImportRowInput = Record<(typeof IMPORT_HEADERS)[number], string> & { __rowNum__?: number };
@@ -313,6 +314,7 @@ export function parseImportRows(rows: Record<string, unknown>[], storeIdOf: (nam
     else if (!msku) error = "MSKU 没填";
     else if (oldScope) error = "现在只按订单录：这是旧模板，请重新下载模板，填订单号";
     else if (!order) error = "订单号没填（客户订单号或采购订单号）";
+    else if (!ORDER_NO_PATTERN.test(order)) error = "订单号格式不对：Excel 可能把长数字改成了科学计数，请把订单号列设成文本后重填";
     else if (Object.values(amounts).some((v) => v === undefined)) error = "金额要是不小于 0 的数字";
     else if (Object.values(amounts).every((v) => v === null)) error = "采购价 / 头程 / 尾程至少填一项";
     // xlsx 给的真实行号 __rowNum__ 是不可枚举属性，上面 Object.entries 拿不到，直接从原对象取

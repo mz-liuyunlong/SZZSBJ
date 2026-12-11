@@ -33,6 +33,7 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryRead,
     CostEntryResult,
     CostEntryRevoke,
+    CostHistoryData,
     LineCostResult,
     LineCostUpdate,
     LineExportRequest,
@@ -322,6 +323,23 @@ def post_cost_entry(
             request_id=get_request_id(request),
             idempotency_key=idempotency_key,
         )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/lines/{line_key}/cost-history",
+    responses=ERRORS,
+    operation_id="getFinanceOrderReviewLineCostHistory",
+    summary="一行的成本修改历史：会套到这一行的全部录入（含被替换、撤销的），新的在前",
+)
+def get_line_cost_history(
+    request: Request, session: db_session, principal: reader, line_key: str
+) -> SuccessEnvelope[CostHistoryData, None]:
+    del principal
+    try:
+        data = service.line_cost_history(session, line_key)
     except service.OrderReviewError as exc:
         raise _api_error(exc) from exc
     return success_response(request, data=data)
