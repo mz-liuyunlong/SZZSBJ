@@ -1,0 +1,52 @@
+name: Listing evaluation PostgreSQL
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  listing-evaluation-postgresql:
+    name: Listing evaluation PostgreSQL acceptance
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: listing_evaluation_test_ci
+          POSTGRES_USER: listing_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U listing_ci -d listing_evaluation_test_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      TEST_DATABASE_URL: postgresql+psycopg://listing_ci:local_ci_only@127.0.0.1:5432/listing_evaluation_test_ci
+      LISTING_EVALUATION_PG_CI: "1"
+      LINGXING_ENABLE_REAL_CALLS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Migrate and exercise real Listing transactions
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run --locked alembic upgrade head
+          uv run --locked pytest -q -rs -s --durations=10 tests/modules/listing_rule_config/test_evaluation_formal_route.py tests/modules/listing_rule_config/test_evaluation_postgresql_acceptance.py --junitxml=/tmp/listing-evaluation.xml
+          uv run --locked python - <<'PYTEST_CHECK'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('/tmp/listing-evaluation.xml')
+          cases = list(root.iter('testcase'))
+          assert len(cases) == 13, f'Expected 13 Listing acceptance cases, got {len(cases)}'
+          assert not list(root.iter('skipped')), 'Listing PostgreSQL acceptance must not skip'
+          assert not list(root.iter('failure')) and not list(root.iter('error'))
+          PYTEST_CHECK

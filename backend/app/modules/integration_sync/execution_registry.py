@@ -32,6 +32,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("lingxing", "finWmsOutboundOrders"): "fin",
     ("lingxing", "wfsCostValuationFlow"): "wfs_cost_flow",
     ("woocommerce", "woocommerceProducts"): "woo",
+    ("woocommerce", "woocommerceAutoPublish"): "woo_publish",
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("feishu", "financeApprovalInstances"): "feishu",
     ("walmart", "walmartSemAds"): "walmart_sem",
@@ -53,6 +54,7 @@ def execution_time_limits(provider: str, interface_key: str) -> tuple[int, int]:
     family = EXECUTION_FAMILIES.get((provider, interface_key))
     hard = {
         "fx": 60 * 60,
+        "wfs": 12 * 60 * 60,
         "walmart_sem": 2 * 60 * 60,
         "wfs_creation": 30 * 60,
     }.get(family or "", DEFAULT_SYNC_HARD_LIMIT)

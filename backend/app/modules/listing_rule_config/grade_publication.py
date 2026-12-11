@@ -202,6 +202,10 @@ class ListingGradePublicationService:
                 )
                 if snap is None:
                     continue
+                # V3 diagnostic/publication snapshots have their own atomic
+                # lifecycle/grade contract and must never enter the V2 path.
+                if (snap.publication_status or "").startswith("v3_"):
+                    continue
                 examined += 1
                 if snap.published:
                     already_published += 1

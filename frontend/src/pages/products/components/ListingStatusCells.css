@@ -316,3 +316,8 @@
 .listing-stage-confirm .ant-popconfirm-buttons .ant-btn { margin-inline-start: 0; height: 31px; min-width: 64px; padding-inline: 12px; border-radius: 7px; font-size: 13px; }
 .listing-stage-confirm .ant-popconfirm-buttons .ant-btn-primary { min-width: 90px; font-weight: 600; }
 @media (max-width: 360px) { .listing-stage-confirm-pill { min-width: 0; padding-inline: 6px; font-size: 13px; } .listing-stage-confirm-transition { gap: 3px; padding-inline: 4px; } }
+
+/* V3: distinct slow-turnover lifecycle and E grade; existing cell dimensions stay fixed. */
+.listing-status-cell .listing-stage-pill[data-tone="slow"], .lec-panel.lifecycle[data-tone="slow"], .listing-stage-dropdown .listing-stage-menu-row[data-tone="slow"], .listing-stage-confirm-pill[data-tone="slow"] { --stage-bg: #fbe9e8; --stage-ink: #bc5650; --stage-text: #8d3934; }
+.listing-status-cell .listing-grade-badge[data-tone="purple"], .lec-panel.grade[data-tone="purple"] { --grade-fill: linear-gradient(145deg, #a377ed, #7944cc); --grade-border: #8953d6; --grade-ink: #7944cc; --grade-badge-text: #fff; --grade-text: color-mix(in srgb, var(--grade-ink) 65%, #172a42); }
+.listing-status-cell .listing-grade-badge[data-tone="purple"] { background: var(--grade-fill); border-color: var(--grade-border); }

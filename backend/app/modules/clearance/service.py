@@ -754,7 +754,14 @@ def submit_application(
     methods: list[str],
     note: str,
     planned_completion_date: str | None = None,
+    commit: bool = True,
 ) -> dict:
+    if not commit:
+        from app.modules.listing_rule_config.evaluation_publication import (
+            assert_evaluation_write_target,
+        )
+
+        assert_evaluation_write_target(session)
     if (
         not reason.strip()
         or not 1 <= len(methods) <= 2
@@ -867,8 +874,13 @@ def submit_application(
     )
     # Partial unique index closes the concurrent request race; callers receive 409.
     try:
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     except IntegrityError:
+        if not commit:
+            raise
         session.rollback()
         invalid()
     return {"id": str(app_id), "approval_id": str(approval_id), "status": "pending"}
@@ -878,6 +890,14 @@ def cancel_application(
     session: Session, app_id: UUID, accounts: frozenset[str], actor: str, note: str
 ) -> dict:
     row = _application_row(session, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["applicant_ref"] != actor:
         denied()
     if row["status"] != "pending":
@@ -910,10 +930,26 @@ def review_application(
     decision: str,
     note: str,
     expected_version: int,
+    *,
+    commit: bool = True,
 ) -> dict:
+    if not commit:
+        from app.modules.listing_rule_config.evaluation_publication import (
+            assert_evaluation_write_target,
+        )
+
+        assert_evaluation_write_target(session)
     if decision not in {"approved", "rejected"} or (decision == "rejected" and not note.strip()):
         invalid(422)
     row = _application_row(session, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if commit and is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["status"] != "pending" or row["version"] != expected_version:
         invalid()
     approval = (
@@ -1026,7 +1062,10 @@ def review_application(
         note,
         {"approved_qty": qty, "latest_available": available},
     )
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return {"id": str(app_id), "status": status, "approved_qty": qty, "latest_available": available}
 
 
@@ -1078,6 +1117,14 @@ def reconcile_application(
     session: Session, app_id: UUID, accounts: frozenset[str], actor: str = "system"
 ) -> dict:
     row = _application_row(session, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["status"] not in {"running", "done"}:
         return {"id": str(app_id), "status": row["status"]}
     listing = _get_request_listing(
@@ -1137,6 +1184,14 @@ def complete_application(
     can_manage: bool,
 ) -> dict:
     row = _application_row(session, app_id, accounts, lock=True)
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    if is_forced_application(row):
+        raise ApiError(
+            code="V3_FORCED_CLEARANCE_WORKFLOW_REQUIRED",
+            status_code=409,
+            message="系统自动清货须由原业务流程核验，不允许直接操作",
+        )
     if row["status"] != "running":
         invalid()
     listing = _get_request_listing(

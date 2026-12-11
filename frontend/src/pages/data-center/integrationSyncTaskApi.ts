@@ -117,6 +117,22 @@ const status: Record<string, SyncTaskStatus> = {
   queued: "运行中",
   canceled: "已停用",
 };
+// WFS can publish verified fees while retaining a failed audit/retry state.
+export const integrationRunDisplayStatus = (
+  run: Pick<RunDto, "provider" | "interface_key" | "status" | "error_code" | "records_written">,
+): SyncTaskStatus => {
+  if (run.provider === "lingxing" && run.interface_key === "wfsProfitOrder"
+    && run.status === "failed") {
+    if (run.error_code === "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
+      || run.error_code === "SYNC_WFS_DETECTION_FAILED"
+      || (run.records_written > 0 && [
+        "SYNC_WFS_STORE_PARTIAL", "SYNC_EXECUTION_TIMEOUT",
+        "SYNC_LOCK_LEASE_EXPIRED", "SYNC_EXECUTION_FAILED",
+      ].includes(run.error_code ?? ""))) return "部分成功";
+    if (run.error_code === "SYNC_EXECUTION_TIMEOUT") return "超时";
+  }
+  return status[run.status] ?? "失败";
+};
 const trigger = (value: string): SyncTaskLog["triggerType"] => (
   value === "retry" ? "重试" : value === "schedule" ? "自动" : "手动"
 );
@@ -407,7 +423,7 @@ function row(
   run: RunDto | undefined,
 ): SyncTaskRow {
   const lastStatus = run
-    ? status[run.status] ?? "失败"
+    ? integrationRunDisplayStatus(run)
     : config?.is_enabled === false ? "已停用" : "未执行";
   return {
     id: config?.id ?? run?.id ?? item.id,
@@ -518,7 +534,7 @@ export async function listIntegrationSyncTasks() {
     taskId: run.config_id ?? run.id,
     runAt: run.started_at ?? run.queued_at,
     triggerType: trigger(run.trigger_type),
-    status: status[run.status] ?? "失败",
+    status: integrationRunDisplayStatus(run),
     duration: run.finished_at && run.started_at
       ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
       : null,
@@ -572,7 +588,7 @@ export async function listIntegrationSyncRunLogPage(params: {
       taskId: run.config_id ?? run.id,
       runAt: run.started_at ?? run.queued_at,
       triggerType: trigger(run.trigger_type),
-      status: status[run.status] ?? "失败",
+      status: integrationRunDisplayStatus(run),
       duration: run.finished_at && run.started_at
         ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
         : null,

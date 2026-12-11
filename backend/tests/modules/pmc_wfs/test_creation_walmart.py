@@ -312,8 +312,21 @@ def test_default_gateway_is_disabled_without_mode(monkeypatch):
     monkeypatch.delenv("WFS_CREATION_MODE", raising=False)
     assert isinstance(get_creation_gateway(), DisabledGateway)
     monkeypatch.setenv("WFS_CREATION_MODE", "single")
-    monkeypatch.delenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", raising=False)
     from app.modules.pmc_wfs import gateway as module
+
+    # Legacy protocol (unset or "1") only allows GET at the cloud function: never enabled.
+    for protocol in (None, "1"):
+        if protocol is None:
+            monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
+        else:
+            monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", protocol)
+        read_only = get_creation_gateway()
+        assert isinstance(read_only, DisabledGateway) and "只读协议" in read_only.reason
+        with pytest.raises(ApiError) as caught:
+            read_only.validate({})
+        assert caught.value.code == "WFS_CHANNEL_READ_ONLY"
+    monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", "3")
+    monkeypatch.delenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", raising=False)
 
     module._production_gateway.cache_clear()
     disabled = get_creation_gateway()  # configuration missing -> refuses with a reason

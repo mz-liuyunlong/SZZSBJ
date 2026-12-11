@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from app.modules.product_management.calculations import (
+    WFS_LOW_PRICE_RULE_VERSION,
+    wfs_low_price_surcharge_usd,
+)
 from app.modules.warehouse_wfs.fee_detection import (
+    MIN_SAMPLE_UNITS,
     ResolvedWfsFee,
     calculate_wfs_amounts,
     is_wfs_overcharge,
@@ -26,6 +32,8 @@ class WfsStandardFee:
     calculation_status: str = "ok"
     calculated_at: datetime | None = None
     historical_applicability: str = "current_only"
+    # None is reserved for old callers without a price-aware standard.
+    low_price_surcharge_applicable: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,8 @@ class WfsDetectionSummary:
     insufficient_samples: int
     normal: int
     candidates: tuple[WfsAnomalyCandidate, ...]
+    unresolved_price: int = 0
+    normal_evidence: tuple[WfsAnomalyCandidate, ...] = ()
 
 
 def detect_wfs_anomalies(
@@ -89,6 +99,7 @@ def detect_wfs_anomalies(
     *,
     as_of: date | None = None,
     max_stale_days: int = 14,
+    min_sample_units: int = MIN_SAMPLE_UNITS,
 ) -> WfsDetectionSummary:
     """Compare resolved actual rates with exact account/store/MSKU standards.
 
@@ -115,6 +126,8 @@ def detect_wfs_anomalies(
     missing_standard = 0
     insufficient_samples = 0
     normal = 0
+    unresolved_price = 0
+    normal_evidence: list[WfsAnomalyCandidate] = []
     sales_evidence = sales_evidence or {}
     detection_date = as_of or datetime.now(UTC).date()
 
@@ -137,69 +150,140 @@ def detect_wfs_anomalies(
             missing_standard += 1
             continue
 
-        if not is_wfs_overcharge(
-            actual_unit_fee=actual.unit_fee,
-            standard_unit_fee=matched_standard.unit_fee,
-        ):
-            normal += 1
-            continue
-
-        diff = actual.unit_fee - matched_standard.unit_fee
         sales = sales_evidence.get(key)
         historical_units = sales.historical_units if sales is not None else None
-        if actual.order_samples:
-            amounts = calculate_wfs_amounts(
-                actual.order_samples,
-                standard_unit_fee=matched_standard.unit_fee,
-                actual_unit_fee=actual.unit_fee,
-                historical_units=historical_units,
+        actual_unit = actual.unit_fee
+        standard_unit = matched_standard.unit_fee
+        sample_units = actual.sample_units
+        sample_orders = actual.fee_orders
+        mode_count = actual.mode_count
+        latest_date = actual.latest_settlement_date
+        price_aware = matched_standard.low_price_surcharge_applicable is not None
+        is_normal = False
+        if price_aware:
+            # Compare each settled order to its own legally applicable rate.
+            # Mixing today's price or pooling low/high-price charges creates false positives.
+            priced = []
+            missing = False
+            for sample in actual.order_samples:
+                surcharge = wfs_low_price_surcharge_usd(
+                    sample.retail_unit_price_usd,
+                    standard_item=matched_standard.low_price_surcharge_applicable is True,
+                )
+                if surcharge is None:
+                    missing = True
+                    continue
+                expected = matched_standard.unit_fee + surcharge
+                priced.append((sample, expected, sample.unit_fee - expected))
+            sample_units = sum((sample.sales_units for sample, _, _ in priced), Decimal("0"))
+            if missing or not priced:
+                unresolved_price += 1
+            if not priced or sample_units < min_sample_units:
+                insufficient_samples += 1
+                continue
+            positive = [
+                (sample, expected, difference)
+                for sample, expected, difference in priced
+                if is_wfs_overcharge(actual_unit_fee=sample.unit_fee, standard_unit_fee=expected)
+            ]
+            # Keep an actual charged/expected pair, rather than display an invented
+            # average rate. Pick the most common positive excess, then latest.
+            comparable = positive or priced
+            counts = Counter((difference, expected) for _, expected, difference in comparable)
+            selected_sample, standard_unit, raw_diff = max(
+                comparable,
+                key=lambda row: (
+                    counts[(row[2], row[1])],
+                    row[0].settlement_date,
+                    row[2],
+                    row[1],
+                ),
             )
-            legacy_estimate = amounts.legacy_estimate
-            theoretical = amounts.theoretical_overcharge
-            net_difference = amounts.net_sample_difference
-        else:
-            # Compatibility for pre-evidence callers. Persisted/live detection
-            # always supplies order samples and therefore uses the exact formula.
-            theoretical = (diff * actual.sample_units).quantize(MONEY, rounding=ROUND_HALF_UP)
-            net_difference = theoretical
+            actual_unit = selected_sample.unit_fee
+            mode_count = counts[(raw_diff, standard_unit)]
+            diff = max(raw_diff, Decimal("0"))
+            sample_orders = len(priced)
+            latest_date = max(sample.settlement_date for sample, _, _ in comparable)
+            if any(sample.settlement_date > detection_date for sample, _, _ in priced):
+                latest_date = max(sample.settlement_date for sample, _, _ in priced)
+            theoretical = sum(
+                (
+                    max(difference, Decimal("0")) * sample.sales_units
+                    for sample, _, difference in priced
+                ),
+                Decimal("0"),
+            ).quantize(MONEY, rounding=ROUND_HALF_UP)
+            net_difference = sum(
+                (difference * sample.sales_units for sample, _, difference in priced),
+                Decimal("0"),
+            ).quantize(MONEY, rounding=ROUND_HALF_UP)
+            # Extrapolate only when all comparable samples share a single excess.
+            # Otherwise use the known order-level amount, not a lifetime guess.
+            homogeneous = not missing and all(difference == diff for _, _, difference in priced)
             legacy_estimate = (
                 (diff * historical_units).quantize(MONEY, rounding=ROUND_HALF_UP)
-                if historical_units is not None
+                if (
+                    homogeneous
+                    and historical_units is not None
+                    and sales is not None
+                    and sales.coverage_status == "complete"
+                )
                 else None
             )
-        evidence_age_days = (
-            (detection_date - actual.latest_settlement_date).days
-            if actual.latest_settlement_date is not None
-            else None
-        )
+            if not positive:
+                if missing:
+                    continue
+                normal += 1
+                is_normal = True
+        else:
+            if not is_wfs_overcharge(actual_unit_fee=actual_unit, standard_unit_fee=standard_unit):
+                normal += 1
+                continue
+            diff = actual_unit - standard_unit
+            if actual.order_samples:
+                amounts = calculate_wfs_amounts(
+                    actual.order_samples,
+                    standard_unit_fee=standard_unit,
+                    actual_unit_fee=actual_unit,
+                    historical_units=historical_units,
+                )
+                legacy_estimate = amounts.legacy_estimate
+                theoretical = amounts.theoretical_overcharge
+                net_difference = amounts.net_sample_difference
+            else:
+                theoretical = (diff * sample_units).quantize(MONEY, rounding=ROUND_HALF_UP)
+                net_difference = theoretical
+                legacy_estimate = (
+                    (diff * historical_units).quantize(MONEY, rounding=ROUND_HALF_UP)
+                    if historical_units is not None
+                    else None
+                )
+        evidence_age_days = (detection_date - latest_date).days if latest_date is not None else None
         future_evidence = evidence_age_days is not None and evidence_age_days < 0
         stale = evidence_age_days is None or evidence_age_days > max_stale_days
-        sales_complete = sales is not None and sales.coverage_status == "complete"
-        standard_confirmed = (
-            matched_standard.source != "product_management_default_unconfirmed"
-            and matched_standard.historical_applicability == "historical_confirmed"
-        )
         evidence_status = (
             "STALE"
             if stale
             else "FUTURE_EVIDENCE"
             if future_evidence
-            else "OVERCHARGE_CANDIDATE"
-            if sales_complete and standard_confirmed and actual.fee_scope_status == "verified_wfs"
             else "REVIEW_REQUIRED"
+            if actual.fee_scope_status != "verified_wfs"
+            else "NO_OVERCHARGE"
+            if is_normal
+            else "OVERCHARGE_CANDIDATE"
         )
-
-        candidates.append(
+        target = normal_evidence if is_normal else candidates
+        target.append(
             WfsAnomalyCandidate(
                 source_account_ref=actual.source_account_ref,
                 store_id=actual.store_id,
                 msku=actual.msku,
-                actual_unit_fee=actual.unit_fee,
-                standard_unit_fee=matched_standard.unit_fee,
+                actual_unit_fee=actual_unit,
+                standard_unit_fee=standard_unit,
                 unit_overcharge=diff,
-                sample_units=actual.sample_units,
-                sample_orders=actual.fee_orders,
-                mode_count=actual.mode_count,
+                sample_units=sample_units,
+                sample_orders=sample_orders,
+                mode_count=mode_count,
                 estimated_sample_overcharge=theoretical,
                 historical_units=historical_units,
                 sales_start_date=sales.sales_start_date if sales is not None else None,
@@ -207,11 +291,15 @@ def detect_wfs_anomalies(
                 legacy_estimated_overcharge=legacy_estimate,
                 theoretical_overcharge=theoretical,
                 net_sample_difference=net_difference,
-                latest_settlement_date=actual.latest_settlement_date,
+                latest_settlement_date=latest_date,
                 evidence_status=evidence_status,
                 case_eligible=evidence_status == "OVERCHARGE_CANDIDATE",
                 standard_source=matched_standard.source,
-                rule_version=matched_standard.rule_version,
+                rule_version=(
+                    f"{WFS_LOW_PRICE_RULE_VERSION}:{matched_standard.rule_version}"[:64]
+                    if price_aware
+                    else matched_standard.rule_version
+                ),
                 sales_coverage_status=(sales.coverage_status if sales is not None else "missing"),
                 sales_coverage_reason=(
                     sales.coverage_reason if sales is not None else "sales_evidence_missing"
@@ -233,4 +321,6 @@ def detect_wfs_anomalies(
         insufficient_samples=insufficient_samples,
         normal=normal,
         candidates=tuple(candidates),
+        unresolved_price=unresolved_price,
+        normal_evidence=tuple(normal_evidence),
     )

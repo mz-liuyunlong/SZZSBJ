@@ -659,12 +659,10 @@ class WfsFeeAlertService:
                 text(
                     self._case_select_sql()
                     + f" where {where_sql} "
-                    + " order by case status "
-                    + " when 'archive_pending' then 1 "
-                    + " when 'following' then 2 "
-                    + " when 'pending_confirm' then 3 "
-                    + " when 'recovered' then 4 "
-                    + " else 5 end, estimated_recover_amount desc, updated_at desc "
+                    + " order by coalesce(ops_wfs_fee_anomaly_cases.case_opened_at, "
+                    + "ops_wfs_fee_anomaly_cases.first_alert_at) desc nulls last, "
+                    + "ops_wfs_fee_anomaly_cases.created_at desc, "
+                    + "ops_wfs_fee_anomaly_cases.id desc "
                     + " limit :limit offset :offset"
                 ),
                 params,
@@ -1117,11 +1115,25 @@ class WfsFeeAlertService:
             affected_sales_end_date,
           case when latest_evidence.detected_at is null then affected_units_source
             else 'mart_daily_sales_item_day_lifetime' end affected_units_source,
-          coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
-            estimated_recover_amount,
+          case when latest_evidence.detected_at is not null
+            and latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
+            then coalesce(latest_evidence.legacy_estimated_overcharge,
+                          latest_evidence.theoretical_overcharge)
+            else coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
+          end estimated_recover_amount,
+          case when latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
+            then case when latest_evidence.legacy_estimated_overcharge is null
+              then 'verified_order_sample_overcharge'
+              else 'modal_fee_diff_x_lifetime_sales' end
+            else ops_wfs_fee_anomaly_cases.estimate_formula
+          end estimate_formula,
           greatest(
-            coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
-              - recovered_amount,
+            (case when latest_evidence.detected_at is not null
+              and latest_evidence.rule_version like 'walmart_wfs_low_price_v1:%'
+              then coalesce(latest_evidence.legacy_estimated_overcharge,
+                            latest_evidence.theoretical_overcharge)
+              else coalesce(latest_evidence.legacy_estimated_overcharge, estimated_recover_amount)
+            end) - recovered_amount,
             0
           ) pending_recover_amount,
           coalesce(latest_evidence.sample_units, valid_sample_units) valid_sample_units,
@@ -1158,6 +1170,7 @@ class WfsFeeAlertService:
           latest_evidence.fee_scope_status,
           case when latest_evidence.evidence_status is null then null
             else latest_evidence.evidence_status = 'OVERCHARGE_CANDIDATE'
+              and latest_evidence.fee_scope_status = 'verified_wfs'
           end automatic_case_eligible,
           claim_amount,
           recovered_amount,
@@ -1240,6 +1253,8 @@ class WfsFeeAlertService:
             and e.store_id = ops_wfs_fee_anomaly_cases.store_id
             and e.item_id = ops_wfs_fee_anomaly_cases.item_id
             and e.msku = ops_wfs_fee_anomaly_cases.msku
+            and e.evidence_status <> 'NO_OVERCHARGE'
+            and not e.is_backtest
           order by e.detected_at desc, e.created_at desc
           limit 1
         ) latest_evidence on true

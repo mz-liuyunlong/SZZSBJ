@@ -1,4 +1,4 @@
-"""迁移 0116（成本格录入、复审指纹）：与 ORM 一致、回滚保护。
+"""迁移 0118（成本格录入、复审指纹）：与 ORM 一致、回滚保护。
 
 一次性 PostgreSQL 库；需要 DOMESTIC_CHAIN_DB_TESTS=1（CI 的 Domestic chain job 显式列入本文件）。
 """
@@ -17,8 +17,8 @@ from tests.db.domestic_postgresql_support import admin_url, create_database, dro
 from tests.db.test_domestic_chain_postgresql import _alembic, _version
 from tests.modules.pmc_domestic.test_packing_fee_migration import table_structure
 
-BEFORE = "20261209_0115_settlement_recalc_governance"
-REVISION = "20261211_0116_order_review_cost_cell_entry"
+BEFORE = "20261211_0117_woo_auto_publish"
+REVISION = "20261211_0118_order_review_cost_cell_entry"
 ENTRIES = "manual_settlement_cost_entries"
 REVIEW = "mart_settlement_order_review"
 TABLES = (ENTRIES, REVIEW)

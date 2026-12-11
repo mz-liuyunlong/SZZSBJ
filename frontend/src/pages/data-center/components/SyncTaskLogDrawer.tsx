@@ -348,9 +348,9 @@ function SyncTaskLogDrawer({
     const today = dayjs().format("YYYY-MM-DD");
     const todayLogs = taskLogs.filter((log) => dayjs(log.runAt).format("YYYY-MM-DD") === today);
     const successLogs = taskLogs.filter((log) => log.status === "成功");
-    const failedLogs = taskLogs.filter((log) => log.status === "失败");
+    const failedLogs = taskLogs.filter((log) => ["失败", "部分成功", "超时"].includes(log.status));
     const autoFailedLogs = taskLogs.filter(
-      (log) => log.triggerType === "自动" && log.status === "失败",
+      (log) => log.triggerType === "自动" && ["失败", "部分成功", "超时"].includes(log.status),
     );
     const manualOrRetrySuccess = taskLogs.some(
       (log) =>
@@ -360,7 +360,7 @@ function SyncTaskLogDrawer({
     return {
       total: todayTotals?.runs ?? todayLogs.length,
       success: todayTotals?.success ?? todayLogs.filter((log) => log.status === "成功").length,
-      failed: todayTotals?.failed ?? todayLogs.filter((log) => log.status === "失败").length,
+      failed: todayTotals?.failed ?? todayLogs.filter((log) => ["失败", "部分成功", "超时"].includes(log.status)).length,
       autoFailed: autoFailedLogs.length,
       latestSuccess: successLogs[0],
       latestFailed: failedLogs[0],

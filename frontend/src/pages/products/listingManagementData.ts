@@ -124,6 +124,7 @@ export const listingLifecycleOptions = [
   { label: "上升期", value: "上升期" },
   { label: "稳定期", value: "稳定期" },
   { label: "下滑期", value: "下滑期" },
+  { label: "滞销期", value: "滞销期" },
   { label: "断货期", value: "断货期" },
   { label: "修复期", value: "修复期" },
 ] as const;

@@ -150,8 +150,19 @@ def build_wfs_case_insert(
         ),
         affected_sales_start_date=candidate.sales_start_date,
         affected_sales_end_date=candidate.sales_end_date,
-        estimated_recover_amount=candidate.legacy_estimated_overcharge or Decimal("0"),
-        estimate_formula="modal_fee_diff_x_lifetime_sales",
+        estimated_recover_amount=(
+            candidate.legacy_estimated_overcharge
+            if candidate.legacy_estimated_overcharge is not None
+            else candidate.theoretical_overcharge
+            if candidate.rule_version.startswith("walmart_wfs_low_price_v1:")
+            else Decimal("0")
+        ),
+        estimate_formula=(
+            "verified_order_sample_overcharge"
+            if candidate.rule_version.startswith("walmart_wfs_low_price_v1:")
+            and candidate.legacy_estimated_overcharge is None
+            else "modal_fee_diff_x_lifetime_sales"
+        ),
         estimate_calculated_at=now,
         valid_sample_units=candidate.sample_units,
         valid_fee_orders=candidate.sample_orders,

@@ -1,0 +1,11 @@
+# Listing V3 publication adapter — local review only
+
+Base: 15a382bc09897832a8d4a7e3ad99e9337b10983d. Reuses the existing Listing evaluation run, snapshot, and lifecycle history. The user-approved V3 business rules drive stage/grade decisions; this adapter does not activate the production scheduler.
+
+- Stage and grade are planned together; E is restricted to verified slow-turnover stage. A non-rated stage clears current grade while the snapshot retains the old grade. A grade incompatible with a newly verified stage is cleared if financial evidence cannot supply a new grade.
+- Diagnostic captures exact account/store/Item/MSKU, cutoff, rule version, old stage/grade, candidate, derived evidence digest, and reasons. Before writing, the adapter locks snapshot and Listing, rereads the V3 inputs, compares the derived evidence digest and scope, and rejects equal/newer grade or lifecycle publication. Existing financial validation is unchanged. The caller owns the transaction; no internal commit. V2 publisher skips V3 status records.
+- Unconfirmed WFS/FBM split: shadow estimates remain visible but do not authorize stage transitions or E/D slow-turnover publication. This deliberately conservative guard currently blocks even historical inferred dates; refine only after source/coverage policy is approved. Mixed-profit, startup long-stockout and receipt provenance remain owner/data gates from phase 2.
+- Local-only ORM guard: isolated local PostgreSQL DB named `listing_evaluation_test_*`; not the real DB. No route, Celery task or production flag added. No migration applied. No claim that SQL execution, audit schema compatibility, permission gate, concurrency or full project CI has passed; PostgreSQL integration testing is outstanding.
+- No clearance/approval workflow or frontend adaptation yet. No modifications to Daily Sales, SEM/SP, other modules or production.
+
+Data-source decision: existing Daily Sales MART and WFS daily fact; no additional upstream or legacy access. Snapshot digest covers the shadow result (including effective day series and aggregated financial result), not a raw-row financial hash; a production-ready publisher must strengthen financial row-level evidence and transaction/fencing tests. Test-only startup date parameter requires trusted real receipt evidence before actual activation.

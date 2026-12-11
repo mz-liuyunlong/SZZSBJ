@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.config import get_settings
+from app.core.config import AppEnvironment, get_settings
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
@@ -337,3 +338,72 @@ def update_evaluation_followup(
         data=ListingFollowUpItem.model_validate(task),
         meta={"source": "published_grade_followups"},
     )
+
+
+class ListingEvaluationPreviewRead(BaseModel):
+    """V3 candidate and blockers, never the authoritative published grade."""
+
+    listing_id: UUID
+    rule_version: int
+    cutoff_la: date
+    scheduled_at: datetime
+    current_stage: str | None
+    current_grade: str | None
+    candidate_stage: str | None
+    candidate_grade: str | None
+    grade_on_stage: str | None
+    proposed_stage: str | None
+    proposed_grade: str | None
+    grade_action: Literal["publish", "clear", "keep", "workflow_pending"]
+    stage_reason: str
+    grade_reason: str
+    weighted_daily_qty: Decimal | None
+    short_valid: int
+    medium_valid: int
+    short_profit: Decimal | None
+    medium_profit: Decimal | None
+    weighted_margin: Decimal | None
+    startup_valid_days: int | None
+    repair_valid_days: int | None
+    consecutive_low_stock_days: int
+    inferred_stock_days: int
+    workflow_event: str | None
+    workflow_stage: str | None
+    workflow_action: str
+    workflow_reason: str | None
+    blockers: list[str]
+    publication_allowed: Literal[False] = False
+
+
+@router.get(
+    "/evaluation-candidate-preview",
+    response_model=SuccessEnvelope[ListingEvaluationPreviewRead, dict[str, str]],
+    responses={
+        403: {"model": ErrorEnvelope},
+        404: {"model": ErrorEnvelope},
+        503: {"model": ErrorEnvelope},
+    },
+    dependencies=[view],
+)
+def get_evaluation_candidate_preview(
+    request: Request, session: DB, account_refs: scope, listing_id: UUID
+):
+    """Local-only, permission-scoped read. Pin the same cycle as task center."""
+    from app.modules.listing_rule_config.calculation_cycle import resolve_listing_cycle
+    from app.modules.listing_rule_config.evaluation_cycle import inspect_listing
+
+    settings = get_settings()
+    if settings.app_env != AppEnvironment.LOCAL or not settings.listing_evaluation_preview_enabled:
+        raise ApiError(
+            code="LISTING_V3_PREVIEW_DISABLED", status_code=503, message="V3本地只读试算尚未启用"
+        )
+    try:
+        cycle = resolve_listing_cycle(session, now=datetime.now(UTC), scheduled=False)
+    except RuntimeError as exc:
+        raise ApiError(
+            code="LISTING_V3_CYCLE_UNAVAILABLE", status_code=503, message="当前规则计算周期尚未就绪"
+        ) from exc
+    data = ListingEvaluationPreviewRead.model_validate(
+        inspect_listing(session, listing_id=listing_id, account_refs=account_refs, cycle=cycle)
+    )
+    return success_response(request, data=data, meta={"source": "v3_local_read_only_diagnostic"})

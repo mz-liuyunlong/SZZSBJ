@@ -10,8 +10,8 @@
 降级：有 replaces_entry_id 非空（已有替换记录）或 review_hash 已写的行就拒绝——删了就查不到
 录入替换关系、复审判断回到全标。只删本迁移加的列和索引。
 
-Revision ID: 20261211_0116_order_review_cost_cell_entry
-Revises: 20261209_0115_settlement_recalc_governance
+Revision ID: 20261211_0118_order_review_cost_cell_entry
+Revises: 20261211_0117_woo_auto_publish
 """
 
 from collections.abc import Sequence
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "20261211_0116_order_review_cost_cell_entry"
-down_revision: str | Sequence[str] | None = "20261209_0115_settlement_recalc_governance"
+revision: str = "20261211_0118_order_review_cost_cell_entry"
+down_revision: str | Sequence[str] | None = "20261211_0117_woo_auto_publish"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -54,7 +54,7 @@ def downgrade() -> None:
     if hashed:
         raise RuntimeError(
             f"ROLLBACK BLOCKED: {REVIEW} has {hashed} rows with review_hash; the old code "
-            "would flag every reviewed row again. Keep 0116 and fix forward"
+            "would flag every reviewed row again. Keep 0118 and fix forward"
         )
     op.drop_column(REVIEW, "review_hash")
     op.drop_index(REPLACES_INDEX, table_name=ENTRIES)

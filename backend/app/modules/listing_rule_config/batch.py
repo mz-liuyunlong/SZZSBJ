@@ -43,6 +43,8 @@ class ListingEvaluationBatchService:
             raise ValueError("batch_size must be between 1 and 200")
 
         def ensure_run_identity(candidate):
+            if candidate.batch_checkpoint is not None:
+                raise ValueError("LISTING_BATCH_LEGACY_RETRY_BLOCKED")
             if candidate.cutoff_date_la != cutoff_date_la or (
                 expected_rule_version is not None
                 and candidate.rule_version != expected_rule_version

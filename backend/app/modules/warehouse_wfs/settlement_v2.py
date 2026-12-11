@@ -61,6 +61,7 @@ class WfsV2Result:
             or self.multiple_sales_count
             or self.credit_review_count
             or self.boundary_review_count
+            or self.order_reviews
         )
 
 
@@ -119,6 +120,7 @@ def normalize_v2_collection(
     seen: set[str] = set()
 
     boundary_fee_keys: set[tuple[str, str, str]] = set()
+    fulfilment_review_keys: set[tuple[str, str, str]] = set()
     if prior_rows and (prior_window_start is None or prior_window_start >= window_start):
         raise WfsV2CollectionError("WFS_V2_PRIOR_SCOPE_INVALID")
     for row, is_prior in [(r, False) for r in rows] + [(r, True) for r in prior_rows or []]:
@@ -150,7 +152,20 @@ def normalize_v2_collection(
             raise WfsV2CollectionError("WFS_V2_UNKNOWN_TRANSACTION")
         fulfilment = _identity(row.get("fulfilmentType"))
         if fee != 0 and fulfilment != "平台发货":
-            raise WfsV2CollectionError("WFS_V2_FULFILMENT_UNVERIFIED")
+            sku = _identity(row.get("msku"))
+            order = _identity(row.get("platformOrderNo"))
+            if not sku or not order:
+                raise WfsV2CollectionError("WFS_V2_ORDER_IDENTITY_REQUIRED")
+            if txn != "其他":
+                raise WfsV2CollectionError("WFS_V2_UNEXPECTED_FEE_TRANSACTION")
+
+            key = (expected_store_id, order, sku)
+            fulfilment_review_keys.add(key)
+            if is_prior:
+                boundary_fee_keys.add(key)
+            else:
+                fees[key].append((uid, fee, settled))
+            continue
         if fulfilment != "平台发货" or (txn != "销售" and fee == 0):
             continue
 
@@ -184,7 +199,9 @@ def normalize_v2_collection(
     for key, fee_rows in sorted(fees.items()):
         sale_rows = sales.get(key, [])
         reason = None
-        if key in boundary_fee_keys:
+        if key in fulfilment_review_keys:
+            reason = "fulfilment_unverified"
+        elif key in boundary_fee_keys:
             boundary_review += 1
             reason = "boundary_fee"
         elif any(amount > 0 for _, amount, _ in fee_rows):

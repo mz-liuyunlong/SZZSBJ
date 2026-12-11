@@ -237,9 +237,11 @@ function WfsFeeAlertDetailModal({
         </div>
 
         <Descriptions size="small" bordered column={3}>
-          <Descriptions.Item label="已收WFS费用">{formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
-          <Descriptions.Item label="应收WFS费用">{formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
-          <Descriptions.Item label="多收金额">{formatWfsMoney(row.overFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="单件应收费用">{formatWfsMoney(row.unitStandard, currency)}</Descriptions.Item>
+          <Descriptions.Item label="单件实收费用">{formatWfsMoney(row.unitCharged, currency)}</Descriptions.Item>
+          <Descriptions.Item label="已收WFS费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="应收WFS费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="预计追回">{formatWfsMoney(row.overFee, currency)}{row.sampleRecoveryEstimate ? "（有效结算样本）" : ""}</Descriptions.Item>
           <Descriptions.Item label="单件多收">{formatWfsMoney(row.unitOverFee, currency)}</Descriptions.Item>
           <Descriptions.Item label="已追回金额">{formatWfsMoney(row.recoveredAmount, currency)}</Descriptions.Item>
           <Descriptions.Item label="待追回金额">{formatWfsMoney(getPendingWfsAmount(row), currency)}</Descriptions.Item>
@@ -256,8 +258,6 @@ function WfsFeeAlertDetailModal({
           </Descriptions.Item>
           <Descriptions.Item label="最新有效结算">{row.latestSettlementDate ?? "—"}</Descriptions.Item>
           <Descriptions.Item label="标准费用来源">{row.standardFeeSource ?? "—"}</Descriptions.Item>
-          <Descriptions.Item label="检测状态">{row.detectionStatus ?? "历史案件"}</Descriptions.Item>
-          <Descriptions.Item label="数据时效">{row.freshnessStatus ?? "未知"}</Descriptions.Item>
           <Descriptions.Item label="检测时间">{row.detectedAt ?? "—"}</Descriptions.Item>
           <Descriptions.Item label="销量覆盖状态">{row.salesCoverageStatus ?? "unknown"}</Descriptions.Item>
           <Descriptions.Item label="销量覆盖区间">
@@ -267,13 +267,6 @@ function WfsFeeAlertDetailModal({
           </Descriptions.Item>
           <Descriptions.Item label="销量覆盖说明">{row.salesCoverageReason ?? "unproven"}</Descriptions.Item>
           <Descriptions.Item label="WFS范围证据">{row.feeScopeStatus ?? "unverified"}</Descriptions.Item>
-          <Descriptions.Item label="自动立案资格">
-            {row.automaticCaseEligible == null
-              ? "历史案件未记录"
-              : row.automaticCaseEligible
-                ? "可自动立案"
-                : "仅人工复核"}
-          </Descriptions.Item>
           <Descriptions.Item label="异常原因">{row.reason}</Descriptions.Item>
           <Descriptions.Item label="发现时间">{row.discoveredAt}</Descriptions.Item>
           <Descriptions.Item label="Case编号">{row.caseNo || "未开Case"}</Descriptions.Item>

@@ -28,7 +28,15 @@ test("four rule groups and protected settings render without database requests",
   await expect(drawer.getByText("默认每天北京时间22:30；保存后在下一次配置时间点生效。", { exact: false })).toBeVisible();
   await drawer.getByRole("tab", { name: "生命周期" }).click();
   await expect(drawer.getByText("上升期增长幅度", { exact: false })).toBeVisible();
-  await expect(drawer.getByText("稳定期允许波动", { exact: false })).toBeVisible();
+  await expect(drawer.getByText("启动期有效经营天数", { exact: false })).toBeVisible();
+  await expect(drawer.getByText("加权日均销量阈值（件/天）", { exact: false })).toBeVisible();
+  await expect(drawer.getByText("稳定期允许波动", { exact: false })).toHaveCount(0);
+  await expect(drawer.getByRole("tab", { name: "V3规则", exact: true })).toHaveCount(0);
+
+  await drawer.getByRole("tab", { name: "等级评级" }).click();
+  await expect(drawer.getByText("滞销期等级", { exact: true })).toBeVisible();
+  await expect(drawer.getByText("D级：毛利润为负", { exact: true })).toBeVisible();
+  await expect(drawer.getByText("E级：毛利润非负", { exact: true })).toBeVisible();
 
   await drawer.getByRole("tab", { name: "库存与修复" }).click();
   await expect(drawer.getByText("WFS低库存阈值（件）")).toBeVisible();

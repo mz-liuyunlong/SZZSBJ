@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -38,6 +39,9 @@ from app.modules.listing_rule_config.models import (
     ListingGradeRuleVersion,
 )
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
+
+if TYPE_CHECKING:
+    from app.modules.listing_rule_config.evaluation_engine import EvaluationResult
 
 logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
@@ -239,6 +243,26 @@ class ListingEvaluationPreviewService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self._ad_totals = {}
+
+    def evaluate_v3_shadow(
+        self,
+        *,
+        listing_id: UUID,
+        account_refs: frozenset[str],
+        cutoff: date,
+        rule_version: int,
+        verified_startup_start: date | None = None,
+    ) -> EvaluationResult:
+        """Explicit local comparison only; the V2 preview/publisher remains unchanged."""
+        from app.modules.listing_rule_config.evaluation_engine import ListingEvaluationEngine
+
+        return ListingEvaluationEngine(self.session).evaluate(
+            listing_id=listing_id,
+            account_refs=account_refs,
+            cutoff=cutoff,
+            rule_version=rule_version,
+            verified_startup_start=verified_startup_start,
+        )
 
     def _saved_lifecycle(self, listing: ListingManagementCurrentMart) -> SavedExplanation | None:
         identity = {

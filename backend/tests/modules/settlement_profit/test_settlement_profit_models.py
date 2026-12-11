@@ -18,9 +18,9 @@ MIGRATION = BACKEND_ROOT / "alembic" / "versions" / f"{REVISION}.py"
 ORDER_REVIEW_MIGRATION = (
     BACKEND_ROOT / "alembic" / "versions" / "20261127_0101_finance_order_review_permissions.py"
 )
-# PR-B（迁移 0116）：录成本表加两个索引（查录入历史、被替换的录入）
+# PR-B（迁移 0118）：录成本表加两个索引（查录入历史、被替换的录入）
 COST_CELL_MIGRATION = (
-    BACKEND_ROOT / "alembic" / "versions" / "20261211_0116_order_review_cost_cell_entry.py"
+    BACKEND_ROOT / "alembic" / "versions" / "20261211_0118_order_review_cost_cell_entry.py"
 )
 
 # PRP §6.2 的 18 张表与各自的业务键

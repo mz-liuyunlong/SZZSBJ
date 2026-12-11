@@ -102,7 +102,7 @@ describe("WfsFeeAlertDetailModal authorization controls", () => {
 });
 
 describe("WfsFeeAlertDetailModal fee evidence", () => {
-  it("shows order-count evidence, amount breakdown and freshness separately", () => {
+  it("shows financial evidence without internal detection labels", () => {
     render(
       <WfsFeeAlertDetailModal
         row={{
@@ -140,12 +140,12 @@ describe("WfsFeeAlertDetailModal fee evidence", () => {
     expect(screen.getByText("32")).toBeInTheDocument();
     expect(screen.getByText("$15.20")).toBeInTheDocument();
     expect(screen.getByText("$0.99")).toBeInTheDocument();
-    expect(screen.getByText("STALE")).toBeInTheDocument();
-    expect(screen.getByText("stale")).toBeInTheDocument();
+    expect(screen.queryByText("STALE")).not.toBeInTheDocument();
+    expect(screen.queryByText("stale")).not.toBeInTheDocument();
     expect(screen.getByText("complete")).toBeInTheDocument();
     expect(screen.getByText("2026-07-03 ～ 2026-10-17")).toBeInTheDocument();
     expect(screen.getByText("verified_wfs")).toBeInTheDocument();
-    expect(screen.getByText("仅人工复核")).toBeInTheDocument();
+    expect(screen.queryByText("仅人工复核")).not.toBeInTheDocument();
   });
 });
 
