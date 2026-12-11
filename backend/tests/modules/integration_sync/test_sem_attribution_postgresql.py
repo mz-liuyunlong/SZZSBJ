@@ -622,3 +622,192 @@ def test_sem_only_profit_delta_preserves_other_costs_and_null_profit() -> None:
     assert values["gross_profit_amount"] is None
     assert values["gross_margin"] is None
     assert values["roi"] is None
+
+
+@pytest.mark.skipif(
+    os.getenv("WALMART_ORDER_IDENTITY_DB_TESTS") != "1",
+    reason="CI-only isolated PostgreSQL integration test",
+)
+def test_sem_publication_real_postgresql_preserves_costs_and_rolls_back() -> None:
+    from sqlalchemy.orm import Session
+
+    from app.modules.integration_sync.data_pages_mart_invariants import (
+        DAILY_TABLE,
+        DataPagesMartInvariantError,
+        snapshot_automatic_marts,
+    )
+    from app.modules.integration_sync.data_pages_sem_publish import DAILY_CHANGES, ORDER_CHANGES
+    from app.modules.integration_sync.data_pages_sem_source import refresh_official_sem_day
+
+    url = get_test_database_url(Settings())
+    parsed = urlparse(
+        url.render_as_string(hide_password=False).replace("postgresql+psycopg", "postgresql")
+    )
+    assert parsed.hostname in {"127.0.0.1", "localhost"}
+    assert parsed.path == "/walmart_order_identity_test"
+    engine = create_engine(url, hide_parameters=True)
+    day = date(2026, 12, 14)
+    account = "primary"
+    now = datetime(2026, 12, 17)
+    try:
+        with engine.connect() as connection, connection.begin():
+            for name in (
+                "mart_daily_sales_item_day",
+                "mart_order_profit_sku_day",
+                "biz_finance_unallocated_sem_lines",
+                "biz_finance_sample_disputes",
+            ):
+                connection.exec_driver_sql(
+                    f"create temporary table {name} (like public.{name} including all)"
+                )
+            for name in (
+                "dim_walmart_listings",
+                "fact_walmart_ad_item_sp_daily",
+                "fact_walmart_sales_item_daily",
+                "fact_walmart_sample_order_items",
+                "fact_walmart_listing_inventory_daily",
+                "fact_walmart_wfs_fee_actual",
+                "after_sales_refund_items",
+            ):
+                connection.exec_driver_sql(
+                    f"create temporary table {name} as select * from public.{name} where false"
+                )
+            connection.exec_driver_sql(
+                "create temporary table ods_walmart_sem_report_requests "
+                "(source_account_ref text,store_id text,request_id text,status text,"
+                "row_count int,csv_sha256 text,data_start_date date,data_end_date date,"
+                "requested_at timestamptz,finished_at timestamptz)"
+            )
+            connection.exec_driver_sql(
+                "create temporary table ods_walmart_sem_performance_daily "
+                "(id text,source_account_ref text,store_id text,report_date date,"
+                "item_id text,campaign_id text,row_hash text,ad_spend numeric,"
+                "report_request_id text,missing_since timestamptz)"
+            )
+            connection.exec_driver_sql(
+                "insert into dim_walmart_listings "
+                "(source_account_ref,store_id,item_id,msku,local_sku,platform_code) values "
+                "('primary','SEM_TEST','1','M1','SEM_TEST_SKU1','walmart'),"
+                "('primary','SEM_TEST','2','M2','SEM_TEST_SKU2','walmart'),"
+                "('primary','SEM_TEST','3','M3','SEM_TEST_SKU3','walmart'),"
+                "('primary','SEM_TEST','4','M4','SEM_TEST_SKU4','walmart')"
+            )
+            connection.exec_driver_sql(
+                "insert into ods_walmart_sem_report_requests values "
+                "('primary','SEM_TEST','r1','downloaded',4,'sha','2026-12-14','2026-12-14',"
+                "'2026-12-17 00:00+00','2026-12-17 01:00+00')"
+            )
+            connection.exec_driver_sql(
+                "insert into ods_walmart_sem_performance_daily values "
+                "('1','primary','SEM_TEST','2026-12-14','1','c1','h1',8,'r1',null),"
+                "('2','primary','SEM_TEST','2026-12-14','2','c1','h2',6,'r1',null),"
+                "('3','primary','SEM_TEST','2026-12-14','3','c1','h3',2,'r1',null),"
+                "('9','primary','SEM_TEST','2026-12-14','9','c1','h9',4,'r1',null)"
+            )
+            with Session(bind=connection) as session:
+                for item, spend, profit in (
+                    ("1", Decimal("5"), Decimal("20")),
+                    ("2", Decimal("2"), None),
+                ):
+                    session.execute(
+                        DAILY_TABLE.insert().values(
+                            source_account_ref=account,
+                            business_date_la=day,
+                            platform_code="walmart",
+                            store_id="SEM_TEST",
+                            item_id=item,
+                            msku=f"M{item}",
+                            local_sku=f"SEM_TEST_SKU{item}",
+                            sales_qty=1,
+                            sales_amount=100,
+                            gross_sales_qty=1,
+                            gross_sales_amount=100,
+                            order_count=1,
+                            gross_order_count=1,
+                            return_qty=0,
+                            refund_amount=0,
+                            commission_fee_amount=15,
+                            ad_spend_amount=10,
+                            sem_ad_spend_amount=spend,
+                            ad_ratio=Decimal("0.15"),
+                            purchase_cost_total_usd=30,
+                            first_leg_cost_total_usd=10,
+                            wfs_fee_total_amount=15,
+                            storage_fee_total_amount=5,
+                            gross_profit_amount=profit,
+                            cost_status="complete" if profit is not None else "partial",
+                            calc_version="fixture",
+                            calculated_at=now,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                runner = DataPagesRealSyncRunner(
+                    session=session,
+                    client=None,
+                    source_account_ref=account,
+                    business_date=day,
+                    page_size=100,
+                    campaign_type="SP",
+                    max_advertisers=20,
+                )
+                runner._refresh_order_profit_mart()
+                before = snapshot_automatic_marts(session, account, day)
+                assert refresh_official_sem_day(session, account, day, lambda: None) == 3
+                after = snapshot_automatic_marts(session, account, day)
+                daily = {row["item_id"]: row for row in after.daily.rows}
+                orders = {row["local_sku"]: row for row in after.order_profit.rows}
+                assert set(daily) == {"1", "2", "3"}
+                assert daily["1"]["sem_ad_spend_amount"] == Decimal("8")
+                assert daily["1"]["gross_profit_amount"] == Decimal("17")
+                assert daily["2"]["sem_ad_spend_amount"] == Decimal("6")
+                assert daily["2"]["gross_profit_amount"] is None
+                assert daily["3"]["sem_ad_spend_amount"] == Decimal("2")
+                assert daily["3"]["sales_amount"] == 0
+                assert orders["SEM_TEST_SKU1"]["gross_profit_amount"] == Decimal("17")
+                assert orders["SEM_TEST_SKU2"]["gross_profit_amount"] is None
+                assert orders["SEM_TEST_SKU3"]["sem_ad_spend_amount"] == Decimal("2")
+                for row in before.daily.rows:
+                    assert {k: v for k, v in row.items() if k not in DAILY_CHANGES} == {
+                        k: v for k, v in daily[row["item_id"]].items() if k not in DAILY_CHANGES
+                    }
+                for row in before.order_profit.rows:
+                    assert {k: v for k, v in row.items() if k not in ORDER_CHANGES} == {
+                        k: v for k, v in orders[row["local_sku"]].items() if k not in ORDER_CHANGES
+                    }
+                reserve = session.execute(
+                    text(
+                        "select sum(spend_amount_usd) from biz_finance_unallocated_sem_lines "
+                        "where is_current=true"
+                    )
+                ).scalar_one()
+                assert reserve == Decimal("4")
+                assert refresh_official_sem_day(session, account, day, lambda: None) == 0
+                assert snapshot_automatic_marts(session, account, day) == after
+
+                # A missing MART row with real SP expense must not be created
+                # by SEM. The caller's savepoint rolls back the entire attempt.
+                session.execute(
+                    text(
+                        "insert into ods_walmart_sem_performance_daily values "
+                        "('4','primary','SEM_TEST','2026-12-14','4','c1','h4',3,'r1',null)"
+                    )
+                )
+                session.execute(
+                    text(
+                        "insert into fact_walmart_ad_item_sp_daily "
+                        "(source_account_ref,business_date_la,store_id,item_id,msku,"
+                        "ad_spend_amount) "
+                        "values ('primary','2026-12-14','SEM_TEST','4','M4',5)"
+                    )
+                )
+                with (
+                    pytest.raises(
+                        DataPagesMartInvariantError, match="DATA_PAGES_SEM_NEW_ROW_NON_SEM_FACT"
+                    ),
+                    session.begin_nested(),
+                ):
+                    refresh_official_sem_day(session, account, day, lambda: None)
+                assert snapshot_automatic_marts(session, account, day) == after
+    finally:
+        engine.dispose()
