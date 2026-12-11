@@ -164,10 +164,14 @@ export function entryMskuOf(line: Pick<ApiLine, "msku" | "cost_sources">): strin
   return found.size === 1 ? [...found][0] : null;
 }
 
-/** 批量录成本的范围（PR-B：每行按订单录 = 店铺 + MSKU + 客户订单号）；退款行按原订单冲回、不用录 */
+/** 同期卖出又取消：成本段只有「取消退款」，确认无成本，录入也套不上 */
+export const onlyCancelled = (line: Pick<ApiLine, "cost_sources">): boolean =>
+  line.cost_sources.length > 0 && line.cost_sources.every((s) => s.kind === "cancelled_refund");
+
+/** 批量录成本的范围（PR-B：每行按订单录 = 店铺 + MSKU + 客户订单号）；退款行按原订单冲回、取消的行无成本，不用录 */
 export function orderScopesOf(line: ApiLine): { msku: string; platform_order_no: string; label: string }[] {
   const msku = entryMskuOf(line);
-  if (line.line_kind === "refund" || !msku || !line.platform_order_no) return [];
+  if (line.line_kind === "refund" || onlyCancelled(line) || !msku || !line.platform_order_no) return [];
   return [{ msku, platform_order_no: line.platform_order_no, label: `${msku} × 订单 ${line.platform_order_no}` }];
 }
 
@@ -180,6 +184,7 @@ export function cellEditState(line: ApiLine, field: CostField, canEdit: boolean)
   if (!canEdit) return null;
   if (field === "last_leg" && line.fulfillment_type !== "seller") return null;
   if (line.line_kind === "refund") return { reason: "退款行按原订单冲回成本，不用录" };
+  if (onlyCancelled(line)) return { reason: "同期卖出又取消，确认无成本，不用录" };
   if (line.review_status === "first_passed" || line.review_status === "final_passed") return { reason: "已审核的行先退回再改" };
   if (!entryMskuOf(line)) return { reason: line.msku ? "这一行有多个 MSKU，不能在成本格里录" : "这一行没有 MSKU，先补 Listing 映射" };
   if (!line.platform_order_no) return { reason: "这一行没有客户订单号，不能按订单录" };
@@ -287,7 +292,8 @@ const money = (v: string): string | null | undefined => {
  */
 export function parseImportRows(rows: Record<string, unknown>[], storeIdOf: (nameOrId: string) => string | null): ImportRow[] {
   return rows.map((given, index) => {
-    // 表头去掉括号里的说明再对列：「订单号（必填：…）」→「订单号」
+    // 表头去掉括号里的说明再对列：「订单号（必填：…）」→「订单号」。只认 IMPORT_HEADERS 这几列，
+    // 模板外多加的列（如「备注（内部）」截成「备注」）一律忽略
     const raw: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(given)) raw[key === "__rowNum__" ? key : key.replace(/[（(].*$/, "").trim()] = value;
     const store = text(raw["店铺"]);

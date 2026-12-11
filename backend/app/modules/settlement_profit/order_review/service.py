@@ -1214,6 +1214,12 @@ def _line_entry_mskus(line: SettlementOrderLine) -> set[str]:
     return {m for m in (s.get("msku") or fallback for s in sources) if m}
 
 
+def _only_cancelled(line: SettlementOrderLine) -> bool:
+    """同期卖出又取消：成本段只有 cancelled_refund（规则早退，录入永远套不上）。"""
+    kinds = {s.get("kind") for s in line.cost_sources or [] if isinstance(s, dict)}
+    return kinds == {"cancelled_refund"}
+
+
 def _order_scope(line: SettlementOrderLine) -> str:
     return f"{ORDER_SCOPE_PREFIX}{line.platform_order_no}"
 
@@ -1335,6 +1341,12 @@ def set_line_cost(
     ).one_or_none()
     if line is None:
         raise OrderReviewError(404, ERR_NOT_FOUND, "没有这一行（可能已重算出新版本，请刷新）")
+    # 退款行按原订单冲回、同期卖出又取消的行确认无成本：订单录入套不到它们身上，和页面口径一致
+    # 直接拒绝（审核AI P3-1），免得建一条套到原销售行上的录入
+    if line.line_kind == "refund" or _only_cancelled(line):
+        raise OrderReviewError(
+            422, ERR_VALIDATION, "退款 / 取消的行不用录成本，要改请改原订单的销售行"
+        )
     mskus = _line_entry_mskus(line)
     if not mskus:
         raise OrderReviewError(422, ERR_MSKU_MISSING, "这一行没有 MSKU，先补 Listing 映射")

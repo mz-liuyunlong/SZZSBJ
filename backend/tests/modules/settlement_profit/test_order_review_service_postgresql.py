@@ -1549,6 +1549,14 @@ def test_cell_cost_locked_after_review_until_reverted(session: Session) -> None:
     with pytest.raises(service.OrderReviewError) as last_leg:
         set_cost(session, "last_leg", "1", "cell-2")
     assert last_leg.value.status_code == 422
+    # 审核AI P3-1：退款行不能在成本格里录（订单录入套不到退款行上）
+    session.execute(
+        text("UPDATE fact_settlement_order_lines SET line_kind = 'refund' WHERE is_current")
+    )
+    session.expire_all()
+    with pytest.raises(service.OrderReviewError) as refund:
+        set_cost(session, "purchase", "5", "cell-3")
+    assert (refund.value.status_code, refund.value.code) == (422, service.ERR_VALIDATION)
 
 
 def test_review_blocked_while_cost_is_zero(session: Session) -> None:

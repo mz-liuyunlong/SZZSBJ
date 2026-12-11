@@ -256,6 +256,8 @@ describe("PR-B：按订单录、成本格", () => {
     expect(cellEditState({ ...base, review_status: "final_passed" } as ApiLine, "head", true)).toEqual({ reason: "已审核的行先退回再改" });
     expect(cellEditState({ ...base, line_kind: "refund" } as ApiLine, "head", true)?.reason).toContain("退款行");
     expect(cellEditState(withSources([], { msku: null }), "head", true)?.reason).toContain("先补 Listing 映射");
+    expect(cellEditState(withSources([{ kind: "cancelled_refund" }]), "head", true)?.reason).toContain("同期卖出又取消");
+    expect(orderScopesOf(withSources([{ kind: "cancelled_refund" }]))).toEqual([]);
     for (const status of ["pending", "auto", "rejected"] as const) expect(cellEditState({ ...base, review_status: status } as ApiLine, "purchase", true)).toEqual({});
   });
 

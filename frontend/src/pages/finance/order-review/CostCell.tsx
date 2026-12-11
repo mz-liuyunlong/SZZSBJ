@@ -10,7 +10,8 @@ import { useRef, useState, type ReactNode } from "react";
 import { COST_FIELD_KEY, COST_FIELD_TEXT, errorText, putLineCost, type ApiLine, type CostField } from "./orderReviewApi";
 import { cellEditState, cellPrefill, localTime, queuedText, requestKeyFor, type RequestKeySlot } from "./orderReviewView";
 
-const amountText = (value: string | null | undefined) => (value == null ? "空" : Number(value).toFixed(2));
+// 和录入、格子同样四位小数（审核AI P3-2：两位会把 4.7025 显示成 4.70）
+const amountText = (value: string | null | undefined) => (value == null ? "空" : Number(value).toFixed(4));
 
 /** 「录」标记的悬停内容：谁、什么时候、这次改的哪一项、原来是多少 */
 function entryTitle(line: ApiLine): ReactNode {
