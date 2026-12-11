@@ -20,15 +20,16 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.celery_app import celery_app
 from app.db.session import get_session_factory
-from app.modules.settlement_profit.models import RECALC_CONTROL_KEY, OpsSettlementRecalcControl
 from app.modules.settlement_profit.order_review.calc import (
     OrderReviewCalculator,
     periods_for_recalc,
+)
+from app.modules.settlement_profit.order_review.recalc_control import (
+    is_paused as recalc_paused,  # PR-B §13：暂停判断只留 recalc_control 一处，这里沿用旧名
 )
 from app.modules.settlement_profit.order_review.recalc_lock import drain_lock
 from app.modules.settlement_profit.order_review.recalc_queue import (
@@ -102,16 +103,6 @@ def enqueue_changed_bill_periods(
         if pair[1] in wanted
     ]
     return enqueue(session, source_account_ref=SOURCE_REF, pairs=pairs, reason=reason)
-
-
-def recalc_paused(session: Session) -> bool:
-    """自动重算是否暂停（迁移 0115 种子 paused = true）；没有控制行按未暂停处理。"""
-    paused = session.scalar(
-        select(OpsSettlementRecalcControl.paused).where(
-            OpsSettlementRecalcControl.control_key == RECALC_CONTROL_KEY
-        )
-    )
-    return bool(paused)
 
 
 def drain_queue(

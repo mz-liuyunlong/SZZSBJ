@@ -80,8 +80,9 @@ PAGE_KEYS = [
     "owner", "kind", "fulfillment", "qty", "orderTime", "posted", "types", "sales", "refund",
     "promotion", "commission", "returnFee", "tax", "wfsFee", "mcfFee", "settlement", "purchase",
     "head", "lastLeg", "sourceKind", "sourceDoc", "costTotal", "costUsd", "fx", "profit",
-    "reasons", "note", "version", "status",
+    "reasons", "costEntry", "note", "version", "status",
 ]  # fmt: skip
+# PR-B 加的「成本录入人 / 时间」（costEntry）页面第 4 轮才加进列设置，默认不勾
 
 
 def test_export_only_the_picked_columns_in_page_order() -> None:

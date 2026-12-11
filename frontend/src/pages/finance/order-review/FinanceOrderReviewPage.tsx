@@ -2,7 +2,7 @@
  * 财务 · 订单审核（结算利润 V3 PR-OR，PRP §7A）：
  * - 粒度：期（= 回款对账的期）× 店铺 × 订单行；只显示已出账单的期，2026-10-01 起。
  * - 审产品成本三项：采购价、头程、尾程（WFS 订单尾程 = 结算单配送费，只展示不入货本）。
- * - 待审原因 9 种；录成本按 MSKU × 发货单（或出库单）；初审 → 终审，退回要原因，同一人不能既初审又终审。
+ * - 录成本（PR-B）：采购价 / 头程 / 尾程格直接改，按订单录；批量 / 导入每行按订单录；初审 → 终审，退回要原因，同一人不能既初审又终审。
  * 全部读写 /api/finance/order-review，没有本地预览数据。
  */
 import { DownloadOutlined, EyeInvisibleOutlined, EyeOutlined, ReloadOutlined, SettingOutlined } from "@ant-design/icons";
@@ -23,10 +23,10 @@ import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import ReportFacetSelect from "@/shared/report-filters";
 import { BatchCostModal, ImportCostDrawer } from "./CostEntryBatch";
-import CostEntryDrawer from "./CostEntryDrawer";
+import CostCell from "./CostCell";
 import RecalcControl from "./RecalcControl";
 import {
-  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PAGE_SIZE_OPTIONS, PERMISSIONS, REASON_TEXT,
+  BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PAGE_SIZE_OPTIONS, PERMISSIONS, REASON_FILTER, REASON_TEXT,
   SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, exportLines, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
   useLines, useOrderReviewRefresh, usePeriods, useTransactionTypes,
   type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewDecision, type ReviewStage, type ReviewStatus, type SearchField, type SourceKind,
@@ -39,12 +39,12 @@ import "./order-review.css";
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "按期（= 回款对账的期，一期一个账单日）审每一笔订单行的产品成本：采购价、头程、尾程。收入、佣金、WFS 配送费等从沃尔玛账单带出来只展示，不审。只显示已出账单的期，2026-10-01 起。" },
   { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺；下拉里每个回款日先有一行「回款日（N 家店）」，勾它就选这天全部店铺，下面也可以逐期单独勾。来源类型只写类型（发货单、最近签收……），不写件数，多种用顿号隔开。每页 20 / 50 / 100 / 200 条，默认 200。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 1000 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
-  { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，定位到发货单；发货单明细里的采购价、出库头程、头程费用、税就是货本（单位成本 = 四项之和）。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
-  { title: "自动通过", body: "发货单来源、物流商不是 WFS 承运（按设置里的 WFS 承运商清单）、发货单明细四项齐全（采购价、头程费用大于 0；出库头程可以为 0，非 WFS 物流商的货件领星把头程都记在头程费用里）且之和等于单位成本、币种人民币、商品有负责人 → 自动通过，不用人审。" },
-  { title: "待审原因", body: "WFS 承运货件（确认头程）、自发货（录采购价 / 头程 / 尾程）、固定值、最近签收成本、没有成本来源、发货单明细不完整、商品无负责人、同期卖出又取消。一行可以有多个原因。" },
-  { title: "录成本", body: "点行上的「录成本」：范围 = MSKU × 发货单；自发货订单和流水没覆盖的差额是 MSKU × 平台订单号（一单拆多张出库单也只录一次）。一次录入覆盖范围内所有订单行（含跨期）。自发货尾程按出库单里本 MSKU 的分摊运费预填，找不到就留空待手填。「确认」= 接受领星发货单的值；「修正」= 改值，原因可不填（不填记「人工修正（未填原因）」），系统不回写领星，请同时去领星改。录入后不自动通过，进待审 → 初审 → 终审；撤销录入退回待审。批量审核 20 行以上要二次确认。" },
+  { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，每段成本都取流水：采购价 = 采购成本 ÷ 件数，头程 = (头程成本 + 其他成本) ÷ 件数。「无源单配置-固定值」的流水成本不采用，留空等人工录；最近签收照取流水成本，但要人工审。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
+  { title: "自动通过", body: "每段都是发货单来源、采购价和头程都大于 0、件数都有来源、商品有负责人、没有别的待审原因 → 自动通过，不用人审。人工录过成本的行不自动通过，要初审、终审。" },
+  { title: "待审原因", body: "采购价 / 头程为 0（需补录）、固定值需人工录成本、最近签收成本、没有成本来源、人工录成本待审、自发货（采购价 / 头程 / 尾程）、商品无负责人、同期卖出又取消、退货原订单成本不全。一行可以有多个原因。采购价或头程为 0、没有成本、固定值还没录的行不能审核通过，先录成本。" },
+  { title: "录成本", body: "鼠标移到采购价 / 头程 / 尾程格上出现铅笔，点开填数字，点「确定」保存；一次改一项，其余两项不动（没录过的那几项照用原来的值）。按订单录：同一订单同一 MSKU 的行（含跨期）一起生效。待审、自动通过、退回的行都能直接改；初审、终审通过的行先退回再改；尾程只有自发货行能录。不用填原因，改了又改直接改，系统不回写领星。保存后格子马上显示新值和「录」标记，鼠标停在「录」上看谁、什么时候改的、原来是多少；这一行变成待审，货本合计、利润等后台重算完（通常几十秒）再变，重算完之前这一行不能审核通过。" },
   { title: "审核", body: "初审、终审分开授权；同一人不能既初审又终审；退回要写原因，通过和撤销可以写备注（不写也行），「审核备注」列显示每行最近一次审核的备注，鼠标停留看是谁、什么时候、哪一步。终审通过后要先撤销终审才能改：行上点「撤销终审」/「撤销初审」，也可以勾选后在「批量审核」里撤销。自动通过的行不用审。" },
-  { title: "批量 / 导入录成本", body: "批量：勾选要录的行（可以是不同本地 SKU），点「批量录成本」，弹窗按本地 SKU 分组（没有本地 SKU 的按 MSKU），每组填自己的采购价 / 头程 / 尾程，录到组里每个范围（店铺 × MSKU × 单据）；批量一律整组录（采购价、头程必填，组里有自发货订单再填尾程；只改一项用行上的「录成本」）。导入：点「导入录成本」下载模板，一行一条（店铺、MSKU、单号三选一、金额、原因），上传后先预览，标绿的行才录入，每行各管各的 MSKU，一次最多 500 行；提交后失败的行在表格里改好重新上传再预览提交。两者一律按「修正」处理，原因可不填（不填记「人工修正（未填原因）」），系统不回写领星；录入后进待审，不自动通过。" },
+  { title: "批量 / 导入录成本", body: "批量：勾选要录的行（可以是不同本地 SKU），点「批量录成本」，弹窗按本地 SKU 分组（没有本地 SKU 的按 MSKU），每组填自己的采购价 / 头程 / 尾程，每一单各录一条（店铺 × MSKU × 订单号）；采购价、头程必填，组里有自发货订单再填尾程；只改一项用成本格上的铅笔。导入：点「导入录成本」下载模板，一行一条（店铺、MSKU、订单号必填，客户订单号或采购订单号都行；采购价 / 头程 / 尾程至少填一项；原因可不填），上传后先预览，标绿的行才录入，一次最多 500 行；失败的行在表格里改好重新上传再预览提交。这一单录过的再录会替换掉上次的（只替换这次填了的项）；这一单有已审核的行要先退回。系统不回写领星；录入后进待审，不自动通过。" },
   { title: "两个单号", body: "沃尔玛一个订单两个号：「采购订单号」是沃尔玛 PO 号，固定在最左、不能取消；「客户订单号」是账单（结算明细）上的订单号，默认显示，可在列设置里取消。两列都可以复制，订单号搜索两个号都认。极少数账单行没有客户订单号时，客户订单号列显示的是采购订单号（账单只给了这一个）。" },
   { title: "订单时间", body: "「订单时间」= 领星订单明细里的下单日期（北京时间的日期；按店铺 + 订单号对上，一单多行取最早），「结算时间」是账单交易日期。订单明细由每日销售同步顺带拉回，目前只有 2026-10-18 起的订单，更早的行先是空的，回填后会补上。" },
   { title: "导出", body: "「导出」按当前的筛选、搜索、排序和列设置里选中的列导出全部行（不只当前页），列的顺序和页面一致；「状态」列带初审 / 终审人和时间，「审核备注」列带最近一次审核和备注人。一次最多 5 万行，超过请先缩小筛选。Excel 里订单号、ItemID 按文字保存，金额是数字可以直接求和；时间按北京时间。" },
@@ -88,6 +88,19 @@ function sourceDocCell(line: ApiLine): ReactNode {
   return <span className="fin-or__stack">{parts.map((p) => <Typography.Text key={`${p.kind}|${p.ref}`} copyable={{ text: p.ref }}>{p.ref}</Typography.Text>)}</span>;
 }
 
+/** 自发货尾程格的悬停：出库单号、状态、算没算进去（原来在录成本抽屉里，PR-B 抽屉去掉后挪到这里） */
+function lastLegSource(line: ApiLine): ReactNode {
+  const outbound = line.cost_sources.flatMap((s) => s.outbound_order_nos ?? []);
+  const notes = Array.from(new Set(line.cost_sources.map((s) => s.last_leg_note).filter((x): x is string => !!x)));
+  if (!outbound.length && !notes.length) return undefined;
+  return (
+    <span className="fin-or__stack">
+      {outbound.map((o) => <span key={o.no}>出库单 {o.no}（{o.status ?? "状态未知"}）{o.counted ? "" : "，未计入"}</span>)}
+      {notes.map((note) => <span key={note}>{LAST_LEG_NOTE_TEXT[note] ?? note}</span>)}
+    </span>
+  );
+}
+
 /** 审核备注列：最近一次审核的备注；鼠标停留看哪一步、谁、什么时候 */
 function noteCell(line: ApiLine): ReactNode {
   const last = line.last_action;
@@ -122,7 +135,6 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
   const [columnKeys, setColumnKeys] = useState<string[]>(readOrderReviewColumns);
   const [columnOpen, setColumnOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
-  const [entryLine, setEntryLine] = useState<ApiLine>();
   const [searchText, setSearchText] = useState("");
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchText, setBatchText] = useState("");
@@ -270,9 +282,11 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     wfsFee: { key: "wfsFee", title: "WFS 配送费", width: 100, align: "right", render: (_, r) => <Tooltip title="WFS 订单尾程：只展示，不计入货本"><span>{usd(r.wfs_fulfillment_fee)}</span></Tooltip> },
     mcfFee: { key: "mcfFee", title: "MCF 费", width: 90, align: "right", render: (_, r) => usd(r.mcf_fee) },
     settlement: { key: "settlement", title: "结算净额", width: 100, align: "right", render: (_, r) => usd(r.settlement_amount) },
-    purchase: { key: "purchase", title: "采购价 ¥", width: 90, align: "right", render: (_, r) => (r.purchase ? cny(r.purchase) : EMPTY) },
-    head: { key: "head", title: "头程 ¥", width: 90, align: "right", render: (_, r) => (r.head ? cny(r.head) : EMPTY) },
-    lastLeg: { key: "lastLeg", title: "尾程 ¥", width: 90, align: "right", render: (_, r) => (r.fulfillment_type === "wfs" ? <Tooltip title="WFS 订单尾程见「WFS 配送费」列"><span>{EMPTY}</span></Tooltip> : r.last_leg ? cny(r.last_leg) : EMPTY) },
+    purchase: { key: "purchase", title: "采购价 ¥", width: 120, align: "right", render: (_, r) => <CostCell line={r} field="purchase" canEdit={can.costEntry} value={r.purchase ? cny(r.purchase) : EMPTY} onSaved={() => void refresh()} /> },
+    head: { key: "head", title: "头程 ¥", width: 120, align: "right", render: (_, r) => <CostCell line={r} field="head" canEdit={can.costEntry} value={r.head ? cny(r.head) : EMPTY} onSaved={() => void refresh()} /> },
+    lastLeg: { key: "lastLeg", title: "尾程 ¥", width: 120, align: "right", render: (_, r) => (r.fulfillment_type === "wfs" ? <Tooltip title="WFS 订单尾程见「WFS 配送费」列"><span>{EMPTY}</span></Tooltip> : (
+      <Tooltip title={lastLegSource(r)}><span><CostCell line={r} field="last_leg" canEdit={can.costEntry} value={r.last_leg ? cny(r.last_leg) : EMPTY} onSaved={() => void refresh()} /></span></Tooltip>
+    )) },
     sourceKind: { key: "sourceKind", title: "来源类型", width: 110, render: (_, r) => sourceKindCell(r) },
     sourceDoc: { key: "sourceDoc", title: "单据号", width: 190, render: (_, r) => sourceDocCell(r) },
     costTotal: { key: "costTotal", title: "货本合计 ¥", width: 100, align: "right", render: (_, r) => (r.cost_total ? <Typography.Text strong>{cny(r.cost_total)}</Typography.Text> : EMPTY) },
@@ -281,12 +295,14 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     profit: { key: "profit", title: "利润 $", width: 90, align: "right", render: (_, r) => (r.profit_usd ? <MoneyCell value={n(r.profit_usd)} tone="profit" /> : EMPTY) },
     reasons: { key: "reasons", title: "待审原因", width: 220, render: (_, r) => (
       <>
-        {r.recalc_pending && <Tooltip title="这一期在等后台重算（录成本或同步之后），成本可能还是旧的；算完再审，免得审完又被标「审核后数据有变」"><Tag color="blue" bordered={false}>重算中</Tag></Tooltip>}
+        {r.pending_entry ? <Tooltip title="这一行录过成本、还没按它重算完；格子里先显示录入的值，货本合计、利润稍后更新。重算完之前不能审核通过"><Tag color="blue" bordered={false}>录入待重算</Tag></Tooltip>
+          : r.recalc_pending && <Tooltip title="这一期在等后台重算（录成本或同步之后），成本可能还是旧的；算完再审，免得审完又被标「审核后数据有变」"><Tag color="blue" bordered={false}>重算中</Tag></Tooltip>}
         {r.review_reasons.includes(CHANGED_AFTER_REVIEW) && <Tooltip title="审核后计算值有变，请撤销后重审"><Tag color="red" bordered={false}>审核后数据有变</Tag></Tooltip>}
         {Array.from(new Set(r.cost_sources.map((s) => s.last_leg_note).filter((x): x is string => !!x))).map((leg) => <Tooltip key={leg} title="自发货尾程没法自动算，请核实出库单后在「录成本」里手填"><Tag color="gold" bordered={false}>{LAST_LEG_NOTE_TEXT[leg] ?? leg}</Tag></Tooltip>)}
         {r.reasons.length ? r.reasons.map((x) => <Tag key={x} color="orange" bordered={false}>{REASON_TEXT[x] ?? x}</Tag>) : r.auto_passed ? <Tag color="green" bordered={false}>自动通过</Tag> : r.review_reasons.length ? null : EMPTY}
       </>
     ) },
+    costEntry: { key: "costEntry", title: "成本录入人 / 时间", width: 160, render: (_, r) => (r.cost_entry ? `${r.cost_entry.actor_name || r.cost_entry.actor_id} · ${localTime(r.cost_entry.created_at)}` : EMPTY) },
     note: { key: "note", title: "审核备注", width: 180, render: (_, r) => noteCell(r) },
     version: { key: "version", title: "版本", width: 70, render: (_, r) => `${r.version} / 算 ${r.calc_version}` },
     status: { key: "status", title: "状态", width: 210, fixed: "right", render: (_, r) => {
@@ -294,7 +310,6 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
       return (
         <Space size={4}>
           {statusTag(r)}
-          {can.costEntry && r.line_kind !== "refund" && r.review_status !== "final_passed" && <Button size="small" type="link" onClick={(e) => { e.stopPropagation(); setEntryLine(r); }}>录成本</Button>}
           {undo && <Button size="small" type="link" onClick={(e) => { e.stopPropagation(); openDialog(undo, "revert", [r.review_id], true); }}>{actionText(undo, "revert")}</Button>}
         </Space>
       );
@@ -331,7 +346,9 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     ] : []),
   ];
   const noteRequired = dialog?.decision === "reject";
-  const pendingInDialog = dialog ? rows.filter((r) => r.recalc_pending && dialog.ids.includes(r.review_id)).length : 0;
+  const pendingInDialog = dialog ? rows.filter((r) => r.recalc_pending && !r.pending_entry && dialog.ids.includes(r.review_id)).length : 0;
+  // 录过成本还没重算的行，通过会被后端拦（RECALC_PENDING），先在确认框里说清楚
+  const entryPendingInDialog = dialog?.decision === "pass" ? rows.filter((r) => r.pending_entry && dialog.ids.includes(r.review_id)).length : 0;
   const missingTranslation = (types.data ?? []).filter((t) => !t.translated);
 
   return (
@@ -355,7 +372,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
           <ReportFacetSelect mode="multiple" ariaLabel="状态" placeholder="状态" unit="项" value={filters.statuses} showSearch={false}
             options={(Object.keys(STATUS_TEXT) as ReviewStatus[]).map((value) => ({ value, label: STATUS_TEXT[value].text }))} onChange={(v) => set({ statuses: (v as ReviewStatus[] | undefined) ?? [] })} />
           <ReportFacetSelect mode="multiple" ariaLabel="待审原因" placeholder="待审原因" unit="项" value={filters.reasons} popupWidth={280}
-            options={[...(Object.keys(REASON_TEXT) as Reason[]).map((value) => ({ value: value as string, label: REASON_TEXT[value] })), { value: CHANGED_AFTER_REVIEW, label: "审核后数据有变" }]} onChange={(v) => set({ reasons: (v as Reason[] | undefined) ?? [] })} />
+            options={[...REASON_FILTER.map((value) => ({ value: value as string, label: REASON_TEXT[value] })), { value: CHANGED_AFTER_REVIEW, label: "审核后数据有变" }]} onChange={(v) => set({ reasons: (v as Reason[] | undefined) ?? [] })} />
           <ReportFacetSelect mode="multiple" ariaLabel="成本来源类型" placeholder="成本来源类型" unit="种" value={filters.sourceKinds} showSearch={false}
             options={(Object.keys(SOURCE_FILTER_TEXT) as SourceKind[]).map((value) => ({ value, label: SOURCE_FILTER_TEXT[value] }))} onChange={(v) => set({ sourceKinds: (v as SourceKind[] | undefined) ?? [] })} />
           <ReportFacetSelect ariaLabel="有无源单" placeholder="有无源单" value={filters.hasSource} showSearch={false}
@@ -399,7 +416,6 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
       </FinanceBoardFrame>
       <RuntimeColumnConfigDrawer open={columnOpen} groups={OR_COLUMN_GROUPS} fixedKeys={OR_FIXED_KEYS} defaultKeys={OR_DEFAULT_KEYS} appliedKeys={columnKeys}
         onApply={(keys) => { setColumnKeys(keys); writeOrderReviewColumns(keys); }} onClose={() => setColumnOpen(false)} onSaveTemplate={() => void messageApi.info("列配置只记在本浏览器")} />
-      <CostEntryDrawer key={entryLine?.review_id ?? "none"} line={entryLine} onClose={() => setEntryLine(undefined)} onDone={() => void refresh()} />
       <BatchCostModal rows={selectedRows} open={batchCostOpen} onClose={() => setBatchCostOpen(false)} onDone={() => { setSelected([]); void refresh(); }} />
       <ImportCostDrawer open={importOpen} storeIdOf={storeIdOf} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />
       <Modal open={batchOpen} title={`批量搜索 · ${SEARCH_FIELD_TEXT[filters.searchField]}`} okText="搜索" onCancel={() => setBatchOpen(false)}
@@ -413,6 +429,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
         onOk={submitDialog} onCancel={() => { setDialog(undefined); setNote(""); }}>
         {dialog && dialog.ids.length >= BATCH_CONFIRM_THRESHOLD && <Alert className="fin-or__alert" type="warning" showIcon message={`一次操作 ${dialog.ids.length} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交`} />}
         {pendingInDialog > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`其中 ${pendingInDialog} 行还在重算中，成本可能是旧的；现在审，算完可能被标「审核后数据有变」，建议等重算完再审`} />}
+        {entryPendingInDialog > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`其中 ${entryPendingInDialog} 行刚录过成本、还没重算完，这几行这次不会通过；等「录入待重算」消失后再审`} />}
         <Input.TextArea aria-label={noteRequired ? "退回原因" : "审核备注"} rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)}
           placeholder={noteRequired ? "退回原因（必填，写到每一行）" : "审核备注（可不填，写到每一行）"} />
       </Modal>

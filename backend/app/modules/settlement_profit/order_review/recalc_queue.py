@@ -31,6 +31,7 @@ import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, func, or_, select, update
@@ -106,11 +107,14 @@ def enqueue(
 ) -> int:
     """把 (店铺, 账期) 放进队列；返回涉及的期数。不提交，由调用方提交。
 
-    due_now：不等 2 分钟合并、马上可领（录成本拿不到锁转排队时用，评审 P1-2）。"""
+    due_now：不等 2 分钟合并、马上可领（录成本拿不到锁转排队时用，评审 P1-2）。
+    没传 now 时排队时间取数据库时钟（PR-B §13）：和订单行 created_at 同一个时钟，「重算中」/
+    录过成本未重算的比较才可靠。用 clock_timestamp()（执行这一句的时刻）而不是 now()（事务开始
+    时刻）：同一事务里先算出订单行、再入队时，排队时间也一定晚于订单行的计算时间。"""
     unique = sorted({(store, period) for store, period in pairs if store and period})
     if not unique:
         return 0
-    at = now or utc_now()
+    at: Any = now if now is not None else func.clock_timestamp()
     queue = SettlementRecalcQueue
     statement = pg_insert(queue).values(
         [

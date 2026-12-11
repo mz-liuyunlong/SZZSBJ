@@ -138,8 +138,8 @@ class CostEntry:
 
 @dataclass(frozen=True, slots=True)
 class ReviewSettings:
-    # None = 清单还没配置（§8.3 第 4 条：算不满足）
-    wfs_carrier_provider_ids: frozenset[str] | None
+    # PR-B（Rocky 2026-12-10）：自动通过不再看 WFS 承运商清单，设置项 wfs_carrier_provider_ids
+    # 不再读取（设置表里那条旧行保留不动）
     bill_month_cutoff_day: int = 5
 
 
@@ -367,53 +367,11 @@ class _Segment:
     entry_id: str | None = None
 
 
-def _four_valid(detail: ShipmentDetail) -> tuple[bool, Decimal | None, Decimal | None]:
-    """发货单明细是否完整。
-
-    四项齐全；采购价 > 0、头程单价 ≥ 0、头程运费 > 0、税 ≥ 0；
-    四项之和 = 单位成本；币种 CNY；物流方式非空。
-    头程单价可以为 0（Rocky 2026-12-02）：领星对非 WFS 物流商的货件
-    把头程全部记在头程运费里，头程单价固定为 0，四项之和仍等于单位成本。
-    """
-    values = (
-        detail.purchase_price,
-        detail.head_stock_price,
-        detail.per_firstlet_cost,
-        detail.per_tax,
-    )
-    if any(value is None for value in values) or detail.wfs_stock_price is None:
-        return False, None, None
-    purchase, head_stock, firstlet, tax = (money(v) for v in values)
-    assert purchase is not None and head_stock is not None and firstlet is not None
-    assert tax is not None
-    if purchase <= 0 or head_stock < 0 or firstlet <= 0 or tax < 0:
-        return False, None, None
-    total = money(purchase + head_stock + firstlet + tax)
-    if total != money(detail.wfs_stock_price):
-        return False, None, None
-    if _text(detail.currency_code).upper() != "CNY" or not _text(detail.logistics_way):
-        return False, None, None
-    return True, purchase, money(head_stock + firstlet + tax)
-
-
-def _wfs_carrier(
-    header: ShipmentHeader | None, detail: ShipmentDetail | None, settings: ReviewSettings
-) -> bool:
-    """按 §8.3 第 4 条：任一条成立就当作 WFS 承运（不能自动通过）。"""
-    provider = _text(header.logistics_provider_id) if header else ""
-    way = _text(detail.logistics_way) if detail else ""
-    if not provider:
-        return True
-    if settings.wfs_carrier_provider_ids is None:
-        return True
-    if provider in settings.wfs_carrier_provider_ids:
-        return True
-    return way.upper().startswith("WFS")
-
-
 def _apply_entry(segment: _Segment, entry: CostEntry | None, *, with_last_leg: bool) -> None:
+    """旧的发货单 / 出库单范围录入：整体覆盖（None 也覆盖），PR-B 之前录的照此生效。"""
     if entry is None or entry.status == "revoked":
         return
+    segment.detail.setdefault("source_kind", segment.kind)
     segment.kind = "entry"
     segment.entry_id = entry.id
     segment.purchase = money(entry.purchase_cny)
@@ -422,73 +380,30 @@ def _apply_entry(segment: _Segment, entry: CostEntry | None, *, with_last_leg: b
         segment.last_leg = money(entry.last_leg_cny)
     segment.reasons = []
     segment.detail["entry_kind"] = entry.entry_kind
+    segment.detail["entry_scope"] = "document"
 
 
-def _shipment_segment(
-    flow: FlowSegment,
-    code: str,
-    lookups: Lookups,
-    settings: ReviewSettings,
-    *,
-    seller: bool,
-) -> _Segment:
-    msku = _text(flow.msku) or None
-    detail = lookups.shipment_detail(code, msku) if msku else None
-    header = lookups.shipment_header(code)
-    segment = _Segment(
-        kind="shipment",
-        quantity=flow.quantity,
-        msku=msku,
-        scope_ref=f"shipping:{code}",
-        purchase=None,
-        head=None,
-        last_leg=None,
-        reasons=[],
-        detail={
-            "shipping_list_code": code,
-            "business_type": flow.business_type,
-            "logistics_provider_id": header.logistics_provider_id if header else None,
-            "logistics_provider_name": header.logistics_provider_name if header else None,
-            "logistics_way": detail.logistics_way if detail else None,
-            "flow_row_hash": flow.row_hash,
-        },
-    )
-    if detail is None:
-        segment.reasons.append("shipment_detail_invalid")
-    else:
-        valid, purchase, head = _four_valid(detail)
-        segment.detail["prefill"] = {
-            "purchase_price": _s(detail.purchase_price),
-            "head_stock_price": _s(detail.head_stock_price),
-            "per_firstlet_cost": _s(detail.per_firstlet_cost),
-            "per_tax": _s(detail.per_tax),
-            "wfs_stock_price": _s(detail.wfs_stock_price),
-            "currency_code": detail.currency_code,
-        }
-        if valid:
-            segment.purchase, segment.head = purchase, head
-        else:
-            segment.reasons.append("shipment_detail_invalid")
-            segment.purchase = money(detail.purchase_price)
-            if (
-                detail.head_stock_price is not None
-                and detail.per_firstlet_cost is not None
-                and detail.per_tax is not None
-            ):
-                segment.head = money(
-                    detail.head_stock_price + detail.per_firstlet_cost + detail.per_tax
-                )
-    # 自发货订单的待审原因是 self_fulfilled，不再叠加 WFS 承运；
-    # 录入范围也在出库单上（见 _seller_last_leg）。
-    if not seller and _wfs_carrier(header, detail, settings):
-        segment.reasons.append("wfs_carrier_shipment")
-    if msku and not seller:
-        entry = lookups.cost_entry(msku, segment.scope_ref or "")
-        _apply_entry(segment, entry, with_last_leg=False)
-    return segment
+def _apply_order_entry(segment: _Segment, entry: CostEntry | None, *, with_last_leg: bool) -> None:
+    """订单范围录入（PR-B 第 4、7 项，店铺 + MSKU + 订单号）：按项覆盖，录入里某项为空就用这一段
+    按来源算出的值（PRP §1-3）。和旧的发货单 / 出库单范围录入（_apply_entry，整体覆盖）分开。"""
+    if entry is None or entry.status == "revoked":
+        return
+    segment.detail.setdefault("source_kind", segment.kind)
+    segment.kind = "entry"
+    segment.entry_id = entry.id
+    segment.detail["entry_kind"] = entry.entry_kind
+    segment.detail["entry_scope"] = "order"
+    if entry.purchase_cny is not None:
+        segment.purchase = money(entry.purchase_cny)
+    if entry.head_cny is not None:
+        segment.head = money(entry.head_cny)
+    if with_last_leg and entry.last_leg_cny is not None:
+        segment.last_leg = money(entry.last_leg_cny)
 
 
-def _flow_prefill(flow: FlowSegment) -> tuple[Decimal | None, Decimal | None]:
+def _flow_cost(flow: FlowSegment) -> tuple[Decimal | None, Decimal | None]:
+    """流水这一段的单位成本（PR-B 第 1 项）：采购价 = 采购成本 ÷ 件数；头程 = (头程成本 + 其他成本)
+    ÷ 件数。单价四舍五入到 0.0001，以单价为准。"""
     if flow.quantity <= 0:
         return None, None
     purchase = None if flow.purchase_total is None else abs(flow.purchase_total) / flow.quantity
@@ -498,32 +413,75 @@ def _flow_prefill(flow: FlowSegment) -> tuple[Decimal | None, Decimal | None]:
     return money(purchase), money(head)
 
 
-def _config_segment(
-    flow: FlowSegment, kind: CostSourceKind, reason: str, lookups: Lookups, *, seller: bool
-) -> _Segment:
+def _source_segment(flow: FlowSegment, lookups: Lookups, *, seller: bool) -> _Segment:
+    """流水一段 → 成本段（PR-B 第 1、2、8 项）。
+
+    成本一律取流水这一段（不再用发货单明细四项）；固定值的流水成本不用、不预填，留空待人工录
+    （Rocky 2026-12-09：固定值一定是错的）；最近签收照取。来源认不出的段同「缺成本」。
+    旧范围录入（发货单 / 出库单）仍整体覆盖（PRP §1-3 第二优先）；自发货的录入范围在订单上。"""
+    source = _text(flow.cost_source)
     msku = _text(flow.msku) or None
-    scope = f"outbound:{_text(flow.business_number)}" if _text(flow.business_number) else None
-    purchase, head = _flow_prefill(flow)
+    number = _text(flow.business_number)
+    kind: CostSourceKind
+    if source.startswith(SHIPMENT_PREFIX):
+        kind, code = "shipment", source[len(SHIPMENT_PREFIX) :]
+        scope: str | None = f"shipping:{code}"
+    else:
+        code = None
+        kind = (
+            "fixed_value"
+            if source == FIXED_VALUE_SOURCE
+            else "last_received"
+            if source == LAST_RECEIVED_SOURCE
+            else "missing"
+        )
+        scope = f"outbound:{number}" if number else None
+    purchase, head = (None, None) if kind in ("fixed_value", "missing") else _flow_cost(flow)
+    detail: dict[str, Any] = {
+        "cost_source": flow.cost_source,
+        "business_type": flow.business_type,
+        "business_number": flow.business_number,
+        "flow_row_hash": flow.row_hash,
+    }
+    if code:
+        detail["shipping_list_code"] = code
     segment = _Segment(
         kind=kind,
         quantity=flow.quantity,
         msku=msku,
         scope_ref=scope,
-        purchase=None,
-        head=None,
+        purchase=purchase,
+        head=head,
         last_leg=None,
-        reasons=[reason],
-        detail={
-            "cost_source": flow.cost_source,
-            "business_type": flow.business_type,
-            "business_number": flow.business_number,
-            "flow_row_hash": flow.row_hash,
-            "prefill": {"purchase_cny": _s(purchase), "head_cny": _s(head)},
-        },
+        reasons=[],
+        detail=detail,
     )
     if msku and scope and not seller:
         _apply_entry(segment, lookups.cost_entry(msku, scope), with_last_leg=False)
     return segment
+
+
+def _positive(value: Decimal | None) -> bool:
+    return value is not None and value > 0
+
+
+def _segment_reasons(segment: _Segment) -> list[str]:
+    """一段的待审原因（PR-B 第 2、3、8 项，PRP §1-2）：套用了人工录入 → manual_entry；否则按来源：
+    固定值 → fixed_value_manual，最近签收 → last_received，没有来源 → cost_missing。采购价或头程
+    为空 / 为 0（固定值、缺来源没录过的不重复标）→ cost_zero。"""
+    reasons: list[str] = []
+    if segment.entry_id:
+        reasons.append("manual_entry")
+    elif segment.kind == "fixed_value":
+        reasons.append("fixed_value_manual")
+    elif segment.kind == "last_received":
+        reasons.append("last_received")
+    elif segment.kind == "missing":
+        reasons.append("cost_missing")
+    manual_blank = not segment.entry_id and segment.kind in ("fixed_value", "missing")
+    if not manual_blank and not (_positive(segment.purchase) and _positive(segment.head)):
+        reasons.append("cost_zero")
+    return reasons
 
 
 def _s(value: Decimal | None) -> str | None:
@@ -603,6 +561,7 @@ def compute_line(
 def _sale_cost(
     line: ComputedLine, group: OrderGroup, lookups: Lookups, settings: ReviewSettings
 ) -> None:
+    del settings  # PR-B 起成本规则不读设置（承运商清单已停用）
     # 客户订单号和 PO 号常常相同：去重后再查流水，免得同一段取两遍
     order_nos = list(dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n))
     flows = lookups.flow_segments(order_nos, group.gtin)
@@ -617,29 +576,11 @@ def _sale_cost(
         line.cost_sources = [{"kind": "cancelled_refund", "quantity": "0"}]
         return
 
-    segments: list[_Segment] = []
-    for flow in flows:
-        source = _text(flow.cost_source)
-        if source.startswith(SHIPMENT_PREFIX):
-            code = source[len(SHIPMENT_PREFIX) :]
-            segments.append(_shipment_segment(flow, code, lookups, settings, seller=seller))
-        elif source == FIXED_VALUE_SOURCE:
-            segments.append(
-                _config_segment(flow, "fixed_value", "fixed_value", lookups, seller=seller)
-            )
-        elif source == LAST_RECEIVED_SOURCE:
-            segments.append(
-                _config_segment(flow, "last_received", "last_received", lookups, seller=seller)
-            )
-        else:
-            segments.append(
-                _config_segment(flow, "missing", "cost_missing", lookups, seller=seller)
-            )
+    segments = [_source_segment(flow, lookups, seller=seller) for flow in flows]
 
     covered = sum((s.quantity for s in segments), ZERO)
     if sold > 0 and covered < sold:
         # 流水没覆盖全部件数：差的那部分没有来源
-        line.reasons.append("cost_missing")
         missing_msku = line.msku
         segments.append(
             _Segment(
@@ -650,20 +591,25 @@ def _sale_cost(
                 purchase=None,
                 head=None,
                 last_leg=None,
-                reasons=["cost_missing"],
+                reasons=[],
                 # 没有任何单据可挂：范围退化为 MSKU × 平台订单号（order: 前缀，见接口文档 §2）
                 detail={"note": "flow_not_covering", "scope_kind": "platform_order"},
             )
         )
-        if missing_msku and not seller:
-            _apply_entry(
-                segments[-1],
-                lookups.cost_entry(missing_msku, segments[-1].scope_ref or ""),
-                with_last_leg=False,
-            )
 
     if seller:
         _seller_last_leg(line, group, segments, lookups)
+
+    # 订单范围录入（店铺 + MSKU + 客户订单号）覆盖这一单这个 MSKU 的全部段，优先于旧范围录入和来源
+    order_scope = f"{ORDER_SCOPE_PREFIX}{group.order_no}"
+    fallback_msku = line.msku or next((s.msku for s in segments if s.msku), None)
+    for segment in segments:
+        entry_msku = segment.msku or fallback_msku
+        if entry_msku:
+            _apply_order_entry(
+                segment, lookups.cost_entry(entry_msku, order_scope), with_last_leg=seller
+            )
+        segment.reasons = _segment_reasons(segment)
 
     for segment in segments:
         line.reasons.extend(segment.reasons)
@@ -753,10 +699,6 @@ def _seller_last_leg(
         if note:
             segment.detail["last_leg_note"] = note
         segment.last_leg = unit
-        if segment.msku:
-            entry = lookups.cost_entry(segment.msku, scope)
-            if entry is not None and entry.status != "revoked":
-                _apply_entry(segment, entry, with_last_leg=True)
 
 
 def _freight_cny(
@@ -841,8 +783,9 @@ def _refund_cost(line: ComputedLine, group: OrderGroup, lookups: Lookups) -> Non
             line.msku = original.msku
         return
     if original is None or original.quantity <= 0:
-        # 退货入库却找不到原订单行（如 10 月前卖出 10 月退货）：货本冲不了，待审（#373 复审 P3-6）
-        line.reasons.append("cost_missing")
+        # 退货入库却找不到原订单行（如 10 月前卖出 10 月退货）：货本冲不了，单独的异常原因待处理，
+        # 不按 0 成本处理、不能审核通过（#373 复审 P3-6；Rocky 2026-12-11）
+        line.reasons.append("refund_original_missing")
         line.cost_sources[0]["note"] = "original_line_missing"
         return
     units = abs(line.quantity)
@@ -939,8 +882,87 @@ def content_hash(line: ComputedLine) -> str:
         return value
 
     payload = {name: normalize(getattr(line, name)) for name in _HASH_FIELDS}
+    # 第 6 项（R10）：流水 row_hash 跨天大面积变化，只留在 cost_sources 里，不进内容摘要
+    payload["cost_sources"] = [
+        {k: v for k, v in source.items() if k != "flow_row_hash"}
+        if isinstance(source, dict)
+        else source
+        for source in payload["cost_sources"]
+    ]
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+# 审核关心的字段（PRP §1-4）：变了才标「审核后数据有变」；原因代码、成本来源明细结构、是否自动通过
+# 变了只升版本。套用录入用三项值而不是录入 id（后台撤销再录同样的值不该标）。
+REVIEW_HASH_FIELDS = (
+    "quantity",
+    "transaction_types",
+    "bill_month",
+    "line_kind",
+    "fulfillment_type",
+    "msku",
+    "sales_usd",
+    "refund_usd",
+    "promotion_usd",
+    "commission_usd",
+    "return_fee_usd",
+    "tax_withheld_usd",
+    "wfs_fulfillment_fee_usd",
+    "mcf_fee_usd",
+    "settlement_amount_usd",
+    "purchase_cny",
+    "head_cny",
+    "last_leg_cny",
+    "cost_total_cny",
+    "cost_total_usd",
+    "fx_rate",
+)
+
+
+def review_hash_of(values: dict[str, Any], cost_sources: Iterable[dict[str, Any]]) -> str:
+    """复审指纹：values 取 REVIEW_HASH_FIELDS（计算结果或订单行表上的同名列都行，补齐历史行时用
+    订单行表），cost_sources 里套用了录入的段只取三项值。"""
+
+    def norm(value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, Decimal):
+            # 库里 7.20000000 和算出来的 7.2 是同一个数：去掉尾零、不用科学计数
+            return format(value.normalize(), "f") if value else "0"
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, (list, tuple)):
+            return [norm(v) for v in value]
+        return value if isinstance(value, (str, int, bool)) else str(value)
+
+    payload = {name: norm(values.get(name)) for name in REVIEW_HASH_FIELDS}
+
+    def num(value: Any) -> Any:
+        # cost_sources 里的金额是字符串（"4.0000"）：按数值比，不按写法
+        if isinstance(value, str) and value:
+            try:
+                return norm(Decimal(value))
+            except ArithmeticError:
+                return value
+        return norm(value)
+
+    payload["entries"] = sorted(
+        [
+            [num(s.get("purchase_cny")), num(s.get("head_cny")), num(s.get("last_leg_cny"))]
+            for s in cost_sources
+            if isinstance(s, dict) and s.get("entry_id")
+        ],
+        key=lambda x: json.dumps(x),
+    )
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def review_hash(line: ComputedLine) -> str:
+    return review_hash_of(
+        {name: getattr(line, name) for name in REVIEW_HASH_FIELDS}, line.cost_sources
+    )
 
 
 LookupFactory = Callable[[], Lookups]

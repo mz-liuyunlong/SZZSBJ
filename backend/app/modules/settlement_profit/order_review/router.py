@@ -33,6 +33,9 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryRead,
     CostEntryResult,
     CostEntryRevoke,
+    CostHistoryData,
+    LineCostResult,
+    LineCostUpdate,
     LineExportRequest,
     LineFilterBody,
     LineListData,
@@ -314,6 +317,52 @@ def post_cost_entry(
     try:
         data = service.create_cost_entry(
             session,
+            payload,
+            actor=principal.user_id,
+            actor_role=COST_ENTRY_PERMISSION,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key,
+        )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/lines/{line_key}/cost-history",
+    responses=ERRORS,
+    operation_id="getFinanceOrderReviewLineCostHistory",
+    summary="一行的成本修改历史：会套到这一行的全部录入（含被替换、撤销的），新的在前",
+)
+def get_line_cost_history(
+    request: Request, session: db_session, principal: reader, line_key: str
+) -> SuccessEnvelope[CostHistoryData, None]:
+    del principal
+    try:
+        data = service.line_cost_history(session, line_key)
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.put(
+    "/lines/{line_key}/cost",
+    responses=ERRORS,
+    operation_id="setFinanceOrderReviewLineCost",
+    summary="成本格直接录入：改一行的采购价 / 头程 / 尾程中的一项（按订单录，只入队、不当场重算）",
+)
+def put_line_cost(
+    request: Request,
+    session: db_session,
+    principal: cost_writer,
+    line_key: str,
+    payload: LineCostUpdate,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[LineCostResult, None]:
+    try:
+        data = service.set_line_cost(
+            session,
+            line_key,
             payload,
             actor=principal.user_id,
             actor_role=COST_ENTRY_PERMISSION,
