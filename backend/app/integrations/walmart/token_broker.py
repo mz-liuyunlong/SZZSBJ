@@ -21,6 +21,8 @@ from app.integrations.walmart.https_transport import ClientCredentials, _private
 _STORE = re.compile(r"^(?:HK|CN)[0-9]{4}$")
 _TOKEN_URL = "https://marketplace.walmartapis.com/v3/token"
 _MAX_TOKEN_BYTES = 16384
+DIRECT_EGRESS = "direct-public"
+EGRESS_ENV = "SZZSBJ_WALMART_TOKEN_EGRESS"
 
 
 class TokenBrokerRejected(RuntimeError):
@@ -34,6 +36,7 @@ def issue_store_token(
     secret_resolver: Any,
     proxy: str | None = None,
     post: Callable[..., Any] | None = None,
+    egress: str = "private-proxy",
 ) -> dict[str, Any]:
     """Issue only the bound store's short-lived token to a trusted SCF invoker.
 
@@ -49,8 +52,12 @@ def issue_store_token(
         raise TokenBrokerRejected("TOKEN_REQUEST_INVALID")
     if event["store_code"] != bound_store:
         raise TokenBrokerRejected("TOKEN_CROSS_STORE_DENIED")
-    # Reject missing or non-private egress BEFORE reading the store secret.
-    if post is None:
+    if egress not in ("private-proxy", DIRECT_EGRESS):
+        raise TokenBrokerRejected("TOKEN_APPROVED_EGRESS_REQUIRED")
+    # Reject missing or non-private egress BEFORE reading the store secret. The direct mode
+    # (owner opt-in, C2c 2026-12-11) fetches only the token from the SCF public network, the
+    # same way the deployed read-only executors already do; business requests never go here.
+    if post is None and egress != DIRECT_EGRESS:
         if not isinstance(proxy, str) or not proxy:
             raise TokenBrokerRejected("TOKEN_APPROVED_EGRESS_REQUIRED")
         try:
@@ -69,7 +76,10 @@ def issue_store_token(
     try:
         if post is None:
             with httpx.Client(
-                proxy=proxy, timeout=12.0, trust_env=False, follow_redirects=False
+                proxy=proxy if egress != DIRECT_EGRESS else None,
+                timeout=12.0,
+                trust_env=False,
+                follow_redirects=False,
             ) as client:
                 response = client.post(
                     _TOKEN_URL, data={"grant_type": "client_credentials"}, headers=headers
@@ -127,6 +137,10 @@ def scf_token_handler(event: object, context: object) -> dict[str, Any]:
             approved_stores=frozenset({store}),
             version=os.getenv("SZZSBJ_WALMART_SECRET_VERSION", "v1"),
         )
+        if os.getenv(EGRESS_ENV, "").strip() == DIRECT_EGRESS:
+            return issue_store_token(
+                event, bound_store=store, secret_resolver=resolver, egress=DIRECT_EGRESS
+            )
         routes = json.loads(os.getenv("SZZSBJ_WALMART_PRIVATE_PROXIES", "{}"))
         if not isinstance(routes, dict) or set(routes) != {store}:
             raise TokenBrokerRejected("TOKEN_APPROVED_EGRESS_REQUIRED")

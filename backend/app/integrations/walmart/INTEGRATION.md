@@ -317,3 +317,14 @@ XML、任意文件上传、未经实现的响应类型。ClientContext 上限 64
   未合并、未部署前，不宣称真实云端验证通过。
 
 本次新增内部协议，不新增公网 API、页面、数据库、迁移、业务定时任务或真实写入。
+
+## 2026-12-11 WFS 写入走店铺子服务器（C2c）
+
+线路（刘云龙定）：主服务器 → 该店的 Token 云函数取短期 Token → `ssh <该店别名>` 把 Token 和一条请求交给子服务器上的执行脚本 → 子服务器请求 Walmart → 结果从 SSH 标准输出回传。主服务器不直接请求 Walmart；子服务器不持有店铺密钥；只读请求仍走上面的云函数链路。
+
+- 主服务器侧：`store_server_transport.StoreServerTransport`，是 `WalmartClient` 的受保护网关，所以授权、写入台账、调用审计都沿用 `WalmartGateway`。每次执行先 `sha256sum` 核对子服务器上的脚本与本次发布里的 `wfs_store_exec.py` 一致，再取 Token（`token_client.store_token_invoker` → `szzsbj-walmart-<店>-token-broker`），Token 和请求只走 SSH 标准输入。拿不到可信答复一律抛稳定错误码，写入台账记 unknown，之后只能按单号回查。
+- 子服务器侧：`wfs_store_exec.py`，只用 Python 标准库，只认 3 个操作（`wfs_inbound_shipment_create`、`inbound_shipments`、`wfs_shipment_label`），方法、路径、查询参数、请求体逐项校验，固定 `https://marketplace.walmartapis.com`，不跟随跳转、不用环境代理，响应有大小上限；Token 只在内存里。安装位置 `/opt/szzsbj/walmart/wfs_exec/wfs_store_exec.py`（root 所有、其他用户只读），由主服务器 root 已有的 SSH 别名（`wmt-<店>`）以 ubuntu 执行。
+- 开关（服务器变量）：`*_WALMART_WFS_ROUTE=store-server` 打开这条线路；`*_WALMART_WFS_STORE_HOSTS={"HK2612":"wmt-hk2612"}` 列出开通的店铺和别名（一店一别名，不共用、不回退）。没列出的店铺在确认创建时 409 `WFS_STORE_NOT_ENABLED`，不占箱子。两个变量都不设时行为与之前完全一样。
+- Token 云函数：`token_broker.scf_token_handler`。默认要求私有出口；云函数变量 `*_WALMART_TOKEN_EGRESS=direct-public` 时改为从云函数公网直接取 Token（与现有只读执行函数取 Token 的方式相同），只取 Token、不做业务请求。部署、执行角色（只读本店密钥）、主服务器 Invoke 权限由云函数所有者负责。
+- 2026-12-11 只读核查：主服务器 root 有别名 `wmt-hk2612`～`wmt-cn2603`，HK2612 登录正常；其余 7 店主机指纹尚未登记；HK2612 Token 云函数尚未部署（调用被拒）。
+- 回滚：删掉 `*_WALMART_WFS_ROUTE` 重启后端即回到置灰；子服务器脚本可留可删（不会自己运行）。

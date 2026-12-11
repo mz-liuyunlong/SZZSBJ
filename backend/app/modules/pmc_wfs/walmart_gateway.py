@@ -217,11 +217,15 @@ class WalmartCreationGateway:
         mode: str,
         store_map: Mapping[str, str],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        stores: frozenset[str] | None = None,
     ) -> None:
         from app.integrations.walmart.gateway import Actor
 
         self._walmart = walmart
         self._store_map = dict(store_map)
+        # Stores whose write route is configured (store-server route: those with an SSH
+        # alias). None = every mapped store (SCF route).
+        self._stores = stores
         self._clock = clock
         self.mode = mode
         self.enabled = mode in CREATION_MODES
@@ -234,6 +238,8 @@ class WalmartCreationGateway:
         code = self._store_map.get(store_id)
         if not code:
             raise NotSent("WFS_STORE_NOT_MAPPED", f"店铺 {store_id or '空'} 没有配置 Walmart 通道")
+        if self._stores is not None and code not in self._stores:
+            raise NotSent("WFS_STORE_NOT_ENABLED", f"店铺 {code} 还没开通建货件通道，请联系管理员")
         return code
 
     def _approval(self, snapshot: Mapping[str, Any]) -> str:
