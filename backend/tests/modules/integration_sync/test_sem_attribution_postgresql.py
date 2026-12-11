@@ -593,3 +593,32 @@ def test_sem_cutover_preserves_history_and_unverified_store_postgresql() -> None
                     load_sem_day_source(session, "primary", historic)
     finally:
         engine.dispose()
+
+
+def test_sem_only_profit_delta_preserves_other_costs_and_null_profit() -> None:
+    from app.modules.integration_sync.data_pages_sem_publish import daily_sem_values
+
+    row = {
+        "sem_ad_spend_amount": Decimal("5"),
+        "ad_spend_amount": Decimal("10"),
+        "ad_ratio": Decimal("0.15"),
+        "sales_amount": Decimal("100"),
+        "purchase_cost_total_usd": Decimal("30"),
+        "first_leg_cost_total_usd": Decimal("10"),
+        "gross_profit_amount": Decimal("20"),
+        "wfs_fee_total_amount": Decimal("15"),
+    }
+    values = daily_sem_values(row, Decimal("8"), datetime(2026, 12, 11))
+    assert values["gross_profit_amount"] == Decimal("17")
+    assert values["gross_margin"] == Decimal("0.17")
+    assert values["roi"] == Decimal("0.425")
+    assert values["ad_ratio"] == Decimal("0.18")
+    assert "purchase_cost_total_usd" not in values
+    assert "first_leg_cost_total_usd" not in values
+    assert "wfs_fee_total_amount" not in values
+    assert "ad_spend_amount" not in values
+    row["gross_profit_amount"] = None
+    values = daily_sem_values(row, Decimal("8"), datetime(2026, 12, 11))
+    assert values["gross_profit_amount"] is None
+    assert values["gross_margin"] is None
+    assert values["roi"] is None

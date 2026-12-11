@@ -424,22 +424,10 @@ def official_refresh_days(
 def refresh_official_sem_day(
     session: Session, account: str, day: date, heartbeat: Callable[[], None]
 ) -> int:
-    """Run the canonical local MART path only when verified SEM data changed."""
-    from app.modules.integration_sync.data_pages_business_rules_v4 import DataPagesRealSyncRunner
+    """Publish SEM only; never reprice existing sales and cost facts."""
+    from app.modules.integration_sync.data_pages_sem_publish import publish_sem_only
 
     source = load_sem_day_source(session, account, day)
     if source is None or not source.needs_refresh:
         return 0
-    runner = DataPagesRealSyncRunner(
-        session=session,
-        client=None,
-        source_account_ref=account,
-        business_date=day,
-        page_size=100,
-        campaign_type="SP",
-        max_advertisers=20,
-        heartbeat=heartbeat,
-    )
-    rows = runner._refresh_daily_sales_mart()
-    runner._refresh_order_profit_mart()
-    return rows
+    return publish_sem_only(session, account, day, source, heartbeat)
