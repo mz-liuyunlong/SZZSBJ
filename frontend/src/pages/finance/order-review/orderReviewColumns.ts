@@ -38,7 +38,7 @@ export const OR_COLUMN_GROUPS: RuntimeColumnGroup[] = [
     { key: "fx", title: "汇率" }, { key: "profit", title: "利润（USD）" },
   ] },
   { title: "审核", fields: [
-    { key: "reasons", title: "待审原因" }, { key: "note", title: "审核备注" }, { key: "version", title: "版本" }, { key: "status", title: "状态 + 操作（固定右侧）" },
+    { key: "reasons", title: "待审原因" }, { key: "costEntry", title: "成本录入人 / 时间" }, { key: "note", title: "审核备注" }, { key: "version", title: "版本" }, { key: "status", title: "状态 + 操作（固定右侧）" },
   ] },
 ];
 

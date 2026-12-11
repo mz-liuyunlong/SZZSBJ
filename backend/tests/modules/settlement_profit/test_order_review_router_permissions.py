@@ -18,10 +18,13 @@ from app.main import create_app
 from app.modules.settlement_profit.order_review import router as order_router
 from app.modules.settlement_profit.order_review import service
 from app.modules.settlement_profit.order_review.schemas import (
+    CellEntryRead,
     CostEntryBatchItemResult,
     CostEntryBatchResult,
     CostEntryRead,
     CostEntryResult,
+    CostHistoryData,
+    LineCostResult,
     LookupData,
     RecalcControlRead,
     RecalcResultData,
@@ -45,6 +48,9 @@ COST_BODY = {
     "head_cny": "3.5000",
 }
 REVIEW_BODY = {"review_ids": [REVIEW_ID], "stage": "first", "decision": "pass"}
+# 订单行键带「|」，路径里按 URL 编码传
+LINE_PATH = f"{BASE}/lines/990000000000000001%7C2026-11-03%7C900000000000000001%7C1%7C/cost"
+CELL_BODY = {"field": "purchase", "value": "4.7000", "expected_entry_id": None}
 BATCH_BODY = {
     "items": [
         {k: v for k, v in COST_BODY.items() if k != "entry_kind"},
@@ -161,6 +167,28 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(service, "create_cost_entries", create_many)
+
+    def set_cost(session, line_key, payload, **kw):
+        CALLS.append(("cell", line_key, payload.field, kw["actor_role"], kw["idempotency_key"]))
+        return LineCostResult(
+            entry=CellEntryRead(
+                id=UUID(ENTRY_ID),
+                purchase_cny="4.7000",
+                head_cny=None,
+                last_leg_cny=None,
+                actor_id="u1",
+                created_at=datetime(2026, 12, 11, tzinfo=UTC),
+                field="purchase",
+            ),
+            review_status="pending",
+            version=2,
+            queued_periods=1,
+        )
+
+    monkeypatch.setattr(service, "set_line_cost", set_cost)
+    monkeypatch.setattr(
+        service, "line_cost_history", lambda session, line_key: CostHistoryData(items=[])
+    )
     monkeypatch.setattr(service, "revoke_cost_entry", revoke)
     monkeypatch.setattr(service, "review_lines", review)
     monkeypatch.setattr(
@@ -184,6 +212,8 @@ ENDPOINTS = [
     ("GET", f"{BASE}/cost-entries/{ENTRY_ID}", None),
     ("POST", f"{BASE}/cost-entries", COST_BODY),
     ("POST", f"{BASE}/cost-entries/batch", BATCH_BODY),
+    ("PUT", LINE_PATH, CELL_BODY),
+    ("GET", LINE_PATH.removesuffix("/cost") + "/cost-history", None),
     ("POST", f"{BASE}/cost-entries/{ENTRY_ID}/revoke", {"reason": "x", "expected_version": 1}),
     ("POST", f"{BASE}/review", REVIEW_BODY),
     ("POST", f"{BASE}/recalc", {}),
@@ -229,6 +259,25 @@ def test_cost_entry_permission_and_idempotency_header(client_for) -> None:
     assert (revoked.status_code, revoked.json()["error"]["code"]) == (409, "ALREADY_REVOKED")
 
 
+def test_cell_cost_needs_cost_entry_permission_and_idempotency_key(client_for) -> None:
+    """PR-B 成本格直接录入：录成本权限；必须带 Idempotency-Key；行键里的「|」原样传给服务层。"""
+    assert client_for(user(READ)).put(LINE_PATH, json=CELL_BODY).status_code == 403
+    client = client_for(user(READ, COST))
+    saved = client.put(LINE_PATH, json=CELL_BODY, headers={"Idempotency-Key": "cell-1"})
+    assert saved.status_code == 200
+    assert saved.json()["data"]["entry"]["purchase_cny"] == "4.7000"
+    assert CALLS == [
+        ("cell", "990000000000000001|2026-11-03|900000000000000001|1|", "purchase", COST, "cell-1")
+    ]
+    # 修改历史：看的权限就够
+    history = client_for(user(READ)).get(LINE_PATH.removesuffix("/cost") + "/cost-history")
+    assert (history.status_code, history.json()["data"]["items"]) == (200, [])
+    assert client.put(LINE_PATH, json={**CELL_BODY, "field": "other"}).status_code == 422
+    assert client.put(LINE_PATH, json={**CELL_BODY, "value": "-1"}).status_code == 422
+    del client.headers["Idempotency-Key"]
+    assert client.put(LINE_PATH, json=CELL_BODY).status_code == 422
+
+
 def test_review1_cannot_do_final_review(client_for) -> None:
     client = client_for(user(READ, REVIEW1))
     first = client.post(f"{BASE}/review", json=REVIEW_BODY)
@@ -256,6 +305,9 @@ def test_validation_errors_are_422(client_for) -> None:
         "scope": {"msku": "SYN-001", "shipping_list_code": "SP2026T0001", "platform_order_no": "9"},
     }
     assert client.post(f"{BASE}/cost-entries", json=two_scopes).status_code == 422
+    # 长订单号被 Excel 改成科学计数：结构层就拒（Rocky 2026-12-11）
+    mangled = {**COST_BODY, "scope": {"msku": "SYN-001", "platform_order_no": "1.29E+17"}}
+    assert client.post(f"{BASE}/cost-entries", json=mangled).status_code == 422
     no_reason = {**COST_BODY, "entry_kind": "override"}
     assert client.post(f"{BASE}/cost-entries", json=no_reason).status_code == 201
     assert client.get(f"{BASE}/lines?page_size=500").status_code == 422

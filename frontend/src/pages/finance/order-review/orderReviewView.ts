@@ -1,5 +1,5 @@
 /** 订单审核页面的纯显示逻辑（不调接口），单独放出来便于测试。 */
-import { COST_ENTRY_BATCH_MAX, SOURCE_KIND_TEXT, periodValue, type ApiCostSource, type ApiLine, type ApiPeriod, type ReviewDecision, type ReviewStage, type ReviewStatus } from "./orderReviewApi";
+import { COST_ENTRY_BATCH_MAX, COST_FIELD_KEY, SOURCE_KIND_TEXT, periodValue, type ApiCostSource, type ApiLine, type ApiPeriod, type CostField, type ReviewDecision, type ReviewStage, type ReviewStatus } from "./orderReviewApi";
 
 /** 店铺名：只用期列表里的店铺名（后端从店铺维表取）；维表没有这家店时显示店铺 ID */
 export const storeLabel = (p: Pick<ApiPeriod, "store_id" | "store_name">): string => p.store_name || `${p.store_id}（店铺维表无此店）`;
@@ -151,6 +151,55 @@ export function scopesOf(line: ApiLine): Scope[] {
   return out;
 }
 
+// --------------------------------------------------------------------------- PR-B：按订单录、成本格直接录入
+
+/**
+ * 订单范围录入用哪个 MSKU：和后端计算规则同一取法（段的 MSKU，段没有用行的 MSKU、再没有用第一个有 MSKU 的段）。
+ * 一行只有一个才返回；没有或不止一个返回 null（后端 422 MSKU_MISSING / MULTI_MSKU）。
+ */
+export function entryMskuOf(line: Pick<ApiLine, "msku" | "cost_sources">): string | null {
+  const sources = line.cost_sources ?? [];
+  const fallback = line.msku || sources.find((s) => s.msku)?.msku || null;
+  const found = new Set((sources.length ? sources.map((s) => s.msku || fallback) : [line.msku]).filter((m): m is string => !!m));
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/** 同期卖出又取消：成本段只有「取消退款」，确认无成本，录入也套不上 */
+export const onlyCancelled = (line: Pick<ApiLine, "cost_sources">): boolean =>
+  line.cost_sources.length > 0 && line.cost_sources.every((s) => s.kind === "cancelled_refund");
+
+/** 批量录成本的范围（PR-B：每行按订单录 = 店铺 + MSKU + 客户订单号）；退款行按原订单冲回、取消的行无成本，不用录 */
+export function orderScopesOf(line: ApiLine): { msku: string; platform_order_no: string; label: string }[] {
+  const msku = entryMskuOf(line);
+  if (line.line_kind === "refund" || onlyCancelled(line) || !msku || !line.platform_order_no) return [];
+  return [{ msku, platform_order_no: line.platform_order_no, label: `${msku} × 订单 ${line.platform_order_no}` }];
+}
+
+/**
+ * 成本格能不能改（Rocky 2026-12-10）：待审 / 自动通过 / 退回可直接改；初审、终审通过的先退回；
+ * 尾程只自发货行；退款行按原订单冲回不用录；没有 MSKU / 客户订单号不能按订单录。
+ * 返回 null = 不显示铅笔（没权限、WFS 行的尾程）；{ reason } = 铅笔置灰并说明原因；{} = 可改。
+ */
+export function cellEditState(line: ApiLine, field: CostField, canEdit: boolean): { reason?: string } | null {
+  if (!canEdit) return null;
+  if (field === "last_leg" && line.fulfillment_type !== "seller") return null;
+  if (line.line_kind === "refund") return { reason: "退款行按原订单冲回成本，不用录" };
+  if (onlyCancelled(line)) return { reason: "同期卖出又取消，确认无成本，不用录" };
+  if (line.review_status === "first_passed" || line.review_status === "final_passed") return { reason: "已审核的行先退回再改" };
+  if (!entryMskuOf(line)) return { reason: line.msku ? "这一行有多个 MSKU，不能在成本格里录" : "这一行没有 MSKU，先补 Listing 映射" };
+  if (!line.platform_order_no) return { reason: "这一行没有客户订单号，不能按订单录" };
+  return {};
+}
+
+/** 成本格小框的预填：固定值来源（没有录过）留空，其他填格子当前的值（Rocky 2026-12-09：固定值一定是错的） */
+export function cellPrefill(line: ApiLine, field: CostField): number | null {
+  const entryValue = line.cost_entry?.[COST_FIELD_KEY[field]];
+  if (entryValue != null) return Number(entryValue);
+  if (line.cost_sources.some((s) => s.kind === "fixed_value")) return null;
+  const money = field === "purchase" ? line.purchase : field === "head" ? line.head : line.last_leg;
+  return money ? Number(money.amount) : null;
+}
+
 // --------------------------------------------------------------------------- 第三批：批量 / 导入录成本
 
 /** 请求编号：这次要提交的内容（签名）和上次一样就沿用上次的编号，网络超时后再点后端能认出是重试；
@@ -210,8 +259,18 @@ export function batchGroupsOf<R extends { store_id: string; sku: string | null; 
   return { groups: list, scopes: seen.size, skipped };
 }
 
-/** 导入模板的列（第一行表头，顺序固定；店铺填店铺名或店铺编号；三个单号三选一） */
-export const IMPORT_HEADERS = ["店铺", "MSKU", "发货单号", "出库单号", "平台订单号", "采购价", "头程", "尾程", "原因"] as const;
+/**
+ * 导入模板的列（PR-B：只按订单录，单号只留「订单号」，客户订单号或采购订单号都行，采购订单号后端换成客户订单号）。
+ * 模板表头带「（必填）」等说明（表格库免费版不能设字体颜色，用文字标明）；读的时候去掉括号里的说明再对列。
+ */
+export const IMPORT_HEADERS = ["店铺", "MSKU", "订单号", "采购价", "头程", "尾程", "原因"] as const;
+export const IMPORT_TEMPLATE_HEADERS: Record<(typeof IMPORT_HEADERS)[number], string> = {
+  店铺: "店铺（必填）", MSKU: "MSKU（必填）", 订单号: "订单号（必填）", 采购价: "采购价", 头程: "头程", 尾程: "尾程", 原因: "原因",
+};
+/** 订单号只能是字母、数字、短横线：长数字被 Excel 改成科学计数（1.29E+17）或带小数点就丢了精度 */
+export const ORDER_NO_PATTERN = /^[0-9A-Za-z-]+$/;
+/** 旧模板（发货单号 / 出库单号 / 平台订单号三选一）的列：认出来就提示重新下载模板 */
+const OLD_IMPORT_HEADERS = ["发货单号", "出库单号"];
 export type ImportRowInput = Record<(typeof IMPORT_HEADERS)[number], string> & { __rowNum__?: number };
 export interface ImportRow {
   row: number; store: string; store_id: string | null; msku: string; ref: string; purchase: string; head: string; lastLeg: string; reason: string;
@@ -228,39 +287,46 @@ const money = (v: string): string | null | undefined => {
 };
 
 /**
- * 把上传表格的行变成可提交的条目：店铺按店铺名或店铺编号找；三个单号必须且只能填一个；
+ * 把上传表格的行变成可提交的条目：店铺按店铺名或店铺编号找；订单号必填（PR-B 只按订单录）；
  * 金额至少填一项、都 ≥ 0；原因可留空（用整批的原因，整批也没填记「人工修正（未填原因）」）。每行各管各的，错误写在 error 里，不拦其他行。
  * 行号用表格里的真实行号（xlsx 给的 __rowNum__，0 起算；中间有空行时不会偏），没有才按顺序算。
  */
-export function parseImportRows(rows: Partial<ImportRowInput>[], storeIdOf: (nameOrId: string) => string | null): ImportRow[] {
-  return rows.map((raw, index) => {
+export function parseImportRows(rows: Record<string, unknown>[], storeIdOf: (nameOrId: string) => string | null): ImportRow[] {
+  return rows.map((given, index) => {
+    // 表头去掉括号里的说明再对列：「订单号（必填：…）」→「订单号」。只认 IMPORT_HEADERS 这几列，
+    // 模板外多加的列（如「备注（内部）」截成「备注」）一律忽略
+    const raw: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(given)) raw[key === "__rowNum__" ? key : key.replace(/[（(].*$/, "").trim()] = value;
     const store = text(raw["店铺"]);
     const msku = text(raw["MSKU"]);
-    const shipping = text(raw["发货单号"]);
-    const outbound = text(raw["出库单号"]);
-    const order = text(raw["平台订单号"]);
+    // 旧模板的「平台订单号」也认作订单号；发货单号 / 出库单号不再收
+    const order = text(raw["订单号"]) || text(raw["平台订单号"]);
+    const oldScope = OLD_IMPORT_HEADERS.some((h) => text(raw[h]));
     const purchase = text(raw["采购价"]);
     const head = text(raw["头程"]);
     const lastLeg = text(raw["尾程"]);
     const reason = text(raw["原因"]);
-    const refs = [shipping, outbound, order].filter(Boolean);
     const store_id = store ? storeIdOf(store) : null;
     const amounts = { purchase_cny: money(purchase), head_cny: money(head), last_leg_cny: money(lastLeg) };
     let error: string | null = null;
     if (!store) error = "店铺没填";
     else if (!store_id) error = "找不到这个店铺（填店铺名或店铺编号）";
     else if (!msku) error = "MSKU 没填";
-    else if (refs.length !== 1) error = "发货单号 / 出库单号 / 平台订单号要填一个、只能填一个";
+    else if (oldScope) error = "现在只按订单录：这是旧模板，请重新下载模板，填订单号";
+    else if (!order) error = "订单号没填（客户订单号或采购订单号）";
+    else if (!ORDER_NO_PATTERN.test(order)) error = "订单号格式不对：Excel 可能把长数字改成了科学计数，请把订单号列设成文本后重填";
     else if (Object.values(amounts).some((v) => v === undefined)) error = "金额要是不小于 0 的数字";
     else if (Object.values(amounts).every((v) => v === null)) error = "采购价 / 头程 / 尾程至少填一项";
-    const row = typeof raw.__rowNum__ === "number" ? raw.__rowNum__ + 1 : index + 2;
-    const base = { row, store, store_id, msku, ref: refs[0] ?? "", purchase, head, lastLeg, reason };
+    // xlsx 给的真实行号 __rowNum__ 是不可枚举属性，上面 Object.entries 拿不到，直接从原对象取
+    const rowNum = (given as { __rowNum__?: unknown }).__rowNum__;
+    const row = typeof rowNum === "number" ? rowNum + 1 : index + 2;
+    const base = { row, store, store_id, msku, ref: order, purchase, head, lastLeg, reason };
     if (error) return { ...base, error, item: null };
     return {
       ...base, error: null,
       item: {
         store_id: store_id as string,
-        scope: { msku, shipping_list_code: shipping || null, outbound_order_no: outbound || null, platform_order_no: order || null },
+        scope: { msku, shipping_list_code: null, outbound_order_no: null, platform_order_no: order },
         purchase_cny: amounts.purchase_cny ?? null, head_cny: amounts.head_cny ?? null, last_leg_cny: amounts.last_leg_cny ?? null,
         reason: reason || null,
       },

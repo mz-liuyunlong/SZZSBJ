@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import ListingManagementCurrentMart
@@ -36,6 +36,7 @@ from app.modules.settlement_profit.models import (
 from app.modules.settlement_profit.order_review.calc_inputs import CALC_VERSION
 from app.modules.settlement_profit.order_review.recalc_scope import norm_msku
 from app.modules.settlement_profit.order_review.rules import (
+    REVIEW_HASH_FIELDS,
     BillRow,
     ComputedLine,
     CostEntry,
@@ -53,6 +54,8 @@ from app.modules.settlement_profit.order_review.rules import (
     compute_line,
     group_order_rows,
     qty,
+    review_hash,
+    review_hash_of,
 )
 from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
@@ -97,7 +100,8 @@ def utc_now() -> datetime:
 
 
 def load_settings(session: Session, *, bill_month: date) -> ReviewSettings:
-    """按生效月取最近一条；没有就是「清单未配置」/ 默认分界日。"""
+    """按生效月取最近一条；没有就是默认分界日。WFS 承运商清单（wfs_carrier_provider_ids）PR-B
+    起不再读取（Rocky 2026-12-10），库里那条旧设置保留不动。"""
 
     def latest(key: str) -> dict[str, Any] | None:
         row = session.scalars(
@@ -111,17 +115,11 @@ def load_settings(session: Session, *, bill_month: date) -> ReviewSettings:
         ).one_or_none()
         return None if row is None else row.value
 
-    carriers = latest("wfs_carrier_provider_ids")
-    provider_ids: frozenset[str] | None = None
-    if carriers is not None:
-        raw = carriers.get("provider_ids")
-        if isinstance(raw, list):
-            provider_ids = frozenset(str(v).strip() for v in raw if str(v).strip())
     cutoff = latest("bill_month_cutoff_day")
     cutoff_day = DEFAULT_CUTOFF_DAY
     if cutoff is not None and isinstance(cutoff.get("day"), int) and 1 <= cutoff["day"] <= 28:
         cutoff_day = int(cutoff["day"])
-    return ReviewSettings(wfs_carrier_provider_ids=provider_ids, bill_month_cutoff_day=cutoff_day)
+    return ReviewSettings(bill_month_cutoff_day=cutoff_day)
 
 
 def month_is_closed(session: Session, *, store_id: str, bill_month: date) -> bool:
@@ -382,27 +380,15 @@ class DbLookups(Lookups):
         bill_month: date,
     ) -> str:
         """本期计算会读到的全部输入的摘要（含 CALC_VERSION）：账单行、每组订单经同样的查询方法
-        取到的流水段 / 发货单明细和抬头 / 出库单 / Listing 与负责人 / 退款原行、本店成本录入、
-        设置、汇率。输入没变摘要就不变，队列据此跳过（重算修复 P0-03）。只读，查询走预载缓存。"""
+        取到的流水段 / 出库单 / Listing 与负责人 / 退款原行、本店成本录入、设置、汇率。
+        PR-B 起成本只取流水，不再读发货单明细和抬头，摘要也不再含它们。
+        输入没变摘要就不变，队列据此跳过（重算修复 P0-03）。只读，查询走预载缓存。"""
         per_group: list[dict[str, Any]] = []
         for group in groups:
             order_nos = list(
                 dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n)
             )
             flows = self.flow_segments(order_nos, group.gtin)
-            shipments = []
-            for flow in flows:
-                source = (flow.cost_source or "").strip()
-                if not source.startswith(SHIPMENT_SOURCE):
-                    continue
-                code = source[len(SHIPMENT_SOURCE) :]
-                msku = (flow.msku or "").strip() or None
-                shipments.append(
-                    [
-                        self.shipment_detail(code, msku) if msku else None,
-                        self.shipment_header(code),
-                    ]
-                )
             items = sorted({row.partner_item_id or "" for row in group.rows})
             listing = [
                 [
@@ -423,7 +409,6 @@ class DbLookups(Lookups):
             per_group.append(
                 {
                     "flows": [_without_row_hash(flow) for flow in flows],
-                    "shipments": shipments,
                     "outbound": [self.outbound_orders(number) for number in order_nos],
                     "listing": listing,
                     "original": original,
@@ -445,8 +430,8 @@ class DbLookups(Lookups):
     # ------------------------------------------------------------ 批量预载（P0-07）
 
     def preload(self, order_nos: Iterable[str]) -> None:
-        """一期开始时按本期全部订单号（客户订单号 + PO 号）一次取齐流水、发货单明细 / 抬头、
-        出库单和本店成本录入，分块 500；之后各查询方法只读内存，结果和逐条查完全一样。"""
+        """一期开始时按本期全部订单号（客户订单号 + PO 号）一次取齐流水、出库单和本店成本录入，
+        分块 500；之后各查询方法只读内存，结果和逐条查完全一样。"""
         numbers = sorted({n for n in order_nos if n})
         flow = WfsCostValuationFlowOds
         by_order: dict[str, list[WfsCostValuationFlowOds]] = {}
@@ -465,38 +450,7 @@ class DbLookups(Lookups):
             for row in rows:
                 by_order.setdefault(row.order_number or "", []).append(row)
         self._flows_by_order = by_order
-        # 发货单号从「计算会拿到的流水段」取（经 flow_segments，同一条路径），不另读原始行
-        codes = sorted(
-            {
-                source[len(SHIPMENT_SOURCE) :]
-                for segment in self.flow_segments(numbers, None)
-                if (source := (segment.cost_source or "").strip()).startswith(SHIPMENT_SOURCE)
-            }
-        )
-        for part in _chunked(codes):
-            details = self.session.scalars(
-                select(FinShippingDetailItem).where(
-                    FinShippingDetailItem.source_account_ref == self.account,
-                    FinShippingDetailItem.shipping_list_code.in_(part),
-                )
-            ).all()
-            for row in details:
-                self._details[(row.shipping_list_code, row.msku)] = _detail_of(row)
-            headers = self.session.scalars(
-                select(FinShippingList)
-                .where(
-                    FinShippingList.source_account_ref == self.account,
-                    FinShippingList.shipping_list_code.in_(part),
-                )
-                .order_by(FinShippingList.shipping_list_code, FinShippingList.store_id)
-            ).all()
-            grouped: dict[str, list[FinShippingList]] = {}
-            for row in headers:
-                grouped.setdefault(row.shipping_list_code, []).append(row)
-            for code, rows_of_code in grouped.items():
-                self._headers[code] = self._header_of(rows_of_code)
-            self._loaded_detail_codes.update(part)
-            self._loaded_header_codes.update(part)
+        # PR-B 起成本只取流水，计算和输入摘要都不再读发货单明细 / 抬头，不再预载（审核AI P3-4）
         for part in _chunked(numbers):
             outbound = self.session.scalars(
                 select(FinWmsOutboundOrder)
@@ -798,6 +752,14 @@ class DbLookups(Lookups):
         return self._originals[key]
 
 
+def stored_review_hash(line: SettlementOrderLine | None) -> str | None:
+    """订单行表上一行的复审指纹（规则升级前算的值）；补齐脚本和重算兜底共用。"""
+    if line is None:
+        return None
+    values = {name: getattr(line, name) for name in REVIEW_HASH_FIELDS}
+    return review_hash_of(values, line.cost_sources or [])
+
+
 # --------------------------------------------------------------------------- 读账单
 
 
@@ -923,8 +885,8 @@ class OrderReviewCalculator:
             lines_total=len(lines),
             fingerprint=fingerprint,
         )
-        self._write_fact(store_id, period_key, lines, result, run_ids=list(run_ids))
-        self._write_review(store_id, period_key, bill_month, lines, result)
+        before = self._write_fact(store_id, period_key, lines, result, run_ids=list(run_ids))
+        self._write_review(store_id, period_key, bill_month, lines, result, before=before)
         return result
 
     def _write_fact(
@@ -935,7 +897,8 @@ class OrderReviewCalculator:
         result: RecalcResult,
         *,
         run_ids: list[str],
-    ) -> None:
+    ) -> dict[str, SettlementOrderLine]:
+        """返回重算前的当前版本订单行（按 line_key）：复审指纹为空的老行拿它现算基准。"""
         current = {
             row.line_key: row
             for row in self.session.scalars(
@@ -986,6 +949,7 @@ class OrderReviewCalculator:
                 result.lines_retired += 1
         result.calc_version = next_version if wrote_new else max_version
         self.session.flush()
+        return current
 
     def _write_review(
         self,
@@ -994,6 +958,8 @@ class OrderReviewCalculator:
         bill_month: date,
         lines: list[ComputedLine],
         result: RecalcResult,
+        *,
+        before: dict[str, SettlementOrderLine],
     ) -> None:
         existing = {
             row.line_key: row
@@ -1010,6 +976,7 @@ class OrderReviewCalculator:
             seen.add(line.line_key)
             row = existing.get(line.line_key)
             computed_status = "auto" if line.auto_passed else "pending"
+            new_review_hash = review_hash(line)
             flagged = row is not None and CHANGED_AFTER_REVIEW in (row.reasons or [])
             if row is None:
                 row = SettlementOrderReview(
@@ -1022,6 +989,7 @@ class OrderReviewCalculator:
                     review_status=computed_status,
                     calc_version=result.calc_version,
                     content_hash=line.content_hash,
+                    review_hash=new_review_hash,
                 )
                 self.session.add(row)
             else:
@@ -1030,15 +998,22 @@ class OrderReviewCalculator:
                     row.review_status = computed_status
                 elif changed and row.review_status == "rejected":
                     row.review_status = computed_status
-                # first_passed / final_passed 保持；计算值变了版本号 +1，并加差异提示
-                # changed_after_review（§8.4：已确认 / 修正的行不自动改，写差异提示；
-                # 撤销或重审后清掉）
+                # first_passed / final_passed 保持；计算值变了版本号 +1。差异提示
+                # changed_after_review（§8.4，撤销或重审后清掉）只看复审指纹（PR-B §1-4）：
+                # 审核要看的值（金额、成本、汇率、录入值等）变了才标；只是原因、成本来源明细
+                # 结构变了不标。
                 if changed:
                     row.version += 1
-                    if row.review_status in {"first_passed", "final_passed"}:
-                        flagged = True
+                # 指纹为空的老行（补齐脚本没跑或漏了）：拿这次重算前的当前版本订单行现算基准，
+                # 和补齐脚本同一口径；已审行连基准行都没有就按有变标，宁可多提示（刘云龙终审）
+                old_hash = row.review_hash or stored_review_hash(before.get(line.line_key))
+                if row.review_status in {"first_passed", "final_passed"} and (
+                    old_hash is None or old_hash != new_review_hash
+                ):
+                    flagged = True
                 row.calc_version = result.calc_version
                 row.content_hash = line.content_hash
+                row.review_hash = new_review_hash
                 row.bill_month = bill_month
             row.platform_order_no = line.platform_order_no
             row.item_id = line.item_id
@@ -1072,6 +1047,19 @@ class OrderReviewCalculator:
                 row.updated_at = utc_now()
             result.lines_kept_for_audit += 1
         self.session.flush()
+        # 本期全部订单审核行记一次「按这一轮算过」（重算事务开始时刻，内容没变的行也记）：
+        # 「录过成本还没重算」拿录入时间和它比（审核AI P1-1）。一条 UPDATE，不逐行
+        self.session.execute(
+            update(SettlementOrderReview)
+            .where(
+                SettlementOrderReview.store_id == store_id,
+                SettlementOrderReview.period_key == period_key,
+                SettlementOrderReview.row_kind == "order",
+            )
+            .values(calculated_at=func.now()),
+            # fetch：会话里已加载的审核行把这一列标成过期，再读时取库里的新值
+            execution_options={"synchronize_session": "fetch"},
+        )
 
 
 def _fact_row(

@@ -18,6 +18,10 @@ MIGRATION = BACKEND_ROOT / "alembic" / "versions" / f"{REVISION}.py"
 ORDER_REVIEW_MIGRATION = (
     BACKEND_ROOT / "alembic" / "versions" / "20261127_0101_finance_order_review_permissions.py"
 )
+# PR-B（迁移 0118）：录成本表加两个索引（查录入历史、被替换的录入）
+COST_CELL_MIGRATION = (
+    BACKEND_ROOT / "alembic" / "versions" / "20261211_0118_order_review_cost_cell_entry.py"
+)
 
 # PRP §6.2 的 18 张表与各自的业务键
 PRP_KEYS: dict[str, tuple[str, ...]] = {
@@ -173,7 +177,7 @@ def test_fx_columns_and_missing_status_without_fallback() -> None:
 
 
 def test_reason_and_status_vocabularies_match_prp() -> None:
-    assert len(m.ORDER_LINE_REASONS) + len(m.STORE_ITEM_REASONS) == 10
+    assert len(m.ORDER_LINE_REASONS) + len(m.STORE_ITEM_REASONS) == 14
     # §0.5 六项 + §8.3 WFS 承运商清单，正好 7 项
     assert set(m.SETTING_KEYS) == {
         "review_accelerator_price_formula",
@@ -245,11 +249,14 @@ def test_index_count_matches_migration() -> None:
     orm = sum(len(_table(name).indexes) for name in m.SETTLEMENT_PROFIT_TABLES)
     source = MIGRATION.read_text(encoding="utf-8")
     later = ORDER_REVIEW_MIGRATION.read_text(encoding="utf-8")
-    assert orm == 16
+    cost_cell = COST_CELL_MIGRATION.read_text(encoding="utf-8")
+    assert orm == 18
     assert source.count("op.create_index(") == 15
     assert source.count("op.drop_index(") == 15
     assert later.count("op.create_index(") == 1
     assert later.count("op.drop_index(") == 1
+    assert cost_cell.count("op.create_index(") == 2
+    assert cost_cell.count("op.drop_index(") == 2
 
 
 def test_manual_tables_reference_line_key_not_uuid() -> None:

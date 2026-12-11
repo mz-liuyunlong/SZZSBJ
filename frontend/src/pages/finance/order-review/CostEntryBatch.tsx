@@ -1,8 +1,8 @@
 /**
  * 订单审核第三批（Rocky 2026-12-06）：批量录成本、导入录成本。
- * - 批量：勾选的行按本地 SKU 分组，每组填自己的采购价 / 头程 / 尾程，录到组里每个范围（店铺 × MSKU × 单据）
- *   （Rocky 2026-12-08 改：可勾不同本地 SKU，方案 A）；
- * - 导入：下载模板 → 上传 → 先预览（后端只校验不写）→ 确认提交；每行各管各的 MSKU；
+ * - 批量：勾选的行按本地 SKU 分组，每组填自己的采购价 / 头程 / 尾程；PR-B 起每一单各录一条（店铺 × MSKU × 客户订单号），
+ *   同一单的多行只录一次（Rocky 2026-12-08 改：可勾不同本地 SKU，方案 A）；
+ * - 导入：下载模板 → 上传 → 先预览（后端只校验不写）→ 确认提交；PR-B 起只按订单号录（客户订单号或采购订单号）；
  * - 两者一律按「修正」处理；原因可不填（Rocky 2026-12-08），不填后端记「人工修正（未填原因）」；录入后进待审，不自动通过。
  */
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
@@ -10,14 +10,14 @@ import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Space, Table, T
 import { useMemo, useRef, useState } from "react";
 import { downloadImportTemplate, readImportFile } from "./costEntryImport";
 import { COST_ENTRY_BATCH_MAX, errorText, postCostEntries, type ApiCostEntryBatchItemResult, type ApiLine, type CostEntryBatchItem } from "./orderReviewApi";
-import { batchGroupsOf, parseImportRows, queuedText, requestKeyFor, scopeRefOf, scopesOf, type ImportRow, type RequestKeySlot } from "./orderReviewView";
+import { batchGroupsOf, orderScopesOf, parseImportRows, queuedText, requestKeyFor, scopeRefOf, type ImportRow, type RequestKeySlot } from "./orderReviewView";
 
 const okText = (r: ApiCostEntryBatchItemResult) => (r.replayed ? "已录（重试）" : `影响 ${r.affected_lines} 行`);
 
 function resultSummary(items: ApiCostEntryBatchItemResult[], queued?: number, untilResume?: boolean): string {
   const ok = items.filter((i) => i.ok).length;
   const firstError = items.find((i) => !i.ok)?.message;
-  return `录入 ${ok} 条，失败 ${items.length - ok} 条${firstError ? `（${firstError}）` : ""}${queuedText(queued, untilResume)}；请同时去领星把发货单的值改掉`;
+  return `录入 ${ok} 条，失败 ${items.length - ok} 条${firstError ? `（${firstError}）` : ""}${queuedText(queued, untilResume)}；系统不回写领星`;
 }
 
 interface GroupPrice { purchase_cny?: number | null; head_cny?: number | null; last_leg_cny?: number | null }
@@ -30,7 +30,7 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
   const [form] = Form.useForm();
   const [messageApi, holder] = message.useMessage();
   const [busy, setBusy] = useState(false);
-  const plan = useMemo(() => batchGroupsOf(rows, scopesOf), [rows]);
+  const plan = useMemo(() => batchGroupsOf(rows, orderScopesOf), [rows]);
   // 请求编号：要提交的内容（范围、价格、原因）和上次一样就沿用上次的编号，网络超时后再点「录入」
   // 后端能认出是重试；内容变了才换新编号；录成功后清掉（#399 复审第 2 项）
   const lastSubmit = useRef<RequestKeySlot["current"]>(null);
@@ -74,8 +74,8 @@ export function BatchCostModal({ rows, open, onClose, onDone }: { rows: ApiLine[
       {"error" in plan ? <Alert type="warning" showIcon message={plan.error} /> : (
         <>
           <Typography.Paragraph>
-            按本地 SKU 分 {plan.groups.length} 组，共 {plan.scopes} 个范围（店铺 × MSKU × 单据）。每组填自己的价格，录到组里每个范围，覆盖范围内所有订单行（含跨期）。采购价、头程必填，组里有自发货订单再填尾程；只想改其中一项，用行上的「录成本」。
-            {plan.skipped ? ` 另有 ${plan.skipped} 行没有可录范围，跳过。` : ""}
+            按本地 SKU 分 {plan.groups.length} 组，共 {plan.scopes} 个订单（店铺 × MSKU × 订单号）。每组填自己的价格，每一单各录一条，同一单的行（含跨期）一起生效；这一单录过的会被替换。采购价、头程必填，组里有自发货订单再填尾程；只想改其中一项，用成本格上的铅笔。
+            {plan.skipped ? ` 另有 ${plan.skipped} 行不用录或录不了（退款行、没有 MSKU 或客户订单号），跳过。` : ""}
           </Typography.Paragraph>
           <Form form={form} layout="vertical" preserve={false} initialValues={{ reason: "" }}>
             {plan.groups.map((group, index) => (
@@ -126,9 +126,12 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
     }
     return false;
   };
-  /** 结果对回行：后端返回的范围要和这一行的单号一致，不一致当失败（#397 审核 P2-1） */
+  /** 结果对回行：后端返回的范围要和这一行的单号一致，不一致当失败（#397 审核 P2-1）。
+   *  订单范围填的是采购订单号时后端换成了客户订单号，只要求同是订单范围 */
   const matched = (r: PreviewRow, check: ApiCostEntryBatchItemResult | undefined): ApiCostEntryBatchItemResult | undefined => {
-    if (!check || !check.ok || !check.scope_ref || !r.item || check.scope_ref === scopeRefOf(r.item.scope)) return check;
+    if (!check || !check.ok || !check.scope_ref || !r.item) return check;
+    const expected = scopeRefOf(r.item.scope);
+    if (check.scope_ref === expected || (expected.startsWith("order:") && check.scope_ref.startsWith("order:"))) return check;
     return { ...check, ok: false, replayed: false, error_code: "SCOPE_MISMATCH", message: "返回的范围和这一行对不上，请换个文件重新上传" };
   };
   /** 预览 / 提交：只送表格本身没错的行；后端按行返回能不能录、影响几行 */
@@ -171,7 +174,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
     { title: "行", dataIndex: "row", width: 56 },
     { title: "店铺", dataIndex: "store", width: 120 },
     { title: "MSKU", dataIndex: "msku", width: 130 },
-    { title: "单号", dataIndex: "ref", width: 170 },
+    { title: "订单号", dataIndex: "ref", width: 170 },
     { title: "采购价", dataIndex: "purchase", width: 80, align: "right" as const },
     { title: "头程", dataIndex: "head", width: 80, align: "right" as const },
     { title: "尾程", dataIndex: "lastLeg", width: 80, align: "right" as const },
@@ -192,7 +195,7 @@ export function ImportCostDrawer({ open, storeIdOf, onClose, onDone }: { open: b
       </Space>}>
       {holder}
       <Space direction="vertical" size={12} style={{ width: "100%" }}>
-        <Alert type="info" showIcon message="一行一条：店铺（店铺名或店铺编号）、MSKU、发货单号 / 出库单号 / 平台订单号三选一、采购价 / 头程 / 尾程至少一项（¥ / 件）、原因（可留空）。先预览，预览里标绿的行才会录入；一律按修正处理，录入后进待审。" />
+        <Alert type="info" showIcon message="一行一条，按订单录：店铺（店铺名或店铺编号）、MSKU、订单号（客户订单号或采购订单号）必填；采购价 / 头程 / 尾程至少一项（¥ / 件）；原因可留空。这一单录过的会被替换（只替换这次填了的项）；这一单有已审核的行要先退回。先预览，预览里标绿的行才会录入；录入后进待审。旧模板（发货单号 / 出库单号）不能用了，请重新下载。" />
         <Space wrap>
           <Button icon={<DownloadOutlined aria-hidden="true" />} onClick={downloadImportTemplate}>下载模板</Button>
           <Upload accept=".xlsx,.xls,.csv" showUploadList={false} beforeUpload={(file) => load(file)}>

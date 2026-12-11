@@ -38,6 +38,11 @@ REASON_TEXT: Final[dict[str, str]] = {
     "cancelled_refund": "同期卖出又取消（确认无成本）",
     "original_cost_incomplete": "退货原订单成本不全（货本留空）",
     "changed_after_review": "审核后数据有变",
+    # PR-B（Rocky 2026-12-08 / 12-09）
+    "cost_zero": "采购价 / 头程为 0（需补录）",
+    "fixed_value_manual": "固定值，需人工录成本",
+    "manual_entry": "人工录成本，待审",
+    "refund_original_missing": "退货找不到原销售行（待处理）",
 }
 KIND_TEXT: Final[dict[str, str]] = {"sale": "销售", "refund": "退款", "mcf": "MCF"}
 FULFILLMENT_TEXT: Final[dict[str, str]] = {"wfs": "WFS", "seller": "自发货"}
@@ -127,6 +132,10 @@ class ExportRow:
     first_name: str | None
     final_name: str | None
     last: LastAction | None
+    # 成本录入人 / 时间（PR-B，Rocky 2026-12-09）：订单范围录入优先，其次旧的发货单 / 出库单范围
+    # 录入里最新的一条；没有录入为空
+    entry_actor: str | None = None
+    entry_at: datetime | None = None
 
 
 def _iso(value: date | None) -> str:
@@ -225,6 +234,8 @@ def _all_columns() -> list[Column]:
         ),
         Column("利润（USD）", 12, _profit, MONEY_STYLE, key="profit"),
         Column("待审原因", 32, _reasons, key="reasons"),
+        Column("成本录入人", 12, lambda r: r.entry_actor or "", key="costEntry"),
+        Column("成本录入时间（北京）", 19, lambda r: beijing_time(r.entry_at), key="costEntry"),
         Column(
             "版本", 10, lambda r: f"{r.review.version} / 算 {r.line.calc_version}", key="version"
         ),
