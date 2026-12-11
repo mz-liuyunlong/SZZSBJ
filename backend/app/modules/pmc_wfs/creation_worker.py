@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select
 
+from app.core.api import ApiError
 from app.modules.pmc_domestic.packing_service import require_writable_database
 from app.modules.pmc_wfs.creation_config import POLL_INTERVAL_SECONDS, POLL_MAX_ATTEMPTS
 from app.modules.pmc_wfs.creation_models import (
@@ -150,6 +151,35 @@ def _fail(session, ident, ticket, code, reason):
     release_holds(session, ident, ticket, code)
 
 
+def _fail_unsent(session, ident, error) -> None:
+    """Fail every QUEUED (never sent) ticket of the operation and release its boxes."""
+    code = str(getattr(error, "code", None) or "WFS_EXECUTION_BLOCKED")[:64]
+    if code == "WFS_EXECUTION_DISABLED":
+        code = "WFS_CREATION_DISABLED"  # 与任务中心运行记录的错误码一致（#420 审核 P1）
+    reason = str(getattr(error, "message", None) or code).split("；未创建货件")[0]
+    reason = f"{reason}；未提交 Walmart，箱子已放回，可以点重试"
+    tickets = session.scalars(
+        select(WfsCreationTicket)
+        .where(WfsCreationTicket.operation_id == ident, WfsCreationTicket.state == "QUEUED")
+        .with_for_update()
+    )
+    failed = 0
+    for ticket in tickets:
+        _fail(session, ident, ticket, code, reason)
+        failed += 1
+    if failed:
+        op = session.get(WfsCreation, ident)
+        states = set(
+            session.scalars(
+                select(WfsCreationTicket.state).where(WfsCreationTicket.operation_id == ident)
+            )
+        )
+        if states <= {"FAILED"}:
+            op.state = "FAILED"
+        elif "SUCCEEDED" in states and states <= {"SUCCEEDED", "FAILED"}:
+            op.state = "PARTIAL"
+
+
 def _succeed(session, ident, ticket, records):
     shipments = {r["shipment_id"]: r for r in records}
     ticket.state, ticket.error_code = "SUCCEEDED", None
@@ -216,7 +246,14 @@ def run_operation(factory, gateway, ident, action="execute") -> bool:
             session.commit()
             return False
         if action in ("execute", "retry"):
-            gateway.validate(op.snapshot)
+            try:
+                gateway.validate(op.snapshot)
+            except ApiError as error:
+                # 开关、线路或店铺在确认之后变了（如子服务器线路没准备好）：还没发出的票
+                # 一张都不发，直接判失败并放回箱子，不让箱子一直被占着（#424 终审）。
+                _fail_unsent(session, ident, error)
+                session.commit()
+                raise
         ticket_ids = list(
             session.scalars(
                 select(WfsCreationTicket.id)

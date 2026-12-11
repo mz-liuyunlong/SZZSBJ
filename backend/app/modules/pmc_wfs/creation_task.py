@@ -194,6 +194,14 @@ class WfsCreationResultPollHandler:
             code = getattr(gateway, "code", None)
             if code in (None, "WFS_EXECUTION_DISABLED"):
                 code = "WFS_CREATION_DISABLED"
+            # 停止建货件：还没发出的票（QUEUED）判失败、放回箱子，不让箱子一直被占着；
+            # 已发出待核实的票不动，等线路恢复后再回查（#424 终审）
+            for ident, actions, _count in pending:
+                if "execute" in actions:
+                    try:
+                        run_operation(factory, gateway, ident, "execute")
+                    except ApiError:
+                        pass
             return self._fail(run, code, getattr(gateway, "reason", None) or "WFS 创建未启用")
         failed = 0
         for ordinal, (ident, actions, count) in enumerate(pending, start=1):
