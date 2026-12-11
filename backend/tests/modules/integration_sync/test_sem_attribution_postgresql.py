@@ -811,3 +811,122 @@ def test_sem_publication_real_postgresql_preserves_costs_and_rolls_back() -> Non
                 assert snapshot_automatic_marts(session, account, day) == after
     finally:
         engine.dispose()
+
+
+@pytest.mark.skipif(
+    os.getenv("WALMART_ORDER_IDENTITY_DB_TESTS") != "1",
+    reason="CI-only isolated PostgreSQL integration test",
+)
+@pytest.mark.parametrize("reviewed_status", ["resolved", "dismissed"])
+def test_official_sem_reserve_preserves_review_on_replay_postgresql(
+    reviewed_status: str,
+) -> None:
+    from sqlalchemy.orm import Session
+
+    from app.modules.integration_sync.data_pages_sem_source import (
+        SemDaySource,
+        persist_sem_reserves,
+    )
+
+    url = get_test_database_url(Settings())
+    parsed = urlparse(
+        url.render_as_string(hide_password=False).replace("postgresql+psycopg", "postgresql")
+    )
+    assert parsed.hostname in {"127.0.0.1", "localhost"}
+    assert parsed.path == "/walmart_order_identity_test"
+    engine = create_engine(url, hide_parameters=True)
+    day = date(2026, 12, 14)
+    try:
+        with engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql(
+                "create temporary table biz_finance_unallocated_sem_lines "
+                "(like public.biz_finance_unallocated_sem_lines including all)"
+            )
+            with Session(bind=connection) as session:
+                source = SemDaySource(
+                    mode="official",
+                    booked={},
+                    ready_stores={"store-a"},
+                    reserves=[
+                        {
+                            "store_id": "store-a",
+                            "task_id": "official:row-a",
+                            "row_index": 0,
+                            "raw_hash": "hash-original",
+                            "campaign_id": "campaign-a",
+                            "candidate_item_id": None,
+                            "spend_amount_usd": Decimal("10"),
+                            "reason_code": "LISTING_NOT_FOUND",
+                        }
+                    ],
+                    retained_reserve_total=Decimal(0),
+                    needs_refresh=True,
+                )
+
+                def reviewed_row() -> dict[str, object]:
+                    return dict(
+                        session.execute(
+                            text(
+                                "select id,status,owner_note,resolved_by,resolved_at,"
+                                "is_current,raw_hash,spend_amount_usd "
+                                "from biz_finance_unallocated_sem_lines"
+                            )
+                        )
+                        .mappings()
+                        .one()
+                    )
+
+                def mark_reviewed() -> None:
+                    session.execute(
+                        text(
+                            "update biz_finance_unallocated_sem_lines set status=:status,"
+                            "owner_note='reviewed by finance',resolved_by='reviewer',"
+                            "resolved_at='2026-12-17 00:00+00'"
+                        ),
+                        {"status": reviewed_status},
+                    )
+
+                assert persist_sem_reserves(session, "primary", day, source) == Decimal("10")
+                assert reviewed_row()["status"] == "pending"
+                mark_reviewed()
+                before = reviewed_row()
+                assert persist_sem_reserves(session, "primary", day, source) == Decimal("10")
+                assert reviewed_row() == before
+
+                # Clicks, impressions and sales can change the full row hash
+                # without changing the expense or the attribution exception.
+                source.reserves[0]["raw_hash"] = "hash-traffic-correction"
+                assert persist_sem_reserves(session, "primary", day, source) == Decimal("10")
+                assert reviewed_row() == {**before, "raw_hash": "hash-traffic-correction"}
+
+                # Inactive evidence remains auditable; the identical expense
+                # returning must not silently undo the financial review.
+                saved = source.reserves
+                source.reserves = []
+                assert persist_sem_reserves(session, "primary", day, source) == 0
+                assert reviewed_row()["is_current"] is False
+                assert reviewed_row()["status"] == reviewed_status
+                source.reserves = saved
+                assert persist_sem_reserves(session, "primary", day, source) == Decimal("10")
+                assert reviewed_row()["status"] == reviewed_status
+                assert reviewed_row()["is_current"] is True
+
+                # Each independent financial change reopens the reviewed row.
+                for field, value in (
+                    ("spend_amount_usd", Decimal("15")),
+                    ("candidate_item_id", "12345678901"),
+                    ("campaign_id", "campaign-b"),
+                    ("reason_code", "LISTING_IDENTITY_AMBIGUOUS"),
+                ):
+                    mark_reviewed()
+                    source.reserves[0][field] = value
+                    assert persist_sem_reserves(session, "primary", day, source) == Decimal("15")
+                    reopened = reviewed_row()
+                    assert reopened["status"] == "pending"
+                    assert reopened["id"] == before["id"]
+                    assert reopened["is_current"] is True
+                    assert reopened["owner_note"] == before["owner_note"]
+                    assert reopened["resolved_by"] == before["resolved_by"]
+                    assert reopened["resolved_at"] == before["resolved_at"]
+    finally:
+        engine.dispose()

@@ -364,6 +364,9 @@ def persist_sem_reserves(
             {**params, "stores": json.dumps(sorted(source.ready_stores))},
         )
         if source.reserves:
+            # The provider row hash also includes traffic and sales metrics.
+            # Reopen reviewed exceptions only when their financial evidence
+            # changes; a report replay or traffic-only correction is not enough.
             session.execute(
                 text(
                     "insert into biz_finance_unallocated_sem_lines "
@@ -379,7 +382,13 @@ def persist_sem_reserves(
                     "spend_amount_usd=excluded.spend_amount_usd,"
                     "reason_code=excluded.reason_code,is_current=true,last_seen_at=now(),"
                     "status=case when biz_finance_unallocated_sem_lines.status "
-                    "in ('resolved','dismissed') "
+                    "in ('resolved','dismissed') and "
+                    "(biz_finance_unallocated_sem_lines.campaign_id,"
+                    "biz_finance_unallocated_sem_lines.candidate_item_id,"
+                    "biz_finance_unallocated_sem_lines.spend_amount_usd,"
+                    "biz_finance_unallocated_sem_lines.reason_code) is distinct from "
+                    "(excluded.campaign_id,excluded.candidate_item_id,"
+                    "excluded.spend_amount_usd,excluded.reason_code) "
                     "then 'pending' else biz_finance_unallocated_sem_lines.status end"
                 ),
                 [{**params, **row} for row in source.reserves],
