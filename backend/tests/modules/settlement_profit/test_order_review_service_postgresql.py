@@ -32,6 +32,7 @@ from app.modules.settlement_profit.order_review.recalc_lock import lock_key
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchItem,
     CostEntryBatchRequest,
+    CostEntryBatchResult,
     CostEntryCreate,
     CostEntryRevoke,
     CostEntryScope,
@@ -1598,3 +1599,131 @@ def test_review_blocked_until_entry_is_recalculated(
         idempotency_key="p-1",
     )
     assert blocked.items[0].error_code == service.ERR_RECALC_PENDING
+
+
+# ----------------------------------------------------------------------- PR-B 批量 / 导入按订单录
+
+PURCHASE_ORDER = "129000000000000001"
+
+
+def prepare_with_purchase_order(session: Session) -> SettlementOrderReview:
+    """同 prepare_pending，但账单带采购订单号（导入可以只填采购订单号）。"""
+    base.seed_period(session)
+    base.seed_bill(session, base.SALE, purchase_order=PURCHASE_ORDER)
+    base.seed_shipment(session)
+    base.seed_listing(session, owner=None)
+    base.seed_fx(session)
+    base.seed_settings(session)
+    base.FLOWS[base.ORDER] = [base.flow()]
+    session.flush()
+    OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
+    return session.scalars(select(SettlementOrderReview)).one()
+
+
+def order_item(number: str, **costs: str) -> CostEntryBatchItem:
+    return CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, platform_order_no=number),
+        **{f"{name}_cny": Decimal(value) for name, value in costs.items()},
+    )
+
+
+def batch(
+    session: Session, items: list[CostEntryBatchItem], key: str, *, dry_run: bool = False
+) -> CostEntryBatchResult:
+    return service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=items, reason="导入", dry_run=dry_run),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key=key,
+    )
+
+
+def test_import_by_purchase_order_writes_one_order_entry_per_row(session: Session) -> None:
+    """PR-B §3-2：导入只填采购订单号 → 换成客户订单号，按订单录；同一批同一单同一 MSKU 第二条报
+    已存在；同一批次编号原样重发回放。"""
+    prepare_with_purchase_order(session)
+    preview = batch(session, [order_item(PURCHASE_ORDER, purchase="4.7")], "pv-1", dry_run=True)
+    assert (preview.succeeded, preview.items[0].affected_lines) == (1, 1)
+    assert preview.items[0].scope_ref == f"order:{base.ORDER}"
+    items = [order_item(PURCHASE_ORDER, purchase="4.7"), order_item(base.ORDER, head="3.6")]
+    result = batch(session, items, "imp-1")
+    assert [i.ok for i in result.items] == [True, False]
+    assert result.items[1].error_code == service.ERR_ENTRY_EXISTS
+    entry = session.get(SettlementCostEntry, result.items[0].entry.id)
+    assert entry is not None
+    assert (entry.scope_ref, entry.prefilled["submitted_order_no"]) == (
+        f"order:{base.ORDER}",
+        PURCHASE_ORDER,
+    )
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
+    assert line.reasons == ["manual_entry", "owner_missing"]
+    again = batch(session, items, "imp-1")
+    assert again.items[0].replayed is True
+
+
+def test_import_again_replaces_order_entry_keeping_other_fields(session: Session) -> None:
+    """已有订单录入再导入：旧录入撤销（被新录入替换），新录入沿用旧的采购价、用这次的头程。"""
+    prepare_with_purchase_order(session)
+    first = batch(session, [order_item(base.ORDER, purchase="4.7")], "imp-1")
+    second = batch(session, [order_item(base.ORDER, head="3.6")], "imp-2")
+    assert second.succeeded == 1
+    old = session.get(SettlementCostEntry, first.items[0].entry.id)
+    new = session.get(SettlementCostEntry, second.items[0].entry.id)
+    assert old is not None and new is not None
+    assert (old.status, old.revoke_reason) == ("revoked", service.REPLACED_REASON)
+    assert (new.purchase_cny, new.head_cny, new.replaces_entry_id) == (
+        Decimal("4.7"),
+        Decimal("3.6"),
+        old.id,
+    )
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.6"))
+
+
+def test_import_on_reviewed_order_fails_and_revoke_finds_order_lines(session: Session) -> None:
+    """这一单有初审通过的行 → 这一条 REVIEWED_LOCKED，其他条不受影响；撤销订单录入能找到这一单的行
+    （段的范围是发货单，按订单号找）。"""
+    review = prepare_with_purchase_order(session)
+    recorded = batch(session, [order_item(base.ORDER, purchase="4.7")], "imp-1")
+    entry_id = recorded.items[0].entry.id
+    passed = service.review_lines(
+        session,
+        ReviewRequest(review_ids=[review.id], stage="first", decision="pass"),
+        actor="u1",
+        actor_role="r1",
+        request_id=None,
+        idempotency_key="r-1",
+    )
+    assert passed.succeeded == 1, passed.items[0].message
+    locked = batch(session, [order_item(base.ORDER, head="3.6")], "imp-2")
+    assert locked.items[0].error_code == service.ERR_REVIEWED_LOCKED
+    entry = session.get(SettlementCostEntry, entry_id)
+    assert entry is not None
+    revoked = service.revoke_cost_entry(
+        session,
+        entry_id,
+        CostEntryRevoke(reason="录错", expected_version=entry.version),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key="rv-1",
+    )
+    assert (revoked.affected_lines, revoked.queued_periods) == (1, 1)
+    assert base.current_lines(session)[0].purchase_cny == Decimal("3")
+
+
+def test_export_has_cost_entry_actor_and_time(session: Session) -> None:
+    """PR-B §10-4：导出「成本录入人」「成本录入时间（北京）」，取当前生效的订单录入。"""
+    prepare_pending(session)
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (before,) = read_xlsx(content)
+    assert "成本录入人" not in before  # 没录过：空格子不写
+    set_cost(session, "purchase", "4.7", "cell-1")
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert row["成本录入人"] == "u-cost"
+    assert row["成本录入时间（北京）"]

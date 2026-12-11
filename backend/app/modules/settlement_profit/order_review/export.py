@@ -131,6 +131,10 @@ class ExportRow:
     first_name: str | None
     final_name: str | None
     last: LastAction | None
+    # 成本录入人 / 时间（PR-B，Rocky 2026-12-09）：订单范围录入优先，其次旧的发货单 / 出库单范围
+    # 录入里最新的一条；没有录入为空
+    entry_actor: str | None = None
+    entry_at: datetime | None = None
 
 
 def _iso(value: date | None) -> str:
@@ -229,6 +233,8 @@ def _all_columns() -> list[Column]:
         ),
         Column("利润（USD）", 12, _profit, MONEY_STYLE, key="profit"),
         Column("待审原因", 32, _reasons, key="reasons"),
+        Column("成本录入人", 12, lambda r: r.entry_actor or "", key="costEntry"),
+        Column("成本录入时间（北京）", 19, lambda r: beijing_time(r.entry_at), key="costEntry"),
         Column(
             "版本", 10, lambda r: f"{r.review.version} / 算 {r.line.calc_version}", key="version"
         ),
