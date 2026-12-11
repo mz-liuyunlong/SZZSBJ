@@ -13,18 +13,18 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.api import ApiError
-from app.integrations.walmart import wfs_store_exec as ex
 from app.integrations.walmart.client import WalmartClient
 from app.integrations.walmart.contracts import PreparedRequest
 from app.integrations.walmart.gateway import InMemoryWriteLedger, WalmartGateway
-from app.integrations.walmart.store_server_transport import (
+from app.integrations.walmart.unified_api import reviewed_registry
+from app.modules.pmc_wfs import wfs_store_exec as ex
+from app.modules.pmc_wfs.store_server import (
     REMOTE_SCRIPT,
     StoreServerTransport,
     StoreServerUnavailable,
     parse_hosts,
     script_sha256,
 )
-from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
 from tests.modules.pmc_wfs.test_creation_walmart import ALLOCATION, CREATED, STORE_ID, snapshot
 

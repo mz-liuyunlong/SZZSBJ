@@ -96,10 +96,10 @@ def _store_server_gateway(mode: str, hosts_raw: str):
         reviewed_store_id_map,
     )
     from app.integrations.walmart.scf_read_factory import RefreshingScfApi
-    from app.integrations.walmart.store_server_transport import StoreServerTransport, parse_hosts
     from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
     from app.integrations.walmart.token_client import store_token_invoker
     from app.integrations.walmart.unified_api import reviewed_registry
+    from app.modules.pmc_wfs.store_server import StoreServerTransport, parse_hosts
     from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
     from app.modules.walmart_scf.persistence import (
         DEFAULT_OUTBOX_DIR,

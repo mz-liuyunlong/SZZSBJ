@@ -1,4 +1,8 @@
-"""Walmart 写入线路：主服务器 → 云函数取短期 Token → SSH → 店铺子服务器请求 Walmart（C2c）。
+"""PMC · WFS 建货件的写入线路（C2c）。
+
+主服务器 → 云函数取短期 Token → SSH → 店铺子服务器请求 Walmart。只服务 PMC 建货件：
+放在 pmc_wfs 模块里，不改公共 Walmart 模块；Token 云函数、PRIVATE_PROXIES 等底层安全
+机制原样复用（``token_client.store_token_invoker``），由刘云龙统一管理。
 
 刘云龙 2026-12-11 定的线路：主服务器不直接请求 Walmart，只负责取临时凭证、下发任务、接收结果；
 实际外部请求只由该店的子服务器发起（固定出口）。本模块是 ``WalmartClient`` 的受保护网关

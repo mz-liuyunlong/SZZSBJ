@@ -9,14 +9,14 @@ import urllib.error
 
 import pytest
 
-from app.integrations.walmart import wfs_store_exec as ex
+from app.modules.pmc_wfs import wfs_store_exec as ex
 
 STORE = "HK2612"
 TOKEN = "synthetic-short-token"
 
 
 def req(key="wfs_inbound_shipment_create", **extra):
-    method, path, kind = ex.OPERATIONS[key]
+    method, path, kind = ex.OPERATIONS.get(key, ("DELETE", "/v3/other", "json"))
     value = {
         "v": 1,
         "store": STORE,
