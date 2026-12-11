@@ -474,3 +474,122 @@ def test_disputed_sample_does_not_reduce_gross_mart_quantities_or_amounts() -> N
     )
     assert "left join sample_checked sample" in mart_sql
     assert "case when coalesce(sample.sample_disputed,false) then null" in mart_sql
+
+
+def test_sem_cutover_date_boundary() -> None:
+    from app.modules.integration_sync.data_pages_sem_source import sem_source_mode
+
+    assert sem_source_mode("primary", date(2026, 4, 30)) == "legacy"
+    assert sem_source_mode("primary", date(2026, 5, 1)) == "history"
+    assert sem_source_mode("primary", date(2026, 12, 7)) == "history"
+    assert sem_source_mode("primary", date(2026, 12, 8)) == "official"
+    assert sem_source_mode("unrelated", date(2026, 12, 8)) == "legacy"
+
+
+@pytest.mark.skipif(
+    os.getenv("WALMART_ORDER_IDENTITY_DB_TESTS") != "1",
+    reason="CI-only isolated PostgreSQL integration test",
+)
+def test_sem_cutover_preserves_history_and_unverified_store_postgresql() -> None:
+    from sqlalchemy.orm import Session
+
+    from app.modules.integration_sync.data_pages_mart_invariants import DataPagesMartInvariantError
+    from app.modules.integration_sync.data_pages_sem_source import (
+        assert_sem_bookings,
+        assert_sem_profit_rollup,
+        load_sem_day_source,
+        persist_sem_reserves,
+    )
+
+    url = get_test_database_url(Settings())
+    parsed = urlparse(
+        url.render_as_string(hide_password=False).replace("postgresql+psycopg", "postgresql")
+    )
+    assert parsed.hostname in {"127.0.0.1", "localhost"}
+    assert parsed.path == "/walmart_order_identity_test"
+    engine = create_engine(url, hide_parameters=True)
+    try:
+        with engine.connect() as connection, connection.begin():
+            ddl = (
+                "create temporary table mart_daily_sales_item_day "
+                "(source_account_ref text,business_date_la date,store_id text,item_id text,"
+                "msku text,local_sku text,sem_ad_spend_amount numeric)",
+                "create temporary table mart_order_profit_sku_day "
+                "(source_account_ref text,business_date_la date,local_sku text,"
+                "sem_ad_spend_amount numeric)",
+                "create temporary table biz_finance_unallocated_sem_lines "
+                "(source_account_ref text,business_date_la date,store_id text,task_id text,"
+                "row_index int,raw_hash text,campaign_id text,candidate_item_id text,"
+                "spend_amount_usd numeric,reason_code text,is_current boolean)",
+                "create temporary table dim_walmart_listings "
+                "(source_account_ref text,store_id text,item_id text,msku text)",
+                "create temporary table ods_walmart_sem_report_requests "
+                "(source_account_ref text,store_id text,request_id text,status text,"
+                "row_count int,csv_sha256 text,data_start_date date,data_end_date date,"
+                "requested_at timestamptz,finished_at timestamptz)",
+                "create temporary table ods_walmart_sem_performance_daily "
+                "(id text,source_account_ref text,store_id text,report_date date,"
+                "item_id text,campaign_id text,row_hash text,ad_spend numeric,"
+                "report_request_id text,missing_since timestamptz)",
+            )
+            for statement in ddl:
+                connection.exec_driver_sql(statement)
+            connection.exec_driver_sql(
+                "insert into mart_daily_sales_item_day values "
+                "('primary','2026-12-07','A','1','old-M','SKU',23268.71),"
+                "('primary','2026-12-08','A','1','M','SKU',5),"
+                "('primary','2026-12-08','B','2','M2','SKU2',8),"
+                "('primary','2026-12-08','C','3','M3','SKU3',9)"
+            )
+            connection.exec_driver_sql(
+                "insert into mart_order_profit_sku_day values "
+                "('primary','2026-12-07','SKU',23268.71)"
+            )
+            connection.exec_driver_sql(
+                "insert into dim_walmart_listings values ('primary','A','1','M')"
+            )
+            connection.exec_driver_sql(
+                "insert into ods_walmart_sem_report_requests values "
+                "('primary','A','r1','downloaded',1,'sha','2026-12-08','2026-12-08',"
+                "'2026-12-11 00:00+00','2026-12-11 01:00+00'),"
+                "('primary','C','r2','downloaded',1,'sha','2026-12-08','2026-12-09',"
+                "'2026-12-11 00:00+00','2026-12-11 01:00+00'),"
+                "('primary','B','r3','submitted',0,null,'2026-12-08','2026-12-08',"
+                "'2026-12-11 00:00+00',null)"
+            )
+            connection.exec_driver_sql(
+                "insert into ods_walmart_sem_performance_daily values "
+                "('1','primary','A','2026-12-08','1','c1','h1',7,'r1',null),"
+                "('2','other','A','2026-12-08','1','c1','h2',100,'r1',null)"
+            )
+            with Session(bind=connection) as session:
+                historic = date(2026, 12, 7)
+                history = load_sem_day_source(session, "primary", historic)
+                assert history is not None
+                assert history.booked == {("A", "1", "old-M"): Decimal("23268.71")}
+                assert_sem_bookings(session, "primary", historic, history)
+                assert_sem_profit_rollup(session, "primary", historic)
+                assert persist_sem_reserves(session, "primary", historic, history) == 0
+                current = date(2026, 12, 8)
+                official = load_sem_day_source(session, "primary", current)
+                assert official is not None
+                assert official.ready_stores == {"A"}
+                assert official.booked == {
+                    ("A", "1", "M"): Decimal("7"),
+                    ("B", "2", "M2"): Decimal("8"),
+                    ("C", "3", "M3"): Decimal("9"),
+                }
+                assert official.expected == Decimal("24")
+                assert official.needs_refresh
+                session.execute(
+                    text(
+                        "update mart_daily_sales_item_day set sem_ad_spend_amount=0 "
+                        "where business_date_la='2026-12-07'"
+                    )
+                )
+                with pytest.raises(
+                    DataPagesMartInvariantError, match="DATA_PAGES_SEM_HISTORY_BASELINE_MISMATCH"
+                ):
+                    load_sem_day_source(session, "primary", historic)
+    finally:
+        engine.dispose()

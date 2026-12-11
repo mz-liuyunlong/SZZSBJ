@@ -398,11 +398,13 @@ class WalmartSemSyncHandler:
         windows = [(start, end), *self._downloaded_windows]
         if max(right for _, right in windows) < OFFICIAL_START:
             return
-        days = sorted({
-            day
-            for left, right in windows
-            for day in official_refresh_days(self.session, run.source_account_ref, left, right)
-        })
+        days = sorted(
+            {
+                day
+                for left, right in windows
+                for day in official_refresh_days(self.session, run.source_account_ref, left, right)
+            }
+        )
         for day in days:
             self._beat()
             work = self._start_work(

@@ -1,7 +1,7 @@
 """Single SEM input for the Daily Sales/Profit MART transaction.
 
-The approved primary-account history is immutable; the live source is the
-existing official performance ODS. Legacy accounts and dates before the
+Preserve approved primary-account history in the same MART transaction;
+the live source is the existing official performance ODS. Legacy accounts and dates before the
 approved history keep their existing source. No provider calls are made here.
 """
 
@@ -18,14 +18,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import TextClause
 
-from app.core.config import AppEnvironment, get_settings
 from app.modules.integration_sync.data_pages_mart_invariants import DataPagesMartInvariantError
 
 HISTORY_START = date(2026, 5, 1)
 OFFICIAL_START = date(2026, 12, 8)
 HISTORY_ACCOUNT = "primary"
 HISTORY_TOTAL = Decimal("23268.7100")
-HISTORY_APPROVAL = "sem-backfill-ec778c53-dc7e5107"
 
 
 def sem_source_mode(account: str, day: date) -> str:
@@ -37,7 +35,7 @@ def sem_source_mode(account: str, day: date) -> str:
 def lock_sem_mart(session: Session, account: str, day: date) -> None:
     # Account-wide ordering avoids deadlocks between current-day and
     # refund-affected historical-day replays. The lock is transaction scoped.
-    if sem_source_mode(account, day) != "legacy":
+    if account == HISTORY_ACCOUNT and day >= HISTORY_START:
         session.execute(
             text("select pg_advisory_xact_lock(hashtextextended(:key,0))"),
             {"key": f"data-pages-sem-mart:{account}"},
@@ -49,7 +47,7 @@ def _money(value: object) -> Decimal:
 
 
 def _key(row: Mapping[str, Any]) -> tuple[str, str, str]:
-    return (str(row["store_id"]), str(row["item_id"]), str(row["msku"]))
+    return (str(row["store_id"] or ""), str(row["item_id"] or ""), str(row["msku"] or ""))
 
 
 def _booked(session: Session, account: str, day: date) -> dict[tuple[str, str, str], Decimal]:
@@ -63,6 +61,29 @@ def _booked(session: Session, account: str, day: date) -> dict[tuple[str, str, s
         {"account": account, "day": day},
     ).mappings()
     return {_key(row): _money(row["amount"]) for row in rows}
+
+
+def _sku_amounts(session: Session, account: str, day: date, *, daily: bool) -> dict[str, Decimal]:
+    table = "mart_daily_sales_item_day" if daily else "mart_order_profit_sku_day"
+    key = "coalesce(nullif(local_sku,''),item_id)" if daily else "local_sku"
+    rows = session.execute(
+        text(
+            f"select {key} sku,sum(sem_ad_spend_amount) amount from {table} "
+            "where source_account_ref=:account and business_date_la=:day "
+            "group by 1 having sum(sem_ad_spend_amount)<>0"
+        ),
+        {"account": account, "day": day},
+    ).mappings()
+    return {str(row["sku"]): _money(row["amount"]) for row in rows}
+
+
+def assert_sem_profit_rollup(session: Session, account: str, day: date) -> None:
+    if sem_source_mode(account, day) == "legacy":
+        return
+    if _sku_amounts(session, account, day, daily=True) != _sku_amounts(
+        session, account, day, daily=False
+    ):
+        raise DataPagesMartInvariantError("DATA_PAGES_SEM_PROFIT_MISMATCH", business_date=day)
 
 
 def _current_reserves(session: Session, account: str, day: date) -> list[dict[str, Any]]:
@@ -81,8 +102,13 @@ def _current_reserves(session: Session, account: str, day: date) -> list[dict[st
 
 def _reserve_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
     return (
-        row["store_id"], row["task_id"], row["row_index"], row["raw_hash"],
-        row["campaign_id"], row["candidate_item_id"], _money(row["spend_amount_usd"]),
+        row["store_id"],
+        row["task_id"],
+        row["row_index"],
+        row["raw_hash"],
+        row["campaign_id"],
+        row["candidate_item_id"],
+        _money(row["spend_amount_usd"]),
         row["reason_code"],
     )
 
@@ -96,6 +122,7 @@ class SemDaySource:
     retained_reserve_total: Decimal
     needs_refresh: bool
     source_total: Decimal | None = None
+    historical_sku_amounts: dict[str, Decimal] | None = None
 
     @property
     def expected(self) -> Decimal:
@@ -112,7 +139,8 @@ class SemDaySource:
             "sem_input": json.dumps(
                 [
                     {"store_id": k[0], "item_id": k[1], "msku": k[2], "sem_ad_spend": str(v)}
-                    for k, v in sorted(self.booked.items()) if v
+                    for k, v in sorted(self.booked.items())
+                    if v
                 ]
             ),
             "sem_source_mode": self.mode,
@@ -159,7 +187,7 @@ _OFFICIAL_ROWS = text(
     from ready
     left join ods_walmart_sem_performance_daily p
       on p.source_account_ref=:account and p.store_id=ready.store_id
-      and p.report_date=:day and p.missing_since is null and p.ad_spend<>0
+      and p.report_date=:day and p.missing_since is null
     left join lateral (
         select min(trim(msku)) msku,count(distinct trim(msku)) msku_count
         from dim_walmart_listings l
@@ -175,55 +203,57 @@ def load_sem_day_source(session: Session, account: str, day: date) -> SemDaySour
     if mode == "legacy":
         return None
     lock_sem_mart(session, account, day)
-    snapshot_day = day if mode == "history" else HISTORY_START
-    snapshot = session.execute(
-        text(
-            "select rows_json,spend_amount_usd,approval_ref from fact_walmart_sem_history_day "
-            "where source_account_ref=:account and business_date_la=:day"
-        ),
-        {"account": account, "day": snapshot_day},
-    ).mappings().one_or_none()
-    if snapshot is None:
-        # Non-production databases may run legacy fixtures before importing the
-        # approved primary history. Production must never fall back to the mirror.
-        if get_settings().app_env is AppEnvironment.TEST:
-            return None
-        raise DataPagesMartInvariantError("DATA_PAGES_SEM_HISTORY_NOT_SEALED", business_date=day)
-    if snapshot["approval_ref"] != HISTORY_APPROVAL:
-        raise DataPagesMartInvariantError("DATA_PAGES_SEM_HISTORY_INVALID", business_date=day)
-    if mode == "official":
-        manifest = session.execute(
-            text(
-                "select count(*) days,coalesce(sum(spend_amount_usd),0) total "
-                "from fact_walmart_sem_history_day where source_account_ref=:account "
-                "and business_date_la>=:start and business_date_la<:end "
-                "and approval_ref=:approval and currency_code='USD'"
-            ),
-            {"account": account, "start": HISTORY_START, "end": OFFICIAL_START,
-             "approval": HISTORY_APPROVAL},
-        ).mappings().one()
-        if (
-            manifest["days"] != (OFFICIAL_START - HISTORY_START).days
-            or _money(manifest["total"]) != HISTORY_TOTAL
-        ):
-            raise DataPagesMartInvariantError(
-                "DATA_PAGES_SEM_HISTORY_NOT_SEALED", business_date=day
-            )
     before = _booked(session, account, day)
     prior_reserves = _current_reserves(session, account, day)
+    if any(not all(key) or amount <= 0 for key, amount in before.items()):
+        raise DataPagesMartInvariantError(
+            "DATA_PAGES_SEM_PRIOR_IDENTITY_INVALID", business_date=day
+        )
     if mode == "history":
-        rows = snapshot["rows_json"]
-        booked = {_key(row): _money(row["sem_ad_spend"]) for row in rows}
+        # No new table: verify the full approved amount before any deletion.
+        # An already damaged history must be restored from the approved backups,
+        # never silently accepted as the new baseline.
+        params = {"account": account, "start": HISTORY_START, "end": OFFICIAL_START}
+        totals = (
+            session.execute(
+                text(
+                    "select (select coalesce(sum(sem_ad_spend_amount),0) "
+                    "from mart_daily_sales_item_day where source_account_ref=:account "
+                    "and business_date_la>=:start and business_date_la<:end) daily, "
+                    "(select coalesce(sum(sem_ad_spend_amount),0) "
+                    "from mart_order_profit_sku_day where source_account_ref=:account "
+                    "and business_date_la>=:start and business_date_la<:end) profit"
+                ),
+                params,
+            )
+            .mappings()
+            .one()
+        )
         if (
-            snapshot["approval_ref"] != HISTORY_APPROVAL
-            or len(booked) != len(rows)
-            or any(not all(k) or v <= 0 for k, v in booked.items())
-            or sum(booked.values(), Decimal(0)) != _money(snapshot["spend_amount_usd"])
+            _money(totals["daily"]) != HISTORY_TOTAL
+            or _money(totals["profit"]) != HISTORY_TOTAL
+            or any(_money(row["spend_amount_usd"]) for row in prior_reserves)
         ):
-            raise DataPagesMartInvariantError("DATA_PAGES_SEM_HISTORY_INVALID", business_date=day)
-        return SemDaySource("history", booked, set(), [], Decimal(0), before != booked)
+            raise DataPagesMartInvariantError(
+                "DATA_PAGES_SEM_HISTORY_BASELINE_MISMATCH", business_date=day
+            )
+        historical_skus = _sku_amounts(session, account, day, daily=True)
+        if historical_skus != _sku_amounts(session, account, day, daily=False):
+            raise DataPagesMartInvariantError(
+                "DATA_PAGES_SEM_HISTORY_SKU_MISMATCH", business_date=day
+            )
+        return SemDaySource(
+            "history",
+            before,
+            set(),
+            [],
+            Decimal(0),
+            False,
+            historical_sku_amounts=historical_skus,
+        )
 
     ready: set[str] = set()
+    observed: set[str] = set()
     raw_total = Decimal(0)
     booked: dict[tuple[str, str, str], Decimal] = {}
     reserves: list[dict[str, Any]] = []
@@ -232,8 +262,11 @@ def load_sem_day_source(session: Session, account: str, day: date) -> SemDaySour
         ready.add(store)
         if row["id"] is None:
             continue
+        observed.add(store)
         amount = _money(row["ad_spend"])
         raw_total += amount
+        if not amount:
+            continue
         if amount < 0:
             reason = "NEGATIVE_CREDIT_REVIEW"
         elif not row["msku_count"]:
@@ -259,6 +292,10 @@ def load_sem_day_source(session: Session, account: str, day: date) -> SemDaySour
 
     # Only a verified store/day can replace its prior charges. Preserve all
     # other store/day bookings and reserves, without blocking sales/SP writes.
+    # No explicit day rows is not proof of zero. If earlier spend or reserves
+    # exist, keep them until a report supplies explicit day evidence.
+    prior_stores = {k[0] for k in before} | {str(row["store_id"]) for row in prior_reserves}
+    ready -= prior_stores - observed
     booked.update({k: v for k, v in before.items() if k[0] not in ready})
     retained = sum(
         (_money(row["spend_amount_usd"]) for row in prior_reserves if row["store_id"] not in ready),
@@ -266,7 +303,11 @@ def load_sem_day_source(session: Session, account: str, day: date) -> SemDaySour
     )
     old_ready = {_reserve_key(row) for row in prior_reserves if row["store_id"] in ready}
     return SemDaySource(
-        "official", booked, ready, reserves, retained,
+        "official",
+        booked,
+        ready,
+        reserves,
+        retained,
         before != booked or old_ready != {_reserve_key(row) for row in reserves},
         raw_total + retained + sum((v for k, v in before.items() if k[0] not in ready), Decimal(0)),
     )
@@ -299,6 +340,10 @@ def sem_mart_insert_statement(statement: TextClause, source: SemDaySource | None
 
 
 def assert_sem_bookings(session: Session, account: str, day: date, source: SemDaySource) -> None:
+    if source.historical_sku_amounts is not None and (
+        _sku_amounts(session, account, day, daily=True) != source.historical_sku_amounts
+    ):
+        raise DataPagesMartInvariantError("DATA_PAGES_SEM_HISTORY_SKU_MISMATCH", business_date=day)
     if _booked(session, account, day) != source.booked:
         raise DataPagesMartInvariantError(
             "DATA_PAGES_SEM_ITEM_RECONCILIATION_FAILED", business_date=day
@@ -309,19 +354,13 @@ def persist_sem_reserves(
     session: Session, account: str, day: date, source: SemDaySource
 ) -> Decimal:
     params = {"account": account, "day": day}
-    if source.mode == "history":
-        # The approved historical ledger is fully allocated. Prior audit rows
-        # remain present; only their current marker is cleared.
+    if source.mode == "official" and source.ready_stores:
         session.execute(
-            text("update biz_finance_unallocated_sem_lines set is_current=false "
-                 "where source_account_ref=:account and business_date_la=:day and is_current=true"),
-            params,
-        )
-    elif source.ready_stores:
-        session.execute(
-            text("update biz_finance_unallocated_sem_lines set is_current=false "
-                 "where source_account_ref=:account and business_date_la=:day "
-                 "and is_current=true and jsonb_exists(cast(:stores as jsonb),store_id)"),
+            text(
+                "update biz_finance_unallocated_sem_lines set is_current=false "
+                "where source_account_ref=:account and business_date_la=:day "
+                "and is_current=true and jsonb_exists(cast(:stores as jsonb),store_id)"
+            ),
             {**params, "stores": json.dumps(sorted(source.ready_stores))},
         )
         if source.reserves:
@@ -345,26 +384,36 @@ def persist_sem_reserves(
                 ),
                 [{**params, **row} for row in source.reserves],
             )
-    return _money(session.execute(
-        text("select coalesce(sum(spend_amount_usd),0) from biz_finance_unallocated_sem_lines "
-             "where source_account_ref=:account and business_date_la=:day and is_current=true"),
-        params,
-    ).scalar_one())
+    return _money(
+        session.execute(
+            text(
+                "select coalesce(sum(spend_amount_usd),0) from biz_finance_unallocated_sem_lines "
+                "where source_account_ref=:account and business_date_la=:day and is_current=true"
+            ),
+            params,
+        ).scalar_one()
+    )
 
 
-def official_refresh_days(session: Session, account: str, start: date, end: date) -> tuple[date, ...]:
-    """Include carried downloads and retries; never replay sealed historical days."""
+def official_refresh_days(
+    session: Session, account: str, start: date, end: date
+) -> tuple[date, ...]:
+    """Include carried downloads and retries; never replay protected historical days."""
     if account != HISTORY_ACCOUNT or end < OFFICIAL_START:
         return ()
-    rows = session.execute(
-        text(
-            "select min(data_start_date) start_day,max(data_end_date) end_day "
-            "from ods_walmart_sem_report_requests "
-            "where source_account_ref=:account and status='downloaded' and row_count>0 "
-            "and data_end_date>=:start and data_start_date<=:end"
-        ),
-        {"account": account, "start": max(start, OFFICIAL_START), "end": end},
-    ).mappings().one()
+    rows = (
+        session.execute(
+            text(
+                "select min(data_start_date) start_day,max(data_end_date) end_day "
+                "from ods_walmart_sem_report_requests "
+                "where source_account_ref=:account and status='downloaded' and row_count>0 "
+                "and data_end_date>=:start and data_start_date<=:end"
+            ),
+            {"account": account, "start": max(start, OFFICIAL_START), "end": end},
+        )
+        .mappings()
+        .one()
+    )
     if rows["start_day"] is None:
         return ()
     low = max(OFFICIAL_START, start, rows["start_day"])
@@ -382,8 +431,14 @@ def refresh_official_sem_day(
     if source is None or not source.needs_refresh:
         return 0
     runner = DataPagesRealSyncRunner(
-        session=session, client=None, source_account_ref=account, business_date=day,
-        page_size=100, campaign_type="SP", max_advertisers=20, heartbeat=heartbeat,
+        session=session,
+        client=None,
+        source_account_ref=account,
+        business_date=day,
+        page_size=100,
+        campaign_type="SP",
+        max_advertisers=20,
+        heartbeat=heartbeat,
     )
     rows = runner._refresh_daily_sales_mart()
     runner._refresh_order_profit_mart()
