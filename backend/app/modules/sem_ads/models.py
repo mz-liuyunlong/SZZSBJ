@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -30,6 +31,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -139,3 +141,21 @@ class WalmartSemReportRequest(Base):
     row_count: Mapped[int | None] = mapped_column(Integer)
     csv_sha256: Mapped[str | None] = mapped_column(String(64))
     error: Mapped[str | None] = mapped_column(String(128))
+
+
+class WalmartSemHistoryDay(Base):
+    """Approved, immutable account/day snapshot of allocated historical SEM spend."""
+
+    __tablename__ = "fact_walmart_sem_history_day"
+    __table_args__ = (
+        CheckConstraint("currency_code = 'USD'", name="currency_usd"),
+        CheckConstraint("spend_amount_usd >= 0", name="spend_nonnegative"),
+    )
+
+    source_account_ref: Mapped[str] = mapped_column(String(128), primary_key=True)
+    business_date_la: Mapped[date] = mapped_column(Date, primary_key=True)
+    rows_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    spend_amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    currency_code: Mapped[str] = mapped_column(String(8), nullable=False)
+    approval_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

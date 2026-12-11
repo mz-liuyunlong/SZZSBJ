@@ -31,6 +31,12 @@ from app.modules.integration_sync.data_pages_finance_partial_isolation import (
     record_sample_dispute,
     reset_sample_dispute_current,
 )
+from app.modules.integration_sync.data_pages_sem_source import (
+    assert_sem_bookings,
+    load_sem_day_source,
+    persist_sem_reserves,
+    sem_mart_insert_statement,
+)
 from app.modules.integration_sync.data_pages_sample_isolation import (
     SAMPLE_CONFLICT_WARNING,
     mark_isolated_sample_finance,
@@ -587,6 +593,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 "DATA_PAGES_SAMPLE_RULE_VERSION_UNSUPPORTED",
                 business_date=self.business_date,
             )
+        sem_source = load_sem_day_source(self.session, self.source_account_ref, self.business_date)
         reset_sample_dispute_current(
             self.session,
             source_account_ref=self.source_account_ref,
@@ -600,7 +607,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             {"account": self.source_account_ref, "day": self.business_date},
         )
         self.session.execute(
-            text(
+            sem_mart_insert_statement(text(
                 "with s as (select business_date_la,source_account_ref,store_id,item_id,trim(msku) msku,"
                 "max(local_sku) local_sku,max(product_name) product_name,"
                 "sum(coalesce(sales_qty,0)) sales_qty,sum(coalesce(order_count,0)) order_count,"
@@ -769,8 +776,9 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 "rule.priority asc,rule.effective_from desc,rule.created_at desc "
                 "limit 1"
                 ") commission on true"
-            ),
+            ), sem_source),
             {
+                **(sem_source.bindings() if sem_source is not None else {}),
                 "account": self.source_account_ref,
                 "day": self.business_date,
                 "runner": DAILY_SALES_V2_VERSION,
@@ -1316,28 +1324,31 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
         # SEM CSV is asynchronous and independent of standard Walmart SP ads.
         # Refuse to publish a MART that silently drops positive SEM expense,
         # including a missing Listing identity or a campaign mapping gap.
-        expected_sem = _decimal(
-            self.session.execute(
-                text(
-                    "with task_candidates as (select distinct store_id,task_id,created_at "
-                    "from legacy_mirror.raw_walmart_sem_csv where csv_type='sem_daily' "
-                    "and row_json ->> 'Date'=cast(:day as text)), "
-                    "latest_task as (select distinct on (store_id) store_id,task_id "
-                    "from task_candidates order by store_id,created_at desc,task_id desc) "
-                    "select coalesce(sum(coalesce(nullif(regexp_replace("
-                    "coalesce(r.row_json ->> 'Spend',''),'[^0-9.-]','','g'),"
-                    "'')::numeric,0)),0) "
-                    "from legacy_mirror.raw_walmart_sem_csv r join latest_task lt "
-                    "on lt.store_id=r.store_id and lt.task_id=r.task_id "
-                    "where r.csv_type='sem_daily' and r.row_json ->> 'Date'=cast(:day as text) "
-                    "and (exists (select 1 from dim_walmart_listings l "
-                    "where l.source_account_ref=:account and l.store_id=r.store_id) "
-                    "or exists (select 1 from dim_lingxing_stores st "
-                    "where st.source_account_ref=:account and st.store_id=r.store_id))"
-                ),
-                {"account": self.source_account_ref, "day": self.business_date},
-            ).scalar_one()
-        ) or Decimal("0")
+        if sem_source is not None:
+            expected_sem = sem_source.expected
+        else:
+            expected_sem = _decimal(
+                self.session.execute(
+                    text(
+                        "with task_candidates as (select distinct store_id,task_id,created_at "
+                        "from legacy_mirror.raw_walmart_sem_csv where csv_type='sem_daily' "
+                        "and row_json ->> 'Date'=cast(:day as text)), "
+                        "latest_task as (select distinct on (store_id) store_id,task_id "
+                        "from task_candidates order by store_id,created_at desc,task_id desc) "
+                        "select coalesce(sum(coalesce(nullif(regexp_replace("
+                        "coalesce(r.row_json ->> 'Spend',''),'[^0-9.-]','','g'),"
+                        "'')::numeric,0)),0) "
+                        "from legacy_mirror.raw_walmart_sem_csv r join latest_task lt "
+                        "on lt.store_id=r.store_id and lt.task_id=r.task_id "
+                        "where r.csv_type='sem_daily' and r.row_json ->> 'Date'=cast(:day as text) "
+                        "and (exists (select 1 from dim_walmart_listings l "
+                        "where l.source_account_ref=:account and l.store_id=r.store_id) "
+                        "or exists (select 1 from dim_lingxing_stores st "
+                        "where st.source_account_ref=:account and st.store_id=r.store_id))"
+                    ),
+                    {"account": self.source_account_ref, "day": self.business_date},
+                ).scalar_one()
+            ) or Decimal("0")
         booked_sem = _decimal(
             self.session.execute(
                 text(
@@ -1348,11 +1359,21 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 {"account": self.source_account_ref, "day": self.business_date},
             ).scalar_one()
         ) or Decimal("0")
-        reserved_sem = reserve_unallocated_sem_lines(
-            self.session,
-            source_account_ref=self.source_account_ref,
-            business_date=self.business_date,
-        )
+        if sem_source is None:
+            reserved_sem = reserve_unallocated_sem_lines(
+                self.session,
+                source_account_ref=self.source_account_ref,
+                business_date=self.business_date,
+            )
+        else:
+            assert_sem_bookings(self.session, self.source_account_ref, self.business_date, sem_source)
+            reserved_sem = persist_sem_reserves(
+                self.session, self.source_account_ref, self.business_date, sem_source
+            )
+            if booked_sem + reserved_sem != expected_sem:
+                raise DataPagesMartInvariantError(
+                    "DATA_PAGES_SEM_SPEND_UNATTRIBUTED", business_date=self.business_date
+                )
         if expected_sem.quantize(Decimal("0.01")) != (booked_sem + reserved_sem).quantize(
             Decimal("0.01")
         ):

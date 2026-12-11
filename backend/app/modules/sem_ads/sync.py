@@ -369,6 +369,9 @@ def write_report(
     now: datetime,
     source_ref: str = SOURCE_REF,
 ) -> WriteCounts:
+    from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+    lock_sem_mart(session, source_ref, end)
     counts = WriteCounts(rows=len(report.rows))
     existing = {
         (r.report_date, r.campaign_id, r.item_id): r
