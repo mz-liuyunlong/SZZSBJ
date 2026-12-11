@@ -2,10 +2,12 @@
 
 ``get_creation_gateway`` returns the reviewed production adapter
 (``walmart_gateway.WalmartCreationGateway``) only when the owner set ``WFS_CREATION_MODE``
-to single / batch, the unified Walmart channel speaks the v3 signed protocol (the legacy
-protocol only allows GET; creating and labels are POST) *and* the gateway can be built from
-the server configuration; otherwise it returns ``DisabledGateway`` carrying the reason. There is no
-local simulator on main (Rocky 2026-12-08); tests inject their own fake gateway.
+to single / batch *and* the store-server route is on (``ROUTE_ENV``) and can be built from the
+server configuration; otherwise it returns ``DisabledGateway`` carrying the reason.
+
+建货件只走店铺子服务器这一条线路（刘云龙 2026-12-11，#424 终审）：线路关了就停止建货件，
+不会自动换成云函数直接请求 Walmart（统一通道的协议变量不影响这里）。There is no local
+simulator on main (Rocky 2026-12-08); tests inject their own fake gateway.
 """
 
 import logging
@@ -45,17 +47,6 @@ class DisabledGateway:
         )
 
 
-@lru_cache(maxsize=4)
-def _production_gateway(mode: str):
-    from app.db.session import get_session_factory
-    from app.integrations.walmart.gateway import reviewed_store_id_map
-    from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
-    from app.modules.walmart_scf.persistence import build_production_gateway
-
-    walmart = build_production_gateway(get_session_factory())
-    return WalmartCreationGateway(walmart, mode=mode, store_map=reviewed_store_id_map())
-
-
 # 店铺子服务器线路（C2c，刘云龙 2026-12-11）：
 # 主服务器 → 云函数取短期 Token → SSH → 子服务器请求 Walmart
 ROUTE_ENV = "SZZSBJ_WALMART_WFS_ROUTE"  # "store-server" 打开这条线路
@@ -63,9 +54,8 @@ ROUTE_ENV = "SZZSBJ_WALMART_WFS_ROUTE"  # "store-server" 打开这条线路
 HOSTS_ENV = "SZZSBJ_WALMART_WFS_STORE_HOSTS"
 STORE_SERVER_ROUTE = "store-server"
 
-CHANNEL_READ_ONLY_REASON = (
-    "Walmart 通道还是只读协议，建货件的店铺子服务器线路也没配置，请联系管理员"
-)
+ROUTE_OFF_CODE = "WFS_STORE_SERVER_ROUTE_OFF"
+ROUTE_OFF_REASON = "建货件只走店铺子服务器线路，这条线路没有打开，已停止建货件，请联系管理员"
 
 
 def store_server_route() -> bool:
@@ -73,12 +63,9 @@ def store_server_route() -> bool:
 
 
 def channel_can_write() -> bool:
-    """建货件、取箱唛都是 POST。能写的只有两种线路：店铺子服务器线路（``ROUTE_ENV``），
-    或统一 Walmart 通道的 v3 签名契约（``SZZSBJ_WALMART_SCF_PROTOCOL=3``）；
-    旧版协议 1 在云函数里只许 GET。"""
-    from app.integrations.walmart.gateway import ENV_PROTOCOL
-
-    return store_server_route() or (os.getenv(ENV_PROTOCOL, "1").strip() or "1") == "3"
+    """建货件、取箱唛只走店铺子服务器线路（``ROUTE_ENV``）。没打开就不能写，
+    不看统一 Walmart 通道的协议，也不退回云函数直连。"""
+    return store_server_route()
 
 
 @lru_cache(maxsize=4)
@@ -121,11 +108,12 @@ def _store_server_gateway(mode: str, hosts_raw: str):
     def token(store: str):
         return store_token_invoker(cloud_api=cloud, store_code=store, authorized_stores=stores)
 
+    transport = StoreServerTransport(hosts=hosts, token_provider=token)
     client = WalmartClient(
         reviewed_registry(),
         allowed_stores=stores,
         configured_stores=stores,
-        gateway=StoreServerTransport(hosts=hosts, token_provider=token),
+        gateway=transport,
     )
     factory = get_session_factory()
     outbox = FileOutbox(os.environ.get(OUTBOX_DIR_ENV, "").strip() or DEFAULT_OUTBOX_DIR)
@@ -133,7 +121,11 @@ def _store_server_gateway(mode: str, hosts_raw: str):
         client, audit=DbAuditSink(factory), ledger=DbWriteLedger(factory), outbox=outbox
     )
     return WalmartCreationGateway(
-        walmart, mode=mode, store_map=reviewed_store_id_map(), stores=stores
+        walmart,
+        mode=mode,
+        store_map=reviewed_store_id_map(),
+        stores=stores,
+        readiness=transport.readiness,
     )
 
 
@@ -142,12 +134,11 @@ def get_creation_gateway() -> CreationGateway:
     if mode == "off":
         return DisabledGateway()
     if not channel_can_write():
-        # 开关开了但通道写不了：按钮置灰写原因，确认创建 503，不占箱子（生产预检 2026-12-11）
-        return DisabledGateway(CHANNEL_READ_ONLY_REASON, code="WFS_CHANNEL_READ_ONLY")
+        # 开关开了但子服务器线路没开（或已关闭）：停止建货件，按钮置灰写原因，
+        # 确认创建 503，不占箱子；不换别的线路（#424 终审）
+        return DisabledGateway(ROUTE_OFF_REASON, code=ROUTE_OFF_CODE)
     try:
-        if store_server_route():
-            return _store_server_gateway(mode, os.getenv(HOSTS_ENV, ""))
-        return _production_gateway(mode)
+        return _store_server_gateway(mode, os.getenv(HOSTS_ENV, ""))
     except Exception as error:  # configuration problems surface as a reason, never a write
         code = getattr(error, "code", None) or type(error).__name__
         logger.warning("WFS creation gateway unavailable: %s", code)

@@ -312,23 +312,15 @@ def test_default_gateway_is_disabled_without_mode(monkeypatch):
     monkeypatch.delenv("WFS_CREATION_MODE", raising=False)
     assert isinstance(get_creation_gateway(), DisabledGateway)
     monkeypatch.setenv("WFS_CREATION_MODE", "single")
-    from app.modules.pmc_wfs import gateway as module
-
-    # Legacy protocol (unset or "1") only allows GET at the cloud function: never enabled.
-    for protocol in (None, "1"):
+    monkeypatch.delenv("SZZSBJ_WALMART_WFS_ROUTE", raising=False)
+    # 建货件只走店铺子服务器线路：线路没开，不管统一通道是什么协议都停止建货件（#424 终审）
+    for protocol in (None, "1", "3"):
         if protocol is None:
             monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
         else:
             monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", protocol)
-        read_only = get_creation_gateway()
-        assert isinstance(read_only, DisabledGateway) and "只读协议" in read_only.reason
+        stopped = get_creation_gateway()
+        assert isinstance(stopped, DisabledGateway) and "子服务器线路" in stopped.reason
         with pytest.raises(ApiError) as caught:
-            read_only.validate({})
-        assert caught.value.code == "WFS_CHANNEL_READ_ONLY"
-    monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", "3")
-    monkeypatch.delenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", raising=False)
-
-    module._production_gateway.cache_clear()
-    disabled = get_creation_gateway()  # configuration missing -> refuses with a reason
-    assert isinstance(disabled, DisabledGateway) and "Walmart 通道配置不可用" in disabled.reason
-    module._production_gateway.cache_clear()
+            stopped.validate({})
+        assert caught.value.code == "WFS_STORE_SERVER_ROUTE_OFF"

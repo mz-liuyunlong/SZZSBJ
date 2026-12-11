@@ -10,12 +10,15 @@
 
 每次执行：
 1. 只接受登记过子服务器的店铺、只接受执行脚本认识的 3 个操作；
-2. 先核对子服务器上执行脚本的 sha256 与仓库里 ``wfs_store_exec.py`` 一致，不一致就不取 Token；
+2. 先核对子服务器上执行脚本的 sha256 与仓库里 ``wfs_store_exec.py`` 一致（SSH 连不上、
+   脚本不在都算不通过），不通过就不取 Token；
 3. 向该店的 Token 云函数取短期 Token（``token_client.store_token_invoker``）；
 4. ``ssh <别名> python3 <脚本> --store <店>``，Token 和请求只走 SSH 标准输入；
 5. 解析一行 JSON 结果，换成 ``WalmartResult``。
 
-任何拿不到可信答复的情况都抛出带稳定错误码的 ``StoreServerUnavailable``（``RuntimeError``）：
+``readiness`` 只做 1–3（不调 Walmart）：确认创建 / 重试在占箱子之前、worker 在发建货件请求
+之前都先过一遍，线路没准备好就直接停下，箱子不占或马上放回（#424 终审）。
+真正发请求时拿不到可信答复，抛出带稳定错误码的 ``StoreServerUnavailable``（``RuntimeError``）：
 ``WalmartGateway`` 会把写入台账记成 unknown，之后只能按单号回查，不会盲目重发。
 Token 不进命令行、日志、异常或返回值。
 """
@@ -44,6 +47,18 @@ _CODE = re.compile(r"^[A-Z0-9_]{4,64}$")
 MAX_REPLY = 8 * 1024 * 1024
 
 Runner = Callable[..., tuple[int, str]]
+
+# 就绪检查不通过时给运营看的原因（不含主机、IP、Token）
+READINESS_REASONS = {
+    "WFS_STORE_SERVER_NOT_ROUTED": "这个店铺没有配置子服务器",
+    "WFS_STORE_SERVER_SSH_FAILED": "主服务器连不上店铺子服务器",
+    "WFS_STORE_EXECUTOR_MISMATCH": "子服务器上的执行脚本不存在或版本不对",
+    "WFS_STORE_TOKEN_UNAVAILABLE": "取不到店铺的短期 Token",
+}
+
+
+def readiness_reason(code: str) -> str:
+    return READINESS_REASONS.get(code, "子服务器线路检查没通过")
 
 
 def script_sha256() -> str:
@@ -136,6 +151,38 @@ class StoreServerTransport:
     def stores(self) -> frozenset[str]:
         return frozenset(self._hosts)
 
+    def _alias(self, store_code: str) -> str:
+        alias = self._hosts.get(store_code)
+        if alias is None:
+            raise StoreServerUnavailable("WFS_STORE_SERVER_NOT_ROUTED")
+        return alias
+
+    def _check_executor(self, alias: str) -> None:
+        """SSH 连得上，且子服务器上的执行脚本与本版本一致（缺失也算不一致）。"""
+        rc, out = self._run(_ssh(alias, "sha256sum", REMOTE_SCRIPT), timeout=30)
+        if rc == 255 and not out:
+            raise StoreServerUnavailable("WFS_STORE_SERVER_SSH_FAILED")
+        if rc != 0 or out.split()[:1] != [self._sha]:
+            raise StoreServerUnavailable("WFS_STORE_EXECUTOR_MISMATCH")
+
+    def _access_token(self, store_code: str):
+        try:
+            token = self._token(store_code)
+            if not getattr(token, "access_token", None):
+                raise ValueError
+            return token
+        except Exception:
+            raise StoreServerUnavailable("WFS_STORE_TOKEN_UNAVAILABLE") from None
+
+    def readiness(self, store_code: str) -> None:
+        """不调 Walmart 的就绪检查（#424 终审）：店铺有子服务器、SSH 连得上、执行脚本一致、
+        Token 取得到。任何一项不行就抛 ``StoreServerUnavailable``（带稳定错误码），
+        调用方据此在占箱子之前、或在发出请求之前停下。Token 取到即丢弃，不保存、不外传。"""
+        alias = self._alias(store_code)
+        self._check_executor(alias)
+        token = self._access_token(store_code)
+        del token
+
     def execute(
         self,
         *,
@@ -145,19 +192,12 @@ class StoreServerTransport:
         actor: Mapping[str, str] | None = None,
     ) -> WalmartResult:
         del approval_ref, actor  # authorised and recorded by WalmartGateway
-        alias = self._hosts.get(store_code)
-        if alias is None:
-            raise StoreServerUnavailable("WFS_STORE_SERVER_NOT_ROUTED")
+        alias = self._alias(store_code)
         if request.key not in OPERATIONS:
             raise StoreServerUnavailable("WFS_STORE_SERVER_OPERATION_DENIED")
-        rc, out = self._run(_ssh(alias, "sha256sum", REMOTE_SCRIPT), timeout=30)
-        if rc != 0 or out.split()[:1] != [self._sha]:
-            raise StoreServerUnavailable("WFS_STORE_EXECUTOR_MISMATCH")
-        try:
-            token = self._token(store_code)
-            secret = token.access_token
-        except Exception:
-            raise StoreServerUnavailable("WFS_STORE_TOKEN_UNAVAILABLE") from None
+        self._check_executor(alias)
+        token = self._access_token(store_code)
+        secret = token.access_token
         payload = json.dumps(
             {
                 "v": 1,

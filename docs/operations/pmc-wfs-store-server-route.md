@@ -9,11 +9,24 @@
 - 主服务器代码：`backend/app/modules/pmc_wfs/store_server.py`（`StoreServerTransport`，作为 `WalmartClient` 的受保护网关，授权、写入台账、调用审计全部沿用 `WalmartGateway`）。
 - 子服务器脚本：`backend/app/modules/pmc_wfs/wfs_store_exec.py`（只用 Python 标准库；只认建入库单、按单号查、取箱唛 3 个操作；逐项校验后才联网；Token 只从标准输入读）。安装路径见 `store_server.REMOTE_SCRIPT`。
 
+## 只走这一条线路（#424 终审）
+
+- 建货件、按单号查、取箱唛只走店铺子服务器线路。`*_WALMART_WFS_ROUTE` 没设或删掉，就停止建货件：页面置灰写原因，确认创建 503 `WFS_STORE_SERVER_ROUTE_OFF`，不占箱子；不会因为统一 Walmart 通道的协议变量自动换成云函数直接请求 Walmart（代码里已没有那条分支）。
+- 线路关掉时已确认但还没发出的票（排队中）：定时任务把它们判失败、箱子放回，原因写明，线路恢复后可点重试；已发出待核实的票不动，线路恢复后继续回查。
+
+## 线路没准备好时不占箱子
+
+不调 Walmart 的就绪检查（`StoreServerTransport.readiness`）：店铺配了子服务器、SSH 连得上、子服务器上的执行脚本存在且与本次发布一致、Token 取得到。
+
+- 确认创建 / 重试 / 补操作：占箱子之前先查，不通过就 503，带具体错误码（`WFS_STORE_SERVER_SSH_FAILED` 连不上、`WFS_STORE_EXECUTOR_MISMATCH` 脚本不在或版本不对、`WFS_STORE_TOKEN_UNAVAILABLE` 取不到 Token、`WFS_STORE_SERVER_NOT_ROUTED` 店铺没配子服务器），不占箱子。
+- worker 执行：开始前再查一次，不通过就不发任何请求，排队中的票判失败、箱子马上放回；发建货件请求之前再查一次，不通过同样不发、判失败放回箱子。
+- 只有就绪检查通过、请求真正交给子服务器之后才出问题（SSH 中途断开、没有可信答复），才按结果不明处理（见下）。
+
 ## 保留的安全机制
 
 - 权限：确认创建要 `action:pmc:wfs-pending-packing:create`；网关按操作权限、店铺范围再授权一次。
 - 幂等 / 防重复：确认创建的幂等键、箱子占用唯一约束、写入台账 `create:<单号>`（同一单号第二次写入在发出前被拒）。
-- 结果不明：子服务器没有可信答复（SSH 失败、超时、脚本指纹不符、Token 取不到、网络错误）一律按 unknown 记台账，只能按单号回查，回查只有 Walmart 明确「没有」才计次，查询出错不计次、不放箱子。
+- 结果不明：就绪检查通过后，请求交给子服务器却没有可信答复（SSH 中途失败、超时、网络错误）按 unknown 记台账，只能按单号回查，回查只有 Walmart 明确「没有」才计次，查询出错不计次、不放箱子。
 - 审计：每次调用照常写调用记录（有持久化 outbox）。
 - 脚本完整性：每次执行前 `sha256sum` 核对子服务器脚本与本次发布一致，不一致不取 Token。
 
@@ -30,7 +43,7 @@
 
 ## 回滚
 
-- 立即停写：`WFS_CREATION_MODE=off` 或删掉 `*_WALMART_WFS_ROUTE`，重启后端和 worker；页面置灰，已占箱子和已建货件不动，提交中的票等恢复后继续回查。
+- 立即停写：`WFS_CREATION_MODE=off` 或删掉 `*_WALMART_WFS_ROUTE`，重启后端和 worker；页面置灰，不会换成别的线路；已建货件不动，排队中没发出的票判失败、箱子放回，已发出待核实的票等恢复后继续回查。
 - 子服务器脚本可留可删（它不会自己运行，没有主服务器下发就不联网）。
 - 代码回退：撤回本 PR 即可，不涉及数据库迁移。
 

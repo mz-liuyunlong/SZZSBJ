@@ -1,8 +1,8 @@
 """Production WFS creation adapter over the reviewed unified Walmart gateway.
 
-Nothing here holds or reads a Walmart credential: every call goes through
-``app.modules.walmart_scf.persistence.build_production_gateway`` (per-store cloud function,
-persistent write ledger, audit rows). The adapter only
+Nothing here holds or reads a Walmart credential: every call goes through the unified
+``WalmartGateway`` (persistent write ledger, audit rows) over the store-server route
+(``store_server.StoreServerTransport``, the only write route; #424). The adapter only
 
 * builds the inbound-order body from the operation snapshot (our order id =
   ``PMC-<店铺码>-<YYYYMMDD>-<序号>``, assigned by the worker, same format as 8088),
@@ -218,6 +218,7 @@ class WalmartCreationGateway:
         store_map: Mapping[str, str],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         stores: frozenset[str] | None = None,
+        readiness: Callable[[str], None] | None = None,
     ) -> None:
         from app.integrations.walmart.gateway import Actor
 
@@ -226,6 +227,9 @@ class WalmartCreationGateway:
         # Stores whose write route is configured (store-server route: those with an SSH
         # alias). None = every mapped store (SCF route).
         self._stores = stores
+        # Store-server route: checks SSH / executor / token without calling Walmart; raises
+        # with a stable ``code`` when the route is not ready (#424 终审).
+        self._readiness = readiness
         self._clock = clock
         self.mode = mode
         self.enabled = mode in CREATION_MODES
@@ -241,6 +245,22 @@ class WalmartCreationGateway:
         if self._stores is not None and code not in self._stores:
             raise NotSent("WFS_STORE_NOT_ENABLED", f"店铺 {code} 还没开通建货件通道，请联系管理员")
         return code
+
+    def _ready(self, store: str) -> None:
+        """线路没准备好 → ``NotSent``：一定没发出，箱子不占（validate）或马上放回（create）。"""
+        if self._readiness is None:
+            return
+        try:
+            self._readiness(store)
+        except Exception as error:
+            from app.modules.pmc_wfs.store_server import readiness_reason
+
+            code = getattr(error, "code", None)
+            if not (isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{4,64}", code)):
+                code = "WFS_STORE_SERVER_NOT_READY"
+            raise NotSent(
+                code, f"店铺 {store} 的子服务器线路没准备好：{readiness_reason(code)}（{code}）"
+            ) from None
 
     def _approval(self, snapshot: Mapping[str, Any]) -> str:
         ref = snapshot.get("approval_ref")
@@ -290,13 +310,23 @@ class WalmartCreationGateway:
                 message="单个测试模式下每次只能创建 1 个计划货件",
             )
         try:
-            self._store(snapshot)
+            store = self._store(snapshot)
         except NotSent as error:
             raise ApiError(code=error.code, status_code=409, message=error.reason) from None
+        try:
+            self._ready(store)
+        except NotSent as error:
+            raise ApiError(
+                code=error.code,
+                status_code=503,
+                message=f"{error.reason}；未创建货件，也未占用箱子",
+                details={"reason": error.code},
+            ) from None
 
     def create(self, order_id: str, snapshot: dict, allocation: dict) -> list[dict]:
         store = self._store(snapshot)
         body = inbound_order(order_id, snapshot, allocation)
+        self._ready(store)  # 发出建货件请求之前再查一次；不通过就不发，箱子放回
         result = self._call(
             store,
             CREATE,

@@ -35,7 +35,7 @@
 
 ## C2b：建 WFS 货件（Rocky 2026-11-04 / 2026-12-08）
 
-运营有「创建 WFS 货件」权限（`action:pmc:wfs-pending-packing:create`，high）就能直接建，不再逐张批准；点「确认创建」的人和时间记在 `snapshot.confirmation`（`approval_ref = confirm:<幂等键>`），没有这条记录的操作 worker 一律不调 Walmart。是否真的调 Walmart 由服务器变量 `WFS_CREATION_MODE` 决定：`off`（默认）/ `single`（每次只建 1 票，上线单店测试用）/ `batch`。关着时 `meta.creation_enabled=false`、`meta.creation_reason` 写原因，确认创建返回 503 `WFS_EXECUTION_DISABLED`，不占箱子。开关打开但统一 Walmart 通道还是旧版协议（服务器的通道协议变量 `*_WALMART_SCF_PROTOCOL` 未设或为 1，云函数只许 GET）时，同样置灰写原因，确认创建 503 `WFS_CHANNEL_READ_ONLY`，不占箱子：建货件、取箱唛都是 POST，必须 v3 签名契约（2026-12-11 生产预检）。另一条能写的线路是店铺子服务器线路（C2c，`*_WALMART_WFS_ROUTE=store-server`）：主服务器取短期 Token，经 SSH 交给该店子服务器去请求 Walmart；只有 `*_WALMART_WFS_STORE_HOSTS` 里列出的店铺能建，其余店铺确认创建 409 `WFS_STORE_NOT_ENABLED`、不占箱子。
+运营有「创建 WFS 货件」权限（`action:pmc:wfs-pending-packing:create`，high）就能直接建，不再逐张批准；点「确认创建」的人和时间记在 `snapshot.confirmation`（`approval_ref = confirm:<幂等键>`），没有这条记录的操作 worker 一律不调 Walmart。是否真的调 Walmart 由服务器变量 `WFS_CREATION_MODE` 决定：`off`（默认）/ `single`（每次只建 1 票，上线单店测试用）/ `batch`。关着时 `meta.creation_enabled=false`、`meta.creation_reason` 写原因，确认创建返回 503 `WFS_EXECUTION_DISABLED`，不占箱子。建货件只走店铺子服务器线路（C2c，`*_WALMART_WFS_ROUTE=store-server`）：主服务器取短期 Token，经 SSH 交给该店子服务器去请求 Walmart。开关打开但线路没开（或已关闭）时置灰写原因，确认创建 503 `WFS_STORE_SERVER_ROUTE_OFF`，不占箱子，不会换成云函数直连（#424 终审；替代 #420 的 `WFS_CHANNEL_READ_ONLY`）。只有 `*_WALMART_WFS_STORE_HOSTS` 里列出的店铺能建，其余店铺确认创建 409 `WFS_STORE_NOT_ENABLED`、不占箱子。线路没准备好（连不上子服务器、执行脚本不在或版本不对、取不到 Token）时确认创建 / 重试 503，错误码分别为 `WFS_STORE_SERVER_SSH_FAILED` / `WFS_STORE_EXECUTOR_MISMATCH` / `WFS_STORE_TOKEN_UNAVAILABLE`，不占箱子；已确认的票在发出前遇到这些情况会判失败、箱子放回，可重试。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|

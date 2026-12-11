@@ -45,8 +45,9 @@ def token_provider(calls):
 class Runner:
     """Fake ssh: answers ``sha256sum`` and the executor run; records argv and stdin."""
 
-    def __init__(self, reply=None, *, sha=None, walmart=None):
+    def __init__(self, reply=None, *, sha=None, walmart=None, down=None):
         self.reply = reply
+        self.down = down  # "ssh": cannot connect; "missing": no executor on the server
         self.sha = sha or script_sha256()
         self.walmart = walmart  # a fake opener: run the real executor in-process
         self.calls = []
@@ -56,6 +57,10 @@ class Runner:
         assert args[:2] == ["ssh", "-o"] and ALIAS in args
         remote = args[args.index("--") + 1 :]
         if remote[0] == "sha256sum":
+            if self.down == "ssh":
+                return 255, ""
+            if self.down == "missing":
+                return 1, ""
             return 0, f"{self.sha}  {REMOTE_SCRIPT}\n"
         assert remote[:2] == ["python3", REMOTE_SCRIPT] and remote[2:] == ["--store", STORE]
         if self.walmart is not None:
@@ -78,10 +83,10 @@ def prepared(key="inbound_shipments", **params):
     return PreparedRequest(key, "POST", "/v3/x", {}, {}, True)
 
 
-def transport(runner, calls=None):
+def transport(runner, calls=None, provider=None):
     return StoreServerTransport(
         hosts={STORE: ALIAS},
-        token_provider=token_provider([] if calls is None else calls),
+        token_provider=provider or token_provider([] if calls is None else calls),
         runner=runner,
     )
 
@@ -201,16 +206,21 @@ class _Response:
         return False
 
 
-def creation(runner, stores=frozenset({STORE})):
+def creation(runner, stores=frozenset({STORE}), provider=None):
+    route = transport(runner, provider=provider)
     client = WalmartClient(
         reviewed_registry(),
         allowed_stores=frozenset({STORE}),
         configured_stores=frozenset({STORE}),
-        gateway=transport(runner),
+        gateway=route,
     )
     walmart = WalmartGateway(client, audit=lambda record: None, ledger=InMemoryWriteLedger())
     gateway = WalmartCreationGateway(
-        walmart, mode="single", store_map={STORE_ID: STORE}, stores=stores
+        walmart,
+        mode="single",
+        store_map={STORE_ID: STORE},
+        stores=stores,
+        readiness=route.readiness,
     )
     return gateway, walmart
 
@@ -249,15 +259,73 @@ def test_unknown_create_keeps_the_ledger_open_for_read_back():
     assert walmart.ledger.status(f"create:{TICKET}") == "unknown"
 
 
+# ----- 就绪检查（#424 终审 2）：线路没准备好，不占箱子、不发请求 ------------------------
+
+
+def _ran_executor(runner):
+    return [args for args, _ in runner.calls if "python3" in args]
+
+
+def test_readiness_checks_ssh_executor_and_token_without_calling_walmart():
+    calls = []
+    runner = Runner(reply(200, {}))
+    transport(runner, calls).readiness(STORE)
+    assert calls == [STORE]
+    assert [args[-2:] for args, _ in runner.calls] == [["sha256sum", REMOTE_SCRIPT]]
+    assert all(data is None for _args, data in runner.calls)  # the token goes nowhere
+
+
+def _no_token(store):
+    raise RuntimeError("SCF said no")
+
+
+@pytest.mark.parametrize(
+    ("down", "provider", "code"),
+    [
+        ("ssh", None, "WFS_STORE_SERVER_SSH_FAILED"),
+        ("missing", None, "WFS_STORE_EXECUTOR_MISMATCH"),
+        (None, _no_token, "WFS_STORE_TOKEN_UNAVAILABLE"),
+        (None, lambda store: SimpleNamespace(access_token=""), "WFS_STORE_TOKEN_UNAVAILABLE"),
+    ],
+)
+def test_route_not_ready_refuses_before_holding_boxes_and_before_sending(down, provider, code):
+    runner = Runner(reply(200, {}), down=down)
+    gateway, walmart = creation(runner, provider=provider)
+    with pytest.raises(ApiError) as caught:
+        gateway.validate(snapshot())  # 确认创建 / 重试: before any box is held
+    assert caught.value.code == code and caught.value.status_code == 503
+    assert "未占用箱子" in caught.value.message and "HK2612" in caught.value.message
+    from app.modules.pmc_wfs.walmart_gateway import NotSent
+
+    with pytest.raises(NotSent) as stopped:
+        gateway.create(TICKET, snapshot(), ALLOCATION)  # worker: before the POST
+    assert stopped.value.code == code
+    assert walmart.ledger.status(f"create:{TICKET}") is None  # nothing opened, nothing sent
+    assert _ran_executor(runner) == []
+
+
 # ----- wiring in pmc_wfs.gateway -------------------------------------------------------
 
 
-def test_store_server_route_counts_as_a_writable_channel(monkeypatch):
+def test_only_the_store_server_route_can_write(monkeypatch):
+    """#424 终审 1：线路关了就停止建货件，统一通道协议 3 也不会换成云函数直连。"""
     from app.modules.pmc_wfs import gateway as module
 
-    monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
+    monkeypatch.setenv("WFS_CREATION_MODE", "single")
     monkeypatch.delenv(module.ROUTE_ENV, raising=False)
-    assert module.channel_can_write() is False
+    for protocol in (None, "1", "3"):
+        if protocol is None:
+            monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
+        else:
+            monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", protocol)
+        assert module.channel_can_write() is False
+        stopped = module.get_creation_gateway()
+        assert not stopped.enabled and stopped.code == "WFS_STORE_SERVER_ROUTE_OFF"
+        with pytest.raises(ApiError) as caught:
+            stopped.validate({})
+        assert caught.value.code == "WFS_STORE_SERVER_ROUTE_OFF"
+        assert caught.value.status_code == 503
+    assert not hasattr(module, "_production_gateway")  # no cloud-function adapter left
     monkeypatch.setenv(module.ROUTE_ENV, "store-server")
     assert module.channel_can_write() is True
 
