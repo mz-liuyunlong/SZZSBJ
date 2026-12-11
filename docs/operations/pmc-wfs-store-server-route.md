@@ -22,8 +22,11 @@
 1. 底层负责人：HK2612 Token 云函数可被主服务器调用（部署状态与安全配置由底层负责人确认）。
 2. 部署AI：在 HK2612 子服务器创建脚本目录（root 所有，0755），放入本次发布的 `wfs_store_exec.py`（root 所有，0644），核对 sha256 与发布一致；`python3 <脚本> --store HK2612 --self-test` 输出 `SELF_TEST`/`PASS`。不需要额外依赖。
 3. 刘云龙：主服务器环境变量 `*_WALMART_WFS_ROUTE=store-server`、`*_WALMART_WFS_STORE_HOSTS={"HK2612":"wmt-hk2612"}`，重启后端和 worker。
+   - SSH 别名、私钥、known_hosts 都从**后端 / worker 进程的运行用户**的 `~/.ssh` 取（传输层用最小环境：`HOME` 取进程的 HOME、`PATH=/usr/bin:/bin`）。2026-12-11 核查：后端、celery worker、任务中心同步三个服务都以 root 运行，root 有 `wmt-hk2612`。运行用户如有变化，由刘云龙确认。
+   - 设变量前，以该运行用户非交互执行：`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes wmt-hk2612 -- sha256sum <store_server.REMOTE_SCRIPT>`，必须直接成功（主机已在 known_hosts、私钥无口令或已在 agent），且输出的 sha256 与本次发布的 `wfs_store_exec.py` 一致。
 4. 任务中心登记「WFS 创建结果拉取」并打开定时（见 PRP 5c）。
-5. Rocky 书面批准单店真实测试 → `WFS_CREATION_MODE=single`，按上线清单「单店真实测试方案」核对。
+5. 真实测试前核对请求头：执行脚本发 `WM_SEC.ACCESS_TOKEN`、`WM_SVC.NAME`、`WM_QOS.CORRELATION_ID`、`WM_MARKET`、`Accept`、`Content-Type`。由部署AI对照现有云函数执行器实际发出的请求头确认没有缺项（例如个别接口要求的 `WM_CONSUMER.CHANNEL.TYPE`），有差异先写进上线清单再改。
+6. Rocky 书面批准单店真实测试 → `WFS_CREATION_MODE=single`，按上线清单「单店真实测试方案」核对。
 
 ## 回滚
 
