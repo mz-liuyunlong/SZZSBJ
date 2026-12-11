@@ -22,9 +22,11 @@ from app.core.config import Settings, SettingsError, get_test_database_url
 from app.modules.data_pages.models import ListingManagementCurrentMart
 from app.modules.fx_rates.models import LingxingFxRate
 from app.modules.settlement_profit.models import (
+    RECALC_CONTROL_KEY,
     FinShippingDetailItem,
     FinShippingList,
     FinWmsOutboundOrder,
+    OpsSettlementRecalcControl,
     OwnerTagRule,
     SettlementCostEntry,
     SettlementMonthClose,
@@ -45,6 +47,7 @@ from app.modules.settlement_profit.order_review.calc import (
 from app.modules.settlement_profit.order_review.full_recalc import (
     FULL_RECALC_REASON,
     backfill_review_hash,
+    commit_blockers,
     enqueue_all_periods,
 )
 from app.modules.settlement_profit.order_review.rules import (
@@ -401,8 +404,9 @@ def test_reason_only_change_bumps_version_without_review_flag(session: Session) 
     assert review.review_status == "first_passed"
 
 
-def test_missing_review_hash_is_filled_without_flag(session: Session) -> None:
-    """补齐前的老行（review_hash 为空）：这一轮只写指纹、不标；之后成本真变了才标。"""
+def test_missing_review_hash_uses_line_before_recalc_as_baseline(session: Session) -> None:
+    """刘云龙终审：指纹为空的已审行（补齐脚本没跑）——拿重算前的订单行现算基准，
+    第一轮成本真变了就标「审核后数据有变」，不会漏提示。"""
     calculator, review = _first_passed_after_recalc(session)
     review.review_hash = None
     session.flush()
@@ -410,11 +414,59 @@ def test_missing_review_hash_is_filled_without_flag(session: Session) -> None:
     calculator.recalc_period(STORE, PERIOD)
     session.refresh(review)
     assert review.review_hash is not None
+    assert "changed_after_review" in review.reasons
+    assert review.review_status == "first_passed"
+
+
+def test_missing_review_hash_reason_only_change_is_not_flagged(session: Session) -> None:
+    """同上，但只是原因变了、审核要看的值没变：跟补齐过指纹的行一样不标。"""
+    calculator, review = _first_passed_after_recalc(session)
+    review.review_hash = None
+    session.flush()
+    FLOWS[ORDER] = [last_received_flow()]
+    calculator.recalc_period(STORE, PERIOD)
+    session.refresh(review)
+    assert review.review_hash is not None
     assert "changed_after_review" not in review.reasons
-    FLOWS[ORDER] = [replace(flow(), purchase_total=Decimal("-3.20"))]
+
+
+def test_missing_review_hash_without_baseline_line_is_flagged(session: Session) -> None:
+    """已审、指纹为空、连重算前的当前版本订单行都没有：没法比，按有变标。"""
+    calculator, review = _first_passed_after_recalc(session)
+    review.review_hash = None
+    session.flush()
+    for line in current_lines(session):
+        line.is_current = False
+    session.flush()
+    session.refresh(review)
+    assert review.review_hash is None
     calculator.recalc_period(STORE, PERIOD)
     session.refresh(review)
     assert "changed_after_review" in review.reasons
+
+
+def test_full_recalc_commit_requires_pause_and_no_running_period(session: Session) -> None:
+    """刘云龙终审：真写全量重算前强制检查——没暂停、或还有租约内在算的期，都拒绝。"""
+    control = session.get(OpsSettlementRecalcControl, RECALC_CONTROL_KEY)
+    assert control is not None
+    control.paused = False
+    session.flush()
+    assert commit_blockers(session) == ["RECALC_NOT_PAUSED"]
+    control.paused = True
+    session.flush()
+    assert commit_blockers(session) == []
+
+    seed_all(session)
+    enqueue_all_periods(session, source_account_ref=ACCOUNT)
+    queued = session.scalars(select(SettlementRecalcQueue)).one()
+    queued.status = "running"
+    queued.started_at = queued.heartbeat_at = datetime.now(UTC)
+    session.flush()
+    assert commit_blockers(session) == ["RECALC_RUNNING=1"]
+    # 租约早过期的 running（worker 已退出）不算在算
+    queued.started_at = queued.heartbeat_at = datetime(2026, 1, 1, tzinfo=UTC)
+    session.flush()
+    assert commit_blockers(session) == []
 
 
 def test_full_recalc_backfills_review_hash_then_queues_all_periods(session: Session) -> None:

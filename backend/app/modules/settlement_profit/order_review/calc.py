@@ -36,6 +36,7 @@ from app.modules.settlement_profit.models import (
 from app.modules.settlement_profit.order_review.calc_inputs import CALC_VERSION
 from app.modules.settlement_profit.order_review.recalc_scope import norm_msku
 from app.modules.settlement_profit.order_review.rules import (
+    REVIEW_HASH_FIELDS,
     BillRow,
     ComputedLine,
     CostEntry,
@@ -54,6 +55,7 @@ from app.modules.settlement_profit.order_review.rules import (
     group_order_rows,
     qty,
     review_hash,
+    review_hash_of,
 )
 from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
@@ -750,6 +752,14 @@ class DbLookups(Lookups):
         return self._originals[key]
 
 
+def stored_review_hash(line: SettlementOrderLine | None) -> str | None:
+    """订单行表上一行的复审指纹（规则升级前算的值）；补齐脚本和重算兜底共用。"""
+    if line is None:
+        return None
+    values = {name: getattr(line, name) for name in REVIEW_HASH_FIELDS}
+    return review_hash_of(values, line.cost_sources or [])
+
+
 # --------------------------------------------------------------------------- 读账单
 
 
@@ -875,8 +885,8 @@ class OrderReviewCalculator:
             lines_total=len(lines),
             fingerprint=fingerprint,
         )
-        self._write_fact(store_id, period_key, lines, result, run_ids=list(run_ids))
-        self._write_review(store_id, period_key, bill_month, lines, result)
+        before = self._write_fact(store_id, period_key, lines, result, run_ids=list(run_ids))
+        self._write_review(store_id, period_key, bill_month, lines, result, before=before)
         return result
 
     def _write_fact(
@@ -887,7 +897,8 @@ class OrderReviewCalculator:
         result: RecalcResult,
         *,
         run_ids: list[str],
-    ) -> None:
+    ) -> dict[str, SettlementOrderLine]:
+        """返回重算前的当前版本订单行（按 line_key）：复审指纹为空的老行拿它现算基准。"""
         current = {
             row.line_key: row
             for row in self.session.scalars(
@@ -938,6 +949,7 @@ class OrderReviewCalculator:
                 result.lines_retired += 1
         result.calc_version = next_version if wrote_new else max_version
         self.session.flush()
+        return current
 
     def _write_review(
         self,
@@ -946,6 +958,8 @@ class OrderReviewCalculator:
         bill_month: date,
         lines: list[ComputedLine],
         result: RecalcResult,
+        *,
+        before: dict[str, SettlementOrderLine],
     ) -> None:
         existing = {
             row.line_key: row
@@ -987,11 +1001,15 @@ class OrderReviewCalculator:
                 # first_passed / final_passed 保持；计算值变了版本号 +1。差异提示
                 # changed_after_review（§8.4，撤销或重审后清掉）只看复审指纹（PR-B §1-4）：
                 # 审核要看的值（金额、成本、汇率、录入值等）变了才标；只是原因、成本来源明细
-                # 结构变了不标。指纹为空（还没补齐的老行）按首次写入，不标。
+                # 结构变了不标。
                 if changed:
                     row.version += 1
-                review_changed = row.review_hash is not None and row.review_hash != new_review_hash
-                if review_changed and row.review_status in {"first_passed", "final_passed"}:
+                # 指纹为空的老行（补齐脚本没跑或漏了）：拿这次重算前的当前版本订单行现算基准，
+                # 和补齐脚本同一口径；已审行连基准行都没有就按有变标，宁可多提示（刘云龙终审）
+                old_hash = row.review_hash or stored_review_hash(before.get(line.line_key))
+                if row.review_status in {"first_passed", "final_passed"} and (
+                    old_hash is None or old_hash != new_review_hash
+                ):
                     flagged = True
                 row.calc_version = result.calc_version
                 row.content_hash = line.content_hash
