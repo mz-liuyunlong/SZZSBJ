@@ -64,13 +64,16 @@ def queued_recalc_runs_inline(session: Session, monkeypatch: pytest.MonkeyPatch)
 
 
 def prepare_pending(session: Session) -> SettlementOrderReview:
-    """Listing 没填负责人 → 行待审（owner_missing）。成本照常（发货单来源、shipping:CODE），
-    不触发 PR-B 的成本为 0 审核拦截，审核流程用例都从这里起步。"""
+    """审核流程用例的起点：一行待审。成本照常（发货单来源、shipping:CODE），不触发 PR-B 的成本为 0
+    审核拦截。以前靠「Listing 没填负责人 → owner_missing 待审」造待审行；2026-12-12 起没有负责人
+    不再待审（Rocky），这里算完后直接把审核行置成待审（没有待审原因）。之后再重算这一期、又没有
+    待审原因的，会按计算结果回到自动通过——用例里录了成本的会因 manual_entry 留在待审。"""
     base.seed_all(session)
     session.scalars(select(ListingManagementCurrentMart)).one().owner_ref = None
     OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
     review = session.scalars(select(SettlementOrderReview)).one()
-    assert review.review_status == "pending"
+    review.review_status = "pending"
+    session.flush()
     return review
 
 
@@ -99,7 +102,7 @@ def test_periods_and_lines_listing(session: Session) -> None:
     assert total == 1
     line = rows[0]
     assert line.review_status == "pending"
-    assert line.reasons == ["owner_missing"]
+    assert line.reasons == []
     assert line.sales.amount == "20.0000"
     assert line.cost_total is not None and line.cost_total.amount == "6.5000"
     assert line.profit_usd is not None
@@ -257,7 +260,7 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
 
     session.refresh(review)
     line = base.current_lines(session)[0]
-    assert line.reasons == ["manual_entry", "owner_missing"]
+    assert line.reasons == ["manual_entry"]
     assert line.cost_entry_ids == [str(result.entry.id)]
     # 录入后不自动通过，进初审 / 终审（§8.4；#373 复审 P1）
     assert review.review_status == "pending"
@@ -736,7 +739,7 @@ def test_last_review_note_on_rows_and_in_export(
     assert row["货本合计（CNY）"] == Decimal("6.5000")
     assert row["来源类型"] == "发货单"  # 只列类型、不带件数（Rocky 2026-12-08）
     assert row["单据号"] == CODE
-    assert "商品无负责人" in str(row["待审原因"])
+    assert not row["待审原因"]  # 没有负责人不再是待审原因（Rocky 2026-12-12）
     assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
         "退回",
         "初审退回",
@@ -1492,7 +1495,7 @@ def test_cell_cost_writes_order_entry_and_falls_back_for_other_fields(session: S
     # 用例里踢任务 = 当场重算：订单录入套上，头程仍是来源值
     line = base.current_lines(session)[0]
     assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
-    assert line.reasons == ["manual_entry", "owner_missing"]
+    assert line.reasons == ["manual_entry"]
     rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
     assert rows[0].cost_entry is not None and rows[0].cost_entry.id == result.entry.id
     assert rows[0].pending_entry is False
@@ -1691,7 +1694,7 @@ def test_import_by_purchase_order_writes_one_order_entry_per_row(session: Sessio
     )
     line = base.current_lines(session)[0]
     assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
-    assert line.reasons == ["manual_entry", "owner_missing"]
+    assert line.reasons == ["manual_entry"]
     again = batch(session, items, "imp-1")
     assert again.items[0].replayed is True
 

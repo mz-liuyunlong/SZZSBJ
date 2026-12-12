@@ -556,7 +556,7 @@ def test_owner_comes_from_product_info_by_local_sku(
     assert line.owner_id == "owner-product"  # 优先于 Listing 业务填写的 owner-a
 
 
-def test_bill_sku_without_listing_keeps_sku_as_msku_and_marks_owner_missing(
+def test_bill_sku_without_listing_keeps_sku_as_msku_and_leaves_owner_blank(
     session: Session,
 ) -> None:
     seed_period(session)
@@ -569,8 +569,7 @@ def test_bill_sku_without_listing_keeps_sku_as_msku_and_marks_owner_missing(
     OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
     line = current_lines(session)[0]
     assert (line.item_id, line.sku, line.msku, line.owner_id) == (None, None, BILL_SKU, None)
-    assert "owner_missing" in line.reasons
-    assert line.auto_passed is False
+    assert "owner_missing" not in line.reasons  # 没有负责人留空、不待审（Rocky 2026-12-12）
 
 
 def test_store_listing_index_keeps_the_per_item_matching_rule(session: Session) -> None:
