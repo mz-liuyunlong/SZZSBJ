@@ -72,8 +72,15 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 
 ## 8. 评价加速器（单独开关，默认关）
 
-通道请求体约定放开、云函数切 stable 之后，按票打开环境变量开关（全名见 `PRPs/finance-wfs-fees-v1.md` §17），
-每店每周一次，`dateRange = 7DAYS`。响应里装商品和下一页的键以第一次实拉为准，第一次拉完核对快照行数。
+走 v4 通用通道（`call_walmart`），v4 不校验请求体，**不需要改通道约定、不需要重新打包云函数**（导师回复 26）。
+12-07 那次 400「filter must not be null」是诊断脚本发了空请求体；本任务带 `{"filter": {"itemStatus", "dateRange"}}` 发。
+
+上线顺序：
+1. **一家店只读试拉一次**（Rocky 批准范围内，部署AI 按票）：选账单里有评价加速器费的那家店，`ENROLLED`、`7DAYS`，
+   翻页到空为止（最多 10 页）；只打条数、字段名、状态分布，不打商品 ID / SKU / 名称，不入库。
+2. 核对返回里**装商品的键、下一页 scrollId 的键**是不是代码认的写法（`review_accelerator.ITEM_KEYS` / `SCROLL_KEYS`），
+   不是就先改代码。
+3. 按票打开环境变量开关（全名见 `PRPs/finance-wfs-fees-v1.md` §17），每店每周一次；第一次拉完核对快照行数。
 
 ## 9. 回滚
 

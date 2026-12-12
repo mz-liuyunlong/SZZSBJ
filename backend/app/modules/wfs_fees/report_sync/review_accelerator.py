@@ -2,8 +2,8 @@
 
 接口 POST /v3/growth/reviews-accelerator/items?scrollId=*，请求体
 {"filter": {"itemStatus": <状态>, "dateRange": "7DAYS"}}
-（10-11 旧通道调通；新通道的请求体约定要先放开，
-否则 400「filter must not be null」——所以这一类单独开关、默认关）。
+（10-11 旧通道调通。走 v4 通用通道，v4 不校验请求体；12-07 的 400「filter must not be null」
+是诊断脚本发了空请求体。这一类单独开关、默认关，一家店试拉核对返回结构后再开）。
 响应里装商品的键、下一页 scrollId 的键以第一次实拉为准；这里两种常见写法都认，认不出就当没有。
 快照只当结算利润的分摊权重（主方案 §8.6），不含费用。每行带 date_range（reviewsCollected 的窗口）。
 """

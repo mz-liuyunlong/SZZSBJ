@@ -10,7 +10,7 @@
 | Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走 `call_walmart`，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
 | `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |
 | `raw_walmart_wfs_fee_files`（0119） | `storage_path` 可空 + `archive_skipped` / `archive_skip_reason`（约束：跳过 ⇔ 没路径）；自动拉取的仓储费 / 空报表无新行不另存原件，结算报表一律存 | candidate |
-| `ods_walmart_review_accelerator_snapshots`（0119） | 加 `date_range`（7DAYS / 30DAYS）；评价加速器每周快照单独开关、默认关，通道请求体约定放开后再开 | candidate |
+| `ods_walmart_review_accelerator_snapshots`（0119） | 加 `date_range`（7DAYS / 30DAYS）；评价加速器每周快照单独开关、默认关；走 v4、不改通道约定，一家店只读试拉核对返回结构后再开 | candidate |
 
 ## 2026-12-08 WFS settlement V2 (PR #410, candidate)
 
