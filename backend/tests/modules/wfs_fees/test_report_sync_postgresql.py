@@ -242,6 +242,35 @@ def test_chain_submit_poll_download_import_and_settlement_always_archived(sessio
     assert record.storage_path is not None and not record.archive_skipped
 
 
+def test_settlement_with_no_new_rows_is_still_archived(session, settings, tmp_path):
+    """导师回复 24「甲」：结算报表 rows_new = 0 也存原件（配送费行不入表，补贴基数要读原件）。"""
+    clock, walmart = Clock(T0), FakeWalmart()
+    ctx = _ctx(settings, walmart, clock)
+    walmart.download = lambda rid: _Result(200, None, _zip(SETTLEMENT_CSV))
+    _job(session, status="submitted", request_id="r1", walmart_status="READY")
+    assert _tick(session, ctx, clock) == ["imported"]
+    # 同一窗口第二天：只多一行配送费（不入表），服务费行全是旧的 → rows_new = 0，sha 不同
+    only_fulfillment = (
+        SETTLEMENT_CSV
+        + S.settlement(
+            [S.fee("FulfillmentFee", "2026-10-09", "-3.45", gtin=S.GTIN_1, ref="F3")]
+        ).split(b"\n", 1)[1]
+    )
+    walmart.download = lambda rid: _Result(200, None, _zip(only_fulfillment))
+    second = _job(
+        session,
+        status="submitted",
+        request_id="r2",
+        walmart_status="READY",
+        period=(date(2026, 10, 3), date(2026, 10, 17)),
+    )
+    assert _tick(session, ctx, clock) == ["imported"]
+    record = session.get(WalmartWfsFeeFile, UUID(second.file_ids[0]))
+    assert record.rows_new == 0
+    assert record.storage_path is not None and not record.archive_skipped
+    assert (tmp_path / record.storage_path).read_bytes() == only_fulfillment
+
+
 def test_sync_upload_without_new_rows_skips_the_archive_when_asked(session, settings, tmp_path):
     service = WfsFeeService(session, settings)
     empty = S.settlement([])

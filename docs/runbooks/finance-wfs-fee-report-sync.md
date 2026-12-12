@@ -46,6 +46,14 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 - 每天比较同一窗口结算报表的行数变化（数据晚到多少）。
 - 生成时间：`finished_at - submitted_at`；同一店同一类有时在沃尔玛那边排很久，6 小时没好记 `WFS_REPORT_NOT_GENERATED`，第二天重排。
 - 同一店连续 `WFS_REPORT_STEP_TIMEOUT`：这家店的通道卡住，记下交 Rocky（不改通道配置）。
+- **media、operation-logs 队列的排队时间**（导师回复 24）：integration worker 并发 1、三个队列共用，本任务每步通常 2～5 秒，
+  下载步最长 150 秒。真看到这两个队列被拖慢，再开工单（单独队列或加并发），由刘云龙定；上线时不改。
+
+## 6A. 原件存档
+
+- 结算报表**每次都存原件**，不适用「无新行不存」：配送费（FulfillmentFee）行不入表，但新卖家补贴基数要从原件里读这些行
+  （`_fulfillment_base`）。每店每天一份、几百 KB～1MB，一年 9 店约 1～3GB，可接受；以后嫌大再加「超过 N 天的重复原件压缩归档」。
+- 仓储费报表、空报表：导完没有新行就不另存原件，文件行记 `archive_skipped = true`、`storage_path` 为空。
 
 ## 7. 失败怎么办
 

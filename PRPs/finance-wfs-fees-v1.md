@@ -195,3 +195,8 @@ POST /api/finance/wfs-fees/sync             {store_id?, report_key?}（PR 2）
   结算报表回看天数 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`（默认 45，只认 14～45，审核 P2-1：报表太大时不改代码缩小）。
 - 假设（审核 P3-2）：复用前「列请求」只取第一页（不传分页参数，通道契约的 query 白名单没核过）；同店同类 30 天内请求一般只有几十个、
   新请求在前。试跑时记一次列表条数，若出现分页（nextCursor）再加翻页。
+- 存档规则（导师回复 24 定「甲」）：结算报表每次都存原件，**不适用「无新行不存原件」**——配送费行不入表，但新卖家补贴基数
+  要从原件读这些行（`_fulfillment_base`）；仓储费报表和空报表才「无新行不存」。测试 `test_settlement_with_no_new_rows_is_still_archived` 钉住。
+- 观察项（审核 v2 P3-1）：体积超限只有错误码里带 `TOO_LARGE` 时才认得出；通道把腾讯侧超限包成 `WALMART_GATEWAY_UNAVAILABLE`、
+  ZIP 超上限报 `WALMART_GATEWAY_RESPONSE_INVALID`，这两种仍按普通远端失败重试。试跑若看到这两种连续失败且 ZIP 接近上限：
+  先缩 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`，再找通道负责人把超限码透出来。
