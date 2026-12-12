@@ -43,6 +43,19 @@ from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
 
+# PMC 同步定时（UTC，北京时间 11:xx / 23:xx 和 12:xx / 00:xx，每天 2 次）：8 个接口错开 5 分钟，
+# 避开其他领星同步每小时占用的 :05 / :15 / :25 / :45（Rocky 2026-12-12：先低频）。
+PMC_SYNC_SCHEDULE_CRONS: dict[str, str] = {
+    "domesticWarehouseList": "30 3,15 * * *",
+    "domesticInventoryDetails": "35 3,15 * * *",
+    "domesticBatchDetailList": "40 3,15 * * *",
+    "domesticWarehouseStatement": "50 3,15 * * *",
+    "domesticBatchStatementList": "55 3,15 * * *",
+    "purchasePlanList": "30 4,16 * * *",
+    "purchaseOrderList": "35 4,16 * * *",
+    "purchaseReceiptOrderList": "40 4,16 * * *",
+}
+
 BootstrapStatus = Literal["created", "updated", "unchanged"]
 
 
@@ -391,6 +404,8 @@ class IntegrationCatalogService:
         Reuses the DATA-PAGES bootstrap helpers; the three rows per interface are created
         with ``outbound_enabled=False``, ``is_enabled=False`` and ``schedule_enabled=False``.
         This never authorizes calls, schedules, migrations or production execution.
+        Re-running repairs catalog fields only: switches and schedules already turned on
+        (``enable_pmc_sync`` / task centre) are kept.
         """
 
         source_account_ref = validate_pmc_purchase_source_account_ref(source_account_ref)
@@ -399,13 +414,17 @@ class IntegrationCatalogService:
         sync_config_statuses: list[BootstrapStatus] = []
         try:
             for spec in PMC_PURCHASE_SYNC_INTERFACE_SPECS:
-                interface, interface_status = self._bootstrap_data_pages_interface(spec)
+                # 重跑登记只修目录字段，不改已打开的开关和定时（刘云龙 #431 终审 P2）。
+                interface, interface_status = self._bootstrap_data_pages_interface(
+                    spec, preserve_outbound=True
+                )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
                     interface,
                     policy,
                     spec,
                     source_account_ref,
+                    preserve_runtime_config=True,
                 )
                 interface_statuses.append(interface_status)
                 retention_policy_statuses.append(retention_policy_status)
@@ -424,7 +443,11 @@ class IntegrationCatalogService:
         self,
         source_account_ref: str,
     ) -> PmcDomesticGovernanceBootstrapResult:
-        """Create disabled governance metadata for domestic warehouse Lingxing interfaces."""
+        """Create disabled governance metadata for domestic warehouse Lingxing interfaces.
+
+        Re-running repairs catalog fields only: switches and schedules already turned on
+        (``enable_pmc_sync`` / task centre) are kept.
+        """
 
         source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
         interface_statuses: list[BootstrapStatus] = []
@@ -432,13 +455,17 @@ class IntegrationCatalogService:
         sync_config_statuses: list[BootstrapStatus] = []
         try:
             for spec in PMC_DOMESTIC_SYNC_INTERFACE_SPECS:
-                interface, interface_status = self._bootstrap_data_pages_interface(spec)
+                # 重跑登记只修目录字段，不改已打开的开关和定时（刘云龙 #431 终审 P2）。
+                interface, interface_status = self._bootstrap_data_pages_interface(
+                    spec, preserve_outbound=True
+                )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
                     interface,
                     policy,
                     spec,
                     source_account_ref,
+                    preserve_runtime_config=True,
                 )
                 interface_statuses.append(interface_status)
                 retention_policy_statuses.append(retention_policy_status)
@@ -878,9 +905,64 @@ class IntegrationCatalogService:
         self.session.commit()
         return True
 
+    def enable_pmc_sync(
+        self, source_account_ref: str, *, schedule: bool = False
+    ) -> dict[str, int] | None:
+        """打开 PMC 国内仓（5 个）和采购（3 个）领星同步（只读接口）。全有或全无。
+
+        schedule=False（默认，第一步）：只开手动 / 补数，并**强制关掉这 8 个的定时**
+        （``schedule_enabled=False``、``next_run_at=None``），所以打开接口后不会有任何自动运行
+        （刘云龙 #431 终审 P1）。
+        schedule=True（第二步，探测通过后单独授权）：打开定时；还没开定时的用
+        ``PMC_SYNC_SCHEDULE_CRONS``，已经开着的保留任务中心现有 cron。
+        返回 ``{"interfaces", "scheduled_now", "kept", "schedule_off"}``；缺接口 / 配置返回 None。
+        """
+        from app.modules.integration_sync.scheduler import next_cron_instant
+
+        source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
+        counts = {"interfaces": 0, "scheduled_now": 0, "kept": 0, "schedule_off": 0}
+        for spec in (*PMC_DOMESTIC_SYNC_INTERFACE_SPECS, *PMC_PURCHASE_SYNC_INTERFACE_SPECS):
+            interface = self.session.scalars(
+                select(IntegrationInterface).where(
+                    IntegrationInterface.provider == "lingxing",
+                    IntegrationInterface.interface_key == spec.interface_key,
+                )
+            ).one_or_none()
+            if interface is None or interface.handler_key != spec.handler_key:
+                self.session.rollback()
+                return None
+            config = self.session.scalars(
+                select(IntegrationSyncConfig).where(
+                    IntegrationSyncConfig.interface_id == interface.id,
+                    IntegrationSyncConfig.source_account_ref == source_account_ref,
+                )
+            ).one_or_none()
+            if config is None:
+                self.session.rollback()
+                return None
+            interface.outbound_enabled = True
+            config.is_enabled = True
+            counts["interfaces"] += 1
+            if not schedule:
+                config.schedule_enabled = False
+                config.next_run_at = None
+                counts["schedule_off"] += 1
+            elif config.schedule_enabled and config.schedule_cron:
+                counts["kept"] += 1
+            else:
+                config.schedule_enabled = True
+                config.schedule_cron = PMC_SYNC_SCHEDULE_CRONS[spec.interface_key]
+                config.schedule_timezone = "UTC"
+                config.next_run_at = next_cron_instant(config.schedule_cron, datetime.now(UTC))
+                counts["scheduled_now"] += 1
+        self.session.commit()
+        return counts
+
     def _bootstrap_data_pages_interface(
         self,
         spec: SyncInterfaceSpecLike,
+        *,
+        preserve_outbound: bool = False,
     ) -> tuple[IntegrationInterface, BootstrapStatus]:
         interface = self.repository.get_interface_by_key("lingxing", spec.interface_key)
         if interface is None:
@@ -899,16 +981,17 @@ class IntegrationCatalogService:
                 )
             )
             return interface, "created"
-        status = _apply_approved_values(
-            interface,
-            display_name=spec.display_name,
-            method="POST",
-            endpoint_path=spec.endpoint_path,
-            request_kind=spec.request_kind,
-            handler_key=spec.handler_key,
-            contract_version="v1",
-            outbound_enabled=spec.initial_outbound_enabled,
-        )
+        approved: dict[str, object] = {
+            "display_name": spec.display_name,
+            "method": "POST",
+            "endpoint_path": spec.endpoint_path,
+            "request_kind": spec.request_kind,
+            "handler_key": spec.handler_key,
+            "contract_version": "v1",
+        }
+        if not preserve_outbound:
+            approved["outbound_enabled"] = spec.initial_outbound_enabled
+        status = _apply_approved_values(interface, **approved)
         return interface, status
 
     def _bootstrap_data_pages_retention_policy(
