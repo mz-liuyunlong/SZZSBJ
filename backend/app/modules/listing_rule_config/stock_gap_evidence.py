@@ -66,6 +66,7 @@ def load_gap_evidence(session, account, cutoff):
         .where(
             F.source_account_ref == account,
             F.is_current.is_(True),
+            F.business_date <= cutoff,
             F.business_date.in_(missing | {day + timedelta(days=1) for day in missing}),
             F.quantity != 0,
             ~and_(
