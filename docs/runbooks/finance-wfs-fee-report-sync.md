@@ -16,7 +16,7 @@
 ## 1. 上线前
 
 1. **【第一条，和 PMC 一起】同一个发布窗口，先把新的公共执行脚本放到每一台已配子服务器上**（现在只有 HK2612）：
-   源文件 `backend/app/integrations/walmart/store_server/store_exec.py`，目标文件名不变 `/opt/szzsbj/walmart/wfs_exec/wfs_store_exec.py`
+   源文件 `backend/app/integrations/walmart/store_server/store_exec.py`，装到子服务器的目标路径不变（见 `store_server/transport.py` 的 `REMOTE_SCRIPT`，文件名 `wfs_store_exec.py`）
    （root 所有、0644），核 sha256 与本次发布一致、`python3 <脚本> --store HK2612 --self-test` 输出 PASS，**再**发布 / 重启后端和 worker。
    **不换脚本，PMC 建货件会 `WFS_STORE_EXECUTOR_MISMATCH` 停住。** 换完马上用 PMC 的就绪检查验一遍。PMC 原安装票的旧指纹 `9080d912…` 作废，按新文件重出。
 2. 发布 WF-1（含迁移 0119）。迁移只加列、改一条白名单约束，不写数据。
