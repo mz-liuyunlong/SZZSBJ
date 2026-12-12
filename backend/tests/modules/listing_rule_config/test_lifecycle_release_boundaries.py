@@ -129,9 +129,12 @@ def test_missing_boundary_cannot_prove_short_stockout():
 
 def test_bounded_short_recovery_with_missing_left_boundary():
     days = _stock_days([10, None] + [0] * 7 + [12] * 4)
-    assert stockout_recovery_days(
-        days, cutoff=CUTOFF, entered_at=days[8].day, rule=InventoryRepairRuleConfig()
-    ) == 7
+    assert (
+        stockout_recovery_days(
+            days, cutoff=CUTOFF, entered_at=days[8].day, rule=InventoryRepairRuleConfig()
+        )
+        == 7
+    )
 
 
 def test_short_interruption_preserves_original_repair_causes():
