@@ -217,7 +217,14 @@ def review_payload(
         "startup_valid_days": result.startup_valid_days,
         "repair_valid_days": result.repair_valid_days,
         "consecutive_low_stock_days": candidate.low_streak,
-        "inferred_stock_days": len(result.inferred_item_sales_dates),
+        "inferred_stock_days": len(
+            set(result.inferred_item_sales_dates)
+            | {
+                note.removeprefix("LOW_STOCK_GAP_INFERRED:")
+                for note in result.notes
+                if note.startswith("LOW_STOCK_GAP_INFERRED:")
+            }
+        ),
         "workflow_event": workflow.decision.event,
         "workflow_stage": workflow.pass_stage,
         "workflow_action": workflow.exit.action,
