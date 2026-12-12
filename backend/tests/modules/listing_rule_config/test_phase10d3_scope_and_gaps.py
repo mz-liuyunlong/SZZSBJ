@@ -105,13 +105,34 @@ def test_no_bridge_without_prior_positive_stock():
     assert bridge(days, first=days[-1].day)[1] == ()
 
 
-def test_no_bridge_with_healthy_boundary_or_open_gap():
-    for values in ([20, 0, None, 10], [20, 0, None], [None, 0, 0]):
+def test_no_bridge_with_healthy_boundary_or_positive_open_gap():
+    for values in ([20, 0, None, 10], [20, 2, None], [None, 0, 0]):
         assert bridge(series(values))[1] == ()
 
 
-def test_long_gap_is_not_partially_bridged():
-    assert bridge(series([20, 0, None, None, None, 0]))[1] == ()
+def test_long_gap_and_open_zero_stock_tail():
+    for values in ([20, 0, None, None, None, 0, 0, 0], [20, 0] + [None] * 6):
+        days = series(values)
+        view, inferred = bridge(days)
+        assert inferred == tuple(row.day for row in days if row.observed_stock is None)
+        result = evaluate_stage(
+            LifecycleInput("稳定期", mature_verified=True, prior_wfs_verified=True),
+            view,
+            cutoff=days[-1].day,
+            rules=Rules(),
+        )
+        assert result.stage == "断货期" and result.ready and result.low_streak == 7
+        assert all(row.observed_stock is None for row in view if row.day in inferred)
+
+
+def test_long_or_open_gap_requires_known_zero_sales_and_no_veto():
+    for values in ([20, 0, None, None, None, 0], [20, 0, None, None]):
+        days = list(series(values))
+        assert bridge(days, veto=(days[2].day,))[1] == ()
+        for quantity in (None, Decimal(1)):
+            changed = days.copy()
+            changed[2] = replace(changed[2], sales_qty=quantity)
+            assert bridge(changed)[1] == ()
 
 
 def test_dated_movement_blocks_bridge():
