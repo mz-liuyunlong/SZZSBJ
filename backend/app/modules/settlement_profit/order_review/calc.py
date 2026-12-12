@@ -239,9 +239,6 @@ def load_store_listings(
     return StoreListingIndex(by_msku=by_msku, owners=owners)
 
 
-SHIPMENT_SOURCE = "shipment:"  # 同 rules.SHIPMENT_PREFIX
-
-
 def _jsonable(value: Any) -> Any:
     """输入摘要的序列化：dataclass → dict，金额 → 字符串，日期 → ISO，集合 → 排序后的列表。"""
     if is_dataclass(value) and not isinstance(value, type):
