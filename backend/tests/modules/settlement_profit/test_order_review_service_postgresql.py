@@ -302,7 +302,9 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
     )
     assert revoked.replayed is False
     session.refresh(review)
-    assert review.review_status == "pending"
+    # 撤销后按计算结果回去：这一行发货单来源、没有待审原因 → 自动通过（2026-12-12 起没有负责人
+    # 不再待审；以前这里靠 owner_missing 留在待审）
+    assert review.review_status == "auto"
     again = service.revoke_cost_entry(
         session,
         result.entry.id,
@@ -739,7 +741,8 @@ def test_last_review_note_on_rows_and_in_export(
     assert row["货本合计（CNY）"] == Decimal("6.5000")
     assert row["来源类型"] == "发货单"  # 只列类型、不带件数（Rocky 2026-12-08）
     assert row["单据号"] == CODE
-    assert not row["待审原因"]  # 没有负责人不再是待审原因（Rocky 2026-12-12）
+    # 没有负责人不再是待审原因（Rocky 2026-12-12）：单元格为空，读表时整列不出现
+    assert not row.get("待审原因")
     assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
         "退回",
         "初审退回",
