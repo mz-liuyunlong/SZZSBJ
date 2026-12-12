@@ -125,6 +125,21 @@ def apply_new_product_event(
     return {"action": "none", "reason": review.pass_reason or review.exit.reason}
 
 
+def _new_startup_eligible(review, *, first_wfs, active_clearance, cutoff):
+    from app.modules.listing_rule_config.evaluation_cycle import workflow_event_after_cutoff
+
+    return (
+        not review.manual_locked
+        and not review.blocks_calculation
+        and review.exit.reason != "ALREADY_ARCHIVED"
+        and review.decision.active_stage is None
+        and review.decision.event in {None, "promotion_pass"}
+        and not workflow_event_after_cutoff(review, cutoff)
+        and first_wfs is None
+        and not active_clearance
+    )
+
+
 def initialize_new_listing_startups(
     session: Session, *, source_account_ref: str, created_since: datetime, now: datetime
 ) -> int:
@@ -145,7 +160,6 @@ def initialize_new_listing_startups(
     from app.modules.listing_rule_config.evaluation_cycle import (
         _startup_days_for_review,
         read_workflow,
-        workflow_event_after_cutoff,
     )
     from app.modules.listing_rule_config.evaluation_engine import (
         ListingEvaluationEngine,
@@ -207,14 +221,25 @@ def initialize_new_listing_startups(
             cutoff=cycle.cutoff_date_la,
             startup_days=_startup_days_for_review(cycle.config),
         )
-        if (
-            review.manual_locked
-            or review.blocks_calculation
-            or review.exit.reason == "ALREADY_ARCHIVED"
-            or review.decision.active_stage is not None
-            or review.decision.event not in {None, "promotion_pass"}
-            or workflow_event_after_cutoff(review, cycle.cutoff_date_la)
-            or _first_wfs_date(session, listing)[0] is not None
+        active_clearance = session.scalar(
+            text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM biz_clearance_applications
+                    WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                      AND status IN ('pending','running')
+                )
+            """),
+            {
+                "account": listing.source_account_ref,
+                "store": listing.store_id,
+                "item": listing.item_id,
+            },
+        )
+        if not _new_startup_eligible(
+            review,
+            first_wfs=_first_wfs_date(session, listing)[0],
+            active_clearance=active_clearance,
+            cutoff=cycle.cutoff_date_la,
         ):
             continue
         result = engine.evaluate(
