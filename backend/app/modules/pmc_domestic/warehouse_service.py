@@ -109,7 +109,10 @@ def requirement(rows):
 
 def carton_spec(rows):
     """领星外箱规格：同 SKU 只有一条产品资料、且至少有一个外箱值时才给，否则 None（不猜）。
-    领星没填时常是 0：None 或 ≤ 0 都当作没有（与 packing_procurement_repository.box 口径一致，#434 审核 P2-1）。"""
+
+    领星没填时常是 0：None 或 ≤ 0 都当作没有
+    （与 packing_procurement_repository.box 口径一致，#434 审核 P2-1）。
+    """
     if len(rows) != 1:
         return None
     row = rows[0]
