@@ -216,6 +216,16 @@ class ProductRequirement(Strict):
     reason: str | None = None
 
 
+class CartonSpec(Strict):
+    """领星产品管理里的外箱规格（只读）：仓库选「原箱」时带入，仍可手改（中台 2026-12-12）。"""
+
+    length_cm: Decimal | None = None
+    width_cm: Decimal | None = None
+    height_cm: Decimal | None = None
+    units_per_box: int | None = None
+    gross_weight_kg: Decimal | None = None
+
+
 class BoxSetRead(Strict):
     id: UUID
     version: int
@@ -315,6 +325,7 @@ class WarehouseOrderRead(Strict):
     customs_value: bool | None
     customs_src: str
     product_requirement: ProductRequirement
+    lingxing_carton: CartonSpec | None = None
     box_set: BoxSetRead | None
     packing_fee: PackingFeeRead | None = None
     current_note: NoteRead | None

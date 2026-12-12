@@ -19,6 +19,8 @@ export interface PackingWarehouseRow {
   sku: string; product_name: string | null; store_id: string | null; store_name: string | null; item_id: string | null; gtin: string | null; msku: string | null;
   approved_quantity: number; stock_balance: number | null; balance_publication_id: string | null; balance_observed_at: string | null;
   status: "todo" | "packed"; packing_days: number; customs_value: boolean | null; customs_src: string;
+  /** 领星产品管理里的外箱规格（只读）；选「原箱」时带入空着的格子，可手改（中台 2026-12-12） */
+  lingxing_carton?: { length_cm: number | string | null; width_cm: number | string | null; height_cm: number | string | null; units_per_box: number | null; gross_weight_kg: number | string | null } | null;
   product_requirement: { state: "complete" | "missing" | "unknown"; version: string; source_snapshot_id: string | null; package: PackageData | null; reason: string | null };
   box_set: { id: string; version: number; total_qty: number; variance_qty: number; variance_reason: string | null; lines: BoxLine[]; completed_at: string | null; completed_by: string | null; package_snapshot: { source?: string; values?: PackageData } | null } | null;
   packing_fee?: PackingFee | null;
@@ -39,7 +41,8 @@ export const packingWarehouseFields = [
   { key: "approved", title: "审批日期", width: 120 }, { key: "number", title: "打包单", width: 160 },
   { key: "arrival", title: "到仓日期", width: 150 }, { key: "received", title: "实际收货日", width: 140 },
   { key: "inbound", title: "入库单号", width: 150 }, { key: "purchase", title: "采购单号", width: 150 },
-  { key: "sku", title: "SKU / 产品", width: 170 }, { key: "store", title: "店铺", width: 140 },
+  { key: "sku", title: "SKU / 产品", width: 170 }, { key: "quantity", title: "数量", width: 110 },
+  { key: "store", title: "店铺", width: 140 },
   { key: "item", title: "ItemID / MSKU", width: 180 }, { key: "gtin", title: "GTIN", width: 170 },
   { key: "boxes", title: "装箱数据", width: 240 }, { key: "fee", title: "打包费", width: 130 },
   { key: "printed", title: "已打印", width: 100 },

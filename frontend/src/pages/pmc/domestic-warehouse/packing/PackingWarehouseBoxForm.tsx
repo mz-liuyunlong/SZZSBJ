@@ -1,5 +1,6 @@
 /** Draft carton rows are editable until completion; totals and prices are rechecked by the backend.
- * 原箱：手填尺寸，不收纸箱费；换箱：从耗材清单选纸箱，尺寸带出不可改。快递袋可不选。 */
+ * 原箱：尺寸可改，不收纸箱费；选原箱时把领星产品管理的外箱规格带入空着的格子（中台 2026-12-12）。
+ * 换箱：从耗材清单选纸箱，尺寸带出不可改。快递袋可不选。 */
 import { Alert, Button, Checkbox, Col, Divider, Form, Input, InputNumber, Modal, Radio, Row, Select, Space, Typography, message, type FormInstance } from "antd";
 import { useState, type ReactNode } from "react";
 import { BackendRequestError } from "@/api/backendApi";
@@ -41,6 +42,25 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
     .filter((id): id is string => !!id && byId.get(id)?.current_price === null));
   const total = (lines ?? []).reduce((n, line) => n + Number(line.boxes ?? 0) * Number(line.units_per_box ?? 0), 0);
   const estimate = estimateMaterialFee(lines, byId);
+  const spec = row.lingxing_carton;
+  const specText = spec ? [
+    spec.length_cm != null && spec.width_cm != null && spec.height_cm != null ? `${Number(spec.length_cm)}×${Number(spec.width_cm)}×${Number(spec.height_cm)} cm` : null,
+    spec.units_per_box != null ? `每箱 ${spec.units_per_box} 件` : null,
+    spec.gross_weight_kg != null ? `毛重 ${Number(spec.gross_weight_kg)} kg` : null,
+  ].filter(Boolean).join("，") : "";
+  /** 选「原箱」：领星外箱规格只填进空着的格子，已经填了的不动。 */
+  const fillCarton = (line: number) => {
+    if (!spec) return;
+    const current = (form.getFieldValue(["lines", line]) ?? {}) as BoxInput;
+    const empty = (value: unknown) => value === undefined || value === null || value === "";
+    const next: Partial<BoxInput> = {};
+    if (empty(current.length_cm) && spec.length_cm != null) next.length_cm = Number(spec.length_cm);
+    if (empty(current.width_cm) && spec.width_cm != null) next.width_cm = Number(spec.width_cm);
+    if (empty(current.height_cm) && spec.height_cm != null) next.height_cm = Number(spec.height_cm);
+    if (empty(current.gross_weight_kg) && spec.gross_weight_kg != null) next.gross_weight_kg = Number(spec.gross_weight_kg);
+    if (empty(current.units_per_box) && spec.units_per_box != null) next.units_per_box = spec.units_per_box;
+    if (Object.keys(next).length) form.setFieldValue(["lines", line], { ...current, ...next });
+  };
   return <>{context}
     {unpriced.size > 0 && <Alert type="warning" showIcon message={`本单用到 ${unpriced.size} 种未设单价的耗材，打包费暂时算不出，请维护耗材清单的人去设置单价`} description={[...unpriced].map((id) => byId.get(id)?.spec).join("、")} style={{ marginBottom: 8 }} />}
     <Alert type={total > row.approved_quantity ? "error" : "info"} showIcon message={`审批 ${row.approved_quantity} 件 · 当前装箱 ${total} 件`} description="支持暂存实际装箱；少装在完成时选择原因，超量在完成时校验同 SKU 库存。原箱不收纸箱费，换箱按所选纸箱收费；快递袋一件一个，每箱袋数等于每箱件数。" />
@@ -52,11 +72,12 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
         return <div className="domestic-packing__box-line" key={key}>
           <Row gutter={10}>
             <Col span={8}><Form.Item {...rest} name={[name, "packaging_mode"]} label={`第${name + 1}行包装`} rules={[{ required: true, message: "请选择原箱或换箱" }]}>
-              <Radio.Group optionType="button" options={[{ value: "original", label: "原箱" }, { value: "replaced", label: "换箱" }]} /></Form.Item></Col>
+              <Radio.Group optionType="button" options={[{ value: "original", label: "原箱" }, { value: "replaced", label: "换箱" }]} onChange={(e) => { if (e.target.value === "original") fillCarton(name); }} /></Form.Item></Col>
             {current?.packaging_mode === "replaced" && <Col span={16}><Form.Item {...rest} name={[name, "carton_material_id"]} label="纸箱" rules={[{ required: true, message: "请选择纸箱" }]}>
               <Select showSearch optionFilterProp="label" loading={query.isFetching} options={options("carton")} placeholder="从耗材清单选纸箱" popupRender={customMenu(name, "carton")} /></Form.Item></Col>}
           </Row>
           {current?.packaging_mode === "original" && <Row gutter={10}>{[{ key: "length_cm", label: "箱长（cm）" }, { key: "width_cm", label: "箱宽（cm）" }, { key: "height_cm", label: "箱高（cm）" }].map((field) => <Col span={8} key={field.key}><Form.Item name={[name, field.key]} label={field.label} rules={[{ required: true }]}><InputNumber min={1} max={300} precision={4} className="domestic-packing__input" /></Form.Item></Col>)}</Row>}
+          {current?.packaging_mode === "original" && <Typography.Text type="secondary">{specText ? `领星外箱规格：${specText}（选原箱时已填进空着的格子，可修改）` : "领星产品管理里没有这个 SKU 的外箱规格，请手填"}</Typography.Text>}
           {current?.packaging_mode === "replaced" && carton && <Typography.Text type="secondary">纸箱尺寸 {carton.spec} cm（取自耗材清单）</Typography.Text>}
           <Row gutter={10}>
             <Col span={5}><Form.Item {...rest} name={[name, "boxes"]} label="箱数" rules={[{ required: true }, { type: "integer", min: 1, max: 9999 }]}><InputNumber min={1} max={9999} precision={0} className="domestic-packing__input" /></Form.Item></Col>
