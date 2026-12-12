@@ -86,7 +86,7 @@ def _store_server_gateway(mode: str, hosts_raw: str):
     from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
     from app.integrations.walmart.token_client import store_token_invoker
     from app.integrations.walmart.unified_api import reviewed_registry
-    from app.modules.pmc_wfs.store_server import StoreServerTransport, parse_hosts
+    from app.modules.pmc_wfs.store_server import OPERATIONS, StoreServerTransport, parse_hosts
     from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
     from app.modules.walmart_scf.persistence import (
         DEFAULT_OUTBOX_DIR,
@@ -108,7 +108,8 @@ def _store_server_gateway(mode: str, hosts_raw: str):
     def token(store: str):
         return store_token_invoker(cloud_api=cloud, store_code=store, authorized_stores=stores)
 
-    transport = StoreServerTransport(hosts=hosts, token_provider=token)
+    # 公共层要求显式声明操作（C3）：PMC 只走建货件的 3 个
+    transport = StoreServerTransport(hosts=hosts, token_provider=token, operations=OPERATIONS)
     client = WalmartClient(
         reviewed_registry(),
         allowed_stores=stores,

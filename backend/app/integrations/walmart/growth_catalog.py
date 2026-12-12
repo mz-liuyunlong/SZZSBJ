@@ -3,8 +3,12 @@
 Walmart exposes the Review Accelerator item list as a POST that only pages through
 the enrolled / eligible / completed items with ``scrollId``; it changes nothing on
 the seller account. It is the single reviewed non-GET read (owner authorization
-2026-11-24): fixed path, ``scrollId`` is the only query field, and the request body
-is pinned to an empty JSON object so a caller can never smuggle a filter or a write.
+2026-11-24): fixed path, ``scrollId`` is the only query field.
+
+2026-12-12 (Rocky「放开」, finance WFS fee reports over the store-server route): Walmart rejects
+an empty body (400 "filter must not be null"), so the body is now pinned to exactly
+``{"filter": {"itemStatus": <enum>, "dateRange": "7DAYS" | "30DAYS"}}`` — both keys required,
+any other key refused. The store-server executor checks the same shape before the network.
 Enrollment, opt-out and any other Growth write stay unregistered. The 2026-11-24 second
 batch adds three more read-semantic POST queries (RAP categories, assortment
 recommendations and their categorization counts), all probed OK on 2026-10-08.
@@ -17,10 +21,26 @@ from app.integrations.walmart.contracts import ContractRegistry, Field, Operatio
 
 REVIEW_ACCELERATOR_ITEMS_KEY = "review_accelerator_items"
 REVIEW_ACCELERATOR_ITEMS_PATH = "/v3/growth/reviews-accelerator/items"
-# The only request body the contract accepts: an empty object (no filters).
-REVIEW_ACCELERATOR_EMPTY_BODY_SCHEMA: dict[str, object] = {
+REVIEW_ACCELERATOR_ITEM_STATUSES = ("ENROLLED", "COMPLETE", "ELIGIBLE", "ENROLLED_FAV")
+REVIEW_ACCELERATOR_DATE_RANGES = ("7DAYS", "30DAYS")
+# The only request body the contract accepts: one filter with exactly these two keys.
+REVIEW_ACCELERATOR_FILTER_BODY_SCHEMA: dict[str, object] = {
     "type": "object",
-    "properties": {},
+    "properties": {
+        "filter": {
+            "type": "object",
+            "properties": {
+                "itemStatus": {
+                    "type": "string",
+                    "enum": list(REVIEW_ACCELERATOR_ITEM_STATUSES),
+                },
+                "dateRange": {"type": "string", "enum": list(REVIEW_ACCELERATOR_DATE_RANGES)},
+            },
+            "required": ["itemStatus", "dateRange"],
+            "additionalProperties": False,
+        }
+    },
+    "required": ["filter"],
     "additionalProperties": False,
 }
 
@@ -46,7 +66,7 @@ _OPERATIONS = (
         fields=(Field("scrollId", "query"),),
         has_body=True,
         body_required=True,
-        request_schema=REVIEW_ACCELERATOR_EMPTY_BODY_SCHEMA,
+        request_schema=REVIEW_ACCELERATOR_FILTER_BODY_SCHEMA,
         mutating=False,
         source=(
             "https://developer.walmart.com/us-marketplace/reference/"

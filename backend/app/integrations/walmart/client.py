@@ -23,6 +23,8 @@ class WalmartResult:
     provider_error: Any = None
     content_type: str = "application/json"
     pdf: bytes | None = None
+    # 店铺子服务器线路的报表下载（2026-12-12）：ZIP 原始字节；其他调用方永远是 None
+    zip_bytes: bytes | None = None
 
     @property
     def ok(self) -> bool:
