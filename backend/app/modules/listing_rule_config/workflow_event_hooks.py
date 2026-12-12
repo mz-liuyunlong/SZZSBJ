@@ -123,3 +123,129 @@ def apply_new_product_event(
     if review.decision.event is None and review.decision.reason != "NO_CONFIRMED_DECISION":
         return {"action": "pending", "reason": review.decision.reason or "DECISION_UNVERIFIED"}
     return {"action": "none", "reason": review.pass_reason or review.exit.reason}
+
+
+def initialize_new_listing_startups(
+    session: Session, *, source_account_ref: str, created_since: datetime, now: datetime
+) -> int:
+    """Initialize only safe new links after MART commit, without rating or exit actions.
+
+    The scheduled task remains the authority for full evaluation, failures and
+    mature links. A paused, busy or unauthorized task is not bypassed here.
+    """
+    from uuid import uuid4
+
+    from sqlalchemy import select, text
+
+    from app.core.config import get_settings
+    from app.modules.data_pages.models import ListingManagementCurrentMart as Listing
+    from app.modules.integration_sync.models import IntegrationInterface, IntegrationSyncConfig
+    from app.modules.listing_rule_config.automation import _first_wfs_date
+    from app.modules.listing_rule_config.calculation_cycle import resolve_listing_cycle
+    from app.modules.listing_rule_config.evaluation_cycle import (
+        _startup_days_for_review,
+        read_workflow,
+        workflow_event_after_cutoff,
+    )
+    from app.modules.listing_rule_config.evaluation_engine import (
+        ListingEvaluationEngine,
+        WindowTotalsCache,
+    )
+    from app.modules.listing_rule_config.evaluation_publication import build_plan
+    from app.modules.listing_rule_config.task_center import (
+        ACCOUNT,
+        INTERFACE_KEY,
+        LOCK_IDS,
+        PROVIDER,
+        flags_ready,
+    )
+
+    if not flags_ready(get_settings()):
+        return 0
+    try:
+        assert_evaluation_write_target(session)
+    except RuntimeError:
+        return 0
+    enabled = session.scalar(
+        select(IntegrationSyncConfig.id)
+        .join(IntegrationInterface)
+        .where(
+            IntegrationInterface.provider == PROVIDER,
+            IntegrationInterface.interface_key == INTERFACE_KEY,
+            IntegrationInterface.outbound_enabled.is_(True),
+            IntegrationSyncConfig.source_account_ref == ACCOUNT,
+            IntegrationSyncConfig.is_enabled.is_(True),
+            IntegrationSyncConfig.schedule_enabled.is_(True),
+        )
+    )
+    if enabled is None:
+        return 0
+    for lock_id in LOCK_IDS:
+        if not session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_id}):
+            return 0
+    cycle = resolve_listing_cycle(session, now=now)
+    refs = frozenset({source_account_ref})
+    rows = session.scalars(
+        select(Listing)
+        .where(
+            Listing.source_account_ref == source_account_ref,
+            Listing.created_at >= created_since,
+            Listing.lifecycle_status.is_(None),
+            Listing.product_grade.is_(None),
+        )
+        .order_by(Listing.id)
+        .limit(50)
+        .with_for_update(skip_locked=True)
+    ).all()
+    engine = ListingEvaluationEngine(session, window_totals=WindowTotalsCache())
+    initialized = 0
+    for listing in rows:
+        review = read_workflow(
+            session,
+            listing,
+            refs,
+            cutoff=cycle.cutoff_date_la,
+            startup_days=_startup_days_for_review(cycle.config),
+        )
+        if (
+            review.manual_locked
+            or review.blocks_calculation
+            or review.exit.reason == "ALREADY_ARCHIVED"
+            or review.decision.active_stage is not None
+            or review.decision.event not in {None, "promotion_pass"}
+            or workflow_event_after_cutoff(review, cycle.cutoff_date_la)
+            or _first_wfs_date(session, listing)[0] is not None
+        ):
+            continue
+        result = engine.evaluate(
+            listing_id=listing.id,
+            account_refs=refs,
+            cutoff=cycle.cutoff_date_la,
+            rule_version=cycle.rule_version,
+        )
+        plan = build_plan(result)
+        if result.archived or plan.stage != "启动期" or not plan.change_stage:
+            continue
+        session.execute(
+            text("""
+                INSERT INTO biz_listing_lifecycle_manual_history
+                  (id,source_account_ref,store_id,item_id,listing_id,msku,
+                   previous_stage,new_stage,reason,actor_ref,changed_at)
+                VALUES (:id,:account,:store,:item,:listing,:msku,
+                        NULL,'启动期',:reason,'system',:at)
+            """),
+            {
+                "id": uuid4(),
+                "account": listing.source_account_ref,
+                "store": listing.store_id,
+                "item": listing.item_id,
+                "listing": listing.id,
+                "msku": listing.msku,
+                "reason": "V3:NEW_LISTING_STARTUP;" + result.stage_candidate.reason,
+                "at": now,
+            },
+        )
+        listing.lifecycle_status = "启动期"
+        initialized += 1
+    session.flush()
+    return initialized
