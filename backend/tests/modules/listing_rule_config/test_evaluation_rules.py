@@ -114,23 +114,28 @@ class TurnoverTests(unittest.TestCase):
         )
 
     def test_exact_threshold_is_normal(self):
-        # Four valid dates in each week: 1 recent unit and 2 earlier units.
-        rows = []
-        for i in range(14):
-            valid = i % 7 < 4
-            value = 2 if i == 0 else 1 if i == 7 else 0
-            rows.append(DayInput(END - timedelta(days=13 - i), D(100), D(value) if valid else None))
-        t = calculate_turnover(resolve_inventory(rows, cutoff=END, rules=R), cutoff=END, rules=R)
-        self.assertEqual(t.weighted_daily, D("0.3"))
+        # 60/40 with integral units cannot yield exactly .3 in 7/14 days.
+        # Use an attainable configured threshold to test equality precisely.
+        rules = replace(R, low_turnover=D("0.4"))
+        t = calculate_turnover(evidence([2] + [0] * 6 + [3] + [0] * 6), cutoff=END, rules=rules)
+        self.assertEqual(t.weighted_daily, D("0.4"))
         self.assertFalse(t.low)
+        self.assertTrue(
+            calculate_turnover(evidence([2] + [0] * 6 + [2] + [0] * 6), cutoff=END, rules=R).low
+        )
+        self.assertFalse(
+            calculate_turnover(evidence([4] + [0] * 6 + [2] + [0] * 6), cutoff=END, rules=R).low
+        )
 
     def test_2_and_4_units_is_low(self):
         t = calculate_turnover(evidence([2] + [0] * 6 + [2] + [0] * 6), cutoff=END, rules=R)
         self.assertTrue(t.low)
 
-    def test_low_inventory_days_are_excluded(self):
+    def test_low_inventory_does_not_change_sales_denominator(self):
         t = calculate_turnover(evidence([0] * 14, stock=5), cutoff=END, rules=R)
-        self.assertIsNone(t.low)
+        self.assertEqual(
+            (t.short_valid, t.medium_valid, t.weighted_daily, t.low), (7, 14, D(0), True)
+        )
 
     def test_configurable_threshold(self):
         rows = evidence([1] * 14)
@@ -196,7 +201,7 @@ class StageTests(unittest.TestCase):
     def test_short_recovery_restores_slow(self):
         self.assertEqual(
             self.stage(
-                mature("断货期", stockout_previous_stage="滞销期", stockout_recovery_days=25),
+                mature("断货期", stockout_previous_stage="滞销期", stockout_recovery_days=24),
                 [0] * 14,
             ).stage,
             "滞销期",
@@ -250,13 +255,25 @@ class StageTests(unittest.TestCase):
             "修复期",
         )
 
-    def test_inferred_policy_blocks_publication(self):
+    def test_unrelated_inferred_stock_does_not_block_sales_stage(self):
         rows = stock_rows([0] * 14)
         rows[-1] = replace(rows[-1], observed_stock=None)
         d = evaluate_stage(
             mature(), resolve_inventory(rows, cutoff=END, rules=R), cutoff=END, rules=R
         )
         self.assertEqual(d.stage, "滞销期")
+        self.assertFalse(d.inferred_evidence)
+        self.assertTrue(d.ready)
+
+    def test_stockout_dependent_on_inferred_stock_cannot_publish(self):
+        rules = replace(R, max_inferred_days=1)
+        rows = stock_rows([0] * 8, stock=5)
+        rows[0] = replace(rows[0], observed_stock=D(20))
+        rows[-1] = replace(rows[-1], observed_stock=None)
+        d = evaluate_stage(
+            mature(), resolve_inventory(rows, cutoff=END, rules=rules), cutoff=END, rules=rules
+        )
+        self.assertEqual(d.stage, "断货期")
         self.assertTrue(d.inferred_evidence)
         self.assertFalse(d.ready)
 

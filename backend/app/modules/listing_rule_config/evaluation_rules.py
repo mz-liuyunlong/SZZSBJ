@@ -65,24 +65,12 @@ class Rules:
             or min(self.short_weight, self.medium_weight) <= 0
         ):
             raise ValueError("invalid weights")
-        if (
-            not 1 <= self.short_min_valid <= self.short_days
-            or not 1 <= self.medium_min_valid <= self.medium_days
-        ):
-            raise ValueError("invalid valid-day thresholds")
         if not self.low_turnover.is_finite() or self.low_turnover <= ZERO:
             raise ValueError("low-turnover threshold must be positive")
         if self.low_stock < 0 or self.startup_days < 1 or self.repair_days < 1:
             raise ValueError("invalid inventory or observation thresholds")
         if not 1 <= self.stockout_days < self.long_stockout_days:
             raise ValueError("invalid stockout duration thresholds")
-        if not 1 <= self.min_week_valid <= 7:
-            raise ValueError("invalid weekly coverage")
-        if any(
-            not 1 <= n <= 30
-            for n in (self.growth_min_valid_30, self.decline_min_valid_30, self.stable_min_valid_30)
-        ):
-            raise ValueError("invalid trend coverage")
         for tiers in (self.growth_tiers, self.decline_tiers):
             if (
                 len(tiers) != 5
@@ -108,16 +96,10 @@ class Rules:
             medium_days=config.medium_days,
             short_weight=config.short_weight_percent,
             medium_weight=config.medium_weight_percent,
-            short_min_valid=config.short_min_valid_days,
-            medium_min_valid=config.medium_min_valid_days,
             low_stock=inv.low_stock_max_units,
             stockout_days=inv.stockout_consecutive_days,
             long_stockout_days=inv.long_stockout_days,
             repair_days=inv.stockout_repair_valid_days,
-            min_week_valid=life.min_week_valid_days,
-            growth_min_valid_30=life.growth_min_valid_days_30,
-            decline_min_valid_30=life.decline_min_valid_days_30,
-            stable_min_valid_30=life.stable_min_valid_days_30,
             growth_tiers=tuple(getattr(life.growth_threshold_pct, key) for key in names),
             decline_tiers=tuple(getattr(life.decline_threshold_pct, key) for key in names),
             a_above=config.a_above_percent,
@@ -147,14 +129,18 @@ class EffectiveDay:
     observed_stock: Decimal | None
     effective_stock: Decimal | None
     sales_qty: Decimal | None
-    source: Literal["observed", "inferred", "unknown", "conflict"]
+    source: Literal["observed", "inferred", "unknown", "conflict", "bounded_low_gap"]
     anchor_day: date | None = None
     inferred_days: int = 0
     note: str = ""
 
 
 def resolve_inventory(
-    rows: list[DayInput], *, cutoff: date, rules: Rules
+    rows: list[DayInput],
+    *,
+    cutoff: date,
+    rules: Rules,
+    allow_sales_inference: bool = True,
 ) -> tuple[EffectiveDay, ...]:
     """Roll missing days forward using confirmed same-scope WFS sales.
 
@@ -186,6 +172,17 @@ def resolve_inventory(
         elif stock is not None:
             item = EffectiveDay(
                 cursor, stock, None, sales, "conflict", anchor, age, "INVALID_REAL_STOCK"
+            )
+        elif not allow_sales_inference:
+            item = EffectiveDay(
+                cursor,
+                None,
+                None,
+                sales,
+                "unknown",
+                anchor,
+                age,
+                "WFS_ONLY_SALES_NOT_VERIFIED",
             )
         elif previous is None or previous.effective_stock is None or sales is None:
             item = EffectiveDay(
@@ -222,12 +219,20 @@ def resolve_inventory(
     return tuple(result)
 
 
-def _valid_day(row: EffectiveDay, rules: Rules) -> bool:
-    return (
-        row.effective_stock is not None
-        and row.effective_stock > rules.low_stock
-        and _quantity(row.sales_qty)
-    )
+def _window_sales(days: tuple[EffectiveDay, ...], *, cutoff: date, length: int):
+    """A fixed calendar window. Missing/ambiguous data is not a zero sale."""
+    start = cutoff - timedelta(days=length - 1)
+    by_day = {}
+    seen = set()
+    for row in days:
+        if not start <= row.day <= cutoff:
+            continue
+        if row.day in seen:
+            raise ValueError("DUPLICATE_SALES_DATE")
+        seen.add(row.day)
+        if _quantity(row.sales_qty):
+            by_day[row.day] = row.sales_qty
+    return by_day
 
 
 @dataclass(frozen=True)
@@ -241,23 +246,22 @@ class Turnover:
 
 
 def calculate_turnover(days: tuple[EffectiveDay, ...], *, cutoff: date, rules: Rules) -> Turnover:
-    """Only the configured short and medium windows define low turnover."""
-    rows = [
-        r
-        for r in days
-        if cutoff - timedelta(days=rules.medium_days - 1) <= r.day <= cutoff
-        and _valid_day(r, rules)
-    ]
-    short = [r for r in rows if r.day >= cutoff - timedelta(days=rules.short_days - 1)]
-    s = sum((r.sales_qty for r in short), ZERO)
-    m = sum((r.sales_qty for r in rows), ZERO)
+    """Only confirmed values, divided by fixed calendar window lengths."""
+    medium = _window_sales(days, cutoff=cutoff, length=rules.medium_days)
+    short_start = cutoff - timedelta(days=rules.short_days - 1)
+    short = {day: qty for day, qty in medium.items() if day >= short_start}
+    s = sum(short.values(), ZERO)
+    m = sum(medium.values(), ZERO)
     weighted = low = None
-    if len(short) >= rules.short_min_valid and len(rows) >= rules.medium_min_valid:
-        numerator = s * len(rows) * rules.short_weight + m * len(short) * rules.medium_weight
-        denominator = Decimal(len(short) * len(rows) * 100)
+    # Coverage is independent of duration. No minimum number of active days.
+    if len(short) == rules.short_days and len(medium) == rules.medium_days:
+        numerator = (
+            s * rules.medium_days * rules.short_weight + m * rules.short_days * rules.medium_weight
+        )
+        denominator = Decimal(rules.short_days * rules.medium_days * 100)
         weighted = numerator / denominator
         low = numerator < rules.low_turnover * denominator
-    return Turnover(len(short), len(rows), s, m, weighted, low)
+    return Turnover(len(short), len(medium), s, m, weighted, low)
 
 
 def _tier(avg: Decimal, tiers: tuple[int, ...]) -> int:
@@ -265,48 +269,30 @@ def _tier(avg: Decimal, tiers: tuple[int, ...]) -> int:
 
 
 def trend_stage(days: tuple[EffectiveDay, ...], *, cutoff: date, rules: Rules) -> str | None:
-    """Keep the existing 4-week growth/decline algorithm; remove stable lock.
-
-    A mature normal-moving Listing with adequate trend evidence falls back to
-    stable regardless of weekly variance. This is NOT a 30-day low-turnover gate.
-    """
-    by_day = {r.day: r for r in days}
+    """Four fixed seven-calendar-day windows; retain existing tier thresholds."""
+    by_day = _window_sales(days, cutoff=cutoff, length=28)
+    if len(by_day) != 28:
+        return None
     weeks = []
     for i in range(4):
         start = cutoff - timedelta(days=27 - i * 7)
-        weeks.append(
-            [
-                by_day[d]
-                for d in (start + timedelta(days=j) for j in range(7))
-                if d in by_day and _valid_day(by_day[d], rules)
-            ]
-        )
-    counts = [len(w) for w in weeks]
-    means = [sum((r.sales_qty for r in w), ZERO) / len(w) if w else ZERO for w in weeks]
-    early, late = weeks[0] + weeks[1], weeks[2] + weeks[3]
-    a = sum((r.sales_qty for r in early), ZERO) / len(early) if early else ZERO
-    b = sum((r.sales_qty for r in late), ZERO) / len(late) if late else ZERO
-    n30 = sum(_valid_day(r, rules) for r in days if cutoff - timedelta(days=29) <= r.day <= cutoff)
-    valid3 = all(n >= rules.min_week_valid for n in counts[1:])
+        weeks.append(sum((by_day[start + timedelta(days=j)] for j in range(7)), ZERO))
+    means = [total / 7 for total in weeks]
+    a = (weeks[0] + weeks[1]) / 14
+    b = (weeks[2] + weeks[3]) / 14
     if (
-        n30 >= rules.decline_min_valid_30
-        and valid3
-        and a > ZERO
+        a > ZERO
         and means[1] > means[2] > means[3]
         and (a - b) * 100 / a >= _tier(a, rules.decline_tiers)
     ):
         return "下滑期"
     if (
-        n30 >= rules.growth_min_valid_30
-        and valid3
-        and a > ZERO
+        a > ZERO
         and means[1] < means[2] < means[3]
         and (b - a) * 100 / a >= _tier(a, rules.growth_tiers)
     ):
         return "上升期"
-    if n30 >= rules.stable_min_valid_30 and all(n >= rules.min_week_valid for n in counts):
-        return "稳定期"
-    return None
+    return "稳定期"
 
 
 @dataclass(frozen=True)
@@ -326,6 +312,9 @@ class LifecycleInput:
     stockout_recovery_days: int | None = None
     unaccepted_long_stockout: bool = False
     manual_locked: bool = False
+    monitor_causes_now: tuple[str, ...] = ()
+    monitor_repair_causes: tuple[str, ...] = ()
+    monitor_recovery_pending: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -338,6 +327,14 @@ class StageDecision:
     stockout_start: date | None = None
     inferred_evidence: bool = False
     owner_policy_pending: bool = False
+    repair_causes: tuple[str, ...] = ()
+
+
+def calendar_days(start: date | None, *, cutoff: date) -> int | None:
+    """Inclusive LA calendar dates; launch date is day one."""
+    if start is None or start > cutoff:
+        return None
+    return (cutoff - start).days + 1
 
 
 def evaluate_stage(
@@ -348,30 +345,37 @@ def evaluate_stage(
     today = by_day.get(cutoff)
     streak = 0
     cursor = cutoff
+    inferred = False
+
+    def stock(row):
+        if row is None:
+            return None
+        if row.source == "inferred" and rules.max_inferred_days is None:
+            return None
+        return row.effective_stock
+
     while cursor in by_day:
-        if (
-            ctx.current_stage == "启动期"
-            and ctx.startup_start is not None
-            and cursor < ctx.startup_start
-        ):
+        if ctx.startup_start is not None and cursor < ctx.startup_start:
             break
-        stock = by_day[cursor].effective_stock
-        if stock is None or stock > rules.low_stock:
+        row = by_day[cursor]
+        qty = stock(row)
+        if qty is None or qty > rules.low_stock:
             break
+        inferred = inferred or row.source == "inferred"
         streak += 1
         cursor -= timedelta(days=1)
-    inferred = any(r.source == "inferred" for r in by_day.values())
 
-    def answer(stage, reason, ready=True, pending=False):
+    def answer(stage, reason, ready=True, pending=False, used_inferred=False, causes=()):
         return StageDecision(
             stage,
             reason,
-            ready,
+            ready and not used_inferred,
             turn,
             streak,
             cursor + timedelta(days=1) if streak else None,
-            inferred,
+            used_inferred,
             pending,
+            tuple(causes),
         )
 
     current = ctx.current_stage
@@ -379,26 +383,17 @@ def evaluate_stage(
         return answer(current, "UNKNOWN_STAGE", False)
     if current in PROTECTED or ctx.manual_locked:
         return answer(current, "WORKFLOW_OR_MANUAL_PROTECTED")
-    if current == "启动期" and (ctx.startup_start is None or ctx.startup_start > cutoff):
+    if current == "启动期" and calendar_days(ctx.startup_start, cutoff=cutoff) is None:
         return answer(current, "WAITING_FOR_FIRST_WFS_SELLABLE_DATE", False)
-    if today is None or today.effective_stock is None:
-        return answer(current, "CURRENT_INVENTORY_UNKNOWN", False)
-    if inferred and rules.max_inferred_days is None:
-        # The diagnostic result below is still useful, but a future persistence
-        # adapter must require explicit inference policy before publication.
-        inference_pending = True
-    else:
-        inference_pending = False
     if ctx.prior_wfs_verified and streak >= rules.stockout_days:
-        return answer("断货期", "LOW_STOCK_DURATION_MET", not inference_pending, inference_pending)
-    if today.effective_stock <= rules.low_stock:
-        return answer(current, "LOW_STOCK_OBSERVATION", False)
+        return answer("断货期", "LOW_STOCK_DURATION_MET", used_inferred=inferred)
     if current == "断货期":
-        # The repository's immutable event history must prove duration and
-        # preserve a long interruption even if a later short one occurred.
+        qty = stock(today)
+        if qty is None or qty <= rules.low_stock:
+            return answer(current, "STOCKOUT_RECOVERY_NOT_VERIFIED", False)
         long = ctx.unaccepted_long_stockout or (
             ctx.stockout_recovery_days is not None
-            and ctx.stockout_recovery_days > rules.long_stockout_days
+            and ctx.stockout_recovery_days >= rules.long_stockout_days
         )
         if not long and (
             ctx.stockout_recovery_days is None or ctx.stockout_recovery_days < rules.stockout_days
@@ -417,44 +412,53 @@ def evaluate_stage(
         return answer(
             target,
             "LONG_STOCKOUT_RECOVERY" if long else "SHORT_STOCKOUT_RECOVERY",
-            not inference_pending,
-            inference_pending,
+            used_inferred=today is not None and today.source == "inferred",
+            causes=tuple(
+                dict.fromkeys(
+                    (
+                        *(("stockout",) if long and target == "修复期" else ()),
+                        *ctx.monitor_repair_causes,
+                        *ctx.monitor_causes_now,
+                    )
+                )
+            )
+            if target == "修复期"
+            else (),
         )
+    if (
+        current != "修复期"
+        and ctx.monitor_causes_now
+        and (current in NORMAL | {"启动期"} or (current is None and ctx.prior_wfs_verified))
+    ):
+        return answer("修复期", "MONITOR_ABNORMAL_DURATION_MET", causes=ctx.monitor_causes_now)
     if current == "启动期" or (current is None and not ctx.mature_verified):
-        if (
-            ctx.startup_start is None
-            or ctx.startup_start > cutoff
-            or ctx.startup_valid_days is None
-        ):
-            return answer(current, "STARTUP_DATE_OR_COUNT_UNKNOWN", False)
-        if ctx.startup_valid_days < rules.startup_days:
-            return answer(
-                "启动期", "STARTUP_OBSERVATION_INCOMPLETE", not inference_pending, inference_pending
-            )
+        elapsed = calendar_days(ctx.startup_start, cutoff=cutoff)
+        if elapsed is None:
+            return answer(current, "WAITING_FOR_FIRST_WFS_SELLABLE_DATE", False)
+        if elapsed < rules.startup_days:
+            return answer("启动期", "STARTUP_OBSERVATION_INCOMPLETE")
     elif current == "修复期":
-        if ctx.repair_start is None or ctx.repair_start > cutoff or ctx.repair_valid_days is None:
+        elapsed = calendar_days(ctx.repair_start, cutoff=cutoff)
+        if elapsed is None:
             return answer(current, "REPAIR_COUNT_UNKNOWN", False)
-        if ctx.repair_valid_days < rules.repair_days:
+        if elapsed < rules.repair_days:
             return answer(
-                current, "REPAIR_OBSERVATION_INCOMPLETE", not inference_pending, inference_pending
+                current, "REPAIR_OBSERVATION_INCOMPLETE", causes=ctx.monitor_repair_causes
             )
-    elif current is None and not ctx.mature_verified:
-        return answer(None, "HISTORICAL_STAGE_UNKNOWN", False)
+        if ctx.monitor_recovery_pending:
+            return answer(
+                current, "MONITOR_RECOVERY_NOT_VERIFIED", False, causes=ctx.monitor_repair_causes
+            )
+    # Operating performance is independent of missing historical inventory.
+    # A true unknown sales window still cannot be fabricated as normal or zero.
     if turn.low is None:
         return answer(current, "TURNOVER_COVERAGE_INSUFFICIENT", False)
     if turn.low:
-        return answer(
-            "滞销期",
-            "WEIGHTED_DAILY_SALES_BELOW_THRESHOLD",
-            not inference_pending,
-            inference_pending,
-        )
+        return answer("滞销期", "WEIGHTED_DAILY_SALES_BELOW_THRESHOLD")
     stage = trend_stage(days, cutoff=cutoff, rules=rules)
     if stage is None:
         return answer(current, "TREND_COVERAGE_INSUFFICIENT", False)
-    return answer(
-        stage, "GROWTH_DECLINE_OR_STABLE_FALLBACK", not inference_pending, inference_pending
-    )
+    return answer(stage, "GROWTH_DECLINE_OR_STABLE_FALLBACK")
 
 
 @dataclass(frozen=True)
@@ -500,7 +504,8 @@ def evaluate_grade(
         if r.verified and _quantity(r.sales) and r.profit is not None and r.profit.is_finite()
     ]
     short = [r for r in valid if r.day >= cutoff - timedelta(days=rules.short_days - 1)]
-    if len(short) < rules.short_min_valid or len(valid) < rules.medium_min_valid:
+    # Known zero days are valid; genuinely unknown or invalid dates are not.
+    if len(short) != rules.short_days or len(valid) != rules.medium_days:
         return GradeDecision(
             None,
             "pending",

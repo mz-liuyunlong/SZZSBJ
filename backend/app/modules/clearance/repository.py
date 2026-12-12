@@ -53,7 +53,12 @@ def current_available(session: Session, listing: ListingManagementCurrentMart) -
         )
         .limit(1)
     )
-    snapshot_at = observation.captured_at if observation else None
+    return available_from_observation(listing, observation)
+
+
+def available_from_observation(listing, observation) -> int | None:
+    # Interpret the latest inventory observation using existing MART precedence.
+    snapshot_at = observation.captured_at if observation is not None else None
     mart_at = listing.calculated_at
     if snapshot_at and snapshot_at.tzinfo is None:
         snapshot_at = snapshot_at.replace(tzinfo=UTC)

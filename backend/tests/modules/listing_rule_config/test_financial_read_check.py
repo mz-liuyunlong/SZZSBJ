@@ -8,12 +8,7 @@ from app.modules.listing_rule_config.financial_read_check import (
     financial_day_issues,
     financial_window_issues,
 )
-from app.modules.listing_rule_config.grade_publication import (
-    PROOF_KEY,
-    PROOF_ORIGIN,
-    verified_financial_result,
-)
-from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
+from app.modules.listing_rule_config.grade_publication import PROOF_KEY, PROOF_ORIGIN
 
 CUTOFF = date(2026, 12, 6)
 
@@ -51,7 +46,11 @@ def _issues(row, total=Decimal("100")):
 def test_explicit_zero_allowed_with_positive_global_total_and_no_extra_marker():
     assert _issues(_row()) == ()
     assert _issues(_row(source_lineage_json={})) == ()
-    assert "GRADE_ALL_STORE_AD_TOTAL_NONPOSITIVE" in _issues(_row(), Decimal("0"))
+    assert _issues(_row(), Decimal("0")) == ()
+    assert "GRADE_ALL_STORE_AD_TOTAL_INVALID" in _issues(_row(), Decimal("-1"))
+    assert "GRADE_ALL_STORE_AD_TOTAL_INCONSISTENT" in _issues(
+        _row(ad_spend_amount=Decimal("1")), Decimal("0")
+    )
     assert "GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE" in _issues(_row(), None)
 
 
@@ -96,14 +95,16 @@ def test_window_does_not_invent_missing_days_or_hide_duplicate_identity():
 def test_shared_publisher_uses_same_read_only_checks():
     rows = [_row(business_date_la=CUTOFF - timedelta(days=i)) for i in range(14)]
     totals = {row.business_date_la: Decimal("100") for row in rows}
-    kwargs = dict(
-        cutoff=CUTOFF, stage="稳定期", config=ListingGradeRuleConfig(), all_stores_ad_totals=totals
-    )
-    assert verified_financial_result(rows, **kwargs).grade == "A"
+    assert _calendar_financial_result(rows, totals).grade == "A"
     for row in rows:
         row.source_lineage_json = {}
-    assert verified_financial_result(rows, **kwargs).grade == "A"
+    result = _calendar_financial_result(rows, totals)
+    assert result.grade == "A" and result.action == "publish"
+    assert (result.short_valid, result.medium_valid) == (7, 14)
     assert all(row.source_lineage_json == {} for row in rows)
+    assert _calendar_financial_result(rows, {}).action == "pending"
+    assert _calendar_financial_result(rows[:-1], totals).action == "pending"
+    assert _calendar_financial_result(rows + [rows[0]], totals).action == "pending"
 
 
 def test_shared_publisher_handles_nan_without_crashing_or_filling_zero():
@@ -111,11 +112,26 @@ def test_shared_publisher_handles_nan_without_crashing_or_filling_zero():
         _row(business_date_la=CUTOFF - timedelta(days=i), sales_amount=Decimal("NaN"))
         for i in range(14)
     ]
-    result = verified_financial_result(
-        rows,
-        cutoff=CUTOFF,
-        stage="稳定期",
-        config=ListingGradeRuleConfig(),
-        all_stores_ad_totals={row.business_date_la: Decimal("100") for row in rows},
+    totals = {row.business_date_la: Decimal("100") for row in rows}
+    result = _calendar_financial_result(rows, totals)
+    assert result.action == "pending" and result.grade is None and result.medium_valid == 0
+    assert all(row.sales_amount.is_nan() for row in rows)
+
+
+def _calendar_financial_result(rows, totals):
+    from app.modules.listing_rule_config.evaluation_rules import (
+        FinancialInput,
+        Rules,
+        evaluate_grade,
     )
-    assert result.grade == "待评级" and result.valid_medium == 0
+
+    inputs = [
+        FinancialInput(
+            row.business_date_la,
+            row.sales_amount,
+            row.gross_profit_amount,
+            not financial_day_issues(row, all_stores_ad_totals=totals),
+        )
+        for row in rows
+    ]
+    return evaluate_grade("稳定期", inputs, cutoff=CUTOFF, rules=Rules())

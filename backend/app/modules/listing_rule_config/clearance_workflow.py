@@ -57,9 +57,73 @@ def valid_qty(qty: Any) -> bool:
     return type(qty) is int and qty >= 0
 
 
+def configured_forced_methods(options) -> tuple[str, ...]:
+    """Owner-approved default for legacy/missing V3 configuration."""
+    configured = tuple(options.forced_clearance_methods) if options is not None else ()
+    return configured or ("降价",)
+
+
 def forced_methods(source: str | None, methods: tuple[str, ...]) -> tuple[str, ...]:
     # Same existing workflow, only the system application's method is selected.
     return ("降价",) if source == "infringement" else methods
+
+
+def verified_event_markers(key, decision, source, event_id):
+    """Only markers for current, verified decisions of the same kind.
+
+    A sibling appearing or disappearing must not change the identity of an
+    already authorized request when its original event remains verified.
+    """
+    primary = event_marker(key, source, event_id)
+    aliases = decision.sku_event_ids if decision.event == source else ()
+    return tuple(dict.fromkeys((primary, *(event_marker(key, source, e) for e in aliases if e))))
+
+
+def positive_inbound(value):
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        qty = Decimal(str(value))
+        return qty.is_finite() and qty > 0
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+def previous_forced_application(session, *, key, decision, plan, lock=False):
+    """Find existing system-event applications by verified aliases.
+
+    Conflicting historical same-cause requests are not silently replayed.
+    Never claim an operator-created request or a different exit reason.
+    """
+    from sqlalchemy import bindparam, text
+
+    if not plan.marker or plan.source not in FORCED:
+        return None
+    markers = verified_event_markers(
+        key,
+        decision,
+        plan.source,
+        "provider-infringement-label" if plan.source == "infringement" else decision.event_id,
+    )
+    query = """SELECT * FROM biz_clearance_applications
+        WHERE source_account_ref=:a AND store_id=:s AND item_id=:i
+          AND (note IN :markers OR (applicant_ref=:actor AND note LIKE :prefix))"""
+    if lock:
+        query += " FOR UPDATE"
+    rows = list(
+        session.execute(
+            text(query).bindparams(bindparam("markers", expanding=True)),
+            {
+                **dict(zip(("a", "s", "i"), key, strict=False)),
+                "markers": markers,
+                "actor": ACTOR,
+                "prefix": PREFIX + plan.source + ":%",
+            },
+        ).mappings()
+    )
+    if len(rows) > 1:
+        raise ValueError("MULTIPLE_FORCED_EVENT_HISTORY_REQUIRES_RECONCILIATION")
+    return dict(rows[0]) if rows else None
 
 
 def build_exit_plan(
@@ -69,15 +133,20 @@ def build_exit_plan(
     provider_tags: Any,
     tags_confirmed: bool,
     actual_stock: int | None,
+    inbound_stock=None,
     archived: bool,
     existing: dict | None = None,
     methods: tuple[str, ...] = (),
 ) -> ExitPlan:
     if decision.key != key:
         raise ValueError("FORCED_SCOPE_MISMATCH")
+    if archived:
+        return ExitPlan("none", "ALREADY_ARCHIVED")
+    if decision.reason.startswith("SKU_"):
+        return ExitPlan("pending", decision.reason)
     source = decision.event
     event_id = decision.event_id
-    if infringement_tag(provider_tags):
+    if infringement_tag(provider_tags) and source != "infringement":
         if not tags_confirmed:
             return ExitPlan("pending", "INFRINGEMENT_TAG_MATCH_UNVERIFIED")
         source, event_id = "infringement", "provider-infringement-label"
@@ -89,7 +158,10 @@ def build_exit_plan(
         if existing and str(existing.get("note", "")).startswith(PREFIX):
             return ExitPlan("pending", "RESULT_REVERSAL_REQUIRES_RECONCILIATION")
         return ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT")
-    marker = event_marker(key, source, event_id)
+    markers = verified_event_markers(key, decision, source, event_id)
+    marker = markers[0]
+    if existing is not None and existing.get("note") in markers:
+        marker = existing["note"]
 
     def out(action, reason, qty=None):
         return ExitPlan(action, reason, source, marker, qty)
@@ -116,6 +188,8 @@ def build_exit_plan(
     if not valid_qty(actual_stock):
         return out("pending", "ACTUAL_STOCK_UNKNOWN")
     if actual_stock == 0:
+        if positive_inbound(inbound_stock):
+            return out("pending", "INBOUND_STOCK_REQUIRES_RECONCILIATION")
         return out("archive", "ACTUAL_STOCK_ZERO", 0)
     methods = forced_methods(source, methods)
     if (
@@ -143,6 +217,79 @@ def completion_verified(*, row: dict, marker: str, sold: Any) -> bool:
         return target.is_finite() and progress.is_finite() and target > 0 and progress >= target
     except (InvalidOperation, ValueError, TypeError):
         return False
+
+
+def approved_system_request(row: dict, approval: dict | None, *, key, marker: str) -> bool:
+    """Require the original system approval, not merely an approved status."""
+    return bool(
+        approval is not None
+        and row.get("id") is not None
+        and row.get("approval_id") is not None
+        and approval.get("id") == row["approval_id"]
+        and row.get("note") == marker
+        and row.get("applicant_ref") == ACTOR
+        and tuple(row.get(k) for k in ("source_account_ref", "store_id", "item_id")) == key
+        and row.get("status") in {"running", "done"}
+        and row.get("approved_at") is not None
+        and row.get("approved_date_la") is not None
+        and approval.get("approval_type") == "clearance_request"
+        and str(approval.get("business_ref")) == str(row["id"])
+        and approval.get("source_account_ref") == key[0]
+        and approval.get("status") == "approved"
+        and approval.get("reviewed_by") == ACTOR
+        and approval.get("reviewed_at") is not None
+    )
+
+
+def _verified_sales_quantity(value):
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        quantity = Decimal(str(value))
+        return quantity if quantity.is_finite() and quantity >= 0 else None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def reconcile_forced_progress(session: Session, *, row: dict, marker: str, sold: Any) -> bool:
+    """Keep a running system task's actual progress visible; never close it here.
+
+    The caller locks the application and verifies its original system approval.
+    A corrected lower sales total is legitimate; absent/invalid data is not zero.
+    Repeated evidence produces no UPDATE or audit event. No commit in this helper.
+    """
+    from sqlalchemy import text
+
+    from app.modules.clearance import service as clearance
+
+    if row.get("status") != "running" or row.get("applicant_ref") != ACTOR:
+        return False
+    if row.get("note") != marker:
+        return False
+    actual = _verified_sales_quantity(sold)
+    saved = _verified_sales_quantity(row.get("sold_qty"))
+    target = _verified_sales_quantity(row.get("approved_qty"))
+    if actual is None or saved is None or target is None or target <= 0 or actual == saved:
+        return False
+    # The completion branch owns completion, not this progress-only helper.
+    if actual >= target:
+        return False
+    session.execute(
+        text("""
+            UPDATE biz_clearance_applications
+            SET sold_qty=:sold,updated_at=now(),version=version+1
+            WHERE id=:id AND status='running'
+        """),
+        {"sold": actual, "id": row["id"]},
+    )
+    clearance._event(
+        session,
+        row["id"],
+        "sales_reconciled",
+        ACTOR,
+        {"previous": float(saved), "sold": float(actual), "marker": marker},
+    )
+    return True
 
 
 class ListingClearanceWorkflow:
@@ -183,10 +330,15 @@ class ListingClearanceWorkflow:
             .where(ListingArchiveState.listing_id == listing.id)
             .with_for_update()
         )
-        archived = bool(
-            getattr(archive, "is_archived", False) or listing.lifecycle_status == "已归档"
+        # An explicit restore takes priority over a stale historical stage.
+        archived = (
+            bool(archive.is_archived)
+            if archive is not None
+            else listing.lifecycle_status == "已归档"
         )
-        decision = ListingNewProductEvidenceService(s).read(key=key, account_refs=account_refs)
+        decision = ListingNewProductEvidenceService(s).read_for_listing(
+            listing, account_refs=account_refs
+        )
         # Exact provider product label. The accepted match status must be
         # verified against ingestion before enabling production use.
         tags = listing.product_tags_json
@@ -210,6 +362,7 @@ class ListingClearanceWorkflow:
             provider_tags=tags,
             tags_confirmed=confirmed,
             actual_stock=stock,
+            inbound_stock=getattr(listing, "inbound_quantity", None),
             archived=archived,
             existing=dict(active[0]) if active else None,
             methods=methods,
@@ -218,25 +371,16 @@ class ListingClearanceWorkflow:
         # done. Never create a new application after a terminal event replay.
         existing = dict(active[0]) if active else None
         if existing is None and preliminary.marker:
-            previous = list(
-                s.execute(
-                    text("""
-                SELECT * FROM biz_clearance_applications
-                WHERE source_account_ref=:a AND store_id=:s AND item_id=:i
-                  AND note=:marker FOR UPDATE
-            """),
-                    {**dict(zip(("a", "s", "i"), key, strict=False)), "marker": preliminary.marker},
-                ).mappings()
+            existing = previous_forced_application(
+                s, key=key, decision=decision, plan=preliminary, lock=True
             )
-            if len(previous) > 1:
-                raise ValueError("DUPLICATE_FORCED_EVENT_APPLICATION")
-            existing = dict(previous[0]) if previous else None
         plan = build_exit_plan(
             key=key,
             decision=decision,
             provider_tags=tags,
             tags_confirmed=confirmed,
             actual_stock=stock,
+            inbound_stock=getattr(listing, "inbound_quantity", None),
             archived=archived,
             existing=existing,
             methods=methods,
@@ -302,19 +446,25 @@ class ListingClearanceWorkflow:
             # V3 forced exits must instead verify the approved quantity.
             approval = (
                 s.execute(
-                    text("""SELECT status,reviewed_by FROM app_approval_requests
+                    text("""SELECT id,approval_type,business_ref,source_account_ref,
+                        status,reviewed_by,reviewed_at FROM app_approval_requests
                 WHERE id=:id FOR UPDATE"""),
                     {"id": existing["approval_id"]},
                 )
                 .mappings()
-                .one()
+                .first()
             )
-            if approval["status"] != "approved" or approval["reviewed_by"] != ACTOR:
+            if not approved_system_request(existing, approval, key=key, marker=plan.marker):
                 return ExitPlan("pending", "SYSTEM_APPROVAL_UNVERIFIED", plan.source, plan.marker)
             sold = clearance._sales_since_approval(s, existing)
             if not completion_verified(row=existing, marker=plan.marker, sold=sold):
+                reconcile_forced_progress(s, row=existing, marker=plan.marker, sold=sold)
                 return ExitPlan(
                     "pending", "APPROVED_QUANTITY_NOT_VERIFIED", plan.source, plan.marker
+                )
+            if positive_inbound(getattr(listing, "inbound_quantity", None)):
+                return ExitPlan(
+                    "pending", "INBOUND_STOCK_REQUIRES_RECONCILIATION", plan.source, plan.marker
                 )
             if existing["status"] == "running":
                 s.execute(

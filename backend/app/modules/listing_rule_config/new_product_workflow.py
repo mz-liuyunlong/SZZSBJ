@@ -8,7 +8,7 @@ first WFS sellable date; receipt helpers are retained for future use only.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -48,6 +48,78 @@ class DecisionEvidence:
     event_id: str | None = None
     effective_at: datetime | None = None
     reason: str = ""
+    active_stage: str | None = None
+    active_status: str | None = None
+    sku: str | None = None
+    sku_operating_since: date | None = None
+    sku_event_ids: tuple[str, ...] = ()
+    historical_success_projection: bool = False
+    legacy_imported_success: bool = False
+
+
+ACTIVE_TESTING = frozenset(
+    {
+        "待到货",
+        "测评中",
+        "待市场评分",
+        "待等级确认",
+        "待测评确认",
+        "测评通过",
+        "待申请采购",
+        "采购审批中",
+        "采购已驳回",
+        "采购已批准",
+    }
+)
+
+
+def approved_testing_purchase(purchase: Any) -> bool:
+    """An assessment pass is not a purchase approval; require both facts."""
+    return bool(
+        purchase is not None and purchase.status == "approved" and (purchase.approved_qty or 0) > 0
+    )
+
+
+def gate_testing_pass(decision: DecisionEvidence, *, purchase_approved: bool) -> DecisionEvidence:
+    """Do not expose an unapproved assessment as a SKU transition event."""
+    if decision.event == "testing_pass" and not purchase_approved:
+        return replace(
+            decision,
+            event=None,
+            event_id=None,
+            effective_at=None,
+            reason="NO_CONFIRMED_DECISION",
+        )
+    return decision
+
+
+# Same non-terminal values normalized to 未判定 by tracking_read._projection.
+NONTERMINAL_TRACKING = frozenset({None, "", "等待开售", "未判定", "继续观察", "需要优化", "不做"})
+
+
+def classify_active_workflow(
+    decision: DecisionEvidence,
+    *,
+    status: str | None,
+    registered_testing: bool,
+    tracking_enrolled: bool,
+    tracking_archived: bool,
+) -> str | None:
+    """Actual persisted workflow states, not a provider tag or a sales heuristic."""
+    if decision.reason not in {"", "NO_CONFIRMED_DECISION"}:
+        return None
+    if decision.event not in {None, "testing_pass"}:
+        return None
+    if tracking_enrolled and not tracking_archived:
+        return "打品期"
+    if (
+        decision.event is None
+        and not tracking_enrolled
+        and registered_testing
+        and status in ACTIVE_TESTING
+    ):
+        return "测品期"
+    return None
 
 
 @dataclass(frozen=True)
@@ -64,6 +136,30 @@ class ReceiptEvidence:
     received_qty: Decimal
     source_ref: str
     actual_wfs_receipt: bool
+
+
+def _legacy_initial_success(manual, relevant, result):
+    """Recognize only the original manual historical-success import format."""
+    if len(relevant) != 1 or result != "打品成功":
+        return None
+    rev, stamp, row, payload = relevant[0]
+    reason = getattr(manual, "reason", None)
+    if (
+        rev != 1
+        or getattr(manual, "version", None) != 1
+        or getattr(manual, "rule_version", None) != 0
+        or type(payload.get("rule_version")) is not int
+        or payload["rule_version"] != 0
+        or "before" in payload
+        or not isinstance(reason, str)
+        or not reason.startswith("历史打品结果补录")
+        or payload.get("reason") != reason
+        or payload.get("decision") != result
+        or _aware(getattr(manual, "decided_at", None)) is None
+        or stamp < _aware(manual.decided_at)
+    ):
+        return None
+    return row, stamp
 
 
 def resolve_decision(
@@ -130,10 +226,25 @@ def resolve_decision(
                     if before["decision"] != result:
                         transition = (row, stamp)
                         break
+                legacy_imported = False
                 if transition is None:
-                    return DecisionEvidence(key, None, reason="TRACKING_TRANSITION_UNVERIFIED")
+                    transition = _legacy_initial_success(manual, relevant, result)
+                    legacy_imported = transition is not None
+                if transition is None:
+                    return DecisionEvidence(
+                        key,
+                        None,
+                        reason="TRACKING_TRANSITION_UNVERIFIED",
+                        historical_success_projection=FINAL[result] == "promotion_pass",
+                    )
                 row, stamp = transition
-                return DecisionEvidence(key, FINAL[result], "tracking-event:" + str(row.id), stamp)
+                return DecisionEvidence(
+                    key,
+                    FINAL[result],
+                    "tracking-event:" + str(row.id),
+                    stamp,
+                    legacy_imported_success=legacy_imported,
+                )
             # A legacy single decision is authoritative, but revisions without
             # their event history cannot prove the most recent state transition.
             if version == 1 and when is not None:
@@ -152,7 +263,7 @@ def resolve_decision(
         # A projected final outcome without an authoritative revision or approval
         # is not a sufficient event for automatic clearance/launch.
         return DecisionEvidence(key, None, reason="TRACKING_FINAL_AUTHORITY_UNVERIFIED")
-    if current_result is not None or manual_result not in (None, "", "等待开售", "未判定"):
+    if current_result is not None or manual_result not in NONTERMINAL_TRACKING:
         return DecisionEvidence(key, None, reason="TRACKING_STATE_UNRECOGNIZED")
     if assessment is None:
         return DecisionEvidence(key, None, reason="NO_CONFIRMED_DECISION")
@@ -226,6 +337,17 @@ def plan_decision(
             or correction_conflict
         ):
             return workflow_intent(event=event, correction_conflict=True)
+        # Historical imports establish a past business result, not a new launch.
+        # Let the target's own inventory history determine its daily stage. Never
+        # create a receipt date, reset a clock, or override a protected stage.
+        if (
+            event == "promotion_pass"
+            and decision.legacy_imported_success
+            and (current_stage is None or current_stage in OPERATING)
+        ):
+            return WorkflowIntent(
+                current_stage, "none", event, reason="HISTORICAL_SUCCESS_ALREADY_ESTABLISHED"
+            )
         if current_stage in OPERATING:
             # A historical pass may have already been consumed by V2 or another
             # workflow. Never reinitialize a mature or ongoing launch by replay.
@@ -251,12 +373,17 @@ class ListingNewProductEvidenceService:
     def read(self, *, key: Key, account_refs: frozenset[str]) -> DecisionEvidence:
         from sqlalchemy import select
 
+        from app.modules.listing_rule_config.batch_read_evidence import (
+            read_authority_item,
+            read_authority_registry,
+        )
         from app.modules.new_products.models import (
             ActionEvent,
             NewProductPerformanceCurrent,
             NewProductRegistry,
             NewProductTrackingCurrent,
             NewProductTrackingReviewApplication,
+            PurchaseApplication,
             TrackingDecision,
         )
 
@@ -265,35 +392,66 @@ class ListingNewProductEvidenceService:
         s = self.session
         a, store, item = key
         with s.no_autoflush:
-            reg = s.scalar(
-                select(NewProductRegistry).where(
-                    NewProductRegistry.source_account_ref == a,
-                    NewProductRegistry.store_id == store,
-                    NewProductRegistry.item_id == item,
-                )
+            reg = read_authority_item(
+                s,
+                key,
+                NewProductRegistry,
+                lambda: s.scalar(
+                    select(NewProductRegistry).where(
+                        NewProductRegistry.source_account_ref == a,
+                        NewProductRegistry.store_id == store,
+                        NewProductRegistry.item_id == item,
+                    )
+                ),
             )
-            perf = s.get(NewProductPerformanceCurrent, reg.id) if reg is not None else None
-            tracking = s.get(NewProductTrackingCurrent, reg.id) if reg is not None else None
+            perf = read_authority_registry(
+                s,
+                key,
+                NewProductPerformanceCurrent,
+                NewProductRegistry,
+                reg,
+                lambda: s.get(NewProductPerformanceCurrent, reg.id) if reg is not None else None,
+            )
+            tracking = read_authority_registry(
+                s,
+                key,
+                NewProductTrackingCurrent,
+                NewProductRegistry,
+                reg,
+                lambda: s.get(NewProductTrackingCurrent, reg.id) if reg is not None else None,
+            )
             coverage = getattr(perf, "data_coverage_json", None)
             assessment = (
                 coverage.get("operator_assessment_v1") if isinstance(coverage, dict) else None
             )
-            manual = s.scalar(
-                select(TrackingDecision).where(
-                    TrackingDecision.source_account_ref == a,
-                    TrackingDecision.store_id == store,
-                    TrackingDecision.item_id == item,
-                )
-            )
-            events = list(
-                s.scalars(
-                    select(ActionEvent).where(
-                        ActionEvent.source_account_ref == a,
-                        ActionEvent.store_id == store,
-                        ActionEvent.item_id == item,
-                        ActionEvent.event_type == "tracking_decision",
+            manual = read_authority_item(
+                s,
+                key,
+                TrackingDecision,
+                lambda: s.scalar(
+                    select(TrackingDecision).where(
+                        TrackingDecision.source_account_ref == a,
+                        TrackingDecision.store_id == store,
+                        TrackingDecision.item_id == item,
                     )
-                ).all()
+                ),
+            )
+            events = read_authority_item(
+                s,
+                key,
+                ActionEvent,
+                lambda: list(
+                    s.scalars(
+                        select(ActionEvent).where(
+                            ActionEvent.source_account_ref == a,
+                            ActionEvent.store_id == store,
+                            ActionEvent.item_id == item,
+                            ActionEvent.event_type == "tracking_decision",
+                        )
+                    ).all()
+                ),
+                filters=(ActionEvent.event_type == "tracking_decision",),
+                many=True,
             )
             review_id = getattr(tracking, "final_review_application_id", None)
             review = (
@@ -303,7 +461,7 @@ class ListingNewProductEvidenceService:
             )
             if review is not None and (reg is None or review.registry_id != reg.id):
                 raise ValueError("TRACKING_REVIEW_SCOPE_MISMATCH")
-            return resolve_decision(
+            decision = resolve_decision(
                 key=key,
                 assessment=assessment,
                 current_result=getattr(tracking, "final_result", None),
@@ -312,6 +470,102 @@ class ListingNewProductEvidenceService:
                 events=events,
                 approved_review=review,
             )
+            # An old or conflicting terminal event is never reinterpreted as active.
+            if (
+                reg is None
+                or decision.event not in {None, "testing_pass"}
+                or decision.reason not in {"", "NO_CONFIRMED_DECISION"}
+            ):
+                return decision
+
+            from app.modules.new_products.evaluation_policy import evaluation_status
+            from app.modules.new_products.historical_tracking import snapshots
+            from app.modules.new_products.performance_list_scope import flow_status
+            from app.modules.new_products.tracking_archive import states as tracking_archive_states
+
+            purchase = read_authority_item(
+                s,
+                key,
+                PurchaseApplication,
+                lambda: s.scalar(
+                    select(PurchaseApplication)
+                    .where(
+                        PurchaseApplication.source_account_ref == a,
+                        PurchaseApplication.store_id == store,
+                        PurchaseApplication.item_id == item,
+                    )
+                    .order_by(PurchaseApplication.created_at.desc(), PurchaseApplication.id.desc())
+                    .limit(1)
+                ),
+                order_by=(PurchaseApplication.created_at.desc(), PurchaseApplication.id.desc()),
+                latest=True,
+            )
+            purchase_approved = approved_testing_purchase(purchase)
+            waiting_purchase = decision.event == "testing_pass" and not purchase_approved
+            decision = gate_testing_pass(decision, purchase_approved=purchase_approved)
+            manual_tracking = getattr(manual, "decision", None) in {"继续观察", "需要优化", "不做"}
+            historical = False
+            if tracking is not None and not purchase_approved and not manual_tracking:
+                historical = key in snapshots(s, frozenset({a}), keys=[key])
+            tracking_enrolled = purchase_approved or manual_tracking or historical
+            if waiting_purchase:
+                # A fresh unapproved assessment cannot enter promotion through
+                # a manual nonterminal row. Preserve independently verified
+                # legacy tracking only when no current purchase application exists.
+                tracking_enrolled = purchase is None and historical
+            tracking_archived = (
+                bool(tracking_archive_states(s, [key]).get(key, {}).get("archived", False))
+                if tracking_enrolled
+                else False
+            )
+            status = None
+            if perf is not None:
+                first_wfs = perf.first_wfs_available_date_la
+                if first_wfs is None:
+                    from sqlalchemy import text
+
+                    first_wfs = s.scalar(
+                        text("""
+                        SELECT first_wfs_available_date_la
+                        FROM listing_wfs_first_stock_la_locked
+                        WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                    """),
+                        {"account": a, "store": store, "item": item},
+                    )
+                status = flow_status(
+                    evaluation_status(
+                        listing_date=perf.listing_date_la or reg.listing_date_la,
+                        first_wfs=first_wfs,
+                        coverage=coverage,
+                        grade=perf.grade,
+                        total=perf.score,
+                    ),
+                    purchase_status=getattr(purchase, "status", None),
+                    first_wfs=first_wfs,
+                )
+            if waiting_purchase and not tracking_enrolled:
+                # The confirmed assessment is evidence of the testing workflow,
+                # even if the provider tag or display projection has changed.
+                status = status if status in ACTIVE_TESTING else "待申请采购"
+            active = classify_active_workflow(
+                decision,
+                status=status,
+                registered_testing=waiting_purchase
+                or bool(perf is not None and reg.is_currently_tagged),
+                tracking_enrolled=tracking_enrolled,
+                tracking_archived=tracking_archived,
+            )
+            return replace(
+                decision,
+                active_stage=active,
+                active_status=(status if active == "测品期" else "打品跟踪" if active else None),
+            )
+
+    def read_for_listing(self, listing, *, account_refs: frozenset[str]) -> DecisionEvidence:
+        from app.modules.listing_rule_config.sku_lifecycle import resolve_for_listing
+
+        with self.session.no_autoflush:
+            return resolve_for_listing(self, listing, account_refs=account_refs)
 
     def evaluate_startup(
         self,

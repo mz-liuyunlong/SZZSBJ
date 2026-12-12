@@ -210,21 +210,24 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("GRADE_COST_INCOMPLETE", result.financial_issues)
         self.assertEqual(result.grade_candidate.action, "pending")
 
-    def test_actual_global_ad_validation_reused(self):
+    def test_actual_global_ad_zero_allowed_but_missing_not_allowed(self):
         result = run(totals={d: D(0) for d in calendar()})
-        self.assertIn("GRADE_ALL_STORE_AD_TOTAL_NONPOSITIVE", result.financial_issues)
-        self.assertEqual(result.grade_candidate.action, "pending")
+        self.assertEqual(result.financial_issues, ())
+        self.assertEqual(result.grade_candidate.grade, "E")
+        missing = run(totals={})
+        self.assertIn("GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE", missing.financial_issues)
+        self.assertEqual(missing.grade_candidate.action, "pending")
 
-    def test_inference_uses_previous_stock_and_actual_sales(self):
+    def test_item_sales_cannot_debit_wfs_stock(self):
         days = calendar()
         stocks = [stock(d, 20) for d in days[:-2]]
         records = [sales(d) for d in days[:-2]] + [sales(days[-2], 5), sales(END, 3)]
         result = run(stocks=stocks, records=records)
         self.assertEqual(
-            [r.effective_stock for r in result.effective_days[-3:]], [D(20), D(15), D(12)]
+            [r.effective_stock for r in result.effective_days[-3:]], [D(20), None, None]
         )
-        self.assertEqual(result.inferred_item_sales_dates, tuple(days[-2:]))
-        self.assertIn("INFERENCE_USES_ITEM_SALES_WITHOUT_DAILY_WFS_FBM_SPLIT", result.notes)
+        self.assertEqual(result.inferred_item_sales_dates, ())
+        self.assertEqual(result.effective_days[-1].note, "WFS_ONLY_SALES_NOT_VERIFIED")
         self.assertFalse(result.publication_allowed)
 
     def test_real_stock_overrides_no_double_debit(self):
@@ -232,7 +235,7 @@ class AdapterTests(unittest.TestCase):
         stocks = [stock(d, 20) for d in days[:-2]] + [stock(END, 100)]
         records = [sales(d) for d in days[:-2]] + [sales(days[-2], 5), sales(END, 3)]
         result = run(stocks=stocks, records=records)
-        self.assertEqual(result.effective_days[-2].effective_stock, D(15))
+        self.assertIsNone(result.effective_days[-2].effective_stock)
         self.assertEqual(result.effective_days[-1].effective_stock, D(100))
         self.assertEqual(result.effective_days[-1].source, "observed")
 
@@ -246,25 +249,26 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(result.effective_days[-1].effective_stock)
         self.assertIn(days[-2], result.missing_sales_dates)
 
-    def test_confirmed_zero_sales_rolls_stock_forward(self):
+    def test_zero_sales_alone_cannot_prove_wfs_stock(self):
         result = run(stocks=[stock(d, 8) for d in calendar()[:-1]])
-        self.assertEqual(result.effective_days[-1].effective_stock, D(8))
-        self.assertEqual(result.effective_days[-1].source, "inferred")
+        self.assertIsNone(result.effective_days[-1].effective_stock)
+        self.assertEqual(result.effective_days[-1].source, "unknown")
+        self.assertEqual(result.stage_candidate.turnover.weighted_daily, D(0))
 
-    def test_inference_limit_is_configurable(self):
+    def test_inference_horizon_does_not_authorize_mixed_sales(self):
         config = ListingGradeRuleConfig(v3=ListingEvaluationOptions(max_inferred_stock_days=1))
         result = run(stocks=[stock(d, 20) for d in calendar()[:-2]], config=config)
-        self.assertEqual(result.effective_days[-2].effective_stock, D(20))
+        self.assertIsNone(result.effective_days[-2].effective_stock)
         self.assertIsNone(result.effective_days[-1].effective_stock)
-        self.assertEqual(result.effective_days[-1].note, "INFERENCE_LIMIT")
+        self.assertEqual(result.effective_days[-1].note, "WFS_ONLY_SALES_NOT_VERIFIED")
 
-    def test_inference_contradiction_is_not_zero(self):
+    def test_mixed_sales_exceeding_wfs_stock_are_not_wfs_evidence(self):
         days = calendar()
         result = run(
             stocks=[stock(d, 2) for d in days[:-1]],
             records=[sales(d) for d in days[:-1]] + [sales(END, 5)],
         )
-        self.assertEqual(result.effective_days[-1].source, "conflict")
+        self.assertEqual(result.effective_days[-1].source, "unknown")
         self.assertIsNone(result.effective_days[-1].effective_stock)
 
     def test_invalid_stock_not_used_for_inference(self):
@@ -365,9 +369,23 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(result.stage_candidate.stage, "滞销期")
         self.assertEqual(result.grade_candidate.grade, "E")
 
-    def test_historical_incomplete_not_forced_to_startup(self):
+    def test_historical_incomplete_defaults_to_startup_without_a_clock(self):
         result = run(stage=None, records=[])
-        self.assertIsNone(result.stage_candidate.stage)
+        self.assertEqual(result.stage_candidate.stage, "启动期")
+        self.assertIn("DEFAULT_STARTUP_FALLBACK", result.notes)
+        self.assertIsNone(result.startup_valid_days)
+        self.assertEqual(result.grade_candidate.action, "pending")
+
+    def test_locked_mature_start_does_not_fall_back_on_missing_sales(self):
+        result = run(
+            stage=None,
+            records=[],
+            history=HistoryEvidence(first_positive_date=END - timedelta(days=29)),
+        )
+        self.assertNotEqual(result.stage_candidate.stage, "启动期")
+        self.assertNotIn("DEFAULT_STARTUP_FALLBACK", result.notes)
+        self.assertEqual(result.stage_candidate.turnover.weighted_daily, D(0))
+        self.assertEqual(result.grade_candidate.grade, "E")
 
     def test_short_stockout_recovery(self):
         dates = calendar()
@@ -404,7 +422,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(result.repair_valid_days, 15)
         self.assertEqual(result.stage_candidate.stage, "滞销期")
 
-    def test_legacy_monitor_repair_not_auto_migrated(self):
+    def test_monitor_repair_waits_for_verified_recovery(self):
         result = run(
             stage="修复期",
             history=HistoryEvidence(
@@ -413,18 +431,134 @@ class AdapterTests(unittest.TestCase):
         )
         self.assertEqual(result.stage_candidate.stage, "修复期")
         self.assertFalse(result.stage_candidate.ready)
-        self.assertIn("LEGACY_MONITOR_REPAIR_REQUIRES_V3_MIGRATION_REVIEW", result.notes)
+        self.assertIn("MONITOR_RECOVERY_PENDING:buybox_abnormal", result.notes)
 
     def test_excluded_stage_clear_even_without_financial_rows(self):
         for stage in ("测品期", "清货期", "已归档"):
             self.assertEqual(run(stage=stage, records=[]).grade_candidate.action, "clear")
 
-    def test_scope_unverified_estimate_never_publish(self):
+    def test_scope_unverified_stock_remains_unknown(self):
         config = ListingGradeRuleConfig(v3=ListingEvaluationOptions(max_inferred_stock_days=3))
         result = run(stocks=[stock(d) for d in calendar()[:-1]], config=config)
         self.assertFalse(result.publication_allowed)
-        self.assertIn(END, result.inferred_item_sales_dates)
+        self.assertEqual(result.inferred_item_sales_dates, ())
+        self.assertIsNone(result.effective_days[-1].effective_stock)
+        self.assertEqual(result.effective_days[-1].source, "unknown")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Phase 10B: the SKU business identity may initialize a new Listing, but can
+# never donate the other Listing's launch clock or operating grade.
+def test_normal_sku_new_link_is_not_default_fallback():
+    r = run(
+        stage=None,
+        stocks=[],
+        records=[],
+        history=HistoryEvidence(sku_operating_since=END - timedelta(days=100)),
+    )
+    assert r.stage_candidate.stage == "启动期"
+    assert r.stage_candidate.ready
+    assert "SKU_OPERATING_STARTUP_INHERITED" in r.notes
+    assert "DEFAULT_STARTUP_FALLBACK" not in r.notes
+    assert r.startup_valid_days is None
+    assert r.grade_candidate.action == "pending"
+
+
+def test_future_sibling_date_does_not_establish_normal_sku():
+    r = run(
+        stage=None,
+        stocks=[],
+        records=[],
+        history=HistoryEvidence(sku_operating_since=END + timedelta(days=1)),
+    )
+    assert r.stage_candidate.stage == "启动期"
+    assert "DEFAULT_STARTUP_FALLBACK" in r.notes
+    assert "SKU_OPERATING_STARTUP_INHERITED" not in r.notes
+    assert r.startup_valid_days is None
+
+
+def test_stale_precommercial_label_requires_current_sku_evidence():
+    for stage in ("测品期", "打品期"):
+        r = run(
+            stage=stage,
+            stocks=[],
+            records=[],
+            history=HistoryEvidence(workflow_verified_absent=True),
+        )
+        assert r.current_stage == stage
+        assert r.stage_candidate.stage == "启动期"
+        assert r.stage_candidate.ready
+        assert "DEFAULT_STARTUP_FALLBACK" in r.notes
+        assert "STALE_PRECOMMERCIAL_STAGE_REEVALUATED" in r.notes
+
+
+def test_stale_precommercial_manual_lock_is_preserved():
+    r = run(
+        stage="测品期",
+        stocks=[],
+        records=[],
+        history=HistoryEvidence(workflow_verified_absent=True, manual_locked=True),
+    )
+    assert r.stage_candidate.stage == "测品期"
+    assert "DEFAULT_STARTUP_FALLBACK" not in r.notes
+
+
+def test_sibling_age_never_replaces_target_launch_date():
+    r = run(
+        stage=None,
+        history=HistoryEvidence(
+            first_positive_date=END - timedelta(days=2),
+            sku_operating_since=END - timedelta(days=100),
+        ),
+    )
+    assert r.stage_candidate.stage == "启动期"
+    assert r.startup_valid_days == 3
+    assert "DEFAULT_STARTUP_FALLBACK" not in r.notes
+
+
+def test_missing_workflow_evidence_is_not_a_verified_absence():
+    r = run(stage="打品期", stocks=[], records=[], history=HistoryEvidence())
+    assert r.stage_candidate.stage == "打品期"
+    assert "DEFAULT_STARTUP_FALLBACK" not in r.notes
+
+
+def test_phase10d5_historical_recovery_uses_actual_calendar_date():
+    dates = calendar(65)
+    recovery = dates[-4]
+    rows = [stock(d, 0 if recovery - timedelta(days=25) <= d < recovery else 20) for d in dates]
+    result = run(stage="稳定期", stocks=rows, history=HistoryEvidence(first_positive_date=dates[0]))
+    assert result.current_stage == "稳定期"
+    assert result.stage_candidate.stage == "修复期"
+    assert result.stage_candidate.reason == "HISTORICAL_LONG_STOCKOUT_RECOVERY"
+    assert result.repair_valid_days == 4
+    assert "HISTORICAL_STOCKOUT_RECOVERY_DATE:" + recovery.isoformat() in result.notes
+    assert "stockout" in result.stage_candidate.repair_causes
+
+
+def test_phase10d5_old_recovery_is_not_reopened():
+    dates = calendar(80)
+    recovery = dates[-15]
+    rows = [stock(d, 0 if recovery - timedelta(days=25) <= d < recovery else 20) for d in dates]
+    result = run(stage="稳定期", stocks=rows, history=HistoryEvidence(first_positive_date=dates[0]))
+    assert result.stage_candidate.stage != "修复期"
+    assert not any(note.startswith("HISTORICAL_STOCKOUT_RECOVERY_DATE:") for note in result.notes)
+
+
+def test_phase10d5_protected_stage_not_overwritten():
+    dates = calendar(65)
+    recovery = dates[-4]
+    rows = [stock(d, 0 if recovery - timedelta(days=25) <= d < recovery else 20) for d in dates]
+    for stage in ("测品期", "打品期", "清货期", "已归档"):
+        result = run(
+            stage=stage, stocks=rows, history=HistoryEvidence(first_positive_date=dates[0])
+        )
+        assert result.stage_candidate.stage == stage
+    result = run(
+        stage="稳定期",
+        stocks=rows,
+        history=HistoryEvidence(first_positive_date=dates[0], manual_locked=True),
+    )
+    assert result.stage_candidate.stage == "稳定期"
