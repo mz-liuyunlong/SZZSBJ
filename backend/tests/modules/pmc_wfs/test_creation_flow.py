@@ -30,7 +30,7 @@ from app.modules.pmc_wfs.creation_models import (
 from app.modules.pmc_wfs.creation_schemas import AllocationCommand, CreationCommand
 from app.modules.pmc_wfs.creation_service import CreationService, confirmation
 from app.modules.pmc_wfs.creation_worker import run_operation
-from app.modules.pmc_wfs.gateway import CHANNEL_READ_ONLY_REASON, DisabledGateway
+from app.modules.pmc_wfs.gateway import ROUTE_OFF_CODE, ROUTE_OFF_REASON, DisabledGateway
 from app.modules.pmc_wfs.pending import PendingReader
 from app.modules.pmc_wfs.walmart_gateway import DefinitiveRejection, ResultUnknown
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
@@ -435,14 +435,15 @@ def test_task_finds_due_work_and_bootstrap_is_idempotent(factory):
         (DisabledGateway(), "WFS_CREATION_DISABLED", "没打开"),
         # #420 审核 P1: the run carries the gateway's own code, same as 确认创建
         (
-            DisabledGateway(CHANNEL_READ_ONLY_REASON, code="WFS_CHANNEL_READ_ONLY"),
-            "WFS_CHANNEL_READ_ONLY",
-            "只读协议",
+            DisabledGateway(ROUTE_OFF_REASON, code=ROUTE_OFF_CODE),
+            ROUTE_OFF_CODE,
+            "子服务器线路",
         ),
     ],
 )
 def test_task_run_with_the_switch_off_fails_with_the_reason(factory, gateway, code, words):
-    _account, _order, _box, op, _ = _confirm(factory, FakeWalmart())
+    _account, order, _box, op, _ = _confirm(factory, FakeWalmart())
+    assert _holds(factory, order.id) == 2
     with Session(bind=factory.kw["bind"]) as s:
         account = s.get(WfsCreation, op.id).source_account_ref
         run = SimpleNamespace(
@@ -462,6 +463,45 @@ def test_task_run_with_the_switch_off_fails_with_the_reason(factory, gateway, co
         handler.execute(run, interface)
     assert run.status == "failed" and run.error_code == code
     assert words in run.error_message
+    # #424 终审：停止建货件时，还没发出的票判失败、箱子放回，不一直占着
+    (ticket,) = _tickets(factory, op.id)
+    assert ticket.state == "FAILED" and ticket.error_code == code
+    assert "箱子已放回" in ticket.result["error_message"]
+    assert _holds(factory, order.id) == 0
+
+
+def test_route_not_ready_after_confirm_fails_unsent_tickets_and_frees_boxes(factory):
+    """#424 终审 2：确认之后子服务器线路出问题（Token / SSH / 脚本），worker 不发请求，
+    票判失败、箱子放回；修好后可以点重试。"""
+
+    class BrokenRoute(FakeWalmart):
+        broken = False
+
+        def validate(self, snapshot):
+            self.calls.append(("validate",))
+            if self.broken:
+                raise ApiError(
+                    code="WFS_STORE_SERVER_SSH_FAILED",
+                    status_code=503,
+                    message="店铺 HK9901 的子服务器线路没准备好：主服务器连不上店铺子服务器"
+                    "（WFS_STORE_SERVER_SSH_FAILED）；未创建货件，也未占用箱子",
+                )
+
+    gateway = BrokenRoute(create=[shipped()])
+    _account, order, _box, op, _ = _confirm(factory, gateway)
+    assert _holds(factory, order.id) == 2
+    gateway.broken = True
+    gateway.calls.clear()
+    with pytest.raises(ApiError):
+        run_operation(factory, gateway, op.id, "execute")
+    assert gateway.kinds() == ["validate"]  # no read-back, no create
+    (ticket,) = _tickets(factory, op.id)
+    assert ticket.state == "FAILED" and ticket.error_code == "WFS_STORE_SERVER_SSH_FAILED"
+    assert "箱子已放回" in ticket.result["error_message"]
+    assert "未占用箱子" not in ticket.result["error_message"]
+    assert _holds(factory, order.id) == 0
+    with factory() as s:
+        assert s.get(WfsCreation, op.id).state == "FAILED"
 
 
 # ----- 任务中心真实运行（#413 审核 P1-1 / P2-1）---------------------------------------------
