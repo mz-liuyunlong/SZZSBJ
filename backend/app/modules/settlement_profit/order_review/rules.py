@@ -21,6 +21,19 @@ QTY_Q = Decimal("0.0001")
 ZERO = Decimal("0")
 
 SHIPMENT_PREFIX = "shipment:"
+# 领星成本计价流水的「成本来源」写发货单的写法：12-11 及以前是「shipment:单号」，12-12 起领星改成
+# 「发货单:单号」（生产 12-12 03:58 那次拉取全部是新写法）。两种都认，单号相同；全角冒号一并认。
+SHIPMENT_PREFIXES: tuple[str, ...] = (SHIPMENT_PREFIX, "发货单:", "发货单：")
+
+
+def shipment_code(source: str) -> str | None:
+    """成本来源是发货单时返回发货单号（去掉前缀和首尾空格），否则 None。"""
+    for prefix in SHIPMENT_PREFIXES:
+        if source.startswith(prefix):
+            return source[len(prefix) :].strip() or None
+    return None
+
+
 # 录入范围 MSKU × 平台订单号（自发货订单、流水没覆盖的差额段）；
 # 迁移 0101 的 scope_ref_matches 第三种
 ORDER_SCOPE_PREFIX = "order:"
@@ -423,8 +436,9 @@ def _source_segment(flow: FlowSegment, lookups: Lookups, *, seller: bool) -> _Se
     msku = _text(flow.msku) or None
     number = _text(flow.business_number)
     kind: CostSourceKind
-    if source.startswith(SHIPMENT_PREFIX):
-        kind, code = "shipment", source[len(SHIPMENT_PREFIX) :]
+    code = shipment_code(source)
+    if code is not None:
+        kind = "shipment"
         scope: str | None = f"shipping:{code}"
     else:
         code = None

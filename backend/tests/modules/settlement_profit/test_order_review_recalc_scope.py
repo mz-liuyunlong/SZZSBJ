@@ -30,6 +30,8 @@ FLOWS = [
     ("9001", "SYN-O1", " SYN-001 ", "shipment:SP1"),
     ("9001", "SYN-O2", "SYN-002", "shipment:SP1"),
     (None, "SYN-O3", "SYN-001", "shipment:SP2"),
+    # 领星 12-12 起的新写法
+    ("9001", "SYN-O4", "SYN-001", "发货单:SP3"),
 ]
 
 
@@ -67,3 +69,8 @@ def test_flow_without_store_matches_any_store_and_empty_scope_skips_the_query() 
         keys=keys,
     )
     assert session.calls == 0 and keys.is_empty()
+
+
+def test_new_lingxing_wording_of_shipment_source_is_matched_too() -> None:
+    """领星 12-12 起成本来源写「发货单:单号」：发货单明细变了照样能找回用到它的订单。"""
+    assert keys_for([("SP3", "SYN-001")]).orders == {("9001", "SYN-O4")}
