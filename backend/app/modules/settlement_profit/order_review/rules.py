@@ -549,8 +549,7 @@ def compute_line(
     else:
         _sale_cost(line, group, lookups, settings)
 
-    if line.owner_id is None and "owner_missing" not in line.reasons:
-        line.reasons.append("owner_missing")
+    # 商品没有负责人就留空，不挂待审、不挡审核（Rocky 2026-12-12）；owner_missing 只留给历史行显示
     line.reasons = sorted(set(line.reasons))
     line.auto_passed = bool(line.auto_passed and not line.reasons)
     _fx(line, lookups)
