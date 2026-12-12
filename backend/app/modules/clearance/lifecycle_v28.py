@@ -63,3 +63,4 @@ def publish_approved_lifecycle(
     if not read_only_source:
         # Only same-DB production transaction changes real Listing immediately.
         listing.lifecycle_status = "清货期"
+        listing.product_grade = None
