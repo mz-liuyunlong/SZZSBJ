@@ -56,8 +56,7 @@ def load_gap_evidence(session, account, cutoff):
         count = (right - left).days - 1
         missing.update(left + timedelta(days=i) for i in range(1, count + 1))
     missing.update(
-        ordered[-1] + timedelta(days=i)
-        for i in range(1, (cutoff - ordered[-1]).days + 1)
+        ordered[-1] + timedelta(days=i) for i in range(1, (cutoff - ordered[-1]).days + 1)
     )
     if not missing:
         return GapEvidence()
