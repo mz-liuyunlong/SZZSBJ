@@ -42,8 +42,11 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 | `POST /imports`（body = 文件；头 `X-File-Name`、`X-Store-Id`、`X-Period-Start`、`X-Period-End`） | import | 上传一份报表（CSV，或卖家后台下载的 ZIP：只取里面的 .csv，≤50 个、每个解压后 ≤16MB、合计 ≤64MB），返回 `items`（每个 CSV 一条）；不用选店铺（Rocky 11-13）：结算报表按 Partner ID（`FINANCE_WFS_PARTNER_STORE_MAP` → 以前导入过的同一 Partner ID）认店，其余按文件里的 SKU / GTIN / Item ID 对商品表投票（只有一家店覆盖 ≥ 80% 的可匹配行、且可匹配行 ≥ 有商品信息行的 50% 才算；学到的 Partner 店铺与投票不一致 → 拒收待人选）；文件名里的 Partner ID 只给没有费用行的文件兜底；同一份文件（按内容）已导入到别的店 → 拒收；认不出才拒收并返回 `needs_store=true`，页面在那一行选店后带 `X-Store-Id` 重传——`X-Store-Id` 只补认不出的，不覆盖认出的；接口下载的仓储报表（没有汇总块）要账期头 |
 | `POST /lines/{id}/adjust` `{kind: realloc|company, reason, payload:{shares:[{gtin,item_id,msku,amount}]}}` | adjust | 分摊合计必须等于原金额 |
 | `POST /checks/verify` `{store_id, report_key, fee_type, reason}` | adjust | 标已核实；金额变了自动清掉 |
+| `GET /report-sync` | view | 自动拉取状态（WF-2）：`enabled`（任务中心这条开没开）、`stores`（能拉的店铺代码）、`planned`（现在拉会新排的，按类型计数，只算不写）、`skipped_today`（今天已排过、会跳过的）、`running`、`last_run`、`active_jobs`、`failed_7d`、`not_ready`（线路未就绪的店和起始时间） |
+| `POST /report-sync`（无请求体） | sync | 立即拉取（WF-2，Rocky 定：不选店不选期，当天拉过的跳过）：在任务中心这条同步上建一次手动运行、交现有队列，返回同上 + `started`；已有在排队 / 在跑的不另开（`started=false`）。409 `WFS_REPORT_TASK_DISABLED` / `WFS_REPORT_NO_STORES` / `WFS_REPORT_NOTHING_TO_PULL`（今天都拉过，不建运行），503 `WFS_REPORT_DISPATCH_UNAVAILABLE` |
+| `GET /report-sync/jobs?store_code&report_type&status&page&page_size` | view | 拉取记录：一店一类一段日期一行，新的在前（≤ 100 / 页）；三个筛选都可逗号分隔多选；每行带状态、沃尔玛状态、错误码、`warnings` 的说明文字、文件数、来源（定时 / 手动）和发起人 |
 
-权限键：`page:finance:wfs-fees:view`、`action:finance:wfs-fees:import`、`action:finance:wfs-fees:adjust`、`action:finance:wfs-fees:sync`。错误码前缀 `WFS_FEE_`。
+权限键：`page:finance:wfs-fees:view`、`action:finance:wfs-fees:import`、`action:finance:wfs-fees:adjust`、`action:finance:wfs-fees:sync`（WF-2 起给「立即拉取」用）。错误码前缀 `WFS_FEE_`、`WFS_REPORT_`。
 
 ## 配置
 

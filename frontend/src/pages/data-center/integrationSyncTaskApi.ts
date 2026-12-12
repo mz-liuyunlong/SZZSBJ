@@ -202,6 +202,8 @@ const financeInterfaceKeys = new Set([
   "finWmsOutboundOrders",
   // #369 WFS 成本计价流水：订单审核货本来源，归到财务
   "wfsCostValuationFlow",
+  // WF-1 沃尔玛 WFS 费用报表自动拉取（店铺子服务器线路）
+  "walmartWfsFeeReports",
 ]);
 
 export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): SyncTaskRow["module"] => {
@@ -255,6 +257,7 @@ const chineseTaskNames: Record<string, string> = {
   domesticBatchStatementList: "国内仓－批次流水同步",
   domesticWarehouseStatement: "国内仓－入库流水同步",
   wfsCreationResultPoll: "WFS 创建结果拉取",
+  walmartWfsFeeReports: "沃尔玛 WFS 费用报表自动拉取",
 };
 
 const chineseInterfaceNames: Record<string, string> = {

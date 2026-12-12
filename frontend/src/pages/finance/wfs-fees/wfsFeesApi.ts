@@ -121,7 +121,80 @@ export const adjustLine = (lineId: string, body: { kind: "realloc" | "company"; 
 export const verifyCheck = (check: Pick<ApiCheck, "store_id" | "report_key" | "fee_type">, reason: string) =>
   post<ApiCheck>(`${BASE}/checks/verify`, { ...check, reason });
 
+// ---------------------------------------------------------------- 自动拉取（WF-2）
+
+export type ReportType = "SETTLEMENT" | "WFS_STORAGE_FEE" | "REVIEW_ACCELERATOR";
+export type JobStatus = "queued" | "submitted" | "imported" | "empty" | "failed" | "pii_blocked";
+export interface ApiTypeCount { report_type: ReportType; count: number }
+export interface ApiReportSyncStatus {
+  enabled: boolean; stores: string[]; planned: ApiTypeCount[]; skipped_today: ApiTypeCount[]; running: boolean;
+  last_run: { run_id: string; status: string; trigger_type: string; queued_at: string | null; finished_at: string | null; error_code: string | null; error_message: string | null } | null;
+  active_jobs: number; failed_7d: number; not_ready: { store_code: string; error_code: string; since: string }[]; started?: boolean;
+}
+export interface ApiReportJob {
+  id: string; store_code: string; report_type: ReportType; period_start: string; period_end: string; origin: string; requested_by: string;
+  status: JobStatus; walmart_status: string | null; error_code: string | null; warnings: string[]; file_count: number;
+  created_at: string; updated_at: string; finished_at: string | null;
+}
+export interface JobFilter { store_code?: string; report_type?: string; status?: string; page: number; page_size: number }
+
+export const REPORT_TYPE_TEXT: Record<ReportType, string> = { SETTLEMENT: "结算报表", WFS_STORAGE_FEE: "仓储费报表", REVIEW_ACCELERATOR: "评价加速器" };
+export const JOB_STATUS_TEXT: Record<JobStatus, string> = {
+  queued: "排队中", submitted: "等沃尔玛生成", imported: "已导入", empty: "空报告", failed: "失败", pii_blocked: "个人信息拦下",
+};
+/** 拉取记录里常见的错误码（没列到的照原文显示） */
+export const JOB_ERROR_TEXT: Record<string, string> = {
+  WFS_REPORT_PAUSED: "已暂停：任务中心关了或这家店不在白名单",
+  WFS_STORAGE_DAYS_MISMATCH: "仓储费报表天数和账期对不上，没导入，要人看",
+  WFS_REPORT_PII_BLOCKED: "报表里疑似有个人信息列，没导入，要人看",
+  WFS_REPORT_NOT_GENERATED: "沃尔玛 6 小时没生成出来",
+  WFS_REPORT_WALMART_ERROR: "沃尔玛生成报表出错",
+  WFS_REPORT_TOO_LARGE: "报表超过通道体积上限，请到卖家后台下载后手动导入",
+  WFS_REPORT_IMPORT_REJECTED: "报表导入被拒收（原因见提示）",
+  WFS_REPORT_SUBMIT_EXHAUSTED: "下单连续失败，已停",
+  WFS_REPORT_RATE_LIMITED: "沃尔玛限流，自动顺延",
+};
+export const jobErrorText = (code: string | null) => {
+  if (!code) return "";
+  if (JOB_ERROR_TEXT[code]) return JOB_ERROR_TEXT[code];
+  if (code.startsWith("WFS_REPORT_ROUTE_")) return "店铺子服务器线路未就绪（每 15 分钟自动重试，不计失败）";
+  return code;
+};
+const REPORT_SYNC = `${BASE}/report-sync`;
+export function useReportSync() {
+  // 拿不到（没权限等）不重试、不再轮询
+  return useQuery({
+    queryKey: [...ROOT_KEY, "report-sync"],
+    queryFn: async () => (await backendRequest<ApiReportSyncStatus>(REPORT_SYNC)).data,
+    retry: false,
+    refetchInterval: (query) => (query.state.error ? false : 30_000),
+  });
+}
+export function useReportJobs(filter: JobFilter, enabled: boolean) {
+  return useQuery({
+    queryKey: [...ROOT_KEY, "report-jobs", filter],
+    queryFn: async () => (await backendRequest<{ items: ApiReportJob[]; total: number; page: number; page_size: number }>(`${REPORT_SYNC}/jobs${qs(filter)}`)).data,
+    enabled, retry: false, placeholderData: (previous) => previous,
+  });
+}
+export const startReportSync = () => post<ApiReportSyncStatus>(REPORT_SYNC);
+export const reportTypeTotal = (items: ApiTypeCount[]) => items.reduce((sum, c) => sum + c.count, 0);
+/** 按钮为什么不能点（null = 能点） */
+export function pullBlockedReason(status: ApiReportSyncStatus | undefined): string | null {
+  if (!status) return "正在读取拉取状态";
+  if (!status.enabled) return "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开";
+  if (!status.stores.length) return "没有能拉的店（白名单 / 店铺子服务器没配好）";
+  if (status.running) return "正在拉取，稍等";
+  if (!status.planned.length) return `今天的报表都已经拉过（${reportTypeTotal(status.skipped_today)} 份），不用再拉`;
+  return null;
+}
+
+
 const CODE_TEXT: Record<string, string> = {
+  WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
+  WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
+  WFS_REPORT_NOTHING_TO_PULL: "今天的报表都已经拉过，不用再拉",
+  WFS_REPORT_DISPATCH_UNAVAILABLE: "任务队列暂时不可用，请稍后再试",
   WFS_FEE_STORE_MISMATCH: "文件里的 Partner ID 和选的店铺不一致",
   WFS_FEE_LINE_NOT_FOUND: "这笔费用不存在，或者它是分摊子行（请调整原行）",
   WFS_FEE_REASON_REQUIRED: "要写原因",

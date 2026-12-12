@@ -186,3 +186,67 @@ class WfsFeePeriodRead(BaseModel):
 
 class WfsFeePeriodListData(BaseModel):
     items: list[WfsFeePeriodRead]
+
+
+# ---------------------------------------------------------------- 自动拉取页面（WF-2）
+
+
+class WfsReportTypeCount(BaseModel):
+    report_type: str
+    count: int
+
+
+class WfsReportNotReadyStore(BaseModel):
+    store_code: str
+    error_code: str
+    since: datetime
+
+
+class WfsReportSyncRun(BaseModel):
+    run_id: UUID
+    status: str
+    trigger_type: str
+    queued_at: datetime | None
+    finished_at: datetime | None
+    error_code: str | None
+    error_message: str | None
+
+
+class WfsReportSyncStatus(BaseModel):
+    """「立即拉取」确认框和页面提示条用：店数、这次会拉哪些、今天拉过跳过的、线路和失败提示。"""
+
+    enabled: bool
+    stores: list[str]
+    planned: list[WfsReportTypeCount]
+    skipped_today: list[WfsReportTypeCount]
+    running: bool
+    last_run: WfsReportSyncRun | None
+    active_jobs: int
+    failed_7d: int
+    not_ready: list[WfsReportNotReadyStore]
+    started: bool = False
+
+
+class WfsReportJobRead(BaseModel):
+    id: UUID
+    store_code: str
+    report_type: str
+    period_start: date
+    period_end: date
+    origin: str
+    requested_by: str
+    status: str
+    walmart_status: str | None
+    error_code: str | None
+    warnings: list[str]
+    file_count: int
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+
+
+class WfsReportJobListData(BaseModel):
+    items: list[WfsReportJobRead]
+    total: int
+    page: int
+    page_size: int
