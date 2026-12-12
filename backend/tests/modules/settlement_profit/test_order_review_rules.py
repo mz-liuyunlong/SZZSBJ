@@ -460,15 +460,16 @@ def test_order_entry_wins_over_an_old_shipping_scope_entry() -> None:
     assert line.cost_entry_ids == ["new"]
 
 
-def test_owner_missing_blocks_auto_pass_and_tag_rules_are_the_lookups_job() -> None:
+def test_missing_owner_is_left_blank_and_does_not_block_auto_pass() -> None:
     lookups = DictLookups()
     lookups.flows = [flow()]
     lookups.details[(CODE, MSKU)] = detail()
     lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "x")
     lookups.owners = {}
     line = compute(sale_rows(), lookups)
-    assert line.reasons == ["owner_missing"]
-    assert line.auto_passed is False
+    # Rocky 2026-12-12：没有负责人就留空，不挂待审
+    assert line.reasons == []
+    assert line.auto_passed is True
     assert line.owner_id is None
 
 

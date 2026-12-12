@@ -70,7 +70,7 @@ ORDER_LINE_REASONS = (
     "last_received",
     "cost_missing",
     "shipment_detail_invalid",
-    "owner_missing",
+    "owner_missing",  # 2026-12-12 起不再产生（没有负责人留空），留给历史行显示
     "cancelled_refund",
     "original_cost_incomplete",
     "cost_zero",
