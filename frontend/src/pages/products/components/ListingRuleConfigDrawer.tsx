@@ -51,8 +51,8 @@ const toConfig = (values: FormValues, previous: ListingGradeRuleConfig): Listing
   short_weight_percent: values.short_weight_percent,
   medium_weight_percent: values.medium_weight_percent,
   // Compatibility fields only; the complete calendar window is authoritative.
-  short_min_valid_days: Math.min(previous.short_min_valid_days, values.short_days),
-  medium_min_valid_days: Math.min(previous.medium_min_valid_days, values.medium_days),
+  short_min_valid_days: values.short_days,
+  medium_min_valid_days: values.medium_days,
   c_min_percent: String(values.c_min_percent),
   b_min_percent: String(values.b_min_percent),
   a_above_percent: String(values.a_above_percent),
@@ -341,7 +341,7 @@ export default function ListingRuleConfigDrawer({
       </Form.Item>
       <Alert type="info" showIcon
         message="默认每天北京时间22:30；保存后在下一次配置时间点生效。"
-        description="中国时区与洛杉矶业务日期T-2仍受保护；销售、广告、成本缺失不得视为0。目前仅保存执行计划，自动计算任务尚未接入，不会因修改时间而自动运行。"
+        description="按固定自然日窗口计算，已开售商品的可信无经营活动日期按0处理；真实财务异常不得补零。任务中心正式计算使用同一规则版本和洛杉矶业务日期T-2。"
         style={{ marginBottom: 16 }} />
       {record?.can_edit && (
         <>

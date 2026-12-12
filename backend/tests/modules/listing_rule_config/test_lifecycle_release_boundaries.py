@@ -122,9 +122,19 @@ def test_long_recovery_does_not_require_a_guessed_previous_stage():
 def test_missing_boundary_cannot_prove_short_stockout():
     rule = InventoryRepairRuleConfig()
     entered = CUTOFF - timedelta(days=5)
-    for quantities in ([0] * 7 + [12] * 4, [10] + [0] * 7 + [None] + [12] * 4):
+    for quantities in ([0] * 7 + [12] * 4, [10] + [0] * 7 + [None] * 18 + [12] * 4):
         days = _stock_days(quantities)
         assert stockout_recovery_days(days, cutoff=CUTOFF, entered_at=entered, rule=rule) is None
+
+
+def test_bounded_short_recovery_with_missing_left_boundary():
+    days = _stock_days([10, None] + [0] * 7 + [12] * 4)
+    assert (
+        stockout_recovery_days(
+            days, cutoff=CUTOFF, entered_at=days[8].day, rule=InventoryRepairRuleConfig()
+        )
+        == 7
+    )
 
 
 def test_short_interruption_preserves_original_repair_causes():

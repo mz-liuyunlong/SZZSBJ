@@ -336,7 +336,7 @@ def evaluate_rows(
         days,
         low=rules.low_stock,
         missing_days=history.stock_gap_dates,
-        veto_days=history.stock_gap_veto_dates,
+        veto_days=history.stock_gap_veto_dates | sales_sync_failed_dates,
         first_positive=first_positive,
     )
     assumed = tuple(r.day for r in days if r.source == "inferred")
@@ -581,6 +581,11 @@ def evaluate_rows(
         grade = replace(
             grade, grade=None, action="pending", reason="FIRST_WFS_SELLABLE_DATE_MISSING"
         )
+    if grade.action == "pending" and grade.reason == "FINANCIAL_COVERAGE_INSUFFICIENT":
+        if first_wfs is None:
+            financial_issues.add("GRADE_FIRST_WFS_DATE_UNVERIFIED")
+        elif first_wfs > window_start:
+            financial_issues.add("GRADE_WINDOW_PRECEDES_FIRST_WFS")
     return EvaluationResult(
         listing_id=listing.id,
         cutoff=cutoff,
