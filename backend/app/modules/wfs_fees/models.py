@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -52,6 +53,10 @@ class WalmartWfsFeeFile(Base):
         CheckConstraint("origin IN ('upload','sync','history')", name="origin"),
         CheckConstraint("status IN ('parsed','rejected','empty')", name="status"),
         CheckConstraint("store_id ~ '^[0-9]+$'", name="store_id_digits"),
+        # 0119：跳过存档 ⇔ 没有存档路径（不靠空值猜）
+        CheckConstraint(
+            "archive_skipped = (storage_path IS NULL)", name="archive_skip_matches_path"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -61,7 +66,12 @@ class WalmartWfsFeeFile(Base):
     origin: Mapped[str] = mapped_column(String(16), nullable=False)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    # 0119 起可空：自动拉取的文件没有新行时不另存原件（archive_skipped = true）
+    storage_path: Mapped[str | None] = mapped_column(Text)
+    archive_skipped: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    archive_skip_reason: Mapped[str | None] = mapped_column(String(64))
     period_start: Mapped[date | None] = mapped_column(Date)
     period_end: Mapped[date | None] = mapped_column(Date)
     declared_total: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))

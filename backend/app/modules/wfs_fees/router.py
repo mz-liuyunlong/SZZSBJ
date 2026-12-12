@@ -4,7 +4,8 @@
 - 看：page:finance:wfs-fees:view
 - 导入：action:finance:wfs-fees:import（所有店铺都可上传卖家后台下载的报表；Rocky 2026-11-12）
 - 调整 / 标已核实：action:finance:wfs-fees:adjust
-- 同步：已移除（2026-11-24 PR-0，远端拉取通道废弃；权限键保留登记、无接口使用）
+- 立即拉取：action:finance:wfs-fees:sync（WF-2，2026-12-13）：建一次任务中心手动运行，
+  页面不调沃尔玛；拉取状态 / 拉取记录只要看的权限
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from app.core.permissions import require_permission
 from app.db.session import get_db_session
 from app.modules.wfs_fees import reader
 from app.modules.wfs_fees.parsing import ParseError, expand_upload
+from app.modules.wfs_fees.report_sync import page as report_page
 from app.modules.wfs_fees.schemas import (
     WfsFeeAdjustRequest,
     WfsFeeCheckListData,
@@ -37,12 +39,15 @@ from app.modules.wfs_fees.schemas import (
     WfsFeeSummaryData,
     WfsFeeTypeRead,
     WfsFeeVerifyRequest,
+    WfsReportJobListData,
+    WfsReportSyncStatus,
 )
 from app.modules.wfs_fees.service import SOURCE_REF, WfsFeeError, WfsFeeService
 
 READ_PERMISSION: Final = "page:finance:wfs-fees:view"
 IMPORT_PERMISSION: Final = "action:finance:wfs-fees:import"
 ADJUST_PERMISSION: Final = "action:finance:wfs-fees:adjust"
+SYNC_PERMISSION: Final = "action:finance:wfs-fees:sync"
 ERR_EMPTY_UPLOAD: Final = "WFS_FEE_EMPTY_UPLOAD"
 ERR_TOO_LARGE: Final = "WFS_FEE_UPLOAD_TOO_LARGE"
 ERR_BAD_ZIP: Final = "WFS_FEE_BAD_ZIP"
@@ -54,11 +59,13 @@ db_session = Annotated[Session, Depends(get_db_session)]
 viewer = Annotated[Principal, Depends(require_permission(READ_PERMISSION))]
 importer = Annotated[Principal, Depends(require_permission(IMPORT_PERMISSION))]
 adjuster = Annotated[Principal, Depends(require_permission(ADJUST_PERMISSION))]
+syncer = Annotated[Principal, Depends(require_permission(SYNC_PERMISSION))]
 
 ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorEnvelope},
     403: {"model": ErrorEnvelope},
     404: {"model": ErrorEnvelope},
+    409: {"model": ErrorEnvelope},
     413: {"model": ErrorEnvelope},
     422: {"model": ErrorEnvelope},
     503: {"model": ErrorEnvelope},
@@ -326,4 +333,73 @@ def verify_check(
     )
     return success_response(
         request, data=next(item for item in items if item.fee_type == check.fee_type)
+    )
+
+
+# ---------------------------------------------------------------- 自动拉取（WF-2）
+
+LIST_PATTERN: Final = r"^[A-Z0-9_]+(,[A-Z0-9_]+)*$"
+
+
+def _split(value: str | None) -> list[str] | None:
+    return [part for part in value.split(",") if part] if value else None
+
+
+@router.get(
+    "/report-sync",
+    responses=ERRORS,
+    operation_id="getFinanceWfsReportSync",
+    summary="自动拉取状态：能拉的店、现在拉会拉哪些、今天拉过跳过的、线路和失败提示",
+)
+def get_report_sync(
+    request: Request, session: db_session, _: viewer
+) -> SuccessEnvelope[WfsReportSyncStatus, None]:
+    return success_response(request, data=report_page.sync_status(session))
+
+
+@router.post(
+    "/report-sync",
+    status_code=202,
+    responses=ERRORS,
+    operation_id="startFinanceWfsReportSync",
+    summary="立即拉取：一键全拉（不选店不选期，当天拉过的跳过；建任务中心手动运行）",
+)
+def post_report_sync(
+    request: Request, session: db_session, principal: syncer
+) -> SuccessEnvelope[WfsReportSyncStatus, None]:
+    try:
+        data = report_page.start_pull(
+            session, actor=principal.user_id, request_id=get_request_id(request)
+        )
+    except WfsFeeError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/report-sync/jobs",
+    responses=ERRORS,
+    operation_id="listFinanceWfsReportJobs",
+    summary="拉取记录：一店一类一段日期一行，新的在前",
+)
+def list_report_jobs(
+    request: Request,
+    session: db_session,
+    _: viewer,
+    store_code: Annotated[str | None, Query(pattern=LIST_PATTERN, max_length=200)] = None,
+    report_type: Annotated[str | None, Query(pattern=LIST_PATTERN, max_length=200)] = None,
+    status: Annotated[str | None, Query(pattern=r"^[a-z_]+(,[a-z_]+)*$", max_length=200)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=report_page.MAX_PAGE_SIZE)] = 50,
+) -> SuccessEnvelope[WfsReportJobListData, None]:
+    return success_response(
+        request,
+        data=report_page.list_jobs(
+            session,
+            store_codes=_split(store_code),
+            report_types=_split(report_type),
+            statuses=_split(status),
+            page=page,
+            page_size=page_size,
+        ),
     )

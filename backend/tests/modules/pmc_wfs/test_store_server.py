@@ -19,6 +19,7 @@ from app.integrations.walmart.gateway import InMemoryWriteLedger, WalmartGateway
 from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.pmc_wfs import wfs_store_exec as ex
 from app.modules.pmc_wfs.store_server import (
+    OPERATIONS,
     REMOTE_SCRIPT,
     StoreServerTransport,
     StoreServerUnavailable,
@@ -87,6 +88,7 @@ def transport(runner, calls=None, provider=None):
     return StoreServerTransport(
         hosts={STORE: ALIAS},
         token_provider=provider or token_provider([] if calls is None else calls),
+        operations=OPERATIONS,
         runner=runner,
     )
 

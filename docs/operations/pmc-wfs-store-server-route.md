@@ -6,8 +6,18 @@
 
 主服务器 → 该店 Token 云函数取短期 Token（复用 `token_client.store_token_invoker`，云函数及其出口限制由底层负责人管理）→ 主服务器 root 已有的 SSH 别名（`wmt-<店>`）把 Token 和一条请求交给子服务器上的执行脚本 → 子服务器请求 Walmart → 一行 JSON 结果回传。
 
-- 主服务器代码：`backend/app/modules/pmc_wfs/store_server.py`（`StoreServerTransport`，作为 `WalmartClient` 的受保护网关，授权、写入台账、调用审计全部沿用 `WalmartGateway`）。
-- 子服务器脚本：`backend/app/modules/pmc_wfs/wfs_store_exec.py`（只用 Python 标准库；只认建入库单、按单号查、取箱唛 3 个操作；逐项校验后才联网；Token 只从标准输入读）。安装路径见 `store_server.REMOTE_SCRIPT`。
+- 主服务器代码：`backend/app/integrations/walmart/store_server/transport.py`（`StoreServerTransport`，作为 `WalmartClient` 的受保护网关，授权、写入台账、调用审计全部沿用 `WalmartGateway`）；PMC 的 `backend/app/modules/pmc_wfs/store_server.py` 是它的别名（2026-12-12 起）。
+- 子服务器脚本：`backend/app/integrations/walmart/store_server/store_exec.py`（只用 Python 标准库；PMC 只用建入库单、按单号查、取箱唛 3 个操作；逐项校验后才联网；Token 只从标准输入读）；PMC 的 `backend/app/modules/pmc_wfs/wfs_store_exec.py` 是它的别名。安装路径见 `transport.REMOTE_SCRIPT`。
+
+## 2026-12-12：线路搬到公共层，和财务共用（方案乙）
+
+- Rocky 定方案乙、刘云龙同意：`StoreServerTransport` 和执行脚本搬到 `backend/app/integrations/walmart/store_server/`（`transport.py`、`store_exec.py`，见该目录 README）。
+  `pmc_wfs/store_server.py`、`pmc_wfs/wfs_store_exec.py` 改成模块别名，PMC 的代码、测试、行为都不变；PMC 网关显式传它的 3 个操作。
+- 执行脚本加了财务 WFS 费用报表的 5 个只读 / 建报表请求操作（PMC 3 个操作的校验、上限、超时不变）。**子服务器上的目标文件名不变**，只换内容，
+  装的是公共的 `store_exec.py`；脚本指纹因此变化，`9080d912…` 那张安装票作废，按新文件重出。
+- **发布、回退都要连子服务器脚本一起换**：发布先换脚本、核 sha256、`--self-test` PASS，再重启后端 / worker；回退时把脚本换回旧版。
+  否则 PMC 建货件会 `WFS_STORE_EXECUTOR_MISMATCH` 停住。
+- **以后改执行脚本要 PMC 代码AI 一起审。**
 
 ## 只走这一条线路（#424 终审）
 

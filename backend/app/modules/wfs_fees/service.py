@@ -140,7 +140,14 @@ class WfsFeeService:
         period_end: date | None = None,
         origin: str = "upload",
         sync_run_id: UUID | None = None,
+        archive_when_no_new: bool = True,
     ) -> ImportResult:
+        """导入一份报表。
+
+        archive_when_no_new=False 只给自动拉取用（origin="sync"）：导完没有新行就不另存原件
+        （archive_skipped=true、storage_path 为空），省得每天重拉的 45 天结算报表一天存一份。
+        结算报表的履约费行不入库、要从原件现读（_fulfillment_base），所以结算报表现在一律存（甲）。
+        """
         root = self.settings.media_storage_root
         if root is None:
             raise StorageNotConfiguredError
@@ -227,7 +234,7 @@ class WfsFeeService:
                     request_id,
                     origin,
                 )
-        storage_path = store_original(Path(root), sha256, "csv", content)
+        skip_archive = origin == "sync" and not archive_when_no_new
         record = WalmartWfsFeeFile(
             source_account_ref=SOURCE_REF,
             store_id=resolved,
@@ -235,7 +242,12 @@ class WfsFeeService:
             origin=origin,
             file_name=file_name[:255],
             sha256=sha256,
-            storage_path=storage_path,
+            # 先当「跳过存档」入库；导完有新行再存原件、补路径（约束：跳过 ⇔ 没路径）
+            storage_path=None
+            if skip_archive
+            else store_original(Path(root), sha256, "csv", content),
+            archive_skipped=skip_archive,
+            archive_skip_reason="sync_no_new_lines" if skip_archive else None,
             period_start=report.period_start,
             period_end=report.period_end,
             declared_total=report.declared_total,
@@ -247,6 +259,10 @@ class WfsFeeService:
         self.session.add(record)
         self.session.flush()
         result = self._ingest(record, report, resolved, actor, request_id)
+        if skip_archive and result.rows_new > 0:
+            record.storage_path = store_original(Path(root), sha256, "csv", content)
+            record.archive_skipped = False
+            record.archive_skip_reason = None
         self.session.commit()
         return result
 
@@ -932,6 +948,9 @@ class WfsFeeService:
         base: dict[str, Decimal] = defaultdict(Decimal)
         seen: set[str] = set()
         for record in files:
+            # 0119：自动拉取「没有新行」的文件不另存原件（archive_skipped），没有路径就跳过
+            if record.storage_path is None:
+                continue
             path = Path(root) / record.storage_path
             if not path.is_file():
                 continue
