@@ -59,6 +59,7 @@ DESCRIPTION_ZH: Final[dict[str, str]] = {
     "WFS Fulfillment fee": "WFS 配送费",
     "WFS Return Processing Fee": "WFS 退货处理费",
     "WFS Returned Item Disposal Fee": "WFS 退货商品弃置费",
+    "Walmart Fault Return Restocked": "沃尔玛责任退货重新上架费",
     "WFS StorageFee": "WFS 仓储费",
     "WFS InboundTransportationFee": "WFS 入库运输费",
     "WFS InventoryTransferFee": "WFS 调拨费",
@@ -119,7 +120,13 @@ _ORDER_AMOUNT_COLUMNS: Final[dict[str, LineColumn]] = {
 
 # 带订单号但不进订单行的描述：WFS 退货处理费 / 弃置费只用 WFS 费用表（§0.3）。
 _EXCLUDED_DESCRIPTIONS: Final[frozenset[str]] = frozenset(
-    {"WFS Return Processing Fee", "WFS Returned Item Disposal Fee"}
+    {
+        "WFS Return Processing Fee",
+        "WFS Returned Item Disposal Fee",
+        # 2026-11-03 起出现，带订单号和 GTIN、全是扣钱；WFS 费用明细里有同名费用
+        # （WFSWalmartFaultReturnRestockedFee）→ 按 WFS 服务费处理，不进订单行（Rocky 2026-12-12）
+        "Walmart Fault Return Restocked",
+    }
 )
 # 非 WFS 的退货处理类（§0.3 第一行）
 _RETURN_FEE_DESCRIPTIONS: Final[frozenset[str]] = frozenset(
