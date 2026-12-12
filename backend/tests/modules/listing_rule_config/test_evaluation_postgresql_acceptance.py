@@ -241,7 +241,7 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
         publish = ListingEvaluationPublicationService.publish_snapshot
         stale_snapshots = []
 
-        def workflow(s, listing, account_refs, *, methods):
+        def workflow(s, listing, account_refs, *, methods, cutoff=None, startup_days=None):
             if listing.id == diagnostic_failure:
                 listing.lifecycle_status = "清货期"
                 s.flush()
@@ -395,7 +395,7 @@ def test_real_batched_commit_and_resume_after_interruption(engine):
         ids = tuple(row.id for row in rows)
         results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
 
-    def workflow(s, listing, account_refs, *, methods):
+    def workflow(s, listing, account_refs, *, methods, cutoff=None, startup_days=None):
         return WorkflowReview(
             DecisionEvidence(
                 (listing.source_account_ref, listing.store_id, listing.item_id),
@@ -491,7 +491,7 @@ def test_real_batched_shared_totals_change_preserves_prior_commit(engine):
         ids = tuple(row.id for row in rows)
         results = {row.id: candidate(row, cycle.cutoff_date_la) for row in rows}
 
-    def workflow(s, listing, account_refs, *, methods):
+    def workflow(s, listing, account_refs, *, methods, cutoff=None, startup_days=None):
         return WorkflowReview(
             DecisionEvidence(
                 (listing.source_account_ref, listing.store_id, listing.item_id),
@@ -576,7 +576,7 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
     batch_times = []
     last = monotonic()
 
-    def workflow(s, listing, account_refs, *, methods):
+    def workflow(s, listing, account_refs, *, methods, cutoff=None, startup_days=None):
         return WorkflowReview(
             DecisionEvidence(
                 (listing.source_account_ref, listing.store_id, listing.item_id),
