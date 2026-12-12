@@ -1352,8 +1352,8 @@ def test_lines_waiting_for_a_queued_recalc_are_marked_pending(session: Session) 
 def test_cost_entry_also_queues_later_periods_whose_refunds_reverse_the_line(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """退款行按原行的成本冲回，常在后面的期：录成本后按订单号跨期求期，退款那一期也入队，
-    不让冲回值停在旧成本上。"""
+    """录成本后按订单号跨期求期，后面期的退款行那一期也入队。退款行 2026-12-12 起不冲回成本
+    （按 0），入队只是多算一期、结果不变；跨期求期的规则不动，保持和同步路径同一个函数。"""
     prepare_pending(session)
     later = base.seed_refund_period(session)
     OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, later)
@@ -1761,8 +1761,8 @@ def test_export_has_cost_entry_actor_and_time(session: Session) -> None:
 
 
 def test_cell_cost_guard_covers_refund_lines_in_other_periods(session: Session) -> None:
-    """Rocky 2026-12-11：成本格和批量同一套保护——改原销售行会连带后一期退款行的冲回成本，
-    这一单任一行已审核要先退回；任一行所在月已结账要先解锁。"""
+    """Rocky 2026-12-11：成本格和批量同一套保护——这一单任一行（含后一期的退款行）已审核要先退回，
+    任一行所在月已结账要先解锁。2026-12-12 起退款行不冲回成本，保护范围照旧按整单，不放宽。"""
     prepare_pending(session)
     later = base.seed_refund_period(session)
     calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)
