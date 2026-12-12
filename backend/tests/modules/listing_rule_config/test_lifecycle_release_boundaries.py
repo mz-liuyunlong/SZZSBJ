@@ -3,14 +3,9 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from app.modules.listing_rule_config.automation import (
-    _repair_reasons_from_history,
-    _repair_stock_days,
-    lifecycle_history_start,
-)
-from app.modules.listing_rule_config.evaluation import BusinessDay, lifecycle_listing
+from app.modules.listing_rule_config.automation import lifecycle_history_start
+from app.modules.listing_rule_config.evaluation import BusinessDay
 from app.modules.listing_rule_config.lifecycle_history import (
-    REPAIR_RESUME_PREFIX,
     monitor_repair_reasons_since,
     stockout_recovery_days,
 )
@@ -40,86 +35,59 @@ def test_stockout_recovery_reads_the_day_before_the_long_threshold():
     assert lifecycle_history_start(CUTOFF, config) == CUTOFF - timedelta(days=61)
 
 
-def test_cumulative_stock_repair_does_not_discard_old_valid_days():
+def test_repair_clock_uses_calendar_dates_not_valid_stock_days():
+    from app.modules.listing_rule_config.evaluation_rules import calendar_days
+
     entered = CUTOFF - timedelta(days=70)
-    config = ListingGradeRuleConfig()
-    start = lifecycle_history_start(CUTOFF, config, repair_entered_at=entered)
-    assert start == entered - timedelta(days=25)
-    days = [BusinessDay(entered + timedelta(days=i), Decimal("6"), Decimal("0")) for i in range(16)]
-    days.extend(
-        [
-            BusinessDay(CUTOFF, Decimal("6"), None),
-            BusinessDay(CUTOFF - timedelta(days=1), Decimal("5"), Decimal("0")),
-        ]
-    )
-    assert _repair_stock_days(days, entered, 5) == 15
+    assert lifecycle_history_start(
+        CUTOFF, ListingGradeRuleConfig(), repair_entered_at=entered
+    ) == entered - timedelta(days=25)
+    assert calendar_days(entered, cutoff=CUTOFF) == 71
 
 
 def test_simultaneous_monitor_repairs_are_recorded_and_both_must_recover():
-    config = ListingGradeRuleConfig()
-    abnormal_days = [
-        BusinessDay(CUTOFF - timedelta(days=i), Decimal("10"), None, True, True) for i in range(26)
-    ]
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="稳定期",
-        days=abnormal_days,
-        first_effective_stock=True,
-        config=config,
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
+    causes = ("strike_price_abnormal", "buybox_abnormal")
+    entered = _stage(LifecycleInput("稳定期", monitor_causes_now=causes))
+    assert entered.stage == "修复期" and entered.repair_causes == causes
+    partial = _stage(
+        LifecycleInput(
+            "修复期",
+            repair_start=CUTOFF - timedelta(days=20),
+            monitor_repair_causes=causes,
+            monitor_recovery_pending=(causes[1],),
+        )
     )
-    assert result.stage == "修复期"
-    reasons = _repair_reasons_from_history(result.reason)
-    assert reasons == ("strike_price_abnormal", "buybox_abnormal")
-    partially_recovered = [
-        BusinessDay(CUTOFF - timedelta(days=i), Decimal("10"), None, False, None) for i in range(7)
-    ]
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="修复期",
-        days=partially_recovered,
-        first_effective_stock=True,
-        config=config,
-        repair_reasons=reasons,
-    )
-    assert result.stage == "修复期"
+    assert partial.stage == "修复期" and not partial.ready
 
 
 def test_long_stockout_recovery_preserves_simultaneous_monitor_causes():
-    config = ListingGradeRuleConfig()
-    days = [
-        BusinessDay(CUTOFF - timedelta(days=i), Decimal("10"), None, True, True) for i in range(26)
-    ]
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="断货期",
-        days=days,
-        first_effective_stock=True,
-        config=config,
-        stockout_previous_stage="稳定期",
-        stockout_days_before_recovery=26,
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
+    causes = ("strike_price_abnormal", "buybox_abnormal")
+    result = _stage(
+        LifecycleInput(
+            "断货期",
+            stockout_previous_stage="稳定期",
+            stockout_recovery_days=26,
+            monitor_causes_now=causes,
+        )
     )
-    assert result.stage == "修复期"
-    assert _repair_reasons_from_history(result.reason) == (
-        "stockout",
-        "strike_price_abnormal",
-        "buybox_abnormal",
-    )
+    assert result.stage == "修复期" and set(result.repair_causes) == {"stockout", *causes}
 
 
-def test_verified_repair_can_exit_without_a_complete_sales_trend():
-    days = [
-        BusinessDay(CUTOFF - timedelta(days=i), Decimal("10"), None, False, False) for i in range(7)
-    ]
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="修复期",
-        days=days,
-        first_effective_stock=True,
-        config=ListingGradeRuleConfig(),
-        repair_reasons=("strike_price_abnormal", "buybox_abnormal"),
+def test_repair_without_known_sales_does_not_invent_startup():
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
+    result = _stage(
+        LifecycleInput(
+            "修复期",
+            repair_start=CUTOFF - timedelta(days=20),
+            monitor_repair_causes=("strike_price_abnormal", "buybox_abnormal"),
+        )
     )
-    assert result.stage == "启动期"
-    assert result.evidence_complete
+    assert result.stage == "修复期" and not result.ready
 
 
 def _stock_days(quantities: list[int | None]) -> list[BusinessDay]:
@@ -140,23 +108,15 @@ def test_stockout_recovery_on_later_day_uses_the_recorded_episode():
 
 
 def test_long_recovery_does_not_require_a_guessed_previous_stage():
-    rule = InventoryRepairRuleConfig()
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
     days = _stock_days([0] * 26 + [12] * 4)
     duration = stockout_recovery_days(
-        days, cutoff=CUTOFF, entered_at=CUTOFF - timedelta(days=5), rule=rule
+        days, cutoff=CUTOFF, entered_at=CUTOFF - timedelta(days=5), rule=InventoryRepairRuleConfig()
     )
     assert duration == 26
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="断货期",
-        days=days,
-        first_effective_stock=True,
-        stockout_days_before_recovery=duration,
-        stockout_previous_stage=None,
-        config=ListingGradeRuleConfig(),
-    )
-    assert result.stage == "修复期"
-    assert result.evidence_complete
+    result = _stage(LifecycleInput("断货期", stockout_recovery_days=duration))
+    assert result.stage == "修复期" and result.ready
 
 
 def test_missing_boundary_cannot_prove_short_stockout():
@@ -168,45 +128,42 @@ def test_missing_boundary_cannot_prove_short_stockout():
 
 
 def test_short_interruption_preserves_original_repair_causes():
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="断货期",
-        days=_stock_days([10] + [0] * 7 + [12] * 4),
-        first_effective_stock=True,
-        stockout_days_before_recovery=7,
-        stockout_previous_stage="修复期",
-        repair_reasons=("buybox_abnormal", "strike_price_abnormal"),
-        config=ListingGradeRuleConfig(),
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
+    causes = ("buybox_abnormal", "strike_price_abnormal")
+    result = _stage(
+        LifecycleInput(
+            "断货期",
+            stockout_previous_stage="修复期",
+            stockout_recovery_days=7,
+            monitor_repair_causes=causes,
+        )
     )
-    assert result.stage == "修复期"
-    assert result.reason.startswith(REPAIR_RESUME_PREFIX)
-    assert _repair_reasons_from_history(result.reason) == (
-        "strike_price_abnormal",
-        "buybox_abnormal",
-    )
+    assert result.stage == "修复期" and result.reason == "SHORT_STOCKOUT_RECOVERY"
+    assert set(result.repair_causes) == set(causes)
 
 
 def test_repair_cause_survives_a_later_incomplete_recovery():
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
     rule = InventoryRepairRuleConfig()
     start = CUTOFF - timedelta(days=29)
     days = [
-        BusinessDay(start + timedelta(days=i), Decimal("10"), None, False, i < 26)
-        for i in range(30)
+        BusinessDay(start + timedelta(days=i), Decimal(10), None, False, i < 26) for i in range(30)
     ]
     reasons = monitor_repair_reasons_since(
         days, entered_at=start + timedelta(days=1), cutoff=CUTOFF, rule=rule
     )
     assert reasons == ("buybox_abnormal",)
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="修复期",
-        days=days,
-        first_effective_stock=True,
-        repair_reasons=("strike_price_abnormal", *reasons),
-        config=ListingGradeRuleConfig(),
+    result = _stage(
+        LifecycleInput(
+            "修复期",
+            repair_start=start,
+            monitor_repair_causes=("strike_price_abnormal", *reasons),
+            monitor_recovery_pending=reasons,
+        )
     )
-    assert result.stage == "修复期"
-    assert not result.evidence_complete
+    assert result.stage == "修复期" and not result.ready
 
 
 def test_monitor_history_gap_does_not_prove_a_new_cause():
@@ -221,21 +178,17 @@ def test_monitor_history_gap_does_not_prove_a_new_cause():
 
 
 def test_unaccepted_long_stockout_survives_later_short_recovery():
-    rule = InventoryRepairRuleConfig()
+    from app.modules.listing_rule_config.evaluation_rules import LifecycleInput
+
     days = _stock_days([10] + [0] * 30 + [12] * 3 + [0] * 7 + [12] * 2)
-    duration = stockout_recovery_days(days, cutoff=CUTOFF, entered_at=days[7].day, rule=rule)
-    assert duration == 30
-    result = lifecycle_listing(
-        cutoff=CUTOFF,
-        previous_stage="断货期",
-        days=days,
-        first_effective_stock=True,
-        stockout_days_before_recovery=duration,
-        stockout_previous_stage="稳定期",
-        config=ListingGradeRuleConfig(),
+    duration = stockout_recovery_days(
+        days, cutoff=CUTOFF, entered_at=days[7].day, rule=InventoryRepairRuleConfig()
     )
-    assert result.stage == "修复期"
-    assert result.evidence_complete
+    assert duration == 30
+    result = _stage(
+        LifecycleInput("断货期", stockout_previous_stage="稳定期", stockout_recovery_days=duration)
+    )
+    assert result.stage == "修复期" and result.ready
 
 
 def test_unaccepted_long_stockout_survives_later_ambiguous_recovery():
@@ -257,3 +210,24 @@ def test_long_stockout_before_current_episode_is_not_reused():
     days = _stock_days([10] + [0] * 30 + [12] * 3 + [0] * 7 + [12])
     duration = stockout_recovery_days(days, cutoff=CUTOFF, entered_at=days[-2].day, rule=rule)
     assert duration == 7
+
+
+def _stage(context):
+    from app.modules.listing_rule_config.evaluation_rules import EffectiveDay, Rules, evaluate_stage
+
+    return evaluate_stage(
+        context,
+        (EffectiveDay(CUTOFF, Decimal(12), Decimal(12), None, "observed"),),
+        cutoff=CUTOFF,
+        rules=Rules(),
+    )
+
+
+def test_historical_combined_repair_reasons_still_read():
+    from app.modules.listing_rule_config.automation import _repair_reasons_from_history
+
+    assert _repair_reasons_from_history("断货、划线价、购物车") == (
+        "stockout",
+        "strike_price_abnormal",
+        "buybox_abnormal",
+    )

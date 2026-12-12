@@ -69,7 +69,10 @@ def apply_new_product_event(
     from sqlalchemy import text
 
     from app.modules.clearance.repository import find_listing
-    from app.modules.listing_rule_config.clearance_workflow import ListingClearanceWorkflow
+    from app.modules.listing_rule_config.clearance_workflow import (
+        ListingClearanceWorkflow,
+        configured_forced_methods,
+    )
     from app.modules.listing_rule_config.evaluation_cycle import read_workflow
     from app.modules.listing_rule_config.new_product_workflow import LA
     from app.modules.listing_rule_config.pass_workflow import apply_pass
@@ -86,7 +89,7 @@ def apply_new_product_event(
         return {"action": "pending", "reason": "LISTING_NOT_FOUND"}
     if (listing.source_account_ref, listing.store_id, listing.item_id) != key:
         raise ValueError("WORKFLOW_LISTING_SCOPE_MISMATCH")
-    methods = tuple(options.forced_clearance_methods)
+    methods = configured_forced_methods(options)
     review = read_workflow(session, listing, account_refs, methods=methods)
     if review.exit.reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION":
         from app.modules.listing_rule_config.decision_reversal import reconcile_promotion_reversal

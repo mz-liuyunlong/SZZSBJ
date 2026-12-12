@@ -1,24 +1,23 @@
 """Tests for the opt-in Listing evaluation scheduler."""
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 from app.modules.listing_rule_config import tasks
 from app.modules.listing_rule_config.models import ListingGradeRuleVersion
 
 
-def test_scheduler_does_not_open_database_when_disabled(monkeypatch):
-    monkeypatch.setattr(
-        tasks,
-        "get_settings",
-        lambda: SimpleNamespace(listing_evaluation_scheduler_enabled=False),
-    )
-    monkeypatch.setattr(
-        tasks,
-        "get_engine",
-        lambda: (_ for _ in ()).throw(AssertionError("DB must not be opened when disabled")),
-    )
-    tasks.scheduler_tick()
+def test_retired_scheduler_never_opens_database(monkeypatch):
+    from app.db import session as db_session
+
+    def forbid_database(*args, **kwargs):
+        raise AssertionError("Retired scheduler must not open database")
+
+    monkeypatch.setattr(db_session, "get_engine", forbid_database)
+    monkeypatch.setattr(db_session, "get_session_factory", forbid_database)
+    monkeypatch.setattr(tasks, "get_engine", forbid_database, raising=False)
+
+    assert tasks.scheduler_tick.run() is None
+    assert tasks.lifecycle_scheduler_tick.run() is None
 
 
 def test_schedule_default_is_china_2230():

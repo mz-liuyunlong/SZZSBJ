@@ -46,19 +46,32 @@ def allowed_grades(stage: str | None) -> frozenset[str]:
 def build_plan(result: EvaluationResult) -> PublicationPlan:
     """Combine stage and grade into one atomic change; never publish stale E.
 
-    Shadow Item sales do not prove WFS-only debit. Until that source is
-    resolved, inferred stock may not authorize a new lifecycle transition.
-    A confirmed non-rated current stage can still clear a previous grade.
+    Stage readiness applies to its own evidence; unrelated stock gaps are
+    not a global grade or lifecycle blocker. Archive state has priority.
     """
     current, old_grade = result.current_stage, result.current_grade
     decision, grade = result.stage_candidate, result.grade_candidate
-    if current is not None and current not in ALL_STAGES:
+    if result.archived:
+        return PublicationPlan(
+            "已归档",
+            current != "已归档",
+            None,
+            "clear" if old_grade is not None else "keep",
+            "NON_RATED_STAGE",
+        )
+    if (
+        current is not None
+        and current not in ALL_STAGES
+        and not (
+            decision.ready and decision.stage == "启动期" and not decision.owner_policy_pending
+        )
+    ):
         return PublicationPlan(current, False, old_grade, "keep", "UNKNOWN_CURRENT_STAGE")
     target = current
     if (
         decision.ready
         and not decision.owner_policy_pending
-        and not result.inferred_item_sales_dates
+        and not decision.inferred_evidence
         and decision.stage in ALL_STAGES
     ):
         target = decision.stage
@@ -76,7 +89,7 @@ def build_plan(result: EvaluationResult) -> PublicationPlan:
     if grade_matches and grade.action == "publish" and grade.grade in allowed:
         if target == "滞销期" and (
             decision.turnover.low is not True
-            or result.inferred_item_sales_dates
+            or decision.inferred_evidence
             or decision.owner_policy_pending
             or not decision.ready
         ):
@@ -188,12 +201,16 @@ class ListingEvaluationPublicationService:
         self.session = session
         self.window_totals = window_totals
 
-    def _read(self, listing: Any, run: Any, startup_start=None) -> EvaluationResult:
+    def _read(
+        self, listing: Any, run: Any, startup_start=None, *, account_refs=None
+    ) -> EvaluationResult:
         from app.modules.listing_rule_config.evaluation_engine import ListingEvaluationEngine
 
         return ListingEvaluationEngine(self.session, window_totals=self.window_totals).evaluate(
             listing_id=listing.id,
-            account_refs=frozenset({listing.source_account_ref}),
+            account_refs=account_refs
+            if account_refs is not None
+            else frozenset({listing.source_account_ref}),
             cutoff=run.cutoff_date_la,
             rule_version=run.rule_version,
             verified_startup_start=startup_start,
@@ -243,7 +260,7 @@ class ListingEvaluationPublicationService:
             is not None
         ):
             raise ValueError("V3_DIAGNOSTIC_EXISTS")
-        result = self._read(listing, run, verified_startup_start)
+        result = self._read(listing, run, verified_startup_start, account_refs=account_refs)
         _check_run(run, result)
         plan = build_plan(result)
         snap_id = uuid4()
@@ -268,7 +285,7 @@ class ListingEvaluationPublicationService:
             observed_stock_days_7=0,
             low_stock_days_7=0,
             prior_effective_stock=any((r.observed_stock or 0) > 0 for r in result.effective_days),
-            currently_archived=result.current_stage == "已归档",
+            currently_archived=result.archived,
             rule_version=result.rule_version,
             rule_source="database" if result.rule_version else "default",
             evidence_json=[
@@ -300,7 +317,7 @@ class ListingEvaluationPublicationService:
         )
         low = config.inventory_repair.low_stock_max_units
         snap.valid_stock_days_30 = sum(
-            r.effective_stock is not None and r.effective_stock > low and r.sales_qty is not None
+            r.effective_stock is not None and r.effective_stock > low
             for r in result.effective_days
             if result.cutoff - timedelta(days=29) <= r.day <= result.cutoff
         )
@@ -318,6 +335,52 @@ class ListingEvaluationPublicationService:
         s.add(snap)
         s.flush()
         return snap_id
+
+    def record_workflow_snapshot(
+        self, *, run, listing, previous_stage, previous_grade, action: str, reason: str
+    ) -> UUID:
+        """One audit row per workflow-only outcome; caller holds item savepoint."""
+        from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
+
+        assert_evaluation_write_target(self.session)
+        if run.status != "running":
+            raise ValueError("V3_DIAGNOSTIC_RUN_NOT_RUNNING")
+        snap = ListingEvaluationSnapshot(
+            id=uuid4(),
+            run_id=run.id,
+            listing_id=listing.id,
+            source_account_ref=listing.source_account_ref,
+            store_id=listing.store_id,
+            item_id=listing.item_id,
+            msku=listing.msku,
+            cutoff_date_la=run.cutoff_date_la,
+            rule_version=run.rule_version,
+            rule_source="database" if run.rule_version else "default",
+            current_lifecycle=previous_stage,
+            current_grade=previous_grade,
+            lifecycle_candidate=listing.lifecycle_status,
+            grade_candidate=None,
+            published=False,
+            currently_archived=listing.lifecycle_status == "已归档",
+            publication_status=(
+                "v3_failed" if action == "failed" else BLOCKED if action == "pending" else APPLIED
+            ),
+            evidence_json=[
+                "V3_WORKFLOW_ACTION:" + action,
+                "V3_WORKFLOW_REASON:" + reason,
+                "V3_WORKFLOW_STAGE_AFTER:" + str(listing.lifecycle_status),
+                "V3_CURRENT_GRADE:" + str(listing.product_grade),
+                *(
+                    ["V3_APPLIED_STAGE:" + str(listing.lifecycle_status)]
+                    if action not in {"failed", "pending"}
+                    else []
+                ),
+                "V3_GRADE_ACTION:workflow_not_rated",
+            ],
+        )
+        self.session.add(snap)
+        self.session.flush()
+        return snap.id
 
     def mark_failed_snapshot(
         self,
@@ -420,7 +483,7 @@ class ListingEvaluationPublicationService:
             is not None
         ):
             raise ValueError("V3_EQUAL_OR_NEWER_GRADE_EXISTS")
-        result = self._read(listing, run, verified_startup_start)
+        result = self._read(listing, run, verified_startup_start, account_refs=account_refs)
         _check_run(run, result)
         marker = DIGEST_PREFIX + evidence_digest(result, identity=_identity(listing))
         if marker not in (snap.evidence_json or []):
@@ -447,6 +510,20 @@ class ListingEvaluationPublicationService:
         ):
             raise ValueError("V3_EQUAL_OR_NEWER_LIFECYCLE_EXISTS")
         if plan.change_stage:
+            from app.modules.listing_rule_config.lifecycle_history import repair_cause_labels
+
+            reason = "V3:" + result.stage_candidate.reason
+            if plan.stage == "修复期":
+                from app.modules.listing_rule_config.historical_recovery import MARKER
+
+                markers = [note for note in result.notes if note.startswith(MARKER)]
+                if len(markers) > 1:
+                    raise ValueError("MULTIPLE_HISTORICAL_RECOVERY_DATES")
+                if markers:
+                    reason += ";" + markers[0]
+            labels = repair_cause_labels(result.stage_candidate.repair_causes)
+            if labels:
+                reason += ";" + ";".join(labels)
             s.execute(
                 text("""
                 INSERT INTO biz_listing_lifecycle_auto_history
@@ -466,7 +543,7 @@ class ListingEvaluationPublicationService:
                     "cutoff": snap.cutoff_date_la,
                     "previous": listing.lifecycle_status,
                     "new": plan.stage,
-                    "reason": "V3:" + result.stage_candidate.reason,
+                    "reason": reason,
                     "valid30": snap.valid_stock_days_30,
                     "streak": result.stage_candidate.low_streak,
                     "first_positive": result.first_positive_date,
@@ -488,4 +565,9 @@ class ListingEvaluationPublicationService:
             "V3_APPLIED_REASON:" + plan.reason,
         ]
         s.flush()
+        if plan.grade_action == "publish" and plan.grade in {"C", "D"}:
+            from app.modules.listing_rule_config.batch import ensure_published_followup
+
+            ensure_published_followup(s, snap, listing.owner_ref, run.schedule_date_cn)
+            s.flush()
         return plan

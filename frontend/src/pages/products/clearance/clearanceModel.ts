@@ -179,7 +179,7 @@ export const CLEARANCE_PRODUCTS: ClearanceProduct[] = source.map((row,i)=>{
     per:{7:period(7,row.s7),14:period(14,s14),30:period(30,row.s30)},
   };
 });
-export const REASONS = ["长期滞销","库存积压","持续亏损","利润过低","仓储成本压力","季节性商品过季","市场需求下降","竞争加剧","质量或售后问题","商品计划停售","其他原因"];
+export const REASONS = ["库存积压","商品计划停售"];
 export const METHODS = ["降价","促销","广告清货","WFS 移除","弃置"];
 export const STATUS_NAMES: Record<TaskStatus,string> = {
   pending:"待审批",supplement:"待补资料",ready:"待执行",running:"执行中",

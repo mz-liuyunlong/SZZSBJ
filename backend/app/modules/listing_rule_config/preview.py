@@ -19,21 +19,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
-from app.modules.data_pages.models import (
-    DailySalesItemDayMart,
-    ListingArchiveState,
-    ListingManagementCurrentMart,
-    WalmartListingInventoryDailyFact,
-)
-from app.modules.listing_rule_config.automation import evaluate_listing
-from app.modules.listing_rule_config.financial_read_check import (
-    financial_day_issues,
-    financial_window_issues,
-)
-from app.modules.listing_rule_config.grade_publication import (
-    _all_stores_day_ad_spend_totals,
-    verified_financial_result,
-)
+from app.modules.data_pages.models import ListingArchiveState, ListingManagementCurrentMart
+from app.modules.listing_rule_config.clearance_workflow import configured_forced_methods
 from app.modules.listing_rule_config.models import (
     ListingEvaluationSnapshot,
     ListingGradeRuleVersion,
@@ -46,15 +33,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 LOS_ANGELES = ZoneInfo("America/Los_Angeles")
-
-
-def lifecycle_allows_grade(
-    stage: str | None,
-    *,
-    archived: bool,
-    config: ListingGradeRuleConfig,
-) -> bool:
-    return not archived and stage in config.included_stages
 
 
 class SavedExplanation(BaseModel):
@@ -112,129 +90,9 @@ class ListingEvaluationPreview(BaseModel):
     medium_financial: FinancialWindowEvidence | None = None
     weekly_valid_days: tuple[int, ...] | None = None
     weekly_average_sales: tuple[Decimal | None, ...] | None = None
-
-
-def _qualified_financial_rows(
-    days: list[DailySalesItemDayMart],
-    *,
-    cutoff: date,
-    config: ListingGradeRuleConfig,
-) -> tuple[list[DailySalesItemDayMart], list[DailySalesItemDayMart]]:
-    """Diagnostic margin *only*, never evidence of ad/fee finalization.
-
-    The MART contains no trusted zero-business-day publication marker: absent
-    rows do not become zero dates. Missing currency is excluded, not assumed USD.
-    """
-    start_medium = cutoff - timedelta(days=config.medium_days - 1)
-    start_short = cutoff - timedelta(days=config.short_days - 1)
-    qualified: dict[date, DailySalesItemDayMart] = {}
-    for day in days:
-        if not start_medium <= day.business_date_la <= cutoff:
-            continue
-        if (
-            day.cost_status != "complete"
-            or day.gross_profit_amount is None
-            or day.sales_amount is None
-            or not day.sales_amount.is_finite()
-            or not day.gross_profit_amount.is_finite()
-            or day.sales_amount < ZERO
-            or day.missing_cost_codes_json
-            or day.sales_currency_code != "USD"
-            or day.gross_profit_currency_code != "USD"
-        ):
-            continue
-        qualified[day.business_date_la] = day
-
-    medium = list(qualified.values())
-    short = [row for row in medium if row.business_date_la >= start_short]
-    return short, medium
-
-
-def _financial_window(
-    rows: list[DailySalesItemDayMart], *, days: int, weight: int
-) -> FinancialWindowEvidence:
-    sales = sum((row.sales_amount or ZERO for row in rows), ZERO) if rows else None
-    profit = sum((row.gross_profit_amount or ZERO for row in rows), ZERO) if rows else None
-    margin = None
-    if sales is not None and sales > ZERO and profit is not None:
-        margin = profit / sales * 100
-    return FinancialWindowEvidence(
-        days=days,
-        valid_days=len(rows),
-        sales_amount=sales,
-        profit_amount=profit,
-        margin_percent=margin,
-        weight_percent=weight,
-    )
-
-
-def basic_financial_candidate(
-    days: list[DailySalesItemDayMart],
-    *,
-    cutoff: date,
-    config: ListingGradeRuleConfig,
-) -> tuple[str | None, int, int, Decimal | None]:
-    short, medium = _qualified_financial_rows(days, cutoff=cutoff, config=config)
-    n_short, n_medium = len(short), len(medium)
-    if n_short < config.short_min_valid_days or n_medium < config.medium_min_valid_days:
-        return None, n_short, n_medium, None
-
-    sales_short = sum((row.sales_amount or ZERO for row in short), ZERO)
-    profit_short = sum((row.gross_profit_amount or ZERO for row in short), ZERO)
-    sales_medium = sum((row.sales_amount or ZERO for row in medium), ZERO)
-    profit_medium = sum((row.gross_profit_amount or ZERO for row in medium), ZERO)
-
-    if sales_short == ZERO and profit_short < ZERO:
-        return "D", n_short, n_medium, None
-    if sales_short <= ZERO or sales_medium <= ZERO:
-        return None, n_short, n_medium, None
-
-    margin = (
-        (profit_short / sales_short * 100) * Decimal(config.short_weight_percent)
-        + (profit_medium / sales_medium * 100) * Decimal(config.medium_weight_percent)
-    ) / 100
-    if margin > config.a_above_percent:
-        grade = "A"
-    elif margin >= config.b_min_percent:
-        grade = "B"
-    elif margin >= config.c_min_percent:
-        grade = "C"
-    else:
-        grade = "D"
-    return grade, n_short, n_medium, margin
-
-
-def stockout_candidate(
-    inventory: list[WalmartListingInventoryDailyFact],
-    *,
-    cutoff: date,
-    low_limit: int,
-    prior_effective_stock: bool,
-    fulfillment_type: str | None,
-    currently_archived: bool,
-    consecutive_days: int = 7,
-) -> tuple[str | None, int, int]:
-    """Only Item-level WFS inventory evidence decides stockout eligibility."""
-    since = cutoff - timedelta(days=consecutive_days - 1)
-    recent = {
-        row.snapshot_date_la: row for row in inventory if since <= row.snapshot_date_la <= cutoff
-    }
-    observed = sum(row.wfs_available_quantity is not None for row in recent.values())
-    low = sum(
-        row.wfs_available_quantity is not None and row.wfs_available_quantity <= low_limit
-        for row in recent.values()
-    )
-    candidate = (
-        "断货期"
-        if (
-            not currently_archived
-            and prior_effective_stock
-            and observed == consecutive_days
-            and low == consecutive_days
-        )
-        else None
-    )
-    return candidate, observed, low
+    weighted_daily_qty: Decimal | None = None
+    startup_calendar_days: int | None = None
+    repair_calendar_days: int | None = None
 
 
 class ListingEvaluationPreviewService:
@@ -242,7 +100,6 @@ class ListingEvaluationPreviewService:
 
     def __init__(self, session: Session) -> None:
         self.session = session
-        self._ad_totals = {}
 
     def evaluate_v3_shadow(
         self,
@@ -349,7 +206,7 @@ class ListingEvaluationPreviewService:
                 ListingEvaluationSnapshot.item_id == listing.item_id,
                 ListingEvaluationSnapshot.msku.is_not_distinct_from(listing.msku),
                 ListingEvaluationSnapshot.published.is_(True),
-                ListingEvaluationSnapshot.publication_status == "published",
+                ListingEvaluationSnapshot.publication_status.in_(("published", "v3_applied")),
             )
             .order_by(ListingEvaluationSnapshot.cutoff_date_la.desc())
             .limit(1)
@@ -361,7 +218,7 @@ class ListingEvaluationPreviewService:
         return SavedExplanation(
             source="published_grade",
             result=snap.grade_candidate,
-            reason="已找到正式发布批次；该批次的原试算指标如下，正式重算明细未单独保存。",
+            reason="已找到正式发布批次。历史发布日与本轮只读候选分别展示。",
             cutoff_la=snap.cutoff_date_la,
             rule_version=snap.rule_version,
             evidence={
@@ -400,7 +257,7 @@ class ListingEvaluationPreviewService:
                 history[name + "_error"] = True
         try:
             with self.session.begin_nested():
-                result = self.evaluate(
+                result = self.evaluate_calendar(
                     listing_id=listing_id, account_refs=account_refs, cutoff=cutoff
                 )
         except (ApiError, SQLAlchemyError) as exc:
@@ -414,15 +271,53 @@ class ListingEvaluationPreviewService:
             )
         return result.model_copy(update=history)
 
-    def evaluate(
-        self,
-        *,
-        listing_id: UUID,
-        account_refs: frozenset[str],
-        cutoff: date,
-        config: ListingGradeRuleConfig | None = None,
-        rule_version: int | None = None,
+    def evaluate_calendar(
+        self, *, listing_id: UUID, account_refs: frozenset[str], cutoff: date
     ) -> ListingEvaluationPreview:
+        """Current UI read only; use the formal calendar kernel and workflow guards."""
+        from app.modules.listing_rule_config.calculation_cycle import resolve_listing_cycle
+        from app.modules.listing_rule_config.evaluation_cycle import read_workflow
+        from app.modules.listing_rule_config.evaluation_engine import (
+            ListingEvaluationEngine,
+            WindowTotalsCache,
+            rules_from_version,
+        )
+        from app.modules.listing_rule_config.evaluation_publication import build_plan
+
+        cycle = resolve_listing_cycle(self.session, now=datetime.now(UTC), scheduled=False)
+        # The UI's latest business day must use exactly the same rule as task center.
+        # Historical explicit requests retain the recorded run's version, not a
+        # newly edited rule; if no such run exists they use the effective rule at
+        # this cycle and remain explicitly diagnostic only.
+        config = cycle.config
+        version = cycle.rule_version
+        if cutoff != cycle.cutoff_date_la:
+            from app.modules.listing_rule_config.models import ListingEvaluationRun
+
+            run = self.session.scalar(
+                select(ListingEvaluationRun)
+                .where(ListingEvaluationRun.cutoff_date_la == cutoff)
+                .order_by(ListingEvaluationRun.schedule_date_cn.desc())
+                .limit(1)
+            )
+            if run is not None:
+                version = run.rule_version
+                record = (
+                    self.session.scalar(
+                        select(ListingGradeRuleVersion).where(
+                            ListingGradeRuleVersion.version == version
+                        )
+                    )
+                    if version
+                    else None
+                )
+                if version and record is None:
+                    raise ValueError("V3_RULE_VERSION_MISSING")
+                config = (
+                    ListingGradeRuleConfig.model_validate(record.config_json)
+                    if record
+                    else ListingGradeRuleConfig()
+                )
         listing = self.session.scalar(
             select(ListingManagementCurrentMart).where(
                 ListingManagementCurrentMart.id == listing_id,
@@ -430,211 +325,156 @@ class ListingEvaluationPreviewService:
             )
         )
         if listing is None:
-            # Hidden records and unknown identifiers share the same response.
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
-
-        if config is None:
-            now = datetime.now(UTC)
-            version = self.session.scalar(
-                select(ListingGradeRuleVersion)
-                .where(ListingGradeRuleVersion.effective_from <= now)
-                .order_by(ListingGradeRuleVersion.version.desc())
-                .limit(1)
-            )
-            config = (
-                ListingGradeRuleConfig.model_validate(version.config_json)
-                if version is not None
-                else ListingGradeRuleConfig()
-            )
-            rule_version = version.version if version is not None else 0
-        elif rule_version is None:
-            raise ValueError("rule_version is required when config is provided")
-
-        # Financial candidate stays MSKU-scoped. Lifecycle must instead use the
-        # SAME account/store/Item WFS history and multi-MSKU sales aggregation
-        # as the audited automatic publisher. ERP fulfillment_type is not proof.
-        start = cutoff - timedelta(days=config.medium_days - 1)
-        sales = list(
-            self.session.scalars(
-                select(DailySalesItemDayMart).where(
-                    DailySalesItemDayMart.source_account_ref == listing.source_account_ref,
-                    DailySalesItemDayMart.store_id == listing.store_id,
-                    DailySalesItemDayMart.item_id == listing.item_id,
-                    DailySalesItemDayMart.msku.is_not_distinct_from(listing.msku),
-                    DailySalesItemDayMart.business_date_la.between(start, cutoff),
-                )
-            ).all()
-        )
-        stock_start = cutoff - timedelta(
-            days=max(30, config.inventory_repair.stockout_consecutive_days) - 1
-        )
-        stock = list(
-            self.session.scalars(
-                select(WalmartListingInventoryDailyFact).where(
-                    WalmartListingInventoryDailyFact.source_account_ref
-                    == listing.source_account_ref,
-                    WalmartListingInventoryDailyFact.store_id == listing.store_id,
-                    WalmartListingInventoryDailyFact.item_id == listing.item_id,
-                    WalmartListingInventoryDailyFact.snapshot_date_la.between(stock_start, cutoff),
-                )
-            ).all()
-        )
-        stock_by_day = {row.snapshot_date_la: row.wfs_available_quantity for row in stock}
-        recent7 = [stock_by_day.get(cutoff - timedelta(days=i)) for i in range(7)]
-        observed = sum(quantity is not None for quantity in recent7)
-        low = sum(
-            quantity is not None and quantity <= config.inventory_repair.low_stock_max_units
-            for quantity in recent7
-        )
-        prior = self.session.scalar(
-            select(WalmartListingInventoryDailyFact.snapshot_date_la)
-            .where(
-                WalmartListingInventoryDailyFact.source_account_ref == listing.source_account_ref,
-                WalmartListingInventoryDailyFact.store_id == listing.store_id,
-                WalmartListingInventoryDailyFact.item_id == listing.item_id,
-                WalmartListingInventoryDailyFact.snapshot_date_la <= cutoff,
-                WalmartListingInventoryDailyFact.wfs_available_quantity > 0,
-            )
-            .limit(1)
-        )
-        archive = self.session.scalar(
-            select(ListingArchiveState).where(ListingArchiveState.listing_id == listing.id)
-        )
-        archived = bool(archive is not None and archive.is_archived)
-        grade, n_short, n_medium, margin = basic_financial_candidate(
-            sales, cutoff=cutoff, config=config
-        )
-        # Read-only authoritative decision: this is the same function the
-        # publisher uses, including the locked first-stock provenance, manual
-        # overrides, archive protections and item-level WFS facts.
-        decision = evaluate_listing(self.session, listing, cutoff=cutoff, config=config)
-        stage = decision.stage
-        lifecycle_reason = decision.reason
-        stock_valid30 = decision.valid_stock_days_30
-        short_rows, medium_rows = _qualified_financial_rows(sales, cutoff=cutoff, config=config)
-        known_stages = {
-            "测品期",
-            "打品期",
-            "启动期",
-            "上升期",
-            "稳定期",
-            "下滑期",
-            "断货期",
-            "修复期",
-            "清货期",
-            "已归档",
-        }
-        missing = []
-        totals = {}
-        if sales and lifecycle_allows_grade(
-            listing.lifecycle_status, archived=archived, config=config
-        ):
-            key = (start, cutoff)
-            if key not in self._ad_totals:
-                self._ad_totals[key] = _all_stores_day_ad_spend_totals(self.session, start, cutoff)
-            totals = self._ad_totals[key]
-        verified = verified_financial_result(
-            sales,
+        if not hasattr(self, "_calendar_totals"):
+            self._calendar_totals = WindowTotalsCache()
+        result = ListingEvaluationEngine(
+            self.session, window_totals=self._calendar_totals
+        ).evaluate(
+            listing_id=listing_id,
+            account_refs=account_refs,
             cutoff=cutoff,
-            stage=listing.lifecycle_status,
-            config=config,
-            all_stores_ad_totals=totals,
+            rule_version=version,
         )
-        if lifecycle_allows_grade(listing.lifecycle_status, archived=archived, config=config):
-            # Show exactly the same valid-day sample that formal publication uses.
-            # Invalid dates must not change the diagnostic grade or displayed margin.
-            medium_rows = (
-                [row for row in sales if not financial_day_issues(row, all_stores_ad_totals=totals)]
-                if verified is not None
-                else []
-            )
-            short_start = cutoff - timedelta(days=config.short_days - 1)
-            short_rows = [row for row in medium_rows if row.business_date_la >= short_start]
-            n_short, n_medium = len(short_rows), len(medium_rows)
-            grade = verified.grade if verified and verified.grade in {"A", "B", "C", "D"} else None
-            margin = verified.weighted_margin if grade is not None else None
-            if verified is None:
-                missing.append("DUPLICATE_FINANCIAL_DATES")
-            elif (
-                verified.valid_short < config.short_min_valid_days
-                or verified.valid_medium < config.medium_min_valid_days
-            ):
-                missing.append("DAILY_SALES_VALID_DAYS_INSUFFICIENT")
-                missing.extend(
-                    financial_window_issues(
-                        sales,
-                        cutoff=cutoff,
-                        medium_days=config.medium_days,
-                        all_stores_ad_totals=totals,
-                    )
+        rules = rules_from_version(config)
+        plan = build_plan(result)
+        decision = result.stage_candidate
+        grade = result.grade_candidate
+        missing = [
+            note
+            for note in result.notes
+            if not note.startswith(
+                (
+                    "ACTIVE_NEW_PRODUCT_",
+                    "LOW_STOCK_GAP_INFERRED:",
+                    "HISTORICAL_STOCKOUT_RECOVERY_DATE:",
+                    "ASSUMED_ZERO_",
+                    "VERIFIED_ZERO_",
+                    "DEFAULT_STARTUP_FALLBACK",
+                    "SKU_OPERATING_STARTUP_INHERITED",
+                    "STALE_PRECOMMERCIAL_STAGE_REEVALUATED",
                 )
-        if stage is None and listing.lifecycle_status not in known_stages:
-            missing.append("HISTORICAL_LIFECYCLE_APPROVAL_EVENTS_UNVERIFIED")
-        if lifecycle_reason and stage is None:
-            missing.append(lifecycle_reason)
-        if stock_valid30 < config.lifecycle.growth_min_valid_days_30:
-            missing.append("SALES_TREND_VALID_STOCK_DAYS_INSUFFICIENT")
-        if listing.lifecycle_status not in known_stages:
-            missing.append("PREVIOUS_LIFECYCLE_STAGE_UNVERIFIED")
-        if not rule_version:
-            missing.append("RULE_VERSION_NOT_PUBLISHED")
-        if not lifecycle_allows_grade(
-            listing.lifecycle_status,
-            archived=archived,
-            config=config,
-        ):
-            grade = None
-            margin = None
+            )
+        ]
+        missing.extend(result.financial_issues)
+        workflow_blocked = False
+        if not result.archived:
+            workflow = read_workflow(
+                self.session,
+                listing,
+                account_refs,
+                methods=configured_forced_methods(config.v3),
+                cutoff=cutoff,
+                startup_days=rules.startup_days,
+            )
+            workflow_blocked = workflow.blocks_calculation
+            if workflow_blocked:
+                missing.append(
+                    workflow.exit.reason
+                    if workflow.exit.action != "none"
+                    else workflow.pass_reason or "WORKFLOW_TRANSITION_PENDING"
+                )
+        if not decision.ready or decision.owner_policy_pending:
+            missing.append(decision.reason)
+        if grade.action == "pending":
+            missing.append(grade.reason)
+        if grade.action == "clear":
             missing.append("LIFECYCLE_EXCLUDED_FROM_GRADING")
-        if grade is None and "LIFECYCLE_EXCLUDED_FROM_GRADING" not in missing:
-            missing.append("BASIC_FINANCIAL_SAMPLE_INSUFFICIENT_OR_UNCALCULABLE")
-        if observed < 7:
-            missing.append("LATEST_WFS_SNAPSHOT_INCOMPLETE")
-        if prior is None:
-            missing.append("NO_POSITIVE_WFS_HISTORY")
-        if archived:
-            missing.append("CURRENT_ARCHIVE_STATE_NOT_AS_OF_CUTOFF")
-        if stage is None and listing.lifecycle_status is None:
-            missing.append("LIFECYCLE_INITIAL_STATE_UNVERIFIED")
-
-        ready = bool(
-            grade in {"A", "B", "C", "D"}
-            and verified is not None
-            and verified.grade == grade
-            and not archived
-            and rule_version
+        if cutoff != cycle.cutoff_date_la:
+            missing.append("HISTORICAL_PREVIEW_CURRENT_WORKFLOW_STATE")
+        by_day = {r.day: r for r in result.effective_days}
+        recent7 = [by_day.get(cutoff - timedelta(days=i)) for i in range(7)]
+        observed = sum(
+            r is not None and r.observed_stock is not None and r.observed_stock >= ZERO
+            for r in recent7
         )
-        if grade is not None and verified is not None and verified.grade != grade:
-            missing.append("VERIFIED_GRADE_DIFFERS_FROM_DIAGNOSTIC")
+        low = sum(
+            r is not None
+            and r.observed_stock is not None
+            and ZERO <= r.observed_stock <= rules.low_stock
+            for r in recent7
+        )
+        today = by_day.get(cutoff)
+        stock30 = sum(
+            r.observed_stock is not None and r.observed_stock > rules.low_stock
+            for r in result.effective_days
+            if cutoff - timedelta(days=29) <= r.day <= cutoff
+        )
+        weeks, averages = [], []
+        for i in range(4):
+            start = cutoff - timedelta(days=27 - i * 7)
+            values = [by_day.get(start + timedelta(days=j)) for j in range(7)]
+            quantities = [
+                r.sales_qty
+                for r in values
+                if r is not None
+                and r.sales_qty is not None
+                and r.sales_qty.is_finite()
+                and r.sales_qty >= ZERO
+            ]
+            weeks.append(len(quantities))
+            averages.append(sum(quantities, ZERO) / 7 if len(quantities) == 7 else None)
+
+        def window(length, weight):
+            start = cutoff - timedelta(days=length - 1)
+            rows = [r for r in result.financial_inputs if start <= r.day <= cutoff]
+            valid = [
+                r
+                for r in rows
+                if r.verified
+                and r.sales is not None
+                and r.sales.is_finite()
+                and r.sales >= ZERO
+                and r.profit is not None
+                and r.profit.is_finite()
+            ]
+            complete = len(rows) == len(valid) == len({r.day for r in valid}) == length
+            sales = sum((r.sales for r in valid), ZERO) if complete else None
+            profit = sum((r.profit for r in valid), ZERO) if complete else None
+            return FinancialWindowEvidence(
+                days=length,
+                valid_days=len({r.day for r in valid}),
+                sales_amount=sales,
+                profit_amount=profit,
+                margin_percent=profit / sales * 100
+                if sales is not None and sales > ZERO and profit is not None
+                else None,
+                weight_percent=weight,
+            )
+
+        ready = plan.grade_action == "publish" and not workflow_blocked
         return ListingEvaluationPreview(
-            grade_publication_status="verified_candidate" if ready else "upstream_unconfirmed",
-            listing_id=listing.id,
+            listing_id=listing_id,
             cutoff_la=cutoff,
-            current_lifecycle=listing.lifecycle_status,
-            current_grade=listing.product_grade,
-            lifecycle_evidence_reason=lifecycle_reason,
-            first_positive_date_la=decision.first_positive_date_la,
-            cutoff_wfs_available_quantity=stock_by_day.get(cutoff),
-            consecutive_low_stock_days=decision.consecutive_low_stock_days,
-            valid_stock_days_30=stock_valid30,
-            lifecycle_candidate=stage,
-            grade_candidate=grade,
-            valid_short=n_short,
-            valid_medium=n_medium,
-            weighted_margin_percent=margin,
-            short_financial=_financial_window(
-                short_rows, days=config.short_days, weight=config.short_weight_percent
-            ),
-            medium_financial=_financial_window(
-                medium_rows, days=config.medium_days, weight=config.medium_weight_percent
-            ),
-            weekly_valid_days=decision.weekly_valid_days,
-            weekly_average_sales=decision.weekly_average_sales,
+            current_lifecycle=result.current_stage,
+            current_grade=result.current_grade,
+            lifecycle_evidence_reason=decision.reason,
+            first_positive_date_la=result.first_positive_date,
+            cutoff_wfs_available_quantity=today.observed_stock if today is not None else None,
+            consecutive_low_stock_days=decision.low_streak,
+            valid_stock_days_30=stock30,
+            grade_publication_status="verified_candidate" if ready else "upstream_unconfirmed",
+            lifecycle_candidate=plan.stage if not workflow_blocked else result.current_stage,
+            grade_candidate=plan.grade if ready else None,
+            valid_short=grade.short_valid,
+            valid_medium=grade.medium_valid,
+            weighted_margin_percent=grade.weighted_margin if ready else None,
             observed_stock_days_7=observed,
             low_stock_days_7=low,
-            prior_effective_stock=prior is not None,
-            currently_archived=archived,
-            rule_version=rule_version or 0,
-            rule_source="database" if rule_version else "default",
-            missing_evidence=missing,
+            prior_effective_stock=result.first_positive_date is not None
+            or any(
+                r.observed_stock is not None and r.observed_stock > ZERO
+                for r in result.effective_days
+            ),
+            currently_archived=result.archived,
+            rule_version=version,
+            rule_source="database" if version else "default",
+            missing_evidence=list(dict.fromkeys(missing)),
+            short_financial=window(rules.short_days, rules.short_weight),
+            medium_financial=window(rules.medium_days, rules.medium_weight),
+            weekly_valid_days=tuple(weeks),
+            weekly_average_sales=tuple(averages),
+            weighted_daily_qty=decision.turnover.weighted_daily,
+            startup_calendar_days=result.startup_valid_days,
+            repair_calendar_days=result.repair_valid_days,
         )
