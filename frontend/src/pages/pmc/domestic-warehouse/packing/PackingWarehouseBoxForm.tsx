@@ -43,22 +43,30 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
   const total = (lines ?? []).reduce((n, line) => n + Number(line.boxes ?? 0) * Number(line.units_per_box ?? 0), 0);
   const estimate = estimateMaterialFee(lines, byId);
   const spec = row.lingxing_carton;
-  const specText = spec ? [
-    spec.length_cm != null && spec.width_cm != null && spec.height_cm != null ? `${Number(spec.length_cm)}×${Number(spec.width_cm)}×${Number(spec.height_cm)} cm` : null,
-    spec.units_per_box != null ? `每箱 ${spec.units_per_box} 件` : null,
-    spec.gross_weight_kg != null ? `毛重 ${Number(spec.gross_weight_kg)} kg` : null,
-  ].filter(Boolean).join("，") : "";
-  /** 选「原箱」：领星外箱规格只填进空着的格子，已经填了的不动。 */
+  // 只带入表单允许范围内的值（与下面各格子的校验一致）；0、超范围都不带（#434 审核 P2-1）。
+  const inRange = (value: number | string | null | undefined, min: number, max: number) => {
+    const n = value == null || value === "" ? NaN : Number(value);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  };
+  const lxCarton = spec ? {
+    length_cm: inRange(spec.length_cm, 1, 300), width_cm: inRange(spec.width_cm, 1, 300), height_cm: inRange(spec.height_cm, 1, 300),
+    gross_weight_kg: inRange(spec.gross_weight_kg, 0.01, 200),
+    units_per_box: spec.units_per_box != null && Number.isInteger(spec.units_per_box) ? inRange(spec.units_per_box, 1, 100000) : null,
+  } : null;
+  const shown = (value: number | null) => (value == null ? "—" : String(value));
+  const hasCarton = !!lxCarton && Object.values(lxCarton).some((value) => value != null);
+  const specText = lxCarton && hasCarton
+    ? `${shown(lxCarton.length_cm)}×${shown(lxCarton.width_cm)}×${shown(lxCarton.height_cm)} cm，每箱 ${shown(lxCarton.units_per_box)} 件，毛重 ${shown(lxCarton.gross_weight_kg)} kg` : "";
+  /** 选「原箱」：领星外箱规格只填进空着的格子，已经填了的不动；「—」的不带。 */
   const fillCarton = (line: number) => {
-    if (!spec) return;
+    if (!lxCarton) return;
     const current = (form.getFieldValue(["lines", line]) ?? {}) as BoxInput;
     const empty = (value: unknown) => value === undefined || value === null || value === "";
     const next: Partial<BoxInput> = {};
-    if (empty(current.length_cm) && spec.length_cm != null) next.length_cm = Number(spec.length_cm);
-    if (empty(current.width_cm) && spec.width_cm != null) next.width_cm = Number(spec.width_cm);
-    if (empty(current.height_cm) && spec.height_cm != null) next.height_cm = Number(spec.height_cm);
-    if (empty(current.gross_weight_kg) && spec.gross_weight_kg != null) next.gross_weight_kg = Number(spec.gross_weight_kg);
-    if (empty(current.units_per_box) && spec.units_per_box != null) next.units_per_box = spec.units_per_box;
+    for (const key of ["length_cm", "width_cm", "height_cm", "gross_weight_kg", "units_per_box"] as const) {
+      const value = lxCarton[key];
+      if (empty(current[key]) && value != null) (next as Record<string, number>)[key] = value;
+    }
     if (Object.keys(next).length) form.setFieldValue(["lines", line], { ...current, ...next });
   };
   return <>{context}
@@ -76,13 +84,13 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
             {current?.packaging_mode === "replaced" && <Col span={16}><Form.Item {...rest} name={[name, "carton_material_id"]} label="纸箱" rules={[{ required: true, message: "请选择纸箱" }]}>
               <Select showSearch optionFilterProp="label" loading={query.isFetching} options={options("carton")} placeholder="从耗材清单选纸箱" popupRender={customMenu(name, "carton")} /></Form.Item></Col>}
           </Row>
-          {current?.packaging_mode === "original" && <Row gutter={10}>{[{ key: "length_cm", label: "箱长（cm）" }, { key: "width_cm", label: "箱宽（cm）" }, { key: "height_cm", label: "箱高（cm）" }].map((field) => <Col span={8} key={field.key}><Form.Item name={[name, field.key]} label={field.label} rules={[{ required: true }]}><InputNumber min={1} max={300} precision={4} className="domestic-packing__input" /></Form.Item></Col>)}</Row>}
-          {current?.packaging_mode === "original" && <Typography.Text type="secondary">{specText ? `领星外箱规格：${specText}（选原箱时已填进空着的格子，可修改）` : "领星产品管理里没有这个 SKU 的外箱规格，请手填"}</Typography.Text>}
+          {current?.packaging_mode === "original" && <Row gutter={10}>{[{ key: "length_cm", label: "箱长（cm）" }, { key: "width_cm", label: "箱宽（cm）" }, { key: "height_cm", label: "箱高（cm）" }].map((field) => <Col span={8} key={field.key}><Form.Item name={[name, field.key]} label={field.label} rules={[{ required: true }, { type: "number", min: 1, max: 300, message: "请填 1～300 cm" }]}><InputNumber min={1} max={300} precision={4} className="domestic-packing__input" /></Form.Item></Col>)}</Row>}
+          {current?.packaging_mode === "original" && <Typography.Text type="secondary">{specText ? `领星外箱规格：${specText}（选原箱时已填进空着的格子，可修改；「—」表示领星没有或不在范围内，请手填）` : "领星产品管理里没有这个 SKU 的外箱规格，请手填"}</Typography.Text>}
           {current?.packaging_mode === "replaced" && carton && <Typography.Text type="secondary">纸箱尺寸 {carton.spec} cm（取自耗材清单）</Typography.Text>}
           <Row gutter={10}>
             <Col span={5}><Form.Item {...rest} name={[name, "boxes"]} label="箱数" rules={[{ required: true }, { type: "integer", min: 1, max: 9999 }]}><InputNumber min={1} max={9999} precision={0} className="domestic-packing__input" /></Form.Item></Col>
             <Col span={6}><Form.Item {...rest} name={[name, "units_per_box"]} label="每箱件数" rules={[{ required: true }, { type: "integer", min: 1, max: 100000 }]}><InputNumber min={1} max={100000} precision={0} className="domestic-packing__input" /></Form.Item></Col>
-            <Col span={6}><Form.Item {...rest} name={[name, "gross_weight_kg"]} label="单箱毛重（kg）" rules={[{ required: true }]}><InputNumber min={0.01} max={200} precision={4} className="domestic-packing__input" /></Form.Item></Col>
+            <Col span={6}><Form.Item {...rest} name={[name, "gross_weight_kg"]} label="单箱毛重（kg）" rules={[{ required: true }, { type: "number", min: 0.01, max: 200, message: "请填 0.01～200 kg" }]}><InputNumber min={0.01} max={200} precision={4} className="domestic-packing__input" /></Form.Item></Col>
           </Row>
           <Row gutter={10}>
             <Col span={16}><Form.Item {...rest} name={[name, "bag_material_id"]} label="快递袋（不用可不选）">

@@ -44,6 +44,30 @@ def test_partial_spec_is_still_given():
     assert spec is not None and spec.units_per_box == 40 and spec.length_cm is None
 
 
+def test_zero_means_not_filled_in_lingxing():
+    """#434 审核 P2-1：领星没填时常是 0，当作没有，不带入表单。"""
+    spec = carton_spec(
+        [
+            product(
+                box_length_cm=Decimal("0.0000"),
+                box_width_cm=Decimal("36"),
+                box_height_cm=Decimal("0"),
+                box_pcs=0,
+                box_weight_kg=Decimal("0.00"),
+            )
+        ]
+    )
+    assert spec == CartonSpec(width_cm=Decimal("36"))
+    zeros = product(
+        box_length_cm=Decimal("0"),
+        box_width_cm=Decimal("0"),
+        box_height_cm=Decimal("0"),
+        box_pcs=0,
+        box_weight_kg=Decimal("0"),
+    )
+    assert carton_spec([zeros]) is None
+
+
 def test_no_values_missing_or_ambiguous_product_gives_nothing():
     assert carton_spec([]) is None
     assert carton_spec([product()]) is None

@@ -121,3 +121,14 @@ test("without a Lingxing carton spec 原箱 asks for manual entry", async () => 
   expect(await screen.findByText(/领星产品管理里没有这个 SKU 的外箱规格，请手填/)).toBeInTheDocument();
   expect(screen.queryByDisplayValue("51.0000")).not.toBeInTheDocument();
 });
+
+test("out-of-range or zero Lingxing values are shown as — and not filled in (#434 review P2-1)", async () => {
+  vi.mocked(backendRequest).mockResolvedValue({ data: data(false) } as never);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <OriginalBoxHarness carton={{ length_cm: "0.0000", width_cm: "36.0000", height_cm: "500", units_per_box: 40, gross_weight_kg: "0" }} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("原箱"));
+  expect(await screen.findByDisplayValue("36.0000")).toBeInTheDocument();
+  expect(screen.queryByDisplayValue("0.0000")).not.toBeInTheDocument();
+  expect(screen.queryByDisplayValue("500.0000")).not.toBeInTheDocument();
+  expect(screen.getByText(/领星外箱规格：—×36×— cm，每箱 40 件，毛重 — kg/)).toBeInTheDocument();
+});
