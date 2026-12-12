@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
 from app.modules.wfs_fees.report_sync.planner import (
+    SETTLEMENT_LOOKBACK_DAYS,
     STORAGE,
     ExistingJob,
     PlannedJob,
@@ -31,6 +32,7 @@ def schedule(
     store_codes: Mapping[str, str],
     *,
     review_accelerator_enabled: bool = False,
+    settlement_lookback_days: int = SETTLEMENT_LOOKBACK_DAYS,
     origin: str = "schedule",
     requested_by: str = ACTOR,
 ) -> list[PlannedJob]:
@@ -65,7 +67,13 @@ def schedule(
         )
         for job in rows
     ]
-    planned = plan(today, stores, existing, review_accelerator_enabled=review_accelerator_enabled)
+    planned = plan(
+        today,
+        stores,
+        existing,
+        review_accelerator_enabled=review_accelerator_enabled,
+        settlement_lookback_days=settlement_lookback_days,
+    )
     for item in planned:
         session.add(
             WalmartWfsReportJob(

@@ -94,6 +94,7 @@ def test_windows_settlement_45_days_to_yesterday_and_storage_previous_month_from
     assert settlement_window(today) == (date(2026, 10, 28), date(2026, 12, 11))
     assert previous_month(today) == (date(2026, 11, 1), date(2026, 11, 30))
     assert previous_month(date(2026, 3, 5)) == (date(2026, 2, 1), date(2026, 2, 28))
+    assert settlement_window(today, 14) == (date(2026, 11, 28), date(2026, 12, 11))
     assert storage_due(date(2026, 12, 2)) is None
     assert storage_due(date(2026, 12, 3)) == (date(2026, 11, 1), date(2026, 11, 30))
 
@@ -254,6 +255,12 @@ def test_call_maps_429_rejections_and_non_2xx_to_stable_codes():
     with pytest.raises(wm.RemoteFailure, match="WFS_REPORT_REMOTE_Soft"):
         wm.call(slow, "ZZ1", "GET", wm.REQUESTS_PATH)
 
+    def too_large(*_a, **_k):
+        raise RuntimeError("WALMART_GATEWAY_REJECTED:WALMART_RESPONSE_TOO_LARGE")
+
+    with pytest.raises(wm.TooLarge, match="WFS_REPORT_TOO_LARGE"):
+        wm.call(too_large, "ZZ1", "GET", wm.DOWNLOAD_PATH)
+
 
 def test_reusable_request_matches_range_prefers_ready_and_skips_old_or_failed():
     def req(rid, start, end, status, submitted):
@@ -384,6 +391,16 @@ def test_review_switches_default_off_and_status_whitelist():
     assert switches.review_statuses(env) == ("ENROLLED", "COMPLETE")
     bad = {switches.ENV_REVIEW_STATUSES: 'ENROLLED,"}'}
     assert switches.review_statuses(bad) == ("ENROLLED",)
+
+
+@pytest.mark.parametrize(
+    ("raw", "days"), [(None, 45), ("21", 21), ("14", 14), ("13", 45), ("60", 45), ("x", 45)]
+)
+def test_settlement_lookback_days_configurable_within_14_to_45(raw, days):
+    env = {} if raw is None else {switches.ENV_SETTLEMENT_LOOKBACK: raw}
+    assert switches.settlement_lookback_days(env) == days
+    planned = plan(date(2026, 12, 12), [A], [], settlement_lookback_days=days)
+    assert planned[0].period_start == date(2026, 12, 12) - timedelta(days=days)
 
 
 def test_dispatch_step_passes_time_limits(monkeypatch):

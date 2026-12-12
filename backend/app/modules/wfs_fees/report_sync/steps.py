@@ -229,6 +229,8 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         outcome = handler(session, job, ctx)
     except ctx.soft_timeout_errors:
         return _after_error(session, job_id, ctx, "WFS_REPORT_STEP_TIMEOUT", remote=True)
+    except wm.TooLarge:
+        return _too_large(session, job_id, ctx)
     except wm.RemoteFailure as error:
         return _after_error(session, job_id, ctx, str(error), remote=True)
     except Exception:
@@ -254,6 +256,26 @@ def _after_error(
         outcome = _import_failure(job, code, now)
     session.commit()
     return outcome
+
+
+def _too_large(session: Session, job_id: UUID, ctx: StepContext) -> str:
+    """报表超过通道体积上限：重试没用，直接失败并写明（审核 P2-1）。"""
+    session.rollback()
+    job = session.get(WalmartWfsReportJob, job_id)
+    if job is None or job.status not in ACTIVE_STATUSES:
+        return "stale"
+    job.warnings = [
+        {
+            "text": (
+                "报表超过通道体积上限（ZIP 3.5MB）；"
+                "结算报表可调小回看天数，或到卖家后台下载后手动导入"
+            ),
+            "known": False,
+        }
+    ]
+    _finish(job, "failed", ctx.now(), "WFS_REPORT_TOO_LARGE")
+    session.commit()
+    return "failed"
 
 
 def _import_failure(job: WalmartWfsReportJob, code: str, now: datetime) -> str:

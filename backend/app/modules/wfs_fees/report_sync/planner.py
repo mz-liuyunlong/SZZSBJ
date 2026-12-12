@@ -27,7 +27,7 @@ from app.modules.wfs_fees.report_models import (
 
 SETTLEMENT: Final = "SETTLEMENT"
 STORAGE: Final = "WFS_STORAGE_FEE"
-SETTLEMENT_LOOKBACK_DAYS: Final = 45
+SETTLEMENT_LOOKBACK_DAYS: Final = 45  # 默认；环境变量可在 14～45 之间调（switches）
 STORAGE_FIRST_DAY: Final = 3
 REVIEW_ACCELERATOR_EVERY_DAYS: Final = 7
 DONE_OK: Final = frozenset({"imported", "empty"})
@@ -53,8 +53,10 @@ class PlannedJob:
     period_end: date
 
 
-def settlement_window(today: date) -> tuple[date, date]:
-    return today - timedelta(days=SETTLEMENT_LOOKBACK_DAYS), today - timedelta(days=1)
+def settlement_window(
+    today: date, lookback_days: int = SETTLEMENT_LOOKBACK_DAYS
+) -> tuple[date, date]:
+    return today - timedelta(days=lookback_days), today - timedelta(days=1)
 
 
 def previous_month(today: date) -> tuple[date, date]:
@@ -76,6 +78,7 @@ def plan(
     existing: Iterable[ExistingJob],
     *,
     review_accelerator_enabled: bool = False,
+    settlement_lookback_days: int = SETTLEMENT_LOOKBACK_DAYS,
 ) -> list[PlannedJob]:
     """今天该新排的任务。today 是上海日期；existing 是这些店已有的任务（全部状态）。"""
     jobs = list(existing)
@@ -95,7 +98,7 @@ def plan(
                 if j.report_type == report_type and j.period_start == start and j.period_end == end
             ]
 
-        start, end = settlement_window(today)
+        start, end = settlement_window(today, settlement_lookback_days)
         if not active(SETTLEMENT) and not same_range(SETTLEMENT, start, end):
             out.append(PlannedJob(store_id, SETTLEMENT, start, end))
 

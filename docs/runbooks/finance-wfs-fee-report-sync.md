@@ -27,6 +27,9 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
    之后每次运行投 `batch_size` 步。只试一家店时，先在库里只保留这家店的任务行（票据写明），其余标 `failed`（错误码写票据号）。
 2. 每 5 分钟手动点一次（或短时开定时），看任务表：`queued → submitted → imported / empty`。
 3. 核对：行数、账期、和领星账单仓储费合计的差额；任务 `warnings` 里 `known = false` 的条目逐条看。
+4. **开定时前必须记录（审核 P2-1、P3-2）**：每店结算报表（45 天）的 ZIP 大小和下载步耗时（任务 `finished_at` 和 Celery 日志）；
+   「列请求」返回的条数、有没有下一页（nextCursor）。ZIP 接近 3.5MB 或下载步接近 120 秒：把结算报表回看天数调小
+   （环境变量，全名见 `PRPs/finance-wfs-fees-v1.md` §17，只认 14～45），超限的报表任务会直接记 `WFS_REPORT_TOO_LARGE` 不重试。
 
 ## 4. 补历史（Rocky 书面批一次）
 
@@ -56,6 +59,7 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 | `WFS_REPORT_PII_BLOCKED` | 疑似个人信息（只记列名） | 不存不导、不自动重排；交 Rocky 看报表版式 |
 | `WFS_STORAGE_DAYS_MISMATCH` | 仓储费天数和账期不符 | 不导入、不自动重排；财务核对后人工导入 |
 | `WFS_REPORT_IMPORT_REJECTED` | 导入拒收（原因在 `warnings`） | 照原因处理，和手动导入一样 |
+| `WFS_REPORT_TOO_LARGE` | 报表超过通道体积上限（ZIP 3.5MB） | 直接失败不重试；调小结算报表回看天数，或卖家后台下载后手动导入 |
 | `WFS_REPORT_SUBMIT_EXHAUSTED` | 同一任务下单 3 次都没拿到请求号 | 第二天重排 |
 
 ## 8. 评价加速器（单独开关，默认关）

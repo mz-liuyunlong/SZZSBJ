@@ -5,7 +5,7 @@
    后者单独开关默认关）。幂等：同店同类同范围排过就不再排。上海时间 01:00 以后才排。
 2. 投步骤：挑出到点的任务步（一轮最多 batch_size 步，默认 1；下载一轮最多 1 步；同店一轮一步），
    写 token 和租约、提交，再一步一个投 Celery 任务 wfs_fees.report_step（带时间限制）。
-投 Celery 失败：这一步的 token 留着，租约到期后下一轮按超时处理再投；运行记失败。
+投 Celery 失败：就地还原这一步的 token 和租约，下一轮照常投、不记远端失败；运行记失败。
 暂停（任务中心「启用」关）时执行层直接拒，不排不投。只记稳定错误码和条数，不记金额、凭据。
 """
 
@@ -88,8 +88,10 @@ class WalmartWfsFeeReportsHandler:
                     now,
                     stores,
                     review_accelerator_enabled=self._review_enabled(),
+                    settlement_lookback_days=self._lookback_days(),
                     origin="manual" if run.trigger_type == "manual" else "schedule",
                 )
+            self._beat()
             steps = max(1, min(MAX_STEPS_CAP, config.batch_size or WALMART_WFS_FEE_DEFAULT_STEPS))
             claimed = claim_due(self.session, now, max_steps=steps)
             # token 和租约先落库，再投 Celery（投了但没提交的话，任务进来对不上 token 会白跑）
@@ -105,6 +107,7 @@ class WalmartWfsFeeReportsHandler:
                 dispatch(item)
             except Exception:
                 failed += 1
+                self._release(item)
         run.records_seen = len(planned)
         run.records_written = len(claimed) - failed
         run.finished_at = self._clock()
@@ -126,6 +129,32 @@ class WalmartWfsFeeReportsHandler:
             failed,
         )
         return run.status
+
+    def _release(self, item: object) -> None:
+        """投 Celery 失败（broker 不可用）：就地还原 token 和租约。
+
+        下一轮照常投，不记远端失败（审核 P3-1）。
+        """
+        from app.modules.wfs_fees.report_models import WalmartWfsReportJob
+
+        try:
+            job = self.session.get(WalmartWfsReportJob, getattr(item, "job_id", None))
+            if job is not None and job.dispatch_token == getattr(item, "token", None):
+                job.dispatch_token = None
+                job.dispatched_at = None
+                job.next_action_at = self._clock()
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+
+    def _beat(self) -> None:
+        if self._heartbeat is not None:
+            self._heartbeat()
+
+    def _lookback_days(self) -> int:
+        from app.modules.wfs_fees.report_sync.switches import settlement_lookback_days
+
+        return settlement_lookback_days()
 
     def _review_enabled(self) -> bool:
         if self._review is not None:

@@ -191,4 +191,7 @@ POST /api/finance/wfs-fees/sync             {store_id?, report_key?}（PR 2）
 - 与 §15 的不同：仓储费改按自然月（2026-12 实测沃尔玛按我们要的日期出、11 月整月 250 行全是 30 天）；结算报表每天拉
   「往前 45 天～昨天」；一步一个 Celery 任务各带时间限制；失败阈值 12 次 / 生成 6 小时；入库货件明细另起 WF-3。
 - 环境变量（docs/ 不能写项目前缀，全名记在这里）：评价加速器开关 `SZZSBJ_WFS_REVIEW_ACCELERATOR_ENABLED=1`（默认关），
-  要拉的状态 `SZZSBJ_WFS_REVIEW_ACCELERATOR_STATUSES`（逗号分隔，默认 `ENROLLED`）。报表两类没有环境变量，开关在任务中心。
+  要拉的状态 `SZZSBJ_WFS_REVIEW_ACCELERATOR_STATUSES`（逗号分隔，默认 `ENROLLED`）。报表两类的开关在任务中心；
+  结算报表回看天数 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`（默认 45，只认 14～45，审核 P2-1：报表太大时不改代码缩小）。
+- 假设（审核 P3-2）：复用前「列请求」只取第一页（不传分页参数，通道契约的 query 白名单没核过）；同店同类 30 天内请求一般只有几十个、
+  新请求在前。试跑时记一次列表条数，若出现分页（nextCursor）再加翻页。

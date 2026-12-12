@@ -500,6 +500,54 @@ def test_storage_days_mismatch_is_not_imported(session, settings):
     assert ok.status == "imported"
 
 
+def test_too_large_fails_at_once_without_retrying(session, settings):
+    clock, walmart = Clock(T0), FakeWalmart()
+
+    def too_large(rid):
+        raise RuntimeError("WALMART_GATEWAY_REJECTED:WALMART_RESPONSE_TOO_LARGE")
+
+    walmart.download = too_large
+    job = _job(session, status="submitted", request_id="r", walmart_status="READY")
+    assert _tick(session, _ctx(settings, walmart, clock), clock) == ["failed"]
+    assert job.status == "failed" and job.error_code == "WFS_REPORT_TOO_LARGE"
+    assert job.remote_failures == 0 and "体积上限" in job.warnings[0]["text"]
+
+
+def test_redownload_after_interrupted_import_ends_imported_on_the_same_file(session, settings):
+    """审核 P3-3：导入已提交、收尾前被打断 → 下一轮重下同一份 → 按同一文件收尾为 imported。"""
+    clock, walmart = Clock(T0), FakeWalmart()
+    walmart.download = lambda rid: _Result(200, None, _zip(SETTLEMENT_CSV))
+    ctx = _ctx(settings, walmart, clock)
+    first = _job(session, status="submitted", request_id="r1", walmart_status="READY")
+    assert _tick(session, ctx, clock) == ["imported"]
+    again = _job(
+        session,
+        status="submitted",
+        request_id="r1",
+        walmart_status="READY",
+        period=(date(2026, 10, 3), date(2026, 10, 17)),
+    )
+    assert _tick(session, ctx, clock) == ["imported"]
+    assert again.file_ids == first.file_ids
+    assert session.scalar(select(func.count()).select_from(WalmartWfsFeeFile)) == 1
+
+
+def test_dispatch_failure_releases_the_step_without_counting_a_failure(session):
+    """审核 P3-1：broker 不可用时就地还原，下一轮照常投，不记远端失败。"""
+    from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+        WalmartWfsFeeReportsHandler,
+    )
+
+    job = _job(session)
+    (item,) = steps.claim_due(session, T0)
+    session.commit()
+    WalmartWfsFeeReportsHandler(session, clock=lambda: T0)._release(item)
+    assert job.dispatch_token is None and job.dispatched_at is None
+    assert job.next_action_at == T0 and job.remote_failures == 0
+    (again,) = steps.claim_due(session, T0)
+    assert again.job_id == job.id and job.remote_failures == 0
+
+
 def test_import_error_retries_then_fails_after_twelve(session, settings):
     clock, walmart = Clock(T0), FakeWalmart()
     walmart.download = lambda rid: _Result(200, None, b"PK-not-a-zip")

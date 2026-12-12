@@ -26,6 +26,10 @@ class RemoteFailure(RuntimeError):  # noqa: N818 - 业务信号：远端没跑�
     """通道不可用、网关拒绝、非 2xx 等。"""
 
 
+class TooLarge(RemoteFailure):  # noqa: N818 - 业务信号：报表超过通道体积上限，重试没用
+    """云函数 / 通道报「…_TOO_LARGE」（ZIP 上限 3.5MB）。审核 P2-1：直接失败，不重试 12 次。"""
+
+
 def path_allowed(method: str, path: str) -> bool:
     if method == "GET" and path in (REQUESTS_PATH, DOWNLOAD_PATH):
         return True
@@ -65,7 +69,10 @@ def call(
     except passthrough:
         raise
     except Exception as exc:  # 网关拒绝：str(exc) 是稳定错误码（GatewayRejected），只取码
-        code = str(exc).split(":", 1)[0][:48] or type(exc).__name__
+        text = str(exc)
+        if "TOO_LARGE" in text:
+            raise TooLarge("WFS_REPORT_TOO_LARGE") from None
+        code = text.split(":", 1)[0][:48] or type(exc).__name__
         raise RemoteFailure(f"WFS_REPORT_REMOTE_{code}") from None
     status = getattr(result, "status_code", None)
     if status == 429:
