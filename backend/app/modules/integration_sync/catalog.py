@@ -43,6 +43,19 @@ from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
 
+# PMC 同步定时（UTC，北京时间 11:xx / 23:xx 和 12:xx / 00:xx，每天 2 次）：8 个接口错开 5 分钟，
+# 避开其他领星同步每小时占用的 :05 / :15 / :25 / :45（Rocky 2026-12-12：先低频）。
+PMC_SYNC_SCHEDULE_CRONS: dict[str, str] = {
+    "domesticWarehouseList": "30 3,15 * * *",
+    "domesticInventoryDetails": "35 3,15 * * *",
+    "domesticBatchDetailList": "40 3,15 * * *",
+    "domesticWarehouseStatement": "50 3,15 * * *",
+    "domesticBatchStatementList": "55 3,15 * * *",
+    "purchasePlanList": "30 4,16 * * *",
+    "purchaseOrderList": "35 4,16 * * *",
+    "purchaseReceiptOrderList": "40 4,16 * * *",
+}
+
 BootstrapStatus = Literal["created", "updated", "unchanged"]
 
 
@@ -875,6 +888,47 @@ class IntegrationCatalogService:
             config.next_run_at = config.next_run_at or next_cron_instant(
                 config.schedule_cron, datetime.now(UTC)
             )
+        self.session.commit()
+        return True
+
+    def enable_pmc_sync(self, source_account_ref: str, *, schedule: bool = False) -> bool:
+        """打开 PMC 国内仓（5 个）和采购（3 个）领星同步（只读接口）。
+
+        schedule=False（默认）只开手动：任务中心的「手动运行 / 补数」可用，定时不开；先各手动跑
+        一次当作受控探测。探测通过后再用 schedule=True 打开每天 2 次的定时。
+        第一次打开定时时用 ``PMC_SYNC_SCHEDULE_CRONS``（错开，避开其他领星同步的整点分钟）；
+        定时已经开着的接口保留任务中心里现有的 cron。全有或全无：缺任何一个接口 / 配置都不改。
+        """
+        from app.modules.integration_sync.scheduler import next_cron_instant
+
+        source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
+        for spec in (*PMC_DOMESTIC_SYNC_INTERFACE_SPECS, *PMC_PURCHASE_SYNC_INTERFACE_SPECS):
+            interface = self.session.scalars(
+                select(IntegrationInterface).where(
+                    IntegrationInterface.provider == "lingxing",
+                    IntegrationInterface.interface_key == spec.interface_key,
+                )
+            ).one_or_none()
+            if interface is None or interface.handler_key != spec.handler_key:
+                self.session.rollback()
+                return False
+            config = self.session.scalars(
+                select(IntegrationSyncConfig).where(
+                    IntegrationSyncConfig.interface_id == interface.id,
+                    IntegrationSyncConfig.source_account_ref == source_account_ref,
+                )
+            ).one_or_none()
+            if config is None:
+                self.session.rollback()
+                return False
+            interface.outbound_enabled = True
+            config.is_enabled = True
+            if not schedule or config.schedule_enabled:
+                continue
+            config.schedule_enabled = True
+            config.schedule_cron = PMC_SYNC_SCHEDULE_CRONS[spec.interface_key]
+            config.schedule_timezone = "UTC"
+            config.next_run_at = next_cron_instant(config.schedule_cron, datetime.now(UTC))
         self.session.commit()
         return True
 
