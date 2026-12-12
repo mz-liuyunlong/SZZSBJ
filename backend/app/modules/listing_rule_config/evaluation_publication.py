@@ -98,7 +98,13 @@ def build_plan(result: EvaluationResult) -> PublicationPlan:
             return PublicationPlan(target, change, grade.grade, "publish", grade.reason)
     if old_grade is not None and old_grade not in allowed:
         return PublicationPlan(target, change, None, "clear", "INCOMPATIBLE_PREVIOUS_GRADE")
-    return PublicationPlan(target, change, old_grade, "keep", "GRADE_PENDING_OR_STAGE_MISMATCH")
+    if not grade_matches:
+        reason = "GRADE_STAGE_MISMATCH"
+    elif grade.action == "pending":
+        reason = grade.reason
+    else:
+        reason = "GRADE_NOT_PUBLISHABLE_FOR_STAGE"
+    return PublicationPlan(target, change, old_grade, "keep", reason)
 
 
 def evidence_digest(result: EvaluationResult, *, identity: tuple[str, str, str, str | None]) -> str:
