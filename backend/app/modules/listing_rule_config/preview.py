@@ -378,6 +378,8 @@ class ListingEvaluationPreviewService:
             missing.append(decision.reason)
         if grade.action == "pending":
             missing.append(grade.reason)
+        if plan.grade_action == "keep" and plan.reason != "NON_RATED_STAGE":
+            missing.append(plan.reason)
         if grade.action == "clear":
             missing.append("LIFECYCLE_EXCLUDED_FROM_GRADING")
         if cutoff != cycle.cutoff_date_la:
