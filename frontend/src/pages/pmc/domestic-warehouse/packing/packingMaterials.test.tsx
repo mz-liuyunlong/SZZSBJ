@@ -92,3 +92,43 @@ test("bags per box follows units per box and cannot be typed", async () => {
   await vi.waitFor(() => expect(screen.getByLabelText("第1行每箱袋数")).toHaveValue("150"));
   expect(screen.getByText(/本单包材费预估：¥24\.25/)).toBeInTheDocument(); // 5.5 + 0.125 × 150 = 24.25
 });
+
+function OriginalBoxHarness({ carton }: { carton: PackingWarehouseRow["lingxing_carton"] }) {
+  const [form] = Form.useForm();
+  const row = { approved_quantity: 50, box_set: null, lingxing_carton: carton } as unknown as PackingWarehouseRow;
+  return <Form form={form} initialValues={{ lines: [{ boxes: 1, bags_per_box: 0, units_per_box: 50 }] }}>
+    <PackingWarehouseBoxForm row={row} form={form} scope="u" hideReason /></Form>;
+}
+
+test("choosing 原箱 fills the empty fields from the Lingxing carton spec and keeps what is typed", async () => {
+  vi.mocked(backendRequest).mockResolvedValue({ data: data(false) } as never);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <OriginalBoxHarness carton={{ length_cm: "51.0000", width_cm: "36.0000", height_cm: "35.0000", units_per_box: 40, gross_weight_kg: "11.9000" }} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("原箱"));
+  expect(await screen.findByDisplayValue("51.0000")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("36.0000")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("35.0000")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("11.9000")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("50")).toBeInTheDocument(); // units per box already filled: not replaced by 40
+  expect(screen.getByText(/领星外箱规格：51×36×35 cm，每箱 40 件，毛重 11\.9 kg/)).toBeInTheDocument();
+});
+
+test("without a Lingxing carton spec 原箱 asks for manual entry", async () => {
+  vi.mocked(backendRequest).mockResolvedValue({ data: data(false) } as never);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <OriginalBoxHarness carton={null} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("原箱"));
+  expect(await screen.findByText(/领星产品管理里没有这个 SKU 的外箱规格，请手填/)).toBeInTheDocument();
+  expect(screen.queryByDisplayValue("51.0000")).not.toBeInTheDocument();
+});
+
+test("out-of-range or zero Lingxing values are shown as — and not filled in (#434 review P2-1)", async () => {
+  vi.mocked(backendRequest).mockResolvedValue({ data: data(false) } as never);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <OriginalBoxHarness carton={{ length_cm: "0.0000", width_cm: "36.0000", height_cm: "500", units_per_box: 40, gross_weight_kg: "0" }} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("原箱"));
+  expect(await screen.findByDisplayValue("36.0000")).toBeInTheDocument();
+  expect(screen.queryByDisplayValue("0.0000")).not.toBeInTheDocument();
+  expect(screen.queryByDisplayValue("500.0000")).not.toBeInTheDocument();
+  expect(screen.getByText(/领星外箱规格：—×36×— cm，每箱 40 件，毛重 — kg/)).toBeInTheDocument();
+});
