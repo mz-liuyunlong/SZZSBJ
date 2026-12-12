@@ -12,9 +12,10 @@ Rocky 2026-12-12 决定开启。涉及 8 个领星只读同步：国内仓 5 个
 1. **发版**：包含本 PR（`scripts/enable_pmc_sync.py`、`IntegrationCatalogService.enable_pmc_sync`）。
 2. **只开手动**：在生产后端环境下运行
    `PMC_SYNC_ENABLE_AUTHORIZED=true PMC_SOURCE_ACCOUNT_REF=primary uv run python scripts/enable_pmc_sync.py`
-   期望输出 `interfaces=8`、`outbound_enabled=true`、`is_enabled=true`、`schedule_enabled=unchanged`。脚本本身不调领星。
+   期望输出 `interfaces=8`、`outbound_enabled=true`、`is_enabled=true`、`schedule_off=8`。这一步**强制关掉这 8 个的定时**（以前填过的定时也关），打开接口后不会有任何自动运行，只能手动 / 补数（刘云龙 #431 终审 P1）。脚本本身不调领星。
 3. **受控探测（任务中心手动运行，逐个、等上一个跑完再点下一个）**：
    - 国内仓：仓库列表 → 库存明细 → 批次明细 → 出入库流水（这两个都成功后入库看板会自动发布新版本）→ 批次流水。
+   - 出入库流水默认只拉最近 30 天。停掉期间更早的那段（2026-10-23 至今天往前 30 天）如果要留记录，由 Rocky 决定后，对「出入库流水」点一次「补数」选这段日期（补数只进原始数据、不发布看板），再点一次手动运行触发发布。
    - 采购：采购计划 / 采购单 / 收货单先各点一次「补数」，时间范围 2026-10-26 至当天（单次最多 90 天），补上停掉期间的变化；之后的手动或定时运行默认只拉最近 7 天有变化的单据。
    - 每个都要看到「成功」；入库看板最新发布时间变成当天。
 4. **开定时（每天 2 次）**：探测都成功后，再加 `PMC_SYNC_SCHEDULE_AUTHORIZED=true` 重跑第 2 步的命令。期望 `schedule_enabled=true`。定时（UTC，错开 5 分钟，避开其他领星同步占用的 :05 / :15 / :25 / :45）：
@@ -30,7 +31,11 @@ Rocky 2026-12-12 决定开启。涉及 8 个领星只读同步：国内仓 5 个
    | 采购单 purchaseOrderList | 35 4,16 * * * | 12:35、00:35 |
    | 收货单 purchaseReceiptOrderList | 40 4,16 * * * | 12:40、00:40 |
 
-   已经在任务中心手动开了定时的接口保留现有 cron。以后要改频率直接在任务中心改。
+   期望输出 `scheduled_now=8 kept=0`（第 2、3 步之间如有人在任务中心手动开了某个定时，那个保留，计入 kept）。以后要改频率直接在任务中心改。
+
+## 重跑登记脚本
+
+`bootstrap_pmc_domestic_governance.py` / `bootstrap_pmc_purchase_governance.py` 重跑只修目录字段（接口路径、handler、保留策略），**不会**把已打开的开关、定时改回关闭（刘云龙 #431 终审 P2，有回归测试）。
 
 ## 回退
 

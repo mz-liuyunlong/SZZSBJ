@@ -2,7 +2,8 @@
 
 两步，各要负责人（Rocky）书面授权：
 1. 只开手动（默认）：PMC_SYNC_ENABLE_AUTHORIZED=true
-   → 任务中心这 8 个同步的「手动运行 / 补数」可用，定时不开；先各手动跑一次当作受控探测。
+   → 任务中心这 8 个同步的「手动运行 / 补数」可用；这 8 个的定时被强制关掉，不会自动运行；
+     先各手动跑一次当作受控探测。
 2. 开定时（每天 2 次）：再加 PMC_SYNC_SCHEDULE_AUTHORIZED=true 重跑本脚本 → 之后自动调领星（只读）。
 账号：PMC_SOURCE_ACCOUNT_REF（生产为 primary）。只改这 8 个接口的开关，不动其他同步。
 """
@@ -41,19 +42,22 @@ def main() -> int:
     schedule = os.getenv(SCHEDULE_ENV, "").casefold() == "true"
     try:
         with get_session_factory()() as session:
-            enabled = IntegrationCatalogService(session).enable_pmc_sync(
+            counts = IntegrationCatalogService(session).enable_pmc_sync(
                 source_account_ref, schedule=schedule
             )
     except Exception:
         print("PMC_SYNC_ENABLE_FAILED")
         return 1
-    if not enabled:
+    if counts is None:
         print("PMC_SYNC_GOVERNANCE_NOT_BOOTSTRAPPED")
         return 1
-    print("interfaces=8")
+    print(f"interfaces={counts['interfaces']}")
     print("outbound_enabled=true")
     print("is_enabled=true")
-    print(f"schedule_enabled={'true' if schedule else 'unchanged'}")
+    if schedule:
+        print(f"scheduled_now={counts['scheduled_now']} kept={counts['kept']}")
+    else:
+        print(f"schedule_off={counts['schedule_off']} (manual only, no automatic runs)")
     return 0
 
 
