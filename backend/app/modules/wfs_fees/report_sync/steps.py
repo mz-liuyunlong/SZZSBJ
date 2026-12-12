@@ -496,6 +496,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         _finish(job, "failed", now, "WFS_REPORT_SUBMIT_EXHAUSTED")
         return "failed"
     # 3. 下单前先把 last_post_at 写进库（被杀也算下过，一小时内不会再下）
+    previous_post, previous_attempts = job.last_post_at, job.submit_attempts
     job.last_post_at = now
     job.submit_attempts += 1
     job.updated_at = now
@@ -508,6 +509,13 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             params={"reportType": job.report_type, "reportVersion": "v1"},
             body=_range_body(job),
         )
+    except (wm.NotReady, wm.NotSent):
+        # 确定没发出（交出请求之前就失败，或子服务器脚本联网前拒绝）：把下单标记还原，
+        # 否则要白等一小时才能再下单；也不记 SUBMIT_UNKNOWN（导师回复 33）
+        job.last_post_at = previous_post
+        job.submit_attempts = previous_attempts
+        session.commit()
+        raise
     except wm.RateLimited:
         job.next_action_at = ctx.now() + RATE_WAIT
         job.error_code = "WFS_REPORT_RATE_LIMITED"

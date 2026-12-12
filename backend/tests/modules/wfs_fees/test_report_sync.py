@@ -268,6 +268,15 @@ def test_call_maps_route_and_walmart_errors_to_report_codes():
             wm.call(_raises(code), "HK2612", "report_request_create")
     with pytest.raises(wm.TooLarge, match="WFS_REPORT_TOO_LARGE"):
         wm.call(_raises("WFS_EXEC_DOWNLOAD_TOO_LARGE"), "HK2612", "report_download")
+    # 其他「一定没发出」的码（脚本联网前拒绝、操作不允许）→ NotSent，不是结果不明
+    not_sent = (
+        "WFS_EXEC_BODY_DENIED",
+        "WFS_STORE_SERVER_OPERATION_DENIED",
+        "WFS_EXEC_INPUT_TOO_LARGE",
+    )
+    for code in not_sent:
+        with pytest.raises(wm.NotSent):
+            wm.call(_raises(code), "HK2612", "report_request_create")
     with pytest.raises(wm.RemoteFailure) as caught:
         wm.call(_raises("WFS_EXEC_DOWNLOAD_HOST_DENIED"), "HK2612", "report_download")
     assert str(caught.value) == "WFS_REPORT_EXEC_DOWNLOAD_HOST_DENIED"

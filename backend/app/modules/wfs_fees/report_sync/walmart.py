@@ -9,6 +9,8 @@
 - ``NotReady``：线路没就绪（没配子服务器、SSH 不通、脚本版本不对、取不到 Token），一定没发出；
   任务留在原状态、不计入 12 次失败（导师回复 28）。
 - ``TooLarge``：报表超过体积上限，直接失败、不重试（审核 P2-1）。
+- ``NotSent``：其他「一定没发出」的码（公共层 ``NOT_SENT_CODES`` 里线路就绪以外的：
+  操作不允许、脚本联网前拒绝），计一次失败；下单时把下单标记还原（导师回复 33）。
 - ``OutcomeUnknown``：请求已交给子服务器、没拿到可信答复；下单按结果不明处理（下一轮先列请求找它）。
 - ``RateLimited``：429，只顺延。
 - ``RemoteFailure``：其余，计一次远端失败。
@@ -20,7 +22,11 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
-from app.integrations.walmart.store_server.transport import READINESS_REASONS, REPORT_OPERATIONS
+from app.integrations.walmart.store_server.transport import (
+    NOT_SENT_CODES,
+    READINESS_REASONS,
+    REPORT_OPERATIONS,
+)
 
 REQUEST_ID_RE: Final = re.compile(r"[A-Za-z0-9-]{1,128}")
 _CODE: Final = re.compile(r"[A-Z0-9_]{4,64}")
@@ -59,6 +65,13 @@ class TooLarge(RemoteFailure):  # noqa: N818 - 业务信号：报表超过体积
 
 class OutcomeUnknown(RemoteFailure):  # noqa: N818 - 业务信号：请求可能已发出
     """请求已交给子服务器，没拿到可信答复。"""
+
+
+class NotSent(RemoteFailure):  # noqa: N818 - 业务信号：一定没发出，但不是线路问题
+    """操作不允许、子服务器脚本联网前拒绝（``sent=false``）：一定没发出。
+
+    计一次失败（多半是代码和脚本版本不一致）。
+    """
 
 
 class NotReady(RuntimeError):  # noqa: N818 - 业务信号：线路没就绪，一定没发出
@@ -102,10 +115,13 @@ def call(
     except Exception as exc:  # 网关 / 线路：只取稳定码（GatewayError.code）
         code = getattr(exc, "code", None) or str(exc)
         code = code if isinstance(code, str) and _CODE.fullmatch(code) else type(exc).__name__
-        if code == "WFS_EXEC_DOWNLOAD_TOO_LARGE" or code.endswith("_TOO_LARGE"):
-            raise TooLarge("WFS_REPORT_TOO_LARGE") from None
+        # 先认「一定没发出」（含脚本联网前拒绝的 WFS_EXEC_INPUT_TOO_LARGE），再认体积超限
         if code in NOT_READY_CODES:
             raise NotReady(report_code(code)) from None
+        if code in NOT_SENT_CODES:
+            raise NotSent(report_code(code)) from None
+        if code.endswith("_TOO_LARGE"):
+            raise TooLarge("WFS_REPORT_TOO_LARGE") from None
         if code in UNKNOWN_CODES:
             raise OutcomeUnknown(report_code(code)) from None
         raise RemoteFailure(report_code(code)) from None

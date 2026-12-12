@@ -725,6 +725,42 @@ def test_unknown_submit_outcome_lists_first_and_does_not_reorder_within_an_hour(
     assert job.request_id == "r-late" and walmart.count("report_request_create") == 1
 
 
+@pytest.mark.parametrize(
+    ("code", "outcome", "failures"),
+    [
+        ("WFS_STORE_TOKEN_UNAVAILABLE", "not_ready", 0),  # 线路没就绪：不计失败
+        ("WFS_STORE_SERVER_SSH_FAILED", "not_ready", 0),
+        ("WFS_EXEC_BODY_DENIED", "remote_failure", 1),  # 脚本联网前拒绝：计失败
+    ],
+)
+def test_submit_not_sent_restores_the_post_mark_and_is_not_unknown(
+    session, settings, code, outcome, failures
+):
+    """导师回复 33：列请求成功、下单这一步才「一定没发出」。
+
+    → 还原 last_post_at、不记 SUBMIT_UNKNOWN；只有交出后没可信答复才走 SUBMIT_UNKNOWN。
+    """
+    clock, walmart = Clock(T0), FakeWalmart()
+
+    def not_sent(body):
+        raise Coded(code)
+
+    walmart.post = not_sent
+    ctx = _ctx(settings, walmart, clock)
+    job = _job(session)
+    assert _tick(session, ctx, clock) == [outcome]
+    assert walmart.count("report_requests_list") == 1
+    assert walmart.count("report_request_create") == 1
+    assert job.status == "queued" and job.remote_failures == failures
+    assert job.walmart_status != steps.SUBMIT_UNKNOWN
+    assert job.last_post_at is None and job.submit_attempts == 0
+    # 线路恢复：下一轮马上下单，不用白等一小时
+    walmart.post = lambda body: _Result(200, {"requestId": "r-ok", "requestStatus": "RECEIVED"})
+    clock.now = job.next_action_at
+    assert _tick(session, ctx, clock) == ["submitted"]
+    assert job.request_id == "r-ok" and job.last_post_at == clock.now
+
+
 def test_claim_only_takes_stores_that_may_run(session):
     _job(session, store=A)
     other = _job(session, STORAGE, store=B)
