@@ -25,7 +25,7 @@
 
 ## 复用已有的子服务器线路（刘云龙 2026-12-12）
 
-- SSH 别名、私钥、known_hosts：直接用主服务器 root 已配好的 `wmt-<店>`（`~/.ssh/config`，私钥 `szzsbj_walmart_remote`），不另配。2026-12-12 只读核查：生产没有设置旧采集管线的 `SZZSBJ_WALMART_REMOTE_ROUTES`，`/opt/szzsbj/walmart/` 下也没有旧采集脚本；root→`wmt-hk2612` 可用，另外 7 家目前 host key 校验不过。
+- SSH 别名、私钥、known_hosts：直接用主服务器 root 已配好的 `wmt-<店>`（`~/.ssh/config` 里的别名和私钥），不另配。2026-12-12 只读核查：生产没有设置旧采集管线的 `*_WALMART_REMOTE_ROUTES`，子服务器上也没有旧采集脚本（`remote_dispatch` 要求的 run_worker.py）；root→`wmt-hk2612` 可用，另外 7 家目前 host key 校验不过。
 - SSH 写法与已有下发 `legacy_execution._ssh` 一致：`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -- <别名> '<build_ssh_command 拼好的远端命令>'`，有测试逐项比对。不直接调用 `legacy_execution._ssh`，因为它把输出截到 16KB，装不下建货件答复和箱唛 PDF。
 - 同日在 HK2612 上用两种写法核对执行脚本指纹，都返回 0、指纹一致（9080d912…）。
 
