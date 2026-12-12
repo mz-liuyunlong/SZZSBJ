@@ -1,4 +1,8 @@
-"""WFS 费用报表同步（PR 2）：报表任务 + 入库货件明细。"""
+"""WFS 费用报表同步：报表任务 + 入库货件明细。
+
+PR 2（0091）建表；自动拉取 v2（WF-1，0119）改走 call_walmart，
+任务表加评价加速器一类和防重复投递的列。
+"""
 
 from __future__ import annotations
 
@@ -24,7 +28,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 
+# 沃尔玛报表接口的两类 + 评价加速器每周快照（不是报表，同一套任务表和扫描，单独开关、默认关）
+REVIEW_ACCELERATOR = "REVIEW_ACCELERATOR"
 REPORT_TYPES = ("SETTLEMENT", "WFS_STORAGE_FEE")
+JOB_TYPES = (*REPORT_TYPES, REVIEW_ACCELERATOR)
 ACTIVE_STATUSES = ("queued", "submitted")
 DONE_STATUSES = ("imported", "empty", "failed", "pii_blocked")
 
@@ -35,7 +42,8 @@ class WalmartWfsReportJob(Base):
     __tablename__ = "ops_walmart_wfs_report_jobs"
     __table_args__ = (
         CheckConstraint(
-            "report_type IN ('SETTLEMENT','WFS_STORAGE_FEE')", name="report_type_whitelist"
+            "report_type IN ('SETTLEMENT','WFS_STORAGE_FEE','REVIEW_ACCELERATOR')",
+            name="report_type_whitelist",
         ),
         CheckConstraint("origin IN ('schedule','manual')", name="origin"),
         CheckConstraint(
@@ -83,6 +91,15 @@ class WalmartWfsReportJob(Base):
     # 最近一次真向沃尔玛下单（submitted / submit_failed），每店每类每小时最多 1 次就看它
     last_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 0119：沃尔玛那边最近一次看到的请求状态（RECEIVED / INPROGRESS / READY / ERROR）
+    walmart_status: Mapped[str | None] = mapped_column(String(32))
+    # 0119：解析警告等文字（不含金额），给页面和观察用
+    warnings: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # 0119：防重复投递。投一步时写新 token；Celery 任务锁行后 token 对不上就退出，不调沃尔玛
+    dispatch_token: Mapped[UUID | None] = mapped_column()
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

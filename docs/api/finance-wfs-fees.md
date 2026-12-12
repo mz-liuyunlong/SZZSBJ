@@ -54,7 +54,29 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 `backend/scripts/load_wfs_fee_history.py`（上线后按票据在服务器执行，数据不进仓库）：旧系统 `fact_wfs_storage_fee` / `fact_inbound_freight_alloc` 只读导出 → 合成报表导入；已拉的结算报表原始 CSV 直接导入。
 
+## 自动拉取（WF-1，2026-12-12，迁移 0119）
+
+走 V4 通用通道 `call_walmart`（不经店铺服务器）。运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`。
+
+- **任务中心**：`walmart` / `walmartWfsFeeReports`，每 5 分钟一次；只排期、挑步骤投 Celery，不调沃尔玛。
+  开关 = 任务中心这条的「启用 / 定时」，登记后全关。手动运行 = 任务中心「立即同步」（页面按钮在 WF-2）。
+- **排期**（上海 01:00 以后，幂等）：结算报表每店每天一单，日期「今天往前 45 天～昨天」；仓储费每月 3 日起要上个自然月，
+  导入成功（含空报告）就不再下单，失败的第二天再排一次，个人信息拦下或天数不符的要人看、不自动重排；
+  评价加速器每周一次，单独开关 `…_WFS_REVIEW_ACCELERATOR_ENABLED`（全名见 `PRPs/finance-wfs-fees-v1.md` §17），默认关。
+- **一步一个 Celery 任务** `wfs_fees.report_step`：
+  - 下单前先列沃尔玛上 30 天内同类同范围的请求，有就复用请求号、不下新单；同店同类一小时一单，下单前先记 `last_post_at`。
+  - 查状态：提交后前 30 分钟每 5 分钟、之后每 15 分钟；6 小时没生成记失败；沃尔玛 ERROR 直接失败。
+  - 下载后：个人信息检查（只记列名，`pii_blocked`）→ 仓储费核「Days in report period」= 账期天数（不等不导入，`WFS_STORAGE_DAYS_MISMATCH`）
+    → 调现有导入 `upload(origin="sync", store_id, period, sync_run_id=任务 id)`。导入规则、顶掉汇总行、核对都不变。
+  - 429 只顺延；远端没跑成 / 超时连续 12 次失败；导入出错连续 12 次失败。
+- **防重复投递**：投一步写新 `dispatch_token` 并把 `next_action_at` 推到「时间上限 + 120 秒」；任务锁行核对 token，用掉再干活，对不上不调沃尔玛。
+- **原件存档**：结算报表一律存（配送费行不入表，算新卖家补贴基数要从原件读）；仓储费 / 空报表导完没有新行就不另存，
+  文件行记 `archive_skipped = true`、`storage_path` 为空。手动上传不变。
+- **解析警告**：三种已知说明（配送费不入表、仓储费汇总行没日期、店铺周汇总记公司）记在任务 `warnings`、`known = true`，不当失败。
+
 ## 同步（已移除，2026-11-24）
+
+> 2026-12-12 起由上面的「自动拉取」取代；下面是 PR 2 旧通道的记录。
 
 PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH」通道，该通道已废弃（Mac 密钥删除、唯一通道改为云函数 GET JSON，不能下载报表文件），线上从未跑通。随结算利润 v3 PR-0 移除：`/sync/status`、`/sync` 接口与页面「同步」按钮、任务中心登记 `walmart` / `walmartWfsFeeReports` 与其 handler、远端执行器 / 运行器、登记脚本。
 保留：0091 的表（`ops_walmart_wfs_report_jobs`、`fact_walmart_wfs_inbound_items`，不删不改）、ZIP 解析与导入服务层（页面导入继续用）；入库货件明细与按货件分摊代码标「不启用」。权限键 `action:finance:wfs-fees:sync` 保留登记、无接口使用。

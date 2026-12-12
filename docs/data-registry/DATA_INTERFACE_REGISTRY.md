@@ -1,5 +1,17 @@
 # Data Interface Registry
 
+## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
+
+运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| 任务中心 `walmart` / `walmartWfsFeeReports`（handler `walmart.wfs_fee_reports.v2`，家族 `walmart_wfs_fee`，运行上限 10 分钟） | 每 5 分钟：排期（每店结算报表「今天往前 45 天～昨天」、每月 3 日起上个自然月仓储费）+ 挑出到点的步骤投 Celery；本身不调沃尔玛；登记脚本 `scripts/bootstrap_walmart_wfs_fee_governance.py`，接口可用、配置关、定时关 | candidate |
+| Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走 `call_walmart`，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
+| `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |
+| `raw_walmart_wfs_fee_files`（0119） | `storage_path` 可空 + `archive_skipped` / `archive_skip_reason`（约束：跳过 ⇔ 没路径）；自动拉取的仓储费 / 空报表无新行不另存原件，结算报表一律存 | candidate |
+| `ods_walmart_review_accelerator_snapshots`（0119） | 加 `date_range`（7DAYS / 30DAYS）；评价加速器每周快照单独开关、默认关，通道请求体约定放开后再开 | candidate |
+
 ## 2026-12-08 WFS settlement V2 (PR #410, candidate)
 
 `wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped API pagination remains mandatory. Valid V2 order facts are persisted independently of unmatched, ambiguous, credited or unresolved Listing orders. Existing `gov_integration_sync_anomalies` records order-level reviews; immutable `gov_integration_sync_run_events` isolation evidence protects partial snapshots and excludes affected MSKUs from detection. Exact-window retries re-collect the provider data; snapshots and case uniqueness prevent repeat accumulation. No DDL or new API. See `docs/delivery/wfs-settlement-v2-20261208.md`. V2 production validation (2026-12-10): nonzero delivery charges with unverified fulfilment are isolated by order/MSKU when identity and transaction type are valid; HTTP 200 provider code 500 shares the three-attempt page retry budget. Daily Sales accepts Walmart platform codes `10008` and `walmart` with exact account/store/item/MSKU identity. PR #417: reuse the current Product Management base fee; compare each V2 order against its applicable USD 1 retail-price surcharge (standard items under USD 10 only). Read the exact sale-row lineage and dynamic Product Price mapping (commonProductAmount/salesAmount or explicitly configured Walmart product amount); actual production field coverage must be verified. Missing price is unresolved, not zero. Verified fresh positive order evidence allows case creation independent of lifetime sales coverage; incomplete/mixed samples use actual sample excess rather than lifetime extrapolation. Normal evidence is append-only and excluded from the historical case's positive evidence display; existing workflows and claim amounts remain unchanged. The read-only review module reports prior cases by selected run/window without changing cases. Runtime activation remains explicitly controlled; scheduled execution is not enabled by this change.

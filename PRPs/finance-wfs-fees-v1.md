@@ -182,3 +182,13 @@ POST /api/finance/wfs-fees/sync             {store_id?, report_key?}（PR 2）
 - 移除 PR 2 的接口拉取（SSH 通道已废弃，线上从未跑通）：`/sync` 两个接口、页面「同步」按钮、任务中心登记与 handler、`wfs_report_engine.py` / `wfs_report_runner.py` / `sync_jobs.py` / `sync_api.py`、登记脚本；0091 的表保留；入库货件明细与按货件分摊代码标不启用。
 - 结算报表仓储费 / 入库运费店铺周汇总行入表记公司（只用于现金核对）；同店同期按商品报表导入后顶掉汇总行（`extra.superseded_by_file`）；核对剔除配送费；线上 16 个历史结算 CSV 按票据重导补行。
 - 评价加速器清单走云函数 POST（PR-SCF，#358），与本 PRP 无关。
+
+## 17. 自动拉取 v2（WF-1，2026-12-12，迁移 0119）
+
+- 通道换成 V4 通用通道 `call_walmart`（PR 2 的 SSH 通道已在 PR-0 移除）；表沿用 0091。
+- 方案（本地草稿）：`features/finance/context/prp-wfs-fee-report-sync-draft-20261212.md`；接口与规则：`docs/api/finance-wfs-fees.md`「自动拉取」；
+  上线：`docs/runbooks/finance-wfs-fee-report-sync.md`。
+- 与 §15 的不同：仓储费改按自然月（2026-12 实测沃尔玛按我们要的日期出、11 月整月 250 行全是 30 天）；结算报表每天拉
+  「往前 45 天～昨天」；一步一个 Celery 任务各带时间限制；失败阈值 12 次 / 生成 6 小时；入库货件明细另起 WF-3。
+- 环境变量（docs/ 不能写项目前缀，全名记在这里）：评价加速器开关 `SZZSBJ_WFS_REVIEW_ACCELERATOR_ENABLED=1`（默认关），
+  要拉的状态 `SZZSBJ_WFS_REVIEW_ACCELERATOR_STATUSES`（逗号分隔，默认 `ENROLLED`）。报表两类没有环境变量，开关在任务中心。

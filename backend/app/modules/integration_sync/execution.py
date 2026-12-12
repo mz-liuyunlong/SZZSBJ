@@ -84,6 +84,9 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_v2_sync impor
     LingxingWfsSettlementV2SyncHandler,
 )
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
+from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+    WalmartWfsFeeReportsHandler,
+)
 from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
     IntegrationSyncLock,
@@ -96,6 +99,10 @@ from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
     WALMART_SEM_SYNC_SPEC,
+)
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SYNC_SPEC,
 )
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
@@ -229,6 +236,34 @@ class SyncRunExecutionService:
         if is_walmart_sem and not interface.outbound_enabled:
             self._fail(run, "SYNC_INTERFACE_DISABLED")
             return
+        # 财务 · WFS 费用报表自动拉取（WF-1）：只排期、投步骤，几秒结束；调沃尔玛的是
+        # wfs_fees.report_step 这个 Celery 任务（每步独立时间限制）
+        is_walmart_wfs_fee = (
+            family == "walmart_wfs_fee"
+            and run.provider == WALMART_WFS_FEE_PROVIDER
+            and run.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+            and interface.handler_key == WalmartWfsFeeReportsHandler.handler_key
+        )
+        if is_walmart_wfs_fee:
+            if not interface.outbound_enabled:
+                self._fail(run, "SYNC_INTERFACE_DISABLED")
+                return
+            if run.trigger_type not in {"manual", "schedule", "retry"}:
+                self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
+                return
+            if run.config_id is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            config = self.repository.get_config(
+                run.config_id,
+                frozenset({run.source_account_ref}),
+            )
+            if config is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            if not config.is_enabled:
+                self._fail(run, "SYNC_CONFIG_DISABLED")
+                return
 
         # PMC · WFS「WFS 创建结果拉取」：确认创建后发 Walmart、每 3 分钟回查（不补数据）
         from app.modules.pmc_wfs.creation_task import (
@@ -479,6 +514,13 @@ class SyncRunExecutionService:
                 from app.modules.pmc_wfs.creation_task import WfsCreationResultPollHandler
 
                 WfsCreationResultPollHandler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
+                ).execute(run, interface)
+                return
+
+            if is_walmart_wfs_fee:
+                WalmartWfsFeeReportsHandler(
                     self.session,
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
                 ).execute(run, interface)

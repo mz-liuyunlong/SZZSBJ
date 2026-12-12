@@ -1,0 +1,172 @@
+"""任务中心处理器：沃尔玛 WFS 费用报表自动拉取（WF-1，2026-12-12）。
+
+一次运行（定时每 5 分钟 / 手动 / 重试）只做两件事，不调沃尔玛、几秒结束：
+1. 排期：给每家店写今天该有的任务行（结算报表 45 天窗口、上个月仓储费、评价加速器每周——
+   后者单独开关默认关）。幂等：同店同类同范围排过就不再排。上海时间 01:00 以后才排。
+2. 投步骤：挑出到点的任务步（一轮最多 batch_size 步，默认 1；下载一轮最多 1 步；同店一轮一步），
+   写 token 和租约、提交，再一步一个投 Celery 任务 wfs_fees.report_step（带时间限制）。
+投 Celery 失败：这一步的 token 留着，租约到期后下一轮按超时处理再投；运行记失败。
+暂停（任务中心「启用」关）时执行层直接拒，不排不投。只记稳定错误码和条数，不记金额、凭据。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Final
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
+
+from app.modules.integration_sync.models import IntegrationInterface, IntegrationSyncRun
+from app.modules.integration_sync.repository import IntegrationSyncRepository
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_DEFAULT_STEPS,
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
+
+logger = logging.getLogger("app.integration_sync.walmart_wfs_fee")
+
+SPEC = WALMART_WFS_FEE_SYNC_SPEC
+EXECUTABLE_TRIGGERS: Final = frozenset({"manual", "schedule", "retry"})
+SHANGHAI: Final = ZoneInfo("Asia/Shanghai")
+PLAN_FROM_HOUR: Final = 1
+MAX_STEPS_CAP: Final = 8
+
+
+class WalmartWfsFeeSyncError(RuntimeError):
+    """args[0] 是稳定错误码。"""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class WalmartWfsFeeReportsHandler:
+    handler_key = SPEC.handler_key
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        store_codes: Mapping[str, str] | None = None,
+        dispatch: Callable[[object], None] | None = None,
+        review_accelerator_enabled: bool | None = None,
+        clock: Callable[[], datetime] = _utc_now,
+        heartbeat: Callable[[], None] | None = None,
+    ) -> None:
+        self.session = session
+        self.repository = IntegrationSyncRepository(session)
+        self._store_codes = store_codes
+        self._dispatch = dispatch
+        self._review = review_accelerator_enabled
+        self._clock = clock
+        self._heartbeat = heartbeat
+
+    def execute(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> str:
+        from app.modules.wfs_fees.report_sync.schedule import schedule
+        from app.modules.wfs_fees.report_sync.steps import claim_due
+
+        try:
+            config = self._preflight(run, interface)
+            stores = dict(self._store_codes or self._production_stores())
+            if not stores:
+                raise WalmartWfsFeeSyncError("WFS_REPORT_STORES_NOT_CONFIGURED")
+        except WalmartWfsFeeSyncError as error:
+            return self._fail_run(run, str(error))
+        except Exception:
+            self.session.rollback()
+            return self._fail_run(run, "WFS_REPORT_STORES_NOT_CONFIGURED")
+        try:
+            now = self._clock()
+            planned = []
+            if now.astimezone(SHANGHAI).hour >= PLAN_FROM_HOUR:
+                planned = schedule(
+                    self.session,
+                    now,
+                    stores,
+                    review_accelerator_enabled=self._review_enabled(),
+                    origin="manual" if run.trigger_type == "manual" else "schedule",
+                )
+            steps = max(1, min(MAX_STEPS_CAP, config.batch_size or WALMART_WFS_FEE_DEFAULT_STEPS))
+            claimed = claim_due(self.session, now, max_steps=steps)
+            # token 和租约先落库，再投 Celery（投了但没提交的话，任务进来对不上 token 会白跑）
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            logger.exception("wfs_report_tick_failed run_id=%s", run.id)
+            return self._fail_run(run, "WFS_REPORT_TICK_FAILED")
+        dispatch = self._dispatch or self._production_dispatch()
+        failed = 0
+        for item in claimed:
+            try:
+                dispatch(item)
+            except Exception:
+                failed += 1
+        run.records_seen = len(planned)
+        run.records_written = len(claimed) - failed
+        run.finished_at = self._clock()
+        if failed:
+            run.status = "failed"
+            run.error_code = "WFS_REPORT_DISPATCH_FAILED"
+            run.error_message = (
+                f"planned={len(planned)} dispatched={len(claimed) - failed} failed={failed}"
+            )
+        else:
+            run.status = "succeeded"
+            run.error_message = f"planned={len(planned)} dispatched={len(claimed)}"
+        self.session.commit()
+        logger.info(
+            "wfs_report_tick run_id=%s planned=%s dispatched=%s failed=%s",
+            run.id,
+            len(planned),
+            len(claimed) - failed,
+            failed,
+        )
+        return run.status
+
+    def _review_enabled(self) -> bool:
+        if self._review is not None:
+            return self._review
+        from app.modules.wfs_fees.report_sync.switches import review_accelerator_enabled
+
+        return review_accelerator_enabled()
+
+    @staticmethod
+    def _production_stores() -> dict[str, str]:
+        from app.modules.wfs_fees.report_sync.walmart import production_store_codes
+
+        return production_store_codes()
+
+    @staticmethod
+    def _production_dispatch() -> Callable[[object], None]:
+        from app.modules.wfs_fees.tasks import dispatch_step
+
+        return dispatch_step  # type: ignore[return-value]
+
+    def _preflight(self, run: IntegrationSyncRun, interface: IntegrationInterface):
+        if (
+            run.status != "running"
+            or run.trigger_type not in EXECUTABLE_TRIGGERS
+            or run.provider != WALMART_WFS_FEE_PROVIDER
+            or run.interface_key != SPEC.interface_key
+            or interface.handler_key != SPEC.handler_key
+            or not interface.outbound_enabled
+            or run.config_id is None
+        ):
+            raise WalmartWfsFeeSyncError("WFS_REPORT_NOT_AUTHORIZED")
+        config = self.repository.get_config(run.config_id, frozenset({run.source_account_ref}))
+        if config is None or not config.is_enabled:
+            raise WalmartWfsFeeSyncError("WFS_REPORT_NOT_AUTHORIZED")
+        return config
+
+    def _fail_run(self, run: IntegrationSyncRun, error: str) -> str:
+        run.status = "failed"
+        run.error_code = error[:128]
+        run.error_message = "Walmart WFS fee report sync failed"
+        run.finished_at = self._clock()
+        self.session.commit()
+        logger.warning("wfs_report_tick_failed run_id=%s error_code=%s", run.id, error)
+        return "failed"

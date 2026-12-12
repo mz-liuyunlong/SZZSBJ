@@ -38,6 +38,11 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_SOURCE_REF,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SOURCE_REF,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_SYNC_SPEC
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
@@ -624,6 +629,88 @@ class IntegrationCatalogService:
                         id=uuid4(),
                         interface_id=interface.id,
                         source_account_ref=WALMART_SEM_SOURCE_REF,
+                        is_enabled=False,
+                        schedule_enabled=False,
+                        schedule_cron=None,
+                        schedule_timezone="UTC",
+                        page_size=spec.default_page_size,
+                        batch_size=None,
+                        max_pages=spec.default_max_pages,
+                        max_attempts=1,
+                        retention_policy_id=policy.id,
+                        next_run_at=None,
+                        last_scheduled_at=None,
+                    )
+                )
+                config_status = "created"
+            self.session.commit()
+            return interface_status, policy_status, config_status
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def bootstrap_walmart_wfs_fee_governance(self) -> tuple[BootstrapStatus, ...]:
+        """登记沃尔玛 WFS 费用报表自动拉取（WF-1）：接口可用；配置关闭、定时关闭（建议值
+        */5 只写在目录里，上线时在任务中心打开）。已有配置不覆盖。不调沃尔玛。"""
+
+        spec = WALMART_WFS_FEE_SYNC_SPEC
+        try:
+            interface = self.repository.get_interface_by_key(
+                WALMART_WFS_FEE_PROVIDER, spec.interface_key
+            )
+            values = {
+                "display_name": spec.display_name,
+                "method": spec.method,
+                "endpoint_path": spec.endpoint_path,
+                "request_kind": spec.request_kind,
+                "handler_key": spec.handler_key,
+                "contract_version": "v1",
+                "outbound_enabled": True,
+            }
+            interface_status: BootstrapStatus
+            if interface is None:
+                interface = self.repository.add_catalog_record(
+                    IntegrationInterface(
+                        id=uuid4(),
+                        provider=WALMART_WFS_FEE_PROVIDER,
+                        interface_key=spec.interface_key,
+                        **values,
+                    )
+                )
+                interface_status = "created"
+            else:
+                interface_status = _apply_approved_values(interface, **values)
+
+            policy_values = {
+                "provider": WALMART_WFS_FEE_PROVIDER,
+                "interface_key": spec.interface_key,
+                "hot_retention_days": 365,
+                "archive_after_days": None,
+                "delete_after_days": None,
+                "archive_required": False,
+                "legal_hold": False,
+                "is_active": True,
+            }
+            policy = self.repository.get_retention_policy_by_key(spec.retention_policy_key)
+            policy_status: BootstrapStatus
+            if policy is None:
+                policy = self.repository.add_catalog_record(
+                    RawRetentionPolicy(
+                        id=uuid4(), policy_key=spec.retention_policy_key, **policy_values
+                    )
+                )
+                policy_status = "created"
+            else:
+                policy_status = _apply_approved_values(policy, **policy_values)
+
+            config = self.repository.get_config_by_scope(interface.id, WALMART_WFS_FEE_SOURCE_REF)
+            config_status: BootstrapStatus = "unchanged"
+            if config is None:
+                self.repository.add_catalog_record(
+                    IntegrationSyncConfig(
+                        id=uuid4(),
+                        interface_id=interface.id,
+                        source_account_ref=WALMART_WFS_FEE_SOURCE_REF,
                         is_enabled=False,
                         schedule_enabled=False,
                         schedule_cron=None,
