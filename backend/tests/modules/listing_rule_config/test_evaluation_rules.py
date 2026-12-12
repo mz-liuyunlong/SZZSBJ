@@ -339,6 +339,20 @@ class GradeTests(unittest.TestCase):
             "pending",
         )
 
+    def test_zero_short_activity_uses_medium_margin_only(self):
+        rows = money(100, 20)
+        rows[-7:] = [replace(r, sales=D(0), profit=D(0)) for r in rows[-7:]]
+        decision = evaluate_grade("下滑期", rows, cutoff=END, rules=R)
+        self.assertEqual((decision.grade, decision.reason), ("A", "MEDIUM_MARGIN_ONLY"))
+        self.assertEqual(decision.weighted_margin, D(20))
+        rows[-1] = replace(rows[-1], profit=D(-1))
+        self.assertEqual(evaluate_grade("下滑期", rows, cutoff=END, rules=R).grade, "D")
+
+    def test_no_revenue_no_activity_is_explicit_pending_outside_slow_stage(self):
+        decision = self.grade("启动期", 0, 0)
+        self.assertEqual((decision.action, decision.reason), ("pending", "NO_REVENUE_NO_ACTIVITY"))
+        self.assertIsNone(decision.weighted_margin)
+
     def test_insufficient_financial_coverage(self):
         self.assertEqual(
             evaluate_grade("稳定期", money(100, 25)[:2], cutoff=END, rules=R).action, "pending"
