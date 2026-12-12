@@ -235,6 +235,7 @@ class WfsReportJobRead(BaseModel):
     period_end: date
     origin: str
     requested_by: str
+    requested_by_name: str | None = None
     status: str
     walmart_status: str | None
     error_code: str | None

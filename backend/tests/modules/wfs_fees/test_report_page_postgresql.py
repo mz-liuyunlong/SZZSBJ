@@ -15,7 +15,7 @@ from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -183,6 +183,34 @@ def test_one_press_pulls_everything_and_a_second_press_never_doubles(session):
     assert len(sent) == 1
 
 
+def test_two_presses_at_once_still_open_one_run(session, monkeypatch):
+    """审核 P3-3：第二个人读状态时还没看到第一次的运行，锁住配置再查一次，不另开。"""
+    _register(session, enabled=True)
+    sent: list[UUID] = []
+    _press(session, sent)
+    assert len(sent) == 1
+    real = page.sync_status
+    calls = {"n": 0}
+
+    def stale(*args, **kwargs):
+        result = real(*args, **kwargs)
+        calls["n"] += 1
+        if calls["n"] == 1:  # 第一次读到的是旧状态：没在跑
+            result.running = False
+        return result
+
+    monkeypatch.setattr(page, "sync_status", stale)
+    second = _press(session, sent)
+    assert second.started is False and second.running is True
+    assert len(sent) == 1
+    runs = session.scalars(
+        select(IntegrationSyncRun).where(
+            IntegrationSyncRun.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+        )
+    ).all()
+    assert len(runs) == 1
+
+
 def test_queue_down_is_reported(session):
     _register(session, enabled=True)
 
@@ -204,8 +232,8 @@ def _job(session: Session, store: str, report_type: str, status: str, **kw: Any)
         report_type=report_type,
         period_start=kw.pop("period_start", date(2026, 10, 1)),
         period_end=kw.pop("period_end", date(2026, 10, 31)),
-        origin="schedule",
-        requested_by="walmart-wfs-report-sync",
+        origin=kw.pop("origin", "schedule"),
+        requested_by=kw.pop("requested_by", "walmart-wfs-report-sync"),
         status=status,
         next_action_at=T0,
         created_at=kw.pop("created_at", T0 - timedelta(days=3)),
@@ -240,6 +268,24 @@ def test_records_filter_page_and_warnings(session):
     second = page.list_jobs(session, page=2, page_size=2)
     assert (second.total, len(second.items), second.page_size) == (3, 1, 2)
     assert page.list_jobs(session, page_size=10_000).page_size == page.MAX_PAGE_SIZE
+
+
+def test_records_show_who_pressed_by_name(session):
+    """审核 P3-2：手动发起的显示用户名；不是用户编号的不查（页面只写「手动」）。"""
+    user_id = session.execute(
+        text(
+            "insert into app_users (username, password_hash, is_active, created_at, updated_at,"
+            " display_name) values ('synthetic-wfs', 'synthetic', 0, now(), now(), '财务甲')"
+            " returning id"
+        )
+    ).scalar_one()
+    _job(session, A, SETTLEMENT, "queued", origin="manual", requested_by=str(user_id))
+    _job(session, B, SETTLEMENT, "queued", origin="manual", requested_by="preview-user")
+    _job(session, B, STORAGE, "queued")
+    by_store = {(j.store_code, j.report_type): j for j in page.list_jobs(session).items}
+    assert by_store[("ZZ1", SETTLEMENT)].requested_by_name == "财务甲"
+    assert by_store[("ZZ2", SETTLEMENT)].requested_by_name is None
+    assert by_store[("ZZ2", STORAGE)].requested_by_name is None
 
 
 def test_status_flags_route_not_ready_and_recent_failures(session):

@@ -188,7 +188,7 @@ def test_sync_permission_pulls_and_business_refusals_keep_their_codes(
     assert calls == ["u1"]
 
     def refuse(session, *, actor, request_id):
-        raise WfsFeeError("WFS_REPORT_NOTHING_TO_PULL", "今天的报表都已经拉过，不用再拉", 409)
+        raise WfsFeeError("WFS_REPORT_NOTHING_TO_PULL", "现在没有要新拉的报表", 409)
 
     monkeypatch.setattr(wfs_router.report_page, "start_pull", refuse)
     refused = client.post("/api/finance/wfs-fees/report-sync")

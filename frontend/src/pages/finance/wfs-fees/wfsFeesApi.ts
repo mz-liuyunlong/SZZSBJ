@@ -132,7 +132,7 @@ export interface ApiReportSyncStatus {
   active_jobs: number; failed_7d: number; not_ready: { store_code: string; error_code: string; since: string }[]; started?: boolean;
 }
 export interface ApiReportJob {
-  id: string; store_code: string; report_type: ReportType; period_start: string; period_end: string; origin: string; requested_by: string;
+  id: string; store_code: string; report_type: ReportType; period_start: string; period_end: string; origin: string; requested_by: string; requested_by_name?: string | null;
   status: JobStatus; walmart_status: string | null; error_code: string | null; warnings: string[]; file_count: number;
   created_at: string; updated_at: string; finished_at: string | null;
 }
@@ -185,7 +185,7 @@ export function pullBlockedReason(status: ApiReportSyncStatus | undefined): stri
   if (!status.enabled) return "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开";
   if (!status.stores.length) return "没有能拉的店（白名单 / 店铺子服务器没配好）";
   if (status.running) return "正在拉取，稍等";
-  if (!status.planned.length) return `今天的报表都已经拉过（${reportTypeTotal(status.skipped_today)} 份），不用再拉`;
+  if (!status.planned.length) return `现在没有要新拉的报表（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费上个月已拉过或还没到 3 日）`;
   return null;
 }
 
@@ -193,7 +193,7 @@ export function pullBlockedReason(status: ApiReportSyncStatus | undefined): stri
 const CODE_TEXT: Record<string, string> = {
   WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
   WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
-  WFS_REPORT_NOTHING_TO_PULL: "今天的报表都已经拉过，不用再拉",
+  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
   WFS_REPORT_DISPATCH_UNAVAILABLE: "任务队列暂时不可用，请稍后再试",
   WFS_FEE_STORE_MISMATCH: "文件里的 Partner ID 和选的店铺不一致",
   WFS_FEE_LINE_NOT_FOUND: "这笔费用不存在，或者它是分摊子行（请调整原行）",

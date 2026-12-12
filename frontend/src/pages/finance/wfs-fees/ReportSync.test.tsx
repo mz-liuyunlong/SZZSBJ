@@ -37,7 +37,7 @@ describe("立即拉取", () => {
     expect(pullBlockedReason(status({ enabled: false }))).toMatch(/还没打开/);
     expect(pullBlockedReason(status({ stores: [] }))).toMatch(/没有能拉的店/);
     expect(pullBlockedReason(status({ running: true }))).toBe("正在拉取，稍等");
-    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("今天的报表都已经拉过（2 份），不用再拉");
+    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表（今天已排过 2 份；仓储费上个月已拉过或还没到 3 日）");
     expect(pullBlockedReason(status())).toBeNull();
   });
 
@@ -48,7 +48,7 @@ describe("立即拉取", () => {
     fireEvent.click(screen.getByRole("button", { name: "立即拉取" }));
     expect(await screen.findByText(/HK2612、HK2613/)).toBeTruthy();
     expect(screen.getByText((_, el) => el?.tagName === "SPAN" && /将拉取 2 家店（HK2612、HK2613）：结算报表 2 份、仓储费报表 1 份。/.test(el.textContent ?? ""))).toBeTruthy();
-    expect(screen.getByText(/今天已经拉过的 1 份跳过/)).toBeTruthy();
+    expect(screen.getByText(/今天已排过的 1 份跳过/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "开始拉取" }));
     await waitFor(() => expect(done).toHaveBeenCalled());
     const calls = vi.mocked(backendRequest).mock.calls;
@@ -88,12 +88,12 @@ describe("拉取提示和记录", () => {
   it("记录抽屉按状态筛选查接口，显示状态和中文原因", async () => {
     vi.mocked(backendRequest).mockResolvedValue({ data: { items: [{
       id: "j1", store_code: "HK2612", report_type: "WFS_STORAGE_FEE", period_start: "2026-11-01", period_end: "2026-11-30",
-      origin: "manual", requested_by: "u-fin", status: "failed", walmart_status: "READY", error_code: "WFS_STORAGE_DAYS_MISMATCH",
+      origin: "manual", requested_by: "7", requested_by_name: "财务甲", status: "failed", walmart_status: "READY", error_code: "WFS_STORAGE_DAYS_MISMATCH",
       warnings: [], file_count: 0, created_at: "2026-12-13T01:00:00Z", updated_at: "2026-12-13T02:00:00Z", finished_at: "2026-12-13T02:00:00Z",
     }], total: 1, page: 1, page_size: 20 } } as never);
     wrap(<PullRecordsDrawer open initialStatus={["failed", "pii_blocked"]} onClose={vi.fn()} />);
     expect(await screen.findByText("仓储费报表天数和账期对不上，没导入，要人看")).toBeTruthy();
-    expect(screen.getByText("手动 · u-fin")).toBeTruthy();
+    expect(screen.getByText("手动 · 财务甲")).toBeTruthy();
     expect(String(vi.mocked(backendRequest).mock.calls[0][0])).toBe("/api/finance/wfs-fees/report-sync/jobs?status=failed%2Cpii_blocked&page=1&page_size=20");
   });
 });

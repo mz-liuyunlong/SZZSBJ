@@ -7,8 +7,10 @@ Rocky 定：一键全拉——不选店、不选期；确认框写店数和报�
   （同店同类同范围今天排过就跳过），再投到点的步骤。页面本身不调沃尔玛、不碰线路。
 - 拉不了直接拒（409）：任务中心这条没打开 ``WFS_REPORT_TASK_DISABLED``；
   没有能跑的店（白名单 ∩ 子服务器 ∩ 店铺映射）``WFS_REPORT_NO_STORES``；
-  今天都拉过了 ``WFS_REPORT_NOTHING_TO_PULL``（不建运行）。
-  已有一次在排队 / 在跑：不另开，返回它的状态（``started = false``）。
+  现在没有要新拉的 ``WFS_REPORT_NOTHING_TO_PULL``（结算报表今天已排过；仓储费上个月已拉过或
+  还没到 3 日；不建运行）。已有一次在排队 / 在跑：不另开，返回它的状态（``started = false``）；
+  建运行前锁住任务中心这条配置再查一次，两人同时点也只建一次（审核 P3-3）。
+- ``skipped_today`` = 今天已排过的任务行（确认框写「今天已排过」，审核 P3-1）。
 - 提示：线路未就绪的店（任务行带未就绪标记）、近 7 天失败的任务数、最近一次运行。
   只给店铺代码、类型、状态、错误码和条数，不给金额。
 """
@@ -20,7 +22,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.modules.integration_sync.models import (
@@ -197,7 +199,20 @@ def start_pull(
     if status.running:
         return status
     if not status.planned:
-        raise WfsFeeError(ERR_NOTHING, "今天的报表都已经拉过，不用再拉", 409)
+        raise WfsFeeError(
+            ERR_NOTHING,
+            "现在没有要新拉的报表（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
+            409,
+        )
+    # 两人同时点：锁住这条配置再查一次有没有在排队 / 在跑的（锁到建运行提交为止）
+    session.execute(
+        select(IntegrationSyncConfig.id)
+        .where(IntegrationSyncConfig.id == config.id)
+        .with_for_update()
+    ).first()
+    if session.scalars(_runs().where(IntegrationSyncRun.status.in_(RUN_ACTIVE)).limit(1)).first():
+        session.rollback()
+        return sync_status(session, now=now, stores=stores, env=env)
     created = IntegrationSyncService(session).create_manual_run(
         config.id,
         TriggerRequest(reason=REASON),
@@ -240,12 +255,28 @@ def list_jobs(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    names = _user_names(session, {row.requested_by for row in rows if row.origin == "manual"})
     return WfsReportJobListData(
-        items=[_job(row) for row in rows], total=int(total), page=page, page_size=page_size
+        items=[_job(row, names) for row in rows], total=int(total), page=page, page_size=page_size
     )
 
 
-def _job(job: WalmartWfsReportJob) -> WfsReportJobRead:
+def _user_names(session: Session, ids: set[str]) -> dict[str, str]:
+    """发起人显示名（用户表的显示名 / 用户名，审核 P3-2）；不是用户编号的不查，页面显示「手动」。"""
+    numbers = sorted({int(i) for i in ids if i.isascii() and i.isdecimal() and len(i) <= 18})
+    if not numbers:
+        return {}
+    rows = session.execute(
+        text(
+            "SELECT id::text AS id, coalesce(nullif(trim(display_name), ''), username) AS name"
+            " FROM app_users WHERE id = ANY(:ids)"
+        ),
+        {"ids": numbers},
+    ).all()
+    return {str(row.id): str(row.name) for row in rows if row.name}
+
+
+def _job(job: WalmartWfsReportJob, names: dict[str, str] | None = None) -> WfsReportJobRead:
     texts = [
         str(entry.get("text"))[:200]
         for entry in job.warnings or []
@@ -259,6 +290,7 @@ def _job(job: WalmartWfsReportJob) -> WfsReportJobRead:
         period_end=job.period_end,
         origin=job.origin,
         requested_by=job.requested_by,
+        requested_by_name=(names or {}).get(job.requested_by),
         status=job.status,
         walmart_status=job.walmart_status,
         error_code=job.error_code,

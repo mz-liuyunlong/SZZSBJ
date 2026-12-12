@@ -52,7 +52,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
               将拉取 <b>{status.stores.length}</b> 家店（{status.stores.join("、")}）：{countsText(status.planned)}。
             </Typography.Text>
             {status.skipped_today.length > 0 && (
-              <Typography.Text type="secondary">今天已经拉过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
+              <Typography.Text type="secondary">今天已排过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
             )}
             <Typography.Text type="secondary">
               结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。
@@ -120,7 +120,9 @@ export function PullRecordsDrawer({ open, initialStatus, onClose }: { open: bool
               const text = [jobErrorText(j.error_code), ...j.warnings].filter(Boolean).join("；");
               return text ? <Tooltip title={j.error_code ?? undefined}><Typography.Text type={j.status === "failed" || j.status === "pii_blocked" ? "danger" : "secondary"}>{text}</Typography.Text></Tooltip> : "—";
             } },
-            { title: "发起", width: 120, render: (_, j) => (j.origin === "manual" ? `手动 · ${j.requested_by}` : ORIGIN_TEXT[j.origin] ?? j.origin) },
+            { title: "发起", width: 120, render: (_, j) => (j.origin === "manual"
+              ? <Tooltip title={`用户编号 ${j.requested_by}`}>{j.requested_by_name ? `手动 · ${j.requested_by_name}` : "手动"}</Tooltip>
+              : ORIGIN_TEXT[j.origin] ?? j.origin) },
             { title: "建立时间", width: 150, render: (_, j) => time(j.created_at) },
             { title: "完成时间", width: 150, render: (_, j) => time(j.finished_at) },
           ]} />
