@@ -325,6 +325,22 @@ class ListingEvaluationPublicationService:
             if row
             else ListingGradeRuleConfig()
         )
+        # Diagnose incomplete coverage without manufacturing zero days or a grade.
+        # Store dates in the immutable snapshot, not the Daily Sales MART.
+        if result.grade_candidate.action == "pending":
+            start = result.cutoff - timedelta(days=config.medium_days - 1)
+            dates = {r.day for r in result.financial_inputs}
+            missing = [
+                start + timedelta(days=i)
+                for i in range(config.medium_days)
+                if start + timedelta(days=i) not in dates
+            ]
+            invalid = sorted({r.day for r in result.financial_inputs if not r.verified})
+            snap.evidence_json = [
+                *snap.evidence_json,
+                *("V3_FINANCIAL_DATE_MISSING:" + day.isoformat() for day in missing),
+                *("V3_FINANCIAL_DATE_UNVERIFIED:" + day.isoformat() for day in invalid),
+            ]
         low = config.inventory_repair.low_stock_max_units
         snap.valid_stock_days_30 = sum(
             r.effective_stock is not None and r.effective_stock > low
