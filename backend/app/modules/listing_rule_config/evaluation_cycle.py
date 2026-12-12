@@ -85,6 +85,12 @@ def make_review(
         )
     if exit_plan.action != "none" or infringement_tag(listing.product_tags_json):
         return WorkflowReview(decision, exit_plan, manual_locked=manual_locked)
+    if existing and existing.get("status") == "running" and listing.lifecycle_status != "清货期":
+        return WorkflowReview(
+            decision,
+            ExitPlan("pending", "RUNNING_CLEARANCE_STAGE_MISMATCH"),
+            manual_locked=manual_locked,
+        )
     from app.modules.listing_rule_config.historical_recovery import historical_success_may_operate
 
     if existing is None and historical_success_may_operate(
@@ -182,6 +188,8 @@ def review_payload(
         blockers.append(candidate.reason)
     if grade.action == "pending":
         blockers.append(grade.reason)
+    if plan.grade_action == "keep" and plan.reason != "NON_RATED_STAGE":
+        blockers.append(plan.reason)
     if workflow.exit.action == "pending":
         blockers.append(workflow.exit.reason)
     if workflow.pass_reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION":
@@ -218,7 +226,7 @@ def review_payload(
         "repair_valid_days": result.repair_valid_days,
         "consecutive_low_stock_days": candidate.low_streak,
         "inferred_stock_days": len(
-            set(result.inferred_item_sales_dates)
+            {day.isoformat() for day in result.inferred_item_sales_dates}
             | {
                 note.removeprefix("LOW_STOCK_GAP_INFERRED:")
                 for note in result.notes
