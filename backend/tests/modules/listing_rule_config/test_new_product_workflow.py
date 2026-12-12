@@ -146,7 +146,9 @@ class DecisionTests(unittest.TestCase):
             note = "历史复盘说明"
             row = manual(result, reason=note, rule_version=0)
             old = event(
-                1, None, result,
+                1,
+                None,
+                result,
                 payload_json={"version": 1, "decision": result, "reason": note, "rule_version": 0},
             )
             resolved = resolve(manual=row, events=[old])
