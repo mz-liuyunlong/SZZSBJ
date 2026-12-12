@@ -49,9 +49,9 @@ pending/orders：page>=1，page_size=50且<=200，sort=created_desc/created_asc�
 阻断码：STORE_UNKNOWN、ELIGIBLE_LISTING_MISSING、GTIN_INVALID、MSKU_MISSING、STOCK_PROOF_UNKNOWN、STOCK_FULLY_ALLOCATED。
 
 ## 写请求与响应
-共同body：source_account_ref(string<=128)、warehouse_id='16168'、candidate_version、idempotency_key(UUID)。approve增加qty（严格整数1..1000000且不超过来源可用量）、customs(default/declare/skip，default按当前备注自动结果)、rwh(可选，取候选 warehouse_name，没有名称则省略)、is_test=true。修改打包单不提交姓名和口令；审批通过和驳回均必须提交非空 passcode，缺失返回 PASSCODE_REQUIRED。reject增加note（trim后非空，<=500）。审批权限由登录用户的动作权限和数据范围决定，operator_name 不作为授权来源；审计主体来自服务端登录用户。客户端不传actor、PK或订单状态。
+共同body：source_account_ref(string<=128)、warehouse_id='16168'、candidate_version、idempotency_key(UUID)。approve增加qty（严格整数1..1000000且不超过来源可用量）、customs(default/declare/skip，default按当前备注自动结果)、rwh(可选，取候选 warehouse_name，没有名称则省略)、is_test=true。审批通过、驳回、修改都不要姓名和口令（Rocky 2026-12-12 取消口令）；旧页面若仍带 operator_name / passcode，照常接收但不使用。reject增加note（trim后非空，<=500）。审批权限由登录用户的动作权限和数据范围决定，operator_name 不作为授权来源；审计主体来自服务端登录用户。客户端不传actor、PK或订单状态。
 
-口令错误预算由 Redis 在多个 worker 间共享，每个用户每个固定十分钟窗口最多十次失败；超过返回 PASSCODE_LOCKED。口令配置缺失返回 PASSCODE_UNSET，计数服务不可用返回 PASSCODE_LIMITER_UNAVAILABLE（503），均拒绝操作。具体配置边界与待验收项见 `../delivery/pmc-scope-rectification-20261028.md`。不记录或回显口令。
+2026-12-12 起取消国内仓口令：谁能审批 / 驳回只看登录账号的动作权限（`action:pmc:domestic-warehouse-board:packing-approve` / `packing-reject`）和数据范围，服务器不再需要 `PMC_DOMESTIC_PASSCODE_SHA256`，也不再返回 PASSCODE_* 错误。审计主体仍是服务端登录用户。
 
 2026-10-28 页面调整：按负责人最新要求，待审批列表隐藏“审批通过”“驳回”按钮，仅保留“修改”用于保存草稿；历史审批记录和审计仍可查看。此调整不删除后端审批/驳回接口或改变权限、口令、库存事务校验。页面不再提供这两个列表操作入口；对应后端与弹窗测试保留。
 
