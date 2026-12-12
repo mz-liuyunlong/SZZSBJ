@@ -291,9 +291,13 @@ class ListingEvaluationPublicationService:
             evidence_json=[
                 DIGEST_PREFIX + evidence_digest(result, identity=_identity(listing)),
                 "V3_GRADE_ACTION:" + plan.grade_action,
+                "V3_GRADE_REASON:" + result.grade_candidate.reason,
                 "V3_STAGE_REASON:" + result.stage_candidate.reason,
                 "V3_PLAN_REASON:" + plan.reason,
                 "V3_WEIGHTED_DAILY_QTY:" + str(turnover.weighted_daily),
+                "V3_LOW_STOCK_STREAK:" + str(result.stage_candidate.low_streak),
+                "V3_STOCKOUT_OBSERVED_DAYS:" + str(result.stockout_observed_days),
+                "V3_STOCKOUT_CANDIDATE_DAYS:" + str(result.stockout_candidate_days),
                 *result.notes,
                 *result.financial_issues,
             ],
@@ -563,6 +567,11 @@ class ListingEvaluationPublicationService:
             "V3_APPLIED_GRADE_ACTION:" + plan.grade_action,
             "V3_APPLIED_STAGE:" + str(plan.stage),
             "V3_APPLIED_REASON:" + plan.reason,
+            *(
+                ["V3_RETAINED_GRADE:" + str(plan.grade)]
+                if plan.grade_action == "keep" and plan.grade is not None
+                else []
+            ),
         ]
         s.flush()
         if plan.grade_action == "publish" and plan.grade in {"C", "D"}:
