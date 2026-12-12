@@ -72,6 +72,7 @@ def load_gap_evidence(session, account, cutoff):
             ~and_(
                 F.business_type == "SIP",
                 F.quantity < 0,
+                F.store_mapping_status == "mapped",
                 F.store_id.is_not(None),
                 F.store_id != "",
                 F.msku.is_not(None),
