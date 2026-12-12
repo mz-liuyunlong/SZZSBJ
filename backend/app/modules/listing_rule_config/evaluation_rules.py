@@ -523,6 +523,11 @@ def evaluate_grade(
         else None
     )
 
+    # Use the only defined revenue denominator for an entirely inactive
+    # short window, including the diagnostic margin for slow-stage D/E.
+    if ss == ZERO and sp == ZERO and ms > ZERO:
+        margin = mp / ms * 100
+
     def answer(grade, action, reason):
         return GradeDecision(grade, action, reason, sp, mp, margin, len(short), len(valid))
 
@@ -540,11 +545,7 @@ def evaluate_grade(
         return answer(
             "D" if loss else "E", "publish", "LOW_TURNOVER_LOSS" if loss else "LOW_TURNOVER_NONLOSS"
         )
-    # A zero-activity short window has no margin denominator. Do not
-    # invent a zero-percent margin or penalize the surviving medium window.
     # A cost-only short window is a real loss, not an inactive window.
-    if ss == ZERO and sp == ZERO and ms > ZERO:
-        margin = mp / ms * 100
     if ss == ZERO and sp < ZERO:
         return answer("D", "publish", "ZERO_REVENUE_WITH_LOSS")
     if sp <= ZERO and mp <= ZERO and (sp < ZERO or mp < ZERO):
