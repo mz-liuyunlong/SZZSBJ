@@ -540,13 +540,18 @@ def evaluate_grade(
         return answer(
             "D" if loss else "E", "publish", "LOW_TURNOVER_LOSS" if loss else "LOW_TURNOVER_NONLOSS"
         )
-    # Preserve the current ABCD weighted-margin contract outside 滞销期.
+    # A zero-activity short window has no margin denominator. Do not
+    # invent a zero-percent margin or penalize the surviving medium window.
+    # A cost-only short window is a real loss, not an inactive window.
+    if ss == ZERO and sp == ZERO and ms > ZERO:
+        margin = mp / ms * 100
     if ss == ZERO and sp < ZERO:
         return answer("D", "publish", "ZERO_REVENUE_WITH_LOSS")
     if sp <= ZERO and mp <= ZERO and (sp < ZERO or mp < ZERO):
         return answer("D", "publish", "CONFIRMED_LOSS")
     if margin is None:
-        return answer(None, "pending", "MARGIN_UNDEFINED")
+        reason = "NO_REVENUE_NO_ACTIVITY" if ss == ms == sp == mp == ZERO else "MARGIN_UNDEFINED"
+        return answer(None, "pending", reason)
     grade = (
         "A"
         if margin > rules.a_above
@@ -556,7 +561,9 @@ def evaluate_grade(
         if margin >= rules.c_min
         else "D"
     )
-    return answer(grade, "publish", "WEIGHTED_MARGIN")
+    return answer(
+        grade, "publish", "MEDIUM_MARGIN_ONLY" if ss == ZERO else "WEIGHTED_MARGIN"
+    )
 
 
 @dataclass(frozen=True)
