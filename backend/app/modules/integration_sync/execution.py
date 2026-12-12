@@ -765,6 +765,20 @@ class SyncRunExecutionService:
                     max_advertisers=DATA_PAGES_DEFAULT_MAX_ADVERTISERS,
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
                 )
+                # Freeze the exact attempted LA day, even for unbounded scheduled runs.
+                from app.modules.integration_sync.listing_daily_coverage import (
+                    COVERAGE_EVENT,
+                    start_receipt,
+                )
+
+                self._event(
+                    run.id,
+                    "running",
+                    "running",
+                    COVERAGE_EVENT,
+                    safe_details=start_receipt(business_date),
+                )
+                self.session.commit()
                 try:
                     summary = self._execute_data_pages_interface(
                         run.interface_key, runner, run_id=run.id
@@ -1123,6 +1137,27 @@ class SyncRunExecutionService:
                         "isolated_lines": len(sample_isolation.conflicted),
                     },
                 )
+        # Publish the receipt in the very transaction that validates the MART.
+        # A failed refresh rolls back this receipt, while the start marker survives.
+        if run_id is not None:
+            from app.modules.integration_sync.listing_daily_coverage import (
+                COVERAGE_EVENT,
+                completed_receipt,
+            )
+
+            self._event(
+                run_id,
+                "running",
+                "running",
+                COVERAGE_EVENT,
+                safe_details=completed_receipt(
+                    interface_key,
+                    runner,
+                    sample_conflicted=bool(
+                        sample_isolation is not None and sample_isolation.conflicted
+                    ),
+                ),
+            )
         self.session.commit()
         return runner.summary
 

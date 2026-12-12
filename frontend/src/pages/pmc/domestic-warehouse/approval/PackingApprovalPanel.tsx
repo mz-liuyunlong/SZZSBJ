@@ -16,10 +16,9 @@ import "./PackingApprovalPanel.css";
 interface BatchResult { approved: { row: ApprovalCandidate; pks: string[] }[]; skipped: { row: ApprovalCandidate; reason: string }[]; failed: { row: ApprovalCandidate; reason: string }[] }
 const rowLabel = (row: ApprovalCandidate) => `${row.inbound_order_sn} / ${row.sku}`;
 const createdPks = (order: PackingOrder) => (order.split_pks?.length ? order.split_pks : order.pk ? [order.pk] : []);
-const approveBody = (row: ApprovalCandidate, qty: number, customs: "default" | "declare" | "skip", identity: { operatorName?: string; passcode?: string }, key: string): DecisionPayload => ({
+const approveBody = (row: ApprovalCandidate, qty: number, customs: "default" | "declare" | "skip", key: string): DecisionPayload => ({
   source_account_ref: row.source_account_ref, warehouse_id: row.warehouse_id, candidate_version: row.candidate_version, qty, customs,
   rwh: row.warehouse_name?.trim() || row.manual_rwh?.trim() || undefined, idempotency_key: key,
-  ...(identity.operatorName ? { operator_name: identity.operatorName } : {}), ...(identity.passcode ? { passcode: identity.passcode } : {}),
 });
 interface Props { preferenceScope: string; storeOptions: { value: string; label: string }[]; optionsLoading: boolean; onListFetching?: (fetching: boolean) => void }
 export default function PackingApprovalPanel({ preferenceScope, onListFetching }: Props) {
@@ -55,7 +54,7 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
       ...(kind === "approve" ? { qty: values.qty, customs: values.customs, rwh: values.rwh?.trim() || row.warehouse_name?.trim() || row.manual_rwh?.trim() || undefined } : { note: values.note?.trim() }) };
     const signature = JSON.stringify({ id: row.id, kind, ...payload });
     if (retryRequest.current?.signature !== signature) retryRequest.current = { signature, key: crypto.randomUUID() };
-    const body: DecisionPayload = { ...payload, idempotency_key: retryRequest.current.key, ...(values.operatorName ? { operator_name: values.operatorName } : {}), ...(values.passcode ? { passcode: values.passcode } : {}) };
+    const body: DecisionPayload = { ...payload, idempotency_key: retryRequest.current.key };
     try {
       const result = await api.decision.mutateAsync({ id: row.id, kind, body });
       const pks = createdPks(result.data);
@@ -91,15 +90,15 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
     if (selected.kind === "approve") await saveModify(selected.row, values);
     else await submitDecision(selected.row, selected.kind, values);
   };
-  const confirmApprove = async (values: { operatorName: string; passcode: string }) => {
+  const confirmApprove = async () => {
     if (!confirmRow) return;
     const qty = confirmRow.default_quantity ?? confirmRow.available_quantity;
     if (!qty || qty < 1) { void messages.warning("请先在修改里填写备货数量"); return; }
-    await submitDecision(confirmRow, "approve", { qty, customs: confirmRow.manual_customs ?? "default", rwh: confirmRow.warehouse_name?.trim() || confirmRow.manual_rwh?.trim() || undefined, operatorName: values.operatorName, passcode: values.passcode });
+    await submitDecision(confirmRow, "approve", { qty, customs: confirmRow.manual_customs ?? "default", rwh: confirmRow.warehouse_name?.trim() || confirmRow.manual_rwh?.trim() || undefined });
   };
   const listRowsAll = api.list.error ? [] : api.list.data?.data.items ?? [];
   const selectedRows = listRowsAll.filter((row) => selectedIds.includes(row.id));
-  const runBatch = async (identity: { operatorName: string; passcode: string }) => {
+  const runBatch = async () => {
     const rows = selectedRows;
     const result: BatchResult = { approved: [], skipped: [], failed: [] };
     for (const [index, row] of rows.entries()) {
@@ -108,7 +107,7 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
       if (!row.can_approve) { result.skipped.push({ row, reason: `待补资料：${approvalBlockedText(row.blocked_reasons)}` }); continue; }
       if (!qty || qty < 1) { result.skipped.push({ row, reason: "未填写备货数量" }); continue; }
       try {
-        const order = await decidePacking(row.id, "approve", approveBody(row, qty, row.manual_customs ?? "default", identity, crypto.randomUUID()));
+        const order = await decidePacking(row.id, "approve", approveBody(row, qty, row.manual_customs ?? "default", crypto.randomUUID()));
         result.approved.push({ row, pks: createdPks(order.data) });
       } catch (failure) {
         result.failed.push({ row, reason: approvalErrorText(failure) });

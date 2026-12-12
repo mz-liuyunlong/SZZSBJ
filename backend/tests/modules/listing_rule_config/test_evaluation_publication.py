@@ -114,8 +114,14 @@ class PublicationTest(unittest.TestCase):
     def test_already_empty(self):
         self.assertFalse(build_plan(result("已归档", None, "已归档", None, "clear")).writes)
 
-    def test_inferred_no_stage_change(self):
+    def test_unrelated_inferred_stock_does_not_block_stage(self):
         p = build_plan(result(inferred=True))
+        self.assertEqual((p.stage, p.grade_action), ("滞销期", "publish"))
+
+    def test_candidate_depending_on_inferred_stock_cannot_change_stage(self):
+        r = result(inferred=True, target="断货期", grade=None, action="clear")
+        r = replace(r, stage_candidate=replace(r.stage_candidate, inferred_evidence=True))
+        p = build_plan(r)
         self.assertEqual((p.stage, p.grade_action), ("稳定期", "keep"))
 
     def test_pending_policy_no_stage_change(self):
@@ -137,10 +143,15 @@ class PublicationTest(unittest.TestCase):
             build_plan(result("滞销期", None, "滞销期", "E", ready=False)).grade_action, "keep"
         )
 
-    def test_e_not_from_inferred(self):
+    def test_e_from_independent_sales_not_blocked_by_unrelated_inference(self):
         self.assertEqual(
-            build_plan(result("滞销期", None, "滞销期", "E", inferred=True)).grade_action, "keep"
+            build_plan(result("滞销期", None, "滞销期", "E", inferred=True)).grade_action, "publish"
         )
+
+    def test_e_not_from_candidate_depending_on_unverified_stock(self):
+        r = result("滞销期", None, "滞销期", "E", inferred=True)
+        r = replace(r, stage_candidate=replace(r.stage_candidate, inferred_evidence=True))
+        self.assertEqual(build_plan(r).grade_action, "keep")
 
     def test_grade_stage_mismatch(self):
         self.assertEqual(build_plan(result(grade_stage="稳定期")).grade_action, "clear")

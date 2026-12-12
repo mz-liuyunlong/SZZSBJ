@@ -549,8 +549,7 @@ def compute_line(
     else:
         _sale_cost(line, group, lookups, settings)
 
-    if line.owner_id is None and "owner_missing" not in line.reasons:
-        line.reasons.append("owner_missing")
+    # 商品没有负责人就留空，不挂待审、不挡审核（Rocky 2026-12-12）；owner_missing 只留给历史行显示
     line.reasons = sorted(set(line.reasons))
     line.auto_passed = bool(line.auto_passed and not line.reasons)
     _fx(line, lookups)
@@ -769,51 +768,22 @@ def _msku_freight(
 
 
 def _refund_cost(line: ComputedLine, group: OrderGroup, lookups: Lookups) -> None:
-    """退款行：退货入库才按退回件数 × 原行货本单价冲回（负数）；沿用原行来源与审核结论。"""
+    """退款行一律不冲回成本，货本按 0（Rocky 2026-12-12）：退回来的货不管有没有被沃尔玛重新上架，
+    都按「不要了」处理——卖出时扣的货本就是亏掉的，成本只会多算、利润只会少算，不会虚高。
+    所以不再找原销售行算冲回，也不再有「找不到原销售行」「原销售行成本不全」两类待审。
+    原销售行只用来补 MSKU（退款账单行常不带 SKU）。"""
     returned = any(
         _text(r.transaction_description) in RETURNED_REFUND_DESCRIPTIONS for r in group.rows
     )
-    original = lookups.original_line(group.order_no, group.line_no, group.gtin)
-    line.cost_sources = [{"kind": "refund", "returned": returned}]
-    if not returned:
-        line.purchase_cny = line.head_cny = line.last_leg_cny = ZERO
-        line.cost_total_cny = ZERO
-        line.auto_passed = True
-        if original is not None and original.msku and line.msku is None:
-            line.msku = original.msku
-        return
-    if original is None or original.quantity <= 0:
-        # 退货入库却找不到原订单行（如 10 月前卖出 10 月退货）：货本冲不了，单独的异常原因待处理，
-        # 不按 0 成本处理、不能审核通过（#373 复审 P3-6；Rocky 2026-12-11）
-        line.reasons.append("refund_original_missing")
-        line.cost_sources[0]["note"] = "original_line_missing"
-        return
-    units = abs(line.quantity)
+    line.cost_sources = [{"kind": "refund", "returned": returned, "note": "refund_cost_zero"}]
+    line.purchase_cny = line.head_cny = ZERO
+    line.last_leg_cny = ZERO if line.fulfillment_type == "seller" else None
+    line.cost_total_cny = ZERO
+    line.auto_passed = True
     if line.msku is None:
-        line.msku = original.msku
-
-    line.cost_sources[0]["original_quantity"] = str(original.quantity)
-    seller = line.fulfillment_type == "seller"
-    purchase, head = original.purchase_cny, original.head_cny
-    # WFS 没有尾程（原行本来就是空），自发货三项都要有
-    last_leg = original.last_leg_cny if seller else ZERO
-    if purchase is None or head is None or last_leg is None:
-        # 原行成本不全：不能只冲有值的部分，各项和合计都留空，待审（刘云龙 11-28 P1）
-        line.purchase_cny = line.head_cny = line.last_leg_cny = None
-        line.cost_total_cny = None
-        line.auto_passed = False
-        line.reasons.append("original_cost_incomplete")
-        line.cost_sources[0]["note"] = "original_cost_incomplete"
-        return
-
-    def reverse(value: Decimal) -> Decimal:
-        return money(-(value / original.quantity) * units) or ZERO
-
-    line.purchase_cny = reverse(purchase)
-    line.head_cny = reverse(head)
-    line.last_leg_cny = reverse(last_leg) if seller else None
-    line.cost_total_cny = money(line.purchase_cny + line.head_cny + (line.last_leg_cny or ZERO))
-    line.auto_passed = original.auto_passed
+        original = lookups.original_line(group.order_no, group.line_no, group.gtin)
+        if original is not None and original.msku:
+            line.msku = original.msku
 
 
 def _fx(line: ComputedLine, lookups: Lookups) -> None:

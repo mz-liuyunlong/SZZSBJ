@@ -6,90 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.modules.listing_rule_config.preview import (
-    basic_financial_candidate,
-    lifecycle_allows_grade,
-    stockout_candidate,
-)
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
 
 CUTOFF = date(2026, 10, 24)
-
-
-def _financial(i: int, profit: str = "20"):
-    return SimpleNamespace(
-        business_date_la=CUTOFF - timedelta(days=i),
-        sales_amount=Decimal("100"),
-        gross_profit_amount=Decimal(profit),
-        cost_status="complete",
-        missing_cost_codes_json=[],
-        sales_currency_code="USD",
-        gross_profit_currency_code="USD",
-    )
-
-
-def test_financial_diagnostic_does_not_impute_missing_days():
-    grade, short, medium, margin = basic_financial_candidate(
-        [_financial(i) for i in range(2)],
-        cutoff=CUTOFF,
-        config=ListingGradeRuleConfig(),
-    )
-    assert (grade, short, medium, margin) == (None, 2, 2, None)
-
-
-def test_financial_candidate_requires_explicit_currency():
-    rows = [_financial(i) for i in range(14)]
-    rows[0].sales_currency_code = None
-    grade, short, medium, margin = basic_financial_candidate(
-        rows, cutoff=CUTOFF, config=ListingGradeRuleConfig()
-    )
-    assert (grade, short, medium, margin) == ("A", 6, 13, Decimal("20"))
-
-
-def test_grade_candidate_honors_configured_lifecycle_scope() -> None:
-    config = ListingGradeRuleConfig(included_stages=["启动期", "稳定期"])
-
-    assert lifecycle_allows_grade("启动期", archived=False, config=config)
-    assert not lifecycle_allows_grade("测品期", archived=False, config=config)
-    assert not lifecycle_allows_grade("断货期", archived=False, config=config)
-    assert not lifecycle_allows_grade("启动期", archived=True, config=config)
-
-
-def test_stockout_requires_actual_wfs_inventory_not_erp_fulfillment():
-    rows = [
-        SimpleNamespace(
-            snapshot_date_la=CUTOFF - timedelta(days=i),
-            wfs_available_quantity=Decimal("0"),
-        )
-        for i in range(7)
-    ]
-    result = stockout_candidate(
-        rows,
-        cutoff=CUTOFF,
-        low_limit=5,
-        prior_effective_stock=True,
-        fulfillment_type="1",
-        currently_archived=False,
-    )
-    assert result == ("断货期", 7, 7)
-    # A stale seller-fulfillment label never invalidates measured WFS stock.
-    for fulfillment_type in ("0", "2", None):
-        assert (
-            stockout_candidate(
-                rows,
-                cutoff=CUTOFF,
-                low_limit=5,
-                prior_effective_stock=True,
-                fulfillment_type=fulfillment_type,
-                currently_archived=False,
-            )[0]
-            == "断货期"
-        )
-    for kwargs in (
-        {"prior_effective_stock": False, "fulfillment_type": "1", "currently_archived": False},
-        {"prior_effective_stock": True, "fulfillment_type": "1", "currently_archived": True},
-    ):
-        assert stockout_candidate(rows, cutoff=CUTOFF, low_limit=5, **kwargs)[0] is None
 
 
 def test_openapi_contains_preview_route():
@@ -117,51 +36,6 @@ def test_openapi_contains_batch_preview_route() -> None:
     from app.main import create_app
 
     assert "/api/listings/evaluation-preview/batch" in create_app().openapi()["paths"]
-
-
-def test_preview_uses_authoritative_wfs_decision_even_for_stale_fbm_label() -> None:
-    from unittest.mock import MagicMock, patch
-    from uuid import uuid4
-
-    from sqlalchemy.orm import Session
-
-    from app.modules.listing_rule_config.automation import LifecycleDecision
-    from app.modules.listing_rule_config.preview import ListingEvaluationPreviewService
-
-    listing = SimpleNamespace(
-        id=uuid4(),
-        source_account_ref="account-1",
-        store_id="store-1",
-        item_id="item-1",
-        msku="A",
-        lifecycle_status="启动期",
-        product_grade=None,
-        fulfillment_type="0",  # ERP says seller-fulfilled, WFS facts win.
-    )
-    session = MagicMock(spec=Session)
-    session.scalar.side_effect = [listing, None, None, None]
-    session.scalars.return_value.all.return_value = []
-    decision = LifecycleDecision(
-        stage="稳定期",
-        reason="WFS趋势已证实",
-        valid_stock_days_30=21,
-        consecutive_low_stock_days=0,
-        evidence_complete=True,
-        first_positive_date_la=CUTOFF - timedelta(days=40),
-    )
-    with patch(
-        "app.modules.listing_rule_config.preview.evaluate_listing", return_value=decision
-    ) as evaluator:
-        result = ListingEvaluationPreviewService(session).evaluate(
-            listing_id=listing.id,
-            account_refs=frozenset({"account-1"}),
-            cutoff=CUTOFF,
-        )
-    evaluator.assert_called_once()
-    assert result.lifecycle_candidate == "稳定期"
-    assert result.lifecycle_evidence_reason == "WFS趋势已证实"
-    assert result.valid_stock_days_30 == 21
-    assert "NON_WFS_OR_UNKNOWN_FULFILLMENT" not in result.missing_evidence
 
 
 def test_current_listing_explanation_flag_off_and_partial_failure() -> None:
@@ -198,6 +72,10 @@ def test_current_listing_explanation_flag_off_and_partial_failure() -> None:
             "app.modules.listing_rule_config.preview_router.ListingEvaluationPreviewService",
             return_value=evaluator,
         ),
+        patch(
+            "app.modules.listing_rule_config.preview_router.resolve_listing_cycle",
+            return_value=SimpleNamespace(cutoff_date_la=CUTOFF),
+        ),
     ):
         response = get_evaluation_preview_batch(
             request,
@@ -221,3 +99,121 @@ def test_current_listing_explanation_flag_off_and_partial_failure() -> None:
     session.commit.assert_not_called()
     session.add.assert_not_called()
     assert evaluator.explain.call_count == 3
+
+
+def _calendar_preview_result(
+    *, low_stock=False, archived=False, bad_currency=False, first_sellable=True
+):
+    from uuid import uuid4
+
+    from app.modules.listing_rule_config.evaluation_engine import HistoryEvidence, evaluate_rows
+
+    key = dict(source_account_ref="account-1", store_id="store-1", item_id="item-1")
+    listing = SimpleNamespace(
+        **key,
+        id=uuid4(),
+        msku="A",
+        lifecycle_status="稳定期",
+        product_grade="B",
+        fulfillment_type="0",
+    )
+    dates = [CUTOFF - timedelta(days=i) for i in range(28)]
+    stocks = [
+        SimpleNamespace(
+            **key, snapshot_date_la=d, wfs_available_quantity=Decimal(0 if low_stock else 100)
+        )
+        for d in dates
+    ]
+    sales = (
+        [
+            SimpleNamespace(
+                **key,
+                msku="A",
+                business_date_la=d,
+                sales_qty=Decimal(2),
+                sales_amount=Decimal(100),
+                gross_profit_amount=Decimal(20),
+                ad_spend_amount=Decimal(0),
+                sem_ad_spend_amount=Decimal(0),
+                cost_status="complete",
+                missing_cost_codes_json=[],
+                sales_currency_code="USD",
+                gross_profit_currency_code="USD",
+                ad_spend_currency_code="USD",
+            )
+            for d in dates
+        ]
+        if first_sellable
+        else []
+    )
+    if bad_currency:
+        sales[0].sales_currency_code = None
+    result = evaluate_rows(
+        listing=listing,
+        stock_rows=stocks if first_sellable else [],
+        sales_rows=sales,
+        all_stores_ad_totals=dict.fromkeys(dates, Decimal(0)),
+        cutoff=CUTOFF,
+        config=ListingGradeRuleConfig(),
+        rule_version=0,
+        history=HistoryEvidence(
+            archived=archived,
+            first_positive_date=(CUTOFF - timedelta(days=40) if first_sellable else None),
+        ),
+    )
+    return listing, result
+
+
+def test_calendar_preview_finance_keeps_real_missing_and_currency_errors():
+    from app.modules.listing_rule_config.evaluation_publication import build_plan
+
+    _, complete = _calendar_preview_result()
+    assert build_plan(complete).grade == "A"
+    _, invalid = _calendar_preview_result(bad_currency=True)
+    assert invalid.grade_candidate.action == "pending"
+    _, unknown = _calendar_preview_result(first_sellable=False)
+    assert unknown.grade_candidate.action == "pending"
+
+
+def test_calendar_preview_calls_formal_engine_and_respects_actual_wfs(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.modules.listing_rule_config import (
+        calculation_cycle,
+        evaluation_cycle,
+        evaluation_engine,
+    )
+    from app.modules.listing_rule_config.preview import ListingEvaluationPreviewService
+
+    listing, result = _calendar_preview_result(low_stock=True)
+    assert result.stage_candidate.stage == "断货期"
+    cycle = SimpleNamespace(config=ListingGradeRuleConfig(), rule_version=0, cutoff_date_la=CUTOFF)
+    monkeypatch.setattr(calculation_cycle, "resolve_listing_cycle", lambda *a, **kw: cycle)
+    engine = MagicMock(return_value=result)
+    monkeypatch.setattr(evaluation_engine.ListingEvaluationEngine, "evaluate", engine)
+    monkeypatch.setattr(
+        evaluation_cycle,
+        "read_workflow",
+        lambda *a, **kw: SimpleNamespace(blocks_calculation=False),
+    )
+    session = MagicMock()
+    session.scalar.return_value = listing
+    preview = ListingEvaluationPreviewService(session).evaluate_calendar(
+        listing_id=listing.id, account_refs=frozenset({listing.source_account_ref}), cutoff=CUTOFF
+    )
+    assert preview.lifecycle_candidate == "断货期"
+    assert preview.current_lifecycle == "稳定期"
+    assert preview.grade_candidate is None
+    assert preview.cutoff_la == CUTOFF and not preview.published
+    assert engine.call_args.kwargs["rule_version"] == 0
+    assert engine.call_args.kwargs["account_refs"] == frozenset({listing.source_account_ref})
+    session.commit.assert_not_called()
+    session.add.assert_not_called()
+
+
+def test_calendar_preview_archive_is_not_rated():
+    from app.modules.listing_rule_config.evaluation_publication import build_plan
+
+    _, result = _calendar_preview_result(archived=True)
+    plan = build_plan(result)
+    assert plan.stage == "已归档" and plan.grade_action == "clear"

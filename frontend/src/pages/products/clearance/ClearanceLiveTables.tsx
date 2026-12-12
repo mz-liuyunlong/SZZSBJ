@@ -12,6 +12,7 @@ import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagina
 import { ANALYSIS_FIELDS, MANAGEMENT_FIELDS, money, percent } from "./clearanceUiConfig";
 import type { PeriodDays } from "./clearanceModel";
 import type { ClearanceApplication, ClearanceListing } from "./clearanceApi";
+import { systemClearanceReason } from "./clearanceApplicationSource";
 
 export interface LiveTableState { page: number; pageSize: number; columns: string[] }
 interface BaseProps { state: LiveTableState; onPage(page: number, pageSize: number): void; total: number }
@@ -143,9 +144,9 @@ export function ClearanceLiveAnalysisTable({rows,period,state,total,onPage,onIns
   </ReportTableShell>;
 }
 
-export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loading}:BaseProps&{
+export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loading,systemTab=false}:BaseProps&{
   loading?:boolean;
-  rows:ClearanceApplication[];onTask(id:string):void;
+  rows:ClearanceApplication[];onTask(id:string):void;systemTab?:boolean;
 }){
   const [widths,setWidths]=useState<Record<string,number>>({});
   const onWidth=(key:string,value:number)=>setWidths(old=>({...old,[key]:value}));
@@ -157,8 +158,8 @@ export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loa
       case "identity":return <><strong>{row.display_product_name||"—"}</strong><Typography.Text className="clearance-subline" type="secondary">{row.item_id}</Typography.Text></>;
       case "sku":return <><strong>{row.local_sku||"—"}</strong><Typography.Text className="clearance-subline" type="secondary">{row.msku||"—"}</Typography.Text></>;
       case "store":return <>{row.store_name||row.store_id}<Typography.Text className="clearance-subline" type="secondary">{row.display_owner_name||row.owner_ref||"—"}</Typography.Text></>;
-      case "source":return <Tag color="purple">运营主动申请</Tag>;
-      case "reason":return row.reason;
+      case "source":return systemClearanceReason(row)?<Tag color="blue">系统自动清货</Tag>:<Tag color="purple">运营主动申请</Tag>;
+      case "reason":return systemClearanceReason(row)??row.reason;
       case "method":return row.methods_json.join(" / ");
       case "wfs":{
         const stock=number(row.wfs_available_quantity);
@@ -189,7 +190,7 @@ export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loa
   };
   const columns=MANAGEMENT_FIELDS.map(([key,label,width])=>makeColumn<ClearanceApplication>(key,label,width,widths,onWidth,row=>cell(row,key),"management"));
   const totalWidth=MANAGEMENT_FIELDS.reduce((sum,[key,,w])=>sum+(widths["management:"+key]??w),0);
-  return <ReportTableShell label="清货管理表格"><ProTable<ClearanceApplication>
+  return <ReportTableShell label={systemTab?"系统清货表格":"清货管理表格"}><ProTable<ClearanceApplication>
     loading={loading}
     rowKey="id" search={false} options={false} toolBarRender={false} dataSource={rows} columns={columns}
     scroll={{x:totalWidth,y:"100%"}}

@@ -50,8 +50,9 @@ const toConfig = (values: FormValues, previous: ListingGradeRuleConfig): Listing
   medium_days: values.medium_days,
   short_weight_percent: values.short_weight_percent,
   medium_weight_percent: values.medium_weight_percent,
-  short_min_valid_days: values.short_min_valid_days,
-  medium_min_valid_days: values.medium_min_valid_days,
+  // Compatibility fields only; the complete calendar window is authoritative.
+  short_min_valid_days: Math.min(previous.short_min_valid_days, values.short_days),
+  medium_min_valid_days: Math.min(previous.medium_min_valid_days, values.medium_days),
   c_min_percent: String(values.c_min_percent),
   b_min_percent: String(values.b_min_percent),
   a_above_percent: String(values.a_above_percent),
@@ -130,9 +131,6 @@ export default function ListingRuleConfigDrawer({
     }
     if (values.short_weight_percent + values.medium_weight_percent !== 100) {
       messageApi.error("两个窗口的权重之和必须为100%"); return;
-    }
-    if (values.short_min_valid_days > values.short_days || values.medium_min_valid_days > values.medium_days) {
-      messageApi.error("最低有效天数不得超过对应统计窗口"); return;
     }
     if (!(values.c_min_percent < values.b_min_percent && values.b_min_percent < values.a_above_percent)) {
       messageApi.error("评级阈值必须严格递增"); return;
@@ -228,21 +226,15 @@ export default function ListingRuleConfigDrawer({
     const lifecycle = section === "lifecycle" ? (
       <>
         <Typography.Title level={5}>启动期</Typography.Title>
-        {numberInput("startup_observation_days", "启动期有效经营天数", 1, 365)}
-        <Typography.Paragraph type="secondary">从首次WFS可售日期开始累计有效经营日；观察期未满不提前退出。</Typography.Paragraph>
+        {numberInput("startup_observation_days", "启动期自然日天数", 1, 365)}
+        <Typography.Paragraph type="secondary">从首次WFS可售日期起按自然日计算（开售当天为第1天）；零销量、零花费不影响计时。断货及人工保护仍按对应规则处理。</Typography.Paragraph>
         <Typography.Title level={5}>滞销期</Typography.Title>
         <Form.Item name="low_turnover_daily_qty" label="加权日均销量阈值（件/天）" rules={[{ required: true, message: "请输入滞销阈值" }]}>
           <InputNumber stringMode min="0.000001" max="10000" step="0.1" style={{ width: "100%" }} />
         </Form.Item>
-        <Typography.Paragraph type="secondary">低于阈值且库存有效时进入滞销期；达到或超过阈值退出。共用等级评级的统计窗口、权重、最低有效日和库存门槛；不另设30天滞销窗口。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">按固定自然日窗口及权重计算日均销量；已确认零销量日期计入分母。低于阈值判定滞销，达到或超过阈值退出。真实数据缺失单独提示，不缩短窗口。</Typography.Paragraph>
         <Typography.Title level={5}>经营趋势</Typography.Title>
-        <Alert type="info" showIcon message="按现有周趋势规则判断上升与下滑；有效经营数据充足且未触发其他阶段时归为稳定期。" />
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: "0 16px", marginTop: 16 }}>
-          {numberInput("min_week_valid_days", "每周最低有效有货日", 1, 7)}
-          {numberInput("growth_min_valid_days_30", "上升期30天最低有效日", 1, 30)}
-          {numberInput("stable_min_valid_days_30", "稳定期30天最低有效日", 1, 30)}
-          {numberInput("decline_min_valid_days_30", "下滑期30天最低有效日", 1, 30)}
-        </div>
+        <Alert type="info" showIcon message="按连续四个7自然日窗口判断上升与下滑；完整销量数据未触发其他阶段时归为稳定期。" />
         {([
           ["growth_threshold_pct", "上升期增长幅度"],
           ["decline_threshold_pct", "下滑期下降幅度"],
@@ -265,12 +257,12 @@ export default function ListingRuleConfigDrawer({
     ) : null;
     const inventory = section === "inventory_repair" ? (
       <>
-        <Alert type="info" showIcon message="低库存阈值≤N、有效有货>N自动联动。启动期从首次WFS可售日期计算；短期断货恢复原阶段，长期断货进入修复期，保留未处理的长期断货证据。" style={{ marginBottom: 16 }} />
+        <Alert type="info" showIcon message="低库存阈值≤N，连续低库存按自然日计算。短期断货恢复原阶段；长期断货恢复按已确认规则执行，保留未处理的长期断货证据。修复期按自然日计算。" style={{ marginBottom: 16 }} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: "0 16px" }}>
           {numberInput("low_stock_max_units", "WFS低库存阈值（件）", 0, 10000)}
           {numberInput("stockout_consecutive_days", "连续低库存进入断货期（天）", 1, 90)}
-          {numberInput("long_stockout_days", "长期断货门槛（超过N天）", 2, 365)}
-          {numberInput("stockout_repair_valid_days", "长期断货修复有效有货日", 1, 180)}
+          {numberInput("long_stockout_days", "长期断货门槛（达到N自然日）", 2, 365)}
+          {numberInput("stockout_repair_valid_days", "修复期自然日天数", 1, 180)}
           {numberInput("strike_price_abnormal_days", "划线价异常门槛（超过N天）", 1, 365)}
           {numberInput("buybox_abnormal_days", "购物车异常门槛（超过N天）", 1, 365)}
           {numberInput("abnormal_recovery_days", "异常恢复连续正常天数", 1, 90)}
@@ -318,9 +310,8 @@ export default function ListingRuleConfigDrawer({
         {numberField("medium_days", "中期统计天数")}
         {numberField("short_weight_percent", "短期权重（%）", 99)}
         {numberField("medium_weight_percent", "中期权重（%）", 99)}
-        {numberField("short_min_valid_days", "短期最低有效日期", 90)}
-        {numberField("medium_min_valid_days", "中期最低有效日期")}
       </div>
+      <Typography.Paragraph type="secondary">统计周期按自然日；已确认的零业务活动日计入窗口。适用评级的阶段若存在真实销售、成本或利润缺失，保留兼容的历史等级并提示异常，不发布未经确认的等级。</Typography.Paragraph>
       <Typography.Title level={5}>毛利率等级边界</Typography.Title>
       <Typography.Paragraph type="secondary">D级低于C下限，C级低于B下限，B级不超过A级边界。判级使用精确值。</Typography.Paragraph>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>

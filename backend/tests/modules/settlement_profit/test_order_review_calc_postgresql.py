@@ -556,7 +556,7 @@ def test_owner_comes_from_product_info_by_local_sku(
     assert line.owner_id == "owner-product"  # 优先于 Listing 业务填写的 owner-a
 
 
-def test_bill_sku_without_listing_keeps_sku_as_msku_and_marks_owner_missing(
+def test_bill_sku_without_listing_keeps_sku_as_msku_and_leaves_owner_blank(
     session: Session,
 ) -> None:
     seed_period(session)
@@ -569,8 +569,7 @@ def test_bill_sku_without_listing_keeps_sku_as_msku_and_marks_owner_missing(
     OrderReviewCalculator(session, source_account_ref=ACCOUNT).recalc_period(STORE, PERIOD)
     line = current_lines(session)[0]
     assert (line.item_id, line.sku, line.msku, line.owner_id) == (None, None, BILL_SKU, None)
-    assert "owner_missing" in line.reasons
-    assert line.auto_passed is False
+    assert "owner_missing" not in line.reasons  # 没有负责人留空、不待审（Rocky 2026-12-12）
 
 
 def test_store_listing_index_keeps_the_per_item_matching_rule(session: Session) -> None:
@@ -722,7 +721,8 @@ def seed_refund_period(session: Session) -> str:
     return LATER
 
 
-def test_refund_in_later_period_reverses_the_original_line(session: Session) -> None:
+def test_refund_in_later_period_does_not_reverse_the_original_line(session: Session) -> None:
+    """Rocky 2026-12-12：退款行一律不冲回成本（按 0），原销售行在不在、成本多少都一样。"""
     seed_all(session)
     later = seed_refund_period(session)
     calculator = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
@@ -731,7 +731,7 @@ def test_refund_in_later_period_reverses_the_original_line(session: Session) -> 
     refund = next(line for line in current_lines(session) if line.period_key == later)
     assert refund.line_kind == "refund"
     assert refund.quantity == Decimal("-1")
-    assert refund.cost_total_cny == Decimal("-6.5")
+    assert refund.cost_total_cny == Decimal("0")
     assert refund.auto_passed is True
 
 

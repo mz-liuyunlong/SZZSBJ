@@ -351,9 +351,10 @@ export const REASON_TEXT: Record<Reason, string> = {
   fixed_value_manual: "固定值，需人工录成本",
   manual_entry: "人工录成本，待审",
 };
-/** 待审原因下拉只列现在还会出现的原因（旧原因全量重算后消失，但旧数据照样能显示文字） */
+/** 待审原因下拉只列现在还会出现的原因（旧原因全量重算后消失，但旧数据照样能显示文字）。
+ *  2026-12-12 起退款行一律按 0、不冲回：「退货原订单成本不全」「退货找不到原销售行」不再出现。 */
 export const REASON_FILTER: Reason[] = [
-  "cost_zero", "fixed_value_manual", "last_received", "cost_missing", "manual_entry", "self_fulfilled", "owner_missing", "cancelled_refund", "original_cost_incomplete", "refund_original_missing",
+  "cost_zero", "fixed_value_manual", "last_received", "cost_missing", "manual_entry", "self_fulfilled", "cancelled_refund",
 ];
 /** 自发货尾程留空的原因（cost_sources[].last_leg_note） */
 export const LAST_LEG_NOTE_TEXT: Record<string, string> = {

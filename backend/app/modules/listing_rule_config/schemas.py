@@ -126,7 +126,7 @@ class FollowUpRuleConfig(BaseModel):
 
 
 class ListingEvaluationOptions(BaseModel):
-    """Versioned V3 inputs; only the opt-in shadow evaluator consumes them yet."""
+    """Versioned inputs for the governed calendar evaluator."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -161,6 +161,7 @@ class ListingGradeRuleConfig(BaseModel):
     medium_days: int = Field(default=14, ge=2, le=180)
     short_weight_percent: int = Field(default=60, ge=1, le=99)
     medium_weight_percent: int = Field(default=40, ge=1, le=99)
+    # Historical version JSON only; the governed calendar kernel ignores these fields.
     short_min_valid_days: int = Field(default=4, ge=1)
     medium_min_valid_days: int = Field(default=8, ge=1)
     c_min_percent: Decimal = Field(default=Decimal("5"), ge=-100, le=1000)
@@ -180,10 +181,6 @@ class ListingGradeRuleConfig(BaseModel):
             raise ValueError("短期统计窗口必须小于中期统计窗口")
         if self.short_weight_percent + self.medium_weight_percent != 100:
             raise ValueError("两个评级窗口权重之和必须为100%")
-        if self.short_min_valid_days > self.short_days:
-            raise ValueError("短期最低有效天数不能超过短期窗口")
-        if self.medium_min_valid_days > self.medium_days:
-            raise ValueError("中期最低有效天数不能超过中期窗口")
         if not self.c_min_percent < self.b_min_percent < self.a_above_percent:
             raise ValueError("C、B、A级边界必须严格递增")
         if not self.included_stages or len(self.included_stages) != len(set(self.included_stages)):

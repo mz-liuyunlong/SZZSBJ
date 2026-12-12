@@ -250,6 +250,11 @@ def test_categories_follow_prp_0_3() -> None:
     )
     assert categorize("Other", "WFS MultiChannelFulfillmentFee", "") == "mcf_fee"
     assert categorize("Adjustment", "WFS Return Processing Fee", "Fee/Reimbursement") == "excluded"
+    # Rocky 2026-12-12：沃尔玛责任退货重新上架费带订单号，也按 WFS 服务费处理、不进订单行
+    assert (
+        categorize("Adjustment", "Walmart Fault Return Restocked", "Fee/Reimbursement")
+        == "excluded"
+    )
     assert categorize("Service Fee", "Walmart Return Shipping Charge", "Item Fees") == "return_fee"
     assert categorize("Service Fee", "WFS StorageFee", "WFS Inventory Fee/Reimbursement") == "store"
     assert categorize("Campaigns", "SEM Marketing", "SEM Marketing Fee") == "store"
@@ -455,15 +460,16 @@ def test_order_entry_wins_over_an_old_shipping_scope_entry() -> None:
     assert line.cost_entry_ids == ["new"]
 
 
-def test_owner_missing_blocks_auto_pass_and_tag_rules_are_the_lookups_job() -> None:
+def test_missing_owner_is_left_blank_and_does_not_block_auto_pass() -> None:
     lookups = DictLookups()
     lookups.flows = [flow()]
     lookups.details[(CODE, MSKU)] = detail()
     lookups.headers[CODE] = ShipmentHeader(CODE, "1234", "x")
     lookups.owners = {}
     line = compute(sale_rows(), lookups)
-    assert line.reasons == ["owner_missing"]
-    assert line.auto_passed is False
+    # Rocky 2026-12-12：没有负责人就留空，不挂待审
+    assert line.reasons == []
+    assert line.auto_passed is True
     assert line.owner_id is None
 
 
@@ -721,7 +727,9 @@ def test_cancelled_refund_is_pending_with_zero_cost() -> None:
     assert line.refund_usd == Decimal("-20.00")
 
 
-def test_refund_line_reverses_original_cost_only_when_goods_came_back() -> None:
+def test_refund_line_cost_is_always_zero() -> None:
+    """Rocky 2026-12-12：退款行一律不冲回成本、按 0——找不到原销售行、原行成本不全、免退货退款，
+    都一样，不待审。"""
     refund = [
         row("Refund", "Return Refund", "Product Price", "-20.00", qty=1),
         row("Refund", "Return Refund", "Commission on Product", "3.00", qty=1),
@@ -729,67 +737,71 @@ def test_refund_line_reverses_original_cost_only_when_goods_came_back() -> None:
     lookups = DictLookups()
     line = compute(refund, lookups)
     assert line.line_kind == "refund"
-    # 退货入库却找不到原订单行：货本冲不了，待审（#373 复审 P3-6）
-    assert line.reasons == ["refund_original_missing"]
-    assert line.cost_total_cny is None
-    assert line.auto_passed is False
+    assert line.quantity == Decimal("-1")
+    # 找不到原销售行（如 10 月前卖出 10 月退货）：不再待审
+    assert line.reasons == []
+    assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
+        Decimal("0"),
+        Decimal("0"),
+        None,
+    )
+    assert line.cost_total_cny == Decimal("0")
+    assert line.auto_passed is True
+    assert line.cost_sources == [{"kind": "refund", "returned": True, "note": "refund_cost_zero"}]
+
+    # 找得到原销售行也不冲回
     lookups.originals[(ORDER, "1", GTIN)] = OriginalLine(
         Decimal("2"), Decimal("6"), Decimal("7"), None, True, MSKU
     )
     line = compute(refund, lookups)
-    assert line.quantity == Decimal("-1")
-    assert (line.purchase_cny, line.head_cny) == (Decimal("-3.0000"), Decimal("-3.5000"))
-    assert line.cost_total_cny == Decimal("-6.5000")
+    assert line.cost_total_cny == Decimal("0")
     assert line.reasons == []
-    assert line.auto_passed is True
 
     keep = [row("Refund", "Keep-it refund", "Product Price", "-20.00", qty=1)]
     line = compute(keep, lookups)
     assert line.cost_total_cny == Decimal("0")
+    assert line.cost_sources[0]["returned"] is False
 
 
-def test_wfs_refund_with_incomplete_original_cost_is_blank_and_pending() -> None:
-    # 刘云龙 11-28 P1：原单采购价有、头程缺 → 不能只冲采购价
+def test_refund_with_incomplete_original_cost_is_zero_not_pending() -> None:
+    # 以前（刘云龙 11-28 P1）原行成本不全要留空待审；退款不冲回以后，原行成本全不全都不影响退款行
     refund = [row("Refund", "Return Refund", "Product Price", "-20.00", qty=1)]
     lookups = DictLookups()
     lookups.originals[(ORDER, "1", GTIN)] = OriginalLine(
         Decimal("1"), Decimal("3"), None, None, True, MSKU
     )
     line = compute(refund, lookups)
-    assert line.line_kind == "refund"
-    assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (None, None, None)
-    assert line.cost_total_cny is None
-    assert line.reasons == ["original_cost_incomplete"]
-    assert line.auto_passed is False
-    assert line.cost_sources[0]["note"] == "original_cost_incomplete"
+    assert line.cost_total_cny == Decimal("0")
+    assert line.reasons == []
+    assert line.auto_passed is True
 
 
-def test_seller_refund_needs_all_three_original_costs() -> None:
+def test_seller_refund_cost_is_zero_including_last_leg() -> None:
     refund = [row("Refund", "Return Refund", "Product Price", "-20.00", qty=1, fulfillment=SELLER)]
     lookups = DictLookups()
-    # 自发货原单尾程缺失 → 三项和合计都留空、待审
-    lookups.originals[(ORDER, "1", GTIN)] = OriginalLine(
-        Decimal("1"), Decimal("3"), Decimal("2"), None, True, MSKU
-    )
-    line = compute(refund, lookups)
-    assert line.fulfillment_type == "seller"
-    assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (None, None, None)
-    assert line.cost_total_cny is None
-    assert line.reasons == ["original_cost_incomplete"]
-    assert line.auto_passed is False
-    # 三项都有 → 按件冲回，合计含尾程
     lookups.originals[(ORDER, "1", GTIN)] = OriginalLine(
         Decimal("1"), Decimal("3"), Decimal("2"), Decimal("5"), True, MSKU
     )
     line = compute(refund, lookups)
+    assert line.fulfillment_type == "seller"
     assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
-        Decimal("-3.0000"),
-        Decimal("-2.0000"),
-        Decimal("-5.0000"),
+        Decimal("0"),
+        Decimal("0"),
+        Decimal("0"),
     )
-    assert line.cost_total_cny == Decimal("-10.0000")
+    assert line.cost_total_cny == Decimal("0")
     assert line.reasons == []
-    assert line.auto_passed is True
+
+
+def test_refund_without_sku_takes_msku_from_original_sale_line() -> None:
+    refund = [row("Refund", "Return Refund", "Product Price", "-20.00", qty=1, item=None)]
+    lookups = DictLookups()
+    lookups.originals[(ORDER, "1", GTIN)] = OriginalLine(
+        Decimal("1"), Decimal("3"), Decimal("2"), None, True, MSKU
+    )
+    line = compute(refund, lookups)
+    assert line.msku == MSKU
+    assert line.cost_total_cny == Decimal("0")
 
 
 def test_mcf_line_follows_wfs_rules_not_seller() -> None:

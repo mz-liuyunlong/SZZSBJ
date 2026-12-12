@@ -64,13 +64,16 @@ def queued_recalc_runs_inline(session: Session, monkeypatch: pytest.MonkeyPatch)
 
 
 def prepare_pending(session: Session) -> SettlementOrderReview:
-    """Listing 没填负责人 → 行待审（owner_missing）。成本照常（发货单来源、shipping:CODE），
-    不触发 PR-B 的成本为 0 审核拦截，审核流程用例都从这里起步。"""
+    """审核流程用例的起点：一行待审。成本照常（发货单来源、shipping:CODE），不触发 PR-B 的成本为 0
+    审核拦截。以前靠「Listing 没填负责人 → owner_missing 待审」造待审行；2026-12-12 起没有负责人
+    不再待审（Rocky），这里算完后直接把审核行置成待审（没有待审原因）。之后再重算这一期、又没有
+    待审原因的，会按计算结果回到自动通过——用例里录了成本的会因 manual_entry 留在待审。"""
     base.seed_all(session)
     session.scalars(select(ListingManagementCurrentMart)).one().owner_ref = None
     OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
     review = session.scalars(select(SettlementOrderReview)).one()
-    assert review.review_status == "pending"
+    review.review_status = "pending"
+    session.flush()
     return review
 
 
@@ -99,7 +102,7 @@ def test_periods_and_lines_listing(session: Session) -> None:
     assert total == 1
     line = rows[0]
     assert line.review_status == "pending"
-    assert line.reasons == ["owner_missing"]
+    assert line.reasons == []
     assert line.sales.amount == "20.0000"
     assert line.cost_total is not None and line.cost_total.amount == "6.5000"
     assert line.profit_usd is not None
@@ -257,7 +260,7 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
 
     session.refresh(review)
     line = base.current_lines(session)[0]
-    assert line.reasons == ["manual_entry", "owner_missing"]
+    assert line.reasons == ["manual_entry"]
     assert line.cost_entry_ids == [str(result.entry.id)]
     # 录入后不自动通过，进初审 / 终审（§8.4；#373 复审 P1）
     assert review.review_status == "pending"
@@ -299,7 +302,9 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
     )
     assert revoked.replayed is False
     session.refresh(review)
-    assert review.review_status == "pending"
+    # 撤销后按计算结果回去：这一行发货单来源、没有待审原因 → 自动通过（2026-12-12 起没有负责人
+    # 不再待审；以前这里靠 owner_missing 留在待审）
+    assert review.review_status == "auto"
     again = service.revoke_cost_entry(
         session,
         result.entry.id,
@@ -736,7 +741,8 @@ def test_last_review_note_on_rows_and_in_export(
     assert row["货本合计（CNY）"] == Decimal("6.5000")
     assert row["来源类型"] == "发货单"  # 只列类型、不带件数（Rocky 2026-12-08）
     assert row["单据号"] == CODE
-    assert "商品无负责人" in str(row["待审原因"])
+    # 没有负责人不再是待审原因（Rocky 2026-12-12）：单元格为空，读表时整列不出现
+    assert not row.get("待审原因")
     assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
         "退回",
         "初审退回",
@@ -1352,8 +1358,8 @@ def test_lines_waiting_for_a_queued_recalc_are_marked_pending(session: Session) 
 def test_cost_entry_also_queues_later_periods_whose_refunds_reverse_the_line(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """退款行按原行的成本冲回，常在后面的期：录成本后按订单号跨期求期，退款那一期也入队，
-    不让冲回值停在旧成本上。"""
+    """录成本后按订单号跨期求期，后面期的退款行那一期也入队。退款行 2026-12-12 起不冲回成本
+    （按 0），入队只是多算一期、结果不变；跨期求期的规则不动，保持和同步路径同一个函数。"""
     prepare_pending(session)
     later = base.seed_refund_period(session)
     OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, later)
@@ -1492,7 +1498,7 @@ def test_cell_cost_writes_order_entry_and_falls_back_for_other_fields(session: S
     # 用例里踢任务 = 当场重算：订单录入套上，头程仍是来源值
     line = base.current_lines(session)[0]
     assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
-    assert line.reasons == ["manual_entry", "owner_missing"]
+    assert line.reasons == ["manual_entry"]
     rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
     assert rows[0].cost_entry is not None and rows[0].cost_entry.id == result.entry.id
     assert rows[0].pending_entry is False
@@ -1691,7 +1697,7 @@ def test_import_by_purchase_order_writes_one_order_entry_per_row(session: Sessio
     )
     line = base.current_lines(session)[0]
     assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
-    assert line.reasons == ["manual_entry", "owner_missing"]
+    assert line.reasons == ["manual_entry"]
     again = batch(session, items, "imp-1")
     assert again.items[0].replayed is True
 
@@ -1761,8 +1767,8 @@ def test_export_has_cost_entry_actor_and_time(session: Session) -> None:
 
 
 def test_cell_cost_guard_covers_refund_lines_in_other_periods(session: Session) -> None:
-    """Rocky 2026-12-11：成本格和批量同一套保护——改原销售行会连带后一期退款行的冲回成本，
-    这一单任一行已审核要先退回；任一行所在月已结账要先解锁。"""
+    """Rocky 2026-12-11：成本格和批量同一套保护——这一单任一行（含后一期的退款行）已审核要先退回，
+    任一行所在月已结账要先解锁。2026-12-12 起退款行不冲回成本，保护范围照旧按整单，不放宽。"""
     prepare_pending(session)
     later = base.seed_refund_period(session)
     calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)

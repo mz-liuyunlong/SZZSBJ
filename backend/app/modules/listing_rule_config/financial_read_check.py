@@ -52,8 +52,10 @@ def financial_day_issues(
     global_spend = all_stores_ad_totals.get(row.business_date_la)
     if not _money(global_spend):
         issues.append("GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE")
-    elif global_spend <= 0:
-        issues.append("GRADE_ALL_STORE_AD_TOTAL_NONPOSITIVE")
+    elif global_spend < 0:
+        issues.append("GRADE_ALL_STORE_AD_TOTAL_INVALID")
+    elif _money(sp) and sp >= 0 and _money(sem) and sem >= 0 and sp + sem > global_spend:
+        issues.append("GRADE_ALL_STORE_AD_TOTAL_INCONSISTENT")
     return tuple(issues)
 
 

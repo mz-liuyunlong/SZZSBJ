@@ -1,9 +1,7 @@
-"""Read-only V3 comparison over the existing Listing and Daily Sales sources.
+"""Listing calendar evaluator over existing scoped WFS and Daily Sales facts.
 
-Not a publication route or a scheduled task. In particular, the existing
-Daily Sales Item MART has no daily WFS/FBM quantity split. For a shadow
-estimate only, its Item sales can be used for inventory debit, with that
-unverified assumption recorded. This must not be used as approval evidence.
+Sparse sales days after the first sellable date follow the owner-approved zero
+policy. Known dated sync failures remain unknown. Item sales never debit WFS.
 """
 
 from __future__ import annotations
@@ -25,6 +23,7 @@ from app.modules.listing_rule_config.evaluation_rules import (
     MixedProfitPolicy,
     Rules,
     StageDecision,
+    calendar_days,
     evaluate_grade,
     evaluate_stage,
     resolve_inventory,
@@ -72,6 +71,13 @@ class HistoryEvidence:
     repair_reasons: tuple[str, ...] = ()
     manual_locked: bool = False
     archived: bool = False
+    archive_restored: bool = False
+    workflow_stage: str | None = None
+    workflow_status: str | None = None
+    sku_operating_since: date | None = None
+    workflow_verified_absent: bool = False
+    stock_gap_dates: frozenset[date] = frozenset()
+    stock_gap_veto_dates: frozenset[date] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -104,6 +110,8 @@ class EvaluationResult:
     notes: tuple[str, ...]
     # There is deliberately no callable publish method or activation flag.
     publication_allowed: bool = False
+    archived: bool = False
+    financial_inputs: tuple[FinancialInput, ...] = ()
 
 
 def rules_from_version(config: ListingGradeRuleConfig) -> Rules:
@@ -113,7 +121,7 @@ def rules_from_version(config: ListingGradeRuleConfig) -> Rules:
         startup_days=options.startup_observation_days,
         low_turnover=options.low_turnover_daily_qty,
         max_inferred_days=options.max_inferred_stock_days,
-        startup_long_stockout=options.startup_long_stockout,
+        startup_long_stockout="repair",
         mixed_profit=(
             MixedProfitPolicy(options.mixed_profit_policy)
             if options.mixed_profit_policy is not None
@@ -147,18 +155,6 @@ def _item_quantity(rows: Sequence[Any]) -> Decimal | None:
     if any(value is None for value in quantities):
         return None
     return sum(quantities, ZERO)
-
-
-def _valid_count(days: Sequence[EffectiveDay], start: date | None, low: int) -> int | None:
-    if start is None:
-        return None
-    return sum(
-        row.day >= start
-        and row.effective_stock is not None
-        and row.effective_stock > low
-        and row.sales_qty is not None
-        for row in days
-    )
 
 
 def _recovery(
@@ -209,19 +205,29 @@ def evaluate_rows(
     config: ListingGradeRuleConfig,
     rule_version: int,
     history: HistoryEvidence,
+    sales_sync_failed_dates: frozenset[date] = frozenset(),
+    finance_sync_failed_dates: frozenset[date] = frozenset(),
+    monitor_observations: Mapping[date, tuple[bool | None, bool | None]] | None = None,
 ) -> EvaluationResult:
     """Build the same scoped evidence for lifecycle and grade in one evaluation.
 
-    No row is manufactured for financial or sales coverage. Missing item/day
-    sales are not silently zero; explicit zero rows are counted normally.
-    Existing Daily Sales financial validation is reused unchanged.
+    Missing item/day rows after the first WFS sellable date use the Listing
+    sparse-zero policy unless a matching dated sync failure is known.
+    Existing real rows still require normal financial validation.
     """
     rules = rules_from_version(config)
     # The existing first sellable date is authoritative for this interim rule.
     # A supplied start is retained only for older internal fixture callers.
     # Never initialize an unrelated unknown historical stage from this fallback.
-    if listing.lifecycle_status == "启动期" or (
-        listing.lifecycle_status == "断货期" and history.stockout_previous_stage == "启动期"
+    if (
+        listing.lifecycle_status in {None, "启动期"}
+        or (
+            history.workflow_verified_absent
+            and not history.manual_locked
+            and listing.lifecycle_status in {"测品期", "打品期"}
+        )
+        or history.archive_restored
+        or (listing.lifecycle_status == "断货期" and history.stockout_previous_stage == "启动期")
     ):
         first = first_sellable_start(history.first_positive_date, cutoff=cutoff)
         fixture_start = first_sellable_start(history.startup_start, cutoff=cutoff)
@@ -235,6 +241,14 @@ def evaluate_rows(
     exact_financial = []
     financial_issues = set()
     window_start = cutoff - timedelta(days=rules.medium_days - 1)
+    calculation_start = cutoff - timedelta(days=max(30, rules.medium_days) - 1)
+    first_wfs = first_sellable_start(history.first_positive_date, cutoff=cutoff)
+    zero_start = max(first_wfs, calculation_start) if first_wfs is not None else None
+    blocked_finance = sales_sync_failed_dates | finance_sync_failed_dates
+    zero_sales_dates = []
+    zero_finance_dates = []
+    if any(window_start <= day <= cutoff for day in blocked_finance):
+        financial_issues.add("GRADE_DAILY_SALES_SYNC_FAILED")
     # Include enough real history for startup/recovery, even if the old trend
     # evaluator only needs 30 days. All actual queries below are Item-scoped.
     start = cutoff - timedelta(days=max(30, rules.medium_days, rules.long_stockout_days + 2) - 1)
@@ -262,13 +276,15 @@ def evaluate_rows(
         sales_by_day[day].append(row)
         if day >= window_start and row.msku == key.msku:
             issues = financial_day_issues(row, all_stores_ad_totals=all_stores_ad_totals)
+            if day in blocked_finance:
+                issues = (*issues, "GRADE_DAILY_SALES_SYNC_FAILED")
             financial_issues.update(issues)
             exact_financial.append(
                 FinancialInput(
                     day, _number(row.sales_amount), _number(row.gross_profit_amount), not issues
                 )
             )
-    # Count only effective days on or after the selected first sellable date.
+    # Include calendar history from the selected first sellable date.
     for history_day in (
         history.startup_start,
         history.stockout_entered_at,
@@ -283,61 +299,196 @@ def evaluate_rows(
         day = start + timedelta(days=offset)
         rows = sales_by_day.get(day, ())
         quantity = _item_quantity(rows)
+        # Sparse Daily Sales: after the first actual WFS sellable date, absent
+        # item rows mean no activity under the owner-approved Listing policy.
+        # Do not call this a verified sync certificate, or write synthetic MART rows.
+        eligible_zero = zero_start is not None and zero_start <= day <= cutoff
+        if day in sales_sync_failed_dates:
+            quantity = None
         if not rows:
-            missing.append(day)
-        elif quantity is None:
+            if eligible_zero and day not in sales_sync_failed_dates:
+                quantity = ZERO
+                zero_sales_dates.append(day)
+            else:
+                missing.append(day)
+            if eligible_zero and day >= window_start and day not in blocked_finance:
+                exact_financial.append(FinancialInput(day, ZERO, ZERO, True))
+                zero_finance_dates.append(day)
+        elif quantity is None and day not in sales_sync_failed_dates:
             ambiguous.append(day)
         inputs.append(DayInput(day, stocks.get(day), quantity))
-    days = resolve_inventory(inputs, cutoff=cutoff, rules=rules)
+    # Daily Sales Item quantities mix WFS and FBM. Never debit WFS with them.
+    days = resolve_inventory(inputs, cutoff=cutoff, rules=rules, allow_sales_inference=False)
+    from app.modules.listing_rule_config.stock_gap_evidence import bridge_low_stock_gaps
+
+    first_observed = min(
+        (
+            day
+            for day, qty in stocks.items()
+            if day <= cutoff and _nonnegative(qty) is not None and qty > ZERO
+        ),
+        default=None,
+    )
+    first_positive = min(
+        (day for day in (first_wfs, first_observed) if day is not None), default=None
+    )
+    continuity_days, gap_inferred = bridge_low_stock_gaps(
+        days,
+        low=rules.low_stock,
+        missing_days=history.stock_gap_dates,
+        veto_days=history.stock_gap_veto_dates,
+        first_positive=first_positive,
+    )
     assumed = tuple(r.day for r in days if r.source == "inferred")
-    prior_wfs = any(_nonnegative(qty) is not None and qty > ZERO for qty in stocks.values())
-    observed_mature_days = sum(
-        r.source == "observed"
-        and r.effective_stock is not None
-        and r.effective_stock > rules.low_stock
-        and r.sales_qty is not None
-        for r in days
+    prior_wfs = first_sellable_start(history.first_positive_date, cutoff=cutoff) is not None or any(
+        _nonnegative(qty) is not None and qty > ZERO for qty in stocks.values()
     )
     stage = "已归档" if history.archived else listing.lifecycle_status
-    startup_valid = _valid_count(days, history.startup_start, rules.low_stock)
-    repair_valid = _valid_count(days, history.repair_entered_at, rules.low_stock)
+    stale_precommercial = (
+        not history.archived
+        and not history.manual_locked
+        and history.workflow_verified_absent
+        and stage in {"测品期", "打品期"}
+    )
+    if stale_precommercial:
+        stage = None
+    if not history.archived and history.archive_restored and stage == "已归档":
+        stage = None
+    if (
+        not history.archived
+        and not history.manual_locked
+        and stage not in {"清货期", "已归档"}
+        and history.workflow_stage in {"测品期", "打品期"}
+    ):
+        stage = history.workflow_stage
+    startup_valid = calendar_days(history.startup_start, cutoff=cutoff)
+    repair_valid = calendar_days(history.repair_entered_at, cutoff=cutoff)
     observed_recovery = _recovery(
         days, history=history, cutoff=cutoff, config=config, observed_only=True
     )
     estimated_recovery = _recovery(
-        days, history=history, cutoff=cutoff, config=config, observed_only=False
+        continuity_days, history=history, cutoff=cutoff, config=config, observed_only=False
     )
     # The actual previously proven long interruption has precedence over an
     # estimated or later short event, matching the existing #412 protection.
     recovered = (
         observed_recovery
-        if observed_recovery is not None and observed_recovery > rules.long_stockout_days
+        if observed_recovery is not None and observed_recovery >= rules.long_stockout_days
         else estimated_recovery
     )
     if recovered is None:
         recovered = observed_recovery
     notes = []
+    notes.extend("LOW_STOCK_GAP_INFERRED:" + day.isoformat() for day in gap_inferred)
+    if stale_precommercial:
+        notes.append("STALE_PRECOMMERCIAL_STAGE_REEVALUATED")
+    if history.workflow_stage:
+        notes.append("ACTIVE_NEW_PRODUCT_STAGE:" + history.workflow_stage)
+    if history.workflow_status:
+        notes.append("ACTIVE_NEW_PRODUCT_STATUS:" + history.workflow_status)
+    if history.archive_restored and listing.lifecycle_status == "已归档":
+        notes.append("RESTORED_ARCHIVE_STAGE_REEVALUATION")
+    notes.extend("ASSUMED_ZERO_SALES:" + day.isoformat() for day in zero_sales_dates)
+    notes.extend("ASSUMED_ZERO_FINANCIAL:" + day.isoformat() for day in zero_finance_dates)
+    notes.extend(
+        "DAILY_SALES_SYNC_FAILED:" + day.isoformat()
+        for day in sorted(sales_sync_failed_dates)
+        if calculation_start <= day <= cutoff
+    )
+    notes.extend(
+        "DAILY_SALES_FINANCE_SYNC_FAILED:" + day.isoformat()
+        for day in sorted(blocked_finance)
+        if window_start <= day <= cutoff
+    )
     if assumed:
         notes.append("INFERENCE_USES_ITEM_SALES_WITHOUT_DAILY_WFS_FBM_SPLIT")
     if stage == "启动期" and history.startup_start is None:
         notes.append("FIRST_WFS_SELLABLE_DATE_MISSING")
     if stage == "修复期" and history.repair_entered_at is None:
         notes.append("REPAIR_HISTORY_NOT_VERIFIED")
-    if stage == "修复期" and history.repair_reasons and "stockout" not in history.repair_reasons:
-        notes.append("LEGACY_MONITOR_REPAIR_REQUIRES_V3_MIGRATION_REVIEW")
     exact_dates = {r.day for r in exact_financial}
     if len(exact_dates) < len(exact_financial):
         financial_issues.add("DUPLICATE_FINANCIAL_DATES")
     if len(exact_dates) < rules.medium_days:
         financial_issues.add("GRADE_FINANCIAL_DATES_MISSING")
-    # Old repair due solely to price/buybox is not automatically migrated by
-    # this shadow adapter: preserve it pending a deliberate migration policy.
+    from app.modules.listing_rule_config.evaluation import BusinessDay, _streak
+    from app.modules.listing_rule_config.lifecycle_history import monitor_repair_reasons_since
+
     repair_start = history.repair_entered_at
-    if stage == "修复期" and history.repair_reasons and "stockout" not in history.repair_reasons:
-        repair_start, repair_valid = None, None
+    from app.modules.listing_rule_config.historical_recovery import (
+        MARKER,
+        historical_repair_start,
+        recent_long_recovery,
+    )
+
+    historical_recovery = None
+    recovered_start = None
+    if not history.archived and not history.manual_locked and history.workflow_stage is None:
+        historical_recovery = recent_long_recovery(
+            continuity_days,
+            first_positive=first_positive,
+            cutoff=cutoff,
+            low=rules.low_stock,
+            long_days=rules.long_stockout_days,
+            repair_days=rules.repair_days,
+        )
+        recovered_start = historical_repair_start(
+            historical_recovery,
+            current_stage=stage,
+            first_positive=first_positive,
+            cutoff=cutoff,
+            startup_days=rules.startup_days,
+            startup_policy=rules.startup_long_stockout,
+        )
+    if recovered_start is not None:
+        repair_start = recovered_start
+        repair_valid = calendar_days(repair_start, cutoff=cutoff)
+    monitor_days = [
+        BusinessDay(day, None, None, price, buybox)
+        for day, (price, buybox) in sorted((monitor_observations or {}).items())
+        if day <= cutoff
+    ]
+    monitor_rule = config.inventory_repair
+    monitor_causes = monitor_repair_reasons_since(
+        monitor_days, entered_at=cutoff, cutoff=cutoff, rule=monitor_rule
+    )
+    monitor_repair_causes = tuple(
+        dict.fromkeys(
+            (
+                *history.repair_reasons,
+                *monitor_repair_reasons_since(
+                    monitor_days,
+                    entered_at=repair_start or cutoff,
+                    cutoff=cutoff,
+                    rule=monitor_rule,
+                ),
+            )
+        )
+    )
+    monitor_pending = tuple(
+        cause
+        for cause in monitor_repair_causes
+        if cause in {"strike_price_abnormal", "buybox_abnormal"}
+        and _streak(monitor_days, cutoff, cause, False) < monitor_rule.abnormal_recovery_days
+    )
+    if monitor_pending:
+        notes.extend("MONITOR_RECOVERY_PENDING:" + cause for cause in monitor_pending)
     context = LifecycleInput(
         current_stage=stage,
-        mature_verified=stage in MATURE_STAGES or observed_mature_days >= rules.startup_days,
+        # A positive actual snapshot at least one startup window ago proves
+        # minimum age, even if the historical first-stock lock is missing.
+        # Never count sale rows or invent the exact first sellable date.
+        mature_verified=stage in MATURE_STAGES
+        or (
+            stage is None
+            and history.first_positive_date is None
+            and any(
+                _nonnegative(qty) is not None
+                and qty > ZERO
+                and day <= cutoff - timedelta(days=rules.startup_days - 1)
+                for day, qty in stocks.items()
+            )
+        ),
         prior_wfs_verified=prior_wfs,
         startup_start=history.startup_start,
         startup_valid_days=startup_valid,
@@ -346,19 +497,95 @@ def evaluate_rows(
         stockout_previous_stage=history.stockout_previous_stage,
         stockout_recovery_days=recovered,
         unaccepted_long_stockout=observed_recovery is not None
-        and observed_recovery > rules.long_stockout_days,
+        and observed_recovery >= rules.long_stockout_days,
         manual_locked=history.manual_locked,
+        monitor_causes_now=monitor_causes,
+        monitor_repair_causes=monitor_repair_causes,
+        monitor_recovery_pending=monitor_pending,
     )
-    candidate = evaluate_stage(context, days, cutoff=cutoff, rules=rules)
+    if recovered_start is not None:
+        context = replace(
+            context,
+            current_stage="修复期",
+            repair_start=recovered_start,
+            repair_valid_days=repair_valid,
+            monitor_repair_causes=tuple(
+                dict.fromkeys(("stockout", *context.monitor_repair_causes))
+            ),
+        )
+    candidate = evaluate_stage(context, continuity_days, cutoff=cutoff, rules=rules)
+    if recovered_start is not None and candidate.stage == "修复期":
+        candidate = replace(candidate, reason="HISTORICAL_LONG_STOCKOUT_RECOVERY")
+        notes.append(MARKER + recovered_start.isoformat())
+    elif (
+        historical_recovery is not None
+        and stage in {None, "启动期", "上升期", "稳定期", "下滑期", "滞销期"}
+        and rules.startup_long_stockout is None
+        and first_positive is not None
+        and (historical_recovery.low_start - first_positive).days + 1 < rules.startup_days
+    ):
+        candidate = replace(
+            candidate,
+            stage=stage,
+            reason="STARTUP_LONG_STOCKOUT_POLICY_PENDING",
+            ready=False,
+            owner_policy_pending=True,
+        )
+    from app.modules.listing_rule_config.evaluation_rules import ALL_STAGES
+    from app.modules.listing_rule_config.sku_lifecycle import FALLBACK
+
+    if (
+        not history.archived
+        and not history.manual_locked
+        and stage not in ALL_STAGES
+        and (candidate.stage not in ALL_STAGES or not candidate.ready)
+        and not candidate.owner_policy_pending
+        and not candidate.inferred_evidence
+        and (first_wfs is None or (cutoff - first_wfs).days + 1 < rules.startup_days)
+    ):
+        # Only a locked first sellable date can exclude the startup fallback.
+        # An observed positive stock snapshot must not invent a startup clock.
+        if first_wfs is None:
+            notes.append(
+                "SKU_OPERATING_STARTUP_INHERITED"
+                if first_sellable_start(history.sku_operating_since, cutoff=cutoff) is not None
+                else FALLBACK
+            )
+        candidate = replace(
+            candidate,
+            stage="启动期",
+            reason="WAITING_FOR_FIRST_WFS_SELLABLE_DATE" if first_wfs is None else candidate.reason,
+            ready=True,
+            owner_policy_pending=False,
+            inferred_evidence=False,
+        )
+    if (
+        not history.archived
+        and not history.manual_locked
+        and stage == history.workflow_stage
+        and stage in {"测品期", "打品期"}
+    ):
+        candidate = replace(
+            candidate,
+            reason=(
+                "ACTIVE_NEW_PRODUCT_TESTING"
+                if stage == "测品期"
+                else "ACTIVE_NEW_PRODUCT_PROMOTION"
+            ),
+        )
     grade_stage = candidate.stage
     grade = evaluate_grade(
         grade_stage, exact_financial, cutoff=cutoff, rules=rules, turnover=candidate.turnover
     )
+    if grade_stage == "启动期" and first_wfs is None and history.startup_start is None:
+        grade = replace(
+            grade, grade=None, action="pending", reason="FIRST_WFS_SELLABLE_DATE_MISSING"
+        )
     return EvaluationResult(
         listing_id=listing.id,
         cutoff=cutoff,
         rule_version=rule_version,
-        current_stage=stage,
+        current_stage=listing.lifecycle_status,
         current_grade=listing.product_grade,
         stage_candidate=candidate,
         grade_candidate=grade,
@@ -367,7 +594,7 @@ def evaluate_rows(
         missing_sales_dates=tuple(missing),
         ambiguous_sales_dates=tuple(ambiguous),
         inferred_item_sales_dates=assumed,
-        financial_issues=tuple(sorted(financial_issues)),
+        financial_issues=tuple(sorted(financial_issues)) if grade.action != "clear" else (),
         startup_valid_days=startup_valid,
         repair_valid_days=repair_valid,
         stockout_observed_days=observed_recovery,
@@ -375,7 +602,122 @@ def evaluate_rows(
         first_positive_date=history.first_positive_date,
         first_positive_source=history.first_positive_source,
         notes=tuple(notes),
+        archived=history.archived,
+        financial_inputs=tuple(exact_financial),
     )
+
+
+# Existing integration governance only: no new certificate, table or write path.
+_SALES_INTERFACE = "saleStatPageList"
+_AD_INTERFACE = "walmartAdItemSpList"
+_REFUND_INTERFACE = "walmartReturnOrderList"
+
+
+def _load_sync_failure_rows(session, account: str, start: date, cutoff: date):
+    """Read exact dated anomalies and explicitly bounded completed runs once per account/window."""
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import select
+
+    from app.modules.integration_sync.models import IntegrationSyncAnomaly, IntegrationSyncRun
+
+    la = ZoneInfo("America/Los_Angeles")
+    start_at = datetime.combine(start, time.min, tzinfo=la)
+    end_at = datetime.combine(cutoff + timedelta(days=1), time.min, tzinfo=la)
+    run = IntegrationSyncRun
+    anomaly = IntegrationSyncAnomaly
+    runs = session.execute(
+        select(
+            run.interface_key,
+            run.status,
+            run.window_start,
+            run.window_end,
+            run.finished_at,
+            run.work_items_total,
+            run.work_items_succeeded,
+            run.work_items_failed,
+            run.error_code,
+        )
+        .where(
+            run.provider == "lingxing",
+            run.source_account_ref == account,
+            run.interface_key.in_((_SALES_INTERFACE, _AD_INTERFACE)),
+            run.status.in_(("failed", "succeeded")),
+            run.finished_at.is_not(None),
+            run.window_start < end_at,
+            run.window_end >= start_at,
+        )
+        .order_by(run.finished_at, run.id)
+    ).all()
+    anomalies = session.execute(
+        select(
+            anomaly.interface_key,
+            anomaly.business_date,
+            anomaly.store_id,
+            anomaly.item_id,
+            anomaly.msku,
+            anomaly.error_code,
+        )
+        .where(
+            anomaly.source_account_ref == account,
+            anomaly.business_date.between(start, cutoff),
+            anomaly.interface_key.in_((_SALES_INTERFACE, _AD_INTERFACE, _REFUND_INTERFACE)),
+            anomaly.status.in_(("pending", "investigating", "fix_pending", "review_pending")),
+        )
+        .order_by(anomaly.business_date, anomaly.id)
+    ).all()
+    return tuple(tuple(row) for row in runs), tuple(tuple(row) for row in anomalies)
+
+
+def known_sync_failure_dates(key: ListingKey, rows, *, start: date, cutoff: date):
+    """Return separate sales/finance failure dates; never infer a run's missing window.
+
+    A newer exact successful window supersedes a previous failed window. Open
+    item/day anomalies still take precedence. Refund event windows themselves
+    are not purchase-day finance windows, so only exact dated refund anomalies
+    are considered. This is a negative-evidence guard, not a completeness proof.
+    """
+    from zoneinfo import ZoneInfo
+
+    la = ZoneInfo("America/Los_Angeles")
+    runs, anomalies = rows
+    state = {}
+    for interface, status, left, right, finished, total, succeeded, failed, error in runs:
+        if interface not in {_SALES_INTERFACE, _AD_INTERFACE} or left is None or right is None:
+            continue
+        if left.tzinfo is None or right.tzinfo is None or finished is None:
+            continue
+        day = max(start, left.astimezone(la).date())
+        last = min(cutoff, right.astimezone(la).date())
+        # Only an explicitly completed, successful, full run can clear a failure.
+        ok = (
+            status == "succeeded" and total > 0 and succeeded == total and failed == 0 and not error
+        )
+        if status != "failed" and not ok:
+            continue
+        while day <= last:
+            state[(interface, day)] = not ok
+            day += timedelta(days=1)
+    sales = {
+        day for (interface, day), bad in state.items() if bad and interface == _SALES_INTERFACE
+    }
+    finance = {day for (_, day), bad in state.items() if bad}
+    for interface, day, store, item, msku, _error in anomalies:
+        if (
+            not start <= day <= cutoff
+            or store not in (None, "", key.store)
+            or item not in (None, "", key.item)
+        ):
+            continue
+        if interface == _SALES_INTERFACE:
+            # Item sales aggregate all MSKUs, so a matching item's sales anomaly
+            # also affects its quantity even when the anomaly names another MSKU.
+            sales.add(day)
+            finance.add(day)
+        elif interface in {_AD_INTERFACE, _REFUND_INTERFACE} and msku in (None, "", key.msku):
+            finance.add(day)
+    return frozenset(sales), frozenset(finance)
 
 
 class WindowTotalsCache:
@@ -383,6 +725,8 @@ class WindowTotalsCache:
 
     def __init__(self):
         self._windows = {}
+        self._sync_windows = {}
+        self._stock_gap_windows = {}
 
     def read(self, start, cutoff, loader):
         key = (start, cutoff)
@@ -391,7 +735,25 @@ class WindowTotalsCache:
         # A consumer cannot mutate shared validation evidence.
         return dict(self._windows[key])
 
+    def read_sync_failures(self, account, start, cutoff, loader):
+        key = (account, start, cutoff)
+        if key not in self._sync_windows:
+            self._sync_windows[key] = (loader, loader(account, start, cutoff))
+        return self._sync_windows[key][1]
+
+    def read_stock_gaps(self, account, cutoff, loader):
+        key = (account, cutoff)
+        if key not in self._stock_gap_windows:
+            self._stock_gap_windows[key] = (loader, loader(account, cutoff))
+        return self._stock_gap_windows[key][1]
+
     def assert_unchanged(self, loader):
+        for key, (read, expected) in self._stock_gap_windows.items():
+            if read(*key) != expected:
+                raise RuntimeError("LISTING_STOCK_GAP_EVIDENCE_CHANGED_DURING_PUBLICATION")
+        for key, (read, expected) in self._sync_windows.items():
+            if read(*key) != expected:
+                raise RuntimeError("LISTING_SYNC_FAILURE_EVIDENCE_CHANGED_DURING_PUBLICATION")
         # READ COMMITTED may observe new finance data during a long cycle.
         # Reject the transaction if the publication-pass totals have changed.
         for (start, cutoff), expected in self._windows.items():
@@ -430,6 +792,7 @@ class ListingEvaluationEngine:
             _first_wfs_date,
             _manual_override_exists,
             _stockout_history,
+            load_monitor_observations,
         )
         from app.modules.listing_rule_config.grade_publication import (
             _all_stores_day_ad_spend_totals,
@@ -441,33 +804,89 @@ class ListingEvaluationEngine:
         if rule_version < 0:
             raise ValueError("INVALID_RULE_VERSION")
         with self.session.no_autoflush:
-            listing = self.session.scalar(
-                select(ListingManagementCurrentMart).where(
-                    ListingManagementCurrentMart.id == listing_id,
-                    ListingManagementCurrentMart.source_account_ref.in_(account_refs),
-                )
+            from app.modules.listing_rule_config.batch_read_evidence import (
+                read_archive_scalar,
+                read_listing_scalar,
+                read_rule_scalar,
+            )
+
+            listing = read_listing_scalar(
+                self.session,
+                listing_id=listing_id,
+                account_refs=account_refs,
+                loader=lambda: self.session.scalar(
+                    select(ListingManagementCurrentMart).where(
+                        ListingManagementCurrentMart.id == listing_id,
+                        ListingManagementCurrentMart.source_account_ref.in_(account_refs),
+                    )
+                ),
             )
             if listing is None:
                 raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
             if rule_version == 0:
                 config = ListingGradeRuleConfig()
             else:
-                row = self.session.scalar(
-                    select(ListingGradeRuleVersion).where(
-                        ListingGradeRuleVersion.version == rule_version
-                    )
+                row = read_rule_scalar(
+                    self.session,
+                    version=rule_version,
+                    loader=lambda: self.session.scalar(
+                        select(ListingGradeRuleVersion).where(
+                            ListingGradeRuleVersion.version == rule_version
+                        )
+                    ),
                 )
                 if row is None:
                     raise ValueError("RULE_VERSION_NOT_FOUND")
                 config = ListingGradeRuleConfig.model_validate(row.config_json)
             key = ListingKey.from_row(listing)
-            archived = bool(
-                self.session.scalar(
-                    select(ListingArchiveState.is_archived).where(
-                        ListingArchiveState.listing_id == listing.id
-                    )
-                )
+            archive_state = read_archive_scalar(
+                self.session,
+                listing,
+                lambda: self.session.scalar(
+                    select(ListingArchiveState).where(ListingArchiveState.listing_id == listing.id)
+                ),
             )
+            archived = bool(archive_state is not None and archive_state.is_archived)
+            if archived:
+                # Archive is a business fact; broken inventory or finance cannot block it.
+                return evaluate_rows(
+                    listing=listing,
+                    stock_rows=(),
+                    sales_rows=(),
+                    all_stores_ad_totals={},
+                    cutoff=cutoff,
+                    config=config,
+                    rule_version=rule_version,
+                    history=HistoryEvidence(archived=True),
+                )
+            archive_restored = bool(
+                archive_state is not None
+                and not archive_state.is_archived
+                and archive_state.restored_at is not None
+            )
+            manual_locked = _manual_override_exists(self.session, listing)
+            workflow_stage = workflow_status = None
+            sku_operating_since = None
+            workflow_verified_absent = False
+            if (
+                not archived
+                and not manual_locked
+                and (listing.lifecycle_status not in {"清货期", "已归档"} or archive_restored)
+            ):
+                from app.modules.listing_rule_config.new_product_workflow import (
+                    ListingNewProductEvidenceService,
+                )
+
+                evidence = ListingNewProductEvidenceService(self.session).read_for_listing(
+                    listing, account_refs=account_refs
+                )
+                workflow_stage, workflow_status = evidence.active_stage, evidence.active_status
+                sku_operating_since = evidence.sku_operating_since
+                workflow_verified_absent = (
+                    evidence.event is None
+                    and evidence.active_stage is None
+                    and evidence.reason in {"", "NO_CONFIRMED_DECISION"}
+                )
             first_date, first_source = _first_wfs_date(self.session, listing)
             previous = None
             stockout_at = None
@@ -489,7 +908,16 @@ class ListingEvaluationEngine:
             startup_start = first_sellable_start(first_date, cutoff=cutoff)
             history = HistoryEvidence(
                 startup_start=startup_start
-                if (listing.lifecycle_status == "启动期" or previous == "启动期")
+                if (
+                    listing.lifecycle_status in {None, "启动期"}
+                    or (
+                        workflow_verified_absent
+                        and not manual_locked
+                        and listing.lifecycle_status in {"测品期", "打品期"}
+                    )
+                    or archive_restored
+                    or previous == "启动期"
+                )
                 else None,
                 first_positive_date=first_date,
                 first_positive_source=first_source,
@@ -497,23 +925,54 @@ class ListingEvaluationEngine:
                 stockout_entered_at=stockout_at,
                 repair_entered_at=repair_at,
                 repair_reasons=repair_reasons,
-                manual_locked=_manual_override_exists(self.session, listing),
+                manual_locked=manual_locked,
                 archived=archived,
+                archive_restored=archive_restored,
+                workflow_stage=workflow_stage,
+                workflow_status=workflow_status,
+                sku_operating_since=sku_operating_since,
+                workflow_verified_absent=workflow_verified_absent,
             )
             stock_model = WalmartListingInventoryDailyFact
             # Full existing history for a SINGLE Item, not a full-store scan.
-            stock_rows = list(
-                self.session.scalars(
-                    select(stock_model)
-                    .where(
-                        stock_model.source_account_ref == key.account,
-                        stock_model.store_id == key.store,
-                        stock_model.item_id == key.item,
-                        stock_model.snapshot_date_la <= cutoff,
-                    )
-                    .order_by(stock_model.snapshot_date_la)
-                ).all()
+            from app.modules.listing_rule_config.batch_read_evidence import read_history_rows
+
+            stock_rows = read_history_rows(
+                self.session,
+                model=stock_model,
+                key=(key.account, key.store, key.item),
+                day_col=stock_model.snapshot_date_la,
+                start=None,
+                cutoff=cutoff,
+                fallback=lambda: list(
+                    self.session.scalars(
+                        select(stock_model)
+                        .where(
+                            stock_model.source_account_ref == key.account,
+                            stock_model.store_id == key.store,
+                            stock_model.item_id == key.item,
+                            stock_model.snapshot_date_la <= cutoff,
+                        )
+                        .order_by(stock_model.snapshot_date_la)
+                    ).all()
+                ),
             )
+            if stock_rows:
+                from app.modules.listing_rule_config.stock_gap_evidence import load_gap_evidence
+
+                def load_gaps(account, end):
+                    return load_gap_evidence(self.session, account, end)
+
+                gap_evidence = (
+                    load_gaps(key.account, cutoff)
+                    if self.window_totals is None
+                    else self.window_totals.read_stock_gaps(key.account, cutoff, load_gaps)
+                )
+                history = replace(
+                    history,
+                    stock_gap_dates=gap_evidence.missing_days,
+                    stock_gap_veto_dates=gap_evidence.veto_days(key.store, key.msku),
+                )
             rules = rules_from_version(config)
             start = cutoff - timedelta(
                 days=max(30, rules.medium_days, rules.long_stockout_days + 2) - 1
@@ -526,17 +985,25 @@ class ListingEvaluationEngine:
             )
             start = min([start, *earlier])
             sales_model = DailySalesItemDayMart
-            sales_rows = list(
-                self.session.scalars(
-                    select(sales_model)
-                    .where(
-                        sales_model.source_account_ref == key.account,
-                        sales_model.store_id == key.store,
-                        sales_model.item_id == key.item,
-                        sales_model.business_date_la.between(start, cutoff),
-                    )
-                    .order_by(sales_model.business_date_la)
-                ).all()
+            sales_rows = read_history_rows(
+                self.session,
+                model=sales_model,
+                key=(key.account, key.store, key.item),
+                day_col=sales_model.business_date_la,
+                start=start,
+                cutoff=cutoff,
+                fallback=lambda: list(
+                    self.session.scalars(
+                        select(sales_model)
+                        .where(
+                            sales_model.source_account_ref == key.account,
+                            sales_model.store_id == key.store,
+                            sales_model.item_id == key.item,
+                            sales_model.business_date_la.between(start, cutoff),
+                        )
+                        .order_by(sales_model.business_date_la)
+                    ).all()
+                ),
             )
             window_start = cutoff - timedelta(days=rules.medium_days - 1)
 
@@ -548,6 +1015,40 @@ class ListingEvaluationEngine:
                 if self.window_totals is None
                 else self.window_totals.read(window_start, cutoff, load_totals)
             )
+            calculation_start = cutoff - timedelta(days=max(30, rules.medium_days) - 1)
+
+            def load_failures(account, start, end):
+                return _load_sync_failure_rows(self.session, account, start, end)
+
+            sync_rows = (
+                load_failures(key.account, calculation_start, cutoff)
+                if self.window_totals is None
+                else self.window_totals.read_sync_failures(
+                    key.account, calculation_start, cutoff, load_failures
+                )
+            )
+            sales_failed, finance_failed = known_sync_failure_dates(
+                key, sync_rows, start=calculation_start, cutoff=cutoff
+            )
+            monitor_observations = {}
+            if not archived and listing.lifecycle_status not in {
+                "测品期",
+                "打品期",
+                "清货期",
+                "已归档",
+            }:
+                inv = config.inventory_repair
+                lookback = max(
+                    inv.strike_price_abnormal_days,
+                    inv.buybox_abnormal_days,
+                    inv.abnormal_recovery_days,
+                )
+                monitor_start = min(cutoff, repair_at or cutoff) - timedelta(
+                    days=lookback + (rules.repair_days - 1 if repair_at is None else 0)
+                )
+                monitor_observations = load_monitor_observations(
+                    self.session, listing, start=monitor_start, cutoff=cutoff
+                )
             return evaluate_rows(
                 listing=listing,
                 stock_rows=stock_rows,
@@ -557,4 +1058,7 @@ class ListingEvaluationEngine:
                 config=config,
                 rule_version=rule_version,
                 history=history,
+                monitor_observations=monitor_observations,
+                sales_sync_failed_dates=sales_failed,
+                finance_sync_failed_dates=finance_failed,
             )
