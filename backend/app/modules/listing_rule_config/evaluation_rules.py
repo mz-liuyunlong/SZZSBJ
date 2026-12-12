@@ -562,9 +562,7 @@ def evaluate_grade(
         if margin >= rules.c_min
         else "D"
     )
-    return answer(
-        grade, "publish", "MEDIUM_MARGIN_ONLY" if ss == ZERO else "WEIGHTED_MARGIN"
-    )
+    return answer(grade, "publish", "MEDIUM_MARGIN_ONLY" if ss == ZERO else "WEIGHTED_MARGIN")
 
 
 @dataclass(frozen=True)
