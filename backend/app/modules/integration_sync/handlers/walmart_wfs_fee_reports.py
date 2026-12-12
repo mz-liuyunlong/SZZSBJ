@@ -7,6 +7,12 @@
    写 token 和租约、提交，再一步一个投 Celery 任务 wfs_fees.report_step（带时间限制）。
 投 Celery 失败：就地还原这一步的 token 和租约，下一轮照常投、不记远端失败；运行记失败。
 暂停（任务中心「启用」关）时执行层直接拒，不排不投。只记稳定错误码和条数，不记金额、凭据。
+
+只给「能跑的店」排期、投步骤（刘云龙终审 #427）：财务白名单 ``FINANCE_WFS_REPORT_STORES``
+∩ 子服务器别名表 ∩ 店铺映射（``wfs_fees.report_sync.store_route.eligible_stores``）。
+白名单没设 = 一家都不跑，运行记成功并写明。
+同一家店的任务连续超过 1 小时线路没就绪：这次运行记失败（标红），
+原因列出店铺代码和错误码（导师回复 28）。
 """
 
 from __future__ import annotations
@@ -71,14 +77,23 @@ class WalmartWfsFeeReportsHandler:
 
         try:
             config = self._preflight(run, interface)
-            stores = dict(self._store_codes or self._production_stores())
-            if not stores:
-                raise WalmartWfsFeeSyncError("WFS_REPORT_STORES_NOT_CONFIGURED")
+            stores = dict(
+                self._store_codes if self._store_codes is not None else self._production_stores()
+            )
         except WalmartWfsFeeSyncError as error:
             return self._fail_run(run, str(error))
         except Exception:
             self.session.rollback()
             return self._fail_run(run, "WFS_REPORT_STORES_NOT_CONFIGURED")
+        if not stores:
+            # 白名单没设或没有一家配了子服务器：不排、不投、不碰沃尔玛
+            run.status = "succeeded"
+            run.records_seen = 0
+            run.records_written = 0
+            run.error_message = "没有可运行的店（白名单 / 子服务器）"
+            run.finished_at = self._clock()
+            self.session.commit()
+            return run.status
         try:
             now = self._clock()
             planned = []
@@ -93,7 +108,8 @@ class WalmartWfsFeeReportsHandler:
                 )
             self._beat()
             steps = max(1, min(MAX_STEPS_CAP, config.batch_size or WALMART_WFS_FEE_DEFAULT_STEPS))
-            claimed = claim_due(self.session, now, max_steps=steps)
+            claimed = claim_due(self.session, now, max_steps=steps, store_ids=frozenset(stores))
+            not_ready = self._long_not_ready(now, stores)
             # token 和租约先落库，再投 Celery（投了但没提交的话，任务进来对不上 token 会白跑）
             self.session.commit()
         except Exception:
@@ -117,6 +133,10 @@ class WalmartWfsFeeReportsHandler:
             run.error_message = (
                 f"planned={len(planned)} dispatched={len(claimed) - failed} failed={failed}"
             )
+        elif not_ready:
+            run.status = "failed"
+            run.error_code = "WFS_REPORT_ROUTE_NOT_READY"
+            run.error_message = ("线路未就绪超过 1 小时：" + "；".join(not_ready))[:2000]
         else:
             run.status = "succeeded"
             run.error_message = f"planned={len(planned)} dispatched={len(claimed)}"
@@ -129,6 +149,26 @@ class WalmartWfsFeeReportsHandler:
             failed,
         )
         return run.status
+
+    def _long_not_ready(self, now: datetime, stores: Mapping[str, str]) -> list[str]:
+        """同一家店有任务连续超过 1 小时线路没就绪：返回「店铺代码:错误码」（导师回复 28）。"""
+        from sqlalchemy import select
+
+        from app.modules.wfs_fees.report_models import ACTIVE_STATUSES, WalmartWfsReportJob
+        from app.modules.wfs_fees.report_sync.steps import NOT_READY_ALERT, not_ready_since
+
+        jobs = self.session.scalars(
+            select(WalmartWfsReportJob).where(
+                WalmartWfsReportJob.status.in_(ACTIVE_STATUSES),
+                WalmartWfsReportJob.store_id.in_(list(stores)),
+            )
+        ).all()
+        found: dict[str, str] = {}
+        for job in jobs:
+            since = not_ready_since(job)
+            if since is not None and now - since >= NOT_READY_ALERT:
+                found.setdefault(job.store_code, job.error_code or "WFS_REPORT_ROUTE_NOT_READY")
+        return [f"{code}:{error}" for code, error in sorted(found.items())]
 
     def _release(self, item: object) -> None:
         """投 Celery 失败（broker 不可用）：就地还原 token 和租约。
@@ -165,9 +205,9 @@ class WalmartWfsFeeReportsHandler:
 
     @staticmethod
     def _production_stores() -> dict[str, str]:
-        from app.modules.wfs_fees.report_sync.walmart import production_store_codes
+        from app.modules.wfs_fees.report_sync.store_route import eligible_stores
 
-        return production_store_codes()
+        return eligible_stores()
 
     @staticmethod
     def _production_dispatch() -> Callable[[object], None]:

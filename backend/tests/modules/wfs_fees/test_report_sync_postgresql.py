@@ -30,7 +30,6 @@ from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot
 from app.modules.wfs_fees.models import WalmartWfsFeeFile, WalmartWfsFeeLine
 from app.modules.wfs_fees.report_models import REVIEW_ACCELERATOR, WalmartWfsReportJob
 from app.modules.wfs_fees.report_sync import steps
-from app.modules.wfs_fees.report_sync import walmart as wm
 from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE
 from app.modules.wfs_fees.report_sync.schedule import schedule
 from app.modules.wfs_fees.service import SOURCE_REF, WfsFeeService
@@ -79,10 +78,13 @@ class SoftTimeout(Exception):  # noqa: N818 - 模拟 Celery 软超时
 
 
 class FakeWalmart:
-    """按 (方法, 路径前缀) 给响应；记下每次调用（店铺代码、方法、路径）。"""
+    """按操作 key 给响应（和生产的 WalmartGateway.call 同形）。
+
+    记下每次调用（店铺代码、操作、参数）。
+    """
 
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.requests: list[dict[str, Any]] = []
         self.post: Any = lambda body: _Result(
             200, {"requestId": "r-new", "requestStatus": "RECEIVED"}
@@ -90,24 +92,36 @@ class FakeWalmart:
         self.status: Any = lambda rid: _Result(200, {"requestStatus": "READY"})
         self.download: Any = lambda rid: _Result(200, None, b"")
         self.review: Any = lambda status, scroll, body: _Result(200, {"items": []})
+        self.fail: str | None = None  # 设了就每次都抛这个线路码（模拟子服务器线路的错误）
 
-    def __call__(self, store, method, path, *, query=None, body=None, response_kind="json"):
-        self.calls.append((store, method, path))
-        if method == "GET" and path == wm.REQUESTS_PATH:
+    def __call__(self, store, key, *, params=None, body=None):
+        params = dict(params or {})
+        self.calls.append((store, key, params))
+        if self.fail is not None:
+            raise Coded(self.fail)
+        if key == "report_requests_list":
             return _Result(200, {"requests": list(self.requests)})
-        if method == "POST" and path == wm.REQUESTS_PATH:
+        if key == "report_request_create":
+            assert params == {"reportType": params["reportType"], "reportVersion": "v1"}
             return self.post(body)
-        if method == "GET" and path.startswith(wm.REQUESTS_PATH + "/"):
-            return self.status(path.rsplit("/", 1)[-1])
-        if method == "GET" and path == wm.DOWNLOAD_PATH:
-            assert response_kind == "zip"
-            return self.download(query["requestId"])
-        if method == "POST" and path == wm.REVIEW_ACCELERATOR_PATH:
-            return self.review(body["filter"]["itemStatus"], query["scrollId"], body)
-        raise AssertionError(path)
+        if key == "report_request_status_get":
+            return self.status(params["requestId"])
+        if key == "report_download":
+            return self.download(params["requestId"])
+        if key == "review_accelerator_items":
+            return self.review(body["filter"]["itemStatus"], params["scrollId"], body)
+        raise AssertionError(key)
 
-    def count(self, method: str, path: str) -> int:
-        return sum(1 for _, m, p in self.calls if m == method and p == path)
+    def count(self, key: str) -> int:
+        return sum(1 for _, k, _ in self.calls if k == key)
+
+
+class Coded(RuntimeError):
+    """和 GatewayError 一样带稳定码。"""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class Clock:
@@ -201,8 +215,13 @@ def test_chain_submit_poll_download_import_and_settlement_always_archived(sessio
 
     assert _tick(session, ctx, clock) == ["submitted"]
     assert job.status == "submitted" and job.request_id == "r-new"
+    # 列请求只要 30 天内提交的（审核 P3-2）
+    assert walmart.calls[0][1:] == (
+        "report_requests_list",
+        {"reportType": "SETTLEMENT", "requestSubmissionStartDate": "2026-11-12"},
+    )
     assert job.last_post_at == T0 and job.dispatched_at is None
-    assert walmart.count("POST", wm.REQUESTS_PATH) == 1
+    assert walmart.count("report_request_create") == 1
 
     clock.now = T0 + timedelta(minutes=5)
     assert _tick(session, ctx, clock) == ["pending"]
@@ -355,7 +374,7 @@ def test_existing_request_is_reused_without_ordering(session, settings):
     assert _tick(session, _ctx(settings, walmart, clock), clock) == ["reused"]
     assert job.request_id == "r-old" and job.walmart_status == "READY"
     assert job.next_action_at == T0
-    assert walmart.count("POST", wm.REQUESTS_PATH) == 0
+    assert walmart.count("report_request_create") == 0
 
 
 def test_killed_after_posting_reuses_the_request_next_round(session, settings):
@@ -378,7 +397,7 @@ def test_killed_after_posting_reuses_the_request_next_round(session, settings):
     clock.now = job.next_action_at
     assert _tick(session, ctx, clock) == ["reused"]
     assert job.request_id == "r-lost" and job.remote_failures == 0
-    assert walmart.count("POST", wm.REQUESTS_PATH) == 1
+    assert walmart.count("report_request_create") == 1
 
 
 def test_one_order_per_store_and_type_per_hour(session, settings):
@@ -392,7 +411,7 @@ def test_one_order_per_store_and_type_per_hour(session, settings):
     job = _job(session)
     assert _tick(session, _ctx(settings, walmart, clock), clock) == ["deferred_rate_window"]
     assert job.status == "queued" and job.next_action_at == T0 + timedelta(minutes=51)
-    assert walmart.count("POST", wm.REQUESTS_PATH) == 0
+    assert walmart.count("report_request_create") == 0
     # 另一类报表不受影响
     other = _job(session, STORAGE, store=B)
     assert _tick(session, _ctx(settings, walmart, clock), clock) == ["submitted"]
@@ -421,8 +440,8 @@ def test_same_step_dispatched_twice_calls_walmart_once(session, settings):
     assert steps.run_step(session, item.job_id, item.token, ctx) == "submitted"
     assert steps.run_step(session, item.job_id, item.token, ctx) == "stale"
     assert steps.run_step(session, item.job_id, uuid4(), ctx) == "stale"
-    assert walmart.count("GET", wm.REQUESTS_PATH) == 1
-    assert walmart.count("POST", wm.REQUESTS_PATH) == 1
+    assert walmart.count("report_requests_list") == 1
+    assert walmart.count("report_request_create") == 1
 
 
 def test_soft_timeout_records_this_store_only_and_twelve_failures_fail(session, settings):
@@ -533,7 +552,7 @@ def test_too_large_fails_at_once_without_retrying(session, settings):
     clock, walmart = Clock(T0), FakeWalmart()
 
     def too_large(rid):
-        raise RuntimeError("WALMART_GATEWAY_REJECTED:WALMART_RESPONSE_TOO_LARGE")
+        raise Coded("WFS_EXEC_DOWNLOAD_TOO_LARGE")
 
     walmart.download = too_large
     job = _job(session, status="submitted", request_id="r", walmart_status="READY")
@@ -605,7 +624,7 @@ def test_review_accelerator_pages_and_writes_snapshots_with_date_range(session, 
     snap = session.scalars(select(ReviewAcceleratorSnapshot)).one()
     assert (snap.item_id, snap.reviews_collected, snap.date_range) == ("1", 2, "7DAYS")
     assert snap.snapshot_date == day and job.status == "imported"
-    assert walmart.count("POST", wm.REVIEW_ACCELERATOR_PATH) == 2
+    assert walmart.count("review_accelerator_items") == 2
 
 
 # ---------------------------------------------------------------- 排期、登记
@@ -627,3 +646,88 @@ def test_bootstrap_registers_disabled_and_is_idempotent(session):
     first = service.bootstrap_walmart_wfs_fee_governance()
     assert first == ("created", "created", "created")
     assert service.bootstrap_walmart_wfs_fee_governance()[2] == "unchanged"
+
+
+# ---------------------------------------------------------------- 线路（刘云龙终审 #427）
+
+
+def test_paused_step_never_calls_walmart(session, settings):
+    """刘云龙第 4 条：投递之后关了开关 / 店不在白名单 → 执行时一次沃尔玛都不调、不计失败。"""
+    clock, walmart = Clock(T0), FakeWalmart()
+    seen = []
+
+    def gate(session_, store_code):
+        seen.append(store_code)
+        return "WFS_REPORT_PAUSED"
+
+    job = _job(session)
+    assert _tick(session, _ctx(settings, walmart, clock, gate=gate), clock) == ["paused"]
+    assert walmart.calls == [] and seen == ["ZZ1"]
+    assert job.status == "queued" and job.remote_failures == 0
+    assert job.error_code == "WFS_REPORT_PAUSED" and job.dispatch_token is None
+    assert job.dispatched_at is None and job.next_action_at == T0 + steps.PAUSED_RETRY
+    # 开关回来就照常
+    clock.now = job.next_action_at
+    assert _tick(session, _ctx(settings, walmart, clock, gate=lambda s, c: None), clock) == [
+        "submitted"
+    ]
+
+
+def test_route_not_ready_is_not_counted_and_flagged_after_an_hour(session, settings):
+    """导师回复 28：线路没就绪不计入 12 次失败；同一家店连续超过 1 小时，处理器标红。"""
+    from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+        WalmartWfsFeeReportsHandler,
+    )
+
+    clock, walmart = Clock(T0), FakeWalmart()
+    walmart.fail = "WFS_STORE_SERVER_SSH_FAILED"
+    ctx = _ctx(settings, walmart, clock)
+    job = _job(session)
+    assert _tick(session, ctx, clock) == ["not_ready"]
+    assert job.status == "queued" and job.remote_failures == 0
+    assert job.error_code == "WFS_REPORT_ROUTE_SSH_FAILED"
+    assert steps.not_ready_since(job) == T0
+    assert job.next_action_at == T0 + steps.NOT_READY_RETRY
+    handler = WalmartWfsFeeReportsHandler(session, clock=lambda: clock.now)
+    assert handler._long_not_ready(T0 + timedelta(minutes=30), {A: "ZZ1"}) == []
+    clock.now = job.next_action_at
+    assert _tick(session, ctx, clock) == ["not_ready"]
+    assert steps.not_ready_since(job) == T0  # 起始时间不动
+    assert handler._long_not_ready(T0 + timedelta(minutes=61), {A: "ZZ1"}) == [
+        "ZZ1:WFS_REPORT_ROUTE_SSH_FAILED"
+    ]
+    # 线路恢复：照常下单，未就绪标记清掉
+    walmart.fail = None
+    clock.now = job.next_action_at
+    assert _tick(session, ctx, clock) == ["submitted"]
+    assert steps.not_ready_since(job) is None
+    assert job.remote_failures == 0
+
+
+def test_unknown_submit_outcome_lists_first_and_does_not_reorder_within_an_hour(session, settings):
+    """设计 §5：下单交出去了没可信答复 → SUBMIT_UNKNOWN；一小时内不重下，列到了就复用。"""
+    clock, walmart = Clock(T0), FakeWalmart()
+
+    def no_reply(body):
+        raise Coded("WFS_STORE_SERVER_NO_REPLY")
+
+    walmart.post = no_reply
+    ctx = _ctx(settings, walmart, clock)
+    job = _job(session)
+    assert _tick(session, ctx, clock) == ["remote_failure"]
+    assert job.status == "queued" and job.walmart_status == steps.SUBMIT_UNKNOWN
+    assert job.last_post_at == T0 and job.error_code == "WFS_REPORT_ROUTE_NO_REPLY"
+    clock.now = job.next_action_at  # 5 分钟后：列不到，也不重下
+    assert _tick(session, ctx, clock) == ["deferred_rate_window"]
+    walmart.requests = [_requested("r-late", OCT, "RECEIVED", T0)]
+    clock.now = job.next_action_at
+    assert _tick(session, ctx, clock) == ["reused"]
+    assert job.request_id == "r-late" and walmart.count("report_request_create") == 1
+
+
+def test_claim_only_takes_stores_that_may_run(session):
+    _job(session, store=A)
+    other = _job(session, STORAGE, store=B)
+    claimed = steps.claim_due(session, T0, max_steps=5, store_ids=frozenset({A}))
+    assert [c.job_id for c in claimed] != [] and other.id not in [c.job_id for c in claimed]
+    assert other.dispatch_token is None

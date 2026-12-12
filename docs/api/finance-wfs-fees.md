@@ -56,7 +56,9 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 ## 自动拉取（WF-1，2026-12-12，迁移 0119）
 
-走 V4 通用通道 `call_walmart`（不经店铺服务器）。运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`。
+**只走店铺子服务器线路**（刘云龙终审 #427；和 PMC 建货件共用 `integrations/walmart/store_server/`），没有云函数直连。
+能跑的店 = 财务白名单 `FINANCE_WFS_REPORT_STORES` ∩ 子服务器别名表 ∩ 店铺映射，白名单没设一家都不跑；每一步调沃尔玛之前重读开关和白名单（暂停即停）。
+运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`。
 
 - **任务中心**：`walmart` / `walmartWfsFeeReports`，每 5 分钟一次；只排期、挑步骤投 Celery，不调沃尔玛。
   开关 = 任务中心这条的「启用 / 定时」，登记后全关。手动运行 = 任务中心「立即同步」（页面按钮在 WF-2）。

@@ -212,36 +212,70 @@ class _Result:
     zip_bytes: bytes | None = None
 
 
-def test_paths_allowed_only_reports_and_review_accelerator():
-    assert wm.path_allowed("GET", wm.REQUESTS_PATH)
-    assert wm.path_allowed("POST", wm.REQUESTS_PATH)
-    assert wm.path_allowed("GET", wm.DOWNLOAD_PATH)
-    assert wm.path_allowed("GET", f"{wm.REQUESTS_PATH}/abc-123")
-    assert wm.path_allowed("POST", wm.REVIEW_ACCELERATOR_PATH)
-    assert not wm.path_allowed("DELETE", f"{wm.REQUESTS_PATH}/abc-123")
-    assert not wm.path_allowed("GET", f"{wm.REQUESTS_PATH}/../orders")
-    assert not wm.path_allowed("GET", "/v3/orders")
-    assert not wm.path_allowed("POST", wm.DOWNLOAD_PATH)
+class _Coded(RuntimeError):
+    """和 GatewayError 一样：args[0] / .code 是稳定码。"""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
-def test_call_maps_429_rejections_and_non_2xx_to_stable_codes():
-    def ok(*_a, **_k):
+def _raises(code: str):
+    def call(*_a, **_k):
+        raise _Coded(code)
+
+    return call
+
+
+def test_only_the_five_report_operations_are_allowed():
+    assert wm.REPORT_OPERATIONS == {
+        "report_requests_list",
+        "report_request_create",
+        "report_request_status_get",
+        "report_download",
+        "review_accelerator_items",
+    }
+    with pytest.raises(wm.RemoteFailure, match="OPERATION_NOT_ALLOWED"):
+        wm.call(lambda *a, **k: _Result(200), "HK2612", "wfs_inbound_shipment_create")
+
+
+def test_call_maps_route_and_walmart_errors_to_report_codes():
+    calls = []
+
+    def ok(store, key, *, params=None, body=None):
+        calls.append((store, key, params, body))
         return _Result(200, {"x": 1})
 
-    assert wm.call(ok, "ZZ1", "GET", wm.REQUESTS_PATH).data == {"x": 1}
+    assert wm.call(ok, "HK2612", "report_requests_list", params={"reportType": "SETTLEMENT"}).data
+    assert calls == [("HK2612", "report_requests_list", {"reportType": "SETTLEMENT"}, None)]
     with pytest.raises(wm.RateLimited):
-        wm.call(lambda *a, **k: _Result(429), "ZZ1", "GET", wm.REQUESTS_PATH)
+        wm.call(lambda *a, **k: _Result(429), "HK2612", "report_requests_list")
     with pytest.raises(wm.RemoteFailure, match="WFS_REPORT_HTTP_500"):
-        wm.call(lambda *a, **k: _Result(500), "ZZ1", "GET", wm.REQUESTS_PATH)
-
-    def rejected(*_a, **_k):
-        raise RuntimeError("WALMART_GATEWAY_REJECTED:WALMART_SECRET body text")
-
+        wm.call(lambda *a, **k: _Result(500), "HK2612", "report_requests_list")
+    # 线路没就绪：一定没发出 → NotReady（不计失败）
+    for code in (
+        "WFS_STORE_SERVER_NOT_ROUTED",
+        "WFS_STORE_SERVER_SSH_FAILED",
+        "WFS_STORE_EXECUTOR_MISMATCH",
+        "WFS_STORE_TOKEN_UNAVAILABLE",
+    ):
+        with pytest.raises(wm.NotReady) as caught:
+            wm.call(_raises(code), "HK2612", "report_download")
+        assert str(caught.value).startswith("WFS_REPORT_ROUTE_")
+    # 交出去了没有可信答复 → OutcomeUnknown
+    for code in ("WFS_STORE_SERVER_NO_REPLY", "WFS_STORE_SERVER_RESULT_UNKNOWN"):
+        with pytest.raises(wm.OutcomeUnknown):
+            wm.call(_raises(code), "HK2612", "report_request_create")
+    with pytest.raises(wm.TooLarge, match="WFS_REPORT_TOO_LARGE"):
+        wm.call(_raises("WFS_EXEC_DOWNLOAD_TOO_LARGE"), "HK2612", "report_download")
     with pytest.raises(wm.RemoteFailure) as caught:
-        wm.call(rejected, "ZZ1", "GET", wm.REQUESTS_PATH)
-    assert str(caught.value) == "WFS_REPORT_REMOTE_WALMART_GATEWAY_REJECTED"
-    with pytest.raises(wm.RemoteFailure, match="PATH_NOT_ALLOWED"):
-        wm.call(ok, "ZZ1", "GET", "/v3/orders")
+        wm.call(_raises("WFS_EXEC_DOWNLOAD_HOST_DENIED"), "HK2612", "report_download")
+    assert str(caught.value) == "WFS_REPORT_EXEC_DOWNLOAD_HOST_DENIED"
+    assert not isinstance(caught.value, (wm.TooLarge, wm.OutcomeUnknown))
+    # 不像稳定码的异常文字不外传
+    with pytest.raises(wm.RemoteFailure) as caught:
+        wm.call(_raises("secret body text"), "HK2612", "report_requests_list")
+    assert str(caught.value) == "WFS_REPORT_REMOTE__Coded"
 
     class Soft(Exception):
         pass
@@ -251,15 +285,29 @@ def test_call_maps_429_rejections_and_non_2xx_to_stable_codes():
 
     # 软超时原样抛出，交给步骤记成 WFS_REPORT_STEP_TIMEOUT，不被归成网关错误
     with pytest.raises(Soft):
-        wm.call(slow, "ZZ1", "GET", wm.REQUESTS_PATH, passthrough=(Soft,))
+        wm.call(slow, "HK2612", "report_requests_list", passthrough=(Soft,))
     with pytest.raises(wm.RemoteFailure, match="WFS_REPORT_REMOTE_Soft"):
-        wm.call(slow, "ZZ1", "GET", wm.REQUESTS_PATH)
+        wm.call(slow, "HK2612", "report_requests_list")
 
-    def too_large(*_a, **_k):
-        raise RuntimeError("WALMART_GATEWAY_REJECTED:WALMART_RESPONSE_TOO_LARGE")
 
-    with pytest.raises(wm.TooLarge, match="WFS_REPORT_TOO_LARGE"):
-        wm.call(too_large, "ZZ1", "GET", wm.DOWNLOAD_PATH)
+def test_finance_package_has_no_cloud_direct_route():
+    """刘云龙终审 #427：wfs_fees 里没有任何云函数直连的入口。"""
+    import ast
+    from pathlib import Path
+
+    import app.modules.wfs_fees as pkg
+
+    root = Path(pkg.__file__).parent
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""] + [alias.name for alias in node.names]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            for name in names:
+                assert "generic_client" not in name and name != "call_walmart", path
 
 
 def test_reusable_request_matches_range_prefers_ready_and_skips_old_or_failed():
@@ -485,3 +533,44 @@ def test_registry_family_and_time_limit():
 
     assert EXECUTION_FAMILIES[("walmart", "walmartWfsFeeReports")] == "walmart_wfs_fee"
     assert execution_time_limits("walmart", "walmartWfsFeeReports")[1] == 600
+
+
+# ---------------------------------------------------------------- 线路：能跑的店（刘云龙第 3 条）
+
+
+def test_only_whitelisted_stores_with_a_store_server_may_run():
+    from app.integrations.walmart.gateway import ENV_STORE_MAP
+    from app.modules.wfs_fees.report_sync import store_route
+
+    env = {
+        store_route.STORES_ENV: "HK2612, hk2613,bad",
+        store_route.HOSTS_ENV: '{"HK2612": "wmt-hk2612"}',
+        ENV_STORE_MAP: '{"1001": "HK2612", "1002": "HK2613"}',
+    }
+    assert store_route.allowed_store_codes(env) == {"HK2612", "HK2613"}
+    # HK2613 在白名单里但没配子服务器：不跑
+    assert store_route.eligible_stores(env) == {"1001": "HK2612"}
+    # 白名单没设 = 一家都不跑
+    assert store_route.eligible_stores({**env, store_route.STORES_ENV: ""}) == {}
+    # 别名表配错 = 当作没有子服务器，不回落
+    assert store_route.eligible_stores({**env, store_route.HOSTS_ENV: "not json"}) == {}
+
+
+def test_handler_with_no_store_to_run_schedules_and_dispatches_nothing(monkeypatch):
+    from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+        WalmartWfsFeeReportsHandler,
+    )
+
+    sent: list[Any] = []
+    session = _StubSession()
+    handler = WalmartWfsFeeReportsHandler(
+        session,  # type: ignore[arg-type]
+        store_codes={},
+        dispatch=sent.append,
+        clock=lambda: NOW,
+    )
+    monkeypatch.setattr(handler, "_preflight", lambda run, interface: object())
+    run = _Run(config_id=uuid4())
+    assert handler.execute(run, _Interface()) == "succeeded"  # type: ignore[arg-type]
+    assert run.error_message == "没有可运行的店（白名单 / 子服务器）"
+    assert sent == [] and session.commits == 1

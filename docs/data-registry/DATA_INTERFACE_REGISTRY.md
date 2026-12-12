@@ -4,10 +4,12 @@
 
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。
 
+**线路（刘云龙终审 #427）**：只走店铺子服务器（公共层 `backend/app/integrations/walmart/store_server/`，和 PMC 建货件共用；执行脚本加财务 5 个操作、逐项校验）；没有云函数直连。能跑的店 = `FINANCE_WFS_REPORT_STORES` ∩ 子服务器别名表 ∩ 店铺映射。评价加速器契约 `review_accelerator_items` 请求体改为只许 `filter.itemStatus` + `filter.dateRange`。
+
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
 | 任务中心 `walmart` / `walmartWfsFeeReports`（handler `walmart.wfs_fee_reports.v2`，家族 `walmart_wfs_fee`，运行上限 10 分钟） | 每 5 分钟：排期（每店结算报表「今天往前 45 天～昨天」、每月 3 日起上个自然月仓储费）+ 挑出到点的步骤投 Celery；本身不调沃尔玛；登记脚本 `scripts/bootstrap_walmart_wfs_fee_governance.py`，接口可用、配置关、定时关 | candidate |
-| Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走 `call_walmart`，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
+| Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走店铺子服务器线路，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
 | `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |
 | `raw_walmart_wfs_fee_files`（0119） | `storage_path` 可空 + `archive_skipped` / `archive_skip_reason`（约束：跳过 ⇔ 没路径）；自动拉取的仓储费 / 空报表无新行不另存原件，结算报表一律存 | candidate |
 | `ods_walmart_review_accelerator_snapshots`（0119） | 加 `date_range`（7DAYS / 30DAYS）；评价加速器每周快照单独开关、默认关；走 v4、不改通道约定，一家店只读试拉核对返回结构后再开 | candidate |

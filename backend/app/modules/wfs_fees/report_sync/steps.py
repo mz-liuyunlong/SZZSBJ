@@ -14,6 +14,14 @@ next_action_at 推到「现在 + 这一步的 time_limit + 120 秒」；Celery �
 
 失败：429 只顺延不算失败；远端没跑成（网关拒绝、非 2xx、超时）连续 12 次 failed；
 沃尔玛 ERROR 直接 failed；导入出错连续 12 次 failed；个人信息命中 pii_blocked（只记列名）。
+
+线路（刘云龙终审 #427）：只走店铺子服务器（``walmart.py`` / ``store_route.py``），没有云函数直连。
+- 暂停即停：锁行、核对 token 之后、调沃尔玛之前先过 ``ctx.gate``（任务开关、白名单、子服务器），
+  不通过就把任务退回排队、不计失败（``WFS_REPORT_PAUSED``），一次沃尔玛都不调。
+- 线路没就绪（一定没发出）：任务留在原状态、不计入 12 次失败，记原因和「从什么时候起没就绪」；
+  同一家店连续超过 1 小时没就绪，任务中心这次运行标红（导师回复 28）。
+- 下单结果不明（请求已交给子服务器、没拿到可信答复）：任务留在 queued、``walmart_status`` 记
+  ``SUBMIT_UNKNOWN``；下一轮先列请求找它，一小时内不重下。
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.orm import Session
 
 from app.modules.wfs_fees.parsing import (
@@ -64,6 +72,11 @@ SLOW_POLL: Final = timedelta(minutes=15)
 FAST_POLL_FOR: Final = timedelta(minutes=30)
 GENERATION_LIMIT: Final = timedelta(hours=6)
 REMOTE_RETRY: Final = timedelta(minutes=5)
+NOT_READY_RETRY: Final = timedelta(minutes=15)
+PAUSED_RETRY: Final = timedelta(minutes=5)
+NOT_READY_ALERT: Final = timedelta(hours=1)
+ROUTE_SINCE: Final = "route_not_ready_since"
+SUBMIT_UNKNOWN: Final = "SUBMIT_UNKNOWN"
 IMPORT_RETRY: Final = timedelta(minutes=15)
 MAX_REMOTE_FAILURES: Final = 12
 MAX_IMPORT_FAILURES: Final = 12
@@ -148,6 +161,7 @@ def claim_due(
     *,
     max_steps: int = DEFAULT_MAX_STEPS,
     max_downloads: int = MAX_DOWNLOADS_PER_TICK,
+    store_ids: frozenset[str] | None = None,
 ) -> list[Dispatch]:
     """挑出到点的任务步，写 token 和租约；调用方提交事务后再投 Celery。
 
@@ -158,6 +172,8 @@ def claim_due(
         .where(
             WalmartWfsReportJob.status.in_(ACTIVE_STATUSES),
             WalmartWfsReportJob.next_action_at <= now,
+            # 只投能跑的店（白名单 ∩ 子服务器）；None 只给测试用
+            true() if store_ids is None else WalmartWfsReportJob.store_id.in_(list(store_ids)),
         )
         .order_by(WalmartWfsReportJob.next_action_at, WalmartWfsReportJob.created_at)
         .limit(CLAIM_SCAN_LIMIT)
@@ -205,6 +221,9 @@ class StepContext:
     review_date_range: str = "7DAYS"
     # (session, job, items, now) -> 写入行数；默认写 ods_walmart_review_accelerator_snapshots
     review_writer: Callable[..., int] | None = None
+    # (session, store_code) -> None 放行 / 错误码 不放行：
+    # 调沃尔玛之前的开关和白名单复查（刘云龙第 4 条）
+    gate: Callable[[Session, str], str | None] | None = None
     calls: list[str] = field(default_factory=list)  # 观察用：调了哪些路径（不含参数）
 
 
@@ -218,6 +237,16 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         return "stale"
     step = step_of(job)
     job.dispatch_token = None  # 用掉：同一个 token 的第二个任务进来就对不上
+    blocked = ctx.gate(session, job.store_code) if ctx.gate is not None else None
+    if blocked:
+        # 暂停即停：一次沃尔玛都不调，退回排队，不计失败
+        now = ctx.now()
+        job.dispatched_at = None
+        job.error_code = blocked[:64]
+        job.next_action_at = now + PAUSED_RETRY
+        job.updated_at = now
+        session.commit()
+        return "paused"
     session.commit()
     handler = {
         STEP_SUBMIT: _submit,
@@ -229,8 +258,12 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         outcome = handler(session, job, ctx)
     except ctx.soft_timeout_errors:
         return _after_error(session, job_id, ctx, "WFS_REPORT_STEP_TIMEOUT", remote=True)
+    except wm.NotReady as error:
+        return _not_ready(session, job_id, ctx, str(error))
     except wm.TooLarge:
         return _too_large(session, job_id, ctx)
+    except wm.OutcomeUnknown as error:
+        return _after_error(session, job_id, ctx, str(error), remote=True, unknown=True)
     except wm.RemoteFailure as error:
         return _after_error(session, job_id, ctx, str(error), remote=True)
     except Exception:
@@ -238,24 +271,76 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         return _after_error(session, job_id, ctx, "WFS_REPORT_STEP_ERROR", remote=False)
     if job.status in ACTIVE_STATUSES:
         job.dispatched_at = None
+    _clear_not_ready(job)
     session.commit()
     return outcome
 
 
 def _after_error(
-    session: Session, job_id: UUID, ctx: StepContext, code: str, *, remote: bool
+    session: Session,
+    job_id: UUID,
+    ctx: StepContext,
+    code: str,
+    *,
+    remote: bool,
+    unknown: bool = False,
 ) -> str:
     session.rollback()
     job = session.get(WalmartWfsReportJob, job_id)
     if job is None or job.status not in ACTIVE_STATUSES:
         return "stale"
     now = ctx.now()
+    _clear_not_ready(job)
     if remote:
         outcome = _remote_failure(job, code, now)
     else:
         outcome = _import_failure(job, code, now)
+    if unknown and job.status == "queued":
+        # 下单请求可能已发出：下一轮先列请求找它（last_post_at 早已提交，一小时内不重下）
+        job.walmart_status = SUBMIT_UNKNOWN
     session.commit()
     return outcome
+
+
+def not_ready_since(job: WalmartWfsReportJob) -> datetime | None:
+    for entry in job.warnings or []:
+        if isinstance(entry, dict) and entry.get(ROUTE_SINCE):
+            try:
+                return datetime.fromisoformat(str(entry[ROUTE_SINCE]))
+            except ValueError:
+                return None
+    return None
+
+
+def _clear_not_ready(job: WalmartWfsReportJob) -> None:
+    if not_ready_since(job) is not None:
+        job.warnings = [
+            e for e in job.warnings or [] if not (isinstance(e, dict) and e.get(ROUTE_SINCE))
+        ]
+
+
+def _not_ready(session: Session, job_id: UUID, ctx: StepContext, code: str) -> str:
+    """线路没就绪（一定没发出）：任务留在原状态、不计入 12 次失败。
+
+    记原因和「从什么时候起没就绪」（导师回复 28）。
+    """
+    session.rollback()
+    job = session.get(WalmartWfsReportJob, job_id)
+    if job is None or job.status not in ACTIVE_STATUSES:
+        return "stale"
+    now = ctx.now()
+    since = not_ready_since(job) or now
+    others = [e for e in job.warnings or [] if not (isinstance(e, dict) and e.get(ROUTE_SINCE))]
+    job.warnings = [
+        *others,
+        {"text": f"线路未就绪：{code}", "known": False, ROUTE_SINCE: since.isoformat()},
+    ]
+    job.error_code = code[:64]
+    job.dispatched_at = None
+    job.next_action_at = now + NOT_READY_RETRY
+    job.updated_at = now
+    session.commit()
+    return "not_ready"
 
 
 def _too_large(session: Session, job_id: UUID, ctx: StepContext) -> str:
@@ -290,11 +375,9 @@ def _import_failure(job: WalmartWfsReportJob, code: str, now: datetime) -> str:
     return "import_failure"
 
 
-def _call(ctx: StepContext, job: WalmartWfsReportJob, method: str, path: str, **kw: Any) -> Any:
-    ctx.calls.append(f"{method} {path}")
-    return wm.call(
-        ctx.walmart, job.store_code, method, path, passthrough=ctx.soft_timeout_errors, **kw
-    )
+def _call(ctx: StepContext, job: WalmartWfsReportJob, key: str, **kw: Any) -> Any:
+    ctx.calls.append(key)
+    return wm.call(ctx.walmart, job.store_code, key, passthrough=ctx.soft_timeout_errors, **kw)
 
 
 def _data(result: Any) -> dict[str, Any]:
@@ -381,8 +464,17 @@ def _last_post(session: Session, job: WalmartWfsReportJob) -> datetime | None:
 
 def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     # 1. 先列已有请求：同范围就复用，不下新单（也兜住「下单发出、请求号没存上就被杀」）
-    listed = _call(ctx, job, "GET", wm.REQUESTS_PATH, query={"reportType": job.report_type})
     now = ctx.now()
+    listed = _call(
+        ctx,
+        job,
+        "report_requests_list",
+        params={
+            "reportType": job.report_type,
+            # 只要 30 天内提交的（审核 P3-2：缩小列表，免得要的那份落到后面几页）
+            "requestSubmissionStartDate": (now - timedelta(days=REUSE_DAYS)).date().isoformat(),
+        },
+    )
     requests = _data(listed).get("requests")
     reuse = reusable_request(
         [r for r in requests or [] if isinstance(r, Mapping)],
@@ -412,9 +504,8 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         posted = _call(
             ctx,
             job,
-            "POST",
-            wm.REQUESTS_PATH,
-            query={"reportType": job.report_type, "reportVersion": "v1"},
+            "report_request_create",
+            params={"reportType": job.report_type, "reportVersion": "v1"},
             body=_range_body(job),
         )
     except wm.RateLimited:
@@ -432,7 +523,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
 
 def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     try:
-        result = _call(ctx, job, "GET", f"{wm.REQUESTS_PATH}/{job.request_id}")
+        result = _call(ctx, job, "report_request_status_get", params={"requestId": job.request_id})
     except wm.RateLimited:
         job.next_action_at = ctx.now() + SLOW_POLL
         return "rate_limited"
@@ -458,14 +549,7 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
 
 def _download(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     try:
-        result = _call(
-            ctx,
-            job,
-            "GET",
-            wm.DOWNLOAD_PATH,
-            query={"requestId": job.request_id},
-            response_kind="zip",
-        )
+        result = _call(ctx, job, "report_download", params={"requestId": job.request_id})
     except wm.RateLimited:
         job.next_action_at = ctx.now() + SLOW_POLL
         return "rate_limited"
@@ -556,9 +640,8 @@ def _review(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         return _call(
             ctx,
             job,
-            "POST",
-            wm.REVIEW_ACCELERATOR_PATH,
-            query={"scrollId": scroll_id},
+            "review_accelerator_items",
+            params={"scrollId": scroll_id},
             body={"filter": {"itemStatus": status, "dateRange": ctx.review_date_range}},
         )
 

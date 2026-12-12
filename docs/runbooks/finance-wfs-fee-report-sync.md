@@ -3,13 +3,27 @@
 接口与规则：`docs/api/finance-wfs-fees.md`「自动拉取」。所有生产操作由部署AI 按已批准票据执行，发布由刘云龙做。
 任何一步调沃尔玛（下单、补拉）都要 Rocky 书面批准；429 不重试；不改通道配置。
 
+## 0. 线路（刘云龙终审 #427）
+
+- 所有沃尔玛请求**只走店铺子服务器**：主服务器取短期 Token → SSH 交给该店子服务器上的执行脚本 → 子服务器请求沃尔玛 → 一行 JSON 回传。
+  和 PMC 建货件共用公共层 `backend/app/integrations/walmart/store_server/`（见该目录 README）。**没有云函数直连的分支**。
+- **能跑的店 = 财务白名单 `FINANCE_WFS_REPORT_STORES` ∩ 子服务器别名表（`*_WALMART_WFS_STORE_HOSTS`，和 PMC 共用）∩ 店铺映射。**
+  白名单没设 = 一家都不跑（运行记成功、写明「没有可运行的店」）。白名单之外的店连任务行都不写。两个变量都由刘云龙在生产上设。
+- **暂停即停**：每一步调沃尔玛之前重读任务中心开关、白名单、别名表；不满足就把任务退回排队（`WFS_REPORT_PAUSED`），不计失败、一次沃尔玛都不调。
+- **线路没就绪**（没配子服务器、SSH 不通、脚本版本不对、取不到 Token）：一定没发出，任务留在原状态、不计入 12 次失败；
+  同一家店连续超过 1 小时没就绪，任务中心这次运行标红（`WFS_REPORT_ROUTE_NOT_READY`，原因列出店铺代码和错误码），页面任务 `warnings` 里写「线路未就绪」。
+
 ## 1. 上线前
 
-1. 发布 WF-1（含迁移 0119）。迁移只加列、改一条白名单约束，不写数据。
-2. **查 Celery 池**：integration 队列的 worker 必须是 prefork，`time_limit` 才能硬杀卡住的一步
+1. **【第一条，和 PMC 一起】同一个发布窗口，先把新的公共执行脚本放到每一台已配子服务器上**（现在只有 HK2612）：
+   源文件 `backend/app/integrations/walmart/store_server/store_exec.py`，目标文件名不变 `/opt/szzsbj/walmart/wfs_exec/wfs_store_exec.py`
+   （root 所有、0644），核 sha256 与本次发布一致、`python3 <脚本> --store HK2612 --self-test` 输出 PASS，**再**发布 / 重启后端和 worker。
+   **不换脚本，PMC 建货件会 `WFS_STORE_EXECUTOR_MISMATCH` 停住。** 换完马上用 PMC 的就绪检查验一遍。PMC 原安装票的旧指纹 `9080d912…` 作废，按新文件重出。
+2. 发布 WF-1（含迁移 0119）。迁移只加列、改一条白名单约束，不写数据。
+3. **查 Celery 池**：integration 队列的 worker 必须是 prefork，`time_limit` 才能硬杀卡住的一步
    （票 `20261212_sp-wf1-check_v1`，12-12 查：integration 队列 worker 未指定 --pool，即默认 prefork，并发 1，和 media、operation-logs 共用；任务中心执行队列 integration-sync 另一 worker，并发 1）。
    不是 prefork 时只有 `soft_time_limit` 生效（抛异常收尾），硬杀不可依赖，先停下交导师定。
-3. 一轮投几步：任务中心这条配置的 `batch_size`，默认 1（并发 1 的一半取 1），最多 8。下载每轮最多 1 步。worker 加并发后再调。
+4. 一轮投几步：任务中心这条配置的 `batch_size`，默认 1（并发 1 的一半取 1），最多 8。下载每轮最多 1 步。worker 加并发后再调。
 
 ## 2. 登记（全关）
 
@@ -23,8 +37,8 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 
 ## 3. 试跑一家店（Rocky 批准后）
 
-1. 任务中心打开这条的「启用」，不开「定时」；点「立即同步」。第一次运行给每家店排两类（9 店 × 2 = 18 单），
-   之后每次运行投 `batch_size` 步。只试一家店时，先在库里只保留这家店的任务行（票据写明），其余标 `failed`（错误码写票据号）。
+1. 刘云龙设 `FINANCE_WFS_REPORT_STORES=HK2612`（别名表已有 HK2612），重启后端 / worker。只有这一家会排任务。
+   任务中心打开这条的「启用」，不开「定时」；点「立即同步」：给 HK2612 排两类（结算报表、上个月仓储费）各一单，之后每次运行投 `batch_size` 步。
 2. 每 5 分钟手动点一次（或短时开定时），看任务表：`queued → submitted → imported / empty`。
 3. 核对：行数、账期、和领星账单仓储费合计的差额；任务 `warnings` 里 `known = false` 的条目逐条看。
 4. **开定时前必须记录（审核 P2-1、P3-2）**：每店结算报表（45 天）的 ZIP 大小和下载步耗时（任务 `finished_at` 和 Celery 日志）；
@@ -67,16 +81,20 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 | `WFS_REPORT_PII_BLOCKED` | 疑似个人信息（只记列名） | 不存不导、不自动重排；交 Rocky 看报表版式 |
 | `WFS_STORAGE_DAYS_MISMATCH` | 仓储费天数和账期不符 | 不导入、不自动重排；财务核对后人工导入 |
 | `WFS_REPORT_IMPORT_REJECTED` | 导入拒收（原因在 `warnings`） | 照原因处理，和手动导入一样 |
+| `WFS_REPORT_PAUSED` | 任务中心关了 / 店不在白名单 / 没子服务器 | 不调沃尔玛、不计失败；开关回来自动继续 |
+| `WFS_REPORT_ROUTE_*`（`NOT_ROUTED` / `SSH_FAILED` / `EXECUTOR_MISMATCH` / `TOKEN_UNAVAILABLE`） | 线路没就绪，一定没发出 | 不计失败、15 分钟后再试；超过 1 小时任务中心标红：查子服务器、脚本指纹、Token 云函数 |
+| `WFS_REPORT_ROUTE_NO_REPLY` / `_RESULT_UNKNOWN` | 请求已交给子服务器、没拿到可信答复 | 计一次远端失败；下单时任务记 `SUBMIT_UNKNOWN`，下一轮先列请求找它，一小时内不重下 |
+| `WFS_REPORT_EXEC_*` | 子服务器脚本拒绝或下载出错（如 `DOWNLOAD_HOST_DENIED`） | 计一次远端失败；拒绝类（QUERY / BODY / OPERATION_DENIED）说明代码和脚本版本不一致，交代码AI |
 | `WFS_REPORT_TOO_LARGE` | 报表超过通道体积上限（ZIP 3.5MB） | 直接失败不重试；调小结算报表回看天数，或卖家后台下载后手动导入 |
 | `WFS_REPORT_SUBMIT_EXHAUSTED` | 同一任务下单 3 次都没拿到请求号 | 第二天重排 |
 
 ## 8. 评价加速器（单独开关，默认关）
 
-走 v4 通用通道（`call_walmart`），v4 不校验请求体，**不需要改通道约定、不需要重新打包云函数**（导师回复 26）。
-12-07 那次 400「filter must not be null」是诊断脚本发了空请求体；本任务带 `{"filter": {"itemStatus", "dateRange"}}` 发。
+同样只走店铺子服务器。接口约定已放开（Rocky「放开」）：请求体只许 `{"filter": {"itemStatus": 枚举, "dateRange": "7DAYS" | "30DAYS"}}`，
+主服务器契约和子服务器脚本都按这个形状校验。12-07 那次 400「filter must not be null」是发了空请求体。
 
 上线顺序：
-1. **一家店只读试拉一次**（Rocky 批准范围内，部署AI 按票）：选账单里有评价加速器费的那家店，`ENROLLED`、`7DAYS`，
+1. **HK2612 只读试拉一次**（Rocky 书面批，部署AI 按票，经子服务器）：`ENROLLED`、`7DAYS`，
    翻页到空为止（最多 10 页）；只打条数、字段名、状态分布，不打商品 ID / SKU / 名称，不入库。
 2. 核对返回里**装商品的键、下一页 scrollId 的键**是不是代码认的写法（`review_accelerator.ITEM_KEYS` / `SCROLL_KEYS`），
    不是就先改代码。
@@ -84,5 +102,9 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 
 ## 9. 回滚
 
-关任务中心「启用」即停（在跑的一步最多 150 秒结束）。迁移 0119 降级在有评价加速器任务、有跳过存档的文件、
+关任务中心「启用」、或把店从 `FINANCE_WFS_REPORT_STORES` 拿掉即停：还没开始的步骤一次沃尔玛都不调（`WFS_REPORT_PAUSED`），
+已经在发的那一步最多 150 秒做完。
+
+**代码回退要连子服务器脚本一起换回旧版**（2026-12-12 之前是 `9080d912…`，旧版本 release 目录里的 `pmc_wfs/wfs_store_exec.py`），
+先换脚本再重启，否则 PMC 建货件会 `WFS_STORE_EXECUTOR_MISMATCH` 停住。迁移 0119 降级在有评价加速器任务、有跳过存档的文件、
 或快照写了 `date_range` 时拒绝，只能往前修。
