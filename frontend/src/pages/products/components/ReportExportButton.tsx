@@ -5,7 +5,7 @@ import ListExportModal, { type ListExportColumnGroup } from "@/pages/products/co
 import { backendDownload, backendDownloadErrorMessage, backendRequest } from "@/api/backendApi";
 
 export type ProductReportName = "performance" | "tracking" | "sku-progress" | "clearance-analysis" | "clearance-management";
-type Props = { report: ProductReportName; filters: Record<string, unknown> };
+type Props = { report: ProductReportName; filters: Record<string, unknown>; buttonLabel?: string; scopeLabel?: string };
 type Catalog = { groups: ListExportColumnGroup[]; max_rows: number };
 const title: Record<ProductReportName, string> = {
   performance: "新品详情", tracking: "打品详情", "sku-progress": "新品管理",
@@ -13,7 +13,7 @@ const title: Record<ProductReportName, string> = {
 };
 
 /** Compose the existing field chooser and protected download transport. */
-export default function ReportExportButton({ report, filters }: Props) {
+export default function ReportExportButton({ report, filters, buttonLabel="导出", scopeLabel="当前筛选范围" }: Props) {
   const [messageApi, contextHolder] = message.useMessage();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [loading, setLoading] = useState(false);
@@ -59,9 +59,9 @@ export default function ReportExportButton({ report, filters }: Props) {
   };
   return <>
     {contextHolder}
-    <Button icon={<CloudDownloadOutlined aria-hidden="true" />} loading={loading || exporting} onClick={() => void open()}>导出</Button>
+    <Button icon={<CloudDownloadOutlined aria-hidden="true" />} loading={loading || exporting} onClick={() => void open()}>{buttonLabel}</Button>
     {catalog && <ListExportModal open title="导出数据"
-      subtitle={`当前筛选范围 · 配置导出字段 · 每次最多 ${catalog.max_rows.toLocaleString()} 行`}
+      subtitle={`${scopeLabel} · 配置导出字段 · 每次最多 ${catalog.max_rows.toLocaleString()} 行`}
       columnGroups={catalog.groups} exporting={exporting}
       onClose={() => { if (!submitting.current) setCatalog(null); }} onExport={download} />}
   </>;

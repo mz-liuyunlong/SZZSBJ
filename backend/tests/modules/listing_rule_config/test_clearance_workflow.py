@@ -282,5 +282,86 @@ class BoundaryTests(unittest.TestCase):
             ListingClearanceWorkflow(s).apply(key=KEY, account_refs=frozenset({"a"}))
 
 
+class ForcedProgressTests(unittest.TestCase):
+    def approval_pair(self):
+        from uuid import uuid4
+
+        application_id, approval_id = uuid4(), uuid4()
+        row = task(
+            id=application_id,
+            approval_id=approval_id,
+            source_account_ref=KEY[0],
+            store_id=KEY[1],
+            item_id=KEY[2],
+            approved_at=NOW,
+            approved_date_la=NOW.date(),
+            sold_qty=Decimal("3"),
+        )
+        approval = dict(
+            id=approval_id,
+            approval_type="clearance_request",
+            business_ref=str(application_id),
+            source_account_ref=KEY[0],
+            status="approved",
+            reviewed_by=ACTOR,
+            reviewed_at=NOW,
+        )
+        return row, approval
+
+    def test_original_approval_identity_is_required(self):
+        from app.modules.listing_rule_config.clearance_workflow import approved_system_request
+
+        row, approval = self.approval_pair()
+        self.assertTrue(approved_system_request(row, approval, key=KEY, marker=MARKER))
+        for name, value in (
+            ("business_ref", "another-application"),
+            ("source_account_ref", "other-account"),
+            ("approval_type", "other-type"),
+            ("reviewed_by", "human"),
+            ("reviewed_at", None),
+            ("status", "submitted"),
+            ("id", None),
+        ):
+            self.assertFalse(
+                approved_system_request(row, approval | {name: value}, key=KEY, marker=MARKER)
+            )
+        self.assertFalse(approved_system_request(row, None, key=KEY, marker=MARKER))
+        self.assertFalse(approved_system_request(row, approval, key=KEY, marker="foreign"))
+
+    @patch("app.modules.clearance.service._event")
+    def test_partial_progress_updates_existing_task_without_commit(self, event):
+        from unittest.mock import MagicMock
+
+        from app.modules.listing_rule_config.clearance_workflow import reconcile_forced_progress
+
+        row, _ = self.approval_pair()
+        session = MagicMock()
+        self.assertTrue(reconcile_forced_progress(session, row=row, marker=MARKER, sold=7))
+        self.assertEqual(session.execute.call_args.args[1], {"id": row["id"], "sold": Decimal(7)})
+        self.assertNotIn("status='done'", str(session.execute.call_args.args[0]))
+        self.assertEqual(event.call_args.args[2], "sales_reconciled")
+        session.commit.assert_not_called()
+        self.assertTrue(reconcile_forced_progress(session, row=row, marker=MARKER, sold=1))
+        self.assertEqual(session.execute.call_args.args[1]["sold"], Decimal(1))
+
+    @patch("app.modules.clearance.service._event")
+    def test_invalid_repeated_complete_or_foreign_progress_is_not_written(self, event):
+        from unittest.mock import MagicMock
+
+        from app.modules.listing_rule_config.clearance_workflow import reconcile_forced_progress
+
+        row, _ = self.approval_pair()
+        session = MagicMock()
+        for sold in (None, -1, float("nan"), float("inf"), 3, 20, 21):
+            self.assertFalse(reconcile_forced_progress(session, row=row, marker=MARKER, sold=sold))
+        self.assertFalse(reconcile_forced_progress(session, row=row, marker="other", sold=7))
+        self.assertFalse(
+            reconcile_forced_progress(session, row=row | {"status": "done"}, marker=MARKER, sold=7)
+        )
+        session.execute.assert_not_called()
+        event.assert_not_called()
+        session.commit.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

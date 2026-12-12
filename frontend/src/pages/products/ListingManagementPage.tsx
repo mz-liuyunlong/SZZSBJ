@@ -686,6 +686,8 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
                 ...item,
                 isArchived: Boolean(nextIsArchived),
                 archiveReason: nextArchiveReason,
+                ...(nextIsArchived ? { lifecycle: "已归档", productGrade: "未分级",
+                  lifecycleDiagnostic: undefined, gradeDiagnostic: undefined, gradePreviewCandidate: false } : {}),
               }
             : item,
         ),
@@ -746,6 +748,11 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
                   ...row,
                   isArchived: true,
                   archiveReason: reason,
+                  lifecycle: "已归档",
+                  productGrade: "未分级",
+                  lifecycleDiagnostic: undefined,
+                  gradeDiagnostic: undefined,
+                  gradePreviewCandidate: false,
                 }
               : row,
           ),

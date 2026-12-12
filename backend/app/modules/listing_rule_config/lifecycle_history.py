@@ -62,7 +62,7 @@ def stockout_recovery_days(
         elif streak:
             last_low = cursor - timedelta(days=1)
             if last_low >= entered_at:
-                if streak > rule.long_stockout_days:
+                if streak >= rule.long_stockout_days:
                     longest_proven = max(longest_proven or 0, streak)
                 elif healthy_before and healthy:
                     if streak >= rule.stockout_consecutive_days:

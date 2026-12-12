@@ -690,6 +690,9 @@ export interface ListingEvaluationPreviewResult {
   short_financial?: ListingFinancialWindow | null;
   medium_financial?: ListingFinancialWindow | null;
   weekly_valid_days?: number[] | null;
+  weighted_daily_qty?: string | null;
+  startup_calendar_days?: number | null;
+  repair_calendar_days?: number | null;
   weekly_average_sales?: Array<string | null> | null;
   listing_id: string;
   cutoff_la: string;
@@ -820,13 +823,22 @@ export function applyListingEvaluationPreview(
   const latestAvailable = !preview.preview_error;
   const evidence = [
     { label: "截止日WFS可售", value: preview.cutoff_wfs_available_quantity == null ? "缺失" : `${preview.cutoff_wfs_available_quantity} 件` },
-    { label: "近30天有效销量日", value: `${preview.valid_stock_days_30} / 30 天` },
+    { label: "近30天库存达标日", value: `${preview.valid_stock_days_30} / 30 天` },
     { label: "当前连续低库存", value: `${preview.consecutive_low_stock_days} 天` },
     { label: "历史首次有货观测", value: preview.first_positive_date_la ?? "缺失" },
   ];
+  if (preview.weighted_daily_qty != null) {
+    evidence.push({ label: "加权日均销量", value: `${Number(preview.weighted_daily_qty).toFixed(3)} 件/天` });
+  }
+  if (preview.startup_calendar_days != null) {
+    evidence.push({ label: "启动期自然日", value: `${preview.startup_calendar_days} 天` });
+  }
+  if (preview.repair_calendar_days != null) {
+    evidence.push({ label: "修复期自然日", value: `${preview.repair_calendar_days} 天` });
+  }
   const hasPublishedGrade = !["", "未分级", "待评级"].includes(row.productGrade || "");
   if (preview.weekly_valid_days) {
-    evidence.push({ label: "四周销量有效天数（早→近）", value: preview.weekly_valid_days.join("/") });
+    evidence.push({ label: "四周销量已核实日期数（早→近）", value: preview.weekly_valid_days.join("/") });
   }
   if (preview.weekly_average_sales) {
     evidence.push({
@@ -850,8 +862,8 @@ export function applyListingEvaluationPreview(
     : stageExcluded
     ? "当前生命周期不参与评级。"
     : validCandidate
-      ? "仅供诊断：广告、成本与财务数据的正式完整性尚未确认，候选等级未发布。"
-      : "财务有效天数不足、利润率不可计算或正式发布证据未通过。";
+      ? "本轮自然日计算候选，仅供只读诊断，未发布。"
+      : "自然日财务窗口存在未核实日期、利润率不可计算或正式发布证据未通过。";
   return {
     ...row,
     lifecycleDiagnostic: {
@@ -859,7 +871,7 @@ export function applyListingEvaluationPreview(
       candidateStage: candidate,
       reasons: [{ code: reasonCode, title: reason ?? "暂无可发布生命周期", detail: reason ?? "", advice: "" }],
       evidence: latestAvailable ? evidence.filter((entry) =>
-        preview.weekly_valid_days != null || !["近30天有效销量日", "当前连续低库存"].includes(entry.label)
+        preview.weekly_valid_days != null || !["近30天库存达标日", "当前连续低库存"].includes(entry.label)
       ) : [],
       cutoffLa: preview.cutoff_la,
       ruleVersion: preview.rule_version,

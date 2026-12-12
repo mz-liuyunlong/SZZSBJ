@@ -16,7 +16,7 @@ const displayLifecycleEvidenceValue = (label: string, raw: string): string => {
     }
     return raw === "缺失" ? "暂无数据" : raw;
   }
-  if (label === "四周销量有效天数（早→近）" && /^\d+(?:\/\d+){3}$/.test(raw)) {
+  if (label === "四周销量已核实日期数（早→近）" && /^\d+(?:\/\d+){3}$/.test(raw)) {
     return `${raw.replace(/\//g, "、")} 天`;
   }
   return raw.replace(/(\d+)\/(\d+)天/g, "$1 / $2 天");
@@ -55,9 +55,22 @@ const REASON_CN: Record<string, string> = {
   CUTOFF_WFS_SNAPSHOT_MISSING: "截止日库存记录缺失。",
   MANUAL_STAGE_PROTECTED: "当前生命周期是人工设置，系统不自动改。",
   WORKFLOW_STAGE_PROTECTED: "当前生命周期由业务流程控制，系统不自动改。",
+  ACTIVE_NEW_PRODUCT_TESTING: "依据新品管理实际测评状态归入测品期。",
+  ACTIVE_NEW_PRODUCT_PROMOTION: "依据实际打品跟踪业务状态归入打品期。",
   ARCHIVED_PROTECTED: "该商品已归档，不参与自动判断。",
   STOCKOUT_PREVIOUS_STAGE_UNKNOWN: "缺少断货前阶段记录。",
   REPAIR_HISTORY_UNKNOWN: "缺少修复期历史记录。",
+  STARTUP_OBSERVATION_INCOMPLETE: "启动自然日尚未满规定周期。",
+  STARTUP_DATE_OR_COUNT_UNKNOWN: "首次可售日期尚未核实。",
+  REPAIR_OBSERVATION_INCOMPLETE: "修复自然日尚未满规定周期。",
+  REPAIR_COUNT_UNKNOWN: "修复起算日期尚未核实。",
+  LOW_STOCK_DURATION_MET: "连续低库存自然日达到断货门槛。",
+  WEIGHTED_DAILY_SALES_BELOW_THRESHOLD: "固定自然日窗口加权销量低于滞销阈值。",
+  GROWTH_DECLINE_OR_STABLE_FALLBACK: "按四个自然周的销量趋势判定。",
+  TURNOVER_COVERAGE_INSUFFICIENT: "销量窗口存在未核实日期。",
+  TREND_COVERAGE_INSUFFICIENT: "四周销量窗口存在未核实日期。",
+  FINANCIAL_COVERAGE_INSUFFICIENT: "财务窗口存在未核实日期，当前等级保留。",
+  WORKFLOW_OR_MANUAL_PROTECTED: "新品业务、清货、归档或人工状态受保护。",
   UNRECOGNIZED_EXISTING_STAGE: "当前生命周期暂时无法识别。",
   REQUEST_TIMEOUT: "读取超时，请重新打开。",
   NOT_FOUND: "商品不存在或无查看权限。",
@@ -100,8 +113,8 @@ const weekLabel = (cutoff: string, index: number) => {
 };
 
 const lifecycleMeaning = (stage?: string) => {
-  if (stage === "滞销期") return "库存达到有效经营门槛，但加权日均销量低于配置阈值。";
-  if (stage?.includes("启动")) return "新品上市初期，销量和数据量较少，以验证市场需求为主。";
+  if (stage === "滞销期") return "固定自然日窗口的加权日均销量低于配置阈值。";
+  if (stage?.includes("启动")) return "从已确认首次WFS可售日期开始，按自然日计算启动周期。";
   if (stage?.includes("成长期")) return "销量开始爬升，商品进入持续放量阶段。";
   if (stage?.includes("稳定")) return "销量和库存相对稳定，维持正常经营。";
   if (stage?.includes("衰退")) return "销量走弱，需要关注库存和利润变化。";
@@ -161,7 +174,7 @@ export function LifecycleDiagnosticCard({ diagnostic, stage }: {
   const loading = diagnostic.reasonCode === "DIAGNOSTIC_LOADING";
   const pending = diagnostic.reasonCode === "PREVIEW_NOT_AVAILABLE";
   const error = diagnostic.latestError;
-  const ready = stage !== "滞销期" && !loading && !pending && !error && diagnostic.latestAvailable !== false;
+  const ready = !loading && !pending && !error && diagnostic.latestAvailable !== false;
   const get = (label: string) => {
     const value = diagnostic.evidence.find((entry) => entry.label === label)?.value;
     return value == null ? "—" : displayValue(displayLifecycleEvidenceValue(label, value));
@@ -181,7 +194,7 @@ export function LifecycleDiagnosticCard({ diagnostic, stage }: {
       </div>
       <div className="lec-hero-art" aria-hidden="true"><ListingStageIcon stage={stage} /></div>
     </div>
-    {stage === "滞销期" && <div className="lec-info-row">当前为滞销期；正式判定依据尚未接入此说明接口。</div>}
+    {!loading && !pending && !error && diagnostic.latestAvailable !== false && <div className="lec-info-row">本轮只读候选：{diagnostic.candidateStage ?? "未形成阶段"}；当前正式生命周期不因试算而改变。</div>}
     {error && <div className="lec-error" role="alert">{chineseText(error, "数据读取失败，请重新打开")}</div>}
     {(loading || pending) && <div className="lec-loading">读取中…</div>}
     {ready && <>
@@ -189,9 +202,12 @@ export function LifecycleDiagnosticCard({ diagnostic, stage }: {
       <div className="lec-metric-grid">
         <MetricBox tone="blue" icon="📅" label="最早有货日期" value={get("历史首次有货观测")} />
         <MetricBox tone="purple" icon="📦" label="截止日仓库可售库存" value={get("截止日WFS可售")} />
-        <MetricBox tone="green" icon="📊" label="30天有效销量日" value={get("近30天有效销量日")} />
+        <MetricBox tone="green" icon="📊" label="近30天库存达标日" value={get("近30天库存达标日")} />
         <MetricBox tone="orange" icon="⚠️" label="连续低库存" value={get("当前连续低库存")} />
       </div>
+      {diagnostic.evidence.some((entry) => entry.label === "加权日均销量") && <div className="lec-info-row"><strong>加权日均销量：</strong>{get("加权日均销量")}</div>}
+      {stage === "启动期" && <div className="lec-info-row"><strong>启动期自然日：</strong>{get("启动期自然日")}</div>}
+      {stage === "修复期" && <div className="lec-info-row"><strong>修复期自然日：</strong>{get("修复期自然日")}</div>}
       <SectionTitle icon="📶">近四周销量趋势</SectionTitle>
       <div className="lec-table-shell">
         <table className="lec-table lec-weeks" aria-label="近四周销量趋势">
@@ -203,7 +219,7 @@ export function LifecycleDiagnosticCard({ diagnostic, stage }: {
           </thead>
           <tbody>
             <tr>
-              <td>有效天数</td>
+              <td>已核实日期数</td>
               {[0, 1, 2, 3].map((index) => <td key={index}>{displayValue(diagnostic.weeklyValidDays?.[index])}</td>)}
             </tr>
             <tr>
@@ -224,7 +240,7 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
 }) {
   const loading = diagnostic.reason.startsWith("正在读取判定数据");
   const pending = diagnostic.reason.includes("点击图标读取判定依据");
-  const ready = grade !== "E" && !loading && !pending && !diagnostic.latestError && (diagnostic.valid7 != null || diagnostic.valid14 != null);
+  const ready = !loading && !pending && !diagnostic.latestError && (diagnostic.valid7 != null || diagnostic.valid14 != null);
   const short = diagnostic.shortWindow;
   const medium = diagnostic.mediumWindow;
   const shortDays = short?.days ?? diagnostic.shortDays;
@@ -233,7 +249,7 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
   const shortMargin = short?.margin_percent ?? diagnostic.margin7;
   const mediumMargin = medium?.margin_percent ?? diagnostic.margin14;
   const rows = [
-    ["有效财务天数", short?.valid_days != null && shortDays != null ? `${short.valid_days} / ${shortDays} 天` : "—", medium?.valid_days != null && mediumDays != null ? `${medium.valid_days} / ${mediumDays} 天` : "—"],
+    ["财务数据覆盖（自然日）", short?.valid_days != null && shortDays != null ? `${short.valid_days} / ${shortDays} 天` : "—", medium?.valid_days != null && mediumDays != null ? `${medium.valid_days} / ${mediumDays} 天` : "—"],
     ["销售额", amount(short?.sales_amount, short?.currency_code), amount(medium?.sales_amount, medium?.currency_code)],
     ["实际利润", amount(short?.profit_amount, short?.currency_code), amount(medium?.profit_amount, medium?.currency_code)],
     ["利润率", percent(shortMargin), percent(mediumMargin)],
@@ -254,7 +270,9 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
       </div>
       <div className="lec-hero-art" aria-hidden="true"><span className="lec-grade-art-badge">{listingGradeTone[grade] ? grade : "—"}</span></div>
     </div>
-    {grade === "E" && <div className="lec-info-row">正式动销与利润依据尚未接入此说明接口；不使用旧版试算冒充历史依据。</div>}
+    {diagnostic.history && <div className="lec-info-row">正式等级：{diagnostic.history.result}；发布截止日：{diagnostic.history.cutoff_la ?? "未记录"}</div>}
+    {!loading && !pending && !diagnostic.latestError && <div className="lec-info-row">本轮只读候选：{diagnostic.candidate ?? "未形成等级"}；当前正式等级不因只读试算而改变。</div>}
+    {!loading && !pending && !diagnostic.latestError && !diagnostic.history && <div className="lec-info-row">当前等级的正式发布记录尚未核实。</div>}
     {diagnostic.latestError && <div className="lec-error" role="alert">{chineseText(diagnostic.latestError, "数据读取失败，请重新打开")}</div>}
     {(loading || pending) && <div className="lec-loading">读取中…</div>}
     {ready && <>
@@ -270,7 +288,7 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
         </table>
       </div>
       {formulaAvailable && <div className="lec-formula"><strong>加权利润率计算：</strong>{percent(shortMargin)} × {weight(short?.weight_percent)} + {percent(mediumMargin)} × {weight(medium?.weight_percent)} = <span>{percent(diagnostic.weightedMargin)}</span></div>}
-      {!ready && !diagnostic.latestError && <div className="lec-info-row">{chineseText(diagnostic.reason, "评级依据不足")}</div>}
     </>}
+    {!diagnostic.candidate && !loading && !pending && !diagnostic.latestError && <div className="lec-info-row">{chineseText(diagnostic.reason, "评级依据不足")}</div>}
   </div>;
 }

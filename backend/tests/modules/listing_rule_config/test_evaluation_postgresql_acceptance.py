@@ -255,7 +255,7 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
                 ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
             )
 
-        def read(_publisher, listing, run, startup_start=None):
+        def read(_publisher, listing, run, startup_start=None, *, account_refs=None):
             return results[listing.id]
 
         def publish_then_fail(publisher, *, snapshot_id, account_refs):
@@ -314,13 +314,21 @@ def test_real_single_listing_failures_do_not_rollback_successes(engine):
         snapshots = session.scalars(
             select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.run_id == run.id)
         ).all()
+        assert {snap.listing_id for snap in snapshots} == set(ids)
         assert {snap.listing_id for snap in snapshots if snap.published} == set(good_ids)
-        failed = [snap for snap in snapshots if snap.publication_status == "v3_failed"]
-        assert len(failed) == 1 and failed[0].listing_id == publication_failure
-        assert not failed[0].published
-        assert "LISTING_ITEM_DATABASE_DATA_ERROR" in failed[0].evidence_json
-        assert any(e.startswith("V3_DIAGNOSTIC_SHA256:") for e in failed[0].evidence_json)
-        assert not any(e.startswith("V3_APPLIED_") for e in failed[0].evidence_json)
+        failed = {
+            snap.listing_id: snap for snap in snapshots if snap.publication_status == "v3_failed"
+        }
+        assert set(failed) == {diagnostic_failure, publication_failure}
+        diagnostic = failed[diagnostic_failure]
+        published_failure = failed[publication_failure]
+        assert not diagnostic.published and not published_failure.published
+        assert "V3_WORKFLOW_REASON:LISTING_ITEM_EXECUTION_FAILED" in diagnostic.evidence_json
+        assert "V3_WORKFLOW_STAGE_AFTER:稳定期" in diagnostic.evidence_json
+        assert "LISTING_ITEM_DATABASE_DATA_ERROR" in published_failure.evidence_json
+        assert any(e.startswith("V3_DIAGNOSTIC_SHA256:") for e in published_failure.evidence_json)
+        for snapshot in failed.values():
+            assert not any(e.startswith("V3_APPLIED_") for e in snapshot.evidence_json)
         # A genuinely published snapshot must never be changed to failed.
         published = next(snap for snap in snapshots if snap.published)
         with pytest.raises(RuntimeError, match="LISTING_FAILED_SNAPSHOT_INVARIANT"):
@@ -397,7 +405,7 @@ def test_real_batched_commit_and_resume_after_interruption(engine):
             ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
         )
 
-    def read(_publisher, listing, run, startup_start=None):
+    def read(_publisher, listing, run, startup_start=None, *, account_refs=None):
         return results[listing.id]
 
     def interrupt_second_batch(result, counts):
@@ -493,7 +501,7 @@ def test_real_batched_shared_totals_change_preserves_prior_commit(engine):
             ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
         )
 
-    def read(_publisher, listing, run, startup_start=None):
+    def read(_publisher, listing, run, startup_start=None, *, account_refs=None):
         return results[listing.id]
 
     totals = {}
@@ -578,7 +586,7 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
             ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
         )
 
-    def read(_publisher, listing, run, startup_start=None):
+    def read(_publisher, listing, run, startup_start=None, *, account_refs=None):
         return results[listing.id]
 
     def publish_with_bad_item(publisher, *, snapshot_id, account_refs):

@@ -19,7 +19,7 @@ from app.core.config import AppEnvironment, get_settings
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
-from app.modules.listing_rule_config.evaluation import rating_cutoff_la
+from app.modules.listing_rule_config.calculation_cycle import resolve_listing_cycle
 from app.modules.listing_rule_config.models import (
     ListingEvaluationRun,
     ListingEvaluationSnapshot,
@@ -64,7 +64,7 @@ def get_evaluation_preview(
             status_code=503,
             message="真实数据试算尚未授权启用",
         )
-    latest = rating_cutoff_la(datetime.now(UTC))
+    latest = resolve_listing_cycle(session, now=datetime.now(UTC), scheduled=False).cutoff_date_la
     cutoff = cutoff_la or latest
     if cutoff > latest or cutoff < latest - timedelta(days=45):
         raise ApiError(
@@ -72,7 +72,7 @@ def get_evaluation_preview(
             status_code=422,
             message="仅允许查询最近45天以内的已结束LA业务日期",
         )
-    data = ListingEvaluationPreviewService(session).evaluate(
+    data = ListingEvaluationPreviewService(session).evaluate_calendar(
         listing_id=listing_id, account_refs=account_refs, cutoff=cutoff
     )
     return success_response(request, data=data, meta={"source": "read_only_diagnostic"})
@@ -115,7 +115,7 @@ def get_evaluation_preview_batch(
             status_code=503,
             message="真实数据试算尚未授权启用",
         )
-    latest = rating_cutoff_la(datetime.now(UTC))
+    latest = resolve_listing_cycle(session, now=datetime.now(UTC), scheduled=False).cutoff_date_la
     cutoff = payload.cutoff_la or latest
     if cutoff > latest or cutoff < latest - timedelta(days=45):
         raise ApiError(
@@ -157,7 +157,7 @@ def get_evaluation_preview_batch(
             meta={"source": "read_only_current_explanation"},
         )
     items = [
-        evaluator.evaluate(listing_id=listing_id, account_refs=account_refs, cutoff=cutoff)
+        evaluator.evaluate_calendar(listing_id=listing_id, account_refs=account_refs, cutoff=cutoff)
         for listing_id in payload.listing_ids
     ]
     return success_response(

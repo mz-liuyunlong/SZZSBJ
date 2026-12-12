@@ -11,7 +11,9 @@ from app.modules.listing_rule_config.clearance_workflow import (
     ExitPlan,
     ListingClearanceWorkflow,
     build_exit_plan,
+    configured_forced_methods,
     infringement_tag,
+    previous_forced_application,
 )
 from app.modules.listing_rule_config.evaluation_engine import (
     EvaluationResult,
@@ -45,11 +47,12 @@ class WorkflowReview:
 
     @property
     def blocks_calculation(self) -> bool:
+        # A manual stage lock prevents automatic stage transitions, not rating.
+        # Forced exit and unresolved reversals remain blocking business facts.
         return (
             self.exit.action != "none"
             or self.pass_stage is not None
-            or self.pass_reason
-            in {"RESULT_REVERSAL_REQUIRES_RECONCILIATION", "MANUAL_STAGE_PROTECTED"}
+            or self.pass_reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION"
         )
 
 
@@ -62,6 +65,7 @@ def make_review(
     existing: dict | None,
     manual_locked: bool,
     methods: tuple[str, ...] = (),
+    first_stock_mature: bool = False,
 ) -> WorkflowReview:
     key = (listing.source_account_ref, listing.store_id, listing.item_id)
     exit_plan = build_exit_plan(
@@ -70,12 +74,30 @@ def make_review(
         provider_tags=listing.product_tags_json,
         tags_confirmed=listing.product_tags_match_status == "matched",
         actual_stock=actual_stock,
+        inbound_stock=getattr(listing, "inbound_quantity", None),
         archived=archived,
         existing=existing,
         methods=methods,
     )
+    if archived:
+        return WorkflowReview(
+            decision, ExitPlan("none", "ALREADY_ARCHIVED"), manual_locked=manual_locked
+        )
     if exit_plan.action != "none" or infringement_tag(listing.product_tags_json):
         return WorkflowReview(decision, exit_plan, manual_locked=manual_locked)
+    from app.modules.listing_rule_config.historical_recovery import historical_success_may_operate
+
+    if existing is None and historical_success_may_operate(
+        decision,
+        current_stage=listing.lifecycle_status,
+        first_stock_mature=first_stock_mature,
+    ):
+        return WorkflowReview(
+            decision,
+            exit_plan,
+            pass_reason="HISTORICAL_TRACKING_EVIDENCE_INCOMPLETE",
+            manual_locked=manual_locked,
+        )
     if decision.event is None and decision.reason not in {"", "NO_CONFIRMED_DECISION"}:
         return WorkflowReview(
             decision, ExitPlan("pending", decision.reason), manual_locked=manual_locked
@@ -101,23 +123,68 @@ def make_review(
     )
 
 
+def workflow_event_after_cutoff(workflow: WorkflowReview, cutoff) -> bool:
+    """Apply the daily LA cutoff to business transitions, not live event hooks.
+
+    Infringement is an independent current safety event and retains its priority.
+    Historical success and manually protected stages have no new transition.
+    """
+    if workflow.exit.source == "infringement":
+        return False
+    if workflow.exit.action == "none" and workflow.pass_stage is None:
+        return False
+    stamp = workflow.decision.effective_at
+    return bool(stamp and stamp.astimezone(LA).date() > cutoff)
+
+
 def review_payload(
     result: EvaluationResult, workflow: WorkflowReview, *, scheduled_at: datetime
 ) -> dict:
+    # The preview must not advertise an action the daily writer would defer.
+    if workflow_event_after_cutoff(workflow, result.cutoff):
+        from dataclasses import replace
+
+        workflow = replace(
+            workflow,
+            exit=ExitPlan(
+                "pending", "EVENT_AFTER_CUTOFF", workflow.exit.source, workflow.exit.marker
+            ),
+            pass_stage=None,
+            pass_reason=None,
+        )
     plan = build_plan(result)
     candidate = result.stage_candidate
     grade = result.grade_candidate
-    blockers = list(dict.fromkeys([*result.notes, *result.financial_issues]))
+    blockers = list(
+        dict.fromkeys(
+            [
+                *(
+                    note
+                    for note in result.notes
+                    if not note.startswith(
+                        (
+                            "ACTIVE_NEW_PRODUCT_",
+                            "LOW_STOCK_GAP_INFERRED:",
+                            "HISTORICAL_STOCKOUT_RECOVERY_DATE:",
+                            "ASSUMED_ZERO_",
+                            "VERIFIED_ZERO_",
+                            "DEFAULT_STARTUP_FALLBACK",
+                            "SKU_OPERATING_STARTUP_INHERITED",
+                            "STALE_PRECOMMERCIAL_STAGE_REEVALUATED",
+                        )
+                    )
+                ),
+                *result.financial_issues,
+            ]
+        )
+    )
     if not candidate.ready or candidate.owner_policy_pending:
         blockers.append(candidate.reason)
     if grade.action == "pending":
         blockers.append(grade.reason)
     if workflow.exit.action == "pending":
         blockers.append(workflow.exit.reason)
-    if workflow.pass_reason in {
-        "MANUAL_STAGE_PROTECTED",
-        "RESULT_REVERSAL_REQUIRES_RECONCILIATION",
-    }:
+    if workflow.pass_reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION":
         blockers.append(workflow.pass_reason)
     if workflow.pass_stage == "启动期" and (
         result.first_positive_date is None or result.first_positive_date > result.cutoff
@@ -158,6 +225,8 @@ def review_payload(
         if workflow.exit.action != "none"
         else workflow.pass_reason,
         "blockers": list(dict.fromkeys(blockers)),
+        "default_startup_fallback": "DEFAULT_STARTUP_FALLBACK" in result.notes
+        and not blocked_by_workflow,
         "publication_allowed": False,
     }
 
@@ -172,14 +241,36 @@ def _load_listing(session: Session, listing_id: UUID, account_refs: frozenset[st
         ListingManagementCurrentMart.id == listing_id,
         ListingManagementCurrentMart.source_account_ref.in_(account_refs),
     )
-    listing = session.scalar(query.with_for_update() if lock else query)
+    if lock:
+        listing = session.scalar(query.with_for_update())
+    else:
+        from app.modules.listing_rule_config.batch_read_evidence import read_listing_scalar
+
+        listing = read_listing_scalar(
+            session,
+            listing_id=listing_id,
+            account_refs=account_refs,
+            loader=lambda: session.scalar(query),
+        )
     if listing is None:
         raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
     return listing
 
 
+def _startup_days_for_review(config):
+    from app.modules.listing_rule_config.evaluation_engine import rules_from_version
+
+    return rules_from_version(config).startup_days
+
+
 def read_workflow(
-    session: Session, listing, account_refs: frozenset[str], *, methods=()
+    session: Session,
+    listing,
+    account_refs: frozenset[str],
+    *,
+    methods=(),
+    cutoff=None,
+    startup_days=None,
 ) -> WorkflowReview:
     from sqlalchemy import select, text
 
@@ -188,27 +279,56 @@ def read_workflow(
     from app.modules.listing_rule_config.automation import _manual_override_exists
 
     key = (listing.source_account_ref, listing.store_id, listing.item_id)
-    decision = ListingNewProductEvidenceService(session).read(key=key, account_refs=account_refs)
-    archived = listing.lifecycle_status == "已归档" or bool(
-        session.scalar(
-            select(ListingArchiveState.is_archived).where(
-                ListingArchiveState.listing_id == listing.id
-            )
-        )
+    decision = ListingNewProductEvidenceService(session).read_for_listing(
+        listing, account_refs=account_refs
     )
-    stock = current_available(session, listing)
-    active = list(
-        session.execute(
-            text("""SELECT * FROM biz_clearance_applications
+    from app.modules.listing_rule_config.batch_read_evidence import read_archive_scalar
+
+    archive = read_archive_scalar(
+        session,
+        listing,
+        lambda: session.scalar(
+            select(ListingArchiveState).where(ListingArchiveState.listing_id == listing.id)
+        ),
+    )
+    archived = (
+        bool(archive.is_archived) if archive is not None else listing.lifecycle_status == "已归档"
+    )
+    from app.modules.listing_rule_config.batch_read_evidence import (
+        read_active_clearances,
+        read_current_stock,
+    )
+
+    stock = read_current_stock(session, listing, lambda: current_available(session, listing))
+    active = read_active_clearances(
+        session,
+        listing,
+        lambda: list(
+            session.execute(
+                text("""SELECT * FROM biz_clearance_applications
         WHERE source_account_ref=:a AND store_id=:s AND item_id=:i
         AND status IN ('pending','running')"""),
-            dict(zip(("a", "s", "i"), key, strict=False)),
-        ).mappings()
+                dict(zip(("a", "s", "i"), key, strict=False)),
+            ).mappings()
+        ),
     )
     if len(active) > 1:
         raise ValueError("MULTIPLE_ACTIVE_CLEARANCES")
     existing = dict(active[0]) if active else None
     locked = _manual_override_exists(session, listing)
+    first_stock_mature = False
+    if (
+        listing.lifecycle_status is None
+        and decision.historical_success_projection
+        and cutoff is not None
+        and startup_days is not None
+    ):
+        from app.modules.listing_rule_config.automation import _first_wfs_date
+
+        first, _ = _first_wfs_date(session, listing)
+        first_stock_mature = (
+            first is not None and first <= cutoff and (cutoff - first).days + 1 >= startup_days
+        )
     review = make_review(
         decision=decision,
         listing=listing,
@@ -217,46 +337,80 @@ def read_workflow(
         existing=existing,
         manual_locked=locked,
         methods=methods,
+        first_stock_mature=first_stock_mature,
     )
     if existing is None and review.exit.marker:
-        previous = list(
-            session.execute(
-                text("""SELECT * FROM biz_clearance_applications
-            WHERE source_account_ref=:a AND store_id=:s AND item_id=:i AND note=:marker"""),
-                {**dict(zip(("a", "s", "i"), key, strict=False)), "marker": review.exit.marker},
-            ).mappings()
+        previous = previous_forced_application(
+            session, key=key, decision=decision, plan=review.exit
         )
-        if len(previous) > 1:
-            raise ValueError("DUPLICATE_FORCED_EVENT_APPLICATION")
-        if previous:
+        if previous is not None:
             review = make_review(
                 decision=decision,
                 listing=listing,
                 archived=archived,
                 actual_stock=stock,
-                existing=dict(previous[0]),
+                existing=previous,
                 manual_locked=locked,
                 methods=methods,
+                first_stock_mature=first_stock_mature,
             )
     return review
 
 
 def inspect_listing(
-    session: Session, *, listing_id: UUID, account_refs: frozenset[str], cycle
+    session: Session,
+    *,
+    listing_id: UUID,
+    account_refs: frozenset[str],
+    cycle,
+    window_totals: WindowTotalsCache | None = None,
 ) -> dict:
     """Read current workflow plus daily candidate; never persist or dispatch."""
     with session.no_autoflush:
         listing = _load_listing(session, listing_id, account_refs)
-        options = cycle.config.v3
-        methods = tuple(options.forced_clearance_methods) if options is not None else ()
-        workflow = read_workflow(session, listing, account_refs, methods=methods)
-        result = ListingEvaluationEngine(session).evaluate(
+        methods = configured_forced_methods(cycle.config.v3)
+        workflow = read_workflow(
+            session,
+            listing,
+            account_refs,
+            methods=methods,
+            cutoff=cycle.cutoff_date_la,
+            startup_days=_startup_days_for_review(cycle.config),
+        )
+        result = ListingEvaluationEngine(session, window_totals=window_totals).evaluate(
             listing_id=listing_id,
             account_refs=account_refs,
             cutoff=cycle.cutoff_date_la,
             rule_version=cycle.rule_version,
         )
-        return review_payload(result, workflow, scheduled_at=cycle.scheduled_at)
+        payload = review_payload(result, workflow, scheduled_at=cycle.scheduled_at)
+        # This is an internal calculation/reporting contract, not a page field.
+        from app.modules.listing_rule_config.sku_lifecycle import canonical_sku
+
+        sku = canonical_sku(getattr(listing, "local_sku", None))
+        payload["local_sku"] = sku
+        payload["historical_stockout_recovery_date"] = next(
+            (
+                note.split(":", 1)[1]
+                for note in result.notes
+                if note.startswith("HISTORICAL_STOCKOUT_RECOVERY_DATE:")
+            ),
+            None,
+        )
+        payload["inventory_gap_inferred_dates"] = [
+            note.split(":", 1)[1]
+            for note in result.notes
+            if note.startswith("LOW_STOCK_GAP_INFERRED:")
+        ]
+        payload["sku_operating_startup_inherited"] = (
+            "SKU_OPERATING_STARTUP_INHERITED" in result.notes and not workflow.blocks_calculation
+        )
+        payload["default_startup_fallback_reason"] = (
+            ("NO_CONFIRMED_SKU_OR_LISTING_HISTORY" if sku else "SKU_IDENTITY_MISSING")
+            if payload["default_startup_fallback"]
+            else None
+        )
+        return payload
 
 
 def use_fixture_task(bind, *, local_environment: bool) -> bool:
@@ -525,7 +679,7 @@ def execute_batched_cycle(
     run_id = run.id
     # Commit the frozen scope/attempt and renew the task lease before doing work.
     session.commit()
-    methods = tuple(cycle.config.v3.forced_clearance_methods) if cycle.config.v3 else ()
+    methods = configured_forced_methods(cycle.config.v3)
     while cursor < len(ids):
         _require_session_locks(session)
         run = _lock_cycle_slot(session, cycle)
@@ -629,9 +783,8 @@ def execute_evaluation_cycle(
         or len(set(listing_ids)) != len(listing_ids)
     ):
         raise ValueError("V3_LOCAL_BATCH_INVALID")
-    options = cycle.config.v3
-    if not methods and options is not None:
-        methods = tuple(options.forced_clearance_methods)
+    if not methods:
+        methods = configured_forced_methods(cycle.config.v3)
     existing = _lock_cycle_slot(session, cycle)
     assert_cycle_slot_available(existing)
     run = _new_run(session, cycle, listing_ids)
@@ -646,6 +799,41 @@ def execute_evaluation_cycle(
     _apply_counts(run, task_center_counts(result), final=True)
     session.flush()
     return result
+
+
+def validate_batch_snapshot_coverage(listing_ids, snapshot_ids, failures) -> None:
+    """Every examined identity has a snapshot or an explicit failed-audit record.
+
+    A removed/inaccessible identity cannot have a fabricated snapshot. Other
+    omissions must stop the current batch before its checkpoint is committed.
+    """
+    expected = set(listing_ids)
+    actual = set(snapshot_ids)
+    missing = {str(value) for value in expected - actual}
+    explicitly_failed_audits = {
+        failure["listing_id"] for failure in failures if failure.get("snapshot_error_code")
+    }
+    if len(actual) != len(snapshot_ids) or not actual <= expected:
+        raise RuntimeError("LISTING_BATCH_SNAPSHOT_SCOPE_INVALID")
+    if missing != explicitly_failed_audits:
+        raise RuntimeError("LISTING_BATCH_SNAPSHOT_COVERAGE_INVALID")
+
+
+def _verify_batch_snapshot_coverage(session, *, run_id, listing_ids, failures) -> None:
+    from sqlalchemy import select
+
+    from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
+
+    session.flush()
+    ids = list(
+        session.scalars(
+            select(ListingEvaluationSnapshot.listing_id).where(
+                ListingEvaluationSnapshot.run_id == run_id,
+                ListingEvaluationSnapshot.listing_id.in_(listing_ids),
+            )
+        ).all()
+    )
+    validate_batch_snapshot_coverage(listing_ids, ids, failures)
 
 
 def _execute_evaluation_batch(
@@ -663,8 +851,50 @@ def _execute_evaluation_batch(
 
     def diagnose_listing(listing_id: UUID) -> None:
         nonlocal workflow_stage_changes, workflow_exit_changes, blocked
+        from sqlalchemy import select
+
+        from app.modules.data_pages.models import ListingArchiveState
+        from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
+
         listing = _load_listing(session, listing_id, account_refs, lock=True)
-        review = read_workflow(session, listing, account_refs, methods=methods)
+        previous_stage, previous_grade = listing.lifecycle_status, listing.product_grade
+
+        def audit(action, reason):
+            publisher.record_workflow_snapshot(
+                run=run,
+                listing=listing,
+                previous_stage=previous_stage,
+                previous_grade=previous_grade,
+                action=action,
+                reason=reason,
+            )
+
+        def diagnose():
+            snapshot_id = publisher.create_diagnostic(
+                run_id=run.id, listing_id=listing_id, account_refs=account_refs
+            )
+            snapshots.append((listing_id, snapshot_id))
+            return session.get(ListingEvaluationSnapshot, snapshot_id)
+
+        # Authoritative archive state precedes old new-product decisions.
+        archived = bool(
+            session.scalar(
+                select(ListingArchiveState.is_archived).where(
+                    ListingArchiveState.listing_id == listing_id
+                )
+            )
+        )
+        if archived:
+            diagnose()
+            return
+        review = read_workflow(
+            session,
+            listing,
+            account_refs,
+            methods=methods,
+            cutoff=cycle.cutoff_date_la,
+            startup_days=_startup_days_for_review(cycle.config),
+        )
         if (
             review.exit.reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION"
             and review.decision.effective_at is not None
@@ -688,16 +918,20 @@ def _execute_evaluation_batch(
                 )
                 workflow_stage_changes += 1
                 workflow_exit_changes += 1
+                audit("apply", "SYSTEM_CLEARANCE_TERMINATED")
                 return
             if reversal == "pending":
-                review = read_workflow(session, listing, account_refs, methods=methods)
+                review = read_workflow(
+                    session,
+                    listing,
+                    account_refs,
+                    methods=methods,
+                    cutoff=cycle.cutoff_date_la,
+                    startup_days=_startup_days_for_review(cycle.config),
+                )
         if review.exit.action != "none":
             # Current events are not replayed against a past calculation date.
-            if (
-                review.exit.source != "infringement"
-                and review.decision.effective_at
-                and review.decision.effective_at.astimezone(LA).date() > cycle.cutoff_date_la
-            ):
+            if workflow_event_after_cutoff(review, cycle.cutoff_date_la):
                 workflows.append(
                     {
                         "listing_id": str(listing_id),
@@ -706,6 +940,7 @@ def _execute_evaluation_batch(
                     }
                 )
                 blocked += 1
+                audit("pending", "EVENT_AFTER_CUTOFF")
                 return
             if review.exit.action == "pending":
                 outcome = review.exit
@@ -720,6 +955,7 @@ def _execute_evaluation_batch(
             blocked += int(outcome.action == "pending")
             workflow_exit_changes += int(outcome.action in {"archive", "archived", "approved"})
             # Never combine a workflow exit with a competing operating-stage publication.
+            audit(outcome.action, outcome.reason)
             return
         if review.pass_stage:
             from app.modules.listing_rule_config.pass_workflow import apply_pass
@@ -740,25 +976,32 @@ def _execute_evaluation_batch(
             )
             blocked += int(outcome.action == "pending")
             workflow_stage_changes += int(outcome.action == "apply")
-            # Do not calculate grades from a competing pre-transition stage.
+            if outcome.action == "pending":
+                audit("pending", outcome.reason)
+                return
+            # Evaluate the actual post-transition stage in the same cycle.
+            snap = diagnose()
+            snap.evidence_json = [
+                *(snap.evidence_json or []),
+                "V3_WORKFLOW_ACTION:" + outcome.action,
+                "V3_WORKFLOW_REASON:" + outcome.reason,
+                "V3_WORKFLOW_PREVIOUS_STAGE:" + str(previous_stage),
+                "V3_WORKFLOW_PREVIOUS_GRADE:" + str(previous_grade),
+            ]
             return
-        if review.pass_reason in {
-            "MANUAL_STAGE_PROTECTED",
-            "RESULT_REVERSAL_REQUIRES_RECONCILIATION",
-        }:
+        if review.pass_reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION":
             workflows.append(
                 {"listing_id": str(listing_id), "action": "pending", "reason": review.pass_reason}
             )
             blocked += 1
+            audit("pending", review.pass_reason)
             return
-        snapshots.append(
-            (
-                listing_id,
-                publisher.create_diagnostic(
-                    run_id=run.id, listing_id=listing_id, account_refs=account_refs
-                ),
-            )
-        )
+        snap = diagnose()
+        if review.pass_reason in {
+            "HISTORICAL_TRACKING_EVIDENCE_INCOMPLETE",
+            "MANUAL_STAGE_PROTECTED",
+        }:
+            snap.evidence_json = [*(snap.evidence_json or []), review.pass_reason]
 
     for listing_id in sorted(listing_ids):
         workflow_count = len(workflows)
@@ -778,7 +1021,26 @@ def _execute_evaluation_batch(
             workflow_stage_changes = prior_stage_changes
             workflow_exit_changes = prior_exit_changes
             blocked = prior_blocked
-            failures.append(item_failure(session, exc, listing_id=listing_id, phase="diagnostic"))
+            failure = item_failure(session, exc, listing_id=listing_id, phase="diagnostic")
+            failures.append(failure)
+            try:
+                with session.begin_nested():
+                    failed_listing = _load_listing(session, listing_id, account_refs, lock=True)
+                    publisher.record_workflow_snapshot(
+                        run=run,
+                        listing=failed_listing,
+                        previous_stage=failed_listing.lifecycle_status,
+                        previous_grade=failed_listing.product_grade,
+                        action="failed",
+                        reason=failure["error_code"],
+                    )
+            except Exception as audit_exc:
+                # A removed/inaccessible identity cannot have a fabricated snapshot.
+                # Preserve the error in the durable checkpoint; infrastructure failures still abort.
+                audit_failure = item_failure(
+                    session, audit_exc, listing_id=listing_id, phase="failure_audit"
+                )
+                failure["snapshot_error_code"] = audit_failure["error_code"]
     # Publication adapter requires a completed diagnostic. This is transient
     # inside the current transaction; the caller restores running before commit.
     run.status = "succeeded"
@@ -813,6 +1075,9 @@ def _execute_evaluation_batch(
         lambda start, end: _all_stores_day_ad_spend_totals(session, start, end)
     )
     run.status = "running"
+    _verify_batch_snapshot_coverage(
+        session, run_id=run.id, listing_ids=listing_ids, failures=failures
+    )
     return {
         "run_id": str(run.id),
         "examined": len(listing_ids),

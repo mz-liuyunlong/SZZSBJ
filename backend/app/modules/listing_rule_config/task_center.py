@@ -7,11 +7,10 @@ schedule. This module consumes validated Daily Sales input; it never modifies it
 
 from __future__ import annotations
 
-from collections import Counter
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -27,15 +26,10 @@ from app.modules.integration_sync.models import (
     IntegrationSyncRunEvent,
     IntegrationSyncRunWorkItem,
 )
-from app.modules.listing_rule_config.automation import process_lifecycle_batch, verify_schema
+from app.modules.listing_rule_config.automation import verify_schema
 from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
 from app.modules.listing_rule_config.calculation_cycle import CHINA, resolve_listing_cycle
-from app.modules.listing_rule_config.grade_publication import ListingGradePublicationService
-from app.modules.listing_rule_config.models import (
-    ListingEvaluationRun,
-    ListingEvaluationSnapshot,
-    ListingGradeRuleVersion,
-)
+from app.modules.listing_rule_config.models import ListingGradeRuleVersion
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
 
 PROVIDER = "internal"
@@ -254,204 +248,6 @@ def _fence(session, run_id):
         lease.expires_at = now + LOCK_LEASE_DURATION
 
 
-def _step(session, run_id, ordinal, label):
-    row = IntegrationSyncRunWorkItem(
-        id=uuid4(),
-        run_id=run_id,
-        ordinal=ordinal,
-        request_kind="offset_page",
-        scope_key=label,
-        status="running",
-        attempt_count=1,
-        offset_value=0,
-        length_value=1,
-        request_safe_params={"phase": label},
-        started_at=datetime.now(UTC),
-    )
-    session.add(row)
-    session.commit()
-    return row
-
-
-def _finish_step(session, row, counts, error=None):
-    row.request_safe_params = {**row.request_safe_params, **counts}
-    row.response_count = int(counts.get("examined", 0))
-    row.status = "failed" if error else "succeeded"
-    row.error_code = error
-    row.error_message = error
-    row.finished_at = datetime.now(UTC)
-    session.commit()
-
-
-def _lifecycle(session, *, today, cutoff, config, version):
-    verify_schema(session)
-    params = {"today": today, "cutoff": cutoff, "version": version, "now": datetime.now(UTC)}
-    row = (
-        session.execute(
-            text("""
-        SELECT status, cutoff_date_la, rule_version, started_at, finished_at,
-               examined, updated, unchanged, skipped, skipped_reasons_json
-        FROM biz_listing_lifecycle_auto_runs WHERE schedule_date_cn=:today
-    """),
-            params,
-        )
-        .mappings()
-        .first()
-    )
-    if row is not None:
-        if row["cutoff_date_la"] != cutoff or row["rule_version"] != version:
-            raise RuntimeError("LISTING_LIFECYCLE_RUN_SCOPE_CHANGED")
-        if row["status"] == "succeeded":
-            return {
-                "examined": row["examined"],
-                "updated": row["updated"],
-                "unchanged": row["unchanged"],
-                "skipped": row["skipped"],
-                "reasons": row["skipped_reasons_json"] or {},
-                "newly_updated": 0,
-            }, row["finished_at"]
-        # Both legacy advisory locks are held: no other computation can be active.
-        # Same-day retries preserve already written immutable lifecycle history.
-        session.execute(
-            text("""
-            UPDATE biz_listing_lifecycle_auto_runs SET status='running', started_at=:now,
-                finished_at=NULL, error_code=NULL WHERE schedule_date_cn=:today
-        """),
-            params,
-        )
-    else:
-        session.execute(
-            text("""
-            INSERT INTO biz_listing_lifecycle_auto_runs
-                (schedule_date_cn,cutoff_date_la,status,rule_version,started_at)
-            VALUES (:today,:cutoff,'running',:version,:now)
-        """),
-            params,
-        )
-    session.commit()
-    try:
-        result = process_lifecycle_batch(
-            session, cutoff=cutoff, config=config, rule_version=version, dry_run=False
-        )
-        import json
-
-        finished = datetime.now(UTC)
-        counts = {
-            "examined": result.examined,
-            "updated": result.updated,
-            "unchanged": result.unchanged,
-            "skipped": result.skipped,
-            "reasons": result.skipped_reasons,
-            "newly_updated": result.updated,
-        }
-        session.execute(
-            text("""
-            UPDATE biz_listing_lifecycle_auto_runs SET status='succeeded',
-                examined=:examined, updated=:updated, unchanged=:unchanged, skipped=:skipped,
-                skipped_reasons_json=CAST(:reason_json AS jsonb), finished_at=:finished
-            WHERE schedule_date_cn=:today AND status='running'
-        """),
-            {
-                **params,
-                **counts,
-                "reason_json": json.dumps(result.skipped_reasons),
-                "finished": finished,
-            },
-        )
-        session.commit()
-        return counts, finished
-    except Exception:
-        session.rollback()
-        session.execute(
-            text("""
-            UPDATE biz_listing_lifecycle_auto_runs SET status='failed',
-                error_code='LIFECYCLE_AUTO_EXECUTION_FAILED', finished_at=:now
-            WHERE schedule_date_cn=:today AND status='running'
-        """),
-            {**params, "now": datetime.now(UTC)},
-        )
-        session.commit()
-        raise
-
-
-def _grades(session, *, today, cutoff, version, finished, config, manual):
-    if finished is None:
-        raise RuntimeError("LISTING_LIFECYCLE_FINISH_REQUIRED")
-    old = session.scalar(
-        select(ListingEvaluationRun).where(ListingEvaluationRun.schedule_date_cn == today)
-    )
-    if old is not None:
-        if old.batch_checkpoint is not None:
-            raise RuntimeError("LISTING_BATCH_LEGACY_RETRY_BLOCKED")
-        if old.rule_version != version or old.cutoff_date_la != cutoff:
-            raise RuntimeError("LISTING_GRADE_RUN_SCOPE_CHANGED")
-        stale = old.started_at is None or old.started_at < finished
-        # Recover an abandoned, unpublished computation only. Published snapshots
-        # are immutable; never delete them just to enable a same-day re-run.
-        published = session.scalar(
-            select(func.count())
-            .select_from(ListingEvaluationSnapshot)
-            .where(
-                ListingEvaluationSnapshot.run_id == old.id,
-                ListingEvaluationSnapshot.published.is_(True),
-            )
-        )
-        if stale or old.status in {"queued", "running", "partial"}:
-            if published or not manual:
-                raise RuntimeError("LISTING_GRADE_RUN_NEEDS_SAFE_RETRY")
-            old.status = "failed"
-            old.error_code = "LISTING_UNPUBLISHED_RETRY"
-            session.commit()
-        elif manual and old.status == "succeeded" and not published:
-            # No official snapshot exists yet. A new complete diagnostic may
-            # legitimately use financial facts that arrived since the first run.
-            old.status = "failed"
-            old.error_code = "LISTING_UNPUBLISHED_RETRY"
-            session.commit()
-        elif old.status == "failed" and published:
-            raise RuntimeError("LISTING_GRADE_PUBLISHED_RETRY_BLOCKED")
-    run_id = ListingEvaluationBatchService(session).run_daily_diagnostic(
-        schedule_date_cn=today,
-        cutoff_date_la=cutoff,
-        batch_size=50,
-        expected_rule_version=version,
-    )
-    run = session.get(ListingEvaluationRun, run_id)
-    if (
-        run is None
-        or run.status != "succeeded"
-        or run.rule_version != version
-        or run.cutoff_date_la != cutoff
-        or run.started_at is None
-        or run.started_at < finished
-    ):
-        raise RuntimeError("LISTING_GRADE_RUN_NOT_VERIFIED")
-    # The existing publisher revalidates each Daily Sales input window.
-    publication = ListingGradePublicationService(session).publish_run(run_id=run_id, automatic=True)
-    # The authoritative snapshots, not candidate counters, determine publication.
-    snapshots = session.scalars(
-        select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.run_id == run_id)
-    ).all()
-    eligible = [
-        s
-        for s in snapshots
-        if not s.currently_archived
-        and s.current_lifecycle in config.included_stages
-        and s.current_lifecycle not in {"清货期", "已归档"}
-    ]
-    pending = [s for s in eligible if not s.published]
-    reasons = Counter(str(reason) for s in pending for reason in (s.evidence_json or []))
-    return {
-        "examined": len(snapshots),
-        "eligible": len(eligible),
-        "published": sum(s.published for s in snapshots),
-        "pending": len(pending),
-        "newly_published": publication.published,
-        "reasons": dict(reasons.most_common(30)),
-        "evaluation_run_id": str(run_id),
-    }
-
-
 def _execute_evaluation_step(session, *, current, cycle):
     """Commit bounded Listing batches and durable progress under the task lease."""
     from app.modules.integration_sync.repository import IntegrationSyncRepository
@@ -512,7 +308,13 @@ def _execute_evaluation_step(session, *, current, cycle):
 
     outcome = execute_task_center_cycle(session, cycle=cycle, on_batch=record_batch)
     counts = task_center_counts(outcome)
+    # Repair only the selected, already-published run. The normal per-item
+    # publication is atomic; this catches historical omissions on a resumed run.
+    recovered = ListingEvaluationBatchService(session).create_followups_for_published_run(
+        run_id=UUID(outcome["run_id"]), commit=False
+    )
     update_progress(counts)
+    work.request_safe_params = {**work.request_safe_params, "followups_recovered": recovered}
     # Pending business evidence is not a failed execution. The evaluation run
     # still records partial, and the task event exposes the blocked count.
     pending = counts["blocked"] > 0
@@ -540,6 +342,7 @@ def _execute_evaluation_step(session, *, current, cycle):
             safe_details={
                 "mode": "listing_evaluation",
                 "counts": counts,
+                "followups_recovered": recovered,
                 "evidence_pending": pending,
                 "failed_listings": outcome["failed_listings"],
                 "evaluation_run_id": outcome["run_id"],
@@ -560,7 +363,7 @@ def _execute_evaluation_step(session, *, current, cycle):
 
 
 def execute_listing(service, run):
-    """Execute under the normal integration lease and both legacy advisory locks."""
+    """One governed calendar evaluator under the existing lease and advisory locks."""
     run_id = run.id
     try:
         assert_write_target()
@@ -575,7 +378,8 @@ def execute_listing(service, run):
         engine = get_engine()
         from app.modules.listing_rule_config.evaluation_publication import select_evaluation_route
 
-        evaluation_route_selected = select_evaluation_route(engine, get_settings())
+        if not select_evaluation_route(engine, get_settings()):
+            raise RuntimeError("LISTING_FORMAL_EVALUATION_TARGET_BLOCKED")
         # Use the existing worker's durable run, but independent physical advisory lock.
         trigger = run.trigger_type
         service.session.rollback()
@@ -589,11 +393,10 @@ def execute_listing(service, run):
                         raise RuntimeError("LISTING_CALCULATION_ALREADY_RUNNING")
                     held.append(key)
                 lock_connection.commit()
-                # V3 fixture requests the same advisory keys transactionally.
-                # On the lock-owning physical connection these requests are reentrant;
-                # the normal V2 engine/session behavior is unchanged elsewhere.
-                bind = lock_connection if evaluation_route_selected else engine
-                with Session(bind=bind, autoflush=False, expire_on_commit=False) as session:
+                # Use the lock-owning physical connection across batch commits.
+                with Session(
+                    bind=lock_connection, autoflush=False, expire_on_commit=False
+                ) as session:
 
                     def guard(s):
                         # Releasing a SAVEPOINT is not an outer business commit.
@@ -611,81 +414,7 @@ def execute_listing(service, run):
                     if current.queued_at.astimezone(CHINA).date() != today:
                         raise RuntimeError("LISTING_TASK_EXPIRED_DAY")
                     cycle = resolve_listing_cycle(session, now=now, scheduled=trigger == "schedule")
-                    config = cycle.config
-                    version = cycle.rule_version
-                    today = cycle.schedule_date_cn
-                    cutoff = cycle.cutoff_date_la
-                    if evaluation_route_selected:
-                        _execute_evaluation_step(session, current=current, cycle=cycle)
-                        return
-                    current.work_items_total = 2
-                    session.commit()
-                    work = _step(session, run_id, 1, "lifecycle")
-                    lifecycle, finished = _lifecycle(
-                        session, today=today, cutoff=cutoff, config=config, version=version
-                    )
-                    _finish_step(session, work, lifecycle)
-                    current.work_items_succeeded = 1
-                    current.records_written = int(lifecycle["newly_updated"])
-                    session.commit()
-                    work = _step(session, run_id, 2, "grade_publication")
-                    grades = _grades(
-                        session,
-                        today=today,
-                        cutoff=cutoff,
-                        version=version,
-                        finished=finished,
-                        config=config,
-                        manual=trigger != "schedule",
-                    )
-                    error = "LISTING_GRADE_EVIDENCE_PENDING" if grades["pending"] else None
-                    _finish_step(session, work, grades, error)
-                    current.work_items_succeeded = 1 if error else 2
-                    current.work_items_failed = int(bool(error))
-                    current.records_seen = grades["examined"]
-                    current.records_written = (
-                        int(lifecycle["newly_updated"]) + grades["newly_published"]
-                    )
-                    current.status = "failed" if error else "succeeded"
-                    current.error_code = error
-                    current.error_message = error
-                    current.finished_at = datetime.now(UTC)
-                    from app.modules.integration_sync.repository import IntegrationSyncRepository
-
-                    repo = IntegrationSyncRepository(session)
-                    session.add(
-                        IntegrationSyncRunEvent(
-                            run_id=run_id,
-                            sequence_no=repo.next_event_sequence(run_id),
-                            event_type="state_transition",
-                            from_status="running",
-                            to_status=current.status,
-                            message_code=error or "SYNC_RUN_SUCCEEDED",
-                            safe_details={
-                                "lifecycle": lifecycle,
-                                "grade": grades,
-                                "calculation_cycle": {
-                                    "rule_version": version,
-                                    "schedule_date_cn": today.isoformat(),
-                                    "scheduled_at": cycle.scheduled_at.isoformat(),
-                                    "cutoff_date_la": cutoff.isoformat(),
-                                },
-                            },
-                            occurred_at=current.finished_at,
-                            actor_ref="worker",
-                        )
-                    )
-                    if error:
-                        repo.record_business_anomaly(
-                            run_id=run_id,
-                            account=ACCOUNT,
-                            interface_key=INTERFACE_KEY,
-                            business_date=cutoff,
-                            error_code=error,
-                            details=grades,
-                            subject_key="listing-grade-coverage",
-                        )
-                    session.commit()
+                    _execute_evaluation_step(session, current=current, cycle=cycle)
             finally:
                 for key in reversed(held):
                     lock_connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
