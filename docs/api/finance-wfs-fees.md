@@ -61,7 +61,8 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`。
 
 - **任务中心**：`walmart` / `walmartWfsFeeReports`，每 5 分钟一次；只排期、挑步骤投 Celery，不调沃尔玛。
-  开关 = 任务中心这条的「启用 / 定时」，登记后全关。手动运行 = 任务中心「立即同步」（页面按钮在 WF-2）。
+  开关 = 任务中心这条的「启用 / 定时」，登记后全关。手动运行 = 任务中心「立即同步」（页面按钮在 WF-2）；
+  手动运行不等上海 01:00，任务行 `origin = manual`、`requested_by` = 发起人；只接手动 / 定时 / 重试，补数据 409 `WFS_REPORT_BACKFILL_NOT_SUPPORTED`。
 - **排期**（上海 01:00 以后，幂等）：结算报表每店每天一单，日期「今天往前 45 天～昨天」；仓储费每月 3 日起要上个自然月，
   导入成功（含空报告）就不再下单，失败的第二天再排一次，个人信息拦下或天数不符的要人看、不自动重排；
   评价加速器每周一次，单独开关 `…_WFS_REVIEW_ACCELERATOR_ENABLED`（全名见 `PRPs/finance-wfs-fees-v1.md` §17），默认关。

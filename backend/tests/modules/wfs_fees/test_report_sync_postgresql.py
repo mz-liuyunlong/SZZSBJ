@@ -648,6 +648,114 @@ def test_bootstrap_registers_disabled_and_is_idempotent(session):
     assert service.bootstrap_walmart_wfs_fee_governance()[2] == "unchanged"
 
 
+def test_task_centre_accepts_manual_runs_and_refuses_backfill(session):
+    """任务中心「立即同步」和页面「立即拉取」都靠手动运行；补数据不接（排期自己算日期）。"""
+    from app.core.api import ApiError
+    from app.modules.integration_sync.catalog import IntegrationCatalogService
+    from app.modules.integration_sync.models import (
+        IntegrationInterface,
+        IntegrationSyncConfig,
+        IntegrationSyncRun,
+    )
+    from app.modules.integration_sync.schemas import BackfillRequest, TriggerRequest
+    from app.modules.integration_sync.service import IntegrationSyncService
+    from app.modules.integration_sync.walmart_wfs_fee_catalog import WALMART_WFS_FEE_SYNC_SPEC
+
+    IntegrationCatalogService(session).bootstrap_walmart_wfs_fee_governance()
+    interface = session.scalars(
+        select(IntegrationInterface).where(
+            IntegrationInterface.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+        )
+    ).one()
+    config = session.scalars(
+        select(IntegrationSyncConfig).where(IntegrationSyncConfig.interface_id == interface.id)
+    ).one()
+    service = IntegrationSyncService(session)
+    refs = frozenset({config.source_account_ref})
+
+    def press():
+        return service.create_manual_run(
+            config.id,
+            TriggerRequest(reason="合成", idempotency_key=f"wfs-{uuid4()}"),
+            actor_ref="admin",
+            request_id="r",
+            account_refs=refs,
+        )
+
+    with pytest.raises(ApiError) as off:
+        press()
+    assert off.value.code == "SYNC_INTERFACE_DISABLED"
+    interface.outbound_enabled = True
+    config.is_enabled = True
+    session.flush()
+    run = session.get(IntegrationSyncRun, press().run_id)
+    assert run is not None and (run.status, run.trigger_type) == ("queued", "manual")
+    with pytest.raises(ApiError) as backfill:
+        service.create_backfill_run(
+            config.id,
+            BackfillRequest(
+                reason="合成",
+                window_start=T0 - timedelta(days=2),
+                window_end=T0 - timedelta(days=1),
+            ),
+            actor_ref="admin",
+            request_id="r",
+            account_refs=refs,
+        )
+    assert backfill.value.code == "WFS_REPORT_BACKFILL_NOT_SUPPORTED"
+
+
+@pytest.mark.parametrize(("trigger", "planned"), [("schedule", 0), ("manual", 4)])
+def test_manual_run_plans_before_one_am_and_records_who_pressed(session, trigger, planned):
+    """定时等上海 01:00；手动（任务中心「立即同步」/ 页面「立即拉取」）不等，任务行记发起人。"""
+    from app.modules.integration_sync.catalog import IntegrationCatalogService
+    from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+        WalmartWfsFeeReportsHandler,
+    )
+    from app.modules.integration_sync.models import (
+        IntegrationInterface,
+        IntegrationSyncConfig,
+        IntegrationSyncRun,
+    )
+    from app.modules.integration_sync.walmart_wfs_fee_catalog import WALMART_WFS_FEE_SYNC_SPEC
+
+    early = datetime(2026, 12, 12, 16, 30, tzinfo=UTC)  # 上海 12-13 00:30
+    IntegrationCatalogService(session).bootstrap_walmart_wfs_fee_governance()
+    interface = session.scalars(
+        select(IntegrationInterface).where(
+            IntegrationInterface.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+        )
+    ).one()
+    config = session.scalars(
+        select(IntegrationSyncConfig).where(IntegrationSyncConfig.interface_id == interface.id)
+    ).one()
+    run = IntegrationSyncRun(
+        config_id=config.id,
+        interface_id=interface.id,
+        provider="walmart",
+        interface_key=WALMART_WFS_FEE_SYNC_SPEC.interface_key,
+        source_account_ref=config.source_account_ref,
+        trigger_type=trigger,
+        status="running",
+        idempotency_key=f"wfs-{uuid4()}",
+        requested_by="u-fin" if trigger == "manual" else None,
+        queued_at=early,
+    )
+    session.add(run)
+    session.flush()
+    sent: list[Any] = []
+    handler = WalmartWfsFeeReportsHandler(
+        session, store_codes=CODES, dispatch=sent.append, clock=lambda: early
+    )
+    handler._preflight = lambda run_, interface_: config  # type: ignore[method-assign]
+    assert handler.execute(run, interface) == "succeeded"
+    jobs = session.scalars(select(WalmartWfsReportJob)).all()
+    assert len(jobs) == planned and run.records_seen == planned
+    if planned:
+        assert {(j.origin, j.requested_by) for j in jobs} == {("manual", "u-fin")}
+        assert {j.report_type for j in jobs} == {SETTLEMENT, STORAGE}
+
+
 # ---------------------------------------------------------------- 线路（刘云龙终审 #427）
 
 

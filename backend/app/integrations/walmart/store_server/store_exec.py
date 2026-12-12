@@ -320,9 +320,10 @@ def execute(token: str, request, bound_store: str, opener=None):
         data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    opener = opener or _opener()
     timeout = REPORT_TIMEOUT if request.get("key") in REPORT_KEYS else TIMEOUT
     try:
+        # 建 opener 也放在 try 里：出错同原来一样回 TRANSPORT_FAILURE，不抛出（PMC 审 P3-2）
+        opener = opener or _opener()
         response = opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as error:
         status = error.code

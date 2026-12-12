@@ -2,7 +2,8 @@
 
 一次运行（定时每 5 分钟 / 手动 / 重试）只做两件事，不调沃尔玛、几秒结束：
 1. 排期：给每家店写今天该有的任务行（结算报表 45 天窗口、上个月仓储费、评价加速器每周——
-   后者单独开关默认关）。幂等：同店同类同范围排过就不再排。上海时间 01:00 以后才排。
+   后者单独开关默认关）。幂等：同店同类同范围排过就不再排。定时上海时间 01:00 以后才排；
+   手动（页面「立即拉取」，WF-2）不等，任务行记发起人。
 2. 投步骤：挑出到点的任务步（一轮最多 batch_size 步，默认 1；下载一轮最多 1 步；同店一轮一步），
    写 token 和租约、提交，再一步一个投 Celery 任务 wfs_fees.report_step（带时间限制）。
 投 Celery 失败：就地还原这一步的 token 和租约，下一轮照常投、不记远端失败；运行记失败。
@@ -72,7 +73,7 @@ class WalmartWfsFeeReportsHandler:
         self._heartbeat = heartbeat
 
     def execute(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> str:
-        from app.modules.wfs_fees.report_sync.schedule import schedule
+        from app.modules.wfs_fees.report_sync.schedule import ACTOR, schedule
         from app.modules.wfs_fees.report_sync.steps import claim_due
 
         try:
@@ -97,14 +98,17 @@ class WalmartWfsFeeReportsHandler:
         try:
             now = self._clock()
             planned = []
-            if now.astimezone(SHANGHAI).hour >= PLAN_FROM_HOUR:
+            manual = run.trigger_type == "manual"
+            # 手动（页面「立即拉取」/ 任务中心「立即同步」）不等 01:00；排期本身幂等，当天拉过的跳过
+            if manual or now.astimezone(SHANGHAI).hour >= PLAN_FROM_HOUR:
                 planned = schedule(
                     self.session,
                     now,
                     stores,
                     review_accelerator_enabled=self._review_enabled(),
                     settlement_lookback_days=self._lookback_days(),
-                    origin="manual" if run.trigger_type == "manual" else "schedule",
+                    origin="manual" if manual else "schedule",
+                    requested_by=(run.requested_by if manual and run.requested_by else ACTOR)[:255],
                 )
             self._beat()
             steps = max(1, min(MAX_STEPS_CAP, config.batch_size or WALMART_WFS_FEE_DEFAULT_STEPS))

@@ -102,6 +102,42 @@ def test_operations_is_required_and_limits_the_caller():
     assert calls == [] and runs == []  # 拒绝发生在 SSH、取 Token 之前
 
 
+@pytest.mark.parametrize(
+    "op_timeouts",
+    [
+        {"orders_list": 50},
+        {"report_download": 0},
+        {"report_download": 301},
+        {"report_download": "9"},
+    ],
+)
+def test_op_timeouts_only_for_own_operations_within_1_to_300_seconds(op_timeouts):
+    with pytest.raises(ValueError, match="WFS_STORE_TIMEOUT_INVALID"):
+        tr.StoreServerTransport(
+            hosts={STORE: ALIAS},
+            token_provider=_provider([]),
+            operations=tr.REPORT_OPERATIONS,
+            op_timeouts=op_timeouts,
+        )
+    with pytest.raises(ValueError, match="WFS_STORE_TIMEOUT_INVALID"):
+        tr.StoreServerTransport(  # PMC 的操作不许被别的调用方的超时覆盖
+            hosts={STORE: ALIAS},
+            token_provider=_provider([]),
+            operations=tr.OPERATIONS,
+            op_timeouts={"report_download": 110},
+        )
+
+
+def test_executor_never_raises_when_building_the_opener_fails(monkeypatch):
+    def broken():
+        raise OSError("no opener")
+
+    monkeypatch.setattr(ex, "_opener", broken)
+    request_ = req("report_requests_list", query=SETTLEMENT)
+    reply = ex.execute(TOKEN, request_, STORE)
+    assert reply["sent"] is True and reply["error"] == "WFS_EXEC_TRANSPORT_FAILURE"
+
+
 # ---------------------------------------------------------------- C4：NOT_SENT_CODES 钉死
 
 

@@ -65,6 +65,7 @@ REPORT_OPERATIONS = frozenset(
 )
 SSH_TIMEOUT = 120  # PMC 原值（C5）
 CHECK_TIMEOUT = 30  # 指纹核对，PMC 原值（C5）
+MIN_OP_TIMEOUT, MAX_OP_TIMEOUT = 1, 300
 _STORE = re.compile(r"^(?:HK|CN)[0-9]{4}$")
 _ALIAS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _CODE = re.compile(r"^[A-Z0-9_]{4,64}$")
@@ -204,7 +205,14 @@ class StoreServerTransport:
         if not allowed or not allowed <= (PMC_OPERATIONS | REPORT_OPERATIONS):
             raise StoreServerUnavailable("WFS_STORE_SERVER_OPERATION_DENIED")
         self._operations = allowed
-        self._op_timeouts = dict(op_timeouts or {})
+        timeouts = dict(op_timeouts or {})
+        # 只许覆盖本调用方自己的操作，值 1～300 秒（PMC 审 P3-1；PMC 不传这个参数）
+        if not set(timeouts) <= allowed or any(
+            type(value) is not int or not MIN_OP_TIMEOUT <= value <= MAX_OP_TIMEOUT
+            for value in timeouts.values()
+        ):
+            raise ValueError("WFS_STORE_TIMEOUT_INVALID")
+        self._op_timeouts = timeouts
         self._hosts = dict(hosts)
         self._token = token_provider
         self._run = runner

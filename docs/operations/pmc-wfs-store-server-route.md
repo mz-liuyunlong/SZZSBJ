@@ -6,8 +6,8 @@
 
 主服务器 → 该店 Token 云函数取短期 Token（复用 `token_client.store_token_invoker`，云函数及其出口限制由底层负责人管理）→ 主服务器 root 已有的 SSH 别名（`wmt-<店>`）把 Token 和一条请求交给子服务器上的执行脚本 → 子服务器请求 Walmart → 一行 JSON 结果回传。
 
-- 主服务器代码：`backend/app/modules/pmc_wfs/store_server.py`（`StoreServerTransport`，作为 `WalmartClient` 的受保护网关，授权、写入台账、调用审计全部沿用 `WalmartGateway`）。
-- 子服务器脚本：`backend/app/modules/pmc_wfs/wfs_store_exec.py`（只用 Python 标准库；只认建入库单、按单号查、取箱唛 3 个操作；逐项校验后才联网；Token 只从标准输入读）。安装路径见 `store_server.REMOTE_SCRIPT`。
+- 主服务器代码：`backend/app/integrations/walmart/store_server/transport.py`（`StoreServerTransport`，作为 `WalmartClient` 的受保护网关，授权、写入台账、调用审计全部沿用 `WalmartGateway`）；PMC 的 `backend/app/modules/pmc_wfs/store_server.py` 是它的别名（2026-12-12 起）。
+- 子服务器脚本：`backend/app/integrations/walmart/store_server/store_exec.py`（只用 Python 标准库；PMC 只用建入库单、按单号查、取箱唛 3 个操作；逐项校验后才联网；Token 只从标准输入读）；PMC 的 `backend/app/modules/pmc_wfs/wfs_store_exec.py` 是它的别名。安装路径见 `transport.REMOTE_SCRIPT`。
 
 ## 2026-12-12：线路搬到公共层，和财务共用（方案乙）
 
