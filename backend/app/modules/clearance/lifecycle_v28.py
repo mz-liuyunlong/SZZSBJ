@@ -51,9 +51,7 @@ def verified_running_lifecycle(
     return rows[0] if len(rows) == 1 else None
 
 
-def restore_verified_running_lifecycle(
-    storage: Session, *, listing: object, cutoff: date
-) -> bool:
+def restore_verified_running_lifecycle(storage: Session, *, listing: object, cutoff: date) -> bool:
     """Repair only the current projection, not approval history or manual state."""
     from app.modules.listing_rule_config.evaluation_publication import (
         assert_evaluation_write_target,
