@@ -221,6 +221,29 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(resolve(current_result="打品成功", current_result_at=T).event)
 
 
+class NewLinkStartupTests(unittest.TestCase):
+    def test_only_unprotected_new_link_can_initialize(self):
+        from app.modules.listing_rule_config.clearance_workflow import ExitPlan
+        from app.modules.listing_rule_config.evaluation_cycle import WorkflowReview
+        from app.modules.listing_rule_config.workflow_event_hooks import _new_startup_eligible
+
+        cutoff = date(2026, 12, 10)
+        decision = resolve()
+        review = WorkflowReview(decision, ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"))
+        args = dict(first_wfs=None, active_clearance=False, cutoff=cutoff)
+        self.assertTrue(_new_startup_eligible(review, **args))
+        self.assertFalse(_new_startup_eligible(review, **(args | {"active_clearance": True})))
+        self.assertFalse(_new_startup_eligible(review, **(args | {"first_wfs": cutoff})))
+        locked = WorkflowReview(decision, review.exit, manual_locked=True)
+        self.assertFalse(_new_startup_eligible(locked, **args))
+        archived = WorkflowReview(decision, ExitPlan("none", "ALREADY_ARCHIVED"))
+        self.assertFalse(_new_startup_eligible(archived, **args))
+        failed = WorkflowReview(resolve(manual=manual("打品失败")), review.exit)
+        self.assertFalse(_new_startup_eligible(failed, **args))
+        pending = WorkflowReview(decision, ExitPlan("pending", "SKU_DECISION_EVIDENCE_PENDING"))
+        self.assertFalse(_new_startup_eligible(pending, **args))
+
+
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
         self.d = resolve(manual=manual())
