@@ -270,7 +270,9 @@ def _import_failure(job: WalmartWfsReportJob, code: str, now: datetime) -> str:
 
 def _call(ctx: StepContext, job: WalmartWfsReportJob, method: str, path: str, **kw: Any) -> Any:
     ctx.calls.append(f"{method} {path}")
-    return wm.call(ctx.walmart, job.store_code, method, path, **kw)
+    return wm.call(
+        ctx.walmart, job.store_code, method, path, passthrough=ctx.soft_timeout_errors, **kw
+    )
 
 
 def _data(result: Any) -> dict[str, Any]:

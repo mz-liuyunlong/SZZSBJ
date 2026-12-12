@@ -48,7 +48,9 @@ def call(
     query: Mapping[str, Any] | None = None,
     body: Any = None,
     response_kind: str = "json",
+    passthrough: tuple[type[BaseException], ...] = (),
 ) -> Any:
+    """passthrough：原样抛出、不归成网关错误的异常（Celery 软超时），由调用方记成超时。"""
     if not path_allowed(method, path):
         raise RemoteFailure("WFS_REPORT_PATH_NOT_ALLOWED")
     try:
@@ -60,6 +62,8 @@ def call(
             body=body,
             response_kind=response_kind,
         )
+    except passthrough:
+        raise
     except Exception as exc:  # 网关拒绝：str(exc) 是稳定错误码（GatewayRejected），只取码
         code = str(exc).split(":", 1)[0][:48] or type(exc).__name__
         raise RemoteFailure(f"WFS_REPORT_REMOTE_{code}") from None

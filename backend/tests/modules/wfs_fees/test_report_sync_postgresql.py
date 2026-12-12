@@ -413,7 +413,7 @@ def test_soft_timeout_records_this_store_only_and_twelve_failures_fail(session, 
     stuck.remote_failures = steps.MAX_REMOTE_FAILURES - 1
     clock.now = stuck.next_action_at
     session.flush()
-    _tick(session, ctx, clock)
+    _tick(session, ctx, clock, max_steps=2)  # 两家店同时到点，一轮默认只投 1 步
     assert stuck.status == "failed" and stuck.finished_at == clock.now
 
 

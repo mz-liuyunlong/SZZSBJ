@@ -30,7 +30,8 @@ WALMART_WFS_FEE_SYNC_SPEC: Final = WalmartWfsFeeSyncSpec(
     display_name="沃尔玛 WFS 费用报表自动拉取（结算报表 + 仓储费报表）",
     method="POST",
     endpoint_path="/v3/reports/reportRequests",
-    request_kind="report_job",
+    # 任务中心只认 offset_page / id_batch_page（库里有约束）；本任务不分页，照 SEM 用 offset_page
+    request_kind="offset_page",
     handler_key="walmart.wfs_fee_reports.v2",
     retention_policy_key="walmart-wfs-fee-reports-v2",
     default_page_size=1,

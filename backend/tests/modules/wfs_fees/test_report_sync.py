@@ -242,6 +242,18 @@ def test_call_maps_429_rejections_and_non_2xx_to_stable_codes():
     with pytest.raises(wm.RemoteFailure, match="PATH_NOT_ALLOWED"):
         wm.call(ok, "ZZ1", "GET", "/v3/orders")
 
+    class Soft(Exception):
+        pass
+
+    def slow(*_a, **_k):
+        raise Soft
+
+    # 软超时原样抛出，交给步骤记成 WFS_REPORT_STEP_TIMEOUT，不被归成网关错误
+    with pytest.raises(Soft):
+        wm.call(slow, "ZZ1", "GET", wm.REQUESTS_PATH, passthrough=(Soft,))
+    with pytest.raises(wm.RemoteFailure, match="WFS_REPORT_REMOTE_Soft"):
+        wm.call(slow, "ZZ1", "GET", wm.REQUESTS_PATH)
+
 
 def test_reusable_request_matches_range_prefers_ready_and_skips_old_or_failed():
     def req(rid, start, end, status, submitted):
