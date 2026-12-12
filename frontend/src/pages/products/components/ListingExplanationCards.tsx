@@ -70,6 +70,15 @@ const REASON_CN: Record<string, string> = {
   TURNOVER_COVERAGE_INSUFFICIENT: "销量窗口存在未核实日期。",
   TREND_COVERAGE_INSUFFICIENT: "四周销量窗口存在未核实日期。",
   FINANCIAL_COVERAGE_INSUFFICIENT: "财务窗口存在未核实日期，当前等级保留。",
+  GRADE_FIRST_WFS_DATE_UNVERIFIED: "首次可售日期未核实，不补造开售前经营数据。",
+  GRADE_WINDOW_PRECEDES_FIRST_WFS: "自然日窗口包含首次可售前日期。",
+  NO_REVENUE_NO_ACTIVITY: "两个窗口均无经营活动，非滞销阶段暂不评级。",
+  MARGIN_UNDEFINED: "销售额分母不足，无法计算利润率。",
+  MIXED_PROFIT_POLICY_PENDING: "两个窗口盈亏方向不同，规则待核实。",
+  MEDIUM_MARGIN_ONLY: "短期无经营活动，使用中期实际利润率。",
+  STOCKOUT_RECOVERY_NOT_VERIFIED: "截止日库存恢复尚未核实。",
+  STOCKOUT_RECOVERY_DURATION_UNKNOWN: "断货持续时间证据不足。",
+  RUNNING_CLEARANCE_STAGE_MISMATCH: "进行中的清货与当前生命周期不一致，待核实审批和人工状态。",
   WORKFLOW_OR_MANUAL_PROTECTED: "新品业务、清货、归档或人工状态受保护。",
   UNRECOGNIZED_EXISTING_STAGE: "当前生命周期暂时无法识别。",
   REQUEST_TIMEOUT: "读取超时，请重新打开。",
@@ -272,6 +281,7 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
     </div>
     {diagnostic.history && <div className="lec-info-row">正式等级：{diagnostic.history.result}；发布截止日：{diagnostic.history.cutoff_la ?? "未记录"}</div>}
     {!loading && !pending && !diagnostic.latestError && <div className="lec-info-row">本轮只读候选：{diagnostic.candidate ?? "未形成等级"}；当前正式等级不因只读试算而改变。</div>}
+    {!loading && !pending && !diagnostic.latestError && grade && !diagnostic.candidate && <div className="lec-info-row">本轮未形成可发布的新等级；当前显示为保留的历史等级，不代表本轮财务评级已通过。</div>}
     {!loading && !pending && !diagnostic.latestError && !diagnostic.history && <div className="lec-info-row">当前等级的正式发布记录尚未核实。</div>}
     {diagnostic.latestError && <div className="lec-error" role="alert">{chineseText(diagnostic.latestError, "数据读取失败，请重新打开")}</div>}
     {(loading || pending) && <div className="lec-loading">读取中…</div>}
@@ -287,6 +297,7 @@ export function GradeDiagnosticCard({ diagnostic, grade }: {
           </tbody>
         </table>
       </div>
+      {shortMargin == null && mediumMargin != null && Number(short?.sales_amount) === 0 && Number(short?.profit_amount) === 0 && diagnostic.weightedMargin != null && <div className="lec-info-row">短期无经营活动，评级采用中期实际利润率。</div>}
       {formulaAvailable && <div className="lec-formula"><strong>加权利润率计算：</strong>{percent(shortMargin)} × {weight(short?.weight_percent)} + {percent(mediumMargin)} × {weight(medium?.weight_percent)} = <span>{percent(diagnostic.weightedMargin)}</span></div>}
     </>}
     {!diagnostic.candidate && !loading && !pending && !diagnostic.latestError && <div className="lec-info-row">{chineseText(diagnostic.reason, "评级依据不足")}</div>}
