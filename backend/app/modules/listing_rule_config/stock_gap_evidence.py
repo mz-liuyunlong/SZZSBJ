@@ -1,8 +1,8 @@
-"""Owner-approved short interruption evidence; never an inventory fact.
+"""Lifecycle-only low-stock continuity; never synthesize an inventory fact.
 
-Only an account-wide missing snapshot day bounded by two actual low-stock
-observations is eligible. No leading/trailing gap, no partial-item gap, no
-invalid actual observation and no inferred-to-inferred chaining.
+Account-wide gaps between actual low-stock observations can be bridged.
+Longer gaps and an open zero-stock tail additionally require zero daily sales.
+Do not bridge partial-item gaps, invalid observations or contrary movements.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ GAP_NOTE = "LOW_STOCK_GAP_INFERRED:"
 @dataclass(frozen=True)
 class GapEvidence:
     missing_days: frozenset = frozenset()
-    # Dated nonzero WFS valuation flows are a conservative veto only; they
-    # are NOT receipts or proof that a missing day's inventory was positive.
+    # Dated movements other than exact-scope outbound order shipments veto
+    # continuity. A shipment deduction alone cannot establish a replenishment.
     flow_vetoes: frozenset = frozenset()
 
     def veto_days(self, store, msku):
@@ -34,7 +34,7 @@ class GapEvidence:
 
 
 def load_gap_evidence(session, account, cutoff):
-    from sqlalchemy import select
+    from sqlalchemy import and_, select
 
     from app.modules.data_pages.models import WalmartListingInventoryDailyFact as I
     from app.modules.warehouse_wfs.inventory_flow_models import WfsCostValuationFlowOds as F
@@ -48,14 +48,17 @@ def load_gap_evidence(session, account, cutoff):
     )
     if not dates:
         return GapEvidence()
-    # Only completed, bounded gaps in the actual source history. Longer gaps
-    # stay unknown even when some of their missing days are otherwise eligible.
+    # Do not manufacture Item-specific gaps. A longer account outage or a
+    # trailing outage is eligible only with the stricter zero-sales rule below.
     missing = set()
     ordered = sorted(dates)
     for left, right in zip(ordered, ordered[1:], strict=False):
         count = (right - left).days - 1
-        if 0 < count <= MAX_MISSING_DAYS:
-            missing.update(left + timedelta(days=i) for i in range(1, count + 1))
+        missing.update(left + timedelta(days=i) for i in range(1, count + 1))
+    missing.update(
+        ordered[-1] + timedelta(days=i)
+        for i in range(1, (cutoff - ordered[-1]).days + 1)
+    )
     if not missing:
         return GapEvidence()
     rows = session.execute(
@@ -65,6 +68,14 @@ def load_gap_evidence(session, account, cutoff):
             F.is_current.is_(True),
             F.business_date.in_(missing | {day + timedelta(days=1) for day in missing}),
             F.quantity != 0,
+            ~and_(
+                F.business_type == "SIP",
+                F.quantity < 0,
+                F.store_id.is_not(None),
+                F.store_id != "",
+                F.msku.is_not(None),
+                F.msku != "",
+            ),
         )
         .distinct()
     ).all()
@@ -110,25 +121,37 @@ def bridge_low_stock_gaps(days, *, low, missing_days, veto_days, first_positive)
         while i < len(original) and missing(original[i]):
             i += 1
         stop = i
-        if start == 0 or stop == len(original) or stop - start > MAX_MISSING_DAYS:
+        if start == 0:
             continue
-        left, right = original[start - 1], original[stop]
-        if left.day < first_positive or not real_low(left) or not real_low(right):
+        left = original[start - 1]
+        if left.day < first_positive or not real_low(left):
             continue
+        right = original[stop] if stop < len(original) else None
+        if right is not None and not real_low(right):
+            continue
+        # Open-ended continuation needs an actual zero anchor; no-sales
+        # alone does not prove that a positive-stock Item became unavailable.
+        if right is None and left.observed_stock != 0:
+            continue
+        if right is None or stop - start > MAX_MISSING_DAYS:
+            if any(row.sales_qty != Decimal(0) for row in original[start:stop]):
+                continue
         run = original[start - 1 : stop + 1]
         if any(b.day != a.day + timedelta(days=1) for a, b in zip(run, run[1:], strict=False)):
             continue
-        # Check the right-boundary day as well: a recorded movement at the
-        # return observation cannot prove uninterrupted prior low inventory.
+        # Check the right boundary too; a receipt there may break continuity.
         if any(row.day in veto_days for row in original[start : stop + 1]):
             continue
+        estimate = (
+            max(left.observed_stock, right.observed_stock) if right is not None else Decimal(0)
+        )
         for j in range(start, stop):
             row = original[j]
             result[j] = replace(
                 row,
-                effective_stock=max(left.observed_stock, right.observed_stock),
+                effective_stock=estimate,
                 source=GAP_SOURCE,
-                note="BOUNDED_LOW_STOCK_CONTINUITY",
+                note="BOUNDED_LOW_STOCK_CONTINUITY" if right else "ZERO_STOCK_CONTINUATION",
             )
             inferred.append(row.day)
     return tuple(result), tuple(inferred)
