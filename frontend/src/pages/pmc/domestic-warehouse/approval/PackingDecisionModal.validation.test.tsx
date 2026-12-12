@@ -45,11 +45,11 @@ test("empty reject reason shows a Chinese message", async () => {
   fireEvent.submit(document.querySelector("form")!);
 
   expect(screen.getByText("驳回 · PK991015120 · TT01280")).toBeInTheDocument();
-  expect(screen.getByText("当前登录用户")).toBeInTheDocument();
   await waitFor(() => {
     expect(screen.getByText("请填写驳回原因")).toBeInTheDocument();
   });
-  expect(screen.getByText("请输入口令")).toBeInTheDocument();
+  expect(screen.queryByText("口令")).not.toBeInTheDocument();
+  expect(screen.queryByText("姓名")).not.toBeInTheDocument();
   expect(screen.queryByText("'note' is required")).not.toBeInTheDocument();
 });
 
