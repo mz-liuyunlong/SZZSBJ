@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,11 @@ def token_provider(calls):
     return provide
 
 
+def remote_of(args):
+    """The remote command: one shell-escaped argument after ``-- <alias>``."""
+    return shlex.split(args[-1])
+
+
 class Runner:
     """Fake ssh: answers ``sha256sum`` and the executor run; records argv and stdin."""
 
@@ -54,8 +60,8 @@ class Runner:
 
     def __call__(self, args, *, data=None, timeout=120):
         self.calls.append((args, data))
-        assert args[:2] == ["ssh", "-o"] and ALIAS in args
-        remote = args[args.index("--") + 1 :]
+        assert args[:2] == ["ssh", "-o"] and args[-3:-1] == ["--", ALIAS]
+        remote = remote_of(args)
         if remote[0] == "sha256sum":
             if self.down == "ssh":
                 return 255, ""
@@ -107,7 +113,7 @@ def test_token_only_travels_on_stdin_after_the_executor_checks_out():
     assert result.ok and result.data == {"payload": []}
     assert calls == [STORE]
     (check, _), (run, stdin) = runner.calls
-    assert check[-2:] == ["sha256sum", REMOTE_SCRIPT]
+    assert remote_of(check) == ["sha256sum", REMOTE_SCRIPT]
     assert all(TOKEN not in part for part in run)  # never on a command line
     assert stdin.startswith(TOKEN + "\n")
     request = json.loads(stdin.split("\n", 1)[1])
@@ -263,7 +269,7 @@ def test_unknown_create_keeps_the_ledger_open_for_read_back():
 
 
 def _ran_executor(runner):
-    return [args for args, _ in runner.calls if "python3" in args]
+    return [args for args, _ in runner.calls if "python3" in remote_of(args)]
 
 
 def test_readiness_checks_ssh_executor_and_token_without_calling_walmart():
@@ -271,7 +277,7 @@ def test_readiness_checks_ssh_executor_and_token_without_calling_walmart():
     runner = Runner(reply(200, {}))
     transport(runner, calls).readiness(STORE)
     assert calls == [STORE]
-    assert [args[-2:] for args, _ in runner.calls] == [["sha256sum", REMOTE_SCRIPT]]
+    assert [remote_of(args) for args, _ in runner.calls] == [["sha256sum", REMOTE_SCRIPT]]
     assert all(data is None for _args, data in runner.calls)  # the token goes nowhere
 
 
@@ -311,8 +317,10 @@ class FlipRunner(Runner):
     """The executor checks out at the readiness check, then no longer at the real run."""
 
     def __call__(self, args, *, data=None, timeout=120):
-        remote = args[args.index("--") + 1 :]
-        if remote[0] == "sha256sum" and sum(1 for a, _ in self.calls if "sha256sum" in a):
+        remote = remote_of(args)
+        if remote[0] == "sha256sum" and sum(
+            1 for a, _ in self.calls if "sha256sum" in remote_of(a)
+        ):
             self.calls.append((args, data))
             return 0, f"{'0' * 64}  {REMOTE_SCRIPT}\n"
         return super().__call__(args, data=data, timeout=timeout)
@@ -384,7 +392,7 @@ def test_no_reply_after_handing_over_stays_unknown():
 
     class Silent(Runner):
         def __call__(self, args, *, data=None, timeout=120):
-            if "python3" in args:
+            if "python3" in remote_of(args):
                 self.calls.append((args, data))
                 return 255, ""  # SSH dropped after the request was handed over
             return super().__call__(args, data=data, timeout=timeout)
@@ -393,6 +401,29 @@ def test_no_reply_after_handing_over_stays_unknown():
     with pytest.raises(ResultUnknown):
         gateway.create(TICKET, snapshot(), ALLOCATION)
     assert walmart.ledger.status(f"create:{TICKET}") == "unknown"  # read back, never resend
+
+
+# ----- SSH 写法与已上线的子服务器下发一致（刘云龙 2026-12-12） -------------------------
+
+
+def test_ssh_argv_is_the_same_form_as_the_existing_dispatch(monkeypatch):
+    from app.integrations.walmart import legacy_execution
+    from app.modules.pmc_wfs.store_server import _ssh
+
+    captured = []
+    monkeypatch.setattr(
+        legacy_execution, "_exec", lambda args, **kw: captured.append(args) or (0, "")
+    )
+    legacy_execution._ssh(ALIAS, ["sha256sum", REMOTE_SCRIPT])
+    assert _ssh(ALIAS, "sha256sum", REMOTE_SCRIPT) == captured[0]
+    assert _ssh(ALIAS, "sha256sum", REMOTE_SCRIPT)[-3:] == [
+        "--",
+        ALIAS,
+        f"sha256sum {REMOTE_SCRIPT}",
+    ]
+    # The token never appears in argv; the executor run is one escaped argument.
+    run = _ssh(ALIAS, "python3", REMOTE_SCRIPT, "--store", STORE)
+    assert shlex.split(run[-1]) == ["python3", REMOTE_SCRIPT, "--store", STORE]
 
 
 # ----- wiring in pmc_wfs.gateway -------------------------------------------------------

@@ -23,6 +23,12 @@
 - 就绪检查通过后，正式执行时在把请求交给执行脚本之前又失败（再取 Token 失败、脚本指纹不符、SSH 连不上），或执行脚本在联网前明确拒绝（`sent=false`）：一定没发出。统一网关先把台账记成 unknown，PMC 适配层认出这些码（`store_server.NOT_SENT_CODES`）后立即收成 failed，票判失败、箱子放回，可用同一单号重试（#424 复审）。
 - 只有请求已交给执行脚本之后才出问题（SSH 中途断开、没有可信答复），才按结果不明处理（见下）。
 
+## 复用已有的子服务器线路（刘云龙 2026-12-12）
+
+- SSH 别名、私钥、known_hosts：直接用主服务器 root 已配好的 `wmt-<店>`（`~/.ssh/config` 里的别名和私钥），不另配。2026-12-12 只读核查：生产没有设置旧采集管线的 `*_WALMART_REMOTE_ROUTES`，子服务器上也没有旧采集脚本（`remote_dispatch` 要求的 run_worker.py）；root→`wmt-hk2612` 可用，另外 7 家目前 host key 校验不过。
+- SSH 写法与已有下发 `legacy_execution._ssh` 一致：`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -- <别名> '<build_ssh_command 拼好的远端命令>'`，有测试逐项比对。不直接调用 `legacy_execution._ssh`，因为它把输出截到 16KB，装不下建货件答复和箱唛 PDF。
+- 同日在 HK2612 上用两种写法核对执行脚本指纹，都返回 0、指纹一致（9080d912…）。
+
 ## 保留的安全机制
 
 - 权限：确认创建要 `action:pmc:wfs-pending-packing:create`；网关按操作权限、店铺范围再授权一次。
@@ -37,7 +43,7 @@
 2. 部署AI：在 HK2612 子服务器创建脚本目录（root 所有，0755），放入本次发布的 `wfs_store_exec.py`（root 所有，0644），核对 sha256 与发布一致；`python3 <脚本> --store HK2612 --self-test` 输出 `SELF_TEST`/`PASS`。不需要额外依赖。
 3. 刘云龙：主服务器环境变量 `*_WALMART_WFS_ROUTE=store-server`、`*_WALMART_WFS_STORE_HOSTS={"HK2612":"wmt-hk2612"}`，重启后端和 worker。
    - SSH 别名、私钥、known_hosts 都从**后端 / worker 进程的运行用户**的 `~/.ssh` 取（传输层用最小环境：`HOME` 取进程的 HOME、`PATH=/usr/bin:/bin`）。2026-12-11 核查：后端、celery worker、任务中心同步三个服务都以 root 运行，root 有 `wmt-hk2612`。运行用户如有变化，由刘云龙确认。
-   - 设变量前，以该运行用户非交互执行：`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes wmt-hk2612 -- sha256sum <store_server.REMOTE_SCRIPT>`，必须直接成功（主机已在 known_hosts、私钥无口令或已在 agent），且输出的 sha256 与本次发布的 `wfs_store_exec.py` 一致。
+   - 设变量前，以该运行用户非交互执行：`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -- wmt-hk2612 "sha256sum <store_server.REMOTE_SCRIPT>"`（与后端实际发出的写法相同），必须直接成功（主机已在 known_hosts、私钥无口令或已在 agent），且输出的 sha256 与本次发布的 `wfs_store_exec.py` 一致。
 4. 任务中心登记「WFS 创建结果拉取」并打开定时（见 PRP 5c）。
 5. 真实测试前核对请求头：执行脚本发 `WM_SEC.ACCESS_TOKEN`、`WM_SVC.NAME`、`WM_QOS.CORRELATION_ID`、`WM_MARKET`、`Accept`、`Content-Type`。由部署AI对照现有云函数执行器实际发出的请求头确认没有缺项（例如个别接口要求的 `WM_CONSUMER.CHANNEL.TYPE`），有差异先写进上线清单再改。
 6. Rocky 书面批准单店真实测试 → `WFS_CREATION_MODE=single`，按上线清单「单店真实测试方案」核对。
