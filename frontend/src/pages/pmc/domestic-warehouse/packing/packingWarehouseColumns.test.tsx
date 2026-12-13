@@ -17,6 +17,7 @@ test("received date, purchase no and customs are hidden by default", () => {
   expect(keys).not.toContain("received");
   expect(keys).not.toContain("purchase");
   expect(keys).not.toContain("customs");
+  expect(keys).toContain("quantity"); // 中台 2026-12-12：默认显示待打包数量
   expect(keys[0]).toBe("number");
   expect(keys[keys.length - 1]).toBe("actions");
 });

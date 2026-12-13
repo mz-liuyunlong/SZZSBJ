@@ -63,6 +63,8 @@ export default function PackingWarehouseTable(p: Props) {
       case "inbound": return copy(row.inbound_order_sn, "入库单号");
       case "purchase": return <Space direction="vertical" size={0}>{row.purchase_order_sns.map((sn) => <CopyableTextCell key={sn} text={sn} label="采购单号" />)}</Space>;
       case "sku": return <Space direction="vertical" size={0}>{copy(row.sku, "SKU")}<Typography.Text type="secondary">{row.product_name ?? "—"}</Typography.Text></Space>;
+      case "quantity": return <Tooltip title="审批数量（这张打包单要打包的件数）；已填装箱时下面是当前装箱件数"><Space direction="vertical" size={0}>
+        <span>{row.approved_quantity} 件</span>{row.box_set && row.box_set.total_qty !== row.approved_quantity && <small>已装 {row.box_set.total_qty} 件</small>}</Space></Tooltip>;
       case "store": return row.store_name ?? row.store_id ?? "—";
       case "item": return <Space direction="vertical" size={0}>{row.item_id ? <WalmartProductIdCell productId={row.item_id} /> : "—"}<small>{row.msku ?? "—"}</small></Space>;
       case "gtin": return copy(row.gtin, "GTIN");

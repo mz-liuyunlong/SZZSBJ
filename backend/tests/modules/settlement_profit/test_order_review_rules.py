@@ -379,6 +379,19 @@ def test_last_received_brings_the_flow_cost_but_stays_pending() -> None:
     assert line.auto_passed is False
 
 
+@pytest.mark.parametrize("prefix", ["shipment:", "发货单:", "发货单："])
+def test_shipment_source_is_recognised_in_old_and_new_lingxing_wording(prefix: str) -> None:
+    """领星 12-12 起把成本来源从「shipment:单号」改成「发货单:单号」：两种都按发货单来源取成本、
+    录入范围同一个 shipping:单号，不能被当成缺成本（生产 12-12 4.9 万行误判）。"""
+    lookups = DictLookups()
+    lookups.flows = [flow(source=f"{prefix}{CODE}")]
+    line = compute(sale_rows(), lookups)
+    assert "cost_missing" not in line.reasons
+    assert (line.purchase_cny, line.head_cny) == (Decimal("6.0000"), Decimal("2.0000"))
+    assert line.cost_sources[0]["kind"] == "shipment"
+    assert line.cost_sources[0]["scope_ref"] == f"shipping:{CODE}"
+
+
 @pytest.mark.parametrize("source", [None, "", "合成-未知来源"])
 def test_unknown_source_is_cost_missing_and_blank(source: str | None) -> None:
     lookups = DictLookups()
