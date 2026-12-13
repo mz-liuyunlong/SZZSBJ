@@ -702,6 +702,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build and smoke test isolated Token Broker ZIP
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: --platform manylinux2014_x86_64 --implementation cp --python-version 310 --target "$RUNNER_TEMP/walmart-broker-stage" -r backend/scf-direct-readonly-requirements.txt
+          python backend/scripts/check_walmart_scf_glibc.py --stage "$RUNNER_TEMP/walmart-broker-stage" --max-glibc 2.17
+          python backend/scripts/build_walmart_scf_direct_bundle.py --kind token-broker --stage "$RUNNER_TEMP/walmart-broker-stage" --output backend/dist/walmart-token-broker-py310.zip
+          python backend/scripts/test_walmart_scf_token_bundle.py backend/dist/walmart-token-broker-py310.zip
+      - name: Upload tested dedicated Token Broker ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: walmart-token-broker-py310
+          path: backend/dist/walmart-token-broker-py310.zip
+          if-no-files-found: error
+          retention-days: 7
+
   finance-cashflow-postgresql:
     name: Finance cashflow PostgreSQL acceptance
     runs-on: ubuntu-latest
