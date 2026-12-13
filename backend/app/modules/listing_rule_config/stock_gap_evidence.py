@@ -34,7 +34,7 @@ class GapEvidence:
 
 
 def load_gap_evidence(session, account, cutoff):
-    from sqlalchemy import and_, select
+    from sqlalchemy import and_, func, select
 
     from app.modules.data_pages.models import WalmartListingInventoryDailyFact as I
     from app.modules.warehouse_wfs.inventory_flow_models import WfsCostValuationFlowOds as F
@@ -68,14 +68,17 @@ def load_gap_evidence(session, account, cutoff):
             F.business_date <= cutoff,
             F.business_date.in_(missing | {day + timedelta(days=1) for day in missing}),
             F.quantity != 0,
-            ~and_(
-                F.business_type == "SIP",
-                F.quantity < 0,
-                F.store_mapping_status == "mapped",
-                F.store_id.is_not(None),
-                F.store_id != "",
-                F.msku.is_not(None),
-                F.msku != "",
+            ~func.coalesce(
+                and_(
+                    F.business_type == "SIP",
+                    F.quantity < 0,
+                    F.store_mapping_status == "mapped",
+                    F.store_id.is_not(None),
+                    F.store_id != "",
+                    F.msku.is_not(None),
+                    F.msku != "",
+                ),
+                False,
             ),
         )
         .distinct()
