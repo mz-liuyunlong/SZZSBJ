@@ -797,9 +797,7 @@ def test_same_la_cutoff_replaces_one_result_and_rolls_back_failure(engine):
         ).all()
         assert len(runs) == 1 and str(runs[0].id) == run_id
         snaps = session.scalars(
-            select(ListingEvaluationSnapshot).where(
-                ListingEvaluationSnapshot.listing_id == row_id
-            )
+            select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.listing_id == row_id)
         ).all()
         assert len(snaps) == 1 and snaps[0].id == snap_id and snaps[0].grade_candidate == "C"
         history = session.execute(
