@@ -35,3 +35,4 @@
 - PMC 3 个操作的上限和超时不变：JSON 1MB、PDF 4MB、错误体 64KB、HTTP 60 秒、SSH 120 秒、指纹核对 30 秒、查询参数白名单。
   财务操作：HTTP 45 秒、ZIP 3.5MB，SSH 超时由财务按操作传（`op_timeouts`）。
 - 公共层只出 `WFS_STORE_*` / `WFS_EXEC_*` 码；各业务在自己的适配层翻译。
+- SSH 写法与已上线的子服务器下发（`legacy_execution._ssh`）一致（刘云龙 2026-12-12，#433）：`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -- <别名> <build_ssh_command 拼好的远端命令>`，有测试逐项比对，改动要保持一致。

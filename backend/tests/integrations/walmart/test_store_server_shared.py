@@ -12,6 +12,7 @@ import base64
 import hashlib
 import io
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -392,7 +393,9 @@ class Runner:
 
     def __call__(self, args, *, data=None, timeout=120):
         self.calls.append((args, timeout))
-        remote = args[args.index("--") + 1 :]
+        # 与 legacy_execution._ssh 同一写法（#433）：-- <别名> <一个转义好的远端命令>
+        assert args[-3:-1] == ["--", ALIAS]
+        remote = shlex.split(args[-1])
         if remote[0] == "sha256sum":
             return 0, f"{tr.script_sha256()}  {tr.REMOTE_SCRIPT}\n"
         return 0, json.dumps(self.reply) + "\n"
