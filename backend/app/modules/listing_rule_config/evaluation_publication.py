@@ -98,7 +98,13 @@ def build_plan(result: EvaluationResult) -> PublicationPlan:
             return PublicationPlan(target, change, grade.grade, "publish", grade.reason)
     if old_grade is not None and old_grade not in allowed:
         return PublicationPlan(target, change, None, "clear", "INCOMPATIBLE_PREVIOUS_GRADE")
-    return PublicationPlan(target, change, old_grade, "keep", "GRADE_PENDING_OR_STAGE_MISMATCH")
+    if not grade_matches:
+        reason = "GRADE_STAGE_MISMATCH"
+    elif grade.action == "pending":
+        reason = grade.reason
+    else:
+        reason = "GRADE_NOT_PUBLISHABLE_FOR_STAGE"
+    return PublicationPlan(target, change, old_grade, "keep", reason)
 
 
 def evidence_digest(result: EvaluationResult, *, identity: tuple[str, str, str, str | None]) -> str:
@@ -291,9 +297,13 @@ class ListingEvaluationPublicationService:
             evidence_json=[
                 DIGEST_PREFIX + evidence_digest(result, identity=_identity(listing)),
                 "V3_GRADE_ACTION:" + plan.grade_action,
+                "V3_GRADE_REASON:" + result.grade_candidate.reason,
                 "V3_STAGE_REASON:" + result.stage_candidate.reason,
                 "V3_PLAN_REASON:" + plan.reason,
                 "V3_WEIGHTED_DAILY_QTY:" + str(turnover.weighted_daily),
+                "V3_LOW_STOCK_STREAK:" + str(result.stage_candidate.low_streak),
+                "V3_STOCKOUT_OBSERVED_DAYS:" + str(result.stockout_observed_days),
+                "V3_STOCKOUT_CANDIDATE_DAYS:" + str(result.stockout_candidate_days),
                 *result.notes,
                 *result.financial_issues,
             ],
@@ -315,6 +325,22 @@ class ListingEvaluationPublicationService:
             if row
             else ListingGradeRuleConfig()
         )
+        # Diagnose incomplete coverage without manufacturing zero days or a grade.
+        # Store dates in the immutable snapshot, not the Daily Sales MART.
+        if result.grade_candidate.action == "pending":
+            start = result.cutoff - timedelta(days=config.medium_days - 1)
+            dates = {r.day for r in result.financial_inputs}
+            missing = [
+                start + timedelta(days=i)
+                for i in range(config.medium_days)
+                if start + timedelta(days=i) not in dates
+            ]
+            invalid = sorted({r.day for r in result.financial_inputs if not r.verified})
+            snap.evidence_json = [
+                *snap.evidence_json,
+                *("V3_FINANCIAL_DATE_MISSING:" + day.isoformat() for day in missing),
+                *("V3_FINANCIAL_DATE_UNVERIFIED:" + day.isoformat() for day in invalid),
+            ]
         low = config.inventory_repair.low_stock_max_units
         snap.valid_stock_days_30 = sum(
             r.effective_stock is not None and r.effective_stock > low
@@ -563,6 +589,11 @@ class ListingEvaluationPublicationService:
             "V3_APPLIED_GRADE_ACTION:" + plan.grade_action,
             "V3_APPLIED_STAGE:" + str(plan.stage),
             "V3_APPLIED_REASON:" + plan.reason,
+            *(
+                ["V3_RETAINED_GRADE:" + str(plan.grade)]
+                if plan.grade_action == "keep" and plan.grade is not None
+                else []
+            ),
         ]
         s.flush()
         if plan.grade_action == "publish" and plan.grade in {"C", "D"}:

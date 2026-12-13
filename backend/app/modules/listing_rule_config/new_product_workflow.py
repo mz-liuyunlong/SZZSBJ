@@ -138,25 +138,51 @@ class ReceiptEvidence:
     actual_wfs_receipt: bool
 
 
-def _legacy_initial_success(manual, relevant, result):
-    """Recognize only the original manual historical-success import format."""
-    if len(relevant) != 1 or result != "打品成功":
+def _legacy_initial_result(manual, relevant, result):
+    """Accept a consistent historical terminal decision without parsing business notes.
+
+    Historical imports used rule version zero and an initial event without a
+    before image. Later same-result saves must prove the complete revision
+    chain; they do not turn the historical result into a new transition.
+    """
+    if not relevant or result not in FINAL:
         return None
     rev, stamp, row, payload = relevant[0]
-    reason = getattr(manual, "reason", None)
     if (
         rev != 1
-        or getattr(manual, "version", None) != 1
-        or getattr(manual, "rule_version", None) != 0
         or type(payload.get("rule_version")) is not int
         or payload["rule_version"] != 0
         or "before" in payload
-        or not isinstance(reason, str)
-        or not reason.startswith("历史打品结果补录")
-        or payload.get("reason") != reason
         or payload.get("decision") != result
-        or _aware(getattr(manual, "decided_at", None)) is None
-        or stamp < _aware(manual.decided_at)
+        or not isinstance(payload.get("reason"), str)
+        or not payload["reason"].strip()
+    ):
+        return None
+    previous = relevant[0]
+    for current in relevant[1:]:
+        prev_rev, prev_stamp, _, prev_payload = previous
+        cur_rev, cur_stamp, _, cur_payload = current
+        before = cur_payload.get("before")
+        if (
+            cur_rev != prev_rev + 1
+            or cur_stamp < prev_stamp
+            or cur_payload.get("decision") != result
+            or not isinstance(before, dict)
+            or before.get("version") != prev_rev
+            or before.get("decision") != result
+            or before.get("reason") != prev_payload.get("reason")
+            or before.get("rule_version") != prev_payload.get("rule_version")
+        ):
+            return None
+        previous = current
+    latest_rev, latest_stamp, _, latest_payload = previous
+    decided_at = _aware(getattr(manual, "decided_at", None))
+    if (
+        latest_rev != getattr(manual, "version", None)
+        or latest_payload.get("reason") != getattr(manual, "reason", None)
+        or latest_payload.get("rule_version") != getattr(manual, "rule_version", None)
+        or decided_at is None
+        or latest_stamp < decided_at
     ):
         return None
     return row, stamp
@@ -228,8 +254,8 @@ def resolve_decision(
                         break
                 legacy_imported = False
                 if transition is None:
-                    transition = _legacy_initial_success(manual, relevant, result)
-                    legacy_imported = transition is not None
+                    transition = _legacy_initial_result(manual, relevant, result)
+                    legacy_imported = transition is not None and result == "打品成功"
                 if transition is None:
                     return DecisionEvidence(
                         key,

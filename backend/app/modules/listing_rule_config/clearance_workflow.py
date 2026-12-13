@@ -456,6 +456,16 @@ class ListingClearanceWorkflow:
             )
             if not approved_system_request(existing, approval, key=key, marker=plan.marker):
                 return ExitPlan("pending", "SYSTEM_APPROVAL_UNVERIFIED", plan.source, plan.marker)
+            if existing["status"] == "running" and listing.lifecycle_status != "清货期":
+                # A conflicting manual state must not be overwritten by the forced workflow.
+                from app.modules.clearance.lifecycle_v28 import restore_verified_running_lifecycle
+
+                if not restore_verified_running_lifecycle(
+                    s, listing=listing, cutoff=existing["approved_date_la"]
+                ):
+                    return ExitPlan(
+                        "pending", "RUNNING_CLEARANCE_STAGE_MISMATCH", plan.source, plan.marker
+                    )
             sold = clearance._sales_since_approval(s, existing)
             if not completion_verified(row=existing, marker=plan.marker, sold=sold):
                 reconcile_forced_progress(s, row=existing, marker=plan.marker, sold=sold)
