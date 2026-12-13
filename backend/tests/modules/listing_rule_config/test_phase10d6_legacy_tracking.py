@@ -63,7 +63,7 @@ def test_imported_initial_success_is_authoritative_and_inherited():
 
 @pytest.mark.parametrize(
     "change",
-    ["revision", "rule", "note", "ordinary_note", "malformed_before", "failure"],
+    ["revision", "rule", "note", "blank_note", "malformed_before", "conflicting_failure"],
 )
 def test_legacy_exception_does_not_accept_unproven_transitions(change):
     manual, event = records()
@@ -74,15 +74,38 @@ def test_legacy_exception_does_not_accept_unproven_transitions(change):
         manual.rule_version = payload["rule_version"] = 2
     elif change == "note":
         payload["reason"] = "different"
-    elif change == "ordinary_note":
-        manual.reason = payload["reason"] = "ordinary decision"
+    elif change == "blank_note":
+        manual.reason = payload["reason"] = " "
     elif change == "malformed_before":
         payload["before"] = None
-    elif change == "failure":
-        manual.decision = payload["decision"] = FAIL
+    elif change == "conflicting_failure":
+        manual.decision = FAIL
     result = resolve(manual, event)
     assert result.event is None
-    assert result.reason == "TRACKING_TRANSITION_UNVERIFIED"
+    if change == "conflicting_failure":
+        assert result.reason == "TRACKING_EVENT_NOT_CURRENT"
+    else:
+        assert result.reason == "TRACKING_TRANSITION_UNVERIFIED"
+
+
+@pytest.mark.parametrize("decision, expected", [(PASS, "promotion_pass"), (FAIL, "promotion_fail")])
+def test_consistent_historical_terminal_decision_with_business_note(decision, expected):
+    manual, event = records()
+    manual.decision = event.payload_json["decision"] = decision
+    manual.reason = event.payload_json["reason"] = "原始业务复盘说明"
+    result = resolve(manual, event)
+    assert result.event == expected
+    assert result.event_id == "tracking-event:event-1"
+    assert result.effective_at == event.created_at
+    assert result.legacy_imported_success == (decision == PASS)
+    inherited = merge_sku_evidence(
+        target=B,
+        sku="SKU",
+        decisions=[result, DecisionEvidence(B, None)],
+    )
+    assert inherited.key == B
+    assert inherited.event == expected
+    assert inherited.effective_at == event.created_at
 
 
 def test_conflicting_current_result_remains_blocked():
