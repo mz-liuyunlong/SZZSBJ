@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -23,7 +22,6 @@ class ListingCalculationCycle:
     config: ListingGradeRuleConfig
     scheduled_at: datetime
     cutoff_date_la: date
-    manual_task_id: UUID | None = None
 
     @property
     def schedule_date_cn(self) -> date:
@@ -31,18 +29,9 @@ class ListingCalculationCycle:
 
 
 def resolve_listing_cycle(
-    session: Session,
-    *,
-    now: datetime,
-    scheduled: bool = False,
-    manual: bool = False,
-    manual_task_id: UUID | None = None,
+    session: Session, *, now: datetime, scheduled: bool = False, manual: bool = False
 ) -> ListingCalculationCycle:
-    """Resolve the automatic slot or an explicit calculation at the supplied instant.
-
-    A manual request uses the currently effective rule and the same LA closing
-    lag, independently of whether today's scheduled time has arrived.
-    """
+    """Resolve the scheduled time or an explicit current LA closing cutoff."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     rule = session.scalar(
@@ -56,7 +45,7 @@ def resolve_listing_cycle(
         if rule is not None
         else ListingGradeRuleConfig()
     )
-    if (scheduled and manual) or (manual_task_id is not None and not manual):
+    if scheduled and manual:
         raise ValueError("LISTING_CALCULATION_MODE_INVALID")
     if manual:
         return ListingCalculationCycle(
@@ -64,7 +53,6 @@ def resolve_listing_cycle(
             config=config,
             scheduled_at=now.astimezone(CHINA),
             cutoff_date_la=rating_cutoff_la(now),
-            manual_task_id=manual_task_id,
         )
     hour, minute = map(int, config.execution_time.split(":"))
     cycle = now.astimezone(CHINA).replace(hour=hour, minute=minute, second=0, microsecond=0)

@@ -200,12 +200,50 @@ class ListingEvaluationPublicationService:
 
     The same V3 evaluator is called twice, diagnostic then publication. The
     latter locks the snapshot and Listing, rechecks the exact evidence, and
-    rejects stale official publications while permitting fresh same-cutoff runs.
+    rejects stale official publications and reuses the same daily snapshot.
     """
 
-    def __init__(self, session: Session, *, window_totals=None) -> None:
+    def __init__(
+        self, session: Session, *, window_totals=None, replace_daily: bool = False
+    ) -> None:
         self.session = session
         self.window_totals = window_totals
+        self.replace_daily = replace_daily
+
+    def _daily_snapshot_id(self, run, listing):
+        from sqlalchemy import select
+
+        from app.modules.listing_rule_config.models import ListingEvaluationSnapshot
+
+        existing = self.session.scalar(
+            select(ListingEvaluationSnapshot)
+            .where(
+                ListingEvaluationSnapshot.run_id == run.id,
+                ListingEvaluationSnapshot.listing_id == listing.id,
+            )
+            .with_for_update()
+        )
+        if existing is None:
+            return uuid4()
+        if not self.replace_daily:
+            raise ValueError("V3_DIAGNOSTIC_EXISTS")
+        if (
+            existing.source_account_ref != listing.source_account_ref
+            or existing.store_id != listing.store_id
+            or existing.item_id != listing.item_id
+            or existing.cutoff_date_la != run.cutoff_date_la
+        ):
+            raise ValueError("V3_DAILY_SNAPSHOT_SCOPE_CHANGED")
+        return existing.id
+
+    def _store_daily_snapshot(self, snapshot):
+        # Stable primary key preserves follow-up references. Every replacement
+        # stays in the enclosing all-or-nothing daily recalculation transaction.
+        if self.replace_daily:
+            self.session.merge(snapshot)
+        else:
+            self.session.add(snapshot)
+        self.session.flush()
 
     def _read(
         self, listing: Any, run: Any, startup_start=None, *, account_refs=None
@@ -256,20 +294,10 @@ class ListingEvaluationPublicationService:
         )
         if listing is None:
             raise ValueError("V3_LISTING_NOT_FOUND")
-        if (
-            s.scalar(
-                select(ListingEvaluationSnapshot.id).where(
-                    ListingEvaluationSnapshot.run_id == run_id,
-                    ListingEvaluationSnapshot.listing_id == listing_id,
-                )
-            )
-            is not None
-        ):
-            raise ValueError("V3_DIAGNOSTIC_EXISTS")
+        snap_id = self._daily_snapshot_id(run, listing)
         result = self._read(listing, run, verified_startup_start, account_refs=account_refs)
         _check_run(run, result)
         plan = build_plan(result)
-        snap_id = uuid4()
         turnover = result.stage_candidate.turnover
         snap = ListingEvaluationSnapshot(
             id=snap_id,
@@ -309,6 +337,7 @@ class ListingEvaluationPublicationService:
             ],
             publication_status=CANDIDATE,
             published=False,
+            created_at=datetime.now(UTC),
         )
         # Fill stock diagnostics from effective evidence, using the actual
         # immutable rule version rather than hard-coded low stock thresholds.
@@ -358,8 +387,7 @@ class ListingEvaluationPublicationService:
         snap.low_stock_days_7 = sum(
             r.observed_stock is not None and 0 <= r.observed_stock <= low for r in last7
         )
-        s.add(snap)
-        s.flush()
+        self._store_daily_snapshot(snap)
         return snap_id
 
     def record_workflow_snapshot(
@@ -372,7 +400,7 @@ class ListingEvaluationPublicationService:
         if run.status != "running":
             raise ValueError("V3_DIAGNOSTIC_RUN_NOT_RUNNING")
         snap = ListingEvaluationSnapshot(
-            id=uuid4(),
+            id=self._daily_snapshot_id(run, listing),
             run_id=run.id,
             listing_id=listing.id,
             source_account_ref=listing.source_account_ref,
@@ -388,6 +416,14 @@ class ListingEvaluationPublicationService:
             grade_candidate=None,
             published=False,
             currently_archived=listing.lifecycle_status == "已归档",
+            valid_short=0,
+            valid_medium=0,
+            weighted_margin_percent=None,
+            valid_stock_days_30=0,
+            observed_stock_days_7=0,
+            low_stock_days_7=0,
+            prior_effective_stock=False,
+            created_at=datetime.now(UTC),
             publication_status=(
                 "v3_failed" if action == "failed" else BLOCKED if action == "pending" else APPLIED
             ),
@@ -404,8 +440,7 @@ class ListingEvaluationPublicationService:
                 "V3_GRADE_ACTION:workflow_not_rated",
             ],
         )
-        self.session.add(snap)
-        self.session.flush()
+        self._store_daily_snapshot(snap)
         return snap.id
 
     def mark_failed_snapshot(
@@ -451,7 +486,7 @@ class ListingEvaluationPublicationService:
     ) -> PublicationPlan:
         """Lock/re-read/recheck and update current fields plus immutable evidence."""
         assert_evaluation_write_target(self.session)
-        from sqlalchemy import and_, or_, select, text
+        from sqlalchemy import select, text
 
         from app.modules.data_pages.models import ListingManagementCurrentMart
         from app.modules.listing_rule_config.models import (
@@ -498,33 +533,17 @@ class ListingEvaluationPublicationService:
         if (
             s.scalar(
                 select(ListingEvaluationSnapshot.id)
-                .join(
-                    ListingEvaluationRun,
-                    ListingEvaluationRun.id == ListingEvaluationSnapshot.run_id,
-                )
                 .where(
                     ListingEvaluationSnapshot.listing_id == listing.id,
                     ListingEvaluationSnapshot.id != snapshot_id,
                     ListingEvaluationSnapshot.published.is_(True),
-                    or_(
-                        ListingEvaluationSnapshot.cutoff_date_la > snap.cutoff_date_la,
-                        and_(
-                            ListingEvaluationSnapshot.cutoff_date_la == snap.cutoff_date_la,
-                            or_(
-                                ListingEvaluationRun.created_at > run.created_at,
-                                and_(
-                                    ListingEvaluationRun.created_at == run.created_at,
-                                    ListingEvaluationRun.id > run.id,
-                                ),
-                            ),
-                        ),
-                    ),
+                    ListingEvaluationSnapshot.cutoff_date_la > snap.cutoff_date_la,
                 )
                 .limit(1)
             )
             is not None
         ):
-            raise ValueError("V3_NEWER_GRADE_EXISTS")
+            raise ValueError("V3_EQUAL_OR_NEWER_GRADE_EXISTS")
         result = self._read(listing, run, verified_startup_start, account_refs=account_refs)
         _check_run(run, result)
         marker = DIGEST_PREFIX + evidence_digest(result, identity=_identity(listing))
@@ -535,24 +554,22 @@ class ListingEvaluationPublicationService:
             plan.grade if plan.grade_action == "publish" else None
         ):
             raise ValueError("V3_PLAN_CHANGED")
-        # A newer lifecycle event remains authoritative. An earlier event on
-        # the same business date does not veto a fresh grade or stage correction.
+        # Strictly newer lifecycle evidence remains authoritative. The same
+        # LA day is replaced, not appended, under the Listing row lock.
         if s.scalar(
             text("""
             SELECT EXISTS (SELECT 1 FROM biz_listing_lifecycle_auto_history
              WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
-               AND (cutoff_date_la>:cutoff OR
-                    (cutoff_date_la=:cutoff AND created_at>:run_created)))
+               AND cutoff_date_la>:cutoff)
         """),
             {
                 "account": listing.source_account_ref,
                 "store": listing.store_id,
                 "item": listing.item_id,
                 "cutoff": snap.cutoff_date_la,
-                "run_created": run.created_at,
             },
         ):
-            raise ValueError("V3_NEWER_LIFECYCLE_EXISTS")
+            raise ValueError("V3_EQUAL_OR_NEWER_LIFECYCLE_EXISTS")
         if plan.change_stage:
             from app.modules.listing_rule_config.lifecycle_history import repair_cause_labels
 
@@ -573,9 +590,18 @@ class ListingEvaluationPublicationService:
                 INSERT INTO biz_listing_lifecycle_auto_history
                 (id,source_account_ref,store_id,item_id,listing_id,msku,cutoff_date_la,
                  previous_stage,new_stage,reason,valid_stock_days_30,consecutive_low_stock_days,
-                 first_positive_date_la,rule_version,created_at,evaluation_run_id)
+                 first_positive_date_la,rule_version,created_at)
                 VALUES (:id,:account,:store,:item,:listing,:msku,:cutoff,:previous,:new,:reason,
-                        :valid30,:streak,:first_positive,:version,:created,:evaluation_run_id)
+                        :valid30,:streak,:first_positive,:version,:created)
+                ON CONFLICT ON CONSTRAINT uq_listing_lifecycle_auto_identity_cutoff
+                DO UPDATE SET
+                    new_stage=EXCLUDED.new_stage,
+                    reason=EXCLUDED.reason,
+                    valid_stock_days_30=EXCLUDED.valid_stock_days_30,
+                    consecutive_low_stock_days=EXCLUDED.consecutive_low_stock_days,
+                    first_positive_date_la=EXCLUDED.first_positive_date_la,
+                    rule_version=EXCLUDED.rule_version,
+                    created_at=EXCLUDED.created_at
             """),
                 {
                     "id": uuid4(),
@@ -593,7 +619,6 @@ class ListingEvaluationPublicationService:
                     "first_positive": result.first_positive_date,
                     "version": snap.rule_version,
                     "created": datetime.now(UTC),
-                    "evaluation_run_id": run.id,
                 },
             )
             listing.lifecycle_status = plan.stage

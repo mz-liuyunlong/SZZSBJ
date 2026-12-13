@@ -170,6 +170,7 @@ class ListingEvaluationPreviewService:
                        first_positive_date_la
                 FROM biz_listing_lifecycle_auto_history
                 WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                  AND previous_stage IS DISTINCT FROM new_stage
                 ORDER BY created_at DESC, id DESC LIMIT 1
             """),
                 identity,
@@ -300,8 +301,11 @@ class ListingEvaluationPreviewService:
 
             run = self.session.scalar(
                 select(ListingEvaluationRun)
-                .where(ListingEvaluationRun.cutoff_date_la == cutoff)
-                .order_by(ListingEvaluationRun.created_at.desc(), ListingEvaluationRun.id.desc())
+                .where(
+                    ListingEvaluationRun.cutoff_date_la == cutoff,
+                    ListingEvaluationRun.is_canonical.is_(True),
+                )
+                .order_by(ListingEvaluationRun.created_at.desc())
                 .limit(1)
             )
             if run is not None:

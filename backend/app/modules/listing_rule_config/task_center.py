@@ -306,7 +306,17 @@ def _execute_evaluation_step(session, *, current, cycle):
                 details=failure,
             )
 
-    outcome = execute_task_center_cycle(session, cycle=cycle, on_batch=record_batch)
+    def renew_recalculation_lease():
+        # A replacement transaction can span many batches. Renew the existing
+        # task lease independently without committing any business result.
+        with get_session_factory()() as heartbeat_session:
+            _fence(heartbeat_session, current.id)
+            heartbeat_session.commit()
+
+    outcome = execute_task_center_cycle(
+        session, cycle=cycle, on_batch=record_batch, recompute=True,
+        on_heartbeat=renew_recalculation_lease,
+    )
     counts = task_center_counts(outcome)
     # Repair only the selected, already-published run. The normal per-item
     # publication is atomic; this catches historical omissions on a resumed run.
@@ -410,19 +420,12 @@ def execute_listing(service, run):
                         raise RuntimeError("LISTING_TASK_LEASE_LOST")
                     now = datetime.now(UTC)
                     today = now.astimezone(CHINA).date()
-                    # Scheduled runs own one calendar slot. Each explicit manual/retry
-                    # request has its own key; redelivery keeps the original request instant.
                     if trigger == "schedule":
                         if current.queued_at.astimezone(CHINA).date() != today:
                             raise RuntimeError("LISTING_TASK_EXPIRED_DAY")
                         cycle = resolve_listing_cycle(session, now=now, scheduled=True)
                     else:
-                        cycle = resolve_listing_cycle(
-                            session,
-                            now=current.queued_at,
-                            manual=True,
-                            manual_task_id=current.id,
-                        )
+                        cycle = resolve_listing_cycle(session, now=now, manual=True)
                     _execute_evaluation_step(session, current=current, cycle=cycle)
             finally:
                 for key in reversed(held):

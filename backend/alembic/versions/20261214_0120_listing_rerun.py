@@ -1,7 +1,7 @@
-"""Separate explicit Listing recalculations from the automatic daily slot.
+"""Use one authoritative Listing calculation per Los Angeles business cutoff.
 
-Preserve existing run/snapshot/history rows. Same-cutoff lifecycle corrections
-are appended under the new evaluation run identity, never overwritten.
+Keep all prior rows and references. Old duplicate cutoffs are marked historical;
+no grade, lifecycle, financial or workflow data is deleted by this migration.
 """
 
 from collections.abc import Sequence
@@ -16,43 +16,33 @@ branch_labels = None
 depends_on = None
 
 RUNS = "biz_listing_evaluation_runs"
-HISTORY = "biz_listing_lifecycle_auto_history"
 
 
 def upgrade() -> None:
-    op.add_column(RUNS, sa.Column("manual_task_id", sa.Uuid(), nullable=True))
+    op.add_column(
+        RUNS, sa.Column("is_canonical", sa.Boolean(), nullable=False, server_default=sa.true())
+    )
+    # Previous China-day uniqueness allowed two records for the same LA cutoff.
+    # Preserve their IDs and snapshots; only the latest is the daily result.
+    op.execute(sa.text("""
+        WITH ranked AS (
+            SELECT id, row_number() OVER (
+                PARTITION BY cutoff_date_la ORDER BY created_at DESC, id DESC
+            ) AS position
+            FROM biz_listing_evaluation_runs
+        )
+        UPDATE biz_listing_evaluation_runs AS r SET is_canonical=false
+        FROM ranked WHERE r.id=ranked.id AND ranked.position>1
+    """))
     op.drop_constraint("uq_listing_evaluation_run_schedule_date", RUNS, type_="unique")
     op.create_index(
-        "uq_listing_evaluation_run_schedule_date",
+        "uq_listing_evaluation_run_canonical_cutoff",
         RUNS,
-        ["schedule_date_cn"],
+        ["cutoff_date_la"],
         unique=True,
-        postgresql_where=sa.text("manual_task_id IS NULL"),
-    )
-    op.create_unique_constraint("uq_listing_evaluation_run_manual_task", RUNS, ["manual_task_id"])
-
-    op.add_column(HISTORY, sa.Column("evaluation_run_id", sa.Uuid(), nullable=True))
-    op.create_foreign_key(
-        "fk_listing_lifecycle_history_evaluation_run",
-        HISTORY,
-        RUNS,
-        ["evaluation_run_id"],
-        ["id"],
-        ondelete="RESTRICT",
-    )
-    op.drop_constraint("uq_listing_lifecycle_auto_identity_cutoff", HISTORY, type_="unique")
-    identity = ["source_account_ref", "store_id", "item_id"]
-    op.create_index(
-        "uq_listing_lifecycle_auto_legacy_cutoff",
-        HISTORY,
-        [*identity, "cutoff_date_la"],
-        unique=True,
-        postgresql_where=sa.text("evaluation_run_id IS NULL"),
-    )
-    op.create_unique_constraint(
-        "uq_listing_lifecycle_auto_run_identity", HISTORY, [*identity, "evaluation_run_id"]
+        postgresql_where=sa.text("is_canonical"),
     )
 
 
 def downgrade() -> None:
-    raise RuntimeError("Listing recalculation audit must not be destructively downgraded")
+    raise RuntimeError("Daily LA cutoff governance cannot be destructively downgraded")

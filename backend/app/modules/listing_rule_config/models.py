@@ -43,17 +43,16 @@ def utc_now() -> datetime:
 
 
 class ListingEvaluationRun(Base):
-    """One automatic slot per China day; explicit requests have independent audit runs."""
+    """One authoritative result per LA cutoff; legacy duplicate runs remain historical."""
 
     __tablename__ = "biz_listing_evaluation_runs"
     __table_args__ = (
         Index(
-            "uq_listing_evaluation_run_schedule_date",
-            "schedule_date_cn",
+            "uq_listing_evaluation_run_canonical_cutoff",
+            "cutoff_date_la",
             unique=True,
-            postgresql_where=text("manual_task_id IS NULL"),
+            postgresql_where=text("is_canonical"),
         ),
-        UniqueConstraint("manual_task_id", name="uq_listing_evaluation_run_manual_task"),
         CheckConstraint(
             "status IN ('queued', 'running', 'succeeded', 'partial', 'failed')",
             name="status",
@@ -69,8 +68,10 @@ class ListingEvaluationRun(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     schedule_date_cn: Mapped[date] = mapped_column(Date, nullable=False)
-    manual_task_id: Mapped[UUID | None] = mapped_column(nullable=True)
     cutoff_date_la: Mapped[date] = mapped_column(Date, nullable=False)
+    is_canonical: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     rule_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_listings: Mapped[int] = mapped_column(
@@ -105,7 +106,7 @@ class ListingEvaluationRun(Base):
 
 
 class ListingEvaluationSnapshot(Base):
-    """Immutable-per-run diagnostic snapshot; never writes the current Listing grade."""
+    """One current diagnostic snapshot per Listing and daily result."""
 
     __tablename__ = "biz_listing_evaluation_snapshots"
     __table_args__ = (
