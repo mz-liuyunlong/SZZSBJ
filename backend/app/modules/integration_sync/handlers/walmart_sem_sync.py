@@ -398,11 +398,14 @@ class WalmartSemSyncHandler:
         windows = [(start, end), *self._downloaded_windows]
         if max(right for _, right in windows) < OFFICIAL_START:
             return
+        # The task scope is walmart-sem, but official ODS and financial
+        # MARTs use the provider's primary data account.
+        data_account = sem.SOURCE_REF
         days = sorted(
             {
                 day
                 for left, right in windows
-                for day in official_refresh_days(self.session, run.source_account_ref, left, right)
+                for day in official_refresh_days(self.session, data_account, left, right)
             }
         )
         for day in days:
@@ -412,7 +415,7 @@ class WalmartSemSyncHandler:
             )
             try:
                 rows = refresh_official_sem_day(
-                    self.session, run.source_account_ref, day, self._beat
+                    self.session, data_account, day, self._beat
                 )
                 self._beat()
                 self.session.commit()

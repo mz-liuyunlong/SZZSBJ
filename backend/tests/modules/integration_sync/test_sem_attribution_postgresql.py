@@ -570,6 +570,95 @@ def test_sem_cutover_preserves_history_and_unverified_store_postgresql() -> None
                 assert_sem_bookings(session, "primary", historic, history)
                 assert_sem_profit_rollup(session, "primary", historic)
                 assert persist_sem_reserves(session, "primary", historic, history) == 0
+
+                # Restored production baseline: 23,253.34 booked plus 15.37
+                # still unallocated. Include only current reserves of this account.
+                for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+                    session.execute(
+                        text(
+                            f"update {table} set sem_ad_spend_amount=23253.34 "
+                            "where business_date_la='2026-12-07'"
+                        )
+                    )
+                session.execute(
+                    text(
+                        "insert into biz_finance_unallocated_sem_lines values "
+                        "('primary','2026-12-07','A','old-1',0,'h1','c1',null,5.37,"
+                        "'ITEM_ID_UNRESOLVED',true),"
+                        "('primary','2026-12-06','A','old-2',0,'h2','c2',null,10,"
+                        "'ITEM_ID_UNRESOLVED',true),"
+                        "('primary','2026-12-07','A','inactive',0,'h3','c3',null,100,"
+                        "'ITEM_ID_UNRESOLVED',false),"
+                        "('other','2026-12-07','A','other',0,'h4','c4',null,100,"
+                        "'ITEM_ID_UNRESOLVED',true)"
+                    )
+                )
+                history = load_sem_day_source(session, "primary", historic)
+                assert history is not None
+                assert history.mode == "history"
+                assert history.booked == {("A", "1", "old-M"): Decimal("23253.34")}
+                assert history.retained_reserve_total == Decimal("5.37")
+                assert history.expected == Decimal("23258.71")
+                assert not history.needs_refresh
+                assert_sem_bookings(session, "primary", historic, history)
+                assert_sem_profit_rollup(session, "primary", historic)
+                assert persist_sem_reserves(session, "primary", historic, history) == Decimal(
+                    "5.37"
+                )
+                reserve_only_day = date(2026, 12, 6)
+                reserve_only = load_sem_day_source(session, "primary", reserve_only_day)
+                assert reserve_only is not None
+                assert reserve_only.booked == {}
+                assert reserve_only.expected == Decimal("10")
+                assert persist_sem_reserves(
+                    session, "primary", reserve_only_day, reserve_only
+                ) == Decimal("10")
+                assert session.execute(
+                    text(
+                        "select task_id,is_current,spend_amount_usd "
+                        "from biz_finance_unallocated_sem_lines order by task_id"
+                    )
+                ).all() == [
+                    ("inactive", False, Decimal("100")),
+                    ("old-1", True, Decimal("5.37")),
+                    ("old-2", True, Decimal("10")),
+                    ("other", True, Decimal("100")),
+                ]
+
+                # Neither reserve loss nor same-total SKU reassignment is
+                # permitted merely because history has unallocated expenses.
+                session.execute(
+                    text(
+                        "update biz_finance_unallocated_sem_lines set is_current=false "
+                        "where task_id='old-2'"
+                    )
+                )
+                with pytest.raises(
+                    DataPagesMartInvariantError, match="DATA_PAGES_SEM_HISTORY_BASELINE_MISMATCH"
+                ):
+                    load_sem_day_source(session, "primary", historic)
+                session.execute(
+                    text(
+                        "update biz_finance_unallocated_sem_lines set is_current=true "
+                        "where task_id='old-2'"
+                    )
+                )
+                session.execute(
+                    text(
+                        "update mart_order_profit_sku_day set local_sku='wrong-sku' "
+                        "where business_date_la='2026-12-07'"
+                    )
+                )
+                with pytest.raises(
+                    DataPagesMartInvariantError, match="DATA_PAGES_SEM_HISTORY_SKU_MISMATCH"
+                ):
+                    load_sem_day_source(session, "primary", historic)
+                session.execute(
+                    text(
+                        "update mart_order_profit_sku_day set local_sku='SKU' "
+                        "where business_date_la='2026-12-07'"
+                    )
+                )
                 current = date(2026, 12, 8)
                 official = load_sem_day_source(session, "primary", current)
                 assert official is not None

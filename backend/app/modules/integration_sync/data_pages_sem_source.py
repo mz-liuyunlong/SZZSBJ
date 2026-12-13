@@ -222,17 +222,23 @@ def load_sem_day_source(session: Session, account: str, day: date) -> SemDaySour
                     "and business_date_la>=:start and business_date_la<:end) daily, "
                     "(select coalesce(sum(sem_ad_spend_amount),0) "
                     "from mart_order_profit_sku_day where source_account_ref=:account "
-                    "and business_date_la>=:start and business_date_la<:end) profit"
+                    "and business_date_la>=:start and business_date_la<:end) profit, "
+                    "(select coalesce(sum(spend_amount_usd),0) "
+                    "from biz_finance_unallocated_sem_lines where source_account_ref=:account "
+                    "and business_date_la>=:start and business_date_la<:end "
+                    "and is_current=true) reserve"
                 ),
                 params,
             )
             .mappings()
             .one()
         )
+        # The approved historical baseline includes current unallocated
+        # expenses exactly once, not only the amounts attributed to SKUs.
+        historical_reserve = _money(totals["reserve"])
         if (
-            _money(totals["daily"]) != HISTORY_TOTAL
-            or _money(totals["profit"]) != HISTORY_TOTAL
-            or any(_money(row["spend_amount_usd"]) for row in prior_reserves)
+            _money(totals["daily"]) + historical_reserve != HISTORY_TOTAL
+            or _money(totals["profit"]) + historical_reserve != HISTORY_TOTAL
         ):
             raise DataPagesMartInvariantError(
                 "DATA_PAGES_SEM_HISTORY_BASELINE_MISMATCH", business_date=day
@@ -247,7 +253,7 @@ def load_sem_day_source(session: Session, account: str, day: date) -> SemDaySour
             before,
             set(),
             [],
-            Decimal(0),
+            sum((_money(row["spend_amount_usd"]) for row in prior_reserves), Decimal(0)),
             False,
             historical_sku_amounts=historical_skus,
         )
