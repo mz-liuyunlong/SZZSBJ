@@ -48,4 +48,32 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("Daily LA cutoff governance cannot be destructively downgraded")
+    # Restore the previous schema only when it can represent every existing
+    # run without losing its identity or canonical/legacy designation.
+    op.execute(
+        sa.text("""
+        LOCK TABLE biz_listing_evaluation_runs IN ACCESS EXCLUSIVE MODE
+        """)
+    )
+    op.execute(
+        sa.text("""
+        DO $listing_daily_rollback$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM biz_listing_evaluation_runs WHERE NOT is_canonical
+            ) OR EXISTS (
+                SELECT 1 FROM biz_listing_evaluation_runs
+                GROUP BY schedule_date_cn HAVING count(*) > 1
+            ) THEN
+                RAISE EXCEPTION
+                    '0120 rollback blocked: daily LA result identities require current schema';
+            END IF;
+        END
+        $listing_daily_rollback$;
+        """)
+    )
+    op.drop_index("uq_listing_evaluation_run_canonical_cutoff", table_name=RUNS)
+    op.create_unique_constraint(
+        "uq_listing_evaluation_run_schedule_date", RUNS, ["schedule_date_cn"]
+    )
+    op.drop_column(RUNS, "is_canonical")

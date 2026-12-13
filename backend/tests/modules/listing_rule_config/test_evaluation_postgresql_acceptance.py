@@ -713,9 +713,7 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
 def test_same_la_cutoff_replaces_one_result_and_rolls_back_failure(engine):
     scheduled = cycle_for(date(2026, 1, 19))
     # The China date can change while the business cutoff remains the same.
-    next_cn_day = replace(
-        scheduled, scheduled_at=scheduled.scheduled_at + timedelta(days=1)
-    )
+    next_cn_day = replace(scheduled, scheduled_at=scheduled.scheduled_at + timedelta(days=1))
     with Session(engine) as session, session.begin():
         row = seed(session, "manual-rerun")
         row_id = row.id
