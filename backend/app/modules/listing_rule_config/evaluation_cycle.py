@@ -85,6 +85,12 @@ def make_review(
         )
     if exit_plan.action != "none" or infringement_tag(listing.product_tags_json):
         return WorkflowReview(decision, exit_plan, manual_locked=manual_locked)
+    if existing and existing.get("status") == "running" and listing.lifecycle_status != "清货期":
+        return WorkflowReview(
+            decision,
+            ExitPlan("pending", "RUNNING_CLEARANCE_STAGE_MISMATCH"),
+            manual_locked=manual_locked,
+        )
     from app.modules.listing_rule_config.historical_recovery import historical_success_may_operate
 
     if existing is None and historical_success_may_operate(
@@ -129,7 +135,7 @@ def workflow_event_after_cutoff(workflow: WorkflowReview, cutoff) -> bool:
     Infringement is an independent current safety event and retains its priority.
     Historical success and manually protected stages have no new transition.
     """
-    if workflow.exit.source == "infringement":
+    if workflow.exit.source == "infringement" or workflow.exit.action == "restore_clearance_stage":
         return False
     if workflow.exit.action == "none" and workflow.pass_stage is None:
         return False
@@ -182,6 +188,8 @@ def review_payload(
         blockers.append(candidate.reason)
     if grade.action == "pending":
         blockers.append(grade.reason)
+    if plan.grade_action == "keep" and plan.reason != "NON_RATED_STAGE":
+        blockers.append(plan.reason)
     if workflow.exit.action == "pending":
         blockers.append(workflow.exit.reason)
     if workflow.pass_reason == "RESULT_REVERSAL_REQUIRES_RECONCILIATION":
@@ -217,7 +225,14 @@ def review_payload(
         "startup_valid_days": result.startup_valid_days,
         "repair_valid_days": result.repair_valid_days,
         "consecutive_low_stock_days": candidate.low_streak,
-        "inferred_stock_days": len(result.inferred_item_sales_dates),
+        "inferred_stock_days": len(
+            {day.isoformat() for day in result.inferred_item_sales_dates}
+            | {
+                note.removeprefix("LOW_STOCK_GAP_INFERRED:")
+                for note in result.notes
+                if note.startswith("LOW_STOCK_GAP_INFERRED:")
+            }
+        ),
         "workflow_event": workflow.decision.event,
         "workflow_stage": workflow.pass_stage,
         "workflow_action": workflow.exit.action,
@@ -339,6 +354,15 @@ def read_workflow(
         methods=methods,
         first_stock_mature=first_stock_mature,
     )
+    if review.exit.reason == "RUNNING_CLEARANCE_STAGE_MISMATCH" and cutoff is not None:
+        from app.modules.clearance.lifecycle_v28 import verified_running_lifecycle
+
+        if verified_running_lifecycle(session, listing=listing, cutoff=cutoff) is not None:
+            return WorkflowReview(
+                decision,
+                ExitPlan("restore_clearance_stage", "RUNNING_CLEARANCE_APPROVAL_VERIFIED"),
+                manual_locked=locked,
+            )
     if existing is None and review.exit.marker:
         previous = previous_forced_application(
             session, key=key, decision=decision, plan=review.exit
@@ -944,6 +968,19 @@ def _execute_evaluation_batch(
                 return
             if review.exit.action == "pending":
                 outcome = review.exit
+            elif review.exit.action == "restore_clearance_stage":
+                from app.modules.clearance.lifecycle_v28 import restore_verified_running_lifecycle
+
+                restored = restore_verified_running_lifecycle(
+                    session, listing=listing, cutoff=cycle.cutoff_date_la
+                )
+                outcome = ExitPlan(
+                    "apply" if restored else "pending",
+                    "RUNNING_CLEARANCE_APPROVAL_VERIFIED"
+                    if restored
+                    else "RUNNING_CLEARANCE_STAGE_MISMATCH",
+                )
+                workflow_stage_changes += int(restored)
             else:
                 key = (listing.source_account_ref, listing.store_id, listing.item_id)
                 outcome = ListingClearanceWorkflow(session).apply(

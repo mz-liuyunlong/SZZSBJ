@@ -34,8 +34,9 @@ def stockout_recovery_days(
 ) -> int | None:
     """Recover a missed transition from the recorded episode, never guess short duration.
 
-    Exact short recovery requires known healthy observations on both sides of
-    the low-stock run. A proven long streak needs no earlier healthy boundary.
+    Short recovery requires a proven low-stock run and healthy observations
+    that bound its maximum possible duration below the long-stockout threshold.
+    A proven long streak needs no earlier healthy boundary.
     A later short or ambiguous run cannot erase an unaccepted long stockout.
     """
     if entered_at is None or entered_at > cutoff:
@@ -50,6 +51,8 @@ def stockout_recovery_days(
     streak = 0
     healthy_before = False
     previous_healthy = False
+    last_healthy = None
+    prior_healthy = None
     cursor = min(by_day)
     while cursor <= cutoff:
         row = by_day.get(cursor)
@@ -58,13 +61,20 @@ def stockout_recovery_days(
         if qty is not None and qty <= low:
             if streak == 0:
                 healthy_before = previous_healthy
+                prior_healthy = last_healthy
             streak += 1
         elif streak:
             last_low = cursor - timedelta(days=1)
             if last_low >= entered_at:
                 if streak >= rule.long_stockout_days:
                     longest_proven = max(longest_proven or 0, streak)
-                elif healthy_before and healthy:
+                elif healthy and (
+                    healthy_before
+                    or (
+                        prior_healthy is not None
+                        and (cursor - prior_healthy).days - 1 < rule.long_stockout_days
+                    )
+                ):
                     if streak >= rule.stockout_consecutive_days:
                         result = streak
                     elif last_low - timedelta(days=streak - 1) <= entered_at:
@@ -72,6 +82,8 @@ def stockout_recovery_days(
                 else:
                     result = None
             streak = 0
+        if healthy:
+            last_healthy = cursor
         previous_healthy = healthy
         cursor += timedelta(days=1)
     return longest_proven if longest_proven is not None else result

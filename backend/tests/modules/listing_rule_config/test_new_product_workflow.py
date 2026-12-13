@@ -141,6 +141,38 @@ class DecisionTests(unittest.TestCase):
         )
         self.assertEqual(r.effective_at, t3)
 
+    def test_historical_import_accepts_both_results_without_note_prefix(self):
+        for result, expected in (("打品成功", "promotion_pass"), ("打品失败", "promotion_fail")):
+            note = "历史复盘说明"
+            row = manual(result, reason=note, rule_version=0)
+            old = event(
+                1,
+                None,
+                result,
+                payload_json={"version": 1, "decision": result, "reason": note, "rule_version": 0},
+            )
+            resolved = resolve(manual=row, events=[old])
+            self.assertEqual((resolved.event, resolved.effective_at), (expected, T))
+            self.assertEqual(resolved.legacy_imported_success, result == "打品成功")
+            row.reason = "不一致"
+            self.assertIsNone(resolve(manual=row, events=[old]).event)
+
+    def test_historical_same_result_edit_retains_original_event(self):
+        note = "原始复盘说明"
+        later = T + timedelta(days=5)
+        initial = {"version": 1, "decision": "打品成功", "reason": note, "rule_version": 0}
+        revised = {**initial, "version": 2, "before": initial}
+        row = manual(version=2, when=later, reason=note, rule_version=0)
+        events = [
+            event(1, None, "打品成功", payload_json=initial),
+            event(2, "打品成功", "打品成功", later, payload_json=revised),
+        ]
+        resolved = resolve(manual=row, events=events)
+        self.assertEqual((resolved.event_id, resolved.effective_at), ("tracking-event:1", T))
+        self.assertTrue(resolved.legacy_imported_success)
+        revised["before"] = {**initial, "version": 0}
+        self.assertIsNone(resolve(manual=row, events=events).event)
+
     def test_missing_revision_history_blocks(self):
         self.assertIsNone(resolve(manual=manual(version=2)).event)
 
@@ -187,6 +219,29 @@ class DecisionTests(unittest.TestCase):
 
     def test_projection_without_authority_blocks(self):
         self.assertIsNone(resolve(current_result="打品成功", current_result_at=T).event)
+
+
+class NewLinkStartupTests(unittest.TestCase):
+    def test_only_unprotected_new_link_can_initialize(self):
+        from app.modules.listing_rule_config.clearance_workflow import ExitPlan
+        from app.modules.listing_rule_config.evaluation_cycle import WorkflowReview
+        from app.modules.listing_rule_config.workflow_event_hooks import _new_startup_eligible
+
+        cutoff = date(2026, 12, 10)
+        decision = resolve()
+        review = WorkflowReview(decision, ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"))
+        args = dict(first_wfs=None, active_clearance=False, cutoff=cutoff)
+        self.assertTrue(_new_startup_eligible(review, **args))
+        self.assertFalse(_new_startup_eligible(review, **(args | {"active_clearance": True})))
+        self.assertFalse(_new_startup_eligible(review, **(args | {"first_wfs": cutoff})))
+        locked = WorkflowReview(decision, review.exit, manual_locked=True)
+        self.assertFalse(_new_startup_eligible(locked, **args))
+        archived = WorkflowReview(decision, ExitPlan("none", "ALREADY_ARCHIVED"))
+        self.assertFalse(_new_startup_eligible(archived, **args))
+        failed = WorkflowReview(resolve(manual=manual("打品失败")), review.exit)
+        self.assertFalse(_new_startup_eligible(failed, **args))
+        pending = WorkflowReview(decision, ExitPlan("pending", "SKU_DECISION_EVIDENCE_PENDING"))
+        self.assertFalse(_new_startup_eligible(pending, **args))
 
 
 class ReceiptTests(unittest.TestCase):

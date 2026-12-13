@@ -1161,8 +1161,32 @@ class SyncRunExecutionService:
             runner.summary.store_rows = runner._write_stores(stores)
             runner.summary.listing_rows = runner._write_listings(listings)
             self._heartbeat_lock(run.id)
+            created_since = utc_now()
             runner.summary.mart_listing_rows = runner._refresh_listing_mart()
             runner.session.commit()
+
+        # Independent transaction: do not roll back the successful source sync
+        # or replay its full daily evaluation when initialization is deferred.
+        from app.modules.listing_rule_config.workflow_event_hooks import (
+            initialize_new_listing_startups,
+        )
+
+        try:
+            initialized = initialize_new_listing_startups(
+                self.session,
+                source_account_ref=run.source_account_ref,
+                created_since=created_since,
+                now=utc_now(),
+            )
+            self.session.commit()
+            if initialized:
+                logger.info("LISTING_NEW_STARTUPS_INITIALIZED count=%s", initialized)
+        except SoftTimeLimitExceeded:
+            self.session.rollback()
+            raise
+        except Exception:
+            self.session.rollback()
+            logger.warning("LISTING_NEW_STARTUPS_DEFERRED_TO_DAILY_EVALUATION")
 
         completed = self.repository.get_run_for_update(run.id)
         if completed is None:
