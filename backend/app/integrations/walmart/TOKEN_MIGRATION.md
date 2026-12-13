@@ -202,3 +202,41 @@ Rollback: remove the store from the business allowlist and disable its business
 task, then disable the broker or restore the previous approved version/alias.
 Leave existing executor functions and other stores untouched. This change
 adds no migration or production task and does not modify cloud resources.
+
+
+### Owner-local configuration and acceptance tools
+
+Use `backend/scripts/prepare_walmart_token_broker.py` with an owner-local JSON
+file outside the repository. Its keys are the actual store codes, with exactly
+four string fields per store: `execution_role`, `secret_version`,
+`private_proxy`, and `expected_egress_ipv4`. Use verified actual values;
+never include any credentials or tokens. The tool rejects duplicate role
+names, private proxy endpoints and expected public IPs across the supplied
+inventory, requires explicit store selection, and produces a disabled plan
+without touching the cloud. The operator must supply the complete relevant
+inventory and verify actual IAM scopes, VPC routing and egress independently.
+
+From the backend directory:
+
+```bash
+python scripts/prepare_walmart_token_broker.py \
+  --config /secure-local-path/store-inventory.json \
+  --stores HK2612 --output /secure-local-path/hk2612-plan.json
+```
+
+The plan is created with restrictive permissions and must not be committed.
+After the owner deploys and approves token issuance, run the acceptance
+command from the backend directory using the existing production service
+identity and its environment (not copied credentials):
+
+```bash
+python -m scripts.check_walmart_token_broker \
+  --store HK2612 --confirm-token-request
+```
+
+This explicitly requests a live short-lived token via the existing STS/SCF
+client. It does not call business APIs, print the token, alter cloud resources,
+enable a task or use a fallback. A successful token probe is necessary but
+does not alone establish the fixed egress, business API readiness or
+authorization to run the finance/PMC workflow. Use their respective runbooks
+for SSH/script and business acceptance.
