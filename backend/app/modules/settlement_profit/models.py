@@ -322,6 +322,8 @@ class ReviewAcceleratorSnapshot(_Ods, Base):
     reviews_collected: Mapped[int | None] = mapped_column(Integer)
     enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     category: Mapped[str | None] = mapped_column(Text)
+    # 0119：reviewsCollected 是哪个窗口的数（7DAYS / 30DAYS），分摊时要知道是一周还是一个月
+    date_range: Mapped[str | None] = mapped_column(String(16))
 
 
 # --------------------------------------------------------------------------- FACT

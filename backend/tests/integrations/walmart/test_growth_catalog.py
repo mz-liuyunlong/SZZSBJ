@@ -39,21 +39,44 @@ def test_growth_registry_operations_are_read_posts_disabled_by_default() -> None
         growth_read_registry(approved_keys=frozenset({"review_accelerator_enroll"}))
 
 
-def test_items_accepts_only_scroll_id_and_an_empty_body() -> None:
+def test_items_accepts_only_scroll_id_and_one_status_date_range_filter() -> None:
+    """2026-12-12「放开」：请求体只许 filter.itemStatus + filter.dateRange，别的都拒。"""
     registry = growth_read_registry(approved_keys=frozenset({KEY}))
-    request = registry.prepare(KEY, params={"scrollId": "*"}, body={})
+    body = {"filter": {"itemStatus": "ENROLLED", "dateRange": "7DAYS"}}
+    request = registry.prepare(KEY, params={"scrollId": "*"}, body=body)
     assert (request.method, request.path) == ("POST", REVIEW_ACCELERATOR_ITEMS_PATH)
-    assert dict(request.query) == {"scrollId": "*"} and request.body == {}
+    assert dict(request.query) == {"scrollId": "*"} and request.body == body
     assert request.is_write is False
-    # Body is pinned: no filters, no missing body, no arrays.
+    for status in ("COMPLETE", "ELIGIBLE", "ENROLLED_FAV"):
+        other = {"filter": {"itemStatus": status, "dateRange": "30DAYS"}}
+        registry.prepare(KEY, params={"scrollId": "*"}, body=other)
+    # 空对象不再接受（沃尔玛本来就拒：filter must not be null）
+    with pytest.raises(ContractError, match="WALMART_BODY_REQUIRED_FIELD"):
+        registry.prepare(KEY, params={"scrollId": "*"}, body={})
+    # 多一个键（顶层或 filter 里）都拒
     with pytest.raises(ContractError, match="WALMART_BODY_FIELD_NOT_ALLOWED"):
-        registry.prepare(KEY, params={"scrollId": "*"}, body={"status": "ENROLLED"})
+        registry.prepare(KEY, params={"scrollId": "*"}, body={**body, "status": "ENROLLED"})
+    with pytest.raises(ContractError, match="WALMART_BODY_FIELD_NOT_ALLOWED"):
+        registry.prepare(
+            KEY,
+            params={"scrollId": "*"},
+            body={"filter": {"itemStatus": "ENROLLED", "dateRange": "7DAYS", "sku": "x"}},
+        )
+    # 缺一个键、枚举外的值都拒
+    with pytest.raises(ContractError, match="WALMART_BODY_REQUIRED_FIELD"):
+        registry.prepare(KEY, params={"scrollId": "*"}, body={"filter": {"itemStatus": "ENROLLED"}})
+    with pytest.raises(ContractError, match="WALMART_FIELD_INVALID"):
+        bad_status = {"filter": {"itemStatus": "OPTED_OUT", "dateRange": "7DAYS"}}
+        registry.prepare(KEY, params={"scrollId": "*"}, body=bad_status)
+    with pytest.raises(ContractError, match="WALMART_FIELD_INVALID"):
+        bad_range = {"filter": {"itemStatus": "ENROLLED", "dateRange": "90DAYS"}}
+        registry.prepare(KEY, params={"scrollId": "*"}, body=bad_range)
     with pytest.raises(ContractError):
         registry.prepare(KEY, params={"scrollId": "*"}, body=None)
     with pytest.raises(ContractError):
         registry.prepare(KEY, params={"scrollId": "*"}, body=[])
     with pytest.raises(ContractError, match="WALMART_PARAM_NOT_ALLOWED"):
-        registry.prepare(KEY, params={"scrollId": "*", "limit": 10}, body={})
+        registry.prepare(KEY, params={"scrollId": "*", "limit": 10}, body=body)
 
 
 def test_risk_is_read_on_both_sides_and_registered_in_reviewed_registry() -> None:

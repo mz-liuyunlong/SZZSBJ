@@ -71,6 +71,10 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_catalog import (
     WFS_SETTLEMENT_SYNC_SPEC,
     WFS_SETTLEMENT_V2_SPEC,
@@ -598,6 +602,14 @@ class IntegrationSyncService:
         is_wfs_creation = is_creation_interface(interface)
         if is_wfs_creation and trigger is TriggerType.BACKFILL:
             raise ApiError(code="WFS_CREATION_BACKFILL_NOT_SUPPORTED", status_code=409)
+        # 沃尔玛 WFS 费用报表自动拉取（WF-1）：只接手动 / 定时 / 重试；排期自己算日期，不接补数据
+        is_walmart_wfs_fee = (
+            interface.provider == WALMART_WFS_FEE_PROVIDER
+            and interface.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+            and interface.handler_key == WALMART_WFS_FEE_SYNC_SPEC.handler_key
+        )
+        if is_walmart_wfs_fee and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="WFS_REPORT_BACKFILL_NOT_SUPPORTED", status_code=409)
         is_data_pages = (
             interface.provider == "lingxing"
             and interface.interface_key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
@@ -702,6 +714,7 @@ class IntegrationSyncService:
             or is_listing
             or is_walmart_sem
             or is_wfs_creation
+            or is_walmart_wfs_fee
         ):
             raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         # PMC purchase and domestic feeds run from the task center with every trigger

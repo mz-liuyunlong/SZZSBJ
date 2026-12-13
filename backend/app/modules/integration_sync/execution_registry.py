@@ -36,6 +36,8 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("feishu", "financeApprovalInstances"): "feishu",
     ("walmart", "walmartSemAds"): "walmart_sem",
+    # 财务 · WFS 费用报表自动拉取（WF-1）：每 5 分钟排期 + 投步骤，本身不调沃尔玛
+    ("walmart", "walmartWfsFeeReports"): "walmart_wfs_fee",
     # PMC · WFS 待创建货件：确认创建后发 Walmart、每 3 分钟回查（Rocky 2026-11-04 / 12-08）
     ("walmart", "wfsCreationResultPoll"): "wfs_creation",
 }
@@ -56,6 +58,7 @@ def execution_time_limits(provider: str, interface_key: str) -> tuple[int, int]:
         "fx": 60 * 60,
         "wfs": 12 * 60 * 60,
         "walmart_sem": 2 * 60 * 60,
+        "walmart_wfs_fee": 10 * 60,
         "wfs_creation": 30 * 60,
     }.get(family or "", DEFAULT_SYNC_HARD_LIMIT)
     return hard - SOFT_LIMIT_GRACE_SECONDS, hard

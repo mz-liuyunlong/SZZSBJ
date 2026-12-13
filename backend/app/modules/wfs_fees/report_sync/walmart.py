@@ -1,0 +1,133 @@
+"""调沃尔玛：只走店铺子服务器线路（公共层 ``integrations/walmart/store_server``，刘云龙终审 #427）。
+
+调用形如 ``walmart(store_code, operation_key, params=..., body=...)``，
+生产上是 ``WalmartGateway.call``
+（授权、调用审计、契约校验照旧），传输层是子服务器线路；**没有云函数直连的分支**。
+只许财务的 5 个操作（``REPORT_OPERATIONS``）。
+公共层的错误码（``WFS_STORE_*`` / ``WFS_EXEC_*``）在这里翻成
+财务的 ``WFS_REPORT_*``（PMC 条件 C4：公共层不出财务的码），并分成几类：
+- ``NotReady``：线路没就绪（没配子服务器、SSH 不通、脚本版本不对、取不到 Token），一定没发出；
+  任务留在原状态、不计入 12 次失败（导师回复 28）。
+- ``TooLarge``：报表超过体积上限，直接失败、不重试（审核 P2-1）。
+- ``NotSent``：其他「一定没发出」的码（公共层 ``NOT_SENT_CODES`` 里线路就绪以外的：
+  操作不允许、脚本联网前拒绝），计一次失败；下单时把下单标记还原（导师回复 33）。
+- ``OutcomeUnknown``：请求已交给子服务器、没拿到可信答复；下单按结果不明处理（下一轮先列请求找它）。
+- ``RateLimited``：429，只顺延。
+- ``RemoteFailure``：其余，计一次远端失败。
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from typing import Any, Final
+
+from app.integrations.walmart.store_server.transport import (
+    NOT_SENT_CODES,
+    READINESS_REASONS,
+    REPORT_OPERATIONS,
+)
+
+REQUEST_ID_RE: Final = re.compile(r"[A-Za-z0-9-]{1,128}")
+_CODE: Final = re.compile(r"[A-Z0-9_]{4,64}")
+
+# walmart(store_code, operation_key, params=..., body=...)
+#   -> 有 status_code / data / zip_bytes 的结果
+WalmartCall = Callable[..., Any]
+
+# 线路没就绪：交出请求之前就失败，一定没发出（同公共层就绪检查的 4 个码 + 别名表配置错）
+NOT_READY_CODES: Final = frozenset(READINESS_REASONS) | {"WFS_STORE_HOSTS_INVALID"}
+# 请求已交出、没有可信答复
+UNKNOWN_CODES: Final = frozenset(
+    {
+        "WFS_STORE_SERVER_NO_REPLY",
+        "WFS_STORE_SERVER_RESULT_UNKNOWN",
+        "WFS_EXEC_TRANSPORT_FAILURE",
+        "WALMART_GATEWAY_UNAVAILABLE",
+    }
+)
+
+
+class RateLimited(RuntimeError):  # noqa: N818 - 业务信号：429，只顺延
+    """沃尔玛 429：同店同类一小时只能下一次单（实测）。"""
+
+
+class RemoteFailure(RuntimeError):  # noqa: N818 - 业务信号：远端没跑成，args[0] 是稳定错误码
+    """网关拒绝、非 2xx、脚本拒绝等。"""
+
+
+class TooLarge(RemoteFailure):  # noqa: N818 - 业务信号：报表超过体积上限，重试没用
+    """子服务器报 ``WFS_EXEC_DOWNLOAD_TOO_LARGE``（ZIP 上限 3.5MB）。
+
+    审核 P2-1：直接失败，不重试。
+    """
+
+
+class OutcomeUnknown(RemoteFailure):  # noqa: N818 - 业务信号：请求可能已发出
+    """请求已交给子服务器，没拿到可信答复。"""
+
+
+class NotSent(RemoteFailure):  # noqa: N818 - 业务信号：一定没发出，但不是线路问题
+    """操作不允许、子服务器脚本联网前拒绝（``sent=false``）：一定没发出。
+
+    计一次失败（多半是代码和脚本版本不一致）。
+    """
+
+
+class NotReady(RuntimeError):  # noqa: N818 - 业务信号：线路没就绪，一定没发出
+    """线路没就绪：任务留在原状态、不计入失败次数。"""
+
+
+def report_code(code: str) -> str:
+    """公共层的码翻成财务的码（只换前缀，不带任何响应内容）。"""
+    for old, new in (
+        ("WFS_STORE_SERVER_", "WFS_REPORT_ROUTE_"),
+        ("WFS_STORE_", "WFS_REPORT_ROUTE_"),
+        ("WFS_EXEC_", "WFS_REPORT_EXEC_"),
+        ("WALMART_", "WFS_REPORT_REMOTE_"),
+    ):
+        if code.startswith(old):
+            return (new + code[len(old) :])[:64]
+    return ("WFS_REPORT_REMOTE_" + code)[:64]
+
+
+def call(
+    walmart: WalmartCall,
+    store_code: str,
+    operation_key: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    body: Any = None,
+    passthrough: tuple[type[BaseException], ...] = (),
+) -> Any:
+    """passthrough：原样抛出、不归类的异常（Celery 软超时），由调用方记成超时。"""
+    if operation_key not in REPORT_OPERATIONS:
+        raise RemoteFailure("WFS_REPORT_OPERATION_NOT_ALLOWED")
+    try:
+        result = walmart(
+            store_code,
+            operation_key,
+            params=dict(params) if params is not None else None,
+            body=body,
+        )
+    except passthrough:
+        raise
+    except Exception as exc:  # 网关 / 线路：只取稳定码（GatewayError.code）
+        code = getattr(exc, "code", None) or str(exc)
+        code = code if isinstance(code, str) and _CODE.fullmatch(code) else type(exc).__name__
+        # 先认「一定没发出」（含脚本联网前拒绝的 WFS_EXEC_INPUT_TOO_LARGE），再认体积超限
+        if code in NOT_READY_CODES:
+            raise NotReady(report_code(code)) from None
+        if code in NOT_SENT_CODES:
+            raise NotSent(report_code(code)) from None
+        if code.endswith("_TOO_LARGE"):
+            raise TooLarge("WFS_REPORT_TOO_LARGE") from None
+        if code in UNKNOWN_CODES:
+            raise OutcomeUnknown(report_code(code)) from None
+        raise RemoteFailure(report_code(code)) from None
+    status = getattr(result, "status_code", None)
+    if status == 429:
+        raise RateLimited("WFS_REPORT_RATE_LIMITED")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        raise RemoteFailure(f"WFS_REPORT_HTTP_{status}")
+    return result

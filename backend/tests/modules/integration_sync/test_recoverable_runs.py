@@ -31,11 +31,16 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VALUATION_SYNC_SPEC
 
 MUST_RECOVER = (
     (FINANCE_APPROVAL_PROVIDER, "financeApprovalInstances"),
     (WALMART_SEM_PROVIDER, WALMART_SEM_SYNC_SPEC.interface_key),
+    (WALMART_WFS_FEE_PROVIDER, WALMART_WFS_FEE_SYNC_SPEC.interface_key),
     ("lingxing", WFS_COST_VALUATION_SYNC_SPEC.interface_key),
     ("lingxing", "walmartBillStatementList"),
     ("lingxing", "finWmsOutboundOrders"),
@@ -80,6 +85,8 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         ("internal", "listingLifecycleGrade"),
         # PMC · WFS「WFS 创建结果拉取」（C2b）
         ("walmart", "wfsCreationResultPoll"),
+        # 财务 · WFS 费用报表自动拉取（WF-1）
+        (WALMART_WFS_FEE_PROVIDER, WALMART_WFS_FEE_SYNC_SPEC.interface_key),
     }
     assert set(RECOVERABLE_RUNS) == expected, {
         "missing_from_list": sorted(expected - set(RECOVERABLE_RUNS)),
