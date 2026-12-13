@@ -96,6 +96,8 @@ class Rules:
             medium_days=config.medium_days,
             short_weight=config.short_weight_percent,
             medium_weight=config.medium_weight_percent,
+            short_min_valid=config.short_min_valid_days,
+            medium_min_valid=config.medium_min_valid_days,
             low_stock=inv.low_stock_max_units,
             stockout_days=inv.stockout_consecutive_days,
             long_stockout_days=inv.long_stockout_days,
@@ -504,8 +506,13 @@ def evaluate_grade(
         if r.verified and _quantity(r.sales) and r.profit is not None and r.profit.is_finite()
     ]
     short = [r for r in valid if r.day >= cutoff - timedelta(days=rules.short_days - 1)]
-    # Known zero days are valid; genuinely unknown or invalid dates are not.
-    if len(short) != rules.short_days or len(valid) != rules.medium_days:
+    # Calendar windows stay fixed. Valid zero days count; unknown days do not.
+    # Historical configurations can carry minima larger than a shortened window.
+    # Cap those legacy values to the window instead of making rating impossible.
+    if (
+        len(short) < min(rules.short_days, rules.short_min_valid)
+        or len(valid) < min(rules.medium_days, rules.medium_min_valid)
+    ):
         return GradeDecision(
             None,
             "pending",
@@ -533,6 +540,10 @@ def evaluate_grade(
 
     mixed = (sp < ZERO < mp) or (mp < ZERO < sp)
     if stage == "滞销期":
+        # Never infer an entirely inactive/non-loss period from partial zeros
+        # when actual financial days remain unknown (including an ad-only loss).
+        if len(valid) < rules.medium_days and ss == ms == sp == mp == ZERO:
+            return answer(None, "pending", "FINANCIAL_COVERAGE_INSUFFICIENT")
         if mixed and rules.mixed_profit is None:
             return answer(None, "pending", "MIXED_PROFIT_POLICY_PENDING")
         if mixed and rules.mixed_profit == MixedProfitPolicy.WEIGHTED_AMOUNT:

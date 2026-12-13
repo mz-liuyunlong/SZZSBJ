@@ -163,12 +163,13 @@ def test_first_wfs_date_enables_sparse_zero_policy():
     assert "ASSUMED_ZERO_SALES:" + CUTOFF.isoformat() in anchored.notes
 
 
-def test_grade_unknown_finance_cannot_publish_from_partial_rows():
+def test_grade_uses_configured_minimum_without_extending_calendar():
     rows = [
         FinancialInput(CUTOFF - timedelta(days=i), Decimal(10), Decimal(2), True) for i in range(14)
     ]
     assert evaluate_grade("稳定期", rows, cutoff=CUTOFF, rules=RULES).grade == "A"
-    assert evaluate_grade("稳定期", rows[:-1], cutoff=CUTOFF, rules=RULES).action == "pending"
+    assert evaluate_grade("稳定期", rows[:-1], cutoff=CUTOFF, rules=RULES).grade == "A"
+    assert evaluate_grade("稳定期", rows[:7], cutoff=CUTOFF, rules=RULES).action == "pending"
 
 
 def test_retired_valid_day_thresholds_do_not_restrict_calendar_window():
@@ -434,23 +435,25 @@ def test_calendar_zero_real_sales_win_over_sparse_default():
     assert all(row.effective_stock is None for row in result.effective_days)
 
 
-def test_known_sales_failure_remains_unknown_and_blocks_grade():
+def test_upstream_sales_warning_does_not_veto_published_data_or_zero_policy():
     args = _calendar_zero_args(CUTOFF - timedelta(days=40))
     result = evaluate_rows(**args, sales_sync_failed_dates=frozenset({CUTOFF}))
-    assert result.stage_candidate.turnover.weighted_daily is None
-    assert result.grade_candidate.action == "pending"
-    assert "GRADE_DAILY_SALES_SYNC_FAILED" in result.financial_issues
-    assert CUTOFF in result.missing_sales_dates
-    assert "ASSUMED_ZERO_SALES:" + CUTOFF.isoformat() not in result.notes
+    assert result.stage_candidate.turnover.weighted_daily == ZERO
+    assert result.grade_candidate.grade == "E"
+    assert "GRADE_DAILY_SALES_SYNC_FAILED" not in result.financial_issues
+    assert CUTOFF not in result.missing_sales_dates
+    assert "ASSUMED_ZERO_SALES:" + CUTOFF.isoformat() in result.notes
+    assert "UPSTREAM_SALES_SYNC_WARNING:" + CUTOFF.isoformat() in result.notes
 
 
-def test_known_finance_failure_does_not_block_sales_stage():
+def test_upstream_finance_warning_does_not_block_sales_or_rating():
     args = _calendar_zero_args(CUTOFF - timedelta(days=40))
     result = evaluate_rows(**args, finance_sync_failed_dates=frozenset({CUTOFF}))
     assert result.stage_candidate.stage == "滞销期"
     assert result.stage_candidate.turnover.weighted_daily == ZERO
-    assert result.grade_candidate.action == "pending"
-    assert "ASSUMED_ZERO_FINANCIAL:" + CUTOFF.isoformat() not in result.notes
+    assert result.grade_candidate.grade == "E"
+    assert "ASSUMED_ZERO_FINANCIAL:" + CUTOFF.isoformat() in result.notes
+    assert "UPSTREAM_FINANCE_SYNC_WARNING:" + CUTOFF.isoformat() in result.notes
 
 
 def test_sync_failure_scope_and_latest_exact_success():
