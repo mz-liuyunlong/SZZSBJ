@@ -39,6 +39,7 @@ from app.modules.pmc_domestic.warehouse_schemas import (
     NOTE_LABELS,
     BoxLineRead,
     BoxSetRead,
+    CartonSpec,
     ExtraAllocationRead,
     NoteRead,
     PackageInput,
@@ -104,6 +105,29 @@ def requirement(rows):
         source_snapshot_id=row.source_snapshot_id,
         package=package,
     )
+
+
+def carton_spec(rows):
+    """领星外箱规格：同 SKU 只有一条产品资料、且至少有一个外箱值时才给，否则 None（不猜）。
+
+    领星没填时常是 0：None 或 ≤ 0 都当作没有
+    （与 packing_procurement_repository.box 口径一致，#434 审核 P2-1）。
+    """
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+
+    def positive(value):
+        return value if value is not None and value > 0 else None
+
+    spec = CartonSpec(
+        length_cm=positive(row.box_length_cm),
+        width_cm=positive(row.box_width_cm),
+        height_cm=positive(row.box_height_cm),
+        units_per_box=positive(row.box_pcs),
+        gross_weight_kg=positive(row.box_weight_kg),
+    )
+    return spec if any(v is not None for v in spec.model_dump().values()) else None
 
 
 class WarehouseService:
@@ -250,6 +274,7 @@ class WarehouseService:
                     customs_value=order.customs_value,
                     customs_src=order.customs_src,
                     product_requirement=product,
+                    lingxing_carton=carton_spec(product_rows),
                     box_set=BoxSetRead(
                         id=box.id,
                         version=box.version,

@@ -27,6 +27,8 @@ from app.modules.warehouse_wfs.inventory_flow_models import WfsCostValuationFlow
 
 CHUNK = 500
 SHIPMENT_PREFIX = "shipment:"  # 同 rules.SHIPMENT_PREFIX：流水成本来源里的发货单
+# 同 rules.SHIPMENT_PREFIXES：领星 12-12 起写「发货单:单号」，两种都认
+SHIPMENT_PREFIXES: tuple[str, ...] = (SHIPMENT_PREFIX, "发货单:", "发货单：")
 
 
 def norm_msku(value: object) -> str | None:
@@ -138,12 +140,13 @@ def add_shipment_orders(
                 flow.is_current.is_(True),
                 flow.quantity < 0,
                 flow.order_number.is_not(None),
-                source.in_([SHIPMENT_PREFIX + code for code in part]),
+                source.in_([prefix + code for code in part for prefix in SHIPMENT_PREFIXES]),
             )
         ).all()
         for store_id, order_number, msku, cost_source in rows:
-            code = cost_source[len(SHIPMENT_PREFIX) :]
-            if code not in wanted:
+            prefix = next((p for p in SHIPMENT_PREFIXES if cost_source.startswith(p)), "")
+            code = cost_source[len(prefix) :]
+            if not prefix or code not in wanted:
                 continue
             mskus = wanted[code]
             if mskus is None or norm_msku(msku) in mskus:

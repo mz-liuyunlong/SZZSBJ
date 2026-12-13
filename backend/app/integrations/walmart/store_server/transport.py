@@ -45,6 +45,7 @@ from typing import Any
 
 from app.integrations.walmart.client import WalmartResult
 from app.integrations.walmart.contracts import PreparedRequest
+from app.integrations.walmart.legacy_worker_contract import build_ssh_command
 
 # 子服务器上的目标文件名不变（C2）；装上去的是本目录的 store_exec.py
 SCRIPT_NAME = "wfs_store_exec.py"
@@ -166,6 +167,9 @@ def run_ssh(args: list[str], *, data: str | None = None, timeout: int = 120) -> 
 
 
 def _ssh(alias: str, *remote: str) -> list[str]:
+    """与已上线测过的子服务器下发（``legacy_execution._ssh``）同一写法（刘云龙 2026-12-12，#433）：
+    ``--`` 放在主机前，远端命令用 ``build_ssh_command`` 拼成一个转义好的参数。
+    不直接调用 ``legacy_execution._ssh``：它把输出截到 16KB，装不下建货件答复和箱唛 PDF。"""
     return [
         "ssh",
         "-o",
@@ -173,10 +177,10 @@ def _ssh(alias: str, *remote: str) -> list[str]:
         "-o",
         "StrictHostKeyChecking=yes",
         "-o",
-        "ConnectTimeout=15",
-        alias,
+        "ConnectTimeout=10",
         "--",
-        *remote,
+        alias,
+        build_ssh_command(list(remote)),
     ]
 
 
