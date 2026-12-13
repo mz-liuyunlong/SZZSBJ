@@ -10,7 +10,7 @@ import { pullBlockedReason, type ApiReportSyncStatus } from "./wfsFeesApi";
 vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn() }));
 
 const status = (patch: Partial<ApiReportSyncStatus> = {}): ApiReportSyncStatus => ({
-  enabled: true, stores: ["HK2612", "HK2613"],
+  enabled: true, schedule_enabled: true, unfinished: 0, stores: ["HK2612", "HK2613"],
   planned: [{ report_type: "SETTLEMENT", count: 2 }, { report_type: "WFS_STORAGE_FEE", count: 1 }],
   skipped_today: [{ report_type: "WFS_STORAGE_FEE", count: 1 }],
   running: false, last_run: null, active_jobs: 0, failed_7d: 0, not_ready: [], ...patch,
@@ -37,7 +37,9 @@ describe("立即拉取", () => {
     expect(pullBlockedReason(status({ enabled: false }))).toMatch(/还没打开/);
     expect(pullBlockedReason(status({ stores: [] }))).toMatch(/没有能拉的店/);
     expect(pullBlockedReason(status({ running: true }))).toBe("正在拉取，稍等");
-    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表（今天已排过 2 份；仓储费上个月已拉过或还没到 3 日）");
+    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表，也没有未完成的任务（今天已排过 2 份；仓储费上个月已拉过或还没到 3 日）");
+    // 没有新排的、但还有未完成的任务：照样能点，用来推进（终审 P1）
+    expect(pullBlockedReason(status({ planned: [], unfinished: 3 }))).toBeNull();
     expect(pullBlockedReason(status())).toBeNull();
   });
 
@@ -56,6 +58,21 @@ describe("立即拉取", () => {
     expect(calls[0][0]).toBe("/api/finance/wfs-fees/report-sync");
     expect((calls[0][1] as { method: string; body?: string }).method).toBe("POST");
     expect((calls[0][1] as { body?: string }).body).toBeUndefined();
+  });
+
+  it("没有新排的、还有未完成任务、定时没开：确认框写继续推进几个，并提示隔几分钟再点", async () => {
+    vi.mocked(backendRequest).mockResolvedValue({ data: status({ running: true, started: true }) } as never);
+    wrap(<PullButton status={status({ planned: [], unfinished: 3, schedule_enabled: false })} onDone={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "立即拉取" }));
+    expect(await screen.findByText(/继续推进/)).toBeTruthy();
+    expect(screen.queryByText(/将拉取/)).toBeNull();
+    expect(screen.getByText(/定时没开：点一次只推进一步/)).toBeTruthy();
+  });
+
+  it("定时开着：确认框写系统自动完成", async () => {
+    wrap(<PullButton status={status()} onDone={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "立即拉取" }));
+    expect(await screen.findByText(/点一次，系统自动完成/)).toBeTruthy();
   });
 
   it("今天都拉过：按钮置灰，点不开确认框", () => {
@@ -80,6 +97,12 @@ describe("拉取提示和记录", () => {
     expect(open).toHaveBeenCalledWith(["failed", "pii_blocked"]);
   });
 
+  it("定时没开还有未完成任务：提示条写隔几分钟再点", () => {
+    wrap(<PullAlerts status={status({ schedule_enabled: false, unfinished: 2 })} onOpenRecords={vi.fn()} />);
+    expect(screen.getByText("还有 2 个任务没完成")).toBeTruthy();
+    expect(screen.getByText(/请隔几分钟再点/)).toBeTruthy();
+  });
+
   it("一切正常时不显示提示条", () => {
     const { container } = wrap(<PullAlerts status={status()} onOpenRecords={vi.fn()} />);
     expect(container.textContent).toBe("");
@@ -95,5 +118,18 @@ describe("拉取提示和记录", () => {
     expect(await screen.findByText("仓储费报表天数和账期对不上，没导入，要人看")).toBeTruthy();
     expect(screen.getByText("手动 · 财务甲")).toBeTruthy();
     expect(String(vi.mocked(backendRequest).mock.calls[0][0])).toBe("/api/finance/wfs-fees/report-sync/jobs?status=failed%2Cpii_blocked&page=1&page_size=20");
+  });
+});
+
+
+describe("拉取记录按店铺筛选（终审 P2）", () => {
+  it("选店后按店铺代码查接口", async () => {
+    vi.mocked(backendRequest).mockResolvedValue({ data: { items: [], total: 0, page: 1, page_size: 20 } } as never);
+    wrap(<PullRecordsDrawer open stores={["HK2612", "HK2613"]} onClose={vi.fn()} />);
+    await waitFor(() => expect(vi.mocked(backendRequest)).toHaveBeenCalled());
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "店铺" }));
+    // antd 下拉里同一个选项有两个节点（无障碍列表 + 可见的选项），点可见的那个
+    fireEvent.click((await screen.findAllByText("HK2613")).at(-1)!);
+    await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.some(([url]) => String(url).includes("store_code=HK2613"))).toBe(true));
   });
 });

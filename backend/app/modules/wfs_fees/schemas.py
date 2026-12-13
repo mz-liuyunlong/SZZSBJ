@@ -216,8 +216,10 @@ class WfsReportSyncStatus(BaseModel):
     """「立即拉取」确认框和页面提示条用：店数、这次会拉哪些、今天拉过跳过的、线路和失败提示。"""
 
     enabled: bool
+    schedule_enabled: bool = False  # 任务中心定时开没开（没开时点一次只推进一步，终审 P1）
     stores: list[str]
     planned: list[WfsReportTypeCount]
+    unfinished: int = 0  # 能跑的店里还没完成的任务（queued / submitted）
     skipped_today: list[WfsReportTypeCount]
     running: bool
     last_run: WfsReportSyncRun | None

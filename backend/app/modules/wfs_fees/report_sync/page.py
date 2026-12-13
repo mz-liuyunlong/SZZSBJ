@@ -11,6 +11,11 @@ Rocky 定：一键全拉——不选店、不选期；确认框写店数和报�
   还没到 3 日；不建运行）。已有一次在排队 / 在跑：不另开，返回它的状态（``started = false``）；
   建运行前锁住任务中心这条配置再查一次，两人同时点也只建一次（审核 P3-3）。
 - ``skipped_today`` = 今天已排过的任务行（确认框写「今天已排过」，审核 P3-1）。
+- 终审 P1（导师回复 40）：一次手动运行只排期 + 投一步，后面的查状态、下载、导入靠任务中心定时。
+  所以「没有新排的、但能跑的店还有未完成任务（queued / submitted）」时照样建一次手动运行，
+  用来推进已有任务（当天不重复建报表不变）；只有「没有新排的、也没有未完成的」才回
+  ``WFS_REPORT_NOTHING_TO_PULL``。``schedule_enabled`` 告诉页面定时开没开：没开时点一次只推进一步，
+  要隔几分钟再点。不在手动运行里自己再排后续运行，免得和定时抢。
 - 提示：线路未就绪的店（任务行带未就绪标记）、近 7 天失败的任务数、最近一次运行。
   只给店铺代码、类型、状态、错误码和条数，不给金额。
 """
@@ -123,6 +128,7 @@ def sync_status(
     active = session.scalars(
         select(jobs).where(jobs.source_account_ref == SOURCE_REF, jobs.status.in_(ACTIVE_STATUSES))
     ).all()
+    unfinished = sum(1 for job in active if job.store_id in stores)
     not_ready: dict[str, WfsReportNotReadyStore] = {}
     for job in active:
         since = not_ready_since(job)
@@ -148,8 +154,11 @@ def sync_status(
         session.scalars(_runs().where(IntegrationSyncRun.status.in_(RUN_ACTIVE)).limit(1)).first()
         is not None
     )
+    config = _enabled_config(session)
     return WfsReportSyncStatus(
-        enabled=_enabled_config(session) is not None,
+        enabled=config is not None,
+        schedule_enabled=bool(config is not None and config.schedule_enabled),
+        unfinished=unfinished,
         stores=sorted(stores.values()),
         planned=_counts([p.report_type for p in planned]),
         skipped_today=_counts(list(today_types)),
@@ -198,10 +207,11 @@ def start_pull(
         raise WfsFeeError(ERR_NO_STORES, "没有能拉的店（白名单 / 子服务器没配好）", 409)
     if status.running:
         return status
-    if not status.planned:
+    if not status.planned and not status.unfinished:
         raise WfsFeeError(
             ERR_NOTHING,
-            "现在没有要新拉的报表（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
+            "现在没有要新拉的报表（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日），"
+            "也没有未完成的任务",
             409,
         )
     # 两人同时点：锁住这条配置再查一次有没有在排队 / 在跑的（锁到建运行提交为止）

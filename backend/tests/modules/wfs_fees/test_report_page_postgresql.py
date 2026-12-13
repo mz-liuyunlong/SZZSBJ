@@ -164,23 +164,40 @@ def test_one_press_pulls_everything_and_a_second_press_never_doubles(session):
     storage = next(j for j in jobs if j.report_type == STORAGE)
     assert (storage.period_start, storage.period_end) == (date(2026, 11, 1), date(2026, 11, 30))
 
-    # 当天拉过的跳过：确认框里没有要拉的，再按 = 409，不建运行
-    status = page.sync_status(session, now=T0 + timedelta(hours=2), stores=CODES, env=ENV)
+    # 当天拉过的不重复建报表；但还有未完成任务时再按 = 再建一次手动运行推进它们（终审 P1）
+    later = T0 + timedelta(hours=2)
+    status = page.sync_status(session, now=later, stores=CODES, env=ENV)
     assert status.planned == [] and _counts(status.skipped_today) == {SETTLEMENT: 2, STORAGE: 2}
     assert status.running is False and status.last_run is not None
-    assert status.last_run.status == "succeeded" and status.active_jobs == 4
+    assert status.last_run.status == "succeeded" and status.unfinished == 4
+    again = page.start_pull(
+        session,
+        actor="u-fin",
+        request_id="r",
+        now=later,
+        stores=CODES,
+        env=ENV,
+        dispatch=sent.append,
+    )
+    assert again.started is True and len(sent) == 2
+    assert session.scalars(select(WalmartWfsReportJob)).all().__len__() == 4  # 没有新建报表
+    # 全部完成后再按 = 409，不建运行
+    _run_manual(session, sent[1], later)
+    for job in session.scalars(select(WalmartWfsReportJob)).all():
+        job.status = "imported"
+    session.flush()
     with pytest.raises(WfsFeeError) as nothing:
         page.start_pull(
             session,
             actor="u-fin",
             request_id="r",
-            now=T0 + timedelta(hours=2),
+            now=later,
             stores=CODES,
             env=ENV,
             dispatch=sent.append,
         )
     assert (nothing.value.code, nothing.value.status_code) == ("WFS_REPORT_NOTHING_TO_PULL", 409)
-    assert len(sent) == 1
+    assert len(sent) == 2
 
 
 def test_two_presses_at_once_still_open_one_run(session, monkeypatch):

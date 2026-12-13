@@ -127,7 +127,7 @@ export type ReportType = "SETTLEMENT" | "WFS_STORAGE_FEE" | "REVIEW_ACCELERATOR"
 export type JobStatus = "queued" | "submitted" | "imported" | "empty" | "failed" | "pii_blocked";
 export interface ApiTypeCount { report_type: ReportType; count: number }
 export interface ApiReportSyncStatus {
-  enabled: boolean; stores: string[]; planned: ApiTypeCount[]; skipped_today: ApiTypeCount[]; running: boolean;
+  enabled: boolean; schedule_enabled: boolean; stores: string[]; planned: ApiTypeCount[]; skipped_today: ApiTypeCount[]; unfinished: number; running: boolean;
   last_run: { run_id: string; status: string; trigger_type: string; queued_at: string | null; finished_at: string | null; error_code: string | null; error_message: string | null } | null;
   active_jobs: number; failed_7d: number; not_ready: { store_code: string; error_code: string; since: string }[]; started?: boolean;
 }
@@ -185,7 +185,8 @@ export function pullBlockedReason(status: ApiReportSyncStatus | undefined): stri
   if (!status.enabled) return "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开";
   if (!status.stores.length) return "没有能拉的店（白名单 / 店铺子服务器没配好）";
   if (status.running) return "正在拉取，稍等";
-  if (!status.planned.length) return `现在没有要新拉的报表（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费上个月已拉过或还没到 3 日）`;
+  // 没有新排的、但还有未完成的任务：照样能点，用来推进它们（终审 P1）
+  if (!status.planned.length && !status.unfinished) return `现在没有要新拉的报表，也没有未完成的任务（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费上个月已拉过或还没到 3 日）`;
   return null;
 }
 
@@ -193,7 +194,7 @@ export function pullBlockedReason(status: ApiReportSyncStatus | undefined): stri
 const CODE_TEXT: Record<string, string> = {
   WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
   WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
-  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
+  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表，也没有未完成的任务（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
   WFS_REPORT_DISPATCH_UNAVAILABLE: "任务队列暂时不可用，请稍后再试",
   WFS_FEE_STORE_MISMATCH: "文件里的 Partner ID 和选的店铺不一致",
   WFS_FEE_LINE_NOT_FOUND: "这笔费用不存在，或者它是分摊子行（请调整原行）",

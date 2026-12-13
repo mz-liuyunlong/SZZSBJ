@@ -16,6 +16,7 @@ const JOB_COLOR: Record<JobStatus, string> = { queued: "default", submitted: "pr
 const ORIGIN_TEXT: Record<string, string> = { schedule: "定时", manual: "手动" };
 const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—");
 const countsText = (items: ApiTypeCount[]) => items.map((c) => `${REPORT_TYPE_TEXT[c.report_type] ?? c.report_type} ${c.count} 份`).join("、");
+const SCHEDULE_OFF_TEXT = "任务中心定时没开：点一次只推进一步，报表生成要 7～20 分钟，请隔几分钟再点，直到全部导入。";
 
 export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | undefined; onDone: () => void }) {
   const [open, setOpen] = useState(false);
@@ -48,16 +49,19 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
         onOk={() => void submit()} onCancel={() => setOpen(false)} destroyOnHidden>
         {status && (
           <Space direction="vertical" size={4}>
-            <Typography.Text>
-              将拉取 <b>{status.stores.length}</b> 家店（{status.stores.join("、")}）：{countsText(status.planned)}。
-            </Typography.Text>
+            {status.planned.length > 0 && (
+              <Typography.Text>
+                将拉取 <b>{status.stores.length}</b> 家店（{status.stores.join("、")}）：{countsText(status.planned)}。
+              </Typography.Text>
+            )}
+            {status.unfinished > 0 && <Typography.Text>继续推进 <b>{status.unfinished}</b> 个未完成的任务。</Typography.Text>}
             {status.skipped_today.length > 0 && (
               <Typography.Text type="secondary">今天已排过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
             )}
-            <Typography.Text type="secondary">
-              结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。
-              沃尔玛生成报表要一段时间，系统会接着看，生成好自动导入，不用一直点。
-            </Typography.Text>
+            <Typography.Text type="secondary">结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。</Typography.Text>
+            {status.schedule_enabled
+              ? <Typography.Text type="secondary">点一次，系统自动完成：沃尔玛生成报表要一段时间，系统会接着看，生成好自动导入，不用一直点。</Typography.Text>
+              : <Typography.Text type="warning">{SCHEDULE_OFF_TEXT}</Typography.Text>}
           </Space>
         )}
       </Modal>
@@ -68,6 +72,9 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
 export function PullAlerts({ status, onOpenRecords }: { status: ApiReportSyncStatus | undefined; onOpenRecords: (status?: JobStatus[]) => void }) {
   if (!status) return null;
   const alerts: ReactNode[] = [];
+  if (!status.schedule_enabled && status.unfinished > 0) {
+    alerts.push(<Alert key="schedule" type="info" showIcon className="fin-wfs__checks" message={`还有 ${status.unfinished} 个任务没完成`} description={SCHEDULE_OFF_TEXT} />);
+  }
   if (status.not_ready.length) {
     alerts.push(
       <Alert key="route" type="warning" showIcon className="fin-wfs__checks"
@@ -95,14 +102,17 @@ export function PullAlerts({ status, onOpenRecords }: { status: ApiReportSyncSta
 const STATUS_OPTIONS = (Object.keys(JOB_STATUS_TEXT) as JobStatus[]).map((value) => ({ value, label: JOB_STATUS_TEXT[value] }));
 const TYPE_OPTIONS = (Object.keys(REPORT_TYPE_TEXT) as ReportType[]).map((value) => ({ value, label: REPORT_TYPE_TEXT[value] }));
 
-export function PullRecordsDrawer({ open, initialStatus, onClose }: { open: boolean; initialStatus?: JobStatus[]; onClose: () => void }) {
+export function PullRecordsDrawer({ open, initialStatus, stores = [], onClose }: { open: boolean; initialStatus?: JobStatus[]; stores?: string[]; onClose: () => void }) {
   const [statuses, setStatuses] = useState<JobStatus[]>(initialStatus ?? []);
+  const [storeCodes, setStoreCodes] = useState<string[]>([]);
   const [types, setTypes] = useState<ReportType[]>([]);
   const [page, setPage] = useState({ page: 1, page_size: 20 });
-  const jobs = useReportJobs({ status: statuses.join(",") || undefined, report_type: types.join(",") || undefined, ...page }, open);
+  const jobs = useReportJobs({ store_code: storeCodes.join(",") || undefined, status: statuses.join(",") || undefined, report_type: types.join(",") || undefined, ...page }, open);
   return (
     <Drawer open={open} width={1080} title="拉取记录" onClose={onClose} destroyOnHidden>
       <Space style={{ marginBottom: 12 }}>
+        <Select<string[]> mode="multiple" allowClear placeholder="店铺" aria-label="店铺" style={{ minWidth: 160 }} options={stores.map((code) => ({ value: code, label: code }))} value={storeCodes}
+          onChange={(value) => { setStoreCodes(value); setPage((c) => ({ ...c, page: 1 })); }} />
         <Select<JobStatus[]> mode="multiple" allowClear placeholder="状态" aria-label="状态" style={{ minWidth: 200 }} options={STATUS_OPTIONS} value={statuses}
           onChange={(value) => { setStatuses(value); setPage((c) => ({ ...c, page: 1 })); }} />
         <Select<ReportType[]> mode="multiple" allowClear placeholder="报表类型" aria-label="报表类型" style={{ minWidth: 200 }} options={TYPE_OPTIONS} value={types}
