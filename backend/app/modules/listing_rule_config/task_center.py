@@ -314,7 +314,10 @@ def _execute_evaluation_step(session, *, current, cycle):
             heartbeat_session.commit()
 
     outcome = execute_task_center_cycle(
-        session, cycle=cycle, on_batch=record_batch, recompute=True,
+        session,
+        cycle=cycle,
+        on_batch=record_batch,
+        recompute=True,
         on_heartbeat=renew_recalculation_lease,
     )
     counts = task_center_counts(outcome)

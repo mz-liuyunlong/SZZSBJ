@@ -509,9 +509,8 @@ def evaluate_grade(
     # Calendar windows stay fixed. Valid zero days count; unknown days do not.
     # Historical configurations can carry minima larger than a shortened window.
     # Cap those legacy values to the window instead of making rating impossible.
-    if (
-        len(short) < min(rules.short_days, rules.short_min_valid)
-        or len(valid) < min(rules.medium_days, rules.medium_min_valid)
+    if len(short) < min(rules.short_days, rules.short_min_valid) or len(valid) < min(
+        rules.medium_days, rules.medium_min_valid
     ):
         return GradeDecision(
             None,

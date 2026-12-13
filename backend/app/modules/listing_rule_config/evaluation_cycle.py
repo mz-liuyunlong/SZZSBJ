@@ -569,14 +569,17 @@ def _assert_latest_cutoff(session: Session, cycle) -> None:
 
     from app.modules.listing_rule_config.models import ListingEvaluationRun
 
-    if session.scalar(
-        select(ListingEvaluationRun.id)
-        .where(
-            ListingEvaluationRun.is_canonical.is_(True),
-            ListingEvaluationRun.cutoff_date_la > cycle.cutoff_date_la,
+    if (
+        session.scalar(
+            select(ListingEvaluationRun.id)
+            .where(
+                ListingEvaluationRun.is_canonical.is_(True),
+                ListingEvaluationRun.cutoff_date_la > cycle.cutoff_date_la,
+            )
+            .limit(1)
         )
-        .limit(1)
-    ) is not None:
+        is not None
+    ):
         raise RuntimeError("LISTING_CALCULATION_SUPERSEDED")
 
 
@@ -690,7 +693,13 @@ def _checkpoint_scope(checkpoint, run, cycle):
 
 
 def _replace_daily_result(
-    session: Session, *, run, cycle, load_scope, on_batch=None, on_heartbeat=None,
+    session: Session,
+    *,
+    run,
+    cycle,
+    load_scope,
+    on_batch=None,
+    on_heartbeat=None,
     batch_size: int = BATCH_SIZE,
 ) -> dict:
     """Replace the same LA day's result atomically, retaining stable snapshot IDs.
@@ -756,8 +765,14 @@ def _replace_daily_result(
 
 
 def execute_batched_cycle(
-    session: Session, *, cycle, load_scope, on_batch=None, batch_size: int = BATCH_SIZE,
-    recompute: bool = False, on_heartbeat=None,
+    session: Session,
+    *,
+    cycle,
+    load_scope,
+    on_batch=None,
+    batch_size: int = BATCH_SIZE,
+    recompute: bool = False,
+    on_heartbeat=None,
 ) -> dict:
     """Durable, lease-fenced batches. Only a committed checkpoint can skip work.
 
@@ -779,8 +794,13 @@ def execute_batched_cycle(
             or run.batch_checkpoint.get("scheduled_at") != cycle.scheduled_at.isoformat()
         ):
             return _replace_daily_result(
-                session, run=run, cycle=cycle, load_scope=load_scope,
-                on_batch=on_batch, on_heartbeat=on_heartbeat, batch_size=batch_size,
+                session,
+                run=run,
+                cycle=cycle,
+                load_scope=load_scope,
+                on_batch=on_batch,
+                on_heartbeat=on_heartbeat,
+                batch_size=batch_size,
             )
     if run is None:
         ids, refs = load_scope()
@@ -884,8 +904,12 @@ def execute_task_center_cycle(
         return fixture_scope(rows)
 
     return execute_batched_cycle(
-        session, cycle=cycle, load_scope=load_scope, on_batch=on_batch,
-        recompute=recompute, on_heartbeat=on_heartbeat,
+        session,
+        cycle=cycle,
+        load_scope=load_scope,
+        on_batch=on_batch,
+        recompute=recompute,
+        on_heartbeat=on_heartbeat,
     )
 
 
@@ -920,7 +944,9 @@ def execute_evaluation_cycle(
     if recompute and existing is not None:
         _assert_latest_cutoff(session, cycle)
         return _replace_daily_result(
-            session, run=existing, cycle=cycle,
+            session,
+            run=existing,
+            cycle=cycle,
             load_scope=lambda: (tuple(sorted(listing_ids)), account_refs),
         )
     assert_cycle_slot_available(existing)
@@ -974,7 +1000,13 @@ def _verify_batch_snapshot_coverage(session, *, run_id, listing_ids, failures) -
 
 
 def _execute_evaluation_batch(
-    session: Session, *, run, listing_ids, account_refs, cycle, methods,
+    session: Session,
+    *,
+    run,
+    listing_ids,
+    account_refs,
+    cycle,
+    methods,
     replace_daily: bool = False,
 ) -> dict:
     """One bounded business transaction; no commit inside item savepoints."""

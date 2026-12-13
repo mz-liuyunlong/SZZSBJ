@@ -24,16 +24,19 @@ def upgrade() -> None:
     )
     # Previous China-day uniqueness allowed two records for the same LA cutoff.
     # Preserve their IDs and snapshots; only the latest is the daily result.
-    op.execute(sa.text("""
+    op.execute(
+        sa.text("""
         WITH ranked AS (
             SELECT id, row_number() OVER (
-                PARTITION BY cutoff_date_la ORDER BY created_at DESC, id DESC
+                PARTITION BY cutoff_date_la ORDER BY
+                    (status IN ('succeeded', 'partial')) DESC, created_at DESC, id DESC
             ) AS position
             FROM biz_listing_evaluation_runs
         )
         UPDATE biz_listing_evaluation_runs AS r SET is_canonical=false
         FROM ranked WHERE r.id=ranked.id AND ranked.position>1
-    """))
+    """)
+    )
     op.drop_constraint("uq_listing_evaluation_run_schedule_date", RUNS, type_="unique")
     op.create_index(
         "uq_listing_evaluation_run_canonical_cutoff",
