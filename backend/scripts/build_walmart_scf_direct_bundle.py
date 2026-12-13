@@ -1,4 +1,4 @@
-"""Build a minimal Python 3.10 Tencent SCF ZIP without importing the backend app.
+"""Build isolated Python 3.10 Tencent SCF executor or Token Broker ZIPs.
 
 Usage (under Python 3.10):
     python -m pip install -r backend/scf-direct-readonly-requirements.txt --target /tmp/scf-stage
@@ -51,6 +51,16 @@ MODULES = (
 )
 PACKAGE = pathlib.Path("app/integrations/walmart")
 ENTRYPOINT = "from app.integrations.walmart.scf_runtime import main_handler\n"
+BROKER_MODULES = (
+    "contracts.py",
+    "https_transport.py",
+    "tencent_api.py",
+    "tencent_ssm.py",
+    "token_broker.py",
+)
+BROKER_ENTRYPOINT = (
+    "from app.integrations.walmart.token_broker import scf_token_handler as main_handler\n"
+)
 ZIP_TIMESTAMP = (2020, 1, 1, 0, 0, 0)
 MAX_ZIP_BYTES = 50 * 1024 * 1024
 
@@ -61,7 +71,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--kind", choices=("executor", "token-broker"), default="executor")
     args = parser.parse_args()
+    modules = BROKER_MODULES if args.kind == "token-broker" else MODULES
+    entrypoint = BROKER_ENTRYPOINT if args.kind == "token-broker" else ENTRYPOINT
     repo = pathlib.Path(__file__).resolve().parents[2]
     stage = args.stage.resolve()
     if (
@@ -76,6 +89,10 @@ def main() -> None:
     if not source.is_dir():
         raise SystemExit("SCF_SOURCE_MISSING")
 
+    # Do not let a previous executor build leak business handlers into the broker ZIP.
+    if (stage / "app").exists() or (stage / "index.py").exists():
+        raise SystemExit("SCF_STAGE_MUST_CONTAIN_ONLY_DEPENDENCIES")
+
     # Explicit source allowlist, no backend/__init__ side effects or live secrets.
     manifest = {"runtime": "python3.10", "handler": "index.main_handler", "modules": {}}
     for init in (
@@ -86,13 +103,13 @@ def main() -> None:
         dest = stage / init
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text('"""Dedicated SCF deployment package."""\n', encoding="utf-8")
-    for name in MODULES:
+    for name in modules:
         raw = (source / name).read_bytes()
         compile(raw, str(PACKAGE / name), "exec", dont_inherit=True)
         path = stage / PACKAGE / name
         shutil.copyfile(source / name, path)
         manifest["modules"][name] = hashlib.sha256(raw).hexdigest()
-    (stage / "index.py").write_text(ENTRYPOINT, encoding="utf-8")
+    (stage / "index.py").write_text(entrypoint, encoding="utf-8")
     (stage / "SCF_BUILD_MANIFEST.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -123,7 +140,7 @@ def main() -> None:
     if out.stat().st_size > MAX_ZIP_BYTES:
         out.unlink()
         raise SystemExit("SCF_BUNDLE_SIZE_EXCEEDED")
-    print("SCF_ZIP_OK", out.name, out.stat().st_size, "bytes", len(MODULES), "source modules")
+    print("SCF_ZIP_OK", out.name, out.stat().st_size, "bytes", len(modules), "source modules")
 
 
 if __name__ == "__main__":
