@@ -6,6 +6,7 @@ are exercised. Source completeness and the full worker lease still need review.
 """
 
 import os
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from unittest.mock import patch
@@ -115,7 +116,7 @@ def cycle_for(day):
     )
 
 
-def run_cycle(session, row, cycle):
+def run_cycle(session, row, cycle, *, result=None):
     review = WorkflowReview(
         DecisionEvidence(
             (row.source_account_ref, row.store_id, row.item_id),
@@ -124,7 +125,7 @@ def run_cycle(session, row, cycle):
         ),
         ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
     )
-    result = candidate(row, cycle.cutoff_date_la)
+    result = result if result is not None else candidate(row, cycle.cutoff_date_la)
     with (
         patch(MODULE + ".read_workflow", return_value=review),
         patch.object(
@@ -706,3 +707,59 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
     )
     assert len(batch_times) == 81
     assert max(batch_times) < 300
+
+
+
+def test_same_cutoff_manual_runs_preserve_history(engine):
+    scheduled = cycle_for(date(2026, 1, 19))
+    first = replace(scheduled, manual_task_id=uuid4())
+    second = replace(scheduled, manual_task_id=uuid4())
+    with Session(engine) as session, session.begin():
+        row = seed(session, "manual-rerun")
+        row_id = row.id
+        assert run_cycle(session, row, first)["grade_published"] == 1
+    with Session(engine) as session, session.begin():
+        row = session.get(ListingManagementCurrentMart, row_id)
+        assert (row.lifecycle_status, row.product_grade) == ("滞销期", "E")
+        loss = replace(
+            candidate(row, scheduled.cutoff_date_la),
+            current_stage=row.lifecycle_status,
+            current_grade=row.product_grade,
+            grade_candidate=GradeDecision("D", "publish", "LOW_TURNOVER_LOSS"),
+        )
+        outcome = run_cycle(session, row, scheduled, result=loss)
+        assert outcome["grade_published"] == 1
+        assert outcome["stage_changes"] == 0
+    with Session(engine) as session, session.begin():
+        row = session.get(ListingManagementCurrentMart, row_id)
+        assert (row.lifecycle_status, row.product_grade) == ("滞销期", "D")
+        recovered = replace(
+            candidate(row, scheduled.cutoff_date_la),
+            current_stage=row.lifecycle_status,
+            current_grade=row.product_grade,
+            stage_candidate=StageDecision(
+                "稳定期",
+                "GROWTH_DECLINE_OR_STABLE_FALLBACK",
+                True,
+                Turnover(7, 14, Decimal(7), Decimal(14), Decimal(1), False),
+            ),
+            grade_candidate=GradeDecision("C", "publish", "WEIGHTED_MARGIN"),
+            grade_on_stage="稳定期",
+        )
+        outcome = run_cycle(session, row, second, result=recovered)
+        assert outcome["grade_published"] == 1
+        assert outcome["stage_changes"] == 1
+    with Session(engine) as session:
+        row = session.get(ListingManagementCurrentMart, row_id)
+        assert (row.lifecycle_status, row.product_grade) == ("稳定期", "C")
+        history = session.execute(
+            text("""
+                SELECT previous_stage,new_stage FROM biz_listing_lifecycle_auto_history
+                WHERE listing_id=:id ORDER BY created_at,id
+            """),
+            {"id": row_id},
+        ).all()
+        assert history == [("稳定期", "滞销期"), ("滞销期", "稳定期")]
+        with pytest.raises(RuntimeError, match="ALREADY_COMMITTED"):
+            run_cycle(session, row, second)
+        session.rollback()

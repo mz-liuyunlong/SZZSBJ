@@ -185,3 +185,23 @@ def test_preflight_bulk_uses_verified_snapshot(monkeypatch):
     assert result[0]["grade_publish_candidates"] == 1
     session.add.assert_not_called()
     session.commit.assert_not_called()
+
+
+
+def test_manual_request_before_schedule_uses_current_rule():
+    from uuid import uuid4
+
+    now = datetime(2026, 12, 9, 17, 0, tzinfo=CHINA)
+    session = MagicMock()
+    session.scalar.return_value = SimpleNamespace(
+        version=24,
+        effective_from=datetime(2026, 12, 9, 10, 0, tzinfo=CHINA),
+        config_json=ListingGradeRuleConfig().model_dump(mode="json"),
+    )
+    key = uuid4()
+    cycle = resolve_listing_cycle(session, now=now, manual=True, manual_task_id=key)
+    assert cycle.rule_version == 24
+    assert cycle.schedule_date_cn == date(2026, 12, 9)
+    assert cycle.cutoff_date_la == date(2026, 12, 7)
+    assert cycle.manual_task_id == key
+    assert cycle.scheduled_at == now

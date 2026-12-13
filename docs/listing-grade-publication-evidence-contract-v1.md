@@ -52,3 +52,8 @@ The read-only release inspection uses the same rule version, China schedule cycl
 and LA cutoff as the formal task. Verify real Daily Sales coverage before release.
 No external API calls, extra upstream report dependencies, or changes to finance,
 SP or SEM business code are introduced.
+
+
+## Explicit recalculation correction (2026-12-14)
+
+This section supersedes earlier input and single-slot restrictions: Listing consumes published Daily Sales item facts, not upstream task/anomaly status or cross-store advertising totals as rating gates. Fixed calendar windows count valid zero days, and rating uses configured minimum valid days. Actual invalid rows remain invalid. Sparse zero inference retains the existing verified first-sellable-date policy. Automatic runs retain one slot per China day; manual/retry requests have independent durable identities. Same-cutoff corrections append audit history; newer results and existing workflow idempotency guards remain protected. Migration 0120 preserves previous rows. Production acceptance requires migration, a full manual run and review of pending reasons. No upstream writes are authorized.
