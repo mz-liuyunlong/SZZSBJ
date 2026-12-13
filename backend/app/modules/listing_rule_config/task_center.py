@@ -410,10 +410,19 @@ def execute_listing(service, run):
                         raise RuntimeError("LISTING_TASK_LEASE_LOST")
                     now = datetime.now(UTC)
                     today = now.astimezone(CHINA).date()
-                    # Do not treat a queued yesterday's scheduled run as today's execution.
-                    if current.queued_at.astimezone(CHINA).date() != today:
-                        raise RuntimeError("LISTING_TASK_EXPIRED_DAY")
-                    cycle = resolve_listing_cycle(session, now=now, scheduled=trigger == "schedule")
+                    # Scheduled runs own one calendar slot. Each explicit manual/retry
+                    # request has its own key; redelivery keeps the original request instant.
+                    if trigger == "schedule":
+                        if current.queued_at.astimezone(CHINA).date() != today:
+                            raise RuntimeError("LISTING_TASK_EXPIRED_DAY")
+                        cycle = resolve_listing_cycle(session, now=now, scheduled=True)
+                    else:
+                        cycle = resolve_listing_cycle(
+                            session,
+                            now=current.queued_at,
+                            manual=True,
+                            manual_task_id=current.id,
+                        )
                     _execute_evaluation_step(session, current=current, cycle=cycle)
             finally:
                 for key in reversed(held):

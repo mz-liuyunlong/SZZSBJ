@@ -177,6 +177,8 @@ def review_payload(
                             "DEFAULT_STARTUP_FALLBACK",
                             "SKU_OPERATING_STARTUP_INHERITED",
                             "STALE_PRECOMMERCIAL_STAGE_REEVALUATED",
+                            "UPSTREAM_SALES_SYNC_WARNING:",
+                            "UPSTREAM_FINANCE_SYNC_WARNING:",
                         )
                     )
                 ),
@@ -531,7 +533,7 @@ def item_failure(session: Session, exc: Exception, *, listing_id: UUID, phase: s
 
 
 def assert_cycle_slot_available(existing) -> None:
-    """Retry only after rollback left no row; never overwrite a committed date."""
+    """Never overwrite a committed automatic slot or an already used request."""
     if existing is None:
         return
     if existing.status in {"succeeded", "partial"}:
@@ -551,11 +553,41 @@ def _lock_cycle_slot(session: Session, cycle):
     for key in LOCK_IDS:
         if not session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
             raise RuntimeError("LISTING_CALCULATION_ALREADY_RUNNING")
-    return session.scalar(
-        select(ListingEvaluationRun)
-        .where(ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn)
-        .with_for_update()
+    manual_task_id = getattr(cycle, "manual_task_id", None)
+    scope = (
+        ListingEvaluationRun.manual_task_id == manual_task_id
+        if manual_task_id is not None
+        else (
+            (ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn)
+            & ListingEvaluationRun.manual_task_id.is_(None)
+        )
     )
+    return session.scalar(select(ListingEvaluationRun).where(scope).with_for_update())
+
+
+def _assert_cycle_not_superseded(session: Session, cycle, run) -> None:
+    """A stale retry must not replay workflows over a newer calculation."""
+    from sqlalchemy import and_, or_, select
+
+    from app.modules.listing_rule_config.models import ListingEvaluationRun as R
+
+    newer = [
+        R.cutoff_date_la > cycle.cutoff_date_la,
+        and_(R.cutoff_date_la == cycle.cutoff_date_la, R.rule_version > cycle.rule_version),
+    ]
+    if run is not None:
+        newer.append(
+            and_(
+                R.cutoff_date_la == cycle.cutoff_date_la,
+                R.id != run.id,
+                or_(
+                    R.created_at > run.created_at,
+                    and_(R.created_at == run.created_at, R.id > run.id),
+                ),
+            )
+        )
+    if session.scalar(select(R.id).where(or_(*newer)).limit(1)) is not None:
+        raise RuntimeError("LISTING_CALCULATION_SUPERSEDED")
 
 
 def _new_run(session: Session, cycle, listing_ids):
@@ -564,6 +596,7 @@ def _new_run(session: Session, cycle, listing_ids):
     run = ListingEvaluationRun(
         id=uuid4(),
         schedule_date_cn=cycle.schedule_date_cn,
+        manual_task_id=getattr(cycle, "manual_task_id", None),
         cutoff_date_la=cycle.cutoff_date_la,
         rule_version=cycle.rule_version,
         status="running",
@@ -681,6 +714,7 @@ def execute_batched_cycle(
         raise RuntimeError("LISTING_BATCH_EXECUTION_INVALID")
     _require_session_locks(session)
     run = _lock_cycle_slot(session, cycle)
+    _assert_cycle_not_superseded(session, cycle, run)
     if run is None:
         ids, refs = load_scope()
         run = _new_run(session, cycle, ids)

@@ -208,7 +208,11 @@ class ListingEvaluationPreviewService:
                 ListingEvaluationSnapshot.published.is_(True),
                 ListingEvaluationSnapshot.publication_status.in_(("published", "v3_applied")),
             )
-            .order_by(ListingEvaluationSnapshot.cutoff_date_la.desc())
+            .order_by(
+                ListingEvaluationSnapshot.cutoff_date_la.desc(),
+                ListingEvaluationSnapshot.created_at.desc(),
+                ListingEvaluationSnapshot.id.desc(),
+            )
             .limit(1)
         )
         if snap is None or snap.grade_candidate != listing.product_grade:
@@ -284,7 +288,7 @@ class ListingEvaluationPreviewService:
         )
         from app.modules.listing_rule_config.evaluation_publication import build_plan
 
-        cycle = resolve_listing_cycle(self.session, now=datetime.now(UTC), scheduled=False)
+        cycle = resolve_listing_cycle(self.session, now=datetime.now(UTC), manual=True)
         # The UI's latest business day must use exactly the same rule as task center.
         # Historical explicit requests retain the recorded run's version, not a
         # newly edited rule; if no such run exists they use the effective rule at
@@ -297,7 +301,7 @@ class ListingEvaluationPreviewService:
             run = self.session.scalar(
                 select(ListingEvaluationRun)
                 .where(ListingEvaluationRun.cutoff_date_la == cutoff)
-                .order_by(ListingEvaluationRun.schedule_date_cn.desc())
+                .order_by(ListingEvaluationRun.created_at.desc(), ListingEvaluationRun.id.desc())
                 .limit(1)
             )
             if run is not None:

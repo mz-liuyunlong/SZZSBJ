@@ -170,16 +170,23 @@ def _manual_override_exists(session: Session, listing: ListingManagementCurrentM
 
 
 def _history_event(
-    session: Session, listing: ListingManagementCurrentMart, *, stage: str, cutoff: date
+    session: Session,
+    listing: ListingManagementCurrentMart,
+    *,
+    stage: str,
+    cutoff: date,
+    before=None,
 ):
     return (
         session.execute(
             text("""
-        SELECT previous_stage, reason, cutoff_date_la
+        SELECT id, previous_stage, reason, cutoff_date_la, created_at
         FROM public.biz_listing_lifecycle_auto_history
         WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
           AND new_stage=:stage AND cutoff_date_la<=:cutoff
-        ORDER BY cutoff_date_la DESC
+          AND (CAST(:before_at AS timestamptz) IS NULL OR cutoff_date_la<:cutoff
+               OR (created_at,id)<(CAST(:before_at AS timestamptz),CAST(:before_id AS uuid)))
+        ORDER BY cutoff_date_la DESC, created_at DESC, id DESC
         LIMIT 1
     """),
             {
@@ -188,6 +195,8 @@ def _history_event(
                 "item": listing.item_id,
                 "stage": stage,
                 "cutoff": cutoff,
+                "before_at": before[0] if before is not None else None,
+                "before_id": before[1] if before is not None else None,
             },
         )
         .mappings()
@@ -218,7 +227,8 @@ def _stockout_history(
             session,
             listing,
             stage=target,
-            cutoff=row["cutoff_date_la"] - timedelta(days=1),
+            cutoff=row["cutoff_date_la"],
+            before=(row["created_at"], row["id"]),
         )
         if row is None:
             return previous, (), None

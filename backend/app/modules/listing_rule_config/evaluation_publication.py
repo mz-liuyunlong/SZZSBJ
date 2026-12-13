@@ -200,7 +200,7 @@ class ListingEvaluationPublicationService:
 
     The same V3 evaluator is called twice, diagnostic then publication. The
     latter locks the snapshot and Listing, rechecks the exact evidence, and
-    rejects equal/newer official publications. No production registration.
+    rejects stale official publications while permitting fresh same-cutoff runs.
     """
 
     def __init__(self, session: Session, *, window_totals=None) -> None:
@@ -451,7 +451,7 @@ class ListingEvaluationPublicationService:
     ) -> PublicationPlan:
         """Lock/re-read/recheck and update current fields plus immutable evidence."""
         assert_evaluation_write_target(self.session)
-        from sqlalchemy import select, text
+        from sqlalchemy import and_, or_, select, text
 
         from app.modules.data_pages.models import ListingManagementCurrentMart
         from app.modules.listing_rule_config.models import (
@@ -498,17 +498,33 @@ class ListingEvaluationPublicationService:
         if (
             s.scalar(
                 select(ListingEvaluationSnapshot.id)
+                .join(
+                    ListingEvaluationRun,
+                    ListingEvaluationRun.id == ListingEvaluationSnapshot.run_id,
+                )
                 .where(
                     ListingEvaluationSnapshot.listing_id == listing.id,
                     ListingEvaluationSnapshot.id != snapshot_id,
                     ListingEvaluationSnapshot.published.is_(True),
-                    ListingEvaluationSnapshot.cutoff_date_la >= snap.cutoff_date_la,
+                    or_(
+                        ListingEvaluationSnapshot.cutoff_date_la > snap.cutoff_date_la,
+                        and_(
+                            ListingEvaluationSnapshot.cutoff_date_la == snap.cutoff_date_la,
+                            or_(
+                                ListingEvaluationRun.created_at > run.created_at,
+                                and_(
+                                    ListingEvaluationRun.created_at == run.created_at,
+                                    ListingEvaluationRun.id > run.id,
+                                ),
+                            ),
+                        ),
+                    ),
                 )
                 .limit(1)
             )
             is not None
         ):
-            raise ValueError("V3_EQUAL_OR_NEWER_GRADE_EXISTS")
+            raise ValueError("V3_NEWER_GRADE_EXISTS")
         result = self._read(listing, run, verified_startup_start, account_refs=account_refs)
         _check_run(run, result)
         marker = DIGEST_PREFIX + evidence_digest(result, identity=_identity(listing))
@@ -519,22 +535,24 @@ class ListingEvaluationPublicationService:
             plan.grade if plan.grade_action == "publish" else None
         ):
             raise ValueError("V3_PLAN_CHANGED")
-        # An equal/newer lifecycle event is independently authoritative, even
-        # if no grade was published. Locking the Listing serializes writers.
+        # A newer lifecycle event remains authoritative. An earlier event on
+        # the same business date does not veto a fresh grade or stage correction.
         if s.scalar(
             text("""
             SELECT EXISTS (SELECT 1 FROM biz_listing_lifecycle_auto_history
              WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
-               AND cutoff_date_la>=:cutoff)
+               AND (cutoff_date_la>:cutoff OR
+                    (cutoff_date_la=:cutoff AND created_at>:run_created)))
         """),
             {
                 "account": listing.source_account_ref,
                 "store": listing.store_id,
                 "item": listing.item_id,
                 "cutoff": snap.cutoff_date_la,
+                "run_created": run.created_at,
             },
         ):
-            raise ValueError("V3_EQUAL_OR_NEWER_LIFECYCLE_EXISTS")
+            raise ValueError("V3_NEWER_LIFECYCLE_EXISTS")
         if plan.change_stage:
             from app.modules.listing_rule_config.lifecycle_history import repair_cause_labels
 
@@ -555,9 +573,9 @@ class ListingEvaluationPublicationService:
                 INSERT INTO biz_listing_lifecycle_auto_history
                 (id,source_account_ref,store_id,item_id,listing_id,msku,cutoff_date_la,
                  previous_stage,new_stage,reason,valid_stock_days_30,consecutive_low_stock_days,
-                 first_positive_date_la,rule_version,created_at)
+                 first_positive_date_la,rule_version,created_at,evaluation_run_id)
                 VALUES (:id,:account,:store,:item,:listing,:msku,:cutoff,:previous,:new,:reason,
-                        :valid30,:streak,:first_positive,:version,:created)
+                        :valid30,:streak,:first_positive,:version,:created,:evaluation_run_id)
             """),
                 {
                     "id": uuid4(),
@@ -575,6 +593,7 @@ class ListingEvaluationPublicationService:
                     "first_positive": result.first_positive_date,
                     "version": snap.rule_version,
                     "created": datetime.now(UTC),
+                    "evaluation_run_id": run.id,
                 },
             )
             listing.lifecycle_status = plan.stage

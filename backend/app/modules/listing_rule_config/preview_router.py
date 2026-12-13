@@ -64,7 +64,7 @@ def get_evaluation_preview(
             status_code=503,
             message="真实数据试算尚未授权启用",
         )
-    latest = resolve_listing_cycle(session, now=datetime.now(UTC), scheduled=False).cutoff_date_la
+    latest = resolve_listing_cycle(session, now=datetime.now(UTC), manual=True).cutoff_date_la
     cutoff = cutoff_la or latest
     if cutoff > latest or cutoff < latest - timedelta(days=45):
         raise ApiError(
@@ -115,7 +115,7 @@ def get_evaluation_preview_batch(
             status_code=503,
             message="真实数据试算尚未授权启用",
         )
-    latest = resolve_listing_cycle(session, now=datetime.now(UTC), scheduled=False).cutoff_date_la
+    latest = resolve_listing_cycle(session, now=datetime.now(UTC), manual=True).cutoff_date_la
     cutoff = payload.cutoff_la or latest
     if cutoff > latest or cutoff < latest - timedelta(days=45):
         raise ApiError(
@@ -398,7 +398,7 @@ def get_evaluation_candidate_preview(
             code="LISTING_V3_PREVIEW_DISABLED", status_code=503, message="V3本地只读试算尚未启用"
         )
     try:
-        cycle = resolve_listing_cycle(session, now=datetime.now(UTC), scheduled=False)
+        cycle = resolve_listing_cycle(session, now=datetime.now(UTC), manual=True)
     except RuntimeError as exc:
         raise ApiError(
             code="LISTING_V3_CYCLE_UNAVAILABLE", status_code=503, message="当前规则计算周期尚未就绪"
