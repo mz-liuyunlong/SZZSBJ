@@ -47,9 +47,7 @@ def test_single_store_plan_is_disabled_and_review_only(config):
     }
 
 
-@pytest.mark.parametrize(
-    "field", ["execution_role", "private_proxy", "expected_egress_ipv4"]
-)
+@pytest.mark.parametrize("field", ["execution_role", "private_proxy", "expected_egress_ipv4"])
 def test_store_isolation_checks_even_unselected_store(config, field):
     config["HK2613"][field] = config["HK2612"][field]
     with pytest.raises(PlanRejected, match="STORE_ISOLATION_CONFLICT"):

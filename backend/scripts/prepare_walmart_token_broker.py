@@ -13,12 +13,9 @@ from urllib.parse import urlsplit
 STORE = re.compile(r"^(?:HK|CN)[0-9]{4}$")
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 PRIVATE_NETWORKS = tuple(
-    ipaddress.ip_network(value)
-    for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-REQUIRED = frozenset(
-    {"execution_role", "secret_version", "private_proxy", "expected_egress_ipv4"}
-)
+REQUIRED = frozenset({"execution_role", "secret_version", "private_proxy", "expected_egress_ipv4"})
 
 
 class PlanRejected(ValueError):
