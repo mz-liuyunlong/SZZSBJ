@@ -414,9 +414,7 @@ class WalmartSemSyncHandler:
                 run, day.isoformat(), "mart", {"day": day.isoformat(), "step": "mart"}
             )
             try:
-                rows = refresh_official_sem_day(
-                    self.session, data_account, day, self._beat
-                )
+                rows = refresh_official_sem_day(self.session, data_account, day, self._beat)
                 self._beat()
                 self.session.commit()
             except _LeaseLost:

@@ -890,9 +890,7 @@ def test_report_download_refreshes_primary_mart_for_sem_task_scope(
     clock = Clock(datetime(2026, 12, 12, 2, tzinfo=UTC))
     published: list[tuple[str, date]] = []
 
-    def publish(
-        db: Session, account: str, report_day: date, heartbeat: Callable[[], None]
-    ) -> int:
+    def publish(db: Session, account: str, report_day: date, heartbeat: Callable[[], None]) -> int:
         assert db is session
         published.append((account, report_day))
         heartbeat()
