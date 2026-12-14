@@ -61,7 +61,6 @@ SEM 页面开放给角色时，这两个键和 `page:ads:sem:view` 一起登记�
 - 指标：展示、点击、花费、销售额按合计；点击率 = 点击 / 展示，ROAS = 销售额 / 花费，分母为 0 时为空。
 - 商品信息照 Listing 管理：按「店铺 + 商品 ID」对 Listing 管理当前数据，取 MSKU、本地 SKU、品名（Listing 本地品名）、
   负责人（产品管理负责人，没有再用 Listing 负责人，和 Listing 管理页面显示的一样，是现在的负责人）。
-  同一店同一商品 ID 有几条 Listing 时，优先 MSKU 和报表 SKU 相同的那条。
   对不上时 `matched = false`，`msku` 用报表自带的 SKU，`local_sku`、`product_name`、`owner` 为空，页面写「未匹配」。
 - 排序：时间倒序 → 店铺 → 花费从高到低 → 活动 → 商品。
 - 报表晚约 2 天，最近两天可能是空的。

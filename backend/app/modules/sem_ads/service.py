@@ -23,7 +23,6 @@ SEM 广告活动（一行 = 时间 × 店铺 × 广告活动 × 一个商品 ID�
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -36,7 +35,6 @@ from app.modules.data_pages.models import ListingManagementCurrentMart
 from app.modules.data_pages.store_names import store_names
 from app.modules.fx_rates.reader import load_usd_cny_rates, month_key
 from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
-from app.modules.settlement_profit.order_review.recalc_scope import norm_msku
 from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine
 
@@ -443,36 +441,30 @@ class _ListingInfo:
 
 
 def _listing_info(
-    session: Session, keys: set[tuple[str, str]], report_skus: dict[tuple[str, str], str | None]
+    session: Session, keys: set[tuple[str, str]]
 ) -> dict[tuple[str, str], _ListingInfo]:
-    """按（店铺, 商品 ID）取 Listing 管理当前数据：MSKU、本地 SKU、品名（Listing 的本地品名）、
-    负责人（产品管理负责人，没有再用 Listing 负责人，同 Listing 管理页面）。
-    同一店同一商品 ID 有几条 Listing 时，优先 MSKU 和报表 SKU 相同的那条，其次按 MSKU 取第一条。"""
+    """按（店铺, 商品 ID）取 Listing 管理当前数据（这张表同账号同店同商品 ID 只有一行）：
+    MSKU、本地 SKU、品名（Listing 的本地品名）、负责人（产品管理负责人，没有再用 Listing 负责人，
+    同 Listing 管理页面）。"""
     if not keys:
         return {}
     listing = ListingManagementCurrentMart
-    candidates: dict[tuple[str, str], list[Any]] = defaultdict(list)
-    for row in session.execute(
-        select(
-            listing.store_id,
-            listing.item_id,
-            listing.msku,
-            listing.local_sku,
-            listing.local_name,
-            listing.owner_ref,
-        )
-        .where(
-            listing.source_account_ref == SOURCE_REF,
-            tuple_(listing.store_id, listing.item_id).in_(sorted(keys)),
-        )
-        .order_by(listing.store_id, listing.item_id, listing.msku)
-    ).all():
-        candidates[(row.store_id, row.item_id)].append(row)
-    chosen: dict[tuple[str, str], Any] = {}
-    for key, options in candidates.items():
-        wanted = norm_msku(report_skus.get(key))
-        exact = [o for o in options if wanted is not None and norm_msku(o.msku) == wanted]
-        chosen[key] = (exact or options)[0]
+    chosen: dict[tuple[str, str], Any] = {
+        (row.store_id, row.item_id): row
+        for row in session.execute(
+            select(
+                listing.store_id,
+                listing.item_id,
+                listing.msku,
+                listing.local_sku,
+                listing.local_name,
+                listing.owner_ref,
+            ).where(
+                listing.source_account_ref == SOURCE_REF,
+                tuple_(listing.store_id, listing.item_id).in_(sorted(keys)),
+            )
+        ).all()
+    }
     owners = _product_owners(
         session, sorted({(r.local_sku or "").strip() for r in chosen.values()} - {""})
     )
@@ -498,8 +490,7 @@ def attach_details(session: Session, rows: list[CampaignItemRow]) -> None:
     if not rows:
         return
     keys = {(r.store_id, r.item_id) for r in rows}
-    report_skus = {(r.store_id, r.item_id): r.report_sku for r in rows}
-    infos = _listing_info(session, keys, report_skus)
+    infos = _listing_info(session, keys)
     names = store_names(session, {r.store_id for r in rows})
     for row in rows:
         row.store_name = names.get(row.store_id)

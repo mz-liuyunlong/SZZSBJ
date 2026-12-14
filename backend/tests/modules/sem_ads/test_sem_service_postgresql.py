@@ -335,35 +335,6 @@ def test_rows_take_listing_fields_by_store_and_item_id(
     assert page(session, page=2, page_size=2).rows[0].owner == "info-owner"
 
 
-def test_same_item_two_listings_prefers_report_sku(session: Session) -> None:
-    seed_campaigns(session)
-    session.add(
-        ListingManagementCurrentMart(
-            source_account_ref=ACCOUNT,
-            store_id=STORE_A,
-            item_id="90000002",
-            msku="aaa-other",
-            local_sku="LOC-OTHER",
-            tags_json=[],
-            calculated_at=NOW,
-        )
-    )
-    session.add(
-        ListingManagementCurrentMart(
-            source_account_ref=ACCOUNT,
-            store_id=STORE_A,
-            item_id="90000002",
-            msku="SYN-SKU-2 ",
-            local_sku="LOC-SYN-2",
-            tags_json=[],
-            calculated_at=NOW,
-        )
-    )
-    session.flush()
-    row = page(session, page=2, page_size=2).rows[1]
-    assert (row.item_id, row.matched, row.local_sku) == ("90000002", True, "LOC-SYN-2")
-
-
 def test_campaign_filters(session: Session) -> None:
     seed_campaigns(session)
     by_owner = page(session, owner="listing-own")
