@@ -1,0 +1,135 @@
+/* 销售 → 评价加速器：版式照仓库页面（WfsFeeAlertPage.css）——一行页头、工具栏卡片、统计条、表格 */
+.page-shell:has(> .page-shell__content .review-acc) > .page-shell__header > .page-shell__heading {
+  display: none;
+}
+
+.review-acc {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-acc__page-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid #e5eaf3;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.review-acc__page-header > div:first-child {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.review-acc__page-header h3.ant-typography {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.review-acc__page-header .ant-typography:not(h3) {
+  margin: 0;
+  color: #667085;
+}
+
+.review-acc__toolbar-card {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.review-acc__toolbar-card .ant-card-body {
+  padding: 10px;
+}
+
+.review-acc__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.review-acc__toolbar-spacer {
+  flex: 1 1 auto;
+}
+
+.review-acc__search {
+  width: 200px;
+}
+
+.review-acc__icon-button {
+  color: #475467;
+}
+
+.review-acc__summary {
+  min-height: 100px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(160px, 1fr));
+  border: 1px solid #e5eaf3;
+  border-radius: 12px;
+  background: #fff;
+  overflow-x: auto;
+}
+
+.review-acc__summary-card {
+  border: 0;
+  border-right: 1px solid #eef2f7;
+  border-radius: 0;
+  background: linear-gradient(180deg, #fff, #fbfdff);
+}
+
+.review-acc__summary-card .ant-card-body {
+  min-height: 98px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+}
+
+.review-acc__summary-card .ant-card-body > span:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.review-acc__summary-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.review-acc__summary-card--blue .review-acc__summary-icon { color: #1677ff; background: #e6f4ff; }
+.review-acc__summary-card--green .review-acc__summary-icon { color: #16a34a; background: #ecfdf3; }
+.review-acc__summary-card--purple .review-acc__summary-icon { color: #7c3aed; background: #f4f0ff; }
+.review-acc__summary-card--orange .review-acc__summary-icon { color: #d46b08; background: #fff7e6; }
+
+.review-acc__summary-label {
+  color: #667085;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.review-acc__summary strong {
+  color: #1f2a44;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.review-acc__summary small {
+  color: #98a2b3;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.review-acc__sub {
+  font-size: 12px;
+}

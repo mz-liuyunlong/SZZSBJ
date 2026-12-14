@@ -88,7 +88,7 @@ export interface RolePermissionCatalog {
 }
 
 /** 只给超管（*）的页面权限点：不出现在角色管理里，不分配给任何角色（资金 汇率；广告 → SEM，Rocky 2026-12-01）。 */
-export const SUPER_ADMIN_ONLY_PAGE_KEYS: ReadonlySet<string> = new Set(["page:finance:fx-rates:view", "page:ads:sem:view"]);
+export const SUPER_ADMIN_ONLY_PAGE_KEYS: ReadonlySet<string> = new Set(["page:finance:fx-rates:view", "page:ads:sem:view", "page:sales:review-accelerator:view"]);
 
 export const emptyRolePermissionCatalog: RolePermissionCatalog = {
   pagePermissionGroups: [],
