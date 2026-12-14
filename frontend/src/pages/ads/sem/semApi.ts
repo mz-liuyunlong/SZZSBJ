@@ -5,10 +5,13 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import dayjs from "dayjs";
-import { backendRequest, BackendRequestError } from "@/api/backendApi";
+import { backendDownload, backendRequest, BackendRequestError } from "@/api/backendApi";
 
 const BASE = "/api/ads/sem";
 export const SEM_ROOT_KEY = ["ads-sem"] as const;
+/** 导出权限：每页单独一个（Rocky 2026-12-14）；现在 SEM 页面只有超管能看，所以实际也只有超管能导 */
+export const SEM_CAMPAIGNS_EXPORT = "action:ads:sem-campaigns:export";
+export const SEM_BILLING_EXPORT = "action:ads:sem-billing:export";
 
 export type Granularity = "day" | "week" | "month" | "year";
 export type Currency = "USD" | "CNY";
@@ -41,10 +44,14 @@ export interface ApiBillingList {
   rows: ApiBillingRow[]; totals: ApiBillingRow | null; fx_missing_months: string[];
 }
 export interface ApiMetrics { impressions: number; clicks: number; ctr: string | null; ad_spend: string | null; sales: string | null; roas: string | null }
-export interface ApiCampaignItem { item_id: string; sku: string | null; local_sku: string | null; product_name: string | null; owner: string | null; metrics: ApiMetrics }
+/**
+ * 一行 = 时间 × 店铺 × 广告活动 × 一个商品 ID（Rocky 2026-12-14）。商品信息按「店铺 + 商品 ID」取自 Listing 管理；
+ * matched = false：Listing 里对不上，msku 是报表自带的 SKU，品名、负责人显示「未匹配」。
+ */
 export interface ApiCampaignRow {
   period: string; store_id: string; store_name: string | null; campaign_id: string; campaign_name: string | null;
-  metrics: ApiMetrics; items: ApiCampaignItem[];
+  item_id: string; matched: boolean; msku: string | null; local_sku: string | null; product_name: string | null; owner: string | null;
+  metrics: ApiMetrics;
 }
 export interface ApiCampaignList {
   granularity: Granularity; currency: Currency; start: string; end: string; page: number; page_size: number;
@@ -62,8 +69,8 @@ export const defaultBaseFilter = (today = dayjs()): SemBaseFilter => ({
   storeIds: [],
 });
 
-/** 查询串：空值不传；店铺可重复（store_id=a&store_id=b）。 */
-export function semQuery(filter: SemBaseFilter | SemCampaignFilter): string {
+/** 查询串：空值不传；店铺可重复（store_id=a&store_id=b）。导出（paged = false）不带分页。 */
+export function semQuery(filter: SemBaseFilter | SemCampaignFilter, paged = true): string {
   const search = new URLSearchParams();
   search.set("granularity", filter.granularity);
   search.set("start", filter.start);
@@ -74,8 +81,10 @@ export function semQuery(filter: SemBaseFilter | SemCampaignFilter): string {
     if (filter.campaign?.trim()) search.set("campaign", filter.campaign.trim());
     if (filter.skuOrItem?.trim()) search.set("sku_or_item", filter.skuOrItem.trim());
     if (filter.owner?.trim()) search.set("owner", filter.owner.trim());
-    search.set("page", String(filter.page));
-    search.set("page_size", String(filter.pageSize));
+    if (paged) {
+      search.set("page", String(filter.page));
+      search.set("page_size", String(filter.pageSize));
+    }
   }
   return `?${search.toString()}`;
 }
@@ -101,6 +110,12 @@ export function useSemCampaigns(filter: SemCampaignFilter) {
     retry: false,
   });
 }
+
+/** 导出 Excel：同页面筛选、全部行（后端最多 5 万行）；文件名后端给 */
+export const exportSemCampaigns = (filter: SemCampaignFilter) =>
+  backendDownload(`${BASE}/campaigns/export${semQuery(filter, false)}`, "SEM广告活动.xlsx");
+export const exportSemBilling = (filter: SemBaseFilter) =>
+  backendDownload(`${BASE}/billing/export${semQuery(filter, false)}`, "SEM账单.xlsx");
 
 /** 店铺下拉：有 SEM 数据的店（后端从店铺维表取名），不随日期区间变；维表没有的店显示店铺 ID */
 export function useSemStores() {
