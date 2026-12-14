@@ -12,7 +12,7 @@ from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import ContractRegistry, PreparedRequest
 from app.integrations.walmart.planner import STORE_ROUTES, WalmartPlanError
-from app.integrations.walmart.scf_bridge import ProtectedScfBridge
+from app.integrations.walmart.scf_bridge import OwnerApproval, ProtectedScfBridge
 from app.integrations.walmart.tencent_api import TencentApiClient
 from app.integrations.walmart.tencent_scf import TencentScfInvoker
 
@@ -26,6 +26,7 @@ class RoutedScfGateway:
         function_qualifier: str = "stable",
         bridge_version: int = 1,
         signer: ContractSigner | None = None,
+        owner_approval: OwnerApproval | None = None,
     ) -> None:
         if not function_by_store or any(store not in STORE_ROUTES for store in function_by_store):
             raise WalmartPlanError("WALMART_ROUTE_CONFIG_INVALID")
@@ -41,6 +42,7 @@ class RoutedScfGateway:
                 version=bridge_version,
                 signer=signer,
                 function_name=name,
+                owner_approval=owner_approval,
             )
             for store, name in function_by_store.items()
         }
@@ -68,6 +70,8 @@ class RoutedScfGateway:
             provider_error=reply.provider_error,
             content_type=reply.content_type,
             pdf=reply.pdf,
+            zip_bytes=reply.zip_bytes,
+            report_request_id=reply.report_request_id,
         )
 
 
@@ -80,6 +84,7 @@ def create_scoped_client(
     function_qualifier: str = "stable",
     bridge_version: int = 1,
     signer: ContractSigner | None = None,
+    owner_approval: OwnerApproval | None = None,
 ) -> WalmartClient:
     """Caller must pass an independently verified trusted principal store scope."""
     gateway = RoutedScfGateway(
@@ -88,6 +93,7 @@ def create_scoped_client(
         function_qualifier=function_qualifier,
         bridge_version=bridge_version,
         signer=signer,
+        owner_approval=owner_approval,
     )
     return WalmartClient(
         registry,

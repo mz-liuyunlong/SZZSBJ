@@ -1,11 +1,12 @@
 """Additional US Marketplace read operations from the official reference.
 
-Only GET operations are included. Report creation, feed submission, pricing,
-inventory updates, orders acknowledgement/shipping, refunds and Connect ads
-are deliberately excluded from this read-only catalog.
+Read operations and separately registered protected-only write contracts.
+New writes require independent owner approval and are never enabled by default.
 """
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 from app.integrations.walmart.contracts import ContractError, ContractRegistry, Field, Operation
 
@@ -24,8 +25,24 @@ _OPERATIONS = (
         key="inventories_list",
         method="GET",
         path="/v3/inventories",
-        fields=(Field("nextCursor", "query"),),
+        fields=(
+            Field("nextCursor", "query"),
+            Field(
+                "limit",
+                "query",
+                kind="integer",
+                maximum=50,
+                schema={"type": "integer", "minimum": 1, "maximum": 50},
+            ),
+        ),
         source="https://developer.walmart.com/us-marketplace/reference/getmultinodeinventoryforallskuandallshipnodes",
+    ),
+    Operation(
+        key="inventory_by_sku_nodes",
+        method="GET",
+        path="/v3/inventories/{sku}",
+        fields=(Field("sku", "path", required=True), Field("shipNode", "query")),
+        source="https://developer.walmart.com/us-marketplace/reference/getmultinodeinventoryforskuandallshipnodes",
     ),
     Operation(
         key="partner_profile_get",
@@ -106,4 +123,115 @@ def operations_read_registry(*, approved_keys: frozenset[str] = frozenset()) -> 
             )
             for op in _OPERATIONS
         )
+    )
+
+
+# Deliberately narrow subsets of the official JSON contracts. No feed upload,
+# notification destination/authentication changes, or promotion bulk replacement.
+_SKU = {"type": "string", "minLength": 1, "maxLength": 100}
+_QUANTITY = {
+    "type": "object",
+    "properties": {
+        "unit": {"type": "string", "enum": ["EACH"]},
+        "amount": {"type": "integer", "minimum": 0, "maximum": 1000000},
+    },
+    "required": ["unit", "amount"],
+    "additionalProperties": False,
+}
+_PRICE = {
+    "type": "object",
+    "properties": {
+        "currency": {"type": "string", "enum": ["USD"]},
+        "amount": {"type": "number", "minimum": 0.01, "maximum": 1000000},
+    },
+    "required": ["currency", "amount"],
+    "additionalProperties": False,
+}
+_PROTECTED_WRITES = (
+    Operation(
+        key="inventory_update_single",
+        method="PUT",
+        path="/v3/inventory",
+        fields=(Field("sku", "query", required=True, schema=_SKU), Field("shipNode", "query")),
+        has_body=True,
+        body_required=True,
+        mutating=True,
+        request_schema={
+            "type": "object",
+            "properties": {"sku": _SKU, "quantity": _QUANTITY},
+            "required": ["sku", "quantity"],
+            "additionalProperties": False,
+        },
+        source="https://developer.walmart.com/us-marketplace/reference/updateinventoryforanitem",
+    ),
+    Operation(
+        key="price_update_single",
+        method="PUT",
+        path="/v3/price",
+        fields=(),
+        has_body=True,
+        body_required=True,
+        mutating=True,
+        request_schema={
+            "type": "object",
+            "properties": {
+                "sku": _SKU,
+                "pricing": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "currentPriceType": {
+                                "type": "string",
+                                "enum": ["REDUCED", "CLEARANCE"],
+                            },
+                            "currentPrice": _PRICE,
+                        },
+                        "required": ["currentPriceType", "currentPrice"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["sku", "pricing"],
+            "additionalProperties": False,
+        },
+        source="https://developer.walmart.com/global-marketplace/docs/update-pricing-for-a-single-item-us-only",
+    ),
+    Operation(
+        key="item_retire",
+        method="DELETE",
+        path="/v3/items/{sku}",
+        fields=(Field("sku", "path", required=True, schema=_SKU),),
+        mutating=True,
+        source="https://developer.walmart.com/us-marketplace/reference/retireanitem",
+    ),
+    Operation(
+        key="webhook_subscription_status_update",
+        method="PATCH",
+        path="/v3/webhooks/subscriptions/{subscriptionId}",
+        fields=(Field("subscriptionId", "path", required=True),),
+        has_body=True,
+        body_required=True,
+        mutating=True,
+        request_schema={
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["ACTIVE", "INACTIVE"]},
+            },
+            "required": ["status"],
+            "additionalProperties": False,
+        },
+        source="https://developer.walmart.com/us-marketplace/reference/updatesubscription",
+    ),
+)
+PROTECTED_WRITE_KEYS = frozenset(op.key for op in _PROTECTED_WRITES)
+
+
+def protected_write_registry(*, approved_keys: frozenset[str] = frozenset()) -> ContractRegistry:
+    if approved_keys - PROTECTED_WRITE_KEYS:
+        raise ContractError("WALMART_APPROVED_OPERATION_UNKNOWN")
+    return ContractRegistry(
+        tuple(replace(op, enabled=op.key in approved_keys) for op in _PROTECTED_WRITES)
     )
