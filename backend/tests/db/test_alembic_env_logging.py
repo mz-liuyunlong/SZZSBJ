@@ -11,6 +11,9 @@ from logging.config import fileConfig
 from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+# alembic.ini 里 fileConfig 会改的日志器：根、sqlalchemy.engine、alembic
+# （审核 P3-1：用例结束全部还原，不留新的测试顺序依赖）
+TOUCHED = ("", "sqlalchemy.engine", "alembic")
 
 
 def test_env_keeps_existing_loggers_enabled() -> None:
@@ -18,14 +21,21 @@ def test_env_keeps_existing_loggers_enabled() -> None:
     assert "fileConfig(config.config_file_name, disable_existing_loggers=False)" in source
 
 
-def test_reading_alembic_ini_that_way_leaves_an_app_logger_working(caplog) -> None:
+def test_reading_alembic_ini_that_way_leaves_an_app_logger_working() -> None:
     app_logger = logging.getLogger("szzsbj.walmart.gateway")
-    root = logging.getLogger()
-    saved = (root.level, list(root.handlers))
+    saved = {
+        name: (lg.level, list(lg.handlers), lg.propagate, lg.disabled)
+        for name, lg in ((n, logging.getLogger(n)) for n in TOUCHED)
+    }
+    app_disabled = app_logger.disabled
     try:
         fileConfig(BACKEND_ROOT / "alembic.ini", disable_existing_loggers=False)
         assert app_logger.disabled is False
     finally:
-        root.setLevel(saved[0])
-        root.handlers[:] = saved[1]
-        app_logger.disabled = False
+        for name, (level, handlers, propagate, disabled) in saved.items():
+            lg = logging.getLogger(name)
+            lg.setLevel(level)
+            lg.handlers[:] = handlers
+            lg.propagate = propagate
+            lg.disabled = disabled
+        app_logger.disabled = app_disabled
