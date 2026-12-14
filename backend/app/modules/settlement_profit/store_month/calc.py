@@ -64,6 +64,7 @@ class StoreMonthResult:
     items_unchanged: int = 0
     items_deleted: int = 0
     store_items_written: int = 0
+    reconcile_written: int = 0
     reconcile: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     post_close_diffs: int = 0
@@ -300,7 +301,9 @@ def recalc_store_month(
             status="skipped_closed", post_close_diffs=diffs, warnings=out.warnings
         )
     result = _write(session, store_id, bill_month, out, at)
-    if enqueue_layer2 and (result.items_written or result.items_deleted):
+    if enqueue_layer2 and result.status != "unchanged":
+        # 商品行、店铺合计单列项、对平行任一有变，都给层二放「全店」行
+        # （层二会用店铺级的待指定和单列金额）
         from app.modules.settlement_profit.store_month.recalc_queue import enqueue_all_stores
 
         enqueue_all_stores(session, bill_month=bill_month, reason="layer1_changed", now=at)
@@ -367,9 +370,16 @@ def _write(
             result.items_deleted += 1
 
     result.store_items_written = _write_store_items(session, store_id, bill_month, out, at)
-    result.reconcile = _write_reconcile(session, store_id, bill_month, out, at)
+    result.reconcile, result.reconcile_written = _write_reconcile(
+        session, store_id, bill_month, out, at
+    )
     session.flush()
-    if not (result.items_written or result.items_deleted or result.store_items_written):
+    if not (
+        result.items_written
+        or result.items_deleted
+        or result.store_items_written
+        or result.reconcile_written
+    ):
         result.status = "unchanged"
     return result
 
@@ -445,7 +455,8 @@ def _write_store_items(
 
 def _write_reconcile(
     session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int]:
+    """写每期对平行；返回（摘要, 改了几行——含新增、更新、删除）。"""
     model = SettlementReconcileStorePeriod
     existing = {
         row.period_key: row
@@ -455,6 +466,7 @@ def _write_reconcile(
     }
     summary = []
     keys = set()
+    written = 0
     for rec in out.reconcile:
         keys.add(rec.period_key)
         digest = content_hash(rec.values)
@@ -486,16 +498,22 @@ def _write_reconcile(
         row.calc_version = (row.calc_version or 0) + 1
         row.content_hash = digest
         row.updated_at = at
+        written += 1
     for key, row in existing.items():
         if key not in keys and row.frozen_at is None:
             session.delete(row)
-    return summary
+            written += 1
+    return summary, written
 
 
 def _post_close_diffs(
     session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
 ) -> int:
-    """已结账：冻结的商品行和这次算出来的比，不一样就记一条差异，不改冻结数。"""
+    """已结账：冻结的商品行和这次算出来的比，不一样就记一条差异，不改冻结数。
+
+    - 同一行的差异和上一次记的一样就不再记（全量脚本重跑、页面多点几次重算不会一条条叠加）；
+    - 冻结里有、这次算出来没有的商品行也记一条（新值为空）。
+    """
     profit = SettlementProfitItemMonth
     frozen = {
         (row.item_id, row.msku if row.item_id is None else None): row
@@ -503,24 +521,34 @@ def _post_close_diffs(
             select(profit).where(profit.store_id == store_id, profit.bill_month == bill_month)
         ).all()
     }
-    count = 0
+    diff = SettlementPostCloseDiff
+    last: dict[str, SettlementPostCloseDiff] = {}
+    for rec in session.scalars(
+        select(diff)
+        .where(diff.store_id == store_id, diff.bill_month == bill_month)
+        .order_by(diff.line_key, diff.detected_at.desc())
+    ).all():
+        last.setdefault(rec.line_key, rec)
     watched = ("settlement_profit_usd", "settlement_profit_cny", "sales_usd", "cost_total_usd")
-    for item in out.items:
-        key = (item.item_id, item.msku if item.item_id is None else None)
-        row = frozen.get(key)
-        values = dict(item.values)
-        values["msku"] = item.msku
-        if row is not None and row.content_hash == content_hash(values):
-            continue
-        old = {name: _jsonable(getattr(row, name)) for name in watched} if row is not None else {}
-        new = {name: _jsonable(values.get(name)) for name in watched}
-        if old == new and row is not None:
-            continue
+
+    def frozen_values(row: SettlementProfitItemMonth | None) -> dict[str, Any]:
+        return {name: _jsonable(getattr(row, name)) for name in watched} if row is not None else {}
+
+    count = 0
+
+    def record(line_key: str, row: SettlementProfitItemMonth | None, new: dict[str, Any]) -> None:
+        nonlocal count
+        old = frozen_values(row)
+        if row is not None and old == new:
+            return
+        previous = last.get(line_key)
+        if previous is not None and previous.old_values == old and previous.new_values == new:
+            return  # 和上一次记的差异一样
         session.add(
-            SettlementPostCloseDiff(
+            diff(
                 store_id=store_id,
                 bill_month=bill_month,
-                line_key=_item_line_key(store_id, bill_month, item.item_id, item.msku),
+                line_key=line_key,
                 detected_at=at,
                 frozen_calc_version=(row.frozen_calc_version or row.calc_version) if row else 0,
                 new_calc_version=None,
@@ -529,4 +557,23 @@ def _post_close_diffs(
             )
         )
         count += 1
+
+    seen: set[tuple[str | None, str | None]] = set()
+    for item in out.items:
+        key = (item.item_id, item.msku if item.item_id is None else None)
+        seen.add(key)
+        row = frozen.get(key)
+        values = dict(item.values)
+        values["msku"] = item.msku
+        if row is not None and row.content_hash == content_hash(values):
+            continue
+        record(
+            _item_line_key(store_id, bill_month, item.item_id, item.msku),
+            row,
+            {name: _jsonable(values.get(name)) for name in watched},
+        )
+    for key, row in frozen.items():
+        if key not in seen:
+            # 冻结里有、这次算出来没有：新值为空
+            record(_item_line_key(store_id, bill_month, row.item_id, row.msku), row, {})
     return count

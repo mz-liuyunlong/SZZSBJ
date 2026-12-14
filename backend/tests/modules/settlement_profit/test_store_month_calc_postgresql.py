@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, delete, func, select, text, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -319,6 +319,89 @@ def test_closed_month_only_records_differences(session):
         select(SettlementPostCloseDiff).where(SettlementPostCloseDiff.store_id == STORE)
     ).one()
     assert diff.new_values["sales_usd"] != diff.old_values["sales_usd"]
+
+
+def _close(session: Session) -> None:
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE,
+            bill_month=MONTH,
+            seq=1,
+            action="close",
+            actor_id="t",
+            actor_role="finance",
+        )
+    )
+
+
+def _diffs(session: Session) -> list[SettlementPostCloseDiff]:
+    return list(
+        session.scalars(
+            select(SettlementPostCloseDiff).where(SettlementPostCloseDiff.store_id == STORE)
+        ).all()
+    )
+
+
+def test_closed_month_same_difference_recalced_twice_is_recorded_once(session):
+    """审核 P2：全量脚本重跑、页面多点几次重算，同一差异只记一条；差异再变才记新的一条。"""
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    _close(session)
+    seed_line(session, P1, "O9", "111", "100", "0")
+    session.flush()
+    first = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    again = recalc_store_month(
+        session, store_id=STORE, bill_month=MONTH, now=NOW + timedelta(hours=1)
+    )
+    same_now = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert (first.post_close_diffs, again.post_close_diffs, same_now.post_close_diffs) == (1, 0, 0)
+    assert len(_diffs(session)) == 1
+    seed_line(session, P1, "O10", "111", "50", "0")  # 差异又变了
+    session.flush()
+    changed = recalc_store_month(
+        session, store_id=STORE, bill_month=MONTH, now=NOW + timedelta(hours=2)
+    )
+    assert changed.post_close_diffs == 1 and len(_diffs(session)) == 2
+
+
+def test_closed_month_records_a_frozen_item_that_is_no_longer_calculated(session):
+    """审核 P2：冻结里有、这次算出来没有的商品行也记一条，新值为空。"""
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    frozen = len(rows(session))
+    _close(session)
+    session.execute(delete(SettlementOrderLine).where(SettlementOrderLine.store_id == STORE))
+    session.flush()
+    result = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    diffs = _diffs(session)
+    assert result.post_close_diffs == frozen == len(diffs) >= 1
+    assert all(d.new_values == {} and d.old_values for d in diffs)
+    assert len(rows(session)) == frozen  # 冻结数不删
+
+
+def test_store_level_only_change_still_counts_and_enqueues_layer_two(session):
+    """审核 P3：只有店铺合计单列项 / 对平行变了，也不是「没变」，也给层二放全店行。"""
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    session.execute(delete(StoreMonthRecalcQueue))
+    session.execute(
+        update(WalmartBillLine)
+        .where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.transaction_description == "WFS DiscountAdjustment",
+        )
+        .values(amount=Decimal("2.50"))
+    )
+    session.flush()
+    result = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert result.items_written == 0 and result.status == "calculated"
+    assert result.store_items_written >= 1
+    alls = session.scalars(
+        select(StoreMonthRecalcQueue).where(
+            StoreMonthRecalcQueue.store_id == STORE_MONTH_ALL_STORES
+        )
+    ).all()
+    assert len(alls) == 1
 
 
 def test_twice_the_synthetic_volume_recalcs_well_under_sixty_seconds(session, capsys):

@@ -42,6 +42,7 @@ STORE_COLUMN_KINDS: Final = (
     "discount_back",
     "other_wfs_service",
     "unassigned_bill",
+    # 主方案的种类（来自 WFS 费用表的待指定）：SP-1 还没有产出它的地方，SP-2 待指定处理接上
     "unassigned_wfs",
 )
 MONEY_COLUMNS: Final = (

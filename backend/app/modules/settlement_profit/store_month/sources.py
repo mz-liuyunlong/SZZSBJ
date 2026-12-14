@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import Final
 
@@ -212,7 +212,8 @@ def latest_prices(
     if not wanted:
         return {}
     obs = StandardizedWalmartMonitorListingObservation
-    cutoff = datetime.combine(before, time.max)
+    # 带时区（UTC）比，不受数据库会话时区影响：快照日当天（UTC）结束前最近一次
+    cutoff = datetime.combine(before, time.max, tzinfo=UTC)
     latest = (
         select(obs.item_id, func.max(obs.captured_at).label("at"))
         .where(obs.store_id == store_id, obs.item_id.in_(wanted), obs.captured_at <= cutoff)

@@ -99,6 +99,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
       <span><FinMoney value={num(r.settlement_profit_usd)} cur="USD" />{r.cost_incomplete_lines ? <Tag color="gold" bordered={false} className="fin-sp__tag">货本不全</Tag> : null}</span>
     ) },
     { key: "profit_cny", title: "结算利润（人民币）", width: 140, align: "right", render: (_, r) => (r.settlement_profit_cny == null ? <Tooltip title={r.fx_status === "missing" ? "缺汇率" : undefined}><Typography.Text type="secondary">—</Typography.Text></Tooltip> : <FinMoney value={num(r.settlement_profit_cny)} cur="CNY" />) },
+    // 利润率：后端给小数，这里只换成百分数显示（纯格式化，不参与任何金额加减）
     { key: "margin", title: "利润率", width: 80, align: "right", render: (_, r) => (r.profit_margin == null ? "—" : `${(Number(r.profit_margin) * 100).toFixed(1)}%`) },
     { key: "net_profit", title: "纯利", width: 100, align: "right", render: () => <Tooltip title="公司级费用分摊在下一版（SP-3）"><Typography.Text type="secondary">暂算中</Typography.Text></Tooltip> },
     { key: "fx", title: "汇率", width: 90, render: (_, r) => (r.fx_status === "mixed" ? <Tooltip title="这个月几期汇率不同，人民币按各期汇率折后相加">多个</Tooltip> : r.fx_status === "missing" ? <Typography.Text type="danger">缺</Typography.Text> : r.fx_rate) },
