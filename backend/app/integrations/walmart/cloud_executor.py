@@ -8,11 +8,12 @@ Live transports and approval policies must be injected by the security owner.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from app.integrations.walmart.cloud_contracts import builtin_for
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
-from app.integrations.walmart.contracts import ContractError, ContractRegistry
+from app.integrations.walmart.contracts import ContractError, ContractRegistry, PreparedRequest
 from app.integrations.walmart.https_transport import TransportRejected
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
@@ -61,6 +62,7 @@ class WalmartCloudExecutor:
         verifier: ContractVerifier | None = None,
         max_risk: str = "read",
         builtin_non_get: ContractRegistry | None = None,
+        authorize_signed: Callable[[dict[str, Any], PreparedRequest], None] | None = None,
     ) -> None:
         if max_risk not in RISK_LEVELS:
             raise ContractError("WALMART_RISK_CEILING_INVALID")
@@ -72,6 +74,7 @@ class WalmartCloudExecutor:
         self._transport = transport
         self._verifier = verifier
         self._max_risk = max_risk
+        self._authorize_signed = authorize_signed
 
     def handle(self, event: object) -> dict[str, Any]:
         try:
@@ -235,6 +238,8 @@ class WalmartCloudExecutor:
                 # A write may only run where a replayed request is refused by every
                 # instance of this function, not just by the one that saw it first.
                 raise ContractError("WALMART_REPLAY_STORE_REQUIRED")
+        if self._authorize_signed is not None:
+            self._authorize_signed(event, request)
         status, data = self._transport.execute(store_code=store, request=request)
         if type(status) is not int or not 100 <= status <= 599:
             raise ContractError("WALMART_PROVIDER_ERROR")

@@ -17,6 +17,7 @@ from app.integrations.walmart.contracts import ContractError
 CONTROL = "{walmart-cloud-safety}:control"
 LAST = "{walmart-cloud-safety}:last-admission"
 AUDIT = "{walmart-cloud-safety}:audit"
+CONSUMED = "{walmart-cloud-safety}:consumed-approvals"
 USER = "ci-admission-runtime"
 KEY = "ci-key"
 KEY_FIELD = "key:" + hashlib.sha256(KEY.encode()).hexdigest()
@@ -36,10 +37,11 @@ def main() -> None:
         raise SystemExit("isolated CI only")
     owner = redis.Redis(host="127.0.0.1", port=6379, socket_timeout=3)
     assert owner.dbsize() == 0, "Redis service is not empty"
-    assert USER.encode() not in owner.acl_users(), "test identity already exists"
+    assert owner.execute_command("ACL", "GETUSER", USER) is None, "test identity already exists"
     owner.hset(CONTROL, mapping={"enabled": "1", "min_interval_ms": "60000", KEY_FIELD: "1"})
     owner.set(LAST, 0)
     owner.xadd(AUDIT, {"event": "ci_seed"})
+    owner.hset(CONSUMED, "ci_seed", "1")
     owner.execute_command(
         "ACL",
         "SETUSER",
@@ -50,6 +52,8 @@ def main() -> None:
         "+eval",
         "+hmget",
         "+hget",
+        "+hexists",
+        "+hsetnx",
         "+pttl",
         "+get",
         "+time",
@@ -58,6 +62,7 @@ def main() -> None:
         "%R~" + CONTROL,
         "%RW~" + LAST,
         "%RW~" + AUDIT,
+        "%RW~" + CONSUMED,
     )
 
     def runtime() -> redis.Redis:
@@ -97,6 +102,30 @@ def main() -> None:
             owner.hset(CONTROL, "enabled", "0")
             expect_denied(gate, "WALMART_CLOUD_HALTED", "ci-halted")
             owner.hset(CONTROL, "enabled", "1")
+            # An independent exact approval is consumed once. A valid caller
+            # cannot substitute a different digest or extend its deadline.
+            digest = "a" * 64
+            seconds, micros = owner.time()
+            now_ms = seconds * 1000 + micros // 1000
+            owner.hset(CONTROL, "approval:" + digest, now_ms + 60000)
+            owner.set(LAST, 0)
+            gate.admit("ci-write", key_id=KEY, approval_digest=digest)
+            assert owner.hexists(CONSUMED, digest)
+            owner.set(LAST, 0)
+            for denied_digest in (digest, "b" * 64):
+                try:
+                    gate.admit("ci-denied-write", key_id=KEY, approval_digest=denied_digest)
+                except ContractError as exc:
+                    assert str(exc) == "WALMART_CLOUD_APPROVAL_DENIED"
+                else:
+                    raise AssertionError("unapproved or consumed write admitted")
+            owner.hset(CONTROL, "approval:" + "c" * 64, now_ms - 1)
+            try:
+                gate.admit("ci-expired-write", key_id=KEY, approval_digest="c" * 64)
+            except ContractError as exc:
+                assert str(exc) == "WALMART_CLOUD_APPROVAL_DENIED"
+            else:
+                raise AssertionError("expired approval admitted")
             owner.delete(LAST)
             expect_denied(gate, "WALMART_CLOUD_CONTROL_UNAVAILABLE", "ci-missing")
             assert not owner.exists(LAST), "runtime recreated missing state"
@@ -107,7 +136,7 @@ def main() -> None:
         print("CLOUD_ADMISSION_REAL_REDIS_OK admitted=1 quota_denied=63")
     finally:
         owner.execute_command("ACL", "DELUSER", USER)
-        owner.delete(CONTROL, LAST, AUDIT)
+        owner.delete(CONTROL, LAST, AUDIT, CONSUMED)
         owner.close()
 
 

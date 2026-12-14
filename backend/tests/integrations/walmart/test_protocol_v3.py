@@ -9,8 +9,10 @@ from typing import Any
 
 import pytest
 
+from app.integrations.walmart import scf_runtime
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.cloud_executor import WalmartCloudExecutor
+from app.integrations.walmart.cloud_safety import MODE_ENV, CloudSafetyGate
 from app.integrations.walmart.contract_signing import (
     MAX_TTL_SECONDS,
     ContractSigner,
@@ -1030,3 +1032,66 @@ def test_write_factory_accepts_sem_write_keys():
             target_role_arn="qcs::cam::uin/1:roleName/synthetic",
             identity_provider=_Identity(),
         )
+
+
+def test_protected_contract_write_requires_independent_exact_approval(
+    signer, verifier, monkeypatch
+):
+    key = "wfs_inbound_preview"
+    first = _event(signer, key, body=_preview_body(), approval_ref="synthetic-review")
+    second = _event(
+        signer,
+        key,
+        body=_preview_body(),
+        approval_ref="synthetic-review",
+        request_id="1" * 32,
+    )
+    approved_digest = sha256_hex(second)
+    transport = FakeTransport()
+
+    class Gate:
+        def admit(self, request_id, *, key_id, approval_digest=None):
+            if approval_digest != approved_digest:
+                raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
+
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", key)
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "")
+    monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
+    monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
+    monkeypatch.setattr(scf_runtime, "_transport_from_env", lambda **kw: transport)
+
+    assert scf_runtime.main_handler(first, None) == {
+        "success": False,
+        "status": "WALMART_CLOUD_APPROVAL_DENIED",
+    }
+    assert transport.calls == []
+    assert scf_runtime.main_handler(second, None)["success"] is True
+    assert len(transport.calls) == 1
+
+    # The same caller signature and even an independent approval cannot add
+    # an operation that the cloud owner has not allowlisted.
+    third = _event(
+        signer,
+        key,
+        body=_preview_body(),
+        approval_ref="synthetic-review",
+        request_id="2" * 32,
+    )
+    approved_digest = sha256_hex(third)
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", "")
+    assert scf_runtime.main_handler(third, None)["success"] is False
+    assert len(transport.calls) == 1
+    for version in (1, 2, 4):
+        assert scf_runtime.main_handler({"version": version}, None) == {
+            "success": False,
+            "status": "WALMART_CLOUD_POLICY_REQUIRED",
+        }

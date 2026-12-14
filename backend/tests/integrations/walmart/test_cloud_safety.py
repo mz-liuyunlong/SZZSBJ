@@ -33,6 +33,7 @@ class FakeControl:
         (0, "WALMART_CLOUD_HALTED"),
         (2, "WALMART_CLOUD_QUOTA_DENIED"),
         (3, "WALMART_CLOUD_KEY_DENIED"),
+        (4, "WALMART_CLOUD_APPROVAL_DENIED"),
         (-1, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
         (None, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
         (True, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
@@ -70,6 +71,7 @@ def test_invalid_request_id_denied_without_redis(request_id: str) -> None:
     ("value", "expected"),
     [
         ("protected-read", "protected-read"),
+        ("protected-contracts", "protected-contracts"),
         ("legacy", "legacy"),
         ("halted", "halted"),
         ("unknown", "halted"),
@@ -90,4 +92,25 @@ def test_invalid_key_id_denied_without_redis(key_id: str) -> None:
     client = FakeControl(1)
     with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
         CloudSafetyGate(client).admit("synthetic-request", key_id=key_id)
+    assert not client.calls
+
+
+def test_write_approval_is_bound_to_exact_digest_and_separate_consumption_state() -> None:
+    client = FakeControl(1)
+    approval_digest = "a" * 64
+    CloudSafetyGate(client).admit(
+        "synthetic-request", key_id="synthetic-key", approval_digest=approval_digest
+    )
+    assert client.calls[0][1] == 4
+    assert client.calls[0][5] == "{walmart-cloud-safety}:consumed-approvals"
+    assert client.calls[0][-1] == approval_digest
+
+
+@pytest.mark.parametrize("digest", ["", "a" * 63, "z" * 64])
+def test_invalid_approval_digest_is_denied_without_redis(digest: str) -> None:
+    client = FakeControl(1)
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
+        CloudSafetyGate(client).admit(
+            "synthetic-request", key_id="synthetic-key", approval_digest=digest
+        )
     assert not client.calls

@@ -425,3 +425,28 @@ A dedicated isolated Redis 7 CI service exercises the packaged admission script
 with 64 competing requests, policy modification denial, live key revocation,
 stop decisions, and missing state/audit denial. This is not a production TLS,
 IAM, disaster recovery or tamper-proof audit acceptance.
+
+
+### Independent exact approval for existing signed contracts (candidate only)
+
+The optional protected-contracts security mode narrows the existing v3 signed
+contract executor. It rejects v1/v2/v4, requires shared replay, built-in pinned
+contract shape, cloud-owned explicit operation allowlists and the existing live
+mode and risk ceiling. No new operation, route, or access is granted. The
+protected-read mode remains read-only. Generic writes are not accepted in the
+protected modes.
+
+A mutating request additionally needs an independent, exact signed-event
+approval with a short expiry, bound to all event fields and consumed once in
+the shared cloud state before transport. An approval reference supplied by the
+main host is not sufficient. A changed body, store, request ID, signature or
+expiry is a different approval. The owner must review the actual request outside
+the main host. The cloud runtime cannot grant approvals or reset their consumed
+state. A failed or ambiguous provider result does not restore the approval.
+
+The consumed-approval state must be provisioned independently, durable and
+non-expiring; an outage or missing state denies the write. The owner must
+validate restore, retention, operator separation and least-privilege ACLs before
+activation. Existing legacy runtime configurations are not hardened simply by
+merging code, and must not remain reachable as bypasses. These candidate
+protections are not authorization for production execution or new provider access.

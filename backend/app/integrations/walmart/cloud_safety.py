@@ -1,4 +1,4 @@
-"""Independent deny-only cloud boundary for already approved read operations.
+"""Independent cloud admission boundary for previously authorized operations.
 
 No request can create/reset control state, expand an allowlist or grant a write.
 The cloud owner must independently control the shared state and audit retention.
@@ -7,6 +7,7 @@ The cloud owner must independently control the shared state and audit retention.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -20,6 +21,7 @@ _KEYS = (
     "{walmart-cloud-safety}:last-admission",
     "{walmart-cloud-safety}:audit",
 )
+_CONSUMED = "{walmart-cloud-safety}:consumed-approvals"
 
 # One global, conservative admission interval across all workers. The control
 # hash is read-only to the runtime identity. No key may be created by admission.
@@ -30,7 +32,7 @@ if control[1] == '0' then return 0 end
 local interval = tonumber(control[2])
 if control[1] ~= '1' or not interval or interval % 1 ~= 0
    or interval < 1 or interval > 86400000 then return -1 end
-for i = 1, 3 do
+for i = 1, #KEYS do
     if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
 end
 if redis.call('HGET', KEYS[1], 'key:' .. ARGV[2]) ~= '1' then return 3 end
@@ -39,11 +41,24 @@ if not last or last < 0 or last % 1 ~= 0 then return -1 end
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 if now < last then return -1 end
+local kind = 'read_admission'
+local approval = ''
+if #KEYS == 4 then
+    approval = ARGV[3]
+    local deadline = tonumber(redis.call('HGET', KEYS[1], 'approval:' .. approval))
+    if not deadline or deadline % 1 ~= 0 or deadline <= now
+       or deadline - now > 900000 then return 4 end
+    if redis.call('HEXISTS', KEYS[4], approval) == 1 then return 4 end
+    kind = 'write_admission'
+end
 if now - last < interval then return 2 end
+if #KEYS == 4 then
+    if redis.call('HSETNX', KEYS[4], approval, now) ~= 1 then return 4 end
+end
 if not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
 if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
-                  'event', 'read_admission', 'request_sha256', ARGV[1],
-                  'key_id_sha256', ARGV[2]) then return -1 end
+                  'event', kind, 'request_sha256', ARGV[1],
+                  'key_id_sha256', ARGV[2], 'approval_sha256', approval) then return -1 end
 return 1
 """
 
@@ -51,7 +66,7 @@ return 1
 def security_mode(env: Mapping[str, str]) -> str:
     """Legacy compatibility is not a protected release or an approval."""
     mode = env.get(MODE_ENV, "legacy")
-    if mode not in ("legacy", "halted", "protected-read"):
+    if mode not in ("legacy", "halted", "protected-read", "protected-contracts"):
         return "halted"
     return mode
 
@@ -87,8 +102,10 @@ class CloudSafetyGate:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         return cls(client)
 
-    def admit(self, request_id: str, *, key_id: str) -> None:
-        # Called only after signature verification and the existing read policy.
+    def admit(
+        self, request_id: str, *, key_id: str, approval_digest: str | None = None
+    ) -> None:
+        # Called only after signature verification and the existing operation policy.
         try:
             if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
                 raise ValueError
@@ -96,7 +113,15 @@ class CloudSafetyGate:
                 raise ValueError
             digest = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
             key_digest = hashlib.sha256(key_id.encode("utf-8")).hexdigest()
-            result = self._redis.eval(_ADMIT, len(_KEYS), *_KEYS, digest, key_digest)
+            if approval_digest is None:
+                result = self._redis.eval(_ADMIT, len(_KEYS), *_KEYS, digest, key_digest)
+            else:
+                if not re.fullmatch(r"[0-9a-f]{64}", approval_digest):
+                    raise ValueError
+                keys = (*_KEYS, _CONSUMED)
+                result = self._redis.eval(
+                    _ADMIT, len(keys), *keys, digest, key_digest, approval_digest
+                )
         except Exception:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         if type(result) is int:
@@ -108,4 +133,6 @@ class CloudSafetyGate:
                 raise ContractError("WALMART_CLOUD_QUOTA_DENIED")
             if result == 3:
                 raise ContractError("WALMART_CLOUD_KEY_DENIED")
+            if result == 4:
+                raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
         raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE")
