@@ -13,6 +13,40 @@ from app.integrations.walmart.https_transport import TransportRejected
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
 
+# Only reviewed error codes may cross the restricted executor boundary.
+_RESTRICTED_ERROR_CODES = frozenset(
+    {
+        "WALMART_CANONICAL_JSON_INVALID",
+        "WALMART_EVENT_INVALID",
+        "WALMART_FUNCTION_MISMATCH",
+        "WALMART_GENERIC_OPERATION_DENIED",
+        "WALMART_GENERIC_POLICY_INVALID",
+        "WALMART_OPERATION_INVALID",
+        "WALMART_PARAMS_INVALID",
+        "WALMART_PROVIDER_ERROR",
+        "WALMART_PROVIDER_RESPONSE_TOO_LARGE",
+        "WALMART_PROVIDER_SENSITIVE_RESPONSE",
+        "WALMART_REPLAY_CACHE_FULL",
+        "WALMART_REPLAY_STORE_UNAVAILABLE",
+        "WALMART_REQUEST_ID_INVALID",
+        "WALMART_REQUEST_TOO_LARGE",
+        "WALMART_RESPONSE_INVALID",
+        "WALMART_RESPONSE_SENSITIVE",
+        "WALMART_RESPONSE_TOO_LARGE",
+        "WALMART_SECRET_UNAVAILABLE",
+        "WALMART_SIGNATURE_EXPIRED",
+        "WALMART_SIGNATURE_INVALID",
+        "WALMART_SIGNATURE_KEY_UNKNOWN",
+        "WALMART_SIGNATURE_REPLAYED",
+        "WALMART_SIGNATURE_TTL_INVALID",
+        "WALMART_STORE_NOT_AUTHORIZED",
+        "WALMART_TOKEN_INVALID",
+        "WALMART_TOKEN_REJECTED",
+        "WALMART_TRANSPORT_FAILURE",
+    }
+)
+
+
 class GenericTransport(Protocol):
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]: ...
 
@@ -55,7 +89,10 @@ def execute_generic_event(
         return result
     except (ContractError, TransportRejected) as error:
         code = str(error)
-        if not re.fullmatch(r"WALMART_[A-Z0-9_]{1,64}", code):
+        if authorize is not None:
+            if code not in _RESTRICTED_ERROR_CODES:
+                code = "WALMART_EXECUTOR_FAILURE"
+        elif not re.fullmatch(r"WALMART_[A-Z0-9_]{1,64}", code):
             code = "WALMART_EXECUTOR_FAILURE"
         return {"success": False, "status": code}
     except Exception:

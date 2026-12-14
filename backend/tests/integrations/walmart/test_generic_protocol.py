@@ -510,7 +510,7 @@ def test_restricted_generic_redacts_provider_error_body(
     monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": []}))
     _, invoker, _ = make_local(
         signer,
-        lambda _: httpx.Response(status, json={"message": FAKE_TOKEN}),
+        lambda _: httpx.Response(status, json={"message": "private upstream diagnostic"}),
     )
     event = signer.sign_generic(
         store_code=STORE, function_name=FUNCTION, method="GET", path="/v3/items"
@@ -526,4 +526,20 @@ def test_restricted_generic_redacts_provider_error_body(
     assert result["status_code"] == status
     assert result["data"] is None
     assert result["provider_error"] == {"code": "WALMART_PROVIDER_ERROR"}
-    assert FAKE_TOKEN not in json.dumps(result)
+    assert "private upstream diagnostic" not in json.dumps(result)
+
+
+def test_restricted_generic_rejects_unreviewed_error_code(signer: ContractSigner) -> None:
+    class RejectingTransport:
+        def execute(self, **kwargs: Any) -> tuple[int, Any]:
+            raise TransportRejected("WALMART_SYNTHETIC_PRIVATE_DIAGNOSTIC")
+
+    event = signer.sign_generic(store_code=STORE, function_name=FUNCTION, method="GET", path=PATH)
+    result = execute_generic_event(
+        event,
+        verifier=verifier(signer),
+        store=STORE,
+        transport=RejectingTransport(),
+        authorize=lambda _: None,
+    )
+    assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
