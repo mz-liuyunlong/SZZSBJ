@@ -5,11 +5,16 @@ No credentials, cloud accounts, network requests or production writes are used.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import pathlib
+import stat
 import subprocess
 import sys
 import tempfile
 import zipfile
+
+from build_walmart_scf_direct_bundle import ENTRYPOINT, MODULES
 
 SMOKE = r"""
 import json
@@ -176,6 +181,57 @@ print("SCF_PY310_ZIP_SMOKE_OK: legacy compatibility and restricted read, all moc
 """
 
 
+def verify_archive(bundle: zipfile.ZipFile) -> None:
+    """Compare the built application's exact source scope with this checkout."""
+    infos = bundle.infolist()
+    names = [info.filename for info in infos]
+    if len(names) != len(set(names)) or sum(info.file_size for info in infos) > 256 * 1024**2:
+        raise SystemExit("SCF_ZIP_UNSAFE")
+    for info in infos:
+        name = pathlib.PurePosixPath(info.filename)
+        if (
+            name.is_absolute()
+            or ".." in name.parts
+            or "\\" in info.filename
+            or stat.S_ISLNK(info.external_attr >> 16)
+        ):
+            raise SystemExit("SCF_ZIP_UNSAFE")
+        lower = name.name.lower()
+        if (
+            lower == ".env"
+            or lower.startswith(".env.")
+            or name.suffix.lower() in {".key", ".p12", ".pfx"}
+            or (
+                name.suffix.lower() == ".pem"
+                and name != pathlib.PurePosixPath("certifi/cacert.pem")
+            )
+        ):
+            raise SystemExit("SCF_UNEXPECTED_SENSITIVE_FILE")
+    source = pathlib.Path(__file__).resolve().parents[1] / "app/integrations/walmart"
+    prefix = "app/integrations/walmart/"
+    expected = {
+        "app/__init__.py",
+        "app/integrations/__init__.py",
+        prefix + "__init__.py",
+        *(prefix + name for name in MODULES),
+    }
+    if {name for name in names if name.startswith("app/")} != expected:
+        raise SystemExit("SCF_BUNDLE_SCOPE_INVALID")
+    hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in MODULES}
+    manifest = {"runtime": "python3.10", "handler": "index.main_handler", "modules": hashes}
+    try:
+        actual = json.loads(bundle.read("SCF_BUILD_MANIFEST.json"))
+        if actual != manifest or bundle.read("index.py") != ENTRYPOINT.encode():
+            raise SystemExit("SCF_BUNDLE_MANIFEST_INVALID")
+        if any(
+            hashlib.sha256(bundle.read(prefix + name)).hexdigest() != digest
+            for name, digest in hashes.items()
+        ):
+            raise SystemExit("SCF_BUNDLE_SOURCE_MISMATCH")
+    except (KeyError, ValueError, UnicodeError):
+        raise SystemExit("SCF_BUNDLE_MANIFEST_INVALID") from None
+
+
 def main() -> None:
     if sys.version_info[:2] != (3, 10):
         raise SystemExit("SCF_TEST_PYTHON310_REQUIRED")
@@ -187,16 +243,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="szzsbj-scf-py310-") as temp:
         work = pathlib.Path(temp)
         with zipfile.ZipFile(archive) as bundle:
-            names = bundle.namelist()
-            if len(names) != len(set(names)) or any(
-                pathlib.PurePosixPath(name).is_absolute()
-                or ".." in pathlib.PurePosixPath(name).parts
-                for name in names
-            ):
-                raise SystemExit("SCF_ZIP_UNSAFE")
-            if "index.py" not in names or "app/integrations/walmart/scf_runtime.py" not in names:
-                raise SystemExit("SCF_ENTRYPOINT_MISSING")
+            verify_archive(bundle)
             bundle.extractall(work)
+        print("SCF_ZIP_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
         # Isolated mode prevents an accidentally installed backend app from hiding
         # missing modules in this zip. It also disables user site packages and PYTHONPATH.
         bootstrap = "import sys; sys.path.insert(0, " + repr(str(work)) + ");\n" + SMOKE
