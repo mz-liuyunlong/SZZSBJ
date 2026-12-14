@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal as D
 
@@ -18,6 +19,7 @@ from app.modules.settlement_profit.store_month.allocate import (
 )
 from app.modules.settlement_profit.store_month.compute import (
     GAP_LAYER2,
+    GAP_NON_USD,
     OrderLineIn,
     PeriodIn,
     StoreMonthInputs,
@@ -119,7 +121,6 @@ def inputs(**changes) -> StoreMonthInputs:
         sem=[],
         ads=None,
         snapshots=[],
-        prices={},
     )
     base.update(changes)
     return StoreMonthInputs(**base)
@@ -208,6 +209,26 @@ def test_layer_one_leaves_company_cost_and_net_profit_empty():
 
 
 # --------------------------------------------------------------------------- 店铺级行与对平
+
+
+def test_non_usd_bill_rows_are_held_out_flagged_and_never_reconciled():
+    """终审 P2-03：非美元账单行不换算、拦下——金额里没有它，data_gaps 记一项，这期不能算平。"""
+    rows = sale("O1", "50", "-7.5") + [
+        bill("WFS DiscountAdjustment", "2.50"),
+        replace(bill("WFS DiscountAdjustment", "9.00"), currency_code="EUR"),
+        replace(bill("WFS StorageFee", "-6.00"), currency_code="EUR"),
+    ]
+    out = compute(inputs(order_lines=[line("111", "50", "-7.5")], bill_rows={P1.key: rows}))
+    rec = out.reconcile[0].values
+    assert rec["bill_total_usd"] == D("50") - D("7.5") + D("2.5")  # 不含两条 EUR
+    assert rec["store_columns_usd"] == D("2.5") and rec["pending_usd"] == 0
+    assert abs(rec["diff_usd"]) <= D("0.01")  # 金额本身平，也不能显示已对平
+    assert rec["status"] == "reconcile_failed" and rec["detail"]["non_usd_rows"] == 2
+    assert all(GAP_NON_USD in item.values["data_gaps"] for item in out.items)
+    discount = [s for s in out.store_items if s.source_kind == "discount_back"]
+    assert [s.amount_usd for s in discount] == [D("2.5")]
+    assert not [s for s in out.store_items if "StorageFee" in (s.transaction_type or "")]
+    assert any(w.startswith("non_usd_bill_rows:") for w in out.warnings)
 
 
 def test_every_bill_row_lands_once_and_reconciles_within_a_cent():
@@ -350,20 +371,39 @@ def test_review_weeks_count_by_snapshot_date_once_per_week():
 
 def test_review_weights_need_prices_and_fall_back_to_sales_when_all_zero():
     formula = PriceFormula()
-    missing = review_accelerator_weights({"111": 2}, {"111": None}, {}, formula)
+    day = date(2026, 10, 10)
+    missing = review_accelerator_weights([Snapshot("111", day, 2, None)], {}, formula)
     assert missing.price_missing == ["111"] and missing.weights == {}
-    priced = review_accelerator_weights({"111": 2, "222": 0}, {"111": D("40")}, {}, formula)
+    priced = review_accelerator_weights(
+        [Snapshot("111", day, 2, D("40")), Snapshot("222", day, 0, None)], {}, formula
+    )
     assert priced.weights == {"111": D("2") * D("15")}
-    zero = review_accelerator_weights({"111": 0}, {}, {"111": D("30"), "222": D("10")}, formula)
+    zero = review_accelerator_weights(
+        [Snapshot("111", day, 0, None)], {"111": D("30"), "222": D("10")}, formula
+    )
     assert zero.basis == "sales" and zero.weights == {"111": D("30"), "222": D("10")}
+
+
+def test_review_weights_use_each_snapshots_own_price():
+    """终审 P1-02：同一商品同月两份快照（调价前后各一份）各用各的价，权重相加。"""
+    formula = PriceFormula()  # 系数 = clamp(5 + 0.25 × 价, 10, 30)
+    chosen = [
+        Snapshot("111", date(2026, 10, 5), 2, D("40")),  # 系数 15
+        Snapshot("111", date(2026, 10, 12), 1, D("80")),  # 调价后，系数 25
+        Snapshot("222", date(2026, 10, 20), 3, D("20")),  # 系数 10
+    ]
+    out = review_accelerator_weights(chosen, {}, formula)
+    assert out.weights == {"111": D("2") * 15 + D("1") * 25, "222": D("3") * 10}
+    # 其中一份快照取不到价 → 整笔待指定，不按 0
+    gap = review_accelerator_weights(chosen + [Snapshot("333", date(2026, 10, 7), 1)], {}, formula)
+    assert gap.price_missing == ["333"] and gap.weights == {}
 
 
 def test_review_accelerator_with_missing_price_is_pending_whole():
     out = compute(
         inputs(
             bill_rows={P1.key: [bill("Review Accelerator", "-7.00", ttype="Service Fee")]},
-            snapshots=[Snapshot("111", date(2026, 10, 10), 4)],
-            prices={"111": None},
+            snapshots=[Snapshot("111", date(2026, 10, 10), 4, None)],
         )
     )
     pending = next(s for s in out.store_items if s.source_kind == "unassigned_bill")

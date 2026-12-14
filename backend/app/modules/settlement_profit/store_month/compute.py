@@ -20,7 +20,7 @@ from app.modules.settlement_profit.store_month.allocate import (
     PriceFormula,
     Snapshot,
     largest_remainder,
-    monthly_new_reviews,
+    month_snapshots,
     review_accelerator_weights,
 )
 
@@ -53,6 +53,8 @@ GAP_AD_SB = "ad_sb_no_source"
 GAP_DISPOSAL_VALUE = "disposal_value"
 GAP_PACKING = "packing_fee"
 GAP_LAYER2 = "pending_layer2"
+# 终审 P2-03：非美元账单行不换算、拦下——不进任何金额，这个月记这一项（挡结账，和其他待数据一样）
+GAP_NON_USD = "non_usd_bill_rows"
 
 
 # --------------------------------------------------------------------------- 输入
@@ -110,8 +112,7 @@ class StoreMonthInputs:
     inbound_wfs: list[WfsLineIn]
     sem: list[tuple[date, str, Decimal]]  # (日期, ItemID, 花费)
     ads: list[tuple[date, str, str, Decimal]] | None  # None = 待数据
-    snapshots: list[Snapshot]
-    prices: dict[str, Decimal | None]
+    snapshots: list[Snapshot]  # 每份快照带自己快照日的售价
     price_formula: PriceFormula = field(default_factory=PriceFormula)
 
 
@@ -242,9 +243,13 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     # 2. 店铺级账单行归类
     from app.modules.settlement_profit.store_month.sources import store_level_rows
 
-    for period_key, rows in inputs.bill_rows.items():
-        for row in rows:
-            if (row.currency_code or "USD").upper() != "USD":
+    for period_key, all_rows in inputs.bill_rows.items():
+        # 非美元行拦下（终审 P2-03）：不进商品行、店铺级、对平合计，只计行数
+        rows = []
+        for row in all_rows:
+            if (row.currency_code or "USD").upper() == "USD":
+                rows.append(row)
+            else:
                 non_usd[period_key] += 1
         store_rows = {id(r) for r in store_level_rows(rows)}
         for row in rows:
@@ -259,14 +264,15 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 unknown[period_key][(row.transaction_description or "（空）").strip()] += row.amount
     for period_key, descs in unknown.items():
         warnings.append(f"unknown_bill_types:{period_key}:{','.join(sorted(descs))}")
+    for period_key, count in sorted(non_usd.items()):
+        warnings.append(f"non_usd_bill_rows:{period_key}:{count}")
 
     # 3. 评价加速器权重（按月：快照日落在本月各期窗口内）
     windows = [(p.start, p.end) for p in inputs.periods if p.start and p.end]
-    new_reviews = monthly_new_reviews(inputs.snapshots, windows)  # type: ignore[arg-type]
+    chosen = month_snapshots(inputs.snapshots, windows)  # type: ignore[arg-type]
     enrolled = {s.item_id for s in inputs.snapshots}
     ra = review_accelerator_weights(
-        new_reviews,
-        inputs.prices,
+        chosen,
         {item: sales_amount[item] for item in enrolled},
         inputs.price_formula,
     )
@@ -458,6 +464,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         gaps_base += ["ad_sp", "ad_sv"]
     if outside_days:
         gaps_base.append("sem_outside_periods")
+    if non_usd:
+        gaps_base.append(GAP_NON_USD)
     items: list[ItemOut] = []
     for key in sorted(acc, key=lambda k: (k[0] is None, k[0] or "", k[1] or "")):
         per = acc[key]
@@ -475,7 +483,10 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         store_columns = dests.get("discount_back", ZERO) + dests.get("wfs_service_bill", ZERO)
         pending = pending_total[period.key]
         diff = bill - (order + allocated + store_columns + pending)
-        if abs(diff) > TOLERANCE:
+        if non_usd.get(period.key):
+            # 有非美元账单行：这期不能算平（金额里没有它们）
+            status = "reconcile_failed"
+        elif abs(diff) > TOLERANCE:
             status = "reconcile_failed"
         elif pending:
             status = "unassigned_pending"
@@ -494,6 +505,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             detail["unknown_types"] = sorted(unknown[period.key])
         if non_usd.get(period.key):
             detail["non_usd_rows"] = non_usd[period.key]
+            detail["blocked"] = GAP_NON_USD
         inbound_detail = sum(
             (
                 w.amount_usd

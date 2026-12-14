@@ -64,14 +64,16 @@ class Snapshot:
     item_id: str
     snapshot_date: date
     reviews_collected: int | None
+    # 这份快照日的售价（快照日当天 UTC 结束前最近一次监控；终审 P1-02：每份快照用自己那天的价）
+    price: Decimal | None = None
 
 
-def monthly_new_reviews(
+def month_snapshots(
     snapshots: Iterable[Snapshot], windows: Iterable[tuple[date, date]]
-) -> dict[str, int]:
-    """本月新增评论数：快照日落在本月某个账单期 [起, 止] 内的每周快照「近 7 天新增」相加。
-
-    同一周（ISO 周）只认快照日最新的一份；漏了一周就少那一周，不补、不估（导师回复 39）。"""
+) -> list[Snapshot]:
+    """本月算数的快照：快照日落在本月某个账单期 [起, 止] 内；
+    同一商品同一周（ISO 周）只认快照日最新的一份；漏了一周就少那一周，不补、不估（导师回复 39）。
+    按商品、快照日排序。"""
     spans = list(windows)
 
     def in_month(day: date) -> bool:
@@ -86,9 +88,16 @@ def monthly_new_reviews(
         seen = latest.get(key)
         if seen is None or snap.snapshot_date > seen.snapshot_date:
             latest[key] = snap
+    return sorted(latest.values(), key=lambda s: (s.item_id, s.snapshot_date))
+
+
+def monthly_new_reviews(
+    snapshots: Iterable[Snapshot], windows: Iterable[tuple[date, date]]
+) -> dict[str, int]:
+    """本月新增评论数：本月算数的每周快照「近 7 天新增」相加。"""
     totals: dict[str, int] = {}
-    for (item_id, _, _), snap in latest.items():
-        totals[item_id] = totals.get(item_id, 0) + max(0, snap.reviews_collected or 0)
+    for snap in month_snapshots(snapshots, windows):
+        totals[snap.item_id] = totals.get(snap.item_id, 0) + max(0, snap.reviews_collected or 0)
     return totals
 
 
@@ -100,22 +109,24 @@ class ReviewWeights:
 
 
 def review_accelerator_weights(
-    new_reviews: Mapping[str, int],
-    prices: Mapping[str, Decimal | None],
+    chosen: Iterable[Snapshot],
     enrolled_sales: Mapping[str, Decimal],
     formula: PriceFormula,
 ) -> ReviewWeights:
-    """有新增评论的商品缺售价 → price_missing（整笔待指定，不估价）；
-    新增全 0 → 按报名商品当月销售额。"""
-    with_reviews = {item: n for item, n in new_reviews.items() if n > 0}
+    """权重 = Σ（每份快照的新增评论数 × 这份快照日售价的系数）；
+    系数 = clamp(a + b × 售价, lo, hi)（主方案 §8.6）。
+
+    chosen 是 month_snapshots 选出的快照。有新增评论的快照取不到售价 → price_missing
+    （整笔待指定，不估价、不按 0）；新增全 0 → 按报名商品当月销售额。"""
+    with_reviews = [s for s in chosen if (s.reviews_collected or 0) > 0]
     if with_reviews:
-        missing = sorted(item for item in with_reviews if prices.get(item) is None)
+        missing = sorted({s.item_id for s in with_reviews if s.price is None})
         if missing:
             return ReviewWeights({}, "none", missing)
-        weights = {
-            item: Decimal(n) * formula.factor(Decimal(prices[item]))  # type: ignore[arg-type]
-            for item, n in with_reviews.items()
-        }
+        weights: dict[str, Decimal] = {}
+        for snap in with_reviews:
+            weight = Decimal(snap.reviews_collected or 0) * formula.factor(Decimal(snap.price))  # type: ignore[arg-type]
+            weights[snap.item_id] = weights.get(snap.item_id, Decimal(0)) + weight
         return ReviewWeights(weights, "reviews", [])
     sales = {item: amount for item, amount in enrolled_sales.items() if amount > 0}
     if sales:

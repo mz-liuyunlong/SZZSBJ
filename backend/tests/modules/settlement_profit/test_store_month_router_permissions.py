@@ -21,6 +21,8 @@ from app.modules.settlement_profit.store_month import service
 from app.modules.settlement_profit.store_month.schemas import (
     RecalcData,
     ReconcileData,
+    StoreOption,
+    StoresData,
     SummaryData,
 )
 
@@ -29,6 +31,7 @@ RECALC = "action:finance:settlement-profit:recalc"
 ENDPOINTS = [
     ("GET", "/api/finance/settlement-profit/summary?bill_month=2026-10-01"),
     ("GET", "/api/finance/settlement-profit/reconcile?bill_month=2026-10-01"),
+    ("GET", "/api/finance/settlement-profit/stores?bill_month=2026-10-01"),
     ("POST", "/api/finance/settlement-profit/recalc"),
 ]
 BODY = {"store_id": "990000000000000001", "bill_month": "2026-10-01"}
@@ -76,6 +79,13 @@ def test_view_permission_reads_but_cannot_recalc(client_for, monkeypatch):
     monkeypatch.setattr(
         sp_router.service, "reconcile", lambda session, **kw: ReconcileData(items=[])
     )
+    monkeypatch.setattr(
+        sp_router.service,
+        "stores",
+        lambda session, **kw: StoresData(
+            items=[StoreOption(store_id="1", store_name=None, has_periods=False)]
+        ),
+    )
     client = client_for(user(READ))
     ok = client.get(
         "/api/finance/settlement-profit/summary?bill_month=2026-10-01&store_id=1,2&q=SYN"
@@ -85,6 +95,12 @@ def test_view_permission_reads_but_cannot_recalc(client_for, monkeypatch):
         client.get("/api/finance/settlement-profit/reconcile?bill_month=2026-10-01").status_code
         == 200
     )
+    # 重算弹窗的店铺选项：看的权限就能读（#442 终审 P1-01）
+    stores = client.get("/api/finance/settlement-profit/stores?bill_month=2026-10-01")
+    assert stores.status_code == 200
+    assert stores.json()["data"]["items"] == [
+        {"store_id": "1", "store_name": None, "has_periods": False}
+    ]
     assert (
         client.get(
             "/api/finance/settlement-profit/summary?bill_month=2026-10-01&store_id=x;"
@@ -111,7 +127,10 @@ def test_recalc_needs_idempotency_key_and_maps_busy_and_timeout(client_for, monk
         == 422
     )
 
-    def done(session, payload, *, actor, request_id):
+    seen_keys = []
+
+    def done(session, payload, *, actor, request_id, idempotency_key):
+        seen_keys.append(idempotency_key)
         return RecalcData(
             store_id=payload.store_id,
             bill_month=payload.bill_month,
@@ -130,9 +149,14 @@ def test_recalc_needs_idempotency_key_and_maps_busy_and_timeout(client_for, monk
         "/api/finance/settlement-profit/recalc", json=BODY, headers={"Idempotency-Key": "k"}
     )
     assert response.status_code == 200 and response.json()["data"]["status"] == "calculated"
-    for status, code in ((409, service.ERR_BUSY), (503, service.ERR_TIMEOUT)):
+    assert seen_keys == ["k"] and response.json()["data"]["replayed"] is False
+    for status, code in (
+        (409, service.ERR_BUSY),
+        (503, service.ERR_TIMEOUT),
+        (409, service.ERR_IDEMPOTENCY),
+    ):
 
-        def fail(session, payload, *, actor, request_id, status=status, code=code):
+        def fail(session, payload, *, actor, request_id, idempotency_key, status=status, code=code):
             raise service.StoreMonthError(status, code, "x")
 
         monkeypatch.setattr(sp_router.service, "recalc", fail)
@@ -147,6 +171,7 @@ def test_recalc_rolls_back_and_says_busy_when_the_lock_is_taken(monkeypatch):
 
     session = MagicMock()
     session.get_bind.return_value.dialect.name = "sqlite"
+    session.scalars.return_value.one_or_none.return_value = None  # 这个请求编号没用过
 
     def busy(*args, **kwargs):
         raise StoreMonthBusy("x")
@@ -158,5 +183,6 @@ def test_recalc_rolls_back_and_says_busy_when_the_lock_is_taken(monkeypatch):
             service.RecalcRequest(store_id="1", bill_month=date(2026, 10, 1)),
             actor="u",
             request_id="r",
+            idempotency_key="k",
         )
     assert error.value.code == service.ERR_BUSY and session.rollback.called

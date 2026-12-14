@@ -7,13 +7,14 @@ STORE_MONTH_RECALC_BUSY；单条语句超过 60 秒 → 503 STORE_MONTH_RECALC_T
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date
 from decimal import Decimal
 from typing import Any, Final
 
 from sqlalchemy import func, or_, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.settlement_profit.models import (
@@ -29,6 +30,8 @@ from app.modules.settlement_profit.store_month.schemas import (
     ReconcileData,
     ReconcileRow,
     StoreColumn,
+    StoreOption,
+    StoresData,
     SummaryData,
 )
 from app.modules.settlement_profit.store_month.sources import SOURCE_REF
@@ -36,6 +39,8 @@ from app.modules.settlement_profit.store_month.sources import SOURCE_REF
 ERR_BUSY: Final = "STORE_MONTH_RECALC_BUSY"
 ERR_TIMEOUT: Final = "STORE_MONTH_RECALC_TIMEOUT"
 ERR_MONTH: Final = "STORE_MONTH_BAD_MONTH"
+ERR_IDEMPOTENCY: Final = "IDEMPOTENCY_KEY_CONFLICT"
+STORE_ID: Final = re.compile(r"^[0-9]{1,32}$")  # 和重算请求的店铺编号格式一致
 RECALC_TIMEOUT_MS: Final = 60_000
 MAX_PAGE_SIZE: Final = 500
 STORE_COLUMN_KINDS: Final = (
@@ -255,12 +260,88 @@ def reconcile(
     return ReconcileData(items=items)
 
 
+def stores(session: Session, *, bill_month: date) -> StoresData:
+    """重算弹窗的店铺选项（#442 终审 P1-01）：和这个月算没算过无关。
+
+    店铺 = 店铺维表里全部有效的沃尔玛店（店铺名的唯一来源，Rocky 2026-12-01）∪ 这个月有账单期的店
+    （维表里没有的照样列出，名字为空）；每家标这个月有没有期。"""
+    from app.modules.data_pages.models import LingxingStoreDimension as Dim
+    from app.modules.settlement_profit.order_review.calc import load_settings
+    from app.modules.settlement_profit.store_month.sources import stores_with_periods
+
+    if bill_month.day != 1:
+        raise StoreMonthError(422, ERR_MONTH, "账单月要写成该月 1 号")
+    cutoff = load_settings(session, bill_month=bill_month).bill_month_cutoff_day
+    with_periods = stores_with_periods(session, bill_month=bill_month, cutoff_day=cutoff)
+    listed = set(
+        session.scalars(
+            select(Dim.store_id).where(
+                Dim.source_account_ref == SOURCE_REF,
+                Dim.platform_code == "walmart",
+                Dim.is_sync.is_not(False),
+            )
+        ).all()
+    )
+    ids = {i for i in listed | with_periods if STORE_ID.fullmatch(i or "")}
+    names = _names(session, ids)
+    items = [
+        StoreOption(store_id=i, store_name=names.get(i), has_periods=i in with_periods) for i in ids
+    ]
+    items.sort(
+        key=lambda o: (not o.has_periods, o.store_name is None, o.store_name or "", o.store_id)
+    )
+    return StoresData(items=items)
+
+
+def _replay_recalc(
+    session: Session, key: str, actor: str, payload: RecalcRequest
+) -> RecalcData | None:
+    """同一个 Idempotency-Key 已经用过（终审 P2-04）：
+    同一人、同一店铺、同一月 → 按日志里存的结果原样返回；
+    别的情况（别的店 / 月、别人、订单审核的暂停恢复用过这个编号）→ 409。没用过 → None。"""
+    from app.modules.settlement_profit.models import OpsSettlementRecalcControlLog as Log
+
+    record = session.scalars(select(Log).where(Log.idempotency_key == key)).one_or_none()
+    if record is None:
+        return None
+    details = record.details or {}
+    same = (
+        record.action == "manual_recalc"
+        and record.actor_id == actor
+        and details.get("board") == "store_month"
+        and details.get("store_id") == payload.store_id
+        and details.get("bill_month") == payload.bill_month.isoformat()
+        and isinstance(details.get("result"), dict)
+    )
+    if not same:
+        raise StoreMonthError(
+            409, ERR_IDEMPOTENCY, "这个请求编号已用于另一次重算；要再算一次请换新的请求编号"
+        )
+    return RecalcData.model_validate({**details["result"], "replayed": True})
+
+
 def recalc(
-    session: Session, payload: RecalcRequest, *, actor: str, request_id: str | None
+    session: Session,
+    payload: RecalcRequest,
+    *,
+    actor: str,
+    request_id: str | None,
+    idempotency_key: str,
 ) -> RecalcData:
-    """页面手动重算一个店铺 × 月：同步算完、提交；拿不到锁 / 超时给明确错误码。"""
+    """页面手动重算一个店铺 × 月：同步算完、提交；拿不到锁 / 超时给明确错误码。
+
+    幂等（终审 P2-04）：同一个 Idempotency-Key = 同一次重算。
+    日志 ops_settlement_recalc_control_log 的 idempotency_key 唯一，
+    details 里存这次的店铺、月份和返回结果；
+    同键同参再来直接回放、不重算、不再记日志。
+    两个请求同时用同一个键：后写日志的撞唯一索引，整次回滚后按回放处理。"""
     from app.modules.settlement_profit.order_review.recalc_control import log_manual_recalc
 
+    key = idempotency_key.strip()
+    replay = _replay_recalc(session, key, actor, payload)
+    if replay is not None:
+        session.rollback()
+        return replay
     started = time.monotonic()
     if session.get_bind().dialect.name == "postgresql":
         session.execute(text(f"SET LOCAL statement_timeout = {RECALC_TIMEOUT_MS}"))
@@ -268,21 +349,43 @@ def recalc(
         result = recalc_store_month(
             session, store_id=payload.store_id, bill_month=payload.bill_month
         )
+        data = RecalcData(
+            store_id=payload.store_id,
+            bill_month=payload.bill_month,
+            status=result.status,
+            items_written=result.items_written,
+            items_unchanged=result.items_unchanged,
+            items_deleted=result.items_deleted,
+            store_items_written=result.store_items_written,
+            reconcile=result.reconcile,
+            warnings=result.warnings[:20],
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
         log_manual_recalc(
             session,
             actor=actor,
             request_id=request_id,
+            idempotency_key=key,
             details={
                 "board": "store_month",
                 "store_id": payload.store_id,
                 "bill_month": payload.bill_month.isoformat(),
                 "status": result.status,
+                "result": data.model_dump(mode="json"),
             },
         )
+        session.flush()
         session.commit()
     except StoreMonthBusy:
         session.rollback()
         raise StoreMonthError(409, ERR_BUSY, "这家店这个月正在重算或被修改，稍后再试") from None
+    except IntegrityError:
+        # 同一个键的另一个请求先记了日志：这次整体回滚，按它的结果回放（或参数不同 → 409）
+        session.rollback()
+        replay = _replay_recalc(session, key, actor, payload)
+        if replay is None:
+            raise
+        return replay
     except DBAPIError as exc:
         session.rollback()
         if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":  # query_canceled
@@ -290,15 +393,4 @@ def recalc(
                 503, ERR_TIMEOUT, "重算超过 60 秒，已取消；请稍后再试或找管理员"
             ) from None
         raise
-    return RecalcData(
-        store_id=payload.store_id,
-        bill_month=payload.bill_month,
-        status=result.status,
-        items_written=result.items_written,
-        items_unchanged=result.items_unchanged,
-        items_deleted=result.items_deleted,
-        store_items_written=result.store_items_written,
-        reconcile=result.reconcile,
-        warnings=result.warnings[:20],
-        elapsed_ms=int((time.monotonic() - started) * 1000),
-    )
+    return data

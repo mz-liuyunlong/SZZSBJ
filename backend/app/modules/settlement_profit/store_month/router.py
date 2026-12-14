@@ -23,6 +23,7 @@ from app.modules.settlement_profit.store_month.schemas import (
     RecalcData,
     RecalcRequest,
     ReconcileData,
+    StoresData,
     SummaryData,
 )
 
@@ -103,6 +104,25 @@ def get_reconcile(
     return success_response(request, data=data)
 
 
+@router.get(
+    "/stores",
+    responses=ERRORS,
+    operation_id="getFinanceSettlementProfitStores",
+    summary="重算弹窗的店铺选项：店铺维表全部有效店铺，每家标这个账单月有没有期（只读）",
+)
+def get_stores(
+    request: Request,
+    session: db_session,
+    _: reader,
+    bill_month: date,
+) -> SuccessEnvelope[StoresData, None]:
+    try:
+        data = service.stores(session, bill_month=bill_month)
+    except service.StoreMonthError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
 @router.post(
     "/recalc",
     responses=ERRORS,
@@ -114,13 +134,17 @@ def post_recalc(
     session: db_session,
     principal: recalculator,
     payload: RecalcRequest,
-    # 写接口一律带 Idempotency-Key（方案 §5）；重算本身幂等，同一个编号再来就是再算一次
+    # 写接口一律带 Idempotency-Key（方案 §5）；同一个编号 = 同一次重算，
+    # 再来按第一次结果回放（终审 P2-04）
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ) -> SuccessEnvelope[RecalcData, None]:
-    del idempotency_key
     try:
         data = service.recalc(
-            session, payload, actor=principal.user_id, request_id=get_request_id(request)
+            session,
+            payload,
+            actor=principal.user_id,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key,
         )
     except service.StoreMonthError as exc:
         raise _api_error(exc) from exc

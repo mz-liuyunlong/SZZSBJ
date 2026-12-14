@@ -25,6 +25,9 @@ export interface ApiReconcileRow {
   store_items_usd: string; store_columns_usd: string; pending_usd: string; diff_usd: string; wfs_detail_vs_bill_usd: string; inbound_vs_bill_usd: string;
   ad_vs_bill_usd: string; company_income_usd: string; status: "ok" | "reconcile_failed" | "unassigned_pending"; walmart_payable_usd: string | null; detail: Record<string, unknown>;
 }
+/** 重算弹窗的店铺选项：店铺维表全部有效店铺，和这个月算没算过无关（#442 终审 P1-01） */
+export interface ApiStoreOption { store_id: string; store_name: string | null; has_periods: boolean }
+export interface ApiRecalcResult { status: string; items_written: number; elapsed_ms: number; warnings: string[]; replayed: boolean }
 export interface SummaryFilter { bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
 
 const qs = (params: object) => {
@@ -39,27 +42,40 @@ export function useSummary(filter: SummaryFilter, enabled = true) {
 export function useReconcile(filter: { bill_month: string; store_id?: string }, enabled = true) {
   return useQuery({ queryKey: [...SP_ROOT_KEY, "reconcile", filter], queryFn: async () => (await backendRequest<{ items: ApiReconcileRow[] }>(`${BASE}/reconcile${qs(filter)}`)).data.items, enabled, retry: false });
 }
+export function useStores(billMonth: string, enabled = true) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "stores", billMonth], queryFn: async () => (await backendRequest<{ items: ApiStoreOption[] }>(`${BASE}/stores${qs({ bill_month: billMonth })}`)).data.items, enabled, retry: false });
+}
 export function useSpRefresh() {
   const client = useQueryClient();
   return () => client.invalidateQueries({ queryKey: SP_ROOT_KEY });
 }
+/** 同一个请求编号 = 同一次重算（后端按第一次结果回放）；每次点「开始重算」都生成新编号（终审 P2-04） */
 export const recalcStoreMonth = async (storeId: string, billMonth: string) =>
-  (await backendRequest<{ status: string; items_written: number; elapsed_ms: number; warnings: string[] }>(`${BASE}/recalc`, {
+  (await backendRequest<ApiRecalcResult>(`${BASE}/recalc`, {
     method: "POST", body: JSON.stringify({ store_id: storeId, bill_month: billMonth }), headers: { "Idempotency-Key": crypto.randomUUID() },
   })).data;
+export const storeOptionLabel = (o: ApiStoreOption) =>
+  `${o.store_name ?? `${o.store_id}（店铺维表无此店）`}${o.has_periods ? "" : "（这个月没有账单期）"}`;
 
 export const RECONCILE_TEXT: Record<ApiReconcileRow["status"], string> = { ok: "平", reconcile_failed: "不平", unassigned_pending: "待指定未清" };
+/** 非美元账单行不换算、拦下（终审 P2-03）：这期金额里没有它们，不能算平 */
+export const NON_USD_GAP = "non_usd_bill_rows";
+export function reconcileText(r: Pick<ApiReconcileRow, "status" | "detail">): string {
+  return r.detail?.non_usd_rows ? "有非美元账单行，不能对平" : RECONCILE_TEXT[r.status];
+}
 export const STORE_COLUMN_TEXT: Record<string, string> = {
   discount_back: "WFS 费用返还", other_wfs_service: "其他 WFS 服务费（未分到商品）", unassigned_bill: "待指定（来自账单）", unassigned_wfs: "待指定（来自 WFS 费用表）",
 };
 /** 待数据的列：这些列显示「待数据」而不是 0（方案 §9 第 5 条） */
 export const GAP_COLUMNS: Record<string, string[]> = {
   ad_sp: ["ad_sp_usd"], ad_sv: ["ad_sv_usd"], ad_sb_no_source: ["ad_sb_usd"], disposal_value: [], packing_fee: ["packing_fee_usd"], pending_layer2: ["company_cost_cny", "net_profit_cny"],
+  [NON_USD_GAP]: [],
 };
 const CODE_TEXT: Record<string, string> = {
   STORE_MONTH_RECALC_BUSY: "这家店这个月正在重算或被修改，稍后再试",
   STORE_MONTH_RECALC_TIMEOUT: "重算超过 60 秒已取消，请稍后再试或找管理员",
   STORE_MONTH_BAD_MONTH: "账单月要用当月 1 号",
+  IDEMPOTENCY_KEY_CONFLICT: "这个请求编号已用于另一次重算，请关掉弹窗重新点「重算」",
 };
 export function spErrorText(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";

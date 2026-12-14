@@ -404,6 +404,118 @@ def test_store_level_only_change_still_counts_and_enqueues_layer_two(session):
     assert len(alls) == 1
 
 
+def test_recalc_idempotency_key_replays_conflicts_and_new_key_recalcs(session, monkeypatch):
+    """终审 P2-04：同键同参回放、不重算、不再记日志；同键不同参 409；换新键再算一次。"""
+    from app.modules.settlement_profit.models import OpsSettlementRecalcControlLog
+    from app.modules.settlement_profit.store_month import service
+    from app.modules.settlement_profit.store_month.schemas import RecalcRequest
+
+    seed_month(session)
+    calls = []
+    real = service.recalc_store_month
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("store_id"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(service, "recalc_store_month", counted)
+    body = RecalcRequest(store_id=STORE, bill_month=MONTH)
+    first = service.recalc(session, body, actor="u1", request_id="r1", idempotency_key="k-1")
+    again = service.recalc(session, body, actor="u1", request_id="r2", idempotency_key="k-1")
+    assert first.status == "calculated" and first.replayed is False
+    assert again.replayed is True and again.status == first.status
+    assert again.items_written == first.items_written and len(calls) == 1
+    logs = session.scalars(
+        select(OpsSettlementRecalcControlLog).where(
+            OpsSettlementRecalcControlLog.idempotency_key == "k-1"
+        )
+    ).all()
+    assert len(logs) == 1 and logs[0].details["result"]["status"] == "calculated"
+    other_month = RecalcRequest(store_id=STORE, bill_month=date(2026, 11, 1))
+    for payload, actor in ((other_month, "u1"), (body, "u2")):
+        with pytest.raises(service.StoreMonthError) as conflict:
+            service.recalc(session, payload, actor=actor, request_id="r3", idempotency_key="k-1")
+        assert conflict.value.status_code == 409
+        assert conflict.value.code == service.ERR_IDEMPOTENCY
+    fresh = service.recalc(session, body, actor="u1", request_id="r4", idempotency_key="k-2")
+    assert fresh.replayed is False and fresh.status == "unchanged" and len(calls) == 2
+
+
+def test_recalc_same_key_at_the_same_time_rolls_back_and_replays(session, monkeypatch):
+    """终审 P2-04：两个请求同时用同一个键——后写日志的撞唯一索引，整次回滚后按先到的结果回放。"""
+    from app.modules.settlement_profit.models import OpsSettlementRecalcControlLog
+    from app.modules.settlement_profit.store_month import service
+    from app.modules.settlement_profit.store_month.schemas import RecalcRequest
+
+    seed_month(session)
+    body = RecalcRequest(store_id=STORE, bill_month=MONTH)
+    winner = service.recalc(session, body, actor="u1", request_id="r1", idempotency_key="k-race")
+    real_replay = service._replay_recalc
+    seen = []
+
+    def first_miss(*args, **kwargs):
+        # 模拟后到的请求在先到的请求记日志之前查过一次「没用过」
+        seen.append(1)
+        return None if len(seen) == 1 else real_replay(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_replay_recalc", first_miss)
+    late = service.recalc(session, body, actor="u1", request_id="r2", idempotency_key="k-race")
+    assert late.replayed is True and late.status == winner.status and len(seen) == 2
+    assert (
+        len(
+            session.scalars(
+                select(OpsSettlementRecalcControlLog).where(
+                    OpsSettlementRecalcControlLog.idempotency_key == "k-race"
+                )
+            ).all()
+        )
+        == 1
+    )
+
+
+def test_store_options_list_stores_without_results_and_one_can_be_recalculated(session):
+    """#442 终审 P1-01：这个月一行结果都没有，店铺接口照样列出店铺（维表全部有效店），
+    能对其中一家发起第一次重算并写出结果；没有账期的店也能选，重算返回 no_period。"""
+    from app.modules.data_pages.models import LingxingStoreDimension
+    from app.modules.settlement_profit.store_month import service
+    from app.modules.settlement_profit.store_month.schemas import RecalcRequest
+
+    other = "990000000000000079"
+    for store_id, name in ((STORE, "ZZ1-测试店"), (other, "ZZ9-没有账期")):
+        session.add(
+            LingxingStoreDimension(
+                source_account_ref=ACCOUNT,
+                platform_code_raw="10008",
+                platform_code="walmart",
+                store_id=store_id,
+                store_name=name,
+                is_sync=True,
+                synced_at=NOW,
+            )
+        )
+    seed_month(session)
+    assert rows(session) == []
+    options = {o.store_id: o for o in service.stores(session, bill_month=MONTH).items}
+    assert options[STORE].has_periods is True and options[STORE].store_name == "ZZ1-测试店"
+    assert options[other].has_periods is False
+    first = service.recalc(
+        session,
+        RecalcRequest(store_id=STORE, bill_month=MONTH),
+        actor="u1",
+        request_id="r1",
+        idempotency_key="k-first",
+    )
+    assert first.status == "calculated" and len(rows(session)) >= 1
+    empty = service.recalc(
+        session,
+        RecalcRequest(store_id=other, bill_month=MONTH),
+        actor="u1",
+        request_id="r2",
+        idempotency_key="k-empty",
+    )
+    assert empty.status == "no_period"
+
+
 def test_twice_the_synthetic_volume_recalcs_well_under_sixty_seconds(session, capsys):
     """导师回复 39：用合成数据量的 2 倍测一次耗时，写进 PR 说明。
 

@@ -2,7 +2,8 @@
  * 财务 · 结算利润（SP-1 只读版，方案 v0.8 §6）：店铺 × ItemID × 账单月的结算利润，店铺合计单列项，每店每期对平。
  * - 没数据的列显示「待数据」，不是 0；货本不全的行标黄、纯利旁标「货本不全」；没有 ItemID 的行标「未匹配 ItemID」。
  * - 公司级费用、纯利这一版为空（第二层在 SP-3）；审核、待指定处理、结账在后续 PR。
- * - 「重算」：有重算权限才显示，一次一个店铺 × 月。
+ * - 「重算」：有重算权限才显示，一次一个店铺 × 月；店铺选项来自店铺维表（和这个月算没算过无关，终审 P1-01）。
+ * - 右上角「？帮助」（同订单审核）。
  * 全部读 /api/finance/settlement-profit，前端不做加减。
  */
 import { useQuery } from "@tanstack/react-query";
@@ -14,9 +15,10 @@ import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
+import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import { hasPermission } from "@/shared/permissions/mockAccess";
 import {
-  RECONCILE_TEXT, STORE_COLUMN_TEXT, isGap, monthOf, previousMonth, recalcStoreMonth, spErrorText, useReconcile, useSpRefresh, useSummary,
+  NON_USD_GAP, STORE_COLUMN_TEXT, isGap, monthOf, previousMonth, recalcStoreMonth, reconcileText, spErrorText, storeOptionLabel, useReconcile, useSpRefresh, useStores, useSummary,
   type ApiProfitRow, type ApiReconcileRow,
 } from "./settlementProfitApi";
 import "./settlement-profit.css";
@@ -24,6 +26,15 @@ import "./settlement-profit.css";
 const PAGE_SIZE = 100;
 const RECALC_PERMISSION = "action:finance:settlement-profit:recalc";
 const num = (value: string | null | undefined) => (value == null || value === "" ? null : Number(value));
+const HELP: HelpSection[] = [
+  { title: "这页看什么", body: "按「店铺 × ItemID × 账单月」看结算利润：订单行（销售、退款、佣金、WFS 配送费等）加上分到商品的店铺级费用（仓储费、调拨费、评价加速器），减去广告、SEM 和货本。下方「对平」逐期核对：账单明细合计 = 订单行 + 分到商品的费用 + 店铺合计单列（WFS 费用返还等）+ 待指定。这一版只读，公司级费用和纯利、审核、待指定处理、结账在后续版本。" },
+  { title: "数据从哪来", body: "订单行来自订单审核算好的结果；账单期和账单明细来自沃尔玛回款账单同步；仓储费、调拨费、其他 WFS 服务费来自 WFS 费用明细；评价加速器按每周快照的新增评论数和当天售价分摊；SEM 来自 SEM 同步；汇率按每期账单日所在月的汇率。账单月按设置里的分界日把期归到月。" },
+  { title: "货本不全", body: "订单行的货本为空时不当 0 加进来，这一行标黄、写「货本不全 N 行」，结算利润旁也标「货本不全」。去订单审核把成本补上，再回来重算。" },
+  { title: "待数据", body: "还没有数据源的列显示「待数据」，不是 0：广告 SP / SV、广告 SB、弃置货值、包装费（显示「等发货单」）。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
+  { title: "未匹配 ItemID", body: "订单行对不上 Listing 的商品，按 MSKU 单独一行显示「未匹配 ItemID」。补好 Listing 映射后重算，金额会回到对应的商品上。" },
+  { title: "怎么重算", body: "有重算权限的人点「重算」，选一家店（店铺维表里的全部店铺，这个月没算过的店也能选），一次算一家店的一个月，最长 60 秒，算完自动刷新。这个月这家店没有账单期时提示「不用算」。别人正在算同一家店同一个月时请稍后再试。" },
+  { title: "为什么现在一个月都结不了", body: "结账要求这个月的每一期回款对账都已终审、订单审核没有待审、店铺级项目都终审、没有待指定、对平、汇率齐、没有待数据的列。现在回款对账还没有终审通过的期，所以一个月都结不了，这是对的；结账在后续版本上线。" },
+];
 
 function Money({ row, column, cur = "USD" }: { row: ApiProfitRow; column: keyof ApiProfitRow; cur?: "USD" | "CNY" }) {
   if (isGap(row, column as string)) return <Typography.Text type="secondary">待数据</Typography.Text>;
@@ -45,6 +56,11 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const storeParam = stores.length ? stores.join(",") : undefined;
   const summary = useSummary({ bill_month: month, store_id: storeParam, q: q || undefined, page: current, page_size: PAGE_SIZE });
   const reconcile = useReconcile({ bill_month: month, store_id: storeParam });
+  const recalcStores = useStores(month, recalcOpen);
+  const recalcOptions = useMemo(
+    () => (recalcStores.data ?? []).map((o) => ({ value: o.store_id, label: storeOptionLabel(o) })),
+    [recalcStores.data],
+  );
   const storeOptions = useMemo(() => {
     const seen = new Map<string, string>();
     for (const r of reconcile.data ?? []) seen.set(r.store_id, r.store_name ?? r.store_id);
@@ -61,7 +77,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     setBusy(true);
     try {
       const result = await recalcStoreMonth(recalcStore, month);
-      void messageApi.success(`已重算（${result.status === "unchanged" ? "数据没变" : `写了 ${result.items_written} 行`}，${(result.elapsed_ms / 1000).toFixed(1)} 秒）`);
+      if (result.status === "no_period") void messageApi.info("这个月这家店没有账单期，不用算");
+      else void messageApi.success(`已重算（${result.status === "unchanged" ? "数据没变" : `写了 ${result.items_written} 行`}，${(result.elapsed_ms / 1000).toFixed(1)} 秒）`);
       setRecalcOpen(false);
       void refresh();
     } catch (error) {
@@ -114,7 +131,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { title: "店铺合计单列", width: 110, align: "right" as const, render: (_: unknown, r: ApiReconcileRow) => <FinMoney value={num(r.store_columns_usd)} cur="USD" /> },
     { title: "待指定", width: 100, align: "right" as const, render: (_: unknown, r: ApiReconcileRow) => <FinMoney value={num(r.pending_usd)} cur="USD" /> },
     { title: "差额", width: 90, align: "right" as const, render: (_: unknown, r: ApiReconcileRow) => <FinMoney value={num(r.diff_usd)} cur="USD" /> },
-    { title: "状态", width: 100, render: (_: unknown, r: ApiReconcileRow) => <Tag color={r.status === "ok" ? "green" : r.status === "reconcile_failed" ? "red" : "orange"} bordered={false}>{RECONCILE_TEXT[r.status]}</Tag> },
+    { title: "状态", width: 100, render: (_: unknown, r: ApiReconcileRow) => <Tag color={r.status === "ok" ? "green" : r.status === "reconcile_failed" ? "red" : "orange"} bordered={false}>{reconcileText(r)}</Tag> },
     { title: "沃尔玛实际打款", width: 120, align: "right" as const, render: (_: unknown, r: ApiReconcileRow) => (r.walmart_payable_usd == null ? "—" : <FinMoney value={num(r.walmart_payable_usd)} cur="USD" />) },
   ];
 
@@ -131,13 +148,15 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const data = summary.data;
   const subtitle = data ? `${monthOf(month)} 账单月 · ${data.total.toLocaleString()} 行 · 结算利润合计 $${data.totals.settlement_profit_usd ?? "—"}` : "";
   const failed = (reconcile.data ?? []).filter((r) => r.status !== "ok");
+  const nonUsd = (data?.items ?? []).some((r) => r.data_gaps.includes(NON_USD_GAP));
 
   return (
-    <PageShell page={page}>
+    <PageShell page={page} headerActions={<HelpButton title="结算利润" sections={HELP} />}>
       {holder}
       <FinanceBoardFrame title="结算利润" subtitle={subtitle} preview={false} loading={summary.isPending} toolbar={toolbar}
         summary={<>
           <Alert type="info" showIcon className="fin-sp__note" message="只读版：公司级费用和纯利、审核、待指定处理、结账在后续版本。广告 SP / SV 等待数据的列显示「待数据」。" />
+          {nonUsd && <Alert type="error" showIcon className="fin-sp__note" message="这个月账单里有非美元的行：没有换算、没有计入金额，这个月不能结账；请找管理员核对账单币种。" />}
           {failed.length > 0 && <Alert type="warning" showIcon className="fin-sp__note" message={`有 ${failed.length} 期没对平或有待指定，见页面下方「对平」`} />}
           {(data?.store_columns ?? []).length > 0 && (
             <Table size="small" bordered pagination={false} className="fin-sp__store-columns" rowKey={(c) => `${c.store_id}|${c.kind}|${c.period_key}`} dataSource={data?.store_columns}
@@ -164,7 +183,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
         onOk={() => void runRecalc()} onCancel={() => setRecalcOpen(false)} destroyOnHidden>
         <Space direction="vertical" style={{ width: "100%" }}>
           <Typography.Text type="secondary">一次算一家店的一个月，最长 60 秒；算完自动刷新。</Typography.Text>
-          <Select aria-label="重算的店铺" placeholder="选一家店" style={{ width: "100%" }} value={recalcStore} options={storeOptions} onChange={setRecalcStore} showSearch optionFilterProp="label" />
+          <Select aria-label="重算的店铺" placeholder="选一家店" style={{ width: "100%" }} value={recalcStore} options={recalcOptions} loading={recalcStores.isPending} onChange={setRecalcStore} showSearch optionFilterProp="label" />
+          {recalcStores.error ? <Alert type="error" showIcon message={spErrorText(recalcStores.error)} /> : null}
         </Space>
       </Modal>
     </PageShell>

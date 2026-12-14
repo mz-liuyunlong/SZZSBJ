@@ -207,17 +207,19 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         if first and last
         else []
     )
-    snapshots = [Snapshot(s.item_id, s.snapshot_date, s.reviews_collected) for s in snaps]
-    prices = (
-        sources.latest_prices(
-            session,
-            store_id=store_id,
-            item_ids={s.item_id for s in snapshots},
-            before=max(s.snapshot_date for s in snapshots),
-        )
-        if snapshots
-        else {}
+    # 每份快照用自己快照日的售价（终审 P1-02）
+    prices = sources.snapshot_prices(
+        session, store_id=store_id, wanted={(s.item_id, s.snapshot_date) for s in snaps}
     )
+    snapshots = [
+        Snapshot(
+            s.item_id,
+            s.snapshot_date,
+            s.reviews_collected,
+            prices.get((s.item_id, s.snapshot_date)),
+        )
+        for s in snaps
+    ]
     return StoreMonthInputs(
         store_id=store_id,
         bill_month=bill_month,
@@ -241,7 +243,6 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         sem=sem,
         ads=ads,
         snapshots=snapshots,
-        prices=prices,
         price_formula=_price_formula(session, bill_month),
     )
 

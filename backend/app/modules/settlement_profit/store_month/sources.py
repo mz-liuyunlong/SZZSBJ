@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
@@ -81,6 +82,24 @@ def month_periods(
         for row in rows
         if bill_month_of(row.report_date, cutoff_day) == bill_month
     ]
+
+
+def stores_with_periods(session: Session, *, bill_month: date, cutoff_day: int) -> set[str]:
+    """这个账单月在回款账期表里有期（有明细）的店铺；口径同 month_periods，一次查全部店。"""
+    low = bill_month
+    high = date(
+        bill_month.year + (1 if bill_month.month == 12 else 0), bill_month.month % 12 + 1, 28
+    )
+    period = WalmartBillPeriod
+    rows = session.execute(
+        select(period.store_id, period.report_date).where(
+            period.source_account_ref == SOURCE_REF,
+            period.line_count > 0,
+            period.report_date >= low,
+            period.report_date <= high,
+        )
+    ).all()
+    return {store_id for store_id, day in rows if bill_month_of(day, cutoff_day) == bill_month}
 
 
 def order_lines(
@@ -204,30 +223,61 @@ def review_snapshots(
     )
 
 
-def latest_prices(
-    session: Session, *, store_id: str, item_ids: Iterable[str], before: date
-) -> dict[str, Decimal | None]:
-    """售价：快照日前最近一次监控的 sale_price，空则 strike_price（主方案 §8.6）。"""
-    wanted = sorted(set(item_ids))
-    if not wanted:
+def _day_end(day: date) -> datetime:
+    """快照日当天（UTC）结束；带时区比，不受数据库会话时区影响。"""
+    return datetime.combine(day, time.max, tzinfo=UTC)
+
+
+def snapshot_prices(
+    session: Session, *, store_id: str, wanted: Iterable[tuple[str, date]]
+) -> dict[tuple[str, date], Decimal | None]:
+    """每份快照（商品, 快照日）用自己快照日的售价（终审 P1-02，主方案 §8.6）：
+    快照日当天（UTC）结束前最近一次监控的 sale_price，空则 strike_price；取不到或 ≤ 0 → None。
+
+    不逐条查库：一次读「最早快照日结束前每个商品最近一次」，再一次读「最早到最晚快照日之间」的监控记录，
+    内存里按快照日挑。"""
+    pairs = sorted(set(wanted))
+    if not pairs:
         return {}
+    items = sorted({item for item, _ in pairs})
+    first = _day_end(min(day for _, day in pairs))
+    last = _day_end(max(day for _, day in pairs))
     obs = StandardizedWalmartMonitorListingObservation
-    # 带时区（UTC）比，不受数据库会话时区影响：快照日当天（UTC）结束前最近一次
-    cutoff = datetime.combine(before, time.max, tzinfo=UTC)
-    latest = (
+    columns = (obs.item_id, obs.captured_at, obs.sale_price_amount, obs.strike_price_amount)
+    before_first = (
         select(obs.item_id, func.max(obs.captured_at).label("at"))
-        .where(obs.store_id == store_id, obs.item_id.in_(wanted), obs.captured_at <= cutoff)
+        .where(obs.store_id == store_id, obs.item_id.in_(items), obs.captured_at <= first)
         .group_by(obs.item_id)
         .subquery()
     )
-    rows = session.execute(
-        select(obs.item_id, obs.sale_price_amount, obs.strike_price_amount)
-        .join(latest, and_(obs.item_id == latest.c.item_id, obs.captured_at == latest.c.at))
-        .where(obs.store_id == store_id)
+    rows = list(
+        session.execute(
+            select(*columns)
+            .join(
+                before_first,
+                and_(obs.item_id == before_first.c.item_id, obs.captured_at == before_first.c.at),
+            )
+            .where(obs.store_id == store_id)
+        ).all()
+    )
+    rows += session.execute(
+        select(*columns).where(
+            obs.store_id == store_id,
+            obs.item_id.in_(items),
+            obs.captured_at > first,
+            obs.captured_at <= last,
+        )
     ).all()
-    out: dict[str, Decimal | None] = {item: None for item in wanted}
-    for item_id, sale, strike in rows:
+    seen: dict[str, list[tuple[datetime, Decimal | None]]] = {item: [] for item in items}
+    for item_id, captured_at, sale, strike in rows:
         price = sale if sale is not None else strike
-        if price is not None and price > 0:
-            out[item_id] = Decimal(price)
+        seen[item_id].append((captured_at, Decimal(price) if price is not None else None))
+    for history in seen.values():
+        history.sort(key=lambda entry: entry[0])
+    out: dict[tuple[str, date], Decimal | None] = {}
+    for item, day in pairs:
+        history = seen[item]
+        index = bisect_right([at for at, _ in history], _day_end(day)) - 1
+        price = history[index][1] if index >= 0 else None
+        out[(item, day)] = price if price is not None and price > 0 else None
     return out

@@ -107,6 +107,16 @@ class ReconcileData(BaseModel):
     items: list[ReconcileRow]
 
 
+class StoreOption(BaseModel):
+    store_id: str
+    store_name: str | None  # 店铺维表没有这家店时为空，页面显示店铺 ID 并标「店铺维表无此店」
+    has_periods: bool  # 这个账单月在回款账期表里有没有期；没有也能选，重算返回 no_period
+
+
+class StoresData(BaseModel):
+    items: list[StoreOption]
+
+
 class RecalcRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -132,3 +142,5 @@ class RecalcData(BaseModel):
     reconcile: list[dict[str, str]]
     warnings: list[str]
     elapsed_ms: int
+    # 同一个 Idempotency-Key 再来：按第一次的结果原样返回、不重算（终审 P2-04）
+    replayed: bool = False
