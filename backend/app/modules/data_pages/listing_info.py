@@ -67,7 +67,8 @@ def owner_keys(pattern: str, *, source_account_ref: str = DEFAULT_SOURCE_REF) ->
     owner = func.coalesce(owners.c.owner, func.nullif(func.btrim(listing.owner_ref), ""))
     return (
         select(listing.store_id, listing.item_id)
-        .outerjoin(owners, owners.c.sku == func.btrim(listing.local_sku))
+        # 本地 SKU 为空 / 纯空格时不 join（同显示侧：没有本地 SKU 就不查产品负责人，#444 复审 P3）
+        .outerjoin(owners, owners.c.sku == func.nullif(func.btrim(listing.local_sku), ""))
         .where(
             listing.source_account_ref == source_account_ref,
             owner.ilike(like_pattern(pattern), escape="\\"),

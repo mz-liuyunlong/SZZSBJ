@@ -31,10 +31,10 @@ from typing import Any, Final
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
+from app.modules.data_pages.listing_info import listing_info, owner_keys
 from app.modules.data_pages.models import ListingManagementCurrentMart
 from app.modules.data_pages.store_names import store_names
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot
-from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine
 from app.modules.walmart_monitor.models import StandardizedWalmartMonitorListingObservation
 
@@ -69,35 +69,6 @@ def check(filters: Filters) -> None:
         raise ReviewAcceleratorError("REVIEW_ACC_RANGE_INVALID", "日期区间不能超过 3 年")
 
 
-def _like(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-def _owner_keys(pattern: str) -> Any:
-    """负责人包含 pattern 的（店铺, 商品 ID）：产品管理负责人或 Listing 负责人。"""
-    listing = ListingManagementCurrentMart
-    product = LingxingSkuProductInfoCurrent
-    like = _like(pattern)
-    return (
-        select(listing.store_id, listing.item_id)
-        .outerjoin(
-            product,
-            and_(
-                product.source_account_ref == listing.source_account_ref,
-                product.lingxing_sku_code == listing.local_sku,
-            ),
-        )
-        .where(
-            listing.source_account_ref == SOURCE_REF,
-            or_(
-                product.owner_name.ilike(like, escape="\\"),
-                listing.owner_ref.ilike(like, escape="\\"),
-            ),
-        )
-    )
-
-
 def _conditions(filters: Filters) -> list[Any]:
     snap = ReviewAcceleratorSnapshot
     conditions: list[Any] = [
@@ -127,7 +98,7 @@ def _conditions(filters: Filters) -> list[Any]:
         )
     if filters.owner:
         conditions.append(
-            tuple_(snap.store_id, snap.item_id).in_(_owner_keys(filters.owner.strip()))
+            tuple_(snap.store_id, snap.item_id).in_(owner_keys(filters.owner.strip()))
         )
     return conditions
 
@@ -209,71 +180,6 @@ def all_rows(session: Session, filters: Filters, *, limit: int) -> list[Snapshot
 # --------------------------------------------------------------------------- 补商品信息、售价
 
 
-@dataclass(frozen=True, slots=True)
-class _ListingInfo:
-    msku: str | None
-    local_sku: str | None
-    product_name: str | None
-    owner: str | None
-
-
-def _product_owners(session: Session, local_skus: list[str]) -> dict[str, str]:
-    if not local_skus:
-        return {}
-    product = LingxingSkuProductInfoCurrent
-    rows = session.execute(
-        select(
-            product.lingxing_sku_code,
-            func.max(func.nullif(func.btrim(product.owner_name), "")),
-        )
-        .where(
-            product.source_account_ref == SOURCE_REF,
-            product.lingxing_sku_code.in_(local_skus),
-        )
-        .group_by(product.lingxing_sku_code)
-    ).all()
-    return {sku: name for sku, name in rows if sku and name}
-
-
-def _listing_info(
-    session: Session, keys: set[tuple[str, str]]
-) -> dict[tuple[str, str], _ListingInfo]:
-    """同 SEM 广告活动（sem_ads.service._listing_info）：
-    Listing 管理同账号同店同商品 ID 只有一行。"""
-    if not keys:
-        return {}
-    listing = ListingManagementCurrentMart
-    chosen = {
-        (row.store_id, row.item_id): row
-        for row in session.execute(
-            select(
-                listing.store_id,
-                listing.item_id,
-                listing.msku,
-                listing.local_sku,
-                listing.local_name,
-                listing.owner_ref,
-            ).where(
-                listing.source_account_ref == SOURCE_REF,
-                tuple_(listing.store_id, listing.item_id).in_(sorted(keys)),
-            )
-        ).all()
-    }
-    owners = _product_owners(
-        session, sorted({(r.local_sku or "").strip() for r in chosen.values()} - {""})
-    )
-    result: dict[tuple[str, str], _ListingInfo] = {}
-    for key, row in chosen.items():
-        local = (row.local_sku or "").strip() or None
-        result[key] = _ListingInfo(
-            msku=(row.msku or "").strip() or None,
-            local_sku=local,
-            product_name=(row.local_name or "").strip() or None,
-            owner=owners.get(local or "") or ((row.owner_ref or "").strip() or None),
-        )
-    return result
-
-
 def _price_history(
     session: Session, pairs: list[tuple[str, str]], cutoff: datetime
 ) -> dict[tuple[str, str], list[tuple[datetime, Decimal | None]]]:
@@ -329,7 +235,7 @@ def snapshot_prices(
 def attach_details(session: Session, rows: list[SnapshotRow]) -> None:
     if not rows:
         return
-    infos = _listing_info(session, {(r.store_id, r.item_id) for r in rows})
+    infos = listing_info(session, {(r.store_id, r.item_id) for r in rows})
     names = store_names(session, {r.store_id for r in rows})
     prices = snapshot_prices(session, ((r.store_id, r.item_id, r.snapshot_date) for r in rows))
     for row in rows:
