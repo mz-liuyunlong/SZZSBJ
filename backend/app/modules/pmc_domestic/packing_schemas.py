@@ -226,6 +226,8 @@ class ListingHit(Strict):
     local_sku: str | None
     listing_version: str
     cross_store: bool
+    # Only "already converted to WFS" (fulfillment_type == "1"); whether the hit may be
+    # packed is ``usable`` / ``blocked_reasons`` (WFS Eligible is packable, Rocky 2026-12-14).
     wfs_converted: bool
     usable: bool
     blocked_reasons: list[str]

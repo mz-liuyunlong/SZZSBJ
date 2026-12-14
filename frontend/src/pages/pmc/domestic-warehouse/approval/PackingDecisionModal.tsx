@@ -125,7 +125,7 @@ export default function PackingDecisionModal({ row, kind, busy, onCancel, onSubm
     cancelButtonProps={{ disabled: busy }} closable={!busy} maskClosable={!busy} onCancel={onCancel}
     onOk={submit} destroyOnHidden>
     {kind === "approve" && <Typography.Paragraph>{row?.inbound_order_sn} / SKU：{row?.sku}</Typography.Paragraph>}
-    {kind === "approve" && <Typography.Paragraph type="secondary">输入 ItemID 搜索 Listing 管理里的在线商品；未完成 WFS 转换或属于其他 SKU 的不能保存。一票货可拆成多行（多个店铺 / ItemID），审批后每行生成一张独立打包单。</Typography.Paragraph>}
+    {kind === "approve" && <Typography.Paragraph type="secondary">输入 ItemID 搜索 Listing 管理里的在线商品；卖家自发货（非 WFS / WFS Eligible）或属于其他 SKU 的不能保存。一票货可拆成多行（多个店铺 / ItemID），审批后每行生成一张独立打包单。</Typography.Paragraph>}
     <Form form={form} layout="vertical">
       {kind === "approve" ? <>
         {lines.map((line, index) => <div key={line.key} className="domestic-approval__split-line" data-testid="split-line">

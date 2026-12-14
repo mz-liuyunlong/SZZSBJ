@@ -1,4 +1,7 @@
-"""把排期（planner.plan）落成任务行：读已有任务 → 算今天该新排的 → 插 queued 行（幂等）。"""
+"""把排期（planner.plan）落成任务行：读已有任务 → 算今天该新排的 → 插 queued 行（幂等）。
+
+``preview`` 只算不写，给页面「立即拉取」的确认框用（WF-2）。
+"""
 
 from __future__ import annotations
 
@@ -26,6 +29,57 @@ LOOKBACK: Final = timedelta(days=60)
 ACTOR: Final = "walmart-wfs-report-sync"
 
 
+def _existing(session: Session, now: datetime, stores: list[str]) -> list[ExistingJob]:
+    today = now.astimezone(SHANGHAI).date()
+    month_start, _ = previous_month(today)
+    rows = session.scalars(
+        select(WalmartWfsReportJob).where(
+            WalmartWfsReportJob.source_account_ref == SOURCE_REF,
+            WalmartWfsReportJob.store_id.in_(stores),
+            or_(
+                WalmartWfsReportJob.created_at >= now - LOOKBACK,
+                WalmartWfsReportJob.status.in_(("queued", "submitted")),
+                # 上个月的仓储费：导入成功过就不再下单，不论多早建的
+                (WalmartWfsReportJob.report_type == STORAGE)
+                & (WalmartWfsReportJob.period_start == month_start),
+            ),
+        )
+    ).all()
+    return [
+        ExistingJob(
+            job.store_id,
+            job.report_type,
+            job.period_start,
+            job.period_end,
+            job.status,
+            job.created_at.astimezone(SHANGHAI).date(),
+            job.error_code,
+        )
+        for job in rows
+    ]
+
+
+def preview(
+    session: Session,
+    now: datetime,
+    store_codes: Mapping[str, str],
+    *,
+    review_accelerator_enabled: bool = False,
+    settlement_lookback_days: int = SETTLEMENT_LOOKBACK_DAYS,
+) -> list[PlannedJob]:
+    """现在排一次会新排哪些（只算不写；页面「立即拉取」确认框用，WF-2）。"""
+    stores = sorted(store_codes)
+    if not stores:
+        return []
+    return plan(
+        now.astimezone(SHANGHAI).date(),
+        stores,
+        _existing(session, now, stores),
+        review_accelerator_enabled=review_accelerator_enabled,
+        settlement_lookback_days=settlement_lookback_days,
+    )
+
+
 def schedule(
     session: Session,
     now: datetime,
@@ -41,32 +95,7 @@ def schedule(
     stores = sorted(store_codes)
     if not stores:
         return []
-    month_start, _ = previous_month(today)
-    rows = session.scalars(
-        select(WalmartWfsReportJob).where(
-            WalmartWfsReportJob.source_account_ref == SOURCE_REF,
-            WalmartWfsReportJob.store_id.in_(stores),
-            or_(
-                WalmartWfsReportJob.created_at >= now - LOOKBACK,
-                WalmartWfsReportJob.status.in_(("queued", "submitted")),
-                # 上个月的仓储费：导入成功过就不再下单，不论多早建的
-                (WalmartWfsReportJob.report_type == STORAGE)
-                & (WalmartWfsReportJob.period_start == month_start),
-            ),
-        )
-    ).all()
-    existing = [
-        ExistingJob(
-            job.store_id,
-            job.report_type,
-            job.period_start,
-            job.period_end,
-            job.status,
-            job.created_at.astimezone(SHANGHAI).date(),
-            job.error_code,
-        )
-        for job in rows
-    ]
+    existing = _existing(session, now, stores)
     planned = plan(
         today,
         stores,
