@@ -32,9 +32,7 @@ def audit_snapshot(raw: bytes) -> str:
         return "INVALID_SNAPSHOT"
     expected = {
         "version": "2.0",
-        "statement": [
-            {"effect": "allow", "action": ["scf:Invoke"], "resource": ["*"]}
-        ],
+        "statement": [{"effect": "allow", "action": ["scf:Invoke"], "resource": ["*"]}],
     }
     if policy != expected:
         return "STATIC_POLICY_REVIEW_REQUIRED"
