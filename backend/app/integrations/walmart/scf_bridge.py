@@ -8,16 +8,22 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Mapping
+import copy
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from app.integrations.walmart.contract_signing import ContractSigner, risk_for, validate_actor
 from app.integrations.walmart.contracts import ContractError, PreparedRequest, sha256_hex
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 
 
 class GatewayRejected(RuntimeError):
     """A stable error code; never return an external exception or secret."""
+
+
+OwnerApproval = Callable[[Mapping[str, Any]], str]
 
 
 class CloudInvoker(Protocol):
@@ -59,6 +65,7 @@ class ProtectedScfBridge:
         version: int = 1,
         signer: ContractSigner | None = None,
         function_name: str | None = None,
+        owner_approval: OwnerApproval | None = None,
     ) -> None:
         if version not in (1, 2, 3):
             raise GatewayRejected("WALMART_BRIDGE_VERSION_INVALID")
@@ -68,6 +75,9 @@ class ProtectedScfBridge:
         self._version = version
         self._signer = signer
         self._function_name = function_name
+        if owner_approval is not None and version != 3:
+            raise GatewayRejected("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
+        self._owner_approval = owner_approval
 
     def execute(
         self,
@@ -77,6 +87,10 @@ class ProtectedScfBridge:
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
     ) -> SafeResult:
+        if request.key in PROTECTED_WRITE_KEYS and (
+            self._version != 3 or self._owner_approval is None
+        ):
+            raise GatewayRejected("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if request.is_write and not approval_ref:
             raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
         if self._version == 3:
@@ -97,6 +111,16 @@ class ProtectedScfBridge:
             }
             if self._version == 2:
                 event["accept"] = request.response_kind
+        if self._owner_approval is not None and (request.is_write or request.method != "GET"):
+            if not approval_ref:
+                raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
+            try:
+                expected_digest = sha256_hex(event)
+                approved_digest = self._owner_approval(copy.deepcopy(event))
+                if approved_digest != expected_digest or time.time() >= event["auth"]["expires_at"]:
+                    raise ValueError
+            except Exception:
+                raise GatewayRejected("WALMART_CLOUD_APPROVAL_DENIED") from None
         try:
             result = self._invoker.invoke(event)
         except Exception:

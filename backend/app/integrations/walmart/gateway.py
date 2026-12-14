@@ -34,8 +34,17 @@ from app.integrations.walmart.contracts import (
     Operation,
     sha256_hex,
 )
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
+from app.integrations.walmart.owner_approval import OwnerApprovalError, approval_from_env
 from app.integrations.walmart.pagination import PageContract, PaginationRejected, collect_read_pages
 from app.integrations.walmart.planner import STORE_ROUTES
+from app.integrations.walmart.request_budget import (
+    RequestBudgetError,
+    SharedRequestBudget,
+    budget_from_env,
+)
+from app.integrations.walmart.scan_recovery import FileScanJournal, RedisScanJournal
+from app.integrations.walmart.scf_bridge import OwnerApproval
 from app.integrations.walmart.unified_api import reviewed_registry
 
 logger = logging.getLogger("szzsbj.walmart.gateway")
@@ -166,12 +175,21 @@ def log_audit(record: CallRecord) -> None:
 class _ActorBoundClient:
     """Lets ``collect_read_pages`` (which calls ``client.call``) carry the actor through."""
 
-    def __init__(self, client: WalmartClient, actor: Actor) -> None:
+    def __init__(
+        self, client: WalmartClient, actor: Actor, budget: SharedRequestBudget | None
+    ) -> None:
         self._client = client
         self._actor = actor
+        self._budget = budget
         self.registry = client.registry
 
     def call(self, store_code: str, operation: str, **kwargs: Any) -> WalmartResult:
+        if self._budget is not None:
+            try:
+                self._budget.claim()
+            except RequestBudgetError as error:
+                # Pagination propagates contract failures without returning partial rows.
+                raise ContractError(str(error)) from None
         return self._client.call(store_code, operation, actor=self._actor.as_event(), **kwargs)
 
 
@@ -432,7 +450,7 @@ class FileOutbox:
         try:
             claimed.rename(claimed.with_suffix(".json"))
         except OSError:
-            logger.exception("walmart audit outbox: could not release %s", claimed.name)
+            logger.error("walmart audit outbox: could not release %s", claimed.name)
 
     def drain(self, sink: AuditSink) -> bool:
         for stale in self._stale_claims():
@@ -470,13 +488,19 @@ class WalmartGateway:
         audit: AuditSink | None = None,
         ledger: WriteLedger | None = None,
         outbox: AuditOutbox | None = None,
+        budget: SharedRequestBudget | None = None,
         clock: Callable[[], float] = time.monotonic,
+        protected_non_get: bool = False,
+        scan_journal: RedisScanJournal | None = None,
     ) -> None:
         self._client = client
         self._registry: ContractRegistry = client.registry
         self._audit = audit or log_audit
         self._ledger: WriteLedger = ledger or RefusingLedger()
         self._clock = clock
+        self._budget = budget
+        self._protected_non_get = protected_non_get
+        self._scan_journal = scan_journal
         # Records the audit sink could not persist yet: drained on start and before every
         # call; a write is refused while anything is pending.
         self._outbox: AuditOutbox = outbox or MemoryOutbox()
@@ -571,7 +595,15 @@ class WalmartGateway:
                     "body": prepared.body,
                 }
             )
-            if operation.is_write:
+            # A rejected admission must never leave an open write ledger entry.
+            if self._budget is not None:
+                try:
+                    self._budget.claim()
+                except RequestBudgetError as error:
+                    raise GatewayError(str(error)) from None
+            if operation.is_write or (self._protected_non_get and operation.method != "GET"):
+                if not approval_ref:
+                    raise GatewayError("WALMART_WRITE_APPROVAL_REQUIRED")
                 if idempotency_key is None or not _IDEMPOTENCY.fullmatch(idempotency_key):
                     raise GatewayError("WALMART_IDEMPOTENCY_KEY_REQUIRED")
                 if not self._flush_outbox():
@@ -626,7 +658,21 @@ class WalmartGateway:
                 approval_ref=approval_ref,
                 actor=actor.as_event(),
             )
-        except GatewayError as error:  # authorize / ledger refusals
+        except (GatewayError, ContractError) as error:
+            code = error.code if isinstance(error, GatewayError) else str(error)
+            outcome = "denied" if isinstance(error, GatewayError) else "gateway_error"
+            if (
+                ledger_open
+                and idempotency_key is not None
+                and (self._protected_non_get or operation_key in PROTECTED_WRITE_KEYS)
+            ):
+                outcome = "unknown"
+                try:
+                    self._ledger.finish(
+                        idempotency_key, outcome="unknown", status_code=None, error_code=code
+                    )
+                except Exception as ledger_error:
+                    code = _ledger_error_code(ledger_error)
             self._record(
                 store_code,
                 operation_key,
@@ -636,28 +682,14 @@ class WalmartGateway:
                 contract_hash,
                 request_hash,
                 None,
-                "denied",
-                error.code,
+                outcome,
+                code,
                 started,
                 idempotency_key,
             )
-            raise
-        except ContractError as error:
-            self._record(
-                store_code,
-                operation_key,
-                operation,
-                actor,
-                approval_ref,
-                contract_hash,
-                request_hash,
-                None,
-                "gateway_error",
-                str(error),
-                started,
-                idempotency_key,
-            )
-            raise GatewayError(str(error)) from None
+            if isinstance(error, GatewayError) and code == error.code:
+                raise
+            raise GatewayError(code) from None
         except Exception as error:  # transport, STS, SCF: the outcome is unknown
             code = str(error) if isinstance(error, (RuntimeError, ValueError)) else ""
             code = code if re.fullmatch(r"[A-Z0-9_]{4,64}", code) else "WALMART_GATEWAY_UNAVAILABLE"
@@ -671,7 +703,7 @@ class WalmartGateway:
                     # attempting (still refuses a retry), the audit row carries the ledger
                     # failure, and the caller gets that stable code.
                     code = _ledger_error_code(ledger_error)
-                    logger.exception(
+                    logger.error(
                         "walmart ledger finish failed after a transport error: key=%s code=%s",
                         idempotency_key,
                         code,
@@ -695,6 +727,10 @@ class WalmartGateway:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
             # ("unknown") until a read-back resolves it; a second POST is refused meanwhile.
             outcome = write_outcome(result.status_code)
+            if (self._protected_non_get or operation_key in PROTECTED_WRITE_KEYS) and not result.ok:
+                # A batch or asynchronous endpoint may have acted even on an
+                # error response. Require authoritative read-back in this mode.
+                outcome = "unknown"
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
             ledger_failure: str | None = None
             try:
@@ -710,7 +746,7 @@ class WalmartGateway:
                 # the next attempt is refused until reconciliation, and the caller gets a
                 # stable code instead of a half-truth success.
                 ledger_failure = _ledger_error_code(error)
-                logger.exception(
+                logger.error(
                     "walmart ledger finish failed after the call: key=%s code=%s",
                     idempotency_key,
                     ledger_failure,
@@ -747,24 +783,81 @@ class WalmartGateway:
         page_size: int = 50,
         max_pages: int = 50,
         max_items: int = 2500,
+        retry_attempts: int = 1,
+        journal: FileScanJournal | RedisScanJournal | None = None,
+        run_id: str | None = None,
     ) -> tuple[dict[str, Any], ...]:
         """All pages of a read operation or nothing (bounded; never a silently short list)."""
         started = self._clock()
-        operation = self.authorize(
-            actor=actor, store_code=store_code, operation_key=contract.operation, approval_ref=None
-        )
-        if operation.is_write:
-            raise GatewayError("WALMART_PAGE_WRITE_FORBIDDEN")
+        operation: Operation | None = None
         try:
-            rows = collect_read_pages(
-                _ActorBoundClient(self._client, actor),  # type: ignore[arg-type]
+            operation = self.authorize(
+                actor=actor,
                 store_code=store_code,
-                contract=contract,
-                params=params,
-                page_size=page_size,
-                max_pages=max_pages,
-                max_items=max_items,
+                operation_key=contract.operation,
+                approval_ref=None,
             )
+            if operation.is_write:
+                raise GatewayError("WALMART_PAGE_WRITE_FORBIDDEN")
+        except GatewayError as error:
+            self._record(
+                store_code,
+                contract.operation,
+                operation,
+                actor,
+                None,
+                None,
+                None,
+                None,
+                "denied",
+                error.code,
+                started,
+            )
+            raise
+        try:
+
+            def scan(
+                progress: Callable[[int, int], None] | None = None,
+            ) -> tuple[dict[str, Any], ...]:
+                return collect_read_pages(
+                    _ActorBoundClient(self._client, actor, self._budget),  # type: ignore[arg-type]
+                    store_code=store_code,
+                    contract=contract,
+                    params=params,
+                    page_size=page_size,
+                    max_pages=max_pages,
+                    max_items=max_items,
+                    retry_attempts=retry_attempts,
+                    progress=progress,
+                )
+
+            if self._scan_journal is not None:
+                if journal is not None and journal is not self._scan_journal:
+                    raise PaginationRejected("WALMART_SCAN_JOURNAL_OVERRIDE_FORBIDDEN")
+                journal = self._scan_journal
+            if (journal is None) != (run_id is None):
+                raise PaginationRejected("WALMART_SCAN_SCOPE_INVALID")
+            if journal is None:
+                rows = scan()
+            else:
+                assert run_id is not None
+                scope = sha256_hex(
+                    {
+                        "store": store_code,
+                        "actor": actor.as_event(),
+                        "contract": self._registry.contract_for(contract.operation),
+                        "page_contract": asdict(contract),
+                        "params": dict(params or {}),
+                        "page_size": page_size,
+                        "max_pages": max_pages,
+                        "max_items": max_items,
+                    }
+                )
+                # Serialize the whole store/operation session, including different run IDs.
+                # For one-use cursors, changing filters must not create a second session.
+                session_scope = sha256_hex({"store": store_code, "operation": contract.operation})
+                with journal.scan(run_id, scope, session_scope=session_scope) as progress:
+                    rows = scan(progress)
         except (PaginationRejected, ContractError) as error:
             self._record(
                 store_code,
@@ -855,7 +948,7 @@ class WalmartGateway:
             self._audit(record)
             return True
         except Exception:
-            logger.exception("walmart audit sink failed; record kept in outbox")
+            logger.error("walmart audit sink failed; record kept in outbox")
             log_audit(record)
             self._outbox.append(record)
             return False
@@ -865,7 +958,7 @@ class WalmartGateway:
         try:
             drained = self._outbox.drain(self._audit)
         except Exception:
-            logger.exception("walmart audit outbox drain failed")
+            logger.error("walmart audit outbox drain failed")
             return False
         if not drained:
             logger.warning(
@@ -884,6 +977,7 @@ class WalmartGateway:
         outbox: AuditOutbox | None = None,
         identity_provider: Any = None,
         environ: Mapping[str, str] | None = None,
+        owner_approval: OwnerApproval | None = None,
     ) -> WalmartGateway:
         """Build the production gateway from the server's ``SZZSBJ_WALMART_SCF_*`` variables.
 
@@ -898,6 +992,18 @@ class WalmartGateway:
             # ...and a durable outbox so unpersisted audit results survive a restart.
             raise GatewayError("WALMART_AUDIT_OUTBOX_REQUIRED")
         env = os.environ if environ is None else environ
+        try:
+            configured_approval = approval_from_env(env)
+            if configured_approval is not None and owner_approval is not None:
+                raise OwnerApprovalError("WALMART_APPROVAL_CONFIG_INVALID")
+            owner_approval = configured_approval or owner_approval
+            scan_journal = RedisScanJournal.from_env(env)
+        except (OwnerApprovalError, PaginationRejected) as error:
+            raise GatewayError(str(error)) from None
+        try:
+            budget = budget_from_env(env)
+        except RequestBudgetError as error:
+            raise GatewayError(str(error)) from None
         store_map = reviewed_store_id_map(env)
         stores = frozenset(store_map.values())
         role = env.get(ENV_CVM_ROLE, "").strip()
@@ -905,6 +1011,8 @@ class WalmartGateway:
         if not stores or not role or not arn:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
         protocol = env.get(ENV_PROTOCOL, "1").strip() or "1"
+        if owner_approval is not None and protocol != "3":
+            raise GatewayError("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if protocol not in ("1", "3"):
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
         function_by_store = {s: f"szzsbj-walmart-{s.lower()}-executor" for s in stores}
@@ -933,8 +1041,17 @@ class WalmartGateway:
                 cloud_api=RefreshingScfApi(provider),
                 bridge_version=3,
                 signer=signer,
+                owner_approval=owner_approval,
             )
-            return cls(client, audit=audit, ledger=ledger, outbox=outbox)
+            return cls(
+                client,
+                audit=audit,
+                ledger=ledger,
+                outbox=outbox,
+                budget=budget,
+                protected_non_get=owner_approval is not None,
+                scan_journal=scan_journal,
+            )
         # Legacy protocol: the registry only enables what the cloud allowlists enable.
         from app.integrations.walmart.unified_api import load_unified_registry
 
@@ -960,7 +1077,14 @@ class WalmartGateway:
             cloud_api=RefreshingScfApi(provider),
             bridge_version=2 if write_keys else 1,
         )
-        return cls(client, audit=audit, ledger=ledger, outbox=outbox)
+        return cls(
+            client,
+            audit=audit,
+            ledger=ledger,
+            outbox=outbox,
+            budget=budget,
+            scan_journal=scan_journal,
+        )
 
 
 def _with_permission(operation: Operation, reviewed: ContractRegistry) -> Operation:

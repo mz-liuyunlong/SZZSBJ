@@ -5,15 +5,22 @@ No credentials, cloud accounts, network requests or production writes are used.
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import pathlib
+import stat
 import subprocess
 import sys
 import tempfile
 import zipfile
 
+from build_walmart_scf_direct_bundle import ENTRYPOINT, MODULES
+
 SMOKE = r"""
 import json
 import os
+import tempfile
 import time
 from uuid import uuid4
 
@@ -146,8 +153,123 @@ for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
     assert result["request_id"] == generic["auth"]["request_id"]
     assert main_handler(generic, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
     assert main_handler(dict(generic, store_code="CN2603"), None)["success"] is False
-print("SCF_PY310_ZIP_SMOKE_OK: v1/v3 reads and v4 five methods, all mocked")
+# Exercise the restricted policy in the extracted package, not just repo imports.
+# Two independent verifier objects use the same synthetic claim directory.
+with tempfile.TemporaryDirectory() as claims:
+    os.environ["SZZSBJ_WALMART_GENERIC_POLICY"] = "restricted-read"
+    os.environ["SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS"] = json.dumps({
+        "/v3/new-generic-smoke": []
+    })
+    os.environ["SZZSBJ_WALMART_REPLAY_DIR"] = claims
+    before = len(requests)
+    denied = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="POST",
+        path="/v3/new-generic-smoke", body={"futureField": 1},
+    )
+    assert main_handler(denied, None)["status"] == "WALMART_GENERIC_OPERATION_DENIED"
+    assert main_handler(v1, None)["status"] == "WALMART_GENERIC_OPERATION_DENIED"
+    assert len(requests) == before
+    read = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="GET",
+        path="/v3/new-generic-smoke",
+    )
+    assert main_handler(read, None)["success"] is True
+    assert len(requests) == before + 2
+    scf_runtime._REPLAY_CACHE.clear()
+    assert main_handler(read, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+    assert len(requests) == before + 2
+print("SCF_PY310_ZIP_SMOKE_OK: legacy compatibility and restricted read, all mocked")
 """
+
+
+def verify_archive(bundle: zipfile.ZipFile) -> None:
+    """Compare the built application's exact source scope with this checkout."""
+    infos = bundle.infolist()
+    names = [info.filename for info in infos]
+    if len(names) != len(set(names)) or sum(info.file_size for info in infos) > 256 * 1024**2:
+        raise SystemExit("SCF_ZIP_UNSAFE")
+    for info in infos:
+        name = pathlib.PurePosixPath(info.filename)
+        if (
+            name.is_absolute()
+            or ".." in name.parts
+            or name.as_posix() != info.filename
+            or "\\" in info.filename
+            or stat.S_ISLNK(info.external_attr >> 16)
+        ):
+            raise SystemExit("SCF_ZIP_UNSAFE")
+        lower = name.name.lower()
+        if (
+            lower == ".env"
+            or lower.startswith(".env.")
+            or name.suffix.lower() in {".key", ".p12", ".pfx"}
+            or (
+                name.suffix.lower() == ".pem"
+                and name != pathlib.PurePosixPath("certifi/cacert.pem")
+            )
+        ):
+            raise SystemExit("SCF_UNEXPECTED_SENSITIVE_FILE")
+    source = pathlib.Path(__file__).resolve().parents[1] / "app/integrations/walmart"
+    prefix = "app/integrations/walmart/"
+    initializers = {
+        "app/__init__.py",
+        "app/integrations/__init__.py",
+        prefix + "__init__.py",
+    }
+    expected = initializers | {prefix + name for name in MODULES}
+    if {name for name in names if name.startswith("app/")} != expected:
+        raise SystemExit("SCF_BUNDLE_SCOPE_INVALID")
+    hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in MODULES}
+    manifest = {"runtime": "python3.10", "handler": "index.main_handler", "modules": hashes}
+    try:
+        actual = json.loads(bundle.read("SCF_BUILD_MANIFEST.json"))
+        if actual != manifest or bundle.read("index.py") != ENTRYPOINT.encode():
+            raise SystemExit("SCF_BUNDLE_MANIFEST_INVALID")
+        if any(
+            bundle.read(name) != b'"""Dedicated SCF deployment package."""\n'
+            for name in initializers
+        ):
+            raise SystemExit("SCF_BUNDLE_INITIALIZER_INVALID")
+        if any(
+            hashlib.sha256(bundle.read(prefix + name)).hexdigest() != digest
+            for name, digest in hashes.items()
+        ):
+            raise SystemExit("SCF_BUNDLE_SOURCE_MISMATCH")
+    except (KeyError, ValueError, UnicodeError):
+        raise SystemExit("SCF_BUNDLE_MANIFEST_INVALID") from None
+
+
+def verify_rejection_cases(bundle: zipfile.ZipFile) -> None:
+    """Synthetic tampering tests; no untrusted content is imported or executed."""
+    members = {
+        name: bundle.read(name)
+        for name in bundle.namelist()
+        if name.startswith("app/") or name in {"index.py", "SCF_BUILD_MANIFEST.json"}
+    }
+    cases = (
+        ("app/__init__.py", b"# unexpected initializer", "SCF_BUNDLE_INITIALIZER_INVALID"),
+        ("app/integrations/walmart/__init__.py", b"# changed", "SCF_BUNDLE_INITIALIZER_INVALID"),
+        (
+            "app/integrations/walmart/scf_runtime.py",
+            b"# changed runtime",
+            "SCF_BUNDLE_SOURCE_MISMATCH",
+        ),
+        ("app//unexpected.py", b"# invalid path", "SCF_ZIP_UNSAFE"),
+        ("secrets/.env.test", b"synthetic", "SCF_UNEXPECTED_SENSITIVE_FILE"),
+    )
+    for name, content, expected in cases:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as altered:
+            for member, raw in (members | {name: content}).items():
+                altered.writestr(member, raw)
+        with zipfile.ZipFile(buffer) as altered:
+            try:
+                verify_archive(altered)
+            except SystemExit as error:
+                if str(error) != expected:
+                    raise SystemExit("SCF_NEGATIVE_TEST_WRONG_FAILURE") from None
+            else:
+                raise SystemExit("SCF_NEGATIVE_TEST_UNEXPECTED_ACCEPT")
 
 
 def main() -> None:
@@ -161,16 +283,10 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="szzsbj-scf-py310-") as temp:
         work = pathlib.Path(temp)
         with zipfile.ZipFile(archive) as bundle:
-            names = bundle.namelist()
-            if len(names) != len(set(names)) or any(
-                pathlib.PurePosixPath(name).is_absolute()
-                or ".." in pathlib.PurePosixPath(name).parts
-                for name in names
-            ):
-                raise SystemExit("SCF_ZIP_UNSAFE")
-            if "index.py" not in names or "app/integrations/walmart/scf_runtime.py" not in names:
-                raise SystemExit("SCF_ENTRYPOINT_MISSING")
+            verify_archive(bundle)
+            verify_rejection_cases(bundle)
             bundle.extractall(work)
+        print("SCF_ZIP_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
         # Isolated mode prevents an accidentally installed backend app from hiding
         # missing modules in this zip. It also disables user site packages and PYTHONPATH.
         bootstrap = "import sys; sys.path.insert(0, " + repr(str(work)) + ");\n" + SMOKE

@@ -28,6 +28,7 @@ from app.integrations.walmart.gateway import (
     write_outcome,
 )
 from app.integrations.walmart.pagination import PageContract
+from app.integrations.walmart.request_budget import SharedRequestBudget
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 from app.integrations.walmart.unified_api import (
     WFS_CANCEL_PERMISSION,
@@ -351,6 +352,31 @@ def test_pages_collects_all_pages_with_actor(world):
     assert records[-1].outcome == "ok" and records[-1].operation_key == "inbound_shipment_items"
     with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
         gateway.pages(STORE, actor=_user("action:walmart:feeds:read"), contract=contract)
+    assert len(transport.calls) == 2
+    assert len(records) == 2
+    assert records[-1].outcome == "denied"
+    assert records[-1].error_code == "WALMART_PERMISSION_DENIED"
+
+
+@pytest.mark.parametrize(
+    ("actor", "operation", "code"),
+    [
+        (_user("*", stores={OTHER}), "inbound_shipment_items", "WALMART_STORE_NOT_AUTHORIZED"),
+        (_user("*"), "not_registered", "WALMART_API_NOT_REGISTERED"),
+        (_user("*"), "wfs_inbound_preview", "WALMART_WRITE_APPROVAL_REQUIRED"),
+    ],
+)
+def test_page_denial_audited_without_transport(world, actor, operation, code):
+    gateway, transport, records = world
+    contract = PageContract(operation=operation, items_path=("items",), mode="offset")
+    with pytest.raises(GatewayError, match=code):
+        gateway.pages(STORE, actor=actor, contract=contract)
+    assert not transport.calls
+    assert len(records) == 1
+    assert records[0].outcome == "denied"
+    assert records[0].error_code == code
+    assert records[0].operation_key == operation
+    assert records[0].status_code is None
 
 
 def test_call_many_isolates_store_failures(world):
@@ -424,6 +450,8 @@ def test_audit_failure_before_a_write_refuses_it_and_closes_the_ledger(world, ca
     assert transport.calls == []  # intent could not be recorded -> nothing sent
     assert gateway.ledger.status("cancel:PMC-A") == "failed"
     assert gateway.pending_audit >= 1 and "walmart_call store=HK2614" in caplog.text
+    assert "disk full" not in caplog.text
+    assert "walmart audit sink failed" in caplog.text
     # Sink back: the outbox flushes first, then the write proceeds and is fully recorded.
     state["fail"] = False
     transport.push(STORE, "/v3/fulfillment/inbound-shipments/PMC-A", 200, {"status": "OK"})
@@ -603,7 +631,7 @@ def test_ledger_state_machine_is_enforced():
         ledger.begin("k", **fields)
 
 
-def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audited(world):
+def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audited(world, caplog):
     """Round 4 (P3): Walmart already applied the write but ``finish`` blew up. The result
     row must still be written (carrying the ledger failure), the key stays attempting so a
     retry is refused until reconciliation, and the caller gets a stable code."""
@@ -639,6 +667,8 @@ def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audite
     assert [r.outcome for r in records[-2:]] == ["attempt", "ok"]
     assert records[-1].status_code == 200 and records[-1].error_code == "WALMART_LEDGER_UNAVAILABLE"
     assert inner.status("cancel:PMC-LF") == "attempting"
+    assert "database went away" not in caplog.text
+    assert "walmart ledger finish failed after the call" in caplog.text
     with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
         gateway.call(
             STORE,
@@ -994,3 +1024,170 @@ def test_store_id_map_validation():
         with pytest.raises(GatewayError, match="WALMART_SCF_MAPPING_INVALID"):
             reviewed_store_id_map({"SZZSBJ_WALMART_SCF_STORE_ID_MAP": raw})
     assert reviewed_store_id_map({}) == {}
+
+
+def test_global_budget_denial_precedes_transport_and_ledger(world):
+    gateway, transport, records = world
+
+    class DeniedRedis:
+        def eval(self, *args):
+            return 0
+
+    gateway._budget = SharedRequestBudget(DeniedRedis(), limit=1, window_ms=60000)
+    with pytest.raises(GatewayError, match="WALMART_BUDGET_EXHAUSTED"):
+        gateway.call(
+            STORE,
+            "wfs_inbound_shipment_cancel",
+            actor=_user(WFS_CANCEL_PERMISSION),
+            params={"inboundOrderId": "PMC-X"},
+            approval_ref="ticket:1",
+            idempotency_key="cancel:budget",
+        )
+    assert transport.calls == []
+    assert gateway.ledger.status("cancel:budget") is None
+    assert records[-1].outcome == "denied"
+
+
+def test_global_budget_counts_each_page(world):
+    gateway, transport, records = world
+
+    class OneClaimRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def eval(self, *args):
+            self.calls += 1
+            return int(self.calls == 1)
+
+    redis = OneClaimRedis()
+    gateway._budget = SharedRequestBudget(redis, limit=1, window_ms=60000)
+    transport.push(
+        STORE,
+        "/v3/fulfillment/inbound-shipment-items",
+        200,
+        {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}},
+    )
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    with pytest.raises(GatewayError, match="WALMART_BUDGET_EXHAUSTED"):
+        gateway.pages(
+            STORE,
+            actor=_user("action:walmart:wfs:read"),
+            contract=contract,
+            params={"shipmentId": "SHP1"},
+            page_size=1,
+        )
+    assert redis.calls == 2
+    assert len(transport.calls) == 1
+    assert records[-1].error_code == "WALMART_BUDGET_EXHAUSTED"
+
+
+def test_protected_non_get_unknown_outcome_blocks_duplicate_report(world):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+    )
+    key = "report:synthetic:1"
+    params = {"reportType": "ITEM", "reportVersion": "v1"}
+    actor = _user("*", stores={STORE})
+    transport.push(STORE, "/v3/reports/reportRequests", 400, {"error": "synthetic"})
+    with pytest.raises(GatewayError, match="WALMART_WRITE_APPROVAL_REQUIRED"):
+        gateway.call(STORE, "report_request_create", actor=actor, params=params, body={})
+    result = gateway.call(
+        STORE,
+        "report_request_create",
+        actor=actor,
+        params=params,
+        body={},
+        approval_ref="synthetic:approval",
+        idempotency_key=key,
+    )
+    assert result.status_code == 400 and gateway.ledger.status(key) == "unknown"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=actor,
+            params=params,
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key=key,
+        )
+    assert len(transport.calls) == 1
+
+
+def test_durable_read_restart_starts_fresh_and_never_publishes_partial(world, tmp_path):
+    from app.integrations.walmart.scan_recovery import FileScanJournal
+
+    gateway, transport, _ = world
+    directory = tmp_path / "read-scan"
+    directory.mkdir(mode=0o700)
+    path = "/v3/fulfillment/inbound-shipment-items"
+    actor = _user("action:walmart:wfs:read")
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    kwargs = dict(
+        actor=actor, contract=contract, params={"shipmentId": "SHP1"}, page_size=1, run_id="run1"
+    )
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}}
+    )
+    transport.push(STORE, path, 503, {"error": "temporary"})
+    with pytest.raises(GatewayError, match="WALMART_PAGE_REQUEST_FAILED"):
+        gateway.pages(STORE, journal=FileScanJournal(directory), **kwargs)
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 3}]}, "headers": {"totalCount": 2}}
+    )
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 4}]}, "headers": {"totalCount": 2}}
+    )
+    assert gateway.pages(STORE, journal=FileScanJournal(directory), **kwargs) == (
+        {"n": 3},
+        {"n": 4},
+    )
+    assert [entry[2]["offset"] for entry in transport.calls] == [0, 1, 0, 1]
+    with pytest.raises(GatewayError, match="WALMART_SCAN_SCOPE_CHANGED"):
+        gateway.pages(
+            STORE,
+            journal=FileScanJournal(directory),
+            **{**kwargs, "params": {"shipmentId": "SHP2"}},
+        )
+    assert len(transport.calls) == 4
+
+
+def test_protected_open_ledger_typed_exception_stays_unknown(world, monkeypatch):
+    from app.integrations.walmart.contracts import ContractError
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+
+    def failure(*args, **kwargs):
+        raise ContractError("WALMART_CONTRACT_MISMATCH")
+
+    monkeypatch.setattr(gateway._client, "call", failure)
+    with pytest.raises(GatewayError, match="WALMART_CONTRACT_MISMATCH"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*", stores={STORE}),
+            params={"reportType": "ITEM", "reportVersion": "v1"},
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key="report:typed:1",
+        )
+    assert gateway.ledger.status("report:typed:1") == "unknown"
+    assert records[-1].outcome == "unknown"
+    assert not transport.calls

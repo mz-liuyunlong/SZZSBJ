@@ -171,3 +171,91 @@ def test_oversize_provider_response_rejected_before_json(monkeypatch: pytest.Mon
     )
     with pytest.raises(TransportRejected, match="WALMART_RESPONSE_TOO_LARGE"):
         transport.execute(store_code="HK2615", request=fake_request())
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_protected_contract_transport_methods_and_empty_success(monkeypatch, method):
+    class NoContentClient(FakeClient):
+        def stream(self, method, url, **kwargs):
+            if url.endswith("/v3/token"):
+                return FakeStream(200, b'{"access_token":"synthetic-token"}')
+            assert method in ("GET", "POST", "PUT", "PATCH", "DELETE")
+            return FakeStream(204, b"")
+
+    monkeypatch.setattr(httpx, "Client", NoContentClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    request = PreparedRequest(
+        key="synthetic_contract",
+        method=method,
+        path="/v3/example",
+        query={},
+        body=None,
+        is_write=method != "GET",
+    )
+    assert transport.execute(store_code="HK2615", request=request) == (204, None)
+
+
+def test_protected_report_zip_same_origin_no_token(monkeypatch):
+    import json
+
+    class ZipClient(FakeClient):
+        def stream(self, method, url, **kwargs):
+            if url.endswith("/v3/token"):
+                return FakeStream(200, b'{"access_token":"synthetic-token"}')
+            if url.endswith("/v3/reports/downloadReport"):
+                return FakeStream(
+                    200,
+                    json.dumps(
+                        {
+                            "requestId": "synthetic-report",
+                            "downloadURL": "https://marketplace.walmartapis.com/v3/reports/synthetic",
+                        }
+                    ).encode(),
+                )
+            assert url == "https://marketplace.walmartapis.com/v3/reports/synthetic"
+            assert "WM_SEC.ACCESS_TOKEN" not in kwargs["headers"]
+            return FakeStream(200, b"PK\x03\x04synthetic")
+
+    monkeypatch.setattr(httpx, "Client", ZipClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    status, result = transport.execute(
+        store_code="HK2615",
+        request=PreparedRequest(
+            key="report_download",
+            method="GET",
+            path="/v3/reports/downloadReport",
+            query={"requestId": "synthetic-report"},
+            body=None,
+            is_write=False,
+            response_kind="zip",
+        ),
+    )
+    assert status == 200 and result["request_id"] == "synthetic-report"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.invalid/v3/file",
+        "https://marketplace.walmartapis.com:444/v3/file",
+        "https://user@marketplace.walmartapis.com/v3/file",
+        "https://marketplace.walmartapis.com/v3/%2e%2e/file",
+    ],
+)
+def test_protected_report_zip_refuses_unapproved_origin(url):
+    from app.integrations.walmart.https_transport import _fetch_protected_report_zip
+
+    class NoDownload:
+        def stream(self, *args, **kwargs):
+            pytest.fail("unsafe URL reached transport")
+
+    with pytest.raises(TransportRejected, match="WALMART_REPORT_DOWNLOAD_HOST_DENIED"):
+        _fetch_protected_report_zip(NoDownload(), 200, {"downloadURL": url})

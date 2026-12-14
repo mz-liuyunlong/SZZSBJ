@@ -680,6 +680,16 @@ jobs:
   walmart-scf-python310:
     name: Walmart SCF Python 3.10 deploy ZIP and protocol smoke
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Setup actual Tencent-compatible Python
@@ -694,6 +704,17 @@ jobs:
       - name: Smoke test extracted ZIP (v1 plus four signed v3 read contracts)
         run: |
           python backend/scripts/test_walmart_scf_direct_bundle.py backend/dist/walmart-scf-v3-py310.zip
+      - name: Test cloud admission against isolated real Redis
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_cloud_safety_redis.py
+      - name: Test independent owner grant and cross-host scan exclusion on isolated Redis
+        run: |
+          test_stage="$(mktemp -d "$RUNNER_TEMP/walmart-foundation.XXXXXX")"
+          cp -R "$RUNNER_TEMP/walmart-scf-stage/app" "$test_stage/app"
+          for module in owner_approval scan_recovery pagination client planner; do
+            cp "backend/app/integrations/walmart/$module.py" "$test_stage/app/integrations/walmart/"
+          done
+          PYTHONPATH="$test_stage:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py
       - name: Upload tested Tencent SCF ZIP
         uses: actions/upload-artifact@v4
         with:
