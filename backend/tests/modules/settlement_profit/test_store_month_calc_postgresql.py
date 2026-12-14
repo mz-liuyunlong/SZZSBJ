@@ -1,0 +1,378 @@
+"""结算利润层一写库（方案 v0.8 §7 SP-1 清单里要连库的各条）。合成数据；没配隔离库就跳过。
+
+覆盖：写商品行 / 店铺级项目 / 对平；重算两次结果相同、第二次不写新版本；只升 CALC_VERSION 也重写；
+跨月期按分界日归月；层一和人工操作抢同一把锁；层一写完放「全店」行（同月去重）；
+没有期就清掉没冻结的结果；已结账只记差异不改数；2 倍合成数据量的耗时。
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
+
+from app.core.config import Settings, SettingsError, get_test_database_url
+from app.modules.fx_rates.models import LingxingFxRate
+from app.modules.settlement_profit.models import (
+    STORE_MONTH_ALL_STORES,
+    SettlementMonthClose,
+    SettlementOrderLine,
+    SettlementPostCloseDiff,
+    SettlementProfitItemMonth,
+    SettlementReconcileStorePeriod,
+    SettlementSetting,
+    SettlementStoreMonthItem,
+    StoreMonthRecalcQueue,
+)
+from app.modules.settlement_profit.store_month import calc as calc_module
+from app.modules.settlement_profit.store_month.calc import (
+    StoreMonthBusy,
+    lock_key,
+    recalc_store_month,
+)
+from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
+
+NOW = datetime(2026, 11, 20, 2, 0, tzinfo=UTC)
+ACCOUNT = "primary"
+STORE = "990000000000000071"
+MONTH = date(2026, 10, 1)
+P1, P1_DATE = "2026-10-21", date(2026, 10, 21)
+P2, P2_DATE = "2026-11-04", date(2026, 11, 4)  # 11-04 ≤ 次月 5 号 → 归 10 月
+
+
+@pytest.fixture
+def engine():
+    try:
+        url = get_test_database_url(Settings())  # type: ignore[call-arg]
+    except (SettingsError, ValidationError):
+        pytest.skip("isolated PostgreSQL test database is not configured")
+    engine = create_engine(url, poolclass=NullPool, hide_parameters=True)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def session(engine) -> Iterator[Session]:
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        with Session(bind=connection, join_transaction_mode="create_savepoint") as db:
+            yield db
+        transaction.rollback()
+
+
+def seed_period(session: Session, key: str, report_date: date, start: date, end: date) -> None:
+    session.add(
+        WalmartBillPeriod(
+            source_account_ref=ACCOUNT,
+            store_id=STORE,
+            report_key=key,
+            report_date=report_date,
+            period_start_date=start,
+            period_end_date=end,
+            line_count=1,
+            excluded_line_count=0,
+            amount_sum=Decimal(0),
+            payable_amount=Decimal(0),
+            status="normal",
+            refreshed_at=NOW,
+        )
+    )
+
+
+def seed_bill(
+    session: Session, key: str, report_date: date, rows: list[tuple[str, str, str, str, str | None]]
+) -> None:
+    for index, (ttype, desc, atype, amount, order) in enumerate(rows):
+        session.add(
+            WalmartBillLine(
+                source_account_ref=ACCOUNT,
+                store_id=STORE,
+                line_key=f"{key}-{index}",
+                lx_line_id=f"{key}{index}",
+                report_key=key,
+                report_date=report_date,
+                posted_at=datetime(2026, 10, 20, 12, 0),
+                posted_date=date(2026, 10, 20),
+                transaction_type=ttype,
+                transaction_description=desc,
+                amount_type=atype,
+                amount=Decimal(amount),
+                currency_code="USD",
+                customer_order_no=order,
+                customer_order_line_no="1" if order else None,
+                purchase_order_no=order,
+                purchase_order_line_no="1" if order else None,
+                delete_flag=0,
+                row_hash=f"h{key}{index}",
+                first_seen_at=NOW,
+                last_seen_at=NOW,
+            )
+        )
+
+
+def seed_line(
+    session: Session,
+    key: str,
+    order: str,
+    item: str | None,
+    sales: str,
+    commission: str,
+    *,
+    cost: str | None = "3",
+    msku: str = "SYN-A",
+) -> None:
+    session.add(
+        SettlementOrderLine(
+            source_account_ref=ACCOUNT,
+            store_id=STORE,
+            period_key=key,
+            bill_month=MONTH,
+            line_key=f"{STORE}|{key}|{order}|1|",
+            line_kind="sale",
+            fulfillment_type="wfs",
+            platform_order_no=order,
+            order_line_no="1",
+            item_id=item,
+            msku=msku,
+            quantity=Decimal(1),
+            sales_usd=Decimal(sales),
+            commission_usd=Decimal(commission),
+            settlement_amount_usd=Decimal(sales) + Decimal(commission),
+            cost_total_usd=None if cost is None else Decimal(cost),
+            cost_total_cny=None if cost is None else Decimal(cost) * 7,
+            calc_version=1,
+            content_hash="h",
+            fx_status="final",
+            fx_rate=Decimal("7.1"),
+            fx_month=MONTH,
+        )
+    )
+
+
+def seed_month(session: Session) -> None:
+    session.add(
+        LingxingFxRate(
+            rate_month="2026-10", currency_code="USD", my_rate=Decimal("7.1"), source="seed"
+        )
+    )
+    session.add(
+        LingxingFxRate(
+            rate_month="2026-11", currency_code="USD", my_rate=Decimal("7.2"), source="seed"
+        )
+    )
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    seed_period(session, P2, P2_DATE, date(2026, 10, 20), date(2026, 11, 2))
+    seed_bill(
+        session,
+        P1,
+        P1_DATE,
+        [
+            ("Sale", "Purchase", "Product Price", "20.00", "O1"),
+            ("Sale", "Purchase", "Commission on Product", "-3.00", "O1"),
+            ("Adjustment", "WFS DiscountAdjustment", "Fee/Reimbursement", "1.50", None),
+            ("Adjustment", "WFS InventoryTransferFee", "Fee/Reimbursement", "-2.00", None),
+        ],
+    )
+    seed_bill(
+        session,
+        P2,
+        P2_DATE,
+        [
+            ("Sale", "Purchase", "Product Price", "10.00", "O2"),
+            ("Sale", "Purchase", "Commission on Product", "-1.50", "O2"),
+        ],
+    )
+    seed_line(session, P1, "O1", "111", "20", "-3")
+    seed_line(session, P2, "O2", "111", "10", "-1.5", cost=None)
+    session.flush()
+
+
+def rows(session: Session):
+    return session.scalars(
+        select(SettlementProfitItemMonth).where(SettlementProfitItemMonth.store_id == STORE)
+    ).all()
+
+
+def test_writes_items_store_items_and_reconcile_then_second_run_writes_nothing(session):
+    seed_month(session)
+    first = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert first.status == "calculated" and first.items_written == 1
+    [row] = rows(session)
+    assert row.item_id == "111" and row.sales_usd == Decimal("30")
+    assert row.transfer_fee_usd == Decimal("-2")  # 调拨费按销售件数分到唯一的商品
+    assert row.cost_incomplete_lines == 1 and row.cost_total_usd == Decimal("3")
+    assert row.fx_status == "mixed" and row.fx_rate is None  # 10 月、11 月两期汇率不同
+    assert row.company_cost_cny is None and "pending_layer2" in row.data_gaps
+    recs = session.scalars(
+        select(SettlementReconcileStorePeriod).where(
+            SettlementReconcileStorePeriod.store_id == STORE
+        )
+    ).all()
+    assert sorted((r.period_key, r.status) for r in recs) == [
+        (P1, "ok"),
+        (P2, "ok"),
+    ]  # 跨月期按分界日归 10 月
+    kinds = {
+        i.source_kind
+        for i in session.scalars(
+            select(SettlementStoreMonthItem).where(SettlementStoreMonthItem.store_id == STORE)
+        )
+    }
+    assert kinds == {"discount_back", "transfer_fee"}
+    version = row.calc_version
+    second = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert second.status == "unchanged" and second.items_written == 0
+    assert rows(session)[0].calc_version == version
+
+
+def test_only_bumping_calc_version_rewrites(session, monkeypatch):
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    version = rows(session)[0].calc_version
+    monkeypatch.setattr(calc_module, "CALC_VERSION", "9999-12-31.1")
+    again = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert again.items_written == 1 and rows(session)[0].calc_version == version + 1
+
+
+def test_layer_one_enqueues_one_all_stores_row_per_month(session):
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    queue = session.scalars(
+        select(StoreMonthRecalcQueue).where(StoreMonthRecalcQueue.bill_month == MONTH)
+    ).all()
+    alls = [q for q in queue if q.store_id == STORE_MONTH_ALL_STORES]
+    assert len(alls) == 1 and alls[0].status == "queued"
+    # 内容变了再算一次：同一行 generation + 1，不新增
+    session.add(
+        SettlementSetting(
+            setting_key="review_accelerator_price_formula",
+            effective_month=MONTH,
+            value={"a": "6"},
+            updated_by="t",
+        )
+    )
+    seed_line(session, P1, "O3", "222", "5", "0")
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    session.expire_all()
+    alls = session.scalars(
+        select(StoreMonthRecalcQueue).where(
+            StoreMonthRecalcQueue.store_id == STORE_MONTH_ALL_STORES,
+            StoreMonthRecalcQueue.bill_month == MONTH,
+        )
+    ).all()
+    assert len(alls) == 1 and alls[0].generation == 2
+
+
+def test_layer_one_and_manual_work_share_one_lock(engine, session):
+    seed_month(session)
+    with engine.connect() as other:
+        holder = other.begin()
+        assert other.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": lock_key(STORE, MONTH)}
+        )
+        with pytest.raises(StoreMonthBusy):
+            recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+        holder.rollback()
+    assert (
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW).status
+        == "calculated"
+    )
+
+
+def test_month_without_periods_clears_unfrozen_results(session):
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    session.execute(text("DELETE FROM mart_walmart_bill_periods WHERE store_id = :s"), {"s": STORE})
+    result = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert result.status == "no_period" and result.items_deleted >= 1
+    assert rows(session) == []
+
+
+def test_closed_month_only_records_differences(session):
+    seed_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE,
+            bill_month=MONTH,
+            seq=1,
+            action="close",
+            actor_id="t",
+            actor_role="finance",
+        )
+    )
+    seed_line(session, P1, "O9", "111", "100", "0")  # 结账后源数据变了
+    session.flush()
+    before = rows(session)[0].sales_usd
+    result = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert result.status == "skipped_closed" and result.post_close_diffs == 1
+    assert rows(session)[0].sales_usd == before  # 冻结数不改
+    diff = session.scalars(
+        select(SettlementPostCloseDiff).where(SettlementPostCloseDiff.store_id == STORE)
+    ).one()
+    assert diff.new_values["sales_usd"] != diff.old_values["sales_usd"]
+
+
+def test_twice_the_synthetic_volume_recalcs_well_under_sixty_seconds(session, capsys):
+    """导师回复 39：用合成数据量的 2 倍测一次耗时，写进 PR 说明。
+
+    一店一月约 1 万订单行（生产最大店约 5 千）。
+    """
+    seed_month(session)
+    for index in range(10_000):
+        seed_line(
+            session, P1 if index % 2 else P2, f"V{index}", f"{index % 800:011d}", "9.99", "-1.5"
+        )
+    session.flush()
+    started = time.monotonic()
+    result = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    elapsed = time.monotonic() - started
+    with capsys.disabled():
+        print(
+            f"\nstore_month recalc: 10000 order lines, {result.items_written} items, {elapsed:.2f}s"
+        )
+    assert elapsed < 60
+    assert (
+        session.scalar(
+            select(func.count())
+            .select_from(SettlementProfitItemMonth)
+            .where(SettlementProfitItemMonth.store_id == STORE)
+        )
+        == 801
+    )
+
+
+def test_full_recalc_scope_dry_run_and_commit_blocker(session):
+    from app.modules.settlement_profit.models import (
+        STORE_MONTH_CONTROL_KEY,
+        OpsSettlementRecalcControl,
+    )
+    from app.modules.settlement_profit.store_month import full_recalc
+
+    seed_month(session)
+    session.commit()  # 测试库：提交的是保存点，外层事务最后回滚
+    pairs = full_recalc.scope(session, store_ids=[STORE])
+    assert pairs == [(STORE, MONTH)]  # 两期都按分界日归 10 月
+    report = full_recalc.run(session, pairs, commit=False, log=lambda _: None)
+    assert report.by_status == {"calculated": 1} and not report.failed
+    assert rows(session) == []  # 演练算完回滚
+    control = session.get(OpsSettlementRecalcControl, STORE_MONTH_CONTROL_KEY)
+    if control is None:
+        control = OpsSettlementRecalcControl(control_key=STORE_MONTH_CONTROL_KEY, paused=False)
+        session.add(control)
+    control.paused = False
+    session.flush()
+    assert full_recalc.commit_blockers(session) == ["STORE_MONTH_RECALC_NOT_PAUSED"]
+    control.paused = True
+    session.flush()
+    assert full_recalc.commit_blockers(session) == []
+    report = full_recalc.run(session, pairs, commit=True, log=lambda _: None)
+    assert report.by_status == {"calculated": 1} and len(rows(session)) == 1

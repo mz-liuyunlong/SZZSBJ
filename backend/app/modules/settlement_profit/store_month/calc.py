@@ -1,0 +1,532 @@
+"""层一：一家店一个账单月（结算利润方案 v0.8 §4 第 1～9 步里不涉及人工的部分）。
+
+入口 recalc_store_month：拿（店铺, 账单月）的事务级 advisory lock → 读数（sources）→ 计算（compute，
+纯函数）→ 写表：内容没变不写新版本；层一不写公司级费用、纯利两列
+（置空、data_gaps 记 pending_layer2），
+写完往队列放一行「全店」行给层二（SP-3）。不提交，由调用方提交。
+
+已结账的月：不改冻结数，算出来和表里不一样的写 fact_settlement_post_close_diffs（第 9 步）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any, Final
+
+from sqlalchemy import delete, select, text
+from sqlalchemy.orm import Session
+
+from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
+from app.modules.settlement_profit.models import (
+    SettlementPostCloseDiff,
+    SettlementProfitItemMonth,
+    SettlementReconcileStorePeriod,
+    SettlementSetting,
+    SettlementStoreMonthItem,
+)
+from app.modules.settlement_profit.order_review.calc import (
+    load_bill_rows,
+    load_settings,
+    month_is_closed,
+)
+from app.modules.settlement_profit.store_month import sources
+from app.modules.settlement_profit.store_month.allocate import PriceFormula, Snapshot
+from app.modules.settlement_profit.store_month.calc_inputs import CALC_VERSION
+from app.modules.settlement_profit.store_month.compute import (
+    ORDER_COLUMNS,
+    OrderLineIn,
+    PeriodIn,
+    StoreMonthInputs,
+    StoreMonthOut,
+    WfsLineIn,
+    compute,
+)
+
+log = logging.getLogger(__name__)
+
+REVIEWED: Final = frozenset({"first_passed", "final_passed", "rejected"})
+CHANGED_AFTER_REVIEW: Final = "changed_after_review"
+
+
+class StoreMonthBusy(Exception):  # noqa: N818 - 业务信号：这家店这个月正在被别人算或改
+    code = "STORE_MONTH_RECALC_BUSY"
+
+
+@dataclass(slots=True)
+class StoreMonthResult:
+    status: str  # calculated / unchanged / skipped_closed / no_period
+    items_written: int = 0
+    items_unchanged: int = 0
+    items_deleted: int = 0
+    store_items_written: int = 0
+    reconcile: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    post_close_diffs: int = 0
+
+
+def lock_key(store_id: str, bill_month: date) -> int:
+    digest = hashlib.sha256(f"store_month:{store_id}:{bill_month.isoformat()}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def try_lock(session: Session, store_id: str, bill_month: date) -> bool:
+    """事务级锁（事务结束自动放）：层一、财务的人工操作（SP-2）拿同一把，不同时写。"""
+    if session.get_bind().dialect.name != "postgresql":
+        return True
+    return bool(
+        session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_key(store_id, bill_month)}
+        )
+    )
+
+
+def _price_formula(session: Session, bill_month: date) -> PriceFormula:
+    row = session.scalars(
+        select(SettlementSetting)
+        .where(
+            SettlementSetting.setting_key == "review_accelerator_price_formula",
+            SettlementSetting.effective_month <= bill_month,
+        )
+        .order_by(SettlementSetting.effective_month.desc())
+        .limit(1)
+    ).one_or_none()
+    if row is None:
+        return PriceFormula()
+    value = row.value or {}
+    try:
+        return PriceFormula(
+            a=Decimal(str(value.get("a", "5"))),
+            b=Decimal(str(value.get("b", "0.25"))),
+            lo=Decimal(str(value.get("lo", "10"))),
+            hi=Decimal(str(value.get("hi", "30"))),
+        )
+    except (ArithmeticError, ValueError):
+        log.warning("store_month: bad review_accelerator_price_formula, using defaults")
+        return PriceFormula()
+
+
+def _wfs_in(row: Any) -> WfsLineIn:
+    return WfsLineIn(
+        id=str(row.id),
+        parent_id=str(row.parent_line_id) if row.parent_line_id else None,
+        period_key=row.report_key,
+        fee_type=row.fee_type,
+        item_id=(row.item_id or "").strip(),
+        quantity=row.quantity,
+        amount_usd=row.amount_usd,
+    )
+
+
+def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMonthInputs:
+    settings = load_settings(session, bill_month=bill_month)
+    periods = sources.month_periods(
+        session, store_id=store_id, bill_month=bill_month, cutoff_day=settings.bill_month_cutoff_day
+    )
+    rates = load_usd_cny_rates(session)
+    keys = [p.key for p in periods]
+    period_in = [
+        PeriodIn(
+            key=p.key,
+            report_date=p.report_date,
+            start=p.start,
+            end=p.end,
+            rate=usd_cny_rate_for(rates, p.report_date),
+            walmart_payable=p.walmart_payable,
+        )
+        for p in periods
+    ]
+    lines = [
+        OrderLineIn(
+            period_key=line.period_key,
+            item_id=line.item_id,
+            msku=line.msku,
+            sku=line.sku,
+            owner_id=line.owner_id,
+            line_kind=line.line_kind,
+            quantity=line.quantity,
+            amounts={column: getattr(line, column) for column in ORDER_COLUMNS},
+            settlement_amount_usd=line.settlement_amount_usd,
+            purchase_cny=line.purchase_cny,
+            head_cny=line.head_cny,
+            last_leg_cny=line.last_leg_cny,
+            cost_total_cny=line.cost_total_cny,
+            cost_total_usd=line.cost_total_usd,
+        )
+        for line in sources.order_lines(session, store_id=store_id, period_keys=keys)
+    ]
+    bill_rows = {
+        p.key: load_bill_rows(
+            session, source_account_ref=sources.SOURCE_REF, store_id=store_id, period_key=p.key
+        )
+        for p in periods
+    }
+    storage: dict[str, list[WfsLineIn]] = {}
+    fallback: dict[str, str] = {}
+    own = [
+        _wfs_in(r)
+        for r in sources.wfs_lines(
+            session, store_id=store_id, period_keys=keys, fee_source="storage"
+        )
+    ]
+    for p in periods:
+        mine = [line for line in own if line.period_key == p.key]
+        if not mine:
+            earlier = sources.latest_storage_period(
+                session, store_id=store_id, before=p.report_date
+            )
+            if earlier:
+                mine = [
+                    _wfs_in(r)
+                    for r in sources.wfs_lines(
+                        session, store_id=store_id, period_keys=[earlier], fee_source="storage"
+                    )
+                ]
+                fallback[p.key] = earlier
+        storage[p.key] = mine
+    windows = [(p.start, p.end) for p in periods if p.start and p.end]
+    first = min((w[0] for w in windows), default=None)
+    last = max((w[1] for w in windows), default=None)
+    sem = (
+        sources.sem_spend(session, store_id=store_id, start=first, end=last)
+        if first and last
+        else []
+    )
+    ads = (
+        sources.read_ads(session, store_id=store_id, start=first, end=last)
+        if first and last
+        else None
+    )
+    snaps = (
+        sources.review_snapshots(session, store_id=store_id, start=first, end=last)
+        if first and last
+        else []
+    )
+    snapshots = [Snapshot(s.item_id, s.snapshot_date, s.reviews_collected) for s in snaps]
+    prices = (
+        sources.latest_prices(
+            session,
+            store_id=store_id,
+            item_ids={s.item_id for s in snapshots},
+            before=max(s.snapshot_date for s in snapshots),
+        )
+        if snapshots
+        else {}
+    )
+    return StoreMonthInputs(
+        store_id=store_id,
+        bill_month=bill_month,
+        periods=period_in,
+        order_lines=lines,
+        bill_rows=bill_rows,
+        settlement_wfs=[
+            _wfs_in(r)
+            for r in sources.wfs_lines(
+                session, store_id=store_id, period_keys=keys, fee_source="settlement"
+            )
+        ],
+        storage_wfs=storage,
+        storage_fallback=fallback,
+        inbound_wfs=[
+            _wfs_in(r)
+            for r in sources.wfs_lines(
+                session, store_id=store_id, period_keys=keys, fee_source="inbound"
+            )
+        ],
+        sem=sem,
+        ads=ads,
+        snapshots=snapshots,
+        prices=prices,
+        price_formula=_price_formula(session, bill_month),
+    )
+
+
+# --------------------------------------------------------------------------- 写表
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return str(value.normalize()) if value == value.to_integral() else str(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in sorted(value.items())}
+    if isinstance(value, list | tuple):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+def content_hash(values: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {"v": CALC_VERSION, **_jsonable(values)}, sort_keys=True, ensure_ascii=False
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _item_line_key(store_id: str, bill_month: date, item_id: str | None, msku: str | None) -> str:
+    target = f"item:{item_id}" if item_id else f"msku:{msku}"
+    return f"{store_id}|{bill_month.isoformat()}|{target}"[:320]
+
+
+def recalc_store_month(
+    session: Session,
+    *,
+    store_id: str,
+    bill_month: date,
+    now: datetime | None = None,
+    lock: bool = True,
+    enqueue_layer2: bool = True,
+) -> StoreMonthResult:
+    if bill_month.day != 1:
+        raise ValueError("bill_month must be the first day of a month")
+    if lock and not try_lock(session, store_id, bill_month):
+        raise StoreMonthBusy(store_id)
+    at = now or datetime.now(UTC)
+    inputs = load_inputs(session, store_id=store_id, bill_month=bill_month)
+    closed = month_is_closed(session, store_id=store_id, bill_month=bill_month)
+    if not inputs.periods:
+        if closed:
+            return StoreMonthResult(status="skipped_closed")
+        removed = _clear_month(session, store_id, bill_month)
+        return StoreMonthResult(status="no_period", items_deleted=removed)
+    out = compute(inputs)
+    if closed:
+        diffs = _post_close_diffs(session, store_id, bill_month, out, at)
+        return StoreMonthResult(
+            status="skipped_closed", post_close_diffs=diffs, warnings=out.warnings
+        )
+    result = _write(session, store_id, bill_month, out, at)
+    if enqueue_layer2 and (result.items_written or result.items_deleted):
+        from app.modules.settlement_profit.store_month.recalc_queue import enqueue_all_stores
+
+        enqueue_all_stores(session, bill_month=bill_month, reason="layer1_changed", now=at)
+    for warning in out.warnings:
+        log.warning("store_month %s %s: %s", store_id, bill_month, warning)
+    return result
+
+
+def _clear_month(session: Session, store_id: str, bill_month: date) -> int:
+    """这个月没有期了（分界日改了 / 账单撤了）：删掉没冻结的结果，不留旧数。"""
+    removed = 0
+    for model in (
+        SettlementProfitItemMonth,
+        SettlementStoreMonthItem,
+        SettlementReconcileStorePeriod,
+    ):
+        result = session.execute(
+            delete(model).where(
+                model.store_id == store_id,
+                model.bill_month == bill_month,
+                model.frozen_at.is_(None),
+            )
+        )
+        removed += result.rowcount or 0
+    return removed
+
+
+def _write(
+    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+) -> StoreMonthResult:
+    result = StoreMonthResult(status="calculated", warnings=out.warnings)
+    profit = SettlementProfitItemMonth
+    existing = {
+        (row.item_id, row.msku if row.item_id is None else None): row
+        for row in session.scalars(
+            select(profit).where(profit.store_id == store_id, profit.bill_month == bill_month)
+        ).all()
+    }
+    seen: set[tuple[str | None, str | None]] = set()
+    for item in out.items:
+        key = (item.item_id, item.msku if item.item_id is None else None)
+        seen.add(key)
+        values = dict(item.values)
+        values["msku"] = item.msku
+        digest = content_hash(values)
+        row = existing.get(key)
+        if row is not None and row.content_hash == digest:
+            result.items_unchanged += 1
+            continue
+        if row is None:
+            row = profit(
+                store_id=store_id, item_id=item.item_id, bill_month=bill_month, calc_version=0
+            )
+            session.add(row)
+        for name, value in values.items():
+            setattr(row, name, value)
+        row.calc_version = (row.calc_version or 0) + 1
+        row.content_hash = digest
+        row.updated_at = at
+        result.items_written += 1
+    for key, row in existing.items():
+        if key not in seen and row.frozen_at is None:
+            session.delete(row)
+            result.items_deleted += 1
+
+    result.store_items_written = _write_store_items(session, store_id, bill_month, out, at)
+    result.reconcile = _write_reconcile(session, store_id, bill_month, out, at)
+    session.flush()
+    if not (result.items_written or result.items_deleted or result.store_items_written):
+        result.status = "unchanged"
+    return result
+
+
+def _write_store_items(
+    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+) -> int:
+    model = SettlementStoreMonthItem
+    existing = {
+        (row.source_kind, row.source_ref): row
+        for row in session.scalars(
+            select(model).where(model.store_id == store_id, model.bill_month == bill_month)
+        ).all()
+    }
+    written = 0
+    seen = set()
+    for item in out.store_items:
+        key = (item.source_kind, item.source_ref)
+        seen.add(key)
+        values = {
+            "period_key": item.period_key,
+            "transaction_type": item.transaction_type,
+            "amount_usd": item.amount_usd,
+            "amount_cny": item.amount_cny,
+            "fx_rate": item.fx_rate,
+            "fx_status": "final" if item.fx_rate is not None else "missing",
+            "allocation_method": item.allocation_method,
+            "allocation": item.allocation,
+            "notes": item.notes,
+        }
+        digest = content_hash(
+            {**values, "reasons": item.reasons, "assign_status": item.assign_status}
+        )
+        row = existing.get(key)
+        if row is not None and row.content_hash == digest:
+            continue
+        reasons = list(item.reasons)
+        if row is None:
+            row = model(
+                store_id=store_id,
+                bill_month=bill_month,
+                source_kind=item.source_kind,
+                source_ref=item.source_ref,
+                line_key=f"{store_id}|{bill_month.isoformat()}|{item.source_kind}|{item.source_ref}"[
+                    :320
+                ],
+                calc_version=0,
+                version=1,
+                review_status="pending",
+            )
+            session.add(row)
+        else:
+            row.version = (row.version or 1) + 1
+            if row.review_status in REVIEWED:
+                # 已审的项目金额变了：版本 +1、标「审核后数据有变」、回到待审（照订单审核）
+                reasons.append(CHANGED_AFTER_REVIEW)
+                row.review_status = "pending"
+        for name, value in values.items():
+            setattr(row, name, value)
+        row.fx_month = bill_month if item.fx_rate is not None else None
+        row.reasons = sorted(set(reasons))
+        row.assign_status = item.assign_status
+        row.calc_version = (row.calc_version or 0) + 1
+        row.content_hash = digest
+        row.updated_at = at
+        written += 1
+    for key, row in existing.items():
+        if key not in seen and row.frozen_at is None:
+            session.delete(row)
+            written += 1
+    return written
+
+
+def _write_reconcile(
+    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+) -> list[dict[str, Any]]:
+    model = SettlementReconcileStorePeriod
+    existing = {
+        row.period_key: row
+        for row in session.scalars(
+            select(model).where(model.store_id == store_id, model.bill_month == bill_month)
+        ).all()
+    }
+    summary = []
+    keys = set()
+    for rec in out.reconcile:
+        keys.add(rec.period_key)
+        digest = content_hash(rec.values)
+        summary.append(
+            {
+                "period_key": rec.period_key,
+                "status": rec.values["status"],
+                "diff_usd": str(rec.values["diff_usd"]),
+            }
+        )
+        row = existing.get(rec.period_key)
+        if row is None:
+            # 期换了账单月（改分界日）：同一期的旧行在别的月，先删掉
+            session.execute(
+                delete(model).where(
+                    model.store_id == store_id,
+                    model.period_key == rec.period_key,
+                    model.frozen_at.is_(None),
+                )
+            )
+            row = model(
+                store_id=store_id, period_key=rec.period_key, bill_month=bill_month, calc_version=0
+            )
+            session.add(row)
+        elif row.content_hash == digest:
+            continue
+        for name, value in rec.values.items():
+            setattr(row, name, value)
+        row.calc_version = (row.calc_version or 0) + 1
+        row.content_hash = digest
+        row.updated_at = at
+    for key, row in existing.items():
+        if key not in keys and row.frozen_at is None:
+            session.delete(row)
+    return summary
+
+
+def _post_close_diffs(
+    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+) -> int:
+    """已结账：冻结的商品行和这次算出来的比，不一样就记一条差异，不改冻结数。"""
+    profit = SettlementProfitItemMonth
+    frozen = {
+        (row.item_id, row.msku if row.item_id is None else None): row
+        for row in session.scalars(
+            select(profit).where(profit.store_id == store_id, profit.bill_month == bill_month)
+        ).all()
+    }
+    count = 0
+    watched = ("settlement_profit_usd", "settlement_profit_cny", "sales_usd", "cost_total_usd")
+    for item in out.items:
+        key = (item.item_id, item.msku if item.item_id is None else None)
+        row = frozen.get(key)
+        values = dict(item.values)
+        values["msku"] = item.msku
+        if row is not None and row.content_hash == content_hash(values):
+            continue
+        old = {name: _jsonable(getattr(row, name)) for name in watched} if row is not None else {}
+        new = {name: _jsonable(values.get(name)) for name in watched}
+        if old == new and row is not None:
+            continue
+        session.add(
+            SettlementPostCloseDiff(
+                store_id=store_id,
+                bill_month=bill_month,
+                line_key=_item_line_key(store_id, bill_month, item.item_id, item.msku),
+                detected_at=at,
+                frozen_calc_version=(row.frozen_calc_version or row.calc_version) if row else 0,
+                new_calc_version=None,
+                old_values=old,
+                new_values=new,
+            )
+        )
+        count += 1
+    return count
