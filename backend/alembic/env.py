@@ -43,7 +43,9 @@ from app.db.base import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # 不停用已有的日志器：测试在同一进程里跑迁移时，默认会把应用已建好的日志器
+    # （如沃尔玛网关）全部停用，后面的测试就收不到日志（测试顺序互相影响）
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
