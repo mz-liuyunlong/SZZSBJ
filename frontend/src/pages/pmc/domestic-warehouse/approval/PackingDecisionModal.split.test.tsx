@@ -62,7 +62,7 @@ test("an ItemID not converted to WFS cannot be saved", async () => {
   renderModal();
   await pick(1, "19000", "HK2614 / 19000000103 / TT01165-1U / TT01165");
   fireEvent.change(screen.getByPlaceholderText("例：客户要求分两批 / 换店铺发"), { target: { value: "换店铺发" } });
-  expect(await screen.findByText("该 ItemID 尚未完成 WFS 转换，需完成 WFS 转换才能使用")).toBeInTheDocument();
+  expect(await screen.findByText("该 ItemID 是卖家自发货，需转为 WFS 或 WFS Eligible 才能打包")).toBeInTheDocument();
   expect(saveButton()).toBeDisabled();
 });
 
