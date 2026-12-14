@@ -229,6 +229,24 @@ def capability_summary(registry: ContractRegistry | None = None) -> dict[str, An
     }
 
 
+def public_contract_coverage() -> dict[str, Any]:
+    """Offline coverage of reviewed built-ins, not a platform authorization grant."""
+    registry = reviewed_registry()
+    operations = [registry.get(key) for key in registry.keys()]
+    known = {(op.method, op.path) for op in operations}
+    source = {(str(row["method"]).upper(), str(row["path"])) for row in load_source_catalog()}
+    return {
+        "reviewed_by_method": dict(Counter(op.method for op in operations)),
+        "reviewed_by_response": dict(Counter(op.response_kind for op in operations)),
+        "reviewed_write_by_method": dict(Counter(op.method for op in operations if op.is_write)),
+        "historical_without_reviewed_contract": [
+            {"method": method, "path": path} for method, path in sorted(source - known)
+        ],
+        "live_validated": False,
+        "notice": "Reviewed contract coverage is not live authorization or production readiness.",
+    }
+
+
 class WalmartReadAPI:
     """One business-facing read API; gateway/store/contract policy stay external."""
 
@@ -258,6 +276,7 @@ class WalmartReadAPI:
         page_size: int = 50,
         max_pages: int = 50,
         max_items: int = 2500,
+        retry_attempts: int = 1,
     ) -> tuple[dict[str, Any], ...]:
         self.prepare(store_code, contract.operation, params=params)
         return collect_read_pages(
@@ -268,6 +287,7 @@ class WalmartReadAPI:
             page_size=page_size,
             max_pages=max_pages,
             max_items=max_items,
+            retry_attempts=retry_attempts,
         )
 
     def original_worker(

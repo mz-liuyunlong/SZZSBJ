@@ -7,12 +7,14 @@ cleanly. This prevents publishing silently truncated pages.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from app.integrations.walmart.client import WalmartClient
 from app.integrations.walmart.contracts import ContractError
+from app.integrations.walmart.scf_bridge import GatewayRejected
 
 
 class PaginationRejected(RuntimeError):
@@ -29,6 +31,8 @@ class PageContract:
     cursor_field: str = "nextCursor"
     next_cursor_path: tuple[str, ...] = ()
     total_path: tuple[str, ...] = ()
+    identity_path: tuple[str, ...] = ()
+    strict_snapshot: bool = False
 
 
 def _lookup(payload: Any, path: tuple[str, ...]) -> Any:
@@ -49,12 +53,13 @@ def collect_read_pages(
     page_size: int = 50,
     max_pages: int = 50,
     max_items: int = 2500,
+    retry_attempts: int = 1,
 ) -> tuple[dict[str, Any], ...]:
     """Return full bounded page set or fail, never return a partial result.
 
-    The function does not retry transport errors: token refresh, throttling,
-    concurrency and upstream rate limits remain the responsibility of the
-    independently protected execution environment.
+    Optional bounded GET retries resume the same page in memory. A process
+    restart discards the partial scan. Rate limits and policy denials are not
+    retried here; the task scheduler must respect the provider cooldown.
     """
     if not 1 <= page_size <= 100 or not 1 <= max_pages <= 100:
         raise PaginationRejected("WALMART_PAGE_LIMIT_INVALID")
@@ -62,7 +67,10 @@ def collect_read_pages(
         raise PaginationRejected("WALMART_PAGE_LIMIT_INVALID")
     if not contract.items_path or contract.mode == "cursor" and not contract.next_cursor_path:
         raise PaginationRejected("WALMART_PAGE_CONTRACT_INVALID")
-    if client.registry.get(contract.operation).method != "GET":
+    if type(retry_attempts) is not int or not 1 <= retry_attempts <= 3:
+        raise PaginationRejected("WALMART_PAGE_RETRY_INVALID")
+    operation = client.registry.get(contract.operation)
+    if operation.method != "GET" or operation.is_write:
         raise PaginationRejected("WALMART_PAGE_WRITE_FORBIDDEN")
     base = dict(params or {})
     forbidden = {contract.limit_field, contract.offset_field, contract.cursor_field}
@@ -72,6 +80,8 @@ def collect_read_pages(
     offset = 0
     cursor: str | None = None
     seen_cursors: set[str] = set()
+    seen_identities: set[tuple[type, str | int]] = set()
+    expected_total: int | None = None
     for _ in range(max_pages):
         query = dict(base)
         query[contract.limit_field] = page_size
@@ -79,18 +89,35 @@ def collect_read_pages(
             query[contract.offset_field] = offset
         elif cursor is not None:
             query[contract.cursor_field] = cursor
-        try:
-            result = client.call(
-                store_code,
-                contract.operation,
-                params=query,
-                allow_writes=False,
-            )
-        except ContractError:
-            raise
-        except Exception:
-            raise PaginationRejected("WALMART_PAGE_REQUEST_FAILED") from None
-        if not 200 <= result.status_code < 300:
+        for attempt in range(retry_attempts):
+            try:
+                result = client.call(
+                    store_code,
+                    contract.operation,
+                    params=query,
+                    allow_writes=False,
+                )
+            except ContractError:
+                raise
+            except GatewayRejected as error:
+                if str(error) != "WALMART_GATEWAY_UNAVAILABLE" or attempt + 1 == retry_attempts:
+                    raise PaginationRejected("WALMART_PAGE_REQUEST_FAILED") from None
+            except Exception:
+                raise PaginationRejected("WALMART_PAGE_REQUEST_FAILED") from None
+            else:
+                if 200 <= result.status_code < 300:
+                    break
+                if result.status_code == 429:
+                    code = (
+                        "WALMART_PAGE_RATE_LIMITED"
+                        if retry_attempts > 1
+                        else "WALMART_PAGE_REQUEST_FAILED"
+                    )
+                    raise PaginationRejected(code)
+                if result.status_code not in (500, 502, 503, 504) or attempt + 1 == retry_attempts:
+                    raise PaginationRejected("WALMART_PAGE_REQUEST_FAILED")
+            time.sleep(2 ** (attempt + 1))
+        else:
             raise PaginationRejected("WALMART_PAGE_REQUEST_FAILED")
         items = _lookup(result.data, contract.items_path)
         if not isinstance(items, list) or len(items) > page_size:
@@ -99,10 +126,26 @@ def collect_read_pages(
             raise PaginationRejected("WALMART_PAGE_SHAPE_CHANGED")
         if len(collected) + len(items) > max_items:
             raise PaginationRejected("WALMART_PAGE_ITEM_LIMIT_EXCEEDED")
+        if contract.identity_path:
+            for item in items:
+                identity = _lookup(item, contract.identity_path)
+                if type(identity) not in (str, int) or identity == "":
+                    raise PaginationRejected("WALMART_PAGE_SHAPE_CHANGED")
+                marker = (type(identity), identity)
+                if marker in seen_identities:
+                    raise PaginationRejected("WALMART_PAGE_DUPLICATE_IDENTITY")
+                seen_identities.add(marker)
         collected.extend(items)
         total = _lookup(result.data, contract.total_path) if contract.total_path else None
         if total is not None and (type(total) is not int or total < 0):
             raise PaginationRejected("WALMART_PAGE_SHAPE_CHANGED")
+        if contract.total_path and contract.strict_snapshot:
+            if total is None:
+                raise PaginationRejected("WALMART_PAGE_SHAPE_CHANGED")
+            if expected_total is None:
+                expected_total = total
+            elif expected_total != total:
+                raise PaginationRejected("WALMART_PAGE_TOTAL_CHANGED")
         if contract.mode == "offset":
             offset += len(items)
             if total is not None:

@@ -41,6 +41,7 @@ from app.integrations.walmart.request_budget import (
     SharedRequestBudget,
     budget_from_env,
 )
+from app.integrations.walmart.scf_bridge import OwnerApproval
 from app.integrations.walmart.unified_api import reviewed_registry
 
 logger = logging.getLogger("szzsbj.walmart.gateway")
@@ -486,6 +487,7 @@ class WalmartGateway:
         outbox: AuditOutbox | None = None,
         budget: SharedRequestBudget | None = None,
         clock: Callable[[], float] = time.monotonic,
+        protected_non_get: bool = False,
     ) -> None:
         self._client = client
         self._registry: ContractRegistry = client.registry
@@ -493,6 +495,7 @@ class WalmartGateway:
         self._ledger: WriteLedger = ledger or RefusingLedger()
         self._clock = clock
         self._budget = budget
+        self._protected_non_get = protected_non_get
         # Records the audit sink could not persist yet: drained on start and before every
         # call; a write is refused while anything is pending.
         self._outbox: AuditOutbox = outbox or MemoryOutbox()
@@ -593,7 +596,9 @@ class WalmartGateway:
                     self._budget.claim()
                 except RequestBudgetError as error:
                     raise GatewayError(str(error)) from None
-            if operation.is_write:
+            if operation.is_write or (self._protected_non_get and operation.method != "GET"):
+                if not approval_ref:
+                    raise GatewayError("WALMART_WRITE_APPROVAL_REQUIRED")
                 if idempotency_key is None or not _IDEMPOTENCY.fullmatch(idempotency_key):
                     raise GatewayError("WALMART_IDEMPOTENCY_KEY_REQUIRED")
                 if not self._flush_outbox():
@@ -717,6 +722,10 @@ class WalmartGateway:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
             # ("unknown") until a read-back resolves it; a second POST is refused meanwhile.
             outcome = write_outcome(result.status_code)
+            if self._protected_non_get and not result.ok:
+                # A batch or asynchronous endpoint may have acted even on an
+                # error response. Require authoritative read-back in this mode.
+                outcome = "unknown"
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
             ledger_failure: str | None = None
             try:
@@ -769,6 +778,7 @@ class WalmartGateway:
         page_size: int = 50,
         max_pages: int = 50,
         max_items: int = 2500,
+        retry_attempts: int = 1,
     ) -> tuple[dict[str, Any], ...]:
         """All pages of a read operation or nothing (bounded; never a silently short list)."""
         started = self._clock()
@@ -806,6 +816,7 @@ class WalmartGateway:
                 page_size=page_size,
                 max_pages=max_pages,
                 max_items=max_items,
+                retry_attempts=retry_attempts,
             )
         except (PaginationRejected, ContractError) as error:
             self._record(
@@ -926,6 +937,7 @@ class WalmartGateway:
         outbox: AuditOutbox | None = None,
         identity_provider: Any = None,
         environ: Mapping[str, str] | None = None,
+        owner_approval: OwnerApproval | None = None,
     ) -> WalmartGateway:
         """Build the production gateway from the server's ``SZZSBJ_WALMART_SCF_*`` variables.
 
@@ -951,6 +963,8 @@ class WalmartGateway:
         if not stores or not role or not arn:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
         protocol = env.get(ENV_PROTOCOL, "1").strip() or "1"
+        if owner_approval is not None and protocol != "3":
+            raise GatewayError("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if protocol not in ("1", "3"):
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
         function_by_store = {s: f"szzsbj-walmart-{s.lower()}-executor" for s in stores}
@@ -979,8 +993,16 @@ class WalmartGateway:
                 cloud_api=RefreshingScfApi(provider),
                 bridge_version=3,
                 signer=signer,
+                owner_approval=owner_approval,
             )
-            return cls(client, audit=audit, ledger=ledger, outbox=outbox, budget=budget)
+            return cls(
+                client,
+                audit=audit,
+                ledger=ledger,
+                outbox=outbox,
+                budget=budget,
+                protected_non_get=owner_approval is not None,
+            )
         # Legacy protocol: the registry only enables what the cloud allowlists enable.
         from app.integrations.walmart.unified_api import load_unified_registry
 

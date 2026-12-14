@@ -1084,3 +1084,40 @@ def test_global_budget_counts_each_page(world):
     assert redis.calls == 2
     assert len(transport.calls) == 1
     assert records[-1].error_code == "WALMART_BUDGET_EXHAUSTED"
+
+
+def test_protected_non_get_unknown_outcome_blocks_duplicate_report(world):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+    )
+    key = "report:synthetic:1"
+    params = {"reportType": "ITEM", "reportVersion": "v1"}
+    actor = _user("*", stores={STORE})
+    transport.push(STORE, "/v3/reports/reportRequests", 400, {"error": "synthetic"})
+    with pytest.raises(GatewayError, match="WALMART_WRITE_APPROVAL_REQUIRED"):
+        gateway.call(STORE, "report_request_create", actor=actor, params=params, body={})
+    result = gateway.call(
+        STORE,
+        "report_request_create",
+        actor=actor,
+        params=params,
+        body={},
+        approval_ref="synthetic:approval",
+        idempotency_key=key,
+    )
+    assert result.status_code == 400 and gateway.ledger.status(key) == "unknown"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=actor,
+            params=params,
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key=key,
+        )
+    assert len(transport.calls) == 1

@@ -94,3 +94,66 @@ def test_page_item_limit_and_shape_rejected() -> None:
     wrong = FakeClient([{"items": {"invalid": 1}, "total": 1}])
     with pytest.raises(PaginationRejected, match="WALMART_PAGE_SHAPE_CHANGED"):
         collect_read_pages(wrong, store_code="HK2615", contract=contract(), page_size=2)
+
+
+def test_retry_failed_page_without_restarting_successful_page(monkeypatch):
+    from app.integrations.walmart import pagination
+
+    class RetryClient(FakeClient):
+        def call(self, store_code, operation, **kwargs):
+            self.calls.append(dict(kwargs["params"]))
+            number = len(self.calls)
+            if number == 2:
+                return WalmartResult(status_code=503, data=None)
+            return WalmartResult(
+                status_code=200,
+                data={"items": [{"id": 1 if number == 1 else 2}], "total": 2},
+            )
+
+    delays = []
+    monkeypatch.setattr(pagination.time, "sleep", delays.append)
+    client = RetryClient([])
+    rows = collect_read_pages(
+        client, store_code="HK2615", contract=contract(), page_size=1, retry_attempts=3
+    )
+    assert rows == ({"id": 1}, {"id": 2})
+    assert [call["offset"] for call in client.calls] == [0, 1, 1]
+    assert delays == [2]
+
+
+def test_page_429_not_retried(monkeypatch):
+    from app.integrations.walmart import pagination
+
+    class Limited(FakeClient):
+        def call(self, store_code, operation, **kwargs):
+            self.calls.append(kwargs["params"])
+            return WalmartResult(status_code=429, data=None)
+
+    monkeypatch.setattr(pagination.time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    client = Limited([])
+    with pytest.raises(PaginationRejected, match="WALMART_PAGE_RATE_LIMITED"):
+        collect_read_pages(client, store_code="HK2615", contract=contract(), retry_attempts=3)
+    assert len(client.calls) == 1
+
+
+def test_changed_total_and_duplicate_identity_fail_closed():
+    from dataclasses import replace
+
+    samples = [
+        (
+            [{"items": [{"id": 1}], "total": 2}, {"items": [{"id": 2}], "total": 3}],
+            "WALMART_PAGE_TOTAL_CHANGED",
+        ),
+        (
+            [{"items": [{"id": 1}], "total": 2}, {"items": [{"id": 1}], "total": 2}],
+            "WALMART_PAGE_DUPLICATE_IDENTITY",
+        ),
+    ]
+    for bodies, code in samples:
+        with pytest.raises(PaginationRejected, match=code):
+            collect_read_pages(
+                FakeClient(bodies),
+                store_code="HK2615",
+                page_size=1,
+                contract=replace(contract(), identity_path=("id",), strict_snapshot=True),
+            )

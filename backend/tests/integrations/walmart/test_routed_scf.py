@@ -71,3 +71,36 @@ def test_missing_function_fails_closed() -> None:
     with pytest.raises(WalmartPlanError, match="WALMART_STORE_GATEWAY_UNAVAILABLE"):
         client.call("HK2615", "wfs_inventory")
     assert api.calls == []
+
+
+def test_routed_facade_preserves_zip_and_report_identity(monkeypatch):
+    from app.integrations.walmart.contracts import PreparedRequest
+    from app.integrations.walmart.scf_bridge import SafeResult
+
+    gateway = RoutedScfGateway(MockCloudApi(), function_by_store={"HK2615": "synthetic"})
+    monkeypatch.setattr(
+        gateway._gateways["HK2615"],
+        "execute",
+        lambda **_: SafeResult(
+            status_code=200,
+            data=None,
+            content_type="application/zip",
+            zip_bytes=b"PK\x03\x04test",
+            report_request_id="report-1",
+        ),
+    )
+    result = gateway.execute(
+        store_code="HK2615",
+        approval_ref=None,
+        request=PreparedRequest(
+            key="report_download",
+            method="GET",
+            path="/v3/reports/downloadReport",
+            query={},
+            body=None,
+            is_write=False,
+            response_kind="zip",
+        ),
+    )
+    assert result.zip_bytes == b"PK\x03\x04test"
+    assert result.report_request_id == "report-1"

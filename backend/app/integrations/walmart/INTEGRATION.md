@@ -1,5 +1,100 @@
 # SZZSBJ Walmart SCF 只读调用接入（密钥隔离）
 
+## Current protected-contract integration standard (PR #404, candidate)
+
+This section supersedes conflicting historical instructions below. It is a development
+contract, not approval to activate any new production path. The existing routes and
+legacy configuration remain unchanged. Use only platform-authorized account scopes,
+operations and rate limits. No raw generic proxy is approved for protected writes.
+
+### Entry point and reviewed operations
+
+Use `build_production_gateway(session_factory, owner_approval=...)` from
+`app.modules.walmart_scf.persistence` and `WalmartGateway.call` for registered
+operations. The owner-approval adapter must be independently administered and
+must authorize the exact signed event in the protected cloud control store. It
+returns only the matching digest after approval; returning a digest alone cannot
+authorize a cloud request. Do not record or log signed envelopes, secrets, tokens,
+raw bodies or signed report URLs. The adapter is an injection contract, not a
+provisioned approval service. Do not activate until the owner service, effective
+IAM/ACL boundaries, replay store and real cloud denial tests have passed.
+
+| Capability | Public contract | Release condition |
+| --- | --- | --- |
+| GET | reviewed operation + actor/store scope | cloud-owned positive allowlist |
+| POST/PUT/PATCH/DELETE | reviewed built-in operation | exact independent approval, persistent ledger, audit, and explicit risk policy |
+| Read-semantic POST | reviewed exception only | exact independent approval and ledger; no blind retry |
+| JSON | bounded structured response; 204 has no data | reviewed method/path |
+| PDF | bounded PDF response | reviewed response kind |
+| ZIP | reviewed report download; same HTTPS origin; no token forwarded | protected transport + cloud authorization; no redirect or new route |
+
+Run the offline inventory from `backend`: `uv run python -c 'import json; from app.integrations.walmart.unified_api import public_contract_coverage; print(json.dumps(public_contract_coverage(), indent=2))'`.
+Historical operations without reviewed contracts remain blocked; method support is not
+an assertion that every official endpoint or every account permission is implemented.
+For each missing operation: verify current official method, path, parameter/body schema,
+response kind, write semantics, permission, retry/finality rules and quotas; add a reviewed
+built-in contract and tests on both sides; obtain cloud-owner approval. Merging code alone
+does not enable it. Do not use a generic URL or caller-provided host to fill gaps.
+
+### Read failure and complete delivery
+
+`gw.pages(..., retry_attempts=3)` opts into at most three attempts per GET page,
+with 2/4 second delays for explicit transient gateway/network failure or HTTP
+500/502/503/504. Every attempt uses the existing authorization and quota controls.
+HTTP 429, policy/signature/permission refusals, invalid payload and unknown errors
+are not blindly retried. Use the provider cooldown and task scheduler for later runs.
+`PageContract.identity_path` optionally detects duplicates using a contract-defined
+unique item key; use `strict_snapshot=True` to require declared totals to remain stable across pages. Never commit a
+partial scan as complete. The in-memory scan resumes the current failed page;
+a process restart reruns the full scan. Durable cursor resumption is permitted only
+when the provider supplies a verified stable cursor/snapshot and the owning business
+persists rows and checkpoint atomically. An offset alone is not a stable snapshot.
+Even equal totals cannot prove snapshot consistency for a changing collection.
+
+### Non-GET recovery
+
+Use one stable business idempotency key per intended operation, the same payload
+and store, and a new independently approved signed envelope for any authorized retry.
+In the opt-in owner approval path, non-GET read-semantic operations also require
+an approval reference and ledger entry; non-2xx results remain unknown until
+reconciled. A 2xx/202 response confirms acceptance, not necessarily final business
+completion. Follow feed/report/status polling rules for asynchronous operations.
+Never generate a fresh business key to bypass an unknown result or retry a timeout
+blindly. The owner must first verify the authoritative final provider outcome.
+
+`DbWriteLedger.pending_attempt(key)` reads immutable attempt identity; a trusted
+reconciliation worker can use `resolve_checked(attempt, outcome="ok"|"failed", evidence_ref=...)`
+after authoritative read-back and proof that no delayed execution is possible. A
+stale or changed attempt is rejected under the existing database row lock. The
+helper never sends a write. An `attempting` entry is not automatically resolved:
+quiesce/review the original worker and remote execution before any manual resolution.
+A missing record in an eventually consistent API is not proof of non-execution.
+`evidence_ref` identifies the independently retained evidence; a string alone is not proof.
+
+### Error handling and ownership
+
+| Result | Required handling |
+| --- | --- |
+| Permission/signature/cloud approval denied | stop; review authorization; no automatic retry |
+| `WALMART_PAGE_RATE_LIMITED` | respect provider cooldown and reschedule |
+| `WALMART_PAGE_TOTAL_CHANGED`, `WALMART_PAGE_DUPLICATE_IDENTITY` | discard incomplete scan; revalidate snapshot |
+| `WALMART_PAGE_REQUEST_FAILED` | retry only per read policy, otherwise rerun complete scan |
+| `WALMART_WRITE_PENDING_REVIEW` | authoritative read-back, no resubmission |
+| `WALMART_RECONCILE_ATTEMPT_CHANGED` | reload evidence and attempt; no state mutation |
+| `WALMART_WRITE_ALREADY_DONE` | reuse existing accepted result; no duplicate write |
+
+The common layer owns transport, contracts, permission, audit, rate-limit admission,
+read retries, write ledger and safe reconciliation primitives. Business owners own
+operation-specific authorization, business key, data persistence, finality/read-back
+rules, scheduling, actual activation and verification. Cloud owner controls approvals,
+IAM/ACL, replay, revocation, audit retention and emergency stop. Real account/endpoint
+coverage, large-file handling beyond synchronous size limits and cloud acceptance are
+separate release gates. No live endpoint or production system is exercised by offline tests.
+
+---
+
+## Historical integration notes (not current activation instructions)
+
 > 状态：代码审查用；**不代表已经部署**。本 PR 不修改腾讯云函数、SSM、生产数据库或 Walmart 凭据。
 
 ## 业务代码只调用一个入口

@@ -39,6 +39,7 @@ from app.integrations.walmart.contract_signing import (
     MemoryReplayStore,
     RedisReplayStore,
     ReplayStore,
+    risk_for,
 )
 from app.integrations.walmart.contracts import (
     ContractError,
@@ -170,6 +171,7 @@ def _transport_from_env(
         secret_resolver=secrets,
         timeout=90.0 if (write_mode or signed) else 12.0,
         pass_provider_errors=write_mode or signed,
+        protected_contracts=security_mode(os.environ) == "protected-contracts",
     )
 
 
@@ -342,11 +344,14 @@ def _protected_contract_policy(
 
     def authorize(event: dict[str, Any], request: PreparedRequest) -> None:
         builtin = builtin_for(event["contract"], registry)
-        write = request.method != "GET" or request.is_write
+        write = request.is_write
+        needs_approval = write or request.method != "GET"
         approval = event.get("approval_ref")
         if (
             not builtin.enabled
             or write != builtin.is_write
+            or (not write and risk_for(request.method, builtin.key) != "read")
+            or (needs_approval and (not isinstance(approval, str) or not approval))
             or not policy.authorize(
                 store_code=event["store_code"],
                 operation_key=builtin.key,
@@ -361,7 +366,7 @@ def _protected_contract_policy(
         gate.admit(
             event["auth"]["request_id"],
             key_id=event["auth"]["kid"],
-            approval_digest=sha256_hex(event) if write else None,
+            approval_digest=sha256_hex(event) if needs_approval else None,
         )
 
     return authorize

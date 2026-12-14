@@ -103,3 +103,17 @@
 - 通用限额参考实现未接入正式网关，不能视作生产分布式限流完成。后续如需限额保护，应基于平台认可的账号、应用及接口配额统一控制；不得通过不同 IP、出口、身份或路由拆分配额或规避平台关联审查。
 - 合并前：对齐 main，完成适用的完整预检及当前 SHA 的 CI，独立审查旧模式兼容性和变更范围。部署后实际 IAM/ACL、旧 Broker、共享防重放测试必须与代码验收分开记录；在平台政策及实际权限边界明确之前，不批准新通道启用。
 - 本切片不交付用于隐藏共同控制关系的多出口路由，不提供绕过平台限制的部署或切换工具。现有业务与生产配置未改变。
+
+
+### Public foundation closure increment (candidate)
+
+The owner requested completion of common CRUD contract transport, read/write
+recovery and integration documentation. This increment retains the existing
+approval and credential boundaries and adds opt-in same-envelope approval,
+reviewed read-semantic POST approval, bounded report ZIP/204 handling, typed ZIP
+result propagation, offline coverage inventory, bounded GET page retry and
+checked reconciliation of the same unknown ledger attempt. It does not implement
+unreviewed official endpoints, provision the independent approval adapter, migrate
+business modules, or approve cloud activation. Verify actual provider operation
+coverage, independent approval adapter, real cloud permissions/replay/quota,
+full preflight and current SHA CI before release. No production changes or migrations.
