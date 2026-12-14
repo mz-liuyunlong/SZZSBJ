@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
@@ -49,6 +50,9 @@ def execute_generic_event(
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
         return result
     except (ContractError, TransportRejected) as error:
-        return {"success": False, "status": str(error)}
+        code = str(error)
+        if not re.fullmatch(r"WALMART_[A-Z0-9_]{1,64}", code):
+            code = "WALMART_EXECUTOR_FAILURE"
+        return {"success": False, "status": code}
     except Exception:
         return {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}

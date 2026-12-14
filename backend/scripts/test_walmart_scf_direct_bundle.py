@@ -14,6 +14,7 @@ import zipfile
 SMOKE = r"""
 import json
 import os
+import tempfile
 import time
 from uuid import uuid4
 
@@ -146,7 +147,32 @@ for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
     assert result["request_id"] == generic["auth"]["request_id"]
     assert main_handler(generic, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
     assert main_handler(dict(generic, store_code="CN2603"), None)["success"] is False
-print("SCF_PY310_ZIP_SMOKE_OK: v1/v3 reads and v4 five methods, all mocked")
+# Exercise the restricted policy in the extracted package, not just repo imports.
+# Two independent verifier objects use the same synthetic claim directory.
+with tempfile.TemporaryDirectory() as claims:
+    os.environ["SZZSBJ_WALMART_GENERIC_POLICY"] = "restricted-read"
+    os.environ["SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS"] = json.dumps({
+        "/v3/new-generic-smoke": []
+    })
+    os.environ["SZZSBJ_WALMART_REPLAY_DIR"] = claims
+    before = len(requests)
+    denied = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="POST",
+        path="/v3/new-generic-smoke", body={"futureField": 1},
+    )
+    assert main_handler(denied, None)["status"] == "WALMART_GENERIC_OPERATION_DENIED"
+    assert main_handler(v1, None)["status"] == "WALMART_GENERIC_OPERATION_DENIED"
+    assert len(requests) == before
+    read = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="GET",
+        path="/v3/new-generic-smoke",
+    )
+    assert main_handler(read, None)["success"] is True
+    assert len(requests) == before + 2
+    scf_runtime._REPLAY_CACHE.clear()
+    assert main_handler(read, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+    assert len(requests) == before + 2
+print("SCF_PY310_ZIP_SMOKE_OK: legacy compatibility and restricted read, all mocked")
 """
 
 

@@ -473,6 +473,16 @@ def test_restricted_runtime_blocks_legacy_and_requires_shared_replay(
     )
     assert scf_runtime.main_handler(event, None)["status"] == "WALMART_SHARED_REPLAY_REQUIRED"
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-write")
-    assert scf_runtime.main_handler(event, None)["status"] == (
-        "WALMART_GENERIC_OPERATION_DENIED"
+    assert scf_runtime.main_handler(event, None)["status"] == ("WALMART_GENERIC_OPERATION_DENIED")
+
+
+def test_generic_error_does_not_return_raw_exception(signer: ContractSigner) -> None:
+    class RejectingTransport:
+        def execute(self, **kwargs: Any) -> tuple[int, Any]:
+            raise TransportRejected("synthetic private diagnostic; never return this")
+
+    event = signer.sign_generic(store_code=STORE, function_name=FUNCTION, method="GET", path=PATH)
+    result = execute_generic_event(
+        event, verifier=verifier(signer), store=STORE, transport=RejectingTransport()
     )
+    assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
