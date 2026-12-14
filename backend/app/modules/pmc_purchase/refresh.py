@@ -196,7 +196,11 @@ class _Listing:
 
     @property
     def sellable(self) -> bool:
-        """Published and WFS-converted: the only kind a packing slip may target."""
+        """Published and WFS-converted (R-9a store preference for the purchase board).
+
+        Not the packing rule any more: since Rocky 2026-12-14 a packing slip may also
+        target WFS Eligible (0) — see ``pmc_domestic.packing_rules.PACKABLE_FULFILLMENT_TYPES``.
+        """
         return (self.standard_status or "").upper() == "PUBLISHED" and self.fulfillment_type == "1"
 
 
@@ -217,8 +221,9 @@ class _ListingIndex:
         """Stores that list any of ``item_ids`` (sorted, unique).
 
         R-9a (owner 2026-11-02): when several stores carry the id, only the stores where it
-        is published and WFS-converted count — the same listing a packing slip may target.
-        If none is sellable, every store counts (conflict for a human to settle).
+        is published and WFS-converted count. (Packing now also allows WFS Eligible, Rocky
+        2026-12-14; whether R-9a should follow is an open owner decision.) If none is
+        sellable, every store counts (conflict for a human to settle).
         """
         wanted = {item_id for item_id in item_ids if item_id}
         hits = [

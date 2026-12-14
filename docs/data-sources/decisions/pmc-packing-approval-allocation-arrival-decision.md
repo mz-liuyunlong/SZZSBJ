@@ -20,7 +20,7 @@
 
 ## 数据集与公式（均为 REBUILD_SYNC）
 
-- WFS：DIM 当前目标 Listing 必须 PUBLISHED、fulfillment_type=1；0 保留候选并标 WFS_NOT_CONVERTED。选择同账号同 SKU 全店铺目标时也只返回 1，提交再次校验。
+- WFS：DIM 当前目标 Listing 必须 PUBLISHED、fulfillment_type 为 1（WFS）或 0（WFS Eligible）可打包；2（卖家自发货）和未知值保留候选并标 WFS_NOT_CONVERTED（Rocky 2026-12-14 起 0 也可打包，原为只认 1）。选择同账号同 SKU 全店铺目标时返回 1 或 0，提交再次校验。WFS Eligible 打包后、建 WFS 货件前须在 Walmart 后台完成 WFS 转换，否则建货件可能被 Walmart 拒绝（按创建失败转人工）。
 - ItemID：复用批次解析器，保留采购备注+Listing 规则和 blocked 展示。
 - 到货（2026-10-28 字段纠错，负责人已明确授权修复）：采购 DWD 按账号+采购单+原明细 ID 去重，与成功同步 ODS 同键关联。已到取同一采购明细 payload_json.quantity_entry（到货入库量），未到取该明细 quantity_receive（待到货量）；分别汇总，不再用 quantity_receive 当已到或差值代替源未到。依据 normalized/response_fields.csv 的 LX-D332F931885E 明细字段及旧 build_from_daily.py 第339行。原 purchase parser 已保存完整 raw_line 到 ODS payload_json，无需新增物理字段。缺失、布尔、负数或非整数保留未知，不推算补值、不累加重复快照、不使用订单头或库存代替。状态须有完整计数；矛盾的“已到未足但待到为0”等组合保留 unknown。
 - 比例：采购 DWD 行关联 plan_sn，再读取同账号、同 SKU、店铺匹配的采购计划备注和 quantity_plan；计划备注在本店 Listing 验证后恰有一个 ItemID 才可作为比例证据。一个计划跨采购明细时按 DWD allocation quantity 分摊权重；不重复计整份计划。任何计划身份歧义、数量缺失或候选缺权重时多 ItemID 不预填，不等分猜测。

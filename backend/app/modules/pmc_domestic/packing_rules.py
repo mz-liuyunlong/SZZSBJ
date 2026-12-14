@@ -60,6 +60,12 @@ def listing_version(row):
     )
 
 
+# 领星 Walmart 在线商品 fulfillment_type：
+# 1 = WFS，0 = WFS Eligible（符合 WFS、未转换），2 = 卖家自发货。
+# Rocky 2026-12-14：WFS 与 WFS Eligible 都可以打包；只有卖家自发货（及未知值）不能打包。
+PACKABLE_FULFILLMENT_TYPES = ("1", "0")
+
+
 def listing_blocked_reasons(row):
     """Candidate projection and final decisions require the same Listing proof."""
     blocked = []
@@ -67,7 +73,7 @@ def listing_blocked_reasons(row):
         return ["ELIGIBLE_LISTING_MISSING"]
     if row.standard_status != "PUBLISHED" or not (row.item_url or "").strip():
         blocked.append("ELIGIBLE_LISTING_MISSING")
-    if row.fulfillment_type != "1":
+    if row.fulfillment_type not in PACKABLE_FULFILLMENT_TYPES:
         blocked.append("WFS_NOT_CONVERTED")
     if not row.gtin or not row.gtin.isdigit() or len(row.gtin) != 14:
         blocked.append("GTIN_INVALID")

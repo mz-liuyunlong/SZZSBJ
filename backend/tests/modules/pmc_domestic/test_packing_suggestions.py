@@ -202,7 +202,7 @@ def test_wfs_guard_revalidates_even_when_listings_are_injected():
     listing = Row(
         store_id="S1",
         item_id=A,
-        fulfillment_type="0",
+        fulfillment_type="2",
         local_sku="SKU",
         standard_status="PUBLISHED",
         item_url="https://www.walmart.com/ip/synthetic",
@@ -253,7 +253,7 @@ def test_candidate_and_final_decision_share_listing_link_rules(monkeypatch, item
         item_id=A,
         standard_status="PUBLISHED",
         item_url=item_url,
-        fulfillment_type="0",
+        fulfillment_type="2",
         gtin="00000000000000",
         msku="M1",
         business_hash="a" * 64,
@@ -312,3 +312,21 @@ def test_candidate_and_final_decision_share_listing_link_rules(monkeypatch, item
     # New fields remain optional for old immutable approval snapshots.
     old = candidate.model_dump(exclude={"split_arrival", "quantity_suggestion"})
     assert Candidate.model_validate(old).quantity_suggestion is None
+
+
+@pytest.mark.parametrize(
+    ("fulfillment_type", "blocked"),
+    [("1", []), ("0", []), ("2", ["WFS_NOT_CONVERTED"]), (None, ["WFS_NOT_CONVERTED"])],
+)
+def test_wfs_and_wfs_eligible_listings_can_be_packed(fulfillment_type, blocked):
+    """Rocky 2026-12-14: WFS (1) and WFS Eligible (0) may be packed; seller (2) may not."""
+    from app.modules.pmc_domestic.packing_rules import listing_blocked_reasons
+
+    row = Row(
+        standard_status="PUBLISHED",
+        item_url="https://www.walmart.com/ip/synthetic",
+        fulfillment_type=fulfillment_type,
+        gtin="00000000000000",
+        msku="M1",
+    )
+    assert listing_blocked_reasons(row) == blocked
