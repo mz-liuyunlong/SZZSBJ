@@ -32,6 +32,7 @@ from typing import Any
 
 from app.integrations.walmart.cloud_contracts import READ_FACTORIES
 from app.integrations.walmart.cloud_executor import RISK_LEVELS, WalmartCloudExecutor
+from app.integrations.walmart.cloud_safety import CloudSafetyGate, security_mode
 from app.integrations.walmart.contract_signing import (
     ContractVerifier,
     FileReplayStore,
@@ -329,6 +330,9 @@ def _restricted_read_policy() -> Callable[[PreparedRequest], None]:
 
 def main_handler(event: object, context: object) -> dict[str, Any]:
     """Tencent SCF handler; no raw error details, bodies, keys or tokens."""
+    mode = security_mode(os.environ)
+    if mode == "halted":
+        return {"success": False, "status": "WALMART_CLOUD_HALTED"}
     if isinstance(event, dict) and event.get("operation") == "health":
         return {"success": True, "status": "SAFE_RUNTIME_AVAILABLE"}
     live_mode = os.environ.get("SZZSBJ_WALMART_LIVE_MODE")
@@ -344,6 +348,9 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
     if policy_mode not in ("legacy", "restricted-read"):
         return {"success": False, "status": "WALMART_GENERIC_POLICY_INVALID"}
     restricted = policy_mode == "restricted-read"
+    protected = mode == "protected-read"
+    if protected and not restricted:
+        return {"success": False, "status": "WALMART_CLOUD_POLICY_REQUIRED"}
     if restricted and (not generic or write_mode):
         return {"success": False, "status": "WALMART_GENERIC_OPERATION_DENIED"}
     try:
@@ -356,7 +363,16 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
                 if not verifier.shared_replay:
                     return {"success": False, "status": "WALMART_SHARED_REPLAY_REQUIRED"}
                 try:
-                    authorize = _restricted_read_policy()
+                    read_policy = _restricted_read_policy()
+                    authorize = read_policy
+                    if protected:
+                        gate = CloudSafetyGate.from_env(os.environ)
+
+                        def protected_authorize(request: PreparedRequest) -> None:
+                            read_policy(request)
+                            gate.admit(event["auth"]["request_id"])
+
+                        authorize = protected_authorize
                 except ContractError as error:
                     return {"success": False, "status": str(error)}
             secrets = TencentSsmResolver(

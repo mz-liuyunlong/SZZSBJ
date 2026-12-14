@@ -1,0 +1,83 @@
+"""Offline denial tests for the independent cloud admission boundary."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+import pytest
+
+from app.integrations.walmart.cloud_safety import (
+    MODE_ENV,
+    CloudSafetyGate,
+    security_mode,
+)
+from app.integrations.walmart.contracts import ContractError
+
+
+class FakeControl:
+    def __init__(self, result: Any) -> None:
+        self.result = result
+        self.calls: list[tuple[Any, ...]] = []
+
+    def eval(self, *args: Any) -> Any:
+        self.calls.append(args)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.mark.parametrize(
+    ("result", "error"),
+    [
+        (0, "WALMART_CLOUD_HALTED"),
+        (2, "WALMART_CLOUD_QUOTA_DENIED"),
+        (-1, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
+        (None, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
+        (True, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
+        (RuntimeError("private diagnostic"), "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
+    ],
+)
+def test_control_denials(result: Any, error: str) -> None:
+    client = FakeControl(result)
+    with pytest.raises(ContractError, match=error):
+        CloudSafetyGate(client).admit("synthetic-request")
+    assert len(client.calls) == 1
+
+
+def test_admission_uses_fixed_global_keys_and_digest() -> None:
+    client = FakeControl(1)
+    CloudSafetyGate(client).admit("synthetic-request")
+    _, count, control, last, audit, digest = client.calls[0]
+    assert count == 3
+    assert control == "{walmart-cloud-safety}:control"
+    assert last == "{walmart-cloud-safety}:last-admission"
+    assert audit == "{walmart-cloud-safety}:audit"
+    assert digest == hashlib.sha256(b"synthetic-request").hexdigest()
+
+
+@pytest.mark.parametrize("request_id", ["", "x" * 129])
+def test_invalid_request_id_denied_without_redis(request_id: str) -> None:
+    client = FakeControl(1)
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
+        CloudSafetyGate(client).admit(request_id)
+    assert not client.calls
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("protected-read", "protected-read"),
+        ("legacy", "legacy"),
+        ("halted", "halted"),
+        ("unknown", "halted"),
+        ("", "halted"),
+    ],
+)
+def test_security_mode(value: str, expected: str) -> None:
+    assert security_mode({MODE_ENV: value}) == expected
+
+
+def test_missing_control_configuration_denied() -> None:
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
+        CloudSafetyGate.from_env({})

@@ -384,3 +384,29 @@ The candidate is not approved for production activation. Before release, verify
 platform policy and approved aggregate quota, actual permissions, shared Redis
 durability and atomicity, current main compatibility and complete tests. No
 production configuration changes or business migration are included.
+
+### Independent cloud admission guard (defensive candidate, not activated)
+
+The candidate protected-read mode adds an independently administered cloud-side
+stop decision, one shared conservative admission interval, and an admission audit
+record before the transport. It accepts only the existing restricted-read policy;
+all writes and legacy protocols are denied. It grants no new operation or network
+route. No valid caller signature can bypass that read policy. A halted mode denies
+all protocols. Legacy compatibility is not protected mode.
+
+The control state and its TLS Redis access must be administered independently of
+the main host. Missing, expired, invalid or unavailable state and audit failures
+deny admission. The fixed global state must not be reset by requests, split by
+identity, or writable from the main host. Audit records describe admissions, not
+provider success, rejected requests, or a complete tamper-proof audit trail.
+An interval limits admissions, not simultaneous in-flight calls or every provider
+HTTP request. Stop decisions do not cancel a call already admitted.
+
+Before activation, verify independent administration, shared-state atomicity,
+durability and restore behavior, audit retention and permissions, credential
+revocation, the absence of accessible legacy executors and token-return paths,
+and the provider's approved access scope. Token Broker changes are deferred;
+its actual absence or isolation remains a release blocker. The independent
+write-approval workflow is not implemented; protected mode therefore denies
+all writes. No production change or live provider test is authorized by this
+candidate.

@@ -16,6 +16,9 @@ from app.integrations.walmart.scf_bridge import _contains_secret_key
 _RESTRICTED_ERROR_CODES = frozenset(
     {
         "WALMART_CANONICAL_JSON_INVALID",
+        "WALMART_CLOUD_CONTROL_UNAVAILABLE",
+        "WALMART_CLOUD_HALTED",
+        "WALMART_CLOUD_QUOTA_DENIED",
         "WALMART_EVENT_INVALID",
         "WALMART_FUNCTION_MISMATCH",
         "WALMART_GENERIC_OPERATION_DENIED",

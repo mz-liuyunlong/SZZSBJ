@@ -1,0 +1,104 @@
+"""Independent deny-only cloud boundary for already approved read operations.
+
+No request can create/reset control state, expand an allowlist or grant a write.
+The cloud owner must independently control the shared state and audit retention.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+from app.integrations.walmart.contracts import ContractError
+
+MODE_ENV = "SZZSBJ_WALMART_CLOUD_SECURITY_MODE"
+REDIS_ENV = "SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL"
+_KEYS = (
+    "{walmart-cloud-safety}:control",
+    "{walmart-cloud-safety}:last-admission",
+    "{walmart-cloud-safety}:audit",
+)
+
+# One global, conservative admission interval across all workers. The control
+# hash is read-only to the runtime identity. No key may be created by admission.
+# A consumed interval is not refunded if audit persistence fails.
+_ADMIT = """
+local control = redis.call('HMGET', KEYS[1], 'enabled', 'min_interval_ms')
+if control[1] == '0' then return 0 end
+local interval = tonumber(control[2])
+if control[1] ~= '1' or not interval or interval % 1 ~= 0
+   or interval < 1 or interval > 86400000 then return -1 end
+for i = 1, 3 do
+    if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
+end
+local last = tonumber(redis.call('GET', KEYS[2]))
+if not last or last < 0 or last % 1 ~= 0 then return -1 end
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+if now < last then return -1 end
+if now - last < interval then return 2 end
+if not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
+if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
+                  'event', 'read_admission', 'request_sha256', ARGV[1]) then return -1 end
+return 1
+"""
+
+
+def security_mode(env: Mapping[str, str]) -> str:
+    """Legacy compatibility is not a protected release or an approval."""
+    mode = env.get(MODE_ENV, "legacy")
+    if mode not in ("legacy", "halted", "protected-read"):
+        return "halted"
+    return mode
+
+
+class CloudSafetyGate:
+    def __init__(self, redis_client: Any) -> None:
+        self._redis = redis_client
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> CloudSafetyGate:
+        try:
+            url = env[REDIS_ENV]
+            parts = urlsplit(url)
+            if (
+                parts.scheme != "rediss"
+                or not parts.hostname
+                or parts.port == 0
+                or parts.query
+                or parts.fragment
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+            ):
+                raise ValueError
+            import redis
+
+            client = redis.Redis.from_url(
+                url,
+                ssl_cert_reqs="required",
+                ssl_check_hostname=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
+        except Exception:
+            raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
+        return cls(client)
+
+    def admit(self, request_id: str) -> None:
+        # Called only after signature verification and the existing read policy.
+        try:
+            if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
+                raise ValueError
+            digest = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+            result = self._redis.eval(_ADMIT, len(_KEYS), *_KEYS, digest)
+        except Exception:
+            raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
+        if type(result) is int:
+            if result == 1:
+                return
+            if result == 0:
+                raise ContractError("WALMART_CLOUD_HALTED")
+            if result == 2:
+                raise ContractError("WALMART_CLOUD_QUOTA_DENIED")
+        raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE")
