@@ -45,3 +45,32 @@ def test_same_job_lock_and_private_directory(tmp_path):
     with pytest.raises(PaginationRejected, match="WALMART_SCAN_DIRECTORY_UNSAFE"):
         with journal.scan("job", "c" * 64):
             pytest.fail("unsafe directory")
+
+
+def test_same_store_session_blocks_different_run_ids(tmp_path):
+    tmp_path.chmod(0o700)
+    journal = FileScanJournal(tmp_path)
+    with journal.scan("first", "a" * 64, session_scope="b" * 64):
+        with pytest.raises(PaginationRejected, match="WALMART_SCAN_BUSY"):
+            with journal.scan("second", "c" * 64, session_scope="b" * 64):
+                pytest.fail("second run entered the same provider session")
+        with journal.scan("other", "c" * 64, session_scope="d" * 64):
+            pass
+    with journal.scan("second", "c" * 64, session_scope="b" * 64):
+        pass
+
+
+def test_shared_journal_missing_state_never_falls_back():
+    from app.integrations.walmart.scan_recovery import RedisScanJournal
+
+    class Missing:
+        def eval(self, *_):
+            return -1
+
+    journal = RedisScanJournal(Missing())
+    with pytest.raises(PaginationRejected, match="WALMART_SCAN_JOURNAL_UNAVAILABLE"):
+        with journal.scan("job", "a" * 64, session_scope="b" * 64):
+            pytest.fail("missing state admitted")
+    assert RedisScanJournal.from_env({}) is None
+    with pytest.raises(PaginationRejected, match="WALMART_SCAN_JOURNAL_UNAVAILABLE"):
+        RedisScanJournal.from_env({"SZZSBJ_WALMART_SCAN_REDIS_URL": "redis://example.invalid"})

@@ -30,7 +30,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.integrations.walmart.cloud_contracts import READ_FACTORIES, builtin_for
+from app.integrations.walmart.cloud_contracts import (
+    ALL_WRITE_KEYS,
+    LEGACY_WRITE_KEYS,
+    READ_FACTORIES,
+    WRITE_FAMILIES,
+    builtin_for,
+)
 from app.integrations.walmart.cloud_executor import RISK_LEVELS, WalmartCloudExecutor
 from app.integrations.walmart.cloud_safety import CloudSafetyGate, security_mode
 from app.integrations.walmart.contract_signing import (
@@ -54,14 +60,8 @@ from app.integrations.walmart.generic_protocol import VERSION as GENERIC_VERSION
 from app.integrations.walmart.generic_protocol import prepare_generic
 from app.integrations.walmart.generic_transport import WalmartGenericTransport
 from app.integrations.walmart.https_transport import WalmartHttpsTransport
-from app.integrations.walmart.operations_catalog import (
-    PROTECTED_WRITE_KEYS,
-    protected_write_registry,
-)
-from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS, sem_write_registry
 from app.integrations.walmart.tencent_api import TemporaryTencentIdentity, TencentApiClient
 from app.integrations.walmart.tencent_ssm import TencentSsmResolver
-from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS, wfs_write_registry
 
 MAX_CONTRACT_BYTES = 2 * 1024 * 1024
 _STORE_PATTERN = re.compile(r"^(?:HK|CN)[0-9]{4}$")
@@ -231,9 +231,7 @@ def _load_registry(
     protected_only: bool = False,
 ) -> ContractRegistry:
     # Snapshot-only OpenAPI loading; arbitrary URLs and remote $ref are forbidden.
-    all_write_keys = WFS_WRITE_KEYS | SEM_WRITE_KEYS
-    if protected_only:
-        all_write_keys |= PROTECTED_WRITE_KEYS
+    all_write_keys = ALL_WRITE_KEYS if protected_only else LEGACY_WRITE_KEYS
     if approved_write_keys - all_write_keys or approved_keys & all_write_keys:
         raise ValueError("WALMART_WRITE_NOT_AUTHORIZED")
     source = os.environ.get("SZZSBJ_WALMART_CONTRACT_FILE", "")
@@ -246,22 +244,10 @@ def _load_registry(
             combined.extend(factory(approved_keys=approved_keys & keys)._operations.values())
         if approved_keys - known_keys:
             raise ValueError("WALMART_APPROVED_OPERATION_UNKNOWN")
-        combined.extend(
-            wfs_write_registry(
-                approved_keys=approved_write_keys & WFS_WRITE_KEYS
-            )._operations.values()
-        )
-        combined.extend(
-            sem_write_registry(
-                approved_keys=approved_write_keys & SEM_WRITE_KEYS
-            )._operations.values()
-        )
-        if protected_only:
-            combined.extend(
-                protected_write_registry(
-                    approved_keys=approved_write_keys & PROTECTED_WRITE_KEYS
-                )._operations.values()
-            )
+        for factory, _family, keys, _permission in WRITE_FAMILIES:
+            if not protected_only and not keys <= LEGACY_WRITE_KEYS:
+                continue
+            combined.extend(factory(approved_keys=approved_write_keys & keys)._operations.values())
         return ContractRegistry(tuple(combined))
     if approved_write_keys:
         # Writes are only reviewed as built-in contracts; a snapshot cannot enable them.

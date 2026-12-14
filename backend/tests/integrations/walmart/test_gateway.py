@@ -1164,3 +1164,30 @@ def test_durable_read_restart_starts_fresh_and_never_publishes_partial(world, tm
             **{**kwargs, "params": {"shipmentId": "SHP2"}},
         )
     assert len(transport.calls) == 4
+
+
+def test_protected_open_ledger_typed_exception_stays_unknown(world, monkeypatch):
+    from app.integrations.walmart.contracts import ContractError
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+
+    def failure(*args, **kwargs):
+        raise ContractError("WALMART_CONTRACT_MISMATCH")
+
+    monkeypatch.setattr(gateway._client, "call", failure)
+    with pytest.raises(GatewayError, match="WALMART_CONTRACT_MISMATCH"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*", stores={STORE}),
+            params={"reportType": "ITEM", "reportVersion": "v1"},
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key="report:typed:1",
+        )
+    assert gateway.ledger.status("report:typed:1") == "unknown"
+    assert records[-1].outcome == "unknown"
+    assert not transport.calls

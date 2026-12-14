@@ -17,6 +17,24 @@ from pathlib import Path
 from typing import Any
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult
+from app.integrations.walmart.cloud_contracts import (
+    ALL_WRITE_KEYS as ALL_WRITE_KEYS,
+)
+from app.integrations.walmart.cloud_contracts import (
+    READ_FAMILIES as _READ_FAMILIES,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WFS_CANCEL_PERMISSION as WFS_CANCEL_PERMISSION,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WFS_WRITE_PERMISSION as WFS_WRITE_PERMISSION,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WRITE_FAMILIES as _WRITE_FAMILIES,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WRITE_PERMISSIONS as _WRITE_PERMISSIONS,
+)
 from app.integrations.walmart.collector import CollectorConfig, WalmartReadCollector
 from app.integrations.walmart.contracts import (
     ContractRegistry,
@@ -24,77 +42,18 @@ from app.integrations.walmart.contracts import (
     PreparedRequest,
     with_authorization,
 )
-from app.integrations.walmart.feeds_catalog import feed_monitor_registry
-from app.integrations.walmart.growth_catalog import growth_read_registry
-from app.integrations.walmart.insights_catalog import insights_read_registry
-from app.integrations.walmart.marketplace_catalog import marketplace_read_registry
-from app.integrations.walmart.misc_catalog import misc_read_registry
-from app.integrations.walmart.operations_catalog import (
-    PROTECTED_WRITE_KEYS,
-    operations_read_registry,
-    protected_write_registry,
-)
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS as PROTECTED_WRITE_KEYS
 from app.integrations.walmart.pagination import PageContract, collect_read_pages
-from app.integrations.walmart.payment_catalog import payment_read_registry
-from app.integrations.walmart.recon_catalog import recon_read_registry
-from app.integrations.walmart.reports_catalog import reports_registry
-from app.integrations.walmart.returns_catalog import returns_read_registry
-from app.integrations.walmart.sem_catalog import (
-    SEM_WRITE_KEYS,
-    SEM_WRITE_PERMISSION,
-    sem_read_registry,
-    sem_write_registry,
-)
+from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS as SEM_WRITE_KEYS
+from app.integrations.walmart.sem_catalog import SEM_WRITE_PERMISSION as SEM_WRITE_PERMISSION
 from app.integrations.walmart.source_catalog_data import load_source_catalog
-from app.integrations.walmart.wfs_catalog import wfs_registry
-from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS, wfs_write_registry
+from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS as WFS_WRITE_KEYS
 
 MAX_CONTRACT_BYTES = 2 * 1024 * 1024
 
 
 class WalmartIntegrationError(ValueError):
     """Stable failure codes only; never include contract contents or secrets."""
-
-
-# Catalog family -> business permission for its read operations (protocol v3).
-_READ_FAMILIES: tuple[tuple[Any, str], ...] = (
-    (wfs_registry, "wfs"),
-    (feed_monitor_registry, "feeds"),
-    (marketplace_read_registry, "marketplace"),
-    (returns_read_registry, "returns"),
-    (operations_read_registry, "operations"),
-    # Review Accelerator item list: the one reviewed read-semantic POST (empty body).
-    (growth_read_registry, "growth"),
-    # Settlement (recon) report dates + JSON pages for payout reconciliation (GET only).
-    (recon_read_registry, "recon"),
-    # 2026-11-24 second batch (owner: open everything probed OK):
-    (reports_registry, "reports"),  # on-request report create (read-semantic POST) + ZIP
-    (payment_read_registry, "payment"),
-    (insights_read_registry, "insights"),
-    (sem_read_registry, "sem"),
-    (misc_read_registry, "misc"),
-)
-WFS_WRITE_PERMISSION = "action:walmart:wfs:shipments:write"
-WFS_CANCEL_PERMISSION = "action:walmart:wfs:shipments:cancel"
-_WRITE_PERMISSIONS = {
-    "wfs_inbound_shipment_cancel": WFS_CANCEL_PERMISSION,
-    "inventory_update_single": "action:walmart:inventory:write",
-    "price_update_single": "action:walmart:price:write",
-    "item_retire": "action:walmart:items:retire",
-    "webhook_subscription_status_update": "action:walmart:webhooks:status:write",
-}
-# Every reviewed write contract: WFS inbound (2026-11) + SEM campaigns (2026-11-24).
-ALL_WRITE_KEYS: frozenset[str] = WFS_WRITE_KEYS | SEM_WRITE_KEYS | PROTECTED_WRITE_KEYS
-_WRITE_FAMILIES: tuple[tuple[Any, str, frozenset[str], str], ...] = (
-    (wfs_write_registry, "wfs", WFS_WRITE_KEYS, WFS_WRITE_PERMISSION),
-    (sem_write_registry, "sem", SEM_WRITE_KEYS, SEM_WRITE_PERMISSION),
-    (
-        protected_write_registry,
-        "operations",
-        PROTECTED_WRITE_KEYS,
-        "action:walmart:operations:write",
-    ),
-)
 
 
 @lru_cache(maxsize=1)
@@ -106,6 +65,8 @@ def reviewed_registry() -> ContractRegistry:
     ``permission`` plus store scope), not by per-operation environment allowlists. The
     historical capability catalog stays discovery-only and never becomes an operation.
     """
+    if PROTECTED_WRITE_KEYS - _WRITE_PERMISSIONS.keys():
+        raise WalmartIntegrationError("WALMART_WRITE_PERMISSION_REQUIRED")
     operations: dict[str, Operation] = {}
     for factory, family in _READ_FAMILIES:
         keys = frozenset(factory().keys())

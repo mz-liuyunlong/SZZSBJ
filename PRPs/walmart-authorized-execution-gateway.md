@@ -127,3 +127,16 @@ and optional metadata-only read-scan recovery. One-use inventory cursors must no
 replayed; safe restart reads from the beginning. No production environment changes,
 new access grants, or business migrations. Real sandbox/owner acceptance remains
 required. Remaining unmatched contracts and immutable-snapshot resume are not complete.
+
+
+### Final public-foundation candidate: remaining five tasks
+
+Add explicit manual owner-side exact-event publication and main-side private receipt
+handoff, opt-in shared durable scan session exclusion with supervisor CAS recovery,
+shared catalog-family definitions and registry parity tests, conservative protected
+ledger handling, and consolidated current handover instructions. No new business
+endpoints, migration, service, production route or configuration is provisioned.
+No automatic approval, cursor replay or lock expiry is allowed. Owner-side transfer,
+real cloud IAM/ACL/Redis durability, legacy executor and Broker isolation, platform
+authorization and environment acceptance remain release gates. Immutable snapshot
+resume and downstream atomic publication remain business/provider-specific.

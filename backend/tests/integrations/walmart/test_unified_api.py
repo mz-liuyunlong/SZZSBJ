@@ -228,3 +228,39 @@ def test_coverage_distinguishes_candidate_aliases_and_excluded_token():
         + len(report["historical_excluded_from_public_v3"])
     ) == report["historical_path_total"]
     assert not report["live_validated"]
+
+
+def test_catalog_parity_across_server_and_cloud_modes(monkeypatch):
+    from app.integrations.walmart import scf_runtime
+    from app.integrations.walmart.cloud_contracts import (
+        ALL_WRITE_KEYS,
+        LEGACY_WRITE_KEYS,
+        builtin_non_get_registry,
+        pinned_shape,
+    )
+    from app.integrations.walmart.contract_signing import risk_for
+    from app.integrations.walmart.contracts import contract_dict
+    from app.integrations.walmart.unified_api import reviewed_registry
+
+    monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
+    registry = reviewed_registry()
+    reads = frozenset(key for key in registry.keys() if not registry.get(key).is_write)
+    cloud = scf_runtime._load_registry(reads, ALL_WRITE_KEYS, protected_only=True)
+    legacy = scf_runtime._load_registry(reads, LEGACY_WRITE_KEYS)
+    closed = load_unified_registry()
+    nonget = builtin_non_get_registry()
+    assert set(cloud.keys()) == set(registry.keys()) == set(closed.keys())
+    assert set(legacy.keys()) == reads | LEGACY_WRITE_KEYS
+    assert set(nonget.keys()) == {
+        key for key in registry.keys() if registry.get(key).method != "GET"
+    }
+    assert all(not closed.get(key).enabled for key in closed.keys())
+    for key in registry.keys():
+        op = registry.get(key)
+        assert op.permission and op.family and op.risk == risk_for(op.method, key)
+        assert cloud.get(key).enabled
+        assert pinned_shape(contract_dict(op)) == pinned_shape(contract_dict(cloud.get(key)))
+        if op.method != "GET":
+            assert pinned_shape(contract_dict(op)) == pinned_shape(contract_dict(nonget.get(key)))
+    with pytest.raises(ValueError, match="WALMART_WRITE_NOT_AUTHORIZED"):
+        scf_runtime._load_registry(reads, ALL_WRITE_KEYS)
