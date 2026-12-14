@@ -28,14 +28,13 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
 
-from sqlalchemy import Date, and_, case, cast, func, or_, select, tuple_
+from sqlalchemy import Date, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
-from app.modules.data_pages.models import ListingManagementCurrentMart
+from app.modules.data_pages.listing_info import like_pattern, listing_info, owner_keys
 from app.modules.data_pages.store_names import store_names
 from app.modules.fx_rates.reader import load_usd_cny_rates, month_key
 from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
-from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine
 
 Granularity = Literal["day", "week", "month", "year"]
@@ -286,39 +285,6 @@ class CampaignPage:
     fx_missing_months: list[str]
 
 
-def _like(value: str) -> str:
-    """包含匹配；用户输入里的 % _ \\ 当普通字符（#381 审核 P3-2）。"""
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-def _owner_keys(pattern: str) -> Any:
-    """负责人包含 pattern 的 (店铺, 商品 ID)：产品管理负责人或 Listing 负责人。
-
-    口径同 Listing 管理页面。
-    """
-    listing = ListingManagementCurrentMart
-    product = LingxingSkuProductInfoCurrent
-    like = _like(pattern)
-    return (
-        select(listing.store_id, listing.item_id)
-        .outerjoin(
-            product,
-            and_(
-                product.source_account_ref == listing.source_account_ref,
-                product.lingxing_sku_code == listing.local_sku,
-            ),
-        )
-        .where(
-            listing.source_account_ref == SOURCE_REF,
-            or_(
-                product.owner_name.ilike(like, escape="\\"),
-                listing.owner_ref.ilike(like, escape="\\"),
-            ),
-        )
-    )
-
-
 def campaign_rows(
     session: Session,
     *,
@@ -348,7 +314,10 @@ def campaign_rows(
     if campaign:
         value = campaign.strip()
         conditions.append(
-            or_(perf.campaign_id == value, perf.campaign_name.ilike(_like(value), escape="\\"))
+            or_(
+                perf.campaign_id == value,
+                perf.campaign_name.ilike(like_pattern(value), escape="\\"),
+            )
         )
     if sku_or_item:
         value = sku_or_item.strip()
@@ -356,7 +325,7 @@ def campaign_rows(
             or_(perf.item_id == value, func.lower(func.btrim(perf.sku)) == value.lower())
         )
     if owner:
-        conditions.append(tuple_(perf.store_id, perf.item_id).in_(_owner_keys(owner.strip())))
+        conditions.append(tuple_(perf.store_id, perf.item_id).in_(owner_keys(owner.strip())))
     grouped = session.execute(
         select(
             period,
@@ -413,74 +382,6 @@ def campaign_page(
     )
 
 
-def _product_owners(session: Session, local_skus: list[str]) -> dict[str, str]:
-    """产品管理（领星产品资料）里本地 SKU 的负责人。"""
-    if not local_skus:
-        return {}
-    product = LingxingSkuProductInfoCurrent
-    rows = session.execute(
-        select(
-            product.lingxing_sku_code,
-            func.max(func.nullif(func.btrim(product.owner_name), "")),
-        )
-        .where(
-            product.source_account_ref == SOURCE_REF,
-            product.lingxing_sku_code.in_(local_skus),
-        )
-        .group_by(product.lingxing_sku_code)
-    ).all()
-    return {sku: name for sku, name in rows if sku and name}
-
-
-@dataclass(frozen=True, slots=True)
-class _ListingInfo:
-    msku: str | None
-    local_sku: str | None
-    product_name: str | None
-    owner: str | None
-
-
-def _listing_info(
-    session: Session, keys: set[tuple[str, str]]
-) -> dict[tuple[str, str], _ListingInfo]:
-    """按（店铺, 商品 ID）取 Listing 管理当前数据（这张表同账号同店同商品 ID 只有一行）：
-    MSKU、本地 SKU、品名（Listing 的本地品名）、负责人（产品管理负责人，没有再用 Listing 负责人，
-    同 Listing 管理页面）。"""
-    if not keys:
-        return {}
-    listing = ListingManagementCurrentMart
-    chosen: dict[tuple[str, str], Any] = {
-        (row.store_id, row.item_id): row
-        for row in session.execute(
-            select(
-                listing.store_id,
-                listing.item_id,
-                listing.msku,
-                listing.local_sku,
-                listing.local_name,
-                listing.owner_ref,
-            ).where(
-                listing.source_account_ref == SOURCE_REF,
-                tuple_(listing.store_id, listing.item_id).in_(sorted(keys)),
-            )
-        ).all()
-    }
-    owners = _product_owners(
-        session, sorted({(r.local_sku or "").strip() for r in chosen.values()} - {""})
-    )
-    result: dict[tuple[str, str], _ListingInfo] = {}
-    for key, row in chosen.items():
-        local = (row.local_sku or "").strip() or None
-        owner = owners.get(local or "") or ((row.owner_ref or "").strip() or None)
-        result[key] = _ListingInfo(
-            msku=(row.msku or "").strip() or None,
-            local_sku=local,
-            product_name=(row.local_name or "").strip() or None,
-            owner=owner,
-        )
-    return result
-
-
 def attach_details(session: Session, rows: list[CampaignItemRow]) -> None:
     """补店铺名（只从店铺维表）和 Listing 信息。
 
@@ -490,7 +391,7 @@ def attach_details(session: Session, rows: list[CampaignItemRow]) -> None:
     if not rows:
         return
     keys = {(r.store_id, r.item_id) for r in rows}
-    infos = _listing_info(session, keys)
+    infos = listing_info(session, keys)
     names = store_names(session, {r.store_id for r in rows})
     for row in rows:
         row.store_name = names.get(row.store_id)

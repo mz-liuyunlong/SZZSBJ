@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
+from app.modules.data_pages import listing_info as listing_info_module
 from app.modules.data_pages.models import LingxingStoreDimension, ListingManagementCurrentMart
 from app.modules.data_pages.store_names import store_names
 from app.modules.fx_rates.models import LingxingFxRate
@@ -328,11 +329,24 @@ def test_rows_take_listing_fields_by_store_and_item_id(
         None,
     )
     monkeypatch.setattr(
-        service,
-        "_product_owners",
-        lambda _session, skus: {"LOC-SYN-1": "info-owner"} if "LOC-SYN-1" in skus else {},
+        listing_info_module,
+        "product_owners",
+        lambda _session, skus, **_kw: (
+            {"LOC-SYN-1": "info-owner"} if "LOC-SYN-1" in set(skus) else {}
+        ),
     )
     assert page(session, page=2, page_size=2).rows[0].owner == "info-owner"
+
+
+def test_listing_lookup_in_batches_gives_the_same_rows(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """导出 5 万行时（店铺, 商品 ID）分批查（#444 审核 P2）：批大小 1 和默认结果一样。"""
+    seed_campaigns(session)
+    whole = [(r.item_id, r.matched, r.local_sku) for r in page(session, page_size=50).rows]
+    monkeypatch.setattr(listing_info_module, "BATCH_SIZE", 1)
+    batched = [(r.item_id, r.matched, r.local_sku) for r in page(session, page_size=50).rows]
+    assert batched == whole and any(m for _, m, _ in whole)
 
 
 def test_campaign_filters(session: Session) -> None:
