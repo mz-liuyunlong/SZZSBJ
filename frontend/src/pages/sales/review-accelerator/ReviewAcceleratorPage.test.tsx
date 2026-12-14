@@ -87,6 +87,18 @@ describe("ReviewAcceleratorPage", () => {
   });
 });
 
+describe("ReviewAcceleratorPage summary failure", () => {
+  it("warns when the summary fails instead of silently showing dashes", async () => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.startsWith("/api/sales/review-accelerator/items")) return { data: { page: 1, page_size: 50, total: 1, rows: [row()] } };
+      if (url.startsWith("/api/sales/review-accelerator/options")) return { data: OPTIONS };
+      throw new Error("boom");
+    }) as never);
+    show();
+    expect(await screen.findByText(/统计加载失败/)).toBeTruthy();
+  });
+});
+
 describe("raQuery", () => {
   it("repeats store_id, drops empty searches and paging when asked", () => {
     const params = new URLSearchParams(raQuery({ start: "2026-11-01", end: "2026-11-30", storeIds: ["1", "2"], owner: " ", skuOrItem: " A ", page: 2, pageSize: 50 }).slice(1));

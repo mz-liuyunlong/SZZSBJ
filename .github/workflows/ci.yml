@@ -747,7 +747,7 @@ jobs:
         run: |
           uv sync --frozen
           uv run alembic upgrade head
-          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
+          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/modules/review_accelerator tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
       - name: PostgreSQL tests in this job must execute, never skip for a missing test database
         working-directory: backend
         run: |

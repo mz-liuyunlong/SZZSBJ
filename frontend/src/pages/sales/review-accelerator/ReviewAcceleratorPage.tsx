@@ -140,6 +140,7 @@ function ReviewAcceleratorPage({ page, permissions }: { page: NavigationPage; pe
           </div>
         </Card>
 
+        {showStats && summary.error && <Alert type="warning" showIcon message={`统计加载失败：${raErrorText(summary.error)}`} />}
         {showStats && (
           <section className="review-acc__summary" aria-label="评价加速器统计">
             {cards.map((c) => (

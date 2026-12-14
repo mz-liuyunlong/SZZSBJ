@@ -12,8 +12,8 @@
   按账单行日期落月；扣费为负数，页面显示成正数（= −合计）。
 
 统计卡（都按当前筛选）：
-- 报名商品数：区间内最近一个快照日、状态为报名中（ENROLLED）的商品数；
-- 本周新增评论：区间内最近一个快照日的新增评论合计；
+- 报名商品数：每家店区间内各自最新一个快照日、状态为报名中（ENROLLED）的商品数；
+- 本周新增评论：每家店区间内各自最新一个快照日的新增评论合计；
 - 本月新增评论：结束日所在自然月里的快照，同店同 ISO 周只认最新一份（同结算利润口径），
   新增评论相加；
 - 本月评价加速器费用：结束日所在自然月。
@@ -289,7 +289,8 @@ def _price_history(
             obs.strike_price_amount,
         )
         .where(tuple_(obs.store_id, obs.item_id).in_(pairs), obs.captured_at <= cutoff)
-        .order_by(obs.store_id, obs.item_id, obs.captured_at)
+        # 同一商品同一时刻多条时按 id 定序，挑价时后者覆盖，两次计算结果一样
+        .order_by(obs.store_id, obs.item_id, obs.captured_at, obs.id)
     ).all():
         history[(store, item)].append((at, sale if sale is not None else strike))
     return history
@@ -364,24 +365,33 @@ def summary(session: Session, filters: Filters) -> Summary:
     snap = ReviewAcceleratorSnapshot
     conditions = _conditions(filters)
     latest = session.scalar(select(func.max(snap.snapshot_date)).where(*conditions))
-    enrolled = week = 0
-    if latest is not None:
-        enrolled = int(
-            session.scalar(
-                select(func.count(func.distinct(tuple_(snap.store_id, snap.item_id)))).where(
-                    *conditions, snap.snapshot_date == latest, snap.status == ENROLLED
-                )
-            )
-            or 0
+    # 报名商品数、本周新增评论：每家店取它自己区间内最新一个快照日（各店拉取日可能不同一天），
+    # 再在这些（店, 日）上数，和本月卡「同店同周取最新」一个思路
+    per_store = (
+        select(snap.store_id, func.max(snap.snapshot_date).label("day"))
+        .where(*conditions)
+        .group_by(snap.store_id)
+        .subquery()
+    )
+    on_latest = and_(snap.store_id == per_store.c.store_id, snap.snapshot_date == per_store.c.day)
+    enrolled = int(
+        session.scalar(
+            select(func.count(func.distinct(tuple_(snap.store_id, snap.item_id))))
+            .select_from(snap)
+            .join(per_store, on_latest)
+            .where(*conditions, snap.status == ENROLLED)
         )
-        week = int(
-            session.scalar(
-                select(func.coalesce(func.sum(snap.reviews_collected), 0)).where(
-                    *conditions, snap.snapshot_date == latest
-                )
-            )
-            or 0
+        or 0
+    )
+    week = int(
+        session.scalar(
+            select(func.coalesce(func.sum(snap.reviews_collected), 0))
+            .select_from(snap)
+            .join(per_store, on_latest)
+            .where(*conditions)
         )
+        or 0
+    )
     month_start = filters.end.replace(day=1)
     next_month = (month_start + timedelta(days=32)).replace(day=1)
     month_end = next_month - timedelta(days=1)

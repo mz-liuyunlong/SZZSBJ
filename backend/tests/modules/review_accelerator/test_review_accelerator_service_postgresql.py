@@ -181,6 +181,10 @@ def test_summary_cards(session: Session) -> None:
     assert card.month_fee_usd == Decimal("10.00")
     everyone = service.summary(session, filters())
     assert everyone.month_fee_usd == Decimal("17.00")
+    # 两店快照日不同（A 最新 1-14、B 最新 1-13）：各店取自己最新一天，B 不被漏掉
+    assert everyone.latest_snapshot_date == date(2031, 1, 14)
+    assert everyone.enrolled_items == 2  # A 的 91 + B 的 93
+    assert everyone.week_new_reviews == 6 + 0 + 4
 
 
 def test_options_list_stores_and_statuses(session: Session) -> None:
