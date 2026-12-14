@@ -81,7 +81,19 @@ _REPLAY_CACHE: dict[str, ReplayStore] = {}
 def _replay_store_from_env() -> ReplayStore:
     directory = os.environ.get(REPLAY_DIR_ENV, "").strip()
     redis_url = os.environ.get(REPLAY_REDIS_ENV, "").strip()
-    cache_key = f"dir={directory}|redis={bool(redis_url)}"
+    if os.environ.get(GENERIC_POLICY_ENV, "legacy").strip() == "restricted-read":
+        # Reject conflicting configuration instead of silently selecting a backend.
+        if directory and redis_url:
+            raise ContractError("WALMART_REPLAY_CONFIGURATION_INVALID")
+        # Keep restricted-mode cache separate from legacy clients. Never include
+        # Redis credentials in cache keys or error messages.
+        fingerprint = hashlib.sha256(json.dumps([directory, redis_url]).encode("utf-8")).hexdigest()
+        cache_key = f"restricted:{fingerprint}"
+        # An in-process backend change must not silently reset the replay window.
+        if any(key.startswith("restricted:") and key != cache_key for key in _REPLAY_CACHE):
+            raise ContractError("WALMART_REPLAY_CONFIGURATION_CHANGED")
+    else:
+        cache_key = f"dir={directory}|redis={bool(redis_url)}"
     store = _REPLAY_CACHE.get(cache_key)
     if store is not None:
         return store
