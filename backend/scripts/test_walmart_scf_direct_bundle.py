@@ -6,6 +6,7 @@ No credentials, cloud accounts, network requests or production writes are used.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import pathlib
 import stat
@@ -192,6 +193,7 @@ def verify_archive(bundle: zipfile.ZipFile) -> None:
         if (
             name.is_absolute()
             or ".." in name.parts
+            or name.as_posix() != info.filename
             or "\\" in info.filename
             or stat.S_ISLNK(info.external_attr >> 16)
         ):
@@ -209,12 +211,12 @@ def verify_archive(bundle: zipfile.ZipFile) -> None:
             raise SystemExit("SCF_UNEXPECTED_SENSITIVE_FILE")
     source = pathlib.Path(__file__).resolve().parents[1] / "app/integrations/walmart"
     prefix = "app/integrations/walmart/"
-    expected = {
+    initializers = {
         "app/__init__.py",
         "app/integrations/__init__.py",
         prefix + "__init__.py",
-        *(prefix + name for name in MODULES),
     }
+    expected = initializers | {prefix + name for name in MODULES}
     if {name for name in names if name.startswith("app/")} != expected:
         raise SystemExit("SCF_BUNDLE_SCOPE_INVALID")
     hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in MODULES}
@@ -224,12 +226,50 @@ def verify_archive(bundle: zipfile.ZipFile) -> None:
         if actual != manifest or bundle.read("index.py") != ENTRYPOINT.encode():
             raise SystemExit("SCF_BUNDLE_MANIFEST_INVALID")
         if any(
+            bundle.read(name) != b'"""Dedicated SCF deployment package."""\n'
+            for name in initializers
+        ):
+            raise SystemExit("SCF_BUNDLE_INITIALIZER_INVALID")
+        if any(
             hashlib.sha256(bundle.read(prefix + name)).hexdigest() != digest
             for name, digest in hashes.items()
         ):
             raise SystemExit("SCF_BUNDLE_SOURCE_MISMATCH")
     except (KeyError, ValueError, UnicodeError):
         raise SystemExit("SCF_BUNDLE_MANIFEST_INVALID") from None
+
+
+def verify_rejection_cases(bundle: zipfile.ZipFile) -> None:
+    """Synthetic tampering tests; no untrusted content is imported or executed."""
+    members = {
+        name: bundle.read(name)
+        for name in bundle.namelist()
+        if name.startswith("app/") or name in {"index.py", "SCF_BUILD_MANIFEST.json"}
+    }
+    cases = (
+        ("app/__init__.py", b"# unexpected initializer", "SCF_BUNDLE_INITIALIZER_INVALID"),
+        ("app/integrations/walmart/__init__.py", b"# changed", "SCF_BUNDLE_INITIALIZER_INVALID"),
+        (
+            "app/integrations/walmart/scf_runtime.py",
+            b"# changed runtime",
+            "SCF_BUNDLE_SOURCE_MISMATCH",
+        ),
+        ("app//unexpected.py", b"# invalid path", "SCF_ZIP_UNSAFE"),
+        ("secrets/.env.test", b"synthetic", "SCF_UNEXPECTED_SENSITIVE_FILE"),
+    )
+    for name, content, expected in cases:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as altered:
+            for member, raw in (members | {name: content}).items():
+                altered.writestr(member, raw)
+        with zipfile.ZipFile(buffer) as altered:
+            try:
+                verify_archive(altered)
+            except SystemExit as error:
+                if str(error) != expected:
+                    raise SystemExit("SCF_NEGATIVE_TEST_WRONG_FAILURE") from None
+            else:
+                raise SystemExit("SCF_NEGATIVE_TEST_UNEXPECTED_ACCEPT")
 
 
 def main() -> None:
@@ -244,6 +284,7 @@ def main() -> None:
         work = pathlib.Path(temp)
         with zipfile.ZipFile(archive) as bundle:
             verify_archive(bundle)
+            verify_rejection_cases(bundle)
             bundle.extractall(work)
         print("SCF_ZIP_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
         # Isolated mode prevents an accidentally installed backend app from hiding
