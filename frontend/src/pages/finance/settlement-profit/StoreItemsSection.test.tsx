@@ -133,4 +133,36 @@ describe("结算利润 SP-2 审核与待指定", () => {
     expect(spErrorText(new BackendRequestError(409, "SAME_REVIEWER"))).toBe("同一人不能既初审又终审");
     expect(spErrorText(new BackendRequestError(409, "MONTH_CLOSED"))).toBe("该月已结账，先解锁");
   });
+
+  it("一次选 20 行点「初审通过」：先弹确认写明行数，取消不发请求，确认后才带二次确认提交", async () => {
+    const many = Array.from({ length: 20 }, (_, i) => item({ id: `m-${i}`, line_key: `m${i}` }));
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) =>
+      (init?.method !== "POST" && url.includes("/store-items") ? { data: { items: many, total: 20 } } : answer(url, init))) as never);
+    show({ canReview1: true });
+    await waitFor(() => expect(screen.getAllByText("WFS 费用返还").length).toBe(20));
+    fireEvent.click(screen.getAllByRole("checkbox")[0]);
+    fireEvent.click(screen.getByRole("button", { name: "初审通过" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/一次初审通过 20 行/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^取\s*消$/ }));
+    // 弹窗关闭动画期间 antd 会保留旧内容，所以这里只验证「取消没有发请求」，不验证文字消失
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts().length).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "初审通过" }));
+    fireEvent.click(await screen.findByRole("button", { name: /确认提交/ }));
+    await waitFor(() => expect(posts().length).toBe(1));
+    const body = JSON.parse((posts()[0][1] as { body: string }).body);
+    expect(body.ids.length).toBe(20);
+    expect(body.confirm_token).toBe("CONFIRM_BATCH_REVIEW");
+  });
+
+  it("不到 20 行不弹确认，也不带二次确认", async () => {
+    show({ canReview1: true });
+    await screen.findByText("WFS 费用返还");
+    fireEvent.click(screen.getAllByRole("checkbox").at(-1)!);
+    fireEvent.click(screen.getByRole("button", { name: "初审通过" }));
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(JSON.parse((posts()[0][1] as { body: string }).body).confirm_token).toBeNull();
+  });
 });

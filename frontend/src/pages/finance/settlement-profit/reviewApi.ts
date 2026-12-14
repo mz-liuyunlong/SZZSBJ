@@ -48,10 +48,11 @@ export function useAdjustments(filter: { bill_month: string; store_id?: string }
 }
 
 export const BATCH_CONFIRM_THRESHOLD = 20;
-export const reviewRows = async (target: ReviewTarget, ids: string[], stage: Stage, decision: Decision, comment?: string) =>
+/** 批量审核。≥ 20 行必须先在页面上让用户确认，确认过才传 confirmed = true 带上二次确认 token（后端没有 token 就拒绝） */
+export const reviewRows = async (target: ReviewTarget, ids: string[], stage: Stage, decision: Decision, comment?: string, confirmed = false) =>
   (await backendRequest<ApiReviewResult>(`${BASE}/${target}/review`, {
     method: "POST",
-    body: JSON.stringify({ ids, stage, decision, comment: comment || null, confirm_token: ids.length >= BATCH_CONFIRM_THRESHOLD ? "CONFIRM_BATCH_REVIEW" : null }),
+    body: JSON.stringify({ ids, stage, decision, comment: comment || null, confirm_token: confirmed && ids.length >= BATCH_CONFIRM_THRESHOLD ? "CONFIRM_BATCH_REVIEW" : null }),
     headers: key(),
   })).data;
 

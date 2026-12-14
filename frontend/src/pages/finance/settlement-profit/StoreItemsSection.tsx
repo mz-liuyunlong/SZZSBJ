@@ -9,7 +9,7 @@ import { useMemo, useState } from "react";
 import { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import { spErrorText, useSpRefresh } from "./settlementProfitApi";
 import {
-  ASSIGN_TEXT, KIND_TEXT, REVIEW_TEXT, canAssign, canSalesWeight, createAdjustment, reviewRows, revertStage, revokeAdjustment, useAdjustments, useStoreItems,
+  ASSIGN_TEXT, BATCH_CONFIRM_THRESHOLD, KIND_TEXT, REVIEW_TEXT, canAssign, canSalesWeight, createAdjustment, reviewRows, revertStage, revokeAdjustment, useAdjustments, useStoreItems,
   type ApiAdjustment, type ApiStoreItem, type Decision, type ReviewTarget, type Stage,
 } from "./reviewApi";
 
@@ -33,6 +33,8 @@ function StoreItemsSection({ month, storeParam, canReview1, canReview2, canAdjus
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState<{ target: ReviewTarget; ids: string[]; stage: Stage } | null>(null);
   const [comment, setComment] = useState("");
+  /** ≥ 20 行的批量通过：先弹窗写明行数，确认后才提交（方案用例 5，与订单审核页一致） */
+  const [confirming, setConfirming] = useState<{ ids: string[]; stage: Stage } | null>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
@@ -62,10 +64,10 @@ function StoreItemsSection({ month, storeParam, canReview1, canReview2, canAdjus
     }
   };
   /** 批量审核：每行单独成败；有没过的行，把第一条原因提示出来 */
-  const review = async (target: ReviewTarget, ids: string[], stage: Stage, decision: Decision, text?: string) => {
+  const review = async (target: ReviewTarget, ids: string[], stage: Stage, decision: Decision, text?: string, confirmed = false) => {
     setBusy(true);
     try {
-      const result = await reviewRows(target, ids, stage, decision, text);
+      const result = await reviewRows(target, ids, stage, decision, text, confirmed);
       const failed = result.items.find((i) => !i.ok);
       if (failed) void messageApi.warning(`${result.succeeded} 行成功，${result.failed} 行没过：${failed.message ?? failed.error_code ?? ""}`);
       else void messageApi.success(decision === "reject" ? "已退回" : decision === "revert" ? "已撤销" : "已通过");
@@ -100,10 +102,14 @@ function StoreItemsSection({ month, storeParam, canReview1, canReview2, canAdjus
   ];
 
   const selectedRows = rows.filter((r) => selected.includes(r.id));
+  const pass = (stage: Stage) => {
+    if (selected.length >= BATCH_CONFIRM_THRESHOLD) setConfirming({ ids: selected, stage });
+    else void review("store-items", selected, stage, "pass");
+  };
   const reviewBar = canReview && view === "review" && (
     <Space wrap>
-      {canReview1 && <Button disabled={!selected.length || busy} onClick={() => void review("store-items", selected, "first", "pass")}>初审通过</Button>}
-      {canReview2 && <Button disabled={!selected.length || busy} onClick={() => void review("store-items", selected, "final", "pass")}>终审通过</Button>}
+      {canReview1 && <Button disabled={!selected.length || busy} onClick={() => pass("first")}>初审通过</Button>}
+      {canReview2 && <Button disabled={!selected.length || busy} onClick={() => pass("final")}>终审通过</Button>}
       <Button disabled={!selected.length || busy} onClick={() => { setRejecting({ target: "store-items", ids: selected, stage: selectedRows.every((r) => r.review_status === "first_passed") && canReview2 ? "final" : "first" }); setComment(""); }}>退回</Button>
       <Button disabled={selectedRows.length !== 1 || busy} onClick={() => void review("store-items", selected, revertStage(selectedRows[0]?.review_status ?? ""), "revert")}>撤销</Button>
       {selected.length > 0 && <Typography.Text type="secondary">已选 {selected.length} 行</Typography.Text>}
@@ -137,8 +143,13 @@ function StoreItemsSection({ month, storeParam, canReview1, canReview2, canAdjus
           locale={{ emptyText: view === "pending" ? "没有待指定" : "这个月没有要审的店铺级费用" }} />
       )}
       <Modal open={!!rejecting} title="退回" okText="确认退回" cancelText="取消" confirmLoading={busy} okButtonProps={{ disabled: !comment.trim() }}
-        onCancel={() => setRejecting(null)} onOk={async () => { if (rejecting && (await review(rejecting.target, rejecting.ids, rejecting.stage, "reject", comment.trim()))) setRejecting(null); }} destroyOnHidden>
+        onCancel={() => setRejecting(null)} onOk={async () => { if (rejecting && (await review(rejecting.target, rejecting.ids, rejecting.stage, "reject", comment.trim(), true))) setRejecting(null); }} destroyOnHidden>
+        {rejecting && rejecting.ids.length >= BATCH_CONFIRM_THRESHOLD && <Alert type="warning" showIcon className="fin-sp__section" message={`一次退回 ${rejecting.ids.length} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交`} />}
         <Input.TextArea aria-label="退回原因" placeholder="退回原因（必填）" value={comment} onChange={(e) => setComment(e.target.value)} rows={3} />
+      </Modal>
+      <Modal open={!!confirming} title="批量审核确认" okText="确认提交" cancelText="取消" confirmLoading={busy}
+        onCancel={() => setConfirming(null)} onOk={async () => { if (confirming && (await review("store-items", confirming.ids, confirming.stage, "pass", undefined, true))) setConfirming(null); }} destroyOnHidden>
+        {confirming && <Alert type="warning" showIcon message={`一次${confirming.stage === "first" ? "初审" : "终审"}通过 ${confirming.ids.length} 行（≥ ${BATCH_CONFIRM_THRESHOLD} 行），确认后提交`} />}
       </Modal>
       <Modal open={!!pending} title={pending?.kind === "assign" ? "指定商品" : "改按销售额分"} okText="确定并重算" cancelText="取消" confirmLoading={busy}
         okButtonProps={{ disabled: !reason.trim() || (pending?.kind === "assign" && !target.trim()) }} onCancel={() => setPending(null)} onOk={() => void submitAdjustment()} destroyOnHidden>
