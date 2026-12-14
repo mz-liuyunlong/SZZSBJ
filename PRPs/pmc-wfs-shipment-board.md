@@ -147,10 +147,16 @@
 
 ### 6.7 表（编号开发时取 main 最新 + 1；命名按现有习惯）
 
-- `ods_lingxing_wfs_shipments`、`ods_lingxing_wfs_shipment_items`：由本 PRP 的 PR-1 建，财务 WFS 费用 PR 2 只读复用、不建表（本 PR 已同步改 `PRPs/finance-wfs-fees-v1.md` 对应行）。字段一次定好（「财」= 财务入库运费分摊要用，「P」= PMC 用）：
-  - 货件表：账号、店铺 ID（财 / P）、货件号（财 / P）、入库单号、状态（P）、FC 代码（P）、配送 / 退货地址（P）、发货单号列表（P）、创建时间（财 / P）、各状态时间（待到货 / 开始收货 / 关闭 / 取消，财 / P）、创建人、领星更新时间、`last_seen_at`、`payload_json`（原文）、行哈希
-  - 货件商品表：货件号（财 / P）、行序号、MSKU（财 / P）、本地 SKU（财 / P）、GTIN（财 / P）、品名、申报数量（财 / P）、实际发货数量（财 / P）、已收数量（P）、破损数量（P）、行哈希
-  - PR-1 交审时请财务侧代码AI 在 PR 里确认这份字段清单够用。
+- `ods_lingxing_wfs_shipments`、`ods_lingxing_wfs_shipment_items`：由本 PRP 的 PR-1 建，财务 WFS 费用以后只读复用、不建表（本 PR 已同步改 `PRPs/finance-wfs-fees-v1.md` 对应行）。字段与约束经财务代码AI 2026-12-14 确认（「财」= 财务入库运费分摊要用，「P」= PMC 用）：
+  - 店铺：两张表都存 `store_id` = 沃尔玛店铺纯数字 ID（与财务同口径，约束 `^[0-9]+$`），同步时用现有店铺目录（同 WFS 成本计价流水的 StoreDirectory）把领星店铺标识换过来；另存 `lingxing_store_id`、`store_mapping_status`（mapped / unmapped），映射不到时 `store_id` 为空（财 / P）。
+  - 货件表：账号、`store_id`、`shipment_id`（沃尔玛 shipmentId，结算报表入库运费按它挂；财 / P）、领星内部单号 / 入库单号（单独列，不与 shipment_id 混）、状态（P）、FC 代码（P）、配送 / 退货地址（P）、发货单号列表（P）、创建时间（财 / P）、各状态时间（待到货 / 开始收货 / 关闭 / 取消；财 / P）、创建人、领星更新时间、`last_seen_at`、`content_changed_at`、`payload_json`、`row_hash`。唯一键 = 账号 + `store_id`（未映射时用 `lingxing_store_id`）+ `shipment_id`；索引（`store_id`, `shipment_id`）、（`content_changed_at`）。
+  - 货件商品表：`store_id`（财 / P）、`shipment_id`（财 / P）、MSKU（财 / P）、本地 SKU（财 / P）、GTIN（财 / P）、品名、申报数量（财 / P）、实际发货数量（财 / P）、已收数量（财 / P，财务拿实收兜底）、破损数量（P）、`missing_since`、`content_changed_at`、`row_hash`。唯一键 = `store_id` + `shipment_id` + MSKU + GTIN（**不用行序号**，整窗重拉时会变）；索引（`store_id`, `shipment_id`）、（`content_changed_at`）。
+  - 重拉时同一货件里不再出现的商品行：不删，记 `missing_since`；再出现时清空。读方（看板、财务分摊）默认只读 `missing_since` 为空的行。
+  - `content_changed_at`：只有 `row_hash` 变了才更新；财务按它找新到 / 有变化的货件补分「未分摊」。`last_seen_at` 每次同步都更新，不作变化信号。
+  - 数量：申报 / 实际发货 / 已收 / 破损在领星没有值时存 **NULL，不存 0**（分摊规则「没有实发才按申报」要分得清空和 0）。本 PRP 计算里「实际发货 = 0」指已存 0；NULL 按「没填」处理，规则相同（§6.5、§6.6）。
+  - 时间：一律存带时区的 UTC；领星给的北京时间按 +08:00 解析后再存，页面显示转回北京时间。
+  - 不存货件维度运费（入库运费金额来自沃尔玛结算 / 入库运费报表，按 `shipment_id` 挂过来）。
+- 与财务已有 `fact_walmart_wfs_inbound_items`（沃尔玛入库货件**商品行**，0091 建，财务入库运费现读它）的关系：本 PRP 的 `ods_walmart_inbound_shipments` 是沃尔玛入库货件**表头**（签收日、状态、FC），粒度不同、不重复建；本 PRP 不拉沃尔玛商品行，需要时复用 0091 那张表。
 - `ods_lingxing_shipping_lists`、`ods_lingxing_shipping_list_items`、`ods_lingxing_shipping_list_logistics`
 - `ods_walmart_inbound_shipments`
 - `ods_zhongyi_orders`、`ods_zhongyi_tracks`；配置 `ref_zhongyi_config`（密文列）
@@ -189,7 +195,7 @@
 
 - 缺签收日：依赖它的 4 种异常不生成，异常页对这几类标「无签收日」；「收货长期未完成」用首批上架日兜底并标注。
 - 缺众壹：到仓日跳过众壹档；「货代已签收」不生成。
-- 实际发货 = 0：按 §0 两种情况处理；已收 > 申报 照实显示，超 10 件算超收（沃尔玛异常入库除外）。
+- 实际发货为 0 或空（NULL）：按 §0 两种情况处理；已收 > 申报 照实显示，超 10 件算超收（沃尔玛异常入库除外）。
 - 上架流水允许负数；预计日期 / FC / 发货单缺失显示「—」，产品维度归「无预计日期」。
 - 数量 0、负数照实显示；本功能不涉及金额、汇率。
 - 同步失败：保留上一次已发布的数据，页面提示「最近一次同步失败于 …」。

@@ -53,7 +53,7 @@
 - [ ] 沃尔玛接口：`report_request_create`（POST reportRequests，reportType=SETTLEMENT / WFS_STORAGE_FEE）、`report_request_status_get`、`report_download`（downloadReport + 文件 GET）加进只读目录（`operations_catalog.py`）并放行；云函数 ZIP 重新打包（CI 既有 walmart-scf-python310 任务），8 店 `stable` 切换按票据。
 - [ ] Integration Sync handler `walmart.wfs_fee_reports.v1`：每店提交 → 轮询（每 2 分钟，最多 30 分钟）→ 下载 → 走 PR 1 的解析入库；每店每类报表一小时内只提交一次（沃尔玛限制），命中限制则排队到下一轮。
 - [ ] 任务中心登记：interface_key `walmartWfsFeeReports`，默认关；定时 = 账单日后第 3 天上海 03:00（以 `walmart_bill_periods` 最新 report_date 推算，没有就按双周周五）；手动同步接口 `POST /api/finance/wfs-fees/sync`（按店 / 账期）。
-- [ ] 领星 WFS 货件同步：表 `ods_lingxing_wfs_shipments` / `_items` 由 `PRPs/pmc-wfs-shipment-board.md` 的 PR-1 建（字段清单见该 PRP §6.7，标「财」的列为本 PR 所需），财务只读复用、不建表、不另起同步；入库运费分摊改读这里；货件到了自动把「未分摊」补分。
+- [ ] 领星 WFS 货件同步：表 `ods_lingxing_wfs_shipments` / `_items` 由 `PRPs/pmc-wfs-shipment-board.md` 的 PR-1 建（字段清单见该 PRP §6.7，标「财」的列为本 PR 所需），财务只读复用、不建表、不另起同步。改读之前，入库运费仍读沃尔玛入库货件明细 `fact_walmart_wfs_inbound_items`；改读领星表是财务后续单独一个 PR，什么时候切由 Rocky 定（替代原 WF-3）；改读后货件到了按 `content_changed_at` 自动把「未分摊」补分。
 - [ ] 测试：MockTransport 下的提交 / 轮询 / 限流 / 下载 / 解析幂等；任务中心开关、定时、手动、权限。
 
 ### Out of scope
