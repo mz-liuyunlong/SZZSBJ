@@ -47,7 +47,7 @@ def session() -> Iterator[Session]:
 
 def observe(
     session: Session, item: str, at: datetime, sale: str | None, strike: str | None = None
-) -> None:
+) -> StandardizedWalmartMonitorListingObservation:
     event = RawWalmartMonitorEvent(
         event_id=f"t-{uuid4()}",
         schema_version="walmart-monitor.raw.v1",
@@ -64,20 +64,20 @@ def observe(
     )
     session.add(event)
     session.flush()
-    session.add(
-        StandardizedWalmartMonitorListingObservation(
-            raw_event_id=event.id,
-            source_account_ref="primary",
-            store_id=STORE,
-            item_id=item,
-            captured_at=at,
-            monitor_outcome="ok",
-            sale_price_amount=None if sale is None else Decimal(sale),
-            strike_price_amount=None if strike is None else Decimal(strike),
-            parser_version="t",
-        )
+    row = StandardizedWalmartMonitorListingObservation(
+        raw_event_id=event.id,
+        source_account_ref="primary",
+        store_id=STORE,
+        item_id=item,
+        captured_at=at,
+        monitor_outcome="ok",
+        sale_price_amount=None if sale is None else Decimal(sale),
+        strike_price_amount=None if strike is None else Decimal(strike),
+        parser_version="t",
     )
+    session.add(row)
     session.flush()
+    return row
 
 
 def at(month: int, day: int, hour: int = 12) -> datetime:
@@ -119,3 +119,21 @@ def test_strike_price_when_sale_is_empty_and_none_when_nothing_before(session):
         (C, date(2026, 10, 5)): None,
     }
     assert snapshot_prices(session, store_id=STORE, wanted=set()) == {}
+
+
+def test_same_moment_records_pick_the_largest_id_every_time(session):
+    """审核 P3-1：同一商品同一时刻两条监控记录，取 id 最大的那条，两次计算结果相同。"""
+    one = observe(session, A, at(10, 3), "30")
+    two = observe(session, A, at(10, 3), "50")
+    expected = max((one, two), key=lambda r: str(r.id)).sale_price_amount
+    wanted = {(A, date(2026, 10, 5)), (A, date(2026, 10, 3))}
+    first = snapshot_prices(session, store_id=STORE, wanted=wanted)
+    again = snapshot_prices(session, store_id=STORE, wanted=wanted)
+    assert first == again
+    assert first[(A, date(2026, 10, 5))] == expected  # 最早快照日之前那一批
+    assert first[(A, date(2026, 10, 3))] == expected
+    # 两条落在「最早到最晚快照日之间」那次查询里也一样
+    spread = {(A, date(2026, 10, 1)), (A, date(2026, 10, 5))}
+    ranged = snapshot_prices(session, store_id=STORE, wanted=spread)
+    assert ranged == snapshot_prices(session, store_id=STORE, wanted=spread)
+    assert ranged == {(A, date(2026, 10, 1)): None, (A, date(2026, 10, 5)): expected}

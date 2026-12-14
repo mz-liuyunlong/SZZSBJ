@@ -18,7 +18,7 @@ import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import { hasPermission } from "@/shared/permissions/mockAccess";
 import {
-  NON_USD_GAP, STORE_COLUMN_TEXT, isGap, monthOf, previousMonth, recalcStoreMonth, reconcileText, spErrorText, storeOptionLabel, useReconcile, useSpRefresh, useStores, useSummary,
+  STORE_COLUMN_TEXT, isGap, monthOf, previousMonth, recalcStoreMonth, reconcileText, spErrorText, storeOptionLabel, useReconcile, useSpRefresh, useStores, useSummary,
   type ApiProfitRow, type ApiReconcileRow,
 } from "./settlementProfitApi";
 import "./settlement-profit.css";
@@ -148,7 +148,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const data = summary.data;
   const subtitle = data ? `${monthOf(month)} 账单月 · ${data.total.toLocaleString()} 行 · 结算利润合计 $${data.totals.settlement_profit_usd ?? "—"}` : "";
   const failed = (reconcile.data ?? []).filter((r) => r.status !== "ok");
-  const nonUsd = (data?.items ?? []).some((r) => r.data_gaps.includes(NON_USD_GAP));
+  // 用对平数据判断（对平接口不分页、覆盖筛选范围的全部店铺；当前页没有商品行也能看出来，审核 P3-3）
+  const nonUsd = (reconcile.data ?? []).some((r) => Boolean(r.detail?.non_usd_rows));
 
   return (
     <PageShell page={page} headerActions={<HelpButton title="结算利润" sections={HELP} />}>

@@ -243,7 +243,13 @@ def snapshot_prices(
     first = _day_end(min(day for _, day in pairs))
     last = _day_end(max(day for _, day in pairs))
     obs = StandardizedWalmartMonitorListingObservation
-    columns = (obs.item_id, obs.captured_at, obs.sale_price_amount, obs.strike_price_amount)
+    columns = (
+        obs.item_id,
+        obs.captured_at,
+        obs.id,
+        obs.sale_price_amount,
+        obs.strike_price_amount,
+    )
     before_first = (
         select(obs.item_id, func.max(obs.captured_at).label("at"))
         .where(obs.store_id == store_id, obs.item_id.in_(items), obs.captured_at <= first)
@@ -258,26 +264,32 @@ def snapshot_prices(
                 and_(obs.item_id == before_first.c.item_id, obs.captured_at == before_first.c.at),
             )
             .where(obs.store_id == store_id)
+            .order_by(obs.captured_at, obs.id)
         ).all()
     )
     rows += session.execute(
-        select(*columns).where(
+        select(*columns)
+        .where(
             obs.store_id == store_id,
             obs.item_id.in_(items),
             obs.captured_at > first,
             obs.captured_at <= last,
         )
+        .order_by(obs.captured_at, obs.id)
     ).all()
-    seen: dict[str, list[tuple[datetime, Decimal | None]]] = {item: [] for item in items}
-    for item_id, captured_at, sale, strike in rows:
+    # 按（时间, id）排；同一时刻多条取 id 最大的那条（后者覆盖），两次重算结果一定相同（审核 P3-1）
+    seen: dict[str, list[tuple[datetime, str, Decimal | None]]] = {item: [] for item in items}
+    for item_id, captured_at, row_id, sale, strike in rows:
         price = sale if sale is not None else strike
-        seen[item_id].append((captured_at, Decimal(price) if price is not None else None))
+        seen[item_id].append(
+            (captured_at, str(row_id), Decimal(price) if price is not None else None)
+        )
     for history in seen.values():
-        history.sort(key=lambda entry: entry[0])
+        history.sort(key=lambda entry: (entry[0], entry[1]))
     out: dict[tuple[str, date], Decimal | None] = {}
     for item, day in pairs:
         history = seen[item]
-        index = bisect_right([at for at, _ in history], _day_end(day)) - 1
-        price = history[index][1] if index >= 0 else None
+        index = bisect_right([at for at, _, _ in history], _day_end(day)) - 1
+        price = history[index][2] if index >= 0 else None
         out[(item, day)] = price if price is not None and price > 0 else None
     return out

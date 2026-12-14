@@ -90,6 +90,21 @@ describe("结算利润只读页", () => {
     expect(reconcileText({ status: "ok", detail: {} })).toBe("平");
   });
 
+  it("当前页没有商品行、对平里有非美元行：顶部红条照样出现", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue(undefined);
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("/summary")) return { data: { items: [], total: 0, page: 1, page_size: 100, store_columns: [], totals: {}, months: [] } };
+      if (url.includes("/reconcile")) {
+        const base = answer(url) as { data: { items: Record<string, unknown>[] } };
+        return { data: { items: [{ ...base.data.items[0], status: "reconcile_failed", detail: { non_usd_rows: 1, blocked: "non_usd_bill_rows" } }] } };
+      }
+      return answer(url);
+    }) as never);
+    show();
+    expect(await screen.findByText(/这个月账单里有非美元的行/)).toBeTruthy();
+    expect(screen.getByText("有非美元账单行，不能对平")).toBeTruthy();
+  });
+
   it("右上角「？帮助」打开说明，写了为什么现在结不了账", async () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue(undefined);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
