@@ -199,6 +199,8 @@ POST /api/finance/wfs-fees/sync             {store_id?, report_key?}（PR 2）
 - 存档规则（导师回复 24 定「甲」）：结算报表每次都存原件，**不适用「无新行不存原件」**——配送费行不入表，但新卖家补贴基数
   要从原件读这些行（`_fulfillment_base`）；仓储费报表和空报表才「无新行不存」。测试 `test_settlement_with_no_new_rows_is_still_archived` 钉住。
 - 评价加速器：接口约定放开（只许 `filter.itemStatus` + `filter.dateRange`），经子服务器发；上线 = HK2612 只读试拉 → 核对返回结构 → 开开关。
+- 页面（WF-2，2026-12-13）：「立即拉取」一键全拉（Rocky 定：不选店不选期、确认框写店数和类型、当天拉过的跳过），
+  = 任务中心手动运行（不等 01:00）；「拉取记录」抽屉；提示条（线路未就绪、近 7 天失败、最近一次运行失败）。接口见 API 文档「接口」表。
 - 观察项（审核 v2 P3-1）：体积超限只有错误码里带 `TOO_LARGE` 时才认得出；通道把腾讯侧超限包成 `WALMART_GATEWAY_UNAVAILABLE`、
   ZIP 超上限报 `WALMART_GATEWAY_RESPONSE_INVALID`，这两种仍按普通远端失败重试。试跑若看到这两种连续失败且 ZIP 接近上限：
   先缩 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`，再找通道负责人把超限码透出来。
