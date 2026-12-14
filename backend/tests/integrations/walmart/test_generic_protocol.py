@@ -545,9 +545,26 @@ def test_restricted_generic_rejects_unreviewed_error_code(signer: ContractSigner
     assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_protected_runtime_denies_validly_signed_writes(
-    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, method: str
+@pytest.mark.parametrize(
+    ("method", "gate_error", "expected"),
+    [
+        ("POST", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("PUT", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("PATCH", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("DELETE", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("GET", "WALMART_CLOUD_HALTED", "WALMART_CLOUD_HALTED"),
+        ("GET", "WALMART_CLOUD_QUOTA_DENIED", "WALMART_CLOUD_QUOTA_DENIED"),
+        ("GET", "WALMART_CLOUD_KEY_DENIED", "WALMART_CLOUD_KEY_DENIED"),
+        ("GET", "WALMART_CLOUD_CONTROL_UNAVAILABLE", "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
+    ],
+)
+def test_protected_runtime_denies_validly_signed_operations(
+    signer: ContractSigner,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    method: str,
+    gate_error: str | None,
+    expected: str,
 ) -> None:
     from app.integrations.walmart import cloud_safety
 
@@ -566,8 +583,11 @@ def test_protected_runtime_denies_validly_signed_writes(
     calls: list[str] = []
 
     class Gate:
-        def admit(self, request_id: str) -> None:
+        def admit(self, request_id: str, *, key_id: str) -> None:
+            assert key_id == signer.kid
             calls.append(request_id)
+            if gate_error is not None:
+                raise ContractError(gate_error)
 
     class Transport:
         def execute(self, **kwargs: Any) -> tuple[int, Any]:
@@ -581,11 +601,8 @@ def test_protected_runtime_denies_validly_signed_writes(
     event = signer.sign_generic(
         store_code=STORE, function_name=FUNCTION, method=method, path="/v3/items"
     )
-    assert scf_runtime.main_handler(event, None) == {
-        "success": False,
-        "status": "WALMART_GENERIC_OPERATION_DENIED",
-    }
-    assert not calls
+    assert scf_runtime.main_handler(event, None) == {"success": False, "status": expected}
+    assert calls == ([event["auth"]["request_id"]] if method == "GET" else [])
 
 
 def test_halted_mode_denies_every_protocol_before_credentials(

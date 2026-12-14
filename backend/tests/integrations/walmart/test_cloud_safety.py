@@ -32,6 +32,7 @@ class FakeControl:
     [
         (0, "WALMART_CLOUD_HALTED"),
         (2, "WALMART_CLOUD_QUOTA_DENIED"),
+        (3, "WALMART_CLOUD_KEY_DENIED"),
         (-1, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
         (None, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
         (True, "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
@@ -41,26 +42,27 @@ class FakeControl:
 def test_control_denials(result: Any, error: str) -> None:
     client = FakeControl(result)
     with pytest.raises(ContractError, match=error):
-        CloudSafetyGate(client).admit("synthetic-request")
+        CloudSafetyGate(client).admit("synthetic-request", key_id="synthetic-key")
     assert len(client.calls) == 1
 
 
 def test_admission_uses_fixed_global_keys_and_digest() -> None:
     client = FakeControl(1)
-    CloudSafetyGate(client).admit("synthetic-request")
-    _, count, control, last, audit, digest = client.calls[0]
+    CloudSafetyGate(client).admit("synthetic-request", key_id="synthetic-key")
+    _, count, control, last, audit, digest, key_digest = client.calls[0]
     assert count == 3
     assert control == "{walmart-cloud-safety}:control"
     assert last == "{walmart-cloud-safety}:last-admission"
     assert audit == "{walmart-cloud-safety}:audit"
     assert digest == hashlib.sha256(b"synthetic-request").hexdigest()
+    assert key_digest == hashlib.sha256(b"synthetic-key").hexdigest()
 
 
 @pytest.mark.parametrize("request_id", ["", "x" * 129])
 def test_invalid_request_id_denied_without_redis(request_id: str) -> None:
     client = FakeControl(1)
     with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
-        CloudSafetyGate(client).admit(request_id)
+        CloudSafetyGate(client).admit(request_id, key_id="synthetic-key")
     assert not client.calls
 
 
@@ -81,3 +83,11 @@ def test_security_mode(value: str, expected: str) -> None:
 def test_missing_control_configuration_denied() -> None:
     with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
         CloudSafetyGate.from_env({})
+
+
+@pytest.mark.parametrize("key_id", ["", "x" * 129])
+def test_invalid_key_id_denied_without_redis(key_id: str) -> None:
+    client = FakeControl(1)
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
+        CloudSafetyGate(client).admit("synthetic-request", key_id=key_id)
+    assert not client.calls

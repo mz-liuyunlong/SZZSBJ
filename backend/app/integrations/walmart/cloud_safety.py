@@ -33,6 +33,7 @@ if control[1] ~= '1' or not interval or interval % 1 ~= 0
 for i = 1, 3 do
     if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
 end
+if redis.call('HGET', KEYS[1], 'key:' .. ARGV[2]) ~= '1' then return 3 end
 local last = tonumber(redis.call('GET', KEYS[2]))
 if not last or last < 0 or last % 1 ~= 0 then return -1 end
 local t = redis.call('TIME')
@@ -41,7 +42,8 @@ if now < last then return -1 end
 if now - last < interval then return 2 end
 if not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
 if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
-                  'event', 'read_admission', 'request_sha256', ARGV[1]) then return -1 end
+                  'event', 'read_admission', 'request_sha256', ARGV[1],
+                  'key_id_sha256', ARGV[2]) then return -1 end
 return 1
 """
 
@@ -85,13 +87,16 @@ class CloudSafetyGate:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         return cls(client)
 
-    def admit(self, request_id: str) -> None:
+    def admit(self, request_id: str, *, key_id: str) -> None:
         # Called only after signature verification and the existing read policy.
         try:
             if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
                 raise ValueError
+            if not isinstance(key_id, str) or not key_id or len(key_id) > 128:
+                raise ValueError
             digest = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
-            result = self._redis.eval(_ADMIT, len(_KEYS), *_KEYS, digest)
+            key_digest = hashlib.sha256(key_id.encode("utf-8")).hexdigest()
+            result = self._redis.eval(_ADMIT, len(_KEYS), *_KEYS, digest, key_digest)
         except Exception:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         if type(result) is int:
@@ -101,4 +106,6 @@ class CloudSafetyGate:
                 raise ContractError("WALMART_CLOUD_HALTED")
             if result == 2:
                 raise ContractError("WALMART_CLOUD_QUOTA_DENIED")
+            if result == 3:
+                raise ContractError("WALMART_CLOUD_KEY_DENIED")
         raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE")

@@ -410,3 +410,13 @@ its actual absence or isolation remains a release blocker. The independent
 write-approval workflow is not implemented; protected mode therefore denies
 all writes. No production change or live provider test is authorized by this
 candidate.
+
+
+The protected-read gate requires cloud-owner-maintained positive authorization
+for the already verified signing key ID. Missing or revoked IDs deny each new
+admission independently of the main host's signature. The control decision,
+admission interval and append are evaluated in one Redis script. The audit
+includes a digest of the key ID, not key material. Never reuse a revoked ID.
+Remove retired public keys from verification configuration and confirm every
+reachable version honors revocation. This does not revoke Tencent temporary
+credentials, issued Walmart tokens or already admitted calls.
