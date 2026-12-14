@@ -1,0 +1,6 @@
+.fin-sp__note { margin-bottom: 8px; }
+.fin-sp__store-columns { margin-bottom: 8px; }
+.fin-sp__section { margin-top: 16px; }
+.fin-sp__incomplete { background: var(--ant-color-warning-bg, transparent); }
+.fin-sp__sub { font-size: 12px; }
+.fin-sp__tag { margin-left: 4px; }
