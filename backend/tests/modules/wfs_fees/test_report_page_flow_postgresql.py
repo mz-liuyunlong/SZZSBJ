@@ -88,7 +88,7 @@ class RoutedWalmart(FakeWalmart):
         params = dict(params or {})
         if key == "report_request_create":
             self.calls.append((store, key, params))
-            rid = f"r-{params['reportType']}"
+            rid = "r-" + params["reportType"].replace("_", "-")  # 请求号只许字母数字和连字符
             return _Result(200, {"requestId": rid, "requestStatus": "RECEIVED"})
         if key == "report_request_status_get":
             self.calls.append((store, key, params))
@@ -97,7 +97,7 @@ class RoutedWalmart(FakeWalmart):
             return _Result(200, {"requestStatus": "READY" if self.polls[rid] > 1 else "INPROGRESS"})
         if key == "report_download":
             self.calls.append((store, key, params))
-            blob = STORAGE_CSV if params["requestId"].endswith(STORAGE) else SETTLEMENT_CSV
+            blob = STORAGE_CSV if params["requestId"] == "r-WFS-STORAGE-FEE" else SETTLEMENT_CSV
             return _Result(200, None, _zip(blob))
         return super().__call__(store, key, params=params, body=body)
 
@@ -115,6 +115,7 @@ def _register(session: Session, *, schedule: bool) -> IntegrationSyncConfig:
     interface.outbound_enabled = True
     config.is_enabled = True
     config.schedule_enabled = schedule
+    config.schedule_cron = "*/5 * * * *" if schedule else None  # 库约束：开定时必须有 cron
     session.flush()
     return config
 
