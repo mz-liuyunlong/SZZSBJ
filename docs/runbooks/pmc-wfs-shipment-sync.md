@@ -1,0 +1,31 @@
+# PMC WFS 货件看板 · 领星货件 / 发货单同步（PR-1）
+
+表与规则：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；PRP：`PRPs/pmc-wfs-shipment-board.md` §6.2。两个同步都是领星**只读**接口，不往领星写任何东西。合并发版后默认全关。
+
+## 步骤（每步都要 Rocky 书面授权；部署AI 在生产后端环境执行）
+
+1. **迁移**：`20261214_0122_pmc_wfs_lingxing_shipments`（只建五张空表）。
+2. **登记（默认关闭）**：
+   `PMC_WFS_SHIPMENT_GOVERNANCE_BOOTSTRAP_AUTHORIZED=true PMC_WFS_SOURCE_ACCOUNT_REF=<领星账号引用> uv run python scripts/bootstrap_pmc_wfs_shipment_governance.py`
+   期望两行：`wfsShipmentList: interface=created retention=created config=created`、`wfsShippingList: …`。重跑只修目录字段，已打开的开关和定时保留。
+3. **只开手动**：
+   `PMC_WFS_SYNC_ENABLE_AUTHORIZED=true PMC_WFS_SOURCE_ACCOUNT_REF=<同上> uv run python scripts/enable_pmc_wfs_shipment_sync.py`
+   期望 `interfaces=2`、`schedule_off=2`。这一步强制关定时，打开后不会自动运行。脚本本身不调领星。
+4. **受控探测**：任务中心「仓库」模块里先手动运行「WFS 货件－货件列表同步」，成功后再运行「WFS 货件－发货单同步」。不填日期 = 北京时间明天往前 366 天整窗拉。核对：货件约 1.4k 张、发货单约 0.8k 张（2026-12-14 探测量级），运行「成功」，`records_seen` = 领星总数。
+5. **开定时（每天 2 次）**：再加 `PMC_WFS_SYNC_SCHEDULE_AUTHORIZED=true` 重跑第 3 步。期望 `scheduled_now=2 kept=0`。
+
+   | 任务 | cron（UTC） | 北京时间 |
+   |---|---|---|
+   | 货件列表 wfsShipmentList | 10 5,17 * * * | 13:10、01:10 |
+   | 发货单 wfsShippingList | 30 5,17 * * * | 13:30、01:30 |
+
+## 失败怎么看
+
+| 错误码 | 意思 | 处理 |
+|---|---|---|
+| `SYNC_PMC_WFS_TOTAL_CHANGED` / `SYNC_PMC_WFS_INCOMPLETE_PAGE` / `SYNC_PMC_WFS_TOTAL_MISMATCH` | 翻页期间领星总数变了或页不全 | 整批没写 ODS，下一次自动重拉；连续出现再看原始层 |
+| `SYNC_PMC_WFS_RECORD_INVALID` | 某行字段格式认不出（时间 / 数量） | 整批没写；看该批原始页，把格式发给 PMC 代码AI |
+| `SYNC_PMC_WFS_MAX_PAGES_REACHED` | 超过 100 页 | 窗口内单据超 2 万张，调大配置 `max_pages` 前先问 Rocky |
+| `SYNC_PMC_WFS_CONCURRENT_RUN` | 同一个同步上一批还在跑 | 等它结束 |
+
+任何失败 ODS 都保持上一次成功的数据；不删行，消失的单据只标 `missing_since`。

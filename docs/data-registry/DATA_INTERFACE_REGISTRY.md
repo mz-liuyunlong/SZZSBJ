@@ -1,5 +1,17 @@
 # Data Interface Registry
 
+## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0122，candidate）
+
+PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| 任务中心 `lingxing` / `wfsShipmentList`（handler `lingxing.pmc_wfs.shipment_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C95DBD64F2A9` `POST /cepf/warehouse/api/openApi/queryWFSCargoPage`，query-sign；请求体只有 offset / length（200）/ start_time / end_time（按创建时间，默认北京明天往前 366 天整窗重拉），全部店铺；默认关闭，打开后建议 cron `10 5,17 * * *`（UTC） | candidate |
+| 任务中心 `lingxing` / `wfsShippingList`（handler `lingxing.pmc_wfs.shipping_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C99E2D00C76D` `POST /cepf/warehouse/api/openApi/queryShippingListPage`（v1，仅 Walmart，全部状态）；同上；建议 cron `30 5,17 * * *`（UTC） | candidate |
+| `ods_lingxing_wfs_shipments` / `ods_lingxing_wfs_shipment_items`（0122） | 当前状态，按 账号 + 店铺键 + 货件号 / 货件行 + MSKU + GTIN 覆盖写；不删，`missing_since` / `last_seen_at` / `content_changed_at`；数量空存 NULL；时间 UTC；无价格列。财务 WFS 费用以后只读复用 | candidate |
+| `ods_lingxing_shipping_lists` / `ods_lingxing_shipping_list_items` / `ods_lingxing_shipping_list_logistics`（0122） | 当前状态，按 账号 + 发货单号 覆盖写；商品行带货件号（关联货件表），运单号单独一张（众壹 PR-3 用）；价格 / 费用不进 ODS。与财务 `ods_lingxing_fin_shipping_*`（v2）互不读写 | candidate |
+| 原始层 `ods_api_raw_blobs` / `ods_api_raw_request_refs` | 每页响应（脱敏凭证）；保留策略 `lingxing-pmc-wfs-shipment-list-v1`、`lingxing-pmc-wfs-shipping-list-v1`（热存 365 天） | candidate |
+
 ## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
 
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。

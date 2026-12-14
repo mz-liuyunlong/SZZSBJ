@@ -23,6 +23,7 @@ import app.modules.pmc_domestic.packing_stock_models  # noqa: F401
 import app.modules.pmc_domestic.warehouse_models  # noqa: F401
 import app.modules.pmc_purchase.gate3_models  # noqa: F401  # Register PMC purchase Gate 3.
 import app.modules.pmc_purchase.models  # noqa: F401  # Register PMC purchase ODS.
+import app.modules.pmc_wfs.lingxing_models  # noqa: F401  # PMC WFS Lingxing shipment ODS.
 import app.modules.product_management.models  # noqa: F401  # Register product management BFF.
 import app.modules.products.models  # noqa: F401  # Register approved model metadata.
 import app.modules.sem_ads.models  # noqa: F401  # Walmart SEM billing / performance 0106.

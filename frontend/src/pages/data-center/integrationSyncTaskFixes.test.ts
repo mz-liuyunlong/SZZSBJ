@@ -118,7 +118,7 @@ describe("moduleForInterface", () => {
     expect(moduleForInterface({ interface_key: "productList" })).toBe("商品");
   });
 
-  it("puts every PMC domestic-warehouse and WFS creation task under 仓库 with one naming style", () => {
+  it("puts every PMC domestic-warehouse and WFS task under 仓库 with one naming style", () => {
     const names: Record<string, string> = {
       domesticWarehouseList: "国内仓－仓库资料同步",
       domesticInventoryDetails: "国内仓－库存明细同步",
@@ -126,6 +126,8 @@ describe("moduleForInterface", () => {
       domesticBatchStatementList: "国内仓－批次流水同步",
       domesticWarehouseStatement: "国内仓－入库流水同步",
       wfsCreationResultPoll: "WFS 创建结果拉取",
+      wfsShipmentList: "WFS 货件－货件列表同步",
+      wfsShippingList: "WFS 货件－发货单同步",
     };
     for (const [key, name] of Object.entries(names)) {
       expect(moduleForInterface({ interface_key: key })).toBe("仓库");

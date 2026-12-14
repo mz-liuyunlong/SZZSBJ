@@ -26,6 +26,14 @@ from app.integrations.lingxing.pmc_purchase_contracts import (
     build_pmc_purchase_page_body,
     get_pmc_purchase_spec,
 )
+from app.integrations.lingxing.pmc_wfs_contracts import (
+    PMC_WFS_BODY_FIELDS,
+    PMC_WFS_ENDPOINTS,
+    PMC_WFS_MAX_PAGE_SIZE,
+    PmcWfsContractError,
+    build_pmc_wfs_page_body,
+    get_pmc_wfs_spec,
+)
 from app.integrations.lingxing.query_sign import LingxingQuerySignError, build_query_auth_params
 from app.integrations.lingxing.security import redact_json
 from app.integrations.lingxing.wfs_cost_valuation_contracts import (
@@ -64,6 +72,8 @@ type LingxingEndpoint = Literal[
     "/basicOpen/multiplatform/query/shippingDetail",
     "/erp/sc/routing/wms/order/wmsOrderList",
     "/basicOpen/multiplatform/wfs/cost/valuation/detail",
+    "/cepf/warehouse/api/openApi/queryWFSCargoPage",
+    "/cepf/warehouse/api/openApi/queryShippingListPage",
 ]
 type QueryValue = str | int | float | bool | None
 type SuccessEvaluator = Callable[[LingxingEndpoint, httpx.Response, JsonValue], bool]
@@ -439,6 +449,24 @@ _ENDPOINT_CONTRACTS: dict[LingxingEndpoint, LingxingEndpointContract] = {
         offset_field="offset",
         auth_strategy="query_sign",
     ),
+    # PMC WFS 货件看板 PR-1：领星 WFS 货件列表（LX-C95DBD64F2A9）、平台仓发货单（LX-C99E2D00C76D）。
+    # 只读；请求体只有 offset / length / start_time / end_time（按创建时间），
+    # 只能走 fetch_pmc_wfs_page。
+    **{
+        path: LingxingEndpointContract(
+            method="POST",
+            outbound_enabled=True,
+            allow_query_parameters=False,
+            require_json_body=True,
+            allowed_body_fields=PMC_WFS_BODY_FIELDS,
+            required_body_fields=PMC_WFS_BODY_FIELDS,
+            store_field=None,
+            page_size_field="length",
+            offset_field="offset",
+            auth_strategy="query_sign",
+        )
+        for path in sorted(PMC_WFS_ENDPOINTS)
+    },
 }
 
 
@@ -576,6 +604,8 @@ class LingxingReadonlyClient:
             raise LingxingClientError("Use the controlled ProductInfo batch method")
         if request.api_path in FIN_SHIPPING_ONLY_PATHS:
             raise LingxingClientError("Use the controlled settlement sync methods")
+        if request.api_path in PMC_WFS_ENDPOINTS:
+            raise LingxingClientError("Use the controlled PMC WFS shipment method")
         if not contract.outbound_enabled:
             raise LingxingClientError(contract.rejection_reason or "Lingxing endpoint is disabled")
         if not request.store_ids:
@@ -1228,6 +1258,56 @@ class LingxingReadonlyClient:
             page,
             contract,
             page_size_limit=WFS_COST_VALUATION_MAX_PAGE_SIZE,
+            first_page_only=False,
+        )
+        return self._fetch_page(capture, page, contract)
+
+    def fetch_pmc_wfs_page(
+        self,
+        *,
+        api_path: str,
+        start_date: date,
+        end_date: date,
+        offset: int,
+        length: int,
+        page_no: int,
+        source_account_ref: str,
+        run_id: str,
+        work_item_id: str,
+    ) -> LingxingRawEnvelope:
+        """Fetch one governed PMC WFS shipment / shipping-list page; the handler pages."""
+        if not self._settings.lingxing_enable_real_calls:
+            raise LingxingClientError("Lingxing calls are disabled")
+        if not source_account_ref or source_account_ref != source_account_ref.strip():
+            raise LingxingClientError("Lingxing PMC WFS scope is invalid")
+        _required_integer(page_no, minimum=1)
+        try:
+            spec = get_pmc_wfs_spec(api_path)
+            body = build_pmc_wfs_page_body(
+                api_path, start=start_date, end=end_date, offset=offset, length=length
+            )
+        except PmcWfsContractError:
+            raise LingxingClientError("Lingxing PMC WFS request is invalid") from None
+        page = LingxingPageRequest.model_construct(
+            page_no=page_no, page_size=length, params=None, body=body
+        )
+        capture = LingxingCaptureRequest(
+            api_path=spec.api_path,
+            pages=(page,),
+            store_ids=(source_account_ref,),
+            object_type=spec.object_type,
+            trace_id=run_id,
+            run_id=run_id,
+            batch_id=work_item_id,
+            data_date=end_date,
+            extra={"source_account_ref": source_account_ref},
+        )
+        contract = _ENDPOINT_CONTRACTS[capture.api_path]
+        self._validate_outbound_contract(
+            capture,
+            page,
+            contract,
+            page_size_limit=PMC_WFS_MAX_PAGE_SIZE,
             first_page_only=False,
         )
         return self._fetch_page(capture, page, contract)

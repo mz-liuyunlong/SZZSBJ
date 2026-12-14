@@ -192,6 +192,9 @@ const pmcWarehouseInterfaceKeys = new Set([
   "domesticBatchStatementList",
   "domesticWarehouseStatement",
   "wfsCreationResultPoll",
+  // PMC WFS 货件看板：领星货件列表、发货单（默认关闭）
+  "wfsShipmentList",
+  "wfsShippingList",
 ]);
 
 const financeInterfaceKeys = new Set([
@@ -257,6 +260,8 @@ const chineseTaskNames: Record<string, string> = {
   domesticBatchStatementList: "国内仓－批次流水同步",
   domesticWarehouseStatement: "国内仓－入库流水同步",
   wfsCreationResultPoll: "WFS 创建结果拉取",
+  wfsShipmentList: "WFS 货件－货件列表同步",
+  wfsShippingList: "WFS 货件－发货单同步",
   walmartWfsFeeReports: "沃尔玛 WFS 费用报表自动拉取",
 };
 
@@ -278,6 +283,8 @@ const chineseInterfaceNames: Record<string, string> = {
   domesticBatchDetailList: "领星国内仓批次明细接口",
   domesticBatchStatementList: "领星国内仓批次流水接口",
   domesticWarehouseStatement: "领星国内仓出入库流水接口",
+  wfsShipmentList: "领星 WFS 货件列表接口",
+  wfsShippingList: "领星平台仓发货单接口",
 };
 
 const descriptionForInterface = (item: InterfaceDto) => {

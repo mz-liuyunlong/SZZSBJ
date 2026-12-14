@@ -22,6 +22,7 @@ from app.modules.integration_sync.handlers.lingxing_pmc_domestic_sync import (
 from app.modules.integration_sync.handlers.lingxing_pmc_purchase_sync import (
     PMC_PURCHASE_HANDLERS,
 )
+from app.modules.integration_sync.handlers.lingxing_pmc_wfs_sync import PMC_WFS_HANDLERS
 from app.modules.integration_sync.repository import (
     RECOVERABLE_INTERFACE_KEYS,
     RECOVERABLE_RUNS,
@@ -68,6 +69,7 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         | set(FIN_SHIPPING_HANDLERS)
         | set(PMC_PURCHASE_HANDLERS)
         | set(PMC_DOMESTIC_HANDLERS)
+        | set(PMC_WFS_HANDLERS)
         | {
             "productList",
             "batchGetProductInfo",
