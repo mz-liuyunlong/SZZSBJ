@@ -102,9 +102,7 @@ class CloudSafetyGate:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         return cls(client)
 
-    def admit(
-        self, request_id: str, *, key_id: str, approval_digest: str | None = None
-    ) -> None:
+    def admit(self, request_id: str, *, key_id: str, approval_digest: str | None = None) -> None:
         # Called only after signature verification and the existing operation policy.
         try:
             if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
