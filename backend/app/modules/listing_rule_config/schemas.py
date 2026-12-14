@@ -161,7 +161,7 @@ class ListingGradeRuleConfig(BaseModel):
     medium_days: int = Field(default=14, ge=2, le=180)
     short_weight_percent: int = Field(default=60, ge=1, le=99)
     medium_weight_percent: int = Field(default=40, ge=1, le=99)
-    # Historical version JSON only; the governed calendar kernel ignores these fields.
+    # Rating minima within fixed natural-day windows; zero-activity days count.
     short_min_valid_days: int = Field(default=4, ge=1)
     medium_min_valid_days: int = Field(default=8, ge=1)
     c_min_percent: Decimal = Field(default=Decimal("5"), ge=-100, le=1000)

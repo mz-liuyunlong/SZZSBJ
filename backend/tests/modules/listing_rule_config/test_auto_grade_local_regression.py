@@ -66,7 +66,25 @@ def test_verified_financial_grade_does_not_require_extra_proof():
         result = evaluate(_rows(attested), totals)
         assert result.grade == "A" and (result.short_valid, result.medium_valid) == (7, 14)
     assert evaluate(rows + [rows[0]], totals).action == "pending"
-    assert evaluate(rows, {}).action == "pending"
+    without_totals = evaluate(rows, {})
+    assert without_totals.grade == "A"
+    assert (without_totals.short_valid, without_totals.medium_valid) == (7, 14)
+    # Missing cross-store totals cannot invalidate valid Item-level facts.
+    # An actual invalid Item row still must not count or contribute profit.
+    invalid = _rows(False)
+    invalid[0].gross_profit_amount = Decimal("99999")
+    invalid[0].sales_currency_code = None
+    result = evaluate(invalid, {})
+    assert result.grade == "A"
+    assert (result.short_valid, result.medium_valid) == (6, 13)
+    assert result.short_profit == Decimal("120")
+    assert result.medium_profit == Decimal("260")
+    for row in invalid[1:4]:
+        row.sales_currency_code = None
+    result = evaluate(invalid, {})
+    assert result.action == "pending"
+    assert result.reason == "FINANCIAL_COVERAGE_INSUFFICIENT"
+    assert (result.short_valid, result.medium_valid) == (3, 10)
 
 
 def test_lifecycle_gate_requires_same_completed_cutoff_and_rule():
