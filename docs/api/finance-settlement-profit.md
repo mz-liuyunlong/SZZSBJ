@@ -1,12 +1,12 @@
 # 接口：结算利润（店铺 × 月）
 
 前缀 `/api/finance/settlement-profit`。信封、错误格式同其他财务接口；金额一律字符串（4 位小数），前端不做加减。
-SP-1 只读 + 手动重算；审核、调整、结账在 SP-2 / SP-4。运行手册：`docs/runbooks/finance-settlement-profit-store-month.md`。
+SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改按销售额分 / 备注调整；结账在 SP-4。运行手册：`docs/runbooks/finance-settlement-profit-store-month.md`。
 
 | 接口 | 权限 | 说明 |
 |---|---|---|
 | `GET /summary?bill_month=YYYY-MM-01&store_id&q&page&page_size` | `page:finance:settlement-profit:view` | 店铺 × ItemID × 账单月（没有 ItemID 的订单行按 MSKU 一行，flags 带 `unmatched_item`）。`store_id` 逗号分隔多选；`q` 精确匹配 ItemID / MSKU / SKU；`page_size ≤ 500`。返回 `items`、`total`、`store_columns`（WFS 费用返还、其他 WFS 服务费（未分到商品）、待指定）、`totals`（当前筛选范围合计，后端算）、`months`（有结果的账单月）。每行带 `cost_incomplete_lines`、`data_gaps`（`ad_sp` / `ad_sv` 待数据、`ad_sb_no_source`、`disposal_value`、`packing_fee`、`pending_layer2`、`sem_outside_periods`、`non_usd_bill_rows`）、`fx_status`（final / missing / mixed）、`profit_margin` |
-| `GET /reconcile?bill_month=YYYY-MM-01&store_id` | 同上 | 每店每期对平：账单明细总额 = 订单行 + 按 ItemID 分摊的店铺级费用 + 店铺合计单列（返还、WFS 服务费（结算单口径））+ 待指定（来自账单）；`diff_usd`、`status`（ok / reconcile_failed / unassigned_pending）；有非美元账单行的期一律 `reconcile_failed`，`detail.non_usd_rows` 写行数（页面显示「有非美元账单行，不能对平」）；另列 `wfs_detail_vs_bill_usd`、`inbound_vs_bill_usd`、`ad_vs_bill_usd`、`company_income_usd`，以及 `walmart_payable_usd`（沃尔玛实际打款额，只并排显示、不进对平） |
+| `GET /reconcile?bill_month=YYYY-MM-01&store_id` | 同上 | 每店每期对平：账单明细总额 = 订单行 + 按 ItemID 分摊的店铺级费用 + 店铺合计单列（返还、WFS 服务费（结算单口径）、没有订单号的多渠道配送费）+ 待指定（来自账单）；`diff_usd`、`status`（ok / reconcile_failed / unassigned_pending）；有非美元账单行的期一律 `reconcile_failed`，`detail.non_usd_rows` 写行数（页面显示「有非美元账单行，不能对平」）；另列 `wfs_detail_vs_bill_usd`、`inbound_vs_bill_usd`、`ad_vs_bill_usd`、`company_income_usd`，以及 `walmart_payable_usd`（沃尔玛实际打款额，只并排显示、不进对平） |
 | `GET /stores?bill_month=YYYY-MM-01` | 同上 | 重算弹窗的店铺选项：店铺维表里全部有效的沃尔玛店（加上这个月有账单期、维表里没有的店，名字为空），和这个月算没算过无关。每家 `store_id`、`store_name`、`has_periods`（这个账单月在回款账期表里有没有期；没有也能选，重算返回 `no_period`） |
 | `POST /recalc` `{store_id, bill_month}`，头 `Idempotency-Key` | `action:finance:settlement-profit:recalc` | 手动重算一个店铺 × 月（同步）。409 `STORE_MONTH_RECALC_BUSY`（正在算 / 被修改）、503 `STORE_MONTH_RECALC_TIMEOUT`（单条查询超过 60 秒）、422（账单月不是 1 号等）。返回 `status`（calculated / unchanged / no_period / skipped_closed）、写了几行、对平摘要、警告、耗时、`replayed`。**同一个 `Idempotency-Key` = 同一次重算**：同一人、同一店铺、同一月再来，按第一次的结果原样返回（`replayed: true`，不重算、不再记日志）；同一个键用于别的店 / 月或别人 → 409 `IDEMPOTENCY_KEY_CONFLICT`。要再算一次请换新键（页面每次点「开始重算」都生成新键） |
 
@@ -19,3 +19,19 @@ SP-1 只读 + 手动重算；审核、调整、结账在 SP-2 / SP-4。运行手
   权重 = Σ（每份快照的新增评论数 × 这份快照日售价的系数），售价 = 快照日当天（UTC）结束前最近一次监控的 sale_price，空则 strike_price；
   某份有新增的快照取不到售价 → 整笔待指定；全 0 按报名商品当月销售额分。
 - 非美元账单行：不换算、拦下——不进商品行、店铺级、对平合计；这个月每行记 `data_gaps` `non_usd_bill_rows`（挡结账），这期对平不能算平。
+
+## SP-2：店铺级审核与调整
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /store-items?bill_month&store_id&kind&review_status&assign_status&page&page_size` | `page:finance:settlement-profit:view` | 店铺级项目（9 种）：金额、分摊方式与结果、指定状态（assigned / pending / not_applicable）、审核状态（pending / auto / first_passed / final_passed / rejected）、`needs_review`、原因、版本、最近一次审核动作、生效中的调整编号。`page_size ≤ 200` |
+| `POST /store-items/review` `{ids, stage, decision, comment, confirm_token}`，头 `Idempotency-Key` | 初审 `review1`、终审 `review2` | 批量初审 / 终审 / 退回 / 撤销，每行单独成败。只有要审的种类能审（评价加速器、WFS 费用返还、调拨费、没有订单号的多渠道配送费），别的 409 `NOT_REVIEWABLE`；终审前须初审（`STAGE_ORDER`）、同一人不能两道都审（`SAME_REVIEWER`）、退回必填原因（422）、撤销先撤终审再撤初审；≥ 20 行要 `confirm_token`（`CONFIRM_REQUIRED`）；已结账月 `MONTH_CLOSED`。同一人同一个键同一批同一动作 → 原样返回第一次的结果；同一个键换内容 → 409 `IDEMPOTENCY_KEY_REUSED`（请求摘要含板块标记和涉及的店铺月，订单审核用过的键会被拒） |
+| `GET /adjustments?bill_month&store_id` | 页面权限 | 调整记录（含已撤销 / 已驳回）：指定商品、改按销售额分（`action = sales_weight`）、备注；状态、审核状态、版本、撤销人和原因 |
+| `POST /adjustments` `{store_item_id, kind, target_item_id, action, note, reason, expected_version}`，头 `Idempotency-Key` | `action:finance:settlement-profit:adjust` | `kind = assign_item`：只能对分不出、待指定的仓储费 / 调拨费 / 评价加速器指定 ItemID（别的 422 `NOT_ASSIGNABLE`；没见过的账单类型先补对照表），目标必须是本店本月已有的商品（422 `TARGET_ITEM_UNKNOWN`）。`kind = note` + `action = sales_weight`：只能用于缺售价的评价加速器待指定，计算只认这个字段、不看备注正文；普通备注 `kind = note` 不带 action，只记录。同一笔只能有一条生效中的指定 / 改按销售额分（409 `ADJUSTMENT_EXISTS`）；版本不对 409 `STALE_VERSION`。写完在同一事务里重算这家店这个月（拿同一把锁，拿不到 409 `STORE_MONTH_RECALC_BUSY`，超时 503），返回调整、店铺级项目新版本、重算状态。同一人同一个键同内容 → 回放 |
+| `POST /adjustments/{id}/revoke` `{reason, expected_version}`，头 `Idempotency-Key` | `adjust` | 撤销调整（原因必填、乐观锁），同步重算，这笔回到待指定 / 原分法。**这个接口的 `Idempotency-Key` 只做必填校验、不入库**：同一人同一原因再撤一次按回放；换原因或别人再撤 → 409 `ALREADY_REVOKED` |
+| `POST /adjustments/review` | 初审 `review1`、终审 `review2` | 调整记录批量审核，规则同店铺级项目；另：**驳回 = 立即失效**（status = revoked、review_status = rejected、记驳回人和意见），同一事务里重算；初审时、终审后都能驳回；已撤销 / 已驳回的再审 409 `ALREADY_REVOKED`。失效后可以对同一笔再建新调整 |
+
+口径（SP-2，CALC_VERSION 2026-12-15.1）：
+- 要人审：评价加速器、WFS 费用返还、调拨费、没有订单号落到店铺级的多渠道配送费；不审（auto）：仓储费、其他 WFS 服务费、两种待指定。
+- 没有订单号的多渠道配送费单独一项店铺级项目（店铺合计单列、计入对平），带订单号的跟订单行走。
+- 调整立刻进计算（只认生效中的），调整记录本身走初审 / 终审；结账（SP-4）要求生效中的调整都终审通过。

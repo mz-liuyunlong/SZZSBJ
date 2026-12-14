@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 from app.modules.settlement_profit.models import (
+    SettlementOrderAdjustment,
     SettlementPostCloseDiff,
     SettlementProfitItemMonth,
     SettlementReconcileStorePeriod,
@@ -39,12 +40,18 @@ from app.modules.settlement_profit.store_month.allocate import PriceFormula, Sna
 from app.modules.settlement_profit.store_month.calc_inputs import CALC_VERSION
 from app.modules.settlement_profit.store_month.compute import (
     ORDER_COLUMNS,
+    AdjustmentIn,
     OrderLineIn,
     PeriodIn,
     StoreMonthInputs,
     StoreMonthOut,
     WfsLineIn,
     compute,
+    store_line_key,
+)
+from app.modules.settlement_profit.store_month.review_rules import (
+    initial_review_status,
+    needs_review,
 )
 
 log = logging.getLogger(__name__)
@@ -244,7 +251,35 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         ads=ads,
         snapshots=snapshots,
         price_formula=_price_formula(session, bill_month),
+        adjustments=_active_adjustments(session, store_id=store_id, bill_month=bill_month),
     )
+
+
+def _active_adjustments(session: Session, *, store_id: str, bill_month: date) -> list[AdjustmentIn]:
+    """这家店这个月生效中的调整（SP-2）：指定商品、备注。
+
+    调整立刻进计算，审核状态不影响（导师回复 44）。"""
+    adj = SettlementOrderAdjustment
+    rows = session.scalars(
+        select(adj)
+        .where(
+            adj.store_id == store_id,
+            adj.bill_month == bill_month,
+            adj.status == "active",
+            adj.kind.in_(("assign_item", "note")),
+        )
+        .order_by(adj.created_at, adj.id)
+    ).all()
+    return [
+        AdjustmentIn(
+            id=str(row.id),
+            line_key=row.line_key,
+            kind=row.kind,
+            target_item_id=row.target_item_id,
+            action=row.amount_field if row.kind == "note" else None,
+        )
+        for row in rows
+    ]
 
 
 # --------------------------------------------------------------------------- 写表
@@ -411,8 +446,17 @@ def _write_store_items(
             "allocation": item.allocation,
             "notes": item.notes,
         }
+        reviewable = needs_review(item.source_kind)
+        # 「是否要审」进 hash：SP-1 写入的 pending 仓储费 / 其他 WFS 服务费，
+        # 金额不变也会在重算时改成 auto
+        # （SP-2 方案审核 P2-1）
         digest = content_hash(
-            {**values, "reasons": item.reasons, "assign_status": item.assign_status}
+            {
+                **values,
+                "reasons": item.reasons,
+                "assign_status": item.assign_status,
+                "reviewable": reviewable,
+            }
         )
         row = existing.get(key)
         if row is not None and row.content_hash == digest:
@@ -424,17 +468,19 @@ def _write_store_items(
                 bill_month=bill_month,
                 source_kind=item.source_kind,
                 source_ref=item.source_ref,
-                line_key=f"{store_id}|{bill_month.isoformat()}|{item.source_kind}|{item.source_ref}"[
-                    :320
-                ],
+                line_key=store_line_key(store_id, bill_month, item.source_kind, item.source_ref),
                 calc_version=0,
                 version=1,
-                review_status="pending",
+                review_status=initial_review_status(item.source_kind),
             )
             session.add(row)
         else:
             row.version = (row.version or 1) + 1
-            if row.review_status in REVIEWED:
+            if not reviewable:
+                row.review_status = "auto"  # 不要审的种类一律 auto（审核状态归一）
+            elif row.review_status == "auto":
+                row.review_status = "pending"
+            elif row.review_status in REVIEWED:
                 # 已审的项目金额变了：版本 +1、标「审核后数据有变」、回到待审（照订单审核）
                 reasons.append(CHANGED_AFTER_REVIEW)
                 row.review_status = "pending"

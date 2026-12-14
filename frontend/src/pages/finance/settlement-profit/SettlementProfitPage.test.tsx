@@ -56,6 +56,9 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const answer = (url: string) => {
+  // SP-2 审核区（本页用例不关心，给空）
+  if (url.includes("/store-items")) return { data: { items: [], total: 0 } };
+  if (url.includes("/adjustments")) return { data: { items: [] } };
   if (url.includes("/stores")) {
     // 店铺维表里的全部店铺：「新店」这个月一行结果都没有、也没有账单期，照样能选
     return { data: { items: [{ store_id: "1", store_name: "合成店", has_periods: true }, { store_id: "2", store_name: "新店", has_periods: false }] } };
@@ -112,6 +115,8 @@ describe("结算利润只读页", () => {
     fireEvent.click(await screen.findByRole("button", { name: /帮助/ }));
     expect(await screen.findByText("为什么现在一个月都结不了")).toBeTruthy();
     expect(screen.getByText(/去订单审核把成本补上/)).toBeTruthy();
+    expect(screen.getByText("审核与待指定")).toBeTruthy();
+    expect(screen.getByText(/要先补账单类型对照表/)).toBeTruthy();
   });
 
   it("重算的店铺选项来自店铺接口：本月没算过的店也能选，没有账单期提示不用算", async () => {
