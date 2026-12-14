@@ -443,7 +443,22 @@ def test_restricted_generic_policy_allows_reviewed_read(
     assert secrets.calls == [STORE]
 
 
-@pytest.mark.parametrize("value", ["", "{}", "[]", '{"/v3/token":[]}', '{"/v3/items":"limit"}'])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "{}",
+        "[]",
+        '{"/v3/token":[]}',
+        '{"/v3/items":"limit"}',
+        '{"/v3/items":["limit"],"/v3/items":[]}',
+        '{"/v3/items":["limit","limit"]}',
+        '{"/v3/items":[" limit"]}',
+        '{"/v3/items":["WM_SEC.ACCESS_TOKEN"]}',
+        '{"/v3/items":["authorization"]}',
+        " " * 65537,
+    ],
+)
 def test_restricted_policy_invalid_configuration(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:

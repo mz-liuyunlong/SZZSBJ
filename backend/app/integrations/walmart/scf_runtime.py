@@ -48,7 +48,7 @@ from app.integrations.walmart.contracts import (
 from app.integrations.walmart.direct_readonly_transport import WalmartDirectReadOnlyTransport
 from app.integrations.walmart.generic_executor import execute_generic_event
 from app.integrations.walmart.generic_protocol import VERSION as GENERIC_VERSION
-from app.integrations.walmart.generic_protocol import validate_path
+from app.integrations.walmart.generic_protocol import prepare_generic
 from app.integrations.walmart.generic_transport import WalmartGenericTransport
 from app.integrations.walmart.https_transport import WalmartHttpsTransport
 from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS, sem_write_registry
@@ -264,21 +264,40 @@ def _generic_transport_from_env(
     return WalmartGenericTransport(bound_store=store, secret_resolver=secrets, proxy=mapping[store])
 
 
+def _unique_policy_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject ambiguous JSON instead of silently accepting the last duplicate."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate policy key")
+        result[key] = value
+    return result
+
+
 def _restricted_read_policy() -> Callable[[PreparedRequest], None]:
     """Exact cloud-owned path/query-key allowlist; never accept business writes."""
     try:
-        raw = json.loads(os.environ.get(GENERIC_READ_PATHS_ENV, ""))
+        encoded = os.environ.get(GENERIC_READ_PATHS_ENV, "")
+        if len(encoded.encode("utf-8")) > 65536:
+            raise ValueError("policy too large")
+        raw = json.loads(encoded, object_pairs_hook=_unique_policy_object)
         if not isinstance(raw, dict) or not raw:
             raise ValueError("empty policy")
         allowed: dict[str, frozenset[str]] = {}
         for path, keys in raw.items():
-            validate_path(path)
             if not isinstance(keys, list) or any(
-                not isinstance(key, str) or not key for key in keys
+                not isinstance(key, str)
+                or not key
+                or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in key)
+                for key in keys
             ):
                 raise ValueError("invalid query keys")
+            if len(keys) != len(set(keys)):
+                raise ValueError("duplicate query key")
+            # Reuse request validation to reject invalid paths and credential-like keys.
+            prepare_generic("GET", path, dict.fromkeys(keys, "validation"), None, "json")
             allowed[path] = frozenset(keys)
-    except (ValueError, TypeError, ContractError):
+    except (ValueError, TypeError, UnicodeError, RecursionError):
         raise ContractError("WALMART_GENERIC_POLICY_INVALID") from None
 
     def authorize(request: PreparedRequest) -> None:
