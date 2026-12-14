@@ -61,9 +61,13 @@ ORDER_STATUS_ORDERED: Final = 2
 ORDER_STATUS_COMPLETED: Final = 9
 ORDER_STATUS_VOID: Final = -1
 
-# §5.6: Walmart fulfillment type as stored on dim_walmart_listings.fulfillment_type.
+# §5.6: Walmart fulfillment type as stored on dim_walmart_listings.fulfillment_type:
+# 1 = WFS, 0 = WFS Eligible (not converted yet), 2 = seller fulfilled.
+# Rocky 2026-12-14: WFS Eligible counts as ready, same as packing
+# (pmc_domestic.packing_rules.PACKABLE_FULFILLMENT_TYPES); only seller fulfilled is not.
 FULFILLMENT_WFS: Final = "1"
-FULFILLMENT_NOT_READY: Final = frozenset({"0", "2"})
+FULFILLMENT_READY: Final = frozenset({"1", "0"})
+FULFILLMENT_NOT_READY: Final = frozenset({"2"})
 
 type StageCode = Literal["S1", "S2", "S3", "S4", "S9", "S0", "UNKNOWN"]
 # Owner decision 2026-09-21 (#144): no manual ItemID assignment on the board; the
@@ -237,8 +241,8 @@ def wfs_not_ready(item_id_source: ItemIdSource, fulfillment_type: object) -> boo
     """§5.6: flag rows whose attributed listing is not Walmart Fulfilled.
 
     Returns ``None`` when the check does not apply (unresolved attribution) or the
-    fulfillment type is unknown, ``True`` for ``0`` (eligible, not converted) and
-    ``2`` (seller fulfilled), ``False`` for ``1`` (WFS).
+    fulfillment type is unknown, ``True`` for ``2`` (seller fulfilled), ``False`` for
+    ``1`` (WFS) and ``0`` (WFS Eligible; Rocky 2026-12-14, was ``True`` before).
     """
 
     if item_id_source in ("unresolved", "pending_packing_slip"):
@@ -246,7 +250,7 @@ def wfs_not_ready(item_id_source: ItemIdSource, fulfillment_type: object) -> boo
     if fulfillment_type is None or isinstance(fulfillment_type, bool):
         return None
     text = str(fulfillment_type).strip()
-    if text == FULFILLMENT_WFS:
+    if text in FULFILLMENT_READY:
         return False
     if text in FULFILLMENT_NOT_READY:
         return True
