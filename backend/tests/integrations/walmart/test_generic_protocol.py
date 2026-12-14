@@ -501,3 +501,29 @@ def test_generic_error_does_not_return_raw_exception(signer: ContractSigner) -> 
         event, verifier=verifier(signer), store=STORE, transport=RejectingTransport()
     )
     assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+def test_restricted_generic_redacts_provider_error_body(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": []}))
+    _, invoker, _ = make_local(
+        signer,
+        lambda _: httpx.Response(status, json={"message": FAKE_TOKEN}),
+    )
+    event = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="GET", path="/v3/items"
+    )
+    result = execute_generic_event(
+        event,
+        verifier=invoker.verifier,
+        store=STORE,
+        transport=invoker.transport,
+        authorize=scf_runtime._restricted_read_policy(),
+    )
+    assert result["success"] is True
+    assert result["status_code"] == status
+    assert result["data"] is None
+    assert result["provider_error"] == {"code": "WALMART_PROVIDER_ERROR"}
+    assert FAKE_TOKEN not in json.dumps(result)

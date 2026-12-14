@@ -37,6 +37,10 @@ def execute_generic_event(
         if _contains_secret_key(data):
             raise ContractError("WALMART_PROVIDER_SENSITIVE_RESPONSE")
         success = 200 <= status < 300
+        provider_error = None
+        if not success:
+            # Restricted callers must not receive arbitrary upstream diagnostics.
+            provider_error = {"code": "WALMART_PROVIDER_ERROR"} if authorize is not None else data
         result = {
             "success": True,
             "protocol": VERSION,
@@ -44,7 +48,7 @@ def execute_generic_event(
             "request_id": event["auth"]["request_id"],
             "status_code": status,
             "data": data if success else None,
-            "provider_error": None if success else data,
+            "provider_error": provider_error,
         }
         if len(canonical_json(result)) > MAX_RESULT_BYTES:
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
