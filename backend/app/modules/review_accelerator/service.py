@@ -31,7 +31,7 @@ from typing import Any, Final
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
-from app.modules.data_pages.listing_info import listing_info, owner_keys
+from app.modules.data_pages.listing_info import chunks, listing_info, owner_keys
 from app.modules.data_pages.models import ListingManagementCurrentMart
 from app.modules.data_pages.store_names import store_names
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot
@@ -183,22 +183,27 @@ def all_rows(session: Session, filters: Filters, *, limit: int) -> list[Snapshot
 def _price_history(
     session: Session, pairs: list[tuple[str, str]], cutoff: datetime
 ) -> dict[tuple[str, str], list[tuple[datetime, Decimal | None]]]:
-    """这些商品在 cutoff 之前的全部监控价（按时间升序；sale 空则 strike）。监控表很小，一次读完。"""
+    """这些商品在 cutoff 之前的全部监控价（按时间升序；sale 空则 strike）。
+
+    （店铺, 商品 ID）按 listing_info.chunks 分批查（导出时商品可能上万，避免单条语句参数超限）；
+    不同批是不同商品，合并不会重复。
+    """
     obs = StandardizedWalmartMonitorListingObservation
     history: dict[tuple[str, str], list[tuple[datetime, Decimal | None]]] = defaultdict(list)
-    for store, item, at, sale, strike in session.execute(
-        select(
-            obs.store_id,
-            obs.item_id,
-            obs.captured_at,
-            obs.sale_price_amount,
-            obs.strike_price_amount,
-        )
-        .where(tuple_(obs.store_id, obs.item_id).in_(pairs), obs.captured_at <= cutoff)
-        # 同一商品同一时刻多条时按 id 定序，挑价时后者覆盖，两次计算结果一样
-        .order_by(obs.store_id, obs.item_id, obs.captured_at, obs.id)
-    ).all():
-        history[(store, item)].append((at, sale if sale is not None else strike))
+    for batch in chunks(pairs):
+        for store, item, at, sale, strike in session.execute(
+            select(
+                obs.store_id,
+                obs.item_id,
+                obs.captured_at,
+                obs.sale_price_amount,
+                obs.strike_price_amount,
+            )
+            .where(tuple_(obs.store_id, obs.item_id).in_(list(batch)), obs.captured_at <= cutoff)
+            # 同一商品同一时刻多条时按 id 定序，挑价时后者覆盖，两次计算结果一样
+            .order_by(obs.store_id, obs.item_id, obs.captured_at, obs.id)
+        ).all():
+            history[(store, item)].append((at, sale if sale is not None else strike))
     return history
 
 

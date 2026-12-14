@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -18,10 +19,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
+from app.modules.data_pages import listing_info as listing_info_module
 from app.modules.data_pages.models import LingxingStoreDimension, ListingManagementCurrentMart
 from app.modules.review_accelerator import service
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot
 from app.modules.walmart_bills.models import WalmartBillLine
+from app.modules.walmart_monitor.models import (
+    RawWalmartMonitorEvent,
+    StandardizedWalmartMonitorListingObservation,
+)
 
 ACCOUNT = "primary"
 STORE_A = "990000000000000201"
@@ -193,6 +199,64 @@ def test_options_list_stores_and_statuses(session: Session) -> None:
     ids = [store_id for store_id, _ in result.stores]
     assert STORE_A in ids and STORE_B in ids
     assert {"ENROLLED", "COMPLETED"} <= set(result.statuses)
+
+
+def raw_event(session: Session, key: str) -> Any:
+    """监控观察要挂在一条 RAW 事件上（同一事件同一商品只能一条，所以每次观察一条事件）。"""
+    raw = RawWalmartMonitorEvent(
+        event_id=f"ra-price-{key}",
+        schema_version="walmart-monitor.raw.v1",
+        producer_instance_id="syn",
+        producer_check_id="syn",
+        captured_at=NOW,
+        requested_provider="syn",
+        final_outcome="ok",
+        target_count=1,
+        attempt_count=1,
+        raw_hash=hashlib.sha256(key.encode()).hexdigest(),
+        payload_bytes=2,
+        payload_json={},
+    )
+    session.add(raw)
+    session.flush()
+    return raw.id
+
+
+def seed_prices(session: Session) -> None:
+    for day, sale in (("2031-01-05", "10.00"), ("2031-01-10", "8.00")):
+        session.add(
+            StandardizedWalmartMonitorListingObservation(
+                raw_event_id=raw_event(session, day),
+                source_account_ref=ACCOUNT,
+                store_id=STORE_A,
+                item_id="91",
+                captured_at=datetime.fromisoformat(day).replace(hour=12, tzinfo=UTC),
+                monitor_outcome="ok",
+                sale_price_amount=Decimal(sale),
+                parser_version="syn",
+            )
+        )
+    session.flush()
+
+
+def test_snapshot_price_and_batched_lookup_give_the_same_rows(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """快照日售价按快照日挑（1-06 用 1-05 的 10、1-13 用 1-10 的 8）；（店铺, 商品 ID）分批查
+    （批大小 1）和默认结果一样（#446 审核：导出大批量分批）。"""
+    seed(session)
+    seed_prices(session)
+
+    def prices() -> list[tuple[str, str, Decimal | None, bool, str | None]]:
+        _, rows = service.page_rows(session, filters(store_ids=[STORE_A]), page=1, page_size=50)
+        return [(r.snapshot_date.isoformat(), r.item_id, r.price, r.matched, r.owner) for r in rows]
+
+    whole = prices()
+    assert ("2031-01-06", "91", Decimal("10.0000"), True, "listing-owner") in whole
+    assert ("2031-01-13", "91", Decimal("8.0000"), True, "listing-owner") in whole
+    assert ("2031-01-06", "92", None, False, None) in whole
+    monkeypatch.setattr(listing_info_module, "BATCH_SIZE", 1)
+    assert prices() == whole
 
 
 def test_range_check(session: Session) -> None:
