@@ -332,7 +332,8 @@ def test_empty_database_task_center_api_returns_200(engine: sa.Engine, session: 
 
     application.dependency_overrides[get_db_session] = database_session
     application.dependency_overrides[get_optional_principal] = lambda: Principal(
-        user_id="synthetic-user", permissions=frozenset({"integrations:read"})
+        user_id="synthetic-user",
+        permissions=frozenset({"integrations:read", "page:data-center:task-center:view"}),
     )
     application.dependency_overrides[require_source_account_scope] = lambda: frozenset({ACCOUNT})
     client = TestClient(application)
@@ -506,7 +507,8 @@ def test_vanished_shipment_and_item_are_kept_with_missing_since(session: Session
     assert rows["SYNKEEPGDM"].missing_since is None
     assert rows["SYNOLDGDM"].missing_since is None  # 窗口外的不动
     item_rows = {(row.shipment_id, row.msku): row for row in items(session)}
-    assert len(item_rows) == 3
+    assert len(item_rows) == 4  # 窗口外那张货件的 1 行商品也在
+    assert item_rows[("SYNGONEGDM", "SYN-A")].missing_since is None  # 整张货件不见时商品行不另标
     assert item_rows[("SYNKEEPGDM", "SYN-B")].missing_since is not None
     assert item_rows[("SYNKEEPGDM", "SYN-A")].missing_since is None
 
