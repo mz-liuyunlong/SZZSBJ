@@ -24,7 +24,11 @@ from app.integrations.walmart.growth_catalog import growth_read_registry
 from app.integrations.walmart.insights_catalog import insights_read_registry
 from app.integrations.walmart.marketplace_catalog import marketplace_read_registry
 from app.integrations.walmart.misc_catalog import misc_read_registry
-from app.integrations.walmart.operations_catalog import operations_read_registry
+from app.integrations.walmart.operations_catalog import (
+    PROTECTED_WRITE_KEYS,
+    operations_read_registry,
+    protected_write_registry,
+)
 from app.integrations.walmart.payment_catalog import payment_read_registry
 from app.integrations.walmart.recon_catalog import recon_read_registry
 from app.integrations.walmart.reports_catalog import reports_registry
@@ -75,7 +79,11 @@ def builtin_non_get_registry() -> ContractRegistry:
     """All reviewed non-GET contracts in this package, enabled (reads and writes)."""
     operations: dict[str, Operation] = {}
     factories: list[Any] = [(f, None) for f in READ_FACTORIES]
-    factories += [(wfs_write_registry, WFS_WRITE_KEYS), (sem_write_registry, SEM_WRITE_KEYS)]
+    factories += [
+        (wfs_write_registry, WFS_WRITE_KEYS),
+        (sem_write_registry, SEM_WRITE_KEYS),
+        (protected_write_registry, PROTECTED_WRITE_KEYS),
+    ]
     for factory, write_keys in factories:
         keys = frozenset(factory().keys()) if write_keys is None else write_keys
         for key, operation in factory(approved_keys=keys)._operations.items():

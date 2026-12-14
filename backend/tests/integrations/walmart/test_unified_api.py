@@ -207,3 +207,24 @@ def test_response_count_does_not_treat_unknown_shape_as_verified() -> None:
     assert _response_record_count({"payload": {"inventory": []}}) == 0
     assert _response_record_count({"metadata": {"total": 10}}) is None
     assert _response_record_count({"data": ["unverified-scalar"]}) is None
+
+
+def test_coverage_distinguishes_candidate_aliases_and_excluded_token():
+    from app.integrations.walmart.unified_api import public_contract_coverage
+
+    report = public_contract_coverage()
+    assert report["reviewed_by_method"]["PATCH"] >= 1
+    candidates = {
+        (row["method"], row["path"]): row["candidate_keys"]
+        for row in report["historical_candidate_equivalents"]
+    }
+    assert "inventory_get" in candidates[("GET", "/v3/inventory?sku={SKU}")]
+    assert "item_get" in candidates[("GET", "/v3/items/{sku}")]
+    assert any(row["path"] == "/v3/token" for row in report["historical_excluded_from_public_v3"])
+    assert (
+        report["historical_exact_path_matches"]
+        + len(report["historical_candidate_equivalents"])
+        + len(report["historical_without_reviewed_contract"])
+        + len(report["historical_excluded_from_public_v3"])
+    ) == report["historical_path_total"]
+    assert not report["live_validated"]

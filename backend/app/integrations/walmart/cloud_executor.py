@@ -15,6 +15,7 @@ from app.integrations.walmart.cloud_contracts import builtin_for
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
 from app.integrations.walmart.contracts import ContractError, ContractRegistry, PreparedRequest
 from app.integrations.walmart.https_transport import TransportRejected
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
 RISK_LEVELS = ("read", "write")
@@ -210,6 +211,8 @@ class WalmartCloudExecutor:
         # hashes and the method-derived risk level.
         verified = self._verifier.verify(event)
         operation = verified.operation
+        if operation.key in PROTECTED_WRITE_KEYS and self._authorize_signed is None:
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
         if operation.method != "GET" or event.get("method") != "GET":
             # 审核 #358 P1-1: a POST / PUT / PATCH / DELETE runs only the contract built into
             # this package (method, path, fields, body schema, mutating, response kind);
@@ -252,6 +255,13 @@ class WalmartCloudExecutor:
         if len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
         provider_ok = 200 <= status < 300
+        if operation.key in PROTECTED_WRITE_KEYS:
+            if not provider_ok:
+                data = {"code": "WALMART_PROVIDER_ERROR"}
+            elif operation.key == "webhook_subscription_status_update":
+                # Walmart may return subscription authentication settings. Never return
+                # the raw body. This is an HTTP acknowledgement, not a state read-back.
+                data = {"accepted": True, "verification_required": True}
         return {
             "success": True,
             "protocol": 3,

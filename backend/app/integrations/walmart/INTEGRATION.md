@@ -545,3 +545,36 @@ validate restore, retention, operator separation and least-privilege ACLs before
 activation. Existing legacy runtime configurations are not hardened simply by
 merging code, and must not remain reachable as bypasses. These candidate
 protections are not authorization for production execution or new provider access.
+
+
+## Public foundation phase 2 (candidate; not activated)
+
+- Official read contract `inventory_by_sku_nodes` and `inventories_list` limit 1..50.
+- New protected-only, explicitly allowlisted contracts: `inventory_update_single`,
+  `price_update_single`, `item_retire`, `webhook_subscription_status_update`.
+  The latter accepts status only: no URL, headers or authentication changes.
+  Its raw response is not returned because it may contain subscription authentication
+  settings. All new write errors return HTTP status and a fixed code, not diagnostics.
+  Price accepts the documented REDUCED/CLEARANCE USD subset only; inventory accepts
+  quantity only and requires matching query/body SKU. No broad feed or promotion API.
+  These require distinct business permission, durable write ledger, and independent
+  exact signed-event approval; v1/v2 and legacy signed executors must reject them.
+  No new role grants, real platform calls, or enabled operations are included.
+- A 2xx acknowledges the upstream request, not necessarily the final published state.
+  Before replaying a failed write, check the current state and newer business intents.
+  Retirement may take time; do not assume an unchanged listing means no request arrived.
+- Walmart documents ordered single-use cursors for `/v3/inventories`; a timed-out or
+  failed page aborts the scan. Never retry an old cursor or run a parallel scan in the
+  same session. See https://developer.walmart.com/us-marketplace/reference/getmultinodeinventoryforallskuandallshipnodes .
+- `WalmartGateway.pages(..., journal=FileScanJournal(private_dir), run_id=job_id)`
+  optionally uses a dedicated existing owner-only (0700) directory on a local filesystem
+  with durable rename/fsync and flock. The trusted scheduler supplies the stable job ID;
+  never use user-selected paths or IDs. Only scope hash, attempt, counts and scan state
+  are persisted. Restart uses a NEW scan from page 1; prior rows and cursors are never
+  reused. `scan_complete` does NOT mean the downstream business transaction committed.
+  Scheduler must serialize sessions, respect cooldown and publish the full result
+  idempotently. This is safe restart, not cross-host or immutable-snapshot resume.
+  Do not deploy on storage whose flock/fsync semantics have not been verified.
+- Coverage reports exact method/path matches, candidate equivalents (manual verification
+  needed, not an approval), unmatched paths, and entries outside the public v3 contract
+  separately. Token exchange stays internal. No URL or operation is auto-enabled.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -330,7 +331,7 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
         if type(value) is not int:
             raise ContractError("WALMART_FIELD_INVALID")
     elif kind == "number":
-        if type(value) not in {int, float}:
+        if type(value) not in {int, float} or (type(value) is float and not math.isfinite(value)):
             raise ContractError("WALMART_FIELD_INVALID")
     elif kind == "boolean":
         if type(value) is not bool:
@@ -483,6 +484,10 @@ class ContractRegistry:
                 "text/xml",
             } and not isinstance(body, str):
                 raise ContractError("WALMART_BODY_INVALID")
+        if key == "inventory_update_single" and (
+            not isinstance(body, dict) or body.get("sku") != values.get("sku")
+        ):
+            raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
         path = operation.path
         query: dict[str, Any] = {}
         for name, raw in values.items():

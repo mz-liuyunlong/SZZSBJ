@@ -54,6 +54,10 @@ from app.integrations.walmart.generic_protocol import VERSION as GENERIC_VERSION
 from app.integrations.walmart.generic_protocol import prepare_generic
 from app.integrations.walmart.generic_transport import WalmartGenericTransport
 from app.integrations.walmart.https_transport import WalmartHttpsTransport
+from app.integrations.walmart.operations_catalog import (
+    PROTECTED_WRITE_KEYS,
+    protected_write_registry,
+)
 from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS, sem_write_registry
 from app.integrations.walmart.tencent_api import TemporaryTencentIdentity, TencentApiClient
 from app.integrations.walmart.tencent_ssm import TencentSsmResolver
@@ -221,10 +225,15 @@ class StoreWritePolicy:
 
 
 def _load_registry(
-    approved_keys: frozenset[str], approved_write_keys: frozenset[str] = frozenset()
+    approved_keys: frozenset[str],
+    approved_write_keys: frozenset[str] = frozenset(),
+    *,
+    protected_only: bool = False,
 ) -> ContractRegistry:
     # Snapshot-only OpenAPI loading; arbitrary URLs and remote $ref are forbidden.
     all_write_keys = WFS_WRITE_KEYS | SEM_WRITE_KEYS
+    if protected_only:
+        all_write_keys |= PROTECTED_WRITE_KEYS
     if approved_write_keys - all_write_keys or approved_keys & all_write_keys:
         raise ValueError("WALMART_WRITE_NOT_AUTHORIZED")
     source = os.environ.get("SZZSBJ_WALMART_CONTRACT_FILE", "")
@@ -247,6 +256,12 @@ def _load_registry(
                 approved_keys=approved_write_keys & SEM_WRITE_KEYS
             )._operations.values()
         )
+        if protected_only:
+            combined.extend(
+                protected_write_registry(
+                    approved_keys=approved_write_keys & PROTECTED_WRITE_KEYS
+                )._operations.values()
+            )
         return ContractRegistry(tuple(combined))
     if approved_write_keys:
         # Writes are only reviewed as built-in contracts; a snapshot cannot enable them.
@@ -457,7 +472,7 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
                 return {"success": False, "status": "WALMART_SHARED_REPLAY_REQUIRED"}
             if os.environ.get("SZZSBJ_WALMART_CONTRACT_FILE"):
                 return {"success": False, "status": "WALMART_CLOUD_POLICY_REQUIRED"}
-            registry = _load_registry(approved, approved_write)
+            registry = _load_registry(approved, approved_write, protected_only=True)
         else:
             registry = ContractRegistry(()) if signed else _load_registry(approved, approved_write)
         secrets = TencentSsmResolver(

@@ -157,3 +157,33 @@ def test_changed_total_and_duplicate_identity_fail_closed():
                 page_size=1,
                 contract=replace(contract(), identity_path=("id",), strict_snapshot=True),
             )
+
+
+def test_inventory_one_use_cursor_failure_restarts_not_replays(monkeypatch):
+    from app.integrations.walmart import pagination
+    from app.integrations.walmart.operations_catalog import operations_read_registry
+
+    class Client:
+        registry = operations_read_registry(approved_keys=frozenset({"inventories_list"}))
+
+        def __init__(self):
+            self.calls = []
+
+        def call(self, store_code, operation, **kwargs):
+            self.calls.append(dict(kwargs["params"]))
+            if len(self.calls) == 1:
+                return WalmartResult(200, {"items": [{"id": 1}], "nextCursor": "one"})
+            return WalmartResult(503, None)
+
+    client = Client()
+    monkeypatch.setattr(pagination.time, "sleep", lambda _: pytest.fail("cursor replay"))
+    with pytest.raises(PaginationRejected, match="WALMART_PAGE_REQUEST_FAILED"):
+        collect_read_pages(
+            client,
+            store_code="HK2615",
+            contract=PageContract(
+                "inventories_list", ("items",), "cursor", next_cursor_path=("nextCursor",)
+            ),
+            retry_attempts=3,
+        )
+    assert client.calls == [{"limit": 50}, {"limit": 50, "nextCursor": "one"}]

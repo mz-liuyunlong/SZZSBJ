@@ -117,3 +117,13 @@ unreviewed official endpoints, provision the independent approval adapter, migra
 business modules, or approve cloud activation. Verify actual provider operation
 coverage, independent approval adapter, real cloud permissions/replay/quota,
 full preflight and current SHA CI before release. No production changes or migrations.
+
+
+### Public foundation phase 2 candidate
+
+Add documented narrow inventory/price/retirement/subscription-status contracts behind
+existing independent approval and cloud allowlists. Add offline catalog classification
+and optional metadata-only read-scan recovery. One-use inventory cursors must not be
+replayed; safe restart reads from the beginning. No production environment changes,
+new access grants, or business migrations. Real sandbox/owner acceptance remains
+required. Remaining unmatched contracts and immutable-snapshot resume are not complete.

@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from app.integrations.walmart.contract_signing import ContractSigner, risk_for, validate_actor
 from app.integrations.walmart.contracts import ContractError, PreparedRequest, sha256_hex
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 
 
 class GatewayRejected(RuntimeError):
@@ -86,6 +87,10 @@ class ProtectedScfBridge:
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
     ) -> SafeResult:
+        if request.key in PROTECTED_WRITE_KEYS and (
+            self._version != 3 or self._owner_approval is None
+        ):
+            raise GatewayRejected("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if request.is_write and not approval_ref:
             raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
         if self._version == 3:

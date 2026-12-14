@@ -29,7 +29,11 @@ from app.integrations.walmart.growth_catalog import growth_read_registry
 from app.integrations.walmart.insights_catalog import insights_read_registry
 from app.integrations.walmart.marketplace_catalog import marketplace_read_registry
 from app.integrations.walmart.misc_catalog import misc_read_registry
-from app.integrations.walmart.operations_catalog import operations_read_registry
+from app.integrations.walmart.operations_catalog import (
+    PROTECTED_WRITE_KEYS,
+    operations_read_registry,
+    protected_write_registry,
+)
 from app.integrations.walmart.pagination import PageContract, collect_read_pages
 from app.integrations.walmart.payment_catalog import payment_read_registry
 from app.integrations.walmart.recon_catalog import recon_read_registry
@@ -72,12 +76,24 @@ _READ_FAMILIES: tuple[tuple[Any, str], ...] = (
 )
 WFS_WRITE_PERMISSION = "action:walmart:wfs:shipments:write"
 WFS_CANCEL_PERMISSION = "action:walmart:wfs:shipments:cancel"
-_WRITE_PERMISSIONS = {"wfs_inbound_shipment_cancel": WFS_CANCEL_PERMISSION}
+_WRITE_PERMISSIONS = {
+    "wfs_inbound_shipment_cancel": WFS_CANCEL_PERMISSION,
+    "inventory_update_single": "action:walmart:inventory:write",
+    "price_update_single": "action:walmart:price:write",
+    "item_retire": "action:walmart:items:retire",
+    "webhook_subscription_status_update": "action:walmart:webhooks:status:write",
+}
 # Every reviewed write contract: WFS inbound (2026-11) + SEM campaigns (2026-11-24).
-ALL_WRITE_KEYS: frozenset[str] = WFS_WRITE_KEYS | SEM_WRITE_KEYS
+ALL_WRITE_KEYS: frozenset[str] = WFS_WRITE_KEYS | SEM_WRITE_KEYS | PROTECTED_WRITE_KEYS
 _WRITE_FAMILIES: tuple[tuple[Any, str, frozenset[str], str], ...] = (
     (wfs_write_registry, "wfs", WFS_WRITE_KEYS, WFS_WRITE_PERMISSION),
     (sem_write_registry, "sem", SEM_WRITE_KEYS, SEM_WRITE_PERMISSION),
+    (
+        protected_write_registry,
+        "operations",
+        PROTECTED_WRITE_KEYS,
+        "action:walmart:operations:write",
+    ),
 )
 
 
@@ -235,13 +251,38 @@ def public_contract_coverage() -> dict[str, Any]:
     operations = [registry.get(key) for key in registry.keys()]
     known = {(op.method, op.path) for op in operations}
     source = {(str(row["method"]).upper(), str(row["path"])) for row in load_source_catalog()}
+    exact = source & known
+    candidates = []
+    unmatched = []
+    excluded = []
+    for method, path in sorted(source - exact):
+        base, _, query = path.partition("?")
+        if not re.fullmatch(r"/v3/[A-Za-z0-9_{}./-]+", base) or base == "/v3/token":
+            excluded.append({"method": method, "path": path, "reason": "not_public_v3_contract"})
+            continue
+        shape = re.sub(r"\{[^{}]+\}", "{}", base)
+        names = {part.split("=", 1)[0] for part in query.split("&") if part}
+        matches = [
+            op.key
+            for op in operations
+            if op.method == method
+            and re.sub(r"\{[^{}]+\}", "{}", op.path) == shape
+            and names <= {f.name for f in op.fields if f.location == "query"}
+        ]
+        row = {"method": method, "path": path}
+        if matches:
+            candidates.append({**row, "candidate_keys": sorted(matches)})
+        else:
+            unmatched.append(row)
     return {
         "reviewed_by_method": dict(Counter(op.method for op in operations)),
         "reviewed_by_response": dict(Counter(op.response_kind for op in operations)),
         "reviewed_write_by_method": dict(Counter(op.method for op in operations if op.is_write)),
-        "historical_without_reviewed_contract": [
-            {"method": method, "path": path} for method, path in sorted(source - known)
-        ],
+        "historical_exact_path_matches": len(exact),
+        "historical_candidate_equivalents": candidates,
+        "historical_without_reviewed_contract": unmatched,
+        "historical_excluded_from_public_v3": excluded,
+        "historical_path_total": len(source),
         "live_validated": False,
         "notice": "Reviewed contract coverage is not live authorization or production readiness.",
     }

@@ -34,6 +34,7 @@ from app.integrations.walmart.contracts import (
     Operation,
     sha256_hex,
 )
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.pagination import PageContract, PaginationRejected, collect_read_pages
 from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.request_budget import (
@@ -41,6 +42,7 @@ from app.integrations.walmart.request_budget import (
     SharedRequestBudget,
     budget_from_env,
 )
+from app.integrations.walmart.scan_recovery import FileScanJournal
 from app.integrations.walmart.scf_bridge import OwnerApproval
 from app.integrations.walmart.unified_api import reviewed_registry
 
@@ -722,7 +724,7 @@ class WalmartGateway:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
             # ("unknown") until a read-back resolves it; a second POST is refused meanwhile.
             outcome = write_outcome(result.status_code)
-            if self._protected_non_get and not result.ok:
+            if (self._protected_non_get or operation_key in PROTECTED_WRITE_KEYS) and not result.ok:
                 # A batch or asynchronous endpoint may have acted even on an
                 # error response. Require authoritative read-back in this mode.
                 outcome = "unknown"
@@ -779,6 +781,8 @@ class WalmartGateway:
         max_pages: int = 50,
         max_items: int = 2500,
         retry_attempts: int = 1,
+        journal: FileScanJournal | None = None,
+        run_id: str | None = None,
     ) -> tuple[dict[str, Any], ...]:
         """All pages of a read operation or nothing (bounded; never a silently short list)."""
         started = self._clock()
@@ -808,16 +812,42 @@ class WalmartGateway:
             )
             raise
         try:
-            rows = collect_read_pages(
-                _ActorBoundClient(self._client, actor, self._budget),  # type: ignore[arg-type]
-                store_code=store_code,
-                contract=contract,
-                params=params,
-                page_size=page_size,
-                max_pages=max_pages,
-                max_items=max_items,
-                retry_attempts=retry_attempts,
-            )
+
+            def scan(
+                progress: Callable[[int, int], None] | None = None,
+            ) -> tuple[dict[str, Any], ...]:
+                return collect_read_pages(
+                    _ActorBoundClient(self._client, actor, self._budget),  # type: ignore[arg-type]
+                    store_code=store_code,
+                    contract=contract,
+                    params=params,
+                    page_size=page_size,
+                    max_pages=max_pages,
+                    max_items=max_items,
+                    retry_attempts=retry_attempts,
+                    progress=progress,
+                )
+
+            if (journal is None) != (run_id is None):
+                raise PaginationRejected("WALMART_SCAN_SCOPE_INVALID")
+            if journal is None:
+                rows = scan()
+            else:
+                assert run_id is not None
+                scope = sha256_hex(
+                    {
+                        "store": store_code,
+                        "actor": actor.as_event(),
+                        "contract": self._registry.contract_for(contract.operation),
+                        "page_contract": asdict(contract),
+                        "params": dict(params or {}),
+                        "page_size": page_size,
+                        "max_pages": max_pages,
+                        "max_items": max_items,
+                    }
+                )
+                with journal.scan(run_id, scope) as progress:
+                    rows = scan(progress)
         except (PaginationRejected, ContractError) as error:
             self._record(
                 store_code,

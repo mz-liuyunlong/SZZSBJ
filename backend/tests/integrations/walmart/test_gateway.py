@@ -1121,3 +1121,46 @@ def test_protected_non_get_unknown_outcome_blocks_duplicate_report(world):
             idempotency_key=key,
         )
     assert len(transport.calls) == 1
+
+
+def test_durable_read_restart_starts_fresh_and_never_publishes_partial(world, tmp_path):
+    from app.integrations.walmart.scan_recovery import FileScanJournal
+
+    gateway, transport, _ = world
+    directory = tmp_path / "read-scan"
+    directory.mkdir(mode=0o700)
+    path = "/v3/fulfillment/inbound-shipment-items"
+    actor = _user("action:walmart:wfs:read")
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    kwargs = dict(
+        actor=actor, contract=contract, params={"shipmentId": "SHP1"}, page_size=1, run_id="run1"
+    )
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}}
+    )
+    transport.push(STORE, path, 503, {"error": "temporary"})
+    with pytest.raises(GatewayError, match="WALMART_PAGE_REQUEST_FAILED"):
+        gateway.pages(STORE, journal=FileScanJournal(directory), **kwargs)
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 3}]}, "headers": {"totalCount": 2}}
+    )
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 4}]}, "headers": {"totalCount": 2}}
+    )
+    assert gateway.pages(STORE, journal=FileScanJournal(directory), **kwargs) == (
+        {"n": 3},
+        {"n": 4},
+    )
+    assert [entry[2]["offset"] for entry in transport.calls] == [0, 1, 0, 1]
+    with pytest.raises(GatewayError, match="WALMART_SCAN_SCOPE_CHANGED"):
+        gateway.pages(
+            STORE,
+            journal=FileScanJournal(directory),
+            **{**kwargs, "params": {"shipmentId": "SHP2"}},
+        )
+    assert len(transport.calls) == 4
