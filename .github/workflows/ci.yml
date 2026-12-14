@@ -403,6 +403,7 @@ jobs:
               "test_shipping_list_links_shipment_and_logistics_numbers",
               "test_store_mapped_later_rekeys_the_same_row",
               "test_failed_run_writes_no_ods_rows_but_keeps_raw",
+              "test_dirty_non_key_field_does_not_block_the_batch",
               "test_concurrent_run_for_same_interface_is_rejected_without_requests",
               "test_execution_layer_runs_default_window_and_releases_lease",
               "test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded",

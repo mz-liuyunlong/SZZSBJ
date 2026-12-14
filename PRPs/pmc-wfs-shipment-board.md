@@ -21,6 +21,7 @@
 | 实际发货 = 0 | 待到货 / 待补发货信息 → 没发货，满 7 天提示「建议在 Walmart 关闭」；已关闭 / 收货中、已收 > 0、无发货单 → 再按 §6.5 附加条件分成 **沃尔玛异常入库** 或 **类型待确认** |
 | 阈值 | 预计到仓已过 7 天、货代签收 3 天、签收未上架 10 天、收货未完成 15 天、创建后未发货 7 天、单 SKU 差异 > 10 件、申诉期签收后第 10～50 天且剩 ≤ 5 天算临近 |
 | 权限 | 跟打包单一样（§5） |
+| 领星发货单接口 | Rocky 2026-12-14 23:4x 书面确认：「领星平台仓发货单按方案 2 继续用 v1 接口（queryShippingListPage，含全部状态和货件关联）；v2 等领星文档稳定、能覆盖全部状态后再评估」（方案 2 = 2026-11-27 定；接口清单原标 DO_NOT_USE 据此改为可用） |
 | 第一版不做 | 申诉提交、通知推送、阈值页面可改、物流总览 |
 
 ## 1. Goal
@@ -86,13 +87,14 @@
 
 | 任务 | 调用 | 窗口 / 量 | 时间 |
 |---|---|---|---|
-| 领星 WFS 货件列表 | 按创建时间近 365 天整窗重拉，200 / 页 | 约 8 页 | 每天 2 次，国内仓之后 |
+| 领星 WFS 货件列表 | 按创建时间整窗重拉：默认北京时间明天往前共 366 天（单次最多 400 天），200 / 页，最多 100 页（≈ 2 万张，超了整批失败、不截断） | 约 8 页 | 每天 2 次，国内仓之后 |
 | 领星 SP 发货单 | 同上 | 约 4 页 | 每天 2 次，紧跟货件 |
 | Walmart 入库货件 | 每店 inbound_shipments 翻页，走现有云函数只读通道（统一网关） | 8 店约 10 次请求 | 每天 1 次 |
 | 众壹运单 | 只查「已发货、未签收」或「签收不满 30 天」的发货单运单号，每次 20 个 | 预计 < 30 次 | 每天 2 次，发货单之后 |
 
-- 写入按「账号 + 店铺 + 货件号」「账号 + 发货单号」「运单号」覆盖写，重跑不重复；多店铺 / 多窗口各用自己的 scope_key。
-- 领星接口不支持按更新时间过滤，所以每次整窗重拉；窗口内消失的货件不删，标 `last_seen_at`。
+- 写入按「账号 + 店铺键 + 货件号」「账号 + 发货单号」「发货单 + 运单号」覆盖写，重跑不重复（店铺键见 §6.7）；领星两个接口一次拉全部店铺。
+- 领星接口不支持按更新时间过滤，所以每次整窗重拉；窗口内（按创建时间）创建、这次没返回的货件 / 发货单不删，记 `missing_since`（再出现清空），`last_seen_at` 停在最后一次看到。
+- 领星字段认不出时（#452 审核）：**键字段**（货件号、发货单号、商品行 MSKU 与 GTIN 同时为空、运单号、数组格式）整批失败、ODS 不动；**非键字段**（各时间、数量、状态 / 单号等短文本）存 NULL，该行 `payload_json.parse_warnings` 记字段名和原值，运行结果计 `records_with_warnings`，不挡整批。
 - **签收日留存**：Walmart 通道实际只返回最近约 90 天创建的货件，签收日只在这段时间里拿得到。`ods_walmart_inbound_shipments` 按货件号覆盖写时，签收日 / FC / 状态等字段**只用非空值覆盖**，本次没返回这张货件或字段为空都保留上次的值；另记 `last_seen_at`。
 - **PR-2 前置（生产只读核对）**：`integrations/walmart/INTEGRATION.md` 记的「只读 key 只批了 wfs_inventory」是 2026-10-31 协议 v1 的状态；2026-12-14 用协议 v3 统一网关、8 店真实调用 inbound_shipments 10 次全部成功（Rocky 批准的探测）。PR-2 上线前部署AI 只读核对：任务中心使用的系统身份在网关里对 inbound_shipments 放行；若被拒，按「Rocky 书面批准 + 部署票」放行后再开定时，不在代码里绕过。
 - 有 1 家店不在 Walmart 拉数范围：统一网关的店铺映射配置（服务器配置，刘云龙维护）里没有它。补录方式 = Rocky 书面批准 → 刘云龙在映射里加上并配好该店云函数线路 → 下一次同步自动带上。补录前它没有签收日，依赖签收日的异常不生成。
@@ -148,16 +150,16 @@
 ### 6.7 表（编号开发时取 main 最新 + 1；命名按现有习惯）
 
 - `ods_lingxing_wfs_shipments`、`ods_lingxing_wfs_shipment_items`：由本 PRP 的 PR-1 建，财务 WFS 费用以后只读复用、不建表（本 PR 已同步改 `PRPs/finance-wfs-fees-v1.md` 对应行）。字段与约束经财务代码AI 2026-12-14 确认（「财」= 财务入库运费分摊要用，「P」= PMC 用）：
-  - 店铺：两张表都存 `store_id` = 沃尔玛店铺纯数字 ID（与财务同口径，约束 `^[0-9]+$`），同步时用现有店铺目录（同 WFS 成本计价流水的 StoreDirectory）把领星店铺标识换过来；另存 `lingxing_store_id`、`store_mapping_status`（mapped / unmapped），映射不到时 `store_id` 为空（财 / P）。
-  - 货件表：账号、`store_id`、`shipment_id`（沃尔玛 shipmentId，结算报表入库运费按它挂；财 / P）、领星内部单号 / 入库单号（单独列，不与 shipment_id 混）、状态（P）、FC 代码（P）、配送 / 退货地址（P）、发货单号列表（P）、创建时间（财 / P）、各状态时间（待到货 / 开始收货 / 关闭 / 取消；财 / P）、创建人、领星更新时间、`last_seen_at`、`content_changed_at`、`payload_json`、`row_hash`。唯一键 = 账号 + `store_id`（未映射时用 `lingxing_store_id`）+ `shipment_id`；索引（`store_id`, `shipment_id`）、（`content_changed_at`）。
-  - 货件商品表：`store_id`（财 / P）、`shipment_id`（财 / P）、MSKU（财 / P）、本地 SKU（财 / P）、GTIN（财 / P）、品名、申报数量（财 / P）、实际发货数量（财 / P）、已收数量（财 / P，财务拿实收兜底）、破损数量（P）、`missing_since`、`content_changed_at`、`row_hash`。唯一键 = `store_id` + `shipment_id` + MSKU + GTIN（**不用行序号**，整窗重拉时会变）；索引（`store_id`, `shipment_id`）、（`content_changed_at`）。
+  - 店铺：两张表都存 `store_id` = 沃尔玛店铺纯数字 ID（与财务同口径，约束 `^[0-9]+$`），同步时用现有店铺目录（同 WFS 成本计价流水的 StoreDirectory）把领星店铺标识换过来；另存 `lingxing_store_id`、`store_mapping_status`（mapped / unmapped），映射不到时 `store_id` 为空（财 / P）。货件表另存 `store_key` = `store_id`，映射不到时 = `lx:<lingxing_store_id>`，用于唯一键；同一领星店铺的同一货件后来映射上（或反过来）时原行改键，不新开一行。
+  - 货件表：账号、`store_id`、`shipment_id`（沃尔玛 shipmentId，结算报表入库运费按它挂；财 / P）、领星内部单号 / 入库单号（单独列，不与 shipment_id 混）、状态（P）、FC 代码（P）、配送 / 退货地址（P）、发货单号列表（P）、创建时间（财 / P）、各状态时间（待到货 / 开始收货 / 关闭 / 取消；财 / P）、创建人、领星更新时间、`last_seen_at`、`missing_since`、`content_changed_at`、`payload_json`、`row_hash`。唯一键 = 账号 + `store_key` + `shipment_id`；索引（`store_id`, `shipment_id`）、（`content_changed_at`）。
+  - 货件商品表：`store_id`（财 / P）、`shipment_id`（财 / P）、MSKU（财 / P）、本地 SKU（财 / P）、GTIN（财 / P）、品名、申报数量（财 / P）、实际发货数量（财 / P）、已收数量（财 / P，财务拿实收兜底）、破损数量（P）、`missing_since`、`content_changed_at`、`row_hash`。唯一键 = 货件行（`shipment_ref_id`，货件行按 账号 + `store_key` + `shipment_id` 唯一）+ MSKU + GTIN，等同「店铺 + 货件号 + MSKU + GTIN」且未映射店铺也成立（**不用行序号**，整窗重拉时会变）；MSKU / GTIN 没值存空串，两个都空整批失败；同一货件同一 MSKU + GTIN 出现两次时数量相加；索引（`store_id`, `shipment_id`）、（`content_changed_at`）。
   - 重拉时同一货件里不再出现的商品行：不删，记 `missing_since`；再出现时清空。读方（看板、财务分摊）默认只读 `missing_since` 为空的行。
   - `content_changed_at`：只有 `row_hash` 变了才更新；财务按它找新到 / 有变化的货件补分「未分摊」。`last_seen_at` 每次同步都更新，不作变化信号。
   - 数量：申报 / 实际发货 / 已收 / 破损在领星没有值时存 **NULL，不存 0**（分摊规则「没有实发才按申报」要分得清空和 0）。本 PRP 计算里「实际发货 = 0」指已存 0；NULL 按「没填」处理，规则相同（§6.5、§6.6）。
   - 时间：一律存带时区的 UTC；领星给的北京时间按 +08:00 解析后再存，页面显示转回北京时间。
-  - 不存货件维度运费（入库运费金额来自沃尔玛结算 / 入库运费报表，按 `shipment_id` 挂过来）。
+  - 不存货件维度运费（入库运费金额来自沃尔玛结算 / 入库运费报表，按 `shipment_id` 挂过来）。`payload_json` 去掉头程分摊、辅料、附件、图片和字段名含 price / cost / tax / fee / currency / amount 的字段（`head_fee_type` 保留），行哈希在去掉之后算；原始层保留完整响应。
 - 与财务已有 `fact_walmart_wfs_inbound_items`（沃尔玛入库货件**商品行**，0091 建，财务入库运费现读它）的关系：本 PRP 的 `ods_walmart_inbound_shipments` 是沃尔玛入库货件**表头**（签收日、状态、FC），粒度不同、不重复建；本 PRP 不拉沃尔玛商品行，需要时复用 0091 那张表。
-- `ods_lingxing_shipping_lists`、`ods_lingxing_shipping_list_items`、`ods_lingxing_shipping_list_logistics`
+- `ods_lingxing_shipping_lists`、`ods_lingxing_shipping_list_items`、`ods_lingxing_shipping_list_logistics`（PR-1 建；规则同上：不删记 `missing_since`、`content_changed_at`、数量 NULL、时间 UTC、去价格字段）：发货单唯一键 = 账号 + 发货单号，窗口内消失记 `missing_since`；商品行唯一键 = 发货单行 + 货件号（cargo_code）+ MSKU + 本地 SKU（没值存空串，同键数量相加），按（`store_id`, 货件号）关联货件表；运单号唯一键 = 发货单行 + 物流单号 + 跟踪号（两个都空的跳过），不存费用。字段清单见 `docs/api/pmc-wfs-lingxing-shipments-tables.md`。
 - `ods_walmart_inbound_shipments`
 - `ods_zhongyi_orders`、`ods_zhongyi_tracks`；配置 `ref_zhongyi_config`（密文列）
 - `mart_wfs_shipment_board`、`mart_wfs_shipment_item_board`、`mart_wfs_product_board`、`gov_wfs_board_publications`（按发布版本整批替换，同国内仓批次看板做法）

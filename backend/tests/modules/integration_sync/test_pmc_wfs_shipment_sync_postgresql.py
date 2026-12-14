@@ -647,7 +647,7 @@ def test_store_mapped_later_rekeys_the_same_row(session: Session) -> None:
         ),
         ([ship_page([cargo("SYN1GDM"), cargo("SYN2GDM")], 1)], "SYNC_PMC_WFS_TOTAL_MISMATCH"),
         (
-            [ship_page([{**cargo("SYN1GDM"), "update_date": "yesterday"}])],
+            [ship_page([{**cargo("SYN1GDM"), "cargo_code": ""}])],
             "SYNC_PMC_WFS_RECORD_INVALID",
         ),
     ],
@@ -673,6 +673,29 @@ def test_failed_run_writes_no_ods_rows_but_keeps_raw(
         .where(ApiRawRequestRef.run_id == bad.id)
     )
     assert raw and raw >= 1
+
+
+def test_dirty_non_key_field_does_not_block_the_batch(session: Session) -> None:
+    """#452 审核 P2：一张货件的时间 / 数量认不出，整批照样写入，该字段为空、行上记 warnings。"""
+    bootstrap(session)
+    dirty = cargo("SYNDIRTYGDM", goods=[{**good("SYN-A"), "received_num": "N/A"}])
+    dirty["update_date"] = "2026-13-01"
+    run, _, result = sync(
+        session, LingxingWfsShipmentListSyncHandler, [ship_page([dirty, cargo("SYNCLEANGDM")])]
+    )
+    assert run.status == "succeeded", run.error_code
+    assert result.records_written == 2
+    assert result.records_with_warnings == 1
+    rows = {row.shipment_id: row for row in shipments(session)}
+    assert rows["SYNDIRTYGDM"].lx_updated_at is None
+    assert rows["SYNDIRTYGDM"].lx_created_at is not None
+    assert rows["SYNDIRTYGDM"].payload_json["parse_warnings"] == [
+        {"field": "update_date", "raw": "2026-13-01"}
+    ]
+    assert "parse_warnings" not in rows["SYNCLEANGDM"].payload_json
+    item = next(row for row in items(session) if row.shipment_id == "SYNDIRTYGDM")
+    assert item.received_qty is None and item.declared_qty == 10
+    assert item.payload_json["parse_warnings"] == [{"field": "received_num", "raw": "N/A"}]
 
 
 def test_concurrent_run_for_same_interface_is_rejected_without_requests(

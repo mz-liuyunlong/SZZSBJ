@@ -3,7 +3,7 @@
 | Item | Evidence |
 |---|---|
 | Interface key | `LX-C99E2D00C76D` |
-| Contract status | `READY_FOR_PRP`（原 `DO_NOT_USE`：领星已提供 v2；PMC 按 Rocky 2026-11-27 方案 2 使用 v1） |
+| Contract status | `READY_FOR_PRP`（原 `DO_NOT_USE`：领星已提供 v2；PMC 按 Rocky 2026-11-27 方案 2 使用 v1，2026-12-14 书面确认见 `PRPs/pmc-wfs-shipment-board.md` §0） |
 | Normalized interface source | `docs/integrations/lingxing-walmart-openapi/normalized/interfaces.csv#LX-C99E2D00C76D` |
 | Path | `/cepf/warehouse/api/openApi/queryShippingListPage` |
 | Method | `POST` |

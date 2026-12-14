@@ -39,6 +39,7 @@ from app.modules.integration_sync.handlers.lingxing_pmc_wfs_sync import (
     parse_shipment,
     parse_shipping_list,
     parse_time,
+    payload_has_warnings,
     row_hash,
     strip_sensitive,
 )
@@ -399,12 +400,50 @@ def test_parse_shipment_merges_duplicate_item_keys_and_rejects_bad_rows() -> Non
     for bad in (
         cargo(cargo_code=""),
         cargo(cargo_good_list=[{"msku": "", "gtin": ""}]),
-        cargo(cargo_good_list=[{**good, "received_num": "1.5"}]),
         cargo(cargo_good_list="x"),
-        cargo(update_date="yesterday"),
+        cargo(cargo_good_list=["x"]),
     ):
         with pytest.raises(PmcWfsSyncError):
             parse_shipment(bad, EMPTY)
+
+
+def test_dirty_non_key_fields_become_null_with_parse_warnings() -> None:
+    """#452 审核 P2：非键字段认不出不挡整批，存 NULL、行上记 parse_warnings。"""
+    good = cargo()["cargo_good_list"][0]  # type: ignore[index]
+    dirty = cargo(
+        update_date="2026-13-01",
+        to_receive_time="N/A",
+        cargo_status="X" * 80,
+        cargo_good_list=[{**good, "received_num": "1.5", "declare_num": "abc"}],
+    )
+    header, items = parse_shipment(dirty, EMPTY)
+    assert header["lx_updated_at"] is None
+    assert header["to_receive_at"] is None
+    assert header["shipment_status"] is None
+    assert header["lx_created_at"] is not None  # 认得出的照常
+    assert {w["field"] for w in header["payload_json"]["parse_warnings"]} == {
+        "update_date",
+        "to_receive_time",
+        "cargo_status",
+    }
+    assert header["row_hash"] == row_hash(dirty)  # 行哈希照旧
+    item = next(iter(items.values()))
+    assert item["received_qty"] is None and item["declared_qty"] is None
+    assert item["payload_json"]["parse_warnings"] == [
+        {"field": "declare_num", "raw": "abc"},
+        {"field": "received_num", "raw": "1.5"},
+    ]
+    assert payload_has_warnings(item["payload_json"])
+    clean_header, clean_items = parse_shipment(cargo(), EMPTY)
+    assert "parse_warnings" not in clean_header["payload_json"]
+    assert not payload_has_warnings(next(iter(clean_items.values()))["payload_json"])
+    sp_header, sp_items, _ = parse_shipping_list(
+        shipping_list(expected_arrival_time="soon", warehouse_id="W" * 70), EMPTY
+    )
+    assert sp_header["expected_arrival_at"] is None and sp_header["warehouse_id"] is None
+    assert len(sp_header["payload_json"]["parse_warnings"]) == 2
+    with pytest.raises(PmcWfsSyncError):  # 键字段仍整批失败
+        parse_shipping_list(shipping_list(shipping_code=""), EMPTY)
 
 
 def test_parse_shipping_list_links_cargo_logistics_and_drops_prices() -> None:

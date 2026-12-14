@@ -18,6 +18,10 @@ Rules:
   both clear when the row comes back. ``last_seen_at`` moves on every run that returns the row;
   ``content_changed_at`` only when ``row_hash`` changed;
 * empty provider quantities stay NULL; provider Beijing times are stored as UTC;
+* a record whose **key** field is unusable (shipment / shipping-list code, item without MSKU
+  and GTIN, logistics numbers) fails the run; any other time / quantity / short text that
+  cannot be parsed is stored as NULL, listed in ``payload_json.parse_warnings`` and counted
+  in ``records_with_warnings`` — one dirty value never blocks the whole sync;
 * price / fee fields are dropped from ``payload_json`` (the RAW layer keeps the response);
 * one run per interface and account at a time (PostgreSQL advisory lock on a dedicated
   connection plus a live-lease check), the same as the WFS cost valuation sync.
@@ -130,6 +134,8 @@ class PmcWfsSyncResult:
     records_written: int
     records_changed: int
     records_missing: int
+    # 有字段没认出来（存 NULL、行上记 parse_warnings）的单据数；不挡整批（#452 审核 P2）
+    records_with_warnings: int = 0
 
 
 # --------------------------------------------------------------------------- runtime
@@ -358,8 +364,62 @@ SHIPMENT_ITEM_QTY = ("declared_qty", "shipped_qty", "received_qty", "damaged_qty
 SHIPPING_ITEM_QTY = ("shipped_qty", "applied_qty", "box_count")
 
 
+def _raw_preview(value: JsonValue) -> str:
+    if isinstance(value, (dict, list)):
+        return type(value).__name__
+    return str(value)[:64]
+
+
+class _Warnings:
+    """Non-key fields that could not be parsed: stored as NULL and listed on the row (#452 P2)."""
+
+    def __init__(self) -> None:
+        self.items: list[dict[str, str]] = []
+
+    def time(self, value: JsonValue, field: str) -> datetime | None:
+        try:
+            return parse_time(value)
+        except PmcWfsSyncError:
+            self.items.append({"field": field, "raw": _raw_preview(value)})
+            return None
+
+    def quantity(self, value: JsonValue, field: str) -> int | None:
+        try:
+            return parse_quantity(value)
+        except PmcWfsSyncError:
+            self.items.append({"field": field, "raw": _raw_preview(value)})
+            return None
+
+    def text(self, value: JsonValue, field: str, limit: int) -> str | None:
+        try:
+            return _text(value, limit=limit)
+        except PmcWfsSyncError:
+            self.items.append({"field": field, "raw": _raw_preview(value)})
+            return None
+
+    def payload(self, record: JsonValue) -> dict[str, object]:
+        payload = _payload(record)
+        if self.items:
+            payload["parse_warnings"] = list(self.items)
+        return payload
+
+
+def payload_has_warnings(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("parse_warnings"):
+        return True
+    merged = payload.get("merged")
+    return isinstance(merged, list) and any(payload_has_warnings(item) for item in merged)
+
+
 def parse_shipment(record: JsonValue, stores: StoreDirectory) -> tuple[Columns, dict]:
-    """One WFS cargo record → (shipment columns, {(msku, gtin): item columns})."""
+    """One WFS cargo record → (shipment columns, {(msku, gtin): item columns}).
+
+    Key fields (cargo_code, store ID, an item without MSKU and GTIN, a non-list goods array)
+    fail the whole run; other fields that cannot be parsed are stored as NULL and listed in the
+    row's ``payload_json.parse_warnings``.
+    """
     if not isinstance(record, dict):
         raise _invalid()
     shipment_id = _text(record.get("cargo_code"), limit=64)
@@ -367,33 +427,34 @@ def parse_shipment(record: JsonValue, stores: StoreDirectory) -> tuple[Columns, 
         raise _invalid()
     lingxing_store_id = _text(record.get("store_id"), limit=64)
     store_id, mapping = resolve_store(stores, lingxing_store_id, record.get("store_name"))
+    warn = _Warnings()
     columns: Columns = {
         "store_key": store_key(store_id, lingxing_store_id),
         "store_id": store_id,
         "lingxing_store_id": lingxing_store_id,
         "store_mapping_status": mapping,
         "shipment_id": shipment_id,
-        "lingxing_shipment_ref": _text(record.get("id"), limit=64),
-        "inbound_order_id": _text(record.get("in_bound_order_id"), limit=64),
-        "shipment_status": _text(record.get("cargo_status"), limit=64),
-        "lingxing_status_code": _text(record.get("status"), limit=16),
+        "lingxing_shipment_ref": warn.text(record.get("id"), "id", 64),
+        "inbound_order_id": warn.text(record.get("in_bound_order_id"), "in_bound_order_id", 64),
+        "shipment_status": warn.text(record.get("cargo_status"), "cargo_status", 64),
+        "lingxing_status_code": warn.text(record.get("status"), "status", 16),
         "lingxing_status_name": _text(record.get("status_name")),
-        "sync_status": _text(record.get("cargo_sync_status"), limit=64),
-        "fc_code": _text(record.get("logistics_code"), limit=64),
+        "sync_status": warn.text(record.get("cargo_sync_status"), "cargo_sync_status", 64),
+        "fc_code": warn.text(record.get("logistics_code"), "logistics_code", 64),
         "distribution_address": _text(record.get("distribution_addresses")),
         "return_address": _text(record.get("return_addresses")),
         "shipping_list_codes": _code_list(record.get("shipping_list_codes")),
         "creator": _text(record.get("creator")),
-        "lx_created_at": parse_time(record.get("cargo_create_date")),
-        "lx_updated_at": parse_time(record.get("update_date")),
-        "to_pending_at": parse_time(record.get("to_pending_time")),
-        "to_await_at": parse_time(record.get("to_await_time")),
-        "to_receive_at": parse_time(record.get("to_receive_time")),
-        "to_closed_at": parse_time(record.get("to_closed_time")),
-        "to_cancelled_at": parse_time(record.get("to_cancelled_time")),
+        "lx_created_at": warn.time(record.get("cargo_create_date"), "cargo_create_date"),
+        "lx_updated_at": warn.time(record.get("update_date"), "update_date"),
+        "to_pending_at": warn.time(record.get("to_pending_time"), "to_pending_time"),
+        "to_await_at": warn.time(record.get("to_await_time"), "to_await_time"),
+        "to_receive_at": warn.time(record.get("to_receive_time"), "to_receive_time"),
+        "to_closed_at": warn.time(record.get("to_closed_time"), "to_closed_time"),
+        "to_cancelled_at": warn.time(record.get("to_cancelled_time"), "to_cancelled_time"),
         "row_hash": row_hash(record),
-        "payload_json": _payload(record),
     }
+    columns["payload_json"] = warn.payload(record)
     goods = record.get("cargo_good_list")
     if goods is not None and not isinstance(goods, list):
         raise _invalid()
@@ -406,32 +467,33 @@ def parse_shipment(record: JsonValue, stores: StoreDirectory) -> tuple[Columns, 
         if not msku and not gtin:
             raise _invalid()
         damaged = good.get("dameged_qty", good.get("damaged_qty"))
-        rows.append(
-            (
-                (msku, gtin),
-                {
-                    "store_id": store_id,
-                    "lingxing_store_id": lingxing_store_id,
-                    "store_mapping_status": mapping,
-                    "shipment_id": shipment_id,
-                    "msku": msku,
-                    "gtin": gtin,
-                    "local_sku": _text(good.get("sku")),
-                    "product_name": _text(good.get("product_name")),
-                    "declared_qty": parse_quantity(good.get("declare_num")),
-                    "shipped_qty": parse_quantity(good.get("shipments_num")),
-                    "received_qty": parse_quantity(good.get("received_num")),
-                    "damaged_qty": parse_quantity(damaged),
-                    "row_hash": row_hash(good),
-                    "payload_json": _payload(good),
-                },
-            )
-        )
+        item_warn = _Warnings()
+        item: Columns = {
+            "store_id": store_id,
+            "lingxing_store_id": lingxing_store_id,
+            "store_mapping_status": mapping,
+            "shipment_id": shipment_id,
+            "msku": msku,
+            "gtin": gtin,
+            "local_sku": _text(good.get("sku")),
+            "product_name": _text(good.get("product_name")),
+            "declared_qty": item_warn.quantity(good.get("declare_num"), "declare_num"),
+            "shipped_qty": item_warn.quantity(good.get("shipments_num"), "shipments_num"),
+            "received_qty": item_warn.quantity(good.get("received_num"), "received_num"),
+            "damaged_qty": item_warn.quantity(damaged, "dameged_qty"),
+            "row_hash": row_hash(good),
+        }
+        item["payload_json"] = item_warn.payload(good)
+        rows.append(((msku, gtin), item))
     return columns, _merge_rows(rows, SHIPMENT_ITEM_QTY)
 
 
 def parse_shipping_list(record: JsonValue, stores: StoreDirectory) -> tuple[Columns, dict, dict]:
-    """One shipping-list record → (header, {(cargo, msku, sku): item}, {(no, track): logistics})."""
+    """One shipping-list record → (header, {(cargo, msku, sku): item}, {(no, track): logistics}).
+
+    Key fields (shipping_code, item cargo / MSKU / SKU, logistics numbers, non-list arrays) fail
+    the whole run; other fields that cannot be parsed are stored as NULL with ``parse_warnings``.
+    """
     if not isinstance(record, dict):
         raise _invalid()
     code = _text(record.get("shipping_code"), limit=64)
@@ -451,32 +513,31 @@ def parse_shipping_list(record: JsonValue, stores: StoreDirectory) -> tuple[Colu
         cargo_code = _key_text(good.get("cargo_code"), limit=64)
         if cargo_code and cargo_code not in cargo_codes:
             cargo_codes.append(cargo_code)
-        lingxing_store_id = _text(good.get("store_id"), limit=64)
+        item_warn = _Warnings()
+        lingxing_store_id = item_warn.text(good.get("store_id"), "store_id", 64)
         store_id, mapping = resolve_store(stores, lingxing_store_id, good.get("store_name"))
         msku = _key_text(good.get("msku"), limit=255)
         local_sku = _key_text(good.get("sku"), limit=255)
-        item_rows.append(
-            (
-                (cargo_code, msku, local_sku),
-                {
-                    "shipping_list_code": code,
-                    "cargo_code": cargo_code,
-                    "store_id": store_id,
-                    "lingxing_store_id": lingxing_store_id,
-                    "store_mapping_status": mapping,
-                    "msku": msku,
-                    "local_sku": local_sku,
-                    "gtin": _text(good.get("gtin")),
-                    "product_name": _text(good.get("product_name")),
-                    "shipped_qty": parse_quantity(good.get("shipments_num")),
-                    "applied_qty": parse_quantity(good.get("apply_num")),
-                    "box_count": parse_quantity(good.get("box_num")),
-                    "quantity_in_case": parse_quantity(good.get("quantity_in_case")),
-                    "row_hash": row_hash(good),
-                    "payload_json": _payload(good),
-                },
-            )
-        )
+        item: Columns = {
+            "shipping_list_code": code,
+            "cargo_code": cargo_code,
+            "store_id": store_id,
+            "lingxing_store_id": lingxing_store_id,
+            "store_mapping_status": mapping,
+            "msku": msku,
+            "local_sku": local_sku,
+            "gtin": _text(good.get("gtin")),
+            "product_name": _text(good.get("product_name")),
+            "shipped_qty": item_warn.quantity(good.get("shipments_num"), "shipments_num"),
+            "applied_qty": item_warn.quantity(good.get("apply_num"), "apply_num"),
+            "box_count": item_warn.quantity(good.get("box_num"), "box_num"),
+            "quantity_in_case": item_warn.quantity(
+                good.get("quantity_in_case"), "quantity_in_case"
+            ),
+            "row_hash": row_hash(good),
+        }
+        item["payload_json"] = item_warn.payload(good)
+        item_rows.append(((cargo_code, msku, local_sku), item))
     logistics_rows: dict[tuple[str, ...], Columns] = {}
     for entry in logistics or []:
         if not isinstance(entry, dict):
@@ -492,29 +553,36 @@ def parse_shipping_list(record: JsonValue, stores: StoreDirectory) -> tuple[Colu
             "row_hash": row_hash({"logistics_number": number, "tracking_number": tracking}),
         }
     actual_due = record.get("actual_due_time", record.get("actual_due_ime"))
+    warn = _Warnings()
     header: Columns = {
         "shipping_list_code": code,
-        "shipping_status": _text(record.get("shipping_status"), limit=64),
+        "shipping_status": warn.text(record.get("shipping_status"), "shipping_status", 64),
         "logistics_status": _text(record.get("order_logistics_status")),
-        "logistics_provider_id": _text(record.get("logistics_provider_id"), limit=64),
-        "logistics_channel_id": _text(record.get("logistics_channel_id"), limit=64),
-        "logistics_center_code": _text(record.get("logistics_code"), limit=64),
-        "warehouse_id": _text(record.get("warehouse_id"), limit=64),
-        "head_fee_type": _text(record.get("head_fee_type"), limit=64),
+        "logistics_provider_id": warn.text(
+            record.get("logistics_provider_id"), "logistics_provider_id", 64
+        ),
+        "logistics_channel_id": warn.text(
+            record.get("logistics_channel_id"), "logistics_channel_id", 64
+        ),
+        "logistics_center_code": warn.text(record.get("logistics_code"), "logistics_code", 64),
+        "warehouse_id": warn.text(record.get("warehouse_id"), "warehouse_id", 64),
+        "head_fee_type": warn.text(record.get("head_fee_type"), "head_fee_type", 64),
         "creator": _text(record.get("creator")),
         "principal_user_name": _text(record.get("principal_user_name")),
         "remark": _text(record.get("shipping_remark")),
         "cargo_codes": cargo_codes,
-        "lx_created_at": parse_time(record.get("gmt_create")),
-        "delivery_at": parse_time(record.get("delivery_time")),
-        "actual_delivery_at": parse_time(record.get("actual_delivery_time")),
-        "sail_at": parse_time(record.get("sail_time")),
-        "expected_arrival_at": parse_time(record.get("expected_arrival_time")),
-        "arrival_at": parse_time(record.get("arrival_time")),
-        "actual_due_at": parse_time(actual_due),
+        "lx_created_at": warn.time(record.get("gmt_create"), "gmt_create"),
+        "delivery_at": warn.time(record.get("delivery_time"), "delivery_time"),
+        "actual_delivery_at": warn.time(record.get("actual_delivery_time"), "actual_delivery_time"),
+        "sail_at": warn.time(record.get("sail_time"), "sail_time"),
+        "expected_arrival_at": warn.time(
+            record.get("expected_arrival_time"), "expected_arrival_time"
+        ),
+        "arrival_at": warn.time(record.get("arrival_time"), "arrival_time"),
+        "actual_due_at": warn.time(actual_due, "actual_due_time"),
         "row_hash": row_hash(record),
-        "payload_json": _payload(record),
     }
+    header["payload_json"] = warn.payload(record)
     return header, _merge_rows(item_rows, SHIPPING_ITEM_QTY), logistics_rows
 
 
@@ -523,6 +591,16 @@ class _Parsed:
     raw_ref_id: UUID
     header: Columns
     children: tuple[dict, ...]
+
+
+def _parsed_has_warnings(item: _Parsed) -> bool:
+    if payload_has_warnings(item.header.get("payload_json")):
+        return True
+    return any(
+        payload_has_warnings(child.get("payload_json"))
+        for children in item.children
+        for child in children.values()
+    )
 
 
 def advisory_lock_key(interface_key: str, source_account_ref: str) -> int:
@@ -822,6 +900,7 @@ class LingxingPmcWfsSyncHandler:
     ) -> PmcWfsSyncResult:
         run_id = run.id
         now = utc_now()
+        warned = sum(1 for item in parsed if _parsed_has_warnings(item))
         try:
             written, changed, missing = self._upsert(run, window, parsed, now)
             run.status = "succeeded"
@@ -833,12 +912,14 @@ class LingxingPmcWfsSyncHandler:
             logger.exception("pmc_wfs_apply_failed run_id=%s", run_id)
             return self._recover_and_fail(run_id, "SYNC_PMC_WFS_APPLY_FAILED")
         logger.info(
-            "pmc_wfs_sync_succeeded run_id=%s interface=%s written=%s changed=%s missing=%s",
+            "pmc_wfs_sync_succeeded run_id=%s interface=%s written=%s changed=%s missing=%s "
+            "records_with_warnings=%s",
             run_id,
             self.spec.interface_key,
             written,
             changed,
             missing,
+            warned,
         )
         return PmcWfsSyncResult(
             run_id=run_id,
@@ -847,6 +928,7 @@ class LingxingPmcWfsSyncHandler:
             records_written=written,
             records_changed=changed,
             records_missing=missing,
+            records_with_warnings=warned,
         )
 
     def _upsert(

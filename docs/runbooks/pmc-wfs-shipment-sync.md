@@ -24,7 +24,8 @@
 | 错误码 | 意思 | 处理 |
 |---|---|---|
 | `SYNC_PMC_WFS_TOTAL_CHANGED` / `SYNC_PMC_WFS_INCOMPLETE_PAGE` / `SYNC_PMC_WFS_TOTAL_MISMATCH` | 翻页期间领星总数变了或页不全 | 整批没写 ODS，下一次自动重拉；连续出现再看原始层 |
-| `SYNC_PMC_WFS_RECORD_INVALID` | 某行字段格式认不出（时间 / 数量） | 整批没写；看该批原始页，把格式发给 PMC 代码AI |
+| `SYNC_PMC_WFS_RECORD_INVALID` | 某行**键字段**不能用（货件号 / 发货单号为空、商品行 MSKU 和 GTIN 都空、运单号超长、数组格式不对） | 整批没写；看该批原始页，把格式发给 PMC 代码AI |
+| 运行成功，日志 `records_with_warnings` > 0 | 有单据的时间 / 数量等非键字段认不出：该字段存空，行的 `payload_json.parse_warnings` 记了字段名和原值 | 不挡同步；把 warnings 里的格式发给 PMC 代码AI 补解析 |
 | `SYNC_PMC_WFS_MAX_PAGES_REACHED` | 超过 100 页 | 窗口内单据超 2 万张，调大配置 `max_pages` 前先问 Rocky |
 | `SYNC_PMC_WFS_CONCURRENT_RUN` | 同一个同步上一批还在跑 | 等它结束 |
 
