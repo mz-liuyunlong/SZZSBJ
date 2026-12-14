@@ -544,6 +544,7 @@ def test_restricted_generic_rejects_unreviewed_error_code(signer: ContractSigner
     )
     assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
 
+
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 def test_protected_runtime_denies_validly_signed_writes(
     signer: ContractSigner, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, method: str
@@ -553,7 +554,9 @@ def test_protected_runtime_denies_validly_signed_writes(
     monkeypatch.setenv(cloud_safety.MODE_ENV, "protected-read")
     monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "restricted-read")
     monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": []}))
-    monkeypatch.setenv(scf_runtime.PUBLIC_KEYS_ENV, json.dumps({signer.kid: signer.public_key_b64()}))
+    monkeypatch.setenv(
+        scf_runtime.PUBLIC_KEYS_ENV, json.dumps({signer.kid: signer.public_key_b64()})
+    )
     monkeypatch.setenv(scf_runtime.FUNCTION_NAME_ENV, FUNCTION)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
@@ -573,9 +576,7 @@ def test_protected_runtime_denies_validly_signed_writes(
     monkeypatch.setattr(cloud_safety.CloudSafetyGate, "from_env", lambda _: Gate())
     monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
     monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
-    monkeypatch.setattr(
-        scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object()
-    )
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
     monkeypatch.setattr(scf_runtime, "_generic_transport_from_env", lambda **kw: Transport())
     event = signer.sign_generic(
         store_code=STORE, function_name=FUNCTION, method=method, path="/v3/items"
