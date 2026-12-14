@@ -420,3 +420,8 @@ includes a digest of the key ID, not key material. Never reuse a revoked ID.
 Remove retired public keys from verification configuration and confirm every
 reachable version honors revocation. This does not revoke Tencent temporary
 credentials, issued Walmart tokens or already admitted calls.
+
+A dedicated isolated Redis 7 CI service exercises the packaged admission script
+with 64 competing requests, policy modification denial, live key revocation,
+stop decisions, and missing state/audit denial. This is not a production TLS,
+IAM, disaster recovery or tamper-proof audit acceptance.

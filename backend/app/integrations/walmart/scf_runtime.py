@@ -370,9 +370,7 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
 
                         def protected_authorize(request: PreparedRequest) -> None:
                             read_policy(request)
-                            gate.admit(
-                                event["auth"]["request_id"], key_id=event["auth"]["kid"]
-                            )
+                            gate.admit(event["auth"]["request_id"], key_id=event["auth"]["kid"])
 
                         authorize = protected_authorize
                 except ContractError as error:
