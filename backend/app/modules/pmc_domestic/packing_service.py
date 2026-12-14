@@ -28,6 +28,7 @@ from app.modules.pmc_domestic.packing_repository import (
     order_read,
 )
 from app.modules.pmc_domestic.packing_rules import (
+    PACKABLE_FULFILLMENT_TYPES,
     fingerprint,
     listing_blocked_reasons,
     listing_version,
@@ -422,7 +423,7 @@ class PackingService:
         return results[0]
 
     def listing_rows(self, candidate):
-        """Same eligibility as Listing 管理: published WFS rows with a product link.
+        """Published WFS / WFS Eligible rows with a product link (Rocky 2026-12-14).
 
         Rows are found by local SKU or by the ItemID the resolver attributed to the
         candidate (its listing may have no local SKU yet; owner decision 2026-10-31).
@@ -437,7 +438,7 @@ class PackingService:
                     Listing.source_account_ref == candidate.source_account_ref,
                     identity,
                     Listing.standard_status == "PUBLISHED",
-                    Listing.fulfillment_type == "1",
+                    Listing.fulfillment_type.in_(PACKABLE_FULFILLMENT_TYPES),
                     Listing.item_url.isnot(None),
                     func.length(func.trim(Listing.item_url)) > 0,
                 )
@@ -474,7 +475,7 @@ class PackingService:
     def _target_blocked(self, candidate, listing):
         """Why a Listing may not be the target of this candidate (empty = usable).
 
-        Same proof as the pending list (published, product link, WFS converted, GTIN,
+        Same proof as the pending list (published, product link, WFS or WFS Eligible, GTIN,
         MSKU) plus: the Listing's own local SKU, when recorded, must be this SKU; a
         cross-store target needs the shared-stock proof.
         """

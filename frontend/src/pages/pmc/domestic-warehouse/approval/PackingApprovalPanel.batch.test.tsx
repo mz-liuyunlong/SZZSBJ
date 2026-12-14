@@ -92,6 +92,6 @@ test("batch approval approves each selected row in turn and skips blocked rows",
   const result = resultTitle.closest<HTMLElement>('[role="dialog"]')!;
   expect(result).not.toBeNull();
   expect(within(result).getByText(/成功 2 张：PK991101-001、PK991101-002、PK991101-003/)).toBeInTheDocument();
-  expect(within(result).getByText(/跳过 1 张：IB-c \/ TT00236（待补资料：该 ItemID 尚未完成 WFS 转换/)).toBeInTheDocument();
+  expect(within(result).getByText(/跳过 1 张：IB-c \/ TT00236（待补资料：该 ItemID 是卖家自发货/)).toBeInTheDocument();
   expect(refresh).toHaveBeenCalled();
 });

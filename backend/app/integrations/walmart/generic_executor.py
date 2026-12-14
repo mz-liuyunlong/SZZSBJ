@@ -12,7 +12,6 @@ from app.integrations.walmart.generic_protocol import MAX_RESULT_BYTES, VERSION
 from app.integrations.walmart.https_transport import TransportRejected
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
-
 # Only reviewed error codes may cross the restricted executor boundary.
 _RESTRICTED_ERROR_CODES = frozenset(
     {
