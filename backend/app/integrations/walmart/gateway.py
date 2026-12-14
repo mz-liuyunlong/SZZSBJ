@@ -432,7 +432,7 @@ class FileOutbox:
         try:
             claimed.rename(claimed.with_suffix(".json"))
         except OSError:
-            logger.exception("walmart audit outbox: could not release %s", claimed.name)
+            logger.error("walmart audit outbox: could not release %s", claimed.name)
 
     def drain(self, sink: AuditSink) -> bool:
         for stale in self._stale_claims():
@@ -671,7 +671,7 @@ class WalmartGateway:
                     # attempting (still refuses a retry), the audit row carries the ledger
                     # failure, and the caller gets that stable code.
                     code = _ledger_error_code(ledger_error)
-                    logger.exception(
+                    logger.error(
                         "walmart ledger finish failed after a transport error: key=%s code=%s",
                         idempotency_key,
                         code,
@@ -710,7 +710,7 @@ class WalmartGateway:
                 # the next attempt is refused until reconciliation, and the caller gets a
                 # stable code instead of a half-truth success.
                 ledger_failure = _ledger_error_code(error)
-                logger.exception(
+                logger.error(
                     "walmart ledger finish failed after the call: key=%s code=%s",
                     idempotency_key,
                     ledger_failure,
@@ -750,11 +750,31 @@ class WalmartGateway:
     ) -> tuple[dict[str, Any], ...]:
         """All pages of a read operation or nothing (bounded; never a silently short list)."""
         started = self._clock()
-        operation = self.authorize(
-            actor=actor, store_code=store_code, operation_key=contract.operation, approval_ref=None
-        )
-        if operation.is_write:
-            raise GatewayError("WALMART_PAGE_WRITE_FORBIDDEN")
+        operation: Operation | None = None
+        try:
+            operation = self.authorize(
+                actor=actor,
+                store_code=store_code,
+                operation_key=contract.operation,
+                approval_ref=None,
+            )
+            if operation.is_write:
+                raise GatewayError("WALMART_PAGE_WRITE_FORBIDDEN")
+        except GatewayError as error:
+            self._record(
+                store_code,
+                contract.operation,
+                operation,
+                actor,
+                None,
+                None,
+                None,
+                None,
+                "denied",
+                error.code,
+                started,
+            )
+            raise
         try:
             rows = collect_read_pages(
                 _ActorBoundClient(self._client, actor),  # type: ignore[arg-type]
@@ -855,7 +875,7 @@ class WalmartGateway:
             self._audit(record)
             return True
         except Exception:
-            logger.exception("walmart audit sink failed; record kept in outbox")
+            logger.error("walmart audit sink failed; record kept in outbox")
             log_audit(record)
             self._outbox.append(record)
             return False
@@ -865,7 +885,7 @@ class WalmartGateway:
         try:
             drained = self._outbox.drain(self._audit)
         except Exception:
-            logger.exception("walmart audit outbox drain failed")
+            logger.error("walmart audit outbox drain failed")
             return False
         if not drained:
             logger.warning(

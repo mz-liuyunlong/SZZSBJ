@@ -351,6 +351,31 @@ def test_pages_collects_all_pages_with_actor(world):
     assert records[-1].outcome == "ok" and records[-1].operation_key == "inbound_shipment_items"
     with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
         gateway.pages(STORE, actor=_user("action:walmart:feeds:read"), contract=contract)
+    assert len(transport.calls) == 2
+    assert len(records) == 2
+    assert records[-1].outcome == "denied"
+    assert records[-1].error_code == "WALMART_PERMISSION_DENIED"
+
+
+@pytest.mark.parametrize(
+    ("actor", "operation", "code"),
+    [
+        (_user("*", stores={OTHER}), "inbound_shipment_items", "WALMART_STORE_NOT_AUTHORIZED"),
+        (_user("*"), "not_registered", "WALMART_API_NOT_REGISTERED"),
+        (_user("*"), "wfs_inbound_preview", "WALMART_WRITE_APPROVAL_REQUIRED"),
+    ],
+)
+def test_page_denial_audited_without_transport(world, actor, operation, code):
+    gateway, transport, records = world
+    contract = PageContract(operation=operation, items_path=("items",), mode="offset")
+    with pytest.raises(GatewayError, match=code):
+        gateway.pages(STORE, actor=actor, contract=contract)
+    assert not transport.calls
+    assert len(records) == 1
+    assert records[0].outcome == "denied"
+    assert records[0].error_code == code
+    assert records[0].operation_key == operation
+    assert records[0].status_code is None
 
 
 def test_call_many_isolates_store_failures(world):
@@ -424,6 +449,8 @@ def test_audit_failure_before_a_write_refuses_it_and_closes_the_ledger(world, ca
     assert transport.calls == []  # intent could not be recorded -> nothing sent
     assert gateway.ledger.status("cancel:PMC-A") == "failed"
     assert gateway.pending_audit >= 1 and "walmart_call store=HK2614" in caplog.text
+    assert "disk full" not in caplog.text
+    assert "walmart audit sink failed" in caplog.text
     # Sink back: the outbox flushes first, then the write proceeds and is fully recorded.
     state["fail"] = False
     transport.push(STORE, "/v3/fulfillment/inbound-shipments/PMC-A", 200, {"status": "OK"})
@@ -603,7 +630,7 @@ def test_ledger_state_machine_is_enforced():
         ledger.begin("k", **fields)
 
 
-def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audited(world):
+def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audited(world, caplog):
     """Round 4 (P3): Walmart already applied the write but ``finish`` blew up. The result
     row must still be written (carrying the ledger failure), the key stays attempting so a
     retry is refused until reconciliation, and the caller gets a stable code."""
@@ -639,6 +666,8 @@ def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audite
     assert [r.outcome for r in records[-2:]] == ["attempt", "ok"]
     assert records[-1].status_code == 200 and records[-1].error_code == "WALMART_LEDGER_UNAVAILABLE"
     assert inner.status("cancel:PMC-LF") == "attempting"
+    assert "database went away" not in caplog.text
+    assert "walmart ledger finish failed after the call" in caplog.text
     with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
         gateway.call(
             STORE,

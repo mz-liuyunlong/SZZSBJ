@@ -34,7 +34,7 @@ SZZSBJ Service / Celery
   -> WalmartReadAPI.call(store_code, operation, params)
   -> Tencent CVM instance role（无 Walmart 凭据）
   -> STS AssumeRole -> 账号 B 短期 Tencent 身份
-  -> Tencent SCF Invoke（仅指定店铺的受控函数）
+  -> Tencent SCF Invoke（应用指定目标；不代表 CAM 函数级授权）
   -> 账号 B SCF 验证绑定店铺 + API 契约 + 只读策略
   -> 账号 B SCF 读取本店 SSM -> 获取 Walmart Access Token
   -> SCF 发出 Walmart HTTPS GET -> 返回获授权业务数据
@@ -104,9 +104,9 @@ SZZSBJ Service / Celery
 
 1. 离线测试：`pytest -q tests/integrations/walmart/test_tenc_sts_identity.py tests/integrations/walmart/test_scf_read_factory.py`
 2. 运行 `ruff format --check .`、`ruff check .`、`pytest`、`python -c "import app.main"`，以 GitHub CI 为准。
-3. 在账号 A 和账号 B 核对最小权限：CVM 可 AssumeRole；受限角色仅 Invoke；主服务器无 SSM 读权限、无 SCF 修改权限。
+3. 核对实际生效的最小权限及继承策略。Invoke 为操作级授权（负责人转交腾讯云答复），不得视为函数级隔离；还须验证主服务器无 SSM 读权限、无 SCF 修改权限及无旧 Token Broker 越权能力。未通过不得启用候选通道。
 4. 验收拒绝跨店调用、未批准操作、服务端用户无权店铺；确认日志中无 Token 和认证头。
-5. **在单独生产变更审批后**核对云端代码并发布不可变版本、设定 `stable`，再跑九店测试。
+5. **先完成正式平台授权及隔离环境安全验收，再取得单独生产变更审批。** 本 PR 不启用任何新通道；历史 Health 成功不构成权限隔离或生产验收证据。
 6. 业务同步、分页、RAW/审计、DQ、幂等和 Celery 任务作为后续独立验收，不在本 PR 启用。
 
 ## WFS 写操作（2026-10-31 新增，默认关闭）
