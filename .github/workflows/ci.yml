@@ -709,7 +709,12 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_cloud_safety_redis.py
       - name: Test independent owner grant and cross-host scan exclusion on isolated Redis
         run: |
-          PYTHONPATH="backend:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py
+          test_stage="$(mktemp -d "$RUNNER_TEMP/walmart-foundation.XXXXXX")"
+          cp -R "$RUNNER_TEMP/walmart-scf-stage/app" "$test_stage/app"
+          for module in owner_approval scan_recovery pagination client planner; do
+            cp "backend/app/integrations/walmart/$module.py" "$test_stage/app/integrations/walmart/"
+          done
+          PYTHONPATH="$test_stage:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py
       - name: Upload tested Tencent SCF ZIP
         uses: actions/upload-artifact@v4
         with:
