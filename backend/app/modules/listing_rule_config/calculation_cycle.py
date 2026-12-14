@@ -29,13 +29,9 @@ class ListingCalculationCycle:
 
 
 def resolve_listing_cycle(
-    session: Session, *, now: datetime, scheduled: bool = False
+    session: Session, *, now: datetime, scheduled: bool = False, manual: bool = False
 ) -> ListingCalculationCycle:
-    """Pin the currently effective rule and latest due China-time cycle.
-
-    Preserve the formal task's fail-closed behavior for a rule not effective
-    at the selected cycle. Both callers must use this exact resolver.
-    """
+    """Resolve the scheduled time or an explicit current LA closing cutoff."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     rule = session.scalar(
@@ -49,6 +45,15 @@ def resolve_listing_cycle(
         if rule is not None
         else ListingGradeRuleConfig()
     )
+    if scheduled and manual:
+        raise ValueError("LISTING_CALCULATION_MODE_INVALID")
+    if manual:
+        return ListingCalculationCycle(
+            rule_version=rule.version if rule is not None else 0,
+            config=config,
+            scheduled_at=now.astimezone(CHINA),
+            cutoff_date_la=rating_cutoff_la(now),
+        )
     hour, minute = map(int, config.execution_time.split(":"))
     cycle = now.astimezone(CHINA).replace(hour=hour, minute=minute, second=0, microsecond=0)
     if now < cycle:

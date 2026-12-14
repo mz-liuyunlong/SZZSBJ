@@ -47,15 +47,9 @@ def financial_day_issues(
         issues.append("GRADE_SP_AMOUNT_MISSING_OR_INVALID")
     if not _money(sem) or sem < 0:
         issues.append("GRADE_SEM_AMOUNT_MISSING_OR_INVALID")
-    # Daily Sales owns finance/ads ingestion. Listing validates its published
-    # fields, not an independent provider-level closure certificate.
-    global_spend = all_stores_ad_totals.get(row.business_date_la)
-    if not _money(global_spend):
-        issues.append("GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE")
-    elif global_spend < 0:
-        issues.append("GRADE_ALL_STORE_AD_TOTAL_INVALID")
-    elif _money(sp) and sp >= 0 and _money(sem) and sem >= 0 and sp + sem > global_spend:
-        issues.append("GRADE_ALL_STORE_AD_TOTAL_INCONSISTENT")
+    # Cross-store advertising totals are not an item-level input gate.
+    # The caller may still use totals to detect concurrent source changes.
+    # Daily Sales owns financial correctness; validate the row actually read.
     return tuple(issues)
 
 

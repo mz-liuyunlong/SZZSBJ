@@ -353,6 +353,20 @@ class GradeTests(unittest.TestCase):
         self.assertEqual((decision.action, decision.reason), ("pending", "NO_REVENUE_NO_ACTIVITY"))
         self.assertIsNone(decision.weighted_margin)
 
+    def test_configured_minimum_days_with_fixed_calendar(self):
+        rows = money(100, 25)
+        # Four short-window and eight total verified observations suffice.
+        partial = rows[3:7] + rows[10:14]
+        result = evaluate_grade("稳定期", partial, cutoff=END, rules=R)
+        self.assertEqual((result.grade, result.short_valid, result.medium_valid), ("A", 4, 8))
+        self.assertEqual(
+            evaluate_grade("稳定期", partial[:-1], cutoff=END, rules=R).action, "pending"
+        )
+        strict = replace(R, short_min_valid=5, medium_min_valid=9)
+        self.assertEqual(
+            evaluate_grade("稳定期", partial, cutoff=END, rules=strict).action, "pending"
+        )
+
     def test_insufficient_financial_coverage(self):
         self.assertEqual(
             evaluate_grade("稳定期", money(100, 25)[:2], cutoff=END, rules=R).action, "pending"

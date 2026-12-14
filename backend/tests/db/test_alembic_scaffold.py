@@ -74,6 +74,7 @@ LISTING_HISTORY_0116_REVISION = "20261210_0116_listing_history_nullable_first_da
 WOO_AUTO_PUBLISH_0117_REVISION = "20261211_0117_woo_auto_publish"
 ORDER_REVIEW_COST_CELL_0118_REVISION = "20261211_0118_order_review_cost_cell_entry"
 WFS_FEE_REPORT_SYNC_0119_REVISION = "20261212_0119_wfs_fee_report_sync"
+LISTING_DAILY_0120_REVISION = "20261214_0120_listing_rerun"
 FINANCE_0083_REVISION = "20261109_0083_finance_sem_unallocated_lines"
 WFS_DETECTION_HEAD_REVISION = "20261026_0061_wfs_fee_detection_evidence"
 SYNC_ANOMALY_HEAD_REVISION = "20261027_0062_sync_anomaly_center"
@@ -121,7 +122,11 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [WFS_FEE_REPORT_SYNC_0119_REVISION]
+    assert script.get_heads() == [LISTING_DAILY_0120_REVISION]
+    assert (
+        script.get_revision(LISTING_DAILY_0120_REVISION).down_revision
+        == WFS_FEE_REPORT_SYNC_0119_REVISION
+    )
     assert (
         script.get_revision(WFS_FEE_REPORT_SYNC_0119_REVISION).down_revision
         == ORDER_REVIEW_COST_CELL_0118_REVISION
@@ -557,7 +562,7 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [WFS_FEE_REPORT_SYNC_0119_REVISION]
+    assert script.get_heads() == [LISTING_DAILY_0120_REVISION]
     assert (
         script.get_revision("20261128_0103_sku_purchase_listing_identity").down_revision
         == "20261128_0102_woocommerce_store_config"

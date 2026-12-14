@@ -147,7 +147,9 @@ def _calendar_preview_result(
         else []
     )
     if bad_currency:
-        sales[0].sales_currency_code = None
+        for row in sales[:bad_currency]:
+            row.sales_currency_code = None
+            row.gross_profit_amount = Decimal("99999")
     result = evaluate_rows(
         listing=listing,
         stock_rows=stocks if first_sellable else [],
@@ -170,7 +172,15 @@ def test_calendar_preview_finance_keeps_real_missing_and_currency_errors():
     _, complete = _calendar_preview_result()
     assert build_plan(complete).grade == "A"
     _, invalid = _calendar_preview_result(bad_currency=True)
-    assert invalid.grade_candidate.action == "pending"
+    assert "GRADE_CURRENCY_NOT_CONFIRMED_USD" in invalid.financial_issues
+    assert invalid.grade_candidate.grade == "A"
+    assert (invalid.grade_candidate.short_valid, invalid.grade_candidate.medium_valid) == (6, 13)
+    assert invalid.grade_candidate.short_profit == Decimal("120")
+    assert invalid.grade_candidate.medium_profit == Decimal("260")
+    _, insufficient = _calendar_preview_result(bad_currency=4)
+    assert insufficient.grade_candidate.action == "pending"
+    assert insufficient.grade_candidate.reason == "FINANCIAL_COVERAGE_INSUFFICIENT"
+    assert insufficient.grade_candidate.short_valid == 3
     _, unknown = _calendar_preview_result(first_sellable=False)
     assert unknown.grade_candidate.action == "pending"
 
