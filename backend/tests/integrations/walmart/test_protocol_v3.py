@@ -9,8 +9,10 @@ from typing import Any
 
 import pytest
 
+from app.integrations.walmart import scf_runtime
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.cloud_executor import WalmartCloudExecutor
+from app.integrations.walmart.cloud_safety import MODE_ENV, CloudSafetyGate
 from app.integrations.walmart.contract_signing import (
     MAX_TTL_SECONDS,
     ContractSigner,
@@ -205,6 +207,10 @@ def test_reviewed_registry_enables_every_builtin_with_permissions():
                 WFS_WRITE_PERMISSION,
                 WFS_CANCEL_PERMISSION,
                 SEM_WRITE_PERMISSION,
+                "action:walmart:inventory:write",
+                "action:walmart:price:write",
+                "action:walmart:items:retire",
+                "action:walmart:webhooks:status:write",
             }
         else:
             assert operation.permission == f"action:walmart:{operation.family}:read"
@@ -1030,3 +1036,275 @@ def test_write_factory_accepts_sem_write_keys():
             target_role_arn="qcs::cam::uin/1:roleName/synthetic",
             identity_provider=_Identity(),
         )
+
+
+def test_protected_contract_write_requires_independent_exact_approval(
+    signer, verifier, monkeypatch
+):
+    key = "wfs_inbound_preview"
+    first = _event(signer, key, body=_preview_body(), approval_ref="synthetic-review")
+    second = _event(
+        signer,
+        key,
+        body=_preview_body(),
+        approval_ref="synthetic-review",
+        request_id="1" * 32,
+    )
+    approved_digest = sha256_hex(second)
+    transport = FakeTransport()
+
+    class Gate:
+        def admit(self, request_id, *, key_id, approval_digest=None):
+            if approval_digest != approved_digest:
+                raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
+
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", key)
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "")
+    monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
+    monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
+    monkeypatch.setattr(scf_runtime, "_transport_from_env", lambda **kw: transport)
+
+    assert scf_runtime.main_handler(first, None) == {
+        "success": False,
+        "status": "WALMART_CLOUD_APPROVAL_DENIED",
+    }
+    assert transport.calls == []
+    assert scf_runtime.main_handler(second, None)["success"] is True
+    assert len(transport.calls) == 1
+
+    # The same caller signature and even an independent approval cannot add
+    # an operation that the cloud owner has not allowlisted.
+    third = _event(
+        signer,
+        key,
+        body=_preview_body(),
+        approval_ref="synthetic-review",
+        request_id="2" * 32,
+    )
+    approved_digest = sha256_hex(third)
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", "")
+    assert scf_runtime.main_handler(third, None)["success"] is False
+    assert len(transport.calls) == 1
+    for version in (1, 2, 4):
+        assert scf_runtime.main_handler({"version": version}, None) == {
+            "success": False,
+            "status": "WALMART_CLOUD_POLICY_REQUIRED",
+        }
+
+
+def test_protected_report_post_requires_exact_independent_approval(signer, verifier, monkeypatch):
+    key = "report_request_create"
+    event = _event(
+        signer,
+        key,
+        params={"reportType": "ITEM", "reportVersion": "v1"},
+        body={},
+        approval_ref="synthetic-report-review",
+    )
+    approved = None
+    transport = FakeTransport()
+
+    class Gate:
+        def admit(self, request_id, *, key_id, approval_digest=None):
+            if approval_digest is None or approval_digest != approved:
+                raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
+
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "read")
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", key)
+    monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
+    monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
+    monkeypatch.setattr(scf_runtime, "_transport_from_env", lambda **kw: transport)
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CLOUD_APPROVAL_DENIED"
+    assert transport.calls == []
+    second = _event(
+        signer,
+        key,
+        params={"reportType": "ITEM", "reportVersion": "v1"},
+        body={},
+        approval_ref="synthetic-report-review",
+        request_id="e" * 32,
+    )
+    approved = sha256_hex(second)
+    assert scf_runtime.main_handler(second, None)["success"] is True
+    assert len(transport.calls) == 1
+
+
+def test_bridge_approves_exact_same_event_before_dispatch(signer):
+    calls = []
+    prepared = reviewed_registry().prepare(
+        "wfs_inbound_preview", body=_preview_body(), allow_writes=True
+    )
+
+    def approve(event):
+        calls.append(("approve", sha256_hex(event)))
+        return sha256_hex(event)
+
+    class Invoker:
+        def invoke(self, event):
+            calls.append(("invoke", sha256_hex(event)))
+            return {
+                "success": True,
+                "protocol": 3,
+                "status_code": 200,
+                "store_code": STORE,
+                "api_key": prepared.key,
+                "contract_sha256": sha256_hex(prepared.contract),
+                "request_id": event["auth"]["request_id"],
+                "data": {},
+            }
+
+    bridge = ProtectedScfBridge(
+        Invoker(),
+        version=3,
+        signer=signer,
+        function_name=FUNCTION,
+        owner_approval=approve,
+    )
+    assert (
+        bridge.execute(
+            store_code=STORE,
+            request=prepared,
+            approval_ref="test:approval",
+            actor=ACTOR,
+        ).status_code
+        == 200
+    )
+    assert calls[0][0] == "approve" and calls[1][0] == "invoke"
+    assert calls[0][1] == calls[1][1]
+    calls.clear()
+    denied = ProtectedScfBridge(
+        Invoker(),
+        version=3,
+        signer=signer,
+        function_name=FUNCTION,
+        owner_approval=lambda _: "bad-digest",
+    )
+    with pytest.raises(GatewayRejected, match="WALMART_CLOUD_APPROVAL_DENIED"):
+        denied.execute(
+            store_code=STORE, request=prepared, approval_ref="test:approval", actor=ACTOR
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "key,params,body",
+    [
+        (
+            "inventory_update_single",
+            {"sku": "A"},
+            {"sku": "A", "quantity": {"unit": "EACH", "amount": 10}},
+        ),
+        (
+            "price_update_single",
+            {},
+            {
+                "sku": "A",
+                "pricing": [
+                    {
+                        "currentPriceType": "REDUCED",
+                        "currentPrice": {"currency": "USD", "amount": 10},
+                    }
+                ],
+            },
+        ),
+        ("item_retire", {"sku": "A"}, None),
+        ("webhook_subscription_status_update", {"subscriptionId": "S1"}, {"status": "INACTIVE"}),
+    ],
+)
+def test_new_writes_require_protected_cloud_policy(signer, verifier, key, params, body):
+    event = _event(signer, key, params=params, body=body, approval_ref="synthetic-review")
+    transport = FakeTransport()
+    assert (
+        _executor(verifier, transport, max_risk="write").handle(event)["status"]
+        == "WALMART_CLOUD_POLICY_REQUIRED"
+    )
+    assert not transport.calls
+
+
+def test_new_contracts_reject_mismatched_sku_and_webhook_destination():
+    registry = reviewed_registry()
+    with pytest.raises(ContractError, match="WALMART_INVENTORY_SKU_MISMATCH"):
+        registry.prepare(
+            "inventory_update_single",
+            params={"sku": "A"},
+            body={"sku": "B", "quantity": {"unit": "EACH", "amount": 1}},
+            allow_writes=True,
+        )
+    with pytest.raises(ContractError):
+        registry.prepare(
+            "webhook_subscription_status_update",
+            params={"subscriptionId": "S"},
+            body={"status": "ACTIVE", "eventUrl": "https://example.invalid"},
+            allow_writes=True,
+        )
+    with pytest.raises(ContractError):
+        registry.prepare(
+            "price_update_single",
+            body={
+                "sku": "A",
+                "pricing": [
+                    {
+                        "currentPriceType": "REDUCED",
+                        "currentPrice": {"currency": "USD", "amount": float("nan")},
+                    }
+                ],
+            },
+            allow_writes=True,
+        )
+
+
+def test_protected_new_write_pins_and_allows_only_reviewed_approved_event(
+    signer, verifier, monkeypatch
+):
+    key = "webhook_subscription_status_update"
+    event = _event(
+        signer,
+        key,
+        params={"subscriptionId": "S1"},
+        body={"status": "INACTIVE"},
+        approval_ref="synthetic-review",
+    )
+    transport = FakeTransport()
+    calls = []
+
+    class Gate:
+        def admit(self, request_id, *, key_id, approval_digest=None):
+            assert approval_digest == sha256_hex(event)
+            calls.append(request_id)
+
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", key)
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "")
+    monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
+    monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
+    monkeypatch.setattr(scf_runtime, "_transport_from_env", lambda **kw: transport)
+    result = scf_runtime.main_handler(event, None)
+    assert result["success"] is True
+    assert result["data"] == {"accepted": True, "verification_required": True}
+    assert len(calls) == len(transport.calls) == 1
+    assert transport.calls[0][1].method == "PATCH"

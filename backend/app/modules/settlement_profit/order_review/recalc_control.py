@@ -157,14 +157,23 @@ def paused_for_claim(session: Session) -> bool:
 
 
 def log_manual_recalc(
-    session: Session, *, actor: str, request_id: str | None, details: dict[str, Any]
+    session: Session,
+    *,
+    actor: str,
+    request_id: str | None,
+    details: dict[str, Any],
+    idempotency_key: str | None = None,
 ) -> None:
-    """页面手动重算记一笔（暂停期间谁算了哪些期查得到，审核 P3-2）。不提交，由调用方提交。"""
+    """页面手动重算记一笔（暂停期间谁算了哪些期查得到，审核 P3-2）。不提交，由调用方提交。
+
+    idempotency_key：结算利润（店铺 × 月）的手动重算用它做幂等（#442 终审 P2-04，唯一索引）；
+    订单审核不传，照旧。"""
     session.add(
         OpsSettlementRecalcControlLog(
             action="manual_recalc",
             actor_id=actor,
             request_id=request_id,
+            idempotency_key=idempotency_key,
             details=details,
             occurred_at=_now(),
         )

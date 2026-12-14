@@ -535,3 +535,58 @@ def test_migration_0069_matches_orm_metadata(migration_engines) -> None:
         c.execute(text("DELETE FROM integration_walmart_write_ledger"))
     _run_migration(mig, "downgrade")
     assert not set(sa.inspect(mig).get_table_names()) & set(migrated)
+
+
+def test_checked_recovery_requires_same_unknown_attempt(sqlite_factory):
+    from dataclasses import replace
+
+    ledger = DbWriteLedger(sqlite_factory)
+    key = "synthetic:recovery:1"
+    ledger.begin(key, **FIELDS)
+    attempting = ledger.pending_attempt(key)
+    assert attempting is not None
+    with pytest.raises(GatewayError, match="WALMART_RECONCILE_ATTEMPT_CHANGED"):
+        ledger.resolve_checked(attempting, outcome="failed", evidence_ref="test:readback")
+    ledger.finish(key, outcome="unknown", status_code=503, error_code="WALMART_HTTP_503")
+    unknown = ledger.pending_attempt(key)
+    assert unknown is not None
+    with pytest.raises(GatewayError, match="WALMART_RECONCILE_ATTEMPT_CHANGED"):
+        ledger.resolve_checked(
+            replace(unknown, attempts=99), outcome="failed", evidence_ref="test:readback"
+        )
+    with pytest.raises(GatewayError, match="WALMART_RECONCILE_EVIDENCE_REQUIRED"):
+        ledger.resolve_checked(unknown, outcome="failed", evidence_ref="")
+    ledger.resolve_checked(unknown, outcome="ok", evidence_ref="test:readback")
+    assert ledger.status(key) == "ok"
+    with pytest.raises(GatewayError, match="WALMART_RECONCILE_ATTEMPT_CHANGED"):
+        ledger.resolve_checked(unknown, outcome="failed", evidence_ref="test:stale")
+    with pytest.raises(GatewayError, match="WALMART_WRITE_ALREADY_DONE"):
+        ledger.begin(key, **FIELDS)
+
+
+def test_postgres_checked_resolution_has_one_winner(pg_factory):
+    ledger = DbWriteLedger(pg_factory)
+    key = "synthetic:checked:pg"
+    ledger.begin(key, **FIELDS)
+    ledger.finish(key, outcome="unknown", status_code=503, error_code="WALMART_HTTP_503")
+    attempt = ledger.pending_attempt(key)
+    assert attempt is not None
+    results = []
+    barrier = threading.Barrier(4)
+
+    def worker():
+        barrier.wait()
+        try:
+            ledger.resolve_checked(attempt, outcome="ok", evidence_ref="test:pg")
+            results.append("ok")
+        except GatewayError as error:
+            results.append(error.code)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results.count("ok") == 1
+    assert results.count("WALMART_RECONCILE_ATTEMPT_CHANGED") == 3
+    assert ledger.status(key) == "ok"

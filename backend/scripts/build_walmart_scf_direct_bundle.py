@@ -24,6 +24,7 @@ MODULES = (
     "_catalog_base.py",
     "cloud_contracts.py",
     "cloud_executor.py",
+    "cloud_safety.py",
     "contract_signing.py",
     "contracts.py",
     "direct_readonly_transport.py",

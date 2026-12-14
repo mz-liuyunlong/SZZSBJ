@@ -417,7 +417,10 @@ class FileReplayStore:
         try:
             for marker in self._dir.glob("*.claim"):
                 try:
-                    expires_at = int(marker.read_text(encoding="ascii") or "0")
+                    # Retain new or incomplete claims.
+                    if marker.stat().st_mtime >= now - MAX_TTL_SECONDS:
+                        continue
+                    expires_at = int(marker.read_text(encoding="ascii"))
                 except (OSError, ValueError):
                     continue
                 if expires_at < now - MAX_TTL_SECONDS:

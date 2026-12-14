@@ -172,9 +172,10 @@ def test_resolve_item_id_has_no_manual_parameter() -> None:
     ("source", "fulfillment_type", "expected"),
     [
         ("from_plan_remark", "1", False),
-        ("from_listing", "0", True),
-        ("from_packing_slip", "0", True),
+        ("from_listing", "0", False),  # WFS Eligible counts as ready (Rocky 2026-12-14)
+        ("from_packing_slip", "0", False),
         ("from_system_plan", "2", True),
+        ("from_listing", "2", True),
         ("from_packing_slip", 2, True),
         ("from_plan_remark", None, None),
         ("from_plan_remark", "9", None),
