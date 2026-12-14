@@ -36,6 +36,11 @@ from app.integrations.walmart.contracts import (
 )
 from app.integrations.walmart.pagination import PageContract, PaginationRejected, collect_read_pages
 from app.integrations.walmart.planner import STORE_ROUTES
+from app.integrations.walmart.request_budget import (
+    RequestBudgetError,
+    SharedRequestBudget,
+    budget_from_env,
+)
 from app.integrations.walmart.unified_api import reviewed_registry
 
 logger = logging.getLogger("szzsbj.walmart.gateway")
@@ -166,12 +171,21 @@ def log_audit(record: CallRecord) -> None:
 class _ActorBoundClient:
     """Lets ``collect_read_pages`` (which calls ``client.call``) carry the actor through."""
 
-    def __init__(self, client: WalmartClient, actor: Actor) -> None:
+    def __init__(
+        self, client: WalmartClient, actor: Actor, budget: SharedRequestBudget | None
+    ) -> None:
         self._client = client
         self._actor = actor
+        self._budget = budget
         self.registry = client.registry
 
     def call(self, store_code: str, operation: str, **kwargs: Any) -> WalmartResult:
+        if self._budget is not None:
+            try:
+                self._budget.claim()
+            except RequestBudgetError as error:
+                # Pagination propagates contract failures without returning partial rows.
+                raise ContractError(str(error)) from None
         return self._client.call(store_code, operation, actor=self._actor.as_event(), **kwargs)
 
 
@@ -470,6 +484,7 @@ class WalmartGateway:
         audit: AuditSink | None = None,
         ledger: WriteLedger | None = None,
         outbox: AuditOutbox | None = None,
+        budget: SharedRequestBudget | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = client
@@ -477,6 +492,7 @@ class WalmartGateway:
         self._audit = audit or log_audit
         self._ledger: WriteLedger = ledger or RefusingLedger()
         self._clock = clock
+        self._budget = budget
         # Records the audit sink could not persist yet: drained on start and before every
         # call; a write is refused while anything is pending.
         self._outbox: AuditOutbox = outbox or MemoryOutbox()
@@ -571,6 +587,12 @@ class WalmartGateway:
                     "body": prepared.body,
                 }
             )
+            # A rejected admission must never leave an open write ledger entry.
+            if self._budget is not None:
+                try:
+                    self._budget.claim()
+                except RequestBudgetError as error:
+                    raise GatewayError(str(error)) from None
             if operation.is_write:
                 if idempotency_key is None or not _IDEMPOTENCY.fullmatch(idempotency_key):
                     raise GatewayError("WALMART_IDEMPOTENCY_KEY_REQUIRED")
@@ -777,7 +799,7 @@ class WalmartGateway:
             raise
         try:
             rows = collect_read_pages(
-                _ActorBoundClient(self._client, actor),  # type: ignore[arg-type]
+                _ActorBoundClient(self._client, actor, self._budget),  # type: ignore[arg-type]
                 store_code=store_code,
                 contract=contract,
                 params=params,
@@ -918,6 +940,10 @@ class WalmartGateway:
             # ...and a durable outbox so unpersisted audit results survive a restart.
             raise GatewayError("WALMART_AUDIT_OUTBOX_REQUIRED")
         env = os.environ if environ is None else environ
+        try:
+            budget = budget_from_env(env)
+        except RequestBudgetError as error:
+            raise GatewayError(str(error)) from None
         store_map = reviewed_store_id_map(env)
         stores = frozenset(store_map.values())
         role = env.get(ENV_CVM_ROLE, "").strip()
@@ -954,7 +980,7 @@ class WalmartGateway:
                 bridge_version=3,
                 signer=signer,
             )
-            return cls(client, audit=audit, ledger=ledger, outbox=outbox)
+            return cls(client, audit=audit, ledger=ledger, outbox=outbox, budget=budget)
         # Legacy protocol: the registry only enables what the cloud allowlists enable.
         from app.integrations.walmart.unified_api import load_unified_registry
 
@@ -980,7 +1006,7 @@ class WalmartGateway:
             cloud_api=RefreshingScfApi(provider),
             bridge_version=2 if write_keys else 1,
         )
-        return cls(client, audit=audit, ledger=ledger, outbox=outbox)
+        return cls(client, audit=audit, ledger=ledger, outbox=outbox, budget=budget)
 
 
 def _with_permission(operation: Operation, reviewed: ContractRegistry) -> Operation:

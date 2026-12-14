@@ -28,6 +28,7 @@ from app.integrations.walmart.gateway import (
     write_outcome,
 )
 from app.integrations.walmart.pagination import PageContract
+from app.integrations.walmart.request_budget import SharedRequestBudget
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 from app.integrations.walmart.unified_api import (
     WFS_CANCEL_PERMISSION,
@@ -1023,3 +1024,63 @@ def test_store_id_map_validation():
         with pytest.raises(GatewayError, match="WALMART_SCF_MAPPING_INVALID"):
             reviewed_store_id_map({"SZZSBJ_WALMART_SCF_STORE_ID_MAP": raw})
     assert reviewed_store_id_map({}) == {}
+
+
+def test_global_budget_denial_precedes_transport_and_ledger(world):
+    gateway, transport, records = world
+
+    class DeniedRedis:
+        def eval(self, *args):
+            return 0
+
+    gateway._budget = SharedRequestBudget(DeniedRedis(), limit=1, window_ms=60000)
+    with pytest.raises(GatewayError, match="WALMART_BUDGET_EXHAUSTED"):
+        gateway.call(
+            STORE,
+            "wfs_inbound_shipment_cancel",
+            actor=_user(WFS_CANCEL_PERMISSION),
+            params={"inboundOrderId": "PMC-X"},
+            approval_ref="ticket:1",
+            idempotency_key="cancel:budget",
+        )
+    assert transport.calls == []
+    assert gateway.ledger.status("cancel:budget") is None
+    assert records[-1].outcome == "denied"
+
+
+def test_global_budget_counts_each_page(world):
+    gateway, transport, records = world
+
+    class OneClaimRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def eval(self, *args):
+            self.calls += 1
+            return int(self.calls == 1)
+
+    redis = OneClaimRedis()
+    gateway._budget = SharedRequestBudget(redis, limit=1, window_ms=60000)
+    transport.push(
+        STORE,
+        "/v3/fulfillment/inbound-shipment-items",
+        200,
+        {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}},
+    )
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    with pytest.raises(GatewayError, match="WALMART_BUDGET_EXHAUSTED"):
+        gateway.pages(
+            STORE,
+            actor=_user("action:walmart:wfs:read"),
+            contract=contract,
+            params={"shipmentId": "SHP1"},
+            page_size=1,
+        )
+    assert redis.calls == 2
+    assert len(transport.calls) == 1
+    assert records[-1].error_code == "WALMART_BUDGET_EXHAUSTED"

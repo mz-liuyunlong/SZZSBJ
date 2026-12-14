@@ -355,3 +355,32 @@ WFS 财务、PMC、Listing、SEM、库存、订单及账单等具体业务迁移
 受限只读策略配置还会拒绝重复路径/查询键、空白或控制字符、认证凭证类查询键及超过 64 KiB 的配置。配置错误不得通过放宽授权策略解决；该限制仍不是完整字段级授权或正式业务接入许可。
 
 受限只读执行器的上游非 2xx 响应仅保留 HTTP 状态和固定 `provider_error.code=WALMART_PROVIDER_ERROR`，不返回任意上游诊断正文；已有敏感键拒绝仍生效。历史兼容模式不变。429 不应通过切换身份或线路重试；本变更不提供限流、重试或路由能力。
+
+### Aggregate request admission ceiling (candidate, disabled by default)
+
+The reviewed WalmartGateway can enforce a single shared request ceiling across all
+operations and stores. Each page consumes one admission; denied writes do not open
+a ledger entry. No automatic retry, fallback, alternate identity or route is added.
+This is a conservative fixed-window gateway admission limit, not a guarantee of
+provider API quota compliance; token exchanges and callers outside this gateway
+are not counted. A boundary burst is possible.
+
+Configuration is all-or-none: SZZSBJ_WALMART_REQUEST_BUDGET_LIMIT,
+SZZSBJ_WALMART_REQUEST_BUDGET_WINDOW_MS and SZZSBJ_WALMART_REQUEST_BUDGET_REDIS_URL.
+Absent configuration preserves existing behavior; partial or invalid configuration
+fails closed. The offline audit script checks syntax only, without connecting to
+Redis or printing credentials. The shared record must be provisioned and reviewed
+by an authorized administrator; the gateway never creates or resets missing state.
+A missing, expired, inconsistent or unavailable record denies admission. All
+workers must share the same approved state; failover, restore and concurrency
+behavior require separate verification before activation.
+
+Stable failures: WALMART_BUDGET_CONFIG_INVALID, WALMART_BUDGET_EXHAUSTED,
+WALMART_BUDGET_UNAVAILABLE. Callers must stop on denial, not retry through another
+identity or transport. Pagination returns no partial result. Existing write
+approval, ledger, audit and authorization requirements remain unchanged.
+
+The candidate is not approved for production activation. Before release, verify
+platform policy and approved aggregate quota, actual permissions, shared Redis
+durability and atomicity, current main compatibility and complete tests. No
+production configuration changes or business migration are included.
