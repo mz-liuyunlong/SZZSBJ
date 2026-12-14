@@ -140,6 +140,7 @@ class RuleConfigTests(unittest.TestCase):
         rules = rules_from_version(config)
         self.assertEqual((rules.short_days, rules.medium_days), (5, 10))
         self.assertEqual((rules.short_weight, rules.medium_weight), (70, 30))
+        self.assertEqual((rules.short_min_valid, rules.medium_min_valid), (3, 6))
         self.assertEqual(rules.low_stock, 8)
 
 
@@ -210,13 +211,13 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("GRADE_COST_INCOMPLETE", result.financial_issues)
         self.assertEqual(result.grade_candidate.action, "pending")
 
-    def test_actual_global_ad_zero_allowed_but_missing_not_allowed(self):
+    def test_global_ad_totals_are_not_an_item_rating_gate(self):
         result = run(totals={d: D(0) for d in calendar()})
         self.assertEqual(result.financial_issues, ())
         self.assertEqual(result.grade_candidate.grade, "E")
         missing = run(totals={})
-        self.assertIn("GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE", missing.financial_issues)
-        self.assertEqual(missing.grade_candidate.action, "pending")
+        self.assertEqual(missing.financial_issues, ())
+        self.assertEqual(missing.grade_candidate.grade, "E")
 
     def test_item_sales_cannot_debit_wfs_stock(self):
         days = calendar()

@@ -52,3 +52,7 @@ The read-only release inspection uses the same rule version, China schedule cycl
 and LA cutoff as the formal task. Verify real Daily Sales coverage before release.
 No external API calls, extra upstream report dependencies, or changes to finance,
 SP or SEM business code are introduced.
+
+## LA daily recalculation correction (2026-12-14)
+
+Listing consumes published Daily Sales facts, not upstream task/anomaly status or cross-store advertising totals as item-level rating gates. Natural-day windows and valid zero days are preserved; rating uses configured minimum valid days. Actual invalid rows remain invalid. The authoritative result is unique by Los Angeles business cutoff (T-2), not China execution date. Recalculation updates the same run and Listing snapshots, preserving stable IDs and previous successful results if the replacement fails. Task center retains independent execution logs. The daily lifecycle transition is updated without adding a second transition for that cutoff. Existing workflow idempotency remains in place. Migration 0120 preserves legacy duplicate rows, marking only the latest usable run canonical; it does not delete historical snapshots. No upstream writes are authorized. Production acceptance remains required.

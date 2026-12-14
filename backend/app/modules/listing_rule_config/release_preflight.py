@@ -118,7 +118,7 @@ def inspect_release(session: Session) -> dict:
     if session.scalar(text("SHOW transaction_read_only")) != "on":
         raise RuntimeError("LISTING_PREFLIGHT_NOT_READ_ONLY")
     now = datetime.now(UTC)
-    cycle = resolve_listing_cycle(session, now=now)
+    cycle = resolve_listing_cycle(session, now=now, manual=True)
     coverage = read_coverage(session, cycle, bulk=True)
     task = session.execute(
         text("""

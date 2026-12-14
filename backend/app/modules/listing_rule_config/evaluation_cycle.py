@@ -177,6 +177,8 @@ def review_payload(
                             "DEFAULT_STARTUP_FALLBACK",
                             "SKU_OPERATING_STARTUP_INHERITED",
                             "STALE_PRECOMMERCIAL_STAGE_REEVALUATED",
+                            "UPSTREAM_SALES_SYNC_WARNING:",
+                            "UPSTREAM_FINANCE_SYNC_WARNING:",
                         )
                     )
                 ),
@@ -553,9 +555,32 @@ def _lock_cycle_slot(session: Session, cycle):
             raise RuntimeError("LISTING_CALCULATION_ALREADY_RUNNING")
     return session.scalar(
         select(ListingEvaluationRun)
-        .where(ListingEvaluationRun.schedule_date_cn == cycle.schedule_date_cn)
+        .where(
+            ListingEvaluationRun.cutoff_date_la == cycle.cutoff_date_la,
+            ListingEvaluationRun.is_canonical.is_(True),
+        )
         .with_for_update()
     )
+
+
+def _assert_latest_cutoff(session: Session, cycle) -> None:
+    """Do not replay a past day over a newer official result or workflow."""
+    from sqlalchemy import select
+
+    from app.modules.listing_rule_config.models import ListingEvaluationRun
+
+    if (
+        session.scalar(
+            select(ListingEvaluationRun.id)
+            .where(
+                ListingEvaluationRun.is_canonical.is_(True),
+                ListingEvaluationRun.cutoff_date_la > cycle.cutoff_date_la,
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        raise RuntimeError("LISTING_CALCULATION_SUPERSEDED")
 
 
 def _new_run(session: Session, cycle, listing_ids):
@@ -667,8 +692,87 @@ def _checkpoint_scope(checkpoint, run, cycle):
     return ids, refs, cursor, counts, failures
 
 
+def _replace_daily_result(
+    session: Session,
+    *,
+    run,
+    cycle,
+    load_scope,
+    on_batch=None,
+    on_heartbeat=None,
+    batch_size: int = BATCH_SIZE,
+) -> dict:
+    """Replace the same LA day's result atomically, retaining stable snapshot IDs.
+
+    Do not commit individual batches during a recalculation. A failed item or
+    lost lease must leave the entire previously committed daily result intact.
+    """
+    with session.begin_nested():
+        ids, refs = load_scope()
+        run.schedule_date_cn = cycle.schedule_date_cn
+        run.rule_version = cycle.rule_version
+        run.started_at = datetime.now(UTC)
+        run.status = "running"
+        run.finished_at = None
+        run.total_listings = len(ids)
+        run.attempt_count += 1
+        counts = dict.fromkeys(TASK_COUNT_KEYS, 0)
+        totals = _shared_totals(session, cycle)
+        methods = configured_forced_methods(cycle.config.v3)
+        failures = []
+        for start in range(0, len(ids), batch_size):
+            if on_heartbeat is not None:
+                on_heartbeat()
+            batch_ids = ids[start : start + batch_size]
+            result = _execute_evaluation_batch(
+                session,
+                run=run,
+                listing_ids=batch_ids,
+                account_refs=refs,
+                cycle=cycle,
+                methods=methods,
+                replace_daily=True,
+            )
+            delta = task_center_counts(result)
+            if delta["examined"] != len(batch_ids):
+                raise RuntimeError("LISTING_BATCH_COUNT_MISMATCH")
+            if delta["failed"]:
+                raise RuntimeError("LISTING_DAILY_RECALCULATION_FAILED")
+            counts = {key: counts[key] + delta[key] for key in TASK_COUNT_KEYS}
+            if _shared_totals(session, cycle) != totals:
+                raise RuntimeError("LISTING_BATCH_SHARED_TOTALS_CHANGED")
+            if on_batch is not None:
+                on_batch(result, counts)
+        run.batch_checkpoint = {
+            "version": 1,
+            "scheduled_at": cycle.scheduled_at.isoformat(),
+            "listing_ids": [str(value) for value in ids],
+            "account_refs": sorted(refs),
+            "cursor": len(ids),
+            "counts": counts,
+            "failed_listings": failures,
+            "shared_totals": totals,
+        }
+        _apply_counts(run, counts, final=True)
+        session.flush()
+        return {
+            "run_id": str(run.id),
+            **counts,
+            "failed_listings": failures,
+            "workflow_results": [],
+            "production_ready": False,
+        }
+
+
 def execute_batched_cycle(
-    session: Session, *, cycle, load_scope, on_batch=None, batch_size: int = BATCH_SIZE
+    session: Session,
+    *,
+    cycle,
+    load_scope,
+    on_batch=None,
+    batch_size: int = BATCH_SIZE,
+    recompute: bool = False,
+    on_heartbeat=None,
 ) -> dict:
     """Durable, lease-fenced batches. Only a committed checkpoint can skip work.
 
@@ -681,6 +785,23 @@ def execute_batched_cycle(
         raise RuntimeError("LISTING_BATCH_EXECUTION_INVALID")
     _require_session_locks(session)
     run = _lock_cycle_slot(session, cycle)
+    if recompute:
+        _assert_latest_cutoff(session, cycle)
+        if run is not None and (
+            run.status != "running"
+            or run.batch_checkpoint is None
+            or run.rule_version != cycle.rule_version
+            or run.batch_checkpoint.get("scheduled_at") != cycle.scheduled_at.isoformat()
+        ):
+            return _replace_daily_result(
+                session,
+                run=run,
+                cycle=cycle,
+                load_scope=load_scope,
+                on_batch=on_batch,
+                on_heartbeat=on_heartbeat,
+                batch_size=batch_size,
+            )
     if run is None:
         ids, refs = load_scope()
         run = _new_run(session, cycle, ids)
@@ -766,7 +887,9 @@ def execute_batched_cycle(
     }
 
 
-def execute_task_center_cycle(session: Session, *, cycle, on_batch=None) -> dict:
+def execute_task_center_cycle(
+    session: Session, *, cycle, on_batch=None, recompute: bool = False, on_heartbeat=None
+) -> dict:
     """Freeze the global Listing scope once; resume only its uncommitted suffix."""
     from sqlalchemy import select
 
@@ -780,7 +903,14 @@ def execute_task_center_cycle(session: Session, *, cycle, on_batch=None) -> dict
         ).all()
         return fixture_scope(rows)
 
-    return execute_batched_cycle(session, cycle=cycle, load_scope=load_scope, on_batch=on_batch)
+    return execute_batched_cycle(
+        session,
+        cycle=cycle,
+        load_scope=load_scope,
+        on_batch=on_batch,
+        recompute=recompute,
+        on_heartbeat=on_heartbeat,
+    )
 
 
 def execute_evaluation_cycle(
@@ -791,6 +921,7 @@ def execute_evaluation_cycle(
     cycle,
     methods: tuple[str, ...] = (),
     _whole_fixture: bool = False,
+    recompute: bool = False,
 ) -> dict:
     """Real adapters in one isolated test transaction. No commit, no dispatch.
 
@@ -810,6 +941,14 @@ def execute_evaluation_cycle(
     if not methods:
         methods = configured_forced_methods(cycle.config.v3)
     existing = _lock_cycle_slot(session, cycle)
+    if recompute and existing is not None:
+        _assert_latest_cutoff(session, cycle)
+        return _replace_daily_result(
+            session,
+            run=existing,
+            cycle=cycle,
+            load_scope=lambda: (tuple(sorted(listing_ids)), account_refs),
+        )
     assert_cycle_slot_available(existing)
     run = _new_run(session, cycle, listing_ids)
     result = _execute_evaluation_batch(
@@ -861,11 +1000,20 @@ def _verify_batch_snapshot_coverage(session, *, run_id, listing_ids, failures) -
 
 
 def _execute_evaluation_batch(
-    session: Session, *, run, listing_ids, account_refs, cycle, methods
+    session: Session,
+    *,
+    run,
+    listing_ids,
+    account_refs,
+    cycle,
+    methods,
+    replace_daily: bool = False,
 ) -> dict:
     """One bounded business transaction; no commit inside item savepoints."""
     diagnostic_totals = WindowTotalsCache()
-    publisher = ListingEvaluationPublicationService(session, window_totals=diagnostic_totals)
+    publisher = ListingEvaluationPublicationService(
+        session, window_totals=diagnostic_totals, replace_daily=replace_daily
+    )
     snapshots = []
     workflows = []
     workflow_stage_changes = 0
@@ -1085,7 +1233,9 @@ def _execute_evaluation_batch(
     # Publication never reuses diagnostic totals. Re-read on the first
     # publication and verify the shared window again before caller commit.
     publication_totals = WindowTotalsCache()
-    publisher = ListingEvaluationPublicationService(session, window_totals=publication_totals)
+    publisher = ListingEvaluationPublicationService(
+        session, window_totals=publication_totals, replace_daily=replace_daily
+    )
     plans = []
     for listing_id, snapshot_id in snapshots:
         try:

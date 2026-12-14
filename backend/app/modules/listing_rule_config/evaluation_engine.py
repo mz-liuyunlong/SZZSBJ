@@ -1,7 +1,8 @@
 """Listing calendar evaluator over existing scoped WFS and Daily Sales facts.
 
 Sparse sales days after the first sellable date follow the owner-approved zero
-policy. Known dated sync failures remain unknown. Item sales never debit WFS.
+policy. Upstream task status is not a substitute for published Daily Sales facts.
+Item sales never debit WFS.
 """
 
 from __future__ import annotations
@@ -244,11 +245,11 @@ def evaluate_rows(
     calculation_start = cutoff - timedelta(days=max(30, rules.medium_days) - 1)
     first_wfs = first_sellable_start(history.first_positive_date, cutoff=cutoff)
     zero_start = max(first_wfs, calculation_start) if first_wfs is not None else None
-    blocked_finance = sales_sync_failed_dates | finance_sync_failed_dates
+    # Optional caller-supplied upstream warnings are diagnostic only.
+    # The production adapter does not query provider tasks or anomaly records.
+    upstream_finance_warnings = sales_sync_failed_dates | finance_sync_failed_dates
     zero_sales_dates = []
     zero_finance_dates = []
-    if any(window_start <= day <= cutoff for day in blocked_finance):
-        financial_issues.add("GRADE_DAILY_SALES_SYNC_FAILED")
     # Include enough real history for startup/recovery, even if the old trend
     # evaluator only needs 30 days. All actual queries below are Item-scoped.
     start = cutoff - timedelta(days=max(30, rules.medium_days, rules.long_stockout_days + 2) - 1)
@@ -276,8 +277,6 @@ def evaluate_rows(
         sales_by_day[day].append(row)
         if day >= window_start and row.msku == key.msku:
             issues = financial_day_issues(row, all_stores_ad_totals=all_stores_ad_totals)
-            if day in blocked_finance:
-                issues = (*issues, "GRADE_DAILY_SALES_SYNC_FAILED")
             financial_issues.update(issues)
             exact_financial.append(
                 FinancialInput(
@@ -303,21 +302,19 @@ def evaluate_rows(
         # item rows mean no activity under the owner-approved Listing policy.
         # Do not call this a verified sync certificate, or write synthetic MART rows.
         eligible_zero = zero_start is not None and zero_start <= day <= cutoff
-        if day in sales_sync_failed_dates:
-            quantity = None
         if not rows:
-            if eligible_zero and day not in sales_sync_failed_dates:
+            if eligible_zero:
                 quantity = ZERO
                 zero_sales_dates.append(day)
             else:
                 missing.append(day)
-            if eligible_zero and day >= window_start and day not in blocked_finance:
+            if eligible_zero and day >= window_start:
                 exact_financial.append(FinancialInput(day, ZERO, ZERO, True))
                 zero_finance_dates.append(day)
         else:
             if day >= window_start and not any(row.msku == key.msku for row in rows):
                 financial_issues.add("GRADE_MSKU_FINANCIAL_IDENTITY_UNVERIFIED")
-            if quantity is None and day not in sales_sync_failed_dates:
+            if quantity is None:
                 ambiguous.append(day)
         inputs.append(DayInput(day, stocks.get(day), quantity))
     # Daily Sales Item quantities mix WFS and FBM. Never debit WFS with them.
@@ -339,7 +336,7 @@ def evaluate_rows(
         days,
         low=rules.low_stock,
         missing_days=history.stock_gap_dates,
-        veto_days=history.stock_gap_veto_dates | sales_sync_failed_dates,
+        veto_days=history.stock_gap_veto_dates,
         first_positive=first_positive,
     )
     assumed = tuple(r.day for r in days if r.source == "inferred")
@@ -394,13 +391,13 @@ def evaluate_rows(
     notes.extend("ASSUMED_ZERO_SALES:" + day.isoformat() for day in zero_sales_dates)
     notes.extend("ASSUMED_ZERO_FINANCIAL:" + day.isoformat() for day in zero_finance_dates)
     notes.extend(
-        "DAILY_SALES_SYNC_FAILED:" + day.isoformat()
+        "UPSTREAM_SALES_SYNC_WARNING:" + day.isoformat()
         for day in sorted(sales_sync_failed_dates)
         if calculation_start <= day <= cutoff
     )
     notes.extend(
-        "DAILY_SALES_FINANCE_SYNC_FAILED:" + day.isoformat()
-        for day in sorted(blocked_finance)
+        "UPSTREAM_FINANCE_SYNC_WARNING:" + day.isoformat()
+        for day in sorted(upstream_finance_warnings)
         if window_start <= day <= cutoff
     )
     if assumed:
@@ -1026,21 +1023,6 @@ class ListingEvaluationEngine:
                 if self.window_totals is None
                 else self.window_totals.read(window_start, cutoff, load_totals)
             )
-            calculation_start = cutoff - timedelta(days=max(30, rules.medium_days) - 1)
-
-            def load_failures(account, start, end):
-                return _load_sync_failure_rows(self.session, account, start, end)
-
-            sync_rows = (
-                load_failures(key.account, calculation_start, cutoff)
-                if self.window_totals is None
-                else self.window_totals.read_sync_failures(
-                    key.account, calculation_start, cutoff, load_failures
-                )
-            )
-            sales_failed, finance_failed = known_sync_failure_dates(
-                key, sync_rows, start=calculation_start, cutoff=cutoff
-            )
             monitor_observations = {}
             if not archived and listing.lifecycle_status not in {
                 "测品期",
@@ -1070,6 +1052,4 @@ class ListingEvaluationEngine:
                 rule_version=rule_version,
                 history=history,
                 monitor_observations=monitor_observations,
-                sales_sync_failed_dates=sales_failed,
-                finance_sync_failed_dates=finance_failed,
             )

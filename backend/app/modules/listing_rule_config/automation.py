@@ -179,6 +179,7 @@ def _history_event(
         FROM public.biz_listing_lifecycle_auto_history
         WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
           AND new_stage=:stage AND cutoff_date_la<=:cutoff
+          AND previous_stage IS DISTINCT FROM new_stage
         ORDER BY cutoff_date_la DESC
         LIMIT 1
     """),

@@ -47,11 +47,9 @@ def test_explicit_zero_allowed_with_positive_global_total_and_no_extra_marker():
     assert _issues(_row()) == ()
     assert _issues(_row(source_lineage_json={})) == ()
     assert _issues(_row(), Decimal("0")) == ()
-    assert "GRADE_ALL_STORE_AD_TOTAL_INVALID" in _issues(_row(), Decimal("-1"))
-    assert "GRADE_ALL_STORE_AD_TOTAL_INCONSISTENT" in _issues(
-        _row(ad_spend_amount=Decimal("1")), Decimal("0")
-    )
-    assert "GRADE_ALL_STORE_AD_TOTAL_UNAVAILABLE" in _issues(_row(), None)
+    assert _issues(_row(), Decimal("-1")) == ()
+    assert _issues(_row(ad_spend_amount=Decimal("1")), Decimal("0")) == ()
+    assert _issues(_row(), None) == ()
 
 
 def test_missing_cost_ad_and_currency_not_treated_as_zero():
@@ -102,8 +100,9 @@ def test_shared_publisher_uses_same_read_only_checks():
     assert result.grade == "A" and result.action == "publish"
     assert (result.short_valid, result.medium_valid) == (7, 14)
     assert all(row.source_lineage_json == {} for row in rows)
-    assert _calendar_financial_result(rows, {}).action == "pending"
-    assert _calendar_financial_result(rows[:-1], totals).action == "pending"
+    assert _calendar_financial_result(rows, {}).grade == "A"
+    assert _calendar_financial_result(rows[:-1], totals).grade == "A"
+    assert _calendar_financial_result(rows[:7], totals).action == "pending"
     assert _calendar_financial_result(rows + [rows[0]], totals).action == "pending"
 
 

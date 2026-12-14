@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import io
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -876,3 +876,40 @@ def test_backfill_downloads_a_ready_carried_request_then_submits_its_range(
     assert (state["req-1"].status, state["req-2"].status) == ("downloaded", "downloaded")
     assert run.status == "succeeded"
     assert [r.report_date for r in perf_rows(session)] == [date(2026, 5, 1)]
+
+
+def test_report_download_refreshes_primary_mart_for_sem_task_scope(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeWalmart()
+    fake.request_ids = {"SYN01": ["req-a"]}
+    fake.status = {"req-a": ["READY"]}
+    fake.zips["req-a"] = report_zip(["2026-12-09,9001,a,S,90000001,1,0,,2.00,0,"])
+    day = date(2026, 12, 9)
+    boundary = datetime(2026, 12, 9, tzinfo=UTC)
+    clock = Clock(datetime(2026, 12, 12, 2, tzinfo=UTC))
+    published: list[tuple[str, date]] = []
+
+    def publish(db: Session, account: str, report_day: date, heartbeat: Callable[[], None]) -> int:
+        assert db is session
+        published.append((account, report_day))
+        heartbeat()
+        return 1
+
+    monkeypatch.setattr(handler_module, "refresh_official_sem_day", publish)
+    run, _ = execute(
+        session,
+        fake,
+        clock,
+        trigger="backfill",
+        stores={STORE_A: "SYN01"},
+        window=(boundary, boundary),
+    )
+    assert run.source_account_ref == WALMART_SEM_SOURCE_REF == "walmart-sem"
+    assert [(row.source_account_ref, row.report_date) for row in perf_rows(session)] == [
+        ("primary", day)
+    ]
+    assert requests(session)["req-a"].status == "downloaded"
+    assert published == [("primary", day)]
+    assert work_items(session, run)[f"{day.isoformat()}:mart"].status == "succeeded"
+    assert run.status == "succeeded"

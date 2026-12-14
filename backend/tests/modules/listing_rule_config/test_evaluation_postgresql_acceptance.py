@@ -6,7 +6,8 @@ are exercised. Source completeness and the full worker lease still need review.
 """
 
 import os
-from datetime import UTC, date, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -115,7 +116,7 @@ def cycle_for(day):
     )
 
 
-def run_cycle(session, row, cycle):
+def run_cycle(session, row, cycle, *, result=None, recompute=False):
     review = WorkflowReview(
         DecisionEvidence(
             (row.source_account_ref, row.store_id, row.item_id),
@@ -124,7 +125,7 @@ def run_cycle(session, row, cycle):
         ),
         ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
     )
-    result = candidate(row, cycle.cutoff_date_la)
+    result = result if result is not None else candidate(row, cycle.cutoff_date_la)
     with (
         patch(MODULE + ".read_workflow", return_value=review),
         patch.object(
@@ -138,6 +139,7 @@ def run_cycle(session, row, cycle):
             listing_ids=(row.id,),
             account_refs=REFS,
             cycle=cycle,
+            recompute=recompute,
         )
 
 
@@ -706,3 +708,108 @@ def test_real_production_size_batches_isolate_item_and_resume(engine):
     )
     assert len(batch_times) == 81
     assert max(batch_times) < 300
+
+
+def test_same_la_cutoff_replaces_one_result_and_rolls_back_failure(engine):
+    scheduled = cycle_for(date(2026, 1, 19))
+    # The China date can change while the business cutoff remains the same.
+    next_cn_day = replace(scheduled, scheduled_at=scheduled.scheduled_at + timedelta(days=1))
+    with Session(engine) as session, session.begin():
+        row = seed(session, "manual-rerun")
+        row_id = row.id
+        outcome = run_cycle(session, row, scheduled)
+        assert outcome["grade_published"] == 1
+        run_id = outcome["run_id"]
+        snap_id = session.scalar(
+            select(ListingEvaluationSnapshot.id).where(
+                ListingEvaluationSnapshot.listing_id == row_id
+            )
+        )
+    with Session(engine) as session, session.begin():
+        row = session.get(ListingManagementCurrentMart, row_id)
+        loss = replace(
+            candidate(row, scheduled.cutoff_date_la),
+            current_stage=row.lifecycle_status,
+            current_grade=row.product_grade,
+            grade_candidate=GradeDecision("D", "publish", "LOW_TURNOVER_LOSS"),
+        )
+        outcome = run_cycle(session, row, next_cn_day, result=loss, recompute=True)
+        assert outcome["run_id"] == run_id
+        assert outcome["grade_published"] == 1 and outcome["stage_changes"] == 0
+    with Session(engine) as session, session.begin():
+        row = session.get(ListingManagementCurrentMart, row_id)
+        assert (row.lifecycle_status, row.product_grade) == ("滞销期", "D")
+        # Fail during actual reread, after the old daily record was selected.
+        with (
+            patch.object(
+                ListingEvaluationPublicationService,
+                "_read",
+                side_effect=ValueError("TEST_DAILY_RECALCULATION_FAILURE"),
+            ),
+            patch(
+                MODULE + ".read_workflow",
+                return_value=WorkflowReview(
+                    DecisionEvidence(
+                        (row.source_account_ref, row.store_id, row.item_id),
+                        None,
+                        reason="NO_CONFIRMED_DECISION",
+                    ),
+                    ExitPlan("none", "NO_CONFIRMED_FORCED_EVENT"),
+                ),
+            ),
+            pytest.raises(RuntimeError, match="LISTING_DAILY_RECALCULATION_FAILED"),
+        ):
+            execute_evaluation_cycle(
+                session,
+                listing_ids=(row_id,),
+                account_refs=REFS,
+                cycle=next_cn_day,
+                recompute=True,
+            )
+        assert session.get(ListingManagementCurrentMart, row_id).product_grade == "D"
+        assert session.get(ListingEvaluationSnapshot, snap_id).grade_candidate == "D"
+    with Session(engine) as session, session.begin():
+        row = session.get(ListingManagementCurrentMart, row_id)
+        recovered = replace(
+            candidate(row, scheduled.cutoff_date_la),
+            current_stage=row.lifecycle_status,
+            current_grade=row.product_grade,
+            stage_candidate=StageDecision(
+                "稳定期",
+                "GROWTH_DECLINE_OR_STABLE_FALLBACK",
+                True,
+                Turnover(7, 14, Decimal(7), Decimal(14), Decimal(1), False),
+            ),
+            grade_candidate=GradeDecision("C", "publish", "WEIGHTED_MARGIN"),
+            grade_on_stage="稳定期",
+        )
+        outcome = run_cycle(session, row, next_cn_day, result=recovered, recompute=True)
+        assert outcome["run_id"] == run_id
+        assert outcome["grade_published"] == 1 and outcome["stage_changes"] == 1
+    with Session(engine) as session:
+        row = session.get(ListingManagementCurrentMart, row_id)
+        assert (row.lifecycle_status, row.product_grade) == ("稳定期", "C")
+        runs = session.scalars(
+            select(ListingEvaluationRun).where(
+                ListingEvaluationRun.cutoff_date_la == scheduled.cutoff_date_la,
+                ListingEvaluationRun.is_canonical.is_(True),
+            )
+        ).all()
+        assert len(runs) == 1 and str(runs[0].id) == run_id
+        snaps = session.scalars(
+            select(ListingEvaluationSnapshot).where(ListingEvaluationSnapshot.listing_id == row_id)
+        ).all()
+        assert len(snaps) == 1 and snaps[0].id == snap_id and snaps[0].grade_candidate == "C"
+        history = session.execute(
+            text("""
+                SELECT previous_stage,new_stage FROM biz_listing_lifecycle_auto_history
+                WHERE listing_id=:id ORDER BY created_at,id
+            """),
+            {"id": row_id},
+        ).all()
+        assert history == [("稳定期", "稳定期")]
+        followups = session.scalar(
+            text("SELECT count(*) FROM biz_listing_grade_follow_up_tasks WHERE listing_id=:id"),
+            {"id": row_id},
+        )
+        assert followups == 1
