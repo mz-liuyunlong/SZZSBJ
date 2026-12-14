@@ -30,10 +30,10 @@ from app.modules.woocommerce_config.service import WooCommerceConfigError, _decr
 from .models import dim_woocommerce_products as products
 from .models import raw_woocommerce_products as raw
 
-MAX_PRODUCTS = 5000
+MAX_PRODUCTS = 25000
 PAGE_SIZE = 20
 MAX_BYTES = 4 * 1024 * 1024
-MAX_SECONDS = 180
+MAX_SECONDS = 3600
 
 
 def fail(code: str, status: int = 422):
@@ -44,6 +44,7 @@ def request_json(host: str, addresses: list[str], key: str, secret: str, path: s
     encoded = base64.b64encode(f"{key}:{secret}".encode()).decode()
     for addr in addresses[:2]:
         conn = _PinnedHTTPSConnection(host, addr)
+        conn.timeout = 30
         try:
             conn.request(
                 "GET",
@@ -415,9 +416,9 @@ def sync_store(
                         products.c.source_modified_at.is_(None),
                         statement.excluded.source_modified_at >= products.c.source_modified_at,
                     ),
-                )
+                ).returning(products.c.woo_product_id)
             )
-            written += max(0, write_result.rowcount or 0)
+            written += int(write_result.scalar_one_or_none() is not None)
         if window_start is None:
             observed_ids = [values["woo_product_id"] for _, values in catalog]
             # A completed full scan is authoritative for absence; retain the row and evidence.
@@ -431,8 +432,9 @@ def sync_store(
                     ),
                 )
                 .values(publish_status="missing")
+                .returning(products.c.woo_product_id)
             )
-            written += max(0, missing.rowcount or 0)
+            written += len(missing.scalars().all())
         heartbeat()
         repository.add_audit(
             session, actor=actor, action="woocommerce.products.sync", store_id=store_id

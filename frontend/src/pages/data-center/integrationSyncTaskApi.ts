@@ -117,6 +117,22 @@ const status: Record<string, SyncTaskStatus> = {
   queued: "运行中",
   canceled: "已停用",
 };
+// WFS can publish verified fees while retaining a failed audit/retry state.
+export const integrationRunDisplayStatus = (
+  run: Pick<RunDto, "provider" | "interface_key" | "status" | "error_code" | "records_written">,
+): SyncTaskStatus => {
+  if (run.provider === "lingxing" && run.interface_key === "wfsProfitOrder"
+    && run.status === "failed") {
+    if (run.error_code === "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
+      || run.error_code === "SYNC_WFS_DETECTION_FAILED"
+      || (run.records_written > 0 && [
+        "SYNC_WFS_STORE_PARTIAL", "SYNC_EXECUTION_TIMEOUT",
+        "SYNC_LOCK_LEASE_EXPIRED", "SYNC_EXECUTION_FAILED",
+      ].includes(run.error_code ?? ""))) return "部分成功";
+    if (run.error_code === "SYNC_EXECUTION_TIMEOUT") return "超时";
+  }
+  return status[run.status] ?? "失败";
+};
 const trigger = (value: string): SyncTaskLog["triggerType"] => (
   value === "retry" ? "重试" : value === "schedule" ? "自动" : "手动"
 );
@@ -148,6 +164,7 @@ const hiddenStandaloneInterfaceKeys = new Set([
 
 const shouldDisplayTaskRow = (task: SyncTaskRow) => (
   !hiddenStandaloneInterfaceKeys.has(task.interfaceKey)
+  && (task.interfaceKey !== "listingLifecycleGrade" || Boolean(task.configId))
 );
 
 
@@ -167,6 +184,16 @@ const pmcPurchaseInterfaceKeys = new Set([
   "purchaseReceiptOrderList",
 ]);
 
+// PMC 国内仓（领星）与 WFS 建货件回查：都归「仓库」，和采购三个同步放在一起
+const pmcWarehouseInterfaceKeys = new Set([
+  "domesticWarehouseList",
+  "domesticInventoryDetails",
+  "domesticBatchDetailList",
+  "domesticBatchStatementList",
+  "domesticWarehouseStatement",
+  "wfsCreationResultPoll",
+]);
+
 const financeInterfaceKeys = new Set([
   "lingxingFxRate",
   "walmartBillStatementList",
@@ -175,6 +202,8 @@ const financeInterfaceKeys = new Set([
   "finWmsOutboundOrders",
   // #369 WFS 成本计价流水：订单审核货本来源，归到财务
   "wfsCostValuationFlow",
+  // WF-1 沃尔玛 WFS 费用报表自动拉取（店铺子服务器线路）
+  "walmartWfsFeeReports",
 ]);
 
 export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): SyncTaskRow["module"] => {
@@ -202,6 +231,7 @@ export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): S
   }
 
   if (pmcPurchaseInterfaceKeys.has(item.interface_key)) return "仓库";
+  if (pmcWarehouseInterfaceKeys.has(item.interface_key)) return "仓库";
   if (item.interface_key === "productList" || productDetailDependencyKeys.has(item.interface_key)) return "商品";
 
   return "商品";
@@ -221,6 +251,13 @@ const chineseTaskNames: Record<string, string> = {
   purchasePlanList: "采购计划同步",
   purchaseOrderList: "采购单同步",
   purchaseReceiptOrderList: "采购入库同步",
+  domesticWarehouseList: "国内仓－仓库资料同步",
+  domesticInventoryDetails: "国内仓－库存明细同步",
+  domesticBatchDetailList: "国内仓－批次库存同步",
+  domesticBatchStatementList: "国内仓－批次流水同步",
+  domesticWarehouseStatement: "国内仓－入库流水同步",
+  wfsCreationResultPoll: "WFS 创建结果拉取",
+  walmartWfsFeeReports: "沃尔玛 WFS 费用报表自动拉取",
 };
 
 const chineseInterfaceNames: Record<string, string> = {
@@ -236,9 +273,17 @@ const chineseInterfaceNames: Record<string, string> = {
   purchasePlanList: "领星采购计划接口",
   purchaseOrderList: "领星采购单接口",
   purchaseReceiptOrderList: "领星采购入库接口",
+  domesticWarehouseList: "领星国内仓仓库列表接口",
+  domesticInventoryDetails: "领星国内仓库存明细接口",
+  domesticBatchDetailList: "领星国内仓批次明细接口",
+  domesticBatchStatementList: "领星国内仓批次流水接口",
+  domesticWarehouseStatement: "领星国内仓出入库流水接口",
 };
 
 const descriptionForInterface = (item: InterfaceDto) => {
+  if (item.interface_key === "listingLifecycleGrade") {
+    return "按 Listing 规则配置时间执行：先生命周期、再评级；数据证据不足不发布。";
+  }
   if (item.interface_key === "productList") {
     return "前端只显示一个产品管理同步任务：同步 ProductList、ProductInfo，并刷新产品管理当前数据。";
   }
@@ -279,7 +324,7 @@ const descriptionForInterface = (item: InterfaceDto) => {
 };
 
 
-const taskNameForInterface = (item: InterfaceDto) => (
+export const taskNameForInterface = (item: Pick<InterfaceDto, "interface_key" | "display_name">) => (
   chineseTaskNames[item.interface_key] ?? item.display_name
 );
 
@@ -381,7 +426,7 @@ function row(
   run: RunDto | undefined,
 ): SyncTaskRow {
   const lastStatus = run
-    ? status[run.status] ?? "失败"
+    ? integrationRunDisplayStatus(run)
     : config?.is_enabled === false ? "已停用" : "未执行";
   return {
     id: config?.id ?? run?.id ?? item.id,
@@ -492,7 +537,7 @@ export async function listIntegrationSyncTasks() {
     taskId: run.config_id ?? run.id,
     runAt: run.started_at ?? run.queued_at,
     triggerType: trigger(run.trigger_type),
-    status: status[run.status] ?? "失败",
+    status: integrationRunDisplayStatus(run),
     duration: run.finished_at && run.started_at
       ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
       : null,
@@ -546,7 +591,7 @@ export async function listIntegrationSyncRunLogPage(params: {
       taskId: run.config_id ?? run.id,
       runAt: run.started_at ?? run.queued_at,
       triggerType: trigger(run.trigger_type),
-      status: status[run.status] ?? "失败",
+      status: integrationRunDisplayStatus(run),
       duration: run.finished_at && run.started_at
         ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
         : null,

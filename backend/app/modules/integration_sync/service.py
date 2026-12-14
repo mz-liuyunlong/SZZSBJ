@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
+from app.core.config import get_settings
 from app.modules.integration_sync.execution_registry import DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
 from app.modules.integration_sync.fin_shipping_catalog import FIN_SHIPPING_SYNC_SPECS
 from app.modules.integration_sync.finance_approval_catalog import (
@@ -70,10 +71,19 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
+from app.modules.integration_sync.wfs_catalog import (
+    WFS_SETTLEMENT_SYNC_SPEC,
+    WFS_SETTLEMENT_V2_SPEC,
+)
 from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VALUATION_SYNC_SPEC
 from app.modules.integration_sync.wfs_cost_valuation_window import (
     wfs_cost_valuation_rolling_window,
 )
+from app.modules.integration_sync.wfs_settlement_window import wfs_settlement_rolling_window
 
 SYNC_INTERFACE_DISABLED = "SYNC_INTERFACE_DISABLED"
 SYNC_RUN_NOT_RETRYABLE = "SYNC_RUN_NOT_RETRYABLE"
@@ -130,6 +140,10 @@ class IntegrationSyncService:
     ) -> SyncConfigRead:
         config = self._require_config(config_id, account_refs)
         values = payload.model_dump(exclude_unset=True)
+        if getattr(config, "source_account_ref", None) == "system:listing-evaluation":
+            from app.modules.listing_rule_config.task_center import validate_schedule_edit
+
+            validate_schedule_edit(config, values)
         # DATA-PAGES max_pages is a business-date window, not an API page limit.
         # Reject unsupported windows before persisting an inert schedule.
         if values.get("max_pages") is not None:
@@ -571,8 +585,31 @@ class IntegrationSyncService:
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
         is_woo = is_woo_interface(interface)
-        if is_woo and trigger is TriggerType.BACKFILL:
+        from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
+
+        is_woo_publish = is_publish_interface(interface)
+        from app.modules.listing_rule_config.task_center import is_listing_interface
+
+        is_listing = is_listing_interface(interface)
+        if is_listing and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="LISTING_BACKFILL_NOT_SUPPORTED", status_code=409)
+        if (is_woo or is_woo_publish) and trigger is TriggerType.BACKFILL:
             raise ApiError(code="WOO_BACKFILL_NOT_SUPPORTED", status_code=409)
+        # PMC · WFS「WFS 创建结果拉取」（#413 审核 P1-1）：确认创建 / 重试 / 立即回查 /
+        # 补取箱唛要立即建一次手动运行；它只处理待办的票，没有日期窗口，不补数据
+        from app.modules.pmc_wfs.creation_task import is_creation_interface
+
+        is_wfs_creation = is_creation_interface(interface)
+        if is_wfs_creation and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="WFS_CREATION_BACKFILL_NOT_SUPPORTED", status_code=409)
+        # 沃尔玛 WFS 费用报表自动拉取（WF-1）：只接手动 / 定时 / 重试；排期自己算日期，不接补数据
+        is_walmart_wfs_fee = (
+            interface.provider == WALMART_WFS_FEE_PROVIDER
+            and interface.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+            and interface.handler_key == WALMART_WFS_FEE_SYNC_SPEC.handler_key
+        )
+        if is_walmart_wfs_fee and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="WFS_REPORT_BACKFILL_NOT_SUPPORTED", status_code=409)
         is_data_pages = (
             interface.provider == "lingxing"
             and interface.interface_key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
@@ -623,6 +660,16 @@ class IntegrationSyncService:
             and interface.endpoint_path == WALMART_BILL_SYNC_SPEC.endpoint_path
             and interface.handler_key == WALMART_BILL_SYNC_SPEC.handler_key
         )
+        is_wfs_settlement = (
+            interface.provider == "lingxing"
+            and interface.method == "POST"
+            and any(
+                interface.interface_key == spec.interface_key
+                and interface.endpoint_path == spec.endpoint_path
+                and interface.handler_key == spec.handler_key
+                for spec in (WFS_SETTLEMENT_SYNC_SPEC, WFS_SETTLEMENT_V2_SPEC)
+            )
+        )
         is_wfs_cost_flow = (
             interface.provider == "lingxing"
             and interface.interface_key == WFS_COST_VALUATION_SYNC_SPEC.interface_key
@@ -660,9 +707,14 @@ class IntegrationSyncService:
             or is_fx
             or is_walmart_bill
             or is_wfs_cost_flow
+            or is_wfs_settlement
             or is_fin_shipping
             or is_woo
+            or is_woo_publish
+            or is_listing
             or is_walmart_sem
+            or is_wfs_creation
+            or is_walmart_wfs_fee
         ):
             raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         # PMC purchase and domestic feeds run from the task center with every trigger
@@ -682,6 +734,8 @@ class IntegrationSyncService:
         ):
             window_start, window_end = refund_window(utc_now(), config.max_pages)
         # 成本计价流水每次必须带窗口：手动同步也按最近 60 天，入队前定死，重试不漂移
+        if trigger is TriggerType.MANUAL and is_wfs_settlement:
+            window_start, window_end = wfs_settlement_rolling_window(utc_now(), get_settings())
         if trigger is TriggerType.MANUAL and is_wfs_cost_flow:
             window_start, window_end = wfs_cost_valuation_rolling_window(utc_now())
         run = self._new_run(

@@ -1,0 +1,8 @@
+# V3 new-product write entrypoint and clearance methods (isolated local only)
+
+Base: 15a382bc09897832a8d4a7e3ad99e9337b10983d. Reuses the saved operator assessment and confirmed tracking decision. The existing `save_manual_assessment` and `save_tracking` entrypoints call V3 within the same caller-owned transaction. Only an effective V3 rule version on a named isolated local PostgreSQL test database opts in. All other database targets skip the V3 hook without querying any V3 tables. No production task registration or external API calls.
+
+- Immediate confirmed transitions use the current LA business date, not the daily T-2 financial cutoff. Scope, current decision, actual inventory, existing clearance, advisory locks and audit history are rechecked using the earlier adapters.
+- A new optional V3 rule field `forced_clearance_methods` supports the two existing selling methods for **non-infringement** failures only. Empty is the default (pending, not approved). The V3 configuration form edits this field; both preview and local cycle consume the same effective rule. Positive-stock infringement continues to require a compliant disposal path, not discount sales or advertising.
+- Pending events retain the source decision and provide a pending reason; actual transactional errors cause the original caller to roll back. No automatic reversal of an already executed clearance or archive. No synthetic receipt records.
+- Tests in this batch are isolated Python and TypeScript assertions, not proof of database-level or production behavior. Production activation remains blocked until verified receipt source, compliance disposal, reversal handling, complete DB integration and task/lease acceptance are resolved.

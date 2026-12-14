@@ -383,3 +383,96 @@ def test_transport_wrong_store_before_credentials() -> None:
             store_code="CN2603", request=prepare_generic("GET", PATH, {}, None, "json")
         )
     assert secrets.calls == []
+
+
+def test_restricted_generic_policy_denies_before_credentials(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": ["limit"]}))
+    authorize = scf_runtime._restricted_read_policy()
+    secrets = Secrets()
+    transport = WalmartGenericTransport(bound_store=STORE, secret_resolver=secrets)
+    for method, path, query, body, kind in (
+        ("POST", "/v3/items", {}, {}, "json"),
+        ("GET", "/v3/other", {}, None, "json"),
+        ("GET", "/v3/items", {"unexpected": 1}, None, "json"),
+        ("GET", "/v3/items", {}, {"unexpected": 1}, "json"),
+        ("GET", "/v3/items", {}, None, "pdf"),
+    ):
+        event = signer.sign_generic(
+            store_code=STORE,
+            function_name=FUNCTION,
+            method=method,
+            path=path,
+            query=query,
+            body=body,
+            response_kind=kind,
+        )
+        result = execute_generic_event(
+            event,
+            verifier=verifier(signer),
+            store=STORE,
+            transport=transport,
+            authorize=authorize,
+        )
+        assert result == {"success": False, "status": "WALMART_GENERIC_OPERATION_DENIED"}
+    assert secrets.calls == []
+
+
+def test_restricted_generic_policy_allows_reviewed_read(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": ["limit"]}))
+    _, invoker, secrets = make_local(signer, lambda _: httpx.Response(200, json={"items": []}))
+    event = signer.sign_generic(
+        store_code=STORE,
+        function_name=FUNCTION,
+        method="GET",
+        path="/v3/items",
+        query={"limit": 1},
+    )
+    result = execute_generic_event(
+        event,
+        verifier=invoker.verifier,
+        store=STORE,
+        transport=invoker.transport,
+        authorize=scf_runtime._restricted_read_policy(),
+    )
+    assert result["success"] is True
+    assert result["data"] == {"items": []}
+    assert secrets.calls == [STORE]
+
+
+@pytest.mark.parametrize("value", ["", "{}", "[]", '{"/v3/token":[]}', '{"/v3/items":"limit"}'])
+def test_restricted_policy_invalid_configuration(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, value)
+    with pytest.raises(ContractError, match="WALMART_GENERIC_POLICY_INVALID"):
+        scf_runtime._restricted_read_policy()
+
+
+def test_restricted_runtime_blocks_legacy_and_requires_shared_replay(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "restricted-read")
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
+    monkeypatch.setenv(
+        "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS", json.dumps({signer.kid: signer.public_key_b64()})
+    )
+    monkeypatch.delenv("SZZSBJ_WALMART_REPLAY_DIR", raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_REPLAY_REDIS_URL", raising=False)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier(signer))
+    assert scf_runtime.main_handler({"version": 3}, None)["status"] == (
+        "WALMART_GENERIC_OPERATION_DENIED"
+    )
+    event = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="GET", path="/v3/items"
+    )
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_SHARED_REPLAY_REQUIRED"
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-write")
+    assert scf_runtime.main_handler(event, None)["status"] == (
+        "WALMART_GENERIC_OPERATION_DENIED"
+    )

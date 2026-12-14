@@ -158,3 +158,14 @@ test("a legacy draft can still be re-filled in the new format", () => {
   fireEvent.click(button);
   expect(onAction).toHaveBeenCalledWith(draft, "boxes");
 });
+
+test("quantity column shows the approved quantity and the packed quantity when different", () => {
+  render(<PackingWarehouseTable {...base} rows={[
+    row({ id: "q1", pk: "PK991212001", approved_quantity: 50 }),
+    row({ id: "q2", pk: "PK991212002", approved_quantity: 300, box_set: { id: "b", version: 1, total_qty: 280, variance_qty: -20, variance_reason: null, lines: [], completed_at: null, completed_by: null, package_snapshot: null } }),
+  ]} can={() => true} onCustomsChange={vi.fn()} />);
+  expect(screen.getByRole("columnheader", { name: /数量/ })).toBeInTheDocument();
+  expect(screen.getByText("50 件")).toBeInTheDocument();
+  expect(screen.getByText("300 件")).toBeInTheDocument();
+  expect(screen.getByText("已装 280 件")).toBeInTheDocument();
+});

@@ -99,7 +99,7 @@
 | target_store_id、target_item_id | 可选 string；修改身份时使用，同账号同 SKU |
 | listing_version | 修改目标时必填 64 位摘要；已提供时也验证版本 |
 | edit_reason | 修改身份时去空白后至少 2 字，最多 500 |
-| operator_name、passcode | 保留现有操作身份／口令流程；不得记录或回显 passcode |
+| operator_name、passcode | 2026-12-12 起不再使用（审批不要口令，身份取登录账号）；旧页面带上来照常接收、不记录 passcode |
 
 客户端不能提交 GTIN、MSKU、PK、actor、订单状态或 is_test 等服务端结果字段。审批返回沿用 OrderRead：id、candidate_id、pk、status、qty、version、is_test、customs_value/src、rwh、actor_uid、note、created_at、snapshot、source_snapshot、voided_at、void_note。qty 是人工最终数量；snapshot/source_snapshot 保存 Candidate 建议与来源信息。
 

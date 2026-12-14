@@ -2,7 +2,11 @@ import logging
 from uuid import UUID
 
 import app.modules.media_assets.tasks  # noqa: F401
-from app.celery_app import INTEGRATION_QUEUE, celery_app
+from app.celery_app import (
+    celery_app,
+    integration_sync_execution_queue,
+    integration_sync_execution_queue_enabled,
+)
 from app.db.session import get_session_factory
 from app.modules.integration_sync.execution import SyncRunExecutionService
 from app.modules.integration_sync.execution_registry import (
@@ -49,11 +53,24 @@ def scheduler_tick() -> None:
     with get_session_factory()() as session:
         scheduler = IntegrationSchedulerService(session)
         scheduler.recover_expired_runs()
+        if integration_sync_execution_queue_enabled():
+            canceled = IntegrationSyncRepository(session).cancel_covered_scheduled_runs(utc_now())
+            session.commit()
+            if canceled:
+                logger.info("integration_sync_superseded_schedules count=%s", canceled)
         new_run_ids = scheduler.create_due_runs()
         recovery_run_ids = scheduler.recoverable_queued_run_ids()
 
-    # Older runnable work goes first. Keep the conservative dispatch budget.
-    run_ids = list(dict.fromkeys((*recovery_run_ids, *new_run_ids)))
+    # Dedicated mode uses the same oldest-runnable selection as reservation,
+    # including newly created runs; otherwise a new run could be blocked by
+    # a younger recovery candidate for the entire recovery grace period.
+    if integration_sync_execution_queue_enabled():
+        with get_session_factory()() as session:
+            run_ids = IntegrationSyncRepository(session).list_recoverable_queued_run_ids(
+                utc_now(), limit=100
+            )
+    else:
+        run_ids = list(dict.fromkeys((*recovery_run_ids, *new_run_ids)))
     if len(run_ids) > 1:
         logger.info(
             "integration_sync_dispatch_limited run_count=%s dispatched_run_id=%s deferred_count=%s",
@@ -82,10 +99,11 @@ def dispatch_sync_run(run_id: UUID) -> None:
                 return
             soft, hard = execution_time_limits(run.provider, run.interface_key)
             session.commit()
+        queue = integration_sync_execution_queue()
         execute_sync_run.apply_async(
             args=(str(run_id),),
-            queue=INTEGRATION_QUEUE,
-            routing_key=INTEGRATION_QUEUE,
+            queue=queue,
+            routing_key=queue,
             expires=DISPATCH_RESERVATION_SECONDS,
             soft_time_limit=soft,
             time_limit=hard,

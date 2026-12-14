@@ -1,7 +1,7 @@
 """Listing grade publishing must fail closed without audited ads and costs."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -77,11 +77,9 @@ def test_zero_ads_is_not_proof_of_zero_advertising():
     )
 
 
-def test_publisher_disabled_by_default_cannot_write():
+def test_retired_direct_grade_publisher_cannot_write():
     session = MagicMock(spec=Session)
-    with patch("app.modules.listing_rule_config.grade_publication.get_settings") as settings:
-        settings.return_value.listing_evaluation_publish_enabled = False
-        with pytest.raises(RuntimeError, match="LISTING_GRADE_PUBLICATION_NOT_ENABLED"):
-            ListingGradePublicationService(session).publish_run(run_id=uuid4())
-    session.assert_not_called()
-    session.get.assert_not_called()
+    for automatic in (False, True):
+        with pytest.raises(RuntimeError, match="LISTING_LEGACY_PUBLICATION_RETIRED"):
+            ListingGradePublicationService(session).publish_run(run_id=uuid4(), automatic=automatic)
+    assert session.mock_calls == []

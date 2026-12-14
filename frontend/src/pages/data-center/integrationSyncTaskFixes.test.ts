@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foldProductDetailDependencyRows, moduleForInterface } from "@/pages/data-center/integrationSyncTaskApi";
+import { foldProductDetailDependencyRows, integrationRunDisplayStatus, moduleForInterface, taskNameForInterface } from "@/pages/data-center/integrationSyncTaskApi";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
 import type { SyncTaskRow } from "@/pages/data-center/syncTaskTypes";
 
@@ -116,5 +116,42 @@ describe("moduleForInterface", () => {
     expect(moduleForInterface({ interface_key: "finWmsOutboundOrders" })).toBe("财务");
     expect(moduleForInterface({ interface_key: "wfsCostValuationFlow" })).toBe("财务");
     expect(moduleForInterface({ interface_key: "productList" })).toBe("商品");
+  });
+
+  it("puts every PMC domestic-warehouse and WFS creation task under 仓库 with one naming style", () => {
+    const names: Record<string, string> = {
+      domesticWarehouseList: "国内仓－仓库资料同步",
+      domesticInventoryDetails: "国内仓－库存明细同步",
+      domesticBatchDetailList: "国内仓－批次库存同步",
+      domesticBatchStatementList: "国内仓－批次流水同步",
+      domesticWarehouseStatement: "国内仓－入库流水同步",
+      wfsCreationResultPoll: "WFS 创建结果拉取",
+    };
+    for (const [key, name] of Object.entries(names)) {
+      expect(moduleForInterface({ interface_key: key })).toBe("仓库");
+      expect(taskNameForInterface({ interface_key: key, display_name: "batch board name" })).toBe(name);
+    }
+    expect(moduleForInterface({ interface_key: "purchaseOrderList" })).toBe("仓库");
+  });
+});
+
+describe("WFS settlement run status", () => {
+  const partial = {
+    provider: "lingxing", interface_key: "wfsProfitOrder", status: "failed",
+    error_code: "SYNC_WFS_STORE_PARTIAL", records_written: 100,
+  };
+  it("shows published WFS facts as partial and preserves retry semantics", () => {
+    expect(integrationRunDisplayStatus(partial)).toBe("部分成功");
+    expect(integrationRunDisplayStatus({ ...partial, records_written: 0 })).toBe("失败");
+    expect(integrationRunDisplayStatus({
+      ...partial, error_code: "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED", records_written: 0,
+    })).toBe("部分成功");
+    expect(integrationRunDisplayStatus({
+      ...partial, error_code: "SYNC_EXECUTION_TIMEOUT", records_written: 0,
+    })).toBe("超时");
+  });
+  it("does not change other interfaces or ordinary success", () => {
+    expect(integrationRunDisplayStatus({ ...partial, interface_key: "productList" })).toBe("失败");
+    expect(integrationRunDisplayStatus({ ...partial, status: "succeeded" })).toBe("成功");
   });
 });

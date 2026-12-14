@@ -3,9 +3,13 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Checkbox, Drawer, Empty, Form, Input, InputNumber, Modal, Skeleton, Space, Tabs, Tag, TimePicker, Typography, message } from "antd";
 import dayjs from "dayjs";
 import type { Dayjs } from "dayjs";
-import type { GradeStage, ListingGradeRuleConfig, ListingGradeRuleHistory, ListingGradeRuleRead } from "@/pages/products/listingRuleConfigApi";
+import type { ListingGradeRuleConfig, ListingGradeRuleHistory, ListingGradeRuleRead } from "@/pages/products/listingRuleConfigApi";
 import { fetchListingGradeRule, fetchListingGradeRuleHistory, saveListingGradeRule } from "@/pages/products/listingRuleConfigApi";
 import { BackendRequestError } from "@/api/backendApi";
+import { ListingStageIcon } from "./ListingStatusVisuals";
+import { stageTone, listingGradeTone } from "./listingStatusPalette";
+import "./ListingStatusCells.css";
+import { makeEvaluationOptions, evaluationFormDefaults } from "../listingEvaluationOptions";
 
 export interface ListingRuleTransport {
   fetchRule: typeof fetchListingGradeRule;
@@ -32,7 +36,6 @@ interface FormValues extends Omit<ListingGradeRuleConfig, "c_min_percent" | "b_m
   change_reason: string;
 }
 
-const stages: GradeStage[] = ["测品期", "打品期", "启动期", "上升期", "稳定期", "下滑期", "断货期", "修复期"];
 const toForm = (config: ListingGradeRuleConfig): Partial<FormValues> => ({
   ...config,
   c_min_percent: Number(config.c_min_percent),
@@ -47,12 +50,13 @@ const toConfig = (values: FormValues, previous: ListingGradeRuleConfig): Listing
   medium_days: values.medium_days,
   short_weight_percent: values.short_weight_percent,
   medium_weight_percent: values.medium_weight_percent,
-  short_min_valid_days: values.short_min_valid_days,
-  medium_min_valid_days: values.medium_min_valid_days,
+  // Compatibility fields only; the complete calendar window is authoritative.
+  short_min_valid_days: values.short_days,
+  medium_min_valid_days: values.medium_days,
   c_min_percent: String(values.c_min_percent),
   b_min_percent: String(values.b_min_percent),
   a_above_percent: String(values.a_above_percent),
-  included_stages: values.included_stages,
+  included_stages: previous.included_stages,
 });
 
 export default function ListingRuleConfigDrawer({
@@ -71,6 +75,7 @@ export default function ListingRuleConfigDrawer({
   const [dirty, setDirty] = useState(false);
   const [tab, setTab] = useState("grade");
   const [reloadCount, setReloadCount] = useState(0);
+  const [demoOpen, setDemoOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -127,14 +132,11 @@ export default function ListingRuleConfigDrawer({
     if (values.short_weight_percent + values.medium_weight_percent !== 100) {
       messageApi.error("两个窗口的权重之和必须为100%"); return;
     }
-    if (values.short_min_valid_days > values.short_days || values.medium_min_valid_days > values.medium_days) {
-      messageApi.error("最低有效天数不得超过对应统计窗口"); return;
-    }
     if (!(values.c_min_percent < values.b_min_percent && values.b_min_percent < values.a_above_percent)) {
       messageApi.error("评级阈值必须严格递增"); return;
     }
-    if (!values.included_stages?.length || !values.change_reason?.trim()) {
-      messageApi.error("请填写参与评级的生命周期及修改原因"); return;
+    if (!values.change_reason?.trim()) {
+      messageApi.error("请填写修改原因"); return;
     }
     const config = toConfig(values, record.config);
     setSaving(true);
@@ -174,16 +176,23 @@ export default function ListingRuleConfigDrawer({
     }
     setSaving(true);
     try {
+      const lifecycleValues = { ...rawSectionValues };
+      delete lifecycleValues.startup_observation_days;
+      delete lifecycleValues.low_turnover_daily_qty;
+      delete lifecycleValues.forced_clearance_methods;
       const updatedConfig = {
         ...record.config,
-        [section]: sectionValues,
+        [section]: section === "lifecycle"
+          ? { ...record.config.lifecycle, ...lifecycleValues }
+          : sectionValues,
+        ...(section === "lifecycle" ? { v3: makeEvaluationOptions(rawSectionValues, record.config.v3) } : {}),
       } as ListingGradeRuleConfig;
       const next = await transport.saveRule(updatedConfig, record.version, change_reason);
       setRecord(next);
       form.setFieldsValue(toForm(next.config));
       setDirty(false);
       setHistory(null);
-      messageApi.success("已保存规则新版本；配置引擎尚未接入生命周期和提醒自动执行");
+      messageApi.success("已保存规则新版本；新版正式计算仍待启用");
     } catch (error) {
       if (error instanceof BackendRequestError && error.status === 409) {
         messageApi.error("规则版本冲突或没有变更，请重新打开页面获取新版本");
@@ -216,17 +225,19 @@ export default function ListingRuleConfigDrawer({
     ];
     const lifecycle = section === "lifecycle" ? (
       <>
-        <Alert type="info" showIcon message="按28天4个周窗口计算有效日均销量；每周7天、连续2次周趋势等算法结构不开放修改。" />
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: "0 16px", marginTop: 16 }}>
-          {numberInput("min_week_valid_days", "每周最低有效有货日", 1, 7)}
-          {numberInput("growth_min_valid_days_30", "上升期30天最低有效日", 1, 30)}
-          {numberInput("stable_min_valid_days_30", "稳定期30天最低有效日", 1, 30)}
-          {numberInput("decline_min_valid_days_30", "下滑期30天最低有效日", 1, 30)}
-        </div>
+        <Typography.Title level={5}>启动期</Typography.Title>
+        {numberInput("startup_observation_days", "启动期自然日天数", 1, 365)}
+        <Typography.Paragraph type="secondary">从首次WFS可售日期起按自然日计算（开售当天为第1天）；零销量、零花费不影响计时。断货及人工保护仍按对应规则处理。</Typography.Paragraph>
+        <Typography.Title level={5}>滞销期</Typography.Title>
+        <Form.Item name="low_turnover_daily_qty" label="加权日均销量阈值（件/天）" rules={[{ required: true, message: "请输入滞销阈值" }]}>
+          <InputNumber stringMode min="0.000001" max="10000" step="0.1" style={{ width: "100%" }} />
+        </Form.Item>
+        <Typography.Paragraph type="secondary">按固定自然日窗口及权重计算日均销量；已确认零销量日期计入分母。低于阈值判定滞销，达到或超过阈值退出。真实数据缺失单独提示，不缩短窗口。</Typography.Paragraph>
+        <Typography.Title level={5}>经营趋势</Typography.Title>
+        <Alert type="info" showIcon message="按连续四个7自然日窗口判断上升与下滑；完整销量数据未触发其他阶段时归为稳定期。" />
         {([
           ["growth_threshold_pct", "上升期增长幅度"],
           ["decline_threshold_pct", "下滑期下降幅度"],
-          ["stable_tolerance_pct", "稳定期允许波动"],
         ] as const).map(([field, label]) => (
           <div key={field}>
             <Typography.Title level={5}>{label}（%）</Typography.Title>
@@ -237,16 +248,21 @@ export default function ListingRuleConfigDrawer({
             </div>
           </div>
         ))}
+        <Typography.Title level={5}>测品 / 打品失败自动清货方式</Typography.Title>
+        <Form.Item name="forced_clearance_methods" label="清货方式（未选择时等待配置）">
+          <Checkbox.Group options={[{ label: "降价", value: "降价" }, { label: "广告清货", value: "广告清货" }]} />
+        </Form.Item>
+        <Typography.Paragraph type="secondary">系统自动申请和审核复用清货中心现有流程；侵权标签的清货申请默认降价方式，实际处置须符合平台要求。</Typography.Paragraph>
       </>
     ) : null;
     const inventory = section === "inventory_repair" ? (
       <>
-        <Alert type="info" showIcon message="低库存阈值≤N、有效有货>N自动联动。首次有效入库、二次断货清零、清货审批及归档规则固定不变。" style={{ marginBottom: 16 }} />
+        <Alert type="info" showIcon message="低库存阈值≤N，连续低库存按自然日计算。短期断货恢复原阶段；长期断货恢复按已确认规则执行，保留未处理的长期断货证据。修复期按自然日计算。" style={{ marginBottom: 16 }} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: "0 16px" }}>
           {numberInput("low_stock_max_units", "WFS低库存阈值（件）", 0, 10000)}
           {numberInput("stockout_consecutive_days", "连续低库存进入断货期（天）", 1, 90)}
-          {numberInput("long_stockout_days", "长期断货门槛（超过N天）", 2, 365)}
-          {numberInput("stockout_repair_valid_days", "长期断货修复有效有货日", 1, 180)}
+          {numberInput("long_stockout_days", "长期断货门槛（达到N自然日）", 2, 365)}
+          {numberInput("stockout_repair_valid_days", "修复期自然日天数", 1, 180)}
           {numberInput("strike_price_abnormal_days", "划线价异常门槛（超过N天）", 1, 365)}
           {numberInput("buybox_abnormal_days", "购物车异常门槛（超过N天）", 1, 365)}
           {numberInput("abnormal_recovery_days", "异常恢复连续正常天数", 1, 90)}
@@ -268,7 +284,7 @@ export default function ListingRuleConfigDrawer({
       </>
     ) : null;
     return (
-      <Form key={section + record.version + reloadCount} layout="vertical" initialValues={values}
+      <Form key={section + record.version + reloadCount} layout="vertical" initialValues={section === "lifecycle" ? { ...values, ...evaluationFormDefaults(record.config.v3) } : values}
         disabled={!editable} onValuesChange={() => setDirty(true)}
         onFinish={(values) => void saveSection(section, values as Record<string, unknown>)}>
         {lifecycle}{inventory}{follow}
@@ -294,9 +310,8 @@ export default function ListingRuleConfigDrawer({
         {numberField("medium_days", "中期统计天数")}
         {numberField("short_weight_percent", "短期权重（%）", 99)}
         {numberField("medium_weight_percent", "中期权重（%）", 99)}
-        {numberField("short_min_valid_days", "短期最低有效日期", 90)}
-        {numberField("medium_min_valid_days", "中期最低有效日期")}
       </div>
+      <Typography.Paragraph type="secondary">统计周期按自然日；已确认的零业务活动日计入窗口。适用评级的阶段若存在真实销售、成本或利润缺失，保留兼容的历史等级并提示异常，不发布未经确认的等级。</Typography.Paragraph>
       <Typography.Title level={5}>毛利率等级边界</Typography.Title>
       <Typography.Paragraph type="secondary">D级低于C下限，C级低于B下限，B级不超过A级边界。判级使用精确值。</Typography.Paragraph>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
@@ -304,11 +319,16 @@ export default function ListingRuleConfigDrawer({
         {numberField("b_min_percent", "B级下限（%）", 1000, 0.01)}
         {numberField("a_above_percent", "A级严格高于（%）", 1000, 0.01)}
       </div>
+      <Typography.Title level={5}>滞销期等级</Typography.Title>
+      <Space wrap><Tag color="red">D级：毛利润为负</Tag><Tag color="purple">E级：毛利润非负</Tag></Space>
+      <Typography.Paragraph type="secondary">共用当前统计窗口；两个窗口盈亏不一致且未配置判断口径时暂不发布。退出滞销期后按普通利润率重新评级。</Typography.Paragraph>
       <Typography.Title level={5}>参与评级的生命周期</Typography.Title>
-      <Form.Item name="included_stages" rules={[{ required: true, type: "array", min: 1, message: "至少选择一个生命周期" }]}>
-        <Checkbox.Group options={stages.map((s) => ({ label: s, value: s }))} />
-      </Form.Item>
-      <Typography.Paragraph type="secondary">清货期与已归档永久不参与，无法配置开启。</Typography.Paragraph>
+      <Space wrap>
+        <Tag color="blue">打品期 / 启动期 / 上升期 / 稳定期 / 下滑期 / 修复期：ABCD</Tag>
+        <Tag color="purple">滞销期：DE</Tag>
+        <Tag>测品期 / 断货期 / 清货期 / 已归档：不评级</Tag>
+      </Space>
+      <Typography.Paragraph type="secondary">不参与评级时清除当前等级，保留历史。新版正式计算尚未启用；既有生效规则不在本次编辑中隐式改变。</Typography.Paragraph>
       <Typography.Title level={5}>自动计算计划</Typography.Title>
       <Form.Item name="execution_time" label="每日自动计算时间（北京时间）"
         getValueProps={(value: string | undefined) => ({
@@ -321,7 +341,7 @@ export default function ListingRuleConfigDrawer({
       </Form.Item>
       <Alert type="info" showIcon
         message="默认每天北京时间22:30；保存后在下一次配置时间点生效。"
-        description="中国时区与洛杉矶业务日期T-2仍受保护；销售、广告、成本缺失不得视为0。目前仅保存执行计划，自动计算任务尚未接入，不会因修改时间而自动运行。"
+        description="按固定自然日窗口计算，已开售商品的可信无经营活动日期按0处理；真实财务异常不得补零。任务中心正式计算使用同一规则版本和洛杉矶业务日期T-2。"
         style={{ marginBottom: 16 }} />
       {record?.can_edit && (
         <>
@@ -376,7 +396,19 @@ export default function ListingRuleConfigDrawer({
             },
           ]}/>
         )}
+        {import.meta.env.DEV && <Button type="link" onClick={() => setDemoOpen(true)}>本地样式验收（模拟）</Button>}
       </Drawer>
+      {import.meta.env.DEV && <Modal title="Listing 样式验收（模拟数据）" open={demoOpen} onCancel={() => setDemoOpen(false)} footer={null}>
+        <Alert type="info" showIcon message="仅用于本地视觉验收，不读取或保存真实商品，不代表正式计算结果。" style={{ marginBottom: 12 }} />
+        {([
+          ["测品期", "待评级"], ["打品期", "B"], ["启动期", "C"], ["上升期", "A"],
+          ["稳定期", "B"], ["下滑期", "D"], ["滞销期", "E"], ["滞销期", "D"],
+          ["断货期", "待评级"], ["修复期", "C"], ["清货期", "待评级"], ["已归档", "待评级"],
+        ] as const).map(([stage, grade]) => <div key={stage + grade} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "center", padding: "6px 0" }}>
+          <span className="listing-status-cell listing-status-cell--lifecycle"><span className="listing-stage-pill" data-tone={stageTone(stage)}><ListingStageIcon stage={stage} /><span>{stage}</span></span></span>
+          <span className="listing-status-cell listing-status-cell--grade"><span className="listing-grade-badge" data-tone={listingGradeTone[grade] ?? "neutral"}>{grade}</span></span>
+        </div>)}
+      </Modal>}
     </>
   );
 }

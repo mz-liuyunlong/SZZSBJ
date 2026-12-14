@@ -23,6 +23,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -58,7 +59,10 @@ SCOPE_REF_MATCHES = (
 ONE_SCOPE = "num_nonnulls(shipping_list_code, outbound_order_no, platform_order_no) = 1"
 
 FX_STATUSES = ("final", "missing")
-# 订单行待审原因（§8.4 的 8 个 + 退款原行成本不全）；店铺级项目只有 price_missing（§8.6）。
+# 订单行待审原因（§8.4 的 8 个 + 退款原行成本不全 + PR-B 三个）；
+# 店铺级项目只有 price_missing（§8.6）。
+# PR-B 起不再产生 wfs_carrier_shipment / shipment_detail_invalid / fixed_value（全量重算后消失），
+# 留在清单里只为旧数据能显示、能筛选。没有数据库 CHECK。
 ORDER_LINE_REASONS = (
     "wfs_carrier_shipment",
     "self_fulfilled",
@@ -66,9 +70,14 @@ ORDER_LINE_REASONS = (
     "last_received",
     "cost_missing",
     "shipment_detail_invalid",
-    "owner_missing",
+    "owner_missing",  # 2026-12-12 起不再产生（没有负责人留空），留给历史行显示
     "cancelled_refund",
     "original_cost_incomplete",
+    "cost_zero",
+    "fixed_value_manual",
+    "manual_entry",
+    # 退货入库找不到原销售行：异常待处理，不按 0 成本（Rocky 2026-12-11）
+    "refund_original_missing",
 )
 STORE_ITEM_REASONS = ("price_missing",)
 LINE_KINDS = ("sale", "refund", "mcf")
@@ -313,6 +322,8 @@ class ReviewAcceleratorSnapshot(_Ods, Base):
     reviews_collected: Mapped[int | None] = mapped_column(Integer)
     enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     category: Mapped[str | None] = mapped_column(Text)
+    # 0119：reviewsCollected 是哪个窗口的数（7DAYS / 30DAYS），分摊时要知道是一周还是一个月
+    date_range: Mapped[str | None] = mapped_column(String(16))
 
 
 # --------------------------------------------------------------------------- FACT
@@ -575,6 +586,12 @@ class SettlementOrderReview(_Calc, _Timestamps, Base):
     final_reviewed_by: Mapped[str | None] = mapped_column(String(255))
     final_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = _version()
+    # 复审指纹（PR-B，迁移 0118）：只含审核要看的值；已审行只在它变了时标「审核后数据有变」。
+    # 空 = 还没补齐（全量重算脚本第一步补齐）；重算时拿重算前的订单行现算基准再比
+    review_hash: Mapped[str | None] = mapped_column(String(64))
+    # 这一行最近一次被重算的时间（重算事务开始时刻；内容没变也更新，迁移 0118）：
+    # 「录过成本还没重算」拿录入时间和它比，为空回落到订单行 created_at
+    calculated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SettlementReconcileStorePeriod(_Calc, _Timestamps, Base):
@@ -657,6 +674,11 @@ class SettlementCostEntry(_Actor, _Timestamps, Base):
         CheckConstraint(
             "entry_kind <> 'override' OR coalesce(reason, '') <> ''", name="override_reason"
         ),
+        # PR-B（迁移 0118）：按范围查录入历史；被哪条新录入替换
+        Index(
+            "ix_manual_settlement_cost_entry_history", "store_id", "msku", "scope_ref", "created_at"
+        ),
+        Index("ix_manual_settlement_cost_entry_replaces", "replaces_entry_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -684,6 +706,8 @@ class SettlementCostEntry(_Actor, _Timestamps, Base):
     revoke_reason: Mapped[str | None] = mapped_column(Text)
     # 撤销请求的 Idempotency-Key（PR-OR 迁移 0101）：同 key 重放返回首次结果
     revoke_idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    # 成本格改了又改（PR-B，迁移 0118）：新录入替换的那条旧录入（旧录入置 revoked）
+    replaces_entry_id: Mapped[UUID | None] = mapped_column()
 
 
 class SettlementSemMonth(_Timestamps, Base):
@@ -839,6 +863,62 @@ class SettlementRecalcQueue(_Timestamps, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(64))
+    # 重算修复 P0（迁移 0115）：租约按心跳判断；not_before 到点才领（短时合并）；输入摘要
+    # 相同就跳过；最近一次结果（calculated / unchanged / skipped_closed / no_period / failed）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_input_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    last_outcome: Mapped[str | None] = mapped_column(String(16))
+
+
+RECALC_CONTROL_KEY = "order_review_recalc"
+
+
+class OpsSettlementRecalcControl(_Timestamps, Base):
+    """订单审核自动重算的暂停 / 恢复（迁移 0115，单行）。暂停时同步照常入队，任务和 sweep 不领取；
+    存库，服务重启不改变状态。页面手动重算不受暂停限制（刘云龙 2026-12-08 定）。"""
+
+    __tablename__ = "ops_settlement_recalc_control"
+    __table_args__ = (CheckConstraint(f"control_key = '{RECALC_CONTROL_KEY}'", name="single_row"),)
+
+    control_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    paused_by: Mapped[str | None] = mapped_column(String(255))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(String(500))
+
+
+RECALC_CONTROL_ACTIONS = ("pause", "resume", "manual_recalc")
+
+
+class OpsSettlementRecalcControlLog(Base):
+    """暂停 / 恢复 / 手动重算的操作记录（迁移 0115），只增不改。
+
+    idempotency_key：暂停 / 恢复请求的 Idempotency-Key，唯一；同一个编号再来只回放、不再改状态。
+    """
+
+    __tablename__ = "ops_settlement_recalc_control_log"
+    __table_args__ = (
+        CheckConstraint(_in("action", RECALC_CONTROL_ACTIONS), name="action"),
+        Index("ix_ops_settlement_recalc_control_log_occurred_at", "occurred_at"),
+        Index(
+            "uq_ops_settlement_recalc_control_log_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    request_id: Mapped[str | None] = mapped_column(String(128))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
 
 
 class SettlementMonthClose(_Actor, Base):

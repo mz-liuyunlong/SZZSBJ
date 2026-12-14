@@ -75,7 +75,7 @@ def read_walmart_lifetime_sales_batch(
                 DailySalesItemDayMart.item_id,
                 DailySalesItemDayMart.msku,
             ).in_(identities),
-            func.lower(DailySalesItemDayMart.platform_code) == "walmart",
+            func.lower(DailySalesItemDayMart.platform_code).in_(("walmart", "10008")),
         )
         .group_by(
             DailySalesItemDayMart.source_account_ref,

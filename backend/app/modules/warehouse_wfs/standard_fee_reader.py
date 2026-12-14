@@ -9,6 +9,7 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import WalmartListingDimension
+from app.modules.product_management.calculations import is_wfs_standard_item
 from app.modules.product_management.repository import ProductManagementRepository
 from app.modules.product_management.service import ProductManagementService
 from app.modules.products.models import Product
@@ -149,6 +150,16 @@ def read_product_management_wfs_fees(
         fee = calculation.wfs_fulfillment_fee_usd
         if calculation.wfs_calc_status != "ok" or fee is None or not fee.is_finite() or fee <= 0:
             continue
+        standard_item = is_wfs_standard_item(
+            gross_weight_g=calculation.product_gross_weight_g,
+            dimensions_cm=(
+                calculation.package_length_cm,
+                calculation.package_width_cm,
+                calculation.package_height_cm,
+            ),
+        )
+        if standard_item is None:
+            continue
         result[identity] = WfsStandardFee(
             source_account_ref=account_ref,
             store_id=store_id,
@@ -165,6 +176,7 @@ def read_product_management_wfs_fees(
             calculation_status=calculation.wfs_calc_status,
             calculated_at=now,
             historical_applicability="current_only",
+            low_price_surcharge_applicable=standard_item,
         )
     return result
 

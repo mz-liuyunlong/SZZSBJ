@@ -436,6 +436,28 @@ def parse_storage(
     )
 
 
+def storage_days_check(report: ParsedReport) -> list[str]:
+    """仓储费报表的「Days in report period」和账期天数对不上就给警告（不拦，只记）。
+
+    自动拉取按自然月下单，2026-12 实测 11 月 250 行全是 30 天；哪天沃尔玛改了口径要能看出来。
+    只回天数和行数，不回金额。
+    """
+    if report.fee_source != FEE_SOURCE_STORAGE or not report.lines:
+        return []
+    if report.period_start is None or report.period_end is None:
+        return []
+    expected = (report.period_end - report.period_start).days + 1
+    counts: dict[str, int] = {}
+    for line in report.lines:
+        days = str(line.extra.get("days", "")).strip()
+        counts[days] = counts.get(days, 0) + 1
+    off = {days: n for days, n in counts.items() if days != str(expected)}
+    if not off:
+        return []
+    detail = "，".join(f"{days or '空'} 天 {n} 行" for days, n in sorted(off.items()))
+    return [f"仓储费报表天数和账期不一致：账期 {expected} 天；{detail}"]
+
+
 def _merge_storage_duplicates(
     lines: list[ParsedLine], period_start: date, period_end: date
 ) -> list[ParsedLine]:

@@ -112,7 +112,7 @@ scripts/check-rule-pack.sh && git diff --check
 
 - **R1 打包审批（及仓库写）在生产的放行 —— 需刘云龙确认后才能在 8443 实际使用**
   1. `guard_local()` → `database_write_allowed()`：生产环境要求 `DATABASE_URL` **不带任何查询参数**（`url.query` 非空即拒绝，返回 403 `LOCAL_DATABASE_ONLY`）。若生产连接串带 `?sslmode=...` 等，审批 / 手工 / 装箱全部写不进。需部署侧核实（代码 AI 不读 .env）。
-  2. 口令：生产须配置 `PMC_DOMESTIC_PASSCODE_SHA256`（64 位小写 hex），否则审批 503 `PASSCODE_UNSET`；限流依赖 `CELERY_BROKER_URL` 为 redis，否则 503。
+  2. 口令：2026-12-12 Rocky 决定取消，有审批 / 驳回权限的人就能操作，服务器不再需要 `PMC_DOMESTIC_PASSCODE_SHA256`。
   3. 操作人：按 Rocky 决定不限定姓名，生产上谁有 `packing-approve` / 仓库动作权限谁就能操作，所以上线前要在权限设置里只给该给的人授权（代码不自动授予）。
   4. 仓库页写操作不验口令（8088 要），按决定不补，同样靠权限设置把关。
   5. 生产订单 `is_test=false`（正式单），本地 / 测试为验证单；上线即真实占用批次余额。

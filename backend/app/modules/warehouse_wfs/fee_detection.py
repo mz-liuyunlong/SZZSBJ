@@ -24,6 +24,7 @@ class SettlementFeeRow:
     settlement_date: str
     source_line_ref: str
     fee_scope_status: str = "unverified"
+    retail_unit_price_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class ResolvedOrderFeeSample:
     unit_fee: Decimal
     sales_units: Decimal
     settlement_date: date
+    retail_unit_price_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +171,9 @@ def resolve_wfs_fees(
                     unit_fee=fee,
                     sales_units=quantity,
                     settlement_date=latest_date,
+                    retail_unit_price_usd=(
+                        order_rows[0].retail_unit_price_usd if len(order_rows) == 1 else None
+                    ),
                 )
             )
 

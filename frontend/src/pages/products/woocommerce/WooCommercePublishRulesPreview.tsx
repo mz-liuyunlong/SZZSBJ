@@ -66,7 +66,7 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
   const brands = mappings.map(row => row.source_brand.trim().toLowerCase()).filter(Boolean);
   const pairs = submissions.filter(row => row.source_account_ref && row.source_store_id).map(row => identity(row.source_account_ref, row.source_store_id));
   const duplicate = new Set(brands).size !== brands.length || new Set(pairs).size !== pairs.length;
-  const invalid = !draft || !data || duplicate || mappings.some(row => !row.source_brand.trim() || !row.target_store_id || !row.target_brand_id || !row.target_category_id) || submissions.some(row => !row.source_account_ref || !row.source_store_id || !row.submission_store_id.trim()) || (draft.auto_publish_enabled && (!mappings.some(row => row.enabled) || draft.stock_quantity === null));
+  const invalid = !draft || !data || duplicate || mappings.some(row => !row.source_brand.trim() || !row.target_store_id || !row.target_brand_id || !row.target_category_id) || submissions.some(row => !row.source_account_ref || !row.source_store_id || !row.submission_store_id.trim());
   const dirty = Boolean(draft && saved && JSON.stringify(payloadOf(draft)) !== JSON.stringify(payloadOf(saved)));
   const submit = async () => {
     if (!draft || invalid || !dirty || saving) return;
@@ -92,13 +92,13 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
     { title: "操作", key: "actions", width: 76, render: (_, row) => <Button type="text" danger icon={<DeleteOutlined />} aria-label="删除店铺配置" onClick={() => update({ submission_stores: submissions.filter(r => r.key !== row.key) })} /> },
   ];
   return <Drawer title="自动刊登规则" placement="right" width="min(1120px, 100vw)" open={open} onClose={() => !saving && onClose()} maskClosable={false} closable={!saving} keyboard={!saving}
-    footer={<div className="woo-rules__footer"><Text type="secondary">{notice || (dirty ? "有未保存的修改" : "规则配置 · 自动任务未接入")}</Text><div className="woo-rules__actions"><Button disabled={saving} onClick={onClose}>关闭</Button><ResetButton disabled={!dirty || saving} onClick={() => { setDraft(saved); setError(""); setNotice(""); }} /><Button type="primary" loading={saving} disabled={!dirty || invalid || loading} onClick={() => void submit()}>保存规则</Button></div></div>}>
+    footer={<div className="woo-rules__footer"><Text type="secondary">{notice || (dirty ? "有未保存的修改" : "规则配置 · 自动刊登任务")}</Text><div className="woo-rules__actions"><Button disabled={saving} onClick={onClose}>关闭</Button><ResetButton disabled={!dirty || saving} onClick={() => { setDraft(saved); setError(""); setNotice(""); }} /><Button type="primary" loading={saving} disabled={!dirty || invalid || loading} onClick={() => void submit()}>保存规则</Button></div></div>}>
     {error && <Alert type="error" showIcon message={error} action={!saving && <Button onClick={() => setReload(n => n + 1)}>重新读取</Button>} />}
     <Spin spinning={loading || saving}>
     {draft && data && <div className="woo-rules">
-      <div className="woo-rules__section-title woo-rules__master"><h2>自动刊登配置</h2><Switch checked={draft.auto_publish_enabled} checkedChildren="开启" unCheckedChildren="关闭" onChange={v => update({ auto_publish_enabled: v })} /></div>
+      <div className="woo-rules__section-title woo-rules__master"><h2>自动刊登配置</h2><Text type="secondary">8站全局去重、均衡分配、本站唯一品牌及分类；只创建缺失商品。</Text><Switch checked={draft.auto_publish_enabled} checkedChildren="开启" unCheckedChildren="关闭" onChange={v => update({ auto_publish_enabled: v })} /></div>
       <section className="woo-rules__section">
-        <div className="woo-rules__section-title"><h2>品牌对应规则</h2><Button icon={<PlusOutlined />} onClick={() => update({ mappings: [...mappings, { key: rowKey(), source_brand: "", target_store_id: "", target_brand_id: "", target_category_id: "", enabled: false }] })}>新增规则</Button></div>
+        <div className="woo-rules__section-title"><h2>历史品牌对应配置（不用于自动分配）</h2><Button icon={<PlusOutlined />} onClick={() => update({ mappings: [...mappings, { key: rowKey(), source_brand: "", target_store_id: "", target_brand_id: "", target_category_id: "", enabled: false }] })}>新增规则</Button></div>
         <ReportTableShell label="品牌对应规则" className="woo-rules__table"><ProTable<Mapping> rowKey="key" search={false} options={false} toolBarRender={false} tableAlertRender={false} pagination={false} bordered size="small" tableLayout="fixed" columns={mappingColumns} dataSource={mappings} scroll={{x: 852}} /></ReportTableShell>
         {!data.stores.some(s => s.brands.length && s.categories.length) && <Text type="secondary">先同步独立站商品，品牌及分类选项来自已同步数据。</Text>}
       </section>
@@ -110,11 +110,11 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
       <div className="woo-rules__grid">
         <section className="woo-rules__section"><h2>刊登条件</h2><div className="woo-rules__field"><Text>Listing状态</Text><div className="woo-rules__control">{select("Listing状态", draft.listing_status, listingOptions, v => { if (v === "active" || v === "review") update({ listing_status: v }); }, false)}</div></div></section>
         <section className="woo-rules__section"><h2>售价设置</h2><div className="woo-rules__field"><Text>定价方式</Text><div className="woo-rules__control">{select("定价方式", draft.price_mode, priceOptions, v => { if (v === "original" || v === "fixed" || v === "percent") update({ price_mode: v }); }, false)}</div></div>{draft.price_mode !== "original" && <div className="woo-rules__field"><Text>加价参数</Text><div className="woo-rules__inline"><InputNumber stringMode min="0" max="99999" precision={2} value={draft.price_markup} onChange={v => { if (v !== null) update({ price_markup: String(v) }); }} /><Text>{draft.price_mode === "percent" ? "%" : "USD"}</Text></div></div>}</section>
-        <section className="woo-rules__section"><h2>库存设置</h2><div className="woo-rules__field"><Text>实际可售数量</Text><div className="woo-rules__inline"><InputNumber min={0} max={2147483647} precision={0} value={draft.stock_quantity} placeholder="待配置" onChange={v => update({ stock_quantity: v })} /><Text>件</Text></div></div></section>
+        <section className="woo-rules__section"><h2>库存设置</h2><div className="woo-rules__field"><Text>历史库存配置（自动刊登不限制库存）</Text><div className="woo-rules__inline"><InputNumber min={0} max={2147483647} precision={0} value={draft.stock_quantity} placeholder="待配置" onChange={v => update({ stock_quantity: v })} /><Text>件</Text></div></div></section>
         <section className="woo-rules__section"><h2>提报周期</h2><div className="woo-rules__field"><Text>间隔天数</Text><div className="woo-rules__inline"><InputNumber min={1} max={3650} precision={0} value={draft.submission_interval_days} onChange={v => { if (v !== null) update({ submission_interval_days: v }); }} /><Text>天</Text></div></div><Text type="secondary">仅保存周期参数，暂未接入通知或提报任务。</Text></section>
       </div>
       <section className="woo-rules__section"><div className="woo-rules__section-title"><h2>失败重试</h2><Switch checked={draft.retry_enabled} onChange={v => update({ retry_enabled: v })} /></div><div className="woo-rules__field"><Text>最大重试次数</Text><InputNumber min={0} max={20} precision={0} disabled={!draft.retry_enabled} value={draft.retry_limit} onChange={v => { if (v !== null) update({ retry_limit: v }); }} /></div></section>
-      {invalid && dirty && <Text type="danger">请补齐必填规则、检查重复项及库存设置。</Text>}
+      {invalid && dirty && <Text type="danger">请补齐必填规则、检查重复项。</Text>}
     </div>}
     </Spin>
   </Drawer>;

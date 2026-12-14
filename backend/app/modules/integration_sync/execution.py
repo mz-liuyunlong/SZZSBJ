@@ -9,6 +9,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.celery_app import integration_sync_execution_queue_enabled
 from app.db.session import get_session_factory
 from app.modules.integration_sync.data_pages_ad_spend_recovery import recover_standard_ad_spend
 from app.modules.integration_sync.data_pages_business_rules_v4 import DataPagesRealSyncRunner
@@ -79,7 +80,13 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementSyncError,
 )
+from app.modules.integration_sync.handlers.lingxing_wfs_settlement_v2_sync import (
+    LingxingWfsSettlementV2SyncHandler,
+)
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
+from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+    WalmartWfsFeeReportsHandler,
+)
 from app.modules.integration_sync.models import (
     IntegrationSyncConfig,
     IntegrationSyncLock,
@@ -93,11 +100,15 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_PROVIDER,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
-from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys, affected_periods
-from app.modules.settlement_profit.tasks import dispatch_order_review_recalc, enqueue_affected
+from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
+from app.modules.settlement_profit.tasks import kick_order_review_recalc
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +138,13 @@ class SyncRunExecutionService:
         run = self.repository.get_run_for_update(run_id)
         if run is None or run.status != "queued":
             return
+        if (
+            integration_sync_execution_queue_enabled()
+            and self.repository.cancel_covered_scheduled_run(run, now=utc_now(), actor_ref="worker")
+        ):
+            self.session.commit()
+            logger.info("integration_sync_run_superseded run_id=%s", run.id)
+            return
         interface = self.repository.get_interface(run.interface_id)
         if interface is None:
             self._fail(run, "SYNC_INTERFACE_NOT_FOUND")
@@ -135,6 +153,14 @@ class SyncRunExecutionService:
         if family is None:
             self._fail(run, "SYNC_HANDLER_NOT_EXECUTABLE")
             return
+        # LISTING_TASK_CENTER_V3: internal global calculation; no provider request.
+        if family == "listing_lifecycle_grade":
+            from app.modules.listing_rule_config.task_center import is_listing_interface
+
+            if not is_listing_interface(interface) or not interface.outbound_enabled:
+                self._fail(run, "LISTING_TASK_CONTRACT_INVALID")
+                return
+        is_listing = family == "listing_lifecycle_grade"
         is_feishu = (
             family == "feishu"
             and run.provider == FINANCE_APPROVAL_PROVIDER
@@ -148,10 +174,13 @@ class SyncRunExecutionService:
             and run.interface_key == "woocommerceProducts"
             and is_woo_interface(interface)
         )
-        if run.provider == "woocommerce" and not is_woo:
+        from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
+
+        is_woo_publish = family == "woo_publish" and is_publish_interface(interface)
+        if run.provider == "woocommerce" and not (is_woo or is_woo_publish):
             self._fail(run, "WOO_TASK_CONTRACT_CONFLICT")
             return
-        if is_woo and not interface.outbound_enabled:
+        if (is_woo or is_woo_publish) and not interface.outbound_enabled:
             self._fail(run, "SYNC_INTERFACE_DISABLED")
             return
         is_data_pages = (
@@ -165,7 +194,11 @@ class SyncRunExecutionService:
             family == "wfs"
             and run.provider == "lingxing"
             and run.interface_key == "wfsProfitOrder"
-            and interface.handler_key == LingxingWfsSettlementSyncHandler.handler_key
+            and interface.handler_key
+            in {
+                LingxingWfsSettlementSyncHandler.handler_key,
+                LingxingWfsSettlementV2SyncHandler.handler_key,
+            }
         )
         is_fx = (
             family == "fx"
@@ -203,6 +236,69 @@ class SyncRunExecutionService:
         if is_walmart_sem and not interface.outbound_enabled:
             self._fail(run, "SYNC_INTERFACE_DISABLED")
             return
+        # 财务 · WFS 费用报表自动拉取（WF-1）：只排期、投步骤，几秒结束；调沃尔玛的是
+        # wfs_fees.report_step 这个 Celery 任务（每步独立时间限制）
+        is_walmart_wfs_fee = (
+            family == "walmart_wfs_fee"
+            and run.provider == WALMART_WFS_FEE_PROVIDER
+            and run.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+            and interface.handler_key == WalmartWfsFeeReportsHandler.handler_key
+        )
+        if is_walmart_wfs_fee:
+            if not interface.outbound_enabled:
+                self._fail(run, "SYNC_INTERFACE_DISABLED")
+                return
+            if run.trigger_type not in {"manual", "schedule", "retry"}:
+                self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
+                return
+            if run.config_id is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            config = self.repository.get_config(
+                run.config_id,
+                frozenset({run.source_account_ref}),
+            )
+            if config is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            if not config.is_enabled:
+                self._fail(run, "SYNC_CONFIG_DISABLED")
+                return
+
+        # PMC · WFS「WFS 创建结果拉取」：确认创建后发 Walmart、每 3 分钟回查（不补数据）
+        from app.modules.pmc_wfs.creation_task import (
+            HANDLER_KEY as WFS_CREATION_HANDLER_KEY,
+        )
+        from app.modules.pmc_wfs.creation_task import (
+            INTERFACE_KEY as WFS_CREATION_INTERFACE_KEY,
+        )
+
+        is_wfs_creation = (
+            family == "wfs_creation"
+            and run.provider == "walmart"
+            and run.interface_key == WFS_CREATION_INTERFACE_KEY
+            and interface.handler_key == WFS_CREATION_HANDLER_KEY
+        )
+        if is_wfs_creation:
+            if not interface.outbound_enabled:
+                self._fail(run, "SYNC_INTERFACE_DISABLED")
+                return
+            if run.trigger_type not in {"manual", "schedule", "retry"}:
+                self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
+                return
+            if run.config_id is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            config = self.repository.get_config(
+                run.config_id,
+                frozenset({run.source_account_ref}),
+            )
+            if config is None:
+                self._fail(run, "SYNC_CONFIG_NOT_FOUND")
+                return
+            if not config.is_enabled:
+                self._fail(run, "SYNC_CONFIG_DISABLED")
+                return
 
         purchase_handler = PMC_PURCHASE_HANDLERS.get(run.interface_key)
         is_purchase = (
@@ -253,6 +349,8 @@ class SyncRunExecutionService:
 
         if (
             is_woo
+            or is_woo_publish
+            or is_listing
             or is_data_pages
             or is_wfs
             or is_fx
@@ -355,6 +453,16 @@ class SyncRunExecutionService:
                     commit_guard=lambda: self._guard_managed_commit(run_id),
                 ).execute(run, interface)
                 return
+            if is_listing:
+                from app.modules.listing_rule_config.task_center import execute_listing
+
+                execute_listing(self, run)
+                return
+            if is_woo_publish:
+                from app.modules.woocommerce_products.auto_publish_task import execute_publish
+
+                execute_publish(self, run)
+                return
             if is_woo:
                 from app.modules.woocommerce_products.task_center import execute_woo
 
@@ -370,11 +478,11 @@ class SyncRunExecutionService:
                     self.session,
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
                 ).execute(run, interface)
-                # 账单变了 → 只对本次同步成功的店重算（§8.1；部分店失败时成功的店照样重算）。
-                # 没有成功的店就不投递（空清单不投递，不表示全部店）。投递失败只记日志。
-                synced = tuple(getattr(bill_result, "succeeded_store_ids", ()) or ())
-                if synced:
-                    dispatch_order_review_recalc(synced, reason="walmart_bill_sync")
+                # 账单变了 → 只重算成功店里明细真的变了的期（§8.1；重算修复 P0-01）。入队已在
+                # 处理器里和明细同一事务提交（评审 P1-1），这里只踢任务。
+                self._kick_recalc(
+                    run, int(getattr(bill_result, "enqueued", 0) or 0), "walmart_bill_sync"
+                )
                 return
 
             if is_fin and fin_handler is not None:
@@ -383,8 +491,10 @@ class SyncRunExecutionService:
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)
                 # 发货单 / 明细 / 出库单内容变了的行（部分店失败时，成功店已提交的页也算）
-                # → 只重算这些行所在的期
-                self._recalc_affected(run, fin_result.affected, f"{run.interface_key}_sync")
+                # → 只重算这些行所在的期；入队已和各页数据一起提交（评审 P1-1）
+                self._after_recalc_enqueued(
+                    run, fin_result.affected, fin_result.enqueued, f"{run.interface_key}_sync"
+                )
                 return
 
             if is_wfs_cost_flow:
@@ -392,9 +502,28 @@ class SyncRunExecutionService:
                     self.session,
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)
-                # 成本计价流水整段替换只在批次成功时生效；失败批次的 affected 为空
+                # 成本计价流水整段替换只在批次成功时生效；入队和替换同一事务提交（评审 P1-1）
                 if flow_result.status == "succeeded":
-                    self._recalc_affected(run, flow_result.affected, "wfs_cost_flow_sync")
+                    self._after_recalc_enqueued(
+                        run, flow_result.affected, flow_result.enqueued, "wfs_cost_flow_sync"
+                    )
+                return
+
+            if is_wfs_creation:
+                # 每个创建操作一条明细；续租用独立 session，不提交业务事务
+                from app.modules.pmc_wfs.creation_task import WfsCreationResultPollHandler
+
+                WfsCreationResultPollHandler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
+                ).execute(run, interface)
+                return
+
+            if is_walmart_wfs_fee:
+                WalmartWfsFeeReportsHandler(
+                    self.session,
+                    heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
+                ).execute(run, interface)
                 return
 
             if is_walmart_sem:
@@ -413,7 +542,12 @@ class SyncRunExecutionService:
                 return
 
             if is_wfs:
-                LingxingWfsSettlementSyncHandler(
+                wfs_handler = (
+                    LingxingWfsSettlementV2SyncHandler
+                    if interface.handler_key == LingxingWfsSettlementV2SyncHandler.handler_key
+                    else LingxingWfsSettlementSyncHandler
+                )
+                wfs_handler(
                     self.session,
                     heartbeat=lambda: self._heartbeat_lock(run.id),
                 ).execute(run, interface)
@@ -631,6 +765,20 @@ class SyncRunExecutionService:
                     max_advertisers=DATA_PAGES_DEFAULT_MAX_ADVERTISERS,
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
                 )
+                # Freeze the exact attempted LA day, even for unbounded scheduled runs.
+                from app.modules.integration_sync.listing_daily_coverage import (
+                    COVERAGE_EVENT,
+                    start_receipt,
+                )
+
+                self._event(
+                    run.id,
+                    "running",
+                    "running",
+                    COVERAGE_EVENT,
+                    safe_details=start_receipt(business_date),
+                )
+                self.session.commit()
                 try:
                     summary = self._execute_data_pages_interface(
                         run.interface_key, runner, run_id=run.id
@@ -989,6 +1137,27 @@ class SyncRunExecutionService:
                         "isolated_lines": len(sample_isolation.conflicted),
                     },
                 )
+        # Publish the receipt in the very transaction that validates the MART.
+        # A failed refresh rolls back this receipt, while the start marker survives.
+        if run_id is not None:
+            from app.modules.integration_sync.listing_daily_coverage import (
+                COVERAGE_EVENT,
+                completed_receipt,
+            )
+
+            self._event(
+                run_id,
+                "running",
+                "running",
+                COVERAGE_EVENT,
+                safe_details=completed_receipt(
+                    interface_key,
+                    runner,
+                    sample_conflicted=bool(
+                        sample_isolation is not None and sample_isolation.conflicted
+                    ),
+                ),
+            )
         self.session.commit()
         return runner.summary
 
@@ -1034,8 +1203,32 @@ class SyncRunExecutionService:
             runner.summary.store_rows = runner._write_stores(stores)
             runner.summary.listing_rows = runner._write_listings(listings)
             self._heartbeat_lock(run.id)
+            created_since = utc_now()
             runner.summary.mart_listing_rows = runner._refresh_listing_mart()
             runner.session.commit()
+
+        # Independent transaction: do not roll back the successful source sync
+        # or replay its full daily evaluation when initialization is deferred.
+        from app.modules.listing_rule_config.workflow_event_hooks import (
+            initialize_new_listing_startups,
+        )
+
+        try:
+            initialized = initialize_new_listing_startups(
+                self.session,
+                source_account_ref=run.source_account_ref,
+                created_since=created_since,
+                now=utc_now(),
+            )
+            self.session.commit()
+            if initialized:
+                logger.info("LISTING_NEW_STARTUPS_INITIALIZED count=%s", initialized)
+        except SoftTimeLimitExceeded:
+            self.session.rollback()
+            raise
+        except Exception:
+            self.session.rollback()
+            logger.warning("LISTING_NEW_STARTUPS_DEFERRED_TO_DAILY_EVALUATION")
 
         completed = self.repository.get_run_for_update(run.id)
         if completed is None:
@@ -1205,13 +1398,12 @@ class SyncRunExecutionService:
         self._event(run.id, from_status, "failed", error_code)
         self.session.commit()
 
-    def _recalc_affected(self, run: IntegrationSyncRun, keys: AffectedKeys, reason: str) -> None:
-        """成本数据同步后只重算受影响的期（#377 终审）。
-
-        键为空 = 内容没变，不投递；有拿不到 MSKU / 订单号的行：不投递那部分、不退回全量，
-        记日志和运行事件 ORDER_REVIEW_RECALC_MANUAL_NEEDED，财务在页面「重算」补。
-        入队成功但踢任务失败：队列行已提交，记运行事件 ORDER_REVIEW_RECALC_KICK_FAILED，
-        由 Beat 的 sweep 最迟 10 分钟内补上。出错只记日志，不影响同步结果。
+    def _after_recalc_enqueued(
+        self, run: IntegrationSyncRun, keys: AffectedKeys, enqueued: int, reason: str
+    ) -> None:
+        """成本数据同步后（#377 终审；评审 P1-1）：受影响的期已由处理器和数据同一事务写进队列，
+        这里只做两件事——有拿不到 MSKU / 订单号的行：不投递那部分、不退回全量，记日志和运行事件
+        ORDER_REVIEW_RECALC_MANUAL_NEEDED，财务在页面「重算」补；有入队就踢任务。出错只记日志。
         """
         try:
             if keys.unresolved:
@@ -1221,16 +1413,22 @@ class SyncRunExecutionService:
                     keys.unresolved,
                 )
                 self._recalc_event(run, "ORDER_REVIEW_RECALC_MANUAL_NEEDED", keys.summary())
-            if not keys.mskus and not keys.orders:
-                return
-            account = run.source_account_ref
-            pairs = affected_periods(self.session, source_account_ref=account, keys=keys)
-            count, kicked = enqueue_affected(self.session, pairs, reason=reason)
-            if count and not kicked:
+        except Exception:
+            self.session.rollback()
+            logger.warning("order review recalc event failed (%s)", reason)
+        self._kick_recalc(run, enqueued, reason)
+
+    def _kick_recalc(self, run: IntegrationSyncRun, enqueued: int, reason: str) -> None:
+        """队列行已提交，踢一次任务；踢失败记运行事件 ORDER_REVIEW_RECALC_KICK_FAILED，由 Beat
+        的 sweep 最迟 10 分钟内补上（入队不会因踢失败丢）。"""
+        if not enqueued:
+            return
+        try:
+            if not kick_order_review_recalc(reason=reason):
                 self._recalc_event(run, "ORDER_REVIEW_RECALC_KICK_FAILED", {"reason": reason})
         except Exception:
             self.session.rollback()
-            logger.warning("order review recalc enqueue failed (%s)", reason)
+            logger.warning("order review recalc kick failed (%s)", reason)
 
     def _recalc_event(self, run: IntegrationSyncRun, code: str, details: dict[str, object]) -> None:
         self.repository.add_event(

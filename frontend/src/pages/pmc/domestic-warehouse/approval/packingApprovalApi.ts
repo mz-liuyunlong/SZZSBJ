@@ -34,7 +34,7 @@ export interface PackingEvent { id: string; event_kind: string; actor_uid: strin
 export type DecisionKind = "approve" | "reject";
 export interface DecisionPayload {
   source_account_ref: string; warehouse_id: string; candidate_version: string; idempotency_key: string;
-  qty?: number; customs?: "default" | "declare" | "skip"; rwh?: string; note?: string; operator_name?: string; passcode?: string;
+  qty?: number; customs?: "default" | "declare" | "skip"; rwh?: string; note?: string;
   target_store_id?: string; target_item_id?: string; listing_version?: string; edit_reason?: string;
 }
 const prefix = "/api/pmc/domestic/packing-approval";
@@ -65,9 +65,6 @@ export const approvalBlockedText = (codes: string[]) => codes.map((code) => reas
 export function approvalErrorText(error: unknown) {
   if (error instanceof BackendRequestError) {
     if (error.code && reasons[error.code]) return reasons[error.code];
-    if (error.code === "PASSCODE_REJECTED") return "口令不对";
-    if (error.code === "PASSCODE_LOCKED") return "口令错误次数过多，请 10 分钟后再试";
-    if (error.code === "PASSCODE_UNSET") return "服务器尚未设置国内仓口令";
     if (error.code === "OPERATOR_NOT_ALLOWED") return "国内仓打包单目前只能由吴贤玲提交";
     if (error.status === 401) return "登录已失效，请重新登录";
     if (error.status === 403) return "没有审批权限、数据范围，或当前连接不允许本地审批";

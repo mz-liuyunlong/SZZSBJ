@@ -12,6 +12,7 @@ from typing import Protocol, cast
 from uuid import UUID, uuid4
 
 import httpx
+from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,6 +27,7 @@ from app.modules.integration_sync.models import (
     IntegrationInterface,
     IntegrationSyncConfig,
     IntegrationSyncRun,
+    IntegrationSyncRunEvent,
     IntegrationSyncRunWorkItem,
     RawRetentionPolicy,
     utc_now,
@@ -35,8 +37,11 @@ from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_SYNC_SPEC
 from app.modules.warehouse_wfs.automation_service import detect_store_from_persisted_evidence
 from app.modules.warehouse_wfs.models import WfsSettlementCollection
 from app.modules.warehouse_wfs.settlement_parser import parse_settlement_rows
-from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository
-from app.modules.warehouse_wfs.store_discovery import discover_walmart_stores
+from app.modules.warehouse_wfs.settlement_repository import (
+    V2_ORDER_REVIEW_CODE,
+    WfsSettlementRepository,
+)
+from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore, discover_walmart_stores
 
 logger = logging.getLogger("app.integration_sync.wfs")
 
@@ -112,6 +117,7 @@ def _require_wfs_runtime(settings: Settings) -> None:
 
 
 class LingxingWfsSettlementSyncHandler:
+    spec = WFS_SETTLEMENT_SYNC_SPEC
     handler_key = WFS_SETTLEMENT_SYNC_SPEC.handler_key
 
     def __init__(
@@ -127,6 +133,7 @@ class LingxingWfsSettlementSyncHandler:
         self._client = client
         self.settings = settings or get_settings()
         self.heartbeat = heartbeat or (lambda: None)
+        self._resume_isolated_count = 0
 
     def execute(
         self,
@@ -151,12 +158,22 @@ class LingxingWfsSettlementSyncHandler:
         if page_size > 20 or max_pages > 500:
             raise WfsSettlementSyncError("SYNC_WFS_PAGINATION_INVALID")
 
-        client_context = (
-            _provided_client(self._client) if self._client is not None else wfs_settlement_client()
-        )
+        stores = self._select_stores(run, stores)
+        if not stores and run.retry_of_run_id is not None:
+            run.status = "failed" if self._resume_isolated_count else "succeeded"
+            if self._resume_isolated_count:
+                run.error_code = V2_ORDER_REVIEW_CODE
+                run.error_message = "部分 WFS 订单待核对，正常费用已入库"
+            run.finished_at = utc_now()
+            self.session.commit()
+            status = "completed_with_warnings" if self._resume_isolated_count else "completed"
+            return WfsSettlementSyncResult(run.id, status, 0, 0, 0, 0, 0)
+        client_context = self._client_context()
         completed = 0
         failed = 0
         cases = 0
+        isolated = self._resume_isolated_count
+        detection_failed = 0
         with client_context as client:
             for store in stores:
                 collection_repository = WfsSettlementRepository(self.session)
@@ -173,6 +190,7 @@ class LingxingWfsSettlementSyncHandler:
                     ),
                 )
                 self.session.commit()
+                self._failure_stage = "collection"
                 try:
                     self._collect_store(
                         run,
@@ -185,6 +203,7 @@ class LingxingWfsSettlementSyncHandler:
                         max_pages=max_pages,
                         collection=collection,
                     )
+                    self._failure_stage = "detection"
                     preview = detect_store_from_persisted_evidence(
                         self.session,
                         settings=self.settings,
@@ -196,32 +215,99 @@ class LingxingWfsSettlementSyncHandler:
                         collection_id=collection.id,
                         persist_evidence=True,
                     )
+                    self.repository.add_event(
+                        IntegrationSyncRunEvent(
+                            run_id=run.id,
+                            sequence_no=self.repository.next_event_sequence(run.id),
+                            event_type="wfs_store_completed",
+                            message_code="WFS_STORE_COLLECTION_AND_DETECTION_COMPLETE",
+                            safe_details={
+                                "store_id": store.store_id,
+                                "collection_id": str(collection.id),
+                            },
+                            occurred_at=utc_now(),
+                            actor_ref="worker",
+                        )
+                    )
                     self.session.commit()
                     cases += preview.would_create
                     completed += 1
+                    if collection.error_code == V2_ORDER_REVIEW_CODE:
+                        isolated += 1
                 except Exception as exc:
                     self.session.rollback()
-                    code = self._safe_error_code(exc)
+                    timed_out = isinstance(exc, SoftTimeLimitExceeded)
+                    code = "SYNC_EXECUTION_TIMEOUT" if timed_out else self._safe_error_code(exc)
+                    logger.warning(
+                        "wfs_store_failed run_id=%s store_id=%s stage=%s error_type=%s code=%s",
+                        run.id,
+                        store.store_id,
+                        self._failure_stage,
+                        type(exc).__name__,
+                        code,
+                    )
                     persisted_collection = self.session.get(
                         WfsSettlementCollection,
                         collection.id,
                     )
-                    if (
-                        persisted_collection is not None
-                        and persisted_collection.collection_status != "verified"
-                    ):
+                    # A detection failure must not invalidate a committed fee snapshot.
+                    # Validate the immutable isolation proof before preserving partial data.
+                    published = False
+                    if persisted_collection is not None:
+                        if persisted_collection.collection_status == "verified":
+                            published = True
+                        elif (
+                            persisted_collection.collection_status == "partial"
+                            and persisted_collection.error_code == V2_ORDER_REVIEW_CODE
+                        ):
+                            try:
+                                collection_repository.isolated_skus(persisted_collection)
+                                published = True
+                            except ValueError:
+                                pass
+                    if published:
+                        detection_failed += 1
+                    elif persisted_collection is not None:
                         collection_repository.fail_collection(persisted_collection, code)
                     self._terminalize_store_work_items(run, store.store_id, code)
+                    self.repository.add_event(
+                        IntegrationSyncRunEvent(
+                            run_id=run.id,
+                            sequence_no=self.repository.next_event_sequence(run.id),
+                            event_type="wfs_detection_failed" if published else "wfs_store_failed",
+                            message_code=code,
+                            safe_details={
+                                "store_id": store.store_id,
+                                "collection_id": str(collection.id),
+                                "stage": self._failure_stage,
+                                "error_type": type(exc).__name__,
+                            },
+                            occurred_at=utc_now(),
+                            actor_ref="worker",
+                        )
+                    )
                     self.session.commit()
+                    if timed_out:
+                        raise
                     failed += 1
 
         # A partially collected run is not complete evidence and must not be
         # persisted as successful even when another store finished normally.
-        run.status = "succeeded" if completed and not failed else "failed"
+        run.status = (
+            "succeeded"
+            if completed and not failed and not isolated and not detection_failed
+            else "failed"
+        )
         run.finished_at = utc_now()
         if failed and completed:
             run.error_code = "SYNC_WFS_STORE_PARTIAL"
             run.error_message = "部分店铺的 WFS 结算采集未完成"
+        elif detection_failed:
+            run.error_code = "SYNC_WFS_DETECTION_FAILED"
+            run.error_message = "WFS 费用已入库，后续检测失败"
+        elif isolated:
+            run.error_code = V2_ORDER_REVIEW_CODE
+            run.error_message = "部分 WFS 订单待核对，正常费用已入库"
         elif not completed:
             run.error_code = "SYNC_WFS_ALL_STORES_FAILED"
             run.error_message = "WFS 结算采集未完成"
@@ -230,7 +316,7 @@ class LingxingWfsSettlementSyncHandler:
             run_id=run.id,
             status=(
                 "completed"
-                if completed and not failed
+                if completed and not failed and not isolated and not detection_failed
                 else "completed_with_warnings"
                 if completed
                 else "failed"
@@ -242,16 +328,26 @@ class LingxingWfsSettlementSyncHandler:
             cases_created_or_previewed=cases,
         )
 
+    def _select_stores(
+        self, run: IntegrationSyncRun, stores: tuple[WfsSettlementStore, ...]
+    ) -> tuple[WfsSettlementStore, ...]:
+        return stores
+
+    def _client_context(self):
+        return (
+            _provided_client(self._client) if self._client is not None else wfs_settlement_client()
+        )
+
     def _preflight(
         self,
         run: IntegrationSyncRun,
         interface: IntegrationInterface,
     ) -> tuple[IntegrationSyncConfig, RawRetentionPolicy]:
-        spec = WFS_SETTLEMENT_SYNC_SPEC
+        spec = self.spec
         if (
             run.provider != "lingxing"
             or run.interface_key != spec.interface_key
-            or run.trigger_type not in {"manual", "schedule", "retry"}
+            or run.trigger_type not in {"manual", "schedule", "retry", "backfill"}
             or run.config_id is None
             or interface.endpoint_path != spec.endpoint_path
             or interface.handler_key != spec.handler_key
@@ -352,7 +448,12 @@ class LingxingWfsSettlementSyncHandler:
                 raw_ref = self._persist_raw(run, work, policy, envelope, store_id)
             except Exception as exc:
                 self.session.rollback()
-                self._fail_work(run, work, self._safe_error_code(exc))
+                code = (
+                    "SYNC_EXECUTION_TIMEOUT"
+                    if isinstance(exc, SoftTimeLimitExceeded)
+                    else self._safe_error_code(exc)
+                )
+                self._fail_work(run, work, code)
                 raise
             if not envelope.is_success or envelope.response_json is None:
                 self._fail_work(run, work, envelope.error_code or "SYNC_WFS_RESPONSE_FAILED")
@@ -523,6 +624,10 @@ class LingxingWfsSettlementSyncHandler:
                 )
             )
         rows = _page_rows(payload)
+        if rows is None and isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            v2_rows = cast(dict[str, JsonValue], payload["data"]).get("dataList")
+            if isinstance(v2_rows, list) and all(isinstance(row, dict) for row in v2_rows):
+                rows = cast(list[dict[str, object]], v2_rows)
         ref = self.repository.add_raw_request_ref(
             ApiRawRequestRef(
                 id=uuid4(),
@@ -535,6 +640,11 @@ class LingxingWfsSettlementSyncHandler:
                     "store_id": store_id,
                     "offset": work.offset_value,
                     "length": work.length_value,
+                    "endpoint": envelope.api_path,
+                    "page_no": envelope.page_no,
+                    "start_date": work.request_safe_params.get("start_date"),
+                    "end_date": work.request_safe_params.get("end_date"),
+                    "scope_key": work.scope_key,
                 },
                 http_status=envelope.response_code,
                 provider_code=_provider_code(payload),
@@ -586,7 +696,11 @@ class LingxingWfsSettlementSyncHandler:
     @staticmethod
     def _safe_error_code(exc: Exception) -> str:
         code = str(exc)
-        if code.startswith(("SYNC_WFS_", "WFS_")) and len(code) <= 128:
+        if (
+            code.startswith(("SYNC_WFS_", "WFS_"))
+            and len(code) <= 128
+            and all(char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for char in code)
+        ):
             return code
         return "SYNC_WFS_UNEXPECTED"
 

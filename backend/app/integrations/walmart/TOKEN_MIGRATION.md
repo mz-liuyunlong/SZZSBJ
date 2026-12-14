@@ -140,3 +140,103 @@ production credentials, live jobs, or database were performed.
 - Preserve immutable per-run original JSONL, `manifest.json`, `SHA256SUMS`, converted UTF-8-BOM CSV and `_convert_manifest.json` on the configured archive filesystem. Run-scoped paths prevent same-day overwrite.
 - Initial collection and token-free recovery require verified original run and full converted CSV manifest/file hashes/row counts before marking the job successful. If verification fails, keep the task as failed/needs_review and preserve artifacts for review.
 - Optional remote cleanup remains off by default and must not run before original+converted files are verified and safely archived. Production migration and collection stay disabled pending separate authorization.
+
+
+## Dedicated Token Broker deployment artifact (2026-12-14)
+
+The existing read executor is not a Token Broker. Do not replace its handler,
+alias, permission policy or network route. The CI job for SCF Python 3.10
+publishes a separate artifact `walmart-token-broker-py310`, containing
+`walmart-token-broker-py310.zip`. The ZIP uses `index.main_handler`, packages
+only the approved token handler and its dependencies, and is tested offline
+from the extracted ZIP. The existing executor artifact is unchanged.
+
+### HK2612 first, with owner approval
+
+1. Download the artifact from a successful CI run of the approved commit.
+   Verify the commit and artifact identity. Do not upload the executor ZIP.
+2. In account B, Guangzhou, default namespace, provision the separate
+   event function `szzsbj-walmart-hk2612-token-broker`, Python 3.10,
+   with entrypoint `index.main_handler`. No public trigger or function URL.
+3. Attach a reviewed store-scoped execution role that may read only the
+   existing SSM secret for HK2612. Verify the secret version without
+   displaying its value. The main server remains Invoke-only.
+4. Configure the variables below in the owner-controlled cloud console.
+   Provision a private CONNECT proxy on the approved store-specific fixed
+   egress, with private network admission and a destination restriction to
+   marketplace.walmartapis.com:443. Verify connectivity from the function
+   VPC and the actual public egress against the Walmart store allowlist.
+   Do not substitute a public proxy, shared egress or arbitrary proxy.
+5. Validate disabled and wrong-store requests without obtaining a token.
+   After authorization enable the broker, publish an immutable version and
+   point its `stable` alias at that version. Restrict the caller CAM policy
+   to the intended store-specific function and approved alias.
+6. From the main server use the existing token client under the production
+   service identity. Print only PASS/FAIL, never the response or token.
+   Confirm the store-server SSH alias, script fingerprint and self-test.
+   Only then configure business allowlists and register the disabled
+   report task using its existing runbook. A real report request requires
+   separate approval.
+
+| Variable | Owner-controlled value |
+| --- | --- |
+| `SZZSBJ_WALMART_BOUND_STORE` | HK2612 |
+| `SZZSBJ_WALMART_TOKEN_BROKER_ENABLED` | 0 until authorized |
+| `SZZSBJ_WALMART_SECRET_VERSION` | Verified existing version |
+| `SZZSBJ_WALMART_PRIVATE_PROXIES` | One-entry JSON map, store to its approved private HTTP CONNECT proxy |
+
+The function returns a short-lived token only to a restricted internal caller.
+Do not use the cloud console to display a successful token response. Do not
+enable automatic report or PMC tasks as part of cloud deployment.
+
+### Batch rollout and rollback
+
+Reuse the same ZIP across approved stores only after the first store passes.
+Each store must have a separate function, execution role scope, SSM reference,
+private proxy, verified fixed egress and caller authorization. Do not reuse
+HK2612 configuration across stores. Missing private networking, CAM rights or
+cloud functions remain explicit deployment blockers, not reasons to bypass
+the existing safety gates.
+
+Rollback: remove the store from the business allowlist and disable its business
+task, then disable the broker or restore the previous approved version/alias.
+Leave existing executor functions and other stores untouched. This change
+adds no migration or production task and does not modify cloud resources.
+
+
+### Owner-local configuration and acceptance tools
+
+Use `backend/scripts/prepare_walmart_token_broker.py` with an owner-local JSON
+file outside the repository. Its keys are the actual store codes, with exactly
+four string fields per store: `execution_role`, `secret_version`,
+`private_proxy`, and `expected_egress_ipv4`. Use verified actual values;
+never include any credentials or tokens. The tool rejects duplicate role
+names, private proxy endpoints and expected public IPs across the supplied
+inventory, requires explicit store selection, and produces a disabled plan
+without touching the cloud. The operator must supply the complete relevant
+inventory and verify actual IAM scopes, VPC routing and egress independently.
+
+From the backend directory:
+
+```bash
+python scripts/prepare_walmart_token_broker.py \
+  --config /secure-local-path/store-inventory.json \
+  --stores HK2612 --output /secure-local-path/hk2612-plan.json
+```
+
+The plan is created with restrictive permissions and must not be committed.
+After the owner deploys and approves token issuance, run the acceptance
+command from the backend directory using the existing production service
+identity and its environment (not copied credentials):
+
+```bash
+python -m scripts.check_walmart_token_broker \
+  --store HK2612 --confirm-token-request
+```
+
+This explicitly requests a live short-lived token via the existing STS/SCF
+client. It does not call business APIs, print the token, alter cloud resources,
+enable a task or use a fallback. A successful token probe is necessary but
+does not alone establish the fixed egress, business API readiness or
+authorization to run the finance/PMC workflow. Use their respective runbooks
+for SSH/script and business acceptance.

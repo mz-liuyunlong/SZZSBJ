@@ -12,7 +12,9 @@ export type ReviewStatus = "pending" | "auto" | "first_passed" | "final_passed" 
 export type LineKind = "sale" | "refund" | "mcf";
 export type Reason =
   | "wfs_carrier_shipment" | "self_fulfilled" | "fixed_value" | "last_received"
-  | "cost_missing" | "shipment_detail_invalid" | "owner_missing" | "cancelled_refund" | "original_cost_incomplete";
+  | "cost_missing" | "shipment_detail_invalid" | "owner_missing" | "cancelled_refund" | "original_cost_incomplete"
+  // PR-B 新增（旧的 wfs_carrier_shipment / shipment_detail_invalid / fixed_value 全量重算后不再出现，留着给旧数据显示）
+  | "cost_zero" | "fixed_value_manual" | "manual_entry" | "refund_original_missing";
 
 export interface ApiMoney { amount: string; currency_code: string }
 export interface ApiPeriod {
@@ -43,9 +45,28 @@ export interface ApiLine {
   cost_sources: ApiCostSource[]; cost_entry_ids: string[]; reasons: Reason[]; auto_passed: boolean;
   review_status: ReviewStatus; review_reasons: string[]; first_reviewed_by: string | null; first_reviewed_at: string | null;
   final_reviewed_by: string | null; final_reviewed_at: string | null; version: number; calc_version: number;
+  /** 这一期在等后台重算，成本可能还是旧的（录成本后只入队、不当场算） */
+  recalc_pending?: boolean;
+  /** 这一行录过 / 撤过成本、还没按它重算（PR-B 行级）：成本格先显示录入的值，初审 / 终审通过会被拦（RECALC_PENDING） */
+  pending_entry?: boolean;
+  /** 当前生效的订单范围录入（成本格旁「录」标记和悬停内容）；没有为空 */
+  cost_entry?: ApiCellEntry | null;
   first_reviewed_by_name?: string | null; final_reviewed_by_name?: string | null;
   /** 最近一次审核动作和备注（第二批）；没审过为空 */
   last_action?: ApiReviewAction | null;
+}
+/** 成本格「录」标记：谁、什么时候、改的哪一项、改前三项 */
+export interface ApiCellEntry {
+  id: string; purchase_cny: string | null; head_cny: string | null; last_leg_cny: string | null;
+  actor_id: string; actor_name?: string | null; created_at: string; field?: CostField | null;
+  before?: Record<string, string | null>;
+}
+export type CostField = "purchase" | "head" | "last_leg";
+export const COST_FIELD_TEXT: Record<CostField, string> = { purchase: "采购价", head: "头程", last_leg: "尾程" };
+/** 成本格对应的订单行 / 录入字段 */
+export const COST_FIELD_KEY: Record<CostField, "purchase_cny" | "head_cny" | "last_leg_cny"> = { purchase: "purchase_cny", head: "head_cny", last_leg: "last_leg_cny" };
+export interface ApiLineCostResult {
+  entry: ApiCellEntry; review_status: string; version: number; queued_periods: number; queued_until_resume: boolean; replayed: boolean;
 }
 export interface ApiReviewAction {
   stage: ReviewStage; decision: ReviewDecision; comment: string | null; actor_id: string; actor_name: string | null; acted_at: string;
@@ -57,7 +78,7 @@ export interface ApiCostEntry {
   entry_kind: "confirm" | "override"; purchase_cny: string | null; head_cny: string | null; last_leg_cny: string | null;
   reason: string | null; status: string; version: number; actor_id: string; created_at: string;
 }
-export interface ApiCostEntryResult { entry: ApiCostEntry; affected_lines: number; recalculated_periods: number; replayed: boolean }
+export interface ApiCostEntryResult { entry: ApiCostEntry; affected_lines: number; recalculated_periods: number; queued_periods?: number; queued_until_resume?: boolean; replayed: boolean }
 export interface CostEntryBatchItem {
   store_id: string;
   scope: { msku: string; shipping_list_code?: string | null; outbound_order_no?: string | null; platform_order_no?: string | null };
@@ -66,7 +87,7 @@ export interface CostEntryBatchItem {
 export interface ApiCostEntryBatchItemResult {
   index: number; ok: boolean; replayed: boolean; scope_ref: string | null; entry: ApiCostEntry | null; affected_lines: number; error_code: string | null; message: string | null;
 }
-export interface ApiCostEntryBatchResult { items: ApiCostEntryBatchItemResult[]; succeeded: number; failed: number; recalculated_periods: number; dry_run: boolean }
+export interface ApiCostEntryBatchResult { items: ApiCostEntryBatchItemResult[]; succeeded: number; failed: number; recalculated_periods: number; queued_periods?: number; queued_until_resume?: boolean; dry_run: boolean }
 /** 批量 / 导入录成本一次最多多少条（后端同一上限） */
 export const COST_ENTRY_BATCH_MAX = 500;
 export interface ApiReviewResult { items: { review_id: string; line_key: string; ok: boolean; review_status: string; version: number; error_code: string | null; message: string | null }[]; succeeded: number; failed: number }
@@ -95,8 +116,10 @@ export interface LineFilters {
 export const DEFAULT_FILTERS: LineFilters = {
   periods: [], storeIds: [], statuses: [], reasons: [], transactionTypes: [], lineKinds: [],
   fulfillmentTypes: [], sourceKinds: [], hasSource: undefined, searchField: "order_no", searchValues: [],
-  sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 50,
+  sortBy: "posted_date", sortOrder: "desc", page: 1, pageSize: 200,
 };
+/** 每页条数（Rocky 2026-12-08：只给 20 / 50 / 100 / 200，默认 200；后端每页上限 200） */
+export const PAGE_SIZE_OPTIONS = ["20", "50", "100", "200"];
 
 /** 搜索框 / 批量粘贴：按空白、逗号、分号拆开，去空、去重，保持原顺序 */
 export const splitSearch = (text: string): string[] =>
@@ -133,18 +156,22 @@ export function lineBody(filters: LineFilters) {
   };
 }
 
-/** 导出的请求体：同查询的筛选和排序，不分页（后端一次最多 5 万行） */
-export function exportBody(filters: LineFilters) {
+/**
+ * 导出的请求体：同查询的筛选和排序，不分页（后端一次最多 5 万行）；
+ * columns = 列设置里选中的列（按页面顺序），只导这些列（Rocky 2026-12-08）
+ */
+export function exportBody(filters: LineFilters, columns?: string[]) {
   const body: Record<string, unknown> = { ...lineBody(filters) };
   delete body.page;
   delete body.page_size;
+  if (columns?.length) body.columns = columns;
   return body;
 }
 export const EXPORT_MAX = 50_000;
-/** 导出 Excel：后端按当前筛选和排序生成 .xlsx，文件名后端给（含时间和行数） */
-export const exportLines = (filters: LineFilters) =>
+/** 导出 Excel：后端按当前筛选、排序和所选列生成 .xlsx，文件名后端给（含时间和行数） */
+export const exportLines = (filters: LineFilters, columns?: string[]) =>
   backendDownload(`${BASE}/lines/export`, "订单审核.xlsx", {
-    method: "POST", body: JSON.stringify(exportBody(filters)), headers: { "Content-Type": "application/json" },
+    method: "POST", body: JSON.stringify(exportBody(filters, columns)), headers: { "Content-Type": "application/json" },
   });
 
 export function usePeriods() {
@@ -195,9 +222,27 @@ export interface CostEntryInput {
 }
 export const postCostEntry = (input: CostEntryInput, idempotencyKey: string) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries`, input, { "Idempotency-Key": idempotencyKey });
-/** 批量 / 导入录成本：一律按修正、原因必填；dryRun 只校验不写（导入预览） */
+/** 批量 / 导入录成本：一律按修正；原因可不填（不填后端记「人工修正（未填原因）」）；dryRun 只校验不写（导入预览） */
 export const postCostEntries = (items: CostEntryBatchItem[], reason: string, dryRun: boolean, idempotencyKey: string) =>
-  post<ApiCostEntryBatchResult>(`${BASE}/cost-entries/batch`, { items, entry_kind: "override", reason, dry_run: dryRun }, { "Idempotency-Key": idempotencyKey });
+  post<ApiCostEntryBatchResult>(`${BASE}/cost-entries/batch`, { items, entry_kind: "override", reason: reason.trim() || null, dry_run: dryRun }, { "Idempotency-Key": idempotencyKey });
+/**
+ * 成本格直接录入（PR-B，Rocky 2026-12-09）：改一行的一项，按订单录；只入队、不当场重算。
+ * expectedEntryId = 页面看到的当前生效订单录入（没有为 null），对不上后端 409 STALE_ENTRY
+ */
+export const putLineCost = async (lineKey: string, field: CostField, value: string, expectedEntryId: string | null, idempotencyKey: string) =>
+  (await backendRequest<ApiLineCostResult>(`${BASE}/lines/${encodeURIComponent(lineKey)}/cost`, {
+    method: "PUT", body: JSON.stringify({ field, value, expected_entry_id: expectedEntryId }),
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+  })).data;
+/** 一行的成本修改历史（Rocky 2026-12-11：要看完整历史，不只最后一次）：新的在前，含被替换 / 撤销的 */
+export interface ApiCostHistoryItem {
+  id: string; scope_ref: string; scope_kind: string; purchase_cny: string | null; head_cny: string | null; last_leg_cny: string | null;
+  field?: CostField | null; before?: Record<string, string | null>; reason: string | null; status: string;
+  actor_id: string; actor_name?: string | null; created_at: string; replaces_entry_id?: string | null;
+  revoked_by?: string | null; revoked_by_name?: string | null; revoked_at?: string | null; revoke_reason?: string | null;
+}
+export const getLineCostHistory = async (lineKey: string) =>
+  (await backendRequest<{ items: ApiCostHistoryItem[] }>(`${BASE}/lines/${encodeURIComponent(lineKey)}/cost-history`)).data.items;
 export const getCostEntry = async (entryId: string) => (await backendRequest<ApiCostEntry>(`${BASE}/cost-entries/${entryId}`)).data;
 export const revokeCostEntry = (entryId: string, reason: string, expectedVersion: number) =>
   post<ApiCostEntryResult>(`${BASE}/cost-entries/${entryId}/revoke`, { reason, expected_version: expectedVersion }, { "Idempotency-Key": crypto.randomUUID() });
@@ -238,6 +283,15 @@ export const postReview = (
 export const postRecalc = (storeIds: string[], periodKeys: string[]) =>
   post<ApiRecalcResult>(`${BASE}/recalc`, { store_ids: storeIds, period_keys: periodKeys });
 
+/** 自动重算暂停 / 恢复（重算修复 P0，迁移 0115 种子是暂停）+ 队列统计 */
+export interface ApiRecalcControl {
+  paused: boolean; paused_by: string | null; paused_at: string | null; reason: string | null;
+  queued: number; running: number; failed: number; oldest_requested_at: string | null; replayed?: boolean;
+}
+export const getRecalcControl = async () => (await backendRequest<ApiRecalcControl>(`${BASE}/recalc-control`)).data;
+export const postRecalcControl = (action: "pause" | "resume", idempotencyKey: string) =>
+  post<ApiRecalcControl>(`${BASE}/recalc-control`, { action, reason: null }, { "Idempotency-Key": idempotencyKey });
+
 const CODE_TEXT: Record<string, string> = {
   MONTH_CLOSED: "该月已结账，先解锁",
   STALE_VERSION: "数据已被他人修改，请刷新",
@@ -254,6 +308,12 @@ const CODE_TEXT: Record<string, string> = {
   NOT_FOUND: "没有这条数据",
   EXPORT_TOO_LARGE: "超过 5 万行，请先缩小筛选再导出",
   SCOPE_UNUSED: "没有订单行用到这个范围，请核对店铺、MSKU 和单号",
+  REVIEWED_LOCKED: "这一单有已审核的行（含其他期的退款行），先退回再改",
+  STALE_ENTRY: "这一格已被别人改过，请刷新后再改",
+  COST_ZERO: "采购价 / 头程为 0 或没有成本，先录成本再审核",
+  RECALC_PENDING: "录过成本、还没重算完，稍后再审",
+  MSKU_MISSING: "这一行没有 MSKU，先补 Listing 映射",
+  MULTI_MSKU: "这一行有多个 MSKU，不能在成本格里录",
 };
 
 export function errorText(error: unknown): string {
@@ -286,7 +346,16 @@ export const REASON_TEXT: Record<Reason, string> = {
   owner_missing: "商品无负责人",
   cancelled_refund: "同期卖出又取消（确认无成本）",
   original_cost_incomplete: "退货原订单成本不全（货本留空）",
+  refund_original_missing: "退货找不到原销售行（待处理）",
+  cost_zero: "采购价 / 头程为 0（需补录）",
+  fixed_value_manual: "固定值，需人工录成本",
+  manual_entry: "人工录成本，待审",
 };
+/** 待审原因下拉只列现在还会出现的原因（旧原因全量重算后消失，但旧数据照样能显示文字）。
+ *  2026-12-12 起退款行一律按 0、不冲回：「退货原订单成本不全」「退货找不到原销售行」不再出现。 */
+export const REASON_FILTER: Reason[] = [
+  "cost_zero", "fixed_value_manual", "last_received", "cost_missing", "manual_entry", "self_fulfilled", "cancelled_refund",
+];
 /** 自发货尾程留空的原因（cost_sources[].last_leg_note） */
 export const LAST_LEG_NOTE_TEXT: Record<string, string> = {
   outbound_status_unverified: "出库单状态待核实",

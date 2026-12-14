@@ -14,8 +14,10 @@ allowlists above are not consulted; the only per-store switch is
 read-write live mode). v1/v2 events keep working unchanged.
 
 Protocol v4 authenticates trusted internal requests with the same public keys
-and per-store binding, without interpreting legacy business allowlists or risk
-ceilings. The existing live-mode and approved network route remain required.
+and per-store binding. Legacy mode preserves historical behavior; the explicit
+restricted-read policy denies writes and legacy protocols, requires shared replay,
+and applies a cloud-owned exact path/query-key allowlist. The existing live mode
+and approved network route remain required.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -36,10 +39,16 @@ from app.integrations.walmart.contract_signing import (
     RedisReplayStore,
     ReplayStore,
 )
-from app.integrations.walmart.contracts import ContractRegistry, Operation
+from app.integrations.walmart.contracts import (
+    ContractError,
+    ContractRegistry,
+    Operation,
+    PreparedRequest,
+)
 from app.integrations.walmart.direct_readonly_transport import WalmartDirectReadOnlyTransport
 from app.integrations.walmart.generic_executor import execute_generic_event
 from app.integrations.walmart.generic_protocol import VERSION as GENERIC_VERSION
+from app.integrations.walmart.generic_protocol import validate_path
 from app.integrations.walmart.generic_transport import WalmartGenericTransport
 from app.integrations.walmart.https_transport import WalmartHttpsTransport
 from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS, sem_write_registry
@@ -55,6 +64,8 @@ PUBLIC_KEYS_ENV = "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"
 MAX_RISK_ENV = "SZZSBJ_WALMART_MAX_RISK"
 EGRESS_MODE_ENV = "SZZSBJ_WALMART_EGRESS_MODE"
 DIRECT_APPROVED_ENV = "SZZSBJ_WALMART_DIRECT_PUBLIC_APPROVED"
+GENERIC_POLICY_ENV = "SZZSBJ_WALMART_GENERIC_POLICY"
+GENERIC_READ_PATHS_ENV = "SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS"
 # Tencent SCF exports the function's own name; the owner may pin it explicitly instead.
 FUNCTION_NAME_ENV = "SZZSBJ_WALMART_FUNCTION_NAME"
 _SCF_FUNCTION_NAME_ENV = "SCF_FUNCTIONNAME"
@@ -253,6 +264,38 @@ def _generic_transport_from_env(
     return WalmartGenericTransport(bound_store=store, secret_resolver=secrets, proxy=mapping[store])
 
 
+def _restricted_read_policy() -> Callable[[PreparedRequest], None]:
+    """Exact cloud-owned path/query-key allowlist; never accept business writes."""
+    try:
+        raw = json.loads(os.environ.get(GENERIC_READ_PATHS_ENV, ""))
+        if not isinstance(raw, dict) or not raw:
+            raise ValueError("empty policy")
+        allowed: dict[str, frozenset[str]] = {}
+        for path, keys in raw.items():
+            validate_path(path)
+            if not isinstance(keys, list) or any(
+                not isinstance(key, str) or not key for key in keys
+            ):
+                raise ValueError("invalid query keys")
+            allowed[path] = frozenset(keys)
+    except (ValueError, TypeError, ContractError):
+        raise ContractError("WALMART_GENERIC_POLICY_INVALID") from None
+
+    def authorize(request: PreparedRequest) -> None:
+        keys = allowed.get(request.path)
+        if (
+            request.method != "GET"
+            or request.is_write
+            or request.body is not None
+            or request.response_kind != "json"
+            or keys is None
+            or not set(request.query).issubset(keys)
+        ):
+            raise ContractError("WALMART_GENERIC_OPERATION_DENIED")
+
+    return authorize
+
+
 def main_handler(event: object, context: object) -> dict[str, Any]:
     """Tencent SCF handler; no raw error details, bodies, keys or tokens."""
     if isinstance(event, dict) and event.get("operation") == "health":
@@ -266,11 +309,25 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
         return {"success": False, "status": "WALMART_STORE_BINDING_MISSING"}
     generic = isinstance(event, dict) and event.get("version") == GENERIC_VERSION
     signed = isinstance(event, dict) and event.get("version") == 3
+    policy_mode = os.environ.get(GENERIC_POLICY_ENV, "legacy").strip()
+    if policy_mode not in ("legacy", "restricted-read"):
+        return {"success": False, "status": "WALMART_GENERIC_POLICY_INVALID"}
+    restricted = policy_mode == "restricted-read"
+    if restricted and (not generic or write_mode):
+        return {"success": False, "status": "WALMART_GENERIC_OPERATION_DENIED"}
     try:
         verifier = _verifier_from_env(store)
         if generic:
             if verifier is None:
                 return {"success": False, "status": "WALMART_PROTOCOL_NOT_ENABLED"}
+            authorize = None
+            if restricted:
+                if not verifier.shared_replay:
+                    return {"success": False, "status": "WALMART_SHARED_REPLAY_REQUIRED"}
+                try:
+                    authorize = _restricted_read_policy()
+                except ContractError as error:
+                    return {"success": False, "status": str(error)}
             secrets = TencentSsmResolver(
                 TencentApiClient(TemporaryTencentIdentity.from_environment()),
                 approved_stores=frozenset({store}),
@@ -281,6 +338,7 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
                 verifier=verifier,
                 store=store,
                 transport=_generic_transport_from_env(store=store, secrets=secrets),
+                authorize=authorize,
             )
         if signed and verifier is None:
             return {"success": False, "status": "WALMART_PROTOCOL_NOT_ENABLED"}

@@ -1,0 +1,49 @@
+name: WooCommerce auto-publish PostgreSQL
+on:
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  woo-auto-publish-postgresql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: woo_publish_test_ci
+          POSTGRES_USER: woo_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U woo_ci -d woo_publish_test_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      TEST_DATABASE_URL: postgresql+psycopg://woo_ci:local_ci_only@127.0.0.1:5432/woo_publish_test_ci
+      WOO_PUBLISH_PG_CI: "1"
+      LINGXING_ENABLE_REAL_CALLS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Exercise isolated PostgreSQL and simulated remote failures
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run --locked alembic upgrade head
+          uv run --locked pytest -q -rs tests/modules/woocommerce_products --junitxml=/tmp/woo.xml
+          uv run --locked python - <<'CHECK'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('/tmp/woo.xml').getroot().iter('testcase'))
+          recovery = [c for c in cases if 'test_auto_publish_recovery_postgresql' in c.get('classname', '')]
+          assert len(recovery) == 4, f'Expected 4 PostgreSQL cases, got {len(recovery)}'
+          assert not any(c.find('skipped') is not None for c in recovery)
+          assert not any(c.find('failure') is not None or c.find('error') is not None for c in recovery)
+          CHECK

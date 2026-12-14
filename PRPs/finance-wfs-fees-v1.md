@@ -182,3 +182,25 @@ POST /api/finance/wfs-fees/sync             {store_id?, report_key?}（PR 2）
 - 移除 PR 2 的接口拉取（SSH 通道已废弃，线上从未跑通）：`/sync` 两个接口、页面「同步」按钮、任务中心登记与 handler、`wfs_report_engine.py` / `wfs_report_runner.py` / `sync_jobs.py` / `sync_api.py`、登记脚本；0091 的表保留；入库货件明细与按货件分摊代码标不启用。
 - 结算报表仓储费 / 入库运费店铺周汇总行入表记公司（只用于现金核对）；同店同期按商品报表导入后顶掉汇总行（`extra.superseded_by_file`）；核对剔除配送费；线上 16 个历史结算 CSV 按票据重导补行。
 - 评价加速器清单走云函数 POST（PR-SCF，#358），与本 PRP 无关。
+
+## 17. 自动拉取 v2（WF-1，2026-12-12，迁移 0119）
+
+- 通道：**店铺子服务器线路**（刘云龙终审 #427，Rocky 定方案乙：和 PMC 建货件共用公共层 `integrations/walmart/store_server/`，PMC 条件 C1～C7）；
+  设计：`features/finance/context/design-wfs-report-store-route-20261212.md` v3（本地）。白名单 `FINANCE_WFS_REPORT_STORES`。表沿用 0091。
+- 方案（本地草稿）：`features/finance/context/prp-wfs-fee-report-sync-draft-20261212.md`；接口与规则：`docs/api/finance-wfs-fees.md`「自动拉取」；
+  上线：`docs/runbooks/finance-wfs-fee-report-sync.md`。
+- 与 §15 的不同：仓储费改按自然月（2026-12 实测沃尔玛按我们要的日期出、11 月整月 250 行全是 30 天）；结算报表每天拉
+  「往前 45 天～昨天」；一步一个 Celery 任务各带时间限制；失败阈值 12 次 / 生成 6 小时；入库货件明细另起 WF-3。
+- 环境变量（docs/ 不能写项目前缀，全名记在这里）：评价加速器开关 `SZZSBJ_WFS_REVIEW_ACCELERATOR_ENABLED=1`（默认关），
+  要拉的状态 `SZZSBJ_WFS_REVIEW_ACCELERATOR_STATUSES`（逗号分隔，默认 `ENROLLED`）。报表两类的开关在任务中心；
+  结算报表回看天数 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`（默认 45，只认 14～45，审核 P2-1：报表太大时不改代码缩小）。
+- 假设（审核 P3-2）：复用前「列请求」只取第一页（不传分页参数，通道契约的 query 白名单没核过）；同店同类 30 天内请求一般只有几十个、
+  新请求在前。试跑时记一次列表条数，若出现分页（nextCursor）再加翻页。
+- 存档规则（导师回复 24 定「甲」）：结算报表每次都存原件，**不适用「无新行不存原件」**——配送费行不入表，但新卖家补贴基数
+  要从原件读这些行（`_fulfillment_base`）；仓储费报表和空报表才「无新行不存」。测试 `test_settlement_with_no_new_rows_is_still_archived` 钉住。
+- 评价加速器：接口约定放开（只许 `filter.itemStatus` + `filter.dateRange`），经子服务器发；上线 = HK2612 只读试拉 → 核对返回结构 → 开开关。
+- 页面（WF-2，2026-12-13）：「立即拉取」一键全拉（Rocky 定：不选店不选期、确认框写店数和类型、当天拉过的跳过），
+  = 任务中心手动运行（不等 01:00）；「拉取记录」抽屉；提示条（线路未就绪、近 7 天失败、最近一次运行失败）。接口见 API 文档「接口」表。
+- 观察项（审核 v2 P3-1）：体积超限只有错误码里带 `TOO_LARGE` 时才认得出；通道把腾讯侧超限包成 `WALMART_GATEWAY_UNAVAILABLE`、
+  ZIP 超上限报 `WALMART_GATEWAY_RESPONSE_INVALID`，这两种仍按普通远端失败重试。试跑若看到这两种连续失败且 ZIP 接近上限：
+  先缩 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`，再找通道负责人把超限码透出来。

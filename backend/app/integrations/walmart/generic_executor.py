@@ -1,8 +1,8 @@
-"""Authenticate and execute v4 without business catalog or approval checks."""
+"""Authenticate v4 and enforce an optional cloud-owned restriction before transport."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from app.integrations.walmart.contract_signing import ContractVerifier
@@ -22,11 +22,14 @@ def execute_generic_event(
     verifier: ContractVerifier,
     store: str,
     transport: GenericTransport,
+    authorize: Callable[[PreparedRequest], None] | None = None,
 ) -> dict[str, Any]:
     try:
         if event.get("store_code") != store:
             raise ContractError("WALMART_STORE_NOT_AUTHORIZED")
         request = verifier.verify_generic(event)
+        if authorize is not None:
+            authorize(request)
         status, data = transport.execute(store_code=store, request=request)
         if type(status) is not int or not 100 <= status <= 599:
             raise ContractError("WALMART_PROVIDER_ERROR")

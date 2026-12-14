@@ -6,7 +6,6 @@ import { Button, Card, Checkbox, DatePicker, Divider, Form, Input, InputNumber, 
 import dayjs from "dayjs";
 import type { ColumnsType } from "antd/es/table";
 import {
- CLEARANCE_PRODUCTS,
  DEFAULT_RULES,
  METHODS,
  REASONS,
@@ -16,7 +15,6 @@ import {
  chinaNow,
  coverage,
  evaluateProduct,
- findProduct,
  taskProgress,
  taskQty,
  taskRemoved,
@@ -88,6 +86,8 @@ export function ClearanceRulesPanel({data,readOnly=false,onSaveRule}:Props){
 interface ApplyDraft {ids:string[];editId?:string;source:"auto"|"manual"}
 interface ApplyValues {reason:string;methods:string[];due:dayjs.Dayjs;remark:string;quantities:Record<string,number>}
 interface ModalsProps extends Props {
+ taskApplication?:ApplicationDetail["application"];
+ products:ClearanceProduct[];
  applicant:string|null;setApplicant:(x:string|null)=>void;
  manualOpen:boolean;setManualOpen:(x:boolean)=>void;
  taskId:string|null;setTaskId:(x:string|null)=>void;
@@ -378,7 +378,7 @@ function clearanceEventV53(event: ClearanceTaskEventV53) {
   };
 }
 
-export function ClearanceDialogs({data,onChange,role,readOnly=false,applicant,setApplicant,manualOpen,setManualOpen,taskId,setTaskId,apply,setApply}:ModalsProps){
+export function ClearanceDialogs({taskApplication,products,data,onChange,role,readOnly=false,applicant,setApplicant,manualOpen,setManualOpen,taskId,setTaskId,apply,setApply}:ModalsProps){
  const [manualSelection,setManualSelection]=useState<string[]>([]);
  const [manualWizardActive,setManualWizardActive]=useState(false);
  const [manualSearch,setManualSearch]=useState("");
@@ -395,9 +395,12 @@ export function ClearanceDialogs({data,onChange,role,readOnly=false,applicant,se
  }|null>(null);
  const [form]=Form.useForm<ApplyValues>();
  const [progressForm]=Form.useForm<{lines:Record<string,{sold:number;removed:number;disposed:number}>}>();
+ // Resolve against the same real rows rendered by the page.
+ const findProduct=(id:string)=>products.find(x=>x.id===id);
  const product=applicant?findProduct(applicant):undefined;
  const task=taskId?data.tasks.find(t=>t.id===taskId):undefined;
 const taskProductV7 = task ? findProduct(task.lines[0]?.id) : undefined;
+ const taskRecord=taskApplication?.id===task?.id?taskApplication:undefined;
  const taskCompletedV7 = task ? taskSold(task) + taskRemoved(task) : 0;
  const taskRemainingV7 = task ? Math.max(0, taskQty(task) - taskCompletedV7) : 0;
  const taskVersionV53 = task?.version;
@@ -582,7 +585,7 @@ const reasonAliases: Record<string,string> = {
   setProgressOpen(false);void message.success("执行进度已保存（Mock）");
  };
  const [progressOpen,setProgressOpen]=useState(false);
- const selectables=CLEARANCE_PRODUCTS.filter(x=>
+ const selectables=products.filter(x=>
   [x.name,x.sku,x.item,x.msku].some(v=>
    String(v??"").toLowerCase().includes(manualSearch.trim().toLowerCase())
   )
@@ -996,7 +999,7 @@ const reasonAliases: Record<string,string> = {
     <div className="task-v7-eyebrow">CLEARANCE TASK · TASK DETAIL</div>
 
     <div className="task-v7-title-row">
-      <strong>{taskProductV7?.name??"清货任务"}</strong>
+      <strong>{taskRecord?.display_product_name||taskProductV7?.name||"清货任务"}</strong>
       <Tag color={
         task.status==="running"?"warning":
         task.status==="done"?"success":
@@ -1010,10 +1013,10 @@ const reasonAliases: Record<string,string> = {
     <div className="task-v7-meta">
       <span>任务编号：<b>{task.id}</b></span>
       <span>·</span>
-      <span>{taskProductV7?.sku??"—"}</span>
+      <span>{taskRecord?.local_sku||taskProductV7?.sku||"—"}</span>
       {task.lines.length>1?<span>等 {task.lines.length} 个 SKU</span>:null}
       <span>·</span>
-      <span>{taskStore(task)||"—"}</span>
+      <span>{taskRecord?.store_name||taskStore(task)||taskRecord?.store_id||"—"}</span>
       <span>·</span>
       <span>负责人：{task.owner}</span>
     </div>
@@ -1076,7 +1079,7 @@ const reasonAliases: Record<string,string> = {
 
           <div className="task-v7-info-item">
             <span>申请人</span>
-            <strong>{task.requester}</strong>
+            <strong>{task.source==="auto"?"系统自动清货":task.requester}</strong>
           </div>
 
           <div className="task-v7-info-item">

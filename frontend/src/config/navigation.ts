@@ -350,13 +350,11 @@ export const navigation: NavigationGroup[] = [
         viewPermissionKey: 'action:pmc:domestic-warehouse-board:packing-fee-view',
         sourceTables: ['ops_domestic_packing_fee_reviews', 'ops_domestic_packing_fee_review_events'],
       }),
-      page('pmc', 'wfs_pending_packing', '待发货打包单', '/pmc/wfs/pending-packing', {
-        sidebarSection: 'pmc-wfs', status: 'disabled', showWhenDisabled: true,
-        viewPermissionKey: 'page:pmc:wfs:view',
-      }),
-      page('pmc', 'wfs_shipments', '系统货件', '/pmc/wfs/shipments', {
-        sidebarSection: 'pmc-wfs', description: '写入 Walmart', status: 'disabled', showWhenDisabled: true,
-        viewPermissionKey: 'page:pmc:wfs:view',
+      // 待创建货件（Rocky 2026-12-08：第一期 = 国内仓 + 这一页）。原「系统货件」占位并进这一页的货件行。
+      page('pmc', 'wfs_pending_packing', '待创建货件', '/pmc/wfs/pending-packing', {
+        sidebarSection: 'pmc-wfs', status: 'testing', source: 'new_postgres', migrationMode: 'native',
+        viewPermissionKey: 'page:pmc:wfs-pending-packing:view',
+        sourceTables: ['ops_domestic_packing_orders', 'ops_domestic_packing_box_sets', 'ops_wfs_box_holds', 'ops_wfs_creation_operations', 'ops_wfs_creation_tickets'],
       }),
       // PMC 设置第一期只有「WFS 店铺设置」（Rocky 2026-12-08）：建 WFS 货件时自动带出的默认值。
       page('pmc', 'wfs_store_settings', 'WFS 店铺设置', '/pmc/settings/wfs/stores', {

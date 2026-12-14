@@ -491,13 +491,13 @@ class SubmissionRule(Strict):
 
 class RuleWrite(Strict):
     version: int = Field(ge=0)
-    # Desired configuration only. No worker reads this flag in this release.
-    auto_publish_enabled: bool = False
+    # Actual create-only publishing policy, checked by the worker before every new claim.
+    auto_publish_enabled: bool = True
     listing_status: Literal["active", "review"] = "active"
     price_mode: Literal["original", "fixed", "percent"] = "fixed"
     price_markup: Decimal = Field(default=Decimal("2"), ge=0, max_digits=18, decimal_places=4)
     stock_quantity: int | None = Field(default=None, ge=0, le=2147483647)
-    retry_enabled: bool = False
+    retry_enabled: bool = True
     retry_limit: int = Field(default=3, ge=0, le=20)
     submission_interval_days: int = Field(default=60, ge=1, le=3650)
     mappings: list[BrandRule] = Field(max_length=500)
@@ -630,10 +630,6 @@ def save_rules(payload: RuleWrite, *, actor: str):
     identities = [(r.source_account_ref, r.source_store_id) for r in payload.submission_stores]
     if len(set(normalized)) != len(normalized) or len(set(identities)) != len(identities):
         fail("WOO_DUPLICATE_RULE")
-    if payload.auto_publish_enabled and (
-        payload.stock_quantity is None or not any(r.enabled for r in payload.mappings)
-    ):
-        fail("WOO_RULE_INCOMPLETE")
     with get_session_factory()() as session:
         session.execute(
             sa.text("SELECT pg_advisory_xact_lock(hashtextextended('woo-publish-rules', 0))")

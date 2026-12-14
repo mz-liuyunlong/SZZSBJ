@@ -2015,7 +2015,14 @@ class NewProductService:
             perf.updated_at = datetime.now(UTC)
             self._event(a, s, i, "operator_assessment_confirmed", actor, record)
             if commit:
+                from app.modules.listing_rule_config.workflow_event_hooks import (
+                    apply_new_product_event,
+                )
+
+                outcome = apply_new_product_event(self.db, key=(a, s, i), account_refs=accounts)
                 self.db.commit()
+                if outcome is not None:
+                    return {**record, "listing_v3": outcome}
             else:
                 self.db.flush()
             return record
@@ -2048,12 +2055,22 @@ class NewProductService:
             # Do not require an unrelated operating archive.
             self.save_manual_assessment(accounts, assessment, actor, commit=False)
             purchase_result = self.purchase(accounts, purchase, actor, commit=False)
+            from app.modules.listing_rule_config.workflow_event_hooks import apply_new_product_event
+
+            outcome = apply_new_product_event(
+                self.db,
+                key=(body.source_account_ref, body.store_id, body.item_id),
+                account_refs=accounts,
+            )
             self.db.commit()
-            return {
+            result = {
                 "decision": "passed",
                 "assessment_saved": True,
                 "purchase": purchase_result,
             }
+            if outcome is not None:
+                result["listing_v3"] = outcome
+            return result
         except Exception:
             self.db.rollback()
             raise
@@ -2565,11 +2582,17 @@ class NewProductService:
                     "rule_version": ver,
                 },
             )
+            from app.modules.listing_rule_config.workflow_event_hooks import apply_new_product_event
+
+            outcome = apply_new_product_event(self.db, key=key, account_refs=accounts)
             if commit:
                 self.db.commit()
             else:
                 self.db.flush()
-            return {"decision": body.decision, "version": v + 1, "rule_version": ver}
+            result = {"decision": body.decision, "version": v + 1, "rule_version": ver}
+            if outcome is not None:
+                result["listing_v3"] = outcome
+            return result
         except Exception:
             self.db.rollback()
             raise

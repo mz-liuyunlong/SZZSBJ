@@ -75,13 +75,15 @@ test("batch approval approves each selected row in turn and skips blocked rows",
   fireEvent.click(batchButton);
 
   const dialog = await screen.findByRole("dialog", { name: "批量审批 · 3 张" });
-  fireEvent.change(within(dialog).getByLabelText("口令"), { target: { value: "secret" } });
+  expect(within(dialog).queryByLabelText("口令")).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: /提\s*交/ }));
 
   await waitFor(() => expect(decidePacking).toHaveBeenCalledTimes(2));
   const calls = vi.mocked(decidePacking).mock.calls;
   expect(calls.map(([id, kind]) => [id, kind])).toEqual([["a", "approve"], ["b", "approve"]]);
-  expect(calls[1][2]).toMatchObject({ qty: 6, customs: "declare", candidate_version: "v-b", passcode: "secret", rwh: "美中1号仓TX" });
+  expect(calls[1][2]).toMatchObject({ qty: 6, customs: "declare", candidate_version: "v-b", rwh: "美中1号仓TX" });
+  expect(calls[1][2]).not.toHaveProperty("passcode");
+  expect(calls[1][2]).not.toHaveProperty("operator_name");
   expect(calls[0][2].idempotency_key).not.toBe(calls[1][2].idempotency_key);
 
   // In jsdom every antd modal gets aria-labelledby="test-id", so the closing confirm dialog

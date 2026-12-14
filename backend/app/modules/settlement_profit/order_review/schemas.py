@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
@@ -70,6 +71,21 @@ class ReviewActionRead(BaseModel):
     acted_at: datetime
 
 
+class CellEntryRead(BaseModel):
+    """这一行当前生效的订单范围录入（成本格旁的「录」标记，PR-B §4）：录了哪几项、谁、什么时候、
+    改之前格子里是多少（before：采购价 / 头程 / 尾程，没有为 null）。"""
+
+    id: UUID
+    purchase_cny: str | None
+    head_cny: str | None
+    last_leg_cny: str | None
+    actor_id: str
+    actor_name: str | None = None
+    created_at: datetime
+    field: str | None = None
+    before: dict[str, str | None] = Field(default_factory=dict)
+
+
 class LineRead(BaseModel):
     id: UUID
     review_id: UUID
@@ -127,6 +143,13 @@ class LineRead(BaseModel):
     last_action: ReviewActionRead | None = None
     version: int
     calc_version: int
+    # 这一期在等后台重算（排队时间晚于这行的计算时间）：成本可能还是旧的，页面标「重算中」
+    recalc_pending: bool = False
+    # 这一行录过成本（或撤销过录入）、还没按它重算（PR-B §2，行级）：初审 / 终审 409
+    # RECALC_PENDING；采购价 / 头程 / 尾程格先显示录入的值
+    pending_entry: bool = False
+    # 当前生效的订单范围录入（成本格「录」标记和悬停内容）；没有为 null
+    cost_entry: CellEntryRead | None = None
 
 
 class LineListMeta(BaseModel):
@@ -177,6 +200,14 @@ class CostEntryScope(BaseModel):
             return None
         value = value.strip()
         return value or None
+
+    @field_validator("platform_order_no")
+    @classmethod
+    def _order_no_text(cls, value: str | None) -> str | None:
+        # 长订单号被 Excel 当数字改成科学计数（1.29E+17）或带小数点就丢了精度（Rocky 2026-12-11）
+        if value is not None and not re.fullmatch(r"[0-9A-Za-z-]+", value):
+            raise ValueError("platform_order_no must be letters / digits / '-' only")
+        return value
 
     @model_validator(mode="after")
     def _exactly_one(self) -> CostEntryScope:
@@ -231,6 +262,58 @@ class CostEntryResult(BaseModel):
     entry: CostEntryRead
     affected_lines: int
     recalculated_periods: int
+    # 全局锁 10 秒内没拿到、写进重算队列由任务算的期数（评审 P1-2）
+    queued_periods: int = 0
+    # 排队时自动重算正暂停：这几期要等恢复后才算（评审 P3-3）
+    queued_until_resume: bool = False
+    replayed: bool = False
+
+
+class CostHistoryItem(BaseModel):
+    """一行的成本修改历史里的一条（PR-B，Rocky 2026-12-11：财务要看完整历史，不只最后一次）：
+    一条录入就是一次修改；按 replaces_entry_id 串起来，被替换 / 撤销的也列出。"""
+
+    id: UUID
+    scope_ref: str
+    scope_kind: str
+    purchase_cny: str | None
+    head_cny: str | None
+    last_leg_cny: str | None
+    field: str | None = None
+    before: dict[str, str | None] = Field(default_factory=dict)
+    reason: str | None
+    status: str
+    actor_id: str
+    actor_name: str | None = None
+    created_at: datetime
+    replaces_entry_id: UUID | None = None
+    revoked_by: str | None = None
+    revoked_by_name: str | None = None
+    revoked_at: datetime | None = None
+    revoke_reason: str | None = None
+
+
+class CostHistoryData(BaseModel):
+    items: list[CostHistoryItem]
+
+
+class LineCostUpdate(BaseModel):
+    """成本格直接录入（PR-B §3-1）：一次改一项。expected_entry_id = 页面看到的当前生效订单录入
+    （没有为 null），对不上说明别人改过，409 STALE_ENTRY。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: Literal["purchase", "head", "last_leg"]
+    value: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    expected_entry_id: UUID | None = None
+
+
+class LineCostResult(BaseModel):
+    entry: CellEntryRead
+    review_status: str
+    version: int
+    queued_periods: int = 0
+    queued_until_resume: bool = False
     replayed: bool = False
 
 
@@ -248,13 +331,14 @@ class CostEntryBatchItem(BaseModel):
 
 
 class CostEntryBatchRequest(BaseModel):
-    """批量 / 导入录成本（订单审核第三批）：一律按修正处理，原因必填；dry_run 只校验不写。"""
+    """批量 / 导入录成本（订单审核第三批）：一律按修正处理；原因可不填（Rocky 2026-12-08，
+    不填记默认原因）；dry_run 只校验不写。"""
 
     model_config = ConfigDict(extra="forbid")
 
     items: list[CostEntryBatchItem] = Field(min_length=1, max_length=500)
     entry_kind: Literal["override"] = "override"
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: str | None = Field(default=None, max_length=2000)
     dry_run: bool = False
 
 
@@ -274,6 +358,8 @@ class CostEntryBatchResult(BaseModel):
     succeeded: int
     failed: int
     recalculated_periods: int
+    queued_periods: int = 0
+    queued_until_resume: bool = False
     dry_run: bool
 
 
@@ -349,7 +435,20 @@ class LineQueryRequest(LineFilterBody):
 
 
 class LineExportRequest(LineFilterBody):
-    """订单行导出 Excel（POST，只读）：同查询的筛选和排序，不分页，最多 5 万行。"""
+    """订单行导出 Excel（POST，只读）：同查询的筛选和排序，不分页，最多 5 万行。
+
+    columns = 页面列设置里选中的列键（按页面顺序，Rocky 2026-12-08）；不给或为空导出全部列，
+    不认识的键跳过。
+    """
+
+    columns: list[str] | None = Field(default=None, max_length=100)
+
+    @field_validator("columns")
+    @classmethod
+    def _short_keys(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and any(len(key) > 40 for key in value):
+            raise ValueError("列键太长")
+        return value
 
 
 class RecalcRequest(BaseModel):
@@ -377,3 +476,25 @@ class RecalcPeriodResult(BaseModel):
 class RecalcResultData(BaseModel):
     items: list[RecalcPeriodResult]
     periods_total: int
+
+
+class RecalcControlRead(BaseModel):
+    """自动重算暂停 / 恢复状态 + 队列统计（重算修复 P0-08；任务中心展示用同一份）。"""
+
+    paused: bool
+    paused_by: str | None
+    paused_at: datetime | None
+    reason: str | None
+    queued: int
+    running: int
+    failed: int
+    oldest_requested_at: datetime | None
+    # 暂停 / 恢复：同一个 Idempotency-Key 的重复请求只回放当前状态，不再改状态
+    replayed: bool = False
+
+
+class RecalcControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["pause", "resume"]
+    reason: str | None = Field(default=None, max_length=500)

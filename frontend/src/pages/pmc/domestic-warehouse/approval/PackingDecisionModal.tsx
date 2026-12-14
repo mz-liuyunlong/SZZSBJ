@@ -2,11 +2,10 @@ import PackingCustomsSelect from "./PackingCustomsSelect";
 /** Edit a pending packing slip: ItemID search targets, optional split into several lines. */
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { DOMESTIC_APPROVER_NAMES } from "./packingApproveConfirm";
 import { approvalBlockedText, approvalErrorText, searchPackingListings, type ApprovalCandidate, type DecisionKind, type ListingHit } from "./packingApprovalApi";
 
 export interface DraftLineValue { hit: ListingHit; qty: number }
-export interface DecisionValues { qty?: number; customs: "default" | "declare" | "skip"; rwh?: string; note?: string; edit_reason?: string; operatorName?: string; passcode?: string; lines?: DraftLineValue[] }
+export interface DecisionValues { qty?: number; customs: "default" | "declare" | "skip"; rwh?: string; note?: string; edit_reason?: string; lines?: DraftLineValue[] }
 
 export const MAX_SPLIT_LINES = 10;
 const ITEM_ID_PATTERN = /^\d{4,20}$/;
@@ -162,9 +161,7 @@ export default function PackingDecisionModal({ row, kind, busy, onCancel, onSubm
         </Form.Item>
         <Form.Item label="是否报关" name="customs"><PackingCustomsSelect row={row} /></Form.Item>
       </> : <>
-        <Form.Item label="姓名" name="operatorName" initialValue={DOMESTIC_APPROVER_NAMES[0]} rules={[{ required: true, message: "请选择姓名" }]}><Select options={DOMESTIC_APPROVER_NAMES.map((name) => ({ value: name, label: name }))} /></Form.Item>
         <Form.Item label="驳回原因" name="note" rules={[{ required: true, whitespace: true, message: "请填写驳回原因" }, { max: 500, message: "驳回原因不能超过 500 个字" }]}><Input.TextArea maxLength={500} rows={3} /></Form.Item>
-        <Form.Item label="口令" name="passcode" rules={[{ required: true, whitespace: true, message: "请输入口令" }]}><Input.Password autoComplete="off" /></Form.Item>
       </>}
     </Form>
   </Modal>;

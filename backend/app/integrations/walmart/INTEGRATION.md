@@ -317,3 +317,16 @@ XML、任意文件上传、未经实现的响应类型。ClientContext 上限 64
   未合并、未部署前，不宣称真实云端验证通过。
 
 本次新增内部协议，不新增公网 API、页面、数据库、迁移、业务定时任务或真实写入。
+
+
+## 2026-12-14 授权执行网关安全增量（#404，未上线）
+
+候选云端安全门禁：显式选择 `SZZSBJ_WALMART_GENERIC_POLICY=restricted-read` 时，
+只接收签名 v4 的 GET JSON 请求、禁止请求体、限制精确路径及允许的 query key、
+拒绝其他协议及 read-write live mode，并要求共享 replay store。
+`SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS` 是云端所有者审核后的 JSON 对象
+（精确相对路径映射到允许的 query key 数组），不得由调用方动态修改。
+空/非法策略拒绝执行。不配置 policy 时仍为历史 legacy 行为，不能视为安全迁移完成。
+这只是防御性只读候选限制，不是业务字段级授权、写审批或完整生产网关。
+没有改变网络路径、默认开关、密钥角色、业务适配或报表传输。
+仅离线验收；真实店铺授权、CAM 权限负向测试、共享重放设施及发布均另行确认。

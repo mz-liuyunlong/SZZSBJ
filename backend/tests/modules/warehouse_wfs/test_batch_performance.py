@@ -72,6 +72,10 @@ def test_standard_fee_batch_query_count_is_constant(
             lambda *_args: SimpleNamespace(
                 wfs_fulfillment_fee_usd=Decimal("6.55"),
                 wfs_calc_status="ok",
+                product_gross_weight_g=Decimal("1000"),
+                package_length_cm=Decimal("20"),
+                package_width_cm=Decimal("20"),
+                package_height_cm=Decimal("20"),
             )
         ),
     )
@@ -79,6 +83,7 @@ def test_standard_fee_batch_query_count_is_constant(
     result = read_product_management_wfs_fees(session, identities=identities)
 
     assert len(result) == 100
+    assert all(item.low_price_surcharge_applicable is True for item in result.values())
     assert session.execute.call_count == 3
     assert session.scalars.call_count == 2
 

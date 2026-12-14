@@ -24,8 +24,6 @@ def test_defaults_match_owner_approved_v1() -> None:
     [
         {"short_weight_percent": 70},
         {"short_days": 14},
-        {"short_min_valid_days": 8},
-        {"medium_min_valid_days": 15},
         {"c_min_percent": 12},
         {"included_stages": ["清货期"]},
         {"included_stages": []},
@@ -78,3 +76,9 @@ def test_custom_china_rating_boundary_and_backward_compatible_json() -> None:
 def test_custom_schedule_rejects_naive_datetime() -> None:
     with pytest.raises(ValueError):
         next_rating_time_utc(datetime(2026, 10, 25, 8, 0), "09:15")
+
+
+def test_historical_minimum_days_do_not_block_calendar_window():
+    rule = ListingGradeRuleConfig(short_days=2, medium_days=3)
+    assert (rule.short_min_valid_days, rule.medium_min_valid_days) == (4, 8)
+    assert ListingGradeRuleConfig.model_validate(rule.model_dump()) == rule

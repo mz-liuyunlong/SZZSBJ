@@ -1,14 +1,14 @@
-"""Fail-closed, one-shot Listing grade publisher.
+"""Fail-closed Listing grade publisher for scheduled or explicit runs.
 
-A grade candidate is NEVER proof. Official grades require a per-day, upstream
-financial AND advertising closure contract written by trusted reconciliation.
-This module does not issue attestations, enable schedules or modify lifecycle.
+Official ratings consume only the existing Daily Sales MART. Recheck actual
+amounts, costs, currency and day coverage before publishing; never fabricate
+missing days or claim independent upstream closure.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
@@ -16,19 +16,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
-from app.modules.data_pages.models import (
-    DailySalesItemDayMart,
-    ListingArchiveState,
-    ListingManagementCurrentMart,
-)
-from app.modules.listing_rule_config.evaluation import FinancialDay, grade_listing
-from app.modules.listing_rule_config.models import (
-    ListingEvaluationRun,
-    ListingEvaluationSnapshot,
-    ListingGradeRuleVersion,
-)
-from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
+from app.modules.data_pages.models import DailySalesItemDayMart
 
 PROOF_KEY = "listing_grade_finance_ads_closure_v1"
 PROOF_ORIGIN = "trusted_finance_ads_reconciliation"
@@ -68,7 +56,7 @@ def _all_stores_day_ad_spend_totals(session: Session, start, cutoff) -> dict:
 
 
 def _day_is_attested(row: DailySalesItemDayMart) -> bool:
-    """A numeric zero ad-spend is NOT evidence of source-day completeness."""
+    """Historical marker reader only; not a prerequisite for Daily Sales rating."""
     lineage = row.source_lineage_json
     if not isinstance(lineage, dict):
         return False
@@ -95,177 +83,37 @@ def _day_is_attested(row: DailySalesItemDayMart) -> bool:
     )
 
 
+def daily_sales_digest(rows, *, invalid_dates, all_stores_ad_totals):
+    """Audit hash of actual valid inputs; it is not a provider closure marker."""
+    evidence = [
+        {
+            "row_id": str(getattr(row, "id", "")),
+            "day": row.business_date_la.isoformat(),
+            "source_account_ref": getattr(row, "source_account_ref", None),
+            "store_id": getattr(row, "store_id", None),
+            "item_id": getattr(row, "item_id", None),
+            "msku": getattr(row, "msku", None),
+            "sales": str(row.sales_amount),
+            "profit": str(row.gross_profit_amount),
+            "sp": str(row.ad_spend_amount),
+            "sem": str(row.sem_ad_spend_amount),
+            "all_stores_ad": str(all_stores_ad_totals[row.business_date_la]),
+            "cost_status": row.cost_status,
+            "calculated_at": str(getattr(row, "calculated_at", "")),
+            "updated_at": str(getattr(row, "updated_at", "")),
+        }
+        for row in sorted(rows, key=lambda value: value.business_date_la)
+        if row.business_date_la not in invalid_dates
+    ]
+    payload = json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
 class ListingGradePublicationService:
+    """Compatibility contract for retired direct-publication callers."""
+
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def publish_run(self, *, run_id: UUID) -> GradePublishOutcome:
-        """Explicit invocation only; no scheduler or implicit backfill.
-
-        Each Listing is committed independently. A failed run stops; prior
-        commits remain in immutable snapshots so retry is idempotent.
-        """
-        settings = get_settings()
-        if not settings.listing_evaluation_publish_enabled:
-            raise RuntimeError("LISTING_GRADE_PUBLICATION_NOT_ENABLED")
-
-        run = self.session.get(ListingEvaluationRun, run_id)
-        if run is None or run.status != "succeeded":
-            raise ValueError("LISTING_GRADE_DIAGNOSTIC_RUN_NOT_COMPLETE")
-
-        if run.rule_version:
-            rule_row = self.session.get(ListingGradeRuleVersion, run.rule_version)
-            if rule_row is None:
-                raise ValueError("LISTING_GRADE_RULE_VERSION_NOT_FOUND")
-            config = ListingGradeRuleConfig.model_validate(rule_row.config_json)
-        else:
-            config = ListingGradeRuleConfig()
-
-        if not run.cutoff_date_la:
-            raise ValueError("LISTING_GRADE_CUTOFF_REQUIRED")
-        snapshot_ids = list(
-            self.session.scalars(
-                select(ListingEvaluationSnapshot.id)
-                .where(ListingEvaluationSnapshot.run_id == run_id)
-                .order_by(ListingEvaluationSnapshot.listing_id)
-            )
-        )
-        self.session.commit()
-
-        examined = published = blocked = already_published = 0
-        for snapshot_id in snapshot_ids:
-            with self.session.begin():
-                snap = self.session.scalar(
-                    select(ListingEvaluationSnapshot)
-                    .where(ListingEvaluationSnapshot.id == snapshot_id)
-                    .with_for_update()
-                )
-                if snap is None:
-                    continue
-                examined += 1
-                if snap.published:
-                    already_published += 1
-                    continue
-                listing = self.session.scalar(
-                    select(ListingManagementCurrentMart)
-                    .where(
-                        ListingManagementCurrentMart.id == snap.listing_id,
-                        ListingManagementCurrentMart.source_account_ref == snap.source_account_ref,
-                        ListingManagementCurrentMart.store_id == snap.store_id,
-                        ListingManagementCurrentMart.item_id == snap.item_id,
-                    )
-                    .with_for_update()
-                )
-                if listing is None:
-                    blocked += 1
-                    continue
-                if (
-                    listing.lifecycle_status not in config.included_stages
-                    or listing.lifecycle_status in {"清货期", "已归档"}
-                    or snap.cutoff_date_la != run.cutoff_date_la
-                    or snap.rule_version != run.rule_version
-                ):
-                    blocked += 1
-                    continue
-                archived = self.session.scalar(
-                    select(ListingArchiveState.is_archived).where(
-                        ListingArchiveState.listing_id == listing.id
-                    )
-                )
-                if archived:
-                    blocked += 1
-                    continue
-
-                start = run.cutoff_date_la - timedelta(days=config.medium_days - 1)
-                rows = list(
-                    self.session.scalars(
-                        select(DailySalesItemDayMart).where(
-                            DailySalesItemDayMart.source_account_ref == listing.source_account_ref,
-                            DailySalesItemDayMart.store_id == listing.store_id,
-                            DailySalesItemDayMart.item_id == listing.item_id,
-                            DailySalesItemDayMart.msku.is_not_distinct_from(listing.msku),
-                            DailySalesItemDayMart.business_date_la.between(
-                                start, run.cutoff_date_la
-                            ),
-                        )
-                    )
-                )
-                days_seen = {row.business_date_la for row in rows}
-                if len(days_seen) != len(rows):
-                    blocked += 1
-                    continue
-                # Only a zero total across ALL Walmart stores is the business
-                # anomaly signal. Individual stores/Listings may spend zero.
-                # This global check supplements (never replaces) the scoped,
-                # upstream-authenticated finance and advertising day proof.
-                all_stores_ad_totals = _all_stores_day_ad_spend_totals(
-                    self.session, start, run.cutoff_date_la
-                )
-                days = [
-                    FinancialDay(
-                        day=row.business_date_la,
-                        sales=row.sales_amount if row.sales_amount is not None else Decimal("-1"),
-                        profit=row.gross_profit_amount,
-                        cost_status=row.cost_status,
-                        missing_cost_codes=tuple(row.missing_cost_codes_json or ()),
-                        upstream_confirmed=(
-                            _day_is_attested(row)
-                            and _all_stores_day_ad_spend_positive(
-                                all_stores_ad_totals.get(row.business_date_la)
-                            )
-                        ),
-                    )
-                    for row in rows
-                ]
-                result = grade_listing(
-                    cutoff=run.cutoff_date_la,
-                    stage=listing.lifecycle_status,
-                    days=days,
-                    config=config,
-                )
-                # Never promote provisional candidates when the independently
-                # attested financial calculation is different or insufficient.
-                if result.grade not in {"A", "B", "C", "D"} or result.grade != snap.grade_candidate:
-                    blocked += 1
-                    continue
-
-                # Prevent an older run from overwriting a newer publication.
-                newer = self.session.scalar(
-                    select(ListingEvaluationSnapshot.id)
-                    .where(
-                        ListingEvaluationSnapshot.listing_id == listing.id,
-                        ListingEvaluationSnapshot.published.is_(True),
-                        ListingEvaluationSnapshot.cutoff_date_la >= snap.cutoff_date_la,
-                    )
-                    .limit(1)
-                )
-                if newer is not None:
-                    blocked += 1
-                    continue
-
-                listing.product_grade = result.grade
-                snap.published = True
-                snap.publication_status = "published"
-                # Preserve the original diagnostic rejection evidence and
-                # append immutable provenance for the later verified release.
-                proof_tokens = sorted(
-                    str(row.source_lineage_json[PROOF_KEY]["evidence_sha256"])
-                    for row in rows
-                    if _day_is_attested(row)
-                )
-                proof_digest = sha256("|".join(proof_tokens).encode("ascii")).hexdigest()
-                snap.evidence_json = [
-                    *(snap.evidence_json or []),
-                    f"GRADE_PUBLISHED_FINANCE_ADS_SHA256:{proof_digest}",
-                ]
-                published += 1
-
-        # The follow-up service is already idempotent and creates C/D actions
-        # only for snapshots whose official publication committed successfully.
-        if published:
-            from app.modules.listing_rule_config.batch import ListingEvaluationBatchService
-
-            ListingEvaluationBatchService(self.session).create_followups_for_published_run(
-                run_id=run_id
-            )
-        return GradePublishOutcome(examined, published, blocked, already_published)
+    def publish_run(self, *, run_id: UUID, automatic: bool = False) -> GradePublishOutcome:
+        raise RuntimeError("LISTING_LEGACY_PUBLICATION_RETIRED")

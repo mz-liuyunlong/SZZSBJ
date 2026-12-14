@@ -84,6 +84,8 @@ class FinSyncResult:
     records_written: int
     # 内容真的变了的行换算成的订单行键（只含已提交的页；失败店当页回滚的不算）
     affected: AffectedKeys = field(default_factory=AffectedKeys)
+    # 和各页数据一起提交进重算队列的期数（评审 P1-1）；执行层据此踢任务
+    enqueued: int = 0
 
 
 def fin_response_succeeded(endpoint: str, response: object, payload: JsonValue) -> bool:
@@ -204,6 +206,7 @@ class FinSyncHandlerBase:
         # 当页变了的行先记在 _page_keys，当页提交后才并进 _affected；当页回滚就丢掉
         self._page_keys = AffectedKeys()
         self._affected = AffectedKeys()
+        self._enqueued = 0
 
     # ------------------------------------------------------------------ 入口
 
@@ -257,6 +260,7 @@ class FinSyncHandlerBase:
             stores_failed=failed,
             records_written=run.records_written,
             affected=self._affected,
+            enqueued=self._enqueued,
         )
 
     def _sync_store(
@@ -443,7 +447,20 @@ class FinSyncHandlerBase:
         run.work_items_succeeded += 1
         run.records_seen += seen
         run.records_written += written
+        # 评审 P1-1：当页变了的行换算成期、写进重算队列，和当页数据同一事务提交；出错整页回滚、
+        # 这家店算失败，下次同步还会判出这些变化
+        enqueued = 0
+        if self._page_keys.mskus or self._page_keys.orders:
+            from app.modules.settlement_profit.tasks import enqueue_changed_keys
+
+            enqueued = enqueue_changed_keys(
+                self.session,
+                source_account_ref=run.source_account_ref,
+                keys=self._page_keys,
+                reason=f"{run.interface_key}_sync",
+            )
         self.session.commit()
+        self._enqueued += enqueued
         self._affected.merge(self._page_keys)
         self._page_keys.clear()
 

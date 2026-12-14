@@ -1,5 +1,46 @@
 # Data Interface Registry
 
+## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
+
+运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。
+
+**线路（刘云龙终审 #427）**：只走店铺子服务器（公共层 `backend/app/integrations/walmart/store_server/`，和 PMC 建货件共用；执行脚本加财务 5 个操作、逐项校验）；没有云函数直连。能跑的店 = `FINANCE_WFS_REPORT_STORES` ∩ 子服务器别名表 ∩ 店铺映射。评价加速器契约 `review_accelerator_items` 请求体改为只许 `filter.itemStatus` + `filter.dateRange`。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| 任务中心 `walmart` / `walmartWfsFeeReports`（handler `walmart.wfs_fee_reports.v2`，家族 `walmart_wfs_fee`，运行上限 10 分钟） | 每 5 分钟：排期（每店结算报表「今天往前 45 天～昨天」、每月 3 日起上个自然月仓储费）+ 挑出到点的步骤投 Celery；本身不调沃尔玛；登记脚本 `scripts/bootstrap_walmart_wfs_fee_governance.py`，接口可用、配置关、定时关 | candidate |
+| Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走店铺子服务器线路，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
+| `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |
+| `raw_walmart_wfs_fee_files`（0119） | `storage_path` 可空 + `archive_skipped` / `archive_skip_reason`（约束：跳过 ⇔ 没路径）；自动拉取的仓储费 / 空报表无新行不另存原件，结算报表一律存 | candidate |
+| `ods_walmart_review_accelerator_snapshots`（0119） | 加 `date_range`（7DAYS / 30DAYS）；评价加速器每周快照单独开关、默认关；走 v4、不改通道约定，一家店只读试拉核对返回结构后再开 | candidate |
+
+## 2026-12-08 WFS settlement V2 (PR #410, candidate)
+
+`wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped API pagination remains mandatory. Valid V2 order facts are persisted independently of unmatched, ambiguous, credited or unresolved Listing orders. Existing `gov_integration_sync_anomalies` records order-level reviews; immutable `gov_integration_sync_run_events` isolation evidence protects partial snapshots and excludes affected MSKUs from detection. Exact-window retries re-collect the provider data; snapshots and case uniqueness prevent repeat accumulation. No DDL or new API. See `docs/delivery/wfs-settlement-v2-20261208.md`. V2 production validation (2026-12-10): nonzero delivery charges with unverified fulfilment are isolated by order/MSKU when identity and transaction type are valid; HTTP 200 provider code 500 shares the three-attempt page retry budget. Daily Sales accepts Walmart platform codes `10008` and `walmart` with exact account/store/item/MSKU identity. PR #417: reuse the current Product Management base fee; compare each V2 order against its applicable USD 1 retail-price surcharge (standard items under USD 10 only). Read the exact sale-row lineage and dynamic Product Price mapping (commonProductAmount/salesAmount or explicitly configured Walmart product amount); actual production field coverage must be verified. Missing price is unresolved, not zero. Verified fresh positive order evidence allows case creation independent of lifetime sales coverage; incomplete/mixed samples use actual sample excess rather than lifetime extrapolation. Normal evidence is append-only and excluded from the historical case's positive evidence display; existing workflows and claim amounts remain unchanged. The read-only review module reports prior cases by selected run/window without changing cases. Runtime activation remains explicitly controlled; scheduled execution is not enabled by this change.
+
+## 2026-12-08 WFS 待创建货件（C2a 只读列表，迁移 0114）
+
+PRP：`PRPs/pmc-wfs-creation.md`；API：`docs/api/pmc-wfs-pending-creation-api.md`。C2a 不调领星 / Walmart、不写数据。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `ops_wfs_creation_operations` / `ops_wfs_creation_tickets` / `ops_wfs_box_holds` / `evt_wfs_creation_events`（迁移 0114） | NEW_SYSTEM_OWNED；C2a 只读（C2b 写入）；迁移不写数据，有数据时拒绝回滚 | candidate |
+| `GET /api/pmc/wfs/pending-packing/rows`、`/options` | 查看 `page:pmc:wfs-pending-packing:view`；创建 `action:pmc:wfs-pending-packing:create`（high，只登记不授权）；读国内仓打包单 / 装箱 + 上面四张表，按来源账号和店铺数据范围过滤 | candidate |
+| 前端：WFS › 待创建货件 `/pmc/wfs/pending-packing`（`pmc_wfs_pending_packing`，status testing） | `frontend/src/pages/pmc/wfs/PendingCreation*`；右上角跳 WFS 店铺设置；满 3 天标红；「创建 WFS 货件」C2b 前置灰 | candidate |
+
+## 2026-12-08 Listing 当前判定说明修复（candidate）
+
+| 接口或字段 | 数据来源与边界 |
+|---|---|
+| `POST /api/listings/evaluation-preview/batch`，`explain_current=true` | 当前已结束业务日；原页面权限和来源账号范围；最多50项；只读；原显式试算开关保持不变 |
+| `lifecycle_history` | 当前归档、人工状态或最近匹配自动变更记录；缺失时不补造 |
+| `grade_history` | 精确 Listing、账号、店铺、Item、MSKU 的最新正式发布快照；原试算指标不能当正式重算明细 |
+| `short_financial` / `medium_financial` | 现有每日销售合格日，USD 金额和百分比利润率，空样本为 null |
+| `weekly_valid_days` / `weekly_average_sales` | 同现有生命周期算法的四周有效销量样本，空样本均值为 null |
+| `failures` / `preview_error` / `*_history_error` | 单商品安全错误或独立读取错误；不返回敏感异常，不更新正式状态 |
+
+仅调整已有读取接口，不新增表、同步任务、外部调用，不改变评级、生命周期、财务或正式发布规则。
+
 ## 2026-12-08 WFS 店铺设置（C1，迁移 0113）
 
 PRP：`PRPs/pmc-wfs-creation.md`（Rocky 2026-12-08 确认）；数据源决策：`docs/data-sources/decisions/pmc-wfs-store-settings-decision.md`（READY，无外部接口）；API：`docs/api/pmc-wfs-store-settings-api.md`；SOP：`docs/sop/pmc-wfs-store-settings.md`。
@@ -265,7 +306,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | `api-finance-cashflow-line-events-v1` | POST | `/api/finance/cashflow/lines/{line_uid}/events` | 初审、终审、改类别、手填单号、剔除 | Manual layer | `evt_finance_cash_line_reviews`、`manual_finance_cash_line_state` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 只追加事件；版本号 + 幂等键；审过再改自动退回待初审 |
 | `api-finance-cashflow-pair-events-v1` | POST | `/api/finance/cashflow/lines/pair-events` | 配对 / 取消配对，几笔全部成功或者都不变 | Manual layer | `evt_finance_cash_line_reviews`、`manual_finance_cash_line_state` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-round3-v1.md` | TBD | 一个事务；每笔各记事件；版本号 + 幂等键 |
 | `api-finance-order-review-read-v1` | GET / POST（只读） | `/api/finance/order-review/periods`、`/lines`、`/lookup`、`/transaction-types`、`/cost-entries/{id}`；POST `/lines/query`（#387，条件放请求体）、POST `/lines/export`（第二批，导出 Excel，≤ 5 万行） | 订单审核：期列表、订单行（含最近一次审核动作和备注）、精确搜索候选、交易类型清单、录入记录、导出 | L8 FACT / L9 MART | `fact_settlement_order_lines`、`mart_settlement_order_review`、`mart_walmart_bill_periods` | `page:finance:order-review:view` | 2026-10-01 起有明细的期 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 接口文档 `docs/api/finance-order-review.md` |
-| `api-finance-order-review-write-v1` | POST | `/api/finance/order-review/cost-entries`、`/cost-entries/batch`（第三批：批量 / 导入录成本，一律修正、原因必填、dry_run 预览）、`/cost-entries/{id}/revoke`、`/review`、`/recalc` | 录成本 / 确认 / 撤销、批量 / 导入录成本、初审 / 终审 / 退回 / 撤销审核、重算 | Manual layer / FACT | `manual_settlement_cost_entries`、`manual_settlement_review_actions`、`mart_settlement_order_review`、`fact_settlement_order_lines` | `action:finance:order-review:cost-entry` / `review1` / `review2` / `recalc` | 已结账的月拒绝写 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 同一人不可既初审又终审；录入 Idempotency-Key；审核记录只增不改 |
+| `api-finance-order-review-write-v1` | POST | `/api/finance/order-review/cost-entries`、`/cost-entries/batch`（第三批：批量 / 导入录成本，一律修正、原因必填、dry_run 预览）、`/cost-entries/{id}/revoke`、`/review`、`/recalc`；PUT `/lines/{line_key}/cost`（PR-B 成本格直接录入，按订单录，迁移 0118 加 `replaces_entry_id`、`review_hash`） | 录成本 / 确认 / 撤销、批量 / 导入录成本、成本格直接录入、初审 / 终审 / 退回 / 撤销审核、重算 | Manual layer / FACT | `manual_settlement_cost_entries`、`manual_settlement_review_actions`、`mart_settlement_order_review`、`fact_settlement_order_lines` | `action:finance:order-review:cost-entry` / `review1` / `review2` / `recalc` | 已结账的月拒绝写 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 同一人不可既初审又终审；录入 Idempotency-Key；审核记录只增不改 |
 
 ## Storage / Table / Read Model Registry
 
@@ -356,6 +397,12 @@ PR #61 merged the Integration Sync Governance + Lingxing SKU Detail Foundation V
 The new server ProductList flow remains `approved_for_implementation`, not implemented or executed.
 It is limited to the 2026-09-13 Source Decision; no real `batchGetProductInfo`, other provider call,
 automatic schedule, legacy MySQL/`raw_lingxing_api` write, frontend change or RAW artifact commit is approved.
+
+## Listing 生命周期边界与发布前核查（后续候选）
+
+- 生命周期复用真实库存、销量及历史流程证据；启动期、修复期、销量与趋势按已确认的自然日规则计算。经营起点后无每日销售行且无已知对应同步异常时按零经营活动处理；不补造库存、起点或历史业务决定。
+- `app.modules.listing_rule_config.release_preflight` 在只读事务内复用正式周期、`inspect_listing` 和批次共享缓存；扫描当前全部 Listing，按账号、店铺统计生命周期候选、评级动作、待处理业务流程和阻塞原因。删除独立旧 SQL 判定，不使用最低有效日或全店广告费必须大于零的旧限制。不创建快照、不发布、不调用外部接口。
+- 验收及注册步骤见 `docs/sop/listing-auto-release-acceptance.md`；与 #411 配套，真实数据及 CI 尚需验收，不在此 PR 操作生产。
 
 ## Notification / Webhook Registry
 
@@ -548,7 +595,7 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 | GET /api/woocommerce/products/description/{store_id}/{product_id} | DIM plain-text descriptions, on-demand full content | authenticated |
 | GET /api/woocommerce/products/rules | Current local config | authenticated |
 | PUT /api/woocommerce/products/rules | Versioned new-system config | authenticated |
-| POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only) | authenticated |
+| POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only); Listing 主表独立站列（V21）按现有账号/店铺/Item 关联显示商品数量，无确认关联不等于未上架；仅展示，不新增导出、排序或筛选接口 | authenticated |
 | GET /api/woocommerce/products/sync-stores | Store labels and task-account refs, no secrets | authenticated |
 | Task Center: woocommerce/woocommerceProducts | Verified stored credential; read-only upstream -> RAW / DIM | existing task-center permissions and account scope |
 | Manual CLI woocommerce_products.sync | Verified saved credentials; read-only upstream -> RAW / DIM | explicit operator |
@@ -613,3 +660,22 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 
 - `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。
 - `PUT /api/new-products/performance/remark`：新增可选 `scope=tracking`，默认原 `performance`。校验对应页面权限、原数据范围及精确跟踪登记；复用原版本和审计记录，不新增数据源、迁移、外部调用或同步任务。候选实现，待隔离验收。
+
+
+## Listing 生命周期与等级任务中心（本地开发候选）
+
+- 单一正式调度入口：`internal/listingLifecycleGrade` 继续复用原任务中心租约、50条批次、同日检查点及双 advisory lock。拒绝非正式/专用测试绑定，不再回退旧计算；历史 Celery 任务名仅用于安全消费旧消息，旧发布任务拒绝执行。保留历史审计表与已有规则版本；旧诊断直接写入、等级发布与生命周期写入均拒绝执行；旧模块中的历史只读/测试辅助逻辑尚需调用方审计后删除。
+- C/D跟进：正式评级发布与跟进任务同事务，复用原任务表，按完整商品身份与LA计算日去重；同一正式计算结束时只检查本次已发布且当前仍有效的C/D快照，使用原中国执行日期恢复遗漏，不改既有任务状态。不会自动补造历史备份中的任务、处理人、处理日期或处理说明。历史备份恢复另行核对授权。
+
+- 自然日稀疏记录口径（负责人确认，本地候选）：首次 WFS 可售日期是经营起点；在 Listing 固定计算窗口内，无商品每日销售行且无已知对应同步异常的日期按零销量、零活动财务输入处理，仅用于 Listing 计算，不写回每日销售 MART。起点前缺失、其他 MSKU 的实际销售行、真实无效成本/币种及明确同步失败不补零；库存仅用真实 WFS 事实。
+- 复用 `gov_integration_sync_runs` 的账号、接口、显式 LA 日期区间、状态、工作项计数与 `gov_integration_sync_anomalies` 的账号、店铺、商品、MSKU、业务日期、未关闭状态。只作反向异常保护，不以成功状态或首次可售日期冒充上游数据完整性凭证。缺失日期区间的旧任务无法准确映射到具体业务日，不猜测；退款事件区间不直接当作订单财务日。无新表、字段、外部接口、调度或上游写入。
+- 同一批次按账号及窗口复用只读同步异常查询；正式发布独立重读并在提交前校验该批证据变化，保留逐商品隔离、历史版本和已有等级审计。尚未真实数据库验收。
+
+- `internal/listingLifecycleGrade` 是内部全量计算任务，不调用外部 API；复用现有任务中心配置、运行记录、工作项、租约、失败记录及账号数据权限。
+- 系统强制清货复用现有清货申请、审批和销量读取链路；进行中任务按实际销量更新进度及原事件日志，仅原系统审批身份匹配且实际销量达到审批数量后才完成归档。每批推进检查点之前核对每个商品的快照覆盖，无法取得身份或写入审计的失败必须有明确失败记录；不新增表或外部请求。
+- 业务规则配置时间为唯一时钟，默认北京时间 22:30。初次部署注册默认启用并排队首轮全量任务；再次注册不会重置管理员的暂停决策。
+- 先生命周期、后等级；同日、同 LA 截止日及同规则版本，严格检查生命周期结束时间。已发布快照不可因重试被删除。
+- 五项 Listing 环境配置默认 true，显式 false 仍为停用覆盖。现有两个独立 Beat 入口不再定时投递；不调整其他任务队列。
+- 评级仅使用每日销售的有效日数据，不再要求额外闭合凭证；缺失、重复、异常金额、成本或有效天数不足时阻止发布，任务中心记录原因。
+- 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，正式部署及每日销售真实数据验收后执行；本 PR 不操作生产。
+- 生产数据覆盖、CI 和任务注册尚需实际验收；不新增上游凭证生产链路。

@@ -38,10 +38,28 @@ from app.modules.integration_sync.walmart_sem_catalog import (
     WALMART_SEM_SOURCE_REF,
     WALMART_SEM_SYNC_SPEC,
 )
+from app.modules.integration_sync.walmart_wfs_fee_catalog import (
+    WALMART_WFS_FEE_PROVIDER,
+    WALMART_WFS_FEE_SOURCE_REF,
+    WALMART_WFS_FEE_SYNC_SPEC,
+)
 from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_SYNC_SPEC
 from app.modules.integration_sync.wfs_cost_valuation_catalog import (
     WFS_COST_VALUATION_SYNC_SPEC,
 )
+
+# PMC 同步定时（UTC，北京时间 11:xx / 23:xx 和 12:xx / 00:xx，每天 2 次）：8 个接口错开 5 分钟，
+# 避开其他领星同步每小时占用的 :05 / :15 / :25 / :45（Rocky 2026-12-12：先低频）。
+PMC_SYNC_SCHEDULE_CRONS: dict[str, str] = {
+    "domesticWarehouseList": "30 3,15 * * *",
+    "domesticInventoryDetails": "35 3,15 * * *",
+    "domesticBatchDetailList": "40 3,15 * * *",
+    "domesticWarehouseStatement": "50 3,15 * * *",
+    "domesticBatchStatementList": "55 3,15 * * *",
+    "purchasePlanList": "30 4,16 * * *",
+    "purchaseOrderList": "35 4,16 * * *",
+    "purchaseReceiptOrderList": "40 4,16 * * *",
+}
 
 BootstrapStatus = Literal["created", "updated", "unchanged"]
 
@@ -391,6 +409,8 @@ class IntegrationCatalogService:
         Reuses the DATA-PAGES bootstrap helpers; the three rows per interface are created
         with ``outbound_enabled=False``, ``is_enabled=False`` and ``schedule_enabled=False``.
         This never authorizes calls, schedules, migrations or production execution.
+        Re-running repairs catalog fields only: switches and schedules already turned on
+        (``enable_pmc_sync`` / task centre) are kept.
         """
 
         source_account_ref = validate_pmc_purchase_source_account_ref(source_account_ref)
@@ -399,13 +419,17 @@ class IntegrationCatalogService:
         sync_config_statuses: list[BootstrapStatus] = []
         try:
             for spec in PMC_PURCHASE_SYNC_INTERFACE_SPECS:
-                interface, interface_status = self._bootstrap_data_pages_interface(spec)
+                # 重跑登记只修目录字段，不改已打开的开关和定时（刘云龙 #431 终审 P2）。
+                interface, interface_status = self._bootstrap_data_pages_interface(
+                    spec, preserve_outbound=True
+                )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
                     interface,
                     policy,
                     spec,
                     source_account_ref,
+                    preserve_runtime_config=True,
                 )
                 interface_statuses.append(interface_status)
                 retention_policy_statuses.append(retention_policy_status)
@@ -424,7 +448,11 @@ class IntegrationCatalogService:
         self,
         source_account_ref: str,
     ) -> PmcDomesticGovernanceBootstrapResult:
-        """Create disabled governance metadata for domestic warehouse Lingxing interfaces."""
+        """Create disabled governance metadata for domestic warehouse Lingxing interfaces.
+
+        Re-running repairs catalog fields only: switches and schedules already turned on
+        (``enable_pmc_sync`` / task centre) are kept.
+        """
 
         source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
         interface_statuses: list[BootstrapStatus] = []
@@ -432,13 +460,17 @@ class IntegrationCatalogService:
         sync_config_statuses: list[BootstrapStatus] = []
         try:
             for spec in PMC_DOMESTIC_SYNC_INTERFACE_SPECS:
-                interface, interface_status = self._bootstrap_data_pages_interface(spec)
+                # 重跑登记只修目录字段，不改已打开的开关和定时（刘云龙 #431 终审 P2）。
+                interface, interface_status = self._bootstrap_data_pages_interface(
+                    spec, preserve_outbound=True
+                )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
                     interface,
                     policy,
                     spec,
                     source_account_ref,
+                    preserve_runtime_config=True,
                 )
                 interface_statuses.append(interface_status)
                 retention_policy_statuses.append(retention_policy_status)
@@ -624,6 +656,88 @@ class IntegrationCatalogService:
                         id=uuid4(),
                         interface_id=interface.id,
                         source_account_ref=WALMART_SEM_SOURCE_REF,
+                        is_enabled=False,
+                        schedule_enabled=False,
+                        schedule_cron=None,
+                        schedule_timezone="UTC",
+                        page_size=spec.default_page_size,
+                        batch_size=None,
+                        max_pages=spec.default_max_pages,
+                        max_attempts=1,
+                        retention_policy_id=policy.id,
+                        next_run_at=None,
+                        last_scheduled_at=None,
+                    )
+                )
+                config_status = "created"
+            self.session.commit()
+            return interface_status, policy_status, config_status
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def bootstrap_walmart_wfs_fee_governance(self) -> tuple[BootstrapStatus, ...]:
+        """登记沃尔玛 WFS 费用报表自动拉取（WF-1）：接口可用；配置关闭、定时关闭（建议值
+        */5 只写在目录里，上线时在任务中心打开）。已有配置不覆盖。不调沃尔玛。"""
+
+        spec = WALMART_WFS_FEE_SYNC_SPEC
+        try:
+            interface = self.repository.get_interface_by_key(
+                WALMART_WFS_FEE_PROVIDER, spec.interface_key
+            )
+            values = {
+                "display_name": spec.display_name,
+                "method": spec.method,
+                "endpoint_path": spec.endpoint_path,
+                "request_kind": spec.request_kind,
+                "handler_key": spec.handler_key,
+                "contract_version": "v1",
+                "outbound_enabled": True,
+            }
+            interface_status: BootstrapStatus
+            if interface is None:
+                interface = self.repository.add_catalog_record(
+                    IntegrationInterface(
+                        id=uuid4(),
+                        provider=WALMART_WFS_FEE_PROVIDER,
+                        interface_key=spec.interface_key,
+                        **values,
+                    )
+                )
+                interface_status = "created"
+            else:
+                interface_status = _apply_approved_values(interface, **values)
+
+            policy_values = {
+                "provider": WALMART_WFS_FEE_PROVIDER,
+                "interface_key": spec.interface_key,
+                "hot_retention_days": 365,
+                "archive_after_days": None,
+                "delete_after_days": None,
+                "archive_required": False,
+                "legal_hold": False,
+                "is_active": True,
+            }
+            policy = self.repository.get_retention_policy_by_key(spec.retention_policy_key)
+            policy_status: BootstrapStatus
+            if policy is None:
+                policy = self.repository.add_catalog_record(
+                    RawRetentionPolicy(
+                        id=uuid4(), policy_key=spec.retention_policy_key, **policy_values
+                    )
+                )
+                policy_status = "created"
+            else:
+                policy_status = _apply_approved_values(policy, **policy_values)
+
+            config = self.repository.get_config_by_scope(interface.id, WALMART_WFS_FEE_SOURCE_REF)
+            config_status: BootstrapStatus = "unchanged"
+            if config is None:
+                self.repository.add_catalog_record(
+                    IntegrationSyncConfig(
+                        id=uuid4(),
+                        interface_id=interface.id,
+                        source_account_ref=WALMART_WFS_FEE_SOURCE_REF,
                         is_enabled=False,
                         schedule_enabled=False,
                         schedule_cron=None,
@@ -878,9 +992,64 @@ class IntegrationCatalogService:
         self.session.commit()
         return True
 
+    def enable_pmc_sync(
+        self, source_account_ref: str, *, schedule: bool = False
+    ) -> dict[str, int] | None:
+        """打开 PMC 国内仓（5 个）和采购（3 个）领星同步（只读接口）。全有或全无。
+
+        schedule=False（默认，第一步）：只开手动 / 补数，并**强制关掉这 8 个的定时**
+        （``schedule_enabled=False``、``next_run_at=None``），所以打开接口后不会有任何自动运行
+        （刘云龙 #431 终审 P1）。
+        schedule=True（第二步，探测通过后单独授权）：打开定时；还没开定时的用
+        ``PMC_SYNC_SCHEDULE_CRONS``，已经开着的保留任务中心现有 cron。
+        返回 ``{"interfaces", "scheduled_now", "kept", "schedule_off"}``；缺接口 / 配置返回 None。
+        """
+        from app.modules.integration_sync.scheduler import next_cron_instant
+
+        source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
+        counts = {"interfaces": 0, "scheduled_now": 0, "kept": 0, "schedule_off": 0}
+        for spec in (*PMC_DOMESTIC_SYNC_INTERFACE_SPECS, *PMC_PURCHASE_SYNC_INTERFACE_SPECS):
+            interface = self.session.scalars(
+                select(IntegrationInterface).where(
+                    IntegrationInterface.provider == "lingxing",
+                    IntegrationInterface.interface_key == spec.interface_key,
+                )
+            ).one_or_none()
+            if interface is None or interface.handler_key != spec.handler_key:
+                self.session.rollback()
+                return None
+            config = self.session.scalars(
+                select(IntegrationSyncConfig).where(
+                    IntegrationSyncConfig.interface_id == interface.id,
+                    IntegrationSyncConfig.source_account_ref == source_account_ref,
+                )
+            ).one_or_none()
+            if config is None:
+                self.session.rollback()
+                return None
+            interface.outbound_enabled = True
+            config.is_enabled = True
+            counts["interfaces"] += 1
+            if not schedule:
+                config.schedule_enabled = False
+                config.next_run_at = None
+                counts["schedule_off"] += 1
+            elif config.schedule_enabled and config.schedule_cron:
+                counts["kept"] += 1
+            else:
+                config.schedule_enabled = True
+                config.schedule_cron = PMC_SYNC_SCHEDULE_CRONS[spec.interface_key]
+                config.schedule_timezone = "UTC"
+                config.next_run_at = next_cron_instant(config.schedule_cron, datetime.now(UTC))
+                counts["scheduled_now"] += 1
+        self.session.commit()
+        return counts
+
     def _bootstrap_data_pages_interface(
         self,
         spec: SyncInterfaceSpecLike,
+        *,
+        preserve_outbound: bool = False,
     ) -> tuple[IntegrationInterface, BootstrapStatus]:
         interface = self.repository.get_interface_by_key("lingxing", spec.interface_key)
         if interface is None:
@@ -899,16 +1068,17 @@ class IntegrationCatalogService:
                 )
             )
             return interface, "created"
-        status = _apply_approved_values(
-            interface,
-            display_name=spec.display_name,
-            method="POST",
-            endpoint_path=spec.endpoint_path,
-            request_kind=spec.request_kind,
-            handler_key=spec.handler_key,
-            contract_version="v1",
-            outbound_enabled=spec.initial_outbound_enabled,
-        )
+        approved: dict[str, object] = {
+            "display_name": spec.display_name,
+            "method": "POST",
+            "endpoint_path": spec.endpoint_path,
+            "request_kind": spec.request_kind,
+            "handler_key": spec.handler_key,
+            "contract_version": "v1",
+        }
+        if not preserve_outbound:
+            approved["outbound_enabled"] = spec.initial_outbound_enabled
+        status = _apply_approved_values(interface, **approved)
         return interface, status
 
     def _bootstrap_data_pages_retention_policy(
