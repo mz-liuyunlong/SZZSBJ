@@ -49,20 +49,18 @@ def main() -> None:
         "reset",
         "on",
         ">ci-only-password",
+        # EVAL declares every key as potentially writable. The root grants
+        # EVAL only, while selectors restrict each actual Lua command by key.
         "+eval",
-        "+hmget",
-        "+hget",
-        "+hexists",
-        "+hsetnx",
-        "+pttl",
-        "+get",
         "+time",
-        "+set",
-        "+xadd",
-        "%R~" + CONTROL,
-        "%RW~" + LAST,
-        "%RW~" + AUDIT,
-        "%RW~" + CONSUMED,
+        "~" + CONTROL,
+        "~" + LAST,
+        "~" + AUDIT,
+        "~" + CONSUMED,
+        f"(+hmget +hget +pttl ~{CONTROL})",
+        f"(+get +set +pttl ~{LAST})",
+        f"(+xadd +pttl ~{AUDIT})",
+        f"(+hexists +hsetnx +pttl ~{CONSUMED})",
     )
 
     def runtime() -> redis.Redis:
@@ -83,19 +81,39 @@ def main() -> None:
             return "admitted"
 
     try:
+        # Report ACL configuration errors from this synthetic service before
+        # the production gate masks them as a stable fail-closed status.
+        for command in (
+            ("EVAL", "return 1", 3, CONTROL, LAST, AUDIT),
+            ("HGET", CONTROL, "enabled"),
+            ("SET", LAST, "0"),
+            ("XADD", AUDIT, "*", "event", "ci_probe"),
+            ("HSETNX", CONSUMED, "probe", "1"),
+        ):
+            assert owner.execute_command("ACL", "DRYRUN", USER, *command) == b"OK"
         with ThreadPoolExecutor(max_workers=16) as executor:
             results = list(executor.map(compete, range(64)))
+        if results.count("admitted") != 1:
+            # Only this test Redis has synthetic keys and users.
+            print("CI_ACL_DIAGNOSTIC", owner.execute_command("ACL", "LOG", 5))
         assert results.count("admitted") == 1, results
         assert results.count("WALMART_CLOUD_QUOTA_DENIED") == 63, results
         assert owner.xlen(AUDIT) == 2
         with runtime() as client:
             gate = CloudSafetyGate(client)
-            try:
-                client.hset(CONTROL, "enabled", "0")
-            except redis.exceptions.NoPermissionError:
-                pass
-            else:
-                raise AssertionError("runtime can change owner policy")
+            for command in (
+                ("HSET", CONTROL, "enabled", "0"),
+                ("SET", CONTROL, "invalid"),
+                ("SET", AUDIT, "invalid"),
+                ("DEL", AUDIT),
+                ("DEL", CONSUMED),
+            ):
+                try:
+                    client.execute_command(*command)
+                except redis.exceptions.NoPermissionError:
+                    pass
+                else:
+                    raise AssertionError("runtime can mutate owner or audit state")
             owner.hset(CONTROL, KEY_FIELD, "0")
             expect_denied(gate, "WALMART_CLOUD_KEY_DENIED", "ci-revoked")
             owner.hset(CONTROL, KEY_FIELD, "1")
