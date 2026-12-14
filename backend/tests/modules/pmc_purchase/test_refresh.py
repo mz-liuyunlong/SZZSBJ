@@ -833,7 +833,7 @@ def test_resolved_item_id_uses_the_listing_with_the_same_item_id(session: Sessio
         "19500000014",
         "MSKU-A",
         "00012345678905",
-        "0",
+        "2",  # shared fixture listing is seller fulfilled
     )
 
 
