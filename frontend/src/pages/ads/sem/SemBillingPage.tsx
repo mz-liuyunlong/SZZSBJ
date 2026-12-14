@@ -3,6 +3,7 @@
  * - 账单数以沃尔玛账单的 SEM 行为准（按账单行日期归期）；接口数只用来核对，对不上的差额标红。
  * - 返还（账单上的正数 SEM 行）是公司收入，记在账单行所在月份，不分摊到产品。
  * - 只读，暂时只给超管；数据由任务中心「沃尔玛 SEM 广告同步」每天三次拉取。
+ * - 「导出」要单独的导出权限（action:ads:sem-billing:export，Rocky 2026-12-14）。
  */
 import { Alert, Tooltip, Typography } from "antd";
 import type { ProColumns } from "@ant-design/pro-components";
@@ -12,8 +13,9 @@ import type { NavigationPage } from "@/config/navigation";
 import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
+import FinanceExportButton from "@/pages/finance/FinanceExportButton";
 import SemFilterBar from "./SemFilterBar";
-import { defaultBaseFilter, emptyCopy, freshnessText, num, periodText, semErrorText, storeOptions, useSemBilling, useSemFreshness, useSemStores, type ApiBillingRow, type SemBaseFilter } from "./semApi";
+import { defaultBaseFilter, emptyCopy, exportSemBilling, freshnessText, num, periodText, SEM_BILLING_EXPORT, semErrorText, storeOptions, useSemBilling, useSemFreshness, useSemStores, type ApiBillingRow, type SemBaseFilter } from "./semApi";
 import "./sem.css";
 
 const HELP: HelpSection[] = [
@@ -23,6 +25,7 @@ const HELP: HelpSection[] = [
   { title: "接口数和差额", body: "接口数来自沃尔玛 SEM 扣费记录接口，按扣费日期归期。差额 = 账单数 − 接口数，不为 0 的标红；常见原因是账单还没出或接口还没同步到。" },
   { title: "币种", body: "默认美元；切到人民币按财务的月汇率换算。某个月没有汇率时，那个月的金额显示「—」，页面上方会列出缺汇率的月份。" },
   { title: "数据更新", body: "任务中心「沃尔玛 SEM 广告同步」每天三次拉取。周从周一开始。" },
+  { title: "导出", body: "「导出」按当前筛选导出全部行，金额是数字可以直接求和。导出要单独的导出权限。" },
 ];
 
 type Row = ApiBillingRow & { key: string };
@@ -44,7 +47,7 @@ function Diff({ value, currency }: { value: string | null; currency: string }) {
   );
 }
 
-function SemBillingPage({ page }: { page: NavigationPage }) {
+function SemBillingPage({ page, permissions }: { page: NavigationPage; permissions?: readonly string[] }) {
   const [filter, setFilter] = useState<SemBaseFilter>(() => defaultBaseFilter());
   const billing = useSemBilling(filter);
   const freshness = useSemFreshness();
@@ -90,7 +93,8 @@ function SemBillingPage({ page }: { page: NavigationPage }) {
   return (
     <PageShell page={page} headerActions={<HelpButton title="SEM 账单" sections={HELP} />}>
       <FinanceBoardFrame title="SEM 账单" subtitle={subtitle} preview={false} loading={billing.isPending}
-        toolbar={<SemFilterBar value={filter} stores={stores} onChange={(patch) => setFilter((c) => ({ ...c, ...patch }))} onReset={() => setFilter(defaultBaseFilter())} />}
+        toolbar={<SemFilterBar value={filter} stores={stores} onChange={(patch) => setFilter((c) => ({ ...c, ...patch }))} onReset={() => setFilter(defaultBaseFilter())}
+          extra={<FinanceExportButton permissions={permissions} permissionKey={SEM_BILLING_EXPORT} total={billing.data ? rows.length : undefined} run={() => exportSemBilling(filter)} />} />}
         summary={fxMissing.length ? (
           <div className="ads-sem__notes">
             <Alert type="warning" showIcon message={`以下月份还没有财务汇率，人民币金额显示「—」：${fxMissing.join("、")}`} />
