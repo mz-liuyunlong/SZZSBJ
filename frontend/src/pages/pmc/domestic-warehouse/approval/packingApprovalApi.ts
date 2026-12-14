@@ -55,7 +55,7 @@ export const listPackingOrders = (f: PackingApprovalFilters, page: number, signa
 export const getPackingEvents = (id: string, signal?: AbortSignal) => backendRequest<{ items: PackingEvent[] }>(`${prefix}/orders/${encodeURIComponent(id)}/events`, { signal });
 export const decidePacking = (id: string, kind: DecisionKind, body: DecisionPayload) => backendRequest<PackingOrder>(`${prefix}/pending/${encodeURIComponent(id)}/${kind}`, { method: "POST", body: JSON.stringify(body) });
 const reasons: Record<string, string> = {
-  STORE_UNKNOWN: "店铺归属未知", ELIGIBLE_LISTING_MISSING: "无符合条件的在线商品（未上架或缺商品链接）", WFS_NOT_CONVERTED: "该 ItemID 尚未完成 WFS 转换，需完成 WFS 转换才能使用",
+  STORE_UNKNOWN: "店铺归属未知", ELIGIBLE_LISTING_MISSING: "无符合条件的在线商品（未上架或缺商品链接）", WFS_NOT_CONVERTED: "该 ItemID 是卖家自发货，需转为 WFS 或 WFS Eligible 才能打包",
   GTIN_INVALID: "GTIN缺失或格式无效", MSKU_MISSING: "MSKU缺失", STOCK_PROOF_UNKNOWN: "良品或锁定量未知", STOCK_FULLY_ALLOCATED: "可用库存已分配完", EDIT_DRAFT_STALE: "来源已变化，请重新打开修改并保存",
   EDIT_REASON_REQUIRED: "修改原因必填", SKU_MISMATCH: "该 ItemID 在 Listing 管理里属于其他 SKU，不能用于本打包单", SPLIT_LINES_DUPLICATE: "拆单的店铺 / ItemID 不能重复",
   SPLIT_QTY_MISMATCH: "审批数量与拆单合计不一致，请重新打开修改并保存", CROSS_STORE_PROOF_MISSING: "可用库存未知，不能改到其他店铺", LISTING_MISSING_OR_AMBIGUOUS: "Listing 管理里找不到该店铺 / ItemID，或不唯一",

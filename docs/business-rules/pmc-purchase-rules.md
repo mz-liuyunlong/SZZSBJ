@@ -135,7 +135,7 @@ Scope: 采购段第一期；不含采购变更、退货、委外、加工、尾�
 
 - 领星"Walmart 商品管理 → 发货方式"字段（探测 v4 `walmart_listings.csv` 已含该列）：`0` WFS Eligible（可转 WFS，尚未转）/ `1` Walmart Fulfilled（WFS 发货）/ `2` Seller Fulfilled（自发货）。
 - 该字段随 Walmart 在线商品同步进 `dim_walmart_listings`（DATA-PAGES-1 已有链路，只需新增一列），Listing 管理页展示并可筛选。
-- 采购看板规则：采购计划提交后（S1 起），其归属 ItemID 的发货方式必须为 `1`；为 `0` 或 `2` 时该单打标 `wfs_not_ready`，进入"WFS 待转换"清单，提醒运营先在 Walmart 把商品转成 WFS（Convert items for WFS，`POST /v3/feeds?feedType=OMNI_WFS`）。归属 `unresolved` 的单不校验。
+- 采购看板规则：采购计划提交后（S1 起），其归属 ItemID 的发货方式必须为 `1` 或 `0`；为 `2` 时该单打标 `wfs_not_ready`，进入"WFS 待转换"清单，提醒运营先在 Walmart 把商品转成 WFS（Convert items for WFS，`POST /v3/feeds?feedType=OMNI_WFS`）。归属 `unresolved` 的单不校验。（Rocky 2026-12-14：`0` WFS Eligible 不再打标，跟打包规则一致；原为 `0` 也打标。）
 - 本期只产出标记与清单，不推送（见第 10 节）。
 
 ---
@@ -202,6 +202,7 @@ Scope: 采购段第一期；不含采购变更、退货、委外、加工、尾�
 | v2 | 2026-09-17 | 时间只取日期、整数天；<2 天自动剔除 + 人工剔除；人工基准算法；S4 部分到货；S2 含采购单待下单；交期不稳定（≥5 样本、极差 ≥3）；负责人唯一来源；ItemID 跳转规则；看板列/筛选/卡片定稿；店铺 ID 结论修正 |
 | v4 | 2026-09-22 | §5.1/§5.3 ItemID 归属：`from_shipment` 改为 `from_packing_slip`（国内仓打包单回填），新增 `pending_packing_slip`；采购看板不做 ItemID 人工指定（负责人 2026-09-21 决定，PR #144）；§7 同步维度改为更新时间（D-PP-2026-09-21-time-dimension）与 DWD 去重口径；§8 权限说明同步 |
 | v4.1 | 2026-10-17 | §5.1 在采购备注之后、打包单之前增加 `from_listing`：店铺 + 本地 SKU 唯一对应 Listing 商品 ID；同列展示 MSKU |
+| v4.3 | 2026-12-14 | §5.6 `0` WFS Eligible 不再打 `wfs_not_ready`，只有 `2` 打标；R-9a 多店铺择店时「已发布 + 发货方式 1 或 0」都算（Rocky，跟打包规则一致） |
 | v4.2 | 2026-10-19 | §5.1 已有 ItemID 时不借用另一个 Listing 的 MSKU、GTIN、发货方式；§4.4 交期不稳定统计卡跟随页面筛选，按账号 + SKU 去重 |
 | v3.1 | 2026-09-21 | §4.2 人工基准挤出口径明确：基准 + 4 张新样本占满窗口 5，第 5 张新样本挤出基准；无新单时直接用基准值（负责人 + Rocky 统一，代码 PR #141） |
 | v3 | 2026-09-17 | 新增 5.6 WFS 发货方式校验（Listing 管理新增字段 0/1/2，非 WFS 打标 `wfs_not_ready`）；ItemID 来源预留 `from_system_plan` 与 `plan_origin`；第 10 节补财务发货后计成本、WFS API 结论 |

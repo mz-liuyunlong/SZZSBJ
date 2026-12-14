@@ -1,6 +1,8 @@
 """迁移 0115（重算治理）：回填、种子、与 ORM 一致、回滚保护。
 
 一次性 PostgreSQL 库，先升到 0114 放几行队列再升 0115；
+和 ORM 比结构前先升到 head：后面的迁移会接着改这几张表（0121 让控制表多一个 control_key 取值），
+ORM 是 head 的样子，停在 0115 比会误报。
 需要 DOMESTIC_CHAIN_DB_TESTS=1（CI 的 Domestic chain job 显式列入本文件）。
 """
 
@@ -78,6 +80,9 @@ def test_upgrade_backfills_queue_seeds_paused_and_matches_orm() -> None:
                 ]
                 assert conn.scalar(sa.text(f"select count(*) from {CONTROL_LOG}")) == 0
 
+            # 和 ORM 比的是迁移链最后的样子（见文件头）
+            to_head = _alembic(url, database, "head")
+            assert to_head.returncode == 0, to_head.stderr
             orm = f"recalcgov_orm_{uuid4().hex[:12]}"
             try:
                 with engine.begin() as conn:

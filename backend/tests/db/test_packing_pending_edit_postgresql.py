@@ -309,7 +309,7 @@ def _exercise_split_draft(engine):
         )
         same_store = _listing(candidate, "SYN-STORE", "33333333333")
         other_store = _listing(candidate, "SYN-STORE-2", "44444444444", local_sku="")
-        not_wfs = _listing(candidate, "SYN-STORE", "55555555555", fulfillment_type="0")
+        not_wfs = _listing(candidate, "SYN-STORE", "55555555555", fulfillment_type="2")
         other_sku = _listing(candidate, "SYN-STORE", "66666666666", local_sku="OTHER-SKU")
         listings = [same_store, other_store, not_wfs, other_sku]
         service = PackingService(session)

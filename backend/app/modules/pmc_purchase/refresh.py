@@ -53,6 +53,7 @@ from sqlalchemy.orm import Session
 from app.modules.data_pages.models import LingxingStoreDimension, WalmartListingDimension
 from app.modules.integration_sync.models import IntegrationSyncRun
 from app.modules.pmc_purchase.calculations import (
+    FULFILLMENT_READY,
     ORDER_STATUS_VOID,
     ArrivalResult,
     CycleSample,
@@ -196,8 +197,13 @@ class _Listing:
 
     @property
     def sellable(self) -> bool:
-        """Published and WFS-converted: the only kind a packing slip may target."""
-        return (self.standard_status or "").upper() == "PUBLISHED" and self.fulfillment_type == "1"
+        """Published and WFS or WFS Eligible (R-9a store preference for the purchase board).
+
+        Rocky 2026-12-14: WFS Eligible (0) counts too, the same listings a packing slip may
+        target (``pmc_domestic.packing_rules.PACKABLE_FULFILLMENT_TYPES``).
+        """
+        status = (self.standard_status or "").upper()
+        return status == "PUBLISHED" and self.fulfillment_type in FULFILLMENT_READY
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,8 +223,9 @@ class _ListingIndex:
         """Stores that list any of ``item_ids`` (sorted, unique).
 
         R-9a (owner 2026-11-02): when several stores carry the id, only the stores where it
-        is published and WFS-converted count — the same listing a packing slip may target.
-        If none is sellable, every store counts (conflict for a human to settle).
+        is published and WFS or WFS Eligible count (Eligible added by Rocky 2026-12-14, same
+        as packing). If none is sellable, every store counts; if several are, it stays a
+        conflict for a human to settle.
         """
         wanted = {item_id for item_id in item_ids if item_id}
         hits = [

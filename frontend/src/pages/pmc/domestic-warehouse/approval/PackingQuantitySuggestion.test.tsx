@@ -48,5 +48,5 @@ test("independent arrival and split filters are sent to the API", () => {
   const q = approvalQuery({ ...initialPackingApprovalFilters(), arrival: "full", splitArrival: "yes" });
   expect(q.get("arrival")).toBe("full");
   expect(q.get("split_arrival")).toBe("yes");
-  expect(approvalBlockedText(["WFS_NOT_CONVERTED"])).toBe("该 ItemID 尚未完成 WFS 转换，需完成 WFS 转换才能使用");
+  expect(approvalBlockedText(["WFS_NOT_CONVERTED"])).toBe("该 ItemID 是卖家自发货，需转为 WFS 或 WFS Eligible 才能打包");
 });

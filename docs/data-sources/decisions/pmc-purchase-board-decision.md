@@ -111,7 +111,7 @@ features/pmc-purchase/data/probe_20260915/  probe_20260917/                真�
 | 金额 | 采购单 | purchaseOrderList | `amount_total`,`total_price`,`shipping_price`,`other_fee`,`purchase_currency`,`purchase_rate`; item `price`,`amount` | 同名 | numeric(18,4) 原样 + `currency_code` | — | CNY（探测 100%）| 同上 | sync | 财务口径，需负责人确认 |
 | 店铺 | 采购单明细 / 计划 / Listing | item `sid` → dim_lingxing_stores；为 0 时经 ItemID 归属 → dim_walmart_listings.store_id | `sid` | `store_id` | 字符串处理 18 位 ID | — | — | 同上 | dwd | **探测：明细 56% `sid=0`、计划 49% `sid=0`，这些行店铺只能经 ItemID 归属或人工得到** |
 | ItemID | 计划备注 / 人工 | plan `remark` 正则 `ITEMID:\s*(\d{11})`；manual 覆盖 | `remark` | `item_id`,`item_id_source` | 优先级 manual > from_plan_remark > from_shipment > unresolved | — | — | 同上 | dwd + manual | 探测：存量 1455 计划 **0 条**含 ITEMID 备注（规范未推行），上线初期大量 `unresolved` |
-| 发货方式 | Listing | walmartListingList | `fulfillment_type` (0/1/2) | `fulfillment_type` | 原样；`≠1` 且已归属 → `wfs_not_ready` | — | — | DATA-PAGES-1 同步 | DATA-PAGES-1 sync | 探测 2620 条：0=1190 / 1=445 / 2=985 |
+| 发货方式 | Listing | walmartListingList | `fulfillment_type` (0/1/2) | `fulfillment_type` | 原样；`=2` 且已归属 → `wfs_not_ready`（2026-12-14 起 `0` WFS Eligible 不再打标，Rocky；原为 `≠1`） | — | — | DATA-PAGES-1 同步 | DATA-PAGES-1 sync | 探测 2620 条：0=1190 / 1=445 / 2=985 |
 
 ## 7. 数据库设计原则
 
