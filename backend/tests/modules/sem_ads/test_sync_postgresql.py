@@ -84,6 +84,10 @@ def report_zip(lines: list[str]) -> bytes:
     return buffer.getvalue()
 
 
+class GatewayRejected(RuntimeError):
+    """和网关同名：error_code 按类名认稳定码。"""
+
+
 class FakeWalmart:
     """按店给扣费记录（全部历史，按 limit 分页）、报表请求号 / 状态 / ZIP；记录每次调用。
 
@@ -96,6 +100,8 @@ class FakeWalmart:
         self.submit_status: dict[str, int] = {}
         self.status: dict[str, list[str]] = {}
         self.zips: dict[str, bytes] = {}
+        # (店铺, 路径) → 依次先返回的临时故障：整数 = 这个 HTTP 码，"GATEWAY" = 网关没答复
+        self.fail_first: dict[tuple[str, str], list[int | str]] = {}
         self.calls: list[tuple[str, str, str, Any, Any, str]] = []
 
     def __call__(
@@ -109,6 +115,12 @@ class FakeWalmart:
         response_kind: str,
     ) -> Result:
         self.calls.append((store_code, method, path, query, body, response_kind))
+        queue = self.fail_first.get((store_code, path))
+        if queue:
+            failure = queue.pop(0)
+            if failure == "GATEWAY":
+                raise GatewayRejected(sync.GATEWAY_UNAVAILABLE)
+            return Result(int(failure), {"error": "synthetic"})
         if path == p.BILLING_PATH:
             assert method == "POST" and response_kind == "json"
             rows = self.billing.get(store_code, [])
@@ -211,6 +223,96 @@ def test_error_code_keeps_only_stable_codes() -> None:
         "WALMART_SEM_REPORT_ROW_INVALID"
     )
     assert sync.error_code(ValueError("secret text")) == "ValueError"
+
+
+class Sequence:
+    """依次返回 / 抛出给定的结果，记下调用次数。"""
+
+    def __init__(self, *outcomes: Any) -> None:
+        self.outcomes = list(outcomes)
+        self.count = 0
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Result:
+        self.count += 1
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def recorder() -> tuple[sync.Retry, list[float], list[int]]:
+    slept: list[float] = []
+    beats: list[int] = []
+    retry = sync.Retry(sleep=slept.append, beat=lambda: beats.append(1))
+    return retry, slept, beats
+
+
+def test_transient_failures_on_read_calls_are_retried_then_succeed() -> None:
+    walmart = Sequence(
+        Result(520, {"error": "x"}),
+        GatewayRejected(sync.GATEWAY_UNAVAILABLE),
+        Result(200, {"ok": True}),
+    )
+    retry, slept, beats = recorder()
+    result = sync.call(walmart, "SYN01", "POST", p.BILLING_PATH, retry=retry)
+    assert (result.status_code, walmart.count) == (200, 3)
+    assert slept == list(sync.RETRY_WAITS) and len(beats) == 2
+
+
+def test_retry_gives_up_after_two_more_tries_with_the_last_error() -> None:
+    retry, slept, _ = recorder()
+    walmart = Sequence(Result(503, {"error": "x"}))
+    with pytest.raises(sync.SemSyncError, match="WALMART_SEM_HTTP_503"):
+        sync.call(walmart, "SYN01", "GET", p.REPORT_DOWNLOAD_PATH, retry=retry)
+    assert walmart.count == 3 and len(slept) == 2
+    gateway = Sequence(GatewayRejected(sync.GATEWAY_UNAVAILABLE))
+    with pytest.raises(GatewayRejected, match=sync.GATEWAY_UNAVAILABLE):
+        sync.call(gateway, "SYN01", "GET", p.REPORT_REQUEST_PATH + "/req-1", retry=retry)
+    assert gateway.count == 3
+
+
+@pytest.mark.parametrize(
+    ("path", "outcome"),
+    [
+        (p.REPORT_REQUEST_PATH, Result(520, {"error": "x"})),  # 提交报表：可能已建，不重发
+        (p.REPORT_REQUEST_PATH, GatewayRejected(sync.GATEWAY_UNAVAILABLE)),
+        (p.BILLING_PATH, Result(429, {"error": "x"})),  # 限流：马上再发没用
+        (p.BILLING_PATH, Result(404, {"error": "x"})),
+        (p.BILLING_PATH, GatewayRejected("WALMART_GATEWAY_REJECTED")),
+    ],
+)
+def test_submit_rate_limit_and_non_transient_errors_are_not_retried(
+    path: str, outcome: Any
+) -> None:
+    retry, slept, _ = recorder()
+    walmart = Sequence(outcome, Result(200, {"ok": True}))
+    with pytest.raises((sync.SemSyncError, GatewayRejected)):
+        sync.call(walmart, "SYN01", "POST", path, retry=retry)
+    assert walmart.count == 1 and slept == []
+
+
+def test_without_retry_a_transient_error_fails_at_once() -> None:
+    walmart = Sequence(Result(520, {"error": "x"}), Result(200, {"ok": True}))
+    with pytest.raises(sync.SemSyncError, match="WALMART_SEM_HTTP_520"):
+        sync.call(walmart, "SYN01", "POST", p.BILLING_PATH)
+    assert walmart.count == 1
+
+
+def test_lease_lost_before_a_retry_stops_without_resending() -> None:
+    def lost() -> None:
+        raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+
+    slept: list[float] = []
+    walmart = Sequence(Result(502, {"error": "x"}), Result(200, {"ok": True}))
+    with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+        sync.call(
+            walmart,
+            "SYN01",
+            "POST",
+            p.BILLING_PATH,
+            retry=sync.Retry(sleep=slept.append, beat=lost),
+        )
+    assert walmart.count == 1 and slept == []
 
 
 def test_report_body_is_a_date_range_filter() -> None:
@@ -468,6 +570,86 @@ def test_report_submitted_polled_and_downloaded_in_one_run(session: Session) -> 
     item = work_items(session, run)["SYN01:report"]
     assert (item.status, item.response_count, item.provider_message) == ("succeeded", 2, None)
     assert run.status == "succeeded"
+
+
+def test_one_off_gateway_and_5xx_failures_are_retried_inside_the_step(session: Session) -> None:
+    """12-12～12-13 那种一次性故障：这一步里重试成功，运行记成功（2026-12-14）。"""
+    fake = FakeWalmart()
+    fake.billing["SYN01"] = [billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-1.00")]
+    fake.fail_first[("SYN01", p.BILLING_PATH)] = ["GATEWAY", 520]
+    fake.request_ids = {"SYN01": ["req-a"]}
+    fake.status = {"req-a": ["HTTP502", "READY"]}
+    fake.zips["req-a"] = report_zip(["2026-11-01,9001,a,S,90000001,1,0,,1.00,0,"])
+    fake.fail_first[("SYN01", p.REPORT_DOWNLOAD_PATH)] = [503]
+    beats = {"n": 0}
+
+    def heartbeat() -> None:
+        beats["n"] += 1
+
+    clock = Clock(NOW)
+    run, interface = make_run(session)
+    handler = WalmartSemSyncHandler(
+        session,
+        walmart=fake,
+        store_codes={STORE_A: "SYN01"},
+        heartbeat=heartbeat,
+        clock=clock,
+        sleep=clock.sleep,
+        poll_seconds=60,
+        report_wait=timedelta(minutes=5),
+    )
+    result = handler.execute(run, interface)
+    items = work_items(session, run)
+    assert (run.status, result.failed) == ("succeeded", [])
+    assert items["SYN01:billing"].status == items["SYN01:report"].status == "succeeded"
+    assert fake.paths("SYN01").count(p.BILLING_PATH) == 3
+    assert fake.paths("SYN01").count(p.REPORT_DOWNLOAD_PATH) == 2
+    assert len(fake.report_bodies("SYN01")) == 1  # 提交只发一次
+    assert clock.sleeps == 4  # 扣费 2 次、查状态 1 次、下载 1 次重试等待
+    assert beats["n"] >= 4
+    assert len(billing_rows(session)) == 1 and len(perf_rows(session)) == 1
+
+
+def test_persistent_gateway_failure_still_fails_the_step_and_the_run(session: Session) -> None:
+    fake = FakeWalmart()
+    fake.billing["SYN01"] = [billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-1.00")]
+    fake.fail_first[("SYN01", p.BILLING_PATH)] = ["GATEWAY", "GATEWAY", "GATEWAY"]
+    fake.request_ids = {"SYN01": ["req-a"]}
+    run, result = execute(session, fake, Clock(NOW), stores={STORE_A: "SYN01"}, wait=timedelta(0))
+    items = work_items(session, run)
+    assert items["SYN01:billing"].error_code == sync.GATEWAY_UNAVAILABLE
+    assert fake.paths("SYN01").count(p.BILLING_PATH) == 3
+    assert (run.status, run.error_code) == ("failed", "WALMART_SEM_STORES_FAILED")
+    assert result.failed == ["SYN01:billing:WALMART_GATEWAY_UNAVAILABLE"]
+    assert billing_rows(session) == []
+
+
+def test_lease_lost_while_retrying_stops_the_run(session: Session) -> None:
+    fake = FakeWalmart()
+    fake.fail_first[("SYN01", p.BILLING_PATH)] = [520]
+    calls = {"n": 0}
+
+    def heartbeat() -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # 第 1 次：第一家店开始前；第 2 次：重试前
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+
+    run, interface = make_run(session)
+    clock = Clock(NOW)
+    handler = WalmartSemSyncHandler(
+        session,
+        walmart=fake,
+        store_codes={STORE_A: "SYN01"},
+        heartbeat=heartbeat,
+        clock=clock,
+        sleep=clock.sleep,
+        report_wait=timedelta(0),
+    )
+    with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+        handler.execute(run, interface)
+    assert fake.paths("SYN01") == [p.BILLING_PATH]
+    assert run.status == "running"
+    assert work_items(session, run)["SYN01:billing"].status == "running"
 
 
 def test_report_not_ready_is_carried_to_the_next_run(session: Session) -> None:
@@ -832,7 +1014,8 @@ def test_failed_status_check_keeps_the_old_request_and_submits_nothing(session: 
     """查状态本身失败：不提交新请求，旧请求留给下次再查（复审 P3-1）。"""
     fake = FakeWalmart()
     fake.request_ids = {"SYN01": ["req-1", "req-2"]}
-    fake.status = {"req-1": ["INPROGRESS", "HTTP520", "READY"]}
+    # 查状态连续 3 次 520（重试 2 次后仍失败）
+    fake.status = {"req-1": ["INPROGRESS", "HTTP520", "HTTP520", "HTTP520", "READY"]}
     fake.zips["req-1"] = report_zip(["2026-11-20,9001,a,S,90000001,1,0,,1.00,0,"])
     clock = Clock(NOW)
     execute(session, fake, clock, stores={STORE_A: "SYN01"}, wait=timedelta(0))
