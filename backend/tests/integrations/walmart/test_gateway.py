@@ -1383,8 +1383,13 @@ def test_public_wire_gateway_rate_and_pending_receipt(monkeypatch):
             "return_write_response": True,
         },
     )
-    monkeypatch.setattr(public_catalog, "reviewed_public_operations", lambda: (op,))
-    registry = reviewed_registry()
+    # Do not pollute the process-wide registry cache with fixture operations.
+    cached_registry = reviewed_registry()
+    with monkeypatch.context() as patch:
+        patch.setattr(public_catalog, "reviewed_public_operations", lambda: (op,))
+        registry = reviewed_registry.__wrapped__()
+    assert reviewed_registry() is cached_registry
+    assert op.key not in cached_registry.keys()
     assert registry.get(op.key) == op
 
     class Quota:
