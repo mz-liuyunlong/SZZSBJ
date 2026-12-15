@@ -881,9 +881,7 @@ def test_execution_takes_the_lease_runs_and_releases_it(
         assert lock is not None
         observed.append(lock.expires_at - lock.heartbeat_at)
 
-    monkeypatch.setattr(
-        SyncRunExecutionService, "_heartbeat_sem_lock", staticmethod(observe_lease)
-    )
+    monkeypatch.setattr(SyncRunExecutionService, "_heartbeat_sem_lock", staticmethod(observe_lease))
     SyncRunExecutionService(session).execute(run.id)
     assert observed and all(duration == SEM_LOCK_LEASE_DURATION for duration in observed)
     session.refresh(run)
@@ -994,9 +992,7 @@ def test_protected_sem_submission_lease_loss_stops_handler(session: Session) -> 
 
 def test_sem_commit_guard_rolls_back_unpublished_billing(session: Session) -> None:
     fake = FakeWalmart()
-    fake.billing["SYN01"] = [
-        billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-1.00")
-    ]
+    fake.billing["SYN01"] = [billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-1.00")]
 
     def guard() -> None:
         if fake.calls:

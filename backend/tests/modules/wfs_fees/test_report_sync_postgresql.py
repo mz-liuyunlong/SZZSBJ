@@ -436,7 +436,9 @@ def test_same_step_dispatched_twice_calls_walmart_once(session, settings):
     job = _job(session)
     (item,) = steps.claim_due(session, T0)
     session.commit()
-    assert job.next_action_at == T0 + timedelta(seconds=90 + 120)
+    assert job.next_action_at == T0 + timedelta(
+        seconds=item.hard_limit + steps.LEASE_GRACE_SECONDS
+    )
     assert steps.run_step(session, item.job_id, item.token, ctx) == "submitted"
     assert steps.run_step(session, item.job_id, item.token, ctx) == "stale"
     assert steps.run_step(session, item.job_id, uuid4(), ctx) == "stale"
@@ -827,6 +829,10 @@ def test_unknown_submit_outcome_lists_first_and_does_not_reorder_within_an_hour(
     assert job.last_post_at == T0 and job.error_code == "WFS_REPORT_ROUTE_NO_REPLY"
     clock.now = job.next_action_at  # 5 分钟后：列不到，也不重下
     assert _tick(session, ctx, clock) == ["deferred_rate_window"]
+    clock.now = job.next_action_at
+    assert _tick(session, ctx, clock) == ["pending_review"]
+    assert job.error_code == "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+    assert walmart.count("report_request_create") == 1
     walmart.requests = [_requested("r-late", OCT, "RECEIVED", T0)]
     clock.now = job.next_action_at
     assert _tick(session, ctx, clock) == ["reused"]
@@ -875,3 +881,20 @@ def test_claim_only_takes_stores_that_may_run(session):
     claimed = steps.claim_due(session, T0, max_steps=5, store_ids=frozenset({A}))
     assert [c.job_id for c in claimed] != [] and other.id not in [c.job_id for c in claimed]
     assert other.dispatch_token is None
+
+
+def test_submit_soft_timeout_keeps_uncertain_intent_and_never_resends(session, settings):
+    clock, walmart = Clock(T0), FakeWalmart()
+
+    def timed_out(body):
+        raise SoftTimeout
+
+    walmart.post = timed_out
+    ctx = _ctx(settings, walmart, clock)
+    job = _job(session)
+    assert _tick(session, ctx, clock) == ["remote_failure"]
+    assert job.walmart_status == steps.SUBMIT_UNKNOWN
+    assert job.last_post_at == T0
+    clock.now = T0 + timedelta(hours=2)
+    assert _tick(session, ctx, clock) == ["pending_review"]
+    assert walmart.count("report_request_create") == 1

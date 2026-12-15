@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +29,10 @@ DEFAULT_TC_TIMEOUT_SECONDS = 12.0
 # Deployment contract: initialization <= 60s and execution <= 180s.
 # Leave 30s for response/network overhead within synchronous Invoke's 300s ceiling.
 PROTECTED_SCF_READ_TIMEOUT_SECONDS = 270.0
+# The token broker has its own short bounded execution contract. Do not give
+# SSM or arbitrary SCF functions the marketplace executor's long read timeout.
+TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS = 120.0
+_STORE_FUNCTION = re.compile(r"szzsbj-walmart-((?:hk|cn)[0-9]{4})-(executor|token-broker)")
 
 
 class TencentApiRejected(RuntimeError):
@@ -102,28 +107,49 @@ def tc3_headers(
     }
 
 
+def _store_function(payload: dict[str, Any]) -> re.Match[str] | None:
+    name = payload.get("FunctionName")
+    return _STORE_FUNCTION.fullmatch(name) if isinstance(name, str) else None
+
+
 def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
-    """Defense in depth; actual SCF identity and cloud policy remain independent."""
+    """Defense in depth; the actual cloud authority must be independent.
+
+    This is the Walmart-specific TC3 client, not a general SCF invoker.
+    Strict mode admits only reviewed per-store targets in the default namespace.
+    """
     if os.environ.get("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "").strip() != "protected-shared":
         return
-    name = payload.get("FunctionName")
-    if not isinstance(name, str) or not (
-        name.startswith("szzsbj-walmart-") and name.endswith("-executor")
-    ):
-        return  # Other services, including the token broker, are not marketplace calls.
-    if payload.get("Qualifier") != "protected-shared":
+    target = _store_function(payload)
+    if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    store, kind = target.groups()
     try:
         event = json.loads(payload["ClientContext"])
-        if isinstance(event, dict) and (
+        if not isinstance(event, dict):
+            raise ValueError
+        if kind == "token-broker":
+            if (
+                payload.get("Qualifier") == "stable"
+                and set(event) == {"version", "operation", "store_code"}
+                and event.get("version") == 1
+                and event.get("operation") == "issue_store_token"
+                and event.get("store_code") == store.upper()
+            ):
+                return
+        elif payload.get("Qualifier") == "protected-shared" and (
             event.get("operation") == "health"
-            or (event.get("operation") == "marketplace_call" and event.get("version") == 3)
+            or (
+                event.get("operation") == "marketplace_call"
+                and event.get("version") == 3
+                and event.get("store_code") == store.upper()
+                and event.get("function_name") == payload.get("FunctionName")
+            )
         ):
             return
     except (KeyError, TypeError, ValueError):
         pass
     raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
-
 
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
@@ -161,9 +187,13 @@ class TencentApiClient:
             service, body, self._identity, region="ap-guangzhou", timestamp=int(time.time())
         )
         try:
+            read_timeout = self._scf_read_timeout if service == "scf" else DEFAULT_TC_TIMEOUT_SECONDS
+            target = _store_function(payload) if service == "scf" else None
+            if target is not None and target.group(2) == "token-broker":
+                read_timeout = TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS
             timeout = (
-                httpx.Timeout(self._scf_read_timeout, connect=5.0, write=12.0, pool=5.0)
-                if service == "scf" and self._scf_read_timeout != DEFAULT_TC_TIMEOUT_SECONDS
+                httpx.Timeout(read_timeout, connect=5.0, write=12.0, pool=5.0)
+                if read_timeout != DEFAULT_TC_TIMEOUT_SECONDS
                 else DEFAULT_TC_TIMEOUT_SECONDS
             )
             with httpx.Client(

@@ -10,6 +10,7 @@ import pytest
 
 from app.integrations.walmart.tencent_api import (
     PROTECTED_SCF_READ_TIMEOUT_SECONDS,
+    TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS,
     TemporaryTencentIdentity,
     TencentApiClient,
     TencentApiRejected,
@@ -147,3 +148,32 @@ def test_strict_mode_rejects_old_marketplace_alias_before_network(monkeypatch, v
                 "ClientContext": json.dumps({"version": version, "operation": "marketplace_call"}),
             },
         )
+
+
+def test_strict_token_broker_has_separate_timeout_and_store_binding(monkeypatch) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    calls: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"Response": {}})
+
+    client = TencentApiClient(fake_identity(), transport=httpx.MockTransport(respond))
+    payload = {
+        "FunctionName": "szzsbj-walmart-cn2601-token-broker",
+        "Qualifier": "stable",
+        "ClientContext": json.dumps(
+            {"version": 1, "operation": "issue_store_token", "store_code": "CN2601"}
+        ),
+    }
+    client.request("scf", payload)
+    assert calls[0].extensions["timeout"]["read"] == TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS
+    for changed in (
+        {"FunctionName": "szzsbj-walmart-cn2602-token-broker"},
+        {"FunctionName": "legacy-generic-proxy"},
+        {"Qualifier": "$LATEST"},
+        {"Namespace": "other"},
+    ):
+        with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+            client.request("scf", {**payload, **changed})
+    assert len(calls) == 1

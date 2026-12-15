@@ -1,8 +1,8 @@
 """WFS 费用报表自动拉取：一步一个 Celery 任务（wfs_fees.report_step）。
 
 任务中心「沃尔玛 WFS 费用报表自动拉取」的处理器只排期、挑步骤、投这个任务，本身不调沃尔玛；
-真正调沃尔玛的是这里，每步带 soft_time_limit / time_limit（列请求 / 下单 / 查状态 60 秒，
-下载 120 秒，硬限再加 30 秒）。硬杀要 prefork 池（见运行手册）。凭据、令牌不进 Celery 参数。
+真正调沃尔玛的是这里，每步带 soft_time_limit / time_limit（提交 540 秒、查状态 300 秒、
+下载 420 秒、评价加速器 600 秒，硬限再加 30 秒）。硬杀要 prefork 池（见运行手册）。凭据、令牌不进 Celery 参数。
 只走店铺子服务器线路（``report_sync.store_route``）；
 调沃尔玛之前先过 ``store_route.gate``（暂停即停）。
 """

@@ -106,3 +106,17 @@ submission's no-retry and pending-ledger behavior on ambiguous dispatch or lease
 loss. Add synthetic dispatch, lease renewal and PostgreSQL rollback regression
 cases. Full CI and owner-run cloud acceptance remain required; no production
 configuration or migration is introduced by this slice.
+
+
+## Strict cutover and remaining release blockers
+
+Owner requires the final production target to be strict protected-shared, not
+coexistence or automatic fallback. Earlier coexistence discussion is historical.
+The Walmart TC3 client now rejects unrecognized legacy SCF targets in strict
+mode; token broker calls have separate bounded timeouts and store binding.
+The WFS fee step timeout candidate includes the full SSH/token/SSH sequence,
+and a durable unknown-submit marker blocks resubmission after an ambiguous POST.
+Retain the previously approved physical store-server route. Do not infer that
+its current unsigned worker protocol or the older remote collection worker is
+equivalent to the independent V3 cloud security gate. Their migration, operation
+inventory, and live cloud acceptance remain explicit release blockers.

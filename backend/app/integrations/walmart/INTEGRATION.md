@@ -860,3 +860,28 @@ and fixed EIP. Retire old permissions separately after accepted migration.
 Verify each enabled store's policy, alias, replay, ACLs, fixed egress and
 main-host foundation. Non-GET exact-event approvals remain independent; no
 new writes or owner grants are enabled by this PR. Code merge is not activation.
+
+
+## Strict production cutover review (owner requirement, supersedes coexistence as a target)
+
+Production acceptance targets `protected-shared` only, with no fallback to legacy
+SCF executor aliases or generic proxies. Legacy mode is a manual emergency rollback
+artifact, not an approved parallel production route. Do not enable strict mode until
+every live business route has an accepted migration and verified security boundary.
+The PMC and WFS fee store-server routes have a separate owner-approved physical
+route; do not silently switch their egress or claim they already implement V3.
+
+The Walmart-specific Tencent client rejects unrecognized SCF function targets and
+cross-store token broker events in strict mode. Token broker read timeout is 120s,
+separate from the protected executor's 270s and SSM's 12s. Verify actual cold-start,
+function execution bounds and egress independently before release. WFS fee task
+soft limits are submit 540s, poll 300s, download 420s and review 600s; each hard
+limit adds 30s. Review remains a bounded multi-page task, not a guarantee that
+every provider page can finish within that budget.
+
+WFS fee report creation persists SUBMIT_UNKNOWN before sending the request. Only
+a trustworthy matching report receipt, or a definitive pre-dispatch refusal,
+can remove uncertainty. If a read-back list does not contain a matching receipt,
+the job remains pending; the hour-based rate window alone must not authorize a
+new submission. Review pending jobs with the owner and the provider's official
+request history; never clear the marker just because the list is empty.
