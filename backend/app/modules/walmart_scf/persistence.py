@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select
+from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -173,6 +173,25 @@ class DbWriteLedger:
         request_sha256: str,
     ) -> None:
         with self._factory() as session:
+            if operation_key == "report_request_create":
+                # Serialize report creation by store even across different
+                # business keys, workers and date windows.
+                if session.get_bind().dialect.name == "postgresql":
+                    session.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtext(:scope))"),
+                        {"scope": f"walmart:report:create:{store_code}"},
+                    )
+                pending = session.scalar(
+                    select(WalmartWriteLedgerEntry.idempotency_key)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                    )
+                    .limit(1)
+                )
+                if pending is not None:
+                    raise GatewayError("WALMART_WRITE_PENDING_REVIEW")
             entry = self._locked(session, key)
             if entry is None:
                 session.add(

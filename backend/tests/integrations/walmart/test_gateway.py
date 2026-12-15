@@ -1269,3 +1269,40 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
     assert seen["cloud_api"]._scf_read_timeout == 270.0
     assert seen["owner_approval"] is not None
     assert set(gateway.registry.keys()) == set(reviewed_registry().keys())
+
+
+def test_protected_report_receipt_keeps_ledger_open_until_readback(world):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+    )
+    key = "report:receipt:1"
+    params = {"reportType": "ITEM", "reportVersion": "v1"}
+    actor = _user("*", stores={STORE})
+    transport.push(STORE, "/v3/reports/reportRequests", 200, {"requestId": "synthetic-report"})
+    result = gateway.call(
+        STORE,
+        "report_request_create",
+        actor=actor,
+        params=params,
+        body={},
+        approval_ref="synthetic:approval",
+        idempotency_key=key,
+    )
+    assert result.data == {"requestId": "synthetic-report"}
+    assert gateway.ledger.status(key) == "unknown"
+    assert records[-1].error_code == "WALMART_REPORT_RECEIPT_PENDING"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=actor,
+            params=params,
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key=key,
+        )
+    assert len(transport.calls) == 1

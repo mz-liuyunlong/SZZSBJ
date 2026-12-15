@@ -768,6 +768,12 @@ class WalmartGateway:
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
             if verification_required:
                 error_code = "WALMART_WRITE_VERIFICATION_REQUIRED"
+            if self._protected_non_get and operation_key == "report_request_create" and result.ok:
+                # A report may have been created even if the business process
+                # dies before saving its request ID. Keep the claim open until
+                # the workflow persists the ID and verifies it by read-back.
+                outcome = "unknown"
+                error_code = "WALMART_REPORT_RECEIPT_PENDING"
             ledger_failure: str | None = None
             try:
                 self._ledger.finish(

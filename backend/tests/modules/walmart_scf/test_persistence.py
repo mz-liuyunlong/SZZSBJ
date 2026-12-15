@@ -590,3 +590,40 @@ def test_postgres_checked_resolution_has_one_winner(pg_factory):
     assert results.count("ok") == 1
     assert results.count("WALMART_RECONCILE_ATTEMPT_CHANGED") == 3
     assert ledger.status(key) == "ok"
+
+
+def test_report_creation_blocks_new_keys_while_store_has_open_attempt(sqlite_factory):
+    fields = {**FIELDS, "operation_key": "report_request_create"}
+    ledger = DbWriteLedger(sqlite_factory)
+    ledger.begin("report:old", **fields)
+    ledger.finish(
+        "report:old", outcome="unknown", status_code=200, error_code="WALMART_REPORT_RECEIPT_PENDING"
+    )
+    restarted = DbWriteLedger(sqlite_factory)
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        restarted.begin("report:new-window", **fields)
+    restarted.begin("report:other-store", **{**fields, "store_code": "HK2615"})
+    restarted.resolve("report:old", outcome="ok", note="verified report receipt")
+    restarted.begin("report:new-window", **fields)
+
+
+def test_pg_report_creation_serializes_different_keys_for_same_store(pg_factory):
+    fields = {**FIELDS, "operation_key": "report_request_create"}
+    ledger = DbWriteLedger(pg_factory)
+    barrier = threading.Barrier(2)
+    results = []
+
+    def submit(key):
+        barrier.wait()
+        try:
+            ledger.begin(key, **fields)
+            results.append("won")
+        except GatewayError as error:
+            results.append(error.code)
+
+    threads = [threading.Thread(target=submit, args=(f"report:race:{i}",)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert sorted(results) == ["WALMART_WRITE_PENDING_REVIEW", "won"]
