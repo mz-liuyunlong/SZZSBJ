@@ -656,6 +656,12 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
 - 状态：本地补丁候选，完整项目测试与页面验收待执行。
 
+## 2026-12-15 每日销售 / 订单利润 WFS 临时止损
+
+- `mart_daily_sales_item_day` 与 `mart_order_profit_sku_day` 继续使用商品管理标准 WFS 费用；低价附加费按现有规则仅加一次。标准单位费用不包含附加费。
+- 结算日实际费用事实 `fact_walmart_wfs_fee_actual` 保留，不作为销售日经营成本，待订单身份、销售日归集、覆盖率及附加费口径独立验收和负责人批准后另行发布。异常监控、结算事实及外部同步不变。
+- 生产紧急修复已由负责人执行并验收；本 PR 不执行历史重算、迁移、生产写入或外部调用。完整 CI 待验证，禁止未验收合并。
+
 ## 2026-12-15 运营计划自然周期统计
 
 - 运营计划沿用现有每日销售 MART、账号及商品数据权限；当前周期为 LA 业务日左闭右开区间 `[period_start_date, period_end_date)`，月度、季度预测剩余天数不含下一周期首日。
