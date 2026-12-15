@@ -1,0 +1,70 @@
+"""Offline validation of US shared-only extension contracts."""
+
+import pytest
+
+from app.integrations.walmart.cloud_contracts import READ_FAMILIES, WRITE_FAMILIES
+from app.integrations.walmart.contracts import ContractError, ContractRegistry
+from app.integrations.walmart.public_catalog import reviewed_public_operations
+from app.integrations.walmart.public_wire import selected_rules
+
+
+@pytest.fixture
+def registry():
+    return ContractRegistry(reviewed_public_operations())
+
+
+def test_extensions_are_unique_and_not_packaged():
+    operations = reviewed_public_operations()
+    packaged = {key for factory, _family in READ_FAMILIES for key in factory().keys()} | {
+        key for _factory, _family, keys, _permission in WRITE_FAMILIES for key in keys
+    }
+    keys = {op.key for op in operations}
+    assert len(keys) == len(operations)
+    assert not keys & packaged
+    assert len({(op.method, op.path) for op in operations}) == len(operations)
+
+
+@pytest.mark.parametrize("operation", reviewed_public_operations(), ids=lambda op: op.key)
+def test_reviewed_operation_prepares_and_binds_quota(registry, operation):
+    params = {field.name: "test-id" for field in operation.fields if field.required}
+    request = registry.prepare(operation.key, params=params)
+    assert request.method == "GET"
+    assert not request.is_write
+    assert request.body is None
+    assert operation.source.startswith("https://developer.walmart.com/us-marketplace/reference/")
+    assert operation.permission == f"action:walmart:{operation.family}:read"
+    assert selected_rules(request.wire, request.query)[0]["group"] == operation.key
+    assert request.contract["wire"] == operation.wire
+
+
+def test_parameter_shapes_and_unsafe_input(registry):
+    request = registry.prepare(
+        "items_gtin_exemption_status", params={"limit": 1000, "exemptionStatus": "APPROVED"}
+    )
+    assert request.query == {"limit": 1000, "exemptionStatus": "APPROVED"}
+    promo = registry.prepare("promotional_prices_get", params={"sku": "ABC-1"})
+    assert promo.path.endswith("ABC-1")
+    assert registry.prepare("items_assets_list", params={"linkedGtins": ["001", "002"]}).query == {
+        "linkedGtins": ["001", "002"]
+    }
+    with pytest.raises(ContractError):
+        registry.prepare("items_gtin_exemption_status", params={"limit": 1001})
+    with pytest.raises(ContractError):
+        registry.prepare("promotional_prices_get", params={"sku": "../escape"})
+    with pytest.raises(ContractError):
+        registry.prepare("api_platform_status", params={"url": "https://example.com"})
+    with pytest.raises(ContractError):
+        registry.prepare("api_platform_status", body={})
+
+
+def test_required_queries_and_hourly_rates(registry):
+    with pytest.raises(ContractError):
+        registry.prepare("assortment_recommendation_variants")
+    request = registry.prepare(
+        "assortment_recommendation_variants", params={"primaryVariantItemId": "123"}
+    )
+    assert selected_rules(request.wire, request.query)[0]["window_ms"] == 3_600_000
+    with pytest.raises(ContractError):
+        registry.prepare("mcs_fulfillment_orders_status", params={"limit": 51})
+    with pytest.raises(ContractError):
+        registry.prepare("mcs_return_orders_status", params={"offset": -1})
