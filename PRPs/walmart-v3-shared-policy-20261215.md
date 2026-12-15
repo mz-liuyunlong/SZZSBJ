@@ -131,3 +131,30 @@ This is defensive rejection, **not** a replacement V3 child executor or
 permission to stop existing production services. An offline cutover audit
 records remaining PMC, WFS fee and remote collection migration blockers.
 No production config, migrations, credentials or network topology changed.
+
+
+## Scheduling fence and delivery evidence
+
+The strict guard also runs before remote collection job creation, scheduled
+queueing and worker claims. Existing queued jobs remain intact; artifact
+recovery is not a new provider request. WFS fee task-center planning reports
+the migration blocker before creating or dispatching report steps.
+The previous finance CI on 8633e57b reported 1188 passed, 12 skipped and the
+separate SEM PostgreSQL suite 56 passed, zero skipped. The 13th batch
+format check passed but lint found a long docstring line and import ordering.
+This slice fixes those exact findings. Final exact-SHA CI remains required.
+
+### Physical-route migration boundary
+
+The original PRP excludes new credentials and infrastructure changes, and
+the approved physical route is main server -> SCF token broker -> SSH ->
+store-specific child executor. A raw token issued to the main server is
+not an independently authorized V3 operation. Moving to an SCF direct
+route, treating an unsigned SSH payload as V3, or merely whitelisting the
+old broker would not meet the strict cutover requirement. A reviewed child
+executor design must bind the store, operation, request digest and expiry
+to independent admission, prevent replay before provider execution, and
+preserve the durable outcome/reconciliation contract. Independent control
+of token delivery, worker identity and access to the existing control
+state must be verified against the actual deployment. Until then all three
+unmigrated lanes remain explicit blockers, not completed migrations.

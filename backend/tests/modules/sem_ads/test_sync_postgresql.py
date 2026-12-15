@@ -22,8 +22,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
-from app.modules.integration_sync.catalog import IntegrationCatalogService
 from app.integrations.walmart.gateway import WalmartGateway
+from app.modules.integration_sync.catalog import IntegrationCatalogService
 from app.modules.integration_sync.execution import SEM_LOCK_LEASE_DURATION, SyncRunExecutionService
 from app.modules.integration_sync.handlers import walmart_sem_sync as handler_module
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler

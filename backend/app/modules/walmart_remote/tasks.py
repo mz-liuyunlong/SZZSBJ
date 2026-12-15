@@ -11,7 +11,11 @@ from sqlalchemy import func, select, text
 
 from app.celery_app import INTEGRATION_QUEUE, celery_app
 from app.db.session import get_session_factory
-from app.integrations.walmart.remote_dispatch import DispatchRejected, parse_routes
+from app.integrations.walmart.remote_dispatch import (
+    DispatchRejected,
+    parse_routes,
+    require_legacy_worker_route,
+)
 from app.integrations.walmart.remote_pipeline import collect_store_read_only
 from app.integrations.walmart.remote_recovery import recover_completed_run
 from app.modules.walmart_remote.models import WalmartRemoteJob
@@ -23,6 +27,10 @@ def execute_remote_job(job_id: str) -> None:
     """Only job ID in Celery; no token, credentials or data in broker/results."""
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         return
+    try:
+        require_legacy_worker_route()
+    except DispatchRejected:
+        return  # Preserve queued jobs; recovery of existing runs is separate.
     job_uuid = UUID(job_id)
     with get_session_factory()() as session:
         job = session.scalar(
@@ -109,6 +117,7 @@ def dispatch_remote_job(job_id: UUID) -> None:
     """Celery stores only the opaque UUID; strictly opt-in."""
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise ValueError("REMOTE_COLLECTION_DISABLED")
+    require_legacy_worker_route()
     execute_remote_job.apply_async(
         args=(str(job_id),), queue=INTEGRATION_QUEUE, routing_key=INTEGRATION_QUEUE
     )
@@ -118,6 +127,10 @@ def dispatch_remote_job(job_id: UUID) -> None:
 def scheduler_tick() -> None:
     """Periodic scheduling; never passes Walmart credentials into Celery."""
     if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
+        return
+    try:
+        require_legacy_worker_route()
+    except DispatchRejected:
         return
     with get_session_factory()() as session:
         job_ids = queue_due_stores(session, now=datetime.now(UTC))

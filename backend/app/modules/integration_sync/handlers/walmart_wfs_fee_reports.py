@@ -209,8 +209,15 @@ class WalmartWfsFeeReportsHandler:
 
     @staticmethod
     def _production_stores() -> dict[str, str]:
+        import os
+
+        from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
         from app.modules.wfs_fees.report_sync.store_route import eligible_stores
 
+        try:
+            require_legacy_execution(os.environ)
+        except GatewayError:
+            raise WalmartWfsFeeSyncError("WFS_STORE_SERVER_V3_REQUIRED") from None
         return eligible_stores()
 
     @staticmethod
