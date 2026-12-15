@@ -11,7 +11,7 @@ import binascii
 import copy
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from app.integrations.walmart.contract_signing import ContractSigner, risk_for, validate_actor
@@ -142,7 +142,10 @@ class ProtectedScfBridge:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
         if self._version == 1 and not 200 <= code <= 299:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
-        return decode_safe_result(result, code=code, response_kind=request.response_kind)
+        reply = decode_safe_result(result, code=code, response_kind=request.response_kind)
+        if self._version == 3:
+            return replace(reply, request_id=event["auth"]["request_id"])
+        return reply
 
     def _signed_event(
         self,

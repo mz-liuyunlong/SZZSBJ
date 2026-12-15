@@ -1,7 +1,7 @@
 """把沃尔玛对账报表的每期打款额写到 mart_walmart_bill_periods（0097）。
 
-一次同步：每家店 1 次「可用日期」+ 每个缺的期 1 次「第一页」（100 行），只读 GET，走 V4
-通用通道（call_walmart）。只允许 recon_payout.ALLOWED_PATHS 这两个路径，别的路径一律不调。
+一次同步：每家店 1 次「可用日期」+ 每个缺的期 1 次「第一页」（100 行），只读 GET。
+新保护模式走 V3 公共执行网关；旧模式保留原 V4 通道。仅允许 recon_payout.ALLOWED_PATHS。
 - 只拉账单日 ≥ RECON_PAYOUT_START（2026-11-01）的期：10 月及以前已人工对完，不碰
   （Rocky 2026-11-26）。
 - 每页先原样落 raw_walmart_recon_report_pages（RAW），再解析写期表。
@@ -374,9 +374,43 @@ def enabled(environ: Mapping[str, str] | None = None) -> bool:
 
 
 def production_call() -> WalmartCall:
-    from app.integrations.walmart.generic_client import call_walmart
+    from app.integrations.walmart.gateway import Actor, GatewayError, public_execution_mode
 
-    return call_walmart
+    if public_execution_mode(os.environ) == "legacy":
+        from app.integrations.walmart.generic_client import call_walmart
+
+        return call_walmart
+
+    from app.db.session import get_session_factory
+    from app.modules.walmart_scf.persistence import build_production_gateway
+
+    gateway = build_production_gateway(get_session_factory())
+    operations = {
+        RECON_DATES_PATH: "recon_report_dates",
+        RECON_FILE_PATH: "recon_report_json",
+    }
+    actor = Actor.system(
+        SYNC_ACTOR, operations=operations.values(), store_codes=gateway.stores
+    )
+
+    def protected_call(
+        store_code: str,
+        method: str,
+        path: str,
+        *,
+        query: Mapping[str, Any],
+        response_kind: str,
+    ) -> Any:
+        operation = operations.get(path)
+        if method != "GET" or operation is None or response_kind != "json":
+            raise ReconPayoutError("WALMART_RECON_PATH_NOT_ALLOWED")
+        try:
+            return gateway.call(store_code, operation, actor=actor, params=query)
+        except GatewayError as error:
+            # No fallback to V4; preserve the stable error for the existing sync results.
+            raise ReconPayoutError(error.code) from None
+
+    return protected_call
 
 
 def production_store_codes(environ: Mapping[str, str] | None = None) -> dict[str, str]:

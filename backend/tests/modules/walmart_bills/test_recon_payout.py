@@ -671,3 +671,46 @@ def test_payable_source_and_walmart_value_must_agree(session: Session) -> None:
     period.payable_source = "walmart"  # 没有沃尔玛金额却标 walmart
     with pytest.raises(IntegrityError):
         session.flush()
+
+
+def test_recon_protected_mode_uses_scoped_v3_gateway(monkeypatch):
+    from app.db import session as db_session
+    from app.integrations.walmart import generic_client
+    from app.integrations.walmart.client import WalmartResult
+    from app.integrations.walmart.gateway import GatewayError
+    from app.modules.walmart_scf import persistence
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setattr(
+        generic_client, "call_walmart", lambda *a, **kw: pytest.fail("legacy fallback")
+    )
+    monkeypatch.setattr(db_session, "get_session_factory", lambda: object())
+    calls = []
+
+    class FakeGateway:
+        stores = frozenset({"CN2601"})
+
+        def call(self, store_code, operation, *, actor, params):
+            calls.append((store_code, operation, actor, params))
+            if store_code not in self.stores:
+                raise GatewayError("WALMART_STORE_NOT_AUTHORIZED")
+            return WalmartResult(200, {"ok": True}, request_id="a" * 32)
+
+    monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: FakeGateway())
+    call = sync.production_call()
+    result = call(
+        "CN2601", "GET", rp.RECON_DATES_PATH, query={"reportVersion": "v1"}, response_kind="json"
+    )
+    assert result.request_id == "a" * 32
+    store, operation, actor, params = calls[0]
+    assert store == "CN2601" and operation == "recon_report_dates"
+    assert actor.store_codes == {"CN2601"}
+    assert actor.operations == {"recon_report_dates", "recon_report_json"}
+    assert params == {"reportVersion": "v1"}
+    with pytest.raises(rp.ReconPayoutError, match="WALMART_RECON_PATH_NOT_ALLOWED"):
+        call("CN2601", "POST", rp.RECON_FILE_PATH, query={}, response_kind="json")
+    with pytest.raises(rp.ReconPayoutError, match="WALMART_RECON_PATH_NOT_ALLOWED"):
+        call("CN2601", "GET", "/v3/synthetic", query={}, response_kind="json")
+    assert len(calls) == 1
+    with pytest.raises(rp.ReconPayoutError, match="WALMART_STORE_NOT_AUTHORIZED"):
+        call("CN2602", "GET", rp.RECON_DATES_PATH, query={}, response_kind="json")

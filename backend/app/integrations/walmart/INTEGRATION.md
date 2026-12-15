@@ -830,3 +830,20 @@ legacy mode remains unchanged. Business owners must migrate and test existing
 callers before enabling the new main-host mode; this PR does not switch any
 existing task, route or store. Old alias isolation, actual CAM/SSM/Redis ACLs and
 fixed-EIP verification remain mandatory before production activation.
+
+## Required production cutover
+
+The owner requires the new public execution mode to be permanently enabled after
+acceptance; legacy is a temporary migration state, not the delivery target.
+Finance recon payout GET calls use the canonical gateway in protected-shared
+mode (two existing contracts, verified request correlation ID, no fallback).
+Before the main-host mode is switched, migrate and verify the remaining active
+callers, especially legacy SCF facades, report creation/download and store-server
+business routes. Verify each store's independently approved contract policy,
+fixed egress and protected alias, and the main-host approval/budget/scan/audit
+foundation. Non-GET grants remain independent. Only after all active callers
+are covered, set `SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=protected-shared` and
+`SZZSBJ_WALMART_SCF_PROTOCOL=3` in the persistent production configuration and
+restart the relevant services once. Do not enable writes or create owner grants
+as part of this change. Preserve old configuration/artifact for explicit owner
+rollback; no automatic fallback. Code merge alone is not a production cutover.

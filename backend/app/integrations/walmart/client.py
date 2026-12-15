@@ -26,6 +26,8 @@ class WalmartResult:
     # 店铺子服务器线路的报表下载（2026-12-12）：ZIP 原始字节；其他调用方永远是 None
     zip_bytes: bytes | None = None
     report_request_id: str | None = None
+    # Verified SCF request correlation ID; not the provider's report request ID.
+    request_id: str | None = None
 
     @property
     def ok(self) -> bool:

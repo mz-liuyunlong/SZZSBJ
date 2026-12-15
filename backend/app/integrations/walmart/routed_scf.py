@@ -72,6 +72,7 @@ class RoutedScfGateway:
             pdf=reply.pdf,
             zip_bytes=reply.zip_bytes,
             report_request_id=reply.report_request_id,
+            request_id=reply.request_id,
         )
 
 

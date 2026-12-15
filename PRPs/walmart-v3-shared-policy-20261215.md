@@ -85,3 +85,11 @@ existing independent approval, durable audit/ledger/outbox, budget and scan
 journal. Reject legacy factory/generic entrypoint selection in that mode.
 Existing business migrations and cloud activation are not part of this code
 release. Full CI, independent review and real cloud acceptance are still required.
+
+## Owner-required production activation
+
+Production activation is a required delivery milestone, not an optional later
+feature. Recon payout now has a protected gateway adapter; inventory/monitoring,
+remaining active legacy readers and report/write callers need a verified migration
+and cloud acceptance before the persistent protected-shared switch. No existing
+live mode or environment was changed by this commit.
