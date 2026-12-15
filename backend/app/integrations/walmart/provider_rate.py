@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from app.integrations.walmart.public_wire import selected_rules
@@ -55,9 +56,10 @@ for i,key in ipairs(KEYS) do
     local remaining=tonumber(ARGV[1])
     local delay=tonumber(ARGV[2])
     if remaining>=0 then tokens=math.min(tokens,remaining) end
-    if ARGV[3]=='1' then
+    if ARGV[3]=='1' or remaining==0 then
         tokens=0
-        blocked=math.max(blocked,now+math.max(delay,math.min(window,60000)))
+        if delay<=0 then delay=window end
+        blocked=math.max(blocked,now+math.max(delay,1000))
     end
     redis.call('HSET',key,'tokens',tokens,'last',now,'blocked',blocked)
     redis.call('PEXPIRE',key,math.max(window*2,blocked-now+1000))
@@ -78,21 +80,21 @@ def _cooldown(headers: Mapping[str, str]) -> int:
     retry = headers.get("retry-after", "")
     if retry.isascii() and retry.isdecimal() and len(retry) <= 6:
         return min(int(retry) * 1000, 86_400_000)
-    value = headers.get("x-next-replenishment-time", headers.get("x-next-replenish-time", ""))
+    value = retry or headers.get(
+        "x-next-replenishment-time", headers.get("x-next-replenish-time", "")
+    )
     try:
         if value.isascii() and value.isdecimal() and len(value) in (10, 13):
             stamp = int(value) / (1000 if len(value) == 13 else 1)
-            seconds = stamp - datetime.now(UTC).timestamp()
+            seconds = stamp - datetime.now(timezone.utc).timestamp()
         else:
-            from email.utils import parsedate_to_datetime
-
             try:
                 stamp_dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
             except ValueError:
                 stamp_dt = parsedate_to_datetime(value)
             if stamp_dt.tzinfo is None:
                 return 0
-            seconds = (stamp_dt - datetime.now(UTC)).total_seconds()
+            seconds = (stamp_dt - datetime.now(timezone.utc)).total_seconds()
         return min(max(int(seconds * 1000), 0), 86_400_000)
     except (ValueError, TypeError, OverflowError):
         return 0

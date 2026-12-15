@@ -24,6 +24,7 @@ _ENDPOINTS = {
     "scf": ("scf.tencentcloudapi.com", "Invoke", "2018-04-16"),
 }
 MAX_BYTES = 1024 * 1024
+MAX_PUBLIC_SCF_REQUEST_BYTES = 6_000_000
 MAX_SCF_RESPONSE_BYTES = 12 * 1024 * 1024
 DEFAULT_TC_TIMEOUT_SECONDS = 12.0
 # Deployment contract: initialization <= 60s and execution <= 180s.
@@ -112,6 +113,33 @@ def _store_function(payload: dict[str, Any]) -> re.Match[str] | None:
     return _STORE_FUNCTION.fullmatch(name) if isinstance(name, str) else None
 
 
+def _public_wire_invocation(payload: dict[str, Any]) -> bool:
+    """Higher transport cap only for the store-bound signed shared executor."""
+    target = _store_function(payload)
+    if (
+        target is None
+        or target.group(2) != "executor"
+        or payload.get("Qualifier") != "protected-shared"
+        or payload.get("Namespace", "default") != "default"
+        or payload.get("InvocationType") != "RequestResponse"
+    ):
+        return False
+    try:
+        event = json.loads(payload["ClientContext"])
+        return (
+            isinstance(event, dict)
+            and event.get("version") == 3
+            and event.get("operation") == "marketplace_call"
+            and event.get("store_code") == target.group(1).upper()
+            and event.get("function_name") == payload["FunctionName"]
+            and isinstance(event.get("auth"), dict)
+            and isinstance(event.get("contract"), dict)
+            and isinstance(event["contract"].get("wire"), dict)
+        )
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
 def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     """Defense in depth; the actual cloud authority must be independent.
 
@@ -181,7 +209,12 @@ class TencentApiClient:
         if service == "scf":
             _require_protected_marketplace_invocation(payload)
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-        if len(body) > MAX_BYTES:
+        limit = (
+            MAX_PUBLIC_SCF_REQUEST_BYTES
+            if service == "scf" and _public_wire_invocation(payload)
+            else MAX_BYTES
+        )
+        if len(body) > limit:
             raise TencentApiRejected("TC_REQUEST_TOO_LARGE")
         host = _ENDPOINTS[service][0]
         headers = tc3_headers(

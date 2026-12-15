@@ -1360,3 +1360,85 @@ def test_remote_approval_error_string_is_not_proof_of_pre_dispatch_refusal(world
         )
     assert gateway.ledger.status("report:unknown:approval") == "unknown"
     assert not transport.calls
+
+
+def test_public_wire_gateway_rate_and_pending_receipt(monkeypatch):
+    from app.integrations.walmart import public_catalog
+    from app.integrations.walmart.contracts import Operation
+
+    op = Operation(
+        key="synthetic_receipt",
+        method="POST",
+        path="/v4/synthetic",
+        fields=(),
+        enabled=True,
+        source="synthetic-reviewed",
+        family="test",
+        permission="action:walmart:test:write",
+        wire={
+            "response_media": ["application/json"],
+            "max_request_bytes": 0,
+            "max_response_bytes": 1000,
+            "rate_rules": [{"group": "synthetic", "limit": 10, "window_ms": 60000}],
+            "return_write_response": True,
+        },
+    )
+    monkeypatch.setattr(public_catalog, "reviewed_public_operations", lambda: (op,))
+    registry = reviewed_registry()
+    assert registry.get(op.key) == op
+
+    class Quota:
+        def __init__(self):
+            self.allow = False
+            self.calls = []
+
+        def eval(self, script, count, *args):
+            self.calls.append(args)
+            if args[0] == "walmart:global:request_budget:v1":
+                return 1
+            return int(self.allow)
+
+    class Transport:
+        def __init__(self):
+            self.calls = 0
+
+        def execute(self, **kwargs):
+            self.calls += 1
+            return WalmartResult(
+                202,
+                {"receipt": "synthetic"},
+                headers={"x-current-token-count": "1"},
+                verification_required=True,
+            )
+
+    quota, transport = Quota(), Transport()
+    ledger = InMemoryWriteLedger()
+    gateway = WalmartGateway(
+        WalmartClient(registry, allowed_stores=frozenset({STORE}), gateway=transport),
+        ledger=ledger,
+        budget=SharedRequestBudget(quota, limit=100, window_ms=60000),
+        protected_non_get=True,
+    )
+
+    def call():
+        return gateway.call(
+            STORE,
+            op.key,
+            actor=_user("*"),
+            approval_ref="synthetic:review",
+            idempotency_key="synthetic:one",
+        )
+
+    with pytest.raises(GatewayError, match="WALMART_RATE_EXHAUSTED"):
+        call()
+    assert ledger.status("synthetic:one") is None
+    assert transport.calls == 0
+    quota.allow = True
+    receipt = call()
+    assert receipt.http_ok and not receipt.ok and receipt.verification_required
+    assert receipt.data == {"receipt": "synthetic"}
+    assert ledger.status("synthetic:one") == "unknown"
+    assert transport.calls == 1
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        call()
+    assert transport.calls == 1

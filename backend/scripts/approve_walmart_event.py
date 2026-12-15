@@ -13,6 +13,7 @@ from app.integrations.walmart.owner_approval import (
     approve_reviewed_event,
     read_private_json,
 )
+from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
 from app.integrations.walmart.unified_api import reviewed_registry
 
 
@@ -29,7 +30,7 @@ def main() -> int:
     try:
         directory = _directory(args.event.parent)
         try:
-            event = read_private_json(directory, args.event.name)
+            event = read_private_json(directory, args.event.name, limit=INLINE_EVENT_MAX)
         finally:
             os.close(directory)
         # Reuse the existing TLS, hostname and timeout validation. The independent owner

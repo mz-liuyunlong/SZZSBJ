@@ -11,7 +11,13 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from app.integrations.walmart.tencent_api import TencentApiClient, TencentApiRejected
+from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
+from app.integrations.walmart.tencent_api import (
+    MAX_PUBLIC_SCF_REQUEST_BYTES,
+    TencentApiClient,
+    TencentApiRejected,
+    _public_wire_invocation,
+)
 
 
 class ScfInvokeRejected(RuntimeError):
@@ -46,19 +52,22 @@ class TencentScfInvoker:
     def invoke(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
         try:
             context = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-            if len(context.encode()) > 65536:
+            request = {
+                "FunctionName": self._name,
+                "Namespace": self._namespace,
+                "Qualifier": self._qualifier,
+                "InvocationType": "RequestResponse",
+                "LogType": "None",
+                "ClientContext": context,
+            }
+            public = _public_wire_invocation(request)
+            if len(context.encode()) > (INLINE_EVENT_MAX if public else 65536):
                 raise ScfInvokeRejected("SCF_INPUT_TOO_LARGE")
-            response = self._client.request(
-                "scf",
-                {
-                    "FunctionName": self._name,
-                    "Namespace": self._namespace,
-                    "Qualifier": self._qualifier,
-                    "InvocationType": "RequestResponse",
-                    "LogType": "None",
-                    "ClientContext": context,
-                },
-            )
+            if public and len(
+                json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode()
+            ) > MAX_PUBLIC_SCF_REQUEST_BYTES:
+                raise ScfInvokeRejected("SCF_INPUT_TOO_LARGE")
+            response = self._client.request("scf", request)
             result = response.get("Result")
             if not isinstance(result, dict) or result.get("InvokeResult") != 0:
                 raise ScfInvokeRejected("SCF_INVOKE_FAILED")

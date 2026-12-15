@@ -121,8 +121,16 @@ class ProtectedScfBridge:
             }
             if self._version == 2:
                 event["accept"] = request.response_kind
-        if self._version == 3 and len(public_wire.json_bytes(event)) > public_wire.INLINE_EVENT_MAX:
-            raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
+        if self._version == 3:
+            encoded = public_wire.json_bytes(event)
+            if len(encoded) > public_wire.INLINE_EVENT_MAX:
+                raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
+            # ClientContext is JSON inside a TC3 JSON envelope. Reject oversized
+            # escaped envelopes locally, before approval and actual invocation.
+            if request.wire is not None and len(
+                public_wire.json_bytes({"ClientContext": encoded.decode("utf-8")})
+            ) + 1024 > 6_000_000:
+                raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
         if self._owner_approval is not None and (request.is_write or request.method != "GET"):
             if not approval_ref:
                 raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")

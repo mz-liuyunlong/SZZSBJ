@@ -26,12 +26,14 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
+from app.integrations.walmart import public_wire
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import (
     ContractError,
     ContractRegistry,
     Operation,
+    PreparedRequest,
     sha256_hex,
 )
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
@@ -193,25 +195,59 @@ def log_audit(record: CallRecord) -> None:
     )
 
 
+def _check_public_admission(
+    request: PreparedRequest,
+    store: str,
+    *,
+    budget: SharedRequestBudget | None,
+    protected: bool,
+) -> None:
+    if request.wire is None:
+        return
+    if not protected or budget is None:
+        raise ContractError("WALMART_SHARED_FOUNDATION_REQUIRED")
+    try:
+        public_wire.validate_store_headers(request.wire, request.headers, store)
+    except public_wire.WireRejected as error:
+        raise ContractError(str(error)) from None
+
+
 class _ActorBoundClient:
-    """Lets ``collect_read_pages`` (which calls ``client.call``) carry the actor through."""
+    """Carry actor and both quota layers through every page, including retries."""
 
     def __init__(
-        self, client: WalmartClient, actor: Actor, budget: SharedRequestBudget | None
+        self,
+        client: WalmartClient,
+        actor: Actor,
+        budget: SharedRequestBudget | None,
+        protected: bool = False,
     ) -> None:
         self._client = client
         self._actor = actor
         self._budget = budget
+        self._protected = protected
         self.registry = client.registry
 
     def call(self, store_code: str, operation: str, **kwargs: Any) -> WalmartResult:
-        if self._budget is not None:
-            try:
+        request = self.registry.prepare(
+            operation, params=kwargs.get("params"), body=kwargs.get("body")
+        )
+        _check_public_admission(
+            request, store_code, budget=self._budget, protected=self._protected
+        )
+        try:
+            if self._budget is not None:
                 self._budget.claim()
-            except RequestBudgetError as error:
-                # Pagination propagates contract failures without returning partial rows.
-                raise ContractError(str(error)) from None
-        return self._client.call(store_code, operation, actor=self._actor.as_event(), **kwargs)
+                self._budget.claim_operation(store_code, request)
+            result = self._client.call(
+                store_code, operation, actor=self._actor.as_event(), **kwargs
+            )
+            if self._budget is not None:
+                self._budget.observe_operation(store_code, request, result)
+            return result
+        except RequestBudgetError as error:
+            # Pagination propagates contract failures without returning partial rows.
+            raise ContractError(str(error)) from None
 
 
 class WriteLedger(Protocol):
@@ -607,6 +643,9 @@ class WalmartGateway:
             prepared = self._registry.prepare(
                 operation_key, params=params, body=body, allow_writes=True
             )
+            _check_public_admission(
+                prepared, store_code, budget=self._budget, protected=self._protected_non_get
+            )
             contract_hash = sha256_hex(prepared.contract) if prepared.contract else None
             request_hash = sha256_hex(
                 {
@@ -614,12 +653,14 @@ class WalmartGateway:
                     "path": prepared.path,
                     "params": dict(prepared.params or {}),
                     "body": prepared.body,
+                    **({"wire_contract": contract_hash} if prepared.wire is not None else {}),
                 }
             )
             # A rejected admission must never leave an open write ledger entry.
             if self._budget is not None:
                 try:
                     self._budget.claim()
+                    self._budget.claim_operation(store_code, prepared)
                 except RequestBudgetError as error:
                     raise GatewayError(str(error)) from None
             if operation.is_write or (self._protected_non_get and operation.method != "GET"):
@@ -679,6 +720,11 @@ class WalmartGateway:
                 approval_ref=approval_ref,
                 actor=actor.as_event(),
             )
+            if prepared.wire is not None:
+                if result.verification_required != (prepared.is_write and result.http_ok):
+                    raise GatewayError("WALMART_GATEWAY_RESPONSE_INVALID")
+                assert self._budget is not None
+                self._budget.observe_operation(store_code, prepared, result)
         except GatewayNotDispatched as error:
             # Only the bridge's typed local pre-dispatch refusal carries this
             # guarantee. An identical string from an invoked endpoint does not.
@@ -782,7 +828,7 @@ class WalmartGateway:
                 # A batch or asynchronous endpoint may have acted even on an
                 # error response. Require authoritative read-back in this mode.
                 outcome = "unknown"
-            verification_required = (
+            verification_required = result.verification_required or (
                 operation is not None
                 and operation.is_write
                 and result.ok
@@ -842,8 +888,9 @@ class WalmartGateway:
         )
         if ledger_failure is not None:
             raise GatewayError(ledger_failure)
-        if verification_required:
-            # An acknowledgement is not authoritative business success.
+        if verification_required and not result.verification_required:
+            # Preserve existing legacy error behavior. New typed public receipts
+            # expose HTTP acceptance (ok=False) for the trusted reconciler.
             raise GatewayError("WALMART_WRITE_VERIFICATION_REQUIRED")
         return result
 
@@ -871,7 +918,7 @@ class WalmartGateway:
                 operation_key=contract.operation,
                 approval_ref=None,
             )
-            if operation.is_write:
+            if operation.is_write or (operation.wire is not None and operation.method != "GET"):
                 raise GatewayError("WALMART_PAGE_WRITE_FORBIDDEN")
         except GatewayError as error:
             self._record(
@@ -894,7 +941,9 @@ class WalmartGateway:
                 progress: Callable[[int, int], None] | None = None,
             ) -> tuple[dict[str, Any], ...]:
                 return collect_read_pages(
-                    _ActorBoundClient(self._client, actor, self._budget),  # type: ignore[arg-type]
+                    _ActorBoundClient(  # type: ignore[arg-type]
+                        self._client, actor, self._budget, self._protected_non_get
+                    ),
                     store_code=store_code,
                     contract=contract,
                     params=params,

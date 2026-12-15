@@ -8,6 +8,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.integrations.walmart import provider_rate
+from app.integrations.walmart.client import WalmartResult
+from app.integrations.walmart.contracts import PreparedRequest
+
 ENV_LIMIT = "SZZSBJ_WALMART_REQUEST_BUDGET_LIMIT"
 ENV_WINDOW = "SZZSBJ_WALMART_REQUEST_BUDGET_WINDOW_MS"
 ENV_REDIS = "SZZSBJ_WALMART_REQUEST_BUDGET_REDIS_URL"
@@ -104,6 +108,32 @@ class SharedRequestBudget:
         if type(result) is int and result == 0:
             raise RequestBudgetError("WALMART_BUDGET_EXHAUSTED")
         raise RequestBudgetError("WALMART_BUDGET_UNAVAILABLE")
+
+
+    def claim_operation(self, store: str, request: PreparedRequest) -> None:
+        if request.wire is None:
+            return
+        try:
+            result = provider_rate.claim(self._redis, store, request)
+        except Exception:
+            raise RequestBudgetError("WALMART_RATE_UNAVAILABLE") from None
+        if type(result) is int and result == 1:
+            return
+        if type(result) is int and result == 0:
+            raise RequestBudgetError("WALMART_RATE_EXHAUSTED")
+        raise RequestBudgetError("WALMART_RATE_UNAVAILABLE")
+
+    def observe_operation(
+        self, store: str, request: PreparedRequest, result: WalmartResult
+    ) -> None:
+        if request.wire is None:
+            return
+        try:
+            observed = provider_rate.observe(self._redis, store, request, result)
+            if type(observed) is not int or observed != 1:
+                raise ValueError
+        except Exception:
+            raise RequestBudgetError("WALMART_RATE_UNAVAILABLE") from None
 
 
 def budget_from_env(env: Mapping[str, str]) -> SharedRequestBudget | None:

@@ -31,6 +31,8 @@ from app.integrations.walmart.contracts import (
     sha256_hex,
 )
 
+from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
+
 APPROVAL_DIR_ENV = "SZZSBJ_WALMART_OWNER_APPROVAL_DIR"
 _MAX = 3 * 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -128,6 +130,15 @@ def read_private_json(directory: int, name: str, *, limit: int = _MAX) -> Any:
         return json.loads(raw, object_pairs_hook=unique)
 
 
+def _event_limit(event: Mapping[str, Any]) -> int:
+    contract = event.get("contract")
+    return (
+        INLINE_EVENT_MAX
+        if isinstance(contract, dict) and isinstance(contract.get("wire"), dict)
+        else _MAX
+    )
+
+
 class FileOwnerApproval:
     """Main-side handoff. Receipt is NOT authority: SCF consumes owner state separately.
 
@@ -153,7 +164,7 @@ class FileOwnerApproval:
             set(event) != _EVENT_FIELDS
             or event.get("method") == "GET"
             or type(expiry) is not int
-            or len(data) > _MAX
+            or len(data) > _event_limit(event)
             or expiry <= time.time() + 5
         ):
             raise OwnerApprovalError("WALMART_CLOUD_APPROVAL_DENIED")
@@ -245,7 +256,7 @@ def approve_reviewed_event(
             or event["method"] == "GET"
             or not event["approval_ref"]
             or not _DIGEST.fullmatch(reviewed_digest)
-            or len(canonical_json(event)) > _MAX
+            or len(canonical_json(event)) > _event_limit(event)
             or sha256_hex(event) != reviewed_digest
         ):
             raise ValueError
