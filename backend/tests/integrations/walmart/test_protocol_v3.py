@@ -1308,3 +1308,165 @@ def test_protected_new_write_pins_and_allows_only_reviewed_approved_event(
     assert result["data"] == {"accepted": True, "verification_required": True}
     assert len(calls) == len(transport.calls) == 1
     assert transport.calls[0][1].method == "PATCH"
+
+
+@pytest.fixture
+def shared_policy_runtime(monkeypatch):
+    """All traffic is synthetic: no cloud, database, provider, or secret access."""
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "read")
+    for name in (
+        "SZZSBJ_WALMART_APPROVED_READ_KEYS",
+        "SZZSBJ_WALMART_APPROVED_WRITE_KEYS",
+        "SZZSBJ_WALMART_CONTRACT_FILE",
+        "SZZSBJ_WALMART_CONTRACT_SHA256",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    transport = FakeTransport()
+    allowed: set[str] = set()
+    approvals: set[str] = set()
+
+    class Gate:
+        def admit(self, request_id, *, key_id, approval_digest=None, contract_scope=None):
+            if contract_scope not in allowed:
+                raise ContractError("WALMART_CLOUD_CONTRACT_DENIED")
+            if approval_digest is not None:
+                if approval_digest not in approvals:
+                    raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
+                approvals.remove(approval_digest)
+
+    monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
+    monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
+    monkeypatch.setattr(scf_runtime, "_transport_from_env", lambda **kw: transport)
+    return transport, allowed, approvals
+
+
+def test_shared_v3_new_get_requires_only_independent_policy_update(
+    monkeypatch, shared_policy_runtime
+):
+    transport, allowed, _ = shared_policy_runtime
+    op = Operation(
+        key="synthetic_new_get",
+        method="GET",
+        path="/v3/reports/synthetic-new",
+        fields=(Field("limit", "query", kind="integer", maximum=50),),
+        enabled=True,
+        family="reports",
+        permission="action:walmart:reports:read",
+    )
+    registry = ContractRegistry((op,))
+    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    verifier = _verifier(signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+
+    def event(index):
+        return _event(
+            signer, op.key, params={"limit": index}, registry=registry, request_id=f"{index:032x}"
+        )
+
+    first = event(1)
+    scope = scf_runtime.shared_contract_scope(STORE, first["contract"])
+    assert scf_runtime.main_handler(first, None)["status"] == "WALMART_CLOUD_CONTRACT_DENIED"
+    assert not transport.calls
+    # Adding this owner-approved contract needs no SCF environment or code change.
+    allowed.add(scope)
+    assert scf_runtime.main_handler(event(2), None)["success"] is True
+    assert transport.calls[0][1].query == {"limit": 2}
+    # Same request may not be replayed across instances.
+    assert scf_runtime.main_handler(event(2), None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+    allowed.remove(scope)
+    assert scf_runtime.main_handler(event(3), None)["status"] == "WALMART_CLOUD_CONTRACT_DENIED"
+    assert len(transport.calls) == 1
+    contract = dict(first["contract"])
+    contract["registry_version"] = "unrelated-registry-change"
+    assert scf_runtime.shared_contract_scope(STORE, contract) == scope
+    contract["permission"] = "action:walmart:other:read"
+    assert scf_runtime.shared_contract_scope(STORE, contract) != scope
+    assert scf_runtime.shared_contract_scope("HK2613", first["contract"]) != scope
+
+
+def test_shared_v3_requires_exact_non_get_approval(
+    signer, verifier, monkeypatch, shared_policy_runtime
+):
+    transport, allowed, approvals = shared_policy_runtime
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+
+    def event(index):
+        return _event(
+            signer,
+            "report_request_create",
+            params={"reportType": "ITEM", "reportVersion": "v1"},
+            body={},
+            approval_ref="synthetic-review",
+            request_id=f"{index:032x}",
+        )
+
+    first = event(1)
+    allowed.add(scf_runtime.shared_contract_scope(STORE, first["contract"]))
+    assert scf_runtime.main_handler(first, None)["status"] == "WALMART_CLOUD_APPROVAL_DENIED"
+    assert not transport.calls
+    second = event(2)
+    approvals.add(sha256_hex(second))
+    assert scf_runtime.main_handler(second, None)["success"] is True
+    assert not approvals
+    assert scf_runtime.main_handler(event(3), None)["status"] == "WALMART_CLOUD_APPROVAL_DENIED"
+    assert len(transport.calls) == 1
+
+
+def test_shared_v3_unknown_non_get_still_rejected(monkeypatch, shared_policy_runtime):
+    transport, allowed, approvals = shared_policy_runtime
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    op = Operation(
+        key="synthetic_new_post",
+        method="POST",
+        path="/v3/reports/synthetic-post",
+        fields=(),
+        has_body=True,
+        request_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        enabled=True,
+        family="reports",
+        permission="action:walmart:reports:write",
+    )
+    registry = ContractRegistry((op,))
+    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    verifier = _verifier(signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    event = _event(signer, op.key, body={}, approval_ref="synthetic-review", registry=registry)
+    allowed.add(scf_runtime.shared_contract_scope(STORE, event["contract"]))
+    approvals.add(sha256_hex(event))
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CONTRACT_MISMATCH"
+    assert not transport.calls
+    assert approvals  # The cloud did not consume approval for an unknown contract.
+
+
+def test_shared_v3_disallows_legacy_and_conflicting_environment(
+    signer, monkeypatch, shared_policy_runtime
+):
+    transport, _, _ = shared_policy_runtime
+    for version in (1, 2, 4):
+        assert scf_runtime.main_handler({"version": version}, None)["status"] == (
+            "WALMART_CLOUD_POLICY_REQUIRED"
+        )
+    event = _event(signer, "wfs_inventory", params={"limit": 1})
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "wfs_inventory")
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CLOUD_POLICY_CONFIG_INVALID"
+    monkeypatch.delenv("SZZSBJ_WALMART_APPROVED_READ_KEYS")
+    monkeypatch.setenv(MODE_ENV, "legacy")
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CLOUD_POLICY_CONFIG_INVALID"
+    assert not transport.calls
+
+
+def test_shared_v3_requires_cross_instance_replay(signer, monkeypatch, shared_policy_runtime):
+    transport, _, _ = shared_policy_runtime
+    verifier = _verifier(signer, replay=MemoryReplayStore())
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    event = _event(signer, "wfs_inventory", params={"limit": 1})
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_SHARED_REPLAY_REQUIRED"
+    assert not transport.calls

@@ -36,6 +36,9 @@ for i = 1, #KEYS do
     if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
 end
 if redis.call('HGET', KEYS[1], 'key:' .. ARGV[2]) ~= '1' then return 3 end
+local contract_scope = ARGV[4] or ''
+if contract_scope ~= '' and redis.call('HGET', KEYS[1], contract_scope) ~= '1'
+   then return 5 end
 local last = tonumber(redis.call('GET', KEYS[2]))
 if not last or last < 0 or last % 1 ~= 0 then return -1 end
 local t = redis.call('TIME')
@@ -58,7 +61,8 @@ end
 if not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
 if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
                   'event', kind, 'request_sha256', ARGV[1],
-                  'key_id_sha256', ARGV[2], 'approval_sha256', approval) then return -1 end
+                  'key_id_sha256', ARGV[2], 'approval_sha256', approval,
+                  'contract_scope', contract_scope) then return -1 end
 return 1
 """
 
@@ -102,7 +106,14 @@ class CloudSafetyGate:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         return cls(client)
 
-    def admit(self, request_id: str, *, key_id: str, approval_digest: str | None = None) -> None:
+    def admit(
+        self,
+        request_id: str,
+        *,
+        key_id: str,
+        approval_digest: str | None = None,
+        contract_scope: str | None = None,
+    ) -> None:
         # Called only after signature verification and the existing operation policy.
         try:
             if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
@@ -111,15 +122,23 @@ class CloudSafetyGate:
                 raise ValueError
             digest = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
             key_digest = hashlib.sha256(key_id.encode("utf-8")).hexdigest()
-            if approval_digest is None:
-                result = self._redis.eval(_ADMIT, len(_KEYS), *_KEYS, digest, key_digest)
-            else:
+            if contract_scope is not None and (
+                not isinstance(contract_scope, str)
+                or not re.fullmatch(r"contract:(?:HK|CN)[0-9]{4}:[0-9a-f]{64}", contract_scope)
+            ):
+                raise ValueError
+            keys = _KEYS
+            args = [digest, key_digest]
+            if approval_digest is not None:
                 if not re.fullmatch(r"[0-9a-f]{64}", approval_digest):
                     raise ValueError
                 keys = (*_KEYS, _CONSUMED)
-                result = self._redis.eval(
-                    _ADMIT, len(keys), *keys, digest, key_digest, approval_digest
-                )
+                args.append(approval_digest)
+            if contract_scope is not None:
+                if approval_digest is None:
+                    args.append("")
+                args.append(contract_scope)
+            result = self._redis.eval(_ADMIT, len(keys), *keys, *args)
         except Exception:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         if type(result) is int:
@@ -133,4 +152,6 @@ class CloudSafetyGate:
                 raise ContractError("WALMART_CLOUD_KEY_DENIED")
             if result == 4:
                 raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
+            if result == 5:
+                raise ContractError("WALMART_CLOUD_CONTRACT_DENIED")
         raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE")

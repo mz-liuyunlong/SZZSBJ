@@ -114,3 +114,31 @@ def test_invalid_approval_digest_is_denied_without_redis(digest: str) -> None:
             "synthetic-request", key_id="synthetic-key", approval_digest=digest
         )
     assert not client.calls
+
+
+@pytest.mark.parametrize("scope", ["", "contract:HK2614:bad", "contract:other:" + "a" * 64])
+def test_shared_contract_scope_invalid(scope: str) -> None:
+    client = FakeControl(1)
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
+        CloudSafetyGate(client).admit("synthetic-request", key_id="test", contract_scope=scope)
+    assert not client.calls
+
+
+@pytest.mark.parametrize("approval", [None, "b" * 64])
+def test_shared_contract_admission_binds_scope_without_changing_approval(approval) -> None:
+    scope = "contract:HK2614:" + "a" * 64
+    client = FakeControl(1)
+    CloudSafetyGate(client).admit(
+        "synthetic-request", key_id="test", approval_digest=approval, contract_scope=scope
+    )
+    args = client.calls[0]
+    assert args[1] == (3 if approval is None else 4)
+    assert args[-2:] == (approval or "", scope)
+
+
+def test_shared_contract_denial_is_fail_closed() -> None:
+    client = FakeControl(5)
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTRACT_DENIED"):
+        CloudSafetyGate(client).admit(
+            "synthetic-request", key_id="test", contract_scope="contract:HK2614:" + "a" * 64
+        )

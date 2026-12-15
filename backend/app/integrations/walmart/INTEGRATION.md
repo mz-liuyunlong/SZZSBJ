@@ -678,3 +678,38 @@ compatibility is preserved by default-off configuration. The registry before/aft
 full local tests, real isolated Redis CI and packaged smoke are separate evidence; they do
 not prove actual Tencent permissions or production readiness. All historical deployment and
 legacy activation examples above are non-authoritative for this protected configuration.
+
+## V3 shared cloud contract policy — phase 1 candidate (2026-12-15)
+
+This opt-in candidate does not activate production or change network routes. Keep
+V3, existing SSM, VPC/NAT/EIP, signing, shared replay, quotas, kill switch and audit.
+The direct-read-only transport remains read-only according to its existing rules.
+
+The new `SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE` setting defaults to
+`packaged` (unchanged). `shared` is valid only with `protected-contracts`, V3,
+shared replay and existing independent cloud control. Conflicting legacy read/write
+allowlists and contract snapshot settings fail closed. No fallback to legacy or V4.
+Do not alter stable configuration until separate acceptance is completed.
+
+In `shared` mode the independent cloud owner authorizes a store-scoped digest of a
+reviewed contract in the existing control state. `shared_contract_scope` excludes only
+the aggregate registry version; changing method, path, fields, schema, permission or
+source changes the digest. Normal parameter values and unrelated API additions do not.
+Admission checks that scope atomically with signer allowlist, kill switch, quota, exact
+non-GET approval consumption and audit. The runtime must not mutate control state.
+Missing, revoked or inaccessible policy denies transport. No business caller can grant
+its own policy. This change does not grant provider access or alter account scopes.
+
+New authorized GET contracts can be registered in the project and centrally approved
+without editing each function's environment or uploading a new function package.
+Existing non-GET still must match packaged contracts and carry exact independent
+approval; new non-GET definitions remain blocked in phase 1. Do not substitute a raw
+proxy or weaken the non-GET gate. Phase 2 requires separate security review of the
+independent policy delivery/approval service and write semantics. This candidate does
+not yet automate publication of policy approvals or migrate business callers.
+
+Acceptance: mock end-to-end V3, cross-store, replay, revoked/changed contract and
+non-GET approvals; isolated Redis ACL, admission and audit tests; existing V1/V2/V3/V4
+and ZIP regression; full preflight/CI; separate cloud IAM/ACL and fixed-egress proof.
+Rollback by preserving previous artifact/alias and its matching configuration; do not
+change existing aliases or authorize provider calls as part of this code review.

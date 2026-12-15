@@ -144,6 +144,34 @@ def main() -> None:
                 assert str(exc) == "WALMART_CLOUD_APPROVAL_DENIED"
             else:
                 raise AssertionError("expired approval admitted")
+            # Central contract policy is owner-only, revocable, and scoped.
+            scope = "contract:HK2614:" + "d" * 64
+            other_scope = "contract:HK2613:" + "d" * 64
+            owner.set(LAST, 0)
+            for denied_scope in (scope, other_scope):
+                try:
+                    gate.admit("ci-unapproved-contract", key_id=KEY, contract_scope=denied_scope)
+                except ContractError as exc:
+                    assert str(exc) == "WALMART_CLOUD_CONTRACT_DENIED"
+                else:
+                    raise AssertionError("unapproved contract admitted")
+            try:
+                client.hset(CONTROL, scope, "1")
+            except redis.exceptions.NoPermissionError:
+                pass
+            else:
+                raise AssertionError("runtime can grant a contract")
+            owner.hset(CONTROL, scope, "1")
+            gate.admit("ci-approved-contract", key_id=KEY, contract_scope=scope)
+            assert owner.xrevrange(AUDIT, count=1)[0][1][b"contract_scope"] == scope.encode()
+            owner.hdel(CONTROL, scope)
+            owner.set(LAST, 0)
+            try:
+                gate.admit("ci-revoked-contract", key_id=KEY, contract_scope=scope)
+            except ContractError as exc:
+                assert str(exc) == "WALMART_CLOUD_CONTRACT_DENIED"
+            else:
+                raise AssertionError("revoked contract admitted")
             owner.delete(LAST)
             expect_denied(gate, "WALMART_CLOUD_CONTROL_UNAVAILABLE", "ci-missing")
             assert not owner.exists(LAST), "runtime recreated missing state"

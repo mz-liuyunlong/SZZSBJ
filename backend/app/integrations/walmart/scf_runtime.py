@@ -73,6 +73,7 @@ EGRESS_MODE_ENV = "SZZSBJ_WALMART_EGRESS_MODE"
 DIRECT_APPROVED_ENV = "SZZSBJ_WALMART_DIRECT_PUBLIC_APPROVED"
 GENERIC_POLICY_ENV = "SZZSBJ_WALMART_GENERIC_POLICY"
 GENERIC_READ_PATHS_ENV = "SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS"
+CONTRACT_POLICY_SOURCE_ENV = "SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE"
 # Tencent SCF exports the function's own name; the owner may pin it explicitly instead.
 FUNCTION_NAME_ENV = "SZZSBJ_WALMART_FUNCTION_NAME"
 _SCF_FUNCTION_NAME_ENV = "SCF_FUNCTIONNAME"
@@ -373,6 +374,48 @@ def _protected_contract_policy(
     return authorize
 
 
+def shared_contract_scope(store: str, contract: dict[str, Any]) -> str:
+    """Stable owner policy identity; unrelated registry changes cannot revoke a contract."""
+    if not _STORE_PATTERN.fullmatch(store) or not isinstance(contract, dict):
+        raise ContractError("WALMART_CLOUD_POLICY_CONFIG_INVALID")
+    # Bind the entire contract (including permission, schema and source); only the
+    # aggregate registry version is excluded because unrelated operations change it.
+    digest = sha256_hex({key: value for key, value in contract.items() if key != "registry_version"})
+    return f"contract:{store}:{digest}"
+
+
+def _shared_contract_policy(
+    *, store: str, gate: CloudSafetyGate
+) -> Callable[[dict[str, Any], PreparedRequest], None]:
+    """Independent policy for a verified V3 event; no caller-created approval.
+
+    The existing executor still pins all non-GET contracts to packaged code,
+    enforces risk ceilings and revalidates request parameters. This phase changes
+    authorization storage only; it never enables arbitrary writes.
+    """
+
+    def authorize(event: dict[str, Any], request: PreparedRequest) -> None:
+        if event["store_code"] != store:
+            raise ContractError("WALMART_OWNER_POLICY_DENIED")
+        write = request.is_write
+        needs_approval = write or request.method != "GET"
+        approval = event.get("approval_ref")
+        if (
+            (request.method == "GET" and write)
+            or (not write and risk_for(request.method, request.key) != "read")
+            or (needs_approval and (not isinstance(approval, str) or not approval))
+        ):
+            raise ContractError("WALMART_OWNER_POLICY_DENIED")
+        gate.admit(
+            event["auth"]["request_id"],
+            key_id=event["auth"]["kid"],
+            approval_digest=sha256_hex(event) if needs_approval else None,
+            contract_scope=shared_contract_scope(store, event["contract"]),
+        )
+
+    return authorize
+
+
 def main_handler(event: object, context: object) -> dict[str, Any]:
     """Tencent SCF handler; no raw error details, bodies, keys or tokens."""
     mode = security_mode(os.environ)
@@ -395,6 +438,23 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
     restricted = policy_mode == "restricted-read"
     protected = mode == "protected-read"
     protected_contracts = mode == "protected-contracts"
+    contract_source = os.environ.get(CONTRACT_POLICY_SOURCE_ENV, "packaged").strip()
+    if contract_source not in ("packaged", "shared"):
+        return {"success": False, "status": "WALMART_CLOUD_POLICY_CONFIG_INVALID"}
+    shared_contracts = contract_source == "shared"
+    if shared_contracts and (
+        not protected_contracts
+        or any(
+            os.environ.get(name, "").strip()
+            for name in (
+                "SZZSBJ_WALMART_APPROVED_READ_KEYS",
+                "SZZSBJ_WALMART_APPROVED_WRITE_KEYS",
+                "SZZSBJ_WALMART_CONTRACT_FILE",
+                "SZZSBJ_WALMART_CONTRACT_SHA256",
+            )
+        )
+    ):
+        return {"success": False, "status": "WALMART_CLOUD_POLICY_CONFIG_INVALID"}
     if protected_contracts and (not signed or restricted):
         return {"success": False, "status": "WALMART_CLOUD_POLICY_REQUIRED"}
     if protected and not restricted:
@@ -458,7 +518,11 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
                 return {"success": False, "status": "WALMART_SHARED_REPLAY_REQUIRED"}
             if os.environ.get("SZZSBJ_WALMART_CONTRACT_FILE"):
                 return {"success": False, "status": "WALMART_CLOUD_POLICY_REQUIRED"}
-            registry = _load_registry(approved, approved_write, protected_only=True)
+            registry = (
+                ContractRegistry(())
+                if shared_contracts
+                else _load_registry(approved, approved_write, protected_only=True)
+            )
         else:
             registry = ContractRegistry(()) if signed else _load_registry(approved, approved_write)
         secrets = TencentSsmResolver(
@@ -476,9 +540,13 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             policy = ReadOnlyStorePolicy(store, approved)
         authorize_signed = None
         if protected_contracts:
-            authorize_signed = _protected_contract_policy(
-                registry=registry, policy=policy, gate=CloudSafetyGate.from_env(os.environ)
-            )
+            gate = CloudSafetyGate.from_env(os.environ)
+            if shared_contracts:
+                authorize_signed = _shared_contract_policy(store=store, gate=gate)
+            else:
+                authorize_signed = _protected_contract_policy(
+                    registry=registry, policy=policy, gate=gate
+                )
         executor = WalmartCloudExecutor(
             registry=registry,
             store_allowlist=frozenset({store}),
