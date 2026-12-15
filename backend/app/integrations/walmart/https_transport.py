@@ -15,7 +15,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -27,6 +27,7 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_PDF_RESPONSE_BYTES = 4 * 1024 * 1024  # base64 stays under the 5.5MB result cap
 MAX_ERROR_RESPONSE_BYTES = 64 * 1024
 MAX_TOKEN_RESPONSE_BYTES = 16 * 1024
+MAX_ZIP_RESPONSE_BYTES = 3 * 1024 * 1024 + 512 * 1024
 _PRIVATE_NETS = tuple(
     ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
@@ -81,6 +82,7 @@ class WalmartHttpsTransport:
         secret_resolver: SecretResolver,
         timeout: float = 12.0,
         pass_provider_errors: bool = False,
+        protected_contracts: bool = False,
     ) -> None:
         self._proxies = {store: _private_proxy(url) for store, url in proxy_by_store.items()}
         self._secrets = secret_resolver
@@ -88,6 +90,7 @@ class WalmartHttpsTransport:
         # Write runtime: a Walmart 4xx/5xx is returned (status, sanitized JSON body) instead of
         # being collapsed into WALMART_HTTP_ERROR, so the business side can show the reason.
         self._pass_provider_errors = pass_provider_errors
+        self._protected_contracts = protected_contracts
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]:
@@ -98,8 +101,17 @@ class WalmartHttpsTransport:
             raise TransportRejected("WALMART_OPERATION_INVALID")
         if request.method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
             raise TransportRejected("WALMART_OPERATION_INVALID")
-        if getattr(request, "response_kind", "json") == "zip":
-            # Report ZIP download is implemented by the direct read-only transport only.
+        wants_zip = request.response_kind == "zip"
+        report_id = request.query.get("requestId") if wants_zip else None
+        if wants_zip and not (
+            self._protected_contracts
+            and request.method == "GET"
+            and not request.is_write
+            and request.key == "report_download"
+            and request.path == "/v3/reports/downloadReport"
+            and isinstance(report_id, str)
+            and 1 <= len(report_id) <= 256
+        ):
             raise TransportRejected("WALMART_OPERATION_INVALID")
         try:
             credentials = self._secrets.get_store_credentials(store_code)
@@ -151,6 +163,14 @@ class WalmartHttpsTransport:
                         if _has_sensitive_keys(error_body):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         return response.status_code, error_body
+                    if (
+                        self._protected_contracts
+                        and response.status_code == 204
+                        and request.response_kind == "json"
+                    ):
+                        if _bounded_bytes(response, MAX_RESPONSE_BYTES):
+                            raise TransportRejected("WALMART_RESPONSE_INVALID")
+                        return 204, None
                     if wants_pdf:
                         pdf = _bounded_bytes(response, MAX_PDF_RESPONSE_BYTES)
                         if not pdf.startswith(b"%PDF"):
@@ -160,6 +180,11 @@ class WalmartHttpsTransport:
                             "data_base64": base64.b64encode(pdf).decode("ascii"),
                         }
                     result = _bounded_json(response, MAX_RESPONSE_BYTES)
+                    status = response.status_code
+                if wants_zip:
+                    return _fetch_protected_report_zip(
+                        client, status, result, expected_request_id=report_id
+                    )
                 if not isinstance(result, (dict, list)):
                     raise TransportRejected("WALMART_RESPONSE_INVALID")
                 if _has_sensitive_keys(result):
@@ -212,3 +237,47 @@ def _has_sensitive_keys(value: Any, depth: int = 0) -> bool:
     elif isinstance(value, list):
         return len(value) > 10000 or any(_has_sensitive_keys(item, depth + 1) for item in value)
     return False
+
+
+def _fetch_protected_report_zip(
+    client: httpx.Client, status: int, data: Any, *, expected_request_id: str | None = None
+) -> tuple[int, Any]:
+    """A provider-issued same-origin HTTPS URL; never forward the access token."""
+    url = data.get("downloadURL") if isinstance(data, dict) else None
+    if not isinstance(url, str) or not url or len(url) > 8192:
+        raise TransportRejected("WALMART_REPORT_DOWNLOAD_URL_MISSING")
+    try:
+        parts = urlsplit(url)
+        decoded = unquote(parts.path)
+        if (
+            parts.scheme != "https"
+            or parts.netloc
+            not in ("marketplace.walmartapis.com", "marketplace.walmartapis.com:443")
+            or parts.fragment
+            or not decoded.startswith("/v3/")
+            or ".." in decoded
+            or "//" in decoded
+            or "\\" in decoded
+            or any(ord(c) < 32 or ord(c) == 127 for c in url + decoded)
+        ):
+            raise ValueError
+    except ValueError:
+        raise TransportRejected("WALMART_REPORT_DOWNLOAD_HOST_DENIED") from None
+    returned_id = data.get("requestId")
+    if expected_request_id is not None and returned_id not in (None, expected_request_id):
+        raise TransportRejected("WALMART_REPORT_REQUEST_MISMATCH")
+    if _has_sensitive_keys(data):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    with client.stream(
+        "GET", url, headers={"Accept": "*/*", "WM_QOS.CORRELATION_ID": str(uuid4())}
+    ) as download:
+        if download.status_code != 200:
+            raise TransportRejected("WALMART_REPORT_DOWNLOAD_FAILED")
+        payload = _bounded_bytes(download, MAX_ZIP_RESPONSE_BYTES)
+    if not payload.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    return status, {
+        "content_type": "application/zip",
+        "request_id": expected_request_id,
+        "data_base64": base64.b64encode(payload).decode("ascii"),
+    }

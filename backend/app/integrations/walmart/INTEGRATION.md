@@ -1,5 +1,98 @@
 # SZZSBJ Walmart SCF 只读调用接入（密钥隔离）
 
+## Current protected-contract integration standard (PR #404, candidate)
+
+This section supersedes conflicting historical instructions below. It is a development
+contract, not approval to activate any new production path. The existing routes and
+legacy configuration remain unchanged. Use only platform-authorized account scopes,
+operations and rate limits. No raw generic proxy is approved for protected writes.
+
+### Entry point and reviewed operations
+
+Use `build_production_gateway(session_factory)` from
+`app.modules.walmart_scf.persistence` and `WalmartGateway.call` for registered
+operations. Legacy defaults remain unchanged. Protected contracts require separate
+cloud-owner activation and positive operation allowlists. In protected mode, all
+non-GET calls require a durable business key and independent exact-event approval.
+The production gateway now supports an opt-in manual owner handoff described below;
+no approval-service resource or credentials are provisioned by this code.
+
+| Capability | Public contract | Release condition |
+| --- | --- | --- |
+| GET | reviewed operation + actor/store scope | cloud-owned positive allowlist |
+| POST/PUT/PATCH/DELETE | reviewed built-in operation | exact independent approval, persistent ledger, audit, and explicit risk policy |
+| Read-semantic POST | reviewed exception only | exact independent approval and ledger; no blind retry |
+| JSON | bounded structured response; 204 has no data | reviewed method/path |
+| PDF | bounded PDF response | reviewed response kind |
+| ZIP | reviewed report download; same HTTPS origin; no token forwarded | protected transport + cloud authorization; no redirect or new route |
+
+Run the offline inventory from `backend`: `uv run python -c 'import json; from app.integrations.walmart.unified_api import public_contract_coverage; print(json.dumps(public_contract_coverage(), indent=2))'`.
+Historical operations without reviewed contracts remain blocked; method support is not
+an assertion that every official endpoint or every account permission is implemented.
+For each missing operation: verify current official method, path, parameter/body schema,
+response kind, write semantics, permission, retry/finality rules and quotas; add a reviewed
+built-in contract and tests on both sides; obtain cloud-owner approval. Merging code alone
+does not enable it. Do not use a generic URL or caller-provided host to fill gaps.
+
+### Read failure and complete delivery
+
+`gw.pages(..., retry_attempts=3)` opts into at most three attempts per eligible GET page (single-use inventory cursors are excluded),
+with 2/4 second delays for explicit transient gateway/network failure or HTTP
+500/502/503/504. Every attempt uses the existing authorization and quota controls.
+HTTP 429, policy/signature/permission refusals, invalid payload and unknown errors
+are not blindly retried. Use the provider cooldown and task scheduler for later runs.
+`PageContract.identity_path` optionally detects duplicates using a contract-defined
+unique item key; use `strict_snapshot=True` to require declared totals to remain stable across pages. Never commit a
+partial scan as complete. The in-memory scan resumes the current failed page;
+a process restart reruns the full scan. Durable cursor resumption is permitted only
+when the provider supplies a verified stable cursor/snapshot and the owning business
+persists rows and checkpoint atomically. An offset alone is not a stable snapshot.
+Even equal totals cannot prove snapshot consistency for a changing collection.
+
+### Non-GET recovery
+
+Use one stable business idempotency key per intended operation, the same payload
+and store, and a new independently approved signed envelope for any authorized retry.
+In the opt-in owner approval path, non-GET read-semantic operations also require
+an approval reference and ledger entry; non-2xx results remain unknown until
+reconciled. A 2xx/202 response confirms acceptance, not necessarily final business
+completion. Follow feed/report/status polling rules for asynchronous operations.
+Never generate a fresh business key to bypass an unknown result or retry a timeout
+blindly. The owner must first verify the authoritative final provider outcome.
+
+`DbWriteLedger.pending_attempt(key)` reads immutable attempt identity; a trusted
+reconciliation worker can use `resolve_checked(attempt, outcome="ok"|"failed", evidence_ref=...)`
+after authoritative read-back and proof that no delayed execution is possible. A
+stale or changed attempt is rejected under the existing database row lock. The
+helper never sends a write. An `attempting` entry is not automatically resolved:
+quiesce/review the original worker and remote execution before any manual resolution.
+A missing record in an eventually consistent API is not proof of non-execution.
+`evidence_ref` identifies the independently retained evidence; a string alone is not proof.
+
+### Error handling and ownership
+
+| Result | Required handling |
+| --- | --- |
+| Permission/signature/cloud approval denied | stop; review authorization; no automatic retry |
+| `WALMART_PAGE_RATE_LIMITED` | respect provider cooldown and reschedule |
+| `WALMART_PAGE_TOTAL_CHANGED`, `WALMART_PAGE_DUPLICATE_IDENTITY` | discard incomplete scan; revalidate snapshot |
+| `WALMART_PAGE_REQUEST_FAILED` | retry only per read policy, otherwise rerun complete scan |
+| `WALMART_WRITE_PENDING_REVIEW` | authoritative read-back, no resubmission |
+| `WALMART_RECONCILE_ATTEMPT_CHANGED` | reload evidence and attempt; no state mutation |
+| `WALMART_WRITE_ALREADY_DONE` | reuse existing accepted result; no duplicate write |
+
+The common layer owns transport, contracts, permission, audit, rate-limit admission,
+read retries, write ledger and safe reconciliation primitives. Business owners own
+operation-specific authorization, business key, data persistence, finality/read-back
+rules, scheduling, actual activation and verification. Cloud owner controls approvals,
+IAM/ACL, replay, revocation, audit retention and emergency stop. Real account/endpoint
+coverage, large-file handling beyond synchronous size limits and cloud acceptance are
+separate release gates. No live endpoint or production system is exercised by offline tests.
+
+---
+
+## Historical integration notes (not current activation instructions)
+
 > 状态：代码审查用；**不代表已经部署**。本 PR 不修改腾讯云函数、SSM、生产数据库或 Walmart 凭据。
 
 ## 业务代码只调用一个入口
@@ -34,7 +127,7 @@ SZZSBJ Service / Celery
   -> WalmartReadAPI.call(store_code, operation, params)
   -> Tencent CVM instance role（无 Walmart 凭据）
   -> STS AssumeRole -> 账号 B 短期 Tencent 身份
-  -> Tencent SCF Invoke（仅指定店铺的受控函数）
+  -> Tencent SCF Invoke（应用指定目标；不代表 CAM 函数级授权）
   -> 账号 B SCF 验证绑定店铺 + API 契约 + 只读策略
   -> 账号 B SCF 读取本店 SSM -> 获取 Walmart Access Token
   -> SCF 发出 Walmart HTTPS GET -> 返回获授权业务数据
@@ -104,9 +197,9 @@ SZZSBJ Service / Celery
 
 1. 离线测试：`pytest -q tests/integrations/walmart/test_tenc_sts_identity.py tests/integrations/walmart/test_scf_read_factory.py`
 2. 运行 `ruff format --check .`、`ruff check .`、`pytest`、`python -c "import app.main"`，以 GitHub CI 为准。
-3. 在账号 A 和账号 B 核对最小权限：CVM 可 AssumeRole；受限角色仅 Invoke；主服务器无 SSM 读权限、无 SCF 修改权限。
+3. 核对实际生效的最小权限及继承策略。Invoke 为操作级授权（负责人转交腾讯云答复），不得视为函数级隔离；还须验证主服务器无 SSM 读权限、无 SCF 修改权限及无旧 Token Broker 越权能力。未通过不得启用候选通道。
 4. 验收拒绝跨店调用、未批准操作、服务端用户无权店铺；确认日志中无 Token 和认证头。
-5. **在单独生产变更审批后**核对云端代码并发布不可变版本、设定 `stable`，再跑九店测试。
+5. **先完成正式平台授权及隔离环境安全验收，再取得单独生产变更审批。** 本 PR 不启用任何新通道；历史 Health 成功不构成权限隔离或生产验收证据。
 6. 业务同步、分页、RAW/审计、DQ、幂等和 Celery 任务作为后续独立验收，不在本 PR 启用。
 
 ## WFS 写操作（2026-10-31 新增，默认关闭）
@@ -317,3 +410,271 @@ XML、任意文件上传、未经实现的响应类型。ClientContext 上限 64
   未合并、未部署前，不宣称真实云端验证通过。
 
 本次新增内部协议，不新增公网 API、页面、数据库、迁移、业务定时任务或真实写入。
+
+
+## 2026-12-14 授权执行网关安全增量（#404，未上线）
+
+候选云端安全门禁：显式选择 `SZZSBJ_WALMART_GENERIC_POLICY=restricted-read` 时，
+只接收签名 v4 的 GET JSON 请求、禁止请求体、限制精确路径及允许的 query key、
+拒绝其他协议及 read-write live mode，并要求共享 replay store。
+`SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS` 是云端所有者审核后的 JSON 对象
+（精确相对路径映射到允许的 query key 数组），不得由调用方动态修改。
+空/非法策略拒绝执行。不配置 policy 时仍为历史 legacy 行为，不能视为安全迁移完成。
+这只是防御性只读候选限制，不是业务字段级授权、写审批或完整生产网关。
+没有改变网络路径、默认开关、密钥角色、业务适配或报表传输。
+仅离线验收；真实店铺授权、CAM 权限负向测试、共享重放设施及发布均另行确认。
+
+### #404 公共接口交付边界（2026-12-14）
+
+本专项只负责公共授权执行层、安全、通用响应、标准部署及接入文档，并保留既有调用兼容性回归。
+WFS 财务、PMC、Listing、SEM、库存、订单及账单等具体业务迁移由各自业务负责人独立实施，
+不是本 PR 的交付任务。不得在本 PR 自动切换业务路由、启用任务或退役旧线路。
+公共能力与正式业务授权分别验收。生产环境的部署及测试由负责人执行，AI 提供流程与验收代码。
+
+### 公共层安全验收证据（仅离线与审核）
+
+| 验收项 | 必须保留的证据 | 不合格时 |
+|---|---|---|
+| 制品来源 | 最新 PR SHA、同 SHA 的 CI、ZIP SHA256、源码 manifest 核查结果 | 不批准发布 |
+| 主服务器最小权限 | 实际身份、角色信任链、继承策略和资源范围的脱敏审查；仅批准调用权限 | 不批准接入 |
+| 密钥保护 | 禁止主服务器读取 SSM、修改 SCF/角色或提权；独立测试资源的策略负向验证 | 拒绝接入 |
+| 执行角色 | 自有凭证授权范围的脱敏审核；禁止读取其他租户的凭证 | 拒绝接入 |
+| 凭证返回 | 离线 mock 响应、异常和日志检查；不提交或输出真实密钥 | 拒绝发布 |
+| 执行授权 | 未授权操作、无效签名、重放、跨租户和异常请求被拒绝的测试结果 | 拒绝发布 |
+| 平台合规 | 正式账户、应用、接口授权和适用网络接入政策的独立批准记录 | 不执行真实调用 |
+
+网络连通性不替代平台授权或安全验收。此清单不提供生产开通命令，也不允许通过切换网络身份规避账号审查。
+
+受限只读策略配置还会拒绝重复路径/查询键、空白或控制字符、认证凭证类查询键及超过 64 KiB 的配置。配置错误不得通过放宽授权策略解决；该限制仍不是完整字段级授权或正式业务接入许可。
+
+受限只读执行器的上游非 2xx 响应仅保留 HTTP 状态和固定 `provider_error.code=WALMART_PROVIDER_ERROR`，不返回任意上游诊断正文；已有敏感键拒绝仍生效。历史兼容模式不变。429 不应通过切换身份或线路重试；本变更不提供限流、重试或路由能力。
+
+### Aggregate request admission ceiling (candidate, disabled by default)
+
+The reviewed WalmartGateway can enforce a single shared request ceiling across all
+operations and stores. Each page consumes one admission; denied writes do not open
+a ledger entry. No automatic retry, fallback, alternate identity or route is added.
+This is a conservative fixed-window gateway admission limit, not a guarantee of
+provider API quota compliance; token exchanges and callers outside this gateway
+are not counted. A boundary burst is possible.
+
+Configuration is all-or-none: SZZSBJ_WALMART_REQUEST_BUDGET_LIMIT,
+SZZSBJ_WALMART_REQUEST_BUDGET_WINDOW_MS and SZZSBJ_WALMART_REQUEST_BUDGET_REDIS_URL.
+Absent configuration preserves existing behavior; partial or invalid configuration
+fails closed. The offline audit script checks syntax only, without connecting to
+Redis or printing credentials. The shared record must be provisioned and reviewed
+by an authorized administrator; the gateway never creates or resets missing state.
+A missing, expired, inconsistent or unavailable record denies admission. All
+workers must share the same approved state; failover, restore and concurrency
+behavior require separate verification before activation.
+
+Stable failures: WALMART_BUDGET_CONFIG_INVALID, WALMART_BUDGET_EXHAUSTED,
+WALMART_BUDGET_UNAVAILABLE. Callers must stop on denial, not retry through another
+identity or transport. Pagination returns no partial result. Existing write
+approval, ledger, audit and authorization requirements remain unchanged.
+
+The candidate is not approved for production activation. Before release, verify
+platform policy and approved aggregate quota, actual permissions, shared Redis
+durability and atomicity, current main compatibility and complete tests. No
+production configuration changes or business migration are included.
+
+### Independent cloud admission guard (defensive candidate, not activated)
+
+The candidate protected-read mode adds an independently administered cloud-side
+stop decision, one shared conservative admission interval, and an admission audit
+record before the transport. It accepts only the existing restricted-read policy;
+all writes and legacy protocols are denied. It grants no new operation or network
+route. No valid caller signature can bypass that read policy. A halted mode denies
+all protocols. Legacy compatibility is not protected mode.
+
+The control state and its TLS Redis access must be administered independently of
+the main host. Missing, expired, invalid or unavailable state and audit failures
+deny admission. The fixed global state must not be reset by requests, split by
+identity, or writable from the main host. Audit records describe admissions, not
+provider success, rejected requests, or a complete tamper-proof audit trail.
+An interval limits admissions, not simultaneous in-flight calls or every provider
+HTTP request. Stop decisions do not cancel a call already admitted.
+
+Before activation, verify independent administration, shared-state atomicity,
+durability and restore behavior, audit retention and permissions, credential
+revocation, the absence of accessible legacy executors and token-return paths,
+and the provider's approved access scope. Token Broker changes are deferred;
+its actual absence or isolation remains a release blocker. The independent
+write-approval workflow is not implemented; protected mode therefore denies
+all writes. No production change or live provider test is authorized by this
+candidate.
+
+
+The protected-read gate requires cloud-owner-maintained positive authorization
+for the already verified signing key ID. Missing or revoked IDs deny each new
+admission independently of the main host's signature. The control decision,
+admission interval and append are evaluated in one Redis script. The audit
+includes a digest of the key ID, not key material. Never reuse a revoked ID.
+Remove retired public keys from verification configuration and confirm every
+reachable version honors revocation. This does not revoke Tencent temporary
+credentials, issued Walmart tokens or already admitted calls.
+
+A dedicated isolated Redis 7 CI service exercises the packaged admission script
+with 64 competing requests, policy modification denial, live key revocation,
+stop decisions, and missing state/audit denial. This is not a production TLS,
+IAM, disaster recovery or tamper-proof audit acceptance.
+
+
+### Independent exact approval for existing signed contracts (candidate only)
+
+The optional protected-contracts security mode narrows the existing v3 signed
+contract executor. It rejects v1/v2/v4, requires shared replay, built-in pinned
+contract shape, cloud-owned explicit operation allowlists and the existing live
+mode and risk ceiling. No new operation, route, or access is granted. The
+protected-read mode remains read-only. Generic writes are not accepted in the
+protected modes.
+
+A mutating request additionally needs an independent, exact signed-event
+approval with a short expiry, bound to all event fields and consumed once in
+the shared cloud state before transport. An approval reference supplied by the
+main host is not sufficient. A changed body, store, request ID, signature or
+expiry is a different approval. The owner must review the actual request outside
+the main host. The cloud runtime cannot grant approvals or reset their consumed
+state. A failed or ambiguous provider result does not restore the approval.
+
+The consumed-approval state must be provisioned independently, durable and
+non-expiring; an outage or missing state denies the write. The owner must
+validate restore, retention, operator separation and least-privilege ACLs before
+activation. Existing legacy runtime configurations are not hardened simply by
+merging code, and must not remain reachable as bypasses. These candidate
+protections are not authorization for production execution or new provider access.
+
+
+## Public foundation phase 2 (candidate; not activated)
+
+- Official read contract `inventory_by_sku_nodes` and `inventories_list` limit 1..50.
+- New protected-only, explicitly allowlisted contracts: `inventory_update_single`,
+  `price_update_single`, `item_retire`, `webhook_subscription_status_update`.
+  The latter accepts status only: no URL, headers or authentication changes.
+  Its raw response is not returned because it may contain subscription authentication
+  settings. All new write errors return HTTP status and a fixed code, not diagnostics.
+  Price accepts the documented REDUCED/CLEARANCE USD subset only; inventory accepts
+  quantity only and requires matching query/body SKU. No broad feed or promotion API.
+  These require distinct business permission, durable write ledger, and independent
+  exact signed-event approval; v1/v2 and legacy signed executors must reject them.
+  No new role grants, real platform calls, or enabled operations are included.
+- A 2xx acknowledges the upstream request, not necessarily the final published state.
+  Before replaying a failed write, check the current state and newer business intents.
+  Retirement may take time; do not assume an unchanged listing means no request arrived.
+- Walmart documents ordered single-use cursors for `/v3/inventories`; a timed-out or
+  failed page aborts the scan. Never retry an old cursor or run a parallel scan in the
+  same session. See https://developer.walmart.com/us-marketplace/reference/getmultinodeinventoryforallskuandallshipnodes .
+- `WalmartGateway.pages(..., journal=FileScanJournal(private_dir), run_id=job_id)`
+  optionally uses a dedicated existing owner-only (0700) directory on a local filesystem
+  with durable rename/fsync and flock. The trusted scheduler supplies the stable job ID;
+  never use user-selected paths or IDs. Only scope hash, attempt, counts and scan state
+  are persisted. Restart uses a NEW scan from page 1; prior rows and cursors are never
+  reused. `scan_complete` does NOT mean the downstream business transaction committed.
+  Scheduler must serialize sessions, respect cooldown and publish the full result
+  idempotently. This is safe restart, not cross-host or immutable-snapshot resume.
+  Do not deploy on storage whose flock/fsync semantics have not been verified.
+- Coverage reports exact method/path matches, candidate equivalents (manual verification
+  needed, not an approval), unmatched paths, and entries outside the public v3 contract
+  separately. Token exchange stays internal. No URL or operation is auto-enabled.
+
+
+## Final common foundation handover (candidate; overrides historical notes)
+
+### Independent owner approval (manual handoff implementation)
+
+- No new production grant or network route is created. The main gateway can use an
+  injected `OwnerApproval` or an explicitly configured private existing absolute
+  directory via `SZZSBJ_WALMART_OWNER_APPROVAL_DIR`, never both. Protocol 3 is required.
+  The directory must be owner-only 0700, non-symlink; requests and receipts are 0600.
+- The gateway signs the exact request, publishes a bounded temporary
+  `<sha256>.request.json`, and waits at most 90 seconds and until five seconds before
+  signature expiry. This is sensitive business data: use only a separately approved
+  secure transfer and review channel; never send to chat, ticket logs, or public storage.
+  The request is cleaned up on normal exit. A hard crash may leave files; the owner
+  must apply private retention and cleanup, never replay an expired envelope.
+- On an independently controlled owner host, review the full immutable event, including
+  store/function, operation, actor, exact parameters and body, business approval reference,
+  digest and expiry against the independently authorized business intent. Merely receiving
+  a request is NOT approval. `backend/scripts/approve_walmart_event.py` requires explicit
+  `--apply`, `--reviewed-digest`, `--store`, `--function`, `--operation`, and `--event`.
+  It verifies the signed envelope and pinned built-in contract using the owner's public-key
+  configuration and a separate memory replay store, then atomically grants ONLY that digest
+  in existing cloud control Redis. Its owner Redis identity must be independently managed;
+  never give it to the main host or runtime executor. It will not provision missing control
+  state, override a halted/revoked key or refresh an existing/consumed grant.
+- Transfer only the returned JSON receipt through the approved channel and atomically place
+  it as `<sha256>.receipt.json` in the gateway's private directory. The receipt itself
+  grants nothing: the cloud still verifies the signature, cloud allowlist and exact owner
+  state, consumes the grant once and enforces quota. A forged receipt cannot make a request
+  authorized. If the review cannot finish inside the signed TTL, stop; no automatic retry.
+- This is a functioning explicit review handoff, not an unattended approval service or
+  a deployed integration. Any future automated reviewer must enforce a genuinely independent
+  authorization policy. Do not approve arbitrary signed events from the main host. Actual
+  owner identity, transfer channel, Redis TLS/ACL, public keys, timing, durable consumed
+  state, CAM and legacy access need separate cloud acceptance before enabling this option.
+
+### Durable multi-worker recovery
+
+- Local `FileScanJournal` now excludes different job IDs in the same store/operation
+  session. Its guarantee is local only. For multiple hosts use `RedisScanJournal`
+  and the same dedicated, durable, TLS Redis state on every participating worker.
+  `SZZSBJ_WALMART_SCAN_REDIS_URL` opt-in makes it the gateway's default for `pages` and
+  requires a trusted stable `run_id`; the caller cannot override this configured journal.
+  No fallback when the Redis state is unavailable. Do not share the cloud-owner control
+  identity or reuse unrelated app queues. No existing production key is reset or created.
+- Owner pre-provisions the dedicated non-expiring hash identified by `SCAN_STATE_KEY`
+  with `version=1`. Each run binds the store, actor, operation contract, parameters,
+  pagination rules and bounds. The independent session lock binds store + operation,
+  not the caller-selected run ID. All acquisitions/progress/completion/recovery are atomic.
+  No rows, cursor, request body or token are stored. Lock remains after crash/uncertain
+  failure; no lease expiry/automatic takeover. If Redis is lost or rolled back, halt the
+  worker group; never recreate state to clear unknown operations.
+- A supervisor reads `interrupted_attempt` and may call `release_after_quiescence` with
+  the exact attempt token and independent evidence reference ONLY after checking every
+  old worker and provider request has stopped and required cooldown has elapsed. The CAS
+  refuses a stale attempt. The next run scans from page 1. This does not fence provider
+  requests or guarantee snapshot consistency, and it does not atomically commit downstream
+  business data. Business owners must publish idempotently and reconcile finality separately.
+  Immutable snapshot resume requires a provider-supported stable checkpoint and owner data
+  persistence; one-use inventory cursors must never be replayed. Direct legacy calls outside
+  the shared gateway are not serialized by the journal and must not overlap protected scans.
+
+### New API registration template (no extra business endpoints in this increment)
+
+1. Verify the current official documentation, schema, permission, media type, quotas,
+   finality and retry behavior; use the existing matching catalog family.
+2. Add an `Operation` with unique key, fixed method and path, strict fields and body schema,
+   response kind, explicit mutation semantics, and source. Existing `cloud_contracts.py`
+   now holds the single family registration map for main and cloud. Add a new family there
+   only if truly needed. Add new writes in the protected-only catalog and explicitly map
+   their business permission in `WRITE_PERMISSIONS`. Never add them to legacy families.
+   A read-semantic POST is an explicit, separately reviewed risk exception, not a generic
+   read approval. New packaged modules require the existing ZIP source manifest update.
+3. Add contract, default-deny, permission, cross-store, schema tamper, replay, and provider
+   response/recovery tests. Registry parity tests check main/cloud/legacy shapes and risks.
+   Do not add a generic URL, unrestricted body, alternate route, or automatic approval.
+4. Business code calls `gw.call(store, key, actor=verified_actor, params=..., body=...,
+   approval_ref=business_ticket, idempotency_key=stable_business_key)` for non-GET.
+   For read pagination use the reviewed `PageContract`, stable job ID, bounded limit and
+   the configured journal. Use a fresh business job only after explicit authorization and
+   never to evade a pending write or shared scan lock.
+5. Obtain independent cloud allowlist and platform permission; compile/test the packaged
+   artifact, verify effective IAM/ACL and test on approved isolated resources before enabling.
+
+### Error handling additions
+
+| Error | Action |
+| --- | --- |
+| WALMART_APPROVAL_CONFIG_INVALID / WALMART_CLOUD_APPROVAL_DENIED | stop; verify independent review/config; do not fabricate approval |
+| WALMART_SCAN_BUSY | do not start a parallel session; inspect owning run |
+| WALMART_SCAN_JOURNAL_UNAVAILABLE | halt/reschedule only after state and durability verified; no local fallback |
+| WALMART_SCAN_SCOPE_CHANGED / WALMART_SCAN_ATTEMPT_CHANGED | reject stale or changed task; recheck evidence |
+| WALMART_SCAN_JOURNAL_OVERRIDE_FORBIDDEN | use the configured shared journal |
+| WALMART_WRITE_PENDING_REVIEW | reconcile authoritative outcome; never blindly repeat |
+
+A protected write that raises a typed gateway/contract exception after the durable ledger
+opens remains unknown rather than being classified as a safe denial. Earlier business
+compatibility is preserved by default-off configuration. The registry before/after snapshots,
+full local tests, real isolated Redis CI and packaged smoke are separate evidence; they do
+not prove actual Tencent permissions or production readiness. All historical deployment and
+legacy activation examples above are non-authoritative for this protected configuration.
