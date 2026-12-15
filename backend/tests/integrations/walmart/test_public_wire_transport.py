@@ -199,9 +199,7 @@ def test_presigned_download_stays_same_origin_and_uses_no_bearer(monkeypatch):
             assert req.headers["accept"] == "application/json"
             return httpx.Response(
                 200,
-                json={
-                    "downloadURL": "https://marketplace.walmartapis.com/v3/files/abc?sig=fake"
-                },
+                json={"downloadURL": "https://marketplace.walmartapis.com/v3/files/abc?sig=fake"},
             )
         assert req.url.path == "/v3/files/abc"
         assert "wm_sec.access_token" not in req.headers

@@ -107,9 +107,7 @@ def test_identity_header_binding():
 
 def test_onboarding_channel_header_requires_store_scope():
     wire = profile(store_headers={"HK2614": {"wm_consumer.channel.type": "synthetic"}})
-    public_wire.validate_store_headers(
-        wire, {"WM_CONSUMER.CHANNEL.TYPE": "synthetic"}, "HK2614"
-    )
+    public_wire.validate_store_headers(wire, {"WM_CONSUMER.CHANNEL.TYPE": "synthetic"}, "HK2614")
     with pytest.raises(public_wire.WireRejected, match="WALMART_HEADER_STORE_MISMATCH"):
         public_wire.validate_store_headers(
             wire, {"WM_CONSUMER.CHANNEL.TYPE": "synthetic"}, "HK2615"

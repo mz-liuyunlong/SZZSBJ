@@ -100,12 +100,15 @@ def verify_provider_rates(client):
         assert provider_rate.claim(client, store, cooldown) == 0
         assert provider_rate.claim(client, other, cooldown) == 1
         # A delayed success response cannot clear an earlier 429 block.
-        assert provider_rate.observe(
-            client,
-            store,
-            cooldown,
-            SimpleNamespace(status_code=200, headers={"x-current-token-count": "4"}),
-        ) == 1
+        assert (
+            provider_rate.observe(
+                client,
+                store,
+                cooldown,
+                SimpleNamespace(status_code=200, headers={"x-current-token-count": "4"}),
+            )
+            == 1
+        )
         assert provider_rate.claim(client, store, cooldown) == 0
         key = provider_rate._keys(store, cooldown.wire["rate_rules"])[0]
         assert int(client.hget(key, "blocked")) > 0

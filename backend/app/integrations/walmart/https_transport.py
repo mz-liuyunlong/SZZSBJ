@@ -416,9 +416,7 @@ def _public_response(
             if fetched.status_code == 429:
                 throttled = public_wire.response_headers(profile, fetched.headers)
                 if any(
-                    secret and secret in value
-                    for secret in secrets
-                    for value in throttled.values()
+                    secret and secret in value for secret in secrets for value in throttled.values()
                 ):
                     raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                 return public_wire.WireResult(
