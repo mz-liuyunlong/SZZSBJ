@@ -161,15 +161,16 @@ def load_mappings(session, stores):
 
 def get_claims(session):
     return {
-        row["item_id"]: dict(row)
+        (row["target_store_id"], row["item_id"]): dict(row)
         for row in session.execute(sa.select(items).where(items.c.state.in_(CLAIMED))).mappings()
     }
 
 
-def review(session, item_id, code, run_id, version):
+def review(session, item_id, store_id, code, run_id, version):
     """Review rows may be reconsidered automatically once source data becomes valid."""
     stmt = insert(items).values(
         item_id=item_id,
+        target_store_id=store_id,
         state="REVIEW",
         error_code=code,
         run_id=run_id,
@@ -178,7 +179,7 @@ def review(session, item_id, code, run_id, version):
     )
     session.execute(
         stmt.on_conflict_do_update(
-            index_elements=[items.c.item_id],
+            index_elements=[items.c.item_id, items.c.target_store_id],
             set_={
                 k: stmt.excluded[k]
                 for k in ("state", "error_code", "run_id", "rule_version", "updated_at")
@@ -188,9 +189,13 @@ def review(session, item_id, code, run_id, version):
     )
 
 
-def get_claim(session, item_id):
+def _pair(item_id, store_id):
+    return sa.and_(items.c.item_id == item_id, items.c.target_store_id == store_id)
+
+
+def get_claim(session, item_id, store_id):
     return dict(
-        session.execute(sa.select(items).where(items.c.item_id == item_id)).mappings().one()
+        session.execute(sa.select(items).where(_pair(item_id, store_id))).mappings().one()
     )
 
 
@@ -203,16 +208,16 @@ def payload_fingerprint(payload):
 
 
 def reserve(session, decision, store_id, payload, run_id, version, policy=None, *, manual=False):
-    """Commit before POST. No second claim may replace an ambiguous submission."""
+    """Reserve a site-specific PREPARED claim; no network write has started."""
     row = decision.listing
     assert row is not None
     fingerprint = payload_fingerprint(payload)
     policy = policy or PublishPolicy()
     stmt = insert(items).values(
         item_id=decision.item_id,
-        state="SUBMITTING",
+        state="PREPARED",
         target_store_id=store_id,
-        attempt_count=1,
+        attempt_count=0,
         recovery_count=0,
         payload_hash=fingerprint,
         source_account_ref=row.account_ref,
@@ -245,7 +250,7 @@ def reserve(session, decision, store_id, payload, run_id, version, policy=None, 
     update["recovery_count"] = 0
     update["payload_hash"] = fingerprint
     update["attempt_count"] = sa.case(
-        (items.c.payload_hash == fingerprint, items.c.attempt_count + 1), else_=1
+        (items.c.payload_hash == fingerprint, items.c.attempt_count), else_=0
     )
     # Manual execution can explicitly retry a proven rejection; unknown never reopens.
     retry_allowed = sa.and_(
@@ -259,20 +264,40 @@ def reserve(session, decision, store_id, payload, run_id, version, policy=None, 
     return (
         session.execute(
             stmt.on_conflict_do_update(
-                index_elements=[items.c.item_id],
+                index_elements=[items.c.item_id, items.c.target_store_id],
                 set_=update,
-                where=sa.or_(items.c.state == "REVIEW", retry_allowed),
+                where=sa.or_(items.c.state.in_(("REVIEW", "PREPARED")), retry_allowed),
             ).returning(items.c.item_id)
         ).scalar_one_or_none()
         is not None
     )
 
 
-def claim_recovery_attempt(session, item_id, limit, *, manual=False):
+def begin_submission(session, item_id, store_id, payload):
+    """Only this committed checkpoint permits a POST; never replay SUBMITTING."""
+    result = session.execute(
+        items.update()
+        .where(
+            _pair(item_id, store_id),
+            items.c.state == "PREPARED",
+            items.c.payload_hash == payload_fingerprint(payload),
+        )
+        .values(
+            state="SUBMITTING",
+            attempt_count=items.c.attempt_count + 1,
+            updated_at=datetime.now(UTC),
+        )
+        .returning(items.c.item_id)
+    ).scalar_one_or_none()
+    if result is None:
+        fail("WOO_PUBLISH_CLAIM_LOST")
+
+
+def claim_recovery_attempt(session, item_id, store_id, limit, *, manual=False):
     stmt = (
         items.update()
         .where(
-            items.c.item_id == item_id,
+            _pair(item_id, store_id),
             items.c.state.in_(PENDING),
             sa.true() if manual else items.c.recovery_count < limit,
         )
@@ -282,7 +307,7 @@ def claim_recovery_attempt(session, item_id, limit, *, manual=False):
     return session.execute(stmt).scalar_one_or_none() is not None
 
 
-def transition(session, item_id, state, code=None, product_id=None):
+def transition(session, item_id, store_id, state, code=None, product_id=None):
     values = dict(state=state, error_code=code, updated_at=datetime.now(UTC))
     if product_id is not None:
         values["woo_product_id"] = product_id
@@ -293,7 +318,7 @@ def transition(session, item_id, state, code=None, product_id=None):
         allowed_states = PENDING
     result = session.execute(
         items.update()
-        .where(items.c.item_id == item_id, items.c.state.in_(allowed_states))
+        .where(_pair(item_id, store_id), items.c.state.in_(allowed_states))
         .values(**values)
         .returning(items.c.item_id)
     ).scalar_one_or_none()
@@ -419,7 +444,7 @@ def ingest_verified(session, claim, item, actor):
     )
     if mapped != product_id:
         fail("WOO_PUBLISH_LOCAL_LINK_CONFLICT")
-    transition(session, claim["item_id"], "SUCCEEDED", product_id=product_id)
+    transition(session, claim["item_id"], store_id, "SUCCEEDED", product_id=product_id)
 
 
 def read_records(page: int, page_size: int):
@@ -429,6 +454,7 @@ def read_records(page: int, page_size: int):
         rows = (
             session.execute(
                 sa.select(
+                    items.c.claim_id,
                     items.c.item_id,
                     items.c.state,
                     items.c.retail_price,
@@ -440,7 +466,7 @@ def read_records(page: int, page_size: int):
                     items.c.recovery_count,
                 )
                 .select_from(items.outerjoin(table, table.c.id == items.c.target_store_id))
-                .order_by(items.c.updated_at.desc(), items.c.item_id)
+                .order_by(items.c.updated_at.desc(), items.c.claim_id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
