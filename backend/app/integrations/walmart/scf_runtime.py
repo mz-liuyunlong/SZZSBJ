@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.integrations.walmart import public_wire
 from app.integrations.walmart.cloud_contracts import (
     ALL_WRITE_KEYS,
     LEGACY_WRITE_KEYS,
@@ -49,6 +50,7 @@ from app.integrations.walmart.contract_signing import (
     MemoryReplayStore,
     RedisReplayStore,
     ReplayStore,
+    contract_risk,
     risk_for,
 )
 from app.integrations.walmart.contracts import (
@@ -414,13 +416,19 @@ def _shared_contract_policy(
     def authorize(event: dict[str, Any], request: PreparedRequest) -> None:
         if event["store_code"] != store:
             raise ContractError("WALMART_OWNER_POLICY_DENIED")
-        validate_path(request.path)
+        if request.wire is not None:
+            public_wire.validate_public_path(request.path)
+            public_wire.validate_store_headers(request.wire, request.headers, store)
+        else:
+            validate_path(request.path)
         write = request.is_write
         needs_approval = write or request.method != "GET"
         approval = event.get("approval_ref")
         if (
             (request.method == "GET" and (write or request.body is not None))
-            or (not write and risk_for(request.method, request.key) != "read")
+            or (
+                not write and contract_risk(request.method, request.key, request.contract) != "read"
+            )
             or (needs_approval and (not isinstance(approval, str) or not approval))
         ):
             raise ContractError("WALMART_OWNER_POLICY_DENIED")

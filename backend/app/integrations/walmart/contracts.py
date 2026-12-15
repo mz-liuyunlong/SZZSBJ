@@ -244,8 +244,7 @@ def operation_from_contract(contract: Any) -> Operation:
         _expect(method != "GET" or not contract["has_body"])
         _expect(not contract["has_body"] or contract["request_schema"] is not None)
         _expect(
-            wire.get("download") is None
-            or method == "GET" and contract["response_kind"] == "file"
+            wire.get("download") is None or method == "GET" and contract["response_kind"] == "file"
         )
     for name in ("source", "family", "registry_version"):
         _expect(isinstance(contract[name], str) and len(contract[name]) <= 128)
@@ -552,8 +551,10 @@ class ContractRegistry:
                 "text/xml",
             } and not isinstance(body, str):
                 raise ContractError("WALMART_BODY_INVALID")
-        if operation.wire is None and key == "inventory_update_single" and (
-            not isinstance(body, dict) or body.get("sku") != values.get("sku")
+        if (
+            operation.wire is None
+            and key == "inventory_update_single"
+            and (not isinstance(body, dict) or body.get("sku") != values.get("sku"))
         ):
             raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
         path = operation.path

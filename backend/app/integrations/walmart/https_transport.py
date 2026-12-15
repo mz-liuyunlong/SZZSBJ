@@ -359,7 +359,6 @@ def _fetch_protected_report_zip(
     }
 
 
-
 def _public_response(
     client: httpx.Client,
     response: httpx.Response,

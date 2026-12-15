@@ -11,10 +11,11 @@ import binascii
 import copy
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
-from app.integrations.walmart.contract_signing import ContractSigner, risk_for, validate_actor
+from app.integrations.walmart import public_wire
+from app.integrations.walmart.contract_signing import ContractSigner, contract_risk, validate_actor
 from app.integrations.walmart.contracts import ContractError, PreparedRequest, sha256_hex
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 
@@ -45,6 +46,9 @@ class SafeResult:
     zip_bytes: bytes | None = None
     report_request_id: str | None = None
     request_id: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    file_bytes: bytes | None = None
+    verification_required: bool = False
 
 
 MAX_PDF_BYTES = 4 * 1024 * 1024
@@ -91,6 +95,8 @@ class ProtectedScfBridge:
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
     ) -> SafeResult:
+        if request.wire is not None and (self._version != 3 or self._owner_approval is None):
+            raise GatewayNotDispatched("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if request.key in PROTECTED_WRITE_KEYS and (
             self._version != 3 or self._owner_approval is None
         ):
@@ -115,6 +121,8 @@ class ProtectedScfBridge:
             }
             if self._version == 2:
                 event["accept"] = request.response_kind
+        if self._version == 3 and len(public_wire.json_bytes(event)) > public_wire.INLINE_EVENT_MAX:
+            raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
         if self._owner_approval is not None and (request.is_write or request.method != "GET"):
             if not approval_ref:
                 raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
@@ -148,7 +156,10 @@ class ProtectedScfBridge:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
         if self._version == 1 and not 200 <= code <= 299:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
-        reply = decode_safe_result(result, code=code, response_kind=request.response_kind)
+        if request.wire is not None:
+            reply = _decode_public_result(result, code=code, request=request)
+        else:
+            reply = decode_safe_result(result, code=code, response_kind=request.response_kind)
         if self._version == 3:
             return replace(reply, request_id=event["auth"]["request_id"])
         return reply
@@ -193,7 +204,7 @@ class ProtectedScfBridge:
             "params": params,
             "body": request.body,
             "accept": request.response_kind,
-            "risk": risk_for(request.method, request.key),
+            "risk": contract_risk(request.method, request.key, contract),
             "approval_ref": approval_ref,
             "actor": {"kind": actor_kind, "uid": actor_uid},
             "auth": auth,
@@ -265,3 +276,62 @@ def _contains_secret_key(value: Any, depth: int = 0) -> bool:
     elif isinstance(value, list):
         return len(value) > 10000 or any(_contains_secret_key(x, depth + 1) for x in value)
     return False
+
+
+def _decode_public_result(
+    result: Mapping[str, Any], *, code: int, request: PreparedRequest
+) -> SafeResult:
+    assert request.wire is not None
+    data, error = result.get("data"), result.get("provider_error")
+    if _contains_secret_key(data) or _contains_secret_key(error):
+        raise GatewayRejected("WALMART_GATEWAY_SECRET_RESPONSE")
+    raw_headers = result.get("headers", {})
+    if not isinstance(raw_headers, dict):
+        raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+    headers = public_wire.response_headers(request.wire, raw_headers)
+    pending = result.get("verification_required")
+    if type(pending) is not bool or pending != (request.is_write and 200 <= code < 300):
+        raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+    if not 200 <= code < 300:
+        return SafeResult(code, None, provider_error=error, headers=headers)
+    if pending and not request.wire.get("return_write_response", False):
+        if data != {"accepted": True}:
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+        return SafeResult(code, data, headers=headers, verification_required=True)
+    if code == 204 and data is None:
+        return SafeResult(code, None, headers=headers, verification_required=pending)
+    media = result.get("content_type")
+    if media not in request.wire["response_media"]:
+        raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+    if request.response_kind in {"file", "pdf", "zip"}:
+        if not isinstance(data, dict) or data.get("content_type") != media:
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+        encoded = data.get("data_base64")
+        limit = request.wire["max_response_bytes"]
+        if not isinstance(encoded, str) or len(encoded) > (limit + 2) // 3 * 4:
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID") from None
+        if len(raw) > limit:
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+        if request.response_kind == "pdf" and not raw.startswith(b"%PDF"):
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+        if request.response_kind == "zip" and not raw.startswith(b"PK"):
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+        return SafeResult(
+            code,
+            None,
+            content_type=media,
+            headers=headers,
+            file_bytes=raw,
+            pdf=raw if request.response_kind == "pdf" else None,
+            zip_bytes=raw if request.response_kind == "zip" else None,
+            verification_required=pending,
+        )
+    if request.response_kind in {"text", "xml"} and not isinstance(data, str):
+        raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+    return SafeResult(
+        code, data, content_type=media, headers=headers, verification_required=pending
+    )

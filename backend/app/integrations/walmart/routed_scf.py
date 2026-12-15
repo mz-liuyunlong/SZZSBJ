@@ -66,6 +66,8 @@ class RoutedScfGateway:
         from app.integrations.walmart.gateway import require_legacy_execution
 
         if not self._protected_route:
+            if request.wire is not None:
+                raise WalmartPlanError("WALMART_USE_PUBLIC_GATEWAY")
             require_legacy_execution(os.environ)
         gateway = self._gateways.get(store_code)
         if gateway is None:
@@ -85,6 +87,9 @@ class RoutedScfGateway:
             zip_bytes=reply.zip_bytes,
             report_request_id=reply.report_request_id,
             request_id=reply.request_id,
+            headers=reply.headers,
+            file_bytes=reply.file_bytes,
+            verification_required=reply.verification_required,
         )
 
 

@@ -1661,3 +1661,68 @@ def test_shared_direct_egress_rejects_conflicting_proxy_config(monkeypatch):
         scf_runtime._transport_from_env(
             store=STORE, secrets=object(), signed=True, write_mode=False
         )
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_public_wire_uses_independent_policy_and_exact_event(
+    monkeypatch, shared_policy_runtime, method
+):
+    from app.integrations.walmart.public_wire import WireResult
+
+    transport, allowed, approvals = shared_policy_runtime
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    op = Operation(
+        key="synthetic_wire_operation",
+        method=method,
+        path="/v4/synthetic/{id}",
+        fields=(Field("id", "path", required=True), Field("WM_GLOBAL_VERSION", "header")),
+        source="synthetic-owner-review",
+        enabled=True,
+        family="test",
+        permission="action:walmart:test:write",
+        wire={
+            "response_media": ["application/json"],
+            "max_request_bytes": 100000,
+            "max_response_bytes": 100000,
+            "rate_rules": [{"group": "synthetic", "limit": 10, "window_ms": 60000}],
+            "return_write_response": True,
+        },
+    )
+    registry = ContractRegistry((op,))
+    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    verifier = _verifier(signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    transport.data = WireResult(200, {"receipt": "synthetic"}, {}, "application/json")
+
+    def event(index):
+        return _event(
+            signer,
+            op.key,
+            params={"id": "123", "WM_GLOBAL_VERSION": "3.1"},
+            registry=registry,
+            approval_ref="synthetic-review" if method != "GET" else None,
+            request_id=f"{index:032x}",
+        )
+
+    first = event(1)
+    if method != "GET":
+        approvals.add(sha256_hex(first))
+    assert scf_runtime.main_handler(first, None)["status"] == "WALMART_CLOUD_CONTRACT_DENIED"
+    assert not transport.calls
+    allowed.add(scf_runtime.shared_contract_scope(STORE, first["contract"]))
+    if method != "GET":
+        assert scf_runtime.main_handler(event(2), None)["status"] == "WALMART_CLOUD_APPROVAL_DENIED"
+    final = event(3)
+    tampered = event(4)
+    tampered["params"]["WM_GLOBAL_VERSION"] = "other"
+    assert scf_runtime.main_handler(tampered, None)["success"] is False
+    if method != "GET":
+        approvals.add(sha256_hex(final))
+    reply = scf_runtime.main_handler(final, None)
+    assert reply["success"] is True
+    assert reply["data"] == {"receipt": "synthetic"}
+    assert reply["verification_required"] is (method != "GET")
+    assert transport.calls[0][1].headers == {"wm_global_version": "3.1"}
+    assert scf_runtime.main_handler(final, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+    assert len(transport.calls) == 1
