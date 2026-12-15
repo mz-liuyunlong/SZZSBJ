@@ -179,3 +179,39 @@ def test_cursor_loop_fails_closed(monkeypatch):
             params={"createdStartDate": "2026-10-01"},
             gateway=client,
         )
+
+
+def test_protected_read_uses_verified_actor_without_legacy_fallback(monkeypatch):
+    from app.db import session as db_session
+    from app.integrations.walmart.gateway import Actor
+    from app.modules.walmart_scf import persistence
+
+    setup(monkeypatch)
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setattr(unified, "_gateway", lambda: pytest.fail("legacy fallback"))
+    monkeypatch.setattr(db_session, "get_session_factory", lambda: object())
+    calls = []
+
+    class ProtectedGateway:
+        def call(self, store_code, operation, *, params, actor):
+            calls.append((store_code, operation, params, actor))
+            return WalmartResult(200, {"inventory": []})
+
+    monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: ProtectedGateway())
+    kwargs = {
+        "source_account_ref": "account-a",
+        "store_id": "store-a",
+        "verified_store_scope": frozenset({"store-a"}),
+        "verified_source_account_scope": frozenset({"account-a"}),
+        "operation": "wfs_inventory",
+        "params": {"limit": 1},
+    }
+    with pytest.raises(ApiError, match="WALMART_SCF_READ_UNAVAILABLE"):
+        unified.approved_read(**kwargs)
+    assert not calls
+    actor = Actor.system(
+        "inventory-test", operations={"wfs_inventory"}, store_codes={"HK2613"}
+    )
+    result = unified.approved_read(**kwargs, actor=actor)
+    assert result.ok
+    assert calls == [("HK2613", "wfs_inventory", {"limit": 1}, actor)]

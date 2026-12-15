@@ -25,6 +25,7 @@ class RoutedScfGateway:
         function_by_store: Mapping[str, str],
         function_qualifier: str = "stable",
         bridge_version: int = 1,
+        result_limit: int = 1024 * 1024,
         signer: ContractSigner | None = None,
         owner_approval: OwnerApproval | None = None,
     ) -> None:
@@ -38,6 +39,7 @@ class RoutedScfGateway:
                     cloud_api,
                     function_name=name,
                     qualifier=function_qualifier,
+                    result_limit=result_limit,
                 ),
                 version=bridge_version,
                 signer=signer,
@@ -84,6 +86,7 @@ def create_scoped_client(
     cloud_api: TencentApiClient,
     function_qualifier: str = "stable",
     bridge_version: int = 1,
+    result_limit: int = 1024 * 1024,
     signer: ContractSigner | None = None,
     owner_approval: OwnerApproval | None = None,
 ) -> WalmartClient:
@@ -93,6 +96,7 @@ def create_scoped_client(
         function_by_store=function_by_store,
         function_qualifier=function_qualifier,
         bridge_version=bridge_version,
+        result_limit=result_limit,
         signer=signer,
         owner_approval=owner_approval,
     )

@@ -389,9 +389,7 @@ def production_call() -> WalmartCall:
         RECON_DATES_PATH: "recon_report_dates",
         RECON_FILE_PATH: "recon_report_json",
     }
-    actor = Actor.system(
-        SYNC_ACTOR, operations=operations.values(), store_codes=gateway.stores
-    )
+    actor = Actor.system(SYNC_ACTOR, operations=operations.values(), store_codes=gateway.stores)
 
     def protected_call(
         store_code: str,

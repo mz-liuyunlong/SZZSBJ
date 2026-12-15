@@ -1051,6 +1051,7 @@ class WalmartGateway:
         from app.integrations.walmart.routed_scf import create_scoped_client
         from app.integrations.walmart.scf_read_factory import RefreshingScfApi
         from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
+        from app.integrations.walmart.tencent_api import MAX_BYTES, MAX_SCF_RESPONSE_BYTES
 
         provider = identity_provider or CachedScfAssumeRoleIdentity(
             cvm_role=role, target_role_arn=arn
@@ -1069,9 +1070,12 @@ class WalmartGateway:
                 registry,
                 allowed_stores=stores,
                 function_by_store=function_by_store,
-                cloud_api=RefreshingScfApi(provider),
+                cloud_api=RefreshingScfApi(
+                    provider, scf_response_limit=MAX_SCF_RESPONSE_BYTES if protected_shared else MAX_BYTES
+                ),
                 function_qualifier=PROTECTED_FUNCTION_ALIAS if protected_shared else "stable",
                 bridge_version=3,
+                result_limit=6 * 1024 * 1024 if protected_shared else MAX_BYTES,
                 signer=signer,
                 owner_approval=owner_approval,
             )
