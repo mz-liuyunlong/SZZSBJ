@@ -94,3 +94,15 @@ cutover without forcing existing business migrations. Strict full cutover
 remains a separately accepted migration. No legacy fallback or expanded
 legacy permissions. New callers use the public gateway. No live environment
 changed; actual cloud acceptance is still required.
+
+## SEM lease closure candidate
+
+Bind the protected SEM adapter to the task-center heartbeat. Renew before and
+after every dispatch and before polling waits. Use a SEM-only ten-minute lease
+and reject expired or missing lease rows; other task families retain their
+existing durations. Fence each business/work-item commit under the same row lock
+without committing through the independent heartbeat session. Preserve report
+submission's no-retry and pending-ledger behavior on ambiguous dispatch or lease
+loss. Add synthetic dispatch, lease renewal and PostgreSQL rollback regression
+cases. Full CI and owner-run cloud acceptance remain required; no production
+configuration or migration is introduced by this slice.

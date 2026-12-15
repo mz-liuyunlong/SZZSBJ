@@ -518,7 +518,7 @@ class ProtectedSemCall:
         session_factory: Callable[[], Session],
     ) -> None:
         self._gateway = gateway
-        self._dispatch_beat: Callable[[], None] = _no_beat
+        self._dispatch_beat: Callable[[], None] | None = None
         self._session_factory = session_factory
         self._ledger = DbWriteLedger(session_factory)
         self._actor = Actor.system(
@@ -528,6 +528,11 @@ class ProtectedSemCall:
     def bind_heartbeat(self, beat: Callable[[], None]) -> None:
         """The governed task owns the lease; the adapter cannot renew it itself."""
         self._dispatch_beat = beat
+
+    def _ensure_task_lease(self) -> None:
+        if self._dispatch_beat is None:
+            raise SemSyncError("WALMART_SEM_TASK_LEASE_REQUIRED")
+        self._dispatch_beat()
 
     def __call__(
         self,
@@ -567,7 +572,7 @@ class ProtectedSemCall:
         # Audit reference only, not owner authority. The cloud independently
         # authorizes the exact signed event before any POST.
         extra = {"approval_ref": key, "idempotency_key": key} if key else {}
-        self._dispatch_beat()
+        self._ensure_task_lease()
         try:
             result = self._gateway.call(
                 store_code, operation, actor=self._actor, params=params, body=body, **extra
@@ -577,7 +582,7 @@ class ProtectedSemCall:
         finally:
             # If the lease was lost during a remote call, never publish its
             # result or proceed to a retry. The report ledger stays pending.
-            self._dispatch_beat()
+            self._ensure_task_lease()
         if operation == "report_request_create" and 200 <= result.status_code < 300:
             raw_id = result.data.get("requestId") if isinstance(result.data, dict) else None
             if not isinstance(raw_id, str) or not REQUEST_ID_PATTERN.fullmatch(raw_id):
@@ -630,6 +635,7 @@ class ProtectedSemCall:
             )
         if stored is None:
             raise SemSyncError("WALMART_SEM_REPORT_RECEIPT_UNVERIFIED")
+        self._ensure_task_lease()
         try:
             self._ledger.resolve_checked(attempt, outcome="ok", evidence_ref=request.request_id)
         except GatewayError as error:
