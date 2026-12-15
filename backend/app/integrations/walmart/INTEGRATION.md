@@ -885,3 +885,23 @@ can remove uncertainty. If a read-back list does not contain a matching receipt,
 the job remains pending; the hour-based rate window alone must not authorize a
 new submission. Review pending jobs with the owner and the provider's official
 request history; never clear the marker just because the list is empty.
+
+
+### Strict activation blockers (do not activate this candidate)
+
+The legacy token broker and the unsigned PMC/WFS/remote workers are not V3
+execution endpoints. The strict client refuses raw bearer-token issuance and
+the old execution entrypoints refuse new work before token/SSH. PMC exposes a
+disabled reason; WFS report steps pause without dispatch. Current installation
+and manually approved rollback modes retain the original store-server routes;
+no route is switched automatically. Existing recovery of already-produced
+artifacts is not a new Walmart request and must not be deleted.
+
+The next code candidate must integrate independent V3 contract/approval/replay
+admission into the approved per-store execution route, without switching egress.
+Do not enable strict mode merely to stop the legacy workers: this would stop
+their business tasks. Run the read-only cutover audit
+(`cd backend && uv run --no-sync python -m scripts.audit_walmart_strict_cutover`)
+from the exact reviewed release and each actual service environment. It always
+reports the known unmigrated lanes until their implementations are replaced.
+No successful audit substitutes for independent cloud/SSH/IAM/egress acceptance.

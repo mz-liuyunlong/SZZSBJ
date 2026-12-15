@@ -118,29 +118,30 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     This is the Walmart-specific TC3 client, not a general SCF invoker.
     Strict mode admits only reviewed per-store targets in the default namespace.
     """
-    if os.environ.get("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "").strip() != "protected-shared":
+    mode = os.environ.get("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "legacy").strip()
+    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
+        raise TencentApiRejected("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
+    if mode != "protected-shared":
         return
     target = _store_function(payload)
     if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
     store, kind = target.groups()
+    if kind != "executor":
+        # The old broker returns a bearer token to its caller, not a V3-
+        # admitted operation. Keep it on the existing route until the child
+        # executor migration is independently reviewed; never use it to
+        # bypass strict mode.
+        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
     try:
         event = json.loads(payload["ClientContext"])
         if not isinstance(event, dict):
             raise ValueError
-        if kind == "token-broker":
-            if (
-                payload.get("Qualifier") == "stable"
-                and set(event) == {"version", "operation", "store_code"}
-                and event.get("version") == 1
-                and event.get("operation") == "issue_store_token"
-                and event.get("store_code") == store.upper()
-            ):
-                return
-        elif payload.get("Qualifier") == "protected-shared" and (
+        if payload.get("Qualifier") == "protected-shared" and (
             event.get("operation") == "health"
             or (
                 event.get("operation") == "marketplace_call"
+                and type(event.get("version")) is int
                 and event.get("version") == 3
                 and event.get("store_code") == store.upper()
                 and event.get("function_name") == payload.get("FunctionName")
@@ -150,6 +151,7 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     except (KeyError, TypeError, ValueError):
         pass
     raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+
 
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
@@ -187,7 +189,9 @@ class TencentApiClient:
             service, body, self._identity, region="ap-guangzhou", timestamp=int(time.time())
         )
         try:
-            read_timeout = self._scf_read_timeout if service == "scf" else DEFAULT_TC_TIMEOUT_SECONDS
+            read_timeout = (
+                self._scf_read_timeout if service == "scf" else DEFAULT_TC_TIMEOUT_SECONDS
+            )
             target = _store_function(payload) if service == "scf" else None
             if target is not None and target.group(2) == "token-broker":
                 read_timeout = TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS

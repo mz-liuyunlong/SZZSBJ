@@ -436,9 +436,7 @@ def test_same_step_dispatched_twice_calls_walmart_once(session, settings):
     job = _job(session)
     (item,) = steps.claim_due(session, T0)
     session.commit()
-    assert job.next_action_at == T0 + timedelta(
-        seconds=item.hard_limit + steps.LEASE_GRACE_SECONDS
-    )
+    assert job.next_action_at == T0 + timedelta(seconds=item.hard_limit + steps.LEASE_GRACE_SECONDS)
     assert steps.run_step(session, item.job_id, item.token, ctx) == "submitted"
     assert steps.run_step(session, item.job_id, item.token, ctx) == "stale"
     assert steps.run_step(session, item.job_id, uuid4(), ctx) == "stale"

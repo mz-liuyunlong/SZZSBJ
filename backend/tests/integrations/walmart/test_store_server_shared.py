@@ -416,3 +416,25 @@ def test_report_transport_returns_zip_bytes_and_uses_per_operation_timeouts():
     assert result.ok and result.zip_bytes == blob and result.content_type == "application/zip"
     (_, check_timeout), (_, run_timeout) = runner.calls
     assert (check_timeout, run_timeout) == (30, 110)
+
+
+def test_strict_mode_refuses_unsigned_store_worker_before_ssh_or_token(monkeypatch):
+    calls = []
+
+    def no_ssh(*args, **kwargs):
+        pytest.fail("legacy SSH")
+
+    # Even a transport cached before the mode changed must refuse execution.
+    transport = tr.StoreServerTransport(
+        hosts={STORE: ALIAS},
+        token_provider=_provider(calls),
+        operations=tr.REPORT_OPERATIONS,
+        runner=no_ssh,
+    )
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    request = reviewed_registry().prepare("report_requests_list", params=SETTLEMENT)
+    with pytest.raises(tr.StoreServerUnavailable, match="WFS_STORE_SERVER_V3_REQUIRED"):
+        transport.readiness(STORE)
+    with pytest.raises(tr.StoreServerUnavailable, match="WFS_STORE_SERVER_V3_REQUIRED"):
+        transport.execute(store_code=STORE, request=request, approval_ref=None)
+    assert calls == []

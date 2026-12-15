@@ -150,8 +150,8 @@ def test_strict_mode_rejects_old_marketplace_alias_before_network(monkeypatch, v
         )
 
 
-def test_strict_token_broker_has_separate_timeout_and_store_binding(monkeypatch) -> None:
-    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+def test_legacy_token_broker_timeout_and_strict_raw_token_denial(monkeypatch) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "legacy")
     calls: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -168,7 +168,9 @@ def test_strict_token_broker_has_separate_timeout_and_store_binding(monkeypatch)
     }
     client.request("scf", payload)
     assert calls[0].extensions["timeout"]["read"] == TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
     for changed in (
+        {},
         {"FunctionName": "szzsbj-walmart-cn2602-token-broker"},
         {"FunctionName": "legacy-generic-proxy"},
         {"Qualifier": "$LATEST"},
@@ -177,3 +179,13 @@ def test_strict_token_broker_has_separate_timeout_and_store_binding(monkeypatch)
         with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
             client.request("scf", {**payload, **changed})
     assert len(calls) == 1
+
+
+def test_invalid_public_execution_mode_never_downgrades(monkeypatch) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "typo")
+    client = TencentApiClient(
+        fake_identity(),
+        transport=httpx.MockTransport(lambda request: pytest.fail("unexpected network call")),
+    )
+    with pytest.raises(TencentApiRejected, match="WALMART_PUBLIC_EXECUTION_MODE_INVALID"):
+        client.request("scf", {"FunctionName": "legacy-generic-proxy"})

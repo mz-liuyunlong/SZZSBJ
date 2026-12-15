@@ -120,3 +120,14 @@ Retain the previously approved physical store-server route. Do not infer that
 its current unsigned worker protocol or the older remote collection worker is
 equivalent to the independent V3 cloud security gate. Their migration, operation
 inventory, and live cloud acceptance remain explicit release blockers.
+
+
+## Strict legacy entrypoint closure (interim fail-closed candidate)
+
+The raw V1 token broker and unsigned store-server/remote execution paths are
+explicitly refused if strict mode is selected, before new token/SSH dispatch.
+The existing installation/rollback modes preserve approved physical routes.
+This is defensive rejection, **not** a replacement V3 child executor or
+permission to stop existing production services. An offline cutover audit
+records remaining PMC, WFS fee and remote collection migration blockers.
+No production config, migrations, credentials or network topology changed.
