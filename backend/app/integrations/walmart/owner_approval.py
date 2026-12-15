@@ -19,7 +19,11 @@ from app.integrations.walmart.cloud_safety import (
     _POLICY_LOOKUP,
     shared_contract_scope,
 )
-from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier, MemoryReplayStore
+from app.integrations.walmart.contract_signing import (
+    RISK_WRITE,
+    ContractVerifier,
+    MemoryReplayStore,
+)
 from app.integrations.walmart.contracts import ContractRegistry, canonical_json, sha256_hex
 
 APPROVAL_DIR_ENV = "SZZSBJ_WALMART_OWNER_APPROVAL_DIR"
