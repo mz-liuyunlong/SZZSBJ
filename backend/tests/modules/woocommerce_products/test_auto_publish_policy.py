@@ -99,7 +99,8 @@ def test_conflicts_and_missing_data_fail_closed():
     assert plans["aqdmz.com"].status == "IDENTITY_REVIEW"
     assert sum(p.status == "READY" for p in plans.values()) == 7
     assert {
-        p.status for p in make_plan([row, listing(price=Decimal("29.99"))], sites(), PublishPolicy())
+        p.status
+        for p in make_plan([row, listing(price=Decimal("29.99"))], sites(), PublishPolicy())
     } == {"PRICE_CONFLICT"}
     assert {
         p.status for p in make_plan([listing(price=Decimal("0"))], sites(), PublishPolicy())

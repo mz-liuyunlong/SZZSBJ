@@ -194,9 +194,7 @@ def _pair(item_id, store_id):
 
 
 def get_claim(session, item_id, store_id):
-    return dict(
-        session.execute(sa.select(items).where(_pair(item_id, store_id))).mappings().one()
-    )
+    return dict(session.execute(sa.select(items).where(_pair(item_id, store_id))).mappings().one())
 
 
 def payload_fingerprint(payload):

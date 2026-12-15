@@ -46,9 +46,7 @@ def test_positive_controls_and_exact_membership_required():
 
 def test_small_site_refresh_keeps_historical_identity_evidence():
     gateway = MagicMock()
-    gateway.inventory.return_value = [
-        RemoteProduct(1, "legacy", "A", "publish", ("20000000001",))
-    ]
+    gateway.inventory.return_value = [RemoteProduct(1, "legacy", "A", "publish", ("20000000001",))]
     mapping = {1: {"20000000001"}}
     assert recheck_site_batch(gateway, [], ["20000000001"], mapping) == {"20000000001"}
     gateway.inventory.assert_called_once_with(mapping)

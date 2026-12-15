@@ -153,7 +153,15 @@ def test_rejected_can_retry_after_correction(seeded):
     gateway.create_once.side_effect = CreateRejected("WOO_CREATE_INVALID_PARAM", 400)
     gateway.lookup.return_value = []
     assert submit_reserved(
-        session, gateways, stores, gateway, plan.item_id, stores[plan.site][0], payload, "ci", lambda: None
+        session,
+        gateways,
+        stores,
+        gateway,
+        plan.item_id,
+        stores[plan.site][0],
+        payload,
+        "ci",
+        lambda: None,
     ) == (False, "WOO_CREATE_INVALID_PARAM")
     assert get_claim(session, plan.item_id, stores[plan.site][0])["state"] == "REJECTED"
     corrected = replace(plan, listing=replace(plan.listing, title="Corrected"))
@@ -162,7 +170,15 @@ def test_rejected_can_retry_after_correction(seeded):
     gateway.create_once.side_effect = None
     configure_found(gateway, corrected)
     assert submit_reserved(
-        session, gateways, stores, gateway, plan.item_id, stores[plan.site][0], payload, "ci", lambda: None
+        session,
+        gateways,
+        stores,
+        gateway,
+        plan.item_id,
+        stores[plan.site][0],
+        payload,
+        "ci",
+        lambda: None,
     )[0]
     assert get_claim(session, plan.item_id, stores[plan.site][0])["state"] == "SUCCEEDED"
     assert gateway.create_once.call_count == 2
@@ -174,7 +190,15 @@ def test_timeout_remote_created_ingests_once(seeded):
     gateway.create_once.side_effect = TimeoutError()
     configure_found(gateway, plan)
     assert submit_reserved(
-        session, gateways, stores, gateway, plan.item_id, stores[plan.site][0], payload, "ci", lambda: None
+        session,
+        gateways,
+        stores,
+        gateway,
+        plan.item_id,
+        stores[plan.site][0],
+        payload,
+        "ci",
+        lambda: None,
     )[0]
     assert get_claim(session, plan.item_id, stores[plan.site][0])["state"] == "SUCCEEDED"
     assert (
@@ -239,7 +263,12 @@ def test_crash_and_unknown_recovery_never_posts(seeded):
         assert not claim_recovery_attempt(resumed, plan.item_id, stores[plan.site][0], 1)
         configure_found(gateway, plan)
         assert _recover(
-            resumed, gateways, stores, get_claim(resumed, plan.item_id, stores[plan.site][0]), "ci", lambda: None
+            resumed,
+            gateways,
+            stores,
+            get_claim(resumed, plan.item_id, stores[plan.site][0]),
+            "ci",
+            lambda: None,
         )
         assert get_claim(resumed, plan.item_id, stores[plan.site][0])["state"] == "SUCCEEDED"
     gateway.create_once.assert_not_called()
