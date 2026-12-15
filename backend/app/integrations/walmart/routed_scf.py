@@ -6,6 +6,7 @@ No fallback to another store's function, no shared generic function default.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult
@@ -33,6 +34,11 @@ class RoutedScfGateway:
             raise WalmartPlanError("WALMART_ROUTE_CONFIG_INVALID")
         if len(set(function_by_store.values())) != len(function_by_store):
             raise WalmartPlanError("WALMART_SHARED_FUNCTION_FORBIDDEN")
+        self._protected_route = (
+            bridge_version == 3
+            and function_qualifier == "protected-shared"
+            and owner_approval is not None
+        )
         self._gateways = {
             store: ProtectedScfBridge(
                 TencentScfInvoker(
@@ -57,6 +63,10 @@ class RoutedScfGateway:
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
     ) -> WalmartResult:
+        from app.integrations.walmart.gateway import require_legacy_execution
+
+        if not self._protected_route:
+            require_legacy_execution(os.environ)
         gateway = self._gateways.get(store_code)
         if gateway is None:
             raise WalmartPlanError("WALMART_STORE_GATEWAY_UNAVAILABLE")

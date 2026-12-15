@@ -102,6 +102,29 @@ def tc3_headers(
     }
 
 
+def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
+    """Defense in depth; actual SCF identity and cloud policy remain independent."""
+    if os.environ.get("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "").strip() != "protected-shared":
+        return
+    name = payload.get("FunctionName")
+    if not isinstance(name, str) or not (
+        name.startswith("szzsbj-walmart-") and name.endswith("-executor")
+    ):
+        return  # Other services, including the token broker, are not marketplace calls.
+    if payload.get("Qualifier") != "protected-shared":
+        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    try:
+        event = json.loads(payload["ClientContext"])
+        if isinstance(event, dict) and (
+            event.get("operation") == "health"
+            or (event.get("operation") == "marketplace_call" and event.get("version") == 3)
+        ):
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+
+
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
 
@@ -128,6 +151,8 @@ class TencentApiClient:
     def request(self, service: str, payload: dict[str, Any]) -> dict[str, Any]:
         if service not in _ENDPOINTS:
             raise TencentApiRejected("TC_SERVICE_NOT_ALLOWED")
+        if service == "scf":
+            _require_protected_marketplace_invocation(payload)
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
         if len(body) > MAX_BYTES:
             raise TencentApiRejected("TC_REQUEST_TOO_LARGE")

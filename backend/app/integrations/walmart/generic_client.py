@@ -71,6 +71,11 @@ class WalmartGenericClient:
         body: Any = None,
         response_kind: str = "json",
     ) -> SafeResult:
+        # Recheck cached and directly constructed clients at dispatch.
+        try:
+            require_legacy_execution(os.environ)
+        except GatewayError as error:
+            raise GatewayRejected(str(error)) from None
         route = self._routes.get(store_code)
         if route is None:
             raise GatewayRejected("WALMART_STORE_GATEWAY_UNAVAILABLE")

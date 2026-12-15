@@ -665,3 +665,14 @@ def test_coexistence_keeps_existing_generic_route(monkeypatch):
     result = generic_client.call_walmart(STORE, "GET", "/v3/items")
     assert result == "synthetic-existing-result"
     assert len(calls) == 1
+
+
+def test_strict_mode_blocks_preconstructed_generic_client(monkeypatch, signer):
+    class NeverInvoke:
+        def invoke(self, payload):
+            pytest.fail("legacy invocation reached")
+
+    client = WalmartGenericClient(signer=signer, routes={STORE: (FUNCTION, NeverInvoke())})
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        client.call(STORE, "GET", PATH)

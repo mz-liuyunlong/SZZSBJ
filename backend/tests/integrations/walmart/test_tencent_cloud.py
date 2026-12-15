@@ -110,6 +110,7 @@ def test_scf_rejects_provider_errors_without_data_leak() -> None:
     with pytest.raises(ScfInvokeRejected, match="SCF_INVOKE_FAILED"):
         invoker.invoke({"operation": "health"})
 
+
 def test_protected_invoke_waits_longer_but_ssm_keeps_short_timeout() -> None:
     timeouts = {}
 
@@ -128,3 +129,21 @@ def test_protected_invoke_waits_longer_but_ssm_keeps_short_timeout() -> None:
     assert timeouts["Invoke"] == {"connect": 5.0, "read": 270.0, "write": 12.0, "pool": 5.0}
     with pytest.raises(TencentApiRejected, match="TC_TIMEOUT_INVALID"):
         TencentApiClient(fake_identity(), scf_read_timeout=301.0)
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
+def test_strict_mode_rejects_old_marketplace_alias_before_network(monkeypatch, version):
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    client = TencentApiClient(
+        fake_identity(),
+        transport=httpx.MockTransport(lambda request: pytest.fail("legacy network call")),
+    )
+    with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        client.request(
+            "scf",
+            {
+                "FunctionName": "szzsbj-walmart-cn2601-executor",
+                "Qualifier": "stable",
+                "ClientContext": json.dumps({"version": version, "operation": "marketplace_call"}),
+            },
+        )
