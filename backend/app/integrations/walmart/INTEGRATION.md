@@ -759,3 +759,38 @@ No policy publication, live write, migration, or production deployment was done
 by this code change. Rollback of policy is a new reviewed version containing the
 previous approved set, never a stale revision replay. Retain previous SCF artifact
 and matching configuration for code rollback.
+
+## V3 shared contract policy — final code candidate (2026-12-15)
+
+The following supersedes the phase 2 limitations for compatible contract
+revisions and publication. It does not activate any cloud resource.
+
+- `plan-batch --selection` accepts a private owner-reviewed JSON array of
+  explicit store selections (up to 200). Each entry contains store, revision,
+  previous_sha256 and operation_keys. `apply-batch` requires the exact reviewed
+  release digest, a clean trusted project checkout and independent owner identity.
+  One atomic compare-and-replace publishes the full batch; one stale store blocks
+  all stores. No wildcard, self-approval, or per-function deployment.
+- Existing non-GET contract schema/parameter revisions can be published without
+  an SCF code update in shared mode, provided the existing method, route, risk
+  and supported JSON media remain unchanged. Existing reviewed POST-read routes
+  retain their fixed route/risk and must have a strict JSON object schema.
+  Unknown non-GET operations are writes. Route aliases, changed risk/identity and
+  unsupported media remain denied. Each revised scope and exact non-GET event
+  must be independently reviewed; the owner tool validates its trusted registry.
+- Optional protected direct VPC egress is a new, explicit owner-approved route
+  candidate. It is separate from the existing direct-public-readonly mode, which
+  remains read-only. The new route is only available for signed V3 with shared
+  protected policy, an independently approved network configuration and explicit
+  owner approval. It binds one store, fixed Walmart HTTPS origin, no redirects or
+  env proxies, and never falls back. Existing live/risk ceilings still apply.
+  Actual fixed EIP, no fallback, CAM/SSM/Redis boundaries and write permission must
+  be verified independently before enabling this route. Do not treat an
+  environment flag or a health response as that proof.
+
+Business changes within the approved protocol and route require only a project
+release and the independently controlled policy publication workflow. Platform
+permissions, risk-class changes, new media or security/network upgrades still
+require separate authorization. Neither a merge nor a policy plan grants access.
+The initial SCF artifact and config migration, owner provisioning, single-store
+gray release and live acceptance are outside this code change.

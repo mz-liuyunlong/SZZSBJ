@@ -27,7 +27,9 @@ from app.integrations.walmart.owner_approval import (
     OwnerApprovalError,
     approve_reviewed_event,
     build_policy_manifest,
+    build_policy_release,
     publish_reviewed_policy,
+    publish_reviewed_release,
 )
 from app.integrations.walmart.pagination import PaginationRejected
 from app.integrations.walmart.scan_recovery import SCAN_STATE_KEY, RedisScanJournal
@@ -148,6 +150,7 @@ def main():
                 function=function,
                 operation_key="item_retire",
                 shared_policy=True,
+                trusted_registry=release_registry,
             )
 
         expect_error(shared_grant, OwnerApprovalError, "WALMART_CLOUD_APPROVAL_DENIED")
@@ -169,7 +172,7 @@ def main():
             ContractError,
             "WALMART_CLOUD_CONTRACT_DENIED",
         )
-        publish(3, second_policy, ["item_retire"])
+        third_policy = publish(3, second_policy, ["item_retire"])
         expect_error(
             lambda: gate.admit(
                 "ci-stale-approval",
@@ -181,6 +184,47 @@ def main():
             "WALMART_CLOUD_APPROVAL_DENIED",
         )
         assert not client.hexists(_CONSUMED, policy_digest)
+
+        # A stale member must not publish any other store in the same release.
+        def publish_batch(previous):
+            plan = build_policy_release(
+                release_registry,
+                release=release,
+                selections=[
+                    {
+                        "store": store,
+                        "revision": 4,
+                        "previous_sha256": previous,
+                        "operation_keys": [],
+                    },
+                    {
+                        "store": "HK2615",
+                        "revision": 1,
+                        "previous_sha256": "",
+                        "operation_keys": ["item_retire"],
+                    },
+                ],
+            )
+            return publish_reviewed_release(
+                client,
+                release_registry,
+                plan,
+                reviewed_digest=sha256_hex(plan),
+                expected_release=release,
+            )
+
+        prior = client.hget(control, "policy:" + store)
+        expect_error(
+            lambda: publish_batch("f" * 64),
+            OwnerApprovalError,
+            "WALMART_POLICY_PUBLICATION_DENIED",
+        )
+        assert client.hget(control, "policy:" + store) == prior
+        assert not client.hexists(control, "policy:HK2615")
+        receipt = publish_batch(third_policy)
+        assert receipt["store_count"] == 2
+        assert client.hget(control, "policy:" + store) != prior
+        assert client.hexists(control, "policy:HK2615")
 
         client.hset(SCAN_STATE_KEY, "version", "1")
         scope, session = "a" * 64, "b" * 64

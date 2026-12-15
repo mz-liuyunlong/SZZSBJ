@@ -1439,6 +1439,7 @@ def test_shared_v3_new_write_requires_policy_and_exact_approval(monkeypatch, sha
     signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
     verifier = _verifier(signer)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+
     def event(index):
         return _event(
             signer,
@@ -1529,3 +1530,107 @@ def test_shared_v3_new_write_cannot_alias_or_self_declare_read(
     assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CONTRACT_MISMATCH"
     assert not transport.calls
     assert sha256_hex(event) in approvals
+
+
+def test_shared_v3_reviewed_existing_write_revision_requires_new_scope_and_approval(
+    monkeypatch, shared_policy_runtime
+):
+    transport, allowed, approvals = shared_policy_runtime
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    original = reviewed_registry().get("item_retire")
+    signer, registry = _forged(
+        "item_retire", fields=(*original.fields, Field("syntheticFilter", "query"))
+    )
+    verifier = _verifier(signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+
+    def event(index):
+        return _event(
+            signer,
+            "item_retire",
+            params={"sku": "SYNTHETIC", "syntheticFilter": "example"},
+            approval_ref="synthetic-review",
+            registry=registry,
+            request_id=f"{index:032x}",
+        )
+
+    allowed.add(
+        scf_runtime.shared_contract_scope(STORE, reviewed_registry().contract_for("item_retire"))
+    )
+    first = event(1)
+    approvals.add(sha256_hex(first))
+    assert scf_runtime.main_handler(first, None)["status"] == "WALMART_CLOUD_CONTRACT_DENIED"
+    assert not transport.calls
+    allowed.add(scf_runtime.shared_contract_scope(STORE, first["contract"]))
+    assert scf_runtime.main_handler(event(2), None)["status"] == "WALMART_CLOUD_APPROVAL_DENIED"
+    third = event(3)
+    approvals.add(sha256_hex(third))
+    result = scf_runtime.main_handler(third, None)
+    assert result["data"] == {"accepted": True, "verification_required": True}
+    assert len(transport.calls) == 1
+
+
+def test_shared_v3_reviewed_read_post_revision_does_not_open_another_route(
+    monkeypatch, shared_policy_runtime
+):
+    transport, allowed, approvals = shared_policy_runtime
+    key = "report_request_create"
+    original = reviewed_registry().get(key)
+    schema = dict(original.request_schema or {})
+    assert schema.get("additionalProperties") is False
+    signer, registry = _forged(key, fields=(*original.fields, Field("syntheticFilter", "query")))
+    verifier = _verifier(signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    event = _event(
+        signer,
+        key,
+        params={"reportType": "ITEM", "reportVersion": "v1", "syntheticFilter": "example"},
+        body={},
+        approval_ref="synthetic-review",
+        registry=registry,
+    )
+    allowed.add(scf_runtime.shared_contract_scope(STORE, event["contract"]))
+    approvals.add(sha256_hex(event))
+    assert scf_runtime.main_handler(event, None)["success"] is True
+    assert len(transport.calls) == 1
+
+    changed_signer, changed_registry = _forged(key, path="/v3/synthetic-other")
+    changed_verifier = _verifier(changed_signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: changed_verifier)
+    changed = _event(
+        changed_signer,
+        key,
+        params={"reportType": "ITEM", "reportVersion": "v1"},
+        body={},
+        approval_ref="synthetic-review",
+        registry=changed_registry,
+        request_id="1" * 32,
+    )
+    allowed.add(scf_runtime.shared_contract_scope(STORE, changed["contract"]))
+    approvals.add(sha256_hex(changed))
+    assert scf_runtime.main_handler(changed, None)["status"] == "WALMART_CONTRACT_MISMATCH"
+    assert len(transport.calls) == 1
+
+
+def test_protected_direct_egress_requires_separate_owner_approval(monkeypatch):
+    monkeypatch.setenv(scf_runtime.EGRESS_MODE_ENV, "direct-vpc-protected")
+    monkeypatch.setenv(scf_runtime.DIRECT_APPROVED_ENV, "1")
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
+    monkeypatch.delenv(scf_runtime.DIRECT_PROTECTED_APPROVED_ENV, raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_PRIVATE_PROXIES", raising=False)
+    kwargs = dict(store=STORE, secrets=object(), signed=True, write_mode=True)
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        scf_runtime._transport_from_env(**kwargs)
+    monkeypatch.setenv(scf_runtime.DIRECT_PROTECTED_APPROVED_ENV, "1")
+    transport = scf_runtime._transport_from_env(**kwargs)
+    assert transport._direct_store == STORE
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        scf_runtime._transport_from_env(**(kwargs | {"signed": False}))
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        scf_runtime._transport_from_env(**kwargs)
+    monkeypatch.setenv(scf_runtime.EGRESS_MODE_ENV, "direct-public-readonly")
+    with pytest.raises(ValueError, match="WALMART_DIRECT_WRITE_DENIED"):
+        scf_runtime._transport_from_env(**kwargs)

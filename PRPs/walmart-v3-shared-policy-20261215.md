@@ -1,4 +1,4 @@
-# Walmart public execution decoupling — V3 shared policy (phase 1)
+# Walmart public execution decoupling — V3 shared policy
 
 Status: owner requested implementation on 2026-12-15; candidate, not deployed.
 
@@ -55,3 +55,17 @@ replay, legacy/conflict denial, exact existing non-GET approval. Isolated CI Red
 covers control ACL and real atomic authorization. Run the full applicable project
 preflight and the existing CI on exact final SHA. No production verification by this
 patch. Do not merge or activate based only on source or local unit tests.
+
+## Final code candidate
+
+Add owner-reviewed atomic batch release, compatible existing non-GET revision
+support (same method/path/risk and supported media), and opt-in protected VPC
+egress. The existing direct-read-only route remains unchanged; the new mode is
+not a network verification or a provider permission grant. Read-semantic POSTs
+retain reviewed route/risk with a strict object schema. All non-GET still require
+independent exact-event approval. New dynamic/revised write acknowledgements
+remain pending authoritative read-back. No automatic self-approval, no actual
+write/route activation, and no changes to live infrastructure. Validate denial,
+revocation, stale batch CAS, no partial publication, compatible revisions,
+cross-store isolation, and fake HTTP transport for all supported methods before
+release. Complete CI and independent owner review remain mandatory.

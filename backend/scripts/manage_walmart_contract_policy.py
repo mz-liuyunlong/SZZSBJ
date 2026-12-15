@@ -14,9 +14,12 @@ from pathlib import Path
 from app.integrations.walmart.cloud_safety import CloudSafetyGate
 from app.integrations.walmart.contracts import sha256_hex
 from app.integrations.walmart.owner_approval import (
+    MAX_POLICY_RELEASE_BYTES,
     _directory,
     build_policy_manifest,
+    build_policy_release,
     publish_reviewed_policy,
+    publish_reviewed_release,
     read_private_json,
 )
 from app.integrations.walmart.unified_api import reviewed_registry
@@ -31,6 +34,14 @@ def _release() -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
 
+def _read_artifact(path: Path, *, limit: int):
+    directory = _directory(path.parent)
+    try:
+        return read_private_json(directory, path.name, limit=limit)
+    finally:
+        os.close(directory)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -41,9 +52,12 @@ def main() -> int:
     selection = plan.add_mutually_exclusive_group(required=True)
     selection.add_argument("--operation", action="append")
     selection.add_argument("--empty", action="store_true")
-    apply = commands.add_parser("apply")
-    apply.add_argument("--manifest", type=Path, required=True)
-    apply.add_argument("--reviewed-digest", required=True)
+    batch = commands.add_parser("plan-batch")
+    batch.add_argument("--selection", type=Path, required=True)
+    for command in ("apply", "apply-batch"):
+        apply = commands.add_parser(command)
+        apply.add_argument("--manifest", type=Path, required=True)
+        apply.add_argument("--reviewed-digest", required=True)
     args = parser.parse_args()
     try:
         release = _release()
@@ -61,11 +75,18 @@ def main() -> int:
                 json.dumps({"manifest": manifest, "sha256": sha256_hex(manifest)}, sort_keys=True)
             )
             return 0
-        directory = _directory(args.manifest.parent)
-        try:
-            artifact = read_private_json(directory, args.manifest.name, limit=4 * 1024 * 1024)
-        finally:
-            os.close(directory)
+        if args.command == "plan-batch":
+            manifest = build_policy_release(
+                registry,
+                release=release,
+                selections=_read_artifact(args.selection, limit=1024 * 1024),
+            )
+            print(
+                json.dumps({"manifest": manifest, "sha256": sha256_hex(manifest)}, sort_keys=True)
+            )
+            return 0
+        limit = MAX_POLICY_RELEASE_BYTES + 1024 if args.command == "apply-batch" else 4 * 1024**2
+        artifact = _read_artifact(args.manifest, limit=limit)
         if (
             not isinstance(artifact, dict)
             or set(artifact) != {"manifest", "sha256"}
@@ -76,7 +97,10 @@ def main() -> int:
         # The executor and main-host identities must not have this permission.
         client = CloudSafetyGate.from_env(os.environ)._redis
         try:
-            receipt = publish_reviewed_policy(
+            publish = (
+                publish_reviewed_release if args.command == "apply-batch" else publish_reviewed_policy
+            )
+            receipt = publish(
                 client,
                 registry,
                 artifact["manifest"],

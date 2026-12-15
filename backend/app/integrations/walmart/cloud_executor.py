@@ -15,7 +15,12 @@ from urllib.parse import unquote
 
 from app.integrations.walmart.cloud_contracts import builtin_for, builtin_non_get_registry
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
-from app.integrations.walmart.contracts import ContractError, ContractRegistry, PreparedRequest
+from app.integrations.walmart.contracts import (
+    ContractError,
+    ContractRegistry,
+    Operation,
+    PreparedRequest,
+)
 from app.integrations.walmart.generic_protocol import validate_path
 from app.integrations.walmart.https_transport import TransportRejected
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
@@ -45,8 +50,10 @@ MAX_RESULT_BYTES_V2 = 5 * 1024 * 1024 + 512 * 1024
 
 
 def _packaged_route(registry: ContractRegistry, request: PreparedRequest) -> bool:
-    """Do not let an alias of a packaged operation bypass its pinned contract."""
+    """Reject aliases; a reviewed revision of the same operation is not an alias."""
     for key in registry.keys():
+        if key == request.key:
+            continue
         operation = registry.get(key)
         if operation.method != request.method:
             continue
@@ -54,6 +61,48 @@ def _packaged_route(registry: ContractRegistry, request: PreparedRequest) -> boo
         if re.fullmatch(pattern, unquote(request.path), flags=re.IGNORECASE):
             return True
     return False
+
+
+def _reviewable_revision(
+    operation: Operation, previous: Operation | None, *, risk: str
+) -> bool:
+    """Full independent policy and exact approval still required for every revision."""
+    if (
+        not operation.family
+        or not operation.permission
+        or not operation.source
+        or operation.source == "unverified"
+        or not operation.media_supported
+        or operation.request_content_type != "application/json"
+        or operation.response_kind != "json"
+        or (operation.has_body and operation.request_schema is None)
+    ):
+        return False
+    if previous is None:
+        # Unknown non-GET operations never become a new read-semantic exception.
+        return operation.is_write and risk == RISK_WRITE
+    if (
+        operation.method != previous.method
+        or operation.path != previous.path
+        or operation.is_write != previous.is_write
+        or operation.request_content_type != previous.request_content_type
+        or operation.response_kind != previous.response_kind
+    ):
+        # A different operation identity, risk or media needs separate review.
+        return False
+    if operation.is_write:
+        return risk == RISK_WRITE
+    # Keep the existing reviewed POST route and read classification. Even a new
+    # owner-approved schema may not open an unrestricted body under the read ceiling.
+    schema = operation.request_schema
+    return (
+        risk == "read"
+        and operation.method == "POST"
+        and operation.has_body
+        and schema is not None
+        and schema.get("type") == "object"
+        and schema.get("additionalProperties") is False
+    )
 
 
 class WalmartCloudExecutor:
@@ -236,30 +285,24 @@ class WalmartCloudExecutor:
         operation = verified.operation
         if operation.key in PROTECTED_WRITE_KEYS and self._authorize_signed is None:
             raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
-        dynamic_write = False
+        revised = False
         if operation.method != "GET" or event.get("method") != "GET":
             if verified.risk != RISK_WRITE or self._max_risk == "write":
                 packaged = self._builtin_non_get or builtin_non_get_registry()
-                if operation.key in packaged.keys() or not self._shared_contract_policy:
-                    # Keep all existing pins, including read-semantic POST exceptions.
+                try:
                     operation = builtin_for(event.get("contract"), packaged)
-                else:
-                    # New non-GET is conservatively a write. The independent policy
-                    # pins its entire contract and the owner must approve this event.
-                    if (
-                        verified.risk != RISK_WRITE
-                        or not operation.is_write
-                        or not operation.family
-                        or not operation.permission
-                        or not operation.source
-                        or operation.source == "unverified"
-                        or not operation.media_supported
-                        or operation.request_content_type != "application/json"
-                        or operation.response_kind != "json"
-                        or (operation.has_body and operation.request_schema is None)
+                except ContractError:
+                    previous = (
+                        packaged.get(operation.key) if operation.key in packaged.keys() else None
+                    )
+                    if not self._shared_contract_policy or not _reviewable_revision(
+                        operation, previous, risk=verified.risk
                     ):
-                        raise ContractError("WALMART_CONTRACT_MISMATCH")
-                    dynamic_write = True
+                        raise
+                    # The independent policy pins the complete revised contract; the
+                    # exact event must also be approved before transport.
+                    revised = True
+        dynamic_write = revised and operation.is_write
         registry = ContractRegistry((operation,))
         # Same contract code as the server: path/query values are re-validated against the
         # field schemas and the resolved path must equal what the caller claims to call.
@@ -270,7 +313,7 @@ class WalmartCloudExecutor:
             raise ContractError("WALMART_OPERATION_MISMATCH")
         if accept != request.response_kind:
             raise ContractError("WALMART_OPERATION_MISMATCH")
-        if dynamic_write:
+        if revised:
             validate_path(request.path)
             if _packaged_route(self._builtin_non_get or builtin_non_get_registry(), request):
                 raise ContractError("WALMART_CONTRACT_MISMATCH")

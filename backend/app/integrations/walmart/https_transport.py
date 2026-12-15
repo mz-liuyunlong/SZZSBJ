@@ -2,8 +2,8 @@
 
 This module does not acquire or expose SSM secrets. Credentials must be injected
 by an owner-controlled secret resolver inside the protected SCF runtime.
-All network traffic requires a dedicated private CONNECT proxy. No direct
-network fallback, redirect following, arbitrary host or local proxy discovery.
+Use a dedicated private CONNECT proxy or an explicitly owner-approved VPC
+egress route. No fallback, redirects, arbitrary hosts or local proxy discovery.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import base64
 import ipaddress
 import json
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -83,7 +84,15 @@ class WalmartHttpsTransport:
         timeout: float = 12.0,
         pass_provider_errors: bool = False,
         protected_contracts: bool = False,
+        direct_bound_store: str | None = None,
     ) -> None:
+        if direct_bound_store is not None and (
+            not protected_contracts
+            or proxy_by_store
+            or not re.fullmatch(r"(?:HK|CN)[0-9]{4}", direct_bound_store)
+        ):
+            raise TransportRejected("WALMART_DIRECT_EGRESS_NOT_APPROVED")
+        self._direct_store = direct_bound_store
         self._proxies = {store: _private_proxy(url) for store, url in proxy_by_store.items()}
         self._secrets = secret_resolver
         self._timeout = timeout
@@ -95,7 +104,18 @@ class WalmartHttpsTransport:
 
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]:
         proxy = self._proxies.get(store_code)
-        if proxy is None:
+        if self._direct_store is not None:
+            if store_code != self._direct_store:
+                raise TransportRejected("WALMART_STORE_NOT_AUTHORIZED")
+            # This branch is only shipped in the executor, not the token broker.
+            from app.integrations.walmart.contracts import ContractError
+            from app.integrations.walmart.generic_protocol import validate_path
+
+            try:
+                validate_path(request.path)
+            except ContractError:
+                raise TransportRejected("WALMART_OPERATION_INVALID") from None
+        elif proxy is None:
             raise TransportRejected("WALMART_PRIVATE_EGRESS_REQUIRED")
         if not request.path.startswith("/v3/") or "//" in request.path or ".." in request.path:
             raise TransportRejected("WALMART_OPERATION_INVALID")

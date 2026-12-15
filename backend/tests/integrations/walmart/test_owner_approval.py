@@ -16,7 +16,9 @@ from app.integrations.walmart.owner_approval import (
     OwnerApprovalError,
     approve_reviewed_event,
     build_policy_manifest,
+    build_policy_release,
     publish_reviewed_policy,
+    publish_reviewed_release,
 )
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 from app.integrations.walmart.unified_api import reviewed_registry
@@ -217,4 +219,44 @@ def test_shared_event_approval_requires_independently_registered_new_contract():
         trusted_registry=registry,
     )
     assert receipt["approval_sha256"] == digest
+    assert len(owner.calls) == 1
+
+
+def test_reviewed_batch_release_validates_every_store_before_publication():
+    registry = reviewed_registry()
+    owner = FakeOwner()
+    release = "a" * 40
+    selections = [
+        {
+            "store": STORE,
+            "revision": 1,
+            "previous_sha256": "",
+            "operation_keys": ["item_retire"],
+        },
+        {
+            "store": "HK2615",
+            "revision": 1,
+            "previous_sha256": "",
+            "operation_keys": ["wfs_inventory"],
+        },
+    ]
+    plan = build_policy_release(registry, release=release, selections=selections)
+    digest = sha256_hex(plan)
+    receipt = publish_reviewed_release(
+        owner, registry, plan, reviewed_digest=digest, expected_release=release
+    )
+    assert receipt["store_count"] == 2
+    assert len(owner.calls) == 1
+    tampered = json.loads(json.dumps(plan))
+    tampered["manifests"][1]["contracts"][0]["path"] = "/v3/synthetic-altered"
+    with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_PUBLICATION_DENIED"):
+        publish_reviewed_release(
+            owner,
+            registry,
+            tampered,
+            reviewed_digest=sha256_hex(tampered),
+            expected_release=release,
+        )
+    with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_MANIFEST_INVALID"):
+        build_policy_release(registry, release=release, selections=[selections[0]] * 2)
     assert len(owner.calls) == 1

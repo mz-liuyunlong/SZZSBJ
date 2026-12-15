@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from app.integrations.walmart.cloud_contracts import builtin_for, builtin_non_get_registry
+from app.integrations.walmart.cloud_contracts import builtin_for
 from app.integrations.walmart.cloud_safety import (
     _CONSUMED,
     _KEYS,
@@ -50,7 +50,9 @@ _EVENT_FIELDS = frozenset(
 
 # Only the independent owner executes this. Never give the main host this Redis identity.
 # The runtime's existing ACL must deny HSET on the control hash.
-_GRANT = _POLICY_LOOKUP + """
+_GRANT = (
+    _POLICY_LOOKUP
+    + """
 for i=1,#KEYS do
     if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
 end
@@ -76,6 +78,7 @@ if policy_sha ~= '' then
 end
 return 1
 """
+)
 
 
 class OwnerApprovalError(RuntimeError):
@@ -247,20 +250,20 @@ def approve_reviewed_event(
             bound_function=function,
             replay=MemoryReplayStore(),
         ).verify(event)
-        packaged = builtin_non_get_registry()
-        if verified.operation.key in packaged.keys() or not shared_policy:
-            operation = builtin_for(event["contract"], packaged)
+        if not shared_policy:
+            operation = builtin_for(event["contract"])
         else:
-            # Only the independent owner's reviewed checkout may supply a new
-            # contract. A signed caller envelope cannot extend its own authority.
+            # Use only the owner's independently reviewed registry. This also
+            # covers a new version of an existing contract in a stale SCF package.
             if trusted_registry is None:
                 raise ValueError
             operation = trusted_registry.get(operation_key)
             if (
                 not operation.enabled
-                or not operation.is_write
-                or verified.risk != RISK_WRITE
+                or not operation.family
+                or not operation.permission
                 or operation.method == "GET"
+                or operation.is_write != (verified.risk == RISK_WRITE)
                 or shared_contract_scope(store, trusted_registry.contract_for(operation_key))
                 != shared_contract_scope(store, event["contract"])
             ):
@@ -298,7 +301,9 @@ def approve_reviewed_event(
 _MAX_POLICY_OPERATIONS = 256
 _MAX_POLICY_REVISION = 2147483647
 _POLICY_FIELDS = {"schema", "store", "release", "revision", "previous_sha256", "contracts"}
-_PUBLISH = _POLICY_LOOKUP + """
+_PUBLISH = (
+    _POLICY_LOOKUP
+    + """
 for i=1,#KEYS do
     if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
 end
@@ -324,6 +329,7 @@ if not redis.call('XADD', KEYS[2], 'NOMKSTREAM', '*',
 redis.call('HSET', KEYS[1], field, ARGV[5])
 return 1
 """
+)
 
 
 def build_policy_manifest(
@@ -377,6 +383,58 @@ def build_policy_manifest(
         raise OwnerApprovalError("WALMART_POLICY_MANIFEST_INVALID") from None
 
 
+def _prepare_publication(
+    registry: ContractRegistry,
+    manifest: dict[str, Any],
+    *,
+    reviewed_digest: str,
+    expected_release: str,
+) -> tuple[dict[str, Any], str]:
+    """Validate the exact reviewed manifest against the independent checkout."""
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest) != _POLICY_FIELDS
+        or type(manifest["schema"]) is not int
+        or manifest["schema"] != 1
+        or manifest["release"] != expected_release
+        or not isinstance(manifest["contracts"], list)
+        or len(manifest["contracts"]) > _MAX_POLICY_OPERATIONS
+        or not _DIGEST.fullmatch(reviewed_digest)
+        or sha256_hex(manifest) != reviewed_digest
+    ):
+        raise ValueError
+    expected = build_policy_manifest(
+        registry,
+        store=manifest["store"],
+        release=manifest["release"],
+        revision=manifest["revision"],
+        previous_sha256=manifest["previous_sha256"],
+        operation_keys=[contract["key"] for contract in manifest["contracts"]],
+    )
+    if canonical_json(expected) != canonical_json(manifest):
+        raise ValueError
+    store = manifest["store"]
+    snapshot = {
+        "schema": 1,
+        "store": store,
+        "revision": manifest["revision"],
+        "manifest_sha256": reviewed_digest,
+        "scopes": {
+            shared_contract_scope(store, contract): 1 for contract in manifest["contracts"]
+        },
+    }
+    encoded = canonical_json(snapshot).decode("utf-8")
+    if len(encoded.encode("utf-8")) > 65536:
+        raise ValueError
+    return {
+        "store": store,
+        "revision": manifest["revision"],
+        "manifest_sha256": reviewed_digest,
+        "release": expected_release,
+        "contract_count": len(manifest["contracts"]),
+    }, encoded
+
+
 def publish_reviewed_policy(
     redis_client: Any,
     registry: ContractRegistry,
@@ -387,47 +445,15 @@ def publish_reviewed_policy(
 ) -> dict[str, Any]:
     """Owner-only CAS publication of an explicitly reviewed complete store policy."""
     try:
-        if (
-            not isinstance(manifest, dict)
-            or set(manifest) != _POLICY_FIELDS
-            or type(manifest["schema"]) is not int
-            or manifest["schema"] != 1
-            or manifest["release"] != expected_release
-            or not isinstance(manifest["contracts"], list)
-            or len(manifest["contracts"]) > _MAX_POLICY_OPERATIONS
-            or not _DIGEST.fullmatch(reviewed_digest)
-            or sha256_hex(manifest) != reviewed_digest
-        ):
-            raise ValueError
-        expected = build_policy_manifest(
-            registry,
-            store=manifest["store"],
-            release=manifest["release"],
-            revision=manifest["revision"],
-            previous_sha256=manifest["previous_sha256"],
-            operation_keys=[contract["key"] for contract in manifest["contracts"]],
+        receipt, encoded = _prepare_publication(
+            registry, manifest, reviewed_digest=reviewed_digest, expected_release=expected_release
         )
-        if canonical_json(expected) != canonical_json(manifest):
-            raise ValueError
-        store = manifest["store"]
-        snapshot = {
-            "schema": 1,
-            "store": store,
-            "revision": manifest["revision"],
-            "manifest_sha256": reviewed_digest,
-            "scopes": {
-                shared_contract_scope(store, contract): 1 for contract in manifest["contracts"]
-            },
-        }
-        encoded = canonical_json(snapshot).decode("utf-8")
-        if len(encoded) > 65536:
-            raise ValueError
         result = redis_client.eval(
             _PUBLISH,
             2,
             _KEYS[0],
             _KEYS[2],
-            store,
+            receipt["store"],
             manifest["previous_sha256"],
             manifest["revision"],
             reviewed_digest,
@@ -436,12 +462,136 @@ def publish_reviewed_policy(
         )
         if type(result) is not int or result != 1:
             raise ValueError
+        return receipt
+    except Exception:
+        raise OwnerApprovalError("WALMART_POLICY_PUBLICATION_DENIED") from None
+
+
+MAX_POLICY_RELEASE_BYTES = 32 * 1024 * 1024
+_MAX_RELEASE_STORES = 200
+_SELECTION_FIELDS = {"store", "revision", "previous_sha256", "operation_keys"}
+_PUBLISH_BATCH = (
+    _POLICY_LOOKUP
+    + """
+for i=1,#KEYS do
+    if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
+end
+local ok, rows = pcall(cjson.decode, ARGV[1])
+if not ok or type(rows) ~= 'table' or #rows < 1 or #rows > 200 then return -1 end
+local fields = {}
+local seen = {}
+for _, row in ipairs(rows) do
+    local store = row.store
+    if type(store) ~= 'string' or seen[store] then return -1 end
+    seen[store] = true
+    local field = 'policy:' .. store
+    local previous = redis.call('HGET', KEYS[1], field)
+    if not previous then
+        if row.previous_sha256 ~= '' or row.revision ~= 1 then return 0 end
+    else
+        local current = load_policy(previous, store)
+        if not current or current.manifest_sha256 ~= row.previous_sha256
+           or row.revision ~= current.revision + 1 then return 0 end
+    end
+    local candidate = load_policy(row.snapshot, store)
+    if not candidate or candidate.revision ~= row.revision
+       or candidate.manifest_sha256 ~= row.manifest_sha256 then return -1 end
+    fields[#fields+1] = field
+    fields[#fields+1] = row.snapshot
+end
+-- All stores passed CAS before any publication. One HSET replaces the full batch.
+if not redis.call('XADD', KEYS[2], 'NOMKSTREAM', '*',
+                  'event', 'contract_policy_batch_publish_intent',
+                  'release_sha256', ARGV[2], 'release', ARGV[3],
+                  'stores', ARGV[4]) then return -1 end
+redis.call('HSET', KEYS[1], unpack(fields))
+return 1
+"""
+)
+
+
+def build_policy_release(
+    registry: ContractRegistry, *, release: str, selections: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Build one offline review artifact for up to 200 explicitly selected stores."""
+    try:
+        if not isinstance(selections, list) or not 1 <= len(selections) <= _MAX_RELEASE_STORES:
+            raise ValueError
+        if any(not isinstance(row, dict) or set(row) != _SELECTION_FIELDS for row in selections):
+            raise ValueError
+        stores = [row["store"] for row in selections]
+        if len(set(stores)) != len(stores):
+            raise ValueError
+        manifests = [
+            build_policy_manifest(registry, release=release, **row)
+            for row in sorted(selections, key=lambda row: row["store"])
+        ]
+        candidate = {"schema": 1, "release": release, "manifests": manifests}
+        if len(canonical_json(candidate)) > MAX_POLICY_RELEASE_BYTES:
+            raise ValueError
+        return candidate
+    except Exception:
+        raise OwnerApprovalError("WALMART_POLICY_MANIFEST_INVALID") from None
+
+
+def publish_reviewed_release(
+    redis_client: Any,
+    registry: ContractRegistry,
+    release: dict[str, Any],
+    *,
+    reviewed_digest: str,
+    expected_release: str,
+) -> dict[str, Any]:
+    """Publish an exact independently reviewed batch; a stale store aborts all stores."""
+    try:
+        if (
+            not isinstance(release, dict)
+            or set(release) != {"schema", "release", "manifests"}
+            or type(release["schema"]) is not int
+            or release["schema"] != 1
+            or release["release"] != expected_release
+            or not isinstance(release["manifests"], list)
+            or not 1 <= len(release["manifests"]) <= _MAX_RELEASE_STORES
+            or len(canonical_json(release)) > MAX_POLICY_RELEASE_BYTES
+            or not _DIGEST.fullmatch(reviewed_digest)
+            or sha256_hex(release) != reviewed_digest
+        ):
+            raise ValueError
+        entries, receipts, audit = [], [], []
+        for manifest in release["manifests"]:
+            receipt, encoded = _prepare_publication(
+                registry,
+                manifest,
+                reviewed_digest=sha256_hex(manifest),
+                expected_release=expected_release,
+            )
+            metadata = {
+                **receipt,
+                "previous_sha256": manifest["previous_sha256"],
+            }
+            entries.append({**metadata, "snapshot": encoded})
+            receipts.append(receipt)
+            audit.append(metadata)
+        stores = [row["store"] for row in receipts]
+        if stores != sorted(set(stores)):
+            raise ValueError
+        result = redis_client.eval(
+            _PUBLISH_BATCH,
+            2,
+            _KEYS[0],
+            _KEYS[2],
+            canonical_json(entries).decode("utf-8"),
+            reviewed_digest,
+            expected_release,
+            canonical_json(audit).decode("utf-8"),
+        )
+        if type(result) is not int or result != 1:
+            raise ValueError
         return {
-            "store": store,
-            "revision": manifest["revision"],
-            "manifest_sha256": reviewed_digest,
             "release": expected_release,
-            "contract_count": len(manifest["contracts"]),
+            "release_sha256": reviewed_digest,
+            "store_count": len(receipts),
+            "stores": receipts,
         }
     except Exception:
         raise OwnerApprovalError("WALMART_POLICY_PUBLICATION_DENIED") from None

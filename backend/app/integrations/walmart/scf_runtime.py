@@ -75,6 +75,7 @@ PUBLIC_KEYS_ENV = "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"
 MAX_RISK_ENV = "SZZSBJ_WALMART_MAX_RISK"
 EGRESS_MODE_ENV = "SZZSBJ_WALMART_EGRESS_MODE"
 DIRECT_APPROVED_ENV = "SZZSBJ_WALMART_DIRECT_PUBLIC_APPROVED"
+DIRECT_PROTECTED_APPROVED_ENV = "SZZSBJ_WALMART_DIRECT_PROTECTED_APPROVED"
 GENERIC_POLICY_ENV = "SZZSBJ_WALMART_GENERIC_POLICY"
 GENERIC_READ_PATHS_ENV = "SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS"
 CONTRACT_POLICY_SOURCE_ENV = "SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE"
@@ -154,11 +155,10 @@ def _max_risk_from_env(write_mode: bool) -> str:
 def _transport_from_env(
     *, store: str, secrets: TencentSsmResolver, signed: bool, write_mode: bool
 ) -> WalmartHttpsTransport | WalmartDirectReadOnlyTransport:
-    """Keep private proxy as default. Direct public egress is explicitly read-only.
+    """Select exactly one independently approved route; never fall back.
 
-    Existing SCF v1 functions used direct-public-readonly. A v3 signed GET may use
-    that same approved network path; a non-GET is denied in the executor *and*
-    in WalmartDirectReadOnlyTransport, regardless of the signed contract.
+    The old direct-public-readonly mode remains unchanged. Protected direct VPC
+    egress requires separate owner approval, V3 and the shared cloud policy.
     """
     mode = os.environ.get(EGRESS_MODE_ENV, "").strip()
     if mode == "direct-public-readonly":
@@ -169,6 +169,25 @@ def _transport_from_env(
             secret_resolver=secrets,
             timeout=12.0,
             pass_provider_errors=signed,
+        )
+    if mode == "direct-vpc-protected":
+        if (
+            not signed
+            or security_mode(os.environ) != "protected-contracts"
+            or os.environ.get(CONTRACT_POLICY_SOURCE_ENV, "packaged").strip() != "shared"
+            or os.environ.get(DIRECT_PROTECTED_APPROVED_ENV) != "1"
+            or os.environ.get("SZZSBJ_WALMART_PRIVATE_PROXIES", "").strip()
+        ):
+            raise ValueError("WALMART_DIRECT_EGRESS_NOT_APPROVED")
+        # Actual fixed-EIP proof belongs to the owner-approved deployment gate.
+        # No caller input may select an egress or supply a destination host.
+        return WalmartHttpsTransport(
+            proxy_by_store={},
+            secret_resolver=secrets,
+            timeout=90.0,
+            pass_provider_errors=True,
+            protected_contracts=True,
+            direct_bound_store=store,
         )
     if mode not in ("", "private-proxy"):
         raise ValueError("WALMART_EGRESS_NOT_APPROVED")
@@ -383,8 +402,8 @@ def _shared_contract_policy(
 ) -> Callable[[dict[str, Any], PreparedRequest], None]:
     """Independent policy for a verified V3 event; no caller-created approval.
 
-    The executor keeps the packaged pins for existing operations and only permits
-    new write contracts under the independently published policy and exact approval.
+    New and revised contracts require the independently published exact shape;
+    existing route identity and risk semantics stay pinned.
     """
 
     def authorize(event: dict[str, Any], request: PreparedRequest) -> None:

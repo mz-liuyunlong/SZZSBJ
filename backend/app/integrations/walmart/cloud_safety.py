@@ -64,7 +64,9 @@ end
 # One global, conservative admission interval across all workers. The control
 # hash is read-only to the runtime identity. No key may be created by admission.
 # A consumed interval is not refunded if audit persistence fails.
-_ADMIT = _POLICY_LOOKUP + """
+_ADMIT = (
+    _POLICY_LOOKUP
+    + """
 local control = redis.call('HMGET', KEYS[1], 'enabled', 'min_interval_ms')
 if control[1] == '0' then return 0 end
 local interval = tonumber(control[2])
@@ -112,6 +114,7 @@ if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
                   'policy_revision', policy_revision) then return -1 end
 return 1
 """
+)
 
 
 def security_mode(env: Mapping[str, str]) -> str:

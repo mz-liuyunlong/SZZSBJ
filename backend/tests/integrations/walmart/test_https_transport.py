@@ -259,3 +259,51 @@ def test_protected_report_zip_refuses_unapproved_origin(url):
 
     with pytest.raises(TransportRejected, match="WALMART_REPORT_DOWNLOAD_HOST_DENIED"):
         _fetch_protected_report_zip(NoDownload(), 200, {"downloadURL": url})
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_explicit_protected_vpc_transport_uses_only_bound_store_and_fixed_host(monkeypatch, method):
+    FakeClient.instances.clear()
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={},
+        direct_bound_store="HK2615",
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    request = PreparedRequest(
+        key="synthetic_contract",
+        method=method,
+        path="/v3/example",
+        query={},
+        body=None,
+        is_write=method != "GET",
+    )
+    with pytest.raises(TransportRejected, match="WALMART_STORE_NOT_AUTHORIZED"):
+        transport.execute(store_code="CN2502", request=request)
+    assert not FakeClient.instances
+    assert transport.execute(store_code="HK2615", request=request) == (200, {"items": []})
+    client = FakeClient.instances[0]
+    assert client.kwargs["proxy"] is None
+    assert client.kwargs["trust_env"] is False
+    assert client.kwargs["follow_redirects"] is False
+    assert [call[:2] for call in client.calls] == [
+        ("POST", "https://marketplace.walmartapis.com/v3/token"),
+        (method, "https://marketplace.walmartapis.com/v3/example"),
+    ]
+
+
+def test_protected_direct_transport_rejects_ambiguous_configuration():
+    with pytest.raises(TransportRejected, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        WalmartHttpsTransport(
+            proxy_by_store={},
+            direct_bound_store="HK2615",
+            secret_resolver=FakeSecretResolver(),
+        )
+    with pytest.raises(TransportRejected, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        WalmartHttpsTransport(
+            proxy_by_store={"HK2615": "http://10.2.3.4:3128"},
+            direct_bound_store="HK2615",
+            secret_resolver=FakeSecretResolver(),
+            protected_contracts=True,
+        )
