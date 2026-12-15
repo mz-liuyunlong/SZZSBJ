@@ -700,3 +700,14 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 | PUT /api/woocommerce/products/{store_id}/{product_id}/price | Existing verified WooCommerce price write/readback and biz_config_audit; reuse action:products:product-management:recalculate-pricing, super-admin wildcard retained, no additional Woo store scope |
 
 No new permission catalog entries, migrations, provider endpoints, business tables or automatic grants. The existing pricing action also retains its original recalculate operation. See [API](../api/woocommerce-price-permission.md) and [SOP](../sop/woocommerce-price-permission.md).
+
+
+## 2026-12-15 WooCommerce 八站覆盖与提交锁修复
+
+| Interface / dataset | Authority / change | Access |
+|---|---|---|
+| biz_woo_auto_publish_items | NEW_SYSTEM_OWNED；claim_id UUID 主键，(item_id,target_store_id) 唯一；保留未指定站点旧 REVIEW；PREPARED 为发送前检查点 | 任务执行器写，超级管理员分页读 |
+| GET /api/woocommerce/products/publish-records | 声明记录；新增 claim_id，状态包含 PREPARED，按更新时间与 claim_id 排序 | 既有超级管理员 |
+| woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
+
+不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。

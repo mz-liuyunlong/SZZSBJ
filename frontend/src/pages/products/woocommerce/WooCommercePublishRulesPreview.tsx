@@ -96,7 +96,7 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
     {error && <Alert type="error" showIcon message={error} action={!saving && <Button onClick={() => setReload(n => n + 1)}>重新读取</Button>} />}
     <Spin spinning={loading || saving}>
     {draft && data && <div className="woo-rules">
-      <div className="woo-rules__section-title woo-rules__master"><h2>自动刊登配置</h2><Text type="secondary">8站全局去重、均衡分配、本站唯一品牌及分类；只创建缺失商品。</Text><Switch checked={draft.auto_publish_enabled} checkedChildren="开启" unCheckedChildren="关闭" onChange={v => update({ auto_publish_enabled: v })} /></div>
+      <div className="woo-rules__section-title woo-rules__master"><h2>自动刊登配置</h2><Text type="secondary">全部8站上架，按商品ID + 站点去重；缺哪个站补哪个站，使用本站品牌及分类。</Text><Switch checked={draft.auto_publish_enabled} checkedChildren="开启" unCheckedChildren="关闭" onChange={v => update({ auto_publish_enabled: v })} /></div>
       <section className="woo-rules__section">
         <div className="woo-rules__section-title"><h2>历史品牌对应配置（不用于自动分配）</h2><Button icon={<PlusOutlined />} onClick={() => update({ mappings: [...mappings, { key: rowKey(), source_brand: "", target_store_id: "", target_brand_id: "", target_category_id: "", enabled: false }] })}>新增规则</Button></div>
         <ReportTableShell label="品牌对应规则" className="woo-rules__table"><ProTable<Mapping> rowKey="key" search={false} options={false} toolBarRender={false} tableAlertRender={false} pagination={false} bordered size="small" tableLayout="fixed" columns={mappingColumns} dataSource={mappings} scroll={{x: 852}} /></ReportTableShell>
