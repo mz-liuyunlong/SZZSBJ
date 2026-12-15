@@ -1215,8 +1215,9 @@ def test_protected_write_ack_requires_read_back(world, monkeypatch):
     assert records[-1].error_code == "WALMART_WRITE_VERIFICATION_REQUIRED"
 
 
-def test_protected_shared_gateway_refuses_legacy_or_missing_approval(tmp_path):
-    mode = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"}
+@pytest.mark.parametrize("execution_mode", ["protected-shared", "protected-shared-coexist"])
+def test_protected_shared_gateway_refuses_legacy_or_missing_approval(tmp_path, execution_mode):
+    mode = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": execution_mode}
     for protocol in ("1", "3"):
         env = _env(tmp_path, protocol, **mode)
         with pytest.raises(GatewayError, match="WALMART_SHARED_APPROVAL_REQUIRED"):
@@ -1236,7 +1237,8 @@ def test_protected_shared_gateway_requires_shared_foundation(tmp_path):
         )
 
 
-def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["protected-shared", "protected-shared-coexist"])
+def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatch, mode):
     from app.integrations.walmart import gateway as gateway_module
     from app.integrations.walmart import routed_scf
 
@@ -1252,7 +1254,7 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
     monkeypatch.setattr(
         gateway_module.RedisScanJournal, "from_env", classmethod(lambda cls, env: object())
     )
-    env = _env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE="protected-shared")
+    env = _env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=mode)
     gateway = WalmartGateway.from_env(
         environ=env,
         identity_provider=_Identity(),
@@ -1262,5 +1264,6 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
     assert gateway._protected_non_get
     assert seen["function_qualifier"] == "protected-shared"
     assert seen["bridge_version"] == 3
+    assert seen["result_limit"] == 6 * 1024 * 1024
     assert seen["owner_approval"] is not None
     assert set(gateway.registry.keys()) == set(reviewed_registry().keys())

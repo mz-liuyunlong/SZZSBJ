@@ -825,25 +825,38 @@ operation key, and existing approval/idempotency requirements. No new generic
 method/path proxy is exposed. The opt-in main-host protected mode selects the
 independent `protected-shared` function alias, requires V3 signing, owner
 approval, request budget, scan journal and durable persistence. Its supported
-legacy factories and generic entrypoint reject rather than downgrade. Default
-legacy mode remains unchanged. Business owners must migrate and test existing
-callers before enabling the new main-host mode; this PR does not switch any
-existing task, route or store. Old alias isolation, actual CAM/SSM/Redis ACLs and
-fixed-EIP verification remain mandatory before production activation.
+legacy factories and generic entrypoint reject rather than downgrade in strict
+cutover mode. Default legacy mode remains unchanged. Existing lanes need not
+be migrated to activate the new gateway in the coexistence mode below. Old
+alias isolation, actual CAM/SSM/Redis ACLs and fixed-EIP verification remain
+mandatory before production activation.
 
-## Required production cutover
+## Required activation without forced business migration (owner scope clarification)
 
-The owner requires the new public execution mode to be permanently enabled after
-acceptance; legacy is a temporary migration state, not the delivery target.
-Finance recon payout GET calls use the canonical gateway in protected-shared
-mode (two existing contracts, verified request correlation ID, no fallback).
-Before the main-host mode is switched, migrate and verify the remaining active
-callers, especially legacy SCF facades, report creation/download and store-server
-business routes. Verify each store's independently approved contract policy,
-fixed egress and protected alias, and the main-host approval/budget/scan/audit
-foundation. Non-GET grants remain independent. Only after all active callers
-are covered, set `SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=protected-shared` and
-`SZZSBJ_WALMART_SCF_PROTOCOL=3` in the persistent production configuration and
-restart the relevant services once. Do not enable writes or create owner grants
-as part of this change. Preserve old configuration/artifact for explicit owner
-rollback; no automatic fallback. Code merge alone is not a production cutover.
+The new public execution framework must be usable permanently after acceptance.
+It is not necessary to implement every Walmart API in advance or migrate
+existing SEM, PMC, WFS fee-report or remote collection routes in this PR.
+
+- `legacy`: unchanged prior composition during installation/rollback.
+- `protected-shared-coexist`: the public production gateway always selects
+  the protected-shared SCF alias, signed V3, shared policy and the same
+  independent approval/budget/scan/audit prerequisites as strict mode.
+  Existing finance, legacy inventory facade, SEM and dedicated store-server
+  routes remain unchanged. This is the initial activation mode, not a claim
+  that every legacy lane has been retired or isolated.
+- `protected-shared`: strict future cutover; legacy factories reject and the
+  migrated finance and inventory adapters select the protected gateway.
+  Enable only after separate caller and route acceptance. Store-server
+  routes have independent switches; do not silently reroute them.
+
+After cloud acceptance set `SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=protected-shared-coexist`
+and `SZZSBJ_WALMART_SCF_PROTOCOL=3` once in persistent main-host configuration.
+New business integrations use build_production_gateway, reviewed contracts
+and independently published policy, never the legacy generic client. Failure
+of a protected request does not trigger legacy fallback. The existing legacy
+lane remains a residual security surface; verify actual IAM, signer isolation
+and fixed EIP. Retire old permissions separately after accepted migration.
+
+Verify each enabled store's policy, alias, replay, ACLs, fixed egress and
+main-host foundation. Non-GET exact-event approvals remain independent; no
+new writes or owner grants are enabled by this PR. Code merge is not activation.

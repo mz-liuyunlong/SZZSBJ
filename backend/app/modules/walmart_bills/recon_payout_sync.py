@@ -1,7 +1,7 @@
 """把沃尔玛对账报表的每期打款额写到 mart_walmart_bill_periods（0097）。
 
 一次同步：每家店 1 次「可用日期」+ 每个缺的期 1 次「第一页」（100 行），只读 GET。
-新保护模式走 V3 公共执行网关；旧模式保留原 V4 通道。仅允许 recon_payout.ALLOWED_PATHS。
+正式切换模式走 V3 公共执行网关；旧模式及并行模式保留原 V4 通道。仅允许 recon_payout.ALLOWED_PATHS。
 - 只拉账单日 ≥ RECON_PAYOUT_START（2026-11-01）的期：10 月及以前已人工对完，不碰
   （Rocky 2026-11-26）。
 - 每页先原样落 raw_walmart_recon_report_pages（RAW），再解析写期表。
@@ -376,7 +376,9 @@ def enabled(environ: Mapping[str, str] | None = None) -> bool:
 def production_call() -> WalmartCall:
     from app.integrations.walmart.gateway import Actor, GatewayError, public_execution_mode
 
-    if public_execution_mode(os.environ) == "legacy":
+    # Keep the existing finance route during coexistence; never fall back
+    # from a failed protected request in strict cutover mode.
+    if public_execution_mode(os.environ) != "protected-shared":
         from app.integrations.walmart.generic_client import call_walmart
 
         return call_walmart

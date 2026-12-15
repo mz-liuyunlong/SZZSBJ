@@ -69,15 +69,21 @@ DEFAULT_SIGNING_KEY_FILE = "/etc/szzsbj/walmart-contract-signing.pem"
 
 
 def public_execution_mode(env: Mapping[str, str]) -> str:
-    """Main-host, one-time rollout choice. No request can select a weaker route."""
+    """Owner-selected rollout, never a request parameter.
+
+    Coexistence enables the new gateway without switching existing routes.
+    Strict protected-shared requires separately accepted caller migration.
+    """
     mode = env.get(PUBLIC_EXECUTION_MODE_ENV, "legacy").strip()
-    if mode not in ("legacy", "protected-shared"):
+    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
         raise GatewayError("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
     return mode
 
 
 def require_legacy_execution(env: Mapping[str, str]) -> None:
-    if public_execution_mode(env) != "legacy":
+    # Coexistence grants no new legacy permissions. The protected gateway
+    # never invokes the independently configured legacy route.
+    if public_execution_mode(env) == "protected-shared":
         raise GatewayError("WALMART_USE_PUBLIC_GATEWAY")
 
 
@@ -1018,7 +1024,7 @@ class WalmartGateway:
             # ...and a durable outbox so unpersisted audit results survive a restart.
             raise GatewayError("WALMART_AUDIT_OUTBOX_REQUIRED")
         env = os.environ if environ is None else environ
-        protected_shared = public_execution_mode(env) == "protected-shared"
+        protected_shared = public_execution_mode(env) != "legacy"
         try:
             configured_approval = approval_from_env(env)
             if configured_approval is not None and owner_approval is not None:
@@ -1071,7 +1077,8 @@ class WalmartGateway:
                 allowed_stores=stores,
                 function_by_store=function_by_store,
                 cloud_api=RefreshingScfApi(
-                    provider, scf_response_limit=MAX_SCF_RESPONSE_BYTES if protected_shared else MAX_BYTES
+                    provider,
+                    scf_response_limit=MAX_SCF_RESPONSE_BYTES if protected_shared else MAX_BYTES,
                 ),
                 function_qualifier=PROTECTED_FUNCTION_ALIAS if protected_shared else "stable",
                 bridge_version=3,

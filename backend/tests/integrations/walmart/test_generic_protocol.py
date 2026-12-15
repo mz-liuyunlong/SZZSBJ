@@ -648,3 +648,20 @@ def test_protected_shared_mode_blocks_legacy_read_and_write_factories(monkeypatc
         make_walmart_read_api(approved_read_keys=frozenset({"wfs_inventory"}), **kwargs)
     with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
         make_walmart_write_api(approved_write_keys=frozenset({"item_retire"}), **kwargs)
+
+
+def test_coexistence_keeps_existing_generic_route(monkeypatch):
+    from app.integrations.walmart import generic_client
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
+    calls = []
+
+    class ExistingClient:
+        def call(self, store_code, method, path, **kwargs):
+            calls.append((store_code, method, path, kwargs))
+            return "synthetic-existing-result"
+
+    monkeypatch.setattr(generic_client, "get_generic_client", ExistingClient)
+    result = generic_client.call_walmart(STORE, "GET", "/v3/items")
+    assert result == "synthetic-existing-result"
+    assert len(calls) == 1

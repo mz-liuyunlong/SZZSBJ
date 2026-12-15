@@ -714,3 +714,14 @@ def test_recon_protected_mode_uses_scoped_v3_gateway(monkeypatch):
     assert len(calls) == 1
     with pytest.raises(rp.ReconPayoutError, match="WALMART_STORE_NOT_AUTHORIZED"):
         call("CN2602", "GET", rp.RECON_DATES_PATH, query={}, response_kind="json")
+
+
+def test_recon_coexistence_keeps_existing_route(monkeypatch):
+    from app.integrations.walmart import generic_client
+    from app.modules.walmart_scf import persistence
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
+    monkeypatch.setattr(
+        persistence, "build_production_gateway", lambda *a, **kw: pytest.fail("unexpected switch")
+    )
+    assert sync.production_call() is generic_client.call_walmart
