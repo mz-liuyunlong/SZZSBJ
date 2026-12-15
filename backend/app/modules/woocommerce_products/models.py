@@ -272,7 +272,13 @@ biz_woo_submission_store_configs = sa.Table(
 biz_woo_auto_publish_items = sa.Table(
     "biz_woo_auto_publish_items",
     Base.metadata,
-    sa.Column("item_id", sa.String(128), primary_key=True),
+    sa.Column(
+        "claim_id",
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    ),
+    sa.Column("item_id", sa.String(128), nullable=False),
     sa.Column("state", sa.String(32), nullable=False),
     sa.Column("target_store_id", postgresql.UUID(as_uuid=True)),
     sa.Column("source_account_ref", sa.String(128)),
@@ -297,8 +303,9 @@ biz_woo_auto_publish_items = sa.Table(
         name="fk_woo_auto_publish_store",
         ondelete="RESTRICT",
     ),
+    sa.UniqueConstraint("item_id", "target_store_id", name="uq_woo_auto_publish_item_site"),
     sa.CheckConstraint(
-        "state IN ('REVIEW','REJECTED','SUBMITTING','UNKNOWN',"
+        "state IN ('REVIEW','REJECTED','PREPARED','SUBMITTING','UNKNOWN',"
         "'REMOTE_VERIFIED','SYNC_PENDING','SUCCEEDED')",
         name="ck_woo_auto_publish_state",
     ),
@@ -314,3 +321,10 @@ biz_woo_auto_publish_items = sa.Table(
     ),
 )
 sa.Index("ix_woo_auto_publish_state", biz_woo_auto_publish_items.c.state)
+# Unscoped reviews from the previous global policy remain audit evidence.
+sa.Index(
+    "uq_woo_auto_publish_legacy_review",
+    biz_woo_auto_publish_items.c.item_id,
+    unique=True,
+    postgresql_where=biz_woo_auto_publish_items.c.target_store_id.is_(None),
+)
