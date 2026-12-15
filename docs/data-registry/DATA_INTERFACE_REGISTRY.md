@@ -692,6 +692,15 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，正式部署及每日销售真实数据验收后执行；本 PR 不操作生产。
 - 生产数据覆盖、CI 和任务注册尚需实际验收；不新增上游凭证生产链路。
 
+## 2026-12-15 WooCommerce manual price RBAC (candidate, no migration)
+
+| Interface | Authority / access |
+|---|---|
+| GET /api/woocommerce/products | Existing authenticated DIM catalog; each row additionally returns canEditPrice from existing pricing action; no change to read visibility |
+| PUT /api/woocommerce/products/{store_id}/{product_id}/price | Existing verified WooCommerce price write/readback and biz_config_audit; reuse action:products:product-management:recalculate-pricing, super-admin wildcard retained, no additional Woo store scope |
+
+No new permission catalog entries, migrations, provider endpoints, business tables or automatic grants. The existing pricing action also retains its original recalculate operation. See [API](../api/woocommerce-price-permission.md) and [SOP](../sop/woocommerce-price-permission.md).
+
 
 ## 2026-12-15 WooCommerce 八站覆盖与提交锁修复
 
