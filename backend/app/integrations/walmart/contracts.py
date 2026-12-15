@@ -341,7 +341,9 @@ def _validate_schema(
         for choice in choices:
             try:
                 if isinstance(choice, dict):
-                    _validate_schema(value, choice, depth + 1, multiline=multiline, binary_limit=binary_limit)
+                    _validate_schema(
+                        value, choice, depth + 1, multiline=multiline, binary_limit=binary_limit
+                    )
                     valid += 1
             except ContractError:
                 pass
@@ -351,7 +353,13 @@ def _validate_schema(
     if isinstance(kind, list):
         for option in kind:
             try:
-                _validate_schema(value, {**schema, "type": option}, depth + 1, multiline=multiline, binary_limit=binary_limit)
+                _validate_schema(
+                    value,
+                    {**schema, "type": option},
+                    depth + 1,
+                    multiline=multiline,
+                    binary_limit=binary_limit,
+                )
                 break
             except ContractError:
                 continue
@@ -397,7 +405,9 @@ def _validate_schema(
         if not isinstance(item_schema, dict):
             raise ContractError("WALMART_SCHEMA_INVALID")
         for item in value:
-            _validate_schema(item, item_schema, depth + 1, multiline=multiline, binary_limit=binary_limit)
+            _validate_schema(
+                item, item_schema, depth + 1, multiline=multiline, binary_limit=binary_limit
+            )
     elif kind == "object" or kind is None and isinstance(value, dict):
         if not isinstance(value, dict):
             raise ContractError("WALMART_FIELD_INVALID")
@@ -422,7 +432,9 @@ def _validate_schema(
                     continue
             if not isinstance(child_schema, dict):
                 raise ContractError("WALMART_SCHEMA_INVALID")
-            _validate_schema(child, child_schema, depth + 1, multiline=multiline, binary_limit=binary_limit)
+            _validate_schema(
+                child, child_schema, depth + 1, multiline=multiline, binary_limit=binary_limit
+            )
     elif kind not in {None, "null"}:
         raise ContractError("WALMART_SCHEMA_UNSUPPORTED")
     if "enum" in schema and value not in schema["enum"]:
@@ -530,10 +542,7 @@ class ContractRegistry:
                 envelope_limit = (
                     public_wire.MAX_STAGE_BYTES if large else public_wire.INLINE_EVENT_MAX
                 )
-                if (
-                    operation.request_schema is None
-                    or len(canonical_json(body)) > envelope_limit
-                ):
+                if operation.request_schema is None or len(canonical_json(body)) > envelope_limit:
                     raise ContractError("WALMART_BODY_INVALID")
                 _validate_schema(
                     body,

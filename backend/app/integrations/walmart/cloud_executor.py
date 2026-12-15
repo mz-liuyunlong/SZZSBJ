@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 from urllib.parse import unquote
 
-from app.integrations.walmart import public_wire
+from app.integrations.walmart import file_stage, public_wire
 from app.integrations.walmart.cloud_contracts import builtin_for, builtin_non_get_registry
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
 from app.integrations.walmart.contracts import (
@@ -149,7 +149,12 @@ class WalmartCloudExecutor:
     def handle(self, event: object) -> dict[str, Any]:
         try:
             return self._handle_approved(event)
-        except (ContractError, TransportRejected, public_wire.WireRejected) as error:
+        except (
+            ContractError,
+            TransportRejected,
+            public_wire.WireRejected,
+            file_stage.StageRejected,
+        ) as error:
             return {"success": False, "status": str(error)}
         except Exception:
             return {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
@@ -322,8 +327,9 @@ class WalmartCloudExecutor:
         registry = ContractRegistry((operation,))
         # Same contract code as the server: path/query values are re-validated against the
         # field schemas and the resolved path must equal what the caller claims to call.
+        body = file_stage.read_event_body(event, wire, role="executor")
         request = registry.prepare(
-            operation.key, params=event.get("params"), body=event.get("body"), allow_writes=True
+            operation.key, params=event.get("params"), body=body, allow_writes=True
         )
         if request.method != event.get("method") or request.path != event.get("path"):
             raise ContractError("WALMART_OPERATION_MISMATCH")
@@ -366,7 +372,8 @@ class WalmartCloudExecutor:
             serialized = json.dumps(data, separators=(",", ":"))
         except (TypeError, ValueError):
             raise ContractError("WALMART_PROVIDER_RESPONSE_INVALID") from None
-        if len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
+        staged = file_stage.staged_profile(wire)
+        if not staged and len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
         provider_ok = 200 <= status < 300
         if wire is not None and operation.is_write:
@@ -381,6 +388,8 @@ class WalmartCloudExecutor:
                 # Walmart may return subscription authentication settings. Never return
                 # the raw body. This is an HTTP acknowledgement, not a state read-back.
                 data = {"accepted": True, "verification_required": True}
+        if staged and provider_ok and data is not None:
+            data = file_stage.write_response(store, verified.request_id, data)
         return {
             "success": True,
             "protocol": 3,

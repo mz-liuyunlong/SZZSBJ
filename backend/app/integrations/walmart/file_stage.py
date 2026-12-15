@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -81,8 +83,10 @@ class RedisFileStage:
     def __init__(self, client: Any, *, role: str, bound_store: str | None = None) -> None:
         if (
             role not in _ROLES
-            or role == "executor" and bound_store is None
-            or bound_store is not None and not _STORE.fullmatch(bound_store)
+            or role == "executor"
+            and bound_store is None
+            or bound_store is not None
+            and not _STORE.fullmatch(bound_store)
         ):
             raise StageRejected("WALMART_FILE_STAGE_SCOPE_INVALID")
         self._client = client
@@ -92,7 +96,8 @@ class RedisFileStage:
     def _scope(self, store: str, direction: str, request_id: str, *, write: bool) -> str:
         base = _base(store, direction, request_id)
         if (
-            self._bound_store is not None and store != self._bound_store
+            self._bound_store is not None
+            and store != self._bound_store
             or direction not in (self._write if write else self._read)
         ):
             raise StageRejected("WALMART_FILE_STAGE_SCOPE_INVALID")
@@ -111,9 +116,15 @@ class RedisFileStage:
         try:
             for index, offset in enumerate(range(0, len(raw), CHUNK_BYTES)):
                 self._deadline(start)
-                if self._client.set(
-                    base + str(index), raw[offset : offset + CHUNK_BYTES], nx=True, ex=TTL_SECONDS
-                ) is not True:
+                if (
+                    self._client.set(
+                        base + str(index),
+                        raw[offset : offset + CHUNK_BYTES],
+                        nx=True,
+                        ex=TTL_SECONDS,
+                    )
+                    is not True
+                ):
                     raise StageRejected("WALMART_FILE_STAGE_COLLISION")
             self._deadline(start)
         except StageRejected:
@@ -193,9 +204,7 @@ class RedisFileStage:
         self._client.close()
 
 
-def resolve_body(
-    event: Mapping[str, Any], profile: Any, stage: RedisFileStage | None
-) -> Any:
+def resolve_body(event: Mapping[str, Any], profile: Any, stage: RedisFileStage | None) -> Any:
     body = event.get("body")
     if not staged_profile(profile):
         return body
@@ -206,9 +215,7 @@ def resolve_body(
     if not isinstance(body, dict) or set(body) != {MARKER}:
         raise StageRejected("WALMART_FILE_STAGE_REFERENCE_INVALID")
     reference = body[MARKER]
-    return stage.get_json(
-        event["store_code"], "upload", event["auth"]["request_id"], reference
-    )
+    return stage.get_json(event["store_code"], "upload", event["auth"]["request_id"], reference)
 
 
 def stage_from_env(
@@ -254,3 +261,42 @@ def stage_from_env(
         return RedisFileStage(client, role=role, bound_store=bound_store)
     except Exception:
         raise StageRejected("WALMART_FILE_STAGE_CONFIG_INVALID") from None
+
+
+@contextmanager
+def required_stage(*, role: str, bound_store: str | None = None) -> Iterator[RedisFileStage]:
+    stage = stage_from_env(os.environ, role=role, bound_store=bound_store)
+    if stage is None:
+        raise StageRejected("WALMART_FILE_STAGE_REQUIRED")
+    try:
+        yield stage
+    finally:
+        stage.close()
+
+
+def read_event_body(event: Mapping[str, Any], profile: Any, *, role: str) -> Any:
+    if not staged_profile(profile):
+        return event.get("body")
+    with required_stage(role=role, bound_store=event["store_code"]) as stage:
+        return resolve_body(event, profile, stage)
+
+
+def write_event_body(*, store: str, request_id: str, body: Any, profile: Any) -> Any:
+    if not staged_profile(profile):
+        return body
+    with required_stage(role="main", bound_store=store) as stage:
+        if body is None:
+            return None
+        return {MARKER: stage.put_json(store, "upload", request_id, body)}
+
+
+def write_response(store: str, request_id: str, data: Any) -> dict[str, Any]:
+    with required_stage(role="executor", bound_store=store) as stage:
+        return {MARKER: stage.put_json(store, "download", request_id, data)}
+
+
+def read_response(store: str, request_id: str, data: Any) -> Any:
+    if not isinstance(data, dict) or set(data) != {MARKER}:
+        raise StageRejected("WALMART_FILE_STAGE_REFERENCE_INVALID")
+    with required_stage(role="main", bound_store=store) as stage:
+        return stage.get_json(store, "download", request_id, data[MARKER])

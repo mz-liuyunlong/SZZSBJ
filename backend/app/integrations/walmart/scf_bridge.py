@@ -13,8 +13,9 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
+from uuid import uuid4
 
-from app.integrations.walmart import public_wire
+from app.integrations.walmart import file_stage, public_wire
 from app.integrations.walmart.contract_signing import ContractSigner, contract_risk, validate_actor
 from app.integrations.walmart.contracts import ContractError, PreparedRequest, sha256_hex
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
@@ -167,6 +168,16 @@ class ProtectedScfBridge:
         if self._version == 1 and not 200 <= code <= 299:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
         if request.wire is not None:
+            if file_stage.staged_profile(request.wire) and 200 <= code < 300:
+                if result.get("data") is not None:
+                    try:
+                        data = file_stage.read_response(
+                            store_code, event["auth"]["request_id"], result["data"]
+                        )
+                    except file_stage.StageRejected as error:
+                        # Invocation happened. Do not classify failure as not dispatched.
+                        raise GatewayRejected(str(error)) from None
+                    result = {**result, "data": data}
             reply = _decode_public_result(result, code=code, request=request)
         else:
             reply = decode_safe_result(result, code=code, response_kind=request.response_kind)
@@ -191,6 +202,13 @@ class ProtectedScfBridge:
             raise GatewayRejected("WALMART_ACTOR_INVALID") from None
         params = dict(request.params or {})
         contract = dict(request.contract)
+        request_id = uuid4().hex
+        try:
+            body = file_stage.write_event_body(
+                store=store_code, request_id=request_id, body=request.body, profile=request.wire
+            )
+        except file_stage.StageRejected as error:
+            raise GatewayNotDispatched(str(error)) from None
         auth = self._signer.sign(
             store_code=store_code,
             function_name=self._function_name,
@@ -198,10 +216,11 @@ class ProtectedScfBridge:
             method=request.method,
             path=request.path,
             params=params,
-            body=request.body,
+            body=body,
             response_kind=request.response_kind,
             actor={"kind": actor_kind, "uid": actor_uid},
             approval_ref=approval_ref,
+            request_id=request_id,
         )
         return {
             "version": 3,
@@ -212,7 +231,7 @@ class ProtectedScfBridge:
             "method": request.method,
             "path": request.path,
             "params": params,
-            "body": request.body,
+            "body": body,
             "accept": request.response_kind,
             "risk": contract_risk(request.method, request.key, contract),
             "approval_ref": approval_ref,

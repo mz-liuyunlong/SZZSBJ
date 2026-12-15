@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.integrations.walmart import file_stage, public_wire
 from app.integrations.walmart.cloud_contracts import builtin_for
 from app.integrations.walmart.cloud_safety import (
     _CONSUMED,
@@ -285,12 +286,15 @@ def approve_reviewed_event(
                 raise ValueError
         if operation.key != operation_key or operation.key != verified.operation.key:
             raise ValueError
+        body = file_stage.read_event_body(event, operation.wire, role="owner")
         prepared = ContractRegistry((operation,)).prepare(
             operation.key,
             params=event["params"],
-            body=event["body"],
+            body=body,
             allow_writes=True,
         )
+        if prepared.wire is not None:
+            public_wire.validate_store_headers(prepared.wire, prepared.headers, store)
         if (
             prepared.method != event["method"]
             or prepared.path != event["path"]
