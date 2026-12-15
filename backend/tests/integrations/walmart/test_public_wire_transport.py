@@ -176,3 +176,55 @@ def test_response_media_mismatch(monkeypatch):
     http, _ = transport(monkeypatch, "text/html", b"<html/>")
     with pytest.raises(TransportRejected, match="WALMART_RESPONSE_MEDIA_MISMATCH"):
         http.execute(store_code=STORE, request=prepare(registry()))
+
+
+def test_429_preserves_provider_quota_despite_large_body(monkeypatch):
+    http, sent = transport(monkeypatch, "text/html", b"x" * (1024 * 1024), status=429)
+    code, result = http.execute(store_code=STORE, request=prepare(registry()))
+    assert code == 429
+    assert result.headers["x-current-token-count"] == "1"
+    assert result.data == {"code": "WALMART_HTTP_429"}
+    assert len(sent) == 2
+
+
+def test_presigned_download_stays_same_origin_and_uses_no_bearer(monkeypatch):
+    calls = []
+    original_client = httpx.Client
+
+    def handler(req):
+        calls.append(req)
+        if req.url.path == "/v3/token":
+            return httpx.Response(200, json={"access_token": "synthetic-bearer"})
+        if req.url.path == "/v4/synthetic/123":
+            assert req.headers["accept"] == "application/json"
+            return httpx.Response(
+                200,
+                json={
+                    "downloadURL": "https://marketplace.walmartapis.com/v3/files/abc?sig=fake"
+                },
+            )
+        assert req.url.path == "/v3/files/abc"
+        assert "wm_sec.access_token" not in req.headers
+        assert "authorization" not in req.headers
+        assert req.headers["accept"] == "application/octet-stream"
+        return httpx.Response(
+            200, content=b"file", headers={"content-type": "application/octet-stream"}
+        )
+
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: original_client(transport=httpx.MockTransport(handler), **kw)
+    )
+    http = WalmartHttpsTransport(
+        proxy_by_store={},
+        secret_resolver=Secrets(),
+        direct_bound_store=STORE,
+        protected_contracts=True,
+    )
+    reg = registry(
+        kind="file",
+        response_media=["application/octet-stream"],
+        download={"url_field": "downloadURL", "path_prefix": "/v3/files/"},
+    )
+    _, result = http.execute(store_code=STORE, request=prepare(reg))
+    assert base64.b64decode(result.data["data_base64"]) == b"file"
+    assert len(calls) == 3

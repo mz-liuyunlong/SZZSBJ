@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import redis
 
+from app.integrations.walmart import provider_rate
 from app.integrations.walmart.cloud_contracts import builtin_non_get_registry
 from app.integrations.walmart.cloud_safety import (
     _CONSUMED,
@@ -43,6 +45,76 @@ def expect_error(call, cls, code):
         assert str(exc) == code, str(exc)
     else:
         raise AssertionError("expected rejection")
+
+
+def verify_provider_rates(client):
+    store, other = "HK2614", "HK2615"
+    keys = set()
+
+    def request(*rules, query=None):
+        keys.update(provider_rate._keys(store, list(rules)))
+        keys.update(provider_rate._keys(other, list(rules)))
+        return SimpleNamespace(
+            wire={
+                "response_media": ["application/json"],
+                "max_request_bytes": 1000,
+                "max_response_bytes": 1000,
+                "rate_rules": list(rules),
+            },
+            query=query or {},
+        )
+
+    def rule(group, limit, **extra):
+        return {"group": group, "limit": limit, "window_ms": 3600000, **extra}
+
+    try:
+        shared = rule("ci-shared", 2)
+        first = request(shared, query={"feedType": "A"})
+        second = request(shared, query={"feedType": "B"})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(
+                pool.map(
+                    lambda i: provider_rate.claim(client, store, first if i % 2 else second),
+                    range(32),
+                )
+            )
+        assert results.count(1) == 2 and results.count(0) == 30
+        assert provider_rate.claim(client, other, first) == 1
+        # A stale higher-rate definition does not refill the already exhausted group.
+        assert provider_rate.claim(client, store, request(rule("ci-shared", 100))) == 0
+
+        a, b = rule("ci-atomic-a", 2), rule("ci-atomic-b", 1)
+        assert provider_rate.claim(client, store, request(b)) == 1
+        assert provider_rate.claim(client, store, request(a, b)) == 0
+        assert provider_rate.claim(client, store, request(a)) == 1
+        assert provider_rate.claim(client, store, request(a)) == 1
+        assert provider_rate.claim(client, store, request(a)) == 0
+
+        cooldown = request(rule("ci-429", 4))
+        assert provider_rate.claim(client, store, cooldown) == 1
+        throttle = SimpleNamespace(
+            status_code=429,
+            headers={"x-current-token-count": "0", "retry-after": "60"},
+        )
+        assert provider_rate.observe(client, store, cooldown, throttle) == 1
+        assert provider_rate.claim(client, store, cooldown) == 0
+        assert provider_rate.claim(client, other, cooldown) == 1
+        # A delayed success response cannot clear an earlier 429 block.
+        assert provider_rate.observe(
+            client,
+            store,
+            cooldown,
+            SimpleNamespace(status_code=200, headers={"x-current-token-count": "4"}),
+        ) == 1
+        assert provider_rate.claim(client, store, cooldown) == 0
+        key = provider_rate._keys(store, cooldown.wire["rate_rules"])[0]
+        assert int(client.hget(key, "blocked")) > 0
+        client.hset(key, "tokens", "invalid")
+        assert provider_rate.claim(client, store, cooldown) == -1
+        print("PROVIDER_RATE_REAL_REDIS_OK concurrent=32 admitted=2 atomic=PASS throttle=PASS")
+    finally:
+        if keys:
+            client.delete(*sorted(keys))
 
 
 def main():
@@ -293,6 +365,7 @@ def main():
             "WALMART_SCAN_JOURNAL_UNAVAILABLE",
         )
         assert not client.exists(SCAN_STATE_KEY)
+        verify_provider_rates(client)
         print("FOUNDATION_REAL_REDIS_OK owner_exact_once=1 concurrent_denied=32 recovery_cas=PASS")
     finally:
         client.delete(control, last, audit, _CONSUMED, SCAN_STATE_KEY)

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -28,8 +29,14 @@ for i,key in ipairs(KEYS) do
         local oldwindow=tonumber(old[4])
         blocked=tonumber(old[5])
         if not previous or not last or not oldcap or not oldwindow or not blocked
-           or last>now or previous<0 or oldcap<1 or oldwindow<1000 then return -1 end
-        tokens=math.min(cap, previous + (now-last)*math.min(cap/window,oldcap/oldwindow))
+           or last>now or last<0 or blocked<0 or previous<0 or previous>oldcap
+           or oldcap<1 or oldcap>1000000 or oldwindow<1000 or oldwindow>86400000
+           or redis.call('PTTL',key)<0 then return -1 end
+        -- Conflicting/stale quota definitions must not loosen a live bucket.
+        -- A higher approved rate takes effect after the old bucket is idle.
+        cap=math.min(cap,oldcap)
+        window=math.max(window,oldwindow)
+        tokens=math.min(cap, previous + (now-last)*cap/window)
     elseif redis.call('EXISTS',key)==1 then return -1 end
     if blocked>now or tokens<1 then return 0 end
     states[i]={tokens-1,now,cap,window,blocked}
@@ -47,7 +54,10 @@ local now=tonumber(t[1])*1000+math.floor(tonumber(t[2])/1000)
 for i,key in ipairs(KEYS) do
     local old=redis.call('HMGET',key,'tokens','last','window','blocked')
     if not old[1] or not tonumber(old[1]) or not tonumber(old[2])
-       or not tonumber(old[3]) or not tonumber(old[4]) then return -1 end
+       or not tonumber(old[3]) or not tonumber(old[4])
+       or tonumber(old[1])<0 or tonumber(old[2])>now or tonumber(old[3])<1000
+       or tonumber(old[3])>86400000 or tonumber(old[4])<0
+       or redis.call('PTTL',key)<0 then return -1 end
 end
 for i,key in ipairs(KEYS) do
     local tokens=tonumber(redis.call('HGET',key,'tokens'))
@@ -86,7 +96,7 @@ def _cooldown(headers: Mapping[str, str]) -> int:
     try:
         if value.isascii() and value.isdecimal() and len(value) in (10, 13):
             stamp = int(value) / (1000 if len(value) == 13 else 1)
-            seconds = stamp - datetime.now(timezone.utc).timestamp()
+            seconds = stamp - time.time()
         else:
             try:
                 stamp_dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -94,7 +104,7 @@ def _cooldown(headers: Mapping[str, str]) -> int:
                 stamp_dt = parsedate_to_datetime(value)
             if stamp_dt.tzinfo is None:
                 return 0
-            seconds = (stamp_dt - datetime.now(timezone.utc)).total_seconds()
+            seconds = stamp_dt.timestamp() - time.time()
         return min(max(int(seconds * 1000), 0), 86_400_000)
     except (ValueError, TypeError, OverflowError):
         return 0

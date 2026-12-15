@@ -103,3 +103,20 @@ def test_identity_header_binding():
     public_wire.validate_store_headers(wire, {"wm_partner_id": "synthetic-a"}, "HK2614")
     with pytest.raises(public_wire.WireRejected, match="WALMART_HEADER_STORE_MISMATCH"):
         public_wire.validate_store_headers(wire, {"wm_partner_id": "synthetic-a"}, "HK2615")
+
+
+def test_onboarding_channel_header_requires_store_scope():
+    wire = profile(store_headers={"HK2614": {"wm_consumer.channel.type": "synthetic"}})
+    public_wire.validate_store_headers(
+        wire, {"WM_CONSUMER.CHANNEL.TYPE": "synthetic"}, "HK2614"
+    )
+    with pytest.raises(public_wire.WireRejected, match="WALMART_HEADER_STORE_MISMATCH"):
+        public_wire.validate_store_headers(
+            wire, {"WM_CONSUMER.CHANNEL.TYPE": "synthetic"}, "HK2615"
+        )
+
+
+def test_case_insensitive_rate_headers():
+    assert public_wire.response_headers(
+        profile(), {"X-Current-Token-Count": "0", "Retry-After": "60", "Cookie": "bad"}
+    ) == {"x-current-token-count": "0", "retry-after": "60"}

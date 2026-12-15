@@ -30,7 +30,6 @@ from app.integrations.walmart.contracts import (
     operation_from_contract,
     sha256_hex,
 )
-
 from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
 
 APPROVAL_DIR_ENV = "SZZSBJ_WALMART_OWNER_APPROVAL_DIR"

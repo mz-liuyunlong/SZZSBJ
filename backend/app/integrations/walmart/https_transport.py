@@ -140,7 +140,11 @@ class WalmartHttpsTransport:
                 )
                 for name, value in request.headers.items():
                     wire_headers[public_wire.header_name(name)] = public_wire.header_value(value)
-                wire_headers["Accept"] = ", ".join(request.wire["response_media"])
+                wire_headers["Accept"] = (
+                    "application/json"
+                    if request.wire.get("download") is not None
+                    else ", ".join(request.wire["response_media"])
+                )
             except public_wire.WireRejected as error:
                 raise TransportRejected(str(error)) from None
         if request.method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
@@ -374,6 +378,12 @@ def _public_response(
     secrets = (token, credentials.client_secret, credentials.client_id)
     if any(secret and secret in value for secret in secrets for value in headers.values()):
         raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    if status == 429:
+        # Preserve the official throttle headers even if the response is HTML,
+        # oversized, or contains an error body that must not be returned.
+        return public_wire.WireResult(
+            status, {"code": "WALMART_HTTP_429"}, headers, "application/json"
+        )
     if not 200 <= status < 300:
         raw = _bounded_bytes(response, MAX_ERROR_RESPONSE_BYTES)
         if any(secret and secret.encode() in raw for secret in secrets):
@@ -403,6 +413,17 @@ def _public_response(
             headers={"Accept": ", ".join(profile["response_media"])},
             timeout=PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS,
         ) as fetched:
+            if fetched.status_code == 429:
+                throttled = public_wire.response_headers(profile, fetched.headers)
+                if any(
+                    secret and secret in value
+                    for secret in secrets
+                    for value in throttled.values()
+                ):
+                    raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+                return public_wire.WireResult(
+                    429, {"code": "WALMART_HTTP_429"}, throttled, "application/json"
+                )
             if fetched.status_code != 200:
                 raise TransportRejected("WALMART_REPORT_DOWNLOAD_FAILED")
             media = fetched.headers.get("content-type", "").split(";", 1)[0].strip().lower()

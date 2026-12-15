@@ -63,9 +63,11 @@ class TencentScfInvoker:
             public = _public_wire_invocation(request)
             if len(context.encode()) > (INLINE_EVENT_MAX if public else 65536):
                 raise ScfInvokeRejected("SCF_INPUT_TOO_LARGE")
-            if public and len(
-                json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode()
-            ) > MAX_PUBLIC_SCF_REQUEST_BYTES:
+            if (
+                public
+                and len(json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode())
+                > MAX_PUBLIC_SCF_REQUEST_BYTES
+            ):
                 raise ScfInvokeRejected("SCF_INPUT_TOO_LARGE")
             response = self._client.request("scf", request)
             result = response.get("Result")

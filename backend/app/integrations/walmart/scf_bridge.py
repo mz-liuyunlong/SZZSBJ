@@ -127,9 +127,11 @@ class ProtectedScfBridge:
                 raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
             # ClientContext is JSON inside a TC3 JSON envelope. Reject oversized
             # escaped envelopes locally, before approval and actual invocation.
-            if request.wire is not None and len(
-                public_wire.json_bytes({"ClientContext": encoded.decode("utf-8")})
-            ) + 1024 > 6_000_000:
+            if (
+                request.wire is not None
+                and len(public_wire.json_bytes({"ClientContext": encoded.decode("utf-8")})) + 1024
+                > 6_000_000
+            ):
                 raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
         if self._owner_approval is not None and (request.is_write or request.method != "GET"):
             if not approval_ref:

@@ -109,7 +109,6 @@ class SharedRequestBudget:
             raise RequestBudgetError("WALMART_BUDGET_EXHAUSTED")
         raise RequestBudgetError("WALMART_BUDGET_UNAVAILABLE")
 
-
     def claim_operation(self, store: str, request: PreparedRequest) -> None:
         if request.wire is None:
             return

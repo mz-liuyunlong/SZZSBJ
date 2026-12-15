@@ -35,7 +35,7 @@ _MEDIA = re.compile(r"[a-z0-9][a-z0-9.+-]{0,79}/[a-z0-9][a-z0-9.+-]{0,119}")
 _FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,127}")
 _PATH = re.compile(r"/v[1-9][0-9]{0,2}(?:/[A-Za-z0-9_.~%-]+)+")
 _GROUP = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}")
-IDENTITY_HEADERS = frozenset({"wm_partner_id", "wm.tenant_id"})
+IDENTITY_HEADERS = frozenset({"wm_partner_id", "wm.tenant_id", "wm_consumer.channel.type"})
 GENERATED_HEADERS = frozenset(
     {"wm_sec.access_token", "wm_qos.correlation_id", "wm_svc.name", "wm_market"}
 )
@@ -387,6 +387,8 @@ def encode_body(body: Any, content_type: str, limit: int) -> tuple[dict[str, Any
 
 def response_headers(profile: Mapping[str, Any], raw: Mapping[str, str]) -> dict[str, str]:
     allowed = RATE_HEADERS | {header_name(name) for name in profile.get("response_headers", [])}
+    # SCF serializes a regular dict, while the provider uses case-insensitive headers.
+    raw = {name.lower(): value for name, value in raw.items() if isinstance(name, str)}
     result = {}
     for name in allowed:
         value = raw.get(name)

@@ -232,9 +232,7 @@ class _ActorBoundClient:
         request = self.registry.prepare(
             operation, params=kwargs.get("params"), body=kwargs.get("body")
         )
-        _check_public_admission(
-            request, store_code, budget=self._budget, protected=self._protected
-        )
+        _check_public_admission(request, store_code, budget=self._budget, protected=self._protected)
         try:
             if self._budget is not None:
                 self._budget.claim()
