@@ -31,7 +31,7 @@ from .auto_publish_gateway import (
     PublishGateway,
     PublishLeaseError,
 )
-from .auto_publish_policy import SITE_BRANDS, make_plan, product_payload, valid_item_id
+from .auto_publish_policy import make_plan, product_payload, valid_item_id
 from .auto_publish_repository import (
     LOCK,
     PENDING,
