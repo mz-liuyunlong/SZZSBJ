@@ -70,7 +70,19 @@ READ_OPERATIONS = (
         fields=(),
         has_body=True,
         body_required=True,
-        request_schema=_query_body(),
+        # Existing production SEM sync uses the nested page object. Preserve
+        # the reviewed flat fields for compatible callers.
+        request_schema=_query_body(
+            page={
+                "type": "object",
+                "properties": {
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                },
+                "required": ["offset", "limit"],
+                "additionalProperties": False,
+            }
+        ),
         mutating=False,
         source=_DOC + "get-billing-history",
     ),
