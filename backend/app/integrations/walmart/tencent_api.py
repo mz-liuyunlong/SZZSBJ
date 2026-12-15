@@ -127,18 +127,18 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
     store, kind = target.groups()
-    if kind != "executor":
-        # The old broker returns a bearer token to its caller, not a V3-
-        # admitted operation. Keep it on the existing route until the child
-        # executor migration is independently reviewed; never use it to
-        # bypass strict mode.
-        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    # A separate broker alias accepts signed V3 events and returns only a
+    # sealed grant. The old raw-token alias remains forbidden.
+    qualifier = "protected-shared" if kind == "executor" else "protected-child"
     try:
         event = json.loads(payload["ClientContext"])
         if not isinstance(event, dict):
             raise ValueError
-        if payload.get("Qualifier") == "protected-shared" and (
-            event.get("operation") == "health"
+        health = event.get("operation") == "health" and (
+            kind == "executor" or event == {"operation": "health", "store_code": store.upper()}
+        )
+        if payload.get("Qualifier") == qualifier and (
+            health
             or (
                 event.get("operation") == "marketplace_call"
                 and type(event.get("version")) is int

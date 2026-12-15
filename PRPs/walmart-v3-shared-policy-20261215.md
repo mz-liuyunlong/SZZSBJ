@@ -187,3 +187,27 @@ No live broker/SSH entrypoint, key delivery, IAM/ACL, or business wiring is
 authorized by this offline component. These remain separate release blockers;
 remote inventory collection needs its own reviewed execution integration.
 The previous persistence formatting error is corrected in this commit.
+
+
+## Child V3 runtime and release artifacts (candidate, not activated)
+
+Add a separate protected-child broker alias, an independent SCF grant handler,
+the fixed-path child worker entrypoint and a main-server SSH transport adapter.
+The grant handler is disabled by default and does not expose the raw-token
+operation. The child accepts bounded stdin, validates its private owner-controlled
+config and durable replay directory, and returns the existing V3 response envelope.
+Health checks inspect configuration only, not successful live admission or egress.
+Build separate Python 3.10 child-grant and child-worker ZIPs in CI with isolated
+smoke checks; neither contains actual secrets. Existing production routes are
+unchanged. The new adapter is not yet selected by PMC/WFS/remote jobs.
+
+Owner acceptance must establish a trusted forced-command SSH account with no
+arbitrary shell, sudo, forwarding, access to child secrets, or modification of
+the child package/replay state. The child key and replay paths are fixed; the
+owner must independently provision a different grant key for each store, protect
+their parent directories and verify deployment identity, cloud policy/replay ACLs,
+and actual fixed egress. Raw-token SCF versions and old privileged SSH access
+must be disabled as part of cutover; main-server client restrictions alone cannot
+establish that security boundary. The artifact smoke checks are not production
+acceptance. No live credentials, production configuration, migration or networking
+changes are part of this commit.

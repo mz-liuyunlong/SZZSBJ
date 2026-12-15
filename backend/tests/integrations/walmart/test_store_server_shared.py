@@ -170,7 +170,8 @@ SENT_CODES = (
 
 
 def test_not_sent_codes_are_exactly_what_they_were_and_download_errors_are_not_in_them():
-    assert tr.NOT_SENT_CODES == BEFORE_NOT_SENT
+    # The strict-mode rejection occurs before token acquisition or SSH dispatch.
+    assert tr.NOT_SENT_CODES == BEFORE_NOT_SENT | {"WFS_STORE_SERVER_V3_REQUIRED"}
     assert not set(SENT_CODES) & tr.NOT_SENT_CODES
     executor_source = EXEC_FILE.read_text(encoding="utf-8")
     for code in SENT_CODES[:4]:

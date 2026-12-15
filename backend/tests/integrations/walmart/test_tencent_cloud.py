@@ -189,3 +189,37 @@ def test_invalid_public_execution_mode_never_downgrades(monkeypatch) -> None:
     )
     with pytest.raises(TencentApiRejected, match="WALMART_PUBLIC_EXECUTION_MODE_INVALID"):
         client.request("scf", {"FunctionName": "legacy-generic-proxy"})
+
+
+def test_strict_broker_alias_accepts_only_store_bound_v3(monkeypatch):
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"Response": {}})
+
+    client = TencentApiClient(fake_identity(), transport=httpx.MockTransport(respond))
+    function = "szzsbj-walmart-cn2601-token-broker"
+    event = {
+        "version": 3,
+        "operation": "marketplace_call",
+        "store_code": "CN2601",
+        "function_name": function,
+    }
+    payload = {
+        "FunctionName": function,
+        "Qualifier": "protected-child",
+        "ClientContext": json.dumps(event),
+    }
+    client.request("scf", payload)
+    for bad in (
+        {**event, "version": 1, "operation": "issue_store_token"},
+        {**event, "store_code": "CN2602"},
+        {**event, "function_name": "szzsbj-walmart-cn2602-token-broker"},
+    ):
+        with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+            client.request("scf", {**payload, "ClientContext": json.dumps(bad)})
+    with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        client.request("scf", {**payload, "Qualifier": "stable"})
+    assert len(requests) == 1

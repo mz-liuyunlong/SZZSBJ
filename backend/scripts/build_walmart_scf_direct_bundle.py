@@ -62,6 +62,42 @@ BROKER_MODULES = (
 BROKER_ENTRYPOINT = (
     "from app.integrations.walmart.token_broker import scf_token_handler as main_handler\n"
 )
+CHILD_SHARED_MODULES = (
+    "store_server/__init__.py",
+    "store_server/store_exec.py",
+    "store_server/v3_admission.py",
+)
+CHILD_GRANT_MODULES = (
+    *MODULES,
+    *CHILD_SHARED_MODULES,
+    "token_broker.py",
+    "store_server/child_broker_runtime.py",
+)
+CHILD_GRANT_ENTRYPOINT = (
+    "from app.integrations.walmart.store_server.child_broker_runtime import main_handler\n"
+)
+CHILD_WORKER_MODULES = (
+    *(
+        name
+        for name in MODULES
+        if name
+        not in {
+            "scf_runtime.py",
+            "tencent_api.py",
+            "tencent_ssm.py",
+            "direct_readonly_transport.py",
+            "generic_executor.py",
+            "generic_transport.py",
+        }
+    ),
+    *CHILD_SHARED_MODULES,
+    "store_server/child_worker_runtime.py",
+)
+CHILD_WORKER_ENTRYPOINT = (
+    "from app.integrations.walmart.store_server.child_worker_runtime import main\n"
+    "if __name__ == '__main__':\n"
+    "    raise SystemExit(main())\n"
+)
 ZIP_TIMESTAMP = (2020, 1, 1, 0, 0, 0)
 MAX_ZIP_BYTES = 50 * 1024 * 1024
 
@@ -72,10 +108,15 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--kind", choices=("executor", "token-broker"), default="executor")
+    variants = {
+        "executor": (MODULES, ENTRYPOINT, "index.main_handler"),
+        "token-broker": (BROKER_MODULES, BROKER_ENTRYPOINT, "index.main_handler"),
+        "child-grant": (CHILD_GRANT_MODULES, CHILD_GRANT_ENTRYPOINT, "index.main_handler"),
+        "child-worker": (CHILD_WORKER_MODULES, CHILD_WORKER_ENTRYPOINT, "index.main"),
+    }
+    parser.add_argument("--kind", choices=tuple(variants), default="executor")
     args = parser.parse_args()
-    modules = BROKER_MODULES if args.kind == "token-broker" else MODULES
-    entrypoint = BROKER_ENTRYPOINT if args.kind == "token-broker" else ENTRYPOINT
+    modules, entrypoint, handler = variants[args.kind]
     repo = pathlib.Path(__file__).resolve().parents[2]
     stage = args.stage.resolve()
     if (
@@ -95,7 +136,7 @@ def main() -> None:
         raise SystemExit("SCF_STAGE_MUST_CONTAIN_ONLY_DEPENDENCIES")
 
     # Explicit source allowlist, no backend/__init__ side effects or live secrets.
-    manifest = {"runtime": "python3.10", "handler": "index.main_handler", "modules": {}}
+    manifest = {"runtime": "python3.10", "handler": handler, "modules": {}}
     for init in (
         "app/__init__.py",
         "app/integrations/__init__.py",
@@ -108,6 +149,7 @@ def main() -> None:
         raw = (source / name).read_bytes()
         compile(raw, str(PACKAGE / name), "exec", dont_inherit=True)
         path = stage / PACKAGE / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / name, path)
         manifest["modules"][name] = hashlib.sha256(raw).hexdigest()
     (stage / "index.py").write_text(entrypoint, encoding="utf-8")

@@ -87,6 +87,8 @@ class _GrantTransport:
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]:
         if store_code != self.store or request.key not in store_exec.OPERATIONS:
             raise ContractError("WALMART_CHILD_OPERATION_DENIED")
+        # Refuse incompatible business shapes before acquiring a real bearer.
+        store_exec._validate("validation-only", _wire_request(self.store, request), self.store)
         request_id, event_expiry, digest = _event_binding(self.event, self.store)
         started = int(self.clock())
         if started >= event_expiry:
@@ -148,9 +150,7 @@ class ChildGrantBroker:
         try:
             event = json.loads(canonical_json(dict(payload)))
             request_id, _, digest = _event_binding(event, self._store)
-            transport = _GrantTransport(
-                event, self._store, self._cipher, self._token, self._clock
-            )
+            transport = _GrantTransport(event, self._store, self._cipher, self._token, self._clock)
             executor = WalmartCloudExecutor(
                 registry=ContractRegistry(()),
                 store_allowlist=frozenset({self._store}),

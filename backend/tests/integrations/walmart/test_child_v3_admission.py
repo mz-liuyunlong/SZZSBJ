@@ -9,7 +9,11 @@ import pytest
 from cryptography.fernet import Fernet
 
 from app.integrations.walmart.cloud_safety import CloudSafetyGate
-from app.integrations.walmart.contract_signing import ContractSigner, ContractVerifier, FileReplayStore
+from app.integrations.walmart.contract_signing import (
+    ContractSigner,
+    ContractVerifier,
+    FileReplayStore,
+)
 from app.integrations.walmart.contracts import sha256_hex
 from app.integrations.walmart.scf_bridge import GatewayRejected, ProtectedScfBridge
 from app.integrations.walmart.store_server import store_exec
