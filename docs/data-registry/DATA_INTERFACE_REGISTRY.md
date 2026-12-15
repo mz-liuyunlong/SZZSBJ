@@ -662,6 +662,12 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 结算日实际费用事实 `fact_walmart_wfs_fee_actual` 保留，不作为销售日经营成本，待订单身份、销售日归集、覆盖率及附加费口径独立验收和负责人批准后另行发布。异常监控、结算事实及外部同步不变。
 - 生产紧急修复已由负责人执行并验收；本 PR 不执行历史重算、迁移、生产写入或外部调用。完整 CI 待验证，禁止未验收合并。
 
+## 2026-12-15 运营计划自然周期统计
+
+- 运营计划沿用现有每日销售 MART、账号及商品数据权限；当前周期为 LA 业务日左闭右开区间 `[period_start_date, period_end_date)`，月度、季度预测剩余天数不含下一周期首日。
+- 上期表现采用完整自然月或自然季度，而非当前周期等长回溯；不改变计划目标、归属及利润来源。无新增 API、字段、表、迁移或外部调用。
+- 生产已由负责人完成热修复并抽查五个周期各十款商品，独立 SQL 比对通过；本 PR 完整 CI 待验证。
+
 ## 打品跟踪共享商品备注
 
 - `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。

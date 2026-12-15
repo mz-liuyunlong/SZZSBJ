@@ -222,6 +222,60 @@ jobs:
             tests/modules/iam/test_auth_query_performance.py \
             tests/modules/iam/test_auth_postgresql_integration.py
 
+  operation-plan-postgresql:
+    name: Operation plan calendar and scope PostgreSQL acceptance
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: operation_plan_test
+          POSTGRES_USER: operation_plan_test
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U operation_plan_test -d operation_plan_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      TEST_DATABASE_URL: postgresql+psycopg://operation_plan_test:local_ci_only@127.0.0.1:5432/operation_plan_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Migrate isolated PostgreSQL database
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run alembic upgrade head
+      - name: Verify calendar boundaries and account scope without skipped tests
+        working-directory: backend
+        run: |
+          uv run pytest -v -rs tests/modules/operation_plans/test_object_scope.py --junitxml=operation-plan-results.xml
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("operation-plan-results.xml").getroot()
+          cases = root.findall(".//testcase")
+          boundaries = [
+              case for case in cases
+              if case.attrib.get("name", "").startswith(
+                  "test_plan_period_excludes_next_period_and_forecast_day"
+              )
+          ]
+          assert len(cases) >= 8, f"Expected at least 8 tests, got {len(cases)}"
+          assert len(boundaries) == 4, f"Expected 4 calendar scenarios, got {len(boundaries)}"
+          assert not root.findall(".//skipped"), "PostgreSQL acceptance must not skip tests"
+          assert not root.findall(".//failure"), "PostgreSQL acceptance failed"
+          assert not root.findall(".//error"), "PostgreSQL acceptance errored"
+          print(f"OPERATION_PLAN_POSTGRES_ACCEPTANCE=PASS tests={len(cases)} boundaries={len(boundaries)} skipped=0")
+          PY
+
   wfs-auto-case-postgresql:
     name: WFS 0061 migration and auto-case PostgreSQL integration
     runs-on: ubuntu-latest
