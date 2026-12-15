@@ -1,0 +1,178 @@
+"""Public profile codec and direct HTTP tests with synthetic provider responses."""
+
+from __future__ import annotations
+
+import base64
+
+import httpx
+import pytest
+
+from app.integrations.walmart.contracts import ContractError, ContractRegistry, Field, Operation
+from app.integrations.walmart.https_transport import (
+    ClientCredentials,
+    TransportRejected,
+    WalmartHttpsTransport,
+)
+
+STORE = "HK2614"
+
+
+def registry(method="GET", media="application/json", schema=None, kind="json", **wire):
+    profile = {
+        "response_media": ["application/json"],
+        "max_request_bytes": 100000,
+        "max_response_bytes": 100000,
+        "rate_rules": [{"group": "synthetic", "limit": 2, "window_ms": 60000}],
+        **wire,
+    }
+    return ContractRegistry(
+        (
+            Operation(
+                key="synthetic_public",
+                method=method,
+                path="/v4/synthetic/{id}",
+                fields=(
+                    Field("id", "path", required=True),
+                    Field("WM_GLOBAL_VERSION", "header", required=True),
+                ),
+                has_body=schema is not None,
+                body_required=schema is not None,
+                request_schema=schema,
+                request_content_type=media,
+                response_kind=kind,
+                source="synthetic-test",
+                enabled=True,
+                family="test",
+                permission="action:walmart:test:write",
+                wire=profile,
+            ),
+        )
+    )
+
+
+def prepare(reg, body=None):
+    return reg.prepare(
+        "synthetic_public",
+        params={"id": "123", "WM_GLOBAL_VERSION": "3.1"},
+        body=body,
+        allow_writes=True,
+    )
+
+
+class Secrets:
+    def get_store_credentials(self, store_code):
+        assert store_code == STORE
+        return ClientCredentials("synthetic-client", "synthetic-secret")
+
+
+def transport(monkeypatch, media, data, *, status=200):
+    sent = []
+    real_client = httpx.Client
+
+    def handler(req):
+        sent.append(req)
+        if req.url.path == "/v3/token":
+            return httpx.Response(200, json={"access_token": "synthetic-bearer"})
+        return httpx.Response(
+            status,
+            content=data,
+            headers={"content-type": media, "x-current-token-count": "1"},
+        )
+
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
+    )
+    return (
+        WalmartHttpsTransport(
+            proxy_by_store={},
+            secret_resolver=Secrets(),
+            direct_bound_store=STORE,
+            protected_contracts=True,
+        ),
+        sent,
+    )
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_all_methods_fixed_host_and_dynamic_header(monkeypatch, method):
+    http, sent = transport(monkeypatch, "application/json", b'{"ok":true}')
+    req = prepare(registry(method))
+    status, result = http.execute(store_code=STORE, request=req)
+    assert status == 200
+    assert result.data == {"ok": True}
+    assert result.headers["x-current-token-count"] == "1"
+    assert sent[-1].url.host == "marketplace.walmartapis.com"
+    assert sent[-1].url.path == "/v4/synthetic/123"
+    assert sent[-1].method == method
+    assert sent[-1].headers["wm_global_version"] == "3.1"
+    assert sent[-1].headers["wm_sec.access_token"] == "synthetic-bearer"
+
+
+@pytest.mark.parametrize(
+    ("media", "schema", "body", "expected"),
+    [
+        ("application/xml", {"type": "string"}, "<a>\nhello</a>", b"<a>\nhello</a>"),
+        (
+            "application/x-www-form-urlencoded",
+            {"type": "object"},
+            {"a": "hello world"},
+            b"a=hello+world",
+        ),
+        ("application/json", {"type": "object"}, {"b": 2, "a": 1}, b'{"a":1,"b":2}'),
+    ],
+)
+def test_request_media(monkeypatch, media, schema, body, expected):
+    http, sent = transport(monkeypatch, "application/json", b"{}")
+    http.execute(store_code=STORE, request=prepare(registry("POST", media, schema), body))
+    assert sent[-1].headers["content-type"] == media
+    assert sent[-1].content == expected
+
+
+def test_multipart_bytes_not_a_path(monkeypatch):
+    http, sent = transport(monkeypatch, "application/json", b"{}")
+    schema = {
+        "type": "object",
+        "properties": {"file": {"type": "string", "format": "binary"}},
+        "required": ["file"],
+        "additionalProperties": False,
+    }
+    reg = registry("POST", "multipart/form-data", schema)
+    payload = {
+        "file": {
+            "filename": "feed.json",
+            "content_type": "application/json",
+            "data_base64": base64.b64encode(b'{"sku":"example"}').decode(),
+        }
+    }
+    http.execute(store_code=STORE, request=prepare(reg, payload))
+    assert sent[-1].headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert b'filename="feed.json"' in sent[-1].content
+    assert b'{"sku":"example"}' in sent[-1].content
+    payload["file"]["filename"] = "../secret"
+    with pytest.raises(ContractError, match="WALMART_FILE_INVALID"):
+        prepare(reg, payload)
+
+
+@pytest.mark.parametrize(
+    ("kind", "media", "body", "expected"),
+    [
+        ("xml", "application/xml", b"<items/>", "<items/>"),
+        ("text", "text/csv", b"sku,qty\nA,1", "sku,qty\nA,1"),
+        ("file", "application/octet-stream", b"file-bytes", b"file-bytes"),
+    ],
+)
+def test_response_media(monkeypatch, kind, media, body, expected):
+    http, _ = transport(monkeypatch, media, body)
+    _, result = http.execute(
+        store_code=STORE, request=prepare(registry(kind=kind, response_media=[media]))
+    )
+    if kind == "file":
+        assert base64.b64decode(result.data["data_base64"]) == expected
+    else:
+        assert result.data == expected
+
+
+def test_response_media_mismatch(monkeypatch):
+    http, _ = transport(monkeypatch, "text/html", b"<html/>")
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_MEDIA_MISMATCH"):
+        http.execute(store_code=STORE, request=prepare(registry()))

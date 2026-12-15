@@ -21,6 +21,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.integrations.walmart import public_wire
 from app.integrations.walmart.contracts import PreparedRequest
 
 WALMART_HOST = "https://marketplace.walmartapis.com"
@@ -114,16 +115,37 @@ class WalmartHttpsTransport:
             from app.integrations.walmart.generic_protocol import validate_path
 
             try:
-                validate_path(request.path)
-            except ContractError:
+                if request.wire is not None:
+                    public_wire.validate_public_path(request.path)
+                else:
+                    validate_path(request.path)
+            except (ContractError, public_wire.WireRejected):
                 raise TransportRejected("WALMART_OPERATION_INVALID") from None
         elif proxy is None:
             raise TransportRejected("WALMART_PRIVATE_EGRESS_REQUIRED")
-        if not request.path.startswith("/v3/") or "//" in request.path or ".." in request.path:
+        if request.wire is None and (
+            not request.path.startswith("/v3/") or "//" in request.path or ".." in request.path
+        ):
             raise TransportRejected("WALMART_OPERATION_INVALID")
+        wire_kwargs: dict[str, Any] = {}
+        wire_headers: dict[str, str] = {}
+        if request.wire is not None:
+            if self._direct_store is None or not self._protected_contracts:
+                raise TransportRejected("WALMART_DIRECT_EGRESS_NOT_APPROVED")
+            try:
+                public_wire.validate_store_headers(request.wire, request.headers, store_code)
+                limit = public_wire.body_limit(request.wire, request.query)
+                wire_kwargs, wire_headers = public_wire.encode_body(
+                    request.body, request.content_type, limit
+                )
+                for name, value in request.headers.items():
+                    wire_headers[public_wire.header_name(name)] = public_wire.header_value(value)
+                wire_headers["Accept"] = ", ".join(request.wire["response_media"])
+            except public_wire.WireRejected as error:
+                raise TransportRejected(str(error)) from None
         if request.method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
             raise TransportRejected("WALMART_OPERATION_INVALID")
-        wants_zip = request.response_kind == "zip"
+        wants_zip = request.wire is None and request.response_kind == "zip"
         report_id = request.query.get("requestId") if wants_zip else None
         if wants_zip and not (
             self._protected_contracts
@@ -178,11 +200,24 @@ class WalmartHttpsTransport:
                         "Accept": "application/pdf" if wants_pdf else "application/json",
                     },
                 }
-                if request.body is not None:
-                    kwargs["json"] = request.body
+                if request.wire is not None:
+                    kwargs.update(wire_kwargs)
+                    kwargs["headers"].update(wire_headers)
+                elif request.body is not None:
+                    if request.content_type == "application/json":
+                        kwargs["json"] = request.body
+                    else:
+                        encoded, body_headers = public_wire.encode_body(
+                            request.body, request.content_type, public_wire.INLINE_BODY_MAX
+                        )
+                        kwargs.update(encoded)
+                        kwargs["headers"].update(body_headers)
                 with client.stream(
                     request.method, WALMART_HOST + request.path, **kwargs
                 ) as response:
+                    if request.wire is not None:
+                        result = _public_response(client, response, request, token, credentials)
+                        return result.status, result
                     if response.status_code < 200 or response.status_code >= 300:
                         if not self._pass_provider_errors:
                             raise TransportRejected("WALMART_HTTP_ERROR")
@@ -223,6 +258,8 @@ class WalmartHttpsTransport:
                 return response.status_code, result
         except TransportRejected:
             raise
+        except public_wire.WireRejected as error:
+            raise TransportRejected(str(error)) from None
         except Exception:
             raise TransportRejected("WALMART_TRANSPORT_FAILURE") from None
 
@@ -320,3 +357,88 @@ def _fetch_protected_report_zip(
         "request_id": expected_request_id,
         "data_base64": base64.b64encode(payload).decode("ascii"),
     }
+
+
+
+def _public_response(
+    client: httpx.Client,
+    response: httpx.Response,
+    request: PreparedRequest,
+    token: str,
+    credentials: ClientCredentials,
+) -> public_wire.WireResult:
+    """Decode approved media and a bounded, same-origin provider-issued file URL."""
+    assert request.wire is not None
+    profile = request.wire
+    status = response.status_code
+    headers = public_wire.response_headers(profile, response.headers)
+    secrets = (token, credentials.client_secret, credentials.client_id)
+    if any(secret and secret in value for secret in secrets for value in headers.values()):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    if not 200 <= status < 300:
+        raw = _bounded_bytes(response, MAX_ERROR_RESPONSE_BYTES)
+        if any(secret and secret.encode() in raw for secret in secrets):
+            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeError):
+            data = {"code": "WALMART_PROVIDER_ERROR"}
+        if _has_sensitive_keys(data):
+            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+        return public_wire.WireResult(status, data, headers, "application/json")
+    if status == 204:
+        if _bounded_bytes(response, profile["max_response_bytes"]):
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        return public_wire.WireResult(status, None, headers, "application/json")
+    download = profile.get("download")
+    if download is not None:
+        if request.method != "GET" or request.response_kind != "file":
+            raise TransportRejected("WALMART_DOWNLOAD_RULE_INVALID")
+        link = _bounded_json(response, MAX_RESPONSE_BYTES)
+        if not isinstance(link, dict) or _has_sensitive_keys(link):
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        url = public_wire.download_url(link.get(download["url_field"]), download["path_prefix"])
+        with client.stream(
+            "GET",
+            url,
+            headers={"Accept": ", ".join(profile["response_media"])},
+            timeout=PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS,
+        ) as fetched:
+            if fetched.status_code != 200:
+                raise TransportRejected("WALMART_REPORT_DOWNLOAD_FAILED")
+            media = fetched.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            raw = _bounded_bytes(fetched, profile["max_response_bytes"])
+    else:
+        media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        raw = _bounded_bytes(response, profile["max_response_bytes"])
+    if media not in profile["response_media"]:
+        raise TransportRejected("WALMART_RESPONSE_MEDIA_MISMATCH")
+    if any(secret and secret.encode() in raw for secret in secrets):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    kind = request.response_kind
+    if kind == "json":
+        if media != "application/json" and not media.endswith("+json"):
+            raise TransportRejected("WALMART_RESPONSE_MEDIA_MISMATCH")
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeError):
+            raise TransportRejected("WALMART_RESPONSE_INVALID") from None
+        if _has_sensitive_keys(data):
+            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    elif kind == "xml":
+        if media not in {"application/xml", "text/xml"} and not media.endswith("+xml"):
+            raise TransportRejected("WALMART_RESPONSE_MEDIA_MISMATCH")
+        data = public_wire.safe_xml(raw)
+    elif kind == "text":
+        if not media.startswith("text/"):
+            raise TransportRejected("WALMART_RESPONSE_MEDIA_MISMATCH")
+        data = raw.decode("utf-8")
+    elif kind in {"file", "pdf", "zip"}:
+        if kind == "pdf" and (media != "application/pdf" or not raw.startswith(b"%PDF")):
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        if kind == "zip" and (media != "application/zip" or not raw.startswith(b"PK")):
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        data = {"content_type": media, "data_base64": base64.b64encode(raw).decode("ascii")}
+    else:
+        raise TransportRejected("WALMART_RESPONSE_MEDIA_MISMATCH")
+    return public_wire.WireResult(status, data, headers, media)

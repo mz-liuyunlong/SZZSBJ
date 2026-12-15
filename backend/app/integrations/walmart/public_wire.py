@@ -405,7 +405,8 @@ def download_url(value: Any, prefix: str) -> str:
         parts = urlsplit(value)
         if (
             parts.scheme != "https"
-            or parts.netloc not in {"marketplace.walmartapis.com", "marketplace.walmartapis.com:443"}
+            or parts.netloc
+            not in {"marketplace.walmartapis.com", "marketplace.walmartapis.com:443"}
             or parts.fragment
             or not parts.path.startswith(prefix)
             or any(ord(c) < 32 or ord(c) == 127 for c in value)
