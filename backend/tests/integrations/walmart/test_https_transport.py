@@ -205,8 +205,10 @@ def test_protected_report_zip_same_origin_no_token(monkeypatch):
     class ZipClient(FakeClient):
         def stream(self, method, url, **kwargs):
             if url.endswith("/v3/token"):
+                assert kwargs["timeout"] == 12.0
                 return FakeStream(200, b'{"access_token":"synthetic-token"}')
             if url.endswith("/v3/reports/downloadReport"):
+                assert self.kwargs["timeout"] == 90.0
                 return FakeStream(
                     200,
                     json.dumps(
@@ -218,12 +220,14 @@ def test_protected_report_zip_same_origin_no_token(monkeypatch):
                 )
             assert url == "https://marketplace.walmartapis.com/v3/reports/synthetic"
             assert "WM_SEC.ACCESS_TOKEN" not in kwargs["headers"]
+            assert kwargs["timeout"] == 30.0
             return FakeStream(200, b"PK\x03\x04synthetic")
 
     monkeypatch.setattr(httpx, "Client", ZipClient)
     transport = WalmartHttpsTransport(
         proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
         secret_resolver=FakeSecretResolver(),
+        timeout=90.0,
         protected_contracts=True,
     )
     status, result = transport.execute(
