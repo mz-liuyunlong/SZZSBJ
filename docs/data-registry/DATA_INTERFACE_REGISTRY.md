@@ -691,3 +691,14 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 评级仅使用每日销售的有效日数据，不再要求额外闭合凭证；缺失、重复、异常金额、成本或有效天数不足时阻止发布，任务中心记录原因。
 - 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，正式部署及每日销售真实数据验收后执行；本 PR 不操作生产。
 - 生产数据覆盖、CI 和任务注册尚需实际验收；不新增上游凭证生产链路。
+
+
+## 2026-12-15 WooCommerce 八站覆盖与提交锁修复
+
+| Interface / dataset | Authority / change | Access |
+|---|---|---|
+| biz_woo_auto_publish_items | NEW_SYSTEM_OWNED；claim_id UUID 主键，(item_id,target_store_id) 唯一；保留未指定站点旧 REVIEW；PREPARED 为发送前检查点 | 任务执行器写，超级管理员分页读 |
+| GET /api/woocommerce/products/publish-records | 声明记录；新增 claim_id，状态包含 PREPARED，按更新时间与 claim_id 排序 | 既有超级管理员 |
+| woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
+
+不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。
