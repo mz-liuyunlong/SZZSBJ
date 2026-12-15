@@ -2,11 +2,13 @@ import inspect
 from datetime import date, datetime
 from decimal import Decimal
 from typing import cast
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy.orm import Session
 
+from app.modules.integration_sync import data_pages_business_rules_v2 as v2_module
 from app.modules.integration_sync.data_pages_business_rules_v2 import (
     DAILY_SALES_V2_VERSION,
     DataPagesRealSyncRunner,
@@ -125,7 +127,7 @@ def test_daily_sales_uses_strict_triple_and_includes_sample_only_rows() -> None:
     assert "avg_paid_sales_price_x_return_qty" in source
     assert "calculation_warnings_json" in source
     assert "return_rate_30d" in source
-    assert "fact_walmart_wfs_fee_actual" in source
+    assert "fact_walmart_wfs_fee_actual" not in source
 
 
 def test_daily_sales_storage_fee_sql_matches_persisted_model_column() -> None:
@@ -377,3 +379,92 @@ def test_daily_sales_sem_fee_remains_outside_walmart_ad_spend() -> None:
     assert "coalesce(a.ad_spend,0),coalesce(sem.sem_ad_spend,0)" in source
     assert "- sem_ad_spend" in source
     assert "DATA_PAGES_DAILY_SALES_AD_SPEND_MISMATCH" in source
+
+
+def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = MagicMock(spec=Session)
+    captured = []
+    source_reads = []
+    cost = DailySalesCostResolution(
+        owner_ref="owner-a",
+        purchase_cost_unit_cny=Decimal("7"),
+        first_leg_cost_unit_cny=Decimal("3.5"),
+        wfs_fee_unit_usd=Decimal("3"),
+        storage_fee_unit_usd=Decimal("0.05"),
+        exchange_rate=Decimal("7"),
+        fx_date=None,
+        fx_source="synthetic",
+        rule_version="synthetic",
+        calculation_status="ok",
+        root_missing_codes=(),
+    )
+    row = {
+        "id": "synthetic-row",
+        "store_id": "store-a",
+        "item_id": "item-a",
+        "msku": "msku-a",
+        "local_sku": "YC00001",
+        "gross_sales_qty": 2,
+        "gross_order_count": 2,
+        "gross_sales_amount": 18,
+        "sample_order_count": 0,
+        "sample_qty": 0,
+        "sample_amount": 0,
+        "cost_quantity": 2,
+        "return_qty": 0,
+        "sales_qty": 2,
+        "sales_amount": 18,
+        "refund_amount": 0,
+        "ad_spend_amount": 0,
+        "sem_ad_spend_amount": 0,
+        "commission_rate": Decimal("0.1"),
+        "commission_fee_amount": Decimal("1.8"),
+        "calculation_warnings_json": [],
+    }
+
+    def execute(statement, params=None):
+        sql = str(statement)
+        result = MagicMock()
+        result.scalar_one.return_value = 0
+        result.mappings.return_value.all.return_value = []
+        if "from fact_walmart_wfs_fee_actual" in sql:
+            source_reads.append(sql)
+            result.mappings.return_value.all.return_value = [
+                {
+                    "store_id": "store-a",
+                    "item_id": "item-a",
+                    "msku": "msku-a",
+                    "actual_fee": Decimal("100"),
+                }
+            ]
+        elif "select m.id,m.store_id,m.item_id,m.msku,m.local_sku" in sql:
+            result.mappings.return_value.all.return_value = [row]
+        elif sql.startswith("update mart_daily_sales_item_day set owner_ref="):
+            captured.append(params)
+        return result
+
+    session.execute.side_effect = execute
+    monkeypatch.setattr(v2_module, "load_daily_sales_costs", lambda *a, **k: {"YC00001": cost})
+    monkeypatch.setattr(v2_module, "normalize_sku_key", lambda value: value)
+    monkeypatch.setattr(v2_module, "load_sem_day_source", lambda *a, **k: None)
+    monkeypatch.setattr(v2_module, "sem_mart_insert_statement", lambda stmt, source: stmt)
+    monkeypatch.setattr(v2_module, "reset_sample_dispute_current", lambda *a, **k: None)
+    monkeypatch.setattr(v2_module, "mark_isolated_sample_finance", lambda *a, **k: None)
+    monkeypatch.setattr(v2_module, "reserve_unallocated_sem_lines", lambda *a, **k: Decimal("0"))
+    monkeypatch.setattr(v2_module, "_row_count", lambda *a, **k: 1)
+    runner = _integrity_runner()
+    runner.session = session
+
+    assert runner._refresh_daily_sales_mart() == 1
+    assert not source_reads
+    assert len(captured) == 1
+    values = captured[0]
+    assert values["wfs_expected_unit"] == Decimal("3")
+    assert values["wfs_expected_total"] == Decimal("6")
+    assert values["wfs_low_price_surcharge"] == Decimal("2")
+    assert values["wfs_total"] == Decimal("8")
+    assert values["wfs_actual_total"] is None
+    assert values["wfs_source"] == "product_management"
+    assert values["gross_profit"] == Decimal("5.1")
