@@ -15,7 +15,9 @@ production: it always wires these two tables in. The in-memory ledger is test-on
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -33,6 +35,7 @@ from app.integrations.walmart.gateway import (
     ledger_begin_check,
     ledger_transition_check,
 )
+from app.integrations.walmart.scf_bridge import OwnerApproval
 
 OPEN_OUTCOMES = LEDGER_OPEN
 DEFAULT_OUTBOX_DIR = "/var/lib/szzsbj/walmart-audit-outbox"
@@ -121,6 +124,17 @@ class DbAuditSink:
                 )
             )
             session.commit()
+
+
+@dataclass(frozen=True, slots=True)
+class PendingWriteAttempt:
+    key: str
+    store_code: str
+    operation_key: str
+    request_sha256: str
+    attempts: int
+    outcome: str
+    updated_at: datetime
 
 
 class DbWriteLedger:
@@ -237,6 +251,58 @@ class DbWriteLedger:
             entry.updated_at = _now()
             session.commit()
 
+    def pending_attempt(self, key: str) -> PendingWriteAttempt | None:
+        """Read only; no body, token, credentials, or approval contents."""
+        with self._factory() as session:
+            entry = self._locked(session, key)
+            if entry is None or entry.outcome not in OPEN_OUTCOMES:
+                return None
+            return PendingWriteAttempt(
+                key,
+                entry.store_code,
+                entry.operation_key,
+                entry.request_sha256,
+                entry.attempts,
+                entry.outcome,
+                entry.updated_at,
+            )
+
+    def resolve_checked(
+        self, attempt: PendingWriteAttempt, *, outcome: str, evidence_ref: str
+    ) -> None:
+        """Trusted reconciler only, after authoritative read-back; never resubmits.
+
+        The caller must already verify the provider result, its account scope,
+        finality, and the absence of any deferred/in-flight remote execution.
+        A reference is audit metadata, not proof on its own.
+        """
+        if (
+            outcome not in ("ok", "failed")
+            or not isinstance(evidence_ref, str)
+            or not re.fullmatch(r"[A-Za-z0-9:._-]{1,128}", evidence_ref)
+        ):
+            raise GatewayError("WALMART_RECONCILE_EVIDENCE_REQUIRED")
+        with self._factory() as session:
+            entry = self._locked(session, attempt.key)
+            if entry is None:
+                raise GatewayError("WALMART_LEDGER_ENTRY_MISSING")
+            current = PendingWriteAttempt(
+                attempt.key,
+                entry.store_code,
+                entry.operation_key,
+                entry.request_sha256,
+                entry.attempts,
+                entry.outcome,
+                entry.updated_at,
+            )
+            if current != attempt or current.outcome != "unknown":
+                raise GatewayError("WALMART_RECONCILE_ATTEMPT_CHANGED")
+            ledger_transition_check(entry.outcome, to=outcome, via="resolve")
+            entry.outcome = outcome
+            entry.note = "readback:" + evidence_ref
+            entry.updated_at = _now()
+            session.commit()
+
     def open_keys(self, *, limit: int = 200) -> list[str]:
         """Keys a reconcile job must look at (attempting / unknown), oldest first."""
         with self._factory() as session:
@@ -255,6 +321,7 @@ def build_production_gateway(
     *,
     identity_provider: Any = None,
     outbox_dir: str | None = None,
+    owner_approval: OwnerApproval | None = None,
 ) -> WalmartGateway:
     """The production gateway: environment configuration + persistent audit, ledger and
     a durable file outbox (``SZZSBJ_WALMART_AUDIT_OUTBOX_DIR``) drained on start."""
@@ -270,4 +337,5 @@ def build_production_gateway(
         ledger=DbWriteLedger(session_factory),
         outbox=outbox,
         identity_provider=identity_provider,
+        owner_approval=owner_approval,
     )

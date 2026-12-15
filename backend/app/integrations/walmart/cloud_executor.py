@@ -8,12 +8,14 @@ Live transports and approval policies must be injected by the security owner.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from app.integrations.walmart.cloud_contracts import builtin_for
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
-from app.integrations.walmart.contracts import ContractError, ContractRegistry
+from app.integrations.walmart.contracts import ContractError, ContractRegistry, PreparedRequest
 from app.integrations.walmart.https_transport import TransportRejected
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
 RISK_LEVELS = ("read", "write")
@@ -61,6 +63,7 @@ class WalmartCloudExecutor:
         verifier: ContractVerifier | None = None,
         max_risk: str = "read",
         builtin_non_get: ContractRegistry | None = None,
+        authorize_signed: Callable[[dict[str, Any], PreparedRequest], None] | None = None,
     ) -> None:
         if max_risk not in RISK_LEVELS:
             raise ContractError("WALMART_RISK_CEILING_INVALID")
@@ -72,6 +75,7 @@ class WalmartCloudExecutor:
         self._transport = transport
         self._verifier = verifier
         self._max_risk = max_risk
+        self._authorize_signed = authorize_signed
 
     def handle(self, event: object) -> dict[str, Any]:
         try:
@@ -207,6 +211,8 @@ class WalmartCloudExecutor:
         # hashes and the method-derived risk level.
         verified = self._verifier.verify(event)
         operation = verified.operation
+        if operation.key in PROTECTED_WRITE_KEYS and self._authorize_signed is None:
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
         if operation.method != "GET" or event.get("method") != "GET":
             # 审核 #358 P1-1: a POST / PUT / PATCH / DELETE runs only the contract built into
             # this package (method, path, fields, body schema, mutating, response kind);
@@ -235,6 +241,8 @@ class WalmartCloudExecutor:
                 # A write may only run where a replayed request is refused by every
                 # instance of this function, not just by the one that saw it first.
                 raise ContractError("WALMART_REPLAY_STORE_REQUIRED")
+        if self._authorize_signed is not None:
+            self._authorize_signed(event, request)
         status, data = self._transport.execute(store_code=store, request=request)
         if type(status) is not int or not 100 <= status <= 599:
             raise ContractError("WALMART_PROVIDER_ERROR")
@@ -247,6 +255,13 @@ class WalmartCloudExecutor:
         if len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
         provider_ok = 200 <= status < 300
+        if operation.key in PROTECTED_WRITE_KEYS:
+            if not provider_ok:
+                data = {"code": "WALMART_PROVIDER_ERROR"}
+            elif operation.key == "webhook_subscription_status_update":
+                # Walmart may return subscription authentication settings. Never return
+                # the raw body. This is an HTTP acknowledgement, not a state read-back.
+                data = {"accepted": True, "verification_required": True}
         return {
             "success": True,
             "protocol": 3,

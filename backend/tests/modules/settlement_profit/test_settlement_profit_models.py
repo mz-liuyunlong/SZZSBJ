@@ -22,6 +22,10 @@ ORDER_REVIEW_MIGRATION = (
 COST_CELL_MIGRATION = (
     BACKEND_ROOT / "alembic" / "versions" / "20261211_0118_order_review_cost_cell_entry.py"
 )
+# 0121 把利润表的唯一约束换成两条部分唯一索引，另给自己的重算队列建一条索引
+STORE_MONTH_MIGRATION = (
+    BACKEND_ROOT / "alembic" / "versions" / "20261214_0121_settlement_profit_store_month.py"
+)
 
 # PRP §6.2 的 18 张表与各自的业务键
 PRP_KEYS: dict[str, tuple[str, ...]] = {
@@ -77,11 +81,16 @@ def _table(name: str) -> Table:
 
 
 def _uniques(table: Table) -> list[tuple[str, ...]]:
-    return [
+    keys = [
         tuple(column.name for column in constraint.columns)
         for constraint in table.constraints
         if isinstance(constraint, UniqueConstraint)
     ]
+    # 迁移 0121：结算利润商品月表的业务键改成部分唯一索引（有 ItemID 的按 ItemID，没有的按 MSKU）
+    keys += [
+        tuple(column.name for column in index.columns) for index in table.indexes if index.unique
+    ]
+    return keys
 
 
 def _checks(table: Table) -> dict[str, str]:
@@ -172,7 +181,13 @@ def test_fx_columns_and_missing_status_without_fallback() -> None:
         assert {"fx_rate", "fx_month", "fx_status"} <= set(table.columns.keys())
         assert table.columns["fx_rate"].nullable  # missing 时留空，不兜底
         checks = _checks(table)
-        assert "fx_status IN ('final', 'missing')" in checks["fx_status"]
+        # 迁移 0121：结算利润商品月表多一种 mixed（一个月几期汇率不同，汇率留空）
+        statuses = (
+            "fx_status IN ('final', 'missing', 'mixed')"
+            if name == "mart_settlement_profit_item_month"
+            else "fx_status IN ('final', 'missing')"
+        )
+        assert statuses in checks["fx_status"]
         assert checks["fx_rate_matches_status"] == "(fx_status = 'final') = (fx_rate IS NOT NULL)"
 
 
@@ -250,13 +265,16 @@ def test_index_count_matches_migration() -> None:
     source = MIGRATION.read_text(encoding="utf-8")
     later = ORDER_REVIEW_MIGRATION.read_text(encoding="utf-8")
     cost_cell = COST_CELL_MIGRATION.read_text(encoding="utf-8")
-    assert orm == 18
+    store_month = STORE_MONTH_MIGRATION.read_text(encoding="utf-8")
+    assert orm == 20
     assert source.count("op.create_index(") == 15
     assert source.count("op.drop_index(") == 15
     assert later.count("op.create_index(") == 1
     assert later.count("op.drop_index(") == 1
     assert cost_cell.count("op.create_index(") == 2
     assert cost_cell.count("op.drop_index(") == 2
+    assert store_month.count("op.create_index(") == 3
+    assert store_month.count("op.drop_index(") == 3
 
 
 def test_manual_tables_reference_line_key_not_uuid() -> None:
