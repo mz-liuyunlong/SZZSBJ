@@ -97,9 +97,7 @@ def test_catalog_keeps_existing_reads_and_only_marks_authorized_rows(
     grant.assert_called_once_with(user_id=26, scope_type="store")
 
 
-def test_price_grant_does_not_unlock_rules_or_publish_records(
-    client_for, grant, monkeypatch
-):
+def test_price_grant_does_not_unlock_rules_or_publish_records(client_for, grant, monkeypatch):
     grant.return_value = {STORE}
     save = MagicMock()
     monkeypatch.setattr(router, "save_rules", save)

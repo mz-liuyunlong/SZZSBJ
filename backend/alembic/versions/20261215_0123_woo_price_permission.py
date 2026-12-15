@@ -43,6 +43,4 @@ def downgrade() -> None:
         {"key": KEY},
     ):
         raise RuntimeError("rollback blocked: Woo price permission is assigned to roles")
-    bind.execute(
-        sa.text("DELETE FROM app_permissions WHERE permission_key = :key"), {"key": KEY}
-    )
+    bind.execute(sa.text("DELETE FROM app_permissions WHERE permission_key = :key"), {"key": KEY})
