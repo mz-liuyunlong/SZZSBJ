@@ -17,6 +17,8 @@ from app.integrations.walmart.gateway import (
     ENV_SIGNING_KEY_FILE,
     ENV_SIGNING_KEY_ID,
     ENV_TARGET_ROLE_ARN,
+    GatewayError,
+    require_legacy_execution,
     reviewed_store_id_map,
 )
 from app.integrations.walmart.generic_protocol import VERSION
@@ -120,6 +122,10 @@ def make_generic_client(
 ) -> WalmartGenericClient:
     """Reuse configured store mappings, signing key and Invoke-only cloud identity."""
     env = os.environ if environ is None else environ
+    try:
+        require_legacy_execution(env)
+    except GatewayError as error:
+        raise GatewayRejected(str(error)) from None
     mapping = reviewed_store_id_map(env)
     role = env.get(ENV_CVM_ROLE, "").strip()
     arn = env.get(ENV_TARGET_ROLE_ARN, "").strip()
@@ -164,7 +170,11 @@ def call_walmart(
     body: Any = None,
     response_kind: str = "json",
 ) -> SafeResult:
-    """Canonical internal entry point; no per-operation registration."""
+    """Legacy internal entry point. New protected callers use WalmartGateway.call."""
+    try:
+        require_legacy_execution(os.environ)
+    except GatewayError as error:
+        raise GatewayRejected(str(error)) from None
     return get_generic_client().call(
         store_code, method, path, query=query, body=body, response_kind=response_kind
     )

@@ -323,8 +323,12 @@ def build_production_gateway(
     outbox_dir: str | None = None,
     owner_approval: OwnerApproval | None = None,
 ) -> WalmartGateway:
-    """The production gateway: environment configuration + persistent audit, ledger and
-    a durable file outbox (``SZZSBJ_WALMART_AUDIT_OUTBOX_DIR``) drained on start."""
+    """Canonical production entry point: durable audit, ledger and outbox.
+
+    All new business modules use this factory and WalmartGateway.call/pages/call_many.
+    The environment selects the independent protected alias during owner-approved
+    rollout; no business caller chooses a protocol or route.
+    """
     import os
 
     directory = outbox_dir or os.environ.get(OUTBOX_DIR_ENV, "").strip() or DEFAULT_OUTBOX_DIR

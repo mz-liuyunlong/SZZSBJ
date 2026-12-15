@@ -6,6 +6,7 @@ Walmart credentials, Walmart tokens, or store-specific SSM secrets.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any, Protocol
 
@@ -57,6 +58,9 @@ def make_walmart_read_api(
     authorization, never from untrusted request data.  Production must use a
     reviewed immutable function version alias, not $LATEST.
     """
+    from app.integrations.walmart.gateway import require_legacy_execution
+
+    require_legacy_execution(os.environ)
     if not allowed_stores or not approved_read_keys:
         raise ValueError("WALMART_APPROVAL_MISSING")
     if not function_qualifier or function_qualifier == "$LATEST":

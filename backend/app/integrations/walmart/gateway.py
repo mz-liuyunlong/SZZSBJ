@@ -56,6 +56,8 @@ ALL = "*"
 
 # Environment (main server). The SCF variables already exist in /etc/szzsbj/walmart-scf.env.
 ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"  # "1" (default, legacy) or "3" (signed contracts)
+PUBLIC_EXECUTION_MODE_ENV = "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"
+PROTECTED_FUNCTION_ALIAS = "protected-shared"
 ENV_STORE_MAP = "SZZSBJ_WALMART_SCF_STORE_ID_MAP"  # {"<lingxing store_id>": "HK2614", ...}
 ENV_CVM_ROLE = "SZZSBJ_WALMART_SCF_CVM_ROLE"
 ENV_TARGET_ROLE_ARN = "SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN"
@@ -64,6 +66,19 @@ ENV_APPROVED_WRITE_KEYS = "SZZSBJ_WALMART_SCF_APPROVED_WRITE_KEYS"  # legacy pro
 ENV_SIGNING_KEY_FILE = "SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_FILE"
 ENV_SIGNING_KEY_ID = "SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_ID"
 DEFAULT_SIGNING_KEY_FILE = "/etc/szzsbj/walmart-contract-signing.pem"
+
+
+def public_execution_mode(env: Mapping[str, str]) -> str:
+    """Main-host, one-time rollout choice. No request can select a weaker route."""
+    mode = env.get(PUBLIC_EXECUTION_MODE_ENV, "legacy").strip()
+    if mode not in ("legacy", "protected-shared"):
+        raise GatewayError("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
+    return mode
+
+
+def require_legacy_execution(env: Mapping[str, str]) -> None:
+    if public_execution_mode(env) != "legacy":
+        raise GatewayError("WALMART_USE_PUBLIC_GATEWAY")
 
 
 class GatewayError(RuntimeError):
@@ -1003,6 +1018,7 @@ class WalmartGateway:
             # ...and a durable outbox so unpersisted audit results survive a restart.
             raise GatewayError("WALMART_AUDIT_OUTBOX_REQUIRED")
         env = os.environ if environ is None else environ
+        protected_shared = public_execution_mode(env) == "protected-shared"
         try:
             configured_approval = approval_from_env(env)
             if configured_approval is not None and owner_approval is not None:
@@ -1022,6 +1038,11 @@ class WalmartGateway:
         if not stores or not role or not arn:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
         protocol = env.get(ENV_PROTOCOL, "1").strip() or "1"
+        if protected_shared:
+            if protocol != "3" or owner_approval is None:
+                raise GatewayError("WALMART_SHARED_APPROVAL_REQUIRED")
+            if budget is None or scan_journal is None:
+                raise GatewayError("WALMART_SHARED_FOUNDATION_REQUIRED")
         if owner_approval is not None and protocol != "3":
             raise GatewayError("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if protocol not in ("1", "3"):
@@ -1039,17 +1060,17 @@ class WalmartGateway:
             kid = env.get(ENV_SIGNING_KEY_ID, "").strip()
             if not kid:
                 raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
+            registry = reviewed_registry()
             try:
-                signer = ContractSigner.from_pem_file(
-                    key_file, kid=kid, registry=reviewed_registry()
-                )
+                signer = ContractSigner.from_pem_file(key_file, kid=kid, registry=registry)
             except ContractError as error:
                 raise GatewayError(str(error)) from None
             client = create_scoped_client(
-                reviewed_registry(),
+                registry,
                 allowed_stores=stores,
                 function_by_store=function_by_store,
                 cloud_api=RefreshingScfApi(provider),
+                function_qualifier=PROTECTED_FUNCTION_ALIAS if protected_shared else "stable",
                 bridge_version=3,
                 signer=signer,
                 owner_approval=owner_approval,

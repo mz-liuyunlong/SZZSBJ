@@ -616,3 +616,35 @@ def test_halted_mode_denies_every_protocol_before_credentials(
             "success": False,
             "status": "WALMART_CLOUD_HALTED",
         }
+
+
+def test_protected_shared_mode_blocks_legacy_generic_entrypoints(monkeypatch):
+    from app.integrations.walmart import generic_client
+
+    env = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"}
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_generic_client(environ=env)
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setattr(
+        generic_client, "get_generic_client", lambda: pytest.fail("legacy client reached")
+    )
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        generic_client.call_walmart(STORE, "GET", "/v3/synthetic")
+
+
+def test_protected_shared_mode_blocks_legacy_read_and_write_factories(monkeypatch):
+    from app.integrations.walmart.gateway import GatewayError
+    from app.integrations.walmart.scf_read_factory import make_walmart_read_api
+    from app.integrations.walmart.scf_write_factory import make_walmart_write_api
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    kwargs = {
+        "allowed_stores": frozenset({STORE}),
+        "function_by_store": {STORE: "synthetic"},
+        "cvm_role": "synthetic",
+        "target_role_arn": "synthetic",
+    }
+    with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_walmart_read_api(approved_read_keys=frozenset({"wfs_inventory"}), **kwargs)
+    with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_walmart_write_api(approved_write_keys=frozenset({"item_retire"}), **kwargs)

@@ -303,6 +303,10 @@ class WalmartCloudExecutor:
                     # exact event must also be approved before transport.
                     revised = True
         dynamic_write = revised and operation.is_write
+        if self._shared_contract_policy and operation.method == "GET":
+            packaged = self._builtin_non_get or builtin_non_get_registry()
+            if operation.key in packaged.keys():
+                raise ContractError("WALMART_CONTRACT_MISMATCH")
         registry = ContractRegistry((operation,))
         # Same contract code as the server: path/query values are re-validated against the
         # field schemas and the resolved path must equal what the caller claims to call.

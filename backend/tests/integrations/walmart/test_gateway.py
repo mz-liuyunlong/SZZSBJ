@@ -1213,3 +1213,54 @@ def test_protected_write_ack_requires_read_back(world, monkeypatch):
     assert result.ok
     assert gateway.ledger.status("synthetic:ack:1") == "unknown"
     assert records[-1].error_code == "WALMART_WRITE_VERIFICATION_REQUIRED"
+
+
+def test_protected_shared_gateway_refuses_legacy_or_missing_approval(tmp_path):
+    mode = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"}
+    for protocol in ("1", "3"):
+        env = _env(tmp_path, protocol, **mode)
+        with pytest.raises(GatewayError, match="WALMART_SHARED_APPROVAL_REQUIRED"):
+            WalmartGateway.from_env(
+                environ=env, identity_provider=_Identity(), **_persistent(tmp_path)
+            )
+
+
+def test_protected_shared_gateway_requires_shared_foundation(tmp_path):
+    env = _env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE="protected-shared")
+    with pytest.raises(GatewayError, match="WALMART_SHARED_FOUNDATION_REQUIRED"):
+        WalmartGateway.from_env(
+            environ=env,
+            identity_provider=_Identity(),
+            owner_approval=lambda event: "synthetic",
+            **_persistent(tmp_path),
+        )
+
+
+def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatch):
+    from app.integrations.walmart import gateway as gateway_module
+    from app.integrations.walmart import routed_scf
+
+    seen = {}
+    real_factory = routed_scf.create_scoped_client
+
+    def factory(registry, **kwargs):
+        seen.update(kwargs)
+        return real_factory(registry, **kwargs)
+
+    monkeypatch.setattr(routed_scf, "create_scoped_client", factory)
+    monkeypatch.setattr(gateway_module, "budget_from_env", lambda env: object())
+    monkeypatch.setattr(
+        gateway_module.RedisScanJournal, "from_env", classmethod(lambda cls, env: object())
+    )
+    env = _env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE="protected-shared")
+    gateway = WalmartGateway.from_env(
+        environ=env,
+        identity_provider=_Identity(),
+        owner_approval=lambda event: "synthetic",
+        **_persistent(tmp_path),
+    )
+    assert gateway._protected_non_get
+    assert seen["function_qualifier"] == "protected-shared"
+    assert seen["bridge_version"] == 3
+    assert seen["owner_approval"] is not None
+    assert set(gateway.registry.keys()) == set(reviewed_registry().keys())
