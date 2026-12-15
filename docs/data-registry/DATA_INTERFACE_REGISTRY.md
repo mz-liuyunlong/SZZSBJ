@@ -656,6 +656,12 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
 - 状态：本地补丁候选，完整项目测试与页面验收待执行。
 
+## 2026-12-15 运营计划自然周期统计
+
+- 运营计划沿用现有每日销售 MART、账号及商品数据权限；当前周期为 LA 业务日左闭右开区间 `[period_start_date, period_end_date)`，月度、季度预测剩余天数不含下一周期首日。
+- 上期表现采用完整自然月或自然季度，而非当前周期等长回溯；不改变计划目标、归属及利润来源。无新增 API、字段、表、迁移或外部调用。
+- 生产已由负责人完成热修复并抽查五个周期各十款商品，独立 SQL 比对通过；本 PR 完整 CI 待验证。
+
 ## 打品跟踪共享商品备注
 
 - `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。
