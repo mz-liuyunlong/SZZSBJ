@@ -230,3 +230,49 @@ def test_coexistence_preserves_existing_scoped_read_route(monkeypatch):
     )
     assert result.ok
     assert client.calls == [("HK2613", "wfs_inventory", {"limit": 1})]
+
+
+def test_protected_reviewed_post_requires_grant_and_valid_body(monkeypatch):
+    from app.db import session as db_session
+    from app.integrations.walmart.gateway import Actor
+    from app.modules.walmart_scf import persistence
+
+    setup(monkeypatch)
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setenv("SZZSBJ_WALMART_SCF_APPROVED_READ_KEYS", "review_accelerator_items")
+    monkeypatch.setattr(unified, "_gateway", lambda: pytest.fail("legacy fallback"))
+    monkeypatch.setattr(db_session, "get_session_factory", lambda: object())
+    calls = []
+
+    class ProtectedGateway:
+        def call(self, store_code, operation, **kwargs):
+            calls.append((store_code, operation, kwargs))
+            return WalmartResult(200, {"items": []})
+
+    monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: ProtectedGateway())
+    operation = "review_accelerator_items"
+    actor = Actor.system("review-read-test", operations={operation}, store_codes={"HK2613"})
+    kwargs = {
+        "source_account_ref": "account-a",
+        "store_id": "store-a",
+        "verified_store_scope": frozenset({"store-a"}),
+        "verified_source_account_scope": frozenset({"account-a"}),
+        "operation": operation,
+        "body": {"filter": {"itemStatus": "ENROLLED", "dateRange": "7DAYS"}},
+        "actor": actor,
+    }
+    with pytest.raises(ApiError):
+        unified.approved_read(**kwargs)
+    grant = {"approval_ref": "review-job:1", "idempotency_key": "review-job:1:page:1"}
+    with pytest.raises(ApiError):
+        unified.approved_read(**{**kwargs, "body": {"invalid": True}}, **grant)
+    assert not calls
+    result = unified.approved_read(**kwargs, **grant)
+    assert result.ok
+    assert calls == [
+        (
+            "HK2613",
+            operation,
+            {"params": None, "body": kwargs["body"], "actor": actor, **grant},
+        )
+    ]

@@ -109,8 +109,15 @@ def approved_read(
     params: Mapping[str, Any] | None = None,
     gateway: ScfGateway | None = None,
     actor: Actor | None = None,
+    body: Mapping[str, Any] | None = None,
+    approval_ref: str | None = None,
+    idempotency_key: str | None = None,
 ) -> WalmartResult:
-    """Execute an approved GET after upstream persisted store identity checks."""
+    """Execute an approved read after upstream persisted store identity checks.
+
+    Backend-only POST queries require the independent exact-event cloud grant
+    and a durable attempt identity. Report creation uses its dedicated workflow.
+    """
     if os.getenv(_ENABLED) != "1":
         raise ApiError(code="WALMART_SCF_READ_DISABLED", status_code=503)
     if source_account_ref not in verified_source_account_scope:
@@ -126,9 +133,19 @@ def approved_read(
         # Contract validation always occurs before any remote dispatch.
         protected = public_execution_mode(os.environ) == "protected-shared"
         registry = reviewed_registry() if protected else load_unified_registry(approved)
-        request = registry.prepare(operation, params=params, allow_writes=False)
-        if protected and request.method != "GET":
+        request = registry.prepare(operation, params=params, body=body, allow_writes=False)
+        if request.is_write or (
+            request.method != "GET"
+            and (request.method != "POST" or operation not in READ_SEMANTIC_NON_GET_KEYS)
+        ):
             raise ValueError("WALMART_READ_METHOD_DENIED")
+        if request.method != "GET" and (
+            not protected
+            or operation == "report_request_create"
+            or not approval_ref
+            or not idempotency_key
+        ):
+            raise ValueError("WALMART_READ_APPROVAL_REQUIRED")
     except Exception:
         raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422) from None
     try:
@@ -139,7 +156,18 @@ def approved_read(
             from app.modules.walmart_scf.persistence import build_production_gateway
 
             production = build_production_gateway(get_session_factory())
-            result = production.call(mapping[store_id], operation, params=params, actor=actor)
+            if request.method == "POST":
+                result = production.call(
+                    mapping[store_id],
+                    operation,
+                    params=params,
+                    body=body,
+                    actor=actor,
+                    approval_ref=approval_ref,
+                    idempotency_key=idempotency_key,
+                )
+            else:
+                result = production.call(mapping[store_id], operation, params=params, actor=actor)
         else:
             result = (gateway or _gateway()).call(mapping[store_id], operation, params=params)
         if (
