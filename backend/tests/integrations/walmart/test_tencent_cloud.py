@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.integrations.walmart.tencent_api import (
+    PROTECTED_SCF_READ_TIMEOUT_SECONDS,
     TemporaryTencentIdentity,
     TencentApiClient,
     TencentApiRejected,
@@ -108,3 +109,22 @@ def test_scf_rejects_provider_errors_without_data_leak() -> None:
     invoker = TencentScfInvoker(api, function_name="szzsbj-walmart-prod-executor")
     with pytest.raises(ScfInvokeRejected, match="SCF_INVOKE_FAILED"):
         invoker.invoke({"operation": "health"})
+
+def test_protected_invoke_waits_longer_but_ssm_keeps_short_timeout() -> None:
+    timeouts = {}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        timeouts[request.headers["X-TC-Action"]] = request.extensions["timeout"]
+        return httpx.Response(200, json={"Response": {}})
+
+    client = TencentApiClient(
+        fake_identity(),
+        transport=httpx.MockTransport(respond),
+        scf_read_timeout=PROTECTED_SCF_READ_TIMEOUT_SECONDS,
+    )
+    client.request("ssm", {})
+    client.request("scf", {})
+    assert timeouts["GetSecretValue"]["read"] == 12.0
+    assert timeouts["Invoke"] == {"connect": 5.0, "read": 270.0, "write": 12.0, "pool": 5.0}
+    with pytest.raises(TencentApiRejected, match="TC_TIMEOUT_INVALID"):
+        TencentApiClient(fake_identity(), scf_read_timeout=301.0)

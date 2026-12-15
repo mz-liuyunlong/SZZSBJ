@@ -1202,17 +1202,18 @@ def test_protected_write_ack_requires_read_back(world, monkeypatch):
             status_code=200, data={"accepted": True, "verification_required": True}
         ),
     )
-    result = gateway.call(
-        STORE,
-        "item_retire",
-        actor=_user("action:walmart:items:retire", stores={STORE}),
-        params={"sku": "SYNTHETIC"},
-        approval_ref="synthetic-approval",
-        idempotency_key="synthetic:ack:1",
-    )
-    assert result.ok
+    kwargs = {
+        "actor": _user("action:walmart:items:retire", stores={STORE}),
+        "params": {"sku": "SYNTHETIC"},
+        "approval_ref": "synthetic-approval",
+        "idempotency_key": "synthetic:ack:1",
+    }
+    with pytest.raises(GatewayError, match="WALMART_WRITE_VERIFICATION_REQUIRED"):
+        gateway.call(STORE, "item_retire", **kwargs)
     assert gateway.ledger.status("synthetic:ack:1") == "unknown"
     assert records[-1].error_code == "WALMART_WRITE_VERIFICATION_REQUIRED"
+    with pytest.raises(GatewayError):
+        gateway.call(STORE, "item_retire", **kwargs)
 
 
 @pytest.mark.parametrize("execution_mode", ["protected-shared", "protected-shared-coexist"])
@@ -1265,5 +1266,6 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
     assert seen["function_qualifier"] == "protected-shared"
     assert seen["bridge_version"] == 3
     assert seen["result_limit"] == 6 * 1024 * 1024
+    assert seen["cloud_api"]._scf_read_timeout == 270.0
     assert seen["owner_approval"] is not None
     assert set(gateway.registry.keys()) == set(reviewed_registry().keys())

@@ -744,6 +744,7 @@ class WalmartGateway:
                 idempotency_key,
             )
             raise GatewayError(code) from None
+        verification_required = False
         if ledger_open and idempotency_key is not None:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
             # ("unknown") until a read-back resolves it; a second POST is refused meanwhile.
@@ -756,7 +757,10 @@ class WalmartGateway:
                 operation is not None
                 and operation.is_write
                 and result.ok
-                and result.data == {"accepted": True, "verification_required": True}
+                and (
+                    result.data == {"accepted": True, "verification_required": True}
+                    or (self._protected_non_get and result.status_code == 202)
+                )
             )
             if verification_required:
                 # An HTTP acknowledgement is not authoritative mutation finality.
@@ -803,6 +807,9 @@ class WalmartGateway:
         )
         if ledger_failure is not None:
             raise GatewayError(ledger_failure)
+        if verification_required:
+            # An acknowledgement is not authoritative business success.
+            raise GatewayError("WALMART_WRITE_VERIFICATION_REQUIRED")
         return result
 
     def pages(
@@ -1057,7 +1064,12 @@ class WalmartGateway:
         from app.integrations.walmart.routed_scf import create_scoped_client
         from app.integrations.walmart.scf_read_factory import RefreshingScfApi
         from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
-        from app.integrations.walmart.tencent_api import MAX_BYTES, MAX_SCF_RESPONSE_BYTES
+        from app.integrations.walmart.tencent_api import (
+            DEFAULT_TC_TIMEOUT_SECONDS,
+            MAX_BYTES,
+            MAX_SCF_RESPONSE_BYTES,
+            PROTECTED_SCF_READ_TIMEOUT_SECONDS,
+        )
 
         provider = identity_provider or CachedScfAssumeRoleIdentity(
             cvm_role=role, target_role_arn=arn
@@ -1079,6 +1091,11 @@ class WalmartGateway:
                 cloud_api=RefreshingScfApi(
                     provider,
                     scf_response_limit=MAX_SCF_RESPONSE_BYTES if protected_shared else MAX_BYTES,
+                    scf_read_timeout=(
+                        PROTECTED_SCF_READ_TIMEOUT_SECONDS
+                        if protected_shared
+                        else DEFAULT_TC_TIMEOUT_SECONDS
+                    ),
                 ),
                 function_qualifier=PROTECTED_FUNCTION_ALIAS if protected_shared else "stable",
                 bridge_version=3,

@@ -24,6 +24,10 @@ _ENDPOINTS = {
 }
 MAX_BYTES = 1024 * 1024
 MAX_SCF_RESPONSE_BYTES = 12 * 1024 * 1024
+DEFAULT_TC_TIMEOUT_SECONDS = 12.0
+# Deployment contract: initialization <= 60s and execution <= 180s.
+# Leave 30s for response/network overhead within synchronous Invoke's 300s ceiling.
+PROTECTED_SCF_READ_TIMEOUT_SECONDS = 270.0
 
 
 class TencentApiRejected(RuntimeError):
@@ -107,7 +111,14 @@ class TencentApiClient:
         *,
         transport: httpx.BaseTransport | None = None,
         scf_response_limit: int = MAX_BYTES,
+        scf_read_timeout: float = DEFAULT_TC_TIMEOUT_SECONDS,
     ) -> None:
+        if scf_read_timeout not in (
+            DEFAULT_TC_TIMEOUT_SECONDS,
+            PROTECTED_SCF_READ_TIMEOUT_SECONDS,
+        ):
+            raise TencentApiRejected("TC_TIMEOUT_INVALID")
+        self._scf_read_timeout = scf_read_timeout
         if not MAX_BYTES <= scf_response_limit <= MAX_SCF_RESPONSE_BYTES:
             raise TencentApiRejected("TC_RESPONSE_LIMIT_INVALID")
         self._identity = identity
@@ -125,8 +136,13 @@ class TencentApiClient:
             service, body, self._identity, region="ap-guangzhou", timestamp=int(time.time())
         )
         try:
+            timeout = (
+                httpx.Timeout(self._scf_read_timeout, connect=5.0, write=12.0, pool=5.0)
+                if service == "scf" and self._scf_read_timeout != DEFAULT_TC_TIMEOUT_SECONDS
+                else DEFAULT_TC_TIMEOUT_SECONDS
+            )
             with httpx.Client(
-                timeout=12.0, transport=self._transport, trust_env=False, follow_redirects=False
+                timeout=timeout, transport=self._transport, trust_env=False, follow_redirects=False
             ) as client:
                 limit = self._scf_response_limit if service == "scf" else MAX_BYTES
                 with client.stream(
