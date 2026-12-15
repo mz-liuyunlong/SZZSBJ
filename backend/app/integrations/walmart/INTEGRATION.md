@@ -713,3 +713,49 @@ non-GET approvals; isolated Redis ACL, admission and audit tests; existing V1/V2
 and ZIP regression; full preflight/CI; separate cloud IAM/ACL and fixed-egress proof.
 Rollback by preserving previous artifact/alias and its matching configuration; do not
 change existing aliases or authorize provider calls as part of this code review.
+
+## V3 shared cloud contract policy — phase 2 candidate (2026-12-15)
+
+This section supersedes phase 1's direct per-scope Redis fields. The `shared`
+source is still opt-in; no production activation is part of this PR. The SCF
+now reads one independently published, complete versioned policy per store.
+The policy is atomically checked with the signer, quotas, halt, replay,
+exact-event approval and admission audit. Raw scope fields grant nothing.
+The versioned release replaces the previous set; omission revokes a contract.
+A prior exact non-GET grant is not valid under a different policy version.
+
+Owner-side release workflow (no Tencent SCF console or deployment required):
+
+- Independently obtain and review the clean, CI-approved project commit.
+- Generate a private plan with `backend/scripts/manage_walmart_contract_policy.py
+  plan` from that checkout: specify the store, revision, previous manifest SHA256,
+  and explicit repeated `--operation` keys (or `--empty` to revoke all).
+- Review the complete contract definitions, provider-approved scope and plan
+  digest. Transfer the plan only through the approved independent owner channel.
+- Run the same command's `apply` subcommand on the independent owner host with
+  `--manifest` and the separately reviewed `--reviewed-digest`. Its existing TLS
+  Redis connection must use the owner identity, never the main/SCF runtime identity.
+  The script checks the trusted checkout, exact registry, digest and CAS revision.
+  The previous SHA and next revision prevent stale publication. The admission audit
+  binds the active policy hash and revision. Keep the plan and receipt for review.
+
+For non-GET exact approval use the existing independent owner tool with
+`--shared-policy`; no automatic approval or owner credentials on the main host.
+New reviewed non-GET operations not known to the SCF package can use the shared
+policy without republishing SCF only under an already approved write transport,
+write risk ceiling, strict supported JSON contract and independent exact approval.
+Unknown POSTs are conservatively writes, not new read-semantic exceptions.
+Existing packaged contracts and read-semantic POST pins remain authoritative;
+aliases of packaged non-GET routes cannot bypass them. The validated direct
+read-only route remains read-only; new write authorization does not change it.
+For new dynamic writes, only a bounded acknowledgement crosses the boundary;
+the gateway ledger remains unknown until authoritative read-back. Existing
+body/response media limits and special operations remain unchanged.
+
+Owner-side tooling is excluded from the SCF artifact. Cloud acceptance must
+verify publisher/runtime ACL separation, shared Redis persistence and replay,
+active policy revocation, fixed egress, store binding and old-route isolation.
+No policy publication, live write, migration, or production deployment was done
+by this code change. Rollback of policy is a new reviewed version containing the
+previous approved set, never a stale revision replay. Retain previous SCF artifact
+and matching configuration for code rollback.

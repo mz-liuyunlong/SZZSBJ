@@ -38,7 +38,11 @@ from app.integrations.walmart.cloud_contracts import (
     builtin_for,
 )
 from app.integrations.walmart.cloud_executor import RISK_LEVELS, WalmartCloudExecutor
-from app.integrations.walmart.cloud_safety import CloudSafetyGate, security_mode
+from app.integrations.walmart.cloud_safety import (
+    CloudSafetyGate,
+    security_mode,
+    shared_contract_scope,
+)
 from app.integrations.walmart.contract_signing import (
     ContractVerifier,
     FileReplayStore,
@@ -57,7 +61,7 @@ from app.integrations.walmart.contracts import (
 from app.integrations.walmart.direct_readonly_transport import WalmartDirectReadOnlyTransport
 from app.integrations.walmart.generic_executor import execute_generic_event
 from app.integrations.walmart.generic_protocol import VERSION as GENERIC_VERSION
-from app.integrations.walmart.generic_protocol import prepare_generic
+from app.integrations.walmart.generic_protocol import prepare_generic, validate_path
 from app.integrations.walmart.generic_transport import WalmartGenericTransport
 from app.integrations.walmart.https_transport import WalmartHttpsTransport
 from app.integrations.walmart.tencent_api import TemporaryTencentIdentity, TencentApiClient
@@ -374,34 +378,24 @@ def _protected_contract_policy(
     return authorize
 
 
-def shared_contract_scope(store: str, contract: dict[str, Any]) -> str:
-    """Stable owner policy identity; unrelated registry changes cannot revoke a contract."""
-    if not _STORE_PATTERN.fullmatch(store) or not isinstance(contract, dict):
-        raise ContractError("WALMART_CLOUD_POLICY_CONFIG_INVALID")
-    # Bind the entire contract (including permission, schema and source); only the
-    # aggregate registry version is excluded because unrelated operations change it.
-    digest = sha256_hex({key: value for key, value in contract.items() if key != "registry_version"})
-    return f"contract:{store}:{digest}"
-
-
 def _shared_contract_policy(
     *, store: str, gate: CloudSafetyGate
 ) -> Callable[[dict[str, Any], PreparedRequest], None]:
     """Independent policy for a verified V3 event; no caller-created approval.
 
-    The existing executor still pins all non-GET contracts to packaged code,
-    enforces risk ceilings and revalidates request parameters. This phase changes
-    authorization storage only; it never enables arbitrary writes.
+    The executor keeps the packaged pins for existing operations and only permits
+    new write contracts under the independently published policy and exact approval.
     """
 
     def authorize(event: dict[str, Any], request: PreparedRequest) -> None:
         if event["store_code"] != store:
             raise ContractError("WALMART_OWNER_POLICY_DENIED")
+        validate_path(request.path)
         write = request.is_write
         needs_approval = write or request.method != "GET"
         approval = event.get("approval_ref")
         if (
-            (request.method == "GET" and write)
+            (request.method == "GET" and (write or request.body is not None))
             or (not write and risk_for(request.method, request.key) != "read")
             or (needs_approval and (not isinstance(approval, str) or not approval))
         ):
@@ -555,6 +549,7 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             verifier=verifier,
             max_risk=_max_risk_from_env(write_mode),
             authorize_signed=authorize_signed,
+            shared_contract_policy=shared_contracts,
         )
         return executor.handle(event)
     except Exception:

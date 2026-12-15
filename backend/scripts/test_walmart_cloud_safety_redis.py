@@ -6,6 +6,7 @@ Never run against an application Redis or a cloud account.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -161,10 +162,30 @@ def main() -> None:
                 pass
             else:
                 raise AssertionError("runtime can grant a contract")
+            # Raw scope fields are not a policy publication.
             owner.hset(CONTROL, scope, "1")
+            try:
+                gate.admit("ci-raw-field", key_id=KEY, contract_scope=scope)
+            except ContractError as exc:
+                assert str(exc) == "WALMART_CLOUD_CONTRACT_DENIED"
+            else:
+                raise AssertionError("raw policy field admitted")
+            snapshot = {
+                "schema": 1,
+                "store": "HK2614",
+                "revision": 1,
+                "manifest_sha256": "a" * 64,
+                "scopes": {scope: 1},
+            }
+            owner.hset(CONTROL, "policy:HK2614", json.dumps(snapshot))
             gate.admit("ci-approved-contract", key_id=KEY, contract_scope=scope)
-            assert owner.xrevrange(AUDIT, count=1)[0][1][b"contract_scope"] == scope.encode()
-            owner.hdel(CONTROL, scope)
+            admitted = owner.xrevrange(AUDIT, count=1)[0][1]
+            assert admitted[b"contract_scope"] == scope.encode()
+            assert admitted[b"policy_sha256"] == b"a" * 64
+            snapshot["revision"] = 2
+            snapshot["manifest_sha256"] = "b" * 64
+            snapshot["scopes"] = {}
+            owner.hset(CONTROL, "policy:HK2614", json.dumps(snapshot))
             owner.set(LAST, 0)
             try:
                 gate.admit("ci-revoked-contract", key_id=KEY, contract_scope=scope)

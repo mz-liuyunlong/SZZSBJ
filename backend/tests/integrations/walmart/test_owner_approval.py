@@ -15,6 +15,8 @@ from app.integrations.walmart.owner_approval import (
     FileOwnerApproval,
     OwnerApprovalError,
     approve_reviewed_event,
+    build_policy_manifest,
+    publish_reviewed_policy,
 )
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 from app.integrations.walmart.unified_api import reviewed_registry
@@ -112,3 +114,54 @@ def test_unsafe_directory_and_wrong_receipt_are_denied(tmp_path):
     with pytest.raises(OwnerApprovalError):
         FileOwnerApproval(tmp_path)(event)
     assert not (tmp_path / (digest + ".request.json")).exists()
+
+
+def test_shared_policy_publication_requires_explicit_exact_review_and_current_registry():
+    registry = reviewed_registry()
+    owner = FakeOwner()
+    release = "a" * 40
+    manifest = build_policy_manifest(
+        registry,
+        store=STORE,
+        release=release,
+        revision=1,
+        previous_sha256="",
+        operation_keys=["wfs_inventory", "item_retire"],
+    )
+    digest = sha256_hex(manifest)
+    receipt = publish_reviewed_policy(
+        owner, registry, manifest, reviewed_digest=digest, expected_release=release
+    )
+    assert receipt["contract_count"] == 2
+    assert receipt["manifest_sha256"] == digest
+    assert len(owner.calls) == 1
+    for wrong in (
+        {"reviewed_digest": "b" * 64, "expected_release": release},
+        {"reviewed_digest": digest, "expected_release": "b" * 40},
+    ):
+        with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_PUBLICATION_DENIED"):
+            publish_reviewed_policy(owner, registry, manifest, **wrong)
+    tampered = json.loads(json.dumps(manifest))
+    tampered["contracts"][0]["path"] = "/v3/unauthorized-synthetic"
+    with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_PUBLICATION_DENIED"):
+        publish_reviewed_policy(
+            owner,
+            registry,
+            tampered,
+            reviewed_digest=sha256_hex(tampered),
+            expected_release=release,
+        )
+    assert len(owner.calls) == 1
+
+
+@pytest.mark.parametrize("keys", [["*"], ["wfs_inventory", "wfs_inventory"]])
+def test_policy_manifest_requires_explicit_unique_registered_keys(keys):
+    with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_MANIFEST_INVALID"):
+        build_policy_manifest(
+            reviewed_registry(),
+            store=STORE,
+            release="a" * 40,
+            revision=1,
+            previous_sha256="",
+            operation_keys=keys,
+        )

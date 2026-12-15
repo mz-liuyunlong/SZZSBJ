@@ -1191,3 +1191,25 @@ def test_protected_open_ledger_typed_exception_stays_unknown(world, monkeypatch)
     assert gateway.ledger.status("report:typed:1") == "unknown"
     assert records[-1].outcome == "unknown"
     assert not transport.calls
+
+
+def test_protected_write_ack_requires_read_back(world, monkeypatch):
+    gateway, _, records = world
+    monkeypatch.setattr(
+        gateway._client,
+        "call",
+        lambda *args, **kwargs: WalmartResult(
+            status_code=200, data={"accepted": True, "verification_required": True}
+        ),
+    )
+    result = gateway.call(
+        STORE,
+        "item_retire",
+        actor=_user("action:walmart:items:retire", stores={STORE}),
+        params={"sku": "SYNTHETIC"},
+        approval_ref="synthetic-approval",
+        idempotency_key="synthetic:ack:1",
+    )
+    assert result.ok
+    assert gateway.ledger.status("synthetic:ack:1") == "unknown"
+    assert records[-1].error_code == "WALMART_WRITE_VERIFICATION_REQUIRED"

@@ -10,10 +10,25 @@ from concurrent.futures import ThreadPoolExecutor
 import redis
 
 from app.integrations.walmart.cloud_contracts import builtin_non_get_registry
-from app.integrations.walmart.cloud_safety import _CONSUMED, _KEYS, CloudSafetyGate
+from app.integrations.walmart.cloud_safety import (
+    _CONSUMED,
+    _KEYS,
+    CloudSafetyGate,
+    shared_contract_scope,
+)
 from app.integrations.walmart.contract_signing import ContractSigner
-from app.integrations.walmart.contracts import ContractError, sha256_hex
-from app.integrations.walmart.owner_approval import OwnerApprovalError, approve_reviewed_event
+from app.integrations.walmart.contracts import (
+    ContractError,
+    ContractRegistry,
+    sha256_hex,
+    with_authorization,
+)
+from app.integrations.walmart.owner_approval import (
+    OwnerApprovalError,
+    approve_reviewed_event,
+    build_policy_manifest,
+    publish_reviewed_policy,
+)
 from app.integrations.walmart.pagination import PaginationRejected
 from app.integrations.walmart.scan_recovery import SCAN_STATE_KEY, RedisScanJournal
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
@@ -80,6 +95,94 @@ def main():
             ContractError,
             "WALMART_CLOUD_APPROVAL_DENIED",
         )
+
+        # An independent owner publishes a complete reviewed policy, with CAS
+        # and exact-event grants bound to its version. All data is synthetic.
+        op = with_authorization(
+            registry.get("item_retire"),
+            family="operations",
+            permission="action:walmart:items:retire",
+        )
+        release_registry = ContractRegistry((op,))
+        release = "a" * 40
+        policy_signer = ContractSigner.generate(kid=signer.kid, registry=release_registry)
+        policy_bridge = ProtectedScfBridge(
+            None, version=3, signer=policy_signer, function_name=function
+        )
+        policy_request = release_registry.prepare(
+            "item_retire", params={"sku": "SYNTHETIC"}, allow_writes=True
+        )
+        policy_event = policy_bridge._signed_event(
+            store_code=store,
+            request=policy_request,
+            approval_ref="ci-policy-ticket",
+            actor={"kind": "system", "uid": "ci"},
+        )
+        policy_digest = sha256_hex(policy_event)
+        contract_scope = shared_contract_scope(store, policy_event["contract"])
+
+        def publish(revision, previous, keys):
+            manifest = build_policy_manifest(
+                release_registry,
+                store=store,
+                release=release,
+                revision=revision,
+                previous_sha256=previous,
+                operation_keys=keys,
+            )
+            return publish_reviewed_policy(
+                client,
+                release_registry,
+                manifest,
+                reviewed_digest=sha256_hex(manifest),
+                expected_release=release,
+            )["manifest_sha256"]
+
+        def shared_grant():
+            return approve_reviewed_event(
+                client,
+                policy_event,
+                reviewed_digest=policy_digest,
+                public_keys_json=json.dumps(
+                    {policy_signer.kid: policy_signer.public_key_b64()}
+                ),
+                store=store,
+                function=function,
+                operation_key="item_retire",
+                shared_policy=True,
+            )
+
+        expect_error(shared_grant, OwnerApprovalError, "WALMART_CLOUD_APPROVAL_DENIED")
+        first_policy = publish(1, "", ["item_retire"])
+        expect_error(
+            lambda: publish(1, "", ["item_retire"]),
+            OwnerApprovalError,
+            "WALMART_POLICY_PUBLICATION_DENIED",
+        )
+        assert shared_grant()["approval_sha256"] == policy_digest
+        second_policy = publish(2, first_policy, [])
+        expect_error(
+            lambda: gate.admit(
+                "ci-revoked",
+                key_id=signer.kid,
+                approval_digest=policy_digest,
+                contract_scope=contract_scope,
+            ),
+            ContractError,
+            "WALMART_CLOUD_CONTRACT_DENIED",
+        )
+        publish(3, second_policy, ["item_retire"])
+        expect_error(
+            lambda: gate.admit(
+                "ci-stale-approval",
+                key_id=signer.kid,
+                approval_digest=policy_digest,
+                contract_scope=contract_scope,
+            ),
+            ContractError,
+            "WALMART_CLOUD_APPROVAL_DENIED",
+        )
+        assert not client.hexists(_CONSUMED, policy_digest)
 
         client.hset(SCAN_STATE_KEY, "version", "1")
         scope, session = "a" * 64, "b" * 64

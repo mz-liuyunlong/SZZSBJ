@@ -21,17 +21,31 @@ gate. New GET contracts can be approved without SCF code/env changes; existing n
 pins and exact-event approval remain. Legacy modes remain unchanged by default.
 Existing cloud owner control and runtime ACL must be separately verified; caller
 signing identity must have no policy write, no SSM read and no configuration modification.
-The approval control plane is not delivered by this slice. No authority is granted by it.
+Phase 1's raw policy fields are superseded by the versioned release in phase 2.
+No authority is granted by this candidate.
 
-## Phase 2 — not implemented
+## Phase 2 — implementation candidate
 
-Design and review independent, versioned approval publication for approved APIs,
-with auditable change/revocation, and independent non-GET contract validation and
-approval automation that does not let callers approve their own requests. Keep
-method-based risk classification, provider scopes, write idempotency, and all existing
-transport restrictions. Confirm actual stable versions/config and fixed-egress proof.
-Only after separate owner acceptance may a test function be upgraded. Business owners
-migrate their modules individually after public layer acceptance.
+The owner-only publication command builds a complete explicit store policy from a
+trusted, reviewed project checkout and replaces it atomically by previous digest
+and monotonic revision. It does not grant provider scopes. The runtime checks the
+versioned policy, not raw per-operation environment variables, and binds non-GET
+exact approval to that policy version. Owner-side tooling is excluded from the SCF
+artifact. No automatic self-approval.
+
+New non-GET contracts absent from the package can use an independently approved
+write channel without new SCF packages only as conservative writes with a strict
+JSON contract, independent exact-event grant and durable ledger. Packaged
+contracts and read-semantic POST pins remain; alias attempts are denied. The
+direct read-only egress is unchanged. Dynamic write responses are acknowledgement
+only and remain pending authoritative read-back. Additional media, changed pinned
+contracts, new read-semantic exceptions and actual new write routes require a
+separate review; they are not enabled by this PR.
+
+Confirm actual stable versions/config, least-privilege owner/runtime ACLs, and
+fixed-egress proof before activation. Only after separate owner acceptance may an
+isolated test function be upgraded. Business owners migrate their modules
+individually after public layer acceptance.
 
 ## Verification and release
 

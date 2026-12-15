@@ -8,12 +8,15 @@ Live transports and approval policies must be injected by the security owner.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from typing import Any, Protocol
+from urllib.parse import unquote
 
-from app.integrations.walmart.cloud_contracts import builtin_for
+from app.integrations.walmart.cloud_contracts import builtin_for, builtin_non_get_registry
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
 from app.integrations.walmart.contracts import ContractError, ContractRegistry, PreparedRequest
+from app.integrations.walmart.generic_protocol import validate_path
 from app.integrations.walmart.https_transport import TransportRejected
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.scf_bridge import _contains_secret_key
@@ -41,6 +44,18 @@ MAX_RESULT_BYTES_V1 = 1024 * 1024
 MAX_RESULT_BYTES_V2 = 5 * 1024 * 1024 + 512 * 1024
 
 
+def _packaged_route(registry: ContractRegistry, request: PreparedRequest) -> bool:
+    """Do not let an alias of a packaged operation bypass its pinned contract."""
+    for key in registry.keys():
+        operation = registry.get(key)
+        if operation.method != request.method:
+            continue
+        pattern = re.sub(r"\\\{[A-Za-z][A-Za-z0-9_]*\\\}", "[^/]+", re.escape(operation.path))
+        if re.fullmatch(pattern, unquote(request.path), flags=re.IGNORECASE):
+            return True
+    return False
+
+
 class WalmartCloudExecutor:
     """Runtime executor; never serialize credentials, tokens or raw exceptions.
 
@@ -64,11 +79,17 @@ class WalmartCloudExecutor:
         max_risk: str = "read",
         builtin_non_get: ContractRegistry | None = None,
         authorize_signed: Callable[[dict[str, Any], PreparedRequest], None] | None = None,
+        shared_contract_policy: bool = False,
     ) -> None:
         if max_risk not in RISK_LEVELS:
             raise ContractError("WALMART_RISK_CEILING_INVALID")
         # Non-GET v3 calls must equal this package's own contracts (None = the built-in set).
         self._builtin_non_get = builtin_non_get
+        if shared_contract_policy and (
+            authorize_signed is None or verifier is None or not verifier.shared_replay
+        ):
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
+        self._shared_contract_policy = shared_contract_policy
         self._registry = registry
         self._stores = store_allowlist
         self._policy = policy
@@ -90,6 +111,8 @@ class WalmartCloudExecutor:
             raise ContractError("WALMART_EVENT_INVALID")
         if event.get("version") == 3:
             return self._handle_signed(event)
+        if self._shared_contract_policy:
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
         allowed_fields = {
             "version",
             "operation",
@@ -213,12 +236,30 @@ class WalmartCloudExecutor:
         operation = verified.operation
         if operation.key in PROTECTED_WRITE_KEYS and self._authorize_signed is None:
             raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
+        dynamic_write = False
         if operation.method != "GET" or event.get("method") != "GET":
-            # 审核 #358 P1-1: a POST / PUT / PATCH / DELETE runs only the contract built into
-            # this package (method, path, fields, body schema, mutating, response kind);
-            # a signed contract that differs in any of these is refused before any token.
             if verified.risk != RISK_WRITE or self._max_risk == "write":
-                operation = builtin_for(event.get("contract"), self._builtin_non_get)
+                packaged = self._builtin_non_get or builtin_non_get_registry()
+                if operation.key in packaged.keys() or not self._shared_contract_policy:
+                    # Keep all existing pins, including read-semantic POST exceptions.
+                    operation = builtin_for(event.get("contract"), packaged)
+                else:
+                    # New non-GET is conservatively a write. The independent policy
+                    # pins its entire contract and the owner must approve this event.
+                    if (
+                        verified.risk != RISK_WRITE
+                        or not operation.is_write
+                        or not operation.family
+                        or not operation.permission
+                        or not operation.source
+                        or operation.source == "unverified"
+                        or not operation.media_supported
+                        or operation.request_content_type != "application/json"
+                        or operation.response_kind != "json"
+                        or (operation.has_body and operation.request_schema is None)
+                    ):
+                        raise ContractError("WALMART_CONTRACT_MISMATCH")
+                    dynamic_write = True
         registry = ContractRegistry((operation,))
         # Same contract code as the server: path/query values are re-validated against the
         # field schemas and the resolved path must equal what the caller claims to call.
@@ -229,6 +270,10 @@ class WalmartCloudExecutor:
             raise ContractError("WALMART_OPERATION_MISMATCH")
         if accept != request.response_kind:
             raise ContractError("WALMART_OPERATION_MISMATCH")
+        if dynamic_write:
+            validate_path(request.path)
+            if _packaged_route(self._builtin_non_get or builtin_non_get_registry(), request):
+                raise ContractError("WALMART_CONTRACT_MISMATCH")
         approval = event.get("approval_ref")
         # Risk comes from the verifier (method-based, reviewer requirement 3), never from
         # the contract's own ``mutating`` flag alone.
@@ -255,10 +300,10 @@ class WalmartCloudExecutor:
         if len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
         provider_ok = 200 <= status < 300
-        if operation.key in PROTECTED_WRITE_KEYS:
+        if dynamic_write or operation.key in PROTECTED_WRITE_KEYS:
             if not provider_ok:
                 data = {"code": "WALMART_PROVIDER_ERROR"}
-            elif operation.key == "webhook_subscription_status_update":
+            elif dynamic_write or operation.key == "webhook_subscription_status_update":
                 # Walmart may return subscription authentication settings. Never return
                 # the raw body. This is an HTTP acknowledgement, not a state read-back.
                 data = {"accepted": True, "verification_required": True}

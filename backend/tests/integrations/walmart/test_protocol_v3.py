@@ -1419,7 +1419,7 @@ def test_shared_v3_requires_exact_non_get_approval(
     assert len(transport.calls) == 1
 
 
-def test_shared_v3_unknown_non_get_still_rejected(monkeypatch, shared_policy_runtime):
+def test_shared_v3_new_write_requires_policy_and_exact_approval(monkeypatch, shared_policy_runtime):
     transport, allowed, approvals = shared_policy_runtime
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
     monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
@@ -1428,6 +1428,7 @@ def test_shared_v3_unknown_non_get_still_rejected(monkeypatch, shared_policy_run
         method="POST",
         path="/v3/reports/synthetic-post",
         fields=(),
+        source="synthetic-owner-review",
         has_body=True,
         request_schema={"type": "object", "properties": {}, "additionalProperties": False},
         enabled=True,
@@ -1438,12 +1439,35 @@ def test_shared_v3_unknown_non_get_still_rejected(monkeypatch, shared_policy_run
     signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
     verifier = _verifier(signer)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
-    event = _event(signer, op.key, body={}, approval_ref="synthetic-review", registry=registry)
-    allowed.add(scf_runtime.shared_contract_scope(STORE, event["contract"]))
-    approvals.add(sha256_hex(event))
-    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CONTRACT_MISMATCH"
+    def event(index):
+        return _event(
+            signer,
+            op.key,
+            body={},
+            approval_ref="synthetic-review",
+            registry=registry,
+            request_id=f"{index:032x}",
+        )
+
+    first = event(1)
+    approvals.add(sha256_hex(first))
+    assert scf_runtime.main_handler(first, None)["status"] == "WALMART_CLOUD_CONTRACT_DENIED"
     assert not transport.calls
-    assert approvals  # The cloud did not consume approval for an unknown contract.
+    allowed.add(scf_runtime.shared_contract_scope(STORE, first["contract"]))
+    assert scf_runtime.main_handler(event(2), None)["status"] == "WALMART_CLOUD_APPROVAL_DENIED"
+    assert not transport.calls
+    third = event(3)
+    approvals.add(sha256_hex(third))
+    result = scf_runtime.main_handler(third, None)
+    assert result["success"] is True
+    assert result["data"] == {"accepted": True, "verification_required": True}
+    assert len(transport.calls) == 1
+    assert sha256_hex(third) not in approvals
+    assert scf_runtime.main_handler(third, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
+    assert scf_runtime.main_handler(event(4), None)["status"] == "WALMART_RISK_CEILING_DENIED"
+    assert len(transport.calls) == 1
 
 
 def test_shared_v3_disallows_legacy_and_conflicting_environment(
@@ -1470,3 +1494,38 @@ def test_shared_v3_requires_cross_instance_replay(signer, monkeypatch, shared_po
     event = _event(signer, "wfs_inventory", params={"limit": 1})
     assert scf_runtime.main_handler(event, None)["status"] == "WALMART_SHARED_REPLAY_REQUIRED"
     assert not transport.calls
+
+
+@pytest.mark.parametrize(
+    ("path", "mutating"),
+    [("/v3/reports/reportRequests", True), ("/v3/reports/synthetic-post", False)],
+)
+def test_shared_v3_new_write_cannot_alias_or_self_declare_read(
+    monkeypatch, shared_policy_runtime, path, mutating
+):
+    transport, allowed, approvals = shared_policy_runtime
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
+    monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
+    op = Operation(
+        key="synthetic_alias",
+        method="POST",
+        path=path,
+        fields=(),
+        source="synthetic-owner-review",
+        has_body=True,
+        request_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        enabled=True,
+        family="reports",
+        permission="action:walmart:reports:write",
+        mutating=mutating,
+    )
+    registry = ContractRegistry((op,))
+    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    verifier = _verifier(signer)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
+    event = _event(signer, op.key, body={}, approval_ref="synthetic-review", registry=registry)
+    allowed.add(scf_runtime.shared_contract_scope(STORE, event["contract"]))
+    approvals.add(sha256_hex(event))
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CONTRACT_MISMATCH"
+    assert not transport.calls
+    assert sha256_hex(event) in approvals

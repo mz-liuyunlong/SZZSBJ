@@ -731,7 +731,18 @@ class WalmartGateway:
                 # A batch or asynchronous endpoint may have acted even on an
                 # error response. Require authoritative read-back in this mode.
                 outcome = "unknown"
+            verification_required = (
+                operation is not None
+                and operation.is_write
+                and result.ok
+                and result.data == {"accepted": True, "verification_required": True}
+            )
+            if verification_required:
+                # An HTTP acknowledgement is not authoritative mutation finality.
+                outcome = "unknown"
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
+            if verification_required:
+                error_code = "WALMART_WRITE_VERIFICATION_REQUIRED"
             ledger_failure: str | None = None
             try:
                 self._ledger.finish(

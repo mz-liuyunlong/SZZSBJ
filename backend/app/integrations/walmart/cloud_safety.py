@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.integrations.walmart.contracts import ContractError
+from app.integrations.walmart.contracts import ContractError, sha256_hex
 
 MODE_ENV = "SZZSBJ_WALMART_CLOUD_SECURITY_MODE"
 REDIS_ENV = "SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL"
@@ -23,10 +23,48 @@ _KEYS = (
 )
 _CONSUMED = "{walmart-cloud-safety}:consumed-approvals"
 
+
+def shared_contract_scope(store: str, contract: dict[str, Any]) -> str:
+    """Bind the full contract and store, not an unrelated aggregate registry version."""
+    if not re.fullmatch(r"(?:HK|CN)[0-9]{4}", store) or not isinstance(contract, dict):
+        raise ContractError("WALMART_CLOUD_POLICY_CONFIG_INVALID")
+    digest = sha256_hex(
+        {key: value for key, value in contract.items() if key != "registry_version"}
+    )
+    return f"contract:{store}:{digest}"
+
+
+# Only the independently administered, versioned snapshot is authoritative.
+# Raw legacy per-scope fields cannot grant access. This Lua is shared by the
+# admission and owner-side publication/approval commands.
+_POLICY_LOOKUP = """
+local function load_policy(raw, store)
+    if not raw or #raw > 65536 then return nil end
+    local ok, policy = pcall(cjson.decode, raw)
+    if not ok or type(policy) ~= 'table' or policy.schema ~= 1
+       or policy.store ~= store or type(policy.revision) ~= 'number'
+       or policy.revision % 1 ~= 0 or policy.revision < 1
+       or policy.revision > 2147483647
+       or type(policy.manifest_sha256) ~= 'string'
+       or #policy.manifest_sha256 ~= 64
+       or not string.match(policy.manifest_sha256, '^[0-9a-f]+$')
+       or type(policy.scopes) ~= 'table' then return nil end
+    return policy
+end
+local function lookup_policy(control, scope)
+    local store = string.match(scope, '^contract:([A-Z][A-Z]%d%d%d%d):[0-9a-f]+$')
+    if not store or #scope ~= 80 then return nil end
+    local policy = load_policy(redis.call('HGET', control, 'policy:' .. store), store)
+    if not policy or policy.scopes[scope] ~= 1 then return nil end
+    return policy
+end
+"""
+
+
 # One global, conservative admission interval across all workers. The control
 # hash is read-only to the runtime identity. No key may be created by admission.
 # A consumed interval is not refunded if audit persistence fails.
-_ADMIT = """
+_ADMIT = _POLICY_LOOKUP + """
 local control = redis.call('HMGET', KEYS[1], 'enabled', 'min_interval_ms')
 if control[1] == '0' then return 0 end
 local interval = tonumber(control[2])
@@ -37,8 +75,14 @@ for i = 1, #KEYS do
 end
 if redis.call('HGET', KEYS[1], 'key:' .. ARGV[2]) ~= '1' then return 3 end
 local contract_scope = ARGV[4] or ''
-if contract_scope ~= '' and redis.call('HGET', KEYS[1], contract_scope) ~= '1'
-   then return 5 end
+local policy_sha = ''
+local policy_revision = ''
+if contract_scope ~= '' then
+    local policy = lookup_policy(KEYS[1], contract_scope)
+    if not policy then return 5 end
+    policy_sha = policy.manifest_sha256
+    policy_revision = tostring(policy.revision)
+end
 local last = tonumber(redis.call('GET', KEYS[2]))
 if not last or last < 0 or last % 1 ~= 0 then return -1 end
 local t = redis.call('TIME')
@@ -52,6 +96,8 @@ if #KEYS == 4 then
     if not deadline or deadline % 1 ~= 0 or deadline <= now
        or deadline - now > 900000 then return 4 end
     if redis.call('HEXISTS', KEYS[4], approval) == 1 then return 4 end
+    if policy_sha ~= '' and redis.call('HGET', KEYS[1], 'approval-policy:' .. approval)
+       ~= policy_sha then return 4 end
     kind = 'write_admission'
 end
 if now - last < interval then return 2 end
@@ -62,7 +108,8 @@ if not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
 if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
                   'event', kind, 'request_sha256', ARGV[1],
                   'key_id_sha256', ARGV[2], 'approval_sha256', approval,
-                  'contract_scope', contract_scope) then return -1 end
+                  'contract_scope', contract_scope, 'policy_sha256', policy_sha,
+                  'policy_revision', policy_revision) then return -1 end
 return 1
 """
 

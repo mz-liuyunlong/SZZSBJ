@@ -22,6 +22,7 @@ def main() -> int:
     parser.add_argument("--store", required=True)
     parser.add_argument("--function", required=True)
     parser.add_argument("--operation", required=True)
+    parser.add_argument("--shared-policy", action="store_true")
     parser.add_argument("--apply", action="store_true", required=True)
     args = parser.parse_args()
     try:
@@ -42,6 +43,7 @@ def main() -> int:
                 store=args.store,
                 function=args.function,
                 operation_key=args.operation,
+                shared_policy=args.shared_policy,
             )
         finally:
             client.close()
