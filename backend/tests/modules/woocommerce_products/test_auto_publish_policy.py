@@ -41,12 +41,29 @@ def test_default_fixed_markup_and_modes():
         PublishPolicy().retail(Decimal("0"))
 
 
-def test_global_dedupe_and_no_recreation_of_draft():
+def test_every_item_planned_on_all_eight_sites():
+    remote = sites()
+    item = listing()
+    plans = make_plan([item, item, listing("21600573922")], remote, PublishPolicy())
+    assert len(plans) == 16
+    assert {(p.site, p.item_id) for p in plans} == {
+        (site, item_id) for site in SITE_BRANDS for item_id in ("21600573921", "21600573922")
+    }
+    assert all(p.status == "READY" for p in plans)
+
+
+def test_site_dedupe_and_no_recreation_of_draft():
     remote = sites()
     remote["hijunmi.com"] = [RemoteProduct(1, "21600573921", "Dough hook", "draft")]
-    assert make_plan([listing()], remote, PublishPolicy())[0].status == "EXISTING_UNPUBLISHED"
     remote["buhelor.com"] = [RemoteProduct(2, "21600573921", "Dough hook", "publish")]
-    assert make_plan([listing()], remote, PublishPolicy())[0].status == "EXISTING_MULTIPLE"
+    plans = {p.site: p for p in make_plan([listing()], remote, PublishPolicy())}
+    assert plans["hijunmi.com"].status == "EXISTING_UNPUBLISHED"
+    assert plans["buhelor.com"].status == "EXISTING"
+    assert sum(p.status == "READY" for p in plans.values()) == 6
+    remote["buhelor.com"].append(RemoteProduct(3, "21600573921", "Hook", "publish"))
+    plans = {p.site: p for p in make_plan([listing()], remote, PublishPolicy())}
+    assert plans["buhelor.com"].status == "EXISTING_MULTIPLE"
+    assert sum(p.status == "READY" for p in plans.values()) == 6
 
 
 def test_complete_scan_required_and_disabled():
@@ -54,60 +71,81 @@ def test_complete_scan_required_and_disabled():
     del remote["hijunmi.com"]
     with pytest.raises(ValueError, match="WOO_GLOBAL_SCAN_INCOMPLETE"):
         make_plan([listing()], remote, PublishPolicy())
-    assert make_plan([listing()], sites(), PublishPolicy(enabled=False))[0].status == "DISABLED"
+    plans = make_plan([listing()], sites(), PublishPolicy(enabled=False))
+    assert len(plans) == 8
+    assert {p.status for p in plans} == {"DISABLED"}
 
 
-def test_balance_and_fixed_site_taxonomy_payload():
+def test_all_sites_and_fixed_site_taxonomy_payload():
     remote = sites()
     remote["aqdmz.com"] = [RemoteProduct(1, "legacy", "Different", "publish")]
-    plans = make_plan([listing(), listing("21600573922")], remote, PublishPolicy())
-    assert [p.site for p in plans] == ["buhelor.com", "hijunmi.com"]
-    payload = product_payload(plans[0], 10, 20)
-    assert payload["sku"] == "21600573921"
-    assert payload["regular_price"] == "30.99"
-    assert payload["brands"] == [{"id": 10}]
-    assert payload["categories"] == [{"id": 20}]
-    assert payload["status"] == "publish"
-    assert payload["stock_status"] == "instock"
+    plans = make_plan([listing()], remote, PublishPolicy())
+    assert {p.site for p in plans} == set(SITE_BRANDS)
+    for plan in plans:
+        payload = product_payload(plan, 10, 20)
+        assert payload["sku"] == "21600573921"
+        assert payload["regular_price"] == "30.99"
+        assert payload["brands"] == [{"id": 10}]
+        assert payload["categories"] == [{"id": 20}]
+        assert payload["status"] == "publish"
+        assert payload["stock_status"] == "instock"
 
 
 def test_conflicts_and_missing_data_fail_closed():
     row = listing(msku="ABC")
     remote = sites()
     remote["aqdmz.com"] = [RemoteProduct(1, "ABC", "Old", "publish")]
-    assert make_plan([row], remote, PublishPolicy())[0].status == "IDENTITY_REVIEW"
-    assert (
-        make_plan([row, listing(price=Decimal("29.99"))], sites(), PublishPolicy())[0].status
-        == "PRICE_CONFLICT"
-    )
-    assert (
-        make_plan([listing(price=Decimal("0"))], sites(), PublishPolicy())[0].status
-        == "PRICE_MISSING"
-    )
-    assert (
-        make_plan([listing(images=())], sites(), PublishPolicy())[0].status
-        == "TITLE_OR_IMAGE_MISSING"
-    )
-    assert (
-        make_plan(
+    plans = {p.site: p for p in make_plan([row], remote, PublishPolicy())}
+    assert plans["aqdmz.com"].status == "IDENTITY_REVIEW"
+    assert sum(p.status == "READY" for p in plans.values()) == 7
+    assert {
+        p.status
+        for p in make_plan([row, listing(price=Decimal("29.99"))], sites(), PublishPolicy())
+    } == {"PRICE_CONFLICT"}
+    assert {
+        p.status for p in make_plan([listing(price=Decimal("0"))], sites(), PublishPolicy())
+    } == {"PRICE_MISSING"}
+    assert {p.status for p in make_plan([listing(images=())], sites(), PublishPolicy())} == {
+        "TITLE_OR_IMAGE_MISSING"
+    }
+    assert {
+        p.status
+        for p in make_plan(
             [listing(images=("https://walmartimages.com.evil.example/image.jpg",))],
             sites(),
             PublishPolicy(),
-        )[0].status
-        == "TITLE_OR_IMAGE_MISSING"
+        )
+    } == {"TITLE_OR_IMAGE_MISSING"}
+
+
+def test_persisted_pending_submission_protects_only_original_site():
+    plans = make_plan(
+        [listing()], sites(), PublishPolicy(), frozenset({("aqdmz.com", "21600573921")})
     )
-
-
-def test_persisted_pending_submission_is_not_reallocated():
-    plan = make_plan([listing()], sites(), PublishPolicy(), frozenset({"21600573921"}))
-    assert plan[0].status == "RECONCILE_PENDING"
-    assert plan[0].site is None
+    pending = [p for p in plans if p.status == "RECONCILE_PENDING"]
+    assert len(pending) == 1
+    assert pending[0].site == "aqdmz.com"
+    assert sum(p.status == "READY" for p in plans) == 7
     with pytest.raises(ValueError):
-        product_payload(plan[0], 1, 2)
+        product_payload(pending[0], 1, 2)
 
 
 def test_conflicting_identity_evidence_is_not_creation_permission():
     remote = sites()
     remote["aqdmz.com"] = [RemoteProduct(1, "21600573921", "Hook", "publish", ("21600573922",))]
     result = make_plan([listing(), listing("21600573922")], remote, PublishPolicy())
-    assert [row.status for row in result] == ["IDENTITY_REVIEW", "IDENTITY_REVIEW"]
+    assert [p.status for p in result if p.site == "aqdmz.com"] == [
+        "IDENTITY_REVIEW",
+        "IDENTITY_REVIEW",
+    ]
+    assert sum(p.status == "READY" for p in result) == 14
+
+
+def test_historical_mapped_product_protects_only_its_site():
+    remote = sites()
+    remote["nytyu.com"] = [
+        RemoteProduct(5, "legacy-msku", "Old title", "publish", ("21600573921",))
+    ]
+    plans = {p.site: p for p in make_plan([listing()], remote, PublishPolicy())}
+    assert plans["nytyu.com"].status == "EXISTING"
+    assert sum(p.status == "READY" for p in plans.values()) == 7
