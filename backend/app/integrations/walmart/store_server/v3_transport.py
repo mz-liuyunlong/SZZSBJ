@@ -13,6 +13,7 @@ from app.integrations.walmart.client import WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import PreparedRequest, canonical_json
 from app.integrations.walmart.scf_bridge import OwnerApproval, ProtectedScfBridge
+from app.integrations.walmart.store_server.child_read_exec import OPERATIONS as COLLECTION_OPERATIONS
 from app.integrations.walmart.store_server.transport import (
     PMC_OPERATIONS,
     REPORT_OPERATIONS,
@@ -69,7 +70,7 @@ class V3StoreServerTransport:
         if (
             not hosts
             or not operations
-            or not operations <= PMC_OPERATIONS | REPORT_OPERATIONS
+            or not operations <= PMC_OPERATIONS | REPORT_OPERATIONS | COLLECTION_OPERATIONS
             or not callable(owner_approval)
             or type(timeout) is not int
             or not 1 <= timeout <= 300

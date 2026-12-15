@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -26,7 +27,7 @@ from app.integrations.walmart.remote_dispatch import (
     REMOTE_COLLECTION_STORES,
     DispatchRejected,
     parse_routes,
-    require_legacy_worker_route,
+    require_collection_route,
 )
 from app.integrations.walmart.remote_recovery import cleanup_verified_run
 from app.integrations.walmart.scf_read_factory import RefreshingScfApi
@@ -42,16 +43,17 @@ def collect_store_read_only(
     run_id: str | None = None,
     store_id: str | None = None,
     source_account_ref: str | None = None,
+    guard: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     """Fail closed on missing config, unauthorized store or unverified results.
 
     Must be called only by an owner-controlled, explicitly approved scheduler.
     The owner must install the compatible worker and approve egress/SSM IAM.
     """
-    require_legacy_worker_route()
+    protected = require_collection_route()
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
-    routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
+    routes = {} if protected else parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
     allowed = frozenset(
         store.strip()
         for store in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
@@ -66,12 +68,12 @@ def collect_store_read_only(
         or operations.index("inbound_shipments") > operations.index("inbound_shipment_items")
     ):
         raise DispatchRejected("REMOTE_SHIPMENT_DEPENDENCY_INVALID")
-    rid = run_id or ("wmt-" + uuid4().hex)
+    rid = run_id or (("wmt-v3-" if protected else "wmt-") + uuid4().hex)
     if not store_id:
         raise DispatchRejected("REMOTE_STORE_ID_REQUIRED")
     cvm_role = os.getenv("SZZSBJ_WALMART_SCF_CVM_ROLE", "")
     target_role = os.getenv("SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN", "")
-    if not cvm_role or not target_role:
+    if not protected and (not cvm_role or not target_role):
         raise DispatchRejected("REMOTE_CLOUD_IDENTITY_MISSING")
 
     def obtain_token() -> str:
@@ -106,6 +108,28 @@ def collect_store_read_only(
                     )
             except GtinSourceRejected as exc:
                 raise DispatchRejected(str(exc)) from None
+        if protected:
+            from app.integrations.walmart.remote_v3_collection import collect_v3
+
+            def check() -> None:
+                if (
+                    os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1"
+                    or not require_collection_route()
+                ):
+                    raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
+                if guard is not None:
+                    guard()
+
+            return collect_v3(
+                store=store_code,
+                store_id=store_id,
+                run_id=rid,
+                operations=operations,
+                archive_root=archive_root,
+                day=datetime.now(UTC).date(),
+                gtin_csv=gtin_csv,
+                guard=check,
+            )
         verified = collect_with_legacy_worker(
             route=routes[store_code],
             store_id=store_id,

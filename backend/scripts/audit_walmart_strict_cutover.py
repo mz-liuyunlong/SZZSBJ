@@ -5,10 +5,8 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-# The current source tree still contains these unsigned worker implementations.
-# This must be removed only when the corresponding implementation is accepted,
-# not because a deployment operator sets a flag or hides a configured store.
-UNMIGRATED_LANES = ("PMC_WFS_CREATION", "WFS_FEE_REPORTS", "REMOTE_COLLECTION")
+# Code paths are wired; source inspection is not independent live acceptance.
+LANES = ("PMC_WFS_CREATION", "WFS_FEE_REPORTS", "REMOTE_COLLECTION")
 
 
 def assess(env: Mapping[str, str]) -> dict[str, bool]:
@@ -25,8 +23,9 @@ def assess(env: Mapping[str, str]) -> dict[str, bool]:
 
 def main() -> None:
     enabled = assess(os.environ)
-    for lane in UNMIGRATED_LANES:
-        print(f"{lane}_V3_MIGRATED=NO")
+    for lane in LANES:
+        print(f"{lane}_V3_CODE_WIRED=YES")
+        print(f"{lane}_LIVE_ACCEPTANCE=NOT_VERIFIED")
         print(f"{lane}_ENV_CONFIGURED={'YES' if enabled[lane] else 'NO'}")
     print("STRICT_CUTOVER_READY=NO")
     print("LIVE_CLOUD_ACCEPTANCE=NOT_RUN")

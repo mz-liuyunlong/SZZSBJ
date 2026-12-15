@@ -27,12 +27,13 @@ from app.integrations.walmart.contracts import (
     sha256_hex,
 )
 from app.integrations.walmart.scf_bridge import _contains_secret_key
-from app.integrations.walmart.store_server import store_exec
+from app.integrations.walmart.store_server import child_read_exec, store_exec
 
 GRANT_TTL = 30
 MAX_GRANT_BYTES = 16384
 _STORE = re.compile(r"(?:HK|CN)[0-9]{4}")
 _REQUEST_ID = re.compile(r"[a-f0-9]{32}")
+SUPPORTED_OPERATIONS = frozenset(store_exec.OPERATIONS) | child_read_exec.OPERATIONS
 
 
 def _deny(code: str) -> dict[str, Any]:
@@ -85,10 +86,10 @@ class _GrantTransport:
         self.grant: str | None = None
 
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]:
-        if store_code != self.store or request.key not in store_exec.OPERATIONS:
+        if store_code != self.store or request.key not in SUPPORTED_OPERATIONS:
             raise ContractError("WALMART_CHILD_OPERATION_DENIED")
         # Refuse incompatible business shapes before acquiring a real bearer.
-        store_exec._validate("validation-only", _wire_request(self.store, request), self.store)
+        _validate_wire("validation-only", _wire_request(self.store, request), self.store)
         request_id, event_expiry, digest = _event_binding(self.event, self.store)
         started = int(self.clock())
         if started >= event_expiry:
@@ -177,7 +178,7 @@ class ChildGrantBroker:
 
 def _prepare(event: Mapping[str, Any]) -> PreparedRequest:
     operation = operation_from_contract(event["contract"])
-    if operation.key not in store_exec.OPERATIONS:
+    if operation.key not in SUPPORTED_OPERATIONS:
         raise ContractError("WALMART_CHILD_OPERATION_DENIED")
     request = ContractRegistry((operation,)).prepare(
         operation.key,
@@ -205,6 +206,19 @@ def _wire_request(store: str, request: PreparedRequest) -> dict[str, Any]:
         "body": request.body,
         "response_kind": request.response_kind,
     }
+
+
+def _validate_wire(token: str, request: dict[str, Any], store: str) -> None:
+    if request.get("key") in child_read_exec.OPERATIONS:
+        child_read_exec.validate(token, request, store)
+    else:
+        store_exec._validate(token, request, store)
+
+
+def _execute_wire(token: str, request: dict[str, Any], store: str) -> dict[str, Any]:
+    if request.get("key") in child_read_exec.OPERATIONS:
+        return child_read_exec.execute(token, request, store)
+    return store_exec.execute(token, request, store)
 
 
 def _provider_data(reply: Mapping[str, Any], request: PreparedRequest) -> Any:
@@ -237,7 +251,7 @@ class ChildExecutor:
         store: str,
         cipher: Fernet,
         replay: ReplayStore,
-        execute: Callable[..., dict[str, Any]] = store_exec.execute,
+        execute: Callable[..., dict[str, Any]] = _execute_wire,
         clock: Callable[[], float] = time.time,
     ) -> None:
         if not _STORE.fullmatch(store) or not replay.shared:
@@ -287,7 +301,7 @@ class ChildExecutor:
             request = _prepare(event)
             wire = _wire_request(self._store, request)
             # The old executor's operation-specific shape checks remain mandatory.
-            store_exec._validate(token, wire, self._store)
+            _validate_wire(token, wire, self._store)
             if not self._replay.claim("child-grant", request_id, expires, now):
                 raise ContractError("WALMART_CHILD_GRANT_REPLAYED")
             if self._clock() >= expires:

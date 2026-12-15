@@ -228,3 +228,25 @@ approval and persists the receipt before status read-back closes that attempt.
 Review POST calls also have exact approval and independent audit keys.
 No existing environment, database schema, secrets or service is modified.
 Remote collection artifact compatibility remains a separate unfinished lane.
+
+
+## Remote collection V3 business wiring and delivery boundary
+
+Strict mode selects the per-store child aliases for the existing four collection
+GETs and does not require or invoke legacy shell routes. A V3-only reader
+preserves the legacy executor source/hash unchanged. The main worker retains
+the approved 90-day window, inventory/shipments/items/GTIN dependencies and
+legacy-compatible page JSONL, manifest v2, checksums and CSV conversion.
+Each page is independently admitted; bounds, duplicate pages, inconsistent
+totals and unknown response shapes fail the run, never publish partial data.
+Missing GTINs can use the current inventory lookup; unresolved/invalid entries
+are explicitly recorded in the existing item mapping artifact. A V3 run ID is
+consumed before collection, with a 40-minute bound below the existing 45-minute
+job recovery cutoff. Recovery validates existing local archives and never
+restarts collection or invokes legacy SSH in strict mode. Existing legacy
+archives can still be verified locally; old remote-only recovery requires an
+owner-approved separate recovery lane before retiring privileged SSH.
+The read-only audit distinguishes wired code from live acceptance. All three
+business callers now have candidate V3 paths, but no claim of live migration or
+complete CI is made until exact-SHA tests and independent deployment acceptance.
+No production change or schema migration. Full local checkout remains unavailable.

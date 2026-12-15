@@ -113,9 +113,7 @@ def _store_server_gateway(mode: str, hosts_raw: str, protected: bool = False):
     if child_route_selected(os.environ) != protected:
         raise GatewayError("WFS_STORE_SERVER_V3_REQUIRED")
     if protected:
-        walmart, transport = build_child_gateway(
-            stores=frozenset(hosts), operations=OPERATIONS
-        )
+        walmart, transport = build_child_gateway(stores=frozenset(hosts), operations=OPERATIONS)
         return WalmartCreationGateway(
             walmart,
             mode=mode,

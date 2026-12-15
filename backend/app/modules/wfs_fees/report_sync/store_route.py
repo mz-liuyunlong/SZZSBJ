@@ -95,7 +95,6 @@ def task_enabled(session: Session) -> bool:
 
 def gate(session: Session, store_code: str, env: Mapping[str, str] | None = None) -> str | None:
     """调沃尔玛之前的复查：任务关了、店不在白名单或没子服务器 → 返回 ``WFS_REPORT_PAUSED``。"""
-    from app.integrations.walmart.gateway import GatewayError
     from app.modules.walmart_scf.child_gateway import child_hosts, child_route_selected
 
     config = os.environ if env is None else env
@@ -251,7 +250,8 @@ class ReportCall:
             or data.get("requestId") != job.request_id
             or not isinstance(job.request_id, str)
             or not wm.REQUEST_ID_RE.fullmatch(job.request_id)
-            or data.get("requestStatus") not in {"RECEIVED", "INPROGRESS", "READY", "ERROR", "FAILED"}
+            or data.get("requestStatus")
+            not in {"RECEIVED", "INPROGRESS", "READY", "ERROR", "FAILED"}
         ):
             raise wm.RemoteFailure("WFS_REPORT_RECEIPT_UNVERIFIED")
         with factory() as session:

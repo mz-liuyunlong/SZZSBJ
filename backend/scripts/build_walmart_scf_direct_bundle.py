@@ -65,6 +65,7 @@ BROKER_ENTRYPOINT = (
 CHILD_SHARED_MODULES = (
     "store_server/__init__.py",
     "store_server/store_exec.py",
+    "store_server/child_read_exec.py",
     "store_server/v3_admission.py",
 )
 CHILD_GRANT_MODULES = (

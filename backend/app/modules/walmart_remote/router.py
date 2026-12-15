@@ -23,8 +23,8 @@ from app.integrations.walmart.remote_dispatch import (
     REMOTE_COLLECTION_STORES,
     STORES,
     DispatchRejected,
-    parse_routes,
-    require_legacy_worker_route,
+    collection_store_codes,
+    require_collection_route,
 )
 from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.iam.rbac_repository import RbacRepository
@@ -88,7 +88,7 @@ def list_remote_stores(
     except ApiError:
         mapping = {}
     try:
-        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
+        routes = collection_store_codes()
     except Exception:
         routes = {}
     approved = frozenset(
@@ -146,7 +146,7 @@ def create_job(
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise ApiError(code="REMOTE_COLLECTION_DISABLED", status_code=503)
     try:
-        require_legacy_worker_route()
+        require_collection_route()
     except DispatchRejected as error:
         raise ApiError(code=str(error), status_code=503) from None
     store = remote_store_code_for(payload.store_id)
@@ -159,7 +159,7 @@ def create_job(
         store_code=store,
     )
     try:
-        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
+        routes = collection_store_codes()
         allowed = frozenset(
             part.strip()
             for part in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
