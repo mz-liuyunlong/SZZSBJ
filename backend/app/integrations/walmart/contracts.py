@@ -308,13 +308,18 @@ def _resolve_local_refs(
 
 
 def _validate_schema(
-    value: Any, schema: Mapping[str, Any], depth: int = 0, *, multiline: bool = False
+    value: Any,
+    schema: Mapping[str, Any],
+    depth: int = 0,
+    *,
+    multiline: bool = False,
+    binary_limit: int = public_wire.INLINE_BODY_MAX,
 ) -> Any:
     if depth > 24:
         raise ContractError("WALMART_SCHEMA_DEPTH_EXCEEDED")
     if schema.get("format") == "binary":
         try:
-            public_wire.file_part(value)
+            public_wire.file_part(value, binary_limit)
         except public_wire.WireRejected as error:
             raise ContractError(str(error)) from None
         return value
@@ -325,7 +330,7 @@ def _validate_schema(
     for part in schema.get("allOf", []):
         if not isinstance(part, dict):
             raise ContractError("WALMART_SCHEMA_INVALID")
-        _validate_schema(value, part, depth + 1)
+        _validate_schema(value, part, depth + 1, multiline=multiline, binary_limit=binary_limit)
     for key in ("oneOf", "anyOf"):
         if key not in schema:
             continue
@@ -336,7 +341,7 @@ def _validate_schema(
         for choice in choices:
             try:
                 if isinstance(choice, dict):
-                    _validate_schema(value, choice, depth + 1)
+                    _validate_schema(value, choice, depth + 1, multiline=multiline, binary_limit=binary_limit)
                     valid += 1
             except ContractError:
                 pass
@@ -346,7 +351,7 @@ def _validate_schema(
     if isinstance(kind, list):
         for option in kind:
             try:
-                _validate_schema(value, {**schema, "type": option}, depth + 1)
+                _validate_schema(value, {**schema, "type": option}, depth + 1, multiline=multiline, binary_limit=binary_limit)
                 break
             except ContractError:
                 continue
@@ -392,7 +397,7 @@ def _validate_schema(
         if not isinstance(item_schema, dict):
             raise ContractError("WALMART_SCHEMA_INVALID")
         for item in value:
-            _validate_schema(item, item_schema, depth + 1)
+            _validate_schema(item, item_schema, depth + 1, multiline=multiline, binary_limit=binary_limit)
     elif kind == "object" or kind is None and isinstance(value, dict):
         if not isinstance(value, dict):
             raise ContractError("WALMART_FIELD_INVALID")
@@ -417,7 +422,7 @@ def _validate_schema(
                     continue
             if not isinstance(child_schema, dict):
                 raise ContractError("WALMART_SCHEMA_INVALID")
-            _validate_schema(child, child_schema, depth + 1)
+            _validate_schema(child, child_schema, depth + 1, multiline=multiline, binary_limit=binary_limit)
     elif kind not in {None, "null"}:
         raise ContractError("WALMART_SCHEMA_UNSUPPORTED")
     if "enum" in schema and value not in schema["enum"]:
@@ -521,9 +526,13 @@ class ContractRegistry:
             raise ContractError("WALMART_BODY_REQUIRED")
         if body is not None:
             if operation.wire is not None:
+                large = operation.wire.get("large_transfer") is True
+                envelope_limit = (
+                    public_wire.MAX_STAGE_BYTES if large else public_wire.INLINE_EVENT_MAX
+                )
                 if (
                     operation.request_schema is None
-                    or len(canonical_json(body)) > public_wire.INLINE_EVENT_MAX
+                    or len(canonical_json(body)) > envelope_limit
                 ):
                     raise ContractError("WALMART_BODY_INVALID")
                 _validate_schema(
@@ -531,6 +540,9 @@ class ContractRegistry:
                     operation.request_schema,
                     multiline=operation.request_content_type
                     in {"application/xml", "text/xml", "text/plain", "text/csv"},
+                    binary_limit=(
+                        public_wire.MAX_TRANSFER_BYTES if large else public_wire.INLINE_BODY_MAX
+                    ),
                 )
             elif (
                 not isinstance(body, (dict, list, str))

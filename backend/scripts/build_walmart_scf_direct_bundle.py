@@ -29,6 +29,7 @@ MODULES = (
     "contracts.py",
     "direct_readonly_transport.py",
     "feeds_catalog.py",
+    "file_stage.py",
     "generic_executor.py",
     "generic_protocol.py",
     "generic_transport.py",

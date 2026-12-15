@@ -15,6 +15,8 @@ from urllib.parse import unquote, urlencode, urlsplit
 INLINE_EVENT_MAX = 4 * 1024 * 1024
 INLINE_BODY_MAX = 2_800_000
 INLINE_RESPONSE_MAX = 4 * 1024 * 1024
+MAX_TRANSFER_BYTES = 64 * 1024 * 1024
+MAX_STAGE_BYTES = 96 * 1024 * 1024
 REQUEST_MEDIA = frozenset(
     {
         "application/json",
@@ -147,6 +149,7 @@ def validate_profile(profile: Any) -> None:
         "return_write_response",
         "download",
         "read_semantic_post",
+        "large_transfer",
     }:
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
     media = profile.get("response_media")
@@ -159,11 +162,14 @@ def validate_profile(profile: Any) -> None:
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
     if len({header_name(value) for value in headers}) != len(headers):
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
-    if not _integer(profile.get("max_request_bytes"), 0, INLINE_BODY_MAX):
+    large = profile.get("large_transfer", False)
+    request_max = MAX_TRANSFER_BYTES if large is True else INLINE_BODY_MAX
+    response_max = MAX_TRANSFER_BYTES if large is True else INLINE_RESPONSE_MAX
+    if not _integer(profile.get("max_request_bytes"), 0, request_max):
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
-    if not _integer(profile.get("max_response_bytes"), 1, INLINE_RESPONSE_MAX):
+    if not _integer(profile.get("max_response_bytes"), 1, response_max):
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
-    for flag in ("return_write_response", "read_semantic_post"):
+    for flag in ("return_write_response", "read_semantic_post", "large_transfer"):
         if type(profile.get(flag, False)) is not bool:
             raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
     stores = profile.get("store_headers", {})
@@ -183,7 +189,7 @@ def validate_profile(profile: Any) -> None:
     if not isinstance(rules, list) or not 1 <= len(rules) <= 32:
         raise WireRejected("WALMART_RATE_RULE_REQUIRED")
     for rule in rules:
-        _validate_rule(rule)
+        _validate_rule(rule, request_max)
     download = profile.get("download")
     if download is not None:
         if (
@@ -198,7 +204,7 @@ def validate_profile(profile: Any) -> None:
         validate_public_path(download["path_prefix"] + "placeholder")
 
 
-def _validate_rule(rule: Any) -> None:
+def _validate_rule(rule: Any, request_max: int) -> None:
     if not isinstance(rule, dict) or set(rule) - {
         "group",
         "limit",
@@ -226,7 +232,7 @@ def _validate_rule(rule: Any) -> None:
         if value is not None and not _scalar(value):
             raise WireRejected("WALMART_RATE_RULE_INVALID")
     cap = rule.get("max_request_bytes")
-    if cap is not None and not _integer(cap, 0, INLINE_BODY_MAX):
+    if cap is not None and not _integer(cap, 0, request_max):
         raise WireRejected("WALMART_RATE_RULE_INVALID")
 
 
