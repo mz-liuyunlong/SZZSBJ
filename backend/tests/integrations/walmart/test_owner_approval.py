@@ -6,15 +6,18 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 
 from app.integrations.walmart.contract_signing import ContractSigner
-from app.integrations.walmart.contracts import ContractRegistry, Operation, sha256_hex
+from app.integrations.walmart.contracts import ContractRegistry, Field, Operation, sha256_hex
 from app.integrations.walmart.owner_approval import (
     FileOwnerApproval,
     OwnerApprovalError,
+    apply_next_policy_release,
     approve_reviewed_event,
+    build_next_policy_release,
     build_policy_manifest,
     build_policy_release,
     publish_reviewed_policy,
@@ -260,3 +263,141 @@ def test_reviewed_batch_release_validates_every_store_before_publication():
     with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_MANIFEST_INVALID"):
         build_policy_release(registry, release=release, selections=[selections[0]] * 2)
     assert len(owner.calls) == 1
+
+
+def _baseline(registry):
+    return build_policy_release(
+        registry,
+        release="a" * 40,
+        selections=[
+            {
+                "store": STORE,
+                "revision": 1,
+                "previous_sha256": "",
+                "operation_keys": ["item_retire"],
+            },
+            {
+                "store": "HK2615",
+                "revision": 1,
+                "previous_sha256": "",
+                "operation_keys": ["wfs_inventory"],
+            },
+        ],
+    )
+
+
+def test_next_release_ignores_unrelated_contract_and_release_changes():
+    registry = reviewed_registry()
+    baseline = _baseline(registry)
+    changed = ContractRegistry(
+        tuple(
+            replace(registry.get(key), source="synthetic-review")
+            if key == "inventory_log"
+            else registry.get(key)
+            for key in registry.keys()
+        )
+    )
+    plan, next_baseline = build_next_policy_release(
+        changed,
+        release="b" * 40,
+        baseline=baseline,
+        baseline_digest=sha256_hex(baseline),
+        selections=[],
+    )
+    assert plan["changes"] == []
+    assert plan["publication"]["manifests"] == []
+    assert next_baseline["manifests"] == baseline["manifests"]
+    owner = FakeOwner()
+    result = apply_next_policy_release(
+        owner,
+        changed,
+        plan,
+        baseline=baseline,
+        baseline_digest=sha256_hex(baseline),
+        reviewed_digest=sha256_hex(plan),
+        expected_release="b" * 40,
+    )
+    assert result["status"] == "NO_POLICY_CHANGE"
+    assert not owner.calls
+
+
+def test_next_release_only_updates_changed_store_and_preserves_archive():
+    registry = reviewed_registry()
+    baseline = _baseline(registry)
+    op = registry.get("item_retire")
+    changed = ContractRegistry(
+        tuple(
+            replace(op, fields=(*op.fields, Field("syntheticFilter", "query")))
+            if key == op.key
+            else registry.get(key)
+            for key in registry.keys()
+        )
+    )
+    plan, next_baseline = build_next_policy_release(
+        changed,
+        release="b" * 40,
+        baseline=baseline,
+        baseline_digest=sha256_hex(baseline),
+        selections=[],
+    )
+    assert plan["changes"] == [
+        {"store": STORE, "revision": 2, "added": [], "removed": [], "changed": ["item_retire"]}
+    ]
+    updated = plan["publication"]["manifests"]
+    assert len(updated) == 1
+    assert updated[0]["previous_sha256"] == sha256_hex(baseline["manifests"][0])
+    assert next_baseline["manifests"][1] == baseline["manifests"][1]
+    owner = FakeOwner()
+    result = apply_next_policy_release(
+        owner,
+        changed,
+        plan,
+        baseline=baseline,
+        baseline_digest=sha256_hex(baseline),
+        reviewed_digest=sha256_hex(plan),
+        expected_release="b" * 40,
+    )
+    assert result["status"] == "PUBLISHED"
+    assert result["baseline"]["manifest"] == next_baseline
+    assert len(owner.calls) == 1
+    # A tampered summary, even with a fresh digest, cannot be published.
+    plan["changes"][0]["removed"] = ["wfs_inventory"]
+    with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_PUBLICATION_DENIED"):
+        apply_next_policy_release(
+            owner,
+            changed,
+            plan,
+            baseline=baseline,
+            baseline_digest=sha256_hex(baseline),
+            reviewed_digest=sha256_hex(plan),
+            expected_release="b" * 40,
+        )
+    assert len(owner.calls) == 1
+
+
+def test_next_release_requires_explicit_store_selection_and_exact_baseline():
+    registry = reviewed_registry()
+    baseline = _baseline(registry)
+    kwargs = {
+        "release": "b" * 40,
+        "baseline": baseline,
+        "baseline_digest": sha256_hex(baseline),
+    }
+    plan, _ = build_next_policy_release(
+        registry,
+        **kwargs,
+        selections=[{"store": STORE, "operation_keys": ["wfs_inventory"]}],
+    )
+    assert plan["changes"][0]["added"] == ["wfs_inventory"]
+    assert plan["changes"][0]["removed"] == ["item_retire"]
+    for selections in (
+        [{"store": "CN2601", "operation_keys": ["wfs_inventory"]}],
+        [{"store": STORE, "operation_keys": ["*"]}],
+        [{"store": STORE, "operation_keys": ["item_retire", "item_retire"]}],
+    ):
+        with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_BASELINE_INVALID"):
+            build_next_policy_release(registry, **kwargs, selections=selections)
+    with pytest.raises(OwnerApprovalError, match="WALMART_POLICY_BASELINE_INVALID"):
+        build_next_policy_release(
+            registry, **(kwargs | {"baseline_digest": "f" * 64}), selections=[]
+        )

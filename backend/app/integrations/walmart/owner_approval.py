@@ -24,7 +24,12 @@ from app.integrations.walmart.contract_signing import (
     ContractVerifier,
     MemoryReplayStore,
 )
-from app.integrations.walmart.contracts import ContractRegistry, canonical_json, sha256_hex
+from app.integrations.walmart.contracts import (
+    ContractRegistry,
+    canonical_json,
+    operation_from_contract,
+    sha256_hex,
+)
 
 APPROVAL_DIR_ENV = "SZZSBJ_WALMART_OWNER_APPROVAL_DIR"
 _MAX = 3 * 1024 * 1024
@@ -592,6 +597,203 @@ def publish_reviewed_release(
             "release_sha256": reviewed_digest,
             "store_count": len(receipts),
             "stores": receipts,
+        }
+    except Exception:
+        raise OwnerApprovalError("WALMART_POLICY_PUBLICATION_DENIED") from None
+
+
+def build_next_policy_release(
+    registry: ContractRegistry,
+    *,
+    release: str,
+    baseline: dict[str, Any],
+    baseline_digest: str,
+    selections: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Offline delta from an archived successful publication, not a live-state probe.
+
+    Existing selections carry forward. New capabilities or removals require an
+    explicit complete per-store key selection. Unrelated registry changes do not
+    rotate a store's policy or invalidate its exact-event approvals.
+    """
+    try:
+        if (
+            not re.fullmatch(r"[0-9a-f]{40}", release)
+            or not _DIGEST.fullmatch(baseline_digest)
+            or not isinstance(baseline, dict)
+            or set(baseline) not in (
+                {"schema", "manifests"},
+                {"schema", "release", "manifests"},
+            )
+            or type(baseline["schema"]) is not int
+            or baseline["schema"] != 1
+            or not isinstance(baseline["manifests"], list)
+            or not 1 <= len(baseline["manifests"]) <= _MAX_RELEASE_STORES
+            or len(canonical_json(baseline)) > MAX_POLICY_RELEASE_BYTES
+            or sha256_hex(baseline) != baseline_digest
+            or not isinstance(selections, list)
+            or len(selections) > _MAX_RELEASE_STORES
+        ):
+            raise ValueError
+        overrides = {}
+        for row in selections:
+            if (
+                not isinstance(row, dict)
+                or set(row) != {"store", "operation_keys"}
+                or not isinstance(row["store"], str)
+                or row["store"] in overrides
+                or not isinstance(row["operation_keys"], list)
+                or any(not isinstance(key, str) for key in row["operation_keys"])
+            ):
+                raise ValueError
+            overrides[row["store"]] = sorted(row["operation_keys"])
+
+        previous, next_manifests, changes = {}, [], []
+        for old in baseline["manifests"]:
+            if (
+                not isinstance(old, dict)
+                or set(old) != _POLICY_FIELDS
+                or type(old["schema"]) is not int
+                or old["schema"] != 1
+                or not re.fullmatch(r"(?:HK|CN)[0-9]{4}", old["store"])
+                or old["store"] in previous
+                or not re.fullmatch(r"[0-9a-f]{40}", old["release"])
+                or ("release" in baseline and old["release"] != baseline["release"])
+                or type(old["revision"]) is not int
+                or not 1 <= old["revision"] <= _MAX_POLICY_REVISION
+                or (old["revision"] == 1 and old["previous_sha256"] != "")
+                or (old["revision"] > 1 and not _DIGEST.fullmatch(old["previous_sha256"]))
+                or not isinstance(old["contracts"], list)
+                or len(old["contracts"]) > _MAX_POLICY_OPERATIONS
+                or len(canonical_json(old)) > _MAX
+            ):
+                raise ValueError
+            store = old["store"]
+            # Validate the archived shape without requiring it to equal today's registry.
+            old_ops = [operation_from_contract(contract) for contract in old["contracts"]]
+            ContractRegistry(tuple(old_ops))
+            old_keys = [op.key for op in old_ops]
+            if old_keys != sorted(set(old_keys)):
+                raise ValueError
+            previous[store] = old
+            keys = overrides.get(store, old_keys)
+            # Compare exact store scopes before creating a new revision. In particular,
+            # aggregate registry_version and release SHA are not contract changes.
+            candidate = build_policy_manifest(
+                registry,
+                store=store,
+                release=release,
+                revision=1,
+                previous_sha256="",
+                operation_keys=keys,
+            )
+            old_scopes = {
+                contract["key"]: shared_contract_scope(store, contract)
+                for contract in old["contracts"]
+            }
+            new_scopes = {
+                contract["key"]: shared_contract_scope(store, contract)
+                for contract in candidate["contracts"]
+            }
+            if old_scopes == new_scopes:
+                next_manifests.append(old)
+                continue
+            if old["revision"] == _MAX_POLICY_REVISION:
+                raise ValueError
+            candidate["revision"] = old["revision"] + 1
+            candidate["previous_sha256"] = sha256_hex(old)
+            changes.append(
+                {
+                    "store": store,
+                    "revision": candidate["revision"],
+                    "added": sorted(new_scopes.keys() - old_scopes.keys()),
+                    "removed": sorted(old_scopes.keys() - new_scopes.keys()),
+                    "changed": sorted(
+                        key
+                        for key in new_scopes.keys() & old_scopes.keys()
+                        if new_scopes[key] != old_scopes[key]
+                    ),
+                }
+            )
+            next_manifests.append(candidate)
+        if set(overrides) - set(previous):
+            # New stores must be provisioned and published explicitly first.
+            raise ValueError
+        changed_stores = {row["store"] for row in changes}
+        next_manifests.sort(key=lambda row: row["store"])
+        publication = {
+            "schema": 1,
+            "release": release,
+            "manifests": [row for row in next_manifests if row["store"] in changed_stores],
+        }
+        next_baseline = {"schema": 1, "manifests": next_manifests}
+        plan = {
+            "schema": 1,
+            "release": release,
+            "previous_baseline_sha256": baseline_digest,
+            "selections": [
+                {"store": store, "operation_keys": keys}
+                for store, keys in sorted(overrides.items())
+            ],
+            "changes": sorted(changes, key=lambda row: row["store"]),
+            "publication": publication,
+            "next_baseline_sha256": sha256_hex(next_baseline),
+        }
+        if (
+            len(canonical_json(plan)) > MAX_POLICY_RELEASE_BYTES
+            or len(canonical_json(next_baseline)) > MAX_POLICY_RELEASE_BYTES
+        ):
+            raise ValueError
+        return plan, next_baseline
+    except Exception:
+        raise OwnerApprovalError("WALMART_POLICY_BASELINE_INVALID") from None
+
+
+def apply_next_policy_release(
+    redis_client: Any,
+    registry: ContractRegistry,
+    plan: dict[str, Any],
+    *,
+    baseline: dict[str, Any],
+    baseline_digest: str,
+    reviewed_digest: str,
+    expected_release: str,
+) -> dict[str, Any]:
+    """Rebuild the reviewed plan, publish its CAS delta and return the next archive.
+
+    The returned archive is eligible for future planning only after success.
+    A no-change result never calls Redis and does not assert live-state equality.
+    """
+    try:
+        if not _DIGEST.fullmatch(reviewed_digest) or sha256_hex(plan) != reviewed_digest:
+            raise ValueError
+        expected, next_baseline = build_next_policy_release(
+            registry,
+            release=expected_release,
+            baseline=baseline,
+            baseline_digest=baseline_digest,
+            selections=plan["selections"],
+        )
+        if canonical_json(plan) != canonical_json(expected):
+            raise ValueError
+        publication = expected["publication"]
+        if publication["manifests"]:
+            receipt = publish_reviewed_release(
+                redis_client,
+                registry,
+                publication,
+                reviewed_digest=sha256_hex(publication),
+                expected_release=expected_release,
+            )
+            status = "PUBLISHED"
+        else:
+            receipt = None
+            status = "NO_POLICY_CHANGE"
+        return {
+            "status": status,
+            "receipt": receipt,
+            "plan_sha256": reviewed_digest,
+            "baseline": {"manifest": next_baseline, "sha256": sha256_hex(next_baseline)},
         }
     except Exception:
         raise OwnerApprovalError("WALMART_POLICY_PUBLICATION_DENIED") from None

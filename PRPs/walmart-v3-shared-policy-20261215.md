@@ -69,3 +69,19 @@ write/route activation, and no changes to live infrastructure. Validate denial,
 revocation, stale batch CAS, no partial publication, compatible revisions,
 cross-store isolation, and fake HTTP transport for all supported methods before
 release. Complete CI and independent owner review remain mandatory.
+
+## Release integration and public entrypoint
+
+Complete the public-layer candidate with an offline delta from the last
+successfully published store baseline, independently reviewed exact plan digest,
+atomic publication of changed stores only, no-change short circuit, and
+receipt-bound next baseline. Explicit store selections control new/revoked keys.
+Unrelated project changes do not rotate authorization. The owner-side release
+gate is deliberately separate from project CI; never grant publisher credentials
+to business code.
+
+Reuse the persistent public gateway and an opt-in protected alias. Require the
+existing independent approval, durable audit/ledger/outbox, budget and scan
+journal. Reject legacy factory/generic entrypoint selection in that mode.
+Existing business migrations and cloud activation are not part of this code
+release. Full CI, independent review and real cloud acceptance are still required.

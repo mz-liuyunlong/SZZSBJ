@@ -794,3 +794,39 @@ permissions, risk-class changes, new media or security/network upgrades still
 require separate authorization. Neither a merge nor a policy plan grants access.
 The initial SCF artifact and config migration, owner provisioning, single-store
 gray release and live acceptance are outside this code change.
+
+## Project release workflow and canonical gateway (final candidate)
+
+The owner-side publisher supports an archived-policy delta workflow. Keep the
+initial successfully published `plan-batch` artifact as the baseline; do not use
+an unapproved or unsuccessfully applied plan as an active baseline.
+
+- `plan-next --baseline <private-baseline.json>` compares the current clean,
+  reviewed project checkout to the previous per-store contract scopes. Optional
+  `--selection <private-selection.json>` is an explicit JSON array of
+  `{"store": "...", "operation_keys": [...]}` replacements for existing stores.
+  Unselected stores retain their previous approved keys. New operations are never
+  implicitly approved, and newly provisioned stores need an initial publication.
+- Review the exact proposed release digest and the added/removed/changed keys.
+  A plan contains no credentials and has no effect on Redis or SCF. A removed
+  registry key must be explicitly removed from its store selection before release.
+- On the independent owner host, run `apply-next` with the same baseline, reviewed
+  plan and independently recorded digest. The publisher reconstructs the entire
+  plan, atomically CAS-publishes only changed stores and returns the next complete
+  baseline with its digest. Archive the returned baseline only on success. A
+  no-change plan makes no Redis call; it compares the archived policy, not live state.
+- Perform this as an explicit release gate before enabling new business callers.
+  No policy writer credential belongs in normal project CI or the business host.
+  A changed policy is never self-approved by a project merge.
+
+New modules use `app.modules.walmart_scf.persistence.build_production_gateway`
+and `WalmartGateway.call/pages/call_many`, with a verified actor, store scope,
+operation key, and existing approval/idempotency requirements. No new generic
+method/path proxy is exposed. The opt-in main-host protected mode selects the
+independent `protected-shared` function alias, requires V3 signing, owner
+approval, request budget, scan journal and durable persistence. Its supported
+legacy factories and generic entrypoint reject rather than downgrade. Default
+legacy mode remains unchanged. Business owners must migrate and test existing
+callers before enabling the new main-host mode; this PR does not switch any
+existing task, route or store. Old alias isolation, actual CAM/SSM/Redis ACLs and
+fixed-EIP verification remain mandatory before production activation.
