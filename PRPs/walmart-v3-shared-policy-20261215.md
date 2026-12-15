@@ -169,3 +169,21 @@ strings and any uncertain invocation still leave the ledger open. SEM report
 submissions check unresolved ledger attempts by store, operation and system actor
 before generating a new request. Changing the time-derived business key cannot
 bypass an unresolved previous attempt. No migration or production ledger mutation.
+
+
+## Store-server V3 grant execution candidate (offline)
+
+Reuse the reviewed V3 verifier, shared independent CloudSafetyGate and pinned
+store-worker operation checks. The broker admits the exact signed event before
+obtaining a token and returns an authenticated encrypted grant; the main relay
+does not hold its decryption key. A separately trusted child checks event digest,
+store, expiry, and durable single-use claim before calling the existing provider
+transport. The same V3 result envelope is validated by ProtectedScfBridge.
+The candidate uses the existing cryptography dependency (Fernet), with a distinct
+owner-controlled key per store, shared only by its broker and trusted child.
+No real key is generated or configured by this patch. Grant lifetime is at most
+30 seconds; already-issued grants may be consumed within that lifetime.
+No live broker/SSH entrypoint, key delivery, IAM/ACL, or business wiring is
+authorized by this offline component. These remain separate release blockers;
+remote inventory collection needs its own reviewed execution integration.
+The previous persistence formatting error is corrected in this commit.

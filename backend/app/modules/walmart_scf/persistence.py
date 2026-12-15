@@ -322,21 +322,22 @@ class DbWriteLedger:
             entry.updated_at = _now()
             session.commit()
 
-    def has_open_for_actor(
-        self, *, store_code: str, operation_key: str, actor_uid: str
-    ) -> bool:
+    def has_open_for_actor(self, *, store_code: str, operation_key: str, actor_uid: str) -> bool:
         """Prevent a new business key from bypassing an unresolved earlier attempt."""
         with self._factory() as session:
-            return session.scalar(
-                select(WalmartWriteLedgerEntry.id)
-                .where(
-                    WalmartWriteLedgerEntry.store_code == store_code,
-                    WalmartWriteLedgerEntry.operation_key == operation_key,
-                    WalmartWriteLedgerEntry.actor_uid == actor_uid,
-                    WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+            return (
+                session.scalar(
+                    select(WalmartWriteLedgerEntry.id)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.actor_uid == actor_uid,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                    )
+                    .limit(1)
                 )
-                .limit(1)
-            ) is not None
+                is not None
+            )
 
     def open_keys(self, *, limit: int = 200) -> list[str]:
         """Keys a reconcile job must look at (attempting / unknown), oldest first."""
