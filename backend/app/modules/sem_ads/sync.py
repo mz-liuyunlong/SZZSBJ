@@ -512,13 +512,22 @@ def _report_key(store_code: str, start: date, end: date, now: datetime) -> str:
 class ProtectedSemCall:
     """Typed adapter for the four existing SEM calls, never a generic URL proxy."""
 
-    def __init__(self, gateway: WalmartGateway, session_factory: Callable[[], Session]) -> None:
+    def __init__(
+        self,
+        gateway: WalmartGateway,
+        session_factory: Callable[[], Session],
+    ) -> None:
         self._gateway = gateway
+        self._dispatch_beat: Callable[[], None] = _no_beat
         self._session_factory = session_factory
         self._ledger = DbWriteLedger(session_factory)
         self._actor = Actor.system(
             "walmart-sem-sync", operations=_SEM_OPERATIONS, store_codes=gateway.stores
         )
+
+    def bind_heartbeat(self, beat: Callable[[], None]) -> None:
+        """The governed task owns the lease; the adapter cannot renew it itself."""
+        self._dispatch_beat = beat
 
     def __call__(
         self,
@@ -558,12 +567,17 @@ class ProtectedSemCall:
         # Audit reference only, not owner authority. The cloud independently
         # authorizes the exact signed event before any POST.
         extra = {"approval_ref": key, "idempotency_key": key} if key else {}
+        self._dispatch_beat()
         try:
             result = self._gateway.call(
                 store_code, operation, actor=self._actor, params=params, body=body, **extra
             )
         except GatewayError as error:
             raise SemSyncError(error.code) from None
+        finally:
+            # If the lease was lost during a remote call, never publish its
+            # result or proceed to a retry. The report ledger stays pending.
+            self._dispatch_beat()
         if operation == "report_request_create" and 200 <= result.status_code < 300:
             raw_id = result.data.get("requestId") if isinstance(result.data, dict) else None
             if not isinstance(raw_id, str) or not REQUEST_ID_PATTERN.fullmatch(raw_id):
