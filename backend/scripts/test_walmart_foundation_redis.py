@@ -143,9 +143,7 @@ def main():
                 client,
                 policy_event,
                 reviewed_digest=policy_digest,
-                public_keys_json=json.dumps(
-                    {policy_signer.kid: policy_signer.public_key_b64()}
-                ),
+                public_keys_json=json.dumps({policy_signer.kid: policy_signer.public_key_b64()}),
                 store=store,
                 function=function,
                 operation_key="item_retire",

@@ -28,9 +28,7 @@ def _release() -> str:
         ["git", "status", "--porcelain", "--untracked-files=all"], cwd=root, text=True
     ).strip():
         raise ValueError
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root, text=True
-    ).strip()
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
 
 def main() -> int:
@@ -59,7 +57,9 @@ def main() -> int:
                 previous_sha256=args.previous_sha256,
                 operation_keys=args.operation or [],
             )
-            print(json.dumps({"manifest": manifest, "sha256": sha256_hex(manifest)}, sort_keys=True))
+            print(
+                json.dumps({"manifest": manifest, "sha256": sha256_hex(manifest)}, sort_keys=True)
+            )
             return 0
         directory = _directory(args.manifest.parent)
         try:

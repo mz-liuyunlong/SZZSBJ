@@ -12,14 +12,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from app.integrations.walmart.cloud_contracts import builtin_for
+from app.integrations.walmart.cloud_contracts import builtin_for, builtin_non_get_registry
 from app.integrations.walmart.cloud_safety import (
     _CONSUMED,
     _KEYS,
     _POLICY_LOOKUP,
     shared_contract_scope,
 )
-from app.integrations.walmart.contract_signing import ContractVerifier, MemoryReplayStore
+from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier, MemoryReplayStore
 from app.integrations.walmart.contracts import ContractRegistry, canonical_json, sha256_hex
 
 APPROVAL_DIR_ENV = "SZZSBJ_WALMART_OWNER_APPROVAL_DIR"
@@ -217,6 +217,7 @@ def approve_reviewed_event(
     function: str,
     operation_key: str,
     shared_policy: bool = False,
+    trusted_registry: ContractRegistry | None = None,
 ) -> dict[str, Any]:
     """Owner-side only. Explicit human review of the entire event precedes this call.
 
@@ -242,7 +243,24 @@ def approve_reviewed_event(
             bound_function=function,
             replay=MemoryReplayStore(),
         ).verify(event)
-        operation = builtin_for(event["contract"])
+        packaged = builtin_non_get_registry()
+        if verified.operation.key in packaged.keys() or not shared_policy:
+            operation = builtin_for(event["contract"], packaged)
+        else:
+            # Only the independent owner's reviewed checkout may supply a new
+            # contract. A signed caller envelope cannot extend its own authority.
+            if trusted_registry is None:
+                raise ValueError
+            operation = trusted_registry.get(operation_key)
+            if (
+                not operation.enabled
+                or not operation.is_write
+                or verified.risk != RISK_WRITE
+                or operation.method == "GET"
+                or shared_contract_scope(store, trusted_registry.contract_for(operation_key))
+                != shared_contract_scope(store, event["contract"])
+            ):
+                raise ValueError
         if operation.key != operation_key or operation.key != verified.operation.key:
             raise ValueError
         prepared = ContractRegistry((operation,)).prepare(

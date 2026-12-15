@@ -13,6 +13,7 @@ from app.integrations.walmart.owner_approval import (
     approve_reviewed_event,
     read_private_json,
 )
+from app.integrations.walmart.unified_api import reviewed_registry
 
 
 def main() -> int:
@@ -44,6 +45,7 @@ def main() -> int:
                 function=args.function,
                 operation_key=args.operation,
                 shared_policy=args.shared_policy,
+                trusted_registry=reviewed_registry() if args.shared_policy else None,
             )
         finally:
             client.close()

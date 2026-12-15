@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from app.integrations.walmart.contract_signing import ContractSigner
-from app.integrations.walmart.contracts import sha256_hex
+from app.integrations.walmart.contracts import ContractRegistry, Operation, sha256_hex
 from app.integrations.walmart.owner_approval import (
     FileOwnerApproval,
     OwnerApprovalError,
@@ -165,3 +165,56 @@ def test_policy_manifest_requires_explicit_unique_registered_keys(keys):
             previous_sha256="",
             operation_keys=keys,
         )
+
+
+def test_shared_event_approval_requires_independently_registered_new_contract():
+    op = Operation(
+        key="synthetic_new_write",
+        method="POST",
+        path="/v3/synthetic-review-only",
+        fields=(),
+        source="synthetic-owner-review",
+        has_body=True,
+        request_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        enabled=True,
+        family="operations",
+        permission="action:walmart:operations:write",
+    )
+    registry = ContractRegistry((op,))
+    signer = ContractSigner.generate(kid="owner-test", registry=registry)
+    bridge = ProtectedScfBridge(None, version=3, signer=signer, function_name=FUNCTION)
+    request = registry.prepare(op.key, body={}, allow_writes=True)
+    event = bridge._signed_event(
+        store_code=STORE,
+        request=request,
+        approval_ref="test-ticket",
+        actor={"kind": "system", "uid": "test"},
+    )
+    digest = sha256_hex(event)
+    owner = FakeOwner()
+    kwargs = dict(
+        reviewed_digest=digest,
+        public_keys_json=json.dumps({signer.kid: signer.public_key_b64()}),
+        store=STORE,
+        function=FUNCTION,
+        operation_key=op.key,
+    )
+    for registry_candidate in (None, reviewed_registry()):
+        with pytest.raises(OwnerApprovalError, match="WALMART_CLOUD_APPROVAL_DENIED"):
+            approve_reviewed_event(
+                owner,
+                event,
+                **kwargs,
+                shared_policy=True,
+                trusted_registry=registry_candidate,
+            )
+    assert not owner.calls
+    receipt = approve_reviewed_event(
+        owner,
+        event,
+        **kwargs,
+        shared_policy=True,
+        trusted_registry=registry,
+    )
+    assert receipt["approval_sha256"] == digest
+    assert len(owner.calls) == 1
