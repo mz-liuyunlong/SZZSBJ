@@ -30,7 +30,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.integrations.walmart.contracts import sha256_hex
-from app.integrations.walmart.gateway import Actor, GatewayError, WalmartGateway, public_execution_mode
+from app.integrations.walmart.gateway import (
+    Actor,
+    GatewayError,
+    WalmartGateway,
+    public_execution_mode,
+)
 from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.sem_ads.models import (
     WalmartSemBillingRecord,

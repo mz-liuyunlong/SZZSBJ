@@ -597,7 +597,10 @@ def test_report_creation_blocks_new_keys_while_store_has_open_attempt(sqlite_fac
     ledger = DbWriteLedger(sqlite_factory)
     ledger.begin("report:old", **fields)
     ledger.finish(
-        "report:old", outcome="unknown", status_code=200, error_code="WALMART_REPORT_RECEIPT_PENDING"
+        "report:old",
+        outcome="unknown",
+        status_code=200,
+        error_code="WALMART_REPORT_RECEIPT_PENDING",
     )
     restarted = DbWriteLedger(sqlite_factory)
     with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
