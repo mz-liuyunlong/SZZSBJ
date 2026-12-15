@@ -28,6 +28,8 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_PDF_RESPONSE_BYTES = 4 * 1024 * 1024  # base64 stays under the 5.5MB result cap
 MAX_ERROR_RESPONSE_BYTES = 64 * 1024
 MAX_TOKEN_RESPONSE_BYTES = 16 * 1024
+PROTECTED_TOKEN_TIMEOUT_SECONDS = 12.0
+PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS = 30.0
 MAX_ZIP_RESPONSE_BYTES = 3 * 1024 * 1024 + 512 * 1024
 _PRIVATE_NETS = tuple(
     ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -147,6 +149,11 @@ class WalmartHttpsTransport:
                     "POST",
                     WALMART_HOST + "/v3/token",
                     data={"grant_type": "client_credentials"},
+                    timeout=(
+                        min(self._timeout, PROTECTED_TOKEN_TIMEOUT_SECONDS)
+                        if self._protected_contracts
+                        else self._timeout
+                    ),
                     headers={
                         "Authorization": "Basic " + encoded,
                         "Accept": "application/json",
@@ -203,7 +210,11 @@ class WalmartHttpsTransport:
                     status = response.status_code
                 if wants_zip:
                     return _fetch_protected_report_zip(
-                        client, status, result, expected_request_id=report_id
+                        client,
+                        status,
+                        result,
+                        expected_request_id=report_id,
+                        timeout=min(self._timeout, PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS),
                     )
                 if not isinstance(result, (dict, list)):
                     raise TransportRejected("WALMART_RESPONSE_INVALID")
@@ -260,7 +271,12 @@ def _has_sensitive_keys(value: Any, depth: int = 0) -> bool:
 
 
 def _fetch_protected_report_zip(
-    client: httpx.Client, status: int, data: Any, *, expected_request_id: str | None = None
+    client: httpx.Client,
+    status: int,
+    data: Any,
+    *,
+    expected_request_id: str | None = None,
+    timeout: float = PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS,
 ) -> tuple[int, Any]:
     """A provider-issued same-origin HTTPS URL; never forward the access token."""
     url = data.get("downloadURL") if isinstance(data, dict) else None
@@ -289,7 +305,10 @@ def _fetch_protected_report_zip(
     if _has_sensitive_keys(data):
         raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     with client.stream(
-        "GET", url, headers={"Accept": "*/*", "WM_QOS.CORRELATION_ID": str(uuid4())}
+        "GET",
+        url,
+        headers={"Accept": "*/*", "WM_QOS.CORRELATION_ID": str(uuid4())},
+        timeout=timeout,
     ) as download:
         if download.status_code != 200:
             raise TransportRejected("WALMART_REPORT_DOWNLOAD_FAILED")
