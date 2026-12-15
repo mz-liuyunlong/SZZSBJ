@@ -17,6 +17,7 @@ const messages: Record<string, string> = {
   WOO_PRICE_WRITE_UNVERIFIED: "写入结果待核验，请先刷新确认实际价格后再提交",
   WOO_PRICE_CURRENCY_CHANGED: "独立站币种已变化，请先同步",
   FORBIDDEN: "没有修改价格的权限",
+  DATA_SCOPE_DENIED: "没有该独立站店铺的改价数据权限",
 };
 const format = (v: string) => Number.isFinite(Number(v)) && v !== "" ? Number(v).toFixed(2) : "—";
 
@@ -29,9 +30,9 @@ export default function WooPriceEditCell({ row, onSaved }: { row: WooProductRow;
   // PRICE_EDIT_REQUEST_ONLY_LOCK_V5
   const sending = useRef(false);
   const valid = /^[0-9]{1,12}(?:\.[0-9]{1,2})?$/.test(draft) && Number(draft) > 0;
-  const canEdit = row.currency === "USD" && current !== "" && row.status !== "missing" && row.status !== "trash";
+  const canEdit = row.canEditPrice === true && row.currency === "USD" && current !== "" && row.status !== "missing" && row.status !== "trash";
   const save = async () => {
-    if (!valid || sending.current || !row.currency) return;
+    if (!canEdit || !valid || sending.current || !row.currency) return;
     if (Number(draft) === Number(current)) { setEditing(false); return; }
     sending.current = true; setBusy(true); setError("");
     try {
@@ -45,7 +46,7 @@ export default function WooPriceEditCell({ row, onSaved }: { row: WooProductRow;
     } finally { sending.current = false; setBusy(false); }
   };
   return <div onClick={e => e.stopPropagation()}>
-    {editing ? <div style={{ display: "flex", alignItems: "center", gap: 4, width: "100%", maxWidth: 160, marginLeft: "auto" }}>
+    {editing && canEdit ? <div style={{ display: "flex", alignItems: "center", gap: 4, width: "100%", maxWidth: 160, marginLeft: "auto" }}>
       <Input autoFocus onFocus={event => event.target.select()} size="small" inputMode="decimal" aria-label="新独立站售价" value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} onPressEnter={() => void save()} style={{ minWidth: 88, width: 0, flex: "1 1 0", textAlign: "right", fontVariantNumeric: "tabular-nums" }} />
       <Button type="primary" size="small" style={{ width: 24, minWidth: 24, padding: 0, flex: "0 0 24px" }} aria-label="保存价格" icon={<CheckOutlined />} loading={busy} disabled={busy || !valid} onClick={() => void save()} />
       <Button type="text" size="small" style={{ width: 24, minWidth: 24, padding: 0, flex: "0 0 24px" }} aria-label="取消价格修改" icon={<CloseOutlined />} disabled={busy} onClick={() => { setEditing(false); setError(""); }} />

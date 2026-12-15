@@ -18,6 +18,8 @@ export interface WooProductRow {
   stockStatus: string;
   stockQuantity: number | null;
   price: string;
+  /** Server-computed action and store-scope grant; absent means read-only. */
+  canEditPrice?: boolean;
   regularPrice: string;
   currency: string | null;
   createdAt: string;

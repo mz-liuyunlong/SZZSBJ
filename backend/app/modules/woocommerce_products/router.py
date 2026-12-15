@@ -5,12 +5,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.core.api import ApiError, SuccessEnvelope, success_response
+from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import require_super_admin
+from app.core.permissions import require_permission, require_super_admin
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .price_edit import PriceEditRequest, update_price
+from .price_permissions import PRICE_EDIT_PERMISSION, can_edit_store, resolve_price_store_scope
 from .service import (
     ListingLookup,
     RuleWrite,
@@ -31,7 +32,7 @@ User = Annotated[Principal, Depends(require_principal)]
 )
 def list_products(
     request: Request,
-    _: User,
+    principal: User,
     page: int = Query(1, ge=1, le=1000000),
     page_size: int = Query(50, ge=1, le=1000),
     keyword: str = Query("", max_length=255),
@@ -52,24 +53,24 @@ def list_products(
     if any(len(v) > 200 for v in (store, brand, stock, description)):
         raise ApiError(code="WOO_FILTER_LIMIT", status_code=422)
     try:
-        return success_response(
-            request,
-            data=read_catalog(
-                page=page,
-                page_size=page_size,
-                keyword=keyword,
-                search_type=search_type,
-                stores_filter=store,
-                brands_filter=brand,
-                stock_filter=stock,
-                description_filter=description,
-                link_status=link_status,
-                status=status,
-                sort_key=sort_key,
-                sort_order=sort_order,
-            ),
-            meta=None,
+        data = read_catalog(
+            page=page,
+            page_size=page_size,
+            keyword=keyword,
+            search_type=search_type,
+            stores_filter=store,
+            brands_filter=brand,
+            stock_filter=stock,
+            description_filter=description,
+            link_status=link_status,
+            status=status,
+            sort_key=sort_key,
+            sort_order=sort_order,
         )
+        scope = resolve_price_store_scope(principal)
+        for row in data["items"]:
+            row["canEditPrice"] = can_edit_store(scope, row["storeId"])
+        return success_response(request, data=data, meta=None)
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None
 
@@ -148,8 +149,11 @@ def put_product_price(
     store_id: UUID,
     product_id: int,
     payload: PriceEditRequest,
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[Principal, Depends(require_permission(PRICE_EDIT_PERMISSION))],
 ):
+    # Scope must be checked before accessing credentials or attempting any remote write.
+    if not can_edit_store(resolve_price_store_scope(principal), str(store_id)):
+        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
     try:
         return success_response(
             request,

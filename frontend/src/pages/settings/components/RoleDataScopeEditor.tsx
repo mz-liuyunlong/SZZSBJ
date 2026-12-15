@@ -49,7 +49,7 @@ function RoleDataScopeEditor({
         type="info"
         showIcon
         message="数据权限与页面、功能权限相互独立"
-        description="每行代表一个可访问范围；同类型多值按并集处理。值为 * 表示该类型全部范围。当前业务接口严格执行数据源账号范围；其他维度仅登记，接入服务端过滤前不得视为已生效隔离。"
+        description="每行代表一个可访问范围；同类型多值按并集处理。值为 * 表示该类型全部范围。当前业务接口严格执行数据源账号范围；独立站改价额外执行店铺范围（填写独立站店铺 UUID，而非 Walmart 店铺 ID）。其他维度仅登记，接入服务端过滤前不得视为已生效隔离。"
       />
       <Spin spinning={loading}>
         <div className="role-management__data-scope-toolbar">
