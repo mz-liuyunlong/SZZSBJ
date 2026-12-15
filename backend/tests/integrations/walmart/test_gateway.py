@@ -1306,3 +1306,57 @@ def test_protected_report_receipt_keeps_ledger_open_until_readback(world):
             idempotency_key=key,
         )
     assert len(transport.calls) == 1
+
+
+def test_owner_approval_refusal_before_dispatch_closes_ledger_and_allows_retry(world, monkeypatch):
+    from app.integrations.walmart.contracts import sha256_hex
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+    bridge = legacy._client.gateway._bridges[STORE]
+    monkeypatch.setattr(bridge, "_owner_approval", lambda event: "wrong-digest")
+    kwargs = {
+        "actor": _user("*", stores={STORE}),
+        "params": {"reportType": "ITEM", "reportVersion": "v1"},
+        "body": {},
+        "approval_ref": "synthetic:approval",
+        "idempotency_key": "report:approval:1",
+    }
+    with pytest.raises(GatewayError, match="WALMART_CLOUD_APPROVAL_DENIED"):
+        gateway.call(STORE, "report_request_create", **kwargs)
+    assert gateway.ledger.status("report:approval:1") == "failed"
+    assert records[-1].outcome == "failed"
+    assert transport.calls == []
+
+    monkeypatch.setattr(bridge, "_owner_approval", sha256_hex)
+    transport.push(STORE, "/v3/reports/reportRequests", 200, {"requestId": "synthetic-report"})
+    result = gateway.call(STORE, "report_request_create", **kwargs)
+    assert result.ok
+    assert len(transport.calls) == 1
+    assert gateway.ledger.status("report:approval:1") == "unknown"
+
+
+def test_remote_approval_error_string_is_not_proof_of_pre_dispatch_refusal(world, monkeypatch):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+
+    def failure(*args, **kwargs):
+        raise GatewayError("WALMART_CLOUD_APPROVAL_DENIED")
+
+    monkeypatch.setattr(gateway._client, "call", failure)
+    with pytest.raises(GatewayError, match="WALMART_CLOUD_APPROVAL_DENIED"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*", stores={STORE}),
+            params={"reportType": "ITEM", "reportVersion": "v1"},
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key="report:unknown:approval",
+        )
+    assert gateway.ledger.status("report:unknown:approval") == "unknown"
+    assert not transport.calls

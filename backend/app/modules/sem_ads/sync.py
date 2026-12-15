@@ -574,6 +574,14 @@ class ProtectedSemCall:
         extra = {"approval_ref": key, "idempotency_key": key} if key else {}
         self._ensure_task_lease()
         try:
+            # Each report attempt has a time-derived business key. Never let a
+            # new timestamp bypass a previous uncertain submission for this store.
+            if operation == "report_request_create" and self._ledger.has_open_for_actor(
+                store_code=store_code,
+                operation_key=operation,
+                actor_uid=self._actor.uid,
+            ):
+                raise SemSyncError("WALMART_WRITE_PENDING_REVIEW")
             result = self._gateway.call(
                 store_code, operation, actor=self._actor, params=params, body=body, **extra
             )

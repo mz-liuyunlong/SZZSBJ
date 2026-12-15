@@ -23,6 +23,10 @@ class GatewayRejected(RuntimeError):
     """A stable error code; never return an external exception or secret."""
 
 
+class GatewayNotDispatched(GatewayRejected):
+    """Local, proven pre-invocation refusal; never infer this from a remote error code."""
+
+
 OwnerApproval = Callable[[Mapping[str, Any]], str]
 
 
@@ -120,7 +124,9 @@ class ProtectedScfBridge:
                 if approved_digest != expected_digest or time.time() >= event["auth"]["expires_at"]:
                     raise ValueError
             except Exception:
-                raise GatewayRejected("WALMART_CLOUD_APPROVAL_DENIED") from None
+                # The invoker has not been called. An approval failure must not
+                # strand the business idempotency key in an unknown state.
+                raise GatewayNotDispatched("WALMART_CLOUD_APPROVAL_DENIED") from None
         try:
             result = self._invoker.invoke(event)
         except Exception:

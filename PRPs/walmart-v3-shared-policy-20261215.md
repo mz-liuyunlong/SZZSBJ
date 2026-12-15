@@ -158,3 +158,14 @@ preserve the durable outcome/reconciliation contract. Independent control
 of token delivery, worker identity and access to the existing control
 state must be verified against the actual deployment. Until then all three
 unmigrated lanes remain explicit blockers, not completed migrations.
+
+
+## Approval refusal and SEM unresolved-submission fence
+
+An independently rejected exact-event approval that fails locally before the
+invoker runs now raises a typed pre-dispatch refusal. Only that proven boundary
+closes the attempted ledger entry as retryable failed. Identical remote error
+strings and any uncertain invocation still leave the ledger open. SEM report
+submissions check unresolved ledger attempts by store, operation and system actor
+before generating a new request. Changing the time-derived business key cannot
+bypass an unresolved previous attempt. No migration or production ledger mutation.

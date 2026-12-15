@@ -319,7 +319,11 @@ def test_lease_lost_before_a_retry_stops_without_resending() -> None:
 
 def _protected_adapter(gateway: Mock) -> sync.ProtectedSemCall:
     gateway.stores = frozenset({"SYN01"})
-    return sync.ProtectedSemCall(cast(WalmartGateway, gateway), Mock())
+    factory = Mock()
+    factory.return_value.__enter__ = Mock()
+    factory.return_value.__exit__ = Mock(return_value=False)
+    factory.return_value.__enter__.return_value.scalar.return_value = None
+    return sync.ProtectedSemCall(cast(WalmartGateway, gateway), factory)
 
 
 def test_protected_sem_requires_task_heartbeat() -> None:
@@ -1250,3 +1254,25 @@ def test_report_download_refreshes_primary_mart_for_sem_task_scope(
     assert published == [("primary", day)]
     assert work_items(session, run)[f"{day.isoformat()}:mart"].status == "succeeded"
     assert run.status == "succeeded"
+
+
+def test_protected_sem_pending_report_blocks_a_different_submission_key() -> None:
+    gateway = Mock()
+    adapter = _protected_adapter(gateway)
+    adapter.bind_heartbeat(lambda: None)
+    ledger = Mock()
+    ledger.has_open_for_actor.return_value = True
+    adapter._ledger = ledger
+    with pytest.raises(sync.SemSyncError, match="WALMART_WRITE_PENDING_REVIEW"):
+        adapter(
+            "SYN01",
+            "POST",
+            p.REPORT_REQUEST_PATH,
+            query=p.REPORT_QUERY,
+            body=p.report_body(date(2026, 11, 1), date(2026, 11, 30)),
+            submission_key="sem:report:another-attempt",
+        )
+    ledger.has_open_for_actor.assert_called_once_with(
+        store_code="SYN01", operation_key="report_request_create", actor_uid="walmart-sem-sync"
+    )
+    gateway.call.assert_not_called()

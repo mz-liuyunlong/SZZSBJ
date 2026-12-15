@@ -44,7 +44,7 @@ from app.integrations.walmart.request_budget import (
     budget_from_env,
 )
 from app.integrations.walmart.scan_recovery import FileScanJournal, RedisScanJournal
-from app.integrations.walmart.scf_bridge import OwnerApproval
+from app.integrations.walmart.scf_bridge import GatewayNotDispatched, OwnerApproval
 from app.integrations.walmart.unified_api import reviewed_registry
 
 logger = logging.getLogger("szzsbj.walmart.gateway")
@@ -679,6 +679,35 @@ class WalmartGateway:
                 approval_ref=approval_ref,
                 actor=actor.as_event(),
             )
+        except GatewayNotDispatched as error:
+            # Only the bridge's typed local pre-dispatch refusal carries this
+            # guarantee. An identical string from an invoked endpoint does not.
+            code = str(error)
+            outcome = "denied"
+            if ledger_open and idempotency_key is not None:
+                try:
+                    self._ledger.finish(
+                        idempotency_key, outcome="failed", status_code=None, error_code=code
+                    )
+                    outcome = "failed"
+                except Exception as ledger_error:
+                    code = _ledger_error_code(ledger_error)
+                    outcome = "unknown"
+            self._record(
+                store_code,
+                operation_key,
+                operation,
+                actor,
+                approval_ref,
+                contract_hash,
+                request_hash,
+                None,
+                outcome,
+                code,
+                started,
+                idempotency_key,
+            )
+            raise GatewayError(code) from None
         except (GatewayError, ContractError) as error:
             code = error.code if isinstance(error, GatewayError) else str(error)
             outcome = "denied" if isinstance(error, GatewayError) else "gateway_error"

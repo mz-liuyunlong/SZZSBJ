@@ -630,3 +630,23 @@ def test_pg_report_creation_serializes_different_keys_for_same_store(pg_factory)
     for thread in threads:
         thread.join(timeout=15)
     assert sorted(results) == ["WALMART_WRITE_PENDING_REVIEW", "won"]
+
+
+def test_actor_scope_open_attempt_survives_a_new_business_key(sqlite_factory):
+    ledger = DbWriteLedger(sqlite_factory)
+    fields = {**FIELDS, "operation_key": "report_request_create", "actor_uid": "walmart-sem-sync"}
+    scope = {
+        "store_code": fields["store_code"],
+        "operation_key": fields["operation_key"],
+        "actor_uid": fields["actor_uid"],
+    }
+    assert not ledger.has_open_for_actor(**scope)
+    ledger.begin("sem:report:old", **fields)
+    assert ledger.has_open_for_actor(**scope)
+    assert not ledger.has_open_for_actor(**{**scope, "actor_uid": "other-actor"})
+    ledger.finish("sem:report:old", outcome="unknown", status_code=None, error_code="TIMEOUT")
+    assert ledger.has_open_for_actor(**scope)
+    pending = ledger.pending_attempt("sem:report:old")
+    assert pending is not None
+    ledger.resolve_checked(pending, outcome="ok", evidence_ref="report-receipt")
+    assert not ledger.has_open_for_actor(**scope)
