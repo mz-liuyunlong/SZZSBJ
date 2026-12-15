@@ -301,9 +301,6 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("products_product_management", "recalculate_pricing", "重算定价", 30, "high"),
     ActionDefinition("products_product_management", "save_table_view", "保存表格视图", 40),
     ActionDefinition(
-        "products_product_management", "edit-woo-price", "修改独立站商品价格", 60, "high"
-    ),
-    ActionDefinition(
         "products_product_management",
         "update-pricing-rules",
         "维护定价规则",

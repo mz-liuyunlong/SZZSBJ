@@ -1,4 +1,4 @@
-"""Authorization regression: no production DB, credentials or remote Woo calls."""
+"""Manual price permission regression; no production DB or external Woo calls."""
 
 from collections.abc import Callable, Iterator
 from unittest.mock import MagicMock
@@ -10,9 +10,9 @@ from app.core.auth import Principal, get_optional_principal
 from app.core.config import get_settings
 from app.main import create_app
 from app.modules.iam.permission_catalog_v2 import PERMISSION_KEYS
-from app.modules.woocommerce_products import price_permissions, router
+from app.modules.woocommerce_products import router
 
-KEY = price_permissions.PRICE_EDIT_PERMISSION
+KEY = "action:products:product-management:recalculate-pricing"
 STORE = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 BODY = {"price": "31.99", "expected_price": "53.98", "currency": "USD"}
@@ -33,36 +33,27 @@ def client_for(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., TestCl
     get_settings.cache_clear()
 
 
-@pytest.fixture
-def grant(monkeypatch):
-    repo = MagicMock()
-    monkeypatch.setattr(price_permissions, "get_session_factory", lambda: MagicMock())
-    monkeypatch.setattr(price_permissions, "RbacRepository", lambda session: repo)
-    return repo.resolve_user_data_scope
-
-
 def user(*permissions: str) -> Principal:
     return Principal(user_id="26", permissions=frozenset(permissions))
 
 
-def test_price_action_is_registered():
+def test_price_reuses_existing_action():
+    assert router.PRICE_EDIT_PERMISSION == KEY
     assert KEY in PERMISSION_KEYS
 
 
 @pytest.mark.parametrize(
-    ("principal", "stores", "status"),
+    ("principal", "status"),
     [
-        (None, {STORE}, 401),
-        (user("page:products:product-management:view"), {STORE}, 403),
-        (user(KEY), set(), 403),
-        (user(KEY), {OTHER}, 403),
-        (user(KEY), {STORE}, 200),
-        (user(KEY), {"*"}, 200),
-        (user("*"), set(), 200),
+        (None, 401),
+        (user(), 403),
+        (user("page:products:product-management:view"), 403),
+        (user("action:products:product-management:update-pricing-rules"), 403),
+        (user(KEY), 200),
+        (user("*"), 200),
     ],
 )
-def test_price_gate(client_for, grant, monkeypatch, principal, stores, status):
-    grant.return_value = stores
+def test_price_gate(client_for, monkeypatch, principal, status):
     update = MagicMock(return_value={"price": "31.99", "currency": "USD", "changed": True})
     monkeypatch.setattr(router, "update_price", update)
     result = client_for(principal).put(f"/api/woocommerce/products/{STORE}/1197/price", json=BODY)
@@ -74,31 +65,24 @@ def test_price_gate(client_for, grant, monkeypatch, principal, stores, status):
         update.assert_not_called()
 
 
-def test_catalog_keeps_existing_reads_and_only_marks_authorized_rows(
-    client_for, grant, monkeypatch
+@pytest.mark.parametrize(
+    ("principal", "allowed"), [(user(), False), (user(KEY), True), (user("*"), True)]
+)
+def test_catalog_keeps_existing_reads_and_marks_price_capability(
+    client_for, monkeypatch, principal, allowed
 ):
-    grant.return_value = {STORE}
     monkeypatch.setattr(
         router,
         "read_catalog",
-        lambda **kw: {
-            "items": [{"storeId": STORE}, {"storeId": OTHER}],
-            "total": 2,
-        },
+        lambda **kw: {"items": [{"storeId": STORE}, {"storeId": OTHER}], "total": 2},
     )
-    assert client_for(user()).get("/api/woocommerce/products").json()["data"]["items"] == [
-        {"storeId": STORE, "canEditPrice": False},
-        {"storeId": OTHER, "canEditPrice": False},
+    assert client_for(principal).get("/api/woocommerce/products").json()["data"]["items"] == [
+        {"storeId": STORE, "canEditPrice": allowed},
+        {"storeId": OTHER, "canEditPrice": allowed},
     ]
-    assert client_for(user(KEY)).get("/api/woocommerce/products").json()["data"]["items"] == [
-        {"storeId": STORE, "canEditPrice": True},
-        {"storeId": OTHER, "canEditPrice": False},
-    ]
-    grant.assert_called_once_with(user_id=26, scope_type="store")
 
 
-def test_price_grant_does_not_unlock_rules_or_publish_records(client_for, grant, monkeypatch):
-    grant.return_value = {STORE}
+def test_price_grant_does_not_unlock_rules_or_publish_records(client_for, monkeypatch):
     save = MagicMock()
     monkeypatch.setattr(router, "save_rules", save)
     client = client_for(user(KEY))

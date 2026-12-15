@@ -17,7 +17,6 @@ const messages: Record<string, string> = {
   WOO_PRICE_WRITE_UNVERIFIED: "写入结果待核验，请先刷新确认实际价格后再提交",
   WOO_PRICE_CURRENCY_CHANGED: "独立站币种已变化，请先同步",
   FORBIDDEN: "没有修改价格的权限",
-  DATA_SCOPE_DENIED: "没有该独立站店铺的改价数据权限",
 };
 const format = (v: string) => Number.isFinite(Number(v)) && v !== "" ? Number(v).toFixed(2) : "—";
 

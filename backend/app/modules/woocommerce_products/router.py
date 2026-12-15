@@ -5,13 +5,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
+from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import require_permission, require_super_admin
+from app.core.permissions import has_permission, require_permission, require_super_admin
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .price_edit import PriceEditRequest, update_price
-from .price_permissions import PRICE_EDIT_PERMISSION, can_edit_store, resolve_price_store_scope
 from .service import (
     ListingLookup,
     RuleWrite,
@@ -25,6 +24,8 @@ from .service import (
 
 router = APIRouter(prefix="/api/woocommerce/products", tags=["WooCommerce products"])
 User = Annotated[Principal, Depends(require_principal)]
+# Reuse the existing pricing action; do not grant remote writes with read access alone.
+PRICE_EDIT_PERMISSION = "action:products:product-management:recalculate-pricing"
 
 
 @router.get(
@@ -67,9 +68,9 @@ def list_products(
             sort_key=sort_key,
             sort_order=sort_order,
         )
-        scope = resolve_price_store_scope(principal)
+        can_edit_price = has_permission(principal, PRICE_EDIT_PERMISSION)
         for row in data["items"]:
-            row["canEditPrice"] = can_edit_store(scope, row["storeId"])
+            row["canEditPrice"] = can_edit_price
         return success_response(request, data=data, meta=None)
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None
@@ -151,9 +152,6 @@ def put_product_price(
     payload: PriceEditRequest,
     principal: Annotated[Principal, Depends(require_permission(PRICE_EDIT_PERMISSION))],
 ):
-    # Scope must be checked before accessing credentials or attempting any remote write.
-    if not can_edit_store(resolve_price_store_scope(principal), str(store_id)):
-        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
     try:
         return success_response(
             request,
