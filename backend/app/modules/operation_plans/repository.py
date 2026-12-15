@@ -1142,12 +1142,13 @@ class OperationPlanRepository:
                 select
                     period_start_date,
                     period_end_date,
+                    p0.period_type,
                     (
                         select max(d.business_date_la)
                         from mart_daily_sales_item_day d
                         where d.source_account_ref in :account_refs
                           and d.business_date_la >= p0.period_start_date
-                          and d.business_date_la <= p0.period_end_date
+                          and d.business_date_la < p0.period_end_date
                     ) as data_end_date
                 from ops_operation_plan_periods p0
                 where p0.id = :period_id
@@ -1198,7 +1199,7 @@ class OperationPlanRepository:
                   on pi.item_id = trim(d.item_id::text)
                 where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
-                 and d.business_date_la <= b.period_end_date
+                 and d.business_date_la < b.period_end_date
                 group by trim(d.item_id::text)
             ),
             actuals as (
@@ -1236,7 +1237,7 @@ class OperationPlanRepository:
                   on pi.item_id = trim(d.item_id::text)
                 where d.source_account_ref in :account_refs
                  and d.business_date_la >= (
-                     b.period_start_date - (b.period_end_date - b.period_start_date + 1)
+                     (b.period_start_date - case when b.period_type = 'quarter' then interval '3 months' else interval '1 month' end)::date
                  )
                  and d.business_date_la < b.period_start_date
                 group by trim(d.item_id::text)
@@ -1289,7 +1290,7 @@ class OperationPlanRepository:
                                             * 0.3
                                         )
                                     )
-                                    * greatest((a.period_end_date - a.data_end_date), 0)
+                                    * greatest((a.period_end_date - a.data_end_date - 1), 0)
                                 else coalesce(a.sales_actual_amount, 0)
                             end,
                             0
@@ -1321,7 +1322,7 @@ class OperationPlanRepository:
                                             * 0.3
                                         )
                                     )
-                                    * greatest((a.period_end_date - a.data_end_date), 0)
+                                    * greatest((a.period_end_date - a.data_end_date - 1), 0)
                                 else coalesce(a.sales_actual_amount, 0)
                             end,
                             0
@@ -1409,7 +1410,7 @@ class OperationPlanRepository:
                                 * 0.3
                             )
                         )
-                        * greatest((a.period_end_date - a.data_end_date), 0)
+                        * greatest((a.period_end_date - a.data_end_date - 1), 0)
                     else coalesce(a.sales_actual_amount, 0)
                 end,
                 0
@@ -1443,7 +1444,7 @@ class OperationPlanRepository:
                                 * 0.3
                             )
                         )
-                        * greatest((a.period_end_date - a.data_end_date), 0)
+                        * greatest((a.period_end_date - a.data_end_date - 1), 0)
                     else coalesce(a.gross_profit_actual_amount, 0)
                 end,
                 0
@@ -1517,7 +1518,7 @@ class OperationPlanRepository:
                         from mart_daily_sales_item_day d
                         where d.source_account_ref in :account_refs
                           and d.business_date_la >= p0.period_start_date
-                          and d.business_date_la <= p0.period_end_date
+                          and d.business_date_la < p0.period_end_date
                     ) as data_end_date
                 from ops_operation_plan_periods p0
                 where p0.id = :period_id
@@ -1560,7 +1561,7 @@ class OperationPlanRepository:
                   on pi.item_id = trim(d.item_id::text)
                 where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
-                 and d.business_date_la <= b.period_end_date
+                 and d.business_date_la < b.period_end_date
                 group by trim(d.item_id::text)
             ),
             plan_actuals as (
@@ -1613,7 +1614,7 @@ class OperationPlanRepository:
                                         * 0.3
                                     )
                                 )
-                                * greatest((period_end_date - data_end_date), 0)
+                                * greatest((period_end_date - data_end_date - 1), 0)
                             else coalesce(sales_actual_amount, 0)
                         end,
                         0
@@ -1644,7 +1645,7 @@ class OperationPlanRepository:
                                         * 0.3
                                     )
                                 )
-                                * greatest((period_end_date - data_end_date), 0)
+                                * greatest((period_end_date - data_end_date - 1), 0)
                             else coalesce(gross_profit_actual_amount, 0)
                         end,
                         0
@@ -1665,7 +1666,7 @@ class OperationPlanRepository:
                     greatest((max(b.data_end_date) - max(b.period_start_date) + 1), 0),
                     0
                 )::int as period_elapsed_days,
-                greatest((max(b.period_end_date) - max(b.period_start_date) + 1), 1)::int
+                greatest((max(b.period_end_date) - max(b.period_start_date)), 1)::int
                     as period_total_days,
                 count(*)::int as product_count,
                 count(*) filter (where p.plan_status = 'unplanned')::int
@@ -1711,7 +1712,7 @@ class OperationPlanRepository:
                         from mart_daily_sales_item_day d
                         where d.source_account_ref in :account_refs
                           and d.business_date_la >= p0.period_start_date
-                          and d.business_date_la <= p0.period_end_date
+                          and d.business_date_la < p0.period_end_date
                     ) as data_end_date
                 from ops_operation_plan_periods p0
                 where p0.id = :period_id
@@ -1746,7 +1747,7 @@ class OperationPlanRepository:
                   on pi.item_id = trim(d.item_id::text)
                 where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
-                 and d.business_date_la <= b.period_end_date
+                 and d.business_date_la < b.period_end_date
                 group by trim(d.item_id::text)
             ),
             plan_actuals as (
@@ -1797,7 +1798,7 @@ class OperationPlanRepository:
                                         * 0.3
                                     )
                                 )
-                                * greatest((period_end_date - data_end_date), 0)
+                                * greatest((period_end_date - data_end_date - 1), 0)
                             else coalesce(sales_actual_amount, 0)
                         end,
                         0
@@ -1929,7 +1930,7 @@ class OperationPlanRepository:
                         from mart_daily_sales_item_day d
                         where d.source_account_ref in :account_refs
                           and d.business_date_la >= p0.period_start_date
-                          and d.business_date_la <= p0.period_end_date
+                          and d.business_date_la < p0.period_end_date
                     ) as data_end_date
                 from ops_operation_plan_periods p0
                 where p0.id = :period_id
@@ -1964,7 +1965,7 @@ class OperationPlanRepository:
                   on pi.item_id = trim(d.item_id::text)
                 where d.source_account_ref in :account_refs
                  and d.business_date_la >= b.period_start_date
-                 and d.business_date_la <= b.period_end_date
+                 and d.business_date_la < b.period_end_date
                 group by trim(d.item_id::text)
             ),
             plan_actuals as (
@@ -2014,7 +2015,7 @@ class OperationPlanRepository:
                                         * 0.3
                                     )
                                 )
-                                * greatest((period_end_date - data_end_date), 0)
+                                * greatest((period_end_date - data_end_date - 1), 0)
                             else coalesce(sales_actual_amount, 0)
                         end,
                         0
