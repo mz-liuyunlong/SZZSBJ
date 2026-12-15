@@ -27,8 +27,14 @@ ROUTES = {
         "/v3/fulfillment/inventory-log",
         frozenset(
             {
-                "gtin", "fromDate", "toDate", "shipmentId", "transactionType",
-                "transactionLocation", "sort_by", "sort_order",
+                "gtin",
+                "fromDate",
+                "toDate",
+                "shipmentId",
+                "transactionType",
+                "transactionLocation",
+                "sort_by",
+                "sort_order",
             }
         ),
     ),
@@ -88,16 +94,12 @@ def validate(token: str, request: dict[str, Any], store: str) -> tuple[str, dict
         except (KeyError, TypeError, ValueError):
             raise wire.Rejected("WFS_EXEC_QUERY_DENIED") from None
     for name in allowed - {"fromDate", "toDate", "fromCreatedDate", "toCreatedDate", "gtin"}:
-        if name in query and (
-            not isinstance(query[name], str) or not _ID.fullmatch(query[name])
-        ):
+        if name in query and (not isinstance(query[name], str) or not _ID.fullmatch(query[name])):
             raise wire.Rejected("WFS_EXEC_QUERY_DENIED")
     return path, query
 
 
-def execute(
-    token: str, request: dict[str, Any], store: str, opener: Any = None
-) -> dict[str, Any]:
+def execute(token: str, request: dict[str, Any], store: str, opener: Any = None) -> dict[str, Any]:
     try:
         path, query = validate(token, request, store)
     except wire.Rejected as error:

@@ -250,3 +250,19 @@ The read-only audit distinguishes wired code from live acceptance. All three
 business callers now have candidate V3 paths, but no claim of live migration or
 complete CI is made until exact-SHA tests and independent deployment acceptance.
 No production change or schema migration. Full local checkout remains unavailable.
+
+
+## Final-candidate cleanup and CI evidence
+
+At 8321a9d3 the dedicated Python 3.10 SCF/child artifact job and gateway
+PostgreSQL concurrency job passed; the backend preflight stopped at six
+Ruff formatting findings. Listing evaluation PostgreSQL and WooCommerce
+auto-publish PostgreSQL passed. Prior finance PostgreSQL at 012a447f
+passed. This cleanup addresses the exact six format findings and pins
+a reserved remote run ID to its selected route, rechecks store approval
+during collection, and accepts the existing alternate shipment ID field.
+Add synthetic tests for route change and approval revocation. No full
+backend test pass is inferred from the earlier format failure; exact-head
+CI and independent security review are still required. Production rollout,
+key/host installation, real per-store response compatibility, fixed egress
+and remote-only legacy recovery remain owner acceptance tasks.

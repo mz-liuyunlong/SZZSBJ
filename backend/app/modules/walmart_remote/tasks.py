@@ -68,6 +68,7 @@ def execute_remote_job(job_id: str) -> None:
         archive_path = os.getenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", "")
         if not archive_path or not Path(archive_path).is_absolute():
             raise ValueError("REMOTE_ARCHIVE_NOT_CONFIGURED")
+
         def check_claim() -> None:
             with get_session_factory()() as check_session:
                 row = check_session.get(WalmartRemoteJob, job_uuid)

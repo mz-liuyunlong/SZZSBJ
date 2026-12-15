@@ -311,7 +311,8 @@ def collect_v3(
             "inbound_shipment_items" in operations
             and (
                 "inbound_shipments" not in operations
-                or operations.index("inbound_shipments") > operations.index("inbound_shipment_items")
+                or operations.index("inbound_shipments")
+                > operations.index("inbound_shipment_items")
             )
         )
         or not archive_root.is_absolute()
@@ -345,10 +346,15 @@ def collect_v3(
         transport.readiness(store)
         start = day - timedelta(days=WINDOW_DAYS)
         start_ms = int(datetime.combine(start, datetime.min.time(), tzinfo=UTC).timestamp() * 1000)
-        end_ms = int(
-            datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=UTC).timestamp()
-            * 1000
-        ) - 1
+        end_ms = (
+            int(
+                datetime.combine(
+                    day + timedelta(days=1), datetime.min.time(), tzinfo=UTC
+                ).timestamp()
+                * 1000
+            )
+            - 1
+        )
         outcomes = {}
         inventory: list[dict[str, Any]] | None = None
         shipments: list[dict[str, Any]] | None = None
@@ -366,9 +372,10 @@ def collect_v3(
                     raise DispatchRejected("REMOTE_V3_SHIPMENT_DEPENDENCY_MISSING")
                 ids = set()
                 for shipment in shipments:
-                    identifier = shipment.get("shipmentId")
-                    if not isinstance(identifier, str) or not identifier:
+                    identifier = shipment.get("shipmentId") or shipment.get("shipment_id")
+                    if type(identifier) not in (str, int) or not identifier:
                         raise DispatchRejected("REMOTE_V3_SHIPMENT_ID_MISSING")
+                    identifier = str(identifier)
                     if identifier not in ids:
                         collector.collect(key, {"shipmentId": identifier}, output)
                         ids.add(identifier)
@@ -376,7 +383,9 @@ def collect_v3(
                 assert gtin_csv is not None
                 if inventory is None:
                     with gtin_csv.open(encoding="utf-8-sig", newline="") as handle:
-                        missing = any(not (row.get("gtin") or "").strip() for row in csv.DictReader(handle))
+                        missing = any(
+                            not (row.get("gtin") or "").strip() for row in csv.DictReader(handle)
+                        )
                     inventory = collector.collect("wfs_inventory", {}, None) if missing else []
                 mapping = raw / "inventory_log_items.jsonl"
                 mapping.touch(mode=0o600)

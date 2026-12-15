@@ -26,6 +26,7 @@ from app.integrations.walmart.remote_dispatch import (
     ALLOWED_KEYS,
     REMOTE_COLLECTION_STORES,
     DispatchRejected,
+    collection_store_codes,
     parse_routes,
     require_collection_route,
 )
@@ -53,6 +54,14 @@ def collect_store_read_only(
     protected = require_collection_route()
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
+    # Job execution reserves a route-specific ID before releasing its DB claim.
+    # A configuration change between claim and dispatch cannot switch the route.
+    if (
+        run_id is not None
+        and run_id.startswith("wmt-")
+        and protected != run_id.startswith("wmt-v3-")
+    ):
+        raise DispatchRejected("REMOTE_COLLECTION_ROUTE_CHANGED")
     routes = {} if protected else parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
     allowed = frozenset(
         store.strip()
@@ -117,6 +126,8 @@ def collect_store_read_only(
                     or not require_collection_route()
                 ):
                     raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
+                if store_code not in collection_store_codes():
+                    raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")
                 if guard is not None:
                     guard()
 

@@ -90,7 +90,9 @@ def build_child_gateway(
         signer=signer,
         owner_approval=approval,
         operations=operations,
-        enabled=lambda: child_route_selected(os.environ) and child_hosts(os.environ, stores) == hosts,
+        enabled=lambda: (
+            child_route_selected(os.environ) and child_hosts(os.environ, stores) == hosts
+        ),
     )
     client = WalmartClient(
         registry, allowed_stores=stores, configured_stores=stores, gateway=transport

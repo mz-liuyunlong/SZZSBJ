@@ -9,10 +9,11 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.integrations.walmart import remote_pipeline
+from app.integrations.walmart import remote_v3_collection as v3
 from app.integrations.walmart.client import WalmartResult
 from app.integrations.walmart.remote_dispatch import DispatchRejected
 from app.integrations.walmart.store_server import child_read_exec, store_exec
-from app.integrations.walmart import remote_v3_collection as v3
 
 STORE = "HK2614"
 STORE_ID = "123"
@@ -34,7 +35,11 @@ def test_all_four_operations_archive_and_convert_with_local_only_recovery(tmp_pa
         params = kwargs["params"]
         assert params["offset"] == 0
         if key == "wfs_inventory":
-            data = {"payload": {"inventory": [{"itemInformation": {"itemID": "1234", "gtin": "12345678"}}]}}
+            data = {
+                "payload": {
+                    "inventory": [{"itemInformation": {"itemID": "1234", "gtin": "12345678"}}]
+                }
+            }
         elif key == "inbound_shipments":
             data = {"payload": [{"shipmentId": "ship-1"}]}
         elif key == "inbound_shipment_items":
@@ -103,7 +108,10 @@ def test_invalid_response_never_publishes_partial_archive(tmp_path, monkeypatch)
 
 
 def test_repeated_page_and_changed_total_refuse_complete_status():
-    page = {"payload": {"inventory": [{"i": i} for i in range(100)]}, "headers": {"totalCount": 201}}
+    page = {
+        "payload": {"inventory": [{"i": i} for i in range(100)]},
+        "headers": {"totalCount": 201},
+    }
     gateway = Mock()
     gateway.call.return_value = WalmartResult(200, page)
     collector = v3.PageCollector(
@@ -144,3 +152,44 @@ def test_v3_read_allowlist_does_not_change_legacy_executor():
         reply = child_read_exec.execute("synthetic", invalid, STORE, opener=opener)
         assert reply["sent"] is False
         opener.open.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("protected", "run_id"),
+    [(False, "wmt-v3-synthetic"), (True, "wmt-synthetic")],
+)
+def test_claimed_route_cannot_change_during_dispatch(monkeypatch, tmp_path, protected, run_id):
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
+    monkeypatch.setattr(remote_pipeline, "require_collection_route", lambda: protected)
+    legacy = Mock(side_effect=AssertionError("legacy dispatch"))
+    monkeypatch.setattr(remote_pipeline, "collect_with_legacy_worker", legacy)
+    with pytest.raises(DispatchRejected, match="REMOTE_COLLECTION_ROUTE_CHANGED"):
+        remote_pipeline.collect_store_read_only(
+            store_code=STORE,
+            operations=("wfs_inventory",),
+            archive_root=tmp_path,
+            run_id=run_id,
+            store_id=STORE_ID,
+        )
+    legacy.assert_not_called()
+
+
+def test_removed_store_approval_stops_existing_collection(monkeypatch, tmp_path):
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", STORE)
+    monkeypatch.setattr(remote_pipeline, "require_collection_route", lambda: True)
+    monkeypatch.setattr(remote_pipeline, "collection_store_codes", lambda: frozenset())
+
+    def collect(**kwargs):
+        kwargs["guard"]()
+        pytest.fail("collection must not continue after approval removal")
+
+    monkeypatch.setattr(v3, "collect_v3", collect)
+    with pytest.raises(DispatchRejected, match="REMOTE_STORE_NOT_APPROVED"):
+        remote_pipeline.collect_store_read_only(
+            store_code=STORE,
+            operations=("wfs_inventory",),
+            archive_root=tmp_path,
+            run_id=RUN,
+            store_id=STORE_ID,
+        )

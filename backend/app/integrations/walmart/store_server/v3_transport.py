@@ -13,7 +13,9 @@ from app.integrations.walmart.client import WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import PreparedRequest, canonical_json
 from app.integrations.walmart.scf_bridge import OwnerApproval, ProtectedScfBridge
-from app.integrations.walmart.store_server.child_read_exec import OPERATIONS as COLLECTION_OPERATIONS
+from app.integrations.walmart.store_server.child_read_exec import (
+    OPERATIONS as COLLECTION_OPERATIONS,
+)
 from app.integrations.walmart.store_server.transport import (
     PMC_OPERATIONS,
     REPORT_OPERATIONS,

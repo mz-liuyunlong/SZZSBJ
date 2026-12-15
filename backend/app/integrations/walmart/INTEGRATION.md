@@ -905,3 +905,30 @@ their business tasks. Run the read-only cutover audit
 from the exact reviewed release and each actual service environment. It always
 reports the known unmigrated lanes until their implementations are replaced.
 No successful audit substitutes for independent cloud/SSH/IAM/egress acceptance.
+
+
+## V3 child candidate: final release checklist
+
+The PMC creation, WFS finance report and remote collection business ports
+have candidate strict-mode wiring. They are not approved for production
+merely because the build succeeds. Keep Draft until exact-head CI and
+independent review pass. In particular:
+
+- Keep the existing business store allowlists. The old PMC/WFS host map is
+  still used as a store-membership configuration in these factories; its
+  aliases are not invoked in strict mode. The independently installed
+  child V3 alias map selects the actual SSH destinations.
+- Match each existing physical store server to its restricted child account.
+  Require immutable package/hash, independent key provisioning, restricted
+  execution, durable replay storage, independent policy and fixed egress.
+- Inventory and recover any legacy remote-only archives before disabling the
+  old shell accounts. New V3 collection recovery never calls Walmart.
+- Verify every approved store and business family, including real response
+  shapes, provider pagination, report receipts and ambiguous write recovery.
+- Strict activation requires a separate owner decision; a typo, missing
+  configuration, revoked store approval or unavailable route must not
+  silently fall back.
+
+No production config, credentials, migration or networking changes are
+performed by this candidate. The offline cutover audit deliberately remains
+not-ready until live acceptance is completed.
