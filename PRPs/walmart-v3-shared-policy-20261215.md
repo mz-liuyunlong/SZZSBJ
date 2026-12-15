@@ -1,268 +1,126 @@
-# Walmart public execution decoupling — V3 shared policy
+# Walmart V3 公共执行层解耦 — #453 架构锁定整改
 
-Status: owner requested implementation on 2026-12-15; candidate, not deployed.
+状态：2026-12-15 项目负责人确认九条整改要求。本文取代此前与之冲突的
+架构及扩大范围说明。仅 #453 Draft 分支；不合并、不部署、不改生产。
 
-## Goal and boundary
+## 1. 锁定架构
 
-Use the existing SSM and verified VPC/NAT/EIP infrastructure. Day-to-day business
-logic and registered API definitions belong to the main application. Decouple
-approved GET operations from per-function code and environment changes. Central
-independent authorization must remain fail-closed and separate from business callers.
-Do not use network identity to evade platform account controls or change account scopes.
-No new provider routes, real operations, credentials, production config, database
-migration, dependencies, automatic approval or business-module migration in this slice.
+唯一最终线路：主项目服务器 → SCF → 现有 VPC → 现有 NAT → 现有 EIP →
+Walmart API。保留 VPC/NAT/EIP/SSM，不擅自改变网络、凭证及店铺权限。
+主项目管理业务/API契约、调用、审计、持久幂等及恢复；SCF 独立验签、
+集中策略准入、读取既有 SSM 并在 SCF 内取用 Token 和请求 Walmart。
+禁止借网络身份规避平台权限。禁止新增子服务器 V3、SSH 转发、子服
+加密凭证、第二套公共执行层、自动旧路回退或未经批准的业务改造。
 
-## Phase 1 implementation
+## 2. 本 PR 保留与整改
 
-Keep V3 and existing transport. Add opt-in shared contract policy to protected-contracts.
-Use existing independent Redis control state, scoped to store and complete contract
-shape; no new credentials/keys/tables. Admission check is atomic with existing safety
-gate. New GET contracts can be approved without SCF code/env changes; existing non-GET
-pins and exact-event approval remain. Legacy modes remain unchanged by default.
-Existing cloud owner control and runtime ACL must be separately verified; caller
-signing identity must have no policy write, no SSM read and no configuration modification.
-Phase 1's raw policy fields are superseded by the versioned release in phase 2.
-No authority is granted by this candidate.
+- 复用现有 V3 typed contracts、独立 Redis 控制及共享 replay、签名、
+  限流、审计、kill switch、持久 write ledger/outbox、分页恢复。
+  共享策略按店铺和完整契约摘要授权，不允许调用方自授。
+- 独立 owner 工具：版本化发布、原子 CAS batch、delta、撤销、独立
+  审阅摘要及发布回执。受支持 API 只改主项目 registry 与集中策略，
+  不需逐店更新 SCF 代码或逐接口环境变量。
+- 保留 method/path/risk/media 边界。新非 GET 按保守写入处理；
+  已审核的 read-semantic POST 保留固定 route/risk；非 GET 独立精确
+  审批。未知/异步写入须权威回查，不以 HTTP ack 宣告成功。
+  新风险、媒体或安全协议仍需另行审核。
+- shared V3 唯一允许现有 SCF direct-vpc-protected 传输。代理、旧
+  read-only 模式及其他线路拒绝；不改真实网络配置。保留 270s SCF、
+  12s SSM、token/provider/ZIP 有界超时。旧 broker 120s 只适用于
+  尚未迁移的现有业务。
+- 保留 SEM 十分钟专属租约、心跳、事务 fence、审批未发送类型、
+  跨 key 待回查保护、WFS 持久 SUBMIT_UNKNOWN/匹配回执防重复保护。
+  既有 SEM/recon/scoped read V3 候选适配器保留，不能视为生产已迁移。
+- 精确撤销新增 child grant/worker/transport、独立 child gateway、
+  remote V3 重写及相关制品、CI、测试。恢复 PMC/WFS/remote 原有
+  执行入口，仅保留未来 strict 关闭门禁及独立安全修复。无 reset、
+  force push 或回退 main，不新增迁移。
 
-## Phase 2 — implementation candidate
+## 3. 34 个原提交范围审计
 
-The owner-only publication command builds a complete explicit store policy from a
-trusted, reviewed project checkout and replaces it atomically by previous digest
-and monotonic revision. It does not grant provider scopes. The runtime checks the
-versioned policy, not raw per-operation environment variables, and binds non-GET
-exact approval to that policy version. Owner-side tooling is excluded from the SCF
-artifact. No automatic self-approval.
+检查 76c685bb 相对 main ed0b1be4 的文件变化、各提交变更文件、
+54d77fc4 前后差异及关键混合代码。以下为范围审计决定，
+不替代独立安全终审。
 
-New non-GET contracts absent from the package can use an independently approved
-write channel without new SCF packages only as conservative writes with a strict
-JSON contract, independent exact-event grant and durable ledger. Packaged
-contracts and read-semantic POST pins remain; alias attempts are denied. The
-direct read-only egress is unchanged. Dynamic write responses are acknowledgement
-only and remain pending authoritative read-back. Additional media, changed pinned
-contracts, new read-semantic exceptions and actual new write routes require a
-separate review; they are not enabled by this PR.
+| SHA | 决定 | 依据 |
+| --- | --- | --- |
+| f0afab63 | 保留 | shared 策略与独立 Redis 准入 |
+| 33bdee3e | 保留 | 版本化发布、非 GET 审批、SEM 防重复 |
+| 04011f96 | 保留 | 独立审批与发布校验 |
+| c56f98d6 | 保留 | 格式修正 |
+| 917358ea | 保留并锁定出口 | batch、兼容修订、SCF 既有 VPC |
+| 0527dd36 | 保留 | 公共 gateway/persistence、禁止回退 |
+| a3858d54 | 保留 | delta、CAS、发布回执 |
+| 391fc893 | 保留 | CI 格式 |
+| 74c12eb1 | 保留 | main 合并 |
+| 17104668 | 保留候选 | recon 公共适配，后续实际验收 |
+| 48495e65 | 保留候选 | scoped read 适配、响应容量 |
+| 68c661f7 | 保留 | 临时显式 coexist，避免提前停旧业务 |
+| f4c65765 | 保留 | main 合并 |
+| 2a9cfdea | 保留 | SCF 超时、未核实写入 |
+| f069f4aa | 保留 | 旧缓存、旧别名拒绝 |
+| 210f18f4 | 保留 | typed read POST 精确授权 |
+| de85fbaa | 保留 | SEM/report 契约字段 |
+| cf5c3be7 | 保留 | 持久写入/恢复围栏 |
+| 437e7184 | 保留候选 | SEM 公共适配及报表回执 |
+| e514334f | 保留 | 格式修正 |
+| 41af7680 | 保留 | token/provider/ZIP 超时 |
+| 039d07af | 保留 | 超时回归 |
+| 23ff8fd1 | 保留 | SEM 心跳 |
+| 67d5a9e2 | 保留 | main 合并 |
+| 2c6fc4da | 保留 | SEM 续租及事务 fence |
+| 8633e57b | 保留有效部分 | 目标限制/旧 broker 超时/WFS 未知提交 |
+| dddfd089 | 保留关闭门禁 | 仅未来 strict 阻断旧入口 |
+| 78ac9a91 | 保留关闭门禁 | strict 下不派发旧任务，保留历史恢复 |
+| 54d77fc4 | 保留 | 证实未发送的审批拒绝、SEM 待回查 |
+| 46d9eaca | 撤销偏离 | 删除 child grant，保留 persistence 格式修正 |
+| 785009f8 | 撤销偏离 | 删除 child 包/入口/别名，保留旧拒绝码测试 |
+| 012a447f | 撤销偏离 | 恢复 PMC/WFS 适配，保留前序防重复 |
+| 8321a9d3 | 撤销偏离 | 删除 remote V3 重写、恢复旧调度保护 |
+| 76c685bb | 撤销 child 部分 | 移除 child 专属路由/测试，保留有效公共修复 |
 
-Confirm actual stable versions/config, least-privilege owner/runtime ACLs, and
-fixed-egress proof before activation. Only after separate owner acceptance may an
-isolated test function be upgraded. Business owners migrate their modules
-individually after public layer acceptance.
+## 4. 旧业务迁移清单（不在本 PR 扩展实现）
 
-## Verification and release
+| 业务 | 现状 / 旧入口 | 后续迁移验收 |
+| --- | --- | --- |
+| PMC WFS 建货件 | pmc_wfs gateway / walmart_gateway / store-server | 创建、回查、箱唛、箱子占用/未知结果 |
+| 财务 WFS 费用 | wfs_fees report_sync store_route / steps | 列表、创建、状态、ZIP、评价加速器 |
+| 远程采集 | walmart remote_pipeline / remote_dispatch / walmart_remote | 库存、货件、商品、库存流水；分页/GTIN/JSONL/CSV/恢复 |
+| SEM | sem_ads sync / integration_sync handler | V3 候选已存在；旧 generic 过渡路径，独立验收 |
+| Recon 财务回款 | walmart_bills recon_payout_sync | V3 候选已存在；旧 generic 路径，独立验收 |
+| Scoped inventory/通用读 | walmart_scf service/unified/paging/tasks | V3 候选已存在；旧 stable read 路径，独立验收 |
+| 其他旧入口 | generic/read/write factories、旧 SCF 版本/Token broker、手工脚本 | 完整生产调用者、任务、脚本、IAM 清点，未验收即阻断 |
 
-Local candidate tests: gate argument validation, missing/revoked policy, new GET without
-SCF change, parameter and registry-version stability, contract/store scope separation,
-replay, legacy/conflict denial, exact existing non-GET approval. Isolated CI Redis test
-covers control ACL and real atomic authorization. Run the full applicable project
-preflight and the existing CI on exact final SHA. No production verification by this
-patch. Do not merge or activate based only on source or local unit tests.
+以上为审阅代码的已知入口，不代表已完成生产所有调用者清点。
+后续逐业务单独批准，统一复用 SCF 公共 gateway，保留历史账本和产物恢复。
 
-## Final code candidate
+## 5. 过渡与最终关闭
 
-Add owner-reviewed atomic batch release, compatible existing non-GET revision
-support (same method/path/risk and supported media), and opt-in protected VPC
-egress. The existing direct-read-only route remains unchanged; the new mode is
-not a network verification or a provider permission grant. Read-semantic POSTs
-retain reviewed route/risk with a strict object schema. All non-GET still require
-independent exact-event approval. New dynamic/revised write acknowledgements
-remain pending authoritative read-back. No automatic self-approval, no actual
-write/route activation, and no changes to live infrastructure. Validate denial,
-revocation, stale batch CAS, no partial publication, compatible revisions,
-cross-store isolation, and fake HTTP transport for all supported methods before
-release. Complete CI and independent owner review remain mandatory.
+legacy 仅保留未迁移现有业务；protected-shared-coexist 为临时显式过渡，
+公共新调用只选择 protected-shared SCF alias，不因异常切换旧路。
+已存在的候选适配器需独立验收，不用全局 strict 强迫其他业务停跑。
+全部旧业务迁移验收后经负责人批准启用 protected-shared 最终模式，
+关闭旧版本、别名、权限、Token broker、旧任务入口；不自动回退。
+应用层拒绝不替代云端真实权限验收。
 
-## Release integration and public entrypoint
+## 6. 验收标准
 
-Complete the public-layer candidate with an offline delta from the last
-successfully published store baseline, independently reviewed exact plan digest,
-atomic publication of changed stores only, no-change short circuit, and
-receipt-bound next baseline. Explicit store selections control new/revoked keys.
-Unrelated project changes do not rotate authorization. The owner-side release
-gate is deliberately separate from project CI; never grant publisher credentials
-to business code.
+1. 精确 HEAD 对齐 main，无本 PR 新增 child 执行文件/制品/别名/密钥；
+   保留现有 VPC/NAT/EIP/SSM、旧历史恢复，不动生产。
+2. shared 非 direct-vpc-protected、冲突 proxy、缺独立批准时拒绝；
+   strict 旧协议、旧 SCF alias/Token broker、缓存旧 client/worker 及
+   legacy 新任务均拒绝，过渡不自动 fallback。
+3. 新受支持 GET、非 GET/兼容修订，无需逐 SCF 更新；撤销、陈旧 CAS、
+   跨店、签名重放、精确审批、独立 ACL、预算/审计回归。
+4. Python 3.10 SCF 制品、固定 HTTPS、JSON/PDF/ZIP 限额、超时隔离、
+   持久 ledger、SEM 续租、WFS 未知提交回归。
+5. 重新运行完整 CI，必须 exact-HEAD 全绿并独立安全复审。
+   76c685bb 旧偏离版本的 CI 全绿不作本次验收。完整本地 checkout
+   不可用，未运行本地 preflight，不能虚报；以真实 CI 验证为依据。
+6. 更新 PR、PRP、任务登记及集成规范。保持 Draft 至完整审核。
+7. 后续上线验收逐店实际 alias/hash、现有 VPC/NAT/EIP、SSM、
+   CAM/Redis 隔离、跨实例 replay、真实 API 兼容与权限。所有旧业务
+   迁移完成后才关闭旧通道。
 
-Reuse the persistent public gateway and an opt-in protected alias. Require the
-existing independent approval, durable audit/ledger/outbox, budget and scan
-journal. Reject legacy factory/generic entrypoint selection in that mode.
-Existing business migrations and cloud activation are not part of this code
-release. Full CI, independent review and real cloud acceptance are still required.
-
-## Owner-required production activation (scope clarified)
-
-Activate the public framework in explicit protected-shared-coexist mode.
-It selects the same signed V3 protected alias and foundation as strict
-cutover without forcing existing business migrations. Strict full cutover
-remains a separately accepted migration. No legacy fallback or expanded
-legacy permissions. New callers use the public gateway. No live environment
-changed; actual cloud acceptance is still required.
-
-## SEM lease closure candidate
-
-Bind the protected SEM adapter to the task-center heartbeat. Renew before and
-after every dispatch and before polling waits. Use a SEM-only ten-minute lease
-and reject expired or missing lease rows; other task families retain their
-existing durations. Fence each business/work-item commit under the same row lock
-without committing through the independent heartbeat session. Preserve report
-submission's no-retry and pending-ledger behavior on ambiguous dispatch or lease
-loss. Add synthetic dispatch, lease renewal and PostgreSQL rollback regression
-cases. Full CI and owner-run cloud acceptance remain required; no production
-configuration or migration is introduced by this slice.
-
-
-## Strict cutover and remaining release blockers
-
-Owner requires the final production target to be strict protected-shared, not
-coexistence or automatic fallback. Earlier coexistence discussion is historical.
-The Walmart TC3 client now rejects unrecognized legacy SCF targets in strict
-mode; token broker calls have separate bounded timeouts and store binding.
-The WFS fee step timeout candidate includes the full SSH/token/SSH sequence,
-and a durable unknown-submit marker blocks resubmission after an ambiguous POST.
-Retain the previously approved physical store-server route. Do not infer that
-its current unsigned worker protocol or the older remote collection worker is
-equivalent to the independent V3 cloud security gate. Their migration, operation
-inventory, and live cloud acceptance remain explicit release blockers.
-
-
-## Strict legacy entrypoint closure (interim fail-closed candidate)
-
-The raw V1 token broker and unsigned store-server/remote execution paths are
-explicitly refused if strict mode is selected, before new token/SSH dispatch.
-The existing installation/rollback modes preserve approved physical routes.
-This is defensive rejection, **not** a replacement V3 child executor or
-permission to stop existing production services. An offline cutover audit
-records remaining PMC, WFS fee and remote collection migration blockers.
-No production config, migrations, credentials or network topology changed.
-
-
-## Scheduling fence and delivery evidence
-
-The strict guard also runs before remote collection job creation, scheduled
-queueing and worker claims. Existing queued jobs remain intact; artifact
-recovery is not a new provider request. WFS fee task-center planning reports
-the migration blocker before creating or dispatching report steps.
-The previous finance CI on 8633e57b reported 1188 passed, 12 skipped and the
-separate SEM PostgreSQL suite 56 passed, zero skipped. The 13th batch
-format check passed but lint found a long docstring line and import ordering.
-This slice fixes those exact findings. Final exact-SHA CI remains required.
-
-### Physical-route migration boundary
-
-The original PRP excludes new credentials and infrastructure changes, and
-the approved physical route is main server -> SCF token broker -> SSH ->
-store-specific child executor. A raw token issued to the main server is
-not an independently authorized V3 operation. Moving to an SCF direct
-route, treating an unsigned SSH payload as V3, or merely whitelisting the
-old broker would not meet the strict cutover requirement. A reviewed child
-executor design must bind the store, operation, request digest and expiry
-to independent admission, prevent replay before provider execution, and
-preserve the durable outcome/reconciliation contract. Independent control
-of token delivery, worker identity and access to the existing control
-state must be verified against the actual deployment. Until then all three
-unmigrated lanes remain explicit blockers, not completed migrations.
-
-
-## Approval refusal and SEM unresolved-submission fence
-
-An independently rejected exact-event approval that fails locally before the
-invoker runs now raises a typed pre-dispatch refusal. Only that proven boundary
-closes the attempted ledger entry as retryable failed. Identical remote error
-strings and any uncertain invocation still leave the ledger open. SEM report
-submissions check unresolved ledger attempts by store, operation and system actor
-before generating a new request. Changing the time-derived business key cannot
-bypass an unresolved previous attempt. No migration or production ledger mutation.
-
-
-## Store-server V3 grant execution candidate (offline)
-
-Reuse the reviewed V3 verifier, shared independent CloudSafetyGate and pinned
-store-worker operation checks. The broker admits the exact signed event before
-obtaining a token and returns an authenticated encrypted grant; the main relay
-does not hold its decryption key. A separately trusted child checks event digest,
-store, expiry, and durable single-use claim before calling the existing provider
-transport. The same V3 result envelope is validated by ProtectedScfBridge.
-The candidate uses the existing cryptography dependency (Fernet), with a distinct
-owner-controlled key per store, shared only by its broker and trusted child.
-No real key is generated or configured by this patch. Grant lifetime is at most
-30 seconds; already-issued grants may be consumed within that lifetime.
-No live broker/SSH entrypoint, key delivery, IAM/ACL, or business wiring is
-authorized by this offline component. These remain separate release blockers;
-remote inventory collection needs its own reviewed execution integration.
-The previous persistence formatting error is corrected in this commit.
-
-
-## Child V3 runtime and release artifacts (candidate, not activated)
-
-Add a separate protected-child broker alias, an independent SCF grant handler,
-the fixed-path child worker entrypoint and a main-server SSH transport adapter.
-The grant handler is disabled by default and does not expose the raw-token
-operation. The child accepts bounded stdin, validates its private owner-controlled
-config and durable replay directory, and returns the existing V3 response envelope.
-Health checks inspect configuration only, not successful live admission or egress.
-Build separate Python 3.10 child-grant and child-worker ZIPs in CI with isolated
-smoke checks; neither contains actual secrets. Existing production routes are
-unchanged. The new adapter is not yet selected by PMC/WFS/remote jobs.
-
-Owner acceptance must establish a trusted forced-command SSH account with no
-arbitrary shell, sudo, forwarding, access to child secrets, or modification of
-the child package/replay state. The child key and replay paths are fixed; the
-owner must independently provision a different grant key for each store, protect
-their parent directories and verify deployment identity, cloud policy/replay ACLs,
-and actual fixed egress. Raw-token SCF versions and old privileged SSH access
-must be disabled as part of cutover; main-server client restrictions alone cannot
-establish that security boundary. The artifact smoke checks are not production
-acceptance. No live credentials, production configuration, migration or networking
-changes are part of this commit.
-
-
-## PMC and WFS business route selection
-
-The strict public mode now has an explicit child deployment acceptance switch
-(`SZZSBJ_WALMART_CHILD_V3_ENABLED=1`, protocol 3) and a separate owner-pinned
-`SZZSBJ_WALMART_CHILD_V3_HOSTS` forced-command alias map. The aliases must be
-installed on the already approved physical store servers, not alternative
-egress hosts. PMC and WFS route factories choose the sealed-grant transport
-only under this selection; otherwise strict mode refuses, never downgrades.
-The shared persistent audit, idempotency ledger, rate budget and scan journal
-are mandatory. PMC treats uncertain protected write outcomes conservatively.
-WFS report creation uses a job/attempt-specific durable key, requires exact
-approval and persists the receipt before status read-back closes that attempt.
-Review POST calls also have exact approval and independent audit keys.
-No existing environment, database schema, secrets or service is modified.
-Remote collection artifact compatibility remains a separate unfinished lane.
-
-
-## Remote collection V3 business wiring and delivery boundary
-
-Strict mode selects the per-store child aliases for the existing four collection
-GETs and does not require or invoke legacy shell routes. A V3-only reader
-preserves the legacy executor source/hash unchanged. The main worker retains
-the approved 90-day window, inventory/shipments/items/GTIN dependencies and
-legacy-compatible page JSONL, manifest v2, checksums and CSV conversion.
-Each page is independently admitted; bounds, duplicate pages, inconsistent
-totals and unknown response shapes fail the run, never publish partial data.
-Missing GTINs can use the current inventory lookup; unresolved/invalid entries
-are explicitly recorded in the existing item mapping artifact. A V3 run ID is
-consumed before collection, with a 40-minute bound below the existing 45-minute
-job recovery cutoff. Recovery validates existing local archives and never
-restarts collection or invokes legacy SSH in strict mode. Existing legacy
-archives can still be verified locally; old remote-only recovery requires an
-owner-approved separate recovery lane before retiring privileged SSH.
-The read-only audit distinguishes wired code from live acceptance. All three
-business callers now have candidate V3 paths, but no claim of live migration or
-complete CI is made until exact-SHA tests and independent deployment acceptance.
-No production change or schema migration. Full local checkout remains unavailable.
-
-
-## Final-candidate cleanup and CI evidence
-
-At 8321a9d3 the dedicated Python 3.10 SCF/child artifact job and gateway
-PostgreSQL concurrency job passed; the backend preflight stopped at six
-Ruff formatting findings. Listing evaluation PostgreSQL and WooCommerce
-auto-publish PostgreSQL passed. Prior finance PostgreSQL at 012a447f
-passed. This cleanup addresses the exact six format findings and pins
-a reserved remote run ID to its selected route, rechecks store approval
-during collection, and accepts the existing alternate shipment ID field.
-Add synthetic tests for route change and approval revocation. No full
-backend test pass is inferred from the earlier format failure; exact-head
-CI and independent security review are still required. Production rollout,
-key/host installation, real per-store response compatibility, fixed egress
-and remote-only legacy recovery remain owner acceptance tasks.
+任何超范围的新业务、网络、凭证或架构变更必须先更新 PRP，说明影响
+和验收标准，经负责人批准，否则停止。

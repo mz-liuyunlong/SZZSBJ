@@ -1,5 +1,13 @@
 # SZZSBJ Walmart SCF 只读调用接入（密钥隔离）
 
+> **Owner architecture lock (2026-12-15, #453):** the only target is main
+> application server → SCF → existing VPC → NAT → EIP → Walmart API.
+> Earlier proxy/token-broker/store-server sections describe legacy only.
+> No new child V3 worker, SSH forwarding, child grants/keys or parallel
+> execution foundation. Existing legacy callers remain until separately
+> accepted SCF migration; final strict cutover rejects them without fallback.
+
+
 ## Current protected-contract integration standard (PR #404, candidate)
 
 This section supersedes conflicting historical instructions below. It is a development
@@ -778,15 +786,13 @@ revisions and publication. It does not activate any cloud resource.
   Unknown non-GET operations are writes. Route aliases, changed risk/identity and
   unsupported media remain denied. Each revised scope and exact non-GET event
   must be independently reviewed; the owner tool validates its trusted registry.
-- Optional protected direct VPC egress is a new, explicit owner-approved route
-  candidate. It is separate from the existing direct-public-readonly mode, which
-  remains read-only. The new route is only available for signed V3 with shared
-  protected policy, an independently approved network configuration and explicit
-  owner approval. It binds one store, fixed Walmart HTTPS origin, no redirects or
-  env proxies, and never falls back. Existing live/risk ceilings still apply.
-  Actual fixed EIP, no fallback, CAM/SSM/Redis boundaries and write permission must
-  be verified independently before enabling this route. Do not treat an
-  environment flag or a health response as that proof.
+- Shared V3 policy has one allowed transport: existing SCF VPC/NAT/EIP
+  egress (`direct-vpc-protected`). Signed V3, protected-contracts, shared policy
+  and independent owner approval are required. Proxy and alternate egress
+  settings are denied. Bind one store and the fixed Walmart HTTPS origin; no
+  redirects, env proxies or fallback. The old direct-public-readonly/private
+  proxy modes are legacy only. Verify actual fixed EIP, CAM/SSM/Redis boundaries
+  and provider permissions independently; flags or health do not prove egress.
 
 Business changes within the approved protocol and route require only a project
 release and the independently controlled policy publication workflow. Platform
@@ -831,104 +837,56 @@ be migrated to activate the new gateway in the coexistence mode below. Old
 alias isolation, actual CAM/SSM/Redis ACLs and fixed-EIP verification remain
 mandatory before production activation.
 
-## Required activation without forced business migration (owner scope clarification)
+## Locked SCF rollout and legacy retirement
 
-The new public execution framework must be usable permanently after acceptance.
-It is not necessary to implement every Walmart API in advance or migrate
-existing SEM, PMC, WFS fee-report or remote collection routes in this PR.
+The main project owns reviewed API contracts, business logic, actor/store
+permissions, persistent audit, ledger and recovery. SCF independently verifies
+the signed request and centrally published store contract policy, reads the
+existing store-scoped SSM credentials, and obtains/uses the bearer inside SCF.
+Neither credentials nor bearer are returned to the business caller.
 
-- `legacy`: unchanged prior composition during installation/rollback.
-- `protected-shared-coexist`: the public production gateway always selects
-  the protected-shared SCF alias, signed V3, shared policy and the same
-  independent approval/budget/scan/audit prerequisites as strict mode.
-  Existing finance, legacy inventory facade, SEM and dedicated store-server
-  routes remain unchanged. This is the initial activation mode, not a claim
-  that every legacy lane has been retired or isolated.
-- `protected-shared`: strict future cutover; legacy factories reject and the
-  migrated finance and inventory adapters select the protected gateway.
-  Enable only after separate caller and route acceptance. Store-server
-  routes have independent switches; do not silently reroute them.
+The protected-shared alias uses the existing SCF executor bundle. Shared policy
+requires `SZZSBJ_WALMART_EGRESS_MODE=direct-vpc-protected`,
+`SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE=shared`, protected-contracts mode,
+V3 and `SZZSBJ_WALMART_DIRECT_PROTECTED_APPROVED=1`; no private proxy setting.
+These are candidate acceptance requirements, not production edit instructions.
+No changes to existing VPC, NAT, EIP, SSM, keys or network topology.
 
-After cloud acceptance set `SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=protected-shared-coexist`
-and `SZZSBJ_WALMART_SCF_PROTOCOL=3` once in persistent main-host configuration.
-New business integrations use build_production_gateway, reviewed contracts
-and independently published policy, never the legacy generic client. Failure
-of a protected request does not trigger legacy fallback. The existing legacy
-lane remains a residual security surface; verify actual IAM, signer isolation
-and fixed EIP. Retire old permissions separately after accepted migration.
+- `legacy`: preserve existing callers before their migration acceptance.
+- `protected-shared-coexist`: explicit temporary transition; the public gateway
+  selects only the protected-shared SCF alias, never legacy on failure. Existing
+  separately configured callers are unchanged; no new legacy permissions.
+- `protected-shared`: sole final production mode after all legacy callers'
+  migrations and live acceptance. Old factories, generic client, old SCF
+  targets/aliases, raw token broker, unsigned store-server and remote dispatch
+  reject before network/new work. No automatic fallback.
 
-Verify each enabled store's policy, alias, replay, ACLs, fixed egress and
-main-host foundation. Non-GET exact-event approvals remain independent; no
-new writes or owner grants are enabled by this PR. Code merge is not activation.
+Existing SEM, reconciliation and scoped read adapters have strict-mode
+public-gateway candidate code; they require separate business acceptance.
+PMC creation/read-back/labels, finance WFS reports/review and remote collection
+of inventory/shipments/items/inventory-log are still legacy. Migrate separately
+through this same SCF gateway, retaining job state, idempotency, authoritative
+read-back, complete data and artifact recovery. Inventory all actual production
+callers, scripts, tasks, aliases and identities before final cutover. Never
+build a replacement child server route.
 
+Protected TC3 executor read timeout 270s; SSM 12s; the legacy broker's separate
+120s applies only to existing unmigrated clients. Preserve existing WFS step
+timeouts and durable SUBMIT_UNKNOWN/matching receipt fence. SEM's dedicated
+lease and commit fence remain. Provider token/API/ZIP timeouts are bounded.
+An unknown result is not proof of failure and cannot authorize another write.
 
-## Strict production cutover review (owner requirement, supersedes coexistence as a target)
+Acceptance: exact-HEAD full CI, independent Redis policy/ACL/replay tests,
+Python 3.10 SCF artifact and protocol, fixed HTTPS origin, JSON/PDF/ZIP bounds,
+timeout isolation, persistent ledger and SEM/WFS regressions. Verify actual
+per-store SCF alias/hash, existing VPC/NAT/EIP, SSM, provider scope, independent
+CAM/Redis roles and replay before activation. A health response is not proof.
+Supported API changes require project registry and independently reviewed policy
+publication only; new transport/security/media capabilities need owner approval.
 
-Production acceptance targets `protected-shared` only, with no fallback to legacy
-SCF executor aliases or generic proxies. Legacy mode is a manual emergency rollback
-artifact, not an approved parallel production route. Do not enable strict mode until
-every live business route has an accepted migration and verified security boundary.
-The PMC and WFS fee store-server routes have a separate owner-approved physical
-route; do not silently switch their egress or claim they already implement V3.
-
-The Walmart-specific Tencent client rejects unrecognized SCF function targets and
-cross-store token broker events in strict mode. Token broker read timeout is 120s,
-separate from the protected executor's 270s and SSM's 12s. Verify actual cold-start,
-function execution bounds and egress independently before release. WFS fee task
-soft limits are submit 540s, poll 300s, download 420s and review 600s; each hard
-limit adds 30s. Review remains a bounded multi-page task, not a guarantee that
-every provider page can finish within that budget.
-
-WFS fee report creation persists SUBMIT_UNKNOWN before sending the request. Only
-a trustworthy matching report receipt, or a definitive pre-dispatch refusal,
-can remove uncertainty. If a read-back list does not contain a matching receipt,
-the job remains pending; the hour-based rate window alone must not authorize a
-new submission. Review pending jobs with the owner and the provider's official
-request history; never clear the marker just because the list is empty.
-
-
-### Strict activation blockers (do not activate this candidate)
-
-The legacy token broker and the unsigned PMC/WFS/remote workers are not V3
-execution endpoints. The strict client refuses raw bearer-token issuance and
-the old execution entrypoints refuse new work before token/SSH. PMC exposes a
-disabled reason; WFS report steps pause without dispatch. Current installation
-and manually approved rollback modes retain the original store-server routes;
-no route is switched automatically. Existing recovery of already-produced
-artifacts is not a new Walmart request and must not be deleted.
-
-The next code candidate must integrate independent V3 contract/approval/replay
-admission into the approved per-store execution route, without switching egress.
-Do not enable strict mode merely to stop the legacy workers: this would stop
-their business tasks. Run the read-only cutover audit
-(`cd backend && uv run --no-sync python -m scripts.audit_walmart_strict_cutover`)
-from the exact reviewed release and each actual service environment. It always
-reports the known unmigrated lanes until their implementations are replaced.
-No successful audit substitutes for independent cloud/SSH/IAM/egress acceptance.
-
-
-## V3 child candidate: final release checklist
-
-The PMC creation, WFS finance report and remote collection business ports
-have candidate strict-mode wiring. They are not approved for production
-merely because the build succeeds. Keep Draft until exact-head CI and
-independent review pass. In particular:
-
-- Keep the existing business store allowlists. The old PMC/WFS host map is
-  still used as a store-membership configuration in these factories; its
-  aliases are not invoked in strict mode. The independently installed
-  child V3 alias map selects the actual SSH destinations.
-- Match each existing physical store server to its restricted child account.
-  Require immutable package/hash, independent key provisioning, restricted
-  execution, durable replay storage, independent policy and fixed egress.
-- Inventory and recover any legacy remote-only archives before disabling the
-  old shell accounts. New V3 collection recovery never calls Walmart.
-- Verify every approved store and business family, including real response
-  shapes, provider pagination, report receipts and ambiguous write recovery.
-- Strict activation requires a separate owner decision; a typo, missing
-  configuration, revoked store approval or unavailable route must not
-  silently fall back.
-
-No production config, credentials, migration or networking changes are
-performed by this candidate. The offline cutover audit deliberately remains
-not-ready until live acceptance is completed.
+Run the read-only cutover audit:
+`cd backend && uv run --no-sync python -m scripts.audit_walmart_strict_cutover`.
+It reports known unmigrated lanes and not-ready. Do not enable strict mode or
+retire old callable versions/credentials before complete migration inventory
+and owner acceptance. Preserve historical recovery. No automatic fallback.
+Any change to the locked architecture requires explicit owner approval.

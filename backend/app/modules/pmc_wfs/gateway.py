@@ -63,11 +63,10 @@ def store_server_route() -> bool:
 
 
 def _strict_route_blocked() -> bool:
-    from app.integrations.walmart.gateway import GatewayError
-    from app.modules.walmart_scf.child_gateway import child_route_selected
+    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
 
     try:
-        child_route_selected(os.environ)
+        require_legacy_execution(os.environ)
     except GatewayError:
         return True
     return False
@@ -79,7 +78,7 @@ def channel_can_write() -> bool:
 
 
 @lru_cache(maxsize=4)
-def _store_server_gateway(mode: str, hosts_raw: str, protected: bool = False):
+def _store_server_gateway(mode: str, hosts_raw: str):
     """Store-server route: the same WalmartGateway (authorisation, write ledger, audit) over
     ``StoreServerTransport`` instead of the cloud executor."""
     from app.db.session import get_session_factory
@@ -108,20 +107,6 @@ def _store_server_gateway(mode: str, hosts_raw: str, protected: bool = False):
     hosts = parse_hosts(hosts_raw)
     if not hosts:
         raise GatewayError("WFS_STORE_HOSTS_INVALID")
-    from app.modules.walmart_scf.child_gateway import build_child_gateway, child_route_selected
-
-    if child_route_selected(os.environ) != protected:
-        raise GatewayError("WFS_STORE_SERVER_V3_REQUIRED")
-    if protected:
-        walmart, transport = build_child_gateway(stores=frozenset(hosts), operations=OPERATIONS)
-        return WalmartCreationGateway(
-            walmart,
-            mode=mode,
-            store_map=reviewed_store_id_map(),
-            stores=frozenset(hosts),
-            readiness=transport.readiness,
-            protected=True,
-        )
     role = os.getenv(ENV_CVM_ROLE, "").strip()
     arn = os.getenv(ENV_TARGET_ROLE_ARN, "").strip()
     if not role or not arn:
@@ -168,11 +153,7 @@ def get_creation_gateway() -> CreationGateway:
         # 确认创建 503，不占箱子；不换别的线路（#424 终审）
         return DisabledGateway(ROUTE_OFF_REASON, code=ROUTE_OFF_CODE)
     try:
-        from app.modules.walmart_scf.child_gateway import child_route_selected
-
-        return _store_server_gateway(
-            mode, os.getenv(HOSTS_ENV, ""), child_route_selected(os.environ)
-        )
+        return _store_server_gateway(mode, os.getenv(HOSTS_ENV, ""))
     except Exception as error:  # configuration problems surface as a reason, never a write
         code = getattr(error, "code", None) or type(error).__name__
         logger.warning("WFS creation gateway unavailable: %s", code)

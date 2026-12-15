@@ -791,25 +791,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Build and smoke test dedicated V3 child grant and worker artifacts
-        run: |
-          for kind in child-grant child-worker; do
-            stage="$RUNNER_TEMP/walmart-$kind-stage"
-            python -m pip install --disable-pip-version-check --only-binary=:all: --platform manylinux2014_x86_64 --implementation cp --python-version 310 --target "$stage" -r backend/scf-direct-readonly-requirements.txt
-            python backend/scripts/check_walmart_scf_glibc.py --stage "$stage" --max-glibc 2.17
-            python backend/scripts/build_walmart_scf_direct_bundle.py --kind "$kind" --stage "$stage" --output "backend/dist/walmart-$kind-py310.zip"
-          done
-          python backend/scripts/test_walmart_child_v3_bundle.py backend/dist/walmart-child-grant-py310.zip backend/dist/walmart-child-worker-py310.zip
-      - name: Upload tested dedicated V3 child artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: walmart-child-v3-py310
-          path: |
-            backend/dist/walmart-child-grant-py310.zip
-            backend/dist/walmart-child-worker-py310.zip
-          if-no-files-found: error
-          retention-days: 7
-
   finance-cashflow-postgresql:
     name: Finance cashflow PostgreSQL acceptance
     runs-on: ubuntu-latest

@@ -1634,3 +1634,30 @@ def test_protected_direct_egress_requires_separate_owner_approval(monkeypatch):
     monkeypatch.setenv(scf_runtime.EGRESS_MODE_ENV, "direct-public-readonly")
     with pytest.raises(ValueError, match="WALMART_DIRECT_WRITE_DENIED"):
         scf_runtime._transport_from_env(**kwargs)
+
+
+@pytest.mark.parametrize("egress", ["", "private-proxy", "direct-public-readonly", "unknown"])
+@pytest.mark.parametrize("write_mode", [False, True])
+def test_shared_policy_cannot_select_legacy_or_alternate_egress(monkeypatch, egress, write_mode):
+    monkeypatch.setenv(scf_runtime.EGRESS_MODE_ENV, egress)
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.DIRECT_APPROVED_ENV, "1")
+    monkeypatch.setenv(scf_runtime.DIRECT_PROTECTED_APPROVED_ENV, "1")
+    monkeypatch.setenv("SZZSBJ_WALMART_PRIVATE_PROXIES", '{"HK2614":"http://10.0.0.1:8080"}')
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        scf_runtime._transport_from_env(
+            store=STORE, secrets=object(), signed=True, write_mode=write_mode
+        )
+
+
+def test_shared_direct_egress_rejects_conflicting_proxy_config(monkeypatch):
+    monkeypatch.setenv(scf_runtime.EGRESS_MODE_ENV, "direct-vpc-protected")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.DIRECT_PROTECTED_APPROVED_ENV, "1")
+    monkeypatch.setenv("SZZSBJ_WALMART_PRIVATE_PROXIES", "{}")
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        scf_runtime._transport_from_env(
+            store=STORE, secrets=object(), signed=True, write_mode=False
+        )

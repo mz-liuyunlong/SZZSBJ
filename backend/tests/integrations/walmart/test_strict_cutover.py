@@ -10,7 +10,7 @@ from app.integrations.walmart import legacy_execution, remote_dispatch, remote_p
 from scripts import audit_walmart_strict_cutover as audit
 
 
-def test_audit_distinguishes_code_and_live_acceptance_without_printing_routes(capsys, monkeypatch):
+def test_audit_exposes_unmigrated_lanes_without_printing_routes(capsys, monkeypatch):
     monkeypatch.setenv("WFS_CREATION_MODE", "batch")
     monkeypatch.setenv("SZZSBJ_WALMART_WFS_ROUTE", "store-server")
     monkeypatch.setenv("FINANCE_WFS_REPORT_STORES", "synthetic-store")
@@ -21,9 +21,8 @@ def test_audit_distinguishes_code_and_live_acceptance_without_printing_routes(ca
     output = capsys.readouterr().out
     assert "STRICT_CUTOVER_READY=NO" in output
     assert "synthetic-store" not in output
-    for lane in audit.LANES:
-        assert f"{lane}_V3_CODE_WIRED=YES" in output
-        assert f"{lane}_LIVE_ACCEPTANCE=NOT_VERIFIED" in output
+    for lane in audit.UNMIGRATED_LANES:
+        assert f"{lane}_V3_MIGRATED=NO" in output
         assert f"{lane}_ENV_CONFIGURED=YES" in output
 
 

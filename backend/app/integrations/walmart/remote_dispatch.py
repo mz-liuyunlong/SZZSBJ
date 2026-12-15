@@ -46,36 +46,6 @@ def require_legacy_worker_route() -> None:
         raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
 
 
-def require_collection_route() -> bool:
-    """True selects V3 only; invalid strict configuration cannot select legacy."""
-    from app.modules.walmart_scf.child_gateway import child_hosts, child_route_selected
-
-    try:
-        protected = child_route_selected(os.environ)
-        if protected:
-            approved = frozenset(
-                part.strip()
-                for part in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-                if part.strip()
-            )
-            if not approved or not approved <= REMOTE_COLLECTION_STORES:
-                raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")
-            child_hosts(os.environ, approved)
-        return protected
-    except Exception:
-        raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
-
-
-def collection_store_codes() -> frozenset[str]:
-    if require_collection_route():
-        return frozenset(
-            part.strip()
-            for part in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-            if part.strip()
-        )
-    return frozenset(parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", "")))
-
-
 @dataclass(frozen=True)
 class WorkerRoute:
     store_code: str
@@ -173,12 +143,6 @@ def verify_result(run_dir: Path, *, run_id: str) -> dict[str, Any]:
             for key in requested
         ):
             raise ValueError
-        if manifest.get("execution_route") == "child-v3":
-            required = {"raw/" + key + ".jsonl" for key in requested}
-            if "inventory_log" in requested:
-                required.add("raw/inventory_log_items.jsonl")
-            if set(files) != required or checked != required | {"manifest.json"}:
-                raise ValueError
         expected_hashes = {name: digest for digest, name in (line.split("  ", 1) for line in lines)}
         for name, info in files.items():
             if (

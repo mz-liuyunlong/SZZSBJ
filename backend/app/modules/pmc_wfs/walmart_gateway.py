@@ -219,7 +219,6 @@ class WalmartCreationGateway:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         stores: frozenset[str] | None = None,
         readiness: Callable[[str], None] | None = None,
-        protected: bool = False,
     ) -> None:
         from app.integrations.walmart.gateway import Actor
 
@@ -231,7 +230,6 @@ class WalmartCreationGateway:
         # Store-server route: checks SSH / executor / token without calling Walmart; raises
         # with a stable ``code`` when the route is not ready (#424 终审).
         self._readiness = readiness
-        self._protected = protected
         self._clock = clock
         self.mode = mode
         self.enabled = mode in CREATION_MODES
@@ -357,7 +355,7 @@ class WalmartCreationGateway:
         if result.ok:
             return shipments_from(result.data, str(order_id))
         status = result.status_code
-        if self._protected or status >= 500 or status in (408, 429):
+        if status >= 500 or status in (408, 429):
             raise ResultUnknown(f"WALMART_HTTP_{status}")
         raise DefinitiveRejection(provider_reason(result.provider_error or result.data))
 

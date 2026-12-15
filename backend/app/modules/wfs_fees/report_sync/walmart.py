@@ -112,8 +112,6 @@ def call(
         )
     except passthrough:
         raise
-    except (NotReady, RemoteFailure, RateLimited):
-        raise
     except Exception as exc:  # 网关 / 线路：只取稳定码（GatewayError.code）
         code = getattr(exc, "code", None) or str(exc)
         code = code if isinstance(code, str) and _CODE.fullmatch(code) else type(exc).__name__

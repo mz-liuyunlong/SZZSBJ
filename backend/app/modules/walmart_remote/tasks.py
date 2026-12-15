@@ -14,7 +14,7 @@ from app.db.session import get_session_factory
 from app.integrations.walmart.remote_dispatch import (
     DispatchRejected,
     parse_routes,
-    require_collection_route,
+    require_legacy_worker_route,
 )
 from app.integrations.walmart.remote_pipeline import collect_store_read_only
 from app.integrations.walmart.remote_recovery import recover_completed_run
@@ -28,7 +28,7 @@ def execute_remote_job(job_id: str) -> None:
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         return
     try:
-        protected = require_collection_route()
+        require_legacy_worker_route()
     except DispatchRejected:
         return  # Preserve queued jobs; recovery of existing runs is separate.
     job_uuid = UUID(job_id)
@@ -59,7 +59,7 @@ def execute_remote_job(job_id: str) -> None:
         source_account_ref = job.source_account_ref
         store_id = job.store_id
         operations = tuple(job.operations)
-        run_id = ("wmt-v3-" if protected else "wmt-") + job.id.hex
+        run_id = "wmt-" + job.id.hex
         job.run_id = run_id
         job.status = "running"
         job.started_at = datetime.now(UTC)
@@ -68,13 +68,6 @@ def execute_remote_job(job_id: str) -> None:
         archive_path = os.getenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", "")
         if not archive_path or not Path(archive_path).is_absolute():
             raise ValueError("REMOTE_ARCHIVE_NOT_CONFIGURED")
-
-        def check_claim() -> None:
-            with get_session_factory()() as check_session:
-                row = check_session.get(WalmartRemoteJob, job_uuid)
-                if row is None or row.status != "running" or row.run_id != run_id:
-                    raise DispatchRejected("REMOTE_V3_LEASE_LOST")
-
         result = collect_store_read_only(
             store_code=store_code,
             store_id=store_id,
@@ -82,7 +75,6 @@ def execute_remote_job(job_id: str) -> None:
             archive_root=Path(archive_path),
             run_id=run_id,
             source_account_ref=source_account_ref,
-            **({"guard": check_claim} if protected else {}),
         )
         error_code = None
     except DispatchRejected as exc:
@@ -113,7 +105,6 @@ def execute_remote_job(job_id: str) -> None:
             "REMOTE_CONVERSION_FAILED",
             "REMOTE_RESULT_VERIFICATION_FAILED",
             "REMOTE_RESULT_INCOMPLETE",
-            "REMOTE_V3_LEASE_LOST",
         }
         job.status = "succeeded" if result else "needs_review" if uncertain else "failed"
         job.error_code = error_code
@@ -126,7 +117,7 @@ def dispatch_remote_job(job_id: UUID) -> None:
     """Celery stores only the opaque UUID; strictly opt-in."""
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise ValueError("REMOTE_COLLECTION_DISABLED")
-    require_collection_route()
+    require_legacy_worker_route()
     execute_remote_job.apply_async(
         args=(str(job_id),), queue=INTEGRATION_QUEUE, routing_key=INTEGRATION_QUEUE
     )
@@ -138,7 +129,7 @@ def scheduler_tick() -> None:
     if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
         return
     try:
-        require_collection_route()
+        require_legacy_worker_route()
     except DispatchRejected:
         return
     with get_session_factory()() as session:
@@ -179,28 +170,15 @@ def recover_remote_job(job_id: str) -> None:
         job.status = "recovering"
         session.commit()
     try:
-        from app.integrations.walmart.gateway import public_execution_mode
-        from app.integrations.walmart.remote_v3_collection import recover_local_collection
-
+        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
         archive_root = Path(os.environ["SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT"])
-        if run_id.startswith("wmt-v3-") or public_execution_mode(os.environ) == "protected-shared":
-            result = recover_local_collection(
-                store=store_code,
-                store_id=store_id,
-                run_id=run_id,
-                operations=operations,
-                archive_root=archive_root,
-                require_v3=run_id.startswith("wmt-v3-"),
-            )
-        else:
-            routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
-            result = recover_completed_run(
-                route=routes[store_code],
-                store_id=store_id,
-                run_id=run_id,
-                operations=operations,
-                archive_root=archive_root,
-            )
+        result = recover_completed_run(
+            route=routes[store_code],
+            store_id=store_id,
+            run_id=run_id,
+            operations=operations,
+            archive_root=archive_root,
+        )
     except Exception:
         # No guessing, no worker restart. Preserve remote artifacts and status.
         with get_session_factory()() as session:

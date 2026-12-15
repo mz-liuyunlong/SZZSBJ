@@ -161,6 +161,11 @@ def _transport_from_env(
     egress requires separate owner approval, V3 and the shared cloud policy.
     """
     mode = os.environ.get(EGRESS_MODE_ENV, "").strip()
+    # Shared policy has one owner-approved SCF VPC/NAT/EIP execution route.
+    # Alternate egress belongs only to the explicitly configured legacy lanes.
+    shared = os.environ.get(CONTRACT_POLICY_SOURCE_ENV, "packaged").strip() == "shared"
+    if shared and mode != "direct-vpc-protected":
+        raise ValueError("WALMART_DIRECT_EGRESS_NOT_APPROVED")
     if mode == "direct-public-readonly":
         if os.environ.get(DIRECT_APPROVED_ENV) != "1" or write_mode:
             raise ValueError("WALMART_DIRECT_WRITE_DENIED")

@@ -13,7 +13,8 @@ from app.core.api import ApiError
 from app.integrations.walmart.remote_dispatch import (
     REMOTE_COLLECTION_STORES,
     DispatchRejected,
-    collection_store_codes,
+    parse_routes,
+    require_legacy_worker_route,
 )
 from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.walmart_remote.models import WalmartRemoteJob
@@ -47,7 +48,8 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
         return []
     try:
-        routes = collection_store_codes()
+        require_legacy_worker_route()
+        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
         mapping = remote_store_mapping()
     except (ApiError, DispatchRejected):
         return []
