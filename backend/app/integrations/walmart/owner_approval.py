@@ -424,9 +424,7 @@ def _prepare_publication(
         "store": store,
         "revision": manifest["revision"],
         "manifest_sha256": reviewed_digest,
-        "scopes": {
-            shared_contract_scope(store, contract): 1 for contract in manifest["contracts"]
-        },
+        "scopes": {shared_contract_scope(store, contract): 1 for contract in manifest["contracts"]},
     }
     encoded = canonical_json(snapshot).decode("utf-8")
     if len(encoded.encode("utf-8")) > 65536:
@@ -621,7 +619,8 @@ def build_next_policy_release(
             not re.fullmatch(r"[0-9a-f]{40}", release)
             or not _DIGEST.fullmatch(baseline_digest)
             or not isinstance(baseline, dict)
-            or set(baseline) not in (
+            or set(baseline)
+            not in (
                 {"schema", "manifests"},
                 {"schema", "release", "manifests"},
             )

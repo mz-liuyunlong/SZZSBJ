@@ -106,9 +106,7 @@ def main() -> int:
         if args.command in ("plan-next", "apply-next"):
             baseline = _verified_artifact(args.baseline, limit=MAX_POLICY_RELEASE_BYTES + 1024)
         if args.command == "plan-next":
-            selections = (
-                _read_artifact(args.selection, limit=1024 * 1024) if args.selection else []
-            )
+            selections = _read_artifact(args.selection, limit=1024 * 1024) if args.selection else []
             manifest, _ = build_next_policy_release(
                 registry,
                 release=release,

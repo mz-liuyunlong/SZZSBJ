@@ -63,9 +63,7 @@ def _packaged_route(registry: ContractRegistry, request: PreparedRequest) -> boo
     return False
 
 
-def _reviewable_revision(
-    operation: Operation, previous: Operation | None, *, risk: str
-) -> bool:
+def _reviewable_revision(operation: Operation, previous: Operation | None, *, risk: str) -> bool:
     """Full independent policy and exact approval still required for every revision."""
     if (
         not operation.family
