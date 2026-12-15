@@ -211,3 +211,20 @@ must be disabled as part of cutover; main-server client restrictions alone canno
 establish that security boundary. The artifact smoke checks are not production
 acceptance. No live credentials, production configuration, migration or networking
 changes are part of this commit.
+
+
+## PMC and WFS business route selection
+
+The strict public mode now has an explicit child deployment acceptance switch
+(`SZZSBJ_WALMART_CHILD_V3_ENABLED=1`, protocol 3) and a separate owner-pinned
+`SZZSBJ_WALMART_CHILD_V3_HOSTS` forced-command alias map. The aliases must be
+installed on the already approved physical store servers, not alternative
+egress hosts. PMC and WFS route factories choose the sealed-grant transport
+only under this selection; otherwise strict mode refuses, never downgrades.
+The shared persistent audit, idempotency ledger, rate budget and scan journal
+are mandatory. PMC treats uncertain protected write outcomes conservatively.
+WFS report creation uses a job/attempt-specific durable key, requires exact
+approval and persists the receipt before status read-back closes that attempt.
+Review POST calls also have exact approval and independent audit keys.
+No existing environment, database schema, secrets or service is modified.
+Remote collection artifact compatibility remains a separate unfinished lane.

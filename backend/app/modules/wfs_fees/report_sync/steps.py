@@ -30,6 +30,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Any, Final
 from uuid import UUID, uuid4
 
@@ -51,6 +52,7 @@ from app.modules.wfs_fees.report_models import (
 from app.modules.wfs_fees.report_sync import pii
 from app.modules.wfs_fees.report_sync import walmart as wm
 from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE
+from app.modules.wfs_fees.report_sync.store_route import ReportCall, report_submission_key
 
 logger = logging.getLogger("app.wfs_fees.report_sync")
 
@@ -385,7 +387,10 @@ def _import_failure(job: WalmartWfsReportJob, code: str, now: datetime) -> str:
 
 def _call(ctx: StepContext, job: WalmartWfsReportJob, key: str, **kw: Any) -> Any:
     ctx.calls.append(key)
-    return wm.call(ctx.walmart, job.store_code, key, passthrough=ctx.soft_timeout_errors, **kw)
+    caller = ctx.walmart
+    if isinstance(caller, ReportCall) and caller.protected and key == "report_request_create":
+        caller = partial(caller, submission_key=report_submission_key(job))
+    return wm.call(caller, job.store_code, key, passthrough=ctx.soft_timeout_errors, **kw)
 
 
 def _data(result: Any) -> dict[str, Any]:
@@ -504,6 +509,8 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     )
     if reuse is not None:
         request_id, status, submitted = reuse
+        if isinstance(ctx.walmart, ReportCall) and ctx.walmart.protected:
+            status = "RECEIVED"  # Require a separate status read before download.
         _mark_submitted(job, request_id, status, submitted or now, now)
         return "reused"
     # 2. 同店同类一小时一单
@@ -558,8 +565,9 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         session.commit()
         raise
     except wm.RateLimited:
-        # A received provider rate-limit response is not a transport timeout.
-        job.walmart_status = previous_status
+        # V3 keeps non-2xx POST outcomes open until authoritative review.
+        if not (isinstance(ctx.walmart, ReportCall) and ctx.walmart.protected):
+            job.walmart_status = previous_status
         job.next_action_at = ctx.now() + RATE_WAIT
         job.error_code = "WFS_REPORT_RATE_LIMITED"
         return "rate_limited"
@@ -568,6 +576,8 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     if not isinstance(request_id, str) or not wm.REQUEST_ID_RE.fullmatch(request_id):
         raise wm.RemoteFailure("WFS_REPORT_NO_REQUEST_ID")
     status = str(data.get("requestStatus") or "RECEIVED").upper()
+    if isinstance(ctx.walmart, ReportCall) and ctx.walmart.protected:
+        status = "RECEIVED"
     _mark_submitted(job, request_id, status, now, ctx.now())
     return "submitted"
 
@@ -579,7 +589,10 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
         job.next_action_at = ctx.now() + SLOW_POLL
         return "rate_limited"
     now = ctx.now()
-    status = str(_data(result).get("requestStatus") or "").upper()
+    data = _data(result)
+    if isinstance(ctx.walmart, ReportCall):
+        ctx.walmart.verify_receipt(job, data)
+    status = str(data.get("requestStatus") or "").upper()
     job.polls += 1
     job.walmart_status = status[:32] or None
     job.remote_failures = 0

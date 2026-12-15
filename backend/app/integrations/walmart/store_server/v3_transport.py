@@ -6,7 +6,7 @@ This is a transport adapter, not an activation switch or a new approval service.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from app.integrations.walmart.client import WalmartResult
@@ -63,6 +63,7 @@ class V3StoreServerTransport:
         operations: frozenset[str],
         runner: Runner = run_ssh,
         timeout: int = 120,
+        enabled: Callable[[], bool] | None = None,
     ) -> None:
         hosts = parse_hosts(json.dumps(dict(hosts)))
         if (
@@ -75,6 +76,7 @@ class V3StoreServerTransport:
         ):
             raise StoreServerUnavailable("WFS_STORE_SERVER_V3_REQUIRED")
         self._operations = operations
+        self._enabled = enabled
         self._routes: dict[str, tuple[TencentScfInvoker, ChildSshInvoker]] = {}
         self._bridges: dict[str, ProtectedScfBridge] = {}
         for store, alias in hosts.items():
@@ -94,7 +96,12 @@ class V3StoreServerTransport:
     def stores(self) -> frozenset[str]:
         return frozenset(self._routes)
 
+    def _require_enabled(self) -> None:
+        if self._enabled is not None and not self._enabled():
+            raise StoreServerUnavailable("WFS_STORE_SERVER_V3_REQUIRED")
+
     def readiness(self, store_code: str) -> None:
+        self._require_enabled()
         route = self._routes.get(store_code)
         if route is None:
             raise StoreServerUnavailable("WFS_STORE_SERVER_NOT_ROUTED")
@@ -120,6 +127,7 @@ class V3StoreServerTransport:
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
     ) -> WalmartResult:
+        self._require_enabled()
         bridge = self._bridges.get(store_code)
         if bridge is None:
             raise StoreServerUnavailable("WFS_STORE_SERVER_NOT_ROUTED")

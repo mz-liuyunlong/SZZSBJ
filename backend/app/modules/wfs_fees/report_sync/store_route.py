@@ -16,6 +16,7 @@ import re
 from collections.abc import Callable, Mapping
 from functools import lru_cache
 from typing import Any, Final
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -94,11 +95,14 @@ def task_enabled(session: Session) -> bool:
 
 def gate(session: Session, store_code: str, env: Mapping[str, str] | None = None) -> str | None:
     """调沃尔玛之前的复查：任务关了、店不在白名单或没子服务器 → 返回 ``WFS_REPORT_PAUSED``。"""
-    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
+    from app.integrations.walmart.gateway import GatewayError
+    from app.modules.walmart_scf.child_gateway import child_hosts, child_route_selected
 
+    config = os.environ if env is None else env
     try:
-        require_legacy_execution(os.environ if env is None else env)
-    except GatewayError:
+        if child_route_selected(config):
+            child_hosts(config, frozenset({store_code}))
+    except Exception:
         return "WFS_STORE_SERVER_V3_REQUIRED"
     if store_code not in frozenset(eligible_stores(env).values()):
         return PAUSED
@@ -108,7 +112,7 @@ def gate(session: Session, store_code: str, env: Mapping[str, str] | None = None
 
 
 @lru_cache(maxsize=4)
-def _gateway(hosts_raw: str, stores_raw: str):
+def _gateway(hosts_raw: str, stores_raw: str, protected: bool = False):
     from app.db.session import get_session_factory
     from app.integrations.walmart.client import WalmartClient
     from app.integrations.walmart.gateway import (
@@ -135,6 +139,14 @@ def _gateway(hosts_raw: str, stores_raw: str):
     hosts = {code: alias for code, alias in routed_hosts(env).items() if code in allowed}
     if not hosts:
         raise GatewayError("WFS_STORE_SERVER_NOT_ROUTED")
+    from app.modules.walmart_scf.child_gateway import build_child_gateway, child_route_selected
+
+    if child_route_selected(os.environ) != protected:
+        raise GatewayError("WFS_STORE_SERVER_V3_REQUIRED")
+    if protected:
+        stores = frozenset(hosts)
+        walmart, _ = build_child_gateway(stores=stores, operations=REPORT_OPERATIONS)
+        return walmart, Actor.system(ACTOR_UID, operations=REPORT_OPERATIONS, store_codes=stores)
     role = os.getenv(ENV_CVM_ROLE, "").strip()
     arn = os.getenv(ENV_TARGET_ROLE_ARN, "").strip()
     if not role or not arn:
@@ -160,11 +172,106 @@ def _gateway(hosts_raw: str, stores_raw: str):
     return walmart, actor
 
 
+def report_submission_key(job: Any) -> str:
+    return f"wfs:report:{job.id.hex}:{job.submit_attempts}"
+
+
+class ReportCall:
+    """Preserve the existing callable port; V3 non-GET calls need a durable key."""
+
+    @property
+    def protected(self) -> bool:
+        from app.modules.walmart_scf.child_gateway import child_route_selected
+
+        return child_route_selected(os.environ)
+
+    def __call__(
+        self, store_code: str, operation_key: str, *, params=None, body=None, submission_key=None
+    ):
+        from app.integrations.walmart.gateway import GatewayError
+        from app.modules.wfs_fees.report_sync import walmart as wm
+
+        protected = self.protected
+        walmart, actor = _gateway(os.getenv(HOSTS_ENV, ""), os.getenv(STORES_ENV, ""), protected)
+        extra = {}
+        if protected and operation_key in {"report_request_create", "review_accelerator_items"}:
+            if operation_key == "report_request_create" and not submission_key:
+                raise wm.NotSent("WFS_REPORT_SUBMISSION_KEY_REQUIRED")
+            key = submission_key or f"wfs:review:{store_code}:{uuid4().hex}"
+            extra = {"approval_ref": key, "idempotency_key": key}
+        try:
+            return walmart.call(
+                store_code, operation_key, actor=actor, params=params, body=body, **extra
+            )
+        except GatewayError as error:
+            if protected and submission_key:
+                status = walmart.ledger.status(submission_key)
+                if error.code == "WALMART_CLOUD_APPROVAL_DENIED" and status == "failed":
+                    raise wm.NotSent("WFS_REPORT_APPROVAL_DENIED") from None
+                if error.code == "WALMART_WRITE_PENDING_REVIEW" and status is None:
+                    raise wm.NotReady("WFS_REPORT_SUBMIT_PENDING_REVIEW") from None
+            raise
+
+    def verify_receipt(self, job: Any, data: dict[str, Any]) -> None:
+        from app.db.session import get_session_factory
+        from app.integrations.walmart.contracts import sha256_hex
+        from app.integrations.walmart.unified_api import reviewed_registry
+        from app.modules.walmart_scf.persistence import DbWriteLedger
+        from app.modules.wfs_fees.report_models import WalmartWfsReportJob
+        from app.modules.wfs_fees.report_sync import walmart as wm
+
+        if not self.protected or not job.submit_attempts:
+            return
+        factory = get_session_factory()
+        ledger = DbWriteLedger(factory)
+        attempt = ledger.pending_attempt(report_submission_key(job))
+        if attempt is None:
+            return
+        prepared = reviewed_registry().prepare(
+            "report_request_create",
+            params={"reportType": job.report_type, "reportVersion": "v1"},
+            body={
+                "dataStartTime": f"{job.period_start.isoformat()}T00:00:00.000Z",
+                "dataEndTime": f"{job.period_end.isoformat()}T23:59:59.000Z",
+            },
+        )
+        digest = sha256_hex(
+            {
+                "method": prepared.method,
+                "path": prepared.path,
+                "params": dict(prepared.params or {}),
+                "body": prepared.body,
+            }
+        )
+        if (
+            attempt.outcome != "unknown"
+            or attempt.store_code != job.store_code
+            or attempt.operation_key != "report_request_create"
+            or attempt.request_sha256 != digest
+            or data.get("requestId") != job.request_id
+            or not isinstance(job.request_id, str)
+            or not wm.REQUEST_ID_RE.fullmatch(job.request_id)
+            or data.get("requestStatus") not in {"RECEIVED", "INPROGRESS", "READY", "ERROR", "FAILED"}
+        ):
+            raise wm.RemoteFailure("WFS_REPORT_RECEIPT_UNVERIFIED")
+        with factory() as session:
+            stored = session.get(WalmartWfsReportJob, job.id)
+            if (
+                stored is None
+                or stored.store_code != job.store_code
+                or stored.store_id != job.store_id
+                or stored.source_account_ref != job.source_account_ref
+                or stored.request_id != job.request_id
+                or stored.report_type != job.report_type
+                or stored.period_start != job.period_start
+                or stored.period_end != job.period_end
+                or stored.submit_attempts != job.submit_attempts
+                or stored.last_post_at != job.last_post_at
+            ):
+                raise wm.RemoteFailure("WFS_REPORT_RECEIPT_UNVERIFIED")
+        ledger.resolve_checked(attempt, outcome="ok", evidence_ref=job.request_id)
+
+
 def production_call() -> Callable[..., Any]:
-    """``walmart(store_code, operation_key, params=, body=)``：只走子服务器线路的网关。"""
-
-    def call(store_code: str, operation_key: str, *, params=None, body=None):
-        walmart, actor = _gateway(os.getenv(HOSTS_ENV, ""), os.getenv(STORES_ENV, ""))
-        return walmart.call(store_code, operation_key, actor=actor, params=params, body=body)
-
-    return call
+    """Never choose an alternate route when strict child configuration is incomplete."""
+    return ReportCall()

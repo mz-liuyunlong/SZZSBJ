@@ -39,7 +39,9 @@ def check(path: str, *, broker: bool) -> None:
             expected = initializers | {PREFIX + name for name in modules}
             if {name for name in names if name.startswith("app/")} != expected:
                 raise SystemExit("WALMART_CHILD_BUNDLE_SCOPE_INVALID")
-            hashes = {name: hashlib.sha256((SOURCE / name).read_bytes()).hexdigest() for name in modules}
+            hashes = {
+                name: hashlib.sha256((SOURCE / name).read_bytes()).hexdigest() for name in modules
+            }
             manifest = {"runtime": "python3.10", "handler": handler, "modules": hashes}
             if (
                 json.loads(archive.read("SCF_BUILD_MANIFEST.json")) != manifest
