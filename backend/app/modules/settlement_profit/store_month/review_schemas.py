@@ -47,14 +47,34 @@ class StoreItemsData(BaseModel):
     page_size: int
 
 
+class ReviewTargetRef(BaseModel):
+    """审核的一行：带上列表里看到的版本，后端逐行比对（终审 P1：防止审到已变的数据）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    expected_version: int = Field(ge=1)
+
+
 class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ids: list[UUID] = Field(min_length=1, max_length=500)
+    items: list[ReviewTargetRef] = Field(min_length=1, max_length=500)
     stage: Literal["first", "final"]
     decision: Literal["pass", "reject", "revert"]
     comment: str | None = Field(default=None, max_length=1000)
     confirm_token: str | None = Field(default=None, max_length=64)
+
+    @field_validator("items")
+    @classmethod
+    def _no_duplicate_ids(cls, value: list[ReviewTargetRef]) -> list[ReviewTargetRef]:
+        if len({ref.id for ref in value}) != len(value):
+            raise ValueError("同一行不能在一次审核里出现两次")
+        return value
+
+    @property
+    def ids(self) -> list[UUID]:
+        return [ref.id for ref in self.items]
 
 
 class ReviewItemResult(BaseModel):

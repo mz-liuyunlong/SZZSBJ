@@ -48,13 +48,17 @@ export function useAdjustments(filter: { bill_month: string; store_id?: string }
 }
 
 export const BATCH_CONFIRM_THRESHOLD = 20;
+/** 审核的一行：带上列表里这一行当前的版本，后端逐行比对，不一致这一行 STALE_VERSION */
+export interface ReviewRef { id: string; expected_version: number }
 /** 批量审核。≥ 20 行必须先在页面上让用户确认，确认过才传 confirmed = true 带上二次确认 token（后端没有 token 就拒绝） */
-export const reviewRows = async (target: ReviewTarget, ids: string[], stage: Stage, decision: Decision, comment?: string, confirmed = false) =>
+export const reviewRows = async (target: ReviewTarget, refs: ReviewRef[], stage: Stage, decision: Decision, comment?: string, confirmed = false) =>
   (await backendRequest<ApiReviewResult>(`${BASE}/${target}/review`, {
     method: "POST",
-    body: JSON.stringify({ ids, stage, decision, comment: comment || null, confirm_token: confirmed && ids.length >= BATCH_CONFIRM_THRESHOLD ? "CONFIRM_BATCH_REVIEW" : null }),
+    body: JSON.stringify({ items: refs, stage, decision, comment: comment || null, confirm_token: confirmed && refs.length >= BATCH_CONFIRM_THRESHOLD ? "CONFIRM_BATCH_REVIEW" : null }),
     headers: key(),
   })).data;
+/** 结果里因为数据已变化（版本不对）没审成的行数 */
+export const staleCount = (result: ApiReviewResult) => result.items.filter((i) => i.error_code === "STALE_VERSION").length;
 
 export interface AdjustmentInput { store_item_id: string; kind: "assign_item" | "note"; target_item_id?: string; action?: "sales_weight"; note?: string; reason: string; expected_version: number }
 export const createAdjustment = async (input: AdjustmentInput) =>

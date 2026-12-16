@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -110,11 +111,25 @@ def item(session, kind: str) -> SettlementStoreMonthItem:
     ).one()
 
 
-def do_review(session, target, ids, stage, decision, actor, key, comment=None):
+def current_versions(session, target, ids) -> dict:
+    model = SettlementStoreMonthItem if target == "store_item" else SettlementOrderAdjustment
+    session.expire_all()
+    return dict(session.execute(select(model.id, model.version).where(model.id.in_(ids))).all())
+
+
+def do_review(session, target, ids, stage, decision, actor, key, comment=None, versions=None):
+    """审核；不传 versions 就用库里当前版本（等于「刚刷新的列表」）。"""
+    known = current_versions(session, target, ids)
+    versions = {**known, **(versions or {})}
     return review.review(
         session,
         target,
-        ReviewRequest(ids=ids, stage=stage, decision=decision, comment=comment),
+        ReviewRequest(
+            items=[{"id": i, "expected_version": versions.get(i, 1)} for i in ids],
+            stage=stage,
+            decision=decision,
+            comment=comment,
+        ),
         actor=actor,
         actor_role="t",
         request_id="r",
@@ -170,9 +185,23 @@ def test_first_then_final_by_someone_else_with_revert_and_reject(session):
 def test_review_replays_same_key_and_refuses_reuse_and_closed_month(session):
     seed(session)
     target = item(session, "transfer_fee").id
-    first = do_review(session, "store_item", [target], "first", "pass", "u1", "same")
-    again = do_review(session, "store_item", [target], "first", "pass", "u1", "same")
+    seen = {target: item(session, "transfer_fee").version}  # 列表里看到的版本
+    first = do_review(session, "store_item", [target], "first", "pass", "u1", "same", versions=seen)
+    again = do_review(session, "store_item", [target], "first", "pass", "u1", "same", versions=seen)
     assert again == first
+    # 同一个请求编号、同一批、换了版本：算另一个请求（终审 P1 用例 3）
+    with pytest.raises(StoreMonthError) as other_version:
+        do_review(
+            session,
+            "store_item",
+            [target],
+            "first",
+            "pass",
+            "u1",
+            "same",
+            versions={target: seen[target] + 1},
+        )
+    assert other_version.value.code == review.ERR_IDEMPOTENCY_REUSED
     assert (
         session.scalar(select(func.count()).where(SettlementReviewAction.target_id == target)) == 1
     )
@@ -599,3 +628,185 @@ def test_the_database_index_backs_up_adjustment_exists(session, monkeypatch):
         )
     )
     assert active == 1
+
+
+# ---------------------------------------------------------------- 终审 P1：审核逐行带版本
+
+
+def _actions(session, target_id) -> int:
+    return session.scalar(select(func.count()).where(SettlementReviewAction.target_id == target_id))
+
+
+def test_a_stale_version_fails_only_that_row_and_records_nothing(session):
+    """用例 1：A 读到旧版本，后台已经变了；A 用旧版本审 → 这一行 STALE_VERSION，状态、版本不动、
+    没有审核动作；同批另一行照常通过。"""
+    seed(session)
+    stale = item(session, "discount_back")
+    fresh = item(session, "transfer_fee")
+    seen = {stale.id: stale.version, fresh.id: fresh.version}
+    stale.version += 1  # 后台改了（重算或别人审过）
+    session.flush()
+    result = do_review(
+        session, "store_item", [stale.id, fresh.id], "first", "pass", "u1", "sv-1", versions=seen
+    )
+    by_id = {row.id: row for row in result.items}
+    assert by_id[stale.id].ok is False and by_id[stale.id].error_code == review.ERR_STALE_VERSION
+    assert by_id[stale.id].message == "数据已变化，请刷新后再审"
+    assert by_id[stale.id].review_status == "pending"
+    assert by_id[stale.id].version == seen[stale.id] + 1
+    assert by_id[fresh.id].ok is True and result.succeeded == 1 and result.failed == 1
+    session.expire_all()
+    assert item(session, "discount_back").review_status == "pending"
+    assert item(session, "discount_back").version == seen[stale.id] + 1
+    assert _actions(session, stale.id) == 0 and _actions(session, fresh.id) == 1
+
+
+def test_a_recalc_that_changes_the_amount_bumps_versions_so_old_reviews_fail(session):
+    """用例 2：重算改了金额 → 店铺级项目 version +1；
+    调整对应的那一笔金额变了 → 生效中的调整 version 也 +1。按旧版本审都被拒。"""
+    seed(session)
+    discount = item(session, "discount_back")
+    old_item_version = discount.version
+    done = assign(session, "222", "rv-amount")
+    old_adjustment_version = done.adjustment.version
+    session.execute(
+        WalmartBillLine.__table__.update()
+        .where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.transaction_description.in_(
+                ["WFS DiscountAdjustment", "WFS StorageFee"]
+            ),
+        )
+        .values(amount=WalmartBillLine.amount * 2)
+    )
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    session.expire_all()
+    assert item(session, "discount_back").version == old_item_version + 1
+    adjusted = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert adjusted.version == old_adjustment_version + 1
+    on_item = do_review(
+        session,
+        "store_item",
+        [discount.id],
+        "first",
+        "pass",
+        "u1",
+        "rv-i",
+        versions={discount.id: old_item_version},
+    )
+    on_adjustment = do_review(
+        session,
+        "adjustment",
+        [adjusted.id],
+        "first",
+        "pass",
+        "u2",
+        "rv-a",
+        versions={adjusted.id: old_adjustment_version},
+    )
+    assert on_item.items[0].error_code == review.ERR_STALE_VERSION
+    assert on_adjustment.items[0].error_code == review.ERR_STALE_VERSION
+
+
+def test_duplicate_rows_in_one_review_are_rejected():
+    """用例 7：同一行出现两次 → 校验失败（接口层 422 VALIDATION_ERROR）。"""
+    same = uuid4()
+    with pytest.raises(ValidationError):
+        ReviewRequest(
+            items=[{"id": same, "expected_version": 1}, {"id": same, "expected_version": 2}],
+            stage="first",
+            decision="pass",
+        )
+    with pytest.raises(ValidationError):
+        ReviewRequest(items=[{"id": same, "expected_version": 0}], stage="first", decision="pass")
+
+
+# ---------------------------------------------------------------- 终审 P2：双人审核统一
+
+
+def test_the_first_reviewer_cannot_reject_the_adjustment_at_the_final_stage(session, monkeypatch):
+    """用例 4：A 初审通过调整 → A 终审驳回 → SAME_REVIEWER，调整仍生效、没有重算；
+    B 终审驳回 → 成功、当场重算。"""
+    seed(session)
+    done = assign(session, "222", "tp-1")
+    do_review(session, "adjustment", [done.adjustment.id], "first", "pass", "u1", "tp-f")
+    calls: list[str] = []
+    real_lock, real_recalc = review.try_lock, review._recalc_in_transaction
+    monkeypatch.setattr(
+        review, "try_lock", lambda *a, **k: calls.append("lock") or real_lock(*a, **k)
+    )
+    monkeypatch.setattr(
+        review,
+        "_recalc_in_transaction",
+        lambda *a, **k: calls.append("recalc") or real_recalc(*a, **k),
+    )
+    refused = do_review(
+        session,
+        "adjustment",
+        [done.adjustment.id],
+        "final",
+        "reject",
+        "u1",
+        "tp-r1",
+        comment="不对",
+    )
+    assert refused.items[0].error_code == review.ERR_SAME_REVIEWER
+    session.expire_all()
+    still = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert (still.status, still.review_status) == ("active", "first_passed")
+    assert calls == []  # 店铺月没被锁、没有重算
+    assert item(session, "unassigned_bill").assign_status == "assigned"
+    ok = do_review(
+        session,
+        "adjustment",
+        [done.adjustment.id],
+        "final",
+        "reject",
+        "u2",
+        "tp-r2",
+        comment="不对",
+    )
+    assert ok.items[0].ok is True
+    session.expire_all()
+    gone = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert (gone.status, gone.review_status, gone.revoked_by) == ("revoked", "rejected", "u2")
+    assert calls == ["lock", "recalc"]
+    assert item(session, "unassigned_bill").assign_status == "pending"  # 当场重算回到待指定
+
+
+def test_the_first_reviewer_cannot_reject_a_final_passed_adjustment(session):
+    """用例 5：A 初审、B 终审通过的调整 → A 在终审道驳回 → SAME_REVIEWER。"""
+    seed(session)
+    done = assign(session, "222", "tp-5")
+    do_review(session, "adjustment", [done.adjustment.id], "first", "pass", "u1", "tp5-f")
+    do_review(session, "adjustment", [done.adjustment.id], "final", "pass", "u2", "tp5-p")
+    refused = do_review(
+        session,
+        "adjustment",
+        [done.adjustment.id],
+        "final",
+        "reject",
+        "u1",
+        "tp5-r",
+        comment="不对",
+    )
+    assert refused.items[0].error_code == review.ERR_SAME_REVIEWER
+    session.expire_all()
+    assert session.get(SettlementOrderAdjustment, done.adjustment.id).status == "active"
+
+
+def test_the_first_reviewer_cannot_send_back_a_store_item_at_the_final_stage(session):
+    """用例 6：店铺级项目 A 初审通过 → A 终审退回 → SAME_REVIEWER；B 终审退回可以。"""
+    seed(session)
+    target = item(session, "discount_back").id
+    do_review(session, "store_item", [target], "first", "pass", "u1", "tp6-f")
+    refused = do_review(
+        session, "store_item", [target], "final", "reject", "u1", "tp6-r1", comment="金额不对"
+    )
+    assert refused.items[0].error_code == review.ERR_SAME_REVIEWER
+    assert item(session, "discount_back").review_status == "first_passed"
+    ok = do_review(
+        session, "store_item", [target], "final", "reject", "u2", "tp6-r2", comment="金额不对"
+    )
+    assert ok.items[0].ok is True and item(session, "discount_back").review_status == "rejected"

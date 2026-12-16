@@ -36,7 +36,7 @@ ADJUST = "action:finance:settlement-profit:adjust"
 REVIEW1 = "action:finance:settlement-profit:review1"
 REVIEW2 = "action:finance:settlement-profit:review2"
 ID = str(uuid4())
-REVIEW_BODY = {"ids": [ID], "stage": "first", "decision": "pass"}
+REVIEW_BODY = {"items": [{"id": ID, "expected_version": 1}], "stage": "first", "decision": "pass"}
 ADJUST_BODY = {
     "store_item_id": ID,
     "kind": "assign_item",
@@ -203,3 +203,25 @@ def test_service_errors_map_to_their_codes(client_for, monkeypatch):
             f"{BASE}/adjustments", json=ADJUST_BODY, headers=KEY
         )
         assert response.status_code == status and response.json()["error"]["code"] == code
+
+
+def test_review_body_needs_versions_and_refuses_duplicate_rows(client_for, fake_service):
+    """终审 P1：审核请求逐行带版本。
+
+    旧的 ids 写法、同一行出现两次、版本 < 1 都是 422 VALIDATION_ERROR。"""
+    client = client_for(user(READ, REVIEW1))
+    url = f"{BASE}/store-items/review"
+    bad_bodies = [
+        {"ids": [ID], "stage": "first", "decision": "pass"},
+        {**REVIEW_BODY, "items": [{"id": ID}]},
+        {**REVIEW_BODY, "items": [{"id": ID, "expected_version": 0}]},
+        {
+            **REVIEW_BODY,
+            "items": [{"id": ID, "expected_version": 1}, {"id": ID, "expected_version": 2}],
+        },
+    ]
+    for body in bad_bodies:
+        response = client.post(url, json=body, headers=KEY)
+        assert response.status_code == 422, body
+        assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "review" not in fake_service

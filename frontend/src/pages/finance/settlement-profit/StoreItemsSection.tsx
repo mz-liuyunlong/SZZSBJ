@@ -9,7 +9,7 @@ import { useMemo, useState } from "react";
 import { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import { spErrorText, useSpRefresh } from "./settlementProfitApi";
 import {
-  ASSIGN_TEXT, BATCH_CONFIRM_THRESHOLD, KIND_TEXT, REVIEW_TEXT, canAssign, canSalesWeight, createAdjustment, reviewRows, revertStage, revokeAdjustment, useAdjustments, useStoreItems,
+  ASSIGN_TEXT, BATCH_CONFIRM_THRESHOLD, KIND_TEXT, REVIEW_TEXT, canAssign, canSalesWeight, createAdjustment, reviewRows, revertStage, revokeAdjustment, staleCount, useAdjustments, useStoreItems,
   type ApiAdjustment, type ApiStoreItem, type Decision, type ReviewTarget, type Stage,
 } from "./reviewApi";
 
@@ -63,13 +63,19 @@ function StoreItemsSection({ month, storeParam, canReview1, canReview2, canAdjus
       setBusy(false);
     }
   };
-  /** 批量审核：每行单独成败；有没过的行，把第一条原因提示出来 */
+  /** 批量审核：每行单独成败，每行带列表里看到的版本；有没过的行，把第一条原因提示出来 */
   const review = async (target: ReviewTarget, ids: string[], stage: Stage, decision: Decision, text?: string, confirmed = false) => {
     setBusy(true);
     try {
-      const result = await reviewRows(target, ids, stage, decision, text, confirmed);
+      const versions = new Map<string, number>(
+        target === "store-items" ? (items.data?.items ?? []).map((r) => [r.id, r.version]) : (adjustments.data ?? []).map((r) => [r.id, r.version]),
+      );
+      const result = await reviewRows(target, ids.map((id) => ({ id, expected_version: versions.get(id) ?? 1 })), stage, decision, text, confirmed);
+      const stale = staleCount(result);
       const failed = result.items.find((i) => !i.ok);
-      if (failed) void messageApi.warning(`${result.succeeded} 行成功，${result.failed} 行没过：${failed.message ?? failed.error_code ?? ""}`);
+      // 数据已变化的行：提示刷新，列表重新拉取（下面 refresh），不自动重试
+      if (stale) void messageApi.warning(`${stale} 行数据已变化，请刷新后再审`);
+      else if (failed) void messageApi.warning(`${result.succeeded} 行成功，${result.failed} 行没过：${failed.message ?? failed.error_code ?? ""}`);
       else void messageApi.success(decision === "reject" ? "已退回" : decision === "revert" ? "已撤销" : "已通过");
       setSelected([]);
       void refresh();

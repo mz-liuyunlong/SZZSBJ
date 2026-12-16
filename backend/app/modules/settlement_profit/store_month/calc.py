@@ -18,7 +18,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
@@ -432,6 +432,7 @@ def _write_store_items(
     }
     written = 0
     seen = set()
+    amount_changed: list[str] = []  # 金额变了的店铺级项目（line_key），它们生效中的调整要加版本
     for item in out.store_items:
         key = (item.source_kind, item.source_ref)
         seen.add(key)
@@ -476,6 +477,8 @@ def _write_store_items(
             session.add(row)
         else:
             row.version = (row.version or 1) + 1
+            if row.amount_usd != item.amount_usd:
+                amount_changed.append(row.line_key)
             if not reviewable:
                 row.review_status = "auto"  # 不要审的种类一律 auto（审核状态归一）
             elif row.review_status == "auto":
@@ -497,6 +500,15 @@ def _write_store_items(
         if key not in seen and row.frozen_at is None:
             session.delete(row)
             written += 1
+    if amount_changed:
+        # 调整对应那一笔的金额变了：调整的版本也 +1，按旧版本审这条调整会被拒（终审 P1）
+        adj = SettlementOrderAdjustment
+        session.execute(
+            update(adj)
+            .where(adj.line_key.in_(amount_changed), adj.status == "active")
+            .values(version=adj.version + 1, updated_at=at)
+            .execution_options(synchronize_session="fetch")
+        )
     return written
 
 

@@ -69,7 +69,7 @@ describe("结算利润 SP-2 审核与待指定", () => {
     await waitFor(() => expect(posts().length).toBe(1));
     const [url, init] = posts()[0] as [string, { body: string; headers: Record<string, string> }];
     expect(url).toBe("/api/finance/settlement-profit/store-items/review");
-    expect(JSON.parse(init.body)).toMatchObject({ ids: ["i-1"], stage: "first", decision: "pass" });
+    expect(JSON.parse(init.body)).toMatchObject({ items: [{ id: "i-1", expected_version: 1 }], stage: "first", decision: "pass" });
     expect(init.headers["Idempotency-Key"]).toBeTruthy();
     expect(screen.queryByRole("button", { name: "终审通过" })).toBeNull();
   });
@@ -152,7 +152,8 @@ describe("结算利润 SP-2 审核与待指定", () => {
     fireEvent.click(await screen.findByRole("button", { name: /确认提交/ }));
     await waitFor(() => expect(posts().length).toBe(1));
     const body = JSON.parse((posts()[0][1] as { body: string }).body);
-    expect(body.ids.length).toBe(20);
+    expect(body.items.length).toBe(20);
+    expect(body.items[0]).toEqual({ id: "m-0", expected_version: 1 });
     expect(body.confirm_token).toBe("CONFIRM_BATCH_REVIEW");
   });
 
@@ -164,5 +165,24 @@ describe("结算利润 SP-2 审核与待指定", () => {
     await waitFor(() => expect(posts().length).toBe(1));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(JSON.parse((posts()[0][1] as { body: string }).body).confirm_token).toBeNull();
+  });
+
+  it("审核带上每行当前版本；有「数据已变化」的行：提示刷新，列表重新拉取，不自动重试", async () => {
+    const changed = item({ version: 3 });
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) => {
+      if (init?.method === "POST") return { data: { items: [{ id: "i-1", ok: false, review_status: "pending", version: 4, error_code: "STALE_VERSION", message: "数据已变化，请刷新后再审" }], succeeded: 0, failed: 1 } };
+      return url.includes("/store-items") ? { data: { items: [changed], total: 1 } } : answer(url, init);
+    }) as never);
+    show({ canReview1: true });
+    await screen.findByText("WFS 费用返还");
+    const listCalls = () => vi.mocked(backendRequest).mock.calls.filter(([u, init]) => String(u).includes("/store-items?") && (init as { method?: string } | undefined)?.method !== "POST").length;
+    const before = listCalls();
+    fireEvent.click(screen.getAllByRole("checkbox").at(-1)!);
+    fireEvent.click(screen.getByRole("button", { name: "初审通过" }));
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(JSON.parse((posts()[0][1] as { body: string }).body).items).toEqual([{ id: "i-1", expected_version: 3 }]);
+    expect(await screen.findByText("1 行数据已变化，请刷新后再审")).toBeTruthy();
+    await waitFor(() => expect(listCalls()).toBeGreaterThan(before));
+    expect(posts().length).toBe(1);
   });
 });

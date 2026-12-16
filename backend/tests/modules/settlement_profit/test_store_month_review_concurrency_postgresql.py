@@ -334,7 +334,11 @@ def test_first_review_and_revoke_of_one_adjustment_at_once(engine, slow_compute)
         result = review.review(
             db,
             "adjustment",
-            ReviewRequest(ids=[adjustment_id], stage="first", decision="pass"),
+            ReviewRequest(
+                items=[{"id": adjustment_id, "expected_version": version}],
+                stage="first",
+                decision="pass",
+            ),
             actor=f"{PREFIX}u2",
             actor_role="t",
             request_id="r",

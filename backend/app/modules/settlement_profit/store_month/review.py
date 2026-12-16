@@ -248,16 +248,16 @@ def list_adjustments(
 
 
 def _request_hash(target: Target, payload: ReviewRequest, months: list[list[str]]) -> str:
-    """请求摘要：板块标记 + 对象种类 + 涉及的（店铺, 账单月）+ 哪些行（排序后）
+    """请求摘要：板块标记 + 对象种类 + 涉及的（店铺, 账单月）+ 哪些行和各行版本（按 id 排序）
     + 哪一道 + 结论 + 意见；
-    confirm_token 不算。
+    confirm_token 不算。同一个请求编号换了版本也算另一个请求（409）。
 
     板块标记让同一个 key 被订单审核用过时摘要不同、被拒，不会错把对方的结果返回（方案 §5）；
     带上店铺月，写明不跨月重放（SP-2 方案审核第 4 问）。"""
     body = {
         "board": f"{BOARD}:{target}",
         "months": months,
-        "ids": sorted(str(i) for i in payload.ids),
+        "items": sorted([str(ref.id), ref.expected_version] for ref in payload.items),
         "stage": payload.stage,
         "decision": payload.decision,
         "comment": (payload.comment or "").strip(),
@@ -276,6 +276,13 @@ def _first_reviewer(session: Session, target: Target, target_id: UUID) -> str | 
         .limit(1)
     ).first()
     return last.actor_id if last is not None and last.decision == "pass" else None
+
+
+def _check_two_person(stage: str, first_reviewer: str | None, actor: str) -> None:
+    """双人审核（终审 P2，写死一句）：同一行的终审道动作（终审通过、终审退回 / 驳回）
+    不能由这一行当前的初审人做。撤销不受限：撤销是收回自己的结论，不产生新结论。"""
+    if stage == "final" and first_reviewer is not None and first_reviewer == actor:
+        raise StoreMonthError(409, ERR_SAME_REVIEWER, "同一人不能既初审又终审")
 
 
 def _next_status(
@@ -299,6 +306,7 @@ def _next_status(
             raise StoreMonthError(409, ERR_STAGE_ORDER, "已终审的先撤销终审")
         if payload.stage == "final" and status != "first_passed":
             raise StoreMonthError(409, ERR_STAGE_ORDER, "终审前须初审")
+        _check_two_person(payload.stage, first_reviewer, actor)
         return "rejected"
     if payload.stage == "first":
         if status not in {pending, "rejected"}:
@@ -306,8 +314,7 @@ def _next_status(
         return "first_passed"
     if status != "first_passed":
         raise StoreMonthError(409, ERR_STAGE_ORDER, "终审前须初审")
-    if first_reviewer == actor:
-        raise StoreMonthError(409, ERR_SAME_REVIEWER, "同一人不能既初审又终审")
+    _check_two_person(payload.stage, first_reviewer, actor)
     return "final_passed"
 
 
@@ -321,10 +328,15 @@ def review(
     request_id: str | None,
     idempotency_key: str,
 ) -> ReviewResultData:
-    """批量初审 / 终审 / 退回 / 撤销店铺级项目或调整；每行单独成败，整批一次提交。"""
+    """批量初审 / 终审 / 退回 / 撤销店铺级项目或调整；每行单独成败，整批一次提交。
+
+    每行带列表里看到的版本：拿到行锁后先比版本，不一致这一行 STALE_VERSION（终审 P1）。"""
     if payload.decision == "reject" and not (payload.comment or "").strip():
         raise StoreMonthError(422, ERR_VALIDATION, "退回必须填原因")
-    if len(payload.ids) >= BATCH_CONFIRM_THRESHOLD and payload.confirm_token != BATCH_CONFIRM_TOKEN:
+    if (
+        len(payload.items) >= BATCH_CONFIRM_THRESHOLD
+        and payload.confirm_token != BATCH_CONFIRM_TOKEN
+    ):
         raise StoreMonthError(
             409, ERR_CONFIRM_REQUIRED, f"批量审核 {BATCH_CONFIRM_THRESHOLD} 行以上要二次确认"
         )
@@ -362,7 +374,8 @@ def review(
     closed: dict[tuple[str, date], bool] = {}
     to_recalc: set[tuple[str, date]] = set()  # 驳回调整后要当场重算的店铺月
     items: list[ReviewItemResult] = []
-    for target_id in payload.ids:
+    for ref in payload.items:
+        target_id = ref.id
         row = rows.get(target_id)
         if row is None:
             items.append(
@@ -377,6 +390,9 @@ def review(
             )
             continue
         try:
+            if row.version != ref.expected_version:
+                # 先比版本再做任何状态判断：列表里看到的数据已经变了（重算改了金额、别人审过）
+                raise StoreMonthError(409, ERR_STALE_VERSION, "数据已变化，请刷新后再审")
             month = (row.store_id, row.bill_month)
             if month not in closed:
                 closed[month] = month_is_closed(
@@ -407,6 +423,8 @@ def review(
                 )
                 if row.review_status not in allowed:
                     raise StoreMonthError(409, ERR_STAGE_ORDER, "这一道不能驳回这条调整")
+                # 双人：终审道驳回不能由初审人做；在拿锁、重算之前拦
+                _check_two_person(payload.stage, _first_reviewer(session, target, row.id), actor)
                 if not try_lock(session, row.store_id, row.bill_month):
                     raise StoreMonthError(409, ERR_BUSY, "这家店这个月正在重算或被修改，稍后再试")
                 new_status = "rejected"
