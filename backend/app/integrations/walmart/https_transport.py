@@ -14,6 +14,7 @@ import ipaddress
 import json
 import logging
 import re
+import struct
 import zipfile
 import zlib
 from collections.abc import Mapping
@@ -23,9 +24,9 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import httpx
+from app.integrations.walmart.contracts import PreparedRequest
 
 from app.integrations.walmart import public_wire
-from app.integrations.walmart.contracts import PreparedRequest
 
 WALMART_HOST = "https://marketplace.walmartapis.com"
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -440,6 +441,52 @@ def _zip_contains_sensitive(payload: bytes, secrets: tuple[str, ...]) -> bool:
     return _zip_contains_sensitive_bounded(payload, secrets, depth=0, budget=budget)
 
 
+def _zip_entry_count_before_open(payload: bytes) -> int:
+    """Reject oversized central directories before ZipFile creates ZipInfo objects."""
+    tail_size = min(len(payload), 65_535 + 22)
+    tail_start = len(payload) - tail_size
+    tail = payload[tail_start:]
+    marker = tail.rfind(b"PK\x05\x06")
+    if marker < 0 or marker + 22 > len(tail):
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    eocd_offset = tail_start + marker
+    comment_size = struct.unpack_from("<H", payload, eocd_offset + 20)[0]
+    if eocd_offset + 22 + comment_size != len(payload):
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    disk, central_disk, disk_entries, total_entries = struct.unpack_from(
+        "<4H", payload, eocd_offset + 4
+    )
+    if disk != 0 or central_disk != 0:
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    if total_entries != 0xFFFF:
+        if disk_entries != total_entries:
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        return total_entries
+
+    locator_offset = eocd_offset - 20
+    if locator_offset < 0 or payload[locator_offset : locator_offset + 4] != b"PK\x06\x07":
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    locator_disk, zip64_offset, disk_count = struct.unpack_from("<IQI", payload, locator_offset + 4)
+    if locator_disk != 0 or disk_count != 1:
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    zip64_marker = b"PK\x06\x06"
+    if payload[zip64_offset : zip64_offset + 4] == zip64_marker:
+        record_offset = zip64_offset
+    else:
+        record_offset = payload.rfind(zip64_marker, 0, locator_offset)
+    if record_offset < 0 or record_offset + 56 > locator_offset:
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    record_size = struct.unpack_from("<Q", payload, record_offset + 4)[0]
+    if record_size < 44 or record_offset + 12 + record_size != locator_offset:
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    zip64_disk, zip64_central_disk, disk_entries, total_entries = struct.unpack_from(
+        "<IIQQ", payload, record_offset + 16
+    )
+    if zip64_disk != 0 or zip64_central_disk != 0 or disk_entries != total_entries:
+        raise TransportRejected("WALMART_RESPONSE_INVALID")
+    return total_entries
+
+
 def _zip_contains_sensitive_bounded(
     payload: bytes,
     secrets: tuple[str, ...],
@@ -451,12 +498,13 @@ def _zip_contains_sensitive_bounded(
         return True
     if depth > MAX_ZIP_SCAN_DEPTH:
         raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+    entry_count = _zip_entry_count_before_open(payload)
+    if entry_count > MAX_ZIP_ENTRIES_SCAN - budget["entries"]:
+        raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+    budget["entries"] += entry_count
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             entries = archive.infolist()
-            budget["entries"] += len(entries)
-            if budget["entries"] > MAX_ZIP_ENTRIES_SCAN:
-                raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
             for entry in entries:
                 if _contains_sensitive_bytes(entry.filename.encode("utf-8"), secrets):
                     return True
@@ -472,15 +520,14 @@ def _zip_contains_sensitive_bounded(
                 budget["bytes"] += len(content)
                 if _contains_sensitive_bytes(content, secrets):
                     return True
-                if content.startswith((b"PK\x03\x04", b"PK\x05\x06")):
-                    nested = io.BytesIO(content)
-                    if zipfile.is_zipfile(nested):
-                        if depth >= MAX_ZIP_SCAN_DEPTH:
-                            raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
-                        if _zip_contains_sensitive_bounded(
-                            content, secrets, depth=depth + 1, budget=budget
-                        ):
-                            return True
+                nested = io.BytesIO(content)
+                if zipfile.is_zipfile(nested):
+                    if depth >= MAX_ZIP_SCAN_DEPTH:
+                        raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+                    if _zip_contains_sensitive_bounded(
+                        content, secrets, depth=depth + 1, budget=budget
+                    ):
+                        return True
     except TransportRejected:
         raise
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, zlib.error):
