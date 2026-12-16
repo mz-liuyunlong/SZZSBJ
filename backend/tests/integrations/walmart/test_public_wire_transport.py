@@ -258,3 +258,28 @@ def test_download_checks_metadata_before_fetch(monkeypatch, request_id, suffix, 
     with pytest.raises(TransportRejected, match=error):
         http.execute(store_code=STORE, request=req)
     assert [request.url.path for request in sent] == ["/v3/token", "/v4/synthetic/123"]
+
+
+@pytest.mark.parametrize("status", [200, 400])
+@pytest.mark.parametrize(
+    "body",
+    [
+        br'{"items":[{"note":"prefix synthetic\u002dbearer suffix"}]}',
+        br'{"synthetic\u002dsecret":"redacted"}',
+        '{"message":"synthetic-client"}'.encode("utf-16"),
+    ],
+)
+def test_decoded_json_rejects_credential_values(monkeypatch, status, body):
+    http, sent = transport(monkeypatch, "application/json", body, status=status)
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_SENSITIVE"):
+        http.execute(store_code=STORE, request=prepare(registry()))
+    assert len(sent) == 2
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_decoded_json_allows_normal_escaped_values(monkeypatch, status):
+    body = br'{"items":[{"note":"normal\u002dvalue"}]}'
+    http, _ = transport(monkeypatch, "application/json", body, status=status)
+    code, result = http.execute(store_code=STORE, request=prepare(registry()))
+    assert code == status
+    assert result.data == {"items": [{"note": "normal-value"}]}

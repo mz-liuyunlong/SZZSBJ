@@ -296,18 +296,25 @@ def _bounded_json_or_text(response: httpx.Response, limit: int) -> Any:
         return {"text": raw.decode("utf-8", errors="replace")[:2000]}
 
 
-def _has_sensitive_keys(value: Any, depth: int = 0) -> bool:
+def _has_sensitive_keys(value: Any, depth: int = 0, *, secrets: tuple[str, ...] = ()) -> bool:
+    """Reject sensitive fields and optionally known credential values after decoding JSON."""
     if depth > 20:
         return True
+    if isinstance(value, str):
+        return any(secret and secret in value for secret in secrets)
     if isinstance(value, dict):
         for key, item in value.items():
             key_name = "".join(ch for ch in str(key).lower() if ch.isalnum())
             if key_name in {"accesstoken", "refreshtoken", "clientsecret", "authorization"}:
                 return True
-            if _has_sensitive_keys(item, depth + 1):
+            if any(secret and secret in str(key) for secret in secrets):
+                return True
+            if _has_sensitive_keys(item, depth + 1, secrets=secrets):
                 return True
     elif isinstance(value, list):
-        return len(value) > 10000 or any(_has_sensitive_keys(item, depth + 1) for item in value)
+        return len(value) > 10000 or any(
+            _has_sensitive_keys(item, depth + 1, secrets=secrets) for item in value
+        )
     return False
 
 
@@ -392,7 +399,7 @@ def _public_response(
             data = json.loads(raw)
         except (ValueError, UnicodeError):
             data = {"code": "WALMART_PROVIDER_ERROR"}
-        if _has_sensitive_keys(data):
+        if _has_sensitive_keys(data, secrets=secrets):
             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
         return public_wire.WireResult(status, data, headers, "application/json")
     if status == 204:
@@ -450,7 +457,7 @@ def _public_response(
             data = json.loads(raw)
         except (ValueError, UnicodeError):
             raise TransportRejected("WALMART_RESPONSE_INVALID") from None
-        if _has_sensitive_keys(data):
+        if _has_sensitive_keys(data, secrets=secrets):
             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     elif kind == "xml":
         if media not in {"application/xml", "text/xml"} and not media.endswith("+xml"):
