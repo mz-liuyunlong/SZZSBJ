@@ -232,6 +232,42 @@ def _zip64_empty_archive() -> bytes:
     return record + locator + eocd
 
 
+def _zip64_wrap_classic(archive: bytes, *, prefix: bytes = b"") -> bytes:
+    import struct
+
+    eocd_sig = bytes((80, 75, 5, 6))
+    eocd_offset = archive.rfind(eocd_sig)
+    assert eocd_offset >= 0
+    _, _, disk_entries, total_entries = struct.unpack_from("<4H", archive, eocd_offset + 4)
+    directory_size, directory_offset = struct.unpack_from("<II", archive, eocd_offset + 12)
+    record = struct.pack(
+        "<4sQ2H2I4Q",
+        bytes((80, 75, 6, 6)),
+        44,
+        45,
+        45,
+        0,
+        0,
+        disk_entries,
+        total_entries,
+        directory_size,
+        directory_offset,
+    )
+    locator = struct.pack("<4sIQI", bytes((80, 75, 6, 7)), 0, eocd_offset, 1)
+    classic_eocd = bytearray(archive[eocd_offset:])
+    struct.pack_into("<4H2I", classic_eocd, 4, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
+    return prefix + archive[:eocd_offset] + record + locator + classic_eocd
+
+
+def test_protected_report_zip_accepts_nonempty_zip64_with_sfx_prefixes() -> None:
+    from app.integrations.walmart.https_transport import _zip_contains_sensitive
+
+    classic = _zip_bytes(b"synthetic")
+    for prefix in (b"", b"self-extracting-prefix"):
+        archive = _zip64_wrap_classic(classic, prefix=prefix)
+        assert _zip_contains_sensitive(archive, ("synthetic-secret",)) is False
+
+
 def test_protected_report_zip_accepts_empty_zip64_with_sfx_prefix() -> None:
     from app.integrations.walmart.https_transport import _zip_contains_sensitive
 
