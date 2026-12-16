@@ -1,4 +1,4 @@
-"""迁移 0122（结算利润 SP-2）：登记 4 个动作权限；权限分给角色时拒绝降级，否则只删这 4 个键。
+"""迁移 0123（结算利润 SP-2）：登记 4 个动作权限；权限分给角色时拒绝降级，否则只删这 4 个键。
 另：调整表部分唯一索引（同一笔生效中的指定 / 改按销售额分最多一条）：
 和 ORM 一致、已有重复拒绝升级、降级删掉。
 
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
 from tests.db.test_domestic_chain_postgresql import _alembic, _version
 
-BEFORE = "20261214_0121_settlement_profit_store_month"
-REVISION = "20261215_0122_settlement_profit_review_permissions"
+BEFORE = "20261215_0122_woo_site_coverage"
+REVISION = "20261215_0123_settlement_profit_review_permissions"
 KEYS = {
     "action:finance:settlement-profit:adjust",
     "action:finance:settlement-profit:review1",

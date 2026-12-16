@@ -656,6 +656,18 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
 - 状态：本地补丁候选，完整项目测试与页面验收待执行。
 
+## 2026-12-15 每日销售 / 订单利润 WFS 临时止损
+
+- `mart_daily_sales_item_day` 与 `mart_order_profit_sku_day` 继续使用商品管理标准 WFS 费用；低价附加费按现有规则仅加一次。标准单位费用不包含附加费。
+- 结算日实际费用事实 `fact_walmart_wfs_fee_actual` 保留，不作为销售日经营成本，待订单身份、销售日归集、覆盖率及附加费口径独立验收和负责人批准后另行发布。异常监控、结算事实及外部同步不变。
+- 生产紧急修复已由负责人执行并验收；本 PR 不执行历史重算、迁移、生产写入或外部调用。完整 CI 待验证，禁止未验收合并。
+
+## 2026-12-15 运营计划自然周期统计
+
+- 运营计划沿用现有每日销售 MART、账号及商品数据权限；当前周期为 LA 业务日左闭右开区间 `[period_start_date, period_end_date)`，月度、季度预测剩余天数不含下一周期首日。
+- 上期表现采用完整自然月或自然季度，而非当前周期等长回溯；不改变计划目标、归属及利润来源。无新增 API、字段、表、迁移或外部调用。
+- 生产已由负责人完成热修复并抽查五个周期各十款商品，独立 SQL 比对通过；本 PR 完整 CI 待验证。
+
 ## 打品跟踪共享商品备注
 
 - `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。
@@ -679,3 +691,23 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 评级仅使用每日销售的有效日数据，不再要求额外闭合凭证；缺失、重复、异常金额、成本或有效天数不足时阻止发布，任务中心记录原因。
 - 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，正式部署及每日销售真实数据验收后执行；本 PR 不操作生产。
 - 生产数据覆盖、CI 和任务注册尚需实际验收；不新增上游凭证生产链路。
+
+## 2026-12-15 WooCommerce manual price RBAC (candidate, no migration)
+
+| Interface | Authority / access |
+|---|---|
+| GET /api/woocommerce/products | Existing authenticated DIM catalog; each row additionally returns canEditPrice from existing pricing action; no change to read visibility |
+| PUT /api/woocommerce/products/{store_id}/{product_id}/price | Existing verified WooCommerce price write/readback and biz_config_audit; reuse action:products:product-management:recalculate-pricing, super-admin wildcard retained, no additional Woo store scope |
+
+No new permission catalog entries, migrations, provider endpoints, business tables or automatic grants. The existing pricing action also retains its original recalculate operation. See [API](../api/woocommerce-price-permission.md) and [SOP](../sop/woocommerce-price-permission.md).
+
+
+## 2026-12-15 WooCommerce 八站覆盖与提交锁修复
+
+| Interface / dataset | Authority / change | Access |
+|---|---|---|
+| biz_woo_auto_publish_items | NEW_SYSTEM_OWNED；claim_id UUID 主键，(item_id,target_store_id) 唯一；保留未指定站点旧 REVIEW；PREPARED 为发送前检查点 | 任务执行器写，超级管理员分页读 |
+| GET /api/woocommerce/products/publish-records | 声明记录；新增 claim_id，状态包含 PREPARED，按更新时间与 claim_id 排序 | 既有超级管理员 |
+| woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
+
+不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。

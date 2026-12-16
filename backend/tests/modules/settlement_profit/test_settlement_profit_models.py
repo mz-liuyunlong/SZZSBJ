@@ -28,7 +28,7 @@ STORE_MONTH_MIGRATION = (
 )
 # SP-2：调整表一条部分唯一索引（同一笔生效中的指定最多一条）
 REVIEW_MIGRATION = (
-    BACKEND_ROOT / "alembic" / "versions" / "20261215_0122_settlement_profit_review_permissions.py"
+    BACKEND_ROOT / "alembic" / "versions" / "20261215_0123_settlement_profit_review_permissions.py"
 )
 
 # PRP §6.2 的 18 张表与各自的业务键

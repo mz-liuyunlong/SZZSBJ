@@ -19,6 +19,8 @@
      #381 审核 P2-3）。
 运行走任务中心标准租约（execution.py 拿锁、置 running；#381 审核 P2-1）：每店每步开始前、等报表的
 每一轮都续租；续租失败（锁已被回收）立即停下，不再写库，由执行层把运行记失败。
+扣费记录翻页、查报表状态、下载报表碰上网关没答复或沃尔玛 5xx，先在这一步里重试（sem_ads.sync.call，
+最多再发 2 次，每次等之前续租）；重试完仍失败才记这一步失败。提交报表请求不重试。
 任何一家店任何一步失败，运行记为失败（错误码 WALMART_SEM_STORES_FAILED，消息列出店铺和错误码），
 其他店已写入的数据保留。只记稳定错误码和条数，不记金额、凭据。
 """
@@ -135,6 +137,7 @@ class WalmartSemSyncHandler:
         self._ordinal = 0
         self._failed: list[str] = []
         self._downloaded_windows: list[tuple[date, date]] = []
+        self._retry = sem.Retry(sleep=self._sleep, beat=self._beat)
 
     # ------------------------------------------------------------------ 入口
 
@@ -218,7 +221,7 @@ class WalmartSemSyncHandler:
     ) -> None:
         work = self._start_work(run, code, "billing", {"store": code, "step": "billing"})
         try:
-            fetched = sem.fetch_billing(walmart, code)
+            fetched = sem.fetch_billing(walmart, code, retry=self._retry)
             if not fetched.rows and fetched.total_count == 0:
                 # 接口说这家店一条都没有：库里也没有就是真没有；库里有就是接口异常，不写、记失败
                 if sem.has_billing(self.session, store_id=store_id):
@@ -240,6 +243,9 @@ class WalmartSemSyncHandler:
             except Exception:
                 savepoint.rollback()
                 raise
+        except _LeaseLost:
+            self.session.rollback()
+            raise
         except Exception as error:
             self.session.rollback()
             self._fail_work(run, work, code, "billing", sem.error_code(error))
@@ -359,7 +365,10 @@ class WalmartSemSyncHandler:
         request = item.request
         now = self._clock()
         try:
-            status = sem.check_report(walmart, request, now=now)
+            status = sem.check_report(walmart, request, now=now, retry=self._retry)
+        except _LeaseLost:
+            self.session.rollback()
+            raise
         except Exception as error:
             self.session.rollback()
             self._fail_work(run, item.work, code, "report", sem.error_code(error))
@@ -376,8 +385,12 @@ class WalmartSemSyncHandler:
             return WAITING
         savepoint = self.session.begin_nested()
         try:
-            counts = sem.download_report(self.session, walmart, request, now=now)
+            counts = sem.download_report(self.session, walmart, request, now=now, retry=self._retry)
             savepoint.commit()
+        except _LeaseLost:
+            savepoint.rollback()
+            self.session.rollback()
+            raise
         except Exception as error:
             savepoint.rollback()
             code_text = sem.error_code(error)

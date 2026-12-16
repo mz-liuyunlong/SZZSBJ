@@ -9,7 +9,7 @@
 
 ## 1. 范围
 做：
-1. 迁移（编号 = 开分支时主分支最新 + 1，现在主分支最新 0121，所以暂定 **0122**）：只登记 4 个动作权限
+1. 迁移（编号 = 主分支最新 + 1；开发中主分支先合了另一个 0122，本 PR 顺延为 **0123**，down_revision 指向那个 0122）：只登记 4 个动作权限
    `action:finance:settlement-profit:adjust` / `review1` / `review2` / `export`（export 一起登记，导出功能在 SP-5）。
    表结构不动：店铺级审核状态用 `fact_settlement_store_month_items.review_status / version`，调整用
    `manual_settlement_order_adjustments`，审核留痕用 `manual_settlement_review_actions`（target_kind = store_item / adjustment），
@@ -118,10 +118,10 @@
 ## 6. 迁移与回滚
 - 迁移插 4 行 `app_permissions`（ON CONFLICT DO NOTHING，sort_order 70082～70085），并在调整表建上面那条部分唯一索引；
   建索引前先查重，已有重复就拒绝升级（要人工处理）。不写业务数据。
-- ci.yml 两处迁移 head 断言、`test_alembic_scaffold.py` 一起改到 0122。
+- ci.yml 两处迁移 head 断言、`test_alembic_scaffold.py` 一起改到 0123。
 - 降级：4 个权限已分给角色就拒绝；否则删索引和这 4 行（数据不动）。
 - 计算口径变化（审核 P2-2）：无订单号多渠道配送费单列、审核状态归一，**CALC_VERSION 升到 2026-12-15.1**。
-- 上线步骤（运行手册同步写）：发布 → 迁移 0122 → 暂停 store_month_recalc → 跑 scripts/store_month_full_recalc.py（先演练、
+- 上线步骤（运行手册同步写）：发布 → 迁移 0123 → 暂停 store_month_recalc → 跑 scripts/store_month_full_recalc.py（先演练、
   合并发布负责人确认后 --commit，部署AI 按票执行）→ 恢复 → 只读核对。全量重算后：所有已算月份的 mcf 拆分一致；仓储费 / 其他 WFS 服务费行全部 auto；
   已审的要审行金额不变的不会被重置（只有拆出 mcf 的那家店那个月「WFS 服务费单列」变了，它是单列项、不审）。
 - 回退：计算结果不可逆；出问题先暂停 store_month_recalc、撤销有问题的调整、修规则后重算；不降级迁移。

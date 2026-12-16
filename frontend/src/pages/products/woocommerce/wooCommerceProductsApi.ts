@@ -38,6 +38,7 @@ export async function updateWooProductPrice(storeId: string, productId: string, 
 }
 
 export type WooPublishRecord = {
+  claim_id: string;
   item_id: string; state: string; retail_price: string | number | null;
   error_code: string | null; woo_product_id: number | null;
   updated_at: string; store_url: string | null;

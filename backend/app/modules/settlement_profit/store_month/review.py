@@ -666,7 +666,7 @@ def create_adjustment(
     except IntegrityError as exc:
         session.rollback()
         if _violates(exc, ADJUSTMENT_ONE_ACTIVE_INDEX):
-            # 数据库兜底（迁移 0122 的部分唯一索引）：同一笔已有生效中的指定 / 改按销售额分
+            # 数据库兜底（迁移 0123 的部分唯一索引）：同一笔已有生效中的指定 / 改按销售额分
             raise StoreMonthError(
                 409, ERR_ADJUSTMENT_EXISTS, "这一笔已经有生效中的调整，先撤销"
             ) from None

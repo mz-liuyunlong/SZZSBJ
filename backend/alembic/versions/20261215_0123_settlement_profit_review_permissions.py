@@ -15,8 +15,8 @@
 
 降级：这四个权限已分给角色就拒绝；否则删这个索引和这四个权限键（数据不动）。
 
-Revision ID: 20261215_0122_settlement_profit_review_permissions
-Revises: 20261214_0121_settlement_profit_store_month
+Revision ID: 20261215_0123_settlement_profit_review_permissions
+Revises: 20261215_0122_woo_site_coverage
 """
 
 from collections.abc import Sequence
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "20261215_0122_settlement_profit_review_permissions"
-down_revision: str | Sequence[str] | None = "20261214_0121_settlement_profit_store_month"
+revision: str = "20261215_0123_settlement_profit_review_permissions"
+down_revision: str | Sequence[str] | None = "20261215_0122_woo_site_coverage"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

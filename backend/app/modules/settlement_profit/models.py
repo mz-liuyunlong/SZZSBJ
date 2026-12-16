@@ -772,7 +772,7 @@ class SettlementOrderAdjustment(_Actor, _Timestamps, Base):
     __table_args__ = (
         Index("ix_manual_settlement_adjustments_line", "line_key"),
         Index("ix_manual_settlement_adjustments_month", "store_id", "bill_month"),
-        # 同一笔（line_key）生效中的「指定商品 / 改按销售额分」最多一条（SP-2，迁移 0122）：
+        # 同一笔（line_key）生效中的「指定商品 / 改按销售额分」最多一条（SP-2，迁移 0123）：
         # 应用层先查 ADJUSTMENT_EXISTS，数据库兜底；普通备注、改金额不受限
         Index(
             ADJUSTMENT_ONE_ACTIVE_INDEX,

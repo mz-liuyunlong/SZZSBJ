@@ -30,7 +30,7 @@ from app.modules.settlement_profit.store_month.schemas import (
 
 READ_PERMISSION: Final = "page:finance:settlement-profit:view"
 RECALC_PERMISSION: Final = "action:finance:settlement-profit:recalc"
-# SP-2（迁移 0122 登记）
+# SP-2（迁移 0123 登记）
 ADJUST_PERMISSION: Final = "action:finance:settlement-profit:adjust"
 REVIEW1_PERMISSION: Final = "action:finance:settlement-profit:review1"
 REVIEW2_PERMISSION: Final = "action:finance:settlement-profit:review2"
