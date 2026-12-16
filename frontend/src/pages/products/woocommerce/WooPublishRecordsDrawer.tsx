@@ -7,6 +7,7 @@ import { fetchWooPublishRecords, type WooPublishRecord } from "./wooCommerceProd
 const states: Record<string, { label: string; color: string }> = {
   REVIEW: { label: "待补资料 / 核实", color: "orange" },
   EXISTING: { label: "已存在 · 跳过", color: "default" },
+  PREPARED: { label: "已准备 · 尚未发送", color: "processing" },
   SUBMITTING: { label: "提交结果待确认", color: "processing" },
   UNKNOWN: { label: "远端结果未知", color: "warning" },
   REMOTE_VERIFIED: { label: "远端已确认", color: "processing" },
@@ -28,6 +29,7 @@ const reasons: Record<string, string> = {
   IDENTITY_REVIEW: "商品身份待核实",
   HISTORICAL_IDENTITY_REVIEW: "历史商品身份待核实",
   EXISTING_UNPUBLISHED: "独立站已有未发布商品",
+  EXISTING_MULTIPLE: "本站存在重复商品，人工核实",
   WOO_PUBLISH_READBACK_FAILED: "远端读取失败",
   WOO_PUBLISH_READBACK_UNVERIFIED: "远端结果未确认",
   WOO_PUBLISH_LOCAL_SYNC_FAILED: "本地入库失败，只补同步",
@@ -69,9 +71,9 @@ export default function WooPublishRecordsDrawer({ open, onClose }: { open: boole
   }, [query]);
   return <Drawer title="自动刊登记录" width="min(1280px, 100vw)" open={open} onClose={onClose}
     extra={<Button onClick={() => setReload(n => n + 1)} loading={loading}>刷新记录</Button>}>
-    <Typography.Paragraph type="secondary">每个 Item ID 的最新状态。未知结果只核查原站，不重复创建。完整执行批次请在任务中心查看。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">每个 Item ID × 独立站的最新刊登声明；旧版未指定站点的历史记录保留。未知结果只核查原站，不重复创建。完整执行批次请在任务中心查看。</Typography.Paragraph>
     {error && <Alert type="error" showIcon message={`读取刊登记录失败：${error}`} />}
-    <Table<WooPublishRecord> rowKey="item_id" columns={columns}
+    <Table<WooPublishRecord> rowKey="claim_id" columns={columns}
       size="small" bordered loading={loading} dataSource={loading ? [] : result?.items ?? []}
       scroll={{ x: 1135 }}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? "读取失败" : "暂无刊登记录"} /> }}

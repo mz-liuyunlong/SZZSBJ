@@ -43,7 +43,7 @@ jobs:
           import xml.etree.ElementTree as ET
           cases = list(ET.parse('/tmp/woo.xml').getroot().iter('testcase'))
           recovery = [c for c in cases if 'test_auto_publish_recovery_postgresql' in c.get('classname', '')]
-          assert len(recovery) == 4, f'Expected 4 PostgreSQL cases, got {len(recovery)}'
+          assert len(recovery) == 7, f'Expected 7 PostgreSQL cases, got {len(recovery)}'
           assert not any(c.find('skipped') is not None for c in recovery)
           assert not any(c.find('failure') is not None or c.find('error') is not None for c in recovery)
           CHECK

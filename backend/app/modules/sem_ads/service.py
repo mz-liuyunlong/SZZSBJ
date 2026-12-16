@@ -31,7 +31,7 @@ from typing import Any, Final, Literal
 from sqlalchemy import Date, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
-from app.modules.data_pages.listing_info import like_pattern, listing_info, owner_keys
+from app.modules.data_pages.listing_info import like_pattern, listing_info, owner_keys, sku_keys
 from app.modules.data_pages.store_names import store_names
 from app.modules.fx_rates.reader import load_usd_cny_rates, month_key
 from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
@@ -322,7 +322,11 @@ def campaign_rows(
     if sku_or_item:
         value = sku_or_item.strip()
         conditions.append(
-            or_(perf.item_id == value, func.lower(func.btrim(perf.sku)) == value.lower())
+            or_(
+                perf.item_id == value,
+                func.lower(func.btrim(perf.sku)) == value.lower(),
+                tuple_(perf.store_id, perf.item_id).in_(sku_keys(value)),
+            )
         )
     if owner:
         conditions.append(tuple_(perf.store_id, perf.item_id).in_(owner_keys(owner.strip())))
