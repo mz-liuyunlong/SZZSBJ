@@ -47,17 +47,18 @@ published store-scoped policy. Existing packaged/static modes reject them.
 
 ## Second catalog batch
 
-The [279-row crosswalk](../../backend/app/integrations/walmart/public_catalog_coverage.csv)
+The [298-row crosswalk](../../backend/app/integrations/walmart/public_catalog_coverage.csv)
 keeps the source sheet, physical row, method and URL, suggested cadence, status,
 candidate keys and gaps. Cadence is planning data only. No scheduler reads it.
-The 19 inbound event rows are excluded. Neither the CSV nor the limits table
-is consulted to grant access.
+The 19 inbound event rows are recorded as `inbound_deferred`, with no outbound
+operation key. Neither the CSV nor the limits table grants access.
 
 | Sheet | Status at this revision |
 | --- | --- |
 | API | 36 registered main-only GETs, 71 packaged path candidates, 93 needing review, 5 excluded |
 | Reports | 22 packaged v1 parameters, 23 additional parameter-only variants, 1 unresolved fitment entry |
 | Feeds | 5 registered submit profiles, 23 quota-only entries |
+| Webhook | 19 inbound events tracked separately; no receiver or outbound key |
 
 The registry has 77 packaged and 41 main-side keys. Store approvals and live
 provider verification are separate. Each new non-GET remains a write. No
@@ -145,7 +146,8 @@ also have guide/reference differences. Do not rewrite those automatically.
 ## Verification
 
 Run the public catalog, bulk catalog, wire, file stage, unified API, protocol
-and gateway tests under backend. The crosswalk test compares all row numbers,
+and gateway tests under backend. The crosswalk test pins the source sheet,
+physical row, capability, request and suggested cadence. It also compares
 registered keys, paths, feed types and report pairs with the main registry.
 These tests use local fixtures. No real credentials or store traffic are needed.
 Full CI and independent authorization review remain separate acceptance gates.
