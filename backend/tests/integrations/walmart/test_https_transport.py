@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
+import io
+import zipfile
 
 import httpx
 import pytest
@@ -13,6 +15,13 @@ from app.integrations.walmart.https_transport import (
     TransportRejected,
     WalmartHttpsTransport,
 )
+
+
+def _zip_bytes(content: bytes) -> bytes:
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("report.txt", content)
+    return result.getvalue()
 
 
 class FakeSecretResolver:
@@ -208,7 +217,7 @@ def test_protected_report_zip_rejects_credential_values_before_return(
                     ).encode(),
                 )
             if url.endswith("/v3/reports/synthetic"):
-                return FakeStream(200, b"PK\x03\x04fake-secret")
+                return FakeStream(200, _zip_bytes(b"fake-secret"))
             pytest.fail("unexpected provider request")
 
     FakeClient.instances.clear()
@@ -341,7 +350,7 @@ def test_protected_report_zip_same_origin_no_token(monkeypatch):
             assert url == "https://marketplace.walmartapis.com/v3/reports/synthetic"
             assert "WM_SEC.ACCESS_TOKEN" not in kwargs["headers"]
             assert kwargs["timeout"] == 30.0
-            return FakeStream(200, b"PK\x03\x04synthetic")
+            return FakeStream(200, _zip_bytes(b"synthetic"))
 
     monkeypatch.setattr(httpx, "Client", ZipClient)
     transport = WalmartHttpsTransport(

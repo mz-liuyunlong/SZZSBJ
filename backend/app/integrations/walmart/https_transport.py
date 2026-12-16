@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import io
 import json
 import logging
 import re
+import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -32,6 +35,8 @@ MAX_TOKEN_RESPONSE_BYTES = 16 * 1024
 PROTECTED_TOKEN_TIMEOUT_SECONDS = 12.0
 PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS = 30.0
 MAX_ZIP_RESPONSE_BYTES = 3 * 1024 * 1024 + 512 * 1024
+MAX_ZIP_UNCOMPRESSED_SCAN_BYTES = 64 * 1024 * 1024
+MAX_ZIP_ENTRIES_SCAN = 10_000
 _PRIVATE_NETS = tuple(
     ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
@@ -396,15 +401,47 @@ def _fetch_protected_report_zip(
         if download.status_code != 200:
             raise TransportRejected("WALMART_REPORT_DOWNLOAD_FAILED")
         payload = _bounded_bytes(download, MAX_ZIP_RESPONSE_BYTES)
-    if _contains_sensitive_bytes(payload, secrets):
-        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     if not payload.startswith((b"PK\x03\x04", b"PK\x05\x06")):
         raise TransportRejected("WALMART_RESPONSE_INVALID")
+    if _zip_contains_sensitive(payload, secrets):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     return status, {
         "content_type": "application/zip",
         "request_id": expected_request_id,
         "data_base64": base64.b64encode(payload).decode("ascii"),
     }
+
+
+def _zip_contains_sensitive(payload: bytes, secrets: tuple[str, ...]) -> bool:
+    """Inspect bounded ZIP members, not only compressed bytes, for credential echoes."""
+    if _contains_sensitive_bytes(payload, secrets):
+        return True
+    total = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_ZIP_ENTRIES_SCAN:
+                raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+            for entry in entries:
+                if _contains_sensitive_bytes(entry.filename.encode("utf-8"), secrets):
+                    return True
+                if entry.is_dir():
+                    continue
+                remaining = MAX_ZIP_UNCOMPRESSED_SCAN_BYTES - total
+                if entry.file_size > remaining:
+                    raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+                with archive.open(entry) as member:
+                    content = member.read(remaining + 1)
+                if len(content) > remaining:
+                    raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+                total += len(content)
+                if _contains_sensitive_bytes(content, secrets):
+                    return True
+    except TransportRejected:
+        raise
+    except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, zlib.error):
+        raise TransportRejected("WALMART_RESPONSE_INVALID") from None
+    return False
 
 
 def _public_response(
