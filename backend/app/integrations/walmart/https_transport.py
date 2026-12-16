@@ -406,7 +406,16 @@ def _public_response(
         link = _bounded_json(response, MAX_RESPONSE_BYTES)
         if not isinstance(link, dict) or _has_sensitive_keys(link):
             raise TransportRejected("WALMART_RESPONSE_INVALID")
+        # Keep the packaged report correlation guard on shared file contracts too.
+        # Other file APIs need not use a report identifier.
+        expected_id = request.query.get("requestId")
+        if expected_id is not None and link.get("requestId") not in (None, expected_id):
+            raise TransportRejected("WALMART_REPORT_REQUEST_MISMATCH")
         url = public_wire.download_url(link.get(download["url_field"]), download["path_prefix"])
+        # A same-origin URL must not turn an authentication value into URL data.
+        decoded_url = unquote(url)
+        if any(secret and (secret in url or secret in decoded_url) for secret in secrets):
+            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
         with client.stream(
             "GET",
             url,

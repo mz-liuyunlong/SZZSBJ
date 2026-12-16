@@ -22,6 +22,7 @@ from app.integrations.walmart.contracts import (
     sha256_hex,
 )
 from app.integrations.walmart.https_transport import ClientCredentials, WalmartHttpsTransport
+from app.integrations.walmart.owner_approval import approve_reviewed_event
 from app.integrations.walmart.scf_bridge import GatewayNotDispatched, ProtectedScfBridge
 
 STORE = "CN2601"
@@ -123,13 +124,31 @@ def test_signed_large_transfer_roundtrip(monkeypatch, stage, method, size_mb):
     requests = []
     events = []
 
+    class OwnerGrant:
+        def eval(self, script, key_count, *args):
+            # Only Redis is simulated. The owner verifier resolves the staged
+            # upload independently and must match the approved contract.
+            digest, _, _, _ = args[key_count:]
+            approved.add(digest)
+            return 1
+
     def owner_review(event):
         assert upload
         assert len(public_wire.json_bytes(event)) < public_wire.INLINE_EVENT_MAX
         assert file_stage.read_event_body(event, op.wire, role="owner") == body
         digest = sha256_hex(event)
-        approved.add(digest)
-        return digest
+        receipt = approve_reviewed_event(
+            OwnerGrant(),
+            event,
+            reviewed_digest=digest,
+            public_keys_json=public_wire.json_bytes({signer.kid: signer.public_key_b64()}).decode(),
+            store=STORE,
+            function=FUNCTION,
+            operation_key=op.key,
+            shared_policy=True,
+            trusted_registry=registry,
+        )
+        return receipt["approval_sha256"]
 
     def admit(event, request):
         assert request.key == op.key

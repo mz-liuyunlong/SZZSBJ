@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -226,3 +228,33 @@ def test_presigned_download_stays_same_origin_and_uses_no_bearer(monkeypatch):
     _, result = http.execute(store_code=STORE, request=prepare(reg))
     assert base64.b64decode(result.data["data_base64"]) == b"file"
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("request_id", "suffix", "error"),
+    [
+        ("different", "sample", "WALMART_REPORT_REQUEST_MISMATCH"),
+        ("expected", "synthetic-bearer", "WALMART_RESPONSE_SENSITIVE"),
+        ("expected", "synthetic%2Dsecret", "WALMART_RESPONSE_SENSITIVE"),
+    ],
+)
+def test_download_checks_metadata_before_fetch(monkeypatch, request_id, suffix, error):
+    link = {
+        "requestId": request_id,
+        "downloadURL": "https://marketplace.walmartapis.com/v3/files/abc?sig=" + suffix,
+    }
+    http, sent = transport(monkeypatch, "application/json", json.dumps(link).encode())
+    op = registry(
+        kind="file",
+        response_media=["application/octet-stream"],
+        download={"url_field": "downloadURL", "path_prefix": "/v3/files/"},
+    ).get("synthetic_public")
+    reg = ContractRegistry(
+        (replace(op, fields=(*op.fields, Field("requestId", "query", required=True))),)
+    )
+    req = reg.prepare(
+        op.key, params={"id": "123", "WM_GLOBAL_VERSION": "3.1", "requestId": "expected"}
+    )
+    with pytest.raises(TransportRejected, match=error):
+        http.execute(store_code=STORE, request=req)
+    assert [request.url.path for request in sent] == ["/v3/token", "/v4/synthetic/123"]
