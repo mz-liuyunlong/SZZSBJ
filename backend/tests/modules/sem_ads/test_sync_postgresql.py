@@ -11,7 +11,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -21,8 +22,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
+from app.integrations.walmart.gateway import WalmartGateway
 from app.modules.integration_sync.catalog import IntegrationCatalogService
-from app.modules.integration_sync.execution import SyncRunExecutionService
+from app.modules.integration_sync.execution import SEM_LOCK_LEASE_DURATION, SyncRunExecutionService
 from app.modules.integration_sync.handlers import walmart_sem_sync as handler_module
 from app.modules.integration_sync.handlers.walmart_sem_sync import WalmartSemSyncHandler
 from app.modules.integration_sync.models import (
@@ -313,6 +315,53 @@ def test_lease_lost_before_a_retry_stops_without_resending() -> None:
             retry=sync.Retry(sleep=slept.append, beat=lost),
         )
     assert walmart.count == 1 and slept == []
+
+
+def _protected_adapter(gateway: Mock) -> sync.ProtectedSemCall:
+    gateway.stores = frozenset({"SYN01"})
+    factory = Mock()
+    factory.return_value.__enter__ = Mock()
+    factory.return_value.__exit__ = Mock(return_value=False)
+    factory.return_value.__enter__.return_value.scalar.return_value = None
+    return sync.ProtectedSemCall(cast(WalmartGateway, gateway), factory)
+
+
+def test_protected_sem_requires_task_heartbeat() -> None:
+    gateway = Mock()
+    adapter = _protected_adapter(gateway)
+    with pytest.raises(sync.SemSyncError, match="WALMART_SEM_TASK_LEASE_REQUIRED"):
+        adapter("SYN01", "POST", p.BILLING_PATH, body=p.billing_body(0))
+    gateway.call.assert_not_called()
+
+
+@pytest.mark.parametrize("lose_before_dispatch", [True, False])
+def test_protected_sem_lease_loss_prevents_dispatch_or_retry(
+    lose_before_dispatch: bool,
+) -> None:
+    gateway = Mock()
+    gateway.call.return_value = Result(503, {})
+    adapter = _protected_adapter(gateway)
+    beats = 0
+
+    def heartbeat() -> None:
+        nonlocal beats
+        beats += 1
+        if beats == (1 if lose_before_dispatch else 2):
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+
+    adapter.bind_heartbeat(heartbeat)
+    slept: list[float] = []
+    with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+        sync.call(
+            adapter,
+            "SYN01",
+            "POST",
+            p.BILLING_PATH,
+            body=p.billing_body(0),
+            retry=sync.Retry(sleep=slept.append),
+        )
+    assert gateway.call.call_count == (0 if lose_before_dispatch else 1)
+    assert slept == []
 
 
 def test_report_body_is_a_date_range_filter() -> None:
@@ -818,7 +867,7 @@ def _production_fakes(monkeypatch: pytest.MonkeyPatch, fake: FakeWalmart) -> Non
     monkeypatch.setattr(sync, "production_store_codes", lambda environ=None: {STORE_A: "SYN01"})
     # 测试里业务事务不提交，独立 session 续租看不到锁；这里只验证执行层的拿锁 / 回收
     monkeypatch.setattr(
-        SyncRunExecutionService, "_heartbeat_data_pages_lock", staticmethod(lambda run_id: None)
+        SyncRunExecutionService, "_heartbeat_sem_lock", staticmethod(lambda run_id: None)
     )
 
 
@@ -829,7 +878,16 @@ def test_execution_takes_the_lease_runs_and_releases_it(
     fake.request_ids = {"SYN01": ["req-a"]}
     _production_fakes(monkeypatch, fake)
     run, _ = make_run(session, "manual", status="queued")
+    observed: list[timedelta] = []
+
+    def observe_lease(run_id: Any) -> None:
+        lock = IntegrationSyncRepository(session).get_lock_for_run(run_id)
+        assert lock is not None
+        observed.append(lock.expires_at - lock.heartbeat_at)
+
+    monkeypatch.setattr(SyncRunExecutionService, "_heartbeat_sem_lock", staticmethod(observe_lease))
     SyncRunExecutionService(session).execute(run.id)
+    assert observed and all(duration == SEM_LOCK_LEASE_DURATION for duration in observed)
     session.refresh(run)
     assert run.status == "succeeded"
     assert set(work_items(session, run)) == {"SYN01:billing", "SYN01:report"}
@@ -887,6 +945,106 @@ def test_lost_lease_stops_without_writing_more(session: Session) -> None:
     # 第一家店扣费做完；第二家店开始前续租失败，之后什么都没写
     assert set(work_items(session, run)) == {"SYN01:billing"}
     assert run.status == "running"
+
+
+def test_protected_sem_submission_lease_loss_stops_handler(session: Session) -> None:
+    gateway = Mock()
+    adapter = _protected_adapter(gateway)
+    operations: list[str] = []
+    lost = False
+
+    def dispatch(store_code: str, operation: str, **kwargs: Any) -> Result:
+        nonlocal lost
+        operations.append(operation)
+        if operation == "sem_billing_history":
+            return Result(
+                200,
+                {
+                    "pagination": {
+                        "pageNo": 0,
+                        "pageSize": 200,
+                        "totalCount": 0,
+                        "totalPages": 1,
+                    }
+                },
+            )
+        assert operation == "report_request_create"
+        lost = True
+        return Result(200, {"requestId": "req-lost", "requestStatus": "RECEIVED"})
+
+    def heartbeat() -> None:
+        if lost:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+
+    gateway.call.side_effect = dispatch
+    run, interface = make_run(session)
+    handler = WalmartSemSyncHandler(
+        session,
+        walmart=adapter,
+        store_codes={STORE_A: "SYN01"},
+        heartbeat=heartbeat,
+        clock=Clock(NOW),
+        report_wait=timedelta(0),
+    )
+    with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+        handler.execute(run, interface)
+    assert operations == ["sem_billing_history", "report_request_create"]
+    assert "req-lost" not in requests(session)
+    assert run.status == "running"
+    assert work_items(session, run)["SYN01:report"].status == "running"
+
+
+def test_sem_commit_guard_rolls_back_unpublished_billing(session: Session) -> None:
+    fake = FakeWalmart()
+    fake.billing["SYN01"] = [billing_item("2026-11-30T08:28:07.890", "2026-11-28", "-1.00")]
+
+    def guard() -> None:
+        if fake.calls:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+
+    run, interface = make_run(session)
+    handler = WalmartSemSyncHandler(
+        session,
+        walmart=fake,
+        store_codes={STORE_A: "SYN01"},
+        commit_guard=guard,
+        clock=Clock(NOW),
+        report_wait=timedelta(0),
+    )
+    with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+        handler.execute(run, interface)
+    assert fake.paths("SYN01") == [p.BILLING_PATH]
+    assert billing_rows(session) == []
+    assert work_items(session, run)["SYN01:billing"].status == "running"
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_sem_lease_renewal_never_revives_expired_lock(session: Session, expired: bool) -> None:
+    run, _ = make_run(session)
+    now = datetime.now(UTC)
+    acquired = now - timedelta(minutes=20)
+    expires = now + timedelta(minutes=-1 if expired else 1)
+    lock = IntegrationSyncLock(
+        id=uuid4(),
+        provider=WALMART_SEM_PROVIDER,
+        interface_key=WALMART_SEM_SYNC_SPEC.interface_key,
+        run_id=run.id,
+        lock_token_hash="0" * 64,
+        acquired_at=acquired,
+        heartbeat_at=acquired,
+        expires_at=expires,
+    )
+    session.add(lock)
+    session.flush()
+    if expired:
+        with pytest.raises(ProductInfoOneTimeRunError, match="SYNC_LOCK_LEASE_LOST"):
+            SyncRunExecutionService._renew_sem_lease(session, run.id)
+        assert lock.expires_at == expires
+    else:
+        SyncRunExecutionService._renew_sem_lease(session, run.id)
+        assert lock.expires_at - lock.heartbeat_at == SEM_LOCK_LEASE_DURATION
+        assert SEM_LOCK_LEASE_DURATION == timedelta(minutes=10)
+        assert lock.heartbeat_at >= now
 
 
 def test_unexpected_error_fails_the_run(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1096,3 +1254,25 @@ def test_report_download_refreshes_primary_mart_for_sem_task_scope(
     assert published == [("primary", day)]
     assert work_items(session, run)[f"{day.isoformat()}:mart"].status == "succeeded"
     assert run.status == "succeeded"
+
+
+def test_protected_sem_pending_report_blocks_a_different_submission_key() -> None:
+    gateway = Mock()
+    adapter = _protected_adapter(gateway)
+    adapter.bind_heartbeat(lambda: None)
+    ledger = Mock()
+    ledger.has_open_for_actor.return_value = True
+    adapter._ledger = ledger
+    with pytest.raises(sync.SemSyncError, match="WALMART_WRITE_PENDING_REVIEW"):
+        adapter(
+            "SYN01",
+            "POST",
+            p.REPORT_REQUEST_PATH,
+            query=p.REPORT_QUERY,
+            body=p.report_body(date(2026, 11, 1), date(2026, 11, 30)),
+            submission_key="sem:report:another-attempt",
+        )
+    ledger.has_open_for_actor.assert_called_once_with(
+        store_code="SYN01", operation_key="report_request_create", actor_uid="walmart-sem-sync"
+    )
+    gateway.call.assert_not_called()

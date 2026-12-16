@@ -6,7 +6,8 @@ report requests for the report types probed in 2026-10-11 and bring the generate
 Flow (three contracts, all against marketplace.walmartapis.com):
 1. ``report_request_create``  POST /v3/reports/reportRequests?reportType=&reportVersion=v1
    body: an object with optional ``dataStartTime`` / ``dataEndTime`` (ISO-8601 UTC) and
-   nothing else; send ``{}`` to let Walmart use its default window (body is required so the
+   the existing SEM sync's single date-range row filter is also supported;
+   send ``{}`` to let Walmart use its default window (body is required so the
    read-only transport always sees an object).
    It creates a *report request* on Walmart's side and changes no seller data, so it is
    listed in ``READ_SEMANTIC_NON_GET_KEYS``; the body schema pins the two filter keys.
@@ -58,6 +59,22 @@ REPORT_REQUEST_BODY_SCHEMA: dict[str, object] = {
     "properties": {
         "dataStartTime": {"type": "string", "maxLength": 32},
         "dataEndTime": {"type": "string", "maxLength": 32},
+        "rowFilters": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": ["rangeFilter"]},
+                    "columnName": {"type": "string", "enum": ["Date"]},
+                    "from": {"type": "string", "format": "date", "maxLength": 10},
+                    "to": {"type": "string", "format": "date", "maxLength": 10},
+                },
+                "required": ["type", "columnName", "from", "to"],
+                "additionalProperties": False,
+            },
+        },
     },
     "additionalProperties": False,
 }

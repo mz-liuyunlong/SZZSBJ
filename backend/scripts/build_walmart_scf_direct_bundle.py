@@ -29,6 +29,7 @@ MODULES = (
     "contracts.py",
     "direct_readonly_transport.py",
     "feeds_catalog.py",
+    "file_stage.py",
     "generic_executor.py",
     "generic_protocol.py",
     "generic_transport.py",
@@ -39,6 +40,7 @@ MODULES = (
     "misc_catalog.py",
     "operations_catalog.py",
     "payment_catalog.py",
+    "public_wire.py",
     "recon_catalog.py",
     "reports_catalog.py",
     "returns_catalog.py",
@@ -54,6 +56,7 @@ PACKAGE = pathlib.Path("app/integrations/walmart")
 ENTRYPOINT = "from app.integrations.walmart.scf_runtime import main_handler\n"
 BROKER_MODULES = (
     "contracts.py",
+    "public_wire.py",
     "https_transport.py",
     "tencent_api.py",
     "tencent_ssm.py",

@@ -98,6 +98,7 @@ def main() -> None:
                 "app/integrations/__init__.py",
                 "app/integrations/walmart/__init__.py",
                 "app/integrations/walmart/contracts.py",
+                "app/integrations/walmart/public_wire.py",
                 "app/integrations/walmart/https_transport.py",
                 "app/integrations/walmart/tencent_api.py",
                 "app/integrations/walmart/tencent_ssm.py",

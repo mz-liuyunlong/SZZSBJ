@@ -26,6 +26,7 @@ from app.integrations.walmart.remote_dispatch import (
     REMOTE_COLLECTION_STORES,
     DispatchRejected,
     parse_routes,
+    require_legacy_worker_route,
 )
 from app.integrations.walmart.remote_recovery import cleanup_verified_run
 from app.integrations.walmart.scf_read_factory import RefreshingScfApi
@@ -47,6 +48,7 @@ def collect_store_read_only(
     Must be called only by an owner-controlled, explicitly approved scheduler.
     The owner must install the compatible worker and approve egress/SSM IAM.
     """
+    require_legacy_worker_route()
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
     routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))

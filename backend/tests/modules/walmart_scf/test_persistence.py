@@ -219,7 +219,16 @@ def _production_env(monkeypatch, tmp_path) -> None:
     pem.write_bytes(
         ContractSigner.generate(kid="szzsbj-2026-10", registry=reviewed_registry()).private_pem()
     )
-    monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", "3")
+    # Build the real default gateway; Redis clients are lazy and no calls are sent.
+    monkeypatch.delenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
+    approvals = tmp_path / "approvals"
+    approvals.mkdir(mode=0o700)
+    monkeypatch.setenv("SZZSBJ_WALMART_OWNER_APPROVAL_DIR", str(approvals))
+    monkeypatch.setenv("SZZSBJ_WALMART_SCAN_REDIS_URL", "rediss://scan.invalid/0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REQUEST_BUDGET_REDIS_URL", "rediss://budget.invalid/0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REQUEST_BUDGET_LIMIT", "10")
+    monkeypatch.setenv("SZZSBJ_WALMART_REQUEST_BUDGET_WINDOW_MS", "60000")
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", '{"110711149920800256": "HK2614"}')
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_CVM_ROLE", "role")
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN", "qcs::cam::uin/1:roleName/x")
@@ -237,6 +246,7 @@ def test_build_production_gateway_wires_persistence(monkeypatch, sqlite_factory,
     _production_env(monkeypatch, tmp_path)
     gateway = build_production_gateway(sqlite_factory, identity_provider=NoNetwork())
     assert isinstance(gateway, WalmartGateway)
+    assert gateway._protected_non_get
     assert isinstance(gateway.ledger, DbWriteLedger)
     assert (tmp_path / "outbox").is_dir() and gateway.pending_audit == 0
     # The default (no ledger passed) is refused by from_env itself.
@@ -590,3 +600,63 @@ def test_postgres_checked_resolution_has_one_winner(pg_factory):
     assert results.count("ok") == 1
     assert results.count("WALMART_RECONCILE_ATTEMPT_CHANGED") == 3
     assert ledger.status(key) == "ok"
+
+
+def test_report_creation_blocks_new_keys_while_store_has_open_attempt(sqlite_factory):
+    fields = {**FIELDS, "operation_key": "report_request_create"}
+    ledger = DbWriteLedger(sqlite_factory)
+    ledger.begin("report:old", **fields)
+    ledger.finish(
+        "report:old",
+        outcome="unknown",
+        status_code=200,
+        error_code="WALMART_REPORT_RECEIPT_PENDING",
+    )
+    restarted = DbWriteLedger(sqlite_factory)
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        restarted.begin("report:new-window", **fields)
+    restarted.begin("report:other-store", **{**fields, "store_code": "HK2615"})
+    restarted.resolve("report:old", outcome="ok", note="verified report receipt")
+    restarted.begin("report:new-window", **fields)
+
+
+def test_pg_report_creation_serializes_different_keys_for_same_store(pg_factory):
+    fields = {**FIELDS, "operation_key": "report_request_create"}
+    ledger = DbWriteLedger(pg_factory)
+    barrier = threading.Barrier(2)
+    results = []
+
+    def submit(key):
+        barrier.wait()
+        try:
+            ledger.begin(key, **fields)
+            results.append("won")
+        except GatewayError as error:
+            results.append(error.code)
+
+    threads = [threading.Thread(target=submit, args=(f"report:race:{i}",)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert sorted(results) == ["WALMART_WRITE_PENDING_REVIEW", "won"]
+
+
+def test_actor_scope_open_attempt_survives_a_new_business_key(sqlite_factory):
+    ledger = DbWriteLedger(sqlite_factory)
+    fields = {**FIELDS, "operation_key": "report_request_create", "actor_uid": "walmart-sem-sync"}
+    scope = {
+        "store_code": fields["store_code"],
+        "operation_key": fields["operation_key"],
+        "actor_uid": fields["actor_uid"],
+    }
+    assert not ledger.has_open_for_actor(**scope)
+    ledger.begin("sem:report:old", **fields)
+    assert ledger.has_open_for_actor(**scope)
+    assert not ledger.has_open_for_actor(**{**scope, "actor_uid": "other-actor"})
+    ledger.finish("sem:report:old", outcome="unknown", status_code=None, error_code="TIMEOUT")
+    assert ledger.has_open_for_actor(**scope)
+    pending = ledger.pending_attempt("sem:report:old")
+    assert pending is not None
+    ledger.resolve_checked(pending, outcome="ok", evidence_ref="report-receipt")
+    assert not ledger.has_open_for_actor(**scope)

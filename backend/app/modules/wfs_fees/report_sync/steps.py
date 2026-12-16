@@ -21,7 +21,7 @@ next_action_at 推到「现在 + 这一步的 time_limit + 120 秒」；Celery �
 - 线路没就绪（一定没发出）：任务留在原状态、不计入 12 次失败，记原因和「从什么时候起没就绪」；
   同一家店连续超过 1 小时没就绪，任务中心这次运行标红（导师回复 28）。
 - 下单结果不明（请求已交给子服务器、没拿到可信答复）：任务留在 queued、``walmart_status`` 记
-  ``SUBMIT_UNKNOWN``；下一轮先列请求找它，一小时内不重下。
+  ``SUBMIT_UNKNOWN``；下一轮先列请求找它。未获得可信回查证据前（即使超过一小时）也不重下。
 """
 
 from __future__ import annotations
@@ -60,7 +60,15 @@ STEP_SUBMIT: Final = "submit"
 STEP_POLL: Final = "poll"
 STEP_DOWNLOAD: Final = "download"
 STEP_REVIEW: Final = "review_accelerator"
-SOFT_LIMIT_SECONDS: Final = {STEP_SUBMIT: 60, STEP_POLL: 60, STEP_DOWNLOAD: 120, STEP_REVIEW: 120}
+# One store call can spend 30s on SSH verification, up to 170s on
+# identity/token acquisition, then 50s on ordinary SSH or 110s on ZIP SSH.
+# Submit may make two sequential calls. Review remains a bounded multi-page step.
+SOFT_LIMIT_SECONDS: Final = {
+    STEP_SUBMIT: 540,
+    STEP_POLL: 300,
+    STEP_DOWNLOAD: 420,
+    STEP_REVIEW: 600,
+}
 HARD_GRACE_SECONDS: Final = 30
 LEASE_GRACE_SECONDS: Final = 120
 
@@ -403,7 +411,12 @@ def _parse_time(value: Any) -> datetime | None:
 
 
 def reusable_request(
-    requests: Iterable[Mapping[str, Any]], start: date, end: date, now: datetime
+    requests: Iterable[Mapping[str, Any]],
+    start: date,
+    end: date,
+    now: datetime,
+    *,
+    not_before: datetime | None = None,
 ) -> tuple[str, str, datetime | None] | None:
     """沃尔玛那边 30 天内同范围、没失败的请求：(请求号, 状态, 提交时间)。
 
@@ -427,8 +440,14 @@ def reusable_request(
         submitted = _parse_time(item.get("requestSubmissionDate"))
         if submitted is not None and now - submitted > timedelta(days=REUSE_DAYS):
             continue
+        if not_before is not None and (
+            submitted is None
+            or submitted < not_before
+            or status not in {"RECEIVED", "INPROGRESS", "READY"}
+        ):
+            continue
         found.append((status == READY, submitted or now, request_id, status))
-    if not found:
+    if not found or (not_before is not None and len({row[2] for row in found}) != 1):
         return None
     _, submitted, request_id, status = max(found)
     return request_id, status, submitted
@@ -481,6 +500,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         job.period_start,
         job.period_end,
         now,
+        not_before=job.last_post_at if job.walmart_status == SUBMIT_UNKNOWN else None,
     )
     if reuse is not None:
         request_id, status, submitted = reuse
@@ -492,12 +512,32 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         job.next_action_at = last + RATE_WAIT
         job.updated_at = now
         return "deferred_rate_window"
+    # An absent request in a bounded list is not proof that a previous POST
+    # did not execute. This also fences new jobs after an older job failed.
+    pending = session.scalar(
+        select(WalmartWfsReportJob.id)
+        .where(
+            WalmartWfsReportJob.source_account_ref == job.source_account_ref,
+            WalmartWfsReportJob.store_id == job.store_id,
+            WalmartWfsReportJob.report_type == job.report_type,
+            WalmartWfsReportJob.walmart_status == SUBMIT_UNKNOWN,
+            WalmartWfsReportJob.last_post_at.is_not(None),
+        )
+        .limit(1)
+    )
+    if job.walmart_status == SUBMIT_UNKNOWN or pending is not None:
+        job.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+        job.next_action_at = now + SLOW_POLL
+        job.updated_at = now
+        return "pending_review"
     if job.submit_attempts >= MAX_SUBMITS:
         _finish(job, "failed", now, "WFS_REPORT_SUBMIT_EXHAUSTED")
         return "failed"
-    # 3. 下单前先把 last_post_at 写进库（被杀也算下过，一小时内不会再下）
+    # Persist uncertain intent BEFORE dispatch, including a worker hard kill.
     previous_post, previous_attempts = job.last_post_at, job.submit_attempts
+    previous_status = job.walmart_status
     job.last_post_at = now
+    job.walmart_status = SUBMIT_UNKNOWN
     job.submit_attempts += 1
     job.updated_at = now
     session.commit()
@@ -514,9 +554,12 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         # 否则要白等一小时才能再下单；也不记 SUBMIT_UNKNOWN（导师回复 33）
         job.last_post_at = previous_post
         job.submit_attempts = previous_attempts
+        job.walmart_status = previous_status
         session.commit()
         raise
     except wm.RateLimited:
+        # A received provider rate-limit response is not a transport timeout.
+        job.walmart_status = previous_status
         job.next_action_at = ctx.now() + RATE_WAIT
         job.error_code = "WFS_REPORT_RATE_LIMITED"
         return "rate_limited"

@@ -62,10 +62,19 @@ def store_server_route() -> bool:
     return os.getenv(ROUTE_ENV, "").strip() == STORE_SERVER_ROUTE
 
 
+def _strict_route_blocked() -> bool:
+    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
+
+    try:
+        require_legacy_execution(os.environ)
+    except GatewayError:
+        return True
+    return False
+
+
 def channel_can_write() -> bool:
-    """建货件、取箱唛只走店铺子服务器线路（``ROUTE_ENV``）。没打开就不能写，
-    不看统一 Walmart 通道的协议，也不退回云函数直连。"""
-    return store_server_route()
+    """保留店铺子服务器线路；严格 V3 模式禁止未验收的旧执行器。"""
+    return store_server_route() and not _strict_route_blocked()
 
 
 @lru_cache(maxsize=4)
@@ -134,6 +143,11 @@ def get_creation_gateway() -> CreationGateway:
     mode = creation_mode()
     if mode == "off":
         return DisabledGateway()
+    if _strict_route_blocked():
+        return DisabledGateway(
+            "子服务器 V3 安全执行层尚未验收，请勿提前切换严格模式",
+            code="WFS_STORE_SERVER_V3_REQUIRED",
+        )
     if not channel_can_write():
         # 开关开了但子服务器线路没开（或已关闭）：停止建货件，按钮置灰写原因，
         # 确认创建 503，不占箱子；不换别的线路（#424 终审）

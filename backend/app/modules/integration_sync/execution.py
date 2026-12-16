@@ -114,6 +114,9 @@ from app.modules.settlement_profit.tasks import kick_order_review_recalc
 logger = logging.getLogger(__name__)
 
 LOCK_LEASE_DURATION = timedelta(minutes=5)
+# A single protected SEM invocation can wait 270 seconds for SCF; the
+# default five-minute lease has too little margin for transport and polling.
+SEM_LOCK_LEASE_DURATION = timedelta(minutes=10)
 DATA_PAGES_LA_TZ = ZoneInfo("America/Los_Angeles")
 DATA_PAGES_DEFAULT_PAGE_SIZE = 100
 DATA_PAGES_DEFAULT_CAMPAIGN_TYPE = "SP"
@@ -419,7 +422,7 @@ class SyncRunExecutionService:
             lock_token_hash=hashlib.sha256(token.encode()).hexdigest(),
             acquired_at=now,
             heartbeat_at=now,
-            expires_at=now + LOCK_LEASE_DURATION,
+            expires_at=now + (SEM_LOCK_LEASE_DURATION if is_walmart_sem else LOCK_LEASE_DURATION),
         )
         try:
             self.repository.add_lock(lease)
@@ -528,10 +531,11 @@ class SyncRunExecutionService:
                 return
 
             if is_walmart_sem:
-                # 处理器按店提交；续租用独立 session，不提交业务事务
+                # 独立续租不提交业务事务；最终写入必须在同一事务中持有租约锁。
                 WalmartSemSyncHandler(
                     self.session,
-                    heartbeat=lambda: self._heartbeat_data_pages_lock(run.id),
+                    heartbeat=lambda: self._heartbeat_sem_lock(run_id),
+                    commit_guard=lambda: self._renew_sem_lease(self.session, run_id),
                 ).execute(run, interface)
                 return
 
@@ -1373,6 +1377,28 @@ class SyncRunExecutionService:
             raise
         finally:
             heartbeat_session.close()
+
+    @staticmethod
+    def _renew_sem_lease(session: Session, run_id: UUID) -> None:
+        """Fence SEM dispatch/commit on an existing, still-live task lease."""
+        with session.no_autoflush:
+            lock = IntegrationSyncRepository(session).get_lock_for_run_for_update(run_id)
+            if lock is None:
+                raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+            # Production sessions do not expire on commit; another session may
+            # have renewed this ORM row. Re-read under the acquired row lock.
+            session.refresh(lock, attribute_names=["expires_at"])
+        now = utc_now()
+        if lock.expires_at <= now:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+        lock.heartbeat_at = now
+        lock.expires_at = now + SEM_LOCK_LEASE_DURATION
+
+    @staticmethod
+    def _heartbeat_sem_lock(run_id: UUID) -> None:
+        with get_session_factory()() as heartbeat_session:
+            SyncRunExecutionService._renew_sem_lease(heartbeat_session, run_id)
+            heartbeat_session.commit()
 
     def _guard_managed_commit(self, run_id: UUID) -> None:
         """Fence managed business commits against concurrent lease recovery."""

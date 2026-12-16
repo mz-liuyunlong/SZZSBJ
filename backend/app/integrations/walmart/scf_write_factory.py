@@ -8,6 +8,7 @@ call and must itself be deployed in ``owner-approved-read-write`` mode.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
@@ -37,6 +38,9 @@ def make_walmart_write_api(
     approved_write_keys from owner configuration (never from request data). Production
     must use a reviewed immutable function version alias, not $LATEST.
     """
+    from app.integrations.walmart.gateway import require_legacy_execution
+
+    require_legacy_execution(os.environ)
     if not allowed_stores or not approved_write_keys:
         raise ValueError("WALMART_APPROVAL_MISSING")
     if approved_write_keys & PROTECTED_WRITE_KEYS:

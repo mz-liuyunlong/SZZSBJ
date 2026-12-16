@@ -295,6 +295,7 @@ def test_redirect_not_followed(signer: ContractSigner) -> None:
 def test_runtime_v4_ignores_legacy_business_modes(
     signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
@@ -470,6 +471,7 @@ def test_restricted_policy_invalid_configuration(
 def test_restricted_runtime_blocks_legacy_and_requires_shared_replay(
     signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "restricted-read")
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)
@@ -616,3 +618,63 @@ def test_halted_mode_denies_every_protocol_before_credentials(
             "success": False,
             "status": "WALMART_CLOUD_HALTED",
         }
+
+
+def test_protected_shared_mode_blocks_legacy_generic_entrypoints(monkeypatch):
+    from app.integrations.walmart import generic_client
+
+    env = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"}
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_generic_client(environ=env)
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setattr(
+        generic_client, "get_generic_client", lambda: pytest.fail("legacy client reached")
+    )
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        generic_client.call_walmart(STORE, "GET", "/v3/synthetic")
+
+
+def test_protected_shared_mode_blocks_legacy_read_and_write_factories(monkeypatch):
+    from app.integrations.walmart.gateway import GatewayError
+    from app.integrations.walmart.scf_read_factory import make_walmart_read_api
+    from app.integrations.walmart.scf_write_factory import make_walmart_write_api
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    kwargs = {
+        "allowed_stores": frozenset({STORE}),
+        "function_by_store": {STORE: "synthetic"},
+        "cvm_role": "synthetic",
+        "target_role_arn": "synthetic",
+    }
+    with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_walmart_read_api(approved_read_keys=frozenset({"wfs_inventory"}), **kwargs)
+    with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_walmart_write_api(approved_write_keys=frozenset({"item_retire"}), **kwargs)
+
+
+def test_coexistence_keeps_existing_generic_route(monkeypatch):
+    from app.integrations.walmart import generic_client
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
+    calls = []
+
+    class ExistingClient:
+        def call(self, store_code, method, path, **kwargs):
+            calls.append((store_code, method, path, kwargs))
+            return "synthetic-existing-result"
+
+    monkeypatch.setattr(generic_client, "get_generic_client", ExistingClient)
+    result = generic_client.call_walmart(STORE, "GET", "/v3/items")
+    assert result == "synthetic-existing-result"
+    assert len(calls) == 1
+
+
+def test_strict_mode_blocks_preconstructed_generic_client(monkeypatch, signer):
+    class NeverInvoke:
+        def invoke(self, payload):
+            pytest.fail("legacy invocation reached")
+
+    client = WalmartGenericClient(signer=signer, routes={STORE: (FUNCTION, NeverInvoke())})
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        client.call(STORE, "GET", PATH)
