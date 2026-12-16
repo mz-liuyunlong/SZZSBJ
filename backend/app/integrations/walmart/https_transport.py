@@ -489,6 +489,8 @@ def _zip_entry_count_before_open(payload: bytes) -> int:
         for candidate in dict.fromkeys(candidates):
             if candidate < 0 or candidate + 56 > locator_offset:
                 continue
+            if not payload.startswith(zip64_marker, candidate):
+                continue
             candidate_size = struct.unpack_from("<Q", payload, candidate + 4)[0]
             if candidate_size >= 44 and candidate + 12 + candidate_size == locator_offset:
                 record_offset = candidate
@@ -556,6 +558,8 @@ def _zip_contains_sensitive_bounded(
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             entries = archive.infolist()
+            if len(entries) != entry_count:
+                raise TransportRejected("WALMART_RESPONSE_INVALID")
             for entry in entries:
                 if _contains_sensitive_bytes(entry.filename.encode("utf-8"), secrets):
                     return True
@@ -688,6 +692,14 @@ def _public_response(
             raise TransportRejected("WALMART_RESPONSE_INVALID")
         if kind == "zip" and (media != "application/zip" or not raw.startswith(b"PK")):
             raise TransportRejected("WALMART_RESPONSE_INVALID")
+        # A report may arrive as a generic octet-stream after a signed metadata lookup.
+        # Check before encoding or staging, with the same archive budget as legacy reports.
+        archive = kind == "zip" or media in {"application/zip", "application/x-zip-compressed"}
+        if archive or (kind == "file" and zipfile.is_zipfile(io.BytesIO(raw))):
+            if _zip_contains_sensitive(raw, secrets):
+                raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+        elif _contains_sensitive_bytes(raw, secrets):
+            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
         data = {"content_type": media, "data_base64": base64.b64encode(raw).decode("ascii")}
     else:
         raise TransportRejected("WALMART_RESPONSE_MEDIA_MISMATCH")

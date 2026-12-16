@@ -645,3 +645,10 @@ def test_packaged_rate_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert status == 200
     assert headers == {"x-current-token-count": "4", "retry-after": "7"}
+
+
+def test_zip64_requires_valid_record_signature() -> None:
+    from app.integrations.walmart.https_transport import _zip_entry_count_before_open
+
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_INVALID"):
+        _zip_entry_count_before_open(b"xxxx" + _zip64_empty_archive()[4:])

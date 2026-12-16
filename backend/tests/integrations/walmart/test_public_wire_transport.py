@@ -283,3 +283,35 @@ def test_decoded_json_allows_normal_escaped_values(monkeypatch, status):
     code, result = http.execute(store_code=STORE, request=prepare(registry()))
     assert code == status
     assert result.data == {"items": [{"note": "normal-value"}]}
+
+
+def _report_archive(data):
+    import io
+    import zipfile
+
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("report", data)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize(
+    "kind,media", [("zip", "application/zip"), ("file", "application/octet-stream")]
+)
+@pytest.mark.parametrize("case", ["clean", "sensitive", "oversized"])
+def test_public_archive_checks_before_encoding(monkeypatch, kind, media, case):
+    from app.integrations.walmart import https_transport
+
+    inner = _report_archive(b"synthetic-secret" if case == "sensitive" else b"product")
+    payload = _report_archive(inner)
+    http, _ = transport(monkeypatch, media, payload)
+    request = prepare(registry(kind=kind, response_media=[media]))
+    if case == "clean":
+        _, result = http.execute(store_code=STORE, request=request)
+        assert base64.b64decode(result.data["data_base64"]) == payload
+        return
+    if case == "oversized":
+        monkeypatch.setattr(https_transport, "MAX_ZIP_UNCOMPRESSED_SCAN_BYTES", len(inner))
+    reason = "SENSITIVE" if case == "sensitive" else "TOO_LARGE"
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_" + reason):
+        http.execute(store_code=STORE, request=request)
