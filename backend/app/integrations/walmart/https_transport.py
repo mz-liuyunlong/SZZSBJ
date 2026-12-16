@@ -38,6 +38,7 @@ PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS = 30.0
 MAX_ZIP_RESPONSE_BYTES = 3 * 1024 * 1024 + 512 * 1024
 MAX_ZIP_UNCOMPRESSED_SCAN_BYTES = 64 * 1024 * 1024
 MAX_ZIP_ENTRIES_SCAN = 10_000
+MAX_ZIP_CENTRAL_DIRECTORY_SCAN_BYTES = 8 * 1024 * 1024
 MAX_ZIP_SCAN_DEPTH = 3
 _PRIVATE_NETS = tuple(
     ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -442,7 +443,7 @@ def _zip_contains_sensitive(payload: bytes, secrets: tuple[str, ...]) -> bool:
 
 
 def _zip_entry_count_before_open(payload: bytes) -> int:
-    """Reject oversized central directories before ZipFile creates ZipInfo objects."""
+    """Validate actual central-directory records before ZipFile allocates entries."""
     tail_size = min(len(payload), 65_535 + 22)
     tail_start = len(payload) - tail_size
     tail = payload[tail_start:]
@@ -456,35 +457,83 @@ def _zip_entry_count_before_open(payload: bytes) -> int:
     disk, central_disk, disk_entries, total_entries = struct.unpack_from(
         "<4H", payload, eocd_offset + 4
     )
+    classic_size, classic_offset = struct.unpack_from("<II", payload, eocd_offset + 12)
     if disk != 0 or central_disk != 0:
         raise TransportRejected("WALMART_RESPONSE_INVALID")
-    if total_entries != 0xFFFF:
+
+    zip64 = (
+        disk_entries == 0xFFFF
+        or total_entries == 0xFFFF
+        or classic_size == 0xFFFFFFFF
+        or classic_offset == 0xFFFFFFFF
+    )
+    if not zip64:
         if disk_entries != total_entries:
             raise TransportRejected("WALMART_RESPONSE_INVALID")
-        return total_entries
-
-    locator_offset = eocd_offset - 20
-    if locator_offset < 0 or payload[locator_offset : locator_offset + 4] != b"PK\x06\x07":
-        raise TransportRejected("WALMART_RESPONSE_INVALID")
-    locator_disk, zip64_offset, disk_count = struct.unpack_from("<IQI", payload, locator_offset + 4)
-    if locator_disk != 0 or disk_count != 1:
-        raise TransportRejected("WALMART_RESPONSE_INVALID")
-    zip64_marker = b"PK\x06\x06"
-    if payload[zip64_offset : zip64_offset + 4] == zip64_marker:
-        record_offset = zip64_offset
+        expected_entries = total_entries
+        directory_size = classic_size
+        directory_offset = classic_offset
+        directory_end = eocd_offset
     else:
-        record_offset = payload.rfind(zip64_marker, 0, locator_offset)
-    if record_offset < 0 or record_offset + 56 > locator_offset:
+        locator_offset = eocd_offset - 20
+        if locator_offset < 0 or payload[locator_offset : locator_offset + 4] != b"PK\x06\x07":
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        locator_disk, zip64_offset, disk_count = struct.unpack_from(
+            "<IQI", payload, locator_offset + 4
+        )
+        if locator_disk != 0 or disk_count != 1:
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        zip64_marker = b"PK\x06\x06"
+        if payload[zip64_offset : zip64_offset + 4] == zip64_marker:
+            record_offset = zip64_offset
+        else:
+            record_offset = payload.rfind(zip64_marker, 0, locator_offset)
+        if record_offset < 0 or record_offset + 56 > locator_offset:
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        record_size = struct.unpack_from("<Q", payload, record_offset + 4)[0]
+        if record_size < 44 or record_offset + 12 + record_size != locator_offset:
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        zip64_disk, zip64_central_disk, disk_entries, expected_entries = struct.unpack_from(
+            "<IIQQ", payload, record_offset + 16
+        )
+        directory_size, directory_offset = struct.unpack_from("<QQ", payload, record_offset + 40)
+        if (
+            zip64_disk != 0
+            or zip64_central_disk != 0
+            or disk_entries != expected_entries
+            or (total_entries != 0xFFFF and total_entries != expected_entries)
+            or (classic_size != 0xFFFFFFFF and classic_size != directory_size)
+            or (classic_offset != 0xFFFFFFFF and classic_offset != directory_offset)
+        ):
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        directory_end = record_offset
+
+    if expected_entries > MAX_ZIP_ENTRIES_SCAN:
+        raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+    if directory_size > MAX_ZIP_CENTRAL_DIRECTORY_SCAN_BYTES:
+        raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+    directory_start = directory_end - directory_size
+    if directory_start < 0 or directory_start < directory_offset:
         raise TransportRejected("WALMART_RESPONSE_INVALID")
-    record_size = struct.unpack_from("<Q", payload, record_offset + 4)[0]
-    if record_size < 44 or record_offset + 12 + record_size != locator_offset:
+
+    actual_entries = 0
+    cursor = directory_start
+    directory_limit = directory_start + directory_size
+    while cursor < directory_limit:
+        if directory_limit - cursor < 46 or payload[cursor : cursor + 4] != b"PK\x01\x02":
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        name_size, extra_size, comment_size = struct.unpack_from("<HHH", payload, cursor + 28)
+        disk_start = struct.unpack_from("<H", payload, cursor + 34)[0]
+        record_size = 46 + name_size + extra_size + comment_size
+        if disk_start != 0 or cursor + record_size > directory_limit:
+            raise TransportRejected("WALMART_RESPONSE_INVALID")
+        cursor += record_size
+        actual_entries += 1
+        if actual_entries > MAX_ZIP_ENTRIES_SCAN:
+            raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+    if cursor != directory_limit or actual_entries != expected_entries:
         raise TransportRejected("WALMART_RESPONSE_INVALID")
-    zip64_disk, zip64_central_disk, disk_entries, total_entries = struct.unpack_from(
-        "<IIQQ", payload, record_offset + 16
-    )
-    if zip64_disk != 0 or zip64_central_disk != 0 or disk_entries != total_entries:
-        raise TransportRejected("WALMART_RESPONSE_INVALID")
-    return total_entries
+    return actual_entries
 
 
 def _zip_contains_sensitive_bounded(

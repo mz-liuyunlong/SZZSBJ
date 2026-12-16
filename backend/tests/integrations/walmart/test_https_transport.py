@@ -8,8 +8,8 @@ from typing import Any
 
 import httpx
 import pytest
-
 from app.integrations.walmart.contracts import PreparedRequest
+
 from app.integrations.walmart.https_transport import (
     ClientCredentials,
     TransportRejected,
@@ -203,6 +203,21 @@ def test_protected_report_zip_rejects_nested_zip_credentials() -> None:
     outer = _zip_bytes(nested)
 
     assert _zip_contains_sensitive(outer, ("fake-secret",))
+
+
+def test_protected_report_zip_rejects_inconsistent_central_directory_count() -> None:
+    from app.integrations.walmart.https_transport import (
+        TransportRejected,
+        _zip_contains_sensitive,
+    )
+
+    payload = bytearray(_zip_bytes(b"synthetic"))
+    eocd = payload.rfind(bytes([80, 75, 5, 6]))
+    assert eocd >= 0
+    payload[eocd + 8 : eocd + 12] = bytes(4)
+
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_INVALID"):
+        _zip_contains_sensitive(bytes(payload), ("synthetic-secret",))
 
 
 def test_protected_report_zip_entry_count_is_preflighted() -> None:
