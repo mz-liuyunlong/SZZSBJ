@@ -142,6 +142,7 @@ def test_tracking_list_fetches_only_page_identities(monkeypatch):
     assert len(seen) == 20
     assert all(row["tracking_page_decision"] == "打品成功" for row in result["items"])
 
+
 def test_sku_source_tags_use_only_exact_product_labels():
     assert reader._sku_source_labels(None) == ()
     assert reader._sku_source_labels(
