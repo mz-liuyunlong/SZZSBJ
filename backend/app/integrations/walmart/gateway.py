@@ -721,7 +721,7 @@ class WalmartGateway:
             if prepared.wire is not None:
                 if result.verification_required != (prepared.is_write and result.http_ok):
                     raise GatewayError("WALMART_GATEWAY_RESPONSE_INVALID")
-                assert self._budget is not None
+            if self._budget is not None:
                 self._budget.observe_operation(store_code, prepared, result)
         except GatewayNotDispatched as error:
             # Only the bridge's typed local pre-dispatch refusal carries this

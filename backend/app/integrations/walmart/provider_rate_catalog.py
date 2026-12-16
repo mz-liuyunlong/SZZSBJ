@@ -108,7 +108,7 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
     ),
     "item_get": (
         "GET",
-        "/v3/items/{id}",
+        "/v3/items/{itemId}",
         (
             _rule("item_get", 900, MINUTE, query_present=False),
             _rule("item_get", 60, MINUTE, query_present=True),
