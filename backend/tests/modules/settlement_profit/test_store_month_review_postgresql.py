@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -26,7 +26,7 @@ from app.modules.settlement_profit.models import (
     SettlementStoreMonthItem,
 )
 from app.modules.settlement_profit.store_month import review
-from app.modules.settlement_profit.store_month.calc import recalc_store_month
+from app.modules.settlement_profit.store_month.calc import CHANGED_AFTER_REVIEW, recalc_store_month
 from app.modules.settlement_profit.store_month.review_schemas import (
     AdjustmentCreate,
     AdjustmentRevoke,
@@ -810,3 +810,194 @@ def test_the_first_reviewer_cannot_send_back_a_store_item_at_the_final_stage(ses
         session, "store_item", [target], "final", "reject", "u2", "tp6-r2", comment="金额不对"
     )
     assert ok.items[0].ok is True and item(session, "discount_back").review_status == "rejected"
+
+
+# ---------------------------------------------------------------- 终审第 3 轮：重算不清已审结果
+
+
+def _final_pass(session, kind: str, key: str) -> None:
+    target = item(session, kind).id
+    do_review(session, "store_item", [target], "first", "pass", "u1", f"{key}-f")
+    do_review(session, "store_item", [target], "final", "pass", "u2", f"{key}-p")
+    assert item(session, kind).review_status == "final_passed"
+
+
+def _recalc(session):
+    return recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+
+def test_a_new_calc_version_alone_keeps_final_review_and_version(session, monkeypatch):
+    """第 3 轮用例 1：只换 CALC_VERSION、金额和分摊都不变 →
+    仍 final_passed、没有「审核后数据有变」、version 不变、calc_version +1。"""
+    from app.modules.settlement_profit.store_month import calc as calc_module
+
+    seed(session)
+    _final_pass(session, "discount_back", "cv")
+    before = item(session, "discount_back")
+    version, calc_version = before.version, before.calc_version
+    monkeypatch.setattr(calc_module, "CALC_VERSION", "2099-01-01.1")
+    assert _recalc(session).status == "calculated"
+    after = item(session, "discount_back")
+    assert after.review_status == "final_passed"
+    assert CHANGED_AFTER_REVIEW not in after.reasons
+    assert after.version == version and after.calc_version == calc_version + 1
+
+
+def test_a_fx_change_shows_but_keeps_the_review(session):
+    """第 3 轮用例 2：只变汇率状态（不是审核依据）→ 仍已审、页面值变了 version +1。"""
+    from app.modules.fx_rates.models import LingxingFxRate
+
+    seed(session)
+    _final_pass(session, "discount_back", "fx")
+    version = item(session, "discount_back").version
+    session.execute(delete(LingxingFxRate).where(LingxingFxRate.source == "seed"))
+    session.flush()
+    _recalc(session)
+    after = item(session, "discount_back")
+    assert after.fx_status == "missing" and after.review_status == "final_passed"
+    assert CHANGED_AFTER_REVIEW not in after.reasons and after.version == version + 1
+
+
+def test_an_amount_change_sends_a_final_review_back(session):
+    """第 3 轮用例 3：amount_usd 变 → 回到 pending、带「审核后数据有变」、version +1。"""
+    seed(session)
+    _final_pass(session, "discount_back", "amt")
+    version = item(session, "discount_back").version
+    session.execute(
+        WalmartBillLine.__table__.update()
+        .where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.transaction_description == "WFS DiscountAdjustment",
+        )
+        .values(amount=WalmartBillLine.amount * 2)
+    )
+    session.flush()
+    _recalc(session)
+    after = item(session, "discount_back")
+    assert after.review_status == "pending" and CHANGED_AFTER_REVIEW in after.reasons
+    assert after.version == version + 1
+
+
+def test_an_allocation_change_with_the_same_amount_sends_it_back(session):
+    """第 3 轮用例 4：金额不变、分到的商品比例变了
+    （调拨费按件数分，222 多卖了一单）→ 回到 pending。"""
+    seed(session)
+    _final_pass(session, "transfer_fee", "alloc")
+    before = item(session, "transfer_fee")
+    amount, allocation = before.amount_usd, dict(before.allocation)
+    _bill(session, "o4a", "Sale", "Purchase", "Product Price", "5.00", "O4")
+    _bill(session, "o4b", "Sale", "Purchase", "Commission on Product", "-0.75", "O4")
+    seed_line(session, P1, "O4", "222", "5", "-0.75")
+    session.flush()
+    _recalc(session)
+    after = item(session, "transfer_fee")
+    assert after.amount_usd == amount and dict(after.allocation) != allocation
+    assert after.review_status == "pending" and CHANGED_AFTER_REVIEW in after.reasons
+
+
+def test_an_old_row_without_a_review_hash_keeps_its_review(session):
+    """第 3 轮用例 5：老行 review_hash 为空 + 已审 → 重算后补上指纹、审核状态和 version 不变。"""
+    seed(session)
+    _final_pass(session, "discount_back", "old")
+    row = item(session, "discount_back")
+    version = row.version
+    row.review_hash = None
+    session.flush()
+    _recalc(session)
+    after = item(session, "discount_back")
+    assert after.review_hash is not None and len(after.review_hash) == 64
+    assert after.review_status == "final_passed" and after.version == version
+
+
+def test_items_that_leave_the_bill_keep_reviews_and_revoke_adjustments(session):
+    """第 3 轮用例 6（含原 FU-8）：已审项目不在账单里了 → 行保留、带「不在账单里」、version +1、
+    不算进店铺合计单列；没审过的照删；挂在被删项目上的生效中调整 → revoked / source_removed /
+    system:recalc / 版本 +1；不在账单里的项目不能再调整。"""
+    from app.modules.settlement_profit.store_month.calc import (
+        NOT_IN_BILL,
+        SOURCE_REMOVED,
+        SOURCE_REMOVED_ACTOR,
+    )
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed(session)
+    _final_pass(session, "discount_back", "gone")
+    kept_version = item(session, "discount_back").version
+    done = assign(session, "222", "gone-a")
+    adjustment_id, adjustment_version = done.adjustment.id, done.adjustment.version
+    session.execute(
+        WalmartBillLine.__table__.update()
+        .where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.transaction_description.in_(
+                ["WFS DiscountAdjustment", "WFS StorageFee"]
+            ),
+        )
+        .values(delete_flag=1)
+    )
+    session.flush()
+    _recalc(session)
+    kept = item(session, "discount_back")
+    assert NOT_IN_BILL in kept.reasons and kept.review_status == "final_passed"
+    assert kept.version == kept_version + 1
+    assert (
+        session.scalar(
+            select(func.count()).where(
+                SettlementStoreMonthItem.store_id == STORE,
+                SettlementStoreMonthItem.source_kind == "unassigned_bill",
+            )
+        )
+        == 0
+    )
+    gone = session.get(SettlementOrderAdjustment, adjustment_id)
+    assert (gone.status, gone.review_status) == ("revoked", "revoked")
+    assert (gone.revoke_reason, gone.revoked_by) == (SOURCE_REMOVED, SOURCE_REMOVED_ACTOR)
+    assert gone.version == adjustment_version + 1
+    data = summary(session, bill_month=MONTH, store_ids=[STORE], page=1, page_size=50)
+    assert "discount_back" not in {column.kind for column in data.store_columns}
+    with pytest.raises(StoreMonthError) as refused:
+        review.create_adjustment(
+            session,
+            AdjustmentCreate(
+                store_item_id=kept.id,
+                kind="note",
+                note="看一下",
+                reason="核对",
+                expected_version=kept.version,
+            ),
+            actor="u1",
+            actor_role="t",
+            request_id="r",
+            idempotency_key="gone-n",
+        )
+    assert refused.value.code == review.ERR_NOT_ASSIGNABLE
+    # 再算一次：已标记的行不再加版本
+    _recalc(session)
+    assert item(session, "discount_back").version == kept_version + 1
+
+
+def test_recalculating_a_month_twice_changes_no_review_state(session, monkeypatch):
+    """第 3 轮用例 7：整月连续重算两次 → 第二次没有任何行改审核状态、没有 version 变化。"""
+    from app.modules.settlement_profit.store_month import calc as calc_module
+
+    seed(session)
+    _final_pass(session, "discount_back", "twice-d")
+    _final_pass(session, "transfer_fee", "twice-t")
+    monkeypatch.setattr(calc_module, "CALC_VERSION", "2099-01-01.1")
+
+    def snapshot():
+        session.expire_all()
+        return {
+            row.source_kind: (row.review_status, row.version, tuple(row.reasons))
+            for row in session.scalars(
+                select(SettlementStoreMonthItem).where(SettlementStoreMonthItem.store_id == STORE)
+            )
+        }
+
+    _recalc(session)
+    first = snapshot()
+    assert _recalc(session).status == "unchanged"
+    assert snapshot() == first
+    assert (
+        first["discount_back"][0] == "final_passed" and first["transfer_fee"][0] == "final_passed"
+    )

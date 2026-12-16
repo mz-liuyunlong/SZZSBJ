@@ -185,4 +185,12 @@ describe("结算利润 SP-2 审核与待指定", () => {
     await waitFor(() => expect(listCalls()).toBeGreaterThan(before));
     expect(posts().length).toBe(1);
   });
+
+  it("已审、后来不在账单里的项目：说明里写「不在账单里」", async () => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) =>
+      (url.includes("/store-items") && init?.method !== "POST" ? { data: { items: [item({ review_status: "final_passed", reasons: ["not_in_bill"] })], total: 1 } } : answer(url, init))) as never);
+    show();
+    fireEvent.click(await screen.findByText("全部"));
+    expect(await screen.findByText("不在账单里（已审结果保留）")).toBeTruthy();
+  });
 });

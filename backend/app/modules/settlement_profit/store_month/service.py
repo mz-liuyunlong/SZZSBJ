@@ -22,7 +22,11 @@ from app.modules.settlement_profit.models import (
     SettlementReconcileStorePeriod,
     SettlementStoreMonthItem,
 )
-from app.modules.settlement_profit.store_month.calc import StoreMonthBusy, recalc_store_month
+from app.modules.settlement_profit.store_month.calc import (
+    NOT_IN_BILL,
+    StoreMonthBusy,
+    recalc_store_month,
+)
 from app.modules.settlement_profit.store_month.schemas import (
     ProfitRow,
     RecalcData,
@@ -177,6 +181,8 @@ def summary(
                 SettlementStoreMonthItem.source_ref,
             )
         ).all()
+        # 已审、后来不在账单里的项目只为留痕保留，不再算进店铺合计单列
+        if NOT_IN_BILL not in (item.reasons or [])
     ]
     return SummaryData(
         items=[_row(row, names) for row in rows],

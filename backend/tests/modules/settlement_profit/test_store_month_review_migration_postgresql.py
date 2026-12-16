@@ -28,6 +28,12 @@ KEYS = {
 INDEX = "uq_manual_settlement_adjustments_one_active"
 
 
+_REVIEW_HASH_COLUMN = sa.text(
+    "select data_type, character_maximum_length, is_nullable from information_schema.columns "
+    "where table_name = 'fact_settlement_store_month_items' and column_name = 'review_hash'"
+)
+
+
 def _indexdef(conn) -> str | None:
     return conn.scalar(
         sa.text("select indexdef from pg_indexes where indexname = :n"), {"n": INDEX}
@@ -125,6 +131,7 @@ def test_one_active_assignment_index_matches_orm_and_refuses_existing_duplicates
         ADJUSTMENT_ONE_ACTIVE_INDEX,
         ADJUSTMENT_ONE_ACTIVE_WHERE,
         SettlementOrderAdjustment,
+        SettlementStoreMonthItem,
     )
 
     url = admin_url()
@@ -163,6 +170,12 @@ def test_one_active_assignment_index_matches_orm_and_refuses_existing_duplicates
             )
             assert orm.unique and [c.name for c in orm.columns] == ["line_key"]
             assert str(orm.dialect_options["postgresql"]["where"]) == ADJUSTMENT_ONE_ACTIVE_WHERE
+            # 店铺级项目表的审核依据指纹列（终审第 3 轮）：可空、varchar(64)，和 ORM 一致
+            with engine.connect() as conn:
+                column = conn.execute(_REVIEW_HASH_COLUMN).one_or_none()
+            assert column == ("character varying", 64, "YES")
+            orm_column = SettlementStoreMonthItem.__table__.c.review_hash
+            assert orm_column.nullable and orm_column.type.length == 64
             # 生效中的第二条指定被数据库拒绝；普通备注（k3、k4 两条）不受限
             with engine.connect() as conn, conn.begin():
                 try:
@@ -175,6 +188,7 @@ def test_one_active_assignment_index_matches_orm_and_refuses_existing_duplicates
             assert down.returncode == 0, down.stderr
             with engine.connect() as conn:
                 assert _indexdef(conn) is None
+                assert conn.execute(_REVIEW_HASH_COLUMN).one_or_none() is None
         finally:
             engine.dispose()
     finally:

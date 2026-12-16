@@ -468,6 +468,8 @@ class SettlementStoreMonthItem(_Calc, _Fx, _Timestamps, Base):
     review_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default=text("'pending'")
     )
+    # 审核依据指纹（SP-2，迁移 0123）：不含计算版本，只有它变了已审项目才回到待审；老行为空
+    review_hash: Mapped[str | None] = mapped_column(String(64))
     version: Mapped[int] = _version()
 
 

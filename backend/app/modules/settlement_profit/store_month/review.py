@@ -36,6 +36,7 @@ from app.modules.settlement_profit.order_review.calc import month_is_closed
 from app.modules.settlement_profit.store_month.bill_types import ALLOCATED
 from app.modules.settlement_profit.store_month.calc import (
     CHANGED_AFTER_REVIEW,
+    NOT_IN_BILL,
     StoreMonthBusy,
     recalc_store_month,
     try_lock,
@@ -621,6 +622,8 @@ def create_adjustment(
     session.refresh(item, with_for_update=True)
     if item.version != payload.expected_version:
         raise StoreMonthError(409, ERR_STALE_VERSION, "数据已被他人修改，请刷新")
+    if NOT_IN_BILL in (item.reasons or []):
+        raise StoreMonthError(422, ERR_NOT_ASSIGNABLE, "这一笔已不在账单里，不能再调整")
     note = (payload.note or "").strip() or None
     if payload.kind == "assign_item":
         # 只有「分不出、待指定」的仓储费 / 调拨费 / 评价加速器能指定商品；没见过的账单类型先补对照表

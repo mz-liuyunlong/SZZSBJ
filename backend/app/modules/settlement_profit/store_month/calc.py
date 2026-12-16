@@ -420,9 +420,74 @@ def _write(
     return result
 
 
+# 已审项目在重算里不在账单里了：行保留（审核结果留痕）、加这个原因；照订单审核
+NOT_IN_BILL: Final = "not_in_bill"
+# 调整失效原因 / 操作人：对应的店铺级项目在重算里没了（被删或标「不在账单里」）
+SOURCE_REMOVED: Final = "source_removed"
+SOURCE_REMOVED_ACTOR: Final = "system:recalc"
+# 审核依据（终审第 3 轮）：只有这些变了，已审项目才回到待审；计算版本、备注、原因、汇率不算
+REVIEW_BASIS: Final = (
+    "amount_usd",
+    "transaction_type",
+    "allocation_method",
+    "allocation",
+    "assign_status",
+    "reviewable",
+)
+
+
+def _norm(value: Any) -> Any:
+    """照订单审核 review_hash_of 的归一：库里 7.20000000 和算出来的 7.2 是同一个数。"""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return format(value.normalize(), "f") if value else "0"
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _norm(v) for k, v in sorted(value.items())}
+    if isinstance(value, list | tuple):
+        return [_norm(v) for v in value]
+    if isinstance(value, bool | int | str):
+        return value
+    return str(value)
+
+
+def store_review_hash(values: dict[str, Any]) -> str:
+    """店铺级项目的审核依据指纹（不含 CALC_VERSION）：分摊按商品排序、数字归一后再算。"""
+    payload = {name: _norm(values.get(name)) for name in REVIEW_BASIS}
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _visible(row: Any) -> dict[str, Any]:
+    """页面上看得到的值（不含计算版本）：变了才 version +1，免得开着的页面无故报「数据已变化」。"""
+    return {
+        "period_key": row.period_key,
+        "transaction_type": row.transaction_type,
+        "amount_usd": _norm(row.amount_usd),
+        "amount_cny": _norm(row.amount_cny),
+        "fx_rate": _norm(row.fx_rate),
+        "fx_status": row.fx_status,
+        "allocation_method": row.allocation_method,
+        "allocation": _norm(row.allocation or {}),
+        "notes": list(row.notes or []),
+        "reasons": sorted(row.reasons or []),
+        "assign_status": row.assign_status,
+        "review_status": row.review_status,
+    }
+
+
 def _write_store_items(
     session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
 ) -> int:
+    """三层判断（终审第 3 轮）：
+    - content_hash（含 CALC_VERSION）变了 → 重写这一行、calc_version + 1；
+    - 页面看得到的值变了 → version + 1（仅计算版本变、值全一样 → 不加）；
+    - review_hash（审核依据）变了且原来已审 → 回到待审、标「审核后数据有变」；
+      老行 review_hash 为空 → 只补指纹、不改审核状态。
+    不在账单里的项目：审过的保留并标 not_in_bill，没审过的删；
+    两种情况挂在上面的生效中调整都失效。"""
     model = SettlementStoreMonthItem
     existing = {
         (row.source_kind, row.source_ref): row
@@ -449,8 +514,7 @@ def _write_store_items(
         }
         reviewable = needs_review(item.source_kind)
         # 「是否要审」进 hash：SP-1 写入的 pending 仓储费 / 其他 WFS 服务费，
-        # 金额不变也会在重算时改成 auto
-        # （SP-2 方案审核 P2-1）
+        # 金额不变也会在重算时改成 auto（SP-2 方案审核 P2-1）
         digest = content_hash(
             {
                 **values,
@@ -459,8 +523,16 @@ def _write_store_items(
                 "reviewable": reviewable,
             }
         )
+        basis = store_review_hash(
+            {**values, "assign_status": item.assign_status, "reviewable": reviewable}
+        )
         row = existing.get(key)
-        if row is not None and row.content_hash == digest:
+        if (
+            row is not None
+            and row.content_hash == digest
+            and row.review_hash is not None
+            and NOT_IN_BILL not in (row.reasons or [])
+        ):
             continue
         reasons = list(item.reasons)
         if row is None:
@@ -475,34 +547,69 @@ def _write_store_items(
                 review_status=initial_review_status(item.source_kind),
             )
             session.add(row)
+            before = None
         else:
-            row.version = (row.version or 1) + 1
-            if row.amount_usd != item.amount_usd:
+            before = _visible(row)
+            if row.amount_usd is not None and _norm(row.amount_usd) != _norm(item.amount_usd):
                 amount_changed.append(row.line_key)
+            basis_changed = row.review_hash is not None and row.review_hash != basis
             if not reviewable:
                 row.review_status = "auto"  # 不要审的种类一律 auto（审核状态归一）
             elif row.review_status == "auto":
                 row.review_status = "pending"
-            elif row.review_status in REVIEWED:
-                # 已审的项目金额变了：版本 +1、标「审核后数据有变」、回到待审（照订单审核）
+            elif row.review_status in REVIEWED and basis_changed:
+                # 已审的项目审核依据变了：标「审核后数据有变」、回到待审（照订单审核）
                 reasons.append(CHANGED_AFTER_REVIEW)
                 row.review_status = "pending"
+            elif row.review_status == "pending" and CHANGED_AFTER_REVIEW in (row.reasons or []):
+                reasons.append(CHANGED_AFTER_REVIEW)  # 还没重审：标记留着
         for name, value in values.items():
             setattr(row, name, value)
         row.fx_month = bill_month if item.fx_rate is not None else None
         row.reasons = sorted(set(reasons))
         row.assign_status = item.assign_status
-        row.calc_version = (row.calc_version or 0) + 1
-        row.content_hash = digest
+        row.review_hash = basis
+        if row.content_hash != digest:
+            row.calc_version = (row.calc_version or 0) + 1
+            row.content_hash = digest
+        if before is not None and _visible(row) != before:
+            row.version = (row.version or 1) + 1
         row.updated_at = at
         written += 1
+    gone: list[str] = []  # 不在账单里的项目（line_key）：挂在上面的生效中调整要失效
     for key, row in existing.items():
-        if key not in seen and row.frozen_at is None:
+        if key in seen or row.frozen_at is not None:
+            continue
+        if row.review_status in REVIEWED:
+            # 审过的：行保留（审核结果留痕）、标「不在账单里」、version + 1
+            if NOT_IN_BILL in (row.reasons or []):
+                continue
+            row.reasons = sorted({*(row.reasons or []), NOT_IN_BILL})
+            row.version = (row.version or 1) + 1
+            row.updated_at = at
+        else:
             session.delete(row)
-            written += 1
+        gone.append(row.line_key)
+        written += 1
+    adj = SettlementOrderAdjustment
+    if gone:
+        # 项目没了：挂在上面的生效中调整同一事务里失效（原 FU-8），版本 +1
+        session.execute(
+            update(adj)
+            .where(adj.line_key.in_(gone), adj.status == "active")
+            .values(
+                status="revoked",
+                review_status="revoked",
+                revoked_by=SOURCE_REMOVED_ACTOR,
+                revoked_at=at,
+                revoke_reason=SOURCE_REMOVED,
+                version=adj.version + 1,
+                updated_at=at,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
     if amount_changed:
         # 调整对应那一笔的金额变了：调整的版本也 +1，按旧版本审这条调整会被拒（终审 P1）
-        adj = SettlementOrderAdjustment
         session.execute(
             update(adj)
             .where(adj.line_key.in_(amount_changed), adj.status == "active")

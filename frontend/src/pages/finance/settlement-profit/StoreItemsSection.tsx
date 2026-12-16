@@ -9,7 +9,7 @@ import { useMemo, useState } from "react";
 import { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import { spErrorText, useSpRefresh } from "./settlementProfitApi";
 import {
-  ASSIGN_TEXT, BATCH_CONFIRM_THRESHOLD, KIND_TEXT, REVIEW_TEXT, canAssign, canSalesWeight, createAdjustment, reviewRows, revertStage, revokeAdjustment, staleCount, useAdjustments, useStoreItems,
+  ASSIGN_TEXT, BATCH_CONFIRM_THRESHOLD, KIND_TEXT, REASON_TEXT, REVIEW_TEXT, canAssign, canSalesWeight, createAdjustment, reviewRows, revertStage, revokeAdjustment, staleCount, useAdjustments, useStoreItems,
   type ApiAdjustment, type ApiStoreItem, type Decision, type ReviewTarget, type Stage,
 } from "./reviewApi";
 
@@ -97,7 +97,7 @@ function StoreItemsSection({ month, storeParam, canReview1, canReview2, canAdjus
     { title: "审核", width: 110, render: (_: unknown, r: ApiStoreItem) => (
       <span>{REVIEW_TEXT[r.review_status] ?? r.review_status}{r.reasons.includes("changed_after_review") ? <Tag color="gold" bordered={false} className="fin-sp__tag">审核后数据有变</Tag> : null}</span>
     ) },
-    { title: "说明", render: (_: unknown, r: ApiStoreItem) => [...r.reasons.filter((x) => x !== "changed_after_review").map((x) => (x === "price_missing" ? "缺售价" : x)), ...r.notes].join("；") || "—" },
+    { title: "说明", render: (_: unknown, r: ApiStoreItem) => [...r.reasons.filter((x) => x !== "changed_after_review").map((x) => REASON_TEXT[x] ?? x), ...r.notes].join("；") || "—" },
     ...(canAdjust ? [{ title: "处理", width: 200, render: (_: unknown, r: ApiStoreItem) => (
       <Space size={4}>
         {canAssign(r) && <Button size="small" onClick={() => { setPending({ kind: "assign", row: r }); setTarget(""); setReason(""); }}>指定商品</Button>}
