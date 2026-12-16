@@ -1,4 +1,7 @@
-"""SEM 页面接口：暂时只给超管（Rocky 2026-12-01）。不需要数据库（服务层打桩）。"""
+"""SEM 页面接口：暂时只给超管（Rocky 2026-12-01）。
+
+导出每页单独一个动作键、写审计（Rocky 2026-12-14）。不需要数据库（服务层打桩）。
+"""
 
 from __future__ import annotations
 
@@ -23,7 +26,10 @@ ENDPOINTS = [
     f"{BASE}/campaigns?{QUERY}",
     f"{BASE}/freshness",
     f"{BASE}/stores",
+    f"{BASE}/campaigns/export?{QUERY}",
+    f"{BASE}/billing/export?{QUERY}",
 ]
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @pytest.fixture
@@ -59,32 +65,52 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         )
         return service.BillingSummary(rows=[row], totals=row, fx_missing_months=[])
 
-    def campaigns(session, **kwargs):
-        calls.append(kwargs)
-        row = service.CampaignRow(
-            period=date(2026, 11, 1), store_id="900000000000000001", campaign_id="9001"
+    def item_row(item_id: str = "90000001") -> service.CampaignItemRow:
+        row = service.CampaignItemRow(
+            period=date(2026, 11, 1),
+            store_id="900000000000000001",
+            campaign_id="9001",
+            item_id=item_id,
+            campaign_name="syn-campaign",
+            report_sku="SYN-SKU-1",
         )
         row.metrics.add(10, 1, Decimal("2.00"), Decimal("6.00"))
-        item = service.CampaignItem(item_id="90000001", sku="SYN-SKU-1")
-        item.metrics.add(10, 1, Decimal("2.00"), Decimal("6.00"))
-        row.items[item.item_id] = item
+        return row
+
+    def campaigns(session, **kwargs):
+        calls.append(kwargs)
+        row = item_row()
+        row.matched, row.msku, row.local_sku = True, "SYN-SKU-1", "LOC-1"
+        row.product_name, row.owner = "合成品名", "合成负责人"
         return service.CampaignPage(
             rows=[row], total=1, totals=row.metrics, fx_missing_months=["2026-11"]
         )
+
+    def campaign_rows(session, **kwargs):
+        calls.append(kwargs)
+        rows = [item_row(), item_row("90000002")]
+        return rows, rows[0].metrics, []
+
+    def attach_details(session, rows):
+        for row in rows:
+            row.store_name = "SYN01-合成店"
+            row.msku = row.report_sku
 
     def freshness(session):
         return service.Freshness(None, None, None)
 
     monkeypatch.setattr(service, "billing_summary", billing)
     monkeypatch.setattr(service, "campaign_page", campaigns)
+    monkeypatch.setattr(service, "campaign_rows", campaign_rows)
+    monkeypatch.setattr(service, "attach_details", attach_details)
     monkeypatch.setattr(service, "freshness", freshness)
     stores = [service.SemStore("900000000000000001", "SYN01"), service.SemStore("9", None)]
     monkeypatch.setattr(service, "sem_stores", lambda session: stores)
     return calls
 
 
-def user(*permissions: str) -> Principal:
-    return Principal(user_id="u1", permissions=frozenset(permissions))
+def user(*permissions: str, user_id: str = "7") -> Principal:
+    return Principal(user_id=user_id, permissions=frozenset(permissions))
 
 
 @pytest.mark.parametrize("path", ENDPOINTS)
@@ -108,7 +134,7 @@ def test_super_admin_reads_billing_with_diffs(client_for, fake) -> None:
     assert fake[0]["currency"] == "CNY" and fake[0]["store_ids"] is None
 
 
-def test_super_admin_reads_campaigns_with_items(client_for, fake) -> None:
+def test_super_admin_reads_campaign_item_rows(client_for, fake) -> None:
     client = client_for(user("*"))
     path = f"{BASE}/campaigns?{QUERY}&store_id=900000000000000001&owner=x&page_size=20"
     body = client.get(path).json()["data"]
@@ -116,7 +142,14 @@ def test_super_admin_reads_campaigns_with_items(client_for, fake) -> None:
     row = body["rows"][0]
     assert Decimal(row["metrics"]["roas"]) == Decimal("3.0000")
     assert Decimal(row["metrics"]["ctr"]) == Decimal("0.1000")
-    assert row["items"][0]["item_id"] == "90000001"
+    assert "items" not in row
+    assert (row["item_id"], row["matched"], row["msku"], row["local_sku"]) == (
+        "90000001",
+        True,
+        "SYN-SKU-1",
+        "LOC-1",
+    )
+    assert (row["product_name"], row["owner"]) == ("合成品名", "合成负责人")
     assert fake[0]["store_ids"] == ["900000000000000001"]
     assert fake[0]["owner"] == "x" and fake[0]["page_size"] == 20
 
@@ -139,3 +172,70 @@ def test_super_admin_lists_sem_stores(client_for, fake) -> None:
         {"store_id": "900000000000000001", "store_name": "SYN01"},
         {"store_id": "9", "store_name": None},
     ]
+
+
+@pytest.fixture
+def audits(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    from app.modules.iam.rbac_repository import RbacRepository
+
+    events: list[dict] = []
+    monkeypatch.setattr(
+        RbacRepository, "append_audit_event", lambda self, **kwargs: events.append(kwargs)
+    )
+    return events
+
+
+def test_super_admin_exports_campaigns_xlsx_with_audit(client_for, fake, audits) -> None:
+    response = client_for(user("*")).get(
+        f"{BASE}/campaigns/export?{QUERY}&owner=x&store_id=900000000000000001"
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == XLSX
+    assert response.headers["x-export-rows"] == "2"
+    assert "sem-campaigns-" in response.headers["content-disposition"]
+    assert response.content[:2] == b"PK"
+    assert fake[0]["owner"] == "x" and "page" not in fake[0]
+    [event] = audits
+    assert event["event_type"] == "finance_export" and event["actor_user_id"] == 7
+    assert event["target_key"] == "ads_sem_campaigns"
+    assert event["after"]["status"] == "success" and event["after"]["rows"] == 2
+
+
+def test_super_admin_exports_billing_xlsx(client_for, fake, audits) -> None:
+    response = client_for(user("*")).get(f"{BASE}/billing/export?{QUERY}&currency=CNY")
+    assert response.status_code == 200 and response.headers["x-export-rows"] == "1"
+    assert audits[0]["target_key"] == "ads_sem_billing"
+
+
+@pytest.mark.parametrize(
+    ("path", "key"),
+    [
+        ("campaigns/export", "action:ads:sem-campaigns:export"),
+        ("billing/export", "action:ads:sem-billing:export"),
+    ],
+)
+def test_export_needs_page_access_and_its_own_export_key(client_for, path, key) -> None:
+    """有导出键但看不了页面（不是超管）→ 403；另一页的导出键不算。"""
+    assert client_for(user(key)).get(f"{BASE}/{path}?{QUERY}").status_code == 403
+    other = (
+        "action:ads:sem-billing:export"
+        if key.endswith("campaigns:export")
+        else "action:ads:sem-campaigns:export"
+    )
+    assert client_for(user(other)).get(f"{BASE}/{path}?{QUERY}").status_code == 403
+
+
+def test_export_over_limit_is_422_and_audited_as_failed(client_for, monkeypatch, audits) -> None:
+    from app.modules.sem_ads import export
+
+    monkeypatch.setattr(export, "EXPORT_MAX_ROWS", 1)
+    response = client_for(user("*")).get(f"{BASE}/campaigns/export?{QUERY}")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "EXPORT_TOO_LARGE"
+    assert audits[0]["after"]["status"] == "failed"
+    assert audits[0]["after"]["error"] == "EXPORT_TOO_LARGE"
+
+
+def test_export_needs_a_real_account(client_for, fake, audits) -> None:
+    response = client_for(user("*", user_id="preview")).get(f"{BASE}/billing/export?{QUERY}")
+    assert response.status_code == 403 and audits == []

@@ -54,6 +54,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
   );
   const [grades, setGrades] = useState<string[]>(() => drill?.kind==='grade'&&drill.value?[drill.value]:[]);
   const [owners,setOwners] = useState<string[]>(() => drill?.kind==='owner'&&drill.value?[drill.value]:[]);
+  const [skuSources,setSkuSources] = useState<string[]>([]);
   const [search,setSearch] = useState(() => drill?.kind==='item'?drill.value??'':'');
   const [stat, setStat] = useState<StatKey>("all");
   // NP_TRACKING_GLOBAL_SORT_V7: server-owned order, not a page-local comparator.
@@ -65,20 +66,59 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
   const viewport = useRef<HTMLDivElement>(null);
 
   const listingQuery=useQuery({
-    queryKey:['np-tracking','listings',page,pageSize,owners,grades,search,stat,period,drill,dateRange,archiveStatus,sortBy,sortOrder,"sort-v10"],
+    queryKey:['np-tracking','listings',page,pageSize,owners,grades,skuSources,search,stat,period,drill,dateRange,archiveStatus,sortBy,sortOrder,"sort-v10"],
     // This read has a table-local spinner; unrelated requests keep their normal global busy state.
     queryFn:({signal})=>runWithoutBackendRequestBusy(()=>listTrackingProducts({
-      page,page_size:pageSize,keyword:search,owners:owners.join(','),grades:grades.join(','),
+      page,page_size:pageSize,keyword:search,owners:owners.join(','),grades:grades.join(','),sku_sources:skuSources.join(','),
       outcome:stat,period,drill_kind:drill?.kind,drill_value:drill?.value,
       sort_by:sortBy,sort_order:sortOrder,
       parent_category:drill?.parentCategory,from:dateRange?.[0],to:dateRange?.[1],archive_status:archiveStatus,
     },{signal})),
-    placeholderData:keepPreviousData,staleTime:15_000,retry:1,
+    placeholderData: previous => previous &&
+      JSON.stringify((previous.applied_sku_sources ?? []).slice().sort()) === JSON.stringify(skuSources.slice().sort())
+      ? keepPreviousData(previous) : undefined,
+    staleTime:15_000,retry:1,
   });
   const sortConfirmed=sortBy==="default" || (listingQuery.data?.applied_sort?.version===10 &&
     listingQuery.data.applied_sort.by===sortBy && listingQuery.data.applied_sort.order===sortOrder);
   const filtered=(listingQuery.isError||!sortConfirmed?[]:(listingQuery.data?.items??[])).map(toPersistedProduct);
   // NP_TRACKING_LISTING_DAYS_V8: same saved value is displayed, sorted and exported.
+  // SKU_SOURCE_TAGS_HOTFIX_V2
+  const skuSourceTags = new Map(
+    (listingQuery.data?.items ?? []).map(row => {
+      const listing = row.listing;
+      const identity = `${listing.source_account_ref}::${listing.store_id}::${listing.item_id}`;
+      const tags = Array.isArray(listing.product_tags)
+        ? listing.product_tags
+        : [];
+
+      const sources = tags.flatMap((value: unknown) => {
+        if (!value || typeof value !== "object") return [];
+
+        const tag = value as Record<string, unknown>;
+        const label = tag.label ?? tag.name ?? tag.tag_name;
+        const color = tag.color ?? tag.tag_color;
+
+        if (
+          typeof label !== "string" ||
+          !["小批量测品", "代采测品", "直接打品"].includes(label)
+        ) return [];
+
+        return [{
+          label,
+          color: typeof color === "string" ? color : undefined,
+        }];
+      });
+
+      return [
+        identity,
+        Array.from(
+          new Map(sources.map(tag => [tag.label, tag])).values()
+        ),
+      ] as const;
+    })
+  );
+
   const listingDays=new Map((listingQuery.data?.items??[]).map(row=>[
     String(`${row.listing.source_account_ref}::${row.listing.store_id}::${row.listing.item_id}`),
     row.tracking_listing_days,
@@ -107,6 +147,8 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
   };
   const ownerOptions=listingQuery.data?.owner_options??[];
   const gradeOptions=listingQuery.data?.grade_options??[];
+  const skuSourceOptions=listingQuery.data?.sku_source_options ??
+    ["小批量测品", "代采测品", "直接打品"].map(value => ({value,label:value}));
 
   useEffect(() => {
     const node = viewport.current;
@@ -185,6 +227,36 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
       render: (_unused, row) => <SkuMskuIdentityCell sku={row.sku}
         msku={(row as DisplayProduct).msku || "—"} />,
     },
+
+    {
+      title: "SKU来源",
+      key: "skuSourceTags",
+      width: 120,
+      render: (_, row) => {
+        const tags = skuSourceTags.get(row.id) ?? [];
+
+        if (!tags.length) return "—";
+
+        return (
+          <span style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 4,
+          }}>
+            {tags.map(tag => (
+              <Tag
+                key={tag.label}
+                color={tag.color}
+                style={{ marginInlineEnd: 0 }}
+              >
+                {tag.label}
+              </Tag>
+            ))}
+          </span>
+        );
+      },
+    },
+
     { title: "店铺 / 负责人", key: "storeOwner", width: 157,
       render: (_unused, row) => {
         const item = row as DisplayProduct;
@@ -351,6 +423,9 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
       <ReportFacetSelect mode="multiple" ariaLabel="初始评级" placeholder="全部初始评级"
         value={grades} options={gradeOptions} unit="级"
         onChange={(value) => { setGrades(Array.isArray(value) ? value : []); setPage(1); }} />
+      <ReportFacetSelect mode="multiple" ariaLabel="SKU来源" placeholder="全部SKU来源"
+        value={skuSources} options={skuSourceOptions} unit="项"
+        onChange={value=>{setSkuSources(Array.isArray(value)?value:[]);setPage(1);}} />
       <ReportDateRangePicker
         aria-label="打品日期范围"
         allowClear
@@ -376,9 +451,9 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         inputValue={search}
         onCommit={({ keyword }) => { setSearch(keyword); setPage(1); }}
       />
-      <Button size="small" onClick={()=>{setOwners([]);setGrades([]);setSearch('');setStat('all');setSortBy("default");setSortOrder("asc");setArchiveStatus('active');setDateRange(undefined);setPage(1);onClearDrill?.();}}>重置</Button>
+      <Button size="small" onClick={()=>{setOwners([]);setGrades([]);setSkuSources([]);setSearch('');setStat('all');setSortBy("default");setSortOrder("asc");setArchiveStatus('active');setDateRange(undefined);setPage(1);onClearDrill?.();}}>重置</Button>
       <ReportExportButton report="tracking" filters={{
-        keyword:search,owners:owners.join(","),grades:grades.join(","),outcome:stat,period,
+        keyword:search,owners:owners.join(","),grades:grades.join(","),sku_sources:skuSources.join(","),outcome:stat,period,
         sort_by:sortBy,sort_order:sortOrder,
         drill_kind:drill?.kind,drill_value:drill?.value,parent_category:drill?.parentCategory,
         start_date:dateRange?.[0],end_date:dateRange?.[1],archive_status:archiveStatus,
@@ -402,7 +477,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
     </div>
     {listingQuery.isError&&<div role="alert">{listingQuery.error instanceof Error?listingQuery.error.message:"打品详情读取失败，请刷新重试"}</div>}
     {drill&&<div className="np-tracking-board-scope" role="status">
-      <Tag closable onClose={()=>{setOwners([]);setGrades([]);setSearch('');setDateRange(undefined);setPage(1);onClearDrill?.();}}>
+      <Tag closable onClose={()=>{setOwners([]);setGrades([]);setSkuSources([]);setSearch('');setDateRange(undefined);setPage(1);onClearDrill?.();}}>
         来自打品看板：{drill.label}（{dateRange ? `${dateRange[0]} 至 ${dateRange[1]}` : "不限日期"}）
       </Tag>
     </div>}
@@ -430,7 +505,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
           search={false}
           options={false}
           toolBarRender={false}
-          scroll={{ x: 1943, y: scrollY }}
+          scroll={{ x: 2063, y: scrollY }}
           pagination={{
             current: page,
             pageSize,
