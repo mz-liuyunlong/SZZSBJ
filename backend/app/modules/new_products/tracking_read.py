@@ -37,6 +37,7 @@ BUCKETS = (
     "无到货时间",
 )
 OUTCOMES = ("success", "failure", "undecided")
+SKU_SOURCE_TAGS = ("小批量测品", "代采测品", "直接打品")
 # NP_TRACKING_TWO_RESULTS_V12
 MAX_ROWS = 5000
 
@@ -121,6 +122,20 @@ def _saved_decisions(db: Session, keys: list[tuple[str, str, str]]) -> dict:
     return answer
 
 
+def _sku_source_labels(raw_tags) -> tuple[str, ...]:
+    """Read only exact provider product tags, never infer a source from workflow state."""
+    if not isinstance(raw_tags, list):
+        return ()
+    labels = set()
+    for tag in raw_tags:
+        if not isinstance(tag, dict):
+            continue
+        label = tag.get("label")
+        if isinstance(label, str) and label in SKU_SOURCE_TAGS:
+            labels.add(label)
+    return tuple(sorted(labels))
+
+
 def _projection(
     source: Session, db: Session, accounts: frozenset[str], *, archive_status: str = "active"
 ) -> list[dict]:
@@ -128,7 +143,9 @@ def _projection(
     if not accounts:
         return []
     history = historical_snapshots(db, accounts)
-    summary = scoped_projection(source, db, accounts, historical_keys=history)
+    summary = scoped_projection(
+        source, db, accounts, historical_keys=history, include_source_tags=True
+    )
     if len(summary) > MAX_ROWS:
         raise ApiError(code="NP_TRACKING_SCOPE_TOO_LARGE", status_code=422)
     preview = local_preview_item_ids()
@@ -174,6 +191,7 @@ def _projection(
         result.append(
             {
                 "identity": key,
+                "sku_sources": _sku_source_labels(item.get("product_tags")),
                 "id": "::".join(key),
                 "item": key[2],
                 "sku": str(item.get("sku") or "—"),
@@ -366,6 +384,7 @@ def detail_list(
     archive_status: str = "active",
     sort_by: str = "default",
     sort_order: str = "asc",
+    sku_sources: str = "",
 ) -> dict:
     if sort_by not in (
         "default",
@@ -386,6 +405,11 @@ def detail_list(
         raise ApiError(code="NP_TRACKING_OUTCOME_INVALID", status_code=422)
     if page_size not in (20, 50) or page < 1:
         raise ApiError(code="NP_TRACKING_PAGE_INVALID", status_code=422)
+    sources_set = {part.strip() for part in sku_sources.split(",") if part.strip()}
+    if not sources_set <= set(SKU_SOURCE_TAGS):
+        raise ApiError(
+            code="NP_TRACKING_SKU_SOURCE_INVALID", status_code=422, message="SKU来源筛选无效"
+        )
     pool = (
         _projection(source, db, accounts)
         if archive_status == "active"
@@ -418,6 +442,18 @@ def detail_list(
         and (not grades_set or r["grade"] in grades_set)
         and (not needle or needle in " ".join((r["item"], r["sku"], r["name"])).casefold())
     ]
+    # Same selected owner/grade/search/date/drill/archive population, before
+    # source/outcome selection. Multi-label products count once per matching label.
+    sku_source_options = [
+        {
+            "value": label,
+            "label": label,
+            "count": sum(label in r.get("sku_sources", ()) for r in filtered),
+        }
+        for label in SKU_SOURCE_TAGS
+    ]
+    if sources_set:
+        filtered = [r for r in filtered if sources_set.intersection(r.get("sku_sources", ()))]
     counts = Counter(_outcome(r) for r in filtered)
     counts_dict = {"all": len(filtered), **{o: counts[o] for o in OUTCOMES}}
     chosen = [r for r in filtered if outcome == "all" or _outcome(r) == outcome]
@@ -433,6 +469,8 @@ def detail_list(
             "counts": counts_dict,
             "owner_options": owner_options,
             "grade_options": grade_options,
+            "sku_source_options": sku_source_options,
+            "applied_sku_sources": sorted(sources_set),
             "status_basis": "current_saved_tracking_not_historical_snapshot",
             "applied_sort": {"by": sort_by, "order": sort_order, "version": 10},
         }
@@ -467,6 +505,10 @@ def detail_list(
         if saved is None:
             # Concurrent source changes must not create inconsistent totals.
             raise ApiError(code="NP_TRACKING_PAGE_STALE", status_code=409)
+        if sources_set and not sources_set.intersection(
+            _sku_source_labels(saved["listing"].get("product_tags"))
+        ):
+            raise ApiError(code="NP_TRACKING_PAGE_STALE", status_code=409)
         saved["tracking_final_result"] = (
             row["tracking"]
             if row["tracking"] in ("打品成功", "打品失败")
@@ -496,6 +538,8 @@ def detail_list(
         "counts": counts_dict,
         "owner_options": owner_options,
         "grade_options": grade_options,
+        "sku_source_options": sku_source_options,
+        "applied_sku_sources": sorted(sources_set),
         "status_basis": "current_saved_tracking_not_historical_snapshot",
         "applied_sort": {"by": sort_by, "order": sort_order, "version": 10},
     }

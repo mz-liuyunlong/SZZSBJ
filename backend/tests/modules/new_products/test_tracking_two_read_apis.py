@@ -141,3 +141,96 @@ def test_tracking_list_fetches_only_page_identities(monkeypatch):
     assert len(result["items"]) == 20
     assert len(seen) == 20
     assert all(row["tracking_page_decision"] == "打品成功" for row in result["items"])
+
+def test_sku_source_tags_use_only_exact_product_labels():
+    assert reader._sku_source_labels(None) == ()
+    assert reader._sku_source_labels(
+        [
+            {"label": "小批量测品"},
+            {"label": "小批量测品"},
+            {"label": "代采测品"},
+            {"label": "其他标签"},
+            {"name": "直接打品"},
+            None,
+        ]
+    ) == tuple(sorted(("小批量测品", "代采测品")))
+
+
+def test_sku_source_filter_counts_and_pages_use_entire_population(monkeypatch):
+    from app.modules.new_products import evaluation_workflow, replenishment
+
+    rows = [_row(f"{i:02d}", "打品成功") for i in range(30)]
+    for i, row in enumerate(rows):
+        row["sku_sources"] = (
+            ("小批量测品",)
+            if i < 20
+            else ("代采测品",)
+            if i < 26
+            else ("直接打品",)
+            if i < 28
+            else ("小批量测品", "代采测品")
+            if i == 28
+            else ()
+        )
+    archived = [rows[26]]
+    monkeypatch.setattr(
+        reader,
+        "_projection",
+        lambda *a, archive_status="active": archived if archive_status == "archived" else rows,
+    )
+    monkeypatch.setattr(replenishment, "latest_for_keys", lambda *a: {})
+    monkeypatch.setattr(evaluation_workflow, "decorate_page", lambda _db, result: result)
+
+    class FakeService:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def _list_saved(self, accounts, query, *, item_keys):
+            return {
+                "items": [
+                    {
+                        "listing": {
+                            "source_account_ref": row["identity"][0],
+                            "store_id": row["identity"][1],
+                            "item_id": row["identity"][2],
+                            "product_tags": [{"label": tag} for tag in row["sku_sources"]],
+                        }
+                    }
+                    for row in rows
+                    if row["identity"] in item_keys
+                ]
+            }
+
+    monkeypatch.setattr(reader, "NewProductService", FakeService)
+
+    def read(**overrides):
+        filters = dict(
+            page=1,
+            page_size=20,
+            keyword="",
+            owners="",
+            grades="",
+            outcome="all",
+            drill_kind="",
+            drill_value="",
+            parent_category="",
+            start_date=None,
+            end_date=None,
+        )
+        filters.update(overrides)
+        return reader.detail_list(None, None, frozenset({"acc"}), **filters)
+
+    assert read()["total"] == 30
+    result = read(sku_sources="小批量测品,代采测品", page=2)
+    assert result["total"] == 27
+    assert result["counts"]["all"] == 27
+    assert len(result["items"]) == 7
+    assert set(result["applied_sku_sources"]) == {"小批量测品", "代采测品"}
+    assert {o["value"]: o["count"] for o in result["sku_source_options"]} == {
+        "小批量测品": 21,
+        "代采测品": 7,
+        "直接打品": 2,
+    }
+    assert read(sku_sources="直接打品", keyword="27")["total"] == 1
+    assert read(sku_sources="直接打品", archive_status="archived")["total"] == 1
+    assert read(sku_sources="代采测品", archive_status="archived")["total"] == 0
