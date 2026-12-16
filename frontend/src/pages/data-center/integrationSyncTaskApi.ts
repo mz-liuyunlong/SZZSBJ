@@ -242,6 +242,8 @@ export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): S
 
 
 const chineseTaskNames: Record<string, string> = {
+  woocommerceAutoPublish: "WooCommerce商品自动上架",
+  woocommerceProducts: "WooCommerce商品同步",
   getSellerList: "店铺列表同步",
   walmartListingList: "Listing 管理同步",
   saleStatPageList: "每日销售同步",
@@ -495,6 +497,16 @@ async function wooSyncLabels() {
   } catch { return new Map<string,string>(); }
 }
 
+export function wooTaskDisplayName(task: SyncTaskRow, labels: ReadonlyMap<string, string>) {
+  if (task.provider === "woocommerce" && task.interfaceKey === "woocommerceAutoPublish") {
+    return "WooCommerce商品自动上架";
+  }
+  if (task.provider === "woocommerce" && task.interfaceKey === "woocommerceProducts" && task.source?.startsWith("woo:")) {
+    return `WooCommerce商品同步 · ${labels.get(task.source) ?? task.source.slice(4, 12)}`;
+  }
+  return task.taskName;
+}
+
 export async function listIntegrationSyncTasks() {
   async function fetchAllPages<T>(endpoint: string): Promise<T[]> {
     const items: T[] = [];
@@ -534,10 +546,11 @@ export async function listIntegrationSyncTasks() {
     const counts = todayTotals.get(`${task.interfaceId}:${task.source ?? ""}`);
     return { ...task, todaySuccess: counts?.success ?? 0, todayFailed: counts?.failed ?? 0, todayRuns: counts?.runs ?? 0 };
   });
-  const wooLabels = withTodayCounts.some(task=>task.provider==="woocommerce") ? await wooSyncLabels() : new Map<string,string>();
-  const namedRows = withTodayCounts.map(task => task.provider==="woocommerce" && task.source
-    ? {...task, taskName:`WooCommerce商品同步 · ${wooLabels.get(task.source) ?? task.source.slice(4,12)}`}
-    : task);
+  const wooLabels = withTodayCounts.some(task => task.interfaceKey === "woocommerceProducts")
+    ? await wooSyncLabels() : new Map<string, string>();
+  const namedRows = withTodayCounts.map(task => ({
+    ...task, taskName: wooTaskDisplayName(task, wooLabels),
+  }));
   const visibleRows = foldProductDetailDependencyRows(namedRows).filter(shouldDisplayTaskRow);
   const logs: SyncTaskLog[] = runs.data.items.map((run) => ({
     id: run.id,

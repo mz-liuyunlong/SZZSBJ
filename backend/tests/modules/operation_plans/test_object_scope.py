@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
+from app.modules.data_pages.models import DailySalesItemDayMart
 from app.modules.operation_plans.repository import OperationPlanRepository
 from app.modules.operation_plans.schemas import OperationPlanProductQuery
 from app.modules.operation_plans.service import OperationPlanService, ParsedImportRow
@@ -303,7 +304,7 @@ def _prepare_full_scope_rows(session: Session) -> None:
         {
             "id": PERIOD_FULL,
             "start_date": date(2099, 1, 1),
-            "end_date": date(2099, 1, 31),
+            "end_date": date(2099, 2, 1),
         },
     )
     plans = [
@@ -655,3 +656,78 @@ def test_import_create_skip_and_overwrite_share_complete_item_scope(
         actor_ref="synthetic-actor",
         account_refs=scope_a,
     )
+
+
+@pytest.mark.parametrize(
+    ("period_type", "period_key", "start", "end", "previous_start"),
+    [
+        ("month", "2099-01", date(2099, 1, 1), date(2099, 2, 1), date(2098, 12, 1)),
+        ("month", "2099-11", date(2099, 11, 1), date(2099, 12, 1), date(2099, 10, 1)),
+        ("month", "2096-02", date(2096, 2, 1), date(2096, 3, 1), date(2096, 1, 1)),
+        ("quarter", "2099-Q1", date(2099, 1, 1), date(2099, 4, 1), date(2098, 10, 1)),
+    ],
+)
+def test_plan_period_excludes_next_period_and_forecast_day(
+    isolated_postgresql_session: Session,
+    period_type: str,
+    period_key: str,
+    start: date,
+    end: date,
+    previous_start: date,
+) -> None:
+    session = isolated_postgresql_session
+    _prepare_full_scope_rows(session)
+    session.execute(
+        text(
+            "update ops_operation_plan_periods set period_type=:kind, period_key=:key, "
+            "period_start_date=:start, period_end_date=:end where id=:id"
+        ),
+        {"kind": period_type, "key": period_key, "start": start, "end": end, "id": PERIOD_FULL},
+    )
+    now = datetime(2099, 1, 1, tzinfo=UTC)
+    for day, sales, profit in (
+        (previous_start - timedelta(days=1), "900", "90"),
+        (previous_start, "30", "3"),
+        (start, "100", "10"),
+        (end - timedelta(days=1), "200", "20"),
+        (end, "500", "50"),
+    ):
+        session.add(
+            DailySalesItemDayMart(
+                business_date_la=day,
+                source_account_ref="account-a",
+                store_id="store-a",
+                item_id="item-a",
+                msku="msku-item-a",
+                local_sku="sku-item-a",
+                sales_amount=Decimal(sales),
+                gross_profit_amount=Decimal(profit),
+                sales_qty=Decimal("1"),
+                order_count=Decimal("1"),
+                calc_version="synthetic",
+                calculated_at=now,
+            )
+        )
+    session.flush()
+    repository = OperationPlanRepository(session)
+    scope = frozenset({"account-a"})
+    summary = repository.summary(period_id=PERIOD_FULL, account_refs=scope)
+    assert summary["sales_actual_amount"] == Decimal("300")
+    assert summary["gross_profit_actual_amount"] == Decimal("30")
+    assert summary["sales_forecast_amount"] == Decimal("300")
+    assert summary["gross_profit_forecast_amount"] == Decimal("30")
+    assert summary["period_total_days"] == (end - start).days
+    assert summary["period_elapsed_days"] == (end - start).days
+    owners = repository.owner_summary(period_id=PERIOD_FULL, account_refs=scope)
+    assert sum(row["sales_actual_amount"] for row in owners) == Decimal("300")
+    assert sum(row["gross_profit_actual_amount"] for row in owners) == Decimal("30")
+    rows, total = repository.list_products(
+        period_id=PERIOD_FULL,
+        query=OperationPlanProductQuery(period_type=period_type, period_key=period_key),
+        account_refs=scope,
+    )
+    assert total == 1
+    assert rows[0]["sales_actual_amount"] == Decimal("300")
+    assert rows[0]["gross_profit_actual_amount"] == Decimal("30")
+    assert rows[0]["last_sales_amount"] == Decimal("30")
+    assert rows[0]["last_gross_profit_amount"] == Decimal("3")

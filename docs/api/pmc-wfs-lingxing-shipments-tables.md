@@ -2,7 +2,7 @@
 
 - PRP：`PRPs/pmc-wfs-shipment-board.md` §6.1、§6.2、§6.7、§15（PR-1）
 - 接口契约：`backend/app/integrations/lingxing/pmc_wfs_contracts.py`；快照 `docs/integrations/lingxing/contracts/wfs-storage-inbound-transport-lx-c95dbd64f2a9.md`、`docs/integrations/lingxing/contracts/wfs-storage-inbound-transport-lx-c99e2d00c76d.md`
-- 迁移：`backend/alembic/versions/20261214_0122_pmc_wfs_lingxing_shipments.py`（down_revision `20261214_0121_settlement_profit_store_month`）
+- 迁移：`backend/alembic/versions/20261216_0123_pmc_wfs_lingxing_shipments.py`（down_revision `20261215_0122_woo_site_coverage`）
 - 模型：`backend/app/modules/pmc_wfs/lingxing_models.py`
 - 同步：`backend/app/modules/integration_sync/handlers/lingxing_pmc_wfs_sync.py`；登记 `backend/app/modules/integration_sync/pmc_wfs_catalog.py`、`backend/scripts/bootstrap_pmc_wfs_shipment_governance.py`
 - 运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`
@@ -92,4 +92,4 @@
 
 ## 迁移与回滚
 
-0122 只建这五张表，不改别的表、不写数据。downgrade：五张表任何一张有数据就拒绝（`rollback blocked`），不删数据；生产要改结构写新的前向迁移。
+0123 只建这五张表，不改别的表、不写数据。downgrade：五张表任何一张有数据就拒绝（`rollback blocked`），不删数据；生产要改结构写新的前向迁移。

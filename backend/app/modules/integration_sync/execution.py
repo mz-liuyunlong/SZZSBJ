@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1371,11 +1372,16 @@ class SyncRunExecutionService:
         self.session.commit()
 
     @staticmethod
-    def _heartbeat_data_pages_lock(run_id: UUID) -> None:
+    def _heartbeat_data_pages_lock(run_id: UUID, *, lock_timeout_ms: int | None = None) -> None:
         """Renew a DATA-PAGES lease without committing its business-day transaction."""
 
         heartbeat_session = get_session_factory()()
         try:
+            if lock_timeout_ms is not None:
+                heartbeat_session.execute(
+                    text("SELECT set_config('lock_timeout', :timeout, true)"),
+                    {"timeout": f"{lock_timeout_ms}ms"},
+                )
             repository = IntegrationSyncRepository(heartbeat_session)
             lock = repository.get_lock_for_run_for_update(run_id)
             if lock is None:

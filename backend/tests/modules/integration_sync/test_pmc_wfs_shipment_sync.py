@@ -58,8 +58,8 @@ from app.modules.pmc_wfs.lingxing_models import (
 )
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
-REVISION = "20261214_0122_pmc_wfs_lingxing_shipments"
-PREVIOUS = "20261214_0121_settlement_profit_store_month"
+REVISION = "20261216_0123_pmc_wfs_lingxing_shipments"
+PREVIOUS = "20261215_0122_woo_site_coverage"
 EMPTY = StoreDirectory(by_sid={}, by_code={})
 STORES = StoreDirectory(by_sid={"880001": "9001"}, by_code={"ZZ0002": "9002", "ZZ0003": "abc"})
 
@@ -532,9 +532,9 @@ def test_keys_follow_the_prp_contract_without_row_ordinals() -> None:
     assert shipments.c.lx_created_at.type.timezone is True
 
 
-def test_migration_follows_0121_and_creates_only_its_tables() -> None:
+def test_migration_follows_0122_and_creates_only_its_tables() -> None:
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    # 头断言只在 test_alembic_scaffold / ci.yml；这里只看 0122 在主链上、前驱是 0121
+    # 头断言只在 test_alembic_scaffold / ci.yml；这里只看 0123 在主链上、前驱是 0122
     assert REVISION in {item.revision for item in script.walk_revisions()}
     assert script.get_revision(REVISION).down_revision == PREVIOUS
     source = (BACKEND_ROOT / "alembic" / "versions" / f"{REVISION}.py").read_text("utf-8")

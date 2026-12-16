@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foldProductDetailDependencyRows, integrationRunDisplayStatus, moduleForInterface, taskNameForInterface } from "@/pages/data-center/integrationSyncTaskApi";
+import { foldProductDetailDependencyRows, integrationRunDisplayStatus, moduleForInterface, taskNameForInterface, wooTaskDisplayName } from "@/pages/data-center/integrationSyncTaskApi";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
 import type { SyncTaskRow } from "@/pages/data-center/syncTaskTypes";
 
@@ -155,5 +155,28 @@ describe("WFS settlement run status", () => {
   it("does not change other interfaces or ordinary success", () => {
     expect(integrationRunDisplayStatus({ ...partial, interface_key: "productList" })).toBe("失败");
     expect(integrationRunDisplayStatus({ ...partial, status: "succeeded" })).toBe("成功");
+  });
+});
+
+
+describe("WooCommerce task labels", () => {
+  it("does not rename the automatic publisher as a store catalog sync", () => {
+    const publisher: SyncTaskRow = {
+      ...row("system:woo-auto-publish", "woocommerceAutoPublish", "失败", "publish"),
+      provider: "woocommerce", taskName: "WooCommerce商品同步 · em:woo-a",
+    };
+    expect(wooTaskDisplayName(publisher, new Map())).toBe("WooCommerce商品自动上架");
+  });
+
+  it("only appends the site label to the catalog sync", () => {
+    const catalog: SyncTaskRow = {
+      ...row("woo:12345678", "woocommerceProducts", "成功", "read"),
+      provider: "woocommerce",
+    };
+    expect(wooTaskDisplayName(catalog, new Map([["woo:12345678", "AQDMZ"]])))
+      .toBe("WooCommerce商品同步 · AQDMZ");
+    expect(wooTaskDisplayName(catalog, new Map())).toBe("WooCommerce商品同步 · 12345678");
+    const other = { ...catalog, interfaceKey: "other", taskName: "其他任务" };
+    expect(wooTaskDisplayName(other, new Map())).toBe("其他任务");
   });
 });
