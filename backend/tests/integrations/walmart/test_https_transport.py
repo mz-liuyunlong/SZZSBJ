@@ -160,6 +160,7 @@ def test_credentials_repr_is_redacted() -> None:
 def test_oversize_provider_response_rejected_before_json(monkeypatch: pytest.MonkeyPatch) -> None:
     class OversizeClient(FakeClient):
         def stream(self, method: str, url: str, **kwargs: Any) -> FakeStream:
+            self.calls.append((method, url, kwargs))
             if url.endswith("/v3/token"):
                 return FakeStream(200, b'{"access_token":"synthetic-token"}')
             return FakeStream(200, b"x" * (1024 * 1024 + 1))
