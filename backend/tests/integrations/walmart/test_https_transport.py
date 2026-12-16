@@ -196,6 +196,15 @@ def test_protected_packaged_error_rejects_credential_values(
         transport.execute(store_code="HK2615", request=request)
 
 
+def test_protected_report_zip_rejects_nested_zip_credentials() -> None:
+    from app.integrations.walmart.https_transport import _zip_contains_sensitive
+
+    nested = _zip_bytes(b"fake-secret")
+    outer = _zip_bytes(nested)
+
+    assert _zip_contains_sensitive(outer, ("fake-secret",))
+
+
 def test_protected_report_zip_rejects_credential_values_before_return(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

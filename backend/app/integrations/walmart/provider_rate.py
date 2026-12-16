@@ -9,6 +9,8 @@ from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from app.integrations.walmart.provider_rate_catalog import selected_rules_for_request
+
 
 # Claim every matching group atomically. Changing quotas does not refill a bucket.
 _CLAIM = """

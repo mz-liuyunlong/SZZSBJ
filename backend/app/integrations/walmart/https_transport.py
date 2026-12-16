@@ -37,6 +37,7 @@ PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS = 30.0
 MAX_ZIP_RESPONSE_BYTES = 3 * 1024 * 1024 + 512 * 1024
 MAX_ZIP_UNCOMPRESSED_SCAN_BYTES = 64 * 1024 * 1024
 MAX_ZIP_ENTRIES_SCAN = 10_000
+MAX_ZIP_SCAN_DEPTH = 3
 _PRIVATE_NETS = tuple(
     ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
@@ -74,6 +75,22 @@ def _private_proxy(url: str) -> str:
         return url
     except (ValueError, AttributeError):
         raise TransportRejected("WALMART_PRIVATE_EGRESS_REQUIRED") from None
+
+
+def _transport_result(
+    request: PreparedRequest,
+    status: int,
+    data: Any,
+    raw_headers: Mapping[str, str],
+    secrets: tuple[str, ...],
+) -> tuple[Any, ...]:
+    """Carry only quota feedback through signed packaged calls."""
+    if request.contract is None or request.wire is not None:
+        return status, data
+    headers = public_wire.response_headers({}, raw_headers)
+    if any(secret and secret in value for secret in secrets for value in headers.values()):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    return status, data, headers
 
 
 class WalmartHttpsTransport:
@@ -242,7 +259,9 @@ class WalmartHttpsTransport:
                             }
                         if _has_sensitive_keys(error_body, secrets=response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
-                        return response.status_code, error_body
+                        return _transport_result(
+                            request, response.status_code, error_body, response.headers, response_secrets
+                        )
                     if (
                         self._protected_contracts
                         and response.status_code == 204
@@ -250,21 +269,27 @@ class WalmartHttpsTransport:
                     ):
                         if _bounded_bytes(response, MAX_RESPONSE_BYTES):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
-                        return 204, None
+                        return _transport_result(request, 204, None, response.headers, response_secrets)
                     if wants_pdf:
                         pdf = _bounded_bytes(response, MAX_PDF_RESPONSE_BYTES)
                         if _contains_sensitive_bytes(pdf, response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         if not pdf.startswith(b"%PDF"):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
-                        return response.status_code, {
-                            "content_type": "application/pdf",
-                            "data_base64": base64.b64encode(pdf).decode("ascii"),
-                        }
+                        return _transport_result(
+                            request,
+                            response.status_code,
+                            {
+                                "content_type": "application/pdf",
+                                "data_base64": base64.b64encode(pdf).decode("ascii"),
+                            },
+                            response.headers,
+                            response_secrets,
+                        )
                     result = _bounded_json(response, MAX_RESPONSE_BYTES)
                     status = response.status_code
                 if wants_zip:
-                    return _fetch_protected_report_zip(
+                    zip_status, zip_data = _fetch_protected_report_zip(
                         client,
                         status,
                         result,
@@ -272,11 +297,16 @@ class WalmartHttpsTransport:
                         secrets=(token, credentials.client_secret, credentials.client_id),
                         timeout=min(self._timeout, PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS),
                     )
+                    return _transport_result(
+                        request, zip_status, zip_data, response.headers, response_secrets
+                    )
                 if not isinstance(result, (dict, list)):
                     raise TransportRejected("WALMART_RESPONSE_INVALID")
                 if _has_sensitive_keys(result, secrets=response_secrets):
                     raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
-                return response.status_code, result
+                return _transport_result(
+                    request, response.status_code, result, response.headers, response_secrets
+                )
         except TransportRejected:
             raise
         except public_wire.WireRejected as error:
@@ -414,29 +444,51 @@ def _fetch_protected_report_zip(
 
 def _zip_contains_sensitive(payload: bytes, secrets: tuple[str, ...]) -> bool:
     """Inspect bounded ZIP members, not only compressed bytes, for credential echoes."""
+    budget = {"bytes": 0, "entries": 0}
+    return _zip_contains_sensitive_bounded(payload, secrets, depth=0, budget=budget)
+
+
+def _zip_contains_sensitive_bounded(
+    payload: bytes,
+    secrets: tuple[str, ...],
+    *,
+    depth: int,
+    budget: dict[str, int],
+) -> bool:
     if _contains_sensitive_bytes(payload, secrets):
         return True
-    total = 0
+    if depth > MAX_ZIP_SCAN_DEPTH:
+        raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             entries = archive.infolist()
-            if len(entries) > MAX_ZIP_ENTRIES_SCAN:
+            budget["entries"] += len(entries)
+            if budget["entries"] > MAX_ZIP_ENTRIES_SCAN:
                 raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
             for entry in entries:
                 if _contains_sensitive_bytes(entry.filename.encode("utf-8"), secrets):
                     return True
                 if entry.is_dir():
                     continue
-                remaining = MAX_ZIP_UNCOMPRESSED_SCAN_BYTES - total
+                remaining = MAX_ZIP_UNCOMPRESSED_SCAN_BYTES - budget["bytes"]
                 if entry.file_size > remaining:
                     raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
                 with archive.open(entry) as member:
                     content = member.read(remaining + 1)
                 if len(content) > remaining:
                     raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
-                total += len(content)
+                budget["bytes"] += len(content)
                 if _contains_sensitive_bytes(content, secrets):
                     return True
+                if content.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+                    nested = io.BytesIO(content)
+                    if zipfile.is_zipfile(nested):
+                        if depth >= MAX_ZIP_SCAN_DEPTH:
+                            raise TransportRejected("WALMART_RESPONSE_TOO_LARGE")
+                        if _zip_contains_sensitive_bounded(
+                            content, secrets, depth=depth + 1, budget=budget
+                        ):
+                            return True
     except TransportRejected:
         raise
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, zlib.error):

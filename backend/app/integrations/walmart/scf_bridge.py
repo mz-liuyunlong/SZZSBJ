@@ -246,8 +246,14 @@ def decode_safe_result(result: Mapping[str, Any], *, code: int, response_kind: s
     provider_error = result.get("provider_error")
     if _contains_secret_key(data) or _contains_secret_key(provider_error):
         raise GatewayRejected("WALMART_GATEWAY_SECRET_RESPONSE")
+    raw_headers = result.get("headers", {})
+    if not isinstance(raw_headers, Mapping):
+        raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
+    headers = public_wire.response_headers({}, raw_headers)
     if not 200 <= code <= 299:
-        return SafeResult(status_code=code, data=None, provider_error=provider_error)
+        return SafeResult(
+            status_code=code, data=None, provider_error=provider_error, headers=headers
+        )
     if response_kind == "pdf":
         if not isinstance(data, Mapping) or data.get("content_type") != "application/pdf":
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
@@ -260,7 +266,7 @@ def decode_safe_result(result: Mapping[str, Any], *, code: int, response_kind: s
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID") from None
         if not pdf.startswith(b"%PDF") or len(pdf) > MAX_PDF_BYTES:
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
-        return SafeResult(status_code=code, data=None, content_type="application/pdf", pdf=pdf)
+        return SafeResult(status_code=code, data=None, content_type="application/pdf", pdf=pdf, headers=headers)
     if response_kind == "zip":
         if not isinstance(data, Mapping) or data.get("content_type") != "application/zip":
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
@@ -280,8 +286,9 @@ def decode_safe_result(result: Mapping[str, Any], *, code: int, response_kind: s
             content_type="application/zip",
             zip_bytes=blob,
             report_request_id=request_id if isinstance(request_id, str) else None,
+            headers=headers,
         )
-    return SafeResult(status_code=code, data=data)
+    return SafeResult(status_code=code, data=data, headers=headers)
 
 
 def _contains_secret_key(value: Any, depth: int = 0) -> bool:

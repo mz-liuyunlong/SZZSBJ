@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 from urllib.parse import unquote
 
@@ -42,7 +42,7 @@ class CallPolicy(Protocol):
 
 
 class CloudTransport(Protocol):
-    def execute(self, *, store_code: str, request: Any) -> tuple[int, Any]: ...
+    def execute(self, *, store_code: str, request: Any) -> tuple[Any, ...]: ...
 
 
 MAX_RESULT_BYTES_V1 = 1024 * 1024
@@ -356,8 +356,16 @@ class WalmartCloudExecutor:
                 raise ContractError("WALMART_REPLAY_STORE_REQUIRED")
         if self._authorize_signed is not None:
             self._authorize_signed(event, request)
-        status, data = self._transport.execute(store_code=store, request=request)
+        transport_result = self._transport.execute(store_code=store, request=request)
+        if not isinstance(transport_result, tuple) or len(transport_result) not in (2, 3):
+            raise ContractError("WALMART_PROVIDER_RESPONSE_INVALID")
+        status, data = transport_result[:2]
         headers: dict[str, str] = {}
+        if len(transport_result) == 3:
+            raw_headers = transport_result[2]
+            if not isinstance(raw_headers, Mapping):
+                raise ContractError("WALMART_PROVIDER_RESPONSE_INVALID")
+            headers = public_wire.response_headers({}, raw_headers)
         content_type = "application/json"
         if wire is not None:
             if not isinstance(data, public_wire.WireResult) or data.status != status:
@@ -402,9 +410,9 @@ class WalmartCloudExecutor:
             "registry_version": str(event["contract"].get("registry_version", "")),
             "data": data if provider_ok else None,
             "provider_error": None if provider_ok else data,
+            "headers": headers,
             **(
                 {
-                    "headers": headers,
                     "content_type": content_type,
                     "verification_required": operation.is_write and provider_ok,
                 }
