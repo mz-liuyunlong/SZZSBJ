@@ -8,8 +8,8 @@ from typing import Any
 
 import httpx
 import pytest
-from app.integrations.walmart.contracts import PreparedRequest
 
+from app.integrations.walmart.contracts import PreparedRequest
 from app.integrations.walmart.https_transport import (
     ClientCredentials,
     TransportRejected,

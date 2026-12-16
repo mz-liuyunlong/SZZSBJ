@@ -24,9 +24,9 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import httpx
-from app.integrations.walmart.contracts import PreparedRequest
 
 from app.integrations.walmart import public_wire
+from app.integrations.walmart.contracts import PreparedRequest
 
 WALMART_HOST = "https://marketplace.walmartapis.com"
 MAX_RESPONSE_BYTES = 1024 * 1024
