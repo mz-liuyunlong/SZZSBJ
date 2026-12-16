@@ -61,11 +61,15 @@ def test_item_status_count_and_taxonomy_share_provider_quota() -> None:
     count = unified.prepare("items_count_by_status", params={"status": "ALL"})
     taxonomy_rule = selected_rules(taxonomy.wire, taxonomy.query)[0]
     count_rule = selected_rules(count.wire, count.query)[0]
-    assert taxonomy_rule == count_rule == {
-        "group": "items_taxonomy",
-        "limit": 200,
-        "window_ms": 60_000,
-    }
+    assert (
+        taxonomy_rule
+        == count_rule
+        == {
+            "group": "items_taxonomy",
+            "limit": 200,
+            "window_ms": 60_000,
+        }
+    )
 
 
 def test_parameter_shapes_and_unsafe_input(registry):
