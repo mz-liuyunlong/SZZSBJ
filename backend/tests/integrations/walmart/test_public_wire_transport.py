@@ -264,8 +264,8 @@ def test_download_checks_metadata_before_fetch(monkeypatch, request_id, suffix, 
 @pytest.mark.parametrize(
     "body",
     [
-        br'{"items":[{"note":"prefix synthetic\u002dbearer suffix"}]}',
-        br'{"synthetic\u002dsecret":"redacted"}',
+        rb'{"items":[{"note":"prefix synthetic\u002dbearer suffix"}]}',
+        rb'{"synthetic\u002dsecret":"redacted"}',
         '{"message":"synthetic-client"}'.encode("utf-16"),
     ],
 )
@@ -278,7 +278,7 @@ def test_decoded_json_rejects_credential_values(monkeypatch, status, body):
 
 @pytest.mark.parametrize("status", [200, 400])
 def test_decoded_json_allows_normal_escaped_values(monkeypatch, status):
-    body = br'{"items":[{"note":"normal\u002dvalue"}]}'
+    body = rb'{"items":[{"note":"normal\u002dvalue"}]}'
     http, _ = transport(monkeypatch, "application/json", body, status=status)
     code, result = http.execute(store_code=STORE, request=prepare(registry()))
     assert code == status
