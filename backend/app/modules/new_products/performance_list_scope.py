@@ -74,6 +74,7 @@ def scoped_projection(
     include_effective_grades=False,
     keyword="",
     search_field="sku",
+    include_source_tags=False,
 ) -> list[dict]:
     """Base assessment projection; approval states are loaded separately on demand."""
     if not accounts:
@@ -88,6 +89,8 @@ def scoped_projection(
         m.local_sku,
         m.listing_start_at_utc,
     ).where(m.source_account_ref.in_(accounts), listing_scope(m, historical_keys))
+    if include_source_tags:
+        stmt = stmt.add_columns(m.product_tags_json)
     if keyword.strip():
         pattern = f"%{keyword.strip()}%"
         column = {
@@ -280,6 +283,7 @@ def scoped_projection(
         result.append(
             {
                 "identity": key,
+                **({"product_tags": r.get("product_tags_json")} if include_source_tags else {}),
                 "status": status,
                 "flow_status": flow_status(status, first_wfs=first_wfs),
                 "_registry_ref": p.get("registry_ref"),
