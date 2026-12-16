@@ -4,14 +4,16 @@
 - 报名快照 ods_walmart_review_accelerator_snapshots：WFS 费用报表自动拉取的第三类任务，
   每店每周一份；reviews_collected = 快照日前 7 天新增评论数。一行 = 快照日 × 店铺 × 商品。
 - 商品信息：按「店铺 + 商品 ID」取 Listing 管理当前数据（MSKU、本地 SKU、本地品名、
-  负责人 = 产品管理负责人，没有再用 Listing 负责人），同 Listing 管理页面；
+  负责人 = 产品管理负责人，只取这一个，Rocky 2026-12-16），同 SEM 广告活动页；
   对不上的 matched = False（页面写「未匹配」），MSKU 用快照 SKU。
 - 快照日售价：快照日当天（UTC）结束前最近一次监控记录的 sale_price，空则 strike_price
   （同结算利润分摊用的价）。
 - 本月评价加速器费用：沃尔玛账单里 transaction_description = Review Accelerator 的行，
   按账单行日期落月；扣费为负数，页面显示成正数（= −合计）。
 
-统计卡（都按当前筛选）：
+统计卡（都按当前筛选）：先只按「日期区间 + 店铺」定每家店用哪一份快照，再在那份快照上按
+报名状态、负责人、SKU 筛选和统计（#446 刘云龙 P2-1 / P2-2：先筛后取最新，会把已退出商品的
+旧快照当成最新）：
 - 报名商品数：每家店区间内各自最新一个快照日、状态为报名中（ENROLLED）的商品数；
 - 本周新增评论：每家店区间内各自最新一个快照日的新增评论合计；
 - 本月新增评论：结束日所在自然月里的快照，同店同 ISO 周只认最新一份（同结算利润口径），
@@ -31,8 +33,7 @@ from typing import Any, Final
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
-from app.modules.data_pages.listing_info import chunks, listing_info, owner_keys
-from app.modules.data_pages.models import ListingManagementCurrentMart
+from app.modules.data_pages.listing_info import chunks, listing_info, owner_keys, sku_keys
 from app.modules.data_pages.store_names import store_names
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot
 from app.modules.walmart_bills.models import WalmartBillLine
@@ -69,7 +70,8 @@ def check(filters: Filters) -> None:
         raise ReviewAcceleratorError("REVIEW_ACC_RANGE_INVALID", "日期区间不能超过 3 年")
 
 
-def _conditions(filters: Filters) -> list[Any]:
+def _scope(filters: Filters) -> list[Any]:
+    """定「用哪一份快照」只看日期区间和店铺。"""
     snap = ReviewAcceleratorSnapshot
     conditions: list[Any] = [
         snap.source_account_ref == SOURCE_REF,
@@ -77,23 +79,23 @@ def _conditions(filters: Filters) -> list[Any]:
     ]
     if filters.store_ids:
         conditions.append(snap.store_id.in_(filters.store_ids))
+    return conditions
+
+
+def _conditions(filters: Filters) -> list[Any]:
+    snap = ReviewAcceleratorSnapshot
+    conditions = _scope(filters)
     if filters.status:
         conditions.append(snap.status == filters.status)
     if filters.sku_or_item:
         value = filters.sku_or_item.strip()
-        listing = ListingManagementCurrentMart
-        by_listing_sku = select(listing.store_id, listing.item_id).where(
-            listing.source_account_ref == SOURCE_REF,
-            or_(
-                func.lower(func.btrim(listing.msku)) == value.lower(),
-                func.lower(func.btrim(listing.local_sku)) == value.lower(),
-            ),
-        )
         conditions.append(
             or_(
                 snap.item_id == value,
                 func.lower(func.btrim(snap.sku)) == value.lower(),
-                tuple_(snap.store_id, snap.item_id).in_(by_listing_sku),
+                tuple_(snap.store_id, snap.item_id).in_(
+                    sku_keys(value, source_account_ref=SOURCE_REF)
+                ),
             )
         )
     if filters.owner:
@@ -274,13 +276,14 @@ class Summary:
 def summary(session: Session, filters: Filters) -> Summary:
     check(filters)
     snap = ReviewAcceleratorSnapshot
+    scope = _scope(filters)
     conditions = _conditions(filters)
-    latest = session.scalar(select(func.max(snap.snapshot_date)).where(*conditions))
-    # 报名商品数、本周新增评论：每家店取它自己区间内最新一个快照日（各店拉取日可能不同一天），
-    # 再在这些（店, 日）上数，和本月卡「同店同周取最新」一个思路
+    latest = session.scalar(select(func.max(snap.snapshot_date)).where(*scope))
+    # 报名商品数、本周新增评论：每家店取它自己区间内最新一个快照日（各店拉取日可能不同一天）——
+    # 只按日期和店铺定，不受状态 / 负责人 / SKU 筛选影响；再在这些（店, 日）上按筛选数
     per_store = (
         select(snap.store_id, func.max(snap.snapshot_date).label("day"))
-        .where(*conditions)
+        .where(*scope)
         .group_by(snap.store_id)
         .subquery()
     )
@@ -314,6 +317,18 @@ def summary(session: Session, filters: Filters) -> Summary:
         status=filters.status,
         sku_or_item=filters.sku_or_item,
     )
+    # 同店同 ISO 周只认最新一份快照（同结算利润分摊口径）：先按日期和店铺定是哪一份，
+    # 再在那一份上按筛选相加
+    snapshot_days = session.execute(
+        select(snap.store_id, snap.snapshot_date).where(*_scope(month_filters)).distinct()
+    ).all()
+    newest: dict[tuple[str, int, int], date] = {}
+    for store_id, day in snapshot_days:
+        iso = day.isocalendar()
+        key = (store_id, iso[0], iso[1])
+        if key not in newest or day > newest[key]:
+            newest[key] = day
+    chosen = {(key[0], day) for key, day in newest.items()}
     per_snapshot = session.execute(
         select(
             snap.store_id,
@@ -323,14 +338,9 @@ def summary(session: Session, filters: Filters) -> Summary:
         .where(*_conditions(month_filters))
         .group_by(snap.store_id, snap.snapshot_date)
     ).all()
-    # 同店同 ISO 周只认最新一份快照（同结算利润分摊口径）
-    newest: dict[tuple[str, int, int], tuple[date, int]] = {}
-    for store_id, day, total in per_snapshot:
-        iso = day.isocalendar()
-        key = (store_id, iso[0], iso[1])
-        if key not in newest or day > newest[key][0]:
-            newest[key] = (day, int(total))
-    month_reviews = sum(total for _, total in newest.values())
+    month_reviews = sum(
+        int(total) for store_id, day, total in per_snapshot if (store_id, day) in chosen
+    )
     return Summary(
         latest_snapshot_date=latest,
         enrolled_items=enrolled,

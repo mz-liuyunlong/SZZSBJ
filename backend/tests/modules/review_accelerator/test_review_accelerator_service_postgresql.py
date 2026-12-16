@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, literal, select, union_all
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -163,14 +163,34 @@ def test_rows_sorted_one_per_snapshot_with_listing_fields(session: Session) -> N
         "LOC-91",
         "合成品名九一",
     )
-    assert matched.owner == "listing-owner" and matched.store_name == "SYN-RA-A"
+    # 负责人只取产品管理的（Rocky 2026-12-16）：测试库没有产品资料，Listing 表的 owner_ref 不再兜底
+    assert matched.owner is None and matched.store_name == "SYN-RA-A"
     assert (unmatched.matched, unmatched.msku, unmatched.product_name) == (False, "RAW-92", None)
 
 
-def test_filters(session: Session) -> None:
+def product_owner_table(pairs: dict[str, str]) -> Any:
+    """测试库里没有产品资料：用字面量小表顶替「本地 SKU → 产品管理负责人」子查询。"""
+
+    def build(_source_account_ref: str) -> Any:
+        parts = [
+            select(literal(sku).label("sku"), literal(owner).label("owner"))
+            for sku, owner in pairs.items()
+        ]
+        return union_all(*parts).subquery()
+
+    return build
+
+
+def test_filters(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     seed(session)
+    monkeypatch.setattr(
+        listing_info_module,
+        "_product_owner_subquery",
+        product_owner_table({"LOC-91": "info-owner"}),
+    )
     assert service.count_rows(session, filters(status="COMPLETED")) == 2
-    assert service.count_rows(session, filters(owner="listing-own")) == 3
+    assert service.count_rows(session, filters(owner="info-own")) == 3
+    assert service.count_rows(session, filters(owner="listing-own")) == 0
     assert service.count_rows(session, filters(sku_or_item="loc-91")) == 3
     assert service.count_rows(session, filters(sku_or_item="RAW-93")) == 1
     assert service.count_rows(session, filters(owner="%")) == 0
@@ -191,6 +211,27 @@ def test_summary_cards(session: Session) -> None:
     assert everyone.latest_snapshot_date == date(2031, 1, 14)
     assert everyone.enrolled_items == 2  # A 的 91 + B 的 93
     assert everyone.week_new_reviews == 6 + 0 + 4
+
+
+def test_cards_pick_each_stores_latest_snapshot_before_filtering(session: Session) -> None:
+    """#446 刘云龙 P2-1 / P2-2：商品 95 在 1-13 报名中、1-14 已退出。筛「报名中 + 95」时，
+    A 店最新快照是 1-14（只按日期和店铺定），95 在那份里已退出 → 不算报名、不算评论；
+    不能先筛掉 1-14 的退出行、再拿 1-13 的旧快照来数。"""
+    seed(session)
+    snap(session, "2031-01-13", "95", 3)
+    snap(session, "2031-01-14", "95", 1, status="WITHDRAWN")
+    session.flush()
+    card = service.summary(
+        session, filters(store_ids=[STORE_A], status="ENROLLED", sku_or_item="95")
+    )
+    assert card.latest_snapshot_date == date(2031, 1, 14)
+    assert card.enrolled_items == 0
+    assert card.week_new_reviews == 0
+    assert card.month_new_reviews == 0
+    # 不加筛选时 1-13 周仍只认 1-14：91 的 6 + 92 的 0 + 95 的 1，加 1-06 周 2 + 1
+    plain = service.summary(session, filters(store_ids=[STORE_A]))
+    assert plain.enrolled_items == 1 and plain.week_new_reviews == 6 + 0 + 1
+    assert plain.month_new_reviews == (2 + 1) + (6 + 0 + 1)
 
 
 def test_options_list_stores_and_statuses(session: Session) -> None:
@@ -252,8 +293,8 @@ def test_snapshot_price_and_batched_lookup_give_the_same_rows(
         return [(r.snapshot_date.isoformat(), r.item_id, r.price, r.matched, r.owner) for r in rows]
 
     whole = prices()
-    assert ("2031-01-06", "91", Decimal("10.0000"), True, "listing-owner") in whole
-    assert ("2031-01-13", "91", Decimal("8.0000"), True, "listing-owner") in whole
+    assert ("2031-01-06", "91", Decimal("10.0000"), True, None) in whole
+    assert ("2031-01-13", "91", Decimal("8.0000"), True, None) in whole
     assert ("2031-01-06", "92", None, False, None) in whole
     monkeypatch.setattr(listing_info_module, "BATCH_SIZE", 1)
     assert prices() == whole
