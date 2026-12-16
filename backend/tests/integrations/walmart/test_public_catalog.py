@@ -47,7 +47,7 @@ def test_reviewed_operation_prepares_and_binds_quota(registry, operation):
     assert request.body is None
     assert operation.source.startswith("https://developer.walmart.com/us-marketplace/reference/")
     assert operation.permission == f"action:walmart:{operation.family}:read"
-    assert selected_rules(request.wire, request.query)[0]["group"] == operation.key
+    assert selected_rules(request.wire, request.query)[0]["group"] == operation.wire["rate_rules"][0]["group"]
     assert request.contract["wire"] == operation.wire
 
 

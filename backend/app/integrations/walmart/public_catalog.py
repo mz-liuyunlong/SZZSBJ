@@ -22,6 +22,7 @@ def _get(
     *,
     window_ms: int = 60_000,
     kind: str = "json",
+    rate_group: str | None = None,
 ) -> Operation:
     return Operation(
         key=key,
@@ -45,7 +46,9 @@ def _get(
             "max_request_bytes": 0,
             "max_response_bytes": 4 * 1024 * 1024 if kind == "json" else MAX_TRANSFER_BYTES,
             **({"large_transfer": True} if kind != "json" else {}),
-            "rate_rules": [{"group": key, "limit": limit, "window_ms": window_ms}],
+            "rate_rules": [
+                {"group": rate_group or key, "limit": limit, "window_ms": window_ms}
+            ],
         },
     )
 
@@ -183,6 +186,21 @@ def reviewed_public_operations() -> tuple[Operation, ...]:
             "getvariantcount",
             100,
             (Field("variantGroupId", "query"),),
+        ),
+        _get(
+            "items_count_by_status",
+            "/v3/items/count",
+            "marketplace",
+            "getcountbystatus",
+            200,
+            (
+                Field(
+                    "status",
+                    "query",
+                    enum=("PUBLISHED", "UNPUBLISHED", "SYSTEM_PROBLEM", "IN_PROGRESS", "ALL"),
+                ),
+            ),
+            rate_group="items_taxonomy",
         ),
         _get(
             "items_gtin_exemption_status",

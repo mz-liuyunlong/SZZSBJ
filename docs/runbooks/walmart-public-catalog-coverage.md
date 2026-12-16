@@ -13,7 +13,7 @@ discovery capabilities, not unique method/path pairs or authorization grants.
 Use the latest individual US reference and the default-rate table:
 https://developer.walmart.com/us-marketplace/docs/rate-limiting
 
-The first main-only extension batch added 23 JSON GET contracts. Each contract
+The first main-only extension batch added 24 JSON GET contracts. Each contract
 includes the individual reference URL, fields, existing family read permission,
 and documented quota. The 4 MiB response bound is local, not a provider
 guarantee. New keys still require protected-shared execution and a separately
@@ -22,6 +22,7 @@ published store-scoped policy. Existing packaged/static modes reject them.
 | Workbook API row | Key | Default rate |
 | --- | --- | --- |
 | 6 | items_groups_count | 100/min |
+| 7 | items_count_by_status | 200/min (shared with items_taxonomy) |
 | 15 | items_gtin_exemption_status | 100/min |
 | 19 | items_assets_list | 50/min |
 | 24 | assortment_recommendation_variants | 500/hour |
@@ -55,7 +56,7 @@ operation key. Neither the CSV nor the limits table grants access.
 
 | Sheet | Status at this revision |
 | --- | --- |
-| API | 36 registered main-only GETs, 71 packaged path candidates, 93 needing review, 5 excluded |
+| API | 37 registered main-only GETs, 71 packaged path candidates, 92 needing review, 5 excluded |
 | Reports | 22 packaged v1 parameters, 23 additional parameter-only variants, 1 unresolved fitment entry |
 | Feeds | 5 registered submit profiles, 23 quota-only entries |
 | Webhook | 19 inbound events tracked separately; no receiver or outbound key |
@@ -124,9 +125,10 @@ also have guide/reference differences. Do not rewrite those automatically.
 - All remaining discovery rows require schema, identity, permission and quota
   review. A matching path alone does not prove coverage of a report version,
   feed type, or specialized request.
-- Item count shares Taxonomy quota; require both existing and new contracts to
-  use the same approved group. Repricer list/details share a path; only the
-  documented list call is included under its conservative hourly limit.
+- Item count and Taxonomy now use the same main-project rate group
+  `items_taxonomy` at the official 200/minute limit. Repricer list/details
+  share a path; only the documented list call is included under its
+  conservative hourly limit.
 - The new carrier quote US reference
   https://developer.walmart.com/us-marketplace/reference/getcarrierratequotes
   uses v3 with required query fields and WM_GLOBAL_VERSION, whereas the rate

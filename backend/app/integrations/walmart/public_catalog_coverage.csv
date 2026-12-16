@@ -4,7 +4,7 @@ API接口,3,单商品查询,GET /v3/items/{id},按需,path_only,item_get,已有�
 API接口,4,卖家目录搜索,POST /v3/items/catalog/search,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
 API接口,5,全站商品搜索,GET /v3/items/walmart/search,按需,path_only,items_search,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,6,商品分组统计,GET /v3/items/groups/count,每日,registered,items_groups_count,主项目契约，需按店独立授权
-API接口,7,商品状态统计,GET /v3/items/count,每日,review,,与现有 taxonomy 共用配额，旧契约未接入同一限流组
+API接口,7,商品状态统计,GET /v3/items/count,每日,registered,items_count_by_status,官方字段和配额已核实；与 taxonomy 共用 200 次/分钟限流组，仍需按店独立授权
 API接口,8,商品类目,GET /v3/items/taxonomy,每周,path_only,items_taxonomy,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,9,商品属性规范,POST /v3/items/spec,每周检查版本，按需获取,path_only,items_spec,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,10,商品详情及诊断,POST /v3/insights/items/listingQuality/items,每日,path_only,insights_listing_quality_items,已有同方法路径，需核对具体参数、限流和店铺权限

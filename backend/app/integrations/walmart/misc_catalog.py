@@ -45,6 +45,14 @@ _OPERATIONS = (
         path="/v3/items/taxonomy",
         fields=(Field("version", "query", enum=("4.0", "5.0")),),
         source=_REF + "gettaxonomy",
+        wire={
+            "response_media": ["application/json"],
+            "max_request_bytes": 0,
+            "max_response_bytes": 4 * 1024 * 1024,
+            "rate_rules": [
+                {"group": "items_taxonomy", "limit": 200, "window_ms": 60_000}
+            ],
+        },
     ),
     Operation(
         key="utilities_taxonomy",
