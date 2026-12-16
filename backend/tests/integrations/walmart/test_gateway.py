@@ -1054,8 +1054,13 @@ def test_global_budget_counts_each_page(world):
     class OneClaimRedis:
         def __init__(self):
             self.calls = 0
+            self.operation_calls = 0
 
-        def eval(self, *args):
+        def eval(self, script, count, key, *args):
+            if key.startswith("{walmart-provider-rate}:"):
+                self.operation_calls += 1
+                return 1
+            assert key == "walmart:global:request_budget:v1"
             self.calls += 1
             return int(self.calls == 1)
 
@@ -1081,6 +1086,7 @@ def test_global_budget_counts_each_page(world):
             params={"shipmentId": "SHP1"},
             page_size=1,
         )
+    assert redis.operation_calls == 1
     assert redis.calls == 2
     assert len(transport.calls) == 1
     assert records[-1].error_code == "WALMART_BUDGET_EXHAUSTED"
