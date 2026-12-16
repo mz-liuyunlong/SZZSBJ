@@ -266,7 +266,9 @@ def decode_safe_result(result: Mapping[str, Any], *, code: int, response_kind: s
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID") from None
         if not pdf.startswith(b"%PDF") or len(pdf) > MAX_PDF_BYTES:
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
-        return SafeResult(status_code=code, data=None, content_type="application/pdf", pdf=pdf, headers=headers)
+        return SafeResult(
+            status_code=code, data=None, content_type="application/pdf", pdf=pdf, headers=headers
+        )
     if response_kind == "zip":
         if not isinstance(data, Mapping) or data.get("content_type") != "application/zip":
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")

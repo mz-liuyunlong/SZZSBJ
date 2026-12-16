@@ -260,7 +260,11 @@ class WalmartHttpsTransport:
                         if _has_sensitive_keys(error_body, secrets=response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         return _transport_result(
-                            request, response.status_code, error_body, response.headers, response_secrets
+                            request,
+                            response.status_code,
+                            error_body,
+                            response.headers,
+                            response_secrets,
                         )
                     if (
                         self._protected_contracts
@@ -269,7 +273,9 @@ class WalmartHttpsTransport:
                     ):
                         if _bounded_bytes(response, MAX_RESPONSE_BYTES):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
-                        return _transport_result(request, 204, None, response.headers, response_secrets)
+                        return _transport_result(
+                            request, 204, None, response.headers, response_secrets
+                        )
                     if wants_pdf:
                         pdf = _bounded_bytes(response, MAX_PDF_RESPONSE_BYTES)
                         if _contains_sensitive_bytes(pdf, response_secrets):
