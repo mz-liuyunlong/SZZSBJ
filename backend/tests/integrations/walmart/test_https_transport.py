@@ -220,6 +220,41 @@ def test_protected_report_zip_rejects_inconsistent_central_directory_count() -> 
         _zip_contains_sensitive(bytes(payload), ("synthetic-secret",))
 
 
+def _zip64_empty_archive() -> bytes:
+    import struct
+
+    eocd_sig = bytes((80, 75, 6, 6))
+    locator_sig = bytes((80, 75, 6, 7))
+    classic_sig = bytes((80, 75, 5, 6))
+    record = struct.pack("<4sQ2H2I4Q", eocd_sig, 44, 45, 45, 0, 0, 0, 0, 0, 0)
+    locator = struct.pack("<4sIQI", locator_sig, 0, 0, 1)
+    eocd = struct.pack("<4s4H2IH", classic_sig, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    return record + locator + eocd
+
+
+def test_protected_report_zip_accepts_empty_zip64_with_sfx_prefix() -> None:
+    from app.integrations.walmart.https_transport import _zip_contains_sensitive
+
+    archive = _zip64_empty_archive()
+    assert _zip_contains_sensitive(archive, ("synthetic-secret",)) is False
+    assert (
+        _zip_contains_sensitive(b"self-extracting-prefix" + archive, ("synthetic-secret",)) is False
+    )
+
+
+def test_protected_report_zip_rejects_zip64_count_mismatch() -> None:
+    from app.integrations.walmart.https_transport import (
+        TransportRejected,
+        _zip_contains_sensitive,
+    )
+
+    payload = bytearray(_zip64_empty_archive())
+    payload[24:40] = (1).to_bytes(8, "little") + (1).to_bytes(8, "little")
+
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_INVALID"):
+        _zip_contains_sensitive(bytes(payload), ("synthetic-secret",))
+
+
 def test_protected_report_zip_entry_count_is_preflighted() -> None:
     import io
 

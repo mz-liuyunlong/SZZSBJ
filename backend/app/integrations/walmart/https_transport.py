@@ -484,14 +484,16 @@ def _zip_entry_count_before_open(payload: bytes) -> int:
         if locator_disk != 0 or disk_count != 1:
             raise TransportRejected("WALMART_RESPONSE_INVALID")
         zip64_marker = b"PK\x06\x06"
-        if payload[zip64_offset : zip64_offset + 4] == zip64_marker:
-            record_offset = zip64_offset
-        else:
-            record_offset = payload.rfind(zip64_marker, 0, locator_offset)
-        if record_offset < 0 or record_offset + 56 > locator_offset:
-            raise TransportRejected("WALMART_RESPONSE_INVALID")
-        record_size = struct.unpack_from("<Q", payload, record_offset + 4)[0]
-        if record_size < 44 or record_offset + 12 + record_size != locator_offset:
+        candidates = [zip64_offset, payload.rfind(zip64_marker, 0, locator_offset)]
+        record_offset = -1
+        for candidate in dict.fromkeys(candidates):
+            if candidate < 0 or candidate + 56 > locator_offset:
+                continue
+            candidate_size = struct.unpack_from("<Q", payload, candidate + 4)[0]
+            if candidate_size >= 44 and candidate + 12 + candidate_size == locator_offset:
+                record_offset = candidate
+                break
+        if record_offset < 0:
             raise TransportRejected("WALMART_RESPONSE_INVALID")
         zip64_disk, zip64_central_disk, disk_entries, expected_entries = struct.unpack_from(
             "<IIQQ", payload, record_offset + 16
