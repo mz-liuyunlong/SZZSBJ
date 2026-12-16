@@ -57,7 +57,7 @@ _IDEMPOTENCY = re.compile(r"^[A-Za-z0-9:._-]{1,160}$")
 ALL = "*"
 
 # Environment (main server). The SCF variables already exist in /etc/szzsbj/walmart-scf.env.
-ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"  # "1" (default, legacy) or "3" (signed contracts)
+ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"  # "3" by default, "1" only for explicit legacy
 PUBLIC_EXECUTION_MODE_ENV = "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"
 PROTECTED_FUNCTION_ALIAS = "protected-shared"
 ENV_STORE_MAP = "SZZSBJ_WALMART_SCF_STORE_ID_MAP"  # {"<lingxing store_id>": "HK2614", ...}
@@ -73,10 +73,10 @@ DEFAULT_SIGNING_KEY_FILE = "/etc/szzsbj/walmart-contract-signing.pem"
 def public_execution_mode(env: Mapping[str, str]) -> str:
     """Owner-selected rollout, never a request parameter.
 
-    Coexistence enables the new gateway without switching existing routes.
+    Default coexistence sends public calls to signed V3 without switching old callers.
     Strict protected-shared requires separately accepted caller migration.
     """
-    mode = env.get(PUBLIC_EXECUTION_MODE_ENV, "legacy").strip()
+    mode = env.get(PUBLIC_EXECUTION_MODE_ENV, "protected-shared-coexist").strip()
     if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
         raise GatewayError("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
     return mode
@@ -1132,7 +1132,7 @@ class WalmartGateway:
         arn = env.get(ENV_TARGET_ROLE_ARN, "").strip()
         if not stores or not role or not arn:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
-        protocol = env.get(ENV_PROTOCOL, "1").strip() or "1"
+        protocol = env.get(ENV_PROTOCOL, "3" if protected_shared else "1").strip()
         if protected_shared:
             if protocol != "3" or owner_approval is None:
                 raise GatewayError("WALMART_SHARED_APPROVAL_REQUIRED")

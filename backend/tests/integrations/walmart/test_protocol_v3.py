@@ -874,6 +874,7 @@ def test_bridge_v3_label_pdf_and_provider_error(signer, live_verifier):
 def test_runtime_env_helpers_and_v3_gate(monkeypatch, signer):
     from app.integrations.walmart import scf_runtime
 
+    monkeypatch.setenv(MODE_ENV, "legacy")
     monkeypatch.delenv(scf_runtime.PUBLIC_KEYS_ENV, raising=False)
     monkeypatch.delenv(scf_runtime.MAX_RISK_ENV, raising=False)
     monkeypatch.setenv(scf_runtime.FUNCTION_NAME_ENV, FUNCTION)
@@ -1059,6 +1060,7 @@ def test_protected_contract_write_requires_independent_exact_approval(
                 raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
 
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
     monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
@@ -1119,6 +1121,7 @@ def test_protected_report_post_requires_exact_independent_approval(signer, verif
                 raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
 
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
     monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
@@ -1290,6 +1293,7 @@ def test_protected_new_write_pins_and_allows_only_reviewed_approved_event(
             calls.append(request_id)
 
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
     monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
@@ -1347,9 +1351,13 @@ def shared_policy_runtime(monkeypatch):
     return transport, allowed, approvals
 
 
+@pytest.mark.parametrize("defaults", [True, False])
 def test_shared_v3_new_get_requires_only_independent_policy_update(
-    monkeypatch, shared_policy_runtime
+    monkeypatch, shared_policy_runtime, defaults
 ):
+    if defaults:
+        monkeypatch.delenv(MODE_ENV)
+        monkeypatch.delenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV)
     transport, allowed, _ = shared_policy_runtime
     op = Operation(
         key="synthetic_new_get",

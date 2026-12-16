@@ -295,6 +295,7 @@ def test_redirect_not_followed(signer: ContractSigner) -> None:
 def test_runtime_v4_ignores_legacy_business_modes(
     signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
@@ -470,6 +471,7 @@ def test_restricted_policy_invalid_configuration(
 def test_restricted_runtime_blocks_legacy_and_requires_shared_replay(
     signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "restricted-read")
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)

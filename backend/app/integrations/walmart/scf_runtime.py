@@ -2,16 +2,11 @@
 
 Owner must deploy *one bound function and restricted role per store*. This
 module does not grant access to SSM, install a proxy, or enable live mode.
-Writes stay disabled unless the owner deploys the function with
-``SZZSBJ_WALMART_LIVE_MODE=owner-approved-read-write`` and lists the reviewed
-WFS write keys in ``SZZSBJ_WALMART_APPROVED_WRITE_KEYS``; every write event must
-also carry a non-empty ``approval_ref`` (the caller's audit reference).
-
-Protocol v3 (signed contracts) is enabled by ``SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS``
-(JSON ``{"kid": "<base64 Ed25519 public key>"}``). In that mode the per-operation
-allowlists above are not consulted; the only per-store switch is
-``SZZSBJ_WALMART_MAX_RISK`` ("read" by default, "write" only together with the
-read-write live mode). v1/v2 events keep working unchanged.
+New executors default to signed V3 and shared policy. Public keys, shared replay,
+store-bound credentials, independently approved VPC egress and live mode are
+still required. Writes additionally require a write ceiling and independent approval.
+Packaged allowlists and older protocols belong to explicitly selected compatibility
+deployments. Never select them after an admission or configuration failure.
 
 Protocol v4 authenticates trusted internal requests with the same public keys
 and per-store binding. Legacy mode preserves historical behavior; the explicit
@@ -154,6 +149,12 @@ def _max_risk_from_env(write_mode: bool) -> str:
     return "write" if value == "write" and write_mode else "read"
 
 
+def _contract_policy_source() -> str:
+    """Only explicitly selected compatibility runtimes default to packaged contracts."""
+    default = "shared" if security_mode(os.environ) == "protected-contracts" else "packaged"
+    return os.environ.get(CONTRACT_POLICY_SOURCE_ENV, default).strip()
+
+
 def _transport_from_env(
     *, store: str, secrets: TencentSsmResolver, signed: bool, write_mode: bool
 ) -> WalmartHttpsTransport | WalmartDirectReadOnlyTransport:
@@ -165,7 +166,7 @@ def _transport_from_env(
     mode = os.environ.get(EGRESS_MODE_ENV, "").strip()
     # Shared policy has one owner-approved SCF VPC/NAT/EIP execution route.
     # Alternate egress belongs only to the explicitly configured legacy lanes.
-    shared = os.environ.get(CONTRACT_POLICY_SOURCE_ENV, "packaged").strip() == "shared"
+    shared = _contract_policy_source() == "shared"
     if shared and mode != "direct-vpc-protected":
         raise ValueError("WALMART_DIRECT_EGRESS_NOT_APPROVED")
     if mode == "direct-public-readonly":
@@ -181,7 +182,7 @@ def _transport_from_env(
         if (
             not signed
             or security_mode(os.environ) != "protected-contracts"
-            or os.environ.get(CONTRACT_POLICY_SOURCE_ENV, "packaged").strip() != "shared"
+            or _contract_policy_source() != "shared"
             or os.environ.get(DIRECT_PROTECTED_APPROVED_ENV) != "1"
             or os.environ.get("SZZSBJ_WALMART_PRIVATE_PROXIES", "").strip()
         ):
@@ -464,7 +465,7 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
     restricted = policy_mode == "restricted-read"
     protected = mode == "protected-read"
     protected_contracts = mode == "protected-contracts"
-    contract_source = os.environ.get(CONTRACT_POLICY_SOURCE_ENV, "packaged").strip()
+    contract_source = _contract_policy_source()
     if contract_source not in ("packaged", "shared"):
         return {"success": False, "status": "WALMART_CLOUD_POLICY_CONFIG_INVALID"}
     shared_contracts = contract_source == "shared"

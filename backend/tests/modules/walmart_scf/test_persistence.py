@@ -219,7 +219,16 @@ def _production_env(monkeypatch, tmp_path) -> None:
     pem.write_bytes(
         ContractSigner.generate(kid="szzsbj-2026-10", registry=reviewed_registry()).private_pem()
     )
-    monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", "3")
+    # Build the real default gateway; Redis clients are lazy and no calls are sent.
+    monkeypatch.delenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
+    approvals = tmp_path / "approvals"
+    approvals.mkdir(mode=0o700)
+    monkeypatch.setenv("SZZSBJ_WALMART_OWNER_APPROVAL_DIR", str(approvals))
+    monkeypatch.setenv("SZZSBJ_WALMART_SCAN_REDIS_URL", "rediss://scan.invalid/0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REQUEST_BUDGET_REDIS_URL", "rediss://budget.invalid/0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REQUEST_BUDGET_LIMIT", "10")
+    monkeypatch.setenv("SZZSBJ_WALMART_REQUEST_BUDGET_WINDOW_MS", "60000")
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", '{"110711149920800256": "HK2614"}')
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_CVM_ROLE", "role")
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN", "qcs::cam::uin/1:roleName/x")
@@ -237,6 +246,7 @@ def test_build_production_gateway_wires_persistence(monkeypatch, sqlite_factory,
     _production_env(monkeypatch, tmp_path)
     gateway = build_production_gateway(sqlite_factory, identity_provider=NoNetwork())
     assert isinstance(gateway, WalmartGateway)
+    assert gateway._protected_non_get
     assert isinstance(gateway.ledger, DbWriteLedger)
     assert (tmp_path / "outbox").is_dir() and gateway.pending_audit == 0
     # The default (no ledger passed) is refused by from_env itself.

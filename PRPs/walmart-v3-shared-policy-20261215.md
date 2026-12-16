@@ -96,12 +96,23 @@ Walmart API。保留 VPC/NAT/EIP/SSM，不擅自改变网络、凭证及店铺�
 
 ## 5. 过渡与最终关闭
 
-legacy 仅保留未迁移现有业务；protected-shared-coexist 为临时显式过渡，
+legacy 仅保留未迁移现有业务；protected-shared-coexist 为默认过渡模式，
 公共新调用只选择 protected-shared SCF alias，不因异常切换旧路。
 已存在的候选适配器需独立验收，不用全局 strict 强迫其他业务停跑。
 全部旧业务迁移验收后经负责人批准启用 protected-shared 最终模式，
 关闭旧版本、别名、权限、Token broker、旧任务入口；不自动回退。
 应用层拒绝不替代云端真实权限验收。
+
+### 2026-12-16 默认启用 V3
+
+- 新公共入口默认使用 `SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=protected-shared-coexist`
+  和 `SZZSBJ_WALMART_SCF_PROTOCOL=3`。保留单独的旧业务入口，不自动把未迁移业务切换或停用。
+  显式 legacy 配置仍生效。部署前核对并移除主项目过期的 legacy / V1 覆盖值。
+- 新执行器默认 `SZZSBJ_WALMART_CLOUD_SECURITY_MODE=protected-contracts` 和
+  `SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE=shared`。仅更新受保护别名，
+  旧别名保留已验收版本。独立旧运行环境须明确声明兼容模式。
+- 预先验证签名公钥、共享重放库、集中策略、店铺身份、固定出口、审批目录、请求预算及分页恢复库。
+  不自动授予 live、写权限或网络审批。配置缺失拒绝新请求，禁止失败后改走旧通道。
 
 ## 6. 验收标准
 

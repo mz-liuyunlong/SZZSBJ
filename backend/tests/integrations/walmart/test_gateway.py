@@ -910,6 +910,7 @@ def _env(tmp_path, protocol: str, **extra: str) -> dict[str, str]:
     pem = tmp_path / "signing.pem"
     pem.write_bytes(signer.private_pem())
     env = {
+        "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "legacy",
         "SZZSBJ_WALMART_SCF_PROTOCOL": protocol,
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP": json.dumps(
             {"110711149920800256": STORE, "110711149541688320": OTHER}
@@ -1244,7 +1245,7 @@ def test_protected_shared_gateway_requires_shared_foundation(tmp_path):
         )
 
 
-@pytest.mark.parametrize("mode", ["protected-shared", "protected-shared-coexist"])
+@pytest.mark.parametrize("mode", [None, "protected-shared", "protected-shared-coexist"])
 def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatch, mode):
     from app.integrations.walmart import gateway as gateway_module
     from app.integrations.walmart import routed_scf
@@ -1261,7 +1262,14 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
     monkeypatch.setattr(
         gateway_module.RedisScanJournal, "from_env", classmethod(lambda cls, env: object())
     )
-    env = _env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=mode)
+    env = _env(tmp_path, "3")
+    if mode is None:
+        del env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"]
+        del env["SZZSBJ_WALMART_SCF_PROTOCOL"]
+        assert gateway_module.public_execution_mode(env) == "protected-shared-coexist"
+        gateway_module.require_legacy_execution(env)
+    else:
+        env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"] = mode
     gateway = WalmartGateway.from_env(
         environ=env,
         identity_provider=_Identity(),
@@ -1453,3 +1461,15 @@ def test_public_wire_gateway_rate_and_pending_receipt(monkeypatch):
     with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
         call()
     assert transport.calls == 1
+
+
+@pytest.mark.parametrize("protocol", [None, "1", ""])
+def test_default_gateway_never_falls_back_without_approval(tmp_path, protocol):
+    env = _env(tmp_path, "3")
+    del env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"]
+    if protocol is None:
+        del env["SZZSBJ_WALMART_SCF_PROTOCOL"]
+    else:
+        env["SZZSBJ_WALMART_SCF_PROTOCOL"] = protocol
+    with pytest.raises(GatewayError, match="WALMART_SHARED_APPROVAL_REQUIRED"):
+        WalmartGateway.from_env(environ=env, identity_provider=_Identity(), **_persistent(tmp_path))
