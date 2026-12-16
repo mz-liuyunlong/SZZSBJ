@@ -77,22 +77,6 @@ def _private_proxy(url: str) -> str:
         raise TransportRejected("WALMART_PRIVATE_EGRESS_REQUIRED") from None
 
 
-def _transport_result(
-    request: PreparedRequest,
-    status: int,
-    data: Any,
-    raw_headers: Mapping[str, str],
-    secrets: tuple[str, ...],
-) -> tuple[Any, ...]:
-    """Carry only quota feedback through signed packaged calls."""
-    if request.contract is None or request.wire is not None:
-        return status, data
-    headers = public_wire.response_headers({}, raw_headers)
-    if any(secret and secret in value for secret in secrets for value in headers.values()):
-        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
-    return status, data, headers
-
-
 class WalmartHttpsTransport:
     """Runs under the cloud security owner only; never in the public API route.
 
@@ -128,6 +112,19 @@ class WalmartHttpsTransport:
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]:
+        return self._execute(store_code, request, {})
+
+    def execute_with_rate_headers(
+        self, *, store_code: str, request: PreparedRequest
+    ) -> tuple[int, Any, dict[str, str]]:
+        # Keep metadata local to this invocation, even when transports are shared.
+        headers: dict[str, str] = {}
+        status, data = self._execute(store_code, request, headers)
+        return status, data, headers
+
+    def _execute(
+        self, store_code: str, request: PreparedRequest, rate_headers: dict[str, str]
+    ) -> tuple[int, Any]:
         proxy = self._proxies.get(store_code)
         if self._direct_store is not None:
             if store_code != self._direct_store:
@@ -245,6 +242,14 @@ class WalmartHttpsTransport:
                     if request.wire is not None:
                         result = _public_response(client, response, request, token, credentials)
                         return result.status, result
+                    if self._protected_contracts:
+                        for name, value in public_wire.response_headers(
+                            {}, getattr(response, "headers", {})
+                        ).items():
+                            if name != "wm_qos.correlation_id" and not _contains_sensitive_bytes(
+                                value.encode(), response_secrets
+                            ):
+                                rate_headers[name] = value
                     if response.status_code < 200 or response.status_code >= 300:
                         if not self._pass_provider_errors:
                             raise TransportRejected("WALMART_HTTP_ERROR")
@@ -259,13 +264,7 @@ class WalmartHttpsTransport:
                             }
                         if _has_sensitive_keys(error_body, secrets=response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
-                        return _transport_result(
-                            request,
-                            response.status_code,
-                            error_body,
-                            response.headers,
-                            response_secrets,
-                        )
+                        return response.status_code, error_body
                     if (
                         self._protected_contracts
                         and response.status_code == 204
@@ -273,29 +272,21 @@ class WalmartHttpsTransport:
                     ):
                         if _bounded_bytes(response, MAX_RESPONSE_BYTES):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
-                        return _transport_result(
-                            request, 204, None, response.headers, response_secrets
-                        )
+                        return 204, None
                     if wants_pdf:
                         pdf = _bounded_bytes(response, MAX_PDF_RESPONSE_BYTES)
                         if _contains_sensitive_bytes(pdf, response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         if not pdf.startswith(b"%PDF"):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
-                        return _transport_result(
-                            request,
-                            response.status_code,
-                            {
-                                "content_type": "application/pdf",
-                                "data_base64": base64.b64encode(pdf).decode("ascii"),
-                            },
-                            response.headers,
-                            response_secrets,
-                        )
+                        return response.status_code, {
+                            "content_type": "application/pdf",
+                            "data_base64": base64.b64encode(pdf).decode("ascii"),
+                        }
                     result = _bounded_json(response, MAX_RESPONSE_BYTES)
                     status = response.status_code
                 if wants_zip:
-                    zip_status, zip_data = _fetch_protected_report_zip(
+                    return _fetch_protected_report_zip(
                         client,
                         status,
                         result,
@@ -303,16 +294,11 @@ class WalmartHttpsTransport:
                         secrets=(token, credentials.client_secret, credentials.client_id),
                         timeout=min(self._timeout, PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS),
                     )
-                    return _transport_result(
-                        request, zip_status, zip_data, response.headers, response_secrets
-                    )
                 if not isinstance(result, (dict, list)):
                     raise TransportRejected("WALMART_RESPONSE_INVALID")
                 if _has_sensitive_keys(result, secrets=response_secrets):
                     raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
-                return _transport_result(
-                    request, response.status_code, result, response.headers, response_secrets
-                )
+                return response.status_code, result
         except TransportRejected:
             raise
         except public_wire.WireRejected as error:

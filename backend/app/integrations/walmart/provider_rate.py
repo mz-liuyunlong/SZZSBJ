@@ -11,7 +11,6 @@ from typing import Any
 
 from app.integrations.walmart.provider_rate_catalog import selected_rules_for_request
 
-
 # Claim every matching group atomically. Changing quotas does not refill a bucket.
 _CLAIM = """
 local t=redis.call('TIME')

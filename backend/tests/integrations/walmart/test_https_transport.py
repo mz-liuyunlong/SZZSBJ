@@ -399,6 +399,7 @@ def test_protected_report_zip_rejects_credentials_in_download_url_before_get(
 
     class LeakedCredentialClient(FakeClient):
         def stream(self, method: str, url: str, **kwargs: Any) -> FakeStream:
+            self.calls.append((method, url, kwargs))
             if url.endswith("/v3/token"):
                 return FakeStream(200, b'{"access_token":"synthetic-token"}')
             if url.endswith("/v3/reports/downloadReport"):
@@ -500,3 +501,43 @@ def test_protected_direct_transport_rejects_ambiguous_configuration():
             secret_resolver=FakeSecretResolver(),
             protected_contracts=True,
         )
+
+
+def test_nested_report_limits_and_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.integrations.walmart import https_transport as transport
+
+    scan = transport._zip_contains_sensitive
+    secrets = ("fake-secret",)
+    assert scan(_zip_bytes(_zip_bytes(b"fake-secret")), secrets)
+    inner = _zip_bytes(b"clean")
+    assert not scan(_zip_bytes(inner), secrets)
+    with pytest.raises(TransportRejected, match="TOO_LARGE"):
+        scan(_zip_bytes(_zip_bytes(_zip_bytes(_zip_bytes(inner)))), secrets)
+    monkeypatch.setattr(transport, "MAX_ZIP_UNCOMPRESSED_SCAN_BYTES", len(inner) + 4)
+    with pytest.raises(TransportRejected, match="TOO_LARGE"):
+        scan(_zip_bytes(inner), secrets)
+
+
+def test_packaged_rate_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    monkeypatch.setattr(
+        FakeStream,
+        "headers",
+        {
+            "X-Current-Token-Count": "4",
+            "Retry-After": "7",
+            "Set-Cookie": "private",
+            "X-Next-Replenishment-Time": "fake-secret",
+        },
+        raising=False,
+    )
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    status, _, headers = transport.execute_with_rate_headers(
+        store_code="HK2615", request=fake_request()
+    )
+    assert status == 200
+    assert headers == {"x-current-token-count": "4", "retry-after": "7"}

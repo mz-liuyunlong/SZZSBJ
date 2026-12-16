@@ -1726,3 +1726,22 @@ def test_public_wire_uses_independent_policy_and_exact_event(
     assert transport.calls[0][1].headers == {"wm_global_version": "3.1"}
     assert scf_runtime.main_handler(final, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
     assert len(transport.calls) == 1
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_packaged_rate_feedback_through_v3(signer, live_verifier, status):
+    class RateTransport(FakeTransport):
+        def execute_with_rate_headers(self, **kwargs):
+            code, data = self.execute(**kwargs)
+            return (
+                code,
+                data,
+                {"Retry-After": "9", "X-Current-Token-Count": "0", "Set-Cookie": "private"},
+            )
+
+    invoker = RecordingInvoker(_executor(live_verifier, RateTransport(status=status)))
+    bridge = ProtectedScfBridge(invoker, version=3, signer=signer, function_name=FUNCTION)
+    request = reviewed_registry().prepare("wfs_inventory", params={"limit": 1})
+    reply = bridge.execute(store_code=STORE, request=request, approval_ref=None, actor=ACTOR)
+    assert reply.status_code == status
+    assert reply.headers == {"retry-after": "9", "x-current-token-count": "0"}

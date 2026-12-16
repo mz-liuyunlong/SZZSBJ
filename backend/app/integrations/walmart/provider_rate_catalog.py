@@ -13,7 +13,6 @@ from typing import Any
 
 from app.integrations.walmart import public_wire
 
-
 MINUTE = 60_000
 HOUR = 3_600_000
 
