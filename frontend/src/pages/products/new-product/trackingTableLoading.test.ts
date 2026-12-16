@@ -5,8 +5,11 @@ import source from "./NewProductTrackingReport.tsx?raw";
 import newProductPagesSource from "./NewProductPages.tsx?raw";
 
 describe("tracking table loading", () => {
-  it("keeps query placeholders and mounts loading only on the table", () => {
-    expect(source).toContain("placeholderData:keepPreviousData");
+  it("keeps query placeholders only for the same SKU sources and mounts loading on the table", () => {
+    expect(source).toContain("placeholderData: previous => previous &&");
+    expect(source).toContain("JSON.stringify((previous.applied_sku_sources ?? []).slice().sort()) === JSON.stringify(skuSources.slice().sort())");
+    expect(source).toContain("? keepPreviousData(previous) : undefined,");
+    expect(source).toContain("owners,grades,skuSources,search,stat");
     expect(source).toContain("loading={listingQuery.isFetching}");
     expect(source).not.toContain("正在读取打品明细…");
     expect(source).toContain("disabled={listingQuery.isPlaceholderData || listingQuery.isFetching}");

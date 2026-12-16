@@ -338,6 +338,7 @@ export type TrackingBoardSummary = {
 };
 export type TrackingListParams = {
   page:number;page_size:number;keyword:string;owners:string;grades:string;outcome:string;
+  sku_sources?:string;
   period:30|60|180;drill_kind?:string;drill_value?:string;parent_category?:string;
   from?:string;to?:string;archive_status?:"active"|"archived";
   sort_by?:"default"|"initial_grade"|"wfs_inventory"|"listing_days"|"tracking_start";sort_order?:"asc"|"desc";
@@ -347,6 +348,8 @@ export type TrackingListPage = {
   counts:{all:number;success:number;failure:number;undecided:number};
   owner_options:Array<{value:string;label:string;count:number}>;
   grade_options:Array<{value:string;label:string;count:number}>;
+  sku_source_options?:Array<{value:string;label:string;count:number}>;
+  applied_sku_sources?:string[];
   status_basis:string;
   applied_sort?: {by:NonNullable<TrackingListParams["sort_by"]>;order:"asc"|"desc";version:number};
 };
@@ -364,6 +367,10 @@ export async function listTrackingProducts(query:TrackingListParams,init?:Reques
   if(query.sort_by && query.sort_by!=="default" && (data.applied_sort?.version!==10 ||
     data.applied_sort.by!==query.sort_by || data.applied_sort.order!==(query.sort_order??"asc"))){
     throw new Error("打品排序后端版本不匹配，请重新加载 V10 后端");
+  }
+  const selectedSources = [...new Set((query.sku_sources ?? "").split(",").map(value => value.trim()).filter(Boolean))].sort();
+  if (selectedSources.length && JSON.stringify(data.applied_sku_sources?.slice().sort()) !== JSON.stringify(selectedSources)) {
+    throw new Error("SKU来源筛选后端版本不匹配，请刷新后重试");
   }
   return data;
 }

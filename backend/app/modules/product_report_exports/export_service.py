@@ -24,6 +24,7 @@ class TrackingFilters(Strict):
     keyword: str = Field(default="", max_length=255)
     owners: str = Field(default="", max_length=4000)
     grades: str = Field(default="", max_length=128)
+    sku_sources: str = Field(default="", max_length=128)
     outcome: Literal["all", "success", "failure", "undecided"] = "all"
     archive_status: Literal["active", "archived"] = "active"
     period: Literal[30, 60, 180] = 30

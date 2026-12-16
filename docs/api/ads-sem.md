@@ -6,6 +6,15 @@
 
 暂时只给超管（Rocky 2026-12-01）。非超管访问返回 403。以后统一设计权限时再新增权限点、分给角色。
 
+导出（Rocky 2026-12-14）：每页单独一个导出动作键，同时要能看这一页（现在 = 超管）：
+
+| 接口 | 导出动作键 |
+|---|---|
+| `GET /api/ads/sem/campaigns/export` | `action:ads:sem-campaigns:export` |
+| `GET /api/ads/sem/billing/export` | `action:ads:sem-billing:export` |
+
+SEM 页面开放给角色时，这两个键和 `page:ads:sem:view` 一起登记进权限表，默认只给管理员。
+
 ## 公共参数
 
 | 参数 | 说明 |
@@ -36,20 +45,35 @@
 
 ## GET /api/ads/sem/campaigns — SEM 广告活动
 
-主行 = 时间 × 店铺 × 广告活动，`items` = 这个广告活动在这段时间里有数据的商品（按花费从高到低）。
+一行 = 时间 × 店铺 × 广告活动 × 一个商品 ID（Rocky 2026-12-14，原来是活动主行 + 展开商品）；
+同一商品同一天在几个广告活动里，每个活动各一行。另给全部筛选结果的合计 `totals`。
 
 | 参数 | 说明 |
 |---|---|
 | `campaign` | 广告活动 ID（精确）或名称（包含） |
-| `sku_or_item` | 店铺 SKU（不分大小写）或商品 ID（精确） |
-| `owner` | 负责人（包含） |
-| `page`、`page_size` | 主行分页，`page_size` 最大 200，默认 50 |
+| `sku_or_item` | 精确匹配（去空格、不分大小写）：报表自带的 SKU、Listing 管理的 MSKU、本地 SKU，或商品 ID |
+| `owner` | 负责人（包含），口径同下面的负责人 |
+| `page`、`page_size` | 分页，`page_size` 最大 200，默认 50 |
+
+每行字段：`period`、`store_id`、`store_name`、`campaign_id`、`campaign_name`、`item_id`、`matched`、
+`msku`、`local_sku`、`product_name`、`owner`、`metrics`（`impressions`、`clicks`、`ctr`、`ad_spend`、`sales`、`roas`）。
 
 - 指标：展示、点击、花费、销售额按合计；点击率 = 点击 / 展示，ROAS = 销售额 / 花费，分母为 0 时为空。
-- 商品识别：报表 SKU（店铺 SKU）→ 本店 Listing → 本地 SKU → 产品管理的品名和负责人，没有负责人时用 Listing 负责人；和订单审核同一套。2026-12-01 生产核对：有数据的店全部匹配，品名全部能取到。
-- 排序：时间倒序 → 店铺 → 花费从高到低。
+- 商品信息照 Listing 管理：按「店铺 + 商品 ID」对 Listing 管理当前数据，取 MSKU、本地 SKU、品名（Listing 本地品名）、
+  负责人（产品管理里本地 SKU 的负责人，只取这一个；产品管理里没有就为空，页面写「—」，不用 Listing 表自己的负责人兜底，
+  Rocky 2026-12-16：新系统产品管理负责人就是 Listing 的负责人）。负责人筛选同一口径。
+  对不上时 `matched = false`，`msku` 用报表自带的 SKU，`local_sku`、`product_name`、`owner` 为空，页面写「未匹配」。
+- 排序：时间倒序 → 店铺 → 花费从高到低 → 活动 → 商品。
 - 报表晚约 2 天，最近两天可能是空的。
 - 2026-12-01 生产核对：效果报表按日期的花费 = 扣费记录按计费日期的扣费，各店合计比例 1.0000。
+
+## GET /api/ads/sem/campaigns/export、GET /api/ads/sem/billing/export — 导出 Excel
+
+参数同对应的查询接口（不带分页），导出全部行，一次最多 5 万行，超过返回 422 `EXPORT_TOO_LARGE`（不截断）。
+列名、列序和页面一致；广告活动页的两行格拆成单独的列（店铺、负责人、广告活动、广告活动 ID、商品 ID、品名、SKU、MSKU）。
+商品 ID、MSKU 写成文字，金额写成数字（列名带币种），点击率写成百分数。
+每次导出（成功或失败）写一条审计事件（`iam_audit_events`，`event_type = finance_export`，`target_key` =
+`ads_sem_campaigns` / `ads_sem_billing`），记筛选条件、行数和文件名；要真实登录账号。
 
 ## GET /api/ads/sem/freshness — 数据新鲜度
 
@@ -66,3 +90,4 @@
 | `SEM_RANGE_INVALID` | 422 | 日期区间不合格 |
 | `SEM_PAGE_INVALID` | 422 | 分页参数不合格 |
 | `SEM_STORE_INVALID` | 422 | 店铺参数不是纯数字 |
+| `EXPORT_TOO_LARGE` | 422 | 导出超过 5 万行，先缩小筛选 |

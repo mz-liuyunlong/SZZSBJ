@@ -207,9 +207,9 @@ function BusinessRoute({
         ) : page.key === "ads_campaigns" ? (
           <AdsCampaignsPage page={page} />
         ) : page.key === "ads_sem_campaigns" ? (
-          <SemCampaignsPage page={page} />
+          <SemCampaignsPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "ads_sem_billing" ? (
-          <SemBillingPage page={page} />
+          <SemBillingPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "aftersales_refund_management" ? (
           <RefundManagementPage page={page} />
         ) : page.key === "operations_log" ? (

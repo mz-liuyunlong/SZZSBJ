@@ -13,11 +13,12 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, literal, select, union_all
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, SettingsError, get_test_database_url
+from app.modules.data_pages import listing_info as listing_info_module
 from app.modules.data_pages.models import LingxingStoreDimension, ListingManagementCurrentMart
 from app.modules.data_pages.store_names import store_names
 from app.modules.fx_rates.models import LingxingFxRate
@@ -261,6 +262,7 @@ def seed_campaigns(session: Session) -> None:
             item_id="90000001",
             msku=" syn-sku-1",
             local_sku="LOC-SYN-1",
+            local_name="合成本地品名",
             owner_ref="listing-owner",
             tags_json=[],
             calculated_at=NOW,
@@ -268,6 +270,20 @@ def seed_campaigns(session: Session) -> None:
     )
     store_dim(session, STORE_A, "SYN01-合成店")
     session.flush()
+
+
+def product_owner_table(pairs: dict[str, str]) -> Any:
+    """测试库里没有产品资料（它挂着身份索引、快照、同步运行几张表）：用一张字面量小表顶替
+    「本地 SKU → 产品管理负责人」子查询，筛选走的还是同一段 SQL。"""
+
+    def build(_source_account_ref: str) -> Any:
+        parts = [
+            select(literal(sku).label("sku"), literal(owner).label("owner"))
+            for sku, owner in pairs.items()
+        ]
+        return union_all(*parts).subquery()
+
+    return build
 
 
 def page(session: Session, **kwargs: Any) -> service.CampaignPage:
@@ -281,65 +297,115 @@ def page(session: Session, **kwargs: Any) -> service.CampaignPage:
     )
 
 
-def test_campaigns_sort_page_and_exclude_missing_rows(session: Session) -> None:
+def keys(rows: list[service.CampaignItemRow]) -> list[tuple[date, str, str]]:
+    return [(r.period, r.campaign_id, r.item_id) for r in rows]
+
+
+def test_campaigns_one_item_per_row_sorted_paged_and_exclude_missing(session: Session) -> None:
+    """一行 = 时间 × 店铺 × 活动 × 商品（Rocky 2026-12-14）；同一商品同一天在两个活动里各一行。"""
     seed_campaigns(session)
     first = page(session, page=1, page_size=2)
-    assert first.total == 3
-    assert [(r.period, r.campaign_id) for r in first.rows] == [
-        (date(2031, 1, 11), "9001"),
-        (date(2031, 1, 10), "9002"),
+    assert first.total == 4
+    assert keys(first.rows) == [
+        (date(2031, 1, 11), "9001", "90000001"),
+        (date(2031, 1, 10), "9002", "90000001"),
     ]
     assert first.totals.ad_spend == Decimal("11.00")
     second = page(session, page=2, page_size=2)
-    assert [(r.period, r.campaign_id) for r in second.rows] == [(date(2031, 1, 10), "9001")]
+    assert keys(second.rows) == [
+        (date(2031, 1, 10), "9001", "90000001"),
+        (date(2031, 1, 10), "9001", "90000002"),
+    ]
     row = second.rows[0]
-    assert row.metrics.ad_spend == Decimal("4.00") and row.store_name == "SYN01-合成店"
+    assert row.metrics.ad_spend == Decimal("3.00") and row.store_name == "SYN01-合成店"
     assert row.metrics.ctr == Decimal("0.0400") and row.metrics.roas == Decimal("3.0000")
-    assert [i.item_id for i in row.sorted_items()] == ["90000001", "90000002"]
 
 
-def test_items_get_local_sku_product_name_and_owner(
+def test_rows_take_listing_fields_by_store_and_item_id(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """按「店铺 + 商品 ID」对 Listing 管理：MSKU、本地 SKU、本地品名、负责人；对不上的标未匹配，
+    MSKU 用报表自带的 SKU。负责人只取产品管理的，不用 Listing 表自己的 owner_ref 兜底
+    （Rocky 2026-12-16，#444 刘云龙 P2-1）。"""
+    seed_campaigns(session)
+    matched, unmatched = page(session, page=2, page_size=2).rows
+    assert matched.matched is True
+    assert (matched.msku, matched.local_sku, matched.product_name, matched.owner) == (
+        "syn-sku-1",
+        "LOC-SYN-1",
+        "合成本地品名",
+        None,
+    )
+    assert unmatched.matched is False
+    assert (unmatched.msku, unmatched.local_sku, unmatched.product_name, unmatched.owner) == (
+        "SYN-SKU-2",
+        None,
+        None,
+        None,
+    )
+    monkeypatch.setattr(
+        listing_info_module,
+        "product_owners",
+        lambda _session, skus, **_kw: (
+            {"LOC-SYN-1": "info-owner"} if "LOC-SYN-1" in set(skus) else {}
+        ),
+    )
+    assert page(session, page=2, page_size=2).rows[0].owner == "info-owner"
+
+
+def test_listing_lookup_in_batches_gives_the_same_rows(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """导出 5 万行时（店铺, 商品 ID）分批查（#444 审核 P2）：批大小 1 和默认结果一样。"""
+    seed_campaigns(session)
+    whole = [(r.item_id, r.matched, r.local_sku) for r in page(session, page_size=50).rows]
+    monkeypatch.setattr(listing_info_module, "BATCH_SIZE", 1)
+    batched = [(r.item_id, r.matched, r.local_sku) for r in page(session, page_size=50).rows]
+    assert batched == whole and any(m for _, m, _ in whole)
+
+
+def test_campaign_filters(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_campaigns(session)
     monkeypatch.setattr(
-        service,
-        "_product_names",
-        lambda _session, skus: {"LOC-SYN-1": "合成品名"} if "LOC-SYN-1" in set(skus) else {},
+        listing_info_module,
+        "_product_owner_subquery",
+        product_owner_table({"LOC-SYN-1": "info-owner"}),
     )
-    row = page(session, page=2, page_size=2).rows[0]
-    matched, unmatched = row.sorted_items()
-    assert (matched.local_sku, matched.product_name, matched.owner) == (
-        "LOC-SYN-1",
-        "合成品名",
-        "listing-owner",
-    )
-    assert (unmatched.local_sku, unmatched.product_name, unmatched.owner) == (None, None, None)
-    # 产品资料有负责人时优先于 Listing 负责人
-    real = service.load_store_listings
-
-    def with_info_owner(session: Session, **kwargs: Any) -> Any:
-        index = real(session, **kwargs)
-        index.owners["LOC-SYN-1"] = "info-owner"
-        return index
-
-    monkeypatch.setattr(service, "load_store_listings", with_info_owner)
-    row = page(session, page=2, page_size=2).rows[0]
-    assert row.sorted_items()[0].owner == "info-owner"
-
-
-def test_campaign_filters(session: Session) -> None:
-    seed_campaigns(session)
-    by_owner = page(session, owner="listing-own")
-    assert {i for r in by_owner.rows for i in r.items} == {"90000001"}
+    by_owner = page(session, owner="info-own")
+    assert {r.item_id for r in by_owner.rows} == {"90000001"}
     assert by_owner.total == 3
+    # Listing 表自己的负责人不再参与筛选（和显示同一口径）
+    assert page(session, owner="listing-own").total == 0
     by_sku = page(session, sku_or_item="syn-sku-2")
-    assert [(r.campaign_id, list(r.items)) for r in by_sku.rows] == [("9001", ["90000002"])]
+    assert keys(by_sku.rows) == [(date(2031, 1, 10), "9001", "90000002")]
+    by_item = page(session, sku_or_item="90000002")
+    assert by_item.total == 1
+    # 页面显示的本地 SKU、Listing MSKU 也能搜（去空格、不分大小写；#444 刘云龙 P2-2）
+    by_local = page(session, sku_or_item=" loc-syn-1 ")
+    assert {r.item_id for r in by_local.rows} == {"90000001"} and by_local.total == 3
+    assert page(session, sku_or_item="LOC-SYN").total == 0  # 整串一致，不是包含
     by_campaign = page(session, campaign="campaign-9002")
     assert [r.campaign_id for r in by_campaign.rows] == ["9002"]
     # % 当普通字符，不是"匹配全部"
     assert page(session, campaign="%").total == 0
     assert page(session, owner="%").total == 0
+
+
+def test_campaign_rows_returns_all_rows_for_export(session: Session) -> None:
+    seed_campaigns(session)
+    rows, totals, missing = service.campaign_rows(
+        session, granularity="month", start=date(2031, 1, 1), end=date(2031, 1, 31)
+    )
+    # 按月：1 月 9001×90000001 两天合成一行（3 + 2 = 5），和 9002 花费相同时按活动号排
+    assert keys(rows) == [
+        (date(2031, 1, 1), "9001", "90000001"),
+        (date(2031, 1, 1), "9002", "90000001"),
+        (date(2031, 1, 1), "9001", "90000002"),
+    ]
+    assert rows[0].metrics.ad_spend == Decimal("5.00")
+    assert totals.ad_spend == Decimal("11.00") and missing == []
+    service.attach_details(session, rows)
+    assert all(r.store_name == "SYN01-合成店" for r in rows)
 
 
 def test_sem_stores_lists_stores_with_any_sem_data(session: Session) -> None:

@@ -1,6 +1,9 @@
 """SEM 页面接口（广告 → SEM：SEM 广告活动、SEM 账单），只读。
 
 权限（Rocky 2026-12-01）：暂时只给超管，后续统一设计权限时再新增权限点、分给角色。
+导出（Rocky 2026-12-14）：每页单独一个导出动作键（action:ads:sem-campaigns:export、
+action:ads:sem-billing:export），同时要能看这一页（现在 = 超管）；SEM 页面开放给角色时，
+这两个键和 page:ads:sem:view 一起登记进权限表。每次导出写审计（finance_export.common）。
 """
 
 from __future__ import annotations
@@ -9,17 +12,18 @@ from datetime import date
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_super_admin
+from app.core.permissions import require_permission, require_super_admin
 from app.db.session import get_db_session
-from app.modules.sem_ads import service
+from app.modules.finance_export.common import export_xlsx, too_large
+from app.modules.sem_ads import export, service
 from app.modules.sem_ads.schemas import (
     SemBillingListData,
     SemBillingRowRead,
-    SemCampaignItemRead,
     SemCampaignListData,
     SemCampaignRowRead,
     SemFreshnessRead,
@@ -34,6 +38,8 @@ router = APIRouter(prefix="/api/ads/sem", tags=["Ads SEM"])
 
 db_session = Annotated[Session, Depends(get_db_session)]
 admin_principal = Annotated[Principal, Depends(require_super_admin)]
+campaign_exporter = Annotated[Principal, Depends(require_permission(export.CAMPAIGNS_EXPORT))]
+billing_exporter = Annotated[Principal, Depends(require_permission(export.BILLING_EXPORT))]
 GranularityParam = Annotated[service.Granularity, Query()]
 CurrencyParam = Annotated[service.Currency, Query()]
 StoreIds = Annotated[list[str] | None, Query(max_length=50)]
@@ -85,6 +91,23 @@ def _billing_row(row: service.BillingSummaryRow) -> SemBillingRowRead:
     )
 
 
+def _campaign_row(row: service.CampaignItemRow) -> SemCampaignRowRead:
+    return SemCampaignRowRead(
+        period=row.period,
+        store_id=row.store_id,
+        store_name=row.store_name,
+        campaign_id=row.campaign_id,
+        campaign_name=row.campaign_name,
+        item_id=row.item_id,
+        matched=row.matched,
+        msku=row.msku,
+        local_sku=row.local_sku,
+        product_name=row.product_name,
+        owner=row.owner,
+        metrics=_metrics(row.metrics),
+    )
+
+
 @router.get(
     "/billing",
     responses=ERRORS,
@@ -130,7 +153,7 @@ def list_sem_billing(
     "/campaigns",
     responses=ERRORS,
     operation_id="listAdsSemCampaigns",
-    summary="SEM 广告活动：按时间 × 店铺 × 广告活动，展开看商品",
+    summary="SEM 广告活动：一行 = 时间 × 店铺 × 广告活动 × 商品 ID，商品信息来自 Listing 管理",
 )
 def list_sem_campaigns(
     request: Request,
@@ -174,28 +197,7 @@ def list_sem_campaigns(
             page_size=page_size,
             total=result.total,
             totals=_metrics(result.totals),
-            rows=[
-                SemCampaignRowRead(
-                    period=row.period,
-                    store_id=row.store_id,
-                    store_name=row.store_name,
-                    campaign_id=row.campaign_id,
-                    campaign_name=row.campaign_name,
-                    metrics=_metrics(row.metrics),
-                    items=[
-                        SemCampaignItemRead(
-                            item_id=item.item_id,
-                            sku=item.sku,
-                            local_sku=item.local_sku,
-                            product_name=item.product_name,
-                            owner=item.owner,
-                            metrics=_metrics(item.metrics),
-                        )
-                        for item in row.sorted_items()
-                    ],
-                )
-                for row in result.rows
-            ],
+            rows=[_campaign_row(row) for row in result.rows],
             fx_missing_months=result.fx_missing_months,
         ),
     )
@@ -235,3 +237,106 @@ def list_sem_stores(
         for s in service.sem_stores(session)
     ]
     return success_response(request, data=SemStoreListData(items=items))
+
+
+@router.get(
+    "/campaigns/export",
+    response_class=Response,
+    responses=ERRORS,
+    operation_id="exportAdsSemCampaigns",
+    summary="SEM 广告活动导出 Excel：同页面筛选和排序，全部行，最多 5 万行（超过 422）",
+)
+def export_sem_campaigns(
+    request: Request,
+    session: db_session,
+    principal: admin_principal,
+    exporter: campaign_exporter,
+    granularity: GranularityParam,
+    start: date,
+    end: date,
+    currency: CurrencyParam = "USD",
+    store_id: StoreIds = None,
+    campaign: Text = None,
+    sku_or_item: Text = None,
+    owner: Text = None,
+) -> Response:
+    del exporter
+    filters = {
+        "granularity": granularity,
+        "start": start,
+        "end": end,
+        "currency": currency,
+        "store_ids": _stores(store_id),
+        "campaign": campaign or None,
+        "sku_or_item": sku_or_item or None,
+        "owner": owner or None,
+    }
+
+    def load() -> tuple[int, list[service.CampaignItemRow]]:
+        try:
+            rows, _totals, _missing = service.campaign_rows(session, **filters)
+        except service.SemQueryError as exc:
+            raise _query_error(exc) from None
+        if len(rows) > export.EXPORT_MAX_ROWS:
+            raise too_large(len(rows))
+        service.attach_details(session, rows)
+        return len(rows), rows
+
+    return export_xlsx(
+        session=session,
+        request=request,
+        principal=principal,
+        page_key=export.CAMPAIGNS_PAGE_KEY,
+        title="SEM广告活动",
+        slug="sem-campaigns",
+        filters=filters,
+        columns=export.campaign_columns(granularity, currency),
+        load=load,
+    )
+
+
+@router.get(
+    "/billing/export",
+    response_class=Response,
+    responses=ERRORS,
+    operation_id="exportAdsSemBilling",
+    summary="SEM 账单导出 Excel：同页面筛选，全部行，最多 5 万行（超过 422）",
+)
+def export_sem_billing(
+    request: Request,
+    session: db_session,
+    principal: admin_principal,
+    exporter: billing_exporter,
+    granularity: GranularityParam,
+    start: date,
+    end: date,
+    currency: CurrencyParam = "USD",
+    store_id: StoreIds = None,
+) -> Response:
+    del exporter
+    filters = {
+        "granularity": granularity,
+        "start": start,
+        "end": end,
+        "currency": currency,
+        "store_ids": _stores(store_id),
+    }
+
+    def load() -> tuple[int, list[service.BillingSummaryRow]]:
+        try:
+            result = service.billing_summary(session, **filters)
+        except service.SemQueryError as exc:
+            raise _query_error(exc) from None
+        return len(result.rows), result.rows
+
+    return export_xlsx(
+        session=session,
+        request=request,
+        principal=principal,
+        page_key=export.BILLING_PAGE_KEY,
+        title="SEM账单",
+        slug="sem-billing",
+        filters=filters,
+        columns=export.billing_columns(granularity, currency),
+        load=load,
+    )
