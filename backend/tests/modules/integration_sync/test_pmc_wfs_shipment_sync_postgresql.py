@@ -701,7 +701,10 @@ def test_dirty_non_key_field_does_not_block_the_batch(session: Session) -> None:
 def test_duplicate_records_across_pages_fail_without_writing_or_marking_missing(
     session: Session,
 ) -> None:
-    """#452 刘云龙 P2-1：条数 = total 但同一货件出现两次（另一张没拉到）→ 整批失败，不写、不标缺失。"""
+    """#452 刘云龙 P2-1：条数 = total 但同一货件出现两次（另一张没拉到）。
+
+    整批失败，不写、不标缺失。
+    """
     bootstrap(session)
     first, _, _ = sync(
         session,
