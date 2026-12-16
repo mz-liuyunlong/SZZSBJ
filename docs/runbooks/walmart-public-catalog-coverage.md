@@ -151,3 +151,17 @@ physical row, capability, request and suggested cadence. It also compares
 registered keys, paths, feed types and report pairs with the main registry.
 These tests use local fixtures. No real credentials or store traffic are needed.
 Full CI and independent authorization review remain separate acceptance gates.
+
+## Final acceptance record (2026-12-16)
+
+- The complete 298-row register matches the source workbook. The inbound
+  events remain out of executable scope.
+- Offline regression checks cover the catalog, large-file transfers and
+  decoded JSON response handling. Tests use synthetic fixtures, not live stores.
+- The backend workflow on `a2de89e0` passed its formatting and lint checks
+  and reported 5,636 passed and 768 skipped tests. Its result is historical
+  evidence, not a replacement for CI on the final commit.
+- Merge readiness requires an up-to-date branch, successful exact-HEAD CI
+  and an independent security review. Live store acceptance and prior
+  business migrations remain separate. Detailed internal review materials
+  are retained in the private handover, not in this public summary.
