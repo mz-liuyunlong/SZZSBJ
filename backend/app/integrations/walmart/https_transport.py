@@ -193,6 +193,7 @@ class WalmartHttpsTransport:
                 token = token_data.get("access_token")
                 if not isinstance(token, str) or not token:
                     raise TransportRejected("WALMART_TOKEN_INVALID")
+                response_secrets = (token, credentials.client_secret, credentials.client_id)
                 wants_pdf = getattr(request, "response_kind", "json") == "pdf"
                 kwargs: dict[str, Any] = {
                     "params": dict(request.query),
@@ -225,8 +226,16 @@ class WalmartHttpsTransport:
                     if response.status_code < 200 or response.status_code >= 300:
                         if not self._pass_provider_errors:
                             raise TransportRejected("WALMART_HTTP_ERROR")
-                        error_body = _bounded_json_or_text(response, MAX_ERROR_RESPONSE_BYTES)
-                        if _has_sensitive_keys(error_body):
+                        error_raw = _bounded_bytes(response, MAX_ERROR_RESPONSE_BYTES)
+                        if _contains_sensitive_bytes(error_raw, response_secrets):
+                            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+                        try:
+                            error_body = json.loads(error_raw)
+                        except (ValueError, UnicodeDecodeError):
+                            error_body = {
+                                "text": error_raw.decode("utf-8", errors="replace")[:2000]
+                            }
+                        if _has_sensitive_keys(error_body, secrets=response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         return response.status_code, error_body
                     if (
@@ -239,6 +248,8 @@ class WalmartHttpsTransport:
                         return 204, None
                     if wants_pdf:
                         pdf = _bounded_bytes(response, MAX_PDF_RESPONSE_BYTES)
+                        if _contains_sensitive_bytes(pdf, response_secrets):
+                            raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         if not pdf.startswith(b"%PDF"):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
                         return response.status_code, {
@@ -258,7 +269,7 @@ class WalmartHttpsTransport:
                     )
                 if not isinstance(result, (dict, list)):
                     raise TransportRejected("WALMART_RESPONSE_INVALID")
-                if _has_sensitive_keys(result):
+                if _has_sensitive_keys(result, secrets=response_secrets):
                     raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                 return response.status_code, result
         except TransportRejected:
@@ -295,6 +306,25 @@ def _bounded_json_or_text(response: httpx.Response, limit: int) -> Any:
         return json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         return {"text": raw.decode("utf-8", errors="replace")[:2000]}
+
+
+def _contains_sensitive_bytes(raw: bytes, secrets: tuple[str, ...]) -> bool:
+    """Reject literal, URL-encoded and base64 credential echoes in binary bodies."""
+    text = raw.decode("utf-8", errors="ignore")
+    decoded = unquote(text)
+    decoded_bytes = decoded.encode("utf-8", errors="ignore")
+    for secret in secrets:
+        if not secret:
+            continue
+        encoded = secret.encode("utf-8")
+        if (
+            encoded in raw
+            or encoded in decoded_bytes
+            or base64.b64encode(encoded) in raw
+            or base64.urlsafe_b64encode(encoded) in raw
+        ):
+            return True
+    return False
 
 
 def _has_sensitive_keys(value: Any, depth: int = 0, *, secrets: tuple[str, ...] = ()) -> bool:
@@ -366,6 +396,8 @@ def _fetch_protected_report_zip(
         if download.status_code != 200:
             raise TransportRejected("WALMART_REPORT_DOWNLOAD_FAILED")
         payload = _bounded_bytes(download, MAX_ZIP_RESPONSE_BYTES)
+    if _contains_sensitive_bytes(payload, secrets):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     if not payload.startswith((b"PK\x03\x04", b"PK\x05\x06")):
         raise TransportRejected("WALMART_RESPONSE_INVALID")
     return status, {

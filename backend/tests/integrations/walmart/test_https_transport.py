@@ -113,6 +113,125 @@ def test_missing_store_proxy_rejected_before_credentials() -> None:
 
 
 @pytest.mark.parametrize(
+    ("response_kind", "body"),
+    [
+        ("json", b'{"message":"fake-secret"}'),
+        ("pdf", b"%PDF-1.7 fake-secret"),
+    ],
+)
+def test_protected_packaged_success_rejects_credential_values(
+    monkeypatch: pytest.MonkeyPatch, response_kind: str, body: bytes
+) -> None:
+    class EchoClient(FakeClient):
+        def stream(self, method: str, url: str, **kwargs: Any) -> FakeStream:
+            self.calls.append((method, url, kwargs))
+            if url.endswith("/v3/token"):
+                return FakeStream(200, b'{"access_token":"synthetic-token"}')
+            return FakeStream(200, body)
+
+    FakeClient.instances.clear()
+    monkeypatch.setattr(httpx, "Client", EchoClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    request = PreparedRequest(
+        key="listItems",
+        method="GET",
+        path="/v3/items",
+        query={},
+        body=None,
+        is_write=False,
+        response_kind=response_kind,
+    )
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_SENSITIVE"):
+        transport.execute(store_code="HK2615", request=request)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"message":"fake-secret"}',
+        b"provider error: fake-secret",
+        b"provider error: fake%2Dsecret",
+    ],
+)
+def test_protected_packaged_error_rejects_credential_values(
+    monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    class EchoErrorClient(FakeClient):
+        def stream(self, method: str, url: str, **kwargs: Any) -> FakeStream:
+            self.calls.append((method, url, kwargs))
+            if url.endswith("/v3/token"):
+                return FakeStream(200, b'{"access_token":"synthetic-token"}')
+            return FakeStream(403, body)
+
+    FakeClient.instances.clear()
+    monkeypatch.setattr(httpx, "Client", EchoErrorClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        pass_provider_errors=True,
+        protected_contracts=True,
+    )
+    request = PreparedRequest(
+        key="listItems",
+        method="GET",
+        path="/v3/items",
+        query={},
+        body=None,
+        is_write=False,
+    )
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_SENSITIVE"):
+        transport.execute(store_code="HK2615", request=request)
+
+
+def test_protected_report_zip_rejects_credential_values_before_return(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    class EchoZipClient(FakeClient):
+        def stream(self, method: str, url: str, **kwargs: Any) -> FakeStream:
+            self.calls.append((method, url, kwargs))
+            if url.endswith("/v3/token"):
+                return FakeStream(200, b'{"access_token":"synthetic-token"}')
+            if url.endswith("/v3/reports/downloadReport"):
+                return FakeStream(
+                    200,
+                    json.dumps(
+                        {
+                            "requestId": "synthetic-report",
+                            "downloadURL": "https://marketplace.walmartapis.com/v3/reports/synthetic",
+                        }
+                    ).encode(),
+                )
+            if url.endswith("/v3/reports/synthetic"):
+                return FakeStream(200, b"PK\x03\x04fake-secret")
+            pytest.fail("unexpected provider request")
+
+    FakeClient.instances.clear()
+    monkeypatch.setattr(httpx, "Client", EchoZipClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    request = PreparedRequest(
+        key="report_download",
+        method="GET",
+        path="/v3/reports/downloadReport",
+        query={"requestId": "synthetic-report"},
+        body=None,
+        is_write=False,
+        response_kind="zip",
+    )
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_SENSITIVE"):
+        transport.execute(store_code="HK2615", request=request)
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "http://43.135.153.225:3128",
