@@ -278,3 +278,22 @@ Feeds批量操作,26,SKU配送模板关联,POST /v3/feeds?feedType=SKU_TEMPLATE_
 Feeds批量操作,27,商品配送规则覆盖,POST /v3/feeds?feedType=SHIPPING_OVERRIDES,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
 Feeds批量操作,28,商品备货时间修改,POST /v3/feeds?feedType=LAGTIME,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
 Feeds批量操作,29,商品退货规则覆盖,POST /v3/feeds?feedType=RETURNS_OVERRIDES,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
+Webhook事件,2,商品上架事件,OFFER_PUBLISHED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,3,商品下架事件,OFFER_UNPUBLISHED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,4,购物车变化,BUY_BOX_CHANGED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,5,跟卖及竞争报价,BUY_BOX_CHANGED,实时，复用购物车事件,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,6,商品缺货,INVENTORY_OOS,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,7,新订单事件,PO_CREATED；或 ORDER_UPDATES 对应子事件,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,8,订单自动取消,PO_LINE_AUTOCANCELLED；或 ORDER_UPDATES 对应子事件,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,9,买家取消意向,INTENT_TO_CANCEL,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,10,欺诈订单取消,ORDER_UPDATES；子事件 FRAUD_CANCEL,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,11,配送司机状态,DRIVER_STATUS,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,12,买家退货创建,RETURN_CREATED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,13,退货送达,RETURN_DELIVERED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,14,退货退款,RETURN_INVOICED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,15,绩效预警,SELLER_PERFORMANCE_NOTIFICATIONS；ALARMS,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,16,周度绩效报告,SELLER_PERFORMANCE_NOTIFICATIONS；REPORT,每周,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,17,历史绩效警告事件标识,SELLER_PERFORMANCE_ALARMS,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,18,历史绩效报告事件标识,SELLER_PERFORMANCE_REPORT,每周,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,19,报表生成完成,REPORT_STATUS,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
+Webhook事件,20,报表生成失败,REPORT_STATUS,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限

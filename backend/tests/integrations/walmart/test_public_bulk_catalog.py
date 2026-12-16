@@ -194,6 +194,8 @@ def test_performance_v3_exact_window():
 
 def test_workbook_rows_do_not_turn_discovery_into_authorization():
     import csv
+    import hashlib
+    import json
     import re
     from pathlib import Path
     from urllib.parse import parse_qs
@@ -205,10 +207,19 @@ def test_workbook_rows_do_not_turn_discovery_into_authorization():
     path = Path(public_catalog.__file__).with_name("public_catalog_coverage.csv")
     with path.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
-    expected = {"API接口": 205, "Reports报表": 46, "Feeds批量操作": 28}
+    expected = {"API接口": 205, "Reports报表": 46, "Feeds批量操作": 28, "Webhook事件": 19}
     assert [(r["sheet"], int(r["row"])) for r in rows] == [
         (sheet, index) for sheet, size in expected.items() for index in range(2, size + 2)
     ]
+    # Pin the five workbook columns, including duplicate events with different uses.
+    # Contract review status and evidence can evolve without changing source data.
+    columns = ("sheet", "row", "capability", "request", "suggested_frequency")
+    snapshot = json.dumps(
+        [[row[key] for key in columns] for row in rows], ensure_ascii=False, separators=(",", ":")
+    )
+    assert hashlib.sha256(snapshot.encode()).hexdigest() == (
+        "99b9212eccdfbe4b91e0a579ab91802003bf18dcc0e46831107042ea524ec703"
+    )
     registered = reviewed_registry()
     matched = set()
     feeds = set()
@@ -218,6 +229,16 @@ def test_workbook_rows_do_not_turn_discovery_into_authorization():
         route = row["request"]
         query = parse_qs(route.partition("?")[2])
         keys = row["operation_keys"].split("|") if row["operation_keys"] else []
+        if row["sheet"] == "Webhook事件":
+            assert status == "inbound_deferred" and not keys
+            continue
+        assert status != "inbound_deferred"
+        if row["sheet"] == "API接口":
+            assert status in {"registered", "path_only", "review", "excluded"}
+            if status == "excluded":
+                assert not keys
+            if status == "path_only":
+                assert keys
         for key in keys:
             op = registered.get(key)
             assert re.sub(r"{[^}]+}", "{}", op.method + " " + op.path) == re.sub(
