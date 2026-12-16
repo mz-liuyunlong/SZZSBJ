@@ -620,6 +620,7 @@ class LingxingPmcWfsSyncHandler:
         client: PmcWfsPageClient | None = None,
         settings: Settings | None = None,
         heartbeat: Callable[[], None] | None = None,
+        commit_guard: Callable[[], None] | None = None,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
         self.session = session
@@ -627,6 +628,9 @@ class LingxingPmcWfsSyncHandler:
         self._client = client
         self.settings = settings or get_settings()
         self.heartbeat = heartbeat or (lambda: None)
+        # 执行层的租约围栏（#452 刘云龙 P2-2）：在写 ODS 的同一事务里锁住并续租本批次的租约行，
+        # 租约已被回收（行不存在）就抛错、整批回滚，不提交任何 ODS 数据
+        self._commit_guard = commit_guard or (lambda: None)
         self._now = now
         self._lock_connection: Connection | None = None
 
@@ -809,10 +813,26 @@ class LingxingPmcWfsSyncHandler:
             self.session.commit()
             offset += len(records)
             if offset >= expected_total:
+                # #452 刘云龙 P2-1：条数等于 total 还不够，翻页时领星数据挪位会让同一张单出现两次、
+                # 另一张没拉到。按业务键去重后少于 total → 整批失败，不写 ODS、不标 missing_since
+                unique = len({self._record_key(item) for item in parsed})
+                if unique != expected_total:
+                    logger.warning(
+                        "pmc_wfs_duplicate_records run_id=%s interface=%s total=%s unique=%s",
+                        run.id,
+                        self.spec.interface_key,
+                        expected_total,
+                        unique,
+                    )
+                    return self._fail(run, None, "SYNC_PMC_WFS_DUPLICATE_RECORDS")
+                self.heartbeat()
                 return self._apply(run, window, parsed)
         return self._fail(run, None, "SYNC_PMC_WFS_MAX_PAGES_REACHED")
 
     def _parse(self, raw_ref_id: UUID, record: JsonValue, stores: StoreDirectory) -> _Parsed:
+        raise NotImplementedError
+
+    def _record_key(self, item: _Parsed) -> tuple[str, ...]:
         raise NotImplementedError
 
     def _start_work_item(
@@ -903,6 +923,17 @@ class LingxingPmcWfsSyncHandler:
         warned = sum(1 for item in parsed if _parsed_has_warnings(item))
         try:
             written, changed, missing = self._upsert(run, window, parsed, now)
+        except Exception:
+            self.session.rollback()
+            logger.exception("pmc_wfs_apply_failed run_id=%s", run_id)
+            return self._recover_and_fail(run_id, "SYNC_PMC_WFS_APPLY_FAILED")
+        try:
+            self._commit_guard()
+        except Exception:
+            self.session.rollback()
+            logger.warning("pmc_wfs_lease_lost_before_commit run_id=%s", run_id)
+            return self._recover_and_fail(run_id, "SYNC_PMC_WFS_LEASE_LOST")
+        try:
             run.status = "succeeded"
             run.records_written += written
             run.finished_at = utc_now()
@@ -1047,6 +1078,9 @@ class LingxingWfsShipmentListSyncHandler(LingxingPmcWfsSyncHandler):
         header, items = parse_shipment(record, stores)
         return _Parsed(raw_ref_id=raw_ref_id, header=header, children=(items,))
 
+    def _record_key(self, item: _Parsed) -> tuple[str, ...]:
+        return (item.header["store_key"], item.header["shipment_id"])
+
     def _upsert(
         self,
         run: IntegrationSyncRun,
@@ -1055,7 +1089,7 @@ class LingxingWfsShipmentListSyncHandler(LingxingPmcWfsSyncHandler):
         now: datetime,
     ) -> tuple[int, int, int]:
         account = run.source_account_ref
-        # 同一张货件在一次拉取里重复出现（翻页期间数据挪位）：以最后一次为准
+        # 重复记录在 _pull 里已判失败（P2-1），这里按键建表只是防御
         latest: dict[tuple[str, str], _Parsed] = {}
         for item in parsed:
             latest[(item.header["store_key"], item.header["shipment_id"])] = item
@@ -1132,6 +1166,9 @@ class LingxingWfsShippingListSyncHandler(LingxingPmcWfsSyncHandler):
     def _parse(self, raw_ref_id: UUID, record: JsonValue, stores: StoreDirectory) -> _Parsed:
         header, items, logistics = parse_shipping_list(record, stores)
         return _Parsed(raw_ref_id=raw_ref_id, header=header, children=(items, logistics))
+
+    def _record_key(self, item: _Parsed) -> tuple[str, ...]:
+        return (item.header["shipping_list_code"],)
 
     def _upsert(
         self,

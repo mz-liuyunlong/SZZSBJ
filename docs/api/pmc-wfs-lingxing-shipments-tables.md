@@ -25,7 +25,7 @@
 1. 窗口：运行带了起止日期就用（单次最多 400 天）；没带（定时、任务中心手动）= 北京时间「明天」往前共 366 天。领星只能按**创建时间**过滤，所以每次整窗重拉，不传店铺、状态、更新时间。
 2. 请求体只有 `offset`、`length`、`start_time`、`end_time`（`YYYY-MM-DD`）；只能走 `LingxingReadonlyClient.fetch_pmc_wfs_page`，通用抓取入口拒绝这两个路径。
 3. 每页先存原始层（`ods_api_raw_blobs` / `ods_api_raw_request_refs`，保留策略 `lingxing-pmc-wfs-shipment-list-v1` / `lingxing-pmc-wfs-shipping-list-v1`）。
-4. 全部页成功、条数等于 `data.total` 之后，一个事务按键覆盖写；任何一页失败、total 变化、条数不符、某行**键字段**不能用（货件号 / 发货单号、商品行 MSKU 与 GTIN 同时为空、运单号、数组格式）→ 整批失败，ODS 一行不动（原始层保留）。
+4. 全部页成功、条数等于 `data.total`、**按业务键去重后的单数也等于 `data.total`**（否则 `SYNC_PMC_WFS_DUPLICATE_RECORDS`，不写、不标缺失）之后，一个事务按键覆盖写，提交前在同一事务里锁住并续租本批次的任务租约（租约已被回收 → `SYNC_PMC_WFS_LEASE_LOST`，整批回滚）；任何一页失败、total 变化、条数不符、某行**键字段**不能用（货件号 / 发货单号、商品行 MSKU 与 GTIN 同时为空、运单号、数组格式）→ 整批失败，ODS 一行不动（原始层保留）。
 5. 非键字段（各时间、数量、状态 / 单号等短文本）认不出不挡整批：该字段存 NULL，行的 `payload_json.parse_warnings` 记 `[{field, raw}]`（原值截 64 字），行哈希照旧；运行结果和日志记 `records_with_warnings`（有 warnings 的单据数）。
 6. 同一接口同一账号一次一批：PostgreSQL 咨询锁 + 活租约检查，冲突时错误码 `SYNC_PMC_WFS_CONCURRENT_RUN`，不发请求。货件、发货单两个接口互不挡。
 

@@ -698,6 +698,71 @@ def test_dirty_non_key_field_does_not_block_the_batch(session: Session) -> None:
     assert item.payload_json["parse_warnings"] == [{"field": "received_num", "raw": "N/A"}]
 
 
+def test_duplicate_records_across_pages_fail_without_writing_or_marking_missing(
+    session: Session,
+) -> None:
+    """#452 刘云龙 P2-1：条数 = total 但同一货件出现两次（另一张没拉到）→ 整批失败，不写、不标缺失。"""
+    bootstrap(session)
+    first, _, _ = sync(
+        session,
+        LingxingWfsShipmentListSyncHandler,
+        [ship_page([cargo("SYNDUPAGDM"), cargo("SYNDUPBGDM")])],
+    )
+    assert first.status == "succeeded", first.error_code
+    before = {
+        row.shipment_id: (row.id, row.last_seen_at, row.missing_since) for row in shipments(session)
+    }
+    bad, _, result = sync(
+        session,
+        LingxingWfsShipmentListSyncHandler,
+        [ship_page([cargo("SYNDUPAGDM")], 2), ship_page([cargo("SYNDUPAGDM")], 2, 2)],
+    )
+    assert (bad.status, bad.error_code) == ("failed", "SYNC_PMC_WFS_DUPLICATE_RECORDS")
+    assert result.status == "failed"
+    after = {
+        row.shipment_id: (row.id, row.last_seen_at, row.missing_since) for row in shipments(session)
+    }
+    assert after == before  # SYNDUPBGDM 没被误标 missing_since，SYNDUPAGDM 也没被改写
+    assert all(row.last_run_id == first.id for row in shipments(session))
+    # 发货单同理：同一发货单号出现两次
+    sp_bad, _, _ = sync(
+        session,
+        LingxingWfsShippingListSyncHandler,
+        [
+            sp_page(
+                [
+                    sp_record("SP-DUP-1", cargo_codes=["SYNDUPAGDM"], logistics=[]),
+                    sp_record("SP-DUP-1", cargo_codes=["SYNDUPAGDM"], logistics=[]),
+                ]
+            )
+        ],
+    )
+    assert (sp_bad.status, sp_bad.error_code) == ("failed", "SYNC_PMC_WFS_DUPLICATE_RECORDS")
+    assert session.scalar(sa.select(sa.func.count()).select_from(LingxingShippingList)) == 0
+
+
+def test_lease_lost_before_commit_writes_nothing(session: Session) -> None:
+    """#452 刘云龙 P2-2：写库前租约已被回收 → 整批回滚，ODS 一行不写，批次失败。"""
+    bootstrap(session)
+    run, interface = new_run(session, PMC_WFS_SHIPMENT_SYNC_SPEC)
+    guard_calls: list[str] = []
+
+    def lost() -> None:
+        guard_calls.append("guard")
+        raise RuntimeError("SYNC_LOCK_LEASE_LOST")
+
+    client = FakeClient([ship_page([cargo("SYNLEASEGDM")])])
+    result = LingxingWfsShipmentListSyncHandler(session, client=client, commit_guard=lost).execute(
+        run, interface
+    )
+    session.refresh(run)
+    assert guard_calls == ["guard"]
+    assert (result.status, result.error_code) == ("failed", "SYNC_PMC_WFS_LEASE_LOST")
+    assert (run.status, run.error_code) == ("failed", "SYNC_PMC_WFS_LEASE_LOST")
+    assert shipments(session) == []
+    assert items(session) == []
+
+
 def test_concurrent_run_for_same_interface_is_rejected_without_requests(
     session: Session, engine: sa.Engine
 ) -> None:
