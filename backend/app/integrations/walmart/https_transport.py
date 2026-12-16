@@ -9,8 +9,8 @@ egress route. No fallback, redirects, arbitrary hosts or local proxy discovery.
 from __future__ import annotations
 
 import base64
-import ipaddress
 import io
+import ipaddress
 import json
 import logging
 import re

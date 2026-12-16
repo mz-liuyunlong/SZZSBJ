@@ -110,8 +110,6 @@ class SharedRequestBudget:
         raise RequestBudgetError("WALMART_BUDGET_UNAVAILABLE")
 
     def claim_operation(self, store: str, request: PreparedRequest) -> None:
-        if request.wire is None:
-            return
         try:
             result = provider_rate.claim(self._redis, store, request)
         except Exception:
@@ -125,8 +123,6 @@ class SharedRequestBudget:
     def observe_operation(
         self, store: str, request: PreparedRequest, result: WalmartResult
     ) -> None:
-        if request.wire is None:
-            return
         try:
             observed = provider_rate.observe(self._redis, store, request, result)
             if type(observed) is not int or observed != 1:

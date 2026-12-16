@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from app.integrations.walmart.public_wire import selected_rules
+from app.integrations.walmart.provider_rate_catalog import selected_rules_for_request
 
 # Claim every matching group atomically. Changing quotas does not refill a bucket.
 _CLAIM = """
@@ -111,7 +112,9 @@ def _cooldown(headers: Mapping[str, str]) -> int:
 
 
 def claim(client: Any, store: str, request: Any) -> int:
-    rules = selected_rules(request.wire, request.query)
+    rules = selected_rules_for_request(request)
+    if rules is None:
+        return 1
     keys = _keys(store, rules)
     args = [value for rule in rules for value in (rule["limit"], rule["window_ms"])]
     return client.eval(_CLAIM, len(keys), *keys, *args)
@@ -123,7 +126,9 @@ def observe(client: Any, store: str, request: Any, result: Any) -> int:
     remaining = int(count) if count.isascii() and count.isdecimal() and len(count) <= 7 else -1
     if remaining < 0 and result.status_code != 429:
         return 1
-    rules = selected_rules(request.wire, request.query)
+    rules = selected_rules_for_request(request)
+    if rules is None:
+        return 1
     keys = _keys(store, rules)
     return client.eval(
         _OBSERVE,

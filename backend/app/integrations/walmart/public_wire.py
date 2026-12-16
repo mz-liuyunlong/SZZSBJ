@@ -238,8 +238,27 @@ def _validate_rule(rule: Any, request_max: int) -> None:
 
 def selected_rules(profile: Mapping[str, Any], query: Mapping[str, Any]) -> list[dict[str, Any]]:
     validate_profile(profile)
+    return _select_rate_rules(profile["rate_rules"], query)
+
+
+def selected_rate_rules(
+    rules: Any, query: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Validate and select rate rules for a packaged operation outside a wire profile."""
+    if not isinstance(rules, list) or not 1 <= len(rules) <= 32:
+        raise WireRejected("WALMART_RATE_RULE_REQUIRED")
+    for rule in rules:
+        _validate_rule(rule, INLINE_BODY_MAX)
+    return _select_rate_rules(rules, query)
+
+
+def _select_rate_rules(
+    rules: list[dict[str, Any]], query: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    if not isinstance(query, Mapping):
+        raise WireRejected("WALMART_RATE_RULE_INVALID")
     groups: dict[str, dict[str, Any]] = {}
-    for rule in profile["rate_rules"]:
+    for rule in rules:
         present = rule.get("query_present")
         if present is not None and bool(query) != present:
             continue
