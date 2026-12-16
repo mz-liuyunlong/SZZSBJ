@@ -253,6 +253,7 @@ class WalmartHttpsTransport:
                         status,
                         result,
                         expected_request_id=report_id,
+                        secrets=(token, credentials.client_secret, credentials.client_id),
                         timeout=min(self._timeout, PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS),
                     )
                 if not isinstance(result, (dict, list)):
@@ -324,6 +325,7 @@ def _fetch_protected_report_zip(
     data: Any,
     *,
     expected_request_id: str | None = None,
+    secrets: tuple[str, ...] = (),
     timeout: float = PROTECTED_REPORT_ZIP_TIMEOUT_SECONDS,
 ) -> tuple[int, Any]:
     """A provider-issued same-origin HTTPS URL; never forward the access token."""
@@ -350,7 +352,10 @@ def _fetch_protected_report_zip(
     returned_id = data.get("requestId")
     if expected_request_id is not None and returned_id not in (None, expected_request_id):
         raise TransportRejected("WALMART_REPORT_REQUEST_MISMATCH")
-    if _has_sensitive_keys(data):
+    decoded_url = unquote(url)
+    if any(secret and (secret in url or secret in decoded_url) for secret in secrets):
+        raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
+    if _has_sensitive_keys(data, secrets=secrets):
         raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     with client.stream(
         "GET",

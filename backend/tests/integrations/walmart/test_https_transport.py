@@ -246,6 +246,57 @@ def test_protected_report_zip_same_origin_no_token(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "embedded_secret",
+    [
+        "synthetic-token",
+        "fake-id",
+        "fake-secret",
+        "fake%2Dsecret",
+    ],
+)
+def test_protected_report_zip_rejects_credentials_in_download_url_before_get(
+    monkeypatch: pytest.MonkeyPatch, embedded_secret: str
+) -> None:
+    import json
+
+    class LeakedCredentialClient(FakeClient):
+        def stream(self, method: str, url: str, **kwargs: Any) -> FakeStream:
+            if url.endswith("/v3/token"):
+                return FakeStream(200, b'{"access_token":"synthetic-token"}')
+            if url.endswith("/v3/reports/downloadReport"):
+                payload = {
+                    "requestId": "synthetic-report",
+                    "downloadURL": (
+                        "https://marketplace.walmartapis.com/v3/reports/synthetic"
+                        f"?opaque={embedded_secret}"
+                    ),
+                }
+                return FakeStream(200, json.dumps(payload).encode())
+            pytest.fail("credential-bearing download URL reached HTTP client")
+
+    LeakedCredentialClient.instances.clear()
+    monkeypatch.setattr(httpx, "Client", LeakedCredentialClient)
+    transport = WalmartHttpsTransport(
+        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        secret_resolver=FakeSecretResolver(),
+        protected_contracts=True,
+    )
+    request = PreparedRequest(
+        key="report_download",
+        method="GET",
+        path="/v3/reports/downloadReport",
+        query={"requestId": "synthetic-report"},
+        body=None,
+        is_write=False,
+        response_kind="zip",
+    )
+    with pytest.raises(TransportRejected, match="WALMART_RESPONSE_SENSITIVE"):
+        transport.execute(store_code="HK2615", request=request)
+    client = LeakedCredentialClient.instances[0]
+    assert len(client.calls) == 2
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "https://example.invalid/v3/file",
