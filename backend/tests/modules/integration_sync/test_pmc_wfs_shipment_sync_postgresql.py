@@ -718,7 +718,8 @@ def test_duplicate_records_across_pages_fail_without_writing_or_marking_missing(
     bad, _, result = sync(
         session,
         LingxingWfsShipmentListSyncHandler,
-        [ship_page([cargo("SYNDUPAGDM")], 2), ship_page([cargo("SYNDUPAGDM")], 2, 2)],
+        # 一页两条（每页 2 条，页是满的），同一货件出现两次
+        [ship_page([cargo("SYNDUPAGDM"), cargo("SYNDUPAGDM")], 2)],
     )
     assert (bad.status, bad.error_code) == ("failed", "SYNC_PMC_WFS_DUPLICATE_RECORDS")
     assert result.status == "failed"
