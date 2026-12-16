@@ -24,9 +24,7 @@ class FakeRedis:
         return 1
 
 
-def _request(
-    key: str, query: dict[str, Any], *, path: str | None = None
-) -> PreparedRequest:
+def _request(key: str, query: dict[str, Any], *, path: str | None = None) -> PreparedRequest:
     method, template, _rules = RATE_PROFILES[key]
     return PreparedRequest(
         key=key,
@@ -55,12 +53,8 @@ def test_profiles_exactly_match_packaged_contracts() -> None:
 def test_item_list_uses_query_sensitive_default_limits() -> None:
     no_query = selected_rules_for_request(_request("items_list", {}))
     with_query = selected_rules_for_request(_request("items_list", {"limit": 20}))
-    assert [(rule["limit"], rule["window_ms"]) for rule in no_query or ()] == [
-        (300, 60_000)
-    ]
-    assert [(rule["limit"], rule["window_ms"]) for rule in with_query or ()] == [
-        (60, 60_000)
-    ]
+    assert [(rule["limit"], rule["window_ms"]) for rule in no_query or ()] == [(300, 60_000)]
+    assert [(rule["limit"], rule["window_ms"]) for rule in with_query or ()] == [(60, 60_000)]
 
 
 def test_feed_status_operations_share_one_store_bucket() -> None:

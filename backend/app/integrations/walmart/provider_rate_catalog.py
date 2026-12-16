@@ -66,9 +66,7 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         300,
         MINUTE,
     ),
-    "inventory_log": _one(
-        "inventory_log", "GET", "/v3/fulfillment/inventory-log", 500, MINUTE
-    ),
+    "inventory_log": _one("inventory_log", "GET", "/v3/fulfillment/inventory-log", 500, MINUTE),
     "insights_listing_quality_items": _one(
         "insights_listing_quality_items",
         "POST",
@@ -116,13 +114,9 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
             _rule("item_get", 60, MINUTE, query_present=True),
         ),
     ),
-    "items_search": _one(
-        "items_search", "GET", "/v3/items/walmart/search", 200, MINUTE
-    ),
+    "items_search": _one("items_search", "GET", "/v3/items/walmart/search", 200, MINUTE),
     "orders_list": _one("orders_list", "GET", "/v3/orders", 5000, MINUTE),
-    "order_get": _one(
-        "order_get", "GET", "/v3/orders/{purchaseOrderId}", 5000, MINUTE
-    ),
+    "order_get": _one("order_get", "GET", "/v3/orders/{purchaseOrderId}", 5000, MINUTE),
     "orders_released": _one("orders_released", "GET", "/v3/orders/released", 60, MINUTE),
     "inventory_get": _one("inventory_get", "GET", "/v3/inventory", 200, MINUTE),
     "inventories_list": _one("inventories_list", "GET", "/v3/inventories", 200, MINUTE),
@@ -145,9 +139,7 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         20,
         HOUR,
     ),
-    "report_download": _one(
-        "report_download", "GET", "/v3/reports/downloadReport", 20, HOUR
-    ),
+    "report_download": _one("report_download", "GET", "/v3/reports/downloadReport", 20, HOUR),
     "payment_statement": _one(
         "payment_statement", "GET", "/v3/report/payment/statement", 15, MINUTE
     ),
@@ -294,12 +286,8 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         5,
         MINUTE,
     ),
-    "inventory_update_single": _one(
-        "inventory_update_single", "PUT", "/v3/inventory", 200, MINUTE
-    ),
-    "price_update_single": _one(
-        "price_update_single", "PUT", "/v3/price", 100, HOUR
-    ),
+    "inventory_update_single": _one("inventory_update_single", "PUT", "/v3/inventory", 200, MINUTE),
+    "price_update_single": _one("price_update_single", "PUT", "/v3/price", 100, HOUR),
     "item_retire": _one("item_retire", "DELETE", "/v3/items/{sku}", 900, MINUTE),
     "wfs_inbound_shipment_create": _one(
         "wfs_inbound_shipment_create",

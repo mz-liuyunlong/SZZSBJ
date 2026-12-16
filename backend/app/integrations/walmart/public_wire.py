@@ -241,9 +241,7 @@ def selected_rules(profile: Mapping[str, Any], query: Mapping[str, Any]) -> list
     return _select_rate_rules(profile["rate_rules"], query)
 
 
-def selected_rate_rules(
-    rules: Any, query: Mapping[str, Any]
-) -> list[dict[str, Any]]:
+def selected_rate_rules(rules: Any, query: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Validate and select rate rules for a packaged operation outside a wire profile."""
     if not isinstance(rules, list) or not 1 <= len(rules) <= 32:
         raise WireRejected("WALMART_RATE_RULE_REQUIRED")
