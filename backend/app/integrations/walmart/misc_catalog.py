@@ -49,9 +49,7 @@ _OPERATIONS = (
             "response_media": ["application/json"],
             "max_request_bytes": 0,
             "max_response_bytes": 4 * 1024 * 1024,
-            "rate_rules": [
-                {"group": "items_taxonomy", "limit": 200, "window_ms": 60_000}
-            ],
+            "rate_rules": [{"group": "items_taxonomy", "limit": 200, "window_ms": 60_000}],
         },
     ),
     Operation(

@@ -46,9 +46,7 @@ def _get(
             "max_request_bytes": 0,
             "max_response_bytes": 4 * 1024 * 1024 if kind == "json" else MAX_TRANSFER_BYTES,
             **({"large_transfer": True} if kind != "json" else {}),
-            "rate_rules": [
-                {"group": rate_group or key, "limit": limit, "window_ms": window_ms}
-            ],
+            "rate_rules": [{"group": rate_group or key, "limit": limit, "window_ms": window_ms}],
         },
     )
 
