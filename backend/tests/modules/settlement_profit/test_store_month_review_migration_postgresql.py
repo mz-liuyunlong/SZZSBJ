@@ -1,4 +1,6 @@
 """迁移 0122（结算利润 SP-2）：登记 4 个动作权限；权限分给角色时拒绝降级，否则只删这 4 个键。
+另：调整表部分唯一索引（同一笔生效中的指定 / 改按销售额分最多一条）：
+和 ORM 一致、已有重复拒绝升级、降级删掉。
 
 一次性 PostgreSQL 库；需要 DOMESTIC_CHAIN_DB_TESTS=1（CI 的 Domestic chain job 显式列入本文件）。
 """
@@ -21,6 +23,28 @@ KEYS = {
     "action:finance:settlement-profit:review2",
     "action:finance:settlement-profit:export",
 }
+
+
+INDEX = "uq_manual_settlement_adjustments_one_active"
+
+
+def _indexdef(conn) -> str | None:
+    return conn.scalar(
+        sa.text("select indexdef from pg_indexes where indexname = :n"), {"n": INDEX}
+    )
+
+
+def _adjustment(conn, line_key: str, key: str, kind: str = "assign_item") -> None:
+    conn.execute(
+        sa.text(
+            "insert into manual_settlement_order_adjustments (id, store_id, bill_month, line_key, "
+            "kind, target_item_id, reason, status, review_status, version, idempotency_key, "
+            "actor_id, actor_role, created_at, updated_at) values (cast(:id as uuid), 's1', "
+            "date '2026-10-01', :line, :kind, '111', 'r', 'active', 'pending_first', 1, :key, "
+            "'u', 'r', now(), now())"
+        ),
+        {"id": str(uuid4()), "line": line_key, "kind": kind, "key": key},
+    )
 
 
 def _keys(conn) -> set[str]:
@@ -90,6 +114,67 @@ def test_upgrade_registers_four_actions_and_downgrade_is_guarded() -> None:
                 assert not (KEYS & keys) and "action:finance:settlement-profit:recalc" in keys
             again = _alembic(url, database, REVISION)
             assert again.returncode == 0, again.stderr
+        finally:
+            engine.dispose()
+    finally:
+        drop_database(url, database)
+
+
+def test_one_active_assignment_index_matches_orm_and_refuses_existing_duplicates() -> None:
+    from app.modules.settlement_profit.models import (
+        ADJUSTMENT_ONE_ACTIVE_INDEX,
+        ADJUSTMENT_ONE_ACTIVE_WHERE,
+        SettlementOrderAdjustment,
+    )
+
+    url = admin_url()
+    database = create_database(url, "sp2_idx")
+    try:
+        assert _alembic(url, database, BEFORE).returncode == 0
+        engine = sa.create_engine(url.set(database=database), hide_parameters=True)
+        try:
+            # 0121 时已有两条生效中的指定（同一笔）→ 升级拒绝，版本不动
+            with engine.begin() as conn:
+                _adjustment(conn, "s1|2026-10-01|unassigned_bill|x", "k1")
+                _adjustment(conn, "s1|2026-10-01|unassigned_bill|x", "k2")
+                _adjustment(conn, "s1|2026-10-01|unassigned_bill|y", "k3", kind="note")
+                _adjustment(conn, "s1|2026-10-01|unassigned_bill|y", "k4", kind="note")
+            refused = _alembic(url, database, REVISION)
+            assert refused.returncode != 0
+            assert "more than one active assignment" in refused.stderr
+            assert _version(url, database) == [BEFORE]
+            with engine.begin() as conn:
+                conn.execute(
+                    sa.text(
+                        "update manual_settlement_order_adjustments set status = 'revoked' "
+                        "where idempotency_key = 'k2'"
+                    )
+                )
+            upgraded = _alembic(url, database, REVISION)
+            assert upgraded.returncode == 0, upgraded.stderr
+            with engine.connect() as conn:
+                indexdef = _indexdef(conn)
+            assert indexdef is not None and "UNIQUE" in indexdef and "(line_key)" in indexdef
+            assert "status" in indexdef and "sales_weight" in indexdef
+            orm = next(
+                i
+                for i in SettlementOrderAdjustment.__table__.indexes
+                if i.name == ADJUSTMENT_ONE_ACTIVE_INDEX
+            )
+            assert orm.unique and [c.name for c in orm.columns] == ["line_key"]
+            assert str(orm.dialect_options["postgresql"]["where"]) == ADJUSTMENT_ONE_ACTIVE_WHERE
+            # 生效中的第二条指定被数据库拒绝；普通备注（k3、k4 两条）不受限
+            with engine.connect() as conn, conn.begin():
+                try:
+                    _adjustment(conn, "s1|2026-10-01|unassigned_bill|x", "k5")
+                except sa.exc.IntegrityError as exc:
+                    assert INDEX in str(exc.orig)
+                else:
+                    raise AssertionError("second active assignment was accepted")
+            down = _alembic(url, database, BEFORE, "downgrade")
+            assert down.returncode == 0, down.stderr
+            with engine.connect() as conn:
+                assert _indexdef(conn) is None
         finally:
             engine.dispose()
     finally:

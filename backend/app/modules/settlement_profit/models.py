@@ -106,6 +106,11 @@ POST_CLOSE_DIFF_STATUSES = ("open", "acknowledged", "resolved_by_unlock")
 COST_ENTRY_KINDS = ("confirm", "override")
 MANUAL_STATUSES = ("pending_first", "first_passed", "final_passed", "rejected", "revoked")
 ADJUSTMENT_KINDS = ("amount", "assign_item", "note")
+ADJUSTMENT_ONE_ACTIVE_INDEX = "uq_manual_settlement_adjustments_one_active"
+ADJUSTMENT_ONE_ACTIVE_WHERE = (
+    "status = 'active' AND (kind = 'assign_item' "
+    "OR (kind = 'note' AND amount_field = 'sales_weight'))"
+)
 ADJUSTMENT_STATUSES = ("active", "revoked")
 REVIEW_TARGETS = ("order_line", "store_item", "cost_entry", "adjustment")
 REVIEW_STAGES = ("first", "final")
@@ -767,6 +772,14 @@ class SettlementOrderAdjustment(_Actor, _Timestamps, Base):
     __table_args__ = (
         Index("ix_manual_settlement_adjustments_line", "line_key"),
         Index("ix_manual_settlement_adjustments_month", "store_id", "bill_month"),
+        # 同一笔（line_key）生效中的「指定商品 / 改按销售额分」最多一条（SP-2，迁移 0122）：
+        # 应用层先查 ADJUSTMENT_EXISTS，数据库兜底；普通备注、改金额不受限
+        Index(
+            ADJUSTMENT_ONE_ACTIVE_INDEX,
+            "line_key",
+            unique=True,
+            postgresql_where=text(ADJUSTMENT_ONE_ACTIVE_WHERE),
+        ),
         UniqueConstraint("idempotency_key", name="uq_manual_settlement_adjustment_idem"),
         CheckConstraint(_first_of_month("bill_month"), name="bill_month_first_day"),
         CheckConstraint(_in("kind", ADJUSTMENT_KINDS), name="kind"),

@@ -25,6 +25,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.settlement_profit.models import (
+    ADJUSTMENT_ONE_ACTIVE_INDEX,
     SettlementOrderAdjustment,
     SettlementProfitItemMonth,
     SettlementReviewAction,
@@ -117,6 +118,13 @@ def _last_actions(session: Session, target: Target, ids: list[UUID]) -> dict[UUI
                 comment=row.comment,
             )
     return out
+
+
+def _violates(exc: IntegrityError, name: str) -> bool:
+    """撞的是不是这个约束 / 唯一索引（psycopg 的 diag 优先，取不到再看报错文字）。"""
+    diag = getattr(getattr(exc, "orig", None), "diag", None)
+    constraint = getattr(diag, "constraint_name", None)
+    return constraint == name if constraint else name in str(getattr(exc, "orig", exc))
 
 
 def _active_adjustment_ids(session: Session, line_keys: list[str]) -> dict[str, UUID]:
@@ -655,8 +663,13 @@ def create_adjustment(
     session.add(row)
     try:
         session.flush()
-    except IntegrityError:
+    except IntegrityError as exc:
         session.rollback()
+        if _violates(exc, ADJUSTMENT_ONE_ACTIVE_INDEX):
+            # 数据库兜底（迁移 0122 的部分唯一索引）：同一笔已有生效中的指定 / 改按销售额分
+            raise StoreMonthError(
+                409, ERR_ADJUSTMENT_EXISTS, "这一笔已经有生效中的调整，先撤销"
+            ) from None
         raise StoreMonthError(
             409, ERR_IDEMPOTENCY_REUSED, "同一个请求正在处理或已处理，请刷新后查看结果"
         ) from None

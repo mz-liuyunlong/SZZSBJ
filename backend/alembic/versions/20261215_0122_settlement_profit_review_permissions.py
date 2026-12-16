@@ -4,12 +4,16 @@
 照 0101 / 0121 的写法：只登记权限键，不分给角色（发布后由管理员分配）；表结构不动
 （店铺级审核状态、调整、审核记录用 0096 建好的表）。
 
+另加一个部分唯一索引（终审要求，原后续票提前）：调整表同一笔（line_key）生效中的
+「指定商品 / 改按销售额分」最多一条。应用层先查（409 ADJUSTMENT_EXISTS），数据库兜底；
+建索引前先查重，已有重复就拒绝升级（要人工处理）。
+
 - action:finance:settlement-profit:adjust   指定商品、备注（含评价加速器「改按销售额分」）
 - action:finance:settlement-profit:review1  店铺级项目 / 调整初审
 - action:finance:settlement-profit:review2  店铺级项目 / 调整终审
 - action:finance:settlement-profit:export   导出（SP-5 用）
 
-降级：这四个权限已分给角色就拒绝；否则只删这四个权限键。
+降级：这四个权限已分给角色就拒绝；否则删这个索引和这四个权限键（数据不动）。
 
 Revision ID: 20261215_0122_settlement_profit_review_permissions
 Revises: 20261214_0121_settlement_profit_store_month
@@ -27,6 +31,12 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 PAGE_KEY = "finance_settlement_profit"
+TABLE = "manual_settlement_order_adjustments"
+INDEX = "uq_manual_settlement_adjustments_one_active"
+ONE_ACTIVE_WHERE = (
+    "status = 'active' AND (kind = 'assign_item' "
+    "OR (kind = 'note' AND amount_field = 'sales_weight'))"
+)
 PERMISSIONS = (
     ("action:finance:settlement-profit:adjust", "action", "adjust", "结算利润调整", 70082),
     ("action:finance:settlement-profit:review1", "action", "review1", "结算利润初审", 70083),
@@ -37,6 +47,20 @@ PERMISSIONS = (
 
 def upgrade() -> None:
     bind = op.get_bind()
+    duplicated = bind.scalar(
+        sa.text(
+            f"SELECT count(*) FROM (SELECT line_key FROM {TABLE} WHERE {ONE_ACTIVE_WHERE} "
+            "GROUP BY line_key HAVING count(*) > 1) d"
+        )
+    )
+    if duplicated:
+        raise RuntimeError(
+            "upgrade blocked: settlement adjustments have more than one active assignment "
+            "for the same line"
+        )
+    op.create_index(
+        INDEX, TABLE, ["line_key"], unique=True, postgresql_where=sa.text(ONE_ACTIVE_WHERE)
+    )
     for key, kind, action, name, sort in PERMISSIONS:
         bind.execute(
             sa.text(
@@ -68,6 +92,7 @@ def downgrade() -> None:
         raise RuntimeError(
             "rollback blocked: settlement profit review permissions are assigned to roles"
         )
+    op.drop_index(INDEX, table_name=TABLE)
     bind.execute(
         sa.text("DELETE FROM app_permissions WHERE permission_key = ANY(:keys)"), {"keys": keys}
     )

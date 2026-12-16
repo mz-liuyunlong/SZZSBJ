@@ -14,6 +14,7 @@
    表结构不动：店铺级审核状态用 `fact_settlement_store_month_items.review_status / version`，调整用
    `manual_settlement_order_adjustments`，审核留痕用 `manual_settlement_review_actions`（target_kind = store_item / adjustment），
    批量审核幂等共用 `manual_settlement_review_requests`（0096、0101 建好）。
+   另在调整表加一条部分唯一索引（终审要求，原后续票提前）：同一笔（line_key）生效中的「指定商品 / 改按销售额分」最多一条。
 2. 哪些要人审（既定口径，照方案 v0.7 §2「审不审」列）：
    - 待审：评价加速器、WFS 费用返还、调拨费、**没有订单号落到店铺级的多渠道配送费**；
    - 不审（auto）：仓储费；其他 WFS 服务费（只展示，明细在 WFS 费用明细板块审）；
@@ -84,8 +85,9 @@
 - 乐观锁：调整 / 撤销带 `expected_version`（店铺级项目 / 调整的 version），不一致 409 STALE_VERSION。
 - 并发：调整 / 撤销 / 调整的驳回先拿这家店这个月的事务级咨询锁（和层一重算、页面手动重算同一把），拿不到 409 STORE_MONTH_RECALC_BUSY；
   审核对行 `FOR UPDATE`；同一笔只能有一条生效中的「指定商品 / 改按销售额分」（409 ADJUSTMENT_EXISTS）。
-  **唯一性靠「店铺月咨询锁 + 同一事务里查有没有生效中的」保证，没有数据库约束**（本块不改表）：所有写调整的路径（含以后 SP-3 / SP-4、
-  脚本）都必须走同一个服务函数、先拿同一把锁。数据库层的部分唯一索引记后续票 **FU-2**（审核 P2-4）。
+  唯一性：应用层「店铺月咨询锁 + 同一事务里查有没有生效中的」，数据库层部分唯一索引兜底
+  （`status = 'active' AND (kind = 'assign_item' OR (kind = 'note' AND amount_field = 'sales_weight'))`）；
+  插入撞索引也翻成 409 ADJUSTMENT_EXISTS，不冒 500。以后的写入口仍应走同一个服务函数、先拿同一把锁。
 - 调整的状态（审核 P1-1，写死）：
 
   | 状态（status + review_status） | 能做什么 | 结果 |
@@ -114,9 +116,10 @@
 迁移只登记、不分配；发布后由管理员按上表分配。运行手册里这张表标「建议值，发布前业务负责人确认」，交审时已定就替换（审核第 6 问：允许带着进入开发）。运营负责人（数据范围 owner）在 SP-3 / SP-5 再做，本块不涉及。
 
 ## 6. 迁移与回滚
-- 0122 只插 4 行 `app_permissions`（ON CONFLICT DO NOTHING，sort_order 70082～70085），不动表结构、不写业务数据。
+- 迁移插 4 行 `app_permissions`（ON CONFLICT DO NOTHING，sort_order 70082～70085），并在调整表建上面那条部分唯一索引；
+  建索引前先查重，已有重复就拒绝升级（要人工处理）。不写业务数据。
 - ci.yml 两处迁移 head 断言、`test_alembic_scaffold.py` 一起改到 0122。
-- 降级：4 个权限已分给角色就拒绝；否则只删这 4 行。
+- 降级：4 个权限已分给角色就拒绝；否则删索引和这 4 行（数据不动）。
 - 计算口径变化（审核 P2-2）：无订单号多渠道配送费单列、审核状态归一，**CALC_VERSION 升到 2026-12-15.1**。
 - 上线步骤（运行手册同步写）：发布 → 迁移 0122 → 暂停 store_month_recalc → 跑 scripts/store_month_full_recalc.py（先演练、
   合并发布负责人确认后 --commit，部署AI 按票执行）→ 恢复 → 只读核对。全量重算后：所有已算月份的 mcf 拆分一致；仓储费 / 其他 WFS 服务费行全部 auto；
@@ -153,10 +156,10 @@
 | 16 | 已审项目金额变了 → 回到待审 + 标「审核后数据有变」；auto 的不标 | PG |
 | 17 | 拿不到锁 → STORE_MONTH_RECALC_BUSY；超时 → 503、调整不留下 | PG / 单元 |
 | 18 | 权限：看的权限能读不能审 / 不能调；review1 不能终审；review2 不能初审；adjust 才能指定；匿名 401 | 路由 |
-| 19 | 迁移 0122：权限键登记、和 ORM 一致、权限已分配时拒绝降级 | PG（Domestic chain） |
+| 19 | 迁移：权限键登记、权限已分配时拒绝降级；部分唯一索引和 ORM 一致、已有重复拒绝升级、降级删索引 | PG（Domestic chain） |
 | 20 | 前端：没有权限不出按钮；指定商品弹窗只列本店本月商品；错误码中文提示；帮助有新节 | vitest |
 | 21 | SP-1 已有的 pending 仓储费 / 其他 WFS 服务费行，**金额不变**的情况下 SP-2 重算后也变 auto（「是否要审」进 hash） | PG |
-| 22 | 并发同一笔调整：两条同时提交，一条 409 BUSY 或 ADJUSTMENT_EXISTS，库里只有一条 active | PG |
+| 22 | 真实并发（两条连接、两个线程同时发起）：同一项目两人同时指定商品；同一条调整同时初审 + 撤销；指定商品和手动重算同时。只有一方成功，另一方 409，生效中的调整最多一条，事后重算 unchanged，没有 500 / 死锁；另：应用层检查漏掉时数据库索引兜底 → 409 ADJUSTMENT_EXISTS | PG |
 | 23 | 调整生效后连着重算两次：第二次 status = unchanged（调整进了计算输入，不会反复写版本） | PG |
 | 24 | CALC_VERSION 升级后重算：已算月份全部重写，mcf 拆分落地 | PG |
 

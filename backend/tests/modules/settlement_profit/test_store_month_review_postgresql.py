@@ -581,3 +581,21 @@ def test_a_recalc_timeout_is_503_and_leaves_no_adjustment(session, monkeypatch):
         )
     )
     assert active == 0
+
+
+def test_the_database_index_backs_up_adjustment_exists(session, monkeypatch):
+    """应用层的「已有生效中的调整」检查漏掉时（例如以后新加的写入口），数据库部分唯一索引兜底，
+    翻成 409 ADJUSTMENT_EXISTS，不冒 500。"""
+    seed(session)
+    assign(session, "222", "db-1")
+    monkeypatch.setattr(review, "_active_adjustment_ids", lambda *args: {})
+    with pytest.raises(StoreMonthError) as twice:
+        assign(session, "222", "db-2")
+    assert twice.value.status_code == 409 and twice.value.code == review.ERR_ADJUSTMENT_EXISTS
+    active = session.scalar(
+        select(func.count()).where(
+            SettlementOrderAdjustment.store_id == STORE,
+            SettlementOrderAdjustment.status == "active",
+        )
+    )
+    assert active == 1
