@@ -524,7 +524,8 @@ class SyncRunExecutionService:
                 return
 
             if is_pmc_wfs and pmc_wfs_handler is not None:
-                # 整窗拉完、条数与去重后单数都对上才一次事务写入；写入前在同一事务里锁租约行（#452 P2-2）
+                # 整窗拉完、条数与去重后单数都对上才一次事务写入；
+                # 写入前在同一事务里锁租约行（#452 P2-2）
                 pmc_wfs_handler(
                     self.session,
                     heartbeat=lambda: self._heartbeat_lock(run.id),
