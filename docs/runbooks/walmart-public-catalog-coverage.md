@@ -1,9 +1,10 @@
 # Walmart US shared-only interface catalog: main-side contracts and coverage (#453)
 
-Scope: main-side API contracts and offline tests only; no business task,
-migration, policy publication, production request, credentials, or network
-configuration. Transport, file staging, signing, quota execution and recovery
-remain owned by the parallel public-execution-layer developer.
+Scope: this document inventories the 298-row catalog and acceptance boundaries
+for PR #453. The PR implements the shared transport, file staging, signing,
+main-side quota execution and recovery. This catalog does not create business
+tasks, migrations, policy publication, production requests, credentials, or
+network configuration, and it does not claim live store permission.
 
 ## Sources and acceptance boundary
 
@@ -64,6 +65,18 @@ operation key. Neither the CSV nor the limits table grants access.
 The registry has 77 packaged and 41 main-side keys. Store approvals and live
 provider verification are separate. Each new non-GET remains a write. No
 legacy/static factory or read-semantic exception is extended here.
+
+### Main-side rate enforcement
+
+The main project now holds 61 verified packaged-operation rate profiles. Each
+profile applies only when the operation key, HTTP method and path template match
+exactly; per-store buckets are shared through Redis. The signed SCF path passes
+only the allowlisted token-count, replenishment and retry headers back through
+the bridge, where they are filtered again before quota observation. Report ZIP
+scanning also enforces recursive byte, depth, entry-count and central-directory
+bounds before materializing ZIP entries. These are local default ceilings;
+seller/app-specific limits and unresolved catalog variants still need live
+verification. Unverified limits are not guessed.
 
 ### Binary downloads and schedules
 
