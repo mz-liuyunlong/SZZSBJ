@@ -1,8 +1,7 @@
-"""Pure policy for global WooCommerce auto-publishing.
+"""Pure policy for eight-site WooCommerce publishing.
 
-No database, network or worker side effects. Only missing global Item IDs
-may become candidates; the orchestrator must recheck the remote catalogs
-and persist a durable submission claim before any POST.
+Only missing (site, Item ID) pairs can be created. Existing products and
+uncertain submissions remain protected in their original site.
 """
 
 from __future__ import annotations
@@ -10,7 +9,7 @@ from __future__ import annotations
 import html
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 from urllib.parse import urlsplit
@@ -25,10 +24,11 @@ SITE_BRANDS = {
     "nytyu.com": "NYTYU",
     "stlrmhawer.com": "stlrmhawer",
 }
-MARKER = "szzsbj_all8_global_unique_item_id_v1"
+MARKER = "szzsbj_all8_site_unique_item_id_v2"
 LEGACY_MARKERS = frozenset(
     {
         MARKER,
+        "szzsbj_all8_global_unique_item_id_v1",
         "szzsbj_all8_sales_item_id_v4",
         "szzsbj_all8_sales_item_id_v2",
         "szzsbj_all8_public_catalog_item_id_v1",
@@ -136,17 +136,55 @@ class Decision:
     product_id: int | None = None
 
 
+def _candidate(item_id: str, rows: list[Listing], policy: PublishPolicy) -> Decision:
+    if not policy.enabled:
+        return Decision(item_id, "DISABLED")
+    prices = {
+        price
+        for row in rows
+        if row.currency == "USD" and (price := valid_price(row.price)) is not None
+    }
+    if len(prices) != 1:
+        return Decision(item_id, "PRICE_CONFLICT" if prices else "PRICE_MISSING")
+    source_price = next(iter(prices))
+    eligible = [
+        row
+        for row in rows
+        if row.currency == "USD"
+        and valid_price(row.price) == source_price
+        and row.title.strip()
+        and any(valid_image(image) for image in row.images)
+    ]
+    if not eligible:
+        return Decision(item_id, "TITLE_OR_IMAGE_MISSING")
+    row = min(
+        eligible,
+        key=lambda x: (
+            -sum(valid_image(v) for v in x.images),
+            -len(x.features),
+            x.account_ref,
+            x.store_id,
+            x.title,
+        ),
+    )
+    try:
+        price = policy.retail(source_price)
+    except ValueError:
+        return Decision(item_id, "RETAIL_PRICE_INVALID")
+    return Decision(item_id, "READY", listing=row, retail=price)
+
+
 def make_plan(
     listings: list[Listing],
     remote: dict[str, list[RemoteProduct]],
     policy: PublishPolicy,
-    pending_ids: frozenset[str] = frozenset(),
+    pending_pairs: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[Decision]:
-    """Require a complete eight-site inventory; partial inventories cannot prove absence.
+    """Plan every unique Item ID against each of the eight complete catalogs.
 
-    The caller is responsible for validating remote pagination completeness and
-    holding a global publisher lock. Never interpret a title or MSKU match
-    as definitive identity; those matches block automatic creation instead.
+    Existing or ambiguous evidence on one site cannot block another site.
+    Legacy titles and MSKUs remain review evidence, not a verified identity.
+    The caller holds the global publisher lock and rechecks the target site.
     """
     if set(remote) != set(SITE_BRANDS):
         raise ValueError("WOO_GLOBAL_SCAN_INCOMPLETE")
@@ -166,12 +204,15 @@ def make_plan(
     if not grouped:
         raise ValueError("WOO_SOURCE_EMPTY")
 
-    exact: dict[str, list[tuple[str, RemoteProduct]]] = defaultdict(list)
-    ambiguous: set[str] = set()
-    load = {host: len(products) for host, products in remote.items()}
-    for host, products in remote.items():
+    candidates = {
+        item_id: _candidate(item_id, rows, policy) for item_id, rows in sorted(grouped.items())
+    }
+    result: list[Decision] = []
+    for host in sorted(SITE_BRANDS):
+        exact: dict[str, list[RemoteProduct]] = defaultdict(list)
+        ambiguous: set[str] = set()
         seen: set[int] = set()
-        for product in products:
+        for product in remote[host]:
             if product.product_id <= 0 or product.product_id in seen:
                 raise ValueError("WOO_REMOTE_ID_INVALID")
             seen.add(product.product_id)
@@ -182,72 +223,30 @@ def make_plan(
             if len(ids) > 1:
                 ambiguous.update(ids)
             elif ids:
-                exact[next(iter(ids))].append((host, product))
+                exact[next(iter(ids))].append(product)
             else:
                 ambiguous.update(aliases.get(normalize(sku), ()))
                 ambiguous.update(titles.get(normalize(product.title), ()))
 
-    result: list[Decision] = []
-    for item_id, rows in sorted(grouped.items()):
-        # An unknown or unacknowledged durable submission cannot be reallocated.
-        if item_id in pending_ids:
-            result.append(Decision(item_id, "RECONCILE_PENDING"))
-            continue
-        if item_id in ambiguous:
-            result.append(Decision(item_id, "IDENTITY_REVIEW"))
-            continue
-        if locations := exact.get(item_id):
-            host, product = sorted(locations, key=lambda x: (x[0], x[1].product_id))[0]
-            state = (
-                "EXISTING_MULTIPLE"
-                if len(locations) > 1
-                else "EXISTING"
-                if product.status == "publish"
-                else "EXISTING_UNPUBLISHED"
-            )
-            result.append(Decision(item_id, state, host, product_id=product.product_id))
-            continue
-        if not policy.enabled:
-            result.append(Decision(item_id, "DISABLED"))
-            continue
-        prices = {
-            price
-            for row in rows
-            if row.currency == "USD" and (price := valid_price(row.price)) is not None
-        }
-        if len(prices) != 1:
-            result.append(Decision(item_id, "PRICE_CONFLICT" if prices else "PRICE_MISSING"))
-            continue
-        source_price = next(iter(prices))
-        eligible = [
-            row
-            for row in rows
-            if row.currency == "USD"
-            and valid_price(row.price) == source_price
-            and row.title.strip()
-            and any(valid_image(image) for image in row.images)
-        ]
-        if not eligible:
-            result.append(Decision(item_id, "TITLE_OR_IMAGE_MISSING"))
-            continue
-        row = min(
-            eligible,
-            key=lambda x: (
-                -sum(valid_image(v) for v in x.images),
-                -len(x.features),
-                x.account_ref,
-                x.store_id,
-                x.title,
-            ),
-        )
-        try:
-            price = policy.retail(source_price)
-        except ValueError:
-            result.append(Decision(item_id, "RETAIL_PRICE_INVALID"))
-            continue
-        host = min(load, key=lambda h: (load[h], h))
-        load[host] += 1
-        result.append(Decision(item_id, "READY", host, row, price))
+        for item_id, candidate in candidates.items():
+            if item_id in ambiguous:
+                result.append(Decision(item_id, "IDENTITY_REVIEW", host))
+                continue
+            if locations := exact.get(item_id):
+                product = min(locations, key=lambda p: p.product_id)
+                state = (
+                    "EXISTING_MULTIPLE"
+                    if len(locations) > 1
+                    else "EXISTING"
+                    if product.status == "publish"
+                    else "EXISTING_UNPUBLISHED"
+                )
+                result.append(Decision(item_id, state, host, product_id=product.product_id))
+                continue
+            if (host, item_id) in pending_pairs:
+                result.append(Decision(item_id, "RECONCILE_PENDING", host))
+                continue
+            result.append(replace(candidate, site=host))
     return result
 
 

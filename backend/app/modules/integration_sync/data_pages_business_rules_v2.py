@@ -970,24 +970,9 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 for key, sales_qty in rolling_sales_map.items()
             }
 
-        actual_wfs_rows = (
-            self.session.execute(
-                text(
-                    "select store_id,item_id,trim(msku) msku,sum(actual_fee_amount) actual_fee "
-                    "from fact_walmart_wfs_fee_actual where source_account_ref=:account "
-                    "and business_date_la=:day group by store_id,item_id,trim(msku)"
-                ),
-                {"account": self.source_account_ref, "day": self.business_date},
-            )
-            .mappings()
-            .all()
-        )
-        actual_wfs_map = {
-            (str(row["store_id"]), str(row["item_id"]), str(row["msku"])): _decimal(
-                row["actual_fee"]
-            )
-            for row in actual_wfs_rows
-        }
+        # Emergency operating-profit guard: settlement-date fees are not sale-date costs.
+        # Keep source facts intact; use standard fees until order-level release is verified.
+        actual_wfs_map: dict[tuple[str, str, str], Decimal | None] = {}
 
         sample_state_rows = (
             self.session.execute(
@@ -1243,7 +1228,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "refund_amount=:refund_amount,refund_currency_code='USD',"
                     "wfs_fee_unit_amount=:wfs_unit,wfs_fee_total_amount=:wfs_total,"
                     "wfs_low_price_surcharge_amount=:wfs_low_price_surcharge,wfs_fee_currency_code='USD',"
-                    "wfs_fee_expected_unit_amount=:wfs_unit,wfs_fee_expected_total_amount=:wfs_expected_total,"
+                    "wfs_fee_expected_unit_amount=:wfs_expected_unit,wfs_fee_expected_total_amount=:wfs_expected_total,"
                     "wfs_fee_actual_total_amount=:wfs_actual_total,wfs_fee_variance_amount=:wfs_variance,"
                     "wfs_fee_variance_rate=:wfs_variance_rate,wfs_fee_source=:wfs_source,"
                     "purchase_cost_unit_cny=:purchase_unit,purchase_cost_total_usd=:purchase_total,"
@@ -1270,6 +1255,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "wfs_unit": wfs_unit,
                     "wfs_total": wfs_total,
                     "wfs_low_price_surcharge": low_price_surcharge,
+                    "wfs_expected_unit": cost.wfs_fee_unit_usd if cost is not None else None,
                     "wfs_expected_total": wfs_expected_total,
                     "wfs_actual_total": wfs_actual_total,
                     "wfs_variance": wfs_variance,

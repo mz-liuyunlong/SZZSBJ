@@ -1,4 +1,4 @@
-"""Create-only WooCommerce transport for the global publisher.
+"""Create-only WooCommerce transport for the eight-site publisher.
 
 All requests remain HTTPS pinned to validated public IPs. Only reads retry;
 an uncertain POST must be reconciled, never automatically repeated.
@@ -11,6 +11,8 @@ import http.client
 import json
 from time import sleep
 from urllib.parse import urlencode
+
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.modules.woocommerce_config.client import (
     ProbeFailure,
@@ -49,6 +51,10 @@ REJECTION_CODES = {
     "woocommerce_product_image_upload_error": "WOO_CREATE_IMAGE_UPLOAD_ERROR",
     "woocommerce_product_invalid_image_id": "WOO_CREATE_INVALID_IMAGE_ID",
 }
+
+
+class PublishLeaseError(WooCommerceConfigError):
+    """A local lease failure, not a remote product rejection."""
 
 
 class CreateRejected(WooCommerceConfigError):
@@ -276,6 +282,8 @@ class PublishGateway:
             return existing
         try:
             self.post_once(path, {"name": name, **({"parent": 0} if kind == "categories" else {})})
+        except (PublishLeaseError, SoftTimeLimitExceeded):
+            raise
         except Exception:
             # Term creation may have succeeded despite a transport failure.
             # Never repeat the POST in this attempt; require readback.
