@@ -8,6 +8,15 @@
 > accepted SCF migration; final strict cutover rejects them without fallback.
 
 
+## Shared execution acceptance update (2026-12-16, #453)
+
+See [coverage and security checks](../../../../docs/runbooks/walmart-public-catalog-coverage.md)
+and the [298-row register](public_catalog_coverage.csv). Inbound Webhook events
+are tracked without a receiver. The register never grants a store permission.
+Protected non-GETs still need exact independent review. Shared staged uploads
+are checked against the trusted owner contract. Shared file follow-ups reject
+conflicting report identifiers and credential-bearing URLs before download.
+
 ## Current protected-contract integration standard (PR #404, candidate)
 
 This section supersedes conflicting historical instructions below. It is a development

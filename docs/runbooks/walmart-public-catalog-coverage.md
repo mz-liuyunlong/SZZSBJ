@@ -165,3 +165,24 @@ Full CI and independent authorization review remain separate acceptance gates.
   and an independent security review. Live store acceptance and prior
   business migrations remain separate. Detailed internal review materials
   are retained in the private handover, not in this public summary.
+
+## Security review of the shared execution path, 2026-12-16
+
+This is the implementation author's source and offline test review. Independent
+review and the live deployment checks below remain open. It covers the changes
+from the architecture correction through the latest catalog and handover tests.
+
+| Boundary | Evidence checked | Remaining obligation |
+| --- | --- | --- |
+| Contract and store | V3 signed contract, actor, fixed store/function, replay, independent scope and policy revision checks in contract_signing, cloud_safety and owner_approval | Verify separate publisher and runtime identities and ACLs in the target environment |
+| Non-GET | scf_bridge requires the exact signed event approval, including protected report creation. The owner resolves staged bytes against a trusted registry before the Redis grant | No unattended approval service is assumed. Verify the actual independent channel before enabling scheduled calls |
+| Large files | test_public_file_stage exercises signed 25 and 50 MiB uploads and downloads, real owner validation on uploads, denied replay, wrong store, missing chunks, altered bytes and unavailable staging | In-memory Redis and mock HTTP in these round trips. Validate staging isolation, memory, TTL and transfer timing in the target environment |
+| Provider download | https_transport checks fixed HTTPS origin and path, disallows redirects and omits access headers on follow-up. Added rejection of contradictory requestId metadata and raw or decoded credential values in the follow-up URL | Where a provider omits requestId, matching still depends on downstream evidence. Confirm per-operation content and identity before import |
+| Quota and recovery | test_gateway covers budget denial and pending receipts. Unknown writes stay blocked until verified. Redis controls and PostgreSQL concurrency have dedicated CI jobs | The 77 packaged keys do not consume wire rules. Acknowledgement alone cannot close asynchronous business work |
+| Release | test_strict_cutover keeps known legacy lanes closed under strict mode and the readiness check negative | No production acceptance or legacy retirement in this PR |
+
+The 298 rows establish traceability only. Do not use the row count to approve
+an operation or to assert live availability. Re-run the CI jobs on the final
+commit and retain independent review before merge. Roll back changes by
+reverting the specific PR commit on a branch and retesting. Never reset a
+published policy revision or enable a legacy fallback during rollback.
