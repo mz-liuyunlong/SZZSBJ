@@ -40,23 +40,25 @@ class SemMetricsRead(BaseModel):
     roas: Decimal | None
 
 
-class SemCampaignItemRead(BaseModel):
-    item_id: str
-    sku: str | None
-    local_sku: str | None
-    product_name: str | None
-    owner: str | None
-    metrics: SemMetricsRead
-
-
 class SemCampaignRowRead(BaseModel):
+    """一行 = 时间 × 店铺 × 广告活动 × 一个商品 ID（Rocky 2026-12-14）。商品信息来自 Listing 管理。
+
+    matched = false：Listing 里对不上这个商品，msku 用报表自带的 SKU，品名、负责人为空
+    （页面写「未匹配」）。
+    """
+
     period: date
     store_id: str
     store_name: str | None
     campaign_id: str
     campaign_name: str | None
+    item_id: str
+    matched: bool
+    msku: str | None
+    local_sku: str | None
+    product_name: str | None
+    owner: str | None
     metrics: SemMetricsRead
-    items: list[SemCampaignItemRead]
 
 
 class SemCampaignListData(BaseModel):
