@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.core.api import ApiError
+from app.integrations.walmart.gateway import Actor
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 from app.modules.walmart_scf.unified import ScfGateway, approved_read
 
@@ -35,6 +36,7 @@ def collect_offset_pages(
     max_pages: int = 5,
     max_items: int = 250,
     gateway: ScfGateway | None = None,
+    actor: Actor | None = None,
 ) -> tuple[dict[str, Any], ...]:
     if (
         not items_path
@@ -62,6 +64,7 @@ def collect_offset_pages(
             operation=operation,
             params=query,
             gateway=gateway,
+            actor=actor,
         )
         page = _path(result.data, items_path)
         if (
@@ -94,6 +97,7 @@ def collect_cursor_pages(
     max_pages: int = 5,
     max_items: int = 250,
     gateway: ScfGateway | None = None,
+    actor: Actor | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Bounded cursor pagination; no repeated cursor or partial results."""
     if (
@@ -127,6 +131,7 @@ def collect_cursor_pages(
             operation=operation,
             params=query,
             gateway=gateway,
+            actor=actor,
         )
         page = _path(result.data, items_path)
         next_cursor = _path(result.data, cursor_path)

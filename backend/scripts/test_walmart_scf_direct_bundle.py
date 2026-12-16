@@ -34,7 +34,17 @@ from app.integrations.walmart.wfs_catalog import wfs_registry
 
 STORE = "HK2613"
 FUNCTION = "szzsbj-walmart-hk2613-executor"
+# A new executor must reject legacy events before any credentials are accessed.
+os.environ.pop("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", None)
+os.environ.pop("SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE", None)
+os.environ["SZZSBJ_WALMART_LIVE_MODE"] = "owner-approved-read-only"
+os.environ["SZZSBJ_WALMART_BOUND_STORE"] = STORE
+assert scf_runtime._contract_policy_source() == "shared"
+assert main_handler({"version": 1}, None)["status"] == "WALMART_CLOUD_POLICY_REQUIRED"
+
+# The remaining smoke cases exercise the explicitly retained compatibility runtime.
 os.environ.update({
+    "SZZSBJ_WALMART_CLOUD_SECURITY_MODE": "legacy",
     "SZZSBJ_WALMART_BOUND_STORE": STORE,
     "SZZSBJ_WALMART_FUNCTION_NAME": FUNCTION,
     "SZZSBJ_WALMART_LIVE_MODE": "owner-approved-read-only",

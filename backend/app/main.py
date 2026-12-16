@@ -54,6 +54,7 @@ from app.modules.pmc_wfs.store_defaults_router import router as pmc_wfs_store_se
 from app.modules.product_management.router import router as product_management_router
 from app.modules.product_report_exports.export_router import router as product_report_exports_router
 from app.modules.products.router import router as products_router
+from app.modules.review_accelerator.router import router as review_accelerator_router
 from app.modules.sem_ads.router import router as sem_ads_router
 from app.modules.settlement_profit.order_review.router import router as order_review_router
 from app.modules.settlement_profit.store_month.router import router as settlement_profit_router
@@ -124,6 +125,7 @@ def create_app() -> FastAPI:
     application.include_router(payout_recon_router)
     application.include_router(wfs_fees_router)
     application.include_router(sem_ads_router)
+    application.include_router(review_accelerator_router)
     application.include_router(operation_plans_router)
     application.include_router(pmc_purchase_router)
     application.include_router(pmc_domestic_router)

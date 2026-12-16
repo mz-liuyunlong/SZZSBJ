@@ -240,22 +240,30 @@ def test_catalog_parity_across_server_and_cloud_modes(monkeypatch):
     )
     from app.integrations.walmart.contract_signing import risk_for
     from app.integrations.walmart.contracts import contract_dict
+    from app.integrations.walmart.public_catalog import reviewed_public_operations
     from app.integrations.walmart.unified_api import reviewed_registry
 
     monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
     registry = reviewed_registry()
-    reads = frozenset(key for key in registry.keys() if not registry.get(key).is_write)
+    extensions = {op.key for op in reviewed_public_operations()}
+    packaged = set(registry.keys()) - extensions
+    reads = frozenset(key for key in packaged if not registry.get(key).is_write)
     cloud = scf_runtime._load_registry(reads, ALL_WRITE_KEYS, protected_only=True)
     legacy = scf_runtime._load_registry(reads, LEGACY_WRITE_KEYS)
     closed = load_unified_registry()
     nonget = builtin_non_get_registry()
-    assert set(cloud.keys()) == set(registry.keys()) == set(closed.keys())
+    assert set(cloud.keys()) == packaged == set(closed.keys())
     assert set(legacy.keys()) == reads | LEGACY_WRITE_KEYS
-    assert set(nonget.keys()) == {
-        key for key in registry.keys() if registry.get(key).method != "GET"
-    }
+    assert set(nonget.keys()) == {key for key in packaged if registry.get(key).method != "GET"}
+    assert extensions.isdisjoint(cloud.keys())
+    assert extensions.isdisjoint(legacy.keys())
+    assert extensions.isdisjoint(nonget.keys())
+    for key in extensions:
+        assert registry.get(key).wire is not None
+        with pytest.raises(ValueError, match="WALMART_APPROVED_OPERATION_UNKNOWN"):
+            scf_runtime._load_registry(frozenset({key}))
     assert all(not closed.get(key).enabled for key in closed.keys())
-    for key in registry.keys():
+    for key in sorted(packaged):
         op = registry.get(key)
         assert op.permission and op.family and op.risk == risk_for(op.method, key)
         assert cloud.get(key).enabled

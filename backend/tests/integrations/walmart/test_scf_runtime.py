@@ -32,6 +32,10 @@ def test_missing_proxy_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", "CN2502")
     monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "wfs_inventory")
     monkeypatch.setenv("SZZSBJ_WALMART_PRIVATE_PROXIES", json.dumps({}))
+    monkeypatch.delenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE", raising=False)
+    assert main_handler({}, None)["status"] == "WALMART_CLOUD_POLICY_CONFIG_INVALID"
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     assert main_handler({}, None)["status"] == "WALMART_RUNTIME_UNAVAILABLE"
 
 

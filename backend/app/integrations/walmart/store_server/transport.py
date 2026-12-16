@@ -80,6 +80,7 @@ READINESS_REASONS = {
     "WFS_STORE_SERVER_SSH_FAILED": "主服务器连不上店铺子服务器",
     "WFS_STORE_EXECUTOR_MISMATCH": "子服务器上的执行脚本不存在或版本不对",
     "WFS_STORE_TOKEN_UNAVAILABLE": "取不到店铺的短期 Token",
+    "WFS_STORE_SERVER_V3_REQUIRED": "子服务器 V3 安全执行层尚未验收",
 }
 
 
@@ -227,6 +228,16 @@ class StoreServerTransport:
     def stores(self) -> frozenset[str]:
         return frozenset(self._hosts)
 
+    def _require_accepted_route(self) -> None:
+        # This existing unsigned worker is a rollback/installation lane,
+        # not a V3 executor. Do not fetch tokens or SSH in strict mode.
+        from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
+
+        try:
+            require_legacy_execution(os.environ)
+        except GatewayError:
+            raise StoreServerUnavailable("WFS_STORE_SERVER_V3_REQUIRED") from None
+
     def _alias(self, store_code: str) -> str:
         alias = self._hosts.get(store_code)
         if alias is None:
@@ -254,6 +265,7 @@ class StoreServerTransport:
         """不调 Walmart 的就绪检查（#424 终审）：店铺有子服务器、SSH 连得上、执行脚本一致、
         Token 取得到。任何一项不行就抛 ``StoreServerUnavailable``（带稳定错误码），
         调用方据此在占箱子之前、或在发出请求之前停下。Token 取到即丢弃，不保存、不外传。"""
+        self._require_accepted_route()
         alias = self._alias(store_code)
         self._check_executor(alias)
         token = self._access_token(store_code)
@@ -268,6 +280,7 @@ class StoreServerTransport:
         actor: Mapping[str, str] | None = None,
     ) -> WalmartResult:
         del approval_ref, actor  # authorised and recorded by WalmartGateway
+        self._require_accepted_route()
         alias = self._alias(store_code)
         if request.key not in self._operations:
             raise StoreServerUnavailable("WFS_STORE_SERVER_OPERATION_DENIED")

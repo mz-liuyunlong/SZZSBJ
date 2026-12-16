@@ -85,6 +85,22 @@ def reviewed_registry() -> ContractRegistry:
                 family=family,
                 permission=_WRITE_PERMISSIONS.get(key, default_permission),
             )
+    # Independently reviewed main-side extensions do not enter the SCF bundle.
+    from app.integrations.walmart.public_catalog import reviewed_public_operations
+
+    for operation in reviewed_public_operations():
+        if operation.key in operations:
+            raise WalmartIntegrationError("WALMART_OPERATION_COLLISION")
+        if (
+            operation.wire is None
+            or not operation.enabled
+            or not operation.family
+            or not operation.permission
+            or not operation.source
+            or operation.source == "unverified"
+        ):
+            raise WalmartIntegrationError("WALMART_CONTRACT_NOT_REVIEWED")
+        operations[operation.key] = operation
     return ContractRegistry(tuple(operations.values()))
 
 

@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,7 +24,16 @@ _ENDPOINTS = {
     "scf": ("scf.tencentcloudapi.com", "Invoke", "2018-04-16"),
 }
 MAX_BYTES = 1024 * 1024
+MAX_PUBLIC_SCF_REQUEST_BYTES = 6_000_000
 MAX_SCF_RESPONSE_BYTES = 12 * 1024 * 1024
+DEFAULT_TC_TIMEOUT_SECONDS = 12.0
+# Deployment contract: initialization <= 60s and execution <= 180s.
+# Leave 30s for response/network overhead within synchronous Invoke's 300s ceiling.
+PROTECTED_SCF_READ_TIMEOUT_SECONDS = 270.0
+# The token broker has its own short bounded execution contract. Do not give
+# SSM or arbitrary SCF functions the marketplace executor's long read timeout.
+TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS = 120.0
+_STORE_FUNCTION = re.compile(r"szzsbj-walmart-((?:hk|cn)[0-9]{4})-(executor|token-broker)")
 
 
 class TencentApiRejected(RuntimeError):
@@ -98,6 +108,80 @@ def tc3_headers(
     }
 
 
+def _store_function(payload: dict[str, Any]) -> re.Match[str] | None:
+    name = payload.get("FunctionName")
+    return _STORE_FUNCTION.fullmatch(name) if isinstance(name, str) else None
+
+
+def _public_wire_invocation(payload: dict[str, Any]) -> bool:
+    """Higher transport cap only for the store-bound signed shared executor."""
+    target = _store_function(payload)
+    if (
+        target is None
+        or target.group(2) != "executor"
+        or payload.get("Qualifier") != "protected-shared"
+        or payload.get("Namespace", "default") != "default"
+        or payload.get("InvocationType") != "RequestResponse"
+    ):
+        return False
+    try:
+        event = json.loads(payload["ClientContext"])
+        return (
+            isinstance(event, dict)
+            and event.get("version") == 3
+            and event.get("operation") == "marketplace_call"
+            and event.get("store_code") == target.group(1).upper()
+            and event.get("function_name") == payload["FunctionName"]
+            and isinstance(event.get("auth"), dict)
+            and isinstance(event.get("contract"), dict)
+            and isinstance(event["contract"].get("wire"), dict)
+        )
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
+def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
+    """Defense in depth; the actual cloud authority must be independent.
+
+    This is the Walmart-specific TC3 client, not a general SCF invoker.
+    Strict mode admits only reviewed per-store targets in the default namespace.
+    """
+    mode = os.environ.get(
+        "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist"
+    ).strip()
+    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
+        raise TencentApiRejected("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
+    if mode != "protected-shared":
+        return
+    target = _store_function(payload)
+    if target is None or payload.get("Namespace", "default") != "default":
+        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    store, kind = target.groups()
+    if kind != "executor":
+        # Legacy token issuance is not an admitted V3 marketplace operation.
+        # Retain it only for unmigrated existing callers during transition.
+        # The final shared SCF executor never uses a token-broker/SSH route.
+        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    try:
+        event = json.loads(payload["ClientContext"])
+        if not isinstance(event, dict):
+            raise ValueError
+        if payload.get("Qualifier") == "protected-shared" and (
+            event.get("operation") == "health"
+            or (
+                event.get("operation") == "marketplace_call"
+                and type(event.get("version")) is int
+                and event.get("version") == 3
+                and event.get("store_code") == store.upper()
+                and event.get("function_name") == payload.get("FunctionName")
+            )
+        ):
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+
+
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
 
@@ -107,7 +191,14 @@ class TencentApiClient:
         *,
         transport: httpx.BaseTransport | None = None,
         scf_response_limit: int = MAX_BYTES,
+        scf_read_timeout: float = DEFAULT_TC_TIMEOUT_SECONDS,
     ) -> None:
+        if scf_read_timeout not in (
+            DEFAULT_TC_TIMEOUT_SECONDS,
+            PROTECTED_SCF_READ_TIMEOUT_SECONDS,
+        ):
+            raise TencentApiRejected("TC_TIMEOUT_INVALID")
+        self._scf_read_timeout = scf_read_timeout
         if not MAX_BYTES <= scf_response_limit <= MAX_SCF_RESPONSE_BYTES:
             raise TencentApiRejected("TC_RESPONSE_LIMIT_INVALID")
         self._identity = identity
@@ -117,16 +208,34 @@ class TencentApiClient:
     def request(self, service: str, payload: dict[str, Any]) -> dict[str, Any]:
         if service not in _ENDPOINTS:
             raise TencentApiRejected("TC_SERVICE_NOT_ALLOWED")
+        if service == "scf":
+            _require_protected_marketplace_invocation(payload)
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-        if len(body) > MAX_BYTES:
+        limit = (
+            MAX_PUBLIC_SCF_REQUEST_BYTES
+            if service == "scf" and _public_wire_invocation(payload)
+            else MAX_BYTES
+        )
+        if len(body) > limit:
             raise TencentApiRejected("TC_REQUEST_TOO_LARGE")
         host = _ENDPOINTS[service][0]
         headers = tc3_headers(
             service, body, self._identity, region="ap-guangzhou", timestamp=int(time.time())
         )
         try:
+            read_timeout = (
+                self._scf_read_timeout if service == "scf" else DEFAULT_TC_TIMEOUT_SECONDS
+            )
+            target = _store_function(payload) if service == "scf" else None
+            if target is not None and target.group(2) == "token-broker":
+                read_timeout = TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS
+            timeout = (
+                httpx.Timeout(read_timeout, connect=5.0, write=12.0, pool=5.0)
+                if read_timeout != DEFAULT_TC_TIMEOUT_SECONDS
+                else DEFAULT_TC_TIMEOUT_SECONDS
+            )
             with httpx.Client(
-                timeout=12.0, transport=self._transport, trust_env=False, follow_redirects=False
+                timeout=timeout, transport=self._transport, trust_env=False, follow_redirects=False
             ) as client:
                 limit = self._scf_response_limit if service == "scf" else MAX_BYTES
                 with client.stream(

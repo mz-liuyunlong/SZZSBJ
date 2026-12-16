@@ -358,9 +358,10 @@ def test_step_of_and_time_limits():
     assert step_of(_JobStub("submitted", walmart_status="RECEIVED")) == STEP_POLL
     assert step_of(_JobStub("submitted", walmart_status="READY")) == STEP_DOWNLOAD
     assert step_of(_JobStub("imported")) is None
-    assert time_limits(STEP_SUBMIT) == (60, 90)
-    assert time_limits(STEP_POLL) == (60, 90)
-    assert time_limits(STEP_DOWNLOAD) == (120, 150)
+    assert time_limits(STEP_SUBMIT) == (540, 570)
+    assert time_limits(STEP_POLL) == (300, 330)
+    assert time_limits(STEP_DOWNLOAD) == (420, 450)
+    assert time_limits(STEP_REVIEW) == (600, 630)
 
 
 def test_three_known_parser_warnings_are_not_alerts():
@@ -466,9 +467,10 @@ def test_dispatch_step_passes_time_limits(monkeypatch):
 
     sent: dict[str, Any] = {}
     monkeypatch.setattr(tasks.report_step_task, "apply_async", lambda **kw: sent.update(kw))
-    item = Dispatch(uuid4(), STEP_DOWNLOAD, uuid4(), 120, 150)
+    soft, hard = time_limits(STEP_DOWNLOAD)
+    item = Dispatch(uuid4(), STEP_DOWNLOAD, uuid4(), soft, hard)
     tasks.dispatch_step(item)
-    assert sent["soft_time_limit"] == 120 and sent["time_limit"] == 150
+    assert sent["soft_time_limit"] == 420 and sent["time_limit"] == 450
     assert sent["args"] == [str(item.job_id), str(item.token)]
     assert sent["queue"] == "integration"
 

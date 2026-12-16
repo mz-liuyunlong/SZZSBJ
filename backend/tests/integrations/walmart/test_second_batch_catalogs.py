@@ -181,3 +181,39 @@ def test_unified_registry_enables_only_what_is_approved() -> None:
     assert unified.get("sem_campaign_stop").enabled and unified.get("sem_campaign_stop").is_write
     with pytest.raises(Exception, match="WALMART_WRITE_NOT_AUTHORIZED"):
         load_unified_registry(frozenset({"sem_campaign_stop"}))
+
+
+def test_sem_production_request_shapes_are_reviewed_without_opening_arbitrary_fields():
+    from datetime import date
+
+    from app.integrations.walmart.unified_api import reviewed_registry
+    from app.modules.sem_ads.parsing import REPORT_QUERY, billing_body, report_body
+
+    registry = reviewed_registry()
+    billing = billing_body(3)
+    prepared = registry.prepare("sem_billing_history", body=billing)
+    assert prepared.body == billing
+    assert prepared.method == "POST" and not prepared.is_write
+    report = report_body(date(2026, 12, 1), date(2026, 12, 14))
+    prepared = registry.prepare("report_request_create", params=REPORT_QUERY, body=report)
+    assert prepared.body == report
+    assert prepared.method == "POST" and not prepared.is_write
+
+    for bad_page in (
+        {"offset": -1, "limit": 200},
+        {"offset": 0, "limit": 201},
+        {"offset": 0, "limit": 200, "unexpected": True},
+        {"offset": 0},
+    ):
+        with pytest.raises(ContractError):
+            registry.prepare("sem_billing_history", body={"page": bad_page})
+
+    for invalid in (
+        {"rowFilters": []},
+        {"rowFilters": [{"type": "rangeFilter", "columnName": "Date", "from": "bad"}]},
+        {"rowFilters": [{**report["rowFilters"][0], "columnName": "Sku"}]},
+        {"rowFilters": [{**report["rowFilters"][0], "from": "not-a-date"}]},
+        {"rowFilters": [{**report["rowFilters"][0], "unexpected": True}]},
+    ):
+        with pytest.raises(ContractError):
+            registry.prepare("report_request_create", params=REPORT_QUERY, body=invalid)
