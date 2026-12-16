@@ -16,6 +16,8 @@ are tracked without a receiver. The register never grants a store permission.
 Protected non-GETs still need exact independent review. Shared staged uploads
 are checked against the trusted owner contract. Shared file follow-ups reject
 conflicting report identifiers and credential-bearing URLs before download.
+The item-status count and taxonomy contracts share the centrally managed
+`items_taxonomy` quota group (200 requests/minute).
 
 ## Current protected-contract integration standard (PR #404, candidate)
 

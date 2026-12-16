@@ -6,6 +6,7 @@ from app.integrations.walmart.cloud_contracts import READ_FAMILIES, WRITE_FAMILI
 from app.integrations.walmart.contracts import ContractError, ContractRegistry
 from app.integrations.walmart.public_catalog import reviewed_public_operations
 from app.integrations.walmart.public_wire import selected_rules
+from app.integrations.walmart.unified_api import reviewed_registry
 
 
 @pytest.fixture
@@ -52,6 +53,19 @@ def test_reviewed_operation_prepares_and_binds_quota(registry, operation):
         == operation.wire["rate_rules"][0]["group"]
     )
     assert request.contract["wire"] == operation.wire
+
+
+def test_item_status_count_and_taxonomy_share_provider_quota() -> None:
+    unified = reviewed_registry()
+    taxonomy = unified.prepare("items_taxonomy")
+    count = unified.prepare("items_count_by_status", params={"status": "ALL"})
+    taxonomy_rule = selected_rules(taxonomy.wire, taxonomy.query)[0]
+    count_rule = selected_rules(count.wire, count.query)[0]
+    assert taxonomy_rule == count_rule == {
+        "group": "items_taxonomy",
+        "limit": 200,
+        "window_ms": 60_000,
+    }
 
 
 def test_parameter_shapes_and_unsafe_input(registry):
