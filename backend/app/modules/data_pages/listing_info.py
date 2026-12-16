@@ -2,9 +2,11 @@
 
 口径同 Listing 管理页面（Rocky 2026-12-14，SEM 广告活动、评价加速器共用）：
 - Listing 管理当前表同账号同店同商品 ID 只有一行（唯一约束）；
-- 品名 = Listing 本地品名；负责人 = 产品管理（领星产品资料）里本地 SKU 的负责人，
-  没有再用 Listing 负责人；
-- 负责人筛选和显示用同一个口径（owner_keys）。
+- 品名 = Listing 本地品名；负责人 = 产品管理（领星产品资料）里本地 SKU 的负责人，只取这一个，
+  产品管理里没有就为空，不再用 Listing 表自己的 owner_ref 兜底（Rocky 2026-12-16：新系统的产品管理
+  负责人就是 Listing 的负责人，两边不一致说明 Listing 拉取有问题，不能拿来兜底；#444 刘云龙 P2-1）；
+- 负责人筛选和显示用同一个口径（owner_keys）；
+- 按 SKU 搜：报表 / 快照自带的 SKU、Listing 的 MSKU、本地 SKU 都认（sku_keys，#444 刘云龙 P2-2）。
 
 大批量（导出 5 万行）时 IN 列表分批查，避免 PostgreSQL 单条语句 65535 个参数的上限（#444 审核 P2）。
 """
@@ -15,7 +17,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import ListingManagementCurrentMart
@@ -60,18 +62,31 @@ def _product_owner_subquery(source_account_ref: str) -> Any:
 
 
 def owner_keys(pattern: str, *, source_account_ref: str = DEFAULT_SOURCE_REF) -> Any:
-    """负责人包含 pattern 的（店铺, 商品 ID）。负责人 = 产品管理负责人，没有再用 Listing 负责人：
-    和显示同一个表达式（#444 审核 P3：不能「任一命中」，否则搜乙能搜出显示为甲的行）。"""
+    """负责人包含 pattern 的（店铺, 商品 ID）。负责人 = 产品管理负责人（只取这一个），
+    和显示同一个口径；没有本地 SKU、或产品管理里没有负责人的商品搜不到。"""
     listing = ListingManagementCurrentMart
     owners = _product_owner_subquery(source_account_ref)
-    owner = func.coalesce(owners.c.owner, func.nullif(func.btrim(listing.owner_ref), ""))
     return (
         select(listing.store_id, listing.item_id)
-        .outerjoin(owners, owners.c.sku == func.btrim(listing.local_sku))
+        .join(owners, owners.c.sku == func.nullif(func.btrim(listing.local_sku), ""))
         .where(
             listing.source_account_ref == source_account_ref,
-            owner.ilike(like_pattern(pattern), escape="\\"),
+            owners.c.owner.ilike(like_pattern(pattern), escape="\\"),
         )
+    )
+
+
+def sku_keys(value: str, *, source_account_ref: str = DEFAULT_SOURCE_REF) -> Any:
+    """Listing 管理里 MSKU 或本地 SKU 等于 value（去空格、不分大小写）的（店铺, 商品 ID）。
+    页面显示的是 Listing 的 MSKU / 本地 SKU，复制它们来搜要能搜到（#444 刘云龙 P2-2）。"""
+    listing = ListingManagementCurrentMart
+    wanted = value.strip().lower()
+    return select(listing.store_id, listing.item_id).where(
+        listing.source_account_ref == source_account_ref,
+        or_(
+            func.lower(func.btrim(listing.msku)) == wanted,
+            func.lower(func.btrim(listing.local_sku)) == wanted,
+        ),
     )
 
 
@@ -120,7 +135,6 @@ def listing_info(
                     listing.msku,
                     listing.local_sku,
                     listing.local_name,
-                    listing.owner_ref,
                 ).where(
                     listing.source_account_ref == source_account_ref,
                     tuple_(listing.store_id, listing.item_id).in_(list(batch)),
@@ -137,7 +151,7 @@ def listing_info(
             msku=(row.msku or "").strip() or None,
             local_sku=local,
             product_name=(row.local_name or "").strip() or None,
-            owner=owners.get(local or "") or ((row.owner_ref or "").strip() or None),
+            owner=owners.get(local or ""),
         )
     return result
 
@@ -151,4 +165,5 @@ __all__ = [
     "listing_info",
     "owner_keys",
     "product_owners",
+    "sku_keys",
 ]
