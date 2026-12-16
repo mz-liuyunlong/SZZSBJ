@@ -21,12 +21,26 @@ def test_extensions_are_unique_and_not_packaged():
     keys = {op.key for op in operations}
     assert len(keys) == len(operations)
     assert not keys & packaged
-    assert len({(op.method, op.path) for op in operations}) == len(operations)
+    reads = [op for op in operations if not op.is_write]
+    assert len({(op.method, op.path) for op in reads}) == len(reads)
+    writes = [op for op in operations if op.is_write]
+    assert all(op.method == "POST" and op.path == "/v3/feeds" for op in writes)
+    assert len({op.fields[0].enum for op in writes}) == len(writes) == 5
 
 
-@pytest.mark.parametrize("operation", reviewed_public_operations(), ids=lambda op: op.key)
+@pytest.mark.parametrize(
+    "operation",
+    [op for op in reviewed_public_operations() if not op.is_write],
+    ids=lambda op: op.key,
+)
 def test_reviewed_operation_prepares_and_binds_quota(registry, operation):
-    params = {field.name: "test-id" for field in operation.fields if field.required}
+    params = {
+        field.name: field.enum[0]
+        if field.enum
+        else ("01-2026" if field.name == "monthYear" else "test-id")
+        for field in operation.fields
+        if field.required
+    }
     request = registry.prepare(operation.key, params=params)
     assert request.method == "GET"
     assert not request.is_write

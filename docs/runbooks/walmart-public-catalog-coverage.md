@@ -1,4 +1,4 @@
-# Walmart US shared-only interface catalog: reviewed query slice (#453)
+# Walmart US shared-only interface catalog: main-side contracts and coverage (#453)
 
 Scope: main-side API contracts and offline tests only; no business task,
 migration, policy publication, production request, credentials, or network
@@ -13,7 +13,7 @@ discovery capabilities, not unique method/path pairs or authorization grants.
 Use the latest individual US reference and the default-rate table:
 https://developer.walmart.com/us-marketplace/docs/rate-limiting
 
-The main-only extension catalog adds 23 JSON GET contracts. Each contract
+The first main-only extension batch added 23 JSON GET contracts. Each contract
 includes the individual reference URL, fields, existing family read permission,
 and documented quota. The 4 MiB response bound is local, not a provider
 guarantee. New keys still require protected-shared execution and a separately
@@ -45,7 +45,80 @@ published store-scoped policy. Existing packaged/static modes reject them.
 | 198 | report_schedule_get | 100/min |
 | 204 | api_platform_status | 100/min |
 
-## Outstanding (not claimed implemented)
+## Second catalog batch
+
+The [279-row crosswalk](../../backend/app/integrations/walmart/public_catalog_coverage.csv)
+keeps the source sheet, physical row, method and URL, suggested cadence, status,
+candidate keys and gaps. Cadence is planning data only. No scheduler reads it.
+The 19 inbound event rows are excluded. Neither the CSV nor the limits table
+is consulted to grant access.
+
+| Sheet | Status at this revision |
+| --- | --- |
+| API | 36 registered main-only GETs, 71 packaged path candidates, 93 needing review, 5 excluded |
+| Reports | 22 packaged v1 parameters, 23 additional parameter-only variants, 1 unresolved fitment entry |
+| Feeds | 5 registered submit profiles, 23 quota-only entries |
+
+The registry has 77 packaged and 41 main-side keys. Store approvals and live
+provider verification are separate. Each new non-GET remains a write. No
+legacy/static factory or read-semantic exception is extended here.
+
+### Binary downloads and schedules
+
+- API rows 133, 143, 145, 149, 151, 153 and 155 return performance workbooks
+  as octet-stream, one call per minute per endpoint. Only OTD and VTR take
+  shippingMethod. Row 52 downloads WFS health at five per minute. Row 54
+  requires monthYear (MM-YYYY) and WM_GLOBAL_VERSION 3.1 at one per hour.
+- Rows 128 and 131 cover carrier/tracking PDF and manifestId scan form,
+  100 per minute each. Row 191 accepts only FITMENT_ACES or FITMENT_PIES
+  error ZIPs, 60 per hour. These are direct files, with no URL input.
+  All use existing protected staging and its local 64 MiB transfer ceiling.
+  File contents and empty responses still require downstream validation.
+- Row 197 lists schedules for ITEM, INVENTORY or BUYBOX, at 100 per minute.
+  See https://developer.walmart.com/us-marketplace/docs/get-all-report-schedules
+
+### Uploads
+
+Each POST /v3/feeds profile pins one case-sensitive feedType and uses
+the existing domain write permission plus separate store policy, ledger,
+replay controls and exact-event approval. Preserve the feedId for subsequent
+verification. A receipt does not confirm an item-level update.
+
+| Sheet row | Wire value | Accepted envelope | US default |
+| --- | --- | --- | --- |
+| 13 | PRICE_AND_PROMOTION | JSON, US header and price records, local 2 MB | shared 10/hour |
+| 14 | price | multipart XML, 10 MB | shared 10/hour |
+| 15 | promo | multipart XML, 10 MB | shared 10/hour and 6/day |
+| 20 | MP_INVENTORY | multipart JSON, 1 MB | 50/hour |
+| 21 | inventory | multipart JSON or XML, 10 MB | 10/hour |
+
+File parts require filename, content_type and data_base64. Decimal file limits
+exclude the encoder's fixed overhead for one part. The envelope checks do not
+certify a file against a seller-specific Walmart specification. Other feed
+limits are planning metadata. In particular, neither item deletion nor WFS
+item uploads inherit single-item retirement or shipment permissions.
+
+- https://developer.walmart.com/us-marketplace/reference/post_v3-feeds
+- https://developer.walmart.com/us-marketplace/docs/update-bulk-prices
+- https://developer.walmart.com/us-marketplace/docs/update-promotional-pricing-for-multiple-items-in-bulk
+
+### On-request reports
+
+The parameter helper enforces ITEM v1–v6, ITEM_PERFORMANCE v1–v3 and v1
+for other known types. Performance v3 requires UTC timestamps, an ordered
+range up to 730 days and a supported date granularity. This offline check
+does not register a second create route. Existing approval is for a restricted
+v1 POST. Further versions require an independently approved contract revision
+and a confirmed shared create budget. The three GET rate defaults are
+metadata for the packaged operations, which do not consume wire rules.
+The fitment guide uses conflicting names. Return overrides and promotions
+also have guide/reference differences. Do not rewrite those automatically.
+
+- https://developer.walmart.com/us-marketplace/reference/generatereport
+- https://developer.walmart.com/global-marketplace/reference/generatereport
+- https://developer.walmart.com/us-marketplace/docs/request-aces-coverage-and-fitment-attributes-gap-reports
+
+## Outstanding
 
 - All remaining discovery rows require schema, identity, permission and quota
   review. A matching path alone does not prove coverage of a report version,
@@ -64,16 +137,15 @@ published store-scoped policy. Existing packaged/static modes reject them.
   assume ordinary seller access.
 - Latest US rate table lists Rich Media feed 10/hour and 25 MB, differing from
   the workbook. Report creation quota is not established by that table.
-  Reports, Feeds, large files, XML variants and new write permissions need
+  Unregistered report and feed variants and new permissions need
   further verification; never fabricate definitions or enable unverified rows.
 - Webhook receiving, token acquisition and the three no-public-API entries
   are not generic outbound seller operations.
 
 ## Verification
 
-26 offline tests passed against the real prior SCF bundle artifact 16909847751
-(head 693563dc). This tests contract construction and validation, not real
-Walmart calls or the latest complete checkout. Full repository preflight was
-not available; exact-head CI and independent safety review remain mandatory.
-The old catalog parity test continues to check all packaged keys and explicitly
-proves that main-only extensions cannot be loaded in legacy/static modes.
+Run the public catalog, bulk catalog, wire, file stage, unified API, protocol
+and gateway tests under backend. The crosswalk test compares all row numbers,
+registered keys, paths, feed types and report pairs with the main registry.
+These tests use local fixtures. No real credentials or store traffic are needed.
+Full CI and independent authorization review remain separate acceptance gates.
