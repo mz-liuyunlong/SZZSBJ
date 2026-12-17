@@ -11,7 +11,7 @@
 {"schema":2,"stores":{"CN2601":{"mode":"all-authorized-v3","kid":"example-key","manifest_sha256":"<已发布的策略摘要>"}}}
 ```
 
-3. 用下文的 --check 核对摘要，独立审批端按新摘要启动。主服保留 AUTO_APPROVAL_STORES 明确的店铺集合和原投递地址，设置 SZZSBJ_WALMART_GATEWAY_AUTHORIZATION=all-authorized-v3 并逐个重启网关使用方。未选中的店铺按原路径执行。GET 沿用原路径。非 GET 使用签名事件逐笔授权，禁止失败后退回其他通道。监控 auto_authorized_approval_intent、拒绝率和队列积压。
+3. 用下文的 --check 核对摘要，独立审批端按新摘要启动。主服保留 AUTO_APPROVAL_STORES 明确的店铺集合和原投递地址，按下文统一前缀设置 GATEWAY_AUTHORIZATION=all-authorized-v3 并逐个重启网关使用方。未选中的店铺按原路径执行。GET 沿用原路径。非 GET 使用签名事件逐笔授权，禁止失败后退回其他通道。监控 auto_authorized_approval_intent、拒绝率和队列积压。
 4. 普通查询每次自动生成标识。报表创建和写操作在缺少幂等键时采用店铺、操作和请求内容摘要。相同请求成功或结果未知后将被拦截。两个内容相同但业务上独立的任务必须传入不同的稳定 idempotency_key，同一任务重试复用原键。禁止用新的随机键绕过未决状态。保留已有调用方显式传入的引用和幂等键。
 5. 验收时核对未授权及跨店拒绝、查询成功、重复写入拦截和审计。真实写操作须使用经过授权的业务任务。主服仅记录允许的云端错误码与请求编号，未知状态保持通用拒绝。回滚时先停止新任务，恢复旧规则和摘要、撤销主服新增环境变量并恢复原版服务。保留台账和 Redis 控制数据。
 
