@@ -1473,3 +1473,89 @@ def test_default_gateway_never_falls_back_without_approval(tmp_path, protocol):
         env["SZZSBJ_WALMART_SCF_PROTOCOL"] = protocol
     with pytest.raises(GatewayError, match="WALMART_SHARED_APPROVAL_REQUIRED"):
         WalmartGateway.from_env(environ=env, identity_provider=_Identity(), **_persistent(tmp_path))
+
+
+def test_delegated_gateway_ledger_and_permissions(world):
+    from app.integrations.walmart.contracts import sha256_hex
+
+    gateway, transport, records = world
+    gateway = WalmartGateway(
+        gateway._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE}),
+    )
+    gateway._client.gateway._bridges[STORE]._owner_approval = sha256_hex
+
+    def verify_scope(event, req):
+        assert event["store_code"] == STORE and req.key == "item_retire"
+        assert event["actor"] == {"kind": "user", "uid": "42"}
+
+    gateway._client.gateway._bridges[STORE]._invoker._executor._authorize_signed = verify_scope
+    key = "item_retire"
+    kwargs = dict(params={"sku": "SYNTHETIC"})
+    for actor in [
+        _user(),
+        _user("*", stores={OTHER}),
+        Actor.system("finance", operations={"sem_billing_history"}),
+    ]:
+        with pytest.raises(GatewayError, match="PERMISSION_DENIED|STORE_NOT_AUTHORIZED"):
+            gateway.call(STORE, key, actor=actor, **kwargs)
+    assert not transport.calls
+    gateway.call(STORE, key, actor=_user("*"), **kwargs)
+    assert records[-1].approval_ref and records[-1].idempotency_key
+    with pytest.raises(
+        GatewayError, match="WALMART_WRITE_ALREADY_DONE|WALMART_WRITE_PENDING_REVIEW"
+    ):
+        gateway.call(STORE, key, actor=_user("*"), **kwargs)
+    assert len(transport.calls) == 1
+
+
+def test_delegated_query_repeat(world):
+    gateway, transport, records = world
+    gateway = WalmartGateway(
+        gateway._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE}),
+    )
+    for _ in range(2):
+        gateway.call(STORE, "sem_billing_history", actor=_user("*"), body={})
+    assert len(transport.calls) == 2
+    assert records[0].idempotency_key != records[-1].idempotency_key
+
+
+def test_cloud_rejection_diagnostic_excludes_untrusted_text(world, caplog, monkeypatch):
+    gw, _, _ = world
+    invoker = gw._client.gateway._bridges[STORE]._invoker
+    for status in ("WALMART_CLOUD_KEY_DENIED", "sensitive-value"):
+        monkeypatch.setattr(
+            invoker, "invoke", lambda payload, code=status: {"success": False, "status": code}
+        )
+        with pytest.raises(GatewayError, match="WALMART_GATEWAY_REJECTED"):
+            gw.call(STORE, "recon_report_dates", actor=_user("*"), params={"reportVersion": "v1"})
+    assert "WALMART_CLOUD_KEY_DENIED" in caplog.text
+    assert "sensitive-value" not in caplog.text
+
+
+def test_delegation_respects_scope_across_entire_catalog(world):
+    legacy, transport, _ = world
+    gateway = WalmartGateway(
+        legacy._client, protected_non_get=True, delegated_stores=frozenset({STORE})
+    )
+    for key in gateway._registry.keys():
+        actor = Actor.system("job", operations={key}, store_codes={STORE})
+        op = gateway.authorize(actor=actor, store_code=STORE, operation_key=key, approval_ref=None)
+        assert op.permission and op.enabled
+        with pytest.raises(GatewayError, match="WALMART_STORE_NOT_AUTHORIZED"):
+            gateway.authorize(actor=actor, store_code=OTHER, operation_key=key, approval_ref=None)
+        with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
+            gateway.authorize(actor=_user(), store_code=STORE, operation_key=key, approval_ref=None)
+        if op.is_write:
+            with pytest.raises(GatewayError, match="WALMART_WRITE_APPROVAL_REQUIRED"):
+                gateway.authorize(
+                    actor=_user("*"), store_code=OTHER, operation_key=key, approval_ref=None
+                )
+    assert not transport.calls

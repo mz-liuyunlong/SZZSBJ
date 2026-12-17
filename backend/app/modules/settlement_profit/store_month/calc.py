@@ -517,7 +517,7 @@ def _visible(row: Any) -> dict[str, Any]:
         "fx_status": row.fx_status,
         "allocation_method": row.allocation_method,
         "allocation": _norm(row.allocation or {}),
-        "notes": list(row.notes or []),
+        "notes": sorted(row.notes or []),  # 只比内容不比顺序（FU-10）
         "reasons": sorted(row.reasons or []),
         "assign_status": row.assign_status,
         "review_status": row.review_status,

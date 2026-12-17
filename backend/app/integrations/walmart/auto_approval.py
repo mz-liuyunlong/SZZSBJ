@@ -20,6 +20,7 @@ from app.integrations.walmart.cloud_safety import REDIS_ENV, CloudSafetyGate
 from app.integrations.walmart.contract_signing import READ_SEMANTIC_NON_GET_KEYS
 from app.integrations.walmart.contracts import ContractRegistry, canonical_json, sha256_hex
 from app.integrations.walmart.owner_approval import OwnerApprovalError, _grant_exact_event
+from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
 
 STORES_ENV = "SZZSBJ_WALMART_AUTO_APPROVAL_STORES"
 RELAY_ENV = "SZZSBJ_WALMART_APPROVAL_RELAY_REDIS_URL"
@@ -68,14 +69,19 @@ class ReadRelay:
     connect: Callable[[], Any]
     manual: Callable[[Mapping[str, Any]], str]
 
+    delegated: bool = False
+
     def __call__(self, event: Mapping[str, Any]) -> str:
-        if event.get("store_code") not in self.stores or not _is_read_post(event):
+        if event.get("store_code") not in self.stores or not (
+            self.delegated or _is_read_post(event)
+        ):
             return self.manual(event)
         try:
             payload = canonical_json(dict(event))
             digest = sha256_hex(dict(event))
             expires = event["auth"]["expires_at"]
-            if len(payload) > MAX_BYTES or type(expires) is not int or expires <= time.time() + 5:
+            limit = INLINE_EVENT_MAX if self.delegated else MAX_BYTES
+            if len(payload) > limit or type(expires) is not int or expires <= time.time() + 5:
                 raise ValueError
             deadline = time.monotonic() + min(10.0, expires - time.time() - 5)
             with self.connect() as client:
@@ -111,8 +117,16 @@ def route_approval(
     stores: frozenset[str],
     manual: Callable[[Mapping[str, Any]], str] | None,
 ) -> Callable[[Mapping[str, Any]], str] | None:
-    if STORES_ENV not in env and RELAY_ENV not in env:
+    if (
+        STORES_ENV not in env
+        and RELAY_ENV not in env
+        and "SZZSBJ_WALMART_GATEWAY_AUTHORIZATION" not in env
+    ):
         return manual
+    mode = env.get("SZZSBJ_WALMART_GATEWAY_AUTHORIZATION", "legacy")
+    if mode not in {"legacy", "all-authorized-v3"}:
+        raise OwnerApprovalError(INVALID)
+    delegated = mode == "all-authorized-v3"
     selected = env.get(STORES_ENV, "").split(",")
     if (
         not shared
@@ -123,7 +137,7 @@ def route_approval(
         raise OwnerApprovalError(INVALID)
     url = env.get(RELAY_ENV, "")
     mailbox_client(url).close()
-    return ReadRelay(frozenset(selected), lambda: mailbox_client(url), manual)
+    return ReadRelay(frozenset(selected), lambda: mailbox_client(url), manual, delegated)
 
 
 def _check_report(event: Mapping[str, Any], max_days: int) -> None:
@@ -163,6 +177,15 @@ class OwnerRules:
     kid: str
     actors: dict[str, frozenset[str]]
     sem_max_days: int
+    delegated: bool = False
+
+    @classmethod
+    def delegated_store(cls, raw: Any) -> OwnerRules:
+        _require(isinstance(raw, dict) and set(raw) == {"manifest_sha256", "kid", "mode"})
+        _require(raw["mode"] == "all-authorized-v3")
+        _require(_DIGEST.fullmatch(raw["manifest_sha256"]))
+        _require(re.fullmatch(r"[a-z0-9][a-z0-9-]{2,63}", raw["kid"]))
+        return cls(raw["manifest_sha256"], raw["kid"], {}, 0, True)
 
     @classmethod
     def load(cls, raw: Any) -> OwnerRules:
@@ -191,11 +214,14 @@ def load_rules(raw: Any, *, reviewed_digest: str) -> dict[str, OwnerRules]:
     try:
         _require(isinstance(raw, dict) and set(raw) == {"schema", "stores"})
         _require(
-            type(raw["schema"]) is int and raw["schema"] == 1 and sha256_hex(raw) == reviewed_digest
+            type(raw["schema"]) is int
+            and raw["schema"] in (1, 2)
+            and sha256_hex(raw) == reviewed_digest
         )
         stores = raw["stores"]
         _require(isinstance(stores, dict) and stores and all(_STORE.fullmatch(k) for k in stores))
-        return {k: OwnerRules.load(v) for k, v in stores.items()}
+        loader = OwnerRules.delegated_store if raw["schema"] == 2 else OwnerRules.load
+        return {k: loader(v) for k, v in stores.items()}
     except Exception:
         raise OwnerApprovalError(INVALID) from None
 
@@ -214,18 +240,24 @@ class OwnerWorker:
     public_keys_json: str
 
     def _approve(self, client: Any, raw: bytes, digest: str) -> bytes:
-        if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
+        if not isinstance(raw, bytes) or len(raw) > INLINE_EVENT_MAX:
             raise ValueError
         event = json.loads(raw, object_pairs_hook=_unique)
-        _require(_is_read_post(event) and sha256_hex(event) == digest)
+        _require(sha256_hex(event) == digest)
         store = event["store_code"]
         rule = self.rules[store]
         actor = event["actor"]
         key = event["contract"]["key"]
         _require(event["auth"]["kid"] == rule.kid)
-        _require(key in rule.actors[actor["kind"] + ":" + actor["uid"]])
-        if key == _REPORT:
-            _check_report(event, rule.sem_max_days)
+        if rule.delegated:
+            # Only the gateway signer identified by this independently pinned
+            # key may attest authorization. The grant still verifies the full event.
+            _require(_ACTOR.fullmatch(actor["kind"] + ":" + actor["uid"]))
+        else:
+            _require(len(raw) <= MAX_BYTES and _is_read_post(event))
+            _require(key in rule.actors[actor["kind"] + ":" + actor["uid"]])
+            if key == _REPORT:
+                _check_report(event, rule.sem_max_days)
         receipt = _grant_exact_event(
             client,
             event,
@@ -237,6 +269,7 @@ class OwnerWorker:
             shared_policy=True,
             trusted_registry=self.registry,
             automatic_manifest=rule.manifest,
+            delegated=rule.delegated,
         )
         return canonical_json(receipt)
 

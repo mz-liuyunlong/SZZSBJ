@@ -114,6 +114,11 @@ class AdjustmentIn:
 # （导师回复 44 第 5 条）。
 # 计算只认这个结构化字段，不看备注正文（SP-2 方案审核 P2-3）
 SALES_WEIGHT_ACTION = "sales_weight"
+# 财务指定过（指定商品 / 改按销售额分）的一笔，后来数据到齐、系统自己能分了：
+# 仍按财务的指定算（FU-13，业务负责人 2026-12-17 定 A：以人工为准），只加这个提示，
+# 由财务决定要不要撤销指定。
+# 进 reasons（页面「说明」列显示）；不进审核依据，已审的不会因此回到待审。
+AUTO_AVAILABLE = "auto_available"
 
 
 def store_line_key(store_id: str, bill_month: date, source_kind: str, source_ref: str) -> str:
@@ -354,6 +359,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         notes: list[str],
         reasons: Iterable[str] = (),
         confirmed: AdjustmentIn | None = None,
+        auto_available: bool = False,
     ) -> None:
         shares = largest_remainder(amount, weights) if amount else {}
         if confirmed is not None and amount:
@@ -361,6 +367,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             # （unassigned_bill + 后缀，同一个 line_key），调整一直挂在原来那一行上。
             # 分出来了 → assigned + 分摊结果；按销售额也分不出 → 仍待指定、调整照样生效。
             tag = f"adjustment:{confirmed.id}"
+            if auto_available:
+                reasons = [*reasons, AUTO_AVAILABLE]
             if shares:
                 for item, share in shares.items():
                     acc[(item, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += share
@@ -391,10 +399,14 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 )
                 pending_total[period.key] += amount
             return
-        assign = assigns.get(pending_key(kind, period)) if amount and not shares else None
+        assign = assigns.get(pending_key(kind, period)) if amount else None
         if assign is not None:
-            # 分不出、财务指定了商品（调整立刻进计算，调整本身走初审 / 终审）：整笔进那个商品
+            # 财务指定了商品（调整立刻进计算，调整本身走初审 / 终审）：整笔进那个商品。
+            # 后来数据到齐、系统能自己分了（shares 不空）也照指定算、行身份不变，只加提示
+            # （FU-13 A：以人工为准；要改自动由财务撤销指定）
             target = assign.target_item_id or ""
+            if shares:
+                reasons = [*reasons, AUTO_AVAILABLE]
             acc[(target, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += amount
             acc[(target, None)][period.key].active = True
             store_item(
@@ -475,12 +487,18 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         ra_notes = [f"basis:{ra.basis}"] + [f"price_missing:{i}" for i in ra.price_missing]
         ra_weights, ra_method = ra.weights, f"review_{ra.basis}"
         confirmed = sales_basis.get(pending_key("review_accelerator", period))
-        if ra.price_missing and confirmed is not None:
-            # 缺售价、财务确认「改按销售额分」：这笔按报名商品当月销售额分（导师回复 44 第 5 条）
+        ra_auto_available = False
+        if confirmed is not None:
+            # 财务确认过「改按销售额分」：这笔按报名商品当月销售额分（导师回复 44 第 5 条）。
+            # 后来售价补上了也照确认算（FU-13 A：以人工为准），系统自己能分时只加提示
+            ra_amount = dests.get("review_accelerator", ZERO)
+            ra_auto_available = (
+                not ra.price_missing
+                and bool(ra_amount)
+                and bool(largest_remainder(ra_amount, ra.weights))
+            )
             ra_weights = {i: v for i, v in enrolled_sales.items() if v > 0}
             ra_method = "review_sales_confirmed"
-        else:
-            confirmed = None
         allocate(
             "review_accelerator",
             period,
@@ -490,6 +508,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             ra_notes,
             ra_reasons,
             confirmed=confirmed,
+            auto_available=ra_auto_available,
         )
 
         if dests.get("discount_back"):
