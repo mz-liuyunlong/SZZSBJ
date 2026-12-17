@@ -819,6 +819,99 @@ def test_execution_layer_runs_default_window_and_releases_lease(
     assert [row.shipment_id for row in shipments(session)] == ["SYNEXECGDM"]
 
 
+def test_one_abnormal_timestamp_does_not_block_the_batch(session: Session) -> None:
+    """#452 复审：领星回一个异常时间戳（超大数、0001 年），只这个字段记空 + warnings，整批照写。"""
+    bootstrap(session)
+    odd = cargo("SYNODDTSGDM")
+    odd["update_date"] = "99999999999999999999"
+    odd["to_pending_time"] = "0001-01-01 00:00:00"
+    run, _, result = sync(
+        session, LingxingWfsShipmentListSyncHandler, [ship_page([odd, cargo("SYNOKTSGDM")])]
+    )
+    assert run.status == "succeeded", run.error_code
+    assert result.records_written == 2 and result.records_with_warnings == 1
+    rows = {row.shipment_id: row for row in shipments(session)}
+    assert rows["SYNODDTSGDM"].lx_updated_at is None
+    assert rows["SYNODDTSGDM"].to_pending_at is None
+    assert {w["field"] for w in rows["SYNODDTSGDM"].payload_json["parse_warnings"]} == {
+        "update_date",
+        "to_pending_time",
+    }
+    assert rows["SYNOKTSGDM"].lx_updated_at is not None
+
+
+def test_same_msku_from_two_stores_in_one_shipping_list_stays_apart(session: Session) -> None:
+    """#452 复审：同一发货单里 A 店发 3 件、B 店发 7 件同一 MSKU，分两行各记各的，不并到 A 店。"""
+    bootstrap(session)
+    record = sp_record("SP-SYN-2STORE", cargo_codes=[], logistics=[])
+    record["shipping_goods"] = cast(
+        JsonValue,
+        [
+            {
+                "cargo_code": "",
+                "store_id": sid,
+                "store_name": name,
+                "msku": "SYN-A",
+                "sku": "SYN-A-LOCAL",
+                "shipments_num": qty,
+            }
+            for sid, name, qty in (
+                ("880101", "ZZ0101-合成店A", "3"),
+                ("880102", "ZZ0102-合成店B", "7"),
+            )
+        ],
+    )
+    run, _, _ = sync(session, LingxingWfsShippingListSyncHandler, [sp_page([record])])
+    assert run.status == "succeeded", run.error_code
+    session.expire_all()
+    rows = session.scalars(sa.select(LingxingShippingListItem)).all()
+    assert sorted((row.lingxing_store_id, row.shipped_qty) for row in rows) == [
+        ("880101", 3),
+        ("880102", 7),
+    ]
+    assert {row.lingxing_store_key for row in rows} == {"880101", "880102"}
+    # 再同步一次：还是两行，不新增、不标缺失
+    again, _, _ = sync(session, LingxingWfsShippingListSyncHandler, [sp_page([record])])
+    assert again.status == "succeeded", again.error_code
+    session.expire_all()
+    rows = session.scalars(sa.select(LingxingShippingListItem)).all()
+    assert len(rows) == 2 and all(row.missing_since is None for row in rows)
+
+
+def test_expired_lease_is_neither_renewed_nor_written(
+    session: Session, engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#452 复审：租约已过期但还没被清理掉，执行层不续租，整批失败、ODS 一行不写。"""
+    bootstrap(session)
+
+    class ExpiringClient(FakeClient):
+        def fetch_pmc_wfs_page(self, **kwargs: object) -> LingxingRawEnvelope:
+            with engine.begin() as other:  # 拉数期间租约到期（回收任务还没来得及清理）
+                other.execute(
+                    sa.update(IntegrationSyncLock).values(
+                        expires_at=sa.func.now() - sa.text("interval '1 minute'")
+                    )
+                )
+            return super().fetch_pmc_wfs_page(**kwargs)
+
+    fake = ExpiringClient([ship_page([cargo("SYNEXPIREDGDM")])])
+
+    @contextmanager
+    def fake_client():  # type: ignore[no-untyped-def]
+        yield fake
+
+    monkeypatch.setattr(module, "_require_runtime", lambda settings: None)
+    monkeypatch.setattr(module, "pmc_wfs_client", fake_client)
+    run, _ = new_run(session, PMC_WFS_SHIPMENT_SYNC_SPEC, status="queued")
+    SyncRunExecutionService(session).execute(run.id)
+    session.expire_all()
+    row = session.get(IntegrationSyncRun, run.id)
+    assert row is not None
+    assert (row.status, row.error_code) == ("failed", "SYNC_PMC_WFS_LEASE_LOST")
+    assert len(fake.calls) == 1
+    assert shipments(session) == [] and items(session) == []
+
+
 # --------------------------------------------------------------------------- migration
 def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() -> None:
     """迁移从空库升级到 head、和 ORM 一致；空表可 downgrade 再 upgrade；有数据拒绝 downgrade。"""

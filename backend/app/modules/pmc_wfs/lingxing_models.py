@@ -225,6 +225,7 @@ class LingxingShippingListItem(_Tracked, Base):
         UniqueConstraint(
             "shipping_list_ref_id",
             "cargo_code",
+            "lingxing_store_key",
             "msku",
             "local_sku",
             name="uq_ods_lx_shipping_list_item",
@@ -246,6 +247,8 @@ class LingxingShippingListItem(_Tracked, Base):
     shipping_list_code: Mapped[str] = mapped_column(String(64), nullable=False)
     # 关联的沃尔玛货件号（= ods_lingxing_wfs_shipments.shipment_id）；没有时为空串
     cargo_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 领星店铺 ID（没有为空串），只为唯一键：同一发货单里不同店铺的同一 MSKU 分开成行（#452 复审）
+    lingxing_store_key: Mapped[str] = mapped_column(String(64), nullable=False)
     store_id: Mapped[str | None] = mapped_column(String(32))
     lingxing_store_id: Mapped[str | None] = mapped_column(String(64))
     store_mapping_status: Mapped[str] = mapped_column(String(16), nullable=False)
