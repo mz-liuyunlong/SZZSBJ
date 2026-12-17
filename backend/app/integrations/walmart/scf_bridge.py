@@ -208,6 +208,11 @@ class ProtectedScfBridge:
         code = result.get("status_code")
         if type(code) is not int or code < 100 or code > 599:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
+        if self._version == 3 and request.key == "report_request_create" and code == 400:
+            # The normal error decoder discards data. Never discard contradictory
+            # acceptance evidence before the gateway classifies a rejection.
+            if result.get("data") is not None or result.get("report_request_id") is not None:
+                raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if self._version == 1 and not 200 <= code <= 299:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
         if request.wire is not None:

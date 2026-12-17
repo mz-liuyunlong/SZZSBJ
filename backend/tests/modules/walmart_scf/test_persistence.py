@@ -683,3 +683,114 @@ def test_actor_scope_open_attempt_survives_a_new_business_key(sqlite_factory):
     assert pending is not None
     ledger.resolve_checked(pending, outcome="ok", evidence_ref="report-receipt")
     assert not ledger.has_open_for_actor(**scope)
+
+
+def _protected_reports(factory, reply):
+    from app.integrations.walmart.client import WalmartResult
+    from app.integrations.walmart.gateway import Actor
+    from app.integrations.walmart.unified_api import reviewed_registry
+
+    calls = []
+
+    class Client:
+        registry = reviewed_registry()
+        allowed_stores = frozenset({"CN2601"})
+
+        def call(self, store, operation, *, params, **kwargs):
+            calls.append(params["reportType"])
+            if len(calls) == 1:
+                if isinstance(reply, Exception):
+                    raise reply
+                return WalmartResult(**reply)
+            return WalmartResult(200, {"requestId": "sem-test"})
+
+    gateway = WalmartGateway(
+        Client(),
+        ledger=DbWriteLedger(factory),
+        audit=DbAuditSink(factory),
+        protected_non_get=True,
+        delegated_stores=Client.allowed_stores,
+    )
+
+    def create(kind):
+        key = "report_request_create"
+        uid = "walmart-finance-recon" if kind == "SETTLEMENT" else "walmart-sem-sync"
+        return gateway.call(
+            "CN2601",
+            key,
+            actor=Actor.system(uid, operations={key}, store_codes=Client.allowed_stores),
+            params={"reportType": kind, "reportVersion": "v1"},
+            body={},
+        )
+
+    return create, calls
+
+
+@pytest.mark.parametrize("factory_name", ["sqlite_factory", "pg_factory"])
+def test_definite_settlement_rejection_does_not_lock_sem(request, factory_name):
+    factory = request.getfixturevalue(factory_name)
+    code = "MISSING_REQUEST_PARAM"
+    request_id = uuid4().hex
+    error = {"errors": [{"code": code, "severity": "ERROR", "description": "never persist this"}]}
+    create, calls = _protected_reports(
+        factory, dict(status_code=400, provider_error=error, data=None, request_id=request_id)
+    )
+    result = create("SETTLEMENT")
+    assert result.provider_error == error and result.request_id == request_id
+    assert create("SEM_PERFORMANCE").ok
+    assert calls == ["SETTLEMENT", "SEM_PERFORMANCE"]
+    with factory() as session:
+        entries = {
+            entry.actor_uid: entry for entry in session.scalars(select(WalmartWriteLedgerEntry))
+        }
+        old = entries["walmart-finance-recon"]
+        assert (old.outcome, old.status_code, old.error_code) == ("provider_error", 400, code)
+        assert old.idempotency_key.startswith("gw:") and old.attempts == 1
+        records = session.scalars(
+            select(WalmartCallAudit).where(WalmartCallAudit.idempotency_key == old.idempotency_key)
+        ).all()
+        assert len(records) == 2 and {r.outcome for r in records} == {"attempt", "provider_error"}
+        assert {r.error_code for r in records} == {None, f"{code}:{request_id}"}
+        assert entries["walmart-sem-sync"].error_code == "WALMART_REPORT_RECEIPT_PENDING"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        create("SEM_PERFORMANCE")
+    assert len(calls) == 2
+
+
+_MISSING = {"code": "MISSING_REQUEST_PARAM"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        TimeoutError(),
+        ConnectionError(),
+        {"status_code": 429},
+        {"status_code": 500},
+        {"status_code": 408},
+        {"request_id": None},
+        {"provider_error": None},
+        {"provider_error": {"message": "MISSING_REQUEST_PARAM"}},
+        {"provider_error": {"code": "INVALID"}},
+        {"provider_error": {"errors": [_MISSING, {"code": "OTHER"}]}},
+        {"provider_error": {**_MISSING, "requestId": "issued"}},
+        {"data": {"requestId": "issued"}},
+        {"report_request_id": "issued"},
+        {"verification_required": True},
+    ],
+)
+def test_uncertain_report_still_fences_other_reports(sqlite_factory, change):
+    reply = dict(status_code=400, data=None, provider_error=_MISSING, request_id=uuid4().hex)
+    create, calls = _protected_reports(
+        sqlite_factory, change if isinstance(change, Exception) else {**reply, **change}
+    )
+    if isinstance(change, Exception):
+        with pytest.raises(GatewayError):
+            create("SETTLEMENT")
+    else:
+        assert not create("SETTLEMENT").ok
+    with sqlite_factory() as session:
+        assert session.scalar(select(WalmartWriteLedgerEntry.outcome)) == "unknown"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        create("SEM_PERFORMANCE")
+    assert calls == ["SETTLEMENT"]

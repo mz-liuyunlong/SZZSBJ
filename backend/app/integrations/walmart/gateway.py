@@ -351,6 +351,40 @@ def _ledger_error_code(error: Exception) -> str:
     return code if re.fullmatch(r"[A-Z0-9_]{4,64}", code) else "WALMART_LEDGER_UNAVAILABLE"
 
 
+def _report_parameter_rejection(result: WalmartResult) -> bool:
+    """Only an unambiguous validation failure from the correlated V3 response."""
+    if (
+        result.status_code != 400
+        or result.verification_required
+        or result.data is not None
+        or result.report_request_id is not None
+        or not isinstance(result.request_id, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", result.request_id)
+    ):
+        return False
+    error = result.provider_error
+    if not isinstance(error, dict):
+        return False
+    # Accept only a single, structured provider error. Never infer non-execution
+    # from free text, partial successes, mixed errors or the HTTP status alone.
+    if set(error) == {"errors"}:
+        error = error["errors"]
+    if isinstance(error, dict) and set(error) == {"error"}:
+        error = error["error"]
+    if isinstance(error, list):
+        if len(error) != 1:
+            return False
+        error = error[0]
+    return (
+        isinstance(error, dict)
+        and error.get("code") == "MISSING_REQUEST_PARAM"
+        and error.keys()
+        <= {"code", "description", "info", "severity", "category", "field", "message"}
+        and error.get("severity", "ERROR") == "ERROR"
+        and all(isinstance(v, str) or v is None for v in error.values())
+    )
+
+
 def write_outcome(status_code: int) -> str:
     """How a provider answer closes a write: 2xx ok; 4xx a definitive rejection
     (retryable with the same payload); 408/429/5xx unknown — the request may have been
@@ -835,6 +869,7 @@ class WalmartGateway:
                 idempotency_key,
             )
             raise GatewayError(code) from None
+        rejection_audit = None
         verification_required = False
         if ledger_open and idempotency_key is not None:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
@@ -857,6 +892,16 @@ class WalmartGateway:
                 # An HTTP acknowledgement is not authoritative mutation finality.
                 outcome = "unknown"
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
+            if (
+                self._protected_non_get
+                and operation_key == "report_request_create"
+                and _report_parameter_rejection(result)
+            ):
+                outcome = "provider_error"
+                error_code = "MISSING_REQUEST_PARAM"
+                # Keep the exact error in the ledger and bind each durable audit
+                # row to its SCF request, even if this business key is reused.
+                rejection_audit = f"{error_code}:{result.request_id}"
             if verification_required:
                 error_code = "WALMART_WRITE_VERIFICATION_REQUIRED"
             if self._protected_non_get and operation_key == "report_request_create" and result.ok:
@@ -919,7 +964,7 @@ class WalmartGateway:
             request_hash,
             result.status_code,
             outcome,
-            ledger_failure or error_code,
+            rejection_audit or ledger_failure or error_code,
             started,
             idempotency_key,
         )
