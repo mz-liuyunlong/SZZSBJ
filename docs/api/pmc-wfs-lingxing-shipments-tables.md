@@ -25,7 +25,7 @@
 1. 窗口：运行带了起止日期就用（单次最多 400 天）；没带（定时、任务中心手动）= 北京时间「明天」往前共 366 天。领星只能按**创建时间**过滤，所以每次整窗重拉，不传店铺、状态、更新时间。
 2. 请求体只有 `offset`、`length`、`start_time`、`end_time`（`YYYY-MM-DD`）；只能走 `LingxingReadonlyClient.fetch_pmc_wfs_page`，通用抓取入口拒绝这两个路径。
 3. 每页先存原始层（`ods_api_raw_blobs` / `ods_api_raw_request_refs`，保留策略 `lingxing-pmc-wfs-shipment-list-v1` / `lingxing-pmc-wfs-shipping-list-v1`）。
-4. 全部页成功、条数等于 `data.total`、**按业务键去重后的单数也等于 `data.total`**（否则 `SYNC_PMC_WFS_DUPLICATE_RECORDS`，不写、不标缺失）之后，一个事务按键覆盖写，提交前在同一事务里锁住并续租本批次的任务租约（租约已被回收 → `SYNC_PMC_WFS_LEASE_LOST`，整批回滚）；任何一页失败、total 变化、条数不符、某行**键字段**不能用（货件号 / 发货单号、商品行 MSKU 与 GTIN 同时为空、运单号、数组格式）→ 整批失败，ODS 一行不动（原始层保留）。
+4. 全部页成功、条数等于 `data.total`、**按业务键去重后的单数也等于 `data.total`**（否则 `SYNC_PMC_WFS_DUPLICATE_RECORDS`，不写、不标缺失）之后，一个事务按键覆盖写，提交前在同一事务里锁住并续租本批次的任务租约（租约已被回收或**已过期**——过期但还没被清理也算——→ `SYNC_PMC_WFS_LEASE_LOST`，整批回滚；翻页中途的续租同样不续过期的租约）；任何一页失败、total 变化、条数不符、某行**键字段**不能用（货件号 / 发货单号、商品行 MSKU 与 GTIN 同时为空、运单号、数组格式）→ 整批失败，ODS 一行不动（原始层保留）。
 5. 非键字段（各时间、数量、状态 / 单号等短文本）认不出不挡整批：该字段存 NULL，行的 `payload_json.parse_warnings` 记 `[{field, raw}]`（原值截 64 字），行哈希照旧；运行结果和日志记 `records_with_warnings`（有 warnings 的单据数）。
 6. 同一接口同一账号一次一批：PostgreSQL 咨询锁 + 活租约检查，冲突时错误码 `SYNC_PMC_WFS_CONCURRENT_RUN`，不发请求。货件、发货单两个接口互不挡。
 
@@ -37,7 +37,7 @@
 | `last_seen_at` | 每次同步返回这一行就更新；不作变化信号 |
 | `content_changed_at` | 只有 `row_hash` 变了才更新（新行 = 首次写入时间）。货件 / 发货单的哈希包含它下面的商品行，所以已收数量变了，货件也算变了。财务按它补分「未分摊」 |
 | 数量 | 领星没给就存 NULL，不存 0 |
-| 时间 | 一律 `timestamptz`（UTC）；领星的北京时间字符串按 +08:00 解析，毫秒 / 秒时间戳直接换算；`0`、空、`0000-00-00` = 没有 |
+| 时间 | 一律 `timestamptz`（UTC）；领星的北京时间字符串按 +08:00 解析，毫秒 / 秒时间戳直接换算；`0`、空、`0000-00-00` = 没有；换算出错的异常时间戳、2000～2100 年以外的时间算「认不出」（存 NULL + `parse_warnings`，不挡整批） |
 | 价格 | 不建运费 / 价格列；`payload_json` 去掉头程分摊、辅料、附件、图片和名字里带 price / cost / tax / fee / currency / amount 的字段（`head_fee_type` 保留）；原始层保留完整响应 |
 | 店铺 | `store_id` = 沃尔玛店铺纯数字 ID（约束 `^[0-9]+$`），用领星店铺维度（和 WFS 成本计价流水同一个目录：先按领星店铺 ID，再按店铺名前 6 位唯一匹配）换算；映射不到为 NULL、`store_mapping_status = 'unmapped'`；`lingxing_store_id` 存领星原值 |
 
@@ -84,7 +84,7 @@
 
 ## `ods_lingxing_shipping_list_items`（发货单商品）
 
-唯一键 `(shipping_list_ref_id, cargo_code, msku, local_sku)`（没有值存空串，重复行数量相加）。`cargo_code` = 货件号，和 `ods_lingxing_wfs_shipments.shipment_id` 按 `(store_id, cargo_code)` 关联。列：`store_id` / `lingxing_store_id` / `store_mapping_status`（按商品行的领星店铺换算）、`gtin`、`product_name`、`shipped_qty` ← `shipments_num`、`applied_qty` ← `apply_num`、`box_count` ← `box_num`、`quantity_in_case`。索引 `(store_id, cargo_code)`、`(cargo_code)`、`(content_changed_at)`。
+唯一键 `(shipping_list_ref_id, cargo_code, lingxing_store_key, msku, local_sku)`（没有值存空串，同一键重复出现时数量相加）。`lingxing_store_key` = 商品行的领星店铺 ID（没有为空串）：同一发货单里两个店铺的同一 MSKU 分开成行，各记各的数量（#452 复审）；用领星 ID 而不是沃尔玛店铺号，店铺后来映射上也还是同一行。`cargo_code` = 货件号，和 `ods_lingxing_wfs_shipments.shipment_id` 按 `(store_id, cargo_code)` 关联。列：`store_id` / `lingxing_store_id` / `store_mapping_status`（按商品行的领星店铺换算）、`gtin`、`product_name`、`shipped_qty` ← `shipments_num`、`applied_qty` ← `apply_num`、`box_count` ← `box_num`、`quantity_in_case`。索引 `(store_id, cargo_code)`、`(cargo_code)`、`(content_changed_at)`。
 
 ## `ods_lingxing_shipping_list_logistics`（发货单运单号）
 

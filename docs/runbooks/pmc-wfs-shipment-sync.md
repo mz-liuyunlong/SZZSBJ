@@ -27,7 +27,7 @@
 | `SYNC_PMC_WFS_RECORD_INVALID` | 某行**键字段**不能用（货件号 / 发货单号为空、商品行 MSKU 和 GTIN 都空、运单号超长、数组格式不对） | 整批没写；看该批原始页，把格式发给 PMC 代码AI |
 | 运行成功，日志 `records_with_warnings` > 0 | 有单据的时间 / 数量等非键字段认不出：该字段存空，行的 `payload_json.parse_warnings` 记了字段名和原值 | 不挡同步；把 warnings 里的格式发给 PMC 代码AI 补解析 |
 | `SYNC_PMC_WFS_DUPLICATE_RECORDS` | 条数等于领星总数，但同一张单出现了两次（翻页期间领星数据挪位，另一张没拉到） | 整批没写、不标缺失；下一次自动重拉，连续出现再看原始层 |
-| `SYNC_PMC_WFS_LEASE_LOST` | 写库前发现本批次的任务租约已被回收（超时被判失效） | 整批回滚、没写；下一次自动重拉 |
+| `SYNC_PMC_WFS_LEASE_LOST` | 续租或写库前发现本批次的任务租约已被回收或已过期（超时被判失效，哪怕回收任务还没清理） | 整批回滚、没写；下一次自动重拉 |
 | `SYNC_PMC_WFS_MAX_PAGES_REACHED` | 超过 100 页 | 窗口内单据超 2 万张，调大配置 `max_pages` 前先问 Rocky |
 | `SYNC_PMC_WFS_CONCURRENT_RUN` | 同一个同步上一批还在跑 | 等它结束 |
 

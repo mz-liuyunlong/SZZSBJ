@@ -101,6 +101,7 @@ DROPPED_KEYS = frozenset(
     {"shipping_first_lets", "shipping_accessories", "shipping_list_files", "goods_url"}
 )
 HASH_EXCLUDED_KEYS = frozenset({"goods_url", "image_url", "imageUrl", "pic_url"})
+PLAUSIBLE_YEARS = (2000, 2100)
 MAX_QUANTITY = 2_000_000_000
 
 type Columns = dict[str, Any]
@@ -239,11 +240,17 @@ def parse_time(value: JsonValue) -> datetime | None:
         return None
     if raw.isdigit():
         number = int(raw)
-        if number >= 10**12:
-            return datetime.fromtimestamp(number / 1000, UTC)
-        if number >= 10**9:
-            return datetime.fromtimestamp(number, UTC)
-        raise _invalid()
+        if number < 10**9:
+            raise _invalid()
+        # 领星偶尔回超大 / 异常时间戳：任何换算错误都算这个字段认不出（存 NULL + warnings），
+        # 不让 OverflowError / ValueError 冒出去拖垮整批（#452 复审）
+        try:
+            parsed_epoch = datetime.fromtimestamp(
+                number / 1000 if number >= 10**12 else number, UTC
+            )
+        except (OverflowError, OSError, ValueError):
+            raise _invalid() from None
+        return _plausible(parsed_epoch)
     parsed: datetime | None = None
     try:
         parsed = datetime.fromisoformat(raw)
@@ -258,7 +265,17 @@ def parse_time(value: JsonValue) -> datetime | None:
         raise _invalid()
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=BEIJING)
-    return parsed.astimezone(UTC)
+    try:
+        return _plausible(parsed.astimezone(UTC))
+    except (OverflowError, ValueError):
+        raise _invalid() from None
+
+
+def _plausible(value: datetime) -> datetime:
+    """业务时间只认 2000～2100 年；其外的（如 0001 年、9999 年）当作认不出。"""
+    if not PLAUSIBLE_YEARS[0] <= value.year <= PLAUSIBLE_YEARS[1]:
+        raise _invalid()
+    return value
 
 
 def _code_list(value: JsonValue) -> list[str]:
@@ -489,7 +506,7 @@ def parse_shipment(record: JsonValue, stores: StoreDirectory) -> tuple[Columns, 
 
 
 def parse_shipping_list(record: JsonValue, stores: StoreDirectory) -> tuple[Columns, dict, dict]:
-    """One shipping-list record → (header, {(cargo, msku, sku): item}, {(no, track): logistics}).
+    """One shipping-list record → (header, {(cargo, lx store, msku, sku): item}, logistics).
 
     Key fields (shipping_code, item cargo / MSKU / SKU, logistics numbers, non-list arrays) fail
     the whole run; other fields that cannot be parsed are stored as NULL with ``parse_warnings``.
@@ -521,6 +538,7 @@ def parse_shipping_list(record: JsonValue, stores: StoreDirectory) -> tuple[Colu
         item: Columns = {
             "shipping_list_code": code,
             "cargo_code": cargo_code,
+            "lingxing_store_key": lingxing_store_id or "",
             "store_id": store_id,
             "lingxing_store_id": lingxing_store_id,
             "store_mapping_status": mapping,
@@ -537,7 +555,9 @@ def parse_shipping_list(record: JsonValue, stores: StoreDirectory) -> tuple[Colu
             "row_hash": row_hash(good),
         }
         item["payload_json"] = item_warn.payload(good)
-        item_rows.append(((cargo_code, msku, local_sku), item))
+        # 键带上领星店铺 ID（#452 复审）：同一发货单里两个店铺的同一 MSKU 不能并成一行、
+        # 数量算到第一个店上；用领星 ID 而不是沃尔玛店铺号，店铺后来映射上也不换行
+        item_rows.append(((cargo_code, lingxing_store_id or "", msku, local_sku), item))
     logistics_rows: dict[tuple[str, ...], Columns] = {}
     for entry in logistics or []:
         if not isinstance(entry, dict):
@@ -629,7 +649,8 @@ class LingxingPmcWfsSyncHandler:
         self.settings = settings or get_settings()
         self.heartbeat = heartbeat or (lambda: None)
         # 执行层的租约围栏（#452 刘云龙 P2-2）：在写 ODS 的同一事务里锁住并续租本批次的租约行，
-        # 租约已被回收（行不存在）就抛错、整批回滚，不提交任何 ODS 数据
+        # 租约已被回收（行不存在）或已过期（#452 复审：过期但还没被清理也算）就抛错、整批回滚，
+        # 不提交任何 ODS 数据；heartbeat 同样不续过期的租约
         self._commit_guard = commit_guard or (lambda: None)
         self._now = now
         self._lock_connection: Connection | None = None
@@ -767,7 +788,8 @@ class LingxingPmcWfsSyncHandler:
         expected_total: int | None = None
         parsed: list[_Parsed] = []
         for page_no in range(1, max_pages + 1):
-            self.heartbeat()
+            if not self._beat():
+                return self._recover_and_fail(run.id, "SYNC_PMC_WFS_LEASE_LOST")
             work = self._start_work_item(run, page_no, offset, page_size, window)
             try:
                 envelope = client.fetch_pmc_wfs_page(
@@ -825,9 +847,20 @@ class LingxingPmcWfsSyncHandler:
                         unique,
                     )
                     return self._fail(run, None, "SYNC_PMC_WFS_DUPLICATE_RECORDS")
-                self.heartbeat()
+                if not self._beat():
+                    return self._recover_and_fail(run.id, "SYNC_PMC_WFS_LEASE_LOST")
                 return self._apply(run, window, parsed)
         return self._fail(run, None, "SYNC_PMC_WFS_MAX_PAGES_REACHED")
+
+    def _beat(self) -> bool:
+        """续租；租约已过期或已被回收（执行层拒绝续租）→ False，调用方整批失败、不写。"""
+        try:
+            self.heartbeat()
+        except Exception:
+            self.session.rollback()
+            logger.warning("pmc_wfs_lease_lost_on_heartbeat")
+            return False
+        return True
 
     def _parse(self, raw_ref_id: UUID, record: JsonValue, stores: StoreDirectory) -> _Parsed:
         raise NotImplementedError
@@ -1200,7 +1233,7 @@ class LingxingWfsShippingListSyncHandler(LingxingPmcWfsSyncHandler):
                 )
             ).all():
                 items_by_parent.setdefault(child.shipping_list_ref_id, {})[
-                    (child.cargo_code, child.msku, child.local_sku)
+                    (child.cargo_code, child.lingxing_store_key, child.msku, child.local_sku)
                 ] = child
             for entry in self.session.scalars(
                 select(LingxingShippingListLogistics).where(

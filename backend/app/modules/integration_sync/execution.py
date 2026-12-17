@@ -528,11 +528,11 @@ class SyncRunExecutionService:
 
             if is_pmc_wfs and pmc_wfs_handler is not None:
                 # 整窗拉完、条数与去重后单数都对上才一次事务写入；
-                # 写入前在同一事务里锁租约行（#452 P2-2）
+                # 写入前在同一事务里锁租约行（#452 P2-2），租约过期就不续也不写（#452 复审）
                 pmc_wfs_handler(
                     self.session,
-                    heartbeat=lambda: self._heartbeat_lock(run.id),
-                    commit_guard=lambda: self._guard_managed_commit(run.id),
+                    heartbeat=lambda: self._renew_live_lease(run.id, commit=True),
+                    commit_guard=lambda: self._renew_live_lease(run.id, commit=False),
                 ).execute(run, interface)
                 return
 
@@ -1423,6 +1423,26 @@ class SyncRunExecutionService:
         with get_session_factory()() as heartbeat_session:
             SyncRunExecutionService._renew_sem_lease(heartbeat_session, run_id)
             heartbeat_session.commit()
+
+    def _renew_live_lease(self, run_id: UUID, *, commit: bool) -> None:
+        """Renew only a lease that has not expired yet (PMC WFS, #452 re-review).
+
+        An expired lease may already be handed to another worker even while lease recovery
+        has not removed the row, so it is never renewed: the caller stops and writes nothing.
+        ``commit=False`` keeps the caller's transaction open (fence before the ODS commit).
+        """
+        with self.session.no_autoflush:
+            lock = self.repository.get_lock_for_run_for_update(run_id)
+            if lock is None:
+                raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+            self.session.refresh(lock, attribute_names=["expires_at"])
+        now = utc_now()
+        if lock.expires_at <= now:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+        lock.heartbeat_at = now
+        lock.expires_at = now + LOCK_LEASE_DURATION
+        if commit:
+            self.session.commit()
 
     def _guard_managed_commit(self, run_id: UUID) -> None:
         """Fence managed business commits against concurrent lease recovery."""
