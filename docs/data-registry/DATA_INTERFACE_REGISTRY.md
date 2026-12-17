@@ -1,5 +1,17 @@
 # Data Interface Registry
 
+## Walmart V3 部署策略同步（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-POLICY-SYNC | 已审核版本的接口注册表和固定店铺规则 → 现有控制表逐店策略与 `registry-sync:v1` 部署记录 → 独立审批端 | Walmart 集成维护人，独立发布身份写入，审批端只读策略，主服务与 SCF 不获得发布权限 | 控制表保留当前版本、基准和策略摘要，变更意向沿用审计流。无新增业务数据、数据库表或 HTTP API。见 `PRPs/walmart-v3-policy-sync.md` 和 `docs/runbooks/walmart-v3-read-approval.md` |
+
+## Walmart V3 自动只读审批（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-READ-APPROVAL | 受保护网关的签名 POST → Redis 临时请求 → 独立审批端 → 现有云端一次性批准单与回执 | Walmart 集成维护人，沿用操作权限和店铺范围，独立策略额外限制发起人、操作和报表时间窗 | 无新业务 RAW、清洗、Core、页面或 HTTP API。短期请求和回执 15 秒过期，复用调用审计和写入账本。见 `PRPs/walmart-v3-read-approval.md`、`docs/runbooks/walmart-v3-read-approval.md` 及同一 PR |
+
 ## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
 
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。

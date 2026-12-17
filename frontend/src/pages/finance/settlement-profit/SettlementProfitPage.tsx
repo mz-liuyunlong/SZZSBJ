@@ -4,6 +4,7 @@
  * - 公司级费用、纯利这一版为空（第二层在 SP-3）；审核、待指定处理、结账在后续 PR。
  * - 「重算」：有重算权限才显示，一次一个店铺 × 月；店铺选项来自店铺维表（和这个月算没算过无关，终审 P1-01）。
  * - 右上角「？帮助」（同订单审核）。
+ * - SP-2：店铺级审核区、待指定处理、调整记录（StoreItemsSection）。
  * 全部读 /api/finance/settlement-profit，前端不做加减。
  */
 import { useQuery } from "@tanstack/react-query";
@@ -21,10 +22,14 @@ import {
   STORE_COLUMN_TEXT, isGap, monthOf, previousMonth, recalcStoreMonth, reconcileText, spErrorText, storeOptionLabel, useReconcile, useSpRefresh, useStores, useSummary,
   type ApiProfitRow, type ApiReconcileRow,
 } from "./settlementProfitApi";
+import StoreItemsSection from "./StoreItemsSection";
 import "./settlement-profit.css";
 
 const PAGE_SIZE = 100;
 const RECALC_PERMISSION = "action:finance:settlement-profit:recalc";
+const ADJUST_PERMISSION = "action:finance:settlement-profit:adjust";
+const REVIEW1_PERMISSION = "action:finance:settlement-profit:review1";
+const REVIEW2_PERMISSION = "action:finance:settlement-profit:review2";
 const num = (value: string | null | undefined) => (value == null || value === "" ? null : Number(value));
 const HELP: HelpSection[] = [
   { title: "这页看什么", body: "按「店铺 × ItemID × 账单月」看结算利润：订单行（销售、退款、佣金、WFS 配送费等）加上分到商品的店铺级费用（仓储费、调拨费、评价加速器），减去广告、SEM 和货本。下方「对平」逐期核对：账单明细合计 = 订单行 + 分到商品的费用 + 店铺合计单列（WFS 费用返还等）+ 待指定。这一版只读，公司级费用和纯利、审核、待指定处理、结账在后续版本。" },
@@ -33,6 +38,7 @@ const HELP: HelpSection[] = [
   { title: "待数据", body: "还没有数据源的列显示「待数据」，不是 0：广告 SP / SV、广告 SB、弃置货值、包装费（显示「等发货单」）。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
   { title: "未匹配 ItemID", body: "订单行对不上 Listing 的商品，按 MSKU 单独一行显示「未匹配 ItemID」。补好 Listing 映射后重算，金额会回到对应的商品上。" },
   { title: "怎么重算", body: "有重算权限的人点「重算」，选一家店（店铺维表里的全部店铺，这个月没算过的店也能选），一次算一家店的一个月，最长 60 秒，算完自动刷新。这个月这家店没有账单期时提示「不用算」。别人正在算同一家店同一个月时请稍后再试。" },
+  { title: "审核与待指定", body: "「店铺级费用：审核与待指定」里，评价加速器、WFS 费用返还、调拨费、没有订单号的多渠道配送费要初审、终审（同一人不能两道都审，退回要写原因）；仓储费、其他 WFS 服务费显示「不审」。分不出的仓储费 / 调拨费 / 评价加速器是「待指定」：有调整权限的人点「指定商品」，选本店本月已有的 ItemID，写原因，确定后立刻重算；缺售价的评价加速器还可以「改按销售额分」。调整记录也要初审、终审，被驳回或撤销后这笔回到待指定，可以重新指定。没见过的账单类型不能指定，要先补账单类型对照表。" },
   { title: "为什么现在一个月都结不了", body: "结账要求这个月的每一期回款对账都已终审、订单审核没有待审、店铺级项目都终审、没有待指定、对平、汇率齐、没有待数据的列。现在回款对账还没有终审通过的期，所以一个月都结不了，这是对的；结账在后续版本上线。" },
 ];
 
@@ -53,6 +59,9 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const refresh = useSpRefresh();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
   const canRecalc = hasPermission(me.data?.permissions, RECALC_PERMISSION);
+  const canAdjust = hasPermission(me.data?.permissions, ADJUST_PERMISSION);
+  const canReview1 = hasPermission(me.data?.permissions, REVIEW1_PERMISSION);
+  const canReview2 = hasPermission(me.data?.permissions, REVIEW2_PERMISSION);
   const storeParam = stores.length ? stores.join(",") : undefined;
   const summary = useSummary({ bill_month: month, store_id: storeParam, q: q || undefined, page: current, page_size: PAGE_SIZE });
   const reconcile = useReconcile({ bill_month: month, store_id: storeParam });
@@ -150,13 +159,16 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const failed = (reconcile.data ?? []).filter((r) => r.status !== "ok");
   // 用对平数据判断（对平接口不分页、覆盖筛选范围的全部店铺；当前页没有商品行也能看出来，审核 P3-3）
   const nonUsd = (reconcile.data ?? []).some((r) => Boolean(r.detail?.non_usd_rows));
+  // 指定商品弹窗的候选：本页表里出现过的 ItemID（按店铺）；后端仍校验「本店本月已有」
+  const itemOptions: Record<string, string[]> = {};
+  for (const r of data?.items ?? []) if (r.item_id) (itemOptions[r.store_id] ??= []).push(r.item_id);
 
   return (
     <PageShell page={page} headerActions={<HelpButton title="结算利润" sections={HELP} />}>
       {holder}
       <FinanceBoardFrame title="结算利润" subtitle={subtitle} preview={false} loading={summary.isPending} toolbar={toolbar}
         summary={<>
-          <Alert type="info" showIcon className="fin-sp__note" message="只读版：公司级费用和纯利、审核、待指定处理、结账在后续版本。广告 SP / SV 等待数据的列显示「待数据」。" />
+          <Alert type="info" showIcon className="fin-sp__note" message="公司级费用和纯利、结账在后续版本。广告 SP / SV 等待数据的列显示「待数据」。店铺级费用的审核和待指定在页面下方。" />
           {nonUsd && <Alert type="error" showIcon className="fin-sp__note" message="这个月账单里有非美元的行：没有换算、没有计入金额，这个月不能结账；请找管理员核对账单币种。" />}
           {failed.length > 0 && <Alert type="warning" showIcon className="fin-sp__note" message={`有 ${failed.length} 期没对平或有待指定，见页面下方「对平」`} />}
           {(data?.store_columns ?? []).length > 0 && (
@@ -175,6 +187,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
             serverPage={{ current, pageSize: PAGE_SIZE, total: data?.total ?? 0, onChange: (p) => setCurrent(p) }}
             emptyTitle="没有结算利润" emptyText="这个账单月还没有算过；有重算权限的人可以点「重算」" />
         )}
+        <StoreItemsSection month={month} storeParam={storeParam} canReview1={canReview1} canReview2={canReview2} canAdjust={canAdjust} itemOptions={itemOptions} />
         <Typography.Title level={5} className="fin-sp__section">对平（每店每期）</Typography.Title>
         {reconcile.error ? <Alert type="error" showIcon message={spErrorText(reconcile.error)} /> : (
           <Table<ApiReconcileRow> size="small" bordered pagination={false} rowKey={(r) => `${r.store_id}|${r.period_key}`} dataSource={reconcile.data ?? []} columns={reconcileColumns} scroll={{ x: 1100 }} />

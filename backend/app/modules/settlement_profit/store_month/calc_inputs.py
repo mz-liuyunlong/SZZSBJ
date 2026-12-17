@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-14.1"
+CALC_VERSION: Final = "2026-12-15.1"  # SP-2：无订单号 MCF 单列、审核状态归一、调整进计算

@@ -18,6 +18,8 @@ Destination = Literal[
     "review_accelerator",  # 按 ItemID 分摊（评价加速器权重），店铺级审核项目
     "discount_back",  # 店铺合计单列「WFS 费用返还」，不分摊
     "wfs_service_bill",  # 店铺合计单列「WFS 服务费（结算单口径）」，只为对平
+    # 没有订单号的多渠道配送费：店铺合计单列、待审（导师回复 44；带订单号的跟订单审核走）
+    "mcf_store",
     "ad_diff",  # 广告扣款：只列差异，不计入总额
     "inbound_diff",  # 入库运输费：只列差异，不计入总额
     "company_income",  # 公司收入：不计入总额，另列
@@ -48,8 +50,9 @@ DESTINATIONS: Final[dict[str, Destination]] = {
     "WFS Returned Item Disposal Fee": "wfs_service_bill",
     # 带订单号、订单行不收：照 WFS 退货处理费（导师回复 9）
     "Walmart Fault Return Restocked": "wfs_service_bill",
-    # 多渠道配送费本来进订单行（MCF 记发货店）；没有订单号时才会落到这里 → 进对平的 WFS 服务费
-    "WFS MultiChannelFulfillmentFee": "wfs_service_bill",
+    # 多渠道配送费本来进订单行（MCF 记发货店，跟订单审核走）；没有订单号时才会落到这里 →
+    # 店铺合计单列一项「多渠道配送费（无订单号）」，在结算利润审核（导师回复 44）
+    "WFS MultiChannelFulfillmentFee": "mcf_store",
 }
 
 # 按 ItemID 分摊的三类（分不出的部分 → 待指定）
