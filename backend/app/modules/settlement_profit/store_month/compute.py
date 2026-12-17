@@ -100,6 +100,30 @@ class WfsLineIn:
 
 
 @dataclass(slots=True)
+class AdjustmentIn:
+    """生效中的财务调整（SP-2）：指定商品（待指定 → ItemID）、备注「改按销售额分」。"""
+
+    id: str
+    line_key: str
+    kind: str  # assign_item / note
+    target_item_id: str | None = None
+    action: str | None = None  # note 调整的动作标记（amount_field 列）；普通备注为空
+
+
+# 评价加速器缺售价时财务确认「改按销售额分」：kind = note、amount_field = 这个值
+# （导师回复 44 第 5 条）。
+# 计算只认这个结构化字段，不看备注正文（SP-2 方案审核 P2-3）
+SALES_WEIGHT_ACTION = "sales_weight"
+
+
+def store_line_key(store_id: str, bill_month: date, source_kind: str, source_ref: str) -> str:
+    """店铺级项目的 line_key（主方案 §8.11：店铺 + 账单月 + source_kind + source_ref）。
+
+    调整按它引用店铺级项目。"""
+    return f"{store_id}|{bill_month.isoformat()}|{source_kind}|{source_ref}"[:320]
+
+
+@dataclass(slots=True)
 class StoreMonthInputs:
     store_id: str
     bill_month: date
@@ -114,6 +138,7 @@ class StoreMonthInputs:
     ads: list[tuple[date, str, str, Decimal]] | None  # None = 待数据
     snapshots: list[Snapshot]  # 每份快照带自己快照日的售价
     price_formula: PriceFormula = field(default_factory=PriceFormula)
+    adjustments: list[AdjustmentIn] = field(default_factory=list)  # 只放生效中（active）的
 
 
 # --------------------------------------------------------------------------- 输出
@@ -271,11 +296,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     windows = [(p.start, p.end) for p in inputs.periods if p.start and p.end]
     chosen = month_snapshots(inputs.snapshots, windows)  # type: ignore[arg-type]
     enrolled = {s.item_id for s in inputs.snapshots}
-    ra = review_accelerator_weights(
-        chosen,
-        {item: sales_amount[item] for item in enrolled},
-        inputs.price_formula,
-    )
+    enrolled_sales = {item: sales_amount[item] for item in enrolled}
+    ra = review_accelerator_weights(chosen, enrolled_sales, inputs.price_formula)
 
     def store_item(
         kind: str,
@@ -308,6 +330,21 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             )
         )
 
+    # 生效中的调整（SP-2）：按店铺级项目的 line_key 找
+    assigns = {
+        a.line_key: a for a in inputs.adjustments if a.kind == "assign_item" and a.target_item_id
+    }
+    sales_basis = {
+        a.line_key: a
+        for a in inputs.adjustments
+        if a.kind == "note" and a.action == SALES_WEIGHT_ACTION
+    }
+
+    def pending_key(kind: str, period: PeriodIn) -> str:
+        return store_line_key(
+            inputs.store_id, inputs.bill_month, "unassigned_bill", f"{period.key}:{kind}"
+        )
+
     def allocate(
         kind: str,
         period: PeriodIn,
@@ -316,8 +353,64 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         method: str,
         notes: list[str],
         reasons: Iterable[str] = (),
+        confirmed: AdjustmentIn | None = None,
     ) -> None:
         shares = largest_remainder(amount, weights) if amount else {}
+        if confirmed is not None and amount:
+            # 财务确认「改按销售额分」（终审第 4 轮 P1-01）：行的身份不变，仍是这一笔待指定
+            # （unassigned_bill + 后缀，同一个 line_key），调整一直挂在原来那一行上。
+            # 分出来了 → assigned + 分摊结果；按销售额也分不出 → 仍待指定、调整照样生效。
+            tag = f"adjustment:{confirmed.id}"
+            if shares:
+                for item, share in shares.items():
+                    acc[(item, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += share
+                    acc[(item, None)][period.key].active = True
+                store_item(
+                    "unassigned_bill",
+                    period,
+                    amount,
+                    suffix=f":{kind}",
+                    description=kind,
+                    method=method,
+                    allocation=shares,
+                    reasons=reasons,
+                    notes=[*notes, tag],
+                    assign_status="assigned",
+                )
+                allocated_total[period.key] += amount
+            else:
+                store_item(
+                    "unassigned_bill",
+                    period,
+                    amount,
+                    suffix=f":{kind}",
+                    description=kind,
+                    reasons=reasons,
+                    notes=[*notes, tag, "sales_weight_no_sales"],
+                    assign_status="pending",
+                )
+                pending_total[period.key] += amount
+            return
+        assign = assigns.get(pending_key(kind, period)) if amount and not shares else None
+        if assign is not None:
+            # 分不出、财务指定了商品（调整立刻进计算，调整本身走初审 / 终审）：整笔进那个商品
+            target = assign.target_item_id or ""
+            acc[(target, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += amount
+            acc[(target, None)][period.key].active = True
+            store_item(
+                "unassigned_bill",
+                period,
+                amount,
+                suffix=f":{kind}",
+                description=kind,
+                method="assigned_item",
+                allocation={target: amount},
+                reasons=reasons,
+                notes=[*notes, f"adjustment:{assign.id}"],
+                assign_status="assigned",
+            )
+            allocated_total[period.key] += amount
+            return
         if shares:
             for item, share in shares.items():
                 acc[(item, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += share
@@ -380,20 +473,32 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         # 评价加速器
         ra_reasons = ["price_missing"] if ra.price_missing else []
         ra_notes = [f"basis:{ra.basis}"] + [f"price_missing:{i}" for i in ra.price_missing]
+        ra_weights, ra_method = ra.weights, f"review_{ra.basis}"
+        confirmed = sales_basis.get(pending_key("review_accelerator", period))
+        if ra.price_missing and confirmed is not None:
+            # 缺售价、财务确认「改按销售额分」：这笔按报名商品当月销售额分（导师回复 44 第 5 条）
+            ra_weights = {i: v for i, v in enrolled_sales.items() if v > 0}
+            ra_method = "review_sales_confirmed"
+        else:
+            confirmed = None
         allocate(
             "review_accelerator",
             period,
             dests.get("review_accelerator", ZERO),
-            ra.weights,
-            f"review_{ra.basis}",
+            ra_weights,
+            ra_method,
             ra_notes,
             ra_reasons,
+            confirmed=confirmed,
         )
 
         if dests.get("discount_back"):
             store_item(
                 "discount_back", period, dests["discount_back"], assign_status="not_applicable"
             )
+        if dests.get("mcf_store"):
+            # 没有订单号的多渠道配送费：店铺合计单列、待审（导师回复 44）
+            store_item("mcf", period, dests["mcf_store"], assign_status="not_applicable")
         if unknown.get(period.key):
             amount = sum(unknown[period.key].values(), ZERO)
             store_item(
@@ -480,7 +585,11 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         bill = bill_total[period.key]
         order = order_total[period.key]
         allocated = allocated_total[period.key]
-        store_columns = dests.get("discount_back", ZERO) + dests.get("wfs_service_bill", ZERO)
+        store_columns = (
+            dests.get("discount_back", ZERO)
+            + dests.get("wfs_service_bill", ZERO)
+            + dests.get("mcf_store", ZERO)
+        )
         pending = pending_total[period.key]
         diff = bill - (order + allocated + store_columns + pending)
         if non_usd.get(period.key):
