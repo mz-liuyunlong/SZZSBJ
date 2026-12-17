@@ -577,6 +577,10 @@ class WalmartGateway:
         return self._registry
 
     @property
+    def delegated_stores(self) -> frozenset[str]:
+        return self._delegated_stores
+
+    @property
     def stores(self) -> frozenset[str]:
         return self._client.allowed_stores
 
@@ -863,12 +867,33 @@ class WalmartGateway:
                 error_code = "WALMART_REPORT_RECEIPT_PENDING"
             ledger_failure: str | None = None
             try:
-                self._ledger.finish(
-                    idempotency_key,
-                    outcome=outcome,
-                    status_code=result.status_code,
-                    error_code=error_code,
-                )
+                finish = self._ledger.finish
+                throttle = getattr(self._ledger, "finish_report_throttle", None)
+                if (
+                    store_code in self._delegated_stores
+                    and operation_key == "report_request_create"
+                    and result.status_code == 429
+                    and outcome == "unknown"
+                    and not verification_required
+                    and result.data is None
+                    and result.report_request_id is None
+                    and isinstance(result.request_id, str)
+                    and re.fullmatch("[0-9a-f]{32}", result.request_id)
+                    and callable(throttle)
+                ):
+                    throttle(
+                        idempotency_key,
+                        report_type=prepared.query["reportType"],
+                        request_id=result.request_id,
+                        provider_error=result.provider_error,
+                    )
+                else:
+                    finish(
+                        idempotency_key,
+                        outcome=outcome,
+                        status_code=result.status_code,
+                        error_code=error_code,
+                    )
             except Exception as error:
                 # Walmart already answered; the ledger could not record it. The audit row
                 # still goes out (with the ledger failure), the key stays "attempting" so

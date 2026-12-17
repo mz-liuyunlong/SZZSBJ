@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -203,6 +203,7 @@ class DbWriteLedger:
                         approval_ref=approval_ref,
                         request_sha256=request_sha256,
                         outcome="attempting",
+                        updated_at=_now(),
                     )
                 )
                 try:
@@ -227,13 +228,34 @@ class DbWriteLedger:
             entry.actor_uid = actor_uid
             entry.approval_ref = approval_ref
             entry.attempts += 1
+            if entry.note and entry.note.startswith("wm429:"):
+                entry.note = None
             entry.status_code = None
             entry.error_code = None
             entry.updated_at = _now()
             session.commit()
 
+    def finish_report_throttle(
+        self, key: str, *, report_type: str, request_id: str, provider_error: Any
+    ) -> None:
+        from app.modules.walmart_scf.report_recovery import throttle_note
+
+        self.finish(
+            key,
+            outcome="unknown",
+            status_code=429,
+            error_code="WALMART_HTTP_429",
+            throttle_note=throttle_note(report_type, request_id, provider_error),
+        )
+
     def finish(
-        self, key: str, *, outcome: str, status_code: int | None, error_code: str | None
+        self,
+        key: str,
+        *,
+        outcome: str,
+        status_code: int | None,
+        error_code: str | None,
+        throttle_note: str | None = None,
     ) -> None:
         with self._factory() as session:
             entry = self._locked(session, key)
@@ -243,7 +265,15 @@ class DbWriteLedger:
             entry.outcome = outcome
             entry.status_code = status_code
             entry.error_code = error_code
-            entry.updated_at = _now()
+            finished = _now()
+            if throttle_note is not None:
+                started = entry.updated_at
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=UTC)
+                # Keep both submission and reply inside the read-back window.
+                if timedelta(0) <= finished - started < timedelta(minutes=9):
+                    entry.note = throttle_note
+            entry.updated_at = finished
             session.commit()
 
     def status(self, key: str) -> str | None:
