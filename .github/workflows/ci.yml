@@ -834,7 +834,7 @@ jobs:
         run: |
           test_stage="$(mktemp -d "$RUNNER_TEMP/walmart-foundation.XXXXXX")"
           cp -R "$RUNNER_TEMP/walmart-scf-stage/app" "$test_stage/app"
-          for module in auto_approval owner_approval scan_recovery pagination client planner provider_rate provider_rate_catalog; do
+          for module in auto_approval owner_approval policy_sync scan_recovery pagination client planner provider_rate provider_rate_catalog; do
             cp "backend/app/integrations/walmart/$module.py" "$test_stage/app/integrations/walmart/"
           done
           PYTHONPATH="$test_stage:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py

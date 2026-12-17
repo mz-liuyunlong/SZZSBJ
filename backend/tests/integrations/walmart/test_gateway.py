@@ -72,6 +72,7 @@ class _Gateway:
             provider_error=reply.provider_error,
             content_type=reply.content_type,
             pdf=reply.pdf,
+            request_id=reply.request_id,
         )
 
 
@@ -1559,3 +1560,55 @@ def test_delegation_respects_scope_across_entire_catalog(world):
                     actor=_user("*"), store_code=OTHER, operation_key=key, approval_ref=None
                 )
     assert not transport.calls
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_signed_report_rejection_requires_consistent_envelope(world, monkeypatch, mixed):
+    from app.integrations.walmart.contracts import sha256_hex
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE}),
+    )
+    bridge = gateway._client.gateway._bridges[STORE]
+    bridge._owner_approval = sha256_hex
+    bridge._invoker._executor._authorize_signed = lambda event, req: None
+    if mixed:
+        invoke = bridge._invoker.invoke
+        monkeypatch.setattr(
+            bridge._invoker,
+            "invoke",
+            lambda event: {**invoke(event), "data": {"requestId": "issued"}},
+        )
+    transport.push(
+        STORE,
+        "/v3/reports/reportRequests",
+        400,
+        {"errors": {"error": [{"code": "MISSING_REQUEST_PARAM", "category": "DATA"}]}},
+    )
+
+    def create():
+        return gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*"),
+            params={"reportType": "SETTLEMENT", "reportVersion": "v1"},
+            body={},
+        )
+
+    if mixed:
+        with pytest.raises(GatewayError):
+            create()
+        assert records[-1].outcome == "unknown"
+    else:
+        result = create()
+        assert (
+            result.request_id
+            and records[-1].error_code == f"MISSING_REQUEST_PARAM:{result.request_id}"
+        )
+        assert records[-1].outcome == "provider_error"
+    assert len(transport.calls) == 1
