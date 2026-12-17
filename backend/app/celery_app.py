@@ -152,6 +152,11 @@ def create_celery_app(
                 "task": "ai_runtime.recover_keyword_jobs",
                 "schedule": 60.0,
             },
+            "walmart-report-429-readback": {
+                "task": "walmart_scf.reconcile_report_throttles",
+                "schedule": 300.0,
+                "options": {"expires": 270},
+            },
             "walmart-remote-recovery": {
                 "task": "walmart_remote.recovery_tick",
                 "schedule": 600.0,

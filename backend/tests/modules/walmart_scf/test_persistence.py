@@ -328,6 +328,29 @@ def pg_factory() -> Iterator[sessionmaker[Session]]:
         admin.dispose()
 
 
+def test_postgres_throttle_readback_one_claim_per_window(pg_factory):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.walmart_scf.report_recovery_repository import claim, complete
+
+    ledger = DbWriteLedger(pg_factory)
+    key = "report-429-pg"
+    ledger.begin(key, **{**FIELDS, "operation_key": "report_request_create"})
+    ledger.finish_report_throttle(
+        key, report_type="SETTLEMENT", request_id="a" * 32, provider_error=None
+    )
+    now = datetime.now(UTC)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for minute, expected in [(20, "first_empty"), (65, "failed")]:
+            at = now + timedelta(minutes=minute)
+            futures = [pool.submit(claim, pg_factory, FIELDS["store_code"], at) for _ in range(8)]
+            wins = [job.result() for job in futures if job.result() is not None]
+            assert len(wins) == 1
+            assert complete(pg_factory, wins[0], at, "empty", uuid4().hex) == expected
+    assert ledger.status(key) == "failed"
+
+
 def test_postgres_concurrent_claims_serialize_on_the_row(pg_factory) -> None:
     ledger = DbWriteLedger(pg_factory)
     key = "wfs-create:PMC-PG"
