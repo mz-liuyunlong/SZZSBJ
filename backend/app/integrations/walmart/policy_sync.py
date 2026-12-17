@@ -18,6 +18,7 @@ from app.integrations.walmart.contracts import (
     sha256_hex,
 )
 from app.integrations.walmart.owner_approval import (
+    MAX_POLICY_RELEASE_BYTES,
     OwnerApprovalError,
     _prepare_publication,
     build_policy_manifest,
@@ -34,14 +35,14 @@ _DENIED = "WALMART_POLICY_SYNC_DENIED"
 _READ = """
 local function current()
     if redis.call('PTTL', KEYS[1]) ~= -1 or redis.call('PTTL', KEYS[2]) ~= -1
-       or redis.call('HGET', KEYS[1], 'enabled') ~= '1' then return nil end
+       or redis.call('HGET', KEYS[1], 'enabled') ~= '1' then return 'CONTROL_NOT_READY' end
     local marker = redis.call('HGET', KEYS[1], ARGV[1])
-    if marker and (#marker == 0 or #marker > 1024) then return nil end
+    if marker and (#marker == 0 or #marker > 1024) then return 'MARKER_INVALID' end
     local values = {marker or ''}
     for _, row in ipairs(cjson.decode(ARGV[2])) do
-        if redis.call('HGET', KEYS[1], row.key) ~= '1' then return nil end
+        if redis.call('HGET', KEYS[1], row.key) ~= '1' then return 'KEY_INACTIVE:' .. row.store end
         local raw = redis.call('HGET', KEYS[1], 'policy:' .. row.store)
-        if not raw or #raw > 65536 then return nil end
+        if not raw or #raw > 65536 then return 'POLICY_UNAVAILABLE:' .. row.store end
         values[#values+1] = raw
     end
     return values
@@ -51,7 +52,7 @@ _COMMIT = (
     _READ
     + """
 local values = current()
-if not values then return 0 end
+if type(values) ~= 'table' then return 0 end
 for i, value in ipairs(values) do
     if value ~= ARGV[i+5] then return 0 end
 end
@@ -98,7 +99,75 @@ def _snapshot(raw: bytes, store: str) -> dict[str, Any]:
     return value
 
 
-def _read(client: Any, rules: dict[str, OwnerRules]):
+class PolicyMismatch(OwnerApprovalError):
+    """Only emit fixed diagnostics and validated store codes, never remote data."""
+
+    def __init__(self, reason: str, store: str = ""):
+        suffix = f" store={store}" if re.fullmatch(r"(?:HK|CN)[0-9]{4}", store) else ""
+        super().__init__(f"{_DENIED} reason={reason}{suffix}")
+
+
+def _verify_bootstrap(
+    archive: Any, rules: dict[str, OwnerRules], policies: dict[str, dict[str, Any]]
+) -> None:
+    # These are archived contracts, not today's catalog: a legitimate first
+    # deployment can already contain additions, edits and removals.
+    if archive is None:
+        raise PolicyMismatch("BOOTSTRAP_ARCHIVE_REQUIRED")
+    if (
+        not isinstance(archive, dict)
+        or set(archive) not in ({"schema", "manifests"}, {"schema", "release", "manifests"})
+        or type(archive["schema"]) is not int
+        or archive["schema"] != 1
+        or not isinstance(archive["manifests"], list)
+        or len(archive["manifests"]) != len(rules)
+        or len(canonical_json(archive)) > MAX_POLICY_RELEASE_BYTES
+    ):
+        raise PolicyMismatch("BOOTSTRAP_ARCHIVE_INVALID")
+    seen = set()
+    for manifest in archive["manifests"]:
+        store = manifest.get("store") if isinstance(manifest, dict) else None
+        if not isinstance(store, str) or store not in rules or store in seen:
+            raise PolicyMismatch("BOOTSTRAP_STORE_SET")
+        seen.add(store)
+        pin = rules[store].manifest
+        live = policies[store]
+        if sha256_hex(manifest) != pin or live["manifest_sha256"] != pin:
+            raise PolicyMismatch("MANIFEST_DIGEST_MISMATCH", store)
+        try:
+            # Authenticate the entire archive row before interpreting contracts.
+            # Recompute the snapshot from the pinned historic document, without
+            # rebuilding its registry_version from a store-specific subset.
+            revision = manifest["revision"]
+            contracts = manifest["contracts"]
+            previous = manifest["previous_sha256"]
+            keys = [operation_from_contract(c).key for c in contracts]
+            if (
+                set(manifest)
+                != {"schema", "store", "release", "revision", "previous_sha256", "contracts"}
+                or type(manifest["schema"]) is not int
+                or manifest["schema"] != 1
+                or not _SHA.fullmatch(manifest["release"])
+                or archive.get("release", manifest["release"]) != manifest["release"]
+                or type(revision) is not int
+                or not 1 <= revision <= 2147483647
+                or (revision == 1 and previous != "")
+                or (revision > 1 and not re.fullmatch("[a-f0-9]{64}", previous))
+                or not isinstance(contracts, list)
+                or not 1 <= len(contracts) <= 256
+                or keys != sorted(set(keys))
+            ):
+                raise ValueError
+            expected = {shared_contract_scope(store, c): 1 for c in contracts}
+        except Exception:
+            raise PolicyMismatch("BOOTSTRAP_MANIFEST_INVALID", store) from None
+        if revision != live["revision"]:
+            raise PolicyMismatch("POLICY_REVISION_MISMATCH", store)
+        if expected != live["scopes"]:
+            raise PolicyMismatch("POLICY_SCOPES_MISMATCH", store)
+
+
+def _read(client: Any, rules: dict[str, OwnerRules], archive: Any = None):
     _require(1 <= len(rules) <= 200 and all(r.delegated for r in rules.values()))
     identity = [
         {"store": store, "key": "key:" + hashlib.sha256(rule.kid.encode()).hexdigest()}
@@ -106,17 +175,30 @@ def _read(client: Any, rules: dict[str, OwnerRules]):
     ]
     args = (2, _KEYS[0], _KEYS[2], _MARKER, canonical_json(identity))
     values = client.eval(_READ + "return current()", *args)
+    if isinstance(values, bytes):
+        reason, _, store = values.decode("ascii").partition(":")
+        if reason in {"CONTROL_NOT_READY", "MARKER_INVALID", "KEY_INACTIVE", "POLICY_UNAVAILABLE"}:
+            raise PolicyMismatch(reason, store)
     _require(isinstance(values, list) and len(values) == len(rules) + 1)
-    policies = {s: _snapshot(raw, s) for s, raw in zip(sorted(rules), values[1:], strict=True)}
+    policies = {}
+    for store, raw in zip(sorted(rules), values[1:], strict=True):
+        try:
+            policies[store] = _snapshot(raw, store)
+        except Exception:
+            raise PolicyMismatch("POLICY_SNAPSHOT_INVALID", store) from None
     pins = sha256_hex({s: [r.kid, r.manifest] for s, r in rules.items()})
     previous = None
     if values[0]:
-        marker = json.loads(values[0])
-        previous = marker["release"]
-        _require(_SHA.fullmatch(previous))
-        _require(values[0] == _marker(pins, previous, policies))
+        try:
+            marker = json.loads(values[0])
+            previous = marker["release"]
+            _require(_SHA.fullmatch(previous))
+        except Exception:
+            raise PolicyMismatch("MARKER_INVALID") from None
+        if values[0] != _marker(pins, previous, policies):
+            raise PolicyMismatch("DEPLOYMENT_SNAPSHOT_DRIFT")
     else:
-        _require(all(p["manifest_sha256"] == rules[s].manifest for s, p in policies.items()))
+        _verify_bootstrap(archive, rules, policies)
     return args, values, policies, pins, previous
 
 
@@ -164,11 +246,12 @@ def sync_deployment(
     release: str,
     check_ancestry: Callable[[str, str], None],
     preview: bool,
+    bootstrap: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve the whole registered catalog, never a caller-supplied key list."""
     _require(_SHA.fullmatch(release) and type(preview) is bool)
     _validate_catalog(registry)
-    args, values, policies, pins, previous = _read(client, rules)
+    args, values, policies, pins, previous = _read(client, rules, bootstrap)
     if previous and previous != release:
         check_ancestry(previous, release)
     changes = []
@@ -211,5 +294,6 @@ def sync_deployment(
     result = client.eval(
         _COMMIT, *args, marker, canonical_json(changes), canonical_json(summary), *values
     )
-    _require(type(result) is int and result == 1)
+    if type(result) is not int or result != 1:
+        raise PolicyMismatch("CONCURRENT_POLICY_CHANGE")
     return {**summary, "status": "PUBLISHED" if changes else "CHECKPOINTED"}

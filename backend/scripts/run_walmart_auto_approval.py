@@ -17,8 +17,12 @@ from app.integrations.walmart.auto_approval import (
 )
 from app.integrations.walmart.contract_signing import ContractVerifier
 from app.integrations.walmart.contracts import sha256_hex
-from app.integrations.walmart.owner_approval import _directory, read_private_json
-from app.integrations.walmart.policy_sync import deployed_rules, sync_deployment
+from app.integrations.walmart.owner_approval import (
+    MAX_POLICY_RELEASE_BYTES,
+    _directory,
+    read_private_json,
+)
+from app.integrations.walmart.policy_sync import PolicyMismatch, deployed_rules, sync_deployment
 from app.integrations.walmart.unified_api import reviewed_registry
 
 _PUBLISHER = "SZZSBJ_WALMART_POLICY_PUBLISHER_REDIS_URL"
@@ -57,11 +61,15 @@ def main() -> int:
     action.add_argument("--sync-deployment", action="store_true")
     action.add_argument("--follow-deployment", action="store_true")
     parser.add_argument("--release", help="Expected deployed Git commit for preview/sync")
+    parser.add_argument(
+        "--bootstrap-manifests", type=Path, help="Private archive of reviewed pre-sync manifests"
+    )
     args = parser.parse_args()
     try:
         publishing = args.preview_deployment or args.sync_deployment
         if (
             (args.check and (publishing or args.follow_deployment))
+            or (args.bootstrap_manifests and not publishing)
             or publishing != (args.release is not None)
             or (_PUBLISHER in os.environ and not publishing)
             or (publishing and _OWNER in os.environ)
@@ -99,6 +107,18 @@ def main() -> int:
         registry = reviewed_registry()
         if publishing:
             _verify_release(args.release)
+            archive = None
+            if args.bootstrap_manifests:
+                try:
+                    directory = _directory(args.bootstrap_manifests.parent)
+                    try:
+                        archive = read_private_json(
+                            directory, args.bootstrap_manifests.name, limit=MAX_POLICY_RELEASE_BYTES
+                        )
+                    finally:
+                        os.close(directory)
+                except Exception:
+                    raise PolicyMismatch("BOOTSTRAP_FILE_INVALID") from None
             with mailbox_client(os.environ[_PUBLISHER]) as publisher:
                 receipt = sync_deployment(
                     publisher,
@@ -107,6 +127,7 @@ def main() -> int:
                     release=args.release,
                     check_ancestry=_check_ancestry,
                     preview=args.preview_deployment,
+                    bootstrap=archive,
                 )
             print(json.dumps(receipt, sort_keys=True))
             return 0
@@ -121,6 +142,9 @@ def main() -> int:
                     time.sleep(0.1)
                 else:
                     print("WALMART_AUTO_READ=" + state, flush=True)
+    except PolicyMismatch as error:
+        print(str(error), flush=True)
+        return 2
     except Exception:
         print("WALMART_AUTO_APPROVAL_STOPPED", flush=True)
         return 2

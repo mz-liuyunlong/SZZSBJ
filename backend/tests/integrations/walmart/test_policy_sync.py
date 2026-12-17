@@ -27,6 +27,7 @@ NEXT = "b" * 40
 
 class Deployment:
     def __init__(self, catalog, count=1):
+        self.archive = {"schema": 1, "manifests": []}
         self.rules = {}
         self.rows = {}
         self.marker = b""
@@ -41,6 +42,7 @@ class Deployment:
                 previous_sha256="0" * 64,
                 operation_keys=list(catalog.keys()),
             )
+            self.archive["manifests"].append(doc)
             digest = sha256_hex(doc)
             self.rules[store] = OwnerRules(digest, "test-owner", {}, 0, True)
             _, snapshot = _prepare_publication(
@@ -67,7 +69,8 @@ class Deployment:
             catalog,
             self.rules,
             release=release,
-            preview=False,
+            preview=kwargs.get("preview", False),
+            bootstrap=kwargs.get("bootstrap", self.archive),
             check_ancestry=kwargs.get("check", lambda *_: None),
         )
 
@@ -191,10 +194,14 @@ def test_deployment_cli_separates_publisher_and_consumer(tmp_path, monkeypatch):
     common = ["test", "--rules", str(private), "--reviewed-digest", sha256_hex(plan)]
     monkeypatch.setattr(cli, "mailbox_client", lambda url: nullcontext(db))
     monkeypatch.setattr(cli, "_verify_release", lambda expected: None)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_bytes(canonical_json(db.archive))
+    baseline.chmod(0o600)
     monkeypatch.setenv(cli._PUBLISHER, "publisher")
-    monkeypatch.setattr(sys, "argv", [*common, "--preview-deployment", "--release", NEXT])
+    publish = [*common, "--bootstrap-manifests", str(baseline)]
+    monkeypatch.setattr(sys, "argv", [*publish, "--preview-deployment", "--release", NEXT])
     assert cli.main() == 0 and not db.history
-    monkeypatch.setattr(sys, "argv", [*common, "--sync-deployment", "--release", NEXT])
+    monkeypatch.setattr(sys, "argv", [*publish, "--sync-deployment", "--release", NEXT])
     monkeypatch.setenv(cli._OWNER, "consumer")
     assert cli.main() == 2 and not db.history
     monkeypatch.delenv(cli._OWNER)
@@ -211,3 +218,40 @@ def test_deployment_cli_separates_publisher_and_consumer(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.OwnerWorker, "step", stop)
     with pytest.raises(SystemExit, match="0"):
         cli.main()
+
+
+@pytest.mark.parametrize("field", ["scopes", "revision"])
+@pytest.mark.parametrize("preview", [True, False])
+def test_first_sync_refuses_tampering_even_with_original_digest(field, preview):
+    catalog = reviewed_registry()
+    db = Deployment(catalog, 8)
+    store = "CN9007"
+    original = json.loads(db.rows[store])
+    if field == "scopes":
+        original["scopes"].popitem()
+    else:
+        original["revision"] += 1
+    assert original["manifest_sha256"] == db.rules[store].manifest
+    db.rows[store] = canonical_json(original)
+    before = dict(db.rows)
+    with pytest.raises(OwnerApprovalError, match=f"POLICY_{field.upper()}_MISMATCH store={store}"):
+        db.deploy(catalog, preview=preview)
+    assert db.rows == before and not db.history and not db.marker
+
+
+def test_first_sync_requires_authentic_archive_then_tracks_new_registry():
+    old = subset("recon_report_dates")
+    db = Deployment(old, 2)
+    new = reviewed_registry()
+    first, second = db.archive["manifests"]
+    for archive in [
+        None,
+        {"schema": 1, "manifests": [first, first]},
+        {"schema": 1, "manifests": [first, {**second, "revision": 3}]},
+    ]:
+        with pytest.raises(OwnerApprovalError, match="BOOTSTRAP|DIGEST_MISMATCH"):
+            db.deploy(new, bootstrap=archive)
+        assert not db.history and not db.marker
+    assert db.deploy(new)["status"] == "PUBLISHED"
+    assert db.deploy(old, "c" * 40, bootstrap=None)["status"] == "PUBLISHED"
+    assert deployed_rules(db, old, db.rules).keys() == db.rules.keys()

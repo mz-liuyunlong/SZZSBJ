@@ -267,6 +267,7 @@ def verify_policy_sync(client):
     small = ContractRegistry((first,))
     both = ContractRegistry((first, second))
     anchors = {}
+    manifests = []
     for store in (store_a, store_b):
         m = build_policy_manifest(
             small,
@@ -278,19 +279,41 @@ def verify_policy_sync(client):
         )
         digest = sha256_hex(m)
         publish_reviewed_policy(client, small, m, reviewed_digest=digest, expected_release="a" * 40)
+        manifests.append(m)
         anchors[store] = {"mode": "all-authorized-v3", "kid": kid, "manifest_sha256": digest}
     plan = {"schema": 2, "stores": anchors}
     pins = load_rules(plan, reviewed_digest=sha256_hex(plan))
 
     def deploy(reg, rev, preview=False, check=lambda a, b: None):
         return sync_deployment(
-            client, reg, pins, release=rev * 40, preview=preview, check_ancestry=check
+            client,
+            reg,
+            pins,
+            release=rev * 40,
+            preview=preview,
+            check_ancestry=check,
+            bootstrap={"schema": 1, "manifests": manifests},
         )
 
     def snapshot():
         return client.hmget(control, ["registry-sync:v1", "policy:" + store_a, "policy:" + store_b])
 
     before = snapshot()
+    for field, value in (("revision", 2), ("scopes", {"contract:HK9802:" + "f" * 64: 1})):
+        changed = json.loads(before[2])
+        changed[field] = value
+        client.hset(
+            control, "policy:" + store_b, json.dumps(changed, sort_keys=True, separators=(",", ":"))
+        )
+        tampered = snapshot()
+        prior = client.xlen(audit)
+        expect_error(
+            lambda: deploy(both, "b"),
+            OwnerApprovalError,
+            f"WALMART_POLICY_SYNC_DENIED reason=POLICY_{field.upper()}_MISMATCH store={store_b}",
+        )
+        assert snapshot() == tampered and client.xlen(audit) == prior
+        client.hset(control, "policy:" + store_b, before[2])
     assert deploy(both, "b", True)["status"] == "PREVIEW"
     assert snapshot() == before
     assert deploy(small, "b")["status"] == "CHECKPOINTED"
@@ -304,12 +327,18 @@ def verify_policy_sync(client):
         client.hset(control, "policy:" + store_b, b"changed")
 
     expect_error(
-        lambda: deploy(both, "c", check=intervene), OwnerApprovalError, "WALMART_POLICY_SYNC_DENIED"
+        lambda: deploy(both, "c", check=intervene),
+        OwnerApprovalError,
+        "WALMART_POLICY_SYNC_DENIED reason=CONCURRENT_POLICY_CHANGE",
     )
     assert snapshot()[:2] == before[:2]
     client.hset(control, "policy:" + store_b, before[2])
     client.hset(control, "enabled", "0")
-    expect_error(lambda: deploy(both, "c"), OwnerApprovalError, "WALMART_POLICY_SYNC_DENIED")
+    expect_error(
+        lambda: deploy(both, "c"),
+        OwnerApprovalError,
+        "WALMART_POLICY_SYNC_DENIED reason=CONTROL_NOT_READY",
+    )
     assert snapshot() == before
     client.hset(control, "enabled", "1")
     receipt = deploy(both, "c")
