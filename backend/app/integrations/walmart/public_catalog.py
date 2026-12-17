@@ -5,6 +5,7 @@ response caps are local transport bounds, not provider limits.
 """
 
 from app.integrations.walmart.contracts import Field, Operation
+from app.integrations.walmart.marketplace_extensions import marketplace_extensions
 from app.integrations.walmart.public_feed_catalog import reviewed_feed_operations
 from app.integrations.walmart.public_wire import MAX_TRANSFER_BYTES
 
@@ -88,6 +89,7 @@ def reviewed_public_operations() -> tuple[Operation, ...]:
     )
     return (
         *reviewed_feed_operations(),
+        *marketplace_extensions(),
         *(
             _get(
                 key,

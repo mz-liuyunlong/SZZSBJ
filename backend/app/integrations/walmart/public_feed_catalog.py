@@ -129,7 +129,14 @@ def _price_schema() -> dict[str, Any]:
     )
 
 
-def _feed(value: str, reference: str, scope: str, media: tuple[str, ...]) -> Operation:
+def _feed(
+    value: str,
+    reference: str,
+    scope: str,
+    media: tuple[str, ...],
+    *,
+    inline: dict[str, Any] | None = None,
+) -> Operation:
     name = value.upper()
     cap = FEED_LIMITS[name][2]
     # Exactly one file part. The encoder charges 1024 extra bytes per part.
@@ -148,7 +155,7 @@ def _feed(value: str, reference: str, scope: str, media: tuple[str, ...]) -> Ope
         has_body=True,
         body_required=True,
         request_content_type="multipart/form-data" if media else "application/json",
-        request_schema=_upload_schema(media) if media else _price_schema(),
+        request_schema=_upload_schema(media) if media else inline or _price_schema(),
         wire={
             "response_media": ["application/json"],
             "return_write_response": True,
@@ -160,13 +167,66 @@ def _feed(value: str, reference: str, scope: str, media: tuple[str, ...]) -> Ope
     )
 
 
+def _inline_feed(value: str, reference: str, scope: str, record: str) -> Operation:
+    header = record + "FeedHeader"
+    schema = _object(
+        {
+            header: {"type": "object", "minProperties": 1},
+            record: {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "object", "minProperties": 1},
+            },
+        },
+        header,
+        record,
+    )
+    return _feed(value, reference, scope, (), inline=schema)
+
+
 def reviewed_feed_operations() -> tuple[Operation, ...]:
     """Distinct keys pin each feedType, even for identical POST paths."""
     xml = ("application/xml", "text/xml")
     return (
+        _feed("CPT_SELLER_ELIGIBILITY", "pricebulkuploads", "price", xml),
         _feed("MP_INVENTORY", "post_v3-feeds", "inventory", ("application/json",)),
         _feed("inventory", "post_v3-feeds", "inventory", ("application/json", *xml)),
         _feed("PRICE_AND_PROMOTION", "post_v3-feeds-feedtype-price-and-promotion", "price", ()),
         _feed("price", "pricebulkuploads", "price", xml),
         _feed("promo", "updatebulkpromotionalprice", "price", xml),
+        _inline_feed(
+            "PROGRAM_ACTIONS",
+            "bulkmigrateoffersforsimplifiedshippingsettings",
+            "shipping",
+            "ProgramAction",
+        ),
+        _inline_feed(
+            "WALMART_FUNDED_INCENTIVES_ENROLLMENT",
+            "walmartfundedincentivesenrollment",
+            "incentives",
+            "ProgramAction",
+        ),
+        _inline_feed(
+            "INCENTIVE_ENROLLMENT",
+            "reducedreferralfeeincentivesenrollment",
+            "incentives",
+            "ProgramAction",
+        ),
+        _inline_feed("OMNI_RICH_MEDIA", "richmediaoperation", "items", "SupplierItem"),
+        _feed("RETURNS_OVERRIDES", "bulkitemoverridefeed", "returns", ("application/zip",)),
+        _feed("OMNI_WFS", "convertitemforwfs", "wfs_items", ("application/json",)),
+        _feed("LAGTIME", "lagtime", "shipping", ("application/json", *xml)),
+        _feed("MP_ITEM", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_ITEM_MATCH", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),
+        _feed("DELETE_ITEM", "itembulkuploads", "items_delete", ("application/json",)),
+        _feed("ITEM", "itembulkuploads", "items", ("application/json",)),
+        _feed("SPLIT_AND_MERGE", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_VIRTUAL_PACK_BUNDLE", "itembulkuploads", "items", ("application/json",)),
+        _feed("OMNI_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_ITEM_PRICE_UPDATE", "itembulkuploads", "price", ("application/json",)),
+        _feed("MP_WFS_ITEM", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_WFS_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),
+        _feed("SKU_TEMPLATE_MAP", "itembulkuploads", "shipping", ("application/json",)),
+        _feed("SHIPPING_OVERRIDES", "itembulkuploads", "shipping", ("application/json",)),
     )
