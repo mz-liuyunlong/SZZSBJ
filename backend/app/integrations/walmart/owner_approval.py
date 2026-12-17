@@ -86,7 +86,7 @@ if ARGV[5] then
     if redis.call('HEXISTS', KEYS[1], grant) == 1
         or redis.call('HEXISTS', KEYS[1], binding) == 1 then return 0 end
     if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
-        'event', 'auto_read_approval_intent', 'approval_sha256', ARGV[1],
+        'event', ARGV[6] or 'auto_read_approval_intent', 'approval_sha256', ARGV[1],
         'contract_scope', scope, 'policy_sha256', policy_sha,
         'key_id_sha256', ARGV[2], 'expires_ms', ARGV[3]) then return -1 end
     -- Set the binding first. If field expiry is unavailable no usable grant exists.
@@ -292,6 +292,7 @@ def _grant_exact_event(
     function: str,
     operation_key: str,
     automatic_manifest: str | None,
+    delegated: bool = False,
     shared_policy: bool,
     trusted_registry: ContractRegistry | None = None,
 ) -> dict[str, Any]:
@@ -359,13 +360,20 @@ def _grant_exact_event(
             if (
                 not shared_policy
                 or not _DIGEST.fullmatch(automatic_manifest)
-                or verified.risk != "read"
-                or prepared.is_write
-                or prepared.method != "POST"
-                or prepared.wire is not None
+                or (
+                    not delegated
+                    and (
+                        verified.risk != "read"
+                        or prepared.is_write
+                        or prepared.method != "POST"
+                        or prepared.wire is not None
+                    )
+                )
             ):
                 raise ValueError
             args.append(automatic_manifest)
+            if delegated:
+                args.append("auto_authorized_approval_intent")
         outcome = redis_client.eval(_GRANT, len(keys), *keys, *args)
         if type(outcome) is not int or outcome != 1:
             raise ValueError

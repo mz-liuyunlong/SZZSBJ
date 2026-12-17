@@ -324,3 +324,58 @@ def test_relay_configuration_is_explicit_and_tls_only():
     for change in [{"manual": None}, {"shared": False}]:
         with pytest.raises(OwnerApprovalError):
             auto.route_approval(env, **(kwargs | change))
+
+
+def delegated_worker(worker):
+    plan2 = {
+        "schema": 2,
+        "stores": {STORE: {"manifest_sha256": MANIFEST, "kid": KID, "mode": "all-authorized-v3"}},
+    }
+    return replace(worker, rules=auto.load_rules(plan2, reviewed_digest=sha256_hex(plan2)))
+
+
+def test_delegation_requires_exact_signed_store_and_contract(system):
+    worker, sign, client, _ = system
+    owner = delegated_worker(worker)
+    finance = {"kind": "system", "uid": "walmart-finance-recon"}
+    events = [
+        sign(BILL, actor=finance),
+        sign(REPORT, params={"reportType": "SETTLEMENT", "reportVersion": "v1"}, actor=finance),
+        sign(
+            "review_accelerator_items",
+            params={"scrollId": "*"},
+            body={"filter": {"itemStatus": "ELIGIBLE", "dateRange": "7DAYS"}},
+            actor=finance,
+        ),
+        sign("item_retire", params={"sku": "SYNTHETIC"}, actor={"kind": "user", "uid": "42"}),
+    ]
+    for event in events:
+        assert submit(owner, client, event) == "approved"
+        assert client.grants[-1][-2:] == (MANIFEST, "auto_authorized_approval_intent")
+    for bad in [
+        dict(events[-1], actor=finance),
+        dict(events[-1], store_code="HK2614"),
+        dict(events[-1], path="/changed"),
+        dict(events[1], approval_ref=None),
+        dict(events[0], risk="write"),
+    ]:
+        assert submit(owner, client, bad) == "denied"
+    assert len(client.grants) == 4
+
+
+def test_delegated_relay_configuration(monkeypatch):
+    monkeypatch.setattr(
+        auto, "mailbox_client", lambda url: type("Stub", (), {"close": lambda self: None})()
+    )
+    stores = frozenset({STORE, "HK2614"})
+    relay = auto.route_approval(
+        {
+            auto.STORES_ENV: STORE,
+            "SZZSBJ_WALMART_GATEWAY_AUTHORIZATION": "all-authorized-v3",
+            auto.RELAY_ENV: "test",
+        },
+        shared=True,
+        stores=stores,
+        manual=lambda e: pytest.fail("manual"),
+    )
+    assert relay.delegated and relay.stores == frozenset({STORE})

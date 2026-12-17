@@ -27,7 +27,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from app.integrations.walmart import public_wire
-from app.integrations.walmart.auto_approval import route_approval
+from app.integrations.walmart.auto_approval import ReadRelay, route_approval
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import (
@@ -547,6 +547,7 @@ class WalmartGateway:
         budget: SharedRequestBudget | None = None,
         clock: Callable[[], float] = time.monotonic,
         protected_non_get: bool = False,
+        delegated_stores: frozenset[str] = frozenset(),
         scan_journal: RedisScanJournal | None = None,
     ) -> None:
         self._client = client
@@ -556,6 +557,7 @@ class WalmartGateway:
         self._clock = clock
         self._budget = budget
         self._protected_non_get = protected_non_get
+        self._delegated_stores = delegated_stores if protected_non_get else frozenset()
         self._scan_journal = scan_journal
         # Records the audit sink could not persist yet: drained on start and before every
         # call; a write is refused while anything is pending.
@@ -601,7 +603,7 @@ class WalmartGateway:
             raise GatewayError("WALMART_PERMISSION_DENIED")
         if approval_ref is not None and not _APPROVAL.fullmatch(approval_ref):
             raise GatewayError("WALMART_APPROVAL_INVALID")
-        if operation.is_write and approval_ref is None:
+        if operation.is_write and approval_ref is None and store_code not in self._delegated_stores:
             raise GatewayError("WALMART_WRITE_APPROVAL_REQUIRED")
         return operation
 
@@ -621,7 +623,7 @@ class WalmartGateway:
         """Execute one operation. Non-2xx answers are returned (``provider_error`` set);
         anything that prevents a trustworthy answer raises ``GatewayError``.
 
-        A write needs ``approval_ref`` (audit reference, generated server-side) and an
+        Outside delegated mode a write needs ``approval_ref`` (audit reference) and an
         ``idempotency_key`` (business identity of the write, e.g. ``create:<inboundOrderId>``).
         The ledger records the attempt before the cloud call and the outcome after it; a
         key whose last attempt is still open or unknown is refused until a reconcile step
@@ -655,6 +657,17 @@ class WalmartGateway:
                     **({"wire_contract": contract_hash} if prepared.wire is not None else {}),
                 }
             )
+            if store_code in self._delegated_stores and operation.method != "GET":
+                # A retry of a side effect must never get a random ledger key.
+                # Distinct repeated business actions supply distinct stable IDs.
+                if idempotency_key is None:
+                    if operation.is_write or operation_key == "report_request_create":
+                        identity = [store_code, operation_key, request_hash]
+                        idempotency_key = "gw:" + sha256_hex(identity)
+                    else:
+                        idempotency_key = "query:" + uuid4().hex
+                if approval_ref is None:
+                    approval_ref = "gw:" + sha256_hex([store_code, operation_key, idempotency_key])
             # A rejected admission must never leave an open write ledger entry.
             if self._budget is not None:
                 try:
@@ -1199,6 +1212,11 @@ class WalmartGateway:
                 outbox=outbox,
                 budget=budget,
                 protected_non_get=owner_approval is not None,
+                delegated_stores=(
+                    owner_approval.stores
+                    if isinstance(owner_approval, ReadRelay) and owner_approval.delegated
+                    else frozenset()
+                ),
                 scan_journal=scan_journal,
             )
         # Legacy protocol: the registry only enables what the cloud allowlists enable.
