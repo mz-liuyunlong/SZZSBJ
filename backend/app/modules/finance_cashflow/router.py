@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal
 from app.core.config import get_settings
-from app.core.permissions import require_super_admin
+from app.core.permissions import require_permission, require_super_admin
 from app.db.session import get_db_session
 from app.modules.finance_cashflow.account_schemas import (
     CashAccountAdminRead,
@@ -82,7 +82,7 @@ logger = logging.getLogger("app.finance_cashflow")
 router = APIRouter(prefix="/api/finance/cashflow", tags=["Finance Cashflow"])
 
 db_session = Annotated[Session, Depends(get_db_session)]
-# 这一版只有超级管理员能用，不新增权限点。
+journal_reader = Annotated[Principal, Depends(require_permission("page:finance:cash-flow:view"))]
 admin_principal = Annotated[Principal, Depends(require_super_admin)]
 
 # 固定错误码，前端按 code 判断，文案只给人看（docs/api/finance-cashflow-import.md 有对照表）。
@@ -268,7 +268,7 @@ def void_import(
 def list_accounts(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowAccountRead], None]:
     return success_response(request, data=CashflowService(session).list_accounts())
 
@@ -282,7 +282,7 @@ def list_accounts(
 def list_categories(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowCategoryRead], None]:
     return success_response(request, data=CashflowService(session).list_categories())
 
@@ -362,7 +362,7 @@ def post_fx_sync(
 def list_lines(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: journal_reader,
     account_key: Annotated[str | None, Query(max_length=64)] = None,
     from_date: Annotated[date | None, Query(alias="from")] = None,
     to_date: Annotated[date | None, Query(alias="to")] = None,
@@ -390,7 +390,7 @@ def list_lines(
 def list_anomalies(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowAnomalyRead], None]:
     return success_response(request, data=CashflowService(session).list_anomalies())
 
@@ -404,7 +404,7 @@ def list_anomalies(
 def list_alert_closures(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowAlertClosureRead], None]:
     return success_response(request, data=CashflowService(session).list_alert_closures())
 
@@ -462,7 +462,7 @@ def reopen_alert(
 def list_approvals(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowApprovalRead], None]:
     return success_response(request, data=ApprovalService(session).list_approvals())
 
