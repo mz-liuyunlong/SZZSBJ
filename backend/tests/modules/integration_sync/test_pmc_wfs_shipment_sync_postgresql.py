@@ -888,8 +888,11 @@ def test_expired_lease_is_neither_renewed_nor_written(
         def fetch_pmc_wfs_page(self, **kwargs: object) -> LingxingRawEnvelope:
             with engine.begin() as other:  # 拉数期间租约到期（回收任务还没来得及清理）
                 other.execute(
-                    sa.update(IntegrationSyncLock).values(
-                        expires_at=sa.func.now() - sa.text("interval '1 minute'")
+                    sa.text(
+                        "UPDATE gov_integration_sync_locks SET "
+                        "acquired_at = now() - interval '10 minutes', "
+                        "heartbeat_at = now() - interval '10 minutes', "
+                        "expires_at = now() - interval '1 minute'"
                     )
                 )
             return super().fetch_pmc_wfs_page(**kwargs)

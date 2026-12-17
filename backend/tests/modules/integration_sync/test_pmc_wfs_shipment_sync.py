@@ -537,7 +537,7 @@ def test_keys_follow_the_prp_contract_without_row_ordinals() -> None:
     assert _uniques(shipments) == [("source_account_ref", "store_key", "shipment_id")]
     assert _uniques(items) == [("shipment_ref_id", "msku", "gtin")]
     assert _uniques(LingxingShippingListItem.__table__) == [
-        ("shipping_list_ref_id", "cargo_code", "msku", "local_sku")
+        ("shipping_list_ref_id", "cargo_code", "lingxing_store_key", "msku", "local_sku")
     ]
     for table in (shipments, items):
         assert "freight" not in " ".join(table.c.keys())
