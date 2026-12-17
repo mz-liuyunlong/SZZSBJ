@@ -178,6 +178,11 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('sales', 'daily_sales', '每日销售', '/sales/daily-sales'),
       page('sales', 'order_profit', '订单利润', '/sales/order-profit'),
+      // 2026-12-14 Rocky：销售下新增「评价加速器」，排在订单利润后面（只读 /api/sales/review-accelerator）。
+      // 用自己的权限点 page:sales:review-accelerator:view，暂时只有超管（*）能看到入口和打开页面，以后和导出键一起登记分给角色。
+      page('sales', 'review_accelerator', '评价加速器', '/sales/review-accelerator', {
+        status: 'building', readOnly: true, viewPermissionKey: 'page:sales:review-accelerator:view',
+      }),
       page('sales', 'review_dashboard', 'Review看板', '/sales/review-dashboard'),
       page('sales', 'restock_suggestion', '补货建议', '/sales/restock-suggestion'),
       page('sales', 'shipping_plan', '发货计划', '/sales/shipping-plan'),

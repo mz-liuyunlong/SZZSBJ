@@ -65,8 +65,8 @@ from tests.db.test_domestic_chain_postgresql import _alembic
 ACCOUNT = "fixture-account"
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
 WINDOW = (date(2026, 10, 1), date(2026, 10, 31))
-REVISION = "20261216_0123_pmc_wfs_lingxing_shipments"
-PREVIOUS = "20261215_0122_woo_site_coverage"
+REVISION = "20261216_0124_pmc_wfs_lingxing_shipments"
+PREVIOUS = "20261215_0123_settlement_profit_review_permissions"
 MAPPED_SID = "880001"
 MAPPED_STORE = "9001"
 

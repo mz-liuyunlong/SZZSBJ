@@ -94,6 +94,12 @@ def task_enabled(session: Session) -> bool:
 
 def gate(session: Session, store_code: str, env: Mapping[str, str] | None = None) -> str | None:
     """调沃尔玛之前的复查：任务关了、店不在白名单或没子服务器 → 返回 ``WFS_REPORT_PAUSED``。"""
+    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
+
+    try:
+        require_legacy_execution(os.environ if env is None else env)
+    except GatewayError:
+        return "WFS_STORE_SERVER_V3_REQUIRED"
     if store_code not in frozenset(eligible_stores(env).values()):
         return PAUSED
     if not task_enabled(session):

@@ -1,6 +1,12 @@
 # Data Interface Registry
 
-## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0123，candidate）
+## Walmart V3 自动只读审批（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-READ-APPROVAL | 受保护网关的签名 POST → Redis 临时请求 → 独立审批端 → 现有云端一次性批准单与回执 | Walmart 集成维护人，沿用操作权限和店铺范围，独立策略额外限制发起人、操作和报表时间窗 | 无新业务 RAW、清洗、Core、页面或 HTTP API。短期请求和回执 15 秒过期，复用调用审计和写入账本。见 `PRPs/walmart-v3-read-approval.md`、`docs/runbooks/walmart-v3-read-approval.md` 及同一 PR |
+
+## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0124，candidate）
 
 PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。
 
@@ -8,8 +14,8 @@ PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-
 |---|---|---|
 | 任务中心 `lingxing` / `wfsShipmentList`（handler `lingxing.pmc_wfs.shipment_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C95DBD64F2A9` `POST /cepf/warehouse/api/openApi/queryWFSCargoPage`，query-sign；请求体只有 offset / length（200）/ start_time / end_time（按创建时间，默认北京明天往前 366 天整窗重拉），全部店铺；默认关闭，打开后建议 cron `10 5,17 * * *`（UTC） | candidate |
 | 任务中心 `lingxing` / `wfsShippingList`（handler `lingxing.pmc_wfs.shipping_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C99E2D00C76D` `POST /cepf/warehouse/api/openApi/queryShippingListPage`（v1，仅 Walmart，全部状态）；同上；建议 cron `30 5,17 * * *`（UTC） | candidate |
-| `ods_lingxing_wfs_shipments` / `ods_lingxing_wfs_shipment_items`（0123） | 当前状态，按 账号 + 店铺键 + 货件号 / 货件行 + MSKU + GTIN 覆盖写；不删，`missing_since` / `last_seen_at` / `content_changed_at`；数量空存 NULL；时间 UTC；无价格列。财务 WFS 费用以后只读复用 | candidate |
-| `ods_lingxing_shipping_lists` / `ods_lingxing_shipping_list_items` / `ods_lingxing_shipping_list_logistics`（0123） | 当前状态，按 账号 + 发货单号 覆盖写；商品行带货件号（关联货件表），运单号单独一张（众壹 PR-3 用）；价格 / 费用不进 ODS。与财务 `ods_lingxing_fin_shipping_*`（v2）互不读写 | candidate |
+| `ods_lingxing_wfs_shipments` / `ods_lingxing_wfs_shipment_items`（0124） | 当前状态，按 账号 + 店铺键 + 货件号 / 货件行 + MSKU + GTIN 覆盖写；不删，`missing_since` / `last_seen_at` / `content_changed_at`；数量空存 NULL；时间 UTC；无价格列。财务 WFS 费用以后只读复用 | candidate |
+| `ods_lingxing_shipping_lists` / `ods_lingxing_shipping_list_items` / `ods_lingxing_shipping_list_logistics`（0124） | 当前状态，按 账号 + 发货单号 覆盖写；商品行带货件号（关联货件表），运单号单独一张（众壹 PR-3 用）；价格 / 费用不进 ODS。与财务 `ods_lingxing_fin_shipping_*`（v2）互不读写 | candidate |
 | 原始层 `ods_api_raw_blobs` / `ods_api_raw_request_refs` | 每页响应（脱敏凭证）；保留策略 `lingxing-pmc-wfs-shipment-list-v1`、`lingxing-pmc-wfs-shipping-list-v1`（热存 365 天） | candidate |
 
 ## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）

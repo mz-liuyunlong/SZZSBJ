@@ -1,5 +1,24 @@
 # SZZSBJ Walmart SCF 只读调用接入（密钥隔离）
 
+> **Owner architecture lock (2026-12-15, #453):** the only target is main
+> application server → SCF → existing VPC → NAT → EIP → Walmart API.
+> Earlier proxy/token-broker/store-server sections describe legacy only.
+> No new child V3 worker, SSH forwarding, child grants/keys or parallel
+> execution foundation. Existing legacy callers remain until separately
+> accepted SCF migration; final strict cutover rejects them without fallback.
+
+
+## Shared execution acceptance update (2026-12-16, #453)
+
+See [coverage and security checks](../../../../docs/runbooks/walmart-public-catalog-coverage.md)
+and the [298-row register](public_catalog_coverage.csv). Inbound Webhook events
+are tracked without a receiver. The register never grants a store permission.
+Protected non-GETs still need exact independent review. Shared staged uploads
+are checked against the trusted owner contract. Shared file follow-ups reject
+conflicting report identifiers and credential-bearing URLs before download.
+The item-status count and taxonomy contracts share the centrally managed
+`items_taxonomy` quota group (200 requests/minute).
+
 ## Current protected-contract integration standard (PR #404, candidate)
 
 This section supersedes conflicting historical instructions below. It is a development
@@ -678,3 +697,207 @@ compatibility is preserved by default-off configuration. The registry before/aft
 full local tests, real isolated Redis CI and packaged smoke are separate evidence; they do
 not prove actual Tencent permissions or production readiness. All historical deployment and
 legacy activation examples above are non-authoritative for this protected configuration.
+
+## V3 shared cloud contract policy — phase 1 candidate (2026-12-15)
+
+This opt-in candidate does not activate production or change network routes. Keep
+V3, existing SSM, VPC/NAT/EIP, signing, shared replay, quotas, kill switch and audit.
+The direct-read-only transport remains read-only according to its existing rules.
+
+The new `SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE` setting defaults to
+`packaged` (unchanged). `shared` is valid only with `protected-contracts`, V3,
+shared replay and existing independent cloud control. Conflicting legacy read/write
+allowlists and contract snapshot settings fail closed. No fallback to legacy or V4.
+Do not alter stable configuration until separate acceptance is completed.
+
+In `shared` mode the independent cloud owner authorizes a store-scoped digest of a
+reviewed contract in the existing control state. `shared_contract_scope` excludes only
+the aggregate registry version; changing method, path, fields, schema, permission or
+source changes the digest. Normal parameter values and unrelated API additions do not.
+Admission checks that scope atomically with signer allowlist, kill switch, quota, exact
+non-GET approval consumption and audit. The runtime must not mutate control state.
+Missing, revoked or inaccessible policy denies transport. No business caller can grant
+its own policy. This change does not grant provider access or alter account scopes.
+
+New authorized GET contracts can be registered in the project and centrally approved
+without editing each function's environment or uploading a new function package.
+Existing non-GET still must match packaged contracts and carry exact independent
+approval; new non-GET definitions remain blocked in phase 1. Do not substitute a raw
+proxy or weaken the non-GET gate. Phase 2 requires separate security review of the
+independent policy delivery/approval service and write semantics. This candidate does
+not yet automate publication of policy approvals or migrate business callers.
+
+Acceptance: mock end-to-end V3, cross-store, replay, revoked/changed contract and
+non-GET approvals; isolated Redis ACL, admission and audit tests; existing V1/V2/V3/V4
+and ZIP regression; full preflight/CI; separate cloud IAM/ACL and fixed-egress proof.
+Rollback by preserving previous artifact/alias and its matching configuration; do not
+change existing aliases or authorize provider calls as part of this code review.
+
+## V3 shared cloud contract policy — phase 2 candidate (2026-12-15)
+
+This section supersedes phase 1's direct per-scope Redis fields. The `shared`
+source is still opt-in; no production activation is part of this PR. The SCF
+now reads one independently published, complete versioned policy per store.
+The policy is atomically checked with the signer, quotas, halt, replay,
+exact-event approval and admission audit. Raw scope fields grant nothing.
+The versioned release replaces the previous set; omission revokes a contract.
+A prior exact non-GET grant is not valid under a different policy version.
+
+Owner-side release workflow (no Tencent SCF console or deployment required):
+
+- Independently obtain and review the clean, CI-approved project commit.
+- Generate a private plan with `backend/scripts/manage_walmart_contract_policy.py
+  plan` from that checkout: specify the store, revision, previous manifest SHA256,
+  and explicit repeated `--operation` keys (or `--empty` to revoke all).
+- Review the complete contract definitions, provider-approved scope and plan
+  digest. Transfer the plan only through the approved independent owner channel.
+- Run the same command's `apply` subcommand on the independent owner host with
+  `--manifest` and the separately reviewed `--reviewed-digest`. Its existing TLS
+  Redis connection must use the owner identity, never the main/SCF runtime identity.
+  The script checks the trusted checkout, exact registry, digest and CAS revision.
+  The previous SHA and next revision prevent stale publication. The admission audit
+  binds the active policy hash and revision. Keep the plan and receipt for review.
+
+For non-GET exact approval use the existing independent owner tool with
+`--shared-policy`; no automatic approval or owner credentials on the main host.
+New reviewed non-GET operations not known to the SCF package can use the shared
+policy without republishing SCF only under an already approved write transport,
+write risk ceiling, strict supported JSON contract and independent exact approval.
+Unknown POSTs are conservatively writes, not new read-semantic exceptions.
+Existing packaged contracts and read-semantic POST pins remain authoritative;
+aliases of packaged non-GET routes cannot bypass them. The validated direct
+read-only route remains read-only; new write authorization does not change it.
+For new dynamic writes, only a bounded acknowledgement crosses the boundary;
+the gateway ledger remains unknown until authoritative read-back. Existing
+body/response media limits and special operations remain unchanged.
+
+Owner-side tooling is excluded from the SCF artifact. Cloud acceptance must
+verify publisher/runtime ACL separation, shared Redis persistence and replay,
+active policy revocation, fixed egress, store binding and old-route isolation.
+No policy publication, live write, migration, or production deployment was done
+by this code change. Rollback of policy is a new reviewed version containing the
+previous approved set, never a stale revision replay. Retain previous SCF artifact
+and matching configuration for code rollback.
+
+## V3 shared contract policy — final code candidate (2026-12-15)
+
+The following supersedes the phase 2 limitations for compatible contract
+revisions and publication. It does not activate any cloud resource.
+
+- `plan-batch --selection` accepts a private owner-reviewed JSON array of
+  explicit store selections (up to 200). Each entry contains store, revision,
+  previous_sha256 and operation_keys. `apply-batch` requires the exact reviewed
+  release digest, a clean trusted project checkout and independent owner identity.
+  One atomic compare-and-replace publishes the full batch; one stale store blocks
+  all stores. No wildcard, self-approval, or per-function deployment.
+- Existing non-GET contract schema/parameter revisions can be published without
+  an SCF code update in shared mode, provided the existing method, route, risk
+  and supported JSON media remain unchanged. Existing reviewed POST-read routes
+  retain their fixed route/risk and must have a strict JSON object schema.
+  Unknown non-GET operations are writes. Route aliases, changed risk/identity and
+  unsupported media remain denied. Each revised scope and exact non-GET event
+  must be independently reviewed; the owner tool validates its trusted registry.
+- Shared V3 policy has one allowed transport: existing SCF VPC/NAT/EIP
+  egress (`direct-vpc-protected`). Signed V3, protected-contracts, shared policy
+  and independent owner approval are required. Proxy and alternate egress
+  settings are denied. Bind one store and the fixed Walmart HTTPS origin; no
+  redirects, env proxies or fallback. The old direct-public-readonly/private
+  proxy modes are legacy only. Verify actual fixed EIP, CAM/SSM/Redis boundaries
+  and provider permissions independently; flags or health do not prove egress.
+
+Business changes within the approved protocol and route require only a project
+release and the independently controlled policy publication workflow. Platform
+permissions, risk-class changes, new media or security/network upgrades still
+require separate authorization. Neither a merge nor a policy plan grants access.
+The initial SCF artifact and config migration, owner provisioning, single-store
+gray release and live acceptance are outside this code change.
+
+## Project release workflow and canonical gateway (final candidate)
+
+The owner-side publisher supports an archived-policy delta workflow. Keep the
+initial successfully published `plan-batch` artifact as the baseline; do not use
+an unapproved or unsuccessfully applied plan as an active baseline.
+
+- `plan-next --baseline <private-baseline.json>` compares the current clean,
+  reviewed project checkout to the previous per-store contract scopes. Optional
+  `--selection <private-selection.json>` is an explicit JSON array of
+  `{"store": "...", "operation_keys": [...]}` replacements for existing stores.
+  Unselected stores retain their previous approved keys. New operations are never
+  implicitly approved, and newly provisioned stores need an initial publication.
+- Review the exact proposed release digest and the added/removed/changed keys.
+  A plan contains no credentials and has no effect on Redis or SCF. A removed
+  registry key must be explicitly removed from its store selection before release.
+- On the independent owner host, run `apply-next` with the same baseline, reviewed
+  plan and independently recorded digest. The publisher reconstructs the entire
+  plan, atomically CAS-publishes only changed stores and returns the next complete
+  baseline with its digest. Archive the returned baseline only on success. A
+  no-change plan makes no Redis call; it compares the archived policy, not live state.
+- Perform this as an explicit release gate before enabling new business callers.
+  No policy writer credential belongs in normal project CI or the business host.
+  A changed policy is never self-approved by a project merge.
+
+New modules use `app.modules.walmart_scf.persistence.build_production_gateway`
+and `WalmartGateway.call/pages/call_many`, with a verified actor, store scope,
+operation key, and existing approval/idempotency requirements. No new generic
+method/path proxy is exposed. The opt-in main-host protected mode selects the
+independent `protected-shared` function alias, requires V3 signing, owner
+approval, request budget, scan journal and durable persistence. Its supported
+legacy factories and generic entrypoint reject rather than downgrade in strict
+cutover mode. Default legacy mode remains unchanged. Existing lanes need not
+be migrated to activate the new gateway in the coexistence mode below. Old
+alias isolation, actual CAM/SSM/Redis ACLs and fixed-EIP verification remain
+mandatory before production activation.
+
+## Locked SCF rollout and legacy retirement
+
+The main project owns reviewed API contracts, business logic, actor/store
+permissions, persistent audit, ledger and recovery. SCF independently verifies
+the signed request and centrally published store contract policy, reads the
+existing store-scoped SSM credentials, and obtains/uses the bearer inside SCF.
+Neither credentials nor bearer are returned to the business caller.
+
+The protected-shared alias uses the existing SCF executor bundle. Shared policy
+requires `SZZSBJ_WALMART_EGRESS_MODE=direct-vpc-protected`,
+`SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE=shared`, protected-contracts mode,
+V3 and `SZZSBJ_WALMART_DIRECT_PROTECTED_APPROVED=1`; no private proxy setting.
+These are candidate acceptance requirements, not production edit instructions.
+No changes to existing VPC, NAT, EIP, SSM, keys or network topology.
+
+- `legacy`: preserve existing callers before their migration acceptance.
+- `protected-shared-coexist`: explicit temporary transition; the public gateway
+  selects only the protected-shared SCF alias, never legacy on failure. Existing
+  separately configured callers are unchanged; no new legacy permissions.
+- `protected-shared`: sole final production mode after all legacy callers'
+  migrations and live acceptance. Old factories, generic client, old SCF
+  targets/aliases, raw token broker, unsigned store-server and remote dispatch
+  reject before network/new work. No automatic fallback.
+
+Existing SEM, reconciliation and scoped read adapters have strict-mode
+public-gateway candidate code; they require separate business acceptance.
+PMC creation/read-back/labels, finance WFS reports/review and remote collection
+of inventory/shipments/items/inventory-log are still legacy. Migrate separately
+through this same SCF gateway, retaining job state, idempotency, authoritative
+read-back, complete data and artifact recovery. Inventory all actual production
+callers, scripts, tasks, aliases and identities before final cutover. Never
+build a replacement child server route.
+
+Protected TC3 executor read timeout 270s; SSM 12s; the legacy broker's separate
+120s applies only to existing unmigrated clients. Preserve existing WFS step
+timeouts and durable SUBMIT_UNKNOWN/matching receipt fence. SEM's dedicated
+lease and commit fence remain. Provider token/API/ZIP timeouts are bounded.
+An unknown result is not proof of failure and cannot authorize another write.
+
+Acceptance: exact-HEAD full CI, independent Redis policy/ACL/replay tests,
+Python 3.10 SCF artifact and protocol, fixed HTTPS origin, JSON/PDF/ZIP bounds,
+timeout isolation, persistent ledger and SEM/WFS regressions. Verify actual
+per-store SCF alias/hash, existing VPC/NAT/EIP, SSM, provider scope, independent
+CAM/Redis roles and replay before activation. A health response is not proof.
+Supported API changes require project registry and independently reviewed policy
+publication only; new transport/security/media capabilities need owner approval.
+
+Run the read-only cutover audit:
+`cd backend && uv run --no-sync python -m scripts.audit_walmart_strict_cutover`.
+It reports known unmigrated lanes and not-ready. Do not enable strict mode or
+retire old callable versions/credentials before complete migration inventory
+and owner acceptance. Preserve historical recovery. No automatic fallback.
+Any change to the locked architecture requires explicit owner approval.

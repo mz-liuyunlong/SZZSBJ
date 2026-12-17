@@ -12,6 +12,7 @@ from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
+from app.integrations.walmart.gateway import Actor
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.walmart_scf.store_scope import verify_http_store
 from app.modules.walmart_scf.unified import approved_read, store_code_for
@@ -69,6 +70,7 @@ def read_approved_operation(
         verified_source_account_scope=scope,
         operation=payload.operation,
         params=payload.params,
+        actor=Actor.from_principal(principal, store_codes={store_code_for(payload.store_id)}),
     )
     return success_response(
         request,
@@ -119,6 +121,7 @@ def get_wfs_inventory(
         verified_source_account_scope=scope,
         operation="wfs_inventory",
         params={"limit": limit},
+        actor=Actor.from_principal(principal, store_codes={store_code_for(store_id)}),
     )
     return success_response(
         request,

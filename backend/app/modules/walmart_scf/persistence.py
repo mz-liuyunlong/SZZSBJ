@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select
+from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -173,6 +173,25 @@ class DbWriteLedger:
         request_sha256: str,
     ) -> None:
         with self._factory() as session:
+            if operation_key == "report_request_create":
+                # Serialize report creation by store even across different
+                # business keys, workers and date windows.
+                if session.get_bind().dialect.name == "postgresql":
+                    session.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtext(:scope))"),
+                        {"scope": f"walmart:report:create:{store_code}"},
+                    )
+                pending = session.scalar(
+                    select(WalmartWriteLedgerEntry.idempotency_key)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                    )
+                    .limit(1)
+                )
+                if pending is not None:
+                    raise GatewayError("WALMART_WRITE_PENDING_REVIEW")
             entry = self._locked(session, key)
             if entry is None:
                 session.add(
@@ -303,6 +322,23 @@ class DbWriteLedger:
             entry.updated_at = _now()
             session.commit()
 
+    def has_open_for_actor(self, *, store_code: str, operation_key: str, actor_uid: str) -> bool:
+        """Prevent a new business key from bypassing an unresolved earlier attempt."""
+        with self._factory() as session:
+            return (
+                session.scalar(
+                    select(WalmartWriteLedgerEntry.id)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.actor_uid == actor_uid,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+
     def open_keys(self, *, limit: int = 200) -> list[str]:
         """Keys a reconcile job must look at (attempting / unknown), oldest first."""
         with self._factory() as session:
@@ -323,8 +359,12 @@ def build_production_gateway(
     outbox_dir: str | None = None,
     owner_approval: OwnerApproval | None = None,
 ) -> WalmartGateway:
-    """The production gateway: environment configuration + persistent audit, ledger and
-    a durable file outbox (``SZZSBJ_WALMART_AUDIT_OUTBOX_DIR``) drained on start."""
+    """Canonical production entry point: durable audit, ledger and outbox.
+
+    All new business modules use this factory and WalmartGateway.call/pages/call_many.
+    The environment selects the independent protected alias during owner-approved
+    rollout; no business caller chooses a protocol or route.
+    """
     import os
 
     directory = outbox_dir or os.environ.get(OUTBOX_DIR_ENV, "").strip() or DEFAULT_OUTBOX_DIR

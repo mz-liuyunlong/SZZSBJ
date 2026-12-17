@@ -26,12 +26,15 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
+from app.integrations.walmart import public_wire
+from app.integrations.walmart.auto_approval import route_approval
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import (
     ContractError,
     ContractRegistry,
     Operation,
+    PreparedRequest,
     sha256_hex,
 )
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
@@ -44,7 +47,7 @@ from app.integrations.walmart.request_budget import (
     budget_from_env,
 )
 from app.integrations.walmart.scan_recovery import FileScanJournal, RedisScanJournal
-from app.integrations.walmart.scf_bridge import OwnerApproval
+from app.integrations.walmart.scf_bridge import GatewayNotDispatched, OwnerApproval
 from app.integrations.walmart.unified_api import reviewed_registry
 
 logger = logging.getLogger("szzsbj.walmart.gateway")
@@ -55,7 +58,9 @@ _IDEMPOTENCY = re.compile(r"^[A-Za-z0-9:._-]{1,160}$")
 ALL = "*"
 
 # Environment (main server). The SCF variables already exist in /etc/szzsbj/walmart-scf.env.
-ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"  # "1" (default, legacy) or "3" (signed contracts)
+ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"  # "3" by default, "1" only for explicit legacy
+PUBLIC_EXECUTION_MODE_ENV = "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"
+PROTECTED_FUNCTION_ALIAS = "protected-shared"
 ENV_STORE_MAP = "SZZSBJ_WALMART_SCF_STORE_ID_MAP"  # {"<lingxing store_id>": "HK2614", ...}
 ENV_CVM_ROLE = "SZZSBJ_WALMART_SCF_CVM_ROLE"
 ENV_TARGET_ROLE_ARN = "SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN"
@@ -64,6 +69,25 @@ ENV_APPROVED_WRITE_KEYS = "SZZSBJ_WALMART_SCF_APPROVED_WRITE_KEYS"  # legacy pro
 ENV_SIGNING_KEY_FILE = "SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_FILE"
 ENV_SIGNING_KEY_ID = "SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_ID"
 DEFAULT_SIGNING_KEY_FILE = "/etc/szzsbj/walmart-contract-signing.pem"
+
+
+def public_execution_mode(env: Mapping[str, str]) -> str:
+    """Owner-selected rollout, never a request parameter.
+
+    Default coexistence sends public calls to signed V3 without switching old callers.
+    Strict protected-shared requires separately accepted caller migration.
+    """
+    mode = env.get(PUBLIC_EXECUTION_MODE_ENV, "protected-shared-coexist").strip()
+    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
+        raise GatewayError("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
+    return mode
+
+
+def require_legacy_execution(env: Mapping[str, str]) -> None:
+    # Coexistence grants no new legacy permissions. The protected gateway
+    # never invokes the independently configured legacy route.
+    if public_execution_mode(env) == "protected-shared":
+        raise GatewayError("WALMART_USE_PUBLIC_GATEWAY")
 
 
 class GatewayError(RuntimeError):
@@ -172,25 +196,57 @@ def log_audit(record: CallRecord) -> None:
     )
 
 
+def _check_public_admission(
+    request: PreparedRequest,
+    store: str,
+    *,
+    budget: SharedRequestBudget | None,
+    protected: bool,
+) -> None:
+    if request.wire is None:
+        return
+    if not protected or budget is None:
+        raise ContractError("WALMART_SHARED_FOUNDATION_REQUIRED")
+    try:
+        public_wire.validate_store_headers(request.wire, request.headers, store)
+    except public_wire.WireRejected as error:
+        raise ContractError(str(error)) from None
+
+
 class _ActorBoundClient:
-    """Lets ``collect_read_pages`` (which calls ``client.call``) carry the actor through."""
+    """Carry actor and both quota layers through every page, including retries."""
 
     def __init__(
-        self, client: WalmartClient, actor: Actor, budget: SharedRequestBudget | None
+        self,
+        client: WalmartClient,
+        actor: Actor,
+        budget: SharedRequestBudget | None,
+        protected: bool = False,
     ) -> None:
         self._client = client
         self._actor = actor
         self._budget = budget
+        self._protected = protected
         self.registry = client.registry
 
     def call(self, store_code: str, operation: str, **kwargs: Any) -> WalmartResult:
-        if self._budget is not None:
-            try:
+        request = self.registry.prepare(
+            operation, params=kwargs.get("params"), body=kwargs.get("body")
+        )
+        _check_public_admission(request, store_code, budget=self._budget, protected=self._protected)
+        try:
+            if self._budget is not None:
                 self._budget.claim()
-            except RequestBudgetError as error:
-                # Pagination propagates contract failures without returning partial rows.
-                raise ContractError(str(error)) from None
-        return self._client.call(store_code, operation, actor=self._actor.as_event(), **kwargs)
+                self._budget.claim_operation(store_code, request)
+            result = self._client.call(
+                store_code, operation, actor=self._actor.as_event(), **kwargs
+            )
+            if self._budget is not None:
+                self._budget.observe_operation(store_code, request, result)
+            return result
+        except RequestBudgetError as error:
+            # Pagination propagates contract failures without returning partial rows.
+            raise ContractError(str(error)) from None
 
 
 class WriteLedger(Protocol):
@@ -586,6 +642,9 @@ class WalmartGateway:
             prepared = self._registry.prepare(
                 operation_key, params=params, body=body, allow_writes=True
             )
+            _check_public_admission(
+                prepared, store_code, budget=self._budget, protected=self._protected_non_get
+            )
             contract_hash = sha256_hex(prepared.contract) if prepared.contract else None
             request_hash = sha256_hex(
                 {
@@ -593,12 +652,14 @@ class WalmartGateway:
                     "path": prepared.path,
                     "params": dict(prepared.params or {}),
                     "body": prepared.body,
+                    **({"wire_contract": contract_hash} if prepared.wire is not None else {}),
                 }
             )
             # A rejected admission must never leave an open write ledger entry.
             if self._budget is not None:
                 try:
                     self._budget.claim()
+                    self._budget.claim_operation(store_code, prepared)
                 except RequestBudgetError as error:
                     raise GatewayError(str(error)) from None
             if operation.is_write or (self._protected_non_get and operation.method != "GET"):
@@ -658,6 +719,40 @@ class WalmartGateway:
                 approval_ref=approval_ref,
                 actor=actor.as_event(),
             )
+            if prepared.wire is not None:
+                if result.verification_required != (prepared.is_write and result.http_ok):
+                    raise GatewayError("WALMART_GATEWAY_RESPONSE_INVALID")
+            if self._budget is not None:
+                self._budget.observe_operation(store_code, prepared, result)
+        except GatewayNotDispatched as error:
+            # Only the bridge's typed local pre-dispatch refusal carries this
+            # guarantee. An identical string from an invoked endpoint does not.
+            code = str(error)
+            outcome = "denied"
+            if ledger_open and idempotency_key is not None:
+                try:
+                    self._ledger.finish(
+                        idempotency_key, outcome="failed", status_code=None, error_code=code
+                    )
+                    outcome = "failed"
+                except Exception as ledger_error:
+                    code = _ledger_error_code(ledger_error)
+                    outcome = "unknown"
+            self._record(
+                store_code,
+                operation_key,
+                operation,
+                actor,
+                approval_ref,
+                contract_hash,
+                request_hash,
+                None,
+                outcome,
+                code,
+                started,
+                idempotency_key,
+            )
+            raise GatewayError(code) from None
         except (GatewayError, ContractError) as error:
             code = error.code if isinstance(error, GatewayError) else str(error)
             outcome = "denied" if isinstance(error, GatewayError) else "gateway_error"
@@ -723,6 +818,7 @@ class WalmartGateway:
                 idempotency_key,
             )
             raise GatewayError(code) from None
+        verification_required = False
         if ledger_open and idempotency_key is not None:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
             # ("unknown") until a read-back resolves it; a second POST is refused meanwhile.
@@ -731,7 +827,27 @@ class WalmartGateway:
                 # A batch or asynchronous endpoint may have acted even on an
                 # error response. Require authoritative read-back in this mode.
                 outcome = "unknown"
+            verification_required = result.verification_required or (
+                operation is not None
+                and operation.is_write
+                and result.ok
+                and (
+                    result.data == {"accepted": True, "verification_required": True}
+                    or (self._protected_non_get and result.status_code == 202)
+                )
+            )
+            if verification_required:
+                # An HTTP acknowledgement is not authoritative mutation finality.
+                outcome = "unknown"
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
+            if verification_required:
+                error_code = "WALMART_WRITE_VERIFICATION_REQUIRED"
+            if self._protected_non_get and operation_key == "report_request_create" and result.ok:
+                # A report may have been created even if the business process
+                # dies before saving its request ID. Keep the claim open until
+                # the workflow persists the ID and verifies it by read-back.
+                outcome = "unknown"
+                error_code = "WALMART_REPORT_RECEIPT_PENDING"
             ledger_failure: str | None = None
             try:
                 self._ledger.finish(
@@ -771,6 +887,10 @@ class WalmartGateway:
         )
         if ledger_failure is not None:
             raise GatewayError(ledger_failure)
+        if verification_required and not result.verification_required:
+            # Preserve existing legacy error behavior. New typed public receipts
+            # expose HTTP acceptance (ok=False) for the trusted reconciler.
+            raise GatewayError("WALMART_WRITE_VERIFICATION_REQUIRED")
         return result
 
     def pages(
@@ -797,7 +917,7 @@ class WalmartGateway:
                 operation_key=contract.operation,
                 approval_ref=None,
             )
-            if operation.is_write:
+            if operation.is_write or (operation.wire is not None and operation.method != "GET"):
                 raise GatewayError("WALMART_PAGE_WRITE_FORBIDDEN")
         except GatewayError as error:
             self._record(
@@ -820,7 +940,9 @@ class WalmartGateway:
                 progress: Callable[[int, int], None] | None = None,
             ) -> tuple[dict[str, Any], ...]:
                 return collect_read_pages(
-                    _ActorBoundClient(self._client, actor, self._budget),  # type: ignore[arg-type]
+                    _ActorBoundClient(  # type: ignore[arg-type]
+                        self._client, actor, self._budget, self._protected_non_get
+                    ),
                     store_code=store_code,
                     contract=contract,
                     params=params,
@@ -992,6 +1114,7 @@ class WalmartGateway:
             # ...and a durable outbox so unpersisted audit results survive a restart.
             raise GatewayError("WALMART_AUDIT_OUTBOX_REQUIRED")
         env = os.environ if environ is None else environ
+        protected_shared = public_execution_mode(env) != "legacy"
         try:
             configured_approval = approval_from_env(env)
             if configured_approval is not None and owner_approval is not None:
@@ -1006,11 +1129,22 @@ class WalmartGateway:
             raise GatewayError(str(error)) from None
         store_map = reviewed_store_id_map(env)
         stores = frozenset(store_map.values())
+        try:
+            owner_approval = route_approval(
+                env, shared=protected_shared, stores=stores, manual=owner_approval
+            )
+        except OwnerApprovalError as error:
+            raise GatewayError(str(error)) from None
         role = env.get(ENV_CVM_ROLE, "").strip()
         arn = env.get(ENV_TARGET_ROLE_ARN, "").strip()
         if not stores or not role or not arn:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
-        protocol = env.get(ENV_PROTOCOL, "1").strip() or "1"
+        protocol = env.get(ENV_PROTOCOL, "3" if protected_shared else "1").strip()
+        if protected_shared:
+            if protocol != "3" or owner_approval is None:
+                raise GatewayError("WALMART_SHARED_APPROVAL_REQUIRED")
+            if budget is None or scan_journal is None:
+                raise GatewayError("WALMART_SHARED_FOUNDATION_REQUIRED")
         if owner_approval is not None and protocol != "3":
             raise GatewayError("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if protocol not in ("1", "3"):
@@ -1019,6 +1153,12 @@ class WalmartGateway:
         from app.integrations.walmart.routed_scf import create_scoped_client
         from app.integrations.walmart.scf_read_factory import RefreshingScfApi
         from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
+        from app.integrations.walmart.tencent_api import (
+            DEFAULT_TC_TIMEOUT_SECONDS,
+            MAX_BYTES,
+            MAX_SCF_RESPONSE_BYTES,
+            PROTECTED_SCF_READ_TIMEOUT_SECONDS,
+        )
 
         provider = identity_provider or CachedScfAssumeRoleIdentity(
             cvm_role=role, target_role_arn=arn
@@ -1028,18 +1168,27 @@ class WalmartGateway:
             kid = env.get(ENV_SIGNING_KEY_ID, "").strip()
             if not kid:
                 raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
+            registry = reviewed_registry()
             try:
-                signer = ContractSigner.from_pem_file(
-                    key_file, kid=kid, registry=reviewed_registry()
-                )
+                signer = ContractSigner.from_pem_file(key_file, kid=kid, registry=registry)
             except ContractError as error:
                 raise GatewayError(str(error)) from None
             client = create_scoped_client(
-                reviewed_registry(),
+                registry,
                 allowed_stores=stores,
                 function_by_store=function_by_store,
-                cloud_api=RefreshingScfApi(provider),
+                cloud_api=RefreshingScfApi(
+                    provider,
+                    scf_response_limit=MAX_SCF_RESPONSE_BYTES if protected_shared else MAX_BYTES,
+                    scf_read_timeout=(
+                        PROTECTED_SCF_READ_TIMEOUT_SECONDS
+                        if protected_shared
+                        else DEFAULT_TC_TIMEOUT_SECONDS
+                    ),
+                ),
+                function_qualifier=PROTECTED_FUNCTION_ALIAS if protected_shared else "stable",
                 bridge_version=3,
+                result_limit=6 * 1024 * 1024 if protected_shared else MAX_BYTES,
                 signer=signer,
                 owner_approval=owner_approval,
             )

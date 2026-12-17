@@ -30,6 +30,7 @@ def enabled_registry(
                 media_supported=operation.media_supported,
                 mutating=operation.mutating,
                 response_kind=operation.response_kind,
+                wire=operation.wire,
             )
             for operation in operations
         )

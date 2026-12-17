@@ -18,8 +18,8 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision: str = "20261216_0123_pmc_wfs_lingxing_shipments"
-down_revision: str | Sequence[str] | None = "20261215_0122_woo_site_coverage"
+revision: str = "20261216_0124_pmc_wfs_lingxing_shipments"
+down_revision: str | Sequence[str] | None = "20261215_0123_settlement_profit_review_permissions"
 branch_labels = None
 depends_on = None
 

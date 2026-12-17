@@ -23,6 +23,7 @@ import ClearanceCenterPage from "@/pages/products/ClearanceCenterPage";
 import ProductManagementPage from "@/pages/products/ProductManagementPage";
 import DailySalesPage from "@/pages/sales/DailySalesPage";
 import OrderProfitPage from "@/pages/sales/OrderProfitPage";
+import ReviewAcceleratorPage from "@/pages/sales/review-accelerator/ReviewAcceleratorPage";
 import RefundManagementPage from "@/pages/aftersales/RefundManagementPage";
 import AdsCampaignsPage from "@/pages/ads/campaigns/AdsCampaignsPage";
 import SemBillingPage from "@/pages/ads/sem/SemBillingPage";
@@ -198,6 +199,8 @@ function BusinessRoute({
           <DailySalesPage page={page} />
         ) : page.key === "sales_order_profit" ? (
           <OrderProfitPage page={page} />
+        ) : page.key === "sales_review_accelerator" ? (
+          <ReviewAcceleratorPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "ai_center_assistant" ? (
           <AIAssistantPage page={page} preferenceScope={activeUser.username} userAvatar={activeUser.avatarSrc} userDisplayName={activeUser.displayName} />
         ) : page.key === "ai_center_keyword_launch" ? (
@@ -207,9 +210,9 @@ function BusinessRoute({
         ) : page.key === "ads_campaigns" ? (
           <AdsCampaignsPage page={page} />
         ) : page.key === "ads_sem_campaigns" ? (
-          <SemCampaignsPage page={page} />
+          <SemCampaignsPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "ads_sem_billing" ? (
-          <SemBillingPage page={page} />
+          <SemBillingPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "aftersales_refund_management" ? (
           <RefundManagementPage page={page} />
         ) : page.key === "operations_log" ? (

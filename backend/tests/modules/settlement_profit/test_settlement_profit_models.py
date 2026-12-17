@@ -26,6 +26,10 @@ COST_CELL_MIGRATION = (
 STORE_MONTH_MIGRATION = (
     BACKEND_ROOT / "alembic" / "versions" / "20261214_0121_settlement_profit_store_month.py"
 )
+# SP-2：调整表一条部分唯一索引（同一笔生效中的指定最多一条）
+REVIEW_MIGRATION = (
+    BACKEND_ROOT / "alembic" / "versions" / "20261215_0123_settlement_profit_review_permissions.py"
+)
 
 # PRP §6.2 的 18 张表与各自的业务键
 PRP_KEYS: dict[str, tuple[str, ...]] = {
@@ -266,7 +270,8 @@ def test_index_count_matches_migration() -> None:
     later = ORDER_REVIEW_MIGRATION.read_text(encoding="utf-8")
     cost_cell = COST_CELL_MIGRATION.read_text(encoding="utf-8")
     store_month = STORE_MONTH_MIGRATION.read_text(encoding="utf-8")
-    assert orm == 20
+    review = REVIEW_MIGRATION.read_text(encoding="utf-8")
+    assert orm == 21
     assert source.count("op.create_index(") == 15
     assert source.count("op.drop_index(") == 15
     assert later.count("op.create_index(") == 1
@@ -275,6 +280,9 @@ def test_index_count_matches_migration() -> None:
     assert cost_cell.count("op.drop_index(") == 2
     assert store_month.count("op.create_index(") == 3
     assert store_month.count("op.drop_index(") == 3
+    # SP-2：调整表「同一笔生效中的指定 / 改按销售额分最多一条」部分唯一索引
+    assert review.count("op.create_index(") == 1
+    assert review.count("op.drop_index(") == 1
 
 
 def test_manual_tables_reference_line_key_not_uuid() -> None:

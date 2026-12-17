@@ -4,7 +4,7 @@
 
 ## 步骤（每步都要 Rocky 书面授权；部署AI 在生产后端环境执行）
 
-1. **迁移**：`20261216_0123_pmc_wfs_lingxing_shipments`（只建五张空表）。
+1. **迁移**：`20261216_0124_pmc_wfs_lingxing_shipments`（只建五张空表）。
 2. **登记（默认关闭）**：
    `PMC_WFS_SHIPMENT_GOVERNANCE_BOOTSTRAP_AUTHORIZED=true PMC_WFS_SOURCE_ACCOUNT_REF=<领星账号引用> uv run python scripts/bootstrap_pmc_wfs_shipment_governance.py`
    期望两行：`wfsShipmentList: interface=created retention=created config=created`、`wfsShippingList: …`。重跑只修目录字段，已打开的开关和定时保留。

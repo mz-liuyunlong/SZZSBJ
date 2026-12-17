@@ -36,6 +36,16 @@ class DispatchRejected(RuntimeError):
     """Stable, non-sensitive rejection reason."""
 
 
+def require_legacy_worker_route() -> None:
+    """The old SSH worker may not bypass strict V3 admission."""
+    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
+
+    try:
+        require_legacy_execution(os.environ)
+    except GatewayError:
+        raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
+
+
 @dataclass(frozen=True)
 class WorkerRoute:
     store_code: str
@@ -162,6 +172,7 @@ def run_existing_worker(
     Worker must accept --run-id / --operations; adapter does not guess legacy CLI.
     The worker is responsible for atomic lock and status/manifest emission.
     """
+    require_legacy_worker_route()
     if not RUN_PATTERN.fullmatch(run_id) or not operations:
         raise DispatchRejected("REMOTE_RUN_INVALID")
     if not set(operations) <= ALLOWED_KEYS or len(set(operations)) != len(operations):

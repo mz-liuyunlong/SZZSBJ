@@ -13,6 +13,8 @@ from app.integrations.walmart.owner_approval import (
     approve_reviewed_event,
     read_private_json,
 )
+from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
+from app.integrations.walmart.unified_api import reviewed_registry
 
 
 def main() -> int:
@@ -22,12 +24,13 @@ def main() -> int:
     parser.add_argument("--store", required=True)
     parser.add_argument("--function", required=True)
     parser.add_argument("--operation", required=True)
+    parser.add_argument("--shared-policy", action="store_true")
     parser.add_argument("--apply", action="store_true", required=True)
     args = parser.parse_args()
     try:
         directory = _directory(args.event.parent)
         try:
-            event = read_private_json(directory, args.event.name)
+            event = read_private_json(directory, args.event.name, limit=INLINE_EVENT_MAX)
         finally:
             os.close(directory)
         # Reuse the existing TLS, hostname and timeout validation. The independent owner
@@ -42,6 +45,8 @@ def main() -> int:
                 store=args.store,
                 function=args.function,
                 operation_key=args.operation,
+                shared_policy=args.shared_policy,
+                trusted_registry=reviewed_registry() if args.shared_policy else None,
             )
         finally:
             client.close()
