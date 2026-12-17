@@ -4,6 +4,7 @@ import { packingWarehouseDefaultKeys, packingWarehouseFields, packingWarehouseFi
 
 export const packingWarehouseColumnPreferenceKey = "pmc-domestic-packing-warehouse:columns";
 // v2（2026-11-05）：新增「已打印」列；v3（2026-12-12）：新增「数量」列（中台）。版本变了旧的列配置回到默认，免得新列被藏起来。
+// 「产品标签」列 2026-12-18 改为显示标签打开次数（列本身早已存在，版本不变）。
 export const packingWarehouseColumnPreferenceVersion = 3;
 
 export function readPackingWarehouseColumns(scope: string): string[] {

@@ -161,9 +161,16 @@ class PackingMaterial(Base):
 
 
 class PackingPrintLog(Base):
-    """打印打包单记录（迁移 0110）：只追加，一次多选打印共用一个 batch_id。不改打包单本身。"""
+    """打印打包单记录（迁移 0110）：只追加，一次多选打印共用一个 batch_id。不改打包单本身。
+
+    ``kind``（迁移 0125）：``packing_slip`` = 打印打包单，``product_label`` = 打开产品标签；
+    两种分开计次（Rocky 2026-12-16），0125 之前的行都是 ``packing_slip``。
+    """
 
     __tablename__ = "ops_domestic_packing_print_logs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('packing_slip','product_label')", name="packing_print_kind"),
+    )
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     order_id: Mapped[UUID] = mapped_column(
         ForeignKey("ops_domestic_packing_orders.id", ondelete="RESTRICT"),
@@ -174,6 +181,9 @@ class PackingPrintLog(Base):
     printed_by: Mapped[str] = mapped_column(String(128), nullable=False)
     printed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=now
+    )
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="packing_slip", server_default="packing_slip"
     )
 
 

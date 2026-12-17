@@ -15,7 +15,7 @@ import PackingWarehouseToolbar from "./PackingWarehouseToolbar";
 import PackingWarehouseActionDialog from "./PackingWarehouseActionDialog";
 import PackingWarehouseDetails from "./PackingWarehouseDetails";
 import { usePackingWarehouse } from "./packingWarehouseQueries";
-import { warehouseError, warehouseSyncLabel } from "./packingWarehouseApi";
+import { labelError, openProductLabel, warehouseError, warehouseSyncLabel } from "./packingWarehouseApi";
 import { initialPackingWarehouseFilters, packingWarehouseDefaultKeys, packingWarehouseFields, packingWarehouseFixedKeys, type PackingWarehouseFilters, type PackingWarehouseRow, type WarehouseAction, type WarehouseFields } from "./packingWarehouseTypes";
 import "./PackingWarehousePanel.css";
 const permissions = { boxes: "packing-boxes-save", done: "packing-done", customs: "packing-customs", notes: "packing-note", unpacked: "packing-unpacked-dispose", rebox: "packing-rebox", "supplemental-inbound": "packing-supplement-ib", "supplemental-sync": "packing-supplement-sync" };
@@ -61,6 +61,15 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
     await submit(row, "customs", { value });
     setCustomsDraft((current) => { const next = { ...current }; delete next[row.id]; return next; });
   };
+  // 产品标签：先在点击时开好新窗口（不被拦），取到 PDF 再放进去；成功后计一次打开。
+  const openLabel = async (row: PackingWarehouseRow) => {
+    const target = window.open("", "_blank");
+    try {
+      const counted = await openProductLabel(row.id, target);
+      if (!counted) void messages.warning("标签已打开，但打开次数没记上，可刷新后再看");
+      void api.refresh();
+    } catch (error) { target?.close(); void messages.error(labelError(error)); }
+  };
   const select = (rows: PackingWarehouseRow[], on: boolean) => setPicked((current) => {
     const next = { ...current };
     for (const row of rows) { if (on) next[row.id] = row; else delete next[row.id]; }
@@ -85,7 +94,7 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
       <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnsOpen(true)} /></Space>
     <div className="domestic-board__table-wrap"><PackingWarehouseTable columnKeys={columnKeys} materialSpecs={materialSpecs} rows={api.list.error ? [] : api.list.data?.data.items ?? []} total={api.list.error ? 0 : api.list.data?.data.total ?? 0} loading={api.list.isFetching} busy={api.write.isPending} customsDraft={customsDraft} can={can} onAction={(row, kind) => { retry.current = undefined; setSelected({ id: row.id, kind }); }} onNoteSave={(row, fields) => { retry.current = undefined; return submit(row, "notes", fields); }} onCustomsChange={(row, value) => { retry.current = undefined; void changeCustoms(row, value); }} pagination={pagination} widths={widths} sort={filters.sort}
       onPagination={(page, pageSize) => setPagination({ page, pageSize })} onResize={(key, width) => setWidths({ ...widths, [key]: width })} onSort={(sort) => commitFilters({ ...filters, sort })}
-      onPrint={(row) => setPrinting([row])} selectedIds={Object.keys(picked)} onSelect={select} /></div>
+      onPrint={(row) => setPrinting([row])} onLabel={(row) => { void openLabel(row); }} selectedIds={Object.keys(picked)} onSelect={select} /></div>
     <RuntimeColumnConfigDrawer open={columnsOpen} groups={[{ title: "仓库打包字段", fields: packingWarehouseFields.map(({ key, title }) => ({ key, title })) }]}
       fixedKeys={packingWarehouseFixedKeys} defaultKeys={packingWarehouseDefaultKeys} appliedKeys={columnKeys}
       onApply={(keys) => { setColumnKeys(keys); writePackingWarehouseColumns(preferenceScope, keys); }} onClose={() => setColumnsOpen(false)}

@@ -31,6 +31,8 @@ export interface PackingWarehouseRow {
   can_complete: boolean; completion_blocked_reasons: string[]; shipment_status: "not_connected"; boxspec_sync_status: "not_connected";
   /** 产品主图（产品资料，打印打包单用）与打印次数（迁移 0110） */
   product_image_url?: string | null; print_count?: number; last_printed_at?: string | null; last_printed_by?: string | null;
+  /** 产品标签：能否出（与接口同一个校验）、原因码、打开次数（与打包单打印分开计，迁移 0125） */
+  label_ready?: boolean; label_block_reason?: string | null; label_open_count?: number; label_last_opened_at?: string | null; label_last_opened_by?: string | null;
 }
 export interface WarehouseBase { source_account_ref: string; expected_version: number; idempotency_key: string }
 export type WarehouseAction = "boxes" | "done" | "customs" | "notes" | "unpacked" | "rebox" | "supplemental-inbound" | "supplemental-sync";
