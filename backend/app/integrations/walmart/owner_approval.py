@@ -1,4 +1,4 @@
-"""Explicit, independently reviewed exact-event handoff. No automatic approval."""
+"""Independent owner handoff and exact-event grants for the shared cloud gate."""
 
 from __future__ import annotations
 
@@ -76,6 +76,27 @@ if scope ~= '' then
     local policy = lookup_policy(KEYS[1], scope)
     if not policy then return 0 end
     policy_sha = policy.manifest_sha256
+end
+-- Automatic approval is valid only for the policy the owner reviewed.
+-- Serialize publication/revocation and authorization in the same transaction.
+if ARGV[5] then
+    if policy_sha == '' or ARGV[5] ~= policy_sha then return 0 end
+    local grant = 'approval:' .. ARGV[1]
+    local binding = 'approval-policy:' .. ARGV[1]
+    if redis.call('HEXISTS', KEYS[1], grant) == 1
+        or redis.call('HEXISTS', KEYS[1], binding) == 1 then return 0 end
+    if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
+        'event', 'auto_read_approval_intent', 'approval_sha256', ARGV[1],
+        'contract_scope', scope, 'policy_sha256', policy_sha,
+        'key_id_sha256', ARGV[2], 'expires_ms', ARGV[3]) then return -1 end
+    -- Set the binding first. If field expiry is unavailable no usable grant exists.
+    if redis.call('HSETNX', KEYS[1], binding, policy_sha) ~= 1 then return -1 end
+    local bound = redis.call('HPEXPIREAT', KEYS[1], ARGV[3], 'FIELDS', 1, binding)
+    if bound[1] ~= 1 then return -1 end
+    if redis.call('HSETNX', KEYS[1], grant, expires) ~= 1 then return -1 end
+    local issued = redis.call('HPEXPIREAT', KEYS[1], ARGV[3], 'FIELDS', 1, grant)
+    if issued[1] ~= 1 then return -1 end
+    return 1
 end
 if redis.call('HSETNX', KEYS[1], 'approval:' .. ARGV[1], expires) ~= 1 then
     return 0
@@ -247,6 +268,33 @@ def approve_reviewed_event(
     The verifier uses a PRIVATE memory replay store, never the executor replay store.
     The executor independently verifies and consumes the exact grant before transport.
     """
+    return _grant_exact_event(
+        redis_client,
+        event,
+        reviewed_digest=reviewed_digest,
+        public_keys_json=public_keys_json,
+        store=store,
+        function=function,
+        operation_key=operation_key,
+        shared_policy=shared_policy,
+        trusted_registry=trusted_registry,
+        automatic_manifest=None,
+    )
+
+
+def _grant_exact_event(
+    redis_client: Any,
+    event: dict[str, Any],
+    *,
+    reviewed_digest: str,
+    public_keys_json: str,
+    store: str,
+    function: str,
+    operation_key: str,
+    automatic_manifest: str | None,
+    shared_policy: bool,
+    trusted_registry: ContractRegistry | None = None,
+) -> dict[str, Any]:
     try:
         if (
             not isinstance(event, dict)
@@ -307,6 +355,17 @@ def approve_reviewed_event(
         args = [reviewed_digest, key_digest, expires * 1000]
         if shared_policy:
             args.append(shared_contract_scope(store, event["contract"]))
+        if automatic_manifest is not None:
+            if (
+                not shared_policy
+                or not _DIGEST.fullmatch(automatic_manifest)
+                or verified.risk != "read"
+                or prepared.is_write
+                or prepared.method != "POST"
+                or prepared.wire is not None
+            ):
+                raise ValueError
+            args.append(automatic_manifest)
         outcome = redis_client.eval(_GRANT, len(keys), *keys, *args)
         if type(outcome) is not int or outcome != 1:
             raise ValueError

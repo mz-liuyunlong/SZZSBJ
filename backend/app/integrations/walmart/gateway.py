@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from app.integrations.walmart import public_wire
+from app.integrations.walmart.auto_approval import route_approval
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import (
@@ -1128,6 +1129,12 @@ class WalmartGateway:
             raise GatewayError(str(error)) from None
         store_map = reviewed_store_id_map(env)
         stores = frozenset(store_map.values())
+        try:
+            owner_approval = route_approval(
+                env, shared=protected_shared, stores=stores, manual=owner_approval
+            )
+        except OwnerApprovalError as error:
+            raise GatewayError(str(error)) from None
         role = env.get(ENV_CVM_ROLE, "").strip()
         arn = env.get(ENV_TARGET_ROLE_ARN, "").strip()
         if not stores or not role or not arn:

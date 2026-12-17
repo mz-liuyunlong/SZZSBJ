@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import redis
 
 from app.integrations.walmart import provider_rate
+from app.integrations.walmart.auto_approval import PREFIX, QUEUE, OwnerWorker, ReadRelay, load_rules
 from app.integrations.walmart.cloud_contracts import builtin_non_get_registry
 from app.integrations.walmart.cloud_safety import (
     _CONSUMED,
@@ -118,6 +120,136 @@ def verify_provider_rates(client):
     finally:
         if keys:
             client.delete(*sorted(keys))
+
+
+def verify_auto_approval(client):
+    store, key = "CN2601", "sem_billing_history"
+    op = with_authorization(
+        builtin_non_get_registry().get(key), family="sem", permission="action:walmart:sem:read"
+    )
+    registry = ContractRegistry((op,))
+    signer = ContractSigner.generate(kid="ci-owner-key", registry=registry)
+    bridge = ProtectedScfBridge(
+        None, version=3, signer=signer, function_name="szzsbj-walmart-cn2601-executor"
+    )
+    control, _, audit = _KEYS
+
+    def publish(revision, previous):
+        manifest = build_policy_manifest(
+            registry,
+            store=store,
+            release="a" * 40,
+            revision=revision,
+            previous_sha256=previous,
+            operation_keys=[key],
+        )
+        return publish_reviewed_policy(
+            client,
+            registry,
+            manifest,
+            reviewed_digest=sha256_hex(manifest),
+            expected_release="a" * 40,
+        )["manifest_sha256"]
+
+    policy = publish(1, "")
+    plan = {
+        "schema": 1,
+        "stores": {
+            store: {
+                "kid": signer.kid,
+                "manifest_sha256": policy,
+                "sem_max_days": 0,
+                "actors": {"system:walmart-sem-sync": [key]},
+            }
+        },
+    }
+    worker = OwnerWorker(
+        load_rules(plan, reviewed_digest=sha256_hex(plan)),
+        registry,
+        json.dumps({signer.kid: signer.public_key_b64()}),
+    )
+
+    def connect():
+        return redis.Redis(
+            host="127.0.0.1", port=6379, username="ci-relay", password=password, socket_timeout=3
+        )
+
+    relay = ReadRelay(frozenset({store}), connect, lambda e: "unexpected-manual")
+    mailbox = set()
+
+    def exchange(*, denied=False):
+        event = bridge._signed_event(
+            store_code=store,
+            request=registry.prepare(key, body={"page": {"offset": 0, "limit": 200}}),
+            actor={"kind": "system", "uid": "walmart-sem-sync"},
+            approval_ref="ci-read",
+        )
+        digest = sha256_hex(event)
+        fields = ["approval:" + digest, "approval-policy:" + digest]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(relay, event)
+            deadline = time.monotonic() + 5
+            while (state := worker.step(client)) == "idle":
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            if denied:
+                assert state == "denied"
+                expect_error(future.result, OwnerApprovalError, "WALMART_CLOUD_APPROVAL_DENIED")
+                assert client.hmget(control, fields) == [None, None]
+            else:
+                assert state == "approved" and future.result() == digest
+                assert client.hget(control, fields[1]) == policy.encode()
+                assert all(
+                    t > 0 for t in client.execute_command("HPTTL", control, "FIELDS", 2, *fields)
+                )
+                assert (
+                    client.xrevrange(audit, count=1)[0][1][b"event"] == b"auto_read_approval_intent"
+                )
+        for kind in ("request:", "reply:"):
+            name = PREFIX + kind + digest
+            mailbox.add(name)
+            assert 0 < client.pttl(name) <= 15000
+        return digest, shared_contract_scope(store, event["contract"])
+
+    def admit(pair):
+        digest, scope = pair
+        CloudSafetyGate(client).admit(
+            "ci-auto", key_id=signer.kid, approval_digest=digest, contract_scope=scope
+        )
+
+    password = os.urandom(16).hex()
+    client.execute_command(
+        "ACL",
+        "SETUSER",
+        "ci-relay",
+        "reset",
+        "on",
+        ">" + password,
+        f"(+set ~{PREFIX}request:*)",
+        f"(+lpush +ltrim ~{QUEUE})",
+        f"(+get ~{PREFIX}reply:*)",
+    )
+    try:
+        with connect() as limited:
+            try:
+                limited.hget(control, "enabled")
+            except redis.exceptions.NoPermissionError:
+                pass
+            else:
+                raise AssertionError("relay has control access")
+        once = exchange()
+        admit(once)
+        assert client.hexists(_CONSUMED, once[0])
+        time.sleep(0.01)
+        expect_error(lambda: admit(once), ContractError, "WALMART_CLOUD_APPROVAL_DENIED")
+        stale = exchange()
+        publish(2, policy)
+        expect_error(lambda: admit(stale), ContractError, "WALMART_CLOUD_APPROVAL_DENIED")
+        exchange(denied=True)
+        print("AUTO_APPROVAL_REDIS_OK relay_acl=PASS expiry=PASS replay=PASS revocation=PASS")
+    finally:
+        client.execute_command("ACL", "DELUSER", "ci-relay")
+        client.delete(QUEUE, *mailbox)
 
 
 def main():
@@ -369,6 +501,7 @@ def main():
         )
         assert not client.exists(SCAN_STATE_KEY)
         verify_provider_rates(client)
+        verify_auto_approval(client)
         print("FOUNDATION_REAL_REDIS_OK owner_exact_once=1 concurrent_denied=32 recovery_cas=PASS")
     finally:
         client.delete(control, last, audit, _CONSUMED, SCAN_STATE_KEY)
