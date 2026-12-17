@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -153,6 +154,35 @@ class ProtectedScfBridge:
         if not isinstance(result, Mapping):
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if result.get("success") is not True:
+            status = result.get("status")
+            if (
+                self._version == 3
+                and isinstance(status, str)
+                and status
+                in {
+                    "WALMART_CLOUD_APPROVAL_DENIED",
+                    "WALMART_CLOUD_CONTRACT_DENIED",
+                    "WALMART_CLOUD_KEY_DENIED",
+                    "WALMART_CLOUD_QUOTA_DENIED",
+                    "WALMART_CLOUD_CONTROL_UNAVAILABLE",
+                    "WALMART_CLOUD_HALTED",
+                    "WALMART_CLOUD_POLICY_REQUIRED",
+                    "WALMART_RISK_CEILING_DENIED",
+                    "WALMART_CONTRACT_MISMATCH",
+                    "WALMART_REPLAY_STORE_REQUIRED",
+                    "WALMART_PROVIDER_ERROR",
+                    "WALMART_PROVIDER_RESPONSE_INVALID",
+                    "WALMART_EXECUTOR_FAILURE",
+                    "WALMART_OPERATION_MISMATCH",
+                }
+            ):
+                logging.getLogger(__name__).warning(
+                    "SCF rejected store=%s operation=%s request_id=%s reason=%s",
+                    store_code,
+                    request.key,
+                    event["auth"]["request_id"],
+                    status,
+                )
             raise GatewayRejected("WALMART_GATEWAY_REJECTED")
         if result.get("store_code") != store_code or result.get("api_key") != request.key:
             raise GatewayRejected("WALMART_GATEWAY_SCOPE_MISMATCH")
