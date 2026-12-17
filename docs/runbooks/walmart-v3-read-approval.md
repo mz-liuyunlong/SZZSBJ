@@ -4,6 +4,40 @@
 
 此选项适用于下文已启用 schema 2 的店铺。首次接入后，每次正式部署由独立发布步骤从同版 `reviewed_registry()` 构建完整清单。新增和变更的操作按新契约放行，删除的操作同步撤销。已选店铺均采用完整清单，包括写操作。评审接口代码时应同时审核权限、来源、限流和传输方式。员工和定时任务仍需通过主项目授权。
 
+### 已接入的八店生产环境：每次 main 发布
+
+适用店铺为 CN2501、CN2601、CN2602、CN2603、HK2612、HK2613、HK2614、HK2615。首次登记时每店 119 项、共 952 项，后续以已审核的目标注册清单为准。系统策略同步不代表平台授予全部 API 权限。
+
+服务器已安装阶段命令，部署脚本须主动调用。下列片段在获授权的生产发布窗口内分阶段执行。合并 main 不会自动发布，命令也不会替你停止服务或更新独立审批端代码。已登记环境不重复首次接入。
+
+**1. 构建后预览。** `NEW` 为已审核、已构建的 main 完整提交号。确认目标工作树干净，保留上次策略登记提交的历史。浅克隆缺失祖先时先补齐并验证，禁止删记录绕过检查。
+
+```bash
+: "${NEW:?需要目标 main 的完整提交号}"
+/usr/local/sbin/szzsbj-release-policy-stage preview "$NEW" || exit 1
+```
+
+- 核对 TARGET、STORES=8、OPERATIONS、CHANGED_STORES 和 OWNER_DIFFERENCES。逐项比对上次登记版本与目标注册表的新增、修改、删除，特别检查写操作。CHANGED_STORES 是店铺数，不能代替接口清单。
+- 出现 OWNER_UPDATE_REQUIRED 时停止切换，准备并备份同版独立审批程序及依赖。在停服窗口更新审批端文件，重新预览至 OWNER_DIFFERENCES=0 且 RELEASE_POLICY_PREFLIGHT=PASS。不得跳过校验或直接覆盖运行中的目录。
+- 保留发布基准和历史记录（`/opt/szzsbj/deploy-tools/walmart-policy/baseline/`、`history/`）。不得将发布凭据交给主服务、审批端、SCF 或 CI。入口缺失时按下文独立发布流程准备，不能默认为已同步。
+
+**2. 在切换窗口同步。** 暂停新请求和定时派发，等在途任务和审批队列清空。确保 szzsbj-backend、szzsbj-celery-worker、szzsbj-celery-beat、szzsbj-integration-sync、integration-sync-control 和 wmt-owner-459-cn2601 均已停止，Redis 保持运行。必要迁移通过后，在启动新版本前执行。
+
+```bash
+/usr/local/sbin/szzsbj-release-policy-stage apply "$NEW" || exit 1
+```
+
+核对下文三种同步回执及最终 RELEASE_POLICY_STAGE=SUCCESS。复验必须是 PREVIOUS 与 TARGET 均等于 NEW、STATUS=UNCHANGED、CHANGED_STORES=0。失败时保持暂停，按下文异常处理核实写入状态。策略已发布时不得直接切回不兼容的旧代码或降低策略版本。
+
+**3. 启动和验收。** 先以 `--follow-deployment` 启动同版独立审批服务，确认进程稳定、无重启循环，再启动业务服务。恢复定时派发前执行：
+
+```bash
+/usr/local/sbin/szzsbj-walmart-policy preview || exit 1
+systemctl show wmt-owner-459-cn2601.service -p ActiveState -p MainPID -p NRestarts
+```
+
+确认实际运行版本、登记版本与目标一致。逐店验证库存、结算报表日期、库存健康文件下载及回读，记录 24 次结果和审计积压。新增接口单独验收，未授权不得做真实写入。固定出口 IP 分店记录实测时间及证据，HTTP 200 和 SNAT 配置只能分别证明请求成功和规则存在。未实测项明确标为待验收。
+
 ### 一次性接入
 
 1. 在可信的正式发布流程中配置以下步骤。只接受已审核的主分支版本，由发布系统提供完整 40 位提交号。使用干净、不可变、保留上次发布历史的 Git 检出，安装锁定的后端依赖。在 backend 目录运行。禁止在 PR、开发机或主服务进程中使用发布身份。脚本检查版本和祖先关系，主分支来源及审核状态由受信发布系统保证。
