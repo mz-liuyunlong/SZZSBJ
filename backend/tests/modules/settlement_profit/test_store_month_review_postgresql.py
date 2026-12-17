@@ -1236,3 +1236,133 @@ def test_the_full_recalc_report_counts_review_effects(session):
         "reviewed_marked_not_in_bill": 1,
         "adjustments_auto_revoked": 1,
     }
+
+
+# ---------------------------------------------------------------- 终审第 5 轮
+
+
+DECEMBER = date(2026, 12, 1)
+
+
+def _old_december_results(session) -> SettlementOrderAdjustment:
+    """12 月原来算过（一行已终审、一行待指定 + 挂在上面的生效中调整），现在一个账期都没有。"""
+    kept = SettlementStoreMonthItem(
+        store_id=STORE,
+        bill_month=DECEMBER,
+        source_kind="discount_back",
+        source_ref="2026-12-21",
+        line_key=f"{STORE}|2026-12-01|discount_back|2026-12-21",
+        amount_usd=Decimal("1.00"),
+        review_status="final_passed",
+        assign_status="not_applicable",
+        calc_version=1,
+        content_hash="old",
+        version=3,
+    )
+    waiting = SettlementStoreMonthItem(
+        store_id=STORE,
+        bill_month=DECEMBER,
+        source_kind="unassigned_bill",
+        source_ref="2026-12-21:storage_fee",
+        line_key=f"{STORE}|2026-12-01|unassigned_bill|2026-12-21:storage_fee",
+        amount_usd=Decimal("-2.00"),
+        review_status="auto",
+        assign_status="pending",
+        calc_version=1,
+        content_hash="old",
+        version=1,
+    )
+    adjustment = SettlementOrderAdjustment(
+        store_id=STORE,
+        bill_month=DECEMBER,
+        line_key=waiting.line_key,
+        kind="assign_item",
+        target_item_id="111",
+        reason="r",
+        status="active",
+        review_status="pending_first",
+        version=1,
+        idempotency_key="dec-a",
+        actor_id="u1",
+        actor_role="t",
+    )
+    session.add_all([kept, waiting, adjustment])
+    session.flush()
+    return adjustment
+
+
+def test_full_recalc_scope_includes_months_whose_periods_are_gone(session):
+    """第 5 轮用例 1、2（P2-01）：从正式入口 scope_with_origin 进——12 月没有账期、只有旧结果，
+    也在范围里并标 results_only；演练：已审保留标记 1、调整作废 1、已审被删 0。
+    单独指定 12 月：范围 1 个，不是 0。"""
+    from app.modules.settlement_profit.store_month.full_recalc import run, scope_with_origin
+
+    seed(session)
+    adjustment = _old_december_results(session)
+    session.commit()
+    pairs, results_only = scope_with_origin(session, store_ids=[STORE])
+    assert (STORE, MONTH) in pairs and (STORE, DECEMBER) in pairs
+    assert results_only == [(STORE, DECEMBER)]
+    only_december, _ = scope_with_origin(session, store_ids=[STORE], months=[DECEMBER])
+    assert only_december == [(STORE, DECEMBER)]
+    report = run(session, pairs, commit=False, log=lambda _: None)
+    assert report.failed == [] and report.review_count_mismatch == []
+    assert report.review_counts[f"{STORE}:2026-12-01"] == {
+        "reviewed_to_pending": 0,
+        "reviewed_deleted": 0,
+        "reviewed_marked_not_in_bill": 1,
+        "adjustments_auto_revoked": 1,
+    }
+    # 演练回滚：库里没变
+    assert session.get(SettlementOrderAdjustment, adjustment.id).status == "active"
+
+
+def test_a_closed_month_whose_periods_are_gone_is_in_scope_and_skipped(session):
+    """第 5 轮用例 3：已结账、账期撤回的月份 → 进范围、skipped_closed、什么都不写。"""
+    from app.modules.settlement_profit.store_month.full_recalc import run, scope_with_origin
+
+    seed(session)
+    adjustment = _old_december_results(session)
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE, bill_month=DECEMBER, seq=1, action="close", actor_id="t", actor_role="t"
+        )
+    )
+    session.commit()
+    pairs, results_only = scope_with_origin(session, store_ids=[STORE], months=[DECEMBER])
+    assert pairs == results_only == [(STORE, DECEMBER)]
+    report = run(session, pairs, commit=True, log=lambda _: None)
+    assert report.by_status == {"skipped_closed": 1} and report.review_count_mismatch == []
+    session.expire_all()
+    rows = session.scalars(
+        select(SettlementStoreMonthItem).where(
+            SettlementStoreMonthItem.store_id == STORE,
+            SettlementStoreMonthItem.bill_month == DECEMBER,
+        )
+    ).all()
+    assert len(rows) == 2 and all("not_in_bill" not in row.reasons for row in rows)
+    assert session.get(SettlementOrderAdjustment, adjustment.id).status == "active"
+
+
+def test_the_reviewed_deleted_count_is_observed_not_hard_coded(session, monkeypatch):
+    """第 5 轮用例 4（P2-02）：让「不在账单里」那一步直接删掉一行已审项目 →
+    报告 reviewed_deleted = 1，且和计算内部计数对不上 → review_count_mismatch 列出这个店铺月。"""
+    from app.modules.settlement_profit.store_month import calc as calc_module
+    from app.modules.settlement_profit.store_month.full_recalc import run
+
+    seed(session)
+    _old_december_results(session)
+    session.commit()
+
+    def careless_retire(session_, rows, at, result):
+        for row in rows:
+            session_.delete(row)  # 不区分审没审过，计数也不记
+        return len(rows)
+
+    monkeypatch.setattr(calc_module, "_retire_store_items", careless_retire)
+    report = run(session, [(STORE, DECEMBER)], commit=False, log=lambda _: None)
+    assert report.review_counts[f"{STORE}:2026-12-01"]["reviewed_deleted"] == 1
+    assert report.totals["reviewed_deleted"] == 1
+    assert report.review_count_mismatch and report.review_count_mismatch[0].startswith(
+        f"{STORE}:2026-12-01:deleted=1/0"
+    )

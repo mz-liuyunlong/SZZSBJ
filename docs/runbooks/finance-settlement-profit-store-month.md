@@ -26,6 +26,9 @@
 
 1. 先暂停结算利润自动重算：`ops_settlement_recalc_control` 里 `store_month_recalc` 置 `paused = true`（这一版没有页面开关，按票执行 SQL）。
 2. 演练（默认，不写）：`uv run python scripts/store_month_full_recalc.py`，看 `store_months`、`status_*`、`failed`。
+   范围 = 有账期的（店铺, 月）∪ 已有计算结果的（店铺, 月）：账期整月撤回的月份也会算到（走「不在账单里」的保护），
+   这些月份单独列在 `scope_from_results_only`；已结账的月份进范围但 `skipped_closed`，不写。
+   `review_count_mismatch` 不为 0（「已审被删 / 已审 → 待审」的外部观测和计算内部计数对不上）就停，贴明细。
 3. 真写：`STORE_MONTH_FULL_RECALC_AUTHORIZED=true uv run python scripts/store_month_full_recalc.py --commit`。
    逐个「店铺 × 月」算、每个单独提交；中途断了重跑同一条命令即可（内容没变不写新版本）。有失败的退出码 1，失败的店铺 × 月列在输出里。
    可用 `--store`、`--month YYYY-MM` 缩小范围。

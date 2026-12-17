@@ -542,6 +542,8 @@ def _retire_store_items(
             row.updated_at = at
             result.reviewed_marked_not_in_bill += 1
         else:
+            if row.review_status in REVIEWED:  # 结构上走不到；以后改条件也能被统计到（FU-12）
+                result.reviewed_deleted += 1
             session.delete(row)
         gone.append(row.line_key)
         touched += 1

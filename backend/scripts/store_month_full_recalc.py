@@ -25,7 +25,7 @@ from app.modules.settlement_profit.store_month.full_recalc import (  # noqa: E40
     REVIEW_COUNTS,
     commit_blockers,
     run,
-    scope,
+    scope_with_origin,
 )
 
 AUTHORIZATION_ENV = "STORE_MONTH_FULL_RECALC_AUTHORIZED"
@@ -57,11 +57,18 @@ def main(argv: list[str] | None = None) -> int:
             session.rollback()
             print(f"STORE_MONTH_FULL_RECALC_BLOCKED {','.join(blockers)}")
             return 3
-        pairs = scope(session, store_ids=stores, months=_months(args.month))
+        # 范围 = 有账期的 ∪ 已有计算结果的（终审第 5 轮 P2-01）
+        pairs, results_only = scope_with_origin(
+            session, store_ids=stores, months=_months(args.month)
+        )
         session.rollback()
         report = run(session, pairs, commit=args.commit)
     print(f"mode={'commit' if args.commit else 'dry_run'}")
     print(f"store_months={report.total}")
+    # 只因「有旧结果、没有账期」才进范围的：这些月份的账期没了，演练时一眼能看到
+    print(f"scope_from_results_only={len(results_only)}")
+    for store_id, month in results_only:
+        print(f"  results_only {store_id}:{month.isoformat()}")
     for status, count in sorted(report.by_status.items()):
         print(f"status_{status}={count}")
     print(f"failed={len(report.failed)}")
@@ -72,6 +79,10 @@ def main(argv: list[str] | None = None) -> int:
         print(" | ".join([label, *(str(counts[name]) for name in REVIEW_COUNTS)]))
     for name in REVIEW_COUNTS:
         print(f"{name}_total={report.totals[name]}")
+    # 「已审被删 / 已审 → 待审」外部观测和计算内部计数对不上：上线票见到就停（终审第 5 轮 P2-02）
+    print(f"review_count_mismatch={len(report.review_count_mismatch)}")
+    for line in report.review_count_mismatch:
+        print(f"  mismatch {line}")
     print(f"commit_blockers={','.join(blockers) or 'none'}")
     return 1 if report.failed else 0
 
