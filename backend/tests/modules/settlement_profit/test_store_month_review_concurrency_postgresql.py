@@ -40,7 +40,7 @@ from app.modules.settlement_profit.models import (
 )
 from app.modules.settlement_profit.store_month import calc as calc_module
 from app.modules.settlement_profit.store_month import review, service
-from app.modules.settlement_profit.store_month.calc import recalc_store_month
+from app.modules.settlement_profit.store_month.calc import CHANGED_AFTER_REVIEW, recalc_store_month
 from app.modules.settlement_profit.store_month.review_schemas import (
     AdjustmentCreate,
     AdjustmentRevoke,
@@ -397,3 +397,170 @@ def test_an_assignment_and_a_manual_recalc_at_once(engine, slow_compute):
             )
         ) == len(active)
     _recalc_is_stable(engine)
+
+
+# ---------------------------------------------------------------- 终审第 4 轮 P2-01：审核和重算互斥
+
+
+def _discount(engine: Engine) -> SettlementStoreMonthItem:
+    with Session(engine) as db:
+        return db.scalars(
+            select(SettlementStoreMonthItem).where(
+                SettlementStoreMonthItem.store_id == STORE,
+                SettlementStoreMonthItem.source_kind == "discount_back",
+            )
+        ).one()
+
+
+def _double_discount(engine: Engine) -> None:
+    """账单上返还金额变了（已提交），下一次重算才会看到。"""
+    with engine.begin() as conn:
+        conn.execute(
+            WalmartBillLine.__table__.update()
+            .where(
+                WalmartBillLine.store_id == STORE,
+                WalmartBillLine.transaction_description == "WFS DiscountAdjustment",
+            )
+            .values(amount=WalmartBillLine.amount * 2)
+        )
+
+
+def _first_pass(item: SettlementStoreMonthItem, key: str) -> Callable[[Session], Any]:
+    payload = ReviewRequest(
+        items=[{"id": item.id, "expected_version": item.version}],
+        stage="first",
+        decision="pass",
+    )
+    return lambda db: review.review(
+        db,
+        "store_item",
+        payload,
+        actor=f"{PREFIX}u1",
+        actor_role="t",
+        request_id="r",
+        idempotency_key=f"{PREFIX}{key}",
+    )
+
+
+def test_a_review_during_a_running_recalc_is_busy_and_changes_nothing(engine, monkeypatch):
+    """第 4 轮用例 5：重算事务已拿店铺月锁、还没提交时审核 → 这一行 STORE_MONTH_RECALC_BUSY，
+    状态和版本不动（两条真实连接；重算在持锁期间停住，等审核做完再提交）。"""
+    holding, reviewed = threading.Event(), threading.Event()
+    original = calc_module.compute
+
+    def held(*args: Any, **kwargs: Any):
+        holding.set()  # 店铺月锁已在手
+        reviewed.wait(JOIN_SECONDS)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(calc_module, "compute", held)
+    before = _discount(engine)
+    out: dict[str, Any] = {}
+
+    def recalc_thread() -> None:
+        with Session(engine) as db:
+            out["recalc"] = recalc_store_month(db, store_id=STORE, bill_month=MONTH).status
+            db.commit()
+
+    def review_thread() -> None:
+        holding.wait(JOIN_SECONDS)
+        try:
+            with Session(engine) as db:
+                db.execute(text("SET lock_timeout = '20s'"))
+                out["review"] = _first_pass(before, "busy")(db)
+        finally:
+            reviewed.set()
+
+    threads = [threading.Thread(target=recalc_thread), threading.Thread(target=review_thread)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(JOIN_SECONDS)
+    assert not any(thread.is_alive() for thread in threads), "hung"
+    [row] = out["review"].items
+    assert row.ok is False and row.error_code == review.ERR_BUSY
+    after = _discount(engine)
+    assert (after.review_status, after.version) == (before.review_status, before.version)
+
+
+def test_a_recalc_waits_for_a_review_holding_the_row_then_sees_it(engine, monkeypatch):
+    """第 4 轮用例 6：审核事务已锁住行、还没提交时重算（金额已变）→ 重算拿不到店铺月锁就 BUSY，
+    不会在旧状态上写；审核提交后再算，已审的项目按新金额回到待审。
+    另一道：别的路径不拿店铺月锁、只锁行时，重算读店铺级项目也带行锁，会等审核提交后再读。"""
+    holding, recalced = threading.Event(), threading.Event()
+    original = review.stored_store_review_hash
+
+    def held(row: Any) -> str:
+        holding.set()  # 审核已拿店铺月锁、锁住行、改了状态，还没提交
+        recalced.wait(JOIN_SECONDS)
+        return original(row)
+
+    monkeypatch.setattr(review, "stored_store_review_hash", held)
+    _double_discount(engine)
+    before = _discount(engine)
+    out: dict[str, Any] = {}
+
+    def review_thread() -> None:
+        with Session(engine) as db:
+            out["review"] = _first_pass(before, "hold")(db)
+
+    def recalc_thread() -> None:
+        holding.wait(JOIN_SECONDS)
+        try:
+            with Session(engine) as db:
+                try:
+                    out["recalc"] = recalc_store_month(db, store_id=STORE, bill_month=MONTH).status
+                    db.commit()
+                except Exception as exc:  # noqa: BLE001
+                    db.rollback()
+                    out["recalc"] = type(exc).__name__
+        finally:
+            recalced.set()
+
+    threads = [threading.Thread(target=review_thread), threading.Thread(target=recalc_thread)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(JOIN_SECONDS)
+    assert not any(thread.is_alive() for thread in threads), "hung"
+    assert out["recalc"] == "StoreMonthBusy"
+    assert out["review"].items[0].ok is True
+    assert _discount(engine).review_status == "first_passed"
+    with Session(engine) as db:
+        recalc_store_month(db, store_id=STORE, bill_month=MONTH)
+        db.commit()
+    after = _discount(engine)
+    assert after.review_status == "pending" and CHANGED_AFTER_REVIEW in after.reasons
+
+    # 第二道：不拿店铺月锁的写法（lock=False）也不会越过审核——行锁让重算等审核提交
+    monkeypatch.setattr(review, "stored_store_review_hash", original)
+    redo = _discount(engine)
+    with Session(engine) as db:
+        _first_pass(redo, "hold2")(db)
+    _double_discount(engine)
+    started, done = threading.Event(), threading.Event()
+    with engine.connect() as holder:
+        tx = holder.begin()
+        holder.execute(
+            select(SettlementStoreMonthItem.id)
+            .where(SettlementStoreMonthItem.id == redo.id)
+            .with_for_update()
+        )
+
+        def unlocked_recalc() -> None:
+            with Session(engine) as db:
+                started.set()
+                recalc_store_month(db, store_id=STORE, bill_month=MONTH, lock=False)
+                db.commit()
+            done.set()
+
+        thread = threading.Thread(target=unlocked_recalc)
+        thread.start()
+        started.wait(JOIN_SECONDS)
+        time.sleep(HOLD_SECONDS)
+        assert not done.is_set()  # 还在等行锁
+        tx.commit()
+    thread.join(JOIN_SECONDS)
+    assert done.is_set()
+    final = _discount(engine)
+    assert final.review_status == "pending" and CHANGED_AFTER_REVIEW in final.reasons

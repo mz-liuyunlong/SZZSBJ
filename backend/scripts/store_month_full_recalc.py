@@ -22,6 +22,7 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.db.session import get_session_factory  # noqa: E402
 from app.modules.settlement_profit.store_month.full_recalc import (  # noqa: E402
+    REVIEW_COUNTS,
     commit_blockers,
     run,
     scope,
@@ -64,6 +65,13 @@ def main(argv: list[str] | None = None) -> int:
     for status, count in sorted(report.by_status.items()):
         print(f"status_{status}={count}")
     print(f"failed={len(report.failed)}")
+    # 上线统计（终审第 4 轮）：已审 → 待审、已审被删（应恒为 0）、
+    # 已审标「不在账单里」、调整被自动作废
+    print("review_counts（店铺:月 | 已审→待审 | 已审被删 | 已审标不在账单里 | 调整自动作废）")
+    for label, counts in sorted(report.review_counts.items()):
+        print(" | ".join([label, *(str(counts[name]) for name in REVIEW_COUNTS)]))
+    for name in REVIEW_COUNTS:
+        print(f"{name}_total={report.totals[name]}")
     print(f"commit_blockers={','.join(blockers) or 'none'}")
     return 1 if report.failed else 0
 

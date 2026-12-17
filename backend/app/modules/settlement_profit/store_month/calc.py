@@ -75,6 +75,12 @@ class StoreMonthResult:
     reconcile: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     post_close_diffs: int = 0
+    # 上线统计（终审第 4 轮）：已审 → 待审、已审被删（应恒为 0）、
+    # 已审标「不在账单里」、调整被自动作废
+    reviewed_to_pending: int = 0
+    reviewed_deleted: int = 0
+    reviewed_marked_not_in_bill: int = 0
+    adjustments_auto_revoked: int = 0
 
 
 def lock_key(store_id: str, bill_month: date) -> int:
@@ -268,8 +274,11 @@ def _active_adjustments(session: Session, *, store_id: str, bill_month: date) ->
             adj.status == "active",
             adj.kind.in_(("assign_item", "note")),
         )
-        .order_by(adj.created_at, adj.id)
+        # 行锁、按 id 排序加锁（和审核一致，终审第 4 轮 P2-01）；计算用的顺序在下面另排
+        .order_by(adj.id)
+        .with_for_update()
     ).all()
+    rows = sorted(rows, key=lambda row: (row.created_at, str(row.id)))
     return [
         AdjustmentIn(
             id=str(row.id),
@@ -328,8 +337,9 @@ def recalc_store_month(
     if not inputs.periods:
         if closed:
             return StoreMonthResult(status="skipped_closed")
-        removed = _clear_month(session, store_id, bill_month)
-        return StoreMonthResult(status="no_period", items_deleted=removed)
+        result = StoreMonthResult(status="no_period")
+        result.items_deleted = _clear_month(session, store_id, bill_month, at, result)
+        return result
     out = compute(inputs)
     if closed:
         diffs = _post_close_diffs(session, store_id, bill_month, out, at)
@@ -348,22 +358,30 @@ def recalc_store_month(
     return result
 
 
-def _clear_month(session: Session, store_id: str, bill_month: date) -> int:
-    """这个月没有期了（分界日改了 / 账单撤了）：删掉没冻结的结果，不留旧数。"""
+def _clear_month(
+    session: Session, store_id: str, bill_month: date, at: datetime, result: StoreMonthResult
+) -> int:
+    """这个月没有期了（分界日改了 / 账单撤了）：商品行、对平行删掉没冻结的；店铺级项目和
+    「不在账单里」走同一条路（终审第 4 轮 P1-02）——审过的保留并标记，没审过的删，挂着的调整作废。"""
     removed = 0
-    for model in (
-        SettlementProfitItemMonth,
-        SettlementStoreMonthItem,
-        SettlementReconcileStorePeriod,
-    ):
-        result = session.execute(
+    for model in (SettlementProfitItemMonth, SettlementReconcileStorePeriod):
+        deleted = session.execute(
             delete(model).where(
                 model.store_id == store_id,
                 model.bill_month == bill_month,
                 model.frozen_at.is_(None),
             )
         )
-        removed += result.rowcount or 0
+        removed += deleted.rowcount or 0
+    item = SettlementStoreMonthItem
+    rows = session.scalars(
+        select(item)
+        .where(item.store_id == store_id, item.bill_month == bill_month, item.frozen_at.is_(None))
+        .order_by(item.id)
+        .with_for_update()
+    ).all()
+    removed += _retire_store_items(session, list(rows), at, result)
+    session.flush()
     return removed
 
 
@@ -405,7 +423,7 @@ def _write(
             session.delete(row)
             result.items_deleted += 1
 
-    result.store_items_written = _write_store_items(session, store_id, bill_month, out, at)
+    result.store_items_written = _write_store_items(session, store_id, bill_month, out, at, result)
     result.reconcile, result.reconcile_written = _write_reconcile(
         session, store_id, bill_month, out, at
     )
@@ -453,11 +471,39 @@ def _norm(value: Any) -> Any:
     return str(value)
 
 
+def _amounts(allocation: Any) -> dict[str, Any]:
+    """分摊结果按数值比：库里存的是字符串（"1.5000"），算出来的是 Decimal（1.5）。"""
+    out: dict[str, Any] = {}
+    for key, value in (allocation or {}).items():
+        try:
+            out[str(key)] = Decimal(str(value))
+        except (ArithmeticError, ValueError):
+            out[str(key)] = value
+    return out
+
+
 def store_review_hash(values: dict[str, Any]) -> str:
     """店铺级项目的审核依据指纹（不含 CALC_VERSION）：分摊按商品排序、数字归一后再算。"""
+    values = {**values, "allocation": _amounts(values.get("allocation"))}
     payload = {name: _norm(values.get(name)) for name in REVIEW_BASIS}
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def stored_store_review_hash(row: Any) -> str:
+    """用库里这一行现有的值算审核依据指纹（照订单审核 stored_review_hash）：老行没存指纹时，
+    拿它和新算的比，金额变了照样回到待审（终审第 4 轮 P1-03）；
+    审核动作也用它记下「审的是哪份依据」。"""
+    return store_review_hash(
+        {
+            "amount_usd": row.amount_usd,
+            "transaction_type": row.transaction_type,
+            "allocation_method": row.allocation_method,
+            "allocation": row.allocation or {},
+            "assign_status": row.assign_status,
+            "reviewable": needs_review(row.source_kind),
+        }
+    )
 
 
 def _visible(row: Any) -> dict[str, Any]:
@@ -478,8 +524,54 @@ def _visible(row: Any) -> dict[str, Any]:
     }
 
 
+def _retire_store_items(
+    session: Session, rows: list[Any], at: datetime, result: StoreMonthResult
+) -> int:
+    """店铺级项目不在账单里了（这一期没了，或整月没有账期）——两条路共用（终审第 4 轮 P1-02）：
+    审过的保留、标 not_in_bill、version + 1（已标过的不再动）；没审过的删；
+    挂在这些行上的生效中调整同一事务作废（source_removed）。
+    原则：调整只在它挂的那一行的账单来源真的没了时才自动作废；行还在、只是分摊方式变了，不作废。"""
+    touched = 0
+    gone: list[str] = []
+    for row in rows:
+        if row.review_status in REVIEWED:
+            if NOT_IN_BILL in (row.reasons or []):
+                continue
+            row.reasons = sorted({*(row.reasons or []), NOT_IN_BILL})
+            row.version = (row.version or 1) + 1
+            row.updated_at = at
+            result.reviewed_marked_not_in_bill += 1
+        else:
+            session.delete(row)
+        gone.append(row.line_key)
+        touched += 1
+    if gone:
+        adj = SettlementOrderAdjustment
+        revoked = session.execute(
+            update(adj)
+            .where(adj.line_key.in_(gone), adj.status == "active")
+            .values(
+                status="revoked",
+                review_status="revoked",
+                revoked_by=SOURCE_REMOVED_ACTOR,
+                revoked_at=at,
+                revoke_reason=SOURCE_REMOVED,
+                version=adj.version + 1,
+                updated_at=at,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        result.adjustments_auto_revoked += revoked.rowcount or 0
+    return touched
+
+
 def _write_store_items(
-    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+    session: Session,
+    store_id: str,
+    bill_month: date,
+    out: StoreMonthOut,
+    at: datetime,
+    result: StoreMonthResult,
 ) -> int:
     """三层判断（终审第 3 轮）：
     - content_hash（含 CALC_VERSION）变了 → 重写这一行、calc_version + 1；
@@ -492,7 +584,11 @@ def _write_store_items(
     existing = {
         (row.source_kind, row.source_ref): row
         for row in session.scalars(
-            select(model).where(model.store_id == store_id, model.bill_month == bill_month)
+            # 行锁、按 id 排序（和审核加锁顺序一致，终审第 4 轮 P2-01）
+            select(model)
+            .where(model.store_id == store_id, model.bill_month == bill_month)
+            .order_by(model.id)
+            .with_for_update()
         ).all()
     }
     written = 0
@@ -552,7 +648,8 @@ def _write_store_items(
             before = _visible(row)
             if row.amount_usd is not None and _norm(row.amount_usd) != _norm(item.amount_usd):
                 amount_changed.append(row.line_key)
-            basis_changed = row.review_hash is not None and row.review_hash != basis
+            # 老行没存指纹：用库里原有的值现算旧指纹再比（不再「指纹为空就当没变」）
+            basis_changed = (row.review_hash or stored_store_review_hash(row)) != basis
             if not reviewable:
                 row.review_status = "auto"  # 不要审的种类一律 auto（审核状态归一）
             elif row.review_status == "auto":
@@ -561,6 +658,7 @@ def _write_store_items(
                 # 已审的项目审核依据变了：标「审核后数据有变」、回到待审（照订单审核）
                 reasons.append(CHANGED_AFTER_REVIEW)
                 row.review_status = "pending"
+                result.reviewed_to_pending += 1
             elif row.review_status == "pending" and CHANGED_AFTER_REVIEW in (row.reasons or []):
                 reasons.append(CHANGED_AFTER_REVIEW)  # 还没重审：标记留着
         for name, value in values.items():
@@ -576,38 +674,9 @@ def _write_store_items(
             row.version = (row.version or 1) + 1
         row.updated_at = at
         written += 1
-    gone: list[str] = []  # 不在账单里的项目（line_key）：挂在上面的生效中调整要失效
-    for key, row in existing.items():
-        if key in seen or row.frozen_at is not None:
-            continue
-        if row.review_status in REVIEWED:
-            # 审过的：行保留（审核结果留痕）、标「不在账单里」、version + 1
-            if NOT_IN_BILL in (row.reasons or []):
-                continue
-            row.reasons = sorted({*(row.reasons or []), NOT_IN_BILL})
-            row.version = (row.version or 1) + 1
-            row.updated_at = at
-        else:
-            session.delete(row)
-        gone.append(row.line_key)
-        written += 1
+    left = [row for key, row in existing.items() if key not in seen and row.frozen_at is None]
+    written += _retire_store_items(session, left, at, result)
     adj = SettlementOrderAdjustment
-    if gone:
-        # 项目没了：挂在上面的生效中调整同一事务里失效（原 FU-8），版本 +1
-        session.execute(
-            update(adj)
-            .where(adj.line_key.in_(gone), adj.status == "active")
-            .values(
-                status="revoked",
-                review_status="revoked",
-                revoked_by=SOURCE_REMOVED_ACTOR,
-                revoked_at=at,
-                revoke_reason=SOURCE_REMOVED,
-                version=adj.version + 1,
-                updated_at=at,
-            )
-            .execution_options(synchronize_session="fetch")
-        )
     if amount_changed:
         # 调整对应那一笔的金额变了：调整的版本也 +1，按旧版本审这条调整会被拒（终审 P1）
         session.execute(

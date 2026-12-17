@@ -755,7 +755,8 @@ def test_the_first_reviewer_cannot_reject_the_adjustment_at_the_final_stage(sess
     session.expire_all()
     still = session.get(SettlementOrderAdjustment, done.adjustment.id)
     assert (still.status, still.review_status) == ("active", "first_passed")
-    assert calls == []  # 店铺月没被锁、没有重算
+    # 审核会先拿店铺月锁（和重算互斥，终审第 4 轮 P2-01）；被拦下时没有重算
+    assert "recalc" not in calls
     assert item(session, "unassigned_bill").assign_status == "assigned"
     ok = do_review(
         session,
@@ -771,7 +772,7 @@ def test_the_first_reviewer_cannot_reject_the_adjustment_at_the_final_stage(sess
     session.expire_all()
     gone = session.get(SettlementOrderAdjustment, done.adjustment.id)
     assert (gone.status, gone.review_status, gone.revoked_by) == ("revoked", "rejected", "u2")
-    assert calls == ["lock", "recalc"]
+    assert calls.count("recalc") == 1 and calls.index("lock") < calls.index("recalc")
     assert item(session, "unassigned_bill").assign_status == "pending"  # 当场重算回到待指定
 
 
@@ -1001,3 +1002,237 @@ def test_recalculating_a_month_twice_changes_no_review_state(session, monkeypatc
     assert (
         first["discount_back"][0] == "final_passed" and first["transfer_fee"][0] == "final_passed"
     )
+
+
+# ---------------------------------------------------------------- 终审第 4 轮
+
+
+def _seed_ra(session, item_id: str = "111") -> None:
+    """评价加速器 -8，报名商品 item_id 当期新增 3 条评论但取不到售价 → 缺售价、待指定。"""
+    from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot
+
+    _bill(session, "ra", "Adjustment", "Review Accelerator", "Fee/Reimbursement", "-8.00")
+    session.add(
+        ReviewAcceleratorSnapshot(
+            source_account_ref="primary",
+            store_id=STORE,
+            snapshot_date=date(2026, 10, 10),
+            item_id=item_id,
+            reviews_collected=3,
+            date_range="7DAYS",
+            synced_at=NOW,
+            row_hash=f"ra-{item_id}",
+            raw_row={},
+        )
+    )
+    session.flush()
+    _recalc(session)
+
+
+def _ra_row(session):
+    session.expire_all()
+    return session.scalars(
+        select(SettlementStoreMonthItem).where(
+            SettlementStoreMonthItem.store_id == STORE,
+            SettlementStoreMonthItem.source_ref.like("%:review_accelerator"),
+        )
+    ).one()
+
+
+def _confirm_by_sales(session, key: str):
+    pending = _ra_row(session)
+    assert pending.source_kind == "unassigned_bill" and "price_missing" in pending.reasons
+    return review.create_adjustment(
+        session,
+        AdjustmentCreate(
+            store_item_id=pending.id,
+            kind="note",
+            action="sales_weight",
+            note="改按销售额分",
+            reason="缺售价，按销售额",
+            expected_version=pending.version,
+        ),
+        actor="u1",
+        actor_role="t",
+        request_id="r",
+        idempotency_key=key,
+    )
+
+
+def test_a_confirmed_sales_split_survives_later_recalcs(session):
+    """第 4 轮用例 1（P1-01）：确认按销售额分后连着重算两次——调整一直生效、两次分摊相同、
+    line_key 不变、行仍是那一笔（unassigned_bill，已分出）、没有 source_removed。"""
+    seed(session)
+    _seed_ra(session)
+    line_key = _ra_row(session).line_key
+    done = _confirm_by_sales(session, "p101")
+    first = _ra_row(session)
+    assert first.line_key == line_key and first.assign_status == "assigned"
+    assert first.allocation_method == "review_sales_confirmed" and first.allocation
+    allocations = []
+    for _ in range(2):
+        _recalc(session)
+        row = _ra_row(session)
+        assert row.line_key == line_key and row.source_kind == "unassigned_bill"
+        allocations.append(dict(row.allocation))
+    assert allocations[0] == allocations[1] == dict(first.allocation)
+    adjustment = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert adjustment.status == "active" and adjustment.revoke_reason is None
+    assert not session.scalar(
+        select(func.count()).where(SettlementOrderAdjustment.revoke_reason == "source_removed")
+    )
+
+
+def test_a_confirmed_sales_split_with_no_sales_stays_pending_with_the_adjustment(session):
+    """第 4 轮用例 2（P1-01）：报名商品当月都没销售额 →
+    仍是待指定那一行、调整生效、带 sales_weight_no_sales。"""
+    seed(session)
+    _seed_ra(session, item_id="999")
+    done = _confirm_by_sales(session, "p102")
+    _recalc(session)
+    row = _ra_row(session)
+    assert row.source_kind == "unassigned_bill" and row.assign_status == "pending"
+    assert "sales_weight_no_sales" in row.notes and f"adjustment:{done.adjustment.id}" in row.notes
+    assert session.get(SettlementOrderAdjustment, done.adjustment.id).status == "active"
+
+
+def test_a_month_that_loses_all_periods_keeps_reviewed_items(session):
+    """第 4 轮用例 3（P1-02）：整月账期被撤 → 已终审项目保留并标 not_in_bill，未审的删，
+    挂着的生效中调整 revoked / source_removed；返回值三个计数对得上。"""
+    from app.modules.settlement_profit.store_month.calc import NOT_IN_BILL, SOURCE_REMOVED
+    from app.modules.walmart_bills.models import WalmartBillPeriod
+
+    seed(session)
+    _final_pass(session, "discount_back", "p12")
+    done = assign(session, "222", "p12-a")
+    session.execute(delete(WalmartBillPeriod).where(WalmartBillPeriod.store_id == STORE))
+    session.flush()
+    result = _recalc(session)
+    assert result.status == "no_period"
+    assert result.reviewed_marked_not_in_bill == 1  # 已终审的返还
+    assert result.adjustments_auto_revoked == 1 and result.reviewed_deleted == 0
+    kept = item(session, "discount_back")
+    assert NOT_IN_BILL in kept.reasons and kept.review_status == "final_passed"
+    left = {
+        row.source_kind
+        for row in session.scalars(
+            select(SettlementStoreMonthItem).where(SettlementStoreMonthItem.store_id == STORE)
+        )
+    }
+    assert left == {"discount_back"}  # 没审过的（调拨费、待指定）删了
+    gone = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert (gone.status, gone.revoke_reason) == ("revoked", SOURCE_REMOVED)
+
+
+def test_an_old_row_without_a_review_hash_still_goes_back_when_the_amount_changes(session):
+    """第 4 轮用例 4（P1-03）：老行指纹为空 + 已终审，金额变（×10）→
+    回到待审、带「审核后数据有变」。
+    金额不变的老行仍终审、补上指纹，见 test_an_old_row_without_a_review_hash_keeps_its_review。"""
+    seed(session)
+    _final_pass(session, "discount_back", "p13")
+    row = item(session, "discount_back")
+    row.review_hash = None
+    session.execute(
+        WalmartBillLine.__table__.update()
+        .where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.transaction_description == "WFS DiscountAdjustment",
+        )
+        .values(amount=WalmartBillLine.amount * 10)
+    )
+    session.flush()
+    result = _recalc(session)
+    after = item(session, "discount_back")
+    assert after.review_status == "pending" and CHANGED_AFTER_REVIEW in after.reasons
+    assert after.review_hash is not None and result.reviewed_to_pending == 1
+
+
+def test_a_review_records_the_basis_it_saw(session):
+    """第 4 轮 P1-03：审核动作把当时的审核依据指纹写进 review_hash。"""
+    from app.modules.settlement_profit.store_month.calc import stored_store_review_hash
+
+    seed(session)
+    row = item(session, "discount_back")
+    row.review_hash = None
+    session.flush()
+    do_review(session, "store_item", [row.id], "first", "pass", "u1", "p13-r")
+    after = item(session, "discount_back")
+    assert after.review_hash == stored_store_review_hash(after)
+
+
+def test_the_full_recalc_report_counts_review_effects(session):
+    """第 4 轮用例 7：全量重算演练按店铺 × 月输出四个计数——一个月账期全撤（已审保留 + 调整作废），
+    另一个月已审项目金额变（已审 → 待审）。"""
+    from app.modules.settlement_profit.store_month.full_recalc import run
+
+    seed(session)
+    _final_pass(session, "discount_back", "fr")
+    # 另一个月（2026-09，没有账期）留着一行已终审项目 + 一行待指定和挂在上面的调整
+    september = date(2026, 9, 1)
+    kept = SettlementStoreMonthItem(
+        store_id=STORE,
+        bill_month=september,
+        source_kind="discount_back",
+        source_ref="2026-09-21",
+        line_key=f"{STORE}|2026-09-01|discount_back|2026-09-21",
+        amount_usd=Decimal("1.00"),
+        review_status="final_passed",
+        assign_status="not_applicable",
+        calc_version=1,
+        content_hash="old",
+        version=3,
+    )
+    waiting = SettlementStoreMonthItem(
+        store_id=STORE,
+        bill_month=september,
+        source_kind="unassigned_bill",
+        source_ref="2026-09-21:storage_fee",
+        line_key=f"{STORE}|2026-09-01|unassigned_bill|2026-09-21:storage_fee",
+        amount_usd=Decimal("-2.00"),
+        review_status="auto",
+        assign_status="pending",
+        calc_version=1,
+        content_hash="old",
+        version=1,
+    )
+    session.add_all([kept, waiting])
+    session.add(
+        SettlementOrderAdjustment(
+            store_id=STORE,
+            bill_month=september,
+            line_key=waiting.line_key,
+            kind="assign_item",
+            target_item_id="111",
+            reason="r",
+            status="active",
+            review_status="pending_first",
+            version=1,
+            idempotency_key="fr-sep",
+            actor_id="u1",
+            actor_role="t",
+        )
+    )
+    session.execute(
+        WalmartBillLine.__table__.update()
+        .where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.transaction_description == "WFS DiscountAdjustment",
+        )
+        .values(amount=WalmartBillLine.amount * 10)
+    )
+    session.commit()
+    report = run(session, [(STORE, september), (STORE, MONTH)], commit=False, log=lambda _: None)
+    assert report.failed == []
+    assert report.review_counts[f"{STORE}:2026-09-01"] == {
+        "reviewed_to_pending": 0,
+        "reviewed_deleted": 0,
+        "reviewed_marked_not_in_bill": 1,
+        "adjustments_auto_revoked": 1,
+    }
+    assert report.review_counts[f"{STORE}:{MONTH.isoformat()}"]["reviewed_to_pending"] == 1
+    assert report.totals == {
+        "reviewed_to_pending": 1,
+        "reviewed_deleted": 0,
+        "reviewed_marked_not_in_bill": 1,
+        "adjustments_auto_revoked": 1,
+    }

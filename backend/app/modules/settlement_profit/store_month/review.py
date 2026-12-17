@@ -39,6 +39,7 @@ from app.modules.settlement_profit.store_month.calc import (
     NOT_IN_BILL,
     StoreMonthBusy,
     recalc_store_month,
+    stored_store_review_hash,
     try_lock,
 )
 from app.modules.settlement_profit.store_month.compute import SALES_WEIGHT_ACTION
@@ -366,10 +367,26 @@ def review(
         session.rollback()
         return ReviewResultData.model_validate(record.response)
 
+    # 审核和重算互斥（终审第 4 轮 P2-01）：先拿本批涉及的每个（店铺, 月）的重算锁（不等待），
+    # 拿到的月份再按 id 排序锁行（和重算一样：先店铺月锁、再按 id 锁行）；拿不到的月份那些行 BUSY
+    where_month = {
+        r_id: (store_id, month)
+        for r_id, store_id, month in session.execute(
+            select(model.id, model.store_id, model.bill_month).where(
+                model.id.in_(list(payload.ids))
+            )
+        ).all()
+    }
+    locked = {
+        month
+        for month in sorted(set(where_month.values()))
+        if try_lock(session, month[0], month[1])
+    }
+    lockable = [r_id for r_id, month in where_month.items() if month in locked]
     rows = {
         r.id: r
         for r in session.scalars(
-            select(model).where(model.id.in_(list(payload.ids))).with_for_update()
+            select(model).where(model.id.in_(lockable)).order_by(model.id).with_for_update()
         ).all()
     }
     closed: dict[tuple[str, date], bool] = {}
@@ -378,6 +395,18 @@ def review(
     for ref in payload.items:
         target_id = ref.id
         row = rows.get(target_id)
+        if row is None and target_id in where_month:
+            items.append(
+                ReviewItemResult(
+                    id=target_id,
+                    ok=False,
+                    review_status="",
+                    version=0,
+                    error_code=ERR_BUSY,
+                    message="这家店这个月正在重算，稍后再试",
+                )
+            )
+            continue
         if row is None:
             items.append(
                 ReviewItemResult(
@@ -447,8 +476,10 @@ def review(
             row.version = (row.version or 1) + 1
             row.updated_at = _now()
             if target == "store_item":
-                # 任何一次审核动作都算「财务看过了」：清掉「审核后数据有变」
+                # 任何一次审核动作都算「财务看过了」：清掉「审核后数据有变」；
+                # 并记下审的是哪份依据（审核依据指纹，终审第 4 轮 P1-03）
                 row.reasons = [r for r in (row.reasons or []) if r != CHANGED_AFTER_REVIEW]
+                row.review_hash = stored_store_review_hash(row)
             session.add(
                 SettlementReviewAction(
                     id=uuid4(),

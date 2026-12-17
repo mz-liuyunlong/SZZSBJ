@@ -100,8 +100,12 @@ def test_price_missing_waits_then_by_sales_note_splits_by_enrolled_sales():
     # 按当月销售额 30 : 10 分 -8
     assert item["111"]["review_accelerator_usd"] == D("-6.00")
     assert item["222"]["review_accelerator_usd"] == D("-2.00")
-    ra = [s for s in after.store_items if s.source_kind == "review_accelerator"][0]
+    # 终审第 4 轮 P1-01：行的身份不变——仍是这一笔待指定（同一个 line_key），只是分出来了
+    [ra] = [s for s in after.store_items if s.source_ref.endswith(":review_accelerator")]
+    assert ra.source_kind == "unassigned_bill" and ra.assign_status == "assigned"
     assert ra.allocation_method == "review_sales_confirmed" and "adjustment:n-1" in ra.notes
+    assert {k: D(v) for k, v in ra.allocation.items()} == {"111": D("-6.00"), "222": D("-2.00")}
+    assert not [s for s in after.store_items if s.source_kind == "review_accelerator"]
     assert after.reconcile[0].values["status"] == "ok"
     # 普通备注（没有动作标记）不影响分法——计算只认结构化字段，不看正文（方案审核 P2-3）
     plain = AdjustmentIn("n-2", pending_key("review_accelerator"), "note", action=None)
@@ -123,6 +127,10 @@ def test_by_sales_with_no_sales_still_waits_without_error():
         )
     )
     assert out.reconcile[0].values["status"] == "unassigned_pending"
+    # 终审第 4 轮 P1-01：仍是同一笔待指定、调整照样挂着，标 sales_weight_no_sales
+    [ra] = [s for s in out.store_items if s.source_ref.endswith(":review_accelerator")]
+    assert ra.source_kind == "unassigned_bill" and ra.assign_status == "pending"
+    assert "adjustment:n-3" in ra.notes and "sales_weight_no_sales" in ra.notes
 
 
 def test_store_level_mcf_is_its_own_item_in_store_columns():

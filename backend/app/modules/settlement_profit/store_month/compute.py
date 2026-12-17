@@ -353,8 +353,44 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         method: str,
         notes: list[str],
         reasons: Iterable[str] = (),
+        confirmed: AdjustmentIn | None = None,
     ) -> None:
         shares = largest_remainder(amount, weights) if amount else {}
+        if confirmed is not None and amount:
+            # 财务确认「改按销售额分」（终审第 4 轮 P1-01）：行的身份不变，仍是这一笔待指定
+            # （unassigned_bill + 后缀，同一个 line_key），调整一直挂在原来那一行上。
+            # 分出来了 → assigned + 分摊结果；按销售额也分不出 → 仍待指定、调整照样生效。
+            tag = f"adjustment:{confirmed.id}"
+            if shares:
+                for item, share in shares.items():
+                    acc[(item, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += share
+                    acc[(item, None)][period.key].active = True
+                store_item(
+                    "unassigned_bill",
+                    period,
+                    amount,
+                    suffix=f":{kind}",
+                    description=kind,
+                    method=method,
+                    allocation=shares,
+                    reasons=reasons,
+                    notes=[*notes, tag],
+                    assign_status="assigned",
+                )
+                allocated_total[period.key] += amount
+            else:
+                store_item(
+                    "unassigned_bill",
+                    period,
+                    amount,
+                    suffix=f":{kind}",
+                    description=kind,
+                    reasons=reasons,
+                    notes=[*notes, tag, "sales_weight_no_sales"],
+                    assign_status="pending",
+                )
+                pending_total[period.key] += amount
+            return
         assign = assigns.get(pending_key(kind, period)) if amount and not shares else None
         if assign is not None:
             # 分不出、财务指定了商品（调整立刻进计算，调整本身走初审 / 终审）：整笔进那个商品
@@ -443,7 +479,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             # 缺售价、财务确认「改按销售额分」：这笔按报名商品当月销售额分（导师回复 44 第 5 条）
             ra_weights = {i: v for i, v in enrolled_sales.items() if v > 0}
             ra_method = "review_sales_confirmed"
-            ra_notes = [*ra_notes, f"adjustment:{confirmed.id}"]
+        else:
+            confirmed = None
         allocate(
             "review_accelerator",
             period,
@@ -452,6 +489,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             ra_method,
             ra_notes,
             ra_reasons,
+            confirmed=confirmed,
         )
 
         if dests.get("discount_back"):

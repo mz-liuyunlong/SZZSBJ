@@ -35,6 +35,9 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 - 要人审：评价加速器、WFS 费用返还、调拨费、没有订单号落到店铺级的多渠道配送费；不审（auto）：仓储费、其他 WFS 服务费、两种待指定。
 - 没有订单号的多渠道配送费单独一项店铺级项目（店铺合计单列、计入对平），带订单号的跟订单行走。
 - 调整立刻进计算（只认生效中的），调整记录本身走初审 / 终审；结账（SP-4）要求生效中的调整都终审通过。
-- **什么时候已审项目会回到待审**：只看「审核依据」——`amount_usd`、`transaction_type`、`allocation_method`、`allocation`（分到哪些商品、各多少，数字按值比较）、`assign_status`、是否要审。这些都没变就保留原审核结果；变了才回到 `pending` 并标 `changed_after_review`。计算版本（CALC_VERSION）变、备注 / 原因、汇率与人民币金额、期 不算审核依据。依据存在 `review_hash`（老行为空：下次重算补上，不改审核状态）。
+- **什么时候已审项目会回到待审**：只看「审核依据」——`amount_usd`、`transaction_type`、`allocation_method`、`allocation`（分到哪些商品、各多少，数字按值比较）、`assign_status`、是否要审。这些都没变就保留原审核结果；变了才回到 `pending` 并标 `changed_after_review`。老行没存指纹时，用库里这一行原有的值现算旧指纹再比（金额变了照样回到待审）；每次审核动作也把当时的指纹记下。计算版本（CALC_VERSION）变、备注 / 原因、汇率与人民币金额、期 不算审核依据。依据存在 `review_hash`（老行为空：下次重算补上，不改审核状态）。
 - `version` 只在页面上看得到的值变了时 +1；仅计算版本变、值都一样 → 不加（开着的页面不会无故提示「数据已变化」）。
-- 项目不在账单里了（源数据整笔没了）：审过的行保留，原因加 `not_in_bill`、`version` +1，不再算进店铺合计单列、不能再调整；没审过的直接删。两种情况挂在上面的生效中调整都失效（`revoked`，`revoke_reason = source_removed`，`revoked_by = system:recalc`，`version` +1）。
+- 审核和重算互斥：审核先拿这家店这个月的重算锁（不等待），拿不到的那些行失败 `STORE_MONTH_RECALC_BUSY`「这家店这个月正在重算，稍后再试」，其他月的行照常；重算读店铺级项目和生效中调整都带行锁、按 id 排序，审核也按 id 排序锁行。
+- 「改按销售额分」确认后，这一笔仍是同一行（`unassigned_bill`，同一个 line_key）：分出来了 `assign_status = assigned`、`allocation_method = review_sales_confirmed`；按销售额也分不出（报名商品当月都没销售额）仍待指定、调整照样生效，notes 带 `sales_weight_no_sales`。
+- **调整只在它挂的那一行的账单来源真的没了时才自动作废**；行还在、只是分摊方式变了，不作废。
+- 项目不在账单里了（源数据整笔没了，或整月没有账期）：审过的行保留，原因加 `not_in_bill`、`version` +1，不再算进店铺合计单列、不能再调整；没审过的直接删。两种情况挂在上面的生效中调整都失效（`revoked`，`revoke_reason = source_removed`，`revoked_by = system:recalc`，`version` +1）。

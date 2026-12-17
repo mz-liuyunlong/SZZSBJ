@@ -51,11 +51,23 @@ def commit_blockers(session: Session) -> list[str]:
     return [] if is_paused(session) else ["STORE_MONTH_RECALC_NOT_PAUSED"]
 
 
+# 上线统计（终审第 4 轮）：从 recalc_store_month 的返回值汇总，演练和真写都打
+REVIEW_COUNTS = (
+    "reviewed_to_pending",
+    "reviewed_deleted",
+    "reviewed_marked_not_in_bill",
+    "adjustments_auto_revoked",
+)
+
+
 @dataclass(slots=True)
 class FullRecalcReport:
     total: int = 0
     by_status: dict[str, int] = field(default_factory=dict)
     failed: list[str] = field(default_factory=list)
+    # 店铺:月 → 四个计数（只记有非零的）；totals 是全部加起来
+    review_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    totals: dict[str, int] = field(default_factory=lambda: dict.fromkeys(REVIEW_COUNTS, 0))
 
 
 def run(
@@ -83,5 +95,10 @@ def run(
             log(f"failed {label} {type(exc).__name__}")
             continue
         report.by_status[result.status] = report.by_status.get(result.status, 0) + 1
+        counts = {name: getattr(result, name) for name in REVIEW_COUNTS}
+        if any(counts.values()):
+            report.review_counts[label] = counts
+            for name, value in counts.items():
+                report.totals[name] += value
         log(f"{result.status} {label} items={result.items_written}/{result.items_unchanged}")
     return report
