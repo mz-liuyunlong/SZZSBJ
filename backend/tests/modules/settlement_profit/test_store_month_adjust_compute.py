@@ -14,8 +14,10 @@ from decimal import Decimal as D
 
 from app.modules.settlement_profit.store_month.allocate import Snapshot
 from app.modules.settlement_profit.store_month.compute import (
+    AUTO_AVAILABLE,
     SALES_WEIGHT_ACTION,
     AdjustmentIn,
+    WfsLineIn,
     compute,
     store_line_key,
 )
@@ -176,3 +178,69 @@ def test_which_store_items_need_review():
         "unassigned_bill": "auto",
         "unassigned_wfs": "auto",
     }
+
+
+# FU-13（业务负责人 2026-12-17 定 A：以人工为准）：财务指定过的一笔，后来数据到齐、系统自己能分了，
+# 仍按指定算、行身份不变、调整不失效，只加提示 auto_available。
+
+
+def test_an_assignment_still_wins_after_the_storage_report_arrives():
+    adj = AdjustmentIn("a-1", pending_key("storage_fee"), "assign_item", target_item_id="222")
+    rows = sale("O1", "50", "-7.5") + [bill("WFS StorageFee", "-6.00")]
+    report = {P1.key: [WfsLineIn("s1", None, P1.key, "StorageFee", "111", None, D("-1"))]}
+    out = compute(
+        inputs(
+            order_lines=[line("111", "50", "-7.5")],
+            bill_rows={P1.key: rows},
+            storage_wfs=report,
+            adjustments=[adj],
+        )
+    )
+    item = {i.item_id: i.values for i in out.items}
+    assert item["222"]["storage_fee_usd"] == D("-6.00")
+    assert item["111"]["storage_fee_usd"] == 0
+    [store] = [s for s in out.store_items if s.transaction_type == "storage_fee"]
+    assert store.source_kind == "unassigned_bill" and store.source_ref == f"{P1.key}:storage_fee"
+    assert store.allocation_method == "assigned_item" and store.allocation == {"222": "-6.00"}
+    assert AUTO_AVAILABLE in store.reasons and "adjustment:a-1" in store.notes
+    assert not [s for s in out.store_items if s.source_kind == "storage_fee"]
+    assert out.reconcile[0].values["status"] == "ok"
+
+
+def test_an_assignment_without_the_report_has_no_hint():
+    adj = AdjustmentIn("a-1", pending_key("storage_fee"), "assign_item", target_item_id="222")
+    [store] = [s for s in storage_month(adj).store_items if s.source_kind == "unassigned_bill"]
+    assert AUTO_AVAILABLE not in store.reasons
+
+
+def test_a_sales_split_still_wins_after_the_price_is_filled_in():
+    note = AdjustmentIn(
+        "n-1", pending_key("review_accelerator"), "note", action=SALES_WEIGHT_ACTION
+    )
+    rows = sale("O1", "30", "-4.5") + sale("O2", "10", "-1.5") + [bill("Review Accelerator", "-8")]
+    out = compute(
+        inputs(
+            order_lines=[line("111", "30", "-4.5"), line("222", "10", "-1.5")],
+            bill_rows={P1.key: rows},
+            # 售价补上了：按评论数 × 系数本来能分，但财务确认过按销售额分
+            snapshots=[
+                Snapshot("111", date(2026, 10, 10), 3, D("20")),
+                Snapshot("222", date(2026, 10, 10), 1, D("20")),
+            ],
+            adjustments=[note],
+        )
+    )
+    [ra] = [s for s in out.store_items if s.source_ref.endswith(":review_accelerator")]
+    assert ra.source_kind == "unassigned_bill" and ra.assign_status == "assigned"
+    assert ra.allocation_method == "review_sales_confirmed" and "adjustment:n-1" in ra.notes
+    assert {k: D(v) for k, v in ra.allocation.items()} == {"111": D("-6.00"), "222": D("-2.00")}
+    assert AUTO_AVAILABLE in ra.reasons and "price_missing" not in ra.reasons
+    assert not [s for s in out.store_items if s.source_kind == "review_accelerator"]
+
+
+def test_a_sales_split_while_the_price_is_still_missing_has_no_hint():
+    note = AdjustmentIn(
+        "n-1", pending_key("review_accelerator"), "note", action=SALES_WEIGHT_ACTION
+    )
+    [ra] = [s for s in ra_month(note).store_items if s.source_ref.endswith(":review_accelerator")]
+    assert AUTO_AVAILABLE not in ra.reasons and "price_missing" in ra.reasons

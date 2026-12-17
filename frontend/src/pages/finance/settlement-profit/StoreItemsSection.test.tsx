@@ -193,4 +193,12 @@ describe("结算利润 SP-2 审核与待指定", () => {
     fireEvent.click(await screen.findByText("全部"));
     expect(await screen.findByText("不在账单里（已审结果保留）")).toBeTruthy();
   });
+
+  it("指定过、后来数据到齐的一笔：说明里提示可改为自动分摊（FU-13 以人工为准）", async () => {
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) =>
+      (url.includes("/store-items") && init?.method !== "POST" ? { data: { items: [item({ source_kind: "unassigned_bill", assign_status: "assigned", review_status: "auto", needs_review: false, reasons: ["auto_available"] })], total: 1 } } : answer(url, init))) as never);
+    show();
+    fireEvent.click(await screen.findByText("全部"));
+    expect(await screen.findByText("数据已到齐，可改为自动分摊")).toBeTruthy();
+  });
 });
