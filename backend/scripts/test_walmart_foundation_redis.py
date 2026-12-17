@@ -36,6 +36,7 @@ from app.integrations.walmart.owner_approval import (
     publish_reviewed_release,
 )
 from app.integrations.walmart.pagination import PaginationRejected
+from app.integrations.walmart.policy_sync import deployed_rules, sync_deployment
 from app.integrations.walmart.scan_recovery import SCAN_STATE_KEY, RedisScanJournal
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 
@@ -250,6 +251,105 @@ def verify_auto_approval(client):
     finally:
         client.execute_command("ACL", "DELUSER", "ci-relay")
         client.delete(QUEUE, *mailbox)
+
+
+def verify_policy_sync(client):
+    control, _, audit = _KEYS
+    store_a, store_b = "CN9801", "HK9802"
+    kid = "ci-owner-key"
+    registry = builtin_non_get_registry()
+    first = with_authorization(
+        registry.get("sem_billing_history"), family="sem", permission="action:walmart:sem:read"
+    )
+    second = with_authorization(
+        registry.get("item_retire"), family="items", permission="action:walmart:items:retire"
+    )
+    small = ContractRegistry((first,))
+    both = ContractRegistry((first, second))
+    anchors = {}
+    for store in (store_a, store_b):
+        m = build_policy_manifest(
+            small,
+            store=store,
+            release="a" * 40,
+            revision=1,
+            previous_sha256="",
+            operation_keys=[first.key],
+        )
+        digest = sha256_hex(m)
+        publish_reviewed_policy(client, small, m, reviewed_digest=digest, expected_release="a" * 40)
+        anchors[store] = {"mode": "all-authorized-v3", "kid": kid, "manifest_sha256": digest}
+    plan = {"schema": 2, "stores": anchors}
+    pins = load_rules(plan, reviewed_digest=sha256_hex(plan))
+
+    def deploy(reg, rev, preview=False, check=lambda a, b: None):
+        return sync_deployment(
+            client, reg, pins, release=rev * 40, preview=preview, check_ancestry=check
+        )
+
+    def snapshot():
+        return client.hmget(control, ["registry-sync:v1", "policy:" + store_a, "policy:" + store_b])
+
+    before = snapshot()
+    assert deploy(both, "b", True)["status"] == "PREVIEW"
+    assert snapshot() == before
+    assert deploy(small, "b")["status"] == "CHECKPOINTED"
+    assert snapshot()[1:] == before[1:]
+    assert deployed_rules(client, small, pins) == pins
+    before = snapshot()
+    other = client.hget(control, "policy:CN2601")
+
+    def intervene(a, b):
+        # Concurrent out-of-band change to just one store: check the other did not advance.
+        client.hset(control, "policy:" + store_b, b"changed")
+
+    expect_error(
+        lambda: deploy(both, "c", check=intervene), OwnerApprovalError, "WALMART_POLICY_SYNC_DENIED"
+    )
+    assert snapshot()[:2] == before[:2]
+    client.hset(control, "policy:" + store_b, before[2])
+    client.hset(control, "enabled", "0")
+    expect_error(lambda: deploy(both, "c"), OwnerApprovalError, "WALMART_POLICY_SYNC_DENIED")
+    assert snapshot() == before
+    client.hset(control, "enabled", "1")
+    receipt = deploy(both, "c")
+    assert receipt["status"] == "PUBLISHED" and len(receipt["changed"]) == 2
+    audit_count = client.xlen(audit)
+    assert deploy(both, "c")["status"] == "UNCHANGED" and client.xlen(audit) == audit_count
+    expect_error(
+        lambda: deployed_rules(client, small, pins),
+        OwnerApprovalError,
+        "WALMART_POLICY_SYNC_DENIED",
+    )
+    current = deployed_rules(client, both, pins)
+    assert all(current[s].manifest != pins[s].manifest for s in pins)
+
+    # No provider transport. A real signed write must consume exactly the new grant.
+    signer = ContractSigner.generate(kid=kid, registry=both)
+    bridge = ProtectedScfBridge(
+        None, version=3, signer=signer, function_name="szzsbj-walmart-cn9801-executor"
+    )
+    event = bridge._signed_event(
+        store_code=store_a,
+        request=both.prepare(second.key, params={"sku": "SYNTHETIC"}, allow_writes=True),
+        actor={"kind": "user", "uid": "42"},
+        approval_ref="ci-approved",
+    )
+    owner = OwnerWorker(current, both, json.dumps({kid: signer.public_key_b64()}))
+    digest = sha256_hex(event)
+    owner._approve(client, json.dumps(event).encode(), digest)
+    time.sleep(0.01)
+    CloudSafetyGate(client).admit(
+        "ci-sync",
+        key_id=kid,
+        approval_digest=digest,
+        contract_scope=shared_contract_scope(store_a, event["contract"]),
+    )
+    assert client.hexists(_CONSUMED, digest)
+    assert deploy(small, "d")["status"] == "PUBLISHED"
+    assert all(json.loads(v)["revision"] == 3 for v in snapshot()[1:])
+    assert client.hget(control, "policy:CN2601") == other
+    print("POLICY_SYNC_REDIS_OK preview=PASS atomic=PASS owner=PASS revoke=PASS")
 
 
 def main():
@@ -502,6 +602,7 @@ def main():
         assert not client.exists(SCAN_STATE_KEY)
         verify_provider_rates(client)
         verify_auto_approval(client)
+        verify_policy_sync(client)
         print("FOUNDATION_REAL_REDIS_OK owner_exact_once=1 concurrent_denied=32 recovery_cas=PASS")
     finally:
         client.delete(control, last, audit, _CONSUMED, SCAN_STATE_KEY)
