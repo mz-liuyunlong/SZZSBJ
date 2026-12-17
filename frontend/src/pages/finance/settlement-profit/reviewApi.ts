@@ -71,7 +71,7 @@ export const revokeAdjustment = async (id: string, reason: string, expectedVersi
   })).data;
 
 /** 店铺级项目「说明」里的原因码中文（审核后数据有变另用标签显示） */
-export const REASON_TEXT: Record<string, string> = { price_missing: "缺售价", not_in_bill: "不在账单里（已审结果保留）" };
+export const REASON_TEXT: Record<string, string> = { price_missing: "缺售价", not_in_bill: "不在账单里（已审结果保留）", auto_available: "数据已到齐，可改为自动分摊" };
 /** 店铺级项目种类的中文名 */
 export const KIND_TEXT: Record<string, string> = {
   review_accelerator: "评价加速器", discount_back: "WFS 费用返还", transfer_fee: "调拨费", mcf: "多渠道配送费（无订单号）", storage_fee: "仓储费",

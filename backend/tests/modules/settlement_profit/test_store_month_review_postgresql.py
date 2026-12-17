@@ -1366,3 +1366,91 @@ def test_the_reviewed_deleted_count_is_observed_not_hard_coded(session, monkeypa
     assert report.review_count_mismatch and report.review_count_mismatch[0].startswith(
         f"{STORE}:2026-12-01:deleted=1/0"
     )
+
+
+# ---------------------------------------------------------------- FU-13（定 A：以人工为准）
+
+
+def _storage_report_arrives(monkeypatch, item_id: str = "111") -> None:
+    """仓储费报表后来到了：这一期有 item_id 的一行（只替换仓储费来源，其余照常读库）。"""
+    from types import SimpleNamespace
+
+    from app.modules.settlement_profit.store_month import sources
+
+    original = sources.wfs_lines
+
+    def with_report(session, *, store_id, period_keys, fee_source):
+        if fee_source != "storage":
+            return original(
+                session, store_id=store_id, period_keys=period_keys, fee_source=fee_source
+            )
+        return [
+            SimpleNamespace(
+                id=uuid4(),
+                parent_line_id=None,
+                report_key=P1,
+                fee_type="StorageFee",
+                item_id=item_id,
+                quantity=None,
+                amount_usd=Decimal("-6.00"),
+            )
+        ]
+
+    monkeypatch.setattr(sources, "wfs_lines", with_report)
+
+
+def test_an_assignment_survives_the_report_arriving_and_revoking_switches_to_auto(
+    session, monkeypatch
+):
+    """FU-13 A：指定商品、调整审完后仓储费报表到了——仍按指定算、调整不失效、行身份不变，
+    只加提示 auto_available；财务撤销指定后才改按报表分。"""
+    seed(session)
+    done = assign(session, "222", "f13-a")
+    do_review(session, "adjustment", [done.adjustment.id], "first", "pass", "u2", "f13-1")
+    do_review(session, "adjustment", [done.adjustment.id], "final", "pass", "u3", "f13-2")
+    before = item(session, "unassigned_bill")
+    line_key, version = before.line_key, before.version
+
+    _storage_report_arrives(monkeypatch)
+    _recalc(session)
+    kept = item(session, "unassigned_bill")
+    assert kept.line_key == line_key and kept.assign_status == "assigned"
+    assert kept.allocation_method == "assigned_item"
+    assert {k: Decimal(v) for k, v in kept.allocation.items()} == {"222": Decimal("-6.00")}
+    assert CHANGED_AFTER_REVIEW not in kept.reasons
+    assert "auto_available" in kept.reasons and kept.version == version + 1
+    by_item = {r.item_id: r for r in rows(session)}
+    assert by_item["222"].storage_fee_usd == Decimal("-6.00")
+    assert not by_item["111"].storage_fee_usd
+    adjustment = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert adjustment.status == "active" and adjustment.revoke_reason is None
+    assert reconcile_status(session) == "ok"
+    # 再算一次不再动（提示已在，版本不再加）
+    _recalc(session)
+    assert item(session, "unassigned_bill").version == version + 1
+
+    # 财务撤销指定 → 按报表分（待指定那一行本来不用人审，撤销后没了；
+    # 调整是财务撤的，不是 source_removed）
+    session.expire_all()
+    current = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    review.revoke_adjustment(
+        session,
+        done.adjustment.id,
+        AdjustmentRevoke(reason="数据已到齐，改自动分摊", expected_version=current.version),
+        actor="u1",
+        actor_role="t",
+        request_id="r",
+    )
+    session.expire_all()
+    assert not session.scalar(
+        select(func.count()).where(SettlementStoreMonthItem.source_kind == "unassigned_bill")
+    )
+    auto = item(session, "storage_fee")
+    assert {k: Decimal(v) for k, v in auto.allocation.items()} == {"111": Decimal("-6.00")}
+    by_item = {r.item_id: r for r in rows(session)}
+    assert by_item["111"].storage_fee_usd == Decimal("-6.00")
+    assert not by_item["222"].storage_fee_usd
+    session.expire_all()
+    revoked = session.get(SettlementOrderAdjustment, done.adjustment.id)
+    assert revoked.status == "revoked" and revoked.revoke_reason != "source_removed"
+    assert reconcile_status(session) == "ok"
