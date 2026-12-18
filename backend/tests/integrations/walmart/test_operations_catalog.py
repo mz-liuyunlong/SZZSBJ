@@ -54,7 +54,9 @@ def test_incentives_and_report_status_validation() -> None:
         )
     )
     with pytest.raises(ContractError, match="WALMART_FIELD_INVALID"):
-        registry.prepare("price_incentives_list", params={"limit": 101})
+        registry.prepare(
+            "price_incentives_list", params={"incentiveStatus": "ELIGIBLE", "limit": 201}
+        )
     request = registry.prepare(
         "report_requests_list",
         params={"reportType": "ITEM", "requestStatus": "READY", "src": "API"},

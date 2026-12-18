@@ -384,6 +384,13 @@ def _decode_public_result(
         if data != {"accepted": True}:
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         return SafeResult(code, data, headers=headers, verification_required=True)
+    if (
+        code == 202
+        and data is None
+        and request.response_kind == "file"
+        and request.wire.get("pending_file")
+    ):
+        return SafeResult(code, None, headers=headers, verification_required=pending)
     if code == 204 and data is None:
         return SafeResult(code, None, headers=headers, verification_required=pending)
     media = result.get("content_type")

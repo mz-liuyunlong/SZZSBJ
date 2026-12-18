@@ -90,8 +90,15 @@ def test_payment_insights_misc_are_get_only_with_documented_params() -> None:
     )
     assert page.method == "GET" and page.query["unpublishedReasonCode"] == "NO_PRICE"
     with pytest.raises(ContractError, match="WALMART_FIELD_INVALID"):
-        insights.prepare("insights_unpublished_items", params={"unpublishedReasonCode": "OTHER"})
-    query = insights.prepare("insights_listing_quality_items", body={"wfsFlag": True, "limit": 50})
+        insights.prepare(
+            "insights_unpublished_items",
+            params={"fromDate": "2026-12-01", "unpublishedReasonCode": "OTHER"},
+        )
+    query = insights.prepare(
+        "insights_listing_quality_items",
+        params={"limit": 50},
+        body={"query": {"field": "itemId", "value": "1"}},
+    )
     assert query.method == "POST" and query.is_write is False
     with pytest.raises(ContractError, match="WALMART_BODY_FIELD_NOT_ALLOWED"):
         insights.prepare("insights_listing_quality_items", body={"sql": "drop"})
@@ -101,7 +108,8 @@ def test_payment_insights_misc_are_get_only_with_documented_params() -> None:
         )
     )
     quote = misc.prepare(
-        "inbound_shipments_quote_get", params={"shipmentId": "S1", "quoteType": "PARCEL"}
+        "inbound_shipments_quote_get",
+        params={"shipmentId": "S1", "quoteType": "Parcel", "WM_GLOBAL_VERSION": "3.1"},
     )
     assert quote.method == "GET" and quote.path == "/v3/fulfillment/inbound-shipments-quote"
     with pytest.raises(ContractError, match="WALMART_PARAM_REQUIRED"):
@@ -129,7 +137,10 @@ def test_sem_reads_and_writes_are_separated() -> None:
     assert all(not reads.get(key).is_write for key in reads.keys())
     summary = reads.prepare(
         "sem_campaigns_performance_summary",
-        body={"startDate": "2026-10-01", "endDate": "2026-10-31", "campaignIds": ["1"]},
+        body={
+            "page": {"offset": 0, "limit": 10},
+            "filters": [{"field": "duration", "values": ["2026-10-01", "2026-10-31"]}],
+        },
     )
     assert summary.method == "POST" and risk_for("POST", summary.key) == "read"
     with pytest.raises(ContractError, match="WALMART_BODY_FIELD_NOT_ALLOWED"):
@@ -156,7 +167,8 @@ def test_read_semantic_set_matches_the_reviewed_non_get_reads_exactly() -> None:
     assert non_get_reads == READ_SEMANTIC_NON_GET_KEYS
     for key in non_get_reads:
         operation = registry.get(key)
-        assert operation.method == "POST" and operation.has_body and operation.body_required
+        assert operation.method == "POST" and operation.has_body
+        assert operation.body_required == (key != "sem_item_issues_search")
         schema = operation.request_schema
         assert isinstance(schema, dict) and schema.get("additionalProperties") is False
         assert operation.risk == "read" == risk_for(operation.method, key)
