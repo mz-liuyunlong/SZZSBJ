@@ -1,4 +1,4 @@
-"""On-demand read-only Celery fetch; no scheduler or database writes.
+"""Inventory read and scheduled reconciliation of throttled report requests.
 
 Only deployment-reviewed account scopes, operation and pagination contracts
 can be dispatched. Results never enter the broker or task logs.
@@ -66,3 +66,11 @@ def read_inventory_count(source_account_ref: str, store_id: str) -> None:
             store_codes={store_code_for(store_id)},
         ),
     )
+
+
+@celery_app.task(name="walmart_scf.reconcile_report_throttles", ignore_result=True)
+def reconcile_report_throttles() -> None:
+    from app.modules.walmart_scf.report_recovery import reconcile_due
+
+    if os.getenv("SZZSBJ_WALMART_GATEWAY_AUTHORIZATION") == "all-authorized-v3":
+        reconcile_due(get_session_factory())

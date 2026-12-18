@@ -95,7 +95,7 @@ Each row reports whether normalized request/response evidence exists and whether
 | `LX-051118326D63` | 装箱任务-任务列表 | `/basicOpen/packingTask/list` | `normalized CSV only` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
 | `LX-8C46310BDBDA` | 装箱任务-任务详情 | `/basicOpen/packingTask/taskDetail` | `normalized CSV only` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
 | `LX-081EC270CC8F` | 头程对账列表 | `/basicOpen/logistics/headLogisticsReconciliation/list` | `normalized CSV only` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
-| `LX-C95DBD64F2A9` | 查询WFS货件列表 | `/cepf/warehouse/api/openApi/queryWFSCargoPage` | `normalized CSV only` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
+| `LX-C95DBD64F2A9` | 查询WFS货件列表（PMC WFS 货件看板 PR-1 使用） | `/cepf/warehouse/api/openApi/queryWFSCargoPage` | `docs/integrations/lingxing/contracts/wfs-storage-inbound-transport-lx-c95dbd64f2a9.md` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
 | `LX-725F26FDC523` | 查询物流-头程物流商 | `/basicOpen/logistics/headLogisticsProvider/query/list` | `normalized CSV only` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
 | `LX-7F9838344C2B` | 查询运输方式列表 | `/basicOpen/businessConfig/transportMethod/list` | `normalized CSV only` | No | Yes | `PARTIAL_CONTRACT` | No | `MISSING_REQUEST_PARAMS` |
 | `LX-2B737D7329A7` | 获取快速出库结果 | `/pb/mp/order/v2/getFastOutboundResult` | `normalized CSV only` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN` |
@@ -670,7 +670,7 @@ Each row reports whether normalized request/response evidence exists and whether
 | `LX-B6E739AA52D4` | 查询发货单列表 | `/erp/sc/routing/storage/shipment/getInboundShipmentList` | `normalized CSV only` | No | No | `DELETED` | No | `DELETED` |
 | `LX-4EBAEE6FE781` | 查询发货单详情 | `/erp/sc/routing/storage/shipment/getInboundShipmentListMwsDetail` | `normalized CSV only` | No | No | `DELETED` | No | `DELETED` |
 | `LX-043952293C81` | 查询已启用的自发货物流方式 | `/erp/sc/routing/wms/WmsLogistics/listUsedLogisticsType` | `normalized CSV only` | Yes | Yes | `DO_NOT_USE` | No | `DO_NOT_USE` |
-| `LX-C99E2D00C76D` | 查询平台仓发货单列表 | `/cepf/warehouse/api/openApi/queryShippingListPage` | `normalized CSV only` | Yes | Yes | `DO_NOT_USE` | No | `DO_NOT_USE` |
+| `LX-C99E2D00C76D` | 查询平台仓发货单列表（v1，仅 Walmart；PMC WFS 货件看板 PR-1 使用，Rocky 2026-11-27 方案 2） | `/cepf/warehouse/api/openApi/queryShippingListPage` | `docs/integrations/lingxing/contracts/wfs-storage-inbound-transport-lx-c99e2d00c76d.md` | Yes | Yes | `READY_FOR_PRP` | Yes | `AUTH_UNKNOWN`；原标 `DO_NOT_USE`（领星已出 v2）。依据 `PRPs/pmc-wfs-shipment-board.md` §0「领星发货单接口」（Rocky 2026-12-14 书面确认：按方案 2 继续用 v1，v2 等领星文档稳定、能覆盖全部状态后再评估）；2026-12-14 只读探测可用 |
 | `LX-9D5A176AC470` | 查询平台仓发货单列表v2 | `/basicOpen/multiplatform/query/shippingList` | `normalized CSV only` | Yes | Yes | `DO_NOT_USE` | No | `DO_NOT_USE` |
 | `LX-418571887440` | 查询平台仓发货单详情 | `/basicOpen/multiplatform/query/shippingDetail` | `normalized CSV only` | Yes | Yes | `DO_NOT_USE` | No | `DO_NOT_USE` |
 | `LX-87EAA59FF5C7` | 查询海外仓sku配对列表 | `/basicOpen/overseaWarehouseSetting/matchList` | `normalized CSV only` | Yes | Yes | `DO_NOT_USE` | No | `DO_NOT_USE` |

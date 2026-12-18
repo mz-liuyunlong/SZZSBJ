@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from app.integrations.walmart import public_wire
+from app.integrations.walmart.auto_approval import ReadRelay, route_approval
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import (
@@ -350,6 +351,40 @@ def _ledger_error_code(error: Exception) -> str:
     return code if re.fullmatch(r"[A-Z0-9_]{4,64}", code) else "WALMART_LEDGER_UNAVAILABLE"
 
 
+def _report_parameter_rejection(result: WalmartResult) -> bool:
+    """Only an unambiguous validation failure from the correlated V3 response."""
+    if (
+        result.status_code != 400
+        or result.verification_required
+        or result.data is not None
+        or result.report_request_id is not None
+        or not isinstance(result.request_id, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", result.request_id)
+    ):
+        return False
+    error = result.provider_error
+    if not isinstance(error, dict):
+        return False
+    # Accept only a single, structured provider error. Never infer non-execution
+    # from free text, partial successes, mixed errors or the HTTP status alone.
+    if set(error) == {"errors"}:
+        error = error["errors"]
+    if isinstance(error, dict) and set(error) == {"error"}:
+        error = error["error"]
+    if isinstance(error, list):
+        if len(error) != 1:
+            return False
+        error = error[0]
+    return (
+        isinstance(error, dict)
+        and error.get("code") == "MISSING_REQUEST_PARAM"
+        and error.keys()
+        <= {"code", "description", "info", "severity", "category", "field", "message"}
+        and error.get("severity", "ERROR") == "ERROR"
+        and all(isinstance(v, str) or v is None for v in error.values())
+    )
+
+
 def write_outcome(status_code: int) -> str:
     """How a provider answer closes a write: 2xx ok; 4xx a definitive rejection
     (retryable with the same payload); 408/429/5xx unknown — the request may have been
@@ -546,6 +581,7 @@ class WalmartGateway:
         budget: SharedRequestBudget | None = None,
         clock: Callable[[], float] = time.monotonic,
         protected_non_get: bool = False,
+        delegated_stores: frozenset[str] = frozenset(),
         scan_journal: RedisScanJournal | None = None,
     ) -> None:
         self._client = client
@@ -555,6 +591,7 @@ class WalmartGateway:
         self._clock = clock
         self._budget = budget
         self._protected_non_get = protected_non_get
+        self._delegated_stores = delegated_stores if protected_non_get else frozenset()
         self._scan_journal = scan_journal
         # Records the audit sink could not persist yet: drained on start and before every
         # call; a write is refused while anything is pending.
@@ -572,6 +609,10 @@ class WalmartGateway:
     @property
     def registry(self) -> ContractRegistry:
         return self._registry
+
+    @property
+    def delegated_stores(self) -> frozenset[str]:
+        return self._delegated_stores
 
     @property
     def stores(self) -> frozenset[str]:
@@ -600,7 +641,7 @@ class WalmartGateway:
             raise GatewayError("WALMART_PERMISSION_DENIED")
         if approval_ref is not None and not _APPROVAL.fullmatch(approval_ref):
             raise GatewayError("WALMART_APPROVAL_INVALID")
-        if operation.is_write and approval_ref is None:
+        if operation.is_write and approval_ref is None and store_code not in self._delegated_stores:
             raise GatewayError("WALMART_WRITE_APPROVAL_REQUIRED")
         return operation
 
@@ -620,7 +661,7 @@ class WalmartGateway:
         """Execute one operation. Non-2xx answers are returned (``provider_error`` set);
         anything that prevents a trustworthy answer raises ``GatewayError``.
 
-        A write needs ``approval_ref`` (audit reference, generated server-side) and an
+        Outside delegated mode a write needs ``approval_ref`` (audit reference) and an
         ``idempotency_key`` (business identity of the write, e.g. ``create:<inboundOrderId>``).
         The ledger records the attempt before the cloud call and the outcome after it; a
         key whose last attempt is still open or unknown is refused until a reconcile step
@@ -654,6 +695,17 @@ class WalmartGateway:
                     **({"wire_contract": contract_hash} if prepared.wire is not None else {}),
                 }
             )
+            if store_code in self._delegated_stores and operation.method != "GET":
+                # A retry of a side effect must never get a random ledger key.
+                # Distinct repeated business actions supply distinct stable IDs.
+                if idempotency_key is None:
+                    if operation.is_write or operation_key == "report_request_create":
+                        identity = [store_code, operation_key, request_hash]
+                        idempotency_key = "gw:" + sha256_hex(identity)
+                    else:
+                        idempotency_key = "query:" + uuid4().hex
+                if approval_ref is None:
+                    approval_ref = "gw:" + sha256_hex([store_code, operation_key, idempotency_key])
             # A rejected admission must never leave an open write ledger entry.
             if self._budget is not None:
                 try:
@@ -817,6 +869,7 @@ class WalmartGateway:
                 idempotency_key,
             )
             raise GatewayError(code) from None
+        rejection_audit = None
         verification_required = False
         if ledger_open and idempotency_key is not None:
             # 5xx / 408 / 429 may have been applied upstream: the key stays open
@@ -839,6 +892,16 @@ class WalmartGateway:
                 # An HTTP acknowledgement is not authoritative mutation finality.
                 outcome = "unknown"
             error_code = None if outcome != "unknown" else f"WALMART_HTTP_{result.status_code}"
+            if (
+                self._protected_non_get
+                and operation_key == "report_request_create"
+                and _report_parameter_rejection(result)
+            ):
+                outcome = "provider_error"
+                error_code = "MISSING_REQUEST_PARAM"
+                # Keep the exact error in the ledger and bind each durable audit
+                # row to its SCF request, even if this business key is reused.
+                rejection_audit = f"{error_code}:{result.request_id}"
             if verification_required:
                 error_code = "WALMART_WRITE_VERIFICATION_REQUIRED"
             if self._protected_non_get and operation_key == "report_request_create" and result.ok:
@@ -849,12 +912,33 @@ class WalmartGateway:
                 error_code = "WALMART_REPORT_RECEIPT_PENDING"
             ledger_failure: str | None = None
             try:
-                self._ledger.finish(
-                    idempotency_key,
-                    outcome=outcome,
-                    status_code=result.status_code,
-                    error_code=error_code,
-                )
+                finish = self._ledger.finish
+                throttle = getattr(self._ledger, "finish_report_throttle", None)
+                if (
+                    store_code in self._delegated_stores
+                    and operation_key == "report_request_create"
+                    and result.status_code == 429
+                    and outcome == "unknown"
+                    and not verification_required
+                    and result.data is None
+                    and result.report_request_id is None
+                    and isinstance(result.request_id, str)
+                    and re.fullmatch("[0-9a-f]{32}", result.request_id)
+                    and callable(throttle)
+                ):
+                    throttle(
+                        idempotency_key,
+                        report_type=prepared.query["reportType"],
+                        request_id=result.request_id,
+                        provider_error=result.provider_error,
+                    )
+                else:
+                    finish(
+                        idempotency_key,
+                        outcome=outcome,
+                        status_code=result.status_code,
+                        error_code=error_code,
+                    )
             except Exception as error:
                 # Walmart already answered; the ledger could not record it. The audit row
                 # still goes out (with the ledger failure), the key stays "attempting" so
@@ -880,7 +964,7 @@ class WalmartGateway:
             request_hash,
             result.status_code,
             outcome,
-            ledger_failure or error_code,
+            rejection_audit or ledger_failure or error_code,
             started,
             idempotency_key,
         )
@@ -1128,6 +1212,12 @@ class WalmartGateway:
             raise GatewayError(str(error)) from None
         store_map = reviewed_store_id_map(env)
         stores = frozenset(store_map.values())
+        try:
+            owner_approval = route_approval(
+                env, shared=protected_shared, stores=stores, manual=owner_approval
+            )
+        except OwnerApprovalError as error:
+            raise GatewayError(str(error)) from None
         role = env.get(ENV_CVM_ROLE, "").strip()
         arn = env.get(ENV_TARGET_ROLE_ARN, "").strip()
         if not stores or not role or not arn:
@@ -1192,6 +1282,11 @@ class WalmartGateway:
                 outbox=outbox,
                 budget=budget,
                 protected_non_get=owner_approval is not None,
+                delegated_stores=(
+                    owner_approval.stores
+                    if isinstance(owner_approval, ReadRelay) and owner_approval.delegated
+                    else frozenset()
+                ),
                 scan_journal=scan_journal,
             )
         # Legacy protocol: the registry only enables what the cloud allowlists enable.

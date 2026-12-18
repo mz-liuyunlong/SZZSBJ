@@ -13,6 +13,32 @@
 | `dws_purchase_board` 指标字段血缘 | 仅 REBUILD_SYNC 血缘依据，P1 目录/模拟不读业务行；数据源决策已列字段 | candidate |
 | 前端：设置 → 业务配置 → 通知规则 通知 tab；数据中心 → API文档 →「通知指标目录」 | `NotificationRulesPanel` + `notificationRulesApi.ts`；帮助 `/help/notification-metrics-catalog.html`；API 文档模块注册于 `apiDocsMockData.ts`（`data_center.api_docs.view` 控制） | candidate |
 
+## Walmart V3 部署策略同步（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-POLICY-SYNC | 已审核版本的接口注册表和固定店铺规则 → 现有控制表逐店策略与 `registry-sync:v1` 部署记录 → 独立审批端 | Walmart 集成维护人，独立发布身份写入，审批端只读策略，主服务与 SCF 不获得发布权限 | 控制表保留当前版本、基准和策略摘要，变更意向沿用审计流。无新增业务数据、数据库表或 HTTP API。见 `PRPs/walmart-v3-policy-sync.md` 和 `docs/runbooks/walmart-v3-read-approval.md` |
+
+## Walmart V3 自动只读审批（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-READ-APPROVAL | 受保护网关的签名 POST → Redis 临时请求 → 独立审批端 → 现有云端一次性批准单与回执 | Walmart 集成维护人，沿用操作权限和店铺范围，独立策略额外限制发起人、操作和报表时间窗 | 无新业务 RAW、清洗、Core、页面或 HTTP API。短期请求和回执 15 秒过期，复用调用审计和写入账本。见 `PRPs/walmart-v3-read-approval.md`、`docs/runbooks/walmart-v3-read-approval.md` 及同一 PR |
+
+## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0124，candidate）
+
+PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。
+
+两项任务共用任务中心「立即同步」入口。手动入队校验领星接口规格、任务和接口开关，沿用执行权限与来源账号范围。数据来源、调度和落表规则不变。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| 任务中心 `lingxing` / `wfsShipmentList`（handler `lingxing.pmc_wfs.shipment_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C95DBD64F2A9` `POST /cepf/warehouse/api/openApi/queryWFSCargoPage`，query-sign；请求体只有 offset / length（200）/ start_time / end_time（按创建时间，默认北京明天往前 366 天整窗重拉），全部店铺；默认关闭，打开后建议 cron `10 5,17 * * *`（UTC） | candidate |
+| 任务中心 `lingxing` / `wfsShippingList`（handler `lingxing.pmc_wfs.shipping_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C99E2D00C76D` `POST /cepf/warehouse/api/openApi/queryShippingListPage`（v1，仅 Walmart，全部状态）；同上；建议 cron `30 5,17 * * *`（UTC） | candidate |
+| `ods_lingxing_wfs_shipments` / `ods_lingxing_wfs_shipment_items`（0124） | 当前状态，按 账号 + 店铺键 + 货件号 / 货件行 + MSKU + GTIN 覆盖写；不删，`missing_since` / `last_seen_at` / `content_changed_at`；数量空存 NULL；时间 UTC；无价格列。财务 WFS 费用以后只读复用 | candidate |
+| `ods_lingxing_shipping_lists` / `ods_lingxing_shipping_list_items` / `ods_lingxing_shipping_list_logistics`（0124） | 当前状态，按 账号 + 发货单号 覆盖写；商品行带货件号（关联货件表），运单号单独一张（众壹 PR-3 用）；价格 / 费用不进 ODS。与财务 `ods_lingxing_fin_shipping_*`（v2）互不读写 | candidate |
+| 原始层 `ods_api_raw_blobs` / `ods_api_raw_request_refs` | 每页响应（脱敏凭证）；保留策略 `lingxing-pmc-wfs-shipment-list-v1`、`lingxing-pmc-wfs-shipping-list-v1`（热存 365 天） | candidate |
+
 ## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
 
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。
@@ -303,13 +329,14 @@ Registry Status: `draft; approved only after owner review and merge`
 | `api-finance-cashflow-imports-list-v1` | GET | `/api/finance/cashflow/imports` | 导入批次列表 | L1 + L12 | `landing_finance_cashflow_imports`、`raw_finance_cashflow_files`、`dq_run_finance_cashflow_import` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 本期没有前端界面 |
 | `api-finance-cashflow-imports-get-v1` | GET | `/api/finance/cashflow/imports/{import_id}` | 单批详情 | L1 + L12 | 同上 | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 本期没有前端界面 |
 | `api-finance-cashflow-imports-void-v1` | POST | `/api/finance/cashflow/imports/{import_id}/void` | 整批作废，行归属退回最近未作废批次 | L1 / L3 状态 | `landing_finance_cashflow_imports`、`std_finance_cashflow_lines` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 必填原因；本期没有前端界面 |
-| `api-finance-cashflow-accounts-v1` | GET | `/api/finance/cashflow/accounts` | 账户、流水条数、最近文件、覆盖区间 | L7 DIM + L3 | `dim_finance_cash_accounts`、`std_finance_cashflow_lines`、`raw_finance_cashflow_files` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 不返回识别用完整账号 |
+| `api-finance-cashflow-accounts-v1` | GET | `/api/finance/cashflow/accounts` | 账户、流水条数、最近文件、覆盖区间 | L7 DIM + L3 | `dim_finance_cash_accounts`、`std_finance_cashflow_lines`、`raw_finance_cashflow_files` | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 不返回识别用完整账号 |
 | `api-finance-cashflow-fx-sync-v1` | GET/POST | `/api/finance/cashflow/fx-rates/sync` | 查看、手动发起领星汇率同步 | 任务中心运行记录 | `gov_integration_sync_runs` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 财务设置 → 资金 汇率 | `approved` | `PRPs/lingxing-fx-rate-v1.md` | TBD | 不新写同步逻辑，复用 `lingxingFxRate` |
 | `api-finance-cashflow-fx-rates-v1` | GET | `/api/finance/cashflow/fx-rates` | 领星美元月汇率，只读 | L4 FACT | `fact_lingxing_fx_rate` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 财务设置 → 资金 汇率 | `approved` | `PRPs/lingxing-fx-rate-v1.md` | TBD | 只列 USD |
-| `api-finance-cashflow-categories-v1` | GET | `/api/finance/cashflow/categories` | 类别字典 | L7 DIM | `dim_finance_cash_categories` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 26 个类别 |
-| `api-finance-cashflow-lines-v1` | GET | `/api/finance/cashflow/lines` | 日记账流水，含类别、配对、单号、剔除、审核阶段、折人民币 | L3 + 读时计算 | `std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`cfg_finance_cash_classify_rules`、`manual_finance_cash_exclusions`、`ref_product_pricing_rule_versions` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 汇率不兜底 |
-| `api-finance-cashflow-anomalies-v1` | GET | `/api/finance/cashflow/anomalies` | 日记账异常 | 读时计算 | 同上 | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 余额不连续、内部转账未配对、要剔除的款没找到 |
-| `api-finance-cashflow-approvals-v1` | GET | `/api/finance/cashflow/approvals` | 飞书审批单列表（含已付情况） | L3 读取 + 读时计算 | `std_finance_feishu_approvals`、`std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`app_users` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 审批单差额、审批单无付款流水 |
+| `api-finance-cashflow-categories-v1` | GET | `/api/finance/cashflow/categories` | 类别字典 | L7 DIM | `dim_finance_cash_categories` | `page:finance:cash-flow:view` | 全部日记账类别 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 26 个类别 |
+| `api-finance-cashflow-lines-v1` | GET | `/api/finance/cashflow/lines` | 日记账流水，含类别、配对、单号、剔除、审核阶段、折人民币 | L3 + 读时计算 | `std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`cfg_finance_cash_classify_rules`、`manual_finance_cash_exclusions`、`ref_product_pricing_rule_versions` | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 汇率不兜底 |
+| `api-finance-cashflow-anomalies-v1` | GET | `/api/finance/cashflow/anomalies` | 日记账异常 | 读时计算 | 同上 | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 余额不连续、内部转账未配对、要剔除的款没找到 |
+| `api-finance-cashflow-alert-closures-v1` | GET | `/api/finance/cashflow/alert-closures` | 已关闭的日记账异常 | 人工处理记录 | `manual_finance_cash_alert_closures` | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `docs/api/finance-cashflow-import.md` | #339 | 用于从异常统计中排除已关闭项 |
+| `api-finance-cashflow-approvals-v1` | GET | `/api/finance/cashflow/approvals` | 飞书审批单列表（含已付情况） | L3 读取 + 读时计算 | `std_finance_feishu_approvals`、`std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`app_users` | `page:finance:cash-flow:view` | 日记账全部公司的审批单 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 审批单差额、审批单无付款流水 |
 | `api-finance-cashflow-approvals-sync-status-v1` | GET | `/api/finance/cashflow/approvals/sync` | 最近一次同步审批单的状态 | L12 读取 | `gov_integration_sync_runs` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 同步失败（错误码带接口名、HTTP 状态和飞书错误码） |
 | `api-finance-cashflow-approvals-sync-v1` | POST | `/api/finance/cashflow/approvals/sync` | 手动同步审批单 | 写入 `std_finance_feishu_approvals` | `std_finance_feishu_approvals`、`gov_integration_sync_runs`、`gov_integration_sync_run_work_items`、`manual_finance_cash_line_state`、`evt_finance_cash_line_reviews` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 同步失败（错误码带接口名、HTTP 状态和飞书错误码） |
 | `api-finance-cashflow-accounts-admin-list-v1` | GET | `/api/finance/cashflow/accounts/admin` | 账户管理列表；识别值只说填了哪几项，不返回内容 | L7 DIM | `dim_finance_cash_accounts` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 账户管理 | `approved` | `PRPs/finance-journal-round3-v1.md` | #320 | 识别值只写不读 |
@@ -361,7 +388,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | `storage-dim-finance-cash-accounts-v1` | L7 DIM | `dim_finance_cash_accounts` | 现金账户主数据，含识别特征 | NEW_SYSTEM_OWNED | 无外部接口；上线导入脚本 | `scripts/finance_cash_deploy_load.py` | finance_cashflow service | 永久 | 银行账号不进仓库；识别用完整账号只在库内，接口不返回 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 迁移不带种子 |
 | `storage-landing-finance-cashflow-imports-v1` | L1 Landing | `landing_finance_cashflow_imports` | 每次上传一批 | NEW_SYSTEM_OWNED | 上传接口 | finance_cashflow service | finance_cashflow service | 永久 | 超管 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 作废只改状态 |
 | `storage-raw-finance-cashflow-files-v1` | L2 RAW | `raw_finance_cashflow_files` | 原件记录；文件存 `MEDIA_STORAGE_ROOT/finance/cashflow/` | ARCHIVE_ONLY | 银行 / 平台导出原件 | finance_cashflow service | finance_cashflow service | 永久 | 原件不脱敏、不提供下载接口 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 只记相对路径和 sha256 |
-| `storage-std-finance-cashflow-lines-v1` | L3 Standardized | `std_finance_cashflow_lines` | 标准化流水 | NEW_SYSTEM_OWNED | 由 RAW 确定性解析 | finance_cashflow service | finance_cashflow service | 永久 | 对方户名、卡号尾号敏感；本期只有超管 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | `line_uid` 唯一；Asia/Shanghai 业务日 |
+| `storage-std-finance-cashflow-lines-v1` | L3 Standardized | `std_finance_cashflow_lines` | 标准化流水 | NEW_SYSTEM_OWNED | 由 RAW 确定性解析 | finance_cashflow service | finance_cashflow service | 永久 | 对方户名、卡号尾号敏感；读取需日记账页面权限，写操作需超管 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | `line_uid` 唯一；Asia/Shanghai 业务日 |
 | `storage-std-finance-cashflow-line-occurrences-v1` | L3 Standardized | `std_finance_cashflow_line_occurrences` | 一行流水出现在哪些批次，作废回退用 | NEW_SYSTEM_OWNED | 解析 | finance_cashflow service | finance_cashflow service | 永久 | 无敏感字段 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD |  |
 | `storage-dq-run-finance-cashflow-import-v1` | L12 Audit | `dq_run_finance_cashflow_import` | 每文件行数、新增、重复、余额链、告警 | NEW_SYSTEM_OWNED | 解析 | finance_cashflow service | finance_cashflow service | 永久 | 无敏感字段 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD |  |
 | `storage-dim-finance-cash-categories-v1` | L7 DIM | `dim_finance_cash_categories` | 类别字典 26 条 | NEW_SYSTEM_OWNED | migration 种子 | migration | finance_cashflow service | 永久 | 无敏感字段 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD |  |

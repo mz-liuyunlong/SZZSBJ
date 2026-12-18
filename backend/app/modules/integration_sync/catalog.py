@@ -28,6 +28,10 @@ from app.modules.integration_sync.pmc_domestic_catalog import (
 from app.modules.integration_sync.pmc_purchase_catalog import (
     PMC_PURCHASE_SYNC_INTERFACE_SPECS,
 )
+from app.modules.integration_sync.pmc_wfs_catalog import (
+    PMC_WFS_SHIPMENT_SCHEDULE_CRONS,
+    PMC_WFS_SYNC_INTERFACE_SPECS,
+)
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.walmart_bill_catalog import (
     WALMART_BILL_SCHEDULE_CRON,
@@ -136,6 +140,7 @@ class DataPagesGovernanceBootstrapResult:
 PmcPurchaseGovernanceBootstrapResult = DataPagesGovernanceBootstrapResult
 PmcDomesticGovernanceBootstrapResult = DataPagesGovernanceBootstrapResult
 WfsGovernanceBootstrapResult = DataPagesGovernanceBootstrapResult
+PmcWfsShipmentGovernanceBootstrapResult = DataPagesGovernanceBootstrapResult
 
 
 class IntegrationCatalogService:
@@ -815,6 +820,45 @@ class IntegrationCatalogService:
             self.session.rollback()
             raise
 
+    def bootstrap_pmc_wfs_shipment_governance(
+        self,
+        source_account_ref: str,
+    ) -> PmcWfsShipmentGovernanceBootstrapResult:
+        """登记 PMC WFS 货件看板的 2 个领星同步（货件列表、发货单），默认关闭、不排定时。
+
+        重跑只修目录字段：接口开关、配置开关和定时一旦在任务中心打开就保留（同国内仓）。
+        """
+
+        source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
+        interface_statuses: list[BootstrapStatus] = []
+        retention_policy_statuses: list[BootstrapStatus] = []
+        sync_config_statuses: list[BootstrapStatus] = []
+        try:
+            for spec in PMC_WFS_SYNC_INTERFACE_SPECS:
+                interface, interface_status = self._bootstrap_data_pages_interface(
+                    spec, preserve_outbound=True
+                )
+                policy, policy_status = self._bootstrap_data_pages_retention_policy(spec)
+                config_status = self._bootstrap_data_pages_sync_config(
+                    interface,
+                    policy,
+                    spec,
+                    source_account_ref,
+                    preserve_runtime_config=True,
+                )
+                interface_statuses.append(interface_status)
+                retention_policy_statuses.append(policy_status)
+                sync_config_statuses.append(config_status)
+            self.session.commit()
+            return PmcWfsShipmentGovernanceBootstrapResult(
+                interface_statuses=tuple(interface_statuses),
+                retention_policy_statuses=tuple(retention_policy_statuses),
+                sync_config_statuses=tuple(sync_config_statuses),
+            )
+        except Exception:
+            self.session.rollback()
+            raise
+
     def enable_fx_sync(self, source_account_ref: str) -> bool:
         """Turn on the FX sync: manual runs and the weekly schedule.
 
@@ -1004,11 +1048,42 @@ class IntegrationCatalogService:
         ``PMC_SYNC_SCHEDULE_CRONS``，已经开着的保留任务中心现有 cron。
         返回 ``{"interfaces", "scheduled_now", "kept", "schedule_off"}``；缺接口 / 配置返回 None。
         """
+        return self._enable_lingxing_specs(
+            (*PMC_DOMESTIC_SYNC_INTERFACE_SPECS, *PMC_PURCHASE_SYNC_INTERFACE_SPECS),
+            PMC_SYNC_SCHEDULE_CRONS,
+            source_account_ref,
+            schedule=schedule,
+        )
+
+    def enable_pmc_wfs_shipment_sync(
+        self, source_account_ref: str, *, schedule: bool = False
+    ) -> dict[str, int] | None:
+        """打开 PMC WFS 货件看板的 2 个领星只读同步（货件列表、发货单），规则同 enable_pmc_sync。
+
+        schedule=False 只开手动 / 补数并强制关定时；
+        schedule=True 用 PMC_WFS_SHIPMENT_SCHEDULE_CRONS。
+        """
+        return self._enable_lingxing_specs(
+            PMC_WFS_SYNC_INTERFACE_SPECS,
+            PMC_WFS_SHIPMENT_SCHEDULE_CRONS,
+            source_account_ref,
+            schedule=schedule,
+        )
+
+    def _enable_lingxing_specs(
+        self,
+        specs: tuple[SyncInterfaceSpecLike, ...],
+        crons: dict[str, str],
+        source_account_ref: str,
+        *,
+        schedule: bool,
+    ) -> dict[str, int] | None:
+        """全有或全无；缺接口 / 配置返回 None。"""
         from app.modules.integration_sync.scheduler import next_cron_instant
 
         source_account_ref = validate_pmc_domestic_source_account_ref(source_account_ref)
         counts = {"interfaces": 0, "scheduled_now": 0, "kept": 0, "schedule_off": 0}
-        for spec in (*PMC_DOMESTIC_SYNC_INTERFACE_SPECS, *PMC_PURCHASE_SYNC_INTERFACE_SPECS):
+        for spec in specs:
             interface = self.session.scalars(
                 select(IntegrationInterface).where(
                     IntegrationInterface.provider == "lingxing",
@@ -1038,7 +1113,7 @@ class IntegrationCatalogService:
                 counts["kept"] += 1
             else:
                 config.schedule_enabled = True
-                config.schedule_cron = PMC_SYNC_SCHEDULE_CRONS[spec.interface_key]
+                config.schedule_cron = crons[spec.interface_key]
                 config.schedule_timezone = "UTC"
                 config.next_run_at = next_cron_instant(config.schedule_cron, datetime.now(UTC))
                 counts["scheduled_now"] += 1

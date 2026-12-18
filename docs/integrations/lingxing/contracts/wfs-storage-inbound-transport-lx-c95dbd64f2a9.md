@@ -122,3 +122,9 @@ Contract shape is repository-derived and unverified; no real call is authorized.
 ```
 
 Only field names are shown. No real identifier, product value, URL, credential, or response content is included.
+
+## 使用（PMC WFS 货件看板 PR-1，2026-12-14）
+
+- 同步 `wfsShipmentList`（`lingxing.pmc_wfs.shipment_list.v1`），任务中心默认关闭；写 `ods_lingxing_wfs_shipments` / `ods_lingxing_wfs_shipment_items`（`docs/api/pmc-wfs-lingxing-shipments-tables.md`）。
+- 请求体只用 `offset`、`length`（≤200）、`start_time`、`end_time`（`YYYY-MM-DD`，按创建时间）；不传店铺、状态和更新时间过滤（2026-12-14 只读探测：按创建时间过滤生效，近 365 天约 1.4k 张）。鉴权按 query-sign，与其他领星新系统同步一致。
+- 响应按 `data.records` / `data.total` 读；时间字段可能是北京时间字符串或毫秒时间戳，入库统一 UTC。

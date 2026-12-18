@@ -51,12 +51,48 @@ def test_catalog():
         Spec.model_validate(dict(rule(), conditions=[dict(key="elapsed", op="大于", value=True)]))
 
 
+def seed_main_dependencies(conn):
+    """Only the pre-0123 tables used by the settlement and WFS migrations."""
+    for ddl in [
+        "CREATE TABLE manual_settlement_order_adjustments "
+        "(line_key text,status text,kind text,amount_field text)",
+        "CREATE TABLE fact_settlement_store_month_items (id uuid PRIMARY KEY)",
+        """CREATE TABLE app_permissions (permission_key text PRIMARY KEY,name text,
+        group_key text,description text,permission_type text,module_key text,page_key text,
+        action_key text,field_key text,risk_level text,sort_order int,is_active bool,
+        created_at timestamptz,updated_at timestamptz)""",
+        "CREATE TABLE app_role_permissions (permission_key text)",
+        "CREATE TABLE ods_api_raw_request_refs (id uuid PRIMARY KEY)",
+    ]:
+        conn.execute(text(ddl))
+
+
+def verify_merge(target, engine, first):
+    for rev in (first, "head"):
+        result = alembic(target, rev)
+        assert result.returncode == 0, result.stderr[-800:]
+    with engine.connect() as conn:
+        assert conn.scalars(text("SELECT version_num FROM alembic_version")).all() == [
+            "20261219_0126_notice_main_merge"
+        ]
+        assert conn.scalar(text("SELECT count(*) FROM app_permissions")) == 4
+        assert conn.scalar(text("SELECT to_regclass('ops_notice_heads') IS NOT NULL"))
+
+
 def test_studio_pg(monkeypatch):
     with isolated_database("studio") as url:
         assert alembic(url, REVISION_0122, command="stamp").returncode == 0
-        result = alembic(url, "head")
-        assert result.returncode == 0, result.stderr[-800:]
         engine = create_engine(url, hide_parameters=True)
+        with engine.begin() as conn:
+            seed_main_dependencies(conn)
+            conn.execute(
+                text("""CREATE TABLE gov_integration_sync_runs (id uuid PRIMARY KEY,
+                interface_key text,source_account_ref text,
+                provider text,started_at timestamptz,finished_at timestamptz,status text,
+                work_items_total int,work_items_failed int,
+                work_items_succeeded int,records_seen int, records_written int)""")
+            )
+        verify_merge(url, engine, "20261216_0124_pmc_wfs_lingxing_shipments")
         factory = sessionmaker(engine)
         with factory.begin() as s:
             for ddl in [
@@ -65,11 +101,6 @@ def test_studio_pg(monkeypatch):
                 "INSERT INTO app_users VALUES (1,'admin','tester',true,true,NULL)",
                 "CREATE TABLE gov_integration_sync_configs (source_account_ref text)",
                 "INSERT INTO gov_integration_sync_configs VALUES ('primary')",
-                """CREATE TABLE gov_integration_sync_runs (id uuid,interface_key text,
-                source_account_ref text,
-                provider text,started_at timestamptz,finished_at timestamptz,status text,
-                work_items_total int,work_items_failed int,
-                work_items_succeeded int,records_seen int, records_written int)""",
                 """CREATE TABLE dws_purchase_board (order_sn text,order_item_id text,plan_key text,
                 source_account_ref text,calculated_at timestamptz,owner_uid text,overdue_days int,
                 stage_code text,wfs_not_ready bool, quantity_total int,store_attributed bool,
@@ -262,7 +293,6 @@ def test_actual_model_projections_and_empty_rollback():
 
     with isolated_database("projections") as target:
         assert alembic(target, REVISION_0122, command="stamp").returncode == 0
-        assert alembic(target, "head").returncode == 0
         engine = create_engine(target, hide_parameters=True)
         with engine.begin() as conn:
             # Replicate actual PG column types without unrelated FK dependencies.
@@ -280,9 +310,15 @@ def test_actual_model_projections_and_empty_rollback():
                 Table(
                     model.__tablename__,
                     meta,
-                    *[Column(c.name, c.type) for c in model.__table__.columns],
+                    *[
+                        Column(c.name, c.type, primary_key=c.primary_key)
+                        for c in model.__table__.columns
+                    ],
                 )
             meta.create_all(conn)
+            seed_main_dependencies(conn)
+        verify_merge(target, engine, "20261218_0125_notice_studio")
+        with engine.begin() as conn:
             day = datetime.now(UTC).date()
             for key, sql in QUERIES.items():
                 result = conn.execute(

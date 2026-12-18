@@ -76,6 +76,18 @@ const CODE_TEXT: Record<string, string> = {
   STORE_MONTH_RECALC_TIMEOUT: "重算超过 60 秒已取消，请稍后再试或找管理员",
   STORE_MONTH_BAD_MONTH: "账单月要用当月 1 号",
   IDEMPOTENCY_KEY_CONFLICT: "这个请求编号已用于另一次重算，请关掉弹窗重新点「重算」",
+  IDEMPOTENCY_KEY_REUSED: "这个请求编号已用过，请刷新后再操作",
+  STALE_VERSION: "数据已被他人修改，请刷新",
+  STAGE_ORDER: "审核顺序不对（终审前须初审，撤销先撤终审）",
+  SAME_REVIEWER: "同一人不能既初审又终审",
+  NOT_REVIEWABLE: "这一项不需要审核",
+  ALREADY_REVOKED: "这条调整已撤销或已驳回",
+  CONFIRM_REQUIRED: "批量审核 20 行以上要二次确认",
+  NOT_ASSIGNABLE: "这一笔不能这样处理（只有分不出的仓储费 / 调拨费 / 评价加速器能指定商品）",
+  TARGET_ITEM_UNKNOWN: "这家店这个月没有这个 ItemID（只能指定本店本月已有的商品）",
+  ADJUSTMENT_EXISTS: "这一笔已经有生效中的调整，先撤销",
+  MONTH_CLOSED: "该月已结账，先解锁",
+  VALIDATION_ERROR: "填写不完整（原因必填）",
 };
 export function spErrorText(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
