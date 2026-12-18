@@ -1,5 +1,14 @@
 # Data Interface Registry
 
+## 2026-12-18 仓库打包产品标签（迁移 0125，candidate）
+
+PRP：`PRPs/pmc-domestic-packing-product-label.md`；API：`docs/api/pmc-domestic-packing-materials-api.md` D5。不调领星 / 沃尔玛，GTIN / MSKU 只取打包单审批快照。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `GET /api/pmc/domestic/packing-warehouse/orders/{id}/product-label.pdf` | 已审批打包单的产品标签 PDF（纯 Python 生成，不加依赖）；只读；权限同仓库打包查看 + 来源账号范围 | candidate |
+| `ops_domestic_packing_print_logs.kind`（0125） | `packing_slip` / `product_label`，旧行默认 `packing_slip`；打开标签和打印打包单分开计次 | candidate |
+
 ## Walmart V3 部署策略同步（candidate）
 
 | ID | 来源和目标 | 归属与权限 | 留存与依据 |

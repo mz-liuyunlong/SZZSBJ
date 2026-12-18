@@ -291,6 +291,15 @@ class PackingFeeRead(Strict):
     missing_materials: list[str] = []
 
 
+PrintKind = Literal["packing_slip", "product_label"]
+LabelBlockReason = Literal[
+    "PACKING_LABEL_GTIN_MISSING",
+    "PACKING_LABEL_GTIN_INVALID",
+    "PACKING_LABEL_MSKU_MISSING",
+    "PACKING_LABEL_MSKU_INVALID",
+]
+
+
 class WarehouseOrderRead(Strict):
     extra_allocations: list[ExtraAllocationRead] = Field(default_factory=list)
     id: UUID
@@ -338,6 +347,13 @@ class WarehouseOrderRead(Strict):
     print_count: int = 0
     last_printed_at: datetime | None = None
     last_printed_by: str | None = None
+    # 产品标签（PRP pmc-domestic-packing-product-label）：能否出标签与原因，与标签接口同一个校验；
+    # 打开次数只算 kind=product_label，上面的打印次数只算 kind=packing_slip
+    label_ready: bool = False
+    label_block_reason: LabelBlockReason | None = None
+    label_open_count: int = 0
+    label_last_opened_at: datetime | None = None
+    label_last_opened_by: str | None = None
     can_complete: bool
     completion_blocked_reasons: list[str]
     shipment_status: Literal["not_connected"] = "not_connected"
@@ -525,6 +541,9 @@ class MaterialCustomRead(Strict):
 
 class PrintLogCreate(Strict):
     order_ids: list[UUID] = Field(min_length=1, max_length=100)
+    # product_label：打开产品标签计一次，每次只许 1 张单
+    # （PRP pmc-domestic-packing-product-label §2）
+    kind: PrintKind = "packing_slip"
 
 
 class PrintCountRead(Strict):
@@ -536,6 +555,7 @@ class PrintCountRead(Strict):
 
 class PrintLogRead(Strict):
     batch_id: UUID
+    kind: PrintKind = "packing_slip"
     items: list[PrintCountRead]
 
 

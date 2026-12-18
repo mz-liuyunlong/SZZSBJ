@@ -48,6 +48,19 @@ D4 的写接口（记打印、现场新增规格、修改 / 审核打包费）�
 
 仓库打包列表 / 详情新增字段：`print_count`、`last_printed_at`、`last_printed_by`、`product_image_url`；`packing_fee` 新增 `review_state`（审核通过后显示冻结金额）。耗材清单每条新增 `source`、`created_by_name`、`created_from_order_pk`、`price_missing`。「退回」动作已取消：0110 之前（5173 本地版本）留下的 `returned` 记录按待审核显示。
 
+## D5：产品标签（迁移 0125）
+
+PRP：`PRPs/pmc-domestic-packing-product-label.md`。仓库打包每行加「产品标签」：一张打包单出 1 张 50×30mm 标签（Code128 编 14 位 GTIN，条码下 GTIN 号，底行左 MSKU、右 Made in China），份数仓库在打印机上设。GTIN / MSKU 只取审批快照，不回退去查当前 Listing。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | /orders/{id}/product-label.pdf | 权限同查看（`page:pmc:domestic-warehouse-board:view`）+ 来源账号范围；只认已审批的单，否则 404。成功 `200 application/pdf`，`Content-Disposition: inline; filename="<MSKU>_<GTIN14>.pdf"`（MSKU 里字母数字 `-_` 以外换 `_`），`Cache-Control: no-store`，`X-Content-Type-Options: nosniff`。出不了 → 422，`code` = `PACKING_LABEL_GTIN_MISSING`（快照无 GTIN）/ `PACKING_LABEL_GTIN_INVALID`（不是 12～14 位数字或校验位不对；GTIN-8 不收）/ `PACKING_LABEL_MSKU_MISSING` / `PACKING_LABEL_MSKU_INVALID`（含可打印 ASCII 以外的字符）。本接口不写库 |
+| POST | /print-logs | 请求体加可选 `kind`：`packing_slip`（默认，打印打包单，原口径不变）/ `product_label`（打开产品标签计一次：只许 1 张单、且该单能出标签，否则 422 同上码）。返回带 `kind` |
+
+列表 / 详情新增：`label_ready`、`label_block_reason`（与接口同一个校验函数，`label_ready=true` 的单接口必 200）、`label_open_count`、`label_last_opened_at`、`label_last_opened_by`；`print_count` 等只算 `packing_slip`。后端只认 `Authorization: Bearer`，前端用 `backendFile` 带头取 PDF 再在新窗口打开，成功后调 `/print-logs kind=product_label`。
+
+迁移 0125 给 `ops_domestic_packing_print_logs` 加 `kind`（`String(16)`，非空，默认 `packing_slip`，已有行即为 `packing_slip`）和 CHECK `packing_print_kind`；有 `product_label` 行时拒绝回滚，不删数据。
+
 ## 上线说明
 
 迁移 0108 只建表并写入 15 种纸箱、18 种快递袋的**规格**，不写任何价格（价格不进公开仓库）。上线后由有「维护耗材清单」权限的人在页面录入单价和月打包单价；录入前打包费显示「—」并提示缺价。

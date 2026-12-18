@@ -917,12 +917,12 @@ def test_expired_lease_is_neither_renewed_nor_written(
 
 # --------------------------------------------------------------------------- migration
 def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() -> None:
-    """迁移从空库升级到 head、和 ORM 一致；空表可 downgrade 再 upgrade；有数据拒绝 downgrade。"""
+    """迁移从空库升级到本迁移、和 ORM 一致；空表可 downgrade 再 upgrade；有数据拒绝 downgrade。"""
     url = admin_url()
     database = create_database(url, "pmcwfsmig")
     created = None
     try:
-        upgraded = _alembic(url, database, "head")
+        upgraded = _alembic(url, database, REVISION)
         assert upgraded.returncode == 0, upgraded.stderr
         created = sa.create_engine(url.set(database=database), hide_parameters=True)
         _assert_schema_matches_orm(created)
@@ -935,7 +935,7 @@ def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() ->
         assert names.isdisjoint(PMC_WFS_LINGXING_TABLES)
         assert "gov_integration_sync_runs" in names  # 只删本迁移的表
 
-        again = _alembic(url, database, "head")
+        again = _alembic(url, database, REVISION)
         assert again.returncode == 0, again.stderr
         _assert_schema_matches_orm(created)
 
