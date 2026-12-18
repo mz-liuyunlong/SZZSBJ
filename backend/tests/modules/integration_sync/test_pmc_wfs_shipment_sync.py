@@ -6,13 +6,17 @@ import ast
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from pydantic import SecretStr
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.core.api import ApiError
 from app.core.config import Settings
 from app.integrations.lingxing.client import (
     _ENDPOINT_CONTRACTS,
@@ -46,10 +50,18 @@ from app.modules.integration_sync.handlers.lingxing_pmc_wfs_sync import (
 from app.modules.integration_sync.handlers.lingxing_wfs_cost_valuation_sync import (
     StoreDirectory,
 )
+from app.modules.integration_sync.models import (
+    IntegrationInterface,
+    IntegrationSyncConfig,
+    IntegrationSyncRun,
+)
 from app.modules.integration_sync.pmc_wfs_catalog import (
     PMC_WFS_SHIPMENT_SCHEDULE_CRONS,
     PMC_WFS_SYNC_INTERFACE_SPECS,
+    PmcWfsSyncInterfaceSpec,
 )
+from app.modules.integration_sync.schemas import SyncRunCreated, TriggerRequest
+from app.modules.integration_sync.service import IntegrationSyncService
 from app.modules.pmc_wfs.lingxing_models import (
     PMC_WFS_LINGXING_TABLES,
     LingxingShippingListItem,
@@ -589,15 +601,10 @@ def test_migration_follows_0123_and_creates_only_its_tables() -> None:
 @pytest.fixture
 def catalog_session():  # noqa: ANN201
     from sqlalchemy import create_engine
-    from sqlalchemy.orm import Session
     from sqlalchemy.pool import StaticPool
 
     from app.db.base import Base
-    from app.modules.integration_sync.models import (
-        IntegrationInterface,
-        IntegrationSyncConfig,
-        RawRetentionPolicy,
-    )
+    from app.modules.integration_sync.models import RawRetentionPolicy
 
     engine = create_engine(
         "sqlite+pysqlite:///:memory:",
@@ -611,6 +618,7 @@ def catalog_session():  # noqa: ANN201
                 IntegrationInterface.__table__,
                 RawRetentionPolicy.__table__,
                 IntegrationSyncConfig.__table__,
+                IntegrationSyncRun.__table__,
             ),
         )
         with Session(engine) as session:
@@ -620,10 +628,6 @@ def catalog_session():  # noqa: ANN201
 
 
 def _switches(session) -> dict[str, tuple[bool, bool, bool, str | None]]:  # noqa: ANN001
-    from sqlalchemy import select
-
-    from app.modules.integration_sync.models import IntegrationInterface, IntegrationSyncConfig
-
     rows = session.execute(
         select(IntegrationInterface, IntegrationSyncConfig).join(
             IntegrationSyncConfig, IntegrationSyncConfig.interface_id == IntegrationInterface.id
@@ -669,3 +673,78 @@ def test_bootstrap_is_default_off_and_enable_is_two_steps(catalog_session) -> No
         assert switches[key] == (True, True, True, cron)
         validate_cron_expression(cron)
         assert cron not in PMC_SYNC_SCHEDULE_CRONS.values()
+
+
+@pytest.mark.parametrize("spec", PMC_WFS_SYNC_INTERFACE_SPECS, ids=lambda spec: spec.interface_key)
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (None, None),
+        (("schedule_enabled", False), None),
+        (("is_enabled", False), "SYNC_INTERFACE_DISABLED"),
+        (("outbound_enabled", False), "SYNC_INTERFACE_DISABLED"),
+        (("provider", "other"), "SYNC_PRODUCTLIST_ONLY"),
+        (("method", "GET"), "SYNC_PRODUCTLIST_ONLY"),
+        (("endpoint_path", "/other"), "SYNC_PRODUCTLIST_ONLY"),
+        (("request_kind", "id_batch_page"), "SYNC_PRODUCTLIST_ONLY"),
+        (("handler_key", "other"), "SYNC_PRODUCTLIST_ONLY"),
+    ],
+)
+def test_manual_wfs_run_requires_enabled_matching_interface(
+    catalog_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: PmcWfsSyncInterfaceSpec,
+    change: tuple[str, str | bool] | None,
+    error: str | None,
+) -> None:
+    from app.modules.integration_sync.catalog import IntegrationCatalogService
+
+    catalog = IntegrationCatalogService(catalog_session)
+    catalog.bootstrap_pmc_wfs_shipment_governance("primary")
+    catalog.enable_pmc_wfs_shipment_sync("primary", schedule=True)
+    interface, config = catalog_session.execute(
+        select(IntegrationInterface, IntegrationSyncConfig)
+        .join(IntegrationSyncConfig)
+        .where(IntegrationInterface.interface_key == spec.interface_key)
+    ).one()
+    if change:
+        field, value = change
+        target = config if field in {"is_enabled", "schedule_enabled"} else interface
+        setattr(target, field, value)
+        catalog_session.commit()
+
+    schedule = (config.schedule_enabled, config.schedule_cron, config.next_run_at)
+    service = IntegrationSyncService(catalog_session)
+    # The event table uses PostgreSQL JSONB. Keep the catalog and run inserts real.
+    add_event = Mock()
+    monkeypatch.setattr(service.repository, "add_event", add_event)
+
+    def trigger() -> SyncRunCreated:
+        return service.create_manual_run(
+            config.id,
+            TriggerRequest(reason="synthetic"),
+            actor_ref="synthetic-user",
+            request_id="synthetic-request",
+            account_refs=frozenset({"primary"}),
+        )
+
+    if error:
+        with pytest.raises(ApiError) as exc:
+            trigger()
+        assert (exc.value.status_code, exc.value.code) == (409, error)
+        assert catalog_session.scalar(select(IntegrationSyncRun)) is None
+        add_event.assert_not_called()
+        return
+
+    created = trigger()
+    run = catalog_session.get(IntegrationSyncRun, created.run_id)
+    assert run is not None
+    assert (run.interface_key, run.trigger_type, run.status) == (
+        spec.interface_key,
+        "manual",
+        "queued",
+    )
+    assert run.config_id == config.id and run.source_account_ref == "primary"
+    assert run.window_start is None and run.window_end is None
+    assert (config.schedule_enabled, config.schedule_cron, config.next_run_at) == schedule
+    add_event.assert_called_once()

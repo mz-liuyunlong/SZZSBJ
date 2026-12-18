@@ -32,6 +32,7 @@ from app.modules.integration_sync.pmc_domestic_catalog import (
 from app.modules.integration_sync.pmc_purchase_catalog import (
     PMC_PURCHASE_SPECS_BY_INTERFACE_KEY,
 )
+from app.modules.integration_sync.pmc_wfs_catalog import PMC_WFS_SPECS_BY_INTERFACE_KEY
 from app.modules.integration_sync.refund_window import refund_window
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.scheduler import (
@@ -697,11 +698,22 @@ class IntegrationSyncService:
             and interface.request_kind == domestic_spec.request_kind
             and interface.handler_key == domestic_spec.handler_key
         )
+        # Manual runs must match the registered Lingxing contract, even for a known WFS key.
+        pmc_wfs_spec = PMC_WFS_SPECS_BY_INTERFACE_KEY.get(interface.interface_key)
+        is_pmc_wfs = (
+            pmc_wfs_spec is not None
+            and interface.provider == "lingxing"
+            and interface.method == "POST"
+            and interface.endpoint_path == pmc_wfs_spec.endpoint_path
+            and interface.request_kind == pmc_wfs_spec.request_kind
+            and interface.handler_key == pmc_wfs_spec.handler_key
+        )
         if productlist_only and not (
             is_productlist
             or is_productinfo
             or is_pmc_purchase
             or is_pmc_domestic
+            or is_pmc_wfs
             or is_data_pages
             or is_finance_approval
             or is_fx
