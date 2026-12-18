@@ -211,6 +211,22 @@ def test_reviewed_registry_enables_every_builtin_with_permissions():
                 "action:walmart:price:write",
                 "action:walmart:items:retire",
                 "action:walmart:webhooks:status:write",
+                "action:walmart:growth:write",
+                "action:walmart:incentives:write",
+                "action:walmart:items:write",
+                "action:walmart:items_delete:write",
+                "action:walmart:orders:order_acknowledge:write",
+                "action:walmart:orders:order_cancel:write",
+                "action:walmart:orders:order_refund:write",
+                "action:walmart:orders:order_ship:write",
+                "action:walmart:reports:write",
+                "action:walmart:returns:return_refund:write",
+                "action:walmart:returns:write",
+                "action:walmart:sem:write",
+                "action:walmart:shipping:write",
+                "action:walmart:webhooks:write",
+                "action:walmart:wfs:write",
+                "action:walmart:wfs_items:write",
             }
         else:
             assert operation.permission == f"action:walmart:{operation.family}:read"

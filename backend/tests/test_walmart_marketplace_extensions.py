@@ -50,7 +50,7 @@ def test_feed_types() -> None:
 def test_report_versions() -> None:
     for name, version, key in [
         ("ITEM", "v6", "report_item_versions"),
-        ("ITEM_PERFORMANCE", "v3", "report_item_performance_versions"),
+        ("ITEM_PERFORMANCE", "v2", "report_item_performance_versions"),
         ("DELIVERY_DEFECT", "v1", "report_additional_v1"),
     ]:
         params = {"reportType": name, "reportVersion": version}
@@ -102,6 +102,102 @@ def test_offline_request_encoding(op: Operation) -> None:
             for k, v in op.request_schema["properties"].items()
             if k != "rowFilters"
         }
+    if op.key == "schedule_create":
+        body = {"frequency": "DAILY", "repeatsEvery": 1, "hour": 0}
+    elif op.key == "schedule_update":
+        body = {"hour": 23}
+    elif op.key == "report_item_performance_versions":
+        body = {}
     result = REGISTRY.prepare(op.key, params=params, body=body, allow_writes=True)
     assert "{" not in result.path
     assert result.method == op.method
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "wfs_tracking",
+        "inbound_quote_create",
+        "inbound_booking_create",
+        "inbound_booking_delete",
+        "inbound_label_generate",
+        "inbound_label_download",
+        "inbound_bol",
+        "inbound_schedule",
+        "inbound_schedule_update",
+    ],
+)
+def test_wfs_version(key: str) -> None:
+    op = REGISTRY.get(key)
+    params = {f.name: "X" for f in op.fields if f.required and f.location != "header"}
+    body = {"payload": {"id": "X"}} if op.has_body else None
+    for invalid in ({}, {"WM_GLOBAL_VERSION": "3.0"}):
+        with pytest.raises(ContractError):
+            REGISTRY.prepare(key, params={**params, **invalid}, body=body, allow_writes=True)
+    request = REGISTRY.prepare(
+        key, params={**params, "WM_GLOBAL_VERSION": "3.1"}, body=body, allow_writes=True
+    )
+    assert request.headers == {"wm_global_version": "3.1"}
+
+
+def test_performance_window() -> None:
+    key = "report_item_performance_versions"
+    params = {"reportType": "ITEM_PERFORMANCE", "reportVersion": "v3"}
+    body = {
+        "dataStartTime": "2024-01-01T00:00:00Z",
+        "dataEndTime": "2025-12-31T00:00:00Z",
+        "dateGranularity": "DAILY",
+    }
+    for granularity in ("DAILY", "WEEKLY", "MONTHLY", "QUARTERLY"):
+        REGISTRY.prepare(
+            key, params=params, body={**body, "dateGranularity": granularity}, allow_writes=True
+        )
+    for invalid in [{k: v for k, v in body.items() if k != missing} for missing in body] + [
+        {**body, "dateGranularity": "bad"},
+        {**body, "dataEndTime": "2023-01-01T00:00:00Z"},
+        {**body, "dataEndTime": "2025-12-31T00:00:01Z"},
+    ]:
+        with pytest.raises(ContractError):
+            REGISTRY.prepare(key, params=params, body=invalid, allow_writes=True)
+    with pytest.raises(ContractError):
+        REGISTRY.prepare(
+            key, params={**params, "reportVersion": "v2"}, body=body, allow_writes=True
+        )
+
+
+@pytest.mark.parametrize(
+    ("freq", "extras"),
+    [
+        ("HOURLY", {}),
+        ("DAILY", {"hour": 0}),
+        ("WEEKLY", {"hour": 23, "dayOfWeek": 6}),
+        ("MONTHLY", {"hour": 8, "dayOfMonth": 31}),
+        ("YEARLY", {"hour": 12, "dayOfMonth": 1, "monthOfYear": 12}),
+    ],
+)
+def test_schedule(freq: str, extras: dict[str, int]) -> None:
+    params = {"reportType": "ITEM", "reportVersion": "v1"}
+    body = {"frequency": freq, "repeatsEvery": 1, **extras}
+    REGISTRY.prepare("schedule_create", params=params, body=body, allow_writes=True)
+    for field in body:
+        with pytest.raises(ContractError):
+            REGISTRY.prepare(
+                "schedule_create",
+                params=params,
+                body={k: v for k, v in body.items() if k != field},
+                allow_writes=True,
+            )
+    for field, value in {
+        "repeatsEvery": 0,
+        "dayOfMonth": 32,
+        "dayOfWeek": 7,
+        "hour": 24,
+        "monthOfYear": 13,
+    }.items():
+        with pytest.raises(ContractError):
+            REGISTRY.prepare(
+                "schedule_update",
+                params={"scheduleId": "x"},
+                body={field: value},
+                allow_writes=True,
+            )

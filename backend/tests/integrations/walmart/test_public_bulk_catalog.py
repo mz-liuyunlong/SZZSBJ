@@ -49,19 +49,64 @@ def test_feed_type_is_bound_to_approval_and_media(registry, op):
     (value,) = op.fields[0].enum
     if value == "PRICE_AND_PROMOTION":
         body = price()
-    elif value in {"promo", "price"}:
+    elif value in {
+        "PROGRAM_ACTIONS",
+        "WALMART_FUNDED_INCENTIVES_ENROLLMENT",
+        "INCENTIVE_ENROLLMENT",
+    }:
+        body = {"ProgramActionFeedHeader": {"version": "1"}, "ProgramAction": [{"sku": "A"}]}
+    elif value == "OMNI_RICH_MEDIA":
+        body = {"SupplierItemFeedHeader": {"version": "1"}, "SupplierItem": [{"sku": "A"}]}
+    elif value == "RETURNS_OVERRIDES":
+        body = upload(b"PK", "application/zip")
+    elif value in {"promo", "price", "CPT_SELLER_ELIGIBILITY"}:
         body = upload(b"<feed/>", "application/xml")
     else:
         body = upload()
     params = {"feedType": value}
+    if value == "PROGRAM_ACTIONS":
+        with pytest.raises(ContractError):
+            registry.prepare(op.key, params=params, body=body, allow_writes=True)
+        params["requestType"] = "SHIPPING_CONFIG"
     with pytest.raises(ContractError, match="WRITE_NOT_AUTHORIZED"):
         registry.prepare(op.key, params=params, body=body)
-    for wrong in ({}, {"feedType": "DELETE_ITEM"}, {"feedType": value, "url": "external"}):
+    for wrong in (
+        {},
+        {**params, "feedType": "MP_ITEM" if value == "DELETE_ITEM" else "DELETE_ITEM"},
+        {"feedType": value, "url": "external"},
+    ):
         with pytest.raises(ContractError):
             registry.prepare(op.key, params=wrong, body=body, allow_writes=True)
     request = registry.prepare(op.key, params=params, body=body, allow_writes=True)
     assert request.is_write and request.query == params
-    scope = "inventory" if "inventory" in op.key else "price"
+    scope = {
+        "CPT_SELLER_ELIGIBILITY": "price",
+        "MP_INVENTORY": "inventory",
+        "inventory": "inventory",
+        "PRICE_AND_PROMOTION": "price",
+        "price": "price",
+        "promo": "price",
+        "PROGRAM_ACTIONS": "shipping",
+        "WALMART_FUNDED_INCENTIVES_ENROLLMENT": "incentives",
+        "INCENTIVE_ENROLLMENT": "incentives",
+        "OMNI_RICH_MEDIA": "items",
+        "RETURNS_OVERRIDES": "returns",
+        "OMNI_WFS": "wfs_items",
+        "LAGTIME": "shipping",
+        "MP_ITEM": "items",
+        "MP_ITEM_MATCH": "items",
+        "MP_MAINTENANCE": "items",
+        "DELETE_ITEM": "items_delete",
+        "ITEM": "items",
+        "SPLIT_AND_MERGE": "items",
+        "MP_VIRTUAL_PACK_BUNDLE": "items",
+        "OMNI_MAINTENANCE": "items",
+        "MP_ITEM_PRICE_UPDATE": "price",
+        "MP_WFS_ITEM": "items",
+        "MP_WFS_MAINTENANCE": "items",
+        "SKU_TEMPLATE_MAP": "shipping",
+        "SHIPPING_OVERRIDES": "shipping",
+    }[value]
     assert op.permission == "action:walmart:" + scope + ":write"
     assert request.wire["return_write_response"] is True
     assert selected_rules(request.wire, request.query) == sorted(
@@ -131,7 +176,8 @@ def test_download_rules(registry):
     for op in reviewed_public_operations():
         if op.response_kind == "json":
             continue
-        assert op.method == "GET" and op.wire["large_transfer"]
+        assert op.method == ("POST" if op.key == "carrier_label_print" else "GET")
+        assert op.wire["large_transfer"]
         assert op.wire["max_response_bytes"] == MAX_TRANSFER_BYTES
         assert "download" not in op.wire
     key = "wfs_inventory_reconciliation_download"
@@ -265,6 +311,21 @@ def test_workbook_rows_do_not_turn_discovery_into_authorization():
             if name in REPORT_TYPES and version == "v1":
                 assert status == "packaged_v1" and keys == ["report_request_create"]
             else:
-                assert status == "parameters_only" and not keys
-    assert matched == {op.key for op in reviewed_public_operations()}
+                assert status == "registered" and len(keys) == 1
+                fields = registered.get(keys[0]).fields
+                assert name in fields[0].enum and version in fields[1].enum
+    # The workbook uses old paths or methods for these routes and omits legacy cancel.
+    outside = {
+        "wfs_quantity_recommendations",
+        "inbound_quote_create",
+        "inbound_booking_create",
+        "inbound_booking_delete",
+        "inbound_label_generate",
+        "inbound_label_download",
+        "inbound_bol",
+        "sem_item_recommendations",
+        "carrier_quote_legacy_cancel",
+    }
+    assert matched.isdisjoint(outside)
+    assert matched | outside == {op.key for op in reviewed_public_operations()}
     assert feeds == set(FEED_LIMITS)

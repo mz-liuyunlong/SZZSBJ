@@ -6,7 +6,7 @@ validated by the provider, not interpreted as transport parameters.
 """
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 from app.integrations.walmart.contracts import Field, Operation
 from app.integrations.walmart.public_wire import MAX_TRANSFER_BYTES
@@ -28,8 +28,20 @@ def _route(
     group: str | None = None,
     download: bool = False,
 ) -> Operation:
+    if key in {
+        "wfs_tracking",
+        "inbound_quote_create",
+        "inbound_booking_create",
+        "inbound_booking_delete",
+        "inbound_label_generate",
+        "inbound_label_download",
+        "inbound_bol",
+        "inbound_schedule",
+        "inbound_schedule_update",
+    }:
+        fields = (*fields, Field("WM_GLOBAL_VERSION", "header", required=True, enum=("3.1",)))
     write = method != "GET"
-    schema = (
+    schema: dict[str, Any] | None = (
         None
         if properties is None
         else {
@@ -40,6 +52,21 @@ def _route(
             "additionalProperties": False,
         }
     )
+    if schema is not None and key == "schedule_create":
+        schema["oneOf"] = [
+            {
+                "type": "object",
+                "properties": {"frequency": {"enum": [frequency]}},
+                "required": ["frequency", "repeatsEvery", *extras],
+            }
+            for frequency, extras in {
+                "HOURLY": [],
+                "DAILY": ["hour"],
+                "WEEKLY": ["hour", "dayOfWeek"],
+                "MONTHLY": ["hour", "dayOfMonth"],
+                "YEARLY": ["hour", "dayOfMonth", "monthOfYear"],
+            }.items()
+        ]
     permission = f"action:walmart:{family}:write" if write else f"action:walmart:{family}:read"
     if key in {"order_refund", "return_refund", "order_cancel", "order_ship", "order_acknowledge"}:
         permission = f"action:walmart:{family}:{key}:write"
@@ -122,7 +149,18 @@ def _reports() -> tuple[Operation, ...]:
             ),
             has_body=True,
             body_required=True,
-            request_schema=REPORT_REQUEST_BODY_SCHEMA,
+            request_schema={
+                **REPORT_REQUEST_BODY_SCHEMA,
+                "properties": {
+                    **cast(dict[str, Any], REPORT_REQUEST_BODY_SCHEMA["properties"]),
+                    "dateGranularity": {
+                        "type": "string",
+                        "enum": ["DAILY", "WEEKLY", "MONTHLY", "QUARTERLY"],
+                    },
+                },
+            }
+            if key == "report_item_performance_versions"
+            else REPORT_REQUEST_BODY_SCHEMA,
         )
         for key, names, versions in specs
     )
@@ -1151,12 +1189,12 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             ),
             properties={
                 "frequency": {"type": "string", "minLength": 1},
-                "repeatsEvery": {"type": "number"},
-                "hour": {"type": "number"},
-                "dayOfMonth": {"type": "number"},
-                "dayOfWeek": {"type": "number"},
-                "monthOfYear": {"type": "number"},
-                "scheduleStartDate": {"type": "string", "minLength": 1},
+                "repeatsEvery": {"type": "integer", "minimum": 1},
+                "hour": {"type": "integer", "minimum": 0, "maximum": 23},
+                "dayOfMonth": {"type": "integer", "minimum": 1, "maximum": 31},
+                "dayOfWeek": {"type": "integer", "minimum": 0, "maximum": 6},
+                "monthOfYear": {"type": "integer", "minimum": 1, "maximum": 12},
+                "scheduleStartDate": {"type": "string", "format": "date"},
                 "filters": {"type": "object", "minProperties": 1},
             },
             required=("frequency",),
@@ -1170,12 +1208,12 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             60,
             fields=(Field("scheduleId", "path", required=True),),
             properties={
-                "repeatsEvery": {"type": "number"},
-                "hour": {"type": "number"},
-                "dayOfMonth": {"type": "number"},
-                "dayOfWeek": {"type": "number"},
-                "monthOfYear": {"type": "number"},
-                "scheduleStartDate": {"type": "string", "minLength": 1},
+                "repeatsEvery": {"type": "integer", "minimum": 1},
+                "hour": {"type": "integer", "minimum": 0, "maximum": 23},
+                "dayOfMonth": {"type": "integer", "minimum": 1, "maximum": 31},
+                "dayOfWeek": {"type": "integer", "minimum": 0, "maximum": 6},
+                "monthOfYear": {"type": "integer", "minimum": 1, "maximum": 12},
+                "scheduleStartDate": {"type": "string", "format": "date"},
             },
         ),
         _route(

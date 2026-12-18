@@ -146,7 +146,14 @@ def _feed(
         key="feed_submit_" + name.lower(),
         method="POST",
         path="/v3/feeds",
-        fields=(Field("feedType", "query", required=True, enum=(value,)),),
+        fields=(
+            Field("feedType", "query", required=True, enum=(value,)),
+            *(
+                (Field("requestType", "query", required=True, enum=("SHIPPING_CONFIG",)),)
+                if value == "PROGRAM_ACTIONS"
+                else ()
+            ),
+        ),
         family="feeds",
         permission=f"action:walmart:{scope}:write",
         source=REFERENCE + reference,

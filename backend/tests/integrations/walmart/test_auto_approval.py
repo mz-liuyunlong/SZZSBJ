@@ -189,12 +189,12 @@ def test_no_operation_or_kid_escalation(system):
     assert not client.grants
 
 
-def test_all_19_write_operations_stay_manual(system):
+def test_all_write_operations_stay_manual(system):
     worker, sign, client, _ = system
     calls = []
     relay = auto.ReadRelay(frozenset({STORE}), lambda: pytest.fail("relay used"), calls.append)
     writes = [k for k in worker.registry.keys() if worker.registry.get(k).is_write]
-    assert len(writes) == 19
+    assert len(writes) == 102
     for key in writes:
         e = sign()
         e.update(
@@ -204,7 +204,7 @@ def test_all_19_write_operations_stay_manual(system):
         )
         relay(e)
         assert submit(worker, client, e) == "denied"
-    assert len(calls) == 19 and not client.grants
+    assert len(calls) == len(writes) and not client.grants
 
 
 @pytest.mark.parametrize(

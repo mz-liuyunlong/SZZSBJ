@@ -1,7 +1,7 @@
 sheet,row,capability,request,suggested_frequency,status,operation_keys,qualification
 API接口,2,商品目录,GET /v3/items,每日,path_only,items_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,3,单商品查询,GET /v3/items/{id},按需,path_only,item_get,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,4,卖家目录搜索,POST /v3/items/catalog/search,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,4,卖家目录搜索,POST /v3/items/catalog/search,按需,registered,catalog_search,主项目已登记，需按店授权和实际验证
 API接口,5,全站商品搜索,GET /v3/items/walmart/search,按需,path_only,items_search,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,6,商品分组统计,GET /v3/items/groups/count,每日,registered,items_groups_count,主项目契约，需按店独立授权
 API接口,7,商品状态统计,GET /v3/items/count,每日,registered,items_count_by_status,官方字段和配额已核实；与 taxonomy 共用 200 次/分钟限流组，仍需按店独立授权
@@ -13,52 +13,52 @@ API接口,12,店铺Listing评分,GET /v3/insights/items/listingQuality/score,每
 API接口,13,下架商品查询,GET /v3/insights/items/unpublished/items,每日2次,path_only,insights_unpublished_items,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,14,下架商品统计,GET /v3/insights/items/unpublished/counts,每日,path_only,insights_unpublished_counts,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,15,GTIN豁免,GET /v3/items/gtin-exemption/status,每日,registered,items_gtin_exemption_status,主项目契约，需按店独立授权
-API接口,16,重复商品申诉状态,POST /v3/items/dispute/duplicates/status,每日,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,17,重复商品申诉提交,POST /v3/items/dispute/duplicates/contest,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,16,重复商品申诉状态,POST /v3/items/dispute/duplicates/status,每日,registered,dispute_status,主项目已登记，需按店授权和实际验证
+API接口,17,重复商品申诉提交,POST /v3/items/dispute/duplicates/contest,按需,registered,dispute_contest,主项目已登记，需按店授权和实际验证
 API接口,18,商品退休,DELETE /v3/items/{sku},按需,path_only,item_retire,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,19,商品媒体,GET /v3/items/assets,每周,registered,items_assets_list,主项目契约，需按店独立授权
 API接口,20,RAP评价加速商品,POST /v3/growth/reviews-accelerator/items,每周,path_only,review_accelerator_items,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,21,RAP评价加速类目,POST /v3/growth/reviews-accelerator/categories,每周,path_only,review_accelerator_categories,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,22,RAP参与状态修改,PUT /v3/growth/reviews-accelerator/items/status,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,22,RAP参与状态修改,PUT /v3/growth/reviews-accelerator/items/status,按需,registered,review_items_update,主项目已登记，需按店授权和实际验证
 API接口,23,新品推荐,POST /v3/growth/assortment/recommendations,每周,path_only,assortment_recommendations,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,24,市场变体偏好,GET /v3/growth/assortment/recommendations/variants,每周,registered,assortment_recommendation_variants,主项目契约，需按店独立授权
 API接口,25,市场需求及价格趋势,GET /v3/growth/assortment/recommendations/trends,每周,registered,assortment_recommendation_trends,主项目契约，需按店独立授权
 API接口,26,推荐商品分类统计,POST /v3/growth/assortment/recommendations/categorization/counts,每周,path_only,assortment_categorization_counts,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,27,推荐商品排除,PUT /v3/growth/assortment/recommendations/rejections,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,28,价格洞察,POST /v3/price/getPricingInsights,每日,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,27,推荐商品排除,PUT /v3/growth/assortment/recommendations/rejections,按需,registered,assortment_reject,主项目已登记，需按店授权和实际验证
+API接口,28,价格洞察,POST /v3/price/getPricingInsights,每日,registered,pricing_insights,主项目已登记，需按店授权和实际验证
 API接口,29,单商品改价,PUT /v3/price,按需,path_only,price_update_single,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,30,单商品促销修改,PUT /v3/price,按需,review,price_update_single,单品基础价契约不包含促销操作体
 API接口,31,促销查询,GET /v3/promo/sku/{sku},每日,registered,promotional_prices_get,主项目契约，需按店独立授权
 API接口,32,自动调价策略列表,GET /v3/repricer/strategies,每日,registered,repricer_strategies_list,主项目契约，需按店独立授权
-API接口,33,自动调价策略详情,GET /v3/repricer/strategies,按需,review,repricer_strategies_list,已有列表，未验证指定策略的查询字段和限流
-API接口,34,自动调价策略创建,POST /v3/repricer/strategy,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,35,自动调价策略修改,PUT /v3/repricer/strategy/{strategyCollectionId},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,36,自动调价策略删除,DELETE /v3/repricer/strategy/{strategyCollectionId},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,37,调价商品关联,POST /v3/repricerFeeds,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,33,自动调价策略详情,GET /v3/repricer/strategies,按需,registered,repricer_strategies_list,主项目已登记，需按店授权和实际验证
+API接口,34,自动调价策略创建,POST /v3/repricer/strategy,按需,registered,repricer_create,主项目已登记，需按店授权和实际验证
+API接口,35,自动调价策略修改,PUT /v3/repricer/strategy/{strategyCollectionId},按需,registered,repricer_update,主项目已登记，需按店授权和实际验证
+API接口,36,自动调价策略删除,DELETE /v3/repricer/strategy/{strategyCollectionId},按需,registered,repricer_delete,主项目已登记，需按店授权和实际验证
+API接口,37,调价商品关联,POST /v3/repricerFeeds,按需,registered,repricer_feed,主项目已登记，需按店授权和实际验证
 API接口,38,价格激励查询,GET /v3/price/incentives,每日,review,price_incentives_list,同路径不同用途，需确认激励类型和过滤字段
 API接口,39,价格激励商品列表,GET /v3/price/incentives,每日,review,price_incentives_list,同路径不同用途，需确认激励类型和过滤字段
-API接口,40,平台资助全量设置,PUT /v3/price/incentives/wfpreference,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,41,CAP价格设置,POST /v3/cppreference,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,40,平台资助全量设置,PUT /v3/price/incentives/wfpreference,按需,registered,incentives_auto_enroll,主项目已登记，需按店授权和实际验证
+API接口,41,CAP价格设置,POST /v3/cppreference,按需,registered,cap_preference,主项目已登记，需按店授权和实际验证
 API接口,42,Pro Seller等级,GET /v3/insights/sellerIncentives,每日,path_only,insights_seller_incentives,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,43,Pro Seller徽章,GET /v3/insights/prosellerbadge,每日,review,,美国站限流表有记录，Global 参考标为仅墨西哥
 API接口,44,单商品库存,GET /v3/inventory,按需,path_only,inventory_get,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,45,单商品库存修改,PUT /v3/inventory,按需,path_only,inventory_update_single,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,46,单商品多仓库存,GET /v3/inventories/{sku},按需,path_only,inventories_sku_get|inventory_by_sku_nodes,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,47,单商品分仓库存修改,PUT /v3/inventories/{sku},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,47,单商品分仓库存修改,PUT /v3/inventories/{sku},按需,registered,inventory_multinode_update,主项目已登记，需按店授权和实际验证
 API接口,48,全店多仓库存,GET /v3/inventories,每小时,path_only,inventories_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,49,WFS库存,GET /v3/wfs/inventory,每小时,path_only,wfs_inventory,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,50,WFS补货建议,GET /v3/wfs/recommendation/shipment-quantity,每日,review,,美国站参考包含请求体，限流表标为 GET，需核准方法及认证头
-API接口,51,WFS下架库存建议,GET /v3/wfs/recommendation/unpublished,每日,review,,未确认美国站参考与限流配置
+API接口,51,WFS下架库存建议,GET /v3/wfs/recommendation/unpublished,每日,registered,wfs_unpublished,主项目已登记，需按店授权和实际验证
 API接口,52,WFS库存健康,GET /v3/report/wfs/getInventoryHealthReport,每日,registered,wfs_inventory_health_download,主项目契约，需按店独立授权
 API接口,53,WFS库存流水,GET /v3/fulfillment/inventory-log,每日增量,path_only,inventory_log,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,54,WFS库存对账,GET /v3/report/wfs/inventoryReconciliationReport,每日,registered,wfs_inventory_reconciliation_download,主项目契约，需按店独立授权
 API接口,55,履约仓库列表,GET /v3/settings/shipping/shipnodes,每周,path_only,shipping_shipnodes_list,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,56,履约仓库创建,POST /v3/settings/shipping/shipnodes,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,57,履约仓库修改,PUT /v3/settings/shipping/shipnodes,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,56,履约仓库创建,POST /v3/settings/shipping/shipnodes,按需,registered,shipnode_create,主项目已登记，需按店授权和实际验证
+API接口,57,履约仓库修改,PUT /v3/settings/shipping/shipnodes,按需,registered,shipnode_update,主项目已登记，需按店授权和实际验证
 API接口,58,履约仓库覆盖范围,GET /v3/settings/shipping/shipnodes/coverage,每周,registered,shipping_shipnodes_coverage,主项目契约，需按店独立授权
 API接口,59,第三方仓库服务商,GET /v3/settings/shipping/3plproviders,每周,registered,shipping_third_party_providers,主项目契约，需按店独立授权
-API接口,60,第三方仓库关联,POST /v3/settings/shipping/3plshipnodes,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,61,WFS危险品审核,POST /v3/items/onhold/search,每日,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,60,第三方仓库关联,POST /v3/settings/shipping/3plshipnodes,按需,registered,shipnode_associate,主项目已登记，需按店授权和实际验证
+API接口,61,WFS危险品审核,POST /v3/items/onhold/search,每日,registered,items_onhold_search,主项目已登记，需按店授权和实际验证
 API接口,62,入仓计划预览,POST /v3/fulfillment/inbound-preview,按需,path_only,wfs_inbound_preview,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,63,入仓计划创建,POST /v3/fulfillment/inbound-shipments,按需,path_only,wfs_inbound_shipment_create,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,64,入仓计划查询,GET /v3/fulfillment/inbound-shipments,每6小时,path_only,inbound_shipments,已有同方法路径，需核对具体参数、限流和店铺权限
@@ -67,12 +67,12 @@ API接口,66,入仓异常,GET /v3/fulfillment/inbound-shipment-errors,每日,reg
 API接口,67,入仓计划取消,DELETE /v3/fulfillment/inbound-shipments/{inboundOrderId},按需,path_only,wfs_inbound_shipment_cancel,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,68,入仓数量修改,PUT /v3/fulfillment/shipment-quantities,按需,path_only,wfs_shipment_quantities,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,69,入仓物流追踪修改,POST /v3/fulfillment/shipment-tracking,按需,path_only,wfs_shipment_tracking,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,70,入仓物流追踪查询,GET /v3/fulfillment/inbound-shipments-tracking,每6小时,review,,美国站适用性、请求字段和额度未经确认
+API接口,70,入仓物流追踪查询,GET /v3/fulfillment/inbound-shipments-tracking,每6小时,registered,wfs_tracking,主项目已登记，需按店授权和实际验证
 API接口,71,入仓标签生成,POST /v3/fulfillment/shipment-label,按需,path_only,wfs_shipment_label,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,72,V3运输报价查询,GET /v3/fulfillment/carrier-rate-quotes/{shipmentId}/{mode},按需,review,,旧版承运商接口，迁移版本和停用时间需核实
-API接口,73,V3运输报价创建,POST /v3/fulfillment/carrier-rate-quotes,按需,review,,旧版承运商接口，迁移版本和停用时间需核实
-API接口,74,V3运输报价确认,POST /v3/fulfillment/carrier-rate-quote/confirm,按需,review,,旧版承运商接口，迁移版本和停用时间需核实
-API接口,75,V3承运商标签,POST /v3/fulfillment/carrier-label/{shipmentId},按需,review,,旧版承运商接口，迁移版本和停用时间需核实
+API接口,72,V3运输报价查询,GET /v3/fulfillment/carrier-rate-quotes/{shipmentId}/{mode},按需,registered,carrier_quote_legacy_get,主项目已登记，需按店授权和实际验证
+API接口,73,V3运输报价创建,POST /v3/fulfillment/carrier-rate-quotes,按需,registered,carrier_quote_legacy_create,主项目已登记，需按店授权和实际验证
+API接口,74,V3运输报价确认,POST /v3/fulfillment/carrier-rate-quote/confirm,按需,registered,carrier_quote_confirm,主项目已登记，需按店授权和实际验证
+API接口,75,V3承运商标签,POST /v3/fulfillment/carrier-label/{shipmentId},按需,registered,carrier_label_print,主项目已登记，需按店授权和实际验证
 API接口,76,V4运输报价创建,POST /v4/fulfillment/inbound-shipments-quote,按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
 API接口,77,V4运输报价查询,GET /v4/fulfillment/inbound-shipments-quote/{quoteType}/{shipmentId},按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
 API接口,78,V4运输预约创建,POST /v4/fulfillment/inbound-shipments-booking,按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
@@ -80,71 +80,71 @@ API接口,79,V4运输预约取消,DELETE /v4/fulfillment/inbound-shipments-booki
 API接口,80,V4运输标签生成,POST /v4/fulfillment/generate-label,按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
 API接口,81,V4运输标签下载,GET /v4/fulfillment/download-label/{shipmentId}/{labelType}/{labelSize},按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
 API接口,82,V4提单下载,GET /v4/fulfillment/inbound-shipments-bol/{shipmentId}/{mode},按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
-API接口,83,卖家取货预约查询,GET /v3/fulfillment/inbound-seller-schedule,按需,review,,美国站适用性、请求字段和额度未经确认
-API接口,84,卖家取货预约修改,POST /v3/fulfillment/inbound-schedule-update,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,85,WFS订单查询,GET /v3/orders/wfs,每日,review,,美国站适用性、请求字段和额度未经确认
-API接口,86,MCS订单创建,POST /v3/fulfillment/orders-fulfillments,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,87,MCS履约承诺,POST /v3/fulfillment/orders-fulfillments/fetchOrderPromiseOptions,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,88,MCS订单取消,POST /v3/fulfillment/orders-fulfillments/cancel,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,83,卖家取货预约查询,GET /v3/fulfillment/inbound-seller-schedule,按需,registered,inbound_schedule,主项目已登记，需按店授权和实际验证
+API接口,84,卖家取货预约修改,POST /v3/fulfillment/inbound-schedule-update,按需,registered,inbound_schedule_update,主项目已登记，需按店授权和实际验证
+API接口,85,WFS订单查询,GET /v3/orders/wfs,每日,registered,orders_wfs_legacy,主项目已登记，需按店授权和实际验证
+API接口,86,MCS订单创建,POST /v3/fulfillment/orders-fulfillments,按需,registered,mcs_order_create,主项目已登记，需按店授权和实际验证
+API接口,87,MCS履约承诺,POST /v3/fulfillment/orders-fulfillments/fetchOrderPromiseOptions,按需,registered,mcs_order_promise,主项目已登记，需按店授权和实际验证
+API接口,88,MCS订单取消,POST /v3/fulfillment/orders-fulfillments/cancel,按需,registered,mcs_order_cancel,主项目已登记，需按店授权和实际验证
 API接口,89,MCS订单状态,GET /v3/fulfillment/orders-fulfillments/status,每小时,registered,mcs_fulfillment_orders_status,主项目契约，需按店独立授权
-API接口,90,MCS退货创建,POST /v3/fulfillment/return-orders,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,90,MCS退货创建,POST /v3/fulfillment/return-orders,按需,registered,mcs_return_create,主项目已登记，需按店授权和实际验证
 API接口,91,MCS退货查询,GET /v3/fulfillment/return-orders,每日2次,registered,mcs_return_orders_status,主项目契约，需按店独立授权
-API接口,92,MCS退货取消,POST /v3/fulfillment/return-orders/{orderId}/cancel,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,93,MCS销售渠道创建,POST /v3/fulfillment/orders-fulfillments/channel-details,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,94,MCS销售渠道查询,GET /v3/fulfillment/orders-fulfillments/channel-details,每周,review,,美国站适用性、请求字段和额度未经确认
-API接口,95,MCS销售渠道修改,PUT /v3/fulfillment/orders-fulfillments/channel-details,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,92,MCS退货取消,POST /v3/fulfillment/return-orders/{orderId}/cancel,按需,registered,mcs_return_cancel,主项目已登记，需按店授权和实际验证
+API接口,93,MCS销售渠道创建,POST /v3/fulfillment/orders-fulfillments/channel-details,按需,registered,mcs_channel_create,主项目已登记，需按店授权和实际验证
+API接口,94,MCS销售渠道查询,GET /v3/fulfillment/orders-fulfillments/channel-details,每周,registered,mcs_channel_get,主项目已登记，需按店授权和实际验证
+API接口,95,MCS销售渠道修改,PUT /v3/fulfillment/orders-fulfillments/channel-details,按需,registered,mcs_channel_update,主项目已登记，需按店授权和实际验证
 API接口,96,全部订单,GET /v3/orders,每15–30分钟,path_only,orders_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,97,单订单详情,GET /v3/orders/{purchaseOrderId},按需,path_only,order_get,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,98,待确认订单,GET /v3/orders/released,每15分钟,path_only,orders_released,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,99,订单确认,POST /v3/orders/{purchaseOrderId}/acknowledge,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,100,订单发货,POST /v3/orders/{purchaseOrderId}/shipping,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,101,订单取消,POST /v3/orders/{purchaseOrderId}/cancel,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,102,订单退款,POST /v3/orders/{purchaseOrderId}/refund,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,99,订单确认,POST /v3/orders/{purchaseOrderId}/acknowledge,按需,registered,order_acknowledge,主项目已登记，需按店授权和实际验证
+API接口,100,订单发货,POST /v3/orders/{purchaseOrderId}/shipping,按需,registered,order_ship,主项目已登记，需按店授权和实际验证
+API接口,101,订单取消,POST /v3/orders/{purchaseOrderId}/cancel,按需,registered,order_cancel,主项目已登记，需按店授权和实际验证
+API接口,102,订单退款,POST /v3/orders/{purchaseOrderId}/refund,按需,registered,order_refund,主项目已登记，需按店授权和实际验证
 API接口,103,退货查询,GET /v3/returns,每小时,path_only,returns_list,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,104,退货退款,POST /v3/returns/{returnOrderId}/refund,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,104,退货退款,POST /v3/returns/{returnOrderId}/refund,按需,registered,return_refund,主项目已登记，需按店授权和实际验证
 API接口,105,配送模板列表,GET /v3/settings/shipping/templates,每周,path_only,shipping_templates_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,106,配送模板详情,GET /v3/settings/shipping/templates/{templateId},每周,path_only,shipping_template_get,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,107,配送模板创建,POST /v3/settings/shipping/templates,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,108,配送模板修改,PUT /v3/settings/shipping/templates/{templateId},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,109,配送模板删除,DELETE /v3/settings/shipping/templates/{templateId},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,107,配送模板创建,POST /v3/settings/shipping/templates,按需,registered,shipping_template_create,主项目已登记，需按店授权和实际验证
+API接口,108,配送模板修改,PUT /v3/settings/shipping/templates/{templateId},按需,registered,shipping_template_update,主项目已登记，需按店授权和实际验证
+API接口,109,配送模板删除,DELETE /v3/settings/shipping/templates/{templateId},按需,registered,shipping_template_delete,主项目已登记，需按店授权和实际验证
 API接口,110,配送模板激活状态,GET /v3/settings/shipping/templates/activationStatus,每日,registered,shipping_template_activation_status,主项目契约，需按店独立授权
-API接口,111,商品配送关联,POST /v3/items/associations,每日,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,111,商品配送关联,POST /v3/items/associations,每日,registered,item_associations,主项目已登记，需按店授权和实际验证
 API接口,112,商品备货时间,GET /v3/lagtime,每日,path_only,lagtime_get,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,113,店铺配送配置查询,GET /v3/settings/shipping/account,每周,path_only,shipping_account_get,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,114,店铺配送配置创建,POST /v3/settings/shipping/account,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,115,店铺配送配置修改,PUT /v3/settings/shipping/account,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,114,店铺配送配置创建,POST /v3/settings/shipping/account,按需,registered,shipping_account_create,主项目已登记，需按店授权和实际验证
+API接口,115,店铺配送配置修改,PUT /v3/settings/shipping/account,按需,registered,shipping_account_update,主项目已登记，需按店授权和实际验证
 API接口,116,配送概况,GET /v3/settings/shippingprofile,每周,path_only,shipping_profile_get,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,117,承运商配送方式,GET /v3/settings/shipping/carriers,每周,path_only,shipping_carrier_methods_list,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,118,SSS配置查询,GET /v3/settings/shipping/simplifiedshippingsettings,每周,review,,需确认认证方式，禁止通过业务参数传入 Authorization
-API接口,119,SSS配置创建,POST /v3/settings/shipping/simplifiedshippingsettings/account,按需,review,,需确认认证方式，禁止通过业务参数传入 Authorization
-API接口,120,SSS店铺配置修改,PUT /v3/settings/shipping/simplifiedshippingsettings/account,按需,review,,需确认认证方式，禁止通过业务参数传入 Authorization
-API接口,121,SSS仓库配置修改,PUT /v3/settings/shipping/simplifiedshippingsettings/fulfillmentcenter,按需,review,,需确认认证方式，禁止通过业务参数传入 Authorization
-API接口,122,SWW物流报价,POST /v3/shipping/labels/shipping-estimates,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,118,SSS配置查询,GET /v3/settings/shipping/simplifiedshippingsettings,每周,registered,simplified_shipping_get,主项目已登记，需按店授权和实际验证
+API接口,119,SSS配置创建,POST /v3/settings/shipping/simplifiedshippingsettings/account,按需,registered,simplified_shipping_create,主项目已登记，需按店授权和实际验证
+API接口,120,SSS店铺配置修改,PUT /v3/settings/shipping/simplifiedshippingsettings/account,按需,registered,simplified_shipping_update,主项目已登记，需按店授权和实际验证
+API接口,121,SSS仓库配置修改,PUT /v3/settings/shipping/simplifiedshippingsettings/fulfillmentcenter,按需,registered,simplified_shipping_fc_update,主项目已登记，需按店授权和实际验证
+API接口,122,SWW物流报价,POST /v3/shipping/labels/shipping-estimates,按需,registered,shipping_estimate,主项目已登记，需按店授权和实际验证
 API接口,123,SWW承运商查询,GET /v3/shipping/labels/carriers,每周,path_only,shipping_carriers_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,124,SWW包裹类型,GET /v3/shipping/labels/carriers/{carrierShortName}/package-types,每周,path_only,sww_package_types_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,125,SWW发货日期,GET /v3/shipping/ship-nodes/{shipNodeId}/ship-on-date,按需,path_only,sww_ship_on_date_get,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,126,物流面单创建,POST /v3/shipping/labels,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,126,物流面单创建,POST /v3/shipping/labels,按需,registered,label_create,主项目已登记，需按店授权和实际验证
 API接口,127,物流面单查询,GET /v3/shipping/labels/purchase-orders/{purchaseOrderId},按需,registered,shipping_labels_by_purchase_order,主项目契约，需按店独立授权
 API接口,128,物流面单下载,GET /v3/shipping/labels/carriers/{carrierShortName}/trackings/{trackingNo},按需,registered,shipping_label_pdf,仅 PDF
-API接口,129,物流面单取消,DELETE /v3/shipping/labels/carriers/{carrierShortName}/trackings/{trackingNo},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,130,物流交接单创建,POST /v3/shipping/scan-form,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,129,物流面单取消,DELETE /v3/shipping/labels/carriers/{carrierShortName}/trackings/{trackingNo},按需,registered,label_discard,主项目已登记，需按店授权和实际验证
+API接口,130,物流交接单创建,POST /v3/shipping/scan-form,按需,registered,scan_form,主项目已登记，需按店授权和实际验证
 API接口,131,物流交接单下载,GET /v3/shipping/scan-form,按需,registered,shipping_scan_form_download,主项目契约，需按店独立授权
 API接口,132,客服回复绩效,GET /v3/insights/performance/srr/summary,每日,registered,seller_response_rate_summary,主项目契约，需按店独立授权
 API接口,133,客服回复异常明细,GET /v3/insights/performance/srr/report,每日,registered,seller_response_rate_report,主项目契约，需按店独立授权
-API接口,134,负面反馈绩效,GET /v3/insights/performance/negativeFeedback/summary,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,135,负面反馈明细,GET /v3/insights/performance/negativeFeedback/report,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,136,商品未收到绩效,GET /v3/insights/performance/itemNotReceived/summary,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,137,商品未收到明细,GET /v3/insights/performance/itemNotReceived/report,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,138,退货绩效,GET /v3/insights/performance/returns/summary,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,139,退货绩效明细,GET /v3/insights/performance/returns/report,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,140,退款绩效（旧版）,GET /v3/insights/performance/refunds/summary,不建议新增依赖,review,,旧版退款绩效，暂不新增依赖
-API接口,141,退款绩效明细（旧版）,GET /v3/insights/performance/refunds/report,不建议新增依赖,review,,旧版退款绩效，暂不新增依赖
+API接口,134,负面反馈绩效,GET /v3/insights/performance/negativeFeedback/summary,每日,registered,negative_feedback_summary,主项目已登记，需按店授权和实际验证
+API接口,135,负面反馈明细,GET /v3/insights/performance/negativeFeedback/report,每日,registered,negative_feedback_report,主项目已登记，需按店授权和实际验证
+API接口,136,商品未收到绩效,GET /v3/insights/performance/itemNotReceived/summary,每日,registered,item_not_received_summary,主项目已登记，需按店授权和实际验证
+API接口,137,商品未收到明细,GET /v3/insights/performance/itemNotReceived/report,每日,registered,item_not_received_report,主项目已登记，需按店授权和实际验证
+API接口,138,退货绩效,GET /v3/insights/performance/returns/summary,每日,registered,returns_metric_summary,主项目已登记，需按店授权和实际验证
+API接口,139,退货绩效明细,GET /v3/insights/performance/returns/report,每日,registered,returns_metric_report,主项目已登记，需按店授权和实际验证
+API接口,140,退款绩效（旧版）,GET /v3/insights/performance/refunds/summary,不建议新增依赖,registered,refunds_metric_summary,主项目已登记，需按店授权和实际验证
+API接口,141,退款绩效明细（旧版）,GET /v3/insights/performance/refunds/report,不建议新增依赖,registered,refunds_metric_report,主项目已登记，需按店授权和实际验证
 API接口,142,订单取消绩效,GET /v3/insights/performance/cancellations/summary,每日,registered,cancellations_summary,主项目契约，需按店独立授权
 API接口,143,取消绩效明细,GET /v3/insights/performance/cancellations/report,每日,registered,cancellations_report,主项目契约，需按店独立授权
 API接口,144,准时送达绩效,GET /v3/insights/performance/otd/summary,每日,registered,on_time_delivery_summary,主项目契约，需按店独立授权
 API接口,145,配送绩效明细,GET /v3/insights/performance/otd/report,每日,registered,on_time_delivery_report,主项目契约，需按店独立授权
-API接口,146,延迟发货绩效,GET /v3/insights/performance/lateShipment/summary,每日,review,,绩效接口的美国站参数、媒体和限额未核定
-API接口,147,延迟发货明细,GET /v3/insights/performance/lateShipment/report,每日,review,,绩效接口的美国站参数、媒体和限额未核定
+API接口,146,延迟发货绩效,GET /v3/insights/performance/lateShipment/summary,每日,registered,late_shipment_summary,主项目已登记，需按店授权和实际验证
+API接口,147,延迟发货明细,GET /v3/insights/performance/lateShipment/report,每日,registered,late_shipment_report,主项目已登记，需按店授权和实际验证
 API接口,148,有效物流追踪绩效,GET /v3/insights/performance/vtr/summary,每日,registered,valid_tracking_rate_summary,主项目契约，需按店独立授权
 API接口,149,物流追踪异常明细,GET /v3/insights/performance/vtr/report,每日,registered,valid_tracking_rate_report,主项目契约，需按店独立授权
 API接口,150,SSS准时发货绩效,GET /v3/insights/performance/sss/ots/summary,每日,registered,sss_on_time_shipment_summary,主项目契约，需按店独立授权
@@ -158,14 +158,14 @@ API接口,157,Case工单管理,未找到公开Marketplace API,暂不安排,exclu
 API接口,158,知识产权投诉,未找到完整公开API,暂不安排,excluded,,清单未提供可核实的公开 API
 API接口,159,历史结算日期（旧版）,GET /v3/report/reconreport/availableReconFiles,每日,review,recon_report_dates,现有契约固定 reportVersion=v1，未覆盖无版本旧请求
 API接口,160,历史结算日期（新版）,GET /v3/report/reconreport/availableReconFiles?reportVersion=v1,每日,path_only,recon_report_dates,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,161,结算账单（旧版）,GET /v3/report/reconreport/reconFile,新账期同步,review,,文件下载与当前 JSON 分页不同，需核准版本和媒体
-API接口,162,结算账单（新版）,GET /v3/report/reconreport/reconFile?reportVersion=v1,新账期同步,review,,文件下载与当前 JSON 分页不同，需核准版本和媒体
+API接口,161,结算账单（旧版）,GET /v3/report/reconreport/reconFile,新账期同步,registered,recon_legacy_file,主项目已登记，需按店授权和实际验证
+API接口,162,结算账单（新版）,GET /v3/report/reconreport/reconFile?reportVersion=v1,新账期同步,registered,recon_legacy_file,主项目已登记，需按店授权和实际验证
 API接口,163,JSON交易流水,GET /v3/report/reconreport/reconFileJson,新账期同步,path_only,recon_report_json,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,164,回款对账单,GET /v3/report/payment/statement,每日,path_only,payment_statement,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,165,当前账期财务,GET /v3/report/payment/performance,每日,path_only,payment_performance,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,166,税务主体匹配,GET /v3/settings/entitymatchprofile,每月,review,,付款服务商专用，不能推定普通店铺具备权限
-API接口,167,税务表单查询,GET /v1/settings/gettaxformprofile,每月,review,,需绑定租户、合作方身份和版本头
-API接口,168,税务表单下载,GET /v1/settings/downloadtaxformprofile,按需,review,,需绑定租户、合作方身份和版本头
+API接口,166,税务主体匹配,GET /v3/settings/entitymatchprofile,每月,registered,entity_match,主项目已登记，需按店授权和实际验证
+API接口,167,税务表单查询,GET /v1/settings/gettaxformprofile,每月,registered,tax_forms,主项目已登记，需按店授权和实际验证
+API接口,168,税务表单下载,GET /v1/settings/downloadtaxformprofile,按需,registered,tax_form_download,主项目已登记，需按店授权和实际验证
 API接口,169,广告商品推荐,GET /v3/advertising/sem/items/recommendation,每日,review,,限流表为 recommendation，参考路径为 recommendations
 API接口,170,广告商品资格,POST /v3/advertising/sem/items/eligibility,每日,path_only,sem_items_eligibility,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,171,广告活动创建,POST /v3/advertising/sem/campaigns,按需,path_only,sem_campaign_create,已有同方法路径，需核对具体参数、限流和店铺权限
@@ -173,7 +173,7 @@ API接口,172,广告活动修改,PUT /v3/advertising/sem/campaigns/{campaignId},
 API接口,173,广告活动停止,PUT /v3/advertising/sem/campaigns/{campaignId}/stop,按需,path_only,sem_campaign_stop,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,174,广告活动删除,DELETE /v3/advertising/sem/campaigns/{campaignId},按需,path_only,sem_campaign_delete,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,175,广告活动详情,GET /v3/advertising/sem/campaigns/{campaignId},每日,path_only,sem_campaign_get,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,176,广告活动推荐,POST /v3/advertising/sem/campaigns/recommendations/search,每周,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,176,广告活动推荐,POST /v3/advertising/sem/campaigns/recommendations/search,每周,registered,sem_campaign_recommendations,主项目已登记，需按店授权和实际验证
 API接口,177,广告活动表现,POST /v3/advertising/sem/campaigns/performance-summary,每日,path_only,sem_campaigns_performance_summary,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,178,广告商品表现,POST /v3/advertising/sem/campaigns/{campaignId}/item-level-summary,每日,path_only,sem_item_level_summary,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,179,广告账单,POST /v3/advertising/sem/billing-history,每日,path_only,sem_billing_history,已有同方法路径，需核对具体参数、限流和店铺权限
@@ -181,10 +181,10 @@ API接口,180,广告商品异常,POST /v3/advertising/sem/item-issues/search,每
 API接口,181,广告异常类型,GET /v3/advertising/sem/item-issues/issue-types,每周,path_only,sem_item_issue_types,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,182,可订阅事件查询,GET /v3/webhooks/eventTypes,每周,path_only,webhooks_event_types,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,183,订阅列表,GET /v3/webhooks/subscriptions,每日,path_only,webhooks_subscriptions_list,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,184,订阅创建,POST /v3/webhooks/subscriptions,按需,review,,订阅变更及测试的独立写权限和回调地址规则待核准
+API接口,184,订阅创建,POST /v3/webhooks/subscriptions,按需,registered,webhook_subscribe,主项目已登记，需按店授权和实际验证
 API接口,185,订阅修改,PATCH /v3/webhooks/subscriptions/{subscriptionId},按需,path_only,webhook_subscription_status_update,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,186,订阅删除,DELETE /v3/webhooks/subscriptions/{subscriptionId},按需,review,,订阅变更及测试的独立写权限和回调地址规则待核准
-API接口,187,订阅测试,POST /v3/webhooks/test,按需,review,,订阅变更及测试的独立写权限和回调地址规则待核准
+API接口,186,订阅删除,DELETE /v3/webhooks/subscriptions/{subscriptionId},按需,registered,webhook_delete,主项目已登记，需按店授权和实际验证
+API接口,187,订阅测试,POST /v3/webhooks/test,按需,registered,webhook_test,主项目已登记，需按店授权和实际验证
 API接口,188,店铺基础资料,GET /v3/settings/partnerprofile,每周,path_only,partner_profile_get,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,189,全部批量任务,GET /v3/feeds,每日,path_only,feed_status_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,190,批量任务详情,GET /v3/feeds/{feedId},未完成任务每5分钟,path_only,feed_item_status,已有同方法路径，需核对具体参数、限流和店铺权限
@@ -193,43 +193,43 @@ API接口,192,报表申请,POST /v3/reports/reportRequests,按各报表周期,pa
 API接口,193,报表请求列表,GET /v3/reports/reportRequests,每日,path_only,report_requests_list,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,194,报表状态查询,GET /v3/reports/reportRequests/{requestId},每5分钟或事件触发,path_only,report_request_status_get,已有同方法路径，需核对具体参数、限流和店铺权限
 API接口,195,报表下载链接,GET /v3/reports/downloadReport,报表完成后,path_only,report_download,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,196,定时报表创建,POST /v3/reports/schedules,按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,196,定时报表创建,POST /v3/reports/schedules,按需,registered,schedule_create,主项目已登记，需按店授权和实际验证
 API接口,197,定时报表列表,GET /v3/reports/schedules,每日,registered,report_schedules_list,仅 ITEM、INVENTORY、BUYBOX 的列表查询
 API接口,198,定时报表详情,GET /v3/reports/schedules/{scheduleId},按需,registered,report_schedule_get,主项目契约，需按店独立授权
-API接口,199,定时报表修改,PUT /v3/reports/schedules/{scheduleId},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
-API接口,200,定时报表删除,DELETE /v3/reports/schedules/{scheduleId},按需,review,,未登记独立非 GET 契约，需核准字段、权限和额度
+API接口,199,定时报表修改,PUT /v3/reports/schedules/{scheduleId},按需,registered,schedule_update,主项目已登记，需按店授权和实际验证
+API接口,200,定时报表删除,DELETE /v3/reports/schedules/{scheduleId},按需,registered,schedule_delete,主项目已登记，需按店授权和实际验证
 API接口,201,商品规范类目,GET /v3/utilities/taxonomy,每周,path_only,utilities_taxonomy,已有同方法路径，需核对具体参数、限流和店铺权限
-API接口,202,全部商品部门,GET /v3/utilities/taxonomy/departments,每周,review,,部门分类接口的美国站路径、参数、限额待核实
-API接口,203,部门商品类目,GET /v3/utilities/taxonomy/departments/{departmentId},每周,review,,部门分类接口的美国站路径、参数、限额待核实
+API接口,202,全部商品部门,GET /v3/utilities/taxonomy/departments,每周,registered,departments_list,主项目已登记，需按店授权和实际验证
+API接口,203,部门商品类目,GET /v3/utilities/taxonomy/departments/{departmentId},每周,registered,department_categories,主项目已登记，需按店授权和实际验证
 API接口,204,平台运行状态,GET /v3/utilities/apiStatus,每15分钟,registered,api_platform_status,主项目契约，需按店独立授权
 API接口,205,Token认证,POST /v3/token,按有效期刷新,excluded,,认证由独立凭证流程管理
 API接口,206,Token权限查询,GET /v3/token/detail,每日,excluded,,认证由独立凭证流程管理
-Reports报表,2,商品目录报表,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v6,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,2,商品目录报表,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v6,每日,registered,report_item_versions,主项目已登记，需按店授权和实际验证
 Reports报表,3,历史商品报表版本（v1）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v1,历史兼容按需,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
-Reports报表,4,历史商品报表版本（v2）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v2,历史兼容按需,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,5,历史商品报表版本（v3）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v3,历史兼容按需,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,6,历史商品报表版本（v4）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v4,历史兼容按需,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,7,历史商品报表版本（v5）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v5,历史兼容按需,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,4,历史商品报表版本（v2）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v2,历史兼容按需,registered,report_item_versions,主项目已登记，需按店授权和实际验证
+Reports报表,5,历史商品报表版本（v3）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v3,历史兼容按需,registered,report_item_versions,主项目已登记，需按店授权和实际验证
+Reports报表,6,历史商品报表版本（v4）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v4,历史兼容按需,registered,report_item_versions,主项目已登记，需按店授权和实际验证
+Reports报表,7,历史商品报表版本（v5）,POST /v3/reports/reportRequests?reportType=ITEM&reportVersion=v5,历史兼容按需,registered,report_item_versions,主项目已登记，需按店授权和实际验证
 Reports报表,8,商品Listing质量报表,POST /v3/reports/reportRequests?reportType=LISTING_QUALITY&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,9,商品内容质量报表,POST /v3/reports/reportRequests?reportType=CONTENT_QUALITY&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,10,汽车配件适配覆盖报表,POST /v3/reports/reportRequests；reportType及reportVersion待核实,每周，仅适用类目,review,,指南示例为 FITMENT_ACES_COVERAGE v1，正文名称不一致，待确认参数位置
-Reports报表,11,选品推荐报表,POST /v3/reports/reportRequests?reportType=ASSORTMENT_RECOMMENDATIONS&reportVersion=v1,每周,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,11,选品推荐报表,POST /v3/reports/reportRequests?reportType=ASSORTMENT_RECOMMENDATIONS&reportVersion=v1,每周,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
 Reports报表,12,商品搜索表现报表,POST /v3/reports/reportRequests?reportType=SEARCH_INSIGHTS_PERF_REPORT&reportVersion=v1,每周三,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,13,搜索词洞察报表,POST /v3/reports/reportRequests?reportType=SEARCH_INSIGHTS_SQR_REPORT&reportVersion=v1,每周三、每月3日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
-Reports报表,14,商品表现报表,POST /v3/reports/reportRequests?reportType=ITEM_PERFORMANCE&reportVersion=v3,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,14,商品表现报表,POST /v3/reports/reportRequests?reportType=ITEM_PERFORMANCE&reportVersion=v3,每日,registered,report_item_performance_versions,主项目已登记，需按店授权和实际验证
 Reports报表,15,历史商品表现报表（v1）,POST /v3/reports/reportRequests?reportType=ITEM_PERFORMANCE&reportVersion=v1,历史兼容按需,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
-Reports报表,16,历史商品表现报表（v2）,POST /v3/reports/reportRequests?reportType=ITEM_PERFORMANCE&reportVersion=v2,历史兼容按需,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,16,历史商品表现报表（v2）,POST /v3/reports/reportRequests?reportType=ITEM_PERFORMANCE&reportVersion=v2,历史兼容按需,registered,report_item_performance_versions,主项目已登记，需按店授权和实际验证
 Reports报表,17,Buy Box购物车报表,POST /v3/reports/reportRequests?reportType=BUYBOX&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
-Reports报表,18,价格问题报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_ISSUES&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,19,滞销库存价格报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_STALE_INVENTORY&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,20,购物车提升机会报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_IMPROVE_BUYBOX_WINS&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,21,价格竞争力提升报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_IMPROVE_PCS&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,22,自动调价机会报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_REPRICER_OPPORTUNITIES&reportVersion=v1,每周,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,23,自动调价价格调整报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_UPDATE_REPRICER_PRICE&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,24,佣金优惠机会报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_REDUCED_REFERRAL_FEE_OPPORTUNITIES&reportVersion=v1,每周,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,25,平台资助退出报表,POST /v3/reports/reportRequests?reportType=WALMART_FUNDED_OPTED_OUT_REPORT&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,26,佣金优惠资格及参与报表,POST /v3/reports/reportRequests?reportType=RRF_ELIGIBLE_ENROLLED_REPORT&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,27,综合价格激励报表,POST /v3/reports/reportRequests?reportType=INCENTIVES_ELIGIBLE_ENROLLED_REPORT&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,18,价格问题报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_ISSUES&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,19,滞销库存价格报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_STALE_INVENTORY&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,20,购物车提升机会报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_IMPROVE_BUYBOX_WINS&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,21,价格竞争力提升报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_IMPROVE_PCS&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,22,自动调价机会报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_REPRICER_OPPORTUNITIES&reportVersion=v1,每周,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,23,自动调价价格调整报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_UPDATE_REPRICER_PRICE&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,24,佣金优惠机会报表,POST /v3/reports/reportRequests?reportType=PRICING_INSIGHTS_REDUCED_REFERRAL_FEE_OPPORTUNITIES&reportVersion=v1,每周,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,25,平台资助退出报表,POST /v3/reports/reportRequests?reportType=WALMART_FUNDED_OPTED_OUT_REPORT&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,26,佣金优惠资格及参与报表,POST /v3/reports/reportRequests?reportType=RRF_ELIGIBLE_ENROLLED_REPORT&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,27,综合价格激励报表,POST /v3/reports/reportRequests?reportType=INCENTIVES_ELIGIBLE_ENROLLED_REPORT&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
 Reports报表,28,促销报表,POST /v3/reports/reportRequests?reportType=PROMO&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限。指南与参考枚举不一致
 Reports报表,29,折扣报表,POST /v3/reports/reportRequests?reportType=DISCOUNT&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,30,CPA价格调整报表（已弃用）,POST /v3/reports/reportRequests?reportType=CPA&reportVersion=v1,不建议新增依赖,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
@@ -243,41 +243,41 @@ Reports报表,37,WFS及MCS结算费用报表,POST /v3/reports/reportRequests?rep
 Reports报表,38,WFS订单报表,POST /v3/reports/reportRequests?reportType=WFS_ORDERS&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,39,WFS退货报表,POST /v3/reports/reportRequests?reportType=WFS_CUSTOMER_RETURNS&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,40,商品备货时间报表,POST /v3/reports/reportRequests?reportType=LAGTIME&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
-Reports报表,41,配送配置报表,POST /v3/reports/reportRequests?reportType=SHIPPING_CONFIGURATION&reportVersion=v1,每周,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,42,配送计划报表,POST /v3/reports/reportRequests?reportType=SHIPPING_PROGRAM&reportVersion=v1,每周,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,43,商品退货规则报表,POST /v3/reports/reportRequests?reportType=RETURN_OVERRIDES&reportVersion=v1,每周,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定。指南与参考枚举不一致
-Reports报表,44,订单取消报表,POST /v3/reports/reportRequests?reportType=CANCELLATION&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
-Reports报表,45,配送缺陷报表,POST /v3/reports/reportRequests?reportType=DELIVERY_DEFECT&reportVersion=v1,每日,parameters_only,,类型版本可校验，未扩大现有 v1 审批，创建额度待核定
+Reports报表,41,配送配置报表,POST /v3/reports/reportRequests?reportType=SHIPPING_CONFIGURATION&reportVersion=v1,每周,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,42,配送计划报表,POST /v3/reports/reportRequests?reportType=SHIPPING_PROGRAM&reportVersion=v1,每周,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,43,商品退货规则报表,POST /v3/reports/reportRequests?reportType=RETURN_OVERRIDES&reportVersion=v1,每周,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,44,订单取消报表,POST /v3/reports/reportRequests?reportType=CANCELLATION&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
+Reports报表,45,配送缺陷报表,POST /v3/reports/reportRequests?reportType=DELIVERY_DEFECT&reportVersion=v1,每日,registered,report_additional_v1,主项目已登记，需按店授权和实际验证
 Reports报表,46,SEM广告表现报表,POST /v3/reports/reportRequests?reportType=SEM_PERFORMANCE&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
 Reports报表,47,SEM搜索词报表,POST /v3/reports/reportRequests?reportType=SEM_SEARCH_TERMS&reportVersion=v1,每日,packaged_v1,report_request_create,现有创建契约包含该组合，需核对过滤要求和店铺权限
-Feeds批量操作,2,新建商品,POST /v3/feeds?feedType=MP_ITEM,按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,3,匹配商品上架,POST /v3/feeds?feedType=MP_ITEM_MATCH,按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,4,商品资料维护,POST /v3/feeds?feedType=MP_MAINTENANCE,按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,5,批量商品退休,POST /v3/feeds?feedType=DELETE_ITEM,按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,6,商品刊登旧版,POST /v3/feeds?feedType=ITEM,旧版兼容按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,7,商品合并拆分,POST /v3/feeds?feedType=SPLIT_AND_MERGE,按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,8,虚拟组合商品,POST /v3/feeds?feedType=MP_VIRTUAL_PACK_BUNDLE,按需,quota_only,,商品批量写入或删除需独立权限及规格确认
-Feeds批量操作,9,商品视频管理,POST /v3/feeds?feedType=OMNI_RICH_MEDIA,按需,quota_only,,已修正为 10 次每小时和 25 MB，媒体关联写权限待核准
-Feeds批量操作,10,Omni商品维护,POST /v3/feeds?feedType=OMNI_MAINTENANCE,按需,quota_only,,需确认 DSV 或全渠道项目资格及上传格式
+Feeds批量操作,2,新建商品,POST /v3/feeds?feedType=MP_ITEM,按需,registered,feed_submit_mp_item,主项目已登记，需按店授权和实际验证
+Feeds批量操作,3,匹配商品上架,POST /v3/feeds?feedType=MP_ITEM_MATCH,按需,registered,feed_submit_mp_item_match,主项目已登记，需按店授权和实际验证
+Feeds批量操作,4,商品资料维护,POST /v3/feeds?feedType=MP_MAINTENANCE,按需,registered,feed_submit_mp_maintenance,主项目已登记，需按店授权和实际验证
+Feeds批量操作,5,批量商品退休,POST /v3/feeds?feedType=DELETE_ITEM,按需,registered,feed_submit_delete_item,主项目已登记，需按店授权和实际验证
+Feeds批量操作,6,商品刊登旧版,POST /v3/feeds?feedType=ITEM,旧版兼容按需,registered,feed_submit_item,主项目已登记，需按店授权和实际验证
+Feeds批量操作,7,商品合并拆分,POST /v3/feeds?feedType=SPLIT_AND_MERGE,按需,registered,feed_submit_split_and_merge,主项目已登记，需按店授权和实际验证
+Feeds批量操作,8,虚拟组合商品,POST /v3/feeds?feedType=MP_VIRTUAL_PACK_BUNDLE,按需,registered,feed_submit_mp_virtual_pack_bundle,主项目已登记，需按店授权和实际验证
+Feeds批量操作,9,商品视频管理,POST /v3/feeds?feedType=OMNI_RICH_MEDIA,按需,registered,feed_submit_omni_rich_media,主项目已登记，需按店授权和实际验证
+Feeds批量操作,10,Omni商品维护,POST /v3/feeds?feedType=OMNI_MAINTENANCE,按需,registered,feed_submit_omni_maintenance,主项目已登记，需按店授权和实际验证
 Feeds批量操作,11,DSV商品刊登,POST /v3/feeds?feedType=OMNI_DSV_ITEM,按需,quota_only,,需确认 DSV 或全渠道项目资格及上传格式
-Feeds批量操作,12,批量商品改价,POST /v3/feeds?feedType=MP_ITEM_PRICE_UPDATE,按需,quota_only,,与新版价格 Feed 关系及请求格式需确认
+Feeds批量操作,12,批量商品改价,POST /v3/feeds?feedType=MP_ITEM_PRICE_UPDATE,按需,registered,feed_submit_mp_item_price_update,主项目已登记，需按店授权和实际验证
 Feeds批量操作,13,批量价格及促销,POST /v3/feeds?feedType=PRICE_AND_PROMOTION,按需,registered,feed_submit_price_and_promotion,仅指定上传格式，逐次审批及提交后回查
 Feeds批量操作,14,旧版批量改价,POST /v3/feeds?feedType=PRICE,旧版兼容按需,registered,feed_submit_price,仅指定上传格式，逐次审批及提交后回查
 Feeds批量操作,15,旧版批量促销,POST /v3/feeds?feedType=PROMO,旧版兼容按需,registered,feed_submit_promo,仅指定上传格式，逐次审批及提交后回查
-Feeds批量操作,16,平台资助参与,POST /v3/feeds?feedType=WALMART_FUNDED_INCENTIVES_ENROLLMENT,按需,quota_only,,激励项目资格、变更权限和格式待核定
-Feeds批量操作,17,佣金优惠参与,POST /v3/feeds?feedType=INCENTIVE_ENROLLMENT,按需,quota_only,,激励项目资格、变更权限和格式待核定
-Feeds批量操作,18,CPT资格设置,POST /v3/feeds?feedType=CPT_SELLER_ELIGIBILITY,按需,quota_only,,激励项目资格、变更权限和格式待核定
-Feeds批量操作,19,平台计划操作,POST /v3/feeds?feedType=PROGRAM_ACTIONS,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
+Feeds批量操作,16,平台资助参与,POST /v3/feeds?feedType=WALMART_FUNDED_INCENTIVES_ENROLLMENT,按需,registered,feed_submit_walmart_funded_incentives_enrollment,主项目已登记，需按店授权和实际验证
+Feeds批量操作,17,佣金优惠参与,POST /v3/feeds?feedType=INCENTIVE_ENROLLMENT,按需,registered,feed_submit_incentive_enrollment,主项目已登记，需按店授权和实际验证
+Feeds批量操作,18,CPT资格设置,POST /v3/feeds?feedType=CPT_SELLER_ELIGIBILITY,按需,registered,feed_submit_cpt_seller_eligibility,主项目已登记，需按店授权和实际验证
+Feeds批量操作,19,平台计划操作,POST /v3/feeds?feedType=PROGRAM_ACTIONS,按需,registered,feed_submit_program_actions,主项目已登记，需按店授权和实际验证
 Feeds批量操作,20,批量库存更新,POST /v3/feeds?feedType=MP_INVENTORY,按需,registered,feed_submit_mp_inventory,仅指定上传格式，逐次审批及提交后回查
 Feeds批量操作,21,旧版库存更新,POST /v3/feeds?feedType=INVENTORY,旧版兼容按需,registered,feed_submit_inventory,仅指定上传格式，逐次审批及提交后回查
 Feeds批量操作,22,DSV库存更新,POST /v3/feeds?feedType=DSV_INVENTORY,按需,quota_only,,需确认 DSV 或全渠道项目资格及上传格式
-Feeds批量操作,23,WFS商品刊登,POST /v3/feeds?feedType=MP_WFS_ITEM,按需,quota_only,,WFS 商品写权限和规格未核准，货件权限不可复用
-Feeds批量操作,24,WFS商品维护,POST /v3/feeds?feedType=MP_WFS_MAINTENANCE,按需,quota_only,,WFS 商品写权限和规格未核准，货件权限不可复用
-Feeds批量操作,25,Omni WFS刊登,POST /v3/feeds?feedType=OMNI_WFS,按需,quota_only,,WFS 商品写权限和规格未核准，货件权限不可复用
-Feeds批量操作,26,SKU配送模板关联,POST /v3/feeds?feedType=SKU_TEMPLATE_MAP,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
-Feeds批量操作,27,商品配送规则覆盖,POST /v3/feeds?feedType=SHIPPING_OVERRIDES,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
-Feeds批量操作,28,商品备货时间修改,POST /v3/feeds?feedType=LAGTIME,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
-Feeds批量操作,29,商品退货规则覆盖,POST /v3/feeds?feedType=RETURNS_OVERRIDES,按需,quota_only,,配送或退货配置未核准批量写权限及文件规格
+Feeds批量操作,23,WFS商品刊登,POST /v3/feeds?feedType=MP_WFS_ITEM,按需,registered,feed_submit_mp_wfs_item,主项目已登记，需按店授权和实际验证
+Feeds批量操作,24,WFS商品维护,POST /v3/feeds?feedType=MP_WFS_MAINTENANCE,按需,registered,feed_submit_mp_wfs_maintenance,主项目已登记，需按店授权和实际验证
+Feeds批量操作,25,Omni WFS刊登,POST /v3/feeds?feedType=OMNI_WFS,按需,registered,feed_submit_omni_wfs,主项目已登记，需按店授权和实际验证
+Feeds批量操作,26,SKU配送模板关联,POST /v3/feeds?feedType=SKU_TEMPLATE_MAP,按需,registered,feed_submit_sku_template_map,主项目已登记，需按店授权和实际验证
+Feeds批量操作,27,商品配送规则覆盖,POST /v3/feeds?feedType=SHIPPING_OVERRIDES,按需,registered,feed_submit_shipping_overrides,主项目已登记，需按店授权和实际验证
+Feeds批量操作,28,商品备货时间修改,POST /v3/feeds?feedType=LAGTIME,按需,registered,feed_submit_lagtime,主项目已登记，需按店授权和实际验证
+Feeds批量操作,29,商品退货规则覆盖,POST /v3/feeds?feedType=RETURNS_OVERRIDES,按需,registered,feed_submit_returns_overrides,主项目已登记，需按店授权和实际验证
 Webhook事件,2,商品上架事件,OFFER_PUBLISHED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
 Webhook事件,3,商品下架事件,OFFER_UNPUBLISHED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限
 Webhook事件,4,购物车变化,BUY_BOX_CHANGED,实时,inbound_deferred,,事件接收另案处理，未注册为出站请求，不授予订阅或回调权限

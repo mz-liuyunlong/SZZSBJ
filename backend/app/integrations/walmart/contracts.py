@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -578,6 +578,28 @@ class ContractRegistry:
             and (not isinstance(body, dict) or body.get("sku") != values.get("sku"))
         ):
             raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
+        if key == "report_item_performance_versions":
+            if not isinstance(body, dict):
+                raise ContractError("WALMART_BODY_INVALID")
+            if values.get("reportVersion") == "v3":
+                if "dateGranularity" not in body:
+                    raise ContractError("WALMART_REPORT_GRANULARITY_INVALID")
+                times: list[datetime] = []
+                for field_name in ("dataStartTime", "dataEndTime"):
+                    stamp = body.get(field_name)
+                    if not isinstance(stamp, str) or not re.fullmatch(
+                        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z",
+                        stamp,
+                    ):
+                        raise ContractError("WALMART_REPORT_DATE_INVALID")
+                    try:
+                        times.append(datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+                    except ValueError:
+                        raise ContractError("WALMART_REPORT_DATE_INVALID") from None
+                if not timedelta(0) <= times[1] - times[0] <= timedelta(days=730):
+                    raise ContractError("WALMART_REPORT_WINDOW_INVALID")
+            elif "dateGranularity" in body:
+                raise ContractError("WALMART_REPORT_GRANULARITY_INVALID")
         path = operation.path
         query: dict[str, Any] = {}
         headers: dict[str, str] = {}
