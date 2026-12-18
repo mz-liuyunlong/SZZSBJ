@@ -187,3 +187,50 @@ def run(
                 report.totals[name] += value
         log(f"{result.status} {label} items={result.items_written}/{result.items_unchanged}")
     return report
+
+
+@dataclass(slots=True)
+class CompanyReport:
+    months: int = 0
+    provisional: int = 0
+    by_status: dict[str, int] = field(default_factory=dict)
+    failed: list[str] = field(default_factory=list)
+
+
+def run_company(
+    session: Session,
+    months: list[date],
+    *,
+    commit: bool,
+    log: Callable[[str], None] = print,
+) -> CompanyReport:
+    """逐店重算之后，每个账单月跑一次层二（SP-3a，导师回复 57 第 7 条）。
+
+    演练时层一已逐个回滚，层二算的是库里已有的商品行，算完也回滚。只打状态和原因，不打金额。"""
+    from app.modules.settlement_profit.store_month.company_cost_calc import recalc_company_month
+
+    report = CompanyReport()
+    for month in sorted(set(months)):
+        label = month.isoformat()
+        try:
+            result = recalc_company_month(session, bill_month=month)
+            session.flush()
+            if commit:
+                session.commit()
+            else:
+                session.rollback()
+        except Exception as exc:  # noqa: BLE001 - 逐月跑，记下失败继续
+            session.rollback()
+            report.failed.append(f"{label}:{type(exc).__name__}")
+            log(f"company_failed {label} {type(exc).__name__}")
+            continue
+        report.months += 1
+        report.by_status[result.status] = report.by_status.get(result.status, 0) + 1
+        if result.provisional_reasons or result.gaps:
+            report.provisional += 1
+        reasons = ",".join([*result.provisional_reasons, *result.gaps]) or "-"
+        log(
+            f"company {result.status} {label} rows={result.rows_written}/{result.rows_unchanged}"
+            f" skipped_stores={len(result.stores_skipped)} reasons={reasons}"
+        )
+    return report

@@ -29,6 +29,7 @@ TASK_IMPORTS = (
     "app.modules.walmart_bills.tasks",
     "app.modules.wfs_fees.tasks",
     "app.modules.settlement_profit.tasks",
+    "app.modules.settlement_profit.store_month.tasks",  # SP-3a 店铺 × 月队列消费者
     "app.modules.operation_logs.tasks",
     "app.modules.business_connectors.tasks",
     "app.modules.listing_rule_config.tasks",
@@ -173,6 +174,11 @@ def create_celery_app(
             "settlement-order-review-recalc-sweep": {
                 "task": "settlement_profit.order_review_recalc_sweep",
                 "schedule": 600.0,
+            },
+            # 结算利润店铺 × 月队列（SP-3a）：先层一店铺行、再层二「全店」行；暂停开关打开时不领
+            "settlement-store-month-recalc-tick": {
+                "task": "settlement_profit.store_month_recalc_tick",
+                "schedule": 300.0,
             },
         },
     )

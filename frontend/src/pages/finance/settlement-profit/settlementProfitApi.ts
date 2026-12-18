@@ -28,6 +28,14 @@ export interface ApiReconcileRow {
 /** 重算弹窗的店铺选项：店铺维表全部有效店铺，和这个月算没算过无关（#442 终审 P1-01） */
 export interface ApiStoreOption { store_id: string; store_name: string | null; has_periods: boolean }
 export interface ApiRecalcResult { status: string; items_written: number; elapsed_ms: number; warnings: string[]; replayed: boolean }
+/** SP-3a 公司级费用（层二）：本账单月一行 */
+export interface ApiCompanyCostGroup { owner_id: string | null; excluded: boolean; fixed_cny: string; sales_usd: string; allocated_cny: string }
+export interface ApiCompanyCost {
+  bill_month: string; calculated: boolean; status: "provisional" | "final" | null; total_cny: string | null; g_cny: string | null; f_cny: string | null;
+  fixed_cny: string | null; owner_count: number; remainder_cny: string | null; groups: ApiCompanyCostGroup[]; provisional_reasons: string[]; gaps: string[];
+  journal_not_final: number; journal_cny_missing: number; calculated_at: string | null;
+}
+export interface ApiCompanyCostRecalc { status: string; rows_written: number; rows_unchanged: number; stores_skipped: string[]; elapsed_ms: number; replayed: boolean }
 export interface SummaryFilter { bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
 
 const qs = (params: object) => {
@@ -45,6 +53,9 @@ export function useReconcile(filter: { bill_month: string; store_id?: string }, 
 export function useStores(billMonth: string, enabled = true) {
   return useQuery({ queryKey: [...SP_ROOT_KEY, "stores", billMonth], queryFn: async () => (await backendRequest<{ items: ApiStoreOption[] }>(`${BASE}/stores${qs({ bill_month: billMonth })}`)).data.items, enabled, retry: false });
 }
+export function useCompanyCost(billMonth: string, enabled = true) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "company-cost", billMonth], queryFn: async () => (await backendRequest<ApiCompanyCost>(`${BASE}/company-cost${qs({ bill_month: billMonth })}`)).data, enabled, retry: false });
+}
 export function useSpRefresh() {
   const client = useQueryClient();
   return () => client.invalidateQueries({ queryKey: SP_ROOT_KEY });
@@ -54,6 +65,21 @@ export const recalcStoreMonth = async (storeId: string, billMonth: string) =>
   (await backendRequest<ApiRecalcResult>(`${BASE}/recalc`, {
     method: "POST", body: JSON.stringify({ store_id: storeId, bill_month: billMonth }), headers: { "Idempotency-Key": crypto.randomUUID() },
   })).data;
+/** 手动重算一个账单月的公司级费用（层二）；每次点都生成新请求编号 */
+export const recalcCompanyCost = async (billMonth: string) =>
+  (await backendRequest<ApiCompanyCostRecalc>(`${BASE}/company-cost/recalc`, {
+    method: "POST", body: JSON.stringify({ bill_month: billMonth }), headers: { "Idempotency-Key": crypto.randomUUID() },
+  })).data;
+/** 公司级费用「暂算」原因、没算原因的中文 */
+export const COMPANY_REASON_TEXT: Record<string, string> = {
+  journal_not_final: "日记账还有流水没二审",
+  journal_cny_missing: "日记账有流水还没折人民币（缺汇率 / 等月结单）",
+  calendar_month_open: "用到的自然月还没过完",
+  company_cost_settings_missing: "还没在设置里填公司级费用分摊参数",
+  company_cost_settings_invalid: "公司级费用分摊参数格式不对，请检查设置",
+  company_cost_no_sales: "这个月没有有负责人的商品销售，分不下去",
+};
+export const COMPANY_GAPS = ["company_cost_settings_missing", "company_cost_settings_invalid", "company_cost_no_sales"];
 export const storeOptionLabel = (o: ApiStoreOption) =>
   `${o.store_name ?? `${o.store_id}（店铺维表无此店）`}${o.has_periods ? "" : "（这个月没有账单期）"}`;
 
@@ -75,6 +101,7 @@ const CODE_TEXT: Record<string, string> = {
   STORE_MONTH_RECALC_BUSY: "这家店这个月正在重算或被修改，稍后再试",
   STORE_MONTH_RECALC_TIMEOUT: "重算超过 60 秒已取消，请稍后再试或找管理员",
   STORE_MONTH_BAD_MONTH: "账单月要用当月 1 号",
+  COMPANY_COST_RECALC_BUSY: "这个月的公司级费用正在重算，稍后再试",
   IDEMPOTENCY_KEY_CONFLICT: "这个请求编号已用于另一次重算，请关掉弹窗重新点「重算」",
   IDEMPOTENCY_KEY_REUSED: "这个请求编号已用过，请刷新后再操作",
   STALE_VERSION: "数据已被他人修改，请刷新",
