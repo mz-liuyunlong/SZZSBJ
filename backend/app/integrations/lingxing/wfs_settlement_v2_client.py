@@ -52,17 +52,21 @@ _CONTRACT = LingxingEndpointContract(
 def v2_page_total(payload: JsonValue) -> int | None:
     """Return the page's total count, or None when the page is not trustworthy.
 
-    For an empty result Lingxing sends ``data.totalCount`` as null and puts 0 in the
-    top-level ``total``. Only that exact shape counts as zero: the list must be empty,
-    the top-level ``total`` must be the integer 0 and ``data.total`` must be absent,
-    null or 0. Every other null or non-integer count stays invalid.
+    Empty-result shape observed in production on 2026-12-15 (not defined in the
+    Lingxing documentation): ``data.totalCount`` is present and explicitly null,
+    ``data.dataList`` is empty and the top-level ``total`` is the integer 0. Only
+    that exact shape counts as zero, and ``data.total`` must be absent, null or 0.
+    A missing ``totalCount`` key, or any other null or non-integer count, stays
+    invalid so an incomplete page can never be recorded as a verified store.
     """
     if not isinstance(payload, dict) or str(payload.get("code")) != "0":
         return None
     data = payload.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("dataList"), list):
         return None
-    count = data.get("totalCount")
+    if "totalCount" not in data:
+        return None
+    count = data["totalCount"]
     if type(count) is int:
         return count if count >= 0 else None
     inner = data.get("total")

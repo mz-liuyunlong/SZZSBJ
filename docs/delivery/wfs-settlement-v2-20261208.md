@@ -31,4 +31,4 @@
 
 生产 2026-12-15 只读核查：某店查询窗口内没有结算时，领星返回 code=0、`data.dataList=[]`，但 `data.totalCount` 为 null，顶层 `total` 为 0。原判定要求 `totalCount` 必须是整数，把这种「成功、0 条」当成供应商失败，整店重试后仍失败。
 
-现统一由 `v2_page_total` 判定（拉取成功判定、分页校验、断点续拉锚点三处共用）：`totalCount` 为非负整数时照用；仅当 `totalCount` 为 null、`dataList` 为空、顶层 `total` 为整数 0、且 `data.total` 缺失 / null / 0 时按 0 条处理；其余 null、字符串、负数、布尔或与列表不符的情况仍判失败。不改分页、重试、费用计算规则，不需要迁移。
+现统一由 `v2_page_total` 判定（拉取成功判定、分页校验、断点续拉锚点三处共用）：`totalCount` 为非负整数时照用；仅当 `totalCount` 字段存在且明确为 null、`dataList` 为空、顶层 `total` 为整数 0、且 `data.total` 缺失 / null / 0 时按 0 条处理；`totalCount` 字段缺失，以及其余 null、字符串、负数、布尔或与列表不符的情况仍判失败（字段缺失若按 0 处理，采集记录会被标为 verified，重试时跳过该店，造成漏采）。不改分页、重试、费用计算规则，不需要迁移。
