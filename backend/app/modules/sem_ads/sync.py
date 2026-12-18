@@ -1,7 +1,7 @@
 """沃尔玛 SEM 同步的取数和写库（PR-SEM-1，Rocky 2026-12-01）。任务编排在任务中心的处理器里
 （integration_sync/handlers/walmart_sem_sync.py），这里不管运行记录。
 
-走 V4 通用通道（call_walmart，和回款对账拉打款额同一条），生产不用改网关配置。
+严格模式走 V3 公共网关，不回落 V4；仅在尚未切换的环境保留原线路。
 只允许 parsing 里这四个路径（path_allowed），全部只读（报表请求只是生成报表）。
 
 - 扣费记录：每页 200 条翻到最后一页，接口每次返回全部历史（2026-12-01 实测最早到 2025-11）。
@@ -9,19 +9,34 @@
   missing_since（不删）。
 - 效果报表：提交时带日期范围（rowFilters），范围记在请求行上；下载后按「店铺 + 日期 + 广告活动 +
   商品 ID」upsert，这个范围内本次没再出现的旧行记 missing_since，范围外的不动；空报表什么都不改。
+- 临时故障重试（2026-12-14）：只读的三类调用（扣费记录翻页、查报表状态、下载报表）碰上
+  网关没答复（WALMART_GATEWAY_UNAVAILABLE）或沃尔玛 5xx（TRANSIENT_HTTP），隔一会儿原样再发，
+  最多再发 2 次（等 RETRY_WAITS 秒）；提交报表请求不重试（是新建，没答复时可能已经建了）。
+  429 不重试（同店同小时限流，马上再发没用）。12-12～12-13 定时运行 5 次失败都是这两类一次性故障。
 """
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from typing import Any, Final
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.integrations.walmart.contracts import sha256_hex
+from app.integrations.walmart.gateway import (
+    Actor,
+    GatewayError,
+    WalmartGateway,
+    public_execution_mode,
+)
+from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.sem_ads.models import (
     WalmartSemBillingRecord,
     WalmartSemPerformanceDaily,
@@ -44,11 +59,15 @@ from app.modules.sem_ads.parsing import (
     request_id_of,
     request_status_of,
 )
+from app.modules.walmart_scf.persistence import DbWriteLedger
 
 SOURCE_REF: Final = "primary"
 READY: Final = "READY"
 FAILED_STATUSES: Final = frozenset({"ERROR", "FAILED"})
 REQUEST_ID_PATTERN: Final = re.compile(r"[A-Za-z0-9-]{1,128}")
+GATEWAY_UNAVAILABLE: Final = "WALMART_GATEWAY_UNAVAILABLE"
+TRANSIENT_HTTP: Final = frozenset({500, 502, 503, 504, 520, 522, 524})
+RETRY_WAITS: Final = (15.0, 45.0)
 
 # 和 call_walmart 同形：store_code, method, path, query=, body=, response_kind=
 # → 带 status_code / data / zip_bytes / provider_error 的结果
@@ -57,6 +76,19 @@ WalmartCall = Callable[..., Any]
 
 class SemSyncError(RuntimeError):
     """args[0] 是稳定错误码。"""
+
+
+def _no_beat() -> None:
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class Retry:
+    """只读调用碰上临时故障时的重试：每次等之前先续租（beat 抛错就原样抛出，不再重发）。"""
+
+    sleep: Callable[[float], None]
+    beat: Callable[[], None] = _no_beat
+    waits: tuple[float, ...] = RETRY_WAITS
 
 
 def utc_now() -> datetime:
@@ -88,19 +120,39 @@ def call(
     query: Mapping[str, Any] | None = None,
     body: Any = None,
     response_kind: str = "json",
+    retry: Retry | None = None,
 ) -> Any:
     """非 2xx 抛 SemSyncError：429 → WALMART_SEM_RATE_LIMITED（实测同店同小时第二次提交报表就是
-    429，沃尔玛码 REQUEST_THRESHOLD_VIOLATED），其他 → WALMART_SEM_HTTP_<码>。"""
+    429，沃尔玛码 REQUEST_THRESHOLD_VIOLATED），其他 → WALMART_SEM_HTTP_<码>。
+
+    给了 retry 且不是提交报表请求：网关没答复或 5xx（TRANSIENT_HTTP）时按 retry.waits 等完再发，
+    次数用完仍失败就照常抛出最后一次的错误。"""
     if not path_allowed(path):
         raise SemSyncError("WALMART_SEM_PATH_NOT_ALLOWED")
-    result = walmart(
-        store_code,
-        method,
-        path,
-        query=dict(query) if query is not None else None,
-        body=body,
-        response_kind=response_kind,
-    )
+    plan = retry if retry is not None and path != REPORT_REQUEST_PATH else None
+    waits = plan.waits if plan is not None else ()
+    result: Any = None
+    for attempt in range(len(waits) + 1):
+        last = attempt == len(waits)
+        try:
+            result = walmart(
+                store_code,
+                method,
+                path,
+                query=dict(query) if query is not None else None,
+                body=body,
+                response_kind=response_kind,
+            )
+        except Exception as error:
+            if last or error_code(error) != GATEWAY_UNAVAILABLE:
+                raise
+        else:
+            if last or getattr(result, "status_code", None) not in TRANSIENT_HTTP:
+                break
+        if plan is None:  # 不会到这里：没有 plan 时 waits 为空，第一次就是 last
+            break
+        plan.beat()
+        plan.sleep(waits[attempt])
     code = getattr(result, "status_code", None)
     if code == 429:
         raise SemSyncError("WALMART_SEM_RATE_LIMITED")
@@ -131,7 +183,9 @@ class BillingFetch:
         return bool(self.rows) and len(self.rows) == self.total_count
 
 
-def fetch_billing(walmart: WalmartCall, store_code: str) -> BillingFetch:
+def fetch_billing(
+    walmart: WalmartCall, store_code: str, *, retry: Retry | None = None
+) -> BillingFetch:
     """翻完所有页。
 
     请求体 {"page": {"offset": 页码, "limit": 200}}（offset 实测是页码）。返回的页码和请求的
@@ -140,7 +194,9 @@ def fetch_billing(walmart: WalmartCall, store_code: str) -> BillingFetch:
     rows: list[BillingRow] = []
     total_count = 0
     for page_no in range(MAX_BILLING_PAGES):
-        result = call(walmart, store_code, "POST", BILLING_PATH, body=billing_body(page_no))
+        result = call(
+            walmart, store_code, "POST", BILLING_PATH, body=billing_body(page_no), retry=retry
+        )
         page = parse_billing_page(result.data)
         if page.page_no != page_no:
             raise SemSyncError("WALMART_SEM_BILLING_PAGING_MISMATCH")
@@ -266,8 +322,11 @@ def submit_report(
     now: datetime,
     source_ref: str = SOURCE_REF,
 ) -> WalmartSemReportRequest:
+    dispatch = walmart
+    if isinstance(walmart, ProtectedSemCall):
+        dispatch = partial(walmart, submission_key=_report_key(store_code, start, end, now))
     result = call(
-        walmart,
+        dispatch,
         store_code,
         "POST",
         REPORT_REQUEST_PATH,
@@ -294,12 +353,18 @@ def submit_report(
 
 
 def check_report(
-    walmart: WalmartCall, request: WalmartSemReportRequest, *, now: datetime
+    walmart: WalmartCall,
+    request: WalmartSemReportRequest,
+    *,
+    now: datetime,
+    retry: Retry | None = None,
 ) -> str | None:
     """查一次状态，写回请求行（不提交）。返回沃尔玛状态：RECEIVED / INPROGRESS / READY / ERROR。"""
     path = REPORT_STATUS_PATH.format(request_id=request.request_id)
-    result = call(walmart, request.store_code, "GET", path)
+    result = call(walmart, request.store_code, "GET", path, retry=retry)
     status = request_status_of(result.data)
+    if isinstance(walmart, ProtectedSemCall):
+        walmart.verify_report_receipt(request, result.data)
     request.walmart_status = status
     request.checked_at = now
     return status
@@ -311,6 +376,7 @@ def download_report(
     request: WalmartSemReportRequest,
     *,
     now: datetime,
+    retry: Retry | None = None,
 ) -> WriteCounts:
     """下载、解析、写入，并把请求行记为 downloaded。解析失败抛错、不写任何数据。"""
     result = call(
@@ -320,6 +386,7 @@ def download_report(
         REPORT_DOWNLOAD_PATH,
         query={"requestId": request.request_id},
         response_kind="zip",
+        retry=retry,
     )
     raw = getattr(result, "zip_bytes", None)
     if not raw:
@@ -369,6 +436,9 @@ def write_report(
     now: datetime,
     source_ref: str = SOURCE_REF,
 ) -> WriteCounts:
+    from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+    lock_sem_mart(session, source_ref, end)
     counts = WriteCounts(rows=len(report.rows))
     existing = {
         (r.report_date, r.campaign_id, r.item_id): r
@@ -428,10 +498,169 @@ def write_report(
     return counts
 
 
-def production_call() -> WalmartCall:
-    from app.integrations.walmart.generic_client import call_walmart
+_SEM_OPERATIONS = frozenset(
+    {"sem_billing_history", "report_request_create", "report_request_status_get", "report_download"}
+)
 
-    return call_walmart
+
+def _report_key(store_code: str, start: date, end: date, now: datetime) -> str:
+    return "sem:report:" + sha256_hex(
+        [store_code, start.isoformat(), end.isoformat(), now.astimezone(UTC).isoformat()]
+    )
+
+
+class ProtectedSemCall:
+    """Typed adapter for the four existing SEM calls, never a generic URL proxy."""
+
+    def __init__(
+        self,
+        gateway: WalmartGateway,
+        session_factory: Callable[[], Session],
+    ) -> None:
+        self._gateway = gateway
+        self._dispatch_beat: Callable[[], None] | None = None
+        self._session_factory = session_factory
+        self._ledger = DbWriteLedger(session_factory)
+        self._actor = Actor.system(
+            "walmart-sem-sync", operations=_SEM_OPERATIONS, store_codes=gateway.stores
+        )
+
+    def bind_heartbeat(self, beat: Callable[[], None]) -> None:
+        """The governed task owns the lease; the adapter cannot renew it itself."""
+        self._dispatch_beat = beat
+
+    def _ensure_task_lease(self) -> None:
+        if self._dispatch_beat is None:
+            raise SemSyncError("WALMART_SEM_TASK_LEASE_REQUIRED")
+        self._dispatch_beat()
+
+    def __call__(
+        self,
+        store_code: str,
+        method: str,
+        path: str,
+        *,
+        query: Mapping[str, Any] | None = None,
+        body: Any = None,
+        response_kind: str = "json",
+        submission_key: str | None = None,
+    ) -> Any:
+        params = dict(query or {})
+        key: str | None = None
+        if method == "POST" and path == BILLING_PATH and response_kind == "json":
+            operation = "sem_billing_history"
+            # A true read-only query may retry; each dispatch needs its own grant.
+            key = f"sem:billing:{store_code}:{uuid4().hex}"
+        elif method == "POST" and path == REPORT_REQUEST_PATH and response_kind == "json":
+            if params != REPORT_QUERY or submission_key is None:
+                raise SemSyncError("WALMART_SEM_REPORT_SUBMISSION_REQUIRED")
+            operation = "report_request_create"
+            key = submission_key
+        elif method == "GET" and path == REPORT_DOWNLOAD_PATH and response_kind == "zip":
+            operation = "report_download"
+        elif (
+            method == "GET"
+            and path.startswith(REPORT_REQUEST_PATH + "/")
+            and path_allowed(path)
+            and not params
+            and response_kind == "json"
+        ):
+            operation = "report_request_status_get"
+            params = {"requestId": path.rsplit("/", 1)[1]}
+        else:
+            raise SemSyncError("WALMART_SEM_PATH_NOT_ALLOWED")
+        # Audit reference only, not owner authority. The cloud independently
+        # authorizes the exact signed event before any POST.
+        extra = {"approval_ref": key, "idempotency_key": key} if key else {}
+        self._ensure_task_lease()
+        try:
+            # Each report attempt has a time-derived business key. Never let a
+            # new timestamp bypass a previous uncertain submission for this store.
+            if operation == "report_request_create" and self._ledger.has_open_for_actor(
+                store_code=store_code,
+                operation_key=operation,
+                actor_uid=self._actor.uid,
+            ):
+                raise SemSyncError("WALMART_WRITE_PENDING_REVIEW")
+            result = self._gateway.call(
+                store_code, operation, actor=self._actor, params=params, body=body, **extra
+            )
+        except GatewayError as error:
+            raise SemSyncError(error.code) from None
+        finally:
+            # If the lease was lost during a remote call, never publish its
+            # result or proceed to a retry. The report ledger stays pending.
+            self._ensure_task_lease()
+        if operation == "report_request_create" and 200 <= result.status_code < 300:
+            raw_id = result.data.get("requestId") if isinstance(result.data, dict) else None
+            if not isinstance(raw_id, str) or not REQUEST_ID_PATTERN.fullmatch(raw_id):
+                raise SemSyncError("WALMART_SEM_REPORT_REQUEST_ID_INVALID")
+        return result
+
+    def verify_report_receipt(self, request: WalmartSemReportRequest, data: Any) -> None:
+        """Close only this persisted, authoritatively identified SEM report claim."""
+        start, end = request.data_start_date, request.data_end_date
+        if start is None or end is None:
+            return
+        key = _report_key(request.store_code, start, end, request.requested_at)
+        attempt = self._ledger.pending_attempt(key)
+        if attempt is None:
+            return  # Already verified or created before cutover.
+        prepared = reviewed_registry().prepare(
+            "report_request_create", params=REPORT_QUERY, body=report_body(start, end)
+        )
+        expected = sha256_hex(
+            {
+                "method": prepared.method,
+                "path": prepared.path,
+                "params": dict(prepared.params or {}),
+                "body": prepared.body,
+            }
+        )
+        if (
+            attempt.outcome != "unknown"
+            or attempt.store_code != request.store_code
+            or attempt.operation_key != "report_request_create"
+            or attempt.request_sha256 != expected
+            or not isinstance(data, dict)
+            or data.get("requestId") != request.request_id
+            or request_status_of(data) not in {"RECEIVED", "INPROGRESS", "READY", "ERROR", "FAILED"}
+        ):
+            raise SemSyncError("WALMART_SEM_REPORT_RECEIPT_UNVERIFIED")
+        # A separate session must see the committed report identity before
+        # releasing the claim; a flush in an uncommitted transaction is not enough.
+        with self._session_factory() as session:
+            stored = session.scalar(
+                select(WalmartSemReportRequest.id).where(
+                    WalmartSemReportRequest.store_id == request.store_id,
+                    WalmartSemReportRequest.store_code == request.store_code,
+                    WalmartSemReportRequest.source_account_ref == request.source_account_ref,
+                    WalmartSemReportRequest.request_id == request.request_id,
+                    WalmartSemReportRequest.requested_at == request.requested_at,
+                    WalmartSemReportRequest.data_start_date == start,
+                    WalmartSemReportRequest.data_end_date == end,
+                )
+            )
+        if stored is None:
+            raise SemSyncError("WALMART_SEM_REPORT_RECEIPT_UNVERIFIED")
+        self._ensure_task_lease()
+        try:
+            self._ledger.resolve_checked(attempt, outcome="ok", evidence_ref=request.request_id)
+        except GatewayError as error:
+            raise SemSyncError(error.code) from None
+
+
+def production_call() -> WalmartCall:
+    if public_execution_mode(os.environ) != "protected-shared":
+        from app.integrations.walmart.generic_client import call_walmart
+
+        return call_walmart
+
+    from app.db.session import get_session_factory
+    from app.modules.walmart_scf.persistence import build_production_gateway
+
+    factory = get_session_factory()
+    return ProtectedSemCall(build_production_gateway(factory), factory)
 
 
 def production_store_codes(environ: Mapping[str, str] | None = None) -> dict[str, str]:

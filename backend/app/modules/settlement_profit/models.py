@@ -23,6 +23,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -58,7 +59,15 @@ SCOPE_REF_MATCHES = (
 ONE_SCOPE = "num_nonnulls(shipping_list_code, outbound_order_no, platform_order_no) = 1"
 
 FX_STATUSES = ("final", "missing")
-# 订单行待审原因（§8.4 的 8 个 + 退款原行成本不全）；店铺级项目只有 price_missing（§8.6）。
+# 结算利润（店铺 × ItemID × 账单月）一个月里几期汇率不同：mixed，fx_rate 留空
+# （结算利润方案 v0.8 §3 第 2 条）；
+# 只这张表用，共用的 FX_STATUSES 不动
+PROFIT_FX_STATUSES = (*FX_STATUSES, "mixed")
+PROFIT_FX_RATE_MATCHES_STATUS = "(fx_status = 'final') = (fx_rate IS NOT NULL)"
+# 订单行待审原因（§8.4 的 8 个 + 退款原行成本不全 + PR-B 三个）；
+# 店铺级项目只有 price_missing（§8.6）。
+# PR-B 起不再产生 wfs_carrier_shipment / shipment_detail_invalid / fixed_value（全量重算后消失），
+# 留在清单里只为旧数据能显示、能筛选。没有数据库 CHECK。
 ORDER_LINE_REASONS = (
     "wfs_carrier_shipment",
     "self_fulfilled",
@@ -66,9 +75,14 @@ ORDER_LINE_REASONS = (
     "last_received",
     "cost_missing",
     "shipment_detail_invalid",
-    "owner_missing",
+    "owner_missing",  # 2026-12-12 起不再产生（没有负责人留空），留给历史行显示
     "cancelled_refund",
     "original_cost_incomplete",
+    "cost_zero",
+    "fixed_value_manual",
+    "manual_entry",
+    # 退货入库找不到原销售行：异常待处理，不按 0 成本（Rocky 2026-12-11）
+    "refund_original_missing",
 )
 STORE_ITEM_REASONS = ("price_missing",)
 LINE_KINDS = ("sale", "refund", "mcf")
@@ -92,6 +106,11 @@ POST_CLOSE_DIFF_STATUSES = ("open", "acknowledged", "resolved_by_unlock")
 COST_ENTRY_KINDS = ("confirm", "override")
 MANUAL_STATUSES = ("pending_first", "first_passed", "final_passed", "rejected", "revoked")
 ADJUSTMENT_KINDS = ("amount", "assign_item", "note")
+ADJUSTMENT_ONE_ACTIVE_INDEX = "uq_manual_settlement_adjustments_one_active"
+ADJUSTMENT_ONE_ACTIVE_WHERE = (
+    "status = 'active' AND (kind = 'assign_item' "
+    "OR (kind = 'note' AND amount_field = 'sales_weight'))"
+)
 ADJUSTMENT_STATUSES = ("active", "revoked")
 REVIEW_TARGETS = ("order_line", "store_item", "cost_entry", "adjustment")
 REVIEW_STAGES = ("first", "final")
@@ -313,6 +332,8 @@ class ReviewAcceleratorSnapshot(_Ods, Base):
     reviews_collected: Mapped[int | None] = mapped_column(Integer)
     enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     category: Mapped[str | None] = mapped_column(Text)
+    # 0119：reviewsCollected 是哪个窗口的数（7DAYS / 30DAYS），分摊时要知道是一周还是一个月
+    date_range: Mapped[str | None] = mapped_column(String(16))
 
 
 # --------------------------------------------------------------------------- FACT
@@ -447,6 +468,8 @@ class SettlementStoreMonthItem(_Calc, _Fx, _Timestamps, Base):
     review_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default=text("'pending'")
     )
+    # 审核依据指纹（SP-2，迁移 0123）：不含计算版本，只有它变了已审项目才回到待审；老行为空
+    review_hash: Mapped[str | None] = mapped_column(String(64))
     version: Mapped[int] = _version()
 
 
@@ -486,22 +509,43 @@ class SettlementPostCloseDiff(_Created, Base):
 
 
 class SettlementProfitItemMonth(_Calc, _Fx, _Timestamps, Base):
-    """结算利润：店铺 × ItemID × 账单月（§0.3 各列；店铺合计单列项在店铺级项目表）。"""
+    """结算利润：店铺 × ItemID × 账单月（§0.3 各列；店铺合计单列项在店铺级项目表）。
+
+    迁移 0121（结算利润 SP-1，方案 v0.7 §3 第 1～4 条）：没有 ItemID 的订单行按 MSKU 落一行
+    （item_id 可空、msku 至少一个非空，两条部分唯一索引）；汇率状态多一种 mixed；
+    cost_incomplete_lines（货本为空、没加进来的订单行数）、data_gaps（哪几列待数据）、cost_total_cny。
+    """
 
     __tablename__ = "mart_settlement_profit_item_month"
     __table_args__ = (
-        UniqueConstraint(
-            "store_id", "item_id", "bill_month", name="uq_mart_settlement_profit_item_month"
+        Index(
+            "uq_mart_settlement_profit_item_month_item",
+            "store_id",
+            "item_id",
+            "bill_month",
+            unique=True,
+            postgresql_where=text("item_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_mart_settlement_profit_item_month_msku",
+            "store_id",
+            "msku",
+            "bill_month",
+            unique=True,
+            postgresql_where=text("item_id IS NULL"),
         ),
         Index("ix_mart_settlement_profit_item_month_owner", "owner_id", "bill_month"),
         CheckConstraint(_first_of_month("bill_month"), name="bill_month_first_day"),
-        CheckConstraint(_in("fx_status", FX_STATUSES), name="fx_status"),
-        CheckConstraint(FX_RATE_MATCHES_STATUS, name="fx_rate_matches_status"),
+        CheckConstraint(_in("fx_status", PROFIT_FX_STATUSES), name="fx_status"),
+        CheckConstraint(PROFIT_FX_RATE_MATCHES_STATUS, name="fx_rate_matches_status"),
+        CheckConstraint("num_nonnulls(item_id, msku) >= 1", name="item_or_msku"),
+        CheckConstraint("cost_incomplete_lines >= 0", name="cost_incomplete_lines_nonnegative"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     store_id: Mapped[str] = mapped_column(String(32), nullable=False)
-    item_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    item_id: Mapped[str | None] = mapped_column(String(64))
+    msku: Mapped[str | None] = mapped_column(Text)
     bill_month: Mapped[date] = mapped_column(Date, nullable=False)
     period_start: Mapped[date | None] = mapped_column(Date)
     period_end: Mapped[date | None] = mapped_column(Date)
@@ -529,7 +573,12 @@ class SettlementProfitItemMonth(_Calc, _Fx, _Timestamps, Base):
     purchase_cny: Mapped[Decimal | None] = mapped_column(MONEY)
     head_cny: Mapped[Decimal | None] = mapped_column(MONEY)
     last_leg_cny: Mapped[Decimal | None] = mapped_column(MONEY)
+    cost_total_cny: Mapped[Decimal | None] = mapped_column(MONEY)
     cost_total_usd: Mapped[Decimal | None] = mapped_column(MONEY)
+    cost_incomplete_lines: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    data_gaps: Mapped[list[str]] = _json_list()
     settlement_profit_usd: Mapped[Decimal | None] = mapped_column(MONEY)
     settlement_profit_cny: Mapped[Decimal | None] = mapped_column(MONEY)
     company_cost_cny: Mapped[Decimal | None] = mapped_column(MONEY)
@@ -575,6 +624,12 @@ class SettlementOrderReview(_Calc, _Timestamps, Base):
     final_reviewed_by: Mapped[str | None] = mapped_column(String(255))
     final_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = _version()
+    # 复审指纹（PR-B，迁移 0118）：只含审核要看的值；已审行只在它变了时标「审核后数据有变」。
+    # 空 = 还没补齐（全量重算脚本第一步补齐）；重算时拿重算前的订单行现算基准再比
+    review_hash: Mapped[str | None] = mapped_column(String(64))
+    # 这一行最近一次被重算的时间（重算事务开始时刻；内容没变也更新，迁移 0118）：
+    # 「录过成本还没重算」拿录入时间和它比，为空回落到订单行 created_at
+    calculated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SettlementReconcileStorePeriod(_Calc, _Timestamps, Base):
@@ -657,6 +712,11 @@ class SettlementCostEntry(_Actor, _Timestamps, Base):
         CheckConstraint(
             "entry_kind <> 'override' OR coalesce(reason, '') <> ''", name="override_reason"
         ),
+        # PR-B（迁移 0118）：按范围查录入历史；被哪条新录入替换
+        Index(
+            "ix_manual_settlement_cost_entry_history", "store_id", "msku", "scope_ref", "created_at"
+        ),
+        Index("ix_manual_settlement_cost_entry_replaces", "replaces_entry_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -684,6 +744,8 @@ class SettlementCostEntry(_Actor, _Timestamps, Base):
     revoke_reason: Mapped[str | None] = mapped_column(Text)
     # 撤销请求的 Idempotency-Key（PR-OR 迁移 0101）：同 key 重放返回首次结果
     revoke_idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    # 成本格改了又改（PR-B，迁移 0118）：新录入替换的那条旧录入（旧录入置 revoked）
+    replaces_entry_id: Mapped[UUID | None] = mapped_column()
 
 
 class SettlementSemMonth(_Timestamps, Base):
@@ -712,6 +774,14 @@ class SettlementOrderAdjustment(_Actor, _Timestamps, Base):
     __table_args__ = (
         Index("ix_manual_settlement_adjustments_line", "line_key"),
         Index("ix_manual_settlement_adjustments_month", "store_id", "bill_month"),
+        # 同一笔（line_key）生效中的「指定商品 / 改按销售额分」最多一条（SP-2，迁移 0123）：
+        # 应用层先查 ADJUSTMENT_EXISTS，数据库兜底；普通备注、改金额不受限
+        Index(
+            ADJUSTMENT_ONE_ACTIVE_INDEX,
+            "line_key",
+            unique=True,
+            postgresql_where=text(ADJUSTMENT_ONE_ACTIVE_WHERE),
+        ),
         UniqueConstraint("idempotency_key", name="uq_manual_settlement_adjustment_idem"),
         CheckConstraint(_first_of_month("bill_month"), name="bill_month_first_day"),
         CheckConstraint(_in("kind", ADJUSTMENT_KINDS), name="kind"),
@@ -839,6 +909,104 @@ class SettlementRecalcQueue(_Timestamps, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(64))
+    # 重算修复 P0（迁移 0115）：租约按心跳判断；not_before 到点才领（短时合并）；输入摘要
+    # 相同就跳过；最近一次结果（calculated / unchanged / skipped_closed / no_period / failed）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_input_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    last_outcome: Mapped[str | None] = mapped_column(String(16))
+
+
+STORE_MONTH_ALL_STORES = "*"
+
+
+class StoreMonthRecalcQueue(_Timestamps, Base):
+    """结算利润（店铺 × 月）重算队列（迁移 0121，方案 v0.7 §3 第 5 条）：一个 (店铺, 账单月) 一行。
+
+    做法照订单审核队列：投递 = upsert（generation + 1、短时合并 not_before）；领取写 claim_token、
+    记 generation；收尾核对 token、比 generation（变了回到 queued）。store_id = '*' 是「全店」行：
+    层一算完放一行，给层二（公司级费用、纯利，SP-3）用，同一账单月去重。
+    """
+
+    __tablename__ = "settlement_store_month_recalc_queue"
+    __table_args__ = (
+        UniqueConstraint("store_id", "bill_month", name="uq_settlement_store_month_recalc_queue"),
+        Index("ix_settlement_store_month_recalc_queue_status", "status", "not_before"),
+        CheckConstraint(_first_of_month("bill_month"), name="bill_month_first_day"),
+        CheckConstraint(_in("status", RECALC_QUEUE_STATUSES), name="status"),
+        CheckConstraint("generation >= 1", name="generation_positive"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    store_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    bill_month: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    claimed_generation: Mapped[int | None] = mapped_column(Integer)
+    claim_token: Mapped[UUID | None] = mapped_column()
+    requested_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(128))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(64))
+    last_input_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    last_outcome: Mapped[str | None] = mapped_column(String(16))
+
+
+RECALC_CONTROL_KEY = "order_review_recalc"
+# 结算利润（店铺 × 月）自己一行（迁移 0121，方案 v0.7 §3 第 6 条）
+STORE_MONTH_CONTROL_KEY = "store_month_recalc"
+RECALC_CONTROL_KEYS = (RECALC_CONTROL_KEY, STORE_MONTH_CONTROL_KEY)
+
+
+class OpsSettlementRecalcControl(_Timestamps, Base):
+    """订单审核自动重算的暂停 / 恢复（迁移 0115，单行）。暂停时同步照常入队，任务和 sweep 不领取；
+    存库，服务重启不改变状态。页面手动重算不受暂停限制（刘云龙 2026-12-08 定）。"""
+
+    __tablename__ = "ops_settlement_recalc_control"
+    __table_args__ = (CheckConstraint(_in("control_key", RECALC_CONTROL_KEYS), name="single_row"),)
+
+    control_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    paused_by: Mapped[str | None] = mapped_column(String(255))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(String(500))
+
+
+RECALC_CONTROL_ACTIONS = ("pause", "resume", "manual_recalc")
+
+
+class OpsSettlementRecalcControlLog(Base):
+    """暂停 / 恢复 / 手动重算的操作记录（迁移 0115），只增不改。
+
+    idempotency_key：暂停 / 恢复请求的 Idempotency-Key，唯一；同一个编号再来只回放、不再改状态。
+    """
+
+    __tablename__ = "ops_settlement_recalc_control_log"
+    __table_args__ = (
+        CheckConstraint(_in("action", RECALC_CONTROL_ACTIONS), name="action"),
+        Index("ix_ops_settlement_recalc_control_log_occurred_at", "occurred_at"),
+        Index(
+            "uq_ops_settlement_recalc_control_log_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    request_id: Mapped[str | None] = mapped_column(String(128))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
 
 
 class SettlementMonthClose(_Actor, Base):

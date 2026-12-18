@@ -1966,8 +1966,27 @@ class ListingManagementRepository:
         actor_ref: str,
         archive_reason: str | None = None,
     ) -> ListingArchiveState:
+        from uuid import uuid4
+
+        from app.modules.data_pages.lifecycle_manual import EDITABLE_STAGES
+
+        listing = self.session.scalar(
+            select(ListingManagementCurrentMart)
+            .where(
+                ListingManagementCurrentMart.id == listing.id,
+                ListingManagementCurrentMart.source_account_ref == listing.source_account_ref,
+                ListingManagementCurrentMart.store_id == listing.store_id,
+                ListingManagementCurrentMart.item_id == listing.item_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if listing is None:
+            raise ValueError("Listing 不存在或无权访问")
         state = self.session.scalar(
-            select(ListingArchiveState).where(ListingArchiveState.listing_id == listing.id)
+            select(ListingArchiveState)
+            .where(ListingArchiveState.listing_id == listing.id)
+            .with_for_update()
         )
         if state is None:
             state = ListingArchiveState(
@@ -1978,8 +1997,22 @@ class ListingManagementRepository:
                 msku=listing.msku,
             )
             self.session.add(state)
+        elif (state.source_account_ref, state.store_id, state.item_id) != (
+            listing.source_account_ref,
+            listing.store_id,
+            listing.item_id,
+        ):
+            raise ValueError("ARCHIVE_SCOPE_MISMATCH")
 
         now = datetime.now(UTC)
+        was_archived = bool(state.is_archived)
+        previous = listing.lifecycle_status
+        previous_grade = listing.product_grade
+        params = {
+            "account": listing.source_account_ref,
+            "store": listing.store_id,
+            "item": listing.item_id,
+        }
         state.source_account_ref = listing.source_account_ref
         state.store_id = listing.store_id
         state.item_id = listing.item_id
@@ -1988,11 +2021,94 @@ class ListingManagementRepository:
         state.updated_at = now
         if archived:
             state.archive_reason = archive_reason
-            state.archived_at = now
-            state.archived_by = actor_ref
+            # Do not lose the original archive boundary on a repeated request.
+            if not was_archived or state.archived_at is None:
+                state.archived_at = now
+                state.archived_by = actor_ref
+            listing.lifecycle_status = "已归档"
+            listing.product_grade = None
         else:
-            state.restored_at = now
-            state.restored_by = actor_ref
+            if was_archived or state.restored_at is None or previous == "已归档":
+                prior_restore = state.restored_at
+                if (
+                    prior_restore is not None
+                    and state.archived_at is not None
+                    and prior_restore >= state.archived_at
+                ):
+                    prior_restore = None
+                if previous == "已归档":
+                    # Restore a real previous stage, never invent one for historical data.
+                    # Current manual override remains authoritative unless clearance is active.
+                    active_clearance = self.session.scalar(
+                        text("""
+                        SELECT EXISTS (SELECT 1 FROM biz_clearance_applications
+                        WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                          AND status='running')
+                    """),
+                        params,
+                    )
+                    manual = self.session.scalar(
+                        text("""
+                        SELECT stage FROM biz_listing_lifecycle_manual_states
+                        WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                    """),
+                        params,
+                    )
+                    prior = None
+                    if state.archived_at is not None:
+                        prior = self.session.scalar(
+                            text("""
+                            SELECT previous_stage FROM biz_listing_lifecycle_manual_history
+                            WHERE source_account_ref=:account AND store_id=:store AND item_id=:item
+                              AND new_stage='已归档' AND changed_at<=:archived_at
+                              AND (CAST(:restored_at AS timestamptz) IS NULL
+                               OR changed_at>:restored_at)
+                            ORDER BY changed_at DESC,id DESC LIMIT 1
+                        """),
+                            {
+                                **params,
+                                "archived_at": state.archived_at,
+                                "restored_at": prior_restore,
+                            },
+                        )
+                    if active_clearance:
+                        listing.lifecycle_status = "清货期"
+                    elif manual in EDITABLE_STAGES:
+                        listing.lifecycle_status = manual
+                    elif prior in EDITABLE_STAGES:
+                        listing.lifecycle_status = prior
+                    else:
+                        # Unknown historical launch stays unclassified until the real
+                        # engine has evidence or the owner approves the fallback rule.
+                        listing.lifecycle_status = None
+                    listing.product_grade = None
+                state.restored_at = now
+                state.restored_by = actor_ref
+        if (
+            previous != listing.lifecycle_status or previous_grade != listing.product_grade
+        ) and listing.lifecycle_status is not None:
+            self.session.execute(
+                text("""
+                INSERT INTO biz_listing_lifecycle_manual_history
+                  (id,source_account_ref,store_id,item_id,listing_id,msku,
+                   previous_stage,new_stage,reason,actor_ref,changed_at)
+                VALUES (:id,:account,:store,:item,:listing,:msku,
+                         :previous,:stage,:reason,:actor,:at)
+            """),
+                {
+                    **params,
+                    "id": uuid4(),
+                    "listing": listing.id,
+                    "msku": listing.msku,
+                    "previous": previous,
+                    "stage": listing.lifecycle_status,
+                    "reason": ("LISTING_ARCHIVE" if archived else "LISTING_ARCHIVE_RESTORED")
+                    + ";previous_grade="
+                    + str(previous_grade or "none"),
+                    "actor": actor_ref,
+                    "at": now,
+                },
+            )
         self.session.commit()
         self.session.refresh(state)
         return state

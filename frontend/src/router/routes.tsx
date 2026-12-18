@@ -24,6 +24,7 @@ import ClearanceCenterPage from "@/pages/products/ClearanceCenterPage";
 import ProductManagementPage from "@/pages/products/ProductManagementPage";
 import DailySalesPage from "@/pages/sales/DailySalesPage";
 import OrderProfitPage from "@/pages/sales/OrderProfitPage";
+import ReviewAcceleratorPage from "@/pages/sales/review-accelerator/ReviewAcceleratorPage";
 import RefundManagementPage from "@/pages/aftersales/RefundManagementPage";
 import AdsCampaignsPage from "@/pages/ads/campaigns/AdsCampaignsPage";
 import SemBillingPage from "@/pages/ads/sem/SemBillingPage";
@@ -43,6 +44,7 @@ import WfsFeeAlertPage from "@/pages/warehouse/WfsFeeAlertPage";
 import WalmartStorageFeePage from "@/pages/warehouse/walmart-storage-fee/WalmartStorageFeePage";
 import PurchaseBoardPage from "@/pages/pmc/purchase-board/PurchaseBoardPage";
 import DomesticWarehousePage from "@/pages/pmc/domestic-warehouse/DomesticWarehousePage";
+import PendingCreationPage from "@/pages/pmc/wfs/PendingCreationPage";
 import WfsStoreSettingsPage from "@/pages/pmc/wfs/WfsStoreSettingsPage";
 import UserManagementPage from "@/pages/settings/UserManagementPage";
 import RoleManagementPage from "@/pages/settings/RoleManagementPage";
@@ -187,7 +189,7 @@ function BusinessRoute({
           <ProductManagementPage page={page} preferenceScope={activeUser.username} />
         ) : page.key === "products_woocommerce_product_management" ? (
           <WooCommerceProductManagementPage page={page} />
-        ) : import.meta.env.DEV && page.key === "products_walmart_products" ? (
+        ) : page.key === "products_walmart_products" ? (
           <WalmartProductsPage page={page} />
         ) : page.key === "products_listing_management" ? (
           <ListingManagementPage page={page} />
@@ -201,6 +203,8 @@ function BusinessRoute({
           <DailySalesPage page={page} />
         ) : page.key === "sales_order_profit" ? (
           <OrderProfitPage page={page} />
+        ) : page.key === "sales_review_accelerator" ? (
+          <ReviewAcceleratorPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "ai_center_assistant" ? (
           <AIAssistantPage page={page} preferenceScope={activeUser.username} userAvatar={activeUser.avatarSrc} userDisplayName={activeUser.displayName} />
         ) : page.key === "ai_center_keyword_launch" ? (
@@ -210,9 +214,9 @@ function BusinessRoute({
         ) : page.key === "ads_campaigns" ? (
           <AdsCampaignsPage page={page} />
         ) : page.key === "ads_sem_campaigns" ? (
-          <SemCampaignsPage page={page} />
+          <SemCampaignsPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "ads_sem_billing" ? (
-          <SemBillingPage page={page} />
+          <SemBillingPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "aftersales_refund_management" ? (
           <RefundManagementPage page={page} />
         ) : page.key === "operations_log" ? (
@@ -228,6 +232,8 @@ function BusinessRoute({
         ) : ["pmc_domestic_batches", "pmc_packing_approval", "pmc_packing_warehouse", "pmc_packing_fee"].includes(page.key) ? (
           <DomesticWarehousePage page={page} preferenceScope={activeUser.username}
             view={page.key === "pmc_packing_approval" ? "approval" : page.key === "pmc_packing_warehouse" ? "packing" : page.key === "pmc_packing_fee" ? "fees" : "batches"} />
+        ) : page.key === "pmc_wfs_pending_packing" ? (
+          <PendingCreationPage page={page} scope={activeUser.username} />
         ) : page.key === "pmc_wfs_store_settings" ? (
           <WfsStoreSettingsPage page={page} />
         ) : page.key === "data_center_approval_workspace" ? (

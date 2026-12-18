@@ -134,6 +134,7 @@ class ApproveCommand(PackingCommand):
     target_item_id: str | None = Field(default=None, min_length=1, max_length=64)
     listing_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     edit_reason: str | None = Field(default=None, min_length=2, max_length=500)
+    # 旧页面还会带这两个字段：照常接收但不再使用（审批不要口令，身份取登录账号）
     operator_name: str | None = Field(default=None, max_length=40)
     passcode: str | None = Field(default=None, max_length=128)
 
@@ -225,6 +226,8 @@ class ListingHit(Strict):
     local_sku: str | None
     listing_version: str
     cross_store: bool
+    # Only "already converted to WFS" (fulfillment_type == "1"); whether the hit may be
+    # packed is ``usable`` / ``blocked_reasons`` (WFS Eligible is packable, Rocky 2026-12-14).
     wfs_converted: bool
     usable: bool
     blocked_reasons: list[str]

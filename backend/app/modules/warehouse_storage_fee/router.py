@@ -1,43 +1,146 @@
-"""Standard authenticated API for the local-only warehouse storage-fee preview."""
+"""Read-only Walmart pages. Resolve account and store boundaries before any remote call."""
 
-from __future__ import annotations
-
-from typing import Annotated, Any
+import csv
+import os
+import zipfile
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import select
 
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.config import AppEnvironment, get_settings
-from app.core.permissions import require_super_admin
-from app.modules.warehouse_storage_fee.preview import read_snapshot
-
-router = APIRouter(
-    prefix="/api/warehouse/walmart-storage-fee", tags=["Walmart Storage Fee Preview"]
+from app.core.permissions import require_permission, require_super_admin
+from app.db.session import get_session_factory
+from app.integrations.walmart.gateway import (
+    Actor,
+    GatewayError,
+    public_execution_mode,
+    reviewed_store_id_map,
 )
+from app.modules.data_pages.models import LingxingStoreDimension
+from app.modules.walmart_scf.persistence import build_production_gateway
+from app.modules.walmart_scf.store_scope import DbSession, SourceScope, verify_http_store
+from app.modules.warehouse_storage_fee.reports import ReportReader
+
+router = APIRouter(prefix="/api/walmart-views", tags=["Walmart reports"])
+ProductUser = Annotated[
+    Principal, Depends(require_permission("page:products:walmart-products:view"))
+]
+FeeUser = Annotated[Principal, Depends(require_super_admin)]
+Result = SuccessEnvelope[dict[str, Any], None]
 
 
-@router.get("/snapshot", operation_id="getLocalWalmartStorageFeeSnapshot")
-def snapshot(
+def _stores(
+    session: DbSession, scope: SourceScope, principal: Principal, selected: str | None
+) -> list[str]:
+    mapping = reviewed_store_id_map()
+    if not mapping or public_execution_mode(os.environ) == "legacy":
+        raise ApiError(code="WALMART_SHARED_GATEWAY_REQUIRED", status_code=503)
+    result = []
+    for store_id, code in mapping.items():
+        if selected is not None and selected != code:
+            continue
+        accounts = session.scalars(
+            select(LingxingStoreDimension.source_account_ref).where(
+                LingxingStoreDimension.store_id == store_id,
+                LingxingStoreDimension.platform_code == "walmart",
+                LingxingStoreDimension.is_sync.is_(True),
+                LingxingStoreDimension.source_account_ref.in_(scope),
+            )
+        ).all()
+        if len(accounts) != 1:
+            continue
+        try:
+            verify_http_store(
+                session=session,
+                principal=principal,
+                store_id=store_id,
+                source_account_ref=accounts[0],
+                store_code=code,
+                verified_source_account_scope=scope,
+            )
+        except ApiError as exc:
+            if exc.status_code != 403:
+                raise
+            continue
+        result.append(code)
+    if not result:
+        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
+    return sorted(result)
+
+
+def _load(
     request: Request,
     response: Response,
-    _: Annotated[Principal, Depends(require_super_admin)],
-) -> SuccessEnvelope[dict[str, Any], None]:
-    # This temporary read model is intentionally not an approved production data source.
-    # Never enable it in production/staging, or for a non-admin or preview token.
-    if get_settings().app_env not in {AppEnvironment.LOCAL, AppEnvironment.DEV}:
-        raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
-    if request.client is None or request.client.host not in {
-        "127.0.0.1",
-        "::1",
-        "::ffff:127.0.0.1",
-    }:
-        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
-    try:
-        data = read_snapshot()
-    except FileNotFoundError as exc:
-        raise ApiError(code="WALMART_STORAGE_PREVIEW_NOT_IMPORTED", status_code=404) from exc
-    except (OSError, ValueError, TypeError, KeyError) as exc:
-        raise ApiError(code="WALMART_STORAGE_PREVIEW_INVALID", status_code=503) from exc
+    session: DbSession,
+    scope: SourceScope,
+    principal: Principal,
+    store: str | None,
+    kind: str,
+    skus: list[str] | None = None,
+) -> Result:
     response.headers["Cache-Control"] = "no-store"
+    try:
+        stores = _stores(session, scope, principal, store)
+        if store is None:
+            return success_response(request, data={"stores": stores})
+        if store not in stores:
+            raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
+        actor = Actor.from_principal(principal, store_codes={store})
+        reader = ReportReader(build_production_gateway(get_session_factory()), actor, store)
+        if kind == "fees":
+            data = reader.fees()
+        elif kind == "quality" and skus:
+            data = reader.quality(skus)
+        elif kind == "promotions":
+            data = reader.promotions()
+        else:
+            data = reader.products()
+    except GatewayError as exc:
+        if exc.code in {"WALMART_STORE_NOT_AUTHORIZED", "WALMART_PERMISSION_DENIED"}:
+            raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403) from None
+        raise ApiError(code="WALMART_GATEWAY_READ_FAILED", status_code=502) from None
+    except (KeyError, TypeError, ValueError, zipfile.BadZipFile, csv.Error):
+        raise ApiError(code="WALMART_REPORT_UNAVAILABLE", status_code=502) from None
     return success_response(request, data=data)
+
+
+@router.get("/products", operation_id="getWalmartGatewayProducts")
+def products(
+    request: Request,
+    response: Response,
+    session: DbSession,
+    scope: SourceScope,
+    principal: ProductUser,
+    store: str | None = None,
+    kind: Literal["items", "promotions"] = "items",
+) -> Result:
+    return _load(request, response, session, scope, principal, store, kind)
+
+
+@router.get("/storage-fees", operation_id="getWalmartGatewayStorageFees")
+def fees(
+    request: Request,
+    response: Response,
+    session: DbSession,
+    scope: SourceScope,
+    principal: FeeUser,
+    store: str | None = None,
+) -> Result:
+    return _load(request, response, session, scope, principal, store, "fees")
+
+
+@router.post("/products/quality", operation_id="readWalmartProductQuality")
+def quality(
+    request: Request,
+    response: Response,
+    session: DbSession,
+    scope: SourceScope,
+    principal: ProductUser,
+    store: str,
+    skus: list[str],
+) -> Result:
+    if not 1 <= len(skus) <= 50 or any(not s.strip() or len(s) > 256 for s in skus):
+        raise ApiError(code="WALMART_INVALID_SKUS", status_code=422)
+    return _load(request, response, session, scope, principal, store, "quality", skus)

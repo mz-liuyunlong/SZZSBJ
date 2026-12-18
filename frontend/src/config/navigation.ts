@@ -159,7 +159,7 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
-      ...(import.meta.env.DEV ? [page('products', 'walmart_products', 'Walmart产品', '/products/walmart-products', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending', viewPermissionKey: 'page:products:walmart-products:view' })] : []),
+      page('products', 'walmart_products', 'Walmart产品', '/products/walmart-products', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'openapi', viewPermissionKey: 'page:products:walmart-products:view' }),
       page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
         status: 'testing', readOnly: true, migrationMode: 'native',
@@ -179,6 +179,11 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('sales', 'daily_sales', '每日销售', '/sales/daily-sales'),
       page('sales', 'order_profit', '订单利润', '/sales/order-profit'),
+      // 2026-12-14 Rocky：销售下新增「评价加速器」，排在订单利润后面（只读 /api/sales/review-accelerator）。
+      // 用自己的权限点 page:sales:review-accelerator:view，暂时只有超管（*）能看到入口和打开页面，以后和导出键一起登记分给角色。
+      page('sales', 'review_accelerator', '评价加速器', '/sales/review-accelerator', {
+        status: 'building', readOnly: true, viewPermissionKey: 'page:sales:review-accelerator:view',
+      }),
       page('sales', 'review_dashboard', 'Review看板', '/sales/review-dashboard'),
       page('sales', 'restock_suggestion', '补货建议', '/sales/restock-suggestion'),
       page('sales', 'shipping_plan', '发货计划', '/sales/shipping-plan'),
@@ -233,13 +238,10 @@ export const navigation: NavigationGroup[] = [
       page('warehouse', 'inventory_alert', '库存预警', '/warehouse/inventory-alert'),
       page('warehouse', 'wfs_fee_alert', 'WFS费用异常', '/warehouse/wfs-fee-alert'),
       page('warehouse', 'storage_fee', '仓储费', '/warehouse/storage-fee'),
-      // Local DEV-only preview; normal startup, no custom Vite plugin or extra environment variables.
-      ...(import.meta.env.DEV ? [
         page('warehouse', 'walmart_storage_fee', 'Walmart仓储费', '/warehouse/walmart-storage-fee', {
-          status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending',
+          status: 'testing', readOnly: true, migrationMode: 'native', source: 'openapi',
           viewPermissionKey: 'page:warehouse:walmart-storage-fee:view',
         }),
-      ] : []),
       page('warehouse', 'inbound_transport', '入库运输', '/warehouse/inbound-transport'),
       page('warehouse', 'removal_disposal', '移除/弃置', '/warehouse/removal-disposal'),
       page('warehouse', 'pmc_dashboard', 'PMC看板', '/warehouse/pmc-dashboard'),
@@ -358,13 +360,11 @@ export const navigation: NavigationGroup[] = [
         viewPermissionKey: 'action:pmc:domestic-warehouse-board:packing-fee-view',
         sourceTables: ['ops_domestic_packing_fee_reviews', 'ops_domestic_packing_fee_review_events'],
       }),
-      page('pmc', 'wfs_pending_packing', '待发货打包单', '/pmc/wfs/pending-packing', {
-        sidebarSection: 'pmc-wfs', status: 'disabled', showWhenDisabled: true,
-        viewPermissionKey: 'page:pmc:wfs:view',
-      }),
-      page('pmc', 'wfs_shipments', '系统货件', '/pmc/wfs/shipments', {
-        sidebarSection: 'pmc-wfs', description: '写入 Walmart', status: 'disabled', showWhenDisabled: true,
-        viewPermissionKey: 'page:pmc:wfs:view',
+      // 待创建货件（Rocky 2026-12-08：第一期 = 国内仓 + 这一页）。原「系统货件」占位并进这一页的货件行。
+      page('pmc', 'wfs_pending_packing', '待创建货件', '/pmc/wfs/pending-packing', {
+        sidebarSection: 'pmc-wfs', status: 'testing', source: 'new_postgres', migrationMode: 'native',
+        viewPermissionKey: 'page:pmc:wfs-pending-packing:view',
+        sourceTables: ['ops_domestic_packing_orders', 'ops_domestic_packing_box_sets', 'ops_wfs_box_holds', 'ops_wfs_creation_operations', 'ops_wfs_creation_tickets'],
       }),
       // PMC 设置第一期只有「WFS 店铺设置」（Rocky 2026-12-08）：建 WFS 货件时自动带出的默认值。
       page('pmc', 'wfs_store_settings', 'WFS 店铺设置', '/pmc/settings/wfs/stores', {

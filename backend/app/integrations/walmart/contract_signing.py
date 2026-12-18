@@ -44,6 +44,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from app.integrations.walmart import public_wire
 from app.integrations.walmart.contracts import (
     ContractError,
     ContractRegistry,
@@ -108,6 +109,13 @@ def risk_for(method: str, operation_key: str) -> str:
     if method == "POST" and operation_key in READ_SEMANTIC_NON_GET_KEYS:
         return RISK_READ
     return RISK_WRITE
+
+
+def contract_risk(method: str, key: str, contract: Mapping[str, Any] | None) -> str:
+    """New public profiles are conservative; old reviewed POSTs retain their risk."""
+    if contract is not None and contract.get("wire") is not None:
+        return RISK_READ if method == "GET" else RISK_WRITE
+    return risk_for(method, key)
 
 
 def signing_payload(
@@ -322,7 +330,7 @@ class ContractSigner:
             body_sha256=sha256_hex(body),
             contract_sha256=contract_hash,
             response_kind=response_kind,
-            risk=risk_for(method, operation_key),
+            risk=contract_risk(method, operation_key, contract),
             actor_kind=actor_kind,
             actor_uid=actor_uid,
             request_id=rid,
@@ -417,7 +425,10 @@ class FileReplayStore:
         try:
             for marker in self._dir.glob("*.claim"):
                 try:
-                    expires_at = int(marker.read_text(encoding="ascii") or "0")
+                    # Retain new or incomplete claims.
+                    if marker.stat().st_mtime >= now - MAX_TTL_SECONDS:
+                        continue
+                    expires_at = int(marker.read_text(encoding="ascii"))
                 except (OSError, ValueError):
                     continue
                 if expires_at < now - MAX_TTL_SECONDS:
@@ -595,10 +606,10 @@ class ContractVerifier:
             raise ContractError("WALMART_EVENT_INVALID")
         if params is None:
             params = {}
-        if not isinstance(params, Mapping) or response_kind not in ("json", "pdf", "zip"):
+        if not isinstance(params, Mapping) or response_kind not in public_wire.RESPONSE_KINDS:
             raise ContractError("WALMART_EVENT_INVALID")
         # The cloud decides the risk from the method; the server's declaration must agree.
-        risk = risk_for(method, operation.key)
+        risk = contract_risk(method, operation.key, contract)
         if declared_risk != risk:
             raise ContractError("WALMART_RISK_MISMATCH")
         contract_hash = sha256_hex(contract)

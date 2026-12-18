@@ -61,8 +61,9 @@ uv run python scripts/bootstrap_pmc_purchase_governance.py
 ```
 
 Expected output: three `created` lines and `outbound_enabled=false`, `is_enabled=false`,
-`schedule_enabled=false`. Re-running is idempotent (`unchanged`) and reverts any manual
-enabling. Record in the log.
+`schedule_enabled=false`. Re-running is idempotent (`unchanged`). Since 2026-12-12 (#431) a
+re-run only repairs catalog fields and keeps switches / schedules already turned on (see
+`docs/runbooks/pmc-sync-enable.md`). Record in the log.
 
 ## Step 3 — Enable exactly one interface for exactly one run
 

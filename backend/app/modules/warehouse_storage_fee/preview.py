@@ -1,16 +1,13 @@
-"""Read model contract for local verified Walmart storage-fee snapshots only."""
+"""Read model contract for complete Walmart storage-fee reports from the gateway."""
 
 from __future__ import annotations
 
 import calendar
 import json
-import os
 import re
-import stat
 from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from typing import Any
 
 MAX_BYTES = 32 * 1024 * 1024
@@ -39,10 +36,6 @@ FIELDS = (
 )
 META = ("row_id", "store", "month", "period_start", "period_end")
 REQUIRED_NUMERIC = {"days_in_period", "final_storage_fee", "original_amount", "discount_savings"}
-
-
-def snapshot_path() -> Path:
-    return Path.home() / ".szzsbj" / "walmart-storage-fee" / "snapshot.json"
 
 
 def _require(condition: bool) -> None:
@@ -146,18 +139,25 @@ def validate_snapshot(data: Any) -> dict[str, Any]:
     return data
 
 
-def read_snapshot(path: Path | None = None) -> dict[str, Any]:
-    path = path or snapshot_path()
-    # Read only a private regular file; no symlink following and no runtime remote IO.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        _require(
-            stat.S_ISREG(info.st_mode)
-            and info.st_uid == os.getuid()
-            and not (info.st_mode & 0o077)
-            and info.st_size <= MAX_BYTES
-        )
-        content = handle.read(MAX_BYTES + 1)
-    _require(len(content) <= MAX_BYTES)
-    return validate_snapshot(json.loads(content))
+HEADERS = {
+    "gtin": "GTIN",
+    "sku": "SKU",
+    "item_id": "Item ID",
+    "item_name": "Item Name",
+    "length_in": "Length (in)",
+    "width_in": "Width (in)",
+    "height_in": "Height (in)",
+    "weight_lb": "Weight (lb)",
+    "standard_daily_fee": "Standard: daily storage fee per unit",
+    "peak_daily_fee": "Peak: daily storage fee per unit",
+    "long_term_366_450_daily_fee": "Long-term (366-450 days): daily storage fee per unit",
+    "long_term_450_plus_daily_fee": "Long-term (450+ days): daily storage fee per unit",
+    "standard_avg_units": "Standard: average daily units available",
+    "peak_avg_units": "Peak: average daily units available",
+    "long_term_366_450_avg_units": "Long-term (366-450 days): average daily units available",
+    "long_term_450_plus_avg_units": "Long-term (450+ days): average daily units available",
+    "days_in_period": "Days in report period",
+    "original_amount": "Original Amount",
+    "discount_savings": "Discount Savings",
+    "final_storage_fee": "Final storage fee",
+}

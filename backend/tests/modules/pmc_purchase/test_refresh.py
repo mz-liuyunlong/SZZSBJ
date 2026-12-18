@@ -109,7 +109,7 @@ def session() -> Iterator[Session]:
                 msku="MSKU-A",
                 local_sku="SKU-A",
                 gtin="00012345678905",
-                fulfillment_type="0",
+                fulfillment_type="2",  # seller fulfilled: the only kind flagged WFS 待转换
                 synced_at=NOW,
             )
         )
@@ -363,7 +363,7 @@ def test_arrived_order_row_metrics_attribution_and_dimensions(session: Session) 
     assert (row.item_id, row.item_id_source) == ("19500000014", "from_plan_remark")
     assert row.item_id_source_ref == "P1" and row.item_id_match_status == "matched"
     assert row.item_id_matched_at is not None
-    assert (row.msku, row.gtin, row.fulfillment_type) == ("MSKU-A", "00012345678905", "0")
+    assert (row.msku, row.gtin, row.fulfillment_type) == ("MSKU-A", "00012345678905", "2")
     assert row.wfs_not_ready is True
     assert (row.store_name, row.owner_uid, row.owner_name) == ("Store A", "u-1", "Owner One")
     assert (row.amount_allocated, row.unit_price, row.currency_code) == (
@@ -833,7 +833,7 @@ def test_resolved_item_id_uses_the_listing_with_the_same_item_id(session: Sessio
         "19500000014",
         "MSKU-A",
         "00012345678905",
-        "0",
+        "2",  # shared fixture listing is seller fulfilled
     )
 
 
@@ -1016,3 +1016,39 @@ def test_r9a_among_several_stores_only_the_published_wfs_listing_counts(session:
         True,
     )
     assert row.source_lineage_json["item_id_evidence"]["store_from_remark"] == STORE
+
+
+def test_r9a_a_published_wfs_eligible_listing_beats_a_seller_fulfilled_one(
+    session: Session,
+) -> None:
+    """Rocky 2026-12-14: R-9a also counts WFS Eligible (0), same as packing."""
+    _r9_listing(session, "999000111", "19000000102", "TT8040", fulfillment_type="2")
+    _r9_listing(session, STORE, "19000000102", "TT8040", fulfillment_type="0")
+    _r9_storeless_line(session, "19000000102")
+    session.commit()
+
+    PmcPurchaseDwsRefresher(session, now=NOW).refresh(source_account_ref=ACCOUNT, today=TODAY)
+    row = _board(session)[("PO-R9", "LR9", "")]
+    assert (row.item_id, row.item_id_match_status, row.store_id, row.store_attributed) == (
+        "19000000102",
+        "matched",
+        STORE,
+        True,
+    )
+
+
+def test_r9a_published_wfs_and_wfs_eligible_on_two_stores_is_a_conflict(
+    session: Session,
+) -> None:
+    """Both count under R-9a since Rocky 2026-12-14, so a human picks the store."""
+    _r9_listing(session, STORE, "19000000102", "TT8040", fulfillment_type="1")
+    _r9_listing(session, "999000111", "19000000102", "TT8040", fulfillment_type="0")
+    _r9_storeless_line(session, "19000000102")
+    session.commit()
+
+    PmcPurchaseDwsRefresher(session, now=NOW).refresh(source_account_ref=ACCOUNT, today=TODAY)
+    row = _board(session)[("PO-R9", "LR9", "")]
+    assert (row.item_id, row.item_id_match_status) == (None, "conflict")
+    assert row.source_lineage_json["item_id_evidence"]["remark_store_conflict"] == sorted(
+        [STORE, "999000111"]
+    )

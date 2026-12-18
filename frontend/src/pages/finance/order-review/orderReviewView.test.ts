@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS, exportBody, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiPeriod } from "./orderReviewApi";
-import { actionText, batchScopesOf, localTime, parseImportRows, periodOptionsOf, requestKeyFor, revertStage, scopeRefOf, sourceParts, storeLabel } from "./orderReviewView";
+import { DEFAULT_FILTERS, exportBody, lineBody, parsePeriod, periodValue, splitSearch, type ApiCostSource, type ApiLine, type ApiPeriod } from "./orderReviewApi";
+import {
+  actionText, batchGroupsOf, cellEditState, cellPrefill, collapsePeriodValues, dateValue, entryMskuOf, expandPeriodValues, localTime, orderScopesOf, parseImportRows, periodOptionsOf, periodPickerOptions,
+  requestKeyFor, revertStage, scopeRefOf, sourceKindText, sourceParts, storeLabel, queuedText,
+} from "./orderReviewView";
 
 const period = (store_id: string, store_name: string | null, period_key: string, report_date: string) =>
   ({ store_id, store_name, period_key, report_date }) as ApiPeriod;
@@ -30,6 +33,27 @@ describe("期的下拉：回款日 · 店铺名", () => {
   it("店铺名为空时显示店铺 ID 并注明", () => {
     expect(storeLabel({ store_id: "9009", store_name: null })).toBe("9009（店铺维表无此店）");
   });
+
+  it("每个结算日先一行「回款日（N 家店）」，下面逐期列（Rocky 2026-12-08）", () => {
+    expect(periodPickerOptions(periods, [], "2026-11-17").map((o) => [o.value, o.label])).toEqual([
+      ["date:2026-11-17", "2026-11-17（2 家店 · 最新）"],
+      ["9001|k1", "2026-11-17 · SYN01（最新）"],
+      ["9002|k2", "2026-11-17 · SYN02（最新）"],
+      ["date:2026-11-03", "2026-11-03（2 家店）"],
+      ["9003|k3", "2026-11-03 · 9003（店铺维表无此店）"],
+      ["9001|k0", "2026-11-03 · SYN01"],
+    ]);
+    // 选了店铺：只算这些店
+    expect(periodPickerOptions(periods, ["9001"]).map((o) => o.label)).toEqual(["2026-11-17（1 家店）", "2026-11-17 · SYN01", "2026-11-03（1 家店）", "2026-11-03 · SYN01"]);
+  });
+
+  it("勾结算日 = 这天全部店铺；全选了的结算日显示成一行，没选全的照旧逐期", () => {
+    expect(expandPeriodValues([dateValue("2026-11-17"), "9001|k0", "9001|k1"], periods, [])).toEqual(["9002|k2", "9001|k1", "9001|k0"]);
+    expect(expandPeriodValues([dateValue("2026-11-17")], periods, ["9002"])).toEqual(["9002|k2"]);
+    expect(collapsePeriodValues(["9002|k2", "9001|k1", "9001|k0"], periods, [])).toEqual([dateValue("2026-11-17"), "9001|k0"]);
+    expect(collapsePeriodValues(["9001|k0"], periods, ["9001"])).toEqual([dateValue("2026-11-03")]);
+    expect(collapsePeriodValues([], periods, [])).toEqual([]);
+  });
 });
 
 describe("成本来源拆成来源类型 / 单据号", () => {
@@ -44,6 +68,16 @@ describe("成本来源拆成来源类型 / 单据号", () => {
       { kind: "missing", kindText: "无来源", ref: "9000001", quantity: 1 },
       { kind: "refund", kindText: "退款冲回", ref: "", quantity: null },
     ]);
+  });
+
+  it("来源类型只列类型、不带件数，同类型只写一次，多种用顿号连（Rocky 2026-12-08）", () => {
+    const sources = [
+      { kind: "shipment", scope_ref: "shipping:SP1", quantity: "2" },
+      { kind: "shipment", scope_ref: "shipping:SP2", quantity: "1" },
+      { kind: "last_received", scope_ref: "order:9000001", quantity: "1" },
+    ] as ApiCostSource[];
+    expect(sourceKindText(sources)).toBe("发货单、最近签收");
+    expect(sourceKindText([])).toBe("");
   });
 });
 
@@ -87,6 +121,9 @@ describe("第二批：导出、撤销、备注的小工具", () => {
     expect(Object.keys(body).sort()).toEqual(queryKeys.sort());
     expect([body.sort_by, body.statuses]).toEqual(["store_name", ["pending"]]);
     expect(body.periods).toEqual([{ store_id: "9001", period_key: "k1" }]);
+    // 带上列设置里选中的列（按页面顺序），只导这些列（Rocky 2026-12-08）
+    expect(exportBody(filters, ["purchaseOrder", "msku"]).columns).toEqual(["purchaseOrder", "msku"]);
+    expect(exportBody(filters, [])).not.toHaveProperty("columns");
   });
 
   it("审核动作的中文", () => {
@@ -118,17 +155,27 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
   const scopeOf = (row: { store_id: string; sku: string | null; fulfillment_type: "wfs" | "seller"; ref: string | null }) =>
     row.ref ? [{ msku: "M1", shipping_list_code: row.ref, label: `M1 × 发货单 ${row.ref}` }] : [];
 
-  it("同一本地 SKU：按 店铺 × MSKU × 单据 去重，没范围的行只计跳过", () => {
-    const plan = batchScopesOf([
+  it("同一本地 SKU 一组：按 店铺 × MSKU × 单据 去重，没范围的行只计跳过", () => {
+    const plan = batchGroupsOf([
       { store_id: "9001", sku: "S1", fulfillment_type: "wfs" as const, ref: "SP1" },
       { store_id: "9001", sku: "S1", fulfillment_type: "seller" as const, ref: "SP1" },
       { store_id: "9002", sku: "S1", fulfillment_type: "wfs" as const, ref: "SP1" },
       { store_id: "9001", sku: "S1", fulfillment_type: "wfs" as const, ref: null },
     ], scopeOf);
-    expect("scopes" in plan && plan.sku).toBe("S1");
-    if (!("scopes" in plan)) throw new Error("expected scopes");
-    expect(plan.skipped).toBe(1);
-    expect(plan.scopes.map((s) => [s.store_id, s.rows, s.seller])).toEqual([["9001", 2, true], ["9002", 1, false]]);
+    if (!("groups" in plan)) throw new Error("expected groups");
+    expect(plan.groups.map((g) => [g.title, g.seller])).toEqual([["本地 SKU S1", true]]);
+    expect([plan.scopes, plan.skipped]).toEqual([2, 1]);
+    expect(plan.groups[0].scopes.map((s) => [s.store_id, s.rows, s.seller])).toEqual([["9001", 2, true], ["9002", 1, false]]);
+  });
+
+  it("不同本地 SKU 分组各填各的价；没有本地 SKU 的按 MSKU 成组（Rocky 2026-12-08 方案 A）", () => {
+    const row = (sku: string | null, ref: string, fulfillment_type: "wfs" | "seller" = "wfs") => ({ store_id: "9001", sku, fulfillment_type, ref });
+    const plan = batchGroupsOf([row("S1", "SP1"), row("S2", "SP2", "seller"), row(null, "SP3"), row("S1", "SP4")], scopeOf);
+    if (!("groups" in plan)) throw new Error("expected groups");
+    expect(plan.groups.map((g) => [g.title, g.scopes.length, g.seller])).toEqual([
+      ["本地 SKU S1", 2, false], ["本地 SKU S2", 1, true], ["MSKU M1（无本地 SKU）", 1, false],
+    ]);
+    expect(plan.scopes).toBe(4);
   });
 
   it("发货单号和出库单号刚好一样：是两张单据，分开录（#399 复审第 1 项）", () => {
@@ -136,9 +183,9 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
       { msku: "M1", shipping_list_code: "ABC001", label: "M1 × 发货单 ABC001" },
       { msku: "M1", outbound_order_no: "ABC001", label: "M1 × 出库单 ABC001" },
     ];
-    const plan = batchScopesOf([{ store_id: "9001", sku: "S1", fulfillment_type: "seller" as const }], twoKinds);
-    if (!("scopes" in plan)) throw new Error("expected scopes");
-    expect(plan.scopes.map(scopeRefOf)).toEqual(["shipping:ABC001", "outbound:ABC001"]);
+    const plan = batchGroupsOf([{ store_id: "9001", sku: "S1", fulfillment_type: "seller" as const }], twoKinds);
+    if (!("groups" in plan)) throw new Error("expected groups");
+    expect(plan.groups[0].scopes.map(scopeRefOf)).toEqual(["shipping:ABC001", "outbound:ABC001"]);
     expect(scopeRefOf({ platform_order_no: "900001" })).toBe("order:900001");
   });
 
@@ -151,31 +198,88 @@ describe("第三批：批量录成本的范围、导入表格的解析", () => {
     expect(requestKeyFor(slot, "B")).toBe(second);
   });
 
-  it("本地 SKU 不同、为空、没勾选、都没范围：给出原因", () => {
+  it("没勾选、都没范围、超过一次上限：给出原因", () => {
     const row = (sku: string | null, ref: string | null) => ({ store_id: "9001", sku, fulfillment_type: "wfs" as const, ref });
-    expect(batchScopesOf([], scopeOf)).toEqual({ error: "先勾选订单行" });
-    expect(batchScopesOf([row("S1", "SP1"), row("S2", "SP2")], scopeOf)).toMatchObject({ error: expect.stringContaining("只允许同一本地 SKU") });
-    expect(batchScopesOf([row(null, "SP1")], scopeOf)).toMatchObject({ error: expect.stringContaining("没有本地 SKU") });
-    expect(batchScopesOf([row("S1", null)], scopeOf)).toMatchObject({ error: expect.stringContaining("没有可录入的范围") });
+    expect(batchGroupsOf([], scopeOf)).toEqual({ error: "先勾选订单行" });
+    expect(batchGroupsOf([row("S1", null)], scopeOf)).toMatchObject({ error: expect.stringContaining("没有可录入的范围") });
+    const many = Array.from({ length: 501 }, (_, i) => row("S1", `SP${i}`));
+    expect(batchGroupsOf(many, scopeOf)).toMatchObject({ error: expect.stringContaining("一次最多录 500 个范围") });
   });
 
-  it("导入表格：店铺名或编号都认，单号三选一，金额至少一项且不小于 0，错误行不拦其他行", () => {
+  it("导入表格（PR-B 只按订单录）：表头带说明也认，订单号必填，金额至少一项且不小于 0，旧模板提示重新下载", () => {
     const storeIdOf = (v: string) => (v === "SYN01" || v === "9001" ? "9001" : null);
     const rows = parseImportRows([
-      { 店铺: "SYN01", MSKU: "M1", 发货单号: "SP1", 采购价: "29", 头程: "13.87", 原因: "" },
-      { 店铺: "9001", MSKU: "M2", 平台订单号: "900000000000000001", 采购价: "1,234.5", 尾程: " 6.5 ", 原因: "补尾程" },
-      { 店铺: "不存在", MSKU: "M3", 发货单号: "SP3", 采购价: "1" },
-      { 店铺: "SYN01", MSKU: "M4", 发货单号: "SP4", 出库单号: "OB4", 采购价: "1" },
-      { 店铺: "SYN01", MSKU: "M5", 发货单号: "SP5" },
-      { 店铺: "SYN01", MSKU: "M6", 发货单号: "SP6", 采购价: "-1" },
-      { 店铺: "SYN01", MSKU: "", 发货单号: "SP7", 采购价: "1" },
-      { 店铺: "SYN01", MSKU: "M9", 发货单号: "SP9", 采购价: "1", __rowNum__: 11 }, // 表格中间有空行：用真实行号
+      { "店铺（必填）": "SYN01", "MSKU（必填）": "M1", "订单号（必填：客户订单号或采购订单号）": "900000000000000001", "采购价（三项至少填一项）": "29", 头程: "13.87", "原因（选填）": "" },
+      { 店铺: "9001", MSKU: "M2", 订单号: "129000000000000002", 采购价: "1,234.5", "尾程（自发货）": " 6.5 ", 原因: "补尾程" },
+      { 店铺: "不存在", MSKU: "M3", 订单号: "9", 采购价: "1" },
+      { 店铺: "SYN01", MSKU: "M4", 发货单号: "SP4", 采购价: "1" },
+      { 店铺: "SYN01", MSKU: "M5", 订单号: "9" },
+      { 店铺: "SYN01", MSKU: "M6", 订单号: "9", 采购价: "-1" },
+      { 店铺: "SYN01", MSKU: "", 订单号: "9", 采购价: "1" },
+      { 店铺: "SYN01", MSKU: "M8", 订单号: "", 采购价: "1" },
+      { 店铺: "SYN01", MSKU: "M9", 平台订单号: "900000000000000009", 采购价: "1", __rowNum__: 11 }, // 旧模板的平台订单号也认；用真实行号
+      { 店铺: "SYN01", MSKU: "M10", 订单号: "1.29E+17", 采购价: "1" }, // Excel 把长订单号改成了科学计数
     ], storeIdOf);
     expect(rows.map((r) => [r.row, r.error])).toEqual([
-      [2, null], [3, null], [4, "找不到这个店铺（填店铺名或店铺编号）"], [5, "发货单号 / 出库单号 / 平台订单号要填一个、只能填一个"],
-      [6, "采购价 / 头程 / 尾程至少填一项"], [7, "金额要是不小于 0 的数字"], [8, "MSKU 没填"], [12, null],
+      [2, null], [3, null], [4, "找不到这个店铺（填店铺名或店铺编号）"], [5, "现在只按订单录：这是旧模板，请重新下载模板，填订单号"],
+      [6, "采购价 / 头程 / 尾程至少填一项"], [7, "金额要是不小于 0 的数字"], [8, "MSKU 没填"], [9, "订单号没填（客户订单号或采购订单号）"], [12, null],
+      [11, "订单号格式不对：Excel 可能把长数字改成了科学计数，请把订单号列设成文本后重填"],
     ]);
-    expect(rows[0].item).toEqual({ store_id: "9001", scope: { msku: "M1", shipping_list_code: "SP1", outbound_order_no: null, platform_order_no: null }, purchase_cny: "29.0000", head_cny: "13.8700", last_leg_cny: null, reason: null });
-    expect(rows[1].item).toEqual({ store_id: "9001", scope: { msku: "M2", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900000000000000001" }, purchase_cny: "1234.5000", head_cny: null, last_leg_cny: "6.5000", reason: "补尾程" });
+    // 空白 = 这一项不改，不是 0
+    expect(rows[1].item?.head_cny).toBeNull();
+    expect(rows[0].item).toEqual({ store_id: "9001", scope: { msku: "M1", shipping_list_code: null, outbound_order_no: null, platform_order_no: "900000000000000001" }, purchase_cny: "29.0000", head_cny: "13.8700", last_leg_cny: null, reason: null });
+    expect(rows[1].item).toEqual({ store_id: "9001", scope: { msku: "M2", shipping_list_code: null, outbound_order_no: null, platform_order_no: "129000000000000002" }, purchase_cny: "1234.5000", head_cny: null, last_leg_cny: "6.5000", reason: "补尾程" });
+  });
+});
+
+describe("PR-B：按订单录、成本格", () => {
+  const base = {
+    msku: "M1", line_kind: "sale", fulfillment_type: "wfs", review_status: "pending", platform_order_no: "900001",
+    purchase: { amount: "3", currency_code: "CNY" }, head: { amount: "3.5", currency_code: "CNY" }, last_leg: null,
+    cost_sources: [{ kind: "shipment", msku: "M1", scope_ref: "shipping:SP1" }], cost_entry: null,
+  } as unknown as ApiLine;
+  const withSources = (cost_sources: ApiCostSource[], extra: Partial<ApiLine> = {}) => ({ ...base, cost_sources, ...extra }) as ApiLine;
+
+  it("录入用的 MSKU 和计算规则同一取法：段的 MSKU，段没有用行的；不止一个返回空", () => {
+    expect(entryMskuOf(base)).toBe("M1");
+    expect(entryMskuOf(withSources([{ kind: "missing" }], { msku: "M9" }))).toBe("M9");
+    expect(entryMskuOf(withSources([{ kind: "shipment", msku: "A" }, { kind: "shipment", msku: "B" }]))).toBeNull();
+    expect(entryMskuOf(withSources([], { msku: null }))).toBeNull();
+  });
+
+  it("批量每行按订单录；退款行、没有 MSKU 的行跳过", () => {
+    expect(orderScopesOf(base)).toEqual([{ msku: "M1", platform_order_no: "900001", label: "M1 × 订单 900001" }]);
+    expect(orderScopesOf({ ...base, line_kind: "refund" } as ApiLine)).toEqual([]);
+    expect(orderScopesOf(withSources([], { msku: null }))).toEqual([]);
+  });
+
+  it("成本格能不能改：没权限不显示；WFS 的尾程不显示；已审 / 退款 / 没 MSKU 置灰写原因；待审、自动通过、退回可改", () => {
+    expect(cellEditState(base, "purchase", false)).toBeNull();
+    expect(cellEditState(base, "last_leg", true)).toBeNull();
+    expect(cellEditState({ ...base, fulfillment_type: "seller" } as ApiLine, "last_leg", true)).toEqual({});
+    expect(cellEditState({ ...base, review_status: "final_passed" } as ApiLine, "head", true)).toEqual({ reason: "已审核的行先退回再改" });
+    expect(cellEditState({ ...base, line_kind: "refund" } as ApiLine, "head", true)?.reason).toContain("退款行");
+    expect(cellEditState(withSources([], { msku: null }), "head", true)?.reason).toContain("先补 Listing 映射");
+    expect(cellEditState(withSources([{ kind: "cancelled_refund" }]), "head", true)?.reason).toContain("同期卖出又取消");
+    expect(orderScopesOf(withSources([{ kind: "cancelled_refund" }]))).toEqual([]);
+    for (const status of ["pending", "auto", "rejected"] as const) expect(cellEditState({ ...base, review_status: status } as ApiLine, "purchase", true)).toEqual({});
+  });
+
+  it("小框预填：录过的取录入值；固定值来源留空；其他取格子当前值", () => {
+    expect(cellPrefill(base, "head")).toBe(3.5);
+    expect(cellPrefill(withSources([{ kind: "fixed_value", msku: "M1" }]), "purchase")).toBeNull();
+    const entered = { ...base, cost_entry: { id: "e", purchase_cny: "4.7000", head_cny: null, last_leg_cny: null, actor_id: "u", created_at: "2026-12-11T00:00:00Z" } } as ApiLine;
+    expect(cellPrefill(entered, "purchase")).toBe(4.7);
+    expect(cellPrefill(entered, "head")).toBe(3.5);
+  });
+});
+
+describe("录成本后的提示：排队的期", () => {
+  it("没有排队不加字，有排队写明几期稍后自动重算", () => {
+    expect(queuedText(0)).toBe("");
+    expect(queuedText(undefined)).toBe("");
+    expect(queuedText(2)).toBe("，2 期稍后自动重算（约几十秒，刷新可见）");
+    expect(queuedText(2, true)).toBe("，2 期待自动重算恢复后再算");
+    expect(queuedText(0, true)).toBe("");
   });
 });

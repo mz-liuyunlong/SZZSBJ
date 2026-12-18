@@ -10,6 +10,7 @@ const expected = {
   products: [
     "products_product_management",
     "products_listing_management",
+    "products_walmart_products",
     "products_woocommerce_product_management",
     "products_clearance_center",
     "products_new_product_analysis",
@@ -18,12 +19,14 @@ const expected = {
   sales: [
     "sales_daily_sales",
     "sales_order_profit",
+    "sales_review_accelerator",
   ],
   aftersales: [
     "aftersales_refund_management",
   ],
   warehouse: [
     "warehouse_wfs_fee_alert",
+    "warehouse_walmart_storage_fee",
     "warehouse_removal_disposal",
     "warehouse_inbound_difference",
     "warehouse_inventory_age",
@@ -140,6 +143,20 @@ describe("secondary menu cleanup", () => {
       expect(isMockPageVisibleForRole("admin", semPage, ["*"])).toBe(true);
       expect(isMockPageAccessibleForRole("admin", semPage, ["*"])).toBe(true);
     }
+  });
+
+  it("puts 评价加速器 right after 订单利润 under sales, for super admins only (Rocky 2026-12-14)", () => {
+    const group = navigation.find((item) => item.key === "sales");
+    if (!group) throw new Error("sales group missing");
+    const page = group.children.find((item) => item.key === "sales_review_accelerator");
+    if (!page) throw new Error("sales_review_accelerator missing");
+    expect(page.title).toBe("评价加速器");
+    expect(page.path).toBe("/sales/review-accelerator");
+    expect(page.viewPermissionKey).toBe("page:sales:review-accelerator:view");
+    const salesUser = ["page:sales:order-profit:view", "page:sales:daily-sales:view"];
+    expect(isMockPageVisibleForRole("user", page, salesUser)).toBe(false);
+    expect(isMockPageAccessibleForRole("user", page, salesUser)).toBe(false);
+    expect(isMockPageAccessibleForRole("admin", page, ["*"])).toBe(true);
   });
 
   it("restores operation logs and hides calendar only in the secondary menu", () => {

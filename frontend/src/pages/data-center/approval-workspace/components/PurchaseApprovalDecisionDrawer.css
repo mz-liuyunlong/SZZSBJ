@@ -630,3 +630,14 @@
 
 /* PURCHASE_READABILITY_CONSISTENCY_V4B */
 /* PURCHASE_TYPOGRAPHY_SINGLE_SOURCE_V5 */
+
+/* NP_PURCHASE_HEADER_IMAGE_V1 */
+.approval-demo--purchase .purchase-decision__product-image {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  margin-right: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}

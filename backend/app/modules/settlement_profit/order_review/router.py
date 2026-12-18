@@ -24,7 +24,7 @@ from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_i
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
-from app.modules.settlement_profit.order_review import service
+from app.modules.settlement_profit.order_review import recalc_control, service
 from app.modules.settlement_profit.order_review.export import BEIJING, XLSX_MEDIA_TYPE
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchRequest,
@@ -33,6 +33,9 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostEntryRead,
     CostEntryResult,
     CostEntryRevoke,
+    CostHistoryData,
+    LineCostResult,
+    LineCostUpdate,
     LineExportRequest,
     LineFilterBody,
     LineListData,
@@ -40,6 +43,8 @@ from app.modules.settlement_profit.order_review.schemas import (
     LineQueryRequest,
     LookupData,
     PeriodListData,
+    RecalcControlRead,
+    RecalcControlRequest,
     RecalcRequest,
     RecalcResultData,
     ReviewRequest,
@@ -236,6 +241,7 @@ def export_lines(
             filters=_body_filters(payload),
             sort_by=payload.sort_by,
             sort_order=payload.sort_order,
+            columns=payload.columns,
         )
     except service.OrderReviewError as exc:
         raise _api_error(exc) from exc
@@ -311,6 +317,52 @@ def post_cost_entry(
     try:
         data = service.create_cost_entry(
             session,
+            payload,
+            actor=principal.user_id,
+            actor_role=COST_ENTRY_PERMISSION,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key,
+        )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/lines/{line_key}/cost-history",
+    responses=ERRORS,
+    operation_id="getFinanceOrderReviewLineCostHistory",
+    summary="一行的成本修改历史：会套到这一行的全部录入（含被替换、撤销的），新的在前",
+)
+def get_line_cost_history(
+    request: Request, session: db_session, principal: reader, line_key: str
+) -> SuccessEnvelope[CostHistoryData, None]:
+    del principal
+    try:
+        data = service.line_cost_history(session, line_key)
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.put(
+    "/lines/{line_key}/cost",
+    responses=ERRORS,
+    operation_id="setFinanceOrderReviewLineCost",
+    summary="成本格直接录入：改一行的采购价 / 头程 / 尾程中的一项（按订单录，只入队、不当场重算）",
+)
+def put_line_cost(
+    request: Request,
+    session: db_session,
+    principal: cost_writer,
+    line_key: str,
+    payload: LineCostUpdate,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[LineCostResult, None]:
+    try:
+        data = service.set_line_cost(
+            session,
+            line_key,
             payload,
             actor=principal.user_id,
             actor_role=COST_ENTRY_PERMISSION,
@@ -442,9 +494,60 @@ def post_recalc(
     principal: recalculator,
     payload: RecalcRequest,
 ) -> SuccessEnvelope[RecalcResultData, None]:
-    del principal
     try:
-        data = service.recalc(session, payload)
+        data = service.recalc(
+            session, payload, actor=principal.user_id, request_id=get_request_id(request)
+        )
     except service.OrderReviewError as exc:
         raise _api_error(exc) from exc
     return success_response(request, data=data)
+
+
+@router.get(
+    "/recalc-control",
+    responses=ERRORS,
+    operation_id="getFinanceOrderReviewRecalcControl",
+    summary="自动重算暂停 / 恢复状态和队列统计（只读）",
+)
+def get_recalc_control(
+    request: Request,
+    session: db_session,
+    principal: reader,
+) -> SuccessEnvelope[RecalcControlRead, None]:
+    del principal
+    return success_response(request, data=recalc_control.control_status(session))
+
+
+@router.post(
+    "/recalc-control",
+    responses=ERRORS,
+    operation_id="setFinanceOrderReviewRecalcControl",
+    summary="暂停 / 恢复自动重算（同步照常入队；页面手动重算不受影响）",
+)
+def post_recalc_control(
+    request: Request,
+    session: db_session,
+    principal: recalculator,
+    payload: RecalcControlRequest,
+    # 写接口一律要求 Idempotency-Key（PRP §5）：缺失 → 422；同一个编号再来只回放当前状态
+    # （replayed = true），不再改暂停 / 恢复；同一个编号换了动作或原因 → 409
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[RecalcControlRead, None]:
+    try:
+        data, replayed = recalc_control.set_paused(
+            session,
+            action=payload.action,
+            actor=principal.user_id,
+            reason=payload.reason,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key.strip(),
+        )
+    except recalc_control.RecalcControlConflict:
+        raise _api_error(
+            service.OrderReviewError(
+                409,
+                service.ERR_IDEMPOTENCY_REUSED,
+                "这个请求编号已用于另一种暂停 / 恢复请求",
+            )
+        ) from None
+    return success_response(request, data=data.model_copy(update={"replayed": replayed}))

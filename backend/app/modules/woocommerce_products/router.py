@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import require_super_admin
+from app.core.permissions import has_permission, require_permission, require_super_admin
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .price_edit import PriceEditRequest, update_price
@@ -24,6 +24,8 @@ from .service import (
 
 router = APIRouter(prefix="/api/woocommerce/products", tags=["WooCommerce products"])
 User = Annotated[Principal, Depends(require_principal)]
+# Reuse the existing pricing action; do not grant remote writes with read access alone.
+PRICE_EDIT_PERMISSION = "action:products:product-management:recalculate-pricing"
 
 
 @router.get(
@@ -31,7 +33,7 @@ User = Annotated[Principal, Depends(require_principal)]
 )
 def list_products(
     request: Request,
-    _: User,
+    principal: User,
     page: int = Query(1, ge=1, le=1000000),
     page_size: int = Query(50, ge=1, le=1000),
     keyword: str = Query("", max_length=255),
@@ -52,24 +54,24 @@ def list_products(
     if any(len(v) > 200 for v in (store, brand, stock, description)):
         raise ApiError(code="WOO_FILTER_LIMIT", status_code=422)
     try:
-        return success_response(
-            request,
-            data=read_catalog(
-                page=page,
-                page_size=page_size,
-                keyword=keyword,
-                search_type=search_type,
-                stores_filter=store,
-                brands_filter=brand,
-                stock_filter=stock,
-                description_filter=description,
-                link_status=link_status,
-                status=status,
-                sort_key=sort_key,
-                sort_order=sort_order,
-            ),
-            meta=None,
+        data = read_catalog(
+            page=page,
+            page_size=page_size,
+            keyword=keyword,
+            search_type=search_type,
+            stores_filter=store,
+            brands_filter=brand,
+            stock_filter=stock,
+            description_filter=description,
+            link_status=link_status,
+            status=status,
+            sort_key=sort_key,
+            sort_order=sort_order,
         )
+        can_edit_price = has_permission(principal, PRICE_EDIT_PERMISSION)
+        for row in data["items"]:
+            row["canEditPrice"] = can_edit_price
+        return success_response(request, data=data, meta=None)
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None
 
@@ -91,7 +93,11 @@ def get_rules(request: Request, _: User):
     response_model=SuccessEnvelope[dict[str, object], None],
     operation_id="saveWooProductRules",
 )
-def put_rules(request: Request, payload: RuleWrite, principal: User):
+def put_rules(
+    request: Request,
+    payload: RuleWrite,
+    principal: Annotated[Principal, Depends(require_super_admin)],
+):
     try:
         return success_response(
             request, data=save_rules(payload, actor=principal.user_id), meta=None
@@ -144,7 +150,7 @@ def put_product_price(
     store_id: UUID,
     product_id: int,
     payload: PriceEditRequest,
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[Principal, Depends(require_permission(PRICE_EDIT_PERMISSION))],
 ):
     try:
         return success_response(
@@ -154,3 +160,19 @@ def put_product_price(
         )
     except WooCommerceConfigError as exc:
         raise ApiError(code=exc.code, status_code=exc.status) from None
+
+
+@router.get(
+    "/publish-records",
+    response_model=SuccessEnvelope[dict[str, object], None],
+    operation_id="listWooPublishRecords",
+)
+def publish_records(
+    request: Request,
+    _: Annotated[Principal, Depends(require_super_admin)],
+    page: int = Query(1, ge=1, le=1000000),
+    page_size: int = Query(50, ge=1, le=200),
+):
+    from .auto_publish_repository import read_records
+
+    return success_response(request, data=read_records(page, page_size), meta=None)

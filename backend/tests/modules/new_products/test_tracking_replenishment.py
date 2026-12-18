@@ -111,6 +111,9 @@ def setup(monkeypatch, *, final="打品成功", pending=False, prior=None):
         def _event(self, *a):
             called.append(a)
 
+    from app.modules.new_products import tracking_archive
+
+    monkeypatch.setattr(tracking_archive, "states", lambda *a: {})
     monkeypatch.setattr(r, "NewProductService", Service)
     monkeypatch.setattr(r, "historical_snapshots", lambda *a: {})
     monkeypatch.setattr(r, "find", lambda *a, **k: prior)

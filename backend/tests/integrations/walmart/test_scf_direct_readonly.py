@@ -34,6 +34,13 @@ def test_opt_in_reuses_existing_readonly_direct_egress(monkeypatch):
     monkeypatch.setenv("SZZSBJ_WALMART_DIRECT_PUBLIC_APPROVED", "1")
     monkeypatch.delenv("SZZSBJ_WALMART_PRIVATE_PROXIES", raising=False)
     resolver = FakeResolver()
+    monkeypatch.delenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", raising=False)
+    monkeypatch.delenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, raising=False)
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
+        scf_runtime._transport_from_env(
+            store="HK2613", secrets=resolver, signed=True, write_mode=False
+        )
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     value = scf_runtime._transport_from_env(
         store="HK2613", secrets=resolver, signed=True, write_mode=False
     )

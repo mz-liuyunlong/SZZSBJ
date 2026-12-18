@@ -19,6 +19,7 @@ def rows_for(rate, quantity, start):
                     "rowIndex": 0,
                     "salesNum": 1,
                     "platformLogisticsAmount": 0,
+                    "wfsShipmentFee": 0,
                     "settlementDate": "2026-09-10",
                 },
                 {
@@ -27,7 +28,8 @@ def rows_for(rate, quantity, start):
                     "uniqueId": f"fee-{start + index}",
                     "rowIndex": 1,
                     "salesNum": 0,
-                    "platformLogisticsAmount": str(-rate),
+                    "platformLogisticsAmount": 0,
+                    "wfsShipmentFee": str(-rate),
                     "settlementDate": "2026-09-10",
                 },
             ]

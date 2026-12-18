@@ -74,6 +74,15 @@ def require_source_account_scope(
                 else:
                     allowed = frozenset()
 
+    # A global cross-store publishing task must not be executable by a partial-scope user.
+    if "system:woo-auto-publish" in allowed and (
+        principal.user_id == PREVIEW_PRINCIPAL_ID or "*" not in principal.permissions
+    ):
+        allowed = frozenset(allowed) - {"system:woo-auto-publish"}
+    if "system:listing-evaluation" in allowed:
+        from app.modules.listing_rule_config.task_center import restrict_global_scope
+
+        allowed = restrict_global_scope(session, allowed)
     if not allowed or any(not value or value != value.strip() for value in allowed):
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
     return frozenset(allowed)

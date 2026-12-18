@@ -88,3 +88,64 @@ def test_page_exact_identity(db):
 def test_invalid_note(value):
     with pytest.raises(ValidationError):
         payload(value, 0)
+
+
+def test_tracking_and_performance_share_remark(db, monkeypatch):
+    monkeypatch.setattr(service, "require_tracking_membership", lambda *args: None)
+    write(db, "first", 0)
+    saved = service.save(
+        db,
+        None,
+        frozenset({KEY[0]}),
+        payload("tracking edit", 1),
+        "operator",
+        "req-tracking",
+        tracking_scope=True,
+    )
+    assert saved.version == 2 and saved.remark == "tracking edit"
+    assert repo.view(repo.latest_page(db, [KEY])[KEY]).remark == "tracking edit"
+    assert repo.view(repo.latest_page(db, [OTHER]).get(OTHER)).version == 0
+    with pytest.raises(Exception) as exc:
+        write(db, "stale performance draft", 1)
+    assert exc.value.code == "NP_REMARK_VERSION_CONFLICT"
+
+
+def test_tracking_rejects_unenrolled_listing(db, monkeypatch):
+    from app.modules.new_products import historical_tracking, tracking_read
+
+    monkeypatch.setattr(historical_tracking, "snapshots", lambda *args: {})
+    monkeypatch.setattr(tracking_read, "_saved_decisions", lambda *args: {})
+    with pytest.raises(Exception) as exc:
+        service.save(
+            db,
+            None,
+            frozenset({KEY[0]}),
+            payload("not enrolled", 0),
+            "operator",
+            "req",
+            tracking_scope=True,
+        )
+    assert exc.value.code == "NP_REMARK_NOT_IN_TRACKING"
+    assert not repo.latest_page(db, [KEY])
+
+
+def test_tracking_accepts_historical_enrollment(db, monkeypatch):
+    from app.modules.new_products import historical_tracking, tracking_read
+
+    monkeypatch.setattr(historical_tracking, "snapshots", lambda *args: {KEY: {}})
+    monkeypatch.setattr(tracking_read, "_saved_decisions", lambda *args: {})
+    monkeypatch.setattr(
+        service,
+        "NewProductService",
+        lambda *a, **kw: SimpleNamespace(_listing=lambda *a, **kw: object()),
+    )
+    saved = service.save(
+        db,
+        None,
+        frozenset({KEY[0]}),
+        payload("historical", 0),
+        "operator",
+        "req",
+        tracking_scope=True,
+    )
+    assert saved.version == 1 and saved.remark == "historical"

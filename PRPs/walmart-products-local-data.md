@@ -1,3 +1,5 @@
+> #403 更新：下文保留为历史设计记录。当前商品和仓储费页面采用 `build_production_gateway` 及受保护共享策略，不再使用本地文件、SSH、子服务器或自定义 Vite 插件。当前运行说明见 `frontend/dev/walmart-storage-fee-preview.md`。旧设计中的部署和迁移步骤不适用于本次变更。
+
 # Walmart产品 — local DEV implementation
 
 Owner-confirmed scope: one business table in Products > Walmart产品, integrated into the existing MainLayout and navigation. No alternate demo or file picker. Only the data adapter is temporary; the feature component and field model are intended to be reused for formal backend integration. Page status testing; the route is visible in development only, subject to the existing page grant / wildcard. No new IAM grants or bypasses. No database, migration, production deployment, service restart, Git push or business-data write.

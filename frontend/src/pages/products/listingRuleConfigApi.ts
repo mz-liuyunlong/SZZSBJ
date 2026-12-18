@@ -1,4 +1,5 @@
 import { backendRequest } from "@/api/backendApi";
+import type { ListingEvaluationOptions } from "./listingEvaluationOptions";
 
 export type GradeStage =
   | "测品期" | "打品期" | "启动期" | "上升期" | "稳定期"
@@ -51,6 +52,7 @@ export interface ListingGradeRuleConfig {
   lifecycle: LifecycleRuleConfig;
   inventory_repair: InventoryRepairRuleConfig;
   follow_up: FollowUpRuleConfig;
+  v3?: ListingEvaluationOptions | null;
 }
 
 export interface ListingGradeRuleRead {

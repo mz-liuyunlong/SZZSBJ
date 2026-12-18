@@ -1,5 +1,58 @@
 # Data Interface Registry
 
+## Walmart V3 部署策略同步（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-POLICY-SYNC | 已审核版本的接口注册表和固定店铺规则 → 现有控制表逐店策略与 `registry-sync:v1` 部署记录 → 独立审批端 | Walmart 集成维护人，独立发布身份写入，审批端只读策略，主服务与 SCF 不获得发布权限 | 控制表保留当前版本、基准和策略摘要，变更意向沿用审计流。无新增业务数据、数据库表或 HTTP API。见 `PRPs/walmart-v3-policy-sync.md` 和 `docs/runbooks/walmart-v3-read-approval.md` |
+
+## Walmart V3 自动只读审批（candidate）
+
+| ID | 来源和目标 | 归属与权限 | 留存与依据 |
+|---|---|---|---|
+| WM-V3-READ-APPROVAL | 受保护网关的签名 POST → Redis 临时请求 → 独立审批端 → 现有云端一次性批准单与回执 | Walmart 集成维护人，沿用操作权限和店铺范围，独立策略额外限制发起人、操作和报表时间窗 | 无新业务 RAW、清洗、Core、页面或 HTTP API。短期请求和回执 15 秒过期，复用调用审计和写入账本。见 `PRPs/walmart-v3-read-approval.md`、`docs/runbooks/walmart-v3-read-approval.md` 及同一 PR |
+
+## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
+
+运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。
+
+**线路（刘云龙终审 #427）**：只走店铺子服务器（公共层 `backend/app/integrations/walmart/store_server/`，和 PMC 建货件共用；执行脚本加财务 5 个操作、逐项校验）；没有云函数直连。能跑的店 = `FINANCE_WFS_REPORT_STORES` ∩ 子服务器别名表 ∩ 店铺映射。评价加速器契约 `review_accelerator_items` 请求体改为只许 `filter.itemStatus` + `filter.dateRange`。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| 任务中心 `walmart` / `walmartWfsFeeReports`（handler `walmart.wfs_fee_reports.v2`，家族 `walmart_wfs_fee`，运行上限 10 分钟） | 每 5 分钟：排期（每店结算报表「今天往前 45 天～昨天」、每月 3 日起上个自然月仓储费）+ 挑出到点的步骤投 Celery；本身不调沃尔玛；登记脚本 `scripts/bootstrap_walmart_wfs_fee_governance.py`，接口可用、配置关、定时关 | candidate |
+| Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走店铺子服务器线路，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
+| `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |
+| `raw_walmart_wfs_fee_files`（0119） | `storage_path` 可空 + `archive_skipped` / `archive_skip_reason`（约束：跳过 ⇔ 没路径）；自动拉取的仓储费 / 空报表无新行不另存原件，结算报表一律存 | candidate |
+| `ods_walmart_review_accelerator_snapshots`（0119） | 加 `date_range`（7DAYS / 30DAYS）；评价加速器每周快照单独开关、默认关；走 v4、不改通道约定，一家店只读试拉核对返回结构后再开 | candidate |
+
+## 2026-12-08 WFS settlement V2 (PR #410, candidate)
+
+`wfsProfitOrder`: governed versioned cutover to POST `/basicOpen/finance/settlement/profitList` (query sign); existing task key, permissions and retention. RAW response pages and `gov_data_lineage` trace sales and fee source rows to `fact_walmart_wfs_fee_actual` (`lingxing_profit_order_v2`). Complete scoped API pagination remains mandatory. Valid V2 order facts are persisted independently of unmatched, ambiguous, credited or unresolved Listing orders. Existing `gov_integration_sync_anomalies` records order-level reviews; immutable `gov_integration_sync_run_events` isolation evidence protects partial snapshots and excludes affected MSKUs from detection. Exact-window retries re-collect the provider data; snapshots and case uniqueness prevent repeat accumulation. No DDL or new API. See `docs/delivery/wfs-settlement-v2-20261208.md`. V2 production validation (2026-12-10): nonzero delivery charges with unverified fulfilment are isolated by order/MSKU when identity and transaction type are valid; HTTP 200 provider code 500 shares the three-attempt page retry budget. Daily Sales accepts Walmart platform codes `10008` and `walmart` with exact account/store/item/MSKU identity. PR #417: reuse the current Product Management base fee; compare each V2 order against its applicable USD 1 retail-price surcharge (standard items under USD 10 only). Read the exact sale-row lineage and dynamic Product Price mapping (commonProductAmount/salesAmount or explicitly configured Walmart product amount); actual production field coverage must be verified. Missing price is unresolved, not zero. Verified fresh positive order evidence allows case creation independent of lifetime sales coverage; incomplete/mixed samples use actual sample excess rather than lifetime extrapolation. Normal evidence is append-only and excluded from the historical case's positive evidence display; existing workflows and claim amounts remain unchanged. The read-only review module reports prior cases by selected run/window without changing cases. Runtime activation remains explicitly controlled; scheduled execution is not enabled by this change.
+
+## 2026-12-08 WFS 待创建货件（C2a 只读列表，迁移 0114）
+
+PRP：`PRPs/pmc-wfs-creation.md`；API：`docs/api/pmc-wfs-pending-creation-api.md`。C2a 不调领星 / Walmart、不写数据。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `ops_wfs_creation_operations` / `ops_wfs_creation_tickets` / `ops_wfs_box_holds` / `evt_wfs_creation_events`（迁移 0114） | NEW_SYSTEM_OWNED；C2a 只读（C2b 写入）；迁移不写数据，有数据时拒绝回滚 | candidate |
+| `GET /api/pmc/wfs/pending-packing/rows`、`/options` | 查看 `page:pmc:wfs-pending-packing:view`；创建 `action:pmc:wfs-pending-packing:create`（high，只登记不授权）；读国内仓打包单 / 装箱 + 上面四张表，按来源账号和店铺数据范围过滤 | candidate |
+| 前端：WFS › 待创建货件 `/pmc/wfs/pending-packing`（`pmc_wfs_pending_packing`，status testing） | `frontend/src/pages/pmc/wfs/PendingCreation*`；右上角跳 WFS 店铺设置；满 3 天标红；「创建 WFS 货件」C2b 前置灰 | candidate |
+
+## 2026-12-08 Listing 当前判定说明修复（candidate）
+
+| 接口或字段 | 数据来源与边界 |
+|---|---|
+| `POST /api/listings/evaluation-preview/batch`，`explain_current=true` | 当前已结束业务日；原页面权限和来源账号范围；最多50项；只读；原显式试算开关保持不变 |
+| `lifecycle_history` | 当前归档、人工状态或最近匹配自动变更记录；缺失时不补造 |
+| `grade_history` | 精确 Listing、账号、店铺、Item、MSKU 的最新正式发布快照；原试算指标不能当正式重算明细 |
+| `short_financial` / `medium_financial` | 现有每日销售合格日，USD 金额和百分比利润率，空样本为 null |
+| `weekly_valid_days` / `weekly_average_sales` | 同现有生命周期算法的四周有效销量样本，空样本均值为 null |
+| `failures` / `preview_error` / `*_history_error` | 单商品安全错误或独立读取错误；不返回敏感异常，不更新正式状态 |
+
+仅调整已有读取接口，不新增表、同步任务、外部调用，不改变评级、生命周期、财务或正式发布规则。
+
 ## 2026-12-08 WFS 店铺设置（C1，迁移 0113）
 
 PRP：`PRPs/pmc-wfs-creation.md`（Rocky 2026-12-08 确认）；数据源决策：`docs/data-sources/decisions/pmc-wfs-store-settings-decision.md`（READY，无外部接口）；API：`docs/api/pmc-wfs-store-settings-api.md`；SOP：`docs/sop/pmc-wfs-store-settings.md`。
@@ -249,13 +302,14 @@ Registry Status: `draft; approved only after owner review and merge`
 | `api-finance-cashflow-imports-list-v1` | GET | `/api/finance/cashflow/imports` | 导入批次列表 | L1 + L12 | `landing_finance_cashflow_imports`、`raw_finance_cashflow_files`、`dq_run_finance_cashflow_import` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 本期没有前端界面 |
 | `api-finance-cashflow-imports-get-v1` | GET | `/api/finance/cashflow/imports/{import_id}` | 单批详情 | L1 + L12 | 同上 | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 本期没有前端界面 |
 | `api-finance-cashflow-imports-void-v1` | POST | `/api/finance/cashflow/imports/{import_id}/void` | 整批作废，行归属退回最近未作废批次 | L1 / L3 状态 | `landing_finance_cashflow_imports`、`std_finance_cashflow_lines` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 必填原因；本期没有前端界面 |
-| `api-finance-cashflow-accounts-v1` | GET | `/api/finance/cashflow/accounts` | 账户、流水条数、最近文件、覆盖区间 | L7 DIM + L3 | `dim_finance_cash_accounts`、`std_finance_cashflow_lines`、`raw_finance_cashflow_files` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 不返回识别用完整账号 |
+| `api-finance-cashflow-accounts-v1` | GET | `/api/finance/cashflow/accounts` | 账户、流水条数、最近文件、覆盖区间 | L7 DIM + L3 | `dim_finance_cash_accounts`、`std_finance_cashflow_lines`、`raw_finance_cashflow_files` | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 不返回识别用完整账号 |
 | `api-finance-cashflow-fx-sync-v1` | GET/POST | `/api/finance/cashflow/fx-rates/sync` | 查看、手动发起领星汇率同步 | 任务中心运行记录 | `gov_integration_sync_runs` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 财务设置 → 资金 汇率 | `approved` | `PRPs/lingxing-fx-rate-v1.md` | TBD | 不新写同步逻辑，复用 `lingxingFxRate` |
 | `api-finance-cashflow-fx-rates-v1` | GET | `/api/finance/cashflow/fx-rates` | 领星美元月汇率，只读 | L4 FACT | `fact_lingxing_fx_rate` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 财务设置 → 资金 汇率 | `approved` | `PRPs/lingxing-fx-rate-v1.md` | TBD | 只列 USD |
-| `api-finance-cashflow-categories-v1` | GET | `/api/finance/cashflow/categories` | 类别字典 | L7 DIM | `dim_finance_cash_categories` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 26 个类别 |
-| `api-finance-cashflow-lines-v1` | GET | `/api/finance/cashflow/lines` | 日记账流水，含类别、配对、单号、剔除、审核阶段、折人民币 | L3 + 读时计算 | `std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`cfg_finance_cash_classify_rules`、`manual_finance_cash_exclusions`、`ref_product_pricing_rule_versions` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 汇率不兜底 |
-| `api-finance-cashflow-anomalies-v1` | GET | `/api/finance/cashflow/anomalies` | 日记账异常 | 读时计算 | 同上 | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 余额不连续、内部转账未配对、要剔除的款没找到 |
-| `api-finance-cashflow-approvals-v1` | GET | `/api/finance/cashflow/approvals` | 飞书审批单列表（含已付情况） | L3 读取 + 读时计算 | `std_finance_feishu_approvals`、`std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`app_users` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 审批单差额、审批单无付款流水 |
+| `api-finance-cashflow-categories-v1` | GET | `/api/finance/cashflow/categories` | 类别字典 | L7 DIM | `dim_finance_cash_categories` | `page:finance:cash-flow:view` | 全部日记账类别 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 26 个类别 |
+| `api-finance-cashflow-lines-v1` | GET | `/api/finance/cashflow/lines` | 日记账流水，含类别、配对、单号、剔除、审核阶段、折人民币 | L3 + 读时计算 | `std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`cfg_finance_cash_classify_rules`、`manual_finance_cash_exclusions`、`ref_product_pricing_rule_versions` | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 汇率不兜底 |
+| `api-finance-cashflow-anomalies-v1` | GET | `/api/finance/cashflow/anomalies` | 日记账异常 | 读时计算 | 同上 | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 余额不连续、内部转账未配对、要剔除的款没找到 |
+| `api-finance-cashflow-alert-closures-v1` | GET | `/api/finance/cashflow/alert-closures` | 已关闭的日记账异常 | 人工处理记录 | `manual_finance_cash_alert_closures` | `page:finance:cash-flow:view` | 日记账全部公司及账户 | 财务 → 资金流水 → 日记账 | `approved` | `docs/api/finance-cashflow-import.md` | #339 | 用于从异常统计中排除已关闭项 |
+| `api-finance-cashflow-approvals-v1` | GET | `/api/finance/cashflow/approvals` | 飞书审批单列表（含已付情况） | L3 读取 + 读时计算 | `std_finance_feishu_approvals`、`std_finance_cashflow_lines`、`manual_finance_cash_line_state`、`app_users` | `page:finance:cash-flow:view` | 日记账全部公司的审批单 | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 审批单差额、审批单无付款流水 |
 | `api-finance-cashflow-approvals-sync-status-v1` | GET | `/api/finance/cashflow/approvals/sync` | 最近一次同步审批单的状态 | L12 读取 | `gov_integration_sync_runs` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 同步失败（错误码带接口名、HTTP 状态和飞书错误码） |
 | `api-finance-cashflow-approvals-sync-v1` | POST | `/api/finance/cashflow/approvals/sync` | 手动同步审批单 | 写入 `std_finance_feishu_approvals` | `std_finance_feishu_approvals`、`gov_integration_sync_runs`、`gov_integration_sync_run_work_items`、`manual_finance_cash_line_state`、`evt_finance_cash_line_reviews` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-approvals-v1.md` | TBD | 同步失败（错误码带接口名、HTTP 状态和飞书错误码） |
 | `api-finance-cashflow-accounts-admin-list-v1` | GET | `/api/finance/cashflow/accounts/admin` | 账户管理列表；识别值只说填了哪几项，不返回内容 | L7 DIM | `dim_finance_cash_accounts` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 账户管理 | `approved` | `PRPs/finance-journal-round3-v1.md` | #320 | 识别值只写不读 |
@@ -265,7 +319,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | `api-finance-cashflow-line-events-v1` | POST | `/api/finance/cashflow/lines/{line_uid}/events` | 初审、终审、改类别、手填单号、剔除 | Manual layer | `evt_finance_cash_line_reviews`、`manual_finance_cash_line_state` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 只追加事件；版本号 + 幂等键；审过再改自动退回待初审 |
 | `api-finance-cashflow-pair-events-v1` | POST | `/api/finance/cashflow/lines/pair-events` | 配对 / 取消配对，几笔全部成功或者都不变 | Manual layer | `evt_finance_cash_line_reviews`、`manual_finance_cash_line_state` | 超级管理员（`require_super_admin`），不新增权限点 | 无（本期只有超管） | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-round3-v1.md` | TBD | 一个事务；每笔各记事件；版本号 + 幂等键 |
 | `api-finance-order-review-read-v1` | GET / POST（只读） | `/api/finance/order-review/periods`、`/lines`、`/lookup`、`/transaction-types`、`/cost-entries/{id}`；POST `/lines/query`（#387，条件放请求体）、POST `/lines/export`（第二批，导出 Excel，≤ 5 万行） | 订单审核：期列表、订单行（含最近一次审核动作和备注）、精确搜索候选、交易类型清单、录入记录、导出 | L8 FACT / L9 MART | `fact_settlement_order_lines`、`mart_settlement_order_review`、`mart_walmart_bill_periods` | `page:finance:order-review:view` | 2026-10-01 起有明细的期 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 接口文档 `docs/api/finance-order-review.md` |
-| `api-finance-order-review-write-v1` | POST | `/api/finance/order-review/cost-entries`、`/cost-entries/batch`（第三批：批量 / 导入录成本，一律修正、原因必填、dry_run 预览）、`/cost-entries/{id}/revoke`、`/review`、`/recalc` | 录成本 / 确认 / 撤销、批量 / 导入录成本、初审 / 终审 / 退回 / 撤销审核、重算 | Manual layer / FACT | `manual_settlement_cost_entries`、`manual_settlement_review_actions`、`mart_settlement_order_review`、`fact_settlement_order_lines` | `action:finance:order-review:cost-entry` / `review1` / `review2` / `recalc` | 已结账的月拒绝写 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 同一人不可既初审又终审；录入 Idempotency-Key；审核记录只增不改 |
+| `api-finance-order-review-write-v1` | POST | `/api/finance/order-review/cost-entries`、`/cost-entries/batch`（第三批：批量 / 导入录成本，一律修正、原因必填、dry_run 预览）、`/cost-entries/{id}/revoke`、`/review`、`/recalc`；PUT `/lines/{line_key}/cost`（PR-B 成本格直接录入，按订单录，迁移 0118 加 `replaces_entry_id`、`review_hash`） | 录成本 / 确认 / 撤销、批量 / 导入录成本、成本格直接录入、初审 / 终审 / 退回 / 撤销审核、重算 | Manual layer / FACT | `manual_settlement_cost_entries`、`manual_settlement_review_actions`、`mart_settlement_order_review`、`fact_settlement_order_lines` | `action:finance:order-review:cost-entry` / `review1` / `review2` / `recalc` | 已结账的月拒绝写 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 同一人不可既初审又终审；录入 Idempotency-Key；审核记录只增不改 |
 
 ## Storage / Table / Read Model Registry
 
@@ -307,7 +361,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | `storage-dim-finance-cash-accounts-v1` | L7 DIM | `dim_finance_cash_accounts` | 现金账户主数据，含识别特征 | NEW_SYSTEM_OWNED | 无外部接口；上线导入脚本 | `scripts/finance_cash_deploy_load.py` | finance_cashflow service | 永久 | 银行账号不进仓库；识别用完整账号只在库内，接口不返回 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 迁移不带种子 |
 | `storage-landing-finance-cashflow-imports-v1` | L1 Landing | `landing_finance_cashflow_imports` | 每次上传一批 | NEW_SYSTEM_OWNED | 上传接口 | finance_cashflow service | finance_cashflow service | 永久 | 超管 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 作废只改状态 |
 | `storage-raw-finance-cashflow-files-v1` | L2 RAW | `raw_finance_cashflow_files` | 原件记录；文件存 `MEDIA_STORAGE_ROOT/finance/cashflow/` | ARCHIVE_ONLY | 银行 / 平台导出原件 | finance_cashflow service | finance_cashflow service | 永久 | 原件不脱敏、不提供下载接口 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 只记相对路径和 sha256 |
-| `storage-std-finance-cashflow-lines-v1` | L3 Standardized | `std_finance_cashflow_lines` | 标准化流水 | NEW_SYSTEM_OWNED | 由 RAW 确定性解析 | finance_cashflow service | finance_cashflow service | 永久 | 对方户名、卡号尾号敏感；本期只有超管 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | `line_uid` 唯一；Asia/Shanghai 业务日 |
+| `storage-std-finance-cashflow-lines-v1` | L3 Standardized | `std_finance_cashflow_lines` | 标准化流水 | NEW_SYSTEM_OWNED | 由 RAW 确定性解析 | finance_cashflow service | finance_cashflow service | 永久 | 对方户名、卡号尾号敏感；读取需日记账页面权限，写操作需超管 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | `line_uid` 唯一；Asia/Shanghai 业务日 |
 | `storage-std-finance-cashflow-line-occurrences-v1` | L3 Standardized | `std_finance_cashflow_line_occurrences` | 一行流水出现在哪些批次，作废回退用 | NEW_SYSTEM_OWNED | 解析 | finance_cashflow service | finance_cashflow service | 永久 | 无敏感字段 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD |  |
 | `storage-dq-run-finance-cashflow-import-v1` | L12 Audit | `dq_run_finance_cashflow_import` | 每文件行数、新增、重复、余额链、告警 | NEW_SYSTEM_OWNED | 解析 | finance_cashflow service | finance_cashflow service | 永久 | 无敏感字段 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD |  |
 | `storage-dim-finance-cash-categories-v1` | L7 DIM | `dim_finance_cash_categories` | 类别字典 26 条 | NEW_SYSTEM_OWNED | migration 种子 | migration | finance_cashflow service | 永久 | 无敏感字段 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD |  |
@@ -356,6 +410,12 @@ PR #61 merged the Integration Sync Governance + Lingxing SKU Detail Foundation V
 The new server ProductList flow remains `approved_for_implementation`, not implemented or executed.
 It is limited to the 2026-09-13 Source Decision; no real `batchGetProductInfo`, other provider call,
 automatic schedule, legacy MySQL/`raw_lingxing_api` write, frontend change or RAW artifact commit is approved.
+
+## Listing 生命周期边界与发布前核查（后续候选）
+
+- 生命周期复用真实库存、销量及历史流程证据；启动期、修复期、销量与趋势按已确认的自然日规则计算。经营起点后无每日销售行且无已知对应同步异常时按零经营活动处理；不补造库存、起点或历史业务决定。
+- `app.modules.listing_rule_config.release_preflight` 在只读事务内复用正式周期、`inspect_listing` 和批次共享缓存；扫描当前全部 Listing，按账号、店铺统计生命周期候选、评级动作、待处理业务流程和阻塞原因。删除独立旧 SQL 判定，不使用最低有效日或全店广告费必须大于零的旧限制。不创建快照、不发布、不调用外部接口。
+- 验收及注册步骤见 `docs/sop/listing-auto-release-acceptance.md`；与 #411 配套，真实数据及 CI 尚需验收，不在此 PR 操作生产。
 
 ## Notification / Webhook Registry
 
@@ -548,7 +608,7 @@ No API, scheduler, or export activated. See PRPs/woocommerce-products-storage-fo
 | GET /api/woocommerce/products/description/{store_id}/{product_id} | DIM plain-text descriptions, on-demand full content | authenticated |
 | GET /api/woocommerce/products/rules | Current local config | authenticated |
 | PUT /api/woocommerce/products/rules | Versioned new-system config | authenticated |
-| POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only) | authenticated |
+| POST /api/woocommerce/products/listing-links | Exact confirmed mapping batch lookup (read only); Listing 主表独立站列（V21）按现有账号/店铺/Item 关联显示商品数量，无确认关联不等于未上架；仅展示，不新增导出、排序或筛选接口 | authenticated |
 | GET /api/woocommerce/products/sync-stores | Store labels and task-account refs, no secrets | authenticated |
 | Task Center: woocommerce/woocommerceProducts | Verified stored credential; read-only upstream -> RAW / DIM | existing task-center permissions and account scope |
 | Manual CLI woocommerce_products.sync | Verified saved credentials; read-only upstream -> RAW / DIM | explicit operator |
@@ -609,15 +669,64 @@ Evaluation review current-page preload (local candidate): `review_details.preloa
 - 数据源沿用 `docs/data-sources/decisions/data-pages-daily-sales-listing-order-profit-decision.md`；仅详情读取带图片，汇总查询不新增图片聚合；不新增 SQL 往返、API、权限、表、迁移、同步任务或外部调用。前端沿用现有缩略图和悬停预览。
 - 状态：本地补丁候选，完整项目测试与页面验收待执行。
 
-## 2026-12-08 Walmart US 数据支撑平台 V1（候选，基于 #400 main）
+## 2026-12-15 每日销售 / 订单利润 WFS 临时止损
 
-| 接口/数据集 | 来源/边界 | 状态 |
+- `mart_daily_sales_item_day` 与 `mart_order_profit_sku_day` 继续使用商品管理标准 WFS 费用；低价附加费按现有规则仅加一次。标准单位费用不包含附加费。
+- 结算日实际费用事实 `fact_walmart_wfs_fee_actual` 保留，不作为销售日经营成本，待订单身份、销售日归集、覆盖率及附加费口径独立验收和负责人批准后另行发布。异常监控、结算事实及外部同步不变。
+- 生产紧急修复已由负责人执行并验收；本 PR 不执行历史重算、迁移、生产写入或外部调用。完整 CI 待验证，禁止未验收合并。
+
+## 2026-12-15 运营计划自然周期统计
+
+- 运营计划沿用现有每日销售 MART、账号及商品数据权限；当前周期为 LA 业务日左闭右开区间 `[period_start_date, period_end_date)`，月度、季度预测剩余天数不含下一周期首日。
+- 上期表现采用完整自然月或自然季度，而非当前周期等长回溯；不改变计划目标、归属及利润来源。无新增 API、字段、表、迁移或外部调用。
+- 生产已由负责人完成热修复并抽查五个周期各十款商品，独立 SQL 比对通过；本 PR 完整 CI 待验证。
+
+## 打品跟踪共享商品备注
+
+- `GET /api/new-products/tracking/listings`：打品跟踪页面权限下返回现有 `items[].performance_remark`，按当前分页的账号、店铺、Item ID 批量读 L10 `manual_new_product_performance_remarks`。
+- `PUT /api/new-products/performance/remark`：新增可选 `scope=tracking`，默认原 `performance`。校验对应页面权限、原数据范围及精确跟踪登记；复用原版本和审计记录，不新增数据源、迁移、外部调用或同步任务。候选实现，待隔离验收。
+
+
+## Listing 生命周期与等级任务中心（本地开发候选）
+
+- 单一正式调度入口：`internal/listingLifecycleGrade` 继续复用原任务中心租约、50条批次、同日检查点及双 advisory lock。拒绝非正式/专用测试绑定，不再回退旧计算；历史 Celery 任务名仅用于安全消费旧消息，旧发布任务拒绝执行。保留历史审计表与已有规则版本；旧诊断直接写入、等级发布与生命周期写入均拒绝执行；旧模块中的历史只读/测试辅助逻辑尚需调用方审计后删除。
+- C/D跟进：正式评级发布与跟进任务同事务，复用原任务表，按完整商品身份与LA计算日去重；同一正式计算结束时只检查本次已发布且当前仍有效的C/D快照，使用原中国执行日期恢复遗漏，不改既有任务状态。不会自动补造历史备份中的任务、处理人、处理日期或处理说明。历史备份恢复另行核对授权。
+
+- 自然日稀疏记录口径（负责人确认，本地候选）：首次 WFS 可售日期是经营起点；在 Listing 固定计算窗口内，无商品每日销售行且无已知对应同步异常的日期按零销量、零活动财务输入处理，仅用于 Listing 计算，不写回每日销售 MART。起点前缺失、其他 MSKU 的实际销售行、真实无效成本/币种及明确同步失败不补零；库存仅用真实 WFS 事实。
+- 复用 `gov_integration_sync_runs` 的账号、接口、显式 LA 日期区间、状态、工作项计数与 `gov_integration_sync_anomalies` 的账号、店铺、商品、MSKU、业务日期、未关闭状态。只作反向异常保护，不以成功状态或首次可售日期冒充上游数据完整性凭证。缺失日期区间的旧任务无法准确映射到具体业务日，不猜测；退款事件区间不直接当作订单财务日。无新表、字段、外部接口、调度或上游写入。
+- 同一批次按账号及窗口复用只读同步异常查询；正式发布独立重读并在提交前校验该批证据变化，保留逐商品隔离、历史版本和已有等级审计。尚未真实数据库验收。
+
+- `internal/listingLifecycleGrade` 是内部全量计算任务，不调用外部 API；复用现有任务中心配置、运行记录、工作项、租约、失败记录及账号数据权限。
+- 系统强制清货复用现有清货申请、审批和销量读取链路；进行中任务按实际销量更新进度及原事件日志，仅原系统审批身份匹配且实际销量达到审批数量后才完成归档。每批推进检查点之前核对每个商品的快照覆盖，无法取得身份或写入审计的失败必须有明确失败记录；不新增表或外部请求。
+- 业务规则配置时间为唯一时钟，默认北京时间 22:30。初次部署注册默认启用并排队首轮全量任务；再次注册不会重置管理员的暂停决策。
+- 先生命周期、后等级；同日、同 LA 截止日及同规则版本，严格检查生命周期结束时间。已发布快照不可因重试被删除。
+- 五项 Listing 环境配置默认 true，显式 false 仍为停用覆盖。现有两个独立 Beat 入口不再定时投递；不调整其他任务队列。
+- 评级仅使用每日销售的有效日数据，不再要求额外闭合凭证；缺失、重复、异常金额、成本或有效天数不足时阻止发布，任务中心记录原因。
+- 生产注册命令为 `python -m app.modules.listing_rule_config.task_center --apply`，正式部署及每日销售真实数据验收后执行；本 PR 不操作生产。
+- 生产数据覆盖、CI 和任务注册尚需实际验收；不新增上游凭证生产链路。
+
+## 2026-12-15 WooCommerce manual price RBAC (candidate, no migration)
+
+| Interface | Authority / access |
+|---|---|
+| GET /api/woocommerce/products | Existing authenticated DIM catalog; each row additionally returns canEditPrice from existing pricing action; no change to read visibility |
+| PUT /api/woocommerce/products/{store_id}/{product_id}/price | Existing verified WooCommerce price write/readback and biz_config_audit; reuse action:products:product-management:recalculate-pricing, super-admin wildcard retained, no additional Woo store scope |
+
+No new permission catalog entries, migrations, provider endpoints, business tables or automatic grants. The existing pricing action also retains its original recalculate operation. See [API](../api/woocommerce-price-permission.md) and [SOP](../sop/woocommerce-price-permission.md).
+
+
+## 2026-12-15 WooCommerce 八站覆盖与提交锁修复
+
+| Interface / dataset | Authority / change | Access |
 |---|---|---|
-| Walmart ITEM v6 / Listing 官方当前资料 | SCF V3 signed gateway；店铺粒度 `source_account_ref + store_id + item_id`；不覆盖 Lingxing `dim_walmart_listings` | approved_for_implementation（代码待开发） |
-| CONTENT_QUALITY / LISTING_QUALITY / BUYBOX / INVENTORY / INVENTORY_RECOMMENDATIONS / ITEM_PERFORMANCE / PROMO / DISCOUNT / SEARCH_INSIGHTS / WFS_CUSTOMER_RETURNS / WFS_INVENTORY_LOG | 官方报表；各自版本、期间、grain、RAW ref 与 parser 独立登记；广告排除 | approved_for_implementation（逐报告合同与字段映射待开发） |
-| WFS_STORAGE_FEE | 复用 `raw_walmart_wfs_fee_files` / `fact_walmart_wfs_fee_lines`；保留20个官方字段及原报告期间；不新建重复费用事实 | approved_for_implementation（parser/API扩展待开发） |
-| `dim_walmart_products` / `dim_walmart_listing_official_current` / `fact_walmart_listing_source_snapshots` | 候选0112；公共身份与店铺可变字段分离；来源JSON、观察时间、raw request ref、parser version | PRP已批准，DDL待开发 |
-| Integration Sync `provider=walmart` | 复用#400执行租约、心跳、异常回写、integration-control；配置写数据库，初始化不覆盖人工配置 | PRP已批准，handler/catalog/config待开发 |
-| Product data center / WFS storage fee frontend | 正式FastAPI/PostgreSQL读取；移除Vite SSH与local snapshot | PRP已批准，页面迁移待开发 |
-| 完整副图、完整评论正文、卖家申报包装尺寸重量、完整跟卖列表 | 当前官方证据不足 | blocked / excluded from V1 |
-| Walmart Ads / SEM | 负责人明确排除 | excluded |
+| biz_woo_auto_publish_items | NEW_SYSTEM_OWNED；claim_id UUID 主键，(item_id,target_store_id) 唯一；保留未指定站点旧 REVIEW；PREPARED 为发送前检查点 | 任务执行器写，超级管理员分页读 |
+| GET /api/woocommerce/products/publish-records | 声明记录；新增 claim_id，状态包含 PREPARED，按更新时间与 claim_id 排序 | 既有超级管理员 |
+| woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
+
+不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。
+
+## Walmart 商品及仓储费页面（#403）
+
+- GET `/api/walmart-views/products` 与 GET `/api/walmart-views/storage-fees` 无店铺参数时返回当前可访问店铺。传入 store 后端再次核验数据源、店铺授权和店铺映射。
+- 商品使用 report_requests_list、report_download 和 items_list，促销以 kind=promotions 单独读取。POST `/api/walmart-views/products/quality` 仅执行 insights_listing_quality_items 查询。
+- 仓储费按 WFS_STORAGE_FEE 完整自然月读取，必要时用 report_request_status_get 核实账期。无有效报表时不写零。所有操作走生产统一网关。

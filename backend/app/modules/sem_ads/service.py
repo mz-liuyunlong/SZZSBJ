@@ -12,33 +12,29 @@ SEM 账单（每行 = 时间 × 店铺，Rocky 2026-12-01）：
   差额 = 账单 − 接口。2026-12-01 生产核对：971 个店日里扣费 967、返还 963 个当天对上，
   各店合计相等；对不上的几天是同一笔钱在账单里早或晚记了一天，看月合计。
 
-SEM 广告活动（主行 = 时间 × 店铺 × 广告活动，展开 = 商品）：
+SEM 广告活动（一行 = 时间 × 店铺 × 广告活动 × 一个商品 ID，Rocky 2026-12-14）：
 - 数据来自 SEM 效果报表（ods_walmart_sem_performance_daily），不含 missing_since 的行。
 - 点击率 = 点击 / 展示，ROAS = 销售额 / 花费，都按合计重算（分母为 0 时为空）。
-- 商品：报表 SKU（店铺 SKU）→ 本店 Listing（msku 去空格、不分大小写）→ 本地 SKU →
-  产品管理（领星产品资料）的品名和负责人，没有负责人再用 Listing 负责人；和订单审核同一套。
+- 商品：按「店铺 + 商品 ID」对 Listing 管理当前数据，取 MSKU、本地 SKU、品名（Listing 本地品名）、
+  负责人（产品管理负责人，没有再用 Listing 负责人），和 Listing 管理页面显示的一样；
+  对不上的 MSKU 用报表自带的 SKU，品名、负责人显示「未匹配」。负责人筛选同样按这个口径。
 - 店铺名称只从店铺维表取（store_names，全系统唯一的店铺名称来源，Rocky 2026-12-01）。
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
 
-from sqlalchemy import Date, and_, case, cast, func, or_, select, tuple_
+from sqlalchemy import Date, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
-from app.modules.data_pages.models import ListingManagementCurrentMart
+from app.modules.data_pages.listing_info import like_pattern, listing_info, owner_keys, sku_keys
 from app.modules.data_pages.store_names import store_names
 from app.modules.fx_rates.reader import load_usd_cny_rates, month_key
 from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
-from app.modules.settlement_profit.order_review.calc import load_store_listings
-from app.modules.settlement_profit.order_review.recalc_scope import norm_msku
-from app.modules.sku_detail.models import LingxingSkuProductInfoCurrent
 from app.modules.walmart_bills.models import WalmartBillLine
 
 Granularity = Literal["day", "week", "month", "year"]
@@ -258,10 +254,20 @@ class Metrics:
 
 
 @dataclass(slots=True)
-class CampaignItem:
+class CampaignItemRow:
+    """一行 = 时间 × 店铺 × 广告活动 × 一个商品 ID（Rocky 2026-12-14：一行只有一个 ItemID，
+    同一商品同一天在几个活动里就每个活动各一行）。商品信息按「店铺 + 商品 ID」从 Listing 管理取。"""
+
+    period: date
+    store_id: str
+    campaign_id: str
     item_id: str
-    sku: str | None
+    campaign_name: str | None = None
+    report_sku: str | None = None
     metrics: Metrics = field(default_factory=Metrics)
+    store_name: str | None = None
+    matched: bool = False
+    msku: str | None = None
     local_sku: str | None = None
     product_name: str | None = None
     owner: str | None = None
@@ -272,58 +278,14 @@ def _spend_key(metrics: Metrics) -> Decimal:
 
 
 @dataclass(slots=True)
-class CampaignRow:
-    period: date
-    store_id: str
-    campaign_id: str
-    campaign_name: str | None = None
-    metrics: Metrics = field(default_factory=Metrics)
-    store_name: str | None = None
-    items: dict[str, CampaignItem] = field(default_factory=dict)
-
-    def sorted_items(self) -> list[CampaignItem]:
-        return sorted(self.items.values(), key=lambda i: (-_spend_key(i.metrics), i.item_id))
-
-
-@dataclass(slots=True)
 class CampaignPage:
-    rows: list[CampaignRow]
+    rows: list[CampaignItemRow]
     total: int
     totals: Metrics
     fx_missing_months: list[str]
 
 
-def _like(value: str) -> str:
-    """包含匹配；用户输入里的 % _ \\ 当普通字符（#381 审核 P3-2）。"""
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-def _owner_keys(pattern: str) -> Any:
-    """负责人包含 pattern 的 (店铺, 归一化 msku)：产品管理负责人或 Listing 负责人。"""
-    listing = ListingManagementCurrentMart
-    product = LingxingSkuProductInfoCurrent
-    like = _like(pattern)
-    return (
-        select(listing.store_id, func.lower(func.btrim(listing.msku)))
-        .outerjoin(
-            product,
-            and_(
-                product.source_account_ref == listing.source_account_ref,
-                product.lingxing_sku_code == listing.local_sku,
-            ),
-        )
-        .where(
-            listing.source_account_ref == SOURCE_REF,
-            or_(
-                product.owner_name.ilike(like, escape="\\"),
-                listing.owner_ref.ilike(like, escape="\\"),
-            ),
-        )
-    )
-
-
-def campaign_page(
+def campaign_rows(
     session: Session,
     *,
     granularity: Granularity,
@@ -334,14 +296,10 @@ def campaign_page(
     campaign: str | None = None,
     sku_or_item: str | None = None,
     owner: str | None = None,
-    page: int = 1,
-    page_size: int = 50,
-) -> CampaignPage:
-    """数据库按 时间 × 月 × 店铺 × 广告活动 × 商品 汇总一次，逐月换币种后合并成主行和展开行；
-    排序、分页在内存里做（全部店铺一年约三四万行汇总结果，量小）。"""
+) -> tuple[list[CampaignItemRow], Metrics, list[str]]:
+    """数据库按 时间 × 月 × 店铺 × 广告活动 × 商品 汇总一次，逐月换币种后合并成行，排好序返回全部行
+    （还没补 Listing 信息）；全部店铺一年约三四万行，量小，排序、分页在内存里做。"""
     check_range(start, end)
-    if page < 1 or not 1 <= page_size <= MAX_PAGE_SIZE:
-        raise SemQueryError("SEM_PAGE_INVALID", "分页参数不合格")
     money = Money(session, currency)
     perf = WalmartSemPerformanceDaily
     period = _bucket(perf.report_date, granularity).label("period")
@@ -356,17 +314,22 @@ def campaign_page(
     if campaign:
         value = campaign.strip()
         conditions.append(
-            or_(perf.campaign_id == value, perf.campaign_name.ilike(_like(value), escape="\\"))
+            or_(
+                perf.campaign_id == value,
+                perf.campaign_name.ilike(like_pattern(value), escape="\\"),
+            )
         )
     if sku_or_item:
         value = sku_or_item.strip()
         conditions.append(
-            or_(perf.item_id == value, func.lower(func.btrim(perf.sku)) == value.lower())
+            or_(
+                perf.item_id == value,
+                func.lower(func.btrim(perf.sku)) == value.lower(),
+                tuple_(perf.store_id, perf.item_id).in_(sku_keys(value)),
+            )
         )
     if owner:
-        conditions.append(
-            tuple_(perf.store_id, func.lower(func.btrim(perf.sku))).in_(_owner_keys(owner.strip()))
-        )
+        conditions.append(tuple_(perf.store_id, perf.item_id).in_(owner_keys(owner.strip())))
     grouped = session.execute(
         select(
             period,
@@ -384,69 +347,68 @@ def campaign_page(
         .where(*conditions)
         .group_by(period, month, perf.store_id, perf.campaign_id, perf.item_id)
     ).all()
-    rows: dict[tuple[date, str, str], CampaignRow] = {}
+    rows: dict[tuple[date, str, str, str], CampaignItemRow] = {}
     totals = Metrics()
     for p, m, store_id, campaign_id, item_id, name, sku, imp, clk, spend, sales in grouped:
         imp, clk = int(imp or 0), int(clk or 0)
         spend_c, sales_c = money.convert(spend, m), money.convert(sales, m)
-        row = rows.setdefault((p, store_id, campaign_id), CampaignRow(p, store_id, campaign_id))
+        row = rows.setdefault(
+            (p, store_id, campaign_id, item_id),
+            CampaignItemRow(p, store_id, campaign_id, item_id),
+        )
         row.campaign_name = row.campaign_name or name
+        row.report_sku = row.report_sku or sku
         row.metrics.add(imp, clk, spend_c, sales_c)
-        item = row.items.setdefault(item_id, CampaignItem(item_id=item_id, sku=sku))
-        item.sku = item.sku or sku
-        item.metrics.add(imp, clk, spend_c, sales_c)
         totals.add(imp, clk, spend_c, sales_c)
-    # 时间倒序 → 店铺 → 花费从高到低（Rocky 2026-12-01）
+    # 时间倒序 → 店铺 → 花费从高到低 → 活动 → 商品（Rocky 2026-12-01）
     ordered = sorted(
-        rows.values(), key=lambda r: (r.store_id, -_spend_key(r.metrics), r.campaign_id)
+        rows.values(),
+        key=lambda r: (r.store_id, -_spend_key(r.metrics), r.campaign_id, r.item_id),
     )
     ordered.sort(key=lambda r: r.period, reverse=True)
+    return ordered, totals, sorted(money.missing)
+
+
+def campaign_page(
+    session: Session,
+    *,
+    page: int = 1,
+    page_size: int = 50,
+    **filters: Any,
+) -> CampaignPage:
+    if page < 1 or not 1 <= page_size <= MAX_PAGE_SIZE:
+        raise SemQueryError("SEM_PAGE_INVALID", "分页参数不合格")
+    ordered, totals, missing = campaign_rows(session, **filters)
     page_rows = ordered[(page - 1) * page_size : page * page_size]
-    if page_rows:
-        _attach_products(session, page_rows)
-        names = store_names(session, {r.store_id for r in page_rows})
-        for row in page_rows:
-            row.store_name = names.get(row.store_id)
+    attach_details(session, page_rows)
     return CampaignPage(
-        rows=page_rows,
-        total=len(ordered),
-        totals=totals,
-        fx_missing_months=sorted(money.missing),
+        rows=page_rows, total=len(ordered), totals=totals, fx_missing_months=missing
     )
 
 
-def _product_names(session: Session, local_skus: Iterable[str]) -> dict[str, str]:
-    skus = sorted({s for s in local_skus if s})
-    if not skus:
-        return {}
-    product = LingxingSkuProductInfoCurrent
-    rows = session.execute(
-        select(
-            product.lingxing_sku_code,
-            func.max(func.nullif(func.btrim(product.product_name), "")),
-        )
-        .where(product.source_account_ref == SOURCE_REF, product.lingxing_sku_code.in_(skus))
-        .group_by(product.lingxing_sku_code)
-    ).all()
-    return {sku: name for sku, name in rows if sku and name}
+def attach_details(session: Session, rows: list[CampaignItemRow]) -> None:
+    """补店铺名（只从店铺维表）和 Listing 信息。
 
-
-def _attach_products(session: Session, rows: list[CampaignRow]) -> None:
-    by_store: dict[str, list[CampaignItem]] = defaultdict(list)
+    Listing 对不上的：MSKU 用报表自带的 SKU，matched=False
+    （页面和导出里品名、负责人显示「未匹配」）。
+    """
+    if not rows:
+        return
+    keys = {(r.store_id, r.item_id) for r in rows}
+    infos = listing_info(session, keys)
+    names = store_names(session, {r.store_id for r in rows})
     for row in rows:
-        by_store[row.store_id].extend(row.items.values())
-    for store_id, items in by_store.items():
-        index = load_store_listings(session, source_account_ref=SOURCE_REF, store_id=store_id)
-        for item in items:
-            ref = index.by_msku.get(norm_msku(item.sku) or "")
-            if ref is None:
-                continue
-            local = (ref.local_sku or "").strip()
-            item.local_sku = local or None
-            item.owner = index.owners.get(local) or (ref.owner_ref or None)
-        names = _product_names(session, (i.local_sku or "" for i in items))
-        for item in items:
-            item.product_name = names.get(item.local_sku or "")
+        row.store_name = names.get(row.store_id)
+        info = infos.get((row.store_id, row.item_id))
+        if info is None:
+            row.matched = False
+            row.msku = (row.report_sku or "").strip() or None
+            continue
+        row.matched = True
+        row.msku = info.msku or ((row.report_sku or "").strip() or None)
+        row.local_sku = info.local_sku
+        row.product_name = info.product_name
+        row.owner = info.owner
 
 
 # --------------------------------------------------------------------------- 数据新鲜度

@@ -17,6 +17,24 @@ from pathlib import Path
 from typing import Any
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult
+from app.integrations.walmart.cloud_contracts import (
+    ALL_WRITE_KEYS as ALL_WRITE_KEYS,
+)
+from app.integrations.walmart.cloud_contracts import (
+    READ_FAMILIES as _READ_FAMILIES,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WFS_CANCEL_PERMISSION as WFS_CANCEL_PERMISSION,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WFS_WRITE_PERMISSION as WFS_WRITE_PERMISSION,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WRITE_FAMILIES as _WRITE_FAMILIES,
+)
+from app.integrations.walmart.cloud_contracts import (
+    WRITE_PERMISSIONS as _WRITE_PERMISSIONS,
+)
 from app.integrations.walmart.collector import CollectorConfig, WalmartReadCollector
 from app.integrations.walmart.contracts import (
     ContractRegistry,
@@ -24,61 +42,18 @@ from app.integrations.walmart.contracts import (
     PreparedRequest,
     with_authorization,
 )
-from app.integrations.walmart.feeds_catalog import feed_monitor_registry
-from app.integrations.walmart.growth_catalog import growth_read_registry
-from app.integrations.walmart.insights_catalog import insights_read_registry
-from app.integrations.walmart.marketplace_catalog import marketplace_read_registry
-from app.integrations.walmart.misc_catalog import misc_read_registry
-from app.integrations.walmart.operations_catalog import operations_read_registry
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS as PROTECTED_WRITE_KEYS
 from app.integrations.walmart.pagination import PageContract, collect_read_pages
-from app.integrations.walmart.payment_catalog import payment_read_registry
-from app.integrations.walmart.recon_catalog import recon_read_registry
-from app.integrations.walmart.reports_catalog import reports_registry
-from app.integrations.walmart.returns_catalog import returns_read_registry
-from app.integrations.walmart.sem_catalog import (
-    SEM_WRITE_KEYS,
-    SEM_WRITE_PERMISSION,
-    sem_read_registry,
-    sem_write_registry,
-)
+from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS as SEM_WRITE_KEYS
+from app.integrations.walmart.sem_catalog import SEM_WRITE_PERMISSION as SEM_WRITE_PERMISSION
 from app.integrations.walmart.source_catalog_data import load_source_catalog
-from app.integrations.walmart.wfs_catalog import wfs_registry
-from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS, wfs_write_registry
+from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS as WFS_WRITE_KEYS
 
 MAX_CONTRACT_BYTES = 2 * 1024 * 1024
 
 
 class WalmartIntegrationError(ValueError):
     """Stable failure codes only; never include contract contents or secrets."""
-
-
-# Catalog family -> business permission for its read operations (protocol v3).
-_READ_FAMILIES: tuple[tuple[Any, str], ...] = (
-    (wfs_registry, "wfs"),
-    (feed_monitor_registry, "feeds"),
-    (marketplace_read_registry, "marketplace"),
-    (returns_read_registry, "returns"),
-    (operations_read_registry, "operations"),
-    # Review Accelerator item list: the one reviewed read-semantic POST (empty body).
-    (growth_read_registry, "growth"),
-    # Settlement (recon) report dates + JSON pages for payout reconciliation (GET only).
-    (recon_read_registry, "recon"),
-    # 2026-11-24 second batch (owner: open everything probed OK):
-    (reports_registry, "reports"),  # on-request report create (read-semantic POST) + ZIP
-    (payment_read_registry, "payment"),
-    (insights_read_registry, "insights"),
-    (sem_read_registry, "sem"),
-    (misc_read_registry, "misc"),
-)
-WFS_WRITE_PERMISSION = "action:walmart:wfs:shipments:write"
-WFS_CANCEL_PERMISSION = "action:walmart:wfs:shipments:cancel"
-_WRITE_PERMISSIONS = {"wfs_inbound_shipment_cancel": WFS_CANCEL_PERMISSION}
-# Every reviewed write contract: WFS inbound (2026-11) + SEM campaigns (2026-11-24).
-ALL_WRITE_KEYS: frozenset[str] = WFS_WRITE_KEYS | SEM_WRITE_KEYS
-_WRITE_FAMILIES: tuple[tuple[Any, str, frozenset[str], str], ...] = (
-    (wfs_write_registry, "wfs", WFS_WRITE_KEYS, WFS_WRITE_PERMISSION),
-    (sem_write_registry, "sem", SEM_WRITE_KEYS, SEM_WRITE_PERMISSION),
-)
 
 
 @lru_cache(maxsize=1)
@@ -90,6 +65,8 @@ def reviewed_registry() -> ContractRegistry:
     ``permission`` plus store scope), not by per-operation environment allowlists. The
     historical capability catalog stays discovery-only and never becomes an operation.
     """
+    if PROTECTED_WRITE_KEYS - _WRITE_PERMISSIONS.keys():
+        raise WalmartIntegrationError("WALMART_WRITE_PERMISSION_REQUIRED")
     operations: dict[str, Operation] = {}
     for factory, family in _READ_FAMILIES:
         keys = frozenset(factory().keys())
@@ -108,6 +85,22 @@ def reviewed_registry() -> ContractRegistry:
                 family=family,
                 permission=_WRITE_PERMISSIONS.get(key, default_permission),
             )
+    # Independently reviewed main-side extensions do not enter the SCF bundle.
+    from app.integrations.walmart.public_catalog import reviewed_public_operations
+
+    for operation in reviewed_public_operations():
+        if operation.key in operations:
+            raise WalmartIntegrationError("WALMART_OPERATION_COLLISION")
+        if (
+            operation.wire is None
+            or not operation.enabled
+            or not operation.family
+            or not operation.permission
+            or not operation.source
+            or operation.source == "unverified"
+        ):
+            raise WalmartIntegrationError("WALMART_CONTRACT_NOT_REVIEWED")
+        operations[operation.key] = operation
     return ContractRegistry(tuple(operations.values()))
 
 
@@ -229,6 +222,49 @@ def capability_summary(registry: ContractRegistry | None = None) -> dict[str, An
     }
 
 
+def public_contract_coverage() -> dict[str, Any]:
+    """Offline coverage of reviewed built-ins, not a platform authorization grant."""
+    registry = reviewed_registry()
+    operations = [registry.get(key) for key in registry.keys()]
+    known = {(op.method, op.path) for op in operations}
+    source = {(str(row["method"]).upper(), str(row["path"])) for row in load_source_catalog()}
+    exact = source & known
+    candidates = []
+    unmatched = []
+    excluded = []
+    for method, path in sorted(source - exact):
+        base, _, query = path.partition("?")
+        if not re.fullmatch(r"/v3/[A-Za-z0-9_{}./-]+", base) or base == "/v3/token":
+            excluded.append({"method": method, "path": path, "reason": "not_public_v3_contract"})
+            continue
+        shape = re.sub(r"\{[^{}]+\}", "{}", base)
+        names = {part.split("=", 1)[0] for part in query.split("&") if part}
+        matches = [
+            op.key
+            for op in operations
+            if op.method == method
+            and re.sub(r"\{[^{}]+\}", "{}", op.path) == shape
+            and names <= {f.name for f in op.fields if f.location == "query"}
+        ]
+        row = {"method": method, "path": path}
+        if matches:
+            candidates.append({**row, "candidate_keys": sorted(matches)})
+        else:
+            unmatched.append(row)
+    return {
+        "reviewed_by_method": dict(Counter(op.method for op in operations)),
+        "reviewed_by_response": dict(Counter(op.response_kind for op in operations)),
+        "reviewed_write_by_method": dict(Counter(op.method for op in operations if op.is_write)),
+        "historical_exact_path_matches": len(exact),
+        "historical_candidate_equivalents": candidates,
+        "historical_without_reviewed_contract": unmatched,
+        "historical_excluded_from_public_v3": excluded,
+        "historical_path_total": len(source),
+        "live_validated": False,
+        "notice": "Reviewed contract coverage is not live authorization or production readiness.",
+    }
+
+
 class WalmartReadAPI:
     """One business-facing read API; gateway/store/contract policy stay external."""
 
@@ -258,6 +294,7 @@ class WalmartReadAPI:
         page_size: int = 50,
         max_pages: int = 50,
         max_items: int = 2500,
+        retry_attempts: int = 1,
     ) -> tuple[dict[str, Any], ...]:
         self.prepare(store_code, contract.operation, params=params)
         return collect_read_pages(
@@ -268,6 +305,7 @@ class WalmartReadAPI:
             page_size=page_size,
             max_pages=max_pages,
             max_items=max_items,
+            retry_attempts=retry_attempts,
         )
 
     def original_worker(

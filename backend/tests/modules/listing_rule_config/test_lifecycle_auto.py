@@ -8,7 +8,6 @@ from app.modules.listing_rule_config.automation import (
     AUTO_STAGES,
     REQUIRED_TABLES,
     _safe_monitor_observation,
-    decide_lifecycle,
 )
 from app.modules.listing_rule_config.evaluation import BusinessDay
 from app.modules.listing_rule_config.schemas import ListingGradeRuleConfig
@@ -27,74 +26,33 @@ def days(stock: int, sales: int | None, n: int = 30) -> list[BusinessDay]:
 
 
 def test_initializes_first_verified_wfs_listing_without_guessing_trend():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=date(2026, 10, 30),
-        cutoff=CUTOFF,
-        days=days(40, None),
-        config=CFG,
-    )
-    assert candidate.stage == "启动期"
-    assert candidate.evidence_complete
+    candidate = _formal_stage(None, 40, None, first=date(2026, 10, 30))
+    assert candidate.stage == "启动期" and candidate.ready
 
 
 def test_no_first_positive_never_initializes():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=None,
-        cutoff=CUTOFF,
-        days=days(40, 1),
-        config=CFG,
-    )
-    assert candidate.stage is None
+    candidate = _formal_stage(None, 40, 1)
+    assert candidate.stage is None and not candidate.ready
 
 
-def test_absent_cutoff_wfs_snapshot_never_writes():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=date(2026, 10, 1),
-        cutoff=CUTOFF,
-        days=days(20, 2)[1:],
-        config=CFG,
-    )
-    assert candidate.stage is None
-    assert candidate.reason == "CUTOFF_WFS_SNAPSHOT_MISSING"
+def test_absent_cutoff_sales_and_stock_do_not_invent_mature_stage():
+    candidate = _formal_stage(None, 20, 2, first=date(2026, 10, 1), omit_today=True)
+    assert candidate.stage is None and not candidate.ready
 
 
 def test_protected_workflow_stage_cannot_be_auto_overwritten():
     for stage in ["测品期", "打品期", "清货期", "已归档"]:
-        candidate = decide_lifecycle(
-            previous_stage=stage,
-            first_positive=date(2026, 10, 1),
-            cutoff=CUTOFF,
-            days=days(20, 2),
-            config=CFG,
-        )
-        assert candidate.stage is None
+        assert _formal_stage(stage, 20, 2, first=date(2026, 10, 1)).stage == stage
 
 
 def test_existing_stage_preserved_when_trend_incomplete():
-    candidate = decide_lifecycle(
-        previous_stage="稳定期",
-        first_positive=date(2026, 10, 1),
-        cutoff=CUTOFF,
-        days=days(20, None),
-        config=CFG,
-    )
-    assert candidate.stage is None
-    assert not candidate.evidence_complete
+    candidate = _formal_stage("稳定期", 20, None, first=date(2026, 10, 1))
+    assert candidate.stage == "稳定期" and not candidate.ready
 
 
 def test_previous_positive_and_seven_low_days_enters_stockout():
-    candidate = decide_lifecycle(
-        previous_stage="启动期",
-        first_positive=date(2026, 9, 20),
-        cutoff=CUTOFF,
-        days=days(0, 0, 7),
-        config=CFG,
-    )
-    assert candidate.stage == "断货期"
-    assert candidate.consecutive_low_stock_days == 7
+    candidate = _formal_stage("启动期", 0, 0, first=date(2026, 9, 20), n=7)
+    assert candidate.stage == "断货期" and candidate.low_streak == 7
 
 
 def test_buybox_normal_is_not_proof_own_store_won():
@@ -159,15 +117,8 @@ def test_same_stage_manual_action_still_creates_override_and_history():
 
 
 def test_incomplete_history_and_zero_current_stock_does_not_initialize():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=date(2026, 10, 1),
-        cutoff=CUTOFF,
-        days=days(0, None, 3),
-        config=CFG,
-    )
-    assert candidate.stage is None
-    assert candidate.reason == "ZERO_WFS_AND_STOCKOUT_EVIDENCE_INCOMPLETE"
+    candidate = _formal_stage(None, 0, None, first=date(2026, 10, 1), n=3)
+    assert candidate.stage is None and not candidate.ready
 
 
 def test_explicit_raw_strikethrough_absence_is_abnormal():
@@ -178,44 +129,19 @@ def test_explicit_raw_strikethrough_absence_is_abnormal():
     assert _safe_monitor_observation(obs, has_strikethrough=None) == (None, None)
 
 
-def test_legacy_stock_observation_cannot_initialize_startup():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=date(2026, 9, 16),
-        first_positive_source="historical_wfs_snapshot",
-        cutoff=CUTOFF,
-        days=days(35, None),
-        config=CFG,
-    )
-    assert candidate.stage is None
-    assert candidate.reason == "HISTORICAL_FIRST_WFS_NOT_LAUNCH_VERIFIED"
+def test_old_first_sellable_date_does_not_restart_startup():
+    candidate = _formal_stage(None, 35, None, first=date(2026, 9, 16))
+    assert candidate.stage is None and not candidate.ready
 
 
 def test_legacy_stock_observation_can_publish_proven_stable_trend():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=date(2026, 9, 16),
-        first_positive_source="historical_wfs_snapshot",
-        cutoff=CUTOFF,
-        days=days(35, 5),
-        config=CFG,
-    )
-    assert candidate.stage == "稳定期"
-    assert candidate.evidence_complete
-    assert candidate.reason.startswith("HISTORICAL_WFS_TREND_ONLY:")
+    candidate = _formal_stage(None, 35, 5, first=date(2026, 9, 16))
+    assert candidate.stage == "稳定期" and candidate.ready
 
 
 def test_legacy_observation_allows_seven_day_stockout_with_proof():
-    candidate = decide_lifecycle(
-        previous_stage=None,
-        first_positive=date(2026, 9, 16),
-        first_positive_source="historical_wfs_snapshot",
-        cutoff=CUTOFF,
-        days=days(0, None, 7),
-        config=CFG,
-    )
-    assert candidate.stage == "断货期"
-    assert candidate.evidence_complete
+    candidate = _formal_stage(None, 0, None, first=date(2026, 9, 16), n=7)
+    assert candidate.stage == "断货期" and candidate.ready
 
 
 def test_historical_stock_source_is_read_from_locked_table():
@@ -261,52 +187,61 @@ def test_multi_msku_missing_or_duplicate_identity_does_not_guess():
     assert _daily_item_sales([(None, Decimal("0"))]) == Decimal("0")
 
 
-def test_wfs_inventory_scope_ignores_fulfillment_type():
-    """A non-WFS ERP label cannot exclude an actual WFS-positive inventory series."""
+def test_formal_scope_includes_all_listings_without_fulfillment_filter():
     from unittest.mock import MagicMock, patch
+    from uuid import UUID
 
-    from sqlalchemy.orm import Session
+    from app.modules.listing_rule_config import evaluation_cycle
 
-    from app.modules.listing_rule_config.automation import process_lifecycle_batch
-
-    session = MagicMock(spec=Session)
-    session.scalars.return_value.all.return_value = []
-    with patch("app.modules.listing_rule_config.automation.verify_schema"):
-        outcome = process_lifecycle_batch(
-            session,
-            cutoff=CUTOFF,
-            config=CFG,
-            rule_version=2,
-            dry_run=True,
-        )
-    sql = str(session.scalars.call_args.args[0].compile(compile_kwargs={"literal_binds": True}))
-    assert "fact_walmart_listing_inventory_daily" in sql
-    assert "wfs_available_quantity > 0" in sql
-    assert "snapshot_date_la <=" in sql
-    assert "fulfillment_type" not in sql
-    assert outcome.examined == 0
+    session = MagicMock()
+    ids = (UUID(int=1), UUID(int=2), UUID(int=3))
+    session.execute.return_value.all.return_value = [(i, "acct") for i in ids]
+    with patch.object(evaluation_cycle, "execute_batched_cycle") as execute:
+        evaluation_cycle.execute_task_center_cycle(session, cycle=object())
+        scope = execute.call_args.kwargs["load_scope"]()
+    assert scope == (ids, frozenset({"acct"}))
+    sql = str(session.execute.call_args.args[0]).upper()
+    assert "WHERE" not in sql
+    assert "FULFILLMENT_TYPE" not in sql
+    assert "WFS_AVAILABLE_QUANTITY" not in sql
 
 
-def test_wfs_inventory_scope_supports_zero_today_after_positive_history():
-    """The candidate query has no restriction on current MART stock quantity."""
+def test_formal_scope_preserves_multiple_accounts_and_all_identities():
     from unittest.mock import MagicMock, patch
+    from uuid import UUID
 
-    from sqlalchemy.orm import Session
+    from app.modules.listing_rule_config import evaluation_cycle
 
-    from app.modules.listing_rule_config.automation import process_lifecycle_batch
+    session = MagicMock()
+    ids = (UUID(int=1), UUID(int=2))
+    session.execute.return_value.all.return_value = [(ids[1], "b"), (ids[0], "a")]
+    with patch.object(evaluation_cycle, "execute_batched_cycle") as execute:
+        evaluation_cycle.execute_task_center_cycle(session, cycle=object())
+        assert execute.call_args.kwargs["load_scope"]() == (ids, frozenset({"a", "b"}))
 
-    session = MagicMock(spec=Session)
-    session.scalars.return_value.all.return_value = []
-    with patch("app.modules.listing_rule_config.automation.verify_schema"):
-        process_lifecycle_batch(
-            session,
-            cutoff=CUTOFF,
-            config=CFG,
-            rule_version=2,
-            dry_run=True,
-            max_listings=3,
+
+def _formal_stage(stage, stock, sales, *, first=None, n=30, omit_today=False):
+    from app.modules.listing_rule_config.evaluation_rules import (
+        EffectiveDay,
+        LifecycleInput,
+        Rules,
+        evaluate_stage,
+    )
+
+    rows = tuple(
+        EffectiveDay(
+            CUTOFF - timedelta(days=i),
+            Decimal(stock),
+            Decimal(stock),
+            None if sales is None else Decimal(sales),
+            "observed",
         )
-    sql = str(session.scalars.call_args.args[0].compile(compile_kwargs={"literal_binds": True}))
-    assert "mart_listing_management_current.wfs_available_quantity" not in sql
-    assert "fact_walmart_listing_inventory_daily.wfs_available_quantity > 0" in sql
-    assert "LIMIT 3" in sql
+        for i in range(int(omit_today), n)
+    )
+    context = LifecycleInput(
+        stage,
+        startup_start=first,
+        prior_wfs_verified=first is not None,
+        mature_verified=stage in {"稳定期", "上升期", "下滑期", "滞销期"},
+    )
+    return evaluate_stage(context, rows, cutoff=CUTOFF, rules=Rules())

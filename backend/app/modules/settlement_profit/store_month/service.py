@@ -1,0 +1,402 @@
+"""结算利润接口的服务层：汇总（只读）、对平（只读）、手动重算（一次一个店铺 × 月）。
+
+手动重算的边界（导师回复 39）：一次只算一个「店铺 × 月」；拿（店铺, 月）的锁，拿不到 → 409
+STORE_MONTH_RECALC_BUSY；单条语句超过 60 秒 → 503 STORE_MONTH_RECALC_TIMEOUT，整次回滚、页面不卡住。
+暂停开关不挡手动重算（同订单审核）；每次手动重算在共用的操作记录表记一笔。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import date
+from decimal import Decimal
+from typing import Any, Final
+
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
+
+from app.modules.settlement_profit.models import (
+    SettlementProfitItemMonth,
+    SettlementReconcileStorePeriod,
+    SettlementStoreMonthItem,
+)
+from app.modules.settlement_profit.store_month.calc import (
+    NOT_IN_BILL,
+    StoreMonthBusy,
+    recalc_store_month,
+)
+from app.modules.settlement_profit.store_month.schemas import (
+    ProfitRow,
+    RecalcData,
+    RecalcRequest,
+    ReconcileData,
+    ReconcileRow,
+    StoreColumn,
+    StoreOption,
+    StoresData,
+    SummaryData,
+)
+from app.modules.settlement_profit.store_month.sources import SOURCE_REF
+
+ERR_BUSY: Final = "STORE_MONTH_RECALC_BUSY"
+ERR_TIMEOUT: Final = "STORE_MONTH_RECALC_TIMEOUT"
+ERR_MONTH: Final = "STORE_MONTH_BAD_MONTH"
+ERR_IDEMPOTENCY: Final = "IDEMPOTENCY_KEY_CONFLICT"
+STORE_ID: Final = re.compile(r"^[0-9]{1,32}$")  # 和重算请求的店铺编号格式一致
+RECALC_TIMEOUT_MS: Final = 60_000
+MAX_PAGE_SIZE: Final = 500
+STORE_COLUMN_KINDS: Final = (
+    "discount_back",
+    "other_wfs_service",
+    "unassigned_bill",
+    # 主方案的种类（来自 WFS 费用表的待指定）：SP-1 还没有产出它的地方，SP-2 待指定处理接上
+    "unassigned_wfs",
+)
+MONEY_COLUMNS: Final = (
+    "quantity",
+    "sales_usd",
+    "refund_usd",
+    "promotion_usd",
+    "commission_usd",
+    "return_fee_usd",
+    "tax_withheld_usd",
+    "wfs_fulfillment_fee_usd",
+    "mcf_fee_usd",
+    "storage_fee_usd",
+    "transfer_fee_usd",
+    "review_accelerator_usd",
+    "other_wfs_service_usd",
+    "disposal_loss_usd",
+    "ad_sp_usd",
+    "ad_sb_usd",
+    "ad_sv_usd",
+    "sem_usd",
+)
+NULLABLE_MONEY: Final = (
+    "packing_fee_usd",
+    "purchase_cny",
+    "head_cny",
+    "last_leg_cny",
+    "cost_total_cny",
+    "cost_total_usd",
+    "settlement_profit_usd",
+    "settlement_profit_cny",
+    "company_cost_cny",
+    "net_profit_cny",
+)
+
+
+class StoreMonthError(Exception):
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+def _s(value: Decimal | None) -> str | None:
+    return None if value is None else format(Decimal(value).quantize(Decimal("0.0001")), "f")
+
+
+def _names(session: Session, store_ids: set[str]) -> dict[str, str]:
+    from app.modules.data_pages.store_names import store_names
+
+    return store_names(session, store_ids, source_account_ref=SOURCE_REF)
+
+
+def months(session: Session) -> list[date]:
+    profit = SettlementProfitItemMonth
+    return list(
+        session.scalars(
+            select(profit.bill_month).distinct().order_by(profit.bill_month.desc())
+        ).all()
+    )
+
+
+def summary(
+    session: Session,
+    *,
+    bill_month: date,
+    store_ids: list[str] | None = None,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 100,
+) -> SummaryData:
+    if bill_month.day != 1:
+        raise StoreMonthError(422, ERR_MONTH, "账单月要用当月 1 号")
+    page = max(1, page)
+    page_size = max(1, min(MAX_PAGE_SIZE, page_size))
+    profit = SettlementProfitItemMonth
+    query = select(profit).where(profit.bill_month == bill_month)
+    if store_ids:
+        query = query.where(profit.store_id.in_(store_ids))
+    if q:
+        term = q.strip()
+        query = query.where(
+            or_(
+                profit.item_id == term, profit.msku == term, profit.sku == term
+            )  # 精确搜索（方案 §6）
+        )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(profit.store_id, profit.item_id.is_(None), profit.item_id, profit.msku)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    sub = query.subquery()
+    agg = session.execute(
+        select(
+            *(func.coalesce(func.sum(sub.c[c]), 0).label(c) for c in MONEY_COLUMNS),
+            func.sum(sub.c.settlement_profit_usd).label("settlement_profit_usd"),
+            func.sum(sub.c.cost_total_usd).label("cost_total_usd"),
+            func.sum(sub.c.cost_incomplete_lines).label("cost_incomplete_lines"),
+        )
+    ).one()
+    totals: dict[str, str | None] = {c: _s(getattr(agg, c)) for c in MONEY_COLUMNS}
+    totals["settlement_profit_usd"] = _s(agg.settlement_profit_usd)
+    totals["cost_total_usd"] = _s(agg.cost_total_usd)
+    totals["cost_incomplete_lines"] = str(agg.cost_incomplete_lines or 0)
+    names = _names(session, {row.store_id for row in rows})
+    columns_query = select(SettlementStoreMonthItem).where(
+        SettlementStoreMonthItem.bill_month == bill_month,
+        SettlementStoreMonthItem.source_kind.in_(STORE_COLUMN_KINDS),
+    )
+    if store_ids:
+        columns_query = columns_query.where(SettlementStoreMonthItem.store_id.in_(store_ids))
+    store_columns = [
+        StoreColumn(
+            store_id=item.store_id,
+            kind=item.source_kind,
+            period_key=item.period_key,
+            amount_usd=_s(item.amount_usd) or "0.0000",
+            assign_status=item.assign_status,
+            notes=list(item.notes or []),
+        )
+        for item in session.scalars(
+            columns_query.order_by(
+                SettlementStoreMonthItem.store_id,
+                SettlementStoreMonthItem.source_kind,
+                SettlementStoreMonthItem.source_ref,
+            )
+        ).all()
+        # 已审、后来不在账单里的项目只为留痕保留，不再算进店铺合计单列
+        if NOT_IN_BILL not in (item.reasons or [])
+    ]
+    return SummaryData(
+        items=[_row(row, names) for row in rows],
+        total=int(total),
+        page=page,
+        page_size=page_size,
+        store_columns=store_columns,
+        totals=totals,
+        months=months(session),
+    )
+
+
+def _row(row: SettlementProfitItemMonth, names: dict[str, str]) -> ProfitRow:
+    values: dict[str, Any] = {c: _s(getattr(row, c)) or "0.0000" for c in MONEY_COLUMNS}
+    values.update({c: _s(getattr(row, c)) for c in NULLABLE_MONEY})
+    margin = None
+    if row.settlement_profit_usd is not None and row.sales_usd:
+        margin = _s(Decimal(row.settlement_profit_usd) / Decimal(row.sales_usd))
+    return ProfitRow(
+        store_id=row.store_id,
+        store_name=names.get(row.store_id),
+        item_id=row.item_id,
+        msku=row.msku,
+        sku=row.sku,
+        owner_id=row.owner_id,
+        bill_month=row.bill_month,
+        period_start=row.period_start,
+        period_end=row.period_end,
+        cost_incomplete_lines=row.cost_incomplete_lines,
+        profit_margin=margin,
+        fx_status=row.fx_status,
+        fx_rate=None if row.fx_rate is None else format(row.fx_rate, "f"),
+        data_gaps=list(row.data_gaps or []),
+        flags=list(row.flags or []),
+        calc_version=row.calc_version,
+        updated_at=row.updated_at,
+        **values,
+    )
+
+
+def reconcile(
+    session: Session, *, bill_month: date, store_ids: list[str] | None = None
+) -> ReconcileData:
+    if bill_month.day != 1:
+        raise StoreMonthError(422, ERR_MONTH, "账单月要用当月 1 号")
+    model = SettlementReconcileStorePeriod
+    query = select(model).where(model.bill_month == bill_month)
+    if store_ids:
+        query = query.where(model.store_id.in_(store_ids))
+    rows = session.scalars(query.order_by(model.store_id, model.period_key)).all()
+    names = _names(session, {row.store_id for row in rows})
+    money = (
+        "bill_total_usd",
+        "order_lines_usd",
+        "item_allocated_usd",
+        "store_items_usd",
+        "store_columns_usd",
+        "pending_usd",
+        "diff_usd",
+        "wfs_detail_vs_bill_usd",
+        "inbound_vs_bill_usd",
+        "ad_vs_bill_usd",
+        "company_income_usd",
+    )
+    items = []
+    for row in rows:
+        detail = dict(row.detail or {})
+        payable = detail.get("walmart_payable")
+        items.append(
+            ReconcileRow(
+                store_id=row.store_id,
+                store_name=names.get(row.store_id),
+                period_key=row.period_key,
+                bill_month=row.bill_month,
+                status=row.status,  # type: ignore[arg-type]
+                walmart_payable_usd=None if payable is None else _s(Decimal(str(payable))),
+                detail=detail,
+                **{c: _s(getattr(row, c)) or "0.0000" for c in money},
+            )
+        )
+    return ReconcileData(items=items)
+
+
+def stores(session: Session, *, bill_month: date) -> StoresData:
+    """重算弹窗的店铺选项（#442 终审 P1-01）：和这个月算没算过无关。
+
+    店铺 = 店铺维表里全部有效的沃尔玛店（店铺名的唯一来源，Rocky 2026-12-01）∪ 这个月有账单期的店
+    （维表里没有的照样列出，名字为空）；每家标这个月有没有期。"""
+    from app.modules.data_pages.models import LingxingStoreDimension as Dim
+    from app.modules.settlement_profit.order_review.calc import load_settings
+    from app.modules.settlement_profit.store_month.sources import stores_with_periods
+
+    if bill_month.day != 1:
+        raise StoreMonthError(422, ERR_MONTH, "账单月要写成该月 1 号")
+    cutoff = load_settings(session, bill_month=bill_month).bill_month_cutoff_day
+    with_periods = stores_with_periods(session, bill_month=bill_month, cutoff_day=cutoff)
+    listed = set(
+        session.scalars(
+            select(Dim.store_id).where(
+                Dim.source_account_ref == SOURCE_REF,
+                Dim.platform_code == "walmart",
+                Dim.is_sync.is_not(False),
+            )
+        ).all()
+    )
+    ids = {i for i in listed | with_periods if STORE_ID.fullmatch(i or "")}
+    names = _names(session, ids)
+    items = [
+        StoreOption(store_id=i, store_name=names.get(i), has_periods=i in with_periods) for i in ids
+    ]
+    items.sort(
+        key=lambda o: (not o.has_periods, o.store_name is None, o.store_name or "", o.store_id)
+    )
+    return StoresData(items=items)
+
+
+def _replay_recalc(
+    session: Session, key: str, actor: str, payload: RecalcRequest
+) -> RecalcData | None:
+    """同一个 Idempotency-Key 已经用过（终审 P2-04）：
+    同一人、同一店铺、同一月 → 按日志里存的结果原样返回；
+    别的情况（别的店 / 月、别人、订单审核的暂停恢复用过这个编号）→ 409。没用过 → None。"""
+    from app.modules.settlement_profit.models import OpsSettlementRecalcControlLog as Log
+
+    record = session.scalars(select(Log).where(Log.idempotency_key == key)).one_or_none()
+    if record is None:
+        return None
+    details = record.details or {}
+    same = (
+        record.action == "manual_recalc"
+        and record.actor_id == actor
+        and details.get("board") == "store_month"
+        and details.get("store_id") == payload.store_id
+        and details.get("bill_month") == payload.bill_month.isoformat()
+        and isinstance(details.get("result"), dict)
+    )
+    if not same:
+        raise StoreMonthError(
+            409, ERR_IDEMPOTENCY, "这个请求编号已用于另一次重算；要再算一次请换新的请求编号"
+        )
+    return RecalcData.model_validate({**details["result"], "replayed": True})
+
+
+def recalc(
+    session: Session,
+    payload: RecalcRequest,
+    *,
+    actor: str,
+    request_id: str | None,
+    idempotency_key: str,
+) -> RecalcData:
+    """页面手动重算一个店铺 × 月：同步算完、提交；拿不到锁 / 超时给明确错误码。
+
+    幂等（终审 P2-04）：同一个 Idempotency-Key = 同一次重算。
+    日志 ops_settlement_recalc_control_log 的 idempotency_key 唯一，
+    details 里存这次的店铺、月份和返回结果；
+    同键同参再来直接回放、不重算、不再记日志。
+    两个请求同时用同一个键：后写日志的撞唯一索引，整次回滚后按回放处理。"""
+    from app.modules.settlement_profit.order_review.recalc_control import log_manual_recalc
+
+    key = idempotency_key.strip()
+    replay = _replay_recalc(session, key, actor, payload)
+    if replay is not None:
+        session.rollback()
+        return replay
+    started = time.monotonic()
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text(f"SET LOCAL statement_timeout = {RECALC_TIMEOUT_MS}"))
+    try:
+        result = recalc_store_month(
+            session, store_id=payload.store_id, bill_month=payload.bill_month
+        )
+        data = RecalcData(
+            store_id=payload.store_id,
+            bill_month=payload.bill_month,
+            status=result.status,
+            items_written=result.items_written,
+            items_unchanged=result.items_unchanged,
+            items_deleted=result.items_deleted,
+            store_items_written=result.store_items_written,
+            reconcile=result.reconcile,
+            warnings=result.warnings[:20],
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+        log_manual_recalc(
+            session,
+            actor=actor,
+            request_id=request_id,
+            idempotency_key=key,
+            details={
+                "board": "store_month",
+                "store_id": payload.store_id,
+                "bill_month": payload.bill_month.isoformat(),
+                "status": result.status,
+                "result": data.model_dump(mode="json"),
+            },
+        )
+        session.flush()
+        session.commit()
+    except StoreMonthBusy:
+        session.rollback()
+        raise StoreMonthError(409, ERR_BUSY, "这家店这个月正在重算或被修改，稍后再试") from None
+    except IntegrityError:
+        # 同一个键的另一个请求先记了日志：这次整体回滚，按它的结果回放（或参数不同 → 409）
+        session.rollback()
+        replay = _replay_recalc(session, key, actor, payload)
+        if replay is None:
+            raise
+        return replay
+    except DBAPIError as exc:
+        session.rollback()
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":  # query_canceled
+            raise StoreMonthError(
+                503, ERR_TIMEOUT, "重算超过 60 秒，已取消；请稍后再试或找管理员"
+            ) from None
+        raise
+    return data

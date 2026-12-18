@@ -113,7 +113,7 @@ CATALOG: dict[str, list[tuple[str, list[Field]]]] = {
         (
             "跟踪信息",
             fields(
-                "tracking_start:追踪起点|first_wfs:WFS首次可售日期（洛杉矶）|tracking_stage:跟踪阶段"
+                "tracking_start:追踪起点|listing_days#:上架天数|first_wfs:WFS首次可售日期（洛杉矶）|tracking_stage:跟踪阶段"
             ),
         ),
         (

@@ -141,6 +141,11 @@ def submit(session, source, accounts, body, actor):
                 commit=False,
             )
             session.flush()
+        from .tracking_archive import EMPTY, lock, states
+
+        lock(session, key)
+        if states(session, [key]).get(key, EMPTY)["archived"]:
+            fail("NP_TRACKING_ARCHIVED", "已归档商品不能新申请补货，请先恢复归档")
         final = service._final_decisions([key]).get(key)
         if final is None or final.result != SUCCESS:
             fail("NP_REPLENISHMENT_SUCCESS_REQUIRED", "仅已确认打品成功的商品可申请补货")

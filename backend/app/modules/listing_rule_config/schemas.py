@@ -125,6 +125,31 @@ class FollowUpRuleConfig(BaseModel):
         return self
 
 
+class ListingEvaluationOptions(BaseModel):
+    """Versioned inputs for the governed calendar evaluator."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    startup_observation_days: int = Field(default=30, ge=1, le=365)
+    low_turnover_daily_qty: Decimal = Field(
+        default=Decimal("0.3"), gt=0, le=10000, allow_inf_nan=False
+    )
+    # Keep unresolved owner policies explicit; no new automatic behavior is
+    # activated by loading old versions or by saving these options.
+    max_inferred_stock_days: int | None = Field(default=None, ge=0, le=365)
+    startup_long_stockout: Literal["resume_startup", "repair"] | None = None
+    mixed_profit_policy: Literal["any_loss", "weighted_amount"] | None = None
+    forced_clearance_methods: list[Literal["降价", "广告清货"]] = Field(
+        default_factory=list, max_length=2
+    )
+
+    @model_validator(mode="after")
+    def validate_forced_clearance_methods(self) -> ListingEvaluationOptions:
+        if len(set(self.forced_clearance_methods)) != len(self.forced_clearance_methods):
+            raise ValueError("清货方式不得重复")
+        return self
+
+
 class ListingGradeRuleConfig(BaseModel):
     """Adjustable Listing rules including the daily rating execution time."""
 
@@ -136,6 +161,7 @@ class ListingGradeRuleConfig(BaseModel):
     medium_days: int = Field(default=14, ge=2, le=180)
     short_weight_percent: int = Field(default=60, ge=1, le=99)
     medium_weight_percent: int = Field(default=40, ge=1, le=99)
+    # Rating minima within fixed natural-day windows; zero-activity days count.
     short_min_valid_days: int = Field(default=4, ge=1)
     medium_min_valid_days: int = Field(default=8, ge=1)
     c_min_percent: Decimal = Field(default=Decimal("5"), ge=-100, le=1000)
@@ -147,6 +173,7 @@ class ListingGradeRuleConfig(BaseModel):
     lifecycle: LifecycleRuleConfig = Field(default_factory=LifecycleRuleConfig)
     inventory_repair: InventoryRepairRuleConfig = Field(default_factory=InventoryRepairRuleConfig)
     follow_up: FollowUpRuleConfig = Field(default_factory=FollowUpRuleConfig)
+    v3: ListingEvaluationOptions | None = None
 
     @model_validator(mode="after")
     def validate_business_rules(self) -> ListingGradeRuleConfig:
@@ -154,10 +181,6 @@ class ListingGradeRuleConfig(BaseModel):
             raise ValueError("短期统计窗口必须小于中期统计窗口")
         if self.short_weight_percent + self.medium_weight_percent != 100:
             raise ValueError("两个评级窗口权重之和必须为100%")
-        if self.short_min_valid_days > self.short_days:
-            raise ValueError("短期最低有效天数不能超过短期窗口")
-        if self.medium_min_valid_days > self.medium_days:
-            raise ValueError("中期最低有效天数不能超过中期窗口")
         if not self.c_min_percent < self.b_min_percent < self.a_above_percent:
             raise ValueError("C、B、A级边界必须严格递增")
         if not self.included_stages or len(self.included_stages) != len(set(self.included_stages)):

@@ -1,8 +1,5 @@
-/** Shared approval confirmation copy and the existing operator options. */
+/** Shared approval confirmation copy. Authority and audit identity come from the login. */
 import type { ApprovalCandidate } from "./packingApprovalApi";
-
-// Authority and audit identity come from the authenticated backend principal.
-export const DOMESTIC_APPROVER_NAMES = ["当前登录用户"];
 
 function dash(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === "") return "—";

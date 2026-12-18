@@ -116,7 +116,7 @@ jobs:
           grep -F "Forward-only permission catalog migration: do not revoke role grants automatically" /tmp/role-rollback-check.log
           test "$role_before" = "$(uv run python -c "$read_head")"
           uv run alembic upgrade head
-          test "$(uv run python -c "$read_head")" = "20261208_0113_wfs_store_settings"
+          test "$(uv run python -c "$read_head")" = "20261215_0123_settlement_profit_review_permissions"
           uv run pytest -q -rs tests/modules/ai_runtime/test_postgresql_acceptance.py
 
   frontend-if-present:
@@ -221,6 +221,60 @@ jobs:
           uv run pytest -q -s \
             tests/modules/iam/test_auth_query_performance.py \
             tests/modules/iam/test_auth_postgresql_integration.py
+
+  operation-plan-postgresql:
+    name: Operation plan calendar and scope PostgreSQL acceptance
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: operation_plan_test
+          POSTGRES_USER: operation_plan_test
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U operation_plan_test -d operation_plan_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      TEST_DATABASE_URL: postgresql+psycopg://operation_plan_test:local_ci_only@127.0.0.1:5432/operation_plan_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Migrate isolated PostgreSQL database
+        working-directory: backend
+        run: |
+          uv sync --frozen
+          uv run alembic upgrade head
+      - name: Verify calendar boundaries and account scope without skipped tests
+        working-directory: backend
+        run: |
+          uv run pytest -v -rs tests/modules/operation_plans/test_object_scope.py --junitxml=operation-plan-results.xml
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("operation-plan-results.xml").getroot()
+          cases = root.findall(".//testcase")
+          boundaries = [
+              case for case in cases
+              if case.attrib.get("name", "").startswith(
+                  "test_plan_period_excludes_next_period_and_forecast_day"
+              )
+          ]
+          assert len(cases) >= 8, f"Expected at least 8 tests, got {len(cases)}"
+          assert len(boundaries) == 4, f"Expected 4 calendar scenarios, got {len(boundaries)}"
+          assert not root.findall(".//skipped"), "PostgreSQL acceptance must not skip tests"
+          assert not root.findall(".//failure"), "PostgreSQL acceptance failed"
+          assert not root.findall(".//error"), "PostgreSQL acceptance errored"
+          print(f"OPERATION_PLAN_POSTGRES_ACCEPTANCE=PASS tests={len(cases)} boundaries={len(boundaries)} skipped=0")
+          PY
 
   wfs-auto-case-postgresql:
     name: WFS 0061 migration and auto-case PostgreSQL integration
@@ -347,7 +401,7 @@ jobs:
         working-directory: backend
         run: |
           uv sync --frozen
-          uv run pytest -q -s tests/db/test_domestic_chain_postgresql.py tests/db/test_packing_pending_edit_postgresql.py tests/db/test_packing_passcode_redis.py tests/db/test_domestic_database_safety.py tests/modules/pmc_domestic/test_domestic_ods_adopt.py tests/modules/integration_sync/test_wfs_cost_valuation_sync_postgresql.py tests/modules/integration_sync/test_managed_sync_lifecycle_postgresql.py tests/db/test_alembic_scaffold.py tests/modules/new_products/test_sku_ad_foundation_rollback_postgresql.py tests/modules/settlement_profit/test_recalc_queue_migration_postgresql.py tests/modules/settlement_profit/test_order_nos_migration_postgresql.py tests/modules/sem_ads/test_sem_migration_postgresql.py tests/modules/pmc_domestic/test_packing_fee.py tests/modules/pmc_domestic/test_packing_fee_migration.py tests/modules/pmc_domestic/test_packing_print_review.py tests/modules/pmc_wfs/test_store_settings.py --junitxml=domestic-chain-results.xml
+          uv run pytest -q -s tests/db/test_domestic_chain_postgresql.py tests/db/test_packing_pending_edit_postgresql.py tests/db/test_domestic_database_safety.py tests/modules/pmc_domestic/test_domestic_ods_adopt.py tests/modules/integration_sync/test_wfs_cost_valuation_sync_postgresql.py tests/modules/integration_sync/test_managed_sync_lifecycle_postgresql.py tests/db/test_alembic_scaffold.py tests/modules/new_products/test_sku_ad_foundation_rollback_postgresql.py tests/modules/settlement_profit/test_recalc_queue_migration_postgresql.py tests/modules/settlement_profit/test_recalc_governance_migration_postgresql.py tests/modules/settlement_profit/test_order_review_cost_cell_migration_postgresql.py tests/modules/wfs_fees/test_report_sync_migration_postgresql.py tests/modules/settlement_profit/test_store_month_migration_postgresql.py tests/modules/settlement_profit/test_store_month_review_migration_postgresql.py tests/modules/settlement_profit/test_order_nos_migration_postgresql.py tests/modules/sem_ads/test_sem_migration_postgresql.py tests/modules/pmc_domestic/test_packing_fee.py tests/modules/pmc_domestic/test_packing_fee_migration.py tests/modules/pmc_domestic/test_packing_print_review.py tests/modules/pmc_wfs/test_store_settings.py tests/modules/pmc_wfs/test_pending_creation.py tests/modules/pmc_wfs/test_creation_flow.py --junitxml=domestic-chain-results.xml
           uv run python -c "import xml.etree.ElementTree as E; r=E.parse('domestic-chain-results.xml'); assert r.findall('.//testcase') and not r.findall('.//skipped'), 'Domestic PostgreSQL acceptance must execute without skipped cases'"
 
   walmart-order-identity-postgresql:
@@ -398,7 +452,7 @@ jobs:
 
           engine = create_engine(get_test_database_url(Settings()))
           with engine.connect() as connection:
-              assert connection.scalar(text("select version_num from alembic_version")) == "20261208_0113_wfs_store_settings"
+              assert connection.scalar(text("select version_num from alembic_version")) == "20261215_0123_settlement_profit_review_permissions"
               assert connection.scalar(text("select to_regclass('public.audit_walmart_order_item_conflicts')")) is not None
               assert connection.scalar(text("select to_regclass('public.biz_finance_sample_disputes')")) is not None
               assert connection.scalar(text("select to_regclass('public.biz_finance_unallocated_sem_lines')")) is not None
@@ -680,6 +734,16 @@ jobs:
   walmart-scf-python310:
     name: Walmart SCF Python 3.10 deploy ZIP and protocol smoke
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Setup actual Tencent-compatible Python
@@ -694,11 +758,36 @@ jobs:
       - name: Smoke test extracted ZIP (v1 plus four signed v3 read contracts)
         run: |
           python backend/scripts/test_walmart_scf_direct_bundle.py backend/dist/walmart-scf-v3-py310.zip
+      - name: Test cloud admission against isolated real Redis
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_cloud_safety_redis.py
+      - name: Test independent owner grant and cross-host scan exclusion on isolated Redis
+        run: |
+          test_stage="$(mktemp -d "$RUNNER_TEMP/walmart-foundation.XXXXXX")"
+          cp -R "$RUNNER_TEMP/walmart-scf-stage/app" "$test_stage/app"
+          for module in auto_approval owner_approval policy_sync scan_recovery pagination client planner provider_rate provider_rate_catalog; do
+            cp "backend/app/integrations/walmart/$module.py" "$test_stage/app/integrations/walmart/"
+          done
+          PYTHONPATH="$test_stage:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py
       - name: Upload tested Tencent SCF ZIP
         uses: actions/upload-artifact@v4
         with:
           name: walmart-scf-v3-direct-readonly-py310
           path: backend/dist/walmart-scf-v3-py310.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build and smoke test isolated Token Broker ZIP
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: --platform manylinux2014_x86_64 --implementation cp --python-version 310 --target "$RUNNER_TEMP/walmart-broker-stage" -r backend/scf-direct-readonly-requirements.txt
+          python backend/scripts/check_walmart_scf_glibc.py --stage "$RUNNER_TEMP/walmart-broker-stage" --max-glibc 2.17
+          python backend/scripts/build_walmart_scf_direct_bundle.py --kind token-broker --stage "$RUNNER_TEMP/walmart-broker-stage" --output backend/dist/walmart-token-broker-py310.zip
+          python backend/scripts/test_walmart_scf_token_bundle.py backend/dist/walmart-token-broker-py310.zip
+      - name: Upload tested dedicated Token Broker ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: walmart-token-broker-py310
+          path: backend/dist/walmart-token-broker-py310.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -733,7 +822,7 @@ jobs:
         run: |
           uv sync --frozen
           uv run alembic upgrade head
-          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
+          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/modules/review_accelerator tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
       - name: PostgreSQL tests in this job must execute, never skip for a missing test database
         working-directory: backend
         run: |

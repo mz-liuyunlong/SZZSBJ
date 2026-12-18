@@ -8,12 +8,23 @@ Live transports and approval policies must be injected by the security owner.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
 from typing import Any, Protocol
+from urllib.parse import unquote
 
-from app.integrations.walmart.cloud_contracts import builtin_for
+from app.integrations.walmart import file_stage, public_wire
+from app.integrations.walmart.cloud_contracts import builtin_for, builtin_non_get_registry
 from app.integrations.walmart.contract_signing import RISK_WRITE, ContractVerifier
-from app.integrations.walmart.contracts import ContractError, ContractRegistry
+from app.integrations.walmart.contracts import (
+    ContractError,
+    ContractRegistry,
+    Operation,
+    PreparedRequest,
+)
+from app.integrations.walmart.generic_protocol import validate_path
 from app.integrations.walmart.https_transport import TransportRejected
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
 RISK_LEVELS = ("read", "write")
@@ -39,6 +50,60 @@ MAX_RESULT_BYTES_V1 = 1024 * 1024
 MAX_RESULT_BYTES_V2 = 5 * 1024 * 1024 + 512 * 1024
 
 
+def _packaged_route(registry: ContractRegistry, request: PreparedRequest) -> bool:
+    """Reject aliases; a reviewed revision of the same operation is not an alias."""
+    for key in registry.keys():
+        if key == request.key:
+            continue
+        operation = registry.get(key)
+        if operation.method != request.method:
+            continue
+        pattern = re.sub(r"\\\{[A-Za-z][A-Za-z0-9_]*\\\}", "[^/]+", re.escape(operation.path))
+        if re.fullmatch(pattern, unquote(request.path), flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def _reviewable_revision(operation: Operation, previous: Operation | None, *, risk: str) -> bool:
+    """Full independent policy and exact approval still required for every revision."""
+    if (
+        not operation.family
+        or not operation.permission
+        or not operation.source
+        or operation.source == "unverified"
+        or not operation.media_supported
+        or operation.request_content_type != "application/json"
+        or operation.response_kind != "json"
+        or (operation.has_body and operation.request_schema is None)
+    ):
+        return False
+    if previous is None:
+        # Unknown non-GET operations never become a new read-semantic exception.
+        return operation.is_write and risk == RISK_WRITE
+    if (
+        operation.method != previous.method
+        or operation.path != previous.path
+        or operation.is_write != previous.is_write
+        or operation.request_content_type != previous.request_content_type
+        or operation.response_kind != previous.response_kind
+    ):
+        # A different operation identity, risk or media needs separate review.
+        return False
+    if operation.is_write:
+        return risk == RISK_WRITE
+    # Keep the existing reviewed POST route and read classification. Even a new
+    # owner-approved schema may not open an unrestricted body under the read ceiling.
+    schema = operation.request_schema
+    return (
+        risk == "read"
+        and operation.method == "POST"
+        and operation.has_body
+        and schema is not None
+        and schema.get("type") == "object"
+        and schema.get("additionalProperties") is False
+    )
+
+
 class WalmartCloudExecutor:
     """Runtime executor; never serialize credentials, tokens or raw exceptions.
 
@@ -61,22 +126,35 @@ class WalmartCloudExecutor:
         verifier: ContractVerifier | None = None,
         max_risk: str = "read",
         builtin_non_get: ContractRegistry | None = None,
+        authorize_signed: Callable[[dict[str, Any], PreparedRequest], None] | None = None,
+        shared_contract_policy: bool = False,
     ) -> None:
         if max_risk not in RISK_LEVELS:
             raise ContractError("WALMART_RISK_CEILING_INVALID")
         # Non-GET v3 calls must equal this package's own contracts (None = the built-in set).
         self._builtin_non_get = builtin_non_get
+        if shared_contract_policy and (
+            authorize_signed is None or verifier is None or not verifier.shared_replay
+        ):
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
+        self._shared_contract_policy = shared_contract_policy
         self._registry = registry
         self._stores = store_allowlist
         self._policy = policy
         self._transport = transport
         self._verifier = verifier
         self._max_risk = max_risk
+        self._authorize_signed = authorize_signed
 
     def handle(self, event: object) -> dict[str, Any]:
         try:
             return self._handle_approved(event)
-        except (ContractError, TransportRejected) as error:
+        except (
+            ContractError,
+            TransportRejected,
+            public_wire.WireRejected,
+            file_stage.StageRejected,
+        ) as error:
             return {"success": False, "status": str(error)}
         except Exception:
             return {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
@@ -85,7 +163,11 @@ class WalmartCloudExecutor:
         if not isinstance(event, dict):
             raise ContractError("WALMART_EVENT_INVALID")
         if event.get("version") == 3:
+            if len(public_wire.json_bytes(event)) > public_wire.INLINE_EVENT_MAX:
+                raise ContractError("WALMART_REQUEST_TOO_LARGE")
             return self._handle_signed(event)
+        if self._shared_contract_policy:
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
         allowed_fields = {
             "version",
             "operation",
@@ -201,28 +283,65 @@ class WalmartCloudExecutor:
             raise ContractError("WALMART_STORE_NOT_AUTHORIZED")
         # Actor shape is validated (and signed) inside the verifier.
         accept = event.get("accept", "json")
-        if accept not in ("json", "pdf", "zip"):
+        if accept not in public_wire.RESPONSE_KINDS:
             raise ContractError("WALMART_EVENT_INVALID")
         # Signature, key, freshness, replay, store/function binding, contract shape,
         # hashes and the method-derived risk level.
         verified = self._verifier.verify(event)
         operation = verified.operation
-        if operation.method != "GET" or event.get("method") != "GET":
-            # 审核 #358 P1-1: a POST / PUT / PATCH / DELETE runs only the contract built into
-            # this package (method, path, fields, body schema, mutating, response kind);
-            # a signed contract that differs in any of these is refused before any token.
+        if operation.key in PROTECTED_WRITE_KEYS and self._authorize_signed is None:
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
+        wire = operation.wire
+        generic = wire is not None
+        if generic and (
+            not self._shared_contract_policy
+            or not operation.family
+            or not operation.permission
+            or not operation.source
+            or operation.source == "unverified"
+            or operation.is_write != (verified.risk == RISK_WRITE)
+        ):
+            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
+        revised = False
+        if not generic and (operation.method != "GET" or event.get("method") != "GET"):
             if verified.risk != RISK_WRITE or self._max_risk == "write":
-                operation = builtin_for(event.get("contract"), self._builtin_non_get)
+                packaged = self._builtin_non_get or builtin_non_get_registry()
+                try:
+                    operation = builtin_for(event.get("contract"), packaged)
+                except ContractError:
+                    previous = (
+                        packaged.get(operation.key) if operation.key in packaged.keys() else None
+                    )
+                    if not self._shared_contract_policy or not _reviewable_revision(
+                        operation, previous, risk=verified.risk
+                    ):
+                        raise
+                    # The independent policy pins the complete revised contract; the
+                    # exact event must also be approved before transport.
+                    revised = True
+        dynamic_write = revised and operation.is_write
+        if self._shared_contract_policy and not generic and operation.method == "GET":
+            packaged = self._builtin_non_get or builtin_non_get_registry()
+            if operation.key in packaged.keys():
+                raise ContractError("WALMART_CONTRACT_MISMATCH")
         registry = ContractRegistry((operation,))
         # Same contract code as the server: path/query values are re-validated against the
         # field schemas and the resolved path must equal what the caller claims to call.
+        body = file_stage.read_event_body(event, wire, role="executor")
         request = registry.prepare(
-            operation.key, params=event.get("params"), body=event.get("body"), allow_writes=True
+            operation.key, params=event.get("params"), body=body, allow_writes=True
         )
         if request.method != event.get("method") or request.path != event.get("path"):
             raise ContractError("WALMART_OPERATION_MISMATCH")
         if accept != request.response_kind:
             raise ContractError("WALMART_OPERATION_MISMATCH")
+        if wire is not None:
+            public_wire.validate_public_path(request.path)
+            public_wire.validate_store_headers(wire, request.headers, store)
+        if revised:
+            validate_path(request.path)
+            if _packaged_route(self._builtin_non_get or builtin_non_get_registry(), request):
+                raise ContractError("WALMART_CONTRACT_MISMATCH")
         approval = event.get("approval_ref")
         # Risk comes from the verifier (method-based, reviewer requirement 3), never from
         # the contract's own ``mutating`` flag alone.
@@ -235,7 +354,21 @@ class WalmartCloudExecutor:
                 # A write may only run where a replayed request is refused by every
                 # instance of this function, not just by the one that saw it first.
                 raise ContractError("WALMART_REPLAY_STORE_REQUIRED")
-        status, data = self._transport.execute(store_code=store, request=request)
+        if self._authorize_signed is not None:
+            self._authorize_signed(event, request)
+        headers: dict[str, str] = {}
+        with_headers = getattr(self._transport, "execute_with_rate_headers", None)
+        if wire is None and callable(with_headers):
+            status, data, raw_headers = with_headers(store_code=store, request=request)
+            headers = public_wire.response_headers({}, raw_headers)
+        else:
+            status, data = self._transport.execute(store_code=store, request=request)
+        content_type = "application/json"
+        if wire is not None:
+            if not isinstance(data, public_wire.WireResult) or data.status != status:
+                raise ContractError("WALMART_PROVIDER_RESPONSE_INVALID")
+            headers = public_wire.response_headers(wire, data.headers)
+            content_type, data = data.content_type, data.data
         if type(status) is not int or not 100 <= status <= 599:
             raise ContractError("WALMART_PROVIDER_ERROR")
         if _contains_secret_key(data):
@@ -244,9 +377,24 @@ class WalmartCloudExecutor:
             serialized = json.dumps(data, separators=(",", ":"))
         except (TypeError, ValueError):
             raise ContractError("WALMART_PROVIDER_RESPONSE_INVALID") from None
-        if len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
+        staged = file_stage.staged_profile(wire)
+        if not staged and len(serialized.encode("utf-8")) > MAX_RESULT_BYTES_V2:
             raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
         provider_ok = 200 <= status < 300
+        if wire is not None and operation.is_write:
+            if not provider_ok:
+                data = {"code": "WALMART_PROVIDER_ERROR"}
+            elif not wire.get("return_write_response", False):
+                data = {"accepted": True}
+        if not generic and (dynamic_write or operation.key in PROTECTED_WRITE_KEYS):
+            if not provider_ok:
+                data = {"code": "WALMART_PROVIDER_ERROR"}
+            elif dynamic_write or operation.key == "webhook_subscription_status_update":
+                # Walmart may return subscription authentication settings. Never return
+                # the raw body. This is an HTTP acknowledgement, not a state read-back.
+                data = {"accepted": True, "verification_required": True}
+        if staged and provider_ok and data is not None:
+            data = file_stage.write_response(store, verified.request_id, data)
         return {
             "success": True,
             "protocol": 3,
@@ -259,4 +407,13 @@ class WalmartCloudExecutor:
             "registry_version": str(event["contract"].get("registry_version", "")),
             "data": data if provider_ok else None,
             "provider_error": None if provider_ok else data,
+            **(
+                {
+                    "headers": headers,
+                    "content_type": content_type,
+                    "verification_required": operation.is_write and provider_ok,
+                }
+                if generic
+                else ({"headers": headers} if headers else {})
+            ),
         }

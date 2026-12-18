@@ -1,4 +1,4 @@
-"""权限和上传限制：只有超级管理员能用；不需要数据库。"""
+"""日记账只读权限、超管操作和上传限制，无需数据库。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
 
 from app.core.auth import Principal, get_optional_principal
@@ -13,6 +14,8 @@ from app.core.config import get_settings
 from app.db.session import get_db_session
 from app.main import create_app
 from app.modules.finance_cashflow import journal as J
+from app.modules.finance_cashflow.approval_service import ApprovalService
+from app.modules.finance_cashflow.schemas import CashflowLineListData
 from app.modules.finance_cashflow.service import (
     CashflowService,
     ImportHasReviewedLinesError,
@@ -24,22 +27,30 @@ from app.modules.finance_cashflow.service import (
 UID = "0123456789abcdef"
 IMPORT_ID = "00000000-0000-0000-0000-0000000000a1"
 ACCOUNT_KEY = "manual_CNY_0000"
-ENDPOINTS = [
+CASHFLOW_PREFIX = "/api/finance/cashflow/"
+PAGE_PERMISSION = "page:finance:cash-flow:view"
+JOURNAL_READS = {
+    "accounts": (CashflowService, "list_accounts", []),
+    "categories": (CashflowService, "list_categories", []),
+    "lines": (
+        CashflowService,
+        "list_lines",
+        CashflowLineListData(items=[], total=0, page=1, page_size=500),
+    ),
+    "anomalies": (CashflowService, "list_anomalies", []),
+    "alert-closures": (CashflowService, "list_alert_closures", []),
+    "approvals": (ApprovalService, "list_approvals", []),
+}
+ADMIN_ENDPOINTS = [
     ("POST", "/api/finance/cashflow/imports"),
     ("GET", "/api/finance/cashflow/imports"),
     ("GET", f"/api/finance/cashflow/imports/{IMPORT_ID}"),
     ("POST", f"/api/finance/cashflow/imports/{IMPORT_ID}/void"),
-    ("GET", "/api/finance/cashflow/accounts"),
-    ("GET", "/api/finance/cashflow/categories"),
     ("GET", "/api/finance/cashflow/fx-rates"),
     ("GET", "/api/finance/cashflow/fx-rates/sync"),
     ("POST", "/api/finance/cashflow/fx-rates/sync"),
-    ("GET", "/api/finance/cashflow/lines"),
-    ("GET", "/api/finance/cashflow/anomalies"),
-    ("GET", "/api/finance/cashflow/alert-closures"),
     ("POST", "/api/finance/cashflow/alert-closures"),
     ("POST", "/api/finance/cashflow/alert-closures/reopen"),
-    ("GET", "/api/finance/cashflow/approvals"),
     ("GET", "/api/finance/cashflow/approvals/sync"),
     ("POST", "/api/finance/cashflow/approvals/sync"),
     ("POST", f"/api/finance/cashflow/lines/{UID}/events"),
@@ -69,23 +80,42 @@ def client_for(monkeypatch: pytest.MonkeyPatch) -> Iterator:
     get_settings.cache_clear()
 
 
-@pytest.mark.parametrize(("method", "path"), ENDPOINTS)
+@pytest.mark.parametrize(
+    ("method", "path"),
+    ADMIN_ENDPOINTS + [("GET", CASHFLOW_PREFIX + resource) for resource in JOURNAL_READS],
+)
 def test_anonymous_gets_401(client_for, method, path):
     assert client_for(None).request(method, path).status_code == 401
 
 
-@pytest.mark.parametrize(("method", "path"), ENDPOINTS)
-def test_other_users_get_403_even_with_finance_page_permission(client_for, method, path):
-    finance_user = Principal(
-        user_id="u1", permissions=frozenset({"page:finance:cash-flow:view", "finance:read"})
-    )
+@pytest.mark.parametrize("resource", JOURNAL_READS)
+@pytest.mark.parametrize("permission", [PAGE_PERMISSION, "*"])
+def test_journal_read_allows_page_permission(client_for, monkeypatch, resource, permission):
+    service, method, data = JOURNAL_READS[resource]
+    monkeypatch.setattr(service, method, MagicMock(return_value=data))
+    principal = Principal(user_id="u1", permissions=frozenset({permission}))
+
+    response = client_for(principal).get(CASHFLOW_PREFIX + resource)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == jsonable_encoder(data)
+
+
+@pytest.mark.parametrize("resource", JOURNAL_READS)
+def test_journal_read_requires_cashflow_page_permission(client_for, resource):
+    principal = Principal(user_id="u1", permissions=frozenset({"finance:read"}))
+    response = client_for(principal).get(CASHFLOW_PREFIX + resource)
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(("method", "path"), ADMIN_ENDPOINTS)
+def test_admin_endpoints_reject_cashflow_page_permission(client_for, method, path):
+    finance_user = Principal(user_id="u1", permissions=frozenset({PAGE_PERMISSION}))
     assert client_for(finance_user).request(method, path).status_code == 403
 
 
 def test_undo_first_review_needs_the_review_permission(client_for):
-    finance_user = Principal(
-        user_id="u1", permissions=frozenset({"page:finance:cash-flow:view", "finance:read"})
-    )
+    finance_user = Principal(user_id="u1", permissions=frozenset({PAGE_PERMISSION}))
     response = client_for(finance_user).post(
         f"/api/finance/cashflow/lines/{UID}/events",
         json={"kind": "review1_undo", "expected_version": 1},

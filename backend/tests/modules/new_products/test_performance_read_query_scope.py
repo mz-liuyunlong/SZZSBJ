@@ -224,6 +224,7 @@ def test_lean_projection_keeps_identity_status_but_omits_board_enrichment(monkey
                 "title",
                 "category",
                 "listing_start_at_utc",
+                "wfs_available_quantity",
             )
         ],
         column("product_tags_json", JSONB),
@@ -256,6 +257,7 @@ def test_lean_projection_keeps_identity_status_but_omits_board_enrichment(monkey
                         "listing_start_at_utc": datetime(2026, 11, 1, tzinfo=UTC),
                         "local_name": "product",
                         "title": "title",
+                        "wfs_available_quantity": 0,
                         "category_raw": "category",
                     }
                 ]

@@ -95,7 +95,7 @@
 | Status | `approved_for_implementation`；Rocky 2026-11-04 批准 PRP；未上线 |
 | Purpose | 银行 / 平台流水文件导入、去重，日记账分类、内部转账配对、手填审批单号、剔除、初审终审、异常、折人民币 |
 | Backend files | `backend/app/modules/finance_cashflow/`；`backend/scripts/finance_cash_deploy_load.py`；一个 additive Alembic revision |
-| Permission | 全部接口 `require_super_admin`；不新增权限点、数据范围、字段权限 |
+| Permission | 日记账读取复用 `page:finance:cash-flow:view`，范围为全部日记账数据；其余接口需 `require_super_admin` |
 | Storage | 原件存 `MEDIA_STORAGE_ROOT/finance/cashflow/`；账户和带名字的规则上线时导入，不进仓库 |
 | Documentation | `docs/api/finance-cashflow-import.md` |
 | PRP / Decision | `PRPs/finance-journal-backend-v1.md`；`docs/data-sources/decisions/finance-cashflow-statement-import-decision.md` |
@@ -423,4 +423,4 @@ Module：既有pmc_domestic的独立入库模型（非收货行），inbound_rou
 
 ## PMC WFS（pmc_wfs，2026-12-08 起）
 
-Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2 待创建货件后续加入本模块。PRP：`PRPs/pmc-wfs-creation.md`。
+Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2a（迁移 0114）：`creation_models.py`（`ops_wfs_creation_operations` / `_tickets`、`ops_wfs_box_holds`、`evt_wfs_creation_events`）、`holds.py`（国内仓占箱保护 `assert_not_held`、与国内仓同一把锁的键）、`pending.py`（待创建读侧、满 3 天标红）、`board.py`（单列表）、`pending_router.py`（`/api/pmc/wfs/pending-packing`，只读）。C2b：`creation_config.py`（`WFS_CREATION_MODE` off / single / batch）、`allocation.py`（按整箱分票）、`creation_service.py`（确认创建、重试、回查、箱唛）、`creation_worker.py`（发 Walmart、回查、取箱唛）、`walmart_gateway.py`（经统一 Walmart 通道 `walmart_scf`，不碰凭证）、`gateway.py`、`creation_task.py`（任务中心「WFS 创建结果拉取」，执行族 `wfs_creation`）；登记脚本 `scripts/bootstrap_wfs_creation_task.py`。PRP：`PRPs/pmc-wfs-creation.md`。

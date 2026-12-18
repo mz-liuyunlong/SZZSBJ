@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
 from urllib.parse import quote
 
+from app.integrations.walmart import public_wire
+
 _HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete"})
-_PATH = re.compile(r"^/v3(?:/[a-zA-Z0-9_{}.-]+)+$")
+_PATH = re.compile(r"^/v[1-9][0-9]{0,2}(?:/[a-zA-Z0-9_{}.-]+)+$")
 _VAR = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 _IDENTIFIER = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{1,127}$")
 _RESTRICTED = frozenset({"authorization", "wm_sec.access_token", "host", "cookie"})
@@ -25,7 +28,7 @@ _SUPPORTED_BODY_TYPES = frozenset(
 )
 _PERMISSION = re.compile(r"^action:walmart:[a-z0-9:_-]{1,96}$")
 _FAMILY = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-_LOCATIONS = frozenset({"path", "query"})
+_LOCATIONS = frozenset({"path", "query", "header"})
 _KINDS = frozenset({"string", "integer", "number", "boolean", "array", "object", "null", "union"})
 MAX_CONTRACT_DICT_BYTES = 256 * 1024
 
@@ -69,6 +72,7 @@ class Operation:
     # Both are filled by the unified registry; the cloud verifier treats them as data.
     family: str = ""
     permission: str | None = None
+    wire: Mapping[str, Any] | None = None
 
     @property
     def is_write(self) -> bool:
@@ -94,6 +98,8 @@ class PreparedRequest:
     # feeds into the same ``prepare`` to recompute and compare the resolved path.
     contract: Mapping[str, Any] | None = None
     params: Mapping[str, Any] | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
+    wire: Mapping[str, Any] | None = None
 
 
 def canonical_json(value: Any) -> bytes:
@@ -126,7 +132,7 @@ def _field_dict(field: Field) -> dict[str, Any]:
 
 def contract_dict(operation: Operation, *, registry_version: str = "") -> dict[str, Any]:
     """Serialize an operation into the data the cloud side re-validates and executes."""
-    return {
+    result = {
         "key": operation.key,
         "method": operation.method,
         "path": operation.path,
@@ -143,6 +149,9 @@ def contract_dict(operation: Operation, *, registry_version: str = "") -> dict[s
         "permission": operation.permission,
         "registry_version": registry_version,
     }
+    if operation.wire is not None:
+        result["wire"] = operation.wire
+    return result
 
 
 def _expect(condition: bool) -> None:
@@ -171,7 +180,13 @@ def operation_from_contract(contract: Any) -> Operation:
         "permission",
         "registry_version",
     }
-    _expect(set(contract) == allowed)
+    _expect(set(contract) == allowed or set(contract) == allowed | {"wire"})
+    wire = contract.get("wire")
+    if "wire" in contract:
+        try:
+            public_wire.validate_profile(wire)
+        except public_wire.WireRejected as error:
+            raise ContractError(str(error)) from None
     key, method, path = contract["key"], contract["method"], contract["path"]
     _expect(isinstance(key, str) and bool(_IDENTIFIER.fullmatch(key)))
     _expect(method in {"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -184,6 +199,12 @@ def operation_from_contract(contract: Any) -> Operation:
         _expect(isinstance(raw["name"], str) and 1 <= len(raw["name"]) <= 128)
         _expect(raw["name"].lower() not in _RESTRICTED)
         _expect(raw["location"] in _LOCATIONS and raw["kind"] in _KINDS)
+        if raw["location"] == "header":
+            _expect(wire is not None and raw["kind"] == "string")
+            try:
+                public_wire.header_name(raw["name"])
+            except public_wire.WireRejected as error:
+                raise ContractError(str(error)) from None
         _expect(type(raw["required"]) is bool and type(raw["explode"]) is bool)
         _expect(isinstance(raw["style"], str) and len(raw["style"]) <= 16)
         _expect(isinstance(raw["enum"], list) and all(isinstance(x, str) for x in raw["enum"]))
@@ -204,9 +225,27 @@ def operation_from_contract(contract: Any) -> Operation:
         )
     for name in ("has_body", "body_required", "media_supported", "mutating"):
         _expect(type(contract[name]) is bool)
-    _expect(contract["request_content_type"] in _SUPPORTED_BODY_TYPES | {"multipart/form-data"})
+    supported = (
+        public_wire.REQUEST_MEDIA
+        if wire is not None
+        else _SUPPORTED_BODY_TYPES | {"multipart/form-data"}
+    )
+    _expect(contract["request_content_type"] in supported)
     _expect(contract["request_schema"] is None or isinstance(contract["request_schema"], Mapping))
-    _expect(contract["response_kind"] in {"json", "pdf", "zip"})
+    kinds = public_wire.RESPONSE_KINDS if wire is not None else {"json", "pdf", "zip"}
+    _expect(contract["response_kind"] in kinds)
+    if wire is None:
+        _expect(path.startswith("/v3/"))
+    else:
+        # New non-GET profiles are always conservative writes. The existing
+        # packaged read-semantic POSTs remain compatible in the old profile.
+        _expect(not wire.get("read_semantic_post", False))
+        _expect(contract["mutating"] == (method != "GET"))
+        _expect(method != "GET" or not contract["has_body"])
+        _expect(not contract["has_body"] or contract["request_schema"] is not None)
+        _expect(
+            wire.get("download") is None or method == "GET" and contract["response_kind"] == "file"
+        )
     for name in ("source", "family", "registry_version"):
         _expect(isinstance(contract[name], str) and len(contract[name]) <= 128)
     _expect(contract["family"] == "" or bool(_FAMILY.fullmatch(contract["family"])))
@@ -228,6 +267,7 @@ def operation_from_contract(contract: Any) -> Operation:
         response_kind=contract["response_kind"],
         family=contract["family"],
         permission=permission,
+        wire=wire,
     )
 
 
@@ -267,9 +307,22 @@ def _resolve_local_refs(
     return {key: _resolve_local_refs(child, document, stack) for key, child in value.items()}
 
 
-def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> Any:
+def _validate_schema(
+    value: Any,
+    schema: Mapping[str, Any],
+    depth: int = 0,
+    *,
+    multiline: bool = False,
+    binary_limit: int = public_wire.INLINE_BODY_MAX,
+) -> Any:
     if depth > 24:
         raise ContractError("WALMART_SCHEMA_DEPTH_EXCEEDED")
+    if schema.get("format") == "binary":
+        try:
+            public_wire.file_part(value, binary_limit)
+        except public_wire.WireRejected as error:
+            raise ContractError(str(error)) from None
+        return value
     if value is None:
         if schema.get("nullable") is True or schema.get("type") == "null":
             return None
@@ -277,7 +330,7 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
     for part in schema.get("allOf", []):
         if not isinstance(part, dict):
             raise ContractError("WALMART_SCHEMA_INVALID")
-        _validate_schema(value, part, depth + 1)
+        _validate_schema(value, part, depth + 1, multiline=multiline, binary_limit=binary_limit)
     for key in ("oneOf", "anyOf"):
         if key not in schema:
             continue
@@ -288,7 +341,9 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
         for choice in choices:
             try:
                 if isinstance(choice, dict):
-                    _validate_schema(value, choice, depth + 1)
+                    _validate_schema(
+                        value, choice, depth + 1, multiline=multiline, binary_limit=binary_limit
+                    )
                     valid += 1
             except ContractError:
                 pass
@@ -298,7 +353,13 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
     if isinstance(kind, list):
         for option in kind:
             try:
-                _validate_schema(value, {**schema, "type": option}, depth + 1)
+                _validate_schema(
+                    value,
+                    {**schema, "type": option},
+                    depth + 1,
+                    multiline=multiline,
+                    binary_limit=binary_limit,
+                )
                 break
             except ContractError:
                 continue
@@ -312,7 +373,7 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
             "maxLength", 1_000_000
         ):
             raise ContractError("WALMART_FIELD_INVALID")
-        if any(ord(char) < 32 for char in value):
+        if any(ord(char) < 32 and not (multiline and char in "\t\r\n") for char in value):
             raise ContractError("WALMART_FIELD_INVALID")
         pattern = schema.get("pattern")
         if pattern is not None and (
@@ -330,7 +391,7 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
         if type(value) is not int:
             raise ContractError("WALMART_FIELD_INVALID")
     elif kind == "number":
-        if type(value) not in {int, float}:
+        if type(value) not in {int, float} or (type(value) is float and not math.isfinite(value)):
             raise ContractError("WALMART_FIELD_INVALID")
     elif kind == "boolean":
         if type(value) is not bool:
@@ -344,7 +405,9 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
         if not isinstance(item_schema, dict):
             raise ContractError("WALMART_SCHEMA_INVALID")
         for item in value:
-            _validate_schema(item, item_schema, depth + 1)
+            _validate_schema(
+                item, item_schema, depth + 1, multiline=multiline, binary_limit=binary_limit
+            )
     elif kind == "object" or kind is None and isinstance(value, dict):
         if not isinstance(value, dict):
             raise ContractError("WALMART_FIELD_INVALID")
@@ -369,7 +432,9 @@ def _validate_schema(value: Any, schema: Mapping[str, Any], depth: int = 0) -> A
                     continue
             if not isinstance(child_schema, dict):
                 raise ContractError("WALMART_SCHEMA_INVALID")
-            _validate_schema(child, child_schema, depth + 1)
+            _validate_schema(
+                child, child_schema, depth + 1, multiline=multiline, binary_limit=binary_limit
+            )
     elif kind not in {None, "null"}:
         raise ContractError("WALMART_SCHEMA_UNSUPPORTED")
     if "enum" in schema and value not in schema["enum"]:
@@ -404,6 +469,12 @@ class ContractRegistry:
                 or not _path_valid(operation.path)
                 or operation.key in self._operations
             ):
+                raise ContractError("WALMART_CONTRACT_INVALID")
+            if operation.wire is not None:
+                operation_from_contract(contract_dict(operation))
+                if len({field.name.lower() for field in operation.fields}) != len(operation.fields):
+                    raise ContractError("WALMART_CONTRACT_INVALID")
+            elif not operation.path.startswith("/v3/"):
                 raise ContractError("WALMART_CONTRACT_INVALID")
             path_names = set(_VAR.findall(operation.path))
             declared = {field.name for field in operation.fields if field.location == "path"}
@@ -466,12 +537,30 @@ class ContractRegistry:
         if operation.body_required and body is None:
             raise ContractError("WALMART_BODY_REQUIRED")
         if body is not None:
-            if (
+            if operation.wire is not None:
+                large = operation.wire.get("large_transfer") is True
+                envelope_limit = (
+                    public_wire.MAX_STAGE_BYTES if large else public_wire.INLINE_EVENT_MAX
+                )
+                if operation.request_schema is None or len(canonical_json(body)) > envelope_limit:
+                    raise ContractError("WALMART_BODY_INVALID")
+                _validate_schema(
+                    body,
+                    operation.request_schema,
+                    multiline=operation.request_content_type
+                    in {"application/xml", "text/xml", "text/plain", "text/csv"},
+                    binary_limit=(
+                        public_wire.MAX_TRANSFER_BYTES if large else public_wire.INLINE_BODY_MAX
+                    ),
+                )
+            elif (
                 not isinstance(body, (dict, list, str))
                 or len(json.dumps(body, ensure_ascii=False).encode()) > 2_000_000
             ):
                 raise ContractError("WALMART_BODY_INVALID")
-            if operation.request_schema is not None:
+            if operation.wire is not None:
+                pass  # Already validated; media and size checked after query resolution.
+            elif operation.request_schema is not None:
                 _validate_schema(body, operation.request_schema)
             elif operation.request_content_type in {
                 "application/json",
@@ -483,8 +572,15 @@ class ContractRegistry:
                 "text/xml",
             } and not isinstance(body, str):
                 raise ContractError("WALMART_BODY_INVALID")
+        if (
+            operation.wire is None
+            and key == "inventory_update_single"
+            and (not isinstance(body, dict) or body.get("sku") != values.get("sku"))
+        ):
+            raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
         path = operation.path
         query: dict[str, Any] = {}
+        headers: dict[str, str] = {}
         for name, raw in values.items():
             field = known[name]
             value = _validate_field(field, raw)
@@ -494,9 +590,35 @@ class ContractRegistry:
                 path = path.replace("{" + name + "}", quote(str(value), safe=""))
             elif field.location == "query":
                 if isinstance(value, list) and (field.style != "form" or not field.explode):
-                    raise ContractError("WALMART_QUERY_SERIALIZATION_UNSUPPORTED")
-                query[name] = value
-        if _VAR.search(path) or not path.startswith("/v3/") or ".." in path or "//" in path:
+                    separators = {"form": ",", "spaceDelimited": " ", "pipeDelimited": "|"}
+                    if operation.wire is None or field.style not in separators:
+                        raise ContractError("WALMART_QUERY_SERIALIZATION_UNSUPPORTED")
+                    query[name] = separators[field.style].join(str(item) for item in value)
+                elif isinstance(value, dict) and operation.wire is not None:
+                    if field.style != "deepObject":
+                        raise ContractError("WALMART_QUERY_SERIALIZATION_UNSUPPORTED")
+                    for child, item in value.items():
+                        if not isinstance(child, str) or type(item) not in (str, int, float, bool):
+                            raise ContractError("WALMART_QUERY_SERIALIZATION_UNSUPPORTED")
+                        query[f"{name}[{child}]"] = item
+                else:
+                    query[name] = value
+            elif field.location == "header":
+                try:
+                    header = public_wire.header_name(name)
+                    if header in headers:
+                        raise public_wire.WireRejected("WALMART_HEADER_INVALID")
+                    headers[header] = public_wire.header_value(value)
+                except public_wire.WireRejected as error:
+                    raise ContractError(str(error)) from None
+        if operation.wire is not None:
+            try:
+                public_wire.validate_public_path(path)
+                limit = public_wire.body_limit(operation.wire, query)
+                public_wire.encode_body(body, operation.request_content_type, limit)
+            except public_wire.WireRejected as error:
+                raise ContractError(str(error)) from None
+        elif _VAR.search(path) or not path.startswith("/v3/") or ".." in path or "//" in path:
             raise ContractError("WALMART_PATH_INVALID")
         return PreparedRequest(
             key=key,
@@ -509,6 +631,8 @@ class ContractRegistry:
             response_kind=operation.response_kind,
             contract=self.contract_for(key),
             params=dict(values),
+            headers=headers,
+            wire=operation.wire,
         )
 
     @classmethod
@@ -544,6 +668,12 @@ class ContractRegistry:
                 key = endpoint.get("operationId")
                 if not isinstance(key, str) or not _IDENTIFIER.fullmatch(key):
                     raise ContractError("WALMART_CONTRACT_INVALID")
+                wire = endpoint.get("x-szzsbj-wire")
+                if wire is not None:
+                    try:
+                        public_wire.validate_profile(wire)
+                    except public_wire.WireRejected as error:
+                        raise ContractError(str(error)) from None
                 params = [*base_params, *endpoint.get("parameters", [])]
                 fields_by_name: dict[tuple[str, str], Field] = {}
                 for raw_param in params:
@@ -551,9 +681,15 @@ class ContractRegistry:
                     if not isinstance(param, dict):
                         raise ContractError("WALMART_CONTRACT_INVALID")
                     name, location = param.get("name"), param.get("in")
-                    if not isinstance(name, str) or location not in {"path", "query"}:
-                        if location == "header" and isinstance(name, str):
+                    if location == "header" and isinstance(name, str):
+                        generated = public_wire.GENERATED_HEADERS | {"accept", "content-type"}
+                        if wire is None or name.lower() in generated:
                             continue
+                        try:
+                            public_wire.header_name(name)
+                        except public_wire.WireRejected as error:
+                            raise ContractError(str(error)) from None
+                    if not isinstance(name, str) or location not in _LOCATIONS:
                         raise ContractError("WALMART_CONTRACT_INVALID")
                     if name.lower() in _RESTRICTED:
                         raise ContractError("WALMART_CONTRACT_INVALID")
@@ -609,11 +745,17 @@ class ContractRegistry:
                             "text/xml",
                             "application/x-www-form-urlencoded",
                             "multipart/form-data",
+                            "application/octet-stream",
+                            "text/plain",
+                            "text/csv",
+                            "application/zip",
                         )
                         content_type = next(
                             (item for item in candidates if item in content), next(iter(content))
                         )
-                        media_supported = content_type in _SUPPORTED_BODY_TYPES
+                        media_supported = content_type in (
+                            public_wire.REQUEST_MEDIA if wire is not None else _SUPPORTED_BODY_TYPES
+                        )
                         media = content.get(content_type)
                         if isinstance(media, dict) and media.get("schema") is not None:
                             schema = _resolve_local_refs(media["schema"], document)
@@ -634,6 +776,8 @@ class ContractRegistry:
                         body_required=body_required,
                         media_supported=media_supported,
                         mutating=None,
+                        response_kind=endpoint.get("x-szzsbj-response-kind", "json"),
+                        wire=wire,
                     )
                 )
         if approved_keys.difference({operation.key for operation in operations}):

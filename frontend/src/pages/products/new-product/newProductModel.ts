@@ -16,6 +16,7 @@ backend?:{
   gradeConfirmation?:import("./newProductBusinessApi").NewProductListing["evaluation_grade_confirmation"];
   purchaseStatus?:string|null;
   trackingReplenishment?:import("./newProductBusinessApi").NewProductListing["tracking_replenishment"];
+  trackingArchive?:import("./newProductBusinessApi").TrackingArchiveState;
   purchaseReviewReason?:string|null;
   purchaseSuggestedQty?:number|null;
   purchaseApprovedQty?:number|null;

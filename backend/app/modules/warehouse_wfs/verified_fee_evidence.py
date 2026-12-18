@@ -105,8 +105,11 @@ def analyze_wfs_evidence(
                 ),
                 Decimal("0"),
             )
+            if any(row.get("wfsShipmentFee") is None for row, _ in group):
+                warnings.add("MISSING_WFS_SHIPMENT_FEE")
+                continue
             fee = sum(
-                (decimal_value(row.get("platformLogisticsAmount")) for row, _ in group),
+                (decimal_value(row.get("wfsShipmentFee")) for row, _ in group),
                 Decimal("0"),
             )
         except ValueError:
@@ -140,6 +143,7 @@ def analyze_wfs_evidence(
                     platform_order_no=order,
                     sales_num=decimal_value(row.get("salesNum")),
                     platform_logistics_amount=decimal_value(row.get("platformLogisticsAmount")),
+                    wfs_shipment_fee_amount=decimal_value(row.get("wfsShipmentFee")),
                     settlement_date=settlement_day,
                     source_line_ref=source_line_ref,
                     fee_scope_status="verified_wfs",

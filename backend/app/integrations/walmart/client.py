@@ -7,7 +7,7 @@ execute requests, and gateway MUST re-authorize store and operation independentl
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.integrations.walmart.contracts import ContractRegistry, PreparedRequest
@@ -23,9 +23,21 @@ class WalmartResult:
     provider_error: Any = None
     content_type: str = "application/json"
     pdf: bytes | None = None
+    # 店铺子服务器线路的报表下载（2026-12-12）：ZIP 原始字节；其他调用方永远是 None
+    zip_bytes: bytes | None = None
+    report_request_id: str | None = None
+    # Verified SCF request correlation ID; not the provider's report request ID.
+    request_id: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    file_bytes: bytes | None = None
+    verification_required: bool = False
 
     @property
     def ok(self) -> bool:
+        return self.http_ok and not self.verification_required
+
+    @property
+    def http_ok(self) -> bool:
         return 200 <= self.status_code < 300
 
 

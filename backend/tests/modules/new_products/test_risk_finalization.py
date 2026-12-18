@@ -117,3 +117,103 @@ def test_missing_enabled_system_evidence_fails_closed():
 def test_conflicting_manual_selection_rejected():
     with pytest.raises(ValueError, match="CONFLICTING_MANUAL"):
         run(selected=["ROI低（Pass）", "ROI低（评级上限）"])
+
+
+# NP_VERIFIED_NO_AD_RISK_V1
+def _verified_no_ad_coverage():
+    cov = coverage(clicks=0, orders=0, margin=29.31, spend=0)
+    cov["ad_display_v1"].update(
+        {
+            "status": "no_source_rows_unverified",
+            "source_campaigns": 0,
+            "facts": {},
+        }
+    )
+    cov["new_products_authority_v2"] = {
+        "status": "ready",
+        "cutoff_la": str(CUTOFF),
+        "rule_version": 3,
+    }
+    cov["new_products_score_facts_v2"] = {
+        "ad_status": "not_run",
+        "ad_evidence_source": "verified_total_sp_sem_zero",
+        "first_wfs_available_date_la": str(FIRST),
+        "ad_scoring_window_start_la": str(FIRST),
+        "ad_scoring_window_end_la": str(CUTOFF),
+    }
+    return cov
+
+
+def _finalize_no_ad_case(cov):
+    rules = default_risk_rules()
+    for rule in rules:
+        if rule["source"] == "system":
+            rule["enabled"] = True
+
+    return resolve_final_risks(
+        coverage=cov,
+        config={"riskConditions": rules},
+        rule_version=3,
+        base_grade="A",
+        manual_selected=["无"],
+        cutoff=CUTOFF,
+        first_wfs=FIRST,
+    )
+
+
+def test_verified_no_ad_does_not_block_market_finalization():
+    cov = _verified_no_ad_coverage()
+    result, display = _finalize_no_ad_case(cov)
+
+    assert result["effective_grade"] == "A"
+    assert result["risk_hits"] == []
+    assert display["grade_cap_applied"] is False
+    assert all(r["status"] == "clear" for r in display["rules"])
+
+
+@pytest.mark.parametrize(
+    ("block", "field", "value"),
+    [
+        (
+            "new_products_score_facts_v2",
+            "ad_evidence_source",
+            None,
+        ),
+        ("new_products_score_facts_v2", "ad_status", "unknown"),
+        ("new_products_score_facts_v2", "ad_status", "active"),
+        ("new_products_authority_v2", "rule_version", 2),
+        (
+            "new_products_authority_v2",
+            "cutoff_la",
+            "2026-11-21",
+        ),
+        (
+            "new_products_score_facts_v2",
+            "ad_scoring_window_end_la",
+            "2026-11-21",
+        ),
+        ("ad_display_v1", "source_campaigns", 1),
+        ("ad_display_v1", "status", "invalid_source_currency_or_metrics"),
+        ("new_products_testing_profit_v2", "ad_spend_usd", "1"),
+        ("new_products_testing_profit_v2", "status", "partial"),
+    ],
+)
+def test_unverified_no_ad_still_blocks_finalization(block, field, value):
+    cov = _verified_no_ad_coverage()
+    cov[block][field] = value
+
+    with pytest.raises(
+        ValueError,
+        match="NP_RISK_SYSTEM_EVIDENCE_UNVERIFIED",
+    ):
+        _finalize_no_ad_case(cov)
+
+
+def test_verified_no_ad_retains_profit_risk():
+    cov = _verified_no_ad_coverage()
+    cov["new_products_testing_profit_v2"]["gross_margin_pct"] = "5"
+
+    result, _ = _finalize_no_ad_case(cov)
+
+    assert result["effective_grade"] == "C"
+    assert any(hit["code"] == "low_margin" for hit in result["risk_hits"])

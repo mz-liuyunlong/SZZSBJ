@@ -423,3 +423,33 @@ def test_task_center_admits_every_trigger_for_domestic_interfaces(interface_key)
     assert manual.status.value == "queued"
     assert backfill.status.value == "queued"
     assert interface_key in RECOVERABLE_INTERFACE_KEYS
+
+
+@pytest.mark.parametrize("interface_key", ["domesticBatchDetailList", "domesticWarehouseStatement"])
+def test_each_warehouse_pages_under_its_own_scope_key(interface_key):
+    """2026-12-14 生产：第二个仓库的第一页 offset 也是 0，不带仓库号会撞唯一键。
+
+    uq_gov_sync_work_offset = (run_id, request_kind, scope_key, offset_value)。
+    """
+    handler = _handler(interface_key)
+    run = _run(interface_key)
+    window = (None, None)
+    for warehouse in ("16168", "90001"):
+        handler._warehouse_id = warehouse
+        handler._start_work_item(run, 1, 0, 400, window)
+        handler._start_work_item(run, 2, 400, 400, window)
+
+    works = [c.args[0][0] for c in handler.repository.add_work_items.call_args_list]
+    keys = [(w.run_id, w.request_kind, w.scope_key, w.offset_value) for w in works]
+    assert len(set(keys)) == len(keys) == 4
+    assert [w.scope_key for w in works] == ["16168", "16168", "90001", "90001"]
+    assert all(w.request_safe_params["wids"] == w.scope_key for w in works)
+
+
+def test_unscoped_interfaces_keep_the_empty_scope_key():
+    handler = _handler("domesticInventoryDetails")
+    run = _run("domesticInventoryDetails")
+    handler._start_work_item(run, 1, 0, 200, (None, None))
+    work = handler.repository.add_work_items.call_args.args[0][0]
+    assert work.scope_key == ""
+    assert "wids" not in work.request_safe_params

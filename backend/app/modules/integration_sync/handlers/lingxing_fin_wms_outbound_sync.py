@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date
 from functools import partial
 from typing import Any, Protocol
@@ -34,6 +35,10 @@ from app.modules.integration_sync.models import (
     RawRetentionPolicy,
 )
 from app.modules.settlement_profit.models import FinWmsOutboundOrder
+from app.modules.settlement_profit.order_review.calc_inputs import (
+    OUTBOUND_CALC_COLUMNS,
+    OUTBOUND_ITEM_CALC_KEYS,
+)
 from app.modules.settlement_profit.order_review.recalc_scope import AffectedKeys
 from app.modules.warehouse_wfs.store_discovery import WfsSettlementStore
 
@@ -202,28 +207,32 @@ class LingxingFinWmsOutboundSyncHandler(FinSyncHandlerBase):
         raise FinSyncError("SYNC_FIN_WMS_TOO_MANY_PAGES")
 
 
-def _item_mskus(items: object) -> list[object]:
-    if not isinstance(items, list):
-        return []
-    return [item.get("seller_sku") for item in items if isinstance(item, dict)]
+def _calc_view(value: Mapping[str, Any]) -> tuple[object, ...]:
+    """出库单里计算读的部分：OUTBOUND_CALC_COLUMNS + items 里 _outbound_item 用到的键。"""
+    items = value.get("items")
+    lines = tuple(
+        tuple(item.get(key) for key in OUTBOUND_ITEM_CALC_KEYS)
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict)
+    )
+    return (*(value.get(name) for name in OUTBOUND_CALC_COLUMNS), lines)
 
 
 def note_wms_order_changes(
     session: Session, values: list[dict[str, Any]], keys: AffectedKeys
 ) -> None:
-    """新增或内容变了的出库单：新旧两份的明细 MSKU 和平台订单号都记上。
+    """新增或计算读的部分变了的出库单：新旧两份的平台订单号都记上。
 
-    自发货订单行按平台订单号找出库单，所以订单号也要记。
+    重算修复 P0-01 / P0-02：不再比整行 row_hash（领星每天整表重写，时间等字段会变），只比
+    _calc_view；自发货订单行按平台订单号找出库单，所以只记订单号，不再按 MSKU 记。
     """
     first = values[0]
+    columns = [getattr(FinWmsOutboundOrder, name) for name in OUTBOUND_CALC_COLUMNS]
     existing = {
-        order_no: (digest, platform_order_no, items)
-        for order_no, digest, platform_order_no, items in session.execute(
+        row["outbound_order_no"]: row
+        for row in session.execute(
             select(
-                FinWmsOutboundOrder.outbound_order_no,
-                FinWmsOutboundOrder.row_hash,
-                FinWmsOutboundOrder.platform_order_no,
-                FinWmsOutboundOrder.items,
+                FinWmsOutboundOrder.outbound_order_no, FinWmsOutboundOrder.items, *columns
             ).where(
                 FinWmsOutboundOrder.source_account_ref == first["source_account_ref"],
                 FinWmsOutboundOrder.store_id == first["store_id"],
@@ -231,18 +240,16 @@ def note_wms_order_changes(
                     [value["outbound_order_no"] for value in values]
                 ),
             )
-        ).all()
+        ).mappings()
     }
     for value in values:
         old = existing.get(value["outbound_order_no"])
-        if old is not None and old[0] == value["row_hash"]:
+        if old is not None and _calc_view(old) == _calc_view(value):
             continue
-        mskus = _item_mskus(value.get("items"))
         orders: list[object] = [value.get("platform_order_no")]
         if old is not None:
-            mskus += _item_mskus(old[2])
-            orders.append(old[1])
-        keys.add(value["store_id"], mskus=mskus, orders=orders)
+            orders.append(old["platform_order_no"])
+        keys.add(value["store_id"], orders=orders)
 
 
 def _upsert_wms_orders(

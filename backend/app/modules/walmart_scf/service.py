@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from app.core.api import ApiError, ErrorCode
 from app.integrations.walmart.client import WalmartResult
+from app.integrations.walmart.gateway import Actor, public_execution_mode
 from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 from app.integrations.walmart.scf_read_factory import make_walmart_read_api
@@ -66,6 +67,7 @@ def read_wfs_inventory(
     verified_source_account_scope: frozenset[str],
     limit: int = 1,
     gateway: ReadGateway | None = None,
+    actor: Actor | None = None,
 ) -> WalmartResult:
     """Read exactly one approved GET operation after independent IAM data-scope checks.
 
@@ -83,9 +85,20 @@ def read_wfs_inventory(
         raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
 
     try:
-        result = (gateway or _configured_gateway()).call(
-            store_code, "wfs_inventory", params={"limit": limit}
-        )
+        if public_execution_mode(os.environ) == "protected-shared":
+            if actor is None:
+                raise ValueError("WALMART_ACTOR_REQUIRED")
+            from app.db.session import get_session_factory
+            from app.modules.walmart_scf.persistence import build_production_gateway
+
+            production = build_production_gateway(get_session_factory())
+            result = production.call(
+                store_code, "wfs_inventory", params={"limit": limit}, actor=actor
+            )
+        else:
+            result = (gateway or _configured_gateway()).call(
+                store_code, "wfs_inventory", params={"limit": limit}
+            )
         if not 200 <= result.status_code < 300 or _contains_secret_key(result.data):
             raise ValueError("unsafe upstream response")
         return result

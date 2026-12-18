@@ -15,12 +15,14 @@ production: it always wires these two tables in. The in-memory ledger is test-on
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select
+from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -33,6 +35,7 @@ from app.integrations.walmart.gateway import (
     ledger_begin_check,
     ledger_transition_check,
 )
+from app.integrations.walmart.scf_bridge import OwnerApproval
 
 OPEN_OUTCOMES = LEDGER_OPEN
 DEFAULT_OUTBOX_DIR = "/var/lib/szzsbj/walmart-audit-outbox"
@@ -123,6 +126,17 @@ class DbAuditSink:
             session.commit()
 
 
+@dataclass(frozen=True, slots=True)
+class PendingWriteAttempt:
+    key: str
+    store_code: str
+    operation_key: str
+    request_sha256: str
+    attempts: int
+    outcome: str
+    updated_at: datetime
+
+
 class DbWriteLedger:
     """``WriteLedger`` on ``integration_walmart_write_ledger``.
 
@@ -159,6 +173,25 @@ class DbWriteLedger:
         request_sha256: str,
     ) -> None:
         with self._factory() as session:
+            if operation_key == "report_request_create":
+                # Serialize report creation by store even across different
+                # business keys, workers and date windows.
+                if session.get_bind().dialect.name == "postgresql":
+                    session.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtext(:scope))"),
+                        {"scope": f"walmart:report:create:{store_code}"},
+                    )
+                pending = session.scalar(
+                    select(WalmartWriteLedgerEntry.idempotency_key)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                    )
+                    .limit(1)
+                )
+                if pending is not None:
+                    raise GatewayError("WALMART_WRITE_PENDING_REVIEW")
             entry = self._locked(session, key)
             if entry is None:
                 session.add(
@@ -170,6 +203,7 @@ class DbWriteLedger:
                         approval_ref=approval_ref,
                         request_sha256=request_sha256,
                         outcome="attempting",
+                        updated_at=_now(),
                     )
                 )
                 try:
@@ -194,13 +228,34 @@ class DbWriteLedger:
             entry.actor_uid = actor_uid
             entry.approval_ref = approval_ref
             entry.attempts += 1
+            if entry.note and entry.note.startswith("wm429:"):
+                entry.note = None
             entry.status_code = None
             entry.error_code = None
             entry.updated_at = _now()
             session.commit()
 
+    def finish_report_throttle(
+        self, key: str, *, report_type: str, request_id: str, provider_error: Any
+    ) -> None:
+        from app.modules.walmart_scf.report_recovery import throttle_note
+
+        self.finish(
+            key,
+            outcome="unknown",
+            status_code=429,
+            error_code="WALMART_HTTP_429",
+            throttle_note=throttle_note(report_type, request_id, provider_error),
+        )
+
     def finish(
-        self, key: str, *, outcome: str, status_code: int | None, error_code: str | None
+        self,
+        key: str,
+        *,
+        outcome: str,
+        status_code: int | None,
+        error_code: str | None,
+        throttle_note: str | None = None,
     ) -> None:
         with self._factory() as session:
             entry = self._locked(session, key)
@@ -210,7 +265,15 @@ class DbWriteLedger:
             entry.outcome = outcome
             entry.status_code = status_code
             entry.error_code = error_code
-            entry.updated_at = _now()
+            finished = _now()
+            if throttle_note is not None:
+                started = entry.updated_at
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=UTC)
+                # Keep both submission and reply inside the read-back window.
+                if timedelta(0) <= finished - started < timedelta(minutes=9):
+                    entry.note = throttle_note
+            entry.updated_at = finished
             session.commit()
 
     def status(self, key: str) -> str | None:
@@ -237,6 +300,75 @@ class DbWriteLedger:
             entry.updated_at = _now()
             session.commit()
 
+    def pending_attempt(self, key: str) -> PendingWriteAttempt | None:
+        """Read only; no body, token, credentials, or approval contents."""
+        with self._factory() as session:
+            entry = self._locked(session, key)
+            if entry is None or entry.outcome not in OPEN_OUTCOMES:
+                return None
+            return PendingWriteAttempt(
+                key,
+                entry.store_code,
+                entry.operation_key,
+                entry.request_sha256,
+                entry.attempts,
+                entry.outcome,
+                entry.updated_at,
+            )
+
+    def resolve_checked(
+        self, attempt: PendingWriteAttempt, *, outcome: str, evidence_ref: str
+    ) -> None:
+        """Trusted reconciler only, after authoritative read-back; never resubmits.
+
+        The caller must already verify the provider result, its account scope,
+        finality, and the absence of any deferred/in-flight remote execution.
+        A reference is audit metadata, not proof on its own.
+        """
+        if (
+            outcome not in ("ok", "failed")
+            or not isinstance(evidence_ref, str)
+            or not re.fullmatch(r"[A-Za-z0-9:._-]{1,128}", evidence_ref)
+        ):
+            raise GatewayError("WALMART_RECONCILE_EVIDENCE_REQUIRED")
+        with self._factory() as session:
+            entry = self._locked(session, attempt.key)
+            if entry is None:
+                raise GatewayError("WALMART_LEDGER_ENTRY_MISSING")
+            current = PendingWriteAttempt(
+                attempt.key,
+                entry.store_code,
+                entry.operation_key,
+                entry.request_sha256,
+                entry.attempts,
+                entry.outcome,
+                entry.updated_at,
+            )
+            if current != attempt or current.outcome != "unknown":
+                raise GatewayError("WALMART_RECONCILE_ATTEMPT_CHANGED")
+            ledger_transition_check(entry.outcome, to=outcome, via="resolve")
+            entry.outcome = outcome
+            entry.note = "readback:" + evidence_ref
+            entry.updated_at = _now()
+            session.commit()
+
+    def has_open_for_actor(self, *, store_code: str, operation_key: str, actor_uid: str) -> bool:
+        """Prevent a new business key from bypassing an unresolved earlier attempt."""
+        with self._factory() as session:
+            return (
+                session.scalar(
+                    select(WalmartWriteLedgerEntry.id)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.actor_uid == actor_uid,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+
     def open_keys(self, *, limit: int = 200) -> list[str]:
         """Keys a reconcile job must look at (attempting / unknown), oldest first."""
         with self._factory() as session:
@@ -255,9 +387,14 @@ def build_production_gateway(
     *,
     identity_provider: Any = None,
     outbox_dir: str | None = None,
+    owner_approval: OwnerApproval | None = None,
 ) -> WalmartGateway:
-    """The production gateway: environment configuration + persistent audit, ledger and
-    a durable file outbox (``SZZSBJ_WALMART_AUDIT_OUTBOX_DIR``) drained on start."""
+    """Canonical production entry point: durable audit, ledger and outbox.
+
+    All new business modules use this factory and WalmartGateway.call/pages/call_many.
+    The environment selects the independent protected alias during owner-approved
+    rollout; no business caller chooses a protocol or route.
+    """
     import os
 
     directory = outbox_dir or os.environ.get(OUTBOX_DIR_ENV, "").strip() or DEFAULT_OUTBOX_DIR
@@ -270,4 +407,5 @@ def build_production_gateway(
         ledger=DbWriteLedger(session_factory),
         outbox=outbox,
         identity_provider=identity_provider,
+        owner_approval=owner_approval,
     )

@@ -25,6 +25,7 @@ from app.integrations.walmart.remote_dispatch import (
     RUN_PATTERN,
     DispatchRejected,
     WorkerRoute,
+    require_legacy_worker_route,
 )
 from app.integrations.walmart.remote_transfer import fetch_verified_run
 
@@ -119,6 +120,7 @@ def collect_with_legacy_worker(
     gtin_csv: Path | None = None,
 ) -> dict[str, Any]:
     """One-run protocol; never automatically retries or reuses a remote lock."""
+    require_legacy_worker_route()
     if not RUN_PATTERN.fullmatch(run_id):
         raise DispatchRejected("REMOTE_RUN_INVALID")
     base = DEFAULT_REMOTE_TMP_DIR

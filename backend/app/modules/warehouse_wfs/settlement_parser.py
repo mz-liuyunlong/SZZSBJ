@@ -125,7 +125,7 @@ def parse_settlement_rows(
                 invalid += 1
                 continue
 
-            transaction_type = _string(item.get("transactionTypes"))
+            transaction_type = _string(item.get("transactionTypeS"))
             if transaction_type != "0":
                 # Refunds, adjustments and unknown transaction types are not
                 # silently mixed into the order-frequency WFS fee mode.
@@ -148,8 +148,13 @@ def parse_settlement_rows(
                 duplicate_lines += 1
                 continue
 
+            wfs_fee_raw = item.get("wfsShipmentFee")
+            if wfs_fee_raw is None:
+                invalid += 1
+                continue
             sales = decimal_value(item.get("salesNum"))
             logistics = decimal_value(item.get("platformLogisticsAmount"))
+            wfs_shipment_fee = decimal_value(wfs_fee_raw)
             # An order may pair a positive sales row with a zero-unit fee row,
             # but negative or fractional sold units are invalid.
             if sales < 0 or sales != sales.to_integral_value():
@@ -166,6 +171,7 @@ def parse_settlement_rows(
                     platform_order_no=platform_order_no,
                     sales_num=sales,
                     platform_logistics_amount=logistics,
+                    wfs_shipment_fee_amount=wfs_shipment_fee,
                     settlement_date=settled,
                     source_line_ref=line_ref,
                     fee_scope_status="verified_wfs" if wfs_scope_verified else "unverified",

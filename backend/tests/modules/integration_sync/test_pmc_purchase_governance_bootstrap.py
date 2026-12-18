@@ -114,7 +114,7 @@ def test_bootstrap_creates_disabled_catalog_records(governance_session: Session)
     assert all(config.source_account_ref == "primary" for config in configs)
 
 
-def test_bootstrap_is_idempotent_and_restores_approved_values(
+def test_bootstrap_is_idempotent_and_keeps_switches_turned_on(
     governance_session: Session,
 ) -> None:
     service = IntegrationCatalogService(governance_session)
@@ -125,7 +125,8 @@ def test_bootstrap_is_idempotent_and_restores_approved_values(
     assert set(second.retention_policy_statuses) == {"unchanged"}
     assert set(second.sync_config_statuses) == {"unchanged"}
 
-    # Drift toward "enabled" must be reverted to the approved disabled defaults.
+    # Switches turned on after bootstrap (enable_pmc_sync / task centre) are kept on re-run
+    # (刘云龙 #431 终审 P2); catalog fields are still repaired.
     interface = governance_session.scalars(
         select(IntegrationInterface).where(
             IntegrationInterface.interface_key == "purchaseReceiptOrderList"
@@ -139,12 +140,12 @@ def test_bootstrap_is_idempotent_and_restores_approved_values(
     governance_session.commit()
 
     third = service.bootstrap_pmc_purchase_governance("primary")
-    assert third.interface_statuses.count("updated") == 1
-    assert third.sync_config_statuses.count("updated") == 1
+    assert set(third.interface_statuses) == {"unchanged"}
+    assert set(third.sync_config_statuses) == {"unchanged"}
     governance_session.refresh(interface)
     governance_session.refresh(config)
-    assert interface.outbound_enabled is False
-    assert config.is_enabled is False
+    assert interface.outbound_enabled is True
+    assert config.is_enabled is True
 
 
 def test_bootstrap_does_not_touch_other_interfaces(governance_session: Session) -> None:

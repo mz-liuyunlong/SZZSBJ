@@ -1,0 +1,770 @@
+"""层一计算（纯计算，不写库）：一家店一个账单月 → 商品行、店铺级项目、每期对平。
+
+输入由 calc.py 从库里读好传进来（StoreMonthInputs），这里全程 Decimal、不碰数据库，
+方便用合成数据测。
+口径见结算利润方案 v0.8 §2、§4 与 _deploy_tmp/kickoff/code-ai-2-notes/20261214_sp1-file-plan.md。
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from app.modules.settlement_profit.order_review.rules import BillRow
+from app.modules.settlement_profit.store_month import bill_types
+from app.modules.settlement_profit.store_month.allocate import (
+    PriceFormula,
+    Snapshot,
+    largest_remainder,
+    month_snapshots,
+    review_accelerator_weights,
+)
+
+ZERO = Decimal("0")
+TOLERANCE = Decimal("0.01")
+SIGNED_COLUMNS = (
+    "sales_usd",
+    "refund_usd",
+    "promotion_usd",
+    "commission_usd",
+    "return_fee_usd",
+    "tax_withheld_usd",
+    "wfs_fulfillment_fee_usd",
+    "mcf_fee_usd",
+    "storage_fee_usd",
+    "transfer_fee_usd",
+    "review_accelerator_usd",
+    "other_wfs_service_usd",
+    "disposal_loss_usd",
+)
+SPEND_COLUMNS = ("ad_sp_usd", "ad_sb_usd", "ad_sv_usd", "sem_usd")  # 花费（正数），利润里减
+ORDER_COLUMNS = SIGNED_COLUMNS[:8]
+ALLOCATED_COLUMN = {
+    "storage_fee": "storage_fee_usd",
+    "transfer_fee": "transfer_fee_usd",
+    "review_accelerator": "review_accelerator_usd",
+}
+# 没有数据源的列（方案 §9 第 5 条）：每行都记；包装费不挡结账（SP-4 用）
+GAP_AD_SB = "ad_sb_no_source"
+GAP_DISPOSAL_VALUE = "disposal_value"
+GAP_PACKING = "packing_fee"
+GAP_LAYER2 = "pending_layer2"
+# 终审 P2-03：非美元账单行不换算、拦下——不进任何金额，这个月记这一项（挡结账，和其他待数据一样）
+GAP_NON_USD = "non_usd_bill_rows"
+
+
+# --------------------------------------------------------------------------- 输入
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodIn:
+    key: str
+    report_date: date
+    start: date | None
+    end: date | None
+    rate: Decimal | None  # 该期账单日所在月的美元汇率
+    walmart_payable: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OrderLineIn:
+    period_key: str
+    item_id: str | None
+    msku: str | None
+    sku: str | None
+    owner_id: str | None
+    line_kind: str
+    quantity: Decimal
+    amounts: Mapping[str, Decimal]  # ORDER_COLUMNS
+    settlement_amount_usd: Decimal
+    purchase_cny: Decimal | None
+    head_cny: Decimal | None
+    last_leg_cny: Decimal | None
+    cost_total_cny: Decimal | None
+    cost_total_usd: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class WfsLineIn:
+    id: str
+    parent_id: str | None
+    period_key: str
+    fee_type: str
+    item_id: str
+    quantity: Decimal | None
+    amount_usd: Decimal
+
+
+@dataclass(slots=True)
+class AdjustmentIn:
+    """生效中的财务调整（SP-2）：指定商品（待指定 → ItemID）、备注「改按销售额分」。"""
+
+    id: str
+    line_key: str
+    kind: str  # assign_item / note
+    target_item_id: str | None = None
+    action: str | None = None  # note 调整的动作标记（amount_field 列）；普通备注为空
+
+
+# 评价加速器缺售价时财务确认「改按销售额分」：kind = note、amount_field = 这个值
+# （导师回复 44 第 5 条）。
+# 计算只认这个结构化字段，不看备注正文（SP-2 方案审核 P2-3）
+SALES_WEIGHT_ACTION = "sales_weight"
+# 财务指定过（指定商品 / 改按销售额分）的一笔，后来数据到齐、系统自己能分了：
+# 仍按财务的指定算（FU-13，业务负责人 2026-12-17 定 A：以人工为准），只加这个提示，
+# 由财务决定要不要撤销指定。
+# 进 reasons（页面「说明」列显示）；不进审核依据，已审的不会因此回到待审。
+AUTO_AVAILABLE = "auto_available"
+
+
+def store_line_key(store_id: str, bill_month: date, source_kind: str, source_ref: str) -> str:
+    """店铺级项目的 line_key（主方案 §8.11：店铺 + 账单月 + source_kind + source_ref）。
+
+    调整按它引用店铺级项目。"""
+    return f"{store_id}|{bill_month.isoformat()}|{source_kind}|{source_ref}"[:320]
+
+
+@dataclass(slots=True)
+class StoreMonthInputs:
+    store_id: str
+    bill_month: date
+    periods: list[PeriodIn]
+    order_lines: list[OrderLineIn]
+    bill_rows: dict[str, list[BillRow]]  # 期 → 该期全部账单明细
+    settlement_wfs: list[WfsLineIn]  # WFS 费用明细 settlement 来源（原行 + 分摊子行）
+    storage_wfs: dict[str, list[WfsLineIn]]  # 期 → 该期（或最近一期）仓储费报表行
+    storage_fallback: dict[str, str]  # 期 → 用了哪一期的报表（当期没有时）
+    inbound_wfs: list[WfsLineIn]
+    sem: list[tuple[date, str, Decimal]]  # (日期, ItemID, 花费)
+    ads: list[tuple[date, str, str, Decimal]] | None  # None = 待数据
+    snapshots: list[Snapshot]  # 每份快照带自己快照日的售价
+    price_formula: PriceFormula = field(default_factory=PriceFormula)
+    adjustments: list[AdjustmentIn] = field(default_factory=list)  # 只放生效中（active）的
+
+
+# --------------------------------------------------------------------------- 输出
+
+
+@dataclass(slots=True)
+class ItemOut:
+    item_id: str | None
+    msku: str | None
+    values: dict[str, Any]
+
+
+@dataclass(slots=True)
+class StoreItemOut:
+    source_kind: str
+    source_ref: str
+    period_key: str | None
+    transaction_type: str | None
+    amount_usd: Decimal
+    amount_cny: Decimal | None
+    fx_rate: Decimal | None
+    allocation_method: str | None
+    allocation: dict[str, str]
+    reasons: list[str]
+    notes: list[str]
+    assign_status: str
+
+
+@dataclass(slots=True)
+class ReconcileOut:
+    period_key: str
+    values: dict[str, Any]
+
+
+@dataclass(slots=True)
+class StoreMonthOut:
+    items: list[ItemOut]
+    store_items: list[StoreItemOut]
+    reconcile: list[ReconcileOut]
+    warnings: list[str]
+
+
+# --------------------------------------------------------------------------- 计算
+
+
+@dataclass(slots=True)
+class _Acc:
+    """一个商品一期的累计。"""
+
+    amounts: dict[str, Decimal] = field(default_factory=lambda: defaultdict(lambda: ZERO))
+    quantity: Decimal = ZERO
+    purchase_cny: Decimal = ZERO
+    head_cny: Decimal = ZERO
+    last_leg_cny: Decimal = ZERO
+    cost_total_cny: Decimal = ZERO
+    cost_total_usd: Decimal = ZERO
+    cost_seen: bool = False
+    incomplete: int = 0
+    active: bool = False
+
+
+def _item_key(
+    item_id: str | None, msku: str | None, sku: str | None
+) -> tuple[str | None, str | None]:
+    item = (item_id or "").strip() or None
+    if item is not None:
+        return item, None
+    # 没有 ItemID：按 MSKU 落一行（方案 §9 第 2 条）；MSKU 也没有时用 SKU，再没有记「未知」
+    return None, (msku or "").strip() or (sku or "").strip() or "未知"
+
+
+def _in_period(day: date, period: PeriodIn) -> bool:
+    return period.start is not None and period.end is not None and period.start <= day <= period.end
+
+
+def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
+    periods = {p.key: p for p in inputs.periods}
+    acc: dict[tuple[str | None, str | None], dict[str, _Acc]] = defaultdict(
+        lambda: defaultdict(_Acc)
+    )
+    meta: dict[tuple[str | None, str | None], dict[str, Counter[str]]] = defaultdict(
+        lambda: {"sku": Counter(), "owner": Counter(), "msku": Counter()}
+    )
+    warnings: list[str] = []
+
+    # 1. 订单行汇总（货本为空不当 0 加，计入货本不全行数）
+    sales_qty: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → ItemID → 销售件数
+    sales_amount: Counter[str] = Counter()  # ItemID → 本月销售额
+    order_total: Counter[str] = Counter()  # 期 → 订单行结算金额
+    for line in inputs.order_lines:
+        key = _item_key(line.item_id, line.msku, line.sku)
+        a = acc[key][line.period_key]
+        a.active = True
+        a.quantity += line.quantity
+        for column in ORDER_COLUMNS:
+            a.amounts[column] += line.amounts.get(column, ZERO)
+        if line.cost_total_usd is None:
+            a.incomplete += 1
+        else:
+            a.cost_total_usd += line.cost_total_usd
+            a.cost_seen = True
+        for name in ("purchase_cny", "head_cny", "last_leg_cny", "cost_total_cny"):
+            value = getattr(line, name)
+            if value is not None:
+                setattr(a, name, getattr(a, name) + value)
+        order_total[line.period_key] += line.settlement_amount_usd
+        m = meta[key]
+        if line.sku:
+            m["sku"][line.sku] += 1
+        if line.owner_id:
+            m["owner"][line.owner_id] += 1
+        if line.msku:
+            m["msku"][line.msku] += 1
+        if key[0] is not None:
+            if line.line_kind == "sale" and line.quantity > 0:
+                sales_qty[line.period_key][key[0]] += line.quantity
+            sales_amount[key[0]] += line.amounts.get("sales_usd", ZERO)
+
+    store_items: list[StoreItemOut] = []
+    allocated_total: Counter[str] = Counter()
+    pending_total: Counter[str] = Counter()
+    by_dest: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → 去向 → 金额
+    unknown: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → 描述 → 金额
+    non_usd: Counter[str] = Counter()
+    bill_total: Counter[str] = Counter()
+
+    # 2. 店铺级账单行归类
+    from app.modules.settlement_profit.store_month.sources import store_level_rows
+
+    for period_key, all_rows in inputs.bill_rows.items():
+        # 非美元行拦下（终审 P2-03）：不进商品行、店铺级、对平合计，只计行数
+        rows = []
+        for row in all_rows:
+            if (row.currency_code or "USD").upper() == "USD":
+                rows.append(row)
+            else:
+                non_usd[period_key] += 1
+        store_rows = {id(r) for r in store_level_rows(rows)}
+        for row in rows:
+            if id(row) not in store_rows:
+                bill_total[period_key] += row.amount  # 订单行部分
+                continue
+            dest = bill_types.destination(row.transaction_description)
+            by_dest[period_key][dest] += row.amount
+            if dest not in bill_types.OUTSIDE_TOTAL:
+                bill_total[period_key] += row.amount
+            if dest == "unassigned":
+                unknown[period_key][(row.transaction_description or "（空）").strip()] += row.amount
+    for period_key, descs in unknown.items():
+        warnings.append(f"unknown_bill_types:{period_key}:{','.join(sorted(descs))}")
+    for period_key, count in sorted(non_usd.items()):
+        warnings.append(f"non_usd_bill_rows:{period_key}:{count}")
+
+    # 3. 评价加速器权重（按月：快照日落在本月各期窗口内）
+    windows = [(p.start, p.end) for p in inputs.periods if p.start and p.end]
+    chosen = month_snapshots(inputs.snapshots, windows)  # type: ignore[arg-type]
+    enrolled = {s.item_id for s in inputs.snapshots}
+    enrolled_sales = {item: sales_amount[item] for item in enrolled}
+    ra = review_accelerator_weights(chosen, enrolled_sales, inputs.price_formula)
+
+    def store_item(
+        kind: str,
+        period: PeriodIn,
+        amount: Decimal,
+        *,
+        suffix: str = "",
+        description: str | None = None,
+        method: str | None = None,
+        allocation: Mapping[str, Decimal] | None = None,
+        reasons: Iterable[str] = (),
+        notes: Iterable[str] = (),
+        assign_status: str = "assigned",
+    ) -> None:
+        rate = period.rate
+        store_items.append(
+            StoreItemOut(
+                source_kind=kind,
+                source_ref=period.key + suffix,
+                period_key=period.key,
+                transaction_type=description,
+                amount_usd=amount,
+                amount_cny=None if rate is None else (amount * rate).quantize(Decimal("0.0001")),
+                fx_rate=rate,
+                allocation_method=method,
+                allocation={k: str(v) for k, v in sorted((allocation or {}).items())},
+                reasons=sorted(set(reasons)),
+                notes=list(notes),
+                assign_status=assign_status,
+            )
+        )
+
+    # 生效中的调整（SP-2）：按店铺级项目的 line_key 找
+    assigns = {
+        a.line_key: a for a in inputs.adjustments if a.kind == "assign_item" and a.target_item_id
+    }
+    sales_basis = {
+        a.line_key: a
+        for a in inputs.adjustments
+        if a.kind == "note" and a.action == SALES_WEIGHT_ACTION
+    }
+
+    def pending_key(kind: str, period: PeriodIn) -> str:
+        return store_line_key(
+            inputs.store_id, inputs.bill_month, "unassigned_bill", f"{period.key}:{kind}"
+        )
+
+    def allocate(
+        kind: str,
+        period: PeriodIn,
+        amount: Decimal,
+        weights: Mapping[str, Decimal],
+        method: str,
+        notes: list[str],
+        reasons: Iterable[str] = (),
+        confirmed: AdjustmentIn | None = None,
+        auto_available: bool = False,
+    ) -> None:
+        shares = largest_remainder(amount, weights) if amount else {}
+        if confirmed is not None and amount:
+            # 财务确认「改按销售额分」（终审第 4 轮 P1-01）：行的身份不变，仍是这一笔待指定
+            # （unassigned_bill + 后缀，同一个 line_key），调整一直挂在原来那一行上。
+            # 分出来了 → assigned + 分摊结果；按销售额也分不出 → 仍待指定、调整照样生效。
+            tag = f"adjustment:{confirmed.id}"
+            if auto_available:
+                reasons = [*reasons, AUTO_AVAILABLE]
+            if shares:
+                for item, share in shares.items():
+                    acc[(item, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += share
+                    acc[(item, None)][period.key].active = True
+                store_item(
+                    "unassigned_bill",
+                    period,
+                    amount,
+                    suffix=f":{kind}",
+                    description=kind,
+                    method=method,
+                    allocation=shares,
+                    reasons=reasons,
+                    notes=[*notes, tag],
+                    assign_status="assigned",
+                )
+                allocated_total[period.key] += amount
+            else:
+                store_item(
+                    "unassigned_bill",
+                    period,
+                    amount,
+                    suffix=f":{kind}",
+                    description=kind,
+                    reasons=reasons,
+                    notes=[*notes, tag, "sales_weight_no_sales"],
+                    assign_status="pending",
+                )
+                pending_total[period.key] += amount
+            return
+        assign = assigns.get(pending_key(kind, period)) if amount else None
+        if assign is not None:
+            # 财务指定了商品（调整立刻进计算，调整本身走初审 / 终审）：整笔进那个商品。
+            # 后来数据到齐、系统能自己分了（shares 不空）也照指定算、行身份不变，只加提示
+            # （FU-13 A：以人工为准；要改自动由财务撤销指定）
+            target = assign.target_item_id or ""
+            if shares:
+                reasons = [*reasons, AUTO_AVAILABLE]
+            acc[(target, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += amount
+            acc[(target, None)][period.key].active = True
+            store_item(
+                "unassigned_bill",
+                period,
+                amount,
+                suffix=f":{kind}",
+                description=kind,
+                method="assigned_item",
+                allocation={target: amount},
+                reasons=reasons,
+                notes=[*notes, f"adjustment:{assign.id}"],
+                assign_status="assigned",
+            )
+            allocated_total[period.key] += amount
+            return
+        if shares:
+            for item, share in shares.items():
+                acc[(item, None)][period.key].amounts[ALLOCATED_COLUMN[kind]] += share
+                acc[(item, None)][period.key].active = True
+            store_item(kind, period, amount, method=method, allocation=shares, notes=notes)
+            allocated_total[period.key] += amount
+        elif amount:
+            # 分不出 → 待指定（来自结算单，参与对平）
+            store_item(
+                "unassigned_bill",
+                period,
+                amount,
+                suffix=f":{kind}",
+                description=kind,
+                reasons=reasons,
+                notes=notes,
+                assign_status="pending",
+            )
+            pending_total[period.key] += amount
+
+    for period in inputs.periods:
+        dests = by_dest.get(period.key, Counter())
+        # 仓储费：按报表各 ItemID 金额占比；当期没有报表用最近一期并标注
+        storage_weights: Counter[str] = Counter()
+        for line in inputs.storage_wfs.get(period.key, []):
+            if line.item_id:
+                storage_weights[line.item_id] += abs(line.amount_usd)
+        notes = []
+        if period.key in inputs.storage_fallback:
+            notes.append(f"latest_report:{inputs.storage_fallback[period.key]}")
+        if not storage_weights and dests.get("storage_fee"):
+            notes.append("no_storage_report")
+        allocate(
+            "storage_fee",
+            period,
+            dests.get("storage_fee", ZERO),
+            storage_weights,
+            "storage_report_amount",
+            notes,
+        )
+
+        # 调拨费：WFS 明细同类型行件数；没有 → 该店当期各 ItemID 销售件数并标注
+        transfer_weights: Counter[str] = Counter()
+        for line in inputs.settlement_wfs:
+            if (
+                line.period_key == period.key
+                and line.fee_type == "InventoryTransferFee"
+                and line.item_id
+                and line.quantity
+            ):
+                transfer_weights[line.item_id] += abs(line.quantity)
+        method, notes = "transfer_detail_qty", []
+        if not transfer_weights:
+            transfer_weights = Counter(sales_qty.get(period.key, {}))
+            method, notes = "sales_qty", ["by_sales_qty"]
+        allocate(
+            "transfer_fee", period, dests.get("transfer_fee", ZERO), transfer_weights, method, notes
+        )
+
+        # 评价加速器
+        ra_reasons = ["price_missing"] if ra.price_missing else []
+        ra_notes = [f"basis:{ra.basis}"] + [f"price_missing:{i}" for i in ra.price_missing]
+        ra_weights, ra_method = ra.weights, f"review_{ra.basis}"
+        confirmed = sales_basis.get(pending_key("review_accelerator", period))
+        ra_auto_available = False
+        if confirmed is not None:
+            # 财务确认过「改按销售额分」：这笔按报名商品当月销售额分（导师回复 44 第 5 条）。
+            # 后来售价补上了也照确认算（FU-13 A：以人工为准），系统自己能分时只加提示
+            ra_amount = dests.get("review_accelerator", ZERO)
+            ra_auto_available = (
+                not ra.price_missing
+                and bool(ra_amount)
+                and bool(largest_remainder(ra_amount, ra.weights))
+            )
+            ra_weights = {i: v for i, v in enrolled_sales.items() if v > 0}
+            ra_method = "review_sales_confirmed"
+        allocate(
+            "review_accelerator",
+            period,
+            dests.get("review_accelerator", ZERO),
+            ra_weights,
+            ra_method,
+            ra_notes,
+            ra_reasons,
+            confirmed=confirmed,
+            auto_available=ra_auto_available,
+        )
+
+        if dests.get("discount_back"):
+            store_item(
+                "discount_back", period, dests["discount_back"], assign_status="not_applicable"
+            )
+        if dests.get("mcf_store"):
+            # 没有订单号的多渠道配送费：店铺合计单列、待审（导师回复 44）
+            store_item("mcf", period, dests["mcf_store"], assign_status="not_applicable")
+        if unknown.get(period.key):
+            amount = sum(unknown[period.key].values(), ZERO)
+            store_item(
+                "unassigned_bill",
+                period,
+                amount,
+                suffix=":unknown",
+                notes=sorted(unknown[period.key]),
+                assign_status="pending",
+            )
+            pending_total[period.key] += amount
+
+    # 4. 利润账：WFS 费用明细（不进对平）。有分摊子行的原行用子行；没有 ItemID 的进店铺合计
+    children: dict[str, list[WfsLineIn]] = defaultdict(list)
+    for line in inputs.settlement_wfs:
+        if line.parent_id:
+            children[line.parent_id].append(line)
+    wfs_detail_total: Counter[str] = Counter()
+    unallocated_wfs: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for line in inputs.settlement_wfs:
+        if line.parent_id or line.fee_type in bill_types_not_other():
+            continue
+        column = (
+            "disposal_loss_usd" if line.fee_type in disposal_types() else "other_wfs_service_usd"
+        )
+        wfs_detail_total[line.period_key] += line.amount_usd
+        parts = children.get(line.id) or [line]
+        for part in parts:
+            if part.item_id:
+                a = acc[(part.item_id, None)][line.period_key]
+                a.amounts[column] += part.amount_usd
+                a.active = True
+            else:
+                unallocated_wfs[line.period_key] += part.amount_usd
+    for period in inputs.periods:
+        if unallocated_wfs.get(period.key):
+            store_item(
+                "other_wfs_service",
+                period,
+                unallocated_wfs[period.key],
+                notes=["not_in_reconcile"],
+                assign_status="not_applicable",
+            )
+
+    # 5. SEM：日期落在某期 [起, 止] → 该期；落不到任何期的天数记下
+    sem_total: Counter[str] = Counter()
+    outside_days: set[date] = set()
+    for day, item, spend in inputs.sem:
+        period = next((p for p in inputs.periods if _in_period(day, p)), None)
+        if period is None:
+            outside_days.add(day)
+            continue
+        a = acc[(item, None)][period.key]
+        a.amounts["sem_usd"] += spend
+        a.active = True
+        sem_total[period.key] += spend
+    if inputs.ads is not None:
+        for day, item, kind, spend in inputs.ads:
+            period = next((p for p in inputs.periods if _in_period(day, p)), None)
+            if period is not None:
+                a = acc[(item, None)][period.key]
+                a.amounts[f"ad_{kind}_usd"] += spend
+                a.active = True
+
+    # 6. 商品行
+    gaps_base = [GAP_AD_SB, GAP_DISPOSAL_VALUE, GAP_PACKING, GAP_LAYER2]
+    if inputs.ads is None:
+        gaps_base += ["ad_sp", "ad_sv"]
+    if outside_days:
+        gaps_base.append("sem_outside_periods")
+    if non_usd:
+        gaps_base.append(GAP_NON_USD)
+    items: list[ItemOut] = []
+    for key in sorted(acc, key=lambda k: (k[0] is None, k[0] or "", k[1] or "")):
+        per = acc[key]
+        if not any(a.active for a in per.values()):
+            continue
+        items.append(_item_out(key, per, periods, meta.get(key), sorted(set(gaps_base))))
+
+    # 7. 每期对平
+    reconcile: list[ReconcileOut] = []
+    for period in inputs.periods:
+        dests = by_dest.get(period.key, Counter())
+        bill = bill_total[period.key]
+        order = order_total[period.key]
+        allocated = allocated_total[period.key]
+        store_columns = (
+            dests.get("discount_back", ZERO)
+            + dests.get("wfs_service_bill", ZERO)
+            + dests.get("mcf_store", ZERO)
+        )
+        pending = pending_total[period.key]
+        diff = bill - (order + allocated + store_columns + pending)
+        if non_usd.get(period.key):
+            # 有非美元账单行：这期不能算平（金额里没有它们）
+            status = "reconcile_failed"
+        elif abs(diff) > TOLERANCE:
+            status = "reconcile_failed"
+        elif pending:
+            status = "unassigned_pending"
+        else:
+            status = "ok"
+        detail: dict[str, Any] = {
+            "by_destination": {k: str(v) for k, v in sorted(dests.items())},
+            # 沃尔玛实际打款额：只并排显示，不进对平（方案 §9 第 4 条，做法乙）
+            "walmart_payable": None
+            if period.walmart_payable is None
+            else str(period.walmart_payable),
+            "sem_spend": str(sem_total[period.key]),
+            "ads": "pending_data" if inputs.ads is None else "ok",
+        }
+        if unknown.get(period.key):
+            detail["unknown_types"] = sorted(unknown[period.key])
+        if non_usd.get(period.key):
+            detail["non_usd_rows"] = non_usd[period.key]
+            detail["blocked"] = GAP_NON_USD
+        inbound_detail = sum(
+            (
+                w.amount_usd
+                for w in inputs.inbound_wfs
+                if w.period_key == period.key and not w.parent_id
+            ),
+            ZERO,
+        )
+        reconcile.append(
+            ReconcileOut(
+                period.key,
+                {
+                    "bill_total_usd": bill,
+                    "order_lines_usd": order,
+                    "item_allocated_usd": allocated,
+                    "store_items_usd": ZERO,
+                    "store_columns_usd": store_columns,
+                    "pending_usd": pending,
+                    "diff_usd": diff,
+                    "wfs_detail_vs_bill_usd": wfs_detail_total[period.key]
+                    - dests.get("wfs_service_bill", ZERO),
+                    "inbound_vs_bill_usd": inbound_detail - dests.get("inbound_diff", ZERO),
+                    "ad_vs_bill_usd": dests.get("ad_diff", ZERO) + sem_total[period.key],
+                    "company_income_usd": dests.get("company_income", ZERO),
+                    "status": status,
+                    "detail": detail,
+                },
+            )
+        )
+    if outside_days:
+        warnings.append(f"sem_outside_periods:{len(outside_days)}")
+    return StoreMonthOut(items, store_items, reconcile, warnings)
+
+
+def bill_types_not_other() -> frozenset[str]:
+    from app.modules.settlement_profit.store_month.sources import NOT_OTHER_WFS
+
+    return NOT_OTHER_WFS
+
+
+def disposal_types() -> frozenset[str]:
+    from app.modules.settlement_profit.store_month.sources import DISPOSAL_TYPES
+
+    return DISPOSAL_TYPES
+
+
+def _item_out(
+    key: tuple[str | None, str | None],
+    per: Mapping[str, _Acc],
+    periods: Mapping[str, PeriodIn],
+    meta: Mapping[str, Counter[str]] | None,
+    gaps: list[str],
+) -> ItemOut:
+    values: dict[str, Any] = {column: ZERO for column in (*SIGNED_COLUMNS, *SPEND_COLUMNS)}
+    quantity = ZERO
+    cost = {
+        "purchase_cny": ZERO,
+        "head_cny": ZERO,
+        "last_leg_cny": ZERO,
+        "cost_total_cny": ZERO,
+        "cost_total_usd": ZERO,
+    }
+    cost_seen = False
+    incomplete = 0
+    profit_usd = ZERO
+    profit_cny: Decimal | None = ZERO
+    rates: set[Decimal | None] = set()
+    used = [periods[k] for k in per if k in periods and per[k].active]
+    for period_key, a in per.items():
+        if not a.active:
+            continue
+        period = periods.get(period_key)
+        rate = period.rate if period else None
+        rates.add(rate)
+        quantity += a.quantity
+        for column, value in a.amounts.items():
+            values[column] = values.get(column, ZERO) + value
+        for name in cost:
+            cost[name] += getattr(a, name)
+        cost_seen = cost_seen or a.cost_seen
+        incomplete += a.incomplete
+        signed = sum((a.amounts.get(c, ZERO) for c in SIGNED_COLUMNS), ZERO)
+        spend = sum((a.amounts.get(c, ZERO) for c in SPEND_COLUMNS), ZERO)
+        profit_usd += signed - spend - a.cost_total_usd
+        if profit_cny is not None:
+            profit_cny = (
+                None if rate is None else profit_cny + (signed - spend) * rate - a.cost_total_cny
+            )
+    real_rates = {r for r in rates if r is not None}
+    if None in rates or not real_rates:
+        fx_status, fx_rate = "missing", None
+    elif len(real_rates) > 1:
+        fx_status, fx_rate = "mixed", None
+    else:
+        fx_status, fx_rate = "final", next(iter(real_rates))
+    fx_month = None
+    if fx_status == "final" and used:
+        first = min(used, key=lambda p: p.report_date)
+        fx_month = first.report_date.replace(day=1)
+    flags = []
+    if incomplete:
+        flags.append("cost_incomplete")
+    if key[0] is None:
+        flags.append("unmatched_item")
+    m = meta or {"sku": Counter(), "owner": Counter(), "msku": Counter()}
+    starts = [p.start for p in used if p.start]
+    ends = [p.end for p in used if p.end]
+    values.update(
+        {
+            "quantity": quantity,
+            "purchase_cny": cost["purchase_cny"] if cost_seen or cost["purchase_cny"] else None,
+            "head_cny": cost["head_cny"] if cost_seen or cost["head_cny"] else None,
+            "last_leg_cny": cost["last_leg_cny"] if cost_seen or cost["last_leg_cny"] else None,
+            "cost_total_cny": cost["cost_total_cny"] if cost_seen else None,
+            "cost_total_usd": cost["cost_total_usd"] if cost_seen else None,
+            "cost_incomplete_lines": incomplete,
+            "settlement_profit_usd": profit_usd,
+            "settlement_profit_cny": profit_cny,
+            "company_cost_cny": None,
+            "net_profit_cny": None,
+            "fx_status": fx_status,
+            "fx_rate": fx_rate,
+            "fx_month": fx_month,
+            "packing_fee_usd": None,
+            "period_start": min(starts) if starts else None,
+            "period_end": max(ends) if ends else None,
+            "sku": m["sku"].most_common(1)[0][0] if m["sku"] else None,
+            "owner_id": m["owner"].most_common(1)[0][0] if m["owner"] else None,
+            "data_gaps": gaps,
+            "flags": flags,
+        }
+    )
+    msku = key[1] if key[0] is None else (m["msku"].most_common(1)[0][0] if m["msku"] else None)
+    return ItemOut(item_id=key[0], msku=msku, values=values)

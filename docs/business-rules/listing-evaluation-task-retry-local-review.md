@@ -1,0 +1,5 @@
+# V3 task result and retry guard (local fixture)
+
+- Reuse the existing task-center transaction and lease fence. A fully committed execution with business evidence pending is recorded as task succeeded, with `LISTING_V3_EVIDENCE_PENDING`, `evidence_pending` and the actual blocked count in the event. The evaluation run stays partial. No missing evidence is fabricated and no previously blocked grade becomes publishable.
+- True exceptions still roll back and use existing task failure handling. A retry may create a new cycle only when the prior attempt left no cycle row; any occupied date is protected, including V2 rows. Same-date committed partial runs are not automatically re-evaluated or overwritten; deliberate same-day recovery is not implemented in this patch.
+- V2 production behavior unchanged. No production V3 switch, no database migration, no dispatch or API calls. Real PostgreSQL transaction/lease/retry acceptance and production route authorization remain prerequisites. Unit tests do not prove real retry behavior or performance.

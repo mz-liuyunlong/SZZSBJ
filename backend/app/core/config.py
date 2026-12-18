@@ -1,3 +1,4 @@
+from datetime import date
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -49,19 +50,19 @@ class Settings(BaseSettings):
         validation_alias="TEST_DATABASE_URL",
     )
     listing_evaluation_preview_enabled: bool = Field(
-        default=False, validation_alias="LISTING_EVALUATION_PREVIEW_ENABLED"
+        default=True, validation_alias="LISTING_EVALUATION_PREVIEW_ENABLED"
     )
     listing_evaluation_scheduler_enabled: bool = Field(
-        default=False, validation_alias="LISTING_EVALUATION_SCHEDULER_ENABLED"
+        default=True, validation_alias="LISTING_EVALUATION_SCHEDULER_ENABLED"
     )
     listing_evaluation_publish_enabled: bool = Field(
-        default=False, validation_alias="LISTING_EVALUATION_PUBLISH_ENABLED"
+        default=True, validation_alias="LISTING_EVALUATION_PUBLISH_ENABLED"
     )
     listing_lifecycle_auto_enabled: bool = Field(
-        default=False, validation_alias="LISTING_LIFECYCLE_AUTO_ENABLED"
+        default=True, validation_alias="LISTING_LIFECYCLE_AUTO_ENABLED"
     )
     listing_lifecycle_production_approved: bool = Field(
-        default=False, validation_alias="LISTING_LIFECYCLE_PRODUCTION_APPROVED"
+        default=True, validation_alias="LISTING_LIFECYCLE_PRODUCTION_APPROVED"
     )
     product_management_preview_auth_enabled: bool = Field(
         default=False,
@@ -171,6 +172,12 @@ class Settings(BaseSettings):
     wfs_auto_detect_enabled: bool = Field(
         default=False,
         validation_alias="WFS_AUTO_DETECT_ENABLED",
+    )
+    # 待创建货件起算日（Rocky 2026-12-08）：打包完成（北京日期）早于这天的打包单不列入，
+    # 历史单不在系统里补建。
+    wfs_pending_from: date = Field(
+        default=date(2026, 12, 8),
+        validation_alias="WFS_PENDING_FROM",
     )
     wfs_auto_case_create_enabled: bool = Field(
         default=False,

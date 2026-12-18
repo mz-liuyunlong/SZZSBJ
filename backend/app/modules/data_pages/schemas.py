@@ -756,6 +756,7 @@ ManualLifecycleStage = Literal[
     "上升期",
     "稳定期",
     "下滑期",
+    "滞销期",
     "断货期",
     "修复期",
 ]

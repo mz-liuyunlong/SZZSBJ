@@ -25,6 +25,11 @@ describe("independent tracking operations", () => {
     expect(pendingTrackingPurchase(product("打品成功", "approved", "submitted"))?.id).toBe("first");
     expect(trackingPurchaseEntry(product("打品成功", "rejected", "submitted"))?.mode).toBe("viewPurchase");
   });
+  it("preserves existing pending purchases after rejudgment and blocks new purchases for archived rows", () => {
+    expect(trackingPurchaseEntry(product("打品失败", "submitted"))?.mode).toBe("viewPurchase");
+    const p=product("打品成功");
+    expect(trackingPurchaseEntry({...p,backend:{...p.backend!,trackingArchive:{archived:true,version:1}}})).toBeNull();
+  });
   it("does not offer mock purchase", () => {
     expect(trackingPurchaseEntry({...product("打品成功"),backend:undefined})).toBeNull();
   });

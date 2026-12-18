@@ -2,11 +2,10 @@ import PackingCustomsSelect from "./PackingCustomsSelect";
 /** Edit a pending packing slip: ItemID search targets, optional split into several lines. */
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { DOMESTIC_APPROVER_NAMES } from "./packingApproveConfirm";
 import { approvalBlockedText, approvalErrorText, searchPackingListings, type ApprovalCandidate, type DecisionKind, type ListingHit } from "./packingApprovalApi";
 
 export interface DraftLineValue { hit: ListingHit; qty: number }
-export interface DecisionValues { qty?: number; customs: "default" | "declare" | "skip"; rwh?: string; note?: string; edit_reason?: string; operatorName?: string; passcode?: string; lines?: DraftLineValue[] }
+export interface DecisionValues { qty?: number; customs: "default" | "declare" | "skip"; rwh?: string; note?: string; edit_reason?: string; lines?: DraftLineValue[] }
 
 export const MAX_SPLIT_LINES = 10;
 const ITEM_ID_PATTERN = /^\d{4,20}$/;
@@ -126,7 +125,7 @@ export default function PackingDecisionModal({ row, kind, busy, onCancel, onSubm
     cancelButtonProps={{ disabled: busy }} closable={!busy} maskClosable={!busy} onCancel={onCancel}
     onOk={submit} destroyOnHidden>
     {kind === "approve" && <Typography.Paragraph>{row?.inbound_order_sn} / SKU：{row?.sku}</Typography.Paragraph>}
-    {kind === "approve" && <Typography.Paragraph type="secondary">输入 ItemID 搜索 Listing 管理里的在线商品；未完成 WFS 转换或属于其他 SKU 的不能保存。一票货可拆成多行（多个店铺 / ItemID），审批后每行生成一张独立打包单。</Typography.Paragraph>}
+    {kind === "approve" && <Typography.Paragraph type="secondary">输入 ItemID 搜索 Listing 管理里的在线商品；卖家自发货（非 WFS / WFS Eligible）或属于其他 SKU 的不能保存。一票货可拆成多行（多个店铺 / ItemID），审批后每行生成一张独立打包单。</Typography.Paragraph>}
     <Form form={form} layout="vertical">
       {kind === "approve" ? <>
         {lines.map((line, index) => <div key={line.key} className="domestic-approval__split-line" data-testid="split-line">
@@ -162,9 +161,7 @@ export default function PackingDecisionModal({ row, kind, busy, onCancel, onSubm
         </Form.Item>
         <Form.Item label="是否报关" name="customs"><PackingCustomsSelect row={row} /></Form.Item>
       </> : <>
-        <Form.Item label="姓名" name="operatorName" initialValue={DOMESTIC_APPROVER_NAMES[0]} rules={[{ required: true, message: "请选择姓名" }]}><Select options={DOMESTIC_APPROVER_NAMES.map((name) => ({ value: name, label: name }))} /></Form.Item>
         <Form.Item label="驳回原因" name="note" rules={[{ required: true, whitespace: true, message: "请填写驳回原因" }, { max: 500, message: "驳回原因不能超过 500 个字" }]}><Input.TextArea maxLength={500} rows={3} /></Form.Item>
-        <Form.Item label="口令" name="passcode" rules={[{ required: true, whitespace: true, message: "请输入口令" }]}><Input.Password autoComplete="off" /></Form.Item>
       </>}
     </Form>
   </Modal>;

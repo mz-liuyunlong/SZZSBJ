@@ -124,7 +124,7 @@ class GradeConfirmationWrite(Identity):
 
 
 class TrackingWrite(Identity):
-    decision: Literal["打品成功", "继续观察", "需要优化", "打品失败"]
+    decision: Literal["打品成功", "打品失败"]
     reason: str = Field(min_length=10, max_length=4000, description="复盘说明，至少10个非空白字符")
     expected_version: int = Field(ge=0)
 
@@ -135,6 +135,20 @@ class TrackingWrite(Identity):
         if len("".join(trimmed.split())) < 10:
             raise ValueError("复盘说明 / 判定依据至少填写10个字")
         return trimmed
+
+
+class TrackingArchiveWrite(Identity):
+    archived: bool
+    expected_version: int = Field(ge=0)
+    reason: str = Field(default="", max_length=1000)
+
+
+class TrackingArchiveRead(Strict):
+    archived: bool
+    version: int
+    reason: str = ""
+    actor: str | None = None
+    updated_at: str | None = None
 
 
 class TrackingReplenishmentWrite(Identity):

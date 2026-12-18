@@ -17,6 +17,7 @@ export const MANAGEMENT_FIELDS = [
   ["source", "申请来源", 100],
   ["reason", "清货原因", 122],
   ["method", "清货方式", 158],
+  ["wfs", "WFS库存", 105],
   ["goal", "目标清货量", 112],
   ["sold", "已销售", 90],
   ["revenue", "总销售额", 116],

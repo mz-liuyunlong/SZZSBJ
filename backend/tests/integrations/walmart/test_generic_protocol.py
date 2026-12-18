@@ -295,6 +295,7 @@ def test_redirect_not_followed(signer: ContractSigner) -> None:
 def test_runtime_v4_ignores_legacy_business_modes(
     signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
@@ -383,3 +384,297 @@ def test_transport_wrong_store_before_credentials() -> None:
             store_code="CN2603", request=prepare_generic("GET", PATH, {}, None, "json")
         )
     assert secrets.calls == []
+
+
+def test_restricted_generic_policy_denies_before_credentials(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": ["limit"]}))
+    authorize = scf_runtime._restricted_read_policy()
+    secrets = Secrets()
+    transport = WalmartGenericTransport(bound_store=STORE, secret_resolver=secrets)
+    for method, path, query, body, kind in (
+        ("POST", "/v3/items", {}, {}, "json"),
+        ("GET", "/v3/other", {}, None, "json"),
+        ("GET", "/v3/items", {"unexpected": 1}, None, "json"),
+        ("GET", "/v3/items", {}, {"unexpected": 1}, "json"),
+        ("GET", "/v3/items", {}, None, "pdf"),
+    ):
+        event = signer.sign_generic(
+            store_code=STORE,
+            function_name=FUNCTION,
+            method=method,
+            path=path,
+            query=query,
+            body=body,
+            response_kind=kind,
+        )
+        result = execute_generic_event(
+            event,
+            verifier=verifier(signer),
+            store=STORE,
+            transport=transport,
+            authorize=authorize,
+        )
+        assert result == {"success": False, "status": "WALMART_GENERIC_OPERATION_DENIED"}
+    assert secrets.calls == []
+
+
+def test_restricted_generic_policy_allows_reviewed_read(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": ["limit"]}))
+    _, invoker, secrets = make_local(signer, lambda _: httpx.Response(200, json={"items": []}))
+    event = signer.sign_generic(
+        store_code=STORE,
+        function_name=FUNCTION,
+        method="GET",
+        path="/v3/items",
+        query={"limit": 1},
+    )
+    result = execute_generic_event(
+        event,
+        verifier=invoker.verifier,
+        store=STORE,
+        transport=invoker.transport,
+        authorize=scf_runtime._restricted_read_policy(),
+    )
+    assert result["success"] is True
+    assert result["data"] == {"items": []}
+    assert secrets.calls == [STORE]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "{}",
+        "[]",
+        '{"/v3/token":[]}',
+        '{"/v3/items":"limit"}',
+        '{"/v3/items":["limit"],"/v3/items":[]}',
+        '{"/v3/items":["limit","limit"]}',
+        '{"/v3/items":[" limit"]}',
+        '{"/v3/items":["WM_SEC.ACCESS_TOKEN"]}',
+        '{"/v3/items":["authorization"]}',
+        " " * 65537,
+    ],
+)
+def test_restricted_policy_invalid_configuration(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, value)
+    with pytest.raises(ContractError, match="WALMART_GENERIC_POLICY_INVALID"):
+        scf_runtime._restricted_read_policy()
+
+
+def test_restricted_runtime_blocks_legacy_and_requires_shared_replay(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SZZSBJ_WALMART_CLOUD_SECURITY_MODE", "legacy")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "restricted-read")
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv("SZZSBJ_WALMART_FUNCTION_NAME", FUNCTION)
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
+    monkeypatch.setenv(
+        "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS", json.dumps({signer.kid: signer.public_key_b64()})
+    )
+    monkeypatch.delenv("SZZSBJ_WALMART_REPLAY_DIR", raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_REPLAY_REDIS_URL", raising=False)
+    monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier(signer))
+    assert scf_runtime.main_handler({"version": 3}, None)["status"] == (
+        "WALMART_GENERIC_OPERATION_DENIED"
+    )
+    event = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="GET", path="/v3/items"
+    )
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_SHARED_REPLAY_REQUIRED"
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-write")
+    assert scf_runtime.main_handler(event, None)["status"] == ("WALMART_GENERIC_OPERATION_DENIED")
+
+
+def test_generic_error_does_not_return_raw_exception(signer: ContractSigner) -> None:
+    class RejectingTransport:
+        def execute(self, **kwargs: Any) -> tuple[int, Any]:
+            raise TransportRejected("synthetic private diagnostic; never return this")
+
+    event = signer.sign_generic(store_code=STORE, function_name=FUNCTION, method="GET", path=PATH)
+    result = execute_generic_event(
+        event, verifier=verifier(signer), store=STORE, transport=RejectingTransport()
+    )
+    assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+def test_restricted_generic_redacts_provider_error_body(
+    signer: ContractSigner, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": []}))
+    _, invoker, _ = make_local(
+        signer,
+        lambda _: httpx.Response(status, json={"message": "private upstream diagnostic"}),
+    )
+    event = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method="GET", path="/v3/items"
+    )
+    result = execute_generic_event(
+        event,
+        verifier=invoker.verifier,
+        store=STORE,
+        transport=invoker.transport,
+        authorize=scf_runtime._restricted_read_policy(),
+    )
+    assert result["success"] is True
+    assert result["status_code"] == status
+    assert result["data"] is None
+    assert result["provider_error"] == {"code": "WALMART_PROVIDER_ERROR"}
+    assert "private upstream diagnostic" not in json.dumps(result)
+
+
+def test_restricted_generic_rejects_unreviewed_error_code(signer: ContractSigner) -> None:
+    class RejectingTransport:
+        def execute(self, **kwargs: Any) -> tuple[int, Any]:
+            raise TransportRejected("WALMART_SYNTHETIC_PRIVATE_DIAGNOSTIC")
+
+    event = signer.sign_generic(store_code=STORE, function_name=FUNCTION, method="GET", path=PATH)
+    result = execute_generic_event(
+        event,
+        verifier=verifier(signer),
+        store=STORE,
+        transport=RejectingTransport(),
+        authorize=lambda _: None,
+    )
+    assert result == {"success": False, "status": "WALMART_EXECUTOR_FAILURE"}
+
+
+@pytest.mark.parametrize(
+    ("method", "gate_error", "expected"),
+    [
+        ("POST", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("PUT", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("PATCH", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("DELETE", None, "WALMART_GENERIC_OPERATION_DENIED"),
+        ("GET", "WALMART_CLOUD_HALTED", "WALMART_CLOUD_HALTED"),
+        ("GET", "WALMART_CLOUD_QUOTA_DENIED", "WALMART_CLOUD_QUOTA_DENIED"),
+        ("GET", "WALMART_CLOUD_KEY_DENIED", "WALMART_CLOUD_KEY_DENIED"),
+        ("GET", "WALMART_CLOUD_CONTROL_UNAVAILABLE", "WALMART_CLOUD_CONTROL_UNAVAILABLE"),
+    ],
+)
+def test_protected_runtime_denies_validly_signed_operations(
+    signer: ContractSigner,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    method: str,
+    gate_error: str | None,
+    expected: str,
+) -> None:
+    from app.integrations.walmart import cloud_safety
+
+    monkeypatch.setenv(cloud_safety.MODE_ENV, "protected-read")
+    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "restricted-read")
+    monkeypatch.setenv(scf_runtime.GENERIC_READ_PATHS_ENV, json.dumps({"/v3/items": []}))
+    monkeypatch.setenv(
+        scf_runtime.PUBLIC_KEYS_ENV, json.dumps({signer.kid: signer.public_key_b64()})
+    )
+    monkeypatch.setenv(scf_runtime.FUNCTION_NAME_ENV, FUNCTION)
+    monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
+    monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
+    monkeypatch.setenv(scf_runtime.REPLAY_DIR_ENV, str(tmp_path))
+    monkeypatch.delenv(scf_runtime.REPLAY_REDIS_ENV, raising=False)
+    monkeypatch.setattr(scf_runtime, "_REPLAY_CACHE", {})
+    calls: list[str] = []
+
+    class Gate:
+        def admit(self, request_id: str, *, key_id: str) -> None:
+            assert key_id == signer.kid
+            calls.append(request_id)
+            if gate_error is not None:
+                raise ContractError(gate_error)
+
+    class Transport:
+        def execute(self, **kwargs: Any) -> tuple[int, Any]:
+            pytest.fail("denied operation reached transport")
+
+    monkeypatch.setattr(cloud_safety.CloudSafetyGate, "from_env", lambda _: Gate())
+    monkeypatch.setattr(scf_runtime, "TencentSsmResolver", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime, "TencentApiClient", lambda *a, **kw: object())
+    monkeypatch.setattr(scf_runtime.TemporaryTencentIdentity, "from_environment", lambda: object())
+    monkeypatch.setattr(scf_runtime, "_generic_transport_from_env", lambda **kw: Transport())
+    event = signer.sign_generic(
+        store_code=STORE, function_name=FUNCTION, method=method, path="/v3/items"
+    )
+    assert scf_runtime.main_handler(event, None) == {"success": False, "status": expected}
+    assert calls == ([event["auth"]["request_id"]] if method == "GET" else [])
+
+
+def test_halted_mode_denies_every_protocol_before_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.integrations.walmart import cloud_safety
+
+    monkeypatch.setenv(cloud_safety.MODE_ENV, "halted")
+    for version in (1, 2, 3, 4):
+        assert scf_runtime.main_handler({"version": version}, None) == {
+            "success": False,
+            "status": "WALMART_CLOUD_HALTED",
+        }
+
+
+def test_protected_shared_mode_blocks_legacy_generic_entrypoints(monkeypatch):
+    from app.integrations.walmart import generic_client
+
+    env = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"}
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_generic_client(environ=env)
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setattr(
+        generic_client, "get_generic_client", lambda: pytest.fail("legacy client reached")
+    )
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        generic_client.call_walmart(STORE, "GET", "/v3/synthetic")
+
+
+def test_protected_shared_mode_blocks_legacy_read_and_write_factories(monkeypatch):
+    from app.integrations.walmart.gateway import GatewayError
+    from app.integrations.walmart.scf_read_factory import make_walmart_read_api
+    from app.integrations.walmart.scf_write_factory import make_walmart_write_api
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    kwargs = {
+        "allowed_stores": frozenset({STORE}),
+        "function_by_store": {STORE: "synthetic"},
+        "cvm_role": "synthetic",
+        "target_role_arn": "synthetic",
+    }
+    with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_walmart_read_api(approved_read_keys=frozenset({"wfs_inventory"}), **kwargs)
+    with pytest.raises(GatewayError, match="WALMART_USE_PUBLIC_GATEWAY"):
+        make_walmart_write_api(approved_write_keys=frozenset({"item_retire"}), **kwargs)
+
+
+def test_coexistence_keeps_existing_generic_route(monkeypatch):
+    from app.integrations.walmart import generic_client
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
+    calls = []
+
+    class ExistingClient:
+        def call(self, store_code, method, path, **kwargs):
+            calls.append((store_code, method, path, kwargs))
+            return "synthetic-existing-result"
+
+    monkeypatch.setattr(generic_client, "get_generic_client", ExistingClient)
+    result = generic_client.call_walmart(STORE, "GET", "/v3/items")
+    assert result == "synthetic-existing-result"
+    assert len(calls) == 1
+
+
+def test_strict_mode_blocks_preconstructed_generic_client(monkeypatch, signer):
+    class NeverInvoke:
+        def invoke(self, payload):
+            pytest.fail("legacy invocation reached")
+
+    client = WalmartGenericClient(signer=signer, routes={STORE: (FUNCTION, NeverInvoke())})
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    with pytest.raises(GatewayRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        client.call(STORE, "GET", PATH)

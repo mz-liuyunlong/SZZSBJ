@@ -490,6 +490,9 @@ class LingxingPmcDomesticSyncHandler:
             run_id=run.id,
             ordinal=page_no,
             request_kind="offset_page",
+            # 每个仓库各自从 offset 0 翻页；scope_key 带上仓库号，同一次运行里第二个仓库的
+            # 第一页才不会和第一个仓库的第一页撞唯一键 uq_gov_sync_work_offset（2026-12-14 生产）。
+            scope_key=self._warehouse_id or "",
             status="running",
             attempt_count=0,
             offset_value=offset,

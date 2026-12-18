@@ -1,3 +1,4 @@
+import { loadStores } from "@/api/walmartViews";
 import { Alert, Button, Tooltip } from "antd";
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import type { ProColumns } from "@ant-design/pro-components";
@@ -23,9 +24,16 @@ const searchOptions=[{value:"all",label:"全部"},{value:"sku",label:"Walmart SK
 const icon=(path:string)=><svg viewBox="0 0 24 24" aria-hidden="true"><path d={path}/></svg>;
 const countIcon=icon("M4 4h16v16H4z M4 10h16 M10 4v16");
 const cashIcon=icon("M12 3v18 M16 7c-7-5-11 4-4 5s3 10-4 5");
-const HELP=[{title:"数据来源",body:"本地DEV预览：通过标准后端 API 读取一次性导入的已核验完整自然月 Walmart 官方 WFS_STORAGE_FEE 报表。未核验店铺/月不显示为0。"},{title:"字段",body:"展示全部20个官方字段，尺寸及重量保持 in/lb，费率保持 USD/件/日。鼠标悬浮可查看原始精度，Excel导出保留十进制文本和商品标识。"},{title:"金额",body:"优惠前仓储费、优惠金额、实际仓储费分别取官方报表；统计按原始精度汇总后舍入。实际仓储费是扣费成本（正值展示）。"},{title:"同步",body:"刷新只重新读取本机已核验快照，不会调用SSH、申请报表或写数据库。正式同步、权限配置与财务接入尚未启用。"}];
-async function loadSnapshot(signal:AbortSignal):Promise<StorageSnapshot>{
-  const {data}=await backendRequest<StorageSnapshot>("/api/warehouse/walmart-storage-fee/snapshot",{signal,cache:"no-store"});
+const HELP=[{title:"数据来源",body:"统一网关按店读取最近最多三个完整自然月的 Walmart 官方 WFS_STORAGE_FEE 报表。未核验店铺/月不显示为0。"},{title:"字段",body:"展示全部20个官方字段，尺寸及重量保持 in/lb，费率保持 USD/件/日。鼠标悬浮可查看原始精度，Excel导出保留十进制文本和商品标识。"},{title:"金额",body:"优惠前仓储费、优惠金额、实际仓储费分别取官方报表；统计按原始精度汇总后舍入。实际仓储费是扣费成本（正值展示）。"},{title:"同步",body:"刷新只重新读取本机已核验快照，不会调用SSH、申请报表或写数据库。正式同步、权限配置与财务接入尚未启用。"}];
+async function loadSnapshot(signal:AbortSignal){
+  const {stores,loaded,failed}=await loadStores("storage-fees",signal,async(path,store)=>{
+    const {data}=await backendRequest<StorageSnapshot>(path,{signal,cache:"no-store"});
+    if(data.stores.length!==1||data.stores[0]!==store)throw Error("仓储费店铺不匹配");
+    return data;
+  });
+  const parts=[...loaded.values()];
+  const data:StorageSnapshot & {failed:string[]}={stores,failed,source:"verified_walmart_storage_fee_monthly",
+    rows:parts.flatMap(x=>x.rows),reports:parts.flatMap(x=>x.reports),rejected:parts.flatMap(x=>x.rejected)};
   if(data.source!=="verified_walmart_storage_fee_monthly" || !Array.isArray(data.rows) || !Array.isArray(data.reports) || !Array.isArray(data.rejected) || !Array.isArray(data.stores)) throw new Error("仓储费数据格式异常");
   for(const row of data.rows){
     if(!row.row_id || !row.month || !row.store || STORAGE_FIELDS.some(f=>typeof row[f.key]!=="string")) throw new Error("官方字段缺失");
@@ -41,7 +49,7 @@ function exportRows(rows:StorageRow[]){
   const book=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book,sheet,"Walmart仓储费"); XLSX.writeFile(book,"Walmart仓储费.xlsx");
 }
 function WalmartStorageFeePage({page}:{page:NavigationPage}){
-  const query=useQuery({queryKey:["walmart-storage-fee","backend-verified-preview"],queryFn:({signal})=>loadSnapshot(signal),retry:false,staleTime:60_000});
+  const query=useQuery({queryKey:["walmart-storage-fee","gateway"],queryFn:({signal})=>loadSnapshot(signal),retry:false,staleTime:60_000,refetchOnWindowFocus:false,gcTime:0});
   const [stores,setStores]=useState<string[]>([]);
   // undefined = latest complete month; [] = explicitly all available months.
   const [pickedMonths,setMonths]=useState<string[]|undefined>(undefined);
@@ -95,12 +103,13 @@ function WalmartStorageFeePage({page}:{page:NavigationPage}){
     <Button icon={<DownloadOutlined/>} disabled={!sorted.length||query.isError} onClick={()=>exportRows(sorted)}>导出</Button>
   </>;
   return <PageShell page={page} headerActions={<HelpButton title="Walmart仓储费" sections={HELP}/>}>
-    <FinanceBoardFrame title="Walmart仓储费" preview={false} subtitle={`本地DEV · 官方已核验月度报表 · ${coverage.length} 份报表 · 20个官方字段`} loading={query.isPending} toolbar={toolbar} summary={<>
+    <FinanceBoardFrame title="Walmart仓储费" preview={false} subtitle={`统一网关 · 已核验月度报表 · ${coverage.length} 份报表 · 20个官方字段`} loading={query.isPending} toolbar={toolbar} summary={<>
       <ManagementStatCards<StatKey> ariaLabel="Walmart仓储费统计" cards={cards} activeKey={active} onCardClick={key=>{setSort(key==="all"||key===active?null:{key,order:"descend"});setCurrent(1);}}/>
+      {Boolean(query.data?.failed.length)&&<Alert type="warning" showIcon message={"无可核验报表或读取失败："+query.data?.failed.join("、")}/>}
       {missing.length>0&&<Alert type="warning" showIcon message={`所选月份尚未核验完整报表的店铺：${missing.join("、")}。统计只包含已核验数据，不代表全部店铺。`}/>}
       {Boolean(query.data?.rejected.length)&&<Alert type="warning" showIcon message="部分报表未通过校验，已隔离，不参与统计。"/>}
     </>}>
-      {query.isError?<Alert type="error" showIcon message="仓储费数据读取失败" description={query.error instanceof BackendRequestError && query.error.code === "WALMART_STORAGE_PREVIEW_NOT_IMPORTED" ? "请先通过本地补丁的 --load-preview 命令导入已核验报表。" : query.error instanceof BackendRequestError && query.error.status === 403 ? "本地预览仅允许已登录的超级管理员访问。" : query.error.message}/>:<BoardTable<StorageRow> label="Walmart仓储费明细" rowKey="row_id" rows={pageRows} columns={cols} resizeKey="warehouse-walmart-storage-fee" emptyTitle="暂无仓储费明细" emptyText="当前筛选没有已核验的官方月度数据。" serverPage={{current:safePage,pageSize:size,total:sorted.length,onChange:(p,s)=>{setCurrent(s===size?p:1);setSize(s);}}} onSort={(key,order)=>{if(key==="store"||key==="month"||STORAGE_FIELDS.some(f=>f.key===key)){setSort(order?{key:key as SortKey,order}:null);setCurrent(1);}}} totals={{store:"合计",original_amount:hasCoverage?totals.original_amount:"—",discount_savings:hasCoverage?totals.discount_savings:"—",final_storage_fee:hasCoverage?totals.final_storage_fee:"—"}}/>}
+      {query.isError?<Alert type="error" showIcon message="仓储费数据读取失败" description={query.error instanceof BackendRequestError ? "请检查登录权限及统一网关配置。" : query.error.message}/>:<BoardTable<StorageRow> label="Walmart仓储费明细" rowKey="row_id" rows={pageRows} columns={cols} resizeKey="warehouse-walmart-storage-fee" emptyTitle="暂无仓储费明细" emptyText="当前筛选没有已核验的官方月度数据。" serverPage={{current:safePage,pageSize:size,total:sorted.length,onChange:(p,s)=>{setCurrent(s===size?p:1);setSize(s);}}} onSort={(key,order)=>{if(key==="store"||key==="month"||STORAGE_FIELDS.some(f=>f.key===key)){setSort(order?{key:key as SortKey,order}:null);setCurrent(1);}}} totals={{store:"合计",original_amount:hasCoverage?totals.original_amount:"—",discount_savings:hasCoverage?totals.discount_savings:"—",final_storage_fee:hasCoverage?totals.final_storage_fee:"—"}}/>}
     </FinanceBoardFrame>
   </PageShell>;
 }

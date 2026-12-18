@@ -191,6 +191,7 @@ MODULES: tuple[ModuleDefinition, ...] = (
             _page("pmc", "purchase_board", "采购看板", 10),
             _page("pmc", "domestic_warehouse_board", "国内仓看板", 20),
             _page("pmc", "logistics", "物流", 30),
+            _page("pmc", "wfs_pending_packing", "待创建货件", 40),
             _page("pmc", "wfs_store_settings", "WFS 店铺设置", 50),
         ),
     ),
@@ -274,6 +275,8 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("pmc_domestic_warehouse_board", "packing-fee-view", "查看打包费审核", 32),
     ActionDefinition("pmc_domestic_warehouse_board", "packing-fee-edit", "修改打包费", 33),
     ActionDefinition("pmc_domestic_warehouse_board", "packing-fee-review", "审核打包费", 34),
+    # Rocky 2026-12-08：有这个权限的运营点「确认创建」就直接在 Walmart 建货件，不再逐次批准
+    ActionDefinition("pmc_wfs_pending_packing", "create", "创建 WFS 货件", 10, "high"),
     ActionDefinition("pmc_wfs_store_settings", "manage", "维护 WFS 店铺设置", 10),
     ActionDefinition("finance_settlement_reconciliation", "sync", "手动同步沃尔玛账单", 10),
     ActionDefinition(

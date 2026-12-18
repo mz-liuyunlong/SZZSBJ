@@ -28,6 +28,9 @@ DEFAULT_MINIMUM_MARGIN_RATE = Decimal("0.10")
 DEFAULT_WFS_STORAGE_RATE_USD_PER_CUFT = Decimal("0.75")
 SKU_PRICING_FORMULA_VERSION = "sku_pricing_formula_v1"
 WFS_FORMULA_VERSION = "walmart_wfs_formula_v1"
+WFS_LOW_PRICE_RULE_VERSION = "walmart_wfs_low_price_v1"
+WFS_LOW_PRICE_THRESHOLD_USD = Decimal("10")
+WFS_LOW_PRICE_SURCHARGE_USD = Decimal("1")
 WFS_THRESHOLDS = (
     (Decimal("1"), Decimal("3.05")),
     (Decimal("2"), Decimal("4.15")),
@@ -923,3 +926,44 @@ def _decimal_text(value: Decimal) -> str:
 
 def _optional_decimal_text(value: Decimal | None) -> str | None:
     return None if value is None else _decimal_text(value)
+
+
+def is_wfs_standard_item(
+    *,
+    gross_weight_g: Decimal | None,
+    dimensions_cm: tuple[Decimal | None, Decimal | None, Decimal | None],
+) -> bool | None:
+    """Classify the official standard-item scope; missing dimensions are not evidence."""
+    if gross_weight_g is None or not gross_weight_g.is_finite() or gross_weight_g <= 0:
+        return None
+    if any(value is None or not value.is_finite() or value <= 0 for value in dimensions_cm):
+        return None
+    sides = sorted(value / CM_PER_INCH for value in dimensions_cm if value is not None)
+    return (
+        gross_weight_g / DEFAULT_GRAMS_PER_LB <= 150
+        and sides[2] <= 108
+        and sides[2] + 2 * (sides[0] + sides[1]) <= 165
+    )
+
+
+def wfs_low_price_surcharge_usd(
+    retail_unit_price_usd: Decimal | None, *, standard_item: bool
+) -> Decimal | None:
+    """Listing/order-specific add-on; never change the SKU-level base fee.
+
+    Walmart standard-item rule: retail price strictly below USD 10 adds USD 1.
+    Missing or invalid price is not equivalent to a price of USD 10 or more.
+    """
+    if not standard_item:
+        return Decimal("0")
+    if (
+        retail_unit_price_usd is None
+        or not retail_unit_price_usd.is_finite()
+        or retail_unit_price_usd <= 0
+    ):
+        return None
+    return (
+        WFS_LOW_PRICE_SURCHARGE_USD
+        if retail_unit_price_usd < WFS_LOW_PRICE_THRESHOLD_USD
+        else Decimal("0")
+    )

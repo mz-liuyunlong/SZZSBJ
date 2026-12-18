@@ -43,11 +43,16 @@ def utc_now() -> datetime:
 
 
 class ListingEvaluationRun(Base):
-    """One idempotent diagnostic run per China calendar date."""
+    """One authoritative result per LA cutoff; legacy duplicate runs remain historical."""
 
     __tablename__ = "biz_listing_evaluation_runs"
     __table_args__ = (
-        UniqueConstraint("schedule_date_cn", name="uq_listing_evaluation_run_schedule_date"),
+        Index(
+            "uq_listing_evaluation_run_canonical_cutoff",
+            "cutoff_date_la",
+            unique=True,
+            postgresql_where=text("is_canonical"),
+        ),
         CheckConstraint(
             "status IN ('queued', 'running', 'succeeded', 'partial', 'failed')",
             name="status",
@@ -64,6 +69,9 @@ class ListingEvaluationRun(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     schedule_date_cn: Mapped[date] = mapped_column(Date, nullable=False)
     cutoff_date_la: Mapped[date] = mapped_column(Date, nullable=False)
+    is_canonical: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     rule_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_listings: Mapped[int] = mapped_column(
@@ -88,6 +96,7 @@ class ListingEvaluationRun(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(128))
+    batch_checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
@@ -97,7 +106,7 @@ class ListingEvaluationRun(Base):
 
 
 class ListingEvaluationSnapshot(Base):
-    """Immutable-per-run diagnostic snapshot; never writes the current Listing grade."""
+    """One current diagnostic snapshot per Listing and daily result."""
 
     __tablename__ = "biz_listing_evaluation_snapshots"
     __table_args__ = (

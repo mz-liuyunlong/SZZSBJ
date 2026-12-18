@@ -19,17 +19,18 @@ import {
 import { ClearanceLiveManagementTable } from "./clearance/ClearanceLiveTables";
 import { ANALYSIS_FIELDS, MANAGEMENT_FIELDS, PERIODS, money } from "./clearance/clearanceUiConfig";
 import {
-  CLEARANCE_PRODUCTS, DEFAULT_RULES, replaceClearancePreviewProducts, activeTaskFor, coverage, evaluateProduct,
+  DEFAULT_RULES, replaceClearancePreviewProducts, activeTaskFor, coverage, evaluateProduct,
   type RiskLevel, type StoredClearance, type PeriodDays, type ClearanceProduct, type ClearanceTask, type ClearanceRules,
 } from "./clearance/clearanceModel";
 import { ClearanceDialogs, ClearanceRulesPanel } from "./clearance/clearanceDialogs";
 import "./ClearanceCenterPage.css";
 import { getClearanceFilterOptions, listClearanceListings, type ClearanceList, type ClearanceFilterOptions } from "./clearance/clearanceApi";
 import { fromLiveListing } from "./clearance/clearanceLiveAdapter";
+import { isSystemClearance, splitClearanceApplications, systemClearanceReason } from "./clearance/clearanceApplicationSource";
 import { listClearanceApplications, getClearanceRules, getClearanceRuleHistory, saveClearanceRules, type RuleResponse, type ClearanceApplication } from "./clearance/clearanceApi";
 import { rulesFromServer, fullRulesForSave, ruleChangeReason } from "./clearance/clearanceRulesAdapter";
 
-type Tab="analysis"|"management";
+type Tab="analysis"|"system"|"management";
 type FilterState={store:string[];owner:string[];risk:string[];status:string;quick:string;sort:string;query:string};
 const blankFilters:FilterState={store:[],owner:[],risk:[],status:"all",quick:"all",sort:"risk",query:""};
 const statIcons={clock:<ClockCircleOutlined/>,file:<FileTextOutlined/>,chart:<LineChartOutlined/>,check:<CheckCircleOutlined/>,package:<InboxOutlined/>,alert:<WarningOutlined/>,money:<DollarCircleOutlined/>};
@@ -62,8 +63,9 @@ export default function ClearanceCenterPage({page}:{page:NavigationPage}){
  const [tab,setTab]=useState<Tab>("analysis");
  const [analysisFilters,setAnalysisFilters]=useState<FilterState>({...blankFilters});
  const [managementFilters,setManagementFilters]=useState<FilterState>({...blankFilters});
- const filters=tab==="analysis"?analysisFilters:managementFilters;
- const setFilters=tab==="analysis"?setAnalysisFilters:setManagementFilters;
+ const [systemFilters,setSystemFilters]=useState<FilterState>({...blankFilters});
+ const filters=tab==="analysis"?analysisFilters:tab==="system"?systemFilters:managementFilters;
+ const setFilters=tab==="analysis"?setAnalysisFilters:tab==="system"?setSystemFilters:setManagementFilters;
  const [applicationsLoading,setApplicationsLoading]=useState(true);
  const [loadError,setLoadError] = useState(false);
  const [loading,setLoading] = useState(true);
@@ -174,18 +176,19 @@ export default function ClearanceCenterPage({page}:{page:NavigationPage}){
  // Ordinary Tab switching and window focus never discard an already loaded list.
  useEffect(()=>{
    if(!primaryReady&&tab==="analysis")return;
-   const timer=window.setTimeout(()=>applicationRefresh.current(tab==="management"),0);
+   const timer=window.setTimeout(()=>applicationRefresh.current(tab!=="analysis"),0);
    return ()=>window.clearTimeout(timer);
  },[primaryReady,tab]);
+ const applicationGroups=useMemo(()=>splitClearanceApplications(managementApplications),[managementApplications]);
  const realTasks=useMemo<ClearanceTask[]>(()=>managementApplications.map(app=>({
   id:app.id,
   lines:[{id:`${app.source_account_ref}::${app.store_id}::${app.item_id}`,
     qty:app.approved_qty??app.requested_qty,sold:Number(app.sold_qty)||0,removed:0,disposed:0}],
   status:app.status==="pending"?"pending":app.status==="running"?"running":
     app.status==="rejected"?"rejected":app.status==="cancelled"?"cancelled":"done",
-  reason:app.reason,methods:app.methods_json,owner:app.owner_ref??"未分配",
+  reason:systemClearanceReason(app)??app.reason,methods:app.methods_json,owner:app.owner_ref??"未分配",
   requester:app.applicant_ref,approver:"",date:app.submitted_at?.slice(0,10)??"",
-  due:app.planned_completion_date??"",submitted:app.submitted_at??"",remark:app.note,source:"manual" as const,
+  due:app.planned_completion_date??"",submitted:app.submitted_at??"",remark:app.note,source:isSystemClearance(app)?"auto" as const:"manual" as const,
   history:[],version:app.version,ruleVersion:app.rule_version,
   riskAtSubmission:app.risk_at_submission,
  })),[managementApplications]);
@@ -245,20 +248,24 @@ export default function ClearanceCenterPage({page}:{page:NavigationPage}){
  const role="刘运营";
  const [analysisSearchDraft,setAnalysisSearchDraft]=useState("");
  const [managementSearchDraft,setManagementSearchDraft]=useState("");
- const searchDraft=tab==="analysis"?analysisSearchDraft:managementSearchDraft;
- const setSearchDraft=tab==="analysis"?setAnalysisSearchDraft:setManagementSearchDraft;
+ const [systemSearchDraft,setSystemSearchDraft]=useState("");
+ const searchDraft=tab==="analysis"?analysisSearchDraft:tab==="system"?systemSearchDraft:managementSearchDraft;
+ const setSearchDraft=tab==="analysis"?setAnalysisSearchDraft:tab==="system"?setSystemSearchDraft:setManagementSearchDraft;
  const [analysisSearchType,setAnalysisSearchType]=useState("all");
  const [managementSearchType,setManagementSearchType]=useState("all");
- const searchType=tab==="analysis"?analysisSearchType:managementSearchType;
- const setSearchType=tab==="analysis"?setAnalysisSearchType:setManagementSearchType;
+ const [systemSearchType,setSystemSearchType]=useState("all");
+ const searchType=tab==="analysis"?analysisSearchType:tab==="system"?systemSearchType:managementSearchType;
+ const setSearchType=tab==="analysis"?setAnalysisSearchType:tab==="system"?setSystemSearchType:setManagementSearchType;
  const [showStats,setShowStats]=useState(true);
  const [analysisActiveStat,setAnalysisActiveStat]=useState("");
  const [managementActiveStat,setManagementActiveStat]=useState("");
- const activeStat=tab==="analysis"?analysisActiveStat:managementActiveStat;
- const setActiveStat=tab==="analysis"?setAnalysisActiveStat:setManagementActiveStat;
- const [tables,setTables]=useState<Record<"analysis"|"management",TableState>>({
+ const [systemActiveStat,setSystemActiveStat]=useState("");
+ const activeStat=tab==="analysis"?analysisActiveStat:tab==="system"?systemActiveStat:managementActiveStat;
+ const setActiveStat=tab==="analysis"?setAnalysisActiveStat:tab==="system"?setSystemActiveStat:setManagementActiveStat;
+ const [tables,setTables]=useState<Record<Tab,TableState>>({
   analysis:{page:1,pageSize:50,columns:analysisDefaults},
   management:{page:1,pageSize:50,columns:managementDefaults},
+  system:{page:1,pageSize:50,columns:managementDefaults},
  });
  const [manualOpen,setManualOpen]=useState(false);
  const [applicant,setApplicant]=useState<string|null>(null);
@@ -291,7 +298,9 @@ export default function ClearanceCenterPage({page}:{page:NavigationPage}){
  // come from /api/clearance/applications, not the current Listing preview page.
  // Its registry includes only a page of Listings and cannot resolve every
  // historic Item ID, which is why one product happened to work and another did not.
- const managementDisplayRows=useMemo(()=>managementApplications.filter(app=>{
+ const scopedApplications=tab==="system"?applicationGroups.system:applicationGroups.manual;
+ const scopedTasks=useMemo(()=>realTasks.filter(t=>t.source===(tab==="system"?"auto":"manual")),[realTasks,tab]);
+ const managementDisplayRows=useMemo(()=>scopedApplications.filter(app=>{
    if(filters.store.length && !filters.store.includes(`${app.source_account_ref}::${app.store_id}`))return false;
    if(filters.owner.length && !filters.owner.includes(app.owner_ref||"未分配"))return false;
    if(filters.status!=="all" && app.status!==filters.status)return false;
@@ -301,16 +310,16 @@ export default function ClearanceCenterPage({page}:{page:NavigationPage}){
      sku:app.local_sku||"",msku:app.msku||"",item:app.item_id,name:app.display_product_name||"",
    };
    if(searchType!=="all")return (fields[searchType]||"").toLowerCase().includes(q);
-   return [app.id,app.reason,app.note,app.applicant_ref,app.store_name,app.owner_ref,
+   return [app.id,app.reason,systemClearanceReason(app),app.note,app.applicant_ref,app.store_name,app.owner_ref,
      ...Object.values(fields)].some(value=>(value||"").toLowerCase().includes(q));
  }).sort((a,b)=>(b.submitted_at||"").localeCompare(a.submitted_at||"")),
- [managementApplications,filters,searchType]);
+ [scopedApplications,filters,searchType]);
 const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
-  const rows=tab==="management"?[
-   {key:"pending",title:"待审批申请",value:realTasks.filter(t=>t.status==="pending").length,subtitle:"审批由独立工作台处理",icon:STAT_ICONS.clock},
-   {key:"ready",title:"待执行计划",value:realTasks.filter(t=>t.status==="ready").length,subtitle:"已通过，尚未启动",icon:STAT_ICONS.file},
-   {key:"running",title:"执行中计划",value:realTasks.filter(t=>t.status==="running").length,subtitle:"按批准范围执行",icon:STAT_ICONS.chart},
-   {key:"done",title:"已完成计划",value:realTasks.filter(t=>t.status==="done").length,subtitle:"目标数量处理完成",icon:STAT_ICONS.check},
+  const rows=tab!=="analysis"?[
+   {key:"pending",title:"待审批申请",value:scopedTasks.filter(t=>t.status==="pending").length,subtitle:"审批由独立工作台处理",icon:STAT_ICONS.clock},
+   {key:"ready",title:"待执行计划",value:scopedTasks.filter(t=>t.status==="ready").length,subtitle:"已通过，尚未启动",icon:STAT_ICONS.file},
+   {key:"running",title:"执行中计划",value:scopedTasks.filter(t=>t.status==="running").length,subtitle:"按批准范围执行",icon:STAT_ICONS.chart},
+   {key:"done",title:"已完成计划",value:scopedTasks.filter(t=>t.status==="done").length,subtitle:"目标数量处理完成",icon:STAT_ICONS.check},
   ]:[
    {key:"untreated",title:"待评估 SKU",value:candidates.filter(x=>!activeTaskFor(realTasks,x.id)).length,subtitle:"风险与人工申请候选",icon:STAT_ICONS.package},
    {key:"high",title:"高风险 SKU",value:candidates.filter(x=>evaluateProduct(x,data.rules).level==="high").length,subtitle:"库存压力达到高风险条件",icon:STAT_ICONS.alert},
@@ -318,7 +327,7 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
    {key:"value",title:"风险库存成本",value:money(candidates.filter(x=>evaluateProduct(x,data.rules).level!=="low").reduce((sum,x)=>sum+x.avail*x.cost,0)),subtitle:"高中风险 WFS 可售库存成本",icon:STAT_ICONS.money},
   ];
   return rows.map(x=>({...x,tone:(x.key==="high"?"danger":x.key==="pending"?"warning":"normal") as ManagementStatCardItem["tone"]}));
- },[tab,candidates,data,realTasks]);
+ },[tab,candidates,data,realTasks,scopedTasks]);
  const changeFilter=(patch:Partial<FilterState>)=>{
   const next={...filters,...patch};
   setFilters(next);
@@ -328,7 +337,7 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
   }
  };
  const selectTab=(key:string)=>{
-  if(!["analysis","management"].includes(key))return;
+  if(!["analysis","system","management"].includes(key))return;
   if(key===tab)return;
   setTab(key as Tab);
   if(key==="analysis"&&analysisDirty.current){
@@ -338,22 +347,22 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
  };
  const onStat=(key:string)=>{
   setActiveStat(old=>old===key?"":key);
-  if(tab==="management")changeFilter({status:activeStat===key?"all":key});
+  if(tab!=="analysis")changeFilter({status:activeStat===key?"all":key});
   else changeFilter({quick:activeStat===key?"all":key==="high"?"all":key,risk:key==="high"&&activeStat!==key?["high"]:[]});
  };
  const setTableState=(patch:Partial<TableState>)=>{
-  const current=tab==="management"?"management":"analysis";
+  const current=tab;
   setTables(old=>({...old,[current]:{...old[current],...patch}}));
  };
  return <PageShell page={page}>
   <div className="clearance-center">
    <div className="clearance-heading"><div><Typography.Title level={4}>WFS 清货中心</Typography.Title><Typography.Text type="secondary">WFS 库存风险识别与主动清货申请 · 申请通过统一审批工作台审核</Typography.Text></div></div><Card size="small" className="clearance-main-card">
-    <div className="clearance-tabs"><Tabs activeKey={tab} onChange={selectTab} items={[{key:"analysis",label:"清货分析 " + (remoteTotal ?? candidates.length)},{key:"management",label:"清货管理 "+realTasks.reduce((n,t)=>n+t.lines.length,0)}]} tabBarExtraContent={<Space><ReportExportButton key={tab} report={tab==="analysis"?"clearance-analysis":"clearance-management"}
+    <div className="clearance-tabs"><Tabs activeKey={tab} onChange={selectTab} items={[{key:"analysis",label:"清货分析 " + (remoteTotal ?? candidates.length)},{key:"system",label:"系统清货 "+applicationGroups.system.length},{key:"management",label:"清货管理 "+applicationGroups.manual.length}]} tabBarExtraContent={<Space><ReportExportButton key={tab} buttonLabel={tab==="analysis"?undefined:"全部清货导出"} scopeLabel={tab==="analysis"?undefined:"全部申请来源（系统及人工）"} report={tab==="analysis"?"clearance-analysis":"clearance-management"}
         filters={{keyword:filters.query,search_type:searchType,store_refs:filters.store,owner_names:filters.owner,
           risk_levels:filters.risk,status:filters.status,quick:filters.quick,sort:filters.sort,period,high_coverage:data.rules.highCoverage}}/>
       <Button type="text" size="small" icon={showStats?<EyeInvisibleOutlined/>:<EyeOutlined/>} onClick={()=>setShowStats(x=>!x)}>{showStats?"隐藏统计":"显示统计"}</Button><Button type={rulesOpen?"primary":"text"} icon={<SettingOutlined/>} onClick={()=>{if(!rulesOpen){setRulesReady(false);setRulesOpen(true);}}}>规则配置</Button></Space>}/></div>
     <>
-     {showStats&&<ManagementStatCards ariaLabel={tab==="analysis"?"清货分析统计":"清货管理统计"} cards={metrics} activeKey={activeStat} onCardClick={onStat}/>}
+     {showStats&&<ManagementStatCards ariaLabel={tab==="analysis"?"清货分析统计":tab==="system"?"系统清货统计":"清货管理统计"} cards={metrics} activeKey={activeStat} onCardClick={onStat}/>}
      <div className="clearance-toolbar">
       <ReportFacetSelect ariaLabel="选择店铺" mode="multiple" placeholder="全部店铺" unit="家店铺" value={filters.store} onChange={v=>changeFilter({store:Array.isArray(v)?v:[]})} options={filterOptions.stores}/>
       <ReportFacetSelect ariaLabel="选择负责人" mode="multiple" placeholder="全部负责人" unit="位负责人" value={filters.owner} onChange={v=>changeFilter({owner:Array.isArray(v)?v:[]})} options={filterOptions.owners}/>
@@ -362,13 +371,13 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
       <ConnectedSearch typeAriaLabel="清货搜索范围" typeOptions={[{value:"all",label:"全部"},{value:"sku",label:"SKU"},{value:"msku",label:"MSKU"},{value:"item",label:"商品 ID"},{value:"name",label:"品名"}]} typeValue={searchType} onTypeChange={value=>{setSearchType(value);changeFilter({query:searchDraft});}} inputAriaLabel="搜索清货记录" inputPlaceholder={tab==="analysis"?"搜索 SKU / MSKU / 商品ID / 品名":"搜索清货单号 / SKU / 申请说明"} inputValue={searchDraft} onInputChange={setSearchDraft} onSearch={()=>{changeFilter({query:searchDraft});if(tab==="analysis")void loadLive(1,remoteSize,searchDraft);}}/>
        {tab==="analysis"&&<div className="clearance-period-control"><span className="clearance-period-label">数据周期：</span><Segmented aria-label="数据周期" className="clearance-period-segmented" value={period} options={PERIODS.map(n=>({label:n+"天",value:n}))} onChange={value=>setPeriod(value as PeriodDays)}/></div>}
       </div>
-      <Button type="primary" icon={<FileAddOutlined/>} onClick={()=>setManualOpen(true)}>申请 SKU</Button>
+      {tab!=="system"&&<Button type="primary" icon={<FileAddOutlined/>} onClick={()=>setManualOpen(true)}>申请 SKU</Button>}
       <Button icon={<ReloadOutlined/>} onClick={()=>{setSearchDraft("");setSearchType("all");setFilters({...blankFilters});setActiveStat("");setTableState({page:1});if(tab==="analysis")void loadLive(1,remoteSize,"",blankFilters);window.dispatchEvent(new Event("szzsbj-clearance-application-updated"));}}>刷新</Button>
      </div>
      {tab==="analysis"&&<div className="clearance-quick"><Typography.Text type="secondary">快速定位</Typography.Text>{[
       ["all","全部风险"],["untreated","待评估"],["auto","系统识别"],["manual","人工申请"],["age","库龄 ≥"+data.rules.mediumAge+"天"],["coverage","售罄 ≥"+data.rules.highCoverage+"天"],["decline","近期销量下滑"],
      ].map(([key,title])=><Button size="small" key={key} type={filters.quick===key?"primary":"default"} onClick={()=>changeFilter({quick:key})}>{title}</Button>)}</div>}
-     {tab==="analysis"?<ClearanceAnalysisTable loading={loading} rows={analysisRows} rules={data.rules} tasks={realTasks} manual={data.manual} period={period} state={{...tables.analysis,page:remotePage,pageSize:remoteSize}} total={remoteTotal ?? ((remotePage-1)*remoteSize+candidates.length+(hasMore?1:0))} onPage={(page,pageSize)=>{setTableState({page,pageSize});void loadLive(page,pageSize,filters.query);}} onInspect={setApplicant} onApply={id=>{const p=CLEARANCE_PRODUCTS.find(x=>x.id===id);if(!p){void message.error("未找到商品 ID");return;}setApply({ids:[id],source:data.manual.includes(id)?"manual":"auto"});}} onTask={setTaskId}/>:<ClearanceLiveManagementTable loading={applicationsLoading} rows={managementDisplayRows} state={tables.management} total={managementDisplayRows.length} onPage={(page,pageSize)=>setTableState({page,pageSize})} onTask={setTaskId}/>}
+     {tab==="analysis"?<ClearanceAnalysisTable loading={loading} rows={analysisRows} rules={data.rules} tasks={realTasks} manual={data.manual} period={period} state={{...tables.analysis,page:remotePage,pageSize:remoteSize}} total={remoteTotal ?? ((remotePage-1)*remoteSize+candidates.length+(hasMore?1:0))} onPage={(page,pageSize)=>{setTableState({page,pageSize});void loadLive(page,pageSize,filters.query);}} onInspect={setApplicant} onApply={id=>{const p=liveRows.find(x=>x.id===id);if(!p){void message.error("未找到商品 ID");return;}setApply({ids:[id],source:data.manual.includes(id)?"manual":"auto"});}} onTask={setTaskId}/>:<ClearanceLiveManagementTable key={tab} systemTab={tab==="system"} loading={applicationsLoading} rows={managementDisplayRows} state={tables[tab]} total={managementDisplayRows.length} onPage={(page,pageSize)=>setTableState({page,pageSize})} onTask={setTaskId}/>}
     </>
    </Card>
   </div>
@@ -392,6 +401,6 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
     />
   </Drawer>
 
-  {!loading&&!loadError&&<ClearanceDialogs data={{...data,tasks:realTasks}} onChange={update} role={role} applicant={applicant} setApplicant={setApplicant} manualOpen={manualOpen} setManualOpen={setManualOpen} taskId={taskId} setTaskId={setTaskId} apply={apply} setApply={setApply}/>}
+  {!loading&&!loadError&&<ClearanceDialogs taskApplication={managementApplications.find(row=>row.id===taskId)} products={liveRows} data={{...data,tasks:realTasks}} onChange={update} role={role} applicant={applicant} setApplicant={setApplicant} manualOpen={manualOpen} setManualOpen={setManualOpen} taskId={taskId} setTaskId={setTaskId} apply={apply} setApply={setApply}/>}
  </PageShell>;
 }

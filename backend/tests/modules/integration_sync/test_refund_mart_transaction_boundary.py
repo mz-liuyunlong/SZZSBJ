@@ -109,7 +109,14 @@ def test_refund_mart_success_writes_validated_events_after_pending() -> None:
         "SYNC_REFUND_MART_PENDING",
         "SYNC_REFUND_MART_VALIDATED",
         "SYNC_REFUND_MART_VALIDATED",
+        "LISTING_DAILY_COVERAGE_V1",
     ]
+    assert service._event.call_args_list[-1].kwargs["safe_details"] == {
+        "business_date": "2026-10-26",
+        "phase": "committed",
+        "store_ids": ["store-test"],
+        "advertiser_ids": [],
+    }
 
 
 def test_legacy_refund_retry_reuses_captured_days_not_current_window() -> None:

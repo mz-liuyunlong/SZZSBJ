@@ -19,8 +19,9 @@ export function pendingTrackingPurchase(product: Product) {
 }
 
 export function trackingPurchaseEntry(product: Product): PurchaseEntry | null {
-  if (!product.backend || product.tracking !== "打品成功") return null;
+  if (!product.backend) return null;
   if (pendingTrackingPurchase(product)) return { mode: "viewPurchase", label: "查看采购" };
+  if (product.backend.trackingArchive?.archived || product.tracking !== "打品成功") return null;
   return { mode: "purchase", label: product.backend.trackingReplenishment?.status === "rejected"
     ? "重新申请" : "申请采购" };
 }

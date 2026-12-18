@@ -1,9 +1,7 @@
-# Walmart storage fee local preview V2
+# Walmart 产品与仓储费页面
 
-Owner scope: correct the V1 launch/config coupling only. This is not production source approval.
+两页使用标准后端登录态和统一网关。沿用主项目的店铺映射、来源账户及店铺权限、审计和限流。未配置受保护共享网关的环境无法直接取数。无需 SSH、Vite 插件或本地导入。
 
-- Original startup scripts, package.json, Vite proxy, and ports unchanged. V1 Vite plugin removed.
-- `--load-preview` is an explicit one-time local acquisition of the verified monthly standardized read model. It uses the previously verified report archives and comparison evidence; no report requests, server writes, or DB calls. The resulting JSON is private (0600), outside Git, under `~/.szzsbj/walmart-storage-fee/`. It is not a new authoritative finance table.
-- The frontend uses the existing `backendRequest` client, `/api/warehouse/walmart-storage-fee/snapshot`, and the existing shared components. No runtime SSH, new environment variables, or alternate Vite middleware. DEV menu uses Vite's built-in DEV flag only.
-- Backend GET uses the existing auth guard and requires a real super-admin, local/dev APP_ENV and loopback. In production/staging the route is denied. No grants or data scopes are changed; formal independent page/role access needs the production data-source decision. No authentication bypass if the local backend lacks usable credentials.
-- All twenty official fields, source units, exact decimal strings, coverage and reconciliation preserved. No changes to finance models, WFS fees, migrations, settlement/profit, task scheduling or existing endpoints. Full production DB/API/sync, permissions and multi-store integration remain out of scope.
+产品页读取每店最新就绪 ITEM 文件，没有就绪请求时使用 items_list 严格分页。PROMO 按店铺、商品 ID 和 SKU 关联，展示报表金额及状态，不覆盖基础售价。商品详情单独点击查询，受平台频率限制。WFS 规格按店读取并追加 GTIN 校验。未连接的数据列保留空值。
+
+仓储费 API 仍要求超级管理员。读取每店最近三份已就绪 WFS_STORAGE_FEE 候选，核对完整自然月、行身份、天数与金额格式。同月仅取最新一份，不通过的记录不进入汇总。无数据或权限不足时检查页面提示和网关审计。刷新只读已有报告，不创建报告或修改财务数据。

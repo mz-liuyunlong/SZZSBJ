@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -13,8 +14,10 @@ from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 from test_order_review_export import read_xlsx
 
-from app.modules.data_pages.models import LingxingStoreDimension
+from app.modules.data_pages.models import LingxingStoreDimension, ListingManagementCurrentMart
+from app.modules.settlement_profit import tasks as tasks_module
 from app.modules.settlement_profit.models import (
+    OpsSettlementRecalcControlLog,
     SettlementCostEntry,
     SettlementMonthClose,
     SettlementOrderLine,
@@ -23,14 +26,18 @@ from app.modules.settlement_profit.models import (
     SettlementReviewAction,
     SettlementSetting,
 )
-from app.modules.settlement_profit.order_review import recalc_queue, service
+from app.modules.settlement_profit.order_review import recalc_control, recalc_queue, service
 from app.modules.settlement_profit.order_review.calc import OrderReviewCalculator
+from app.modules.settlement_profit.order_review.recalc_lock import lock_key
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchItem,
     CostEntryBatchRequest,
+    CostEntryBatchResult,
     CostEntryCreate,
     CostEntryRevoke,
     CostEntryScope,
+    LineCostResult,
+    LineCostUpdate,
     RecalcRequest,
     ReviewRequest,
 )
@@ -40,21 +47,33 @@ fake_flows = base.fake_flows
 STORE, PERIOD, MSKU, CODE = base.STORE, base.PERIOD, base.MSKU, base.CODE
 
 
-def prepare_pending(session: Session) -> SettlementOrderReview:
-    """承运商清单把 1234 列为 WFS → 行待审（wfs_carrier_shipment）。"""
-    base.seed_all(session)
-    session.add(
-        SettlementSetting(
-            setting_key="wfs_carrier_provider_ids",
-            effective_month=date(2026, 2, 1),
-            value={"provider_ids": ["1234"]},
-            updated_by="tester",
+@pytest.fixture(autouse=True)
+def queued_recalc_runs_inline(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """录成本后只入队、提交后踢任务；用例里把「踢任务」换成当场扫一遍队列（不看暂停、不比输入
+    指纹），这样录入之后的断言照旧能看到重算结果。入队本身、暂停、指纹由专门的用例和 #414 的
+    队列真库用例覆盖；专门测入队的用例自己再换掉这里。"""
+
+    def drain_now(*, reason: str = "", countdown: int | None = None) -> bool:
+        calculator = OrderReviewCalculator(session, source_account_ref="primary")
+        recalc_queue.drain(
+            session, source_account_ref="primary", recalc=calculator.recalc_period, max_items=50
         )
-    )
-    session.flush()
+        return True
+
+    monkeypatch.setattr(tasks_module, "kick_order_review_recalc", drain_now)
+
+
+def prepare_pending(session: Session) -> SettlementOrderReview:
+    """审核流程用例的起点：一行待审。成本照常（发货单来源、shipping:CODE），不触发 PR-B 的成本为 0
+    审核拦截。以前靠「Listing 没填负责人 → owner_missing 待审」造待审行；2026-12-12 起没有负责人
+    不再待审（Rocky），这里算完后直接把审核行置成待审（没有待审原因）。之后再重算这一期、又没有
+    待审原因的，会按计算结果回到自动通过——用例里录了成本的会因 manual_entry 留在待审。"""
+    base.seed_all(session)
+    session.scalars(select(ListingManagementCurrentMart)).one().owner_ref = None
     OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
     review = session.scalars(select(SettlementOrderReview)).one()
-    assert review.review_status == "pending"
+    review.review_status = "pending"
+    session.flush()
     return review
 
 
@@ -83,7 +102,7 @@ def test_periods_and_lines_listing(session: Session) -> None:
     assert total == 1
     line = rows[0]
     assert line.review_status == "pending"
-    assert line.reasons == ["wfs_carrier_shipment"]
+    assert line.reasons == []
     assert line.sales.amount == "20.0000"
     assert line.cost_total is not None and line.cost_total.amount == "6.5000"
     assert line.profit_usd is not None
@@ -216,7 +235,9 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
         request_id="r1",
         idempotency_key="idem-1",
     )
-    assert (result.affected_lines, result.recalculated_periods, result.replayed) == (1, 1, False)
+    # 录成本后不当场重算：只入队（用例里踢任务 = 当场扫队列）
+    assert (result.affected_lines, result.recalculated_periods, result.replayed) == (1, 0, False)
+    assert result.queued_periods == 1
     assert result.entry.status == "pending_first"
     replay = service.create_cost_entry(
         session,
@@ -239,7 +260,8 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
 
     session.refresh(review)
     line = base.current_lines(session)[0]
-    assert line.reasons == [] and line.cost_entry_ids == [str(result.entry.id)]
+    assert line.reasons == ["manual_entry"]
+    assert line.cost_entry_ids == [str(result.entry.id)]
     # 录入后不自动通过，进初审 / 终审（§8.4；#373 复审 P1）
     assert review.review_status == "pending"
     version_before = review.version  # 录入触发重算，内容变了版本已 +1
@@ -280,7 +302,9 @@ def test_cost_entry_confirm_then_review_flow(session: Session) -> None:
     )
     assert revoked.replayed is False
     session.refresh(review)
-    assert review.review_status == "pending"
+    # 撤销后按计算结果回去：这一行发货单来源、没有待审原因 → 自动通过（2026-12-12 起没有负责人
+    # 不再待审；以前这里靠 owner_missing 留在待审）
+    assert review.review_status == "auto"
     again = service.revoke_cost_entry(
         session,
         result.entry.id,
@@ -554,25 +578,20 @@ def test_auto_passed_row_cannot_be_reviewed(session: Session) -> None:
     assert result.items[0].error_code == service.ERR_ALREADY_PASSED
 
 
-def test_override_requires_reason_and_revoke_checks_version(session: Session) -> None:
+def test_override_without_reason_records_default_and_revoke_checks_version(
+    session: Session,
+) -> None:
+    """修正不填原因也能录（Rocky 2026-12-08），记默认原因；撤销照旧核对版本。"""
     prepare_pending(session)
-    with pytest.raises(service.OrderReviewError, match="原因"):
-        service.create_cost_entry(
-            session,
-            entry_payload(entry_kind="override"),
-            actor="u",
-            actor_role="c",
-            request_id=None,
-            idempotency_key=None,
-        )
     created = service.create_cost_entry(
         session,
-        entry_payload(entry_kind="override", reason="领星值不对", purchase_cny=Decimal("4")),
+        entry_payload(entry_kind="override", reason="  ", purchase_cny=Decimal("4")),
         actor="u",
         actor_role="c",
         request_id=None,
         idempotency_key=None,
     )
+    assert created.entry.reason == service.DEFAULT_OVERRIDE_REASON
     assert base.current_lines(session)[0].purchase_cny == Decimal("4")
     with pytest.raises(service.OrderReviewError, match="刷新"):
         service.revoke_cost_entry(
@@ -720,15 +739,23 @@ def test_last_review_note_on_rows_and_in_export(
     assert row["店铺"] == f"{STORE}（店铺维表无此店）"
     assert row["销售（USD）"] == Decimal("20.0000")
     assert row["货本合计（CNY）"] == Decimal("6.5000")
-    assert str(row["来源类型"]).startswith("发货单")
+    assert row["来源类型"] == "发货单"  # 只列类型、不带件数（Rocky 2026-12-08）
     assert row["单据号"] == CODE
-    assert "WFS 承运货件" in str(row["待审原因"])
+    # 没有负责人不再是待审原因（Rocky 2026-12-12）：单元格为空，读表时整列不出现
+    assert not row.get("待审原因")
     assert (row["审核状态"], row["最近审核"], row["审核备注"], row["备注人"]) == (
         "退回",
         "初审退回",
         "头程不对",
         "u3",
     )
+
+    # 只导页面选中的列、按页面顺序（Rocky 2026-12-08）
+    picked, _ = service.export_lines(
+        session, filters=service.LineFilters(), columns=["purchaseOrder", "msku", "sourceKind"]
+    )
+    (picked_row,) = read_xlsx(picked)
+    assert list(picked_row) == ["采购订单号", "MSKU", "来源类型"]
 
     _, none = service.export_lines(session, filters=service.LineFilters(statuses=["auto"]))
     assert none == 0
@@ -789,7 +816,8 @@ def test_batch_cost_entries_each_item_stands_alone(session: Session) -> None:
         request_id="r1",
         idempotency_key="batch-k",
     )
-    assert (result.succeeded, result.failed, result.recalculated_periods) == (1, 1, 1)
+    assert (result.succeeded, result.failed, result.recalculated_periods) == (1, 1, 0)
+    assert result.queued_periods == 1
     entry = result.items[0].entry
     assert entry is not None and entry.entry_kind == "override" and entry.reason == "导入核对"
     assert base.current_lines(session)[0].purchase_cny == Decimal("4")
@@ -1019,6 +1047,57 @@ def test_concurrent_same_scope_entry_still_rolls_back_with_409(session: Session)
     )
 
 
+def test_entries_without_reason_replay_and_batch_uses_default(session: Session) -> None:
+    """不填原因：单条同一请求编号重试认得出（比对的是补好的默认原因）；批量整批没填原因、
+    这条也没填，记默认原因（Rocky 2026-12-08）。"""
+    prepare_pending(session)
+    first = service.create_cost_entry(
+        session,
+        entry_payload(entry_kind="override", reason=None, purchase_cny=Decimal("29")),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+        idempotency_key="no-reason-k",
+    )
+    again = service.create_cost_entry(
+        session,
+        entry_payload(entry_kind="override", reason=" ", purchase_cny=Decimal("29")),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+        idempotency_key="no-reason-k",
+    )
+    assert again.replayed is True and again.entry.id == first.entry.id
+    assert first.entry.reason == service.DEFAULT_OVERRIDE_REASON
+
+    revoked = service.revoke_cost_entry(
+        session,
+        first.entry.id,
+        CostEntryRevoke(reason="重录", expected_version=1),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+    )
+    assert revoked.entry.status == "revoked"
+    item = CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, shipping_list_code=CODE),
+        purchase_cny=Decimal("4"),
+        head_cny=Decimal("3.5"),
+    )
+    result = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=[item]),
+        actor="u",
+        actor_role="c",
+        request_id=None,
+        idempotency_key="batch-no-reason",
+    )
+    assert result.succeeded == 1
+    entry = result.items[0].entry
+    assert entry is not None and entry.reason == service.DEFAULT_OVERRIDE_REASON
+
+
 def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: Session) -> None:
     """单条录成本校验不过：不回滚同一事务里之前的改动，提交后还在（#399 复审第 3 项）。"""
     review = prepare_pending(session)
@@ -1031,10 +1110,10 @@ def test_failed_single_entry_keeps_earlier_changes_in_same_transaction(session: 
         )
     )
     session.flush()
-    with pytest.raises(service.OrderReviewError, match="原因"):
+    with pytest.raises(service.OrderReviewError, match="至少录一项成本"):
         service.create_cost_entry(
             session,
-            entry_payload(entry_kind="override"),
+            entry_payload(entry_kind="override", purchase_cny=None, head_cny=None),
             actor="u",
             actor_role="c",
             request_id=None,
@@ -1183,3 +1262,574 @@ def test_purchase_order_no_is_stored_searched_sorted_and_exported(session: Sessi
     ).one()
     assert (result.lines_unchanged, result.lines_new_version) == (1, 0)
     assert line.purchase_order_no == purchase_order
+
+
+def control_logs(session: Session, *actions: str) -> list[OpsSettlementRecalcControlLog]:
+    log = OpsSettlementRecalcControlLog
+    return list(
+        session.scalars(
+            select(log).where(log.action.in_(actions)).order_by(log.occurred_at, log.request_id)
+        ).all()
+    )
+
+
+def test_manual_recalc_skips_periods_while_auto_recalc_holds_the_lock(session: Session) -> None:
+    """重算修复 §6-3：页面手动重算和自动重算抢同一把锁；自动重算正拿着锁时这一期记
+    skipped_busy、不算；放锁后照常算。每次手动重算记一笔操作日志（审核 P3-2）。"""
+    base.seed_all(session)
+    with session.get_bind().engine.connect() as holder:
+        holder.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_key()})
+        try:
+            busy = service.recalc(
+                session, RecalcRequest(store_ids=[STORE]), actor="u9", request_id="r1"
+            )
+        finally:
+            holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key()})
+    assert [item.status for item in busy.items] == ["skipped_busy"]
+    assert base.current_lines(session) == []
+    done = service.recalc(session, RecalcRequest(store_ids=[STORE]), actor="u9", request_id="r2")
+    assert [item.status for item in done.items] == ["calculated"]
+    logs = control_logs(session, "manual_recalc")
+    assert [(log.actor_id, log.request_id, log.details) for log in logs] == [
+        ("u9", "r1", {"periods_total": 1, "skipped_busy": 1}),
+        ("u9", "r2", {"periods_total": 1, "calculated": 1}),
+    ]
+
+
+def test_cost_entry_only_queues_its_periods_and_never_recalcs_inline(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """生产 2026-12-09：录成本后当场重算跨 5 期，超过网关 60 秒（实际已录上，页面报失败）。
+    改为只把受影响的期写进重算队列（马上可领），和录入一起提交，再踢任务；不当场重算。
+    暂停期间返回 queued_until_resume，页面提示「自动重算恢复后再算」。"""
+    prepare_pending(session)
+    kicks: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        tasks_module, "kick_order_review_recalc", lambda **kw: kicks.append(kw) or True
+    )
+
+    def no_inline(*args: object, **kwargs: object) -> None:
+        raise AssertionError("cost entry must not recalc inline")
+
+    monkeypatch.setattr(OrderReviewCalculator, "recalc_period", no_inline)
+    result = service.create_cost_entry(
+        session,
+        entry_payload(),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r1",
+        idempotency_key="idem-queued",
+    )
+    assert (result.recalculated_periods, result.queued_periods) == (0, 1)
+    # 迁移 0115 种子是暂停，排队的期要等恢复才算
+    assert result.queued_until_resume is tasks_module.recalc_paused(session) is True
+    queue = SettlementRecalcQueue
+    row = session.scalars(
+        select(queue).where(queue.store_id == STORE, queue.period_key == PERIOD)
+    ).one()
+    assert (row.status, row.reason) == ("queued", "cost_entry")
+    assert row.not_before is not None and row.not_before <= datetime.now(UTC)
+    assert session.get(SettlementCostEntry, result.entry.id) is not None
+    assert kicks == [{"reason": "cost_entry"}]
+
+
+def test_lines_waiting_for_a_queued_recalc_are_marked_pending(session: Session) -> None:
+    """#415 审核 P2-2：这一期在队列里排着或正在算、且排队晚于这行的计算时间 → recalc_pending；
+    算完（done）就不再标。页面据此标「重算中」，批量审核确认框提示。"""
+    prepare_pending(session)
+
+    def pending() -> list[bool]:
+        items, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+        return [item.recalc_pending for item in items]
+
+    assert pending() == [False]
+    recalc_queue.enqueue(
+        session, source_account_ref="primary", pairs=[(STORE, PERIOD)], reason="t", due_now=True
+    )
+    session.flush()
+    assert pending() == [True]
+    queue = SettlementRecalcQueue
+    row = session.scalars(select(queue).where(queue.period_key == PERIOD)).one()
+    row.status = "done"
+    session.flush()
+    assert pending() == [False]
+
+
+def test_cost_entry_also_queues_later_periods_whose_refunds_reverse_the_line(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """录成本后按订单号跨期求期，后面期的退款行那一期也入队。退款行 2026-12-12 起不冲回成本
+    （按 0），入队只是多算一期、结果不变；跨期求期的规则不动，保持和同步路径同一个函数。"""
+    prepare_pending(session)
+    later = base.seed_refund_period(session)
+    OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, later)
+    monkeypatch.setattr(tasks_module, "kick_order_review_recalc", lambda **kw: True)
+    result = service.create_cost_entry(
+        session,
+        entry_payload(),
+        actor="u-cost",
+        actor_role="cost",
+        request_id="r1",
+        idempotency_key="idem-refund",
+    )
+    queue = SettlementRecalcQueue
+    queued = set(
+        session.execute(
+            select(queue.store_id, queue.period_key).where(queue.status == "queued")
+        ).all()
+    )
+    assert queued == {(STORE, PERIOD), (STORE, later)} and result.queued_periods == 2
+
+
+def test_pause_and_resume_are_stored_logged_and_resume_kicks(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重算修复 P0-08：迁移种子是暂停；恢复 / 暂停存库，每个新请求记一笔（状态没变记 changed
+    = false）；状态从暂停变成恢复才踢一次扫描任务；任务看到的暂停状态和这里一致。"""
+    kicks: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        tasks_module, "kick_order_review_recalc", lambda **kw: kicks.append(kw) or True
+    )
+    assert recalc_control.control_status(session).paused is True
+    resumed, _ = recalc_control.set_paused(
+        session,
+        action="resume",
+        actor="u1",
+        reason="遗留期已核",
+        request_id="q1",
+        idempotency_key="k1",
+    )
+    again, _ = recalc_control.set_paused(
+        session, action="resume", actor="u1", reason=None, request_id="q2", idempotency_key="k2"
+    )
+    assert (resumed.paused, again.paused) == (False, False)
+    assert tasks_module.recalc_paused(session) is False
+    paused, replayed = recalc_control.set_paused(
+        session, action="pause", actor="u2", reason="排查", request_id="q3", idempotency_key="k3"
+    )
+    assert (paused.paused, paused.paused_by, paused.reason, replayed) == (True, "u2", "排查", False)
+    assert tasks_module.recalc_paused(session) is True
+    logs = control_logs(session, "pause", "resume")
+    assert [(log.action, log.actor_id, log.idempotency_key, log.details) for log in logs] == [
+        ("resume", "u1", "k1", {"changed": True}),
+        ("resume", "u1", "k2", {"changed": False}),
+        ("pause", "u2", "k3", {"changed": True}),
+    ]
+    assert kicks == [{"reason": "resume"}]
+
+
+def test_late_retry_of_an_old_resume_does_not_reopen_a_new_pause(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """评审 P1-3：恢复（k1）处理过后又被暂停（k2）；k1 迟到的重试只回放当前状态（仍暂停），
+    不改状态、不记新记录、不踢任务。同一个编号换了动作 / 原因 → 冲突。"""
+    kicks: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        tasks_module, "kick_order_review_recalc", lambda **kw: kicks.append(kw) or True
+    )
+    recalc_control.set_paused(
+        session, action="resume", actor="u1", reason=None, request_id="q1", idempotency_key="k1"
+    )
+    recalc_control.set_paused(
+        session, action="pause", actor="u2", reason="排查", request_id="q2", idempotency_key="k2"
+    )
+    late, replayed = recalc_control.set_paused(
+        session, action="resume", actor="u1", reason=None, request_id="q3", idempotency_key="k1"
+    )
+    assert (late.paused, replayed) == (True, True)
+    assert tasks_module.recalc_paused(session) is True
+    assert [log.idempotency_key for log in control_logs(session, "pause", "resume")] == [
+        "k1",
+        "k2",
+    ]
+    assert kicks == [{"reason": "resume"}]
+    with pytest.raises(recalc_control.RecalcControlConflict):
+        recalc_control.set_paused(
+            session, action="pause", actor="u1", reason=None, request_id="q4", idempotency_key="k1"
+        )
+    with pytest.raises(recalc_control.RecalcControlConflict):
+        recalc_control.set_paused(
+            session,
+            action="pause",
+            actor="u2",
+            reason="别的",
+            request_id="q5",
+            idempotency_key="k2",
+        )
+    assert tasks_module.recalc_paused(session) is True
+
+
+# --------------------------------------------------------------------------- PR-B 成本格直接录入
+
+
+def set_cost(
+    session: Session,
+    field: str,
+    value: str,
+    key: str,
+    expected: object = None,
+) -> LineCostResult:
+    line = base.current_lines(session)[0]
+    return service.set_line_cost(
+        session,
+        line.line_key,
+        LineCostUpdate(field=field, value=Decimal(value), expected_entry_id=expected),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key=key,
+    )
+
+
+def test_cell_cost_writes_order_entry_and_falls_back_for_other_fields(session: Session) -> None:
+    """PR-B §3-1：只录采购价 → 订单范围录入只有这一项，头程回落到来源；格子旁「录」标记带改前值。"""
+    prepare_pending(session)
+    result = set_cost(session, "purchase", "4.7", "cell-1")
+    assert (result.entry.purchase_cny, result.entry.head_cny) == ("4.7000", None)
+    assert result.entry.before == {
+        "purchase_cny": "3.0000",
+        "head_cny": "3.5000",
+        "last_leg_cny": None,
+    }
+    assert (result.review_status, result.queued_periods, result.replayed) == ("pending", 1, False)
+    entry = session.get(SettlementCostEntry, result.entry.id)
+    assert entry is not None
+    assert (entry.scope_ref, entry.platform_order_no) == (f"order:{base.ORDER}", base.ORDER)
+    # 用例里踢任务 = 当场重算：订单录入套上，头程仍是来源值
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
+    assert line.reasons == ["manual_entry"]
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].cost_entry is not None and rows[0].cost_entry.id == result.entry.id
+    assert rows[0].pending_entry is False
+    assert rows[0].purchase is not None and rows[0].purchase.amount == "4.7000"
+
+
+def test_cell_cost_edit_again_replaces_and_guards_concurrent_and_replay(session: Session) -> None:
+    """改了又改：旧录入撤销（被新录入替换），新录入沿用旧的另一项；expected_entry_id 对不上 409；
+    同一请求编号同内容回放、不同内容 409。"""
+    prepare_pending(session)
+    first = set_cost(session, "purchase", "4.7", "cell-1")
+    second = set_cost(session, "head", "3.6", "cell-2", expected=first.entry.id)
+    assert (second.entry.purchase_cny, second.entry.head_cny) == ("4.7000", "3.6000")
+    old = session.get(SettlementCostEntry, first.entry.id)
+    new = session.get(SettlementCostEntry, second.entry.id)
+    assert old is not None and new is not None
+    assert (old.status, old.revoke_reason) == ("revoked", service.REPLACED_REASON)
+    assert new.replaces_entry_id == first.entry.id
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.6"))
+
+    with pytest.raises(service.OrderReviewError) as stale:
+        set_cost(session, "purchase", "5", "cell-3", expected=first.entry.id)
+    assert (stale.value.status_code, stale.value.code) == (409, service.ERR_STALE_ENTRY)
+
+    replay = set_cost(session, "head", "3.6", "cell-2", expected=first.entry.id)
+    assert replay.replayed is True and replay.entry.id == second.entry.id
+    with pytest.raises(service.OrderReviewError) as reused:
+        set_cost(session, "head", "3.7", "cell-2", expected=first.entry.id)
+    assert reused.value.code == service.ERR_IDEMPOTENCY_REUSED
+
+
+def test_cell_cost_locked_after_review_until_reverted(session: Session) -> None:
+    """初审 / 终审通过的行先退回再改（REVIEWED_LOCKED）；撤销初审后能改。尾程只自发货行。"""
+    review = prepare_pending(session)
+
+    def act(decision: str, key: str) -> None:
+        result = service.review_lines(
+            session,
+            ReviewRequest(review_ids=[review.id], stage="first", decision=decision),
+            actor="u1",
+            actor_role="r1",
+            request_id=None,
+            idempotency_key=key,
+        )
+        assert result.succeeded == 1, result.items[0].message
+
+    act("pass", "r-1")
+    with pytest.raises(service.OrderReviewError) as locked:
+        set_cost(session, "purchase", "4.7", "cell-1")
+    assert (locked.value.status_code, locked.value.code) == (409, service.ERR_REVIEWED_LOCKED)
+    act("revert", "r-2")
+    assert set_cost(session, "purchase", "4.7", "cell-1").review_status == "pending"
+    with pytest.raises(service.OrderReviewError) as last_leg:
+        set_cost(session, "last_leg", "1", "cell-2")
+    assert last_leg.value.status_code == 422
+    # 审核AI P3-1：退款行不能在成本格里录（订单录入套不到退款行上）
+    session.execute(
+        text("UPDATE fact_settlement_order_lines SET line_kind = 'refund' WHERE is_current")
+    )
+    session.expire_all()
+    with pytest.raises(service.OrderReviewError) as refund:
+        set_cost(session, "purchase", "5", "cell-3")
+    assert (refund.value.status_code, refund.value.code) == (422, service.ERR_VALIDATION)
+
+
+def test_review_blocked_while_cost_is_zero(session: Session) -> None:
+    """PR-B §2：头程为 0（cost_zero）不能通过，409 COST_ZERO；成本格补上、重算后能过。"""
+    base.seed_all(session)
+    base.FLOWS[base.ORDER] = [replace(base.flow(), logistics_total=Decimal("0"))]
+    OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
+    review = session.scalars(select(SettlementOrderReview)).one()
+    request = ReviewRequest(review_ids=[review.id], stage="first", decision="pass")
+    blocked = service.review_lines(
+        session, request, actor="u1", actor_role="r1", request_id=None, idempotency_key="z-1"
+    )
+    assert blocked.items[0].error_code == service.ERR_COST_ZERO
+    set_cost(session, "head", "3.5", "cell-1")
+    assert base.current_lines(session)[0].reasons == ["manual_entry"]
+    passed = service.review_lines(
+        session, request, actor="u1", actor_role="r1", request_id=None, idempotency_key="z-2"
+    )
+    assert passed.succeeded == 1
+
+
+def test_review_blocked_until_entry_is_recalculated(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-B §2：录过成本、还没按它重算的行 409 RECALC_PENDING；格子先显示录入的值，货本合计不变。
+    用例在一个事务里，数据库时钟都一样，这里把录入时间往后挪 1 秒模拟「录入晚于计算」。"""
+    review = prepare_pending(session)
+    monkeypatch.setattr(tasks_module, "kick_order_review_recalc", lambda **_kw: True)
+    result = set_cost(session, "purchase", "4.7", "cell-1")
+    session.execute(
+        text(
+            "UPDATE manual_settlement_cost_entries "
+            "SET created_at = created_at + interval '1 second' WHERE id = :id"
+        ),
+        {"id": result.entry.id},
+    )
+    session.expire_all()
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].pending_entry is True
+    assert rows[0].purchase is not None and rows[0].purchase.amount == "4.7000"
+    assert rows[0].cost_total is not None and rows[0].cost_total.amount == "6.5000"
+    blocked = service.review_lines(
+        session,
+        ReviewRequest(review_ids=[review.id], stage="first", decision="pass"),
+        actor="u1",
+        actor_role="r1",
+        request_id=None,
+        idempotency_key="p-1",
+    )
+    assert blocked.items[0].error_code == service.ERR_RECALC_PENDING
+
+    # 审核AI P1-1：按这条录入重算过（审核行 calculated_at 晚于录入），哪怕订单行内容没变、
+    # 没出新版本（created_at 不动），也放开
+    session.execute(
+        text(
+            "UPDATE mart_settlement_order_review SET calculated_at = "
+            "(SELECT created_at FROM manual_settlement_cost_entries WHERE id = :id)"
+            " + interval '1 second' WHERE id = :review"
+        ),
+        {"id": result.entry.id, "review": review.id},
+    )
+    session.expire_all()
+    rows, _ = service.list_lines(session, filters=service.LineFilters(), page=1, page_size=10)
+    assert rows[0].pending_entry is False
+    passed = service.review_lines(
+        session,
+        ReviewRequest(review_ids=[review.id], stage="first", decision="pass"),
+        actor="u1",
+        actor_role="r1",
+        request_id=None,
+        idempotency_key="p-2",
+    )
+    assert passed.succeeded == 1, passed.items[0].message
+
+
+# ----------------------------------------------------------------------- PR-B 批量 / 导入按订单录
+
+PURCHASE_ORDER = "129000000000000001"
+
+
+def prepare_with_purchase_order(session: Session) -> SettlementOrderReview:
+    """同 prepare_pending，但账单带采购订单号（导入可以只填采购订单号）。"""
+    base.seed_period(session)
+    base.seed_bill(session, base.SALE, purchase_order=PURCHASE_ORDER)
+    base.seed_shipment(session)
+    base.seed_listing(session, owner=None)
+    base.seed_fx(session)
+    base.seed_settings(session)
+    base.FLOWS[base.ORDER] = [base.flow()]
+    session.flush()
+    OrderReviewCalculator(session, source_account_ref=base.ACCOUNT).recalc_period(STORE, PERIOD)
+    return session.scalars(select(SettlementOrderReview)).one()
+
+
+def order_item(number: str, **costs: str) -> CostEntryBatchItem:
+    return CostEntryBatchItem(
+        store_id=STORE,
+        scope=CostEntryScope(msku=MSKU, platform_order_no=number),
+        **{f"{name}_cny": Decimal(value) for name, value in costs.items()},
+    )
+
+
+def batch(
+    session: Session, items: list[CostEntryBatchItem], key: str, *, dry_run: bool = False
+) -> CostEntryBatchResult:
+    return service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(items=items, reason="导入", dry_run=dry_run),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key=key,
+    )
+
+
+def test_import_by_purchase_order_writes_one_order_entry_per_row(session: Session) -> None:
+    """PR-B §3-2：导入只填采购订单号 → 换成客户订单号，按订单录；同一批同一单同一 MSKU 第二条报
+    已存在；同一批次编号原样重发回放。"""
+    prepare_with_purchase_order(session)
+    preview = batch(session, [order_item(PURCHASE_ORDER, purchase="4.7")], "pv-1", dry_run=True)
+    assert (preview.succeeded, preview.items[0].affected_lines) == (1, 1)
+    assert preview.items[0].scope_ref == f"order:{base.ORDER}"
+    items = [order_item(PURCHASE_ORDER, purchase="4.7"), order_item(base.ORDER, head="3.6")]
+    result = batch(session, items, "imp-1")
+    assert [i.ok for i in result.items] == [True, False]
+    assert result.items[1].error_code == service.ERR_ENTRY_EXISTS
+    entry = session.get(SettlementCostEntry, result.items[0].entry.id)
+    assert entry is not None
+    assert (entry.scope_ref, entry.prefilled["submitted_order_no"]) == (
+        f"order:{base.ORDER}",
+        PURCHASE_ORDER,
+    )
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.5"))
+    assert line.reasons == ["manual_entry"]
+    again = batch(session, items, "imp-1")
+    assert again.items[0].replayed is True
+
+
+def test_import_again_replaces_order_entry_keeping_other_fields(session: Session) -> None:
+    """已有订单录入再导入：旧录入撤销（被新录入替换），新录入沿用旧的采购价、用这次的头程。"""
+    prepare_with_purchase_order(session)
+    first = batch(session, [order_item(base.ORDER, purchase="4.7")], "imp-1")
+    second = batch(session, [order_item(base.ORDER, head="3.6")], "imp-2")
+    assert second.succeeded == 1
+    old = session.get(SettlementCostEntry, first.items[0].entry.id)
+    new = session.get(SettlementCostEntry, second.items[0].entry.id)
+    assert old is not None and new is not None
+    assert (old.status, old.revoke_reason) == ("revoked", service.REPLACED_REASON)
+    assert (new.purchase_cny, new.head_cny, new.replaces_entry_id) == (
+        Decimal("4.7"),
+        Decimal("3.6"),
+        old.id,
+    )
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny) == (Decimal("4.7"), Decimal("3.6"))
+
+
+def test_import_on_reviewed_order_fails_and_revoke_finds_order_lines(session: Session) -> None:
+    """这一单有初审通过的行 → 这一条 REVIEWED_LOCKED，其他条不受影响；撤销订单录入能找到这一单的行
+    （段的范围是发货单，按订单号找）。"""
+    review = prepare_with_purchase_order(session)
+    recorded = batch(session, [order_item(base.ORDER, purchase="4.7")], "imp-1")
+    entry_id = recorded.items[0].entry.id
+    passed = service.review_lines(
+        session,
+        ReviewRequest(review_ids=[review.id], stage="first", decision="pass"),
+        actor="u1",
+        actor_role="r1",
+        request_id=None,
+        idempotency_key="r-1",
+    )
+    assert passed.succeeded == 1, passed.items[0].message
+    locked = batch(session, [order_item(base.ORDER, head="3.6")], "imp-2")
+    assert locked.items[0].error_code == service.ERR_REVIEWED_LOCKED
+    entry = session.get(SettlementCostEntry, entry_id)
+    assert entry is not None
+    revoked = service.revoke_cost_entry(
+        session,
+        entry_id,
+        CostEntryRevoke(reason="录错", expected_version=entry.version),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key="rv-1",
+    )
+    assert (revoked.affected_lines, revoked.queued_periods) == (1, 1)
+    assert base.current_lines(session)[0].purchase_cny == Decimal("3")
+
+
+def test_export_has_cost_entry_actor_and_time(session: Session) -> None:
+    """PR-B §10-4：导出「成本录入人」「成本录入时间（北京）」，取当前生效的订单录入。"""
+    prepare_pending(session)
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (before,) = read_xlsx(content)
+    assert "成本录入人" not in before  # 没录过：空格子不写
+    set_cost(session, "purchase", "4.7", "cell-1")
+    content, _ = service.export_lines(session, filters=service.LineFilters())
+    (row,) = read_xlsx(content)
+    assert row["成本录入人"] == "u-cost"
+    assert row["成本录入时间（北京）"]
+
+
+def test_cell_cost_guard_covers_refund_lines_in_other_periods(session: Session) -> None:
+    """Rocky 2026-12-11：成本格和批量同一套保护——这一单任一行（含后一期的退款行）已审核要先退回，
+    任一行所在月已结账要先解锁。2026-12-12 起退款行不冲回成本，保护范围照旧按整单，不放宽。"""
+    prepare_pending(session)
+    later = base.seed_refund_period(session)
+    calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)
+    calculator.recalc_period(STORE, later)
+    refund_review = session.scalars(
+        select(SettlementOrderReview).where(SettlementOrderReview.period_key == later)
+    ).one()
+    refund_review.review_status = "final_passed"
+    session.flush()
+    with pytest.raises(service.OrderReviewError) as locked:
+        set_cost(session, "purchase", "4.7", "cell-1")
+    assert (locked.value.status_code, locked.value.code) == (409, service.ERR_REVIEWED_LOCKED)
+    batched = service.create_cost_entries(
+        session,
+        CostEntryBatchRequest(
+            items=[
+                CostEntryBatchItem(
+                    store_id=STORE,
+                    scope=CostEntryScope(msku=MSKU, platform_order_no=base.ORDER),
+                    purchase_cny=Decimal("4.7"),
+                )
+            ],
+            reason="导入",
+        ),
+        actor="u-cost",
+        actor_role="cost",
+        request_id=None,
+        idempotency_key="imp-locked",
+    )
+    assert batched.items[0].error_code == service.ERR_REVIEWED_LOCKED
+
+    refund_review.review_status = "pending"
+    refund_line = next(line for line in base.current_lines(session) if line.period_key == later)
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE,
+            bill_month=refund_line.bill_month,
+            seq=1,
+            action="close",
+            actor_id="tester",
+            actor_role="finance",
+        )
+    )
+    session.flush()
+    with pytest.raises(service.OrderReviewError) as closed:
+        set_cost(session, "purchase", "4.7", "cell-2")
+    assert (closed.value.status_code, closed.value.code) == (409, service.ERR_MONTH_CLOSED)
+
+
+def test_cost_history_lists_every_change_newest_first(session: Session) -> None:
+    """Rocky 2026-12-11：页面要看完整修改历史，不只最后一次——改了两次，两条都在，旧的标被替换。"""
+    prepare_pending(session)
+    first = set_cost(session, "purchase", "4.7", "cell-1")
+    second = set_cost(session, "head", "3.6", "cell-2", expected=first.entry.id)
+    # 同一事务里三连改：三条录入时间相同，按替换链深度排（审核AI P3-1）
+    third = set_cost(session, "purchase", "4.8", "cell-3", expected=second.entry.id)
+    line = base.current_lines(session)[0]
+    history = service.line_cost_history(session, line.line_key).items
+    assert [h.id for h in history][1:] == [second.entry.id, first.entry.id]
+    assert history[0].id == third.entry.id
+    history = history[1:]
+    assert (history[0].field, history[0].replaces_entry_id) == ("head", first.entry.id)
+    assert (history[1].status, history[1].revoke_reason) == ("revoked", service.REPLACED_REASON)
+    assert history[1].before["purchase_cny"] == "3.0000"

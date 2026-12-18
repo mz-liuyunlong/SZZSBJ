@@ -1,3 +1,5 @@
+> #403 更新：下文保留为历史设计记录。当前商品和仓储费页面采用 `build_production_gateway` 及受保护共享策略，不再使用本地文件、SSH、子服务器或自定义 Vite 插件。当前运行说明见 `frontend/dev/walmart-storage-fee-preview.md`。旧设计中的部署和迁移步骤不适用于本次变更。
+
 # Walmart US 数据支撑平台 V1 — PRP
 
 - 状态：`approved_for_implementation`（按负责人当前对话批准范围；不等于生产授权）

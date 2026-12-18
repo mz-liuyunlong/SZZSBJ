@@ -6,6 +6,9 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| finance-journal-read-access-20261217 | 修复已授权账号读取日记账时返回 403 | Backend Engineer | approved | Codex worktree `9885` | `codex/fix-cashflow-journal-access` | `f04cf538` | 既有日记账与审批单 PRP；本轮负责人批准日记账全量只读 | 日记账读取路由、权限回归测试、API 文档、模块与接口登记 | TBD | TBD | 修改前流水回归用例复现 403；修改后权限测试 83 项通过；Ruff 检查与格式通过；Windows 使用仅供导入的 `fcntl` 占位 | 本地任务分支，待审查 | 前端操作按钮调整、写操作授权、账户管理、同步管理、数据源与迁移 | 提交草稿 PR 后审核 | 复用「资金流水」页面权限；可回退本次后端变更，无需数据库回滚 |
+| walmart-v3-shared-policy-20261215 | Walmart V3 公共执行层解耦（架构锁定整改） | Backend Engineer | in_review | GitHub isolated branch; no local checkout | `feat/walmart-v3-shared-policy-20261215` | `76c685bb`（整改基线） | `PRPs/walmart-v3-shared-policy-20261215.md` | 唯一主服→SCF→既有VPC→NAT→EIP→Walmart；保留公共授权/幂等/超时/恢复，撤销新增子服执行体系 | #453 | TBD | 298 行已登记；37 个主项目 GET；items/count 与 taxonomy 共用 200/min 配额组；最终 HEAD `8283664` 的 CI 正在运行，格式门禁修复已提交 | Draft, not deployed | 整项 PR 独立安全终审、逐店真实云验收；其余旧业务契约的参数/配额/权限核验与迁移另行处理 | 完成最终 HEAD CI 与独立终审，再单独验收逐店迁移门槛 | 2026-12-15 负责人九条锁定要求，禁止未经批准扩范围/改网络 |
+| walmart-authorized-execution-gateway-20261208 | Walmart 公共 API 基础设施与凭证隔离 | Backend Engineer | in_review | GitHub isolated branch; no local checkout | `feat/walmart-authorized-execution-gateway-20261208` | `a6cc75f4` | `PRPs/walmart-authorized-execution-gateway.md` | Shared authorized gateway, SCF security, common transport, packaging, onboarding docs and compatibility tests | #404 | TBD | Full preflight NOT RUN; CI required | Draft, not deployed | All specific business migrations (WFS/PMC/Listing/SEM etc.), business activation, production changes, old route retirement | Complete shared infrastructure, compatibility and owner acceptance materials | Owner deploys/tests server/cloud and merges; AI owns shared code and delivery; business owners independently integrate |
 | integration-sync-lifecycle-20261207 | Sync task lifecycle and independent scheduler | Backend Engineer | approved_for_implementation | GitHub isolated branch; no local checkout | `fix/sync-task-lifecycle-20261207` | `02c15e4d` | Owner-approved lifecycle defect repair and release requirements in `docs/operations/sync-control-worker-rollout.md` | Integration sync governance, existing task-center polling, control queue, isolated tests and release SOP | `#400` | TBD | Latest-head CI and dedicated PostgreSQL acceptance required; no local preflight | Draft; not merged or deployed | Production service changes, production status repair, provider calls, new data tables or migration | Review, CI, then approved release with mandatory control worker health gate | Owner confirmed independent scheduler must be enabled on first formal deployment |
 | system-config-woocommerce-local-20261128 | Add multi-store WooCommerce credentials under System Config Integrations | Full-stack local acceptance | approved | `local DEV worktree` | `main` | `30cd6c9a14b779fb4587b0f5d00178b83a60b8af` | `PRPs/system-config-woocommerce-integration.md` | Database 0101, encrypted store config API, explicit super-admin read-only connection test, System Config page and registries | TBD | TBD | NOT RUN by patch generator; owner must run local migration and targeted tests | local DEV overlay; not merged | Product publish/update/delete, media, inventory, orders, refunds, real provider traffic by AI, production migration/deploy, Git publishing | Local DEV acceptance, then split database/backend/frontend PRs | Owner explicitly requested local code for acceptance on 2026-11-28; manual probe available in every environment; no automated calls |
 | walmart-scf-generic-20261125 | Walmart SCF V3.1 generic internal transport | Backend Engineer | approved_for_implementation | GitHub isolated branch; no local checkout available | `feat/walmart-scf-generic-20261125` | `0d438c10` | `PRPs/walmart-scf-generic-v31.md` | Internal v4 protocol, client, SCF runtime/transport, bundle, offline tests and docs; legacy compatible | TBD | TBD | GitHub CI required; local preflight not run | remote branch; not merged/deployed | Production config/SSM/CAM/DB, real provider calls, public proxy, existing business authorization changes | Independent review, CI, separate production authorization | Owner approved single branch and implementation on 2026-11-25 |
@@ -91,19 +94,14 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | 内容 | 状态 | 分支 | PR | Merge / 说明 | Explicitly not implemented |
 |---|---|---|---|---|---|---|
-| pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0113） | in_review | `pmc/wfs-c1-store-settings` | #402 | 基于 main f4a57937 | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
-| pmc-wfs-c2-20261208 | 待创建货件（确认创建直接发 Walmart、回查、箱唛、满 3 天标红） | planned | TBD | TBD | 接 C1 | 「已发货」状态、本机模拟器、换店铺 / 换商品、探测 |
+| pmc-wfs-c1-20261208 | PMC 设置 › WFS 店铺设置（建货件默认值，迁移 0113） | merged | `pmc/wfs-c1-store-settings` | #402 | main 2d86734c（2026-12-08 02:37）；生产待下一次发版 | 不调领星 / Walmart；迁移不写数据；不授权任何角色；不做其余 PMC 设置 |
+| pmc-wfs-c2a-20261208 | 待创建货件 · 只读列表（四张创建表、两个权限、满 3 天标红、跳 WFS 店铺设置、国内仓占箱保护，迁移 0114） | merged | `pmc/wfs-c2a-pending-list` | #407 | main 2df168fd（2026-12-09）；生产已发（2026-12-11 预检：迁移 0115、列表接口在） | 不调领星 / Walmart；不写数据；「创建 WFS 货件」置灰；不授权任何角色 |
+| pmc-wfs-c2b-20261208 | 待创建货件 · 确认创建直接发 Walmart、回查（任务中心）、箱唛、重试 | merged | `pmc/wfs-c2b-create` | #413 | main f4f005ff（2026-12-11）；生产待下一次发版；上线开关 `WFS_CREATION_MODE` 默认关 | 「已发货」状态、本机模拟器、换店铺 / 换商品、探测 |
+| pmc-task-center-labels-20261210 | 任务中心：国内仓 5 个同步和「WFS 创建结果拉取」归「仓库」，名字统一「国内仓－…」（只改前端显示） | merged | `pmc/task-center-labels` | #418 | main 797f6129（2026-12-10）；旧运行记录里的原因文案仍是「批次看板－…」 | 不改数据库任务名、同步逻辑、定时、开关 |
+| pmc-wfs-channel-guard-20261211 | 建货件开关打开但 Walmart 通道仍是旧版只读协议时置灰写原因，确认创建 503 `WFS_CHANNEL_READ_ONLY`、不占箱子 | merged | `pmc/wfs-channel-guard` | #420 | 起因：2026-12-11 生产预检，服务器未设 Walmart 通道协议变量（`*_WALMART_SCF_PROTOCOL`，= 1，只许 GET） | 不改云函数、不改通道协议、不调 Walmart |
+| pmc-wfs-c2c-20261211 | 建货件走店铺子服务器：主服务器取短期 Token → SSH → 子服务器请求 Walmart（HK2612 先行） | merged | `pmc/wfs-c2c-store-server` | #424 | 起因：2026-12-11 只读核查（root 已有 `wmt-hk2612` SSH、Token 云函数未部署）；终审：只走子服务器线路、线路没准备好不占箱子 | 不部署云函数、不改服务器变量、不调 Walmart |
+| pmc-packing-no-passcode-20261212 | 打包单审批 / 驳回取消国内仓口令：有动作权限和数据范围就能操作 | in_review | `pmc/packing-no-passcode` | TBD | 起因：2026-12-12 中台批量审批报「服务器尚未设置国内仓口令」，Rocky 决定不要口令 | 权限校验、数据范围、审计主体不变；不改其他模块 |
 
-## Walmart US 数据支撑平台 V1（2026-12-08，approved_for_implementation）
+## #403 Walmart 商品和仓储费接入统一网关
 
-- Task ID：`walmart-data-platform-foundation-20261208`
-- Main role：Backend Engineer + Frontend Engineer（仅正式页面接入）
-- DEV branch：`feat/walmart-data-foundation-20261208`
-- Base：`f522075ec6f74fed8e4dbe438391089d981c01d8`（#400 合并后 main）
-- PRP：`PRPs/walmart-data-platform-foundation-v1.md`
-- Data Source Decision：`docs/data-sources/decisions/walmart-data-platform-foundation-decision.md`
-- Allowed scope：复用现有 DIM/FACT/RAW/lineage/WFS fees/Integration Sync/#400 SCF gateway；增量官方数据模型；历史数据导入工具；产品/仓储费正式 API；移除 Vite SSH/local Snapshot；任务中心仅增加平台 Tab/业务分组，保留原有详情/配置/弹框交互；不采集广告。
-- Migration：候选 `20261208_0112_walmart_data_foundation`，接 `20261207_0111_review_action_comment_only_for_reject`；创建前重新核对远程 main、迁移编号占用和单 Head。
-- Validation：待本地 preflight、隔离 PostgreSQL、SCF MockTransport、完整 CI 和 PR 审查。
-- Explicitly not implemented：生产数据库/API调用、生产历史数据写入、凭证/SCF修改、启用生产任务、服务/Beat/Worker变更、部署、广告、完整评论/全图/申报包装/全部跟卖卖家能力。
-- Evidence：3,713 店铺 Listing 行 / 3,199 Item ID / 514 跨店重复行；127份官方 CSV/ZIP；40次探测含29次有效数据、3次空/消息型200、8次失败；来源行数不得当作独立商品数。
+沿用商品表格、仓储费筛选和导出。移除 SSH 插件和本地快照。按授权店铺读取官方已完成报表。待生产同配置的只读验收。本次无数据迁移、定时任务或生产发布。

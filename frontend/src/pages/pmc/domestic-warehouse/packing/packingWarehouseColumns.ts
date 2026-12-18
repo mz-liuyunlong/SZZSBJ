@@ -3,8 +3,8 @@ import { readUserPreference, writeUserPreference } from "@/shared/preferences/us
 import { packingWarehouseDefaultKeys, packingWarehouseFields, packingWarehouseFixedKeys, type PackingWarehouseFilters } from "./packingWarehouseTypes";
 
 export const packingWarehouseColumnPreferenceKey = "pmc-domestic-packing-warehouse:columns";
-// v2（2026-11-05）：新增「已打印」列，旧的列配置回到默认，免得新列被藏起来。
-export const packingWarehouseColumnPreferenceVersion = 2;
+// v2（2026-11-05）：新增「已打印」列；v3（2026-12-12）：新增「数量」列（中台）。版本变了旧的列配置回到默认，免得新列被藏起来。
+export const packingWarehouseColumnPreferenceVersion = 3;
 
 export function readPackingWarehouseColumns(scope: string): string[] {
   const stored = readUserPreference<string[]>(scope, packingWarehouseColumnPreferenceKey, packingWarehouseColumnPreferenceVersion);

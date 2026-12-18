@@ -8,8 +8,10 @@ call and must itself be deployed in ``owner-approved-read-write`` mode.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 
+from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.routed_scf import create_scoped_client
 from app.integrations.walmart.scf_read_factory import IdentityProvider, RefreshingScfApi
 from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
@@ -36,8 +38,13 @@ def make_walmart_write_api(
     approved_write_keys from owner configuration (never from request data). Production
     must use a reviewed immutable function version alias, not $LATEST.
     """
+    from app.integrations.walmart.gateway import require_legacy_execution
+
+    require_legacy_execution(os.environ)
     if not allowed_stores or not approved_write_keys:
         raise ValueError("WALMART_APPROVAL_MISSING")
+    if approved_write_keys & PROTECTED_WRITE_KEYS:
+        raise ValueError("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
     if approved_write_keys - ALL_WRITE_KEYS:
         # WFS inbound + SEM campaigns (2026-11-24); same cloud gate for both.
         raise ValueError("WALMART_APPROVED_OPERATION_UNKNOWN")

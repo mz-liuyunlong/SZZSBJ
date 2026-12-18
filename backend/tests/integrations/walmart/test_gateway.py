@@ -28,6 +28,7 @@ from app.integrations.walmart.gateway import (
     write_outcome,
 )
 from app.integrations.walmart.pagination import PageContract
+from app.integrations.walmart.request_budget import SharedRequestBudget
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 from app.integrations.walmart.unified_api import (
     WFS_CANCEL_PERMISSION,
@@ -71,6 +72,7 @@ class _Gateway:
             provider_error=reply.provider_error,
             content_type=reply.content_type,
             pdf=reply.pdf,
+            request_id=reply.request_id,
         )
 
 
@@ -351,6 +353,31 @@ def test_pages_collects_all_pages_with_actor(world):
     assert records[-1].outcome == "ok" and records[-1].operation_key == "inbound_shipment_items"
     with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
         gateway.pages(STORE, actor=_user("action:walmart:feeds:read"), contract=contract)
+    assert len(transport.calls) == 2
+    assert len(records) == 2
+    assert records[-1].outcome == "denied"
+    assert records[-1].error_code == "WALMART_PERMISSION_DENIED"
+
+
+@pytest.mark.parametrize(
+    ("actor", "operation", "code"),
+    [
+        (_user("*", stores={OTHER}), "inbound_shipment_items", "WALMART_STORE_NOT_AUTHORIZED"),
+        (_user("*"), "not_registered", "WALMART_API_NOT_REGISTERED"),
+        (_user("*"), "wfs_inbound_preview", "WALMART_WRITE_APPROVAL_REQUIRED"),
+    ],
+)
+def test_page_denial_audited_without_transport(world, actor, operation, code):
+    gateway, transport, records = world
+    contract = PageContract(operation=operation, items_path=("items",), mode="offset")
+    with pytest.raises(GatewayError, match=code):
+        gateway.pages(STORE, actor=actor, contract=contract)
+    assert not transport.calls
+    assert len(records) == 1
+    assert records[0].outcome == "denied"
+    assert records[0].error_code == code
+    assert records[0].operation_key == operation
+    assert records[0].status_code is None
 
 
 def test_call_many_isolates_store_failures(world):
@@ -424,6 +451,8 @@ def test_audit_failure_before_a_write_refuses_it_and_closes_the_ledger(world, ca
     assert transport.calls == []  # intent could not be recorded -> nothing sent
     assert gateway.ledger.status("cancel:PMC-A") == "failed"
     assert gateway.pending_audit >= 1 and "walmart_call store=HK2614" in caplog.text
+    assert "disk full" not in caplog.text
+    assert "walmart audit sink failed" in caplog.text
     # Sink back: the outbox flushes first, then the write proceeds and is fully recorded.
     state["fail"] = False
     transport.push(STORE, "/v3/fulfillment/inbound-shipments/PMC-A", 200, {"status": "OK"})
@@ -603,7 +632,7 @@ def test_ledger_state_machine_is_enforced():
         ledger.begin("k", **fields)
 
 
-def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audited(world):
+def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audited(world, caplog):
     """Round 4 (P3): Walmart already applied the write but ``finish`` blew up. The result
     row must still be written (carrying the ledger failure), the key stays attempting so a
     retry is refused until reconciliation, and the caller gets a stable code."""
@@ -639,6 +668,8 @@ def test_ledger_failure_after_walmart_answered_is_a_stable_code_and_still_audite
     assert [r.outcome for r in records[-2:]] == ["attempt", "ok"]
     assert records[-1].status_code == 200 and records[-1].error_code == "WALMART_LEDGER_UNAVAILABLE"
     assert inner.status("cancel:PMC-LF") == "attempting"
+    assert "database went away" not in caplog.text
+    assert "walmart ledger finish failed after the call" in caplog.text
     with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
         gateway.call(
             STORE,
@@ -880,6 +911,7 @@ def _env(tmp_path, protocol: str, **extra: str) -> dict[str, str]:
     pem = tmp_path / "signing.pem"
     pem.write_bytes(signer.private_pem())
     env = {
+        "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "legacy",
         "SZZSBJ_WALMART_SCF_PROTOCOL": protocol,
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP": json.dumps(
             {"110711149920800256": STORE, "110711149541688320": OTHER}
@@ -994,3 +1026,589 @@ def test_store_id_map_validation():
         with pytest.raises(GatewayError, match="WALMART_SCF_MAPPING_INVALID"):
             reviewed_store_id_map({"SZZSBJ_WALMART_SCF_STORE_ID_MAP": raw})
     assert reviewed_store_id_map({}) == {}
+
+
+def test_global_budget_denial_precedes_transport_and_ledger(world):
+    gateway, transport, records = world
+
+    class DeniedRedis:
+        def eval(self, *args):
+            return 0
+
+    gateway._budget = SharedRequestBudget(DeniedRedis(), limit=1, window_ms=60000)
+    with pytest.raises(GatewayError, match="WALMART_BUDGET_EXHAUSTED"):
+        gateway.call(
+            STORE,
+            "wfs_inbound_shipment_cancel",
+            actor=_user(WFS_CANCEL_PERMISSION),
+            params={"inboundOrderId": "PMC-X"},
+            approval_ref="ticket:1",
+            idempotency_key="cancel:budget",
+        )
+    assert transport.calls == []
+    assert gateway.ledger.status("cancel:budget") is None
+    assert records[-1].outcome == "denied"
+
+
+def test_global_budget_counts_each_page(world):
+    gateway, transport, records = world
+
+    class OneClaimRedis:
+        def __init__(self):
+            self.calls = 0
+            self.operation_calls = 0
+
+        def eval(self, script, count, key, *args):
+            if key.startswith("{walmart-provider-rate}:"):
+                self.operation_calls += 1
+                return 1
+            assert key == "walmart:global:request_budget:v1"
+            self.calls += 1
+            return int(self.calls == 1)
+
+    redis = OneClaimRedis()
+    gateway._budget = SharedRequestBudget(redis, limit=1, window_ms=60000)
+    transport.push(
+        STORE,
+        "/v3/fulfillment/inbound-shipment-items",
+        200,
+        {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}},
+    )
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    with pytest.raises(GatewayError, match="WALMART_BUDGET_EXHAUSTED"):
+        gateway.pages(
+            STORE,
+            actor=_user("action:walmart:wfs:read"),
+            contract=contract,
+            params={"shipmentId": "SHP1"},
+            page_size=1,
+        )
+    assert redis.operation_calls == 1
+    assert redis.calls == 2
+    assert len(transport.calls) == 1
+    assert records[-1].error_code == "WALMART_BUDGET_EXHAUSTED"
+
+
+def test_protected_non_get_unknown_outcome_blocks_duplicate_report(world):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+    )
+    key = "report:synthetic:1"
+    params = {"reportType": "ITEM", "reportVersion": "v1"}
+    actor = _user("*", stores={STORE})
+    transport.push(STORE, "/v3/reports/reportRequests", 400, {"error": "synthetic"})
+    with pytest.raises(GatewayError, match="WALMART_WRITE_APPROVAL_REQUIRED"):
+        gateway.call(STORE, "report_request_create", actor=actor, params=params, body={})
+    result = gateway.call(
+        STORE,
+        "report_request_create",
+        actor=actor,
+        params=params,
+        body={},
+        approval_ref="synthetic:approval",
+        idempotency_key=key,
+    )
+    assert result.status_code == 400 and gateway.ledger.status(key) == "unknown"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=actor,
+            params=params,
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key=key,
+        )
+    assert len(transport.calls) == 1
+
+
+def test_durable_read_restart_starts_fresh_and_never_publishes_partial(world, tmp_path):
+    from app.integrations.walmart.scan_recovery import FileScanJournal
+
+    gateway, transport, _ = world
+    directory = tmp_path / "read-scan"
+    directory.mkdir(mode=0o700)
+    path = "/v3/fulfillment/inbound-shipment-items"
+    actor = _user("action:walmart:wfs:read")
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    kwargs = dict(
+        actor=actor, contract=contract, params={"shipmentId": "SHP1"}, page_size=1, run_id="run1"
+    )
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}}
+    )
+    transport.push(STORE, path, 503, {"error": "temporary"})
+    with pytest.raises(GatewayError, match="WALMART_PAGE_REQUEST_FAILED"):
+        gateway.pages(STORE, journal=FileScanJournal(directory), **kwargs)
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 3}]}, "headers": {"totalCount": 2}}
+    )
+    transport.push(
+        STORE, path, 200, {"payload": {"items": [{"n": 4}]}, "headers": {"totalCount": 2}}
+    )
+    assert gateway.pages(STORE, journal=FileScanJournal(directory), **kwargs) == (
+        {"n": 3},
+        {"n": 4},
+    )
+    assert [entry[2]["offset"] for entry in transport.calls] == [0, 1, 0, 1]
+    with pytest.raises(GatewayError, match="WALMART_SCAN_SCOPE_CHANGED"):
+        gateway.pages(
+            STORE,
+            journal=FileScanJournal(directory),
+            **{**kwargs, "params": {"shipmentId": "SHP2"}},
+        )
+    assert len(transport.calls) == 4
+
+
+def test_protected_open_ledger_typed_exception_stays_unknown(world, monkeypatch):
+    from app.integrations.walmart.contracts import ContractError
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+
+    def failure(*args, **kwargs):
+        raise ContractError("WALMART_CONTRACT_MISMATCH")
+
+    monkeypatch.setattr(gateway._client, "call", failure)
+    with pytest.raises(GatewayError, match="WALMART_CONTRACT_MISMATCH"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*", stores={STORE}),
+            params={"reportType": "ITEM", "reportVersion": "v1"},
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key="report:typed:1",
+        )
+    assert gateway.ledger.status("report:typed:1") == "unknown"
+    assert records[-1].outcome == "unknown"
+    assert not transport.calls
+
+
+def test_protected_write_ack_requires_read_back(world, monkeypatch):
+    gateway, _, records = world
+    monkeypatch.setattr(
+        gateway._client,
+        "call",
+        lambda *args, **kwargs: WalmartResult(
+            status_code=200, data={"accepted": True, "verification_required": True}
+        ),
+    )
+    kwargs = {
+        "actor": _user("action:walmart:items:retire", stores={STORE}),
+        "params": {"sku": "SYNTHETIC"},
+        "approval_ref": "synthetic-approval",
+        "idempotency_key": "synthetic:ack:1",
+    }
+    with pytest.raises(GatewayError, match="WALMART_WRITE_VERIFICATION_REQUIRED"):
+        gateway.call(STORE, "item_retire", **kwargs)
+    assert gateway.ledger.status("synthetic:ack:1") == "unknown"
+    assert records[-1].error_code == "WALMART_WRITE_VERIFICATION_REQUIRED"
+    with pytest.raises(GatewayError):
+        gateway.call(STORE, "item_retire", **kwargs)
+
+
+@pytest.mark.parametrize("execution_mode", ["protected-shared", "protected-shared-coexist"])
+def test_protected_shared_gateway_refuses_legacy_or_missing_approval(tmp_path, execution_mode):
+    mode = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": execution_mode}
+    for protocol in ("1", "3"):
+        env = _env(tmp_path, protocol, **mode)
+        with pytest.raises(GatewayError, match="WALMART_SHARED_APPROVAL_REQUIRED"):
+            WalmartGateway.from_env(
+                environ=env, identity_provider=_Identity(), **_persistent(tmp_path)
+            )
+
+
+def test_protected_shared_gateway_requires_shared_foundation(tmp_path):
+    env = _env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE="protected-shared")
+    with pytest.raises(GatewayError, match="WALMART_SHARED_FOUNDATION_REQUIRED"):
+        WalmartGateway.from_env(
+            environ=env,
+            identity_provider=_Identity(),
+            owner_approval=lambda event: "synthetic",
+            **_persistent(tmp_path),
+        )
+
+
+@pytest.mark.parametrize("mode", [None, "protected-shared", "protected-shared-coexist"])
+def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatch, mode):
+    from app.integrations.walmart import gateway as gateway_module
+    from app.integrations.walmart import routed_scf
+
+    seen = {}
+    real_factory = routed_scf.create_scoped_client
+
+    def factory(registry, **kwargs):
+        seen.update(kwargs)
+        return real_factory(registry, **kwargs)
+
+    monkeypatch.setattr(routed_scf, "create_scoped_client", factory)
+    monkeypatch.setattr(gateway_module, "budget_from_env", lambda env: object())
+    monkeypatch.setattr(
+        gateway_module.RedisScanJournal, "from_env", classmethod(lambda cls, env: object())
+    )
+    env = _env(tmp_path, "3")
+    if mode is None:
+        del env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"]
+        del env["SZZSBJ_WALMART_SCF_PROTOCOL"]
+        assert gateway_module.public_execution_mode(env) == "protected-shared-coexist"
+        gateway_module.require_legacy_execution(env)
+    else:
+        env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"] = mode
+    gateway = WalmartGateway.from_env(
+        environ=env,
+        identity_provider=_Identity(),
+        owner_approval=lambda event: "synthetic",
+        **_persistent(tmp_path),
+    )
+    assert gateway._protected_non_get
+    assert seen["function_qualifier"] == "protected-shared"
+    assert seen["bridge_version"] == 3
+    assert seen["result_limit"] == 6 * 1024 * 1024
+    assert seen["cloud_api"]._scf_read_timeout == 270.0
+    assert seen["owner_approval"] is not None
+    assert set(gateway.registry.keys()) == set(reviewed_registry().keys())
+
+
+def test_protected_report_receipt_keeps_ledger_open_until_readback(world):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+    )
+    key = "report:receipt:1"
+    params = {"reportType": "ITEM", "reportVersion": "v1"}
+    actor = _user("*", stores={STORE})
+    transport.push(STORE, "/v3/reports/reportRequests", 200, {"requestId": "synthetic-report"})
+    result = gateway.call(
+        STORE,
+        "report_request_create",
+        actor=actor,
+        params=params,
+        body={},
+        approval_ref="synthetic:approval",
+        idempotency_key=key,
+    )
+    assert result.data == {"requestId": "synthetic-report"}
+    assert gateway.ledger.status(key) == "unknown"
+    assert records[-1].error_code == "WALMART_REPORT_RECEIPT_PENDING"
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=actor,
+            params=params,
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key=key,
+        )
+    assert len(transport.calls) == 1
+
+
+def test_owner_approval_refusal_before_dispatch_closes_ledger_and_allows_retry(world, monkeypatch):
+    from app.integrations.walmart.contracts import sha256_hex
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+    bridge = legacy._client.gateway._bridges[STORE]
+    monkeypatch.setattr(bridge, "_owner_approval", lambda event: "wrong-digest")
+    kwargs = {
+        "actor": _user("*", stores={STORE}),
+        "params": {"reportType": "ITEM", "reportVersion": "v1"},
+        "body": {},
+        "approval_ref": "synthetic:approval",
+        "idempotency_key": "report:approval:1",
+    }
+    with pytest.raises(GatewayError, match="WALMART_CLOUD_APPROVAL_DENIED"):
+        gateway.call(STORE, "report_request_create", **kwargs)
+    assert gateway.ledger.status("report:approval:1") == "failed"
+    assert records[-1].outcome == "failed"
+    assert transport.calls == []
+
+    monkeypatch.setattr(bridge, "_owner_approval", sha256_hex)
+    transport.push(STORE, "/v3/reports/reportRequests", 200, {"requestId": "synthetic-report"})
+    result = gateway.call(STORE, "report_request_create", **kwargs)
+    assert result.ok
+    assert len(transport.calls) == 1
+    assert gateway.ledger.status("report:approval:1") == "unknown"
+
+
+def test_remote_approval_error_string_is_not_proof_of_pre_dispatch_refusal(world, monkeypatch):
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client, audit=records.append, ledger=InMemoryWriteLedger(), protected_non_get=True
+    )
+
+    def failure(*args, **kwargs):
+        raise GatewayError("WALMART_CLOUD_APPROVAL_DENIED")
+
+    monkeypatch.setattr(gateway._client, "call", failure)
+    with pytest.raises(GatewayError, match="WALMART_CLOUD_APPROVAL_DENIED"):
+        gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*", stores={STORE}),
+            params={"reportType": "ITEM", "reportVersion": "v1"},
+            body={},
+            approval_ref="synthetic:approval",
+            idempotency_key="report:unknown:approval",
+        )
+    assert gateway.ledger.status("report:unknown:approval") == "unknown"
+    assert not transport.calls
+
+
+def test_public_wire_gateway_rate_and_pending_receipt(monkeypatch):
+    from app.integrations.walmart import public_catalog
+    from app.integrations.walmart.contracts import Operation
+
+    op = Operation(
+        key="synthetic_receipt",
+        method="POST",
+        path="/v4/synthetic",
+        fields=(),
+        enabled=True,
+        source="synthetic-reviewed",
+        family="test",
+        permission="action:walmart:test:write",
+        wire={
+            "response_media": ["application/json"],
+            "max_request_bytes": 0,
+            "max_response_bytes": 1000,
+            "rate_rules": [{"group": "synthetic", "limit": 10, "window_ms": 60000}],
+            "return_write_response": True,
+        },
+    )
+    # Do not pollute the process-wide registry cache with fixture operations.
+    cached_registry = reviewed_registry()
+    with monkeypatch.context() as patch:
+        patch.setattr(public_catalog, "reviewed_public_operations", lambda: (op,))
+        registry = reviewed_registry.__wrapped__()
+    assert reviewed_registry() is cached_registry
+    assert op.key not in cached_registry.keys()
+    assert registry.get(op.key) == op
+
+    class Quota:
+        def __init__(self):
+            self.allow = False
+            self.calls = []
+
+        def eval(self, script, count, *args):
+            self.calls.append(args)
+            if args[0] == "walmart:global:request_budget:v1":
+                return 1
+            return int(self.allow)
+
+    class Transport:
+        def __init__(self):
+            self.calls = 0
+
+        def execute(self, **kwargs):
+            self.calls += 1
+            return WalmartResult(
+                202,
+                {"receipt": "synthetic"},
+                headers={"x-current-token-count": "1"},
+                verification_required=True,
+            )
+
+    quota, transport = Quota(), Transport()
+    ledger = InMemoryWriteLedger()
+    gateway = WalmartGateway(
+        WalmartClient(registry, allowed_stores=frozenset({STORE}), gateway=transport),
+        ledger=ledger,
+        budget=SharedRequestBudget(quota, limit=100, window_ms=60000),
+        protected_non_get=True,
+    )
+
+    def call():
+        return gateway.call(
+            STORE,
+            op.key,
+            actor=_user("*"),
+            approval_ref="synthetic:review",
+            idempotency_key="synthetic:one",
+        )
+
+    with pytest.raises(GatewayError, match="WALMART_RATE_EXHAUSTED"):
+        call()
+    assert ledger.status("synthetic:one") is None
+    assert transport.calls == 0
+    quota.allow = True
+    receipt = call()
+    assert receipt.http_ok and not receipt.ok and receipt.verification_required
+    assert receipt.data == {"receipt": "synthetic"}
+    assert ledger.status("synthetic:one") == "unknown"
+    assert transport.calls == 1
+    with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+        call()
+    assert transport.calls == 1
+
+
+@pytest.mark.parametrize("protocol", [None, "1", ""])
+def test_default_gateway_never_falls_back_without_approval(tmp_path, protocol):
+    env = _env(tmp_path, "3")
+    del env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"]
+    if protocol is None:
+        del env["SZZSBJ_WALMART_SCF_PROTOCOL"]
+    else:
+        env["SZZSBJ_WALMART_SCF_PROTOCOL"] = protocol
+    with pytest.raises(GatewayError, match="WALMART_SHARED_APPROVAL_REQUIRED"):
+        WalmartGateway.from_env(environ=env, identity_provider=_Identity(), **_persistent(tmp_path))
+
+
+def test_delegated_gateway_ledger_and_permissions(world):
+    from app.integrations.walmart.contracts import sha256_hex
+
+    gateway, transport, records = world
+    gateway = WalmartGateway(
+        gateway._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE}),
+    )
+    gateway._client.gateway._bridges[STORE]._owner_approval = sha256_hex
+
+    def verify_scope(event, req):
+        assert event["store_code"] == STORE and req.key == "item_retire"
+        assert event["actor"] == {"kind": "user", "uid": "42"}
+
+    gateway._client.gateway._bridges[STORE]._invoker._executor._authorize_signed = verify_scope
+    key = "item_retire"
+    kwargs = dict(params={"sku": "SYNTHETIC"})
+    for actor in [
+        _user(),
+        _user("*", stores={OTHER}),
+        Actor.system("finance", operations={"sem_billing_history"}),
+    ]:
+        with pytest.raises(GatewayError, match="PERMISSION_DENIED|STORE_NOT_AUTHORIZED"):
+            gateway.call(STORE, key, actor=actor, **kwargs)
+    assert not transport.calls
+    gateway.call(STORE, key, actor=_user("*"), **kwargs)
+    assert records[-1].approval_ref and records[-1].idempotency_key
+    with pytest.raises(
+        GatewayError, match="WALMART_WRITE_ALREADY_DONE|WALMART_WRITE_PENDING_REVIEW"
+    ):
+        gateway.call(STORE, key, actor=_user("*"), **kwargs)
+    assert len(transport.calls) == 1
+
+
+def test_delegated_query_repeat(world):
+    gateway, transport, records = world
+    gateway = WalmartGateway(
+        gateway._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE}),
+    )
+    for _ in range(2):
+        gateway.call(STORE, "sem_billing_history", actor=_user("*"), body={})
+    assert len(transport.calls) == 2
+    assert records[0].idempotency_key != records[-1].idempotency_key
+
+
+def test_cloud_rejection_diagnostic_excludes_untrusted_text(world, caplog, monkeypatch):
+    gw, _, _ = world
+    invoker = gw._client.gateway._bridges[STORE]._invoker
+    for status in ("WALMART_CLOUD_KEY_DENIED", "sensitive-value"):
+        monkeypatch.setattr(
+            invoker, "invoke", lambda payload, code=status: {"success": False, "status": code}
+        )
+        with pytest.raises(GatewayError, match="WALMART_GATEWAY_REJECTED"):
+            gw.call(STORE, "recon_report_dates", actor=_user("*"), params={"reportVersion": "v1"})
+    assert "WALMART_CLOUD_KEY_DENIED" in caplog.text
+    assert "sensitive-value" not in caplog.text
+
+
+def test_delegation_respects_scope_across_entire_catalog(world):
+    legacy, transport, _ = world
+    gateway = WalmartGateway(
+        legacy._client, protected_non_get=True, delegated_stores=frozenset({STORE})
+    )
+    for key in gateway._registry.keys():
+        actor = Actor.system("job", operations={key}, store_codes={STORE})
+        op = gateway.authorize(actor=actor, store_code=STORE, operation_key=key, approval_ref=None)
+        assert op.permission and op.enabled
+        with pytest.raises(GatewayError, match="WALMART_STORE_NOT_AUTHORIZED"):
+            gateway.authorize(actor=actor, store_code=OTHER, operation_key=key, approval_ref=None)
+        with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
+            gateway.authorize(actor=_user(), store_code=STORE, operation_key=key, approval_ref=None)
+        if op.is_write:
+            with pytest.raises(GatewayError, match="WALMART_WRITE_APPROVAL_REQUIRED"):
+                gateway.authorize(
+                    actor=_user("*"), store_code=OTHER, operation_key=key, approval_ref=None
+                )
+    assert not transport.calls
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_signed_report_rejection_requires_consistent_envelope(world, monkeypatch, mixed):
+    from app.integrations.walmart.contracts import sha256_hex
+
+    legacy, transport, records = world
+    gateway = WalmartGateway(
+        legacy._client,
+        audit=records.append,
+        ledger=InMemoryWriteLedger(),
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE}),
+    )
+    bridge = gateway._client.gateway._bridges[STORE]
+    bridge._owner_approval = sha256_hex
+    bridge._invoker._executor._authorize_signed = lambda event, req: None
+    if mixed:
+        invoke = bridge._invoker.invoke
+        monkeypatch.setattr(
+            bridge._invoker,
+            "invoke",
+            lambda event: {**invoke(event), "data": {"requestId": "issued"}},
+        )
+    transport.push(
+        STORE,
+        "/v3/reports/reportRequests",
+        400,
+        {"errors": {"error": [{"code": "MISSING_REQUEST_PARAM", "category": "DATA"}]}},
+    )
+
+    def create():
+        return gateway.call(
+            STORE,
+            "report_request_create",
+            actor=_user("*"),
+            params={"reportType": "SETTLEMENT", "reportVersion": "v1"},
+            body={},
+        )
+
+    if mixed:
+        with pytest.raises(GatewayError):
+            create()
+        assert records[-1].outcome == "unknown"
+    else:
+        result = create()
+        assert (
+            result.request_id
+            and records[-1].error_code == f"MISSING_REQUEST_PARAM:{result.request_id}"
+        )
+        assert records[-1].outcome == "provider_error"
+    assert len(transport.calls) == 1

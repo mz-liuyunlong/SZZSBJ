@@ -36,7 +36,8 @@ REQUIRED_FIELDS = (
     "rowIndex",
     "currencyCode",
     "platformCode",
-    "transactionTypes",
+    "transactionTypeS",
+    "wfsShipmentFee",
 )
 FEE_SCOPE_FIELDS = (
     "platformLogisticsAmount",
@@ -146,7 +147,7 @@ def _validate_scope(
         if (
             row.get("currencyCode") != "USD"
             or str(row.get("platformCode")) != "10008"
-            or str(row.get("transactionTypes")) != "0"
+            or str(row.get("transactionTypeS")) != "0"
         ):
             raise ProbeError("WFS_PROBE_BUSINESS_SCOPE_MISMATCH")
         for field_name in ("platformOrderNo", "salesNum", "settlementDate", "uniqueId", "rowIndex"):
@@ -162,6 +163,8 @@ def _validate_scope(
             raise ProbeError("WFS_PROBE_SETTLEMENT_DATE_OUTSIDE_WINDOW")
         if not sales_num.is_finite():
             raise ProbeError("WFS_PROBE_REQUIRED_FIELD_INVALID")
+        if row.get("wfsShipmentFee") is None:
+            raise ProbeError("WFS_PROBE_REQUIRED_FIELD_MISSING")
         for field_name in FEE_SCOPE_FIELDS:
             value = row.get(field_name)
             if value is None:

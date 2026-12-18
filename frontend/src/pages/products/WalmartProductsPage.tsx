@@ -1,3 +1,5 @@
+import { backendRequest } from "@/api/backendApi";
+import { loadStores } from "@/api/walmartViews";
 // WALMART_SPLIT_COLUMNS_V4
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Modal, Space, Tag, Typography, message } from "antd";
@@ -14,7 +16,7 @@ import { REPORT_TABLE_DEFAULT_PAGE_SIZE, REPORT_TABLE_PAGE_SIZE_OPTIONS } from "
 import ReportFacetSelect, { type ReportFilterOption } from "@/shared/report-filters";
 import type { NavigationPage } from "@/config/navigation";
 
-const SCHEMA = "szzsbj.walmart-products.local.v1";
+const SCHEMA = "szzsbj.walmart-products.gateway.v1";
 type Attr = { name: string; value?: unknown; score?: number | null; issues?: unknown[] };
 type Quality = { itemId: string; sku: string; qualityScore?: number | null; attributes: Attr[]; qualityComponents?: unknown[] };
 type Row = { extra?: Record<string, Record<string,unknown>[]>; store: string; item: Record<string, string>; quality?: Quality | null; wfs?: Record<string,string> | null; itemObservedAt?: string | null; qualityObservedAt?: string | null; wfsObservedAt?: string | null; wfsPeriod?: Record<string,string> | null };
@@ -45,6 +47,8 @@ const GROUPS: {title:string;fields:Field[]}[] = [
   ]},
   {title:"商品价格",fields:[
     {key:"Price",title:"售价",width:110,numeric:true},
+    {key:"ext:PROMO:data.Current Price",title:"促销报表价",width:125},
+    {key:"ext:PROMO:data.Promotion Status",title:"促销状态",width:130},
     {key:"Price Type",title:"售价类型",width:115},
     {key:"Comparison Price",title:"对比参考价",width:140,numeric:true},
     {key:"Comparison Price Type",title:"对比参考价类型",width:150},
@@ -81,6 +85,7 @@ const GROUPS: {title:string;fields:Field[]}[] = [
     {key:"dimensions",title:"商品自身尺寸",width:185},
     {key:"weight",title:"商品自身重量",width:140},
     {key:"Shipping Weight",title:"运输重量",width:145,numeric:true},
+    {key:"detailStatus",title:"商品详情",width:120},
     {key:"wfsDimensions",title:"WFS仓库实测尺寸",width:190},
     {key:"wfsWeight",title:"WFS仓库实测重量",width:160,numeric:true},
     {key:"Fulfillment Type",title:"商品履约方式",width:165},
@@ -196,14 +201,72 @@ export default function WalmartProductsPage({page}:{page:NavigationPage}){
   const reset=()=>{setFilters({});setSearchType("all");setDraft("");setSearch({type:"all",keyword:""});setCurrent(1);};
   useEffect(()=>{
     const controller=new AbortController();
-    void fetch("/__local/walmart-products",{signal:controller.signal,cache:"no-store"}).then(async response=>{
-      if(!response.ok)throw Error(`本地商品数据读取失败 (${response.status})`);
-      return validate(await response.json());
-    }).then(parsed=>{if(!controller.signal.aborted){setData(parsed);setCurrent(1);}}).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:"读取失败");}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    const signal = controller.signal;
+    const options = {signal, cache:"no-store" as const};
+    const noPromo:string[]=[];
+    setData(null);
+    setDetail(null);
+    void loadStores("products",signal,async(path,store)=>{
+      const {data:base}=await backendRequest<{rows:Row[]}>(path,options);
+      if(base.rows.some(row=>row.store!==store))throw Error("商品店铺不匹配");
+      const index=new Map(base.rows.map(row=>[identity(row),row]));
+      try{
+        const {data:promo}=await backendRequest<{rows:Record<string,string>[],observedAt:string}>(path+"&kind=promotions",options);
+        for(const record of promo.rows){
+          const row=index.get(JSON.stringify([store,record["Item ID"],record.SKU]));
+          if(!row)continue;
+          row.extra??={};
+          (row.extra.PROMO??=[]).push({data:record,observedAt:promo.observedAt});
+        }
+      }catch(e){if(signal.aborted)throw e;noPromo.push(store);}
+      return base.rows;
+    }).then(({stores,loaded,failed})=>{
+      if(signal.aborted)return;
+      const parsed=validate({schema:SCHEMA,generatedAt:new Date().toISOString(),
+        rows:stores.flatMap(store=>loaded.get(store)??[]),
+        stores:stores.map(store=>({store,base:loaded.has(store)?"DOWNLOADED":"FAILED",
+          details:"UNAVAILABLE",wfs:"UNAVAILABLE",rows:loaded.get(store)?.length??0}))});
+      setData(parsed);setCurrent(1);
+      setError([failed.length?"商品读取失败："+failed.join("、"):"",
+        noPromo.length?"促销报表不可用："+noPromo.join("、"):""].filter(Boolean).join("。"));
+    }).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:"读取失败");}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[revision]);
+  const supplement=useCallback(async(row:Row,kind:"quality"|"wfs")=>{
+    const store=encodeURIComponent(row.store);
+    try{
+      if(kind==="quality"){
+        const {data:result}=await backendRequest<{rows:Quality[]; observedAt:string}>(
+          "/api/walmart-views/products/quality?store="+store,
+          {method:"POST",body:JSON.stringify([row.item.SKU])});
+        const matched=result.rows.filter(q=>String(q.itemId)===row.item["Item ID"]&&q.sku===row.item.SKU);
+        if(matched.length!==1){message.warning("未匹配到唯一商品详情");return;}
+        setData(prev=>prev&&({...prev,rows:prev.rows.map(r=>r===row?{...r,
+          quality:{...matched[0],itemId:r.item["Item ID"]},qualityObservedAt:result.observedAt}:r)}));
+        return;
+      }
+      const {data:fees}=await backendRequest<{rows:Record<string,string>[]}>(
+        "/api/walmart-views/storage-fees?store="+store,{cache:"no-store"});
+      const byId=new Map<string,Record<string,string>>();
+      for(const fee of fees.rows){
+        if(fee.store!==row.store)continue;
+        const id=JSON.stringify([fee.store,fee.item_id,fee.sku,fee.gtin]);
+        const previous=byId.get(id);
+        if(!previous||fee.month>previous.month)byId.set(id,fee);
+      }
+      setData(prev=>prev&&({...prev,rows:prev.rows.map(r=>{
+        const fee=byId.get(JSON.stringify([r.store,r.item["Item ID"],r.item.SKU,r.item.GTIN]));
+        if(!fee)return r;
+        return {...r,wfs:{"Length (in)":fee.length_in,"Height (in)":fee.height_in,
+          "Width (in)":fee.width_in,"Weight (lb)":fee.weight_lb},
+          wfsPeriod:{dataStartTime:fee.period_start,dataEndTime:fee.period_end}};
+      })}));
+    }catch{message.error("无法读取，请检查权限、可用报表或接口限流。");}
+  },[]);
   const columns=useMemo(()=>keys.flatMap((k):ProColumns<Row>[]=>{const f=FIELDS.find(x=>x.key===k);if(!f)return [];return [{title:f.title,key:k,width:f.width??130,ellipsis:true,align:k==="image"?"center":f.numeric?"right":"left",fixed:k==="image"?"left":undefined,sorter:k==="image"?undefined:(a,b)=>compare(value(a,k),value(b,k),Boolean(f.numeric)),render:(_,r)=>{
     const v=value(r,k);
+    if(k==="detailStatus"&&!r.quality)return <Button size="small" type="link" onClick={()=>void supplement(r,"quality")}>读取详情</Button>;
+    if(k==="wfsDimensions"&&!r.wfs)return <Button size="small" type="link" onClick={()=>void supplement(r,"wfs")}>读取本店规格</Button>;
     if(k.startsWith("ext:")){
       const {source,path}=extendedParts(k), list=r.extra?.[source]??[];
       if(!list.length)return "—";
@@ -251,7 +314,7 @@ export default function WalmartProductsPage({page}:{page:NavigationPage}){
     if(k==="wfsWeight")return `${v} lb`;
     if(["Price","Comparison Price","Buy Box Item Price","Buy Box Shipping Price","MSRP","Competitor Price","Competitor Ship Price","Minimum Seller Allowed Price","Maximum Seller Allowed Price"].includes(k))return `${v} ${r.item.Currency??""}`.trim();
     const shown=displayValue(k,v);return <span title={shown}>{shown}</span>;
-  }}];}),[keys]);
+  }}];}),[keys,supplement]);
   // WALMART_HEADER_STATS_V5: whole-snapshot metrics; filters and pagination remain independent.
   const summary = useMemo(() => {
     const total = rows.length;
@@ -265,14 +328,14 @@ export default function WalmartProductsPage({page}:{page:NavigationPage}){
       { id: "stores", title: "店铺覆盖", badge: "", accent: "#1677ff", metrics: [{label:"已加载店铺",value:fmt(loadedStores)},{label:"全部店铺",value:fmt(storeTotal)}] },
       { id: "products", title: "商品概况", badge: "", accent: "#1677ff", metrics: [{label:"商品总数",value:fmt(total)},{label:"已发布商品",value:fmt(published)}] },
       { id: "details", title: "商品详情", badge: "", accent: "#1677ff", metrics: [{label:"已获取",value:fmt(details)},{label:"未获取",value:fmt(total-details)}] },
-      { id: "wfs", title: "WFS实测规格", badge: "", accent: "#1677ff", metrics: [{label:"已获取",value:fmt(wfs)},{label:"无规格记录",value:fmt(total-wfs)}] },
+      { id: "wfs", title: "WFS实测规格", badge: "", accent: "#1677ff", metrics: [{label:"已获取",value:fmt(wfs)},{label:"未获取规格",value:fmt(total-wfs)}] },
     ] satisfies import("@/components/report-table/ReportSummaryCards").ReportSummaryCard[];
   }, [data, rows]);
   const detailValue=detail?value(detail.row,detail.key):"";
-  if(!import.meta.env.DEV)return null;
+
   return <PageShell page={page}><Card size="small" style={{height:"100%",display:"flex",flexDirection:"column"}} styles={{body:{display:"flex",flexDirection:"column",gap:8,minHeight:0,flex:1}}}>
     <ReportSummaryCards ariaLabel="Walmart商品统计" cards={summary}/>
-    {error&&<Alert type="error" showIcon message={error}/>}
+    {error&&<Alert type={data?"warning":"error"} showIcon message={error}/>}
     <div style={{display:"flex",alignItems:"center",gap:8,flexShrink:0,minWidth:0}} role="search" aria-label="Walmart产品筛选">
       <div style={{flex:"1 1 auto",minWidth:0,overflowX:"auto",paddingBottom:2}}>
         <Space size={8}>

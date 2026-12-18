@@ -19,6 +19,8 @@
      #381 审核 P2-3）。
 运行走任务中心标准租约（execution.py 拿锁、置 running；#381 审核 P2-1）：每店每步开始前、等报表的
 每一轮都续租；续租失败（锁已被回收）立即停下，不再写库，由执行层把运行记失败。
+扣费记录翻页、查报表状态、下载报表碰上网关没答复或沃尔玛 5xx，先在这一步里重试（sem_ads.sync.call，
+最多再发 2 次，每次等之前续租）；重试完仍失败才记这一步失败。提交报表请求不重试。
 任何一家店任何一步失败，运行记为失败（错误码 WALMART_SEM_STORES_FAILED，消息列出店铺和错误码），
 其他店已写入的数据保留。只记稳定错误码和条数，不记金额、凭据。
 """
@@ -36,6 +38,11 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.modules.integration_sync.data_pages_sem_source import (
+    OFFICIAL_START,
+    official_refresh_days,
+    refresh_official_sem_day,
+)
 from app.modules.integration_sync.models import (
     IntegrationInterface,
     IntegrationSyncRun,
@@ -107,6 +114,7 @@ class WalmartSemSyncHandler:
         walmart: sem.WalmartCall | None = None,
         store_codes: Mapping[str, str] | None = None,
         heartbeat: Callable[[], None] = _no_heartbeat,
+        commit_guard: Callable[[], None] = _no_heartbeat,
         clock: Callable[[], datetime] = sem.utc_now,
         sleep: Callable[[float], None] = time.sleep,
         poll_seconds: float | None = None,
@@ -119,6 +127,7 @@ class WalmartSemSyncHandler:
         self._clock = clock
         self._sleep = sleep
         self._heartbeat = heartbeat
+        self._commit_guard = commit_guard
         if poll_seconds is None or report_wait is None:
             settings = get_settings()
             if poll_seconds is None:
@@ -129,6 +138,8 @@ class WalmartSemSyncHandler:
         self._report_wait = report_wait
         self._ordinal = 0
         self._failed: list[str] = []
+        self._downloaded_windows: list[tuple[date, date]] = []
+        self._retry = sem.Retry(sleep=self._sleep, beat=self._beat)
 
     # ------------------------------------------------------------------ 入口
 
@@ -136,11 +147,28 @@ class WalmartSemSyncHandler:
         self, run: IntegrationSyncRun, interface: IntegrationInterface
     ) -> WalmartSemSyncResult:
         try:
+            return self._execute(run, interface)
+        except _LeaseLost as lost:
+            # Never publish any further state from a worker that lost its lease.
+            self.session.rollback()
+            cause = lost.__cause__
+            raise cause if cause is not None else lost from None
+
+    def _execute(
+        self, run: IntegrationSyncRun, interface: IntegrationInterface
+    ) -> WalmartSemSyncResult:
+        try:
             self._preflight(run, interface)
             walmart = self._walmart or sem.production_call()
+            if isinstance(walmart, sem.ProtectedSemCall):
+                if self._heartbeat is _no_heartbeat:
+                    raise WalmartSemSyncError("WALMART_SEM_TASK_LEASE_REQUIRED")
+                walmart.bind_heartbeat(self._beat)
             stores = dict(self._store_codes or sem.production_store_codes())
             if not stores:
                 raise WalmartSemSyncError("WALMART_SEM_STORES_NOT_CONFIGURED")
+        except _LeaseLost:
+            raise
         except WalmartSemSyncError as error:
             return self._fail_run(run, str(error))
         except Exception as error:
@@ -160,12 +188,10 @@ class WalmartSemSyncHandler:
                 if waiting is not None:
                     pending[code] = waiting
             self._wait_reports(run, walmart, pending)
+            self._refresh_sem_marts(run, start, end)
             return self._finish(run)
-        except _LeaseLost as lost:
-            # 锁已被回收：不再写库，原异常交给执行层（执行层把还在 running 的运行记失败）
-            self.session.rollback()
-            cause = lost.__cause__
-            raise cause if cause is not None else lost from None
+        except _LeaseLost:
+            raise
         except Exception:
             # 意外错误（如数据库断开）：不让运行一直停在 running；已提交的店铺数据保留
             self.session.rollback()
@@ -177,6 +203,14 @@ class WalmartSemSyncHandler:
             self._heartbeat()
         except Exception as error:
             raise _LeaseLost from error
+
+    def _commit(self) -> None:
+        """Fence the business and work-item updates in their own transaction."""
+        try:
+            self._commit_guard()
+        except Exception as error:
+            raise _LeaseLost from error
+        self.session.commit()
 
     def _preflight(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
         if (
@@ -211,12 +245,12 @@ class WalmartSemSyncHandler:
     ) -> None:
         work = self._start_work(run, code, "billing", {"store": code, "step": "billing"})
         try:
-            fetched = sem.fetch_billing(walmart, code)
+            fetched = sem.fetch_billing(walmart, code, retry=self._retry)
             if not fetched.rows and fetched.total_count == 0:
                 # 接口说这家店一条都没有：库里也没有就是真没有；库里有就是接口异常，不写、记失败
                 if sem.has_billing(self.session, store_id=store_id):
                     raise sem.SemSyncError(ERR_BILLING_EMPTY)
-                self.session.commit()
+                self._commit()
                 self._done_work(run, work, 0, 0, None)
                 return
             savepoint = self.session.begin_nested()
@@ -233,6 +267,9 @@ class WalmartSemSyncHandler:
             except Exception:
                 savepoint.rollback()
                 raise
+        except _LeaseLost:
+            self.session.rollback()
+            raise
         except Exception as error:
             self.session.rollback()
             self._fail_work(run, work, code, "billing", sem.error_code(error))
@@ -302,11 +339,11 @@ class WalmartSemSyncHandler:
                 latest.status = "expired"
                 latest.finished_at = now
                 latest.error = "WALMART_SEM_REPORT_NOT_READY"
-            self.session.commit()
+            self._commit()
         work = self._start_work(run, code, "report", params)
         try:
             if latest is not None and now - latest.requested_at < RATE_WINDOW:
-                self.session.commit()
+                self._commit()
                 if backfill:
                     self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
                 else:
@@ -321,8 +358,11 @@ class WalmartSemSyncHandler:
                 end=end,
                 now=now,
             )
-            self.session.commit()
+            self._commit()
             return _Pending(request, work)
+        except _LeaseLost:
+            self.session.rollback()
+            raise
         except Exception as error:
             self.session.rollback()
             self._fail_work(run, work, code, "report", sem.error_code(error))
@@ -339,6 +379,7 @@ class WalmartSemSyncHandler:
                     del pending[code]
             if not pending or self._clock() + timedelta(seconds=self._poll_seconds) > deadline:
                 break
+            self._beat()
             self._sleep(self._poll_seconds)
             self._beat()
         for item in pending.values():
@@ -352,7 +393,10 @@ class WalmartSemSyncHandler:
         request = item.request
         now = self._clock()
         try:
-            status = sem.check_report(walmart, request, now=now)
+            status = sem.check_report(walmart, request, now=now, retry=self._retry)
+        except _LeaseLost:
+            self.session.rollback()
+            raise
         except Exception as error:
             self.session.rollback()
             self._fail_work(run, item.work, code, "report", sem.error_code(error))
@@ -361,16 +405,20 @@ class WalmartSemSyncHandler:
             request.status = "failed"
             request.finished_at = now
             request.error = f"WALMART_SEM_REPORT_{status}"
-            self.session.commit()
+            self._commit()
             self._fail_work(run, item.work, code, "report", request.error)
             return DONE
         if status != sem.READY:
-            self.session.commit()
+            self._commit()
             return WAITING
         savepoint = self.session.begin_nested()
         try:
-            counts = sem.download_report(self.session, walmart, request, now=now)
+            counts = sem.download_report(self.session, walmart, request, now=now, retry=self._retry)
             savepoint.commit()
+        except _LeaseLost:
+            savepoint.rollback()
+            self.session.rollback()
+            raise
         except Exception as error:
             savepoint.rollback()
             code_text = sem.error_code(error)
@@ -378,12 +426,46 @@ class WalmartSemSyncHandler:
             request.status = "failed"
             request.finished_at = now
             request.error = code_text
-            self.session.commit()
+            self._commit()
             self._fail_work(run, item.work, code, "report", code_text)
             return DONE
-        self.session.commit()
+        self._commit()
+        if request.data_start_date is not None and request.data_end_date is not None:
+            self._downloaded_windows.append((request.data_start_date, request.data_end_date))
         self._done_work(run, item.work, counts.rows, counts.inserted + counts.updated, None)
         return DONE
+
+    def _refresh_sem_marts(self, run: IntegrationSyncRun, start: date, end: date) -> None:
+        windows = [(start, end), *self._downloaded_windows]
+        if max(right for _, right in windows) < OFFICIAL_START:
+            return
+        # The task scope is walmart-sem, but official ODS and financial
+        # MARTs use the provider's primary data account.
+        data_account = sem.SOURCE_REF
+        days = sorted(
+            {
+                day
+                for left, right in windows
+                for day in official_refresh_days(self.session, data_account, left, right)
+            }
+        )
+        for day in days:
+            self._beat()
+            work = self._start_work(
+                run, day.isoformat(), "mart", {"day": day.isoformat(), "step": "mart"}
+            )
+            try:
+                rows = refresh_official_sem_day(self.session, data_account, day, self._beat)
+                self._beat()
+                self._commit()
+            except _LeaseLost:
+                self.session.rollback()
+                raise
+            except Exception as error:
+                self.session.rollback()
+                self._fail_work(run, work, day.isoformat(), "mart", sem.error_code(error))
+            else:
+                self._done_work(run, work, 0, rows, None)
 
     # ------------------------------------------------------------------ 运行记录
 
@@ -406,7 +488,7 @@ class WalmartSemSyncHandler:
         )
         self.repository.add_work_items([work])
         run.work_items_total += 1
-        self.session.commit()
+        self._commit()
         return work
 
     def _done_work(
@@ -424,7 +506,7 @@ class WalmartSemSyncHandler:
         run.work_items_succeeded += 1
         run.records_seen += seen
         run.records_written += written
-        self.session.commit()
+        self._commit()
 
     def _fail_work(
         self,
@@ -442,7 +524,7 @@ class WalmartSemSyncHandler:
         work.finished_at = self._clock()
         run.work_items_failed += 1
         self._failed.append(f"{code}:{step}:{error}")
-        self.session.commit()
+        self._commit()
         logger.warning(
             "walmart_sem_step_failed run_id=%s store=%s step=%s error_code=%s",
             run.id,
@@ -460,7 +542,7 @@ class WalmartSemSyncHandler:
         else:
             run.status = "succeeded"
             run.error_message = f"seen={run.records_seen} written={run.records_written}"
-        self.session.commit()
+        self._commit()
         logger.info(
             "walmart_sem_sync_finished run_id=%s status=%s failed=%s",
             run.id,
@@ -474,6 +556,6 @@ class WalmartSemSyncHandler:
         run.error_code = error[:128]
         run.error_message = "Walmart SEM sync failed"
         run.finished_at = self._clock()
-        self.session.commit()
+        self._commit()
         logger.warning("walmart_sem_sync_failed run_id=%s error_code=%s", run.id, error)
         return WalmartSemSyncResult(run_id=run.id, status="failed", failed=[error])
