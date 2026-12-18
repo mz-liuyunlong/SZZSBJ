@@ -20,10 +20,12 @@ class Gateway:
 
 
 def setup(monkeypatch):
+    for store in ("HK0002", "HK0003"):
+        monkeypatch.setitem(unified.STORE_ROUTES, store, (store, None))
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_READ_ENABLED", "1")
     monkeypatch.setenv(
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP",
-        json.dumps({"store-a": "HK2613", "store-b": "HK2612"}),
+        json.dumps({"store-a": "HK0003", "store-b": "HK0002"}),
     )
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_APPROVED_READ_KEYS", "wfs_inventory")
 
@@ -52,7 +54,7 @@ def test_account_mapping_and_scope(monkeypatch):
         params={"limit": 1},
         gateway=client,
     )
-    assert client.calls == [("HK2613", "wfs_inventory", {"limit": 1})]
+    assert client.calls == [("HK0003", "wfs_inventory", {"limit": 1})]
     with pytest.raises(ApiError, match="DATA_SCOPE_DENIED"):
         unified.approved_read(
             source_account_ref="account-b",
@@ -209,10 +211,10 @@ def test_protected_read_uses_verified_actor_without_legacy_fallback(monkeypatch)
     with pytest.raises(ApiError, match="WALMART_SCF_READ_UNAVAILABLE"):
         unified.approved_read(**kwargs)
     assert not calls
-    actor = Actor.system("inventory-test", operations={"wfs_inventory"}, store_codes={"HK2613"})
+    actor = Actor.system("inventory-test", operations={"wfs_inventory"}, store_codes={"HK0003"})
     result = unified.approved_read(**kwargs, actor=actor)
     assert result.ok
-    assert calls == [("HK2613", "wfs_inventory", {"limit": 1}, actor)]
+    assert calls == [("HK0003", "wfs_inventory", {"limit": 1}, actor)]
 
 
 def test_coexistence_preserves_existing_scoped_read_route(monkeypatch):
@@ -229,7 +231,7 @@ def test_coexistence_preserves_existing_scoped_read_route(monkeypatch):
         gateway=client,
     )
     assert result.ok
-    assert client.calls == [("HK2613", "wfs_inventory", {"limit": 1})]
+    assert client.calls == [("HK0003", "wfs_inventory", {"limit": 1})]
 
 
 def test_protected_reviewed_post_requires_grant_and_valid_body(monkeypatch):
@@ -251,13 +253,14 @@ def test_protected_reviewed_post_requires_grant_and_valid_body(monkeypatch):
 
     monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: ProtectedGateway())
     operation = "review_accelerator_items"
-    actor = Actor.system("review-read-test", operations={operation}, store_codes={"HK2613"})
+    actor = Actor.system("review-read-test", operations={operation}, store_codes={"HK0003"})
     kwargs = {
         "source_account_ref": "account-a",
         "store_id": "store-a",
         "verified_store_scope": frozenset({"store-a"}),
         "verified_source_account_scope": frozenset({"account-a"}),
         "operation": operation,
+        "params": {"scrollId": "*"},
         "body": {"filter": {"itemStatus": "ENROLLED", "dateRange": "7DAYS"}},
         "actor": actor,
     }
@@ -271,8 +274,8 @@ def test_protected_reviewed_post_requires_grant_and_valid_body(monkeypatch):
     assert result.ok
     assert calls == [
         (
-            "HK2613",
+            "HK0003",
             operation,
-            {"params": None, "body": kwargs["body"], "actor": actor, **grant},
+            {"params": kwargs["params"], "body": kwargs["body"], "actor": actor, **grant},
         )
     ]

@@ -363,11 +363,15 @@ class WalmartCreationGateway:
         """Read back by our order id. ``None`` = Walmart has nothing under it: on 8088 that
         answer was HTTP 204 (no body); 404 is read the same way."""
         store = self._store(snapshot)
-        now = self._clock()
+        now = self._clock().astimezone(UTC)
         params = {
             "inboundOrderId": str(order_id),
-            "fromCreatedDate": int((now - timedelta(days=30)).timestamp() * 1000),
-            "toCreatedDate": int((now + timedelta(days=1)).timestamp() * 1000),
+            "fromCreateDate": (now - timedelta(days=30))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+            "toCreateDate": (now + timedelta(days=1))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
             "limit": 50,
             "offset": 0,
         }

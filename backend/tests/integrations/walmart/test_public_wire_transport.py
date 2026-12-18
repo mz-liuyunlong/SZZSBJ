@@ -383,3 +383,26 @@ def test_shipment_label_file_or_pending(monkeypatch, status):
         assert decoded.file_bytes is None
     else:
         assert decoded.file_bytes == data
+
+
+def test_quote_and_reconciliation_headers(monkeypatch):
+    from app.integrations.walmart.unified_api import reviewed_registry
+
+    reg = reviewed_registry()
+    req = reg.prepare(
+        "inbound_shipments_quote_get",
+        params={"shipmentId": "sample", "quoteType": "Parcel", "WM_GLOBAL_VERSION": "3.1"},
+    )
+    with monkeypatch.context() as patch:
+        http, sent = transport(patch, "application/json", b"{}")
+        http.execute(store_code=STORE, request=req)
+        assert sent[-1].headers["wm_global_version"] == "3.1"
+        assert sent[-1].headers["wm_market"] == "US"
+        assert dict(sent[-1].url.params) == {"shipmentId": "sample", "quoteType": "Parcel"}
+    req = reg.prepare(
+        "wfs_inventory_reconciliation_download",
+        params={"monthYear": "12-2026", "WM_GLOBAL_VERSION": "3.1"},
+    )
+    http, sent = transport(monkeypatch, "application/octet-stream", b"synthetic")
+    http.execute(store_code=STORE, request=req)
+    assert sent[-1].headers["wm_market"] == "us"

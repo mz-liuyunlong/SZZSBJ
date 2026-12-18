@@ -130,9 +130,12 @@ def event_for(key, params):
 
 samples = {
     "wfs_inventory": {"limit": 1},
-    "inbound_shipments": {"fromCreatedDate": 1761000000, "toCreatedDate": 1762000000},
+    "inbound_shipments": {
+        "fromCreateDate": "2026-10-01T00:00:00.000Z",
+        "toCreateDate": "2026-10-02T23:59:59.999Z",
+    },
     "inbound_shipment_items": {"shipmentId": "sample-shipment"},
-    "inventory_log": {"gtin": "12345678901234", "fromDate": "2026-10-01", "toDate": "2026-10-31"},
+    "inventory_log": {"gtin": "12345678901234", "startDate": "2026-10-01", "endDate": "2026-10-31"},
 }
 for key, params in samples.items():
     signed = event_for(key, params)

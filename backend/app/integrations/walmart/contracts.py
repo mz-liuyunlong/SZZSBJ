@@ -623,6 +623,35 @@ class ContractRegistry:
                     raise ContractError("WALMART_REPORT_WINDOW_INVALID")
             elif "dateGranularity" in body:
                 raise ContractError("WALMART_REPORT_GRANULARITY_INVALID")
+        if key == "items_search":
+            count = sum(bool(values.get(k)) for k in ("asin", "gtin", "upc", "ean", "isbn"))
+            if values.get("responseFormat") == "SPEC":
+                if count != 1 or "query" in values:
+                    raise ContractError("WALMART_FIELD_INVALID")
+            elif "asin" in values or (not count and not values.get("query")):
+                raise ContractError("WALMART_FIELD_INVALID")
+        if isinstance(body, dict):
+            if key == "items_spec" and (
+                body.get("feedType") in {"MP_WFS_ITEM", "MP_ITEM", "MP_MAINTENANCE"}
+                and not body.get("productTypes")
+                or body.get("feedType") == "MP_VIRTUAL_PACK_BUNDLE"
+                and "productTypes" in body
+            ):
+                raise ContractError("WALMART_FIELD_INVALID")
+            if key in {"sem_campaign_create", "sem_campaign_update"}:
+                meta = body.get("metadata", {})
+                if not isinstance(meta, dict) or (not meta and not body.get("itemsOperations")):
+                    raise ContractError("WALMART_BODY_REQUIRED_FIELD")
+                if (
+                    "dailyBudget" in meta
+                    and "totalBudget" in meta
+                    and meta["totalBudget"] < meta["dailyBudget"]
+                ) or (
+                    "startDate" in meta
+                    and "endDate" in meta
+                    and meta["endDate"] < meta["startDate"]
+                ):
+                    raise ContractError("WALMART_FIELD_INVALID")
         path = operation.path
         query: dict[str, Any] = {}
         headers: dict[str, str] = {}
@@ -656,6 +685,25 @@ class ContractRegistry:
                     headers[header] = public_wire.header_value(value)
                 except public_wire.WireRejected as error:
                     raise ContractError(str(error)) from None
+        if key == "sww_ship_on_date_get":
+            try:
+                datetime.strptime(query["estimatedShipDate"], "%m/%d/%Y")
+            except (ValueError, KeyError, TypeError):
+                raise ContractError("WALMART_FIELD_INVALID") from None
+        if key in {"inbound_shipments", "inventory_log"}:
+            start, end = (
+                ("fromCreateDate", "toCreateDate")
+                if key == "inbound_shipments"
+                else ("startDate", "endDate")
+            )
+            if start in query and end in query:
+                try:
+                    if datetime.fromisoformat(
+                        query[start].replace("Z", "+00:00")
+                    ) > datetime.fromisoformat(query[end].replace("Z", "+00:00")):
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise ContractError("WALMART_FIELD_INVALID") from None
         if operation.wire is not None:
             try:
                 public_wire.validate_public_path(path)

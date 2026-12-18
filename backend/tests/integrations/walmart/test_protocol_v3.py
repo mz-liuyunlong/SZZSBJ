@@ -41,8 +41,8 @@ from app.integrations.walmart.unified_api import (
 from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS
 
 NOW = 1_761_900_000
-STORE = "HK2614"
-FUNCTION = "szzsbj-walmart-hk2614-executor"
+STORE = "HK0001"
+FUNCTION = "synthetic-executor-one"
 ACTOR = {"kind": "system", "uid": "pmc-wfs-creation"}
 
 
@@ -66,7 +66,7 @@ class DenyAllPolicy:
 
 @pytest.fixture
 def signer() -> ContractSigner:
-    return ContractSigner.generate(kid="szzsbj-test", registry=reviewed_registry())
+    return ContractSigner.generate(kid="test-key", registry=reviewed_registry())
 
 
 def _verifier(signer: ContractSigner, *, clock=lambda: NOW, **kwargs: Any) -> ContractVerifier:
@@ -175,7 +175,14 @@ def _preview_body() -> dict[str, Any]:
     return {
         "header": {"headerAttributes": {}},
         "payload": {
-            "inboundOrderId": "PMC-TEST-HK2614-ABC123456789",
+            "inboundOrderId": "PMC-TEST-HK0001-ABC123456789",
+            "returnAddress": {
+                "addressLine1": "1 Main St",
+                "city": "Example",
+                "stateCode": "CA",
+                "countryCode": "US",
+                "postalCode": "90001",
+            },
             "orderItems": [
                 {
                     "productId": "00012345678905",
@@ -296,7 +303,14 @@ def test_contract_shape_violations_are_rejected(mutate):
 
 
 def test_sign_verify_roundtrip(signer, verifier):
-    event = _event(signer, "inbound_shipments", params={"fromCreatedDate": 1, "toCreatedDate": 2})
+    event = _event(
+        signer,
+        "inbound_shipments",
+        params={
+            "fromCreateDate": "2026-10-01T00:00:00.000Z",
+            "toCreateDate": "2026-10-02T23:59:59.999Z",
+        },
+    )
     verified = verifier.verify(event)
     assert verified.operation.key == "inbound_shipments"
     assert verified.contract_sha256 == sha256_hex(event["contract"])
@@ -377,9 +391,9 @@ def test_signer_only_signs_registered_contracts(signer):
         ),
         (lambda e: e.__setitem__("method", "PUT"), "WALMART_SIGNATURE_INVALID"),
         (lambda e: e.__setitem__("params", {"limit": 9}), "WALMART_SIGNATURE_INVALID"),
-        (lambda e: e.__setitem__("store_code", "HK2613"), "WALMART_STORE_NOT_AUTHORIZED"),
+        (lambda e: e.__setitem__("store_code", "HK0002"), "WALMART_STORE_NOT_AUTHORIZED"),
         (
-            lambda e: e.__setitem__("function_name", "szzsbj-walmart-hk2613-executor"),
+            lambda e: e.__setitem__("function_name", "synthetic-executor-two"),
             "WALMART_FUNCTION_MISMATCH",
         ),
         (lambda e: e.__setitem__("approval_ref", "other"), "WALMART_SIGNATURE_INVALID"),
@@ -396,7 +410,7 @@ def test_signer_only_signs_registered_contracts(signer):
             lambda e: e["auth"].__setitem__("sig", base64.b64encode(b"x" * 64).decode()),
             "WALMART_SIGNATURE_INVALID",
         ),
-        (lambda e: e.__setitem__("auth", {"kid": "szzsbj-test"}), "WALMART_SIGNATURE_INVALID"),
+        (lambda e: e.__setitem__("auth", {"kid": "test-key"}), "WALMART_SIGNATURE_INVALID"),
     ],
 )
 def test_tampering_is_detected(signer, verifier, change, code):
@@ -475,7 +489,7 @@ def test_cross_instance_replay_is_refused_by_a_shared_store(signer, tmp_path):
     read = _event(signer, "wfs_inventory", params={"limit": 1}, request_id="6" * 32)
     assert _executor(mem_b, FakeTransport()).handle(read)["success"] is True
     # Marker files hold the expiry; a missing directory is refused up front.
-    assert sorted(p.name for p in shared.iterdir())[0].startswith("szzsbj-test.")
+    assert sorted(p.name for p in shared.iterdir())[0].startswith("test-key.")
     with pytest.raises(ContractError, match="WALMART_REPLAY_STORE_UNAVAILABLE"):
         FileReplayStore(tmp_path / "missing")
 
@@ -493,15 +507,15 @@ def test_redis_replay_store_uses_set_nx():
 
     store = RedisReplayStore(FakeRedis())
     assert store.shared
-    assert store.claim("szzsbj-test", "a" * 32, NOW + 120, NOW) is True
-    assert store.claim("szzsbj-test", "a" * 32, NOW + 120, NOW) is False
+    assert store.claim("test-key", "a" * 32, NOW + 120, NOW) is True
+    assert store.claim("test-key", "a" * 32, NOW + 120, NOW) is False
 
     class Broken:
         def set(self, *a, **k):
             raise ConnectionError("down")
 
     with pytest.raises(ContractError, match="WALMART_REPLAY_STORE_UNAVAILABLE"):
-        RedisReplayStore(Broken()).claim("szzsbj-test", "b" * 32, NOW + 120, NOW)
+        RedisReplayStore(Broken()).claim("test-key", "b" * 32, NOW + 120, NOW)
 
 
 def test_public_key_env_parsing_and_rotation():
@@ -549,7 +563,13 @@ def test_v3_read_executes_without_any_allowlist(signer, verifier):
     transport = FakeTransport(data={"elements": {"inventory": []}})
     executor = _executor(verifier, transport)
     event = _event(
-        signer, "inbound_shipments", params={"fromCreatedDate": 1, "toCreatedDate": 2, "limit": 50}
+        signer,
+        "inbound_shipments",
+        params={
+            "fromCreateDate": "2026-10-01T00:00:00.000Z",
+            "toCreateDate": "2026-10-02T23:59:59.999Z",
+            "limit": 50,
+        },
     )
     result = executor.handle(event)
     assert result["success"] is True and result["protocol"] == 3
@@ -560,7 +580,11 @@ def test_v3_read_executes_without_any_allowlist(signer, verifier):
     assert result["data"] == {"elements": {"inventory": []}} and result["provider_error"] is None
     store, request = transport.calls[0]
     assert store == STORE and request.path == "/v3/fulfillment/inbound-shipments"
-    assert request.query == {"fromCreatedDate": 1, "toCreatedDate": 2, "limit": 50}
+    assert request.query == {
+        "fromCreateDate": "2026-10-01T00:00:00.000Z",
+        "toCreateDate": "2026-10-02T23:59:59.999Z",
+        "limit": 50,
+    }
 
 
 def test_v3_new_contract_needs_only_a_registry_entry():
@@ -580,7 +604,7 @@ def test_v3_new_contract_needs_only_a_registry_entry():
     registry = ContractRegistry(
         (*(reviewed_registry().get(k) for k in reviewed_registry().keys()), new_op)
     )
-    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    signer = ContractSigner.generate(kid="test-key", registry=registry)
     verifier = _verifier(signer)
     event = _event(signer, "brand_new_report", params={"limit": 5}, registry=registry)
     transport = FakeTransport()
@@ -659,7 +683,7 @@ def test_non_get_marked_read_only_is_still_a_write_in_the_cloud():
         permission="action:walmart:marketplace:read",
     )
     registry = ContractRegistry((sneaky,))
-    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    signer = ContractSigner.generate(kid="test-key", registry=registry)
     assert risk_for("POST", "sneaky_post") == "write"
     event = _event(signer, "sneaky_post", body={"q": "x"}, registry=registry)
     assert event["risk"] == "write"
@@ -694,7 +718,7 @@ def test_v3_event_shape_rejections(signer):
     assert executor.handle(headers)["status"] == "WALMART_EVENT_INVALID"
     other_store = WalmartCloudExecutor(
         registry=ContractRegistry(()),
-        store_allowlist=frozenset({"HK2613"}),
+        store_allowlist=frozenset({"HK0002"}),
         policy=DenyAllPolicy(),
         transport=FakeTransport(),
         verifier=_verifier(signer),
@@ -732,7 +756,10 @@ def test_legacy_v1_keeps_its_own_allowlist_and_v3_is_off_without_keys(signer):
     }
     assert legacy.handle(v1)["success"] is True
     not_approved = dict(v1, api_key="inbound_shipments", path="/v3/fulfillment/inbound-shipments")
-    not_approved["query"] = {"fromCreatedDate": 1, "toCreatedDate": 2}
+    not_approved["query"] = {
+        "fromCreateDate": "2026-10-01T00:00:00.000Z",
+        "toCreateDate": "2026-10-02T23:59:59.999Z",
+    }
     assert legacy.handle(not_approved)["status"] == "WALMART_OPERATION_NOT_APPROVED"
     # Even a v3-enabled function keeps the legacy allowlist for v1 events.
     mixed = WalmartCloudExecutor(
@@ -776,7 +803,14 @@ class _ClientGateway:
         )
 
 
-def test_bridge_v3_end_to_end_through_client(signer, live_verifier):
+@pytest.fixture
+def synthetic_store_route(monkeypatch):
+    from app.integrations.walmart.planner import STORE_ROUTES
+
+    monkeypatch.setitem(STORE_ROUTES, STORE, ("fixture", None))
+
+
+def test_bridge_v3_end_to_end_through_client(signer, live_verifier, synthetic_store_route):
     transport = FakeTransport(data={"elements": {"inventory": [{"sku": "A"}]}})
     invoker = RecordingInvoker(_executor(live_verifier, transport))
     bridge = ProtectedScfBridge(invoker, version=3, signer=signer, function_name=FUNCTION)
@@ -943,7 +977,7 @@ def _forged(key: str, **changes: Any) -> tuple[ContractSigner, ContractRegistry]
 
     forged = _replace(reviewed_registry().get(key), **changes)
     registry = ContractRegistry((forged,))
-    return ContractSigner.generate(kid="szzsbj-test", registry=registry), registry
+    return ContractSigner.generate(kid="test-key", registry=registry), registry
 
 
 def test_read_only_post_key_pointed_at_a_write_path_is_refused_before_any_call():
@@ -988,7 +1022,7 @@ def test_built_in_read_only_post_runs_with_the_package_contract(signer):
     event = _event(
         signer,
         "sem_campaigns_performance_summary",
-        body={"startDate": "2026-10-01", "endDate": "2026-10-31"},
+        body={"filters": [{"field": "duration", "values": ["2026-10-01", "2026-10-31"]}]},
     )
     result = _executor(_verifier(signer), transport, max_risk="read").handle(event)
     assert result["success"] is True and result["risk"] == "read"
@@ -997,7 +1031,9 @@ def test_built_in_read_only_post_runs_with_the_package_contract(signer):
         "POST",
         "/v3/advertising/sem/campaigns/performance-summary",
     )
-    assert request.body == {"startDate": "2026-10-01", "endDate": "2026-10-31"}
+    assert request.body == {
+        "filters": [{"field": "duration", "values": ["2026-10-01", "2026-10-31"]}]
+    }
 
 
 def test_sem_write_runs_through_the_same_write_gate(signer):
@@ -1028,7 +1064,7 @@ def test_sem_write_runs_through_the_same_write_gate(signer):
     assert transport.calls[0][1].path == "/v3/advertising/sem/campaigns/1/stop"
 
 
-def test_write_factory_accepts_sem_write_keys():
+def test_write_factory_accepts_sem_write_keys(synthetic_store_route):
     from app.integrations.walmart.scf_write_factory import make_walmart_write_api
 
     class _Identity:
@@ -1385,7 +1421,7 @@ def test_shared_v3_new_get_requires_only_independent_policy_update(
         permission="action:walmart:reports:read",
     )
     registry = ContractRegistry((op,))
-    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    signer = ContractSigner.generate(kid="test-key", registry=registry)
     verifier = _verifier(signer)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
 
@@ -1412,7 +1448,7 @@ def test_shared_v3_new_get_requires_only_independent_policy_update(
     assert scf_runtime.shared_contract_scope(STORE, contract) == scope
     contract["permission"] = "action:walmart:other:read"
     assert scf_runtime.shared_contract_scope(STORE, contract) != scope
-    assert scf_runtime.shared_contract_scope("HK2613", first["contract"]) != scope
+    assert scf_runtime.shared_contract_scope("HK0002", first["contract"]) != scope
 
 
 def test_shared_v3_requires_exact_non_get_approval(
@@ -1460,7 +1496,7 @@ def test_shared_v3_new_write_requires_policy_and_exact_approval(monkeypatch, sha
         permission="action:walmart:reports:write",
     )
     registry = ContractRegistry((op,))
-    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    signer = ContractSigner.generate(kid="test-key", registry=registry)
     verifier = _verifier(signer)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
 
@@ -1545,7 +1581,7 @@ def test_shared_v3_new_write_cannot_alias_or_self_declare_read(
         mutating=mutating,
     )
     registry = ContractRegistry((op,))
-    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    signer = ContractSigner.generate(kid="test-key", registry=registry)
     verifier = _verifier(signer)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
     event = _event(signer, op.key, body={}, approval_ref="synthetic-review", registry=registry)
@@ -1668,7 +1704,7 @@ def test_shared_policy_cannot_select_legacy_or_alternate_egress(monkeypatch, egr
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
     monkeypatch.setenv(scf_runtime.DIRECT_APPROVED_ENV, "1")
     monkeypatch.setenv(scf_runtime.DIRECT_PROTECTED_APPROVED_ENV, "1")
-    monkeypatch.setenv("SZZSBJ_WALMART_PRIVATE_PROXIES", '{"HK2614":"http://10.0.0.1:8080"}')
+    monkeypatch.setenv("SZZSBJ_WALMART_PRIVATE_PROXIES", '{"HK0001":"http://192.0.2.1:8080"}')
     with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
         scf_runtime._transport_from_env(
             store=STORE, secrets=object(), signed=True, write_mode=write_mode
@@ -1714,7 +1750,7 @@ def test_public_wire_uses_independent_policy_and_exact_event(
         },
     )
     registry = ContractRegistry((op,))
-    signer = ContractSigner.generate(kid="szzsbj-test", registry=registry)
+    signer = ContractSigner.generate(kid="test-key", registry=registry)
     verifier = _verifier(signer)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
     transport.data = WireResult(200, {"receipt": "synthetic"}, {}, "application/json")

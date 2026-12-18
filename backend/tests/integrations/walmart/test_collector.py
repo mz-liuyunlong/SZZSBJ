@@ -102,6 +102,9 @@ def test_inventory_log_requires_explicit_gtin_source_and_deduplicates() -> None:
     )
     assert len([call for call in client.calls if call[0] == "inventory_log"]) == 1
     assert result["manifest"]["status"] == "SUCCESS"
+    params = client.calls[0][1]
+    assert params["startDate"] == "2026-10-01" and params["endDate"] == "2026-10-02"
+    assert not {"fromDate", "toDate"} & params.keys()
     item_file = result["artifacts"]["raw/inventory_log_items.jsonl"]
     assert '"item_id": "B"' in item_file
     assert "DUPLICATE_GTIN" in item_file
@@ -126,7 +129,7 @@ def test_no_gtin_does_not_call_walmart_and_write_keys_are_rejected() -> None:
         )
 
 
-def test_inbound_shipment_date_filters_use_worker_epoch_milliseconds() -> None:
+def test_inbound_shipment_date_filters_use_utc_date_times() -> None:
     client = FakeClient(
         {"inbound_shipments": [(200, {"inboundShipments": [], "headers": {"totalCount": 0}})]}
     )
@@ -136,5 +139,5 @@ def test_inbound_shipment_date_filters_use_worker_epoch_milliseconds() -> None:
         to_date=date(2026, 10, 2),
     )
     params = client.calls[0][1]
-    assert params["fromCreatedDate"] == 1790812800000
-    assert params["toCreatedDate"] == 1790985599999
+    assert params["fromCreateDate"] == "2026-10-01T00:00:00.000Z"
+    assert params["toCreateDate"] == "2026-10-02T23:59:59.999Z"

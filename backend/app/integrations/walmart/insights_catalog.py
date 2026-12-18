@@ -15,16 +15,12 @@ _BOOL = ("true", "false")
 LISTING_QUALITY_ITEMS_BODY_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
-        "viewTrendingItems": {"type": "boolean"},
-        "wfsFlag": {"type": "boolean"},
-        "hasIssue": {"type": "boolean"},
-        "inDemandIndicator": {"type": "boolean"},
-        "skus": {"type": "array", "items": {"type": "string"}, "maxItems": 1000},
-        "productTypes": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
-        "brands": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
-        "limit": {"type": "integer"},
-        "offset": {"type": "integer"},
-        "nextCursor": {"type": "string"},
+        "query": {"type": "object", "minProperties": 1},
+        "filters": {
+            "type": "array",
+            "items": {"type": "object", "minProperties": 1},
+            "maxItems": 1000,
+        },
     },
     "additionalProperties": False,
 }
@@ -59,7 +55,15 @@ _OPERATIONS = (
         key="insights_listing_quality_items",
         method="POST",
         path="/v3/insights/items/listingQuality/items",
-        fields=(),
+        fields=(
+            Field(
+                "limit",
+                "query",
+                kind="integer",
+                schema={"type": "integer", "minimum": 1, "maximum": 200},
+            ),
+            Field("nextCursor", "query"),
+        ),
         has_body=True,
         body_required=True,
         request_schema=LISTING_QUALITY_ITEMS_BODY_SCHEMA,
@@ -70,7 +74,9 @@ _OPERATIONS = (
         key="insights_unpublished_counts",
         method="GET",
         path="/v3/insights/items/unpublished/counts",
-        fields=(Field("fromDate", "query"),),
+        fields=(
+            Field("fromDate", "query", required=True, schema={"type": "string", "format": "date"}),
+        ),
         source=_DOC + "get-unpublished-item-insights",
     ),
     Operation(
@@ -78,7 +84,7 @@ _OPERATIONS = (
         method="GET",
         path="/v3/insights/items/unpublished/items",
         fields=(
-            Field("fromDate", "query"),
+            Field("fromDate", "query", required=True, schema={"type": "string", "format": "date"}),
             Field(
                 "unpublishedReasonCode",
                 "query",
@@ -91,7 +97,12 @@ _OPERATIONS = (
                 ),
             ),
             Field("limit", "query", kind="integer", maximum=1000),
-            Field("offset", "query", kind="integer"),
+            Field("offerLifecycleStatus", "query"),
+            Field("condition", "query"),
+            *(
+                Field(n, "query", kind="boolean")
+                for n in ("marketTrending", "itemsWithInventory", "isCustomerFavorite")
+            ),
         ),
         source=_DOC + "get-unpublished-item-insights",
     ),

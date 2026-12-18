@@ -39,7 +39,8 @@ def _request(key: str, query: dict[str, Any], *, path: str | None = None) -> Pre
 
 def test_profiles_exactly_match_packaged_contracts() -> None:
     registry = reviewed_registry()
-    assert len(RATE_PROFILES) == 62
+    assert len(RATE_PROFILES) == 75
+    assert set(RATE_PROFILES) == {k for k in registry.keys() if registry.get(k).wire is None}
     for key, (method, path, rules) in RATE_PROFILES.items():
         operation = registry.get(key)
         assert (operation.method, operation.path) == (method, path)

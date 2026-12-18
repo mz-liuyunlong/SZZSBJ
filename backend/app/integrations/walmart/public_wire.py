@@ -149,6 +149,7 @@ def validate_profile(profile: Any) -> None:
         "store_headers",
         "provider_basic",
         "pending_file",
+        "lowercase_market",
         "identity_sha256",
         "return_write_response",
         "download",
@@ -179,6 +180,7 @@ def validate_profile(profile: Any) -> None:
         "large_transfer",
         "provider_basic",
         "pending_file",
+        "lowercase_market",
     ):
         if type(profile.get(flag, False)) is not bool:
             raise WireRejected("WALMART_WIRE_PROFILE_INVALID")

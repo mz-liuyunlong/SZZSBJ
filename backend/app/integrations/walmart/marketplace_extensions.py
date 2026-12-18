@@ -214,7 +214,6 @@ def _reports() -> tuple[Operation, ...]:
                 **REPORT_REQUEST_BODY_SCHEMA,
                 "properties": {
                     **cast(dict[str, Any], REPORT_REQUEST_BODY_SCHEMA["properties"]),
-                    "excludeColumns": _strings(10000),
                     **(
                         {
                             "dateGranularity": {

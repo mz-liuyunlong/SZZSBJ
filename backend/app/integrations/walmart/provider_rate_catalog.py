@@ -1,6 +1,6 @@
 """Main-project defaults for verified packaged Walmart operation quotas.
 
-Values are the official US Marketplace rate-table defaults, used as conservative
+Values use US Marketplace defaults or explicitly noted local fallbacks as
 per-store admission ceilings. Walmart may assign seller/app-specific limits;
 observed token headers and 429 replenishment data can tighten a live bucket.
 This catalog does not grant provider or store permission.
@@ -113,7 +113,94 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
             _rule("item_get", 60, MINUTE, query_present=True),
         ),
     ),
-    "items_search": _one("items_search", "GET", "/v3/items/walmart/search", 200, MINUTE),
+    "items_search": (
+        "GET",
+        "/v3/items/walmart/search",
+        (
+            _rule("provider_items_search", 200, MINUTE),
+            {
+                **_rule("provider_items_search_spec", 1000, 24 * HOUR),
+                "match": {"responseFormat": "SPEC"},
+            },
+        ),
+    ),
+    "price_incentives_list": _one(
+        "price_incentives_list", "GET", "/v3/price/incentives", 3, MINUTE
+    ),
+    "shipping_settings_get": _one(
+        "shipping_settings_get",
+        "GET",
+        "/v3/settings/shippingprofile",
+        100,
+        MINUTE,
+        group="provider_shipping_profile_get",
+    ),
+    "inventories_sku_get": _one(
+        "inventories_sku_get",
+        "GET",
+        "/v3/inventories/{sku}",
+        200,
+        MINUTE,
+        group="provider_inventory_by_sku_nodes",
+    ),
+    "utilities_taxonomy": _one("utilities_taxonomy", "GET", "/v3/utilities/taxonomy", 20, MINUTE),
+    "webhooks_event_types": _one(
+        "webhooks_event_types", "GET", "/v3/webhooks/eventTypes", 5, MINUTE
+    ),
+    "webhooks_subscriptions_list": _one(
+        "webhooks_subscriptions_list", "GET", "/v3/webhooks/subscriptions", 50, MINUTE
+    ),
+    "webhook_subscription_status_update": _one(
+        "webhook_subscription_status_update",
+        "PATCH",
+        "/v3/webhooks/subscriptions/{subscriptionId}",
+        5,
+        MINUTE,
+    ),
+    # Local defaults where the US quota table does not enumerate the exact route.
+    # Share list/detail and recon endpoints rather than multiplying their budgets.
+    "return_get": _one(
+        "return_get",
+        "GET",
+        "/v3/returns/{returnOrderId}",
+        50,
+        MINUTE,
+        group="provider_returns_list",
+    ),
+    "recon_report_dates": _one(
+        "recon_report_dates",
+        "GET",
+        "/v3/report/reconreport/availableReconFiles",
+        100,
+        MINUTE,
+        group="recon_legacy_file",
+    ),
+    "recon_report_json": _one(
+        "recon_report_json",
+        "GET",
+        "/v3/report/reconreport/reconFileJson",
+        100,
+        MINUTE,
+        group="recon_legacy_file",
+    ),
+    "report_request_create": _one(
+        "report_request_create",
+        "POST",
+        "/v3/reports/reportRequests",
+        1,
+        MINUTE,
+        group="report_extensions_create",
+    ),
+    "insights_listing_quality_count": _one(
+        "insights_listing_quality_count",
+        "GET",
+        "/v3/insights/items/listingQuality/count",
+        1,
+        MINUTE,
+    ),
+    "wfs_shipment_quantities": _one(
+        "wfs_shipment_quantities", "PUT", "/v3/fulfillment/shipment-quantities", 1, MINUTE
+    ),
     "orders_list": _one("orders_list", "GET", "/v3/orders", 5000, MINUTE),
     "order_get": _one("order_get", "GET", "/v3/orders/{purchaseOrderId}", 5000, MINUTE),
     "orders_released": _one("orders_released", "GET", "/v3/orders/released", 60, MINUTE),
@@ -147,7 +234,7 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
     ),
     "returns_list": _one("returns_list", "GET", "/v3/returns", 50, MINUTE),
     "lagtime_get": _one("lagtime_get", "GET", "/v3/lagtime", 20, HOUR),
-    "items_spec": _one("items_spec", "POST", "/v3/items/spec", 10, MINUTE),
+    "items_spec": _one("items_spec", "POST", "/v3/items/spec", 3, MINUTE),
     "shipping_templates_list": _one(
         "shipping_templates_list", "GET", "/v3/settings/shipping/templates", 300, MINUTE
     ),
@@ -334,4 +421,10 @@ def selected_rules_for_request(request: Any) -> list[dict[str, Any]] | None:
         or contract.get("path") != path
     ):
         raise public_wire.WireRejected("WALMART_RATE_RULE_INVALID")
+    if request.key == "report_request_create":
+        # Approval and the finance job queues track these independent workflows.
+        # Keep new report versions on the existing shared creation ceiling.
+        report = request.query.get("reportType")
+        if report in ("SEM_PERFORMANCE", "WFS_STORAGE_FEE", "SETTLEMENT"):
+            rules = (_rule("provider_report_" + report.lower(), 1, MINUTE),)
     return public_wire.selected_rate_rules(list(rules), request.query)

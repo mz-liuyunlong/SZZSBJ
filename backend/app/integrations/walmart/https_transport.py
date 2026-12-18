@@ -231,6 +231,8 @@ class WalmartHttpsTransport:
                 if request.wire is not None:
                     kwargs.update(wire_kwargs)
                     kwargs["headers"].update(wire_headers)
+                    if request.wire.get("lowercase_market"):
+                        kwargs["headers"]["WM_MARKET"] = "us"
                     # Only a signed, approved wire profile can request this.
                     # The fixed Walmart origin never follows redirects. Nothing
                     # from the caller can set Authorization.
