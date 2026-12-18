@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
 from app.integrations.lingxing.security import canonical_json, redact_json
-from app.integrations.lingxing.wfs_settlement_v2_client import WFS_V2_ENDPOINT
+from app.integrations.lingxing.wfs_settlement_v2_client import WFS_V2_ENDPOINT, v2_page_total
 from app.modules.integration_sync.models import (
     ApiRawBlob,
     ApiRawRequestRef,
@@ -194,8 +194,8 @@ def _page_data(payload: JsonValue) -> tuple[int, list[JsonValue]] | None:
     data = payload.get("data")
     if not isinstance(data, dict):
         return None
-    total, rows = data.get("totalCount"), data.get("dataList")
-    if type(total) is not int or total < 0 or not isinstance(rows, list):
+    total, rows = v2_page_total(payload), data.get("dataList")
+    if total is None or not isinstance(rows, list):
         return None
     if any(not isinstance(row, dict) for row in rows):
         return None

@@ -49,17 +49,37 @@ _CONTRACT = LingxingEndpointContract(
 )
 
 
+def v2_page_total(payload: JsonValue) -> int | None:
+    """Return the page's total count, or None when the page is not trustworthy.
+
+    For an empty result Lingxing sends ``data.totalCount`` as null and puts 0 in the
+    top-level ``total``. Only that exact shape counts as zero: the list must be empty,
+    the top-level ``total`` must be the integer 0 and ``data.total`` must be absent,
+    null or 0. Every other null or non-integer count stays invalid.
+    """
+    if not isinstance(payload, dict) or str(payload.get("code")) != "0":
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("dataList"), list):
+        return None
+    count = data.get("totalCount")
+    if type(count) is int:
+        return count if count >= 0 else None
+    inner = data.get("total")
+    if (
+        count is None
+        and data["dataList"] == []
+        and type(payload.get("total")) is int
+        and payload["total"] == 0
+        and (inner is None or (type(inner) is int and inner == 0))
+    ):
+        return 0
+    return None
+
+
 def v2_page_succeeded(endpoint: str, response: httpx.Response, payload: JsonValue) -> bool:
     del response
-    if endpoint != WFS_V2_ENDPOINT or not isinstance(payload, dict):
-        return False
-    data = payload.get("data")
-    return (
-        str(payload.get("code")) == "0"
-        and isinstance(data, dict)
-        and isinstance(data.get("dataList"), list)
-        and type(data.get("totalCount")) is int
-    )
+    return endpoint == WFS_V2_ENDPOINT and v2_page_total(payload) is not None
 
 
 class WfsV2PageClient(LingxingReadonlyClient):
