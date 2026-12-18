@@ -181,3 +181,14 @@ def test_sync_control_queue_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
     for key, schedule in default.conf.beat_schedule.items():
         if key != "integration-sync-scheduler":
             assert isolated.conf.beat_schedule[key] == schedule
+
+
+def test_pmc_wfs_shipment_board_tick_is_scheduled_on_the_integration_queue() -> None:
+    celery = create_celery_app(broker_url="memory://")
+    assert "app.modules.pmc_wfs.board_tasks" in TASK_IMPORTS
+    assert celery.conf.beat_schedule["pmc-wfs-shipment-board-tick"] == {
+        "task": "pmc_wfs.shipment_board_tick",
+        "schedule": 300.0,
+        "options": {"expires": 290},
+    }
+    assert TASK_ROUTES["pmc_wfs.*"]["queue"] == INTEGRATION_QUEUE

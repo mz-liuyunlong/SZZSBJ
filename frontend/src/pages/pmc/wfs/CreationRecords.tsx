@@ -2,12 +2,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Modal, Space, Table, Tag } from "antd";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { creationError, creationLabels, downloadCreationLabel, listCreationOperations, recoverCreation, type RecoverAction } from "./creationApi";
+import { boardLink } from "./shipmentBoardApi";
 
 const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date(v)) : "—";
 
-export default function CreationRecords({ orderId, scope, canCreate, onClose, onRefresh }: {
-  orderId: string; scope: string; canCreate: boolean; onClose: () => void; onRefresh: () => Promise<unknown>;
+export default function CreationRecords({ orderId, scope, canCreate, canViewBoard = false, onClose, onRefresh }: {
+  orderId: string; scope: string; canCreate: boolean; canViewBoard?: boolean; onClose: () => void; onRefresh: () => Promise<unknown>;
 }) {
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
@@ -36,7 +38,7 @@ export default function CreationRecords({ orderId, scope, canCreate, onClose, on
       { title: "单号", render: (_, t) => t.inbound_order_id ?? "提交后生成" },
       { title: "箱 / 件", render: (_, t) => `${t.allocation.boxes} / ${t.allocation.units}` },
       { title: "状态", render: (_, t) => <span>{creationLabels[t.state]}{t.state === "RUNNING" && t.polls !== null ? `（已查询 ${t.polls}/${t.max_polls} 次）` : ""}{t.error_message ? `：${t.error_message}` : ""}</span> },
-      { title: "货件号 · FC · 箱唛", render: (_, t) => t.shipments.map((s) => <div key={s.shipment_id}>{s.shipment_id} · {s.fc ?? "FC 待返回"} · {s.label_state === "READY" ? <Button type="link" size="small" disabled={busy} onClick={() => void perform(() => downloadCreationLabel(op.id, s.shipment_id))}>下载箱唛</Button> : s.label_state === "FAILED" ? "箱唛获取失败" : "箱唛获取中"}</div>) },
+      { title: "货件号 · FC · 箱唛", render: (_, t) => t.shipments.map((s) => <div key={s.shipment_id}>{s.shipment_id}{canViewBoard && <> <Link to={boardLink(s.shipment_id)}>去货件看板</Link></>} · {s.fc ?? "FC 待返回"} · {s.label_state === "READY" ? <Button type="link" size="small" disabled={busy} onClick={() => void perform(() => downloadCreationLabel(op.id, s.shipment_id))}>下载箱唛</Button> : s.label_state === "FAILED" ? "箱唛获取失败" : "箱唛获取中"}</div>) },
     ]} /> }} />
   </Modal>;
 }

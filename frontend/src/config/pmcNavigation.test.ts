@@ -30,7 +30,7 @@ describe("PMC navigation contract", () => {
   });
   it("puts 待创建货件 under WFS with its own view permission and no planned leaves remain", () => {
     const wfs = pmc.children.filter((p) => p.sidebarSection === "pmc-wfs");
-    expect(wfs.map((p) => p.title)).toEqual(["待创建货件"]);
+    expect(wfs.map((p) => p.title)).toEqual(["待创建货件", "WFS 货件看板"]);
     const page = wfs[0];
     expect(page.status).toBe("testing");
     expect(getPagePermissionKey(page)).toBe("page:pmc:wfs-pending-packing:view");
@@ -39,7 +39,12 @@ describe("PMC navigation contract", () => {
     expect(isMockPageVisibleForRole("user", page, [])).toBe(false);
     expect(resolveRoute("/pmc/wfs/pending-packing")).toMatchObject({ kind: "allowed", route: { page: { key: "pmc_wfs_pending_packing" } } });
     expect(pmc.children.filter((p) => p.status === "disabled")).toHaveLength(0);
-    expect(resolveRoute("/pmc/wfs/shipments").kind).toBe("unknown");
+    const board = wfs[1];
+    expect(getPagePermissionKey(board)).toBe("page:pmc:wfs-shipment-board:view");
+    expect(isMockPageAccessibleForRole("user", board, ["page:pmc:wfs-shipment-board:view"])).toBe(true);
+    expect(isMockPageAccessibleForRole("user", board, ["page:pmc:wfs-pending-packing:view"])).toBe(false);
+    expect(isMockPageVisibleForRole("user", board, [])).toBe(false);
+    expect(resolveRoute("/pmc/wfs/shipments")).toMatchObject({ kind: "allowed", route: { page: { key: "pmc_wfs_shipment_board" } } });
   });
   it("does not restore removed container tabs or register navigable groups", () => {
     expect(navigationRedirects["/pmc/domestic-warehouse-board"]).toBe("/pmc/domestic/batches");
