@@ -55,6 +55,7 @@ def request_store_token(
             or not isinstance(token, str)
             or not token
             or len(token) > 8192
+            or any(char.isspace() for char in token)
             or type(expiry) is not int
             or not 1 <= expiry <= 900
             or set(result) != {"success", "operation", "store_code", "access_token", "expires_in"}

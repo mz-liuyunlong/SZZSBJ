@@ -45,7 +45,9 @@ def issue_store_token(
         raise TokenBrokerRejected("TOKEN_STORE_BINDING_INVALID")
     if not isinstance(event, dict) or set(event) != {"version", "operation", "store_code"}:
         raise TokenBrokerRejected("TOKEN_REQUEST_INVALID")
-    if event["version"] != 1 or event["operation"] != "issue_store_token":
+    if type(event["version"]) is not int or event["version"] != 1:
+        raise TokenBrokerRejected("TOKEN_REQUEST_INVALID")
+    if event["operation"] != "issue_store_token":
         raise TokenBrokerRejected("TOKEN_REQUEST_INVALID")
     if event["store_code"] != bound_store:
         raise TokenBrokerRejected("TOKEN_CROSS_STORE_DENIED")
@@ -57,16 +59,16 @@ def issue_store_token(
             proxy = _private_proxy(proxy)
         except Exception:
             raise TokenBrokerRejected("TOKEN_APPROVED_EGRESS_REQUIRED") from None
-    credentials: ClientCredentials = secret_resolver.get_store_credentials(bound_store)
-    authorization = base64.b64encode(
-        (credentials.client_id + ":" + credentials.client_secret).encode("utf-8")
-    ).decode("ascii")
-    headers = {
-        "Authorization": "Basic " + authorization,
-        "Accept": "application/json",
-        "WM_SVC.NAME": "Walmart Marketplace",
-    }
     try:
+        credentials: ClientCredentials = secret_resolver.get_store_credentials(bound_store)
+        authorization = base64.b64encode(
+            (credentials.client_id + ":" + credentials.client_secret).encode("utf-8")
+        ).decode("ascii")
+        headers = {
+            "Authorization": "Basic " + authorization,
+            "Accept": "application/json",
+            "WM_SVC.NAME": "Walmart Marketplace",
+        }
         if post is None:
             with httpx.Client(
                 proxy=proxy, timeout=12.0, trust_env=False, follow_redirects=False
@@ -85,6 +87,7 @@ def issue_store_token(
             not isinstance(token, str)
             or not token
             or len(token) > 8192
+            or any(char.isspace() for char in token)
             or type(expires) is not int
             or not 1 <= expires <= 900
         ):
@@ -112,6 +115,7 @@ def scf_token_handler(event: object, context: object) -> dict[str, Any]:
         not _STORE.fullmatch(store)
         or not isinstance(event, dict)
         or set(event) != {"version", "operation", "store_code"}
+        or type(event.get("version")) is not int
         or event.get("version") != 1
         or event.get("operation") != "issue_store_token"
         or event.get("store_code") != store
