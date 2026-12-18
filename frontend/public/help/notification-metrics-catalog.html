@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>通知规则使用说明（采购逾期指标草稿）</title>
+<style>body{font-family:-apple-system,"Microsoft YaHei",sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#1f2937}h1{font-size:24px}h2{font-size:18px;margin-top:28px}code{background:#f3f4f6;padding:1px 5px;border-radius:4px}</style>
+</head>
+<body><main>
+<h1>通知规则使用说明（采购逾期指标草稿）</h1>
+<p>入口：设置 → 业务配置 → 通知规则。本页在现有通知规则编辑器中增加“采购逾期”唯一预警指标的草稿编辑与合成模拟。P1 只保存草稿和离线模拟，<strong>不启用规则、不连接业务库、不发送飞书消息或私聊</strong>，投递数量恒为 0。</p>
+<h2>能做什么</h2>
+<ol>
+<li>新增或编辑规则时，先选择业务页面（当前仅“采购看板”），再选择预警指标（当前仅“采购逾期”）。目录只显示当前账号可见且已批准的条目。</li>
+<li>选择指标后，条件字段、可选运算符、数值单位、枚举值和默认条件都来自后端指标目录，页面不维护硬编码字段副本。</li>
+<li>填写条件后可在“模拟验证”页输入合成样本，查看命中 / 未命中 / 无法判断、条件追踪、命中分支与消息预览。模拟不会读取真实收件人目录，也不会产生投递记录。</li>
+<li>保存草稿后会重新读取已保存的规则，确认草稿内容和版本。规则始终为草稿状态，页面不提供启用入口。</li>
+<li>列表中的“版本”可查看历史版本；有管理权限的用户可恢复旧版本，恢复会生成新的草稿版本，仍需重新检查。</li>
+</ol>
+<h2>切换页面或指标的提示</h2>
+<p>切换业务页面或预警指标时会提示并重置：触发条件、恢复条件、条件分支、通知对象与发送策略。新指标草稿的收件人保持为空，不调用真实通知对象目录。</p>
+<h2>硬准入与无法判断</h2>
+<p>采购逾期指标由系统固定硬准入：采购单阶段属于 S2（待下单）/ S3 / S4（待到货），已归属店铺为“是”，且逾期天数大于 0。自定义条件只能在此基础上缩小范围，不能放宽。</p>
+<p>模拟样本固定提供 <code>stage_code</code>、<code>overdue_days</code>、<code>store_attributed</code> 三项事实；规则引用 <code>wfs_not_ready</code> 时可另行填写。事实缺失或类型不合法时返回“无法判断”，不会当作 0 或命中；阶段为 S0 / S9 / UNKNOWN、未归属店铺或逾期天数 ≤ 0 时返回“未命中”。</p>
+<h2>数据口径与权限</h2>
+<p>指标基于采购看板刷新快照，时区为 UTC，按业务日字段为空（不按读取日重算）。新鲜度上限尚未批准，保持为空（null）；1560 分钟仅作为候选，不在页面生效。触发频率仅作说明，P1 不启动事件。</p>
+<p>目录读取需要费用规则页查看权限，指标还要求采购看板查看权限；保存草稿、版本恢复、隔离维护等写操作沿用现有通知规则写权限（超级管理员）。无权限时页面给出提示，最终以服务端校验为准。</p>
+<h2>旧规则与发送记录</h2>
+<p>旧草稿（无指标键）保留原有业务事件、条件、收件人与策略编辑路径，仍可查看、复制和模拟。P1 不新增导航或第二套后台；通知发送记录、人员映射等入口保持原状。任何页面操作都不会在服务器建表、执行迁移或发送通知。</p>
+<h2>隔离维护与冲突解除（仅维护人员）</h2>
+<p>隔离、恢复与回滚由具备权限的维护人员按 SOP 在隔离合成环境执行。恢复遇到 <code>conflict</code> 不会静默覆盖：用 <code>resolve-conflict --resolution keep-existing</code> 明确保留现有版本；只有同 original_id、同 metric、文档有效的合法冲突，才可在 <code>--confirm-restore-original</code> 后 <code>--resolution restore-original</code> 恢复原版（身份/类型/指标不一致绝不可强制覆盖）。全部冲突解决后 <code>end-maintenance</code> 才可成功并恢复草稿写入。</p>
+<p>草稿身份约定：通过页面或 API 新建的指标草稿，其数据库行 id、公开规则 id 与 <code>event_key</code> 的 <code>nr2_</code> 后缀是同一个 UUID；修复前产生的“数据库 id 与后缀不同”的历史草稿仍可正常隔离与恢复，不会被误判为身份冲突。</p>
+<p><code>resolve-conflict --resolution keep-existing</code> 要求现有模板行确实存在；若已被删除或不存在，会明确拒绝（<code>NOTIFICATION_RULE_QUARANTINE_CONFLICT_EXISTING_NOT_FOUND</code>），记录仍保持未解决，不会假装已解决；批量中任一条不可处理则整批不生效。</p>
+<p>维护控制记录缺失或非法时系统 fail-closed（409 <code>NOTIFICATION_RULE_MAINTENANCE_STATE_INVALID</code>），不会自动重建记录。维护 CLI 会在执行前校验实际数据库目标（隔离库 <code>notification_p1_test</code> 的固定主机/端口/隔离 schema），错误目标直接拒绝；0124 迁移降级会先取共享 advisory lock 再重查隔离记录与维护状态。</p>
+<p>恢复与冲突解除属于维护类写操作：执行前必须处于维护开启状态（先 <code>begin-maintenance</code>），否则拒绝（<code>NOTIFICATION_RULE_MAINTENANCE_NOT_ACTIVE</code>）；仍有未解决隔离/冲突记录时不能 <code>end-maintenance</code>。</p>
+<h2>常见错误</h2>
+<ul>
+<li>指标未批准 / 页面与指标不匹配 / 字段或运算符未登记：检查条件配置并重新选择已批准指标。</li>
+<li>规则正在维护：暂不可保存或恢复，请稍后重试。</li>
+<li>维护控制记录缺失或非法（NOTIFICATION_RULE_MAINTENANCE_STATE_INVALID）：系统 fail-closed，请联系管理员，不要绕过。</li>
+<li>维护未开启（NOTIFICATION_RULE_MAINTENANCE_NOT_ACTIVE）：维护类写操作被拒绝；请先执行 begin-maintenance 再恢复/解除冲突，不要绕过。</li>
+<li>保留现有版本时目标模板不存在（NOTIFICATION_RULE_QUARANTINE_CONFLICT_EXISTING_NOT_FOUND）：记录仍未解决；请按 SOP 核对数据后处理，不要当作已解决。</li>
+<li>草稿存储未就绪：请联系管理员检查迁移；页面不会回退到本地假数据。</li>
+<li>运行能力未开放：仅可保存草稿，不会自动启用。</li>
+</ul>
+<p>相关文档：API 说明见 <code>docs/api/notification-metrics-catalog.md</code>，操作 SOP 见 <code>docs/sop/notification-metrics-catalog.md</code>。隔离、恢复与回滚由具备权限的维护人员按 SOP 在隔离环境执行。</p>
+</main></body></html>

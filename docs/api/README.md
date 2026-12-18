@@ -33,3 +33,5 @@ settings.md
 - `wfs-fee-anomaly-auto-detection.md`（WFS 结算采集、只读检测预览与案件写入门禁）
 - `pmc-domestic-batch-board-api.md`（PMC 国内仓批次看板只读 API）
 - `keyword-planning-v11.md`（关键词 V1.1 本地开发契约；未部署、未开放正式投放）
+- `notification-metrics-catalog.md`（通知指标目录 P1：唯一采购逾期指标目录、草稿、版本恢复与合成模拟；未启用/未外发）
+ - [通知规则中心 V2](notification-studio.md)

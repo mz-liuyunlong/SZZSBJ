@@ -6,6 +6,7 @@ Only super-admins should be allowed to invoke this module via the HTTP route.
 
 from __future__ import annotations
 
+import os
 from threading import Lock
 from time import monotonic
 from typing import Any
@@ -35,7 +36,10 @@ def fetch_live_targets() -> dict[str, Any]:
     except Exception:
         raise FeishuTargetsError("FEISHU_BACKEND_SETTINGS_UNAVAILABLE") from None
     if (
-        not settings.feishu_bot_enabled
+        (
+            not settings.feishu_bot_enabled
+            and os.getenv("SZZSBJ_FEISHU_DIRECTORY_READ_ENABLED") != "true"
+        )
         or not settings.feishu_app_id
         or not settings.feishu_app_secret
     ):

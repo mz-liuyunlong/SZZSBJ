@@ -1,5 +1,18 @@
 # Data Interface Registry
 
+## 2026-12-18 通知指标目录 P1（candidate）
+
+数据源决策：`docs/data-sources/decisions/notification-metrics-catalog-decision.md`；PRP：`PRPs/notification-metrics-catalog.md`；API：`docs/api/notification-metrics-catalog.md`；SOP：`docs/sop/notification-metrics-catalog.md`；交接：`docs/delivery/notification-metrics-catalog-handoff.md`。仅唯一采购逾期指标，P1 只做草稿与合成模拟，投递 0，无外发、无外部 API、无生产迁移。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `GET /api/business-rules/notification-rules/pages`、`GET /api/business-rules/notification-rules/metrics` | 只读代码内注册表 `backend/app/modules/notification_rules/metric_registry.py`；目录依赖 `page:settings:fee-rules:view`，逐指标 `page:pmc:purchase-board:view`；不读 `dws_purchase_board` 业务行；`freshness_max_minutes=null`（1560 仅候选） | candidate |
+| `GET/POST/PUT /api/business-rules/notification-rules`（空后缀，无 `/rules`；含 `/{rule_id}/versions`、`/{rule_id}/restore/{version}`）、`POST /api/business-rules/notification-rules/simulate` | 旧草稿存 `biz_notification_templates` 的 `nr2_` 文档；新 `metric_alert` RuleSpec 增加 `page_key/metric_key`；模拟纯合成、`delivery_count=0`；`enabled=true` 写前 409；维护停写 409 | candidate |
+| 注册表元数据（`page_key`、`metric_key`、`condition_fields`、`scope_fields`、`authority_table`、`authority_fields`、`freshness_field` 等） | NEW_SYSTEM_OWNED；`metric_registry.py` 代码常量；不落表、无运行时写；`status=READY_FOR_PRP` 仅本期一项 | candidate |
+| `ops_notification_rule_quarantine`、`ops_notification_rule_maintenance`（迁移 0124） | NEW_SYSTEM_OWNED；`backend/alembic/versions/20261218_0124_notification_quarantine.py`；隔离记录保留 original_row/actor/reason/rule_version/conflict_detail，持久门禁 `control_key=notification_rule_write` 初始 false；有隔离记录或门禁开时 downgrade 失败关闭 | candidate |
+| `dws_purchase_board` 指标字段血缘 | 仅 REBUILD_SYNC 血缘依据，P1 目录/模拟不读业务行；数据源决策已列字段 | candidate |
+| 前端：设置 → 业务配置 → 通知规则 通知 tab；数据中心 → API文档 →「通知指标目录」 | `NotificationRulesPanel` + `notificationRulesApi.ts`；帮助 `/help/notification-metrics-catalog.html`；API 文档模块注册于 `apiDocsMockData.ts`（`data_center.api_docs.view` 控制） | candidate |
+
 ## Walmart V3 部署策略同步（candidate）
 
 | ID | 来源和目标 | 归属与权限 | 留存与依据 |
@@ -738,3 +751,11 @@ No new permission catalog entries, migrations, provider endpoints, business tabl
 | woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
 
 不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。
+
+## 通知规则中心 V2
+| 功能 | 数据输入和输出 | 访问 |
+|---|---|---|
+| 通知规则管理 | /api/business-rules/notification-studio，版本、草稿、试发和投递查询；ops_notice_versions / heads / states / outbox | 超级管理员，持久用户校验，按治理账号绑定 |
+| 定时判断 | 七个页面的现有数据表与有效人员映射，逐页字段见 docs/data-sources/decisions/notification-studio.md | business_connectors.notification_tick，主动外发默认关闭 |
+
+契约见 docs/api/notification-studio.md。启用新规则须明确指定数据有效期。旧版 P1 目录维持草稿范围。
