@@ -1,8 +1,8 @@
 """US Marketplace contracts. Reference slugs identify the reviewed API pages.
 
 Unknown quotas start at one request/minute locally. Every non-GET uses the
-existing write gate, including POST searches. Nested business objects are
-validated by the provider, not interpreted as transport parameters.
+existing write gate, including POST searches. Order and inventory writes
+validate line items before signing.
 """
 
 import json
@@ -11,7 +11,9 @@ import re
 from dataclasses import replace
 from typing import Any, cast
 
+from app.integrations.walmart import marketplace_write_schemas as writes
 from app.integrations.walmart.contracts import ContractError, Field, Operation
+from app.integrations.walmart.marketplace_transfers import transfer_limits
 from app.integrations.walmart.public_wire import MAX_TRANSFER_BYTES, identity_digest
 from app.integrations.walmart.reports_catalog import REPORT_REQUEST_BODY_SCHEMA
 
@@ -154,9 +156,14 @@ def _route(
             **({"provider_basic": True} if basic else {}),
             **({"pending_file": True} if key == "inbound_label_download" else {}),
             "response_media": _response_media(key) if download else ["application/json"],
-            "max_request_bytes": 2_000_000 if schema or write else 0,
-            "max_response_bytes": MAX_TRANSFER_BYTES if download else 4 * 1024 * 1024,
-            **({"large_transfer": True} if download else {}),
+            **(
+                transfer_limits(2_000_000 if schema or write else 0, MAX_TRANSFER_BYTES)
+                if download
+                else {
+                    "max_request_bytes": 2_000_000 if schema or write else 0,
+                    "max_response_bytes": 4 * 1024 * 1024,
+                }
+            ),
             **({"return_write_response": True} if write else {}),
             "rate_rules": [
                 {"group": group or key, "limit": limit, "window_ms": 3600000 if hourly else 60000}
@@ -516,7 +523,7 @@ def _operations() -> tuple[Operation, ...]:
             "updatemultinodeinventory",
             200,
             fields=(Field("sku", "path", required=True),),
-            properties={"inventories": {"type": "object", "minProperties": 1}},
+            properties={"inventories": writes.INVENTORIES},
             required=("inventories",),
         ),
         _route(
@@ -965,7 +972,7 @@ def _operations() -> tuple[Operation, ...]:
             "shippingupdates-1",
             60,
             fields=(Field("purchaseOrderId", "path", required=True),),
-            properties={"orderShipment": {"type": "object", "minProperties": 1}},
+            properties={"orderShipment": writes.ORDER_SHIPMENT},
             required=("orderShipment",),
         ),
         _route(
@@ -976,7 +983,7 @@ def _operations() -> tuple[Operation, ...]:
             "cancelorderlines-1",
             60,
             fields=(Field("purchaseOrderId", "path", required=True),),
-            properties={"orderCancellation": {"type": "object", "minProperties": 1}},
+            properties={"orderCancellation": writes.ORDER_CANCELLATION},
             required=("orderCancellation",),
         ),
         _route(
@@ -987,7 +994,7 @@ def _operations() -> tuple[Operation, ...]:
             "refundorderlines-1",
             60,
             fields=(Field("purchaseOrderId", "path", required=True),),
-            properties={"orderRefund": {"type": "object", "minProperties": 1}},
+            properties={"orderRefund": writes.ORDER_REFUND},
             required=("orderRefund",),
         ),
         _route(
@@ -998,10 +1005,7 @@ def _operations() -> tuple[Operation, ...]:
             "issuerefund",
             60,
             fields=(Field("returnOrderId", "path", required=True),),
-            properties={
-                "customerOrderId": {"type": "string", "minLength": 1},
-                "refundLines": {"type": "array", "minItems": 1, "maxItems": 1000},
-            },
+            properties=writes.RETURN_REFUND_FIELDS,
             required=("customerOrderId", "refundLines"),
         ),
         _route(

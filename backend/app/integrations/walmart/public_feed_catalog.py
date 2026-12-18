@@ -9,6 +9,8 @@ exact-event approvals. Never infer a grant from a feed type or its file size.
 from typing import Any
 
 from app.integrations.walmart.contracts import Field, Operation
+from app.integrations.walmart.marketplace_transfers import transfer_limits
+from app.integrations.walmart.public_wire import INLINE_BODY_MAX
 
 REFERENCE = "https://developer.walmart.com/us-marketplace/reference/"
 HOUR = 3_600_000
@@ -167,9 +169,15 @@ def _feed(
             "response_media": ["application/json"],
             **({"provider_basic": True} if name == "PROGRAM_ACTIONS" else {}),
             "return_write_response": True,
-            "max_request_bytes": request_bytes,
-            "max_response_bytes": 256_000,
-            "large_transfer": request_bytes > 2_800_000,
+            **(
+                transfer_limits(request_bytes, 256_000)
+                if request_bytes > INLINE_BODY_MAX and name not in {"INVENTORY", "PRICE", "PROMO"}
+                else {
+                    "max_request_bytes": request_bytes,
+                    "max_response_bytes": 256_000,
+                    "large_transfer": request_bytes > INLINE_BODY_MAX,
+                }
+            ),
             "rate_rules": feed_rules(name),
         },
     )

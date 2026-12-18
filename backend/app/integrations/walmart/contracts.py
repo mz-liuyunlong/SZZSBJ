@@ -458,6 +458,31 @@ def _validate_field(field: Field, value: Any) -> Any:
     return _validate_schema(value, schema)
 
 
+def _validate_write_targets(key: str, params: Mapping[str, Any], body: dict[str, Any]) -> None:
+    order_roots = {
+        "order_ship": "orderShipment",
+        "order_cancel": "orderCancellation",
+        "order_refund": "orderRefund",
+    }
+    # Line schemas have been validated. A duplicated target can otherwise
+    # charge the same order twice or send conflicting per-node quantities.
+    if key in order_roots:
+        order = body[order_roots[key]]
+        if "purchaseOrderId" in order and order["purchaseOrderId"] != params["purchaseOrderId"]:
+            raise ContractError("WALMART_ORDER_ID_MISMATCH")
+        lines, identity = order["orderLines"]["orderLine"], "lineNumber"
+    elif key == "return_refund":
+        if "returnOrderId" in body and body["returnOrderId"] != params["returnOrderId"]:
+            raise ContractError("WALMART_ORDER_ID_MISMATCH")
+        lines, identity = body["refundLines"], "returnOrderLineNumber"
+    elif key == "inventory_multinode_update":
+        lines, identity = body["inventories"]["nodes"], "shipNode"
+    else:
+        return
+    if len({str(line[identity]).strip() for line in lines}) != len(lines):
+        raise ContractError("WALMART_DUPLICATE_WRITE_TARGET")
+
+
 class ContractRegistry:
     def __init__(self, operations: tuple[Operation, ...]) -> None:
         self._operations: dict[str, Operation] = {}
@@ -579,6 +604,7 @@ class ContractRegistry:
         ):
             raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
         if isinstance(body, dict):
+            _validate_write_targets(key, values, body)
             if (
                 key == "assortment_reject"
                 and "OTHER_REASON" in body.get("rejectionCodes", [])

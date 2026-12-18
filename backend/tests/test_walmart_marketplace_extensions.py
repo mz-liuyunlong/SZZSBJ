@@ -1,5 +1,6 @@
 """Offline contract tests: never request credentials or make network calls."""
 
+from copy import deepcopy
 from typing import Any
 
 import pytest
@@ -83,6 +84,73 @@ def test_order_path_and_body() -> None:
         )
 
 
+def _order_lines(name, **line):
+    return {name: {"orderLines": {"orderLine": [{"lineNumber": "1", **line}]}}}
+
+
+def _status_lines(name, status, **details):
+    return _order_lines(
+        name,
+        orderLineStatuses={
+            "orderLineStatus": [
+                {
+                    "status": status,
+                    "statusQuantity": {"unitOfMeasurement": "EA", "amount": "1"},
+                    **details,
+                }
+            ]
+        },
+    )
+
+
+WRITE_BODIES = {
+    "order_ship": _status_lines(
+        "orderShipment",
+        "Shipped",
+        trackingInfo={
+            "shipDateTime": 1760000000000,
+            "carrierName": {"carrier": "UPS"},
+            "methodCode": "Standard",
+            "trackingNumber": "sample-tracking",
+        },
+    ),
+    "order_cancel": _status_lines(
+        "orderCancellation", "Cancelled", cancellationReason="SELLER_CANCEL_OUT_OF_STOCK"
+    ),
+    "order_refund": _order_lines(
+        "orderRefund",
+        isFullRefund=False,
+        refunds={
+            "refund": [
+                {
+                    "refundCharges": {
+                        "refundCharge": [
+                            {
+                                "refundReason": "DamagedItem",
+                                "charge": {
+                                    "chargeType": "PRODUCT",
+                                    "chargeName": "ItemPrice",
+                                    "chargeAmount": {"currency": "USD", "amount": -3.50},
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+    ),
+    "return_refund": {
+        "customerOrderId": "sample",
+        "refundLines": [
+            {"returnOrderLineNumber": 1, "quantity": {"unitOfMeasure": "EA", "measurementValue": 1}}
+        ],
+    },
+    "inventory_multinode_update": {
+        "inventories": {"nodes": [{"shipNode": "123", "inputQty": {"unit": "EACH", "amount": 0}}]}
+    },
+}
+
+
 @pytest.mark.parametrize("op", marketplace_extensions(), ids=lambda op: op.key)
 def test_offline_request_encoding(op: Operation) -> None:
     """Exercise transport encoding without asserting business payload acceptance."""
@@ -99,7 +167,9 @@ def test_offline_request_encoding(op: Operation) -> None:
         for f in op.fields
     }
     body = None
-    if op.request_schema is not None:
+    if op.key in WRITE_BODIES:
+        body = WRITE_BODIES[op.key]
+    elif op.request_schema is not None:
 
         def example(schema: dict[str, Any]) -> Any:
             if "enum" in schema:
@@ -398,3 +468,89 @@ def test_us_reference_review_covers_each_new_operation_once() -> None:
         rule = op.wire["rate_rules"][0]
         unit = {60000: "min", 3600000: "hour", 86400000: "day"}[rule["window_ms"]]
         assert f"{rule['limit']}/{unit}" == row["本地上限"]
+
+
+@pytest.mark.parametrize("key", WRITE_BODIES)
+def test_write_targets_and_roundtrip(key):
+    params = {REGISTRY.get(key).fields[0].name: "123"}
+    body = deepcopy(WRITE_BODIES[key])
+    with pytest.raises(ContractError, match="WRITE_NOT_AUTHORIZED"):
+        REGISTRY.prepare(key, params=params, body=body)
+    request = REGISTRY.prepare(key, params=params, body=body, allow_writes=True)
+    reader = ContractRegistry((operation_from_contract(request.contract),))
+    assert reader.prepare(key, params=params, body=body, allow_writes=True).body == body
+    if key == "return_refund":
+        lines = body["refundLines"]
+    elif key == "inventory_multinode_update":
+        lines = body["inventories"]["nodes"]
+    else:
+        lines = next(iter(body.values()))["orderLines"]["orderLine"]
+    lines.append(deepcopy(lines[0]))
+    with pytest.raises(ContractError, match="DUPLICATE_WRITE_TARGET"):
+        reader.prepare(key, params=params, body=body, allow_writes=True)
+    for invalid in ([], [0], [{}], [{"example": True}]):
+        lines[:] = invalid
+        with pytest.raises(ContractError):
+            REGISTRY.prepare(key, params=params, body=body, allow_writes=True)
+
+
+@pytest.mark.parametrize(
+    ("key", "path", "invalid"),
+    [
+        (
+            "order_ship",
+            "orderShipment.orderLines.orderLine.0.orderLineStatuses.orderLineStatus.0.trackingInfo.trackingNumber",
+            "  ",
+        ),
+        (
+            "order_ship",
+            "orderShipment.orderLines.orderLine.0.orderLineStatuses.orderLineStatus.0.trackingInfo.shipDateTime",
+            True,
+        ),
+        (
+            "order_cancel",
+            "orderCancellation.orderLines.orderLine.0.orderLineStatuses.orderLineStatus.0.statusQuantity.amount",
+            "0",
+        ),
+        (
+            "order_cancel",
+            "orderCancellation.orderLines.orderLine.0.orderLineStatuses.orderLineStatus.0.cancellationReason",
+            "UNKNOWN",
+        ),
+        (
+            "order_cancel",
+            "orderCancellation.orderLines.orderLine.0.orderLineStatuses.orderLineStatus.0.status",
+            "Shipped",
+        ),
+        (
+            "order_refund",
+            "orderRefund.orderLines.orderLine.0.refunds.refund.0.refundCharges.refundCharge.0.charge.chargeAmount.amount",
+            3,
+        ),
+        (
+            "order_refund",
+            "orderRefund.orderLines.orderLine.0.refunds.refund.0.refundCharges.refundCharge.0.charge.chargeAmount.currency",
+            "CNY",
+        ),
+        ("order_refund", "orderRefund.purchaseOrderId", "999"),
+        ("order_refund", "orderRefund.orderLines.orderLine.0.refunds.refund", []),
+        ("return_refund", "returnOrderId", "999"),
+        ("return_refund", "refundLines.0.quantity.measurementValue", 0),
+        ("return_refund", "refundLines.0.quantity.measurementValue", True),
+        ("inventory_multinode_update", "inventories.nodes.0.shipNode", ""),
+        ("inventory_multinode_update", "inventories.nodes.0.inputQty.amount", -1),
+        ("inventory_multinode_update", "inventories.nodes.0.inputQty.amount", 2.5),
+        ("inventory_multinode_update", "inventories.nodes.0.inputQty.unit", "BAD"),
+        ("inventory_multinode_update", "inventories.nodes.0.inventoryAvailableDate", "2026-02-30"),
+    ],
+)
+def test_invalid_write_fields(key, path, invalid):
+    params = {REGISTRY.get(key).fields[0].name: "123"}
+    body = deepcopy(WRITE_BODIES[key])
+    *parents, name = path.split(".")
+    target = body
+    for part in parents:
+        target = target[int(part) if part.isdecimal() else part]
+    target[name] = invalid
+    with pytest.raises(ContractError):
+        REGISTRY.prepare(key, params=params, body=body, allow_writes=True)

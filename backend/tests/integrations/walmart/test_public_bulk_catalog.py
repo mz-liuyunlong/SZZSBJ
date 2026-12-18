@@ -177,7 +177,10 @@ def test_price_strict_envelope(registry):
             )
 
 
-def test_download_rules(registry):
+def test_download_rules(registry, monkeypatch):
+    from app.integrations.walmart import file_stage
+
+    monkeypatch.setenv(file_stage.APPROVED_ENV, "1")
     for op in reviewed_public_operations():
         if op.response_kind == "json":
             continue
