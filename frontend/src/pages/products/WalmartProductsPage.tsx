@@ -204,8 +204,6 @@ export default function WalmartProductsPage({page}:{page:NavigationPage}){
     const signal = controller.signal;
     const options = {signal, cache:"no-store" as const};
     const noPromo:string[]=[];
-    setData(null);
-    setDetail(null);
     void loadStores("products",signal,async(path,store)=>{
       const {data:base}=await backendRequest<{rows:Row[]}>(path,options);
       if(base.rows.some(row=>row.store!==store))throw Error("商品店铺不匹配");
@@ -344,7 +342,7 @@ export default function WalmartProductsPage({page}:{page:NavigationPage}){
         </Space>
       </div>
       <Space size={8} style={{flexShrink:0}}>
-        <Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>{setLoading(true);setError("");setRevision(n=>n+1);}}>刷新数据</Button>
+        <Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>{setData(null);setDetail(null);setLoading(true);setError("");setRevision(n=>n+1);}}>刷新数据</Button>
         <Button icon={<SettingOutlined/>} aria-label="列配置" onClick={()=>setConfig(true)}/>
       </Space>
     </div>
