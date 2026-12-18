@@ -27,7 +27,7 @@
 | O3 | 在售范围：Walmart 在线商品 PUBLISHED / SYSTEM PROBLEM（Listing 异常）且 WFS；不在售但链路仍有库存 | 纳入范围、「Listing 异常」标签 | 领星 Walmart 在线商品 | REBUILD_SYNC（复用 `dim_walmart_listings`，经补货结果带出） | 同补货 | 归档改取 Listing 管理生命周期 | Listing 管理归档字段上线 | 否（照 8088：目前全部按在售） |
 | O4 | 产品负责人、领星产品标签（历史产品 / 其他用途） | 负责人列 / 筛选；标签不出草稿 | 领星产品 | REBUILD_SYNC（复用，经补货结果带出） | 同补货 | 同 | — | 否 |
 | O5 | 惠州仓批次在仓天数（余额 > 0 的批次，入库日 → 数据日，可用 + 锁定都算） | 执行异常「国内仓在仓超期」；详情「国内仓批次在仓天数」 | 领星批次明细 | REBUILD_SYNC（**复用国内仓**：`pmc_domestic` 入库批次数据） | 实现前只读核实入库批次表是否有「批次余额」字段；有则复用 | 同 | — | 是（D7，字段核实结果） |
-| O6 | WFS 货件到仓日 / 来源、已签收未上架、超期无物流轨迹、被查验、海外仓发出标记、测试货件隔离 | 供应链异常「已过预计可售日未上架 / 超期无物流轨迹 / 被查验」 | 领星 WFS 货件 + SP 发货单 + 众壹轨迹 | REBUILD_SYNC（**复用 WFS 组**：`ods_lingxing_wfs_cargos`、`ods_lingxing_wfs_shipping_lists`、`pmc_wfs/arrival_rules.py`） | 读 WFS 组产物；众壹轨迹未接入时「无轨迹 / 查验」两条规则停用并在页面写「待接入」 | 同 | WFS 组 D-5（众壹）决定 | 是（D2） |
+| O6 | WFS 货件到仓日 / 来源、已签收未上架、超期无物流轨迹、被查验、海外仓发出标记、测试货件隔离 | 供应链异常「已过预计可售日未上架 / 超期无物流轨迹 / 被查验」 | 领星 WFS 货件 + SP 发货单 + 众壹轨迹 | REBUILD_SYNC（**复用 WFS 组**：`ods_lingxing_wfs_shipments`、`ods_lingxing_shipping_lists`（0124 已建）、到仓规则（PRP `pmc-wfs-shipment-board` PR-4）） | 读 WFS 组产物；众壹轨迹未接入时「无轨迹 / 查验」两条规则停用并在页面写「待接入」 | 同 | WFS 组 D-5（众壹）决定 | 是（D2） |
 | O7 | 物流商字典（物流商 = WFS → 海外仓发出） | 「超期无物流轨迹」不套海外仓发出的货件 | 领星头程物流商 | REBUILD_SYNC（复用 WFS 组 S3 `dim_logistics_channels`） | 同 | 同 | — | 否 |
 | O8 | 采购计划（待审批 / 待采购）、采购单（待到货 / 待下单）、近 5 单交期 | 执行异常 S1 / S2、供应链异常 S3「已下单未到货超期」 | 领星采购 | REBUILD_SYNC（复用 `pmc_purchase`：`dwd_purchase_plan`、采购单 DWD、`dws_purchase_sku_cycle`） | 读补货供应行里已带的单据日期与状态 | 同 | — | 否 |
 | O9 | 海外仓 SKU 件数（不分摊到 ItemID）、仓库分布（仓库 × 可用 / 锁定 / 在库 / 调拨在途 / SKU 数 / 在仓天数分段） | 「海外仓可补」、仓库分布页签、Excel 仓库分布 | 领星仓库库存明细（全量） | REBUILD_SYNC | **待核实**正式系统是否已有该数据的 ODS；有则复用 | 同 | 海外仓清空后只剩国内仓 | 是（D7） |

@@ -116,7 +116,7 @@ jobs:
           grep -F "Forward-only permission catalog migration: do not revoke role grants automatically" /tmp/role-rollback-check.log
           test "$role_before" = "$(uv run python -c "$read_head")"
           uv run alembic upgrade head
-          test "$(uv run python -c "$read_head")" = "20261215_0123_settlement_profit_review_permissions"
+          test "$(uv run python -c "$read_head")" = "20261216_0124_pmc_wfs_lingxing_shipments"
           uv run pytest -q -rs tests/modules/ai_runtime/test_postgresql_acceptance.py
 
   frontend-if-present:
@@ -404,6 +404,78 @@ jobs:
           uv run pytest -q -s tests/db/test_domestic_chain_postgresql.py tests/db/test_packing_pending_edit_postgresql.py tests/db/test_domestic_database_safety.py tests/modules/pmc_domestic/test_domestic_ods_adopt.py tests/modules/integration_sync/test_wfs_cost_valuation_sync_postgresql.py tests/modules/integration_sync/test_managed_sync_lifecycle_postgresql.py tests/db/test_alembic_scaffold.py tests/modules/new_products/test_sku_ad_foundation_rollback_postgresql.py tests/modules/settlement_profit/test_recalc_queue_migration_postgresql.py tests/modules/settlement_profit/test_recalc_governance_migration_postgresql.py tests/modules/settlement_profit/test_order_review_cost_cell_migration_postgresql.py tests/modules/wfs_fees/test_report_sync_migration_postgresql.py tests/modules/settlement_profit/test_store_month_migration_postgresql.py tests/modules/settlement_profit/test_store_month_review_migration_postgresql.py tests/modules/settlement_profit/test_order_nos_migration_postgresql.py tests/modules/sem_ads/test_sem_migration_postgresql.py tests/modules/pmc_domestic/test_packing_fee.py tests/modules/pmc_domestic/test_packing_fee_migration.py tests/modules/pmc_domestic/test_packing_print_review.py tests/modules/pmc_wfs/test_store_settings.py tests/modules/pmc_wfs/test_pending_creation.py tests/modules/pmc_wfs/test_creation_flow.py --junitxml=domestic-chain-results.xml
           uv run python -c "import xml.etree.ElementTree as E; r=E.parse('domestic-chain-results.xml'); assert r.findall('.//testcase') and not r.findall('.//skipped'), 'Domestic PostgreSQL acceptance must execute without skipped cases'"
 
+  pmc-wfs-board-postgresql:
+    name: PMC WFS board PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: domestic_chain_ci
+          POSTGRES_USER: domestic_chain_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U domestic_chain_ci -d domestic_chain_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      TEST_DATABASE_URL: postgresql+psycopg://domestic_chain_ci:local_ci_only@127.0.0.1:5432/domestic_chain_ci
+      DOMESTIC_CHAIN_DB_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Run PMC WFS board PostgreSQL cases on an isolated database
+        working-directory: backend
+        run: |
+          # PRP pmc-wfs-shipment-board §16：PMC WFS 货件看板各 PR 的 PG 用例都放这里（显式清单）
+          uv sync --frozen
+          uv run pytest -v -rs tests/modules/integration_sync/test_pmc_wfs_shipment_sync_postgresql.py --junitxml=pmc-wfs-board-results.xml
+      - name: PMC WFS board PostgreSQL cases must all execute, never skip
+        working-directory: backend
+        run: |
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("pmc-wfs-board-results.xml").getroot()
+          cases = root.findall(".//testcase")
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          failed = [c.get("name") for c in cases if c.find("failure") is not None or c.find("error") is not None]
+          ran = {c.get("name").split("[")[0] for c in cases}
+          required = {
+              "test_empty_database_task_center_api_returns_200",
+              "test_default_off_governance_never_reaches_the_client",
+              "test_same_shipment_synced_twice_keeps_one_row",
+              "test_two_stores_syncing_the_same_shipment_id_do_not_collide",
+              "test_vanished_shipment_and_item_are_kept_with_missing_since",
+              "test_shipping_list_links_shipment_and_logistics_numbers",
+              "test_store_mapped_later_rekeys_the_same_row",
+              "test_failed_run_writes_no_ods_rows_but_keeps_raw",
+              "test_dirty_non_key_field_does_not_block_the_batch",
+              "test_duplicate_records_across_pages_fail_without_writing_or_marking_missing",
+              "test_lease_lost_before_commit_writes_nothing",
+              "test_one_abnormal_timestamp_does_not_block_the_batch",
+              "test_same_msku_from_two_stores_in_one_shipping_list_stays_apart",
+              "test_expired_lease_is_neither_renewed_nor_written",
+              "test_concurrent_run_for_same_interface_is_rejected_without_requests",
+              "test_execution_layer_runs_default_window_and_releases_lease",
+              "test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded",
+          }
+          print(f"pmc wfs board job: total={len(cases)} skipped={len(skipped)} failed={len(failed)}")
+          for name in sorted(skipped):
+              print(f"  skipped {name}")
+          assert cases, "PMC WFS board job produced no test cases"
+          assert not skipped, "PMC WFS board PostgreSQL cases must run, none may be skipped"
+          assert not failed, f"failed: {failed}"
+          assert required <= ran, f"missing PMC WFS board cases: {sorted(required - ran)}"
+          PY
+
   walmart-order-identity-postgresql:
     name: Walmart order identity PostgreSQL integration
     runs-on: ubuntu-latest
@@ -452,7 +524,7 @@ jobs:
 
           engine = create_engine(get_test_database_url(Settings()))
           with engine.connect() as connection:
-              assert connection.scalar(text("select version_num from alembic_version")) == "20261215_0123_settlement_profit_review_permissions"
+              assert connection.scalar(text("select version_num from alembic_version")) == "20261216_0124_pmc_wfs_lingxing_shipments"
               assert connection.scalar(text("select to_regclass('public.audit_walmart_order_item_conflicts')")) is not None
               assert connection.scalar(text("select to_regclass('public.biz_finance_sample_disputes')")) is not None
               assert connection.scalar(text("select to_regclass('public.biz_finance_unallocated_sem_lines')")) is not None

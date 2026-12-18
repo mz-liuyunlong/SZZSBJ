@@ -61,6 +61,10 @@ from app.modules.integration_sync.handlers.lingxing_pmc_domestic_sync import (
 from app.modules.integration_sync.handlers.lingxing_pmc_purchase_sync import (
     PMC_PURCHASE_HANDLERS,
 )
+from app.modules.integration_sync.handlers.lingxing_pmc_wfs_sync import (
+    PMC_WFS_HANDLERS,
+    PmcWfsSyncError,
+)
 from app.modules.integration_sync.handlers.lingxing_product_info_executor import (
     PRODUCT_INFO_BATCH_SIZE,
     LingxingProductInfoExecutor,
@@ -223,6 +227,14 @@ class SyncRunExecutionService:
             and fin_handler is not None
             and interface.handler_key == fin_handler.handler_key
         )
+        # PMC · WFS 货件看板 PR-1：领星货件列表 / 发货单（只读，按键覆盖写）
+        pmc_wfs_handler = PMC_WFS_HANDLERS.get(run.interface_key)
+        is_pmc_wfs = (
+            family == "pmc_wfs"
+            and run.provider == "lingxing"
+            and pmc_wfs_handler is not None
+            and interface.handler_key == pmc_wfs_handler.handler_key
+        )
         is_wfs_cost_flow = (
             family == "wfs_cost_flow"
             and run.provider == "lingxing"
@@ -347,7 +359,7 @@ class SyncRunExecutionService:
                 self._fail(run, "SYNC_CONFIG_DISABLED")
                 return
 
-        if is_wfs_cost_flow and not interface.outbound_enabled:
+        if (is_wfs_cost_flow or is_pmc_wfs) and not interface.outbound_enabled:
             self._fail(run, "SYNC_INTERFACE_DISABLED")
             return
 
@@ -360,6 +372,7 @@ class SyncRunExecutionService:
             or is_fx
             or is_walmart_bill
             or is_wfs_cost_flow
+            or is_pmc_wfs
             or is_fin
             or is_walmart_sem
         ):
@@ -513,6 +526,16 @@ class SyncRunExecutionService:
                     )
                 return
 
+            if is_pmc_wfs and pmc_wfs_handler is not None:
+                # 整窗拉完、条数与去重后单数都对上才一次事务写入；
+                # 写入前在同一事务里锁租约行（#452 P2-2），租约过期就不续也不写（#452 复审）
+                pmc_wfs_handler(
+                    self.session,
+                    heartbeat=lambda: self._renew_live_lease(run.id, commit=True),
+                    commit_guard=lambda: self._renew_live_lease(run.id, commit=False),
+                ).execute(run, interface)
+                return
+
             if is_wfs_creation:
                 # 每个创建操作一条明细；续租用独立 session，不提交业务事务
                 from app.modules.pmc_wfs.creation_task import WfsCreationResultPollHandler
@@ -599,6 +622,7 @@ class SyncRunExecutionService:
             WalmartBillSyncError,
             FinSyncError,
             WfsCostValuationSyncError,
+            PmcWfsSyncError,
         ) as error:
             self.session.rollback()
             recovered = self.repository.get_run_for_update(run_id)
@@ -1399,6 +1423,26 @@ class SyncRunExecutionService:
         with get_session_factory()() as heartbeat_session:
             SyncRunExecutionService._renew_sem_lease(heartbeat_session, run_id)
             heartbeat_session.commit()
+
+    def _renew_live_lease(self, run_id: UUID, *, commit: bool) -> None:
+        """Renew only a lease that has not expired yet (PMC WFS, #452 re-review).
+
+        An expired lease may already be handed to another worker even while lease recovery
+        has not removed the row, so it is never renewed: the caller stops and writes nothing.
+        ``commit=False`` keeps the caller's transaction open (fence before the ODS commit).
+        """
+        with self.session.no_autoflush:
+            lock = self.repository.get_lock_for_run_for_update(run_id)
+            if lock is None:
+                raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+            self.session.refresh(lock, attribute_names=["expires_at"])
+        now = utc_now()
+        if lock.expires_at <= now:
+            raise ProductInfoOneTimeRunError("SYNC_LOCK_LEASE_LOST")
+        lock.heartbeat_at = now
+        lock.expires_at = now + LOCK_LEASE_DURATION
+        if commit:
+            self.session.commit()
 
     def _guard_managed_commit(self, run_id: UUID) -> None:
         """Fence managed business commits against concurrent lease recovery."""

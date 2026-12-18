@@ -1,6 +1,6 @@
 # PRP：PMC C 组（WFS · 物流）第一期只读上线
 
-状态：`Draft — 待项目负责人 mz-liuyunlong 确认`（PRP 不等于批准开发，见 `AGENTS.md` §11）
+状态：`Superseded` —— WFS 货件看板 / 异常中心 / 物流部分已被 `PRPs/pmc-wfs-shipment-board.md`（2026-12-14）取代；本文件只作历史参考。原状态：Draft，未批准（PRP 不等于批准开发，见 `AGENTS.md` §11）
 起草：PMC C 组 WFS·物流组 代码 AI，2026-11-02
 请求人：Rocky（2026-11-02「可以开始」）
 流程依据：`NEW SZZSBJ/AGENTS.md` §1.1（PMC 九步流程）、本仓库 `AGENTS.md` §11 / §11.1 / §11.2 / §14–§16
