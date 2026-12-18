@@ -18,6 +18,7 @@
 
 - 登记后接口 `outbound_enabled=false`、配置 `is_enabled=false`、`schedule_enabled=false`、无 cron；每页 200，最多 100 页（超了整批失败，不截断）。
 - 执行家族 `pmc_wfs`（`execution_registry.py`），走任务中心标准租约；补派名单自动包含。
+- 「立即同步」复用 `POST /api/integrations/sync-configs/{config_id}/run`，沿用 `integrations:execute` 和来源账号范围。只有任务与接口均已启用，且领星接口键、POST 路径、请求类型和处理器与登记规格一致，才允许手动入队。返回 202 表示已入队，同步结果以运行记录为准。手动触发不改变定时计划。
 - 打开后建议定时（UTC）：货件 `10 5,17 * * *`、发货单 `30 5,17 * * *`（北京 13:10 / 13:30、01:10 / 01:30，国内仓、采购同步之后）。常量 `PMC_WFS_SHIPMENT_SCHEDULE_CRONS`，本 PR 不自动套用。
 
 ## 一次运行

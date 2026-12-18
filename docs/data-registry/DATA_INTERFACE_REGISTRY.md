@@ -16,6 +16,8 @@
 
 PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。
 
+两项任务共用任务中心「立即同步」入口。手动入队校验领星接口规格、任务和接口开关，沿用执行权限与来源账号范围。数据来源、调度和落表规则不变。
+
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
 | 任务中心 `lingxing` / `wfsShipmentList`（handler `lingxing.pmc_wfs.shipment_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C95DBD64F2A9` `POST /cepf/warehouse/api/openApi/queryWFSCargoPage`，query-sign；请求体只有 offset / length（200）/ start_time / end_time（按创建时间，默认北京明天往前 366 天整窗重拉），全部店铺；默认关闭，打开后建议 cron `10 5,17 * * *`（UTC） | candidate |
