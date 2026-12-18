@@ -151,9 +151,7 @@ WRITE_BODIES = {
 }
 
 
-@pytest.mark.parametrize("op", marketplace_extensions(), ids=lambda op: op.key)
-def test_offline_request_encoding(op: Operation) -> None:
-    """Exercise transport encoding without asserting business payload acceptance."""
+def example_request(op: Operation):
     values: dict[str, Any] = {
         "string": "example",
         "number": 1,
@@ -204,6 +202,13 @@ def test_offline_request_encoding(op: Operation) -> None:
         body = {"hour": 23}
     elif op.key == "report_item_performance_versions":
         body = {}
+    return params, body
+
+
+@pytest.mark.parametrize("op", marketplace_extensions(), ids=lambda op: op.key)
+def test_offline_request_encoding(op: Operation) -> None:
+    """Exercise transport encoding without asserting business payload acceptance."""
+    params, body = example_request(op)
     result = REGISTRY.prepare(op.key, params=params, body=body, allow_writes=True)
     assert "{" not in result.path
     assert result.method == op.method
@@ -554,3 +559,426 @@ def test_invalid_write_fields(key, path, invalid):
     target[name] = invalid
     with pytest.raises(ContractError):
         REGISTRY.prepare(key, params=params, body=body, allow_writes=True)
+
+
+WIRE_QUERIES = {
+    "catalog_search",
+    "dispute_status",
+    "pricing_insights",
+    "wfs_quantity_recommendations",
+    "items_onhold_search",
+    "mcs_order_promise",
+    "item_associations",
+    "shipping_estimate",
+    "sem_campaign_recommendations",
+}
+
+
+@pytest.fixture(scope="module")
+def retry_registries():
+    from app.integrations.walmart.unified_api import reviewed_registry
+
+    def build(stage):
+        with pytest.MonkeyPatch.context() as env:
+            env.delenv("SZZSBJ_WALMART_FILE_STAGE_REDIS_URL", raising=False)
+            env.setenv("SZZSBJ_WALMART_FILE_STAGE_APPROVED", stage)
+            env.setenv(
+                "SZZSBJ_WALMART_MARKETPLACE_IDENTITIES",
+                '{"HK0001":{"loggedinuser":"example","partnerId":"example","wm_partner_id":"example","wm.tenant_id":"example","wm_audit.origin_source":"example"}}',
+            )
+            return reviewed_registry.__wrapped__()
+
+    before, after = build("0"), build("1")
+    assert before.version() != after.version()
+    return before, after
+
+
+def test_entire_registry_retry_classification(retry_registries):
+    from dataclasses import replace
+
+    from app.integrations.walmart.request_semantics import REPORT_CREATES, is_query_post
+
+    for registry in retry_registries:
+        ops = [registry.get(key) for key in registry.keys()]
+        assert len(ops) == 228
+        assert sum(op.method == "GET" for op in ops) == 114
+        assert {op.key for op in ops if op.wire and is_query_post(op)} == WIRE_QUERIES
+        assert sum(is_query_post(op) for op in ops) == 20
+        assert {
+            op.key for op in ops if op.path == "/v3/reports/reportRequests" and op.method == "POST"
+        } == REPORT_CREATES
+        assert {
+            op.key
+            for op in ops
+            if op.method != "GET" and not op.is_write and op.key not in REPORT_CREATES
+        } == {
+            "review_accelerator_items",
+            "review_accelerator_categories",
+            "assortment_recommendations",
+            "assortment_categorization_counts",
+            "insights_listing_quality_items",
+            "sem_billing_history",
+            "sem_campaigns_performance_summary",
+            "sem_item_level_summary",
+            "sem_item_issues_search",
+            "sem_items_eligibility",
+            "items_spec",
+        }
+        for op in ops:
+            assert contract_dict(
+                operation_from_contract(registry.contract_for(op.key))
+            ) == contract_dict(op)
+            if op.method == "GET":
+                assert not op.is_write
+            if op.wire is not None and op.method != "GET":
+                assert op.is_write
+            if op.key in WIRE_QUERIES:
+                assert not is_query_post(replace(op, path="/v3/feeds"))
+                assert not is_query_post(replace(op, key="different"))
+                assert not is_query_post(replace(op, method="PUT"))
+
+
+@pytest.fixture
+def retry_gateway(monkeypatch):
+    from unittest.mock import Mock
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.integrations.walmart import gateway
+    from app.integrations.walmart.client import WalmartClient, WalmartResult
+    from app.modules.walmart_scf.persistence import DbWriteLedger, WalmartWriteLedgerEntry
+
+    engine = create_engine("sqlite://")
+    WalmartWriteLedgerEntry.__table__.create(engine)
+    factory = sessionmaker(engine)
+    stores = frozenset({"HK0001", "HK0002"})
+    for store in stores:
+        monkeypatch.setitem(gateway.STORE_ROUTES, store, (store, None))
+    records = []
+    transport = Mock()
+    transport.execute.return_value = WalmartResult(200, {"items": []}, verification_required=True)
+
+    def build(registry, delegated=True):
+        return gateway.WalmartGateway(
+            WalmartClient(
+                registry, allowed_stores=stores, configured_stores=stores, gateway=transport
+            ),
+            audit=records.append,
+            budget=Mock(),
+            ledger=DbWriteLedger(factory),
+            protected_non_get=True,
+            delegated_stores=stores if delegated else frozenset(),
+        )
+
+    yield build, transport, records
+    engine.dispose()
+
+
+@pytest.mark.parametrize("key", [op.key for op in ADDITIONS if op.method != "GET"])
+def test_retry_after_configuration_change(key, retry_gateway, retry_registries):
+    from app.integrations.walmart.gateway import Actor, GatewayError
+
+    build, transport, records = retry_gateway
+    before, after = retry_registries
+    op = before.get(key)
+    params, body = example_request(op)
+    if op.request_content_type == "multipart/form-data":
+        media = body["file"]["content_type"]
+        body["file"].update(
+            filename="example.json" if media == "application/json" else "example.xml",
+            data_base64="e30=" if media == "application/json" else "PHgvPg==",
+        )
+    kwargs = dict(actor=Actor.system("fixture", operations={key}), params=params, body=body)
+    first = build(before).call("HK0001", key, **kwargs)
+    initial = records[-1]
+    assert initial.contract_sha256 and initial.idempotency_key
+    assert before.contract_for(key) != after.contract_for(key)
+    restarted = build(after)
+    if key in WIRE_QUERIES:
+        assert first.ok and first.data == {"items": []}
+        assert initial.outcome == "ok"
+        for gateway in (build(before), restarted):
+            assert gateway.call("HK0001", key, **kwargs).ok
+        assert transport.execute.call_count == 3
+        assert len({r.idempotency_key for r in records}) == 3
+        assert all(r.risk == "write" and r.approval_ref for r in records)
+    else:
+        assert first.verification_required and not first.ok
+        assert initial.outcome == "unknown"
+        for gateway in (build(before), restarted):
+            with pytest.raises(GatewayError, match="WALMART_WRITE_PENDING_REVIEW"):
+                gateway.call("HK0001", key, **kwargs)
+        assert transport.execute.call_count == 1
+        assert records[-1].idempotency_key == initial.idempotency_key
+    assert records[-1].request_sha256 == initial.request_sha256
+    assert records[-1].contract_sha256 != initial.contract_sha256
+
+
+@pytest.mark.parametrize("status", [400, 408, 429, 503, "timeout", "malformed"])
+def test_query_failure_can_retry_but_refund_remains_pending(
+    status, retry_gateway, retry_registries
+):
+    from app.integrations.walmart.client import WalmartResult
+    from app.integrations.walmart.gateway import Actor, GatewayError
+
+    build, transport, records = retry_gateway
+    before, after = retry_registries
+    query = "sem_campaign_recommendations"
+    refund = "order_refund"
+    actor = Actor.system("fixture", operations={query, refund})
+    for key in (query, refund):
+        transport.execute.side_effect = TimeoutError() if status == "timeout" else None
+        transport.execute.return_value = WalmartResult(
+            status if isinstance(status, int) else 200, {}
+        )
+        kwargs = (
+            {}
+            if key == query
+            else {"params": {"purchaseOrderId": "123"}, "body": WRITE_BODIES[refund]}
+        )
+        if isinstance(status, int):
+            assert not build(before).call("HK0001", key, actor=actor, **kwargs).ok
+        else:
+            with pytest.raises(
+                GatewayError, match="UNAVAILABLE" if status == "timeout" else "RESPONSE_INVALID"
+            ):
+                build(before).call("HK0001", key, actor=actor, **kwargs)
+        if key == query:
+            assert records[-1].outcome in {"failed", "provider_error"}
+            assert not build(before).ledger.open_keys()
+            transport.execute.side_effect = None
+            transport.execute.return_value = WalmartResult(
+                200, {"items": []}, verification_required=True
+            )
+            assert build(after).call("HK0001", key, actor=actor).ok
+        else:
+            assert records[-1].outcome == "unknown"
+            with pytest.raises(GatewayError, match="PENDING_REVIEW"):
+                build(after).call("HK0001", key, actor=actor, **kwargs)
+    assert transport.execute.call_count == 3
+
+
+def test_retry_preserves_explicit_identity_and_store_scope(retry_gateway, retry_registries):
+    from app.integrations.walmart.gateway import Actor, GatewayError
+    from app.integrations.walmart.scf_bridge import GatewayNotDispatched
+
+    build, transport, records = retry_gateway
+    before, after = retry_registries
+    key = "order_refund"
+    kwargs = dict(
+        actor=Actor.system("fixture", operations={key}),
+        params={"purchaseOrderId": "123"},
+        body=WRITE_BODIES[key],
+        idempotency_key="order:123:refund:1",
+    )
+    transport.execute.side_effect = GatewayNotDispatched("WALMART_LOCAL_REFUSAL")
+    with pytest.raises(GatewayError, match="LOCAL_REFUSAL"):
+        build(before).call("HK0001", key, **kwargs)
+    transport.execute.side_effect = None
+    for store, order, reason in [
+        ("HK0002", "123", "KEY_REUSED"),
+        ("HK0001", "456", "PAYLOAD_CHANGED"),
+    ]:
+        with pytest.raises(GatewayError, match=reason):
+            build(after).call(store, key, **{**kwargs, "params": {"purchaseOrderId": order}})
+    assert build(after).call("HK0001", key, **kwargs).verification_required
+    assert records[-1].idempotency_key == kwargs["idempotency_key"]
+    assert transport.execute.call_count == 2
+
+
+def test_queries_keep_approval_and_actor_checks(retry_gateway, retry_registries):
+    from app.integrations.walmart.gateway import Actor, GatewayError
+
+    build, transport, _ = retry_gateway
+    reg, _ = retry_registries
+    key = "sem_campaign_recommendations"
+    with pytest.raises(GatewayError, match="WRITE_APPROVAL_REQUIRED"):
+        build(reg, delegated=False).call(
+            "HK0001", key, actor=Actor.system("fixture", operations={key})
+        )
+    with pytest.raises(GatewayError, match="PERMISSION_DENIED"):
+        build(reg).call("HK0001", key, actor=Actor.system("fixture", operations={"order_ship"}))
+    transport.execute.assert_not_called()
+
+
+def test_legacy_feed_pending_blocks_automatic_resubmission_only_in_scope(
+    retry_gateway, retry_registries
+):
+    from app.integrations.walmart.gateway import Actor, GatewayError
+
+    build, transport, _ = retry_gateway
+    before, after = retry_registries
+    ledger = build(before).ledger
+    key = "feed_submit_inventory"
+    old = "gw:" + "1" * 64
+    ledger.begin(
+        old,
+        store_code="HK0001",
+        operation_key=key,
+        actor_uid="fixture",
+        approval_ref=old,
+        request_sha256="2" * 64,
+    )
+    ledger.finish(old, outcome="unknown", status_code=503, error_code="WALMART_HTTP_503")
+    kwargs = dict(
+        actor=Actor.system("fixture", operations={key}),
+        params={"feedType": "inventory"},
+        body={
+            "file": {
+                "filename": "inventory.json",
+                "content_type": "application/json",
+                "data_base64": "e30=",
+            }
+        },
+    )
+    restarted = build(after)
+    with pytest.raises(GatewayError, match="PENDING_REVIEW"):
+        restarted.call("HK0001", key, **kwargs)
+    assert restarted.call("HK0002", key, **kwargs).verification_required
+    ledger.resolve(old, outcome="failed", note="verified no submission")
+    assert restarted.call("HK0001", key, **kwargs).verification_required
+    assert transport.execute.call_count == 2
+
+
+def test_tracking_partial_update_is_optional_and_constrained():
+    for mode in (None, "PARTIAL_UPDATE", "invalid"):
+        params = {"purchaseOrderId": "123"}
+        if mode:
+            params["processMode"] = mode
+        kwargs = dict(params=params, body=WRITE_BODIES["order_ship"], allow_writes=True)
+        if mode == "invalid":
+            with pytest.raises(ContractError):
+                REGISTRY.prepare("order_ship", **kwargs)
+        else:
+            req = REGISTRY.prepare("order_ship", **kwargs)
+            assert req.query == ({"processMode": mode} if mode else {})
+
+
+def test_remaining_routes_with_replay(retry_gateway, retry_registries):
+    """Replay every GET and packaged operation against the same persistent ledger."""
+    from app.integrations.walmart.client import WalmartResult
+    from app.integrations.walmart.gateway import Actor, GatewayError
+
+    build, transport, records = retry_gateway
+    before, after = retry_registries
+    first, restarted = build(before), build(after)
+    dates = {"fromDate": "2026-10-10", "estimatedShipDate": "12/10/2026", "monthYear": "10-2026"}
+    count = 0
+    for key in before.keys():
+        op = before.get(key)
+        if op.wire and op.method != "GET":
+            continue
+        count += 1
+        params, body = example_request(op)
+        if op.method == "GET":
+            params = {f.name: dates.get(f.name, params[f.name]) for f in op.fields if f.required}
+            if key == "items_search":
+                params = {"query": "example"}
+        elif key in {"sem_campaign_create", "sem_campaign_update"}:
+            body["metadata"] = {"name": "example", "startDate": "2026-12-12", "dailyBudget": 6}
+        elif key == "wfs_shipment_label":
+            body["loadTypes"][0]["count"] = "1"
+        elif key in {"wfs_inbound_preview", "wfs_inbound_shipment_create"}:
+            payload = body.get("payload", body)
+            payload["returnAddress"].update(stateCode="CA", postalCode="90001")
+            payload["orderItems"][0].update(
+                productId="01234567890123", expectedDeliveryDate="2026-12-11T00:00:00Z"
+            )
+        args = dict(params=params, body=body, actor=Actor.system("fixture", operations={key}))
+        transport.reset_mock()
+        transport.execute.return_value = WalmartResult(200, {"items": []})
+        first.call("HK0001", key, **args)
+        if op.is_write or key == "report_request_create":
+            with pytest.raises(GatewayError, match="PENDING_REVIEW|ALREADY_DONE"):
+                restarted.call("HK0001", key, **args)
+            assert transport.execute.call_count == 1, key
+        else:
+            transport.execute.return_value = WalmartResult(429, None)
+            assert not first.call("HK0001", key, **args).ok
+            assert records[-1].outcome == "provider_error", key
+            transport.execute.return_value = WalmartResult(200, {"items": []})
+            assert restarted.call("HK0001", key, **args).ok
+            assert transport.execute.call_count == 3, key
+    assert count == 140
+
+
+def test_post_query_returns_data_through_signed_v3(tmp_path, monkeypatch):
+    """Exercise routing, signature, approval, cloud validation and response handling."""
+    import json
+    from unittest.mock import Mock
+
+    from app.integrations.walmart import gateway
+    from app.integrations.walmart.client import WalmartClient
+    from app.integrations.walmart.cloud_executor import WalmartCloudExecutor
+    from app.integrations.walmart.contract_signing import (
+        ContractSigner,
+        ContractVerifier,
+        FileReplayStore,
+    )
+    from app.integrations.walmart.contracts import sha256_hex
+    from app.integrations.walmart.public_wire import WireResult
+    from app.integrations.walmart.routed_scf import RoutedScfGateway
+    from app.integrations.walmart.unified_api import reviewed_registry
+
+    store = "HK0001"
+    monkeypatch.setitem(gateway.STORE_ROUTES, store, (store, None))
+    stores = frozenset({store})
+    function = "szzsbj-walmart-hk0001-executor"
+    registry = reviewed_registry()
+    signer = ContractSigner.generate(kid="fixture-key", registry=registry)
+    verifier = ContractVerifier.from_env_json(
+        json.dumps({signer.kid: signer.public_key_b64()}),
+        bound_store=store,
+        bound_function=function,
+        replay=FileReplayStore(tmp_path),
+    )
+    approvals = set()
+
+    def approve(event):
+        digest = sha256_hex(event)
+        approvals.add(digest)
+        return digest
+
+    def check(event, request):
+        assert request.is_write and event["risk"] == "write"
+        approvals.remove(sha256_hex(event))
+
+    provider = Mock()
+    expected = {"items": [{"id": "sample"}]}
+    provider.execute.return_value = (200, WireResult(200, expected, {}, "application/json"))
+    executor = WalmartCloudExecutor(
+        registry=ContractRegistry(()),
+        store_allowlist=stores,
+        policy=None,
+        transport=provider,
+        verifier=verifier,
+        max_risk="write",
+        authorize_signed=check,
+        shared_contract_policy=True,
+    )
+    route = RoutedScfGateway(
+        Mock(),
+        function_by_store={store: function},
+        function_qualifier="protected-shared",
+        bridge_version=3,
+        signer=signer,
+        owner_approval=approve,
+    )
+    monkeypatch.setattr(route._gateways[store]._invoker, "invoke", executor.handle)
+    client = WalmartClient(registry, allowed_stores=stores, configured_stores=stores, gateway=route)
+    gw = gateway.WalmartGateway(
+        client,
+        ledger=gateway.InMemoryWriteLedger(),
+        budget=Mock(),
+        protected_non_get=True,
+        delegated_stores=stores,
+    )
+    actor = gateway.Actor.system("fixture", operations=WIRE_QUERIES)
+    for key in sorted(WIRE_QUERIES):
+        params, body = example_request(registry.get(key))
+        for _ in range(2):
+            result = gw.call(store, key, actor=actor, params=params, body=body)
+            assert result.ok and result.data == expected, key
+    assert provider.execute.call_count == 2 * len(WIRE_QUERIES)
+    assert not approvals

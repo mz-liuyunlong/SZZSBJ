@@ -971,7 +971,10 @@ def _operations() -> tuple[Operation, ...]:
             "orders",
             "shippingupdates-1",
             60,
-            fields=(Field("purchaseOrderId", "path", required=True),),
+            fields=(
+                Field("purchaseOrderId", "path", required=True),
+                Field("processMode", "query", enum=("PARTIAL_UPDATE",)),
+            ),
             properties={"orderShipment": writes.ORDER_SHIPMENT},
             required=("orderShipment",),
         ),
