@@ -212,6 +212,9 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         200,
         HOUR,
     ),
+    "sem_items_recommendations": _one(
+        "sem_items_recommendations", "GET", "/v3/advertising/sem/items/recommendations", 10, MINUTE
+    ),
     "sem_campaign_get": _one(
         "sem_campaign_get",
         "GET",

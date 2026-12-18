@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -146,6 +147,9 @@ def validate_profile(profile: Any) -> None:
         "max_response_bytes",
         "rate_rules",
         "store_headers",
+        "provider_basic",
+        "pending_file",
+        "identity_sha256",
         "return_write_response",
         "download",
         "read_semantic_post",
@@ -169,9 +173,29 @@ def validate_profile(profile: Any) -> None:
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
     if not _integer(profile.get("max_response_bytes"), 1, response_max):
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
-    for flag in ("return_write_response", "read_semantic_post", "large_transfer"):
+    for flag in (
+        "return_write_response",
+        "read_semantic_post",
+        "large_transfer",
+        "provider_basic",
+        "pending_file",
+    ):
         if type(profile.get(flag, False)) is not bool:
             raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
+    bindings = profile.get("identity_sha256", {})
+    if (
+        not isinstance(bindings, dict)
+        or len(bindings) > 200
+        or ("identity_sha256" in profile and "store_headers" in profile)
+        or any(
+            not isinstance(store, str)
+            or not re.fullmatch(r"(?:CN|HK)[0-9]{4}", store)
+            or not isinstance(pin, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", pin)
+            for store, pin in bindings.items()
+        )
+    ):
+        raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
     stores = profile.get("store_headers", {})
     if not isinstance(stores, dict) or len(stores) > 200:
         raise WireRejected("WALMART_WIRE_PROFILE_INVALID")
@@ -282,12 +306,30 @@ def body_limit(profile: Mapping[str, Any], query: Mapping[str, Any]) -> int:
     )
 
 
+def identity_digest(store: str, values: Mapping[str, str]) -> str:
+    return hashlib.sha256(json_bytes([store, dict(values)])).hexdigest()
+
+
 def validate_store_headers(
-    profile: Mapping[str, Any], headers: Mapping[str, str], store: str
+    profile: Mapping[str, Any],
+    headers: Mapping[str, str],
+    store: str,
+    query: Mapping[str, Any] | None = None,
 ) -> None:
     supplied = {
         name.lower(): value for name, value in headers.items() if name.lower() in IDENTITY_HEADERS
     }
+    if "identity_sha256" in profile:
+        for name in ("loggedinuser", "wm_audit.origin_source"):
+            if name in headers:
+                supplied[name] = headers[name]
+        if query and "partnerId" in query:
+            supplied["partnerId"] = query["partnerId"]
+        if not supplied or identity_digest(store, supplied) != profile["identity_sha256"].get(
+            store
+        ):
+            raise WireRejected("WALMART_HEADER_STORE_MISMATCH")
+        return
     if supplied != profile.get("store_headers", {}).get(store, {}):
         raise WireRejected("WALMART_HEADER_STORE_MISMATCH")
 

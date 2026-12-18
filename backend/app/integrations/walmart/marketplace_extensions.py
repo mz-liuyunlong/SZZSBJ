@@ -5,12 +5,60 @@ existing write gate, including POST searches. Nested business objects are
 validated by the provider, not interpreted as transport parameters.
 """
 
+import json
+import os
+import re
 from dataclasses import replace
 from typing import Any, cast
 
-from app.integrations.walmart.contracts import Field, Operation
-from app.integrations.walmart.public_wire import MAX_TRANSFER_BYTES
+from app.integrations.walmart.contracts import ContractError, Field, Operation
+from app.integrations.walmart.public_wire import MAX_TRANSFER_BYTES, identity_digest
 from app.integrations.walmart.reports_catalog import REPORT_REQUEST_BODY_SCHEMA
+
+
+def _integer(name: str, low: int = 0, high: int | None = None) -> Field:
+    bounds = {"minimum": low, **({"maximum": high} if high is not None else {})}
+    return Field(name, "query", kind="integer", schema={"type": "integer", **bounds})
+
+
+def _strings(limit: int) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": limit,
+        "items": {"type": "string", "minLength": 1},
+    }
+
+
+def _records(limit: int) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": limit,
+        "items": {"type": "object", "minProperties": 1},
+    }
+
+
+def _required_header(name: str) -> Field:
+    return Field(name, "header", required=True, schema={"type": "string", "minLength": 1})
+
+
+def _response_media(key: str) -> list[str]:
+    if key in {
+        "carrier_label_print",
+        "inbound_label_generate",
+        "inbound_label_download",
+        "inbound_bol",
+        "tax_form_download",
+    }:
+        return ["application/pdf", "application/octet-stream"]
+    if key == "recon_legacy_file":
+        return ["application/octet-stream", "application/zip", "text/csv"]
+    return [
+        "application/octet-stream",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+    ]
 
 
 def _route(
@@ -29,6 +77,10 @@ def _route(
     download: bool = False,
 ) -> Operation:
     if key in {
+        "wfs_quantity_recommendations",
+        "wfs_unpublished",
+        "tax_forms",
+        "tax_form_download",
         "wfs_tracking",
         "inbound_quote_create",
         "inbound_booking_create",
@@ -40,6 +92,13 @@ def _route(
         "inbound_schedule_update",
     }:
         fields = (*fields, Field("WM_GLOBAL_VERSION", "header", required=True, enum=("3.1",)))
+    basic = key in {
+        "wfs_quantity_recommendations",
+        "simplified_shipping_get",
+        "simplified_shipping_create",
+        "simplified_shipping_update",
+        "simplified_shipping_fc_update",
+    }
     write = method != "GET"
     schema: dict[str, Any] | None = (
         None
@@ -67,6 +126,13 @@ def _route(
                 "YEARLY": ["hour", "dayOfMonth", "monthOfYear"],
             }.items()
         ]
+    if schema is not None and key == "assortment_reject":
+        schema["oneOf"] = [
+            {"type": "object", "required": [field]}
+            for field in ("filterCriteria", "itemRecommendationUniqueIds")
+        ]
+    if schema is not None and key == "sem_campaign_recommendations":
+        schema["minProperties"] = 0
     permission = f"action:walmart:{family}:write" if write else f"action:walmart:{family}:read"
     if key in {"order_refund", "return_refund", "order_cancel", "order_ship", "order_acknowledge"}:
         permission = f"action:walmart:{family}:{key}:write"
@@ -77,7 +143,7 @@ def _route(
         fields=fields,
         enabled=True,
         has_body=schema is not None,
-        body_required=schema is not None,
+        body_required=schema is not None and key != "sem_campaign_recommendations",
         request_schema=schema,
         source="https://developer.walmart.com/us-marketplace/reference/" + reference,
         family=family,
@@ -85,14 +151,9 @@ def _route(
         mutating=write,
         response_kind="file" if download else "json",
         wire={
-            "response_media": [
-                "application/octet-stream",
-                "application/pdf",
-                "application/zip",
-                "text/csv",
-            ]
-            if download
-            else ["application/json"],
+            **({"provider_basic": True} if basic else {}),
+            **({"pending_file": True} if key == "inbound_label_download" else {}),
+            "response_media": _response_media(key) if download else ["application/json"],
             "max_request_bytes": 2_000_000 if schema or write else 0,
             "max_response_bytes": MAX_TRANSFER_BYTES if download else 4 * 1024 * 1024,
             **({"large_transfer": True} if download else {}),
@@ -153,20 +214,88 @@ def _reports() -> tuple[Operation, ...]:
                 **REPORT_REQUEST_BODY_SCHEMA,
                 "properties": {
                     **cast(dict[str, Any], REPORT_REQUEST_BODY_SCHEMA["properties"]),
-                    "dateGranularity": {
-                        "type": "string",
-                        "enum": ["DAILY", "WEEKLY", "MONTHLY", "QUARTERLY"],
-                    },
+                    "excludeColumns": _strings(10000),
+                    **(
+                        {
+                            "dateGranularity": {
+                                "type": "string",
+                                "enum": ["DAILY", "WEEKLY", "MONTHLY", "QUARTERLY"],
+                            }
+                        }
+                        if key == "report_item_performance_versions"
+                        else {}
+                    ),
                 },
-            }
-            if key == "report_item_performance_versions"
-            else REPORT_REQUEST_BODY_SCHEMA,
+            },
         )
         for key, names, versions in specs
     )
 
 
+_IDENTITIES = {
+    "tax_forms": ("wm_partner_id", "wm.tenant_id"),
+    "tax_form_download": ("wm_partner_id", "wm.tenant_id"),
+    "mcs_channel_get": ("loggedinuser", "partnerId"),
+    "mcs_channel_update": ("loggedinuser",),
+    "wfs_unpublished": ("wm_audit.origin_source",),
+}
+
+
+def _bind_identities(operations: tuple[Operation, ...]) -> tuple[Operation, ...]:
+    # Only digests enter signed contracts. Missing store metadata denies these
+    # operations at admission without disabling the rest of the registry.
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        row = dict(pairs)
+        if len(row) != len(pairs):
+            raise ValueError
+        return row
+
+    try:
+        config = json.loads(
+            os.environ.get("SZZSBJ_WALMART_MARKETPLACE_IDENTITIES", "{}"), object_pairs_hook=unique
+        )
+        allowed = {name for names in _IDENTITIES.values() for name in names}
+        if (
+            not isinstance(config, dict)
+            or len(config) > 200
+            or any(not re.fullmatch(r"(?:CN|HK)[0-9]{4}", store) for store in config)
+            or any(
+                not isinstance(row, dict)
+                or not row.keys() <= allowed
+                or not all(
+                    isinstance(v, str)
+                    and v.strip()
+                    and v == v.strip()
+                    and v.isascii()
+                    and v.isprintable()
+                    and len(v) <= 256
+                    for v in row.values()
+                )
+                for row in config.values()
+            )
+        ):
+            raise ValueError
+    except ValueError:
+        raise ContractError("WALMART_MARKETPLACE_IDENTITIES_INVALID") from None
+    result = []
+    for op in operations:
+        names = _IDENTITIES.get(op.key)
+        if names:
+            pins = {
+                store: identity_digest(store, {n: row[n] for n in names})
+                for store, row in config.items()
+                if all(n in row for n in names)
+            }
+            op = replace(op, wire={**(op.wire or {}), "identity_sha256": pins})
+        result.append(op)
+    return tuple(result)
+
+
 def marketplace_extensions() -> tuple[Operation, ...]:
+    return _bind_identities(_operations())
+
+
+def _operations() -> tuple[Operation, ...]:
     return (
         *_reports(),
         _route(
@@ -177,8 +306,8 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "getcatalogsearch",
             200,
             fields=(
-                Field("page", "query", kind="integer"),
-                Field("limit", "query", kind="integer"),
+                _integer("page"),
+                _integer("limit", 1),
                 Field("nextCursor", "query"),
             ),
             properties={
@@ -195,7 +324,19 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "items",
             "poststatus",
             10,
-            properties={"issues": {"type": "array", "minItems": 1, "maxItems": 1000}},
+            properties={
+                "issues": {
+                    **_records(100),
+                    "items": {
+                        "type": "object",
+                        "required": ["productId", "productIdType"],
+                        "properties": {
+                            "productId": {"type": "string", "minLength": 1},
+                            "productIdType": {"type": "string", "minLength": 1},
+                        },
+                    },
+                }
+            },
             required=("issues",),
         ),
         _route(
@@ -205,7 +346,19 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "items",
             "postcontest",
             10,
-            properties={"issues": {"type": "array", "minItems": 1, "maxItems": 1000}},
+            properties={
+                "issues": {
+                    **_records(100),
+                    "items": {
+                        "type": "object",
+                        "required": ["productId", "productIdType"],
+                        "properties": {
+                            "productId": {"type": "string", "minLength": 1},
+                            "productIdType": {"type": "string", "minLength": 1},
+                        },
+                    },
+                }
+            },
             required=("issues",),
         ),
         _route(
@@ -216,10 +369,10 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "bulkupdateitemstatus",
             100,
             properties={
-                "status": {"type": "string", "minLength": 1},
-                "items": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "status": {"type": "string", "enum": ["ENROLL", "DISENROLL"]},
+                "items": _records(1000),
             },
-            required=("items",),
+            required=("items", "status"),
             hourly=True,
         ),
         _route(
@@ -230,12 +383,34 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "rejectassortmentrecommendations-1",
             20,
             properties={
-                "recommendationType": {"type": "string", "minLength": 1},
+                "recommendationType": {"type": "string", "enum": ["ITEM"]},
                 "filterCriteria": {"type": "object", "minProperties": 1},
-                "itemRecommendationUniqueIds": {"type": "array", "minItems": 1, "maxItems": 1000},
-                "rejectionCodes": {"type": "array", "minItems": 1, "maxItems": 1000},
-                "customRejectionMessage": {"type": "string", "minLength": 1},
+                "itemRecommendationUniqueIds": _strings(100),
+                "rejectionCodes": {
+                    **_strings(1000),
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "ITEM_DISCONTINUED",
+                            "NOT_SELLING_THESE_ITEMS",
+                            "ITEM_SEASONAL_OR_NOT_RELEVANT",
+                            "COMPETITOR_ITEM",
+                            "NOT_SELLING_THESE_CATEGORIES",
+                            "NOT_AUTHORIZED",
+                            "LIMITED_TO_OTHER_MARKETPLACE",
+                            "NOT_SELLING_THESE_BRANDS",
+                            "ALREADY_SELLING_ON_WALMART",
+                            "ITEM_NOT_PROFITABLE",
+                            "INVENTORY_NOT_AVAILABLE",
+                            "HIGH_LOGISTICS_OR_FULFILLMENT_COST",
+                            "WRONG_PRODUCT_INFO",
+                            "OTHER_REASON",
+                        ],
+                    },
+                },
+                "customRejectionMessage": {"type": "string", "minLength": 1, "maxLength": 500},
             },
+            required=("recommendationType", "rejectionCodes"),
             hourly=True,
         ),
         _route(
@@ -245,7 +420,9 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "price",
             "pricinginsights",
             2,
+            required=("pageNumber",),
             properties={
+                "pageNumber": {"type": "integer", "minimum": 0},
                 "filter": {"type": "array", "minItems": 1, "maxItems": 1000},
                 "searchCriteria": {"type": "object", "minProperties": 1},
                 "sort": {"type": "object", "minProperties": 1},
@@ -307,7 +484,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             6,
             properties={
                 "ItemFeedHeader": {"type": "object", "minProperties": 1},
-                "Item": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "Item": _records(10000),
             },
             hourly=True,
         ),
@@ -373,10 +550,13 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "getunpublishedrecommendations",
             1,
             fields=(
+                _required_header("wm_audit.origin_source"),
+                _integer("limit", 1, 300),
+                _integer("offset"),
                 Field("customerFavorite", "query", kind="boolean"),
                 Field("showInsights", "query", kind="boolean"),
                 Field("sort_by", "query"),
-                Field("sort_order", "query"),
+                Field("sort_order", "query", enum=("ASC", "DESC")),
             ),
         ),
         _route(
@@ -439,7 +619,9 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             fields=(
                 Field("shipmentId", "query", required=True),
                 Field("responseGroup", "query"),
-                Field("modeType", "query"),
+                Field("modeType", "query", required=True, enum=("Parcel", "LTL", "FTL")),
+                _integer("limit", 1, 50),
+                _integer("offset", 0, 50000),
             ),
         ),
         _route(
@@ -472,7 +654,31 @@ def marketplace_extensions() -> tuple[Operation, ...]:
                 "originLocation": {"type": "object", "minProperties": 1},
                 "destinationLocation": {"type": "object", "minProperties": 1},
                 "returnLocation": {"type": "object", "minProperties": 1},
-                "shipmentPackages": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "shipmentPackages": {
+                    **_records(500),
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "packageSequenceNumber",
+                            "weight",
+                            "weightUOM",
+                            "length",
+                            "height",
+                            "width",
+                            "lengthUOM",
+                        ],
+                        "properties": {
+                            "packageSequenceNumber": {"type": "integer"},
+                            "weight": {"type": "number", "minimum": -1, "maximum": 150},
+                            "weightUOM": {"type": "string", "enum": ["LB"]},
+                            "lengthUOM": {"type": "string", "enum": ["IN"]},
+                            **{
+                                d: {"type": "number", "minimum": -1}
+                                for d in ("length", "height", "width")
+                            },
+                        },
+                    },
+                },
                 "mode": {"type": "string", "minLength": 1},
                 "freightClass": {"type": "string", "minLength": 1},
                 "declaredValue": {"type": "integer"},
@@ -502,7 +708,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "printcarrierlabel",
             30,
             fields=(Field("shipmentId", "path", required=True),),
-            properties={"shipDate": {"type": "string", "minLength": 1}},
+            properties={"shipDate": {"type": "string", "format": "date-time"}},
             required=("shipDate",),
             download=True,
         ),
@@ -535,7 +741,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             10,
             fields=(
                 Field("shipmentId", "query", required=True),
-                Field("mode", "query", required=True),
+                Field("mode", "query", required=True, enum=("Parcel", "LTL", "FTL")),
             ),
         ),
         _route(
@@ -547,6 +753,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             20,
             properties={"payload": {"type": "object", "minProperties": 1}},
             required=("payload",),
+            download=True,
         ),
         _route(
             "inbound_label_download",
@@ -599,16 +806,45 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             required=("payload",),
         ),
         _route(
-            "orders_wfs_legacy",
+            "orders_wfs_list",
             "GET",
-            "/v3/orders/wfs",
-            "wfs",
-            "getallwfsorders",
-            1,
+            "/v3/orders",
+            "orders",
+            "getallorders",
+            5000,
+            group="provider_orders_list",
             fields=(
-                Field("createdStartDate", "query"),
-                Field("createdEndDate", "query"),
-                Field("limit", "query", kind="integer"),
+                Field("shipNodeType", "query", required=True, enum=("WFSFulfilled",)),
+                *(
+                    Field(name, "query")
+                    for name in (
+                        "sku",
+                        "customerOrderId",
+                        "purchaseOrderId",
+                        "createdStartDate",
+                        "createdEndDate",
+                        "fromExpectedShipDate",
+                        "toExpectedShipDate",
+                        "lastModifiedStartDate",
+                        "lastModifiedEndDate",
+                        "shippingProgramType",
+                    )
+                ),
+                Field(
+                    "status",
+                    "query",
+                    enum=("Created", "Acknowledged", "Shipped", "Delivered", "Cancelled"),
+                ),
+                Field("orderType", "query", enum=("REGULAR", "REPLACEMENT", "PREORDER")),
+                *(
+                    Field(name, "query", kind="boolean")
+                    for name in (
+                        "productInfo",
+                        "replacementInfo",
+                        "incentiveInfo",
+                    )
+                ),
+                _integer("limit", 1, 200),
                 Field("nextCursor", "query"),
             ),
         ),
@@ -693,7 +929,11 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "wfs",
             "getmcssellerorderchannelids",
             1,
-            fields=(Field("partnerId", "query", required=True),),
+            fields=(
+                Field("partnerId", "query", required=True),
+                _required_header("loggedInUser"),
+                Field("wm_mart_id", "header", required=True, enum=("202",)),
+            ),
         ),
         _route(
             "mcs_channel_update",
@@ -702,6 +942,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "wfs",
             "updatemcsselleronboarding",
             1,
+            fields=(_required_header("loggedInUser"),),
             properties={
                 "header": {"type": "object", "minProperties": 1},
                 "payload": {"type": "object", "minProperties": 1},
@@ -791,14 +1032,17 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             fields=(Field("templateId", "path", required=True),),
             properties={
                 "name": {"type": "string", "minLength": 1},
-                "type": {"type": "string", "minLength": 1},
-                "rateModelType": {"type": "string", "minLength": 1},
-                "status": {"type": "string", "minLength": 1},
-                "shippingMethods": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "type": {"type": "string", "enum": ["DEFAULT", "CUSTOM", "DELIVERR"]},
+                "rateModelType": {
+                    "type": "string",
+                    "enum": ["TIERED_PRICING", "PER_SHIPMENT_PRICING"],
+                },
+                "status": {"type": "string", "enum": ["ACTIVE", "INACTIVE"]},
+                "shippingMethods": _records(1000),
                 "shippingType": {"type": "string", "minLength": 1},
                 "fulfillmentCenterIds": {"type": "array", "minItems": 1, "maxItems": 1000},
             },
-            required=("name", "shippingMethods"),
+            required=("name", "type", "rateModelType", "status", "shippingMethods"),
         ),
         _route(
             "shipping_template_delete",
@@ -816,7 +1060,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "items",
             "getitemassociations",
             200,
-            properties={"items": {"type": "array", "minItems": 1, "maxItems": 1000}},
+            properties={"items": _records(50)},
             required=("items",),
             group="catalog_search_shared",
         ),
@@ -929,13 +1173,20 @@ def marketplace_extensions() -> tuple[Operation, ...]:
                 "purchaseOrderId": {"type": "string", "minLength": 1},
                 "carrierName": {"type": "string", "minLength": 1},
                 "carrierServiceType": {"type": "string", "minLength": 1},
-                "addOns": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "addOns": {
+                    **_strings(1000),
+                    "items": {"type": "string", "enum": ["SIGNATURE", "INSURANCE"]},
+                },
                 "returnAddress": {"type": "object", "minProperties": 1},
                 "hasBattery": {"type": "boolean"},
                 "hazmat": {"type": "boolean"},
-                "hazmatConsent": {"type": "string", "minLength": 1},
+                "hazmatConsent": {"type": "string", "enum": ["FULLY_REGULATED", "REGULATED"]},
                 "accountType": {"type": "string", "minLength": 1},
-                "shipOnDate": {"type": "string", "minLength": 1},
+                "shipOnDate": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                },
             },
             required=(
                 "packageType",
@@ -968,9 +1219,13 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             properties={
                 "scanFormId": {"type": "string", "minLength": 1},
                 "carrierName": {"type": "string", "minLength": 1},
-                "shipOnDate": {"type": "string", "minLength": 1},
+                "shipOnDate": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                },
                 "fromAddress": {"type": "object", "minProperties": 1},
-                "trackingNumbers": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "trackingNumbers": _strings(200),
                 "carrierServiceType": {"type": "string", "minLength": 1},
                 "documentFormat": {"type": "string", "minLength": 1},
             },
@@ -990,7 +1245,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "insights",
             "getnegativefeedback",
             1,
-            fields=(Field("reportDuration", "query", kind="integer"),),
+            fields=(_integer("reportDuration", 1),),
         ),
         _route(
             "negative_feedback_report",
@@ -999,7 +1254,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "insights",
             "getnegativefeedbackreport",
             1,
-            fields=(Field("reportDuration", "query", kind="integer"),),
+            fields=(_integer("reportDuration", 1),),
             download=True,
         ),
         _route(
@@ -1009,7 +1264,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "insights",
             "getinr",
             1,
-            fields=(Field("reportDuration", "query", kind="integer"),),
+            fields=(_integer("reportDuration", 1),),
         ),
         _route(
             "item_not_received_report",
@@ -1018,7 +1273,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "insights",
             "getinrreport",
             1,
-            fields=(Field("reportDuration", "query", kind="integer"),),
+            fields=(_integer("reportDuration", 1),),
             download=True,
         ),
         _route(
@@ -1029,8 +1284,8 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "getreturns-1",
             1,
             fields=(
-                Field("reportDuration", "query", kind="integer"),
-                Field("conditionType", "query"),
+                _integer("reportDuration", 1),
+                Field("conditionType", "query", enum=("ALL", "NEW", "RESOLD")),
             ),
         ),
         _route(
@@ -1041,8 +1296,8 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "getreturnreport",
             1,
             fields=(
-                Field("reportDuration", "query", kind="integer"),
-                Field("conditionType", "query"),
+                _integer("reportDuration", 1),
+                Field("conditionType", "query", enum=("NEW", "RESOLD")),
             ),
             download=True,
         ),
@@ -1053,7 +1308,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "insights",
             "getrefunds",
             1,
-            fields=(Field("reportDuration", "query", kind="integer"),),
+            fields=(_integer("reportDuration", 1),),
         ),
         _route(
             "refunds_metric_report",
@@ -1062,7 +1317,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "insights",
             "getrefundsordersreport",
             1,
-            fields=(Field("reportDuration", "query", kind="integer"),),
+            fields=(_integer("reportDuration", 1),),
             download=True,
         ),
         _route(
@@ -1073,8 +1328,13 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "getlsr",
             1,
             fields=(
-                Field("reportDuration", "query", kind="integer"),
-                Field("shippingMethod", "query"),
+                Field(
+                    "reportDuration",
+                    "query",
+                    kind="integer",
+                    schema={"type": "integer", "enum": [14, 30, 60, 90]},
+                ),
+                Field("shippingMethod", "query", enum=("ALL_METHODS", "TWO_DAY", "ONE_DAY")),
             ),
         ),
         _route(
@@ -1085,8 +1345,13 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "getlsrreport",
             1,
             fields=(
-                Field("reportDuration", "query", kind="integer"),
-                Field("shippingMethod", "query"),
+                Field(
+                    "reportDuration",
+                    "query",
+                    kind="integer",
+                    schema={"type": "integer", "enum": [14, 30, 60, 90]},
+                ),
+                Field("shippingMethod", "query", enum=("ALL_METHODS", "TWO_DAY", "ONE_DAY")),
             ),
             download=True,
         ),
@@ -1103,7 +1368,15 @@ def marketplace_extensions() -> tuple[Operation, ...]:
         _route(
             "entity_match", "GET", "/v3/settings/entitymatchprofile", "tax", "getentitymatch", 300
         ),
-        _route("tax_forms", "GET", "/v1/settings/gettaxformprofile", "tax", "gettaxforms", 300),
+        _route(
+            "tax_forms",
+            "GET",
+            "/v1/settings/gettaxformprofile",
+            "tax",
+            "gettaxforms",
+            300,
+            fields=(_required_header("WM_PARTNER_ID"), _required_header("WM.TENANT_ID")),
+        ),
         _route(
             "tax_form_download",
             "GET",
@@ -1112,6 +1385,8 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "downloadtaxform",
             60,
             fields=(
+                _required_header("WM_PARTNER_ID"),
+                _required_header("WM.TENANT_ID"),
                 Field("payoutYear", "query", required=True),
                 Field("taxFormType", "query", required=True),
                 Field("formId", "query", required=True),
@@ -1125,7 +1400,8 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "sem",
             "getitemrecommendations",
             10,
-            fields=(Field("limit", "query", kind="integer"),),
+            group="provider_sem_items_recommendations",
+            fields=(_integer("limit", 1, 200),),
         ),
         _route(
             "sem_campaign_recommendations",
@@ -1135,9 +1411,39 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             "searchcampaignrecommendations",
             10,
             properties={
-                "page": {"type": "object", "minProperties": 1},
-                "sort": {"type": "object", "minProperties": 1},
-                "filters": {"type": "array", "minItems": 1, "maxItems": 1000},
+                "page": {
+                    "type": "object",
+                    "required": ["offset", "limit"],
+                    "properties": {
+                        "offset": {"type": "integer", "minimum": 0},
+                        "limit": {"type": "integer", "minimum": 1},
+                    },
+                    "additionalProperties": False,
+                },
+                "sort": {
+                    "type": "object",
+                    "required": ["field", "order"],
+                    "properties": {
+                        "field": {"type": "string", "enum": ["adspend"]},
+                        "order": {"type": "string", "enum": ["ASC", "DESC"]},
+                    },
+                    "additionalProperties": False,
+                },
+                "filters": {
+                    **_records(2),
+                    "items": {
+                        "type": "object",
+                        "required": ["field", "values"],
+                        "properties": {
+                            "field": {
+                                "type": "string",
+                                "enum": ["campaignIds", "recommendationType"],
+                            },
+                            "values": _strings(10000),
+                        },
+                        "additionalProperties": False,
+                    },
+                },
             },
         ),
         _route(
@@ -1185,7 +1491,7 @@ def marketplace_extensions() -> tuple[Operation, ...]:
             60,
             fields=(
                 Field("reportType", "query", required=True),
-                Field("reportVersion", "query", required=True),
+                Field("reportVersion", "query"),
             ),
             properties={
                 "frequency": {"type": "string", "minLength": 1},
@@ -1194,7 +1500,11 @@ def marketplace_extensions() -> tuple[Operation, ...]:
                 "dayOfMonth": {"type": "integer", "minimum": 1, "maximum": 31},
                 "dayOfWeek": {"type": "integer", "minimum": 0, "maximum": 6},
                 "monthOfYear": {"type": "integer", "minimum": 1, "maximum": 12},
-                "scheduleStartDate": {"type": "string", "format": "date"},
+                "scheduleStartDate": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                },
                 "filters": {"type": "object", "minProperties": 1},
             },
             required=("frequency",),
@@ -1213,7 +1523,11 @@ def marketplace_extensions() -> tuple[Operation, ...]:
                 "dayOfMonth": {"type": "integer", "minimum": 1, "maximum": 31},
                 "dayOfWeek": {"type": "integer", "minimum": 0, "maximum": 6},
                 "monthOfYear": {"type": "integer", "minimum": 1, "maximum": 12},
-                "scheduleStartDate": {"type": "string", "format": "date"},
+                "scheduleStartDate": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                },
             },
         ),
         _route(

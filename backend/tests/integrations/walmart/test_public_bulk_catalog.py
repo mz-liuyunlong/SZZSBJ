@@ -55,8 +55,13 @@ def test_feed_type_is_bound_to_approval_and_media(registry, op):
         "INCENTIVE_ENROLLMENT",
     }:
         body = {"ProgramActionFeedHeader": {"version": "1"}, "ProgramAction": [{"sku": "A"}]}
+    elif value == "lagtime":
+        body = {"lagTimeHeader": {"version": "1.0"}, "lagTime": [{"sku": "A", "lagTime": 2}]}
     elif value == "OMNI_RICH_MEDIA":
-        body = {"SupplierItemFeedHeader": {"version": "1"}, "SupplierItem": [{"sku": "A"}]}
+        body = {
+            "SupplierItemFeedHeader": {"version": "1"},
+            "SupplierItem": [{"Orderable": {"sku": "A"}, "Visible": {"video": {"title": "test"}}}],
+        }
     elif value == "RETURNS_OVERRIDES":
         body = upload(b"PK", "application/zip")
     elif value in {"promo", "price", "CPT_SELLER_ELIGIBILITY"}:
@@ -92,7 +97,7 @@ def test_feed_type_is_bound_to_approval_and_media(registry, op):
         "OMNI_RICH_MEDIA": "items",
         "RETURNS_OVERRIDES": "returns",
         "OMNI_WFS": "wfs_items",
-        "LAGTIME": "shipping",
+        "lagtime": "shipping",
         "MP_ITEM": "items",
         "MP_ITEM_MATCH": "items",
         "MP_MAINTENANCE": "items",
@@ -176,7 +181,9 @@ def test_download_rules(registry):
     for op in reviewed_public_operations():
         if op.response_kind == "json":
             continue
-        assert op.method == ("POST" if op.key == "carrier_label_print" else "GET")
+        assert op.method == (
+            "POST" if op.key in {"carrier_label_print", "inbound_label_generate"} else "GET"
+        )
         assert op.wire["large_transfer"]
         assert op.wire["max_response_bytes"] == MAX_TRANSFER_BYTES
         assert "download" not in op.wire
@@ -316,6 +323,7 @@ def test_workbook_rows_do_not_turn_discovery_into_authorization():
                 assert name in fields[0].enum and version in fields[1].enum
     # The workbook uses old paths or methods for these routes and omits legacy cancel.
     outside = {
+        "orders_wfs_list",
         "wfs_quantity_recommendations",
         "inbound_quote_create",
         "inbound_booking_create",
@@ -329,3 +337,25 @@ def test_workbook_rows_do_not_turn_discovery_into_authorization():
     assert matched.isdisjoint(outside)
     assert matched | outside == {op.key for op in reviewed_public_operations()}
     assert feeds == set(FEED_LIMITS)
+
+
+def test_reject_incomplete_media_and_wrong_lagtime_envelopes(registry):
+    for field in ("Orderable", "Visible"):
+        with pytest.raises(ContractError):
+            registry.prepare(
+                "feed_submit_omni_rich_media",
+                params={"feedType": "OMNI_RICH_MEDIA"},
+                body={
+                    "SupplierItemFeedHeader": {"version": "1"},
+                    "SupplierItem": [{field: {"sku": "one"}}],
+                },
+                allow_writes=True,
+            )
+    for name, payload in [
+        ("LAGTIME", {"lagTimeHeader": {"version": "1"}, "lagTime": [{"sku": "one"}]}),
+        ("lagtime", upload()),
+    ]:
+        with pytest.raises(ContractError):
+            registry.prepare(
+                "feed_submit_lagtime", params={"feedType": name}, body=payload, allow_writes=True
+            )

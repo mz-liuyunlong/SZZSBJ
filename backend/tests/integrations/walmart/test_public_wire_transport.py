@@ -315,3 +315,71 @@ def test_public_archive_checks_before_encoding(monkeypatch, kind, media, case):
     reason = "SENSITIVE" if case == "sensitive" else "TOO_LARGE"
     with pytest.raises(TransportRejected, match="WALMART_RESPONSE_" + reason):
         http.execute(store_code=STORE, request=request)
+
+
+def test_approved_basic_auth_stays_in_transport(monkeypatch):
+    from app.integrations.walmart.public_catalog import reviewed_public_operations
+
+    reg = ContractRegistry(reviewed_public_operations())
+    expected = base64.b64encode(b"synthetic-client:synthetic-secret").decode()
+    assert {op.key for op in reviewed_public_operations() if op.wire.get("provider_basic")} == {
+        "wfs_quantity_recommendations",
+        "simplified_shipping_get",
+        "simplified_shipping_create",
+        "simplified_shipping_update",
+        "simplified_shipping_fc_update",
+        "feed_submit_program_actions",
+    }
+    request = reg.prepare(
+        "wfs_quantity_recommendations",
+        params={"WM_GLOBAL_VERSION": "3.1"},
+        body={"listOfGtins": ["123"]},
+        allow_writes=True,
+    )
+    assert "authorization" not in request.headers
+    http, sent = transport(monkeypatch, "application/json", b"{}")
+    http.execute(store_code=STORE, request=request)
+    assert sent[-1].headers["authorization"] == "Basic " + expected
+    assert sent[-1].headers["wm_sec.access_token"] == "synthetic-bearer"
+    http.execute(store_code=STORE, request=reg.prepare("departments_list"))
+    assert "authorization" not in sent[-1].headers
+    monkeypatch.undo()
+    http, _ = transport(monkeypatch, "application/json", json.dumps({"echo": expected}).encode())
+    with pytest.raises(TransportRejected, match="RESPONSE_SENSITIVE"):
+        http.execute(store_code=STORE, request=request)
+
+
+@pytest.mark.parametrize("status", [200, 202])
+def test_shipment_label_file_or_pending(monkeypatch, status):
+    from app.integrations.walmart.marketplace_extensions import marketplace_extensions
+    from app.integrations.walmart.scf_bridge import _decode_public_result
+
+    reg = ContractRegistry(marketplace_extensions())
+    req = reg.prepare(
+        "inbound_label_download",
+        params={
+            "WM_GLOBAL_VERSION": "3.1",
+            "shipmentId": "test",
+            "labelType": "Parcel",
+            "labelSize": "X4_6",
+        },
+    )
+    media, data = (
+        ("application/pdf", b"%PDF-1.7 test")
+        if status == 200
+        else ("application/json", b'{"processing":true}')
+    )
+    http, sent = transport(monkeypatch, media, data, status=status)
+    code, result = http.execute(store_code=STORE, request=req)
+    assert "application/pdf" in sent[-1].headers["accept"]
+    decoded = _decode_public_result(
+        {"data": result.data, "content_type": result.content_type, "verification_required": False},
+        code=code,
+        request=req,
+    )
+    assert decoded.status_code == status
+    if status == 202:
+        assert decoded.data is None
+        assert decoded.file_bytes is None
+    else:
+        assert decoded.file_bytes == data

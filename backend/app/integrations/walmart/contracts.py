@@ -578,6 +578,29 @@ class ContractRegistry:
             and (not isinstance(body, dict) or body.get("sku") != values.get("sku"))
         ):
             raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
+        if isinstance(body, dict):
+            if (
+                key == "assortment_reject"
+                and "OTHER_REASON" in body.get("rejectionCodes", [])
+                and not body.get("customRejectionMessage", "").strip()
+            ):
+                raise ContractError("WALMART_BODY_REQUIRED_FIELD")
+            if key == "label_create" and body.get("hazmat") and not body.get("hazmatConsent"):
+                raise ContractError("WALMART_BODY_REQUIRED_FIELD")
+            if key == "sem_campaign_recommendations":
+                seen: set[str] = set()
+                for entry in body.get("filters", []):
+                    name = entry["field"]
+                    if name in seen or any(
+                        (
+                            not re.fullmatch("[0-9]+", v)
+                            if name == "campaignIds"
+                            else v not in {"BUDGET", "BIDDING_STRATEGY"}
+                        )
+                        for v in entry["values"]
+                    ):
+                        raise ContractError("WALMART_FIELD_INVALID")
+                    seen.add(name)
         if key == "report_item_performance_versions":
             if not isinstance(body, dict):
                 raise ContractError("WALMART_BODY_INVALID")

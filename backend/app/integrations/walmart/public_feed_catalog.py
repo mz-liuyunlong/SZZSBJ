@@ -24,7 +24,7 @@ FEED_LIMITS: dict[str, tuple[int, int, int | None]] = {
     "SPLIT_AND_MERGE": (10, HOUR, 25 * MB),
     "MP_VIRTUAL_PACK_BUNDLE": (10, HOUR, 25 * MB),
     "OMNI_RICH_MEDIA": (10, HOUR, 25 * MB),
-    "OMNI_MAINTENANCE": (10, HOUR, 25 * MB),
+    "OMNI_MAINTENANCE": (20, HOUR, 25 * MB),
     "OMNI_DSV_ITEM": (20, HOUR, 25 * MB),
     "MP_ITEM_PRICE_UPDATE": (20, HOUR, 25 * MB),
     "PRICE_AND_PROMOTION": (10, HOUR, None),
@@ -141,7 +141,7 @@ def _feed(
     cap = FEED_LIMITS[name][2]
     # Exactly one file part. The encoder charges 1024 extra bytes per part.
     # For direct JSON the local 2 MB guard is not a published provider quota.
-    request_bytes = cap + 1024 if cap is not None else 2 * MB
+    request_bytes = cap + (1024 if media else 0) if cap is not None else 2 * MB
     return Operation(
         key="feed_submit_" + name.lower(),
         method="POST",
@@ -165,6 +165,7 @@ def _feed(
         request_schema=_upload_schema(media) if media else inline or _price_schema(),
         wire={
             "response_media": ["application/json"],
+            **({"provider_basic": True} if name == "PROGRAM_ACTIONS" else {}),
             "return_write_response": True,
             "max_request_bytes": request_bytes,
             "max_response_bytes": 256_000,
@@ -176,13 +177,19 @@ def _feed(
 
 def _inline_feed(value: str, reference: str, scope: str, record: str) -> Operation:
     header = record + "FeedHeader"
+    item: dict[str, Any] = {"type": "object", "minProperties": 1}
+    if value == "OMNI_RICH_MEDIA":
+        item["required"] = ["Orderable", "Visible"]
+        item["properties"] = {
+            key: {"type": "object", "minProperties": 1} for key in item["required"]
+        }
     schema = _object(
         {
             header: {"type": "object", "minProperties": 1},
             record: {
                 "type": "array",
                 "minItems": 1,
-                "items": {"type": "object", "minProperties": 1},
+                "items": item,
             },
         },
         header,
@@ -222,7 +229,24 @@ def reviewed_feed_operations() -> tuple[Operation, ...]:
         _inline_feed("OMNI_RICH_MEDIA", "richmediaoperation", "items", "SupplierItem"),
         _feed("RETURNS_OVERRIDES", "bulkitemoverridefeed", "returns", ("application/zip",)),
         _feed("OMNI_WFS", "convertitemforwfs", "wfs_items", ("application/json",)),
-        _feed("LAGTIME", "lagtime", "shipping", ("application/json", *xml)),
+        _feed(
+            "lagtime",
+            "updatelagtimebulk",
+            "shipping",
+            (),
+            inline=_object(
+                {
+                    "lagTimeHeader": {"type": "object", "minProperties": 1},
+                    "lagTime": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "object", "minProperties": 1},
+                    },
+                },
+                "lagTimeHeader",
+                "lagTime",
+            ),
+        ),
         _feed("MP_ITEM", "itembulkuploads", "items", ("application/json",)),
         _feed("MP_ITEM_MATCH", "itembulkuploads", "items", ("application/json",)),
         _feed("MP_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),

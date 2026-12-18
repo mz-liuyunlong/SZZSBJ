@@ -208,7 +208,7 @@ def _check_public_admission(
     if not protected or budget is None:
         raise ContractError("WALMART_SHARED_FOUNDATION_REQUIRED")
     try:
-        public_wire.validate_store_headers(request.wire, request.headers, store)
+        public_wire.validate_store_headers(request.wire, request.headers, store, request.query)
     except public_wire.WireRejected as error:
         raise ContractError(str(error)) from None
 

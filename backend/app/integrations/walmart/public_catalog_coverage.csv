@@ -82,7 +82,7 @@ API接口,81,V4运输标签下载,GET /v4/fulfillment/download-label/{shipmentId
 API接口,82,V4提单下载,GET /v4/fulfillment/inbound-shipments-bol/{shipmentId}/{mode},按需,review,,V4 路径和参数与参考版本存在差异，待确认配套版本
 API接口,83,卖家取货预约查询,GET /v3/fulfillment/inbound-seller-schedule,按需,registered,inbound_schedule,主项目已登记，需按店授权和实际验证
 API接口,84,卖家取货预约修改,POST /v3/fulfillment/inbound-schedule-update,按需,registered,inbound_schedule_update,主项目已登记，需按店授权和实际验证
-API接口,85,WFS订单查询,GET /v3/orders/wfs,每日,registered,orders_wfs_legacy,主项目已登记，需按店授权和实际验证
+API接口,85,WFS订单查询,GET /v3/orders/wfs,每日,review,,美国站使用 orders_wfs_list 和 WFSFulfilled，原路径仅适用其他市场
 API接口,86,MCS订单创建,POST /v3/fulfillment/orders-fulfillments,按需,registered,mcs_order_create,主项目已登记，需按店授权和实际验证
 API接口,87,MCS履约承诺,POST /v3/fulfillment/orders-fulfillments/fetchOrderPromiseOptions,按需,registered,mcs_order_promise,主项目已登记，需按店授权和实际验证
 API接口,88,MCS订单取消,POST /v3/fulfillment/orders-fulfillments/cancel,按需,registered,mcs_order_cancel,主项目已登记，需按店授权和实际验证

@@ -94,15 +94,41 @@ def test_offline_request_encoding(op: Operation) -> None:
         "object": {"example": 1},
         "array": ["example"],
     }
-    params = {f.name: f.enum[0] if f.enum else values[f.kind] for f in op.fields}
+    params = {
+        f.name: f.enum[0] if f.enum else (f.schema or {}).get("enum", [values[f.kind]])[0]
+        for f in op.fields
+    }
     body = None
     if op.request_schema is not None:
+
+        def example(schema: dict[str, Any]) -> Any:
+            if "enum" in schema:
+                return schema["enum"][0]
+            if schema.get("format") == "date":
+                return "2026-12-10"
+            if schema.get("format") == "date-time":
+                return "2026-12-10T12:00:00Z"
+            if schema["type"] == "array" and "items" in schema:
+                return [example(schema["items"])]
+            if schema["type"] == "object" and "properties" in schema:
+                return {k: example(v) for k, v in schema["properties"].items()}
+            return values[schema["type"]]
+
         body = {
-            k: values[v["type"]]
-            for k, v in op.request_schema["properties"].items()
-            if k != "rowFilters"
+            k: example(v) for k, v in op.request_schema["properties"].items() if k != "rowFilters"
         }
-    if op.key == "schedule_create":
+    if op.key == "assortment_reject":
+        body = {
+            "recommendationType": "ITEM",
+            "itemRecommendationUniqueIds": ["one"],
+            "rejectionCodes": ["ITEM_DISCONTINUED"],
+        }
+    elif op.key == "sem_campaign_recommendations":
+        body = {
+            "page": {"offset": 0, "limit": 10},
+            "filters": [{"field": "campaignIds", "values": ["123"]}],
+        }
+    elif op.key == "schedule_create":
         body = {"frequency": "DAILY", "repeatsEvery": 1, "hour": 0}
     elif op.key == "schedule_update":
         body = {"hour": 23}
@@ -116,6 +142,10 @@ def test_offline_request_encoding(op: Operation) -> None:
 @pytest.mark.parametrize(
     "key",
     [
+        "wfs_quantity_recommendations",
+        "wfs_unpublished",
+        "tax_forms",
+        "tax_form_download",
         "wfs_tracking",
         "inbound_quote_create",
         "inbound_booking_create",
@@ -129,15 +159,21 @@ def test_offline_request_encoding(op: Operation) -> None:
 )
 def test_wfs_version(key: str) -> None:
     op = REGISTRY.get(key)
-    params = {f.name: "X" for f in op.fields if f.required and f.location != "header"}
+    params = {
+        f.name: f.enum[0] if f.enum else "X"
+        for f in op.fields
+        if f.required and f.name != "WM_GLOBAL_VERSION"
+    }
     body = {"payload": {"id": "X"}} if op.has_body else None
+    if key == "wfs_quantity_recommendations":
+        body = {"listOfSkus": ["example"]}
     for invalid in ({}, {"WM_GLOBAL_VERSION": "3.0"}):
         with pytest.raises(ContractError):
             REGISTRY.prepare(key, params={**params, **invalid}, body=body, allow_writes=True)
     request = REGISTRY.prepare(
         key, params={**params, "WM_GLOBAL_VERSION": "3.1"}, body=body, allow_writes=True
     )
-    assert request.headers == {"wm_global_version": "3.1"}
+    assert request.headers["wm_global_version"] == "3.1"
 
 
 def test_performance_window() -> None:
@@ -201,3 +237,164 @@ def test_schedule(freq: str, extras: dict[str, int]) -> None:
                 body={field: value},
                 allow_writes=True,
             )
+
+
+def test_us_wfs_orders_use_standard_list_bucket() -> None:
+    from app.integrations.walmart.provider_rate_catalog import RATE_PROFILES
+
+    req = REGISTRY.prepare(
+        "orders_wfs_list",
+        params={"shipNodeType": "WFSFulfilled", "limit": 200, "nextCursor": "page-2"},
+    )
+    method, path, rules = RATE_PROFILES["orders_list"]
+    assert (req.method, req.path) == (method, path) == ("GET", "/v3/orders")
+    assert req.query["nextCursor"] == "page-2"
+    assert req.wire and req.wire["rate_rules"] == list(rules)
+    for params in (
+        {},
+        {"shipNodeType": "SellerFulfilled"},
+        {"shipNodeType": "WFSFulfilled", "limit": 201},
+    ):
+        with pytest.raises(ContractError):
+            REGISTRY.prepare("orders_wfs_list", params=params)
+
+
+def test_required_fields_and_paging() -> None:
+    REGISTRY.prepare("pricing_insights", body={"pageNumber": 0}, allow_writes=True)
+    REGISTRY.prepare("sem_campaign_recommendations", allow_writes=True)
+    params = {
+        "WM_GLOBAL_VERSION": "3.1",
+        "shipmentId": "one",
+        "modeType": "Parcel",
+        "limit": 50,
+        "offset": 50000,
+    }
+    REGISTRY.prepare("wfs_tracking", params=params)
+    for extra in ({"limit": 51}, {"offset": 50001}, {"modeType": "Ocean"}):
+        with pytest.raises(ContractError):
+            REGISTRY.prepare("wfs_tracking", params={**params, **extra})
+    del params["modeType"]
+    with pytest.raises(ContractError):
+        REGISTRY.prepare("wfs_tracking", params=params)
+    for key, body in [
+        ("pricing_insights", {"filter": [{}]}),
+        ("pricing_insights", {"pageNumber": -1}),
+        ("review_items_update", {"items": [{"id": "1"}], "status": "INVALID"}),
+        ("review_items_update", {"items": [{"id": "1"}]}),
+        (
+            "sem_campaign_recommendations",
+            {"filters": [{"field": "campaignIds", "values": ["1"]}] * 2},
+        ),
+        (
+            "sem_campaign_recommendations",
+            {"filters": [{"field": "recommendationType", "values": ["1"]}]},
+        ),
+        ("sem_campaign_recommendations", {"page": {"offset": 0}}),
+    ]:
+        with pytest.raises(ContractError):
+            REGISTRY.prepare(key, body=body, allow_writes=True)
+
+
+def test_rejection_requires_one_selector_and_explanation() -> None:
+    common = {"recommendationType": "ITEM", "rejectionCodes": ["OTHER_REASON"]}
+    selection = {"itemRecommendationUniqueIds": ["one"]}
+    valid = {**common, **selection, "customRejectionMessage": "unavailable"}
+    REGISTRY.prepare("assortment_reject", body=valid, allow_writes=True)
+    for body in (
+        common,
+        {**common, **selection},
+        {**valid, "filterCriteria": {"brand": "one"}},
+        {**valid, "itemRecommendationUniqueIds": ["one"] * 101},
+    ):
+        with pytest.raises(ContractError):
+            REGISTRY.prepare("assortment_reject", body=body, allow_writes=True)
+
+
+def test_identity_bound_to_store_and_request(monkeypatch) -> None:
+    import json
+
+    from app.integrations.walmart import public_wire
+
+    env = "SZZSBJ_WALMART_MARKETPLACE_IDENTITIES"
+    store = "HK2614"
+    data = {
+        "wm_partner_id": "sample-seller",
+        "wm.tenant_id": "sample-tenant",
+        "loggedinuser": "sample-user",
+        "partnerId": "sample-id",
+        "wm_audit.origin_source": "sample-origin",
+    }
+    monkeypatch.delenv(env, raising=False)
+    empty = ContractRegistry(marketplace_extensions())
+    monkeypatch.setenv(env, json.dumps({store: data}))
+    reg = ContractRegistry(marketplace_extensions())
+    for key in (
+        "tax_forms",
+        "tax_form_download",
+        "wfs_unpublished",
+        "mcs_channel_get",
+        "mcs_channel_update",
+    ):
+        op = reg.get(key)
+        params = {
+            f.name: f.enum[0] if f.enum else data.get(f.name, data.get(f.name.lower(), "one"))
+            for f in op.fields
+            if f.required
+        }
+        req = reg.prepare(
+            key,
+            params=params,
+            body={"payload": {"id": "1"}} if op.has_body else None,
+            allow_writes=True,
+        )
+        profile = req.wire
+        assert profile and "sample-" not in json.dumps(contract_dict(op))
+        public_wire.validate_store_headers(profile, req.headers, store, req.query)
+        for invalid, who, headers, query in [
+            (empty.get(key).wire, store, req.headers, req.query),
+            (profile, "CN2502", req.headers, req.query),
+            (profile, store, {}, req.query),
+            (profile, store, req.headers, {**req.query, "partnerId": "other"}),
+        ]:
+            with pytest.raises(public_wire.WireRejected, match="STORE_MISMATCH"):
+                public_wire.validate_store_headers(invalid, headers, who, query)
+    for bad in ('{"wrong":{}}', '{"HK2614":{},"HK2614":{}}', '{"HK2614":{"unknown":"value"}}'):
+        monkeypatch.setenv(env, bad)
+        with pytest.raises(ContractError, match="IDENTITIES_INVALID"):
+            marketplace_extensions()
+
+
+def test_us_reference_review_covers_each_new_operation_once() -> None:
+    import csv
+    from pathlib import Path
+
+    original_feeds = {"inventory", "MP_INVENTORY", "price", "promo", "PRICE_AND_PROMOTION"}
+    keys = {op.key for op in marketplace_extensions()} | {
+        op.key for op in reviewed_feed_operations() if op.fields[0].enum[0] not in original_feeds
+    }
+    with (
+        Path(__file__)
+        .with_name("marketplace_extensions_review.csv")
+        .open(encoding="utf-8") as stream
+    ):
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == len(keys) == 109
+    assert {row["操作"] for row in rows} == keys
+    for row in rows:
+        op = REGISTRY.get(row["操作"])
+        assert (op.method, op.path, op.source) == (row["方法"], row["美国站路径"], row["官方参考"])
+        assert op.wire
+        required = [f.name for f in op.fields if f.required]
+        if op.wire.get("provider_basic"):
+            required.append("Authorization")
+        assert (" ".join(required) or "-") == row["额外必传参数及请求头"]
+        assert (" ".join((op.request_schema or {}).get("required", [])) or "-") == row[
+            "请求体必填字段"
+        ]
+        assert (op.request_content_type if op.has_body else "-") == row["发送格式"].split()[0]
+        assert "|".join(op.wire["response_media"]) == row["响应"]
+        if row["Feed类型"] != "-":
+            assert op.fields[0].enum == (row["Feed类型"],)
+        rule = op.wire["rate_rules"][0]
+        unit = {60000: "min", 3600000: "hour", 86400000: "day"}[rule["window_ms"]]
+        assert f"{rule['limit']}/{unit}" == row["本地上限"]
