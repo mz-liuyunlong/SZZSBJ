@@ -4,6 +4,69 @@
 
 此选项适用于下文已启用 schema 2 的店铺。首次接入后，每次正式部署由独立发布步骤从同版 `reviewed_registry()` 构建完整清单。新增和变更的操作按新契约放行，删除的操作同步撤销。已选店铺均采用完整清单，包括写操作。评审接口代码时应同时审核权限、来源、限流和传输方式。员工和定时任务仍需通过主项目授权。
 
+### 已接入的八店生产环境：每次 main 发布
+
+逐店核对独立复核并固定摘要的八店规则。首次登记时每店 119 项、共 952 项，后续以已审核的目标注册清单为准。系统策略同步不代表平台授予全部 API 权限。仅合并 main 不会触发发布。
+
+#### 选择入口与恢复安装
+
+每次发布只选一套入口。优先保留现网已验收的两个命令，完整路径见[发布脚本](../../scripts/walmart_policy_stage.py)开头。由可信发布配置提供阶段命令的绝对路径 `POLICY_STAGE` 和独立复验命令的绝对路径 `POLICY_CHECK`。先备份入口、发布基准目录 `baseline/`、登记历史 `history/` 和独立审批端程序、依赖及服务配置。严禁删除历史、重置基准或因入口缺失跳过同步。
+
+新主机或入口丢失时，可在独立发布账号所在的 Linux 主机上安装仓库版。它复用后端发布命令，适用于已有登记记录的环境。首次接入走下节归档流程。以下安装步骤从已审核的仓库根目录执行，不覆盖旧入口。安装前核对 Python 3.11+、Git、systemd 和脚本内六个服务名。脚本只检查服务状态，不代替停服、迁移、更新审批端或恢复服务。
+
+```bash
+/usr/bin/python3 -B scripts/test_walmart_policy_stage.py || exit 1
+POLICY_STAGE=/usr/local/sbin/walmart-policy-stage
+if [ -e "$POLICY_STAGE" ] || [ -L "$POLICY_STAGE" ]; then exit 1; fi
+sudo install -o root -g root -m 0755 scripts/walmart_policy_stage.py "$POLICY_STAGE" || exit 1
+cmp scripts/walmart_policy_stage.py "$POLICY_STAGE" || exit 1
+POLICY_CHECK="$POLICY_STAGE"
+```
+
+由受信发布系统为仓库版单独设置下列变量。只在独立发布进程中注入凭据，禁止向业务服务、审批端、云函数或 CI 传递。每个阶段都需重新加载同一份受保护的发布配置，禁止通过命令行传密钥。
+
+- `RELEASE_ROOT` 为发布根目录，目标检出位于 `$RELEASE_ROOT/$NEW/source`，含完整 Git 历史和按锁文件安装的 `backend/.venv/bin/python`。执行前确认目录及依赖可信、不可被业务账号改写，且发布账号能读取并执行 Git 检查。
+- `OWNER_BACKEND` 指向独立审批服务实际使用的后端目录，含 `scripts/run_walmart_auto_approval.py` 和 `app/integrations/walmart/`。只授予必要的代码读取权限。脚本逐个比较入口和该目录下的 Python 文件，依赖版本及实际启动路径另行核实。
+- `OWNER_RULES` 为发布账号私有的 schema 2 规则副本绝对路径，`PINNED_DIGEST` 为首次复核的固定摘要。按下文前缀仅注入 `POLICY_PUBLISHER_REDIS_URL` 和 `CONTRACT_PUBLIC_KEYS`。恢复时先使用只读预览对照原登记记录，不得直接执行写入。
+- 由发布系统独占整个发布窗口，记录并保护分阶段回执。仓库版不重建主机的历史目录。保留原归档和审计流，切换工具前核对同一版本的预览结果。
+
+#### 1. 构建后预览
+
+锁定经过审核的 main 完整提交号 `NEW`，核对目标工作树干净、上次登记提交是其祖先。浅克隆缺失历史时先补齐。所有片段仅限获授权的发布窗口。
+
+```bash
+: "${NEW:?需要完整提交号}" "${POLICY_STAGE:?缺少阶段命令}" "${POLICY_CHECK:?缺少复验命令}"
+"$POLICY_STAGE" preview "$NEW" || exit 1
+```
+
+核对 TARGET、STORES=8、OPERATIONS、CHANGED_STORES 和 OWNER_DIFFERENCES。对比上次登记版本与目标注册表，逐项复核新增、修改、删除的接口，特别检查写权限和限流。店铺变化数不能代替接口清单。出现 OWNER_UPDATE_REQUIRED 时暂停，备份后在停服窗口更新审批端，重新预览至 OWNER_DIFFERENCES=0 且 RELEASE_POLICY_PREFLIGHT=PASS。
+
+#### 2. 在切换窗口同步
+
+停派新任务、暂停新请求，等在途任务和审批队列清空。确认后端、Worker、Beat、同步服务、同步控制服务和独立审批服务均已停止，Redis 保持运行。必要迁移通过后，在启动新版前执行。
+
+```bash
+"$POLICY_STAGE" apply "$NEW" || exit 1
+```
+
+核对下文三种同步回执和最终 RELEASE_POLICY_STAGE=SUCCESS。仓库版会重新预览、检查停服、同步，再读取一次策略。若写入后超时、结果不明或复验失败，保持暂停，按「中断和恢复」用原提交号核查。已发布策略时不得直接切回不兼容的旧代码或降低策略版本。
+
+#### 3. 启动和验收
+
+先以 `--follow-deployment` 启动同版独立审批服务，确认进程稳定、无重启循环，再启动业务服务。恢复定时派发前只读复验。现网使用独立命令，仓库版使用同一入口的 verify。
+
+```bash
+if [ "$POLICY_CHECK" = "$POLICY_STAGE" ]; then
+    "$POLICY_STAGE" verify "$NEW" || exit 1
+else
+    "$POLICY_CHECK" preview || exit 1
+fi
+systemctl is-active --quiet wmt-owner-459-cn2601.service || exit 1
+systemctl show wmt-owner-459-cn2601.service -p ActiveState -p MainPID -p NRestarts || exit 1
+```
+
+复验须满足 TARGET 等于 NEW、STATUS=UNCHANGED、STORES=8、CHANGED_STORES=0。现网命令还须核对 PREVIOUS 等于 NEW。仓库版依据后端对登记版本和整批策略摘要的比对结果验收，只有完全一致才返回 UNCHANGED。逐店验证库存、结算报表日期、库存健康文件下载及回读，记录 24 次结果和审计积压。新增接口单独验收，未授权不得做真实写入。固定出口 IP 分店记录实测时间及证据，未实测项明确标为待验收。
+
 ### 一次性接入
 
 1. 在可信的正式发布流程中配置以下步骤。只接受已审核的主分支版本，由发布系统提供完整 40 位提交号。使用干净、不可变、保留上次发布历史的 Git 检出，安装锁定的后端依赖。在 backend 目录运行。禁止在 PR、开发机或主服务进程中使用发布身份。脚本检查版本和祖先关系，主分支来源及审核状态由受信发布系统保证。
