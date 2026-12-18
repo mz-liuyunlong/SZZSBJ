@@ -922,7 +922,8 @@ def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() ->
     database = create_database(url, "pmcwfsmig")
     created = None
     try:
-        upgraded = _alembic(url, database, "head")
+        # 升到本迁移（不是 head）：之后别的迁移接在后面时，这里的版本断言不受影响
+        upgraded = _alembic(url, database, REVISION)
         assert upgraded.returncode == 0, upgraded.stderr
         created = sa.create_engine(url.set(database=database), hide_parameters=True)
         _assert_schema_matches_orm(created)
@@ -935,7 +936,7 @@ def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() ->
         assert names.isdisjoint(PMC_WFS_LINGXING_TABLES)
         assert "gov_integration_sync_runs" in names  # 只删本迁移的表
 
-        again = _alembic(url, database, "head")
+        again = _alembic(url, database, REVISION)
         assert again.returncode == 0, again.stderr
         _assert_schema_matches_orm(created)
 
