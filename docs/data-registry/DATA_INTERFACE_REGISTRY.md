@@ -12,6 +12,17 @@
 |---|---|---|---|
 | WM-V3-READ-APPROVAL | 受保护网关的签名 POST → Redis 临时请求 → 独立审批端 → 现有云端一次性批准单与回执 | Walmart 集成维护人，沿用操作权限和店铺范围，独立策略额外限制发起人、操作和报表时间窗 | 无新业务 RAW、清洗、Core、页面或 HTTP API。短期请求和回执 15 秒过期，复用调用审计和写入账本。见 `PRPs/walmart-v3-read-approval.md`、`docs/runbooks/walmart-v3-read-approval.md` 及同一 PR |
 
+## 2026-12-18 PMC WFS 货件看板 PR-4：看板结果表与只读接口（迁移 0125，candidate）
+
+PRP：`PRPs/pmc-wfs-shipment-board-pr4.md`；接口：`docs/api/pmc-wfs-shipment-board.md`；规则：`docs/business-rules/pmc-wfs-shipment-board.md`。只读已同步的表，不调任何外部接口。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `gov_wfs_board_publications`（0125） | 每次计算一行（published / failed），`is_current` 部分唯一索引保证最多一份当前；已发布留 7 份、失败留 7 天 | candidate |
+| `mart_wfs_shipment_board` / `mart_wfs_shipment_item_board` / `mart_wfs_product_board`（0125） | 由 `ods_lingxing_wfs_shipments` / `_items`、`ods_lingxing_shipping_lists` / `_items`、WFS 成本计价流水「货件补货」行、新系统建货件记录算出，按发布版本整批替换；外键 CASCADE 到发布表；只有件数 / 日期 / 状态，无价格 | candidate |
+| Celery beat `pmc-wfs-shipment-board-tick`（`pmc_wfs.shipment_board_tick`，integration 队列，300 秒） | 有来源新同步或换天才重算；advisory lock 防并发 | candidate |
+| `GET /api/pmc/wfs/shipments`、`/shipments/{store_id}/{shipment_id}`、`/products`、`/board/meta` | 只读当前发布；`page:pmc:wfs-shipment-board:view` + 来源账号范围 + 店铺数据范围 | candidate |
+
 ## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0124，candidate）
 
 PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。

@@ -13,6 +13,7 @@ def register_productlist_sync_models() -> None:
     import app.modules.pmc_domestic.warehouse_models
     import app.modules.pmc_purchase.gate3_models
     import app.modules.pmc_purchase.models
+    import app.modules.pmc_wfs.board_models
     import app.modules.pmc_wfs.creation_models
     import app.modules.pmc_wfs.lingxing_models
     import app.modules.pmc_wfs.store_defaults_models

@@ -38,6 +38,7 @@ TASK_IMPORTS = (
     "app.modules.ai_runtime.tasks",
     "app.modules.new_products.unified_tasks",
     "app.modules.new_products.sku_progress_tasks",
+    "app.modules.pmc_wfs.board_tasks",
 )
 
 TASK_ROUTES = {
@@ -51,6 +52,7 @@ TASK_ROUTES = {
     "ai_runtime.*": {"queue": AI_QUEUE, "routing_key": AI_QUEUE},
     "walmart_scf.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
     "walmart_remote.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
+    "pmc_wfs.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
     "walmart_bills.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
     "wfs_fees.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
     "settlement_profit.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
@@ -168,6 +170,12 @@ def create_celery_app(
             "integration-sync-scheduler": {
                 "task": "integration_sync.scheduler_tick",
                 "schedule": 60.0,
+            },
+            # WFS 货件看板（PMC PR-4）：来源有新同步或换了一天才重算，否则只查一次就返回
+            "pmc-wfs-shipment-board-tick": {
+                "task": "pmc_wfs.shipment_board_tick",
+                "schedule": 300.0,
+                "options": {"expires": 290},
             },
             # 订单审核重算队列兜底（#377）：有可取的行才扫，空队列只一条 SELECT
             "settlement-order-review-recalc-sweep": {

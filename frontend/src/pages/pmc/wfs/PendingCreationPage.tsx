@@ -19,6 +19,7 @@ import RequestLoadingOverlay from "@/components/page/RequestLoadingOverlay";
 import type { NavigationPage } from "@/config/navigation";
 import CreationDialog from "./CreationDialog";
 import CreationRecords from "./CreationRecords";
+import { canViewBoard } from "./shipmentBoardApi";
 import PendingCreationTable from "./PendingCreationTable";
 import { ROW_STATUSES, listBoardRows, pendingError, pendingOptions, statusText, type BoardFilters, type RowStatus } from "./pendingCreationApi";
 import "./PendingCreationPage.css";
@@ -32,7 +33,7 @@ const cardTone: Record<CardKey, "normal" | "success" | "warning" | "danger"> = {
 const cardIcon: Record<CardKey, string> = { pending: "待", overdue: "超", submitting: "提", failed: "败", created: "建" };
 const CARDS: CardKey[] = ["pending", "overdue", "submitting", "failed", "created"];
 
-export default function PendingCreationPage({ page, scope = "anonymous" }: { page: NavigationPage; scope?: string }) {
+export default function PendingCreationPage({ page, scope = "anonymous", permissions = [] }: { page: NavigationPage; scope?: string; permissions?: readonly string[] }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const [filters, setFilters] = useState(initialFilters);
@@ -122,6 +123,6 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
     {dialog && pickedRows.length > 0 && <CreationDialog rows={pickedRows} scope={scope} enabled={!!meta?.creation_enabled} reason={meta?.creation_reason}
       onCancel={() => setDialog(false)}
       onCreated={(op) => { setDialog(false); void messages.success("已确认创建，正在提交 Walmart"); setRecords(op.order_id); void refresh(); }} />}
-    {records && <CreationRecords orderId={records} scope={scope} canCreate={!!meta?.can_create} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
+    {records && <CreationRecords orderId={records} scope={scope} canCreate={!!meta?.can_create} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
   </PageShell>;
 }
