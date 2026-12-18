@@ -197,7 +197,7 @@ def test_fx_columns_and_missing_status_without_fallback() -> None:
 
 def test_reason_and_status_vocabularies_match_prp() -> None:
     assert len(m.ORDER_LINE_REASONS) + len(m.STORE_ITEM_REASONS) == 14
-    # §0.5 六项 + §8.3 WFS 承运商清单，正好 7 项
+    # §0.5 六项 + §8.3 WFS 承运商清单 + SP-3a 参与分摊的公司主体（迁移 0125），正好 8 项
     assert set(m.SETTING_KEYS) == {
         "review_accelerator_price_formula",
         "company_cost_allocation",
@@ -206,8 +206,9 @@ def test_reason_and_status_vocabularies_match_prp() -> None:
         "no_order_months",
         "bill_month_cutoff_day",
         "wfs_carrier_provider_ids",
+        "company_cost_entities",
     }
-    assert len(m.SETTING_KEYS) == 7
+    assert len(m.SETTING_KEYS) == 8
     review = _checks(_table("mart_settlement_order_review"))
     assert "row_kind IN ('order', 'store_item', 'reconcile_diff')" in review["row_kind"]
     kinds = _checks(_table("fact_settlement_store_month_items"))["source_kind"]

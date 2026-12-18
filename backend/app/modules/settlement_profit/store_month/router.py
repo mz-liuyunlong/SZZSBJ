@@ -4,6 +4,8 @@
 - 看：page:finance:settlement-profit:view
 - 手动重算：action:finance:settlement-profit:recalc（一次一个店铺 × 月）
 审核、调整、结账的动作键在 SP-2 / SP-4 登记。
+SP-3a：看公司级费用（页面权限）、手动重算公司级费用（重算权限），不新增权限键。
+权限只按角色授予的权限键判断（管理员角色带 * 全有），不写死任何角色。
 """
 
 from __future__ import annotations
@@ -19,8 +21,11 @@ from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_i
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
-from app.modules.settlement_profit.store_month import review, service
+from app.modules.settlement_profit.store_month import company_cost_service, review, service
 from app.modules.settlement_profit.store_month.schemas import (
+    CompanyCostMonthData,
+    CompanyCostRecalcData,
+    CompanyCostRecalcRequest,
     RecalcData,
     RecalcRequest,
     ReconcileData,
@@ -146,6 +151,51 @@ def post_recalc(
 ) -> SuccessEnvelope[RecalcData, None]:
     try:
         data = service.recalc(
+            session,
+            payload,
+            actor=principal.user_id,
+            request_id=get_request_id(request),
+            idempotency_key=idempotency_key,
+        )
+    except service.StoreMonthError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+# --------------------------------------------------------------------------- SP-3a：公司级费用
+
+
+@router.get(
+    "/company-cost",
+    responses=ERRORS,
+    operation_id="getFinanceSettlementProfitCompanyCost",
+    summary="公司级费用（层二）：本账单月总额、分摊参数、各负责人明细、暂算原因（只读）",
+)
+def get_company_cost(
+    request: Request, session: db_session, _: reader, bill_month: date
+) -> SuccessEnvelope[CompanyCostMonthData, None]:
+    if bill_month.day != 1:
+        raise ApiError(
+            code=service.ERR_MONTH, status_code=422, message="bill_month 必须是月初（YYYY-MM-01）"
+        )
+    return success_response(request, data=company_cost_service.month_data(session, bill_month))
+
+
+@router.post(
+    "/company-cost/recalc",
+    responses=ERRORS,
+    operation_id="recalcFinanceSettlementProfitCompanyCost",
+    summary="手动重算一个账单月的公司级费用与纯利（同步，最长 60 秒；暂停开关不挡）",
+)
+def post_company_cost_recalc(
+    request: Request,
+    session: db_session,
+    principal: recalculator,
+    payload: CompanyCostRecalcRequest,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[CompanyCostRecalcData, None]:
+    try:
+        data = company_cost_service.recalc(
             session,
             payload,
             actor=principal.user_id,

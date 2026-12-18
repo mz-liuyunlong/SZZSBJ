@@ -42,3 +42,14 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 - **财务指定过的以人工为准（FU-13）**：指定商品或「改按销售额分」生效后，后来数据到齐（仓储费报表到了、调拨明细 / 销售件数有了、评价加速器售价补上了）、系统自己能分了，仍按财务的指定算，行身份（line_key）不变、调整不失效，只在 reasons 加 `auto_available`（页面「说明」显示「数据已到齐，可改为自动分摊」）。`auto_available` 不是审核依据，不会把已审项目打回。财务要改自动分摊就撤销这条调整：当场重算，改按系统规则分，撤销原因是财务写的，不是 `source_removed`。
 - **调整只在它挂的那一行的账单来源真的没了时才自动作废**；行还在、只是分摊方式变了，不作废。
 - 项目不在账单里了（源数据整笔没了，或整月没有账期）：审过的行保留，原因加 `not_in_bill`、`version` +1，不再算进店铺合计单列、不能再调整；没审过的直接删。两种情况挂在上面的生效中调整都失效（`revoked`，`revoke_reason = source_removed`，`revoked_by = system:recalc`，`version` +1）。
+
+## SP-3a：公司级费用与纯利
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /company-cost?bill_month=YYYY-MM-01` | `page:finance:settlement-profit:view` | 本账单月的层二结果：`calculated`（还没算过为 false、其余为空）、`status`（provisional 暂算 / final 终版，终版由 SP-4 写）、`total_cny`、`g_cny`（管理费用）、`f_cny`（财务费用）、`fixed_cny`、`owner_count`、`remainder_cny`、`groups`（各负责人：`owner_id`（空 = 没有负责人的商品，分 0）、`excluded`、`fixed_cny`、`sales_usd`、`allocated_cny`）、`provisional_reasons`（`journal_not_final` / `journal_cny_missing` / `calendar_month_open`）、`gaps`（`company_cost_settings_missing` / `company_cost_settings_invalid` / `company_cost_no_sales`）、两个条数、`calculated_at` |
+| `POST /company-cost/recalc` `{bill_month}`，头 `Idempotency-Key` | `action:finance:settlement-profit:recalc` | 手动重算这个月的公司级费用与纯利（同步，最长 60 秒；暂停开关不挡）。409 `COMPANY_COST_RECALC_BUSY`、503 `STORE_MONTH_RECALC_TIMEOUT`、422。返回 `status`（calculated / unchanged）、写了几行、`stores_skipped`（锁被占跳过的店，已再放「全店」行）、本月结果、耗时、`replayed`。同一个键 = 同一次重算（同人同月回放；别的月 / 别人 409 `IDEMPOTENCY_KEY_CONFLICT`） |
+
+- 结果表每行的 `company_cost_cny`、`net_profit_cny`：层二算好后有值；层一刚重写的行两列为空、`data_gaps` 带 `pending_layer2`；没配设置 / 没有可分的销售时两列为空、`data_gaps` 带对应的 `company_cost_*`。
+- 口径：只算设置 `company_cost_entities` 里的主体、管理费用 G01～G09 和财务费用 F01～F03、二审通过（ok2）且有人民币的日记账流水；每天按和账单期同一个算法（先按 5 号猜月，再取那个月生效的分界日）归账单月，一个自然月的费用按天数切给两个账单月（最大余数法到分）。分摊：N = 不在剔除名单、当月销售额合计 > 0 的负责人；每人固定额 F，剩余 C − F × N 按销售额占比只在这 N 人之间分（为负照分），再按各自商品的销售额（`sales_usd ≤ 0` 的行权重 0）分到行；剔除名单里的人、没有负责人的商品分 0。各行之和 = C，逐分相等。
+- 主方案 §8.8「N 内负责人销售额为 0 → OWNER_SALES_ZERO 阻止结账」按导师回复 22 作废：公司级的问题不挡结账。

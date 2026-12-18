@@ -9,7 +9,9 @@
 - claim_next：FOR UPDATE SKIP LOCKED 取一行置 running、写新 claim_token；暂停时不领。
 - finish：核对 claim_token（对不上 = 已被重取，什么都不改），
   比 generation 决定 queued / done / failed。
-自动消费（Celery 任务）由导师加订单审核钩子时一起接（导师回复 39）；SP-1 只用于入队和测试。
+自动消费（SP-3a，导师回复 57 第 7 条）：drain_once 一轮先领完到期的店铺行逐个跑层一，再领到期的
+「全店」行、每个账单月跑一次层二；Celery 定时任务在 store_month/tasks.py。暂停开关打开时都不领。
+锁被占（页面手动重算 / 审核正拿着这家店这个月）→ release_busy 放回 queued、2 分钟后再领。
 """
 
 from __future__ import annotations
@@ -115,17 +117,28 @@ def enqueue_all_stores(
 
 
 def claim_next(
-    session: Session, *, now: datetime | None = None, pause_guard: bool = True
+    session: Session,
+    *,
+    now: datetime | None = None,
+    pause_guard: bool = True,
+    all_stores: bool | None = None,
 ) -> Claim | None:
-    """取一行置 running 并提交；没有可取的 / 暂停了返回 None。"""
+    """取一行置 running 并提交；没有可取的 / 暂停了返回 None。
+
+    all_stores：True 只领「全店」行，False 只领店铺行，None 都领。"""
     at = now or utc_now()
     queue = StoreMonthRecalcQueue
     if pause_guard and paused_for_claim(session):
         session.rollback()
         return None
+    condition = _claimable(at)
+    if all_stores is True:
+        condition = condition & (queue.store_id == STORE_MONTH_ALL_STORES)
+    elif all_stores is False:
+        condition = condition & (queue.store_id != STORE_MONTH_ALL_STORES)
     row = session.scalars(
         select(queue)
-        .where(_claimable(at))
+        .where(condition)
         .order_by(queue.requested_at, queue.store_id, queue.bill_month)
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -172,3 +185,92 @@ def finish(
     row.updated_at = at
     session.commit()
     return "requeued" if requeue else row.status
+
+
+def release_busy(session: Session, claim: Claim, *, now: datetime | None = None) -> str:
+    """锁被别人拿着（页面手动重算 / 审核）：不算、放回 queued，DEBOUNCE 后再领。
+
+    返回 busy / lost。"""
+    at = now or utc_now()
+    queue = StoreMonthRecalcQueue
+    row = session.scalars(
+        select(queue)
+        .where(queue.id == claim.queue_id, queue.claim_token == claim.token)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        session.rollback()
+        return "lost"
+    row.status = "queued"
+    row.not_before = at + DEBOUNCE
+    row.last_outcome = "busy"
+    row.updated_at = at
+    session.commit()
+    return "busy"
+
+
+@dataclass(slots=True)
+class DrainOnceResult:
+    store_months: int = 0
+    company_months: int = 0
+    busy: int = 0
+    failed: int = 0
+    lost: int = 0
+
+
+def drain_once(
+    session_factory: Any,
+    *,
+    now: datetime | None = None,
+    max_store_rows: int = 50,
+    max_company_months: int = 6,
+    company_loader: Any = None,
+    today: date | None = None,
+) -> DrainOnceResult:
+    """一轮（= 一次定时触发，审核 P3-7）：先店铺行（层一），再「全店」行（层二，每月一次）。
+
+    每行一个事务：计算 + 收尾一起提交；出错回滚后另开事务记 failed。"""
+    from app.modules.settlement_profit.store_month.calc import StoreMonthBusy, recalc_store_month
+    from app.modules.settlement_profit.store_month.company_cost_calc import (
+        CompanyMonthBusy,
+        recalc_company_month,
+    )
+
+    result = DrainOnceResult()
+    for layer_two, limit in ((False, max_store_rows), (True, max_company_months)):
+        for _ in range(limit):
+            with session_factory() as session:
+                claim = claim_next(session, now=now, all_stores=layer_two)
+                if claim is None:
+                    break
+                try:
+                    if layer_two:
+                        recalc_company_month(
+                            session,
+                            bill_month=claim.bill_month,
+                            now=now,
+                            today=today,
+                            loader=company_loader,
+                        )
+                    else:
+                        recalc_store_month(
+                            session, store_id=claim.store_id, bill_month=claim.bill_month, now=now
+                        )
+                except (StoreMonthBusy, CompanyMonthBusy):
+                    session.rollback()
+                    result.busy += 1
+                    release_busy(session, claim, now=now)
+                    continue
+                except Exception as exc:  # 记 failed，不让一行卡住整轮
+                    session.rollback()
+                    result.failed += 1
+                    finish(session, claim, error=f"{type(exc).__name__}: {exc}"[:500], now=now)
+                    continue
+                outcome = finish(session, claim, now=now)
+                if outcome == "lost":
+                    result.lost += 1
+                elif layer_two:
+                    result.company_months += 1
+                else:
+                    result.store_months += 1
+    return result

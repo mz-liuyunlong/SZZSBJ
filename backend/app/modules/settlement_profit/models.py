@@ -125,7 +125,10 @@ SETTING_KEYS = (
     "no_order_months",
     "bill_month_cutoff_day",
     "wfs_carrier_provider_ids",
+    # SP-3a：参与公司级费用分摊的公司主体（Rocky 2026-12-18：两家都算，生产值配全部主体）
+    "company_cost_entities",
 )
+COMPANY_COST_MONTH_STATUSES = ("provisional", "final")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -1036,6 +1039,49 @@ class SettlementMonthClose(_Actor, Base):
 
 
 # --------------------------------------------------------------------------- CFG
+
+
+class SettlementCompanyCostMonth(_Timestamps, Base):
+    """层二月表（SP-3a）：一个账单月的公司级费用总额、分摊参数和各负责人明细、暂算原因。
+
+    明细（groups）用 JSON：只整份读写、不按负责人单查，行数少（负责人十来个）。
+    status 只写 provisional；final（全部店铺结账后冻结）由 SP-4 写。"""
+
+    __tablename__ = "fact_settlement_company_cost_month"
+    __table_args__ = (
+        UniqueConstraint("bill_month", name="uq_fact_settlement_company_cost_month"),
+        CheckConstraint(_first_of_month("bill_month"), name="bill_month_first_day"),
+        CheckConstraint(_in("status", COMPANY_COST_MONTH_STATUSES), name="status"),
+        CheckConstraint("owner_count >= 0", name="owner_count_nonnegative"),
+        CheckConstraint("journal_not_final >= 0", name="journal_not_final_nonnegative"),
+        CheckConstraint("journal_cny_missing >= 0", name="journal_cny_missing_nonnegative"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    bill_month: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="provisional", server_default=text("'provisional'")
+    )
+    total_cny: Mapped[Decimal | None] = mapped_column(MONEY)
+    g_cny: Mapped[Decimal | None] = mapped_column(MONEY)
+    f_cny: Mapped[Decimal | None] = mapped_column(MONEY)
+    fixed_cny: Mapped[Decimal | None] = mapped_column(MONEY)
+    owner_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    remainder_cny: Mapped[Decimal | None] = mapped_column(MONEY)
+    groups: Mapped[list[dict[str, Any]]] = _json_list()
+    provisional_reasons: Mapped[list[str]] = _json_list()
+    gaps: Mapped[list[str]] = _json_list()
+    journal_not_final: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    journal_cny_missing: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    calc_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    calculated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class SettlementSetting(_Timestamps, Base):

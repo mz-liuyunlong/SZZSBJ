@@ -59,6 +59,7 @@ const answer = (url: string) => {
   // SP-2 审核区（本页用例不关心，给空）
   if (url.includes("/store-items")) return { data: { items: [], total: 0 } };
   if (url.includes("/adjustments")) return { data: { items: [] } };
+  if (url.includes("/company-cost")) return { data: { bill_month: "2026-10-01", calculated: false, status: null, total_cny: null, g_cny: null, f_cny: null, fixed_cny: null, owner_count: 0, remainder_cny: null, groups: [], provisional_reasons: [], gaps: [], journal_not_final: 0, journal_cny_missing: 0, calculated_at: null } };
   if (url.includes("/stores")) {
     // 店铺维表里的全部店铺：「新店」这个月一行结果都没有、也没有账单期，照样能选
     return { data: { items: [{ store_id: "1", store_name: "合成店", has_periods: true }, { store_id: "2", store_name: "新店", has_periods: false }] } };
@@ -123,7 +124,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: ["action:finance:settlement-profit:recalc"] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) => (init?.method === "POST" ? { data: { status: "no_period", items_written: 0, elapsed_ms: 10, warnings: [], replayed: false } } : answer(url))) as never);
     show();
-    fireEvent.click(await screen.findByRole("button", { name: /重\s*算/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^重\s*算$/ })); // SP-3a 起另有「重算公司级费用」按钮，只匹配「重算」
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "重算的店铺" }));
     fireEvent.click((await screen.findAllByText("新店（这个月没有账单期）")).at(-1)!);
     fireEvent.click(screen.getByRole("button", { name: "开始重算" }));
@@ -137,7 +138,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: ["action:finance:settlement-profit:recalc"] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) => (init?.method === "POST" ? { data: { status: "calculated", items_written: 2, elapsed_ms: 800, warnings: [] } } : answer(url))) as never);
     show();
-    fireEvent.click(await screen.findByRole("button", { name: /重\s*算/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^重\s*算$/ })); // SP-3a 起另有「重算公司级费用」按钮，只匹配「重算」
     expect(await screen.findByText(/一次算一家店的一个月/)).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "重算的店铺" }));
     // 选项来自店铺接口（异步）：等下拉里的「合成店」出来再点，别点到表格里同名的文字
@@ -154,5 +155,34 @@ describe("结算利润只读页", () => {
     const init = post?.[1] as { body: string; headers: Record<string, string> };
     expect(JSON.parse(init.body)).toEqual({ store_id: "1", bill_month: previousMonth() });
     expect(init.headers["Idempotency-Key"]).toBeTruthy();
+  });
+
+  it("SP-3a：公司级费用和纯利有数就显示金额，这一行还没补上显示「暂算中」，顶部写暂算原因", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: ["page:finance:settlement-profit:view"] } as never);
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("/company-cost")) return { data: { bill_month: "2026-10-01", calculated: true, status: "provisional", total_cny: "310.0000", g_cny: "260.0000", f_cny: "50.0000", fixed_cny: "100.0000", owner_count: 3, remainder_cny: "10.0000", groups: [], provisional_reasons: ["journal_not_final"], gaps: [], journal_not_final: 4, journal_cny_missing: 0, calculated_at: "2026-12-18T00:00:00Z" } };
+      if (url.includes("/summary")) return { data: { items: [row({ company_cost_cny: "79.2800", net_profit_cny: "420.7200", data_gaps: [] }), row({ item_id: "222", data_gaps: ["pending_layer2"] })], total: 2, page: 1, page_size: 100, store_columns: [], totals: {}, months: ["2026-10-01"] } };
+      return answer(url);
+    }) as never);
+    show();
+    expect(await screen.findByText(/本月公司级费用/)).toBeTruthy();
+    expect(screen.getByText(/日记账还有流水没二审（4 条）/)).toBeTruthy();
+    expect(screen.getAllByText("暂算中").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("重算公司级费用")).toBeNull(); // 没有重算权限不出按钮
+  });
+
+  it("SP-3a：有重算权限点「重算公司级费用」，发一次 POST 带 Idempotency-Key", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: ["page:finance:settlement-profit:view", "action:finance:settlement-profit:recalc"] } as never);
+    const posts: { url: string; init?: { method?: string; headers?: Record<string, string>; body?: string } }[] = [];
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+      if (init?.method === "POST") { posts.push({ url, init }); return { data: { status: "calculated", rows_written: 5, rows_unchanged: 0, stores_skipped: [], elapsed_ms: 10, replayed: false } }; }
+      return answer(url);
+    }) as never);
+    show();
+    fireEvent.click(await screen.findByText("重算公司级费用"));
+    await waitFor(() => expect(posts.length).toBe(1));
+    expect(posts[0].url).toContain("/company-cost/recalc");
+    expect(posts[0].init?.headers?.["Idempotency-Key"]).toBeTruthy();
+    expect(JSON.parse(posts[0].init?.body ?? "{}")).toEqual({ bill_month: previousMonth() });
   });
 });

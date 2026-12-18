@@ -144,3 +144,56 @@ class RecalcData(BaseModel):
     elapsed_ms: int
     # 同一个 Idempotency-Key 再来：按第一次的结果原样返回、不重算（终审 P2-04）
     replayed: bool = False
+
+
+# ------------------------------------------------------------------ SP-3a：公司级费用（层二）
+
+
+class CompanyCostGroup(BaseModel):
+    owner_id: str | None  # None = 没有负责人的商品（不分公司级费用）
+    excluded: bool
+    fixed_cny: str
+    sales_usd: str
+    allocated_cny: str
+
+
+class CompanyCostMonthData(BaseModel):
+    bill_month: date
+    calculated: bool  # 这个月的层二还没跑过 → False，其余字段为空
+    status: str | None  # provisional（暂算）/ final（终版，SP-4）
+    total_cny: str | None
+    g_cny: str | None
+    f_cny: str | None
+    fixed_cny: str | None
+    owner_count: int
+    remainder_cny: str | None
+    groups: list[CompanyCostGroup]
+    provisional_reasons: list[str]  # journal_not_final / journal_cny_missing / calendar_month_open
+    gaps: list[str]  # company_cost_settings_missing / _invalid / company_cost_no_sales
+    journal_not_final: int
+    journal_cny_missing: int
+    calculated_at: datetime | None
+
+
+class CompanyCostRecalcRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bill_month: date
+
+    @field_validator("bill_month")
+    @classmethod
+    def first_day(cls, value: date) -> date:
+        if value.day != 1:
+            raise ValueError("bill_month must be the first day of a month")
+        return value
+
+
+class CompanyCostRecalcData(BaseModel):
+    bill_month: date
+    status: str  # calculated / unchanged
+    rows_written: int
+    rows_unchanged: int
+    stores_skipped: list[str]
+    month: CompanyCostMonthData
+    elapsed_ms: int
+    replayed: bool = False

@@ -25,6 +25,7 @@ from app.modules.settlement_profit.store_month.full_recalc import (  # noqa: E40
     REVIEW_COUNTS,
     commit_blockers,
     run,
+    run_company,
     scope_with_origin,
 )
 
@@ -84,7 +85,15 @@ def main(argv: list[str] | None = None) -> int:
     for line in report.review_count_mismatch:
         print(f"  mismatch {line}")
     print(f"commit_blockers={','.join(blockers) or 'none'}")
-    return 1 if report.failed else 0
+    # 层二（SP-3a）：每个账单月一次；只打状态和暂算原因，不打金额
+    with get_session_factory()() as session:
+        company = run_company(session, [month for _, month in pairs], commit=args.commit)
+    print(f"layer2_months={company.months}")
+    print(f"layer2_provisional={company.provisional}")
+    for status, count in sorted(company.by_status.items()):
+        print(f"layer2_status_{status}={count}")
+    print(f"layer2_failed={len(company.failed)}")
+    return 1 if report.failed or company.failed else 0
 
 
 if __name__ == "__main__":
