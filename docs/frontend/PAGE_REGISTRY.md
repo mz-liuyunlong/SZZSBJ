@@ -27,3 +27,8 @@ Registry Status: `draft; approved only after owner review and merge`
 - 只登记有 navigation、route、PRP 或实现证据的页面；未知写 TBD，不猜测。
 - `planned/no_api/mock_only/api_connected/implemented` 必须与仓库事实一致。
 - 新增或改变页面、route、数据依赖、permission 或 Shared 组件时同 PR 更新。
+
+## Walmart 只读页面（#403）
+
+- products_walmart_products，/products/walmart-products，testing / api_connected，page:products:walmart-products:view，商品及促销报表、按需质量明细。
+- warehouse_walmart_storage_fee，/warehouse/walmart-storage-fee，testing / api_connected，page:warehouse:walmart-storage-fee:view，接口保留超级管理员校验。两页同时校验店铺、来源及网关操作授权。

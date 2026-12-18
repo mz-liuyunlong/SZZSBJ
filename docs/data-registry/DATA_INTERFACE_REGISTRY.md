@@ -724,3 +724,9 @@ No new permission catalog entries, migrations, provider endpoints, business tabl
 | woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
 
 不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。
+
+## Walmart 商品及仓储费页面（#403）
+
+- GET `/api/walmart-views/products` 与 GET `/api/walmart-views/storage-fees` 无店铺参数时返回当前可访问店铺。传入 store 后端再次核验数据源、店铺授权和店铺映射。
+- 商品使用 report_requests_list、report_download 和 items_list，促销以 kind=promotions 单独读取。POST `/api/walmart-views/products/quality` 仅执行 insights_listing_quality_items 查询。
+- 仓储费按 WFS_STORAGE_FEE 完整自然月读取，必要时用 report_request_status_get 核实账期。无有效报表时不写零。所有操作走生产统一网关。

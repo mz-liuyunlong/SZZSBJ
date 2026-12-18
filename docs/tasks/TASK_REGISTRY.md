@@ -101,3 +101,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | pmc-wfs-channel-guard-20261211 | 建货件开关打开但 Walmart 通道仍是旧版只读协议时置灰写原因，确认创建 503 `WFS_CHANNEL_READ_ONLY`、不占箱子 | merged | `pmc/wfs-channel-guard` | #420 | 起因：2026-12-11 生产预检，服务器未设 Walmart 通道协议变量（`*_WALMART_SCF_PROTOCOL`，= 1，只许 GET） | 不改云函数、不改通道协议、不调 Walmart |
 | pmc-wfs-c2c-20261211 | 建货件走店铺子服务器：主服务器取短期 Token → SSH → 子服务器请求 Walmart（HK2612 先行） | merged | `pmc/wfs-c2c-store-server` | #424 | 起因：2026-12-11 只读核查（root 已有 `wmt-hk2612` SSH、Token 云函数未部署）；终审：只走子服务器线路、线路没准备好不占箱子 | 不部署云函数、不改服务器变量、不调 Walmart |
 | pmc-packing-no-passcode-20261212 | 打包单审批 / 驳回取消国内仓口令：有动作权限和数据范围就能操作 | in_review | `pmc/packing-no-passcode` | TBD | 起因：2026-12-12 中台批量审批报「服务器尚未设置国内仓口令」，Rocky 决定不要口令 | 权限校验、数据范围、审计主体不变；不改其他模块 |
+
+## #403 Walmart 商品和仓储费接入统一网关
+
+沿用商品表格、仓储费筛选和导出。移除 SSH 插件和本地快照。按授权店铺读取官方已完成报表。待生产同配置的只读验收。本次无数据迁移、定时任务或生产发布。

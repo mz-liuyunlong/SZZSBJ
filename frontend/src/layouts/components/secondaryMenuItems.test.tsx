@@ -10,6 +10,7 @@ const expected = {
   products: [
     "products_product_management",
     "products_listing_management",
+    "products_walmart_products",
     "products_woocommerce_product_management",
     "products_clearance_center",
     "products_new_product_analysis",
@@ -25,6 +26,7 @@ const expected = {
   ],
   warehouse: [
     "warehouse_wfs_fee_alert",
+    "warehouse_walmart_storage_fee",
     "warehouse_removal_disposal",
     "warehouse_inbound_difference",
     "warehouse_inventory_age",
