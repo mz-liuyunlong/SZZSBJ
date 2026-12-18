@@ -1,21 +1,25 @@
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Checkbox, Divider, Form, Input, InputNumber, message, Modal,
+import { Alert, Button, Card, Checkbox, Divider, Empty, Form, Input, InputNumber, message, Modal,
   Popconfirm, Select, Space, Table, Tabs, Tag, Typography } from "antd";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  defaultNotificationRule, emptyRecipients, getNotificationDeliveries, getNotificationFields,
-  getNotificationRules, getNotificationTargets, getNotificationRevisions, putNotificationRule, saveNotificationPerson,
-  restoreNotificationRevision, simulateNotificationRule, type NotificationRuleRevision, type Condition, type Expression, type NotificationDelivery,
-  type NotificationRule, type NotificationTarget, type RecipientSet, type Simulation,
+  emptyRecipients, getNotificationDeliveries, getNotificationFields,
+  getNotificationMetrics, getNotificationPages, getNotificationRules, getNotificationTargets,
+  getNotificationRevisions, putNotificationRule, saveNotificationPerson,
+  restoreNotificationRevision, simulateNotificationRule, type NotificationRuleRevision, type NotificationDelivery,
+  type NotificationMetric, type NotificationPage, type NotificationRule, type NotificationTarget, type RecipientSet, type Simulation,
   type StoredNotificationRule,
 } from "@/api/notificationRulesApi";
+import NotificationConditionEditor from "@/pages/settings/NotificationConditionEditor";
+import NotificationMetricSimulation from "@/pages/settings/NotificationMetricSimulation";
+import { blankCatalogDraft, freshCondition, matchMetricCatalog, metricCondition, metricDraft, notificationError } from "@/pages/settings/notificationMetricModel";
 import "./NotificationRulesPanel.css";
 
 const EVENT_LABELS: Record<string, string> = {
   inventory_alert: "库存预警", sync_failed: "接口同步失败", ads_alert: "广告异常",
   approval_pending: "审批待处理", ai_completed: "AI 任务完成", finance_completed: "财务任务完成",
   purchase_alert: "采购异常", shipping_alert: "物流履约异常", listing_alert: "Listing 异常",
-  sales_alert: "销售异常",
+  sales_alert: "销售异常", metric_alert: "采购逾期预警",
 };
 const FIELD_LABELS: Record<string, string> = {
   platform: "平台", store: "店铺", warehouse: "仓库", sku: "SKU", owner: "负责人",
@@ -36,17 +40,14 @@ const ROLE_LABELS: Record<string, string> = {
   sku_owner: "SKU 负责人", store_owner: "店铺负责人", buyer: "采购员",
   approver: "当前审批人", warehouse_owner: "仓库负责人", supervisor: "主管",
 };
-const OP_OPTIONS = [
-  { label: "等于", value: "eq" }, { label: "不等于", value: "ne" },
-  { label: "大于", value: "gt" }, { label: "≥", value: "gte" },
-  { label: "小于", value: "lt" }, { label: "≤", value: "lte" },
-  { label: "包含", value: "contains" }, { label: "属于", value: "in" },
-  { label: "不属于", value: "not_in" }, { label: "介于", value: "between" },
-];
-const freshCondition = (field: string, kind = "text"): Condition => ({ field, op: kind === "number" ? "lte" : "eq", value: kind === "number" ? 0 : kind === "bool" ? false : "" });
 const FIELDS_FALLBACK = { inventory_alert: { available_stock: "number", risk_level: "enum" } };
 
 function CopyJson<T>(x: T): T { return JSON.parse(JSON.stringify(x)) as T; }
+
+/** Merge a server-returned record into the shown list so a failed re-read never hides a committed save. */
+function mergeStoredRule(rows: StoredNotificationRule[], saved: StoredNotificationRule): StoredNotificationRule[] {
+  return rows.some(r => r.id === saved.id) ? rows.map(r => (r.id === saved.id ? saved : r)) : [...rows, saved];
+}
 
 function ReceiverEditor({ value, onChange, targets, targetsError }: {
   value: RecipientSet; onChange: (x: RecipientSet) => void;
@@ -85,72 +86,39 @@ function ReceiverEditor({ value, onChange, targets, targetsError }: {
   </div>;
 }
 
-function ConditionEditor({ value, onChange, fieldTypes }: {
-  value: Expression; onChange: (x: Expression) => void; fieldTypes: Record<string, string>;
-}) {
-  const fieldKeys = Object.keys(fieldTypes);
-  const setGroup = (i: number, patch: Partial<Expression["groups"][number]>) =>
-    onChange({ ...value, groups: value.groups.map((x, j) => i === j ? { ...x, ...patch } : x) });
-  const setCondition = (i: number, j: number, patch: Partial<Condition>) => setGroup(i, {
-    conditions: value.groups[i].conditions.map((x, k) => k === j ? { ...x, ...patch } : x),
-  });
-  return <div className="nr-conditions">
-    <Space><Typography.Text>条件组之间满足</Typography.Text>
-      <Select style={{ width: 130 }} value={value.logic} onChange={logic => onChange({ ...value, logic })}
-        options={[{ label: "全部（且）", value: "and" }, { label: "任意（或）", value: "or" }]}/></Space>
-    {value.groups.map((g, i) => <div key={i} className="nr-group">
-      <div className="nr-group-head">
-        <Typography.Text strong>条件组 {i + 1}</Typography.Text>
-        <Space><Select size="small" value={g.logic} style={{ width: 90 }}
-          onChange={logic => setGroup(i, { logic })}
-          options={[{ label: "且 AND", value: "and" }, { label: "或 OR", value: "or" }]}/>
-          <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={value.groups.length === 1}
-            onClick={() => onChange({ ...value, groups: value.groups.filter((_, k) => k !== i) })}/></Space>
-      </div>
-      {g.conditions.map((c, j) => {
-        const kind = fieldTypes[c.field] ?? "text";
-        const allowed = kind === "number" ? ["eq", "ne", "gt", "gte", "lt", "lte", "between"] :
-          kind === "bool" ? ["eq", "ne"] : ["eq", "ne", "contains", "in", "not_in"];
-        return <div className="nr-condition" key={`${i}-${j}`}>
-          <Select showSearch optionFilterProp="label" value={c.field} style={{ flex: "2 1 150px", minWidth: 140 }}
-            options={fieldKeys.map(f => ({ value: f, label: FIELD_LABELS[f] ?? f }))}
-            onChange={field => setCondition(i, j, { field, op: fieldTypes[field] === "number" ? "lte" : "eq", value: fieldTypes[field] === "number" ? 0 : "" })}/>
-          <Select value={c.op} style={{ flex: "1 1 110px", minWidth: 100 }}
-            options={OP_OPTIONS.filter(op => allowed.includes(op.value))}
-            onChange={op => setCondition(i, j, { op, value: op === "between" ? [0, 0] : op === "in" || op === "not_in" ? [] : kind === "number" ? 0 : "" })}/>
-          <div className="nr-condition-value">
-            {kind === "bool" ? <Select value={c.value} onChange={value => setCondition(i, j, { value })}
-              options={[{ value: true, label: "是" }, { value: false, label: "否" }]}/> :
-            c.op === "between" ? <Space.Compact block>
-              {[0, 1].map(k => <InputNumber key={k} style={{ width: "50%" }} placeholder={k ? "最大" : "最小"}
-                value={Array.isArray(c.value) ? Number(c.value[k]) : 0}
-                onChange={v => { const a = Array.isArray(c.value) ? [...c.value] as number[] : [0, 0]; a[k] = v ?? 0; setCondition(i, j, { value: a }); }}/>)}</Space.Compact> :
-            c.op === "in" || c.op === "not_in" ? <Select mode="tags" tokenSeparators={[","]} style={{ width: "100%" }}
-              placeholder="输入值并回车" value={Array.isArray(c.value) ? c.value.map(String) : []}
-              onChange={value => setCondition(i, j, { value })}/> :
-            kind === "enum" && c.field === "risk_level" ?
-              <Select style={{ width: "100%" }} value={c.value} onChange={v => setCondition(i, j, { value: v })}
-                options={["low", "medium", "high", "critical"].map(v => ({ value: v, label: v }))}/> :
-            kind === "number" ? <InputNumber style={{ width: "100%" }} value={Number(c.value)}
-              onChange={v => setCondition(i, j, { value: v ?? 0 })}/> :
-              <Input value={String(c.value)} onChange={e => setCondition(i, j, { value: e.target.value })} placeholder="比较值"/>}
-          </div>
-          <Button type="text" danger icon={<DeleteOutlined />} disabled={g.conditions.length === 1}
-            onClick={() => setGroup(i, { conditions: g.conditions.filter((_, k) => k !== j) })}/>
-        </div>;
-      })}
-      <Button type="dashed" size="small" icon={<PlusOutlined />}
-        onClick={() => setGroup(i, { conditions: [...g.conditions, freshCondition(fieldKeys[0] ?? "available_stock", fieldTypes[fieldKeys[0]] ?? "number")] })}>添加条件</Button>
-    </div>)}
-    <Button size="small" icon={<PlusOutlined />} onClick={() => onChange({ ...value, groups: [...value.groups,
-      { logic: "and", conditions: [freshCondition(fieldKeys[0] ?? "available_stock", fieldTypes[fieldKeys[0]] ?? "number")] }] })}>添加条件组</Button>
-  </div>;
-}
-
 function PreviewText({ rule }: { rule: NotificationRule }) {
   return <div className="nr-preview"><Typography.Text type="secondary">示意预览（不发送）</Typography.Text>
     <pre>{rule.group_template.replaceAll("{event_key}", EVENT_LABELS[rule.event_key] ?? rule.event_key)
       .replaceAll("{message}", "示例业务异常").replaceAll("{sku}", "SKU-DEMO")}</pre></div>;
+}
+
+function PageMetricSelector({ pages, pageKey, metricKey, metrics, pagesLoading, pagesError, metricsLoading, metricsError,
+  onRetryPages, onRetryMetrics, onPageChange, onMetricChange }: {
+  pages: NotificationPage[]; pageKey: string; metricKey: string; metrics: NotificationMetric[];
+  pagesLoading: boolean; pagesError: string | null; metricsLoading: boolean; metricsError: string | null;
+  onRetryPages: () => void; onRetryMetrics: () => void;
+  onPageChange: (key: string) => void; onMetricChange: (key: string) => void;
+}) {
+  return <div className="nr-catalog">
+    <label>业务页面（预警指标目录）</label>
+    {pagesError && <Alert type="error" showIcon message="预警页面目录加载失败" description={pagesError}
+      action={<Button size="small" onClick={onRetryPages}>重试页面</Button>} />}
+    {!pagesError && !pagesLoading && pages.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description="暂无可配置预警的业务页面，需先完成通知用途的数据源决策" />}
+    <Select aria-label="业务页面" style={{ width: "100%" }} value={pageKey || undefined} loading={pagesLoading}
+      disabled={pagesLoading || !!pagesError || pages.length === 0} placeholder="选择业务页面"
+      onChange={onPageChange}
+      options={pages.map(p => ({ value: p.page_key, label: `${p.label}（${p.metrics_count} 个已批准指标）` }))}/>
+    <label>预警指标</label>
+    {metricsError && <Alert type="error" showIcon message="预警指标目录加载失败" description={metricsError}
+      action={<Button size="small" onClick={onRetryMetrics}>重试指标</Button>} />}
+    {pageKey && !metricsError && !metricsLoading && metrics.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description="该页面暂无已批准预警指标" />}
+    <Select aria-label="预警指标" style={{ width: "100%" }} value={metricKey || undefined} loading={metricsLoading}
+      disabled={!pageKey || metricsLoading || !!metricsError || metrics.length === 0} placeholder="选择预警指标"
+      onChange={onMetricChange}
+      options={metrics.map(m => ({ value: m.metric_key, label: m.label }))}/>
+  </div>;
 }
 
 export default function NotificationRulesPanel({ canManage }: { canManage: boolean }) {
@@ -164,6 +132,9 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
   const [editingId, setEditingId] = useState<string | undefined>();
   const [editorTab, setEditorTab] = useState("basic");
   const [saving, setSaving] = useState(false);
+  const [saveReloadError, setSaveReloadError] = useState<string | null>(null);
+  const [saveReloadBusy, setSaveReloadBusy] = useState(false);
+  const savingRef = useRef(false);
   const [personModal, setPersonModal] = useState(false);
   const [personName, setPersonName] = useState("");
   const [employeeKey, setEmployeeKey] = useState("");
@@ -175,28 +146,85 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
   const [sample, setSample] = useState<Record<string, string | number | boolean>>({});
   const [simulation, setSimulation] = useState<Simulation | null>(null);
   const [sampleBusy, setSampleBusy] = useState(false);
+  const [pages, setPages] = useState<NotificationPage[]>([]);
+  const [pagesLoading, setPagesLoading] = useState(true);
+  const [pagesError, setPagesError] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<NotificationMetric[]>([]);
+  const [metricsLoading, setMetricsLoading] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+  const [metricCatalog, setMetricCatalog] = useState<NotificationMetric | null>(null);
+  const [metricCatalogNotice, setMetricCatalogNotice] = useState<string | null>(null);
+  const metricsRequestToken = useRef(0);
+  const loadPages = useCallback(async () => {
+    setPagesLoading(true);
+    setPagesError(null);
+    try {
+      setPages(await getNotificationPages());
+    } catch (reason) {
+      setPages([]);
+      setPagesError(notificationError(reason));
+    } finally {
+      setPagesLoading(false);
+    }
+  }, []);
+  const loadMetrics = useCallback(async (pageKey: string, metricKey?: string | null): Promise<NotificationMetric[]> => {
+    const token = ++metricsRequestToken.current;
+    setMetricsLoading(true);
+    setMetricsError(null);
+    setMetrics([]);
+    try {
+      const loaded = await getNotificationMetrics(pageKey);
+      if (token !== metricsRequestToken.current) return loaded;
+      setMetrics(loaded);
+      if (metricKey) {
+        const matched = matchMetricCatalog(loaded, pageKey, metricKey);
+        if (matched) {
+          setMetricCatalog(matched);
+          setMetricCatalogNotice(null);
+        } else {
+          setMetricCatalog(null);
+          setMetricCatalogNotice(`当前草稿引用的预警指标已失效或不可见（${metricKey}），请重新选择已批准指标。`);
+        }
+      } else {
+        setMetricCatalogNotice(null);
+      }
+      return loaded;
+    } catch (reason) {
+      if (token === metricsRequestToken.current) setMetricsError(notificationError(reason));
+      return [];
+    } finally {
+      if (token === metricsRequestToken.current) setMetricsLoading(false);
+    }
+  }, []);
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [rules, defs, choices] = await Promise.allSettled([
-        getNotificationRules(), getNotificationFields(), getNotificationTargets(),
+      const [rules, defs] = await Promise.allSettled([
+        getNotificationRules(), getNotificationFields(),
       ]);
       if (rules.status === "fulfilled") setRows(rules.value);
       else messageApi.error("规则列表加载失败，请检查后端及现有数据库表");
       if (defs.status === "fulfilled") setFields(defs.value);
       else messageApi.error("规则字段加载失败，请检查接口权限");
-      if (choices.status === "fulfilled") {
-        setTargets(choices.value);
-        setTargetsError(null);
-      } else {
-        setTargets({ groups: [], people: [] });
-        setTargetsError("TARGETS_API_FAILED");
-        messageApi.error("通知对象加载失败，请检查 /notification-rules/targets 接口");
-      }
     } catch {
       messageApi.error("规则数据处理失败，请检查控制台错误");
     } finally {
       setLoading(false);
+    }
+  }, [messageApi]);
+  const targetsRequested = useRef(false);
+  const ensureTargets = useCallback(async () => {
+    // The live recipient directory is only needed by the legacy editor; catalog drafts never request it.
+    if (targetsRequested.current) return;
+    targetsRequested.current = true;
+    try {
+      setTargets(await getNotificationTargets());
+      setTargetsError(null);
+    } catch {
+      targetsRequested.current = false;
+      setTargets({ groups: [], people: [] });
+      setTargetsError("TARGETS_API_FAILED");
+      messageApi.error("通知对象加载失败，请检查 /notification-rules/targets 接口");
     }
   }, [messageApi]);
   useEffect(() => {
@@ -205,15 +233,69 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
     void Promise.resolve().then(() => { if (active) void load(); });
     return () => { active = false; };
   }, [load]);
+  useEffect(() => {
+    // Catalog loads independently from legacy fields/targets; failure stays visible with retry.
+    let active = true;
+    void Promise.resolve().then(() => { if (active) void loadPages(); });
+    return () => { active = false; };
+  }, [loadPages]);
   const edit = (rule?: StoredNotificationRule) => {
-    const first = Object.keys(fields)[0] ?? "inventory_alert";
-    const field = Object.keys(fields[first] ?? {}).find(k => fields[first][k] === "number") ?? Object.keys(fields[first] ?? {})[0] ?? "available_stock";
-    const spec = rule ? { ...CopyJson(rule.spec), enabled: false } : defaultNotificationRule(first, field);
-    if (!rule) spec.name = "";
+    const spec = rule ? { ...CopyJson(rule.spec), enabled: false } : blankCatalogDraft();
     setEditor(spec); setEditingId(rule?.id); setEditorTab("basic"); setSample({}); setSimulation(null);
+    setSaveReloadError(null); setSaveReloadBusy(false);
+    metricsRequestToken.current += 1;
+    setMetricCatalog(null); setMetricCatalogNotice(null); setMetrics([]); setMetricsError(null); setMetricsLoading(false);
+    if (rule?.spec.metric_key && rule.spec.page_key) {
+      // Initial load and the retry button share matchMetricCatalog; the token rejects stale responses.
+      void loadMetrics(rule.spec.page_key, rule.spec.metric_key);
+    }
+    if (rule && rule.spec.event_key !== "metric_alert") void ensureTargets();
   };
   const change = (patch: Partial<NotificationRule>) => setEditor(v => v ? { ...v, ...patch } : v);
-  const fieldTypes = editor ? fields[editor.event_key] ?? {} : {};
+  // New rules and metric drafts use the catalog flow; legacy drafts (other events) keep the FIELDS editor.
+  const metricRule = Boolean(editor && (editor.event_key === "metric_alert" || editor.page_key || editor.metric_key));
+  const fieldTypes = editor ? (metricRule ? {} : fields[editor.event_key] ?? {}) : {};
+  const selectPage = (pageKey: string) => {
+    metricsRequestToken.current += 1;
+    setMetricCatalog(null);
+    setMetricCatalogNotice(null);
+    setMetrics([]);
+    setMetricsError(null);
+    setMetricsLoading(false);
+    if (pageKey) void loadMetrics(pageKey);
+  };
+  const selectMetric = (metricKey: string) => {
+    const metric = matchMetricCatalog(metrics, editor?.page_key, metricKey);
+    if (!metric || !editor) return;
+    if (metricKey === editor.metric_key && metric.page_key === editor.page_key) return;
+    const proceed = () => {
+      // Switching metric resets conditions, recovery, branches, recipients and policy; recipients stay empty.
+      setMetricCatalog(metric);
+      setMetricCatalogNotice(null);
+      setEditor({ ...metricDraft(metric, editor.name), scope: {} });
+      setSample({}); setSimulation(null); setEditorTab("basic");
+    };
+    if (!editor.metric_key) { proceed(); return; }
+    Modal.confirm({
+      title: "切换预警指标？", okText: "切换并重置", cancelText: "取消",
+      content: "切换将重置条件、恢复条件、条件分支、通知对象与发送策略。新指标默认不配置收件人，也不会请求真实通知对象目录。",
+      onOk: proceed,
+    });
+  };
+  const selectPageForEditor = (pageKey: string) => {
+    if (!editor) return;
+    if (editor.page_key && editor.page_key !== pageKey && editor.metric_key) {
+      Modal.confirm({
+        title: "切换业务页面？", okText: "切换并重置", cancelText: "取消",
+        content: "切换页面将清空已选指标，并重置条件、恢复条件、条件分支、通知对象与发送策略。",
+        onOk: () => { change({ page_key: pageKey, metric_key: null }); selectPage(pageKey); },
+      });
+      return;
+    }
+    change({ page_key: pageKey, metric_key: null });
+    selectPage(pageKey);
+  };
+  const templateVariables = metricCatalog?.condition_fields.map(f => f.key) ?? [];
   const eventOptions = useMemo(() => Object.keys(fields).map(k => ({ value: k, label: EVENT_LABELS[k] ?? k })), [fields]);
   const receiverSummary = (rule: NotificationRule) => {
     const count = rule.recipients.group_ids.length;
@@ -221,15 +303,63 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
     const dynamic = rule.recipients.dynamic_roles.length;
     return [count ? `${count} 个群` : "", num ? `${num} 人` : "", dynamic ? `${dynamic} 个动态角色` : ""].filter(Boolean).join(" + ") || "未配置";
   };
-  const save = async () => {
-    if (!editor) return;
-    if (!editor.name.trim()) { messageApi.warning("请填写规则名称"); setEditorTab("basic"); return; }
-    setSaving(true);
+  const retrySaveReload = async () => {
+    if (saveReloadBusy) return;
+    setSaveReloadBusy(true);
     try {
-      await putNotificationRule({ ...editor, enabled: false }, editingId);
-      messageApi.success("通知规则已保存"); setEditor(null); await load();
-    } catch { messageApi.error("保存失败，请检查条件值、权限与数据库状态"); }
-    finally { setSaving(false); }
+      // This retry is GET-only: it never re-submits the write.
+      const reloaded = await getNotificationRules();
+      setRows(reloaded);
+      setSaveReloadError(null);
+      if (editingId) {
+        const stored = reloaded.find(r => r.id === editingId);
+        if (stored) setEditor({ ...CopyJson(stored.spec), enabled: false });
+      }
+    } catch (reason) {
+      setSaveReloadError(notificationError(reason));
+    } finally {
+      setSaveReloadBusy(false);
+    }
+  };
+  const save = async () => {
+    if (!editor || savingRef.current) return;
+    if (!editor.name.trim()) { messageApi.warning("请填写规则名称"); setEditorTab("basic"); return; }
+    if (metricRule && !editor.metric_key) { messageApi.warning("请先选择业务页面与已批准的预警指标，再保存草稿"); setEditorTab("basic"); return; }
+    savingRef.current = true;
+    setSaving(true);
+    setSaveReloadError(null);
+    let saved: StoredNotificationRule;
+    try {
+      saved = await putNotificationRule({ ...editor, enabled: false }, editingId);
+    } catch (reason) {
+      savingRef.current = false;
+      setSaving(false);
+      messageApi.error(metricRule ? `保存失败：${notificationError(reason)}` : "保存失败，请检查条件值、权限与数据库状态");
+      return;
+    }
+    // From here the write is committed: remember the server id so any later save is PUT, not another POST.
+    if (saved.id) {
+      setEditingId(saved.id);
+      setRows(prev => mergeStoredRule(prev, saved));
+    }
+    messageApi.success(metricRule ? "草稿已保存；未启用，不发送通知" : "通知规则已保存");
+    try {
+      // Post-save re-read is best effort: its failure must not be reported as a save failure.
+      const reloaded = await getNotificationRules();
+      setRows(reloaded);
+      setSaveReloadError(null);
+      const stored = saved.id ? reloaded.find(r => r.id === saved.id) : undefined;
+      if (metricRule) {
+        if (stored) { setEditor({ ...CopyJson(stored.spec), enabled: false }); setEditingId(stored.id); }
+      } else {
+        setEditor(null);
+      }
+    } catch (reason) {
+      setSaveReloadError(notificationError(reason));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
   const runSimulation = async () => {
     if (!editor) return;
@@ -249,18 +379,23 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
     <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>刷新列表</Button>
     <Button size="small" disabled title="无迁移模式暂不执行通知发送；当前没有新规则发送记录"
       onClick={() => { setLogOpen(true); void getNotificationDeliveries().then(setDeliveries).catch(() => messageApi.error("运行存储尚未启用")); }}>发送记录</Button>
-    {canManage && <Button size="small" onClick={() => setPersonModal(true)}>人员映射</Button>}
+    {canManage && <Button size="small" onClick={() => { setPersonModal(true); void ensureTargets(); }}>人员映射</Button>}
     {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => edit()}>新增规则</Button>}
   </Space>}>
     {messageContext}
     <Alert type="warning" showIcon style={{ marginBottom: 12 }}
       message="无迁移安全模式：规则保存和模拟可用，真实通知发送暂不可用"
       description="规则只保存为草稿；不会在服务器建表或执行迁移，也不会自动发群消息或私聊。请勿将配置完成视为通知生效。" />
+    <Alert type="info" showIcon style={{ marginBottom: 12 }}
+      message="通知指标草稿（P1）"
+      description="采购逾期指标仅支持保存草稿与合成模拟，不发送消息、不启用规则；切换页面或指标会重置条件、恢复条件、分支、通知对象与发送策略。旧草稿保留原编辑路径。" />
     <Table rowKey="id" size="small" dataSource={rows} pagination={{ pageSize: 10 }} scroll={{ x: 900 }} columns={[
       { title: "规则名称", dataIndex: "name", width: 210, render: (v: string, r: StoredNotificationRule) =>
         <Space direction="vertical" size={0}><Typography.Text strong>{v}</Typography.Text>
           <Typography.Text type="secondary" style={{ fontSize: 11 }}>V{r.version}</Typography.Text></Space> },
-      { title: "业务事件", dataIndex: "event_key", width: 150, render: (v: string) => EVENT_LABELS[v] ?? v },
+      { title: "业务事件", dataIndex: "event_key", width: 150, render: (v: string, r: StoredNotificationRule) =>
+        <Space direction="vertical" size={0}><span>{EVENT_LABELS[v] ?? v}</span>
+          {r.spec.metric_key && <Typography.Text type="secondary" style={{ fontSize: 11 }}>指标：{r.spec.metric_key}</Typography.Text>}</Space> },
       { title: "触发规则", width: 120, render: (_: unknown, r: StoredNotificationRule) =>
         `${r.spec.condition.groups.length} 个条件组` },
       { title: "通知对象", render: (_: unknown, r: StoredNotificationRule) => receiverSummary(r.spec) },
@@ -278,8 +413,11 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
       open={!!editor} centered destroyOnHidden maskClosable={!saving} closable={!saving}
       onCancel={() => setEditor(null)}
       footer={<Space><Button disabled={saving} onClick={() => setEditor(null)}>取消</Button>
-        {canManage && <Button type="primary" loading={saving} onClick={() => void save()}>保存配置</Button>}</Space>}>
+        {canManage && <Button type="primary" loading={saving} onClick={() => void save()}>{metricRule ? "保存草稿" : "保存配置"}</Button>}</Space>}>
       {editor && <div className="nr-editor">
+        {saveReloadError && <Alert type="warning" showIcon message="保存成功，但列表刷新失败"
+          description={`规则已保存，但重新读取规则列表失败：${saveReloadError}。这不影响已保存的数据；“重试刷新列表”只重新读取列表，不会再次保存。`}
+          action={<Button size="small" loading={saveReloadBusy} onClick={() => void retrySaveReload()}>重试刷新列表</Button>} />}
         <Tabs activeKey={editorTab} onChange={setEditorTab} items={[
           { key: "basic", label: "基本信息" }, { key: "condition", label: "触发条件" },
           { key: "recipient", label: "通知对象" }, { key: "policy", label: "发送策略" },
@@ -288,7 +426,30 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
         {editorTab === "basic" && <div className="nr-section">
           <label>规则名称</label><Input value={editor.name} maxLength={120} placeholder="例如：库存低于7天通知负责人"
             onChange={e => change({ name: e.target.value })}/>
-          <label>业务事件</label><Select value={editor.event_key} options={eventOptions} showSearch optionFilterProp="label"
+          {metricRule && <>
+            <label>预警目录（页面 / 指标来自后端注册表，仅显示当前账号可见且已批准的条目）</label>
+            <PageMetricSelector pages={pages} pageKey={editor.page_key ?? ""} metricKey={editor.metric_key ?? ""}
+              metrics={metrics} pagesLoading={pagesLoading} pagesError={pagesError}
+              metricsLoading={metricsLoading} metricsError={metricsError}
+              onRetryPages={() => void loadPages()} onRetryMetrics={() => { if (editor.page_key) void loadMetrics(editor.page_key, editor.metric_key ?? null); }}
+              onPageChange={selectPageForEditor} onMetricChange={selectMetric}/>
+          </>}
+          {metricRule && metricCatalogNotice && <Alert type="warning" showIcon
+            message="预警指标目录中未找到当前草稿引用的指标" description={metricCatalogNotice} />}
+          {metricCatalog && <div className="nr-metric-info">
+            <Typography.Paragraph>{metricCatalog.description}</Typography.Paragraph>
+            <Typography.Text type="secondary">
+              时间口径：{metricCatalog.business_timezone} 刷新快照；新鲜度上限：
+              {metricCatalog.freshness_max_minutes == null ? "未批准（保持 null）" : `${metricCatalog.freshness_max_minutes} 分钟`}；
+              触发说明：{metricCatalog.trigger_cadence}（P1 不启动事件）。
+            </Typography.Text>
+          </div>}
+          {metricRule && <Alert type="info" showIcon message="新指标草稿不请求真实通知对象目录"
+            description="新指标默认不配置收件人。当前仅支持保存草稿与合成模拟，不提供启用入口，不会发送通知。" />}
+          {!metricRule && <>
+          <Alert type="info" showIcon message="旧通知规则保持业务事件配置"
+            description="旧规则编辑不提供预警指标目录选择器，不能在此切换到指标类型；新建指标草稿请使用“新增规则”。"/>
+          <label>业务事件</label><Select aria-label="业务事件" value={editor.event_key} options={eventOptions} showSearch optionFilterProp="label"
             onChange={v => { const first = Object.keys(fields[v]).find(k => fields[v][k] === "number") ?? Object.keys(fields[v])[0]; change({ event_key: v, scope: {},
               condition: { logic: "and", groups: [{ logic: "and", conditions: [freshCondition(first, fields[v][first])] }] }, branches: [] }); }}/>
           <label>适用范围（可选，按平台、店铺等限制）</label>
@@ -300,39 +461,64 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
           </div>)}
           <Checkbox checked={false} disabled>通知发送暂不可启用（无迁移模式）</Checkbox>
           <Typography.Text type="secondary">新规则默认停用。启用不代表自动接入业务事件，需由后端按接口推送标准化业务数据。</Typography.Text>
+          </>}
+          {metricRule && <>
+          <label>适用范围（只缩小指标范围，留空表示不限）</label>
+          {metricCatalog ? Object.entries(metricCatalog.scope_fields).map(([dimension, factKey]) => <div className="nr-scope-row" key={factKey}>
+            <Typography.Text>{dimension}（{factKey}）</Typography.Text>
+            <Select mode="tags" style={{ flex: 1 }} aria-label={`范围 ${factKey}`} placeholder="留空表示不限；输入值回车"
+              value={editor.scope[factKey] ?? []}
+              onChange={v => change({ scope: { ...editor.scope, [factKey]: v } })}/>
+          </div>) : <Typography.Text type="secondary">目录未加载，范围字段不可编辑；请先完成页面与指标选择。</Typography.Text>}
+          <Checkbox checked={false} disabled>规则启用暂不可用（P1 仅保存草稿）</Checkbox>
+          <Typography.Text type="secondary">新指标草稿始终 enabled=false；页面不提供启用入口。</Typography.Text>
+          </>}
         </div>}
         {editorTab === "condition" && <div className="nr-section">
           <Alert type="info" showIcon message="条件按受控业务字段判断；数据缺失会返回“无法判断”，不会视为零。"/>
-          <ConditionEditor value={editor.condition} fieldTypes={fieldTypes} onChange={condition => change({ condition })}/>
+          {metricRule && <Alert type="warning" showIcon message="硬准入条件由系统固定：采购单阶段属于 S2/S3/S4、已归属店铺、逾期天数 > 0。自定义条件只能缩小范围，不能放宽。" />}
+          {metricRule && !metricCatalog && <Alert type="error" showIcon message="未读取到指标目录定义，无法编辑条件；请重新选择已批准指标。" />}
+          {(!metricRule || metricCatalog) && <NotificationConditionEditor value={editor.condition} fieldTypes={fieldTypes}
+            catalogFields={metricRule ? metricCatalog?.condition_fields : undefined}
+            onChange={condition => change({ condition })}/>}
+          {metricRule && <Typography.Text type="secondary">条件字段与运算符来自指标目录；数值单位与枚举值同样来自目录。</Typography.Text>}
           <Divider style={{ margin: "8px 0" }}/>
+          {metricRule && <Alert type="info" showIcon message="新指标的恢复条件与条件分支同样只使用该指标的目录字段；切换指标会重置这些内容。" />}
           <Checkbox checked={!!editor.recovery_condition} onChange={e => change({ recovery_condition:
             e.target.checked ? CopyJson(editor.condition) : null })}>单独设置恢复阈值（避免指标在边界波动）</Checkbox>
           {editor.recovery_condition && <Card size="small" title="恢复条件：符合时解除当前异常">
-            <ConditionEditor fieldTypes={fieldTypes} value={editor.recovery_condition}
+            <NotificationConditionEditor fieldTypes={fieldTypes} value={editor.recovery_condition}
+              catalogFields={metricRule ? metricCatalog?.condition_fields : undefined}
               onChange={recovery_condition => change({ recovery_condition })}/>
           </Card>}
           <Divider style={{ margin: "8px 0" }}/>
           <Typography.Text strong>条件分支（可选：根据严重程度发送给不同对象）</Typography.Text>
           {editor.branches.map((branch, i) => <Card size="small" key={i} title={<Input size="small" style={{ width: 220 }} value={branch.label} onChange={e =>
             change({ branches: editor.branches.map((b, j) => i === j ? { ...b, label: e.target.value } : b) })}/>} extra={<Button danger type="text" icon={<DeleteOutlined />} onClick={() => change({ branches: editor.branches.filter((_, j) => j !== i) })}/> }>
-            <ConditionEditor fieldTypes={fieldTypes} value={branch.when} onChange={when => change({ branches: editor.branches.map((b, j) => j === i ? { ...b, when } : b) })}/>
-            <Divider/><ReceiverEditor targets={targets} targetsError={targetsError} value={branch.recipients}
-              onChange={recipients => change({ branches: editor.branches.map((b, j) => j === i ? { ...b, recipients } : b) })}/>
+            <NotificationConditionEditor fieldTypes={fieldTypes} catalogFields={metricRule ? metricCatalog?.condition_fields : undefined} value={branch.when} onChange={when => change({ branches: editor.branches.map((b, j) => j === i ? { ...b, when } : b) })}/>
+            <Divider/>{metricRule ? <Typography.Text type="secondary">新指标草稿的分支收件人保持为空，不读取真实收件人目录。</Typography.Text> :
+              <ReceiverEditor targets={targets} targetsError={targetsError} value={branch.recipients}
+                onChange={recipients => change({ branches: editor.branches.map((b, j) => j === i ? { ...b, recipients } : b) })}/>}
             <Input.TextArea rows={2} style={{ marginTop: 12 }} value={branch.group_template}
               onChange={e => change({ branches: editor.branches.map((b, j) => j === i ? { ...b, group_template: e.target.value } : b) })}/>
             <Input.TextArea rows={2} style={{ marginTop: 8 }} value={branch.personal_template}
               onChange={e => change({ branches: editor.branches.map((b, j) => j === i ? { ...b, personal_template: e.target.value } : b) })}/>
           </Card>)}
           <Button icon={<PlusOutlined />} size="small" disabled={editor.branches.length >= 8} onClick={() => change({
-            branches: [...editor.branches, { label: "严重分支", when: { logic: "and", groups: [{ logic: "and", conditions: [{ field: fieldTypes.risk_level ? "risk_level" : Object.keys(fieldTypes)[0], op: "eq", value: "critical" }] }] },
+            branches: [...editor.branches, { label: "严重分支", when: { logic: "and", groups: [{ logic: "and", conditions: [metricRule && metricCatalog?.condition_fields[0] ? metricCondition(metricCatalog.condition_fields[0]) : { field: fieldTypes.risk_level ? "risk_level" : Object.keys(fieldTypes)[0], op: "eq", value: "critical" }] }] },
               recipients: emptyRecipients(), group_template: editor.group_template, personal_template: editor.personal_template }],
           })}>添加条件分支</Button>
         </div>}
         {editorTab === "recipient" && <div className="nr-section">
-          <ReceiverEditor value={editor.recipients} onChange={recipients => change({ recipients })} targets={targets} targetsError={targetsError}/>
+          {metricRule ? <Alert type="info" showIcon message="新指标草稿不配置收件人"
+            description="P1 只保存草稿与合成模拟，不发送消息，也不会调用真实通知对象目录（targets）。草稿收件配置保持为空。" /> :
+          <><ReceiverEditor value={editor.recipients} onChange={recipients => change({ recipients })} targets={targets} targetsError={targetsError}/>
           <Typography.Text type="secondary">指定人员与动态负责人均基于服务端已登记的飞书 Open ID；若仅配置 Webhook，个人私聊不会自动可用。</Typography.Text>
+          </>}
         </div>}
         {editorTab === "policy" && <div className="nr-section">
+          {metricRule && <Alert type="info" showIcon message="新指标发送策略仅随草稿保存，不启用、不发送。"
+            description="切换指标会重置为默认策略。" />}
           <div className="nr-pair"><div><label>发送方式</label><Select value={editor.policy.mode}
             options={[{ label: "立即发送", value: "immediate" }, { label: "指定时间发送", value: "daily" }, { label: "延后合并窗口", value: "aggregate" }]}
             onChange={mode => change({ policy: { ...editor.policy, mode } })}/></div>
@@ -352,17 +538,22 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
             <div><label>免打扰结束（可空）</label><Input placeholder="08:00" value={editor.policy.quiet_until ?? ""} onChange={e => change({ policy: { ...editor.policy, quiet_until: e.target.value || null } })}/></div></div>
           <Divider/><Typography.Text strong>逾期升级</Typography.Text>
           <div><label>未处理多少分钟后升级（0 表示不升级）</label><InputNumber min={0} max={10080} value={editor.policy.escalation_minutes} onChange={v => change({ policy: { ...editor.policy, escalation_minutes: v ?? 0 } })}/></div>
-          {editor.policy.escalation_minutes > 0 && <ReceiverEditor value={editor.policy.escalation_recipients} targets={targets} targetsError={targetsError}
-            onChange={escalation_recipients => change({ policy: { ...editor.policy, escalation_recipients } })}/>}
+          {editor.policy.escalation_minutes > 0 && (metricRule
+            ? <Typography.Text type="secondary">新指标草稿的升级收件人保持为空，不读取真实收件人目录。</Typography.Text>
+            : <ReceiverEditor value={editor.policy.escalation_recipients} targets={targets} targetsError={targetsError}
+              onChange={escalation_recipients => change({ policy: { ...editor.policy, escalation_recipients } })}/>)}
           <Typography.Text type="secondary">升级基于后台异常状态和确认记录，不以飞书消息已发送当作已处理。</Typography.Text>
         </div>}
         {editorTab === "template" && <div className="nr-section">
           <label>群通知模板</label><Input.TextArea rows={5} value={editor.group_template} onChange={e => change({ group_template: e.target.value })}/>
           <label>个人私聊模板</label><Input.TextArea rows={5} value={editor.personal_template} onChange={e => change({ personal_template: e.target.value })}/>
-          <Typography.Text type="secondary">支持字段变量，例如 {"{sku}"}、{"{available_stock}"}、{"{message}"}。无值字段显示“—”。</Typography.Text>
+          {metricRule ? <Typography.Text type="secondary">
+            仅允许指标条件字段与 {"{event_key}"}、{"{message}"}：{templateVariables.length ? templateVariables.map(k => `{${k}}`).join("、") : "目录未加载"}。无值字段显示“—”。
+          </Typography.Text> : <Typography.Text type="secondary">支持字段变量，例如 {"{sku}"}、{"{available_stock}"}、{"{message}"}。无值字段显示“—”。</Typography.Text>}
           <PreviewText rule={editor}/>
         </div>}
         {editorTab === "simulate" && <div className="nr-section">
+          {metricRule ? <NotificationMetricSimulation rule={editor} metric={metricCatalog ?? undefined}/> : <>
           <Alert type="info" showIcon message="离线样本模拟，不产生发送记录，也不会通知飞书。"/>
           {activeFieldNames.map(field => <div className="nr-sample" key={field}><Typography.Text>{FIELD_LABELS[field] ?? field}</Typography.Text>
             {fieldTypes[field] === "number" ? <InputNumber value={sample[field] as number | undefined} placeholder="输入测试数据"
@@ -375,6 +566,7 @@ export default function NotificationRulesPanel({ canManage }: { canManage: boole
           {simulation && <Alert type={simulation.matches ? "success" : simulation.unknowns ? "warning" : "info"} showIcon
             message={simulation.matches ? "规则命中" : simulation.unknowns ? "部分字段缺失，无法判断" : "规则未命中"}
             description={`匹配 ${simulation.matches}，数据缺失 ${simulation.unknowns}，不匹配 ${simulation.no_matches}`}/>}
+          </>}
         </div>}
       </div>}
     </Modal>

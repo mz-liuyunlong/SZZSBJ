@@ -1,3 +1,14 @@
+# 通知指标目录 P1 最终本地交接（2026-12-18，T14 轮）
+
+**T14 最终状态：Codex 复审 T13 后新发现 F-09（Blocker）/ F-10（High）/ F-11（Medium）→ t1 修复 → t2 verifier 独立联合验收 → t3 reviewer 独立复审 verdict=pass（findings=[]）→ F-09～F-11 全部 CLOSED。最终结论 pass。** 上一轮 t12 的 F-01～F-08 仍 CLOSED。复核后 **CAP-01～04 4/4 PASS、P1-01～14 14/14 PASS**。本地交付，未提交/未创建PR/未合并/未部署（负责人执行 Git 发布）。P1 专用工作树，branch `codex/notification-metrics-p1`，base `f04cf538fe59ee2283a718ce36c8ae7c6fabf3b5`；精确路径见 `PRPs/notification-metrics-catalog.md`。`git status` 47 项（15 tracked modified + 32 untracked），`git diff --check` exit 0。
+
+已实现唯一采购逾期指标只读目录、metric_alert 草稿/版本恢复/三态合成模拟、现有通知规则页面、0124 隔离迁移与维护 CLI；投递恒为 0，不启用、不外发。1560 分钟候选未批准；真实刷新/覆盖延迟/as_of 补扫留 P2。迁移用 stamp 0122→0124→0122→0124（全链被基线 0036 阻塞），V2 仅专门夹具；ci-preflight all exit2 未称 PASS。t12 轮新增：冲突解除 CLI `resolve-conflict --resolution keep-existing|restore-original [--confirm-restore-original]`（`conflict_kept_existing`/`conflict_restored_original`）、新错误码 `NOTIFICATION_RULE_MAINTENANCE_STATE_INVALID`（F-02 fail-closed）、CLI 数据库目标校验（F-03）、0124 downgrade 共享 advisory lock（F-08）；复验含 12 probe PASS、25 CHECK_PASS 真实本地前后端联调（非 mocked）。
+
+T14 轮新增：**F-09（Blocker）** 新建 metric 草稿身份统一（DB 行 id == 公开 rule id == `event_key` 的 `nr2_` 后缀；`router.py:198-201,238` INSERT `"id": new_id`），隔离快照身份独立比较 `record.original_id ↔ original_row.id` 与 `record.event_key ↔ original_row.event_key`（`quarantine.py:344-382`，删除 derived event_key 推导），**历史双 UUID 合法记录仍可恢复**；**F-10（High）** `keep-existing` 锁内 `FOR UPDATE` 重查现有模板行，缺失 → 新错误码 `NOTIFICATION_RULE_QUARANTINE_CONFLICT_EXISTING_NOT_FOUND`，全量预校验后写（批量原子）；**F-11（Medium）** `restore` / `resolve-conflict` 锁后重读维护状态（`_require_maintenance_active`，`quarantine.py:157-166`），`maintenance_on=false` → 新错误码 `NOTIFICATION_RULE_MAINTENANCE_NOT_ACTIVE`，缺控制行 → `NOTIFICATION_RULE_MAINTENANCE_STATE_INVALID`，`begin-maintenance` false→true 合法，unresolved>0 阻断 `end-maintenance`，CLI exit 1。复验（T14）：全量 120 passed（改前 106 + 新增 14）、14 新回归 14 passed、19 finding 回归、3 t7 F-01、ruff 4 项、独立 probe 12 PASS、真实 FastAPI TestClient + 隔离 PG roundtrip **89 CHECK_PASS**（两轮连续隔离恢复，逐字段一致）、F-09/F-10/F-11 矩阵 **71 CHECK_PASS**、前端 Vitest 21 / tsc / lint / build / Playwright 6（mocked）；t3 reviewer 独立复跑 120 passed / 14 passed / ruff 0 / 自写探针 74 CHECK_PASS，verdict=pass。T14 **未重跑**浏览器级真实本地联调（T12 的 25 CHECK_PASS 为历史证据；前端 E2E 为 mock）。
+
+详细：[通知指标目录 P1 最终本地交接](docs/delivery/notification-metrics-catalog-handoff.md)；API：[通知指标目录与草稿 API](docs/api/notification-metrics-catalog.md)；SOP：[通知规则采购逾期指标 SOP](docs/sop/notification-metrics-catalog.md)；最终验收报告：[最终验收报告（含矩阵）](docs/delivery/notification-metrics-catalog-acceptance-matrix.md)；T14 修复报告：`D:/projects/SZZSBJ-notification-p1-tools/T14-CODEX-FINDINGS-FIX-REPORT.md`；T15 最终验收：`D:/projects/SZZSBJ-notification-p1-tools/T15-FINAL-ACCEPTANCE-REPORT.md`；T14 verifier/reviewer：`T14-VERIFIER-REPORT.md`、`T14-REVIEW-REPORT.md`。历史（t12 轮，已全部 CLOSED）：F-01～F-08 修复报告：`D:/projects/SZZSBJ-notification-p1-tools/T12-CODEX-FINDINGS-FIX-REPORT.md`；T13 最终验收：`D:/projects/SZZSBJ-notification-p1-tools/T13-FINAL-ACCEPTANCE-REPORT.md`。
+以下为历史交接：
+
 # 当前任务交接：打包单审批（2026-10-28）
 
 后续字段纠错：负责人已授权修复 quantity_receive 语义。当前打包审批已到取采购明细 ODS payload_json.quantity_entry，未到取 quantity_receive；缺失保留未知，不按差值补值。此次只修改到货投影／纯函数、合成用例和文档，未运行测试、未操作数据库、未修改表结构。工作区其他审批编辑、0062迁移等改动不属于此次修复，保留不动。
@@ -214,3 +225,21 @@ Navicat只读核对脚本：docs/delivery/local-iam-import-verification.sql，5�
 PR #260 原有预览同时修复：批处理固定使用同一规则版本、UUID keyset 分页、所有排除生命周期清除等级候选、监控日观察作为生命周期证据，以及 Celery 调度 advisory lock 在物理连接上跨提交保持。财务证据完整性仍会阻止正式等级发布；本切片不启用正式发布或生产调度。
 
 验证：定向后端 `53 passed`；合入最新 main 后完整后端 `1825 passed, 127 skipped`；完整前端单 worker `61 files / 292 tests`、lint 和 build 通过（lint 保留 main 既有 1 条 Hook warning）；Ruff `659 files` format/lint、应用导入、回放 CLI help、Alembic 单 head `20261028_0066_walmart_monitor_listing_projection`、离线迁移检查、rule-pack 与 PR 净差异检查通过。集中 mypy 仍被仓库既有 repository/service 类型债务阻断，新增监控投影文件没有直接报告的新错误。所有验证使用合成数据，没有输出或提交商品标识、账号、Token 或 RAW payload。
+
+## 通知规则中心 V2 · 本地候选
+- 入口为设置 → 业务配置 → 通知规则。复用现有导航与 PageShell。旧版草稿和采购计划试点继续单独管理。
+- 见 PRPs/notification-studio.md、docs/api/notification-studio.md、docs/data-sources/decisions/notification-studio.md 与 frontend/public/help/notification-studio.html。
+- 0125 合并两个历史迁移分支。隔离库从 stamp 0122 升级到 head，空库回退至 0122 后重升。没有验证全历史链。经用户授权，本地仅在新 schema szzsbj_notice_local 中用 Alembic Operations 依次执行 0123、0124、0125 的 upgrade，不写 public 的版本记录。开发进程 PGOPTIONS 需要 -c search_path=szzsbj_notice_local,public。不要在 public 空版本表上直接升级或 stamp。
+- 后端通知与 Alembic 132 通过，Ruff 32 文件通过。前端 5 个文件 30 项通过，Playwright mock 7 项通过，另有浏览器 → 真通知 API → 隔离 PostgreSQL 的上线暂停回读验证（合成身份、目录，替代外发开关，未调飞书）。定向 lint 与构建通过，存在旧组件弃用和大包警告。
+- 本地未启动外发和 worker。业务查询仅核对字段。采购、任务用合成种子验证投递逻辑。未验证真实飞书回执、生产权限配置、真实数据刷新覆盖或超大数据量。仅本地候选，尚未提交、发布。
+
+### 2026-12-19 编辑器增量
+- 页面选择限于 8 个已接入数据源，合计 56 个字段选项。库存预警来源为 Listing 当前快照。消息字段和正文变量按页面校验。机器人复用集成配置，目录可独立读取。外发关闭。
+- 后端通知及迁移测试 134 通过，追加机器人加密与目录场景后定向复跑 test_studio.py 8 通过。前端 Vitest 29 通过，Playwright 7 通过，另用真实通知 API 与隔离 PG 跑通浏览器测试，目录和机器人在浏览器中为模拟接口。连接创建、加密和停用单独使用隔离 PG 验证，未对外发送。
+- 保存校验会定位缺失字段，Listing/库存预警按授权账号与可见快照的交集给出唯一建议。三类通知对象可同时多选。Playwright + 隔离 PG 验证六目标草稿保存与回读，目录及连接选项为模拟，未实际投递。
+
+### 监控范围更新（取代此前账号建议）
+新规则默认绑定保存时的授权来源集合，原单来源规则不扩张。页面可选店铺、负责人或 SKU，具体以 scopes 为准。指定范围无匹配时不会退化为全部。高级设置中默认 1440 分钟。定向 pytest 8 通过，Playwright 模拟与隔离 PostgreSQL 联调均通过，合成目录，未外发。当前本地 5189 转发到 8015。
+
+### 2026-12-19 单次试发补充
+此前未外发的记录对应开发测试阶段。应用户要求，使用本地草稿及示例值，在一次性进程中调用通知投递逻辑，向一个群机器人、两名个人各试发一次。三次均获接口成功响应，用户确认看到群和个人消息。没有验证定时自动投递。规则仍为草稿，常驻服务外发关闭，未部署。

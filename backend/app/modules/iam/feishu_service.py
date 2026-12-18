@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
+from uuid import UUID
 
 from pydantic import SecretStr
 
@@ -151,6 +153,40 @@ class FeishuService:
             card=card,
             action="send password setup card",
         )
+
+    def send_group_text(self, *, chat_id: str, message: str, delivery_id: UUID) -> str:
+        """Send a pilot text and return a provider receipt for the stable delivery UUID."""
+        if not self.enabled:
+            raise FeishuDeliveryError("disabled")
+        if not re.fullmatch(r"oc_[0-9a-f]{32}", chat_id):
+            raise FeishuDeliveryError("invalid_chat_id")
+        return self.send_notice_text(chat_id=chat_id, message=message, delivery_id=delivery_id)
+
+    def send_notice_text(self, *, chat_id: str, message: str, delivery_id: UUID) -> str:
+        if not self.enabled:
+            raise FeishuDeliveryError("disabled")
+        kind = "chat_id" if chat_id.startswith("oc_") else "open_id"
+        if not re.fullmatch(r"o[cu]_[0-9a-zA-Z_-]{8,128}", chat_id):
+            raise FeishuDeliveryError("invalid_chat_id")
+        token = self._fetch_tenant_access_token()
+        response = self._post_json(
+            f"{self.base_url}/open-apis/im/v1/messages?receive_id_type={kind}",
+            {
+                "receive_id": chat_id,
+                "msg_type": "text",
+                "content": json.dumps({"text": message}, ensure_ascii=False),
+                "uuid": str(delivery_id),
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if not isinstance(response, dict):
+            raise FeishuDeliveryError("invalid_json")
+        self._ensure_success(response, action="send group text")
+        data = response.get("data")
+        receipt = data.get("message_id") if isinstance(data, dict) else None
+        if not isinstance(receipt, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", receipt):
+            raise FeishuDeliveryError("missing_message_id")
+        return receipt
 
     def _send_interactive_card(
         self,

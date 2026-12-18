@@ -446,7 +446,9 @@ export const navigation: NavigationGroup[] = [
       page('settings', 'role_management', '角色管理', '/settings/role-management', {
         tabs: [{ key: 'roles', title: '角色列表' }, { key: 'pages', title: '页面权限' }, { key: 'actions', title: '动作权限' }, { key: 'data-scope', title: '数据权限' }, { key: 'high-risk', title: '高危动作' }, { key: 'changes', title: '权限变更记录' }],
       }),
-      page('settings', 'business_config', '业务配置', '/settings/business-config'),
+    page('settings', 'business_config', '业务配置', '/settings/business-config', {
+      help: { enabled: true, title: '通知规则使用说明', helpUrl: '/help/notification-studio.html', openInNewTab: true },
+    }),
       page('settings', 'system_config', '系统配置', '/settings/system-config', {
         status: 'testing',
         source: 'new_postgres',

@@ -1,6 +1,9 @@
 import type { ApiDocItem, ApiDocModule } from "@/pages/data-center/apiDocsTypes";
 import { domesticWarehouseApiDocs } from "./pmcDomesticApiDocs";
 import { keywordPlanningApiDocs } from "./keywordPlanningApiDocs";
+import { notificationPilotApiDocs } from "./notificationPilotApiDocs";
+import { studioDocs } from "./studioDocs";
+import { notificationMetricsApiDocs } from "./notificationMetricsApiDocs";
 
 const makeApi = ({
   id,
@@ -60,6 +63,9 @@ const makeApi = ({
 
 export const apiDocModules: ApiDocModule[] = [
   keywordPlanningApiDocs,
+  notificationMetricsApiDocs,
+  notificationPilotApiDocs,
+  studioDocs,
   {
     key: "products",
     name: "产品",

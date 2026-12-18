@@ -37,3 +37,5 @@
 已登记页面 SOP：
 
 - `warehouse-wfs-fee-anomaly-auto-detection.md`（WFS 费用证据、检测预览和生产门禁）
+- `notification-metrics-catalog.md`（通知规则 · 采购逾期指标草稿 SOP；P1 仅草稿与合成模拟）
+ - [通知规则中心 V2](../../frontend/public/help/notification-studio.html)
