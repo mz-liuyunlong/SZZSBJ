@@ -16,9 +16,9 @@ spec 字段包括 k（导航页面键）、account（新建传 null，服务端�
 
 ## 运行与回滚
 
-0125 合并 0123 采购试点与 0124 草稿隔离两支。仅在已知基线环境走 Alembic。未登记版本的现有数据库不要假定处于 0122。本地验证单独使用 szzsbj_notice_local，进程级 search_path 优先该 schema，再读取 public。旧草稿及试点单独管理，不自动升级或激活。
+0125 合并 0123 采购试点与 0124 草稿隔离两支，0126 再与主线 PMC WFS 货件迁移汇合。仅在已知基线环境走 Alembic。未登记版本的现有数据库不要假定处于 0122。本地验证单独使用通知专用 schema，进程级 search_path 优先该 schema，再读取 public。旧草稿及试点单独管理，不自动升级或激活。
 
-生产或受控联调必须另行授权。执行器沿用每分钟 business_connectors.notification_tick。需要总开关 BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED、明确的 SZZSBJ_NOTICE_TARGETS 目标白名单（逗号分隔），动态归属还要允许 owner 及解析后的具体接收人。不要将真实目标和凭证写入代码或日志。试发使用固定接收人。自动执行只评估上线后更新、有效期内的记录，单次扫描超过 10000 行返回 SCAN_LIMIT 并停止该次扫描。数据缺失不会按零计算。小时和每日模式按目标汇总，正文展示前五条，免打扰为 22 点至次日 8 点。
+生产或受控联调必须另行授权。执行器沿用每分钟 business_connectors.notification_tick。需要总开关 BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED、明确的目标白名单（变量名见 backend/app/modules/notification_rules/studio_runtime.py 的 permitted 函数，逗号分隔），动态归属还要允许 owner 及解析后的具体接收人。不要将真实目标和凭证写入代码或日志。试发使用固定接收人。自动执行只评估上线后更新、有效期内的记录，单次扫描超过 10000 行返回 SCAN_LIMIT 并停止该次扫描。数据缺失不会按零计算。小时和每日模式按目标汇总，正文展示前五条，免打扰为 22 点至次日 8 点。
 
 持续失败或未知回执须核对记录，不直接重复投递。应用消息重试使用同一 UUID，最多 3 次，超过 30 分钟停止。暂停、切换版本及维护门禁均阻止旧任务继续发送。回滚先停 worker 或关闭外发，暂停规则，留存规则版本和回执。有规则或投递记录时 0125 拒绝降级；本地独立 schema 通过移除进程级 search_path 退出，不删除数据。
 
@@ -26,4 +26,4 @@ spec 字段包括 k（导航页面键）、account（新建传 null，服务端�
 ## 通知内容和群机器人
 spec.messageFields 为当前页面字段键的有序数组，省略或 null 表示跟随触发条件，空数组隐藏指标行。正文用 {页面}、{规则名称}、{业务对象} 和当前页面的字段中文名，例如 {近7天销量}。模板仅替换一次，附单位，缺值显示暂无数据。库存预警取 Listing 当前快照。
 
-管理员使用现有 /api/business-rules/connectors 创建 feishu_webhook，规则 to 只存 webhook:<连接 UUID>。Webhook 需要独立加入目标白名单、连接启用和发送总开关。按台北日计算本通知中心的机器人限额，投递前复查连接，结果不明不自动重试，无应用消息回执 ID。人员和飞书群仍需要开启应用机器人。配置应用凭据后可用进程变量 SZZSBJ_FEISHU_DIRECTORY_READ_ENABLED=true 单独开放读取，不会开放发送。
+管理员使用现有 /api/business-rules/connectors 创建 feishu_webhook，规则 to 只存 webhook:<连接 UUID>。Webhook 需要独立加入目标白名单、连接启用和发送总开关。按台北日计算本通知中心的机器人限额，投递前复查连接，结果不明不自动重试，无应用消息回执 ID。人员和飞书群仍需要开启应用机器人。配置应用凭据后，可将 backend/app/modules/notification_rules/live_targets.py 中 fetch_live_targets 读取的目录开关设为 true，单独开放读取，不会开放发送。

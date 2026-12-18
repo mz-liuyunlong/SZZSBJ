@@ -33,7 +33,7 @@
 - **F-10 新错误码**：`resolve-conflict --resolution keep-existing` 在现有模板行不存在（锁内 `SELECT ... FOR UPDATE` 重查为 None）时拒绝：`NOTIFICATION_RULE_QUARANTINE_CONFLICT_EXISTING_NOT_FOUND`（`quarantine.py:623-637,707-733`）。record 仍为 `conflict`、证据保留、unresolved 不变、不能 end-maintenance；批量先全量预校验再写（无半成功）。
 - **F-11 新错误码**：`restore` / `resolve-conflict` 在取共享 advisory lock 后重读维护控制记录（`_require_maintenance_active`，`quarantine.py:157-166,515-522,640-667`）：有效但 `maintenance_on=false` → **`NOTIFICATION_RULE_MAINTENANCE_NOT_ACTIVE`**；控制记录缺失/非法 → `NOTIFICATION_RULE_MAINTENANCE_STATE_INVALID`（fail-closed，不重建）。CLI 捕获后 stdout 固定错误码 + exit 1。`begin-maintenance` 合法 `false→true` 仍可；`unresolved>0` 时 `end-maintenance` 被 `NOTIFICATION_RULE_QUARANTINE_UNRESOLVED_RECORDS` 阻断。
 
-逐项根因 / 修复行号 / 修复前后对照 / 原始日志摘录见 `D:/projects/SZZSBJ-notification-p1-tools/T14-CODEX-FINDINGS-FIX-REPORT.md` §2-§6。
+逐项根因 / 修复行号 / 修复前后对照 / 原始日志摘录见 `T14-CODEX-FINDINGS-FIX-REPORT.md` §2-§6。
 
 ### 0.3 T14 复验命令 / 退出码（t2 verifier 独立复跑，权威）
 
@@ -80,7 +80,7 @@ t3 reviewer 独立复跑（非引用）：全量 **120 passed in 196.21s**、14 
 | F-07 跨类型编辑器限制 | Medium | CLOSED | t2 frontend + t1 backend 回归 | t5 / t4 pass |
 | F-08 0124 downgrade 并发检查窗口 | Medium | CLOSED | t1 backend | t4 pass |
 
-逐项根因 / 修复文件及行号 / 对应测试 / 原始日志摘录见 `D:/projects/SZZSBJ-notification-p1-tools/T12-CODEX-FINDINGS-FIX-REPORT.md` §2。
+逐项根因 / 修复文件及行号 / 对应测试 / 原始日志摘录见 `T12-CODEX-FINDINGS-FIX-REPORT.md` §2。
 
 ## 1. CAP-01～04（T14 复验；t12 结果保留，本轮无回归）
 
@@ -128,7 +128,7 @@ t3 reviewer 独立复跑（非引用）：全量 **120 passed in 196.21s**、14 
 | 9 | 独立隔离 PG probe `t12_verify_isolated_pg_probe.py` | 0 | `T12_PROBE_ALL_PASS count=12` | `t12-verifier-isolated-pg-probe.log` |
 | 9b | `t6_concurrency_check.py` | 0 | 3 行 PASS | `t12-verifier-concurrency-check.log` |
 | 9c | `t11_gate_probe_assert.py` | 0 | 6 条断言 PASS（version 不变） | `t12-verifier-gate-probe-assert.log` |
-| 10 | `cd D:/projects/SZZSBJ-notification-p1 && git diff --check` | 0 | 无输出 | `t12-verifier-git-scope.log` |
+| 10 | `git diff --check（在 P1 工作树根目录执行）` | 0 | 无输出 | `t12-verifier-git-scope.log` |
 | 10b | `git status --porcelain` | 0 | 47 项（15 tracked modified + 32 untracked）；`T6_SCOPE_SET_EQUAL=True`；`FORBIDDEN_HITS=0` | `t12-scope.txt` |
 | 11 | 真实本地前后端联调 | 0 | **25 CHECK_PASS**；`T12_LIVE_JOINT_TEST_ALL_PASS checks=25` | `t12-verifier-live-joint-test.log` |
 

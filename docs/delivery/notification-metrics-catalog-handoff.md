@@ -9,7 +9,7 @@
 ## 最终结论
 
 - 验收：**CAP-01～04 = 4/4 PASS，P1-01～14 = 14/14 PASS**（T14 轮 t2 verifier 全量复跑 120 passed 无回归；逐项见 `docs/delivery/notification-metrics-catalog-acceptance-matrix.md` §0-§2）。
-- 复审：T14 轮 Codex 新发现的 **F-09 / F-10 / F-11 全部 CLOSED**（t3 reviewer verdict=pass，findings=[]，无回归）。逐项见 `D:/projects/SZZSBJ-notification-p1-tools/T14-CODEX-FINDINGS-FIX-REPORT.md`、`T14-REVIEW-REPORT.md`、`T15-FINAL-ACCEPTANCE-REPORT.md`。
+- 复审：T14 轮 Codex 新发现的 **F-09 / F-10 / F-11 全部 CLOSED**（t3 reviewer verdict=pass，findings=[]，无回归）。逐项见 `T14-CODEX-FINDINGS-FIX-REPORT.md`、`T14-REVIEW-REPORT.md`、`T15-FINAL-ACCEPTANCE-REPORT.md`。
 - 历史（t12 轮）：F-01～F-08 全部 CLOSED（t4 后端 / t5 前端 verdict=pass）。逐项见 `T12-CODEX-FINDINGS-FIX-REPORT.md`、`T12-REVIEW-REPORT.md`、`T13-FINAL-ACCEPTANCE-REPORT.md`。
 - 历史：t7 首轮的 F-01 blocker（维护停写门禁可被 legacy payload 绕过）曾由 t9 修复、t11 复跑 89 passed、t10 复审 verdict=pass 关闭；与 t12 轮的 F-01（隔离恢复跨类型/跨身份覆盖）编号不同，不可混同。
 - 授权：2026-12-18 用户本次直接指令（见数据源决策）；本地实施与隔离验证，不是生产授权。1560 分钟仍是候选、`freshness_max_minutes=null`；真实刷新/覆盖延迟、历史 as_of 补扫识别留 P2。
