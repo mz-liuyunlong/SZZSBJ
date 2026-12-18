@@ -112,13 +112,19 @@ def items_of(db: Session, publication: WfsBoardPublication) -> list[WfsShipmentI
     )
 
 
+def paged(rows, maker):  # noqa: ANN001, ANN201
+    """PR-1 的假接口每页 2 条（超了判 TOTAL_MISMATCH），多条记录按 2 条一页拆开。"""
+    total = len(rows)
+    return [maker(rows[i : i + 2], total=total, no=i // 2 + 1) for i in range(0, total, 2)]
+
+
 def seed(db: Session, records: list[dict[str, JsonValue]], lists=None) -> None:  # noqa: ANN001
     add_store(db, MAPPED_STORE, "ZZ0001-合成店铺", MAPPED_SID)
     bootstrap(db)
-    run, _, _ = sync(db, LingxingWfsShipmentListSyncHandler, [ship_page(records)])
+    run, _, _ = sync(db, LingxingWfsShipmentListSyncHandler, paged(records, ship_page))
     assert run.status == "succeeded", run.error_code
     if lists is not None:
-        sp, _, _ = sync(db, LingxingWfsShippingListSyncHandler, [sp_page(lists)])
+        sp, _, _ = sync(db, LingxingWfsShippingListSyncHandler, paged(lists, sp_page))
         assert sp.status == "succeeded", sp.error_code
     # 同步结束时间用的是真实时钟；对齐到本测试的时钟，免得「来源比发布新」永远成立
     db.execute(

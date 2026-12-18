@@ -5,7 +5,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Checkbox, Descriptions, Drawer, Input, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from "antd";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
@@ -30,7 +30,11 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
   const [shipmentFilters, setShipmentFilters] = useState<ShipmentFilters>(() => ({ ...initialShipments(), store_id: params.get("store_id") ?? undefined, keyword: params.get("shipment") ?? "" }));
   const [productFilters, setProductFilters] = useState<ProductFilters>(initialProducts);
   const [pagination, setPagination] = useState({ page: 1, size: 50 });
-  const [detail, setDetail] = useState<{ store: string; shipment: string }>();
+  // 从链接带了店铺号 + 货件号过来时直接打开详情（只在进页面时读一次，不在 effect 里 setState）
+  const [detail, setDetail] = useState<{ store: string; shipment: string } | undefined>(() => {
+    const store = params.get("store_id"); const shipment = params.get("shipment");
+    return store && shipment ? { store, shipment } : undefined;
+  });
   const [rulesOpen, setRulesOpen] = useState(false);
   const base = ["wfs-shipment-board", scope];
   const meta = useQuery({ queryKey: [...base, "meta"], queryFn: ({ signal }) => getBoardMeta(signal), retry: false, refetchInterval: 300000 });
@@ -38,10 +42,6 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
     queryFn: ({ signal }) => listShipments(shipmentFilters, pagination.page, pagination.size, signal) });
   const products = useQuery({ queryKey: [...base, "products", productFilters, pagination], enabled: view === "products", retry: false,
     queryFn: ({ signal }) => listProducts(productFilters, pagination.page, pagination.size, signal) });
-  useEffect(() => {
-    const store = params.get("store_id"); const shipment = params.get("shipment");
-    if (store && shipment) setDetail({ store, shipment });
-  }, [params]);
   const info = meta.data?.data;
   const counts = info?.counts ?? {};
   const active = view === "shipments" ? shipments : products;
