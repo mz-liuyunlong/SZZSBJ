@@ -150,13 +150,13 @@ def test_cursor_paging(monkeypatch):
         operation="orders_list",
         items_path=("rows",),
         cursor_path=("next",),
-        cursor_field="cursor",
+        cursor_field="nextCursor",
         params={"createdStartDate": "2026-10-01"},
         page_size=2,
         gateway=client,
     )
     assert len(rows) == 2
-    assert client.calls[1][2]["cursor"] == "cursor-1"
+    assert client.calls[1][2]["nextCursor"] == "cursor-1"
 
 
 def test_cursor_loop_fails_closed(monkeypatch):
@@ -177,7 +177,7 @@ def test_cursor_loop_fails_closed(monkeypatch):
             operation="orders_list",
             items_path=("rows",),
             cursor_path=("next",),
-            cursor_field="cursor",
+            cursor_field="nextCursor",
             params={"createdStartDate": "2026-10-01"},
             gateway=client,
         )
