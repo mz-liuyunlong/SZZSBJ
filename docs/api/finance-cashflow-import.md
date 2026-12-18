@@ -3,8 +3,15 @@
 - 前缀：`/api/finance/cashflow`
 - PRP：`PRPs/finance-journal-backend-v1.md`；导入规则：`docs/business-rules/finance-cashflow-import-rules.md`
 - 响应：统一 `success/data/error/meta/request_id`。错误只返回安全文案，不带明细。
-- 权限：全部接口只有超级管理员（`require_super_admin`）。未登录 401，其他账号 403。本期不新增权限点、数据范围或字段权限。
+- 读取日记账需要「资金流水」页面权限（`page:finance:cash-flow:view`）。适用接口为 `GET /accounts`、`GET /categories`、`GET /lines`、`GET /anomalies`、`GET /alert-closures` 和 `GET /approvals`。
+- 经负责人批准，该权限可只读查看日记账的全部公司及账户数据，包括流水和关联审批单。未登录返回 401，缺少所需权限返回 403。其余接口（包括导入、审核、编辑、同步及同步状态和账户管理）需超级管理员。
 - 金额：`numeric(18,4)`，JSON 中是字符串；币种见同行 `currency_code`。
+
+## 日记账查看
+
+管理员在「设置 → 角色管理 → 页面权限 → 财务」勾选「资金流水」对应项。授权账号进入「财务 → 资金流水 → 日记账」即可查看并按账户、日期筛选。具备该权限的账号可以查看全部流水和审批单，授权前应核对角色成员。
+
+本次权限修复复用现有数据源与写操作审计。需要回滚时，回退本次后端变更即可恢复超管读取限制，无需回退数据库。
 
 ## 配置
 

@@ -460,6 +460,9 @@ jobs:
               "test_dirty_non_key_field_does_not_block_the_batch",
               "test_duplicate_records_across_pages_fail_without_writing_or_marking_missing",
               "test_lease_lost_before_commit_writes_nothing",
+              "test_one_abnormal_timestamp_does_not_block_the_batch",
+              "test_same_msku_from_two_stores_in_one_shipping_list_stays_apart",
+              "test_expired_lease_is_neither_renewed_nor_written",
               "test_concurrent_run_for_same_interface_is_rejected_without_requests",
               "test_execution_layer_runs_default_window_and_releases_lease",
               "test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded",
@@ -834,7 +837,7 @@ jobs:
         run: |
           test_stage="$(mktemp -d "$RUNNER_TEMP/walmart-foundation.XXXXXX")"
           cp -R "$RUNNER_TEMP/walmart-scf-stage/app" "$test_stage/app"
-          for module in auto_approval owner_approval scan_recovery pagination client planner provider_rate provider_rate_catalog; do
+          for module in auto_approval owner_approval policy_sync scan_recovery pagination client planner provider_rate provider_rate_catalog; do
             cp "backend/app/integrations/walmart/$module.py" "$test_stage/app/integrations/walmart/"
           done
           PYTHONPATH="$test_stage:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py

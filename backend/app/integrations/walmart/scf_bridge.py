@@ -184,6 +184,19 @@ class ProtectedScfBridge:
                     status,
                 )
             raise GatewayRejected("WALMART_GATEWAY_REJECTED")
+        # The generic error decoder discards data. Never schedule a negative
+        # report read-back when the response also carries possible acceptance.
+        if (
+            self._version == 3
+            and request.key == "report_request_create"
+            and result.get("status_code") == 429
+            and (
+                result.get("data") is not None
+                or result.get("report_request_id") is not None
+                or result.get("verification_required")
+            )
+        ):
+            raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if result.get("store_code") != store_code or result.get("api_key") != request.key:
             raise GatewayRejected("WALMART_GATEWAY_SCOPE_MISMATCH")
         if self._version == 3 and (
@@ -195,6 +208,11 @@ class ProtectedScfBridge:
         code = result.get("status_code")
         if type(code) is not int or code < 100 or code > 599:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
+        if self._version == 3 and request.key == "report_request_create" and code == 400:
+            # The normal error decoder discards data. Never discard contradictory
+            # acceptance evidence before the gateway classifies a rejection.
+            if result.get("data") is not None or result.get("report_request_id") is not None:
+                raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if self._version == 1 and not 200 <= code <= 299:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
         if request.wire is not None:

@@ -335,6 +335,21 @@ def test_parse_time_reads_beijing_wall_clock_and_epoch_as_utc() -> None:
             parse_time(bad)  # type: ignore[arg-type]
 
 
+def test_parse_time_treats_abnormal_timestamps_as_unreadable_not_as_a_crash() -> None:
+    """#452 复审：超大时间戳、超出 2000～2100 年的时间只算这个字段认不出，不抛别的异常。"""
+    for odd in (
+        "99999999999999999999",  # 换算溢出
+        "253402300800000",  # 10000 年（毫秒）
+        "0001-01-01 00:00:00",  # 换 UTC 时溢出
+        "1990-01-01",
+        "2150-01-01 00:00:00",
+        99999999999999999999,
+    ):
+        with pytest.raises(PmcWfsSyncError):
+            parse_time(odd)  # type: ignore[arg-type]
+    assert parse_time("2000-01-01 08:00:00") == datetime(2000, 1, 1, 0, 0, tzinfo=UTC)
+
+
 def test_parse_quantity_keeps_empty_as_null_not_zero() -> None:
     assert parse_quantity(None) is None
     assert parse_quantity("") is None
@@ -455,7 +470,8 @@ def test_parse_shipping_list_links_cargo_logistics_and_drops_prices() -> None:
     assert header["delivery_at"] == datetime(2026, 10, 5, 16, 0, tzinfo=UTC)
     assert header["actual_due_at"] is None
     assert list(logistics) == [("LN-SYN-1", "TN-SYN-1")]
-    item = items[("SYN0000001GDM", "SYN-MSKU-1", "SYN-SKU-1")]
+    item = items[("SYN0000001GDM", "880001", "SYN-MSKU-1", "SYN-SKU-1")]
+    assert item["lingxing_store_key"] == "880001"
     assert item["shipped_qty"] == 10
     assert item["applied_qty"] is None
     assert item["box_count"] == 2
@@ -521,7 +537,7 @@ def test_keys_follow_the_prp_contract_without_row_ordinals() -> None:
     assert _uniques(shipments) == [("source_account_ref", "store_key", "shipment_id")]
     assert _uniques(items) == [("shipment_ref_id", "msku", "gtin")]
     assert _uniques(LingxingShippingListItem.__table__) == [
-        ("shipping_list_ref_id", "cargo_code", "msku", "local_sku")
+        ("shipping_list_ref_id", "cargo_code", "lingxing_store_key", "msku", "local_sku")
     ]
     for table in (shipments, items):
         assert "freight" not in " ".join(table.c.keys())
