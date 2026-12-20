@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.integrations.walmart import public_wire
+from app.integrations.walmart.reports_catalog import REPORT_TYPES
 
 MINUTE = 60_000
 HOUR = 3_600_000
@@ -158,14 +159,13 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         MINUTE,
     ),
     # Local defaults where the US quota table does not enumerate the exact route.
-    # Share list/detail and recon endpoints rather than multiplying their budgets.
+    # Different routes have separate buckets unless the US table groups them.
     "return_get": _one(
         "return_get",
         "GET",
         "/v3/returns/{returnOrderId}",
         50,
         MINUTE,
-        group="provider_returns_list",
     ),
     "recon_report_dates": _one(
         "recon_report_dates",
@@ -173,7 +173,6 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         "/v3/report/reconreport/availableReconFiles",
         100,
         MINUTE,
-        group="recon_legacy_file",
     ),
     "recon_report_json": _one(
         "recon_report_json",
@@ -181,15 +180,25 @@ RATE_PROFILES: dict[str, tuple[str, str, tuple[dict[str, Any], ...]]] = {
         "/v3/report/reconreport/reconFileJson",
         100,
         MINUTE,
-        group="recon_legacy_file",
     ),
-    "report_request_create": _one(
-        "report_request_create",
+    # Preserve finance and SEM buckets in both the local and signed rules.
+    # Other versions of the same report share the existing creation limit.
+    "report_request_create": (
         "POST",
         "/v3/reports/reportRequests",
-        1,
-        MINUTE,
-        group="report_extensions_create",
+        tuple(
+            {
+                **_rule(
+                    "provider_report_" + name.lower()
+                    if name in {"SEM_PERFORMANCE", "WFS_STORAGE_FEE", "SETTLEMENT"}
+                    else "report_extensions_create",
+                    1,
+                    MINUTE,
+                ),
+                "match": {"reportType": name},
+            }
+            for name in REPORT_TYPES
+        ),
     ),
     "insights_listing_quality_count": _one(
         "insights_listing_quality_count",
@@ -421,10 +430,6 @@ def selected_rules_for_request(request: Any) -> list[dict[str, Any]] | None:
         or contract.get("path") != path
     ):
         raise public_wire.WireRejected("WALMART_RATE_RULE_INVALID")
-    if request.key == "report_request_create":
-        # Approval and the finance job queues track these independent workflows.
-        # Keep new report versions on the existing shared creation ceiling.
-        report = request.query.get("reportType")
-        if report in ("SEM_PERFORMANCE", "WFS_STORAGE_FEE", "SETTLEMENT"):
-            rules = (_rule("provider_report_" + report.lower(), 1, MINUTE),)
+    if "rate_rules" in contract and contract["rate_rules"] != list(rules):
+        raise public_wire.WireRejected("WALMART_RATE_RULE_INVALID")
     return public_wire.selected_rate_rules(list(rules), request.query)

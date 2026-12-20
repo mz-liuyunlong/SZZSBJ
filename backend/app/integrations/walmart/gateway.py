@@ -215,7 +215,7 @@ def _check_public_admission(
 
 
 class _ActorBoundClient:
-    """Carry actor and both quota layers through every page, including retries."""
+    """Carry actor and the selected quota policy through every page, including retries."""
 
     def __init__(
         self,
@@ -223,11 +223,13 @@ class _ActorBoundClient:
         actor: Actor,
         budget: SharedRequestBudget | None,
         protected: bool = False,
+        shared_rates: bool = False,
     ) -> None:
         self._client = client
         self._actor = actor
         self._budget = budget
         self._protected = protected
+        self._shared_rates = shared_rates
         self.registry = client.registry
 
     def call(self, store_code: str, operation: str, **kwargs: Any) -> WalmartResult:
@@ -237,7 +239,8 @@ class _ActorBoundClient:
         _check_public_admission(request, store_code, budget=self._budget, protected=self._protected)
         try:
             if self._budget is not None:
-                self._budget.claim()
+                if not self._shared_rates:
+                    self._budget.claim()
                 self._budget.claim_operation(store_code, request)
             result = self._client.call(
                 store_code, operation, actor=self._actor.as_event(), **kwargs
@@ -582,6 +585,7 @@ class WalmartGateway:
         budget: SharedRequestBudget | None = None,
         clock: Callable[[], float] = time.monotonic,
         protected_non_get: bool = False,
+        shared_rates: bool = False,
         delegated_stores: frozenset[str] = frozenset(),
         scan_journal: RedisScanJournal | None = None,
     ) -> None:
@@ -592,6 +596,7 @@ class WalmartGateway:
         self._clock = clock
         self._budget = budget
         self._protected_non_get = protected_non_get
+        self._shared_rates = protected_non_get and shared_rates
         self._delegated_stores = delegated_stores if protected_non_get else frozenset()
         self._scan_journal = scan_journal
         # Records the audit sink could not persist yet: drained on start and before every
@@ -714,7 +719,8 @@ class WalmartGateway:
             # A rejected admission must never leave an open write ledger entry.
             if self._budget is not None:
                 try:
-                    self._budget.claim()
+                    if not self._shared_rates:
+                        self._budget.claim()
                     self._budget.claim_operation(store_code, prepared)
                 except RequestBudgetError as error:
                     raise GatewayError(str(error)) from None
@@ -1039,7 +1045,11 @@ class WalmartGateway:
             ) -> tuple[dict[str, Any], ...]:
                 return collect_read_pages(
                     _ActorBoundClient(  # type: ignore[arg-type]
-                        self._client, actor, self._budget, self._protected_non_get
+                        self._client,
+                        actor,
+                        self._budget,
+                        self._protected_non_get,
+                        self._shared_rates,
                     ),
                     store_code=store_code,
                     contract=contract,
@@ -1297,6 +1307,7 @@ class WalmartGateway:
                 outbox=outbox,
                 budget=budget,
                 protected_non_get=owner_approval is not None,
+                shared_rates=protected_shared,
                 delegated_stores=(
                     owner_approval.stores
                     if isinstance(owner_approval, ReadRelay) and owner_approval.delegated

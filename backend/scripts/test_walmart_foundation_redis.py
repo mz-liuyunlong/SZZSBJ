@@ -17,6 +17,7 @@ from app.integrations.walmart.cloud_contracts import builtin_non_get_registry
 from app.integrations.walmart.cloud_safety import (
     _CONSUMED,
     _KEYS,
+    _RATE_PREFIX,
     CloudSafetyGate,
     shared_contract_scope,
 )
@@ -166,6 +167,10 @@ def verify_provider_rates(client):
             client.delete(*sorted(keys))
 
 
+TEST_RATES = [{"group": "ci", "limit": 10, "window_ms": 60000}]
+TEST_STORES = ("HK2614", "CN2601", "CN9801", "HK9802")
+
+
 def verify_auto_approval(client):
     store, key = "CN2601", "sem_billing_history"
     op = with_authorization(
@@ -258,7 +263,11 @@ def verify_auto_approval(client):
     def admit(pair):
         digest, scope = pair
         CloudSafetyGate(client).admit(
-            "ci-auto", key_id=signer.kid, approval_digest=digest, contract_scope=scope
+            "ci-auto",
+            key_id=signer.kid,
+            approval_digest=digest,
+            contract_scope=scope,
+            rate_rules=TEST_RATES,
         )
 
     password = os.urandom(16).hex()
@@ -416,6 +425,7 @@ def verify_policy_sync(client):
         key_id=kid,
         approval_digest=digest,
         contract_scope=shared_contract_scope(store_a, event["contract"]),
+        rate_rules=TEST_RATES,
     )
     assert client.hexists(_CONSUMED, digest)
     assert deploy(small, "d")["status"] == "PUBLISHED"
@@ -429,6 +439,8 @@ def main():
         raise SystemExit("isolated CI only")
     client = redis.Redis(host="127.0.0.1", port=6379, socket_timeout=3)
     assert client.dbsize() == 0
+    for shop in TEST_STORES:
+        client.hset(_RATE_PREFIX + shop, "store", shop)
     control, last, audit = _KEYS
     try:
         registry = builtin_non_get_registry()
@@ -547,6 +559,7 @@ def main():
                 key_id=signer.kid,
                 approval_digest=policy_digest,
                 contract_scope=contract_scope,
+                rate_rules=TEST_RATES,
             ),
             ContractError,
             "WALMART_CLOUD_CONTRACT_DENIED",
@@ -558,6 +571,7 @@ def main():
                 key_id=signer.kid,
                 approval_digest=policy_digest,
                 contract_scope=contract_scope,
+                rate_rules=TEST_RATES,
             ),
             ContractError,
             "WALMART_CLOUD_APPROVAL_DENIED",
@@ -677,7 +691,14 @@ def main():
         verify_policy_sync(client)
         print("FOUNDATION_REAL_REDIS_OK owner_exact_once=1 concurrent_denied=32 recovery_cas=PASS")
     finally:
-        client.delete(control, last, audit, _CONSUMED, SCAN_STATE_KEY)
+        client.delete(
+            control,
+            last,
+            audit,
+            _CONSUMED,
+            SCAN_STATE_KEY,
+            *(_RATE_PREFIX + s for s in TEST_STORES),
+        )
         client.close()
 
 
