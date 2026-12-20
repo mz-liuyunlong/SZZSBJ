@@ -236,7 +236,7 @@ def test_timeout_is_unknown_and_blocks_a_second_post_until_read_back():
     assert len(transport.requests) == 1  # never posted twice
     assert gateway.reconcile(TICKET, snapshot()) is None
     query = transport.requests[1].request.query
-    assert query["inboundOrderId"] == TICKET and query["toCreatedDate"] > query["fromCreatedDate"]
+    assert query["inboundOrderId"] == TICKET and query["toCreateDate"] > query["fromCreateDate"]
     gateway.resolve(TICKET, "failed", "not found after polling")
     assert walmart.ledger.status(f"create:{TICKET}") == "failed"
 

@@ -39,7 +39,8 @@ def _request(key: str, query: dict[str, Any], *, path: str | None = None) -> Pre
 
 def test_profiles_exactly_match_packaged_contracts() -> None:
     registry = reviewed_registry()
-    assert len(RATE_PROFILES) == 61
+    assert len(RATE_PROFILES) == 75
+    assert set(RATE_PROFILES) == {k for k in registry.keys() if registry.get(k).wire is None}
     for key, (method, path, rules) in RATE_PROFILES.items():
         operation = registry.get(key)
         assert (operation.method, operation.path) == (method, path)
@@ -83,3 +84,16 @@ def test_known_profile_fails_closed_for_contract_drift() -> None:
     )
     with pytest.raises(Exception, match="WALMART_RATE_RULE_INVALID"):
         selected_rules_for_request(request)
+
+
+def test_sem_item_recommendation_aliases_share_one_store_bucket() -> None:
+    reg = reviewed_registry()
+    rules = [
+        selected_rules_for_request(reg.prepare(key, params={"limit": 100}))
+        for key in ("sem_items_recommendations", "sem_item_recommendations")
+    ]
+    assert (
+        rules[0]
+        == rules[1]
+        == [{"group": "provider_sem_items_recommendations", "limit": 10, "window_ms": 60000}]
+    )

@@ -56,10 +56,27 @@ _OPERATIONS = (
         method="GET",
         path="/v3/price/incentives",
         fields=(
-            Field("limit", "query", kind="integer", maximum=100),
-            Field("offset", "query", kind="integer"),
-            Field("sku", "query"),
-            Field("incentiveStatus", "query"),
+            Field(
+                "limit",
+                "query",
+                kind="integer",
+                schema={"type": "integer", "minimum": 1, "maximum": 200},
+            ),
+            Field("offset", "query", kind="integer", schema={"type": "integer", "minimum": 0}),
+            Field(
+                "sortBy",
+                "query",
+                enum=(
+                    "ITEM_ID",
+                    "PRODUCT_NAME",
+                    "CURRENT_PRICE",
+                    "EXPIRATION_DATE",
+                    "ENROLLMENT_DATE",
+                ),
+            ),
+            Field("sortOrder", "query", enum=("ASC", "DESC")),
+            Field("incentiveType", "query", enum=("REDUCED_REFERRAL", "WALMART_FUNDED")),
+            Field("incentiveStatus", "query", required=True, enum=("ELIGIBLE", "ENROLLED")),
         ),
         source="https://developer.walmart.com/us-marketplace/reference/get_v3-price-incentives",
     ),
@@ -80,9 +97,9 @@ _OPERATIONS = (
     Operation(
         key="shipping_settings_get",
         method="GET",
-        path="/v3/settings/shipping",
+        path="/v3/settings/shippingprofile",
         fields=(),
-        source="https://developer.walmart.com/us-marketplace/docs/shipping-and-fulfillment-settings-api-overview",
+        source="https://developer.walmart.com/us-marketplace/reference/getshippingconfigurations",
     ),
     Operation(
         key="shipping_carriers_list",

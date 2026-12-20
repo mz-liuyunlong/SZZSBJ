@@ -21,7 +21,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
@@ -46,6 +46,7 @@ from app.integrations.walmart.request_budget import (
     SharedRequestBudget,
     budget_from_env,
 )
+from app.integrations.walmart.request_semantics import WIRE_KEY_PREFIX, is_query_post
 from app.integrations.walmart.scan_recovery import FileScanJournal, RedisScanJournal
 from app.integrations.walmart.scf_bridge import GatewayNotDispatched, OwnerApproval
 from app.integrations.walmart.unified_api import reviewed_registry
@@ -208,7 +209,7 @@ def _check_public_admission(
     if not protected or budget is None:
         raise ContractError("WALMART_SHARED_FOUNDATION_REQUIRED")
     try:
-        public_wire.validate_store_headers(request.wire, request.headers, store)
+        public_wire.validate_store_headers(request.wire, request.headers, store, request.query)
     except public_wire.WireRejected as error:
         raise ContractError(str(error)) from None
 
@@ -672,6 +673,7 @@ class WalmartGateway:
         request_hash: str | None = None
         operation: Operation | None = None
         ledger_open = False
+        query_post = False
         try:
             operation = self.authorize(
                 actor=actor,
@@ -686,22 +688,25 @@ class WalmartGateway:
                 prepared, store_code, budget=self._budget, protected=self._protected_non_get
             )
             contract_hash = sha256_hex(prepared.contract) if prepared.contract else None
+            query_post = is_query_post(operation)
+            # Sign and audit the full contract separately. Registry versions,
+            # quotas and transfer settings are not part of a business retry.
             request_hash = sha256_hex(
                 {
                     "method": prepared.method,
                     "path": prepared.path,
                     "params": dict(prepared.params or {}),
                     "body": prepared.body,
-                    **({"wire_contract": contract_hash} if prepared.wire is not None else {}),
                 }
             )
             if store_code in self._delegated_stores and operation.method != "GET":
                 # A retry of a side effect must never get a random ledger key.
                 # Distinct repeated business actions supply distinct stable IDs.
                 if idempotency_key is None:
-                    if operation.is_write or operation_key == "report_request_create":
+                    if not query_post:
                         identity = [store_code, operation_key, request_hash]
-                        idempotency_key = "gw:" + sha256_hex(identity)
+                        prefix = WIRE_KEY_PREFIX if prepared.wire is not None else "gw:"
+                        idempotency_key = prefix + sha256_hex(identity)
                     else:
                         idempotency_key = "query:" + uuid4().hex
                 if approval_ref is None:
@@ -773,6 +778,10 @@ class WalmartGateway:
             if prepared.wire is not None:
                 if result.verification_required != (prepared.is_write and result.http_ok):
                     raise GatewayError("WALMART_GATEWAY_RESPONSE_INVALID")
+                if query_post:
+                    # Validate the signed write receipt first. There is no
+                    # mutation to reconcile for these exact retrieval routes.
+                    result = replace(result, verification_required=False)
             if self._budget is not None:
                 self._budget.observe_operation(store_code, prepared, result)
         except GatewayNotDispatched as error:
@@ -812,12 +821,13 @@ class WalmartGateway:
                 and idempotency_key is not None
                 and (self._protected_non_get or operation_key in PROTECTED_WRITE_KEYS)
             ):
-                outcome = "unknown"
+                outcome = "failed" if query_post else "unknown"
                 try:
                     self._ledger.finish(
-                        idempotency_key, outcome="unknown", status_code=None, error_code=code
+                        idempotency_key, outcome=outcome, status_code=None, error_code=code
                     )
                 except Exception as ledger_error:
+                    outcome = "unknown"
                     code = _ledger_error_code(ledger_error)
             self._record(
                 store_code,
@@ -839,15 +849,17 @@ class WalmartGateway:
         except Exception as error:  # transport, STS, SCF: the outcome is unknown
             code = str(error) if isinstance(error, (RuntimeError, ValueError)) else ""
             code = code if re.fullmatch(r"[A-Z0-9_]{4,64}", code) else "WALMART_GATEWAY_UNAVAILABLE"
+            outcome = "failed" if query_post else "unknown"
             if ledger_open and idempotency_key is not None:
                 try:
                     self._ledger.finish(
-                        idempotency_key, outcome="unknown", status_code=None, error_code=code
+                        idempotency_key, outcome=outcome, status_code=None, error_code=code
                     )
                 except Exception as ledger_error:
                     # Transport failed *and* the ledger could not record it: the key stays
                     # attempting (still refuses a retry), the audit row carries the ledger
                     # failure, and the caller gets that stable code.
+                    outcome = "unknown"
                     code = _ledger_error_code(ledger_error)
                     logger.error(
                         "walmart ledger finish failed after a transport error: key=%s code=%s",
@@ -863,7 +875,7 @@ class WalmartGateway:
                 contract_hash,
                 request_hash,
                 None,
-                "unknown",
+                outcome,
                 code,
                 started,
                 idempotency_key,
@@ -879,8 +891,11 @@ class WalmartGateway:
                 # A batch or asynchronous endpoint may have acted even on an
                 # error response. Require authoritative read-back in this mode.
                 outcome = "unknown"
+            if query_post:
+                outcome = "ok" if result.ok else "provider_error"
             verification_required = result.verification_required or (
-                operation is not None
+                not query_post
+                and operation is not None
                 and operation.is_write
                 and result.ok
                 and (

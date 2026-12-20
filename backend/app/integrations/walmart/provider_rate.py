@@ -78,6 +78,23 @@ return 1
 """
 
 
+# A SPEC search consumes both the ordinary minute bucket and the SPEC day
+# bucket. A single provider header cannot identify which one it describes.
+# Pause only SPEC, without destroying either bucket's balance or refill clock.
+_SPEC_COOLDOWN = """
+local t=redis.call('TIME')
+local now=tonumber(t[1])*1000+math.floor(tonumber(t[2])/1000)
+local key=KEYS[1]
+local previous=tonumber(redis.call('HGET',key,'blocked'))
+local ttl=redis.call('PTTL',key)
+if not previous or previous<0 or ttl<0 then return -1 end
+local blocked=math.max(previous, now+tonumber(ARGV[1]))
+redis.call('HSET',key,'blocked',blocked)
+redis.call('PEXPIRE',key,math.max(ttl,blocked-now+1000))
+return 1
+"""
+
+
 def _keys(store: str, rules: list[dict[str, Any]]) -> list[str]:
     return [
         "{walmart-provider-rate}:"
@@ -128,6 +145,21 @@ def observe(client: Any, store: str, request: Any, result: Any) -> int:
     rules = selected_rules_for_request(request)
     if rules is None:
         return 1
+    if (
+        request.wire is None
+        and request.key == "items_search"
+        and request.query.get("responseFormat") == "SPEC"
+    ):
+        minute, daily = rules
+        if (
+            daily["group"] != "provider_items_search_spec"
+            or minute["group"] != "provider_items_search"
+        ):
+            raise ValueError("WALMART_RATE_RULE_INVALID")
+        if remaining != 0 and result.status_code != 429:
+            return 1
+        delay = _cooldown(headers) or minute["window_ms"]
+        return client.eval(_SPEC_COOLDOWN, 1, *_keys(store, [daily]), max(delay, 1000))
     keys = _keys(store, rules)
     return client.eval(
         _OBSERVE,

@@ -43,7 +43,20 @@ _OPERATIONS = (
         key="items_taxonomy",
         method="GET",
         path="/v3/items/taxonomy",
-        fields=(Field("version", "query", enum=("4.0", "5.0")),),
+        fields=(
+            Field(
+                "version",
+                "query",
+                schema={
+                    "type": "string",
+                    "pattern": r"^[0-9]+[.][0-9]+([.][a-zA-Z0-9_-]+)?$",
+                    "maxLength": 64,
+                },
+            ),
+            Field(
+                "feedType", "query", enum=("MP_ITEM", "MP_MAINTENANCE", "MP_WFS_ITEM", "OMNI_WFS")
+            ),
+        ),
         source=_REF + "gettaxonomy",
         wire={
             "response_media": ["application/json"],
@@ -56,14 +69,17 @@ _OPERATIONS = (
         key="utilities_taxonomy",
         method="GET",
         path="/v3/utilities/taxonomy",
-        fields=(),
-        source=_REF + "getutilitiestaxonomy",
+        fields=(
+            Field("version", "query", enum=("3.2", "4.0", "4.1", "4.2")),
+            Field("feedType", "query", enum=("item", "MP_ITEM", "MP_WFS_ITEM", "MP_MAINTENANCE")),
+        ),
+        source=_REF + "gettaxonomyresponse-1",
     ),
     Operation(
         key="inventories_sku_get",
         method="GET",
         path="/v3/inventories/{sku}",
-        fields=(Field("sku", "path", required=True),),
+        fields=(Field("sku", "path", required=True), Field("shipNode", "query")),
         source=_REF + "getmultinodeinventoryforallskusandallshipnodes",
     ),
     Operation(
@@ -84,8 +100,8 @@ _OPERATIONS = (
         key="shipping_shipnodes_list",
         method="GET",
         path="/v3/settings/shipping/shipnodes",
-        fields=(),
-        source=_REF + "getfulfillmentcenters",
+        fields=(Field("includeCalendarDayConfiguration", "query", kind="boolean"),),
+        source=_REF + "getallfulfillmentcenters",
     ),
     Operation(
         key="shipping_profile_get",
@@ -105,7 +121,18 @@ _OPERATIONS = (
         key="sww_ship_on_date_get",
         method="GET",
         path="/v3/shipping/ship-nodes/{shipNodeId}/ship-on-date",
-        fields=(Field("shipNodeId", "path", required=True),),
+        fields=(
+            Field("shipNodeId", "path", required=True),
+            Field(
+                "estimatedShipDate",
+                "query",
+                required=True,
+                schema={
+                    "type": "string",
+                    "pattern": r"^(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])/[0-9]{4}$",
+                },
+            ),
+        ),
         source=_REF + "getshipondate",
     ),
     # 2026-11-24 补登记（探测通过但第二批漏掉的 4 个）
@@ -129,9 +156,18 @@ _OPERATIONS = (
         path="/v3/fulfillment/inbound-shipments-quote",
         fields=(
             Field("shipmentId", "query", required=True),
-            Field("quoteType", "query", enum=("PARCEL", "LTL", "FTL")),
+            Field("quoteType", "query", required=True, enum=("Parcel", "LTL", "FTL")),
+            Field("WM_GLOBAL_VERSION", "header", required=True, enum=("3.1",)),
         ),
-        source=_DOC + "get-carrier-rate-quote",
+        source=_REF + "getcarrierratequotes",
+        wire={
+            "response_media": ["application/json"],
+            "max_request_bytes": 0,
+            "max_response_bytes": 4 * 1024 * 1024,
+            "rate_rules": [
+                {"group": "provider_inbound_shipments_quote_get", "limit": 150, "window_ms": 60000}
+            ],
+        },
     ),
     Operation(
         key="items_spec",
@@ -155,7 +191,9 @@ _OPERATIONS = (
         key="webhooks_subscriptions_list",
         method="GET",
         path="/v3/webhooks/subscriptions",
-        fields=(),
+        fields=tuple(
+            Field(n, "query") for n in ("subscriptionId", "eventType", "resourceName", "status")
+        ),
         source=_REF + "getallsubscriptions",
     ),
 )

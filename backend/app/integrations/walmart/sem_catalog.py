@@ -17,29 +17,44 @@ from app.integrations.walmart._catalog_base import enabled_registry
 from app.integrations.walmart.contracts import ContractRegistry, Field, Operation
 
 _DOC = "https://developer.walmart.com/us-marketplace/docs/"
-_PAGING = {
-    "limit": {"type": "integer"},
-    "offset": {"type": "integer"},
-    "pageNumber": {"type": "integer"},
-    "pageSize": {"type": "integer"},
-    "cursor": {"type": "string"},
-}
-_DATE_RANGE = {
-    "startDate": {"type": "string", "maxLength": 32},
-    "endDate": {"type": "string", "maxLength": 32},
-    "dateRange": {"type": "string", "maxLength": 32},
-}
+
+_TEXT = {"type": "string", "minLength": 1, "maxLength": 255}
+_VALUES = {"type": "array", "minItems": 1, "maxItems": 1000, "items": _TEXT}
 
 
-def _query_body(**extra: object) -> dict[str, object]:
+def _object(properties: dict[str, object], *required: str) -> dict[str, object]:
     return {
         "type": "object",
-        "properties": {**_PAGING, **_DATE_RANGE, **extra},
+        "properties": properties,
+        "required": list(required),
         "additionalProperties": False,
     }
 
 
-_ID_LIST = {"type": "array", "items": {"type": "string"}, "maxItems": 1000}
+_PAGE = _object(
+    {"offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1}},
+    "offset",
+    "limit",
+)
+_SORT = _object(
+    {"field": _TEXT, "order": {"type": "string", "enum": ["ASC", "DESC"]}}, "field", "order"
+)
+
+
+def _filters(*fields: str) -> dict[str, object]:
+    return {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": _object(
+            {"field": {**_TEXT, **({"enum": list(fields)} if fields else {})}, "values": _VALUES},
+            "field",
+            "values",
+        ),
+    }
+
+
+_SUMMARY = _object({"page": _PAGE, "sort": _SORT, "filters": _filters()})
 
 READ_OPERATIONS = (
     Operation(
@@ -70,17 +85,15 @@ READ_OPERATIONS = (
         fields=(),
         has_body=True,
         body_required=True,
-        # Existing production SEM sync uses the nested page object. Preserve
-        # the reviewed flat fields for compatible callers.
-        request_schema=_query_body(
-            page={
-                "type": "object",
-                "properties": {
-                    "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
-                },
-                "required": ["offset", "limit"],
-                "additionalProperties": False,
+        request_schema=_object(
+            {
+                "page": {
+                    **_PAGE,
+                    "properties": {
+                        "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                    },
+                }
             }
         ),
         mutating=False,
@@ -93,9 +106,9 @@ READ_OPERATIONS = (
         fields=(),
         has_body=True,
         body_required=True,
-        request_schema=_query_body(campaignIds=_ID_LIST, status={"type": "string"}),
+        request_schema=_SUMMARY,
         mutating=False,
-        source=_DOC + "get-campaign-performance-summary",
+        source=_DOC + "get-performance-report-for-all-the-campaigns",
     ),
     Operation(
         key="sem_item_level_summary",
@@ -104,9 +117,9 @@ READ_OPERATIONS = (
         fields=(Field("campaignId", "path", required=True),),
         has_body=True,
         body_required=True,
-        request_schema=_query_body(skus=_ID_LIST, itemIds=_ID_LIST),
+        request_schema=_SUMMARY,
         mutating=False,
-        source=_DOC + "get-item-level-summary",
+        source="https://developer.walmart.com/us-marketplace/reference/getitemlevelsummary",
     ),
     Operation(
         key="sem_item_issues_search",
@@ -114,12 +127,10 @@ READ_OPERATIONS = (
         path="/v3/advertising/sem/item-issues/search",
         fields=(),
         has_body=True,
-        body_required=True,
-        request_schema=_query_body(
-            skus=_ID_LIST, itemIds=_ID_LIST, issueTypes=_ID_LIST, campaignIds=_ID_LIST
-        ),
+        body_required=False,
+        request_schema=_object({"page": _PAGE, "filters": _filters()}),
         mutating=False,
-        source=_DOC + "search-item-issues",
+        source="https://developer.walmart.com/us-marketplace/reference/searchitemissues",
     ),
     Operation(
         key="sem_items_eligibility",
@@ -128,9 +139,9 @@ READ_OPERATIONS = (
         fields=(),
         has_body=True,
         body_required=True,
-        request_schema=_query_body(skus=_ID_LIST, itemIds=_ID_LIST),
+        request_schema=_object({"filters": _filters("sku")}, "filters"),
         mutating=False,
-        source=_DOC + "check-item-eligibility",
+        source=_DOC + "check-eligibility-of-items",
     ),
 )
 
@@ -139,27 +150,44 @@ SEM_READ_SEMANTIC_POST_KEYS: frozenset[str] = frozenset(
     operation.key for operation in READ_OPERATIONS if operation.method == "POST"
 )
 
-CAMPAIGN_BODY_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "properties": {
-        "campaignName": {"type": "string", "maxLength": 255},
-        "campaignType": {"type": "string", "maxLength": 64},
-        "targetingType": {"type": "string", "maxLength": 64},
-        "status": {"type": "string", "maxLength": 32},
-        "startDate": {"type": "string", "maxLength": 32},
-        "endDate": {"type": "string", "maxLength": 32},
-        "dailyBudget": {"type": "number"},
-        "totalBudget": {"type": "number"},
-        "budgetType": {"type": "string", "maxLength": 32},
-        "biddingStrategy": {"type": "string", "maxLength": 64},
-        "adGroups": {"type": "array", "maxItems": 100},
-        "items": {"type": "array", "maxItems": 1000},
-        "keywords": {"type": "array", "maxItems": 1000},
-        "placements": {"type": "array", "maxItems": 20},
-        "bidMultipliers": {"type": "object"},
-    },
-    "additionalProperties": False,
-}
+
+def _campaign(*, create: bool) -> dict[str, object]:
+    metadata = _object(
+        {
+            "name": _TEXT,
+            "startDate": {"type": "string", "format": "date"},
+            "endDate": {"type": "string", "format": "date"},
+            "dailyBudget": {"type": "number", "minimum": 5, "maximum": 2500},
+            "totalBudget": {"type": "number", "minimum": 5},
+            "biddingStrategyType": {"type": "string", "enum": ["MAXIMIZE_TRAFFIC", "TARGET_ROAS"]},
+            "targetRoas": {"type": "number", "minimum": 0},
+        },
+        *(("name", "startDate", "dailyBudget") if create else ()),
+    )
+    operations = {
+        "type": "array",
+        "minItems": int(create),
+        "maxItems": 1000,
+        "items": _object(
+            {
+                "operationType": {
+                    "type": "string",
+                    "enum": ["ADD"] if create else ["ADD", "REMOVE"],
+                },
+                "skus": _VALUES,
+            },
+            "operationType",
+            "skus",
+        ),
+    }
+    return {
+        **_object(
+            {"metadata": {**metadata, "minProperties": 1}, "itemsOperations": operations},
+            *(("metadata", "itemsOperations") if create else ()),
+        ),
+        "minProperties": 1,
+    }
+
 
 WRITE_OPERATIONS = (
     Operation(
@@ -169,9 +197,9 @@ WRITE_OPERATIONS = (
         fields=(),
         has_body=True,
         body_required=True,
-        request_schema=CAMPAIGN_BODY_SCHEMA,
+        request_schema=_campaign(create=True),
         mutating=True,
-        source=_DOC + "create-a-campaign",
+        source=_DOC + "create-a-new-campaign",
     ),
     Operation(
         key="sem_campaign_update",
@@ -180,9 +208,9 @@ WRITE_OPERATIONS = (
         fields=(Field("campaignId", "path", required=True),),
         has_body=True,
         body_required=True,
-        request_schema=CAMPAIGN_BODY_SCHEMA,
+        request_schema=_campaign(create=False),
         mutating=True,
-        source=_DOC + "update-a-campaign",
+        source=_DOC + "update-an-existing-campaign",
     ),
     Operation(
         key="sem_campaign_stop",

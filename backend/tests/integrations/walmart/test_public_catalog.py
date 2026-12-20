@@ -25,8 +25,10 @@ def test_extensions_are_unique_and_not_packaged():
     reads = [op for op in operations if not op.is_write]
     assert len({(op.method, op.path) for op in reads}) == len(reads)
     writes = [op for op in operations if op.is_write]
-    assert all(op.method == "POST" and op.path == "/v3/feeds" for op in writes)
-    assert len({op.fields[0].enum for op in writes}) == len(writes) == 5
+    assert all(op.method != "GET" for op in writes)
+    writes = [op for op in writes if op.path == "/v3/feeds"]
+    assert all(op.method == "POST" for op in writes)
+    assert len({op.fields[0].enum for op in writes}) == len(writes) == 26
 
 
 @pytest.mark.parametrize(

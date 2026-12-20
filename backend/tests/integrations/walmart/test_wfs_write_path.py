@@ -30,9 +30,16 @@ from app.integrations.walmart.unified_api import (
 )
 from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS, wfs_write_registry
 
-STORE = "HK2614"
+STORE = "HK0004"
 CREATE_BODY: dict[str, Any] = {
-    "inboundOrderId": "PMC-TEST-HK2614-20261031-01",
+    "inboundOrderId": "PMC-TEST-HK0004-20261031-01",
+    "returnAddress": {
+        "addressLine1": "1 Main St",
+        "city": "Example",
+        "stateCode": "CA",
+        "countryCode": "US",
+        "postalCode": "90001",
+    },
     "orderItems": [
         {
             "productId": "00460016364228",
@@ -98,6 +105,9 @@ def test_create_body_schema_rejects_bad_items() -> None:
     registry = load_unified_registry(approved_write_keys=WFS_WRITE_KEYS)
     prepared = registry.prepare("wfs_inbound_shipment_create", body=CREATE_BODY, allow_writes=True)
     assert prepared.is_write and prepared.path == "/v3/fulfillment/inbound-shipments"
+    without_return = {key: value for key, value in CREATE_BODY.items() if key != "returnAddress"}
+    with pytest.raises(ContractError):
+        registry.prepare("wfs_inbound_shipment_create", body=without_return, allow_writes=True)
     bad = {**CREATE_BODY, "orderItems": [{**CREATE_BODY["orderItems"][0], "productType": "UPC"}]}
     with pytest.raises(ContractError, match="WALMART_FIELD_INVALID"):
         registry.prepare("wfs_inbound_shipment_create", body=bad, allow_writes=True)
@@ -108,16 +118,19 @@ def test_create_body_schema_rejects_bad_items() -> None:
         registry.prepare("wfs_shipment_label", body=label_bad, allow_writes=True)
     cancel = registry.prepare(
         "wfs_inbound_shipment_cancel",
-        params={"inboundOrderId": "PMC-TEST-HK2614-20261031-01"},
+        params={"inboundOrderId": "PMC-TEST-HK0004-20261031-01"},
         allow_writes=True,
     )
-    assert cancel.path == "/v3/fulfillment/inbound-shipments/PMC-TEST-HK2614-20261031-01"
+    assert cancel.path == "/v3/fulfillment/inbound-shipments/PMC-TEST-HK0004-20261031-01"
 
 
 # ---------------------------------------------------------------- write API
 
 
-def test_write_api_requires_approval_and_refuses_reads() -> None:
+def test_write_api_requires_approval_and_refuses_reads(monkeypatch) -> None:
+    from app.integrations.walmart.planner import STORE_ROUTES
+
+    monkeypatch.setitem(STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
     registry = load_unified_registry(
         frozenset({"wfs_inventory"}), approved_write_keys=WFS_WRITE_KEYS
     )

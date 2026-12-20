@@ -23,7 +23,6 @@ def feed_monitor_registry(*, approved_keys: frozenset[str] = frozenset()) -> Con
     pagination = (
         Field("limit", "query", kind="integer", maximum=50),
         Field("offset", "query", kind="integer"),
-        Field("includeDetails", "query", kind="boolean"),
     )
     return ContractRegistry(
         (
@@ -42,6 +41,7 @@ def feed_monitor_registry(*, approved_keys: frozenset[str] = frozenset()) -> Con
                 fields=(
                     Field("feedId", "path", required=True),
                     *pagination,
+                    Field("includeDetails", "query", kind="boolean"),
                 ),
                 source="walmart-us-marketplace-feed-item-status-2026-10",
                 enabled="feed_item_status" in approved_keys,

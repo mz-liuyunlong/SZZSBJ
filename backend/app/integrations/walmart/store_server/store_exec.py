@@ -71,8 +71,8 @@ QUERY_KEYS = frozenset(
     {
         "inboundOrderId",
         "shipmentId",
-        "fromCreatedDate",
-        "toCreatedDate",
+        "fromCreateDate",
+        "toCreateDate",
         "limit",
         "offset",
         "status",

@@ -22,11 +22,11 @@ from app.integrations.walmart.store_server import store_exec as ex
 from app.integrations.walmart.store_server import transport as tr
 from app.integrations.walmart.unified_api import reviewed_registry
 
-STORE = "HK2612"
+STORE = "HK0002"
 SETTLEMENT = {"reportType": "SETTLEMENT"}
 V1 = {"reportType": "SETTLEMENT", "reportVersion": "v1"}
 Q, B, OP = "WFS_EXEC_QUERY_DENIED", "WFS_EXEC_BODY_DENIED", "WFS_EXEC_OPERATION_DENIED"
-ALIAS = "wmt-hk2612"
+ALIAS = "wmt-hk0002"
 TOKEN = "synthetic-short-token"
 EXEC_FILE = Path(tr.__file__).with_name("store_exec.py")
 
@@ -51,7 +51,10 @@ def test_pmc_modules_are_aliases_of_the_shared_ones():
 
 def test_fingerprint_reads_the_shared_executor_and_install_name_is_unchanged():
     assert tr.script_sha256() == hashlib.sha256(EXEC_FILE.read_bytes()).hexdigest()
-    assert tr.REMOTE_SCRIPT == "/opt/szzsbj/walmart/wfs_exec/wfs_store_exec.py"
+    # Pin the exact installation target without publishing the deployment path in fixtures.
+    assert hashlib.sha256(tr.REMOTE_SCRIPT.encode()).hexdigest() == (
+        "3f9abdfe5c1f03b86ab398a72991079d8cd522994a42660c66cc12b11f413cf1"
+    )
 
 
 def test_executor_imports_only_the_standard_library():
@@ -200,8 +203,8 @@ def test_pmc_limits_and_timeouts_are_unchanged():
         {
             "inboundOrderId",
             "shipmentId",
-            "fromCreatedDate",
-            "toCreatedDate",
+            "fromCreateDate",
+            "toCreateDate",
             "limit",
             "offset",
             "status",

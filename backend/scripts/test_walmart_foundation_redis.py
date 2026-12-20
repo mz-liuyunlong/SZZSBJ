@@ -51,7 +51,7 @@ def expect_error(call, cls, code):
 
 
 def verify_provider_rates(client):
-    store, other = "HK2614", "HK2615"
+    store, other = "HK0001", "HK0002"
     keys = set()
 
     def request(*rules, query=None):
@@ -117,6 +117,49 @@ def verify_provider_rates(client):
         assert int(client.hget(key, "blocked")) > 0
         client.hset(key, "tokens", "invalid")
         assert provider_rate.claim(client, store, cooldown) == -1
+        # Both rules must admit the call. One ambiguous response must never
+        # replace the day balance or impose a day-long block on other searches.
+        path = "/v3/items/walmart/search"
+        search = SimpleNamespace(
+            key="items_search",
+            wire=None,
+            method="GET",
+            contract={"key": "items_search", "method": "GET", "path": path},
+            query={"asin": "B012345678", "responseFormat": "SPEC"},
+        )
+        ordinary = SimpleNamespace(**{**vars(search), "query": {"query": "fixture"}})
+        groups = provider_rate.selected_rules_for_request(search)
+        assert groups and len(groups) == 2
+        minute, day = provider_rate._keys(store, groups)
+        keys.update((minute, day))
+        assert provider_rate.claim(client, store, search) == 1
+        assert int(client.hget(day, "tokens")) == 999
+        no_hint = SimpleNamespace(status_code=429, headers={})
+        assert provider_rate.observe(client, store, search, no_hint) == 1
+        wait = int(client.hget(day, "blocked")) - int(client.hget(day, "last"))
+        assert 60000 <= wait < 90000
+        assert provider_rate.claim(client, store, search) == 0
+        assert provider_rate.claim(client, store, ordinary) == 1
+        longer = SimpleNamespace(status_code=429, headers={"retry-after": "180"})
+        assert provider_rate.observe(client, store, search, longer) == 1
+        deadline = client.hget(day, "blocked")
+        assert provider_rate.observe(client, store, search, no_hint) == 1
+        assert (
+            provider_rate.observe(
+                client,
+                store,
+                search,
+                SimpleNamespace(status_code=200, headers={"x-current-token-count": "3"}),
+            )
+            == 1
+        )
+        assert client.hget(day, "blocked") == deadline
+        assert int(client.hget(day, "tokens")) == 999
+        # Advance the isolated fixture past its block without a wall-clock sleep.
+        client.hset(day, "blocked", 0)
+        assert provider_rate.claim(client, store, search) == 1
+        assert float(client.hget(day, "tokens")) < 999
+        print("SPEC_REAL_REDIS_OK default_wait=60s retry_after=PASS quota_isolation=PASS")
         print("PROVIDER_RATE_REAL_REDIS_OK concurrent=32 admitted=2 atomic=PASS throttle=PASS")
     finally:
         if keys:
