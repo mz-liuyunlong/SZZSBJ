@@ -32,14 +32,19 @@ POLICY_CHECK="$POLICY_STAGE"
 
 #### 文件暂存与发布器检查
 
-八店使用大文件暂存。发布器生成签名契约时，必须与目标审批端及业务端采用同一种传输方式。接口总数相同也可能存在授权差异。
+本节环境变量沿用下文统一前缀，仅列出 `WALMART_` 之后的部分。八店使用大文件暂存。发布器生成签名契约时，必须与目标审批端及业务端采用同一种传输方式。接口总数相同也可能存在授权差异。
 
-1. 停服前检查主服务和审批端各自的持久配置，确认 `SZZSBJ_WALMART_FILE_STAGE_APPROVED=1`、各自的文件暂存地址已配置、独立文件服务可用。检查 systemd 临时覆盖项和启动包装脚本。只记录开关、版本和检查结果。
-2. 现网独立发布器的子进程环境必须包含 `"SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1"`。备份并检查发布器源码中构造子进程环境的位置，升级或重装后复查。仅在外层 shell 设置变量无法传入重建的环境。仓库版自行注入开关，不从调用方继承。两个入口均禁止传入 `SZZSBJ_WALMART_FILE_STAGE_REDIS_URL`，不得加载业务端或审批端的整份环境。
+1. 停服前检查主服务和审批端各自的持久配置，确认 `FILE_STAGE_APPROVED=1`、各自的文件暂存地址已配置、独立文件服务可用。检查 systemd 临时覆盖项和启动包装脚本。只记录开关、版本和检查结果。
+2. 现网独立发布器的子进程环境必须使用完整变量名设置 `FILE_STAGE_APPROVED=1`。备份并检查发布器源码中构造子进程环境的位置，升级或重装后复查。仅在外层 shell 设置变量无法传入重建的环境。仓库版自行注入开关，不从调用方继承。两个入口均禁止传入 `FILE_STAGE_REDIS_URL`，不得加载业务端或审批端的整份环境。
 3. 仓库版通过目标解释器离线计算 EXPECTED_REGISTRY，逐次核对预览、同步和复验回执。使用现网入口时，在目标 backend 目录用下面的命令计算预期值，与发布回执中的 registry 逐项核对。核对审批端同版代码及其实际解释器的结果。发现不一致立即停止，禁止继续切换。
 ```bash
-env -i PATH=/usr/bin:/bin SZZSBJ_WALMART_FILE_STAGE_APPROVED=1 \
-  .venv/bin/python -EBs -c 'from app.integrations.walmart.unified_api import reviewed_registry; print(reviewed_registry().version())'
+env -i PATH=/usr/bin:/bin .venv/bin/python -EBs - <<'PY'
+import os
+from app.integrations.walmart.file_stage import APPROVED_ENV
+os.environ[APPROVED_ENV] = "1"
+from app.integrations.walmart.unified_api import reviewed_registry
+print(reviewed_registry().version())
+PY
 ```
 
 4. 预览报 INVALID_PUBLISHER_FILE_STAGE 或 FILE_STAGE_REQUIRED 时，修正发布器的子进程环境再预览。直接调用底层发布 CLI 也必须明确选择传输模式，八店要求开启。非八店环境可明确指定 0 或 1。
