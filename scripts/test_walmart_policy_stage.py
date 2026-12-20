@@ -77,6 +77,13 @@ class StageTest(unittest.TestCase):
             if args[0] == "systemctl":
                 return self.states.get(args[2], STOPPED)
             self.assertEqual(options["cwd"], self.release / "backend")
+            env = options["env"]
+            self.assertEqual(env["SZZSBJ_WALMART_FILE_STAGE_APPROVED"], "1")
+            self.assertNotIn("SZZSBJ_WALMART_FILE_STAGE_REDIS_URL", env)
+            if "-c" in args:
+                self.assertEqual(set(env), {*stage.TOOLS, stage.FILE_STAGE})
+                self.assertIn("reviewed_registry", args[-1])
+                return "b" * 16
             self.assertIn("--release", args)
             self.assertEqual(args[-1], self.target)
             self.assertNotIn("--bootstrap-manifests", args)
@@ -112,6 +119,17 @@ class StageTest(unittest.TestCase):
         self.assertNotIn("fixture-only", result)
         self.assertEqual("RELEASE_POLICY_STAGE=SUCCESS" in result, success and action != "preview")
         return result
+
+    def test_wrong_registry_stops_before_sync(self):
+        self.responses = [self.receipt("PREVIEW", registry="a" * 16)]
+        self.assertIn("FILE_STAGE_REGISTRY_MISMATCH", self.execute("apply"))
+        self.assertEqual(self.invocations, ["--preview-deployment"])
+
+    def test_no_data_plane_credentials_or_environment_override(self):
+        for key in ("SZZSBJ_WALMART_FILE_STAGE_REDIS_URL", stage.FILE_STAGE):
+            with patch.dict(os.environ, {key: "0"}):
+                self.assertIn("PUBLISHER_ENV_NOT_ISOLATED", self.execute("preview"))
+        self.assertEqual(self.invocations, [])
 
     def test_preview_only(self):
         self.responses = [self.receipt("PREVIEW", changed=self.stores)]

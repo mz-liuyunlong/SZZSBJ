@@ -17,6 +17,7 @@ from app.integrations.walmart.auto_approval import (
 )
 from app.integrations.walmart.contract_signing import ContractVerifier
 from app.integrations.walmart.contracts import sha256_hex
+from app.integrations.walmart.file_stage import APPROVED_ENV, REDIS_ENV
 from app.integrations.walmart.owner_approval import (
     MAX_POLICY_RELEASE_BYTES,
     _directory,
@@ -48,6 +49,15 @@ def _verify_release(expected: str) -> None:
 def _check_ancestry(previous: str, release: str) -> None:
     # A late job may still have a clean old checkout. Never roll the policy back.
     _git("merge-base", "--is-ancestor", previous, release)
+
+
+def _check_publisher_stage(store_count: int) -> None:
+    # The publisher builds contracts without any data-plane connection.
+    stage = os.environ.get(APPROVED_ENV)
+    if REDIS_ENV in os.environ or stage not in {"0", "1"}:
+        raise PolicyMismatch("INVALID_PUBLISHER_FILE_STAGE")
+    if store_count == 8 and stage != "1":
+        raise PolicyMismatch("FILE_STAGE_REQUIRED")
 
 
 def main() -> int:
@@ -104,6 +114,8 @@ def main() -> int:
             )
             if rule.kid not in verifier._keys:
                 raise ValueError
+        if publishing:
+            _check_publisher_stage(len(rules))
         registry = reviewed_registry()
         if publishing:
             _verify_release(args.release)

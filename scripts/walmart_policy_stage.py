@@ -29,6 +29,7 @@ UNITS = (
 )
 PUBLISHER = "SZZSBJ_WALMART_POLICY_PUBLISHER_REDIS_URL"
 PUBLIC_KEYS = "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"
+FILE_STAGE = "SZZSBJ_WALMART_FILE_STAGE_APPROVED"
 CLI = Path("scripts/run_walmart_auto_approval.py")
 MODULE = Path("app/integrations/walmart")
 TOOLS = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"}
@@ -108,6 +109,20 @@ def run_stage(action, target):
     )
     print(f"TARGET={target}")
     check_code(backend, owner, target)
+    # Compute the expected registry offline, without publisher or data-plane secrets.
+    expected = output(
+        [
+            backend / ".venv/bin/python",
+            "-EBs",
+            "-c",
+            "from app.integrations.walmart.unified_api import reviewed_registry; "
+            "print(reviewed_registry().version())",
+        ],
+        cwd=backend,
+        env={**TOOLS, FILE_STAGE: "1"},
+    )
+    require(re.fullmatch("[0-9a-f]{16}", expected), "INVALID_RUNTIME_REGISTRY")
+    print(f"FILE_STAGE=1 EXPECTED_REGISTRY={expected}")
     # No bootstrap option. The CLI verifies ownership, modes and the pinned
     # digest on every call. Serialize releases sharing this private rules copy.
     with rules.open("rb") as handle:
@@ -120,6 +135,7 @@ def run_stage(action, target):
         )
         env = {
             **TOOLS,
+            FILE_STAGE: "1",
             PUBLISHER: os.environ[PUBLISHER],
             PUBLIC_KEYS: os.environ[PUBLIC_KEYS],
         }
@@ -143,6 +159,7 @@ def run_stage(action, target):
             result = json.loads(raw)
             status, changed = result["status"], result["changed"]
             count, version = result["operations"], result["registry"]
+            require(version == expected, "FILE_STAGE_REGISTRY_MISMATCH")
             valid = (
                 {"PUBLISHED", "CHECKPOINTED", "UNCHANGED"} if write else {"PREVIEW", "UNCHANGED"}
             )

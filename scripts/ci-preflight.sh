@@ -10,6 +10,7 @@ rules() {
   git diff --check
   git diff --cached --check
   bash scripts/check-rule-pack.sh
+  python3 -B scripts/test_walmart_policy_stage.py
 }
 backend() {
   echo "[preflight] backend"
