@@ -23,6 +23,7 @@ from app.modules.settlement_profit.store_month.allocate import (
     month_snapshots,
     review_accelerator_weights,
 )
+from app.modules.settlement_profit.transaction_types import type_code
 
 ZERO = Decimal("0")
 TOLERANCE = Decimal("0.01")
@@ -266,7 +267,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     allocated_total: Counter[str] = Counter()
     pending_total: Counter[str] = Counter()
     by_dest: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → 去向 → 金额
-    unknown: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → 描述 → 金额
+    unknown: dict[str, list[BillRow]] = defaultdict(list)
+    pending_count: Counter[str] = Counter()
     non_usd: Counter[str] = Counter()
     bill_total: Counter[str] = Counter()
 
@@ -291,9 +293,13 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             if dest not in bill_types.OUTSIDE_TOTAL:
                 bill_total[period_key] += row.amount
             if dest == "unassigned":
-                unknown[period_key][(row.transaction_description or "（空）").strip()] += row.amount
-    for period_key, descs in unknown.items():
-        warnings.append(f"unknown_bill_types:{period_key}:{','.join(sorted(descs))}")
+                unknown[period_key].append(row)
+    unknown_types = {
+        key: sorted({(r.transaction_description or "").strip() or "（空）" for r in rows})
+        for key, rows in unknown.items()
+    }
+    for period_key, descs in unknown_types.items():
+        warnings.append(f"unknown_bill_types:{period_key}:{','.join(descs)}")
     for period_key, count in sorted(non_usd.items()):
         warnings.append(f"non_usd_bill_rows:{period_key}:{count}")
 
@@ -316,7 +322,11 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         reasons: Iterable[str] = (),
         notes: Iterable[str] = (),
         assign_status: str = "assigned",
+        pending_units: int = 1,
     ) -> None:
+        if assign_status == "pending":
+            pending_total[period.key] += amount
+            pending_count[period.key] += pending_units
         rate = period.rate
         store_items.append(
             StoreItemOut(
@@ -397,7 +407,6 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                     notes=[*notes, tag, "sales_weight_no_sales"],
                     assign_status="pending",
                 )
-                pending_total[period.key] += amount
             return
         assign = assigns.get(pending_key(kind, period)) if amount else None
         if assign is not None:
@@ -441,7 +450,6 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 notes=notes,
                 assign_status="pending",
             )
-            pending_total[period.key] += amount
 
     for period in inputs.periods:
         dests = by_dest.get(period.key, Counter())
@@ -518,17 +526,22 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         if dests.get("mcf_store"):
             # 没有订单号的多渠道配送费：店铺合计单列、待审（导师回复 44）
             store_item("mcf", period, dests["mcf_store"], assign_status="not_applicable")
-        if unknown.get(period.key):
-            amount = sum(unknown[period.key].values(), ZERO)
+        if unknown_rows := unknown.get(period.key):
+            # 沿用期级 :unknown 的审核身份，逐行保留类型、方向和金额，包括完全相同的重复行。
+            notes = sorted(
+                f"{type_code(r.transaction_type, r.transaction_description, r.amount_type)} "
+                f"{r.amount} USD"
+                for r in unknown_rows
+            )
             store_item(
                 "unassigned_bill",
                 period,
-                amount,
+                sum((r.amount for r in unknown_rows), ZERO),
                 suffix=":unknown",
-                notes=sorted(unknown[period.key]),
+                notes=notes,
+                pending_units=len(unknown_rows),
                 assign_status="pending",
             )
-            pending_total[period.key] += amount
 
     # 4. 利润账：WFS 费用明细（不进对平）。有分摊子行的原行用子行；没有 ItemID 的进店铺合计
     children: dict[str, list[WfsLineIn]] = defaultdict(list)
@@ -616,11 +629,12 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             status = "reconcile_failed"
         elif abs(diff) > TOLERANCE:
             status = "reconcile_failed"
-        elif pending:
+        elif pending_count[period.key]:
             status = "unassigned_pending"
         else:
             status = "ok"
         detail: dict[str, Any] = {
+            "pending_count": pending_count[period.key],
             "by_destination": {k: str(v) for k, v in sorted(dests.items())},
             # 沃尔玛实际打款额：只并排显示，不进对平（方案 §9 第 4 条，做法乙）
             "walmart_payable": None
@@ -629,8 +643,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             "sem_spend": str(sem_total[period.key]),
             "ads": "pending_data" if inputs.ads is None else "ok",
         }
-        if unknown.get(period.key):
-            detail["unknown_types"] = sorted(unknown[period.key])
+        if period.key in unknown_types:
+            detail["unknown_types"] = unknown_types[period.key]
         if non_usd.get(period.key):
             detail["non_usd_rows"] = non_usd[period.key]
             detail["blocked"] = GAP_NON_USD
