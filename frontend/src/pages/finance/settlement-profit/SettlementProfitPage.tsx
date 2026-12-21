@@ -185,7 +185,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
         {summary.error ? <Alert type="error" showIcon message={spErrorText(summary.error)} /> : (
           <BoardTable<ApiProfitRow> label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`} rows={data?.items ?? []} columns={columns} resizeKey="finance-settlement-profit" pageSize={PAGE_SIZE}
             serverPage={{ current, pageSize: PAGE_SIZE, total: data?.total ?? 0, onChange: (p) => setCurrent(p) }}
-            emptyTitle="没有结算利润" emptyText="这个账单月还没有算过；有重算权限的人可以点「重算」" />
+            emptyTitle="当前筛选下没有商品利润明细" emptyText={data?.store_columns.length ? "本月有店铺单列费用，详见上方「店铺合计单列」。" : q || stores.length ? "请调整店铺或商品筛选条件。" : "请切换账单月或核对本月重算结果。"} />
         )}
         <StoreItemsSection month={month} storeParam={storeParam} canReview1={canReview1} canReview2={canReview2} canAdjust={canAdjust} itemOptions={itemOptions} />
         <Typography.Title level={5} className="fin-sp__section">对平（每店每期）</Typography.Title>
