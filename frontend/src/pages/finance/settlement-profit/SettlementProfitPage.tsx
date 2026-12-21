@@ -8,7 +8,7 @@
  * 全部读 /api/finance/settlement-profit，前端不做加减。
  */
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Input, Modal, Select, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
 import type { ProColumns } from "@ant-design/pro-components";
 import { useMemo, useState } from "react";
 import PageShell from "@/components/page/PageShell";
@@ -17,9 +17,9 @@ import { fetchCurrentUser } from "@/pages/auth/authApi";
 import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
-import { hasPermission } from "@/shared/permissions/mockAccess";
+import { getPagePermissionKey, hasPermission } from "@/shared/permissions/mockAccess";
 import {
-  STORE_COLUMN_TEXT, isGap, monthOf, previousMonth, recalcStoreMonth, reconcileText, spErrorText, storeOptionLabel, useReconcile, useSpRefresh, useStores, useSummary,
+  STORE_COLUMN_TEXT, hasAdGaps, isGap, isReadDenied, monthOf, previousMonth, recalcStoreMonth, reconcileText, spErrorText, storeOptionLabel, useReconcile, useSpRefresh, useStores, useSummary,
   type ApiProfitRow, type ApiReconcileRow,
 } from "./settlementProfitApi";
 import StoreItemsSection from "./StoreItemsSection";
@@ -33,9 +33,9 @@ const REVIEW2_PERMISSION = "action:finance:settlement-profit:review2";
 const num = (value: string | null | undefined) => (value == null || value === "" ? null : Number(value));
 const HELP: HelpSection[] = [
   { title: "这页看什么", body: "按「店铺 × ItemID × 账单月」看结算利润：订单行（销售、退款、佣金、WFS 配送费等）加上分到商品的店铺级费用（仓储费、调拨费、评价加速器），减去广告、SEM 和货本。下方「对平」逐期核对：账单明细合计 = 订单行 + 分到商品的费用 + 店铺合计单列（WFS 费用返还等）+ 待指定。这一版只读，公司级费用和纯利、审核、待指定处理、结账在后续版本。" },
-  { title: "数据从哪来", body: "订单行来自订单审核算好的结果；账单期和账单明细来自沃尔玛回款账单同步；仓储费、调拨费、其他 WFS 服务费来自 WFS 费用明细；评价加速器按每周快照的新增评论数和当天售价分摊；SEM 来自 SEM 同步；汇率按每期账单日所在月的汇率。账单月按设置里的分界日把期归到月。" },
+  { title: "数据从哪来", body: "订单行来自订单审核算好的结果；账单期和账单明细来自沃尔玛回款账单同步；仓储费、调拨费、其他 WFS 服务费来自 WFS 费用明细；评价加速器按每周快照的新增评论数和当天售价分摊；站内广告 SP、SB、SV 来自领星广告日报，SEM 来自沃尔玛效果报表；汇率按每期账单日所在月的汇率。账单月按设置里的分界日把期归到月。" },
   { title: "货本不全", body: "订单行的货本为空时不当 0 加进来，这一行标黄、写「货本不全 N 行」，结算利润旁也标「货本不全」。去订单审核把成本补上，再回来重算。" },
-  { title: "待数据", body: "还没有数据源的列显示「待数据」，不是 0：广告 SP / SV、广告 SB、弃置货值、包装费（显示「等发货单」）。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
+  { title: "待数据", body: "某商品缺少广告记录时，对应列显示「待数据」。明确上报的零花费显示为 0。出现「广告数据不全」时，结算利润只扣除了已确认的花费。包装费待补时显示「等发货单」。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
   { title: "未匹配 ItemID", body: "订单行对不上 Listing 的商品，按 MSKU 单独一行显示「未匹配 ItemID」。补好 Listing 映射后重算，金额会回到对应的商品上。" },
   { title: "怎么重算", body: "有重算权限的人点「重算」，选一家店（店铺维表里的全部店铺，这个月没算过的店也能选），一次算一家店的一个月，最长 60 秒，算完自动刷新。这个月这家店没有账单期时提示「不用算」。别人正在算同一家店同一个月时请稍后再试。" },
   { title: "审核与待指定", body: "「店铺级费用：审核与待指定」里，评价加速器、WFS 费用返还、调拨费、没有订单号的多渠道配送费要初审、终审（同一人不能两道都审，退回要写原因）；仓储费、其他 WFS 服务费显示「不审」。分不出的仓储费 / 调拨费 / 评价加速器是「待指定」：有调整权限的人点「指定商品」，选本店本月已有的 ItemID，写原因，确定后立刻重算；缺售价的评价加速器还可以「改按销售额分」。调整记录也要初审、终审，被驳回或撤销后这笔回到待指定，可以重新指定。没见过的账单类型不能指定，要先补账单类型对照表。" },
@@ -58,14 +58,15 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const [messageApi, holder] = message.useMessage();
   const refresh = useSpRefresh();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
+  const canRead = me.isSuccess && hasPermission(me.data?.permissions, getPagePermissionKey(page));
   const canRecalc = hasPermission(me.data?.permissions, RECALC_PERMISSION);
   const canAdjust = hasPermission(me.data?.permissions, ADJUST_PERMISSION);
   const canReview1 = hasPermission(me.data?.permissions, REVIEW1_PERMISSION);
   const canReview2 = hasPermission(me.data?.permissions, REVIEW2_PERMISSION);
   const storeParam = stores.length ? stores.join(",") : undefined;
-  const summary = useSummary({ bill_month: month, store_id: storeParam, q: q || undefined, page: current, page_size: PAGE_SIZE });
-  const reconcile = useReconcile({ bill_month: month, store_id: storeParam });
-  const recalcStores = useStores(month, recalcOpen);
+  const summary = useSummary({ bill_month: month, store_id: storeParam, q: q || undefined, page: current, page_size: PAGE_SIZE }, canRead);
+  const reconcile = useReconcile({ bill_month: month, store_id: storeParam }, canRead);
+  const recalcStores = useStores(month, canRead && recalcOpen);
   const recalcOptions = useMemo(
     () => (recalcStores.data ?? []).map((o) => ({ value: o.store_id, label: storeOptionLabel(o) })),
     [recalcStores.data],
@@ -80,6 +81,18 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     const months = new Set([month, ...(summary.data?.months ?? [])]);
     return Array.from(months).sort().reverse().map((value) => ({ value, label: monthOf(value) }));
   }, [month, summary.data]);
+
+  // 两个读取接口独立返回。授权失败时连同合计、店铺费用和缓存结果一起隐藏。
+  const denied = [summary.error, reconcile.error].some(isReadDenied);
+  const waitingForRead = [summary, reconcile].some(
+    (query) => query.isPending || (query.isFetching && !query.isFetchedAfterMount),
+  );
+  if (me.isPending || (canRead && !denied && waitingForRead)) {
+    return <PageShell page={page}><Spin aria-label="正在加载结算利润" /></PageShell>;
+  }
+  if (!canRead || denied) {
+    return <PageShell page={page}><Alert type="error" showIcon message="无法查看结算利润，请确认登录状态和数据权限。" /></PageShell>;
+  }
 
   const runRecalc = async () => {
     if (!recalcStore) return;
@@ -112,6 +125,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "other_wfs", title: "其他 WFS 服务费", width: 120, align: "right", render: (_, r) => <Money row={r} column="other_wfs_service_usd" /> },
     { key: "disposal", title: "弃置损耗（操作费）", width: 130, align: "right", render: (_, r) => <Money row={r} column="disposal_loss_usd" /> },
     { key: "ad_sp", title: "广告 SP", width: 100, align: "right", render: (_, r) => <Money row={r} column="ad_sp_usd" /> },
+    { key: "ad_sb", title: "广告 SB", width: 100, align: "right", render: (_, r) => <Money row={r} column="ad_sb_usd" /> },
     { key: "ad_sv", title: "广告 SV", width: 100, align: "right", render: (_, r) => <Money row={r} column="ad_sv_usd" /> },
     { key: "sem", title: "SEM", width: 100, align: "right", render: (_, r) => <Money row={r} column="sem_usd" /> },
     { key: "packing", title: "包装费", width: 100, align: "right", render: (_, r) => (isGap(r, "packing_fee_usd") ? <Typography.Text type="secondary">等发货单</Typography.Text> : <Money row={r} column="packing_fee_usd" cur="CNY" />) },
@@ -148,7 +162,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     <>
       <Select aria-label="账单月" style={{ width: 120 }} value={month} options={monthOptions} onChange={(value) => { setMonth(value); setCurrent(1); }} />
       <Select aria-label="店铺" mode="multiple" allowClear placeholder="店铺" style={{ minWidth: 200 }} value={stores} options={storeOptions} onChange={(value) => { setStores(value); setCurrent(1); }} />
-      <Input.Search allowClear placeholder="ItemID / SKU / MSKU（精确）" style={{ width: 240 }} onSearch={(value) => { setQ(value.trim()); setCurrent(1); }} />
+      <Input.Search allowClear defaultValue={q} placeholder="ItemID / SKU / MSKU（精确）" style={{ width: 240 }} onSearch={(value) => { setQ(value.trim()); setCurrent(1); }} />
       <Space className="finance-board__toolbar-actions" size={8}>
         {canRecalc && <Button onClick={() => { setRecalcStore(stores.length === 1 ? stores[0] : undefined); setRecalcOpen(true); }}>重算</Button>}
       </Space>
@@ -166,9 +180,12 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   return (
     <PageShell page={page} headerActions={<HelpButton title="结算利润" sections={HELP} />}>
       {holder}
-      <FinanceBoardFrame title="结算利润" subtitle={subtitle} preview={false} loading={summary.isPending} toolbar={toolbar}
+      <FinanceBoardFrame title="结算利润" subtitle={subtitle} preview={false} loading={summary.isFetching} toolbar={toolbar}
         summary={<>
-          <Alert type="info" showIcon className="fin-sp__note" message="公司级费用和纯利、结账在后续版本。广告 SP / SV 等待数据的列显示「待数据」。店铺级费用的审核和待指定在页面下方。" />
+          <Alert type="info" showIcon className="fin-sp__note" message="公司级费用和纯利、结账在后续版本。店铺级费用的审核和待指定在页面下方。" />
+          {hasAdGaps(data?.items ?? [], reconcile.data ?? []) && (
+            <Alert type="warning" showIcon className="fin-sp__note" message="广告数据不全，结算利润仅扣除已确认的广告花费。缺少记录的广告列显示「待数据」。" />
+          )}
           {nonUsd && <Alert type="error" showIcon className="fin-sp__note" message="这个月账单里有非美元的行：没有换算、没有计入金额，这个月不能结账；请找管理员核对账单币种。" />}
           {failed.length > 0 && <Alert type="warning" showIcon className="fin-sp__note" message={`有 ${failed.length} 期没对平或有待指定，见页面下方「对平」`} />}
           {(data?.store_columns ?? []).length > 0 && (

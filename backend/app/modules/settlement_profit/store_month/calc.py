@@ -213,7 +213,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     ads = (
         sources.read_ads(session, store_id=store_id, start=first, end=last)
         if first and last
-        else None
+        else sources.AdReports()
     )
     snaps = (
         sources.review_snapshots(session, store_id=store_id, start=first, end=last)
@@ -254,7 +254,9 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
             )
         ],
         sem=sem,
-        ads=ads,
+        ads=ads.spend,
+        ad_covered=ads.covered,
+        ad_issues=ads.issues,
         snapshots=snapshots,
         price_formula=_price_formula(session, bill_month),
         adjustments=_active_adjustments(session, store_id=store_id, bill_month=bill_month),
