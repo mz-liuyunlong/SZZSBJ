@@ -312,6 +312,8 @@ def test_data_pages_parser_specs_cover_the_approved_endpoint_set() -> None:
         RETURN_ENDPOINT,
         ADVERTISER_ENDPOINT,
         AD_ITEM_SP_ENDPOINT,
+        "/basicOpen/multiplatform/ads/reportAdItemSbList",
+        "/basicOpen/multiplatform/ads/reportAdItemSvList",
     }
 
 

@@ -48,9 +48,9 @@ def test_data_pages_governance_bootstrap_creates_disabled_catalog_records(
         "default"
     )
 
-    assert result.interfaces_created == 7
-    assert result.retention_policies_created == 7
-    assert result.sync_configs_created == 7
+    assert result.interfaces_created == 9
+    assert result.retention_policies_created == 9
+    assert result.sync_configs_created == 9
 
     interfaces = governance_session.scalars(select(IntegrationInterface)).all()
     policies = governance_session.scalars(select(RawRetentionPolicy)).all()
@@ -123,3 +123,29 @@ def test_data_pages_governance_bootstrap_preserves_existing_runtime_schedule(
     assert config.max_pages == 3
     assert config.max_attempts == 3
     assert config.next_run_at == datetime(2026, 9, 30, 9, 30)
+
+
+def test_ad_registration_preserves_sp_and_creates_only_disabled_siblings(
+    governance_session: Session,
+) -> None:
+    service = IntegrationCatalogService(governance_session)
+    result = service.bootstrap_data_pages_governance("primary", ads_only=True)
+    assert result.interfaces_created == 4  # three tasks plus the advertiser dependency
+    configs = {
+        interface.interface_key: config
+        for interface, config in governance_session.execute(
+            select(IntegrationInterface, IntegrationSyncConfig).join(
+                IntegrationSyncConfig, IntegrationSyncConfig.interface_id == IntegrationInterface.id
+            )
+        )
+    }
+    sp = configs["walmartAdItemSpList"]
+    sp.is_enabled = sp.schedule_enabled = True
+    sp.schedule_cron = "45 0 * * *"
+    sp.max_pages = 7
+    governance_session.commit()
+    assert service.bootstrap_data_pages_governance("primary", ads_only=True).interfaces_created == 0
+    assert sp.schedule_enabled and sp.schedule_cron == "45 0 * * *" and sp.max_pages == 7
+    for key in ("walmartAdItemSbList", "walmartAdItemSvList"):
+        assert configs[key].max_pages == 3
+        assert not configs[key].is_enabled and not configs[key].schedule_enabled

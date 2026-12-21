@@ -143,8 +143,14 @@ def test_return_provider_403_is_recorded_and_does_not_block_other_syncs() -> Non
 
 
 def test_ads_ignore_unreliable_total_and_stop_on_short_page() -> None:
-    full_page = tuple({"itemId": f"item-{index}"} for index in range(2))
-    short_page = ({"itemId": "item-last"},)
+    base = {
+        "advertiserId": "123",
+        "campaignType": "sponsoredProducts",
+        "campaignId": "c",
+        "adSpend": "0",
+    }
+    full_page = tuple({**base, "itemId": f"item-{index}"} for index in range(2))
+    short_page = ({**base, "itemId": "item-last"},)
     client = _SequenceClient(
         [
             _response(
@@ -328,12 +334,10 @@ def test_data_pages_auth_recovery_error_keeps_safe_token_category() -> None:
     assert _safe_error_code(error.value) == "DATA_PAGES_TOKEN_TRANSPORT_ERROR"
 
 
-def test_sp_campaign_types_include_manual_auto_sba_and_video() -> None:
+def test_sp_campaign_types_are_product_only() -> None:
     assert SP_CAMPAIGN_TYPES == (
         "sponsoredProducts-manual",
         "sponsoredProducts-auto",
-        "sba",
-        "video",
     )
 
 
@@ -666,3 +670,82 @@ def test_dedupe_ad_rows_for_resolution_matches_write_ads_identity_collapse() -> 
     assert len(deduped) == 1
     assert deduped[0]["adSpend"] == "6.42"
     assert deduped[0]["numAdsShown"] == "2775"
+
+
+@pytest.mark.parametrize(
+    ("kind", "parser", "types"),
+    [
+        ("SP", "walmart_ad_item_sp_list", ["sponsoredProducts-manual", "sponsoredProducts-auto"]),
+        ("SB", "walmart_ad_item_sb_list", ["sba"]),
+        ("SV", "walmart_ad_item_sv_list", ["video"]),
+    ],
+)
+def test_independent_ad_routes(kind, parser, types):
+    client = _SequenceClient([_response(parser_key=parser, total=0)])
+    runner = _runner(client)
+    runner.campaign_type = kind
+    assert runner._fetch_ads_all("123") == []
+    assert client.calls[0]["parser_key"] == parser
+    assert client.calls[0]["body"]["campaignType"] == types
+
+
+@pytest.mark.parametrize("total", [1, None, -1])
+def test_empty_page_without_zero_total_cannot_replace_ad_day(total):
+    client = _SequenceClient([_response(parser_key="walmart_ad_item_sb_list", total=total)])
+    runner = _runner(client)
+    runner.campaign_type = "SB"
+    with pytest.raises(DataPagesRealSyncError):
+        runner._fetch_ads_all("123")
+
+
+def test_readonly_ad_probe_uses_one_advertiser_per_type():
+    from scripts.probe_walmart_ad_reports import probe
+
+    client = _SequenceClient(
+        [
+            _response(parser_key="walmart_advertiser_list", rows=({"advertiserId": "123"},)),
+            _response(parser_key="walmart_ad_item_sb_list", total=0),
+            _response(
+                parser_key="walmart_ad_item_sv_list",
+                rows=(
+                    {
+                        "advertiserId": "123",
+                        "campaignType": "video",
+                        "campaignId": "17",
+                        "itemId": "71",
+                        "adSpend": "10.00",
+                    },
+                ),
+                total=1,
+            ),
+        ]
+    )
+    assert probe(cast(Any, client), date(2026, 12, 19))
+    assert [x["body"]["campaignType"] for x in client.calls[1:]] == [["sba"], ["video"]]
+    assert all(x["body"]["pageSize"] == 3 for x in client.calls[1:])
+
+
+@pytest.mark.parametrize("code", [403, 3001008])
+def test_ad_permission_failure_never_publishes_empty_page(code):
+    client = _SequenceClient([_response(parser_key="walmart_ad_item_sb_list", code=code, total=0)])
+    runner = _runner(client)
+    runner.campaign_type = "SB"
+    with pytest.raises(DataPagesRealSyncError, match=f"ADS_SB_PROVIDER_{code}"):
+        runner._fetch_ads_all("123")
+
+
+def test_incomplete_ad_report_cannot_replace_ad_day():
+    row = {
+        "advertiserId": "123",
+        "campaignType": "sba",
+        "campaignId": "1",
+        "itemId": "2",
+        "adSpend": "3.00",
+    }
+    client = _SequenceClient(
+        [_response(parser_key="walmart_ad_item_sb_list", rows=(row,), total=2)]
+    )
+    runner = _runner(client)
+    runner.campaign_type = "SB"
+    with pytest.raises(DataPagesRealSyncError, match="ADS_PAGINATION_INCOMPLETE"):
+        runner._fetch_ads_all("123")

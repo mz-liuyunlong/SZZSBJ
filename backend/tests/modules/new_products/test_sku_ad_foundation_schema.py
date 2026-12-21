@@ -61,6 +61,24 @@ def test_schema_only_and_orm_parity():
                 assert f"0100 rollback blocked: {name} has data" in sql[guard:drop]
         if fn == "upgrade":
             assert "DROP TABLE" not in sql
+            # The only 0127 change to the 0100 tables is this expanded source check.
+            old_check = "source_interface IN ('walmart_ad_item_sp_list','walmart_advertiser_list')"
+            new_check = old_check[:-1] + ",'walmart_ad_item_sb_list','walmart_ad_item_sv_list')"
+            later = runpy.run_path(
+                str(ROOT / "backend/alembic/versions/20261221_0127_ads_daily.py")
+            )
+            later_sql = io.StringIO()
+            with Operations.context(
+                MigrationContext.configure(
+                    dialect_name="postgresql", opts={"as_sql": True, "output_buffer": later_sql}
+                )
+            ):
+                later["upgrade"]()
+            assert "ADD CONSTRAINT ad_source_obs_interface_ck CHECK (" + new_check + ")" in norm(
+                later_sql.getvalue()
+            )
+            assert sql.count(old_check) == 1
+            sql = sql.replace(old_check, new_check)
             for name in names:
                 table = Base.metadata.tables[name]
                 assert all(fk.column.table.name in names for fk in table.foreign_keys)

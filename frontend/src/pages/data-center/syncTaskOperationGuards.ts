@@ -1,3 +1,4 @@
+import { adReportTasks } from "@/pages/data-center/adReportTasks";
 import type { SyncTaskRow, SyncTaskStatus } from "@/pages/data-center/syncTaskTypes";
 
 export type SyncTaskOperationKey = "manualSync" | "retry" | "autoSync" | "saveConfig";
@@ -19,17 +20,17 @@ const dataPagesInterfaceKeys = new Set([
   "orderV2List",
   "walmartReturnOrderList",
   "walmartAdvertiserList",
-  "walmartAdItemSpList",
+  ...adReportTasks,
 ]);
 
 const executableDataPagesInterfaceKeys = new Set([
   "walmartListingList",
   "saleStatPageList",
   "walmartReturnOrderList",
-  "walmartAdItemSpList",
+  ...adReportTasks,
 ])
 
-const nonExecutableDataPagesReason = "该接口是 Data Pages 总同步的组成接口，不单独配置定时任务。请配置「Listing 管理同步」「每日销售同步」「退款退货同步」或「广告报表同步」。";
+const nonExecutableDataPagesReason = "该接口是 Data Pages 总同步的组成接口，不单独配置定时任务。请配置「Listing 管理同步」「每日销售同步」「退款退货同步」或「SP、SB、SV 广告同步」。";
 
 const isNonExecutableDataPagesTask = (row: SyncTaskRow) => (
   dataPagesInterfaceKeys.has(row.interfaceKey)

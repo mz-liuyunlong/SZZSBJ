@@ -1,3 +1,4 @@
+import { adReportTasks } from "@/pages/data-center/adReportTasks";
 import {
   Alert,
   Button,
@@ -81,14 +82,14 @@ const frequencyOptions = [
 const dateRangeTaskKeys = new Set([
   "saleStatPageList",
   "walmartReturnOrderList",
-  "walmartAdItemSpList",
+  ...adReportTasks,
 ]);
 
 const dataPagesKeys = new Set([
   "walmartListingList",
   "saleStatPageList",
   "walmartReturnOrderList",
-  "walmartAdItemSpList",
+  ...adReportTasks,
 ]);
 
 const minuteOptions = Array.from({ length: 12 }, (_, index) => index * 5).map(
@@ -112,7 +113,7 @@ const formatTime = (hour: number, minute: number) =>
 const defaultBackfillDaysForTask = (task: SyncTaskRow) => {
   if (task.interfaceKey === "walmartReturnOrderList") return 7;
   if (task.interfaceKey === "saleStatPageList") return 3;
-  if (task.interfaceKey === "walmartAdItemSpList") return 3;
+  if (adReportTasks.has(task.interfaceKey)) return 3;
   return undefined;
 };
 
@@ -121,6 +122,8 @@ const defaultHourlyMinutesForTask = (task: SyncTaskRow) => {
   if (task.interfaceKey === "saleStatPageList") return [15, 45];
   if (task.interfaceKey === "walmartListingList") return [25];
   if (task.interfaceKey === "walmartReturnOrderList") return [40];
+  if (task.interfaceKey === "walmartAdItemSbList") return [10];
+  if (task.interfaceKey === "walmartAdItemSvList") return [30];
   if (task.interfaceKey === "walmartAdItemSpList") return [55];
   return [0];
 };
@@ -132,7 +135,7 @@ const defaultFrequencyForTask = (
   if (task.interfaceKey === "walmartListingList") return "hourly_minutes";
   if (task.interfaceKey === "saleStatPageList") return "hourly_minutes";
   if (task.interfaceKey === "walmartReturnOrderList") return "hourly_minutes";
-  if (task.interfaceKey === "walmartAdItemSpList") return "hourly_minutes";
+  if (adReportTasks.has(task.interfaceKey)) return "hourly_minutes";
   return "1h";
 };
 

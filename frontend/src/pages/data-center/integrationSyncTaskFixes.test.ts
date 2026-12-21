@@ -1,3 +1,4 @@
+import { adBackfillWindow } from "@/pages/data-center/adReportTasks";
 import { describe, expect, it } from "vitest";
 import { foldProductDetailDependencyRows, integrationRunDisplayStatus, moduleForInterface, taskNameForInterface, wooTaskDisplayName } from "@/pages/data-center/integrationSyncTaskApi";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
@@ -178,5 +179,25 @@ describe("WooCommerce task labels", () => {
     expect(wooTaskDisplayName(catalog, new Map())).toBe("WooCommerce商品同步 · 12345678");
     const other = { ...catalog, interfaceKey: "other", taskName: "其他任务" };
     expect(wooTaskDisplayName(other, new Map())).toBe("其他任务");
+  });
+});
+
+
+describe("独立广告任务", () => {
+  it.each([
+    ["walmartAdItemSpList", "SP 商品广告同步"],
+    ["walmartAdItemSbList", "SB 品牌广告同步"],
+    ["walmartAdItemSvList", "SV 视频广告同步"],
+  ])("单独展示 %s", (interface_key, name) => {
+    expect(moduleForInterface({ interface_key })).toBe("广告");
+    expect(taskNameForInterface({ interface_key, display_name: "old" })).toBe(name);
+  });
+
+  it("补数日期使用洛杉矶本地日界线，支持夏令时切换", () => {
+    expect(adBackfillWindow(["2026-03-08", "2026-03-08"])).toEqual({
+      window_start: "2026-03-08T00:00:00-08:00",
+      window_end: "2026-03-08T23:59:59-07:00",
+    });
+    expect(() => adBackfillWindow(["2026-01-01", "2026-02-01"])).toThrow();
   });
 });

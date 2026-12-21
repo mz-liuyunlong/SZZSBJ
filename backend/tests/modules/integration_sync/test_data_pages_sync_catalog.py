@@ -13,6 +13,8 @@ EXPECTED_PARSER_KEYS = {
     "walmart_return_order_list",
     "walmart_advertiser_list",
     "walmart_ad_item_sp_list",
+    "walmart_ad_item_sb_list",
+    "walmart_ad_item_sv_list",
 }
 
 
@@ -35,10 +37,18 @@ def test_data_pages_sync_catalog_matches_parser_contracts() -> None:
 
 
 def test_data_pages_sync_catalog_has_stable_unique_keys() -> None:
-    assert len({spec.parser_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == 7
-    assert len({spec.interface_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == 7
-    assert len({spec.handler_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == 7
-    assert len({spec.retention_policy_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == 7
+    assert len({spec.parser_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == len(
+        EXPECTED_PARSER_KEYS
+    )
+    assert len({spec.interface_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == len(
+        EXPECTED_PARSER_KEYS
+    )
+    assert len({spec.handler_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == len(
+        EXPECTED_PARSER_KEYS
+    )
+    assert len({spec.retention_policy_key for spec in DATA_PAGES_SYNC_INTERFACE_SPECS}) == len(
+        EXPECTED_PARSER_KEYS
+    )
 
     for spec in DATA_PAGES_SYNC_INTERFACE_SPECS:
         assert spec.handler_key.startswith("lingxing.data_pages.")

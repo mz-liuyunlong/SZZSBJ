@@ -1,3 +1,20 @@
+# Walmart SP、SB、SV 任务中心本地交接（2026-12-21）
+
+任务 walmart-ads-daily-sync，主执行角色后端工程师，工作树 3904/SZZSBJ，分支 codex/walmart-ads-daily-sync，基线 c2a95dfc。负责人已确认独立任务方案并授权提交草稿 PR。生产切换另行安排。
+
+- [PRP](PRPs/walmart-ads-daily-sync.md) · [数据源决策](docs/data-sources/decisions/walmart-ads-daily-sync-decision.md) · [登记、补数及回滚](docs/runbooks/walmart-ads-daily-sync.md)
+- 代码位于 integration_sync、data_pages、广告扩展采集、任务中心及 scripts。迁移 0127 允许历史类型为空。旧总同步脚本跳过广告事实，三条任务分别在既有权限和共享锁下执行。新任务默认停用。三类同日覆盖齐全才替换事实，未齐时保留原快照，确认空报表可参与发布。各类型最新采集时间可能不同。
+- 隔离 PostgreSQL 升级、降级和再升级通过。Python 3.13 下 pytest 定向覆盖 data_pages、test_productinfo_formal_workflow、test_ad_daily_postgresql、test_sku_ad_foundation_runtime，190 通过。真实任务登记、权限范围、补数、执行、重试及回滚走隔离库，领星响应、心跳、衍生扩展和 MART 刷新使用替身。Windows 未提供 fcntl，测试进程为无关扫描模块提供空导入占位。WSL 原生复测 189 通过，隔离库测试跳过 1 项。
+- 扩大回归覆盖 integration_sync 及两个新品广告测试，693 通过、69 跳过、10 失败。对基线的两个失败文件独立复测，得到同样的 10 项失败，涉及 Listing 测试临时表缺 product_tags_json、LPDS 权限和版本校验。严格 mypy 全依赖仍报错，限定新逻辑、解析器及两个脚本的检查通过。改动 Python 文件 Ruff 检查和格式通过。
+- Node 24.24.0 下数据中心 Vitest 93 通过，最终相关文件复测 23 通过。Playwright ad-report-tasks.spec.ts 1 通过，覆盖三条独立任务、禁用 SV、SB 单独提交及洛杉矶夏令时。ESLint、tsc -b、git diff --check 通过。以上是开发阶段的验证记录。
+- 2026-12-21 从本机使用现有领星配置，通过项目客户端只读抽查 2026-12-19（洛杉矶业务日）的 SB、SV。访问令牌请求返回本地错误 `DATA_PAGES_TOKEN_TRANSPORT_ERROR`。对配置的 HTTPS 域名用默认代理和直连分别探测，均连接超时。未取得访问令牌或读取广告报表。真实接口权限、字段、金额和回填范围待核，不能将未取回解释为零投放。财务读取和已结账历史保护属下一独立工作树。
+- 本地已启动独立 Celery Beat、Worker、Redis 和已迁移的隔离 PostgreSQL。压缩为五秒的扫描间隔下，同时到期的三条配置分别创建了 `schedule` 运行，共享执行锁逐个放行。仅在 Worker 的领星客户端边界注入测试报文。SP、SB、SV 均成功，各写一行，三类覆盖均有发布时间。测试报文未包含完整的新品广告扩展标识，不作为下游财务验收。新增 PostgreSQL 回归通过任务中心配置服务保存 cron、单独停用 SV，验证提前和重复扫描均不创建额外运行。含该项的定向 pytest 复跑 191 项全部通过。
+
+- 按项目默认 60 秒扫描间隔再跑一次，仅保留 integration-sync-scheduler 的 Beat 排期。北京时间 14:40、14:41、14:42 连续三次扫描逐个派发。隔离库中 SP、SB、SV 三条运行均为 `schedule / succeeded`，各写一行，三条配置的下次执行时间都已向后推进。发布后的测试金额分别为 1.2500、2.5000、3.7500 USD，均来自合成报文。本次未部署或写入生产，生产 SB、SV 新定时未启用。
+- 2026-12-21 经负责人授权在生产同步 Worker 所在服务器只读复核。现有真实调用、取令牌和 Data Pages 授权开关均已开启。使用生产客户端配置和项目签名方法，广告主清单 HTTP 200、业务码 0，返回 10 个广告主。选清单首个，对洛杉矶业务日 2026-12-19 分别只取一页、每页最多 3 行。SB 与 SV 专用报表均为 HTTP 200、业务码 0。SB 样本 0 行，其他广告主和日期未抽查。SV 样本 3 行，广告主、广告类型、活动 ID、商品 ID 及花费字段均通过样本核验；响应总数字段读为 0，不能据此认定无记录。生产任务配置只登记 SP，最近一次定时成功时间为北京时间 2026-12-21 08:54:52，任务记录写入 6386 行。此次抽查未执行生产同步、回填、配置修改或部署。
+
+---
+
 # 通知指标目录 P1 最终本地交接（2026-12-18，T14 轮）
 
 **T14 最终状态：Codex 复审 T13 后新发现 F-09（Blocker）/ F-10（High）/ F-11（Medium）→ t1 修复 → t2 verifier 独立联合验收 → t3 reviewer 独立复审 verdict=pass（findings=[]）→ F-09～F-11 全部 CLOSED。最终结论 pass。** 上一轮 t12 的 F-01～F-08 仍 CLOSED。复核后 **CAP-01～04 4/4 PASS、P1-01～14 14/14 PASS**。本地交付，未提交/未创建PR/未合并/未部署（负责人执行 Git 发布）。P1 专用工作树，branch `codex/notification-metrics-p1`，base `f04cf538fe59ee2283a718ce36c8ae7c6fabf3b5`；精确路径见 `PRPs/notification-metrics-catalog.md`。`git status` 47 项（15 tracked modified + 32 untracked），`git diff --check` exit 0。
