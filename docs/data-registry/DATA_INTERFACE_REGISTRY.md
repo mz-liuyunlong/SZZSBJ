@@ -1,5 +1,11 @@
 # Data Interface Registry
 
+## TC-SYNC-3 · 任务中心受控并发（本地验证）
+
+[PRP](../../PRPs/TC-SYNC-3-1221.md) · [配置与回退](../runbooks/task-center-sync-capacity.md)
+
+沿用 gov_integration_sync_runs、gov_integration_sync_run_events、gov_integration_sync_locks。事务内计算运行、预约和持锁任务，占用按任务去重。可配置并发仅用于现有专用同步队列。未增加供应商接口、列、权限或任务开关，未改变业务数据来源及归期。
+
 ## 2026-12-21 Walmart 三类广告日报（本地开发，生产未切换）
 
 [数据源决策](../data-sources/decisions/walmart-ads-daily-sync-decision.md) · [PRP](../../PRPs/walmart-ads-daily-sync.md) · [任务中心 SOP 与回滚](../runbooks/walmart-ads-daily-sync.md)
