@@ -1,7 +1,12 @@
 import type { ApiDocModule } from "./apiDocsTypes";
 const base = "/api/business-rules/notification-studio";
 const routes = [
-  ["GET", "", "规则与页面字段", "pages、scopes、options、accounts、rules、installed、outbound"],
+  [
+    "GET",
+    "",
+    "规则与页面字段",
+    "pages、scopes、options、accounts、rules、installed、trial_enabled、auto_enabled、outbound",
+  ],
   ["POST", "", "保存、上线或暂停", "id、version、status、规则配置"],
   ["GET", "/{rule_id}/versions", "历史版本", "最近 50 个版本"],
   ["POST", "/trial", "飞书试发入队", "count 入队数，不代表送达"],

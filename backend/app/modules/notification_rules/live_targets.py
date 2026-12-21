@@ -24,11 +24,11 @@ class FeishuTargetsError(Exception):
     """Safe reason without provider response bodies, tokens, or personal identifiers."""
 
 
-def fetch_live_targets() -> dict[str, Any]:
+def fetch_live_targets(*, refresh: bool = False) -> dict[str, Any]:
     global _CACHED_UNTIL, _CACHED
     now = monotonic()
     with _LOCK:
-        if _CACHED is not None and now < _CACHED_UNTIL:
+        if not refresh and _CACHED is not None and now < _CACHED_UNTIL:
             return {"groups": list(_CACHED["groups"]), "people": list(_CACHED["people"])}
 
     try:

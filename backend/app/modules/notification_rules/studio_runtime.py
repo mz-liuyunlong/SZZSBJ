@@ -12,12 +12,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import AppEnvironment, get_settings
 from app.db.session import get_session_factory
 from app.modules.iam.feishu_service import FeishuDeliveryError, FeishuService
 from app.modules.iam.rbac_repository import RbacRepository
 
-from . import quarantine
+from . import live_targets, quarantine
 from .studio_sources import DATA, QUERIES, TASK, TOKEN, Spec, bound, evaluate
 
 logger = logging.getLogger(__name__)
@@ -43,21 +43,19 @@ TITLES = dict(
 )
 
 
-def any_ready() -> bool:
-    return enabled() or hooks_ready() and any(t.startswith("webhook:") for t in permitted())
-
-
-def hooks_ready() -> bool:
-    return os.getenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED") == "true"
-
-
-def channels_ready(targets: list[str]) -> bool:
-    return all(hooks_ready() if t.startswith("webhook:") else enabled() for t in targets)
-
-
-def enabled() -> bool:
-    if os.getenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED") != "true":
+def delivery_enabled(*, trial: bool) -> bool:
+    """Explicit global stop wins. Never enable the legacy dispatcher from here."""
+    master = os.getenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED")
+    if master is None:
+        if get_settings().app_env != AppEnvironment.PRODUCTION:
+            return False
+    elif master != "true":
         return False
+    key = "NOTICE_STUDIO_TRIAL_ENABLED" if trial else "NOTICE_STUDIO_AUTO_ENABLED"
+    return os.getenv(key, "true") == "true"
+
+
+def application_ready() -> bool:
     s = get_settings()
     return bool(
         s.feishu_bot_enabled
@@ -67,8 +65,55 @@ def enabled() -> bool:
     )
 
 
-def permitted() -> set[str]:
-    return {v.strip() for v in os.getenv("SZZSBJ_NOTICE_TARGETS", "").split(",") if v.strip()}
+def channels_ready(targets: list[str], *, trial: bool = False) -> bool:
+    return delivery_enabled(trial=trial) and (
+        all(t.startswith("webhook:") for t in targets) or application_ready()
+    )
+
+
+class DirectorySnapshot:
+    """One fresh snapshot per worker batch. Do not reuse an API process cache for delivery."""
+
+    def __init__(self, *, refresh: bool):
+        self.refresh = refresh
+        self.ids: set[str] | None = None
+
+    def visible(self) -> set[str]:
+        if self.ids is None:
+            directory = live_targets.fetch_live_targets(refresh=self.refresh)
+            self.ids = {
+                row["id"]
+                for group in ("groups", "people")
+                for row in directory[group]
+                if row["enabled"]
+            }
+        return self.ids
+
+
+def valid_targets(db: Session, targets: list[str], directory: DirectorySnapshot) -> bool:
+    """Accept only targets available to the notification editor, never raw URLs."""
+    directory_ids: set[str] = set()
+    for target in sorted(targets):
+        if target.startswith("webhook:"):
+            if not connector(db, target):
+                return False
+        elif target.startswith("ou_"):
+            active = db.scalar(
+                text("""SELECT bool_and(is_active::int=1)
+                FROM app_users WHERE feishu_open_id=:target"""),
+                {"target": target},
+            )
+            if active is False:
+                return False
+            if active is None:
+                directory_ids.add(target)
+        elif target.startswith("oc_"):
+            directory_ids.add(target)
+        else:
+            return False
+    if not directory_ids:
+        return True
+    return directory_ids <= directory.visible()
 
 
 def accounts(db: Session, actor: str) -> set[str]:
@@ -87,7 +132,6 @@ def can_run(db: Session, actor: str, spec: Spec) -> bool:
         and spec.to
         and bound(spec.account)
         and bound(spec.account) <= accounts(db, actor)
-        and set(spec.to) <= permitted()
         and channels_ready(spec.to)
     )
 
@@ -101,7 +145,7 @@ def resolve_owner(db: Session, account: str, uid: str | None) -> str | None:
         WHERE m.source_account_ref=:a AND m.owner_uid=:uid AND u.is_active::int=1"""),
         {"a": account, "uid": uid.strip()},
     ).all()
-    return matches[0] if len(matches) == 1 and matches[0] in permitted() else None
+    return matches[0] if len(matches) == 1 and matches[0] and matches[0].startswith("ou_") else None
 
 
 def enqueue(
@@ -382,7 +426,9 @@ def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
     mark(reason)
 
 
-def dispatch(db: Session, now: datetime, sender: FeishuService) -> bool:
+def dispatch(
+    db: Session, now: datetime, sender: FeishuService, directory: DirectorySnapshot
+) -> bool:
     item = (
         db.execute(
             text("""SELECT * FROM ops_notice_outbox WHERE status IN ('queued','retry')
@@ -394,10 +440,8 @@ def dispatch(db: Session, now: datetime, sender: FeishuService) -> bool:
     )
     if item is None:
         return False
-    ok = (
-        channels_ready([item["target"]])
-        and item["target"] in permitted()
-        and bool(accounts(db, item["actor"]))
+    ok = channels_ready([item["target"]], trial=item["rule_id"] is None) and bool(
+        accounts(db, item["actor"])
     )
     active = None
     if item["rule_id"]:
@@ -415,7 +459,6 @@ def dispatch(db: Session, now: datetime, sender: FeishuService) -> bool:
         )
     attempts = item["attempts"]
     receipt = None
-    reason = None
     if ok and item["rule_id"] and active:
         current_spec = Spec.model_validate(active["spec"])
         if current_spec.quiet and not 8 <= now.astimezone(LOCAL).hour < 22:
@@ -436,8 +479,15 @@ def dispatch(db: Session, now: datetime, sender: FeishuService) -> bool:
                     {"account": sorted(monitored), "target": item["target"]},
                 )
             )
-    if not ok:
-        status, reason = "blocked", "RULE_OR_TARGET_CHANGED"
+    reason = "RULE_OR_TARGET_CHANGED" if not ok else None
+    if ok:
+        try:
+            if not valid_targets(db, [item["target"]], directory):
+                reason = "NOTICE_TARGET_DENIED"
+        except live_targets.FeishuTargetsError:
+            reason = "FEISHU_DIRECTORY_READ_FAILED"
+    if reason:
+        status = "blocked"
     elif now - item["created_at"] > timedelta(minutes=30):
         status, reason = ("unknown" if attempts else "blocked"), "DELIVERY_EXPIRED"
     elif item["target"].startswith("webhook:"):
@@ -484,13 +534,18 @@ def dispatch(db: Session, now: datetime, sender: FeishuService) -> bool:
 
 
 def run_studio_tick() -> None:
-    if not any_ready():
+    auto = delivery_enabled(trial=False)
+    if not auto and not delivery_enabled(trial=True):
         return
     factory = get_session_factory()
     with factory.begin() as db:
         if not db.scalar(text("SELECT to_regclass('ops_notice_heads') IS NOT NULL")):
             return
-        ids = db.scalars(text("SELECT rule_id FROM ops_notice_heads ORDER BY rule_id")).all()
+        ids = (
+            db.scalars(text("SELECT rule_id FROM ops_notice_heads ORDER BY rule_id")).all()
+            if auto
+            else []
+        )
     for rid in ids:
         try:
             with factory.begin() as db:
@@ -517,9 +572,10 @@ def run_studio_tick() -> None:
                     {"id": rid},
                 )
     sender = FeishuService.from_settings()
+    directory = DirectorySnapshot(refresh=True)
     for _ in range(20):
         with factory.begin() as db:
             quarantine.acquire_write_lock(db)
             quarantine.assert_writes_allowed(db)
-            if not dispatch(db, datetime.now(UTC), sender):
+            if not dispatch(db, datetime.now(UTC), sender, directory):
                 break
