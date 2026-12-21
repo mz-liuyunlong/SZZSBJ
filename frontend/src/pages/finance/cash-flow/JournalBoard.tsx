@@ -28,7 +28,7 @@ import { JournalBatchActions } from "@/pages/finance/cash-flow/JournalBatch";
 import { catFilter, groupedCatOptions, journalRowSelection } from "@/pages/finance/cash-flow/journalSelection";
 
 /* ======================================================= 日记账 */
-export function JournalBoard({ data, live = false, liveDetails }: { data: CashSnapshot; live?: boolean; liveDetails?: Record<string, FsDetail> }) {
+export function JournalBoard({ data, live = false, canManage, liveDetails }: { data: CashSnapshot; live?: boolean; canManage: boolean; liveDetails?: Record<string, FsDetail> }) {
   const refresh = useRefreshJournal();
   const handoff = useMemo(() => readHandoff(), []);
   const [accounts, setAccounts] = useState<string[]>(handoff.account ? [handoff.account] : []);
@@ -67,7 +67,8 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
   const [excludeReason, setExcludeReason] = useState("");
   const approvalsFile = useApprovals(!live);
   const details = useMemo(() => (live ? liveDetails : approvalsFile.data?.items) ?? {}, [live, liveDetails, approvalsFile.data]);
-  const approvalSync = useApprovalSync(live);
+  const canWrite = live && canManage;
+  const approvalSync = useApprovalSync(canWrite);
   /* 关闭过的异常（Rocky 11-10）：不再算异常，也不在列表里出现；在「已关闭的异常」里能重新打开。 */
   const closuresQuery = useAlertClosures(live);
   const closures = useMemo(() => closuresQuery.data ?? [], [closuresQuery.data]);
@@ -86,7 +87,7 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
   useEffect(() => {
     const previous = lastSyncStatus.current;
     lastSyncStatus.current = syncStatus;
-    if (!live || (previous !== "queued" && previous !== "running") || syncStatus === previous) return;
+    if (!canWrite || (previous !== "queued" && previous !== "running") || syncStatus === previous) return;
     if (syncStatus === "succeeded") {
       void messageApi.success(`审批单同步完成：查到 ${approvalSync.state?.records_seen ?? 0} 张，更新 ${approvalSync.state?.records_written ?? 0} 张`);
       void refresh();
@@ -94,8 +95,9 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
       void messageApi.error(syncFailedText(approvalSync.state?.error_code ?? null));
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在状态变化时提示一次
-  }, [syncStatus, live]);
+  }, [syncStatus, canWrite]);
   const startApprovalSync = () => {
+    if (!canWrite) return;
     approvalSync.start().catch((error: unknown) => { void messageApi.error(syncErrorText(error)); });
   };
   const reviewOf = (line: CashLine) => reviews[line.id] ?? baseReview(line);
@@ -103,7 +105,7 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
   const freshLine = lineOpen ? data.lines.find((line) => line.id === lineOpen.id) ?? lineOpen : undefined;
   /* 接口模式：写一条事件，成功或失败都重读（失败多半是别人刚改过）；返回是否写成功。 */
   const send = async (line: CashLine, kind: LineEventKind, fields: { payload?: Record<string, unknown>; reason?: string } = {}, done?: string | ((result: LineEventResult) => string)): Promise<boolean> => {
-    const target = asLive(line);
+    const target = canWrite ? asLive(line) : undefined;
     if (!target) return false;
     let ok = false;
     try {
@@ -119,6 +121,7 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
   };
   /* 初审：审批金额和流水金额有差额 → 必须先写差额说明（不限差额大小）；终审直接通过。 */
   const pass = (line: CashLine, level: 1 | 2, note?: string) => {
+    if (!canManage) return;
     const diff = amountDiff(wholeCompareLine(line), approvalsOf(line));
     if (level === 1 && diff != null && diff !== 0 && note === undefined) {
       setNoteText(reviews[line.id]?.note ?? "");
@@ -139,7 +142,7 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
     setNoteText("");
   };
   const confirmReject = () => {
-    if (!rejecting || !rejectReason.trim()) return;
+    if (!canManage || !rejecting || !rejectReason.trim()) return;
     if (live) {
       void send(rejecting.line, rejecting.level === 1 ? "review1_reject" : "review2_reject", { reason: rejectReason.trim() }, rejecting.level === 1 ? "初审不通过，已记原因" : "终审不通过，已驳回到待初审");
       setRejecting(undefined);
@@ -232,22 +235,23 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
   const columnDefs: Record<string, ProColumns<CashLine>[]> = {
     date: [{ key: "date", title: "日期", dataIndex: "date", width: 116, fixed: "left", }],
     acct: [{ key: "acct", title: "账户", dataIndex: "acct", width: 200, render: (_, row) => accountMap.get(row.acct)?.name ?? row.acct }],
-    sum: [{ key: "sum", title: "摘要", dataIndex: "sum", width: 180, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} field="description"><Typography.Text ellipsis={{ tooltip: row.sum }} style={{ maxWidth: 164 }}>{row.sum || EMPTY}</Typography.Text></CellText>) }],
-    memo: [{ key: "memo", title: "备注", dataIndex: "memo", width: 300, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} field="memo">{row.parts?.length ? <Typography.Text className="finance-board__fulltext" style={{ display: "block" }}>{splitSummary(row)}</Typography.Text> : null}{row.memo && row.memo !== row.sum ? <Typography.Text type="secondary" className="finance-board__fulltext">{row.memo}</Typography.Text> : EMPTY}</CellText>) }],
+    sum: [{ key: "sum", title: "摘要", dataIndex: "sum", width: 180, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} editable={canWrite} field="description"><Typography.Text ellipsis={{ tooltip: row.sum }} style={{ maxWidth: 164 }}>{row.sum || EMPTY}</Typography.Text></CellText>) }],
+    memo: [{ key: "memo", title: "备注", dataIndex: "memo", width: 300, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} editable={canWrite} field="memo">{row.parts?.length ? <Typography.Text className="finance-board__fulltext" style={{ display: "block" }}>{splitSummary(row)}</Typography.Text> : null}{row.memo && row.memo !== row.sum ? <Typography.Text type="secondary" className="finance-board__fulltext">{row.memo}</Typography.Text> : EMPTY}</CellText>) }],
     party: [{ key: "party", title: "对方", dataIndex: "party", width: 200, render: (_, row) => (row.party ? <Typography.Text ellipsis={{ tooltip: row.party }} style={{ maxWidth: 184 }}>{row.party}</Typography.Text> : EMPTY) }],
     amt: [{ key: "amt", title: "金额", dataIndex: "amt", width: 150, align: "right", tooltip: "剔除过的在金额下面写剔除了多少、保留多少", render: (_, row) => { const note = row.masked ? undefined : exclNote(row); return note ? <span className="finance-board__stack"><FinMoney value={row.amt} cur={row.cur} masked={row.masked} /><span className="finance-board__sub fin-cash-flow__excl-note">{note}</span></span> : <FinMoney value={row.amt} cur={row.cur} masked={row.masked} />; } }],
     cny: [{ key: "cny", title: "折人民币", dataIndex: "cny", width: 130, align: "right", render: (_, row) => (row.cur === "CNY" ? EMPTY : fxNote(row) ? <span className="finance-board__stack"><FinMoney value={row.cny} masked={row.masked} /><span className="finance-board__sub">{fxNote(row)}</span></span> : <FinMoney value={row.cny} masked={row.masked} />) }],
     bal: [{ key: "bal", title: "余额", dataIndex: "bal", width: 140, align: "right", render: (_, row) => <FinMoney value={row.bal ?? null} cur={row.cur} masked={row.masked} /> }],
     cat: [{ key: "cat", title: "类别", dataIndex: "cat", width: 230, tooltip: "直接在行上选类别；人工改过的优先于审批单与规则", render: (_, row) => (row.parts ? <Typography.Text type="secondary">见下方拆分行</Typography.Text> : (
       <span className="finance-board__stack">
-        <Tooltip title={live ? (row.cat === "X01" ? (asLive(row)?.autoExcludeReason ? "规则自动剔除（已在主账号记录）；选一个类别就撤销" : "已整笔剔除，要改类别先撤销剔除") : "") : LOCKED_TIP}><Select size="small" showSearch filterOption={catFilter} popupMatchSelectWidth={280} disabled={!live || (row.cat === "X01" && !asLive(row)?.autoExcludeReason)} style={{ width: 200 }} value={row.cat || undefined} placeholder={<Typography.Text type="danger">待分类</Typography.Text>} options={live && row.cat === "X01" ? [{ value: "X01", label: "X01 剔除" }, ...catOptions] : catOptions} allowClear={live} onChange={(value?: string) => void send(row, "set_category", { payload: { category_code: value ?? null } })} /></Tooltip>
+        {canManage ? <Tooltip title={live ? (row.cat === "X01" ? (asLive(row)?.autoExcludeReason ? "规则自动剔除（已在主账号记录）；选一个类别就撤销" : "已整笔剔除，要改类别先撤销剔除") : "") : LOCKED_TIP}><Select size="small" showSearch filterOption={catFilter} popupMatchSelectWidth={280} disabled={!live || (row.cat === "X01" && !asLive(row)?.autoExcludeReason)} style={{ width: 200 }} value={row.cat || undefined} placeholder={<Typography.Text type="danger">待分类</Typography.Text>} options={live && row.cat === "X01" ? [{ value: "X01", label: "X01 剔除" }, ...catOptions] : catOptions} allowClear={live} onChange={(value?: string) => void send(row, "set_category", { payload: { category_code: value ?? null } })} /></Tooltip> : (data.cats.find((cat) => cat.code === row.cat)?.name ?? (row.cat || "待分类"))}
         <span className="finance-board__sub">来源：{row.cat_src || "—"}</span>
       </span>)) }],
     refs: [{ key: "refs", title: "审批单", dataIndex: "refs", width: 230, tooltip: "这笔付款对应哪张飞书审批单。自动：备注里有单号直接关联；金额 + 收款人 + 45 天内唯一候选自动关联。对不上的在这里输入或选未付审批单", render: (_, row) => (
       <span className="finance-board__stack">
-        {row.refs.length > 0 && <Space size={4} wrap>{row.refs.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `${item.kind} · ${item.state} · 点击看审批单` : "飞书里没找到"}><Tag bordered={false} className="finance-board__ref" color={item ? STATE_COLOR[item.state] ?? "blue" : "red"} closable={live} onClose={(event) => { event.preventDefault(); void send(row, "detach_ref", { payload: { ref } }); }} onClick={() => item && setApprovalOpen(item)}>{ref}</Tag></Tooltip>; })}</Space>}
-        {live && !row.refs.length && (asLive(row)?.candidates.length ?? 0) > 0 && <Space size={4} wrap className="fin-cash-flow__candidates"><Typography.Text type="secondary">候选：</Typography.Text>{asLive(row)?.candidates.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `点击挂上 · ${item.kind} · ${fmtMoney(item.amount, item.cur)} · 收款人 ${item.payee || EMPTY} · ${maskCards(item.reason || "").slice(0, 30)}` : "点击挂上"}><Tag bordered={false} color="gold" className="finance-board__ref" onClick={() => { void send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref)); }}>{ref}</Tag></Tooltip>; })}</Space>}
-        {live ? <ApprovalPicker approvals={openApprovals} candidates={asLive(row)?.candidates} onPreview={setApprovalOpen} onPick={(ref) => send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref))} /> : <Tooltip title={LOCKED_TIP}><AutoComplete size="small" disabled style={{ width: 200 }} placeholder="关联审批单（输入或选未付单）" options={openApprovalOptions} /></Tooltip>}
+        {row.refs.length > 0 && <Space size={4} wrap>{row.refs.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `${item.kind} · ${item.state} · 点击看审批单` : "飞书里没找到"}><Tag bordered={false} className="finance-board__ref" color={item ? STATE_COLOR[item.state] ?? "blue" : "red"} closable={canWrite} onClose={(event) => { event.preventDefault(); void send(row, "detach_ref", { payload: { ref } }); }} onClick={() => item && setApprovalOpen(item)}>{ref}</Tag></Tooltip>; })}</Space>}
+        {canWrite && !row.refs.length && (asLive(row)?.candidates.length ?? 0) > 0 && <Space size={4} wrap className="fin-cash-flow__candidates"><Typography.Text type="secondary">候选：</Typography.Text>{asLive(row)?.candidates.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `点击挂上 · ${item.kind} · ${fmtMoney(item.amount, item.cur)} · 收款人 ${item.payee || EMPTY} · ${maskCards(item.reason || "").slice(0, 30)}` : "点击挂上"}><Tag bordered={false} color="gold" className="finance-board__ref" onClick={() => { void send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref)); }}>{ref}</Tag></Tooltip>; })}</Space>}
+        {canWrite && <ApprovalPicker approvals={openApprovals} candidates={asLive(row)?.candidates} onPreview={setApprovalOpen} onPick={(ref) => send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref))} />}
+        {canManage && !live && <Tooltip title={LOCKED_TIP}><AutoComplete size="small" disabled style={{ width: 200 }} placeholder="关联审批单（输入或选未付单）" options={openApprovalOptions} /></Tooltip>}
       </span>) }],
     alert: [{ key: "alert", title: "异常", width: 150, tooltip: "这笔流水上待处理的异常（灰色是数据提示，不算异常）；点详情看说明和处理方法", render: (_, row) => {
       const list = alertsOf(row);
@@ -259,6 +263,8 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
           <Tag color={REVIEW_TAG[mark.stage].color} bordered={false}>{REVIEW_TAG[mark.stage].text}</Tag>
           {mark.reason && <Typography.Text type="danger" className="finance-board__fulltext finance-board__sub">原因：{mark.reason}</Typography.Text>}
         </span>); } },
+    ],
+    reviewActions: [
       { key: "review_act", title: "审核", width: 84, fixed: "right", tooltip: "轮到初审时是初审、轮到终审时是终审（看左边审核状态）；✓ 通过；终审还有 ✗ 驳回（须填原因）；已终审变灰", render: (_, row) => { const stage = reviewOf(row).stage; const level: 1 | 2 | undefined = isFirstPending(stage) ? 1 : stage === "ok1" ? 2 : undefined; const name = level === 1 ? "初审" : "终审"; return (
         <span className="finance-board__review-row">
           <Tooltip title={level ? `${name}通过` : "已终审"}><Button size="small" type="text" className="finance-board__review-pass" aria-label={`${name}通过`} icon={<CheckOutlined aria-hidden="true" />} disabled={!level} onClick={() => level && pass(row, level)} /></Tooltip>
@@ -270,11 +276,12 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
     ...columnDefs.date,
     ...columnKeys.filter((key) => !JOURNAL_FIXED_KEYS.includes(key)).flatMap((key) => columnDefs[key] ?? []),
     ...columnDefs.review,
+    ...(canManage ? columnDefs.reviewActions : []),
     { key: "actions", title: "操作", width: 72, fixed: "right", render: (_, row) => <Space size={0}><Button type="link" size="small" onClick={() => setLineOpen(row)}>详情</Button></Space> },
   ];
   /* 拆分子行：日期列写第几行（手续费行带标签），金额、类别有值，其余列空着。 */
   const partCell = (key: string, row: PartRow, inherited: () => unknown): ReactNode => {
-    const parent = live ? asLive(data.lines.find((line) => line.id === row.partOf) ?? row) : null;
+    const parent = canWrite ? asLive(data.lines.find((line) => line.id === row.partOf) ?? row) : null;
     if (key === "acct" || key === "party") return inherited() as ReactNode;
     if (key === "sum" || key === "memo") {
       const text = key === "sum" ? <Typography.Text type={row.ownSum ? undefined : "secondary"} ellipsis={{ tooltip: row.sum }}>{row.sum || EMPTY}</Typography.Text> : row.memo ? <Typography.Text className="finance-board__fulltext" style={{ display: "block" }}>{row.memo}</Typography.Text> : EMPTY;
@@ -325,7 +332,33 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
         <ReportFacetSelect mode="multiple" ariaLabel="异常" placeholder="异常" unit="类" triggerWidth={150} value={alertTypes} options={alertTypeOptions} onChange={(value) => setAlertTypes((value as string[] | undefined) ?? [])} />
         <CommittedSearch className="finance-board__search fin-cash-flow__search" typeAriaLabel="搜索类型" typeOptions={[{ value: "text", label: "摘要备注" }, { value: "party", label: "收款人" }, { value: "ref", label: "审批单号" }]} typeValue={search.field} inputAriaLabel="搜索流水" inputPlaceholder="输入后回车" inputValue={search.keyword} onCommit={({ searchField, keyword }) => setSearch({ field: searchField, keyword })} />
         <ResetButton onClick={() => { setAccounts([]); setMonth(""); setFlow(""); setCats([]); setStages([]); setAlertTypes([]); setSearch({ field: "text", keyword: "" }); setCard("all"); }} />
-        <Space className="finance-board__toolbar-actions" size={8}>{live && <Tooltip title={approvalSync.state?.last_success_at ? `上次同步成功：${new Date(approvalSync.state.last_success_at).toLocaleString("zh-CN", { hour12: false })}` : "还没同步过"}><Button loading={approvalSync.running} onClick={startApprovalSync}>{approvalSync.running ? "同步中" : "同步审批单"}</Button></Tooltip>}<ManualEntryButton data={data} live={live} /><Button type="primary" onClick={() => setImportOpen(true)}>流水导入</Button><JournalBatchActions live={live} data={data} rows={rows} selected={rows.filter((line) => selectedKeys.includes(line.id))} reviewOf={reviewOf} needsNote={(line) => { const diff = amountDiff(wholeCompareLine(line), approvalsOf(line)); return diff != null && diff !== 0; }} alertsText={(line) => realAlertsOf(line).map((item) => alertShort(item.type)).join("、")} onLocalReview={(marks) => setReviews((current) => ({ ...current, ...marks }))} onDone={() => { setSelectedKeys([]); void refresh(); }} /><Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnConfigOpen(true)} /></Space>
+        <Space className="finance-board__toolbar-actions" size={8}>
+          {canWrite && (
+            <Tooltip title={approvalSync.state?.last_success_at ? `上次同步成功：${new Date(approvalSync.state.last_success_at).toLocaleString("zh-CN", { hour12: false })}` : "还没同步过"}>
+              <Button loading={approvalSync.running} onClick={startApprovalSync}>
+                {approvalSync.running ? "同步中" : "同步审批单"}
+              </Button>
+            </Tooltip>
+          )}
+          {canManage && (
+            <>
+              <ManualEntryButton data={data} live={live} />
+              <Button type="primary" onClick={() => setImportOpen(true)}>流水导入</Button>
+              <JournalBatchActions
+                live={live}
+                data={data}
+                rows={rows}
+                selected={rows.filter((line) => selectedKeys.includes(line.id))}
+                reviewOf={reviewOf}
+                needsNote={(line) => { const diff = amountDiff(wholeCompareLine(line), approvalsOf(line)); return diff != null && diff !== 0; }}
+                alertsText={(line) => realAlertsOf(line).map((item) => alertShort(item.type)).join("、")}
+                onLocalReview={(marks) => setReviews((current) => ({ ...current, ...marks }))}
+                onDone={() => { setSelectedKeys([]); void refresh(); }}
+              />
+            </>
+          )}
+          <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnConfigOpen(true)} />
+        </Space>
       </>}
       summary={<ManagementStatCards<ReviewCard> ariaLabel="日记账统计" className="finance-board__summary finance-board__summary--5" cards={cards} activeKey={card} onCardClick={(key) => setCard(card === key ? "all" : key)} />}
     >
@@ -337,32 +370,32 @@ export function JournalBoard({ data, live = false, liveDetails }: { data: CashSn
               {item.acct ? `${item.date} · ${accountMap.get(item.acct)?.name ?? item.acct} · ` : item.serial ? "" : `${item.date} · ${EMPTY} · `}{item.msg}
               {approval ? <Button type="link" size="small" onClick={() => setApprovalOpen(approval)}>看审批单</Button> : null}
               {ALERT_GUIDE[item.type] ? <Typography.Text type="secondary">（处理：{ALERT_GUIDE[item.type].guide}）</Typography.Text> : null}
-              {live && <> <AlertCloseButton alert={item} /></>}</li>); })}</ul>} />
+              {canWrite && <AlertCloseButton alert={item} />}</li>); })}</ul>} />
       )}
-      {live && closures.length > 0 && <div className="fin-cash-flow__closed"><ClosedAlertsButton closures={closures} /></div>}
-      <BoardTable<CashLine> label="日记账表格" resizeKey="finance-cash-journal" rowKey="id" rows={withPartRows(rows)} columns={tableColumns} rowSelection={journalRowSelection(selectedKeys, setSelectedKeys)}
+      {live && closures.length > 0 && <div className="fin-cash-flow__closed"><ClosedAlertsButton closures={closures} canReopen={canWrite} /></div>}
+      <BoardTable<CashLine> label="日记账表格" resizeKey="finance-cash-journal" rowKey="id" rows={withPartRows(rows)} columns={tableColumns} rowSelection={canManage ? journalRowSelection(selectedKeys, setSelectedKeys) : undefined}
         expandable={{ expandedRowKeys: rows.filter((line) => line.parts?.length && !collapsed.includes(line.id)).map((line) => line.id), onExpand: (open, row) => setCollapsed((current) => (open ? current.filter((key) => key !== row.id) : [...current, row.id])) }} emptyTitle={refHint ? "没有对应的流水" : "暂无流水"} emptyText={refHint || (alertTypes.length && shownOrphans.length ? "选中的异常没有对应流水，见上方提示条" : "当前筛选下没有流水")} />
       {messageHolder}
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={JOURNAL_COLUMN_GROUPS} fixedKeys={JOURNAL_FIXED_KEYS} defaultKeys={JOURNAL_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置仅保存在本浏览器")} />
-      <Modal open={Boolean(rejecting)} title={rejecting?.level === 2 ? "终审不通过 · 驳回到待初审" : "初审不通过"} okText="确定不通过" okButtonProps={{ danger: true, disabled: !rejectReason.trim() }} cancelText="取消" onOk={confirmReject} onCancel={() => { setRejecting(undefined); setRejectReason(""); }} destroyOnHidden>
+      <Modal open={canManage && Boolean(rejecting)} title={rejecting?.level === 2 ? "终审不通过 · 驳回到待初审" : "初审不通过"} okText="确定不通过" okButtonProps={{ danger: true, disabled: !rejectReason.trim() }} cancelText="取消" onOk={confirmReject} onCancel={() => { setRejecting(undefined); setRejectReason(""); }} destroyOnHidden>
         {rejecting && <Typography.Paragraph type="secondary">{rejecting.line.date} · {accountMap.get(rejecting.line.acct)?.name ?? rejecting.line.acct} · {rejecting.line.masked ? "****" : fmtMoney(rejecting.line.amt, rejecting.line.cur)}</Typography.Paragraph>}
         <Input.TextArea autoFocus rows={3} maxLength={200} showCount placeholder="必填：不通过的原因（会显示在审核状态下，财务专员据此修改）" value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
       </Modal>
-      <Modal open={Boolean(noting)} title="初审通过 · 写差额说明" okText="初审通过" okButtonProps={{ disabled: !noteText.trim() }} cancelText="取消" onOk={confirmNote} onCancel={() => { setNoting(undefined); setNoteText(""); }} destroyOnHidden>
+      <Modal open={canManage && Boolean(noting)} title="初审通过 · 写差额说明" okText="初审通过" okButtonProps={{ disabled: !noteText.trim() }} cancelText="取消" onOk={confirmNote} onCancel={() => { setNoting(undefined); setNoteText(""); }} destroyOnHidden>
         {noting && <Typography.Paragraph>审批单金额和这笔流水对不上：<Typography.Text type="danger">差额 {fmtMoney(amountDiff(wholeCompareLine(noting), approvalsOf(noting)), compareAmount(wholeCompareLine(noting), approvalsOf(noting))?.cur ?? wholeCompareLine(noting).cur)}</Typography.Text>（审批单合计 − 流水金额）。写清楚原因，终审会看到。</Typography.Paragraph>}
         <Input.TextArea autoFocus rows={3} placeholder="必填：为什么有差额（例如：手续费由我方承担、分两笔付、汇率差……）" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
       </Modal>
-      <Modal open={Boolean(excluding)} title="剔除这笔流水" okText="确定剔除" okButtonProps={{ danger: true, disabled: !excludeReason.trim() }} cancelText="取消" onOk={confirmExclude} onCancel={() => { setExcluding(undefined); setExcludeAmount(""); setExcludeReason(""); }} destroyOnHidden>
+      <Modal open={canWrite && Boolean(excluding)} title="剔除这笔流水" okText="确定剔除" okButtonProps={{ danger: true, disabled: !excludeReason.trim() }} cancelText="取消" onOk={confirmExclude} onCancel={() => { setExcluding(undefined); setExcludeAmount(""); setExcludeReason(""); }} destroyOnHidden>
         {excluding && <Typography.Paragraph type="secondary">{excluding.date} · {accountMap.get(excluding.acct)?.name ?? excluding.acct} · {fmtMoney(excluding.amt, excluding.cur)}。剔除只是不算本公司收支，不改银行余额。</Typography.Paragraph>}
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
           <Input aria-label="剔除金额" placeholder="剔除金额（原币）；不填就是整笔" value={excludeAmount} onChange={(event) => setExcludeAmount(event.target.value)} />
           <Input.TextArea rows={3} maxLength={200} showCount placeholder="必填：为什么剔除" value={excludeReason} onChange={(event) => setExcludeReason(event.target.value)} />
         </Space>
       </Modal>
-      <LineDrawer line={freshLine} review={freshLine ? reviewOf(freshLine) : undefined} data={data} details={details} approvalsOf={approvalsOf} alerts={freshLine ? alertsOf(freshLine) : []} live={live} stageOf={(line) => reviewOf(line).stage} onClose={() => setLineOpen(undefined)} onOpenApproval={setApprovalOpen}
+      <LineDrawer line={freshLine} review={freshLine ? reviewOf(freshLine) : undefined} data={data} details={details} approvalsOf={approvalsOf} alerts={freshLine ? alertsOf(freshLine) : []} live={live} canManage={canManage} stageOf={(line) => reviewOf(line).stage} onClose={() => setLineOpen(undefined)} onOpenApproval={setApprovalOpen}
         closedReasons={closedReasons} onPass={(line) => pass(line, 2)} onReject={(line) => setRejecting({ line, level: 2 })} onExclude={setExcluding} onUnexclude={(line) => void send(line, "unexclude", {}, "已撤销剔除")} />
       <ApprovalDrawer item={approvalOpen} data={data} details={details} onClose={() => setApprovalOpen(undefined)} />
-      <ImportDrawer open={importOpen} live={live} onClose={() => setImportOpen(false)} />
+      {canManage && <ImportDrawer open={importOpen} live={live} onClose={() => setImportOpen(false)} />}
     </FinanceBoardFrame>
   );
 }

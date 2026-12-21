@@ -149,7 +149,8 @@ export function buildRolePermissionCatalog(
     dashboard: ["dashboard_today_sales"],
     products: [
       "products_product_management", "products_clearance_center",
-      "products_listing_management", "products_new_product_analysis",
+      "products_listing_management", "products_woocommerce_product_management",
+      "products_new_product_analysis",
       "products_launch_tracking",
     ],
   };

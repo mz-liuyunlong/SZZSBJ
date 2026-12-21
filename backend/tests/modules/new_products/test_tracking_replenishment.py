@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import get_type_hints
 from uuid import uuid4
 
 import pytest
@@ -225,13 +226,14 @@ def test_decision_does_not_modify_tracking_or_initial_purchase(monkeypatch, deci
 
 
 @pytest.mark.parametrize("combined", [False, True])
-def test_submission_access_matches_initial_purchase(monkeypatch, combined):
+def test_submission_uses_tracking_page_permission(monkeypatch, combined):
     from importlib import import_module
 
     routes = import_module("app.modules.new_products.router")
-    assert routes.PurchaseRequester == routes.Authenticated
+    dependency = get_type_hints(routes.submit_tracking_replenishment, include_extras=True)
+    assert dependency["principal"] == routes.TrackingRead
     payload = body(**({"tracking_reason": "1234567890", "tracking_version": 0} if combined else {}))
-    principal = SimpleNamespace(user_id="operator", permissions=frozenset())
+    principal = SimpleNamespace(user_id="operator", permissions=frozenset({routes.TRACKING_VIEW}))
     accounts = frozenset({KEY[0]})
     db, source, request = object(), object(), object()
     calls = []

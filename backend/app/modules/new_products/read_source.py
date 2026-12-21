@@ -21,12 +21,14 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError
 from app.core.auth import Principal, require_principal
 from app.core.config import get_database_url
-from app.db.session import get_engine
+from app.db.session import get_db_session, get_engine
 from app.modules.integration_sync.dependencies import (
     SourceAccountScopeProvider,
     get_source_account_scope_provider,
     require_source_account_scope,
 )
+
+from .field_access import FieldAccess, ScopedAccounts
 
 
 def source_url():
@@ -101,8 +103,12 @@ def require_new_product_scope(
     provider: Annotated[
         SourceAccountScopeProvider | None, Depends(get_source_account_scope_provider)
     ],
-    source: Annotated[Session, Depends(get_new_product_read_session)],
+    session: Annotated[Session, Depends(get_db_session)],
 ) -> frozenset[str]:
-    # Reuse the established real IAM source-account scope policy, but resolve
-    # registry permissions from the same operational database being queried.
-    return require_source_account_scope(principal, provider, source)
+    # Role grants are current in the application IAM database, even when the
+    # operational reporting database has a separate read-only connection.
+    accounts = require_source_account_scope(principal, provider, session)
+    # Carry the caller's field-permission flags with the already-resolved
+    # source-account scope.  The read builders use this to redact profit and
+    # cost values for both the JSON endpoints and the shared export reader.
+    return ScopedAccounts(accounts, FieldAccess.from_permissions(principal.permissions))

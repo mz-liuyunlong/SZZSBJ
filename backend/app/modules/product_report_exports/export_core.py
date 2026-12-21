@@ -175,7 +175,10 @@ CATALOG: dict[str, list[tuple[str, list[Field]]]] = {
             fields(
                 "wfs#:WFS可售数量|age#:库龄（天）|sellout#:预计售罄天数|sellout_infinite:预计售罄无限"
             )
-            + fields("stock_cost#:库存成本（USD）", permission=(COST, LOGISTICS)),
+            + fields(
+                "stock_cost#:库存成本（USD）",
+                permission=(PROFIT, COST, LOGISTICS),
+            ),
         ),
         (
             "销售表现",
@@ -183,11 +186,11 @@ CATALOG: dict[str, list[tuple[str, list[Field]]]] = {
                 "period#:数据周期（天）|price#:售价|price_currency:售价币种|sales#:销量|daily#:日均销量|revenue#:销售额（USD）"
             ),
         ),
-        ("广告表现", fields("ads#:广告费（USD）|ad_ratio#:广告占比（%）")),
+        ("广告表现", fields("ads#:广告费（USD）|ad_ratio#:广告占比（%）", permission=(PROFIT,))),
         (
             "利润表现",
             fields("profit#:利润（USD）", permission=(PROFIT,))
-            + fields("margin#:利润率（%）", permission=(MARGIN,)),
+            + fields("margin#:利润率（%）", permission=(PROFIT, MARGIN)),
         ),
         (
             "退货表现",
@@ -218,7 +221,10 @@ CATALOG: dict[str, list[tuple[str, list[Field]]]] = {
                 "target#:目标清货量|sold#:已销售数量|revenue#:总销售额（USD）|progress#:清货进度（%）"
             ),
         ),
-        ("成本信息", fields("target_cost#:目标库存成本（USD）", permission=(COST, LOGISTICS))),
+        (
+            "成本信息",
+            fields("target_cost#:目标库存成本（USD）", permission=(PROFIT, COST, LOGISTICS)),
+        ),
         (
             "时间信息",
             fields(

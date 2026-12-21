@@ -11,10 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
-from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal, require_principal
-from app.core.permissions import has_permission, is_approval_admin
+from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal
+from app.core.permissions import has_permission, is_approval_admin, require_permission
 from app.db.session import get_db_session
 
+from .permissions import PERFORMANCE_VIEW
 from .read_source import get_new_product_read_session, require_new_product_scope
 from .sku_progress_manual import save_progress
 from .sku_progress_purchase import submit_purchase
@@ -30,7 +31,7 @@ from .sku_progress_query import (
 router = APIRouter(prefix="/sku-progress", tags=["SKU Progress"])
 DB = Annotated[Session, Depends(get_db_session)]
 ReadDB = Annotated[Session, Depends(get_new_product_read_session)]
-Auth = Annotated[Principal, Depends(require_principal)]
+Auth = Annotated[Principal, Depends(require_permission(PERFORMANCE_VIEW))]
 Scope = Annotated[frozenset[str], Depends(require_new_product_scope)]
 Multi = Annotated[list[str] | None, Query(max_length=100)]
 

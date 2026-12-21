@@ -92,13 +92,13 @@ interface BackendDailySalesSummary {
   sales_currency_code: string | null;
   order_profit_amount: string | null;
   order_profit_currency_code: string | null;
-  ad_spend_amount: string;
-  sem_ad_spend_amount: string;
-  total_ad_spend_amount: string;
+  ad_spend_amount: string | null;
+  sem_ad_spend_amount: string | null;
+  total_ad_spend_amount: string | null;
   ad_spend_currency_code: string | null;
   refund_event_qty: string;
-  refund_event_amount: string;
-  refund_loss_amount: string;
+  refund_event_amount: string | null;
+  refund_loss_amount: string | null;
   refund_event_currency_code: string | null;
   wfs_available_quantity: string | null;
 }
@@ -125,13 +125,13 @@ export interface DailySalesServerSummary {
   salesCurrency: DailySalesCurrency;
   orderProfitAmount: number | null;
   orderProfitCurrency: DailySalesCurrency;
-  adSpendAmount: number;
-  semAdSpendAmount: number;
-  totalAdSpendAmount: number;
+  adSpendAmount: number | null;
+  semAdSpendAmount: number | null;
+  totalAdSpendAmount: number | null;
   adSpendCurrency: DailySalesCurrency;
   refundEventQuantity: number;
-  refundEventAmount: number;
-  refundLossAmount: number;
+  refundEventAmount: number | null;
+  refundLossAmount: number | null;
   refundEventCurrency: DailySalesCurrency;
   wfsAvailableInventory?: number | null;
 }
@@ -277,13 +277,13 @@ const toDailySalesServerSummary = (
     salesCurrency: currencyLabel(summary.sales_currency_code),
     orderProfitAmount: nullableNumberValue(summary.order_profit_amount),
     orderProfitCurrency: currencyLabel(summary.order_profit_currency_code),
-    adSpendAmount: numberValue(summary.ad_spend_amount),
-    semAdSpendAmount: numberValue(summary.sem_ad_spend_amount),
-    totalAdSpendAmount: numberValue(summary.total_ad_spend_amount),
+    adSpendAmount: nullableNumberValue(summary.ad_spend_amount),
+    semAdSpendAmount: nullableNumberValue(summary.sem_ad_spend_amount),
+    totalAdSpendAmount: nullableNumberValue(summary.total_ad_spend_amount),
     adSpendCurrency: currencyLabel(summary.ad_spend_currency_code),
     refundEventQuantity: numberValue(summary.refund_event_qty),
-    refundEventAmount: numberValue(summary.refund_event_amount),
-    refundLossAmount: numberValue(summary.refund_event_amount),
+    refundEventAmount: nullableNumberValue(summary.refund_event_amount),
+    refundLossAmount: nullableNumberValue(summary.refund_event_amount),
     refundEventCurrency: currencyLabel(summary.refund_event_currency_code),
     wfsAvailableInventory: nullableNumberValue(
       summary.wfs_available_quantity,

@@ -103,14 +103,16 @@ class RbacRepository:
             .one_or_none()
         )
 
-    def get_user(self, user_id: int) -> Mapping[str, Any] | None:
+    def get_user(self, user_id: int, *, lock: bool = False) -> Mapping[str, Any] | None:
+        lock_clause = "for update" if lock else ""
         return (
             self.session.execute(
                 text(
-                    """
+                    f"""
                     select id, username, display_name, is_active, is_super_admin
                     from app_users
                     where id = :user_id
+                    {lock_clause}
                     """
                 ),
                 {"user_id": user_id},
@@ -406,16 +408,37 @@ class RbacRepository:
             ).mappings()
         )
 
+    def get_user_data_scope_denials(self, user_id: int) -> set[str]:
+        return set(
+            self.session.execute(
+                text("select scope_type from app_user_data_scope_denials where user_id = :user_id"),
+                {"user_id": user_id},
+            ).scalars()
+        )
+
     def set_user_data_scopes(
         self,
         *,
         user_id: int,
         scopes: Iterable[tuple[str, str]],
+        denied_types: Iterable[str],
     ) -> None:
         self.session.execute(
             text("delete from app_user_data_scopes where user_id = :user_id"),
             {"user_id": user_id},
         )
+        self.session.execute(
+            text("delete from app_user_data_scope_denials where user_id = :user_id"),
+            {"user_id": user_id},
+        )
+        for scope_type in denied_types:
+            self.session.execute(
+                text("""
+                    insert into app_user_data_scope_denials (user_id, scope_type)
+                    values (:user_id, :scope_type)
+                """),
+                {"user_id": user_id, "scope_type": scope_type},
+            )
         for scope_type, scope_value in dict.fromkeys(scopes):
             self.session.execute(
                 text(
@@ -435,35 +458,32 @@ class RbacRepository:
             )
 
     def resolve_user_data_scope(self, *, user_id: int, scope_type: str) -> set[str]:
-        user_values = {
-            str(item)
-            for item in self.session.execute(
-                text(
-                    """
-                    select scope_value
-                    from app_user_data_scopes
-                    where user_id = :user_id
-                      and scope_type = :scope_type
-                    """
-                ),
-                {"user_id": user_id, "scope_type": scope_type},
-            ).scalars()
-        }
-        if user_values:
-            return user_values
-        role_values = self.session.execute(
+        rows = self.session.execute(
             text(
                 """
-                select distinct s.scope_value
-                from app_user_roles ur
-                join app_role_data_scopes s on s.role_id = ur.role_id
-                where ur.user_id = :user_id
-                  and s.scope_type = :scope_type
+                with user_values as (
+                    select scope_value from app_user_data_scopes
+                    where user_id = :user_id and scope_type = :scope_type
+                ), effective_values as (
+                    select scope_value from user_values
+                    union
+                    select s.scope_value
+                    from app_user_roles ur
+                    join app_role_data_scopes s on s.role_id = ur.role_id
+                    where ur.user_id = :user_id
+                      and s.scope_type = :scope_type
+                      and not exists (select 1 from user_values)
+                )
+                select scope_value from effective_values
+                where not exists (
+                    select 1 from app_user_data_scope_denials
+                    where user_id = :user_id and scope_type = :scope_type
+                )
                 """
             ),
             {"user_id": user_id, "scope_type": scope_type},
         ).scalars()
-        return {str(item) for item in role_values}
+        return {str(item) for item in rows}
 
     def list_configured_source_account_refs(self) -> set[str]:
         """Return source-account values registered by sync governance."""

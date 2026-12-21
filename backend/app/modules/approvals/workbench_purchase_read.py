@@ -16,6 +16,7 @@ from app.core.api import ApiError
 from app.core.permission_policy_v2 import permission_for_request
 from app.core.permissions import has_permission
 from app.modules.approvals.purchase_reference_evidence import purchase_reference_evidence
+from app.modules.approvals.sensitive_fields import approval_field_access
 from app.modules.fx_rates.reader import load_usd_cny_rates, month_key, usd_cny_rate_for
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.new_products.evaluation_workflow import decorate_page
@@ -33,7 +34,6 @@ from app.modules.new_products.testing_profit import (
     decimal_value,
 )
 from app.modules.new_products.testing_profit_projection import closed_list_row
-from app.modules.product_management.field_access import PURCHASE_COST_PERMISSION
 from app.modules.product_management.schemas import ProductManagementListQuery
 from app.modules.product_management.service import ProductManagementService
 from app.modules.products.dependencies import get_product_scope_provider, require_product_scope
@@ -274,9 +274,7 @@ def _catalog(session, principal, accounts, keys):
         require_product_scope(principal, get_product_scope_provider())
     except ApiError:
         return {}
-    can_cost = has_permission(principal, "products:cost:read") or has_permission(
-        principal, PURCHASE_COST_PERMISSION
-    )
+    can_cost = approval_field_access(principal).purchase_cost
     skus = sorted({sku for _, sku in keys})
     found = defaultdict(list)
     svc = ProductManagementService(session)

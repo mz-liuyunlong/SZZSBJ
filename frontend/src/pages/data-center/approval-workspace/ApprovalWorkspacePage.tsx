@@ -235,7 +235,9 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
    applicant_id: { key:"applicant_id", render:(_,r) => <div className="approval-list__applicant"><span>{r.applicant_name || "申请人待核实"}</span></div> },
    submitted_at: { key:"submitted_at", render:(_,r) => <div className="approval-list__time"><span>{r.submitted_at ? new Date(r.submitted_at).toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}) : "—"}</span></div> },
    status: { key:"status", render:(_,r) => <StatusTag label={statusNames[r.status]} semantic={statusTone[r.status]}/> },
-   action: { key:"action", render:(_,r) => <div className="approval-list__actions"><Button size="small" type="text" onClick={() => setSelected(r)}>详情 <ArrowRightOutlined/></Button>{filters.tab === "pending" && r.can_review && (r.approval_type === "clearance_request" ? r.can_review : r.approval_type === "wfs_case_abandon" ? hasPermission(permissions,"action:warehouse:wfs-fee-alert:archive-review") : (hasPermission(permissions,"*") || hasPermission(permissions,"internal:approval:administrator"))) && <><Button size="small" onClick={() => {
+   action: { key:"action", render:(_,r) => <div className="approval-list__actions"><Button size="small" type="text" onClick={() => setSelected(r)}>详情 <ArrowRightOutlined/></Button>{filters.tab === "pending" && r.can_review && (r.approval_type === "clearance_request" ? r.can_review : r.approval_type === "wfs_case_abandon" ? hasPermission(permissions,"action:warehouse:wfs-fee-alert:archive-review") : (r.approval_type === "new_product_evaluation_review" || r.approval_type === "new_product_purchase"
+            ? hasPermission(permissions, "action:products:new-product-analysis:review")
+            : hasPermission(permissions, "*"))) && <><Button size="small" onClick={() => {
           setDirectReviewAction("approved");
           setReviewOnly(true);
           setSelected(r);
@@ -517,7 +519,7 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
   <ApprovalDetailDrawer reviewOnly={reviewOnly} directReviewAction={directReviewAction}
    selected={selected && !isDemoApproval(selected) && selected.approval_type !== "clearance_request" && selected.approval_type !== "new_product_purchase" ? selected : undefined}
    canReview={hasPermission(permissions, "action:warehouse:wfs-fee-alert:archive-review")}
-   canAdmin={hasPermission(permissions, "*") || hasPermission(permissions, "internal:approval:administrator")}
+   canAdmin={hasPermission(permissions, "*")}
    canNewProductReview={hasPermission(permissions, "action:products:new-product-analysis:review")}
    canSupplement={hasPermission(permissions, "action:warehouse:wfs-fee-alert:archive-request")}
    canPurchaseSupplement={hasPermission(permissions, "action:pmc:purchase-board:override")}

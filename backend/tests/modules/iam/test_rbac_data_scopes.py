@@ -20,6 +20,7 @@ def _service() -> tuple[RbacService, MagicMock]:
     service = RbacService(MagicMock(spec=Session))
     repository = MagicMock()
     repository.high_risk_permission_keys.return_value = set()
+    repository.get_user_data_scope_denials.return_value = set()
     service.repository = repository
     return service, repository
 
@@ -93,15 +94,18 @@ def test_super_admin_can_replace_user_scope_and_audit_change() -> None:
     repository.get_user.return_value = {"id": 41, "is_super_admin": False}
     repository.get_user_data_scopes.side_effect = [
         [],
+        [],
         [{"scope_type": "source_account", "scope_value": "account-a"}],
     ]
     repository.get_user_role_data_scopes.return_value = []
+    version = service.user_data_scopes(41).version
 
     result = service.update_user_data_scopes(
         actor=Principal(user_id="1", permissions=frozenset({"*"})),
         user_id=41,
         payload=UserDataScopeUpdateRequest(
-            items=[DataScopeEntryWrite(scope_type="source_account", scope_value="account-a")]
+            items=[DataScopeEntryWrite(scope_type="source_account", scope_value="account-a")],
+            expected_version=version,
         ),
         audit=AuditContext(request_id="request-1", request_ip=None, user_agent=None),
     )
@@ -109,6 +113,7 @@ def test_super_admin_can_replace_user_scope_and_audit_change() -> None:
     repository.set_user_data_scopes.assert_called_once_with(
         user_id=41,
         scopes=(("source_account", "account-a"),),
+        denied_types=[],
     )
     repository.append_audit_event.assert_called_once()
     assert result.items[0].scope_value == "account-a"
@@ -127,6 +132,55 @@ def test_super_admin_cannot_grant_unregistered_source_account() -> None:
 
     assert exc.value.status_code == 422
     assert exc.value.code == "VALIDATION_ERROR"
+
+
+def test_removing_last_user_value_denies_that_dimension_only() -> None:
+    service, repository = _service()
+    repository.get_user.return_value = {"id": 41, "is_super_admin": False}
+    repository.get_user_data_scopes.side_effect = [
+        [{"scope_type": "source_account", "scope_value": "account-b"}],
+        [],
+    ]
+    repository.get_user_role_data_scopes.return_value = [
+        {"scope_type": "source_account", "scope_value": "account-a"},
+        {"scope_type": "store", "scope_value": "store-a"},
+    ]
+    repository.get_user_data_scope_denials.side_effect = [set(), {"source_account"}]
+
+    result = service.update_user_data_scopes(
+        actor=Principal(user_id="1", permissions=frozenset({"*"})),
+        user_id=41,
+        payload=UserDataScopeUpdateRequest(items=[]),
+        audit=AuditContext(),
+    )
+
+    repository.set_user_data_scopes.assert_called_once_with(
+        user_id=41, scopes=(), denied_types=["source_account"]
+    )
+    assert result.deny_scope_types == ["source_account"]
+    assert [(item.scope_type, item.scope_value) for item in result.effective_items] == [
+        ("store", "store-a"),
+    ]
+
+
+def test_scope_edit_rejects_an_outdated_read_version() -> None:
+    service, repository = _service()
+    repository.get_user.return_value = {"id": 41, "is_super_admin": False}
+    repository.get_user_data_scopes.return_value = []
+    repository.get_user_role_data_scopes.return_value = []
+
+    with pytest.raises(ApiError) as exc:
+        service.update_user_data_scopes(
+            actor=Principal(user_id="1", permissions=frozenset({"*"})),
+            user_id=41,
+            payload=UserDataScopeUpdateRequest(
+                items=[], expected_version="0" * 64, inherit_scope_types=["source_account"]
+            ),
+            audit=AuditContext(),
+        )
+
+    assert exc.value.status_code == 409
+    repository.set_user_data_scopes.assert_not_called()
 
 
 def test_user_scope_api_requires_page_and_action(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,7 +205,7 @@ def test_user_scope_api_requires_page_and_action(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         RbacService,
         "user_data_scopes",
-        lambda *_args, **_kwargs: UserDataScopeRead(user_id=41),
+        lambda *_args, **_kwargs: UserDataScopeRead(user_id=41, version="0" * 64),
     )
     response = TestClient(app).get("/api/settings/rbac/users/41/data-scopes")
     assert response.status_code == 200
