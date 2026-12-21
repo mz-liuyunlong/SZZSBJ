@@ -43,7 +43,7 @@ describe("SKU progress production entry", () => {
     expect(newProductPagesSource).toContain('const skuProgressEnabled=mode==="performance";');
     expect(newProductPagesSource).toContain('savedTab==="sku-progress"&&!skuProgressEnabled?"board":savedTab');
     expect(newProductPagesSource).toContain('{skuProgressEnabled&&<button type="button" role="tab"');
-    expect(newProductPagesSource).toContain('tab==="sku-progress"?<NewProductSkuProgressPage/>');
+    expect(newProductPagesSource).toContain('tab==="sku-progress"?<NewProductSkuProgressPage canExport=');
     expect(newProductPagesSource).not.toContain("skuPreviewEnabled");
   });
 });

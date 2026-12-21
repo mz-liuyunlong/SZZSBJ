@@ -159,7 +159,7 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
-      page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
+      page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', viewPermissionKey: 'page:products:woocommerce-product-management:view', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
         status: 'testing', readOnly: true, migrationMode: 'native',
         viewPermissionKey: 'page:products:clearance-center:view',
@@ -277,7 +277,7 @@ export const navigation: NavigationGroup[] = [
       }),
       // 2026-11-05 Rocky：新增账户在页面上做（含现金这种手工录入的账户），不用再改配置文件。
       page('finance', 'cash_account_admin', '账户管理', '/finance/cash/account-admin', {
-        sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: 'page:finance:cash-flow:view',
+        sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: '*',
       }),
       page('finance', 'cash_stock', '备货资金', '/finance/cash/stock', {
         sidebarSection: 'finance-cash', status: 'building', readOnly: true, viewPermissionKey: 'page:finance:cash-flow:view',

@@ -71,10 +71,10 @@ const toServerTotals = (
   const orderProfit = summary.orderProfitAmount == null
     ? null
     : summary.orderProfitAmount * currencyRate(summary.orderProfitCurrency, currency);
-  const totalAdSpend = summary.totalAdSpendAmount
-    * currencyRate(summary.adSpendCurrency, currency);
-  const refundAmount = summary.refundEventAmount
-    * currencyRate(summary.refundEventCurrency, currency);
+  const totalAdSpend = summary.totalAdSpendAmount == null
+    ? null : summary.totalAdSpendAmount * currencyRate(summary.adSpendCurrency, currency);
+  const refundAmount = summary.refundEventAmount == null
+    ? null : summary.refundEventAmount * currencyRate(summary.refundEventCurrency, currency);
 
   return {
     salesVolume: summary.salesQuantity,
@@ -82,7 +82,7 @@ const toServerTotals = (
     orderProfit,
     profitRate: salesAmount && orderProfit != null ? orderProfit / salesAmount * 100 : null,
     totalAdSpend,
-    adRatio: salesAmount ? totalAdSpend / salesAmount * 100 : null,
+    adRatio: salesAmount && totalAdSpend != null ? totalAdSpend / salesAmount * 100 : null,
     refundQuantity: summary.refundEventQuantity,
     refundAmount,
   };
@@ -109,7 +109,7 @@ const toFallbackTotals = (
   const totalAdSpend = rows.some((row) => row.totalAdSpend == null)
     ? null
     : rows.reduce((total, row) => total + (row.totalAdSpend ?? 0), 0) * rate;
-  const refundAmount = refundSummary == null ? null : refundSummary.amount * refundRate;
+  const refundAmount = refundSummary?.amount == null ? null : refundSummary.amount * refundRate;
 
   return {
     salesVolume,

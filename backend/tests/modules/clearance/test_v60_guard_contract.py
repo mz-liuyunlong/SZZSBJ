@@ -93,7 +93,8 @@ def test_sql_and_permissions_are_not_replaced_by_local_guards():
     router = (BACKEND / "app/modules/clearance/router.py").read_text()
     local = (BACKEND / "app/core/local_scoped_writes.py").read_text()
     sync = (BACKEND / "app/modules/integration_sync/tasks.py").read_text()
-    assert "principal: authenticated" in router
+    assert "Depends(require_permission(CLEARANCE_VIEW))" in router
+    assert "principal: view, accounts: account_scope" in router
     assert "principal: review" in router
     assert 'method in ("POST", "PUT")' in local
     assert "enqueue_scope_recalculation" not in sync

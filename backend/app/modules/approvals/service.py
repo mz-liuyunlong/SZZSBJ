@@ -821,6 +821,7 @@ class ApprovalService:
         actor: str,
         may_review: bool,
         is_admin: bool = False,
+        np_may_review: bool = False,
     ) -> ApprovalSummary:
         row = (
             self.session.execute(
@@ -831,13 +832,17 @@ class ApprovalService:
               count(*) filter (where status='info_required') info_required,
               count(*) filter (where status='approved') approved
             from app_approval_requests where source_account_ref=any(:accounts)
-              and (:may_review or applicant_id=:actor)
-              and (approval_type='wfs_case_abandon' or applicant_id=:actor or :is_admin)
+              and (
+                applicant_id=:actor or :is_admin
+                or (approval_type='wfs_case_abandon' and :may_review)
+                or (approval_type='new_product_evaluation_review' and :np_may_review)
+              )
         """),
                 {
                     "accounts": list(account_refs),
                     "actor": actor,
                     "may_review": may_review,
+                    "np_may_review": np_may_review,
                     "is_admin": is_admin,
                 },
             )

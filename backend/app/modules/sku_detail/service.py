@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
-from app.modules.sku_detail.models import LingxingSkuIdentity
+from app.modules.sku_detail.models import LingxingSkuIdentity, SkuDetailFields
 from app.modules.sku_detail.repository import SkuDetailRepository, SkuProjection
 from app.modules.sku_detail.schemas import (
     OperationLogQuery,
@@ -30,6 +30,23 @@ from app.modules.sku_detail.schemas import (
     SkuSyncHistoryItem,
     SkuTagRead,
 )
+
+
+def _cost_fields(
+    row: SkuDetailFields, *, include_purchase_cost: bool, include_logistics_cost: bool
+) -> SkuCostBlock:
+    return SkuCostBlock(
+        purchase_cost_cny=row.purchase_cost_cny if include_purchase_cost else None,
+        purchase_cost_currency_code=(
+            row.purchase_cost_currency_code if include_purchase_cost else None
+        ),
+        customs_declared_unit_price=(
+            row.customs_declared_unit_price if include_purchase_cost else None
+        ),
+        customs_declared_currency=row.customs_declared_currency if include_purchase_cost else None,
+        us_first_leg_cost=row.us_first_leg_cost if include_logistics_cost else None,
+        us_first_leg_currency=row.us_first_leg_currency if include_logistics_cost else None,
+    )
 
 
 class SkuDetailService:
@@ -66,7 +83,8 @@ class SkuDetailService:
         sku_id: UUID,
         account_refs: frozenset[str],
         *,
-        include_costs: bool,
+        include_purchase_cost: bool,
+        include_logistics_cost: bool,
     ) -> SkuDetailData:
         identity, current, profile = self._require_projection(sku_id, account_refs)
         images = [] if current is None else self.repository.list_images(current.source_snapshot_id)
@@ -85,9 +103,11 @@ class SkuDetailService:
                     product_net_weight_kg=profile.product_net_weight_kg,
                     product_gross_weight_kg=profile.product_gross_weight_kg,
                     unit_box_weight_kg=profile.unit_box_weight_kg,
-                    unit_first_leg_cost=(profile.unit_first_leg_cost if include_costs else None),
+                    unit_first_leg_cost=(
+                        profile.unit_first_leg_cost if include_logistics_cost else None
+                    ),
                     unit_first_leg_currency=(
-                        profile.unit_first_leg_currency if include_costs else None
+                        profile.unit_first_leg_currency if include_logistics_cost else None
                     ),
                     has_customs_info=profile.has_customs_info,
                     has_package_info=profile.has_package_info,
@@ -100,8 +120,12 @@ class SkuDetailService:
                 else None
             ),
             costs=(
-                SkuCostBlock.model_validate(current)
-                if include_costs and current is not None
+                _cost_fields(
+                    current,
+                    include_purchase_cost=include_purchase_cost,
+                    include_logistics_cost=include_logistics_cost,
+                )
+                if current is not None and (include_purchase_cost or include_logistics_cost)
                 else None
             ),
         )
@@ -179,7 +203,13 @@ class SkuDetailService:
         )
 
     def cost_history(
-        self, sku_id: UUID, query: SkuPageQuery, account_refs: frozenset[str]
+        self,
+        sku_id: UUID,
+        query: SkuPageQuery,
+        account_refs: frozenset[str],
+        *,
+        include_purchase_cost: bool,
+        include_logistics_cost: bool,
     ) -> tuple[SkuCostHistoryData, int]:
         identity, _, _ = self._require_projection(sku_id, account_refs)
         rows, total = self.repository.list_cost_history(
@@ -192,12 +222,11 @@ class SkuDetailService:
                         snapshot_id=row.id,
                         source_run_id=row.source_run_id,
                         source_observed_at=row.source_observed_at,
-                        purchase_cost_cny=row.purchase_cost_cny,
-                        purchase_cost_currency_code=row.purchase_cost_currency_code,
-                        customs_declared_unit_price=row.customs_declared_unit_price,
-                        customs_declared_currency=row.customs_declared_currency,
-                        us_first_leg_cost=row.us_first_leg_cost,
-                        us_first_leg_currency=row.us_first_leg_currency,
+                        **_cost_fields(
+                            row,
+                            include_purchase_cost=include_purchase_cost,
+                            include_logistics_cost=include_logistics_cost,
+                        ).model_dump(),
                     )
                     for row in rows
                 ]

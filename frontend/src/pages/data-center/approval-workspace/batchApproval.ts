@@ -14,7 +14,7 @@ const genericTypes = new Set([
 export function canBatchApprove(row: ApprovalItem, permissions: readonly string[]): boolean {
   if (row.id.startsWith("DEMO-") || !row.can_review || row.requires_verification) return false;
   if (row.status !== "submitted" && !(row.case_review && row.status === "info_required")) return false;
-  const admin = hasPermission(permissions, "internal:approval:administrator");
+  const admin = hasPermission(permissions, "*");
   const wfs = hasPermission(permissions, "action:warehouse:wfs-fee-alert:archive-review");
   const np = hasPermission(permissions, "action:products:new-product-analysis:review");
   if (row.approval_type === "clearance_request") return row.status === "submitted" && !row.case_review;

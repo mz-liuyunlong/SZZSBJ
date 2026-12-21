@@ -6,10 +6,23 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
-from app.core.auth import Principal, require_principal
-from app.core.permissions import has_permission, require_permission, require_super_admin
+from app.core.auth import Principal
+from app.core.permissions import (
+    has_permission,
+    require_any_permission,
+    require_permission,
+    require_super_admin,
+)
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
+from .permissions import (
+    CATALOG_VIEW,
+    LISTING_VIEW,
+    PERFORMANCE_VIEW,
+    WooScope,
+    deny_scope,
+    resolve_woo_scope,
+)
 from .price_edit import PriceEditRequest, update_price
 from .service import (
     ListingLookup,
@@ -23,7 +36,13 @@ from .service import (
 )
 
 router = APIRouter(prefix="/api/woocommerce/products", tags=["WooCommerce products"])
-User = Annotated[Principal, Depends(require_principal)]
+CatalogReader = Annotated[Principal, Depends(require_permission(CATALOG_VIEW))]
+ListingLinkReader = Annotated[
+    Principal, Depends(require_any_permission(LISTING_VIEW, PERFORMANCE_VIEW))
+]
+SyncReader = Annotated[Principal, Depends(require_permission("page:data-center:task-center:view"))]
+Scope = Annotated[WooScope, Depends(resolve_woo_scope)]
+Admin = Annotated[Principal, Depends(require_super_admin)]
 # Reuse the existing pricing action; do not grant remote writes with read access alone.
 PRICE_EDIT_PERMISSION = "action:products:product-management:recalculate-pricing"
 
@@ -33,7 +52,8 @@ PRICE_EDIT_PERMISSION = "action:products:product-management:recalculate-pricing"
 )
 def list_products(
     request: Request,
-    principal: User,
+    principal: CatalogReader,
+    scope: Scope,
     page: int = Query(1, ge=1, le=1000000),
     page_size: int = Query(50, ge=1, le=1000),
     keyword: str = Query("", max_length=255),
@@ -47,6 +67,8 @@ def list_products(
     sort_key: str = Query("listedAt", max_length=32),
     sort_order: Literal["ascend", "descend"] = "descend",
 ):
+    if scope.stores is not None and not scope.stores:
+        deny_scope()
     store = store or []
     brand = brand or []
     stock = stock or []
@@ -67,6 +89,10 @@ def list_products(
             status=status,
             sort_key=sort_key,
             sort_order=sort_order,
+            visible_store_ids=scope.stores,
+            listing_accounts=scope.accounts
+            if has_permission(principal, LISTING_VIEW)
+            else frozenset(),
         )
         can_edit_price = has_permission(principal, PRICE_EDIT_PERMISSION)
         for row in data["items"]:
@@ -81,7 +107,7 @@ def list_products(
     response_model=SuccessEnvelope[dict[str, object], None],
     operation_id="getWooProductRules",
 )
-def get_rules(request: Request, _: User):
+def get_rules(request: Request, _: Admin):
     try:
         return success_response(request, data=read_rules(), meta=None)
     except WooCommerceConfigError as exc:
@@ -111,8 +137,19 @@ def put_rules(
     response_model=SuccessEnvelope[list[dict[str, object]], None],
     operation_id="lookupWooListingLinks",
 )
-def listing_links(request: Request, payload: ListingLookup, _: User):
-    return success_response(request, data=read_listing_links(payload), meta=None)
+def listing_links(request: Request, payload: ListingLookup, _: ListingLinkReader, scope: Scope):
+    identities = [
+        item
+        for item in payload.identities
+        if scope.accounts is None or item.source_account_ref in scope.accounts
+    ]
+    return success_response(
+        request,
+        data=read_listing_links(
+            ListingLookup(identities=identities), visible_store_ids=scope.stores
+        ),
+        meta=None,
+    )
 
 
 @router.get(
@@ -120,8 +157,8 @@ def listing_links(request: Request, payload: ListingLookup, _: User):
     response_model=SuccessEnvelope[list[dict[str, str]], None],
     operation_id="listWooSyncStoreLabels",
 )
-def sync_store_labels(request: Request, _: User):
-    return success_response(request, data=read_sync_stores(), meta=None)
+def sync_store_labels(request: Request, _: SyncReader, scope: Scope):
+    return success_response(request, data=read_sync_stores(scope.stores), meta=None)
 
 
 @router.get(
@@ -129,7 +166,14 @@ def sync_store_labels(request: Request, _: User):
     response_model=SuccessEnvelope[dict[str, object], None],
     operation_id="getWooProductDescription",
 )
-def product_description(request: Request, store_id: UUID, product_id: int, _: User):
+def product_description(
+    request: Request,
+    store_id: UUID,
+    product_id: int,
+    _: CatalogReader,
+    scope: Scope,
+):
+    scope.require_store(store_id)
     if not 0 < product_id <= 9223372036854775807:
         raise ApiError(code="WOO_PRODUCT_ID_INVALID", status_code=422)
     try:
@@ -150,8 +194,11 @@ def put_product_price(
     store_id: UUID,
     product_id: int,
     payload: PriceEditRequest,
+    _: CatalogReader,
     principal: Annotated[Principal, Depends(require_permission(PRICE_EDIT_PERMISSION))],
+    scope: Scope,
 ):
+    scope.require_store(store_id)
     try:
         return success_response(
             request,

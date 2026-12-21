@@ -31,7 +31,7 @@ export interface ClearanceFilterOption { value: string; label: string; source_ac
 export interface ClearanceFilterOptions { stores: ClearanceFilterOption[]; owners: ClearanceFilterOption[]; risks: ClearanceFilterOption[] }
 export interface ClearanceMultiFilters { store_refs?: string[]; owner_names?: string[]; risk_levels?: string[] }
 export async function getClearanceFilterOptions(signal?: AbortSignal): Promise<ClearanceFilterOptions> {
-  return (await backendRequest<ClearanceFilterOptions, null>("/api/clearance/filter-options", { signal })).data;
+  return (await backendRequest<ClearanceFilterOptions, null>("/api/clearance/filter-options", { signal, cache: "no-store" })).data;
 }
 export interface ClearanceList {
   items: ClearanceListing[];
@@ -114,14 +114,14 @@ export async function listClearanceListings(keyword = "", page = 1, riskOnly = t
   for (const ref of filters.store_refs ?? []) params.append("store_refs", ref);
   for (const name of filters.owner_names ?? []) params.append("owner_names", name);
   for (const level of filters.risk_levels ?? []) params.append("risk_levels", level);
-  return (await backendRequest<ClearanceList, null>(`/api/clearance/listings?${params}`, { signal })).data;
+  return (await backendRequest<ClearanceList, null>(`/api/clearance/listings?${params}`, { signal, cache: "no-store" })).data;
 }
 export async function getClearanceListing(listing: Pick<ClearanceListing,"source_account_ref"|"store_id"|"item_id">) {
   const params = new URLSearchParams({ source_account_ref: listing.source_account_ref, store_id: listing.store_id, item_id: listing.item_id });
-  return (await backendRequest<ClearanceListing, null>(`/api/clearance/listing?${params}`)).data;
+  return (await backendRequest<ClearanceListing, null>(`/api/clearance/listing?${params}`, { cache: "no-store" })).data;
 }
 export async function getClearanceRules() {
-  return (await backendRequest<RuleResponse, null>("/api/clearance/rules")).data;
+  return (await backendRequest<RuleResponse, null>("/api/clearance/rules", { cache: "no-store" })).data;
 }
 export async function saveClearanceRules(expectedVersion: number, config: ClearanceRules, reason: string) {
   return (await backendRequest<{version:number;recalculation:string}, null>("/api/clearance/rules", {
@@ -129,7 +129,7 @@ export async function saveClearanceRules(expectedVersion: number, config: Cleara
   })).data;
 }
 export async function getClearanceRuleHistory() {
-  return (await backendRequest<{items: Array<{version:number;changed_by:string;change_reason:string;changed_at:string|null} >}, null>("/api/clearance/rules/history")).data.items;
+  return (await backendRequest<{items: Array<{version:number;changed_by:string;change_reason:string;changed_at:string|null} >}, null>("/api/clearance/rules/history", { cache: "no-store" })).data.items;
 }
 
 // The server returns batch-enriched application facts; never fetch each Item here.
@@ -139,7 +139,7 @@ export async function listClearanceApplications(page = 1, pageSize = 50, status?
   return (await backendRequest<ApplicationList, null>(`/api/clearance/applications?${params}`, { cache: "no-store", signal })).data;
 }
 export async function getClearanceApplication(id: string) {
-  return (await backendRequest<ApplicationDetail, null>(`/api/clearance/applications/${encodeURIComponent(id)}`)).data;
+  return (await backendRequest<ApplicationDetail, null>(`/api/clearance/applications/${encodeURIComponent(id)}`, { cache: "no-store" })).data;
 }
 export async function submitClearanceApplication(payload: {
   source_account_ref: string; store_id: string; item_id: string;
@@ -198,5 +198,5 @@ export async function getClearanceLifecycleOverrides(): Promise<Array<{
 }>> {
   return (await backendRequest<{items:Array<{
     source_account_ref:string; store_id:string; item_id:string; stage:string;
-  }>}, null>("/api/clearance/lifecycle-overrides")).data.items;
+  }>}, null>("/api/clearance/lifecycle-overrides", { cache: "no-store" })).data.items;
 }

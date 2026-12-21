@@ -77,6 +77,7 @@ MODULES: tuple[ModuleDefinition, ...] = (
             _page("products", "product_management", "产品管理", 10),
             _page("products", "clearance_center", "清货中心", 15),
             _page("products", "listing_management", "Listing管理", 20),
+            _page("products", "woocommerce_product_management", "独立站产品", 25),
             _page("products", "new_product_analysis", "新品表现", 40),
             _page("products", "launch_tracking", "打品跟踪", 45),
         ),

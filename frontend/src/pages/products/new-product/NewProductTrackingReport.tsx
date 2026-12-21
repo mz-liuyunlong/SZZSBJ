@@ -25,6 +25,7 @@ import "./newProductTrackingReport.css";
 
 // PR337_TRACKING_COMPONENTS_V1 — page-specific composition of shared components.
 type Props = {
+  canExport: boolean;
   products: Product[];
   config: Config;
   onReview: (id: string, sourceRow?: Product, entry?: TrackingEntry) => void;
@@ -42,7 +43,7 @@ type DisplayProduct = Product & {
 
 type StatKey = "all" | "success" | "failure" | "undecided";
 
-function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }: Props) {
+function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill, canExport }: Props) {
   const [period, setPeriod] = useState<30 | 60 | 180>(30);
   const [archiveStatus,setArchiveStatus]=useState<"active"|"archived">("active");
   const [archiveBusy,setArchiveBusy]=useState<string|null>(null);
@@ -318,10 +319,10 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
       </div>,
     },
     { title: "利润率", key: "margin", width: 80,
-      render: (_unused, row) => <span>{row.backend ? (row.backend.available.margin ? `${row.margin.toFixed(2)}%` : '—') : `${(row.margin60 || row.margin).toFixed(2)}%`}</span>,
+      render: (_unused, row) => <span>{row.backend ? (row.backend.available.margin && row.margin !== null ? `${row.margin.toFixed(2)}%` : '—') : `${Number(row.margin60 || row.margin || 0).toFixed(2)}%`}</span>,
     },
     { title: "ACOS", key: "acos", width: 79,
-      render: (_unused, row) => <span>{row.backend ? (row.backend.available.acos ? `${row.acos}%` : '—') : `${row.acos60 || row.acos}%`}</span>,
+      render: (_unused, row) => <span>{row.backend ? (row.backend.available.acos && row.acos !== null ? `${row.acos}%` : '—') : `${Number(row.acos60 || row.acos || 0)}%`}</span>,
     },
     { title: "WFS库存", key: "inventory", dataIndex: "inventory", width: 105, sorter: true,
       sortOrder: sortBy==="wfs_inventory" ? (sortOrder==="asc"?"ascend":"descend") : null,
@@ -452,12 +453,12 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill }
         onCommit={({ keyword }) => { setSearch(keyword); setPage(1); }}
       />
       <Button size="small" onClick={()=>{setOwners([]);setGrades([]);setSkuSources([]);setSearch('');setStat('all');setSortBy("default");setSortOrder("asc");setArchiveStatus('active');setDateRange(undefined);setPage(1);onClearDrill?.();}}>重置</Button>
-      <ReportExportButton report="tracking" filters={{
+      {canExport && <ReportExportButton report="tracking" filters={{
         keyword:search,owners:owners.join(","),grades:grades.join(","),sku_sources:skuSources.join(","),outcome:stat,period,
         sort_by:sortBy,sort_order:sortOrder,
         drill_kind:drill?.kind,drill_value:drill?.value,parent_category:drill?.parentCategory,
         start_date:dateRange?.[0],end_date:dateRange?.[1],archive_status:archiveStatus,
-      }}/>
+      }}/>}
       <div className="np-tracking-period">
         <span className="np-tracking-period-label">数据周期：</span>
         <Segmented

@@ -128,7 +128,15 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [STUDIO_MERGE_REVISION]
+    assert script.get_heads() == ["20261219_0128_user_scope_denials"]
+    assert (
+        script.get_revision("20261219_0128_user_scope_denials").down_revision
+        == "20261219_0127_woocommerce_catalog_permission"
+    )
+    assert (
+        script.get_revision("20261219_0127_woocommerce_catalog_permission").down_revision
+        == STUDIO_MERGE_REVISION
+    )
     assert set(script.get_revision(STUDIO_MERGE_REVISION).down_revision) == {
         "20261218_0125_notice_studio",
         PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION,
@@ -600,7 +608,7 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [STUDIO_MERGE_REVISION]
+    assert script.get_heads() == ["20261219_0128_user_scope_denials"]
     assert (
         script.get_revision("20261128_0103_sku_purchase_listing_identity").down_revision
         == "20261128_0102_woocommerce_store_config"

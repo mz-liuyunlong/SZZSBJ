@@ -58,16 +58,23 @@ describe("user data scope API", () => {
     backendRequestMock.mockResolvedValue({
       data: {
         user_id: 41,
+        version: "scope-version",
         items: [],
         role_items: [],
         effective_items: [],
+        deny_scope_types: ["source_account"],
       },
     });
 
-    await saveUserDataScopes("41", [
+    const state = await saveUserDataScopes("41", [
       { scopeType: "source_account", scopeValue: " account-a " },
       { scopeType: "store", scopeValue: "  " },
-    ]);
+    ], {
+      version: "previous-version",
+      inheritScopeTypes: ["store"],
+      denyScopeTypes: ["product"],
+    });
+    expect(state.denyScopeTypes).toEqual(["source_account"]);
 
     expect(backendRequestMock).toHaveBeenCalledWith(
       "/api/settings/rbac/users/41/data-scopes",
@@ -75,6 +82,9 @@ describe("user data scope API", () => {
         method: "PUT",
         body: JSON.stringify({
           items: [{ scope_type: "source_account", scope_value: "account-a" }],
+          expected_version: "previous-version",
+          inherit_scope_types: ["store"],
+          deny_scope_types: ["product"],
         }),
       },
     );

@@ -1,5 +1,8 @@
 /** Binds real, RBAC-scoped clearance API facts into the exact pre-V2 UI model.
  * No demo data, fabricated financial values, state-table writes or CSS.
+ *
+ * Field-permission redaction returns null/absent for hidden financial fields.
+ * `real()` maps those to NaN (never 0) so `money`/`percent` render "—"/unknown.
  */
 import type { ClearanceListing } from "./clearanceApi";
 import type { ClearanceProduct, PeriodDays, SalesPeriod } from "./clearanceModel";
@@ -10,7 +13,7 @@ function real(value: unknown): number {
   return Number.isFinite(n) ? n : Number.NaN;
 }
 function metric(row: ClearanceListing, key: string): number {
-  return real(row.metrics[key]);
+  return real((row.metrics ?? {})[key]);
 }
 function period(row: ClearanceListing, days: PeriodDays): SalesPeriod {
   return {
@@ -57,10 +60,10 @@ export function fromLiveListing(row: ClearanceListing): ClearanceProduct {
     cost: metric(row, "purchase_unit_cost_usd"),
     liveCapitalAtCostUsd:Number.isFinite(capital)?capital:null,
     per: {7:period(row,7),14:period(row,14),30:period(row,30)},
-    liveSelloutDays: row.metrics["sellout_is_infinite"] === true
+    liveSelloutDays: (row.metrics ?? {})["sellout_is_infinite"] === true
       ? Number.POSITIVE_INFINITY
       : Number.isFinite(metric(row, "sellout_days")) ? metric(row, "sellout_days") : null,
     riskDetailPayload: row as unknown as { risk?: string; rule_hits?: unknown[]; evaluated_at?: string; time_evidence?: Record<string, unknown>; rule_version?: number },
-    liveRisk: { level:risk, reasons:row.reasons, business:row.signals.map(x=>x.reason) },
+    liveRisk: { level:risk, reasons:row.reasons, business:(row.signals ?? []).map(x=>x.reason) },
   };
 }

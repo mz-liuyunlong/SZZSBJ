@@ -426,6 +426,18 @@ def test_real_postgresql_source_account_scope_precedence(postgres_engine: Engine
             user_id=_USER_IDS[3], scope_type="source_account"
         ) == {"user-account"}
 
+        repository.set_user_data_scopes(
+            user_id=_USER_IDS[3], scopes=(), denied_types=["source_account"]
+        )
+        assert (
+            repository.resolve_user_data_scope(user_id=_USER_IDS[3], scope_type="source_account")
+            == set()
+        )
+        repository.set_user_data_scopes(user_id=_USER_IDS[3], scopes=(), denied_types=[])
+        assert repository.resolve_user_data_scope(
+            user_id=_USER_IDS[3], scope_type="source_account"
+        ) == {"role-account"}
+
 
 class _SqlMetrics:
     def __init__(self) -> None:

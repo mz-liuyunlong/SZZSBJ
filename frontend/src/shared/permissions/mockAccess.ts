@@ -34,11 +34,29 @@ export function hasPermission(
   );
 }
 
+/** Existing field-permission keys that gate new-product profit and cost fields. */
+export const NEW_PRODUCT_FIELD_PERMISSIONS = [
+  "field:sales:order-profit:gross-profit",
+  "field:sales:order-profit:profit-margin",
+  "field:products:product-management:purchase-cost",
+  "field:products:product-management:logistics-cost",
+] as const;
+
+/**
+ * Compact signature for field-permission-dependent response caches.
+ * A permission change must not keep a previously fetched sensitive response.
+ */
+export function newProductFieldPermissionSignature(
+  permissions: readonly string[] | undefined,
+) {
+  return NEW_PRODUCT_FIELD_PERMISSIONS.map((key) =>
+    hasPermission(permissions, key) ? "1" : "0",
+  ).join("");
+}
+
 // SZZSBJ_NP_PERMISSIONS_V3
 function isOpenNewProductPage(page: NavigationPage) {
-  return page.key === "products_new_product_analysis"
-    || page.key === "products_launch_tracking"
-    || page.key === "products_woocommerce_product_management";
+  return page.key === "products_woocommerce_product_management";
 }
 
 export function isMockPageVisibleForRole(
@@ -46,7 +64,9 @@ export function isMockPageVisibleForRole(
   page: NavigationPage,
   permissions?: readonly string[],
 ) {
-  if (isOpenNewProductPage(page)) return isMockImplementedPage(page);
+  if (isOpenNewProductPage(page) && page.key !== "products_woocommerce_product_management") {
+    return isMockImplementedPage(page);
+  }
   if (page.status === "disabled" && page.showWhenDisabled) {
     return hasPermission(permissions, getPagePermissionKey(page));
   }
@@ -59,7 +79,9 @@ export function isMockPageAccessibleForRole(
   page: NavigationPage,
   permissions?: readonly string[],
 ) {
-  if (isOpenNewProductPage(page)) return isMockImplementedPage(page);
+  if (isOpenNewProductPage(page) && page.key !== "products_woocommerce_product_management") {
+    return isMockImplementedPage(page);
+  }
   if (page.status === "disabled" || page.status === "hidden") return false;
   return isMockImplementedPage(page) && hasPermission(permissions, getPagePermissionKey(page));
 }

@@ -14,6 +14,7 @@ import NewProductSkuProgressPage from "./NewProductSkuProgressPage";
 import NewProductEvaluationReviewModal, {type ReviewReasonType} from "./NewProductEvaluationReviewModal";
 import PageShell from "@/components/page/PageShell";
 import type {NavigationPage} from "@/config/navigation";
+import {hasPermission, newProductFieldPermissionSignature} from "@/shared/permissions/mockAccess";
 import NativeBoard from "./TrackingBoardSwitch";
 import type {TrackingDrillFilter} from "./trackingBoardDrilldown";
 import NewProductTrackingReport from "./NewProductTrackingReport";
@@ -59,7 +60,7 @@ function performanceParams(q:PerformanceReportQuery, firstWfsDateRange?:FirstWfs
     npOwnerKeyword:q.searchField==="owner" ? q.keyword : "",
   };
 }
-type Props={page:NavigationPage;mode:Mode;username?:string;canManage?:boolean;canConfigure?:boolean;canScore?:boolean;canRequest?:boolean;canReview?:boolean;canViewCost?:boolean};
+type Props={page:NavigationPage;mode:Mode;permissions:readonly string[]};
 type ModalType="detail"|"market"|"purchase"|"approval"|"resultApproval"|"review"|"config"|null | 'calculate' | 'evaluationReview' | 'recheck';
 type Correction={id:number;sku:string;dimension:"speed"|"ad"|"profit"|"trust";from:number;to:number;reason:string;status:"待审核"|"已通过"|"已驳回"};
 function Status({text}:{text:string}){return <span className={"badge "+(text.includes("审核")?"b-purple":text.includes("批准")||text.includes("成功")?"b-green":text.includes("失败")||text.includes("驳回")?"b-red":text.includes("待")?"b-orange":"b-blue")}>{text}</span>}
@@ -192,7 +193,9 @@ function MarketScoringDraft({initialScore, initialReason, initialCompetitorIds, 
   );
 }
 
-export default function NewProductPages({page,mode}:Props){
+export default function NewProductPages({page,mode,permissions}:Props){
+ const canConfigure=hasPermission(permissions,"action:products:new-product-analysis:configure");
+ const canExport=hasPermission(permissions,"action:products:listing-management:export");
  const [items,setItems]=useState<Product[]>([]),[cfg,setCfg]=useState<Config>(defaultConfig);
  const [savedRuleDraft,setSavedRuleDraft]=useState<RuleDraft>(()=>createInitialRuleDraft(defaultConfig));
  const [ruleDraft,setRuleDraft]=useState<RuleDraft>(()=>createInitialRuleDraft(defaultConfig));
@@ -232,6 +235,19 @@ export default function NewProductPages({page,mode}:Props){
  // PR337_MANUAL_RISK_V1: selection stays local to risk component; ref avoids full page rerender.
  const riskSelectionRef=useRef<ManualRiskCode[]>([]);
  const queryClient=useQueryClient();
+ const fieldAccessSignature=newProductFieldPermissionSignature(permissions);
+ const previousFieldAccessSignature=useRef<string|null>(null);
+ useEffect(()=>{
+   if(previousFieldAccessSignature.current===null){previousFieldAccessSignature.current=fieldAccessSignature;return;}
+   if(previousFieldAccessSignature.current===fieldAccessSignature)return;
+   previousFieldAccessSignature.current=fieldAccessSignature;
+   // A permission change must not keep already-loaded sensitive responses.
+   queryClient.removeQueries({queryKey:["np-performance"]});
+   queryClient.removeQueries({queryKey:["np-tracking"]});
+   queryClient.removeQueries({queryKey:["np-board"]});
+   queryClient.removeQueries({queryKey:["np-sku-progress"]});
+   queryClient.removeQueries({queryKey:["np-product-detail"]});
+ },[fieldAccessSignature,queryClient]);
  const [remoteQuery,setRemoteQuery]=useState<PerformanceReportQuery>(initialPerformanceQuery);
  // NP_FIRST_WFS_DATE_FILTER_V1: parent-owned range survives the keyed report remount on card selection.
  const [firstWfsDateRange,setFirstWfsDateRange]=useState<FirstWfsDateRange>();
@@ -465,6 +481,7 @@ export default function NewProductPages({page,mode}:Props){
  const reset=()=>{setPhase("all");setReportRevision(n=>n+1)};
 
  const openConfigPanel=()=>{
+   if(mode==="performance" && !canConfigure) return;
    setRuleDraft(cloneRuleDraft(savedRuleDraft));
    setModal("config");
  };
@@ -486,6 +503,7 @@ export default function NewProductPages({page,mode}:Props){
    if(!ruleLoaded){msg('评分规则尚未成功读取，不能保存');return;}
    const validation=validateRuleDraft(ruleDraft);
    if(validation){msg(validation);return;}
+   if (!canConfigure) return;
    const saved=cloneRuleDraft(ruleDraft);
    try {
      const result=await applyNewProductRules("performance",version,saved);
@@ -504,6 +522,7 @@ export default function NewProductPages({page,mode}:Props){
    }
  };
  const exportRows=()=>{
+   if(!canExport || mode!=="performance") return msg("当前页面没有导出权限");
    exportNewProductListings().catch(error=>msg(`导出失败：${error instanceof Error?error.message:'未知错误'}`));
  };
  const performanceItems=useMemo(() => activeItems.map(x => x.evaluationStatus ? {...x,status:x.evaluationStatus}:x),[activeItems]);
@@ -893,17 +912,17 @@ export default function NewProductPages({page,mode}:Props){
             .catch(error=>msg(`刷新失败：${error instanceof Error?error.message:'未知错误'}`));
         }}>↻ 刷新</button>}
 
-      {tab==="list" && (<button className="btn" onClick={()=>{
+      {tab==="list" && (mode==="tracking" || canConfigure) && <button className="btn" onClick={()=>{
         setCfgTab(mode==="performance"?"weights":"success");
         openConfigPanel();
       }}>
         ⚙ {mode==="performance"?"规则配置":"规则配置"}
-      </button>)}
+      </button>}
     </div>
   </div>
 
  <div className="np-workspace-body">
- {tab==="sku-progress"?<NewProductSkuProgressPage/>:tab==="board"?<NativeBoard mode={mode} products={mode==="tracking"?trackingProducts:performanceItems} config={cfg} detail={()=>setTab("list")} onTrackingDrill={filter=>{setTrackingDrill(filter);setTab("list");}} open={(key,id)=>key==="export"?exportRows():(mode==="performance"&&key==="market"&&id?void openBoardMarket(id):show(key as ModalType,id))}/>:
+ {tab==="sku-progress"?<NewProductSkuProgressPage canExport={hasPermission(permissions,"action:products:product-management:export")}/>:tab==="board"?<NativeBoard mode={mode} products={mode==="tracking"?trackingProducts:performanceItems} config={cfg} detail={()=>setTab("list")} onTrackingDrill={filter=>{setTrackingDrill(filter);setTab("list");}} open={(key,id)=>key==="export"?exportRows():(mode==="performance"&&key==="market"&&id?void openBoardMarket(id):show(key as ModalType,id))}/>:
  mode==="performance"?<>
  <ManagementStatCards ariaLabel="新品表现统计" className="np-performance-stats"
    activeKey={phase}
@@ -921,7 +940,7 @@ export default function NewProductPages({page,mode}:Props){
      setReportRevision(n=>n+1);
    }}/>
 
- <NewProductPerformanceReport key={reportRevision} items={performanceItems} config={cfg} phase={phase} focusItemId={approvalFocus} calculatingItemId={evaluationRequesting} onOpen={(kind,id)=>show(kind,id)}
+ <NewProductPerformanceReport canExport={canExport} key={reportRevision} items={performanceItems} config={cfg} phase={phase} focusItemId={approvalFocus} calculatingItemId={evaluationRequesting} onOpen={(kind,id)=>show(kind,id)}
       remote={{loading:pagingQuery.isFetching,total:pagingQuery.data?.total??0,
         error:pagingQuery.isError?"LIST_FAILED":undefined,
         statusOptions:facetSummary?.flow_status_options??[],
@@ -933,7 +952,7 @@ export default function NewProductPages({page,mode}:Props){
         onQueryChange:onRemoteQueryChange}}
       onResetPhase={()=>{setApprovalFocus(null);setPhase("all");setRemoteQuery(initialPerformanceQuery)}}/>
  </>:<>
-  <NewProductTrackingReport key={trackingDrill?JSON.stringify(trackingDrill):'manual'}
+  <NewProductTrackingReport canExport={canExport} key={trackingDrill?JSON.stringify(trackingDrill):'manual'}
     products={trackingProducts} config={cfg} drill={trackingDrill}
     onClearDrill={()=>setTrackingDrill(null)} onReview={(id, sourceRow, entry="review") => {
       // Use the freshly returned tracking page record, not an older parent row.
