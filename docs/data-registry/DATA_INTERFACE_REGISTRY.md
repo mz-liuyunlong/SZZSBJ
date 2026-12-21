@@ -53,6 +53,10 @@ PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-
 | `ods_lingxing_shipping_lists` / `ods_lingxing_shipping_list_items` / `ods_lingxing_shipping_list_logistics`（0124） | 当前状态，按 账号 + 发货单号 覆盖写；商品行带货件号（关联货件表），运单号单独一张（众壹 PR-3 用）；价格 / 费用不进 ODS。与财务 `ods_lingxing_fin_shipping_*`（v2）互不读写 | candidate |
 | 原始层 `ods_api_raw_blobs` / `ods_api_raw_request_refs` | 每页响应（脱敏凭证）；保留策略 `lingxing-pmc-wfs-shipment-list-v1`、`lingxing-pmc-wfs-shipping-list-v1`（热存 365 天） | candidate |
 
+## 2026-12-21 财务 WFS 费用明细手工导入
+
+`POST /api/finance/wfs-fees/imports` 仅接收卖家后台的入库运输报告（CSV 或 ZIP）。结算与仓储费报表继续由现有报表拉取任务处理。
+
 ## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
 
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`；API：`docs/api/finance-wfs-fees.md`「自动拉取」。登记后全关，不调沃尔玛。
