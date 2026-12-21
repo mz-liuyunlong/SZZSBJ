@@ -387,6 +387,8 @@ function Editor({
   data: Studio;
   reload: () => Promise<void>;
 }) {
+  const trialEnabled = data.trial_enabled ?? data.outbound;
+  const autoEnabled = data.auto_enabled ?? data.outbound;
   const groups = navigation
     .map((g) => ({
       ...g,
@@ -606,7 +608,7 @@ function Editor({
     try {
       const result = await submitRule(x, kind, requestId);
       if ("count" in result) {
-        toast.success("试发已入队，请到发送记录核对回执");
+        toast.success(result.count + " 条试发消息已入队，请到发送记录核对回执");
         return;
       }
       setView("规则列表");
@@ -688,8 +690,18 @@ function Editor({
       toast.warning("请先选择通知对象");
       return;
     }
-    if ((kind === "试发" || kind === "上线") && !data.outbound) {
-      toast.warning("当前环境未开启外发，请先保存草稿或使用模拟验证。");
+    if (kind === "试发" && !trialEnabled) {
+      toast.warning("试发已暂停，请使用模拟验证。");
+      return;
+    }
+    if (kind === "上线" && !autoEnabled) {
+      toast.warning("自动发送已暂停，请先保存草稿。");
+      return;
+    }
+    if (kind === "试发" && x.to.includes("owner")) {
+      toast.warning(
+        "试发请仅选择固定的机器人、群或人员，取消动态负责人后再试。",
+      );
       return;
     }
     if (kind === "上线" && !x.maxAge) {
@@ -706,7 +718,9 @@ function Editor({
           通知对象：{x.to.map(nameOf).join("、")}
           <br />
           {kind === "试发"
-            ? "将向所选对象真实发送一条带试发标记的消息。"
+            ? "将向以上 " +
+              x.to.length +
+              " 个对象各发送一条标有【试发】的示例消息，不会保存或上线规则。"
             : kind === "上线"
               ? "保存后将按条件自动向所选对象发送飞书消息。"
               : "未发送的排队消息将被阻止。"}
@@ -821,11 +835,17 @@ function Editor({
             type="warning"
             message="没有可监控的数据，请联系管理员检查数据权限。"
           />
-        ) : !data.outbound ? (
+        ) : !trialEnabled || !autoEnabled ? (
           <Alert
             showIcon
             type="info"
-            message="当前环境未配置飞书外发或允许的收件人，可先保存草稿并模拟验证。"
+            message={
+              trialEnabled
+                ? "自动发送已暂停，仍可试发或保存草稿。"
+                : autoEnabled
+                  ? "试发已暂停，已上线的规则仍会自动发送。"
+                  : "通知发送已暂停，仍可保存草稿或模拟验证。"
+            }
           />
         ) : null}
         <div className="nr-panel board">

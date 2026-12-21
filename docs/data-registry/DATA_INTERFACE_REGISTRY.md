@@ -756,6 +756,7 @@ No new permission catalog entries, migrations, provider endpoints, business tabl
 | 功能 | 数据输入和输出 | 访问 |
 |---|---|---|
 | 通知规则管理 | /api/business-rules/notification-studio，版本、草稿、试发和投递查询；ops_notice_versions / heads / states / outbox | 超级管理员，持久用户校验，按治理账号绑定 |
-| 定时判断 | 七个页面的现有数据表与有效人员映射，逐页字段见 docs/data-sources/decisions/notification-studio.md | business_connectors.notification_tick，主动外发默认关闭 |
+| 定时判断 | 八个页面的现有数据表与有效人员映射，逐页字段见 docs/data-sources/decisions/notification-studio.md | business_connectors.notification_tick，按试发与自动发送分别校验，自动发送仅限当前上线版本 |
+| 目标复核 | 已启用飞书群机器人、应用可见目录、有效用户绑定，动态归属沿用负责人映射 | 试发或上线时校验，Worker 在投递前复核，沿用投递记录与限额 |
 
 契约见 docs/api/notification-studio.md。启用新规则须明确指定数据有效期。旧版 P1 目录维持草稿范围。

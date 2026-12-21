@@ -26,6 +26,8 @@ test("select page, create, simulate, activate, pause and reload rule", async ({
     },
   };
   const rules = new Map<string, unknown>();
+  let automatic = false;
+  let trials = 0;
   const target = "oc_" + "a".repeat(32);
   await page.addInitScript(() =>
     localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"),
@@ -93,10 +95,25 @@ test("select page, create, simulate, activate, pause and reload rule", async ({
           accounts: ["primary", "secondary"],
           scopes: { warehouse_inventory_alert: ["store", "sku", "owner"] },
           options: [{ ref: "primary", code: "s1", label: "仓库店铺" }],
-          outbound: true,
+          outbound: automatic,
+          trial_enabled: !automatic,
+          auto_enabled: automatic,
           installed: true,
         };
       else {
+        if (path === studio + "/trial") {
+          expect(req.postDataJSON().spec.to).toHaveLength(6);
+          trials += 1;
+          return route.fulfill({
+            json: {
+              success: true,
+              data: { count: 6 },
+              error: null,
+              meta: null,
+              request_id: "test",
+            },
+          });
+        }
         const { id, spec, version, action } = req.postDataJSON();
         if (action !== "暂停") expect(spec.account).toBeNull();
         if (action === "保存草稿") {
@@ -143,6 +160,8 @@ test("select page, create, simulate, activate, pause and reload rule", async ({
     });
   });
   page.on("pageerror", (e) => console.log(e.message, e.stack?.slice(0, 400)));
+  test.setTimeout(60000);
+  page.setDefaultNavigationTimeout(25000);
   page.setDefaultTimeout(7000);
   await page.goto("/#/settings/business-config?tab=notifications");
   await page.locator(".tree button").filter({ hasText: "WFS费用异常" }).click();
@@ -208,6 +227,21 @@ test("select page, create, simulate, activate, pause and reload rule", async ({
   await expect(page.getByText("请先选择店铺", { exact: true })).toHaveCount(1);
   await select("范围明细", "仓库店铺");
   await page.keyboard.press("Escape");
+  if (!backend) {
+    await page.getByText("保存并上线", { exact: true }).click();
+    await expect(
+      page.getByText("自动发送已暂停，请先保存草稿。", { exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: /试\s*发/ })
+      .last()
+      .click();
+    await page.getByText("确认试发", { exact: true }).click();
+    await expect(page.getByText(/6 条试发消息已入队/)).toBeVisible();
+    expect(trials).toBe(1);
+    expect(rules.size).toBe(0);
+    automatic = true;
+  }
   await panel.getByRole("tab", { name: /模拟验证/ }).click();
   await page.getByText("保存草稿", { exact: true }).click();
   await expect(
@@ -259,6 +293,16 @@ test("select page, create, simulate, activate, pause and reload rule", async ({
   await page.keyboard.press("Escape");
   await editor.getByRole("tab", { name: /模拟验证/ }).click();
   await expect(editor.getByText("示例命中")).toBeVisible();
+  if (!backend) {
+    await page
+      .getByRole("button", { name: /试\s*发/ })
+      .last()
+      .click();
+    await expect(
+      page.getByText("试发已暂停，请使用模拟验证。", { exact: true }),
+    ).toBeVisible();
+    expect(trials).toBe(1);
+  }
   await page.getByText("保存并上线", { exact: true }).click();
   await page.getByText("确认上线", { exact: true }).click();
   const row = page.locator("tr").filter({ hasText: "端到端任务提醒" });

@@ -104,3 +104,4 @@ Registry Status: `draft; approved only after owner review and merge`
 | pmc-wfs-c2c-20261211 | 建货件走店铺子服务器：主服务器取短期 Token → SSH → 子服务器请求 Walmart（HK2612 先行） | merged | `pmc/wfs-c2c-store-server` | #424 | 起因：2026-12-11 只读核查（root 已有 `wmt-hk2612` SSH、Token 云函数未部署）；终审：只走子服务器线路、线路没准备好不占箱子 | 不部署云函数、不改服务器变量、不调 Walmart |
 | pmc-packing-no-passcode-20261212 | 打包单审批 / 驳回取消国内仓口令：有动作权限和数据范围就能操作 | in_review | `pmc/packing-no-passcode` | TBD | 起因：2026-12-12 中台批量审批报「服务器尚未设置国内仓口令」，Rocky 决定不要口令 | 权限校验、数据范围、审计主体不变；不改其他模块 |
 | notification-studio-v2 | 业务配置通知规则与运行任务 | candidate | codex/notification-studio | local | 本地验证，单次飞书试发完成，自动外发关闭 | 见 PRPs/notification-studio.md |
+| notice-delivery-controls | 通知中心试发与上线独立控制、投递前复核目标 | in_review | codex/notice-delivery-controls | local | 仅隔离验收，未部署 | 见 PRPs/notification-studio.md |

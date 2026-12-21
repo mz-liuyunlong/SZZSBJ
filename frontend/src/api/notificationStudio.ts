@@ -41,6 +41,8 @@ export type Studio = {
   rules: Rule[];
   installed: boolean;
   outbound: boolean;
+  trial_enabled?: boolean;
+  auto_enabled?: boolean;
 };
 export type Log = {
   id: string;
@@ -102,7 +104,15 @@ const messages: Record<string, string> = {
   NOTICE_SCOPE_INVALID: "监控范围已变化，请重新选择",
   NOTICE_ACCOUNT_DENIED: "当前没有可用的数据权限，请联系管理员",
   NOTICE_OUTBOUND_DISABLED: "飞书发送未开启，可先保存草稿",
-  NOTICE_TARGET_DENIED: "收件人未获当前环境的发送授权",
+  NOTICE_TRIAL_DISABLED: "试发已暂停，请使用模拟验证",
+  NOTICE_AUTO_DISABLED: "自动发送已暂停，请先保存草稿",
+  NOTICE_APPLICATION_UNAVAILABLE:
+    "飞书应用暂不可用，请检查应用机器人配置，或仅选择群聊机器人",
+  NOTICE_TARGET_DENIED:
+    "通知对象已失效或不在可见范围，请刷新目录并检查机器人状态",
+  RULE_OR_TARGET_CHANGED: "规则、权限或发送开关已变化",
+  FEISHU_RESPONSE_UNKNOWN: "飞书未返回明确结果，请先核实收件情况",
+  FEISHU_REJECTED: "飞书拒绝接收消息，请检查应用权限和通知对象",
   NOTICE_AGE_REQUIRED: "请设置数据有效期",
   NOTICE_RATE_LIMIT: "试发达到限额，请稍后再试",
   NOTICE_SELECT_FIXED_RECIPIENT: "试发需选择固定群或人员，不能使用动态负责人",
