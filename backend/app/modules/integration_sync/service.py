@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
 from app.core.config import get_settings
+from app.modules.integration_sync.ad_daily import INTERFACES as AD_INTERFACES
 from app.modules.integration_sync.execution_registry import DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
 from app.modules.integration_sync.fin_shipping_catalog import FIN_SHIPPING_SYNC_SPECS
 from app.modules.integration_sync.finance_approval_catalog import (
@@ -152,7 +153,13 @@ class IntegrationSyncService:
             if (
                 interface_for_window is not None
                 and interface_for_window.interface_key
-                in {"saleStatPageList", "walmartReturnOrderList", "walmartAdItemSpList"}
+                in {
+                    "saleStatPageList",
+                    "walmartReturnOrderList",
+                    "walmartAdItemSpList",
+                    "walmartAdItemSbList",
+                    "walmartAdItemSvList",
+                }
                 and not 1 <= values["max_pages"] <= 14
             ):
                 raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
@@ -732,6 +739,17 @@ class IntegrationSyncService:
         # PMC purchase and domestic feeds run from the task center with every trigger
         # (manual, schedule, retry, backfill; Rocky 2026-11-04). The handler fills a rolling
         # window when a run carries none and keeps the per-run window cap.
+        if (
+            is_data_pages
+            and interface.interface_key in AD_INTERFACES
+            and trigger is TriggerType.BACKFILL
+        ):
+            tz = ZoneInfo("America/Los_Angeles")
+            if window_start is None or window_end is None:
+                raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
+            start, end = window_start.astimezone(tz).date(), window_end.astimezone(tz).date()
+            if not 0 <= (end - start).days < 31 or end > utc_now().astimezone(tz).date():
+                raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
         if is_productinfo and trigger is TriggerType.BACKFILL:
             raise ApiError(
                 code=SYNC_PRODUCTINFO_BACKFILL_NOT_SUPPORTED,
