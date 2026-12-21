@@ -12,7 +12,7 @@ import {
   Typography,
 } from "antd";
 import { useEffect } from "react";
-import { normalizeSyncTaskBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
+import { normalizeSyncTaskBackfillDays, supportsBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
 import type {
   SyncTaskCycle,
   SyncTaskModule,
@@ -78,12 +78,6 @@ const frequencyOptions = [
   { label: "每天固定时间", value: "daily_fixed" },
   { label: "高级 Cron", value: "advanced_cron" },
 ];
-
-const dateRangeTaskKeys = new Set([
-  "saleStatPageList",
-  "walmartReturnOrderList",
-  ...adReportTasks,
-]);
 
 const dataPagesKeys = new Set([
   "walmartListingList",
@@ -273,7 +267,7 @@ function SyncTaskConfigDrawer({
     watchedFrequencyPreset ??
     (task ? defaultFrequencyForTask(task) : undefined);
   const showBackfillDays = Boolean(
-    task && dateRangeTaskKeys.has(task.interfaceKey),
+    task && supportsBackfillDays(task.interfaceKey),
   );
   const showHourlyMinutes = frequencyPreset === "hourly_minutes";
   const showFixedRunTime = frequencyPreset === "daily_fixed";

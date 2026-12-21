@@ -1,3 +1,4 @@
+import { supportsBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
 import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
 import { backendRequest } from "@/api/backendApi";
 import type {
@@ -447,7 +448,7 @@ function row(
     configId: config?.id ?? run?.config_id ?? null,
     latestRunId: run?.id ?? null,
     scheduleCron: config?.schedule_cron ?? null,
-    backfillDays: config?.max_pages ?? null,
+    backfillDays: supportsBackfillDays(item.interface_key) ? config?.max_pages ?? null : null,
     interfaceId: item.id,
     interfaceKey: item.interface_key,
     interfaceName: interfaceNameForInterface(item),
