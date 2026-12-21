@@ -1,8 +1,28 @@
 import { adBackfillWindow } from "@/pages/data-center/adReportTasks";
-import { describe, expect, it } from "vitest";
-import { foldProductDetailDependencyRows, integrationRunDisplayStatus, moduleForInterface, taskNameForInterface, wooTaskDisplayName } from "@/pages/data-center/integrationSyncTaskApi";
+import { describe, expect, it, vi } from "vitest";
+import { foldProductDetailDependencyRows, integrationRunDisplayStatus, listIntegrationSyncTasks, moduleForInterface, taskNameForInterface, wooTaskDisplayName } from "@/pages/data-center/integrationSyncTaskApi";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
 import type { SyncTaskRow } from "@/pages/data-center/syncTaskTypes";
+
+const request = vi.hoisted(() => vi.fn());
+vi.mock("@/api/backendApi", () => ({ backendRequest: request }));
+
+it("keeps the WFS pagination limit out of the backfill-day setting", async () => {
+  const keys = ["wfsProfitOrder", "walmartReturnOrderList"];
+  request.mockResolvedValueOnce({ data: { items: keys.map(key => ({
+    id: key, provider: "lingxing", interface_key: key, display_name: key,
+    request_kind: "offset_page", outbound_enabled: true,
+  })) } }).mockResolvedValueOnce({ data: { items: keys.map(key => ({
+    id: key, interface_id: key, source_account_ref: "primary",
+    max_pages: 500, is_enabled: true,
+  })) } }).mockResolvedValueOnce({ data: { latest_runs: [], today_stats: [] } });
+
+  const { rows } = await listIntegrationSyncTasks();
+  expect(rows.map(task => [task.interfaceKey, task.backfillDays])).toEqual([
+    ["wfsProfitOrder", null],
+    ["walmartReturnOrderList", 500],
+  ]);
+});
 
 const row = (source: string, kind: string, state: SyncTaskRow["lastStatus"], runId: string): SyncTaskRow => ({
   id: `${source}-${kind}`,

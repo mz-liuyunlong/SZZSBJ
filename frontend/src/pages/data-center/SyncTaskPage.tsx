@@ -26,7 +26,7 @@ import {
   getSaveConfigGuard,
 } from "@/pages/data-center/syncTaskOperationGuards";
 import { formatSyncTaskOperationError } from "@/pages/data-center/syncTaskOperationMessages";
-import { formatSyncTaskFrequency } from "@/pages/data-center/syncTaskDisplayFormatters";
+import { formatSyncTaskFrequency, supportsBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
 import { usePageStateCache } from "@/shared/page-state/pageStateCache";
 import { useElementScrollRestoration } from "@/shared/page-state/useElementScrollRestoration";
@@ -132,7 +132,7 @@ const buildScheduleCron = (values: SyncTaskConfigFormValues) => {
 const formatAutoSyncPlan = (task: SyncTaskRow) =>
   formatSyncTaskFrequency(task.scheduleCron || task.frequency);
 
-const buildConfigPayload = (values: SyncTaskConfigFormValues) => {
+const buildConfigPayload = (interfaceKey: string, values: SyncTaskConfigFormValues) => {
   const scheduleCron = buildScheduleCron(values);
   const payload: {
     is_enabled: boolean;
@@ -147,7 +147,7 @@ const buildConfigPayload = (values: SyncTaskConfigFormValues) => {
     max_attempts: 3,
   };
 
-  if (values.backfillDays !== undefined) {
+  if (supportsBackfillDays(interfaceKey) && values.backfillDays !== undefined) {
     payload.max_pages = values.backfillDays;
   }
 
@@ -499,7 +499,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       return;
     }
 
-    const payload = buildConfigPayload(values);
+    const payload = buildConfigPayload(task.interfaceKey, values);
     if (values.autoSync && !payload.schedule_cron) {
       void messageApi.warning(
         "开启自动同步需要选择执行频率；固定时间任务需要选择每天几点执行。",

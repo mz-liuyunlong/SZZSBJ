@@ -1,3 +1,11 @@
+import { adReportTasks } from "@/pages/data-center/adReportTasks";
+
+// Only these tasks use the configuration's max_pages field as a day count.
+export const supportsBackfillDays = (interfaceKey: string) =>
+  interfaceKey === "saleStatPageList" ||
+  interfaceKey === "walmartReturnOrderList" ||
+  adReportTasks.has(interfaceKey);
+
 const pad2 = (value: number) => String(value).padStart(2, "0");
 const CHINA_UTC_OFFSET_HOURS = 8;
 const toChinaHour = (hour: number) => (hour + CHINA_UTC_OFFSET_HOURS) % 24;
