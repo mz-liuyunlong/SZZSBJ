@@ -1,3 +1,4 @@
+import { wfsOrderReviewCode } from "@/pages/data-center/wfsOrderReview";
 import { supportsBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
 import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
 import { backendRequest } from "@/api/backendApi";
@@ -125,7 +126,7 @@ export const integrationRunDisplayStatus = (
 ): SyncTaskStatus => {
   if (run.provider === "lingxing" && run.interface_key === "wfsProfitOrder"
     && run.status === "failed") {
-    if (run.error_code === "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
+    if (run.error_code === wfsOrderReviewCode
       || run.error_code === "SYNC_WFS_DETECTION_FAILED"
       || (run.records_written > 0 && [
         "SYNC_WFS_STORE_PARTIAL", "SYNC_EXECUTION_TIMEOUT",
@@ -568,6 +569,7 @@ export async function listIntegrationSyncTasks() {
       ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
       : null,
     total: run.records_seen,
+    recordsWritten: run.records_written,
     success: run.work_items_succeeded,
     failed: run.work_items_failed,
     requestId: run.request_id,
@@ -622,6 +624,7 @@ export async function listIntegrationSyncRunLogPage(params: {
         ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
         : null,
       total: run.records_seen,
+      recordsWritten: run.records_written,
       success: run.work_items_succeeded,
       failed: run.work_items_failed,
       requestId: run.request_id,

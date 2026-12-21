@@ -1,3 +1,4 @@
+import { wfsOrderReviewCode } from "@/pages/data-center/wfsOrderReview";
 import {
   Alert,
   Button,
@@ -47,6 +48,12 @@ const statusColors: Record<SyncTaskStatus, string> = {
   超时: "orange",
   已停用: "default",
   未执行: "default",
+};
+
+const overviewAlertTypes: Partial<Record<SyncTaskStatus, "success" | "info" | "warning">> = {
+  成功: "success",
+  运行中: "info",
+  部分成功: "warning",
 };
 
 const workStatusLabels: Record<string, SyncTaskStatus> = {
@@ -114,6 +121,7 @@ function formatDurationToReadable(value?: string | null) {
 }
 
 function failureStage(errorCode?: string | null) {
+  if (errorCode === wfsOrderReviewCode) return "结算订单待核对";
   if (!errorCode) return "-";
   if (errorCode.includes("AUTH")) return "授权";
   if (errorCode.includes("LOCK")) return "锁";
@@ -132,6 +140,17 @@ function failureStage(errorCode?: string | null) {
 }
 
 function diagnosisByCode(errorCode?: string | null) {
+  if (errorCode === wfsOrderReviewCode) {
+    return {
+      title: "核对 WFS 结算订单",
+      description: "部分订单的费用归属需要核对。请到任务中心的“异常中心”查看订单号、MSKU 和异常原因。",
+      suggestions: [
+        "在异常中心找到对应店铺的 WFS 结算订单，打开“核对详情”。",
+        "按订单号和 MSKU 核对领星结算明细。来源数据有更新后，再重试相同结算窗口。",
+      ],
+    };
+  }
+
   if (!errorCode) {
     return {
       title: "暂无错误码",
@@ -225,7 +244,7 @@ function buildDiagnosisText(
     `错误码：${log.errorSummary ?? "-"}`,
     `执行时间：${log.runAt}`,
     `耗时：${log.duration ?? "-"}`,
-    `执行批次：${log.success ?? 0}/${log.failed ?? 0}`,
+    `执行批次：成功 ${log.success ?? 0}，失败 ${log.failed ?? 0}`,
     `执行元信息：${rawRefs.length}`,
     `失败阶段：${failureStage(log.errorSummary)}`,
     `Work Item 错误：${
@@ -714,13 +733,7 @@ function SyncTaskLogDrawer({
                   >
                     <Alert
                       showIcon
-                      type={
-                        detailLog.status === "成功"
-                          ? "success"
-                          : detailLog.status === "运行中"
-                            ? "info"
-                            : "error"
-                      }
+                      type={overviewAlertTypes[detailLog.status] ?? "error"}
                       message={`${detailLog.status} · ${failureStage(detailLog.errorSummary)}`}
                       description={diagnosis.description}
                     />
@@ -778,7 +791,7 @@ function SyncTaskLogDrawer({
                         {
                           key: "items",
                           label: "执行批次",
-                          children: `${detailLog.success ?? 0} / ${detailLog.failed ?? 0}`,
+                          children: `成功 ${detailLog.success ?? 0}，失败 ${detailLog.failed ?? 0}`,
                         },
                         {
                           key: "raw",
@@ -788,7 +801,7 @@ function SyncTaskLogDrawer({
                         {
                           key: "records",
                           label: "数据量",
-                          children: `seen ${detailLog.total ?? 0}`,
+                          children: `读取 ${detailLog.total ?? 0} 条，写入 ${detailLog.recordsWritten ?? "—"} 条`,
                         },
                         {
                           key: "error",

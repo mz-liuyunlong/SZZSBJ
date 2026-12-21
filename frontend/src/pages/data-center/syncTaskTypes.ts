@@ -74,6 +74,7 @@ export interface SyncTaskLog {
   status: SyncTaskStatus;
   duration: string | null;
   total?: number;
+  recordsWritten?: number;
   success?: number;
   failed?: number;
   requestId: string | null;

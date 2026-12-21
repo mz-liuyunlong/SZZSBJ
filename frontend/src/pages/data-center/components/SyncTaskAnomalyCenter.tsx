@@ -1,3 +1,4 @@
+import { wfsOrderReviewCode, wfsOrderReviewReason } from "@/pages/data-center/wfsOrderReview";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Descriptions, Drawer, Input, Select, Space, Table, Tag, Typography, message } from "antd";
 import { backendRequest } from "@/api/backendApi";
@@ -45,6 +46,7 @@ const statusNames: Record<string, string> = {
 
 const guide: Record<string, string> = {
   ...sampleAnomalyGuide,
+  [wfsOrderReviewCode]: "在领星结算明细中按店铺、订单号和 MSKU 找到销售与费用记录，核对履约方式、结算日期和扣费归属。",
   DATA_PAGES_SEM_SPEND_UNATTRIBUTED:
     "在领星广告报表按店铺、业务日期查询 Campaign 和广告花费；核实商品归属。没有 Item ID 时不得猜测 SKU。",
   DATA_PAGES_CONFIRMED_SAMPLE_EXCEEDS_SALESTAT:
@@ -163,7 +165,9 @@ export default function SyncTaskAnomalyCenter() {
           { title: "订单号", dataIndex: "platform_order_no", width: 160, render: display },
           { title: "接口", dataIndex: "interface_key", width: 160 },
           { title: "异常原因", dataIndex: "error_code", width: 250,
-            render: value => sampleAnomalyNames[value] ?? value },
+            render: (value, row) => value === wfsOrderReviewCode
+              ? wfsOrderReviewReason(row.details.reason)
+              : sampleAnomalyNames[value] ?? value },
           { title: "状态", dataIndex: "status", width: 105,
             render: value => <Tag>{statusNames[value] ?? value}</Tag> },
           { title: "次数", dataIndex: "occurrence_count", width: 70 },
@@ -195,6 +199,9 @@ export default function SyncTaskAnomalyCenter() {
               { key: "financial", label: "财务状态", children: sampleFinancialStatus(selected.details) },
             ] : []),
             { key: "source", label: "接口", children: selected.interface_key },
+            ...(selected.error_code === wfsOrderReviewCode ? [
+              { key: "reason", label: "核对原因", children: wfsOrderReviewReason(selected.details.reason) },
+            ] : []),
             { key: "error", label: "错误码", children: selected.error_code },
             { key: "count", label: "累计发现次数", children: selected.occurrence_count },
             { key: "last", label: "最近发现", children: selected.last_seen_at },
