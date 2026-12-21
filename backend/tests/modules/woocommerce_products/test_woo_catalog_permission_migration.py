@@ -17,9 +17,9 @@ from app.modules.woocommerce_products.permissions import CATALOG_VIEW
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = (
-    BACKEND_ROOT / "alembic" / "versions" / "20261218_0125_woocommerce_catalog_permission.py"
+    BACKEND_ROOT / "alembic" / "versions" / "20261219_0127_woocommerce_catalog_permission.py"
 )
-PREVIOUS = "20261216_0124_pmc_wfs_lingxing_shipments"
+PREVIOUS = "20261219_0126_notice_main_merge"
 
 
 class _Bind:
@@ -44,7 +44,7 @@ def _module():
 
 def test_revision_chain_and_key_match_catalog() -> None:
     module = _module()
-    assert module.revision == "20261218_0125_woocommerce_catalog_permission"
+    assert module.revision == "20261219_0127_woocommerce_catalog_permission"
     assert module.down_revision == PREVIOUS
     assert module.KEY == CATALOG_VIEW
     definition = next(
@@ -73,7 +73,7 @@ def test_upgrade_only_registers_the_permission_key() -> None:
         assert token in sql
 
 
-def test_0124_downgrade_refuses_when_permission_is_assigned_to_a_role() -> None:
+def test_downgrade_refuses_when_permission_is_assigned_to_a_role() -> None:
     module = _module()
     bind = _Bind(scalar=1)
     module.op = SimpleNamespace(get_bind=lambda: bind)
@@ -83,7 +83,7 @@ def test_0124_downgrade_refuses_when_permission_is_assigned_to_a_role() -> None:
     assert not any("DELETE FROM app_permissions" in sql for sql, _ in bind.calls)
 
 
-def test_0124_downgrade_deletes_only_the_permission_key_when_unassigned() -> None:
+def test_downgrade_deletes_only_the_permission_key_when_unassigned() -> None:
     module = _module()
     bind = _Bind(scalar=0)
     module.op = SimpleNamespace(get_bind=lambda: bind)
