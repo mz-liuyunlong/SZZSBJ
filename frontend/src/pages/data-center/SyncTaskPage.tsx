@@ -1,5 +1,6 @@
 import { CalendarOutlined } from "@ant-design/icons";
-import { Button, Input, Modal, Select, Spin, Typography, message } from "antd";
+import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
+import { Button, DatePicker, Input, Modal, Select, Spin, Typography, message } from "antd";
 import { useEffect, useMemo, useRef, useState, type Key } from "react";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
@@ -298,6 +299,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
     }
 
     let reason = `手动触发同步：${task.taskName}`;
+    let dates: [string, string] | undefined;
     modalApi.confirm({
       title: operationGuard.confirmTitle,
       content: (
@@ -308,6 +310,14 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
           <Typography.Paragraph type="secondary">
             任务：{task.taskName}；接口：{task.interfaceName}
           </Typography.Paragraph>
+          {adReportTasks.has(task.interfaceKey) && (
+            <Typography.Paragraph>
+              补数日期（洛杉矶，最多 31 天）。留空按配置同步，选择日期只补当前广告类型。
+              <DatePicker.RangePicker
+                onChange={(value, labels) => { dates = value ? labels : undefined; }}
+              />
+            </Typography.Paragraph>
+          )}
           <Input.TextArea
             defaultValue={reason}
             rows={3}
@@ -323,9 +333,18 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       cancelText: "取消",
       onOk: async () => {
         try {
+          if (dates) {
+            try {
+              adBackfillWindow(dates);
+            } catch (error) {
+              void messageApi.warning((error as Error).message);
+              return Promise.reject(error);
+            }
+          }
           await manualRunMutation.mutateAsync({
             configId: task.configId!,
             reason,
+            ...(dates ? { dates } : {}),
           });
           void messageApi.success("已创建同步任务");
         } catch (reason_) {

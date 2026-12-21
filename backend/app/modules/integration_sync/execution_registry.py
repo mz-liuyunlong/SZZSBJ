@@ -14,7 +14,14 @@ from app.modules.integration_sync.pmc_purchase_catalog import (
 from app.modules.integration_sync.pmc_wfs_catalog import PMC_WFS_SPECS_BY_INTERFACE_KEY
 
 DATA_PAGES_EXECUTABLE_INTERFACE_KEYS = frozenset(
-    {"walmartListingList", "saleStatPageList", "walmartReturnOrderList", "walmartAdItemSpList"}
+    {
+        "walmartListingList",
+        "saleStatPageList",
+        "walmartReturnOrderList",
+        "walmartAdItemSpList",
+        "walmartAdItemSbList",
+        "walmartAdItemSvList",
+    }
 )
 
 # Pair keys prevent a provider with a coincidentally identical interface name

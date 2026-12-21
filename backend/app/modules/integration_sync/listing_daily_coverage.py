@@ -14,7 +14,8 @@ COVERAGE_EVENT = "LISTING_DAILY_COVERAGE_V1"
 SALES = "saleStatPageList"
 ADS = "walmartAdItemSpList"
 REFUNDS = "walmartReturnOrderList"
-LANES = (SALES, ADS, REFUNDS)
+AD_LANES = (ADS, "walmartAdItemSbList", "walmartAdItemSvList")
+LANES = (SALES, *AD_LANES, REFUNDS)
 REFUND_PENDING = "SYNC_REFUND_MART_PENDING"
 REFUND_VALIDATED = "SYNC_REFUND_MART_VALIDATED"
 
@@ -54,14 +55,14 @@ def completed_receipt(interface: str, runner, *, sample_conflicted: bool = False
                 )
             )
         )
-    elif interface == ADS:
+    elif interface in AD_LANES:
         cap = getattr(runner, "max_advertisers", None)
         spend = getattr(summary, "ad_unresolved_positive_spend", None)
         valid = (
             bool(advertisers)
             and type(cap) is int
             and len(advertisers) <= cap
-            and getattr(runner, "campaign_type", None) == "SP"
+            and getattr(runner, "campaign_type", None) in {"SP", "SB", "SV"}
             and _zero_count(summary, "ad_unresolved_rows")
             and isinstance(spend, (int, Decimal))
             and not isinstance(spend, bool)
@@ -79,7 +80,7 @@ def completed_receipt(interface: str, runner, *, sample_conflicted: bool = False
         "business_date": runner.business_date.isoformat(),
         "phase": "committed" if valid else "incomplete",
         "store_ids": stores,
-        "advertiser_ids": advertisers if interface == ADS else [],
+        "advertiser_ids": advertisers if interface in AD_LANES else [],
     }
 
 
@@ -102,7 +103,7 @@ def coverage_days(rows, *, store: str, start: date, cutoff: date):
         if not start <= day <= cutoff:
             continue
         if code == COVERAGE_EVENT:
-            latest[(interface, day)] = payload
+            latest[(ADS if interface in AD_LANES else interface, day)] = payload
         elif interface == REFUNDS and code in (REFUND_PENDING, REFUND_VALIDATED):
             refund_pending[day] = code == REFUND_PENDING
 

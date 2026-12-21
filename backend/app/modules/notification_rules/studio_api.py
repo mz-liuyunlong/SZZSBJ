@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 
-from . import quarantine
+from . import live_targets, quarantine
 from . import studio_runtime as rt
 from .pilot_router import runtime_db
 from .router import write_perm
@@ -36,6 +36,8 @@ class Studio(BaseModel):
     options: list[ScopeItem]
     people: dict[str, str]
     outbound: bool
+    trial_enabled: bool
+    auto_enabled: bool
     installed: bool
     rules: list[RuleOut]
 
@@ -96,12 +98,17 @@ def require_send(db: Session, spec: Spec, trial: bool = False) -> None:
         raise fail("NOTICE_SELECT_FIXED_RECIPIENT", 422)
     if not trial and not spec.maxAge:
         raise fail("NOTICE_AGE_REQUIRED", 422)
-    if not rt.channels_ready(spec.to):
-        raise fail("NOTICE_OUTBOUND_DISABLED")
-    if not set(spec.to) <= rt.permitted() or any(
-        t.startswith("webhook:") and not rt.connector(db, t) for t in sorted(spec.to)
-    ):
-        raise fail("NOTICE_TARGET_DENIED", 403)
+    if not rt.delivery_enabled(trial=trial):
+        raise fail("NOTICE_TRIAL_DISABLED" if trial else "NOTICE_AUTO_DISABLED")
+    if not rt.channels_ready(spec.to, trial=trial):
+        raise fail("NOTICE_APPLICATION_UNAVAILABLE")
+    try:
+        if not rt.valid_targets(
+            db, [t for t in spec.to if t != "owner"], rt.DirectorySnapshot(refresh=False)
+        ):
+            raise fail("NOTICE_TARGET_DENIED", 403)
+    except live_targets.FeishuTargetsError:
+        raise fail("FEISHU_DIRECTORY_READ_FAILED", 503) from None
 
 
 def choices(
@@ -198,7 +205,9 @@ def studio(
             else {},
             rules=rules,
             installed=ready,
-            outbound=rt.any_ready() and bool(rt.permitted()),
+            outbound=rt.delivery_enabled(trial=False),
+            trial_enabled=rt.delivery_enabled(trial=True),
+            auto_enabled=rt.delivery_enabled(trial=False),
         ),
     )
 

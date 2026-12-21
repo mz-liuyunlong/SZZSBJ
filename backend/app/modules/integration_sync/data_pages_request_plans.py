@@ -136,6 +136,38 @@ DATA_PAGES_REQUEST_PLAN_SPECS: Final[tuple[DataPagesRequestPlanSpec, ...]] = (
             "advertiserIds must come from advertiser/list before ad item requests run.",
         ),
     ),
+    DataPagesRequestPlanSpec(
+        parser_key="walmart_ad_item_sb_list",
+        endpoint_path="/basicOpen/multiplatform/ads/reportAdItemSbList",
+        pagination_style="page_num",
+        page_field="pageNum",
+        page_size_field="pageSize",
+        date_window_kind="date",
+        start_field="startDate",
+        end_field="endDate",
+        static_body_fields=(("paging", True),),
+        dependency_parser_key="walmart_advertiser_list",
+        runtime_required_fields=("advertiserIds", "campaignType"),
+        boundary_notes=(
+            "advertiserIds must come from advertiser/list before ad item requests run.",
+        ),
+    ),
+    DataPagesRequestPlanSpec(
+        parser_key="walmart_ad_item_sv_list",
+        endpoint_path="/basicOpen/multiplatform/ads/reportAdItemSvList",
+        pagination_style="page_num",
+        page_field="pageNum",
+        page_size_field="pageSize",
+        date_window_kind="date",
+        start_field="startDate",
+        end_field="endDate",
+        static_body_fields=(("paging", True),),
+        dependency_parser_key="walmart_advertiser_list",
+        runtime_required_fields=("advertiserIds", "campaignType"),
+        boundary_notes=(
+            "advertiserIds must come from advertiser/list before ad item requests run.",
+        ),
+    ),
 )
 
 DATA_PAGES_REQUEST_PLAN_SPECS_BY_KEY: Final = {

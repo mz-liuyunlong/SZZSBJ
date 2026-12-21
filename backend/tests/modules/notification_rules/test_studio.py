@@ -18,6 +18,7 @@ from tests.modules.notification_rules._pg_support import REVISION_0122, alembic,
 
 TARGET = "oc_" + "a" * 32
 BASE = "/api/business-rules/notification-studio"
+STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
 
 
 def rule():
@@ -68,18 +69,25 @@ def seed_main_dependencies(conn):
 
 
 def verify_merge(target, engine, first):
-    for rev in (first, "head"):
+    # This fixture seeds only the two notification merge parents' dependencies.
+    for rev in (first, STUDIO_MERGE_REVISION):
         result = alembic(target, rev)
         assert result.returncode == 0, result.stderr[-800:]
     with engine.connect() as conn:
         assert conn.scalars(text("SELECT version_num FROM alembic_version")).all() == [
-            "20261219_0126_notice_main_merge"
+            STUDIO_MERGE_REVISION
         ]
         assert conn.scalar(text("SELECT count(*) FROM app_permissions")) == 4
         assert conn.scalar(text("SELECT to_regclass('ops_notice_heads') IS NOT NULL"))
 
 
 def test_studio_pg(monkeypatch):
+    monkeypatch.setenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED", "true")
+    monkeypatch.delenv("SZZSBJ_NOTICE_TARGETS", raising=False)
+    monkeypatch.delenv("NOTICE_STUDIO_AUTO_ENABLED", raising=False)
+    monkeypatch.delenv("NOTICE_STUDIO_TRIAL_ENABLED", raising=False)
+    directory = {"groups": [], "people": []}
+    monkeypatch.setattr(rt.live_targets, "fetch_live_targets", lambda **_: directory)
     with isolated_database("studio") as url:
         assert alembic(url, REVISION_0122, command="stamp").returncode == 0
         engine = create_engine(url, hide_parameters=True)
@@ -122,12 +130,34 @@ def test_studio_pg(monkeypatch):
         assert c.post(BASE, json=cmd).status_code == 200
         assert c.post(BASE, json=cmd).status_code == 409
         cmd.update(version=1, action="上线")
-        monkeypatch.setattr(rt, "enabled", lambda: False)
+        monkeypatch.setattr(rt, "application_ready", lambda: False)
         assert c.post(BASE, json=cmd).status_code == 409
-        monkeypatch.setattr(rt, "enabled", lambda: True)
-        monkeypatch.setattr(rt, "permitted", lambda: set())
+        monkeypatch.setattr(rt, "application_ready", lambda: True)
         assert c.post(BASE, json=cmd).status_code == 403
-        monkeypatch.setattr(rt, "permitted", lambda: {TARGET})
+
+        def unavailable(**_):
+            raise rt.live_targets.FeishuTargetsError("FEISHU_DIRECTORY_READ_FAILED")
+
+        with monkeypatch.context() as failed:
+            failed.setattr(rt.live_targets, "fetch_live_targets", unavailable)
+            assert c.post(BASE, json=cmd).status_code == 503
+            assert (
+                c.post(BASE + "/trial", json=dict(request_id=str(uuid4()), spec=rule())).status_code
+                == 503
+            )
+        directory["groups"].append(dict(id=TARGET, enabled=True))
+        monkeypatch.setenv("NOTICE_STUDIO_AUTO_ENABLED", "false")
+        state = c.get(BASE).json()["data"]
+        assert state["trial_enabled"] and not state["auto_enabled"]
+        assert c.post(BASE, json=cmd).status_code == 409
+        assert (
+            c.post(
+                BASE + "/trial",
+                json=dict(request_id=str(uuid4()), spec=dict(rule(), to=["ou_nonexistent"])),
+            ).status_code
+            == 403
+        )
+        monkeypatch.setenv("NOTICE_STUDIO_AUTO_ENABLED", "true")
         assert c.post(BASE, json=dict(cmd, spec=dict(rule(), account="other"))).status_code == 403
         assert c.post(BASE, json=dict(cmd, spec=dict(rule(), maxAge=None))).status_code == 422
         assert c.post(BASE, json=cmd).status_code == 200
@@ -197,7 +227,6 @@ def test_studio_pg(monkeypatch):
         assert len(sent) == 4
         assert c.get(BASE + "/deliveries").json()["data"][0]["status"] == "blocked"
         person = "ou_" + "b" * 32
-        monkeypatch.setattr(rt, "permitted", lambda: {TARGET, person, "owner"})
         with factory.begin() as s:
             s.execute(
                 text(
@@ -216,6 +245,7 @@ def test_studio_pg(monkeypatch):
             assert not rt.resolve_owner(s, "secondary", "abc")
             assert not rt.resolve_owner(s, "primary", None)
         assert c.get(BASE).json()["data"]["people"][person] == "owner"
+        exercise_trial_only(c, factory, monkeypatch, directory, person)
         exercise_connector(app, factory, monkeypatch)
         with factory.begin() as db:
             db.execute(text("INSERT INTO gov_integration_sync_configs VALUES ('secondary')"))
@@ -227,7 +257,6 @@ def test_studio_pg(monkeypatch):
             "options"
         ]
         assert opts == [dict(ref="primary", code="1", label="Shop")]
-        monkeypatch.setattr(rt, "permitted", lambda: {TARGET})
         multi = dict(pub, id=str(uuid4()), spec=dict(purchase, account=None))
         assert c.post(BASE, json=multi).json()["data"]["account"] == ["primary", "secondary"]
         single = dict(
@@ -273,6 +302,7 @@ def test_studio_pg(monkeypatch):
         assert c.post(BASE + "/trial", json=payload).status_code == 409
         app.dependency_overrides[get_optional_principal] = lambda: Principal("2", frozenset())
         assert c.get(BASE).status_code == 403
+        assert c.post(BASE + "/trial", json=payload).status_code == 403
         engine.dispose()
 
 
@@ -328,7 +358,7 @@ def test_actual_model_projections_and_empty_rollback():
         engine.dispose()
         result = alembic(target, REVISION_0122, command="downgrade")
         assert result.returncode == 0, result.stderr[-550:]
-        assert alembic(target, "head").returncode == 0
+        assert alembic(target, STUDIO_MERGE_REVISION).returncode == 0
 
 
 def test_schedule_boundaries():
@@ -383,7 +413,7 @@ def test_inventory_template():
 
 def test_webhook_channels(monkeypatch):
     hook = "webhook:" + str(uuid4())
-    monkeypatch.setattr(rt, "enabled", lambda: False)
+    monkeypatch.setattr(rt, "application_ready", lambda: False)
     monkeypatch.setenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED", "false")
     assert not rt.channels_ready([hook])
     monkeypatch.setenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED", "true")
@@ -430,7 +460,6 @@ def exercise_connector(app, factory, monkeypatch):
     target = "webhook:" + ident
     spec = dict(rule(), to=[target], messageFields=["records_written"], body="{运行状态}")
     payload = dict(spec=spec, request_id=str(uuid4()))
-    monkeypatch.setattr(rt, "permitted", lambda: {target})
     monkeypatch.setenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED", "false")
     assert c.post(BASE + "/trial", json=payload).status_code == 409
     monkeypatch.setenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED", "true")
@@ -483,3 +512,77 @@ def test_directory_without_sending(monkeypatch):
     monkeypatch.setattr(directory.FeishuDirectoryService, "from_settings", lambda _: client)
     monkeypatch.setattr(directory, "_list_groups", lambda *_: [])
     assert directory.fetch_live_targets() == {"groups": [], "people": []}
+
+
+def exercise_trial_only(c, factory, monkeypatch, directory, person):
+    trial = BASE + "/trial"
+    user = "ou_visible_person"
+    directory["people"] = [dict(id=user, enabled=True)]
+    before = c.get(BASE).json()["data"]["rules"]
+    attempted = []
+
+    class Sender:
+        def send_notice_text(self, *, chat_id, message, delivery_id):
+            assert message.startswith("【试发】")
+            attempted.append(chat_id)
+            return "test-receipt"
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rt.FeishuService, "from_settings", lambda: Sender())
+        mp.setenv("NOTICE_STUDIO_AUTO_ENABLED", "false")
+        payload = dict(request_id=str(uuid4()), spec=dict(rule(), to=[TARGET, person, user]))
+        assert c.post(trial, json=payload).status_code == 200
+        directory["people"] = []
+        rt.run_studio_tick()
+        assert set(attempted) == {TARGET, person} and len(attempted) == 2
+        with factory.begin() as db:
+            assert (
+                db.scalar(
+                    text("select status from ops_notice_outbox where target=:t"), dict(t=user)
+                )
+                == "blocked"
+            )
+            db.execute(text("update app_users set is_active=false where id=2"))
+        assert (
+            c.post(
+                trial, json=dict(request_id=str(uuid4()), spec=dict(rule(), to=[person]))
+            ).status_code
+            == 403
+        )
+        assert c.get(BASE).json()["data"]["rules"] == before
+        over_limit = [f"ou_fixture_{i}" for i in range(10)]
+        directory["people"] = [dict(id=t, enabled=True) for t in over_limit]
+        assert (
+            c.post(
+                trial, json=dict(request_id=str(uuid4()), spec=dict(rule(), to=over_limit))
+            ).status_code
+            == 429
+        )
+        mp.setenv("NOTICE_STUDIO_TRIAL_ENABLED", "false")
+        assert c.post(trial, json=payload).status_code == 409
+        mp.setenv("NOTICE_STUDIO_AUTO_ENABLED", "true")
+        state = c.get(BASE).json()["data"]
+        assert state["auto_enabled"] and not state["trial_enabled"]
+        assert c.post(trial, json=payload).status_code == 409
+
+
+def test_production_mode_defaults_and_emergency_stop(monkeypatch):
+    from types import SimpleNamespace
+
+    for key in (
+        "BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED",
+        "NOTICE_STUDIO_TRIAL_ENABLED",
+        "NOTICE_STUDIO_AUTO_ENABLED",
+        "SZZSBJ_NOTICE_TARGETS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    settings = SimpleNamespace(app_env=rt.AppEnvironment.LOCAL)
+    monkeypatch.setattr(rt, "get_settings", lambda: settings)
+    assert not rt.delivery_enabled(trial=True) and not rt.delivery_enabled(trial=False)
+    settings.app_env = rt.AppEnvironment.PRODUCTION
+    assert rt.delivery_enabled(trial=True) and rt.delivery_enabled(trial=False)
+    monkeypatch.setenv("NOTICE_STUDIO_TRIAL_ENABLED", "true")
+    monkeypatch.setenv("NOTICE_STUDIO_AUTO_ENABLED", "true")
+    for stop in ("false", "", "invalid"):
+        monkeypatch.setenv("BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED", stop)
+        assert not rt.delivery_enabled(trial=True) and not rt.delivery_enabled(trial=False)

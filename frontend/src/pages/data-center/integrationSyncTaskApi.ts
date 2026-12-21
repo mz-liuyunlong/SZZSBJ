@@ -1,3 +1,4 @@
+import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
 import { backendRequest } from "@/api/backendApi";
 import type {
   SyncScheduleItem,
@@ -175,7 +176,7 @@ const dataPagesInterfaceKeys = new Set([
   "orderV2List",
   "walmartReturnOrderList",
   "walmartAdvertiserList",
-  "walmartAdItemSpList",
+  ...adReportTasks,
 ]);
 
 const pmcPurchaseInterfaceKeys = new Set([
@@ -214,7 +215,7 @@ export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): S
   if (dataPagesInterfaceKeys.has(item.interface_key)) {
     if (
       item.interface_key === "walmartAdvertiserList"
-      || item.interface_key === "walmartAdItemSpList"
+      || adReportTasks.has(item.interface_key)
     ) {
       return "广告";
     }
@@ -250,7 +251,9 @@ const chineseTaskNames: Record<string, string> = {
   orderV2List: "订单明细同步",
   walmartReturnOrderList: "退款退货同步",
   walmartAdvertiserList: "广告账户同步",
-  walmartAdItemSpList: "广告报表同步",
+  walmartAdItemSpList: "SP 商品广告同步",
+  walmartAdItemSbList: "SB 品牌广告同步",
+  walmartAdItemSvList: "SV 视频广告同步",
   productList: "产品管理同步",
   batchGetProductInfo: "产品详情同步",
   purchasePlanList: "采购计划同步",
@@ -274,7 +277,9 @@ const chineseInterfaceNames: Record<string, string> = {
   orderV2List: "沃尔玛订单明细接口",
   walmartReturnOrderList: "沃尔玛退款退货接口",
   walmartAdvertiserList: "沃尔玛广告账户接口",
-  walmartAdItemSpList: "沃尔玛广告商品报表接口",
+  walmartAdItemSpList: "沃尔玛 SP 商品广告报表",
+  walmartAdItemSbList: "沃尔玛 SB 品牌广告报表",
+  walmartAdItemSvList: "沃尔玛 SV 视频广告报表",
   productList: "领星产品列表接口",
   batchGetProductInfo: "领星产品详情接口",
   purchasePlanList: "领星采购计划接口",
@@ -309,8 +314,8 @@ const descriptionForInterface = (item: InterfaceDto) => {
     return "前端可配置的退款退货同步：同步退款退货数据，可按美国业务日期回刷最近几天。";
   }
 
-  if (item.interface_key === "walmartAdItemSpList") {
-    return "前端可配置的广告报表同步：同步广告账户与广告报表，可按美国业务日期回刷最近几天。";
+  if (adReportTasks.has(item.interface_key)) {
+    return "按洛杉矶业务日独立拉取此类广告。三类报表齐全后才更新当日汇总。";
   }
 
   if (
@@ -685,14 +690,16 @@ const idempotencyKey = (operation: string, id: string) => (
   `frontend:${operation}:${id}:${Date.now()}`
 );
 
-export async function createIntegrationSyncManualRun(configId: string, reason: string) {
+export async function createIntegrationSyncManualRun(configId: string, reason: string, dates?: [string, string]) {
+  const action = dates ? "backfill" : "run";
   const response = await backendRequest<SyncRunCreatedDto>(
-    `/api/integrations/sync-configs/${configId}/run`,
+    `/api/integrations/sync-configs/${configId}/${action}`,
     {
       method: "POST",
       body: JSON.stringify({
         reason,
-        idempotency_key: idempotencyKey("manual-run", configId),
+        ...(dates ? adBackfillWindow(dates) : {}),
+        idempotency_key: idempotencyKey(dates ? "ad-backfill" : "manual-run", configId),
       }),
     },
   );

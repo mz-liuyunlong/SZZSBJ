@@ -566,9 +566,34 @@ class WalmartRefundItemFact(Base):
     )
 
 
+class WalmartAdDailyCoverage(Base):
+    __tablename__ = "gov_walmart_ad_daily_coverage"
+    __table_args__ = (
+        CheckConstraint("ad_type IN ('sp','sb','sv')", name="ad_coverage_type_ck"),
+        CheckConstraint(
+            "row_count >= 0 AND ad_spend_amount >= 0 AND currency_code='USD'",
+            name="ad_coverage_values_ck",
+        ),
+    )
+
+    source_account_ref: Mapped[str] = mapped_column(String(128), primary_key=True)
+    business_date_la: Mapped[date] = mapped_column(Date, primary_key=True)
+    ad_type: Mapped[str] = mapped_column(String(2), primary_key=True)
+    advertiser_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(nullable=False)
+    pages: Mapped[list[dict[str, str]]] = mapped_column(JSONB, nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    ad_spend_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    currency_code: Mapped[str] = mapped_column(String(3), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class WalmartAdItemSpDailyFact(Base):
     __tablename__ = "fact_walmart_ad_item_sp_daily"
+    ad_type: Mapped[str | None] = mapped_column(String(2))
     __table_args__ = (
+        CheckConstraint("ad_type IN ('sp','sb','sv')", name="ad_fact_type_ck"),
         UniqueConstraint(
             "business_date_la", "source_account_ref", "advertiser_id", "source_line_hash"
         ),

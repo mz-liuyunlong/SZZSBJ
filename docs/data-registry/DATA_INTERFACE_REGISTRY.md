@@ -1,5 +1,19 @@
 # Data Interface Registry
 
+## 2026-12-21 Walmart 三类广告日报（本地开发，生产未切换）
+
+[数据源决策](../data-sources/decisions/walmart-ads-daily-sync-decision.md) · [PRP](../../PRPs/walmart-ads-daily-sync.md) · [任务中心 SOP 与回滚](../runbooks/walmart-ads-daily-sync.md)
+
+| 任务或数据集 | 来源与用途 | 约束 |
+|---|---|---|
+| walmartAdItemSpList | 领星 reportAdItemSpList，SP 手动、自动 | 复用原配置 |
+| walmartAdItemSbList | 领星 reportAdItemSbList，sba | 新配置默认关闭 |
+| walmartAdItemSvList | 领星 reportAdItemSvList，video | 新配置默认关闭 |
+| gov_walmart_ad_daily_coverage | 来源账号、洛杉矶日、类型、广告主、执行批次、脱敏页引用、条数、USD 和发布时间 | 单类型覆盖不代表整日完成 |
+| fact_walmart_ad_item_sp_daily.ad_type | 三类齐全后按日发布，sp / sb / sv | 历史未分类允许 NULL，禁止默认归 SP |
+
+任务中心沿用 POST /api/integrations/sync-configs/{config_id}/backfill、现有权限和审计。广告补数窗口最多 31 个洛杉矶业务日。财务结算读取及历史重算另行验收。
+
 ## 2026-12-18 通知指标目录 P1（candidate）
 
 数据源决策：`docs/data-sources/decisions/notification-metrics-catalog-decision.md`；PRP：`PRPs/notification-metrics-catalog.md`；API：`docs/api/notification-metrics-catalog.md`；SOP：`docs/sop/notification-metrics-catalog.md`；交接：`docs/delivery/notification-metrics-catalog-handoff.md`。仅唯一采购逾期指标，P1 只做草稿与合成模拟，投递 0，无外发、无外部 API、无生产迁移。
@@ -756,6 +770,7 @@ No new permission catalog entries, migrations, provider endpoints, business tabl
 | 功能 | 数据输入和输出 | 访问 |
 |---|---|---|
 | 通知规则管理 | /api/business-rules/notification-studio，版本、草稿、试发和投递查询；ops_notice_versions / heads / states / outbox | 超级管理员，持久用户校验，按治理账号绑定 |
-| 定时判断 | 七个页面的现有数据表与有效人员映射，逐页字段见 docs/data-sources/decisions/notification-studio.md | business_connectors.notification_tick，主动外发默认关闭 |
+| 定时判断 | 八个页面的现有数据表与有效人员映射，逐页字段见 docs/data-sources/decisions/notification-studio.md | business_connectors.notification_tick，按试发与自动发送分别校验，自动发送仅限当前上线版本 |
+| 目标复核 | 已启用飞书群机器人、应用可见目录、有效用户绑定，动态归属沿用负责人映射 | 试发或上线时校验，Worker 在投递前复核，沿用投递记录与限额 |
 
 契约见 docs/api/notification-studio.md。启用新规则须明确指定数据有效期。旧版 P1 目录维持草稿范围。
