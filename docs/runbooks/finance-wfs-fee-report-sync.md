@@ -88,13 +88,13 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 | `WFS_REPORT_WALMART_ERROR` | 沃尔玛请求 ERROR | 第二天自动重排（结算报表换窗口；仓储费重排一次） |
 | `WFS_REPORT_NOT_GENERATED` | 6 小时没生成 | 同上 |
 | `WFS_REPORT_PII_BLOCKED` | 疑似个人信息（只记列名） | 不存不导、不自动重排；交 Rocky 看报表版式 |
-| `WFS_STORAGE_DAYS_MISMATCH` | 仓储费天数和账期不符 | 不导入、不自动重排；财务核对后人工导入 |
+| `WFS_STORAGE_DAYS_MISMATCH` | 仓储费天数和账期不符 | 不导入、不自动重排；财务核对报告覆盖的日期后再处理 |
 | `WFS_REPORT_IMPORT_REJECTED` | 导入拒收（原因在 `warnings`） | 照原因处理，和手动导入一样 |
 | `WFS_REPORT_PAUSED` | 任务中心关了 / 店不在白名单 / 没子服务器 | 不调沃尔玛、不计失败；开关回来自动继续 |
 | `WFS_REPORT_ROUTE_*`（`NOT_ROUTED` / `SSH_FAILED` / `EXECUTOR_MISMATCH` / `TOKEN_UNAVAILABLE`） | 线路没就绪，一定没发出 | 不计失败、15 分钟后再试；超过 1 小时任务中心标红：查子服务器、脚本指纹、Token 云函数 |
 | `WFS_REPORT_ROUTE_NO_REPLY` / `_RESULT_UNKNOWN` | 请求已交给子服务器、没拿到可信答复 | 计一次远端失败；下单时任务记 `SUBMIT_UNKNOWN`，下一轮先列请求找它，一小时内不重下 |
 | `WFS_REPORT_EXEC_*` | 子服务器脚本拒绝或下载出错（如 `DOWNLOAD_HOST_DENIED`） | 计一次远端失败；拒绝类（QUERY / BODY / OPERATION_DENIED）说明代码和脚本版本不一致，交代码AI |
-| `WFS_REPORT_TOO_LARGE` | 报表超过通道体积上限（ZIP 3.5MB） | 直接失败不重试；调小结算报表回看天数，或卖家后台下载后手动导入 |
+| `WFS_REPORT_TOO_LARGE` | 报表超过通道体积上限（ZIP 3.5MB） | 直接失败不重试；调小结算报表回看天数后重新拉取 |
 | `WFS_REPORT_SUBMIT_EXHAUSTED` | 同一任务下单 3 次都没拿到请求号 | 第二天重排 |
 
 ## 8. 评价加速器（单独开关，默认关）

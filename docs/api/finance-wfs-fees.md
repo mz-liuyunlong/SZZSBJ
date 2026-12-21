@@ -1,7 +1,7 @@
 # 财务 · WFS 费用明细（`/api/finance/wfs-fees`）
 
 Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示已归属到商品的全部 WFS 费用；导入按钮所有店铺可用；
-接口拉取已移除（见「同步」节），三类报表人工导入。PRP：`PRPs/finance-wfs-fees-v1.md`、`PRPs/finance-settlement-profit-v3.md` PR-0。
+页面仅支持手工导入入库运输报告。结算与仓储费报表走「自动拉取」。PRP：`PRPs/finance-wfs-fees-v1.md`、`PRPs/finance-settlement-profit-v3.md` PR-0。
 
 ## 费用范围与来源
 
@@ -39,7 +39,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 | `GET /summary`（参数同 `/lines`，不分页） | view | 店铺 × 账单期 × 类型 汇总 + 合计，筛选与明细同一口径 |
 | `GET /checks?store_id&report_key&only_problem` | view | 核对结果（默认只给没核实的问题） |
 | `GET /files?store_id&fee_source` | view | 文件记录 |
-| `POST /imports`（body = 文件；头 `X-File-Name`、`X-Store-Id`、`X-Period-Start`、`X-Period-End`） | import | 上传一份报表（CSV，或卖家后台下载的 ZIP：只取里面的 .csv，≤50 个、每个解压后 ≤16MB、合计 ≤64MB），返回 `items`（每个 CSV 一条）；不用选店铺（Rocky 11-13）：结算报表按 Partner ID（`FINANCE_WFS_PARTNER_STORE_MAP` → 以前导入过的同一 Partner ID）认店，其余按文件里的 SKU / GTIN / Item ID 对商品表投票（只有一家店覆盖 ≥ 80% 的可匹配行、且可匹配行 ≥ 有商品信息行的 50% 才算；学到的 Partner 店铺与投票不一致 → 拒收待人选）；文件名里的 Partner ID 只给没有费用行的文件兜底；同一份文件（按内容）已导入到别的店 → 拒收；认不出才拒收并返回 `needs_store=true`，页面在那一行选店后带 `X-Store-Id` 重传——`X-Store-Id` 只补认不出的，不覆盖认出的；接口下载的仓储报表（没有汇总块）要账期头 |
+| `POST /imports`（body = 文件；头 `X-File-Name`、`X-Store-Id`） | import | 仅接收入库运输报告。按内容识别 CSV；ZIP 逐个处理 CSV（最多 50 个，每个解压后 ≤16MB、合计 ≤64MB）。返回 `items`，其他类型逐文件标为 `rejected` 并给出原因。账期取自报告；认不出店铺时返回 `needs_store=true`，选店后带 `X-Store-Id` 重传。 |
 | `POST /lines/{id}/adjust` `{kind: realloc|company, reason, payload:{shares:[{gtin,item_id,msku,amount}]}}` | adjust | 分摊合计必须等于原金额 |
 | `POST /checks/verify` `{store_id, report_key, fee_type, reason}` | adjust | 标已核实；金额变了自动清掉 |
 | `GET /report-sync` | view | 自动拉取状态（WF-2）：`enabled`（任务中心这条开没开）、`schedule_enabled`（定时开没开：没开时点一次只推进一步）、`unfinished`（能跑的店里未完成的任务数）、`stores`（能拉的店铺代码）、`planned`（现在拉会新排的，按类型计数，只算不写）、`skipped_today`（今天已排过、会跳过的）、`running`、`last_run`、`active_jobs`、`failed_7d`、`not_ready`（线路未就绪的店和起始时间） |
@@ -50,7 +50,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 ## 配置
 
-- `FINANCE_WFS_PARTNER_STORE_MAP`：结算报表 Partner ID → 店铺 id 的 JSON，真实值只在线上 app.env。没配的店铺上传结算报表时要选店铺。
+- `FINANCE_WFS_PARTNER_STORE_MAP`：结算报表 Partner ID → 店铺 id 的 JSON，真实值只在线上 app.env。用于按 Partner ID 识别店铺。
 - `media_storage_root`：原件存档（同资金流水）。
 
 ## 历史数据
@@ -86,7 +86,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH」通道，该通道已废弃（Mac 密钥删除、唯一通道改为云函数 GET JSON，不能下载报表文件），线上从未跑通。随结算利润 v3 PR-0 移除：`/sync/status`、`/sync` 接口与页面「同步」按钮、任务中心登记 `walmart` / `walmartWfsFeeReports` 与其 handler、远端执行器 / 运行器、登记脚本。
 保留：0091 的表（`ops_walmart_wfs_report_jobs`、`fact_walmart_wfs_inbound_items`，不删不改）、ZIP 解析与导入服务层（页面导入继续用）；入库货件明细与按货件分摊代码标「不启用」。权限键 `action:finance:wfs-fees:sync` 保留登记、无接口使用。
-三类报表（结算、仓储费、入库运输）都从卖家后台下载后页面导入，每月一次。
+当时三类报表（结算、仓储费、入库运输）都从卖家后台下载后页面导入，每月一次。
 
 ### 结算报表里的店铺周汇总行（PR-0，2026-11-24）
 

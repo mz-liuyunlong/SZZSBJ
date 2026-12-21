@@ -359,10 +359,7 @@ def _too_large(session: Session, job_id: UUID, ctx: StepContext) -> str:
         return "stale"
     job.warnings = [
         {
-            "text": (
-                "报表超过通道体积上限（ZIP 3.5MB）；"
-                "结算报表可调小回看天数，或到卖家后台下载后手动导入"
-            ),
+            "text": ("报表超过通道体积上限（ZIP 3.5MB）；结算报表可调小回看天数后重新拉取"),
             "known": False,
         }
     ]

@@ -52,6 +52,7 @@ from app.modules.wfs_fees.parsing import (
     ParsedLine,
     ParsedReport,
     ParseError,
+    detect,
     friday_of,
     parse,
 )
@@ -141,6 +142,7 @@ class WfsFeeService:
         origin: str = "upload",
         sync_run_id: UUID | None = None,
         archive_when_no_new: bool = True,
+        inbound_only: bool = False,
     ) -> ImportResult:
         """导入一份报表。
 
@@ -152,8 +154,18 @@ class WfsFeeService:
         if root is None:
             raise StorageNotConfiguredError
         sha256 = hashlib.sha256(content).hexdigest()
+        source = None
         try:
-            report = parse(content, period_start=period_start, period_end=period_end)
+            if inbound_only:
+                try:
+                    source = detect(content)
+                except ParseError as exc:
+                    raise ParseError("请上传入库运输报告的原始 CSV") from exc
+                if source != FEE_SOURCE_INBOUND:
+                    raise ParseError("手工导入仅支持入库运输报告")
+            report = parse(
+                content, fee_source=source, period_start=period_start, period_end=period_end
+            )
         except ParseError as exc:
             return self._reject(
                 file_name,
@@ -161,7 +173,7 @@ class WfsFeeService:
                 content,
                 root,
                 store_id or "",
-                "settlement",
+                source or FEE_SOURCE_SETTLEMENT,
                 str(exc),
                 actor,
                 request_id,

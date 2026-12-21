@@ -241,7 +241,7 @@ def list_files(
     "/imports",
     responses=ERRORS,
     operation_id="uploadFinanceWfsFeeReport",
-    summary="上传一份报表（结算 / 仓储 / 入库运输 CSV，或卖家后台 ZIP）；多文件 = 多次调用",
+    summary="上传一份报表（仅入库运输 CSV，或卖家后台 ZIP）；多文件 = 多次调用",
 )
 async def upload_report(
     request: Request,
@@ -265,6 +265,7 @@ async def upload_report(
     try:
         for part_name, part in parts:
             result = service.upload(
+                inbound_only=True,
                 file_name=part_name[:255],
                 content=part,
                 actor=principal.user_id,
