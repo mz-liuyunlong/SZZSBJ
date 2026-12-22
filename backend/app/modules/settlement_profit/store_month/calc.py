@@ -194,11 +194,18 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     first = min((w[0] for w in windows), default=None)
     last = max((w[1] for w in windows), default=None)
     plan, sem = fee_periods.load(session, store_id, bill_rows)
+    requested = set(plan.offsite)
+    if plan.billing:
+        requested.update(plan.billing.requested())
     ads = (
-        sources.read_ads(session, store_id=store_id, start=min(plan.offsite), end=max(plan.offsite))
-        if plan.offsite
+        sources.read_ads(session, store_id=store_id, start=min(requested), end=max(requested))
+        if requested
         else sources.AdReports()
     )
+    if plan.billing:
+        plan.offsite = plan.billing.reconcile(plan.offsite, ads)
+        ads.spend = [row for row in ads.spend if row[0] in plan.offsite]
+        ads.store_only = [row for row in ads.store_only if row.day in plan.offsite]
     snaps = (
         sources.review_snapshots(session, store_id=store_id, start=first, end=last)
         if first and last

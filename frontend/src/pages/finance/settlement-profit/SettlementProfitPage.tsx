@@ -45,7 +45,7 @@ const pendingReason: Record<string, string> = {
 const HELP: HelpSection[] = [
   { title: "这页看什么", body: "店铺结算利润按沃尔玛账单实际收支扣除订单成本。仓储未分配也计入，头程已含的入仓费不重复扣，公司专属收支另列。商品小计按筛选后的商品和广告日报计算。日报与实扣差额只供核查，正数表示日报更高。搜索商品或翻页不改变店铺总额。" },
   { title: "数据从哪来", body: "订单行来自订单审核算好的结果；账单期和账单明细来自沃尔玛回款账单同步；仓储费、调拨费、其他 WFS 服务费来自 WFS 费用明细；评价加速器按每周快照的新增评论数和当天售价分摊；站内 SEM 来自沃尔玛扣费记录和效果报表，站外 SP、SV、SB 来自领星已发布日报；汇率按每期账单日所在月的汇率。账单月按设置里的分界日把期归到月。" },
-  { title: "广告怎么归期", body: "站外日报优先使用沃尔玛完整账期。两期只共享首尾日期时，归截止日所在期。其他重叠费用待核。站内 SEM 发票仅倒置一天且结算扣款、发票和截止日日报唯一对平时按截止日匹配，在下方对平表标记。已发布的零花费显示为 0。" },
+  { title: "广告怎么归期", body: "站外广告按沃尔玛广告扣款行的计费日期核对。多日从起日次日算至截止日，单日取当天。领星日报收齐且金额对平后才计入商品，未匹配消耗按原账期在下方单列，不能直接认定为欠款。站内 SEM 发票仅倒置一天且结算扣款、发票和截止日日报唯一对平时按截止日匹配，在下方对平表标记。已发布的零花费显示为 0。" },
   { title: "货本不全", body: "订单行的货本为空时不当 0 加进来，这一行标黄、写「货本不全 N 行」，结算利润旁也标「货本不全」。去订单审核把成本补上，再回来重算。" },
   { title: "待数据", body: "某商品缺少广告记录时，对应列显示「待数据」。明确上报的零花费显示为 0。出现「广告数据不全」时，商品行只扣除了已确认的花费，店铺仍按账单实扣。包装费待补时显示「等发货单」。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
   { title: "未匹配 ItemID", body: "订单行对不上 Listing 的商品，按 MSKU 单独一行显示「未匹配 ItemID」。补好 Listing 映射后重算，金额会回到对应的商品上。" },
@@ -179,6 +179,18 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
       if (disputed && typeof disputed === "object" && Object.keys(disputed).length) notes.push("站外跨期待核");
       if (Array.isArray(missing) && missing.length) notes.push(`${missing.join("、").toUpperCase()} 待核对`);
       if (detail.ad_store_only_usd) notes.push("有费用仅归店");
+      const cycles = detail.offsite_matched_cycles;
+      if (Array.isArray(cycles)) {
+        for (const cycle of cycles) {
+          notes.push(`站外已核 ${cycle.start} 至 ${cycle.end}，$${Number(cycle.usd).toFixed(2)}`);
+        }
+      }
+      if (Number(detail.offsite_pending_debits) > 0) notes.push(`站外扣款待核 ${detail.offsite_pending_debits} 笔`);
+      const unmatched = detail.offsite_unmatched_usd;
+      if (unmatched && typeof unmatched === "object" && Object.keys(unmatched).length) {
+        const lines = Object.entries(unmatched).map(([k, v]) => `${k.toUpperCase()} $${Number(v).toFixed(2)}`);
+        notes.push(`本期未匹配消耗（未扣商品）${lines.join("、")}`);
+      }
       return notes.length ? notes.join("，") : "—";
     } },
     { title: "沃尔玛实际打款", width: 120, align: "right" as const, render: (_: unknown, r: ApiReconcileRow) => (r.walmart_payable_usd == null ? "—" : <FinMoney value={num(r.walmart_payable_usd)} cur="USD" />) },

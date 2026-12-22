@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.modules.sem_ads.models import WalmartSemBillingRecord as Invoice
 from app.modules.settlement_profit.order_review.rules import BillRow
 from app.modules.settlement_profit.store_month import sources
+from app.modules.settlement_profit.store_month.ad_billing import WPA, Billing, Debit
 from app.modules.walmart_bills.models import WalmartBillLine as Bill
 from app.modules.walmart_bills.models import WalmartBillPeriod as Period
 from app.modules.wfs_fees.models import WalmartWfsFeeLine
@@ -25,6 +26,7 @@ INBOUND = "WFS InboundTransportationFee"
 class FeePeriods:
     # 同日可能跨两个账单月。只加载当月的期会让两个重算各扣一次。
     offsite: dict[date, set[str]] = field(default_factory=dict)
+    billing: Billing | None = None
     sem: dict[date, str] = field(default_factory=dict)
     sem_corrected: dict[str, list[date]] = field(default_factory=dict)
     sem_pending: dict[str, list[tuple[date, Decimal]]] = field(default_factory=dict)
@@ -177,19 +179,50 @@ def load(
             Period.walmart_period_end_date,
             Period.period_start_date,
             Period.period_end_date,
+            Period.walmart_account_rows,
         ).where(
             Period.source_account_ref == sources.SOURCE_REF,
             Period.store_id == store_id,
             Period.line_count > 0,
         )
     )
-    ranges = list(windows)
+    billing = Billing()
+    billing.add_bills(bill_rows)
+    plan.billing = billing
+    ranges = []
+    for key, a, b, start, end, evidence in windows:
+        billing.add_period(key, evidence or [])
+        ranges.append((key, a, b, start, end))
     official = {key for key, a, b, _, _ in ranges if a and b and a <= b}
     plan.offsite = offsite_days(
         [(key, a, b) if key in official else (key, start, end) for key, a, b, start, end in ranges],
         keys,
         platform=official,
     )
+    billing.adjacent = billing.neighbors(keys, plan.offsite)
+    if billing.adjacent:
+        adjacent_rows = session.execute(
+            select(Bill.report_key, Bill.posted_date, Bill.amount).where(
+                Bill.source_account_ref == sources.SOURCE_REF,
+                Bill.store_id == store_id,
+                Bill.report_key.in_(sorted(billing.adjacent)),
+                Bill.transaction_description == WPA,
+                Bill.currency_code == "USD",
+                Bill.amount < 0,
+                Bill.delete_flag == 0,
+                Bill.missing_since.is_(None),
+            )
+        )
+        for other, posted, charge in adjacent_rows:
+            if posted:
+                debit = Debit(other, posted, charge)
+                if any(d in plan.offsite for cycle in billing.cycles.get(debit, []) for d in cycle):
+                    billing.debits[debit] += 1
+    for key in keys:
+        if not any(key in owners for owners in plan.offsite.values()) and not any(
+            debit.key == key for debit in billing.debits
+        ):
+            billing.gaps[key] = {"sp", "sb", "sv"}
     # 只读费用汇总行；相邻月份也要参与唯一性校验，不能按金额就近挑一笔。
     days = {
         row.posted_date

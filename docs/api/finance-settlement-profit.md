@@ -1,6 +1,8 @@
 # 接口：结算利润（店铺 × 月）
 
-计算版本 2026-12-22.ads.2。商品广告费用为站内 SEM 加站外 SP、SV、SB。店铺采用账单实扣。GET /reconcile 的 detail 增加 sem_corrected_dates（经核验的倒置发票截止日数组）及 offsite_ad_bill_usd（站外账单有符号金额，兼容旧字段 onsite_ad_bill_usd，不可相加）。旧快照缺少新字段时沿用原值。ad_period_coverage_gaps 指渠道未收齐或待核，ad_ambiguous_usd 单列未能唯一归期的正金额，已发布零花费不会因跨期被误标为缺失。sem_pending_charges 保留不能匹配的扣款。入仓费用只核差，仓储缺权重则待分摊。
+计算版本 2026-12-22.ads.3。GET /reconcile 的 detail 增加三项可选字段。offsite_matched_cycles 按扣款列出 posted（入账日）、start / end（实际匹配的首末消耗日）和 usd（正金额字符串）。offsite_pending_debits 为待核站外扣款笔数。offsite_unmatched_usd 按 sp、sv、sb 列示当期未匹配的已知消耗，含仅归店金额。缺日报须结合 ad_period_coverage_gaps 判断，不得解读为零。已计日报减实扣只对比成功归期的日报和实际扣款，未匹配消耗另列。旧快照无这些字段，需在有权限且未冻结时重算。
+
+商品广告费用为站内 SEM 加站外 SP、SV、SB。店铺采用账单实扣。GET /reconcile 的 detail 增加 sem_corrected_dates（经核验的倒置发票截止日数组）及 offsite_ad_bill_usd（站外账单有符号金额，兼容旧字段 onsite_ad_bill_usd，不可相加）。旧快照缺少新字段时沿用原值。ad_period_coverage_gaps 指渠道未收齐或待核，ad_ambiguous_usd 单列未能唯一归期的正金额，已发布零花费不会因跨期被误标为缺失。sem_pending_charges 保留不能匹配的扣款。入仓费用只核差，仓储缺权重则待分摊。
 
 前缀 `/api/finance/settlement-profit`。信封、错误格式同其他财务接口；金额一律字符串（4 位小数），前端不做加减。
 SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改按销售额分 / 备注调整；结账在 SP-4。运行手册：`docs/runbooks/finance-settlement-profit-store-month.md`。

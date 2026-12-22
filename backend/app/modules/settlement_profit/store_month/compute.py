@@ -741,12 +741,19 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 kind for kind in AD_GAPS if days != len(seen_days[(period.key, kind)])
             ]
         else:
-            expected = {day for day, keys in plan.offsite.items() if period.key in keys}
-            missing_days[period.key] = [
-                k
-                for k in ("sp", "sb", "sv")
-                if not expected or expected != seen_days[period.key, k]
-            ]
+            if plan.billing:
+                billing = plan.billing
+                missing_days[period.key] = sorted(billing.gaps.get(period.key, set()))
+                if billing.pending[period.key]:
+                    unresolved[period.key] += billing.pending[period.key]
+                    complete_channels.clear()
+            else:
+                expected = {day for day, keys in plan.offsite.items() if period.key in keys}
+                missing_days[period.key] = [
+                    k
+                    for k in ("sp", "sb", "sv")
+                    if not expected or expected != seen_days[period.key, k]
+                ]
             pending_sem = plan.sem_pending.get(period.key, [])
             if pending_sem or not seen_days[period.key, "sem"]:
                 missing_days[period.key].append("sem")
@@ -757,6 +764,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         pending_channels = {k.split(":")[-1] for k, value in disputed[period.key].items() if value}
         complete_channels.difference_update(pending_channels)
         for channel in ("sp", "sb", "sv"):
+            if plan and plan.billing and plan.billing.pending[period.key]:
+                continue
             if channel not in missing_days[period.key] and channel not in pending_channels:
                 ad_totals[period.key].setdefault(channel, ZERO)
 
@@ -839,6 +848,14 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 k: str(v) for k, v in sorted(store_only[period.key].items())
             }
         if plan is not None:
+            if plan.billing:
+                billing = plan.billing
+                detail["offsite_matched_cycles"] = billing.matched.get(period.key, [])
+                detail["offsite_pending_debits"] = billing.pending[period.key]
+                detail["offsite_unmatched_usd"] = {
+                    kind: str(amount)
+                    for kind, amount in billing.unmatched.get(period.key, {}).items()
+                }
             detail["ad_ambiguous_usd"] = {
                 k: str(v) for k, v in sorted(disputed[period.key].items())
             }

@@ -21,7 +21,7 @@ for (const height of [600, 900]) {
         };
       } else if (path.endsWith("/reconcile")) {
         data = { items: ["first", "second"].map((period_key) => ({
-          ...store, period_key, status: "unassigned_pending", detail: { ads: "partial" },
+          ...store, period_key, status: "unassigned_pending", detail: { ads: "partial", offsite_unmatched_usd: { sp: "12.30" } },
         })) };
       } else if (path.endsWith("/store-items")) {
         data = { items: [], total: 0 };
@@ -33,6 +33,7 @@ for (const height of [600, 900]) {
 
     await page.goto("/#/finance/settlement-profit");
     await expect(page.getByText(/店铺结算利润（2 期）/)).toBeVisible();
+    await expect(page.getByText(/本期未匹配消耗（未扣商品）SP \$12.30/)).toHaveCount(2);
     const note = page.getByText(/广告数据不全，商品利润/);
     await expect(note).toBeInViewport({ timeout: 15000 });
     const body = page.locator(".report-table-shell .ant-table-body");
