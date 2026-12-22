@@ -501,17 +501,10 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     # 1. 先列已有请求：同范围就复用，不下新单（也兜住「下单发出、请求号没存上就被杀」）
     now = ctx.now()
     shared = store_route.routed_gateway(job.store_code)
-    params = {
-        "reportType": job.report_type,
-        "requestSubmissionStartDate": (now - timedelta(days=REUSE_DAYS)).date().isoformat(),
-    }
-    if shared:
-        # Walmart filters by the submission instant, independently of the report's business days.
-        end = now.astimezone(UTC)
-        params["requestSubmissionStartDate"] = (end - timedelta(days=REUSE_DAYS)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
-        params["requestSubmissionEndDate"] = end.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # A client-side 30-day cutoff is already too old by the time Walmart receives it.
+    params = {"reportType": job.report_type}
+    if not shared:
+        params["requestSubmissionStartDate"] = (now - timedelta(days=REUSE_DAYS)).date().isoformat()
     listed = _call(session, ctx, job, "report_requests_list", params=params)
     data = _data(listed)
     requests = data.get("requests")
@@ -540,7 +533,9 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         return "reused"
     meta = data.get("meta")
     if (shared or job.last_run_id is not None) and (
-        data.get("nextCursor") or (isinstance(meta, Mapping) and meta.get("nextCursor"))
+        data.get("nextCursor")
+        or (isinstance(meta, Mapping) and meta.get("nextCursor"))
+        or (shared and "totalCount" in data and str(data["totalCount"]) != str(len(requests or [])))
     ):
         _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
         return "failed"

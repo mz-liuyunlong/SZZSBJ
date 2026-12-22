@@ -70,8 +70,7 @@ def test_shared_wfs_receipt_and_replay(session, settings, shared):  # noqa: F811
     def invoke(code, op, *, params, body, actor, **kwargs):
         assert actor.uid == "walmart-finance-wfs" and code == CODE
         if op == "report_requests_list":
-            assert params["requestSubmissionStartDate"] == "2026-11-12T02:00:00Z"
-            assert params["requestSubmissionEndDate"] == "2026-12-12T02:00:00Z"
+            assert params == {"reportType": job.report_type}
             return _Result(200, {"requests": []})
         if op == "report_request_status_get":
             return _Result(200, {"requestId": "test-id", "requestStatus": "READY"})
@@ -195,7 +194,9 @@ def test_shared_review_and_download_use_gateway(shared):
 
 
 @pytest.mark.parametrize("kind", ["SETTLEMENT", "WFS_STORAGE_FEE"])
-def test_list_400_retry_uses_utc_and_reuses_without_post(session, settings, shared, kind):  # noqa: F811
+def test_list_400_retry_uses_default_window_and_reuses_without_post(
+    session, settings, shared, kind
+):  # noqa: F811
     from datetime import date, datetime, timezone
 
     period = (date(2026, 11, 1), date(2026, 11, 30))
@@ -206,12 +207,19 @@ def test_list_400_retry_uses_utc_and_reuses_without_post(session, settings, shar
     shared.call.side_effect = [_Result(400, {}), _Result(200, {"requests": [existing]})]
     assert _tick(session, context, clock) == ["remote_failure"]
     assert job.error_code == "WFS_REPORT_HTTP_400" and job.submit_attempts == 0
-    assert shared.call.call_args.kwargs["params"] == {
-        "reportType": kind,
-        "requestSubmissionStartDate": "2026-11-22T06:06:34Z",
-        "requestSubmissionEndDate": "2026-12-22T06:06:34Z",
-    }
+    assert shared.call.call_args.kwargs["params"] == {"reportType": kind}
     clock.now += timedelta(minutes=6)
     assert _tick(session, context, clock) == ["reused"]
     assert job.request_id == "existing-id" and job.error_code is None
     assert [c.args[1] for c in shared.call.call_args_list] == ["report_requests_list"] * 2
+
+
+@pytest.mark.parametrize("total", [1, "1", None, "invalid"])
+def test_shared_partial_list_blocks_submission(session, settings, shared, total):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    shared.call.return_value = _Result(200, {"requests": [], "totalCount": total})
+    assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == ["failed"]
+    assert job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
+    assert job.submit_attempts == 0 and job.submission_ref is None
+    assert [c.args[1] for c in shared.call.call_args_list] == ["report_requests_list"]
