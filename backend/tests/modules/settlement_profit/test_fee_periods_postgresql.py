@@ -1,0 +1,124 @@
+"""仅隔离 PostgreSQL 中的合成账单。"""
+
+from datetime import date
+from decimal import Decimal as D
+
+from sqlalchemy import select
+
+from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
+from app.modules.settlement_profit.models import SettlementReconcileStorePeriod
+from app.modules.settlement_profit.store_month.calc import load_inputs, recalc_store_month
+from app.modules.walmart_bills.models import WalmartBillPeriod
+from app.modules.wfs_fees.models import WalmartWfsFeeFile, WalmartWfsFeeLine
+from tests.modules.settlement_profit.test_store_month_calc_postgresql import (
+    ACCOUNT,
+    MONTH,
+    NOW,
+    P1,
+    P1_DATE,
+    P2,
+    P2_DATE,
+    STORE,
+    engine,  # noqa: F401 - pytest fixture
+    rows,
+    seed_bill,
+    seed_period,
+    session,  # noqa: F401 - pytest fixture
+)
+
+
+def test_invoice_links_to_later_charge_and_inbound_not_deducted(session):  # noqa: F811
+    issued = date(2026, 10, 20)
+    day = date(2026, 10, 18)
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    seed_period(session, P2, P2_DATE, issued, date(2026, 11, 2))
+    seed_bill(
+        session,
+        P2,
+        P2_DATE,
+        [
+            ("Campaigns", "SEM Marketing", "SEM Marketing Fee", "-8", None),
+            ("Adjustment", "WFS InboundTransportationFee", "Fee/Reimbursement", "-102.69", None),
+        ],
+    )
+    base = dict(source_account_ref=ACCOUNT, store_id=STORE)
+    common = dict(**base, store_code="TEST", first_seen_at=NOW, last_seen_at=NOW, row_hash="s")
+    session.add(
+        WalmartSemBillingRecord(
+            **common,
+            invoice_at=NOW.replace(tzinfo=None),
+            invoice_date=issued,
+            billing_date_from=day,
+            billing_date_to=day,
+            amount=D("-8"),
+            currency_code="USD",
+            kind="charge",
+            status="SUCCESS",
+        )
+    )
+    session.add(
+        WalmartSemPerformanceDaily(
+            **common,
+            report_date=day,
+            campaign_id="1",
+            item_id="111",
+            impressions=10,
+            clicks=5,
+            ad_spend=D("8"),
+            sales=0,
+        )
+    )
+    for source, fee in [("settlement", "-102.68"), ("inbound", "-102.68")]:
+        f = WalmartWfsFeeFile(
+            **base,
+            fee_source=source,
+            origin="upload",
+            file_name="demo.csv",
+            sha256=source.ljust(64, "0"),
+            storage_path="demo",
+            status="parsed",
+            actor="test",
+        )
+        session.add(f)
+        session.flush()
+        session.add(
+            WalmartWfsFeeLine(
+                **base,
+                fee_source=source,
+                fee_type="InboundTransportationFee",
+                line_key=source,
+                transaction_date=issued,
+                date_charged=issued,
+                report_key=P2,
+                report_date=P2_DATE,
+                amount_usd=D(fee),
+                attribution="company",
+                raw_file_id=f.id,
+                last_file_id=f.id,
+            )
+        )
+    session.flush()
+    period = session.get(WalmartBillPeriod, (ACCOUNT, STORE, P2))
+    period.walmart_period_start_date = date(2026, 10, 19)
+    period.walmart_period_end_date = date(2026, 11, 3)
+    session.flush()
+    plan = load_inputs(session, store_id=STORE, bill_month=MONTH).fee_periods
+    assert plan.onsite[date(2026, 10, 19)] == {P1, P2}
+    assert plan.onsite[date(2026, 11, 3)] == {P2}
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    [item] = rows(session)
+    assert item.sem_usd == 8 and item.settlement_profit_usd == -8
+    periods = {
+        p.period_key: p
+        for p in session.scalars(
+            select(SettlementReconcileStorePeriod).where(
+                SettlementReconcileStorePeriod.store_id == STORE
+            )
+        )
+    }
+    assert periods[P1].detail["sem_spend"] is None
+    assert D(periods[P2].detail["sem_spend"]) == 8
+    assert periods[P2].inbound_vs_bill_usd == D("0.01")
+    assert (
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW).status == "unchanged"
+    )

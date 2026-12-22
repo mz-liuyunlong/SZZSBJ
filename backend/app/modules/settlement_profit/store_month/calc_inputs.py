@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-21.ads.2"  # #477 已发布广告日报分类型核验、SEM 返还与广告核差
+CALC_VERSION: Final = "2026-12-22.period.1"  # 实际账期、SEM 发票、入仓费核差

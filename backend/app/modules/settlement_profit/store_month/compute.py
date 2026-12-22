@@ -23,6 +23,7 @@ from app.modules.settlement_profit.store_month.allocate import (
     month_snapshots,
     review_accelerator_weights,
 )
+from app.modules.settlement_profit.store_month.fee_periods import FeePeriods
 from app.modules.settlement_profit.transaction_types import type_code
 
 ZERO = Decimal("0")
@@ -148,6 +149,7 @@ class StoreMonthInputs:
     adjustments: list[AdjustmentIn] = field(default_factory=list)  # 只放生效中（active）的
     ad_covered: set[tuple[date, str]] = field(default_factory=set)
     ad_issues: Counter[date] = field(default_factory=Counter)
+    fee_periods: FeePeriods | None = None
 
 
 # --------------------------------------------------------------------------- 输出
@@ -469,7 +471,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
 
     for period in inputs.periods:
         dests = by_dest.get(period.key, Counter())
-        # 仓储费：按报表各 ItemID 金额占比；当期没有报表用最近一期并标注
+        # 仓储费：按当期明细分摊，不借其他账期的商品权重
         storage_weights: Counter[str] = Counter()
         for line in inputs.storage_wfs.get(period.key, []):
             if line.item_id:
@@ -599,17 +601,29 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     outside: dict[str, set[date]] = defaultdict(set)
     overlapping: set[date] = set()
 
+    plan = inputs.fee_periods
+    disputed: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+
+    def owners(day: date, kind: str | None) -> set[str]:
+        if plan is None:
+            return {p.key for p in inputs.periods if _in_period(day, p)}
+        if kind == "sem":
+            return {plan.sem[day]} if day in plan.sem else set()
+        return plan.onsite.get(day, set())
+
     def add_spend(day: date, item: str | None, kind: str | None, spend: Decimal | None) -> None:
-        matches = [p for p in inputs.periods if _in_period(day, p)]
+        matches = owners(day, kind)
         if not matches:
             outside["sem" if kind == "sem" else "ads"].add(day)
             return
         if len(matches) > 1:
             overlapping.add(day)
-            for match in matches:
-                unresolved[match.key] += 1
+            for key in matches.intersection(periods):
+                unresolved[key] += 1
+                if spend is not None:
+                    disputed[key][f"{day}:{kind}"] += spend
             return
-        period = matches[0]
+        period = periods[next(iter(matches))]
         item = (item or "").strip()
         if not item:
             unresolved[period.key] += 1
@@ -634,20 +648,32 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
 
     # 站内按发布批次判断完整性。全广告主已核对的空报表也证明本日该类型为零。
     for covered_day, channel in inputs.ad_covered:
-        matches = [p for p in inputs.periods if _in_period(covered_day, p)]
-        if len(matches) == 1:
-            seen_days[matches[0].key, channel].add(covered_day)
+        matched = owners(covered_day, channel)
+        if len(matched) == 1:
+            seen_days[next(iter(matched)), channel].add(covered_day)
     for issue_day, count in inputs.ad_issues.items():
-        for p in inputs.periods:
-            if _in_period(issue_day, p):
-                unresolved[p.key] += count
+        for issue_key in owners(issue_day, None).intersection(periods):
+            unresolved[issue_key] += count
     complete_channels = {"sp", "sb", "sv"} if inputs.periods else set()
     missing_days: dict[str, list[str]] = {}
     for period in inputs.periods:
         days = (period.end - period.start).days + 1 if period.start and period.end else None
-        missing_days[period.key] = [
-            kind for kind in AD_GAPS if days != len(seen_days[(period.key, kind)])
-        ]
+        if plan is None:
+            missing_days[period.key] = [
+                kind for kind in AD_GAPS if days != len(seen_days[(period.key, kind)])
+            ]
+        else:
+            expected = {day for day, keys in plan.onsite.items() if period.key in keys}
+            missing_days[period.key] = [
+                k
+                for k in ("sp", "sb", "sv")
+                if not expected or expected != seen_days[period.key, k]
+            ]
+            pending_sem = plan.sem_pending.get(period.key, [])
+            if pending_sem or not seen_days[period.key, "sem"]:
+                missing_days[period.key].append("sem")
+            if pending_sem:
+                unresolved[period.key] += len(pending_sem)
         complete_channels.difference_update(missing_days[period.key])
         for channel in ("sp", "sb", "sv"):
             if channel not in missing_days[period.key]:
@@ -716,6 +742,14 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 else "observed"
             ),
         }
+        if plan is not None:
+            detail["ad_ambiguous_usd"] = {
+                k: str(v) for k, v in sorted(disputed[period.key].items())
+            }
+            detail["sem_pending_charges"] = [
+                {"posted_date": day.isoformat(), "amount_usd": str(amount)}
+                for day, amount in plan.sem_pending.get(period.key, [])
+            ]
         if period.key in unknown_types:
             detail["unknown_types"] = unknown_types[period.key]
         if non_usd.get(period.key):

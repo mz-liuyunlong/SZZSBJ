@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## fin-sp-period-1222 · 结算利润费用归期（本地）
+
+[补充 PRP](../../PRPs/fin-sp-period-1222.md) 和 [核对步骤](../runbooks/finance-settlement-profit-store-month.md)。读取同来源同店 mart_walmart_bill_periods 的平台账期、ods_lingxing_walmart_bill_lines 的过账日期及金额、ods_walmart_sem_billing_records 的发票和 ods_walmart_sem_performance_daily。站内日报沿用已发布批次。入仓费核差使用 fact_walmart_wfs_fee_lines 的 settlement 原行。结果仍写原店铺月利润和分期对平，保留冻结保护。无新接口、表、任务或权限。
+
 ## TC-SYNC-3 · 任务中心受控并发（本地验证）
 
 [PRP](../../PRPs/TC-SYNC-3-1221.md) · [配置与回退](../runbooks/task-center-sync-capacity.md)
