@@ -44,3 +44,17 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 - **财务指定过的以人工为准（FU-13）**：指定商品或「改按销售额分」生效后，后来数据到齐（仓储费报表到了、调拨明细 / 销售件数有了、评价加速器售价补上了）、系统自己能分了，仍按财务的指定算，行身份（line_key）不变、调整不失效，只在 reasons 加 `auto_available`（页面「说明」显示「数据已到齐，可改为自动分摊」）。`auto_available` 不是审核依据，不会把已审项目打回。财务要改自动分摊就撤销这条调整：当场重算，改按系统规则分，撤销原因是财务写的，不是 `source_removed`。
 - **调整只在它挂的那一行的账单来源真的没了时才自动作废**；行还在、只是分摊方式变了，不作废。
 - 项目不在账单里了（源数据整笔没了，或整月没有账期）：审过的行保留，原因加 `not_in_bill`、`version` +1，不再算进店铺合计单列、不能再调整；没审过的直接删。两种情况挂在上面的生效中调整都失效（`revoked`，`revoke_reason = source_removed`，`revoked_by = system:recalc`，`version` +1）。
+
+## 店铺实扣汇总 walmart_paid_v1
+
+GET /api/finance/settlement-profit/summary 沿用原查看权限和店铺筛选。新增可空对象 `store_profit`，金额字段为四位小数字符串，范围是所选店铺整月，商品搜索及分页不影响。原 `totals` 仍为商品筛选小计。
+
+| 字段 | 含义 |
+| --- | --- |
+| profit_usd / profit_cny | 应付剔除公司专属收支和头程已含入仓费后减订单成本。人民币先按每期汇率换算净收支，再减人民币成本，全月汇总后取舍 |
+| ads_charged_usd | 账单广告净扣款，扣款为正，含 SEM |
+| ads_difference_usd | 已计日报减实扣，仅核差，日报缺失时只代表已计部分 |
+| pending_bill_usd | 已含在店铺利润内的待分配账单净额，沿用账单正负号 |
+| period_count | 汇总期数，整数 |
+
+任何一期不满足条件，整组返回 null。根字段 `store_profit_pending` 成功时为 null，否则为 no_periods（无期）、periods（期集合、行数或应付变化）、snapshot（旧快照）、bill_lines（明细不齐）、payable（应付缺失或不等）、reconcile（对平、币种或未知类型）、orders（订单组数不符）、cost（缺成本）、fx（缺汇率）。原有对平结果 detail.store_profit 保存版本和分期计算依据。错误码、权限、重算及冻结规则不变。

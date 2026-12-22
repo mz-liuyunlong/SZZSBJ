@@ -151,6 +151,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
             end=p.end,
             rate=usd_cny_rate_for(rates, p.report_date),
             walmart_payable=p.walmart_payable,
+            line_count=p.line_count,
         )
         for p in periods
     ]

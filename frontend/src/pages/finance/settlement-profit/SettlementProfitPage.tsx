@@ -31,11 +31,22 @@ const ADJUST_PERMISSION = "action:finance:settlement-profit:adjust";
 const REVIEW1_PERMISSION = "action:finance:settlement-profit:review1";
 const REVIEW2_PERMISSION = "action:finance:settlement-profit:review2";
 const num = (value: string | null | undefined) => (value == null || value === "" ? null : Number(value));
+const pendingReason: Record<string, string> = {
+  no_periods: "暂无账单",
+  periods: "账期不齐或有变化，请按店核对并重算",
+  snapshot: "旧月报缺少实扣结果，请核对月结状态",
+  bill_lines: "账单明细不齐",
+  payable: "平台应付缺失或与账单不符",
+  reconcile: "请核对账单类型、币种和对平结果",
+  fx: "结算汇率缺失",
+  cost: "订单货本不全",
+  orders: "订单组数与账单不符",
+};
 const HELP: HelpSection[] = [
-  { title: "这页看什么", body: "按「店铺 × ItemID × 账单月」看结算利润：订单行（销售、退款、佣金、WFS 配送费等）加上分到商品的店铺级费用（仓储费、调拨费、评价加速器），减去广告、SEM 和货本。下方「对平」逐期核对：账单明细合计 = 订单行 + 分到商品的费用 + 店铺合计单列（WFS 费用返还等）+ 待指定。这一版只读，公司级费用和纯利、审核、待指定处理、结账在后续版本。" },
+  { title: "这页看什么", body: "店铺结算利润按沃尔玛账单实际收支扣除订单成本。仓储未分配也计入，头程已含的入仓费不重复扣，公司专属收支另列。商品小计按筛选后的商品和广告日报计算。日报与实扣差额只供核查，正数表示日报更高。搜索商品或翻页不改变店铺总额。" },
   { title: "数据从哪来", body: "订单行来自订单审核算好的结果；账单期和账单明细来自沃尔玛回款账单同步；仓储费、调拨费、其他 WFS 服务费来自 WFS 费用明细；评价加速器按每周快照的新增评论数和当天售价分摊；站内广告 SP、SB、SV 来自领星广告日报，SEM 来自沃尔玛效果报表；汇率按每期账单日所在月的汇率。账单月按设置里的分界日把期归到月。" },
   { title: "货本不全", body: "订单行的货本为空时不当 0 加进来，这一行标黄、写「货本不全 N 行」，结算利润旁也标「货本不全」。去订单审核把成本补上，再回来重算。" },
-  { title: "待数据", body: "某商品缺少广告记录时，对应列显示「待数据」。明确上报的零花费显示为 0。出现「广告数据不全」时，结算利润只扣除了已确认的花费。包装费待补时显示「等发货单」。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
+  { title: "待数据", body: "某商品缺少广告记录时，对应列显示「待数据」。明确上报的零花费显示为 0。出现「广告数据不全」时，商品行只扣除了已确认的花费，店铺仍按账单实扣。包装费待补时显示「等发货单」。公司级费用和纯利在下一版。账单里出现非美元的行时不换算、不计入金额，这个月标出来，对平显示「有非美元账单行，不能对平」。" },
   { title: "未匹配 ItemID", body: "订单行对不上 Listing 的商品，按 MSKU 单独一行显示「未匹配 ItemID」。补好 Listing 映射后重算，金额会回到对应的商品上。" },
   { title: "怎么重算", body: "有重算权限的人点「重算」，选一家店（店铺维表里的全部店铺，这个月没算过的店也能选），一次算一家店的一个月，最长 60 秒，算完自动刷新。这个月这家店没有账单期时提示「不用算」。别人正在算同一家店同一个月时请稍后再试。" },
   { title: "审核与待指定", body: "「店铺级费用：审核与待指定」里，评价加速器、WFS 费用返还、调拨费、没有订单号的多渠道配送费要初审、终审（同一人不能两道都审，退回要写原因）；仓储费、其他 WFS 服务费显示「不审」。分不出的仓储费 / 调拨费 / 评价加速器是「待指定」：有调整权限的人点「指定商品」，选本店本月已有的 ItemID，写原因，确定后立刻重算；缺售价的评价加速器还可以「改按销售额分」。调整记录也要初审、终审，被驳回或撤销后这笔回到待指定，可以重新指定。没见过的账单类型不能指定，要先补账单类型对照表。" },
@@ -169,7 +180,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     </>
   );
   const data = summary.data;
-  const subtitle = data ? `${monthOf(month)} 账单月 · ${data.total.toLocaleString()} 行 · 结算利润合计 $${data.totals.settlement_profit_usd ?? "—"}` : "";
+  const paid = data?.store_profit;
+  const subtitle = data ? `${monthOf(month)} 账单月 · ${data.total.toLocaleString()} 行 · 商品利润小计 $${data.totals.settlement_profit_usd ?? "—"}` : "";
   const failed = (reconcile.data ?? []).filter((r) => r.status !== "ok");
   // 用对平数据判断（对平接口不分页、覆盖筛选范围的全部店铺；当前页没有商品行也能看出来，审核 P3-3）
   const nonUsd = (reconcile.data ?? []).some((r) => Boolean(r.detail?.non_usd_rows));
@@ -182,9 +194,16 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
       {holder}
       <FinanceBoardFrame title="结算利润" subtitle={subtitle} preview={false} loading={summary.isFetching} toolbar={toolbar}
         summary={<>
-          <Alert type="info" showIcon className="fin-sp__note" message="公司级费用和纯利、结账在后续版本。店铺级费用的审核和待指定在页面下方。" />
+          {data && <Alert type="info" showIcon className="fin-sp__note" message={paid ? (
+            <Space wrap size="middle">
+              <strong>店铺结算利润（{paid.period_count} 期） <FinMoney value={num(paid.profit_usd)} cur="USD" /> / <FinMoney value={num(paid.profit_cny)} cur="CNY" /></strong>
+              <span>广告实扣 <FinMoney value={num(paid.ads_charged_usd)} cur="USD" /></span>
+              <span>已计日报减实扣 <FinMoney value={num(paid.ads_difference_usd)} cur="USD" /></span>
+              <span>已含待分配净额 <FinMoney value={num(paid.pending_bill_usd)} cur="USD" /></span>
+            </Space>
+          ) : `店铺结算利润 · ${pendingReason[data.store_profit_pending ?? ""] ?? "待重算"}`} />}
           {hasAdGaps(data?.items ?? [], reconcile.data ?? []) && (
-            <Alert type="warning" showIcon className="fin-sp__note" message="广告数据不全，结算利润仅扣除已确认的广告花费。缺少记录的广告列显示「待数据」。" />
+            <Alert type="warning" showIcon className="fin-sp__note" message="广告数据不全，商品利润仅扣除已确认的广告花费。店铺按账单实扣，日报差额不重复扣款。" />
           )}
           {nonUsd && <Alert type="error" showIcon className="fin-sp__note" message="这个月账单里有非美元的行：没有换算、没有计入金额，这个月不能结账；请找管理员核对账单币种。" />}
           {failed.length > 0 && <Alert type="warning" showIcon className="fin-sp__note" message={`有 ${failed.length} 期没对平或有待指定，见页面下方「对平」`} />}

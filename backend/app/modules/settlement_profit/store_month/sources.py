@@ -49,6 +49,7 @@ class Period:
     end: date | None
     walmart_payable: Decimal | None
     bill_payable: Decimal
+    line_count: int | None = None
 
 
 def month_periods(
@@ -80,6 +81,7 @@ def month_periods(
             end=row.period_end_date,
             walmart_payable=row.walmart_total_payable,
             bill_payable=row.payable_amount,
+            line_count=row.line_count,
         )
         for row in rows
         if bill_month_of(row.report_date, cutoff_day) == bill_month
@@ -88,20 +90,32 @@ def month_periods(
 
 def stores_with_periods(session: Session, *, bill_month: date, cutoff_day: int) -> set[str]:
     """这个账单月在回款账期表里有期（有明细）的店铺；口径同 month_periods，一次查全部店。"""
-    low = bill_month
+    return {store for store, _ in expected_periods(session, bill_month, cutoff_day, None)}
+
+
+def expected_periods(
+    session: Session, bill_month: date, cutoff_day: int, store_ids: list[str] | None
+) -> dict[tuple[str, str], tuple[int, Decimal | None]]:
+    """只用账期索引检查快照是否齐全，禁止把新账单和旧成本混算。"""
     high = date(
         bill_month.year + (1 if bill_month.month == 12 else 0), bill_month.month % 12 + 1, 28
     )
-    period = WalmartBillPeriod
-    rows = session.execute(
-        select(period.store_id, period.report_date).where(
-            period.source_account_ref == SOURCE_REF,
-            period.line_count > 0,
-            period.report_date >= low,
-            period.report_date <= high,
-        )
-    ).all()
-    return {store_id for store_id, day in rows if bill_month_of(day, cutoff_day) == bill_month}
+    p = WalmartBillPeriod
+    query = select(
+        p.store_id, p.report_key, p.report_date, p.line_count, p.walmart_total_payable
+    ).where(
+        p.source_account_ref == SOURCE_REF,
+        p.line_count > 0,
+        p.report_date >= bill_month,
+        p.report_date <= high,
+    )
+    if store_ids is not None:
+        query = query.where(p.store_id.in_(store_ids))
+    return {
+        (store, key): (count, payable)
+        for store, key, day, count, payable in session.execute(query)
+        if bill_month_of(day, cutoff_day) == bill_month
+    }
 
 
 def order_lines(

@@ -19,7 +19,15 @@ export interface ApiProfitRow {
   profit_margin: string | null; fx_status: "final" | "missing" | "mixed"; fx_rate: string | null; data_gaps: string[]; flags: string[]; calc_version: number; updated_at: string;
 }
 export interface ApiStoreColumn { store_id: string; kind: string; period_key: string | null; amount_usd: string; assign_status: string; notes: string[] }
-export interface ApiSummary { items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
+export interface StoreProfit {
+  profit_usd: string;
+  profit_cny: string;
+  ads_charged_usd: string;
+  ads_difference_usd: string;
+  pending_bill_usd: string;
+  period_count: number;
+}
+export interface ApiSummary { store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
 export interface ApiReconcileRow {
   store_id: string; store_name: string | null; period_key: string; bill_month: string; bill_total_usd: string; order_lines_usd: string; item_allocated_usd: string;
   store_items_usd: string; store_columns_usd: string; pending_usd: string; diff_usd: string; wfs_detail_vs_bill_usd: string; inbound_vs_bill_usd: string;

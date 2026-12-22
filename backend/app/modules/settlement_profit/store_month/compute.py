@@ -14,7 +14,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from app.modules.settlement_profit.order_review.rules import BillRow
+from app.modules.settlement_profit.order_review.rules import BillRow, group_order_rows
 from app.modules.settlement_profit.store_month import bill_types
 from app.modules.settlement_profit.store_month.allocate import (
     PriceFormula,
@@ -71,6 +71,7 @@ class PeriodIn:
     end: date | None
     rate: Decimal | None  # 该期账单日所在月的美元汇率
     walmart_payable: Decimal | None = None
+    line_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +222,56 @@ def _item_key(
     return None, (msku or "").strip() or (sku or "").strip() or "未知"
 
 
+STORE_PROFIT_VERSION = "walmart_paid_v1"
+
+
+def _store_profit(
+    period: PeriodIn,
+    rows: list[BillRow],
+    orders: list[OrderLineIn],
+    bill: Decimal,
+    destinations: Mapping[str, Decimal],
+    failed: bool,
+    unknown: bool,
+) -> dict[str, Any]:
+    """店铺实扣独立于商品归属。先核原始应付，再排除公司项和已含在头程的入仓费。"""
+    ads = destinations.get("ad_diff", ZERO)
+    inbound = destinations.get("inbound_diff", ZERO)
+    company = destinations.get("company_income", ZERO)
+    net = bill + ads
+    snapshot = {
+        "version": STORE_PROFIT_VERSION,
+        "line_count": len(rows),
+        "ads_charged_usd": str(-ads),
+        "net_usd": str(net),
+    }
+    if not rows or period.line_count != len(rows):
+        return {**snapshot, "blocked": "bill_lines"}
+    if period.walmart_payable is None or net + inbound + company != period.walmart_payable:
+        return {**snapshot, "blocked": "payable"}
+    if failed or unknown or any((r.currency_code or "").upper() != "USD" for r in rows):
+        return {**snapshot, "blocked": "reconcile"}
+    # 正负订单可能互抵，即使金额对平也必须检查成本来源的订单组数。
+    if len(group_order_rows(rows)) != len(orders):
+        return {**snapshot, "blocked": "orders"}
+    if period.rate is None or period.rate <= ZERO:
+        return {**snapshot, "blocked": "fx"}
+    usd = cny = ZERO
+    for line in orders:
+        if line.cost_total_usd is None or line.cost_total_cny is None:
+            return {**snapshot, "blocked": "cost"}
+        usd += line.cost_total_usd
+        cny += line.cost_total_cny
+    return {
+        **snapshot,
+        "cost_usd": str(usd),
+        "cost_cny": str(cny),
+        "rate": str(period.rate),
+        "profit_usd": str(net - usd),
+        "profit_cny": str(net * period.rate - cny),
+    }
+
+
 def _in_period(day: date, period: PeriodIn) -> bool:
     return period.start is not None and period.end is not None and period.start <= day <= period.end
 
@@ -239,7 +290,9 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     sales_qty: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → ItemID → 销售件数
     sales_amount: Counter[str] = Counter()  # ItemID → 本月销售额
     order_total: Counter[str] = Counter()  # 期 → 订单行结算金额
+    order_costs: dict[str, list[OrderLineIn]] = defaultdict(list)
     for line in inputs.order_lines:
+        order_costs[line.period_key].append(line)
         key = _item_key(line.item_id, line.msku, line.sku)
         a = acc[key][line.period_key]
         a.active = True
@@ -719,9 +772,18 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         else:
             status = "ok"
         detail: dict[str, Any] = {
+            "store_profit": _store_profit(
+                period,
+                inputs.bill_rows.get(period.key, []),
+                order_costs[period.key],
+                bill,
+                dests,
+                status == "reconcile_failed",
+                period.key in unknown_types,
+            ),
             "pending_count": pending_count[period.key],
             "by_destination": {k: str(v) for k, v in sorted(dests.items())},
-            # 沃尔玛实际打款额：只并排显示，不进对平（方案 §9 第 4 条，做法乙）
+            # 沃尔玛实际打款额：另用于店铺实扣核验，不改变原商品对平（方案 §9 第 4 条，做法乙）
             "walmart_payable": None
             if period.walmart_payable is None
             else str(period.walmart_payable),

@@ -100,6 +100,7 @@ describe("结算利润只读页", () => {
     }) as never);
     show();
     expect(await screen.findByText(/广告数据不全/)).toBeTruthy();
+    expect(screen.getByText(/店铺结算利润 · 待重算/)).toBeTruthy();
     expect(screen.getByTestId("ad_sb").textContent).toContain("32.45");
     expect(screen.getByTestId("sem").textContent).toBe("待数据");
     expect(screen.getByTestId("ad_sv").textContent).toBe("待数据");

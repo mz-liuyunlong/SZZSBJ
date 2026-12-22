@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-22.period.1"  # 实际账期、SEM 发票、入仓费核差
+CALC_VERSION: Final = "2026-12-22.store-paid.1"  # 实际账期、SEM 发票、入仓费核差

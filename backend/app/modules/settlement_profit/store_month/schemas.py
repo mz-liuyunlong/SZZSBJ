@@ -72,7 +72,18 @@ class StoreColumn(BaseModel):
     notes: list[str]
 
 
+class StoreProfit(BaseModel):
+    profit_usd: str
+    profit_cny: str
+    ads_charged_usd: str
+    ads_difference_usd: str
+    pending_bill_usd: str
+    period_count: int
+
+
 class SummaryData(BaseModel):
+    store_profit: StoreProfit | None = None  # 整店金额，筛商品或翻页不变
+    store_profit_pending: str | None = None
     items: list[ProfitRow]
     total: int
     page: int
