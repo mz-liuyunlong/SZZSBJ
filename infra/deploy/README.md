@@ -36,8 +36,8 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
 
 使用 `infra/deploy/compose.production.yml`，项目名固定为 `szzsbj-production`。发布账号在生产 Linux 主机使用本机 Docker daemon。宿主网络使应用可以沿用现网回环地址，API 仅监听回环；业务容器复用原 broker、控制 Redis 和文件暂存 Redis。按服务准备 `api.env`、`celery-worker.env`、`integration-sync.env`、`integration-sync-control.env`、`celery-beat.env`，核对原 unit 的全部有效配置。发布器和独立审批端的身份不得授予业务容器或 Docker 权限。
 
-1. 记录现网各组件 SHA、前端指针、启动参数、队列消费者和在途任务，列出到目标 main 的差异。核对数据库、Redis、审计 outbox、归档、媒体历史、Beat 状态及权限的备份和恢复证据。建好对应目录，验证容器 UID 10001 的读写和历史文件回读。检查各服务额外依赖的目录、SSH 执行器或本地证书；如有，准备站点只读挂载或独立持久卷。保留旧 unit 定义供发布器校验和首次切换回退。停服前核实现场选用的 POLICY_STAGE 及其停服判据。
-2. 在仅发布人员可读的 `RELEASE_ENV` 文件设置 `IMAGE_TAG`、`API_PORT`（现网 Nginx upstream）、`RUNTIME_ENV_DIR`、`MEDIA_STORAGE_ROOT`、`WALMART_ARCHIVE_ROOT`、`WALMART_OUTBOX_ROOT`、`BEAT_STATE_DIR` 和 `GENERAL_QUEUES`。现场确认所有启用队列有消费者，包括 notifications 和 ai-keyword。普通 Worker 只承接已授权给它的队列，两个专用队列各有自己的 Worker。确认 env 中数据库及各类 Redis 指向正确实例。若启用站点覆盖，在下列 `prod` 命令追加对应的 `-f`，并核对合并结果。保持发布锁覆盖整个窗口，禁止并行切换。
+1. 记录现网各组件 SHA、前端指针、启动参数、队列消费者和在途任务，列出到目标 main 的差异。核对数据库、Redis、审计 outbox、归档、媒体历史、Beat 状态及权限的备份和恢复证据。建好对应目录，验证容器 UID 10001 的读写和历史文件回读。检查各服务额外依赖的目录、SSH 执行器或本地证书；如有，准备站点只读挂载或独立持久卷。保留旧 unit 定义供发布器校验和首次切换回退。停服前核实现场选用的 POLICY_STAGE 及其停服判据。首次从旧 systemd 切换时，先核对并处理旧普通 Worker 遗留的 `notifications` 队列积压：2026-12-22 实测旧 systemd 普通 Worker 的 `--queues` 不含 `notifications`，该队列积压 82,803 条 `business_connectors.notification_tick`（每分钟一条的空 tick）。起新普通 Worker 前，用 `BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED=false` 的停发模式消费清空这些积压，再恢复正常发送开关；未清空前不得直接起新 Worker。
+2. 在仅发布人员可读的 `RELEASE_ENV` 文件设置 `IMAGE_TAG`、`API_PORT`（现网 Nginx upstream）、`RUNTIME_ENV_DIR`、`MEDIA_STORAGE_ROOT`、`WALMART_ARCHIVE_ROOT`、`WALMART_OUTBOX_ROOT`、`BEAT_STATE_DIR` 和 `GENERAL_QUEUES`（必须显式包含通知队列 `notifications`；当前普通 Worker 的完整取值为 `integration,media,operation-logs,notifications,ai-keyword`，不得沿用旧 systemd 普通 Worker 的 `integration,media,operation-logs`）。现场确认所有启用队列有消费者，包括 notifications 和 ai-keyword。普通 Worker 只承接已授权给它的队列，两个专用队列各有自己的 Worker。确认 env 中数据库及各类 Redis 指向正确实例。若启用站点覆盖，在下列 `prod` 命令追加对应的 `-f`，并核对合并结果。保持发布锁覆盖整个窗口，禁止并行切换。
 3. 运行下列预览。八店发布器使用目标版本的宿主机虚拟环境、独立审批代码和已审核规则。核对审批端与业务端均启用文件暂存、目标注册表、八店差异清单及 `RELEASE_POLICY_PREFLIGHT=PASS`。操作身份、现网两个固定入口与预期回执见 [八店发布手册](../../docs/runbooks/walmart-v3-read-approval.md)。
 
    ```bash
@@ -53,7 +53,7 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
    bash infra/deploy/production-policy.sh preview "$NEW"
    ```
 
-4. 切入维护窗口，停派并暂停入口，先停唯一 Beat，排空 broker 的 active/reserved/scheduled、业务队列与独立审批队列，再停 Worker、API 和审批服务。首次切换对旧业务 unit 执行 stop、disable，并停用其他保活入口；保留 unit 文件，禁止 mask 或删除。仓库版发布器对所列 unit 逐个要求 LoadState=loaded、ActiveState=inactive、SubState=dead 且 MainPID、ControlPID 均为 0。独立审批端按自己的恢复流程重新启动。已容器化的版本使用 `prod --profile beat stop`。复核旧 unit、审批端和 Docker 容器均停止。仅当目标有迁移且本次获授权时，用已构建镜像执行 Alembic，核对 current 与目标 head。保持 Redis 运行。
+4. 切入维护窗口，停派并暂停入口，先停唯一 Beat，排空 broker 的 active/reserved/scheduled、业务队列与独立审批队列，再停 Worker、API 和审批服务。首次切换对旧业务 unit（含 2026-12-22 应急新增的 `szzsbj-notification-worker.service`）执行 stop、disable，并停用其他保活入口；保留 unit 文件，禁止 mask 或删除。仓库版发布器对所列 unit 逐个要求 LoadState=loaded、ActiveState=inactive、SubState=dead 且 MainPID、ControlPID 均为 0。独立审批端按自己的恢复流程重新启动。已容器化的版本使用 `prod --profile beat stop`。复核旧 unit、审批端和 Docker 容器均停止。仅当目标有迁移且本次获授权时，用已构建镜像执行 Alembic，核对 current 与目标 head。保持 Redis 运行。
 5. 通过下列入口同步策略，核对 `RELEASE_POLICY_STAGE=SUCCESS`。随后以原独立身份启动同版审批服务，核对 `--follow-deployment`、状态与重启次数。确认稳定后才启动业务容器并复验。
 
    ```bash
