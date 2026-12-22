@@ -1,6 +1,6 @@
 """读数（只读，不写）：账单期、订单行、店铺级账单行、WFS 费用明细、SEM、评价加速器快照与售价、汇率。
 
-账号一律 primary。站内花费按已发布的广告主日报核对，类型只认事实行 ad_type。
+账号一律 primary。站外花费按已发布的广告主日报核对，类型只认事实行 ad_type。
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Final
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
+from app.modules.integration_sync.ad_store_attribution import StoreSpend, resolve_store_spend
 from app.modules.sem_ads.models import WalmartSemPerformanceDaily
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot, SettlementOrderLine
 from app.modules.settlement_profit.order_review.rules import BillRow, bill_month_of
@@ -49,6 +50,7 @@ class Period:
     end: date | None
     walmart_payable: Decimal | None
     bill_payable: Decimal
+    line_count: int | None = None
 
 
 def month_periods(
@@ -80,6 +82,7 @@ def month_periods(
             end=row.period_end_date,
             walmart_payable=row.walmart_total_payable,
             bill_payable=row.payable_amount,
+            line_count=row.line_count,
         )
         for row in rows
         if bill_month_of(row.report_date, cutoff_day) == bill_month
@@ -88,20 +91,32 @@ def month_periods(
 
 def stores_with_periods(session: Session, *, bill_month: date, cutoff_day: int) -> set[str]:
     """这个账单月在回款账期表里有期（有明细）的店铺；口径同 month_periods，一次查全部店。"""
-    low = bill_month
+    return {store for store, _ in expected_periods(session, bill_month, cutoff_day, None)}
+
+
+def expected_periods(
+    session: Session, bill_month: date, cutoff_day: int, store_ids: list[str] | None
+) -> dict[tuple[str, str], tuple[int, Decimal | None]]:
+    """只用账期索引检查快照是否齐全，禁止把新账单和旧成本混算。"""
     high = date(
         bill_month.year + (1 if bill_month.month == 12 else 0), bill_month.month % 12 + 1, 28
     )
-    period = WalmartBillPeriod
-    rows = session.execute(
-        select(period.store_id, period.report_date).where(
-            period.source_account_ref == SOURCE_REF,
-            period.line_count > 0,
-            period.report_date >= low,
-            period.report_date <= high,
-        )
-    ).all()
-    return {store_id for store_id, day in rows if bill_month_of(day, cutoff_day) == bill_month}
+    p = WalmartBillPeriod
+    query = select(
+        p.store_id, p.report_key, p.report_date, p.line_count, p.walmart_total_payable
+    ).where(
+        p.source_account_ref == SOURCE_REF,
+        p.line_count > 0,
+        p.report_date >= bill_month,
+        p.report_date <= high,
+    )
+    if store_ids is not None:
+        query = query.where(p.store_id.in_(store_ids))
+    return {
+        (store, key): (count, payable)
+        for store, key, day, count, payable in session.execute(query)
+        if bill_month_of(day, cutoff_day) == bill_month
+    }
 
 
 def order_lines(
@@ -206,29 +221,46 @@ class AdReports:
     spend: list[tuple[date, str, str, Decimal]] = field(default_factory=list)
     covered: set[tuple[date, str]] = field(default_factory=set)
     issues: Counter[date] = field(default_factory=Counter)
+    store_only: list[StoreSpend] = field(default_factory=list)
 
 
 # 一个 SQL 快照内先核对广告主全量，再取本店商品。保留空报表和孤立事实，
-# 其他店铺只参加批次校验，不返回其商品、店铺或明细。
+# 其他店铺仅参与批次核验和归店冲突检查。第二次查询只读此快照的来源页证据。
+# SV 占位需同时满足来源特征、缺 MSKU 和店铺无 Listing，不能全局排除商品号。
 _AD_REPORTS = text(
     """
     WITH facts AS (
         SELECT business_date_la, advertiser_id, ad_type,
-               nullif(trim(store_id), '') AS store_id, nullif(trim(item_id), '') AS item_id,
-               ad_spend_amount, ad_spend_currency_code
-        FROM fact_walmart_ad_item_sp_daily
+               nullif(trim(store_id), '') AS store_id,
+               CASE WHEN ad_type = 'sv' AND item_id = '1001' AND source_key = item_id
+                    AND nullif(trim(msku), '') IS NULL AND ad_item_id IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM dim_walmart_listings l
+                        WHERE l.source_account_ref = :account AND l.store_id = f.store_id
+                          AND l.item_id = f.item_id
+                    ) THEN NULL ELSE nullif(trim(item_id), '') END AS item_id,
+               source_line_hash, ad_spend_amount, ad_spend_currency_code
+        FROM fact_walmart_ad_item_sp_daily f
         WHERE source_account_ref = :account AND business_date_la BETWEEN :start AND :end
     ), totals AS (
         SELECT business_date_la, advertiser_id, ad_type, count(*) AS actual_rows,
                sum(ad_spend_amount) AS actual_spend,
                count(*) FILTER (WHERE ad_spend_amount IS NULL OR ad_spend_amount < 0
+                   OR ad_spend_amount = 'NaN'::numeric
                    OR ad_spend_currency_code IS DISTINCT FROM 'USD') AS invalid,
-               count(*) FILTER (WHERE store_id IS NULL
-                   OR (store_id = :store AND item_id IS NULL)) AS unassigned
+               count(*) FILTER (WHERE store_id IS NULL AND ad_spend_amount > 0) AS unassigned,
+               jsonb_object_agg(source_line_hash, CAST(ad_spend_amount AS text))
+                   FILTER (WHERE store_id IS NULL AND ad_spend_amount > 0) AS missing_spend,
+               jsonb_object_agg(source_line_hash, CAST(ad_spend_amount AS text))
+                   FILTER (WHERE store_id = :store AND item_id IS NULL AND ad_spend_amount > 0)
+                   AS direct_spend,
+               array_agg(DISTINCT store_id) FILTER (
+                   WHERE store_id IS NOT NULL AND item_id IS NOT NULL AND ad_spend_amount > 0
+               ) AS witnesses
         FROM facts GROUP BY business_date_la, advertiser_id, ad_type
     ), reports AS (
         SELECT business_date_la, advertiser_id, ad_type, published_at, currency_code,
-               row_count, ad_spend_amount
+               row_count, ad_spend_amount, pages, run_id
         FROM gov_walmart_ad_daily_coverage
         WHERE source_account_ref = :account AND business_date_la BETWEEN :start AND :end
     ), items AS (
@@ -239,7 +271,9 @@ _AD_REPORTS = text(
     SELECT business_date_la, advertiser_id, ad_type, published_at, currency_code,
            row_count, ad_spend_amount, coalesce(actual_rows, 0) AS actual_rows,
            coalesce(actual_spend, 0) AS actual_spend, coalesce(invalid, 0) AS invalid,
-           coalesce(unassigned, 0) AS unassigned, item_id, spend
+           coalesce(unassigned, 0) AS unassigned, item_id, spend,
+           missing_spend, direct_spend, witnesses, run_id,
+           CASE WHEN unassigned > 0 THEN pages END AS pages
     FROM reports FULL JOIN totals USING (business_date_la, advertiser_id, ad_type)
     LEFT JOIN items USING (business_date_la, advertiser_id, ad_type)
     ORDER BY business_date_la, advertiser_id, ad_type, item_id
@@ -253,6 +287,8 @@ def read_ads(session: Session, *, store_id: str, start: date, end: date) -> AdRe
     advertisers: dict[date, set[str]] = defaultdict(set)
     verified: dict[tuple[date, str], set[str]] = defaultdict(set)
     unclassified: set[date] = set()
+    witnesses: dict[tuple[date, str], set[str]] = defaultdict(set)
+    missing = {}
     rows = session.execute(
         _AD_REPORTS, {"account": SOURCE_REF, "store": store_id, "start": start, "end": end}
     )
@@ -276,13 +312,34 @@ def read_ads(session: Session, *, store_id: str, start: date, end: date) -> AdRe
         ):
             result.issues[day] += 1
             continue
+        witnesses[day, advertiser].update(row.witnesses or ())
+        for digest, amount in (row.direct_spend or {}).items():
+            result.store_only.append(
+                StoreSpend(
+                    day, kind, Decimal(amount), digest, "direct", advertiser, store_id, row.run_id
+                )
+            )
         if row.unassigned:
-            result.issues[day] += row.unassigned
+            if row.missing_spend and len(row.missing_spend) == row.unassigned:
+                missing[day, advertiser, kind] = row
+            else:
+                result.issues[day] += row.unassigned
         else:
             verified[day, kind].add(advertiser)
         for item in items:
             if item.item_id is not None:
                 result.spend.append((day, item.item_id, kind, item.spend))
+    if missing:
+        assigned, pending = resolve_store_spend(
+            session, account=SOURCE_REF, store=store_id, batches=missing, witnesses=witnesses
+        )
+        result.store_only.extend(assigned)
+        for key in missing:
+            day, advertiser, kind = key
+            if pending.get(key):
+                result.issues[day] += pending[key]
+            else:
+                verified[day, kind].add(advertiser)
     result.covered = {
         (day, kind)
         for (day, kind), valid in verified.items()

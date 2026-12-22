@@ -151,6 +151,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
             end=p.end,
             rate=usd_cny_rate_for(rates, p.report_date),
             walmart_payable=p.walmart_payable,
+            line_count=p.line_count,
         )
         for p in periods
     ]
@@ -194,8 +195,8 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     last = max((w[1] for w in windows), default=None)
     plan, sem = fee_periods.load(session, store_id, bill_rows)
     ads = (
-        sources.read_ads(session, store_id=store_id, start=min(plan.onsite), end=max(plan.onsite))
-        if plan.onsite
+        sources.read_ads(session, store_id=store_id, start=min(plan.offsite), end=max(plan.offsite))
+        if plan.offsite
         else sources.AdReports()
     )
     snaps = (
@@ -234,6 +235,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         ads=ads.spend,
         ad_covered=ads.covered,
         ad_issues=ads.issues,
+        ad_store_only=ads.store_only,
         snapshots=snapshots,
         price_formula=_price_formula(session, bill_month),
         adjustments=_active_adjustments(session, store_id=store_id, bill_month=bill_month),

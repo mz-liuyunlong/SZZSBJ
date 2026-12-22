@@ -24,8 +24,9 @@ INBOUND = "WFS InboundTransportationFee"
 @dataclass
 class FeePeriods:
     # 同日可能跨两个账单月。只加载当月的期会让两个重算各扣一次。
-    onsite: dict[date, set[str]] = field(default_factory=dict)
+    offsite: dict[date, set[str]] = field(default_factory=dict)
     sem: dict[date, str] = field(default_factory=dict)
+    sem_corrected: dict[str, list[date]] = field(default_factory=dict)
     sem_pending: dict[str, list[tuple[date, Decimal]]] = field(default_factory=dict)
     inbound: dict[date, set[str]] = field(default_factory=dict)
 
@@ -43,10 +44,22 @@ class Receipt:
     start: date
     end: date
     amount: Decimal
+    payment_mode: str | None = None
+
+    @property
+    def inverted_day(self) -> bool:
+        return (
+            self.start - self.end == timedelta(days=1)
+            and self.payment_mode == "SETTLEMENT"
+            and self.issued >= self.start
+        )
 
 
-def onsite_days(
-    windows: list[tuple[str, date | None, date | None]], keys: set[str]
+def offsite_days(
+    windows: list[tuple[str, date | None, date | None]],
+    keys: set[str],
+    *,
+    platform: set[str] | None = None,
 ) -> dict[date, set[str]]:
     days: dict[date, set[str]] = {}
     for key, start, end in windows:
@@ -58,7 +71,26 @@ def onsite_days(
             for day, candidates in days.items():
                 if start <= day <= end:
                     candidates.add(key)
-    return days
+    # 同一候选集先跨月判定，最后才过滤本次重算范围，避免两个相邻月分别认领。
+    official = {
+        key: (start, end)
+        for key, start, end in windows
+        if platform and key in platform and start and end and start <= end
+    }
+    result = {}
+    for day, candidates in days.items():
+        preferred = candidates.intersection(official)
+        if preferred:
+            candidates = preferred
+            # 只有两个非单日平台区间恰好首尾相接才归截止期。其他重叠一律保留待核。
+            if len(preferred) == 2:
+                closing = {k for k in preferred if official[k][0] < day == official[k][1]}
+                opening = {k for k in preferred if official[k][0] == day < official[k][1]}
+                if closing and opening:
+                    candidates = closing
+        if keys.intersection(candidates):
+            result[day] = candidates
+    return result
 
 
 def match_sem(
@@ -68,22 +100,37 @@ def match_sem(
     receipts: list[Receipt],
     daily: list[tuple[date, str, Decimal]],
 ) -> None:
-    """只凭唯一扣费、唯一单日发票和对应日报总额三方一致入账。"""
+    """只接受唯一扣费、唯一计费日和日报精确对平。保留原始发票和日期异常。"""
     by_invoice: dict[tuple[date, Decimal], list[Receipt]] = defaultdict(list)
     billed: Counter[date] = Counter()
-    daily_days = {day for day, _, _ in daily}
+    signatures = Counter((c.day, c.amount) for c in charges)
+    totals: dict[date, Decimal] = defaultdict(Decimal)
+    invalid_days = set()
+    for day, item, amount in daily:
+        if not item.strip() or not amount.is_finite() or amount < 0:
+            invalid_days.add(day)
+            continue
+        totals[day] += amount
+    daily_days = set(totals) - invalid_days
     for r in receipts:
         by_invoice[r.issued, r.amount].append(r)
         billed[r.end] += 1
-        # 多日或异常发票与单日发票有日期交集时，不能只凭单日金额相同就认领。
-        if r.start != r.end:
+    # 多日冲突先阻断，倒置发票按截止日升序处理，结果不依赖数据库返回顺序。
+    corrected = set()
+    for r in sorted(receipts, key=lambda x: (x.inverted_day, x.end)):
+        sig = (r.issued, r.amount)
+        # 仅在结算、发票和截止日日报均唯一吻合时解除对相邻日的占用。
+        if (
+            r.inverted_day
+            and len(by_invoice[sig]) == signatures[sig] == billed[r.end] == 1
+            and r.end in daily_days
+            and totals[r.end] == -r.amount
+        ):
+            corrected.add(r)
+        elif r.start != r.end:
             for d in daily_days:
                 if min(r.start, r.end) <= d <= max(r.start, r.end) and d != r.end:
                     billed[d] += 1
-    signatures = Counter((c.day, c.amount) for c in charges)
-    totals: dict[date, Decimal] = defaultdict(Decimal)
-    for day, _, amount in daily:
-        totals[day] += amount
     for c in charges:
         if c.key not in keys:
             continue
@@ -91,8 +138,15 @@ def match_sem(
         rows = by_invoice[signature]
         if len(rows) == signatures[signature] == 1:
             r = rows[0]
-            if r.start == r.end and billed[r.end] == 1 and totals.get(r.end) == -c.amount:
+            if (
+                (r.start == r.end or r in corrected)
+                and r.end in daily_days
+                and billed[r.end] == 1
+                and totals[r.end] == -c.amount
+            ):
                 plan.sem[r.end] = c.key
+                if r in corrected:
+                    plan.sem_corrected.setdefault(c.key, []).append(r.end)
                 continue
         plan.sem_pending.setdefault(c.key, []).append((c.day, c.amount))
 
@@ -129,8 +183,12 @@ def load(
             Period.line_count > 0,
         )
     )
-    plan.onsite = onsite_days(
-        [(key, a, b) if a and b else (key, start, end) for key, a, b, start, end in windows], keys
+    ranges = list(windows)
+    official = {key for key, a, b, _, _ in ranges if a and b and a <= b}
+    plan.offsite = offsite_days(
+        [(key, a, b) if key in official else (key, start, end) for key, a, b, start, end in ranges],
+        keys,
+        platform=official,
     )
     # 只读费用汇总行；相邻月份也要参与唯一性校验，不能按金额就近挑一笔。
     days = {
@@ -164,13 +222,14 @@ def load(
     if not signatures:
         return plan, []
     receipts = [
-        Receipt(issued, start, end, amount)
-        for issued, start, end, amount in session.execute(
+        Receipt(issued, start, end, amount, mode)
+        for issued, start, end, amount, mode in session.execute(
             select(
                 Invoice.invoice_date,
                 Invoice.billing_date_from,
                 Invoice.billing_date_to,
                 Invoice.amount,
+                Invoice.payment_mode,
             ).where(
                 Invoice.source_account_ref == sources.SOURCE_REF,
                 Invoice.store_id == store_id,
@@ -181,7 +240,11 @@ def load(
             )
         )
     ]
-    dates = {r.end for r in receipts if (r.issued, r.amount) in signatures and r.start == r.end}
+    dates = {
+        r.end
+        for r in receipts
+        if (r.issued, r.amount) in signatures and (r.start == r.end or r.inverted_day)
+    }
     daily = (
         sources.sem_spend(session, store_id=store_id, start=min(dates), end=max(dates))
         if dates

@@ -24,8 +24,8 @@ def nov(day):
 def test_overlap_platform_window_and_cross_month_hold():
     windows = [(P1.key, nov(1), nov(14)), (P2.key, nov(14), nov(28))]
     for keys in [{P1.key}, {P2.key}, {P1.key, P2.key}]:
-        assert fees.onsite_days(windows, keys)[nov(14)] == {P1.key, P2.key}
-    plan = fees.FeePeriods(onsite=fees.onsite_days(windows, {P1.key, P2.key}))
+        assert fees.offsite_days(windows, keys)[nov(14)] == {P1.key, P2.key}
+    plan = fees.FeePeriods(offsite=fees.offsite_days(windows, {P1.key, P2.key}))
     rows = inputs(
         periods=[replace(P1, start=nov(1), end=nov(13)), replace(P2, start=nov(12), end=nov(27))],
         fee_periods=plan,
@@ -46,8 +46,8 @@ def test_overlap_platform_window_and_cross_month_hold():
     assert "ads_overlapping_periods:1" in out.warnings
 
 
-def test_invoice_cost_can_land_in_another_period_than_onsite():
-    plan = fees.FeePeriods(onsite={nov(12): {P1.key}, nov(13): {P1.key}})
+def test_invoice_cost_can_land_in_another_period_than_offsite():
+    plan = fees.FeePeriods(offsite={nov(12): {P1.key}, nov(13): {P1.key}})
     daily = [(nov(12), "1", D("36.01")), (nov(13), "1", D("29.26"))]
     fees.match_sem(
         plan,
@@ -112,3 +112,76 @@ def test_storage_without_own_detail_is_pending():
     out = compute(inputs(bill_rows={P1.key: rows}))
     assert out.reconcile[0].values["pending_usd"] == D("-2281.44")
     assert not out.items
+
+
+def test_platform_boundary_owned_once_even_when_months_recalculated_separately():
+    windows = [
+        ("prev", date(2026, 10, 17), date(2026, 10, 31)),
+        ("first", date(2026, 10, 31), nov(14)),
+        ("last", nov(14), nov(28)),
+        ("fallback", nov(26), date(2026, 12, 11)),
+    ]
+    official = {"prev", "first", "last"}
+    months = [
+        fees.offsite_days(windows, keys, platform=official)
+        for keys in ({"prev"}, {"first", "last"}, {"fallback"})
+    ]
+    prev, current, nxt = months
+    assert date(2026, 10, 31) in prev and date(2026, 10, 31) not in current
+    assert current[nov(14)] == {"first"}
+    for day in [nov(26), nov(27), nov(28)]:
+        assert current[day] == {"last"} and day not in nxt
+    assert not (current.keys() & nxt.keys())
+    assert len(current) == 28
+    assert current == fees.offsite_days(windows[::-1], {"first", "last"}, platform=official)
+
+
+def test_overlap_does_not_make_verified_zero_sb_missing():
+    windows = [(P1.key, nov(1), nov(2)), (P2.key, nov(1), nov(2))]
+    plan = fees.FeePeriods(offsite=fees.offsite_days(windows, {P1.key}, platform={P1.key, P2.key}))
+    from tests.modules.settlement_profit.test_store_month_compute import line
+
+    data = inputs(
+        fee_periods=plan,
+        order_lines=[line("1", "20", "0")],
+        ad_covered={(nov(1), "sb"), (nov(2), "sb"), (nov(1), "sv"), (nov(2), "sv")},
+        ads=[(nov(1), "1", "sv", D("2"))],
+    )
+    result = compute(data)
+    detail = result.reconcile[0].values["detail"]
+    assert detail["ad_ambiguous_usd"] == {"2026-11-01:sv": "2"}
+    assert "sb" not in detail["ad_period_coverage_gaps"]
+    assert "ad_sb_no_source" not in result.items[0].values["data_gaps"]
+    assert "ad_sv" in result.items[0].values["data_gaps"]
+    assert detail["ad_spend_by_type"]["sb"] == "0"
+    data.ad_covered.remove((nov(2), "sb"))
+    assert "ad_sb_no_source" in compute(data).items[0].values["data_gaps"]
+
+
+def test_sem_one_day_inversion_requires_settlement_and_unique_exact_evidence():
+    c1 = fees.Charge(P1.key, nov(18), D("-53.57"))
+    c2 = fees.Charge(P1.key, nov(19), D("-64.41"))
+    r1 = fees.Receipt(nov(18), nov(17), nov(16), c1.amount, "SETTLEMENT")
+    r2 = fees.Receipt(nov(19), nov(17), nov(17), c2.amount, "SETTLEMENT")
+    daily = [(nov(16), "1", D("53.57")), (nov(17), "1", D("64.41"))]
+    for receipts in [[r1, r2], [r2, r1]]:
+        plan = fees.FeePeriods()
+        fees.match_sem(plan, {P1.key}, [c1, c2], receipts, daily)
+        assert plan.sem == {nov(16): P1.key, nov(17): P1.key}
+        assert not plan.sem_pending
+        result = compute(inputs(sem=daily, fee_periods=plan))
+        assert result.reconcile[0].values["detail"]["sem_corrected_dates"] == ["2026-11-16"]
+        assert result.items[0].values["sem_usd"] == D("117.98")
+    for receipts in [
+        [replace(r1, payment_mode="CARD")],
+        [replace(r1, start=nov(18))],
+        [r1, r1],
+        [r1, replace(r2, end=nov(16))],
+    ]:
+        plan = fees.FeePeriods()
+        fees.match_sem(plan, {P1.key}, [c1], receipts, daily)
+        assert not plan.sem and plan.sem_pending
+    for charges, rows in [([c1, c1], daily), ([c1], []), ([c1], [(nov(16), "1", D("53.56"))])]:
+        plan = fees.FeePeriods()
+        fees.match_sem(plan, {P1.key}, charges, [r1], rows)
+        assert not plan.sem and plan.sem_pending
