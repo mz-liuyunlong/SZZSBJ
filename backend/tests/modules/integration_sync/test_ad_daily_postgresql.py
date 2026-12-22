@@ -241,6 +241,22 @@ def test_separate_reports_merge_once_on_postgres(monkeypatch):
         assert not facts()
         assert pull("SB", None).records_written == 0
         assert facts() == [("sp", Decimal("3.25")), ("sv", Decimal("2.75"))]
+        # An empty response is evidence of zero spend. A missing report above
+        # withheld publication, whereas two confirmed empty types permit SP.
+        assert pull("SV", None).records_written == 0
+        assert facts() == [("sp", Decimal("3.25"))]
+        assert (
+            session.scalar(
+                text(
+                    "select count(*) from gov_walmart_ad_daily_coverage "
+                    "where source_account_ref=:a and ad_type in ('sb','sv') and row_count=0 "
+                    "and ad_spend_amount=0 and published_at is not null"
+                ),
+                {"a": account},
+            )
+            == 2
+        )
+        assert pull("SV", "2.75").records_written == 1
         for _ in range(2):
             assert pull("SB", "1.23").records_written == 1
             assert facts() == [

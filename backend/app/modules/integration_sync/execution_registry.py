@@ -5,6 +5,8 @@ A new handler family must implement a branch in execution.py; new PMC catalog
 entries automatically share their family's dispatch, recovery and time budget.
 """
 
+import os
+
 from app.modules.integration_sync.pmc_domestic_catalog import (
     PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY,
 )
@@ -72,3 +74,23 @@ def execution_time_limits(provider: str, interface_key: str) -> tuple[int, int]:
         "wfs_creation": 30 * 60,
     }.get(family or "", DEFAULT_SYNC_HARD_LIMIT)
     return hard - SOFT_LIMIT_GRACE_SECONDS, hard
+
+
+def sync_dispatch_capacity() -> int:
+    """Only dedicated-queue callers use this setting. Fail closed to serial execution."""
+    value = os.getenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "").strip()
+    return int(value) if value in {"2", "3"} else 1
+
+
+def dispatch_group(provider: str, key: str) -> tuple[str, str]:
+    """Keep the existing execution locks intact and group dependent publishers."""
+    if provider == "lingxing":
+        if key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS:
+            return provider, "dataPages"
+        if key in PMC_PURCHASE_SPECS_BY_INTERFACE_KEY:
+            return provider, "purchaseBoard"
+        if key in {"finShippingList", "finShippingDetail"}:
+            return provider, "finShipping"
+        if key in {"productList", "batchGetProductInfo"}:
+            return provider, "productManagement"
+    return provider, key

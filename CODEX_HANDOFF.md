@@ -1,3 +1,46 @@
+# TC-SYNC-3 · 任务中心受控并发交接
+
+## Done
+
+后端工程师在独立工作区 sync-capacity-1221、分支 `codex/sync-capacity-1221` 完成本地实现，基线 `e4cd9a6c`。专用队列容量默认 1，最多 3。已在 247 做隔离验证，未修改常驻服务。负责人追加授权提交、推送和创建 PR，未授权合并或上线。
+
+## Files changed
+
+- `backend/app/modules/integration_sync/` 下的 execution_registry.py、repository.py、tasks.py、execution.py。统一调度容量与互斥分组，在事务内预约后投递，认领时校验有效预约。
+- 同步隔离单测、PostgreSQL 生命周期测试、广告空日报测试。[PRP](PRPs/TC-SYNC-3-1221.md)、[运行手册](docs/runbooks/task-center-sync-capacity.md)、任务及数据接口登记。
+
+## Commands run
+
+- Git 基线检查、创建独立工作区、`uv sync --python 3.13 --frozen --offline`、Ruff check/format、Git 差异检查、mypy 变更前后对比。
+- 本机 WSL 运行 `python -m pytest -q tests/test_task_center_execution_isolation_20261208.py tests/modules/integration_sync`。Windows 原生用例收集受已有 Linux fcntl 依赖限制。
+- 247 仅使用临时内部网络、独立 PostgreSQL 14、Redis 7.4 及 Python 3.13 容器，运行现有 Alembic 迁移、专项 pytest 和 Celery prefork 模拟任务。临时容器、网络及测试目录已清理。
+
+## Tests run
+
+- 本机 690 通过，76 跳过。专用环境用例另在 247 验证，未覆盖全部跳过项。7 个 Python 文件 Ruff 通过。4 个业务文件 mypy 在基线及修改后均报相同 19 个问题，忽略行号后的诊断相同。
+- 247 分批通过 11 项生命周期和 11 项广告测试。首次并发用例重复插入模拟事件序号，修正测试数据后重跑通过。SB 与 SV 在同一日均返回空明细时可发布 SP，缺报告时仍等待。
+- 隔离实测 5 个模拟任务，3 个进程同时执行，另 2 个等待，采购组互斥。移除容量配置并用 1 个进程再跑，第一批仅执行 1 项。两轮均全部成功、每项一次，最终 0 把执行锁。
+
+## Context / docs checked
+
+复核项目规则、后端模块设计技能、专用队列隔离 PRP、数据库分层及标准化、任务中心与广告取数实现、Celery 5.6 及 SQLAlchemy 2.0 官方文档。实际测试 Celery 5.6.3。旧有手册仅在启用新容量时按本次运行手册补充。
+
+## Risk check
+
+未修改 old-system、.env、密钥、生产配置、权限、业务口径或迁移文件。未连接生产业务库、触发线上任务或调用外部业务 API。未启用真实同步。仅使用项目内后端设计技能。现有服务限流、供应商延迟、真实业务吞吐和长任务锁续期问题仍需上线前单独评估。
+
+## Acceptance checklist
+
+- [x] 统一预约容量，独立组并发、同组排队、过期恢复、重复消息保护和默认单路。
+- [x] 财务重算与控制队列路由不变，空日报与缺日报区分。
+- [ ] 远端完整 CI 以 PR 最新提交为准。长期环境启用及真实接口运行评估未执行。
+
+## Next step
+
+负责人按授权流程评审变更。经单独批准后，按运行手册统一容量和专用 worker 并发参数。若需回退，先排空再降到 1。
+
+---
+
 # Walmart SP、SB、SV 任务中心本地交接（2026-12-21）
 
 任务 walmart-ads-daily-sync，主执行角色后端工程师，工作树 3904/SZZSBJ，分支 codex/walmart-ads-daily-sync，基线 c2a95dfc。负责人已确认独立任务方案并授权提交草稿 PR。生产切换另行安排。

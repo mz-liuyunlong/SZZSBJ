@@ -31,7 +31,10 @@ from app.modules.integration_sync.data_pages_sample_isolation import (
 from app.modules.integration_sync.execution_registry import (
     DATA_PAGES_EXECUTABLE_INTERFACE_KEYS as DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
 )
-from app.modules.integration_sync.execution_registry import EXECUTION_FAMILIES
+from app.modules.integration_sync.execution_registry import (
+    EXECUTION_FAMILIES,
+    sync_dispatch_capacity,
+)
 from app.modules.integration_sync.finance_approval_catalog import FINANCE_APPROVAL_PROVIDER
 from app.modules.integration_sync.handlers.feishu_finance_approval_sync import (
     FeishuFinanceApprovalSyncHandler,
@@ -415,6 +418,11 @@ class SyncRunExecutionService:
                 self._fail(run, "SYNC_CONFIG_DISABLED")
                 return
 
+        parallel = integration_sync_execution_queue_enabled() and sync_dispatch_capacity() > 1
+        if parallel and not self.repository.claim_has_reservation(run_id):
+            self.session.rollback()
+            return
+
         now = utc_now()
         lock_interface_key = "dataPages" if is_data_pages else run.interface_key
         existing_lock = self.repository.get_lock_for_interface(run.provider, lock_interface_key)
@@ -610,7 +618,9 @@ class SyncRunExecutionService:
                 ).execute(run, interface)
                 if getattr(result, "status", None) == "succeeded":
                     child_run = self._queue_product_info_child_run(run)
-                    if child_run is not None and child_run.status == "queued":
+                    # Parallel mode queues the durable child through the same
+                    # reservation path instead of consuming a slot recursively.
+                    if not parallel and child_run is not None and child_run.status == "queued":
                         self.execute(child_run.id)
                 return
 

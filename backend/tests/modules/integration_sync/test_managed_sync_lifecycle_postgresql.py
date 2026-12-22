@@ -396,3 +396,162 @@ def test_publish_failure_preserves_durable_run_for_recovery(
         future = now + timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 1)
         session.rollback()
         assert repo.reserve_dispatch(run_id, future) is not None
+
+
+def test_parallel_capacity_and_group_recovery(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    monkeypatch.setenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "3")
+    with Session(lifecycle_engine) as first, Session(lifecycle_engine) as other:
+        sp, sv, shipping, detail_id, plan, order, fx = [
+            _seed_run(first, key=key)
+            for key in (
+                "walmartAdItemSpList",
+                "walmartAdItemSvList",
+                "finShippingList",
+                "finShippingDetail",
+                "purchasePlanList",
+                "purchaseOrderList",
+                "lingxingFxRate",
+            )
+        ]
+        a = IntegrationSyncRepository(first)
+        b = IntegrationSyncRepository(other)
+        now = datetime.now(UTC)
+        assert b.reserve_dispatch(fx, now) is None
+        other.rollback()
+        assert [r.id for r in a.reserve_scheduled_batch(now)] == [sp, shipping, plan]
+        assert b.reserve_scheduled_batch(now) == []
+        first.commit()
+        other.rollback()
+        assert b.dispatch_candidates(now) == []
+        assert b.claim_has_reservation(sp)
+        assert not b.claim_has_reservation(sv)
+        other.rollback()
+        _running(first, sp, lease=False, evidence=False)
+        assert b.reserve_dispatch(fx, now) is None
+        other.rollback()
+        first.execute(
+            sa.update(IntegrationSyncRun)
+            .where(IntegrationSyncRun.id == shipping)
+            .values(status="succeeded", started_at=now, finished_at=now)
+        )
+        first.commit()
+        # A running task and two distinct reservations occupy three slots.
+        assert b.dispatch_candidates(now) == [detail_id]
+        assert b.reserve_dispatch(detail_id, now) is not None
+        other.commit()
+        assert a.dispatch_candidates(now) == []
+        monkeypatch.setenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "1")
+        assert a.dispatch_candidates(now) == []
+        monkeypatch.setenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "3")
+        future = now + timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 2)
+        assert a.dispatch_candidates(future) == [detail_id, plan]
+        monkeypatch.setattr("app.modules.integration_sync.repository.utc_now", lambda: future)
+        assert not a.claim_has_reservation(detail_id)
+        first.rollback()
+        # A purchase handler commits its status before releasing the lease
+        # after board publication. No other purchase may overtake that step.
+        _running(first, plan, lease=True, evidence=False)
+        first.execute(
+            sa.update(IntegrationSyncRun)
+            .where(IntegrationSyncRun.id == plan)
+            .values(status="succeeded", finished_at=now)
+        )
+        first.commit()
+        assert b.dispatch_candidates(future) == [detail_id]
+        lease = a.get_lock_for_run(plan)
+        assert lease is not None
+        a.delete_lock(lease)
+        first.commit()
+        assert b.dispatch_candidates(future) == [detail_id, order]
+
+
+def test_parallel_tick_publishes_three_committed_reservations(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    monkeypatch.setenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "3")
+    factory = sessionmaker(lifecycle_engine)
+    with factory() as db:
+        ids = [
+            _seed_run(db, key=key)
+            for key in (
+                "productList",
+                "batchGetProductInfo",
+                "lingxingFxRate",
+                "finShippingDetail",
+                "wfsProfitOrder",
+            )
+        ]
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(IntegrationSchedulerService, "create_due_runs", lambda self: [])
+    monkeypatch.setattr(IntegrationSchedulerService, "recover_expired_runs", lambda self: [])
+    published = []
+
+    def publish(**kwargs):
+        with factory() as observer:
+            assert (
+                observer.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(IntegrationSyncRunEvent)
+                    .where(IntegrationSyncRunEvent.event_type == "dispatch_reserved")
+                )
+                == 3
+            )
+        assert kwargs["queue"] == "integration-sync"
+        published.append(UUID(kwargs["args"][0]))
+        if len(published) == 1:
+            raise ConnectionError("synthetic")
+
+    monkeypatch.setattr(tasks.execute_sync_run, "apply_async", publish)
+    tasks.scheduler_tick.run()
+    tasks.scheduler_tick.run()
+    assert published == [ids[0], ids[2], ids[3]]
+
+
+def test_parallel_delayed_message_and_product_child_use_reservations(
+    lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    monkeypatch.setenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "3")
+    with Session(lifecycle_engine) as db:
+        parent = _seed_run(db, key="productList")
+        seed = _seed_run(db, key="batchGetProductInfo")
+        run = db.get(IntegrationSyncRun, parent)
+        prior = db.get(IntegrationSyncRun, seed)
+        assert run is not None and prior is not None
+        config = db.get(IntegrationSyncConfig, prior.config_id)
+        assert config is not None
+        config.source_account_ref = run.source_account_ref
+        prior.status = "succeeded"
+        prior.started_at = prior.finished_at = datetime.now(UTC)
+        db.commit()
+        service = SyncRunExecutionService(db)
+        repo = service.repository
+        called = []
+
+        def complete_parent(self, current, interface):
+            called.append(current.id)
+            current.status = "succeeded"
+            current.finished_at = datetime.now(UTC)
+            db.commit()
+            return current
+
+        monkeypatch.setattr(execution.LingxingProductListSyncHandler, "execute", complete_parent)
+        expired = datetime.now(UTC) - timedelta(seconds=DISPATCH_RESERVATION_SECONDS + 10)
+        assert repo.reserve_dispatch(parent, expired) is not None
+        db.commit()
+        service.execute(parent)
+        assert not called
+        assert repo.reserve_dispatch(parent, datetime.now(UTC)) is not None
+        db.commit()
+        service.execute(parent)
+        service.execute(parent)
+        assert called == [parent]
+        child = db.scalars(
+            sa.select(IntegrationSyncRun).where(IntegrationSyncRun.parent_run_id == parent)
+        ).one()
+        assert child.status == "queued" and child.config_id == config.id
+        assert repo.dispatch_candidates(datetime.now(UTC)) == [child.id]
