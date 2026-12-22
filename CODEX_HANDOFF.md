@@ -1,3 +1,28 @@
+# 财务 WFS 列表与任务状态修复 · 2026-12-22
+
+codex/wfs-request-status，未部署。
+
+## 修复范围
+
+财务 walmartWfsFeeReports 的列表查询在公共网关返回 400。生产审计摘要与旧版仅含日期的查询匹配，平台错误正文未保存，实际恢复待生产验收。
+
+- 依 [Walmart 列表契约](https://developer.walmart.com/us-marketplace/reference/getrequestsstatus) 将公共线路的申请时间窗口改成 UTC 秒级时间戳。保留原报表期间、30 天复用范围、分页保护和申请去重。未改 SSH 兼容分支。
+- 定向补拉从原运行事件关联报表，自动调度记录本轮实际领取的任务。任务中心概览、日志列表及详情按来源账号和当前店铺权限展示进度和错误码。调度完成显示「已调度」，不再把步骤投递数当作入库行数。
+- 数据源及权限沿用 #488、#489。复用现有模型和 API，增加可空 wfs_reports。无新表、迁移、权限、依赖、财务算法或生产配置变更。未改 old-system。依项目后台任务与后端模块规则核对任务编排与审计。
+
+## 验证
+
+基线 0da082c3，WSL Ubuntu 22.04、Python 3.13、Node 24，隔离 PostgreSQL，模拟供应商。
+- bash scripts/ci-preflight.sh all 通过，后端 6559 通过、930 按环境跳过。另跑 PostgreSQL WFS 与看板回归 193 通过，跳过的 2 项在迁移专用库通过。覆盖 UTC 时间、400 后复用、无重复 POST、历史关联、权限撤销。
+- 单独执行 bash scripts/ci-preflight.sh frontend 通过。ESLint、构建、Vitest 918 项通过，Playwright 43 通过、7 跳过。另跑新增进度显示 9 项通过。补拉 E2E 验证一份 HTTP 400 待重试、一份排队的同一运行。
+
+## 上线验收和回滚
+
+本 PR 不自动修改生产排期。合并、确认部署后，先校验 CN2501 既有两份 11 月任务和可运行店铺，核对未决台账，按批准范围将该任务从 00:30 调整为每 5 分钟，在原任务上推进。注意 01:00 后会排当日日常范围。确认列表、请求号、文件、导入状态及 SKU 明细。未验证前不能宣称线上 400 已消失。不触发利润重算。
+如异常，先暂停并保留在途申请、文件和审计，核对后按票恢复原 cron 和版本，不重发未决申请。
+
+[运行手册](docs/runbooks/finance-wfs-fee-report-sync.md) · [接口](docs/api/integration-sync-task-api.md) · [CI](https://github.com/mz-liuyunlong/SZZSBJ/actions?query=branch%3Acodex%2Fwfs-request-status)
+
 # 财务 Walmart 公共网关统一修复 · 2026-12-22
 
 基线 0e7b0fd5，分支 codex/finance-walmart-gateway，按负责人要求合并为一个 PR。见 [PRP](PRPs/finance-walmart-gateway-migration.md)。本地整合完成，未提交、未发布。

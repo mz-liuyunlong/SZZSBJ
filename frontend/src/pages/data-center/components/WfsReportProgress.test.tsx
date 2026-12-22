@@ -1,0 +1,35 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { integrationRunDisplayStatus } from "../integrationSyncTaskApi";
+import { WfsProgress } from "./WfsReportProgress";
+
+it("keeps a successful WFS dispatch separate from a confirmed import", () => {
+  const run = {
+    provider: "walmart", interface_key: "walmartWfsFeeReports",
+    status: "succeeded", records_written: 1, error_code: null,
+  };
+  expect(integrationRunDisplayStatus(run)).toBe("已调度");
+  expect(integrationRunDisplayStatus({ ...run, status: "failed" })).toBe("失败");
+  expect(integrationRunDisplayStatus({ ...run, interface_key: "other" })).toBe("成功");
+});
+
+it.each([
+  ["queued", null, "排队中"],
+  ["queued", "WFS_REPORT_HTTP_400", "失败待重试"],
+  ["queued", "WFS_REPORT_SUBMIT_PENDING_REVIEW", "待核对"],
+  ["submitted", null, "拉取中"],
+  ["failed", "WFS_REPORT_HTTP_400", "拉取失败"],
+  ["empty", null, "空报表"],
+  ["imported", null, "已入库"],
+  ["pii_blocked", null, "已拦截"],
+] as const)("shows %s and %s as %s", (status, error, label) => {
+  const html = renderToStaticMarkup(<WfsProgress reports={[{
+    store_code: "CN9901", report_type: "WFS_STORAGE_FEE",
+    period_start: "2026-11-01", period_end: "2026-11-30",
+    status, error_code: error, next_action_at: null,
+  }]} />);
+  expect(html).toContain(label);
+  expect(html).toContain("仓储费");
+  if (error) expect(html).toContain(error);
+  if (status !== "imported") expect(html).not.toContain("已入库");
+});

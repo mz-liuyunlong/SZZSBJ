@@ -52,7 +52,18 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
           },
         ],
       };
-    if (path.endsWith("/dashboard")) data = { latest_runs: [], today_stats: [] };
+    if (path.endsWith("/dashboard")) data = {
+      latest_runs: submitted.length ? [{
+        id: "wfs-run", config_id: "config-wfs", interface_id: "wfs",
+        provider: "walmart", interface_key: "walmartWfsFeeReports", source_account_ref: "test",
+        trigger_type: "backfill", status: "succeeded", records_seen: 2, records_written: 1,
+        queued_at: "2026-12-22T06:06:34Z", created_at: "2026-12-22T06:06:34Z",
+        wfs_reports: [settlement, preview].map((r, i) => ({
+          store_code: r.store_code, report_type: r.report_type, period_start: r.start,
+          period_end: r.end, status: "queued", error_code: i === 0 ? "WFS_REPORT_HTTP_400" : null,
+        })),
+      }] : [], today_stats: [],
+    };
     if (path.endsWith("/wfs-report-options"))
       data = {
         stores: { "101": "CN2501", "102": "HK2612" },
@@ -116,6 +127,10 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
   expect(submitted).toEqual([]);
   await dialog.getByRole("button", { name: "确认补拉" }).click();
   await expect.poll(() => submitted.length).toBe(1);
+  await expect(page.getByText("失败待重试 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("排队中 1", { exact: true })).toBeVisible();
+  await page.getByText("失败待重试 1", { exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toContainText("WFS_REPORT_HTTP_400");
   expect(submitted[0]).toEqual({
     idempotency_key: expect.any(String),
     store_ids: ["101"],

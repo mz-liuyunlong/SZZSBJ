@@ -34,6 +34,7 @@ interface ConfigDto {
   updated_at: string;
 }
 interface RunDto {
+  wfs_reports?: SyncTaskRow["wfsReports"] | null;
   id: string;
   config_id: string | null;
   interface_id: string;
@@ -124,6 +125,8 @@ const status: Record<string, SyncTaskStatus> = {
 export const integrationRunDisplayStatus = (
   run: Pick<RunDto, "provider" | "interface_key" | "status" | "error_code" | "records_written">,
 ): SyncTaskStatus => {
+  if (run.provider === "walmart" && run.interface_key === "walmartWfsFeeReports"
+    && run.status === "succeeded") return "已调度";
   if (run.provider === "lingxing" && run.interface_key === "wfsProfitOrder"
     && run.status === "failed") {
     if (run.error_code === wfsOrderReviewCode
@@ -378,6 +381,7 @@ const latestDate = (...values: Array<string | null | undefined>) => (
 );
 
 const statusPriority: Record<SyncTaskStatus, number> = {
+  已调度: 0,
   已停用: 0,
   未执行: 1,
   成功: 2,
@@ -448,6 +452,7 @@ function row(
     id: config?.id ?? run?.id ?? item.id,
     configId: config?.id ?? run?.config_id ?? null,
     latestRunId: run?.id ?? null,
+    wfsReports: run?.wfs_reports ?? undefined,
     scheduleCron: config?.schedule_cron ?? null,
     backfillDays: supportsBackfillDays(item.interface_key) ? config?.max_pages ?? null : null,
     interfaceId: item.id,
@@ -565,6 +570,7 @@ export async function listIntegrationSyncTasks() {
     runAt: run.started_at ?? run.queued_at,
     triggerType: trigger(run.trigger_type),
     status: integrationRunDisplayStatus(run),
+    wfsReports: run.wfs_reports ?? undefined,
     duration: run.finished_at && run.started_at
       ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
       : null,
@@ -620,6 +626,7 @@ export async function listIntegrationSyncRunLogPage(params: {
       runAt: run.started_at ?? run.queued_at,
       triggerType: trigger(run.trigger_type),
       status: integrationRunDisplayStatus(run),
+      wfsReports: run.wfs_reports ?? undefined,
       duration: run.finished_at && run.started_at
         ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
         : null,

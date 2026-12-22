@@ -797,3 +797,7 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 ## 2026-12-22 打款额对账调用迁移（本地）
 
 数据源仍为 Walmart。walmart-finance-recon 仅使用两个已审核 GET，见[验收和回退](../api/finance-payout-recon.md)。
+
+## WFS 报表列表与运行进度修复
+
+数据源沿用 [WFS 定向补拉决策](../data-sources/decisions/finance-wfs-report-backfill-decision.md)。按运行事件 WFS_REPORT_JOBS_RESOLVED 的 job_ids 读取 ops_walmart_wfs_report_jobs，按来源账号及当前店铺权限返回可见进度。查询不调远端，不提供报表文件、令牌或申请引用。见[接口说明](../api/integration-sync-task-api.md)。

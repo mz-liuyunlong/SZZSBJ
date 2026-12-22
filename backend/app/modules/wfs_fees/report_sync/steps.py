@@ -506,7 +506,12 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         "requestSubmissionStartDate": (now - timedelta(days=REUSE_DAYS)).date().isoformat(),
     }
     if shared:
-        params["requestSubmissionEndDate"] = now.date().isoformat()
+        # Walmart filters by the submission instant, independently of the report's business days.
+        end = now.astimezone(UTC)
+        params["requestSubmissionStartDate"] = (end - timedelta(days=REUSE_DAYS)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        params["requestSubmissionEndDate"] = end.strftime("%Y-%m-%dT%H:%M:%SZ")
     listed = _call(session, ctx, job, "report_requests_list", params=params)
     data = _data(listed)
     requests = data.get("requests")
