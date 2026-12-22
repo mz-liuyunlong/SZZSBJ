@@ -354,10 +354,10 @@ def list_refund_mart_pending(
 def get_sync_dashboard(
     request: Request,
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncTaskDashboardData, ReadMeta]:
-    data = IntegrationSyncService(session).task_dashboard(account_refs)
+    data = IntegrationSyncService(session).task_dashboard(account_refs, actor_ref=principal.user_id)
     return success_response(request, data=data, meta=_meta("gov_integration_sync_runs"))
 
 
@@ -371,10 +371,12 @@ def list_sync_runs(
     request: Request,
     query: Annotated[SyncRunListQuery, Query()],
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncRunListData, ReadMeta]:
-    data, total = IntegrationSyncService(session).list_runs(query, account_refs)
+    data, total = IntegrationSyncService(session).list_runs(
+        query, account_refs, actor_ref=principal.user_id
+    )
     return success_response(
         request,
         data=data,
@@ -398,10 +400,12 @@ def get_sync_run(
     request: Request,
     run_id: UUID,
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncRunRead, ReadMeta]:
-    data = IntegrationSyncService(session).get_run(run_id, account_refs)
+    data = IntegrationSyncService(session).get_run(
+        run_id, account_refs, actor_ref=principal.user_id
+    )
     return success_response(
         request,
         data=data,

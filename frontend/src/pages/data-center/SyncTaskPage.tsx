@@ -243,6 +243,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
   );
   const syncTaskStatuses: SyncTaskStatus[] = [
     "成功",
+    "已调度",
     "失败",
     "运行中",
     "部分成功",
@@ -677,7 +678,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       {wfsConfig && <WfsReportBackfillModal key={wfsConfig} configId={wfsConfig}
         onCancel={() => setWfsConfig(undefined)} onSubmitted={() => {
           setWfsConfig(undefined);
-          void messageApi.success("WFS 补拉任务已入队");
+          void messageApi.info("WFS 补拉已提交，请在执行日志查看各份报表的入库进度。");
           refreshTasks();
         }} />}
       <div ref={syncTaskPageRootRef} className="sync-task">

@@ -15,6 +15,7 @@ from tests.modules.wfs_fees.test_report_sync_postgresql import (
     Clock,
     _ctx,
     _job,
+    _requested,
     _Result,
     _tick,
 )
@@ -69,7 +70,8 @@ def test_shared_wfs_receipt_and_replay(session, settings, shared):  # noqa: F811
     def invoke(code, op, *, params, body, actor, **kwargs):
         assert actor.uid == "walmart-finance-wfs" and code == CODE
         if op == "report_requests_list":
-            assert params["requestSubmissionEndDate"] == "2026-12-12"
+            assert params["requestSubmissionStartDate"] == "2026-11-12T02:00:00Z"
+            assert params["requestSubmissionEndDate"] == "2026-12-12T02:00:00Z"
             return _Result(200, {"requests": []})
         if op == "report_request_status_get":
             return _Result(200, {"requestId": "test-id", "requestStatus": "READY"})
@@ -190,3 +192,26 @@ def test_shared_review_and_download_use_gateway(shared):
     shared.call.side_effect = GatewayError("WALMART_PERMISSION_DENIED")
     with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
         call(CODE, "report_download", params={"requestId": "previous"})
+
+
+@pytest.mark.parametrize("kind", ["SETTLEMENT", "WFS_STORAGE_FEE"])
+def test_list_400_retry_uses_utc_and_reuses_without_post(session, settings, shared, kind):  # noqa: F811
+    from datetime import date, datetime, timezone
+
+    period = (date(2026, 11, 1), date(2026, 11, 30))
+    clock = Clock(datetime(2026, 12, 22, 14, 6, 34, 123456, tzinfo=timezone(timedelta(hours=8))))
+    job = _job(session, report_type=kind, period=period, store_code=CODE)
+    context = _ctx(settings, store_route.production_call(), clock)
+    existing = _requested("existing-id", period, "READY", clock.now - timedelta(hours=1))
+    shared.call.side_effect = [_Result(400, {}), _Result(200, {"requests": [existing]})]
+    assert _tick(session, context, clock) == ["remote_failure"]
+    assert job.error_code == "WFS_REPORT_HTTP_400" and job.submit_attempts == 0
+    assert shared.call.call_args.kwargs["params"] == {
+        "reportType": kind,
+        "requestSubmissionStartDate": "2026-11-22T06:06:34Z",
+        "requestSubmissionEndDate": "2026-12-22T06:06:34Z",
+    }
+    clock.now += timedelta(minutes=6)
+    assert _tick(session, context, clock) == ["reused"]
+    assert job.request_id == "existing-id" and job.error_code is None
+    assert [c.args[1] for c in shared.call.call_args_list] == ["report_requests_list"] * 2

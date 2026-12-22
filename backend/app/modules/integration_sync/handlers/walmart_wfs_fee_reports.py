@@ -129,18 +129,21 @@ class WalmartWfsFeeReportsHandler:
                     item.status = "succeeded"
                     item.started_at = item.finished_at = now
                     item.response_count = 1
+                run.work_items_succeeded = len(items)
+            # Link each tick to the actual jobs, even when later runs resume the same job.
+            resolved = job_ids if scoped else [claim.job_id for claim in claimed]
+            if resolved:
                 self.repository.add_event(
                     IntegrationSyncRunEvent(
                         run_id=run.id,
                         sequence_no=self.repository.next_event_sequence(run.id),
                         event_type="report_jobs_resolved",
                         message_code="WFS_REPORT_JOBS_RESOLVED",
-                        safe_details={"job_ids": [str(job_id) for job_id in job_ids]},
+                        safe_details={"job_ids": [str(job_id) for job_id in resolved]},
                         occurred_at=now,
                         actor_ref=run.requested_by,
                     )
                 )
-                run.work_items_succeeded = len(items)
             # token 和租约先落库，再投 Celery（投了但没提交的话，任务进来对不上 token 会白跑）
             self.session.commit()
         except ApiError as error:

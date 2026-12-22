@@ -109,7 +109,10 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
 
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps({A: "CN2501", B: "HK2612"}))
     app = create_app()
-    principal = Principal(user_id=str(user), permissions=frozenset({EXECUTE}))
+    principal = Principal(
+        user_id=str(user),
+        permissions=frozenset({EXECUTE, "integrations:read", "page:data-center:task-center:view"}),
+    )
     app.dependency_overrides[get_optional_principal] = lambda: principal
     app.dependency_overrides[get_db_session] = lambda: session
     dispatched = []
@@ -188,6 +191,37 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     assert bf.snapshot(session, run) == bf.snapshot(session, first)
     assert execute(run) == "succeeded"
     assert len(sends) == 1 and sends[0].job_id != other.id
+    detail = f"/api/integrations/sync-runs/{run.id}"
+
+    def reports():
+        res = client.get(detail)
+        assert res.status_code == 200, res.text
+        return res.json()["data"]["wfs_reports"]
+
+    assert reports() is None
+    session.execute(
+        text(
+            "insert into app_role_permissions(role_id,permission_key,created_at) "
+            "values (:id,'page:data-center:task-center:view',now())"
+        ),
+        {"id": role},
+    )
+    session.commit()
+    job = session.get(WalmartWfsReportJob, sends[0].job_id)
+    job.error_code = "WFS_REPORT_HTTP_400"
+    session.commit()
+    progress = reports()
+    assert len(progress) == 2 and {r["store_code"] for r in progress} == {"CN2501"}
+    assert [r["error_code"] for r in progress].count("WFS_REPORT_HTTP_400") == 1
+    for url, field in [("sync-runs", "items"), ("sync-tasks/dashboard", "latest_runs")]:
+        response = client.get("/api/integrations/" + url)
+        assert response.status_code == 200, response.text
+        assert (
+            next(r for r in response.json()["data"][field] if r["id"] == str(run.id))["wfs_reports"]
+            == progress
+        )
+    job.error_code = None
+    session.commit()
     assert set(dispatched) == {first.id, run.id}
     walmart = RoutedWalmart()
     context = _ctx(settings, walmart, clock)
@@ -196,6 +230,7 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     session.commit()
     assert steps.run_step(session, claim.job_id, claim.token, context) == "paused"
     assert not walmart.calls
+    assert reports() is None
     session.execute(scope_sql, {"uid": user, "kind": "store", "val": A})
     for _ in range(14):
         clock.now += timedelta(minutes=15)
@@ -216,6 +251,7 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
         "SETTLEMENT",
         "WFS_STORAGE_FEE",
     }
+    assert {r["status"] for r in reports()} == {"imported"}
     assert all(store == "CN2501" for store, _, _ in walmart.calls)
     assert len([k for _, k, _ in walmart.calls if k == "report_request_create"]) == 2
     assert other.status == "queued" and other.dispatch_token is None

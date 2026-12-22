@@ -137,6 +137,9 @@ detail polling stops when the refreshed log confirms the final status. See
 
 ## 财务 WFS 定向补拉
 
+GET `/api/integrations/sync-tasks/dashboard` 的 latest_runs、GET `/api/integrations/sync-runs` 及 `/api/integrations/sync-runs/{run_id}` 的运行记录增加可空 `wfs_reports`。仅对 Walmart 财务 WFS 显示。按当前账号和任务中心查看权限、店铺数据范围过滤，沿用接口原认证和信封。无可见关联时为 null。没有新写入接口。
+每项是对应任务的当前状态，含 store_code、report_type、period_start、period_end、status、error_code、next_action_at。状态 queued / submitted / imported / empty / failed / pii_blocked 分别表示排队、拉取中、已入库、空报表、失败、被拦截。活动任务带错误码时要核对原因。next_action_at 是可再次推进的时间，实际执行依赖调度。调度状态 succeeded、投递数和今日成功数仍按运行统计，均不能作为入库证明。
+
 预览与执行按当前店铺线路核验。公共网关店不依赖旧 SSH 配置，错误 WALMART_FINANCE_ROUTE_INVALID 表示切换配置非法。详见 [运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
 
 前缀 `/api/integrations/sync-configs/{config_id}/`，仅适用于 walmartWfsFeeReports。请求具备 action:data-center:task-center:execute、配置来源账号和有效店铺数据权。需要登录，响应沿用 success、data、error、meta、request_id 信封。

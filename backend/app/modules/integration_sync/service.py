@@ -572,14 +572,23 @@ class IntegrationSyncService:
             ]
         )
 
-    def task_dashboard(self, account_refs: frozenset[str]) -> SyncTaskDashboardData:
+    def _read_runs(self, rows, actor_ref: str | None) -> list[SyncRunRead]:
+        from app.modules.wfs_fees.report_sync.progress import attach_progress
+
+        return attach_progress(
+            self.session, [SyncRunRead.model_validate(row) for row in rows], actor_ref
+        )
+
+    def task_dashboard(
+        self, account_refs: frozenset[str], actor_ref: str | None = None
+    ) -> SyncTaskDashboardData:
         today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
         start = datetime(today.year, today.month, today.day, tzinfo=ZoneInfo("Asia/Shanghai"))
         latest, counts = self.repository.task_dashboard(
             account_refs, start, start + timedelta(days=1)
         )
         return SyncTaskDashboardData(
-            latest_runs=[SyncRunRead.model_validate(row) for row in latest],
+            latest_runs=self._read_runs(latest, actor_ref),
             today_stats=[
                 SyncTaskTodayStat(
                     interface_id=interface_id,
@@ -593,7 +602,7 @@ class IntegrationSyncService:
         )
 
     def list_runs(
-        self, query: SyncRunListQuery, account_refs: frozenset[str]
+        self, query: SyncRunListQuery, account_refs: frozenset[str], actor_ref: str | None = None
     ) -> tuple[SyncRunListData, int]:
         rows, total = self.repository.list_runs(
             account_refs=account_refs,
@@ -608,10 +617,12 @@ class IntegrationSyncService:
             page=query.page,
             page_size=query.page_size,
         )
-        return SyncRunListData(items=[SyncRunRead.model_validate(row) for row in rows]), total
+        return SyncRunListData(items=self._read_runs(rows, actor_ref)), total
 
-    def get_run(self, run_id: UUID, account_refs: frozenset[str]) -> SyncRunRead:
-        return SyncRunRead.model_validate(self._require_run(run_id, account_refs))
+    def get_run(
+        self, run_id: UUID, account_refs: frozenset[str], actor_ref: str | None = None
+    ) -> SyncRunRead:
+        return self._read_runs([self._require_run(run_id, account_refs)], actor_ref)[0]
 
     def list_work_items(
         self,
