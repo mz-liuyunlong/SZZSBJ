@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.modules.settlement_profit.order_review.rules import BillRow
 from app.modules.settlement_profit.store_month import bill_types
@@ -25,6 +25,9 @@ from app.modules.settlement_profit.store_month.allocate import (
 )
 from app.modules.settlement_profit.store_month.fee_periods import FeePeriods
 from app.modules.settlement_profit.transaction_types import type_code
+
+if TYPE_CHECKING:
+    from app.modules.integration_sync.ad_store_attribution import StoreSpend
 
 ZERO = Decimal("0")
 TOLERANCE = Decimal("0.01")
@@ -150,6 +153,7 @@ class StoreMonthInputs:
     ad_covered: set[tuple[date, str]] = field(default_factory=set)
     ad_issues: Counter[date] = field(default_factory=Counter)
     fee_periods: FeePeriods | None = None
+    ad_store_only: list[StoreSpend] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- 输出
@@ -641,6 +645,25 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             seen_days[(period.key, kind)].add(day)
         seen_items[item].add(kind)
 
+    # 广告核对旁列，绝不写入商品花费、账单实扣或利润。跨期仍归待核。
+    store_only: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    for entry in inputs.ad_store_only:
+        if entry.store_id != inputs.store_id:
+            raise ValueError("ad store scope mismatch")
+        matches = owners(entry.day, entry.channel)
+        if len(matches) == 1:
+            key = next(iter(matches))
+            store_only[key][entry.channel] += entry.amount
+            totals = ad_totals[key]
+            totals[entry.channel] = totals.get(entry.channel, ZERO) + entry.amount
+        elif matches:
+            overlapping.add(entry.day)
+            for key in matches.intersection(periods):
+                disputed[key][f"{entry.day}:{entry.channel}"] += entry.amount
+                unresolved[key] += 1
+        else:
+            outside["ads"].add(entry.day)
+
     for day, item, spend in inputs.sem:
         add_spend(day, item, "sem", spend)
     for day, ad_item, kind, ad_spend in inputs.ads or []:
@@ -742,6 +765,10 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 else "observed"
             ),
         }
+        if period.key in store_only:
+            detail["ad_store_only_usd"] = {
+                k: str(v) for k, v in sorted(store_only[period.key].items())
+            }
         if plan is not None:
             detail["ad_ambiguous_usd"] = {
                 k: str(v) for k, v in sorted(disputed[period.key].items())

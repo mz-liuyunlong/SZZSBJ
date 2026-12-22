@@ -234,6 +234,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         ads=ads.spend,
         ad_covered=ads.covered,
         ad_issues=ads.issues,
+        ad_store_only=ads.store_only,
         snapshots=snapshots,
         price_formula=_price_formula(session, bill_month),
         adjustments=_active_adjustments(session, store_id=store_id, bill_month=bill_month),

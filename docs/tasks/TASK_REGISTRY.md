@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ADS-STORE-1222 | 广告缺店号归属 | 后端工程师 | in_review | e605 | codex/ads-store-1222 | 232f970c | [PRP](../../PRPs/ads-store-1222.md) | 广告分析读数及分期核差 | — | — | 见交接 | active | 无回填、SKU 分摊或实扣调整 | 评审 | 合成数据 |
 | profit-scroll | 结算利润页纵向滚动 | Frontend Engineer | in_review | profit-scroll | codex/profit-scroll | 67f8c497 | [原 PRP](../../PRPs/finance-settlement-profit-v3.md) | settlement-profit.css、settlement-profit-scroll.spec.ts、任务登记及交接 | — | — | 见 CODEX_HANDOFF.md | active | 不改账务、接口或其他财务页 | 评审 | 独立回退样式修复 |
 | wfs-request-status | 财务 WFS 列表 400 与入库进度 | Backend Engineer | in_review | wfs-request-status | codex/wfs-request-status | 0da082c3 | [原 PRP](../../PRPs/finance-wfs-report-backfill.md) | 列表查询、任务中心进度及权限验证 | — | — | 见 CODEX_HANDOFF.md | active | 合并及确认部署前不改生产 | 评审 | 无迁移 |
 | fin-sp-period-1222 | 结算利润按平台扣费归期 | Backend Engineer | in_review | fin-sp-period-1222 | codex/fin-sp-period-1222 | 67f8c497 | [PRP](../../PRPs/fin-sp-period-1222.md) | 店铺月计算、测试、说明 | — | — | 见交接 | active | 不回填生产 | 评审 | 无迁移 |

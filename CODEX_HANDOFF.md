@@ -9,6 +9,17 @@
 
 ---
 
+# ADS-STORE-1222 · 站内广告归店 · 2026-12-22
+
+分支 codex/ads-store-1222，基线 232f970c。[决策](docs/data-sources/decisions/integration-sync-ad-store-decision.md) · [补充 PRP](PRPs/ads-store-1222.md) · [SOP](docs/runbooks/ads-store-1222.md)。
+
+- read_ads 按已发布日事实读金额，只对空店号正额查当次发布页观测。按来源键去重，同日同广告主已归店正额可跨渠道佐证。无唯一证据时待核。
+- 仅归店费用在分期广告核差中按渠道汇总，detail.ad_store_only_usd 是 ad_spend_by_type 的子集。商品金额、实扣及利润计算不叠加。未改共享事实、同步、权限、表或已存结果。
+- Python 3.13，WSL 临时 PostgreSQL 迁移到 0131。原分支广告与结算相关测试 93 项通过，临时叠加 #494 的相同测试集 101 项通过。合成五日 317 条 SP 佐证 8 条 SV，两次读取均为 7.6300 USD，其他店为零。另模拟 22.5 万行，其中 3180 条零金额空店号，未阻断核验。
+- 没有生产验证、历史回填或月结操作。重算读取依赖当前来源页和有效维表，未齐保留待核。回退该 PR 即可恢复旧读取，已存结果按原有审批和冻结规则处理。
+
+---
+
 # 财务 WFS 列表与任务状态修复 · 2026-12-22
 
 codex/wfs-request-status，未部署。

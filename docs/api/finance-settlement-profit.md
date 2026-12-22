@@ -12,6 +12,8 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 | `GET /stores?bill_month=YYYY-MM-01` | 同上 | 重算弹窗的店铺选项：店铺维表里全部有效的沃尔玛店（加上这个月有账单期、维表里没有的店，名字为空），和这个月算没算过无关。每家 `store_id`、`store_name`、`has_periods`（这个账单月在回款账期表里有没有期；没有也能选，重算返回 `no_period`） |
 | `POST /recalc` `{store_id, bill_month}`，头 `Idempotency-Key` | `action:finance:settlement-profit:recalc` | 手动重算一个店铺 × 月（同步）。409 `STORE_MONTH_RECALC_BUSY`（正在算 / 被修改）、503 `STORE_MONTH_RECALC_TIMEOUT`（单条查询超过 60 秒）、422（账单月不是 1 号等）。返回 `status`（calculated / unchanged / no_period / skipped_closed）、写了几行、对平摘要、警告、耗时、`replayed`。**同一个 `Idempotency-Key` = 同一次重算**：同一人、同一店铺、同一月再来，按第一次的结果原样返回（`replayed: true`，不重算、不再记日志）；同一个键用于别的店 / 月或别人 → 409 `IDEMPOTENCY_KEY_CONFLICT`。要再算一次请换新键（页面每次点「开始重算」都生成新键） |
 
+广告归店 v1（ADS-STORE-1222）：GET /reconcile 的 detail.ad_store_only_usd 为可选渠道至 USD 金额字符串的映射，仅当有唯一账期的店铺级费用时出现。这部分已计入 detail.ad_spend_by_type 与 ad_vs_bill_usd 一次，不进入商品或增加账单扣款。跨期候选仍列入 detail.ad_ambiguous_usd。旧快照可无此字段。[核查指引](../runbooks/ads-store-1222.md)。
+
 口径（方案 v0.8）：
 - 账单月包含的期 = 有明细的账单期，账单日按分界日（设置项，默认 5 号）归月。
 - 结算利润（美元）= 订单行各列 + 分摊到商品的店铺级费用 + 其他 WFS 服务费 + 弃置操作费 − 广告 − SEM − 货本美元；
