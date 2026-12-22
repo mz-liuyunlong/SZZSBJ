@@ -11,6 +11,10 @@ rules() {
   git diff --cached --check
   bash scripts/check-rule-pack.sh
   python3 -B scripts/test_walmart_policy_stage.py
+  for script in frontend/build.sh infra/deploy/*.sh; do bash -n "$script"; done
+  bash infra/deploy/test-production-policy.sh
+  bash infra/deploy/test-frontend-publish.sh
+  python3 -B infra/deploy/test_queue_coverage.py
 }
 backend() {
   echo "[preflight] backend"

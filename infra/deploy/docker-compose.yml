@@ -64,7 +64,7 @@ services:
     <<: *backend
     env_file:
       - ${RUNTIME_ENV_DIR:?set runtime env dir}/celery-worker.env
-    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-l", "INFO", "-Q", "integration,media,operation-logs", "-c", "1"]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-l", "INFO", "-Q", "${GENERAL_QUEUES:-integration,media,operation-logs,notifications,ai-keyword}", "-c", "1"]
     stop_grace_period: 5m
     healthcheck: *worker-healthcheck
 

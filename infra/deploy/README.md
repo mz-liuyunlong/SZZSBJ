@@ -20,7 +20,7 @@ docker run --rm --network none "szzsbj-backend:$NEW" python -c \
 docker run --rm --network none "szzsbj-backend:$NEW" alembic heads
 ```
 
-环境镜像按 Dockerfile、依赖声明、锁文件和 SSH 客户端选项复用。更新 Python 基础镜像或安全补丁时，先更新构建输入并重建环境镜像。代码构建上下文仅包含应用 Python 模块、三份运行数据、两份运行脚本及 Alembic。镜像之外的部署记录、凭据和宿主文件单独管理。前端在干净发布检出执行 `bash frontend/build.sh build`，验收后用 `bash frontend/build.sh publish` 切换静态版本，保留旧静态目录。
+环境镜像按 Dockerfile、依赖声明、锁文件和 SSH 客户端选项复用。Python 与 uv 镜像在 Dockerfile.runtime 中固定 OCI 索引 digest。升级时用 docker buildx imagetools inspect 核对新版本及目标平台，再更新 digest、重建环境镜像并复验。代码构建上下文仅包含应用 Python 模块、三份运行数据、两份运行脚本及 Alembic。镜像之外的部署记录、凭据和宿主文件单独管理。前端在干净发布检出执行 `bash frontend/build.sh build`，验收后用 `bash frontend/build.sh publish` 切换静态版本，保留旧静态目录。build 在该 Git worktree 的私有目录记录完整 SHA 和文件清单摘要，开始新构建时使旧记录失效。publish 会校验将要激活的副本。检出、构建记录或 dist 不匹配时，重新构建并验收。
 
 ## 247 测试环境
 
@@ -30,13 +30,13 @@ docker run --rm --network none "szzsbj-backend:$NEW" alembic heads
 docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}'
 ```
 
-2026-12-22 验收的入口为 `/opt/szzsbj/state/staging-1cfa80f037e6/compose.sh`。该入口固定旧版本，适用于该版本的状态检查。下次发布须核对目标代码与测试机上四路财务集成快照的差异；新 release 使用新镜像标签并保留原站点覆盖文件。设 `SYNC_CAPACITY=3`、Beat 关闭，等 active、reserved、scheduled 和待消费队列清空，再更新 API 和三个 Worker。核对容器健康及 Celery stats、active_queues、registered，复查结算利润样本与登录态权限。
+2026-12-22 验收的入口为 `/opt/szzsbj/state/staging-1cfa80f037e6/compose.sh`。该入口固定旧版本，适用于该版本的状态检查。下次发布须核对目标代码与测试机上四路财务集成快照的差异；新 release 使用新镜像标签并保留原站点覆盖文件。设 `SYNC_CAPACITY=3`、Beat 关闭，等 active、reserved、scheduled 和待消费队列清空，再更新 API 和三个 Worker。测试模板的普通队列默认包括 integration、media、operation-logs、notifications、ai-keyword。变更消费者前检查新增队列的积压及出站隔离。使用当前 release 的 compose.sh exec -T api python - < infra/deploy/verify_queues.py 验证同一 broker 的所有声明队列有消费者，再按 Celery stats、registered 核对各节点及并发。复查结算利润样本与登录态权限。
 
 ## 生产首次切换及后续发版
 
 使用 `infra/deploy/compose.production.yml`，项目名固定为 `szzsbj-production`。发布账号在生产 Linux 主机使用本机 Docker daemon。宿主网络使应用可以沿用现网回环地址，API 仅监听回环；业务容器复用原 broker、控制 Redis 和文件暂存 Redis。按服务准备 `api.env`、`celery-worker.env`、`integration-sync.env`、`integration-sync-control.env`、`celery-beat.env`，核对原 unit 的全部有效配置。发布器和独立审批端的身份不得授予业务容器或 Docker 权限。
 
-1. 记录现网各组件 SHA、前端指针、启动参数、队列消费者和在途任务，列出到目标 main 的差异。核对数据库、Redis、审计 outbox、归档、媒体历史、Beat 状态及权限的备份和恢复证据。建好对应目录，验证容器 UID 10001 的读写和历史文件回读。检查各服务额外依赖的目录、SSH 执行器或本地证书；如有，准备站点只读挂载或独立持久卷。保留旧 unit 定义供审批端校验和首次切换回退。
+1. 记录现网各组件 SHA、前端指针、启动参数、队列消费者和在途任务，列出到目标 main 的差异。核对数据库、Redis、审计 outbox、归档、媒体历史、Beat 状态及权限的备份和恢复证据。建好对应目录，验证容器 UID 10001 的读写和历史文件回读。检查各服务额外依赖的目录、SSH 执行器或本地证书；如有，准备站点只读挂载或独立持久卷。保留旧 unit 定义供发布器校验和首次切换回退。停服前核实现场选用的 POLICY_STAGE 及其停服判据。
 2. 在仅发布人员可读的 `RELEASE_ENV` 文件设置 `IMAGE_TAG`、`API_PORT`（现网 Nginx upstream）、`RUNTIME_ENV_DIR`、`MEDIA_STORAGE_ROOT`、`WALMART_ARCHIVE_ROOT`、`WALMART_OUTBOX_ROOT`、`BEAT_STATE_DIR` 和 `GENERAL_QUEUES`。现场确认所有启用队列有消费者，包括 notifications 和 ai-keyword。普通 Worker 只承接已授权给它的队列，两个专用队列各有自己的 Worker。确认 env 中数据库及各类 Redis 指向正确实例。若启用站点覆盖，在下列 `prod` 命令追加对应的 `-f`，并核对合并结果。保持发布锁覆盖整个窗口，禁止并行切换。
 3. 运行下列预览。八店发布器使用目标版本的宿主机虚拟环境、独立审批代码和已审核规则。核对审批端与业务端均启用文件暂存、目标注册表、八店差异清单及 `RELEASE_POLICY_PREFLIGHT=PASS`。操作身份、现网两个固定入口与预期回执见 [八店发布手册](../../docs/runbooks/walmart-v3-read-approval.md)。
 
@@ -46,16 +46,21 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
        --env-file "$RELEASE_ENV" -f infra/deploy/compose.production.yml "$@"; }
    prod --profile beat config -q
    test "$(prod config --images | sort -u)" = "szzsbj-backend:$NEW"
+   for svc in api celery-worker integration-sync integration-sync-control celery-beat; do
+       prod --profile beat run --rm --no-deps -T --entrypoint python "$svc" -c \
+           'import os, sys; sys.exit(0 if os.getenv("CELERY_BROKER_URL", "").strip() else "CELERY_BROKER_URL missing")'
+   done
    bash infra/deploy/production-policy.sh preview "$NEW"
    ```
 
-4. 切入维护窗口，停派并暂停入口，先停唯一 Beat，排空 broker 的 active/reserved/scheduled、业务队列与独立审批队列，再停 Worker、API 和审批服务。首次切换需停用旧应用 unit 的自启和其他保活入口，防止主机重启后双跑。已容器化的版本使用 `prod --profile beat stop`。复核旧 unit、审批端和 Docker 容器均停止。仅当目标有迁移且本次获授权时，用已构建镜像执行 Alembic，核对 current 与目标 head。保持 Redis 运行。
+4. 切入维护窗口，停派并暂停入口，先停唯一 Beat，排空 broker 的 active/reserved/scheduled、业务队列与独立审批队列，再停 Worker、API 和审批服务。首次切换对旧业务 unit 执行 stop、disable，并停用其他保活入口；保留 unit 文件，禁止 mask 或删除。仓库版发布器对所列 unit 逐个要求 LoadState=loaded、ActiveState=inactive、SubState=dead 且 MainPID、ControlPID 均为 0。独立审批端按自己的恢复流程重新启动。已容器化的版本使用 `prod --profile beat stop`。复核旧 unit、审批端和 Docker 容器均停止。仅当目标有迁移且本次获授权时，用已构建镜像执行 Alembic，核对 current 与目标 head。保持 Redis 运行。
 5. 通过下列入口同步策略，核对 `RELEASE_POLICY_STAGE=SUCCESS`。随后以原独立身份启动同版审批服务，核对 `--follow-deployment`、状态与重启次数。确认稳定后才启动业务容器并复验。
 
    ```bash
    bash infra/deploy/production-policy.sh apply "$NEW"
    # 此处完成独立审批服务的启动与稳定性检查。
    prod up -d --no-build --wait api celery-worker integration-sync integration-sync-control
+   prod exec -T api python - < infra/deploy/verify_queues.py
    bash infra/deploy/production-policy.sh verify "$NEW"
    ```
 
