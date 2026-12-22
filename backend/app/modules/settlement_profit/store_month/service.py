@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import desc, func, or_, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -49,6 +49,7 @@ RECALC_TIMEOUT_MS: Final = 60_000
 MAX_PAGE_SIZE: Final = 500
 STORE_COLUMN_KINDS: Final = (
     "discount_back",
+    "mcf",
     "other_wfs_service",
     "unassigned_bill",
     # 主方案的种类（来自 WFS 费用表的待指定）：SP-1 还没有产出它的地方，SP-2 待指定处理接上
@@ -107,12 +108,14 @@ def _names(session: Session, store_ids: set[str]) -> dict[str, str]:
 
 
 def months(session: Session) -> list[date]:
-    profit = SettlementProfitItemMonth
-    return list(
-        session.scalars(
-            select(profit.bill_month).distinct().order_by(profit.bill_month.desc())
-        ).all()
+    """月份下拉也要包含只有店铺单列项的月份，已退出账单的留痕项除外。"""
+    item = SettlementStoreMonthItem
+    store_months = select(item.bill_month).where(
+        item.source_kind.in_(STORE_COLUMN_KINDS),
+        ~item.reasons.contains([NOT_IN_BILL]),
     )
+    query = select(SettlementProfitItemMonth.bill_month).union(store_months)
+    return list(session.scalars(query.order_by(desc("bill_month"))).all())
 
 
 def summary(

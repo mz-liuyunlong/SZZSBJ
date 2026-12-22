@@ -64,6 +64,7 @@ export function reconcileText(r: Pick<ApiReconcileRow, "status" | "detail">): st
   return r.detail?.non_usd_rows ? "有非美元账单行，不能对平" : RECONCILE_TEXT[r.status];
 }
 export const STORE_COLUMN_TEXT: Record<string, string> = {
+  mcf: "多渠道配送费（无订单号）",
   discount_back: "WFS 费用返还", other_wfs_service: "其他 WFS 服务费（未分到商品）", unassigned_bill: "待指定（来自账单）", unassigned_wfs: "待指定（来自 WFS 费用表）",
 };
 /** 待数据的列：这些列显示「待数据」而不是 0（方案 §9 第 5 条） */

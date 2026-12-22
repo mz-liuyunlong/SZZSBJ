@@ -329,6 +329,9 @@ def group_order_rows(rows: Iterable[BillRow]) -> list[OrderGroup]:
                 rows=[],
             )
             groups[key] = group
+        elif group.purchase_order_no is None:
+            # 同一账单行的不同费用明细可能只有其中一笔带 PO。
+            group.purchase_order_no = _text(row.purchase_order_no) or None
         group.rows.append(row)
     return list(groups.values())
 
@@ -523,7 +526,19 @@ def compute_line(
     totals, types, quantity, kind = _amounts(group)
     first = group.rows[0]
     # MCF 行账单里没有履约类型：按 §0.3 走 WFS 同一规则（经 costSource 定位发货单），不当自发货
-    fulfillment = "wfs" if kind == "mcf" else fulfillment_of(first.fulfillment_type)
+    # 费用明细可能先到且没有履约方式。优先使用商品金额行的履约方式。
+    fulfillment_value = next(
+        (
+            r.fulfillment_type
+            for r in group.rows
+            if r.amount_type == "Product Price" and _text(r.fulfillment_type)
+        ),
+        None,
+    ) or next((r.fulfillment_type for r in group.rows if _text(r.fulfillment_type)), None)
+    wfs_fee_only_evidence = not fulfillment_value and "wfs_fulfillment_fee" in totals
+    fulfillment = (
+        "wfs" if kind == "mcf" or wfs_fee_only_evidence else fulfillment_of(fulfillment_value)
+    )
     # 账单 Partner Item Id = 店铺 SKU；沃尔玛 ItemID、本地 SKU、负责人都经 Listing 查
     store_sku = next(
         (_text(r.partner_item_id) for r in group.rows if _text(r.partner_item_id)), None
@@ -650,6 +665,14 @@ def _sale_cost(
     line.head_cny = _weighted(segments, "head") if segments else None
     if seller:
         line.last_leg_cny = _weighted(segments, "last_leg") if segments else None
+        # 同一商品的订单尾程单价乘账单件数。流水段可能覆盖更多件，不能多扣尾程。
+        if (
+            segments
+            and covered > sold >= ZERO
+            and all(s.last_leg == segments[0].last_leg for s in segments)
+        ):
+            unit = segments[0].last_leg
+            line.last_leg_cny = money(unit * sold) if unit is not None else None
     else:
         line.last_leg_cny = None
     parts = [line.purchase_cny, line.head_cny] + ([line.last_leg_cny] if seller else [])
@@ -718,11 +741,11 @@ def _freight_cny(
     amount: Decimal, currency: str | None, report_date: date, lookups: Lookups
 ) -> Decimal | None:
     code = _text(currency).upper()
-    if code in {"CNY", ""}:
+    if code == "CNY":
         return amount
     if code == "USD":
         rate = lookups.fx_rate(report_date)
-        return amount * rate if rate else None
+        return amount * rate if rate is not None and rate > ZERO else None
     return None
 
 
