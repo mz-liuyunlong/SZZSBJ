@@ -65,7 +65,7 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 ## 6. 头两周观察
 
 - 每天比较同一窗口结算报表的行数变化（数据晚到多少）。
-- 生成时间：`finished_at - submitted_at`；同一店同一类有时在沃尔玛那边排很久，6 小时没好记 `WFS_REPORT_NOT_GENERATED`，第二天重排。
+- 生成时间：`finished_at - submitted_at`；同一店同一类有时在沃尔玛那边排很久，仓储费满 1 小时仍为 RECEIVED 或 INPROGRESS 则在下次调度重新申请，保留原任务和超时记录，已 READY 直接下载。仓储费提交满 3 次仍超时或结算报表满 6 小时没好记 `WFS_REPORT_NOT_GENERATED`，第二天重排。
 - 同一店连续 `WFS_REPORT_STEP_TIMEOUT`：这家店的通道卡住，记下交 Rocky（不改通道配置）。
 - **media、operation-logs 队列的排队时间**（导师回复 24）：integration worker 并发 1、三个队列共用，本任务每步通常 2～5 秒，
   下载步软限 420 秒、硬限 450 秒。真看到这两个队列被拖慢，再开工单（单独队列或加并发），由刘云龙定；上线时不改。
@@ -87,7 +87,7 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 | `WFS_REPORT_RECEIPT_UNVERIFIED` / `WFS_REPORT_RECEIPT_MISSING` | 回执与台账证据不一致或缺失 | 保留未决，核对请求号和任务引用 |
 | `WFS_REPORT_REMOTE_*` / `WFS_REPORT_HTTP_*` | 网关拒绝 / 非 2xx | 同上 |
 | `WFS_REPORT_WALMART_ERROR` | 沃尔玛请求 ERROR | 第二天自动重排（结算报表换窗口；仓储费重排一次） |
-| `WFS_REPORT_NOT_GENERATED` | 6 小时没生成 | 同上 |
+| `WFS_REPORT_NOT_GENERATED` | 仓储费单次满 1 小时或结算满 6 小时未生成 | 同上 |
 | `WFS_REPORT_PII_BLOCKED` | 疑似个人信息（只记列名） | 不存不导、不自动重排；交 Rocky 看报表版式 |
 | `WFS_STORAGE_DAYS_MISMATCH` | 仓储费天数和账期不符 | 不导入、不自动重排；财务核对报告覆盖的日期后再处理 |
 | `WFS_REPORT_IMPORT_REJECTED` | 导入拒收（原因在 `warnings`） | 照原因处理，和手动导入一样 |

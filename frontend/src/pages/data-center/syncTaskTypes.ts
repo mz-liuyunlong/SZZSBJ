@@ -19,6 +19,7 @@ export interface SyncTaskFilters {
 }
 
 export interface WfsReportProgress {
+  download_ready?: boolean;
   store_code: string;
   report_type: string;
   period_start: string;

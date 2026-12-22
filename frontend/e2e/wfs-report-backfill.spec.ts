@@ -60,7 +60,7 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
         queued_at: "2026-12-22T06:06:34Z", created_at: "2026-12-22T06:06:34Z",
         wfs_reports: [settlement, preview].map((r, i) => ({
           store_code: r.store_code, report_type: r.report_type, period_start: r.start,
-          period_end: r.end, status: "queued", error_code: i === 0 ? "WFS_REPORT_HTTP_400" : null,
+          period_end: r.end, status: i === 0 ? "queued" : "submitted", error_code: i === 0 ? "WFS_REPORT_HTTP_400" : null,
         })),
       }] : [], today_stats: [],
     };
@@ -128,7 +128,7 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
   await dialog.getByRole("button", { name: "确认补拉" }).click();
   await expect.poll(() => submitted.length).toBe(1);
   await expect(page.getByText("失败待重试 1", { exact: true })).toBeVisible();
-  await expect(page.getByText("排队中 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("等待平台生成 1", { exact: true })).toBeVisible();
   await page.getByText("失败待重试 1", { exact: true }).hover();
   await expect(page.getByRole("tooltip")).toContainText("WFS_REPORT_HTTP_400");
   expect(submitted[0]).toEqual({
