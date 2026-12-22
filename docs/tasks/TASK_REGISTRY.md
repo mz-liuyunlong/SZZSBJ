@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| profit-scroll | 结算利润页纵向滚动 | Frontend Engineer | in_review | profit-scroll | codex/profit-scroll | 67f8c497 | [原 PRP](../../PRPs/finance-settlement-profit-v3.md) | settlement-profit.css、settlement-profit-scroll.spec.ts、任务登记及交接 | — | — | 见 CODEX_HANDOFF.md | active | 不改账务、接口或其他财务页 | 评审 | 独立回退样式修复 |
 | wfs-request-status | 财务 WFS 列表 400 与入库进度 | Backend Engineer | in_review | wfs-request-status | codex/wfs-request-status | 0da082c3 | [原 PRP](../../PRPs/finance-wfs-report-backfill.md) | 列表查询、任务中心进度及权限验证 | — | — | 见 CODEX_HANDOFF.md | active | 合并及确认部署前不改生产 | 评审 | 无迁移 |
 | finance-walmart-gateway | 财务 Walmart 公共网关迁移 | Backend Engineer | in_review | finance-walmart-gateway | codex/finance-walmart-gateway | 0e7b0fd5 | [PRP](../../PRPs/finance-walmart-gateway-migration.md) | SEM、WFS 费用、打款对账调用与测试 | — | — | 见 CODEX_HANDOFF.md | active | 生产切换与真实调用 | 单 PR 评审 | 三条线分别控制试点 |
 | finance-wfs-report-backfill | 财务 WFS 单店定向补拉 | Backend Engineer | in_review | 4f54 | codex/finance-wfs-scoped-backfill | bc2f3371 | [PRP](../../PRPs/finance-wfs-report-backfill.md) | 财务 WFS、任务中心入口、相关验证和说明 | — | — | 见 CODEX_HANDOFF.md | active | 上线、真实申请与历史重算 | 本地评审 | 复用原线路及既有表 |
