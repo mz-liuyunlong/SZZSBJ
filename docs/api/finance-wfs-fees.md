@@ -70,7 +70,7 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
   评价加速器每周一次，单独开关 `…_WFS_REVIEW_ACCELERATOR_ENABLED`（全名见 `PRPs/finance-wfs-fees-v1.md` §17），默认关。
 - **一步一个 Celery 任务** `wfs_fees.report_step`：
   - 下单前先列沃尔玛上 30 天内同类同范围的请求，有就复用请求号、不下新单；同店同类一小时一单，下单前先记 `last_post_at`。
-  - 查状态：提交后前 30 分钟每 5 分钟、之后每 15 分钟；6 小时没生成记失败；沃尔玛 ERROR 直接失败。
+  - 查状态：提交后前 30 分钟每 5 分钟、之后每 15 分钟；仓储费满 1 小时仍在等待生成则记本次申请失败并重新申请，每任务最多提交 3 次，结算报表仍为 6 小时；沃尔玛 ERROR 直接失败。
   - 下载后：个人信息检查（只记列名，`pii_blocked`）→ 仓储费核「Days in report period」= 账期天数（不等不导入，`WFS_STORAGE_DAYS_MISMATCH`）
     → 调现有导入 `upload(origin="sync", store_id, period, sync_run_id=任务 id)`。导入规则、顶掉汇总行、核对都不变。
   - 429 只顺延；远端没跑成 / 超时连续 12 次失败；导入出错连续 12 次失败。

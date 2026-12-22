@@ -135,6 +135,7 @@ class BackfillRequest(TriggerRequest):
 
 
 class WfsReportProgress(StrictSchema):
+    download_ready: bool = False
     store_code: str
     report_type: str
     period_start: date

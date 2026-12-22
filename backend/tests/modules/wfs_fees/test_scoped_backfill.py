@@ -208,6 +208,10 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     )
     session.commit()
     job = session.get(WalmartWfsReportJob, sends[0].job_id)
+    job.walmart_status = "READY"
+    session.commit()
+    assert sum(r["download_ready"] for r in reports()) == 1
+    job.walmart_status = None
     job.error_code = "WFS_REPORT_HTTP_400"
     session.commit()
     progress = reports()

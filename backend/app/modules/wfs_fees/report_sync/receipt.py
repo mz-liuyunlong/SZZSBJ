@@ -11,10 +11,17 @@ from app.modules.wfs_fees.report_sync.store_route import GATEWAY_ACTOR
 from app.modules.wfs_fees.report_sync.walmart import RemoteFailure
 
 
+def timed_out(job: WalmartWfsReportJob) -> list[dict]:
+    return [w for w in job.warnings or [] if isinstance(w, dict) and w.get("expired_request")]
+
+
 def reference(job: WalmartWfsReportJob) -> str:
+    # Only a confirmed timeout opens a new write identity. Transport retries keep it.
+    expired = timed_out(job)
+    suffix = f":retry{len(expired)}" if expired else ""
     return (
         f"wfs:report:{job.store_code}:{job.report_type}:"
-        f"{job.period_start}:{job.period_end}:{job.id}"
+        f"{job.period_start}:{job.period_end}:{job.id}{suffix}"
     )
 
 

@@ -17,7 +17,8 @@ it.each([
   ["queued", null, "排队中"],
   ["queued", "WFS_REPORT_HTTP_400", "失败待重试"],
   ["queued", "WFS_REPORT_SUBMIT_PENDING_REVIEW", "待核对"],
-  ["submitted", null, "拉取中"],
+  ["submitted", null, "等待平台生成"],
+  ["queued", "WFS_REPORT_NOT_GENERATED", "生成超时，重新申请中"],
   ["failed", "WFS_REPORT_HTTP_400", "拉取失败"],
   ["empty", null, "空报表"],
   ["imported", null, "已入库"],
@@ -26,10 +27,21 @@ it.each([
   const html = renderToStaticMarkup(<WfsProgress reports={[{
     store_code: "CN9901", report_type: "WFS_STORAGE_FEE",
     period_start: "2026-11-01", period_end: "2026-11-30",
-    status, error_code: error, next_action_at: null,
+    status, error_code: error, next_action_at: "2026-12-22T06:05:00Z",
   }]} />);
   expect(html).toContain(label);
   expect(html).toContain("仓储费");
+  if (status === "submitted") expect(html).toContain("14:05");
   if (error) expect(html).toContain(error);
   if (status !== "imported") expect(html).not.toContain("已入库");
+});
+
+it("shows a ready report separately from platform generation", () => {
+  const html = renderToStaticMarkup(<WfsProgress reports={[{
+    store_code: "CN9901", report_type: "WFS_STORAGE_FEE",
+    period_start: "2026-11-01", period_end: "2026-11-30",
+    status: "submitted", download_ready: true, error_code: null, next_action_at: null,
+  }]} />);
+  expect(html).toContain("待下载");
+  expect(html).not.toContain("等待平台生成");
 });

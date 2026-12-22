@@ -73,6 +73,7 @@ def attach_progress(
                 period_start=job.period_start,
                 period_end=job.period_end,
                 status=job.status,
+                download_ready=job.walmart_status == "READY",
                 error_code=job.error_code,
                 next_action_at=job.next_action_at if job.status in ACTIVE_STATUSES else None,
             )
