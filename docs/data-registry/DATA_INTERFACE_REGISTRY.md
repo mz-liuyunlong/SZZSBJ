@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## fin-wpa-1222 · 按站外广告扣款行核对消耗
+
+[数据源决策](../data-sources/decisions/fin-wpa-1222.md) · [PRP](../../PRPs/fin-wpa-1222.md)。财务读取同店账单期的 walmart_account_rows 及有效账单扣款，核对已发布 SP/SV/SB 日报。沿用既有对平 detail，仅商品归期变化。
+
 ## ADS-STORE-1222 · 站外广告归店
 
 [决策](../data-sources/decisions/integration-sync-ad-store-decision.md) · [PRP](../../PRPs/ads-store-1222.md)。按发布清单、当前事实、去重来源键、来源观测和同日正金额佐证读取店铺级费用。仅进入分期广告核差，不写共享事实、商品、实扣或利润。

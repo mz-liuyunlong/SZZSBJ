@@ -106,8 +106,9 @@ def test_invoice_links_to_later_charge_and_inbound_not_deducted(session, inverte
     period.walmart_period_end_date = date(2026, 11, 3)
     session.flush()
     plan = load_inputs(session, store_id=STORE, bill_month=MONTH).fee_periods
-    assert plan.offsite[date(2026, 10, 19)] == {P2}  # 唯一平台账期优先于回退区间
-    assert plan.offsite[date(2026, 11, 3)] == {P2}
+    # 整期只给未匹配日报定位，没有广告扣款时不能据此给商品扣费。
+    assert plan.offsite == {}
+    assert plan.billing is not None and not plan.billing.matched
     recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
     [item] = rows(session)
     assert item.sem_usd == 8 and item.settlement_profit_usd == -8
@@ -126,3 +127,55 @@ def test_invoice_links_to_later_charge_and_inbound_not_deducted(session, inverte
     assert (
         recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW).status == "unchanged"
     )
+
+
+def test_charge_window_changes_item_day_not_store_debit(session, monkeypatch):  # noqa: F811
+    from app.modules.settlement_profit.store_month import sources
+
+    seed_period(session, P1, P1_DATE, date(2026, 10, 20), date(2026, 10, 21))
+    seed_bill(
+        session,
+        P1,
+        P1_DATE,
+        [("Service Fee", "Walmart Product Advertising", "Fee/Reimbursement", "-8", None)],
+    )
+    session.flush()
+    period = session.get(WalmartBillPeriod, (ACCOUNT, STORE, P1))
+    period.walmart_account_rows = [
+        {
+            "Transaction Description": "Walmart Product Advertising",
+            "Transaction Posted Timestamp": "10/20/2026",
+            "Amount": "-8",
+            "Period Start Date": "10/18/2026",
+            "Period End Date": "10/20/2026",
+        }
+    ]
+    period.payable_source = "walmart"
+    period.walmart_total_payable = D("-8")
+    session.flush()
+
+    def daily(session, *, store_id, start, end):
+        assert store_id == STORE and start == date(2026, 10, 19) and end == P1_DATE
+        return sources.AdReports(
+            spend=[
+                (start, "101", "sp", D(5)),
+                (date(2026, 10, 20), "101", "sp", D(3)),
+                (end, "102", "sv", D(2)),
+            ],
+            covered={(date(2026, 10, d), k) for d in (19, 20, 21) for k in ("sp", "sb", "sv")},
+        )
+
+    monkeypatch.setattr(sources, "read_ads", daily)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    [item] = rows(session)
+    assert item.item_id == "101" and item.ad_sp_usd == 8 and item.settlement_profit_usd == -8
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).where(
+            SettlementReconcileStorePeriod.store_id == STORE
+        )
+    )
+    assert rec.ad_vs_bill_usd == 0
+    assert D(rec.detail["store_profit"]["ads_charged_usd"]) == 8
+    assert rec.detail["offsite_unmatched_usd"] == {"sv": "2"}
+    again = recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert again.items_written == 0

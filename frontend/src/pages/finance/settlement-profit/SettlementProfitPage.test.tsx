@@ -96,11 +96,16 @@ describe("结算利润只读页", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (!url.includes("/reconcile")) return answer(url);
       return { data: { items: [{ store_id: "1", period_key: "A", status: "ok", detail: {
+        offsite_matched_cycles: [{ start: "2026-10-30", end: "2026-11-11", usd: "10.00" }],
+        offsite_pending_debits: 1, offsite_unmatched_usd: { sp: "1.23", sv: "0.50" },
         sem_corrected_dates: ["2026-11-16"], ad_ambiguous_usd: { "2026-11-14:sv": "1" },
       } }] } };
     }) as never);
     show();
     expect(await screen.findByText(/SEM 日期倒置，已按截止日 2026-11-16 核对，站外跨期待核/)).toBeTruthy();
+    expect(screen.getByText(/站外已核 2026-10-30 至 2026-11-11/)).toBeTruthy();
+    expect(screen.getByText(/站外扣款待核 1 笔/)).toBeTruthy();
+    expect(screen.getByText(/本期未匹配消耗（未扣商品）SP \$1.23、SV \$0.50/)).toBeTruthy();
   });
 
   it("广告缺数时保留 SB 和已确认零，SEM 等待数据", async () => {
