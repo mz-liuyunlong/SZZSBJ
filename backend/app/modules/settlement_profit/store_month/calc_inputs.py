@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-15.1"  # SP-2：无订单号 MCF 单列、审核状态归一、调整进计算
+CALC_VERSION: Final = "2026-12-21.ads.2"  # #477 已发布广告日报分类型核验、SEM 返还与广告核差

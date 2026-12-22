@@ -1,19 +1,21 @@
 """读数（只读，不写）：账单期、订单行、店铺级账单行、WFS 费用明细、SEM、评价加速器快照与售价、汇率。
 
-账号一律 primary（同订单审核）。广告 SP / SV 的旧系统同步表还没建（导师做）：``read_ads`` 现在返回
-``None``（待数据），表到位后导师出小 PR 只改这一个函数。
+账号一律 primary。站内花费按已发布的广告主日报核对，类型只认事实行 ad_type。
 """
 
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+from itertools import groupby
+from operator import attrgetter
 from typing import Final
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from app.modules.sem_ads.models import WalmartSemPerformanceDaily
@@ -188,6 +190,7 @@ def sem_spend(
     rows = session.execute(
         select(sem.report_date, sem.item_id, func.sum(sem.ad_spend))
         .where(
+            sem.source_account_ref == SOURCE_REF,
             sem.store_id == store_id,
             sem.report_date >= start,
             sem.report_date <= end,
@@ -195,15 +198,97 @@ def sem_spend(
         )
         .group_by(sem.report_date, sem.item_id)
     ).all()
-    return [(day, item, Decimal(spend or 0)) for day, item, spend in rows]
+    return [(day, item, Decimal(spend)) for day, item, spend in rows]
 
 
-def read_ads(session: Session, *, store_id: str, start: date, end: date) -> None:
-    """广告 SP / SV：旧系统只读同步到新库的表还没建（导师做，回复 38）→ 返回 None = 待数据。
+@dataclass(slots=True)
+class AdReports:
+    spend: list[tuple[date, str, str, Decimal]] = field(default_factory=list)
+    covered: set[tuple[date, str]] = field(default_factory=set)
+    issues: Counter[date] = field(default_factory=Counter)
 
-    表到位后改成返回 [(日期, ItemID, 'sp' | 'sv', 花费)]，调用方已按这个形状写好。"""
-    del session, store_id, start, end
-    return None
+
+# 一个 SQL 快照内先核对广告主全量，再取本店商品。保留空报表和孤立事实，
+# 其他店铺只参加批次校验，不返回其商品、店铺或明细。
+_AD_REPORTS = text(
+    """
+    WITH facts AS (
+        SELECT business_date_la, advertiser_id, ad_type,
+               nullif(trim(store_id), '') AS store_id, nullif(trim(item_id), '') AS item_id,
+               ad_spend_amount, ad_spend_currency_code
+        FROM fact_walmart_ad_item_sp_daily
+        WHERE source_account_ref = :account AND business_date_la BETWEEN :start AND :end
+    ), totals AS (
+        SELECT business_date_la, advertiser_id, ad_type, count(*) AS actual_rows,
+               sum(ad_spend_amount) AS actual_spend,
+               count(*) FILTER (WHERE ad_spend_amount IS NULL OR ad_spend_amount < 0
+                   OR ad_spend_currency_code IS DISTINCT FROM 'USD') AS invalid,
+               count(*) FILTER (WHERE store_id IS NULL
+                   OR (store_id = :store AND item_id IS NULL)) AS unassigned
+        FROM facts GROUP BY business_date_la, advertiser_id, ad_type
+    ), reports AS (
+        SELECT business_date_la, advertiser_id, ad_type, published_at, currency_code,
+               row_count, ad_spend_amount
+        FROM gov_walmart_ad_daily_coverage
+        WHERE source_account_ref = :account AND business_date_la BETWEEN :start AND :end
+    ), items AS (
+        SELECT business_date_la, advertiser_id, ad_type, item_id, sum(ad_spend_amount) AS spend
+        FROM facts WHERE store_id = :store AND item_id IS NOT NULL
+        GROUP BY business_date_la, advertiser_id, ad_type, item_id
+    )
+    SELECT business_date_la, advertiser_id, ad_type, published_at, currency_code,
+           row_count, ad_spend_amount, coalesce(actual_rows, 0) AS actual_rows,
+           coalesce(actual_spend, 0) AS actual_spend, coalesce(invalid, 0) AS invalid,
+           coalesce(unassigned, 0) AS unassigned, item_id, spend
+    FROM reports FULL JOIN totals USING (business_date_la, advertiser_id, ad_type)
+    LEFT JOIN items USING (business_date_la, advertiser_id, ad_type)
+    ORDER BY business_date_la, advertiser_id, ad_type, item_id
+    """
+)
+
+
+def read_ads(session: Session, *, store_id: str, start: date, end: date) -> AdReports:
+    """核验 #477 发布的每一批。只把本店金额、完整渠道日期和异常数传给计算。"""
+    result = AdReports()
+    advertisers: dict[date, set[str]] = defaultdict(set)
+    verified: dict[tuple[date, str], set[str]] = defaultdict(set)
+    unclassified: set[date] = set()
+    rows = session.execute(
+        _AD_REPORTS, {"account": SOURCE_REF, "store": store_id, "start": start, "end": end}
+    )
+    batches = groupby(rows, key=attrgetter("business_date_la", "advertiser_id", "ad_type"))
+    for (day, advertiser, kind), group in batches:
+        items = list(group)
+        row = items[0]
+        advertisers[day].add(advertiser)
+        if kind not in ("sp", "sb", "sv"):
+            # 旧混拉行无法证明属于哪一类。保留已确认金额，但不能据此宣称当天完整。
+            unclassified.add(day)
+            result.issues[day] += 1
+            continue
+        if (
+            not advertiser.strip()
+            or row.published_at is None
+            or row.currency_code != "USD"
+            or row.invalid
+            or row.actual_rows != row.row_count
+            or row.actual_spend != row.ad_spend_amount
+        ):
+            result.issues[day] += 1
+            continue
+        if row.unassigned:
+            result.issues[day] += row.unassigned
+        else:
+            verified[day, kind].add(advertiser)
+        for item in items:
+            if item.item_id is not None:
+                result.spend.append((day, item.item_id, kind, item.spend))
+    result.covered = {
+        (day, kind)
+        for (day, kind), valid in verified.items()
+        if valid == advertisers[day] and day not in unclassified
+    }
+    return result
 
 
 def review_snapshots(

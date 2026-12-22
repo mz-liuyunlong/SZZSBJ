@@ -68,9 +68,25 @@ export const STORE_COLUMN_TEXT: Record<string, string> = {
 };
 /** 待数据的列：这些列显示「待数据」而不是 0（方案 §9 第 5 条） */
 export const GAP_COLUMNS: Record<string, string[]> = {
-  ad_sp: ["ad_sp_usd"], ad_sv: ["ad_sv_usd"], ad_sb_no_source: ["ad_sb_usd"], disposal_value: [], packing_fee: ["packing_fee_usd"], pending_layer2: ["company_cost_cny", "net_profit_cny"],
+  ad_sp: ["ad_sp_usd"], ad_sv: ["ad_sv_usd"], ad_sb_no_source: ["ad_sb_usd"], sem: ["sem_usd"], disposal_value: [], packing_fee: ["packing_fee_usd"], pending_layer2: ["company_cost_cny", "net_profit_cny"],
   [NON_USD_GAP]: [],
 };
+const AD_GAPS = new Set([
+  "ad_sp", "ad_sb_no_source", "ad_sv", "sem", "ad_coverage_incomplete", "sem_outside_periods", "ads_outside_periods",
+]);
+
+/** 对平覆盖所选店铺全部账期，当前页可能恰好没有缺数商品。 */
+export function hasAdGaps(items: ApiProfitRow[], periods: ApiReconcileRow[]): boolean {
+  return items.some((item) => item.data_gaps.some((gap) => AD_GAPS.has(gap)))
+    || periods.some(({ detail }) => detail?.ads === "pending_data" || detail?.ads === "partial"
+      || (Array.isArray(detail?.ad_period_coverage_gaps) && detail.ad_period_coverage_gaps.length > 0)
+      || Number(detail?.ad_unresolved_rows) > 0);
+}
+
+export function isReadDenied(error: unknown): boolean {
+  return error instanceof BackendRequestError && (error.status === 401 || error.status === 403);
+}
+
 const CODE_TEXT: Record<string, string> = {
   STORE_MONTH_RECALC_BUSY: "这家店这个月正在重算或被修改，稍后再试",
   STORE_MONTH_RECALC_TIMEOUT: "重算超过 60 秒已取消，请稍后再试或找管理员",
