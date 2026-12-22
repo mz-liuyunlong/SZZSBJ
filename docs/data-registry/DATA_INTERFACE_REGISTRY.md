@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## ADS-STORE-1222 · 站外广告归店
+
+[决策](../data-sources/decisions/integration-sync-ad-store-decision.md) · [PRP](../../PRPs/ads-store-1222.md)。按发布清单、当前事实、去重来源键、来源观测和同日正金额佐证读取店铺级费用。仅进入分期广告核差，不写共享事实、商品、实扣或利润。
+
 ## fin-sp-period-1222 · 结算利润费用归期（本地）
 
 [补充 PRP](../../PRPs/fin-sp-period-1222.md) 和 [核对步骤](../runbooks/finance-settlement-profit-store-month.md)。读取同来源同店 mart_walmart_bill_periods 的平台账期、ods_lingxing_walmart_bill_lines 的过账日期及金额、ods_walmart_sem_billing_records 的发票和 ods_walmart_sem_performance_daily。站内日报沿用已发布批次。入仓费核差使用 fact_walmart_wfs_fee_lines 的 settlement 原行。结果仍写原店铺月利润和分期对平，保留冻结保护。无新接口、表、任务或权限。
@@ -805,3 +809,11 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 ## WFS 报表列表与运行进度修复
 
 数据源沿用 [WFS 定向补拉决策](../data-sources/decisions/finance-wfs-report-backfill-decision.md)。按运行事件 WFS_REPORT_JOBS_RESOLVED 的 job_ids 读取 ops_walmart_wfs_report_jobs，按来源账号及当前店铺权限返回可见进度。查询不调远端，不提供报表文件、令牌或申请引用。见[接口说明](../api/integration-sync-task-api.md)。
+
+### fin-store-total-1222 · 店铺结算利润
+
+沿用 GET /api/finance/settlement-profit/summary 与 page:finance:settlement-profit:view。primary 有效回款明细、账期、订单成本及账单汇率经原重算写入 mart_settlement_reconcile_store_period.detail.store_profit。页面独立展示所选店铺整月实扣汇总及日报核差，缺期或旧结果不拼接金额。无新同步、密钥、数据表或权限。见 [数据源决策](../data-sources/decisions/fin-store-total-1222.md) 和 [接口说明](../api/finance-settlement-profit.md)。
+
+### fin-ad-fix-1222 · 结算利润广告
+
+沿用 [财务 V3](../data-sources/decisions/finance-settlement-profit-v3-decision.md) 和 [自动归店决策](../data-sources/decisions/integration-sync-ad-store-decision.md) 既有来源及权限。计算层读取同店相邻期的完整度和 SEM 付款方式。分期 detail 为对平页提供日期异常、渠道覆盖和归属提示，见 [接口](../api/finance-settlement-profit.md) 及 [补充 PRP](../../PRPs/fin-ad-fix-1222.md)。无回填、无新增外部调用。

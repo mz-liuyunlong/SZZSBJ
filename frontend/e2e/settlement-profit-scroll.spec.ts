@@ -16,6 +16,7 @@ for (const height of [600, 900]) {
           items: Array.from({ length: 100 }, (_, i) => ({
             ...store, item_id: String(i + 1), sku: "TEST-" + i, flags: [], data_gaps: ["ad_sp"],
           })),
+          store_profit: { profit_usd: "100.00", profit_cny: "700.00", ads_charged_usd: "13.00", ads_difference_usd: "4.00", pending_bill_usd: "-3.00", period_count: 2 },
           total: 148, store_columns: [], months: [], totals: { settlement_profit_usd: "123.45" },
         };
       } else if (path.endsWith("/reconcile")) {
@@ -31,7 +32,8 @@ for (const height of [600, 900]) {
     });
 
     await page.goto("/#/finance/settlement-profit");
-    const note = page.getByText(/广告数据不全，结算利润/);
+    await expect(page.getByText(/店铺结算利润（2 期）/)).toBeVisible();
+    const note = page.getByText(/广告数据不全，商品利润/);
     await expect(note).toBeInViewport({ timeout: 15000 });
     const body = page.locator(".report-table-shell .ant-table-body");
     await expect(page.locator(".report-table-shell .ant-table-tbody > tr.ant-table-row").first()).toBeInViewport();

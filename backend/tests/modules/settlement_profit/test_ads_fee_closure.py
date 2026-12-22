@@ -41,6 +41,9 @@ def report(kind="sp", advertiser="A", **changes):
         actual_spend=D("2.5000"),
         invalid=0,
         unassigned=0,
+        witnesses=None,
+        missing_spend=None,
+        direct_spend=None,
         item_id="1",
         spend=D("2.5000"),
     )

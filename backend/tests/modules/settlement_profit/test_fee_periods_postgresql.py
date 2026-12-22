@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal as D
 
+import pytest
 from sqlalchemy import select
 
 from app.modules.sem_ads.models import WalmartSemBillingRecord, WalmartSemPerformanceDaily
@@ -27,7 +28,8 @@ from tests.modules.settlement_profit.test_store_month_calc_postgresql import (
 )
 
 
-def test_invoice_links_to_later_charge_and_inbound_not_deducted(session):  # noqa: F811
+@pytest.mark.parametrize("inverted", [False, True])
+def test_invoice_links_to_later_charge_and_inbound_not_deducted(session, inverted):  # noqa: F811
     issued = date(2026, 10, 20)
     day = date(2026, 10, 18)
     seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
@@ -48,7 +50,8 @@ def test_invoice_links_to_later_charge_and_inbound_not_deducted(session):  # noq
             **common,
             invoice_at=NOW.replace(tzinfo=None),
             invoice_date=issued,
-            billing_date_from=day,
+            billing_date_from=date(2026, 10, 19) if inverted else day,
+            payment_mode="SETTLEMENT" if inverted else None,
             billing_date_to=day,
             amount=D("-8"),
             currency_code="USD",
@@ -103,8 +106,8 @@ def test_invoice_links_to_later_charge_and_inbound_not_deducted(session):  # noq
     period.walmart_period_end_date = date(2026, 11, 3)
     session.flush()
     plan = load_inputs(session, store_id=STORE, bill_month=MONTH).fee_periods
-    assert plan.onsite[date(2026, 10, 19)] == {P1, P2}
-    assert plan.onsite[date(2026, 11, 3)] == {P2}
+    assert plan.offsite[date(2026, 10, 19)] == {P2}  # 唯一平台账期优先于回退区间
+    assert plan.offsite[date(2026, 11, 3)] == {P2}
     recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
     [item] = rows(session)
     assert item.sem_usd == 8 and item.settlement_profit_usd == -8
@@ -118,6 +121,7 @@ def test_invoice_links_to_later_charge_and_inbound_not_deducted(session):  # noq
     }
     assert periods[P1].detail["sem_spend"] is None
     assert D(periods[P2].detail["sem_spend"]) == 8
+    assert periods[P2].detail["sem_corrected_dates"] == ([day.isoformat()] if inverted else [])
     assert periods[P2].inbound_vs_bill_usd == D("0.01")
     assert (
         recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW).status == "unchanged"
