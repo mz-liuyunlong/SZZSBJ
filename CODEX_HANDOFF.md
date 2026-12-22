@@ -34,6 +34,42 @@ codex/wfs-request-status，未部署。
 
 [运行手册](docs/runbooks/finance-wfs-fee-report-sync.md) · [接口](docs/api/integration-sync-task-api.md) · [CI](https://github.com/mz-liuyunlong/SZZSBJ/actions?query=branch%3Acodex%2Fwfs-request-status)
 
+# 结算利润按平台扣费归期 · 2026-12-22
+
+## Done
+
+fin-sp-period-1222，分支 codex/fin-sp-period-1222，基线 67f8c497。站内按平台账期，缺日期用原期，跨月不唯一保留待核。SEM 唯一匹配扣款、成功单日发票和日报。仓储缺当期权重不借前期。入仓从 WFS 结算原行按实际同类扣款日和账单键核差，不重复计成本。
+
+## Files changed
+
+store_month 下的 fee_periods、calc、compute、calc_inputs，两个 test_fee_periods 文件，PRP、接口文档、手册、登记、交接。.planning 仅本地保留。
+
+## Commands run
+
+git status、git worktree add、uv sync --frozen --offline --group dev、ruff、mypy、alembic upgrade head、pytest、git diff --check。Windows 缺 fcntl，完整回归使用 WSL 和 Python 3.13。
+
+## Tests run
+
+本机临时 PostgreSQL 合成数据。结算利润 441 项通过，另 11 项迁移测试已在独立临时库全部通过。Ruff 通过。mypy 严格检查店铺月目录有 47 条错误，与基线去除行号后逐条相同。
+
+## Context / docs checked
+
+PRPs/fin-sp-period-1222.md、finance-settlement-profit-v3.md、fin-sp-ads-1221.md、项目权限及工作区规则。旧工作区只读核对过单店账单日期，新版未在真实数据上重算。
+
+## Risk check
+
+仅临时库执行既有迁移，均已停库。未改生产、权限、环境、历史代码或迁移文件，未调用平台、未用外部 Skill、已另获提交、推送与创建 PR 授权，未合并或部署。
+
+## Acceptance checklist
+
+已验证跨月冲突、发票匹配和异常拒绝、重复扣款、仓储缺明细、两份入仓报告不叠加、重跑幂等、月结锁定。未做线上验收。
+
+## Next step
+
+评审后另行授权上线及单店核验。平台窗口和原窗口边界不同，需核对相邻期、未发布日报、异常发票与缺失的仓储明细。回退只撤本切片。
+
+---
+
 # 财务 Walmart 公共网关统一修复 · 2026-12-22
 
 基线 0e7b0fd5，分支 codex/finance-walmart-gateway，按负责人要求合并为一个 PR。见 [PRP](PRPs/finance-walmart-gateway-migration.md)。本地整合完成，未提交、未发布。
