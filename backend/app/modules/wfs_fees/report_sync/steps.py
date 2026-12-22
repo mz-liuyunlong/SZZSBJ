@@ -15,12 +15,12 @@ next_action_at 推到「现在 + 这一步的 time_limit + 120 秒」；Celery �
 失败：429 只顺延不算失败；远端没跑成（网关拒绝、非 2xx、超时）连续 12 次 failed；
 沃尔玛 ERROR 直接 failed；导入出错连续 12 次 failed；个人信息命中 pii_blocked（只记列名）。
 
-线路（刘云龙终审 #427）：只走店铺子服务器（``walmart.py`` / ``store_route.py``），没有云函数直连。
-- 暂停即停：锁行、核对 token 之后、调沃尔玛之前先过 ``ctx.gate``（任务开关、白名单、子服务器），
+由 store_route 按店选择线路，迁移店不回退。
+- 暂停即停：锁行、核对 token 之后、调沃尔玛之前先过 ``ctx.gate``（任务开关、店铺线路），
   不通过就把任务退回排队、不计失败（``WFS_REPORT_PAUSED``），一次沃尔玛都不调。
 - 线路没就绪（一定没发出）：任务留在原状态、不计入 12 次失败，记原因和「从什么时候起没就绪」；
   同一家店连续超过 1 小时没就绪，任务中心这次运行标红（导师回复 28）。
-- 下单结果不明（请求已交给子服务器、没拿到可信答复）：任务留在 queued、``walmart_status`` 记
+- 下单结果不明（请求已发出、没拿到可信答复）：任务留在 queued、``walmart_status`` 记
   ``SUBMIT_UNKNOWN``；下一轮先列请求找它。未获得可信回查证据前（即使超过一小时）也不重下。
 """
 
@@ -48,7 +48,7 @@ from app.modules.wfs_fees.report_models import (
     REVIEW_ACCELERATOR,
     WalmartWfsReportJob,
 )
-from app.modules.wfs_fees.report_sync import pii
+from app.modules.wfs_fees.report_sync import pii, receipt, store_route
 from app.modules.wfs_fees.report_sync import walmart as wm
 from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE
 
@@ -182,7 +182,7 @@ def claim_due(
             WalmartWfsReportJob.status.in_(ACTIVE_STATUSES),
             WalmartWfsReportJob.next_action_at <= now,
             true() if job_ids is None else WalmartWfsReportJob.id.in_(job_ids),
-            # 只投能跑的店（白名单 ∩ 子服务器）；None 只给测试用
+            # 只投能跑的店（按店铺线路核验）；None 只给测试用
             true() if store_ids is None else WalmartWfsReportJob.store_id.in_(list(store_ids)),
         )
         .order_by(WalmartWfsReportJob.next_action_at, WalmartWfsReportJob.created_at)
@@ -232,7 +232,7 @@ class StepContext:
     # (session, job, items, now) -> 写入行数；默认写 ods_walmart_review_accelerator_snapshots
     review_writer: Callable[..., int] | None = None
     # (session, store_code) -> None 放行 / 错误码 不放行：
-    # 调沃尔玛之前的开关和白名单复查（刘云龙第 4 条）
+    # 调沃尔玛之前的开关和线路复查（刘云龙第 4 条）
     gate: Callable[[Session, str], str | None] | None = None
     calls: list[str] = field(default_factory=list)  # 观察用：调了哪些路径（不含参数）
 
@@ -248,6 +248,8 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
     step = step_of(job)
     job.dispatch_token = None  # 用掉：同一个 token 的第二个任务进来就对不上
     blocked = ctx.gate(session, job.store_code) if ctx.gate is not None else None
+    if not blocked and job.submission_ref and not store_route.routed_gateway(job.store_code):
+        blocked = "WFS_REPORT_GATEWAY_REQUIRED"
     if not blocked and job.last_run_id is not None:
         from app.modules.wfs_fees.report_sync.backfill import scoped_step_block
 
@@ -395,6 +397,8 @@ def _call(session: Session, ctx: StepContext, job: WalmartWfsReportJob, key: str
         )
         if block:
             raise wm.NotReady(block)
+    if job.submission_ref:
+        kw["submission_ref"] = job.submission_ref
     ctx.calls.append(key)
     return wm.call(ctx.walmart, job.store_code, key, passthrough=ctx.soft_timeout_errors, **kw)
 
@@ -469,7 +473,8 @@ def _mark_submitted(
 ) -> None:
     job.status = "submitted"
     job.request_id = request_id
-    job.walmart_status = status or "RECEIVED"
+    # Even an immediately READY report needs an independent status read-back.
+    job.walmart_status = "RECEIVED" if job.submission_ref else status or "RECEIVED"
     job.submitted_at = submitted
     job.polls = 0
     job.remote_failures = 0
@@ -495,21 +500,24 @@ def _last_post(session: Session, job: WalmartWfsReportJob) -> datetime | None:
 def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     # 1. 先列已有请求：同范围就复用，不下新单（也兜住「下单发出、请求号没存上就被杀」）
     now = ctx.now()
-    listed = _call(
-        session,
-        ctx,
-        job,
-        "report_requests_list",
-        params={
-            "reportType": job.report_type,
-            # 只要 30 天内提交的（审核 P3-2：缩小列表，免得要的那份落到后面几页）
-            "requestSubmissionStartDate": (now - timedelta(days=REUSE_DAYS)).date().isoformat(),
-        },
-    )
+    shared = store_route.routed_gateway(job.store_code)
+    params = {
+        "reportType": job.report_type,
+        "requestSubmissionStartDate": (now - timedelta(days=REUSE_DAYS)).date().isoformat(),
+    }
+    if shared:
+        params["requestSubmissionEndDate"] = now.date().isoformat()
+    listed = _call(session, ctx, job, "report_requests_list", params=params)
     data = _data(listed)
     requests = data.get("requests")
-    if job.last_run_id is not None and not isinstance(requests, list):
+    if (shared or job.last_run_id is not None) and not isinstance(requests, list):
         raise wm.RemoteFailure("WFS_REPORT_LIST_INVALID")
+    # The gateway's recovery task alone settles 429. Retry only after a closed refusal.
+    if job.submission_ref and job.walmart_status == SUBMIT_UNKNOWN:
+        if receipt.ledger_status(session, job) in {"failed", "provider_error"}:
+            job.walmart_status = None
+            job.submission_ref = None
+            session.flush()
     reuse = reusable_request(
         [
             r
@@ -526,7 +534,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         _mark_submitted(job, request_id, status, submitted or now, now)
         return "reused"
     meta = data.get("meta")
-    if job.last_run_id is not None and (
+    if (shared or job.last_run_id is not None) and (
         data.get("nextCursor") or (isinstance(meta, Mapping) and meta.get("nextCursor"))
     ):
         _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
@@ -561,6 +569,8 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     # Persist uncertain intent BEFORE dispatch, including a worker hard kill.
     previous_post, previous_attempts = job.last_post_at, job.submit_attempts
     previous_status = job.walmart_status
+    if shared:
+        job.submission_ref = receipt.reference(job)
     job.last_post_at = now
     job.walmart_status = SUBMIT_UNKNOWN
     job.submit_attempts += 1
@@ -581,11 +591,37 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         job.last_post_at = previous_post
         job.submit_attempts = previous_attempts
         job.walmart_status = previous_status
+        job.submission_ref = None
         session.commit()
+        raise
+    except wm.RemoteFailure as exc:
+        if str(exc) in {
+            "WFS_REPORT_REMOTE_WRITE_PAYLOAD_CHANGED",
+            "WFS_REPORT_REMOTE_LEDGER_KEY_REUSED",
+        }:
+            _finish(job, "failed", now, str(exc))
+            return "failed"
+        if str(exc) == "WFS_REPORT_REMOTE_WRITE_PENDING_REVIEW":
+            if job.submission_ref and receipt.ledger_status(session, job) not in {
+                "unknown",
+                "attempting",
+                "ok",
+            }:
+                job.submission_ref = None
+                job.last_post_at = previous_post
+                job.submit_attempts = previous_attempts
+                job.walmart_status = previous_status
+            job.next_action_at = now + SLOW_POLL
+            job.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+            return "pending_review"
+        if str(exc) == "WFS_REPORT_REMOTE_WRITE_ALREADY_DONE":
+            job.next_action_at = now + SLOW_POLL
+            return "pending_review"
         raise
     except wm.RateLimited:
         # A received provider rate-limit response is not a transport timeout.
-        job.walmart_status = previous_status
+        if not shared:
+            job.walmart_status = previous_status
         job.next_action_at = ctx.now() + RATE_WAIT
         job.error_code = "WFS_REPORT_RATE_LIMITED"
         return "rate_limited"
@@ -608,6 +644,8 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
         return "rate_limited"
     now = ctx.now()
     status = str(_data(result).get("requestStatus") or "").upper()
+    if job.submission_ref:
+        receipt.verify_receipt(session, job, _data(result), _range_body(job))
     job.polls += 1
     job.walmart_status = status[:32] or None
     job.remote_failures = 0

@@ -1276,3 +1276,31 @@ def test_protected_sem_pending_report_blocks_a_different_submission_key() -> Non
         store_code="SYN01", operation_key="report_request_create", actor_uid="walmart-sem-sync"
     )
     gateway.call.assert_not_called()
+
+
+def test_shared_report_busy_defers_without_resubmission(session: Session) -> None:
+    from app.integrations.walmart.gateway import GatewayError
+
+    gateway = Mock()
+    adapter = _protected_adapter(gateway)
+    gateway.call.side_effect = [
+        Result(
+            200, {"pagination": {"pageNo": 0, "pageSize": 200, "totalCount": 0, "totalPages": 1}}
+        ),
+        GatewayError("WALMART_WRITE_PENDING_REVIEW"),
+    ]
+    run, interface = make_run(session)
+    handler = WalmartSemSyncHandler(
+        session,
+        walmart=adapter,
+        store_codes={STORE_A: "SYN01"},
+        heartbeat=lambda: None,
+        clock=Clock(NOW),
+        report_wait=timedelta(0),
+    )
+    handler.execute(run, interface)
+    item = work_items(session, run)["SYN01:report"]
+    assert item.provider_message == "WALMART_WRITE_PENDING_REVIEW"
+    assert item.response_count == 0
+    assert not requests(session)
+    assert gateway.call.call_count == 2

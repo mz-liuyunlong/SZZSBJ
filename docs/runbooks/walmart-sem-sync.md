@@ -1,5 +1,13 @@
 # 沃尔玛 SEM 同步运行手册（PR-SEM-1）
 
+## 财务公共网关切换（本地验证，生产另批）
+
+共存模式 protected-shared-coexist 下，按批准的店号设置 `<项目前缀>_FINANCE_WALMART_GATEWAY_SEM`，多店用英文逗号分隔。空值保留原线路，星号覆盖所有店，单店试点不用星号。严格模式 protected-shared 强制全量使用公共网关。旧模式禁止配置迁移店。已迁移店失败时禁止回退旧线路。
+
+SEM 广告使用 walmart-sem-sync。扣费查询、报表申请、状态和下载走同一条线路。保留 35 天范围和历史请求号。遇到同店未决申请时，日常任务记录 WALMART_WRITE_PENDING_REVIEW 并顺延，补拉返回忙碌。验收时分别核对两个报错店的云端别名、拒绝原因、扣费页数与日报覆盖。仅凭 EVENT_INVALID 无法确定根因。
+
+部署前核对 API、任务调度与执行进程的模式、配置和网关授权一致。异常时先暂停对应任务，核实在途请求、回执和审计，确认兼容后再按票撤回代码或配置。切换线路不授予真实调用、历史补拉或重算权限。
+
 ## 做什么
 
 登记在任务中心（数据中心 → 同步任务），接口 `walmart` / `walmartSemAds`。每次运行逐店两步，任务明细里每店两条（`店铺编码:billing`、`店铺编码:report`）：
@@ -87,7 +95,7 @@ where missing_since is null group by store_code order by store_code;
 |---|---|---|
 | `WALMART_SEM_RATE_LIMITED` | 沃尔玛限流（HTTP 429，沃尔玛码 REQUEST_THRESHOLD_VIOLATED） | 不用处理，下次自动再来 |
 | `WALMART_SEM_HTTP_<码>` | 沃尔玛返回非 2xx（内部错误时是 520）；5xx 在只读调用上已重试 2 次仍失败 | 连续出现时查这家店的接口权限 |
-| `WALMART_GATEWAY_UNAVAILABLE` | 网关 / 云函数没答复；只读调用已重试 2 次仍失败（提交报表不重试） | 偶发不用处理，下次运行照常；连续出现时查网关和店铺子服务器 |
+| `WALMART_GATEWAY_UNAVAILABLE` | 网关 / 云函数没答复；只读调用已重试 2 次仍失败（提交报表不重试） | 偶发不用处理，下次运行照常；连续出现时按店铺线路查网关和调用记录 |
 | `WALMART_GATEWAY_REJECTED…` | 云函数拒绝 | 查云函数和签名配置 |
 | `WALMART_SEM_REPORT_ERROR` | 沃尔玛生成报表失败 | 下次自动重新提交 |
 | `WALMART_SEM_REPORT_COLUMNS_CHANGED` | 报表列变了 | 停下来改解析，不要硬跑 |

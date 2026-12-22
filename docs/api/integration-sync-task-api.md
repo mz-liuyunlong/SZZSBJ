@@ -137,6 +137,8 @@ detail polling stops when the refreshed log confirms the final status. See
 
 ## 财务 WFS 定向补拉
 
+预览与执行按当前店铺线路核验。公共网关店不依赖旧 SSH 配置，错误 WALMART_FINANCE_ROUTE_INVALID 表示切换配置非法。详见 [运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
+
 前缀 `/api/integrations/sync-configs/{config_id}/`，仅适用于 walmartWfsFeeReports。请求具备 action:data-center:task-center:execute、配置来源账号和有效店铺数据权。需要登录，响应沿用 success、data、error、meta、request_id 信封。
 
 | 方法与后缀 | 请求与结果 |

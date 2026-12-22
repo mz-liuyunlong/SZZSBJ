@@ -6,7 +6,7 @@ Rocky 定：一键全拉——不选店、不选期；确认框写店数和报�
   （同回款对账页面的「手动同步」）。手动运行不等 01:00，按排期规则补排今天该有的任务行
   （同店同类同范围今天排过就跳过），再投到点的步骤。页面本身不调沃尔玛、不碰线路。
 - 拉不了直接拒（409）：任务中心这条没打开 ``WFS_REPORT_TASK_DISABLED``；
-  没有能跑的店（白名单 ∩ 子服务器 ∩ 店铺映射）``WFS_REPORT_NO_STORES``；
+  没有能跑的店（按线路、授权与店铺映射筛选）``WFS_REPORT_NO_STORES``；
   现在没有要新拉的 ``WFS_REPORT_NOTHING_TO_PULL``（结算报表今天已排过；仓储费上个月已拉过或
   还没到 3 日；不建运行）。已有一次在排队 / 在跑：不另开，返回它的状态（``started = false``）；
   建运行前锁住任务中心这条配置再查一次，两人同时点也只建一次（审核 P3-3）。
@@ -204,7 +204,7 @@ def start_pull(
     if config is None:
         raise WfsFeeError(ERR_TASK_DISABLED, "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开", 409)
     if not stores:
-        raise WfsFeeError(ERR_NO_STORES, "没有能拉的店（白名单 / 子服务器没配好）", 409)
+        raise WfsFeeError(ERR_NO_STORES, "没有可运行店铺，请检查财务线路、网关授权和店铺映射", 409)
     if status.running:
         return status
     if not status.planned and not status.unfinished:

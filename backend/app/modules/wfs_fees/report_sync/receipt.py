@@ -1,0 +1,90 @@
+"""Bind report creation and verified provider read-back to one durable business key."""
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.integrations.walmart.contracts import sha256_hex
+from app.integrations.walmart.unified_api import reviewed_registry
+from app.modules.walmart_scf.persistence import DbWriteLedger, WalmartWriteLedgerEntry
+from app.modules.wfs_fees.report_models import WalmartWfsReportJob
+from app.modules.wfs_fees.report_sync.store_route import GATEWAY_ACTOR
+from app.modules.wfs_fees.report_sync.walmart import RemoteFailure
+
+
+def reference(job: WalmartWfsReportJob) -> str:
+    return (
+        f"wfs:report:{job.store_code}:{job.report_type}:"
+        f"{job.period_start}:{job.period_end}:{job.id}"
+    )
+
+
+def ledger_status(session: Session, job: WalmartWfsReportJob) -> str | None:
+    return session.scalar(
+        select(WalmartWriteLedgerEntry.outcome).where(
+            WalmartWriteLedgerEntry.idempotency_key == job.submission_ref,
+            WalmartWriteLedgerEntry.store_code == job.store_code,
+            WalmartWriteLedgerEntry.actor_uid == GATEWAY_ACTOR,
+            WalmartWriteLedgerEntry.operation_key == "report_request_create",
+        )
+    )
+
+
+def verify_receipt(session: Session, job: WalmartWfsReportJob, data: dict, body: dict) -> None:
+    key = job.submission_ref
+    if not key:
+        return
+    if (
+        key != reference(job)
+        or not job.request_id
+        or data.get("requestId") != job.request_id
+        or data.get("requestStatus") not in {"RECEIVED", "INPROGRESS", "READY", "ERROR", "FAILED"}
+        or data.get("reportType", job.report_type) != job.report_type
+    ):
+        raise RemoteFailure("WFS_REPORT_RECEIPT_UNVERIFIED")
+    # As in SEM, do not release a write claim on the basis of an uncommitted ID.
+    factory = sessionmaker(bind=session.get_bind())
+    ledger = DbWriteLedger(factory)
+    attempt = ledger.pending_attempt(key)
+    if attempt is None:
+        if ledger.status(key) == "ok":
+            return
+        raise RemoteFailure("WFS_REPORT_RECEIPT_MISSING")
+    prepared = reviewed_registry().prepare(
+        "report_request_create",
+        params={"reportType": job.report_type, "reportVersion": "v1"},
+        body=body,
+    )
+    expected = sha256_hex(
+        {
+            "method": prepared.method,
+            "path": prepared.path,
+            "params": dict(prepared.params or {}),
+            "body": prepared.body,
+        }
+    )
+    with factory() as check:
+        stored = check.scalar(
+            select(WalmartWfsReportJob.id).where(
+                WalmartWfsReportJob.id == job.id,
+                WalmartWfsReportJob.request_id == job.request_id,
+                WalmartWfsReportJob.submission_ref == key,
+                WalmartWfsReportJob.store_code == job.store_code,
+            )
+        )
+        entry = check.scalar(
+            select(WalmartWriteLedgerEntry).where(WalmartWriteLedgerEntry.idempotency_key == key)
+        )
+        if (
+            not stored
+            or entry is None
+            or entry.actor_uid != GATEWAY_ACTOR
+            or entry.approval_ref != key
+            or entry.status_code == 429
+            or (entry.note or "").startswith(("wm429:", "manual:", "readback:"))
+            or attempt.outcome != "unknown"
+            or attempt.store_code != job.store_code
+            or attempt.operation_key != "report_request_create"
+            or attempt.request_sha256 != expected
+        ):
+            raise RemoteFailure("WFS_REPORT_RECEIPT_UNVERIFIED")
+    ledger.resolve_checked(attempt, outcome="ok", evidence_ref=job.request_id)

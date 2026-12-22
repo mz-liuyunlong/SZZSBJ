@@ -1,7 +1,7 @@
 """沃尔玛 SEM 同步的取数和写库（PR-SEM-1，Rocky 2026-12-01）。任务编排在任务中心的处理器里
 （integration_sync/handlers/walmart_sem_sync.py），这里不管运行记录。
 
-严格模式走 V3 公共网关，不回落 V4；仅在尚未切换的环境保留原线路。
+严格模式走 V3 公共网关，不回落 V4；共存模式仅未切店保留原线路。
 只允许 parsing 里这四个路径（path_allowed），全部只读（报表请求只是生成报表）。
 
 - 扣费记录：每页 200 条翻到最后一页，接口每次返回全部历史（2026-12-01 实测最早到 2025-11）。
@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -34,9 +33,9 @@ from app.integrations.walmart.gateway import (
     Actor,
     GatewayError,
     WalmartGateway,
-    public_execution_mode,
 )
 from app.integrations.walmart.unified_api import reviewed_registry
+from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
 from app.modules.sem_ads.models import (
     WalmartSemBillingRecord,
     WalmartSemPerformanceDaily,
@@ -514,16 +513,26 @@ class ProtectedSemCall:
 
     def __init__(
         self,
-        gateway: WalmartGateway,
+        gateway: WalmartGateway | None,
         session_factory: Callable[[], Session],
+        *,
+        migrated: frozenset[str] = frozenset({"*"}),
     ) -> None:
+        self._migrated = migrated
         self._gateway = gateway
         self._dispatch_beat: Callable[[], None] | None = None
         self._session_factory = session_factory
         self._ledger = DbWriteLedger(session_factory)
-        self._actor = Actor.system(
-            "walmart-sem-sync", operations=_SEM_OPERATIONS, store_codes=gateway.stores
-        )
+
+    def routes_gateway(self, code: str) -> bool:
+        return uses_gateway(self._migrated, code)
+
+    def _production_gateway(self) -> WalmartGateway:
+        if self._gateway is None:
+            from app.modules.walmart_scf.persistence import build_production_gateway
+
+            self._gateway = build_production_gateway(self._session_factory)
+        return self._gateway
 
     def bind_heartbeat(self, beat: Callable[[], None]) -> None:
         """The governed task owns the lease; the adapter cannot renew it itself."""
@@ -574,16 +583,26 @@ class ProtectedSemCall:
         extra = {"approval_ref": key, "idempotency_key": key} if key else {}
         self._ensure_task_lease()
         try:
+            if not self.routes_gateway(store_code):
+                from app.integrations.walmart.generic_client import call_walmart
+
+                return call_walmart(
+                    store_code, method, path, query=query, body=body, response_kind=response_kind
+                )
+            gateway = self._production_gateway()
+            actor = Actor.system(
+                "walmart-sem-sync", operations=_SEM_OPERATIONS, store_codes=gateway.stores
+            )
             # Each report attempt has a time-derived business key. Never let a
             # new timestamp bypass a previous uncertain submission for this store.
             if operation == "report_request_create" and self._ledger.has_open_for_actor(
                 store_code=store_code,
                 operation_key=operation,
-                actor_uid=self._actor.uid,
+                actor_uid=actor.uid,
             ):
                 raise SemSyncError("WALMART_WRITE_PENDING_REVIEW")
-            result = self._gateway.call(
-                store_code, operation, actor=self._actor, params=params, body=body, **extra
+            result = gateway.call(
+                store_code, operation, actor=actor, params=params, body=body, **extra
             )
         except GatewayError as error:
             raise SemSyncError(error.code) from None
@@ -599,6 +618,8 @@ class ProtectedSemCall:
 
     def verify_report_receipt(self, request: WalmartSemReportRequest, data: Any) -> None:
         """Close only this persisted, authoritatively identified SEM report claim."""
+        if not self.routes_gateway(request.store_code):
+            return
         start, end = request.data_start_date, request.data_end_date
         if start is None or end is None:
             return
@@ -651,16 +672,15 @@ class ProtectedSemCall:
 
 
 def production_call() -> WalmartCall:
-    if public_execution_mode(os.environ) != "protected-shared":
+    migrated = gateway_stores("SEM")
+    if not migrated:
         from app.integrations.walmart.generic_client import call_walmart
 
         return call_walmart
 
     from app.db.session import get_session_factory
-    from app.modules.walmart_scf.persistence import build_production_gateway
 
-    factory = get_session_factory()
-    return ProtectedSemCall(build_production_gateway(factory), factory)
+    return ProtectedSemCall(None, get_session_factory(), migrated=migrated)
 
 
 def production_store_codes(environ: Mapping[str, str] | None = None) -> dict[str, str]:

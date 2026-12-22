@@ -208,7 +208,7 @@ const financeInterfaceKeys = new Set([
   "finWmsOutboundOrders",
   // #369 WFS 成本计价流水：订单审核货本来源，归到财务
   "wfsCostValuationFlow",
-  // WF-1 沃尔玛 WFS 费用报表自动拉取（店铺子服务器线路）
+  // WF-1 沃尔玛 WFS 费用报表自动拉取（按店选择线路）
   "walmartWfsFeeReports",
 ]);
 

@@ -1,3 +1,15 @@
+# 财务 Walmart 公共网关统一修复 · 2026-12-22
+
+基线 0e7b0fd5，分支 codex/finance-walmart-gateway，按负责人要求合并为一个 PR。见 [PRP](PRPs/finance-walmart-gateway-migration.md)。本地整合完成，未提交、未发布。
+
+- [SEM](docs/runbooks/walmart-sem-sync.md) 扣费和报表共用受保护线路，同店未决申请顺延。线上 EVENT_INVALID 仍需核实。
+- [WFS](docs/runbooks/finance-wfs-fee-report-sync.md) 费用和评价报名按店选择线路，迁移店无需 SSH。0131 保存申请引用，回查核实后再释放台账。待按票核对 CN2501 的 11 月 SKU 明细。
+- [打款对账](docs/api/finance-payout-recon.md) 两个已审核 GET 走公共网关，保留既有审核和账期规则。
+
+共存模式下三个开关分别控制放量，空值维持原路。严格模式全走公共网关。异常先停对应任务，核对在途请求和审计后按票回退。有引用不得降级 0131 或改走 SSH 重发。
+
+合并后逐文件核对 28 个前后端文件和联合测试副本一致。前次 pytest 517 通过，另跑迁移 3 通过、台账 36 通过（含 10 个专用用例）。Vitest 94 通过，Playwright 1 通过，构建通过。整合分支重新执行 Ruff 和 git diff --check。WSL Ubuntu 22.04、Python 3.13、Node 24 执行 bash scripts/ci-preflight.sh all 通过（后端 6559 通过，930 跳过）。前端单独执行，lint、Vitest 918 项、构建通过。补齐本机 Chromium 共享库搜索路径后 Playwright 43 通过、7 跳过。另一次强制全仓共用测试库的运行有 17 失败、42 错误，涉及环境配置、现金流、通知专用库、Listing 字段及 LPDS 版本检查。配置及现金流分开复测通过，其他专用场景未在本地逐个复跑。没有生产变更或真实 Walmart 调用。
+
 # 财务 WFS 定向补拉交接 · 2026-12-22
 
 ## Done

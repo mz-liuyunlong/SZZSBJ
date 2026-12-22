@@ -4,7 +4,7 @@
 真正调沃尔玛的是这里，每步带 soft_time_limit / time_limit（提交 540 秒、查状态 300 秒、
 下载 420 秒、评价加速器 600 秒，硬限再加 30 秒）。硬杀要 prefork 池（见运行手册）。
 凭据、令牌不进 Celery 参数。
-只走店铺子服务器线路（``report_sync.store_route``）；
+由 report_sync.store_route 按店选择公共网关或原线路；
 调沃尔玛之前先过 ``store_route.gate``（暂停即停）。
 """
 

@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| finance-walmart-gateway | 财务 Walmart 公共网关迁移 | Backend Engineer | in_review | finance-walmart-gateway | codex/finance-walmart-gateway | 0e7b0fd5 | [PRP](../../PRPs/finance-walmart-gateway-migration.md) | SEM、WFS 费用、打款对账调用与测试 | — | — | 见 CODEX_HANDOFF.md | active | 生产切换与真实调用 | 单 PR 评审 | 三条线分别控制试点 |
 | finance-wfs-report-backfill | 财务 WFS 单店定向补拉 | Backend Engineer | in_review | 4f54 | codex/finance-wfs-scoped-backfill | bc2f3371 | [PRP](../../PRPs/finance-wfs-report-backfill.md) | 财务 WFS、任务中心入口、相关验证和说明 | — | — | 见 CODEX_HANDOFF.md | active | 上线、真实申请与历史重算 | 本地评审 | 复用原线路及既有表 |
 | TC-SYNC-3 | 任务中心受控并发 | Backend Engineer | approved | sync-capacity-1221 | `codex/sync-capacity-1221` | `e4cd9a6c` | [PRP](../../PRPs/TC-SYNC-3-1221.md) | integration_sync 调度及执行保护、专项测试、文档 | TBD | TBD | WSL 690 passed / 76 skipped, 247 隔离专项 22 passed，三进程与单进程验证通过 | 247 临时资源已清理 | 不切换生产、不改费用及任务启用配置 | 负责人评审 | 默认 1，上限 3 |
 | wfs-recovery-display | 保留 WFS 费用异常页线上预计追回与逐案待追回口径 | Frontend Engineer | in_review | wfs-recovery-display | codex/wfs-recovery-display | 4992f8bb | N/A（已授权恢复既有展示） | WFS 费用异常页数据转换、展示标签、回归测试、页面 SOP 及任务登记 | — | — | 定向前端 20 项通过，前端构建通过 | active | 后端计算、历史重算及生产部署 | 评审并合入主分支 | 已有页面组件复用 |

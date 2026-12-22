@@ -25,11 +25,12 @@ const actions = {
   review: "需人工复核",
 };
 const errors: Record<string, string> = {
-  WFS_REPORT_GRANTED_STORES_NOT_READY: "已授权的店铺未同时满足财务白名单、子服务器与映射要求。",
+  WFS_REPORT_GRANTED_STORES_NOT_READY: "已授权店铺中没有可运行的店铺，请核对网关授权和系统店铺映射。",
   WFS_REPORT_PREVIEW_CHANGED: "店铺映射或期间已变更，请重新预览。",
-  WFS_REPORT_ALLOWLIST_EMPTY: "财务 WFS 店铺白名单为空，请联系配置负责人。",
+  WFS_REPORT_ALLOWLIST_EMPTY: "尚未配置 WFS 公共网关试点店铺，旧线路白名单也为空。",
   WFS_REPORT_HOSTS_MISSING: "白名单店铺缺少已配置的子服务器，请联系线路负责人。",
   WFS_REPORT_MAPPING_MISSING: "可用线路与店铺映射不匹配。",
+  WALMART_FINANCE_ROUTE_INVALID: "财务 WFS 网关选店配置无效，请联系配置负责人。",
   WFS_STORE_SERVER_V3_REQUIRED: "当前网关模式不支持已登记的财务子服务器线路。",
   DATA_SCOPE_DENIED: "当前账号没有所选店铺的执行权限。",
   WFS_REPORT_INVALID_SETTLEMENT_RANGE: "结算报表限已结束的洛杉矶业务日，含首尾最多 45 天。",

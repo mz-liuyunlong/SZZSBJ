@@ -725,3 +725,35 @@ def test_recon_coexistence_keeps_existing_route(monkeypatch):
         persistence, "build_production_gateway", lambda *a, **kw: pytest.fail("unexpected switch")
     )
     assert sync.production_call() is generic_client.call_walmart
+
+
+def test_recon_coexistence_per_store_and_no_fallback(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.db import session
+    from app.integrations.walmart import generic_client
+    from app.integrations.walmart.gateway import GatewayError
+    from app.modules.walmart_scf import persistence
+
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
+    monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_RECON", "CN9901")
+    gateway = Mock(stores=frozenset({"CN9901", "CN9902"}))
+    builder = Mock(return_value=gateway)
+    legacy = Mock()
+    monkeypatch.setattr(generic_client, "call_walmart", legacy)
+    monkeypatch.setattr(persistence, "build_production_gateway", builder)
+    monkeypatch.setattr(session, "get_session_factory", lambda: object())
+    call = sync.production_call()
+    call("CN9902", "GET", rp.RECON_DATES_PATH, query={}, response_kind="json")
+    builder.assert_not_called()
+    for path in (rp.RECON_DATES_PATH, rp.RECON_FILE_PATH):
+        call("CN9901", "GET", path, query={}, response_kind="json")
+    assert [c.args[1] for c in gateway.call.call_args_list] == [
+        "recon_report_dates",
+        "recon_report_json",
+    ]
+    assert gateway.call.call_args.kwargs["actor"].uid == "walmart-finance-recon"
+    gateway.call.side_effect = GatewayError("WALMART_STORE_NOT_AUTHORIZED")
+    with pytest.raises(rp.ReconPayoutError, match="WALMART_STORE_NOT_AUTHORIZED"):
+        call("CN9901", "GET", rp.RECON_FILE_PATH, query={}, response_kind="json")
+    legacy.assert_called_once()
