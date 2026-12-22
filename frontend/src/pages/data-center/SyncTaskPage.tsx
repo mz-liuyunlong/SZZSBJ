@@ -1,3 +1,4 @@
+import WfsReportBackfillModal from "./components/WfsReportBackfillModal";
 import { CalendarOutlined } from "@ant-design/icons";
 import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
 import { Button, DatePicker, Input, Modal, Select, Spin, Typography, message } from "antd";
@@ -160,6 +161,7 @@ interface SyncTaskPageProps {
 
 function SyncTaskPage({ page }: SyncTaskPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [wfsConfig, setWfsConfig] = useState<string>();
   const [modalApi, modalContextHolder] = Modal.useModal();
   const messageApiRef = useRef(messageApi);
   const pageStateKey = `sync-task:${page.key}`;
@@ -298,6 +300,10 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       return;
     }
 
+    if (task.interfaceKey === "walmartWfsFeeReports") {
+      setWfsConfig(task.configId);
+      return;
+    }
     let reason = `手动触发同步：${task.taskName}`;
     let dates: [string, string] | undefined;
     modalApi.confirm({
@@ -603,6 +609,10 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
           void messageApi.warning("真实同步和重试每次最多选择 10 个任务，请减少选择数量");
           return;
         }
+        if (action === "manual" && selected.some(task => task.interfaceKey === "walmartWfsFeeReports")) {
+          void messageApi.warning("WFS 费用报表需要单独选择店铺、类型和账期，请使用该行的立即同步。");
+          return;
+        }
         const checked = selected.map((task) => ({
           task,
           guard: action === "manual" ? getManualSyncGuard(task)
@@ -664,6 +674,12 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
     <PageShell page={page}>
       {messageContextHolder}
       {modalContextHolder}
+      {wfsConfig && <WfsReportBackfillModal key={wfsConfig} configId={wfsConfig}
+        onCancel={() => setWfsConfig(undefined)} onSubmitted={() => {
+          setWfsConfig(undefined);
+          void messageApi.success("WFS 补拉任务已入队");
+          refreshTasks();
+        }} />}
       <div ref={syncTaskPageRootRef} className="sync-task">
         <section className="sync-task__hero">
           <div className="sync-task__hero-main">

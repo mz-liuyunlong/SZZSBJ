@@ -406,6 +406,7 @@ export const navigation: NavigationGroup[] = [
       }),
       page('data_center', 'walmart_remote', '沃尔玛采集', '/data-center/walmart-remote'),
       page('data_center', 'task_center', '任务中心', '/data-center/task-center', {
+        help: { enabled: true, title: '任务中心同步任务帮助', helpUrl: '/help/task-center.html', openInNewTab: true },
         tabs: [{ key: 'sync', title: '同步任务' }, { key: 'schedule', title: '定时任务' }, { key: 'history', title: '历史记录' }, { key: 'failed', title: '失败记录' }],
       }),
       page('data_center', 'api_docs', 'API文档', '/data-center/api-docs', {

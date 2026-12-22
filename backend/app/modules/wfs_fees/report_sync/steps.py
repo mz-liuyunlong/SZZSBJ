@@ -170,6 +170,7 @@ def claim_due(
     max_steps: int = DEFAULT_MAX_STEPS,
     max_downloads: int = MAX_DOWNLOADS_PER_TICK,
     store_ids: frozenset[str] | None = None,
+    job_ids: list[UUID] | None = None,
 ) -> list[Dispatch]:
     """挑出到点的任务步，写 token 和租约；调用方提交事务后再投 Celery。
 
@@ -180,6 +181,7 @@ def claim_due(
         .where(
             WalmartWfsReportJob.status.in_(ACTIVE_STATUSES),
             WalmartWfsReportJob.next_action_at <= now,
+            true() if job_ids is None else WalmartWfsReportJob.id.in_(job_ids),
             # 只投能跑的店（白名单 ∩ 子服务器）；None 只给测试用
             true() if store_ids is None else WalmartWfsReportJob.store_id.in_(list(store_ids)),
         )
@@ -246,6 +248,10 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
     step = step_of(job)
     job.dispatch_token = None  # 用掉：同一个 token 的第二个任务进来就对不上
     blocked = ctx.gate(session, job.store_code) if ctx.gate is not None else None
+    if not blocked and job.last_run_id is not None:
+        from app.modules.wfs_fees.report_sync.backfill import scoped_step_block
+
+        blocked = scoped_step_block(session, job)
     if blocked:
         # 暂停即停：一次沃尔玛都不调，退回排队，不计失败
         now = ctx.now()
@@ -380,7 +386,15 @@ def _import_failure(job: WalmartWfsReportJob, code: str, now: datetime) -> str:
     return "import_failure"
 
 
-def _call(ctx: StepContext, job: WalmartWfsReportJob, key: str, **kw: Any) -> Any:
+def _call(session: Session, ctx: StepContext, job: WalmartWfsReportJob, key: str, **kw: Any) -> Any:
+    if job.last_run_id is not None:
+        from app.modules.wfs_fees.report_sync.backfill import scoped_step_block
+
+        block = (ctx.gate(session, job.store_code) if ctx.gate else None) or scoped_step_block(
+            session, job
+        )
+        if block:
+            raise wm.NotReady(block)
     ctx.calls.append(key)
     return wm.call(ctx.walmart, job.store_code, key, passthrough=ctx.soft_timeout_errors, **kw)
 
@@ -482,6 +496,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     # 1. 先列已有请求：同范围就复用，不下新单（也兜住「下单发出、请求号没存上就被杀」）
     now = ctx.now()
     listed = _call(
+        session,
         ctx,
         job,
         "report_requests_list",
@@ -491,9 +506,16 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             "requestSubmissionStartDate": (now - timedelta(days=REUSE_DAYS)).date().isoformat(),
         },
     )
-    requests = _data(listed).get("requests")
+    data = _data(listed)
+    requests = data.get("requests")
+    if job.last_run_id is not None and not isinstance(requests, list):
+        raise wm.RemoteFailure("WFS_REPORT_LIST_INVALID")
     reuse = reusable_request(
-        [r for r in requests or [] if isinstance(r, Mapping)],
+        [
+            r
+            for r in requests or []
+            if isinstance(r, Mapping) and r.get("reportType", job.report_type) == job.report_type
+        ],
         job.period_start,
         job.period_end,
         now,
@@ -503,6 +525,12 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         request_id, status, submitted = reuse
         _mark_submitted(job, request_id, status, submitted or now, now)
         return "reused"
+    meta = data.get("meta")
+    if job.last_run_id is not None and (
+        data.get("nextCursor") or (isinstance(meta, Mapping) and meta.get("nextCursor"))
+    ):
+        _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
+        return "failed"
     # 2. 同店同类一小时一单
     last = _last_post(session, job)
     if last is not None and now - last < RATE_WINDOW:
@@ -540,6 +568,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     session.commit()
     try:
         posted = _call(
+            session,
             ctx,
             job,
             "report_request_create",
@@ -571,7 +600,9 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
 
 def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     try:
-        result = _call(ctx, job, "report_request_status_get", params={"requestId": job.request_id})
+        result = _call(
+            session, ctx, job, "report_request_status_get", params={"requestId": job.request_id}
+        )
     except wm.RateLimited:
         job.next_action_at = ctx.now() + SLOW_POLL
         return "rate_limited"
@@ -597,7 +628,7 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
 
 def _download(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     try:
-        result = _call(ctx, job, "report_download", params={"requestId": job.request_id})
+        result = _call(session, ctx, job, "report_download", params={"requestId": job.request_id})
     except wm.RateLimited:
         job.next_action_at = ctx.now() + SLOW_POLL
         return "rate_limited"
@@ -686,6 +717,7 @@ def _review(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
 
     def page(status: str, scroll_id: str) -> Any:
         return _call(
+            session,
             ctx,
             job,
             "review_accelerator_items",

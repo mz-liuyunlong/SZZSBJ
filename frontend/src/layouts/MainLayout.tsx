@@ -233,6 +233,10 @@ function MainLayout({
   };
 
   const openOnboardingGuide = () => {
+    if (activePage.path === "/data-center/task-center") {
+      window.open(activePage.help.helpUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
     const returnTo = encodeURIComponent(activePage.path);
     navigate(`${ONBOARDING_GUIDE_PATH}?returnTo=${returnTo}`);
     closeSecondaryMenu();

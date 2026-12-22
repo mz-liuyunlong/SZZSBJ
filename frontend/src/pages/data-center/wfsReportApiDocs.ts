@@ -1,0 +1,116 @@
+import type { ApiDocLevel } from "./apiDocsTypes";
+
+const scope = {
+  store_id: "101",
+  store_code: "CN2501",
+  report_type: "WFS_STORAGE_FEE",
+  start: "2026-11-01",
+  end: "2026-11-30",
+};
+const selection = { store_ids: ["101"], storage_month: "2026-11" };
+const params = [
+  { name: "store_ids", type: "string[]", required: true, description: "已授权且可运行的店铺编号" },
+  {
+    name: "settlement",
+    type: "object",
+    required: false,
+    description: "start、end 为含首尾的业务日期，最多 45 天",
+  },
+  {
+    name: "storage_month",
+    type: "YYYY-MM",
+    required: false,
+    description: "完整仓储月，两种报表至少选一类",
+  },
+];
+export const wfsReportApiDocs: ApiDocLevel = {
+  name: "财务 WFS 补拉",
+  desc: "任务中心单店或多店定向报表申请",
+  apis: [
+    {
+      suffix: "options",
+      title: "查询可补拉店铺",
+      method: "GET" as const,
+      body: null,
+      params: [],
+      result: { stores: { "101": "CN2501" }, diagnostic: null, schedule_cron: "*/5 * * * *" },
+      fields: "stores、diagnostic、schedule_cron",
+    },
+    {
+      suffix: "preview",
+      title: "预览店铺与实际期间",
+      method: "POST" as const,
+      body: selection,
+      params,
+      result: [{ ...scope, action: "check_provider" }],
+      fields: "store_id、store_code、report_type、start、end、action",
+    },
+    {
+      suffix: "backfill",
+      title: "提交定向补拉",
+      method: "POST" as const,
+      body: { ...selection, confirmed: [scope], reason: "仓储费对账" },
+      params: [
+        ...params,
+        { name: "idempotency_key", type: "string", required: false, description: "同一提交重传时复用" },
+        {
+          name: "confirmed",
+          type: "object[]",
+          required: true,
+          description: "预览结果中的范围字段（去除 action）",
+        },
+        { name: "reason", type: "string", required: true, description: "操作原因" },
+      ],
+      result: {
+        run_id: "00000000-0000-4000-8000-000000000001",
+        trigger_type: "backfill",
+        status: "queued",
+        retry_of_run_id: null,
+      },
+      fields: "run_id、trigger_type、status、retry_of_run_id",
+    },
+  ].map((item) => {
+    const path = "/api/integrations/sync-configs/{config_id}/wfs-report-" + item.suffix;
+    return {
+      id: "finance-wfs-report-" + item.suffix,
+      moduleKey: "data_center",
+      moduleName: "数据中心",
+      levelName: "财务 WFS 补拉",
+      levelDesc: "可用店铺、预览、提交",
+      method: item.method,
+      title: item.title,
+      path,
+      purpose: item.title,
+      requestMode: item.method === "GET" ? "无请求体" : "JSON",
+      successReturn: item.fields,
+      scenario: "任务中心 → 财务 → 沃尔玛 WFS 费用报表自动拉取",
+      authScope: "action:data-center:task-center:execute + source_account + store",
+      bodyParams: item.params,
+      queryParams: [],
+      returnFields: [
+        {
+          name: "data",
+          type: item.suffix === "preview" ? "array" : "object",
+          required: true,
+          description: item.fields,
+        },
+      ],
+      requestExample: { method: item.method, url: path, body: item.body },
+      responseExample: {
+        success: true,
+        data: item.result,
+        meta: {
+          source_objects: [
+            item.suffix === "options"
+              ? "gov_integration_sync_configs"
+              : item.suffix === "preview"
+                ? "ops_walmart_wfs_report_jobs"
+                : "gov_integration_sync_runs",
+          ],
+        },
+        error: null,
+        request_id: "example",
+      },
+    };
+  }),
+};

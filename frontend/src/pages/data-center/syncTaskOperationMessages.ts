@@ -9,6 +9,8 @@ const isOperationErrorLike = (value: unknown): value is OperationErrorLike => (
 );
 
 const operationCodeMessages: Record<string, string> = {
+  WFS_REPORT_SELECTION_REQUIRED: "该运行缺少定向范围，请从 WFS 任务行重新选择店铺、报表和期间。",
+  WFS_REPORT_RANGE_BLOCKED: "所选范围与在途任务冲突或需要人工复核，请重新预览。",
   SYNC_HANDLER_NOT_EXECUTABLE: "该接口暂未接入后台执行器，目前不能从前端直接执行真实同步。请使用服务器定时脚本或查看同步日志。",
   TASK_DISPATCH_UNAVAILABLE: "后台任务派发服务暂不可用，请检查 Celery / Redis / Worker 后再试。",
   SYNC_CONFIG_DISABLED: "同步配置未启用，请先确认后端治理配置。",
