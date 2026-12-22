@@ -77,6 +77,7 @@ class WalmartWfsReportJob(Base):
     requested_by: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     request_id: Mapped[str | None] = mapped_column(String(80))
+    submission_ref: Mapped[str | None] = mapped_column(String(160))
     submit_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     polls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 连续几次远端没跑成（连不上 / 执行器没回应 / 令牌被拒）；跑成一次清零，满 48 次失败

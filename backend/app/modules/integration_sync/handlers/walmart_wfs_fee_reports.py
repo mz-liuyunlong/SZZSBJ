@@ -9,9 +9,7 @@
 投 Celery 失败：就地还原这一步的 token 和租约，下一轮照常投、不记远端失败；运行记失败。
 暂停（任务中心「启用」关）时执行层直接拒，不排不投。只记稳定错误码和条数，不记金额、凭据。
 
-只给「能跑的店」排期、投步骤（刘云龙终审 #427）：财务白名单 ``FINANCE_WFS_REPORT_STORES``
-∩ 子服务器别名表 ∩ 店铺映射（``wfs_fees.report_sync.store_route.eligible_stores``）。
-白名单没设 = 一家都不跑，运行失败并写明原因。
+按 store_route.runnable_stores 确认可运行店铺。无可运行店铺时记录原因并失败。
 同一家店的任务连续超过 1 小时线路没就绪：这次运行记失败（标红），
 原因列出店铺代码和错误码（导师回复 28）。
 """
@@ -285,11 +283,11 @@ class WalmartWfsFeeReportsHandler:
         run.status = "failed"
         run.error_code = error[:128]
         run.error_message = {
-            "WFS_REPORT_NO_STORES": "没有可运行的店，请核对财务白名单、子服务器和店铺映射",
+            "WFS_REPORT_NO_STORES": "没有可运行的店，请核对财务线路、网关授权和店铺映射",
             "WFS_REPORT_ALLOWLIST_EMPTY": "财务 WFS 店铺白名单为空",
             "WFS_REPORT_HOSTS_MISSING": "白名单店铺缺少有效的子服务器别名",
-            "WFS_REPORT_MAPPING_MISSING": "白名单和子服务器未匹配有效店铺映射",
-            "WFS_STORE_SERVER_V3_REQUIRED": "当前网关模式不支持已登记的财务子服务器线路",
+            "WFS_REPORT_MAPPING_MISSING": "财务线路或网关授权未匹配有效店铺映射",
+            "WALMART_FINANCE_ROUTE_INVALID": "财务网关店铺配置与执行模式不匹配",
             "WFS_REPORT_RANGE_BLOCKED": "所选范围有冲突或需人工复核",
             "DATA_SCOPE_DENIED": "发起人当前无权运行所选店铺",
         }.get(error, error)

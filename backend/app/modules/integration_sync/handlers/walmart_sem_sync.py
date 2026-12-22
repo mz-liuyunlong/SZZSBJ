@@ -365,6 +365,12 @@ class WalmartSemSyncHandler:
             raise
         except Exception as error:
             self.session.rollback()
+            if sem.error_code(error) == "WALMART_WRITE_PENDING_REVIEW":
+                if backfill:
+                    self._fail_work(run, work, code, "report", ERR_BACKFILL_BUSY)
+                else:
+                    self._done_work(run, work, 0, 0, "WALMART_WRITE_PENDING_REVIEW")
+                return None
             self._fail_work(run, work, code, "report", sem.error_code(error))
             return None
 

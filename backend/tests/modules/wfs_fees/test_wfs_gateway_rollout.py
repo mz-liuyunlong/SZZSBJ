@@ -1,0 +1,192 @@
+from datetime import timedelta
+from unittest.mock import Mock
+
+import pytest
+from sqlalchemy.orm import sessionmaker
+
+from app.db import session as database
+from app.integrations.walmart.contracts import sha256_hex
+from app.integrations.walmart.gateway import GatewayError
+from app.integrations.walmart.unified_api import reviewed_registry
+from app.modules.walmart_scf import persistence
+from app.modules.wfs_fees.report_sync import receipt, review_accelerator, store_route
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    T0,
+    Clock,
+    _ctx,
+    _job,
+    _Result,
+    _tick,
+)
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    session as session,
+)
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    settings as settings,
+)
+
+CODE = "CN9901"
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_wfs_selected_store_does_not_require_ssh_or_legacy_allowlist(monkeypatch, strict):
+    monkeypatch.setattr(
+        store_route, "reviewed_store_id_map", lambda env: {"1": CODE, "2": "CN9902"}
+    )
+    env = {
+        "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"
+        if strict
+        else "protected-shared-coexist",
+        "SZZSBJ_WALMART_GATEWAY_AUTHORIZATION": "all-authorized-v3",
+        "SZZSBJ_WALMART_AUTO_APPROVAL_STORES": CODE,
+        "SZZSBJ_FINANCE_WALMART_GATEWAY_WFS": "" if strict else CODE,
+    }
+    assert store_route.runnable_stores(env) == ({"1": CODE}, None)
+    env["SZZSBJ_WALMART_AUTO_APPROVAL_STORES"] = "CN9902"
+    assert "1" not in store_route.eligible_stores(env)
+
+
+@pytest.fixture
+def shared(monkeypatch):
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
+    monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", CODE)
+    monkeypatch.setattr(store_route, "_gateway", lambda *args: pytest.fail("SSH fallback"))
+    monkeypatch.setattr(database, "get_session_factory", lambda: Mock())
+    gateway = Mock(stores=frozenset({CODE}))
+    monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: gateway)
+    return gateway
+
+
+def test_shared_wfs_receipt_and_replay(session, settings, shared):  # noqa: F811
+    clock = Clock(T0)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    job = _job(session, store_code=CODE)
+    ledger = persistence.DbWriteLedger(
+        sessionmaker(bind=session.get_bind(), join_transaction_mode="create_savepoint")
+    )
+    key = receipt.reference(job)
+
+    def invoke(code, op, *, params, body, actor, **kwargs):
+        assert actor.uid == "walmart-finance-wfs" and code == CODE
+        if op == "report_requests_list":
+            assert params["requestSubmissionEndDate"] == "2026-12-12"
+            return _Result(200, {"requests": []})
+        if op == "report_request_status_get":
+            return _Result(200, {"requestId": "test-id", "requestStatus": "READY"})
+        assert op == "report_request_create"
+        assert key == kwargs["approval_ref"] == kwargs["idempotency_key"] == job.submission_ref
+        req = reviewed_registry().prepare(op, params=params, body=body, allow_writes=True)
+        digest = sha256_hex(
+            {
+                "method": req.method,
+                "path": req.path,
+                "params": dict(req.params or {}),
+                "body": req.body,
+            }
+        )
+        ledger.begin(
+            key,
+            store_code=code,
+            operation_key=op,
+            actor_uid=actor.uid,
+            approval_ref=key,
+            request_sha256=digest,
+        )
+        ledger.finish(
+            key, outcome="unknown", status_code=200, error_code="WALMART_REPORT_RECEIPT_PENDING"
+        )
+        return _Result(200, {"requestId": "test-id", "requestStatus": "READY"})
+
+    shared.call.side_effect = invoke
+    assert _tick(session, ctx, clock) == ["submitted"]
+    assert ledger.status(key) == "unknown"
+    clock.now += timedelta(minutes=6)
+    assert _tick(session, ctx, clock) == ["ready"]
+    assert ledger.status(key) == "ok"
+    assert [call.args[1] for call in shared.call.call_args_list] == [
+        "report_requests_list",
+        "report_request_create",
+        "report_request_status_get",
+    ]
+
+
+def test_pre_migration_request_only_polls(session, settings, shared):  # noqa: F811
+    job = _job(session, store_code=CODE, status="submitted", request_id="prior", submitted_at=T0)
+    shared.call.return_value = _Result(200, {"requestId": "prior", "requestStatus": "READY"})
+    clock = Clock(T0)
+    assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == ["ready"]
+    assert job.submission_ref is None
+    assert (
+        shared.call.call_count == 1 and shared.call.call_args.args[1] == "report_request_status_get"
+    )
+
+
+@pytest.mark.parametrize(
+    "error,outcome",
+    [
+        ("WALMART_WRITE_PENDING_REVIEW", "pending_review"),
+        ("WALMART_WRITE_ALREADY_DONE", "pending_review"),
+        ("WALMART_WRITE_PAYLOAD_CHANGED", "failed"),
+        ("WALMART_LEDGER_KEY_REUSED", "failed"),
+    ],
+)
+def test_gateway_conflicts(session, settings, shared, error, outcome):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    shared.call.side_effect = [_Result(200, {"requests": []}), GatewayError(error)]
+    assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == [outcome]
+    assert shared.call.call_count == 2
+    if error == "WALMART_WRITE_PENDING_REVIEW":
+        assert job.submit_attempts == 0 and job.submission_ref is None
+
+
+def test_review_payload_cursor():
+    page = Mock(
+        side_effect=[
+            _Result(200, {"payload": {"items": [{"itemId": "a"}], "nextScrollId": "next"}}),
+            _Result(200, {"payload": {"items": [{"itemId": "b"}]}}),
+        ]
+    )
+    rows = review_accelerator.collect(page, ["ENROLLED"], max_pages=3)
+    assert [row["itemId"] for row in rows] == ["a", "b"]
+    assert page.call_args.args == ("ENROLLED", "next")
+
+
+def test_shared_unknown_never_resubmits_or_returns_to_ssh(session, settings, shared, monkeypatch):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    shared.call.side_effect = [
+        _Result(200, {"requests": []}),
+        GatewayError("WALMART_GATEWAY_UNAVAILABLE"),
+        _Result(200, {"requests": [], "nextCursor": "more"}),
+    ]
+    _tick(session, ctx, clock)
+    assert job.submission_ref == receipt.reference(job)
+    assert job.walmart_status == "SUBMIT_UNKNOWN"
+    clock.now += timedelta(hours=2)
+    monkeypatch.delenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS")
+    assert _tick(session, ctx, clock) == ["paused"]
+    monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", CODE)
+    clock.now += timedelta(minutes=10)
+    assert _tick(session, ctx, clock) == ["failed"]
+    assert job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
+    assert [c.args[1] for c in shared.call.call_args_list].count("report_request_create") == 1
+
+
+def test_shared_review_and_download_use_gateway(shared):
+    call = store_route.production_call()
+    call(CODE, "report_download", params={"requestId": "previous"})
+    call(
+        CODE,
+        "review_accelerator_items",
+        params={"scrollId": "*"},
+        body={"filter": {"itemStatus": "ENROLLED", "dateRange": "7DAYS"}},
+    )
+    assert [c.args[1] for c in shared.call.call_args_list] == [
+        "report_download",
+        "review_accelerator_items",
+    ]
+    shared.call.side_effect = GatewayError("WALMART_PERMISSION_DENIED")
+    with pytest.raises(GatewayError, match="WALMART_PERMISSION_DENIED"):
+        call(CODE, "report_download", params={"requestId": "previous"})

@@ -59,8 +59,8 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 ## 自动拉取（WF-1，2026-12-12，迁移 0119）
 
-**只走店铺子服务器线路**（刘云龙终审 #427；和 PMC 建货件共用 `integrations/walmart/store_server/`），没有云函数直连。
-能跑的店 = 财务白名单 `FINANCE_WFS_REPORT_STORES` ∩ 子服务器别名表 ∩ 店铺映射，白名单没设一家都不跑；每一步调沃尔玛之前重读开关和白名单（暂停即停）。
+WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射、网关授权、任务开关和操作人数据权限筛选，无需 FINANCE_WFS_REPORT_STORES 或 SSH 主机别名。未切店仍需原财务白名单、别名和映射。评价报名保留独立开关。先应用 0131 迁移。已有 request_id 直接续查，新申请先保存 submission_ref，同店报表共用写入台账。429 等公共恢复流程核实，未决或查询不完整时禁止重发。
+
 运行手册：`docs/runbooks/finance-wfs-fee-report-sync.md`。
 
 - **任务中心**：`walmart` / `walmartWfsFeeReports`，每 5 分钟一次；只排期、挑步骤投 Celery，不调沃尔玛。

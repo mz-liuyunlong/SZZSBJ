@@ -72,9 +72,39 @@ def test_upgrade_matches_orm_and_whitelist_takes_review_accelerator() -> None:
                         conn, tables=[Base.metadata.tables[n] for n in TABLES], checkfirst=False
                     )
                 with engine.connect() as conn:
-                    assert table_structure(conn, "public", TABLES) == table_structure(
-                        conn, orm, TABLES
+                    expected = table_structure(conn, orm, TABLES)
+                    # Revision 0119 predates the finance gateway's single new column.
+                    historical = table_structure(conn, "public", TABLES)
+                    assert "submission_ref" not in historical[JOBS]["columns"]
+                    expected_column = expected[JOBS]["columns"]["submission_ref"]
+                    assert expected_column == ("VARCHAR(160)", True)
+                    historical[JOBS]["columns"]["submission_ref"] = expected_column
+                    assert historical == expected
+
+                migrated = _alembic(url, database, "20261222_0131_wfs_ref")
+                assert migrated.returncode == 0, migrated.stderr
+                with engine.begin() as conn:
+                    assert table_structure(conn, "public", TABLES) == expected
+                    assert (
+                        conn.scalar(
+                            sa.text(f"select count(*) from {JOBS} where submission_ref is null")
+                        )
+                        == 1
                     )
+                    conn.execute(sa.text(f"update {JOBS} set submission_ref = 'wfs:report:test'"))
+                blocked = _alembic(
+                    url, database, "20261221_0130_ads_rbac_merge", command="downgrade"
+                )
+                assert blocked.returncode != 0
+                assert "WFS_SUBMISSION_REFERENCES_IN_USE" in blocked.stderr + blocked.stdout
+                with engine.begin() as conn:
+                    conn.execute(sa.text(f"update {JOBS} set submission_ref = null"))
+                restored = _alembic(
+                    url, database, "20261221_0130_ads_rbac_merge", command="downgrade"
+                )
+                assert restored.returncode == 0, restored.stderr
+                with engine.connect() as conn:
+                    assert "submission_ref" not in _columns(conn, JOBS)
             finally:
                 with engine.begin() as conn:
                     assert orm.startswith("wfsreport_orm_")

@@ -329,7 +329,7 @@ def test_conflicting_period_stops_the_whole_selection(session):  # noqa: F811
         ),
         (
             {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"},
-            "WFS_STORE_SERVER_V3_REQUIRED",
+            "WFS_REPORT_MAPPING_MISSING",
         ),
     ],
 )
