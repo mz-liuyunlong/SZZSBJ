@@ -1,0 +1,9 @@
+**
+!app/**/*.py
+!app/integrations/lingxing/data/official_verified_interfaces.csv
+!app/integrations/walmart/public_catalog_coverage.csv
+!app/modules/new_products/v6_sql_attestations.json
+!scripts/__init__.py
+!scripts/import_after_sales_refund_items.py
+!alembic.ini
+!alembic/**/*.py
