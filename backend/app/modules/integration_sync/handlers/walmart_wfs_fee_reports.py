@@ -11,7 +11,7 @@
 
 只给「能跑的店」排期、投步骤（刘云龙终审 #427）：财务白名单 ``FINANCE_WFS_REPORT_STORES``
 ∩ 子服务器别名表 ∩ 店铺映射（``wfs_fees.report_sync.store_route.eligible_stores``）。
-白名单没设 = 一家都不跑，运行记成功并写明。
+白名单没设 = 一家都不跑，运行失败并写明原因。
 同一家店的任务连续超过 1 小时线路没就绪：这次运行记失败（标红），
 原因列出店铺代码和错误码（导师回复 28）。
 """
@@ -24,20 +24,27 @@ from datetime import UTC, datetime
 from typing import Final
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import true
 from sqlalchemy.orm import Session
 
-from app.modules.integration_sync.models import IntegrationInterface, IntegrationSyncRun
+from app.core.api import ApiError
+from app.modules.integration_sync.models import (
+    IntegrationInterface,
+    IntegrationSyncRun,
+    IntegrationSyncRunEvent,
+)
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.walmart_wfs_fee_catalog import (
     WALMART_WFS_FEE_DEFAULT_STEPS,
     WALMART_WFS_FEE_PROVIDER,
     WALMART_WFS_FEE_SYNC_SPEC,
 )
+from app.modules.wfs_fees.report_sync import backfill
 
 logger = logging.getLogger("app.integration_sync.walmart_wfs_fee")
 
 SPEC = WALMART_WFS_FEE_SYNC_SPEC
-EXECUTABLE_TRIGGERS: Final = frozenset({"manual", "schedule", "retry"})
+EXECUTABLE_TRIGGERS: Final = frozenset({"manual", "schedule", "retry", "backfill"})
 SHANGHAI: Final = ZoneInfo("Asia/Shanghai")
 PLAN_FROM_HOUR: Final = 1
 MAX_STEPS_CAP: Final = 8
@@ -87,20 +94,22 @@ class WalmartWfsFeeReportsHandler:
             self.session.rollback()
             return self._fail_run(run, "WFS_REPORT_STORES_NOT_CONFIGURED")
         if not stores:
-            # 白名单没设或没有一家配了子服务器：不排、不投、不碰沃尔玛
-            run.status = "succeeded"
-            run.records_seen = 0
-            run.records_written = 0
-            run.error_message = "没有可运行的店（白名单 / 子服务器）"
-            run.finished_at = self._clock()
-            self.session.commit()
-            return run.status
+            run.records_seen = run.records_written = 0
+            return self._fail_run(run, "WFS_REPORT_NO_STORES")
         try:
+            # Serialize automatic and targeted planning before inspecting report history.
+            backfill.lock_planning(self.session, run.interface_id)
             now = self._clock()
             planned = []
+            scoped = run.trigger_type in ("backfill", "retry")
+            job_ids = None
             manual = run.trigger_type == "manual"
+            if scoped:
+                selected = backfill.snapshot(self.session, run)
+                backfill.authorize_targets(self.session, run, selected, stores)
+                job_ids, created = backfill.prepare_jobs(self.session, run, selected, now)
             # 手动（页面「立即拉取」/ 任务中心「立即同步」）不等 01:00；排期本身幂等，当天拉过的跳过
-            if manual or now.astimezone(SHANGHAI).hour >= PLAN_FROM_HOUR:
+            elif manual or now.astimezone(SHANGHAI).hour >= PLAN_FROM_HOUR:
                 planned = schedule(
                     self.session,
                     now,
@@ -112,10 +121,33 @@ class WalmartWfsFeeReportsHandler:
                 )
             self._beat()
             steps = max(1, min(MAX_STEPS_CAP, config.batch_size or WALMART_WFS_FEE_DEFAULT_STEPS))
-            claimed = claim_due(self.session, now, max_steps=steps, store_ids=frozenset(stores))
-            not_ready = self._long_not_ready(now, stores)
+            claimed = claim_due(
+                self.session, now, max_steps=steps, store_ids=frozenset(stores), job_ids=job_ids
+            )
+            not_ready = self._long_not_ready(now, stores, job_ids)
+            if scoped:
+                items = self.repository.list_work_items_for_run(run.id)
+                for item in items:
+                    item.status = "succeeded"
+                    item.started_at = item.finished_at = now
+                    item.response_count = 1
+                self.repository.add_event(
+                    IntegrationSyncRunEvent(
+                        run_id=run.id,
+                        sequence_no=self.repository.next_event_sequence(run.id),
+                        event_type="report_jobs_resolved",
+                        message_code="WFS_REPORT_JOBS_RESOLVED",
+                        safe_details={"job_ids": [str(job_id) for job_id in job_ids]},
+                        occurred_at=now,
+                        actor_ref=run.requested_by,
+                    )
+                )
+                run.work_items_succeeded = len(items)
             # token 和租约先落库，再投 Celery（投了但没提交的话，任务进来对不上 token 会白跑）
             self.session.commit()
+        except ApiError as error:
+            self.session.rollback()
+            return self._fail_run(run, str(error.code))
         except Exception:
             self.session.rollback()
             logger.exception("wfs_report_tick_failed run_id=%s", run.id)
@@ -128,14 +160,14 @@ class WalmartWfsFeeReportsHandler:
             except Exception:
                 failed += 1
                 self._release(item)
-        run.records_seen = len(planned)
+        run.records_seen = created if scoped else len(planned)
         run.records_written = len(claimed) - failed
         run.finished_at = self._clock()
         if failed:
             run.status = "failed"
             run.error_code = "WFS_REPORT_DISPATCH_FAILED"
             run.error_message = (
-                f"planned={len(planned)} dispatched={len(claimed) - failed} failed={failed}"
+                f"planned={run.records_seen} dispatched={len(claimed) - failed} failed={failed}"
             )
         elif not_ready:
             run.status = "failed"
@@ -143,18 +175,28 @@ class WalmartWfsFeeReportsHandler:
             run.error_message = ("线路未就绪超过 1 小时：" + "；".join(not_ready))[:2000]
         else:
             run.status = "succeeded"
-            run.error_message = f"planned={len(planned)} dispatched={len(claimed)}"
+            run.error_message = f"planned={run.records_seen} dispatched={len(claimed)}"
+        if run.status == "succeeded" and scoped:
+            run.error_message += (
+                f" 范围 {len(job_ids)} 项，已复用或续跑 {len(job_ids) - created} 项"
+            )
+        elif (
+            run.status == "succeeded"
+            and not manual
+            and now.astimezone(SHANGHAI).hour < PLAN_FROM_HOUR
+        ):
+            run.error_message += " 上海 01:00 前仅推进已有任务，建议每 5 分钟运行一次"
         self.session.commit()
         logger.info(
             "wfs_report_tick run_id=%s planned=%s dispatched=%s failed=%s",
             run.id,
-            len(planned),
+            run.records_seen,
             len(claimed) - failed,
             failed,
         )
         return run.status
 
-    def _long_not_ready(self, now: datetime, stores: Mapping[str, str]) -> list[str]:
+    def _long_not_ready(self, now: datetime, stores: Mapping[str, str], job_ids=None) -> list[str]:
         """同一家店有任务连续超过 1 小时线路没就绪：返回「店铺代码:错误码」（导师回复 28）。"""
         from sqlalchemy import select
 
@@ -165,6 +207,7 @@ class WalmartWfsFeeReportsHandler:
             select(WalmartWfsReportJob).where(
                 WalmartWfsReportJob.status.in_(ACTIVE_STATUSES),
                 WalmartWfsReportJob.store_id.in_(list(stores)),
+                true() if job_ids is None else WalmartWfsReportJob.id.in_(job_ids),
             )
         ).all()
         found: dict[str, str] = {}
@@ -209,16 +252,12 @@ class WalmartWfsFeeReportsHandler:
 
     @staticmethod
     def _production_stores() -> dict[str, str]:
-        import os
+        from app.modules.wfs_fees.report_sync.store_route import runnable_stores
 
-        from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
-        from app.modules.wfs_fees.report_sync.store_route import eligible_stores
-
-        try:
-            require_legacy_execution(os.environ)
-        except GatewayError:
-            raise WalmartWfsFeeSyncError("WFS_STORE_SERVER_V3_REQUIRED") from None
-        return eligible_stores()
+        stores, diagnostic = runnable_stores()
+        if diagnostic:
+            raise WalmartWfsFeeSyncError(diagnostic)
+        return stores
 
     @staticmethod
     def _production_dispatch() -> Callable[[object], None]:
@@ -238,15 +277,30 @@ class WalmartWfsFeeReportsHandler:
         ):
             raise WalmartWfsFeeSyncError("WFS_REPORT_NOT_AUTHORIZED")
         config = self.repository.get_config(run.config_id, frozenset({run.source_account_ref}))
-        if config is None or not config.is_enabled:
+        if config is None or not config.is_enabled or config.interface_id != run.interface_id:
             raise WalmartWfsFeeSyncError("WFS_REPORT_NOT_AUTHORIZED")
         return config
 
     def _fail_run(self, run: IntegrationSyncRun, error: str) -> str:
         run.status = "failed"
         run.error_code = error[:128]
-        run.error_message = "Walmart WFS fee report sync failed"
+        run.error_message = {
+            "WFS_REPORT_NO_STORES": "没有可运行的店，请核对财务白名单、子服务器和店铺映射",
+            "WFS_REPORT_ALLOWLIST_EMPTY": "财务 WFS 店铺白名单为空",
+            "WFS_REPORT_HOSTS_MISSING": "白名单店铺缺少有效的子服务器别名",
+            "WFS_REPORT_MAPPING_MISSING": "白名单和子服务器未匹配有效店铺映射",
+            "WFS_STORE_SERVER_V3_REQUIRED": "当前网关模式不支持已登记的财务子服务器线路",
+            "WFS_REPORT_RANGE_BLOCKED": "所选范围有冲突或需人工复核",
+            "DATA_SCOPE_DENIED": "发起人当前无权运行所选店铺",
+        }.get(error, error)
         run.finished_at = self._clock()
+        if run.trigger_type in ("backfill", "retry") and run.id:
+            for item in self.repository.list_work_items_for_run(run.id):
+                if item.status == "queued":
+                    item.status = "failed"
+                    item.error_code = run.error_code
+                    item.finished_at = run.finished_at
+                    run.work_items_failed += 1
         self.session.commit()
         logger.warning("wfs_report_tick_failed run_id=%s error_code=%s", run.id, error)
         return "failed"

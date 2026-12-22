@@ -70,6 +70,23 @@ def eligible_stores(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return {store_id: code for store_id, code in mapping.items() if code in allowed}
 
 
+def runnable_stores(env: Mapping[str, str] | None = None) -> tuple[dict[str, str], str | None]:
+    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
+
+    env = os.environ if env is None else env
+    try:
+        require_legacy_execution(env)
+    except GatewayError:
+        return {}, "WFS_STORE_SERVER_V3_REQUIRED"
+    allowed = allowed_store_codes(env)
+    if not allowed:
+        return {}, "WFS_REPORT_ALLOWLIST_EMPTY"
+    if not allowed.intersection(routed_hosts(env)):
+        return {}, "WFS_REPORT_HOSTS_MISSING"
+    stores = eligible_stores(env)
+    return stores, None if stores else "WFS_REPORT_MAPPING_MISSING"
+
+
 def task_enabled(session: Session) -> bool:
     """任务中心这条同步：接口可用且有一条配置是启用的。"""
     from app.modules.integration_sync.models import IntegrationInterface, IntegrationSyncConfig

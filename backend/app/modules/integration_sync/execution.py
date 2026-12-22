@@ -286,7 +286,7 @@ class SyncRunExecutionService:
             if not interface.outbound_enabled:
                 self._fail(run, "SYNC_INTERFACE_DISABLED")
                 return
-            if run.trigger_type not in {"manual", "schedule", "retry"}:
+            if run.trigger_type not in {"manual", "schedule", "retry", "backfill"}:
                 self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
                 return
             if run.config_id is None:

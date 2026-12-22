@@ -71,6 +71,7 @@ PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-
 
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
+| 财务 WFS 定向补拉 | 模拟验证；授权店铺和精确闭区间 → 运行工作项快照 → 财务报表任务 → 既有导入链。选项、预览、提交和重试契约见[接口说明](../api/integration-sync-task-api.md)，线路沿用 WF-1 | 本地实现 |
 | 任务中心 `walmart` / `walmartWfsFeeReports`（handler `walmart.wfs_fee_reports.v2`，家族 `walmart_wfs_fee`，运行上限 10 分钟） | 每 5 分钟：排期（每店结算报表「今天往前 45 天～昨天」、每月 3 日起上个自然月仓储费）+ 挑出到点的步骤投 Celery；本身不调沃尔玛；登记脚本 `scripts/bootstrap_walmart_wfs_fee_governance.py`，接口可用、配置关、定时关 | candidate |
 | Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走店铺子服务器线路，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
 | `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |

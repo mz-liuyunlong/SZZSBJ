@@ -2,6 +2,7 @@ import type { ApiDocItem, ApiDocModule } from "@/pages/data-center/apiDocsTypes"
 import { domesticWarehouseApiDocs } from "./pmcDomesticApiDocs";
 import { keywordPlanningApiDocs } from "./keywordPlanningApiDocs";
 import { notificationPilotApiDocs } from "./notificationPilotApiDocs";
+import { wfsReportApiDocs } from "./wfsReportApiDocs";
 import { studioDocs } from "./studioDocs";
 import { notificationMetricsApiDocs } from "./notificationMetricsApiDocs";
 
@@ -246,6 +247,7 @@ export const apiDocModules: ApiDocModule[] = [
     icon: "🗄️",
     desc: "同步任务、导入导出、预警中心和API文档相关接口",
     levels: [
+      wfsReportApiDocs,
       {
         name: "API文档",
         desc: "接口目录、OpenAPI、错误码和权限说明",

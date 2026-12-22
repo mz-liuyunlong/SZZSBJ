@@ -1,3 +1,44 @@
+# 财务 WFS 定向补拉交接 · 2026-12-22
+
+## Done
+
+负责人已确认 [PRP](PRPs/finance-wfs-report-backfill.md) 与[数据源决策](docs/data-sources/decisions/finance-wfs-report-backfill-decision.md)的本地实现。基线 bc2f3371，工作区 4f54，分支 codex/finance-wfs-scoped-backfill。任务中心财务 WFS 入口支持按店、结算期间、仓储月预览后补拉。两类报表的闭区间分别保存在工作项中。实际报表 job ID 按工作项顺序记入运行事件，出站、轮询、下载及导入沿用原 Worker。
+
+## Files changed
+
+- 后端入口为 integration_sync/router.py、service.py。范围与数据权检查在 wfs_fees/report_sync/backfill.py。执行器按 job ID 领步骤，重试读取原快照，定时任务保持既有排期。
+- 前端入口为 SyncTaskPage 与 WfsReportBackfillModal。批量操作中遇到 WFS 要求单独选范围。任务中心帮助、数据中心 API 文档、[运行手册](docs/runbooks/finance-wfs-fee-report-sync.md)和[接口契约](docs/api/integration-sync-task-api.md)已更新。无新依赖或数据库迁移。
+
+## Commands run
+
+在 WSL 用 Python 3.13.18、SQLAlchemy 2.0.52 和一次性 PostgreSQL 16.2 集群执行 alembic upgrade head、pytest、ruff check 和 ruff format --check。前端执行 npm ci、npm run build、数据中心 Vitest 及 WFS Playwright。工作区差异经 git diff --check 核对。
+
+## Tests run
+
+- 后端覆盖财务 WFS 全模块、严格网关模式、任务中心手动 / 重试与调度。该组 198 项通过。历史迁移文件在独立的专用测试库另跑，2 项通过。合计 200 项。
+- 前端数据中心 23 个文件、94 项测试通过。Playwright 从任务中心进入帮助和弹窗，先选仓储、再加半月结算，断言旧预览失效，两行范围分别确认，最终只提交 CN2501。TypeScript 及 Vite 构建通过。
+- PostgreSQL 并发测试在两个真实连接上分别模拟两次手动排期、手动与自动同时排期；同一结算范围均只有一份 active 任务。测试库使用合成 IAM 用户、来源账号与两家店铺，模拟 Worker 验证撤权零出站、恢复后重试原期间、同店其他类型与另一店保持排队。
+
+## Context / docs checked
+
+已核对 WF-1/2 审批、V3 网关与子服务器 transport、任务中心权限路由、日期与数据库分层规范。分别参照 [PostgreSQL 行锁](https://www.postgresql.org/docs/current/explicit-locking.html)及 [Ant Design 日期控件](https://ant.design/components/date-picker/)，并用项目安装的 Ant Design 5.29.3 完成浏览器验证。未使用 Context7 或外部 Skill。
+
+## Risk check
+
+本次数据库及应用调用均为本机隔离测试。未改 old-system、真实 .env 或线上配置。复用 task-center execute、source_account 与 store 授权，无新增授权项。旧版 Worker 不认识定向待办的权限绑定，回滚前须暂停、清点在途工作并按票处置。代码和数据接口登记只在本地工作区。
+
+## Acceptance checklist
+
+- 无可运行店按白名单、子服务器、映射或严格模式给出失败原因，合法空闲和已导入可分别观察。自动在上海 01:00 后排期，手动不受这个时间限制。
+- CN2501 单店试点使用模拟报表。上线验收需由负责人核对实际部署模式、子服务器别名、远端脚本与指纹、操作授权，且 API 与两组 Worker 保持同版。按批准票核对定时为每五分钟。
+- 生产 CN2501 11 月 SKU 明细、USD 2,281.44 仓储费对账仍待验证。申请、部署、历史回填、费用分摊与利润重算均无本次执行记录。
+
+## Next step
+
+本地改动可供评审。真实环境试点按运行手册第 4 节单独审批。
+
+---
+
 # TC-SYNC-3 · 任务中心受控并发交接
 
 ## Done

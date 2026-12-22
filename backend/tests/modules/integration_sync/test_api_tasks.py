@@ -277,15 +277,15 @@ def test_trigger_dispatch_failure_returns_safe_503(
 ) -> None:
     from app.modules.integration_sync.schemas import RunStatus, SyncRunCreated, TriggerType
 
-    monkeypatch.setattr(
-        IntegrationSyncService,
-        "create_manual_run",
-        lambda self, config_id, payload, actor_ref, request_id, account_refs: SyncRunCreated(
+    def queued_run(self, config_id, payload, **kwargs) -> SyncRunCreated:
+        assert kwargs["require_wfs_selection"] is True
+        return SyncRunCreated(
             run_id=SKU_ID,
             trigger_type=TriggerType.MANUAL,
             status=RunStatus.QUEUED,
-        ),
-    )
+        )
+
+    monkeypatch.setattr(IntegrationSyncService, "create_manual_run", queued_run)
 
     def unavailable(run_id: UUID) -> None:
         del run_id
