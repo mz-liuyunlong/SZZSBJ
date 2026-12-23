@@ -27,6 +27,6 @@ export function trackingPurchaseEntry(product: Product): PurchaseEntry | null {
 }
 
 export function trackingMarginText(product: Product): string {
-  return (product.backend && !product.backend.available.margin) || !Number.isFinite(product.margin)
+  return (product.backend && !product.backend.available.margin) || product.margin === null || !Number.isFinite(product.margin)
     ? "—" : `${product.margin.toFixed(2)}%`;
 }

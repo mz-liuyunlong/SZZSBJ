@@ -9,6 +9,8 @@ exact-event approvals. Never infer a grant from a feed type or its file size.
 from typing import Any
 
 from app.integrations.walmart.contracts import Field, Operation
+from app.integrations.walmart.marketplace_transfers import transfer_limits
+from app.integrations.walmart.public_wire import INLINE_BODY_MAX
 
 REFERENCE = "https://developer.walmart.com/us-marketplace/reference/"
 HOUR = 3_600_000
@@ -24,7 +26,7 @@ FEED_LIMITS: dict[str, tuple[int, int, int | None]] = {
     "SPLIT_AND_MERGE": (10, HOUR, 25 * MB),
     "MP_VIRTUAL_PACK_BUNDLE": (10, HOUR, 25 * MB),
     "OMNI_RICH_MEDIA": (10, HOUR, 25 * MB),
-    "OMNI_MAINTENANCE": (10, HOUR, 25 * MB),
+    "OMNI_MAINTENANCE": (20, HOUR, 25 * MB),
     "OMNI_DSV_ITEM": (20, HOUR, 25 * MB),
     "MP_ITEM_PRICE_UPDATE": (20, HOUR, 25 * MB),
     "PRICE_AND_PROMOTION": (10, HOUR, None),
@@ -129,17 +131,31 @@ def _price_schema() -> dict[str, Any]:
     )
 
 
-def _feed(value: str, reference: str, scope: str, media: tuple[str, ...]) -> Operation:
+def _feed(
+    value: str,
+    reference: str,
+    scope: str,
+    media: tuple[str, ...],
+    *,
+    inline: dict[str, Any] | None = None,
+) -> Operation:
     name = value.upper()
     cap = FEED_LIMITS[name][2]
     # Exactly one file part. The encoder charges 1024 extra bytes per part.
     # For direct JSON the local 2 MB guard is not a published provider quota.
-    request_bytes = cap + 1024 if cap is not None else 2 * MB
+    request_bytes = cap + (1024 if media else 0) if cap is not None else 2 * MB
     return Operation(
         key="feed_submit_" + name.lower(),
         method="POST",
         path="/v3/feeds",
-        fields=(Field("feedType", "query", required=True, enum=(value,)),),
+        fields=(
+            Field("feedType", "query", required=True, enum=(value,)),
+            *(
+                (Field("requestType", "query", required=True, enum=("SHIPPING_CONFIG",)),)
+                if value == "PROGRAM_ACTIONS"
+                else ()
+            ),
+        ),
         family="feeds",
         permission=f"action:walmart:{scope}:write",
         source=REFERENCE + reference,
@@ -148,25 +164,108 @@ def _feed(value: str, reference: str, scope: str, media: tuple[str, ...]) -> Ope
         has_body=True,
         body_required=True,
         request_content_type="multipart/form-data" if media else "application/json",
-        request_schema=_upload_schema(media) if media else _price_schema(),
+        request_schema=_upload_schema(media) if media else inline or _price_schema(),
         wire={
             "response_media": ["application/json"],
+            **({"provider_basic": True} if name == "PROGRAM_ACTIONS" else {}),
             "return_write_response": True,
-            "max_request_bytes": request_bytes,
-            "max_response_bytes": 256_000,
-            "large_transfer": request_bytes > 2_800_000,
+            **(
+                transfer_limits(request_bytes, 256_000)
+                if request_bytes > INLINE_BODY_MAX and name not in {"INVENTORY", "PRICE", "PROMO"}
+                else {
+                    "max_request_bytes": request_bytes,
+                    "max_response_bytes": 256_000,
+                    "large_transfer": request_bytes > INLINE_BODY_MAX,
+                }
+            ),
             "rate_rules": feed_rules(name),
         },
     )
+
+
+def _inline_feed(value: str, reference: str, scope: str, record: str) -> Operation:
+    header = record + "FeedHeader"
+    item: dict[str, Any] = {"type": "object", "minProperties": 1}
+    if value == "OMNI_RICH_MEDIA":
+        item["required"] = ["Orderable", "Visible"]
+        item["properties"] = {
+            key: {"type": "object", "minProperties": 1} for key in item["required"]
+        }
+    schema = _object(
+        {
+            header: {"type": "object", "minProperties": 1},
+            record: {
+                "type": "array",
+                "minItems": 1,
+                "items": item,
+            },
+        },
+        header,
+        record,
+    )
+    return _feed(value, reference, scope, (), inline=schema)
 
 
 def reviewed_feed_operations() -> tuple[Operation, ...]:
     """Distinct keys pin each feedType, even for identical POST paths."""
     xml = ("application/xml", "text/xml")
     return (
+        _feed("CPT_SELLER_ELIGIBILITY", "pricebulkuploads", "price", xml),
         _feed("MP_INVENTORY", "post_v3-feeds", "inventory", ("application/json",)),
         _feed("inventory", "post_v3-feeds", "inventory", ("application/json", *xml)),
         _feed("PRICE_AND_PROMOTION", "post_v3-feeds-feedtype-price-and-promotion", "price", ()),
         _feed("price", "pricebulkuploads", "price", xml),
         _feed("promo", "updatebulkpromotionalprice", "price", xml),
+        _inline_feed(
+            "PROGRAM_ACTIONS",
+            "bulkmigrateoffersforsimplifiedshippingsettings",
+            "shipping",
+            "ProgramAction",
+        ),
+        _inline_feed(
+            "WALMART_FUNDED_INCENTIVES_ENROLLMENT",
+            "walmartfundedincentivesenrollment",
+            "incentives",
+            "ProgramAction",
+        ),
+        _inline_feed(
+            "INCENTIVE_ENROLLMENT",
+            "reducedreferralfeeincentivesenrollment",
+            "incentives",
+            "ProgramAction",
+        ),
+        _inline_feed("OMNI_RICH_MEDIA", "richmediaoperation", "items", "SupplierItem"),
+        _feed("RETURNS_OVERRIDES", "bulkitemoverridefeed", "returns", ("application/zip",)),
+        _feed("OMNI_WFS", "convertitemforwfs", "wfs_items", ("application/json",)),
+        _feed(
+            "lagtime",
+            "updatelagtimebulk",
+            "shipping",
+            (),
+            inline=_object(
+                {
+                    "lagTimeHeader": {"type": "object", "minProperties": 1},
+                    "lagTime": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "object", "minProperties": 1},
+                    },
+                },
+                "lagTimeHeader",
+                "lagTime",
+            ),
+        ),
+        _feed("MP_ITEM", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_ITEM_MATCH", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),
+        _feed("DELETE_ITEM", "itembulkuploads", "items_delete", ("application/json",)),
+        _feed("ITEM", "itembulkuploads", "items", ("application/json",)),
+        _feed("SPLIT_AND_MERGE", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_VIRTUAL_PACK_BUNDLE", "itembulkuploads", "items", ("application/json",)),
+        _feed("OMNI_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_ITEM_PRICE_UPDATE", "itembulkuploads", "price", ("application/json",)),
+        _feed("MP_WFS_ITEM", "itembulkuploads", "items", ("application/json",)),
+        _feed("MP_WFS_MAINTENANCE", "itembulkuploads", "items", ("application/json",)),
+        _feed("SKU_TEMPLATE_MAP", "itembulkuploads", "shipping", ("application/json",)),
+        _feed("SHIPPING_OVERRIDES", "itembulkuploads", "shipping", ("application/json",)),
     )

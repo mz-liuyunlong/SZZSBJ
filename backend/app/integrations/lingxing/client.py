@@ -61,6 +61,8 @@ type LingxingEndpoint = Literal[
     "/basicOpen/openapi/multiplatform/walmart/returnOrder/list",
     "/basicOpen/adReport/advertiser/list",
     "/basicOpen/multiplatform/ads/reportAdItemSpList",
+    "/basicOpen/multiplatform/ads/reportAdItemSbList",
+    "/basicOpen/multiplatform/ads/reportAdItemSvList",
     "/erp/sc/routing/data/local_inventory/getPurchasePlans",
     "/erp/sc/routing/data/local_inventory/purchaseOrderList",
     "/erp/sc/routing/deliveryReceipt/PurchaseReceiptOrder/getOrderList",

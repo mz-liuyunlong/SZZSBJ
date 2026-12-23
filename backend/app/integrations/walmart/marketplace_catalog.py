@@ -22,7 +22,12 @@ _MARKETPLACE = (
             Field("lifecycleStatus", "query", enum=("ACTIVE", "ARCHIVED", "RETIRED")),
             Field("publishedStatus", "query", enum=("PUBLISHED", "UNPUBLISHED")),
             Field("variantGroupId", "query"),
-            Field("includeDetails", "query", kind="boolean"),
+            Field("gtin", "query"),
+            Field("condition", "query"),
+            Field("availability", "query", enum=("In_stock", "Out_of_stock", "Preorder")),
+            Field("showDuplicateItemInfo", "query", kind="boolean"),
+            Field("includeCustomerFavoritesStatus", "query", kind="boolean"),
+            Field("bundleType", "query", enum=("VIRTUALPACK",)),
         ),
         source="https://developer.walmart.com/us-marketplace/docs/get-item-details",
     ),
@@ -32,6 +37,10 @@ _MARKETPLACE = (
         path="/v3/items/{itemId}",
         fields=(
             Field("itemId", "path", required=True),
+            Field("condition", "query"),
+            Field("availability", "query", enum=("In_stock", "Out_of_stock", "Preorder")),
+            Field("showDuplicateItemDetails", "query", kind="boolean"),
+            Field("includeCustomerFavoritesStatus", "query", kind="boolean"),
             Field("productIdType", "query", enum=("GTIN", "UPC", "EAN", "ISBN", "SKU", "ITEM_ID")),
         ),
         source="https://developer.walmart.com/us-marketplace/docs/get-item-details",
@@ -44,7 +53,10 @@ _MARKETPLACE = (
             Field("query", "query"),
             Field("upc", "query"),
             Field("gtin", "query"),
-            Field("limit", "query", kind="integer", maximum=50),
+            Field("ean", "query"),
+            Field("isbn", "query"),
+            Field("asin", "query"),
+            Field("responseFormat", "query", enum=("SPEC", "DEFAULT")),
         ),
         source="https://developer.walmart.com/us-marketplace/docs/get-item-details",
     ),
@@ -66,7 +78,17 @@ _MARKETPLACE = (
                 enum=("Created", "Acknowledged", "Shipped", "Delivered", "Cancelled"),
             ),
             Field("limit", "query", kind="integer", maximum=200),
-            Field("cursor", "query"),
+            Field("nextCursor", "query"),
+            Field(
+                "shipNodeType", "query", enum=("SellerFulfilled", "WFSFulfilled", "3PLFulfilled")
+            ),
+            Field("lastModifiedStartDate", "query"),
+            Field("lastModifiedEndDate", "query"),
+            Field("shippingProgramType", "query"),
+            Field("orderType", "query"),
+            Field("incentiveInfo", "query", kind="boolean"),
+            Field("productInfo", "query", kind="boolean"),
+            Field("replacementInfo", "query", kind="boolean"),
         ),
         source="https://developer.walmart.com/us-marketplace/docs/retrieve-and-acknowledge-orders",
     ),
@@ -76,6 +98,22 @@ _MARKETPLACE = (
         path="/v3/orders/released",
         fields=(
             Field("limit", "query", kind="integer", maximum=100),
+            *(
+                Field(name, "query")
+                for name in (
+                    "createdStartDate",
+                    "createdEndDate",
+                    "sku",
+                    "customerOrderId",
+                    "purchaseOrderId",
+                    "fromExpectedShipDate",
+                    "toExpectedShipDate",
+                    "shippingProgramType",
+                    "orderType",
+                    "nextCursor",
+                )
+            ),
+            Field("incentiveInfo", "query", kind="boolean"),
             Field("productInfo", "query", kind="boolean"),
             Field("shipNodeType", "query"),
             Field("replacementInfo", "query", kind="boolean"),
@@ -86,7 +124,13 @@ _MARKETPLACE = (
         key="order_get",
         method="GET",
         path="/v3/orders/{purchaseOrderId}",
-        fields=(Field("purchaseOrderId", "path", required=True),),
+        fields=(
+            Field("purchaseOrderId", "path", required=True),
+            *(
+                Field(name, "query", kind="boolean")
+                for name in ("productInfo", "replacementInfo", "incentiveInfo")
+            ),
+        ),
         source="https://developer.walmart.com/us-marketplace/docs/retrieve-and-acknowledge-orders",
     ),
 )

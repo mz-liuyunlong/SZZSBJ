@@ -337,7 +337,7 @@ class WalmartCloudExecutor:
             raise ContractError("WALMART_OPERATION_MISMATCH")
         if wire is not None:
             public_wire.validate_public_path(request.path)
-            public_wire.validate_store_headers(wire, request.headers, store)
+            public_wire.validate_store_headers(wire, request.headers, store, request.query)
         if revised:
             validate_path(request.path)
             if _packaged_route(self._builtin_non_get or builtin_non_get_registry(), request):

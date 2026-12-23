@@ -643,21 +643,33 @@ def test_report_creation_blocks_new_keys_while_store_has_open_attempt(sqlite_fac
     restarted.begin("report:new-window", **fields)
 
 
-def test_pg_report_creation_serializes_different_keys_for_same_store(pg_factory):
+@pytest.mark.parametrize(
+    "other",
+    [
+        "report_request_create",
+        "report_item_versions",
+        "report_item_performance_versions",
+        "report_additional_v1",
+    ],
+)
+def test_pg_report_creation_serializes_different_keys_for_same_store(pg_factory, other):
     fields = {**FIELDS, "operation_key": "report_request_create"}
     ledger = DbWriteLedger(pg_factory)
     barrier = threading.Barrier(2)
     results = []
 
-    def submit(key):
+    def submit(key, operation):
         barrier.wait()
         try:
-            ledger.begin(key, **fields)
+            ledger.begin(key, **{**fields, "operation_key": operation})
             results.append("won")
         except GatewayError as error:
             results.append(error.code)
 
-    threads = [threading.Thread(target=submit, args=(f"report:race:{i}",)) for i in range(2)]
+    threads = [
+        threading.Thread(target=submit, args=(f"report:race:{i}", op))
+        for i, op in enumerate(("report_request_create", other))
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:

@@ -10,11 +10,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from sqlalchemy.orm import Session
@@ -65,7 +68,6 @@ from tests.db.test_domestic_chain_postgresql import _alembic
 ACCOUNT = "fixture-account"
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
 WINDOW = (date(2026, 10, 1), date(2026, 10, 31))
-REVISION = "20261216_0124_pmc_wfs_lingxing_shipments"
 PREVIOUS = "20261215_0123_settlement_profit_review_permissions"
 MAPPED_SID = "880001"
 MAPPED_STORE = "9001"
@@ -917,17 +919,22 @@ def test_expired_lease_is_neither_renewed_nor_written(
 
 # --------------------------------------------------------------------------- migration
 def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() -> None:
-    """迁移从空库升级到本迁移、和 ORM 一致；空表可 downgrade 再 upgrade；有数据拒绝 downgrade。"""
+    """迁移从空库升级到 head、和 ORM 一致；空表可 downgrade 再 upgrade；有数据拒绝 downgrade。"""
     url = admin_url()
     database = create_database(url, "pmcwfsmig")
     created = None
     try:
-        upgraded = _alembic(url, database, REVISION)
+        config = Config(str(Path(__file__).resolve().parents[3] / "alembic.ini"))
+        head = ScriptDirectory.from_config(config).get_current_head()
+        assert head is not None
+        upgraded = _alembic(url, database, "head")
         assert upgraded.returncode == 0, upgraded.stderr
         created = sa.create_engine(url.set(database=database), hide_parameters=True)
         _assert_schema_matches_orm(created)
         with created.connect() as connection:
-            assert connection.scalar(sa.text("select version_num from alembic_version")) == REVISION
+            assert (
+                connection.scalars(sa.text("select version_num from alembic_version")).one() == head
+            )
 
         down = _alembic(url, database, PREVIOUS, command="downgrade")
         assert down.returncode == 0, down.stderr
@@ -935,7 +942,7 @@ def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() ->
         assert names.isdisjoint(PMC_WFS_LINGXING_TABLES)
         assert "gov_integration_sync_runs" in names  # 只删本迁移的表
 
-        again = _alembic(url, database, REVISION)
+        again = _alembic(url, database, "head")
         assert again.returncode == 0, again.stderr
         _assert_schema_matches_orm(created)
 
@@ -949,7 +956,9 @@ def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() ->
         assert blocked.returncode != 0
         assert "rollback blocked" in blocked.stderr
         with created.connect() as connection:
-            assert connection.scalar(sa.text("select version_num from alembic_version")) == REVISION
+            assert (
+                connection.scalars(sa.text("select version_num from alembic_version")).one() == head
+            )
             assert (
                 connection.scalar(sa.text("select count(*) from ods_lingxing_wfs_shipments")) == 1
             )

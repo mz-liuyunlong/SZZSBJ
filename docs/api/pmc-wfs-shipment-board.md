@@ -1,7 +1,7 @@
 # 接口 · PMC WFS 货件看板（PR-4）
 
 - PRP：`PRPs/pmc-wfs-shipment-board-pr4.md`（上位 `PRPs/pmc-wfs-shipment-board.md` §6.3～§6.5、§7）
-- 迁移：`backend/alembic/versions/20261218_0125_pmc_wfs_shipment_board.py`（编号合并时按 main 最新 + 1 校正）
+- 迁移：`backend/alembic/versions/20261223_0133_pmc_wfs_shipment_board.py`（接续 0132，建表时不授予角色权限）
 - 代码：`backend/app/modules/pmc_wfs/board_rules.py`（规则常量）、`board_sources.py`（来源适配）、`board_builder.py`（计算 + 发布）、`board_tasks.py`（定时检查）、`board_router.py`（接口）、`board_models.py`（表）
 - 页面：`/pmc/wfs/shipments`（`frontend/src/pages/pmc/wfs/ShipmentBoardPage.tsx`）
 - 业务规则：`docs/business-rules/pmc-wfs-shipment-board.md`；使用说明：`docs/sop/pmc-wfs-shipment-board.md`
@@ -16,8 +16,8 @@
 |---|---|
 | `GET /shipments` | 货件维度。参数：`store_id`、`status_group`、`shipment_type`、`in_transit`、`arrival_source`、`arrival_from` / `arrival_to`、`keyword`（货件号 / 入库单号 / 发货单号 / MSKU）、`show_cancelled`、`show_test`（默认都 false）、`sort`、`page`、`page_size`（≤ 200，超了 422）。`meta.published`、`meta.publication_id` |
 | `GET /shipments/{store_id}/{shipment_id}` | 详情：货件行 + 商品行（上架状态、首批上架日、可售日）。不在店铺范围或当前发布里没有 → 404 |
-| `GET /products` | 产品维度（店铺 + ItemID；ItemID 未知按 `msku:<MSKU>` 归行）。参数：`store_id`、`segment`、`keyword`（ItemID / MSKU / SKU）、`page`、`page_size` |
-| `GET /board/meta` | 当前发布时间、`as_of_date`、`flow_history_floor`、各来源状态、各项计数、最近一次失败、规则常量（页面「规则说明」直接显示） |
+| `GET /products` | 产品维度（来源账号 + 店铺 + ItemID；ItemID 未知按 `msku:<MSKU>` 归行）。参数：`store_id`、`segment`、`keyword`（ItemID / MSKU / SKU）、`page`、`page_size` |
+| `GET /board/meta` | 当前发布时间、`as_of_date`、`flow_history_floor`、各来源状态、按账号和店铺范围统计的货件数、上架未知数、州未知 FC 数（排除测试及取消），不限店铺时另列授权账号下未映射货件数、最近一次失败、规则常量（页面「规则说明」直接显示） |
 
 都读**当前发布**；还没有任何发布时返回 200、空列表、`meta.published=false`，页面提示先在任务中心跑领星同步。
 

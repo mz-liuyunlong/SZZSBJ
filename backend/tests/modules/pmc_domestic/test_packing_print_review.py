@@ -42,7 +42,6 @@ from app.modules.pmc_domestic.warehouse_models import (
     PackingLaborRate,
     PackingMaterial,
     PackingMaterialPrice,
-    PackingPrintLog,
 )
 from app.modules.pmc_domestic.warehouse_schemas import (
     FeeApproveCommand,
@@ -134,7 +133,15 @@ BEFORE_0110 = "20261204_0109_domestic_bags_per_box_limit"
 def _write_after_0110(db, kind, order):
     """One row of each kind that 0110's downgrade must refuse to drop."""
     if kind == "print_log":
-        db.add(PackingPrintLog(order_id=order.id, batch_id=uuid4(), printed_by="fixture"))
+        # 库停在 0110，没有 0132 才加的 kind 列：不能用今天的 ORM 插，直接写 0110 时的列
+        db.execute(
+            text(
+                "insert into ops_domestic_packing_print_logs"
+                " (id, order_id, batch_id, printed_by, printed_at)"
+                " values (:id, :order_id, :batch_id, 'fixture', now())"
+            ),
+            {"id": uuid4(), "order_id": order.id, "batch_id": uuid4()},
+        )
     elif kind == "fee_review":
         db.add(
             PackingFeeReview(

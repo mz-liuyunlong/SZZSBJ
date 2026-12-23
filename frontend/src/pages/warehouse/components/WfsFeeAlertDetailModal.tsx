@@ -239,8 +239,8 @@ function WfsFeeAlertDetailModal({
         <Descriptions size="small" bordered column={3}>
           <Descriptions.Item label="单件应收费用">{formatWfsMoney(row.unitStandard, currency)}</Descriptions.Item>
           <Descriptions.Item label="单件实收费用">{formatWfsMoney(row.unitCharged, currency)}</Descriptions.Item>
-          <Descriptions.Item label="已收WFS费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
-          <Descriptions.Item label="应收WFS费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="估算实收费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.chargedFee, currency)}</Descriptions.Item>
+          <Descriptions.Item label="估算应收费用">{row.sampleRecoveryEstimate ? "—" : formatWfsMoney(row.standardFee, currency)}</Descriptions.Item>
           <Descriptions.Item label="预计追回">{formatWfsMoney(row.overFee, currency)}{row.sampleRecoveryEstimate ? "（有效结算样本）" : ""}</Descriptions.Item>
           <Descriptions.Item label="单件多收">{formatWfsMoney(row.unitOverFee, currency)}</Descriptions.Item>
           <Descriptions.Item label="已追回金额">{formatWfsMoney(row.recoveredAmount, currency)}</Descriptions.Item>
@@ -250,7 +250,7 @@ function WfsFeeAlertDetailModal({
           <Descriptions.Item label="有效费用订单">{row.validFeeOrders ?? "—"}</Descriptions.Item>
           <Descriptions.Item label="有效结算件数">{row.validSampleUnits ?? "—"}</Descriptions.Item>
           <Descriptions.Item label="众数订单数">{row.modeCount ?? "—"}</Descriptions.Item>
-          <Descriptions.Item label="逐单理论超额">
+          <Descriptions.Item label="结算样本多收">
             {row.theoreticalOvercharge == null ? "—" : formatWfsMoney(row.theoreticalOvercharge, currency)}
           </Descriptions.Item>
           <Descriptions.Item label="结算样本净差额">

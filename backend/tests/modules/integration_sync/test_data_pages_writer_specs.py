@@ -11,7 +11,7 @@ from app.modules.integration_sync.parsers.lingxing_data_pages import DATA_PAGES_
 def test_writer_specs_cover_every_parser_and_sync_interface() -> None:
     assert data_pages_writer_parser_keys() == frozenset(DATA_PAGES_PARSER_SPECS)
     assert data_pages_writer_parser_keys() == frozenset(DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY)
-    assert len(DATA_PAGES_WRITER_SPECS) == 7
+    assert len(DATA_PAGES_WRITER_SPECS) == 9
 
 
 def test_writer_specs_match_parser_targets_and_unique_keys() -> None:

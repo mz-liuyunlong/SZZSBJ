@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -216,7 +218,7 @@ class RbacService:
         payload: UserRolesUpdateRequest,
         audit: AuditContext,
     ) -> UserRead:
-        target = self.repository.get_user(user_id)
+        target = self.repository.get_user(user_id, lock=True)
         if target is None:
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
         self._assert_can_manage_target(actor, target, allow_self=False)
@@ -276,7 +278,7 @@ class RbacService:
         payload: UserUpdateRequest,
         audit: AuditContext,
     ) -> UserRead:
-        target = self.repository.get_user(user_id)
+        target = self.repository.get_user(user_id, lock=payload.role_keys is not None)
         if target is None:
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
         self._assert_can_manage_target(actor, target, allow_self=True)
@@ -422,6 +424,7 @@ class RbacService:
         if actor is not None:
             self._assert_can_manage_target(actor, target, allow_self=True)
         user_rows = self.repository.get_user_data_scopes(user_id)
+        denied = self.repository.get_user_data_scope_denials(user_id)
         role_rows = self.repository.get_user_role_data_scopes(user_id)
         items = [
             DataScopeEntryRead(
@@ -429,6 +432,7 @@ class RbacService:
                 scope_value=str(row["scope_value"]),
             )
             for row in user_rows
+            if row["scope_type"] not in denied
         ]
         role_items = [
             DataScopeEntryRead(
@@ -452,13 +456,26 @@ class RbacService:
                 source="role",
             )
             for item in role_items
-            if item.scope_type not in user_types
+            if item.scope_type not in user_types and item.scope_type not in denied
         ]
+        version = sha256(
+            json.dumps(
+                [
+                    user_id,
+                    sorted((item.scope_type, item.scope_value) for item in items),
+                    sorted((item.scope_type, item.scope_value) for item in role_items),
+                    sorted(denied),
+                ],
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
         return UserDataScopeRead(
             user_id=user_id,
+            version=version,
             items=items,
             role_items=role_items,
             effective_items=effective_items,
+            deny_scope_types=sorted(denied),
         )
 
     def update_user_data_scopes(
@@ -469,7 +486,7 @@ class RbacService:
         payload: UserDataScopeUpdateRequest,
         audit: AuditContext,
     ) -> UserDataScopeRead:
-        target = self.repository.get_user(user_id)
+        target = self.repository.get_user(user_id, lock=True)
         if target is None:
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
         self._assert_can_manage_target(actor, target, allow_self=False)
@@ -479,8 +496,47 @@ class RbacService:
             for item in payload.items
             if item.scope_value.strip()
         )
+        specified = {scope_type for scope_type, _ in scopes}
+        inherit = set(payload.inherit_scope_types)
+        deny = set(payload.deny_scope_types)
+        if (specified & (inherit | deny)) or (inherit & deny):
+            raise ApiError(
+                code=ErrorCode.VALIDATION_ERROR,
+                status_code=422,
+                message="同一类型只能选择指定范围、拒绝访问或继承角色",
+            )
+        if payload.expected_version is None:
+            current = {(item.scope_type, item.scope_value) for item in before.effective_items}
+            broadens_access = any(
+                (scope_type, scope_value) not in current and (scope_type, "*") not in current
+                for scope_type, scope_value in scopes
+            )
+            if inherit or deny or broadens_access:
+                raise ApiError(
+                    code="USER_SCOPE_VERSION_REQUIRED",
+                    status_code=409,
+                    message="请重新加载用户数据范围后保存",
+                )
+        elif payload.expected_version != before.version:
+            raise ApiError(
+                code="USER_SCOPE_VERSION_CONFLICT",
+                status_code=409,
+                message="用户数据范围已变化，请重新加载",
+            )
         self._assert_actor_can_grant_scopes(actor, scopes)
-        self.repository.set_user_data_scopes(user_id=user_id, scopes=scopes)
+        self._assert_actor_can_grant_scopes(
+            actor,
+            tuple(
+                (item.scope_type, item.scope_value)
+                for item in before.role_items
+                if item.scope_type in inherit
+            ),
+        )
+        removed = {item.scope_type for item in before.items} - specified - inherit
+        denied_types = (set(before.deny_scope_types) - specified - inherit) | removed | deny
+        self.repository.set_user_data_scopes(
+            user_id=user_id, scopes=scopes, denied_types=sorted(denied_types)
+        )
         after = self.user_data_scopes(user_id)
         self._audit(
             actor=actor,

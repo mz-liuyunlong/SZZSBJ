@@ -35,6 +35,7 @@ from app.integrations.walmart.gateway import (
     ledger_begin_check,
     ledger_transition_check,
 )
+from app.integrations.walmart.request_semantics import REPORT_CREATES, WIRE_KEY_PREFIX
 from app.integrations.walmart.scf_bridge import OwnerApproval
 
 OPEN_OUTCOMES = LEDGER_OPEN
@@ -173,7 +174,7 @@ class DbWriteLedger:
         request_sha256: str,
     ) -> None:
         with self._factory() as session:
-            if operation_key == "report_request_create":
+            if operation_key in REPORT_CREATES:
                 # Serialize report creation by store even across different
                 # business keys, workers and date windows.
                 if session.get_bind().dialect.name == "postgresql":
@@ -185,12 +186,29 @@ class DbWriteLedger:
                     select(WalmartWriteLedgerEntry.idempotency_key)
                     .where(
                         WalmartWriteLedgerEntry.store_code == store_code,
-                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.operation_key.in_(REPORT_CREATES),
                         WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
                     )
                     .limit(1)
                 )
                 if pending is not None:
+                    raise GatewayError("WALMART_WRITE_PENDING_REVIEW")
+            elif key.startswith(WIRE_KEY_PREFIX) and operation_key.startswith("feed_submit_"):
+                # Pre-upgrade Feed keys hashed the entire registry. Their payload
+                # cannot be inferred from the digest. Drain open legacy keys for
+                # this store and feed type before admitting a new automatic key.
+                legacy = session.scalar(
+                    select(WalmartWriteLedgerEntry.idempotency_key)
+                    .where(
+                        WalmartWriteLedgerEntry.store_code == store_code,
+                        WalmartWriteLedgerEntry.operation_key == operation_key,
+                        WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
+                        WalmartWriteLedgerEntry.idempotency_key.like("gw:%"),
+                        ~WalmartWriteLedgerEntry.idempotency_key.like(WIRE_KEY_PREFIX + "%"),
+                    )
+                    .limit(1)
+                )
+                if legacy is not None:
                     raise GatewayError("WALMART_WRITE_PENDING_REVIEW")
             entry = self._locked(session, key)
             if entry is None:

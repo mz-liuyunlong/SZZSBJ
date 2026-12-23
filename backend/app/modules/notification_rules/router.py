@@ -19,19 +19,33 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission, require_super_admin
+from app.core.permissions import has_permission, require_permission, require_super_admin
 from app.db.session import get_session_factory
 from app.modules.business_connectors.encryption_key import (
     EncryptionKeyUnavailable,
     get_business_fernet,
 )
 
+from . import quarantine as quarantine_ops
 from .engine import FIELDS, RuleSpec, simulate
 from .live_targets import FeishuTargetsError, fetch_live_targets
+from .metric_registry import (
+    MetricDefinition,
+    MetricRuleError,
+    approved_metrics,
+    get_metric,
+    is_metric_rule,
+    metrics_for_page,
+    validate_metric_rule,
+)
+from .runtime_service import configured_pilot
 
 router = APIRouter(prefix="/api/business-rules/notification-rules", tags=["Notification rules"])
 read_perm = Annotated[Principal, Depends(require_permission("business-rules:read"))]
 write_perm = Annotated[Principal, Depends(require_super_admin)]
+catalog_read_perm = Annotated[
+    Principal, Depends(require_permission("page:settings:fee-rules:view"))
+]
 RULE_PREFIX = "nr2_"
 PERSON_PREFIX = "nc2_"
 FORMAT = "SZZSBJ_NO_DDL_NOTIFICATION_RULE_V2"
@@ -41,6 +55,75 @@ MAX_HISTORY = 25
 
 def fail(code: str, status: int = 409) -> ApiError:
     return ApiError(code=code, status_code=status)
+
+
+class MetricConditionFieldOut(BaseModel):
+    key: str
+    label: str
+    kind: str
+    operators: list[str]
+    unit: str | None = None
+    enum_values: list[str] | None = None
+    default_op: str | None = None
+    default_value: Any | None = None
+
+
+class NotificationMetricOut(BaseModel):
+    page_key: str
+    page_label: str
+    page_permission_key: str
+    metric_key: str
+    event_key: str
+    label: str
+    description: str
+    unit: str
+    aggregation: str
+    business_timezone: str
+    business_date_field: str | None
+    freshness_field: str
+    freshness_max_minutes: int | None
+    trigger_cadence: str
+    state_key_fields: list[str]
+    object_key_fields: list[str]
+    dedup_key: str
+    permission_key: str
+    scope_fields: dict[str, str]
+    condition_fields: list[MetricConditionFieldOut]
+    status: str
+    decision_ref: str
+    authority_table: str
+    authority_fields: list[str]
+
+
+class NotificationPageOut(BaseModel):
+    page_key: str
+    label: str
+    permission_key: str
+    metrics_count: int
+
+
+def _metric_rule_or_error(rule: RuleSpec) -> MetricDefinition | None:
+    """Map metric rule semantic errors to the frozen unified error.code (422)."""
+
+    if not is_metric_rule(rule):
+        return None
+    try:
+        return validate_metric_rule(rule)
+    except MetricRuleError as exc:
+        raise fail(exc.code, 422) from None
+
+
+def _require_metric_source(principal: Principal, metric: MetricDefinition) -> None:
+    if not has_permission(principal, metric.permission_key):
+        raise ApiError(code="FORBIDDEN", status_code=403)
+
+
+def _check_metric_write_gate(session: Any) -> None:
+    quarantine_ops.acquire_write_lock(session)
+    try:
+        quarantine_ops.assert_writes_allowed(session)
+    except quarantine_ops.QuarantineError as exc:
+        raise fail(exc.code, 409) from None
 
 
 def encode_document(document: dict[str, Any]) -> str:
@@ -100,12 +183,45 @@ def new_history_entry(version: int, actor: str, spec: RuleSpec) -> dict[str, Any
     }
 
 
-def save_rule(rule: RuleSpec, ident: UUID | None, actor: str) -> dict[str, Any]:
+def save_rule(
+    rule: RuleSpec,
+    ident: UUID | None,
+    actor: str,
+    principal: Principal | None = None,
+) -> dict[str, Any]:
+    metric = _metric_rule_or_error(rule)
+    if metric is not None and principal is not None:
+        _require_metric_source(principal, metric)
     if rule.enabled:
+        if metric is not None:
+            raise fail("NOTIFICATION_METRICS_DISABLED", 409)
         raise fail("RULE_ACTIVATION_BLOCKED_NO_DDL_RUNTIME")
+    # The public rule id is the UUID suffix of event_key (see public_rule / read_rule).
+    # A new draft uses this same UUID for the DB row id and the event_key suffix and
+    # must never generate a second, unrelated row id (F-09).
     new_id = ident or uuid4()
     key = RULE_PREFIX + new_id.hex
     with get_session_factory()() as session:
+        existing = None
+        existing_doc: dict[str, Any] | None = None
+        existing_is_metric = False
+        if ident is not None:
+            # Take the shared cross-process advisory lock before locking the existing
+            # row.  The stored row also decides whether a metric rule is involved: a
+            # legacy-shaped payload must not bypass the gate for an existing metric
+            # draft (t7 F-01), and a rule must never be rewritten across metric/legacy.
+            quarantine_ops.acquire_write_lock(session)
+            existing = read_rule(session, ident, lock=True)
+            if existing is None:
+                raise fail("RULE_NOT_FOUND", 404)
+            existing_doc, existing_spec = decode_rule(existing)
+            existing_is_metric = is_metric_rule(existing_spec)
+            if existing_is_metric or metric is not None:
+                _check_metric_write_gate(session)
+            if existing_is_metric != (metric is not None):
+                raise fail("NOTIFICATION_METRIC_EVENT_MISMATCH", 422)
+        elif metric is not None:
+            _check_metric_write_gate(session)
         if ident is None:
             doc = {
                 "format": FORMAT,
@@ -120,7 +236,7 @@ def save_rule(rule: RuleSpec, ident: UUID | None, actor: str) -> dict[str, Any]:
                 RETURNING event_key,body_template,version,updated_at
             """),
                 {
-                    "id": uuid4(),
+                    "id": new_id,
                     "key": key,
                     "title": rule.name,
                     "document": encode_document(doc),
@@ -129,10 +245,8 @@ def save_rule(rule: RuleSpec, ident: UUID | None, actor: str) -> dict[str, Any]:
                 },
             )
         else:
-            existing = read_rule(session, ident, lock=True)
-            if existing is None:
-                raise fail("RULE_NOT_FOUND", 404)
-            doc, _ = decode_rule(existing)
+            assert existing is not None and existing_doc is not None
+            doc = existing_doc
             version = int(existing["version"]) + 1
             doc["spec"] = rule.model_dump(mode="json")
             doc["history"] = (doc["history"] + [new_history_entry(version, actor, rule)])[
@@ -191,13 +305,57 @@ def fields(request: Request, _: read_perm) -> SuccessEnvelope[dict[str, Any], No
     return success_response(request, data=FIELDS)
 
 
+@router.get("/pages")
+def metric_pages(
+    request: Request, principal: catalog_read_perm
+) -> SuccessEnvelope[list[NotificationPageOut], None]:
+    counts: dict[str, tuple[MetricDefinition, int]] = {}
+    for metric in approved_metrics():
+        if not has_permission(principal, metric.permission_key):
+            continue
+        previous = counts.get(metric.page_key)
+        counts[metric.page_key] = (
+            (previous[0], previous[1] + 1) if previous is not None else (metric, 1)
+        )
+    data = [
+        NotificationPageOut(
+            page_key=metric.page_key,
+            label=metric.page_label,
+            permission_key=metric.permission_key,
+            metrics_count=count,
+        )
+        for metric, count in counts.values()
+    ]
+    return success_response(request, data=data)
+
+
+@router.get("/metrics")
+def metric_catalog(
+    request: Request,
+    principal: catalog_read_perm,
+    page_key: Annotated[str, Query(min_length=1, max_length=120)],
+) -> SuccessEnvelope[list[NotificationMetricOut], None]:
+    data = [
+        NotificationMetricOut.model_validate(metric.as_dict())
+        for metric in metrics_for_page(page_key)
+        if has_permission(principal, metric.permission_key)
+    ]
+    return success_response(request, data=data)
+
+
 # FEISHU_LIVE_TARGETS_V1: Existing Feishu app, no DB migrations or outbound messages.
 @router.get("/targets")
 def targets(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], None]:
+    config = configured_pilot()
+    source = "feishu_app_live"
     try:
         live = fetch_live_targets()
     except FeishuTargetsError as exc:
-        raise fail(str(exc), 503) from None
+        if config is None:
+            raise fail(str(exc), 503) from None
+        # The deployment allowlist also works with IAM Feishu notifications disabled.
+        live = {"groups": [], "people": []}
+        source = "configured_notification_pilot"
 
     # Legacy connector options remain valid for existing saved drafts.
     with get_session_factory()() as session:
@@ -225,6 +383,9 @@ def targets(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], 
 
     groups = list(live["groups"])
     known_groups = {g["id"] for g in groups}
+    if config and config.chat_id not in known_groups:
+        groups.append({"id": config.chat_id, "name": "采购计划试点群", "enabled": True})
+        known_groups.add(config.chat_id)
     for row in existing_groups:
         if row["id"] not in known_groups:
             groups.append(
@@ -255,7 +416,7 @@ def targets(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], 
         data={
             "groups": groups,
             "people": people,
-            "source": "feishu_app_live",
+            "source": source,
             "runtime_dispatch": False,
         },
     )
@@ -344,7 +505,9 @@ def save_person(
 
 
 @router.get("")
-def list_rules(request: Request, _: read_perm) -> SuccessEnvelope[list[dict[str, Any]], None]:
+def list_rules(
+    request: Request, principal: read_perm
+) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (
             session.execute(
@@ -357,32 +520,49 @@ def list_rules(request: Request, _: read_perm) -> SuccessEnvelope[list[dict[str,
             .mappings()
             .all()
         )
-    return success_response(request, data=[public_rule(r) for r in rows])
+    data = []
+    for row in rows:
+        _, spec = decode_rule(row)
+        metric_key = spec.get("metric_key")
+        if metric_key:
+            metric = get_metric(str(metric_key))
+            if metric is None or not has_permission(principal, metric.permission_key):
+                continue
+        data.append(public_rule(row))
+    return success_response(request, data=data)
 
 
 @router.post("")
 def create_rule(
     request: Request, body: RuleSpec, principal: write_perm
 ) -> SuccessEnvelope[dict[str, Any], None]:
-    return success_response(request, data=save_rule(body, None, str(principal.user_id)))
+    return success_response(request, data=save_rule(body, None, str(principal.user_id), principal))
 
 
 @router.put("/{rule_id}")
 def update_rule(
     rule_id: UUID, request: Request, body: RuleSpec, principal: write_perm
 ) -> SuccessEnvelope[dict[str, Any], None]:
-    return success_response(request, data=save_rule(body, rule_id, str(principal.user_id)))
+    return success_response(
+        request, data=save_rule(body, rule_id, str(principal.user_id), principal)
+    )
 
 
 @router.get("/{rule_id}/versions")
 def revisions(
-    rule_id: UUID, request: Request, _: read_perm
+    rule_id: UUID, request: Request, principal: read_perm
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         row = read_rule(session, rule_id)
         if row is None:
             raise fail("RULE_NOT_FOUND", 404)
-        doc, _ = decode_rule(row)
+        doc, spec = decode_rule(row)
+    metric_key = spec.get("metric_key")
+    if metric_key:
+        metric = get_metric(str(metric_key))
+        if metric is None:
+            raise fail("NOTIFICATION_METRIC_NOT_APPROVED", 422)
+        _require_metric_source(principal, metric)
     return success_response(
         request,
         data=[
@@ -406,13 +586,18 @@ def restore(
             raise fail("RULE_VERSION_NOT_FOUND", 404)
         rule = RuleSpec.model_validate(item["spec"])
     rule.enabled = False
-    return success_response(request, data=save_rule(rule, rule_id, str(principal.user_id)))
+    return success_response(
+        request, data=save_rule(rule, rule_id, str(principal.user_id), principal)
+    )
 
 
 @router.post("/simulate")
 def simulate_endpoint(
-    request: Request, body: SimulateBody, _: read_perm
+    request: Request, body: SimulateBody, principal: read_perm
 ) -> SuccessEnvelope[dict[str, Any], None]:
+    metric = _metric_rule_or_error(body.rule)
+    if metric is not None:
+        _require_metric_source(principal, metric)
     return success_response(request, data=simulate(body.rule, body.samples))
 
 

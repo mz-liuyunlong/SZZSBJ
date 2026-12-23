@@ -175,7 +175,7 @@ const createColumns = (
     render: moneyRender("unitCharged", currency),
   },
   {
-    title: "实收费用",
+    title: "估算实收费用",
     key: "chargedFee",
     width: 128,
     sorter: numberSorter("chargedFee"),
@@ -183,7 +183,7 @@ const createColumns = (
       row.sampleRecoveryEstimate ? "—" : moneyRender("chargedFee", currency)(value, row),
   },
   {
-    title: "应收WFS费用",
+    title: "估算应收费用",
     key: "standardFee",
     width: 128,
     sorter: numberSorter("standardFee"),

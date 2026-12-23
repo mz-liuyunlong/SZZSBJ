@@ -149,7 +149,13 @@ class WfsShipmentItemBoardRow(Base):
 class WfsProductBoardRow(Base):
     __tablename__ = PRODUCT_BOARD_TABLE
     __table_args__ = (
-        UniqueConstraint("publication_id", "store_id", "item_key", name="uq_wfs_board_product"),
+        UniqueConstraint(
+            "publication_id",
+            "source_account_ref",
+            "store_id",
+            "item_key",
+            name="uq_wfs_board_product",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -158,6 +164,7 @@ class WfsProductBoardRow(Base):
     )
     store_id: Mapped[str] = mapped_column(String(32), nullable=False)
     # ItemID，对不上时为 "msku:<MSKU>"（「ItemID 未知」行）
+    source_account_ref: Mapped[str] = mapped_column(String(128), nullable=False)
     item_key: Mapped[str] = mapped_column(Text, nullable=False)
     item_id: Mapped[str | None] = mapped_column(String(128))
     msku: Mapped[str | None] = mapped_column(Text)

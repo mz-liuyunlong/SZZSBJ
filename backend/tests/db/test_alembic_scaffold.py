@@ -77,9 +77,15 @@ WFS_FEE_REPORT_SYNC_0119_REVISION = "20261212_0119_wfs_fee_report_sync"
 LISTING_DAILY_0120_REVISION = "20261214_0120_listing_rerun"
 SETTLEMENT_PROFIT_STORE_MONTH_0121_REVISION = "20261214_0121_settlement_profit_store_month"
 WOO_SITE_COVERAGE_0122_REVISION = "20261215_0122_woo_site_coverage"
+NOTIFICATION_QUARANTINE_0124_REVISION = "20261218_0124_notification_quarantine"
 SETTLEMENT_PROFIT_REVIEW_0123_REVISION = "20261215_0123_settlement_profit_review_permissions"
 PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION = "20261216_0124_pmc_wfs_lingxing_shipments"
-PMC_WFS_SHIPMENT_BOARD_0125_REVISION = "20261218_0125_pmc_wfs_shipment_board"
+BOARD_REVISION = "20261223_0133_pmc_wfs_shipment_board"
+STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
+ADS_DAILY_REVISION = "20261221_0127_ads_daily"
+RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
+PACKING_PRINT_KIND_REVISION = "20261223_0132_domestic_packing_print_kind"
+ADS_RBAC_MERGE_REVISION = "20261221_0130_ads_rbac_merge"
 FINANCE_0083_REVISION = "20261109_0083_finance_sem_unallocated_lines"
 WFS_DETECTION_HEAD_REVISION = "20261026_0061_wfs_fee_detection_evidence"
 SYNC_ANOMALY_HEAD_REVISION = "20261027_0062_sync_anomaly_center"
@@ -127,10 +133,42 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [PMC_WFS_SHIPMENT_BOARD_0125_REVISION]
+    assert script.get_heads() == [BOARD_REVISION]
+    assert script.get_revision(BOARD_REVISION).down_revision == PACKING_PRINT_KIND_REVISION
+    assert script.get_revision(PACKING_PRINT_KIND_REVISION).down_revision == "20261222_0131_wfs_ref"
+    assert script.get_revision("20261222_0131_wfs_ref").down_revision == ADS_RBAC_MERGE_REVISION
+    assert set(script.get_revision(ADS_RBAC_MERGE_REVISION).down_revision) == {
+        ADS_DAILY_REVISION,
+        RBAC_CATALOG_REVISION,
+    }
+    assert script.get_revision(ADS_DAILY_REVISION).down_revision == STUDIO_MERGE_REVISION
     assert (
-        script.get_revision(PMC_WFS_SHIPMENT_BOARD_0125_REVISION).down_revision
-        == PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION
+        script.get_revision(RBAC_CATALOG_REVISION).down_revision
+        == "20261219_0128_user_scope_denials"
+    )
+    assert (
+        script.get_revision("20261219_0128_user_scope_denials").down_revision
+        == "20261219_0127_woocommerce_catalog_permission"
+    )
+    assert (
+        script.get_revision("20261219_0127_woocommerce_catalog_permission").down_revision
+        == STUDIO_MERGE_REVISION
+    )
+    assert set(script.get_revision(STUDIO_MERGE_REVISION).down_revision) == {
+        "20261218_0125_notice_studio",
+        PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION,
+    }
+    assert set(script.get_revision("20261218_0125_notice_studio").down_revision) == {
+        "20261217_0123_notification_pilot",
+        NOTIFICATION_QUARANTINE_0124_REVISION,
+    }
+    assert (
+        script.get_revision("20261217_0123_notification_pilot").down_revision
+        == WOO_SITE_COVERAGE_0122_REVISION
+    )
+    assert (
+        script.get_revision(NOTIFICATION_QUARANTINE_0124_REVISION).down_revision
+        == WOO_SITE_COVERAGE_0122_REVISION
     )
     assert (
         script.get_revision(PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION).down_revision
@@ -587,7 +625,10 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [PMC_WFS_SHIPMENT_BOARD_0125_REVISION]
+    assert script.get_heads() == [BOARD_REVISION]
+    assert script.get_revision(BOARD_REVISION).down_revision == PACKING_PRINT_KIND_REVISION
+    assert script.get_revision(PACKING_PRINT_KIND_REVISION).down_revision == "20261222_0131_wfs_ref"
+    assert script.get_revision("20261222_0131_wfs_ref").down_revision == ADS_RBAC_MERGE_REVISION
     assert (
         script.get_revision("20261128_0103_sku_purchase_listing_identity").down_revision
         == "20261128_0102_woocommerce_store_config"

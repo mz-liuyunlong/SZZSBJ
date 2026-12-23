@@ -21,7 +21,11 @@ vi.mock("@/pages/auth/authApi", () => ({
   fetchCurrentUser: mocks.currentUser,
 }));
 vi.mock("@/components/page/PageShell", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <section>{children}</section>,
+  default: ({ children, headerActions }: { children: React.ReactNode; headerActions?: React.ReactNode }) =>
+    <section>{headerActions}{children}</section>,
+}));
+vi.mock("@/pages/settings/NotificationStudio", () => ({
+  default: () => <div data-testid="notification-rules-panel-stub" />,
 }));
 
 const page = { key: "settings_business_config", title: "业务配置" } as NavigationPage;
@@ -114,5 +118,17 @@ describe("business configuration V2", () => {
     expect(await screen.findByText("Decodo Scraper API")).toBeInTheDocument();
     expect(screen.getByText(/Decodo 处于本地 SQLite 测试模式/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
+  });
+
+  it("exposes the notification metrics SOP help link only in the notifications tab", async () => {
+    render(<BusinessConfigPage page={page} />);
+    expect(await screen.findByText("Decodo Scraper API")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "通知规则 SOP" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /通知规则/ }));
+    const link = await screen.findByRole("link", { name: "通知规则 SOP" });
+    expect(link).toHaveAttribute("href", "/help/notification-studio.html");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByTestId("notification-rules-panel-stub")).toBeInTheDocument();
   });
 });

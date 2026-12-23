@@ -17,6 +17,7 @@ export type Branch = {
   group_template: string; personal_template: string;
 };
 export interface NotificationRule {
+  page_key?: string | null; metric_key?: string | null;
   name: string; event_key: string; enabled: boolean; scope: Record<string, string[]>;
   condition: Expression; recovery_condition: Expression | null; branches: Branch[]; recipients: RecipientSet;
   group_template: string; personal_template: string; policy: NotificationPolicy;
@@ -35,10 +36,24 @@ export type NotificationDelivery = {
   created_at: string; last_attempt_at: string | null;
 };
 export type Simulation = { total: number; matches: number; unknowns: number; no_matches: number;
-  results: Array<{ object_key: string; result: string; trace: unknown; branches: string[] }>;
+  delivery_count?: number;
+  results: Array<{ object_key: string; result: string; trace: unknown; branches: string[]; reason?: string | null; rendered?: { group: string; personal: string } }>;
 };
 
+export type NotificationPage = { page_key: string; label: string; permission_key: string; metrics_count: number };
+export type MetricField = { key: string; label: string; kind: "number" | "text" | "enum" | "bool";
+  operators: string[]; unit: string | null; enum_values?: string[] | null; default_op?: string | null; default_value?: Condition["value"] | null };
+export type NotificationMetric = { page_key: string; metric_key: string; event_key: string; label: string;
+  description: string; condition_fields: MetricField[]; scope_fields: Record<string, string>;
+  business_timezone: string; freshness_max_minutes: number | null; trigger_cadence: string };
+
 const base = "/api/business-rules/notification-rules";
+export async function getNotificationPages(): Promise<NotificationPage[]> {
+  return (await backendRequest<NotificationPage[]>(`${base}/pages`)).data;
+}
+export async function getNotificationMetrics(pageKey: string): Promise<NotificationMetric[]> {
+  return (await backendRequest<NotificationMetric[]>(`${base}/metrics?page_key=${encodeURIComponent(pageKey)}`)).data;
+}
 export async function getNotificationRules(): Promise<StoredNotificationRule[]> {
   return (await backendRequest<StoredNotificationRule[]>(base)).data;
 }
@@ -87,4 +102,46 @@ export async function getNotificationRevisions(id: string): Promise<Notification
 }
 export async function restoreNotificationRevision(id: string, version: number): Promise<void> {
   await backendRequest(`${base}/${id}/restore/${version}`, { method: "POST" });
+}
+
+export type NotificationPilot = {
+  configured: boolean;
+  rule_id: string | null;
+  rule_version: number | null;
+  activated_at: string | null;
+};
+
+export type PilotDelivery = {
+  id: string;
+  source_run_id: string | null;
+  status: "queued" | "retry" | "sent" | "failed" | "unknown" | "blocked" | "skipped";
+  attempts: number;
+  reason: string | null;
+  provider_message_id: string | null;
+};
+
+const pilotBase = `${base}/pilot`;
+
+export async function getNotificationPilot(): Promise<NotificationPilot> {
+  return (await backendRequest<NotificationPilot>(pilotBase)).data;
+}
+
+export async function getPilotDeliveries(): Promise<PilotDelivery[]> {
+  return (await backendRequest<PilotDelivery[]>(`${pilotBase}/deliveries`)).data;
+}
+
+export async function activateNotificationPilot(ruleId: string, version: number): Promise<void> {
+  await backendRequest(`${pilotBase}/activate`, {
+    method: "POST", body: JSON.stringify({ rule_id: ruleId, expected_version: version }),
+  });
+}
+
+export async function pauseNotificationPilot(): Promise<void> {
+  await backendRequest(`${pilotBase}/pause`, { method: "POST" });
+}
+
+export async function queueNotificationPilotTest(requestId: string): Promise<PilotDelivery> {
+  return (await backendRequest<PilotDelivery>(`${pilotBase}/test`, {
+    method: "POST", body: JSON.stringify({ request_id: requestId }),
+  })).data;
 }

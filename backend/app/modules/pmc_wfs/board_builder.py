@@ -212,12 +212,13 @@ class BoardBuilder:
 
     def _shipping_lists(
         self, shipments: list[LingxingWfsShipment]
-    ) -> dict[tuple[str, str], list[_ListInfo]]:
+    ) -> dict[tuple[str, str, str], list[_ListInfo]]:
         ids = sorted({s.shipment_id for s in shipments})
-        result: dict[tuple[str, str], dict[str, _ListInfo]] = defaultdict(dict)
+        result: dict[tuple[str, str, str], dict[str, _ListInfo]] = defaultdict(dict)
         for chunk in _chunks(ids):
             rows = self.session.execute(
                 select(
+                    LingxingShippingListItem.source_account_ref,
                     LingxingShippingListItem.store_id,
                     LingxingShippingListItem.cargo_code,
                     LingxingShippingList.shipping_list_code,
@@ -235,16 +236,16 @@ class BoardBuilder:
                     LingxingShippingList.missing_since.is_(None),
                 )
             ).all()
-            for store_id, cargo, code, status, delivery_at, arrival_at in rows:
+            for account, store_id, cargo, code, status, delivery_at, arrival_at in rows:
                 if not store_id:
                     continue
-                result[(store_id, cargo)][code] = _ListInfo(
+                result[(account, store_id, cargo)][code] = _ListInfo(
                     code=code,
                     ship_date=beijing_date(delivery_at),
                     shipped=_list_shipped(status, delivery_at),
                     lingxing_eta=beijing_date(arrival_at),
                 )
-        ordered: dict[tuple[str, str], list[_ListInfo]] = {}
+        ordered: dict[tuple[str, str, str], list[_ListInfo]] = {}
         for key, lists in result.items():
             ordered[key] = sorted(
                 lists.values(),
@@ -254,19 +255,25 @@ class BoardBuilder:
 
     def _flow(
         self, shipments: list[LingxingWfsShipment]
-    ) -> tuple[dict[tuple[str, str, str], tuple[date | None, int]], date | None]:
+    ) -> tuple[dict[tuple[str, str, str, str], tuple[date | None, int]], dict[str, date]]:
         """(store_id, 货件号, MSKU 或 GTIN) → (首批上架日, 上架件数合计)；以及流水历史起点。"""
-        floor = self.session.scalar(
-            select(func.min(WfsCostValuationFlowOds.business_date)).where(
-                WfsCostValuationFlowOds.is_current.is_(True)
-            )
+        floors = dict(
+            self.session.execute(
+                select(
+                    WfsCostValuationFlowOds.source_account_ref,
+                    func.min(WfsCostValuationFlowOds.business_date),
+                )
+                .where(WfsCostValuationFlowOds.is_current.is_(True))
+                .group_by(WfsCostValuationFlowOds.source_account_ref)
+            ).all()
         )
         ids = sorted({s.shipment_id for s in shipments})
-        first: dict[tuple[str, str, str], date] = {}
-        total: dict[tuple[str, str, str], int] = defaultdict(int)
+        first: dict[tuple[str, str, str, str], date] = {}
+        total: dict[tuple[str, str, str, str], int] = defaultdict(int)
         for chunk in _chunks(ids):
             rows = self.session.execute(
                 select(
+                    WfsCostValuationFlowOds.source_account_ref,
                     WfsCostValuationFlowOds.store_id,
                     WfsCostValuationFlowOds.business_number,
                     WfsCostValuationFlowOds.msku,
@@ -280,25 +287,29 @@ class BoardBuilder:
                     WfsCostValuationFlowOds.business_number.in_(chunk),
                 )
             ).all()
-            for store_id, number, msku, gtin, btype, bname, bdate, qty in rows:
+            for account, store_id, number, msku, gtin, btype, bname, bdate, qty in rows:
                 if (
                     btype not in rules.LISTING_BUSINESS_TYPES
                     and rules.LISTING_BUSINESS_NAME not in (bname or "")
                 ):
                     continue
                 for part in {p for p in (msku, gtin) if p}:
-                    key = (store_id or "", number, part)
+                    key = (account, store_id or "", number, part)
                     total[key] += qty
                     if qty > 0 and (key not in first or bdate < first[key]):
                         first[key] = bdate
-        return {k: (first.get(k), v) for k, v in total.items()}, floor
+        return {k: (first.get(k), v) for k, v in total.items()}, floors
 
-    def _packing(self, shipments: list[LingxingWfsShipment]) -> dict[str, tuple[UUID, str, bool]]:
+    def _packing(
+        self, shipments: list[LingxingWfsShipment]
+    ) -> dict[tuple[str, str, str], tuple[UUID, str, bool]]:
         refs = sorted({s.inbound_order_id for s in shipments if s.inbound_order_id})
-        result: dict[str, tuple[UUID, str, bool]] = {}
+        result: dict[tuple[str, str, str], tuple[UUID, str, bool]] = {}
         for chunk in _chunks(refs):
-            for ref, order_id, pk, is_test in self.session.execute(
+            for account, store, ref, order_id, pk, is_test in self.session.execute(
                 select(
+                    WfsCreation.source_account_ref,
+                    WfsCreation.store_id,
                     WfsCreationTicket.inbound_order_id,
                     PackingOrder.id,
                     PackingOrder.pk,
@@ -308,7 +319,7 @@ class BoardBuilder:
                 .join(PackingOrder, PackingOrder.id == WfsCreation.order_id)
                 .where(WfsCreationTicket.inbound_order_id.in_(chunk))
             ):
-                result[ref] = (order_id, pk, bool(is_test))
+                result[(account, store, ref)] = (order_id, pk, bool(is_test))
         return result
 
     def _listings(
@@ -350,7 +361,7 @@ class BoardBuilder:
         shipments, counts = self._shipments(today)
         items = self._items(shipments)
         lists = self._shipping_lists(shipments)
-        flow, floor = self._flow(shipments)
+        flow, floors = self._flow(shipments)
         packing = self._packing(shipments)
         listings = self._listings(
             {(s.store_id, i.msku) for s in shipments for i in items.get(s.id, []) if i.msku}
@@ -363,7 +374,7 @@ class BoardBuilder:
 
         ship_rows: list[WfsShipmentBoardRow] = []
         item_rows: list[WfsShipmentItemBoardRow] = []
-        product: dict[tuple[str, str], dict[str, Any]] = {}
+        product: dict[tuple[str, str, str], dict[str, Any]] = {}
         counts.update({"listing_unknown": 0, "fc_without_state": 0, "test": 0, "reinbound": 0})
         fc_missing: set[str] = set()
 
@@ -371,7 +382,7 @@ class BoardBuilder:
             store = ship.store_id or ""
             key = (store, ship.shipment_id)
             group = rules.status_group(ship.shipment_status)
-            ship_lists = lists.get(key, [])
+            ship_lists = lists.get((ship.source_account_ref, *key), [])
             main = ship_lists[0] if ship_lists else None
             wm = walmart.get(key, WalmartShipmentFacts())
             zy = zhongyi.get(main.code, ZhongyiFacts()) if main else ZhongyiFacts()
@@ -448,7 +459,7 @@ class BoardBuilder:
             ):
                 arr = rules.Arrival(None, "none", arr.region, arr.region_unknown)
 
-            ref = packing.get(ship.inbound_order_id or "")
+            ref = packing.get((ship.source_account_ref, store, ship.inbound_order_id or ""))
             is_test = rules.is_test_order(ship.inbound_order_id) or bool(ref and ref[2])
             if is_test:
                 counts["test"] += 1
@@ -468,9 +479,10 @@ class BoardBuilder:
                 basis = (
                     line.shipped_qty if line.shipped_qty is not None else _qty(line.declared_qty)
                 )
-                found = flow.get((store, ship.shipment_id, line.msku)) or flow.get(
-                    (store, ship.shipment_id, line.gtin)
-                )
+                floor = floors.get(ship.source_account_ref)
+                found = flow.get(
+                    (ship.source_account_ref, store, ship.shipment_id, line.msku)
+                ) or flow.get((ship.source_account_ref, store, ship.shipment_id, line.gtin))
                 first_day, listed = found if found else (None, 0)
                 listed = max(listed, 0)
                 before_floor = created is not None and floor is not None and created < floor
@@ -522,7 +534,7 @@ class BoardBuilder:
                 )
                 item_rows.append(row)
                 if in_transit and not is_cancelled:
-                    pkey = (store, item_id or f"msku:{line.msku}")
+                    pkey = (ship.source_account_ref, store, item_id or f"msku:{line.msku}")
                     agg = product.setdefault(
                         pkey,
                         {
@@ -594,6 +606,7 @@ class BoardBuilder:
                 id=uuid4(),
                 publication_id=publication_id,
                 store_id=store,
+                source_account_ref=account,
                 item_key=item_key,
                 item_id=agg["item_id"],
                 msku=agg["msku"],
@@ -609,13 +622,13 @@ class BoardBuilder:
                 signed_not_listed_qty=agg["signed"],
                 earliest_saleable_date=agg["earliest"],
             )
-            for (store, item_key), agg in sorted(product.items())
+            for (account, store, item_key), agg in sorted(product.items())
         ]
         counts["shipments"] = len(ship_rows)
         counts["fc_without_state"] = len(fc_missing)
         extra = {
             "counts": counts,
-            "flow_history_floor": floor,
+            "flow_history_floor": min(floors.values(), default=None),
             "fc_without_state": sorted(fc_missing),
         }
         return ship_rows, item_rows, product_rows, extra

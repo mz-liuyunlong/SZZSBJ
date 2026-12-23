@@ -6,6 +6,7 @@ Only super-admins should be allowed to invoke this module via the HTTP route.
 
 from __future__ import annotations
 
+import os
 from threading import Lock
 from time import monotonic
 from typing import Any
@@ -23,11 +24,11 @@ class FeishuTargetsError(Exception):
     """Safe reason without provider response bodies, tokens, or personal identifiers."""
 
 
-def fetch_live_targets() -> dict[str, Any]:
+def fetch_live_targets(*, refresh: bool = False) -> dict[str, Any]:
     global _CACHED_UNTIL, _CACHED
     now = monotonic()
     with _LOCK:
-        if _CACHED is not None and now < _CACHED_UNTIL:
+        if not refresh and _CACHED is not None and now < _CACHED_UNTIL:
             return {"groups": list(_CACHED["groups"]), "people": list(_CACHED["people"])}
 
     try:
@@ -35,7 +36,10 @@ def fetch_live_targets() -> dict[str, Any]:
     except Exception:
         raise FeishuTargetsError("FEISHU_BACKEND_SETTINGS_UNAVAILABLE") from None
     if (
-        not settings.feishu_bot_enabled
+        (
+            not settings.feishu_bot_enabled
+            and os.getenv("SZZSBJ_FEISHU_DIRECTORY_READ_ENABLED") != "true"
+        )
         or not settings.feishu_app_id
         or not settings.feishu_app_secret
     ):

@@ -1,12 +1,13 @@
 /** Approved PKs only; reference stock and warehouse-owned packing remain separate. */
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Empty, Pagination, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { formatMeasurement } from "./packingMeasurement";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import ResizableColumnTitle from "@/components/report-table/ResizableColumnTitle";
 import { CopyableTextCell, WalmartProductIdCell } from "@/components/report-table/cells";
 import { materialReason, yuan } from "./packingMaterialsApi";
 import { packingWarehouseFields, type BoxLine, type NoteCategory, type PackingFee, type PackingWarehouseRow, type PackingWarehouseSort } from "./packingWarehouseTypes";
-import { warehouseSyncLabel } from "./packingWarehouseApi";
+import { labelHelp, labelReason, warehouseSyncLabel } from "./packingWarehouseApi";
 import PackingNoteCell from "./PackingNoteCell";
 export type WarehouseDialogKind = "boxes" | "done" | "notes" | "unpacked" | "rebox" | "supplemental-inbound" | "supplemental-sync" | "detail";
 interface Props {
@@ -20,17 +21,18 @@ interface Props {
   onPagination: (page: number, size: number) => void; onResize: (key: string, width: number) => void; onSort: (sort: PackingWarehouseSort) => void;
   /** 打印打包单（所有状态都能打）；勾选的行用于多张一起打印 */
   onPrint?: (row: PackingWarehouseRow) => void;
+  /** 产品标签（一张打包单 1 张）；能不能出看 row.label_ready */
+  onLabel?: (row: PackingWarehouseRow) => void;
   /** 延迟备注在列里直接编辑；返回 true 表示保存成功 */
   onNoteSave?: (row: PackingWarehouseRow, fields: { category: NoteCategory; text: string }) => Promise<boolean>;
   selectedIds?: string[]; onSelect?: (rows: PackingWarehouseRow[], selected: boolean) => void;
 }
 const copy = (value: string | null, label: string) => value ? <CopyableTextCell text={value} label={label} /> : "—";
-const num = (value: number | string | null | undefined) => (value == null ? "?" : String(Number(value)));
 function boxText(line: BoxLine, specs: Record<string, string> = {}) {
-  const size = `${num(line.length_cm)}×${num(line.width_cm)}×${num(line.height_cm)}`;
+  const size = `${formatMeasurement(line.length_cm)}×${formatMeasurement(line.width_cm)}×${formatMeasurement(line.height_cm)}`;
   const head = line.packaging_mode === "replaced" ? `换箱 ${size}` : line.packaging_mode === "original" ? `原箱 ${size}` : `${line.box_type}箱`;
   const bag = line.bag_material_id && line.bags_per_box ? ` · 袋 ${specs[line.bag_material_id] ?? ""}×${line.bags_per_box}/箱` : "";
-  return `${head} ${line.boxes}×${line.units_per_box}件 · ${line.gross_weight_kg}kg/箱${bag}`;
+  return `${head} ${line.boxes}×${line.units_per_box}件 · ${formatMeasurement(line.gross_weight_kg)}kg/箱${bag}`;
 }
 /** Completed boxes saved before 耗材清单 carry no packaging data; Rocky 2026-11-04: they can no
  * longer be changed. A legacy draft stays editable and is re-entered in the new format. */
@@ -82,9 +84,10 @@ export default function PackingWarehouseTable(p: Props) {
           options={[{ value: "declare", label: "报关" }, { value: "skip", label: "不报关" }, { value: "unknown", label: "未知" }]}
           onChange={(choice: "declare" | "skip" | "unknown") => { const next = choice === "declare" ? true : choice === "skip" ? false : null; if (next !== shown) p.onCustomsChange(row, next); }} />;
       }
-      case "package": { const values = row.box_set?.package_snapshot?.values ?? row.product_requirement.package; return values ? <span>{values.length_cm}×{values.width_cm}×{values.height_cm} cm<br />毛重 {values.gross_weight_g} g</span> : <Tag color="warning">缺资料，仓库须补填</Tag>; }
+      case "package": { const values = row.box_set?.package_snapshot?.values ?? row.product_requirement.package; return values ? <span>{formatMeasurement(values.length_cm)}×{formatMeasurement(values.width_cm)}×{formatMeasurement(values.height_cm)} cm<br />毛重 {formatMeasurement(values.gross_weight_g)} g</span> : <Tag color="warning">缺资料，仓库须补填</Tag>; }
       case "note": return <PackingNoteCell row={row} editable={p.can("notes") && !!p.onNoteSave} busy={p.busy} onSave={p.onNoteSave ?? (async () => false)} />;
-      case "labels": return <Tooltip title="标签PDF不在本轮范围"><Button size="small" disabled>标签 PDF</Button></Tooltip>;
+      case "labels": return row.label_open_count ? <Tooltip title={`打开 ${row.label_open_count} 次，最后一次：${row.label_last_opened_by ?? "—"} · ${row.label_last_opened_at ? new Date(row.label_last_opened_at).toLocaleString("zh-CN", { hour12: false }) : "—"}`}>打开 {row.label_open_count} 次</Tooltip>
+        : row.label_ready ? "未打开" : <Tooltip title={labelReason(row.label_block_reason)}><Tag color="warning">不能出标签</Tag></Tooltip>;
       default: return <Space wrap size={8}>
         {legacyBoxes(row) ? <Tooltip title={legacyTip}><Button size="small" disabled>改装箱</Button></Tooltip> : <>
         <Button size="small" disabled={p.busy || !p.can("boxes") || row.status === "packed"} onClick={() => p.onAction(row, "boxes")}>{row.box_set ? "改装箱" : "填装箱"}</Button>
@@ -97,6 +100,7 @@ export default function PackingWarehouseTable(p: Props) {
         </>}
         <Button size="small" onClick={() => p.onAction(row, "detail")}>详情</Button>
         {p.onPrint && <Button size="small" onClick={() => p.onPrint!(row)}>打包单</Button>}
+        {p.onLabel && <Tooltip title={row.label_ready ? labelHelp : labelReason(row.label_block_reason)}><Button size="small" disabled={!row.label_ready} onClick={() => p.onLabel!(row)}>产品标签</Button></Tooltip>}
       </Space>;
     }
   };

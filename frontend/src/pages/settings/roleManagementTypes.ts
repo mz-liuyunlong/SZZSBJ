@@ -2,6 +2,14 @@ export type PermissionTabKey = "pages" | "actions" | "fields" | "dataScopes" | "
 
 export type RoleDataScopeType = "source_account" | "store" | "owner" | "sku" | "product";
 
+export const scopeTypeOptions: { value: RoleDataScopeType; label: string }[] = [
+  { value: "source_account", label: "数据源账号" },
+  { value: "store", label: "店铺" },
+  { value: "owner", label: "负责人" },
+  { value: "sku", label: "SKU" },
+  { value: "product", label: "产品" },
+];
+
 export interface RoleDataScopeEntry {
   scopeType: RoleDataScopeType;
   scopeValue: string;

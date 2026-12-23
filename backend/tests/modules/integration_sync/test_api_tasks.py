@@ -24,12 +24,13 @@ from app.modules.integration_sync.schemas import (
 from app.modules.integration_sync.service import IntegrationSyncService
 from app.modules.integration_sync.tasks import TaskDispatchError, execute_sync_run, scheduler_tick
 from app.modules.products.dependencies import get_product_scope_provider
-from app.modules.sku_detail.schemas import (
-    SkuCostBlock,
-    SkuDetailData,
-    SkuIdentityRead,
+from app.modules.sku_detail.models import (
+    LingxingSkuIdentity,
+    LingxingSkuProductInfoCurrent,
+    LingxingSkuProductInfoSnapshot,
+    SkuBaseProfileCurrent,
 )
-from app.modules.sku_detail.service import SkuDetailService
+from app.modules.sku_detail.repository import SkuDetailRepository
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 SKU_ID = UUID("00000000-0000-0000-0000-000000000001")
@@ -184,67 +185,82 @@ def test_raw_metadata_response_excludes_payload_and_archive_uri(
     assert response.json()["meta"]["freshness_at"] == "2026-01-01T00:00:00Z"
 
 
-def test_detail_cost_block_depends_on_cost_permission(
+def test_detail_and_history_apply_separate_cost_permissions(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, logger="app.audit.sku_detail")
 
-    def detail(
-        self: SkuDetailService,
-        sku_id: UUID,
-        account_refs: frozenset[str],
-        *,
-        include_costs: bool,
-    ) -> SkuDetailData:
-        del self, sku_id, account_refs
-        return SkuDetailData(
-            identity=SkuIdentityRead(
-                sku_id=SKU_ID,
-                provider="lingxing",
-                source_account_ref="default",
-                lingxing_sku_code=None,
-                mapping_status="unmapped",
-                is_active=True,
-                first_seen_at=NOW,
-                last_seen_at=NOW,
-            ),
-            detail=None,
-            images=[],
-            tags=[],
-            profile=None,
-            costs=(
-                SkuCostBlock(
-                    purchase_cost_cny=Decimal("1.0000"),
-                    purchase_cost_currency_code="CNY",
-                    customs_declared_unit_price=None,
-                    customs_declared_currency=None,
-                    us_first_leg_cost=None,
-                    us_first_leg_currency=None,
-                )
-                if include_costs
-                else None
-            ),
-        )
-
-    monkeypatch.setattr(SkuDetailService, "get_detail", detail)
-    without_cost = TestClient(_app("page:products:product-management:view")).get(
-        f"/api/products/skus/{SKU_ID}/detail"
+    values = {
+        "source_observed_at": NOW,
+        "purchase_cost_cny": Decimal("1.0000"),
+        "purchase_cost_currency_code": "CNY",
+        "customs_declared_unit_price": Decimal("2.0000"),
+        "customs_declared_currency": "USD",
+        "us_first_leg_cost": Decimal("3.0000"),
+        "us_first_leg_currency": "USD",
+    }
+    identity = LingxingSkuIdentity(
+        id=SKU_ID,
+        provider="lingxing",
+        source_account_ref="default",
+        lingxing_sku_id="fixture",
+        mapping_status="unmapped",
+        is_active=True,
+        first_seen_at=NOW,
+        last_seen_at=NOW,
     )
-    legacy_cost = TestClient(
-        _app("page:products:product-management:view", "products:cost:read")
-    ).get(f"/api/products/skus/{SKU_ID}/detail")
-    with_cost = TestClient(
-        _app(
-            "page:products:product-management:view",
-            "field:products:product-management:purchase-cost",
-        )
-    ).get(f"/api/products/skus/{SKU_ID}/detail")
-    assert without_cost.json()["data"]["costs"] is None
-    assert legacy_cost.json()["data"]["costs"] is None
-    assert with_cost.json()["data"]["costs"]["purchase_cost_cny"] == "1.0000"
-    assert with_cost.json()["meta"]["freshness_at"] == "2026-01-01T00:00:00Z"
+    current = LingxingSkuProductInfoCurrent(source_snapshot_id=SKU_ID, **values)
+    snapshot = LingxingSkuProductInfoSnapshot(id=SKU_ID, source_run_id=SKU_ID, **values)
+    profile = SkuBaseProfileCurrent(
+        unit_first_leg_cost=Decimal("4.0000"),
+        unit_first_leg_currency="USD",
+        has_customs_info=True,
+        has_package_info=False,
+        has_logistics_info=True,
+        missing_fields_json=[],
+        data_quality_score=Decimal("80"),
+        calculated_at=NOW,
+    )
+    monkeypatch.setattr(
+        SkuDetailRepository,
+        "get_projection",
+        lambda _, sku_id, accounts: (
+            (identity, current, profile) if sku_id == SKU_ID and "default" in accounts else None
+        ),
+    )
+    monkeypatch.setattr(SkuDetailRepository, "list_images", lambda *_: [])
+    monkeypatch.setattr(SkuDetailRepository, "list_tags", lambda *_: [])
+    monkeypatch.setattr(SkuDetailRepository, "list_cost_history", lambda *_, **kw: ([snapshot], 1))
+
+    base = f"/api/products/skus/{SKU_ID}"
+    for keys, purchase, logistics in (
+        ((), False, False),
+        (("products:cost:read",), False, False),
+        (("field:products:product-management:purchase-cost",), True, False),
+        (("field:products:product-management:logistics-cost",), False, True),
+        (("*",), True, True),
+    ):
+        client = TestClient(_app("page:products:product-management:view", *keys))
+        result = client.get(f"{base}/detail")
+        assert result.status_code == 200
+        detail = result.json()["data"]
+        history = client.get(f"{base}/cost-history")
+        assert detail["profile"]["unit_first_leg_cost"] == ("4.0000" if logistics else None)
+        if not (purchase or logistics):
+            assert detail["costs"] is None
+            assert history.status_code == 403
+            continue
+        assert history.status_code == 200
+        for costs in (detail["costs"], history.json()["data"]["items"][0]):
+            assert costs["purchase_cost_cny"] == ("1.0000" if purchase else None)
+            assert costs["customs_declared_unit_price"] == ("2.0000" if purchase else None)
+            assert costs["us_first_leg_cost"] == ("3.0000" if logistics else None)
+            assert costs["us_first_leg_currency"] == ("USD" if logistics else None)
+        assert client.get(f"/api/products/skus/{UUID(int=2)}/cost-history").status_code == 404
+
     assert "access_type=detail" in caplog.text
+    assert "access_type=history" in caplog.text
     assert "1.0000" not in caplog.text
 
 
@@ -261,15 +277,15 @@ def test_trigger_dispatch_failure_returns_safe_503(
 ) -> None:
     from app.modules.integration_sync.schemas import RunStatus, SyncRunCreated, TriggerType
 
-    monkeypatch.setattr(
-        IntegrationSyncService,
-        "create_manual_run",
-        lambda self, config_id, payload, actor_ref, request_id, account_refs: SyncRunCreated(
+    def queued_run(self, config_id, payload, **kwargs) -> SyncRunCreated:
+        assert kwargs["require_wfs_selection"] is True
+        return SyncRunCreated(
             run_id=SKU_ID,
             trigger_type=TriggerType.MANUAL,
             status=RunStatus.QUEUED,
-        ),
-    )
+        )
+
+    monkeypatch.setattr(IntegrationSyncService, "create_manual_run", queued_run)
 
     def unavailable(run_id: UUID) -> None:
         del run_id

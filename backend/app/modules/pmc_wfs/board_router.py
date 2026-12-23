@@ -27,6 +27,7 @@ from app.modules.pmc_wfs.board_models import (
     WfsShipmentBoardRow,
     WfsShipmentItemBoardRow,
 )
+from app.modules.pmc_wfs.lingxing_models import LingxingWfsShipment
 from app.modules.pmc_wfs.store_defaults_router import store_scope
 
 VIEW = "page:pmc:wfs-shipment-board:view"
@@ -219,7 +220,7 @@ def products(
     q: Annotated[ProductQuery, Query()],
     session: DB,
     actor: Viewer,
-    accounts: Accounts,  # noqa: ARG001 —— 产品维度按店铺范围过滤；账号范围已体现在货件行
+    accounts: Accounts,
 ):
     stores = _scope(session, actor)
     current = current_publication(session)
@@ -227,7 +228,7 @@ def products(
         return _empty(request, q)
     m = WfsProductBoardRow
     stmt = select(m).where(m.publication_id == current.id)
-    stmt = _limit(stmt, m.store_id, None, stores)
+    stmt = _limit(stmt, m.store_id, accounts, stores, m.source_account_ref)
     if q.store_id:
         stmt = stmt.where(m.store_id == q.store_id)
     if q.segment:
@@ -255,8 +256,30 @@ def products(
 
 
 @router.get("/board/meta", response_model=SuccessEnvelope[dict, dict], responses=ERRORS)
-def board_meta(request: Request, session: DB, actor: Viewer):  # noqa: ARG001
+def board_meta(request: Request, session: DB, actor: Viewer, accounts: Accounts):
     current = current_publication(session)
+    counts = {}
+    if current:
+        # Publication diagnostics cover every account. Compute visible totals independently.
+        m = WfsShipmentBoardRow
+        stmt = select(
+            func.count().label("shipments"),
+            func.count().filter(m.listing_unknown).label("listing_unknown"),
+            func.count(func.distinct(m.fc_code)).filter(m.region_unknown).label("fc_without_state"),
+        ).where(m.publication_id == current.id, m.is_test.is_(False), m.is_cancelled.is_(False))
+        stores = _scope(session, actor)
+        stmt = _limit(stmt, m.store_id, accounts, stores, m.source_account_ref)
+        counts = dict(session.execute(stmt).mappings().one())
+        if stores is None:
+            counts["unmapped"] = session.scalar(
+                select(func.count())
+                .select_from(LingxingWfsShipment)
+                .where(
+                    LingxingWfsShipment.source_account_ref.in_(accounts),
+                    LingxingWfsShipment.store_mapping_status == "unmapped",
+                    LingxingWfsShipment.missing_since.is_(None),
+                )
+            )
     failure = last_failure(session)
     if failure is not None and current is not None and failure.built_at < current.built_at:
         failure = None
@@ -270,7 +293,7 @@ def board_meta(request: Request, session: DB, actor: Viewer):  # noqa: ARG001
             if current and current.flow_history_floor
             else None,
             "sources": current.sources if current else {},
-            "counts": current.counts if current else {},
+            "counts": counts,
             "last_failure": {
                 "built_at": failure.built_at.isoformat(),
                 "error_code": failure.error_code,

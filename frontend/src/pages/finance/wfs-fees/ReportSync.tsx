@@ -86,7 +86,7 @@ export function PullAlerts({ status, onOpenRecords }: { status: ApiReportSyncSta
     alerts.push(
       <Alert key="failed" type="error" showIcon className="fin-wfs__checks"
         message={<span>近 7 天有 <b>{status.failed_7d}</b> 份报表拉取失败<Button type="link" size="small" onClick={() => onOpenRecords(["failed", "pii_blocked"])}>看拉取记录</Button></span>}
-        description="失败的结算报表第二天会自动重排；仓储费天数不符、疑似个人信息的要人看。也可以到卖家后台下载后点「导入」。" />,
+        description="失败的结算报表第二天会自动重排；仓储费天数不符、疑似个人信息的要人看。" />,
     );
   }
   const last = status.last_run;

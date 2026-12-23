@@ -803,7 +803,8 @@ WalmartAdSourceObservation_table = sa.Table(
     sa.CheckConstraint("source_ordinal >= 0", name="ad_source_obs_ordinal_ck"),
     sa.CheckConstraint("last_observed_at >= first_observed_at", name="ad_source_obs_time_ck"),
     sa.CheckConstraint(
-        "source_interface IN ('walmart_ad_item_sp_list','walmart_advertiser_list')",
+        "source_interface IN ('walmart_ad_item_sp_list','walmart_advertiser_list',"
+        "'walmart_ad_item_sb_list','walmart_ad_item_sv_list')",
         name="ad_source_obs_interface_ck",
     ),
 )

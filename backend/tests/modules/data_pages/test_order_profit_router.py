@@ -184,7 +184,20 @@ def test_order_profit_fields_are_redacted_without_canonical_field_permissions(
         "roi",
     }
     assert all(row[field] is None for field in restricted_fields)
-    assert body["data"]["summary"]["order_profit_amount"] is None
+    summary = body["data"]["summary"]
+    assert all(
+        summary[field] is None
+        for field in (
+            "order_profit_amount",
+            "refund_amount",
+            "refund_loss_amount",
+            "ad_spend_amount",
+            "sem_ad_spend_amount",
+            "total_ad_spend_amount",
+            "ad_ratio",
+        )
+    )
+    assert summary["return_qty"] == "0.00"
 
 
 def test_order_profit_trend_and_export_apply_field_permissions(monkeypatch: Any) -> None:
@@ -195,9 +208,16 @@ def test_order_profit_trend_and_export_apply_field_permissions(monkeypatch: Any)
             items=[
                 OrderProfitTrendPointRead(
                     date=date(2026, 9, 16),
+                    return_qty=Decimal("2"),
+                    refund_amount=Decimal("7"),
+                    refund_loss_amount=Decimal("5"),
                     order_profit_amount=Decimal("10"),
                     order_profit_currency_code="USD",
                     profit_margin=Decimal("0.25"),
+                    ad_spend_amount=Decimal("4"),
+                    sem_ad_spend_amount=Decimal("1"),
+                    total_ad_spend_amount=Decimal("5"),
+                    ad_ratio=Decimal("0.125"),
                 )
             ]
         ),
@@ -216,8 +236,30 @@ def test_order_profit_trend_and_export_apply_field_permissions(monkeypatch: Any)
     client = TestClient(application)
 
     trend = _assert_envelope(client.get("/api/sales/order-profit/trend"))
-    assert trend["data"]["items"][0]["order_profit_amount"] is None
-    assert trend["data"]["items"][0]["profit_margin"] is None
+    point = trend["data"]["items"][0]
+    assert all(
+        point[field] is None
+        for field in (
+            "order_profit_amount",
+            "profit_margin",
+            "refund_amount",
+            "refund_loss_amount",
+            "ad_spend_amount",
+            "sem_ad_spend_amount",
+            "total_ad_spend_amount",
+            "ad_ratio",
+        )
+    )
+    assert point["return_qty"] == "2.00"
+
+    with_gross_profit = _assert_envelope(
+        TestClient(
+            _app("page:sales:order-profit:view", "field:sales:order-profit:gross-profit")
+        ).get("/api/sales/order-profit/trend")
+    )["data"]["items"][0]
+    assert with_gross_profit["refund_amount"] == "7.00"
+    assert with_gross_profit["total_ad_spend_amount"] == "5.00"
+    assert with_gross_profit["profit_margin"] is None
 
     response = client.get(
         "/api/sales/order-profit/export",

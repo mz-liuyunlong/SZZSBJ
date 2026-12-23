@@ -896,3 +896,50 @@ def test_submit_soft_timeout_keeps_uncertain_intent_and_never_resends(session, s
     clock.now = T0 + timedelta(hours=2)
     assert _tick(session, ctx, clock) == ["pending_review"]
     assert walmart.count("report_request_create") == 1
+
+
+def test_storage_generation_retry(session, settings):
+    clock, walmart = Clock(T0), FakeWalmart()
+    ctx = _ctx(settings, walmart, clock)
+    submitted = T0 - timedelta(minutes=59)
+    job = _job(
+        session,
+        STORAGE,
+        status="submitted",
+        request_id="old",
+        submitted_at=submitted,
+        last_post_at=submitted,
+        submit_attempts=1,
+    )
+    walmart.status = lambda rid: _Result(200, {"requestStatus": "INPROGRESS"})
+    assert _tick(session, ctx, clock) == ["pending"]
+    clock.now = T0 + timedelta(minutes=1)
+    assert job.next_action_at == clock.now
+    old_key = steps.receipt.reference(job)
+    assert _tick(session, ctx, clock) == ["generation_retry"]
+    assert job.status == "queued" and job.error_code == "WFS_REPORT_NOT_GENERATED"
+    assert steps.receipt.reference(job) != old_key
+    walmart.requests = [_requested("old", OCT, "READY", submitted)]
+    assert _tick(session, ctx, clock) == ["submitted"]
+    assert job.request_id == "r-new" and job.submit_attempts == 2
+    assert walmart.count("report_request_create") == 1
+    clock.now += timedelta(minutes=61)
+    walmart.status = lambda rid: _Result(200, {"requestStatus": "READY"})
+    assert _tick(session, ctx, clock) == ["ready"]
+    assert steps.step_of(job) == steps.STEP_DOWNLOAD
+
+
+def test_storage_retry_exhausted(session, settings):
+    clock, walmart = Clock(T0), FakeWalmart()
+    walmart.status = lambda rid: _Result(200, {"requestStatus": "RECEIVED"})
+    job = _job(
+        session,
+        STORAGE,
+        status="submitted",
+        request_id="last",
+        submitted_at=T0 - timedelta(hours=1),
+        submit_attempts=3,
+    )
+    assert _tick(session, _ctx(settings, walmart, clock), clock) == ["failed"]
+    assert job.error_code == "WFS_REPORT_NOT_GENERATED"
+    assert walmart.count("report_request_create") == 0

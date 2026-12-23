@@ -19,7 +19,7 @@ const sourceNames: Record<string, string> = {
   lingxing_shipments: "领星货件", lingxing_shipping_lists: "领星发货单", cost_valuation_flow: "WFS 成本计价流水", walmart: "沃尔玛签收", zhongyi: "众壹",
 };
 const stateText = { not_connected: "未接入", ok: "正常", failed: "最近一次同步失败", stale: "超过 2 天没同步" } as const;
-const time = (v?: string | null) => (v ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date(v)) : "—");
+const time = (v?: string | null) => (v ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" }).format(new Date(v)) : "—");
 const day = (v?: string | null) => v ?? "—";
 const initialShipments = (): ShipmentFilters => ({ keyword: "", show_cancelled: false, show_test: false });
 const initialProducts = (): ProductFilters => ({ keyword: "" });

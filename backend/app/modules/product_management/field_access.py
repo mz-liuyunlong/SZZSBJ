@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.core.api import ApiError, ErrorCode
 from app.modules.product_management.schemas import (
     ExportRequest,
     PricingBreakdownRead,
@@ -58,11 +59,11 @@ def filter_export_request(
     if can_view_purchase_cost and can_view_logistics_cost:
         allowed.extend(_DERIVED_EXPORT_COLUMNS)
 
-    requested = payload.columns or allowed
     allowed_set = set(allowed)
-    return payload.model_copy(
-        update={"columns": [key for key in requested if key in allowed_set]},
-    )
+    columns = [key for key in (payload.columns or allowed) if key in allowed_set]
+    if not columns:
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403, message="没有可导出的请求列")
+    return payload.model_copy(update={"columns": columns})
 
 
 def filter_list_item(

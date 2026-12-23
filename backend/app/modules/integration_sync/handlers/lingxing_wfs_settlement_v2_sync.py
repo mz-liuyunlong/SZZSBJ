@@ -16,6 +16,7 @@ from app.integrations.lingxing.token_manager import get_shared_lingxing_token_ma
 from app.integrations.lingxing.wfs_settlement_v2_client import (
     WFS_V2_ENDPOINT,
     WfsV2PageClient,
+    v2_page_total,
 )
 from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
@@ -179,12 +180,11 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
                 if not isinstance(data, dict):
                     raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAYLOAD")
                 batch = data.get("dataList")
-                count = data.get("totalCount")
+                count = v2_page_total(payload)
                 if (
                     not isinstance(batch, list)
                     or not all(isinstance(row, dict) for row in batch)
-                    or type(count) is not int
-                    or count < 0
+                    or count is None
                     or len(batch) > size
                     or (payload.get("total") is not None and payload["total"] != count)
                 ):

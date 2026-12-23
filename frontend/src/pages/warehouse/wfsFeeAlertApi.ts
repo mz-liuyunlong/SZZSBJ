@@ -131,7 +131,17 @@ const toRow = (item: BackendWfsFeeCase): WfsFeeAlertRow => {
   const affectedUnits = numberValue(item.affected_units);
   const actualUnitFee = numberValue(item.actual_unit_fee);
   const manualUnitFee = numberValue(item.manual_unit_fee);
-  const estimatedRecoverAmount = numberValue(item.estimated_recover_amount);
+  // Unit fees have four decimal places. Round the estimate to cents only after scaling by sales.
+  const unitDifference = Math.max(Math.round(actualUnitFee * 10_000) - Math.round(manualUnitFee * 10_000), 0);
+  const totalTenThousandths = unitDifference * affectedUnits;
+  const useSalesEstimate = item.source_kind === "future_lingxing_profit_order"
+    && item.currency_code === "USD"
+    && affectedUnits > 0 && Number.isSafeInteger(affectedUnits)
+    && actualUnitFee > 0 && manualUnitFee > 0
+    && Number.isSafeInteger(totalTenThousandths + 50);
+  const estimatedRecoverAmount = useSalesEstimate
+    ? Math.floor((totalTenThousandths + 50) / 100) / 100
+    : numberValue(item.estimated_recover_amount);
   const productName = item.product_name_snapshot ?? item.local_sku_snapshot ?? item.item_id;
   const discoveredAt = dateValue(item.first_alert_at ?? item.created_at);
 
@@ -154,7 +164,7 @@ const toRow = (item: BackendWfsFeeCase): WfsFeeAlertRow => {
     modeCount: item.mode_count ?? null,
     chargedFee: actualUnitFee * affectedUnits,
     standardFee: manualUnitFee * affectedUnits,
-    sampleRecoveryEstimate: item.estimate_formula === "verified_order_sample_overcharge",
+    sampleRecoveryEstimate: !useSalesEstimate && item.estimate_formula === "verified_order_sample_overcharge",
     productUnitWfsFee:
       item.product_management_unit_wfs_fee == null
         ? null

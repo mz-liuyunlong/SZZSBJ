@@ -19,8 +19,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from alembic import op
 
-revision: str = "20261218_0125_pmc_wfs_shipment_board"
-down_revision: str | Sequence[str] | None = "20261216_0124_pmc_wfs_lingxing_shipments"
+revision: str = "20261223_0133_pmc_wfs_shipment_board"
+down_revision: str | Sequence[str] | None = "20261223_0132_domestic_packing_print_kind"
 branch_labels = None
 depends_on = None
 
@@ -149,6 +149,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("publication_id", sa.Uuid(), nullable=False),
         sa.Column("store_id", sa.String(length=32), nullable=False),
+        sa.Column("source_account_ref", sa.String(length=128), nullable=False),
         sa.Column("item_key", sa.Text(), nullable=False),
         sa.Column("item_id", sa.String(length=128), nullable=True),
         sa.Column("msku", sa.Text(), nullable=True),
@@ -165,7 +166,13 @@ def upgrade() -> None:
         sa.Column("earliest_saleable_date", sa.Date(), nullable=True),
         _publication_fk("wfs_board_product"),
         sa.PrimaryKeyConstraint("id", name="pk_mart_wfs_product_board"),
-        sa.UniqueConstraint("publication_id", "store_id", "item_key", name="uq_wfs_board_product"),
+        sa.UniqueConstraint(
+            "publication_id",
+            "source_account_ref",
+            "store_id",
+            "item_key",
+            name="uq_wfs_board_product",
+        ),
     )
 
     op.get_bind().execute(

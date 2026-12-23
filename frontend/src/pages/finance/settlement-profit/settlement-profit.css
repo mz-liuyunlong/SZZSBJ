@@ -4,3 +4,13 @@
 .fin-sp__incomplete { background: var(--ant-color-warning-bg, transparent); }
 .fin-sp__sub { font-size: 12px; }
 .fin-sp__tag { margin-left: 4px; }
+
+/* 本页在商品表和分页下方还有店铺费用、对平表，整张卡片需要能纵向滚动。 */
+.finance-board__page-card > .ant-card-body:has(> .fin-sp__note) {
+  display: block;
+  overflow-y: auto;
+}
+
+.finance-board__table-wrap:has(> .fin-sp__store-items) > .report-table-shell {
+  flex: 0 0 max(320px, 60vh);
+}

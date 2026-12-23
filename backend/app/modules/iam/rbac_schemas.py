@@ -110,15 +110,20 @@ class EffectiveDataScopeEntryRead(DataScopeEntryRead):
 
 class UserDataScopeRead(BaseModel):
     user_id: int
+    version: str
     items: list[DataScopeEntryRead] = Field(default_factory=list)
     role_items: list[DataScopeEntryRead] = Field(default_factory=list)
     effective_items: list[EffectiveDataScopeEntryRead] = Field(default_factory=list)
+    deny_scope_types: list[ScopeType] = Field(default_factory=list)
 
 
 class UserDataScopeUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[DataScopeEntryWrite] = Field(max_length=500)
+    expected_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    inherit_scope_types: list[ScopeType] = Field(default_factory=list, max_length=5)
+    deny_scope_types: list[ScopeType] = Field(default_factory=list, max_length=5)
 
 
 class AuditEventRead(BaseModel):

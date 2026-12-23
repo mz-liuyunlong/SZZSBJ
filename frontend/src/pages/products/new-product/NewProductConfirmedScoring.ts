@@ -199,8 +199,8 @@ export function createScoreSnapshot(version:string,f:ScoringFacts,result:Scoring
   return JSON.parse(JSON.stringify({version,sourceFacts:f,result})) as {version:string;sourceFacts:ScoringFacts;result:ScoringResult};
 }
 /** Demo adapter: only map columns with known semantics. Never infer first-sale day, 14-day orders, ad attribution, or single-order ratio. */
-export function demoFactsFromProduct(p:{market:number|null;roi:number;margin:number;acos:number;clicks:number;spend:number}):ScoringFacts{
-  return {firstOrderDay:null,elapsedDays:null,ordersInWindow:null,adStatus:p.spend>0?'active':'unknown',
+export function demoFactsFromProduct(p:{market:number|null;roi:number|null;margin:number|null;acos:number|null;clicks:number;spend:number|null}):ScoringFacts{
+  return {firstOrderDay:null,elapsedDays:null,ordersInWindow:null,adStatus:p.spend!==null&&p.spend>0?'active':'unknown',
     adClicks:Number.isFinite(p.clicks)?p.clicks:null,adSpend:Number.isFinite(p.spend)?p.spend:null,
     adOrders:null,adRevenue:null,roi:Number.isFinite(p.roi)?p.roi:null,
     grossMarginPct:Number.isFinite(p.margin)?p.margin:null,validSoldUnits:null,validOrders:null,

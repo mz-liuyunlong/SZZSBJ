@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date
 from typing import Any
 
 from app.integrations.walmart.client import WalmartClient
@@ -227,16 +227,8 @@ class WalmartReadCollector:
                     rows, pages = self._collect_offset(
                         endpoint,
                         {
-                            "fromCreatedDate": int(
-                                datetime.combine(from_date, time.min, tzinfo=UTC).timestamp() * 1000
-                            ),
-                            "toCreatedDate": int(
-                                datetime.combine(
-                                    to_date + timedelta(days=1), time.min, tzinfo=UTC
-                                ).timestamp()
-                                * 1000
-                            )
-                            - 1,
+                            "fromCreateDate": from_date.isoformat() + "T00:00:00.000Z",
+                            "toCreateDate": to_date.isoformat() + "T23:59:59.999Z",
                         },
                     )
                 elif endpoint == "inbound_shipment_items":
@@ -480,8 +472,8 @@ class WalmartReadCollector:
                     "inventory_log",
                     {
                         "gtin": gtin,
-                        "fromDate": from_date.isoformat() + "T00:00:00Z",
-                        "toDate": to_date.isoformat() + "T23:59:59Z",
+                        "startDate": from_date.isoformat(),
+                        "endDate": to_date.isoformat(),
                     },
                 )
                 all_rows.extend(rows)

@@ -159,7 +159,7 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
-      page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'pending' }),
+      page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', viewPermissionKey: 'page:products:woocommerce-product-management:view', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
         status: 'testing', readOnly: true, migrationMode: 'native',
         viewPermissionKey: 'page:products:clearance-center:view',
@@ -277,7 +277,7 @@ export const navigation: NavigationGroup[] = [
       }),
       // 2026-11-05 Rocky：新增账户在页面上做（含现金这种手工录入的账户），不用再改配置文件。
       page('finance', 'cash_account_admin', '账户管理', '/finance/cash/account-admin', {
-        sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: 'page:finance:cash-flow:view',
+        sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: '*',
       }),
       page('finance', 'cash_stock', '备货资金', '/finance/cash/stock', {
         sidebarSection: 'finance-cash', status: 'building', readOnly: true, viewPermissionKey: 'page:finance:cash-flow:view',
@@ -412,6 +412,7 @@ export const navigation: NavigationGroup[] = [
       }),
       page('data_center', 'walmart_remote', '沃尔玛采集', '/data-center/walmart-remote'),
       page('data_center', 'task_center', '任务中心', '/data-center/task-center', {
+        help: { enabled: true, title: '任务中心同步任务帮助', helpUrl: '/help/task-center.html', openInNewTab: true },
         tabs: [{ key: 'sync', title: '同步任务' }, { key: 'schedule', title: '定时任务' }, { key: 'history', title: '历史记录' }, { key: 'failed', title: '失败记录' }],
       }),
       page('data_center', 'api_docs', 'API文档', '/data-center/api-docs', {
@@ -452,7 +453,9 @@ export const navigation: NavigationGroup[] = [
       page('settings', 'role_management', '角色管理', '/settings/role-management', {
         tabs: [{ key: 'roles', title: '角色列表' }, { key: 'pages', title: '页面权限' }, { key: 'actions', title: '动作权限' }, { key: 'data-scope', title: '数据权限' }, { key: 'high-risk', title: '高危动作' }, { key: 'changes', title: '权限变更记录' }],
       }),
-      page('settings', 'business_config', '业务配置', '/settings/business-config'),
+    page('settings', 'business_config', '业务配置', '/settings/business-config', {
+      help: { enabled: true, title: '通知规则使用说明', helpUrl: '/help/notification-studio.html', openInNewTab: true },
+    }),
       page('settings', 'system_config', '系统配置', '/settings/system-config', {
         status: 'testing',
         source: 'new_postgres',

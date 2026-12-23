@@ -82,7 +82,7 @@ test("货件行显示到仓日和类型，点行打开明细", async () => {
   renderPage();
   fireEvent.click(await screen.findByText("TESTSHIP0001"));
   expect(await screen.findByText("货件 TESTSHIP0001")).toBeInTheDocument();
-  expect(screen.getByText(/领星预计到货/)).toBeInTheDocument();
+  expect(await screen.findByText(/领星预计到货/)).toBeInTheDocument();
   expect(urls.some((u) => u.endsWith("/api/pmc/wfs/shipments/9900000001/TESTSHIP0001"))).toBe(true);
   expect(screen.getAllByText("类型待确认").length).toBeGreaterThan(0);
 });
@@ -100,7 +100,7 @@ test("切到产品视角按分段显示", async () => {
   renderPage();
   await screen.findByText("TESTSHIP0001");
   fireEvent.click(screen.getByText("产品"));
-  expect(await screen.findByText("TEST-MSKU")).toBeInTheDocument();
+  expect(await screen.findByText("TEST-MSKU / TEST-SKU")).toBeInTheDocument();
   expect(screen.getAllByText("16～30 天").length).toBeGreaterThan(0);
   expect(urls.some((u) => u.includes("/api/pmc/wfs/products?"))).toBe(true);
 });

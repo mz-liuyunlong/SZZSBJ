@@ -123,6 +123,6 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
     {dialog && pickedRows.length > 0 && <CreationDialog rows={pickedRows} scope={scope} enabled={!!meta?.creation_enabled} reason={meta?.creation_reason}
       onCancel={() => setDialog(false)}
       onCreated={(op) => { setDialog(false); void messages.success("已确认创建，正在提交 Walmart"); setRecords(op.order_id); void refresh(); }} />}
-    {records && <CreationRecords orderId={records} scope={scope} canCreate={!!meta?.can_create} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
+    {records && <CreationRecords orderId={records} storeId={rows.find((r) => r.order_id === records)?.store_id ?? undefined} scope={scope} canCreate={!!meta?.can_create} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
   </PageShell>;
 }

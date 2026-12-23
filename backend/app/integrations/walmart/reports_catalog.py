@@ -59,6 +59,12 @@ REPORT_REQUEST_BODY_SCHEMA: dict[str, object] = {
     "properties": {
         "dataStartTime": {"type": "string", "maxLength": 32},
         "dataEndTime": {"type": "string", "maxLength": 32},
+        "excludeColumns": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10000,
+            "items": {"type": "string", "minLength": 1},
+        },
         "rowFilters": {
             "type": "array",
             "minItems": 1,

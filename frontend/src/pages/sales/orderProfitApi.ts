@@ -67,14 +67,14 @@ interface BackendOrderProfitSummary {
   sales_amount: string;
   sales_currency_code: string | null;
   return_qty: string;
-  refund_amount: string;
-  refund_loss_amount: string;
+  refund_amount: string | null;
+  refund_loss_amount: string | null;
   refund_currency_code: string | null;
   order_profit_amount: string | null;
   order_profit_currency_code: string | null;
-  ad_spend_amount: string;
-  sem_ad_spend_amount: string;
-  total_ad_spend_amount: string;
+  ad_spend_amount: string | null;
+  sem_ad_spend_amount: string | null;
+  total_ad_spend_amount: string | null;
   ad_spend_currency_code: string | null;
   ad_ratio: string | null;
 }
@@ -91,15 +91,15 @@ interface BackendOrderProfitTrendPoint {
   sales_amount: string;
   sales_currency_code: string | null;
   return_qty: string;
-  refund_amount: string;
-  refund_loss_amount: string;
+  refund_amount: string | null;
+  refund_loss_amount: string | null;
   refund_currency_code: string | null;
   order_profit_amount: string | null;
   order_profit_currency_code: string | null;
   profit_margin: string | null;
-  ad_spend_amount: string;
-  sem_ad_spend_amount: string;
-  total_ad_spend_amount: string;
+  ad_spend_amount: string | null;
+  sem_ad_spend_amount: string | null;
+  total_ad_spend_amount: string | null;
   ad_spend_currency_code: string | null;
   ad_ratio: string | null;
 }
@@ -124,14 +124,14 @@ export interface OrderProfitServerSummary {
   salesAmount: number;
   salesCurrency: OrderProfitCurrency;
   refundQuantity: number;
-  refundAmount: number;
-  refundLossAmount: number;
+  refundAmount: number | null;
+  refundLossAmount: number | null;
   refundCurrency: OrderProfitCurrency;
   orderProfitAmount: number | null;
   orderProfitCurrency: OrderProfitCurrency;
-  adSpendAmount: number;
-  semAdSpendAmount: number;
-  totalAdSpendAmount: number;
+  adSpendAmount: number | null;
+  semAdSpendAmount: number | null;
+  totalAdSpendAmount: number | null;
   adSpendCurrency: OrderProfitCurrency;
   adRatio: number | null;
 }
@@ -148,16 +148,16 @@ export interface OrderProfitTrendPoint {
   orderCount: number;
   salesAmount: number;
   salesCurrency: OrderProfitCurrency;
-  refundAmount: number;
+  refundAmount: number | null;
   refundQuantity: number;
-  refundLossAmount: number;
+  refundLossAmount: number | null;
   refundCurrency: OrderProfitCurrency;
   orderProfit: number | null;
   orderProfitCurrency: OrderProfitCurrency;
   profitMargin: number | null;
-  adSpend: number;
-  semAdSpend: number;
-  totalAdSpend: number;
+  adSpend: number | null;
+  semAdSpend: number | null;
+  totalAdSpend: number | null;
   adSpendCurrency: OrderProfitCurrency;
   adRatio: number | null;
 }
@@ -321,26 +321,26 @@ const toOrderProfitServerSummary = (
   summary: BackendOrderProfitSummary | undefined,
 ): OrderProfitServerSummary | null => {
   if (!summary) return null;
+  const salesAmount = numberValue(summary.sales_amount);
+  const totalAdSpend = nullableNumberValue(summary.total_ad_spend_amount);
 
   return {
     tableTotals: decodeReportTableTotals(summary.table_totals),
     salesQuantity: numberValue(summary.sales_qty),
     orderCount: numberValue(summary.order_count),
-    salesAmount: numberValue(summary.sales_amount),
+    salesAmount,
     salesCurrency: currencyLabel(summary.sales_currency_code),
     refundQuantity: numberValue(summary.return_qty),
-    refundAmount: numberValue(summary.refund_amount),
-    refundLossAmount: numberValue(summary.refund_amount),
+    refundAmount: nullableNumberValue(summary.refund_amount),
+    refundLossAmount: nullableNumberValue(summary.refund_amount),
     refundCurrency: currencyLabel(summary.refund_currency_code),
     orderProfitAmount: nullableNumberValue(summary.order_profit_amount),
     orderProfitCurrency: currencyLabel(summary.order_profit_currency_code),
-    adSpendAmount: numberValue(summary.ad_spend_amount),
-    semAdSpendAmount: numberValue(summary.sem_ad_spend_amount),
-    totalAdSpendAmount: numberValue(summary.total_ad_spend_amount),
+    adSpendAmount: nullableNumberValue(summary.ad_spend_amount),
+    semAdSpendAmount: nullableNumberValue(summary.sem_ad_spend_amount),
+    totalAdSpendAmount: totalAdSpend,
     adSpendCurrency: currencyLabel(summary.ad_spend_currency_code),
-    adRatio: numberValue(summary.sales_amount)
-      ? numberValue(summary.total_ad_spend_amount) / numberValue(summary.sales_amount) * 100
-      : null,
+    adRatio: salesAmount && totalAdSpend != null ? totalAdSpend / salesAmount * 100 : null,
   };
 };
 
@@ -348,8 +348,8 @@ const toOrderProfitTrendPoint = (
   item: BackendOrderProfitTrendPoint,
 ): OrderProfitTrendPoint => {
   const salesAmount = numberValue(item.sales_amount);
-  const refundAmount = numberValue(item.refund_amount);
-  const totalAdSpend = numberValue(item.total_ad_spend_amount);
+  const refundAmount = nullableNumberValue(item.refund_amount);
+  const totalAdSpend = nullableNumberValue(item.total_ad_spend_amount);
 
   return {
     date: item.date,
@@ -364,11 +364,11 @@ const toOrderProfitTrendPoint = (
     orderProfit: nullableNumberValue(item.order_profit_amount),
     orderProfitCurrency: currencyLabel(item.order_profit_currency_code),
     profitMargin: nullableNumberValue(item.profit_margin),
-    adSpend: numberValue(item.ad_spend_amount),
-    semAdSpend: numberValue(item.sem_ad_spend_amount),
+    adSpend: nullableNumberValue(item.ad_spend_amount),
+    semAdSpend: nullableNumberValue(item.sem_ad_spend_amount),
     totalAdSpend,
     adSpendCurrency: currencyLabel(item.ad_spend_currency_code),
-    adRatio: salesAmount ? totalAdSpend / salesAmount * 100 : null,
+    adRatio: salesAmount && totalAdSpend != null ? totalAdSpend / salesAmount * 100 : null,
   };
 };
 

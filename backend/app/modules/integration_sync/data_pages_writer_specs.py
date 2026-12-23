@@ -54,6 +54,16 @@ _REFRESH_MARTS_BY_PARSER_KEY: Final[dict[DataPagesParserKey, tuple[str, ...]]] =
         "mart_order_profit_sku_day",
         "mart_listing_management_current",
     ),
+    "walmart_ad_item_sb_list": (
+        "mart_daily_sales_item_day",
+        "mart_order_profit_sku_day",
+        "mart_listing_management_current",
+    ),
+    "walmart_ad_item_sv_list": (
+        "mart_daily_sales_item_day",
+        "mart_order_profit_sku_day",
+        "mart_listing_management_current",
+    ),
 }
 
 

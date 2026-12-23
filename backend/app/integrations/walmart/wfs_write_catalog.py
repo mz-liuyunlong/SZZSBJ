@@ -78,7 +78,7 @@ INBOUND_ORDER_SCHEMA: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["inboundOrderId", "orderItems"],
+    "required": ["inboundOrderId", "returnAddress", "orderItems"],
     "additionalProperties": False,
 }
 

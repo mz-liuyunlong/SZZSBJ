@@ -60,8 +60,8 @@ VIEW = "page:pmc:wfs-shipment-board:view"
 PREFIX = "/api/pmc/wfs"
 CLOCK = datetime(2026, 10, 20, 4, 0, tzinfo=UTC)  # 北京 2026-10-20 12:00
 TODAY = date(2026, 10, 20)
-REVISION = "20261218_0125_pmc_wfs_shipment_board"
-PREVIOUS = "20261216_0124_pmc_wfs_lingxing_shipments"
+REVISION = "20261223_0133_pmc_wfs_shipment_board"
+PREVIOUS = "20261223_0132_domestic_packing_print_kind"
 
 
 @pytest.fixture()
@@ -463,6 +463,12 @@ def test_permissions_and_store_scope(session: Session, monkeypatch) -> None:  # 
         assert client.get(PREFIX + "/shipments").json()["data"]["total"] == 1
         detail = client.get(f"{PREFIX}/shipments/{MAPPED_STORE}/SYNPERMGDM")
         assert detail.status_code == 200 and len(detail.json()["data"]["items"]) == 1
+        assert client.get(PREFIX + "/products").json()["data"]["total"] == 1
+        client.app.dependency_overrides[require_source_account_scope] = lambda: frozenset({"other"})
+        for path in ("/shipments", "/products"):
+            assert client.get(PREFIX + path).json()["data"]["total"] == 0
+        assert client.get(PREFIX + "/board/meta").json()["data"]["counts"]["shipments"] == 0
+        assert client.get(f"{PREFIX}/shipments/{MAPPED_STORE}/SYNPERMGDM").status_code == 404
     granted = session.scalar(
         sa.text("select count(*) from app_role_permissions where permission_key = :k"), {"k": VIEW}
     )

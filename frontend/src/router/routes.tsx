@@ -187,15 +187,15 @@ function BusinessRoute({
         ) : page.key === "products_product_management" ? (
           <ProductManagementPage page={page} preferenceScope={activeUser.username} />
         ) : page.key === "products_woocommerce_product_management" ? (
-          <WooCommerceProductManagementPage page={page} />
+          <WooCommerceProductManagementPage page={page} canManage={activeUser.permissions.includes("*")} />
         ) : page.key === "products_listing_management" ? (
           <ListingManagementPage page={page} />
         ) : page.key === "products_new_product_analysis" ? (
-          <NewProductPages page={page} mode="performance" />
+          <NewProductPages page={page} mode="performance" permissions={activeUser.permissions} />
         ) : page.key === "products_launch_tracking" ? (
-          <NewProductPages page={page} mode="tracking" />
+          <NewProductPages page={page} mode="tracking" permissions={activeUser.permissions} />
         ) : page.key === "products_clearance_center" ? (
-          <ClearanceCenterPage page={page} />
+          <ClearanceCenterPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "sales_daily_sales" ? (
           <DailySalesPage page={page} />
         ) : page.key === "sales_order_profit" ? (
@@ -236,7 +236,7 @@ function BusinessRoute({
         ) : page.key === "data_center_approval_workspace" ? (
           <ApprovalWorkspacePage page={page} permissions={activeUser.permissions} />
         ) : page.key.startsWith("finance_") ? (
-          <FinancePageSwitch page={page} />
+          <FinancePageSwitch page={page} permissions={activeUser.permissions} />
         ) : page.key === "data_center_data_import" ? (
           <DataImportPage page={page} />
         ) : page.key === "data_center_api_docs" ? (

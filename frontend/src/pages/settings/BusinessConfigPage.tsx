@@ -49,7 +49,7 @@ import SkillLibraryPanel from "@/pages/settings/SkillLibraryPanel";
 import { listBusinessConnectors, testBusinessConnector, type BusinessConnector } from "@/api/businessConnectorsApi";
 import { readBrowserDrafts, type ServiceDraft } from "@/pages/settings/businessConfigDrafts";
 import { PlusOutlined } from "@ant-design/icons";
-import NotificationRulesPanel from "@/pages/settings/NotificationRulesPanel";
+import NotificationStudio from "@/pages/settings/NotificationStudio";
 import LiveBusinessConnectors from "@/pages/settings/LiveBusinessConnectors";
 
 type Section = "connections" | "skills" | "usage" | "policies" | "notifications";
@@ -82,7 +82,7 @@ interface BusinessConfigPageProps {
 
 export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
-  const [section, setSection] = useState<Section>("connections");
+  const [section, setSection] = useState<Section>(()=>window.location.hash.includes("tab=notifications")?"notifications":"connections");
   const [category, setCategory] = useState<Category>("all");
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -322,7 +322,11 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
   return (
     <>
       {messageContextHolder}
-      <PageShell page={page}>
+      <PageShell page={page} headerActions={section === "notifications" ? (
+        <Button type="link" href="/help/notification-studio.html" target="_blank" rel="noopener noreferrer">
+          通知规则 SOP
+        </Button>
+      ) : undefined}>
         <div className="business-config">
           <section className="business-config__header">
             <div className="business-config__heading">
@@ -331,7 +335,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
               <p>第三方服务统一接入、调用统计与使用策略管理</p>
             </div>
             <Space>
-              {canEdit && <Button icon={<PlusOutlined />} type="primary" onClick={() => openServiceEditor()}>新增服务配置</Button>}
+              {canEdit && section !== "notifications" && <Button icon={<PlusOutlined />} type="primary" onClick={() => openServiceEditor()}>新增服务配置</Button>}
             </Space>
           </section>
           {isLocalMode && <Alert type="warning" showIcon message="Decodo 处于本地 SQLite 测试模式" description="本地测试环境中 Decodo 配置只读，不允许编辑授权信息。" />}
@@ -347,7 +351,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
 
           {section === "notifications" ? (
             <div className="business-config__body">
-              <NotificationRulesPanel canManage={canEdit} />
+              <NotificationStudio canManage={canEdit} connectors={live} onCreated={row => setLive(rows => [...rows, row])} />
             </div>
           ) : (
 section === "connections" ? (

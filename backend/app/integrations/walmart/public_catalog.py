@@ -5,6 +5,7 @@ response caps are local transport bounds, not provider limits.
 """
 
 from app.integrations.walmart.contracts import Field, Operation
+from app.integrations.walmart.marketplace_extensions import marketplace_extensions
 from app.integrations.walmart.public_feed_catalog import reviewed_feed_operations
 from app.integrations.walmart.public_wire import MAX_TRANSFER_BYTES
 
@@ -23,6 +24,7 @@ def _get(
     window_ms: int = 60_000,
     kind: str = "json",
     rate_group: str | None = None,
+    lowercase_market: bool = False,
 ) -> Operation:
     return Operation(
         key=key,
@@ -35,6 +37,7 @@ def _get(
         permission=f"action:walmart:{family}:read",
         response_kind=kind,
         wire={
+            **({"lowercase_market": True} if lowercase_market else {}),
             "response_media": [
                 {
                     "json": "application/json",
@@ -88,6 +91,7 @@ def reviewed_public_operations() -> tuple[Operation, ...]:
     )
     return (
         *reviewed_feed_operations(),
+        *marketplace_extensions(),
         *(
             _get(
                 key,
@@ -114,10 +118,7 @@ def reviewed_public_operations() -> tuple[Operation, ...]:
             "reports",
             "getallreportschedules",
             100,
-            (
-                Field("reportType", "query", required=True, enum=("ITEM", "INVENTORY", "BUYBOX")),
-                Field("nextCursor", "query"),
-            ),
+            (Field("reportType", "query", required=True, enum=("ITEM", "INVENTORY", "BUYBOX")),),
         ),
         _get(
             "wfs_inventory_health_download",
@@ -143,6 +144,7 @@ def reviewed_public_operations() -> tuple[Operation, ...]:
                 Field("gtin", "query"),
                 Field("WM_GLOBAL_VERSION", "header", required=True, enum=("3.1",)),
             ),
+            lowercase_market=True,
             window_ms=3_600_000,
             kind="file",
         ),

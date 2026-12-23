@@ -1,5 +1,7 @@
+import WfsReportBackfillModal from "./components/WfsReportBackfillModal";
 import { CalendarOutlined } from "@ant-design/icons";
-import { Button, Input, Modal, Select, Spin, Typography, message } from "antd";
+import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
+import { Button, DatePicker, Input, Modal, Select, Spin, Typography, message } from "antd";
 import { useEffect, useMemo, useRef, useState, type Key } from "react";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
@@ -25,7 +27,7 @@ import {
   getSaveConfigGuard,
 } from "@/pages/data-center/syncTaskOperationGuards";
 import { formatSyncTaskOperationError } from "@/pages/data-center/syncTaskOperationMessages";
-import { formatSyncTaskFrequency } from "@/pages/data-center/syncTaskDisplayFormatters";
+import { formatSyncTaskFrequency, supportsBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
 import { usePageStateCache } from "@/shared/page-state/pageStateCache";
 import { useElementScrollRestoration } from "@/shared/page-state/useElementScrollRestoration";
@@ -131,7 +133,7 @@ const buildScheduleCron = (values: SyncTaskConfigFormValues) => {
 const formatAutoSyncPlan = (task: SyncTaskRow) =>
   formatSyncTaskFrequency(task.scheduleCron || task.frequency);
 
-const buildConfigPayload = (values: SyncTaskConfigFormValues) => {
+const buildConfigPayload = (interfaceKey: string, values: SyncTaskConfigFormValues) => {
   const scheduleCron = buildScheduleCron(values);
   const payload: {
     is_enabled: boolean;
@@ -146,7 +148,7 @@ const buildConfigPayload = (values: SyncTaskConfigFormValues) => {
     max_attempts: 3,
   };
 
-  if (values.backfillDays !== undefined) {
+  if (supportsBackfillDays(interfaceKey) && values.backfillDays !== undefined) {
     payload.max_pages = values.backfillDays;
   }
 
@@ -159,6 +161,7 @@ interface SyncTaskPageProps {
 
 function SyncTaskPage({ page }: SyncTaskPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [wfsConfig, setWfsConfig] = useState<string>();
   const [modalApi, modalContextHolder] = Modal.useModal();
   const messageApiRef = useRef(messageApi);
   const pageStateKey = `sync-task:${page.key}`;
@@ -240,6 +243,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
   );
   const syncTaskStatuses: SyncTaskStatus[] = [
     "成功",
+    "已调度",
     "失败",
     "运行中",
     "部分成功",
@@ -297,7 +301,12 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       return;
     }
 
+    if (task.interfaceKey === "walmartWfsFeeReports") {
+      setWfsConfig(task.configId);
+      return;
+    }
     let reason = `手动触发同步：${task.taskName}`;
+    let dates: [string, string] | undefined;
     modalApi.confirm({
       title: operationGuard.confirmTitle,
       content: (
@@ -308,6 +317,14 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
           <Typography.Paragraph type="secondary">
             任务：{task.taskName}；接口：{task.interfaceName}
           </Typography.Paragraph>
+          {adReportTasks.has(task.interfaceKey) && (
+            <Typography.Paragraph>
+              补数日期（洛杉矶，最多 31 天）。留空按配置同步，选择日期只补当前广告类型。
+              <DatePicker.RangePicker
+                onChange={(value, labels) => { dates = value ? labels : undefined; }}
+              />
+            </Typography.Paragraph>
+          )}
           <Input.TextArea
             defaultValue={reason}
             rows={3}
@@ -323,9 +340,18 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       cancelText: "取消",
       onOk: async () => {
         try {
+          if (dates) {
+            try {
+              adBackfillWindow(dates);
+            } catch (error) {
+              void messageApi.warning((error as Error).message);
+              return Promise.reject(error);
+            }
+          }
           await manualRunMutation.mutateAsync({
             configId: task.configId!,
             reason,
+            ...(dates ? { dates } : {}),
           });
           void messageApi.success("已创建同步任务");
         } catch (reason_) {
@@ -480,7 +506,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
       return;
     }
 
-    const payload = buildConfigPayload(values);
+    const payload = buildConfigPayload(task.interfaceKey, values);
     if (values.autoSync && !payload.schedule_cron) {
       void messageApi.warning(
         "开启自动同步需要选择执行频率；固定时间任务需要选择每天几点执行。",
@@ -584,6 +610,10 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
           void messageApi.warning("真实同步和重试每次最多选择 10 个任务，请减少选择数量");
           return;
         }
+        if (action === "manual" && selected.some(task => task.interfaceKey === "walmartWfsFeeReports")) {
+          void messageApi.warning("WFS 费用报表需要单独选择店铺、类型和账期，请使用该行的立即同步。");
+          return;
+        }
         const checked = selected.map((task) => ({
           task,
           guard: action === "manual" ? getManualSyncGuard(task)
@@ -645,6 +675,12 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
     <PageShell page={page}>
       {messageContextHolder}
       {modalContextHolder}
+      {wfsConfig && <WfsReportBackfillModal key={wfsConfig} configId={wfsConfig}
+        onCancel={() => setWfsConfig(undefined)} onSubmitted={() => {
+          setWfsConfig(undefined);
+          void messageApi.info("WFS 补拉已提交，请在执行日志查看各份报表的入库进度。");
+          refreshTasks();
+        }} />}
       <div ref={syncTaskPageRootRef} className="sync-task">
         <section className="sync-task__hero">
           <div className="sync-task__hero-main">
