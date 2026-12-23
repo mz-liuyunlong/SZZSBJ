@@ -20,3 +20,19 @@ assert set(cmd[cmd.index("-Q") + 1].split(",")) == {"integration","media","opera
 if dc compose.production.yml -q 2>/dev/null; then echo "Missing GENERAL_QUEUES accepted" >&2; exit 1; fi
 export GENERAL_QUEUES=integration,media,operation-logs,notifications,ai-keyword
 dc compose.production.yml -q
+
+for model in docker-compose.yml compose.production.yml; do
+    dc "$model" --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+for svc in ("celery-worker", "integration-sync", "integration-sync-control"):
+    cmd = services[svc]["command"]
+    prefix = cmd[cmd.index("-n") + 1].split("@")[0] if "-n" in cmd else "celery"
+    health = services[svc]["healthcheck"]
+    assert health["test"] == ["CMD", "python", "-I", "app/worker_health.py", prefix]
+    assert health["timeout"] == "25s" and health["retries"] == 3
+    assert health["start_period"] in ("2m0s", "2m", "120s")
+    assert health["interval"] in ("1m0s", "1m", "60s")
+'
+done
+python3 infra/deploy/test_worker_health.py

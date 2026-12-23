@@ -2,6 +2,12 @@
 
 测试环境和生产环境的 API、Celery Worker、Beat 使用同一个后端代码镜像。普通 Worker、同步执行 Worker、同步控制 Worker 的子进程数分别为 1、3、1，同步调度容量为 3。前端用 Node 24 构建，宿主 Nginx 提供静态文件。生产 PostgreSQL、Redis、Walmart 发布器和独立审批服务沿用各自的运行身份和数据。
 
+## Worker 探活与切换判据
+
+新镜像包含独立的 `app/worker_health.py`，必须与两套 Compose 同步升级。探针从容器环境读取 broker，按实际主机名定向请求本节点，等待 5 秒，只接受对应节点的 pong。首次启动宽限 120 秒，正常间隔 60 秒，单次上限 25 秒，连续 3 次失败标记异常。冷启动期可能先出现无响应，进入健康状态后再观察至少两轮。Docker 标记 unhealthy 不会自动触发 unless-stopped 重启。检查时只记录状态、耗时、退出码，禁止输出容器环境和连接串。
+
+生产核验必须按普通、同步执行、同步控制的顺序传入三台当前容器的实际节点名。脚本拒绝额外应答者、漏订阅、错分队列或 1/3/1 进程数不符。无响应的旧进程仍需从宿主机停服记录和 Redis 在途任务单独核对。探活不覆盖业务任务成功率。失败时保持入口和 Beat 关闭，排查后复验或执行下方回退流程。
+
 ## 构建
 
 从已审核的提交导出构建输入。下例在仓库根目录执行，`NEW` 为完整提交号。生产从已审核的 main 构建。若启用 Walmart SSH 执行路径，构建前设置 `INSTALL_SSH_CLIENT=1`，并在对应服务的站点覆盖文件中只读挂载审核过的执行文件、专用 SSH 配置及 known_hosts。构建产物不含私钥。每次记录两个镜像 ID；镜像验收、迁移和上线使用同一已构建业务镜像。
@@ -59,8 +65,14 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
    ```bash
    bash infra/deploy/production-policy.sh apply "$NEW"
    # 此处完成独立审批服务的启动与稳定性检查。
-   prod up -d --no-build --wait api celery-worker integration-sync integration-sync-control
-   prod exec -T api python - < infra/deploy/verify_queues.py
+   prod up -d --no-build --wait --wait-timeout 420 api celery-worker integration-sync integration-sync-control
+   nodes=()
+   for svc in celery-worker integration-sync integration-sync-control; do
+       host=$(prod exec -T "$svc" python -c 'import socket; print(socket.gethostname())' </dev/null)
+       test -n "$host"
+       nodes+=("$svc@$host")
+   done
+   prod exec -T api python - "${nodes[@]}" < infra/deploy/verify_queues.py
    bash infra/deploy/production-policy.sh verify "$NEW"
    ```
 

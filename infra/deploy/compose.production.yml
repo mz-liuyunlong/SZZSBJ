@@ -36,9 +36,9 @@ x-worker: &worker
   <<: *business
   stop_grace_period: 5m
   healthcheck: &worker-health
-    interval: 30s
-    timeout: 12s
-    start_period: 45s
+    interval: 60s
+    timeout: 25s
+    start_period: 120s
     retries: 3
 
 services:
@@ -56,21 +56,21 @@ services:
     <<: *worker
     healthcheck:
       <<: *worker-health
-      test: ["CMD-SHELL", "celery -A app.celery_app:celery_app inspect ping -d celery-worker@$$HOSTNAME -t 5"]
+      test: ["CMD", "python", "-I", "app/worker_health.py", "celery-worker"]
     env_file: [ "${RUNTIME_ENV_DIR}/celery-worker.env" ]
     command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "celery-worker@%h", "-Q", "${GENERAL_QUEUES:?set approved business queues}", "-c", "1", "-l", "INFO"]
   integration-sync:
     <<: *worker
     healthcheck:
       <<: *worker-health
-      test: ["CMD-SHELL", "celery -A app.celery_app:celery_app inspect ping -d integration-sync@$$HOSTNAME -t 5"]
+      test: ["CMD", "python", "-I", "app/worker_health.py", "integration-sync"]
     env_file: [ "${RUNTIME_ENV_DIR}/integration-sync.env" ]
     command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "integration-sync@%h", "-Q", "integration-sync", "-c", "3", "--prefetch-multiplier=1", "-l", "INFO"]
   integration-sync-control:
     <<: *worker
     healthcheck:
       <<: *worker-health
-      test: ["CMD-SHELL", "celery -A app.celery_app:celery_app inspect ping -d integration-sync-control@$$HOSTNAME -t 5"]
+      test: ["CMD", "python", "-I", "app/worker_health.py", "integration-sync-control"]
     env_file: [ "${RUNTIME_ENV_DIR}/integration-sync-control.env" ]
     command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "integration-sync-control@%h", "-Q", "integration-control", "-c", "1", "-l", "INFO"]
   celery-beat:
