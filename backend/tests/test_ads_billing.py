@@ -92,7 +92,11 @@ def test_store_import_reconciles_gross_and_preserves_pending(sample: Batch) -> N
     data = sample.model_dump(
         include={"store_code", "currency_code", "advertiser_id", "captured_at", "invoices"}
     )
+    with pytest.raises(ValidationError):
+        StoreBatch.model_validate({**data, "currency_code": "CNY"})
     batch = StoreBatch.model_validate(data)
+    with pytest.raises(ValueError, match="billing currency"):
+        check(batch.model_copy(update={"currency_code": "CNY"}))
     check(batch)
     item = batch.invoices[0]
     item.payment_status = "PENDING"
@@ -117,7 +121,10 @@ def test_production_account_scope_is_disjoint_from_pilot(monkeypatch: pytest.Mon
     assert router.access(MagicMock(), MagicMock(), refs) == ["ads:CN2601"]
 
 
-def test_production_store_mapping_rejects_ambiguity(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("store_currency", ["CNY", "USD"])
+def test_production_store_mapping_rejects_ambiguity(
+    monkeypatch: pytest.MonkeyPatch, store_currency: str
+) -> None:
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
@@ -128,7 +135,7 @@ def test_production_store_mapping_rejects_ambiguity(monkeypatch: pytest.MonkeyPa
         loader, "get_settings", lambda: SimpleNamespace(app_env=loader.AppEnvironment.PRODUCTION)
     )
     db = MagicMock()
-    row = SimpleNamespace(store_id="123", currency_code="USD")
+    row = SimpleNamespace(store_id="123", currency_code=store_currency)
     db.execute.return_value.all.return_value = [row]
     assert loader.resolve_store(db, "CN2501") == ("ads:CN2501", "123")
     for rows in ([], [row, row], [SimpleNamespace(store_id="pilot:CN2501", currency_code="USD")]):
