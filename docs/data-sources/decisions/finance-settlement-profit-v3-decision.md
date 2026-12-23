@@ -4,7 +4,7 @@
 
 本节替代下文有关退货中心弃置费计入利润的旧口径。按负责人要求，账单层 WFS RC_InventoryDisposalFee、WFS Returned Item Disposal Fee（别名见 wfs_fees.service.LX_FEE_NAMES）及 WFS 服务费明细对应父子行只核账，排除正负金额。普通 InventoryDisposalOrder 继续计入。入库运输费不重复计入。
 
-复用整月计算的每店每期商品累加结果，写入对平记录内部 detail.period_items_v1。账期取回款账期表的起止日及账单日，列表服务核对店铺、账单键、日期、行数与应付后再读取。无外部拉取，无新表，沿用既有月结锁和重算权限。
+复用整月计算的每店每期商品累加结果，写入对平记录内部 detail.period_items_v1。账期取回款账期表的起止日及账单日，列表服务核对店铺、账单键、日期、行数与应付后再读取。无外部拉取，无新表，沿用既有月结锁和重算权限。单期重算从同店同月账期表校验目标键，其他账期取已保存的 period_items_v1 和 period_rollup_v1（汇率、商品属性计数、广告覆盖及归期日期），只更新目标期和月报。中文店铺全名来自领星店铺维表。
 
 
 - 对应 PRP：`PRPs/finance-settlement-profit-v3.md`（Rev 8；审核 AI 2026-11-24 复核通过的是 Rev 7，Rev 8 只同步授权口径，以 #365 复审为准）

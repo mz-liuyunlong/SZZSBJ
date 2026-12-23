@@ -62,7 +62,7 @@ const answer = (url: string) => {
   if (url.includes("/adjustments")) return { data: { items: [] } };
   if (url.includes("/stores")) {
     // 店铺维表里的全部店铺：「新店」这个月一行结果都没有、也没有账单期，照样能选
-    return { data: { items: [{ store_id: "1", store_name: "合成店", has_periods: true }, { store_id: "2", store_name: "新店", has_periods: false }] } };
+    return { data: { items: [{ store_id: "1", store_name: "CN2501-合成店", has_periods: true, periods: [{ value: "a/b", label: "第一期", period_key: "k1" }, { value: "b/c", label: "第二期", period_key: "k2" }] }, { store_id: "2", store_name: "新店", has_periods: false }] } };
   }
   if (url.includes("/summary")) {
     return { data: { items: [row(), row({ item_id: null, msku: "SYN-X", flags: ["unmatched_item"], cost_incomplete_lines: 0 })], total: 2, page: 1, page_size: 100, store_columns: [{ store_id: "1", kind: "discount_back", period_key: "2026-10-21", amount_usd: "1.5000", assign_status: "not_applicable", notes: [] }], totals: { settlement_profit_usd: "20.5000" }, months: ["2026-10-01"] } };
@@ -200,33 +200,37 @@ describe("结算利润只读页", () => {
     fireEvent.click(await screen.findByRole("button", { name: /重\s*算/ }));
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "重算的店铺" }));
     fireEvent.click((await screen.findAllByText("新店（这个月没有账单期）")).at(-1)!);
-    fireEvent.click(screen.getByRole("button", { name: "开始重算" }));
-    await waitFor(() => expect(screen.getByText("这个月这家店没有账单期，不用算")).toBeTruthy());
-    expect(vi.mocked(backendRequest).mock.calls.some(([url]) => String(url).startsWith("/api/finance/settlement-profit/stores?bill_month="))).toBe(true);
-    const post = vi.mocked(backendRequest).mock.calls.find(([, init]) => (init as { method?: string } | undefined)?.method === "POST");
-    expect(JSON.parse((post?.[1] as { body: string }).body)).toEqual({ store_id: "2", bill_month: previousMonth() });
+    expect(await screen.findByText("这个月这家店没有账单期，不用算")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "确认重算" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(vi.mocked(backendRequest).mock.calls.some(([url]) => String(url).includes("/recalc"))).toBe(false);
   });
 
-  it("有重算权限：选店后发一次 POST，带 Idempotency-Key", async () => {
+  it.each([false, true])("重算弹窗传递店铺、月份、账期和幂等键，是否单期 %s", async (single) => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW, "action:finance:settlement-profit:recalc"] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string, init?: { method?: string }) => (init?.method === "POST" ? { data: { status: "calculated", items_written: 2, elapsed_ms: 800, warnings: [] } } : answer(url))) as never);
     show();
     fireEvent.click(await screen.findByRole("button", { name: /重\s*算/ }));
-    expect(await screen.findByText(/一次算一家店的一个月/)).toBeTruthy();
+    expect(await screen.findByText(/重算结算利润/)).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "重算的店铺" }));
     // 选项来自店铺接口（异步）：等下拉里的「合成店」出来再点，别点到表格里同名的文字
     const option = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('.ant-select-item-option[title="合成店"]');
+      const found = document.querySelector<HTMLElement>('.ant-select-item-option[title="CN2501-合成店"]');
       expect(found).toBeTruthy();
       return found!;
     });
     fireEvent.click(option);
-    fireEvent.click(screen.getByRole("button", { name: "开始重算" }));
+    expect(await screen.findByText(/本次涉及 2 个账期/)).toBeTruthy();
+    if (single) {
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "重算的账期" }));
+      fireEvent.click((await screen.findAllByText("第二期")).at(-1)!);
+      expect(await screen.findByText(/本次涉及 1 个账期/)).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "确认重算" }));
     await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.some(([, init]) => (init as { method?: string } | undefined)?.method === "POST")).toBe(true));
     const post = vi.mocked(backendRequest).mock.calls.find(([, init]) => (init as { method?: string } | undefined)?.method === "POST");
     expect(post?.[0]).toBe("/api/finance/settlement-profit/recalc");
     const init = post?.[1] as { body: string; headers: Record<string, string> };
-    expect(JSON.parse(init.body)).toEqual({ store_id: "1", bill_month: previousMonth() });
+    expect(JSON.parse(init.body)).toEqual({ store_id: "1", bill_month: previousMonth(), ...(single ? { period_key: "k2" } : {}) });
     expect(init.headers["Idempotency-Key"]).toBeTruthy();
   });
 });

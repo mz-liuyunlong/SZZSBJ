@@ -5,3 +5,11 @@
 .fin-sp__profit, .fin-sp__loss { font-weight: 600; }
 .fin-sp__profit { color: #087d62; }
 .fin-sp__loss { color: #cf3e42; }
+
+.fin-sp__recalc {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px 12px;
+  margin: 24px 0 16px;
+}

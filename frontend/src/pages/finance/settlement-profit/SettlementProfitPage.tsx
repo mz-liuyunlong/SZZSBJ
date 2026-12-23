@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Input, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, DatePicker, Input, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from "antd";
+import dayjs from "dayjs";
 import type { ProColumns } from "@ant-design/pro-components";
 import { useMemo, useState } from "react";
 import PageShell from "@/components/page/PageShell";
@@ -20,7 +21,7 @@ const PAGE_SIZE = 100;
 const RECALC_PERMISSION = "action:finance:settlement-profit:recalc";
 const num = (value: string | null | undefined) => (value == null || value === "" ? null : Number(value));
 const HELP: HelpSection[] = [
-  { title: "按账期查看", body: "默认汇总整个账单月。选择账期后只显示该期商品，费用沿用整月计算时的归属。重算仍按一家店的整个账单月执行。" },
+  { title: "按账期查看", body: "默认汇总整个账单月。选择账期后只显示该期商品，费用沿用整月计算时的归属。重算可选单个账期或全部账期。单期只更新该期并重新汇总整月。其他期缺少快照或跨期归属变化时，需先重算全部账期。" },
   { title: "费用口径", body: "退货中心弃置费和已包含在头程中的入库运输费只用于核账。普通库存弃置订单费、退货处理费保留。广告只计已确认的商品花费，待数据不等于零。" },
   { title: "货本不全", body: "请去订单审核把成本补上，再重算整月。商品利润仅包含分到商品的金额。" },
 ];
@@ -40,6 +41,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const [current, setCurrent] = useState(1);
   const [recalcOpen, setRecalcOpen] = useState(false);
   const [recalcStore, setRecalcStore] = useState<string>();
+  const [recalcMonth, setRecalcMonth] = useState(month);
+  const [recalcKey, setRecalcKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [messageApi, holder] = message.useMessage();
   const refresh = useSpRefresh();
@@ -49,10 +52,21 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const storeParam = stores.length ? stores.join(",") : undefined;
   const summary = useSummary({ period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined, page: current, page_size: pageSize }, canRead);
   const recalcStores = useStores(month, canRead);
-  const recalcOptions = useMemo(
-    () => (recalcStores.data ?? []).map((o) => ({ value: o.store_id, label: storeOptionLabel(o) })),
-    [recalcStores.data],
-  );
+  const modalStores = useStores(recalcMonth, canRead && canRecalc && recalcOpen);
+  const recalcOptions = (modalStores.data ?? []).map(o => ({ value: o.store_id, label: storeOptionLabel(o) }));
+  const selectedStore = modalStores.data?.find(o => o.store_id === recalcStore);
+  const periods = selectedStore?.periods ?? [];
+  const recalcPeriod = periods.find(p => p.period_key === recalcKey);
+  const validScope = !!selectedStore && periods.length > 0 && (!recalcKey || !!recalcPeriod)
+    && !modalStores.isFetching && !modalStores.error;
+  const openRecalc = () => {
+    const id = stores.length === 1 ? stores[0] : undefined;
+    const matches = recalcStores.data?.find(o => o.store_id === id)?.periods?.filter(p => p.value === period);
+    setRecalcStore(id);
+    setRecalcMonth(month);
+    setRecalcKey(matches?.length === 1 ? matches[0].period_key : "");
+    setRecalcOpen(true);
+  };
   const storeOptions = (recalcStores.data ?? []).filter(o => o.has_periods).map(o => ({
     value: o.store_id, label: o.store_name ?? o.store_id,
   }));
@@ -74,13 +88,19 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   }
 
   const runRecalc = async () => {
-    if (!recalcStore) return;
+    if (busy || !recalcStore || !validScope) return;
     setBusy(true);
     try {
-      const result = await recalcStoreMonth(recalcStore, month);
+      const result = await recalcStoreMonth(recalcStore, recalcMonth, recalcKey || undefined);
       if (result.status === "skipped_closed") void messageApi.info("该月已结账，历史结果保持不变");
       else if (result.status === "no_period") void messageApi.info("这个月这家店没有账单期，不用算");
       else void messageApi.success(`已重算（${result.status === "unchanged" ? "数据没变" : `写了 ${result.items_written} 行`}，${(result.elapsed_ms / 1000).toFixed(1)} 秒）`);
+      if (result.status === "calculated" || result.status === "unchanged") {
+        setStores([recalcStore]);
+        setMonth(recalcMonth);
+        setPeriod(recalcPeriod?.value ?? "");
+        setCurrent(1);
+      }
       setRecalcOpen(false);
       void refresh();
     } catch (error) {
@@ -94,7 +114,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     className: amount == null ? "" : Number(amount) < 0 ? "fin-sp__loss" : "fin-sp__profit",
   });
   const columns: ProColumns<ApiProfitRow>[] = [
-    { key: "store", title: "店铺", width: 110, fixed: "left", render: (_, r) => r.store_name ?? r.store_id },
+    { key: "store", title: "店铺", width: 190, fixed: "left", ellipsis: true, render: (_, r) => <span title={r.store_name ?? r.store_id}>{r.store_name ?? r.store_id}</span> },
     { key: "item", title: "ItemID", width: 140, fixed: "left", render: (_, r) => (r.item_id ?? <Tooltip title="Listing 没对上，补映射后重算会回到商品上"><Tag color="orange" bordered={false}>未匹配 ItemID · {r.msku}</Tag></Tooltip>) },
     { key: "sku", title: "SKU", fixed: "left", width: 130, ellipsis: true, render: (_, r) => r.sku ?? "—" },
     { key: "quantity", title: "件数", width: 70, align: "right", render: (_, r) => Number(r.quantity).toLocaleString() },
@@ -142,7 +162,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
       <Input.Search allowClear value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="ItemID / SKU / MSKU" style={{ width: 220 }} onSearch={(value) => { setQ(value.trim()); setCurrent(1); }} />
       <Button onClick={() => { setPeriod(""); setStores([]); setQ(""); setKeyword(""); setCurrent(1); }}>重置</Button>
       <Space className="finance-board__toolbar-actions" size={8}>
-        {canRecalc && <Button type="primary" onClick={() => { setRecalcStore(stores.length === 1 ? stores[0] : undefined); setRecalcOpen(true); }}>重算</Button>}
+        {canRecalc && <Button type="primary" onClick={openRecalc}>重算</Button>}
       </Space>
     </>
   );
@@ -159,13 +179,32 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
             emptyText={pending.length ? `${pending.join("、")} 请核对月结状态，未结账时可重算整月。` : "请调整账期、店铺或商品筛选条件。"} />
         )}
       </FinanceBoardFrame>
-      <Modal open={recalcOpen} title={`重算 ${monthOf(month)} 账单月`} okText="开始重算" cancelText="取消" confirmLoading={busy} okButtonProps={{ disabled: !recalcStore }}
-        onOk={() => void runRecalc()} onCancel={() => setRecalcOpen(false)} destroyOnHidden>
-        <Space direction="vertical" style={{ width: "100%" }}>
-          <Typography.Text type="secondary">一次算一家店的一个月，最长 60 秒；算完自动刷新。</Typography.Text>
-          <Select aria-label="重算的店铺" placeholder="选一家店" style={{ width: "100%" }} value={recalcStore} options={recalcOptions} loading={recalcStores.isPending} onChange={setRecalcStore} showSearch optionFilterProp="label" />
-          {recalcStores.error ? <Alert type="error" showIcon message={spErrorText(recalcStores.error)} /> : null}
-        </Space>
+      <Modal open={recalcOpen} title="重算结算利润" okText="确认重算" cancelText="取消"
+        confirmLoading={busy} okButtonProps={{ disabled: !validScope }} cancelButtonProps={{ disabled: busy }}
+        onOk={() => void runRecalc()} onCancel={() => { if (!busy) setRecalcOpen(false); }} destroyOnHidden>
+        <div className="fin-sp__recalc">
+          <span>店铺</span>
+          <Select aria-label="重算的店铺" placeholder="选择店铺" value={recalcStore} options={recalcOptions}
+            loading={modalStores.isFetching} disabled={busy} showSearch optionFilterProp="label"
+            onChange={(id) => { setRecalcStore(id); setRecalcKey(""); }} />
+          <span>账单月</span>
+          <DatePicker aria-label="重算的账单月" picker="month" value={dayjs(recalcMonth)} allowClear={false}
+            disabled={busy} onChange={(date) => { setRecalcMonth(date.startOf("month").format("YYYY-MM-DD")); setRecalcKey(""); }} />
+          <span>账期</span>
+          <Select aria-label="重算的账期" value={recalcKey} disabled={!periods.length || busy || modalStores.isFetching}
+            onChange={setRecalcKey} options={[
+              { value: "", label: "全部账期" },
+              ...periods.map(p => ({ value: p.period_key, label: periods.filter(other => other.label === p.label).length > 1 ? p.label + " · " + p.period_key : p.label })),
+            ]} />
+        </div>
+        {modalStores.error ? <Alert type="error" showIcon message={spErrorText(modalStores.error)} /> :
+          <Typography.Text type="secondary" role="status">
+            {modalStores.isFetching ? "正在获取账期…" : !selectedStore ? "请选择店铺和账单月" :
+              !periods.length ? "这个月这家店没有账单期，不用算" :
+              recalcKey && !recalcPeriod ? "账期已变化，请重新选择" :
+              recalcPeriod ? "本次涉及 1 个账期，同步更新月度汇总，其他账期保持不变。" :
+              "本次涉及 " + periods.length + " 个账期，将重算该店整月并更新汇总。"}
+          </Typography.Text>}
       </Modal>
     </PageShell>
   );

@@ -43,3 +43,35 @@ for (const height of [600, 900]) {
     }
   });
 }
+
+test("重算弹窗展示中文店铺与账期数量，单期提交后按该期刷新", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
+  const store = { store_id: "123", store_name: "CN2501-示例中文店", has_periods: true, periods: [
+    { period_key: "p1", value: "2026-10-31/2026-11-13", label: "2026-10-31 ~ 2026-11-13" },
+    { period_key: "p2", value: "2026-11-14/2026-11-27", label: "2026-11-14 ~ 2026-11-27" },
+  ] };
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
+    const data = path.endsWith("/auth/me") ? { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [] }
+      : path.endsWith("/stores") ? { items: [store] }
+      : path.endsWith("/summary") ? { items: [], total: 0, periods: store.periods, months: [] }
+      : path.endsWith("/recalc") ? { status: "calculated", items_written: 1, elapsed_ms: 12 } : null;
+    await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
+  });
+  await page.goto("/#/finance/settlement-profit");
+  await page.getByRole("button", { name: /重\s*算/ }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "重算的店铺" }).click();
+  await page.getByText(store.store_name, { exact: true }).last().click();
+  await expect(dialog.getByText(/本次涉及 2 个账期/)).toBeVisible();
+  await dialog.getByText("全部账期", { exact: true }).click();
+  await page.getByText(store.periods[1].label, { exact: true }).last().click();
+  await expect(dialog.getByText(/本次涉及 1 个账期/)).toBeVisible();
+  await expect(page.locator(".ant-select-dropdown:visible")).toHaveCount(0);
+  const request = page.waitForRequest(r => r.url().endsWith("/recalc"));
+  const refreshed = page.waitForRequest(r => new URL(r.url()).searchParams.get("period") === store.periods[1].value);
+  await dialog.getByRole("button", { name: "确认重算" }).click();
+  expect((await request).postDataJSON()).toMatchObject({ store_id: "123", period_key: "p2" });
+  expect(new URL((await refreshed).url()).searchParams.get("store_id")).toBe("123");
+});

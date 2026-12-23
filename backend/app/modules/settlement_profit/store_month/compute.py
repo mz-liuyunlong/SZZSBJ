@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -814,6 +814,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     if non_usd:
         gaps_base.append(GAP_NON_USD)
     period_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    rollup_meta: dict[str, list[dict[str, Any]]] = defaultdict(list)
     items: list[ItemOut] = []
     for key in sorted(acc, key=lambda k: (k[0] is None, k[0] or "", k[1] or "")):
         per = acc[key]
@@ -841,6 +842,15 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 periods,
                 period_meta.get((pk, key), meta.get(key)),
                 sorted(local_gaps),
+            )
+            # 保留各期元数据的票数和已投放渠道，单期更新后按相同规则合并。
+            rollup_meta[pk].append(
+                {
+                    "counts": {
+                        k: list(v.items()) for k, v in period_meta.get((pk, key), {}).items()
+                    },
+                    "seen": sorted(period_seen[pk, key[0] or ""]),
+                }
             )
             period_items[pk].append(
                 {
@@ -877,6 +887,18 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         else:
             status = "ok"
         detail: dict[str, Any] = {
+            "period_rollup_v1": {
+                "meta": rollup_meta[period.key],
+                "outside": sorted(outside),
+                "covered": sorted(covered_by_period[period.key]),
+                "rate": str(period.rate) if period.rate is not None else None,
+                "sem_days": sorted(str(d) for d, k in plan.sem.items() if k == period.key)
+                if plan
+                else [],
+                "ad_days": sorted(str(d) for d, keys in plan.offsite.items() if period.key in keys)
+                if plan
+                else [],
+            },
             "period_items_v1": period_items[period.key],
             "period_dates": [
                 d.isoformat() if d else None for d in (period.report_date, period.start, period.end)
@@ -1080,3 +1102,49 @@ def _item_out(
     )
     msku = key[1] if key[0] is None else (m["msku"].most_common(1)[0][0] if m["msku"] else None)
     return ItemOut(item_id=key[0], msku=msku, values=values)
+
+
+def merge_period_items(
+    periods: list[PeriodIn], details: Mapping[str, dict[str, Any]]
+) -> list[ItemOut]:
+    """只使用已选定的各期快照重建月行，不把其他期新到的数据带入本次更新。"""
+    by_item = defaultdict(dict)
+    meta = defaultdict(lambda: {"sku": Counter(), "msku": Counter(), "owner": Counter()})
+    seen = defaultdict(set)
+    covered = {"sp", "sb", "sv"}
+    gaps = {GAP_DISPOSAL_VALUE, GAP_PACKING, GAP_LAYER2}
+    saved_periods = {}
+    for period in periods:
+        pk = period.key
+        detail = details[pk]
+        rollup = detail["period_rollup_v1"]
+        rate = rollup["rate"]
+        saved_periods[pk] = replace(period, rate=None if rate is None else Decimal(rate))
+        covered.intersection_update(rollup["covered"])
+        gaps.update(f"{source}_outside_periods" for source in rollup["outside"])
+        if detail.get("ad_period_coverage_gaps") or detail.get("ad_unresolved_rows"):
+            gaps.add("ad_coverage_incomplete")
+        if detail.get("non_usd_rows"):
+            gaps.add(GAP_NON_USD)
+        for row, info in zip(detail["period_items_v1"], rollup["meta"], strict=True):
+            key = _item_key(row["item_id"], row["msku"], row["sku"])
+            seen[key].update(info["seen"])
+            for field_name, counts in info["counts"].items():
+                meta[key][field_name].update(dict(counts))
+            by_item[key][pk] = _Acc(
+                active=True,
+                amounts={c: Decimal(row[c]) for c in (*SIGNED_COLUMNS, *SPEND_COLUMNS)},
+                quantity=Decimal(row["quantity"]),
+                purchase_cny=Decimal(row["purchase_cny"] or 0),
+                head_cny=Decimal(row["head_cny"] or 0),
+                last_leg_cny=Decimal(row["last_leg_cny"] or 0),
+                cost_total_cny=Decimal(row["cost_total_cny"] or 0),
+                cost_total_usd=Decimal(row["cost_total_usd"] or 0),
+                cost_seen=row["cost_total_usd"] is not None,
+                incomplete=row["cost_incomplete_lines"],
+            )
+    items = []
+    for key, parts in by_item.items():
+        missing = {g for k, g in AD_GAPS.items() if k not in (covered | seen[key])}
+        items.append(_item_out(key, parts, saved_periods, meta[key], sorted(gaps | missing)))
+    return items

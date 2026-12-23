@@ -24,6 +24,7 @@ from app.modules.settlement_profit.models import (
 )
 from app.modules.settlement_profit.store_month.calc import (
     NOT_IN_BILL,
+    PeriodRecalcError,
     StoreMonthBusy,
     recalc_store_month,
 )
@@ -31,6 +32,7 @@ from app.modules.settlement_profit.store_month.schemas import (
     PeriodOption,
     ProfitRow,
     RecalcData,
+    RecalcPeriod,
     RecalcRequest,
     ReconcileData,
     ReconcileRow,
@@ -463,6 +465,7 @@ def reconcile(
     for row in rows:
         detail = dict(row.detail or {})
         detail.pop("period_items_v1", None)
+        detail.pop("period_rollup_v1", None)
         payable = detail.get("walmart_payable")
         items.append(
             ReconcileRow(
@@ -486,12 +489,20 @@ def stores(session: Session, *, bill_month: date) -> StoresData:
     （维表里没有的照样列出，名字为空）；每家标这个月有没有期。"""
     from app.modules.data_pages.models import LingxingStoreDimension as Dim
     from app.modules.settlement_profit.order_review.calc import load_settings
-    from app.modules.settlement_profit.store_month.sources import stores_with_periods
+    from app.modules.settlement_profit.store_month.sources import period_index
 
     if bill_month.day != 1:
         raise StoreMonthError(422, ERR_MONTH, "账单月要写成该月 1 号")
     cutoff = load_settings(session, bill_month=bill_month).bill_month_cutoff_day
-    with_periods = stores_with_periods(session, bill_month=bill_month, cutoff_day=cutoff)
+    choices: dict[str, list[RecalcPeriod]] = {}
+    for (store, pk), entry in sorted(
+        period_index(session, bill_month, cutoff, None).items(), key=lambda pair: pair[1][2]
+    ):
+        option = _period_option(*entry[2:])
+        choices.setdefault(store, []).append(
+            RecalcPeriod(period_key=pk, value=option.value, label=option.label)
+        )
+    with_periods = set(choices)
     listed = set(
         session.scalars(
             select(Dim.store_id).where(
@@ -504,7 +515,13 @@ def stores(session: Session, *, bill_month: date) -> StoresData:
     ids = {i for i in listed | with_periods if STORE_ID.fullmatch(i or "")}
     names = _names(session, ids)
     items = [
-        StoreOption(store_id=i, store_name=names.get(i), has_periods=i in with_periods) for i in ids
+        StoreOption(
+            store_id=i,
+            store_name=names.get(i),
+            has_periods=i in with_periods,
+            periods=choices.get(i, []),
+        )
+        for i in ids
     ]
     items.sort(
         key=lambda o: (not o.has_periods, o.store_name is None, o.store_name or "", o.store_id)
@@ -530,6 +547,7 @@ def _replay_recalc(
         and details.get("board") == "store_month"
         and details.get("store_id") == payload.store_id
         and details.get("bill_month") == payload.bill_month.isoformat()
+        and details.get("period_key") == payload.period_key
         and isinstance(details.get("result"), dict)
     )
     if not same:
@@ -566,9 +584,13 @@ def recalc(
         session.execute(text(f"SET LOCAL statement_timeout = {RECALC_TIMEOUT_MS}"))
     try:
         result = recalc_store_month(
-            session, store_id=payload.store_id, bill_month=payload.bill_month
+            session,
+            store_id=payload.store_id,
+            bill_month=payload.bill_month,
+            period_key=payload.period_key,
         )
         data = RecalcData(
+            period_key=payload.period_key,
             store_id=payload.store_id,
             bill_month=payload.bill_month,
             status=result.status,
@@ -587,6 +609,7 @@ def recalc(
             idempotency_key=key,
             details={
                 "board": "store_month",
+                "period_key": payload.period_key,
                 "store_id": payload.store_id,
                 "bill_month": payload.bill_month.isoformat(),
                 "status": result.status,
@@ -595,6 +618,15 @@ def recalc(
         )
         session.flush()
         session.commit()
+    except PeriodRecalcError as exc:
+        session.rollback()
+        code = str(exc)
+        message = (
+            "账期已变化，请刷新后重新选择"
+            if code == "STORE_MONTH_PERIOD_INVALID"
+            else "其他账期缺少分期结果或跨期归属已变，请选择全部账期重算"
+        )
+        raise StoreMonthError(409, code, message) from None
     except StoreMonthBusy:
         session.rollback()
         raise StoreMonthError(409, ERR_BUSY, "这家店这个月正在重算或被修改，稍后再试") from None

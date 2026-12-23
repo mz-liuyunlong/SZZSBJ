@@ -125,7 +125,12 @@ class ReconcileData(BaseModel):
     items: list[ReconcileRow]
 
 
+class RecalcPeriod(PeriodOption):
+    period_key: str
+
+
 class StoreOption(BaseModel):
+    periods: list[RecalcPeriod] = Field(default_factory=list)
     store_id: str
     store_name: str | None  # 店铺维表没有这家店时为空，页面显示店铺 ID 并标「店铺维表无此店」
     has_periods: bool  # 这个账单月在回款账期表里有没有期；没有也能选，重算返回 no_period
@@ -140,6 +145,7 @@ class RecalcRequest(BaseModel):
 
     store_id: str = Field(pattern=r"^[0-9]{1,32}$")
     bill_month: date
+    period_key: str | None = Field(default=None, min_length=1, max_length=64)
 
     @field_validator("bill_month")
     @classmethod
@@ -150,6 +156,7 @@ class RecalcRequest(BaseModel):
 
 
 class RecalcData(BaseModel):
+    period_key: str | None = None
     store_id: str
     bill_month: date
     status: str

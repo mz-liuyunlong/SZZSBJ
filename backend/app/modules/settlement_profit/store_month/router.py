@@ -135,7 +135,7 @@ def get_stores(
     "/recalc",
     responses=ERRORS,
     operation_id="recalcFinanceSettlementProfit",
-    summary="手动重算一个店铺 × 月（同步，最长 60 秒；暂停开关不挡）",
+    summary="按店铺重算单个账期或全部账期（同步，最长 60 秒；暂停开关不挡）",
 )
 def post_recalc(
     request: Request,
