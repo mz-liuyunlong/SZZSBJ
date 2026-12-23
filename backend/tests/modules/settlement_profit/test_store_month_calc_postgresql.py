@@ -571,3 +571,39 @@ def test_full_recalc_scope_dry_run_and_commit_blocker(session):
     assert full_recalc.commit_blockers(session) == []
     report = full_recalc.run(session, pairs, commit=True, log=lambda _: None)
     assert report.by_status == {"calculated": 1} and len(rows(session)) == 1
+
+
+def test_store_paid_summary_filters_stores_not_skus_and_rejects_partial_snapshots(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_month(session)
+    for p in session.scalars(select(WalmartBillPeriod).where(WalmartBillPeriod.store_id == STORE)):
+        p.line_count, p.walmart_total_payable = (
+            (4, Decimal("16.50")) if p.report_key == P1 else (2, Decimal("8.50"))
+        )
+        p.payable_source = "walmart"
+    second = session.scalar(
+        select(SettlementOrderLine).where(
+            SettlementOrderLine.store_id == STORE, SettlementOrderLine.period_key == P2
+        )
+    )
+    second.cost_total_usd = Decimal("2")
+    second.cost_total_cny = Decimal("14")
+    session.flush()
+    assert summary(session, bill_month=MONTH, store_ids=[STORE]).store_profit is None
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    filtered = summary(session, bill_month=MONTH, store_ids=[STORE], q="no-match", page=3)
+    assert filtered.total == 0
+    assert filtered.store_profit.profit_usd == "20.0000"
+    assert filtered.store_profit.profit_cny == "143.3500"
+    assert filtered.store_profit.period_count == 2
+    assert summary(session, bill_month=MONTH, store_ids=["other"]).store_profit is None
+    assert summary(session, bill_month=MONTH, store_ids=[STORE, "other"]).store_profit is None
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).where(
+            SettlementReconcileStorePeriod.store_id == STORE
+        )
+    )
+    rec.detail = {}
+    session.flush()
+    assert summary(session, bill_month=MONTH, store_ids=[STORE]).store_profit_pending == "snapshot"

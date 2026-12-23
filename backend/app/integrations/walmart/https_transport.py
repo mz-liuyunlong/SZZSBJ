@@ -154,7 +154,9 @@ class WalmartHttpsTransport:
             if self._direct_store is None or not self._protected_contracts:
                 raise TransportRejected("WALMART_DIRECT_EGRESS_NOT_APPROVED")
             try:
-                public_wire.validate_store_headers(request.wire, request.headers, store_code)
+                public_wire.validate_store_headers(
+                    request.wire, request.headers, store_code, request.query
+                )
                 limit = public_wire.body_limit(request.wire, request.query)
                 wire_kwargs, wire_headers = public_wire.encode_body(
                     request.body, request.content_type, limit
@@ -229,6 +231,13 @@ class WalmartHttpsTransport:
                 if request.wire is not None:
                     kwargs.update(wire_kwargs)
                     kwargs["headers"].update(wire_headers)
+                    if request.wire.get("lowercase_market"):
+                        kwargs["headers"]["WM_MARKET"] = "us"
+                    # Only a signed, approved wire profile can request this.
+                    # The fixed Walmart origin never follows redirects. Nothing
+                    # from the caller can set Authorization.
+                    if request.wire.get("provider_basic"):
+                        kwargs["headers"]["Authorization"] = "Basic " + encoded
                 elif request.body is not None:
                     if request.content_type == "application/json":
                         kwargs["json"] = request.body
@@ -603,6 +612,11 @@ def _public_response(
     status = response.status_code
     headers = public_wire.response_headers(profile, response.headers)
     secrets = (token, credentials.client_secret, credentials.client_id)
+    if profile.get("provider_basic"):
+        credentials_b64 = base64.b64encode(
+            f"{credentials.client_id}:{credentials.client_secret}".encode()
+        ).decode()
+        secrets = (*secrets, credentials_b64)
     if any(secret and secret in value for secret in secrets for value in headers.values()):
         raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
     if status == 429:
@@ -622,6 +636,10 @@ def _public_response(
         if _has_sensitive_keys(data, secrets=secrets):
             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
         return public_wire.WireResult(status, data, headers, "application/json")
+    if status == 202 and profile.get("pending_file") and request.response_kind == "file":
+        # A pending download has no usable document, even if the provider
+        # included a progress response. Never expose that body as a PDF.
+        return public_wire.WireResult(status, None, headers, "application/json")
     if status == 204:
         if _bounded_bytes(response, profile["max_response_bytes"]):
             raise TransportRejected("WALMART_RESPONSE_INVALID")

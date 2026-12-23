@@ -8,6 +8,15 @@ from __future__ import annotations
 
 from app.integrations.walmart.contracts import ContractError, ContractRegistry, Field, Operation
 
+_UTC_TIMESTAMP = {
+    "type": "string",
+    "format": "date-time",
+    "pattern": (
+        r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:[.][0-9]{1,6})?(?:Z|[+]00:00)$"
+    ),
+}
+
 
 def wfs_registry(*, approved_keys: frozenset[str] = frozenset()) -> ContractRegistry:
     all_keys = {
@@ -27,7 +36,13 @@ def wfs_registry(*, approved_keys: frozenset[str] = frozenset()) -> ContractRegi
             key="wfs_inventory",
             method="GET",
             path="/v3/wfs/inventory",
-            fields=(field("limit", "integer"), field("offset", "integer")),
+            fields=(
+                field("limit", "integer"),
+                field("offset", "integer"),
+                field("sku"),
+                field("gtin"),
+                field("customerFavorite", "boolean"),
+            ),
             source="colleague-worker-v1.3.2",
             enabled="wfs_inventory" in approved_keys,
         ),
@@ -38,8 +53,8 @@ def wfs_registry(*, approved_keys: frozenset[str] = frozenset()) -> ContractRegi
             fields=(
                 field("limit", "integer"),
                 field("offset", "integer"),
-                field("fromCreatedDate", "integer", required=True),
-                field("toCreatedDate", "integer", required=True),
+                Field("fromCreateDate", "query", schema=_UTC_TIMESTAMP),
+                Field("toCreateDate", "query", schema=_UTC_TIMESTAMP),
                 field("shipmentId"),
                 field("inboundOrderId"),
                 field("status"),
@@ -65,8 +80,24 @@ def wfs_registry(*, approved_keys: frozenset[str] = frozenset()) -> ContractRegi
             path="/v3/fulfillment/inventory-log",
             fields=(
                 field("gtin", required=True),
-                field("fromDate", required=True),
-                field("toDate", required=True),
+                Field(
+                    "startDate",
+                    "query",
+                    schema={
+                        "type": "string",
+                        "format": "date",
+                        "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                    },
+                ),
+                Field(
+                    "endDate",
+                    "query",
+                    schema={
+                        "type": "string",
+                        "format": "date",
+                        "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                    },
+                ),
                 field("shipmentId"),
                 field("transactionType"),
                 field("transactionLocation"),

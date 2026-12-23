@@ -1,4 +1,4 @@
-"""产品标签接口、分开计次和迁移 0125（PRP pmc-domestic-packing-product-label §5）。
+"""产品标签接口、分开计次和迁移 0132（PRP pmc-domestic-packing-product-label §5）。
 
 在一次性的 domestic_chain_ci 库上跑（DOMESTIC_CHAIN_DB_TESTS=1，CI「Domestic chain」作业），
 夹具沿用 test_packing_fee；GTIN / MSKU 都是测试值。
@@ -34,8 +34,8 @@ from tests.modules.pmc_domestic.test_packing_fee import (  # noqa: F401  (fixtur
 VIEW = "page:pmc:domestic-warehouse-board:view"
 PREFIX = "/api/pmc/domestic/packing-warehouse"
 GOOD_GTIN = "00614141000036"  # 公开示例号，校验位正确
-REV_0125 = "20261218_0125_domestic_packing_print_kind"
-REV_0124 = "20261216_0124_pmc_wfs_lingxing_shipments"
+REV_0132 = "20261223_0132_domestic_packing_print_kind"
+REV_0131 = "20261222_0131_wfs_ref"
 
 
 def _labelled(db, **snapshot):
@@ -157,11 +157,11 @@ def test_list_flag_and_endpoint_always_agree(fee_db, snapshot, code):  # noqa: F
             assert got.status_code == 422 and got.json()["error"]["code"] == code
 
 
-def test_migration_0125_defaults_old_rows_and_refuses_to_drop_label_rows(monkeypatch):
+def test_migration_0132_defaults_old_rows_and_refuses_to_drop_label_rows(monkeypatch):
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
-    database = create_database(url, "packing_0125")
+    database = create_database(url, "packing_0132")
     try:
-        assert _alembic(url, database, REV_0124).returncode == 0
+        assert _alembic(url, database, REV_0131).returncode == 0
         monkeypatch.setattr(packing_service, "database_write_allowed", lambda env, url: True)
         engine = sa.create_engine(url.set(database=database), hide_parameters=True)
         try:
@@ -169,7 +169,7 @@ def test_migration_0125_defaults_old_rows_and_refuses_to_drop_label_rows(monkeyp
                 _account, order, _box, _lines = seed(db)
                 db.commit()
                 order_id = order.id
-            with engine.begin() as c:  # 0124 时代的一笔打印（还没有 kind 列）
+            with engine.begin() as c:  # 0131 时代的一笔打印（还没有 kind 列）
                 c.execute(
                     text(
                         "insert into ops_domestic_packing_print_logs "
@@ -178,7 +178,7 @@ def test_migration_0125_defaults_old_rows_and_refuses_to_drop_label_rows(monkeyp
                     ),
                     {"id": uuid4(), "order_id": order_id, "batch": uuid4()},
                 )
-            upgraded = _alembic(url, database, REV_0125)
+            upgraded = _alembic(url, database, REV_0132)
             assert upgraded.returncode == 0, upgraded.stderr
             with engine.connect() as c:
                 assert c.scalar(text("select kind from ops_domestic_packing_print_logs")) == (
@@ -195,15 +195,15 @@ def test_migration_0125_defaults_old_rows_and_refuses_to_drop_label_rows(monkeyp
                     ),
                     {"id": uuid4(), "order_id": order_id, "batch": uuid4()},
                 )
-            refused = _alembic(url, database, REV_0124, command="downgrade")
+            refused = _alembic(url, database, REV_0131, command="downgrade")
             assert refused.returncode != 0
             assert "refusing to drop kind" in refused.stderr, refused.stderr
-            assert _version(url, database) == [REV_0125]
+            assert _version(url, database) == [REV_0132]
             with engine.begin() as c:
                 c.execute(
                     text("delete from ops_domestic_packing_print_logs where kind = 'product_label'")
                 )
-            down = _alembic(url, database, REV_0124, command="downgrade")
+            down = _alembic(url, database, REV_0131, command="downgrade")
             assert down.returncode == 0, down.stderr
             with engine.connect() as c:
                 columns = {
@@ -212,7 +212,7 @@ def test_migration_0125_defaults_old_rows_and_refuses_to_drop_label_rows(monkeyp
                 }
                 assert "kind" not in columns
                 assert c.scalar(text("select count(*) from ops_domestic_packing_print_logs")) == 1
-            again = _alembic(url, database, REV_0125)
+            again = _alembic(url, database, REV_0132)
             assert again.returncode == 0, again.stderr
         finally:
             engine.dispose()

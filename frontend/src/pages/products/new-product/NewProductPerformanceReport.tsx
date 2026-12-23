@@ -40,6 +40,7 @@ export type PerformanceRemote = {
   onQueryChange:(query:PerformanceReportQuery)=>void;
 };
 type Props = {
+  canExport: boolean;
   items: Product[];
   remote?:PerformanceRemote;
   config: Config;
@@ -322,7 +323,7 @@ function automaticScoreExplanation(row: Product, config: Config) {
   );
 }
 
-function NewProductPerformanceReportBody({ items, config, phase, onOpen, onResetPhase, focusItemId, calculatingItemId, remote }: Props) {
+function NewProductPerformanceReportBody({ items, config, phase, onOpen, onResetPhase, focusItemId, calculatingItemId, remote, canExport }: Props) {
   const initial = remote?.initialQuery;
   const [statuses, setStatuses] = useState<string[]>(() => initial?.phase === phase ? initial.statuses.filter(s=>performanceStageStatuses(phase).includes(s)) : []);
   const [owners, setOwners] = useState<string[]>(() => initial?.owners ?? []);
@@ -847,7 +848,7 @@ function NewProductPerformanceReportBody({ items, config, phase, onOpen, onReset
           setCurrentPage(1);
         }} />
       <ResetButton onClick={reset} />
-      {remote && <ReportExportButton report="performance" filters={{
+      {remote && canExport && <ReportExportButton report="performance" filters={{
         np_statuses:performanceStatusParam(phase,statuses),np_owners:owners.join(","),np_ratings:ratings.join(","),
         keyword:searchField==="owner"?"":keyword,search_field:searchField==="item"?"item_id":searchField==="name"?"title":"sku",
         np_owner_keyword:searchField==="owner"?keyword:"",first_wfs_start_date:firstWfsDateRange?.[0],first_wfs_end_date:firstWfsDateRange?.[1],

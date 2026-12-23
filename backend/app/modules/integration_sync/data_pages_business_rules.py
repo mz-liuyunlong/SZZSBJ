@@ -216,9 +216,9 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
             )
             refunds = self._fetch_return_all()
 
-            ad_rows: list[dict[str, Any]] = []
-            for advertiser_id in self.advertiser_ids[: self.max_advertisers]:
-                ad_rows.extend(self._fetch_ads_all(advertiser_id))
+            # Only the three task-center reports can publish an ad day. A legacy
+            # all-in-one replay must not replace SB/SV with a partial SP snapshot.
+            self.summary.skipped_interfaces.append("ads:managed_by_task_center")
 
             self.summary.store_rows = self._write_stores(stores)
             self.summary.advertiser_rows = self._write_advertisers(advertisers)
@@ -227,13 +227,11 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
             self.summary.order_rows = self._write_orders(orders)
             self._write_sample_orders(sample_candidates)
             self.summary.refund_rows = self._write_refunds(refunds)
-            self.summary.ad_rows = self._write_ads(ad_rows)
 
             self.summary.order_unresolved_rows = self._resolve_order_items()
             self._resolve_sample_items()
             self.summary.refund_unresolved_rows = self._resolve_refund_items()
             self._reprice_refunds()
-            self._resolve_ads(ad_rows)
 
             self.summary.mart_daily_sales_rows = self._refresh_daily_sales_mart()
             self.summary.mart_order_profit_rows = self._refresh_order_profit_mart()

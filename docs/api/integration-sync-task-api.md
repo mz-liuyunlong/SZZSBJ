@@ -133,3 +133,23 @@ imports without worker-start evidence are not automatically failed on age alone.
 The overview polls at 5 seconds while active and 60 seconds when idle; terminal run
 detail polling stops when the refreshed log confirms the final status. See
 `docs/operations/sync-control-worker-rollout.md` for mandatory deployment gates.
+
+
+## 财务 WFS 定向补拉
+
+GET `/api/integrations/sync-tasks/dashboard` 的 latest_runs、GET `/api/integrations/sync-runs` 及 `/api/integrations/sync-runs/{run_id}` 的运行记录增加可空 `wfs_reports`。仅对 Walmart 财务 WFS 显示。按当前账号和任务中心查看权限、店铺数据范围过滤，沿用接口原认证和信封。无可见关联时为 null。没有新写入接口。
+每项是对应任务的当前状态，含 store_code、report_type、period_start、period_end、status、error_code、next_action_at。状态 queued / submitted / imported / empty / failed / pii_blocked 分别表示排队、拉取中、已入库、空报表、失败、被拦截。活动任务带错误码时要核对原因。next_action_at 是可再次推进的时间，实际执行依赖调度。调度状态 succeeded、投递数和今日成功数仍按运行统计，均不能作为入库证明。
+
+预览与执行按当前店铺线路核验。公共网关店不依赖旧 SSH 配置，错误 WALMART_FINANCE_ROUTE_INVALID 表示切换配置非法。详见 [运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
+
+前缀 `/api/integrations/sync-configs/{config_id}/`，仅适用于 walmartWfsFeeReports。请求具备 action:data-center:task-center:execute、配置来源账号和有效店铺数据权。需要登录，响应沿用 success、data、error、meta、request_id 信封。
+
+| 方法与后缀 | 请求与结果 |
+|---|---|
+| GET wfs-report-options | 返回 stores（店号 → 店铺代码）、diagnostic、schedule_cron（UTC，null 为关闭）。只做本地检查。 |
+| POST wfs-report-preview | store_ids 必填；settlement={start,end} 与 storage_month 至少一项。返回每店每类的 store_id、store_code、report_type、start、end、action。 |
+| POST wfs-report-backfill | 可传 idempotency_key；同一操作人、配置及相同请求复用 run_id，换范围需换键。加入非空 reason 与 confirmed（按原顺序带回预览的范围字段，去除 action）。202 返回 run_id、trigger_type、status、retry_of_run_id。Worker 重查范围，执行状态见任务记录。 |
+
+结算使用洛杉矶已结束日期，闭区间最多 45 天。仓储用 YYYY-MM 展开为月首月末，上月从本月 3 日起可选。提交、重试和出站均复查授权。options、preview 不调外部平台。403 表示授权不足；422 表示日期或选择无效；409 包括线路未就绪、范围变化、已阻塞或需要人工复核。旧运行没有范围快照时请重新选择。来源和步骤见[数据源决策](../data-sources/decisions/finance-wfs-report-backfill-decision.md)及[财务运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
+
+任务中心 WFS 进度沿用原任务，`wfs_reports[].download_ready` 来自任务最近一次 Walmart READY 状态。已提交时默认显示等待平台生成，就绪显示待下载。仓储费满一小时仍在生成则重新申请，每任务最多提交三次，详见 [WFS 报表运行手册](../runbooks/finance-wfs-fee-report-sync.md)。

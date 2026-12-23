@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -12,16 +14,20 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 import tests.modules.wfs_fees.synth as S
+from app.core.auth import Principal, get_optional_principal
 from app.core.config import Settings, SettingsError, get_test_database_url
+from app.db.session import get_db_session
+from app.main import create_app
 from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
-from app.modules.wfs_fees import reader
+from app.modules.wfs_fees import reader, router
 from app.modules.wfs_fees.models import WalmartWfsFeeCheck, WalmartWfsFeeFile, WalmartWfsFeeLine
 from app.modules.wfs_fees.service import WfsFeeError, WfsFeeService
 
@@ -159,6 +165,40 @@ def _lines(session: Session, **where):
             query.order_by(WalmartWfsFeeLine.transaction_date, WalmartWfsFeeLine.amount_usd)
         )
     )
+
+
+def test_manual_import_checks_each_csv_in_mixed_zip(service, session, monkeypatch):
+    app = create_app()
+    app.dependency_overrides[get_db_session] = lambda: session
+    app.dependency_overrides[get_optional_principal] = lambda: Principal(
+        user_id="synthetic-user", permissions=frozenset({"action:finance:wfs-fees:import"})
+    )
+    monkeypatch.setattr(router, "get_settings", lambda: service.settings)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("inbound.csv", S.settlement([]))
+        bundle.writestr("storage.csv", S.storage([]))
+        bundle.writestr(
+            "renamed.csv",
+            S.inbound(
+                [(S.CARGO, "2026-10-05", "Parcel", "Base", "$93.60")], ("2026-10-03", "2026-10-16")
+            ),
+        )
+        bundle.writestr("empty.csv", S.inbound([], ("2026-10-17", "2026-10-30")))
+    response = TestClient(app).post(
+        "/api/finance/wfs-fees/imports",
+        content=archive.getvalue(),
+        headers={"X-Store-Id": S.STORE_A, "X-File-Name": "reports.zip"},
+    )
+    assert response.status_code == 200
+    items = response.json()["data"]["items"]
+    assert [item["status"] for item in items] == ["rejected", "rejected", "parsed", "empty"]
+    assert [item["fee_source"] for item in items] == ["settlement", "storage", "inbound", "inbound"]
+    for item in items[:2]:
+        assert "仅支持入库运输报告" in item["reject_reason"]
+        assert not item["needs_store"]
+    [row] = _lines(session)
+    assert row.fee_type == "InboundTransportationFee"
 
 
 def test_settlement_upload_matches_items_bills_periods_and_checks(service, session, tmp_path):

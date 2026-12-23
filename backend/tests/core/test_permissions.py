@@ -58,11 +58,11 @@ def test_legacy_permission_cannot_bypass_canonical_request_action() -> None:
     assert exc_info.value.status_code == 403
 
 
-def test_approval_admin_marker_does_not_grant_super_admin() -> None:
+def test_legacy_approval_admin_marker_does_not_grant_admin_access() -> None:
     principal = Principal(
         user_id="normal-admin", permissions=frozenset({"internal:approval:administrator"})
     )
-    assert is_approval_admin(principal) is True
+    assert is_approval_admin(principal) is False
     assert has_permission(principal, "*") is False
     assert has_permission(principal, "action:settings:iam:delete-user") is False
 

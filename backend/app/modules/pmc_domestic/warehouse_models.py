@@ -163,8 +163,8 @@ class PackingMaterial(Base):
 class PackingPrintLog(Base):
     """打印打包单记录（迁移 0110）：只追加，一次多选打印共用一个 batch_id。不改打包单本身。
 
-    ``kind``（迁移 0125）：``packing_slip`` = 打印打包单，``product_label`` = 打开产品标签；
-    两种分开计次（Rocky 2026-12-16），0125 之前的行都是 ``packing_slip``。
+    ``kind``（迁移 0132）：``packing_slip`` = 打印打包单，``product_label`` = 打开产品标签；
+    两种分开计次（Rocky 2026-12-16），0132 之前的行都是 ``packing_slip``。
     """
 
     __tablename__ = "ops_domestic_packing_print_logs"

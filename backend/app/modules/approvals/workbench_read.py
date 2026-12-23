@@ -23,6 +23,7 @@ from app.modules.approvals.schemas import (
     ApprovalMeta,
     ApprovalQuery,
 )
+from app.modules.approvals.sensitive_fields import approval_field_access, redact_sensitive_fields
 from app.modules.approvals.service import ApprovalService
 from app.modules.approvals.workbench_purchase_read import enrich_purchase_page
 from app.modules.approvals.workbench_review_read import enrich_review_page
@@ -194,6 +195,7 @@ def _clearance_row(row):
 def read_workbench(session, principal, accounts, provider, query, *, timings=None):
     started = perf_counter()
     timings = {} if timings is None else timings
+    field_access = approval_field_access(principal)
     admin = is_approval_admin(principal)
     reviewer = admin or has_permission(principal, "action:products:new-product-analysis:review")
     wfs_reviewer = has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review")
@@ -277,9 +279,9 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
                     q,
                     accounts,
                     principal.user_id,
-                    True,
+                    wfs_reviewer or reviewer,
                     is_admin=admin,
-                    np_may_review=True,
+                    np_may_review=reviewer,
                     wfs_may_review=wfs_reviewer,
                 )
                 if not wfs_reviewer and not admin:
@@ -354,11 +356,14 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
         stage = perf_counter()
         result = [
             WorkbenchRow.model_validate(
-                {
-                    **r.model_dump(),
-                    "purchase_read": reads.get(r.id),
-                    "review_details": review_details.get(r.id),
-                }
+                redact_sensitive_fields(
+                    {
+                        **r.model_dump(),
+                        "purchase_read": reads.get(r.id),
+                        "review_details": review_details.get(r.id),
+                    },
+                    field_access,
+                )
             )
             for r in items
         ]

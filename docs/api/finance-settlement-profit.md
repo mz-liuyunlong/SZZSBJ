@@ -1,14 +1,20 @@
 # 接口：结算利润（店铺 × 月）
 
+计算版本 2026-12-22.ads.3。GET /reconcile 的 detail 增加三项可选字段。offsite_matched_cycles 按扣款列出 posted（入账日）、start / end（实际匹配的首末消耗日）和 usd（正金额字符串）。offsite_pending_debits 为待核站外扣款笔数。offsite_unmatched_usd 按 sp、sv、sb 列示当期未匹配的已知消耗，含仅归店金额。缺日报须结合 ad_period_coverage_gaps 判断，不得解读为零。已计日报减实扣只对比成功归期的日报和实际扣款，未匹配消耗另列。旧快照无这些字段，需在有权限且未冻结时重算。
+
+商品广告费用为站内 SEM 加站外 SP、SV、SB。店铺采用账单实扣。GET /reconcile 的 detail 增加 sem_corrected_dates（经核验的倒置发票截止日数组）及 offsite_ad_bill_usd（站外账单有符号金额，兼容旧字段 onsite_ad_bill_usd，不可相加）。旧快照缺少新字段时沿用原值。ad_period_coverage_gaps 指渠道未收齐或待核，ad_ambiguous_usd 单列未能唯一归期的正金额，已发布零花费不会因跨期被误标为缺失。sem_pending_charges 保留不能匹配的扣款。入仓费用只核差，仓储缺权重则待分摊。
+
 前缀 `/api/finance/settlement-profit`。信封、错误格式同其他财务接口；金额一律字符串（4 位小数），前端不做加减。
 SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改按销售额分 / 备注调整；结账在 SP-4。运行手册：`docs/runbooks/finance-settlement-profit-store-month.md`。
 
 | 接口 | 权限 | 说明 |
 |---|---|---|
-| `GET /summary?bill_month=YYYY-MM-01&store_id&q&page&page_size` | `page:finance:settlement-profit:view` | 店铺 × ItemID × 账单月（没有 ItemID 的订单行按 MSKU 一行，flags 带 `unmatched_item`）。`store_id` 逗号分隔多选；`q` 精确匹配 ItemID / MSKU / SKU；`page_size ≤ 500`。返回 `items`、`total`、`store_columns`（WFS 费用返还、其他 WFS 服务费（未分到商品）、待指定）、`totals`（当前筛选范围合计，后端算）、`months`（有结果的账单月）。每行带 `cost_incomplete_lines`、`data_gaps`（`ad_sp` / `ad_sv` 待数据、`ad_sb_no_source`、`disposal_value`、`packing_fee`、`pending_layer2`、`sem_outside_periods`、`non_usd_bill_rows`）、`fx_status`（final / missing / mixed）、`profit_margin` |
+| `GET /summary?bill_month=YYYY-MM-01&store_id&q&page&page_size` | `page:finance:settlement-profit:view` | 店铺 × ItemID × 账单月（没有 ItemID 的订单行按 MSKU 一行，flags 带 `unmatched_item`）。`store_id` 逗号分隔多选；`q` 精确匹配 ItemID / MSKU / SKU；`page_size ≤ 500`。返回 `items`、`total`、`store_columns`（WFS 费用返还、`mcf` 多渠道配送费（无订单号）、其他 WFS 服务费（未分到商品）、待指定。客户订单号和采购订单号均为空时，多渠道配送费按店铺和账期单列一次，带任一单号的费用只计入订单行）、`totals`（当前筛选范围合计，后端算）、`months`（有商品行或有效店铺单列项的账单月，去重后按月倒序。仅供留痕的 `not_in_bill` 项不计入单列和月份）。每行带 `cost_incomplete_lines`、`data_gaps`（`ad_sp` / `ad_sv` 待数据、`ad_sb_no_source`、`disposal_value`、`packing_fee`、`pending_layer2`、`sem_outside_periods`、`non_usd_bill_rows`）、`fx_status`（final / missing / mixed）、`profit_margin` |
 | `GET /reconcile?bill_month=YYYY-MM-01&store_id` | 同上 | 每店每期对平：账单明细总额 = 订单行 + 按 ItemID 分摊的店铺级费用 + 店铺合计单列（返还、WFS 服务费（结算单口径）、没有订单号的多渠道配送费）+ 待指定（来自账单）；`diff_usd`、`status`（ok / reconcile_failed / unassigned_pending）；有非美元账单行的期一律 `reconcile_failed`，`detail.non_usd_rows` 写行数（页面显示「有非美元账单行，不能对平」）；另列 `wfs_detail_vs_bill_usd`、`inbound_vs_bill_usd`、`ad_vs_bill_usd`、`company_income_usd`，以及 `walmart_payable_usd`（沃尔玛实际打款额，只并排显示、不进对平） |
 | `GET /stores?bill_month=YYYY-MM-01` | 同上 | 重算弹窗的店铺选项：店铺维表里全部有效的沃尔玛店（加上这个月有账单期、维表里没有的店，名字为空），和这个月算没算过无关。每家 `store_id`、`store_name`、`has_periods`（这个账单月在回款账期表里有没有期；没有也能选，重算返回 `no_period`） |
 | `POST /recalc` `{store_id, bill_month}`，头 `Idempotency-Key` | `action:finance:settlement-profit:recalc` | 手动重算一个店铺 × 月（同步）。409 `STORE_MONTH_RECALC_BUSY`（正在算 / 被修改）、503 `STORE_MONTH_RECALC_TIMEOUT`（单条查询超过 60 秒）、422（账单月不是 1 号等）。返回 `status`（calculated / unchanged / no_period / skipped_closed）、写了几行、对平摘要、警告、耗时、`replayed`。**同一个 `Idempotency-Key` = 同一次重算**：同一人、同一店铺、同一月再来，按第一次的结果原样返回（`replayed: true`，不重算、不再记日志）；同一个键用于别的店 / 月或别人 → 409 `IDEMPOTENCY_KEY_CONFLICT`。要再算一次请换新键（页面每次点「开始重算」都生成新键） |
+
+广告归店 v1（ADS-STORE-1222）：GET /reconcile 的 detail.ad_store_only_usd 为可选渠道至 USD 金额字符串的映射，仅当有唯一账期的店铺级费用时出现。这部分已计入 detail.ad_spend_by_type 与 ad_vs_bill_usd 一次，不进入商品或增加账单扣款。跨期候选仍列入 detail.ad_ambiguous_usd。旧快照可无此字段。[核查指引](../runbooks/ads-store-1222.md)。
 
 口径（方案 v0.8）：
 - 账单月包含的期 = 有明细的账单期，账单日按分界日（设置项，默认 5 号）归月。
@@ -42,3 +48,17 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 - **财务指定过的以人工为准（FU-13）**：指定商品或「改按销售额分」生效后，后来数据到齐（仓储费报表到了、调拨明细 / 销售件数有了、评价加速器售价补上了）、系统自己能分了，仍按财务的指定算，行身份（line_key）不变、调整不失效，只在 reasons 加 `auto_available`（页面「说明」显示「数据已到齐，可改为自动分摊」）。`auto_available` 不是审核依据，不会把已审项目打回。财务要改自动分摊就撤销这条调整：当场重算，改按系统规则分，撤销原因是财务写的，不是 `source_removed`。
 - **调整只在它挂的那一行的账单来源真的没了时才自动作废**；行还在、只是分摊方式变了，不作废。
 - 项目不在账单里了（源数据整笔没了，或整月没有账期）：审过的行保留，原因加 `not_in_bill`、`version` +1，不再算进店铺合计单列、不能再调整；没审过的直接删。两种情况挂在上面的生效中调整都失效（`revoked`，`revoke_reason = source_removed`，`revoked_by = system:recalc`，`version` +1）。
+
+## 店铺实扣汇总 walmart_paid_v1
+
+GET /api/finance/settlement-profit/summary 沿用原查看权限和店铺筛选。新增可空对象 `store_profit`，金额字段为四位小数字符串，范围是所选店铺整月，商品搜索及分页不影响。原 `totals` 仍为商品筛选小计。
+
+| 字段 | 含义 |
+| --- | --- |
+| profit_usd / profit_cny | 应付剔除公司专属收支和头程已含入仓费后减订单成本。人民币先按每期汇率换算净收支，再减人民币成本，全月汇总后取舍 |
+| ads_charged_usd | 账单广告净扣款，扣款为正，含 SEM |
+| ads_difference_usd | 已计日报减实扣，仅核差，日报缺失时只代表已计部分 |
+| pending_bill_usd | 已含在店铺利润内的待分配账单净额，沿用账单正负号 |
+| period_count | 汇总期数，整数 |
+
+任何一期不满足条件，整组返回 null。根字段 `store_profit_pending` 成功时为 null，否则为 no_periods（无期）、periods（期集合、行数或应付变化）、snapshot（旧快照）、bill_lines（明细不齐）、payable（应付缺失或不等）、reconcile（对平、币种或未知类型）、orders（订单组数不符）、cost（缺成本）、fx（缺汇率）。原有对平结果 detail.store_profit 保存版本和分期计算依据。错误码、权限、重算及冻结规则不变。

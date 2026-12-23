@@ -313,7 +313,13 @@ def test_system_actor_is_limited_to_its_operation_allowlist(world):
         {"payload": [], "headers": {"totalCount": 0}},
     )
     assert gateway.call(
-        STORE, "inbound_shipments", actor=worker, params={"fromCreatedDate": 1, "toCreatedDate": 2}
+        STORE,
+        "inbound_shipments",
+        actor=worker,
+        params={
+            "fromCreateDate": "2026-10-01T00:00:00.000Z",
+            "toCreateDate": "2026-10-02T23:59:59.999Z",
+        },
     ).ok
     with pytest.raises(GatewayError, match="WALMART_ACTOR_INVALID"):
         Actor.system("nothing", operations=())

@@ -261,9 +261,14 @@ _RULES: tuple[RequestPermissionRule, ...] = (
 
 def permission_for_request(method: str, path: str, declared_permission: str) -> str:
     normalized_method = method.upper()
+    if (
+        normalized_method == "GET"
+        and path.startswith("/api/integrations/sync-configs/")
+        and path.endswith("/wfs-report-options")
+    ):
+        return "action:data-center:task-center:execute"
     if normalized_method == "GET" and path.startswith("/api/products/skus/"):
         suffix_permissions = {
-            "/cost-history": "field:products:product-management:purchase-cost",
             "/sync-history": "action:products:product-management:view-sync-history",
             "/raw-lineage": "action:products:product-management:view-raw-lineage",
             "/operation-logs": "action:products:product-management:view-operation-logs",
@@ -274,6 +279,12 @@ def permission_for_request(method: str, path: str, declared_permission: str) -> 
     if path == "/api/approvals" or path == "/api/approvals/summary":
         return "page:data-center:approval-workspace:view"
     if path.startswith("/api/approvals/"):
+        if (
+            normalized_method == "POST"
+            and path.endswith("/decision")
+            and path.startswith("/api/approvals/new-products/purchases/")
+        ):
+            return declared_permission
         if normalized_method == "POST" and path.endswith("/decision"):
             return "action:warehouse:wfs-fee-alert:archive-review"
         if normalized_method == "POST" and path.endswith("/supplement"):

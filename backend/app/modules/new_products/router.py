@@ -12,7 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import has_permission, is_approval_admin, require_permission
+from app.core.permissions import (
+    has_permission,
+    is_approval_admin,
+    require_any_permission,
+    require_permission,
+)
 from app.db.session import get_db_session
 
 from .evaluation_schemas import (
@@ -20,6 +25,8 @@ from .evaluation_schemas import (
     EvaluationReviewDecision,
     EvaluationReviewRequest,
 )
+from .field_access import field_access_of, redact_payload
+from .permissions import PERFORMANCE_VIEW, REVIEW, TRACKING_VIEW
 from .read_source import get_new_product_read_session, require_new_product_scope
 from .remark_schemas import PerformanceRemarkRead, PerformanceRemarkWrite
 from .schemas import (
@@ -47,12 +54,33 @@ DB = Annotated[Session, Depends(get_db_session)]
 Source = Annotated[Session, Depends(get_new_product_read_session)]
 Scope = Annotated[frozenset[str], Depends(require_new_product_scope)]
 Authenticated = Annotated[Principal, Depends(require_principal)]
-Read = Authenticated
-Configure = Authenticated
-Score = Authenticated
-PurchaseRequester = Authenticated
-Review = Authenticated
-Tracking = Authenticated
+Read = Annotated[Principal, Depends(require_permission(PERFORMANCE_VIEW))]
+TrackingRead = Annotated[Principal, Depends(require_permission(TRACKING_VIEW))]
+
+
+def _require_review(
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_any_permission(PERFORMANCE_VIEW, "page:data-center:approval-workspace:view")
+        ),
+    ],
+) -> Principal:
+    if not has_permission(principal, REVIEW):
+        raise ApiError(code="FORBIDDEN", status_code=403, details={"required_permission": REVIEW})
+    return principal
+
+
+Review = Annotated[Principal, Depends(_require_review)]
+Configure = Annotated[
+    Principal, Depends(require_permission("action:products:new-product-analysis:configure"))
+]
+
+
+def _require_view(principal: Principal, kind: Literal["performance", "tracking"]) -> None:
+    key = TRACKING_VIEW if kind == "tracking" else PERFORMANCE_VIEW
+    if not has_permission(principal, key):
+        raise ApiError(code="FORBIDDEN", status_code=403, details={"required_permission": key})
 
 
 @router.get("/summary", response_model=SuccessEnvelope[dict, dict])
@@ -132,7 +160,7 @@ def tracking_board_summary(
     start_date: date,
     end_date: date,
     db: DB,
-    _: Read,
+    _: TrackingRead,
     accounts: Scope,
     source: Source,
 ):
@@ -146,7 +174,7 @@ def tracking_board_summary(
 def tracking_listings(
     request: Request,
     db: DB,
-    principal: Read,
+    _: TrackingRead,
     accounts: Scope,
     source: Source,
     page: Annotated[int, Query(ge=1)] = 1,
@@ -198,10 +226,10 @@ def tracking_listings(
         end_date=end_date,
         archive_status=archive_status,
     )
-    if has_permission(principal, "page:products:launch-tracking:view"):
-        from .remark_service import attach_page
+    from .remark_service import attach_page
 
-        data = attach_page(db, data, accounts)
+    data = attach_page(db, data, accounts)
+    data = redact_payload(data, field_access_of(accounts))
     return success_response(
         request,
         data=data,
@@ -214,7 +242,7 @@ def listings(
     request: Request,
     query: Annotated[ListingQuery, Query()],
     db: DB,
-    principal: Read,
+    _: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -224,10 +252,10 @@ def listings(
     from .evaluation_workflow import decorate_page
 
     data = decorate_page(db, data)
-    if has_permission(principal, "page:products:new-product-analysis:view"):
-        from .remark_service import attach_page
+    from .remark_service import attach_page
 
-        data = attach_page(db, data, accounts)
+    data = attach_page(db, data, accounts)
+    data = redact_payload(data, field_access_of(accounts))
     return success_response(
         request,
         data=data,
@@ -248,11 +276,7 @@ def save_performance_remark(
     from .remark_service import save
 
     # Same shared remark, but authorization follows the page and its data scope.
-    permission = (
-        "page:products:launch-tracking:view"
-        if scope == "tracking"
-        else "page:products:new-product-analysis:view"
-    )
+    permission = TRACKING_VIEW if scope == "tracking" else PERFORMANCE_VIEW
     if not has_permission(principal, permission):
         raise ApiError(code="PERMISSION_DENIED", status_code=403, message="无备注编辑权限")
     return success_response(
@@ -281,9 +305,10 @@ def detail(
     accounts: Scope,
     source: Source,
 ):
+    data = NewProductService(db, read_session=source).detail(accounts, account, store, item)
     return success_response(
         request,
-        data=NewProductService(db, read_session=source).detail(accounts, account, store, item),
+        data=redact_payload(data, field_access_of(accounts)),
         meta={"source": "live"},
     )
 
@@ -299,19 +324,24 @@ def listing_score(
     accounts: Scope,
     source: Source,
 ):
+    data = NewProductService(db, read_session=source).persisted_score(
+        accounts, account, store, item
+    )
     return success_response(
         request,
-        data=NewProductService(db, read_session=source).persisted_score(
-            accounts, account, store, item
-        ),  # PR337_PERSISTED_DISPLAY_V1
+        data=redact_payload(data, field_access_of(accounts)),  # PR337_PERSISTED_DISPLAY_V1
         meta={"source": "live"},
     )
 
 
 @router.get("/rules", response_model=SuccessEnvelope[dict, dict])
 def get_rules(
-    request: Request, db: DB, _: Read, kind: Literal["performance", "tracking"] = "performance"
+    request: Request,
+    db: DB,
+    principal: Authenticated,
+    kind: Literal["performance", "tracking"] = "performance",
 ):
+    _require_view(principal, kind)
     return success_response(
         request, data=NewProductService(db).rule(kind), meta={"source": "database"}
     )
@@ -319,6 +349,7 @@ def get_rules(
 
 @router.put("/rules/apply", response_model=SuccessEnvelope[dict, dict])
 def save_apply(request: Request, payload: RuleApply, db: DB, principal: Configure):
+    _require_view(principal, payload.kind)
     data = NewProductService(db).apply_rule(
         payload.kind,
         payload.expected_version,
@@ -368,11 +399,12 @@ def save_apply(request: Request, payload: RuleApply, db: DB, principal: Configur
 def history(
     request: Request,
     db: DB,
-    _: Read,
+    principal: Authenticated,
     kind: Literal["performance", "tracking"] = "performance",
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
+    _require_view(principal, kind)
     return success_response(
         request,
         data=NewProductService(db).rule_history(kind, limit, offset),
@@ -384,13 +416,14 @@ def history(
 def preview(
     request: Request, payload: RulePreview, db: DB, _: Read, accounts: Scope, source: Source
 ):
+    data = NewProductService(db, read_session=source).preview(
+        accounts,
+        *(payload.source_account_ref, payload.store_id, payload.item_id),
+        config=payload.config,
+    )
     return success_response(
         request,
-        data=NewProductService(db, read_session=source).preview(
-            accounts,
-            *(payload.source_account_ref, payload.store_id, payload.item_id),
-            config=payload.config,
-        ),
+        data=redact_payload(data, field_access_of(accounts)),
         meta={"persisted": False},
     )
 
@@ -400,7 +433,7 @@ def market_score(
     request: Request,
     payload: MarketWrite,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -418,7 +451,7 @@ def save_manual_evaluation_decision(
     request: Request,
     payload: AssessmentWrite,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -436,13 +469,10 @@ def confirm_evaluation_and_request_purchase(
     request: Request,
     payload: AssessmentPurchaseWrite,
     db: DB,
-    principal: Score,
-    purchase_authority: PurchaseRequester,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
-    # Both Score and PurchaseRequester permissions are checked by FastAPI.
-    del purchase_authority
     return success_response(
         request,
         data=NewProductService(db, read_session=source).save_assessment_and_purchase(
@@ -457,7 +487,7 @@ def confirm_new_product_grade(
     request: Request,
     payload: GradeConfirmationWrite,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -476,7 +506,7 @@ def save_operator_score_correction(
     request: Request,
     payload: ScoreCorrectionWrite,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -495,13 +525,13 @@ def submit_tracking_replenishment(
     request: Request,
     payload: TrackingReplenishmentWrite,
     db: DB,
-    principal: PurchaseRequester,
+    principal: TrackingRead,
     accounts: Scope,
     source: Source,
 ):
     from .replenishment import submit
 
-    # Same submission access as initial purchase: authenticated and account-scoped.
+    # Replenishment uses the tracking page permission and source-account scope.
     # The service still validates the exact Listing, result, version and pending requests.
     return success_response(
         request,
@@ -515,9 +545,7 @@ def tracking_archive(
     request: Request,
     payload: TrackingArchiveWrite,
     db: DB,
-    principal: Annotated[
-        Principal, Depends(require_permission("page:products:launch-tracking:view"))
-    ],
+    principal: Annotated[Principal, Depends(require_permission(TRACKING_VIEW))],
     accounts: Scope,
     source: Source,
 ):
@@ -532,9 +560,7 @@ def tracking_decision(
     request: Request,
     payload: TrackingWrite,
     db: DB,
-    principal: Annotated[
-        Principal, Depends(require_permission("page:products:launch-tracking:view"))
-    ],
+    principal: Annotated[Principal, Depends(require_permission(TRACKING_VIEW))],
     accounts: Scope,
     source: Source,
 ):
@@ -552,7 +578,7 @@ def apply_purchase(
     request: Request,
     payload: PurchaseWrite,
     db: DB,
-    principal: PurchaseRequester,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -570,15 +596,18 @@ def purchase_application_snapshot(
     request: Request,
     application_id: UUID,
     db: DB,
-    principal: Review,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
+    data = NewProductService(db, read_session=source).purchase_application_snapshot(
+        accounts,
+        application_id,
+        applicant=None if has_permission(principal, REVIEW) else principal.user_id,
+    )
     return success_response(
         request,
-        data=NewProductService(db, read_session=source).purchase_application_snapshot(
-            accounts, application_id
-        ),
+        data=redact_payload(data, field_access_of(accounts)),
         meta={"source": "database"},
     )
 
@@ -587,18 +616,23 @@ def purchase_application_snapshot(
 def list_purchases(
     request: Request,
     db: DB,
-    _: Read,
+    principal: Read,
     accounts: Scope,
     source: Source,
     status: Literal["submitted", "approved", "rejected"] = "submitted",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
 ):
+    data = NewProductService(db, read_session=source).approvals(
+        accounts,
+        page=page,
+        page_size=page_size,
+        status=status,
+        applicant=None if has_permission(principal, REVIEW) else principal.user_id,
+    )
     return success_response(
         request,
-        data=NewProductService(db, read_session=source).approvals(
-            accounts, page=page, page_size=page_size, status=status
-        ),
+        data=redact_payload(data, field_access_of(accounts)),
         meta={"source": "database"},
     )
 
@@ -629,7 +663,15 @@ def decide_purchase(
 
 
 @router.get("/listings-export", response_class=Response)
-def export_listings(db: DB, _: Read, accounts: Scope, source: Source):
+def export_listings(
+    db: DB,
+    _: Read,
+    _exporter: Annotated[
+        Principal, Depends(require_permission("action:products:listing-management:export"))
+    ],
+    accounts: Scope,
+    source: Source,
+):
     import csv
     import io
 
@@ -675,7 +717,7 @@ def evaluate_manually(
     request: Request,
     payload: EvaluationCalculate,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -721,7 +763,7 @@ def apply_evaluation_review(
     request: Request,
     payload: EvaluationReviewRequest,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):
@@ -783,7 +825,7 @@ def recheck_evaluation_review(
     request: Request,
     application_id: UUID,
     db: DB,
-    principal: Score,
+    principal: Read,
     accounts: Scope,
     source: Source,
 ):

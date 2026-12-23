@@ -18,6 +18,7 @@ from app.modules.new_products.read_source import (
     get_new_product_read_session,
     require_new_product_scope,
 )
+from app.modules.woocommerce_products.permissions import WooScope, resolve_woo_scope
 
 from .export_core import (
     DISPLAY_TZ,
@@ -128,6 +129,7 @@ def new_products(
     source: Source,
     principal: Auth,
     accounts: NPAccounts,
+    woo_scope: Annotated[WooScope, Depends(resolve_woo_scope)],
 ):
     return download(
         report,
@@ -136,7 +138,9 @@ def new_products(
         db,
         principal,
         accounts,
-        lambda query, selected: new_product_rows(report, db, source, accounts, query, selected),
+        lambda query, selected: new_product_rows(
+            report, db, source, accounts, query, selected, woo_store_ids=woo_scope.stores
+        ),
     )
 
 

@@ -11,6 +11,7 @@ import logging
 from celery import shared_task
 
 from app.modules.business_connectors.router import dispatch_pending
+from app.modules.notification_rules.runtime_service import run_pilot_tick
 
 logger = logging.getLogger(__name__)
 
@@ -22,3 +23,13 @@ def notification_tick() -> None:
     except Exception as exc:
         # Never log provider payloads, credentials or exception strings.
         logger.error("business_notification_dispatch_error type=%s", type(exc).__name__)
+    try:
+        run_pilot_tick()
+    except Exception as exc:
+        logger.error("notification_pilot_tick_error type=%s", type(exc).__name__)
+    try:
+        from app.modules.notification_rules.studio_runtime import run_studio_tick
+
+        run_studio_tick()
+    except Exception as exc:
+        logger.error("notification_studio_tick_error type=%s", type(exc).__name__)

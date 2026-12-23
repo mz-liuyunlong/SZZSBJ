@@ -16,8 +16,8 @@ from sqlalchemy import text
 
 from alembic import op
 
-revision: str = "20261218_0125_domestic_packing_print_kind"
-down_revision: str | Sequence[str] | None = "20261216_0124_pmc_wfs_lingxing_shipments"
+revision: str = "20261223_0132_domestic_packing_print_kind"
+down_revision: str | Sequence[str] | None = "20261222_0131_wfs_ref"
 branch_labels = None
 depends_on = None
 
@@ -39,7 +39,7 @@ def downgrade() -> None:
         text(f"SELECT EXISTS (SELECT 1 FROM {PRINTS} WHERE kind = 'product_label')")
     ).scalar():
         raise RuntimeError(
-            f"{PRINTS} has product_label rows written after 0124; refusing to drop kind"
+            f"{PRINTS} has product_label rows written after 0131; refusing to drop kind"
         )
     op.drop_constraint("packing_print_kind", PRINTS, type_="check")
     op.drop_column(PRINTS, "kind")

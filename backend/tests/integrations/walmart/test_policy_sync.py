@@ -12,6 +12,7 @@ import pytest
 from app.integrations.walmart.auto_approval import OwnerRules
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import ContractRegistry, canonical_json, sha256_hex
+from app.integrations.walmart.file_stage import APPROVED_ENV
 from app.integrations.walmart.owner_approval import (
     OwnerApprovalError,
     _prepare_publication,
@@ -200,6 +201,8 @@ def test_deployment_cli_separates_publisher_and_consumer(tmp_path, monkeypatch):
     monkeypatch.setenv(cli._PUBLISHER, "publisher")
     publish = [*common, "--bootstrap-manifests", str(baseline)]
     monkeypatch.setattr(sys, "argv", [*publish, "--preview-deployment", "--release", NEXT])
+    assert cli.main() == 2 and not db.history and not db.marker
+    monkeypatch.setenv(APPROVED_ENV, "0")
     assert cli.main() == 0 and not db.history
     monkeypatch.setattr(sys, "argv", [*publish, "--sync-deployment", "--release", NEXT])
     monkeypatch.setenv(cli._OWNER, "consumer")

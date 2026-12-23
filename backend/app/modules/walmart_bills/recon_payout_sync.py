@@ -1,7 +1,7 @@
 """把沃尔玛对账报表的每期打款额写到 mart_walmart_bill_periods（0097）。
 
 一次同步：每家店 1 次「可用日期」+ 每个缺的期 1 次「第一页」（100 行），只读 GET。
-正式切换模式走 V3 公共执行网关；旧模式及并行模式保留原 V4 通道。仅允许 recon_payout.ALLOWED_PATHS。
+严格模式和并存模式下已选店走公共执行网关。仅允许 recon_payout.ALLOWED_PATHS。
 - 只拉账单日 ≥ RECON_PAYOUT_START（2026-11-01）的期：10 月及以前已人工对完，不碰
   （Rocky 2026-11-26）。
 - 每页先原样落 raw_walmart_recon_report_pages（RAW），再解析写期表。
@@ -374,24 +374,27 @@ def enabled(environ: Mapping[str, str] | None = None) -> bool:
 
 
 def production_call() -> WalmartCall:
-    from app.integrations.walmart.gateway import Actor, GatewayError, public_execution_mode
+    from functools import cache
 
-    # Keep the existing finance route during coexistence; never fall back
-    # from a failed protected request in strict cutover mode.
-    if public_execution_mode(os.environ) != "protected-shared":
-        from app.integrations.walmart.generic_client import call_walmart
+    from app.integrations.walmart.gateway import Actor, GatewayError
+    from app.integrations.walmart.generic_client import call_walmart
+    from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
 
+    migrated = gateway_stores("RECON")
+    if not migrated:
         return call_walmart
 
-    from app.db.session import get_session_factory
-    from app.modules.walmart_scf.persistence import build_production_gateway
+    @cache
+    def production_gateway():
+        from app.db.session import get_session_factory
+        from app.modules.walmart_scf.persistence import build_production_gateway
 
-    gateway = build_production_gateway(get_session_factory())
+        return build_production_gateway(get_session_factory())
+
     operations = {
         RECON_DATES_PATH: "recon_report_dates",
         RECON_FILE_PATH: "recon_report_json",
     }
-    actor = Actor.system(SYNC_ACTOR, operations=operations.values(), store_codes=gateway.stores)
 
     def protected_call(
         store_code: str,
@@ -404,7 +407,13 @@ def production_call() -> WalmartCall:
         operation = operations.get(path)
         if method != "GET" or operation is None or response_kind != "json":
             raise ReconPayoutError("WALMART_RECON_PATH_NOT_ALLOWED")
+        if not uses_gateway(migrated, store_code):
+            return call_walmart(store_code, method, path, query=query, response_kind=response_kind)
         try:
+            gateway = production_gateway()
+            actor = Actor.system(
+                "walmart-finance-recon", operations=operations.values(), store_codes=gateway.stores
+            )
             return gateway.call(store_code, operation, actor=actor, params=query)
         except GatewayError as error:
             # No fallback to V4; preserve the stable error for the existing sync results.

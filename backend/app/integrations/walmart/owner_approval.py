@@ -343,7 +343,9 @@ def _grant_exact_event(
             allow_writes=True,
         )
         if prepared.wire is not None:
-            public_wire.validate_store_headers(prepared.wire, prepared.headers, store)
+            public_wire.validate_store_headers(
+                prepared.wire, prepared.headers, store, prepared.query
+            )
         if (
             prepared.method != event["method"]
             or prepared.path != event["path"]

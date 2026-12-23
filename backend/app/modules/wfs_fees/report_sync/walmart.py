@@ -1,8 +1,4 @@
-"""调沃尔玛：只走店铺子服务器线路（公共层 ``integrations/walmart/store_server``，刘云龙终审 #427）。
-
-调用形如 ``walmart(store_code, operation_key, params=..., body=...)``，
-生产上是 ``WalmartGateway.call``
-（授权、调用审计、契约校验照旧），传输层是子服务器线路；**没有云函数直连的分支**。
+"""调沃尔玛：按店铺选择公共网关或旧线路，保留授权、调用审计和契约校验。
 只许财务的 5 个操作（``REPORT_OPERATIONS``）。
 公共层的错误码（``WFS_STORE_*`` / ``WFS_EXEC_*``）在这里翻成
 财务的 ``WFS_REPORT_*``（PMC 条件 C4：公共层不出财务的码），并分成几类：
@@ -98,6 +94,7 @@ def call(
     *,
     params: Mapping[str, Any] | None = None,
     body: Any = None,
+    submission_ref: str | None = None,
     passthrough: tuple[type[BaseException], ...] = (),
 ) -> Any:
     """passthrough：原样抛出、不归类的异常（Celery 软超时），由调用方记成超时。"""
@@ -109,6 +106,7 @@ def call(
             operation_key,
             params=dict(params) if params is not None else None,
             body=body,
+            **({"submission_ref": submission_ref} if submission_ref else {}),
         )
     except passthrough:
         raise
@@ -116,6 +114,15 @@ def call(
         code = getattr(exc, "code", None) or str(exc)
         code = code if isinstance(code, str) and _CODE.fullmatch(code) else type(exc).__name__
         # 先认「一定没发出」（含脚本联网前拒绝的 WFS_EXEC_INPUT_TOO_LARGE），再认体积超限
+        if code in {
+            "WALMART_GATEWAY_CONFIG_INVALID",
+            "WALMART_FINANCE_ROUTE_INVALID",
+            "WALMART_PERMISSION_DENIED",
+            "WALMART_STORE_NOT_AUTHORIZED",
+            "WALMART_SHARED_APPROVAL_REQUIRED",
+            "WALMART_APPROVAL_CONFIG_INVALID",
+        }:
+            raise NotReady(report_code(code)) from None
         if code in NOT_READY_CODES:
             raise NotReady(report_code(code)) from None
         if code in NOT_SENT_CODES:

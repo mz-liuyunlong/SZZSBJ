@@ -733,7 +733,7 @@ const reasonAliases: Record<string,string> = {
             <span>{applyProducts.length===1?"单件库存成本":"SKU 数量"}</span>
             <strong>
               {applyProducts.length===1
-                ? money(applyProducts[0]?.cost??0)
+                ? money(applyProducts[0]?.cost ?? Number.NaN)
                 : applyProducts.length+" 个"}
             </strong>
           </div>

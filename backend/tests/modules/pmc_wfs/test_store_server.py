@@ -30,10 +30,17 @@ from app.modules.pmc_wfs.store_server import (
 from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
 from tests.modules.pmc_wfs.test_creation_walmart import ALLOCATION, CREATED, STORE_ID, snapshot
 
-STORE = "HK2612"
-ALIAS = "wmt-hk2612"
+STORE = "HK0002"
+ALIAS = "wmt-hk0002"
 TOKEN = "synthetic-short-token"
-TICKET = "PMC-HK2612-20261211-01"
+TICKET = "PMC-HK0002-20261211-01"
+
+
+@pytest.fixture(autouse=True)
+def synthetic_route(monkeypatch):
+    from app.integrations.walmart.planner import STORE_ROUTES
+
+    monkeypatch.setitem(STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
 
 
 def token_provider(calls):
@@ -81,8 +88,8 @@ def prepared(key="inbound_shipments", **params):
     if key == "inbound_shipments":
         defaults = {
             "inboundOrderId": TICKET,
-            "fromCreatedDate": 1765000000000,
-            "toCreatedDate": 1766000000000,
+            "fromCreateDate": "2026-10-01T00:00:00.000Z",
+            "toCreateDate": "2026-10-02T23:59:59.999Z",
             "limit": 50,
             "offset": 0,
         }
@@ -165,7 +172,7 @@ def test_walmart_rejection_and_pdf_are_mapped():
 def test_unrouted_store_and_unknown_operation_never_reach_ssh():
     runner = Runner(reply(200, {}))
     with pytest.raises(StoreServerUnavailable, match="WFS_STORE_SERVER_NOT_ROUTED"):
-        transport(runner).execute(store_code="HK2613", request=prepared(), approval_ref=None)
+        transport(runner).execute(store_code="HK0003", request=prepared(), approval_ref=None)
     other = PreparedRequest("wfs_inbound_shipment_cancel", "DELETE", "/v3/x", {}, None, True)
     with pytest.raises(StoreServerUnavailable, match="WFS_STORE_SERVER_OPERATION_DENIED"):
         transport(runner).execute(store_code=STORE, request=other, approval_ref=None)
@@ -174,12 +181,12 @@ def test_unrouted_store_and_unknown_operation_never_reach_ssh():
 
 @pytest.mark.parametrize(
     "raw",
-    ['{"HK2612": "wmt hk2612"}', '{"hk2612": "a"}', '{"HK2612": "a", "HK2613": "a"}', "[1]", "x"],
+    ['{"HK0002": "wmt hk0002"}', '{"hk0002": "a"}', '{"HK0002": "a", "HK0003": "a"}', "[1]", "x"],
 )
 def test_host_map_is_strict(raw):
     with pytest.raises(StoreServerUnavailable):
         parse_hosts(raw)
-    assert parse_hosts('{"HK2612": "wmt-hk2612"}') == {"HK2612": "wmt-hk2612"}
+    assert parse_hosts('{"HK0002": "wmt-hk0002"}') == {"HK0002": "wmt-hk0002"}
 
 
 def test_shipped_executor_is_the_file_next_to_the_transport():
@@ -252,7 +259,7 @@ def test_create_then_label_through_the_store_server():
 
 
 def test_store_without_a_route_is_refused_before_holding_boxes():
-    gateway, _ = creation(Runner(reply(200, {})), stores=frozenset({"HK2613"}))
+    gateway, _ = creation(Runner(reply(200, {})), stores=frozenset({"HK0003"}))
     with pytest.raises(ApiError) as caught:
         gateway.validate(snapshot())
     assert caught.value.code == "WFS_STORE_NOT_ENABLED" and caught.value.status_code == 409
@@ -302,7 +309,7 @@ def test_route_not_ready_refuses_before_holding_boxes_and_before_sending(down, p
     with pytest.raises(ApiError) as caught:
         gateway.validate(snapshot())  # 确认创建 / 重试: before any box is held
     assert caught.value.code == code and caught.value.status_code == 503
-    assert "未占用箱子" in caught.value.message and "HK2612" in caught.value.message
+    assert "未占用箱子" in caught.value.message and "HK0002" in caught.value.message
     from app.modules.pmc_wfs.walmart_gateway import NotSent
 
     with pytest.raises(NotSent) as stopped:

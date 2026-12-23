@@ -15,7 +15,7 @@
 
 ## 1. 范围
 - 生成 PDF 只读；唯一的写 = 打开标签时记一笔次数（与打包单打印同一张记录表，加类型区分）。
-- 迁移 1 个：`ops_domestic_packing_print_logs` 加列 `kind`（`packing_slip` / `product_label`，非空，默认 `packing_slip`，已有行即为 `packing_slip`）+ CHECK。编号 0125（`20261218_0125_domestic_packing_print_kind`，接 #452 的 0124；合并前若 main 又进了新迁移，按 main 最新 + 1 重排）；有 `product_label` 行时拒绝 downgrade、不删数据。
+- 迁移 1 个：`ops_domestic_packing_print_logs` 加列 `kind`（`packing_slip` / `product_label`，非空，默认 `packing_slip`，已有行即为 `packing_slip`）+ CHECK。编号 0132（`20261223_0132_domestic_packing_print_kind`，接 20261222_0131_wfs_ref；合并前若 main 又进了新迁移，按 main 最新 + 1 重排）；有 `product_label` 行时拒绝 downgrade、不删数据。
 - 不调领星 / 沃尔玛；不改打包单打印内容；不写回领星备货单；不做批量下载。
 
 ## 2. 接口
@@ -71,7 +71,7 @@
 | 接口 | `GET /orders/{ident}/product-label.pdf`（`warehouse_router.py`），`WarehouseService.product_label`：先 404 后 422 |
 | 计次 | `POST /print-logs` 加 `kind`；`packing_print.record_prints(..., kind)`：`product_label` 只许 1 张、须能出标签；`print_counts(..., kind)` 分开算 |
 | 字段 | 列表 / 详情 `label_ready`、`label_block_reason`、`label_open_count`、`label_last_opened_at`、`label_last_opened_by` |
-| 迁移 | `20261218_0125_domestic_packing_print_kind`：加 `kind`（默认 `packing_slip`）+ CHECK `packing_print_kind`；有 `product_label` 行拒绝 downgrade |
+| 迁移 | `20261223_0132_domestic_packing_print_kind`：加 `kind`（默认 `packing_slip`）+ CHECK `packing_print_kind`；有 `product_label` 行拒绝 downgrade |
 | 前端 | `backendApi.backendFile`（带登录头取文件）；操作列「产品标签」按钮（点击时先开新窗口，取到 PDF 放进去，被拦则下载），「产品标签」列显示打开次数 / 不能出的原因 |
 | 测试 | `tests/modules/pmc_domestic/test_product_label.py`（编码 / 几何 / 文本 / 校验）；`test_packing_product_label_postgresql.py`（接口、一致性、分开计次、迁移，Domestic chain 作业）；前端 `packingProductLabel.test.ts`、`PackingWarehouseTable.test.tsx` |
 | 视觉核对 | 同一 GTIN / MSKU 与 8088 生成器各渲染 600dpi：条码区 0 像素差异，整张只有文字抗锯齿 48 像素差异 |

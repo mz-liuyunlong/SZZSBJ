@@ -516,12 +516,14 @@ def matches_analysis(row, filters, active):
     )
 
 
-def analysis_sort(row, sort, period):
+def analysis_sort(row, sort, period, *, can_view_cost=True):
     m = obj(row.get("metrics"))
     age = num(m.get("listing_days"))
     sales = num(m.get(f"sales_{period}d"))
     available = num(row.get("available"))
-    cost = num(m.get("purchase_unit_cost_usd"))
+    # purchase_unit_cost_usd is a profit formula input: never use it for order
+    # unless the caller holds field:sales:order-profit:gross-profit.
+    cost = num(m.get("purchase_unit_cost_usd")) if can_view_cost else None
     value = available * cost if available is not None and cost is not None else None
     k = identity(row)
     if sort == "age":

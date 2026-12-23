@@ -67,15 +67,25 @@ interface BackendEffectiveDataScopeEntry extends BackendDataScopeEntry {
 
 interface BackendUserDataScope {
   user_id: number;
+  version: string;
   items: BackendDataScopeEntry[];
   role_items: BackendDataScopeEntry[];
   effective_items: BackendEffectiveDataScopeEntry[];
+  deny_scope_types: RoleDataScopeEntry["scopeType"][];
 }
 
 export interface UserDataScopeState {
+  version: string;
   items: RoleDataScopeEntry[];
   roleItems: RoleDataScopeEntry[];
   effectiveItems: EffectiveUserDataScopeEntry[];
+  denyScopeTypes: RoleDataScopeEntry["scopeType"][];
+}
+
+export interface UserDataScopeChange {
+  version: string;
+  inheritScopeTypes: RoleDataScopeEntry["scopeType"][];
+  denyScopeTypes: RoleDataScopeEntry["scopeType"][];
 }
 
 function toScopeEntry(item: BackendDataScopeEntry): RoleDataScopeEntry {
@@ -84,12 +94,14 @@ function toScopeEntry(item: BackendDataScopeEntry): RoleDataScopeEntry {
 
 function toUserDataScopeState(data: BackendUserDataScope): UserDataScopeState {
   return {
+    version: data.version,
     items: data.items.map(toScopeEntry),
     roleItems: data.role_items.map(toScopeEntry),
     effectiveItems: data.effective_items.map((item) => ({
       ...toScopeEntry(item),
       source: item.source,
     })),
+    denyScopeTypes: data.deny_scope_types ?? [],
   };
 }
 
@@ -291,6 +303,7 @@ export async function loadUserDataScopes(userId: string): Promise<UserDataScopeS
 export async function saveUserDataScopes(
   userId: string,
   items: RoleDataScopeEntry[],
+  change: UserDataScopeChange,
 ): Promise<UserDataScopeState> {
   const normalized = items.flatMap((item) => {
     const scopeValue = item.scopeValue.trim();
@@ -298,7 +311,15 @@ export async function saveUserDataScopes(
   });
   const response = await backendRequest<BackendUserDataScope>(
     `/api/settings/rbac/users/${userId}/data-scopes`,
-    { method: "PUT", body: JSON.stringify({ items: normalized }) },
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        items: normalized,
+        expected_version: change.version,
+        inherit_scope_types: change.inheritScopeTypes,
+        deny_scope_types: change.denyScopeTypes,
+      }),
+    },
   );
   return toUserDataScopeState(response.data);
 }

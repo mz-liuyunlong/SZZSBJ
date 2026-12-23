@@ -4,13 +4,15 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, and_, case, func, or_, select, text, tuple_
+from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.celery_app import integration_sync_execution_queue_enabled
 from app.modules.integration_sync.execution_registry import (
     DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
     DISPATCH_RESERVATION_SECONDS,
+    dispatch_group,
+    sync_dispatch_capacity,
 )
 from app.modules.integration_sync.execution_registry import (
     RECOVERABLE_INTERFACE_KEYS as RECOVERABLE_INTERFACE_KEYS,
@@ -33,6 +35,7 @@ from app.modules.integration_sync.models import (
     LingxingProductListSkuRef,
     ParseJob,
     RawRetentionPolicy,
+    utc_now,
 )
 from app.modules.sku_detail.models import LingxingSkuIdentity
 
@@ -551,10 +554,13 @@ class IntegrationSyncRepository:
         request_kind: str | None,
         page: int,
         page_size: int,
+        scope_keys: set[str] | None = None,
     ) -> tuple[list[IntegrationSyncRunWorkItem], int]:
         statement = select(IntegrationSyncRunWorkItem).where(
             IntegrationSyncRunWorkItem.run_id == run_id
         )
+        if scope_keys is not None:
+            statement = statement.where(IntegrationSyncRunWorkItem.scope_key.in_(scope_keys))
         if status is not None:
             statement = statement.where(IntegrationSyncRunWorkItem.status == status)
         if request_kind is not None:
@@ -877,8 +883,16 @@ class IntegrationSyncRepository:
         *,
         limit: int,
     ) -> list[UUID]:
-        # Skip blocked and recently dispatched runs to prevent starvation. The
-        # worker's atomic claim remains the final authority on execution.
+        return list(
+            self.session.scalars(
+                self._runnable_query(queued_before)
+                .order_by(IntegrationSyncRun.queued_at, IntegrationSyncRun.id)
+                .limit(limit)
+            ).all()
+        )
+
+    @staticmethod
+    def _runnable_query(queued_before: datetime) -> Select[tuple[UUID]]:
         lock_key = case(
             (
                 (IntegrationSyncRun.provider == "lingxing")
@@ -890,40 +904,31 @@ class IntegrationSyncRepository:
             else_=IntegrationSyncRun.interface_key,
         )
         active = aliased(IntegrationSyncRun)
-        return list(
-            self.session.scalars(
-                select(IntegrationSyncRun.id)
-                .where(
-                    IntegrationSyncRun.status == "queued",
-                    tuple_(IntegrationSyncRun.provider, IntegrationSyncRun.interface_key).in_(
-                        list(RECOVERABLE_RUNS)
-                    ),
-                    IntegrationSyncRun.queued_at <= queued_before,
-                    ~select(IntegrationSyncLock.id)
-                    .where(
-                        IntegrationSyncLock.provider == IntegrationSyncRun.provider,
-                        IntegrationSyncLock.interface_key == lock_key,
-                    )
-                    .exists(),
-                    ~select(active.id)
-                    .where(
-                        active.provider == IntegrationSyncRun.provider,
-                        active.interface_key == IntegrationSyncRun.interface_key,
-                        active.status == "running",
-                    )
-                    .exists(),
-                    ~select(IntegrationSyncRunEvent.id)
-                    .where(
-                        IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
-                        IntegrationSyncRunEvent.event_type == "dispatch_reserved",
-                        IntegrationSyncRunEvent.occurred_at
-                        > queued_before - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
-                    )
-                    .exists(),
-                )
-                .order_by(IntegrationSyncRun.queued_at, IntegrationSyncRun.id)
-                .limit(limit)
-            ).all()
+        return select(IntegrationSyncRun.id).where(
+            IntegrationSyncRun.status == "queued",
+            tuple_(IntegrationSyncRun.provider, IntegrationSyncRun.interface_key).in_(
+                list(RECOVERABLE_RUNS)
+            ),
+            IntegrationSyncRun.queued_at <= queued_before,
+            ~select(IntegrationSyncLock.id)
+            .where(
+                IntegrationSyncLock.provider == IntegrationSyncRun.provider,
+                IntegrationSyncLock.interface_key == lock_key,
+            )
+            .exists(),
+            ~select(active.id)
+            .where(
+                active.provider == IntegrationSyncRun.provider,
+                active.interface_key == IntegrationSyncRun.interface_key,
+                active.status == "running",
+            )
+            .exists(),
+            ~select(IntegrationSyncRunEvent.id)
+            .where(
+                IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
+                *IntegrationSyncRepository._reserved_since(queued_before),
+            )
+            .exists(),
         )
 
     @staticmethod
@@ -1054,52 +1059,114 @@ class IntegrationSyncRepository:
             self.cancel_covered_scheduled_run(run, now=now, actor_ref="scheduler") for run in runs
         )
 
-    def _dedicated_dispatch_available(self, now: datetime) -> bool:
-        """Reserve at most one outstanding message for the single sync consumer.
+    @staticmethod
+    def _reserved_since(now: datetime) -> tuple[ColumnElement[bool], ...]:
+        return (
+            IntegrationSyncRunEvent.event_type == "dispatch_reserved",
+            IntegrationSyncRunEvent.occurred_at
+            > now - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
+        )
 
-        The transaction lock serializes competing scheduler/API publishers, not
-        business execution. A committed reservation survives publisher failure
-        and becomes recoverable after the existing message expiration interval.
-        """
+    def dispatch_candidates(self, now: datetime) -> list[UUID]:
+        """Oldest runnable heads across independent groups, bounded by free slots."""
+        run = IntegrationSyncRun
+        event = IntegrationSyncRunEvent
+        # One snapshot across queued -> running. Count each run once even after
+        # retries. Purchase sync commits success before its board refresh ends,
+        # so the remaining worker lease still occupies the group and slot.
+        occupied_ids = (
+            select(run.id)
+            .where(run.status == "running")
+            .union(
+                select(event.run_id)
+                .join(run, run.id == event.run_id)
+                .where(run.status == "queued", *self._reserved_since(now)),
+                select(IntegrationSyncLock.run_id),
+            )
+        )
+        occupied = self.session.execute(
+            select(run.provider, run.interface_key).where(
+                tuple_(run.provider, run.interface_key).in_(list(RECOVERABLE_RUNS)),
+                run.id.in_(occupied_ids),
+            )
+        ).all()
+        free = sync_dispatch_capacity() - len(occupied)
+        if free <= 0:
+            return []
+        blocked = {dispatch_group(provider, key) for provider, key in occupied}
+        # Bound the result by interface count, not by an arbitrary oldest-N
+        # backlog: 100 queued SP runs must not hide an unrelated task.
+        heads = (
+            self._runnable_query(now)
+            .add_columns(
+                run.provider,
+                run.interface_key,
+                run.queued_at,
+                func.row_number()
+                .over(
+                    partition_by=(run.provider, run.interface_key),
+                    order_by=(run.queued_at, run.id),
+                )
+                .label("position"),
+            )
+            .subquery()
+        )
+        rows = self.session.execute(
+            select(heads.c.id, heads.c.provider, heads.c.interface_key)
+            .where(heads.c.position == 1)
+            .order_by(heads.c.queued_at, heads.c.id)
+        )
+        chosen: list[UUID] = []
+        for run_id, provider, key in rows:
+            group = dispatch_group(provider, key)
+            if group not in blocked:
+                chosen.append(run_id)
+                blocked.add(group)
+                if len(chosen) == free:
+                    break
+        return chosen
+
+    def claim_has_reservation(self, run_id: UUID) -> bool:
+        """Fence a delayed message against slot reuse during lease expiry."""
         if self.session.get_bind().dialect.name == "postgresql":
-            acquired = self.session.scalar(select(func.pg_try_advisory_xact_lock(20261208, 701)))
-            if not acquired:
-                return False
-        busy = self.session.scalar(
-            select(IntegrationSyncRun.id)
-            .where(
-                IntegrationSyncRun.status == "running",
-                tuple_(IntegrationSyncRun.provider, IntegrationSyncRun.interface_key).in_(
-                    list(RECOVERABLE_RUNS)
-                ),
+            # The worker already owns the run row. Publishers use SKIP LOCKED
+            # for that row, so they never wait in the opposite lock order.
+            self.session.scalar(select(func.pg_advisory_xact_lock(20261208, 701)))
+        return (
+            self.session.scalar(
+                select(IntegrationSyncRunEvent.id)
+                .where(IntegrationSyncRunEvent.run_id == run_id, *self._reserved_since(utc_now()))
+                .limit(1)
             )
-            .limit(1)
+            is not None
         )
-        if busy is not None:
-            return False
-        outstanding = self.session.scalar(
-            select(IntegrationSyncRunEvent.id)
-            .join(IntegrationSyncRun, IntegrationSyncRun.id == IntegrationSyncRunEvent.run_id)
-            .where(
-                IntegrationSyncRun.status == "queued",
-                IntegrationSyncRunEvent.event_type == "dispatch_reserved",
-                IntegrationSyncRunEvent.occurred_at
-                > now - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
-            )
-            .limit(1)
-        )
-        return outstanding is None
+
+    def _try_dispatch_lock(self) -> bool:
+        if self.session.get_bind().dialect.name != "postgresql":
+            return True
+        return bool(self.session.scalar(select(func.pg_try_advisory_xact_lock(20261208, 701))))
+
+    def reserve_scheduled_batch(self, now: datetime) -> list[IntegrationSyncRun]:
+        """Commit the whole batch before the first worker can race the next slot."""
+        if not self._try_dispatch_lock():
+            return []
+        return [
+            run
+            for run_id in self.dispatch_candidates(now)
+            if (run := self._reserve_run(run_id, now)) is not None
+        ]
 
     def reserve_dispatch(self, run_id: UUID, now: datetime) -> IntegrationSyncRun | None:
-        """Serialize broker publication reservations on the durable queued run."""
+        """Manual and retry requests cannot overtake the oldest eligible run."""
         if integration_sync_execution_queue_enabled():
-            if not self._dedicated_dispatch_available(now):
+            if not self._try_dispatch_lock():
                 return None
-            # All entry points share oldest-runnable selection. A newer manual
-            # request remains durable and the scheduler dispatches it in turn.
-            oldest = self.list_recoverable_queued_run_ids(now, limit=1)
-            if not oldest or oldest[0] != run_id:
+            candidates = self.dispatch_candidates(now)
+            if not candidates or candidates[0] != run_id:
                 return None
+        return self._reserve_run(run_id, now)
+
+    def _reserve_run(self, run_id: UUID, now: datetime) -> IntegrationSyncRun | None:
         run = self.get_run_for_update(run_id, skip_locked=True)
         if run is None or run.status != "queued":
             return None
@@ -1109,9 +1176,7 @@ class IntegrationSyncRepository:
             select(IntegrationSyncRunEvent.id)
             .where(
                 IntegrationSyncRunEvent.run_id == run_id,
-                IntegrationSyncRunEvent.event_type == "dispatch_reserved",
-                IntegrationSyncRunEvent.occurred_at
-                > now - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),
+                *self._reserved_since(now),
             )
             .limit(1)
         )

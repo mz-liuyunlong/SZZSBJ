@@ -31,6 +31,7 @@ from app.integrations.lingxing.token_manager import (
     get_shared_lingxing_token_manager,
 )
 from app.modules.business_rules.constants import DEFAULT_STORE_COMMISSION_RATE
+from app.modules.integration_sync.ad_daily import AD_TYPES, ITEM_PARSERS, REPORTS, validate_row
 from app.modules.integration_sync.catalog import IntegrationCatalogService
 from app.modules.integration_sync.data_pages_catalog import DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY
 from app.modules.integration_sync.listing_product_tags_sync import (
@@ -50,7 +51,7 @@ WALMART_PLATFORM_CODE = "10008"
 WALMART_PLATFORM_CODE_INT = 10008
 CHINA_TZ = ZoneInfo("Asia/Shanghai")
 LA_TZ = ZoneInfo("America/Los_Angeles")
-SP_CAMPAIGN_TYPES = ("sponsoredProducts-manual", "sponsoredProducts-auto", "sba", "video")
+SP_CAMPAIGN_TYPES = REPORTS["SP"].filters
 
 # Listing refresh owns only provider-sourced attributes and derived metrics.  Fields
 # maintained by operators or other business modules deliberately do not appear here.
@@ -181,6 +182,8 @@ class DataPagesRealSyncSummary:
     refund_rows: int = 0
     refund_unresolved_rows: int = 0
     return_permission_403: bool = False
+    report_rows: int = 0
+    report_written: int = 0
     ad_rows: int = 0
     ad_mapped_rows: int = 0
     ad_unresolved_rows: int = 0
@@ -495,6 +498,8 @@ class DataPagesRealSyncRunner:
         self.business_date = business_date
         self.page_size = page_size
         self.campaign_type = campaign_type
+        self.ad_pages: dict[str, list[dict[str, str]]] = {}
+        self._foundation_ad_pages: list[tuple[Any, ...]] = []
         self.max_advertisers = max(1, max_advertisers)
         self.heartbeat = heartbeat
         self.summary = DataPagesRealSyncSummary(source_account_ref, business_date)
@@ -543,9 +548,9 @@ class DataPagesRealSyncRunner:
             )
             refunds = self._fetch_return_all()
 
-            ad_rows: list[dict[str, Any]] = []
-            for advertiser_id in self.advertiser_ids[: self.max_advertisers]:
-                ad_rows.extend(self._fetch_ads_all(advertiser_id))
+            # Only the three task-center reports can publish an ad day. A legacy
+            # all-in-one replay must not replace SB/SV with a partial SP snapshot.
+            self.summary.skipped_interfaces.append("ads:managed_by_task_center")
 
             self.summary.store_rows = self._write_stores(stores)
             self.summary.advertiser_rows = self._write_advertisers(advertisers)
@@ -553,11 +558,9 @@ class DataPagesRealSyncRunner:
             self.summary.sales_rows = self._write_sales(sales_rows)
             self.summary.order_rows = self._write_orders(orders)
             self.summary.refund_rows = self._write_refunds(refunds)
-            self.summary.ad_rows = self._write_ads(ad_rows)
 
             self.summary.order_unresolved_rows = self._resolve_order_items()
             self.summary.refund_unresolved_rows = self._resolve_refund_items()
-            self._resolve_ads(ad_rows)
 
             self.summary.mart_daily_sales_rows = self._refresh_daily_sales_mart()
             self.summary.mart_order_profit_rows = self._refresh_order_profit_mart()
@@ -592,7 +595,9 @@ class DataPagesRealSyncRunner:
         if self.heartbeat is not None:
             self.heartbeat()
         self.summary.requested_interfaces.append(spec.interface_key)
-        foundation_blob_id = self._persist_raw_blob(parser_key, response.response_json, response.pulled_at)
+        foundation_blob_id = self._persist_raw_blob(
+            parser_key, response.response_json, response.pulled_at
+        )
         if response.provider_code not in {None, 0, 200}:
             if parser_key == "walmart_return_order_list" and response.provider_code == 403:
                 self.summary.return_permission_403 = True
@@ -600,15 +605,25 @@ class DataPagesRealSyncRunner:
                 if marker not in self.summary.skipped_interfaces:
                     self.summary.skipped_interfaces.append(marker)
                 return response
+            if parser_key in ITEM_PARSERS:
+                raise DataPagesRealSyncError(
+                    f"ADS_{self.campaign_type}_PROVIDER_{response.provider_code}"
+                )
             raise DataPagesRealSyncError(f"DATA_PAGES_PROVIDER_FAILED:{spec.interface_key}")
-        if parser_key in ("walmart_ad_item_sp_list", "walmart_advertiser_list"):
+        if parser_key in ITEM_PARSERS and foundation_blob_id:
+            self.ad_pages.setdefault(str(body["advertiserIds"][0]), []).append(
+                {"id": str(foundation_blob_id), "at": response.pulled_at.isoformat()}
+            )
+        if parser_key in ITEM_PARSERS or parser_key == "walmart_advertiser_list":
             try:
                 from app.modules.new_products.sku_ad_foundation_runtime import collect_ad_page
 
                 collect_ad_page(self, parser_key, foundation_blob_id, response)
             except Exception as exc:
                 self._foundation_ad_capture_failed = True
-                logging.getLogger(__name__).warning("foundation_ad_capture_failed error_type=%s", type(exc).__name__)
+                logging.getLogger(__name__).warning(
+                    "foundation_ad_capture_failed error_type=%s", type(exc).__name__
+                )
         return response
 
     def _fetch_offset_all(
@@ -695,6 +710,8 @@ class DataPagesRealSyncRunner:
             rows.extend(current)
             total = _total_of(response.response_json)
             if not current or len(current) < size or (total and len(rows) >= total):
+                if parser_key == "walmart_advertiser_list" and total and total != len(rows):
+                    raise DataPagesRealSyncError("ADS_ADVERTISER_SCOPE_INCOMPLETE")
                 return rows
             page_no += 1
         raise DataPagesRealSyncError(f"DATA_PAGES_MAX_PAGES_EXCEEDED:{spec.interface_key}")
@@ -724,27 +741,70 @@ class DataPagesRealSyncRunner:
         raise DataPagesRealSyncError("DATA_PAGES_MAX_PAGES_EXCEEDED:walmartReturnOrderList")
 
     def _fetch_ads_all(self, advertiser_id: str) -> list[dict[str, Any]]:
-        spec = DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY["walmart_ad_item_sp_list"]
+        report = REPORTS.get(self.campaign_type)
+        if report is None:
+            raise DataPagesRealSyncError("ADS_UNKNOWN_REPORT")
+        spec = DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY[report.parser]
         size = min(self.page_size, 200)
         rows: list[dict[str, Any]] = []
-        previous_signature: str | None = None
+        signatures: set[str] = set()
+        expected = 0
         for page_no in range(1, spec.default_max_pages + 1):
             response = self._request_page(
-                "walmart_ad_item_sp_list",
+                report.parser,
                 self._ad_item_body(advertiser_id, page_no, size),
                 page_no=page_no,
                 page_size=size,
                 body_suffix="advertiserId",
             )
+            payload = response.response_json
+            data = payload.get("data") if isinstance(payload, dict) else None
+            raw = data.get("list") if isinstance(data, dict) else data
             current = list(response.rows)
-            signature = _page_signature(current) if current else None
-            if current and previous_signature == signature:
-                raise DataPagesRealSyncError("DATA_PAGES_PAGINATION_STALLED:walmartAdItemSpList")
-            previous_signature = signature
+            if (
+                response.provider_code not in (0, 200)
+                or not isinstance(raw, list)
+                or raw != current
+                or len(raw) > size
+            ):
+                raise DataPagesRealSyncError("ADS_PAGE_INVALID")
+            # Lingxing sometimes sends a zero envelope total on nonempty pages.
+            # Never let it hide a positive nested total or truncate a full page.
+            totals = [
+                _total_of({"total": part["total"]})
+                for part in (payload, data)
+                if isinstance(part, dict) and "total" in part
+            ]
+            if None in totals:
+                raise DataPagesRealSyncError("ADS_TOTAL_INVALID")
+            for total in totals:
+                if total:
+                    if expected and expected != total:
+                        raise DataPagesRealSyncError("ADS_TOTAL_CHANGED")
+                    expected = total
+            if not current and not rows and not totals:
+                raise DataPagesRealSyncError("ADS_EMPTY_UNCONFIRMED")
+            signature = _page_signature(current)
+            if current and signature in signatures:
+                raise DataPagesRealSyncError("ADS_PAGINATION_STALLED")
+            signatures.add(signature)
+            for row in current:
+                validate_row(row, self.campaign_type, advertiser_id)
+                for field_name in ("startDate", "endDate"):
+                    if (
+                        row.get(field_name)
+                        and str(row[field_name])[:10] != self.business_date.isoformat()
+                    ):
+                        raise DataPagesRealSyncError("ADS_BUSINESS_DATE_MISMATCH")
             rows.extend(current)
-            if not current or len(current) < size:
+            if len(current) < size:
+                if expected and (
+                    len(rows) != expected
+                    or len({_ad_identity_hash(row) for row in rows}) != expected
+                ):
+                    raise DataPagesRealSyncError("ADS_PAGINATION_INCOMPLETE")
                 return rows
-        raise DataPagesRealSyncError("DATA_PAGES_MAX_PAGES_EXCEEDED:walmartAdItemSpList")
+        raise DataPagesRealSyncError("ADS_MAX_PAGES_EXCEEDED")
 
     def _persist_raw_blob(
         self,
@@ -838,11 +898,11 @@ class DataPagesRealSyncRunner:
 
     def _ad_item_body(self, advertiser_id: str, page: int, size: int) -> dict[str, Any]:
         advertiser_value: int | str = (
-            int(advertiser_id) if advertiser_id.isdecimal() else advertiser_id
+            int(advertiser_id)
+            if advertiser_id.isdecimal() and not advertiser_id.startswith("0")
+            else advertiser_id
         )
-        campaign_types = (
-            list(SP_CAMPAIGN_TYPES) if self.campaign_type == "SP" else [self.campaign_type]
-        )
+        campaign_types = list(REPORTS[self.campaign_type].filters)
         return {
             "advertiserIds": [advertiser_value],
             "campaignType": campaign_types,
@@ -1309,12 +1369,12 @@ class DataPagesRealSyncRunner:
                 text(
                     "insert into fact_walmart_ad_item_sp_daily "
                     "(id, business_date_la, source_account_ref, advertiser_id, store_id, item_id, msku, "
-                    "campaign_id, ad_group_id, ad_item_id, source_line_hash, source_key, ad_spend_amount, "
+                    "campaign_id, ad_group_id, ad_item_id, source_line_hash, source_key, ad_type, ad_spend_amount, "
                     "ad_spend_currency_code, attributed_sales_amount, attributed_sales_currency_code, attributed_orders, attributed_units, "
                     "advertised_sku_sales_amount, advertised_sku_sales_currency_code, advertised_sku_units, num_ads_clicks, num_ads_shown, acos, "
                     "roas, cpc, ctr, cvr, synced_at, created_at, updated_at) values (:id, :business_date_la, "
                     ":source_account_ref, :advertiser_id, :store_id, :item_id, :msku, :campaign_id, "
-                    ":ad_group_id, :ad_item_id, :source_line_hash, :source_key, :ad_spend_amount, "
+                    ":ad_group_id, :ad_item_id, :source_line_hash, :source_key, :ad_type, :ad_spend_amount, "
                     ":ad_spend_currency_code, :attributed_sales_amount, :attributed_sales_currency_code, :attributed_orders, :attributed_units, "
                     ":advertised_sku_sales_amount, :advertised_sku_sales_currency_code, :advertised_sku_units, :num_ads_clicks, :num_ads_shown, "
                     ":acos, :roas, :cpc, :ctr, :cvr, :synced_at, :created_at, :updated_at) on conflict "
@@ -1346,6 +1406,7 @@ class DataPagesRealSyncRunner:
                     "ad_item_id": _field(row, "adItemId"),
                     "source_line_hash": line_hash,
                     "source_key": _field(row, "key"),
+                    "ad_type": AD_TYPES.get(str(row.get("campaignType"))),
                     "ad_spend_amount": _decimal(row.get("adSpend")),
                     "ad_spend_currency_code": "USD",
                     "attributed_sales_amount": _decimal(row.get("attributedSales")),
@@ -1828,7 +1889,7 @@ def _rows_for(parser_key: DataPagesParserKey, payload: JsonValue) -> list[dict[s
     if parser_key in {
         "walmart_listing_list",
         "walmart_advertiser_list",
-        "walmart_ad_item_sp_list",
+        *ITEM_PARSERS,
         "sale_stat_page_list",
         "order_v2_list",
         "walmart_return_order_list",

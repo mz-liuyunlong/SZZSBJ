@@ -1,4 +1,5 @@
 import ReportExportButton from "@/pages/products/components/ReportExportButton";
+import { hasPermission } from "@/shared/permissions/mockAccess";
 /** WFS clearance center: native React/AntD mock acceptance, no production API. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Card, Segmented, Select, Space, Tabs, Typography, message, Drawer } from "antd";
@@ -38,7 +39,8 @@ const STAT_ICONS:Record<string,ReactNode>=statIcons;
 const analysisDefaults=ANALYSIS_FIELDS.map(([key])=>key);
 const managementDefaults=MANAGEMENT_FIELDS.map(([key])=>key);
 
-export default function ClearanceCenterPage({page}:{page:NavigationPage}){
+export default function ClearanceCenterPage({page,permissions}:{page:NavigationPage;permissions:readonly string[]}){
+ const canExport=hasPermission(permissions,"action:products:listing-management:export");
  const [data,setData] = useState<StoredClearance>(()=>({
   tasks:(import.meta.env.DEV && import.meta.env.MODE !== "test") ? [{
    id:"DEMO-CLR-001",lines:[{id:"DEMO-CLR-201",qty:120,sold:0,removed:0,disposed:0}],
@@ -357,9 +359,9 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
  return <PageShell page={page}>
   <div className="clearance-center">
    <div className="clearance-heading"><div><Typography.Title level={4}>WFS 清货中心</Typography.Title><Typography.Text type="secondary">WFS 库存风险识别与主动清货申请 · 申请通过统一审批工作台审核</Typography.Text></div></div><Card size="small" className="clearance-main-card">
-    <div className="clearance-tabs"><Tabs activeKey={tab} onChange={selectTab} items={[{key:"analysis",label:"清货分析 " + (remoteTotal ?? candidates.length)},{key:"system",label:"系统清货 "+applicationGroups.system.length},{key:"management",label:"清货管理 "+applicationGroups.manual.length}]} tabBarExtraContent={<Space><ReportExportButton key={tab} buttonLabel={tab==="analysis"?undefined:"全部清货导出"} scopeLabel={tab==="analysis"?undefined:"全部申请来源（系统及人工）"} report={tab==="analysis"?"clearance-analysis":"clearance-management"}
+    <div className="clearance-tabs"><Tabs activeKey={tab} onChange={selectTab} items={[{key:"analysis",label:"清货分析 " + (remoteTotal ?? candidates.length)},{key:"system",label:"系统清货 "+applicationGroups.system.length},{key:"management",label:"清货管理 "+applicationGroups.manual.length}]} tabBarExtraContent={<Space>{canExport && <ReportExportButton key={tab} buttonLabel={tab==="analysis"?undefined:"全部清货导出"} scopeLabel={tab==="analysis"?undefined:"全部申请来源（系统及人工）"} report={tab==="analysis"?"clearance-analysis":"clearance-management"}
         filters={{keyword:filters.query,search_type:searchType,store_refs:filters.store,owner_names:filters.owner,
-          risk_levels:filters.risk,status:filters.status,quick:filters.quick,sort:filters.sort,period,high_coverage:data.rules.highCoverage}}/>
+          risk_levels:filters.risk,status:filters.status,quick:filters.quick,sort:filters.sort,period,high_coverage:data.rules.highCoverage}}/>}
       <Button type="text" size="small" icon={showStats?<EyeInvisibleOutlined/>:<EyeOutlined/>} onClick={()=>setShowStats(x=>!x)}>{showStats?"隐藏统计":"显示统计"}</Button><Button type={rulesOpen?"primary":"text"} icon={<SettingOutlined/>} onClick={()=>{if(!rulesOpen){setRulesReady(false);setRulesOpen(true);}}}>规则配置</Button></Space>}/></div>
     <>
      {showStats&&<ManagementStatCards ariaLabel={tab==="analysis"?"清货分析统计":tab==="system"?"系统清货统计":"清货管理统计"} cards={metrics} activeKey={activeStat} onCardClick={onStat}/>}

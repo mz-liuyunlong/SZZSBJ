@@ -1,13 +1,58 @@
 # Data Interface Registry
 
-## 2026-12-18 仓库打包产品标签（迁移 0125，candidate）
+## 2026-12-18 仓库打包产品标签（迁移 0132，candidate）
 
 PRP：`PRPs/pmc-domestic-packing-product-label.md`；API：`docs/api/pmc-domestic-packing-materials-api.md` D5。不调领星 / 沃尔玛，GTIN / MSKU 只取打包单审批快照。
 
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
 | `GET /api/pmc/domestic/packing-warehouse/orders/{id}/product-label.pdf` | 已审批打包单的产品标签 PDF（纯 Python 生成，不加依赖）；只读；权限同仓库打包查看 + 来源账号范围 | candidate |
-| `ops_domestic_packing_print_logs.kind`（0125） | `packing_slip` / `product_label`，旧行默认 `packing_slip`；打开标签和打印打包单分开计次 | candidate |
+| `ops_domestic_packing_print_logs.kind`（0132） | `packing_slip` / `product_label`，旧行默认 `packing_slip`；打开标签和打印打包单分开计次 | candidate |
+
+## fin-wpa-1222 · 按站外广告扣款行核对消耗
+
+[数据源决策](../data-sources/decisions/fin-wpa-1222.md) · [PRP](../../PRPs/fin-wpa-1222.md)。财务读取同店账单期的 walmart_account_rows 及有效账单扣款，核对已发布 SP/SV/SB 日报。沿用既有对平 detail，仅商品归期变化。
+
+## ADS-STORE-1222 · 站外广告归店
+
+[决策](../data-sources/decisions/integration-sync-ad-store-decision.md) · [PRP](../../PRPs/ads-store-1222.md)。按发布清单、当前事实、去重来源键、来源观测和同日正金额佐证读取店铺级费用。仅进入分期广告核差，不写共享事实、商品、实扣或利润。
+
+## fin-sp-period-1222 · 结算利润费用归期（本地）
+
+[补充 PRP](../../PRPs/fin-sp-period-1222.md) 和 [核对步骤](../runbooks/finance-settlement-profit-store-month.md)。读取同来源同店 mart_walmart_bill_periods 的平台账期、ods_lingxing_walmart_bill_lines 的过账日期及金额、ods_walmart_sem_billing_records 的发票和 ods_walmart_sem_performance_daily。站内日报沿用已发布批次。入仓费核差使用 fact_walmart_wfs_fee_lines 的 settlement 原行。结果仍写原店铺月利润和分期对平，保留冻结保护。无新接口、表、任务或权限。
+
+## TC-SYNC-3 · 任务中心受控并发（本地验证）
+
+[PRP](../../PRPs/TC-SYNC-3-1221.md) · [配置与回退](../runbooks/task-center-sync-capacity.md)
+
+沿用 gov_integration_sync_runs、gov_integration_sync_run_events、gov_integration_sync_locks。事务内计算运行、预约和持锁任务，占用按任务去重。可配置并发仅用于现有专用同步队列。未增加供应商接口、列、权限或任务开关，未改变业务数据来源及归期。
+
+## 2026-12-21 Walmart 三类广告日报（本地开发，生产未切换）
+
+[数据源决策](../data-sources/decisions/walmart-ads-daily-sync-decision.md) · [PRP](../../PRPs/walmart-ads-daily-sync.md) · [任务中心 SOP 与回滚](../runbooks/walmart-ads-daily-sync.md)
+
+| 任务或数据集 | 来源与用途 | 约束 |
+|---|---|---|
+| walmartAdItemSpList | 领星 reportAdItemSpList，SP 手动、自动 | 复用原配置 |
+| walmartAdItemSbList | 领星 reportAdItemSbList，sba | 新配置默认关闭 |
+| walmartAdItemSvList | 领星 reportAdItemSvList，video | 新配置默认关闭 |
+| gov_walmart_ad_daily_coverage | 来源账号、洛杉矶日、类型、广告主、执行批次、脱敏页引用、条数、USD 和发布时间 | 单类型覆盖不代表整日完成 |
+| fact_walmart_ad_item_sp_daily.ad_type | 三类齐全后按日发布，sp / sb / sv | 历史未分类允许 NULL，禁止默认归 SP |
+
+任务中心沿用 POST /api/integrations/sync-configs/{config_id}/backfill、现有权限和审计。广告补数窗口最多 31 个洛杉矶业务日。财务结算读取及历史重算另行验收。
+
+## 2026-12-18 通知指标目录 P1（candidate）
+
+数据源决策：`docs/data-sources/decisions/notification-metrics-catalog-decision.md`；PRP：`PRPs/notification-metrics-catalog.md`；API：`docs/api/notification-metrics-catalog.md`；SOP：`docs/sop/notification-metrics-catalog.md`；交接：`docs/delivery/notification-metrics-catalog-handoff.md`。仅唯一采购逾期指标，P1 只做草稿与合成模拟，投递 0，无外发、无外部 API、无生产迁移。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `GET /api/business-rules/notification-rules/pages`、`GET /api/business-rules/notification-rules/metrics` | 只读代码内注册表 `backend/app/modules/notification_rules/metric_registry.py`；目录依赖 `page:settings:fee-rules:view`，逐指标 `page:pmc:purchase-board:view`；不读 `dws_purchase_board` 业务行；`freshness_max_minutes=null`（1560 仅候选） | candidate |
+| `GET/POST/PUT /api/business-rules/notification-rules`（空后缀，无 `/rules`；含 `/{rule_id}/versions`、`/{rule_id}/restore/{version}`）、`POST /api/business-rules/notification-rules/simulate` | 旧草稿存 `biz_notification_templates` 的 `nr2_` 文档；新 `metric_alert` RuleSpec 增加 `page_key/metric_key`；模拟纯合成、`delivery_count=0`；`enabled=true` 写前 409；维护停写 409 | candidate |
+| 注册表元数据（`page_key`、`metric_key`、`condition_fields`、`scope_fields`、`authority_table`、`authority_fields`、`freshness_field` 等） | NEW_SYSTEM_OWNED；`metric_registry.py` 代码常量；不落表、无运行时写；`status=READY_FOR_PRP` 仅本期一项 | candidate |
+| `ops_notification_rule_quarantine`、`ops_notification_rule_maintenance`（迁移 0124） | NEW_SYSTEM_OWNED；`backend/alembic/versions/20261218_0124_notification_quarantine.py`；隔离记录保留 original_row/actor/reason/rule_version/conflict_detail，持久门禁 `control_key=notification_rule_write` 初始 false；有隔离记录或门禁开时 downgrade 失败关闭 | candidate |
+| `dws_purchase_board` 指标字段血缘 | 仅 REBUILD_SYNC 血缘依据，P1 目录/模拟不读业务行；数据源决策已列字段 | candidate |
+| 前端：设置 → 业务配置 → 通知规则 通知 tab；数据中心 → API文档 →「通知指标目录」 | `NotificationRulesPanel` + `notificationRulesApi.ts`；帮助 `/help/notification-metrics-catalog.html`；API 文档模块注册于 `apiDocsMockData.ts`（`data_center.api_docs.view` 控制） | candidate |
 
 ## Walmart V3 部署策略同步（candidate）
 
@@ -25,6 +70,8 @@ PRP：`PRPs/pmc-domestic-packing-product-label.md`；API：`docs/api/pmc-domesti
 
 PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。
 
+两项任务共用任务中心「立即同步」入口。手动入队校验领星接口规格、任务和接口开关，沿用执行权限与来源账号范围。数据来源、调度和落表规则不变。
+
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
 | 任务中心 `lingxing` / `wfsShipmentList`（handler `lingxing.pmc_wfs.shipment_list.v1`，家族 `pmc_wfs`） | 领星 `LX-C95DBD64F2A9` `POST /cepf/warehouse/api/openApi/queryWFSCargoPage`，query-sign；请求体只有 offset / length（200）/ start_time / end_time（按创建时间，默认北京明天往前 366 天整窗重拉），全部店铺；默认关闭，打开后建议 cron `10 5,17 * * *`（UTC） | candidate |
@@ -32,6 +79,10 @@ PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-
 | `ods_lingxing_wfs_shipments` / `ods_lingxing_wfs_shipment_items`（0124） | 当前状态，按 账号 + 店铺键 + 货件号 / 货件行 + MSKU + GTIN 覆盖写；不删，`missing_since` / `last_seen_at` / `content_changed_at`；数量空存 NULL；时间 UTC；无价格列。财务 WFS 费用以后只读复用 | candidate |
 | `ods_lingxing_shipping_lists` / `ods_lingxing_shipping_list_items` / `ods_lingxing_shipping_list_logistics`（0124） | 当前状态，按 账号 + 发货单号 覆盖写；商品行带货件号（关联货件表），运单号单独一张（众壹 PR-3 用）；价格 / 费用不进 ODS。与财务 `ods_lingxing_fin_shipping_*`（v2）互不读写 | candidate |
 | 原始层 `ods_api_raw_blobs` / `ods_api_raw_request_refs` | 每页响应（脱敏凭证）；保留策略 `lingxing-pmc-wfs-shipment-list-v1`、`lingxing-pmc-wfs-shipping-list-v1`（热存 365 天） | candidate |
+
+## 2026-12-21 财务 WFS 费用明细手工导入
+
+`POST /api/finance/wfs-fees/imports` 仅接收卖家后台的入库运输报告（CSV 或 ZIP）。结算与仓储费报表继续由现有报表拉取任务处理。
 
 ## 2026-12-12 WFS 费用报表自动拉取（WF-1，迁移 0119，candidate）
 
@@ -41,6 +92,7 @@ PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-
 
 | 接口/数据集 | 来源/边界 | 状态 |
 |---|---|---|
+| 财务 WFS 定向补拉 | 模拟验证；授权店铺和精确闭区间 → 运行工作项快照 → 财务报表任务 → 既有导入链。选项、预览、提交和重试契约见[接口说明](../api/integration-sync-task-api.md)，线路沿用 WF-1 | 本地实现 |
 | 任务中心 `walmart` / `walmartWfsFeeReports`（handler `walmart.wfs_fee_reports.v2`，家族 `walmart_wfs_fee`，运行上限 10 分钟） | 每 5 分钟：排期（每店结算报表「今天往前 45 天～昨天」、每月 3 日起上个自然月仓储费）+ 挑出到点的步骤投 Celery；本身不调沃尔玛；登记脚本 `scripts/bootstrap_walmart_wfs_fee_governance.py`，接口可用、配置关、定时关 | candidate |
 | Celery `wfs_fees.report_step`（integration 队列） | 一步一个任务：列请求 / 下单 / 查状态 60 秒，下载 120 秒（硬限 +30 秒）；只走店铺子服务器线路，只许 `GET/POST /v3/reports/reportRequests`、`GET /v3/reports/reportRequests/{id}`、`GET /v3/reports/downloadReport`（zip）、`POST /v3/growth/reviews-accelerator/items` | candidate |
 | `ops_walmart_wfs_report_jobs`（0091 表，0119 加列） | `report_type` 白名单加 `REVIEW_ACCELERATOR`；加 `walmart_status`、`warnings`（JSONB，只存文字）、`dispatch_token` / `dispatched_at`（防重复投递） | candidate |
@@ -745,3 +797,38 @@ No new permission catalog entries, migrations, provider endpoints, business tabl
 | woocommerce/woocommerceAutoPublish | 完整八站目录及 Listing MART；逐站补齐，scope_key=host:item_id；WOO_PUBLISH_SITE_PLAN 记录分状态 pair 数；未知仅 GET 原站 | 既有任务中心权限和独占刊登门禁 |
 
 不新增对外 API、权限或队列；历史商品不修改不删除。详见 docs/api/woocommerce-auto-publish.md 和 docs/sop/woocommerce-auto-publish.md。
+
+## 通知规则中心 V2
+| 功能 | 数据输入和输出 | 访问 |
+|---|---|---|
+| 通知规则管理 | /api/business-rules/notification-studio，版本、草稿、试发和投递查询；ops_notice_versions / heads / states / outbox | 超级管理员，持久用户校验，按治理账号绑定 |
+| 定时判断 | 八个页面的现有数据表与有效人员映射，逐页字段见 docs/data-sources/decisions/notification-studio.md | business_connectors.notification_tick，按试发与自动发送分别校验，自动发送仅限当前上线版本 |
+| 目标复核 | 已启用飞书群机器人、应用可见目录、有效用户绑定，动态归属沿用负责人映射 | 试发或上线时校验，Worker 在投递前复核，沿用投递记录与限额 |
+
+契约见 docs/api/notification-studio.md。启用新规则须明确指定数据有效期。旧版 P1 目录维持草稿范围。
+
+## 2026-12-22 SEM 广告调用迁移（本地）
+
+SEM 广告使用 walmart-sem-sync。扣费查询、报表申请、状态和下载走同一条线路。保留 35 天范围和历史请求号。遇到同店未决申请时，日常任务记录 WALMART_WRITE_PENDING_REVIEW 并顺延，补拉返回忙碌。验收时分别核对两个报错店的云端别名、拒绝原因、扣费页数与日报覆盖。仅凭 EVENT_INVALID 无法确定根因。 数据源仍为 Walmart，见[验收和回退](../runbooks/walmart-sem-sync.md)。
+
+## 2026-12-22 WFS 费用与评价报名调用迁移（本地）
+
+WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射、网关授权、任务开关和操作人数据权限筛选，无需 FINANCE_WFS_REPORT_STORES 或 SSH 主机别名。未切店仍需原财务白名单、别名和映射。评价报名保留独立开关。先应用 0131 迁移。已有 request_id 直接续查，新申请先保存 submission_ref，同店报表共用写入台账。429 等公共恢复流程核实，未决或查询不完整时禁止重发。 数据源仍为 Walmart，见[验收和回退](../runbooks/finance-wfs-fee-report-sync.md)。
+
+## 2026-12-22 打款额对账调用迁移（本地）
+
+数据源仍为 Walmart。walmart-finance-recon 仅使用两个已审核 GET，见[验收和回退](../api/finance-payout-recon.md)。
+
+## WFS 报表列表与运行进度修复
+
+数据源沿用 [WFS 定向补拉决策](../data-sources/decisions/finance-wfs-report-backfill-decision.md)。按运行事件 WFS_REPORT_JOBS_RESOLVED 的 job_ids 读取 ops_walmart_wfs_report_jobs，按来源账号及当前店铺权限返回可见进度。查询不调远端，不提供报表文件、令牌或申请引用。见[接口说明](../api/integration-sync-task-api.md)。
+
+### fin-store-total-1222 · 店铺结算利润
+
+沿用 GET /api/finance/settlement-profit/summary 与 page:finance:settlement-profit:view。primary 有效回款明细、账期、订单成本及账单汇率经原重算写入 mart_settlement_reconcile_store_period.detail.store_profit。页面独立展示所选店铺整月实扣汇总及日报核差，缺期或旧结果不拼接金额。无新同步、密钥、数据表或权限。见 [数据源决策](../data-sources/decisions/fin-store-total-1222.md) 和 [接口说明](../api/finance-settlement-profit.md)。
+
+### fin-ad-fix-1222 · 结算利润广告
+
+沿用 [财务 V3](../data-sources/decisions/finance-settlement-profit-v3-decision.md) 和 [自动归店决策](../data-sources/decisions/integration-sync-ad-store-decision.md) 既有来源及权限。计算层读取同店相邻期的完整度和 SEM 付款方式。分期 detail 为对平页提供日期异常、渠道覆盖和归属提示，见 [接口](../api/finance-settlement-profit.md) 及 [补充 PRP](../../PRPs/fin-ad-fix-1222.md)。无回填、无新增外部调用。
+
+任务中心 WFS 进度沿用原任务，`wfs_reports[].download_ready` 来自任务最近一次 Walmart READY 状态。已提交时默认显示等待平台生成，就绪显示待下载。仓储费满一小时仍在生成则重新申请，每任务最多提交三次，详见 [WFS 报表运行手册](../runbooks/finance-wfs-fee-report-sync.md)。

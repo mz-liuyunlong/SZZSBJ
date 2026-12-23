@@ -512,7 +512,7 @@ class _Interface:
 @pytest.mark.parametrize(
     ("run", "interface"),
     [
-        (_Run(trigger_type="backfill", config_id=uuid4()), _Interface()),
+        (_Run(trigger_type="import", config_id=uuid4()), _Interface()),
         (_Run(config_id=uuid4()), _Interface(outbound_enabled=False)),
         (_Run(config_id=uuid4()), _Interface(handler_key="walmart.sem_ads.v1")),
         (_Run(config_id=None), _Interface()),
@@ -582,6 +582,6 @@ def test_handler_with_no_store_to_run_schedules_and_dispatches_nothing(monkeypat
     )
     monkeypatch.setattr(handler, "_preflight", lambda run, interface: object())
     run = _Run(config_id=uuid4())
-    assert handler.execute(run, _Interface()) == "succeeded"  # type: ignore[arg-type]
-    assert run.error_message == "没有可运行的店（白名单 / 子服务器）"
+    assert handler.execute(run, _Interface()) == "failed"  # type: ignore[arg-type]
+    assert run.error_code == "WFS_REPORT_NO_STORES"
     assert sent == [] and session.commits == 1

@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -458,6 +458,31 @@ def _validate_field(field: Field, value: Any) -> Any:
     return _validate_schema(value, schema)
 
 
+def _validate_write_targets(key: str, params: Mapping[str, Any], body: dict[str, Any]) -> None:
+    order_roots = {
+        "order_ship": "orderShipment",
+        "order_cancel": "orderCancellation",
+        "order_refund": "orderRefund",
+    }
+    # Line schemas have been validated. A duplicated target can otherwise
+    # charge the same order twice or send conflicting per-node quantities.
+    if key in order_roots:
+        order = body[order_roots[key]]
+        if "purchaseOrderId" in order and order["purchaseOrderId"] != params["purchaseOrderId"]:
+            raise ContractError("WALMART_ORDER_ID_MISMATCH")
+        lines, identity = order["orderLines"]["orderLine"], "lineNumber"
+    elif key == "return_refund":
+        if "returnOrderId" in body and body["returnOrderId"] != params["returnOrderId"]:
+            raise ContractError("WALMART_ORDER_ID_MISMATCH")
+        lines, identity = body["refundLines"], "returnOrderLineNumber"
+    elif key == "inventory_multinode_update":
+        lines, identity = body["inventories"]["nodes"], "shipNode"
+    else:
+        return
+    if len({str(line[identity]).strip() for line in lines}) != len(lines):
+        raise ContractError("WALMART_DUPLICATE_WRITE_TARGET")
+
+
 class ContractRegistry:
     def __init__(self, operations: tuple[Operation, ...]) -> None:
         self._operations: dict[str, Operation] = {}
@@ -578,6 +603,81 @@ class ContractRegistry:
             and (not isinstance(body, dict) or body.get("sku") != values.get("sku"))
         ):
             raise ContractError("WALMART_INVENTORY_SKU_MISMATCH")
+        if isinstance(body, dict):
+            _validate_write_targets(key, values, body)
+            if (
+                key == "assortment_reject"
+                and "OTHER_REASON" in body.get("rejectionCodes", [])
+                and not body.get("customRejectionMessage", "").strip()
+            ):
+                raise ContractError("WALMART_BODY_REQUIRED_FIELD")
+            if key == "label_create" and body.get("hazmat") and not body.get("hazmatConsent"):
+                raise ContractError("WALMART_BODY_REQUIRED_FIELD")
+            if key == "sem_campaign_recommendations":
+                seen: set[str] = set()
+                for entry in body.get("filters", []):
+                    name = entry["field"]
+                    if name in seen or any(
+                        (
+                            not re.fullmatch("[0-9]+", v)
+                            if name == "campaignIds"
+                            else v not in {"BUDGET", "BIDDING_STRATEGY"}
+                        )
+                        for v in entry["values"]
+                    ):
+                        raise ContractError("WALMART_FIELD_INVALID")
+                    seen.add(name)
+        if key == "report_item_performance_versions":
+            if not isinstance(body, dict):
+                raise ContractError("WALMART_BODY_INVALID")
+            if values.get("reportVersion") == "v3":
+                if "dateGranularity" not in body:
+                    raise ContractError("WALMART_REPORT_GRANULARITY_INVALID")
+                times: list[datetime] = []
+                for field_name in ("dataStartTime", "dataEndTime"):
+                    stamp = body.get(field_name)
+                    if not isinstance(stamp, str) or not re.fullmatch(
+                        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z",
+                        stamp,
+                    ):
+                        raise ContractError("WALMART_REPORT_DATE_INVALID")
+                    try:
+                        times.append(datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+                    except ValueError:
+                        raise ContractError("WALMART_REPORT_DATE_INVALID") from None
+                if not timedelta(0) <= times[1] - times[0] <= timedelta(days=730):
+                    raise ContractError("WALMART_REPORT_WINDOW_INVALID")
+            elif "dateGranularity" in body:
+                raise ContractError("WALMART_REPORT_GRANULARITY_INVALID")
+        if key == "items_search":
+            count = sum(bool(values.get(k)) for k in ("asin", "gtin", "upc", "ean", "isbn"))
+            if values.get("responseFormat") == "SPEC":
+                if count != 1 or "query" in values:
+                    raise ContractError("WALMART_FIELD_INVALID")
+            elif "asin" in values or (not count and not values.get("query")):
+                raise ContractError("WALMART_FIELD_INVALID")
+        if isinstance(body, dict):
+            if key == "items_spec" and (
+                body.get("feedType") in {"MP_WFS_ITEM", "MP_ITEM", "MP_MAINTENANCE"}
+                and not body.get("productTypes")
+                or body.get("feedType") == "MP_VIRTUAL_PACK_BUNDLE"
+                and "productTypes" in body
+            ):
+                raise ContractError("WALMART_FIELD_INVALID")
+            if key in {"sem_campaign_create", "sem_campaign_update"}:
+                meta = body.get("metadata", {})
+                if not isinstance(meta, dict) or (not meta and not body.get("itemsOperations")):
+                    raise ContractError("WALMART_BODY_REQUIRED_FIELD")
+                if (
+                    "dailyBudget" in meta
+                    and "totalBudget" in meta
+                    and meta["totalBudget"] < meta["dailyBudget"]
+                ) or (
+                    "startDate" in meta
+                    and "endDate" in meta
+                    and meta["endDate"] < meta["startDate"]
+                ):
+                    raise ContractError("WALMART_FIELD_INVALID")
         path = operation.path
         query: dict[str, Any] = {}
         headers: dict[str, str] = {}
@@ -611,6 +711,25 @@ class ContractRegistry:
                     headers[header] = public_wire.header_value(value)
                 except public_wire.WireRejected as error:
                     raise ContractError(str(error)) from None
+        if key == "sww_ship_on_date_get":
+            try:
+                datetime.strptime(query["estimatedShipDate"], "%m/%d/%Y")
+            except (ValueError, KeyError, TypeError):
+                raise ContractError("WALMART_FIELD_INVALID") from None
+        if key in {"inbound_shipments", "inventory_log"}:
+            start, end = (
+                ("fromCreateDate", "toCreateDate")
+                if key == "inbound_shipments"
+                else ("startDate", "endDate")
+            )
+            if start in query and end in query:
+                try:
+                    if datetime.fromisoformat(
+                        query[start].replace("Z", "+00:00")
+                    ) > datetime.fromisoformat(query[end].replace("Z", "+00:00")):
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise ContractError("WALMART_FIELD_INVALID") from None
         if operation.wire is not None:
             try:
                 public_wire.validate_public_path(path)

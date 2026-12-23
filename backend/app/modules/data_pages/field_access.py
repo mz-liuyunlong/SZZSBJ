@@ -38,6 +38,22 @@ _GROSS_PROFIT_EXPORT_COLUMNS = {
 }
 _MARGIN_EXPORT_COLUMNS = {"gross_margin", "roi"}
 
+_AGGREGATE_PROFIT_FIELDS = {
+    "order_profit_amount": None,
+    "order_profit_currency_code": None,
+    "refund_loss_amount": None,
+    "ad_spend_amount": None,
+    "sem_ad_spend_amount": None,
+    "total_ad_spend_amount": None,
+    "ad_spend_currency_code": None,
+}
+_ORDER_PROFIT_AGGREGATE_FIELDS = {
+    **_AGGREGATE_PROFIT_FIELDS,
+    "refund_amount": None,
+    "refund_currency_code": None,
+    "ad_ratio": None,
+}
+
 _PROFIT_FORMULA_ITEM_FIELDS = {
     "refund_amount": None,
     "refund_loss_amount": None,
@@ -184,8 +200,9 @@ def filter_daily_sales_list_data(
     if not can_view_gross_profit:
         summary_updates.update(
             {
-                "order_profit_amount": None,
-                "order_profit_currency_code": None,
+                **_AGGREGATE_PROFIT_FIELDS,
+                "refund_event_amount": None,
+                "refund_event_currency_code": None,
             }
         )
     summary = data.summary.model_copy(update=summary_updates) if summary_updates else data.summary
@@ -224,12 +241,7 @@ def filter_order_profit_list_data(
         ),
     }
     if not can_view_gross_profit:
-        summary_updates.update(
-            {
-                "order_profit_amount": None,
-                "order_profit_currency_code": None,
-            }
-        )
+        summary_updates.update(_ORDER_PROFIT_AGGREGATE_FIELDS)
     summary = data.summary.model_copy(update=summary_updates) if summary_updates else data.summary
     return data.model_copy(update={"items": items, "summary": summary})
 
@@ -244,12 +256,7 @@ def filter_order_profit_trend_data(
     for item in data.items:
         updates: dict[str, object] = {}
         if not can_view_gross_profit:
-            updates.update(
-                {
-                    "order_profit_amount": None,
-                    "order_profit_currency_code": None,
-                }
-            )
+            updates.update(_ORDER_PROFIT_AGGREGATE_FIELDS)
         if not (can_view_gross_profit and can_view_profit_margin):
             updates["profit_margin"] = None
         items.append(item.model_copy(update=updates) if updates else item)

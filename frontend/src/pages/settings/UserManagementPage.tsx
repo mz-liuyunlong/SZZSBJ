@@ -10,9 +10,7 @@ import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import type { AuthUser } from "@/pages/auth/authTypes";
 import UserFormModal from "@/pages/settings/components/UserFormModal";
-import UserDataScopeModal, {
-  type EffectiveUserDataScopeEntry,
-} from "@/pages/settings/components/UserDataScopeModal";
+import UserDataScopeModal from "@/pages/settings/components/UserDataScopeModal";
 import UserManagementTable from "@/pages/settings/components/UserManagementTable";
 import UserManagementToolbar from "@/pages/settings/components/UserManagementToolbar";
 import UserRoleModal from "@/pages/settings/components/UserRoleModal";
@@ -31,6 +29,7 @@ import {
   updateUser,
   updateUserRoles,
   updateUserStatus,
+  type UserDataScopeState,
 } from "@/pages/settings/userManagementApi";
 import {
   defaultUserColumnWidths,
@@ -40,7 +39,7 @@ import {
   type UserRoleName,
   type UserRoleOption,
 } from "@/pages/settings/userManagementTypes";
-import type { RoleDataScopeEntry } from "@/pages/settings/roleManagementTypes";
+import type { RoleDataScopeEntry, RoleDataScopeType } from "@/pages/settings/roleManagementTypes";
 import { hasPermission } from "@/shared/permissions/mockAccess";
 import "@/pages/settings/UserManagementPage.css";
 
@@ -79,7 +78,9 @@ function UserManagementPage({ page }: UserManagementPageProps) {
   const [roleUser, setRoleUser] = useState<UserManagementRow>();
   const [dataScopeUser, setDataScopeUser] = useState<UserManagementRow>();
   const [dataScopeItems, setDataScopeItems] = useState<RoleDataScopeEntry[]>([]);
-  const [effectiveDataScopeItems, setEffectiveDataScopeItems] = useState<EffectiveUserDataScopeEntry[]>([]);
+  const [dataScopeSnapshot, setDataScopeSnapshot] = useState<UserDataScopeState>();
+  const [inheritDataScopeTypes, setInheritDataScopeTypes] = useState<RoleDataScopeType[]>([]);
+  const [denyDataScopeTypes, setDenyDataScopeTypes] = useState<RoleDataScopeType[]>([]);
   const [dataScopeLoading, setDataScopeLoading] = useState(false);
   const [dataScopeSaving, setDataScopeSaving] = useState(false);
 
@@ -332,10 +333,14 @@ function UserManagementPage({ page }: UserManagementPageProps) {
     if (!canConfigureDataScope || user.isSuperAdmin || user.id === currentUserId) return;
     setDataScopeUser(user);
     setDataScopeLoading(true);
+    setDataScopeSnapshot(undefined);
+    setDataScopeItems([]);
+    setInheritDataScopeTypes([]);
+    setDenyDataScopeTypes([]);
     try {
       const state = await loadUserDataScopes(user.id);
       setDataScopeItems(state.items);
-      setEffectiveDataScopeItems(state.effectiveItems);
+      setDataScopeSnapshot(state);
     } catch {
       setDataScopeUser(undefined);
       void messageApi.error("用户数据范围加载失败");
@@ -345,26 +350,50 @@ function UserManagementPage({ page }: UserManagementPageProps) {
   };
 
   const persistDataScopes = async () => {
-    if (!dataScopeUser || !canConfigureDataScope) return;
+    if (!dataScopeUser || !dataScopeSnapshot || !canConfigureDataScope) return;
     setDataScopeSaving(true);
     try {
-      const state = await saveUserDataScopes(dataScopeUser.id, dataScopeItems);
-      setDataScopeItems(state.items);
-      setEffectiveDataScopeItems(state.effectiveItems);
+      await saveUserDataScopes(dataScopeUser.id, dataScopeItems, {
+        version: dataScopeSnapshot.version,
+        inheritScopeTypes: inheritDataScopeTypes,
+        denyScopeTypes: denyDataScopeTypes,
+      });
       setDataScopeUser(undefined);
       void messageApi.success("用户数据范围已更新");
     } catch {
-      void messageApi.error("保存失败；不能授予超出当前账号的数据范围");
+      void messageApi.error("保存失败，请重新打开并核对用户范围和当前账号的授权");
     } finally {
       setDataScopeSaving(false);
     }
   };
 
+  const changeDataScopeItems = (items: RoleDataScopeEntry[]) => {
+    const specified = new Set(items.filter((item) => item.scopeValue.trim()).map((item) => item.scopeType));
+    setInheritDataScopeTypes((types) => types.filter((type) => !specified.has(type)));
+    setDenyDataScopeTypes((types) => types.filter((type) => !specified.has(type)));
+    setDataScopeItems(items);
+  };
+
+  const changeInheritDataScopeTypes = (types: RoleDataScopeType[]) => {
+    setInheritDataScopeTypes(types);
+    setDenyDataScopeTypes((denied) => denied.filter((type) => !types.includes(type)));
+    setDataScopeItems((items) => items.filter((item) => !types.includes(item.scopeType)));
+  };
+
+  const changeDenyDataScopeTypes = (types: RoleDataScopeType[]) => {
+    setDenyDataScopeTypes(types);
+    setInheritDataScopeTypes((inherited) => inherited.filter((type) => !types.includes(type)));
+    setDataScopeItems((items) => items.filter((item) => !types.includes(item.scopeType)));
+  };
+
   const saveDataScopes = () => {
-    if (dataScopeItems.some((item) => item.scopeValue.trim() === "*")) {
+    const inheritsWildcard = dataScopeSnapshot?.roleItems.some(
+      (item) => inheritDataScopeTypes.includes(item.scopeType) && item.scopeValue === "*",
+    );
+    if (inheritsWildcard || dataScopeItems.some((item) => item.scopeValue.trim() === "*")) {
       Modal.confirm({
         title: "确认授予全部数据范围？",
-        content: "用户级通配符会覆盖同类型角色范围；后端仅允许超级管理员保存。",
+        content: "保存后，该类型会获得全部范围。后端仅允许超级管理员保存。",
         okText: "确认保存",
         cancelText: "取消",
         okButtonProps: { danger: true },
@@ -603,10 +632,14 @@ function UserManagementPage({ page }: UserManagementPageProps) {
       <UserDataScopeModal
         user={dataScopeUser}
         items={dataScopeItems}
-        effectiveItems={effectiveDataScopeItems}
+        snapshot={dataScopeSnapshot}
+        inheritTypes={inheritDataScopeTypes}
+        denyTypes={denyDataScopeTypes}
         loading={dataScopeLoading}
         saving={dataScopeSaving}
-        onChange={setDataScopeItems}
+        onChange={changeDataScopeItems}
+        onInheritChange={changeInheritDataScopeTypes}
+        onDenyChange={changeDenyDataScopeTypes}
         onCancel={() => setDataScopeUser(undefined)}
         onSubmit={saveDataScopes}
       />

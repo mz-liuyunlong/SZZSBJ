@@ -59,29 +59,22 @@ def scheduler_tick() -> None:
             if canceled:
                 logger.info("integration_sync_superseded_schedules count=%s", canceled)
         new_run_ids = scheduler.create_due_runs()
-        recovery_run_ids = scheduler.recoverable_queued_run_ids()
+        dedicated = integration_sync_execution_queue_enabled()
+        if dedicated:
+            runs = IntegrationSyncRepository(session).reserve_scheduled_batch(utc_now())
+            reserved = {r.id: execution_time_limits(r.provider, r.interface_key) for r in runs}
+            session.commit()
+            run_ids = list(reserved)
+        else:
+            recovery_run_ids = scheduler.recoverable_queued_run_ids()
+            run_ids = list(dict.fromkeys((*recovery_run_ids, *new_run_ids)))[:1]
 
-    # Dedicated mode uses the same oldest-runnable selection as reservation,
-    # including newly created runs; otherwise a new run could be blocked by
-    # a younger recovery candidate for the entire recovery grace period.
-    if integration_sync_execution_queue_enabled():
-        with get_session_factory()() as session:
-            run_ids = IntegrationSyncRepository(session).list_recoverable_queued_run_ids(
-                utc_now(), limit=100
-            )
-    else:
-        run_ids = list(dict.fromkeys((*recovery_run_ids, *new_run_ids)))
-    if len(run_ids) > 1:
-        logger.info(
-            "integration_sync_dispatch_limited run_count=%s dispatched_run_id=%s deferred_count=%s",
-            len(run_ids),
-            run_ids[0],
-            len(run_ids) - 1,
-        )
-
-    for run_id in run_ids[:1]:
+    for run_id in run_ids:
         try:
-            dispatch_sync_run(run_id)
+            if dedicated:
+                _publish_reserved(run_id, *reserved[run_id])
+            else:
+                dispatch_sync_run(run_id)
         except TaskDispatchError:
             # The durable run remains queued. A later scheduler tick will pick
             # it up after the recovery grace window.
@@ -99,6 +92,13 @@ def dispatch_sync_run(run_id: UUID) -> None:
                 return
             soft, hard = execution_time_limits(run.provider, run.interface_key)
             session.commit()
+    except Exception:
+        raise TaskDispatchError("task dispatch is unavailable") from None
+    _publish_reserved(run_id, soft, hard)
+
+
+def _publish_reserved(run_id: UUID, soft: int, hard: int) -> None:
+    try:
         queue = integration_sync_execution_queue()
         execute_sync_run.apply_async(
             args=(str(run_id),),

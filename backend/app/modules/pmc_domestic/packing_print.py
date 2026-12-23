@@ -4,7 +4,7 @@ Printing only adds a log row: the order, its version and its boxes are untouched
 2026-11-05: 打印只是记一笔). Like every packing write it still passes the database write guard
 (``require_writable_database``), which only refuses a mis-pointed database, never production.
 
-产品标签（Rocky 2026-12-16「记，和打包单分开计」，迁移 0125）：打开一次标签记一笔
+产品标签（Rocky 2026-12-16「记，和打包单分开计」，迁移 0132）：打开一次标签记一笔
 ``kind = product_label``，每次只许 1 张单、且该单必须能出标签；两种次数各算各的。
 """
 

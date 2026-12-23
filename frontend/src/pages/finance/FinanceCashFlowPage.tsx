@@ -18,7 +18,7 @@ import { AccountsBoard } from "@/pages/finance/cash-flow/AccountsBoard";
 import { JournalBoard } from "@/pages/finance/cash-flow/JournalBoard";
 
 /** 资金流水下的左侧菜单页（2026-11-02 Rocky：做成资金流水的下一级菜单，UI 与正式系统一致；11-04 去掉「异常」页）。 */
-function FinanceCashFlowPage({ page, view }: { page: NavigationPage; view: CashFlowView }) {
+function FinanceCashFlowPage({ page, view, canManage }: { page: NavigationPage; view: CashFlowView; canManage: boolean }) {
   /* 正式构建不读 Demo（localQuery 只在开发环境启用）：除接口版日记账外一律显示「建设中」，不再一直转圈。 */
   const source = cashViewSource(view, import.meta.env.DEV, isCashLive);
   const snapshot = useCashSnapshot();
@@ -46,7 +46,7 @@ function FinanceCashFlowPage({ page, view }: { page: NavigationPage; view: CashF
           />
         </FinanceBoardFrame>
       ) : view === "accounts" ? <AccountsBoard data={data} />
-        : <JournalBoard data={data} live={liveJournal} liveDetails={liveQuery.data?.details} />}
+        : <JournalBoard data={data} live={liveJournal} canManage={canManage} liveDetails={liveQuery.data?.details} />}
     </PageShell>
   );
 }

@@ -36,7 +36,9 @@ from app.modules.media_assets.router import router as media_assets_router
 from app.modules.new_products.router import (
     router as new_products_router,
 )  # PR337_PHASE2_REAL_API_V1
+from app.modules.notification_rules.pilot_router import router as notification_pilot_router
 from app.modules.notification_rules.router import router as notification_rules_router
+from app.modules.notification_rules.studio_api import router as studio_router
 from app.modules.operation_logs.router import router as operation_logs_router
 from app.modules.operation_logs.rows_router import router as operation_logs_rows_router
 from app.modules.operation_plans.router import router as operation_plans_router
@@ -100,6 +102,8 @@ def create_app() -> FastAPI:
     application.include_router(clearance_router)
     application.include_router(business_rules_router)
     application.include_router(notification_rules_router)
+    application.include_router(notification_pilot_router)
+    application.include_router(studio_router)
     application.include_router(business_connectors_router)
     application.include_router(woocommerce_config_router)
     application.include_router(woocommerce_products_router)

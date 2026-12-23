@@ -419,7 +419,7 @@ def _shared_contract_policy(
             raise ContractError("WALMART_OWNER_POLICY_DENIED")
         if request.wire is not None:
             public_wire.validate_public_path(request.path)
-            public_wire.validate_store_headers(request.wire, request.headers, store)
+            public_wire.validate_store_headers(request.wire, request.headers, store, request.query)
         else:
             validate_path(request.path)
         write = request.is_write

@@ -127,7 +127,7 @@ function renderMoney(text:string) {
   return <MoneyCell value={Number(match[2])} currency={match[1]==="¥"?"¥":"$"}/>;
 }
 const columnMin:Record<string,number>={product:200,progress:100,date:108,dev:90,listing:105,identity:150,store:168,plan:110,proc:100,ship:90,site:86,strike:100,price:90,note:160};
-export default function NewProductSkuProgressPage(){
+export default function NewProductSkuProgressPage({canExport}:{canExport:boolean}){
   const {token}=theme.useToken();
   const queryClient=useQueryClient();
   const [dialog,setDialog]=useState<SkuProgressDialog|null>(null);
@@ -253,8 +253,8 @@ export default function NewProductSkuProgressPage(){
         <Button aria-expanded={moreOpen} onClick={()=>changeMoreOpen(!moreOpen)}>更多筛选{moreCount>0?` (${moreCount})`:""}</Button>
       </Popover>
       <ResetButton onClick={reset}/>
-      <ReportExportButton report="sku-progress" filters={{...filters,keyword:keyword.trim(),search_field:searchField,card,
-        start:dateRange?.[0],end:dateRange?.[1],sort_by:sort.key,sort_order:sort.order}}/>
+      {canExport && <ReportExportButton report="sku-progress" filters={{...filters,keyword:keyword.trim(),search_field:searchField,card,
+        start:dateRange?.[0],end:dateRange?.[1],sort_by:sort.key,sort_order:sort.order}}/>}
     </div>
     <ReportTableShell label="新品管理表格" className="sku-p-table">
       <ProTable<Flat> className="sku-p-protable" rowKey="key" size="middle" bordered tableLayout="fixed"

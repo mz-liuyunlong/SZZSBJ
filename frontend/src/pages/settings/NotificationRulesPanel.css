@@ -28,4 +28,12 @@
 .nr-receivers .ant-checkbox-group-item{margin:0;font-size:12px}
 .nr-preview{background:#f8fafc;border:1px solid #edf0f4;padding:14px;border-radius:8px}
 .nr-preview pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:8px 0 0}
+.nr-catalog{display:flex;flex-direction:column;gap:8px;min-width:0}
+.nr-metric-info{background:#f8fafc;border:1px solid #edf0f4;border-radius:8px;padding:10px 12px}
+.nr-sim-fields{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.nr-sim-result{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.nr-sim-trace{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.nr-sim-group{background:#f8fafc;border:1px solid #edf0f4;border-radius:6px;padding:8px 10px}
+.nr-sim-check{font-size:12px;color:#475467;margin-top:4px;word-break:break-word}
+.nr-sim-rendered pre{white-space:pre-wrap;word-break:break-word;background:#f8fafc;border:1px solid #edf0f4;border-radius:6px;padding:8px;font-size:12px;margin:6px 0 10px}
 @media(max-width:750px){.nr-pair{grid-template-columns:1fr}.nr-modal .ant-modal-body{padding:0 14px}.nr-receivers .ant-checkbox-group{grid-template-columns:repeat(2,minmax(0,1fr))}.nr-condition-value{flex:1 1 150px}}

@@ -44,6 +44,17 @@ describe("wfsFeeAlertTypes", () => {
     expect(summary.unopenedCaseCount).toBe(100 - summary.openedCaseCount);
   });
 
+  it("keeps over-recovery on one case from reducing another case's balance", () => {
+    const row = wfsFeeAlertRows[0];
+    const summary = getWfsFeeAlertSummary([
+      { ...row, overFee: 100, recoveredAmount: 120 },
+      { ...row, overFee: 50, recoveredAmount: 0 },
+    ]);
+
+    expect(summary.pendingAmount).toBe(50);
+    expect(summary.totalRecoveredAmount).toBe(120);
+  });
+
   it("filters locally by store, status, reason and search field", () => {
     const filters = {
       ...createWfsFeeAlertInitialFilters(),

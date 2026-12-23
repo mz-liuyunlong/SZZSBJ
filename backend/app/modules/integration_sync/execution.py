@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.celery_app import integration_sync_execution_queue_enabled
 from app.db.session import get_session_factory
+from app.modules.integration_sync.ad_daily import INTERFACES as AD_INTERFACES
+from app.modules.integration_sync.ad_daily import stage_report
 from app.modules.integration_sync.data_pages_ad_spend_recovery import recover_standard_ad_spend
 from app.modules.integration_sync.data_pages_business_rules_v4 import DataPagesRealSyncRunner
 from app.modules.integration_sync.data_pages_mart_invariants import (
@@ -29,7 +31,10 @@ from app.modules.integration_sync.data_pages_sample_isolation import (
 from app.modules.integration_sync.execution_registry import (
     DATA_PAGES_EXECUTABLE_INTERFACE_KEYS as DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
 )
-from app.modules.integration_sync.execution_registry import EXECUTION_FAMILIES
+from app.modules.integration_sync.execution_registry import (
+    EXECUTION_FAMILIES,
+    sync_dispatch_capacity,
+)
 from app.modules.integration_sync.finance_approval_catalog import FINANCE_APPROVAL_PROVIDER
 from app.modules.integration_sync.handlers.feishu_finance_approval_sync import (
     FeishuFinanceApprovalSyncHandler,
@@ -197,6 +202,23 @@ class SyncRunExecutionService:
             and run.interface_key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
             and interface.method == "POST"
         )
+        if is_data_pages and run.interface_key in AD_INTERFACES:
+            from app.modules.integration_sync.ad_daily import REPORTS
+            from app.modules.integration_sync.data_pages_catalog import (
+                DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY,
+            )
+
+            spec = DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY[
+                REPORTS[AD_INTERFACES[run.interface_key]].parser
+            ]
+            if (
+                interface.provider != run.provider
+                or interface.interface_key != run.interface_key
+                or interface.endpoint_path != spec.endpoint_path
+                or interface.handler_key != spec.handler_key
+            ):
+                self._fail(run, "ADS_TASK_CONTRACT_INVALID")
+                return
         is_productlist = family == "productlist"
         is_wfs = (
             family == "wfs"
@@ -264,7 +286,7 @@ class SyncRunExecutionService:
             if not interface.outbound_enabled:
                 self._fail(run, "SYNC_INTERFACE_DISABLED")
                 return
-            if run.trigger_type not in {"manual", "schedule", "retry"}:
+            if run.trigger_type not in {"manual", "schedule", "retry", "backfill"}:
                 self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
                 return
             if run.config_id is None:
@@ -389,9 +411,17 @@ class SyncRunExecutionService:
             if config is None:
                 self._fail(run, "SYNC_CONFIG_NOT_FOUND")
                 return
+            if run.interface_key in AD_INTERFACES and config.interface_id != interface.id:
+                self._fail(run, "ADS_CONFIG_MISMATCH")
+                return
             if not config.is_enabled:
                 self._fail(run, "SYNC_CONFIG_DISABLED")
                 return
+
+        parallel = integration_sync_execution_queue_enabled() and sync_dispatch_capacity() > 1
+        if parallel and not self.repository.claim_has_reservation(run_id):
+            self.session.rollback()
+            return
 
         now = utc_now()
         lock_interface_key = "dataPages" if is_data_pages else run.interface_key
@@ -588,7 +618,9 @@ class SyncRunExecutionService:
                 ).execute(run, interface)
                 if getattr(result, "status", None) == "succeeded":
                     child_run = self._queue_product_info_child_run(run)
-                    if child_run is not None and child_run.status == "queued":
+                    # Parallel mode queues the durable child through the same
+                    # reservation path instead of consuming a slot recursively.
+                    if not parallel and child_run is not None and child_run.status == "queued":
                         self.execute(child_run.id)
                 return
 
@@ -733,11 +765,11 @@ class SyncRunExecutionService:
     def _execute_data_pages_run(self, run: IntegrationSyncRun) -> None:
         """Execute configured DATA-PAGES business tasks.
 
-        Four frontend-configurable Data Pages tasks are executable:
+        Six frontend-configurable Data Pages tasks are executable:
         - walmartListingList: store + listing + Listing MART.
         - saleStatPageList: sales + orders + Daily Sales/Profit MARTs.
         - walmartReturnOrderList: refunds + Daily Sales/Profit MARTs.
-        - walmartAdItemSpList: advertiser/ad facts + Daily Sales/Profit MARTs.
+        - walmartAdItemSpList/SbList/SvList: independent ad reports + Daily Sales/Profit MARTs.
         Raw child interfaces remain visible for governance but are not standalone
         production schedules.
         """
@@ -767,7 +799,7 @@ class SyncRunExecutionService:
         # Freeze the original refund-event dates before execution. A retry must
         # repeat the failed historical dates, not drift to the current last 7 days.
         if (
-            run.interface_key == "walmartReturnOrderList"
+            (run.interface_key == "walmartReturnOrderList" or run.interface_key in AD_INTERFACES)
             and run.window_start is None
             and run.window_end is None
             and len(days) == (days[-1] - days[0]).days + 1
@@ -824,7 +856,7 @@ class SyncRunExecutionService:
                         # already-existing sales rows, keeping SEM pending for review.
                         sp_recovery_status = "not_applicable"
                         if (
-                            run.interface_key == "walmartAdItemSpList"
+                            run.interface_key in AD_INTERFACES
                             and error.code == "DATA_PAGES_SEM_SPEND_UNATTRIBUTED"
                         ):
                             try:
@@ -896,12 +928,16 @@ class SyncRunExecutionService:
                     self.session.commit()
                     continue
 
-                records_seen += self._data_pages_source_row_count(summary)
-                records_written += (
-                    summary.mart_daily_sales_rows
-                    + summary.mart_order_profit_rows
-                    + summary.mart_listing_rows
-                )
+                if run.interface_key in AD_INTERFACES:
+                    records_seen += summary.report_rows
+                    records_written += summary.report_written
+                else:
+                    records_seen += self._data_pages_source_row_count(summary)
+                    records_written += (
+                        summary.mart_daily_sales_rows
+                        + summary.mart_order_profit_rows
+                        + summary.mart_listing_rows
+                    )
                 self._heartbeat_data_pages_lock(run.id)
 
         completed = self.repository.get_run_for_update(run.id)
@@ -1082,7 +1118,8 @@ class SyncRunExecutionService:
                     )
             self.session.commit()
 
-        elif interface_key == "walmartAdItemSpList":
+        elif interface_key in AD_INTERFACES:
+            runner.campaign_type = AD_INTERFACES[interface_key]
             advertisers = runner._fetch_page_all(
                 "walmart_advertiser_list",
                 runner._advertiser_body,
@@ -1098,11 +1135,48 @@ class SyncRunExecutionService:
                     )
                 )
             )
+            if (
+                not runner.advertiser_ids
+                or len(runner.advertiser_ids) != len(advertisers)
+                or len(runner.advertiser_ids) > runner.max_advertisers
+            ):
+                raise DataPagesRealSyncError("ADS_ADVERTISER_SCOPE_INCOMPLETE")
             ad_rows = []
-            for advertiser_id in runner.advertiser_ids[: runner.max_advertisers]:
+            for advertiser_id in runner.advertiser_ids:
                 ad_rows.extend(runner._fetch_ads_all(advertiser_id))
             heartbeat()
             runner.summary.advertiser_rows = runner._write_advertisers(advertisers)
+            heartbeat()
+            if run_id is None:
+                raise DataPagesRealSyncError("ADS_RUN_REQUIRED")
+            snapshot = stage_report(runner, run_id, ad_rows)
+            runner.summary.report_rows = len(ad_rows)
+            if snapshot is None:
+                self._event(
+                    run_id,
+                    "running",
+                    "running",
+                    "ADS_WAITING_FOR_REPORTS",
+                    safe_details={
+                        "business_date": runner.business_date.isoformat(),
+                        "ad_type": runner.campaign_type,
+                        "rows": len(ad_rows),
+                    },
+                )
+                self.session.commit()
+                return runner.summary
+            ad_rows = snapshot
+            self._event(
+                run_id,
+                "running",
+                "running",
+                "ADS_DAILY_SNAPSHOT_READY",
+                safe_details={
+                    "business_date": runner.business_date.isoformat(),
+                    "ad_type": runner.campaign_type,
+                    "rows": len(ad_rows),
+                },
+            )
             heartbeat()
             runner.summary.ad_rows = runner._write_ads(ad_rows)
             heartbeat()
@@ -1117,7 +1191,7 @@ class SyncRunExecutionService:
         self.session.commit()
         runner._source_fact_commit_completed = True
         heartbeat()
-        if interface_key == "walmartAdItemSpList":
+        if interface_key in AD_INTERFACES:
             # Source facts are already durable. Extension errors cannot undo them.
             try:
                 from app.modules.new_products.sku_ad_foundation_runtime import after_ad_fact_commit
@@ -1313,7 +1387,7 @@ class SyncRunExecutionService:
             default_days = 3
         elif run.interface_key == "walmartReturnOrderList":
             default_days = 7
-        elif run.interface_key == "walmartAdItemSpList":
+        elif run.interface_key in AD_INTERFACES:
             default_days = 3
 
         configured_days = config.max_pages if config is not None else None

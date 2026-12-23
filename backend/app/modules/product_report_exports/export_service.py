@@ -113,7 +113,9 @@ def validated(report, filters):
         fail("REPORT_EXPORT_FILTER_INVALID", "导出筛选条件无效")
 
 
-def attach_np_details(db, source, accounts, page, selected, *, tracking=False):
+def attach_np_details(
+    db, source, accounts, page, selected, *, tracking=False, woo_store_ids=frozenset()
+):
     from sqlalchemy import select, tuple_
 
     from app.modules.new_products.models import (
@@ -181,7 +183,7 @@ def attach_np_details(db, source, accounts, page, selected, *, tracking=False):
                 ListingIdentity(source_account_ref=a, store_id=s, item_id=i) for a, s, i in keys
             ]
         )
-        for link in read_listing_links(lookup):
+        for link in read_listing_links(lookup, visible_store_ids=woo_store_ids):
             key = identity(link)
             if key in by_key and link.get("url"):
                 by_key[key].setdefault("_export_site_links", []).append(link["url"])
@@ -263,7 +265,7 @@ def attach_np_details(db, source, accounts, page, selected, *, tracking=False):
             )
 
 
-def new_product_rows(report, db, source, accounts, query, selected):
+def new_product_rows(report, db, source, accounts, query, selected, *, woo_store_ids=frozenset()):
     from app.modules.new_products.service import NewProductService
 
     limit = LIMITS[report]
@@ -313,7 +315,7 @@ def new_product_rows(report, db, source, accounts, query, selected):
         for batch in iter_pages(
             fetch, size=200, limit=limit, key=lambda r: identity(r["listing"]), accounts=accounts
         ):
-            attach_np_details(db, source, accounts, batch, selected)
+            attach_np_details(db, source, accounts, batch, selected, woo_store_ids=woo_store_ids)
             for entry in batch:
                 yield rows.performance(entry, cfg.get("weights", {}))
         return
@@ -373,14 +375,20 @@ def clearance_apps(session, accounts, principal, include_live):
 
 
 def clearance_rows(report, session, accounts, principal, query, selected):
-    from app.modules.clearance import service
+    from app.modules.clearance import field_access, service
 
+    access = field_access.field_access_for(principal)
     if report == "clearance-management":
         all_rows = list(clearance_apps(session, accounts, principal, True))
         for row in all_rows:
             if rows.matches_management(row, query):
                 yield rows.management(row)
         return
+    # The value sort reads purchase_unit_cost_usd (a profit formula input) and
+    # the default risk sort used it as tie-break.  Hidden field permission must
+    # not leak through row order.
+    if query.sort == "value" and not access.can_view_gross_profit:
+        fail("FORBIDDEN", "当前账号没有利润字段权限，不能按库存成本排序", 403)
     needs_tasks = query.quick == "untreated" or bool(
         selected & {"task_status", "task_id", "task_progress"}
     )
@@ -413,7 +421,12 @@ def clearance_rows(report, session, accounts, principal, query, selected):
         all_rows.extend(
             r for r in batch if rows.matches_analysis(r, query, active.get(identity(r)))
         )
-    for row in sorted(all_rows, key=lambda r: rows.analysis_sort(r, query.sort, query.period)):
+    for row in sorted(
+        all_rows,
+        key=lambda r: rows.analysis_sort(
+            r, query.sort, query.period, can_view_cost=access.can_view_gross_profit
+        ),
+    ):
         key = identity(row)
         task = active.get(key)
         if task is None and latest.get(key, {}).get("status") == "done":

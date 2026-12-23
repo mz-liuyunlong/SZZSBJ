@@ -682,6 +682,26 @@ def test_pricing_rule_put_rejects_naive_datetimes() -> None:
     assert response.status_code == 422
 
 
+def test_exports_reject_when_no_requested_columns_are_authorized(monkeypatch: Any) -> None:
+    export_csv = MagicMock()
+    monkeypatch.setattr(ProductManagementService, "export_csv", export_csv)
+    endpoint = "/api/product-management/skus/export"
+    for granted, requested in (
+        ("purchase-cost", "first_leg_fee_cny"),
+        ("logistics-cost", "purchase_cost_cny"),
+    ):
+        client = TestClient(
+            _app(
+                "page:products:product-management:view",
+                "action:products:product-management:export",
+                f"field:products:product-management:{granted}",
+            )
+        )
+        _assert_envelope(client.get(endpoint, params={"columns": requested}), 403)
+        _assert_envelope(client.post(endpoint, json={"columns": [requested]}), 403)
+    export_csv.assert_not_called()
+
+
 def test_export_service_is_a_safe_placeholder() -> None:
     result = ProductManagementService.export(ExportRequest())
     assert result.status == "not_implemented_safe"
