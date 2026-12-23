@@ -26,6 +26,8 @@ from .task import local
 def check(batch: StoreBatch) -> None:
     if ADVERTISERS.get(batch.store_code) != batch.advertiser_id:
         raise ValueError("unbound account")
+    if batch.currency_code != "USD":
+        raise ValueError("billing currency")
     if batch.captured_at > utc_now() + timedelta(minutes=2):
         raise ValueError("future export")
     if len({i.invoice_id for i in batch.invoices}) != len(batch.invoices):
@@ -49,7 +51,7 @@ def resolve_store(db: Session, code: str) -> tuple[str, str]:
         raise ValueError("unsupported environment")
     matches = db.execute(
         text("""
-        SELECT store_id,currency_code FROM dim_lingxing_stores
+        SELECT store_id FROM dim_lingxing_stores
         WHERE source_account_ref='primary'
         AND (lower(platform_code)='walmart' OR lower(platform_code_raw)='walmart'
              OR lower(platform_name_raw) IN ('walmart','沃尔玛'))
@@ -57,11 +59,8 @@ def resolve_store(db: Session, code: str) -> tuple[str, str]:
     """),
         {"prefix": code + "-%"},
     ).all()
-    if (
-        len(matches) != 1
-        or not matches[0].store_id.isdecimal()
-        or matches[0].currency_code != "USD"
-    ):
+    # The dimension identifies the store. Billing currency belongs to the ad account.
+    if len(matches) != 1 or not matches[0].store_id.isdecimal():
         raise ValueError("store mapping")
     return "ads:" + code, matches[0].store_id
 
