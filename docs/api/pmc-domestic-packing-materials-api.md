@@ -50,11 +50,11 @@ D4 的写接口（记打印、现场新增规格、修改 / 审核打包费）�
 
 ## D5：产品标签（迁移 0132）
 
-PRP：`PRPs/pmc-domestic-packing-product-label.md`。仓库打包每行加「产品标签」：一张打包单出 1 张 50×30mm 标签（Code128 编 14 位 GTIN，条码下 GTIN 号，底行左 MSKU、右 Made in China），份数仓库在打印机上设。GTIN / MSKU 只取审批快照，不回退去查当前 Listing。
+PRP：`PRPs/pmc-domestic-packing-product-label.md`。仓库打包每行加「产品标签」：一张打包单出 1 张 50×30mm 标签（Code128 编 14 位 GTIN，条码下 GTIN 号，英文品名超长时中间省略并保留末两字符，底行左 SKU、右 CN），份数仓库在打印机上设。GTIN、SKU、MSKU 来自审批快照。仅取同来源账号、同店铺、同 ItemID 且 SKU、MSKU、补零 GTIN 均相符的当前 Listing 英文标题，重印时标题可能变化。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | /orders/{id}/product-label.pdf | 权限同查看（`page:pmc:domestic-warehouse-board:view`）+ 来源账号范围；只认已审批的单，否则 404。成功 `200 application/pdf`，`Content-Disposition: inline; filename="<MSKU>_<GTIN14>.pdf"`（MSKU 里字母数字 `-_` 以外换 `_`），`Cache-Control: no-store`，`X-Content-Type-Options: nosniff`。出不了 → 422，`code` = `PACKING_LABEL_GTIN_MISSING`（快照无 GTIN）/ `PACKING_LABEL_GTIN_INVALID`（不是 12～14 位数字或校验位不对；GTIN-8 不收）/ `PACKING_LABEL_MSKU_MISSING` / `PACKING_LABEL_MSKU_INVALID`（含可打印 ASCII 以外的字符）。本接口不写库 |
+| GET | /orders/{id}/product-label.pdf | 权限同查看（`page:pmc:domestic-warehouse-board:view`）+ 来源账号范围；只认已审批的单，否则 404。成功 `200 application/pdf`，`Content-Disposition: inline; filename="<MSKU>_<GTIN14>.pdf"`（MSKU 里字母数字 `-_` 以外换 `_`），`Cache-Control: no-store`，`X-Content-Type-Options: nosniff`。出不了 → 422，`code` = `PACKING_LABEL_GTIN_MISSING`（快照无 GTIN）/ `PACKING_LABEL_GTIN_INVALID`（不是 12～14 位数字或校验位不对；GTIN-8 不收）/ `PACKING_LABEL_MSKU_MISSING` / `PACKING_LABEL_MSKU_INVALID`（含可打印 ASCII 以外的字符）/ `PACKING_LABEL_LISTING_MISMATCH`（无匹配商品）/ `PACKING_LABEL_TEXT_INVALID`（英文标题或 SKU 无法排印）。本接口不写库 |
 | POST | /print-logs | 请求体加可选 `kind`：`packing_slip`（默认，打印打包单，原口径不变）/ `product_label`（打开产品标签计一次：只许 1 张单、且该单能出标签，否则 422 同上码）。返回带 `kind` |
 
 列表 / 详情新增：`label_ready`、`label_block_reason`（与接口同一个校验函数，`label_ready=true` 的单接口必 200）、`label_open_count`、`label_last_opened_at`、`label_last_opened_by`；`print_count` 等只算 `packing_slip`。后端只认 `Authorization: Bearer`，前端用 `backendFile` 带头取 PDF 再在新窗口打开，成功后调 `/print-logs kind=product_label`。

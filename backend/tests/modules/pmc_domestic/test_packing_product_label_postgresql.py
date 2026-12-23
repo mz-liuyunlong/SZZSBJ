@@ -18,6 +18,7 @@ from app.core.api import ApiError
 from app.core.auth import Principal, get_optional_principal
 from app.db.session import get_db_session
 from app.main import create_app
+from app.modules.data_pages.models import WalmartListingDimension as Listing
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.pmc_domestic import packing_service
 from app.modules.pmc_domestic.packing_print import record_prints
@@ -44,6 +45,19 @@ def _labelled(db, **snapshot):
     if snapshot:
         order.snapshot_json = {**order.snapshot_json, **snapshot}
         db.flush()
+    db.add(
+        Listing(
+            source_account_ref=account,
+            store_id=order.store_id,
+            item_id=order.item_id,
+            local_sku=order.sku,
+            msku=order.snapshot_json["msku"],
+            gtin=GOOD_GTIN,
+            title="Wooden Tray",
+            synced_at=sa.func.now(),
+        )
+    )
+    db.flush()
     return account, order, frozenset({account})
 
 
@@ -115,7 +129,8 @@ def test_label_endpoint_serves_an_inline_pdf_and_the_count_route_records_it(fee_
         assert got.headers["cache-control"] == "no-store"
         assert got.headers["x-content-type-options"] == "nosniff"
         text_ = PdfReader(io.BytesIO(got.content)).pages[0].extract_text()
-        assert GOOD_GTIN in text_ and "TEST-MSKU-1A" in text_
+        assert GOOD_GTIN in text_ and "TEST-SKU" in text_ and "TEST-MSKU-1A" not in text_
+        assert "Wooden Tray" in text_ and "CN" in text_
         # 打开标签本身不写库
         assert db.scalar(sa.select(sa.func.count()).select_from(PackingPrintLog)) == 0
         counted = client.post(
@@ -155,6 +170,35 @@ def test_list_flag_and_endpoint_always_agree(fee_db, snapshot, code):  # noqa: F
         else:
             assert row["label_ready"] is False and row["label_block_reason"] == code
             assert got.status_code == 422 and got.json()["error"]["code"] == code
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("msku", "OTHER", "PACKING_LABEL_LISTING_MISMATCH"),
+        ("local_sku", "OTHER", "PACKING_LABEL_LISTING_MISMATCH"),
+        ("gtin", "00012345678905", "PACKING_LABEL_LISTING_MISMATCH"),
+        ("source_account_ref", "OTHER", "PACKING_LABEL_LISTING_MISMATCH"),
+        ("store_id", "OTHER", "PACKING_LABEL_LISTING_MISMATCH"),
+        ("item_id", "OTHER", "PACKING_LABEL_LISTING_MISMATCH"),
+        ("title", "", "PACKING_LABEL_TEXT_INVALID"),
+    ],
+)
+def test_mismatch_blocks_label_and_count(fee_db, field, value, reason):  # noqa: F811
+    db = fee_db
+    account, order, scope = _labelled(db, gtin=GOOD_GTIN)
+    listing = db.scalars(sa.select(Listing).where(Listing.source_account_ref == account)).one()
+    setattr(listing, field, value)
+    db.flush()
+    service = WarehouseService(db)
+    assert service.detail(order.id, scope).label_block_reason == reason
+    with pytest.raises(ApiError) as refused:
+        service.product_label(order.id, scope)
+    assert refused.value.code == reason
+    with pytest.raises(ApiError) as counted:
+        record_prints(db, [order.id], "fixture", scope, "product_label")
+    assert counted.value.code == reason
+    assert db.scalar(sa.select(sa.func.count()).select_from(PackingPrintLog)) == 0
 
 
 def test_migration_0132_defaults_old_rows_and_refuses_to_drop_label_rows(monkeypatch):
