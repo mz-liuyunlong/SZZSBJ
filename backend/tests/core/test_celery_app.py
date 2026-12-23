@@ -50,10 +50,6 @@ def test_celery_app_declares_only_expected_queues() -> None:
         "task": "business_connectors.notification_tick",
         "schedule": 60.0,
     }
-    assert (
-        celery.conf.beat_schedule["ai-keyword-recovery"]["task"]
-        == "ai_runtime.recover_keyword_jobs"
-    )
     assert celery.conf.beat_schedule["integration-sync-scheduler"] == {
         "task": "integration_sync.scheduler_tick",
         "schedule": 60.0,
@@ -62,6 +58,32 @@ def test_celery_app_declares_only_expected_queues() -> None:
     assert celery.conf.beat_schedule["settlement-order-review-recalc-sweep"] == {
         "task": "settlement_profit.order_review_recalc_sweep",
         "schedule": 600.0,
+    }
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "false", "off", "unexpected"])
+def test_keyword_recovery_is_opt_in(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    key = "SZZSBJ_AI_KEYWORD_RECOVERY_ENABLED"
+    if value is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED", "1")
+    disabled = create_celery_app(broker_url="memory://")
+    assert "ai-keyword-recovery" not in disabled.conf.beat_schedule
+    assert all(
+        entry["task"] != "ai_runtime.recover_keyword_jobs"
+        for entry in disabled.conf.beat_schedule.values()
+    )
+    for task in ("ai_runtime.execute_keyword_ai_job", "ai_runtime.recover_keyword_jobs"):
+        assert disabled.amqp.router.route({}, task)["queue"].name == AI_QUEUE
+
+    monkeypatch.setenv(key, "1")
+    enabled = create_celery_app(broker_url="memory://")
+    assert enabled.conf.beat_schedule == {
+        **disabled.conf.beat_schedule,
+        "ai-keyword-recovery": {"task": "ai_runtime.recover_keyword_jobs", "schedule": 60.0},
     }
 
 
