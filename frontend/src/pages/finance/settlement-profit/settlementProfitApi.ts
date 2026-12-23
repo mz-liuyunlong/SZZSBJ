@@ -89,7 +89,11 @@ export function hasAdGaps(items: ApiProfitRow[], periods: ApiReconcileRow[]): bo
   return items.some((item) => item.data_gaps.some((gap) => AD_GAPS.has(gap)))
     || periods.some(({ detail }) => detail?.ads === "pending_data" || detail?.ads === "partial"
       || (Array.isArray(detail?.ad_period_coverage_gaps) && detail.ad_period_coverage_gaps.length > 0)
-      || Number(detail?.ad_unresolved_rows) > 0);
+      || Number(detail?.ad_unresolved_rows) > 0
+      || Number(detail?.offsite_pending_debits) > 0
+      || (Array.isArray(detail?.sem_pending_charges) && detail.sem_pending_charges.length > 0)
+      || (detail?.ad_store_only_usd && typeof detail.ad_store_only_usd === "object"
+        && Object.values(detail.ad_store_only_usd).some((amount) => Number(amount) !== 0)));
 }
 
 export function isReadDenied(error: unknown): boolean {

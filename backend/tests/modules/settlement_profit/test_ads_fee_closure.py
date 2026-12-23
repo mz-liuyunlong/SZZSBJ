@@ -1,6 +1,7 @@
 """广告读数契约与结算计算，所有金额和来源均为合成数据。"""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal as D
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.modules.settlement_profit.store_month import calc, sources
+from app.modules.settlement_profit.store_month import calc, service, sources
 from app.modules.settlement_profit.store_month.compute import compute
 from tests.modules.settlement_profit.test_store_month_compute import (
     P1,
@@ -283,3 +284,69 @@ def test_two_products_profit_and_closed_month_path(monkeypatch):
     closed = calc.recalc_store_month(Mock(), store_id=STORE, bill_month=data.bill_month, lock=False)
     assert closed.status == "skipped_closed" and diffs.call_args.args[3] == out
     write.assert_not_called()
+
+
+def _sem_snapshot(**changes):
+    return SimpleNamespace(
+        detail={
+            "store_profit": {"line_count": 10},
+            "sem_pending_charges": [],
+            "ad_period_coverage_gaps": [],
+            "ad_unresolved_rows": 0,
+            "sem_spend": "12.34",
+            "sem_bill_usd": "-12.3400",
+            **changes,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        {"sem_spend": None},
+        {"sem_spend": "12.33"},
+        {"sem_bill_usd": "bad"},
+        {"ad_period_coverage_gaps": ["sem"]},
+        {"sem_pending_charges": ["pending"]},
+        {"ad_unresolved_rows": 1},
+        {"store_profit": {"line_count": 9}},
+    ],
+)
+def test_sem_zero_requires_matching_evidence_for_every_period_of_this_store(issue):
+    expected = {(store, key): (10, None) for store in ("1", "2") for key in ("a", "b")}
+    records = {key: _sem_snapshot() for key in expected}
+    records["2", "b"] = _sem_snapshot(**issue)
+    assert service._confirmed_sem_stores(expected, records) == {"1"}
+    del records["2", "b"]
+    assert service._confirmed_sem_stores(expected, records) == {"1"}
+    records["1", "extra"] = _sem_snapshot()
+    assert not service._confirmed_sem_stores(expected, records)
+
+
+def test_resolved_sem_zero_only_changes_display_and_preserves_stored_gaps():
+    row = SimpleNamespace(
+        **dict.fromkeys(service.MONEY_COLUMNS, D(0)),
+        **dict.fromkeys(service.NULLABLE_MONEY),
+        store_id="1",
+        item_id="2",
+        sku=None,
+        msku=None,
+        owner_id=None,
+        bill_month=DAY,
+        period_start=None,
+        period_end=None,
+        cost_incomplete_lines=0,
+        fx_status="final",
+        fx_rate=None,
+        data_gaps=["sem", "packing_fee"],
+        flags=[],
+        calc_version=1,
+        updated_at=datetime.now(UTC),
+    )
+    original = service._row(row, {})
+    resolved = service._row(row, {}, sem_confirmed=True)
+    assert resolved.sem_usd == "0.0000"
+    assert resolved == original.model_copy(update={"data_gaps": ["packing_fee"]})
+    assert row.data_gaps == original.data_gaps == ["sem", "packing_fee"]
+    row.data_gaps.append("sem_outside_periods")
+    assert "sem" in service._row(row, {}, sem_confirmed=True).data_gaps

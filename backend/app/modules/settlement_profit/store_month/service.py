@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import time
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
 from sqlalchemy import desc, func, or_, select, text
@@ -121,9 +121,8 @@ def months(session: Session) -> list[date]:
 
 def _store_profit_summary(
     session: Session, bill_month: date, store_ids: list[str] | None
-) -> tuple[StoreProfit | None, str | None]:
+) -> tuple[StoreProfit | None, str | None, set[str]]:
     from app.modules.settlement_profit.order_review.calc import load_settings
-    from app.modules.settlement_profit.store_month.compute import STORE_PROFIT_VERSION
     from app.modules.settlement_profit.store_month.sources import expected_periods
 
     cutoff = load_settings(session, bill_month=bill_month).bill_month_cutoff_day
@@ -133,6 +132,50 @@ def _store_profit_summary(
     if store_ids is not None:
         query = query.where(rec.store_id.in_(store_ids))
     records = {(r.store_id, r.period_key): r for r in session.scalars(query)}
+    profit, reason = _paid_profit(expected, records, store_ids)
+    return profit, reason, _confirmed_sem_stores(expected, records)
+
+
+def _confirmed_sem_stores(
+    expected: dict[tuple[str, str], tuple[int, Decimal | None]],
+    records: dict[tuple[str, str], SettlementReconcileStorePeriod],
+) -> set[str]:
+    """按店核对整月，分页、搜索和其他店铺不能改变 SEM 零值证据。"""
+    confirmed = {store for store, _ in expected}
+    for store, _ in expected.keys() ^ records.keys():
+        confirmed.discard(store)
+    for (store, key), row in records.items():
+        if store not in confirmed:
+            continue
+        detail = row.detail or {}
+        snapshot = detail.get("store_profit") or {}
+        coverage_gaps = detail.get("ad_period_coverage_gaps")
+        if (
+            snapshot.get("line_count") != expected[store, key][0]
+            or detail.get("sem_pending_charges") != []
+            or not isinstance(coverage_gaps, list)
+            or "sem" in coverage_gaps
+            or detail.get("ad_unresolved_rows") != 0
+        ):
+            confirmed.discard(store)
+            continue
+        try:
+            spend = Decimal(str(detail.get("sem_spend")))
+            charged = -Decimal(str(detail.get("sem_bill_usd")))
+            if not (spend.is_finite() and spend == charged and spend >= 0):
+                confirmed.discard(store)
+        except InvalidOperation:
+            confirmed.discard(store)
+    return confirmed
+
+
+def _paid_profit(
+    expected: dict[tuple[str, str], tuple[int, Decimal | None]],
+    records: dict[tuple[str, str], SettlementReconcileStorePeriod],
+    store_ids: list[str] | None,
+) -> tuple[StoreProfit | None, str | None]:
+    from app.modules.settlement_profit.store_month.compute import STORE_PROFIT_VERSION
+
     if not expected and not records:
         return None, "no_periods"
     if expected.keys() != records.keys() or (
@@ -238,11 +281,11 @@ def summary(
         # 已审、后来不在账单里的项目只为留痕保留，不再算进店铺合计单列
         if NOT_IN_BILL not in (item.reasons or [])
     ]
-    store_profit, reason = _store_profit_summary(session, bill_month, store_ids)
+    store_profit, reason, sem_stores = _store_profit_summary(session, bill_month, store_ids)
     return SummaryData(
         store_profit=store_profit,
         store_profit_pending=reason,
-        items=[_row(row, names) for row in rows],
+        items=[_row(row, names, sem_confirmed=row.store_id in sem_stores) for row in rows],
         total=int(total),
         page=page,
         page_size=page_size,
@@ -252,7 +295,13 @@ def summary(
     )
 
 
-def _row(row: SettlementProfitItemMonth, names: dict[str, str]) -> ProfitRow:
+def _row(
+    row: SettlementProfitItemMonth, names: dict[str, str], *, sem_confirmed: bool = False
+) -> ProfitRow:
+    # 旧快照也可能把无投放标成缺数，只修正响应，保留原始记录和其他缺口。
+    gaps = list(row.data_gaps or [])
+    if sem_confirmed and row.sem_usd == 0 and "sem" in gaps and "sem_outside_periods" not in gaps:
+        gaps.remove("sem")
     values: dict[str, Any] = {c: _s(getattr(row, c)) or "0.0000" for c in MONEY_COLUMNS}
     values.update({c: _s(getattr(row, c)) for c in NULLABLE_MONEY})
     margin = None
@@ -272,7 +321,7 @@ def _row(row: SettlementProfitItemMonth, names: dict[str, str]) -> ProfitRow:
         profit_margin=margin,
         fx_status=row.fx_status,
         fx_rate=None if row.fx_rate is None else format(row.fx_rate, "f"),
-        data_gaps=list(row.data_gaps or []),
+        data_gaps=gaps,
         flags=list(row.flags or []),
         calc_version=row.calc_version,
         updated_at=row.updated_at,

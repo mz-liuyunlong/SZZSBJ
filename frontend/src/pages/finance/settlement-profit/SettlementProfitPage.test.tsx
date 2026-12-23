@@ -7,7 +7,7 @@ import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import type { NavigationPage } from "@/config/navigation";
 import SettlementProfitPage from "./SettlementProfitPage";
-import { SP_ROOT_KEY, isGap, previousMonth, reconcileText, type ApiProfitRow } from "./settlementProfitApi";
+import { SP_ROOT_KEY, hasAdGaps, isGap, previousMonth, reconcileText, type ApiProfitRow, type ApiReconcileRow } from "./settlementProfitApi";
 
 vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn() }));
 vi.mock("@/pages/auth/authApi", () => ({ fetchCurrentUser: vi.fn() }));
@@ -89,6 +89,26 @@ describe("结算利润只读页", () => {
     expect(screen.getByText("WFS 费用返还")).toBeTruthy();
     expect(screen.getByText("待指定未清")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /重\s*算/ })).toBeNull();
+  });
+
+  it("商品无缺数时仍检查跨页的待核扣款和仅归店广告，不把未扣的日报消耗当成缺数", () => {
+    const warning = (detail: Record<string, unknown>) => hasAdGaps([], [{ detail } as ApiReconcileRow]);
+    expect(warning({ sem_pending_charges: [{ usd: "1" }] })).toBe(true);
+    expect(warning({ offsite_pending_debits: 1 })).toBe(true);
+    expect(warning({ ad_store_only_usd: { sv: "0.55" } })).toBe(true);
+    expect(warning({ ad_store_only_usd: { sv: "0.00" }, offsite_unmatched_usd: { sp: "10" } })).toBe(false);
+  });
+
+  it("SEM 已核清时无花费商品显示零，其他缺口不触发广告警告", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (!url.includes("/summary")) return answer(url);
+      const items = [row({ data_gaps: ["packing_fee"] }), row({ item_id: "222", sem_usd: "12.34", data_gaps: [] })];
+      return { data: { ...answer(url).data, items } };
+    }) as never);
+    show();
+    expect((await screen.findAllByTestId("sem")).map((cell) => cell.textContent)).toEqual(["$0.00", "$12.34"]);
+    expect(screen.queryByText(/广告数据不全/)).toBeNull();
   });
 
   it("区分已按截止日核对的 SEM 与跨期待核费用", async () => {
