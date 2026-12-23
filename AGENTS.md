@@ -410,6 +410,8 @@ API 文档完成
 
 ## 18. 详细规则入口
 
+测试环境和生产环境的后端发布统一使用 Docker 双镜像和 Compose。发布前先读 [Docker 部署与切换手册](infra/deploy/README.md)，核对目标环境、实际运行版本和站点覆盖；生产首次切换须走八店发布及回退流程。
+
 收到“main 更新”、生产发版或部署验收任务时，先读 [部署规则](docs/DEPLOYMENT_RULES.md) 和 [Walmart 八店发布步骤](docs/runbooks/walmart-v3-read-approval.md)。先列出生产版本到目标 main 的功能差异，再把八店策略预览、同步、复验写入部署脚本和验收清单。仅合并 PR 不触发生产操作，本条不授予生产权限。
 
 - `docs/00_RULE_PACK_V1_0_OVERVIEW.md`

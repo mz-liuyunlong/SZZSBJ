@@ -1,0 +1,4 @@
+/frontend/build.sh text eol=lf
+/infra/deploy/** text eol=lf
+/backend/Dockerfile* text eol=lf
+/backend/.dockerignore text eol=lf

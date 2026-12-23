@@ -1,0 +1,99 @@
+name: szzsbj
+
+x-backend: &backend
+  image: szzsbj-backend:${IMAGE_TAG:?set release SHA}
+  pull_policy: never
+  restart: unless-stopped
+  environment:
+    CELERY_BROKER_URL: redis://redis:6379/0
+    MEDIA_STORAGE_ROOT: /media-cache
+    INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED: "1"
+    INTEGRATION_SYNC_DISPATCH_CAPACITY: "${SYNC_CAPACITY:-1}"
+    INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED: "1"
+  depends_on:
+    redis:
+      condition: service_healthy
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - media:/media-cache
+  logging: &logging
+    driver: local
+    options:
+      max-size: 20m
+      max-file: "5"
+
+x-worker-healthcheck: &worker-healthcheck
+  test: ["CMD", "python", "-I", "app/worker_health.py", "celery"]
+  interval: 60s
+  timeout: 25s
+  start_period: 120s
+  retries: 3
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    <<: *backend
+    env_file:
+      - ${RUNTIME_ENV_DIR:?set runtime env dir}/api.env
+    ports:
+      - "127.0.0.1:8010:8010"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  # Same queue split as the current systemd units. Do NOT drop -Q: without it
+  # Celery consumes every queue in task_queues, including the dedicated
+  # integration-sync / integration-control queues.
+  celery-worker:
+    <<: *backend
+    env_file:
+      - ${RUNTIME_ENV_DIR:?set runtime env dir}/celery-worker.env
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-l", "INFO", "-Q", "${GENERAL_QUEUES:-integration,media,operation-logs,notifications,ai-keyword}", "-c", "1"]
+    stop_grace_period: 5m
+    healthcheck: *worker-healthcheck
+
+  integration-sync:
+    <<: *backend
+    env_file:
+      - ${RUNTIME_ENV_DIR:?set runtime env dir}/integration-sync.env
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-l", "INFO", "-Q", "integration-sync", "-c", "${SYNC_CAPACITY:-1}", "--prefetch-multiplier=1"]
+    stop_grace_period: 5m
+    healthcheck: *worker-healthcheck
+
+  integration-sync-control:
+    <<: *backend
+    env_file:
+      - ${RUNTIME_ENV_DIR:?set runtime env dir}/integration-sync-control.env
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-l", "INFO", "-Q", "integration-control", "--pool=prefork", "-c", "1"]
+    stop_grace_period: 5m
+    healthcheck: *worker-healthcheck
+
+  celery-beat:
+    <<: *backend
+    profiles: ["beat"]
+    env_file:
+      - ${RUNTIME_ENV_DIR:?set runtime env dir}/celery-beat.env
+    command: ["celery", "-A", "app.celery_app:celery_app", "beat", "-l", "INFO", "-s", "/schedule/celerybeat-schedule"]
+    volumes:
+      - schedule:/schedule
+
+volumes:
+  redis-data:
+  media:
+  schedule:

@@ -1,0 +1,85 @@
+name: szzsbj-production
+
+# Host networking preserves existing loopback-only database, broker and gateway endpoints.
+x-business: &business
+  image: szzsbj-backend:${IMAGE_TAG:?set reviewed main SHA}
+  pull_policy: never
+  init: true
+  network_mode: host
+  restart: unless-stopped
+  environment:
+    APP_ENV: production
+    MEDIA_STORAGE_ROOT: ${MEDIA_STORAGE_ROOT}
+    SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT: ${WALMART_ARCHIVE_ROOT}
+    SZZSBJ_WALMART_AUDIT_OUTBOX_DIR: ${WALMART_OUTBOX_ROOT}
+    INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED: "1"
+    INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED: "1"
+    INTEGRATION_SYNC_DISPATCH_CAPACITY: "3"
+  volumes:
+    - type: bind
+      source: ${MEDIA_STORAGE_ROOT:?set existing media path}
+      target: ${MEDIA_STORAGE_ROOT}
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${WALMART_ARCHIVE_ROOT:?set existing remote archive path}
+      target: ${WALMART_ARCHIVE_ROOT}
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${WALMART_OUTBOX_ROOT:?set existing audit outbox path}
+      target: ${WALMART_OUTBOX_ROOT}
+      bind: {create_host_path: false}
+  logging:
+    driver: local
+    options: {max-size: 20m, max-file: "5"}
+
+x-worker: &worker
+  <<: *business
+  stop_grace_period: 5m
+  healthcheck: &worker-health
+    interval: 60s
+    timeout: 25s
+    start_period: 120s
+    retries: 3
+
+services:
+  api:
+    <<: *business
+    env_file: [ "${RUNTIME_ENV_DIR:?set production service env directory}/api.env" ]
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${API_PORT:?set current nginx upstream port}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${API_PORT}/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+  celery-worker:
+    <<: *worker
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-I", "app/worker_health.py", "celery-worker"]
+    env_file: [ "${RUNTIME_ENV_DIR}/celery-worker.env" ]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "celery-worker@%h", "-Q", "${GENERAL_QUEUES:?set approved business queues}", "-c", "1", "-l", "INFO"]
+  integration-sync:
+    <<: *worker
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-I", "app/worker_health.py", "integration-sync"]
+    env_file: [ "${RUNTIME_ENV_DIR}/integration-sync.env" ]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "integration-sync@%h", "-Q", "integration-sync", "-c", "3", "--prefetch-multiplier=1", "-l", "INFO"]
+  integration-sync-control:
+    <<: *worker
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-I", "app/worker_health.py", "integration-sync-control"]
+    env_file: [ "${RUNTIME_ENV_DIR}/integration-sync-control.env" ]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "integration-sync-control@%h", "-Q", "integration-control", "-c", "1", "-l", "INFO"]
+  celery-beat:
+    <<: *business
+    profiles: ["beat"]
+    env_file: [ "${RUNTIME_ENV_DIR}/celery-beat.env" ]
+    command: ["celery", "-A", "app.celery_app:celery_app", "beat", "-s", "/schedule/celerybeat-schedule", "-l", "INFO"]
+    volumes:
+      - type: bind
+        source: ${BEAT_STATE_DIR:?set prepared schedule directory}
+        target: /schedule
+        bind: {create_host_path: false}

@@ -150,10 +150,6 @@ def create_celery_app(
                 "task": "business_connectors.notification_tick",
                 "schedule": 60.0,
             },
-            "ai-keyword-recovery": {
-                "task": "ai_runtime.recover_keyword_jobs",
-                "schedule": 60.0,
-            },
             "walmart-report-429-readback": {
                 "task": "walmart_scf.reconcile_report_throttles",
                 "schedule": 300.0,
@@ -184,6 +180,15 @@ def create_celery_app(
             },
         },
     )
+    # Recovery ticks accumulate without a consumer. Keep manual AI jobs routable.
+    if _env_truthy(os.getenv("SZZSBJ_AI_KEYWORD_RECOVERY_ENABLED")):
+        celery.conf.beat_schedule = {
+            **celery.conf.beat_schedule,
+            "ai-keyword-recovery": {
+                "task": "ai_runtime.recover_keyword_jobs",
+                "schedule": 60.0,
+            },
+        }
     # Opt-in only after a dedicated consumer has been provisioned. Existing
     # queues and schedules stay intact on deployments without that consumer.
     if _env_truthy(os.getenv("INTEGRATION_SYNC_CONTROL_QUEUE_ENABLED")):

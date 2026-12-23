@@ -19,6 +19,9 @@ jobs:
         run: |
           bash scripts/ci-preflight.sh rules
 
+      - name: Validate deployment Compose models
+        run: bash infra/deploy/test-compose.sh
+
       - name: Protect old-system from normal PR changes
         if: github.event_name == 'pull_request'
         run: |
