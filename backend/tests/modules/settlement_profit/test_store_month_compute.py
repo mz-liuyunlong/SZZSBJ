@@ -185,12 +185,18 @@ def test_two_periods_with_different_rates_are_mixed_and_cny_adds_up_per_period()
             periods=[P1, P2],
             order_lines=[
                 line("111", "10", "0", cost_cny="7"),
-                line("111", "10", "0", period=P2, cost_cny="7"),
+                replace(line("111", "10", "0", period=P2, cost_cny="7"), sku="SECOND"),
             ],
             bill_rows={P1.key: sale("O1", "10", "0"), P2.key: sale("O2", "10", "0", period=P2)},
         )
     )
     row = by_item(out)[("111", None)]
+    [a, b] = [rec.values["detail"]["period_items_v1"][0] for rec in out.reconcile]
+    assert b["sku"] == "SECOND" and a["sku"] != "SECOND"
+    assert (
+        D(a["settlement_profit_cny"]) + D(b["settlement_profit_cny"])
+        == row["settlement_profit_cny"]
+    )
     assert row["fx_status"] == "mixed" and row["fx_rate"] is None
     # 各期按自己的汇率折：收入 10 × 7.10 − 货本 7 元 + 10 × 7.20 − 7 元（不拿一个月汇率重折）
     assert row["settlement_profit_cny"] == D("10") * D("7.10") - 7 + D("10") * D("7.20") - 7
@@ -332,6 +338,25 @@ def test_sem_lands_in_its_period_and_days_outside_are_flagged():
     row = by_item(out)[("111", None)]
     assert row["sem_usd"] == D("4") and row["settlement_profit_usd"] == D("-4")
     assert "sem_outside_periods" in row["data_gaps"]
+
+
+def test_period_ad_spend_does_not_cross_over_to_other_period():
+    out = compute(
+        inputs(
+            periods=[P1, P2],
+            order_lines=[line("111", "10", "0"), line("111", "10", "0", period=P2)],
+            sem=[(date(2026, 10, 10), "111", D("4"))],
+            ads=[(date(2026, 10, 25), "111", "sp", D("3"))],
+        )
+    )
+    first, second = [r.values["detail"]["period_items_v1"][0] for r in out.reconcile]
+    assert (D(first["sem_usd"]), D(first["ad_sp_usd"])) == (4, 0)
+    assert (D(second["sem_usd"]), D(second["ad_sp_usd"])) == (0, 3)
+    assert "sem" in second["data_gaps"] and "ad_sp" in first["data_gaps"]
+    assert (
+        D(first["settlement_profit_usd"]) + D(second["settlement_profit_usd"])
+        == out.items[0].values["settlement_profit_usd"]
+    )
 
 
 def test_bill_types_table_covers_every_store_description():
@@ -480,3 +505,32 @@ def test_missing_orders_cannot_hide_behind_offsetting_bill_rows():
         periods=[replace(P1, line_count=4, walmart_payable=D("0"))], bill_rows={P1.key: rows}
     )
     assert compute(data).reconcile[0].values["detail"]["store_profit"]["blocked"] == "orders"
+
+
+def test_rc_and_inbound_only_reconcile_keep_ordinary_disposal():
+    rows = sale("O1", "30", "-3") + [
+        bill("WFS RC_InventoryDisposalFee", "-5"),
+        bill("WFS Returned Item Disposal Fee", "1"),
+        bill("WFS InboundTransportationFee", "-3"),
+        bill("WFS InventoryDisposalOrder", "-2"),
+    ]
+    data = inputs(
+        periods=[replace(P1, walmart_payable=D("18"), line_count=len(rows))],
+        order_lines=[line("111", "30", "-3")],
+        bill_rows={P1.key: rows},
+        settlement_wfs=[
+            WfsLineIn("rc", None, P1.key, "RC_InventoryDisposalFee", None, None, D("-4")),
+            WfsLineIn("child", "rc", P1.key, "RC_InventoryDisposalFee", "222", None, D("-4")),
+            WfsLineIn("in", None, P1.key, "InboundTransportationFee", "111", None, D("-3")),
+            WfsLineIn("keep", None, P1.key, "InventoryDisposalOrder", "111", None, D("-2")),
+        ],
+    )
+    out = compute(data)
+    [item] = out.items
+    rec = out.reconcile[0].values
+    assert item.values["disposal_loss_usd"] == -2
+    assert rec["wfs_detail_vs_bill_usd"] == rec["diff_usd"] == 0
+    paid = rec["detail"]["store_profit"]
+    assert D(paid["excluded_rc_disposal_usd"]) == -4
+    assert D(paid["profit_usd"]) == item.values["settlement_profit_usd"] == 22
+    assert D(paid["profit_cny"]) == item.values["settlement_profit_cny"]

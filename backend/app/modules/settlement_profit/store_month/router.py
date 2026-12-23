@@ -72,6 +72,7 @@ def get_summary(
     _: reader,
     bill_month: date,
     store_id: Annotated[str | None, Query(pattern=STORE_LIST, max_length=600)] = None,
+    period: Annotated[str | None, Query(max_length=40)] = None,
     q: Annotated[str | None, Query(max_length=128)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=service.MAX_PAGE_SIZE)] = 100,
@@ -81,6 +82,7 @@ def get_summary(
             session,
             bill_month=bill_month,
             store_ids=_stores(store_id),
+            period=period,
             q=q,
             page=page,
             page_size=page_size,
@@ -133,7 +135,7 @@ def get_stores(
     "/recalc",
     responses=ERRORS,
     operation_id="recalcFinanceSettlementProfit",
-    summary="手动重算一个店铺 × 月（同步，最长 60 秒；暂停开关不挡）",
+    summary="按店铺重算单个账期或全部账期（同步，最长 60 秒；暂停开关不挡）",
 )
 def post_recalc(
     request: Request,

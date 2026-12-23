@@ -27,16 +27,16 @@ export interface StoreProfit {
   pending_bill_usd: string;
   period_count: number;
 }
-export interface ApiSummary { store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
+export interface ApiSummary { periods?: { value: string; label: string }[]; period_pending?: string[]; store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
 export interface ApiReconcileRow {
   store_id: string; store_name: string | null; period_key: string; bill_month: string; bill_total_usd: string; order_lines_usd: string; item_allocated_usd: string;
   store_items_usd: string; store_columns_usd: string; pending_usd: string; diff_usd: string; wfs_detail_vs_bill_usd: string; inbound_vs_bill_usd: string;
   ad_vs_bill_usd: string; company_income_usd: string; status: "ok" | "reconcile_failed" | "unassigned_pending"; walmart_payable_usd: string | null; detail: Record<string, unknown>;
 }
 /** 重算弹窗的店铺选项：店铺维表全部有效店铺，和这个月算没算过无关（#442 终审 P1-01） */
-export interface ApiStoreOption { store_id: string; store_name: string | null; has_periods: boolean }
+export interface ApiStoreOption { periods: { period_key: string; value: string; label: string }[]; store_id: string; store_name: string | null; has_periods: boolean }
 export interface ApiRecalcResult { status: string; items_written: number; elapsed_ms: number; warnings: string[]; replayed: boolean }
-export interface SummaryFilter { bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
+export interface SummaryFilter { period?: string; bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
 
 const qs = (params: object) => {
   const search = new URLSearchParams();
@@ -58,9 +58,9 @@ export function useSpRefresh() {
   return () => client.invalidateQueries({ queryKey: SP_ROOT_KEY });
 }
 /** 同一个请求编号 = 同一次重算（后端按第一次结果回放）；每次点「开始重算」都生成新编号（终审 P2-04） */
-export const recalcStoreMonth = async (storeId: string, billMonth: string) =>
+export const recalcStoreMonth = async (storeId: string, billMonth: string, periodKey?: string) =>
   (await backendRequest<ApiRecalcResult>(`${BASE}/recalc`, {
-    method: "POST", body: JSON.stringify({ store_id: storeId, bill_month: billMonth }), headers: { "Idempotency-Key": crypto.randomUUID() },
+    method: "POST", body: JSON.stringify({ store_id: storeId, bill_month: billMonth, period_key: periodKey }), headers: { "Idempotency-Key": crypto.randomUUID() },
   })).data;
 export const storeOptionLabel = (o: ApiStoreOption) =>
   `${o.store_name ?? `${o.store_id}（店铺维表无此店）`}${o.has_periods ? "" : "（这个月没有账单期）"}`;
@@ -101,6 +101,8 @@ export function isReadDenied(error: unknown): boolean {
 }
 
 const CODE_TEXT: Record<string, string> = {
+  STORE_MONTH_BASE_REQUIRED: "其他账期缺少分期结果或跨期归属已变，请选择全部账期重算。",
+  STORE_MONTH_PERIOD_INVALID: "账期已变化，请刷新后重新选择。",
   STORE_MONTH_RECALC_BUSY: "这家店这个月正在重算或被修改，稍后再试",
   STORE_MONTH_RECALC_TIMEOUT: "重算超过 60 秒已取消，请稍后再试或找管理员",
   STORE_MONTH_BAD_MONTH: "账单月要用当月 1 号",

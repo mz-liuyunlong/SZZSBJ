@@ -4,15 +4,27 @@
 
 商品广告费用为站内 SEM 加站外 SP、SV、SB。店铺采用账单实扣。GET /reconcile 的 detail 增加 sem_corrected_dates（经核验的倒置发票截止日数组）及 offsite_ad_bill_usd（站外账单有符号金额，兼容旧字段 onsite_ad_bill_usd，不可相加）。旧快照缺少新字段时沿用原值。ad_period_coverage_gaps 指渠道未收齐或待核，ad_ambiguous_usd 单列未能唯一归期的正金额，已发布零花费不会因跨期被误标为缺失。sem_pending_charges 保留不能匹配的扣款。入仓费用只核差，仓储缺权重则待分摊。
 
+## 单期与全部账期重算
+
+- `GET /stores?bill_month=YYYY-MM-01` 为各店返回领星店铺全名和 `periods`。账期选项含展示日期 `label`、列表筛选值 `value` 和重算键 `period_key`。无账期返回空数组。
+- `POST /recalc` 省略 `period_key` 或传 null 重算全部账期。单期必须提交对应店铺与账单月下的实际 `period_key`。保留同店同月互斥锁，幂等校验和日志包含账期，返回相应的账期键。单期仍读取整月以确定归属和分摊，仅写目标期对平、店铺费用和重新汇总的商品月报。已结账时跳过。
+- 409 `STORE_MONTH_PERIOD_INVALID` 表示账期无效，请刷新。409 `STORE_MONTH_BASE_REQUIRED` 表示其他期缺少有效快照或跨期归属已变，请明确选择全部账期重算。均不自动扩大范围。
+
+## 商品账期筛选与费用去重
+
+- `GET /summary` 省略 `period` 时保持账单月口径。可选账期取自返回的 `periods`，每项含 `value`、`label`。使用原值作为查询参数，如 `period=2026-10-06%2F2026-10-19`。缺起止日期时按账单日标识。店铺与账单月限定候选范围。
+- 单期按实际账单键读取上次保存的该期商品结果，按商品筛选后汇总和分页。店铺实扣按该期独立核对。`store_columns` 在单期返回空数组。没有匹配账期时返回空列表。缺分期快照、行数或应付有变化、同店期范围不唯一时返回 `period_pending` 店铺列表，商品与合计留空。禁止代入整月金额。
+- 店铺实扣 v2 以有符号净额剔除退货中心弃置费及冲回，`excluded_rc_disposal_usd` 保留核对依据。WFS 入库运输费仍只核差。商品不再分摊退货中心弃置费。对平接口仍含原始金额，不返回内部商品快照。旧版月报保留原值。
+
 前缀 `/api/finance/settlement-profit`。信封、错误格式同其他财务接口；金额一律字符串（4 位小数），前端不做加减。
 SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改按销售额分 / 备注调整；结账在 SP-4。运行手册：`docs/runbooks/finance-settlement-profit-store-month.md`。
 
 | 接口 | 权限 | 说明 |
 |---|---|---|
-| `GET /summary?bill_month=YYYY-MM-01&store_id&q&page&page_size` | `page:finance:settlement-profit:view` | 店铺 × ItemID × 账单月（没有 ItemID 的订单行按 MSKU 一行，flags 带 `unmatched_item`）。`store_id` 逗号分隔多选；`q` 精确匹配 ItemID / MSKU / SKU；`page_size ≤ 500`。返回 `items`、`total`、`store_columns`（WFS 费用返还、`mcf` 多渠道配送费（无订单号）、其他 WFS 服务费（未分到商品）、待指定。客户订单号和采购订单号均为空时，多渠道配送费按店铺和账期单列一次，带任一单号的费用只计入订单行）、`totals`（当前筛选范围合计，后端算）、`months`（有商品行或有效店铺单列项的账单月，去重后按月倒序。仅供留痕的 `not_in_bill` 项不计入单列和月份）。每行带 `cost_incomplete_lines`、`data_gaps`（`ad_sp` / `ad_sv` 待数据、`ad_sb_no_source`、`disposal_value`、`packing_fee`、`pending_layer2`、`sem_outside_periods`、`non_usd_bill_rows`）、`fx_status`（final / missing / mixed）、`profit_margin` |
-| `GET /reconcile?bill_month=YYYY-MM-01&store_id` | 同上 | 每店每期对平：账单明细总额 = 订单行 + 按 ItemID 分摊的店铺级费用 + 店铺合计单列（返还、WFS 服务费（结算单口径）、没有订单号的多渠道配送费）+ 待指定（来自账单）；`diff_usd`、`status`（ok / reconcile_failed / unassigned_pending）；有非美元账单行的期一律 `reconcile_failed`，`detail.non_usd_rows` 写行数（页面显示「有非美元账单行，不能对平」）；另列 `wfs_detail_vs_bill_usd`、`inbound_vs_bill_usd`、`ad_vs_bill_usd`、`company_income_usd`，以及 `walmart_payable_usd`（沃尔玛实际打款额，只并排显示、不进对平） |
+| `GET /summary?bill_month=YYYY-MM-01&period&store_id&q&page&page_size` | `page:finance:settlement-profit:view` | 店铺 × ItemID × 账单月（没有 ItemID 的订单行按 MSKU 一行，flags 带 `unmatched_item`）。`store_id` 逗号分隔多选；`q` 精确匹配 ItemID / MSKU / SKU；`page_size ≤ 500`。返回 `items`、`total`、`store_columns`（WFS 费用返还、`mcf` 多渠道配送费（无订单号）、其他 WFS 服务费（未分到商品）、待指定。客户订单号和采购订单号均为空时，多渠道配送费按店铺和账期单列一次，带任一单号的费用只计入订单行）、`totals`（当前筛选范围合计，后端算）、`months`（有商品行或有效店铺单列项的账单月，去重后按月倒序。仅供留痕的 `not_in_bill` 项不计入单列和月份）。每行带 `cost_incomplete_lines`、`data_gaps`（`ad_sp` / `ad_sv` 待数据、`ad_sb_no_source`、`disposal_value`、`packing_fee`、`pending_layer2`、`sem_outside_periods`、`non_usd_bill_rows`）、`fx_status`（final / missing / mixed）、`profit_margin` |
+| `GET /reconcile?bill_month=YYYY-MM-01&store_id` | 同上 | 每店每期对平：账单明细总额 = 订单行 + 按 ItemID 分摊的店铺级费用 + 店铺合计单列（返还、WFS 服务费（结算单口径）、没有订单号的多渠道配送费）+ 待指定（来自账单）；`diff_usd`、`status`（ok / reconcile_failed / unassigned_pending）；有非美元账单行的期一律 `reconcile_failed`，`detail.non_usd_rows` 写行数（保留在对平接口）；另列 `wfs_detail_vs_bill_usd`、`inbound_vs_bill_usd`、`ad_vs_bill_usd`、`company_income_usd`，以及 `walmart_payable_usd`（沃尔玛实际打款额，只并排显示、不进对平） |
 | `GET /stores?bill_month=YYYY-MM-01` | 同上 | 重算弹窗的店铺选项：店铺维表里全部有效的沃尔玛店（加上这个月有账单期、维表里没有的店，名字为空），和这个月算没算过无关。每家 `store_id`、`store_name`、`has_periods`（这个账单月在回款账期表里有没有期；没有也能选，重算返回 `no_period`） |
-| `POST /recalc` `{store_id, bill_month}`，头 `Idempotency-Key` | `action:finance:settlement-profit:recalc` | 手动重算一个店铺 × 月（同步）。409 `STORE_MONTH_RECALC_BUSY`（正在算 / 被修改）、503 `STORE_MONTH_RECALC_TIMEOUT`（单条查询超过 60 秒）、422（账单月不是 1 号等）。返回 `status`（calculated / unchanged / no_period / skipped_closed）、写了几行、对平摘要、警告、耗时、`replayed`。**同一个 `Idempotency-Key` = 同一次重算**：同一人、同一店铺、同一月再来，按第一次的结果原样返回（`replayed: true`，不重算、不再记日志）；同一个键用于别的店 / 月或别人 → 409 `IDEMPOTENCY_KEY_CONFLICT`。要再算一次请换新键（页面每次点「开始重算」都生成新键） |
+| `POST /recalc` `{store_id, bill_month}`，头 `Idempotency-Key` | `action:finance:settlement-profit:recalc` | 手动重算单店单期或全部账期（同步）。409 `STORE_MONTH_RECALC_BUSY`（正在算 / 被修改）、503 `STORE_MONTH_RECALC_TIMEOUT`（单条查询超过 60 秒）、422（账单月不是 1 号等）。返回 `status`（calculated / unchanged / no_period / skipped_closed）、写了几行、对平摘要、警告、耗时、`replayed`。**同一个 `Idempotency-Key` = 同一次重算**：同一人、同一店铺、同一月、同一账期范围再来，按第一次的结果原样返回（`replayed: true`，不重算、不再记日志）；同一个键用于别的店 / 月或别人 → 409 `IDEMPOTENCY_KEY_CONFLICT`。要再算一次请换新键（页面每次点「确认重算」都生成新键） |
 
 广告归店 v1（ADS-STORE-1222）：GET /reconcile 的 detail.ad_store_only_usd 为可选渠道至 USD 金额字符串的映射，仅当有唯一账期的店铺级费用时出现。这部分已计入 detail.ad_spend_by_type 与 ad_vs_bill_usd 一次，不进入商品或增加账单扣款。跨期候选仍列入 detail.ad_ambiguous_usd。旧快照可无此字段。[核查指引](../runbooks/ads-store-1222.md)。
 

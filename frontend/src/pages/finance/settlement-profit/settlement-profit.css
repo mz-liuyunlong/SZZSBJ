@@ -1,16 +1,15 @@
-.fin-sp__note { margin-bottom: 8px; }
-.fin-sp__store-columns { margin-bottom: 8px; }
-.fin-sp__section { margin-top: 16px; }
 .fin-sp__incomplete { background: var(--ant-color-warning-bg, transparent); }
 .fin-sp__sub { font-size: 12px; }
 .fin-sp__tag { margin-left: 4px; }
 
-/* 本页在商品表和分页下方还有店铺费用、对平表，整张卡片需要能纵向滚动。 */
-.finance-board__page-card > .ant-card-body:has(> .fin-sp__note) {
-  display: block;
-  overflow-y: auto;
-}
+.fin-sp__profit, .fin-sp__loss { font-weight: 600; }
+.fin-sp__profit { color: #087d62; }
+.fin-sp__loss { color: #cf3e42; }
 
-.finance-board__table-wrap:has(> .fin-sp__store-items) > .report-table-shell {
-  flex: 0 0 max(320px, 60vh);
+.fin-sp__recalc {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px 12px;
+  margin: 24px 0 16px;
 }
