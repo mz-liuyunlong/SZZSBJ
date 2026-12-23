@@ -36,3 +36,18 @@ for svc in ("celery-worker", "integration-sync", "integration-sync-control"):
 '
 done
 python3 infra/deploy/test_worker_health.py
+
+# Exercise the real staging copy without a daemon build or access to secrets.
+(
+    umask 077
+    docker() {
+        if [[ $1 == image && $2 == inspect ]]; then return 0; fi
+        [[ $1 == build && $3 == RUNTIME_IMAGE=* ]]
+        local snapshot=${!#}
+        test -f "$snapshot/app/celery_app.py"
+        test -f "$snapshot/alembic.ini"
+        test -z "$(find "$snapshot" \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print -quit)"
+    }
+    export -f docker
+    bash infra/deploy/build-images.sh
+)
