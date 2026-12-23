@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { navigation } from "@/config/navigation";
-import { isMockPageAccessibleForRole, isMockPageVisibleForRole } from "@/shared/permissions/mockAccess";
+import {
+  getPagePermissionKey,
+  isMockPageAccessibleForRole,
+  isMockPageVisibleForRole,
+} from "@/shared/permissions/mockAccess";
 import {
   SECONDARY_MENU_HIDDEN_PAGE_KEYS,
   secondaryMenuItems,
@@ -19,19 +23,15 @@ const expected = {
     "sales_daily_sales",
     "sales_order_profit",
     "sales_review_accelerator",
-  ],
-  aftersales: [
-    "aftersales_refund_management",
-  ],
-  warehouse: [
     "warehouse_wfs_fee_alert",
     "warehouse_removal_disposal",
     "warehouse_inbound_difference",
     "warehouse_inventory_age",
-  ],
-  operations: [
     "operations_log",
     "operations_plan",
+  ],
+  aftersales: [
+    "aftersales_refund_management",
   ],
   finance: [
     "finance_profit_center",
@@ -192,5 +192,39 @@ describe("secondary menu cleanup", () => {
         "key" in item &&
         item.key === "pmc_purchase_board",
     )).toBe(true);
+  });
+
+  it("merges warehouse and operations into the sales group without secondary sections (2026-12-23)", () => {
+    expect(navigation.find((group) => group.key === "warehouse")).toBeUndefined();
+    expect(navigation.find((group) => group.key === "operations")).toBeUndefined();
+    const sales = navigation.find((group) => group.key === "sales");
+    if (!sales) throw new Error("sales group missing");
+    expect(sales.sidebarSections).toBeUndefined();
+
+    const keys = sales.children.map((page) => page.key);
+    expect(keys).toEqual(expect.arrayContaining([
+      "warehouse_inventory_detail",
+      "warehouse_inventory_alert",
+      "warehouse_wfs_fee_alert",
+      "warehouse_storage_fee",
+      "warehouse_inbound_transport",
+      "warehouse_removal_disposal",
+      "warehouse_pmc_dashboard",
+      "warehouse_inbound_difference",
+      "warehouse_inventory_age",
+      "operations_log",
+      "operations_plan",
+      "operations_todo",
+      "operations_calendar",
+      "operations_promotion_center",
+    ]));
+
+    const byKey = new Map(sales.children.map((page) => [page.key, page]));
+    expect(getPagePermissionKey(byKey.get("warehouse_wfs_fee_alert")!)).toBe("page:warehouse:wfs-fee-alert:view");
+    expect(getPagePermissionKey(byKey.get("warehouse_inventory_detail")!)).toBe("page:warehouse:inventory-detail:view");
+    expect(getPagePermissionKey(byKey.get("operations_log")!)).toBe("page:operations:log:view");
+    expect(getPagePermissionKey(byKey.get("operations_plan")!)).toBe("page:operations:plan:view");
+    expect(byKey.get("warehouse_wfs_fee_alert")!.path).toBe("/warehouse/wfs-fee-alert");
+    expect(byKey.get("operations_log")!.path).toBe("/operations/log");
   });
 });
