@@ -112,7 +112,7 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 
 ## 列表 HTTP 400 与任务进度
 
-公共网关查询最近 30 天的报表申请，requestSubmissionStartDate 与 requestSubmissionEndDate 使用 UTC 秒级时间戳，详见 [Walmart 报表列表契约](https://developer.walmart.com/us-marketplace/reference/getrequestsstatus)。该窗口按申请时间计算，与选择的结算业务日和仓储自然月相互独立。列表失败禁止提交创建请求。
+公共网关只传 reportType，使用平台默认的最近 30 天申请窗口。自行减足 30 天会因网络耗时或秒级截断而越界，返回 HTTP 400，详见 [Walmart 报表列表契约](https://developer.walmart.com/us-marketplace/reference/getrequestsstatus)。该窗口按申请时间计算，与选择的结算业务日和仓储自然月相互独立。列表失败禁止提交创建请求。未找到可复用申请且存在下一页或返回的 totalCount 与本页条数不符时，任务报 WFS_REPORT_LIST_INCOMPLETE。先核查平台已有申请及未决回执，禁止盲目重提。
 任务中心「已调度」和调度计数只反映本轮执行。定向补拉日志按关联事件展示每份报表当前状态，自动任务关联实际领取的步骤。没有关联时到财务拉取记录核实。活动任务出现 HTTP 400 时保留原任务，修复并核实线路后由下一轮到期扫描续跑。
 生产切换须另按授权窗口执行。检查 CN2501 两个 11 月任务仍可续跑、其他店未启用，再从任务中心把原 UTC 30 16 * * * 调为 */5 * * * *。记录配置变更和上下次运行。白天扫描还会创建日常报表，核对实际范围、远端请求号、原文件及入库行。若继续出现 400，暂停调度并检查脱敏错误，禁止循环手动申请。回退恢复原 cron，保留在途任务、申请引用与审计。
 
