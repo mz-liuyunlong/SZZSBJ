@@ -97,13 +97,27 @@ def stores_with_periods(session: Session, *, bill_month: date, cutoff_day: int) 
 def expected_periods(
     session: Session, bill_month: date, cutoff_day: int, store_ids: list[str] | None
 ) -> dict[tuple[str, str], tuple[int, Decimal | None]]:
+    return {
+        k: (v[0], v[1]) for k, v in period_index(session, bill_month, cutoff_day, store_ids).items()
+    }
+
+
+def period_index(
+    session: Session, bill_month: date, cutoff_day: int, store_ids: list[str] | None
+) -> dict[tuple[str, str], tuple[int, Decimal | None, date, date | None, date | None]]:
     """只用账期索引检查快照是否齐全，禁止把新账单和旧成本混算。"""
     high = date(
         bill_month.year + (1 if bill_month.month == 12 else 0), bill_month.month % 12 + 1, 28
     )
     p = WalmartBillPeriod
     query = select(
-        p.store_id, p.report_key, p.report_date, p.line_count, p.walmart_total_payable
+        p.store_id,
+        p.report_key,
+        p.report_date,
+        p.line_count,
+        p.walmart_total_payable,
+        p.period_start_date,
+        p.period_end_date,
     ).where(
         p.source_account_ref == SOURCE_REF,
         p.line_count > 0,
@@ -113,8 +127,8 @@ def expected_periods(
     if store_ids is not None:
         query = query.where(p.store_id.in_(store_ids))
     return {
-        (store, key): (count, payable)
-        for store, key, day, count, payable in session.execute(query)
+        (store, key): (count, payable, day, start, end)
+        for store, key, day, count, payable, start, end in session.execute(query)
         if bill_month_of(day, cutoff_day) == bill_month
     }
 

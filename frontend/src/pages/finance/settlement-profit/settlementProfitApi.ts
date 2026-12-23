@@ -27,7 +27,7 @@ export interface StoreProfit {
   pending_bill_usd: string;
   period_count: number;
 }
-export interface ApiSummary { store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
+export interface ApiSummary { periods?: { value: string; label: string }[]; period_pending?: string[]; store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
 export interface ApiReconcileRow {
   store_id: string; store_name: string | null; period_key: string; bill_month: string; bill_total_usd: string; order_lines_usd: string; item_allocated_usd: string;
   store_items_usd: string; store_columns_usd: string; pending_usd: string; diff_usd: string; wfs_detail_vs_bill_usd: string; inbound_vs_bill_usd: string;
@@ -36,7 +36,7 @@ export interface ApiReconcileRow {
 /** 重算弹窗的店铺选项：店铺维表全部有效店铺，和这个月算没算过无关（#442 终审 P1-01） */
 export interface ApiStoreOption { store_id: string; store_name: string | null; has_periods: boolean }
 export interface ApiRecalcResult { status: string; items_written: number; elapsed_ms: number; warnings: string[]; replayed: boolean }
-export interface SummaryFilter { bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
+export interface SummaryFilter { period?: string; bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
 
 const qs = (params: object) => {
   const search = new URLSearchParams();

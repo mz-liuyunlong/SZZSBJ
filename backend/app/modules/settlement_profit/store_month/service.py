@@ -28,6 +28,7 @@ from app.modules.settlement_profit.store_month.calc import (
     recalc_store_month,
 )
 from app.modules.settlement_profit.store_month.schemas import (
+    PeriodOption,
     ProfitRow,
     RecalcData,
     RecalcRequest,
@@ -119,21 +120,117 @@ def months(session: Session) -> list[date]:
     return list(session.scalars(query.order_by(desc("bill_month"))).all())
 
 
-def _store_profit_summary(
-    session: Session, bill_month: date, store_ids: list[str] | None
-) -> tuple[StoreProfit | None, str | None, set[str]]:
+PeriodIndex = dict[tuple[str, str], tuple[int, Decimal | None, date, date | None, date | None]]
+Records = dict[tuple[str, str], SettlementReconcileStorePeriod]
+
+
+def _snapshots(
+    session: Session, bill_month: date, store_ids: list[str] | None, period: str | None
+) -> tuple[PeriodIndex, Records]:
     from app.modules.settlement_profit.order_review.calc import load_settings
-    from app.modules.settlement_profit.store_month.sources import expected_periods
+    from app.modules.settlement_profit.store_month.sources import period_index
 
     cutoff = load_settings(session, bill_month=bill_month).bill_month_cutoff_day
-    expected = expected_periods(session, bill_month, cutoff, store_ids)
+    index = period_index(session, bill_month, cutoff, store_ids)
     rec = SettlementReconcileStorePeriod
     query = select(rec).where(rec.bill_month == bill_month)
     if store_ids is not None:
         query = query.where(rec.store_id.in_(store_ids))
-    records = {(r.store_id, r.period_key): r for r in session.scalars(query)}
-    profit, reason = _paid_profit(expected, records, store_ids)
-    return profit, reason, _confirmed_sem_stores(expected, records)
+    if period:
+        from sqlalchemy import tuple_
+
+        selected = [key for key, v in index.items() if _period_option(*v[2:]).value == period]
+        query = query.where(tuple_(rec.store_id, rec.period_key).in_(selected))
+    return index, {(r.store_id, r.period_key): r for r in session.scalars(query)}
+
+
+def _period_option(day: date, start: date | None, end: date | None) -> PeriodOption:
+    if start and end:
+        return PeriodOption(value=f"{start}/{end}", label=f"{start} ~ {end}")
+    return PeriodOption(value=str(day), label=f"账单日 {day}")
+
+
+def _period_summary(
+    session: Session,
+    period: str,
+    options: list[PeriodOption],
+    index: PeriodIndex,
+    records: Records,
+    q: str | None,
+    page: int,
+    page_size: int,
+) -> SummaryData:
+    selected = {k: v for k, v in index.items() if _period_option(*v[2:]).value == period}
+    scoped = {k: records[k] for k in selected if k in records}
+    expected = {k: (v[0], v[1]) for k, v in selected.items()}
+    names = _names(session, {k[0] for k in selected})
+    confirmed = _confirmed_sem_stores(expected, scoped)
+    rows: list[ProfitRow] = []
+    pending = set()
+    seen = set()
+    for key, (count, payable, day, start, end) in sorted(selected.items()):
+        rec = scoped.get(key)
+        detail = rec.detail if rec else {}
+        items = detail.get("period_items_v1")
+        saved_payable = detail.get("walmart_payable")
+        if (
+            not isinstance(items, list)
+            or detail.get("period_dates")
+            != [d.isoformat() if d else None for d in (day, start, end)]
+            or (detail.get("store_profit") or {}).get("line_count") != count
+            or payable != (None if saved_payable is None else Decimal(saved_payable))
+            or key[0] in seen
+        ):
+            pending.add(names.get(key[0]) or key[0])
+            continue
+        seen.add(key[0])
+        for item in items:
+            if q and q.strip() not in (item["item_id"], item["sku"], item["msku"]):
+                continue
+            values = dict(item)
+            values.update(
+                period_start=start,
+                period_end=end,
+                fx_month=day.replace(day=1) if values.get("fx_rate") else None,
+            )
+            for col in (*MONEY_COLUMNS, *NULLABLE_MONEY, "fx_rate"):
+                if values.get(col) is not None:
+                    values[col] = Decimal(values[col])
+            row = SettlementProfitItemMonth(
+                store_id=key[0],
+                bill_month=rec.bill_month,
+                updated_at=rec.updated_at,
+                calc_version=rec.calc_version,
+                **values,
+            )
+            rows.append(_row(row, names, sem_confirmed=key[0] in confirmed))
+    if pending:
+        rows.clear()  # 禁止把部分店铺的结果当作完整账期
+    totals = {}
+    for col in (*MONEY_COLUMNS, "settlement_profit_usd", "cost_total_usd", "cost_incomplete_lines"):
+        values_for_col = [Decimal(getattr(r, col)) for r in rows if getattr(r, col) is not None]
+        total = sum(values_for_col, Decimal(0))
+        totals[col] = (
+            str(total)
+            if col == "cost_incomplete_lines"
+            else _s(total)
+            if values_for_col or col in MONEY_COLUMNS
+            else None
+        )
+    paid, reason = (None, "snapshot") if pending else _paid_profit(expected, scoped, None)
+    return SummaryData(
+        items=rows[(page - 1) * page_size : page * page_size],
+        total=len(rows),
+        page=page,
+        page_size=page_size,
+        totals={} if pending else totals,
+        months=months(session),
+        store_columns=[],
+        store_profit=paid,
+        store_profit_pending=reason,
+        periods=options,
+        period_pending=sorted(pending),
+    )
 
 
 def _confirmed_sem_stores(
@@ -187,7 +284,7 @@ def _paid_profit(
         row = records[key]
         detail = row.detail or {}
         snapshot = detail.get("store_profit") or {}
-        if snapshot.get("version") != STORE_PROFIT_VERSION:
+        if snapshot.get("version") not in {STORE_PROFIT_VERSION, "walmart_paid_v1"}:
             return None, "snapshot"
         if reason := snapshot.get("blocked"):
             return None, reason
@@ -217,6 +314,7 @@ def summary(
     *,
     bill_month: date,
     store_ids: list[str] | None = None,
+    period: str | None = None,
     q: str | None = None,
     page: int = 1,
     page_size: int = 100,
@@ -225,6 +323,11 @@ def summary(
         raise StoreMonthError(422, ERR_MONTH, "账单月要用当月 1 号")
     page = max(1, page)
     page_size = max(1, min(MAX_PAGE_SIZE, page_size))
+    index, records = _snapshots(session, bill_month, store_ids, period)
+    choices = {o.value: o for o in (_period_option(*v[2:]) for v in index.values())}
+    options = [choices[k] for k in sorted(choices)]
+    if period:
+        return _period_summary(session, period, options, index, records, q, page, page_size)
     profit = SettlementProfitItemMonth
     query = select(profit).where(profit.bill_month == bill_month)
     if store_ids:
@@ -281,8 +384,11 @@ def summary(
         # 已审、后来不在账单里的项目只为留痕保留，不再算进店铺合计单列
         if NOT_IN_BILL not in (item.reasons or [])
     ]
-    store_profit, reason, sem_stores = _store_profit_summary(session, bill_month, store_ids)
+    expected = {k: (v[0], v[1]) for k, v in index.items()}
+    store_profit, reason = _paid_profit(expected, records, store_ids)
+    sem_stores = _confirmed_sem_stores(expected, records)
     return SummaryData(
+        periods=options,
         store_profit=store_profit,
         store_profit_pending=reason,
         items=[_row(row, names, sem_confirmed=row.store_id in sem_stores) for row in rows],
@@ -356,6 +462,7 @@ def reconcile(
     items = []
     for row in rows:
         detail = dict(row.detail or {})
+        detail.pop("period_items_v1", None)
         payable = detail.get("walmart_payable")
         items.append(
             ReconcileRow(

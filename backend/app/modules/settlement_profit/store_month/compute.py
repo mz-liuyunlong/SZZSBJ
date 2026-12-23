@@ -225,7 +225,9 @@ def _item_key(
     return None, (msku or "").strip() or (sku or "").strip() or "未知"
 
 
-STORE_PROFIT_VERSION = "walmart_paid_v1"
+STORE_PROFIT_VERSION = "walmart_paid_v2"
+# 领星与 WFS 对同一种退货中心弃置费的两种记法。仍参与现金对账。
+RC_DISPOSAL = {"WFS RC_InventoryDisposalFee", "WFS Returned Item Disposal Fee"}
 
 
 def _store_profit(
@@ -241,16 +243,20 @@ def _store_profit(
     ads = destinations.get("ad_diff", ZERO)
     inbound = destinations.get("inbound_diff", ZERO)
     company = destinations.get("company_income", ZERO)
-    net = bill + ads
+    rc = sum(
+        (r.amount for r in rows if (r.transaction_description or "").strip() in RC_DISPOSAL), ZERO
+    )
+    net = bill + ads - rc
     snapshot = {
         "version": STORE_PROFIT_VERSION,
         "line_count": len(rows),
         "ads_charged_usd": str(-ads),
         "net_usd": str(net),
+        "excluded_rc_disposal_usd": str(rc),
     }
     if not rows or period.line_count != len(rows):
         return {**snapshot, "blocked": "bill_lines"}
-    if period.walmart_payable is None or net + inbound + company != period.walmart_payable:
+    if period.walmart_payable is None or net + rc + inbound + company != period.walmart_payable:
         return {**snapshot, "blocked": "payable"}
     if failed or unknown or any((r.currency_code or "").upper() != "USD" for r in rows):
         return {**snapshot, "blocked": "reconcile"}
@@ -319,6 +325,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     meta: dict[tuple[str | None, str | None], dict[str, Counter[str]]] = defaultdict(
         lambda: {"sku": Counter(), "owner": Counter(), "msku": Counter()}
     )
+    period_meta = defaultdict(lambda: {"sku": Counter(), "owner": Counter(), "msku": Counter()})
     warnings: list[str] = []
 
     # 1. 订单行汇总（货本为空不当 0 加，计入货本不全行数）
@@ -344,13 +351,13 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             if value is not None:
                 setattr(a, name, getattr(a, name) + value)
         order_total[line.period_key] += line.settlement_amount_usd
-        m = meta[key]
-        if line.sku:
-            m["sku"][line.sku] += 1
-        if line.owner_id:
-            m["owner"][line.owner_id] += 1
-        if line.msku:
-            m["msku"][line.msku] += 1
+        for m in (meta[key], period_meta[line.period_key, key]):
+            if line.sku:
+                m["sku"][line.sku] += 1
+            if line.owner_id:
+                m["owner"][line.owner_id] += 1
+            if line.msku:
+                m["msku"][line.msku] += 1
         if key[0] is not None:
             if line.line_kind == "sale" and line.quantity > 0:
                 sales_qty[line.period_key][key[0]] += line.quantity
@@ -656,6 +663,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             "disposal_loss_usd" if line.fee_type in disposal_types() else "other_wfs_service_usd"
         )
         wfs_detail_total[line.period_key] += line.amount_usd
+        if line.fee_type in {"RC_InventoryDisposalFee", "Returned Item Disposal Fee"}:
+            continue
         parts = children.get(line.id) or [line]
         for part in parts:
             if part.item_id:
@@ -677,6 +686,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     # 5. 广告按实际业务日归期。只扣能定位商品、类型与 USD 金额的日报行。
     ad_totals: dict[str, dict[str, Decimal]] = defaultdict(dict)
     seen_days: dict[tuple[str, str], set[date]] = defaultdict(set)
+    period_seen: dict[tuple[str, str], set[str]] = defaultdict(set)
     seen_items: dict[str, set[str]] = defaultdict(set)
     unresolved: Counter[str] = Counter()
     outside: dict[str, set[date]] = defaultdict(set)
@@ -723,6 +733,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         if kind == "sem":
             seen_days[(period.key, kind)].add(day)
         seen_items[item].add(kind)
+        period_seen[period.key, item].add(kind)
 
     # 广告核对旁列，绝不写入商品花费、账单实扣或利润。跨期仍归待核。
     store_only: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
@@ -757,6 +768,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         for issue_key in owners(issue_day, None).intersection(periods):
             unresolved[issue_key] += count
     complete_channels = {"sp", "sb", "sv"} if inputs.periods else set()
+    covered_by_period: dict[str, set[str]] = defaultdict(set)
     missing_days: dict[str, list[str]] = {}
     for period in inputs.periods:
         days = (period.end - period.start).days + 1 if period.start and period.end else None
@@ -791,6 +803,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             if plan and plan.billing and plan.billing.pending[period.key]:
                 continue
             if channel not in missing_days[period.key] and channel not in pending_channels:
+                covered_by_period[period.key].add(channel)
                 ad_totals[period.key].setdefault(channel, ZERO)
 
     # 6. 商品行
@@ -800,6 +813,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     gaps_base.extend(f"{source}_outside_periods" for source in outside)
     if non_usd:
         gaps_base.append(GAP_NON_USD)
+    period_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
     items: list[ItemOut] = []
     for key in sorted(acc, key=lambda k: (k[0] is None, k[0] or "", k[1] or "")):
         per = acc[key]
@@ -808,6 +822,36 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         seen = seen_items.get(key[0] or "", set()) | complete_channels
         gaps = gaps_base + [gap for kind, gap in AD_GAPS.items() if kind not in seen]
         items.append(_item_out(key, per, periods, meta.get(key), sorted(gaps)))
+
+        # 在整月归期、分摊完成后取单期结果，不能单独重跑某一期的分摊。
+        for pk, part in sorted(per.items()):
+            if not part.active or pk not in periods:
+                continue
+            known = period_seen[pk, key[0] or ""] | covered_by_period[pk]
+            local_gaps = [GAP_DISPOSAL_VALUE, GAP_PACKING, GAP_LAYER2]
+            local_gaps.extend(g for g in gaps_base if g.endswith("_outside_periods"))
+            if non_usd.get(pk):
+                local_gaps.append(GAP_NON_USD)
+            if missing_days[pk] or unresolved.get(pk):
+                local_gaps.append("ad_coverage_incomplete")
+            local_gaps.extend(g for k, g in AD_GAPS.items() if k not in known)
+            single = _item_out(
+                key,
+                {pk: part},
+                periods,
+                period_meta.get((pk, key), meta.get(key)),
+                sorted(local_gaps),
+            )
+            period_items[pk].append(
+                {
+                    "item_id": single.item_id,
+                    "msku": single.msku,
+                    **{
+                        k: str(v) if isinstance(v, (date, Decimal)) else v
+                        for k, v in single.values.items()
+                    },
+                }
+            )
 
     # 7. 每期对平
     reconcile: list[ReconcileOut] = []
@@ -833,6 +877,10 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         else:
             status = "ok"
         detail: dict[str, Any] = {
+            "period_items_v1": period_items[period.key],
+            "period_dates": [
+                d.isoformat() if d else None for d in (period.report_date, period.start, period.end)
+            ],
             "store_profit": _store_profit(
                 period,
                 inputs.bill_rows.get(period.key, []),

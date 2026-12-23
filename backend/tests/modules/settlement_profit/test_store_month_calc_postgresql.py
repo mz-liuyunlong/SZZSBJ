@@ -607,3 +607,50 @@ def test_store_paid_summary_filters_stores_not_skus_and_rejects_partial_snapshot
     rec.detail = {}
     session.flush()
     assert summary(session, bill_month=MONTH, store_ids=[STORE]).store_profit_pending == "snapshot"
+
+
+def test_period_items_reconcile_to_month_and_never_fall_back(session):
+    from app.modules.settlement_profit.store_month.service import reconcile, summary
+
+    seed_month(session)
+    for row in session.scalars(
+        select(WalmartBillPeriod).where(WalmartBillPeriod.store_id == STORE)
+    ):
+        row.line_count = 4 if row.report_key == P1 else 2
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kw):
+        return summary(session, bill_month=MONTH, store_ids=[STORE], **kw)
+
+    month = read()
+    a, b = month.periods
+    first = read(period=a.value, q="111")
+    second = read(period=b.value)
+    assert first.total == second.total == 1
+    assert first.items[0].sales_usd == "20.0000"
+    assert second.items[0].sales_usd == "10.0000"
+    assert first.items[0].cost_incomplete_lines == 0
+    assert second.items[0].cost_incomplete_lines == 1
+    for col in ("sales_usd", "transfer_fee_usd", "settlement_profit_usd"):
+        assert Decimal(first.totals[col]) + Decimal(second.totals[col]) == Decimal(
+            month.totals[col]
+        )
+    assert read(period=a.value, page=2).items == []
+    assert read(period=a.value, q="other").total == 0
+    assert read(period="invalid").total == 0
+    assert all(
+        "period_items_v1" not in r.detail
+        for r in reconcile(session, bill_month=MONTH, store_ids=[STORE]).items
+    )
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).where(
+            SettlementReconcileStorePeriod.store_id == STORE,
+            SettlementReconcileStorePeriod.period_key == P1,
+        )
+    )
+    rec.detail = {}
+    session.flush()
+    missing = read(period=a.value)
+    assert missing.period_pending and not missing.items and not missing.totals
+    assert read(period=b.value).total == 1

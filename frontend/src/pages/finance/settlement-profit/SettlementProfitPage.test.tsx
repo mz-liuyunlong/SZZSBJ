@@ -79,15 +79,15 @@ describe("结算利润只读页", () => {
     expect(previousMonth(new Date(2026, 0, 15))).toBe("2025-12-01");
   });
 
-  it("列出商品行、未匹配 ItemID、货本不全、店铺合计单列和对平状态；没有重算权限不出按钮", async () => {
+  it("只列商品行、未匹配 ItemID、货本不全；没有重算权限不出按钮", async () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
     expect(await screen.findByText(/未匹配 ItemID · SYN-X/)).toBeTruthy();
     expect(screen.getAllByText("待数据").length).toBeGreaterThan(0);
     expect(screen.getAllByText("货本不全").length).toBeGreaterThan(0);
-    expect(screen.getByText("WFS 费用返还")).toBeTruthy();
-    expect(screen.getByText("待指定未清")).toBeTruthy();
+    expect(screen.queryByText("WFS 费用返还")).toBeNull();
+    expect(screen.queryByText("待指定未清")).toBeNull();
     expect(screen.queryByRole("button", { name: /重\s*算/ })).toBeNull();
   });
 
@@ -111,21 +111,18 @@ describe("结算利润只读页", () => {
     expect(screen.queryByText(/广告数据不全/)).toBeNull();
   });
 
-  it("区分已按截止日核对的 SEM 与跨期待核费用", async () => {
-    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: ["*"] } as never);
-    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
-      if (!url.includes("/reconcile")) return answer(url);
-      return { data: { items: [{ store_id: "1", period_key: "A", status: "ok", detail: {
-        offsite_matched_cycles: [{ start: "2026-10-30", end: "2026-11-11", usd: "10.00" }],
-        offsite_pending_debits: 1, offsite_unmatched_usd: { sp: "1.23", sv: "0.50" },
-        sem_corrected_dates: ["2026-11-16"], ad_ambiguous_usd: { "2026-11-14:sv": "1" },
-      } }] } };
-    }) as never);
+  it("账期筛选和重置只请求商品汇总与店铺选项", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => url.includes("/summary")
+      ? { data: { ...answer(url).data, periods: [{ value: "a/b", label: "第一期" }] } }
+      : answer(url)) as never);
     show();
-    expect(await screen.findByText(/SEM 日期倒置，已按截止日 2026-11-16 核对，站外跨期待核/)).toBeTruthy();
-    expect(screen.getByText(/站外已核 2026-10-30 至 2026-11-11/)).toBeTruthy();
-    expect(screen.getByText(/站外扣款待核 1 笔/)).toBeTruthy();
-    expect(screen.getByText(/本期未匹配消耗（未扣商品）SP \$1.23、SV \$0.50/)).toBeTruthy();
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "账期" }));
+    fireEvent.click((await screen.findAllByText("第一期")).at(-1)!);
+    await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.some(([url]) => String(url).includes("period=a%2Fb"))).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: /重\s*置/ }));
+    await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.filter(([url]) => String(url).includes("/summary")).at(-1)?.[0]).not.toContain("period="));
+    expect(vi.mocked(backendRequest).mock.calls.every(([url]) => /\/(summary|stores)\?/.test(String(url)))).toBe(true);
   });
 
   it("广告缺数时保留 SB 和已确认零，SEM 等待数据", async () => {
@@ -136,24 +133,11 @@ describe("结算利润只读页", () => {
       return { data: { ...answer(url).data, items: [item] } };
     }) as never);
     show();
-    expect(await screen.findByText(/广告数据不全/)).toBeTruthy();
-    expect(screen.getByText(/店铺结算利润 · 待重算/)).toBeTruthy();
+    await screen.findByTestId("ad_sb");
     expect(screen.getByTestId("ad_sb").textContent).toContain("32.45");
     expect(screen.getByTestId("sem").textContent).toBe("待数据");
     expect(screen.getByTestId("ad_sv").textContent).toBe("待数据");
     expect(screen.getByTestId("ad_sp").textContent).toContain("0.00");
-  });
-
-  it("只在其他分页缺少广告覆盖时仍提示", async () => {
-    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
-    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
-      if (url.includes("/summary")) return { data: { ...answer(url).data, items: [row({ data_gaps: [] })] } };
-      if (url.includes("/reconcile")) return { data: { items: [{ ...answer(url).data.items[0], detail: { ads: "partial" } }] } };
-      return answer(url);
-    }) as never);
-    show();
-    expect(await screen.findByText(/广告数据不全/)).toBeTruthy();
-    expect(screen.getByTestId("sem").textContent).toContain("0.00");
   });
 
   it("缺少查看权限时不请求财务数据", async () => {
@@ -163,7 +147,7 @@ describe("结算利润只读页", () => {
     expect(backendRequest).not.toHaveBeenCalled();
   });
 
-  it.each(["summary", "reconcile"])("%s 拒绝访问时隐藏其他区域的金额", async (endpoint) => {
+  it.each(["summary", "stores"])("%s 拒绝访问时隐藏其他区域的金额", async (endpoint) => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (url.includes("/" + endpoint)) throw new BackendRequestError(403, "FORBIDDEN");
@@ -199,30 +183,14 @@ describe("结算利润只读页", () => {
     expect(reconcileText({ status: "ok", detail: {} })).toBe("平");
   });
 
-  it("当前页没有商品行、对平里有非美元行：顶部红条照样出现", async () => {
-    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
-    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
-      if (url.includes("/summary")) return { data: { items: [], total: 0, page: 1, page_size: 100, store_columns: [], totals: {}, months: [] } };
-      if (url.includes("/reconcile")) {
-        const base = answer(url) as { data: { items: Record<string, unknown>[] } };
-        return { data: { items: [{ ...base.data.items[0], status: "reconcile_failed", detail: { non_usd_rows: 1, blocked: "non_usd_bill_rows" } }] } };
-      }
-      return answer(url);
-    }) as never);
-    show();
-    expect(await screen.findByText(/这个月账单里有非美元的行/)).toBeTruthy();
-    expect(screen.getByText("有非美元账单行，不能对平")).toBeTruthy();
-  });
-
-  it("右上角「？帮助」打开说明，写了为什么现在结不了账", async () => {
+  it("右上角「？帮助」打开说明，介绍分期与费用", async () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
     fireEvent.click(await screen.findByRole("button", { name: /帮助/ }));
-    expect(await screen.findByText("为什么现在一个月都结不了")).toBeTruthy();
+    expect(await screen.findByText("按账期查看")).toBeTruthy();
     expect(screen.getByText(/去订单审核把成本补上/)).toBeTruthy();
-    expect(screen.getByText("审核与待指定")).toBeTruthy();
-    expect(screen.getByText(/要先补账单类型对照表/)).toBeTruthy();
+    expect(screen.getByText(/退货中心弃置费/)).toBeTruthy();
   });
 
   it("重算的店铺选项来自店铺接口：本月没算过的店也能选，没有账单期提示不用算", async () => {

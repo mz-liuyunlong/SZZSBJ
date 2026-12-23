@@ -1,5 +1,12 @@
 # 数据源决策：财务 · 结算利润 V3
 
+## 2026-12-23 结算利润口径更新
+
+本节替代下文有关退货中心弃置费计入利润的旧口径。按负责人要求，账单层 WFS RC_InventoryDisposalFee、WFS Returned Item Disposal Fee（别名见 wfs_fees.service.LX_FEE_NAMES）及 WFS 服务费明细对应父子行只核账，排除正负金额。普通 InventoryDisposalOrder 继续计入。入库运输费不重复计入。
+
+复用整月计算的每店每期商品累加结果，写入对平记录内部 detail.period_items_v1。账期取回款账期表的起止日及账单日，列表服务核对店铺、账单键、日期、行数与应付后再读取。无外部拉取，无新表，沿用既有月结锁和重算权限。
+
+
 - 对应 PRP：`PRPs/finance-settlement-profit-v3.md`（Rev 8；审核 AI 2026-11-24 复核通过的是 Rev 7，Rev 8 只同步授权口径，以 #365 复审为准）
 - 决策状态：READY_FOR_PRP（业务负责人 2026-11-09 ~ 11-24 拍板，无未决项）
 - 内容：PRP §0（业务口径）、§8（计算规则）、§15（已拍板事项）原文；以 PRP 为准，两处如有出入先改 PRP 再同步本文

@@ -81,7 +81,14 @@ class StoreProfit(BaseModel):
     period_count: int
 
 
+class PeriodOption(BaseModel):
+    value: str
+    label: str
+
+
 class SummaryData(BaseModel):
+    periods: list[PeriodOption] = []
+    period_pending: list[str] = []
     store_profit: StoreProfit | None = None  # 整店金额，筛商品或翻页不变
     store_profit_pending: str | None = None
     items: list[ProfitRow]
