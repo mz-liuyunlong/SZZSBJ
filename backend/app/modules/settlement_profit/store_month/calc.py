@@ -47,6 +47,7 @@ from app.modules.settlement_profit.store_month.compute import (
     StoreMonthOut,
     WfsLineIn,
     compute,
+    merge_period_items,
     store_line_key,
 )
 from app.modules.settlement_profit.store_month.review_rules import (
@@ -305,6 +306,51 @@ def _item_line_key(store_id: str, bill_month: date, item_id: str | None, msku: s
     return f"{store_id}|{bill_month.isoformat()}|{target}"[:320]
 
 
+class PeriodRecalcError(ValueError):
+    """目标账期失效，或无法保证未选账期的数据保持不变。"""
+
+
+def _restrict_period(
+    session: Session,
+    store_id: str,
+    bill_month: date,
+    inputs: StoreMonthInputs,
+    out: StoreMonthOut,
+    period_key: str,
+) -> None:
+    model = SettlementReconcileStorePeriod
+    saved = {
+        r.period_key: r
+        for r in session.scalars(
+            select(model)
+            .where(model.store_id == store_id, model.bill_month == bill_month)
+            .with_for_update()
+        )
+    }
+    fresh = {r.period_key: r.values["detail"] for r in out.reconcile}
+    if set(saved) - set(fresh) or any(r.frozen_at is not None for r in saved.values()):
+        raise PeriodRecalcError("STORE_MONTH_BASE_REQUIRED")
+    details = {period_key: fresh[period_key]}
+    for pk, new in fresh.items():
+        if pk == period_key:
+            continue
+        old = saved[pk].detail if pk in saved else {}
+        prior = old.get("period_rollup_v1") or {}
+        # 跨期归属改变时不能只更新一边，否则可能重复扣费或漏扣。
+        if (
+            not isinstance(old.get("period_items_v1"), list)
+            or len(prior.get("meta", [])) != len(old["period_items_v1"])
+            or old.get("period_dates") != new["period_dates"]
+            or any(prior.get(k) != new["period_rollup_v1"][k] for k in ("sem_days", "ad_days"))
+        ):
+            raise PeriodRecalcError("STORE_MONTH_BASE_REQUIRED")
+        details[pk] = old
+    if len(details) > 1:
+        out.items = merge_period_items(inputs.periods, details)
+    out.reconcile = [r for r in out.reconcile if r.period_key == period_key]
+    out.store_items = [r for r in out.store_items if r.period_key == period_key]
+
+
 def recalc_store_month(
     session: Session,
     *,
@@ -313,6 +359,7 @@ def recalc_store_month(
     now: datetime | None = None,
     lock: bool = True,
     enqueue_layer2: bool = True,
+    period_key: str | None = None,
 ) -> StoreMonthResult:
     if bill_month.day != 1:
         raise ValueError("bill_month must be the first day of a month")
@@ -321,6 +368,11 @@ def recalc_store_month(
     at = now or datetime.now(UTC)
     inputs = load_inputs(session, store_id=store_id, bill_month=bill_month)
     closed = month_is_closed(session, store_id=store_id, bill_month=bill_month)
+    if period_key is not None:
+        if closed:
+            return StoreMonthResult(status="skipped_closed")
+        if period_key not in {p.key for p in inputs.periods}:
+            raise PeriodRecalcError("STORE_MONTH_PERIOD_INVALID")
     if not inputs.periods:
         if closed:
             return StoreMonthResult(status="skipped_closed")
@@ -333,7 +385,9 @@ def recalc_store_month(
         return StoreMonthResult(
             status="skipped_closed", post_close_diffs=diffs, warnings=out.warnings
         )
-    result = _write(session, store_id, bill_month, out, at)
+    if period_key is not None:
+        _restrict_period(session, store_id, bill_month, inputs, out, period_key)
+    result = _write(session, store_id, bill_month, out, at, period_key)
     if enqueue_layer2 and result.status != "unchanged":
         # 商品行、店铺合计单列项、对平行任一有变，都给层二放「全店」行
         # （层二会用店铺级的待指定和单列金额）
@@ -373,7 +427,12 @@ def _clear_month(
 
 
 def _write(
-    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+    session: Session,
+    store_id: str,
+    bill_month: date,
+    out: StoreMonthOut,
+    at: datetime,
+    period_key: str | None = None,
 ) -> StoreMonthResult:
     result = StoreMonthResult(status="calculated", warnings=out.warnings)
     profit = SettlementProfitItemMonth
@@ -410,9 +469,11 @@ def _write(
             session.delete(row)
             result.items_deleted += 1
 
-    result.store_items_written = _write_store_items(session, store_id, bill_month, out, at, result)
+    result.store_items_written = _write_store_items(
+        session, store_id, bill_month, out, at, result, period_key
+    )
     result.reconcile, result.reconcile_written = _write_reconcile(
-        session, store_id, bill_month, out, at
+        session, store_id, bill_month, out, at, period_key
     )
     session.flush()
     if not (
@@ -561,6 +622,7 @@ def _write_store_items(
     out: StoreMonthOut,
     at: datetime,
     result: StoreMonthResult,
+    period_key: str | None = None,
 ) -> int:
     """三层判断（终审第 3 轮）：
     - content_hash（含 CALC_VERSION）变了 → 重写这一行、calc_version + 1；
@@ -570,12 +632,13 @@ def _write_store_items(
     不在账单里的项目：审过的保留并标 not_in_bill，没审过的删；
     两种情况挂在上面的生效中调整都失效。"""
     model = SettlementStoreMonthItem
+    scope = [model.period_key == period_key] if period_key is not None else []
     existing = {
         (row.source_kind, row.source_ref): row
         for row in session.scalars(
             # 行锁、按 id 排序（和审核加锁顺序一致，终审第 4 轮 P2-01）
             select(model)
-            .where(model.store_id == store_id, model.bill_month == bill_month)
+            .where(model.store_id == store_id, model.bill_month == bill_month, *scope)
             .order_by(model.id)
             .with_for_update()
         ).all()
@@ -678,14 +741,20 @@ def _write_store_items(
 
 
 def _write_reconcile(
-    session: Session, store_id: str, bill_month: date, out: StoreMonthOut, at: datetime
+    session: Session,
+    store_id: str,
+    bill_month: date,
+    out: StoreMonthOut,
+    at: datetime,
+    period_key: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """写每期对平行；返回（摘要, 改了几行——含新增、更新、删除）。"""
     model = SettlementReconcileStorePeriod
+    scope = [model.period_key == period_key] if period_key is not None else []
     existing = {
         row.period_key: row
         for row in session.scalars(
-            select(model).where(model.store_id == store_id, model.bill_month == bill_month)
+            select(model).where(model.store_id == store_id, model.bill_month == bill_month, *scope)
         ).all()
     }
     summary = []

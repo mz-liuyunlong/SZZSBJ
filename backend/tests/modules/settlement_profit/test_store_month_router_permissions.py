@@ -99,7 +99,7 @@ def test_view_permission_reads_but_cannot_recalc(client_for, monkeypatch):
     stores = client.get("/api/finance/settlement-profit/stores?bill_month=2026-10-01")
     assert stores.status_code == 200
     assert stores.json()["data"]["items"] == [
-        {"store_id": "1", "store_name": None, "has_periods": False}
+        {"store_id": "1", "store_name": None, "has_periods": False, "periods": []}
     ]
     assert (
         client.get(

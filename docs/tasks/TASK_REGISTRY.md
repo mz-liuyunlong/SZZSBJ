@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fin-period-list-1223 | 结算利润商品账期筛选、单期重算与费用去重 | Backend Engineer | in_review | d90b | codex/fin-period-list-1223 | 39667739 | [口径](../data-sources/decisions/finance-settlement-profit-v3-decision.md) | 结算利润、页面及测试文档 | — | — | 见 CODEX_HANDOFF.md | active | 无生产重算或部署 | 评审 | 无迁移 |
 | fin-sem-gap-1223 | 已核清 SEM 商品零值与缺数提示 | Backend Engineer | in_review | d90b | codex/fin-sem-gap-1223 | bfb151bd | [原 PRP](../../PRPs/fin-wpa-1222.md) | 结算利润汇总、广告提示、测试和交接 | — | — | 见 CODEX_HANDOFF.md | active | 无重算和部署 | 评审 | 无迁移 |
 | fin-wpa-1222 | 商品广告按扣款周期归期 | Backend Engineer | in_review | fin-wpa-1222 | codex/fin-wpa-1222 | f9ee10bd | [PRP](../../PRPs/fin-wpa-1222.md) | 结算利润归期、对平提示和测试 | — | — | 见 CODEX_HANDOFF.md | active | 未部署、未重算 | 评审 | 无迁移 |
 | fin-ad-fix-1222 | 结算利润四项广告、实扣及归店 | Backend Engineer | in_review | fin-ad-fix-1222 | codex/fin-ad-fix-1222 | 232f970c | [PRP](../../PRPs/fin-ad-fix-1222.md) | 广告归属、结算利润及现有页面 | — | — | 见 CODEX_HANDOFF.md | active | 无生产回填或部署 | 评审归期 | 整合 #494 和 #495 |

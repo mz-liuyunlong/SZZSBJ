@@ -497,6 +497,8 @@ def test_store_options_list_stores_without_results_and_one_can_be_recalculated(s
     assert rows(session) == []
     options = {o.store_id: o for o in service.stores(session, bill_month=MONTH).items}
     assert options[STORE].has_periods is True and options[STORE].store_name == "ZZ1-测试店"
+    assert [p.period_key for p in options[STORE].periods] == [P1, P2]
+    assert not options[other].periods
     assert options[other].has_periods is False
     first = service.recalc(
         session,
@@ -607,3 +609,106 @@ def test_store_paid_summary_filters_stores_not_skus_and_rejects_partial_snapshot
     rec.detail = {}
     session.flush()
     assert summary(session, bill_month=MONTH, store_ids=[STORE]).store_profit_pending == "snapshot"
+
+
+def test_period_items_reconcile_to_month_and_never_fall_back(session):
+    from app.modules.settlement_profit.store_month.service import reconcile, summary
+
+    seed_month(session)
+    for row in session.scalars(
+        select(WalmartBillPeriod).where(WalmartBillPeriod.store_id == STORE)
+    ):
+        row.line_count = 4 if row.report_key == P1 else 2
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kw):
+        return summary(session, bill_month=MONTH, store_ids=[STORE], **kw)
+
+    month = read()
+    a, b = month.periods
+    first = read(period=a.value, q="111")
+    second = read(period=b.value)
+    assert first.total == second.total == 1
+    assert first.items[0].sales_usd == "20.0000"
+    assert second.items[0].sales_usd == "10.0000"
+    assert first.items[0].cost_incomplete_lines == 0
+    assert second.items[0].cost_incomplete_lines == 1
+    for col in ("sales_usd", "transfer_fee_usd", "settlement_profit_usd"):
+        assert Decimal(first.totals[col]) + Decimal(second.totals[col]) == Decimal(
+            month.totals[col]
+        )
+    assert read(period=a.value, page=2).items == []
+    assert read(period=a.value, q="other").total == 0
+    assert read(period="invalid").total == 0
+    assert all(
+        "period_items_v1" not in r.detail
+        for r in reconcile(session, bill_month=MONTH, store_ids=[STORE]).items
+    )
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).where(
+            SettlementReconcileStorePeriod.store_id == STORE,
+            SettlementReconcileStorePeriod.period_key == P1,
+        )
+    )
+    rec.detail = {}
+    session.flush()
+    missing = read(period=a.value)
+    assert missing.period_pending and not missing.items and not missing.totals
+    assert read(period=b.value).total == 1
+
+
+def test_manual_period_recalc_preserves_sibling_and_rebuilds_month(session):
+    from app.modules.settlement_profit.store_month import service
+    from app.modules.settlement_profit.store_month.schemas import RecalcRequest
+
+    seed_month(session)
+
+    def run(pk, key):
+        return service.recalc(
+            session,
+            RecalcRequest(store_id=STORE, bill_month=MONTH, period_key=pk),
+            actor="tester",
+            request_id=None,
+            idempotency_key=key,
+        )
+
+    run(None, "initial")
+    rec = SettlementReconcileStorePeriod
+    sibling = session.scalar(select(rec).where(rec.store_id == STORE, rec.period_key == P1))
+    before = (sibling.content_hash, sibling.updated_at, sibling.calc_version)
+    fees = session.scalars(
+        select(SettlementStoreMonthItem).where(
+            SettlementStoreMonthItem.store_id == STORE, SettlementStoreMonthItem.period_key == P1
+        )
+    ).all()
+    fee_before = [(i.id, i.version, i.content_hash, i.review_status) for i in fees]
+    assert fee_before
+    assert run(P2, "same").status == "unchanged"
+    # 两期都有新数据，只刷新第二期。第一期仍用原有的 20。
+    for line in session.scalars(
+        select(SettlementOrderLine).where(SettlementOrderLine.store_id == STORE)
+    ):
+        line.sales_usd = Decimal("100") if line.period_key == P1 else Decimal("12")
+    session.flush()
+    result = run(P2, "second")
+    assert result.period_key == P2 and [r["period_key"] for r in result.reconcile] == [P2]
+    assert rows(session)[0].sales_usd == Decimal("32")
+    assert (sibling.content_hash, sibling.updated_at, sibling.calc_version) == before
+    assert [(i.id, i.version, i.content_hash, i.review_status) for i in fees] == fee_before
+    assert run(P2, "second").replayed
+    with pytest.raises(service.StoreMonthError, match="请求编号"):
+        run(P1, "second")
+    with pytest.raises(service.StoreMonthError, match="账期已变化"):
+        run("absent", "invalid")
+    run(None, "all")
+    assert rows(session)[0].sales_usd == Decimal("112")
+    _close(session)
+    assert run(P2, "locked").status == "skipped_closed"
+
+
+def test_missing_sibling_does_not_silently_recalc_whole_month(session):
+    seed_month(session)
+    with pytest.raises(calc_module.PeriodRecalcError, match="STORE_MONTH_BASE_REQUIRED"):
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, period_key=P1)
+    assert not rows(session)
