@@ -169,3 +169,29 @@ test("quantity column shows the approved quantity and the packed quantity when d
   expect(screen.getByText("300 件")).toBeInTheDocument();
   expect(screen.getByText("已装 280 件")).toBeInTheDocument();
 });
+
+test("product label button follows label_ready and the labels column shows the open count", () => {
+  const onLabel = vi.fn();
+  render(
+    <PackingWarehouseTable
+      {...base}
+      total={2}
+      rows={[
+        row({ id: "ok", pk: "PK-LABEL-OK", gtin: "00614141000036", msku: "TEST-1A", label_ready: true, label_open_count: 2, label_last_opened_by: "仓库" }),
+        row({ id: "bad", pk: "PK-LABEL-BAD", label_ready: false, label_block_reason: "PACKING_LABEL_GTIN_MISSING" }),
+      ]}
+      can={() => true}
+      onCustomsChange={vi.fn()}
+      onPrint={vi.fn()}
+      onLabel={onLabel}
+    />,
+  );
+  const buttons = screen.getAllByRole("button", { name: "产品标签" });
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0]).toBeEnabled();
+  expect(buttons[1]).toBeDisabled();
+  fireEvent.click(buttons[0]);
+  expect(onLabel).toHaveBeenCalledWith(expect.objectContaining({ id: "ok" }));
+  expect(screen.getByText("打开 2 次")).toBeInTheDocument();
+  expect(screen.getByText("不能出标签")).toBeInTheDocument();
+});

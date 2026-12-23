@@ -224,6 +224,32 @@ export async function backendDownload(
   }
 }
 
+/** Authenticated GET of a file the caller shows itself (e.g. a PDF opened in a new tab). The
+ * backend only accepts a Bearer token, so such files cannot be opened by URL. */
+export async function backendFile(path: string, contentType: string, init?: RequestInit): Promise<Blob> {
+  const endRequest = beginBackendRequest();
+  try {
+    const response = await fetchBackendResponse(path, init);
+    if (!response.ok) {
+      await parseBackendEnvelope(response);
+      throw new BackendRequestError(response.status, "BACKEND_DOWNLOAD_FAILED");
+    }
+    const actual = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+    if (actual !== contentType) {
+      throw new BackendRequestError(
+        response.status,
+        "UNEXPECTED_DOWNLOAD_CONTENT_TYPE",
+        response.headers.get("X-Request-ID") ?? undefined,
+        "invalid_response",
+        "non_json",
+      );
+    }
+    return await response.blob();
+  } finally {
+    endRequest();
+  }
+}
+
 export function backendDownloadErrorMessage(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "导出失败，请稍后重试";
   if (

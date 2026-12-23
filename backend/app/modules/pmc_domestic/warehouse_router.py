@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
@@ -141,6 +141,28 @@ def options(request: Request, session: DB, _: Read, accounts: Scope):
 def detail(request: Request, ident: UUID, session: DB, _: Read, accounts: Scope):
     return success_response(
         request, data=WarehouseService(session).detail(ident, accounts), meta=META
+    )
+
+
+@router.get(
+    "/orders/{ident}/product-label.pdf",
+    response_class=Response,
+    responses={**ERRORS, 200: {"content": {"application/pdf": {}}}},
+)
+def product_label(ident: UUID, session: DB, _: Read, accounts: Scope):
+    """产品标签 50×30mm 单页 PDF（只读）。
+
+    打开次数由前端随后调 /print-logs kind=product_label 记。
+    """
+    pdf, name = WarehouseService(session).product_label(ident, accounts)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{name}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -453,8 +475,9 @@ def create_custom_material(
 
 @router.post("/print-logs", response_model=SuccessEnvelope[PrintLogRead, dict], responses=ERRORS)
 def print_logs(request: Request, body: PrintLogCreate, session: DB, actor: Read, accounts: Scope):
-    """打开打印对话框时记一次打印（可多张一起）。只记日志，不改打包单。"""
-    data = record_prints(session, body.order_ids, actor.user_id, accounts)
+    """打开打印对话框时记一次打印（可多张一起）；kind=product_label 记一次打开产品标签（1 张）。
+    只记日志，不改打包单。"""
+    data = record_prints(session, body.order_ids, actor.user_id, accounts, body.kind)
     return success_response(request, data=data, meta=META)
 
 

@@ -83,6 +83,7 @@ PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION = "20261216_0124_pmc_wfs_lingxing_shipm
 STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
 ADS_DAILY_REVISION = "20261221_0127_ads_daily"
 RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
+PACKING_PRINT_KIND_REVISION = "20261223_0132_domestic_packing_print_kind"
 ADS_RBAC_MERGE_REVISION = "20261221_0130_ads_rbac_merge"
 FINANCE_0083_REVISION = "20261109_0083_finance_sem_unallocated_lines"
 WFS_DETECTION_HEAD_REVISION = "20261026_0061_wfs_fee_detection_evidence"
@@ -131,7 +132,8 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == ["20261222_0131_wfs_ref"]
+    assert script.get_heads() == [PACKING_PRINT_KIND_REVISION]
+    assert script.get_revision(PACKING_PRINT_KIND_REVISION).down_revision == "20261222_0131_wfs_ref"
     assert script.get_revision("20261222_0131_wfs_ref").down_revision == ADS_RBAC_MERGE_REVISION
     assert set(script.get_revision(ADS_RBAC_MERGE_REVISION).down_revision) == {
         ADS_DAILY_REVISION,
@@ -621,7 +623,8 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == ["20261222_0131_wfs_ref"]
+    assert script.get_heads() == [PACKING_PRINT_KIND_REVISION]
+    assert script.get_revision(PACKING_PRINT_KIND_REVISION).down_revision == "20261222_0131_wfs_ref"
     assert script.get_revision("20261222_0131_wfs_ref").down_revision == ADS_RBAC_MERGE_REVISION
     assert (
         script.get_revision("20261128_0103_sku_purchase_listing_identity").down_revision

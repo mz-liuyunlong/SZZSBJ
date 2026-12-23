@@ -26,6 +26,7 @@ from app.modules.pmc_domestic.packing_schemas import Candidate
 from app.modules.pmc_domestic.packing_service import PackingService, conflict, missing
 from app.modules.pmc_domestic.packing_stock_models import PackingExtraAllocation
 from app.modules.pmc_domestic.packing_users import user_names
+from app.modules.pmc_domestic.product_label import block_reason, filename, render_label
 from app.modules.pmc_domestic.warehouse_completion_rules import UNDER_REASONS
 from app.modules.pmc_domestic.warehouse_models import (
     PackingBoxLine,
@@ -192,6 +193,7 @@ class WarehouseService:
             },
         )
         prints = print_counts(self.session, [o.id for o in orders])
+        labels = print_counts(self.session, [o.id for o in orders], "product_label")
         reviews = frozen_fees(self.session, {o.id: sets[o.id] for o in orders if o.id in sets})
         result = []
         for order in orders:
@@ -201,6 +203,8 @@ class WarehouseService:
             product_rows = products.get((order.source_account_ref, order.sku), [])
             product = requirement(product_rows)
             printed = prints.get(order.id)
+            opened = labels.get(order.id)
+            label_reason = block_reason(snap.gtin, snap.msku)
             balance = balances.get((order.source_account_ref, order.source_board_id))
             done = bool(box and box.completed_at)
             variance = cases.get(order.id)
@@ -312,6 +316,11 @@ class WarehouseService:
                     print_count=printed.print_count if printed else 0,
                     last_printed_at=printed.last_printed_at if printed else None,
                     last_printed_by=printed.last_printed_by if printed else None,
+                    label_ready=label_reason is None,
+                    label_block_reason=label_reason,
+                    label_open_count=opened.print_count if opened else 0,
+                    label_last_opened_at=opened.last_printed_at if opened else None,
+                    label_last_opened_by=opened.last_printed_by if opened else None,
                     current_note=NoteRead(
                         category=note.category,
                         category_label=NOTE_LABELS[note.category],
@@ -361,6 +370,14 @@ class WarehouseService:
 
     def detail(self, ident, accounts):
         return self.read_rows([self.order(ident, accounts)])[0]
+
+    def product_label(self, ident, accounts):
+        """已审批、看得到的单的产品标签 PDF 和文件名；出不了 → 422 + 原因码。只读，不写库。"""
+        snap = Candidate.model_validate(self.order(ident, accounts).snapshot_json)
+        reason = block_reason(snap.gtin, snap.msku)
+        if reason is not None:
+            raise ApiError(code=reason, status_code=422)
+        return render_label(snap.gtin, snap.msku), filename(snap.gtin, snap.msku)
 
     def summary(self, q, accounts):
         ids = (

@@ -1,5 +1,14 @@
 # Data Interface Registry
 
+## 2026-12-18 仓库打包产品标签（迁移 0132，candidate）
+
+PRP：`PRPs/pmc-domestic-packing-product-label.md`；API：`docs/api/pmc-domestic-packing-materials-api.md` D5。不调领星 / 沃尔玛，GTIN / MSKU 只取打包单审批快照。
+
+| 接口/数据集 | 来源/边界 | 状态 |
+|---|---|---|
+| `GET /api/pmc/domestic/packing-warehouse/orders/{id}/product-label.pdf` | 已审批打包单的产品标签 PDF（纯 Python 生成，不加依赖）；只读；权限同仓库打包查看 + 来源账号范围 | candidate |
+| `ops_domestic_packing_print_logs.kind`（0132） | `packing_slip` / `product_label`，旧行默认 `packing_slip`；打开标签和打印打包单分开计次 | candidate |
+
 ## fin-wpa-1222 · 按站外广告扣款行核对消耗
 
 [数据源决策](../data-sources/decisions/fin-wpa-1222.md) · [PRP](../../PRPs/fin-wpa-1222.md)。财务读取同店账单期的 walmart_account_rows 及有效账单扣款，核对已发布 SP/SV/SB 日报。沿用既有对平 detail，仅商品归期变化。
