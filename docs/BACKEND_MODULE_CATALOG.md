@@ -14,6 +14,7 @@
 | Data Layer Foundation | `backend/app/core/config.py`, `backend/app/db/`, `backend/alembic/` | PostgreSQL 配置、同步 SQLAlchemy 会话和 Alembic 基础设施 |
 | Product Management Backend MVP | `backend/app/modules/products/` | 新系统自有的产品主数据与平台销售关系 CRUD 边界 |
 | Lingxing RAW Foundation | `backend/app/integrations/lingxing/`, `backend/app/models/raw_lingxing_api.py`, `backend/app/repositories/lingxing_raw.py`, `backend/app/services/lingxing_raw.py` | 受控 endpoint allowlist 的 readonly client 与脱敏 L2 RAW 写入边界 |
+| 财务 Walmart 公共网关分流 | `backend/app/modules/finance_walmart/routing.py` | SEM、WFS 费用及打款对账按业务和店号选择线路。仅负责分流，权限、契约、审计及写入台账由既有公共网关执行，已切店拒绝回退。 |
 | Walmart Monitor RAW Ingestion V1 | `backend/app/modules/walmart_monitor/` | 接收一个统一 logical-check 事件，校验压缩 RAW 完整性并幂等写入独立 L2 RAW 表；不写 Listing/ODS/MART |
 | Lingxing Token Manager | `backend/app/integrations/lingxing/token_manager.py` | 已合并的后端内部 Token client、单进程内存缓存与安全刷新边界；implementation PR #48，merge commit `a78af4d` |
 | Integration Sync Governance + Lingxing SKU Detail Foundation V1 | `backend/app/modules/integration_sync/` and `backend/app/modules/sku_detail/` | 当前实现分支已准备可复用同步治理、RAW/ODS、Lingxing SKU DWD/DWS、local RAW importer、任务骨架与受保护 API contract；合并前仍为 `approved_for_implementation` |
@@ -185,7 +186,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| Module name | Walmart Monitor RAW Ingestion V1 |
+| Module name | 财务 Walmart 公共网关分流 | `backend/app/modules/finance_walmart/routing.py` | SEM、WFS 费用及打款对账按业务和店号选择线路。仅负责分流，权限、契约、审计及写入台账由既有公共网关执行，已切店拒绝回退。 |
+| Walmart Monitor RAW Ingestion V1 |
 | Module key | `walmart-monitor-raw-ingestion-v1` |
 | Status | `approved_for_implementation`；当前分支实现已通过定向和完整后端验证，合并前不标记 `implemented` |
 | Main role | Backend Engineer；branch `codex/walmart-monitor-raw-ingestion-v2` |

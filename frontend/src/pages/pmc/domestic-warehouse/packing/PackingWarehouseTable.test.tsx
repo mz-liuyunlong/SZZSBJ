@@ -132,8 +132,8 @@ test("box lines name 原箱 / 换箱 and the bag", () => {
   ];
   const box_set = { id: "s", version: 1, total_qty: 65, variance_qty: 0, variance_reason: null, lines, completed_at: null, completed_by: null, package_snapshot: null };
   render(<PackingWarehouseTable {...base} materialSpecs={{ b: "25×35" }} rows={[row({ box_set })]} can={() => true} onCustomsChange={vi.fn()} />);
-  expect(screen.getByText("换箱 42×32×35 2×30件 · 3kg/箱 · 袋 25×35×2/箱")).toBeInTheDocument();
-  expect(screen.getByText("A箱 1×5件 · 2kg/箱")).toBeInTheDocument();
+  expect(screen.getByText("换箱 42.00×32.00×35.00 2×30件 · 3.00kg/箱 · 袋 25×35×2/箱")).toBeInTheDocument();
+  expect(screen.getByText("A箱 1×5件 · 2.00kg/箱")).toBeInTheDocument();
 });
 
 const legacyLine = { id: "l", line_no: 1, box_type: "A", boxes: 1, units_per_box: 1, gross_weight_kg: "1", length_cm: "58", width_cm: "40", height_cm: "45" };
@@ -168,4 +168,42 @@ test("quantity column shows the approved quantity and the packed quantity when d
   expect(screen.getByText("50 件")).toBeInTheDocument();
   expect(screen.getByText("300 件")).toBeInTheDocument();
   expect(screen.getByText("已装 280 件")).toBeInTheDocument();
+});
+
+test("product label button follows label_ready and the labels column shows the open count", () => {
+  const onLabel = vi.fn();
+  render(
+    <PackingWarehouseTable
+      {...base}
+      total={2}
+      rows={[
+        row({ id: "ok", pk: "PK-LABEL-OK", gtin: "00614141000036", msku: "TEST-1A", label_ready: true, label_open_count: 2, label_last_opened_by: "仓库" }),
+        row({ id: "bad", pk: "PK-LABEL-BAD", label_ready: false, label_block_reason: "PACKING_LABEL_GTIN_MISSING" }),
+      ]}
+      can={() => true}
+      onCustomsChange={vi.fn()}
+      onPrint={vi.fn()}
+      onLabel={onLabel}
+    />,
+  );
+  const buttons = screen.getAllByRole("button", { name: "产品标签" });
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0]).toBeEnabled();
+  expect(buttons[1]).toBeDisabled();
+  fireEvent.click(buttons[0]);
+  expect(onLabel).toHaveBeenCalledWith(expect.objectContaining({ id: "ok" }));
+  expect(screen.getByText("打开 2 次")).toBeInTheDocument();
+  expect(screen.getByText("不能出标签")).toBeInTheDocument();
+});
+
+test("单品包装和毛重保留两位小数，优先显示装箱快照", () => {
+  const values = { length_cm: "12.3450", width_cm: 8, height_cm: "4.1000", gross_weight_g: "1234.5678" };
+  const product_requirement = { ...row().product_requirement, package: values };
+  const box_set = { ...legacySet(null), package_snapshot: { values: { ...values, gross_weight_g: 99.9 } } };
+  const rows = [row({ product_requirement }), row({ id: "o2", product_requirement, box_set })];
+  render(<PackingWarehouseTable {...base} rows={rows} can={() => true} onCustomsChange={vi.fn()} />);
+
+  expect(screen.getByText("12.35×8.00×4.10 cm毛重 1234.57 g")).toBeInTheDocument();
+  expect(screen.getByText("12.35×8.00×4.10 cm毛重 99.90 g")).toBeInTheDocument();
+  expect(values.gross_weight_g).toBe("1234.5678");
 });

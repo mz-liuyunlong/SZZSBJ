@@ -2,7 +2,7 @@ export type SyncTaskModule =
   "商品" | "订单" | "广告" | "仓库" | "财务" | "售后";
 
 export type SyncTaskStatus =
-  "成功" | "失败" | "运行中" | "部分成功" | "超时" | "已停用" | "未执行";
+  "已调度" | "成功" | "失败" | "运行中" | "部分成功" | "超时" | "已停用" | "未执行";
 
 export type SyncTaskCycle = "日任务" | "周任务" | "手动任务";
 
@@ -18,7 +18,19 @@ export interface SyncTaskFilters {
   anomalyOnly?: boolean;
 }
 
+export interface WfsReportProgress {
+  download_ready?: boolean;
+  store_code: string;
+  report_type: string;
+  period_start: string;
+  period_end: string;
+  status: string;
+  error_code: string | null;
+  next_action_at: string | null;
+}
+
 export interface SyncTaskRow {
+  wfsReports?: WfsReportProgress[];
   id: string;
   configId: string | null;
   latestRunId: string | null;
@@ -67,6 +79,7 @@ export interface SyncTaskRow {
 }
 
 export interface SyncTaskLog {
+  wfsReports?: WfsReportProgress[];
   id: string;
   taskId: string;
   runAt: string;

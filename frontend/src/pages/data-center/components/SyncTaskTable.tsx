@@ -1,3 +1,4 @@
+import { WfsProgress } from "./WfsReportProgress";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Empty, Space, Switch, Tooltip, Typography } from "antd";
 import type { Key } from "react";
@@ -28,6 +29,7 @@ interface SyncTaskTableProps {
 }
 
 const statusColors: Record<SyncTaskStatus, string> = {
+  已调度: "blue",
   成功: "success",
   失败: "error",
   运行中: "processing",
@@ -128,7 +130,9 @@ function SyncTaskTable({
       dataIndex: "lastStatus",
       key: "lastStatus",
       width: 124,
-      render: (_, row) => <StatusTagCell label={row.lastStatus} color={statusColors[row.lastStatus]} />,
+      render: (_, row) => row.lastStatus === "已调度" && row.wfsReports?.length
+        ? <WfsProgress reports={row.wfsReports} compact />
+        : <StatusTagCell label={row.lastStatus} color={statusColors[row.lastStatus]} />,
     },
     {
       title: "最近同步时间",
@@ -143,7 +147,9 @@ function SyncTaskTable({
       key: "todayResult",
       width: 124,
       sorter: (left, right) => (left.todaySuccess + left.todayFailed) - (right.todaySuccess + right.todayFailed),
-      render: (_, row) => `${row.todaySuccess} / ${row.todayFailed}`,
+      render: (_, row) => row.interfaceKey === "walmartWfsFeeReports"
+        ? `调度 ${row.todaySuccess} / ${row.todayFailed}`
+        : `${row.todaySuccess} / ${row.todayFailed}`,
     },
     {
       title: "操作",

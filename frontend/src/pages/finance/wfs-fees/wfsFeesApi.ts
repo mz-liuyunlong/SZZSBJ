@@ -147,7 +147,7 @@ export const JOB_ERROR_TEXT: Record<string, string> = {
   WFS_REPORT_PAUSED: "已暂停：任务中心关了或这家店不在白名单",
   WFS_STORAGE_DAYS_MISMATCH: "仓储费报表天数和账期对不上，没导入，要人看",
   WFS_REPORT_PII_BLOCKED: "报表里疑似有个人信息列，没导入，要人看",
-  WFS_REPORT_NOT_GENERATED: "沃尔玛 6 小时没生成出来",
+  WFS_REPORT_NOT_GENERATED: "沃尔玛报表生成超时",
   WFS_REPORT_WALMART_ERROR: "沃尔玛生成报表出错",
   WFS_REPORT_TOO_LARGE: "报表超过通道体积上限，请查看拉取记录",
   WFS_REPORT_IMPORT_REJECTED: "报表导入被拒收（原因见提示）",

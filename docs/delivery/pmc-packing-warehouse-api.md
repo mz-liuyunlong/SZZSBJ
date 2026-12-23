@@ -9,6 +9,7 @@
 | GET /filter-options | 已审批单真实店铺选项 |
 | GET /orders/{id} | 最新单据及版本 |
 | GET /orders/{id}/events | 修改前后及登录操作人审计分页 |
+| GET /orders/{id}/product-label.pdf | 产品标签 50×30mm 单页 PDF（只读）；出不了 422 + `PACKING_LABEL_*`，见 `docs/api/pmc-domestic-packing-materials-api.md` D5 |
 | POST /orders/{id}/boxes | 暂存；packing-boxes-save |
 | POST /orders/{id}/done | 单次完成；packing-done |
 | POST /orders/{id}/rebox | 已完成单改装箱；packing-rebox |

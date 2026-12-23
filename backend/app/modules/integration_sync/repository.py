@@ -554,10 +554,13 @@ class IntegrationSyncRepository:
         request_kind: str | None,
         page: int,
         page_size: int,
+        scope_keys: set[str] | None = None,
     ) -> tuple[list[IntegrationSyncRunWorkItem], int]:
         statement = select(IntegrationSyncRunWorkItem).where(
             IntegrationSyncRunWorkItem.run_id == run_id
         )
+        if scope_keys is not None:
+            statement = statement.where(IntegrationSyncRunWorkItem.scope_key.in_(scope_keys))
         if status is not None:
             statement = statement.where(IntegrationSyncRunWorkItem.status == status)
         if request_kind is not None:

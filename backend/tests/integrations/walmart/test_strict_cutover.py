@@ -76,12 +76,13 @@ def test_strict_mode_prevents_legacy_scheduling_and_preserves_queued_jobs(monkey
     tasks.execute_remote_job(str(job_id))
 
 
-def test_wfs_report_planning_refuses_unmigrated_route(monkeypatch):
+def test_wfs_report_planning_requires_mapping_in_strict_mode(monkeypatch):
     from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
         WalmartWfsFeeReportsHandler,
         WalmartWfsFeeSyncError,
     )
 
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
-    with pytest.raises(WalmartWfsFeeSyncError, match="WFS_STORE_SERVER_V3_REQUIRED"):
+    monkeypatch.delenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", raising=False)
+    with pytest.raises(WalmartWfsFeeSyncError, match="WFS_REPORT_MAPPING_MISSING"):
         WalmartWfsFeeReportsHandler._production_stores()

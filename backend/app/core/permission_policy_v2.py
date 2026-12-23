@@ -261,6 +261,12 @@ _RULES: tuple[RequestPermissionRule, ...] = (
 
 def permission_for_request(method: str, path: str, declared_permission: str) -> str:
     normalized_method = method.upper()
+    if (
+        normalized_method == "GET"
+        and path.startswith("/api/integrations/sync-configs/")
+        and path.endswith("/wfs-report-options")
+    ):
+        return "action:data-center:task-center:execute"
     if normalized_method == "GET" and path.startswith("/api/products/skus/"):
         suffix_permissions = {
             "/sync-history": "action:products:product-management:view-sync-history",

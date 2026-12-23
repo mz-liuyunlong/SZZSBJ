@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -134,7 +134,19 @@ class BackfillRequest(TriggerRequest):
         return self
 
 
+class WfsReportProgress(StrictSchema):
+    download_ready: bool = False
+    store_code: str
+    report_type: str
+    period_start: date
+    period_end: date
+    status: str
+    error_code: str | None
+    next_action_at: datetime | None
+
+
 class SyncRunRead(StrictSchema):
+    wfs_reports: list[WfsReportProgress] | None = None
     id: UUID
     config_id: UUID | None
     interface_id: UUID

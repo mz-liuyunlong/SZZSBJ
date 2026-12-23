@@ -1,3 +1,194 @@
+# fin-sem-gap-1223 结算利润 SEM 零花费提示
+
+基于 bfb151bd，沿用 PRPs/fin-wpa-1222.md。汇总读取复用整店账期快照，每期均有日报证据、金额对平且无待核行时，仅从返回的零花费商品移除 sem 缺数标记。保留其他缺口、历史快照及所有金额。页面继续检查仅归店广告和待核扣款。无需迁移或重算，回退此提交即可恢复旧展示。
+
+验证通过。pytest 覆盖广告、物流、归期及月报计算共 78 例，Vitest 结算利润页 16 例，Ruff 与 ESLint 通过。未部署、未写生产、未执行数据库集成测试。上线后检查已对平店铺的零花费、分页筛选和待核账期的提示。
+
+# 商品广告按沃尔玛扣款行归期
+
+fin-wpa-1222 基于 f9ee10bd。计算版本 2026-12-22.ads.3。详见 PRPs/fin-wpa-1222.md 和财务店铺月报手册。多日计费区间左开右闭，单日按当天，逐笔精确对平。日报未匹配费用在原期对平表按渠道列示。跨月扣款需按授权复核相邻未冻结月份，旧快照不会自动重算。账单分页不全、日期或金额缺证时不能据此认定平台未收款。
+
+- Windows 隔离库合成测试及页面模拟验证。结算模块回归 470 通过、11 跳过，后续归期相关 90 通过。迁移及全模块收集仅在测试进程临时提供空 fcntl 模块，未模拟文件锁。前端单测 14 通过，浏览器 2 通过。严格类型检查与基线相同的 55 个既有诊断。
+- 不改店铺实扣、SEM、权限、表结构或同步。不部署、不回填。回退应用版本，未冻结月份需另行授权重算。
+
+# 四项广告修复与店铺实扣统一交接
+
+fin-ad-fix-1222 基于 232f970c，整合 #494 与 #495 的改动及归期和零值修复。以此 PR 为整体验收对象。无需另行合并旧草稿。之前分线记录仅供追溯。
+
+- 审阅重点为共享日归截止期和单天倒置发票的商品口径，详见 PRPs/fin-ad-fix-1222.md。每期核对中的仅归店费用是广告分析总额的子集，不能再扣一次。
+- 保留原始证据和冻结月份。未上线或重算生产。上线后按授权复核相邻月份再处理未冻结快照，旧快照不自动改变。回退应用版本即可恢复原计算入口。
+- 验证覆盖同店两期、跨月重复、SEM 发票、渠道零值、自动归店后利润不变、商品筛选、权限与浏览器页面。
+
+# 店铺结算利润按沃尔玛实际扣款汇总 · 2026-12-22
+
+fin-store-total-1222，基于 232f970c。按已确认 PRP 使用分期实扣口径，商品日报、店铺实扣并列核差。已知仓储和广告先计入，入仓及公司项剔除。沿用既有权限和月结冻结规则。未新增表、任务或迁移。
+
+- 验收覆盖分期换汇、缺成本、账单与订单完整性、广告和仓储去重、商品筛选与多店缺期、重算及冻结。隔离 PostgreSQL 结算利润模块 449 通过，11 项专用迁移测试未启用。前端 26 项及浏览器 2 项通过。
+- 部署后须按原授权流程重算未冻结月份，旧快照不显示实扣利润。只在本地测试，未部署或写生产。分摊、广告发票及账外付款另行核验。
+- 回退应用版本即可恢复原界面。步骤见 docs/runbooks/finance-settlement-profit-store-month.md，接口见 docs/api/finance-settlement-profit.md。
+
+---
+
+# 结算利润页滚动修复 · 2026-12-22
+
+任务 profit-scroll，分支 codex/profit-scroll，基线 67f8c497。沿用结算利润 V3 PRP 和现有页面 SOP。
+
+- 原因：财务卡片可用高度不足时，商品表格被挤压，超出卡片的对平明细被裁切。
+- 修改：仅结算利润页的卡片内容支持纵向滚动，商品表格保留独立滚动和分页。店铺费用及对平表随页面滚动。未改共用组件、权限、接口、账务计算或生产数据。
+- 验证：在 1280×600 复现原页面无法滚至最后一期。修复后 Playwright 模拟 148 行、两期待指定和广告提示，在 1280×600、1280×900 验证商品表横向滚动、滚至末行、页面下滚查看费用及对平状态、回到顶部。
+- 风险和回滚：依赖现有 Ant Design 卡片层级及 :has 选择器。后续调整页面结构时重跑 frontend/e2e/settlement-profit-scroll.spec.ts。回退本次提交即可恢复原布局。未部署。
+
+---
+
+# ADS-STORE-1222 · 站内广告归店 · 2026-12-22
+
+分支 codex/ads-store-1222，基线 232f970c。[决策](docs/data-sources/decisions/integration-sync-ad-store-decision.md) · [补充 PRP](PRPs/ads-store-1222.md) · [SOP](docs/runbooks/ads-store-1222.md)。
+
+- read_ads 按已发布日事实读金额，只对空店号正额查当次发布页观测。按来源键去重，同日同广告主已归店正额可跨渠道佐证。无唯一证据时待核。
+- 仅归店费用在分期广告核差中按渠道汇总，detail.ad_store_only_usd 是 ad_spend_by_type 的子集。商品金额、实扣及利润计算不叠加。未改共享事实、同步、权限、表或已存结果。
+- Python 3.13，WSL 临时 PostgreSQL 迁移到 0131。原分支广告与结算相关测试 93 项通过，临时叠加 #494 的相同测试集 101 项通过。合成五日 317 条 SP 佐证 8 条 SV，两次读取均为 7.6300 USD，其他店为零。另模拟 22.5 万行，其中 3180 条零金额空店号，未阻断核验。
+- 没有生产验证、历史回填或月结操作。重算读取依赖当前来源页和有效维表，未齐保留待核。回退该 PR 即可恢复旧读取，已存结果按原有审批和冻结规则处理。
+
+---
+
+# 财务 WFS 申请时间边界修复 · 2026-12-22
+
+codex/wfs-list-window，基线 947e030e。沿用 #488 与 #489 的数据源、权限及审批边界。仅调整财务 WFS 公共网关列表查询。无新接口、表、迁移、权限、依赖或账务算法变更。
+
+平台拒绝比接收时间早 30 天以上的起点。即使使用 UTC 秒级时间，减足 30 天也会因传输和截断越界。两类列表仅传 reportType 已通过正式网关只读验证。实际报表起止日、同范围复用和未决保护保持不变。找不到匹配且有下一页或总数不符时停止创建。兼容线路不变。
+
+## 与 #498 联合验证
+
+#491 合入 main 的 bfb151bd，保留 #498 原有超时、重申和前端进度逻辑。新增模拟公共网关回归，覆盖仓储满一小时后原申请迟到变为 READY 的情况。完整列表只创建一次替代申请并换用新幂等键。总数与本页不符时禁止重申，保留原提交次数。
+
+WSL Python 3.13，隔离 PostgreSQL 跑 WFS 全模块含迁移 201 项通过。Node 24 下 WFS 及进度组件 21 项通过，补拉 Playwright 1 项通过，前端构建通过。联合验证未接生产、未调用真实沃尔玛接口。
+
+## 原分支本地验证
+
+WSL Python 3.13 隔离环境执行 bash scripts/ci-preflight.sh all 通过，后端 6559 通过、936 跳过。另跑模拟网关与本地 PostgreSQL 的 WFS 回归，195 通过，2 项迁移在独立库通过。覆盖两类 400 重试后复用、无重复申请及列表总数异常。没有前端变更。
+
+## 验收和回滚
+
+现场复核时，两类列表均已正常返回，结算已复用并入库。仓储请求已被平台接受，尚未验证 API 下载和入库。网页导出只用于本地核对。此补丁不缩短平台生成时间。
+
+合并并确认部署后，核对两类原任务、文件行数和网关回执。确认授权范围后恢复每五分钟排期，观察两类列表、自动排期及重复申请情况。历史补拉成功不能替代自动排期验收。不要重算利润。异常时暂停任务，保留幂等记录及已入库明细，经审批回退版本。详见 [运行手册](docs/runbooks/finance-wfs-fee-report-sync.md)。
+
+---
+
+# 财务 WFS 列表与任务状态修复 · 2026-12-22
+
+codex/wfs-request-status，未部署。
+
+## 修复范围
+
+财务 walmartWfsFeeReports 的列表查询在公共网关返回 400。生产审计摘要与旧版仅含日期的查询匹配，平台错误正文未保存，实际恢复待生产验收。
+
+- 依 [Walmart 列表契约](https://developer.walmart.com/us-marketplace/reference/getrequestsstatus) 将公共线路的申请时间窗口改成 UTC 秒级时间戳。保留原报表期间、30 天复用范围、分页保护和申请去重。未改 SSH 兼容分支。
+- 定向补拉从原运行事件关联报表，自动调度记录本轮实际领取的任务。任务中心概览、日志列表及详情按来源账号和当前店铺权限展示进度和错误码。调度完成显示「已调度」，不再把步骤投递数当作入库行数。
+- 数据源及权限沿用 #488、#489。复用现有模型和 API，增加可空 wfs_reports。无新表、迁移、权限、依赖、财务算法或生产配置变更。未改 old-system。依项目后台任务与后端模块规则核对任务编排与审计。
+
+## 验证
+
+基线 0da082c3，WSL Ubuntu 22.04、Python 3.13、Node 24，隔离 PostgreSQL，模拟供应商。
+- bash scripts/ci-preflight.sh all 通过，后端 6559 通过、930 按环境跳过。另跑 PostgreSQL WFS 与看板回归 193 通过，跳过的 2 项在迁移专用库通过。覆盖 UTC 时间、400 后复用、无重复 POST、历史关联、权限撤销。
+- 单独执行 bash scripts/ci-preflight.sh frontend 通过。ESLint、构建、Vitest 918 项通过，Playwright 43 通过、7 跳过。另跑新增进度显示 9 项通过。补拉 E2E 验证一份 HTTP 400 待重试、一份排队的同一运行。
+
+## 上线验收和回滚
+
+本 PR 不自动修改生产排期。合并、确认部署后，先校验 CN2501 既有两份 11 月任务和可运行店铺，核对未决台账，按批准范围将该任务从 00:30 调整为每 5 分钟，在原任务上推进。注意 01:00 后会排当日日常范围。确认列表、请求号、文件、导入状态及 SKU 明细。未验证前不能宣称线上 400 已消失。不触发利润重算。
+如异常，先暂停并保留在途申请、文件和审计，核对后按票恢复原 cron 和版本，不重发未决申请。
+
+[运行手册](docs/runbooks/finance-wfs-fee-report-sync.md) · [接口](docs/api/integration-sync-task-api.md) · [CI](https://github.com/mz-liuyunlong/SZZSBJ/actions?query=branch%3Acodex%2Fwfs-request-status)
+
+# 结算利润按平台扣费归期 · 2026-12-22
+
+## Done
+
+fin-sp-period-1222，分支 codex/fin-sp-period-1222，基线 67f8c497。站内按平台账期，缺日期用原期，跨月不唯一保留待核。SEM 唯一匹配扣款、成功单日发票和日报。仓储缺当期权重不借前期。入仓从 WFS 结算原行按实际同类扣款日和账单键核差，不重复计成本。
+
+## Files changed
+
+store_month 下的 fee_periods、calc、compute、calc_inputs，两个 test_fee_periods 文件，PRP、接口文档、手册、登记、交接。.planning 仅本地保留。
+
+## Commands run
+
+git status、git worktree add、uv sync --frozen --offline --group dev、ruff、mypy、alembic upgrade head、pytest、git diff --check。Windows 缺 fcntl，完整回归使用 WSL 和 Python 3.13。
+
+## Tests run
+
+本机临时 PostgreSQL 合成数据。结算利润 441 项通过，另 11 项迁移测试已在独立临时库全部通过。Ruff 通过。mypy 严格检查店铺月目录有 47 条错误，与基线去除行号后逐条相同。
+
+## Context / docs checked
+
+PRPs/fin-sp-period-1222.md、finance-settlement-profit-v3.md、fin-sp-ads-1221.md、项目权限及工作区规则。旧工作区只读核对过单店账单日期，新版未在真实数据上重算。
+
+## Risk check
+
+仅临时库执行既有迁移，均已停库。未改生产、权限、环境、历史代码或迁移文件，未调用平台、未用外部 Skill、已另获提交、推送与创建 PR 授权，未合并或部署。
+
+## Acceptance checklist
+
+已验证跨月冲突、发票匹配和异常拒绝、重复扣款、仓储缺明细、两份入仓报告不叠加、重跑幂等、月结锁定。未做线上验收。
+
+## Next step
+
+评审后另行授权上线及单店核验。平台窗口和原窗口边界不同，需核对相邻期、未发布日报、异常发票与缺失的仓储明细。回退只撤本切片。
+
+---
+
+# 财务 Walmart 公共网关统一修复 · 2026-12-22
+
+基线 0e7b0fd5，分支 codex/finance-walmart-gateway，按负责人要求合并为一个 PR。见 [PRP](PRPs/finance-walmart-gateway-migration.md)。本地整合完成，未提交、未发布。
+
+- [SEM](docs/runbooks/walmart-sem-sync.md) 扣费和报表共用受保护线路，同店未决申请顺延。线上 EVENT_INVALID 仍需核实。
+- [WFS](docs/runbooks/finance-wfs-fee-report-sync.md) 费用和评价报名按店选择线路，迁移店无需 SSH。0131 保存申请引用，回查核实后再释放台账。待按票核对 CN2501 的 11 月 SKU 明细。
+- [打款对账](docs/api/finance-payout-recon.md) 两个已审核 GET 走公共网关，保留既有审核和账期规则。
+
+共存模式下三个开关分别控制放量，空值维持原路。严格模式全走公共网关。异常先停对应任务，核对在途请求和审计后按票回退。有引用不得降级 0131 或改走 SSH 重发。
+
+合并后逐文件核对 28 个前后端文件和联合测试副本一致。前次 pytest 517 通过，另跑迁移 3 通过、台账 36 通过（含 10 个专用用例）。Vitest 94 通过，Playwright 1 通过，构建通过。整合分支重新执行 Ruff 和 git diff --check。WSL Ubuntu 22.04、Python 3.13、Node 24 执行 bash scripts/ci-preflight.sh all 通过（后端 6559 通过，930 跳过）。前端单独执行，lint、Vitest 918 项、构建通过。补齐本机 Chromium 共享库搜索路径后 Playwright 43 通过、7 跳过。另一次强制全仓共用测试库的运行有 17 失败、42 错误，涉及环境配置、现金流、通知专用库、Listing 字段及 LPDS 版本检查。配置及现金流分开复测通过，其他专用场景未在本地逐个复跑。没有生产变更或真实 Walmart 调用。
+
+# 财务 WFS 定向补拉交接 · 2026-12-22
+
+## Done
+
+负责人已确认 [PRP](PRPs/finance-wfs-report-backfill.md) 与[数据源决策](docs/data-sources/decisions/finance-wfs-report-backfill-decision.md)的本地实现。基线 bc2f3371，工作区 4f54，分支 codex/finance-wfs-scoped-backfill。任务中心财务 WFS 入口支持按店、结算期间、仓储月预览后补拉。两类报表的闭区间分别保存在工作项中。实际报表 job ID 按工作项顺序记入运行事件，出站、轮询、下载及导入沿用原 Worker。
+
+## Files changed
+
+- 后端入口为 integration_sync/router.py、service.py。范围与数据权检查在 wfs_fees/report_sync/backfill.py。执行器按 job ID 领步骤，重试读取原快照，定时任务保持既有排期。
+- 前端入口为 SyncTaskPage 与 WfsReportBackfillModal。批量操作中遇到 WFS 要求单独选范围。任务中心帮助、数据中心 API 文档、[运行手册](docs/runbooks/finance-wfs-fee-report-sync.md)和[接口契约](docs/api/integration-sync-task-api.md)已更新。无新依赖或数据库迁移。
+
+## Commands run
+
+在 WSL 用 Python 3.13.18、SQLAlchemy 2.0.52 和一次性 PostgreSQL 16.2 集群执行 alembic upgrade head、pytest、ruff check 和 ruff format --check。前端执行 npm ci、npm run build、数据中心 Vitest 及 WFS Playwright。工作区差异经 git diff --check 核对。
+
+## Tests run
+
+- 后端覆盖财务 WFS 全模块、严格网关模式、任务中心手动 / 重试与调度。该组 198 项通过。历史迁移文件在独立的专用测试库另跑，2 项通过。合计 200 项。
+- 前端数据中心 23 个文件、94 项测试通过。Playwright 从任务中心进入帮助和弹窗，先选仓储、再加半月结算，断言旧预览失效，两行范围分别确认，最终只提交 CN2501。TypeScript 及 Vite 构建通过。
+- PostgreSQL 并发测试在两个真实连接上分别模拟两次手动排期、手动与自动同时排期；同一结算范围均只有一份 active 任务。测试库使用合成 IAM 用户、来源账号与两家店铺，模拟 Worker 验证撤权零出站、恢复后重试原期间、同店其他类型与另一店保持排队。
+
+## Context / docs checked
+
+已核对 WF-1/2 审批、V3 网关与子服务器 transport、任务中心权限路由、日期与数据库分层规范。分别参照 [PostgreSQL 行锁](https://www.postgresql.org/docs/current/explicit-locking.html)及 [Ant Design 日期控件](https://ant.design/components/date-picker/)，并用项目安装的 Ant Design 5.29.3 完成浏览器验证。未使用 Context7 或外部 Skill。
+
+## Risk check
+
+本次数据库及应用调用均为本机隔离测试。未改 old-system、真实 .env 或线上配置。复用 task-center execute、source_account 与 store 授权，无新增授权项。旧版 Worker 不认识定向待办的权限绑定，回滚前须暂停、清点在途工作并按票处置。代码和数据接口登记只在本地工作区。
+
+## Acceptance checklist
+
+- 无可运行店按白名单、子服务器、映射或严格模式给出失败原因，合法空闲和已导入可分别观察。自动在上海 01:00 后排期，手动不受这个时间限制。
+- CN2501 单店试点使用模拟报表。上线验收需由负责人核对实际部署模式、子服务器别名、远端脚本与指纹、操作授权，且 API 与两组 Worker 保持同版。按批准票核对定时为每五分钟。
+- 生产 CN2501 11 月 SKU 明细、USD 2,281.44 仓储费对账仍待验证。申请、部署、历史回填、费用分摊与利润重算均无本次执行记录。
+
+## Next step
+
+本地改动可供评审。真实环境试点按运行手册第 4 节单独审批。
+
+---
+
 # TC-SYNC-3 · 任务中心受控并发交接
 
 ## Done

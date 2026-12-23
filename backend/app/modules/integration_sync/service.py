@@ -1,8 +1,11 @@
 import logging
 from collections.abc import Mapping
 from datetime import datetime, time, timedelta
-from typing import Literal, cast
-from uuid import UUID, uuid4
+from typing import TYPE_CHECKING, Literal, cast
+
+if TYPE_CHECKING:
+    from app.modules.wfs_fees.report_sync.backfill import Target
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
@@ -225,6 +228,7 @@ class IntegrationSyncService:
         actor_ref: str,
         request_id: str,
         account_refs: frozenset[str],
+        require_wfs_selection: bool = False,
     ) -> SyncRunCreated:
         return self._create_config_run(
             config_id,
@@ -234,6 +238,7 @@ class IntegrationSyncService:
             request_id=request_id,
             account_refs=account_refs,
             productlist_only=True,
+            require_wfs_selection=require_wfs_selection,
         )
 
     def create_backfill_run(
@@ -278,6 +283,25 @@ class IntegrationSyncService:
                 actor_ref=actor_ref,
                 request_id=request_id,
             )
+        if (
+            source.provider == "walmart"
+            and source.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+        ):
+            from app.modules.wfs_fees.report_sync.backfill import snapshot
+
+            if source.config_id is None:
+                raise ApiError(code="WFS_REPORT_SELECTION_REQUIRED", status_code=409)
+            selected = snapshot(self.session, source)
+            return self.create_wfs_backfill(
+                source.config_id,
+                selected,
+                payload.reason,
+                actor_ref,
+                request_id,
+                account_refs,
+                retry_of=source.id,
+                idempotency_key=payload.idempotency_key,
+            )
         retry_window_start = source.window_start
         retry_window_end = source.window_end
         if source.provider == "lingxing" and source.interface_key == "walmartReturnOrderList":
@@ -298,6 +322,74 @@ class IntegrationSyncService:
             window_end=retry_window_end,
         )
         return self._persist_queued_run(run, actor_ref)
+
+    def create_wfs_backfill(
+        self,
+        config_id: UUID,
+        selected: list["Target"],
+        reason: str,
+        actor_ref: str,
+        request_id: str,
+        account_refs: frozenset[str],
+        *,
+        retry_of: UUID | None = None,
+        idempotency_key: str | None = None,
+    ) -> SyncRunCreated:
+        from app.modules.wfs_fees.report_sync.backfill import (
+            checked_config,
+            decide,
+            lock_planning,
+            options,
+            snapshot,
+        )
+
+        config = checked_config(self.session, config_id, account_refs)
+        lock_planning(self.session, config.interface_id)
+        available = options(self.session, config, actor_ref)
+        if available.diagnostic:
+            raise ApiError(
+                code=available.diagnostic,
+                status_code=403 if available.diagnostic == "DATA_SCOPE_DENIED" else 409,
+            )
+        for target in selected:
+            if available.stores.get(target.store_id) != target.store_code:
+                raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
+        key = None
+        if idempotency_key:
+            key = "wfs-scoped:" + str(
+                uuid5(NAMESPACE_URL, f"{config_id}/{actor_ref}/{retry_of}/{idempotency_key}")
+            )
+            existing = self.repository.find_run_by_idempotency(key)
+            if existing is not None:
+                if (
+                    existing.config_id != config_id
+                    or existing.requested_by != actor_ref
+                    or existing.retry_of_run_id != retry_of
+                    or existing.reason != reason
+                    or snapshot(self.session, existing) != selected
+                ):
+                    raise ApiError(code="IDEMPOTENCY_CONFLICT", status_code=409)
+                # Release the planning lock before the route wakes the dispatcher.
+                self.session.commit()
+                return self._created(existing)
+        for target in selected:
+            if decide(self.session, target)[0].action in ("conflict", "review"):
+                raise ApiError(code="WFS_REPORT_RANGE_BLOCKED", status_code=409)
+        run = self._new_run(
+            config_id=config.id,
+            interface_id=config.interface_id,
+            provider="walmart",
+            interface_key=WALMART_WFS_FEE_SYNC_SPEC.interface_key,
+            source_account_ref=config.source_account_ref,
+            trigger=TriggerType.RETRY if retry_of else TriggerType.BACKFILL,
+            actor_ref=actor_ref,
+            request_id=request_id,
+            payload=TriggerRequest(reason=reason, idempotency_key=key),
+            retry_of_run_id=retry_of,
+            parent_run_id=retry_of,
+        )
+        run.work_items_total = len(selected)
+        return self._persist_queued_run(run, actor_ref, wfs_targets=selected)
 
     def _refund_retry_window(
         self,
@@ -480,14 +572,23 @@ class IntegrationSyncService:
             ]
         )
 
-    def task_dashboard(self, account_refs: frozenset[str]) -> SyncTaskDashboardData:
+    def _read_runs(self, rows, actor_ref: str | None) -> list[SyncRunRead]:
+        from app.modules.wfs_fees.report_sync.progress import attach_progress
+
+        return attach_progress(
+            self.session, [SyncRunRead.model_validate(row) for row in rows], actor_ref
+        )
+
+    def task_dashboard(
+        self, account_refs: frozenset[str], actor_ref: str | None = None
+    ) -> SyncTaskDashboardData:
         today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
         start = datetime(today.year, today.month, today.day, tzinfo=ZoneInfo("Asia/Shanghai"))
         latest, counts = self.repository.task_dashboard(
             account_refs, start, start + timedelta(days=1)
         )
         return SyncTaskDashboardData(
-            latest_runs=[SyncRunRead.model_validate(row) for row in latest],
+            latest_runs=self._read_runs(latest, actor_ref),
             today_stats=[
                 SyncTaskTodayStat(
                     interface_id=interface_id,
@@ -501,7 +602,7 @@ class IntegrationSyncService:
         )
 
     def list_runs(
-        self, query: SyncRunListQuery, account_refs: frozenset[str]
+        self, query: SyncRunListQuery, account_refs: frozenset[str], actor_ref: str | None = None
     ) -> tuple[SyncRunListData, int]:
         rows, total = self.repository.list_runs(
             account_refs=account_refs,
@@ -516,19 +617,38 @@ class IntegrationSyncService:
             page=query.page,
             page_size=query.page_size,
         )
-        return SyncRunListData(items=[SyncRunRead.model_validate(row) for row in rows]), total
+        return SyncRunListData(items=self._read_runs(rows, actor_ref)), total
 
-    def get_run(self, run_id: UUID, account_refs: frozenset[str]) -> SyncRunRead:
-        return SyncRunRead.model_validate(self._require_run(run_id, account_refs))
+    def get_run(
+        self, run_id: UUID, account_refs: frozenset[str], actor_ref: str | None = None
+    ) -> SyncRunRead:
+        return self._read_runs([self._require_run(run_id, account_refs)], actor_ref)[0]
 
     def list_work_items(
         self,
         run_id: UUID,
         query: WorkItemListQuery,
         account_refs: frozenset[str],
+        actor_ref: str | None = None,
     ) -> tuple[WorkItemListData, int]:
-        self._require_run(run_id, account_refs)
+        run = self._require_run(run_id, account_refs)
+        scope_keys = None
+        if (
+            run.provider == "walmart"
+            and run.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
+        ):
+            from app.modules.wfs_fees.report_sync.backfill import store_grants
+
+            grants = store_grants(
+                self.session,
+                actor_ref or "",
+                run.source_account_ref,
+                "page:data-center:task-center:view",
+            )
+            if "*" not in grants:
+                scope_keys = grants
         rows, total = self.repository.list_work_items(
+            scope_keys=scope_keys,
             run_id=run_id,
             status=query.status.value if query.status else None,
             request_kind=query.request_kind.value if query.request_kind else None,
@@ -585,6 +705,7 @@ class IntegrationSyncService:
         window_start: datetime | None = None,
         window_end: datetime | None = None,
         productlist_only: bool = False,
+        require_wfs_selection: bool = False,
     ) -> SyncRunCreated:
         config = self._require_config(config_id, account_refs)
         interface = self.repository.get_interface(config.interface_id)
@@ -616,6 +737,8 @@ class IntegrationSyncService:
             and interface.interface_key == WALMART_WFS_FEE_SYNC_SPEC.interface_key
             and interface.handler_key == WALMART_WFS_FEE_SYNC_SPEC.handler_key
         )
+        if is_walmart_wfs_fee and require_wfs_selection:
+            raise ApiError(code="WFS_REPORT_SELECTION_REQUIRED", status_code=409)
         if is_walmart_wfs_fee and trigger is TriggerType.BACKFILL:
             raise ApiError(code="WFS_REPORT_BACKFILL_NOT_SUPPORTED", status_code=409)
         is_data_pages = (
@@ -836,6 +959,7 @@ class IntegrationSyncService:
         actor_ref: str,
         *,
         record_event: bool = True,
+        wfs_targets: list["Target"] | None = None,
     ) -> SyncRunCreated:
         if (
             run.id is not None
@@ -844,6 +968,23 @@ class IntegrationSyncService:
             return self._created(run)
         try:
             self.repository.add_run(run)
+            if wfs_targets:
+                self.repository.add_work_items(
+                    [
+                        IntegrationSyncRunWorkItem(
+                            run_id=run.id,
+                            ordinal=n,
+                            request_kind="offset_page",
+                            status="queued",
+                            offset_value=n - 1,
+                            length_value=1,
+                            scope_key=t.store_id,
+                            attempt_count=0,
+                            request_safe_params=t.model_dump(mode="json"),
+                        )
+                        for n, t in enumerate(wfs_targets, start=1)
+                    ]
+                )
             if record_event:
                 self.repository.add_event(
                     IntegrationSyncRunEvent(

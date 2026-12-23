@@ -27,7 +27,7 @@ const order = (overrides: Partial<PackingWarehouseRow> = {}) => ({
 }) as unknown as PackingWarehouseRow;
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-test("template v2: system fields, 5 hand-filled box rows, barcode reviewer without date, no label size", () => {
+test("template v2: system fields, 5 hand-filled box rows, barcode reviewer without date, default packing instructions", () => {
   render(<PackingPrintPage row={order()} printedAt={new Date(2026, 10, 5, 14, 20)} count={2} />);
   expect(screen.getByRole("heading", { name: "打包单 PKDEMO-04" })).toBeInTheDocument();
   expect(screen.getByText(/打印时间 2026-11-05 14:20 · 第 2 次打印/)).toBeInTheDocument();
@@ -38,11 +38,21 @@ test("template v2: system fields, 5 hand-filled box rows, barcode reviewer witho
   expect(within(pack).getAllByText(/原箱/)).toHaveLength(5);
   expect(within(pack).queryByText(/小计/)).not.toBeInTheDocument();
   expect(within(pack).getByText("快递袋数量（个）")).toBeInTheDocument();
-  expect(screen.queryByText(/60\s*×\s*40/)).not.toBeInTheDocument();
+  expect(screen.getByText("单品贴 60×40 标签，有包装直接贴标，裸装需套快递袋后贴标。每个外箱需贴 SKU 标签。")).toBeInTheDocument();
   const barcode = screen.getByText("条码审核员：").closest("td")!;
   expect(within(barcode).queryByText(/日期/)).not.toBeInTheDocument();
   expect(screen.getByText(/复查员：/).textContent).toContain("日期：");
   expect(screen.getByText(/拉货员：/).textContent).not.toContain("日期");
+});
+
+test("批量打印逐单保留已有备注，纯空白时才补默认说明", () => {
+  const note = { category: "other" as const, category_label: "其他", text: "单独装箱", resolved: false, actor_uid: "u1", updated_at: "2026-12-23" };
+  const rows = [order({ current_note: note }), order({ id: "o2", pk: "PKDEMO-06", current_note: { ...note, text: "  " } })];
+  render(<PackingPrintSheet rows={rows} onClose={vi.fn()} onPrinted={vi.fn()} />);
+  const [custom, fallback] = screen.getAllByRole("region");
+  expect(within(custom).getByText("单独装箱")).toBeInTheDocument();
+  expect(within(custom).queryByText(/单品贴 60×40/)).not.toBeInTheDocument();
+  expect(within(fallback).getByText(/单品贴 60×40/)).toBeInTheDocument();
 });
 
 test("print records the count first, then opens the print dialog", async () => {

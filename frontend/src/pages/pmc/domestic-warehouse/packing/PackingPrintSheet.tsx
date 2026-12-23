@@ -9,6 +9,7 @@ import type { PackingWarehouseRow } from "./packingWarehouseTypes";
 import "./PackingPrintSheet.css";
 
 
+const defaultPackingNote = "单品贴 60×40 标签，有包装直接贴标，裸装需套快递袋后贴标。每个外箱需贴 SKU 标签。";
 const dash = (value: string | number | null | undefined) => (value === null || value === undefined || value === "" ? "-" : String(value));
 const customs = (value: boolean | null) => (value === true ? "报关" : value === false ? "不报关" : "未知");
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -18,7 +19,7 @@ const Check = () => <span className="pk-print__ck" />;
 const Times = () => <span className="pk-print__x">×</span>;
 
 export function PackingPrintPage({ row, printedAt, count }: { row: PackingWarehouseRow; printedAt: Date; count: number | null }) {
-  const note = row.current_note?.text;
+  const note = row.current_note?.text?.trim() || defaultPackingNote;
   return <section className="pk-print__page" aria-label={`打包单 ${row.pk}`}>
     <h1>打包单 {row.pk}</h1>
     <div className="pk-print__sub">惠州仓库 · 打印时间 {stamp(printedAt)} · 第 {count ?? "-"} 次打印</div>
@@ -33,7 +34,7 @@ export function PackingPrintPage({ row, printedAt, count }: { row: PackingWareho
       <div><b>是否报关：</b>{customs(row.customs_value)}</div>
       <div><b>审批数量：</b>{row.approved_quantity} 件</div>
     </div>
-    <div className="pk-print__remark"><b>备注：</b><span>{dash(note)}</span></div>
+    <div className="pk-print__remark"><b>备注：</b><span>{note}</span></div>
     <div className="pk-print__box">
       <div className="pk-print__cap">商品与产品标签</div>
       <table>
