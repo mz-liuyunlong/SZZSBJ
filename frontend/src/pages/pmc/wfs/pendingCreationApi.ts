@@ -3,11 +3,11 @@ import { BackendRequestError, backendRequest } from "@/api/backendApi";
 import type { PackingWarehouseRow } from "../domestic-warehouse/packing/packingWarehouseTypes";
 
 export const pendingPrefix = "/api/pmc/wfs/pending-packing";
-/** 第一期不做「已发货」（Rocky 2026-12-08），建成的一律停在「已创建未发货」。 */
-export const ROW_STATUSES = ["pending", "submitting", "failed", "created"] as const;
+/** 已发货按单货件关联的领星 SP 判定，创建票仍保留原状态。 */
+export const ROW_STATUSES = ["pending", "submitting", "failed", "created", "shipped"] as const;
 export type RowStatus = (typeof ROW_STATUSES)[number];
 export const statusText: Record<RowStatus, string> = {
-  pending: "待创建", submitting: "提交中", failed: "创建失败", created: "已创建未发货",
+  pending: "待创建", submitting: "提交中", failed: "创建失败", created: "已创建待发货确认", shipped: "已发货",
 };
 
 export interface PendingRow {
@@ -34,6 +34,10 @@ export interface BoardRow {
   item_id: string | null; gtin: string | null; msku?: string | null; business_test: boolean;
   pending: PendingRow | null; ticket: TicketRow | null;
   shipment_id: string | null; fc: string | null; label_state: "PENDING" | "READY" | "FAILED" | null;
+  shipping?: {
+    message: string; last_seen_at: string | null;
+    dispatches: { code: string; status: string | null; shipped_at: string | null; provider_id: string | null; numbers: string[]; last_seen_at: string }[];
+  } | null;
   print_count: number; printed_at: string | null; printed_by: string | null;
 }
 export type BoardCounts = Record<RowStatus, number> & { overdue: number };

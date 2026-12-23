@@ -14,11 +14,11 @@ import EmptyState from "@/shared/states/EmptyState";
 import { creationError, printCreationLabel, recoverCreation } from "./creationApi";
 import type { BoardRow, RowStatus } from "./pendingCreationApi";
 
-const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date(v)) : "—";
-const statusColor: Record<RowStatus, string> = { pending: "default", submitting: "processing", failed: "error", created: "success" };
+const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" }).format(new Date(v)) : "—";
+const statusColor: Record<RowStatus, string> = { pending: "default", submitting: "processing", failed: "error", created: "warning", shipped: "success" };
 
 const printBlocked = (r: BoardRow) => {
-  if (r.status !== "created") return "创建成功、取到箱唛后才能打印";
+  if (r.status !== "created" && r.status !== "shipped") return "创建成功、取到箱唛后才能打印";
   if (r.label_state === "FAILED") return "箱唛获取失败，请在「创建记录」里点「补取箱唛」";
   if (r.label_state !== "READY") return "箱唛还在获取中";
   return undefined;
@@ -52,6 +52,17 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
       const reason = blockedReason(r);
       return <Tooltip title={reason}><Checkbox aria-label={`选择${r.pk}`} disabled={!!reason} checked={selected.includes(r.order_id)} onChange={(e) => toggle(r.order_id, e.target.checked)} /></Tooltip>;
     } }] : []),
+    { title: "领星发货", width: 240, render: (_, r) => r.shipping ? <div>
+      {r.shipping.message}
+      {r.shipping.last_seen_at && <span className="wfs-create__sub">货件同步 {time(r.shipping.last_seen_at)}</span>}
+      {r.shipping.dispatches.map((d) => <div key={d.code}>
+        <strong>{d.code}</strong> · {d.status ?? "状态未知"}
+        {d.shipped_at && <span className="wfs-create__sub">发货 {time(d.shipped_at)}</span>}
+        {d.provider_id && <span className="wfs-create__sub">物流商编号 {d.provider_id}</span>}
+        {d.numbers.length > 0 && <span className="wfs-create__sub">运单 {d.numbers.join(" / ")}</span>}
+        <span className="wfs-create__sub">发货单同步 {time(d.last_seen_at)}</span>
+      </div>)}
+    </div> : "—" },
     { title: "状态", width: 170, render: (_, r) => <span><Tag color={statusColor[r.status]} bordered={false}>{r.status_label}</Tag>{r.detail && <span className={r.status === "failed" || r.pending?.blocked_reasons.length ? "wfs-create__reason" : "wfs-create__sub"}>{r.detail}</span>}</span> },
     { title: "系统打包单", width: 210, render: (_, r) => <span className="wfs-create__strong">{r.pk}{r.business_test && <Tag color="orange">测试</Tag>}{r.pending?.overdue && <Tag color="red">打包完成 {r.pending.packed_days} 天未建货件</Tag>}{r.ticket && <span className="wfs-create__sub">计划货件 {r.ticket.number}</span>}</span> },
     { title: "单号 / 货件号 · FC", width: 210, render: (_, r) => {

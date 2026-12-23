@@ -3,8 +3,7 @@
 一行 = 一个打包单 × 一个货件：
 * 还有箱子没建货件的打包单，每单一行（待创建）；被挡住的也列出来，写明原因、不能勾选。
 * 已确认创建的，每票一行；建成后一票有几个货件就几行（打包单号在几行里重复）。
-状态：待创建 / 提交中 / 创建失败 / 已创建未发货。「已发货」要接领星 SP 发货单，第一期不做
-（Rocky 2026-12-08），建成的一律停在「已创建未发货」。
+发货状态由领星 SP 明细独立判定，不改变创建票或占箱记录。
 """
 
 from __future__ import annotations
@@ -20,16 +19,18 @@ from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_schemas import Strict
 from app.modules.pmc_wfs.creation_models import WfsCreation, WfsCreationTicket
 from app.modules.pmc_wfs.pending import PendingFilter, PendingReader, PendingRow
+from app.modules.pmc_wfs.pending_shipping import Shipping, attach_shipping
 
 POLL_MAX_ATTEMPTS = 10  # Rocky 2026-11-04: read back every 3 minutes, at most 10 times
 
-RowStatus = Literal["pending", "submitting", "failed", "created"]
+RowStatus = Literal["pending", "submitting", "failed", "created", "shipped"]
 ROW_STATUSES: tuple[str, ...] = typing.get_args(RowStatus)
 STATUS_TEXT = {
     "pending": "待创建",
     "submitting": "提交中",
     "failed": "创建失败",
-    "created": "已创建未发货",
+    "created": "已创建待发货确认",
+    "shipped": "已发货",
 }
 BLOCKED_TEXT = {
     "PACKING_NOT_COMPLETED": "没点打包完成",
@@ -94,6 +95,7 @@ class BoardRow(Strict):
     shipment_id: str | None = None
     fc: str | None = None
     label_state: str | None = None
+    shipping: Shipping | None = None
     print_count: int = 0
     printed_at: datetime | None = None
     printed_by: str | None = None
@@ -104,6 +106,7 @@ class BoardRowCounts(Strict):
     submitting: int = 0
     failed: int = 0
     created: int = 0
+    shipped: int = 0
     overdue: int = 0  # 待创建里打包完成满 N 天的
 
 
@@ -345,7 +348,7 @@ class CreationRows:
             return True
         needle = keyword.strip().lower()
         ticket = row.ticket
-        # 和待创建行（SQL 里搜 PK / SKU / ItemID / GTIN / MSKU）同一套字段，四种状态都能搜到。
+        # 和待创建行（SQL 里搜 PK / SKU / ItemID / GTIN / MSKU）同一套字段，各状态都能搜到。
         values = [
             row.pk,
             row.sku or "",
@@ -353,16 +356,22 @@ class CreationRows:
             row.gtin or "",
             row.msku or "",
             row.shipment_id or "",
+            *(
+                (v for d in row.shipping.dispatches for v in [d.code, *d.numbers])
+                if row.shipping
+                else ()
+            ),
             row.store_name or "",
             *(ticket.pks if ticket else []),
             *(ticket.skus if ticket else []),
             (ticket.inbound_order_id or "") if ticket else "",
-            *((s.shipment_id for s in ticket.shipments) if ticket else []),
+            *((s.shipment_id for s in ticket.shipments) if ticket and not row.shipment_id else []),
         ]
         return any(needle in value.lower() for value in values)
 
     def list(self, query: RowQuery) -> BoardRowList:
         rows = [*self._pending(query), *self._shipments(query)]
+        attach_shipping(self.s, rows)
         rows = [r for r in rows if self._matches(r, query.keyword)]
         counts = BoardRowCounts(
             **{k: sum(r.status == k for r in rows) for k in ROW_STATUSES},

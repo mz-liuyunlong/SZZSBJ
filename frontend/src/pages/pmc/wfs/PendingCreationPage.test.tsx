@@ -40,14 +40,14 @@ const pendingRow = (overdue: boolean): BoardRow => ({
 });
 const list = (): BoardRowList => ({
   items: [pendingRow(true), pendingRow(false)], total: 2,
-  counts: { pending: 2, submitting: 0, failed: 0, created: 0, overdue: 1 },
+  counts: { pending: 2, submitting: 0, failed: 0, created: 0, shipped: 0, overdue: 1 },
 });
-function mockApi(m: BoardMeta) {
+function mockApi(m: BoardMeta, data = list()) {
   vi.mocked(backendRequest).mockImplementation(((url: string) => Promise.resolve(url.includes("/options")
     ? { data: { stores: [{ value: "9900000001", label: "测试店 A" }], overdue_days: 3 }, meta: m }
     : url.includes("/creation-defaults")
       ? { data: { source_account_ref: "acct", store_id: "9900000001", transport: "LTL", ship_date_offset: 15, pallet_boxes: 16, mixed_boxes: 0, carrier_opt: "own", its: false, return_address: null, level: "default", expected_delivery_date: "2026-12-23" }, meta: m }
-      : { data: list(), meta: m })) as never);
+      : { data, meta: m })) as never);
 }
 const renderPage = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
   <MemoryRouter initialEntries={["/pmc/wfs/pending-packing"]}>
@@ -57,6 +57,19 @@ const renderPage = () => render(<QueryClientProvider client={new QueryClient({ d
     </Routes>
   </MemoryRouter>
 </QueryClientProvider>);
+
+test("已发货展示领星 SP 和运单", async () => {
+  const data = list();
+  const seen = "2026-12-05T03:00:00Z";
+  data.items = [{ ...pendingRow(false), kind: "shipment", pending: null, status: "shipped", status_label: "已发货",
+    shipment_id: "S1", shipping: { message: "领星已关联", last_seen_at: seen,
+      dispatches: [{ code: "SP123", status: "已签收", shipped_at: seen, provider_id: "12", numbers: ["TRK1"], last_seen_at: seen }] } }];
+  data.counts.shipped = 1;
+  mockApi(meta(), data);
+  renderPage();
+  expect(await screen.findByText("SP123")).toBeInTheDocument();
+  expect(screen.getByText(/运单 TRK1/)).toBeInTheDocument();
+});
 
 test("row query repeats statuses and only sends filters that are set", () => {
   const q = new URLSearchParams(rowQuery({ keyword: "PK", only_test: false, statuses: ["pending", "failed"], only_overdue: true }, 2, 50));

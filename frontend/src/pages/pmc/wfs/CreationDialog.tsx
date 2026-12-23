@@ -74,7 +74,7 @@ export default function CreationDialog({ rows, scope, enabled, reason, onCancel,
     <Button aria-label="确认创建" type="primary" disabled={busy || !valid || !preview || !enabled} loading={busy}
       onClick={() => void perform(async () => onCreated((await createShipments(await body())).data))}>确认创建</Button>
   </Space>}>
-    <Typography.Paragraph>选好本次发货箱数和分几票，点「核对分箱」看每票是哪几箱，再确认创建。确认后先占住这些箱子，然后直接提交 Walmart（先按单号查一次，再创建），这一行变成「提交中」，拿到货件号后变成「已创建未发货」。</Typography.Paragraph>
+    <Typography.Paragraph>选好本次发货箱数和分几票，点「核对分箱」看每票是哪几箱，再确认创建。确认后先占住这些箱子，然后直接提交 Walmart（先按单号查一次，再创建），这一行变成「提交中」，拿到货件号后等待领星同步确认发货。</Typography.Paragraph>
     {!enabled && reason && <Alert type="warning" showIcon message={reason} />}
     {defaults.data?.data && <Alert type="success" showIcon message={`已按${levelText[defaults.data.data.level]}带出退货地址、预计到仓日期（今天 + ${defaults.data.data.ship_date_offset} 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。`} />}
     {(error || defaults.error) && <Alert type="error" showIcon message={error ?? creationError(defaults.error)} />}

@@ -340,7 +340,10 @@ def test_rows_reject_unknown_query_values(db, monkeypatch):
         user_id="1", permissions=frozenset({VIEW_PERMISSION})
     )
     with TestClient(app) as client:
-        bad = client.get("/api/pmc/wfs/pending-packing/rows", params={"statuses": ["shipped"]})
+        path = "/api/pmc/wfs/pending-packing/rows"
+        shipped = client.get(path, params={"statuses": ["shipped"]})
+        assert shipped.status_code == 200 and shipped.json()["data"]["counts"]["shipped"] == 0
+        bad = client.get(path, params={"statuses": ["unsupported"]})
         assert bad.status_code == 422
 
 
@@ -393,3 +396,49 @@ def test_downgrade_0114_on_untouched_database_succeeds_and_upgrades_again():
         assert _version(url, database) == [HEAD_0114]
     finally:
         drop_database(url, database)
+
+
+def test_sp_evidence_is_per_shipment_and_before_filters(wfs_engine, monkeypatch):
+    # Sync uses an independent advisory-lock connection on the disposable test engine.
+    with Session(wfs_engine, expire_on_commit=False) as session:
+        _verify_sp(session, monkeypatch)
+
+
+def _verify_sp(db, monkeypatch):
+    from tests.modules.integration_sync import test_pmc_wfs_shipment_sync_postgresql as lx
+
+    account, order, _, _ = seed(db)
+    order.store_id = lx.MAPPED_STORE
+    monkeypatch.setattr(lx, "ACCOUNT", account)
+    lx.bootstrap(db)
+    lx.add_store(db, order.store_id, "ZZ0001-合成店铺", lx.MAPPED_SID)
+    lx.sync(
+        db,
+        lx.LingxingWfsShipmentListSyncHandler,
+        [lx.ship_page([lx.cargo("S1", shipping_lists=["SP1"]), lx.cargo("S2")])],
+    )
+    sp1 = lx.sp_record("SP1", cargo_codes=["S1", "S2"], logistics=[("L1", "T1")])
+    sp2 = lx.sp_record("SP2", cargo_codes=["S2"], logistics=[])
+    sp2["shipping_status"] = "待发货"
+    lx.sync(db, lx.LingxingWfsShippingListSyncHandler, [lx.sp_page([sp1, sp2])])
+    _ticket(db, order, "SUCCEEDED")
+    ticket = db.scalar(sa.select(WfsCreationTicket))
+    ticket.result = {"shipments": {"S1": {}, "S2": {}, "S3": {}}}
+    db.flush()
+    reader = CreationRows(PendingReader(db, frozenset({account}), None))
+    result = reader.list(RowQuery(statuses=["shipped"]))
+    assert result.counts.shipped == 1 and result.counts.created == 2
+    assert [r.shipment_id for r in result.items] == ["S1"]
+    assert result.items[0].shipping.dispatches[0].numbers == ["L1", "T1"]
+    assert reader.list(RowQuery(keyword="T1")).total == 2
+    assert reader.list(RowQuery(keyword="S1")).total == 1
+    for accounts, stores in (({account}, frozenset({"other"})), ({"other"}, None)):
+        hidden = CreationRows(PendingReader(db, frozenset(accounts), stores))
+        assert hidden.list(RowQuery(keyword="SP1")).total == 0
+    assert reader.list(RowQuery(keyword="S2")).items[0].shipping.message == "部分发货"
+    assert reader.list(RowQuery(keyword="S3")).items[0].shipping.message == "等待领星同步"
+    db.scalar(
+        sa.select(lx.LingxingShippingListItem).filter_by(cargo_code="S1")
+    ).missing_since = lx.NOW
+    db.flush()
+    assert reader.list(RowQuery(statuses=["shipped"])).total == 0
