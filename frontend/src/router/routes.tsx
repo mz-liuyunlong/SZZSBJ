@@ -26,6 +26,7 @@ import OrderProfitPage from "@/pages/sales/OrderProfitPage";
 import ReviewAcceleratorPage from "@/pages/sales/review-accelerator/ReviewAcceleratorPage";
 import RefundManagementPage from "@/pages/aftersales/RefundManagementPage";
 import AdsCampaignsPage from "@/pages/ads/campaigns/AdsCampaignsPage";
+import AdsBillingPage from "@/pages/ads/AdsBillingPage";
 import SemBillingPage from "@/pages/ads/sem/SemBillingPage";
 import SemCampaignsPage from "@/pages/ads/sem/SemCampaignsPage";
 import KeywordLaunchPage from "@/pages/ai-center/keyword-launch/KeywordLaunchPage";
@@ -212,6 +213,8 @@ function BusinessRoute({
           <AdsCampaignsPage page={page} />
         ) : page.key === "ads_sem_campaigns" ? (
           <SemCampaignsPage page={page} permissions={activeUser.permissions} />
+        ) : page.key === "ads_billing" ? (
+          <AdsBillingPage page={page} />
         ) : page.key === "ads_sem_billing" ? (
           <SemBillingPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "aftersales_refund_management" ? (

@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |
 | fin-period-list-1223 | 结算利润商品账期筛选、单期重算与费用去重 | Backend Engineer | in_review | d90b | codex/fin-period-list-1223 | 39667739 | [口径](../data-sources/decisions/finance-settlement-profit-v3-decision.md) | 结算利润、页面及测试文档 | — | — | 见 CODEX_HANDOFF.md | active | 无生产重算或部署 | 评审 | 无迁移 |
 | fin-sem-gap-1223 | 已核清 SEM 商品零值与缺数提示 | Backend Engineer | in_review | d90b | codex/fin-sem-gap-1223 | bfb151bd | [原 PRP](../../PRPs/fin-wpa-1222.md) | 结算利润汇总、广告提示、测试和交接 | — | — | 见 CODEX_HANDOFF.md | active | 无重算和部署 | 评审 | 无迁移 |
 | fin-wpa-1222 | 商品广告按扣款周期归期 | Backend Engineer | in_review | fin-wpa-1222 | codex/fin-wpa-1222 | f9ee10bd | [PRP](../../PRPs/fin-wpa-1222.md) | 结算利润归期、对平提示和测试 | — | — | 见 CODEX_HANDOFF.md | active | 未部署、未重算 | 评审 | 无迁移 |

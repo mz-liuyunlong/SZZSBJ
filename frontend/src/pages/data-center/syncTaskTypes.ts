@@ -30,6 +30,7 @@ export interface WfsReportProgress {
 }
 
 export interface SyncTaskRow {
+  adsBillingProgress?: string;
   wfsReports?: WfsReportProgress[];
   id: string;
   configId: string | null;

@@ -122,14 +122,26 @@ describe("secondary menu cleanup", () => {
     expect(keysFor(["*"])).toContain("finance-settings");
   });
 
-  it("lists the two SEM pages under the ads SEM section, for super admins only", () => {
+  it("lists ADS billing after both SEM pages and checks its separate permission", () => {
     const group = navigation.find((item) => item.key === "ads");
     if (!group) throw new Error("ads group missing");
     const section = (secondaryMenuItems(group, group.children) ?? []).find(
       (item) => item && "key" in item && item.key === "ads-sem",
     );
     const children = section && "children" in section ? section.children ?? [] : [];
-    expect(children.flatMap((item) => (item && "key" in item ? [String(item.key)] : []))).toEqual(["ads_sem_campaigns", "ads_sem_billing"]);
+    expect(children.flatMap((item) => (item && "key" in item ? [String(item.key)] : []))).toEqual([
+      "ads_sem_campaigns",
+      "ads_sem_billing",
+      "ads_billing",
+    ]);
+
+    const billing = group.children.find((item) => item.key === "ads_billing");
+    if (!billing) throw new Error("ADS billing missing");
+    expect(getPagePermissionKey(billing)).toBe("page:ads:billing:view");
+    expect(isMockPageVisibleForRole("user", billing, ["page:ads:sem:view"])).toBe(false);
+    expect(isMockPageAccessibleForRole("user", billing, ["page:ads:sem:view"])).toBe(false);
+    expect(isMockPageVisibleForRole("user", billing, ["page:ads:billing:view"])).toBe(true);
+    expect(isMockPageAccessibleForRole("user", billing, ["page:ads:billing:view"])).toBe(true);
 
     const adsUser = ["ads:read", "page:ads:campaigns:view", "ads.campaigns.view"];
     for (const key of ["ads_sem_campaigns", "ads_sem_billing"]) {

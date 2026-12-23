@@ -34,6 +34,7 @@ interface ConfigDto {
   updated_at: string;
 }
 interface RunDto {
+  ads_billing_progress?: string | null;
   wfs_reports?: SyncTaskRow["wfsReports"] | null;
   id: string;
   config_id: string | null;
@@ -216,6 +217,7 @@ const financeInterfaceKeys = new Set([
 ]);
 
 export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): SyncTaskRow["module"] => {
+  if (item.interface_key === "walmartAdsBilling") return "广告";
   if (financeInterfaceKeys.has(item.interface_key)) return "财务";
   if (dataPagesInterfaceKeys.has(item.interface_key)) {
     if (
@@ -305,6 +307,10 @@ const descriptionForInterface = (item: InterfaceDto) => {
   }
   if (item.interface_key === "productList") {
     return "前端只显示一个产品管理同步任务：同步 ProductList、ProductInfo，并刷新产品管理当前数据。";
+  }
+
+  if (item.interface_key === "walmartAdsBilling") {
+    return "Windows 采集机领取 CN2501 账单任务，回传后核对并发布账单及活动明细。";
   }
 
   if (item.interface_key === "walmartListingList") {
@@ -452,6 +458,7 @@ function row(
     id: config?.id ?? run?.id ?? item.id,
     configId: config?.id ?? run?.config_id ?? null,
     latestRunId: run?.id ?? null,
+    adsBillingProgress: run?.ads_billing_progress ?? undefined,
     wfsReports: run?.wfs_reports ?? undefined,
     scheduleCron: config?.schedule_cron ?? null,
     backfillDays: supportsBackfillDays(item.interface_key) ? config?.max_pages ?? null : null,

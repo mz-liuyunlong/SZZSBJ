@@ -132,6 +132,23 @@ def get_optional_principal(request: Request) -> Principal | None:
     """Return the temporary preview principal or fail closed."""
     authorization = request.headers.get("Authorization")
     path = request.scope.get("path")
+    if isinstance(path, str) and path.startswith("/api/ads/billing/device/"):
+        from app.modules.ads_billing.task import local
+
+        expected = os.environ.get("ADS_PILOT_DEVICE_TOKEN", "")
+        if (
+            local()
+            and len(expected) >= 40
+            and expected.isascii()
+            and authorization
+            and authorization.isascii()
+            and secrets.compare_digest(authorization, "Bearer " + expected)
+        ):
+            return Principal(
+                user_id="ads-pilot-device",
+                permissions=frozenset({"device:ads:billing:collect"}),
+            )
+        return None
     is_monitor_ingest = request.method == "POST" and path == WALMART_MONITOR_INGEST_PATH
     is_monitor_targets = request.method == "GET" and path == WALMART_MONITOR_TARGETS_PATH
     if is_monitor_ingest or is_monitor_targets:

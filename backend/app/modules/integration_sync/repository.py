@@ -910,6 +910,12 @@ class IntegrationSyncRepository:
                 list(RECOVERABLE_RUNS)
             ),
             IntegrationSyncRun.queued_at <= queued_before,
+            ~select(IntegrationSyncRunEvent.id)
+            .where(
+                IntegrationSyncRunEvent.run_id == IntegrationSyncRun.id,
+                IntegrationSyncRunEvent.message_code == "ADS_WAITING_FOR_WINDOWS",
+            )
+            .exists(),
             ~select(IntegrationSyncLock.id)
             .where(
                 IntegrationSyncLock.provider == IntegrationSyncRun.provider,

@@ -146,6 +146,7 @@ class WfsReportProgress(StrictSchema):
 
 
 class SyncRunRead(StrictSchema):
+    ads_billing_progress: str | None = None
     wfs_reports: list[WfsReportProgress] | None = None
     id: UUID
     config_id: UUID | None

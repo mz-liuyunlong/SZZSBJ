@@ -573,11 +573,14 @@ class IntegrationSyncService:
         )
 
     def _read_runs(self, rows, actor_ref: str | None) -> list[SyncRunRead]:
+        from app.modules.ads_billing.task import attach_billing_progress
         from app.modules.wfs_fees.report_sync.progress import attach_progress
 
-        return attach_progress(
+        runs = attach_progress(
             self.session, [SyncRunRead.model_validate(row) for row in rows], actor_ref
         )
+        attach_billing_progress(self.session, runs)
+        return runs
 
     def task_dashboard(
         self, account_refs: frozenset[str], actor_ref: str | None = None
@@ -855,6 +858,12 @@ class IntegrationSyncService:
             or is_woo_publish
             or is_listing
             or is_walmart_sem
+            or (
+                interface.provider == "walmart"
+                and interface.interface_key == "walmartAdsBilling"
+                and interface.handler_key == "walmart.ads_billing.v1"
+                and trigger is not TriggerType.BACKFILL
+            )
             or is_wfs_creation
             or is_walmart_wfs_fee
         ):

@@ -163,6 +163,11 @@ class SyncRunExecutionService:
             self._fail(run, "SYNC_INTERFACE_NOT_FOUND")
             return
         family = EXECUTION_FAMILIES.get((run.provider, run.interface_key))
+        if family == "ads_billing":
+            from app.modules.ads_billing.task import prepare
+
+            prepare(self.session, run, interface)
+            return
         if family is None:
             self._fail(run, "SYNC_HANDLER_NOT_EXECUTABLE")
             return

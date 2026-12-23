@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## ADS-BILLING-1223 · 仅 CN2501 本机试点
+
+[决策](../data-sources/decisions/ads-billing-decision.md) · [API](../api/ads-billing-cn2501.md) · [PRP](../../PRPs/ads-billing-cn2501.md)。Windows → /api/ads/billing/device → gov_ads_billing_attempts → Celery → fact_ads_billing_invoices / fact_ads_billing_invoice_items → GET /api/ads/billing/invoices 和单据详情。任务中心按账户范围返回 ads_billing_progress。状态 candidate，禁止用于财务结算或生产。
+
 ## 2026-12-18 仓库打包产品标签（迁移 0132，candidate）
 
 PRP：`PRPs/pmc-domestic-packing-product-label.md`；API：`docs/api/pmc-domestic-packing-materials-api.md` D5。不调领星 / 沃尔玛，GTIN / MSKU / SKU 只取打包单审批快照。列表、详情、PDF 和标签计次按来源账号、店铺、ItemID、SKU、MSKU 和 GTIN 校验 dim_walmart_listings，仅使用匹配的 title。详见 [取数决策](../data-sources/decisions/pmc-warehouse-label-title-decision.md)。
@@ -847,3 +851,5 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 沿用 [财务 V3](../data-sources/decisions/finance-settlement-profit-v3-decision.md) 和 [自动归店决策](../data-sources/decisions/integration-sync-ad-store-decision.md) 既有来源及权限。计算层读取同店相邻期的完整度和 SEM 付款方式。分期 detail 为对平页提供日期异常、渠道覆盖和归属提示，见 [接口](../api/finance-settlement-profit.md) 及 [补充 PRP](../../PRPs/fin-ad-fix-1222.md)。无回填、无新增外部调用。
 
 任务中心 WFS 进度沿用原任务，`wfs_reports[].download_ready` 来自任务最近一次 Walmart READY 状态。已提交时默认显示等待平台生成，就绪显示待下载。仓储费满一小时仍在生成则重新申请，每任务最多提交三次，详见 [WFS 报表运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
+
+ADS-BILLING-1223 增补 · 八店授权读取和受控批次入库使用同一事实表，详见 [八店契约](../api/ads-billing-cn2501.md)。正式来源 ads:店铺编码，设备接口仅限本机，禁止用于财务结算。

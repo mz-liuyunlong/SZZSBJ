@@ -47,6 +47,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("woocommerce", "woocommerceAutoPublish"): "woo_publish",
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("feishu", "financeApprovalInstances"): "feishu",
+    ("walmart", "walmartAdsBilling"): "ads_billing",
     ("walmart", "walmartSemAds"): "walmart_sem",
     # 财务 · WFS 费用报表自动拉取（WF-1）：每 5 分钟排期 + 投步骤，本身不调沃尔玛
     ("walmart", "walmartWfsFeeReports"): "walmart_wfs_fee",

@@ -41,6 +41,7 @@ from app.modules.integration_sync.wfs_cost_valuation_catalog import WFS_COST_VAL
 MUST_RECOVER = (
     (FINANCE_APPROVAL_PROVIDER, "financeApprovalInstances"),
     (WALMART_SEM_PROVIDER, WALMART_SEM_SYNC_SPEC.interface_key),
+    ("walmart", "walmartAdsBilling"),
     (WALMART_WFS_FEE_PROVIDER, WALMART_WFS_FEE_SYNC_SPEC.interface_key),
     ("lingxing", WFS_COST_VALUATION_SYNC_SPEC.interface_key),
     ("lingxing", "walmartBillStatementList"),
@@ -82,6 +83,7 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
     expected = {("lingxing", key) for key in lingxing_keys} | {
         (FINANCE_APPROVAL_PROVIDER, "financeApprovalInstances"),
         (WALMART_SEM_PROVIDER, WALMART_SEM_SYNC_SPEC.interface_key),
+        ("walmart", "walmartAdsBilling"),
         ("woocommerce", "woocommerceProducts"),
         ("woocommerce", "woocommerceAutoPublish"),
         ("internal", "listingLifecycleGrade"),
