@@ -469,7 +469,10 @@ def test_refund_execution_does_not_run_sales_or_ad_fetches() -> None:
     runner._refresh_order_profit_mart.assert_called_once_with()
 
 
-def test_ad_execution_does_not_run_sales_or_refund_fetches() -> None:
+def test_ad_execution_does_not_run_sales_or_refund_fetches(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.modules.integration_sync.execution.stage_report", lambda runner, run_id, rows: rows
+    )
     session = MagicMock(spec=Session)
     service = SyncRunExecutionService(session)
     runner = MagicMock(max_advertisers=20)
@@ -481,7 +484,7 @@ def test_ad_execution_does_not_run_sales_or_refund_fetches() -> None:
     runner._refresh_daily_sales_mart.return_value = 1
     runner._refresh_order_profit_mart.return_value = 1
 
-    service._execute_data_pages_interface("walmartAdItemSpList", runner)
+    service._execute_data_pages_interface("walmartAdItemSpList", runner, run_id=UUID(int=1))
 
     runner._fetch_ads_all.assert_called_once_with("advertiser-1")
     runner._fetch_offset_all.assert_not_called()

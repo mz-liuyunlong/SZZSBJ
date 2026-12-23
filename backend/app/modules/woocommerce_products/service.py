@@ -86,7 +86,7 @@ def _woo_link_reason(row, sources, candidates):
     return "MATCH_PENDING"
 
 
-def _woo_reason_candidates(session, rows, linked):
+def _woo_reason_candidates(session, rows, linked, listing_accounts=None):
     """One batched read for unlinked rows on the current page, inside its snapshot."""
     linked_keys = {(r["woo_store_id"], r["woo_product_id"]) for r in linked}
     skus = {
@@ -125,6 +125,8 @@ def _woo_reason_candidates(session, rows, linked):
         .where(sku_key.in_(sorted(skus)))
         .distinct()
     )
+    if listing_accounts is not None:
+        query = query.where(mart.c.source_account_ref.in_(listing_accounts))
     candidates = {}
     for match in session.execute(query).mappings():
         source = (match["source_account_ref"], match["store_id"], match["item_id"])
@@ -232,6 +234,8 @@ def read_catalog(
     link_status="all",
     sort_key="listedAt",
     sort_order="descend",
+    visible_store_ids: frozenset[UUID] | None = None,
+    listing_accounts: frozenset[str] | None = None,
 ):
     # All counts, filters, sort and pagination operate on the database, not a 5000-row UI snapshot.
     store = WooCommerceStore.__table__
@@ -242,7 +246,11 @@ def read_catalog(
         links.c.source_item_id == wm.c.item_id,
     )
     base = products.join(store, products.c.store_id == store.c.id)
-    conditions = []
+    store_bounds = [] if visible_store_ids is None else [products.c.store_id.in_(visible_store_ids)]
+    link_bounds = (
+        [] if listing_accounts is None else [links.c.source_account_ref.in_(listing_accounts)]
+    )
+    conditions = list(store_bounds)
     if link_status not in {"all", "linked", "unlinked"}:
         fail("WOO_LINK_STATUS_INVALID")
     if link_status != "all":
@@ -254,6 +262,7 @@ def read_catalog(
             .where(
                 links.c.woo_store_id == products.c.store_id,
                 links.c.woo_product_id == products.c.woo_product_id,
+                *link_bounds,
             )
             .correlate(products)
         )
@@ -277,6 +286,7 @@ def read_catalog(
                 links.c.woo_store_id == products.c.store_id,
                 links.c.woo_product_id == products.c.woo_product_id,
                 sa.or_(matches(links.c.source_item_id), matches(wm.c.store_name)),
+                *link_bounds,
             )
         )
         choices = {
@@ -386,15 +396,17 @@ def read_catalog(
         )
         ids = [(r["store_id"], r["woo_product_id"]) for r in rows]
         linked = (
-            session.execute(_linked_listing_statement(ids, wm, identity)).mappings().all()
+            session.execute(_linked_listing_statement(ids, wm, identity).where(*link_bounds))
+            .mappings()
+            .all()
             if ids
             else []
         )
-        reason_candidates = _woo_reason_candidates(session, rows, linked)
-        stores = [
-            dict(value=str(r.id), label=r.name)
-            for r in session.execute(sa.select(store.c.id, store.c.name).order_by(store.c.name))
-        ]
+        reason_candidates = _woo_reason_candidates(session, rows, linked, listing_accounts)
+        stores_query = sa.select(store.c.id, store.c.name).order_by(store.c.name)
+        if visible_store_ids is not None:
+            stores_query = stores_query.where(store.c.id.in_(visible_store_ids))
+        stores = [dict(value=str(r.id), label=r.name) for r in session.execute(stores_query)]
         terms = (
             sa.func.jsonb_array_elements(
                 sa.func.coalesce(
@@ -410,7 +422,7 @@ def read_catalog(
             for r in session.scalars(
                 sa.select(brand_name)
                 .select_from(products.join(terms, sa.true()))
-                .where(brand_name.is_not(None), brand_name != "")
+                .where(brand_name.is_not(None), brand_name != "", *store_bounds)
                 .distinct()
                 .order_by(brand_name)
             )
@@ -720,7 +732,7 @@ class ListingLookup(Strict):
     identities: list[ListingIdentity] = Field(max_length=500)
 
 
-def lookup_listing_links(session, identities):
+def lookup_listing_links(session, identities, *, visible_store_ids=None):
     """Batch exact, previously confirmed associations. No SKU fallback or creation."""
     keys = list(dict.fromkeys((i.source_account_ref, i.store_id, i.item_id) for i in identities))
     if not keys:
@@ -759,6 +771,8 @@ def lookup_listing_links(session, identities):
             products.c.woo_product_id,
         )
     )
+    if visible_store_ids is not None:
+        query = query.where(store.c.id.in_(visible_store_ids))
     return [
         dict(
             source_account_ref=r.source_account_ref,
@@ -777,18 +791,22 @@ def lookup_listing_links(session, identities):
     ]
 
 
-def read_listing_links(payload: ListingLookup):
+def read_listing_links(payload: ListingLookup, *, visible_store_ids):
+    if visible_store_ids is not None and not visible_store_ids:
+        return []
     with get_session_factory()() as session:
-        return lookup_listing_links(session, payload.identities)
+        return lookup_listing_links(
+            session, payload.identities, visible_store_ids=visible_store_ids
+        )
 
 
-def read_sync_stores():
+def read_sync_stores(visible_store_ids: frozenset[UUID] | None = None):
     store = WooCommerceStore.__table__
+    query = sa.select(store.c.id, store.c.name).order_by(store.c.name)
+    if visible_store_ids is not None:
+        query = query.where(store.c.id.in_(visible_store_ids))
     with get_session_factory()() as session:
-        return [
-            {"value": "woo:" + str(r.id), "label": r.name}
-            for r in session.execute(sa.select(store.c.id, store.c.name).order_by(store.c.name))
-        ]
+        return [{"value": "woo:" + str(r.id), "label": r.name} for r in session.execute(query)]
 
 
 def read_product_description(store_id: UUID, product_id: int):

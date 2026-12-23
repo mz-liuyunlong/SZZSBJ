@@ -1,8 +1,8 @@
 /** Shared new-product display model and scoring helpers; persisted backend records remain authoritative. */
 export type Grade="S"|"A"|"B"|"C"|"D"|"Pass";
 export type Product={id:string;sku:string;name:string;item:string;owner:string;days:number;market:number|null;marketReason:string;marketCompetitorIds?:string[];marketNoCompetitors?:boolean;
-scores:{speed:number;ad:number;profit:number;trust:number};penalties:number;penaltyFlags:string[];roi:number;margin:number;acos:number;
-clicks:number;orders:number;qty7:number;sales30:number;spend:number;unitCost:number;price:number;inventory:number;risk:string;status:string;evaluationStatus?:string;evaluationReviewStatus?:string|null;evaluationReviewId?:string|null;evaluationJobStatus?:string|null;evaluationManualException?:boolean;evaluationRecheckRequired?:boolean;
+scores:{speed:number;ad:number;profit:number;trust:number};penalties:number;penaltyFlags:string[];roi:number|null;margin:number|null;acos:number|null;
+clicks:number;orders:number;qty7:number;sales30:number;spend:number|null;unitCost:number;price:number;inventory:number;risk:string;status:string;evaluationStatus?:string;evaluationReviewStatus?:string|null;evaluationReviewId?:string|null;evaluationJobStatus?:string|null;evaluationManualException?:boolean;evaluationRecheckRequired?:boolean;
 suggested:number|null;requestQty:number|null;requestReason:string;tracking:string;sales60:number;sales90:number;margin60:number;acos60:number;
 launch:string;arrival:string;sold30:number;sold60:number;sold90:number;actualQty:number;reasonFailure:string;
 category?:string;developer?:string;operator?:string;overrides?:Partial<Record<"speed"|"ad"|"profit"|"trust",number>>;
@@ -90,8 +90,8 @@ export function grade(p:Product,c:Config):Grade|null{
   }
   const pass=c.vetoRules?.find(x=>x.name==="ROI 低（Pass）"&&x.enabled);
   const cap=c.vetoRules?.find(x=>x.name==="ROI 低（评级上限）"&&x.enabled);
-  if(p.roi<.5&&(c.vetoRules===undefined||pass?.action==="Pass"))return "Pass";
-  if(p.roi>=.5&&p.roi<.8&&(c.vetoRules===undefined||cap)){
+  if(p.roi!==null&&p.roi<.5&&(c.vetoRules===undefined||pass?.action==="Pass"))return "Pass";
+  if(p.roi!==null&&p.roi>=.5&&p.roi<.8&&(c.vetoRules===undefined||cap)){
     const max=cap?.action==="最多 C 级"?"C":"B";
     const rank={S:0,A:1,B:2,C:3,D:4,Pass:5};
     if(rank[g]<rank[max])g=max;

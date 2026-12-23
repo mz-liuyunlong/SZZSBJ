@@ -80,7 +80,7 @@ export interface DailySalesRow {
 
 export interface DailySalesRefundSummary {
   quantity: number;
-  amount: number;
+  amount: number | null;
   currency: DailySalesCurrency;
 }
 

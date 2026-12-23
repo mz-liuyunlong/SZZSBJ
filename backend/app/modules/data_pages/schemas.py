@@ -231,13 +231,13 @@ class DailySalesSummaryRead(StrictSchema):
     sales_currency_code: str | None = "USD"
     order_profit_amount: Money | None = Decimal("0")
     order_profit_currency_code: str | None = "USD"
-    ad_spend_amount: Money = Decimal("0")
-    sem_ad_spend_amount: Money = Decimal("0")
-    total_ad_spend_amount: Money = Decimal("0")
+    ad_spend_amount: Money | None = Decimal("0")
+    sem_ad_spend_amount: Money | None = Decimal("0")
+    total_ad_spend_amount: Money | None = Decimal("0")
     ad_spend_currency_code: str | None = "USD"
     wfs_available_quantity: Money | None = None
     refund_event_qty: Money = Decimal("0")
-    refund_event_amount: Money = Decimal("0")
+    refund_event_amount: Money | None = Decimal("0")
     refund_loss_amount: Money | None = Decimal("0")
     refund_event_currency_code: str | None = "USD"
 
@@ -368,14 +368,14 @@ class OrderProfitSummaryRead(StrictSchema):
     sales_amount: Money = Decimal("0")
     sales_currency_code: str | None = "USD"
     return_qty: Money = Decimal("0")
-    refund_amount: Money = Decimal("0")
-    refund_loss_amount: Money = Decimal("0")
+    refund_amount: Money | None = Decimal("0")
+    refund_loss_amount: Money | None = Decimal("0")
     refund_currency_code: str | None = "USD"
     order_profit_amount: Money | None = Decimal("0")
     order_profit_currency_code: str | None = "USD"
-    ad_spend_amount: Money = Decimal("0")
-    sem_ad_spend_amount: Money = Decimal("0")
-    total_ad_spend_amount: Money = Decimal("0")
+    ad_spend_amount: Money | None = Decimal("0")
+    sem_ad_spend_amount: Money | None = Decimal("0")
+    total_ad_spend_amount: Money | None = Decimal("0")
     ad_spend_currency_code: str | None = "USD"
     ad_ratio: Ratio | None = None
 
@@ -387,15 +387,15 @@ class OrderProfitTrendPointRead(StrictSchema):
     sales_amount: Money = Decimal("0")
     sales_currency_code: str | None = "USD"
     return_qty: Money = Decimal("0")
-    refund_amount: Money = Decimal("0")
-    refund_loss_amount: Money = Decimal("0")
+    refund_amount: Money | None = Decimal("0")
+    refund_loss_amount: Money | None = Decimal("0")
     refund_currency_code: str | None = "USD"
     order_profit_amount: Money | None = Decimal("0")
     order_profit_currency_code: str | None = "USD"
     profit_margin: Ratio | None = None
-    ad_spend_amount: Money = Decimal("0")
-    sem_ad_spend_amount: Money = Decimal("0")
-    total_ad_spend_amount: Money = Decimal("0")
+    ad_spend_amount: Money | None = Decimal("0")
+    sem_ad_spend_amount: Money | None = Decimal("0")
+    total_ad_spend_amount: Money | None = Decimal("0")
     ad_spend_currency_code: str | None = "USD"
     ad_ratio: Ratio | None = None
 

@@ -537,10 +537,7 @@ class ProductManagementService:
         ]
 
         available_columns = base_columns + (cost_columns if include_costs else [])
-        available_keys = [column[0] for column in available_columns]
-        requested_keys = [key for key in payload.columns if key in set(available_keys)]
-        selected_keys = requested_keys or available_keys
-        selected_key_set = set(selected_keys)
+        selected_key_set = set(payload.columns)
         selected_columns = [column for column in available_columns if column[0] in selected_key_set]
 
         output = StringIO()

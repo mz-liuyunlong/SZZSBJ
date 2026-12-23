@@ -39,13 +39,23 @@ describe("UserDataScopeModal", () => {
       <UserDataScopeModal
         user={user}
         items={[]}
-        effectiveItems={[
-          { scopeType: "source_account", scopeValue: "account-a", source: "role" },
-          { scopeType: "store", scopeValue: "store-a", source: "user" },
-        ]}
+        snapshot={{
+          version: "scope-version",
+          roleItems: [{ scopeType: "source_account", scopeValue: "account-a" }],
+          items: [{ scopeType: "store", scopeValue: "store-a" }],
+          denyScopeTypes: ["sku"],
+          effectiveItems: [
+            { scopeType: "source_account", scopeValue: "account-a", source: "role" },
+            { scopeType: "store", scopeValue: "store-a", source: "user" },
+          ],
+        }}
+        inheritTypes={["source_account"]}
+        denyTypes={[]}
         loading={false}
         saving={false}
         onChange={vi.fn()}
+        onInheritChange={vi.fn()}
+        onDenyChange={vi.fn()}
         onCancel={vi.fn()}
         onSubmit={vi.fn()}
       />,
@@ -53,6 +63,8 @@ describe("UserDataScopeModal", () => {
 
     expect(screen.getByText("角色：source_account=account-a")).toBeInTheDocument();
     expect(screen.getByText("用户：store=store-a")).toBeInTheDocument();
+    expect(screen.getByText("SKU：保存后拒绝")).toBeInTheDocument();
+    expect(screen.getByText("继承后：数据源账号=account-a")).toBeInTheDocument();
     expect(screen.getByText(/当前业务接口严格执行数据源账号范围/)).toBeInTheDocument();
   });
 });

@@ -370,6 +370,8 @@ class IntegrationCatalogService:
     def bootstrap_data_pages_governance(
         self,
         source_account_ref: str,
+        *,
+        ads_only: bool = False,
     ) -> DataPagesGovernanceBootstrapResult:
         """Create disabled governance metadata for approved DATA-PAGES interfaces.
 
@@ -383,7 +385,17 @@ class IntegrationCatalogService:
         sync_config_statuses: list[BootstrapStatus] = []
         try:
             for spec in DATA_PAGES_SYNC_INTERFACE_SPECS:
-                interface, interface_status = self._bootstrap_data_pages_interface(spec)
+                if ads_only and spec.interface_key not in {
+                    "walmartAdvertiserList",
+                    "walmartAdItemSpList",
+                    "walmartAdItemSbList",
+                    "walmartAdItemSvList",
+                }:
+                    continue
+                interface, interface_status = self._bootstrap_data_pages_interface(
+                    spec,
+                    preserve_outbound=ads_only or spec.interface_key.startswith("walmartAdItem"),
+                )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
                     interface,
@@ -1207,7 +1219,9 @@ class IntegrationCatalogService:
             "schedule_timezone": "UTC",
             "page_size": spec.default_page_size,
             "batch_size": None,
-            "max_pages": spec.default_max_pages,
+            "max_pages": 3
+            if spec.interface_key.startswith("walmartAdItem")
+            else spec.default_max_pages,
             "max_attempts": 1,
             "retention_policy_id": policy.id,
             "next_run_at": None,

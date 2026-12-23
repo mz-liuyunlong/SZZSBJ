@@ -24,6 +24,7 @@ from .bulk_read import (
     ReadSnapshot,
     load_read_snapshot,
 )
+from .field_access import field_access_of, redact_payload
 from .historical_tracking import overlay as overlay_historical
 from .historical_tracking import snapshots as historical_snapshots
 from .models import (
@@ -996,16 +997,17 @@ class NewProductService:
             self.db.rollback()
             raise
 
-    def purchase_application_snapshot(self, accounts, application_id):
-        row = self.db.scalar(
-            select(PurchaseApplication).where(
-                PurchaseApplication.id == application_id,
-                PurchaseApplication.source_account_ref.in_(accounts),
-            )
+    def purchase_application_snapshot(self, accounts, application_id, *, applicant=None):
+        stmt = select(PurchaseApplication).where(
+            PurchaseApplication.id == application_id,
+            PurchaseApplication.source_account_ref.in_(accounts),
         )
+        if applicant is not None:
+            stmt = stmt.where(PurchaseApplication.applicant_id == applicant)
+        row = self.db.scalar(stmt)
         if row is None:
             problem("NP_PURCHASE_NOT_FOUND", 404, "采购申请不存在或无权读取")
-        return {
+        payload = {
             "id": str(row.id),
             "status": row.status,
             "version": row.version,
@@ -1016,6 +1018,7 @@ class NewProductService:
             "reason": row.request_reason,
             "created_at": row.created_at.isoformat(),
         }
+        return redact_payload(payload, field_access_of(accounts))
 
     def list(self, accounts, query, *, scope_keys=None):
         """Fail-safe cutover: preserve current preview/score behavior by default.
@@ -1079,7 +1082,7 @@ class NewProductService:
             query.page,
             int((time.monotonic() - started) * 1000),
         )
-        return result
+        return redact_payload(result, field_access_of(accounts))
 
     def _attach_order_days_for_list(self, rows, finals, cutoff):
         """Expose paid order days on list DTO; never depend on the detail GET.
@@ -1554,7 +1557,7 @@ class NewProductService:
             self._hydrate_workflow_rows([row], {key: saved} if saved else {}, historical=historical)
         else:
             self._hydrate_workflow_rows([row], {key: saved} if saved else {})
-        return {
+        payload = {
             "identity": {
                 "source_account_ref": account,
                 "store_id": store,
@@ -1572,6 +1575,7 @@ class NewProductService:
             else "persisted_snapshot",
             "rule_version": row["evaluation"]["rule_version"],
         }
+        return redact_payload(payload, field_access_of(accounts))
 
     def detail(self, accounts, account, store, item):
         # persisted_score performs the same exact authorization, including history.
@@ -1657,7 +1661,7 @@ class NewProductService:
         if isinstance(operating_daily, dict):
             operating_daily = dict(operating_daily)
             operating_daily["frozen_overview"] = archive.get("overview") if archive else None
-        return {
+        payload = {
             "listing": score["listing"],
             "score": score,
             "sales_series": serialized(series),
@@ -1680,13 +1684,17 @@ class NewProductService:
             ],
             "system_recommendation": {"value": "暂无法判定", "reasons": ["系统建议尚未计算"]},
         }
+        return redact_payload(payload, field_access_of(accounts))
 
     def preview(self, accounts, account, store, item, config):
         try:
             rules.validate("performance", config)
         except (ValueError, KeyError, TypeError) as e:
             problem("NEW_PRODUCT_RULE_INVALID", 422, str(e))
-        return self.score(accounts, account, store, item, custom_config=config)
+        return redact_payload(
+            self.score(accounts, account, store, item, custom_config=config),
+            field_access_of(accounts),
+        )
 
     def _event(self, account, store, item, type_, actor, payload):
         self.db.add(
@@ -2299,10 +2307,12 @@ class NewProductService:
             self.db.rollback()
             raise
 
-    def approvals(self, accounts, *, page=1, page_size=50, status="submitted"):
+    def approvals(self, accounts, *, page=1, page_size=50, status="submitted", applicant=None):
         stmt = select(PurchaseApplication).where(
             PurchaseApplication.source_account_ref.in_(accounts)
         )
+        if applicant is not None:
+            stmt = stmt.where(PurchaseApplication.applicant_id == applicant)
         if status:
             stmt = stmt.where(PurchaseApplication.status == status)
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -2311,7 +2321,7 @@ class NewProductService:
             .offset((page - 1) * page_size)
             .limit(page_size)
         ).all()
-        return {
+        payload = {
             "items": [
                 {
                     "id": str(r.id),
@@ -2337,6 +2347,7 @@ class NewProductService:
             "page": page,
             "page_size": page_size,
         }
+        return redact_payload(payload, field_access_of(accounts))
 
     def decide_purchase(
         self, accounts, approval_id, body, actor, *, allow_self=False, real_purchase_test=False

@@ -20,6 +20,18 @@ describe("finance entries follow permissions", () => {
     cash.forEach((page) => expect(isMockPageAccessibleForRole("user", page, ["page:finance:profit-center:view"])).toBe(false));
   });
 
+  it("allows a cash-flow viewer to open the journal but reserves account management for super admins", () => {
+    const permissions = ["page:finance:cash-flow:view"];
+    const journal = pages.find((page) => page.key === "finance_cash_journal")!;
+    const accounts = pages.find((page) => page.key === "finance_cash_account_admin")!;
+
+    expect(isMockPageVisibleForRole("user", journal, permissions)).toBe(true);
+    expect(isMockPageAccessibleForRole("user", journal, permissions)).toBe(true);
+    expect(isMockPageVisibleForRole("admin", accounts, permissions)).toBe(false);
+    expect(isMockPageAccessibleForRole("admin", accounts, permissions)).toBe(false);
+    expect(isMockPageVisibleForRole("admin", accounts, ["*"])).toBe(true);
+  });
+
   it("opens the cash pages for a super admin", () => {
     pages.filter((page) => page.key.startsWith("finance_cash_")).forEach((page) => {
       expect(isMockPageAccessibleForRole("admin", page, ["*"])).toBe(true);

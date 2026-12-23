@@ -53,9 +53,12 @@ def _upsert(session, table, values, *, newer=None):
     session.execute(stmt.on_conflict_do_update(index_elements=keys, set_=changes, **kw))
 
 
+_ITEM_REPORTS = {"walmart_ad_item_sp_list", "walmart_ad_item_sb_list", "walmart_ad_item_sv_list"}
+
+
 def collect_ad_page(runner, parser_key, blob_id, response):
     """Capture exact page provenance in memory; never performs SQL or network I/O."""
-    if parser_key not in ("walmart_ad_item_sp_list", "walmart_advertiser_list") or blob_id is None:
+    if parser_key not in _ITEM_REPORTS | {"walmart_advertiser_list"} or blob_id is None:
         return
     try:
         rows = p.ad_payload_rows(response.response_json)
@@ -110,7 +113,7 @@ def save_ad_source_page(session, *, account, day, kind, blob, seen, rows):
 def _ad_lineage(pages):
     result = {}
     for kind, blob, seen, rows in pages:
-        if kind != "walmart_ad_item_sp_list":
+        if kind not in _ITEM_REPORTS:
             continue
         for ordinal, row in enumerate(rows):
             key = _signature(row)
@@ -467,7 +470,7 @@ def after_ad_fact_commit(runner, rows):
             save_ad_source_page(
                 session,
                 account=runner.source_account_ref,
-                day=runner.business_date if kind == "walmart_ad_item_sp_list" else None,
+                day=runner.business_date if kind in _ITEM_REPORTS else None,
                 kind=kind,
                 blob=blob,
                 seen=seen,

@@ -32,6 +32,7 @@ from app.modules.approvals.schemas import (
     LegacyReattestationWrite,
     NewProductPurchaseDecisionWrite,
 )
+from app.modules.approvals.sensitive_fields import approval_field_access, redact_sensitive_fields
 from app.modules.approvals.service import ApprovalService
 from app.modules.approvals.workbench_read import workbench_read_router
 from app.modules.approvals.workflow import ApprovalWorkflow
@@ -64,7 +65,7 @@ def list_approvals(
     accounts: account_scope,
 ):
     approved = has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review")
-    np_reviewer = True
+    np_reviewer = has_permission(principal, "action:products:new-product-analysis:review")
     data, total = ApprovalService(session).list_requests(
         query,
         accounts,
@@ -78,6 +79,9 @@ def list_approvals(
         for item in data.items:
             if item.approval_type != "new_product_evaluation_review":
                 item.can_review = False
+    data = ApprovalListData.model_validate(
+        redact_sensitive_fields(data.model_dump(), approval_field_access(principal))
+    )
     return success_response(
         request,
         data=attach_approval_names(session, data),
@@ -91,7 +95,11 @@ def summary(
 ):
     may_review = has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review")
     data = ApprovalService(session).summary(
-        accounts, principal.user_id, may_review, is_admin=is_approval_admin(principal)
+        accounts,
+        principal.user_id,
+        may_review,
+        is_admin=is_approval_admin(principal),
+        np_may_review=has_permission(principal, "action:products:new-product-analysis:review"),
     )
     return success_response(request, data=data, meta=None)
 
@@ -173,7 +181,7 @@ def get_approval(
     accounts: account_scope,
 ):
     may_review = has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review")
-    np_may_review = True
+    np_may_review = has_permission(principal, "action:products:new-product-analysis:review")
     data = ApprovalService(session).detail(
         approval_id,
         accounts,
@@ -181,6 +189,9 @@ def get_approval(
         may_review,
         is_admin=is_approval_admin(principal),
         np_may_review=np_may_review,
+    )
+    data = ApprovalDetail.model_validate(
+        redact_sensitive_fields(data.model_dump(), approval_field_access(principal))
     )
     return success_response(request, data=attach_approval_names(session, data), meta=None)
 
@@ -327,6 +338,9 @@ def new_product_purchase_workbench_list(
     if is_approval_admin(principal):
         for item in data.items:
             item.can_review = item.status == "submitted"
+    data = ApprovalListData.model_validate(
+        redact_sensitive_fields(data.model_dump(), approval_field_access(principal))
+    )
     return success_response(request, data=attach_approval_names(session, data), meta=meta)
 
 
@@ -361,6 +375,9 @@ def new_product_purchase_workbench_detail(
         )
     if is_approval_admin(principal):
         result.can_review = result.status == "submitted"
+    result = ApprovalDetail.model_validate(
+        redact_sensitive_fields(result.model_dump(), approval_field_access(principal))
+    )
     return success_response(request, data=attach_approval_names(session, result), meta=None)
 
 
@@ -455,7 +472,7 @@ def new_product_purchase_workbench_decision(
     application_id: UUID,
     payload: NewProductPurchaseDecisionWrite,
     session: db_session,
-    principal: Annotated[Principal, Depends(require_principal)],
+    principal: view_principal,
     accounts: account_scope,
 ):
     from app.core.api import ApiError, ErrorCode

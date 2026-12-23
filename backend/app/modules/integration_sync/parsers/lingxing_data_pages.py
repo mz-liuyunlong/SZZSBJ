@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.integrations.lingxing.client import LingxingEndpoint
@@ -11,6 +11,8 @@ type DataPagesParserKey = Literal[
     "walmart_return_order_list",
     "walmart_advertiser_list",
     "walmart_ad_item_sp_list",
+    "walmart_ad_item_sb_list",
+    "walmart_ad_item_sv_list",
 ]
 
 
@@ -285,6 +287,17 @@ DATA_PAGES_PARSER_SPECS: dict[DataPagesParserKey, DataPagesParserSpec] = {
         ),
     ),
 }
+
+
+# The three item reports share the same row schema, but never share a request.
+_AD_REPORT_PATHS: tuple[tuple[DataPagesParserKey, LingxingEndpoint], ...] = (
+    ("walmart_ad_item_sb_list", "/basicOpen/multiplatform/ads/reportAdItemSbList"),
+    ("walmart_ad_item_sv_list", "/basicOpen/multiplatform/ads/reportAdItemSvList"),
+)
+for _key, _path in _AD_REPORT_PATHS:
+    DATA_PAGES_PARSER_SPECS[_key] = replace(
+        DATA_PAGES_PARSER_SPECS["walmart_ad_item_sp_list"], parser_key=_key, api_path=_path
+    )
 
 
 def get_data_pages_parser_spec(parser_key: DataPagesParserKey) -> DataPagesParserSpec:

@@ -1,18 +1,7 @@
 /** Edits explicit role data ranges without relying on preview-only configuration. */
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { Alert, Button, Empty, Input, Select, Spin, Tag, Typography } from "antd";
-import type {
-  RoleDataScopeEntry,
-  RoleDataScopeType,
-} from "@/pages/settings/roleManagementTypes";
-
-const scopeTypeOptions: { value: RoleDataScopeType; label: string }[] = [
-  { value: "source_account", label: "数据源账号" },
-  { value: "store", label: "店铺" },
-  { value: "owner", label: "负责人" },
-  { value: "sku", label: "SKU" },
-  { value: "product", label: "产品" },
-];
+import { scopeTypeOptions, type RoleDataScopeEntry } from "@/pages/settings/roleManagementTypes";
 
 interface RoleDataScopeEditorProps {
   items: RoleDataScopeEntry[];
@@ -49,7 +38,7 @@ function RoleDataScopeEditor({
         type="info"
         showIcon
         message="数据权限与页面、功能权限相互独立"
-        description="每行代表一个可访问范围；同类型多值按并集处理。值为 * 表示该类型全部范围。当前业务接口严格执行数据源账号范围；其他维度仅登记，接入服务端过滤前不得视为已生效隔离。"
+        description="同类型多值按并集处理。值为 * 表示该类型全部范围。当前业务接口严格执行数据源账号范围，部分接口还校验店铺。负责人、SKU、产品范围当前仅登记。"
       />
       <Spin spinning={loading}>
         <div className="role-management__data-scope-toolbar">

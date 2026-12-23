@@ -116,7 +116,6 @@ def inputs(**changes) -> StoreMonthInputs:
         bill_rows={P1.key: []},
         settlement_wfs=[],
         storage_wfs={},
-        storage_fallback={},
         inbound_wfs=[],
         sem=[],
         ads=None,
@@ -420,3 +419,64 @@ def test_recompute_is_identical(run):
     assert [i.values for i in first.items] == [i.values for i in second.items]
     assert [s.allocation for s in first.store_items] == [s.allocation for s in second.store_items]
     del run
+
+
+def test_store_paid_once_even_when_storage_is_pending_and_ads_change():
+    rows = sale("O1", "30", "-3") + [
+        bill("WFS StorageFee", "-5"),
+        bill("Walmart Product Advertising", "-4", ttype="Service Fee"),
+        bill("SEM Marketing", "-2", ttype="Campaigns", atype="SEM Marketing Fee"),
+        bill("SEM Marketing", "1", ttype="Campaigns", atype="SEM Marketing Fee"),
+        bill("WFS InboundTransportationFee", "-3"),
+    ]
+    data = inputs(
+        periods=[replace(P1, walmart_payable=D("14"), line_count=len(rows))],
+        order_lines=[line("111", "30", "-3")],
+        bill_rows={P1.key: rows},
+    )
+    rec = compute(data).reconcile[0].values
+    assert rec["status"] == "unassigned_pending"
+    paid = rec["detail"]["store_profit"]
+    assert D(paid["ads_charged_usd"]) == 6
+    assert D(paid["profit_usd"]) == 13
+    assert D(paid["profit_cny"]) == D("92.6")
+    data.storage_wfs = {
+        P1.key: [WfsLineIn("row", None, P1.key, "StorageFee", "111", None, D("-5"))]
+    }
+    data.sem = [(date(2026, 10, 8), "111", D("7"))]
+    after = compute(data).reconcile[0].values
+    assert after["status"] == "ok"
+    assert after["detail"]["store_profit"] == paid
+    assert after["ad_vs_bill_usd"] != rec["ad_vs_bill_usd"]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"line_count": 1}, "bill_lines"),
+        ({"walmart_payable": None}, "payable"),
+        ({"walmart_payable": D("13.01")}, "payable"),
+        ({"rate": None}, "fx"),
+        ({}, "cost"),
+    ],
+)
+def test_store_profit_blocks_incomplete_evidence(change, reason):
+    period = replace(P1, line_count=2, walmart_payable=D("13"))
+    result = compute(
+        inputs(
+            periods=[replace(period, **change)],
+            order_lines=[line("111", "15", "-2", cost_usd=None)],
+            bill_rows={P1.key: sale("A", "15", "-2")},
+        )
+    )
+    snap = result.reconcile[0].values["detail"]["store_profit"]
+    assert snap["blocked"] == reason
+    assert "profit_usd" not in snap
+
+
+def test_missing_orders_cannot_hide_behind_offsetting_bill_rows():
+    rows = sale("A", "5", "0") + sale("B", "-5", "0")
+    data = inputs(
+        periods=[replace(P1, line_count=4, walmart_payable=D("0"))], bill_rows={P1.key: rows}
+    )
+    assert compute(data).reconcile[0].values["detail"]["store_profit"]["blocked"] == "orders"

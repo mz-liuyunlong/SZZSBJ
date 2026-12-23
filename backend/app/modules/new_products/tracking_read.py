@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
 
+from .field_access import field_access_of, redact_payload
 from .historical_tracking import snapshots as historical_snapshots
 from .performance_list_scope import scoped_projection
 from .service import NewProductService, local_preview_item_ids
@@ -461,7 +462,7 @@ def detail_list(
     total = len(chosen)
     page_rows = chosen[(page - 1) * page_size : page * page_size]
     if not page_rows:
-        return {
+        empty = {
             "items": [],
             "total": total,
             "page": page,
@@ -474,6 +475,7 @@ def detail_list(
             "status_basis": "current_saved_tracking_not_historical_snapshot",
             "applied_sort": {"by": sort_by, "order": sort_order, "version": 10},
         }
+        return redact_payload(empty, field_access_of(accounts))
     # Reuse existing persisted-only bounded Listing DTO and workflow overlay;
     # fetching the full item payload is restricted to one page of exact identities.
     keys = [tuple(r["identity"]) for r in page_rows]
@@ -530,7 +532,7 @@ def detail_list(
         saved["tracking_replenishment"] = replenishments.get(tuple(row["identity"]))
         saved["tracking_archive"] = row.get("archive", ARCHIVE_EMPTY)
         ordered.append(saved)
-    return {
+    payload = {
         "items": ordered,
         "total": total,
         "page": page,
@@ -543,3 +545,4 @@ def detail_list(
         "status_basis": "current_saved_tracking_not_historical_snapshot",
         "applied_sort": {"by": sort_by, "order": sort_order, "version": 10},
     }
+    return redact_payload(payload, field_access_of(accounts))

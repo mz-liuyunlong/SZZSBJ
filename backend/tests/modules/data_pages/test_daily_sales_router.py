@@ -221,7 +221,19 @@ def test_daily_sales_profit_fields_are_redacted_without_order_profit_field_permi
         "roi",
     }
     assert all(row[field] is None for field in restricted_fields)
-    assert body["data"]["summary"]["order_profit_amount"] is None
+    summary = body["data"]["summary"]
+    assert all(
+        summary[field] is None
+        for field in (
+            "order_profit_amount",
+            "refund_event_amount",
+            "refund_loss_amount",
+            "ad_spend_amount",
+            "sem_ad_spend_amount",
+            "total_ad_spend_amount",
+        )
+    )
+    assert summary["refund_event_qty"] == "0.00"
 
 
 def test_daily_sales_export_removes_profit_and_reconstruction_columns(

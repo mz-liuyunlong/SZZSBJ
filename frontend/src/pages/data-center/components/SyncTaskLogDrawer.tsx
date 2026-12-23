@@ -1,3 +1,5 @@
+import { WfsProgress } from "./WfsReportProgress";
+import { wfsOrderReviewCode } from "@/pages/data-center/wfsOrderReview";
 import {
   Alert,
   Button,
@@ -40,6 +42,7 @@ interface SyncTaskLogDrawerProps {
 }
 
 const statusColors: Record<SyncTaskStatus, string> = {
+  已调度: "blue",
   成功: "success",
   失败: "error",
   运行中: "processing",
@@ -47,6 +50,12 @@ const statusColors: Record<SyncTaskStatus, string> = {
   超时: "orange",
   已停用: "default",
   未执行: "default",
+};
+
+const overviewAlertTypes: Partial<Record<SyncTaskStatus, "success" | "info" | "warning">> = {
+  成功: "success",
+  运行中: "info",
+  部分成功: "warning",
 };
 
 const workStatusLabels: Record<string, SyncTaskStatus> = {
@@ -114,6 +123,7 @@ function formatDurationToReadable(value?: string | null) {
 }
 
 function failureStage(errorCode?: string | null) {
+  if (errorCode === wfsOrderReviewCode) return "结算订单待核对";
   if (!errorCode) return "-";
   if (errorCode.includes("AUTH")) return "授权";
   if (errorCode.includes("LOCK")) return "锁";
@@ -132,6 +142,17 @@ function failureStage(errorCode?: string | null) {
 }
 
 function diagnosisByCode(errorCode?: string | null) {
+  if (errorCode === wfsOrderReviewCode) {
+    return {
+      title: "核对 WFS 结算订单",
+      description: "部分订单的费用归属需要核对。请到任务中心的“异常中心”查看订单号、MSKU 和异常原因。",
+      suggestions: [
+        "在异常中心找到对应店铺的 WFS 结算订单，打开“核对详情”。",
+        "按订单号和 MSKU 核对领星结算明细。来源数据有更新后，再重试相同结算窗口。",
+      ],
+    };
+  }
+
   if (!errorCode) {
     return {
       title: "暂无错误码",
@@ -225,7 +246,7 @@ function buildDiagnosisText(
     `错误码：${log.errorSummary ?? "-"}`,
     `执行时间：${log.runAt}`,
     `耗时：${log.duration ?? "-"}`,
-    `执行批次：${log.success ?? 0}/${log.failed ?? 0}`,
+    `执行批次：成功 ${log.success ?? 0}，失败 ${log.failed ?? 0}`,
     `执行元信息：${rawRefs.length}`,
     `失败阶段：${failureStage(log.errorSummary)}`,
     `Work Item 错误：${
@@ -265,7 +286,8 @@ function SyncTaskLogDrawer({
   const [status, setStatus] = useState<SyncTaskStatus>();
   const [triggerType, setTriggerType] = useState<SyncTaskTriggerType>();
   const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>(null);
-  const [detailLog, setDetailLog] = useState<SyncTaskLog>();
+  const wfs = task?.interfaceKey === "walmartWfsFeeReports";
+  const [selectedLog, setDetailLog] = useState<SyncTaskLog>();
   const [page, setPage] = useState(1);
   const pageSize = 20;
   const logQuery = useQuery({
@@ -283,7 +305,7 @@ function SyncTaskLogDrawer({
     }),
     enabled: open,
     refetchInterval: (query) =>
-      query.state.data?.items.some((item) => item.status === "运行中") ? 5_000 : 60_000,
+      query.state.data?.items.some((item) => item.status === "运行中" || item.wfsReports?.some((r) => ["queued", "submitted"].includes(r.status))) ? 5_000 : 60_000,
   });
 
   const latestSuccessQuery = useQuery({
@@ -312,10 +334,11 @@ function SyncTaskLogDrawer({
   const pendingDays = (refundPendingQuery.data ?? []).filter(
     (item) => !task?.source || item.source_account_ref === task.source,
   );
-  const detailRunId = detailLog?.id;
+  const detailRunId = selectedLog?.id;
   const refreshedDetail = logQuery.data?.items.find((item) => item.id === detailRunId)
     ?? logs.find((item) => item.id === detailRunId);
-  const detailActive = (refreshedDetail ?? detailLog)?.status === "运行中";
+  const detailLog = refreshedDetail ?? selectedLog;
+  const detailActive = detailLog?.status === "运行中";
   const workItemsQuery = useIntegrationSyncRunWorkItemsQuery(
     detailRunId,
     open && Boolean(detailLog),
@@ -347,7 +370,7 @@ function SyncTaskLogDrawer({
   const logStats = useMemo(() => {
     const today = dayjs().format("YYYY-MM-DD");
     const todayLogs = taskLogs.filter((log) => dayjs(log.runAt).format("YYYY-MM-DD") === today);
-    const successLogs = taskLogs.filter((log) => log.status === "成功");
+    const successLogs = taskLogs.filter((log) => ["成功", "已调度"].includes(log.status));
     const failedLogs = taskLogs.filter((log) => ["失败", "部分成功", "超时"].includes(log.status));
     const autoFailedLogs = taskLogs.filter(
       (log) => log.triggerType === "自动" && ["失败", "部分成功", "超时"].includes(log.status),
@@ -355,11 +378,11 @@ function SyncTaskLogDrawer({
     const manualOrRetrySuccess = taskLogs.some(
       (log) =>
         (log.triggerType === "手动" || log.triggerType === "重试") &&
-        log.status === "成功",
+        ["成功", "已调度"].includes(log.status),
     );
     return {
       total: todayTotals?.runs ?? todayLogs.length,
-      success: todayTotals?.success ?? todayLogs.filter((log) => log.status === "成功").length,
+      success: todayTotals?.success ?? todayLogs.filter((log) => ["成功", "已调度"].includes(log.status)).length,
       failed: todayTotals?.failed ?? todayLogs.filter((log) => ["失败", "部分成功", "超时"].includes(log.status)).length,
       autoFailed: autoFailedLogs.length,
       latestSuccess: successLogs[0],
@@ -398,9 +421,9 @@ function SyncTaskLogDrawer({
       dataIndex: "status",
       key: "status",
       width: 88,
-      render: (value: SyncTaskStatus) => (
-        <Tag color={statusColors[value]}>{value}</Tag>
-      ),
+      render: (value: SyncTaskStatus, log) => value === "已调度" && log.wfsReports?.length
+        ? <WfsProgress reports={log.wfsReports} compact />
+        : <Tag color={statusColors[value]}>{value}</Tag>,
     },
     {
       title: "耗时",
@@ -413,7 +436,7 @@ function SyncTaskLogDrawer({
       title: "失败阶段",
       key: "stage",
       width: 92,
-      render: (_, log) => failureStage(log.errorSummary),
+      render: (_, log) => log.status === "已调度" ? "-" : failureStage(log.errorSummary),
     },
     {
       title: "错误码",
@@ -622,7 +645,7 @@ function SyncTaskLogDrawer({
             <strong>{logStats.total}</strong>
           </div>
           <div className="sync-task__log-summary-card">
-            <span>成功</span>
+            <span>{wfs ? "调度成功" : "成功"}</span>
             <strong>{logStats.success}</strong>
           </div>
           <div className="sync-task__log-summary-card sync-task__log-summary-card--danger">
@@ -630,7 +653,7 @@ function SyncTaskLogDrawer({
             <strong>{logStats.failed}</strong>
           </div>
           <div className="sync-task__log-summary-card">
-            <span>最近成功</span>
+            <span>{wfs ? "最近调度成功" : "最近成功"}</span>
             <strong>{latestRunTime(latestSuccessQuery.data?.items[0])}</strong>
           </div>
         </div>
@@ -641,7 +664,7 @@ function SyncTaskLogDrawer({
             className="sync-task__log-filter"
             placeholder="全部状态"
             value={status}
-            options={logStatuses.map((value) => ({ label: value, value }))}
+            options={logStatuses.map((value) => ({ label: wfs && value === "成功" ? "已调度" : value, value }))}
             onChange={(value) => { setStatus(value); setPage(1); }}
           />
           <Select
@@ -712,18 +735,17 @@ function SyncTaskLogDrawer({
                     size={14}
                     style={{ width: "100%" }}
                   >
-                    <Alert
+                    {detailLog.status === "已调度" ? <Alert
+                      showIcon type="info" message="调度已完成，报表按当前进度显示"
+                      description={detailLog.wfsReports?.length
+                        ? <WfsProgress reports={detailLog.wfsReports} />
+                        : "本次没有可显示的关联报表，不能据此确认入库。"}
+                    /> : <Alert
                       showIcon
-                      type={
-                        detailLog.status === "成功"
-                          ? "success"
-                          : detailLog.status === "运行中"
-                            ? "info"
-                            : "error"
-                      }
+                      type={overviewAlertTypes[detailLog.status] ?? "error"}
                       message={`${detailLog.status} · ${failureStage(detailLog.errorSummary)}`}
                       description={diagnosis.description}
-                    />
+                    />}
                     <Descriptions
                       bordered
                       size="small"
@@ -777,8 +799,8 @@ function SyncTaskLogDrawer({
                         },
                         {
                           key: "items",
-                          label: "执行批次",
-                          children: `${detailLog.success ?? 0} / ${detailLog.failed ?? 0}`,
+                          label: wfs ? "调度批次" : "执行批次",
+                          children: `成功 ${detailLog.success ?? 0}，失败 ${detailLog.failed ?? 0}`,
                         },
                         {
                           key: "raw",
@@ -788,7 +810,9 @@ function SyncTaskLogDrawer({
                         {
                           key: "records",
                           label: "数据量",
-                          children: `seen ${detailLog.total ?? 0}`,
+                          children: wfs
+                            ? `新建 ${detailLog.total ?? 0} 份，投递 ${detailLog.recordsWritten ?? 0} 步`
+                            : `读取 ${detailLog.total ?? 0} 条，写入 ${detailLog.recordsWritten ?? "—"} 条`,
                         },
                         {
                           key: "error",
@@ -802,7 +826,7 @@ function SyncTaskLogDrawer({
               },
               {
                 key: "work-items",
-                label: "执行批次",
+                label: wfs ? "调度批次" : "执行批次",
                 children: (
                   <Space
                     direction="vertical"

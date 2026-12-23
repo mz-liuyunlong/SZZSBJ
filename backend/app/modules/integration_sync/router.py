@@ -12,7 +12,11 @@ from app.core.auth import Principal
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
-from app.modules.integration_sync.models import IntegrationSyncAnomaly, IntegrationSyncAnomalyAudit
+from app.modules.integration_sync.models import (
+    IntegrationSyncAnomaly,
+    IntegrationSyncAnomalyAudit,
+    utc_now,
+)
 from app.modules.integration_sync.schemas import (
     BackfillRequest,
     InterfaceListData,
@@ -36,6 +40,7 @@ from app.modules.integration_sync.schemas import (
 )
 from app.modules.integration_sync.service import IntegrationSyncService
 from app.modules.integration_sync.tasks import TaskDispatchError, dispatch_sync_run
+from app.modules.wfs_fees.report_sync import backfill as wfs
 
 router = APIRouter(prefix="/api/integrations", tags=["Integration Sync Governance"])
 
@@ -169,6 +174,78 @@ def update_sync_config(
     )
 
 
+@router.get(
+    "/sync-configs/{config_id}/wfs-report-options",
+    responses=WRITE_ERRORS,
+    response_model=SuccessEnvelope[wfs.Options, ReadMeta],
+)
+def wfs_report_options(
+    request: Request,
+    config_id: UUID,
+    session: db_session,
+    principal: execute_principal,
+    account_refs: source_scope,
+) -> SuccessEnvelope[wfs.Options, ReadMeta]:
+    config = wfs.checked_config(session, config_id, account_refs)
+    return success_response(
+        request,
+        data=wfs.options(session, config, principal.user_id),
+        meta=_meta("gov_integration_sync_configs"),
+    )
+
+
+@router.post(
+    "/sync-configs/{config_id}/wfs-report-preview",
+    responses=WRITE_ERRORS,
+    response_model=SuccessEnvelope[list[wfs.PreviewRow], ReadMeta],
+)
+def wfs_report_preview(
+    request: Request,
+    config_id: UUID,
+    payload: wfs.Selection,
+    session: db_session,
+    principal: execute_principal,
+    account_refs: source_scope,
+) -> SuccessEnvelope[list[wfs.PreviewRow], ReadMeta]:
+    config = wfs.checked_config(session, config_id, account_refs)
+    selected = wfs.targets(payload, wfs.options(session, config, principal.user_id), utc_now())
+    rows = [wfs.decide(session, target)[0] for target in selected]
+    return success_response(request, data=rows, meta=_meta("ops_walmart_wfs_report_jobs"))
+
+
+@router.post(
+    "/sync-configs/{config_id}/wfs-report-backfill",
+    responses=WRITE_ERRORS,
+    status_code=202,
+    response_model=SuccessEnvelope[SyncRunCreated, ReadMeta],
+)
+def wfs_report_backfill(
+    request: Request,
+    config_id: UUID,
+    payload: wfs.Submit,
+    session: db_session,
+    principal: execute_principal,
+    account_refs: source_scope,
+) -> SuccessEnvelope[SyncRunCreated, ReadMeta]:
+    config = wfs.checked_config(session, config_id, account_refs)
+    selected = wfs.targets(payload, wfs.options(session, config, principal.user_id), utc_now())
+    if selected != payload.confirmed:
+        from app.core.api import ApiError
+
+        raise ApiError(code="WFS_REPORT_PREVIEW_CHANGED", status_code=409)
+    run = IntegrationSyncService(session).create_wfs_backfill(
+        config_id,
+        selected,
+        payload.reason,
+        principal.user_id,
+        get_request_id(request),
+        account_refs,
+        idempotency_key=payload.idempotency_key,
+    )
+    _dispatch(run.run_id)
+    return success_response(request, data=run, meta=_meta("gov_integration_sync_runs"))
+
+
 @router.post(
     "/sync-configs/{config_id}/run",
     status_code=status.HTTP_202_ACCEPTED,
@@ -187,6 +264,7 @@ def create_manual_run(
     data = IntegrationSyncService(session).create_manual_run(
         config_id,
         payload,
+        require_wfs_selection=True,
         actor_ref=principal.user_id,
         request_id=get_request_id(request),
         account_refs=account_refs,
@@ -276,10 +354,10 @@ def list_refund_mart_pending(
 def get_sync_dashboard(
     request: Request,
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncTaskDashboardData, ReadMeta]:
-    data = IntegrationSyncService(session).task_dashboard(account_refs)
+    data = IntegrationSyncService(session).task_dashboard(account_refs, actor_ref=principal.user_id)
     return success_response(request, data=data, meta=_meta("gov_integration_sync_runs"))
 
 
@@ -293,10 +371,12 @@ def list_sync_runs(
     request: Request,
     query: Annotated[SyncRunListQuery, Query()],
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncRunListData, ReadMeta]:
-    data, total = IntegrationSyncService(session).list_runs(query, account_refs)
+    data, total = IntegrationSyncService(session).list_runs(
+        query, account_refs, actor_ref=principal.user_id
+    )
     return success_response(
         request,
         data=data,
@@ -320,10 +400,12 @@ def get_sync_run(
     request: Request,
     run_id: UUID,
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncRunRead, ReadMeta]:
-    data = IntegrationSyncService(session).get_run(run_id, account_refs)
+    data = IntegrationSyncService(session).get_run(
+        run_id, account_refs, actor_ref=principal.user_id
+    )
     return success_response(
         request,
         data=data,
@@ -350,10 +432,12 @@ def list_work_items(
     run_id: UUID,
     query: Annotated[WorkItemListQuery, Query()],
     session: db_session,
-    _: read_principal,
+    principal: read_principal,
     account_refs: source_scope,
 ) -> SuccessEnvelope[WorkItemListData, ReadMeta]:
-    data, total = IntegrationSyncService(session).list_work_items(run_id, query, account_refs)
+    data, total = IntegrationSyncService(session).list_work_items(
+        run_id, query, account_refs, principal.user_id
+    )
     return success_response(
         request,
         data=data,

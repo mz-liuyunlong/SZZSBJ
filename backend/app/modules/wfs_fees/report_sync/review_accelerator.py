@@ -35,10 +35,13 @@ def _items(data: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _next_scroll(data: Mapping[str, Any], current: str) -> str | None:
-    for key in SCROLL_KEYS:
-        value = data.get(key)
-        if isinstance(value, str) and value and value != current and value != "*":
-            return value
+    for source in (data, data.get("payload")):
+        if not isinstance(source, Mapping):
+            continue
+        for key in SCROLL_KEYS:
+            value = source.get(key)
+            if isinstance(value, str) and value and value != current and value != "*":
+                return value
     return None
 
 

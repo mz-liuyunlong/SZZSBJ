@@ -19,6 +19,7 @@ const scheduleTimeText = (value: string) => formatSyncTaskDateTime(value) ?? val
 const scheduleFrequencyText = (value: string) => formatSyncTaskFrequency(value);
 
 const statusColors: Record<SyncTaskStatus, string> = {
+  已调度: "blue",
   成功: "success",
   失败: "error",
   运行中: "processing",

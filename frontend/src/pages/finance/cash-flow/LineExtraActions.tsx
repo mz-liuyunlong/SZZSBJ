@@ -36,7 +36,7 @@ export function AlertCloseButton({ alert }: { alert: CashAlert }) {
   );
 }
 
-export function ClosedAlertsButton({ closures }: { closures: AlertClosure[] }) {
+export function ClosedAlertsButton({ closures, canReopen }: { closures: AlertClosure[]; canReopen: boolean }) {
   const { reopen } = useAlertClosureActions();
   const [messageApi, holder] = message.useMessage();
   const [open, setOpen] = useState(false);
@@ -44,7 +44,7 @@ export function ClosedAlertsButton({ closures }: { closures: AlertClosure[] }) {
   const [reason, setReason] = useState("");
   if (!closures.length) return null;
   const submit = async () => {
-    if (!reopening) return;
+    if (!canReopen || !reopening) return;
     try {
       await reopen.mutateAsync({ alert_key: reopening.alert_key, reason: reason.trim() });
       void messageApi.success("已重新打开");
@@ -60,7 +60,7 @@ export function ClosedAlertsButton({ closures }: { closures: AlertClosure[] }) {
       <Button size="small" type="link" onClick={() => setOpen(true)}>已关闭的异常（{closures.length}）</Button>
       <Modal open={open} width={720} title="已关闭的异常" footer={null} onCancel={() => setOpen(false)} destroyOnHidden>
         <List size="small" dataSource={closures} renderItem={(item) => (
-          <List.Item actions={[<Button key="reopen" size="small" onClick={() => setReopening(item)}>重新打开</Button>]}>
+          <List.Item actions={canReopen ? [<Button key="reopen" size="small" onClick={() => setReopening(item)}>重新打开</Button>] : undefined}>
             <Space direction="vertical" size={0}>
               <Space size={6}><Tag bordered={false}>{alertShort(item.alert_type)}</Tag><Typography.Text type="secondary">{item.alert_key}</Typography.Text></Space>
               <Typography.Text>原因：{item.reason}</Typography.Text>
@@ -69,7 +69,7 @@ export function ClosedAlertsButton({ closures }: { closures: AlertClosure[] }) {
           </List.Item>
         )} />
       </Modal>
-      <Modal open={Boolean(reopening)} title="重新打开这条异常" okText="重新打开" cancelText="取消" confirmLoading={reopen.isPending} okButtonProps={{ disabled: !reason.trim() }}
+      <Modal open={canReopen && Boolean(reopening)} title="重新打开这条异常" okText="重新打开" cancelText="取消" confirmLoading={reopen.isPending} okButtonProps={{ disabled: !reason.trim() }}
         onOk={() => void submit()} onCancel={() => { setReopening(undefined); setReason(""); }} destroyOnHidden>
         <Input.TextArea autoFocus rows={3} maxLength={500} showCount placeholder="必填：为什么重新打开" value={reason} onChange={(event) => setReason(event.target.value)} />
       </Modal>

@@ -68,13 +68,15 @@ const toServerTotals = (
   currency: OrderProfitCurrency,
 ): SummaryTotals => {
   const salesAmount = summary.salesAmount * currencyRate(summary.salesCurrency, currency);
-  const refundAmount = summary.refundAmount * currencyRate(summary.refundCurrency, currency);
+  const refundAmount = summary.refundAmount == null
+    ? null : summary.refundAmount * currencyRate(summary.refundCurrency, currency);
   const orderProfit = summary.orderProfitAmount == null
     ? null
     : summary.orderProfitAmount * currencyRate(summary.orderProfitCurrency, currency);
-  const adSpend = summary.adSpendAmount * currencyRate(summary.adSpendCurrency, currency);
-  const semAdSpend = summary.semAdSpendAmount * currencyRate(summary.adSpendCurrency, currency);
-  const totalAdSpend = summary.totalAdSpendAmount * currencyRate(summary.adSpendCurrency, currency);
+  const adRate = currencyRate(summary.adSpendCurrency, currency);
+  const adSpend = summary.adSpendAmount == null ? null : summary.adSpendAmount * adRate;
+  const semAdSpend = summary.semAdSpendAmount == null ? null : summary.semAdSpendAmount * adRate;
+  const totalAdSpend = summary.totalAdSpendAmount == null ? null : summary.totalAdSpendAmount * adRate;
 
   return {
     salesVolume: summary.salesQuantity,
@@ -84,7 +86,7 @@ const toServerTotals = (
     adSpend,
     semAdSpend,
     totalAdSpend,
-    adRatio: salesAmount ? totalAdSpend / salesAmount * 100 : null,
+    adRatio: salesAmount && totalAdSpend != null ? totalAdSpend / salesAmount * 100 : null,
     refundQuantity: summary.refundQuantity ?? null,
     refundAmount,
   };

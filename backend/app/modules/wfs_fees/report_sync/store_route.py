@@ -1,13 +1,4 @@
-"""财务 WFS 费用报表的店铺子服务器线路：白名单、能跑的店、网关组装、暂停复查（刘云龙终审 #427）。
-
-- 能跑的店 = 财务白名单 ``FINANCE_WFS_REPORT_STORES`` ∩ 子服务器别名表（和 PMC 共用同一个环境变量）
-  ∩ 店铺映射。
-  白名单没设 = 空 = 一家都不跑（刘云龙第 3 条；导师回复 28：由刘云龙在生产上设，财务页面改不了）。
-- 网关：公共层 ``StoreServerTransport``（``operations`` = 财务 5 个，
-  SSH 超时下载 110 秒、其他 50 秒）
-  外面套 ``WalmartGateway``（授权、调用审计、契约校验照旧）。没有云函数直连的分支。
-- ``gate``：每一步调沃尔玛之前重读开关和白名单（刘云龙第 4 条），关了就不调。
-"""
+"""财务 WFS 按店分流。迁移店只经受保护公共网关，其余店保留原线路。"""
 
 from __future__ import annotations
 
@@ -20,7 +11,11 @@ from typing import Any, Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.integrations.walmart.gateway import Actor, GatewayError, reviewed_store_id_map
 from app.integrations.walmart.store_server.transport import REPORT_OPERATIONS
+from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
+
+GATEWAY_ACTOR = "walmart-finance-wfs"
 
 STORES_ENV: Final = "FINANCE_WFS_REPORT_STORES"
 # 子服务器别名表：和 PMC 建货件共用（{"HK2612": "wmt-hk2612"}）
@@ -55,19 +50,39 @@ def routed_hosts(env: Mapping[str, str] | None = None) -> dict[str, str]:
         return {}
 
 
-def eligible_stores(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """能跑的店：店铺编号 → 店铺代码（白名单 ∩ 子服务器 ∩ 店铺映射）。"""
-    from app.integrations.walmart.gateway import reviewed_store_id_map
+def routed_gateway(code: str) -> bool:
+    return uses_gateway(gateway_stores("WFS"), code)
 
+
+def eligible_stores(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    return runnable_stores(env)[0]
+
+
+def runnable_stores(env: Mapping[str, str] | None = None) -> tuple[dict[str, str], str | None]:
     env = os.environ if env is None else env
-    allowed = allowed_store_codes(env) & frozenset(routed_hosts(env))
-    if not allowed:
-        return {}
+    try:
+        migrated = gateway_stores("WFS", env)
+    except GatewayError as error:
+        return {}, error.code
+    allowed = allowed_store_codes(env)
+    legacy = allowed.intersection(routed_hosts(env))
+    if not migrated and not legacy:
+        return {}, "WFS_REPORT_HOSTS_MISSING" if allowed else "WFS_REPORT_ALLOWLIST_EMPTY"
     try:
         mapping = reviewed_store_id_map(env)
-    except Exception:
-        return {}
-    return {store_id: code for store_id, code in mapping.items() if code in allowed}
+    except GatewayError:
+        return {}, "WFS_REPORT_MAPPING_MISSING"
+
+    # Automatic authorization can cover fewer stores than the shared ID map.
+    approved = set(mapping.values())
+    if env.get("SZZSBJ_WALMART_GATEWAY_AUTHORIZATION") == "all-authorized-v3":
+        approved.intersection_update(env.get("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", "").split(","))
+    stores = {
+        key: code
+        for key, code in mapping.items()
+        if (code in approved if uses_gateway(migrated, code) else code in legacy)
+    }
+    return stores, None if stores else "WFS_REPORT_MAPPING_MISSING"
 
 
 def task_enabled(session: Session) -> bool:
@@ -93,15 +108,10 @@ def task_enabled(session: Session) -> bool:
 
 
 def gate(session: Session, store_code: str, env: Mapping[str, str] | None = None) -> str | None:
-    """调沃尔玛之前的复查：任务关了、店不在白名单或没子服务器 → 返回 ``WFS_REPORT_PAUSED``。"""
-    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
-
-    try:
-        require_legacy_execution(os.environ if env is None else env)
-    except GatewayError:
-        return "WFS_STORE_SERVER_V3_REQUIRED"
-    if store_code not in frozenset(eligible_stores(env).values()):
-        return PAUSED
+    """每个出站步骤前重新验证选店与任务开关。"""
+    stores, diagnostic = runnable_stores(env)
+    if store_code not in stores.values():
+        return diagnostic if diagnostic == "WALMART_FINANCE_ROUTE_INVALID" else PAUSED
     if not task_enabled(session):
         return PAUSED
     return None
@@ -161,9 +171,30 @@ def _gateway(hosts_raw: str, stores_raw: str):
 
 
 def production_call() -> Callable[..., Any]:
-    """``walmart(store_code, operation_key, params=, body=)``：只走子服务器线路的网关。"""
+    """Build the public gateway only for a selected store, never on legacy fallback."""
+    from app.db.session import get_session_factory
+    from app.modules.walmart_scf.persistence import build_production_gateway
 
-    def call(store_code: str, operation_key: str, *, params=None, body=None):
+    @lru_cache(maxsize=1)
+    def shared():
+        return build_production_gateway(get_session_factory())
+
+    def call(store_code: str, operation_key: str, *, params=None, body=None, submission_ref=None):
+        if routed_gateway(store_code):
+            walmart = shared()
+            actor = Actor.system(
+                GATEWAY_ACTOR, operations=REPORT_OPERATIONS, store_codes=walmart.stores
+            )
+            extra = {}
+            if operation_key == "report_request_create":
+                if not submission_ref:
+                    raise GatewayError("WALMART_IDEMPOTENCY_KEY_REQUIRED")
+                extra = {"approval_ref": submission_ref, "idempotency_key": submission_ref}
+            return walmart.call(
+                store_code, operation_key, actor=actor, params=params, body=body, **extra
+            )
+        if submission_ref:
+            raise GatewayError("WALMART_FINANCE_ROUTE_INVALID")
         walmart, actor = _gateway(os.getenv(HOSTS_ENV, ""), os.getenv(STORES_ENV, ""))
         return walmart.call(store_code, operation_key, actor=actor, params=params, body=body)
 

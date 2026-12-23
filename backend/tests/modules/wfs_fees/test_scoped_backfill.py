@@ -1,0 +1,406 @@
+from datetime import UTC, date, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+
+from app.core.api import ApiError
+from app.core.auth import Principal, get_optional_principal
+from app.db.session import get_db_session
+from app.main import create_app
+from app.modules.integration_sync import execution, router
+from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+    WalmartWfsFeeReportsHandler,
+)
+from app.modules.integration_sync.models import IntegrationSyncRun
+from app.modules.wfs_fees.report_models import WalmartWfsReportJob
+from app.modules.wfs_fees.report_sync import backfill as bf
+from app.modules.wfs_fees.report_sync import steps
+from tests.modules.wfs_fees.test_report_page_flow_postgresql import RoutedWalmart, _register
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    A,
+    B,
+    Clock,
+    _ctx,
+    _job,
+)
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    session as session,
+)
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    settings as settings,
+)
+
+NOW = datetime(2026, 12, 22, 2, tzinfo=UTC)
+EXECUTE = "action:data-center:task-center:execute"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"settlement": {"start": "2026-11-01", "end": "2026-12-16"}},
+        {"settlement": {"start": "2026-12-21", "end": "2026-12-21"}},
+        {"settlement": {"start": "2026-11-15", "end": "2026-11-14"}},
+        {"storage_month": "2026-12"},
+    ],
+)
+def test_range_limits_use_completed_la_dates(payload):
+    with pytest.raises(ApiError):
+        bf.ranges(bf.Selection(store_ids=[A], **payload), NOW)
+
+
+def test_month_gate_and_dst():
+    selection = bf.Selection(store_ids=[A], storage_month="2026-02")
+    with pytest.raises(ApiError):
+        bf.ranges(selection, datetime(2026, 3, 3, 7, 59, tzinfo=UTC))
+    assert bf.ranges(selection, datetime(2026, 3, 3, 8, tzinfo=UTC))[0][2] == date(2026, 2, 28)
+    selection = bf.Selection(store_ids=[A], settlement={"start": "2026-03-08", "end": "2026-03-08"})
+    with pytest.raises(ApiError):
+        bf.ranges(selection, datetime(2026, 3, 9, 6, 59, tzinfo=UTC))
+    assert bf.ranges(selection, datetime(2026, 3, 9, 7, tzinfo=UTC))[0][1] == date(2026, 3, 8)
+
+
+@pytest.mark.parametrize("settlement_end", ["2026-11-14", "2026-11-30"])
+def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settlement_end):  # noqa: F811
+    monkeypatch.setattr(router, "utc_now", lambda: NOW)
+    cfg = _register(session, schedule=False)
+    user = 79821453
+    role = uuid4()
+    session.execute(
+        text("""insert into app_users(id,username,password_hash,is_active,is_super_admin,
+        display_name,created_at,updated_at)
+        values (:uid,'wfs-fixture','unused',1,0,'test',now(),now())"""),
+        {"uid": user},
+    )
+    session.execute(
+        text("""insert into app_roles(id,role_key,name,is_system,created_at,updated_at)
+        values (:id,'test-wfs-scoped','test',0,now(),now())"""),
+        {"id": role},
+    )
+    session.execute(
+        text("insert into app_user_roles(user_id,role_id,created_at) values (:uid,:id,now())"),
+        {"uid": user, "id": role},
+    )
+    session.execute(
+        text(
+            "insert into app_role_permissions(role_id,permission_key,created_at) "
+            "values (:id,:permission,now())"
+        ),
+        {"id": role, "permission": EXECUTE},
+    )
+    scope_sql = text(
+        "insert into app_user_data_scopes (user_id,scope_type,scope_value,created_at) "
+        "values (:uid,:kind,:val,now())"
+    )
+    session.execute(
+        scope_sql,
+        [
+            {"uid": user, "kind": "store", "val": A},
+            {"uid": user, "kind": "source_account", "val": cfg.source_account_ref},
+        ],
+    )
+    monkeypatch.setenv("FINANCE_WFS_REPORT_STORES", "CN2501,HK2612")
+    monkeypatch.setenv(
+        "SZZSBJ_WALMART_WFS_STORE_HOSTS", '{"CN2501":"wmt-cn2501","HK2612":"wmt-hk2612"}'
+    )
+    import json
+
+    monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps({A: "CN2501", B: "HK2612"}))
+    app = create_app()
+    principal = Principal(
+        user_id=str(user),
+        permissions=frozenset({EXECUTE, "integrations:read", "page:data-center:task-center:view"}),
+    )
+    app.dependency_overrides[get_optional_principal] = lambda: principal
+    app.dependency_overrides[get_db_session] = lambda: session
+    dispatched = []
+    monkeypatch.setattr(router, "_dispatch", dispatched.append)
+    client = TestClient(app)
+    base = f"/api/integrations/sync-configs/{cfg.id}/"
+    assert client.get(base + "wfs-report-options").json()["data"]["stores"] == {A: "CN2501"}
+    request = {
+        "store_ids": [A],
+        "settlement": {"start": "2026-11-01", "end": settlement_end},
+        "storage_month": "2026-11",
+    }
+
+    def preview(body):
+        return client.post(base + "wfs-report-preview", json=body)
+
+    assert preview({**request, "store_ids": [A, B]}).status_code == 403
+    assert client.post(base + "run", json={"reason": "test"}).status_code == 409
+    rows = preview(request).json()["data"]
+    assert [(r["end"], r["action"]) for r in rows] == [
+        (settlement_end, "check_provider"),
+        ("2026-11-30", "check_provider"),
+    ]
+    confirmed = [{k: v for k, v in row.items() if k != "action"} for row in rows]
+    body = {**request, "reason": "11月费用明细试点", "confirmed": confirmed}
+
+    def submit():
+        return client.post(base + "wfs-report-backfill", json=body)
+
+    assert (
+        client.post(
+            base + "wfs-report-backfill", json={**body, "confirmed": confirmed[:1]}
+        ).status_code
+        == 409
+    )
+    other = _job(session, store=B)
+    unrelated = _job(session, report_type="REVIEW_ACCELERATOR", store=A, store_code="CN2501")
+    clock = Clock(NOW)
+    sends = []
+
+    class TestHandler(WalmartWfsFeeReportsHandler):
+        def __init__(self, db, *, heartbeat):
+            super().__init__(db, dispatch=sends.append, clock=clock)
+
+    monkeypatch.setattr(execution, "WalmartWfsFeeReportsHandler", TestHandler)
+    monkeypatch.setattr(execution, "utc_now", clock)
+    monkeypatch.setattr(execution, "integration_sync_execution_queue_enabled", lambda: False)
+
+    def execute(run):
+        execution.SyncRunExecutionService(session).execute(run.id)
+        return run.status
+
+    def get_run(resp):
+        assert resp.status_code == 202, resp.text
+        return session.get(IntegrationSyncRun, UUID(resp.json()["data"]["run_id"]))
+
+    body["idempotency_key"] = str(uuid4())
+    first = get_run(submit())
+    assert get_run(submit()).id == first.id
+    body.pop("idempotency_key")
+    revoke = text("delete from app_user_data_scopes where user_id=:uid and scope_type='store'")
+    session.execute(revoke, {"uid": user})
+    session.commit()
+    assert submit().status_code == 403
+    assert execute(first) == "failed" and first.error_code == "DATA_SCOPE_DENIED" and not sends
+
+    def retry():
+        return client.post(
+            f"/api/integrations/sync-runs/{first.id}/retry", json={"reason": "合成重试"}
+        )
+
+    assert retry().status_code == 403
+    session.execute(scope_sql, {"uid": user, "kind": "store", "val": A})
+    run = get_run(retry())
+    assert run.retry_of_run_id == first.id
+    assert bf.snapshot(session, run) == bf.snapshot(session, first)
+    assert execute(run) == "succeeded"
+    assert len(sends) == 1 and sends[0].job_id != other.id
+    detail = f"/api/integrations/sync-runs/{run.id}"
+
+    def reports():
+        res = client.get(detail)
+        assert res.status_code == 200, res.text
+        return res.json()["data"]["wfs_reports"]
+
+    assert reports() is None
+    session.execute(
+        text(
+            "insert into app_role_permissions(role_id,permission_key,created_at) "
+            "values (:id,'page:data-center:task-center:view',now())"
+        ),
+        {"id": role},
+    )
+    session.commit()
+    job = session.get(WalmartWfsReportJob, sends[0].job_id)
+    job.walmart_status = "READY"
+    session.commit()
+    assert sum(r["download_ready"] for r in reports()) == 1
+    job.walmart_status = None
+    job.error_code = "WFS_REPORT_HTTP_400"
+    session.commit()
+    progress = reports()
+    assert len(progress) == 2 and {r["store_code"] for r in progress} == {"CN2501"}
+    assert [r["error_code"] for r in progress].count("WFS_REPORT_HTTP_400") == 1
+    for url, field in [("sync-runs", "items"), ("sync-tasks/dashboard", "latest_runs")]:
+        response = client.get("/api/integrations/" + url)
+        assert response.status_code == 200, response.text
+        assert (
+            next(r for r in response.json()["data"][field] if r["id"] == str(run.id))["wfs_reports"]
+            == progress
+        )
+    job.error_code = None
+    session.commit()
+    assert set(dispatched) == {first.id, run.id}
+    walmart = RoutedWalmart()
+    context = _ctx(settings, walmart, clock)
+    claim = sends.pop()
+    session.execute(revoke, {"uid": user})
+    session.commit()
+    assert steps.run_step(session, claim.job_id, claim.token, context) == "paused"
+    assert not walmart.calls
+    assert reports() is None
+    session.execute(scope_sql, {"uid": user, "kind": "store", "val": A})
+    for _ in range(14):
+        clock.now += timedelta(minutes=15)
+        run = get_run(submit())
+        assert execute(run) == "succeeded"
+        for claim in sends:
+            assert claim.job_id != other.id
+            steps.run_step(session, claim.job_id, claim.token, context)
+        sends.clear()
+        if all(r["action"] == "imported" for r in preview(request).json()["data"]):
+            break
+    assert all(r["action"] == "imported" for r in preview(request).json()["data"])
+    jobs = session.scalars(
+        select(WalmartWfsReportJob).where(WalmartWfsReportJob.store_id == A)
+    ).all()
+    assert len(jobs) == 3
+    assert {job.report_type for job in jobs if job.id != unrelated.id} == {
+        "SETTLEMENT",
+        "WFS_STORAGE_FEE",
+    }
+    assert {r["status"] for r in reports()} == {"imported"}
+    assert all(store == "CN2501" for store, _, _ in walmart.calls)
+    assert len([k for _, k, _ in walmart.calls if k == "report_request_create"]) == 2
+    assert other.status == "queued" and other.dispatch_token is None
+    assert unrelated.status == "queued" and unrelated.dispatch_token is None
+
+
+@pytest.mark.parametrize("other_is_schedule", [False, True])
+def test_simultaneous_planners_share_one_active_report(session, other_is_schedule):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy.orm import Session
+
+    from app.modules.wfs_fees.report_sync.schedule import schedule
+
+    # Each connection needs a committed, independently disposable fixture.
+    # No test business rows or locks are shared with the migrated public schema.
+    engine = session.get_bind().engine
+    schema = "wfs_fixture_" + uuid4().hex
+    relation = uuid4()
+    with engine.begin() as conn:
+        conn.execute(text(f"create schema {schema}"))
+        conn.execute(
+            text(f"create table {schema}.gov_integration_interfaces (id uuid primary key)")
+        )
+        conn.execute(
+            text(f"insert into {schema}.gov_integration_interfaces values (:id)"), {"id": relation}
+        )
+        conn.execute(
+            text(
+                f"create table {schema}.ops_walmart_wfs_report_jobs "
+                "(like public.ops_walmart_wfs_report_jobs including all)"
+            )
+        )
+    target = bf.Target(
+        store_id=A,
+        store_code="CN2501",
+        report_type="SETTLEMENT",
+        start="2026-11-07",
+        end="2026-12-21",
+    )
+    barrier = Barrier(2)
+
+    def plan_one(automatic):
+        with Session(engine) as db, db.begin():
+            db.execute(text(f"set local search_path to {schema}"))
+            barrier.wait(timeout=10)
+            bf.lock_planning(db, relation)
+            if automatic:
+                schedule(db, NOW, {A: "CN2501"})
+            else:
+                run = IntegrationSyncRun(id=uuid4(), requested_by="test")
+                bf.prepare_jobs(db, run, [target], NOW)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(plan_one, [False, other_is_schedule]))
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(
+                    text(
+                        f"select count(*) from {schema}.ops_walmart_wfs_report_jobs "
+                        "where report_type='SETTLEMENT'"
+                    )
+                )
+                == 1
+            )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f"drop schema {schema} cascade"))
+
+
+def test_conflicting_period_stops_the_whole_selection(session):  # noqa: F811
+    old = _job(session, report_type="WFS_STORAGE_FEE", store_code="CN2501")
+    selected = bf.targets(
+        bf.Selection(
+            store_ids=[A],
+            settlement={"start": "2026-11-01", "end": "2026-11-30"},
+            storage_month="2026-11",
+        ),
+        bf.Options(stores={A: "CN2501"}, diagnostic=None, schedule_cron=None),
+        NOW,
+    )
+    assert bf.decide(session, selected[1])[0].action == "conflict"
+    with pytest.raises(ApiError) as caught, session.begin_nested():
+        bf.prepare_jobs(session, IntegrationSyncRun(id=uuid4(), requested_by="test"), selected, NOW)
+    assert caught.value.code == "WFS_REPORT_RANGE_BLOCKED"
+    assert session.scalars(select(WalmartWfsReportJob)).all() == [old]
+    historic = _job(
+        session,
+        period=(date(2026, 11, 1), date(2026, 11, 30)),
+        store_code="CN2501",
+        status="imported",
+        created_at=NOW - timedelta(days=120),
+    )
+    row, chosen = bf.decide(session, selected[0])
+    assert row.action == "imported" and chosen.id == historic.id
+
+
+@pytest.mark.parametrize(
+    ("env", "error"),
+    [
+        ({}, "WFS_REPORT_ALLOWLIST_EMPTY"),
+        ({"FINANCE_WFS_REPORT_STORES": "CN2501"}, "WFS_REPORT_HOSTS_MISSING"),
+        (
+            {
+                "FINANCE_WFS_REPORT_STORES": "CN2501",
+                "SZZSBJ_WALMART_WFS_STORE_HOSTS": '{"CN2501":"wmt-cn2501"}',
+            },
+            "WFS_REPORT_MAPPING_MISSING",
+        ),
+        (
+            {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"},
+            "WFS_REPORT_MAPPING_MISSING",
+        ),
+    ],
+)
+def test_route_diagnostics(env, error):
+    assert bf.store_route.runnable_stores(env) == ({}, error)
+
+
+def test_incomplete_provider_listing_never_creates_another_report(session, settings, monkeypatch):  # noqa: F811
+    from tests.modules.wfs_fees.test_report_sync_postgresql import _Result
+
+    job = _job(session, store_code="CN2501", last_run_id=uuid4())
+    monkeypatch.setattr(bf, "scoped_step_block", lambda _session, _job: None)
+    calls = []
+
+    def walmart(store, operation, **kwargs):
+        calls.append((store, operation))
+        return _Result(200, {"requests": [], "nextCursor": "fixture"})
+
+    [claim] = steps.claim_due(session, NOW, job_ids=[job.id])
+    session.commit()
+    assert (
+        steps.run_step(session, job.id, claim.token, _ctx(settings, walmart, Clock(NOW)))
+        == "failed"
+    )
+    assert job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
+    assert calls == [("CN2501", "report_requests_list")]
+    target = bf.Target(
+        store_id=A,
+        store_code="CN2501",
+        report_type="SETTLEMENT",
+        start=job.period_start,
+        end=job.period_end,
+    )
+    assert bf.decide(session, target)[0].action == "review"

@@ -38,24 +38,24 @@ function useLineEvent() {
 }
 
 /** 表格里的摘要 / 备注格子：接口数据可以直接在行上改（rocky 11-05）；Demo 数据原样显示。children 是原来的显示内容。 */
-export function CellText({ line, field, children }: { line: CashLine; field: "description" | "memo"; children: ReactNode }) {
+export function CellText({ line, field, editable, children }: { line: CashLine; field: "description" | "memo"; editable: boolean; children: ReactNode }) {
   const live = asLive(line);
   if (!live) return <>{children}</>;
-  return <EditableText key={live.id} line={live} field={field} compact>{children}</EditableText>;
+  return <EditableText key={live.id} line={live} field={field} compact editable={editable}>{children}</EditableText>;
 }
 
 /** 摘要 / 备注：显示改过的内容，旁边标「已改」（鼠标放上去看银行原文）；点铅笔改，清空保存 = 恢复原文。不退回审核。
  * compact = 表格格子：显示 children（表格原来的样式），编辑框收窄，不显示原文说明。 */
-export function EditableText({ line, field, compact, children }: { line: LiveCashLine; field: "description" | "memo"; compact?: boolean; children?: ReactNode }) {
+export function EditableText({ line, field, editable, compact, children }: { line: LiveCashLine; field: "description" | "memo"; editable: boolean; compact?: boolean; children?: ReactNode }) {
   const { send, busy, holder } = useLineEvent();
   const value = field === "description" ? line.sum : line.memo;
   const original = field === "description" ? line.origSum : line.origMemo;
   const [draft, setDraft] = useState<string>();
   const save = async () => {
-    if (draft === undefined) return;
+    if (!editable || draft === undefined) return;
     if (await send(line, "set_text", { [field]: draft.trim() || null }, draft.trim() ? "已保存" : "已恢复银行原文")) setDraft(undefined);
   };
-  if (draft !== undefined) {
+  if (editable && draft !== undefined) {
     return (
       <Space direction="vertical" size={4} style={{ width: "100%" }}>
         {holder}
@@ -69,7 +69,7 @@ export function EditableText({ line, field, compact, children }: { line: LiveCas
     );
   }
   const edited = value !== original && <Tooltip title={`银行原文：${original || "（空）"}`}><Tag bordered={false} color="gold">已改</Tag></Tooltip>;
-  const pencil = <Tooltip title={field === "description" ? "改摘要（只改显示，不退回审核）" : "改备注（只改显示，不退回审核）"}><Button size="small" type="text" className="fin-cash-flow__cell-edit" aria-label={field === "description" ? "改摘要" : "改备注"} icon={<EditOutlined aria-hidden="true" />} onClick={() => setDraft(value)} /></Tooltip>;
+  const pencil = editable && <Tooltip title={field === "description" ? "改摘要（只改显示，不退回审核）" : "改备注（只改显示，不退回审核）"}><Button size="small" type="text" className="fin-cash-flow__cell-edit" aria-label={field === "description" ? "改摘要" : "改备注"} icon={<EditOutlined aria-hidden="true" />} onClick={() => setDraft(value)} /></Tooltip>;
   if (compact) {
     return <div className="fin-cash-flow__cell-text">{holder}<div className="fin-cash-flow__cell-body">{children}</div>{edited}{pencil}</div>;
   }
@@ -164,7 +164,7 @@ export function SplitButton({ line }: { line: LiveCashLine }) {
 }
 
 /** 拆分后的各行：金额 + 类别下拉（按大类分组，可搜索；X01 不能选，剔除用剔除按钮）。 */
-export function SplitParts({ line, data }: { line: LiveCashLine; data: CashSnapshot }) {
+export function SplitParts({ line, data, editable }: { line: LiveCashLine; data: CashSnapshot; editable: boolean }) {
   const { send, busy, holder } = useLineEvent();
   const options = useMemo(() => groupedCatOptions(data.cats), [data.cats]);
   const rows = (line.parts ?? []).map((part, index) => ({ ...part, index }));
@@ -176,11 +176,11 @@ export function SplitParts({ line, data }: { line: LiveCashLine; data: CashSnaps
         { key: "no", title: "行", width: 92, render: (_, row) => <Space size={4}>{row.index + 1}{row.fee && <Tag bordered={false} color="orange">手续费</Tag>}</Space> },
         { key: "amt", title: "金额", width: 140, align: "right", render: (_, row) => <FinMoney value={row.amt} cur={line.cur} /> },
         ...(line.cur !== "CNY" ? [{ key: "cny", title: "折人民币", width: 120, align: "right" as const, render: (_: unknown, row: { index: number }) => <FinMoney value={cnys[row.index]} /> }] : []),
-        { key: "cat", title: "类别", render: (_, row) => (
+        { key: "cat", title: "类别", render: (_, row) => editable ? (
           <Select size="small" showSearch style={{ width: 260 }} disabled={busy} value={row.cat || undefined} options={options} placeholder={<Typography.Text type="danger">待分类</Typography.Text>}
             filterOption={catFilter}
             onChange={(value: string) => void send(line, "set_part_category", { index: row.index, category_code: value }, `第 ${row.index + 1} 行已选类别`)} />
-        ) },
+        ) : (data.cats.find((cat) => cat.code === row.cat)?.name ?? (row.cat || "待分类")) },
       ]} />
     </>
   );

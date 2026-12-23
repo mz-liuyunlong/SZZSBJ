@@ -91,20 +91,27 @@ def test_existing_manual_assignment_is_scoped_to_store_and_period():
         assert storage("-12", details, **changes).store_items[0].allocation == {"A": "-12.00"}
 
 
-def test_storage_fallback_uses_only_the_named_report_and_storage_fee_type():
-    other = WfsLineIn("1", None, P1.key, "StorageFee", "wrong-period", None, D("-9"))
-    actual = replace(other, id="2", period_key="earlier", item_id="A")
-    noise = replace(actual, id="3", item_id="wrong-fee", fee_type="InventoryTransferFee")
+@pytest.mark.parametrize("has_current", [True, False])
+def test_storage_uses_only_current_period_storage_fees(has_current):
+    current = WfsLineIn("1", None, P1.key, "StorageFee", "A", None, D("-9"))
+    earlier = replace(current, id="2", period_key="earlier", item_id="B")
+    noise = replace(current, id="3", item_id="C", fee_type="InventoryTransferFee")
+    rows = [earlier, noise]
+    if has_current:
+        rows.append(current)
     out = compute(
         inputs(
             bill_rows={P1.key: [bill("WFS StorageFee", "-7")]},
-            storage_wfs={P1.key: [other, actual, noise]},
-            storage_fallback={P1.key: "earlier"},
+            storage_wfs={P1.key: rows},
         )
     )
     (row,) = out.store_items
-    assert row.allocation == {"A": "-7.00"}
-    assert "latest_report:earlier" in row.notes
+    if has_current:
+        assert row.allocation == {"A": "-7.00"}
+    else:
+        assert row.assign_status == "pending" and row.amount_usd == D("-7")
+        assert not row.allocation and "no_storage_report" in row.notes
+        assert out.reconcile[0].values["status"] == "unassigned_pending"
 
 
 def test_transfer_keeps_detail_quantity_over_fee_amount_and_other_periods():

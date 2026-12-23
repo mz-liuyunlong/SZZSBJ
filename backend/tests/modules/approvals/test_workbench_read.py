@@ -64,6 +64,7 @@ def test_purchase_catalog_matches_canonical_page_permission(monkeypatch):
 
     from app.core.api import ApiError, ErrorCode
     from app.modules.approvals import workbench_purchase_read as mod
+    from app.modules.approvals.sensitive_fields import PURCHASE_COST_PERMISSION
 
     account, sku = "account-a", "SKU-1"
     keys = {(account, sku)}
@@ -95,7 +96,7 @@ def test_purchase_catalog_matches_canonical_page_permission(monkeypatch):
     monkeypatch.setattr(mod, "get_product_scope_provider", lambda: None)
     monkeypatch.setattr(mod, "require_product_scope", lambda principal, provider: None)
     page = "page:products:product-management:view"
-    field = mod.PURCHASE_COST_PERMISSION
+    field = PURCHASE_COST_PERMISSION
     scope = frozenset({account})
 
     def read(*permissions):

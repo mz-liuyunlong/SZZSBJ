@@ -18,6 +18,7 @@ from tests.modules.notification_rules._pg_support import REVISION_0122, alembic,
 
 TARGET = "oc_" + "a" * 32
 BASE = "/api/business-rules/notification-studio"
+STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
 
 
 def rule():
@@ -68,12 +69,13 @@ def seed_main_dependencies(conn):
 
 
 def verify_merge(target, engine, first):
-    for rev in (first, "head"):
+    # This fixture seeds only the two notification merge parents' dependencies.
+    for rev in (first, STUDIO_MERGE_REVISION):
         result = alembic(target, rev)
         assert result.returncode == 0, result.stderr[-800:]
     with engine.connect() as conn:
         assert conn.scalars(text("SELECT version_num FROM alembic_version")).all() == [
-            "20261219_0126_notice_main_merge"
+            STUDIO_MERGE_REVISION
         ]
         assert conn.scalar(text("SELECT count(*) FROM app_permissions")) == 4
         assert conn.scalar(text("SELECT to_regclass('ops_notice_heads') IS NOT NULL"))
@@ -356,7 +358,7 @@ def test_actual_model_projections_and_empty_rollback():
         engine.dispose()
         result = alembic(target, REVISION_0122, command="downgrade")
         assert result.returncode == 0, result.stderr[-550:]
-        assert alembic(target, "head").returncode == 0
+        assert alembic(target, STUDIO_MERGE_REVISION).returncode == 0
 
 
 def test_schedule_boundaries():
