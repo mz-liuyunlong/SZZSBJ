@@ -8,6 +8,7 @@ from sqlalchemy import and_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.pmc_domestic.warehouse_schemas import Strict
+from app.modules.pmc_wfs import board_rules as rules
 from app.modules.pmc_wfs.lingxing_models import (
     LingxingShippingList as SP,
 )
@@ -35,9 +36,7 @@ class Dispatch(Strict):
 
     @property
     def shipped(self) -> bool:
-        if self.status is None:
-            return self.shipped_at is not None
-        return self.status.strip() in {"已发货", "已签收", "已完成"}
+        return rules.dispatch_shipped(self.status, self.shipped_at)
 
 
 class Shipping(Strict):
@@ -63,6 +62,7 @@ def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
             )
         ).all()
         evidence: dict[tuple[str, str, str], dict[str, Dispatch]] = {}
+        void_codes: dict[tuple[str, str, str], set[str]] = {}
         stmt = (
             select(
                 Item.source_account_ref,
@@ -116,13 +116,18 @@ def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
             number,
             track,
         ) in session.execute(stmt):
-            lists = evidence.setdefault((account, store, sid), {})
+            key = (account, store, sid)
+            if rules.void_dispatch(status):
+                # A stale header can still name a void SP. Ignore only proven void links.
+                void_codes.setdefault(key, set()).add(code)
+                continue
+            lists = evidence.setdefault(key, {})
             entry = lists.setdefault(
                 code,
                 Dispatch(
                     code=code,
                     status=status,
-                    shipped_at=actual or delivery,
+                    shipped_at=rules.dispatch_time(status, actual, delivery),
                     provider_id=provider,
                     last_seen_at=seen,
                     numbers=[],
@@ -140,9 +145,14 @@ def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
             if missing:
                 info.message = "领星货件本次未返回，待核实"
             else:
-                info.dispatches = list(lists.values())
-                if set(expected) - lists.keys():
+                info.dispatches = sorted(
+                    lists.values(),
+                    key=lambda d: rules.dispatch_order(d.shipped, d.shipped_at, d.code),
+                )
+                if set(expected) - lists.keys() - void_codes.get(key, set()):
                     info.message = "领星发货单关联不完整，待核实"
+                elif not lists and key in void_codes:
+                    info.message = "领星已关联，发货单均已作废"
                 elif not lists:
                     info.message = "领星已关联，暂无发货单"
                 elif all(d.shipped for d in lists.values()):

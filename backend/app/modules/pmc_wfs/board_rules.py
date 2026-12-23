@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Final, Literal
 
 Region = Literal["west", "central", "east"]
@@ -95,6 +95,29 @@ SEGMENT_LABELS: Final = {
 }
 
 StatusGroup = Literal["pending_details", "awaiting", "receiving", "closed", "cancelled", "other"]
+
+
+def void_dispatch(status: str | None) -> bool:
+    return (status or "").strip() in {"已作废", "作废"}
+
+
+def dispatch_shipped(status: str | None, when: datetime | None) -> bool:
+    # Only an absent status permits a date to serve as evidence of dispatch.
+    if status is None:
+        return when is not None
+    return status.strip() in SHIPPED_LIST_STATUSES
+
+
+def dispatch_time(
+    status: str | None, actual: datetime | None, delivery: datetime | None
+) -> datetime | None:
+    when = actual or delivery
+    return when if dispatch_shipped(status, when) else None
+
+
+def dispatch_order(shipped: bool, when: datetime | None, code: str) -> tuple[bool, datetime, str]:
+    # Compare the full timestamp before reducing to a business day for the board.
+    return not shipped, when or datetime.max.replace(tzinfo=UTC), code
 
 
 def status_group(status: str | None) -> StatusGroup:

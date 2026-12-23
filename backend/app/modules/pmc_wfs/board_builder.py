@@ -130,7 +130,7 @@ def latest_source_change(session: Session, sources: BoardSources) -> datetime | 
 @dataclass(slots=True)
 class _ListInfo:
     code: str
-    ship_date: date | None
+    shipped_at: datetime | None
     shipped: bool
     lingxing_eta: date | None
 
@@ -150,12 +150,6 @@ class BuildResult:
 
 def _qty(value: int | None) -> int:
     return value if value is not None else 0
-
-
-def _list_shipped(status: str | None, delivery_at: datetime | None) -> bool:
-    if status is not None and status.strip() in rules.SHIPPED_LIST_STATUSES:
-        return True
-    return status is None and delivery_at is not None
 
 
 class BoardBuilder:
@@ -223,6 +217,7 @@ class BoardBuilder:
                     LingxingShippingListItem.cargo_code,
                     LingxingShippingList.shipping_list_code,
                     LingxingShippingList.shipping_status,
+                    LingxingShippingList.actual_delivery_at,
                     LingxingShippingList.delivery_at,
                     LingxingShippingList.arrival_at,
                 )
@@ -236,20 +231,21 @@ class BoardBuilder:
                     LingxingShippingList.missing_since.is_(None),
                 )
             ).all()
-            for account, store_id, cargo, code, status, delivery_at, arrival_at in rows:
-                if not store_id:
+            for account, store_id, cargo, code, status, actual, delivery, arrival_at in rows:
+                if not store_id or rules.void_dispatch(status):
                     continue
+                when = rules.dispatch_time(status, actual, delivery)
                 result[(account, store_id, cargo)][code] = _ListInfo(
                     code=code,
-                    ship_date=beijing_date(delivery_at),
-                    shipped=_list_shipped(status, delivery_at),
+                    shipped_at=when,
+                    shipped=rules.dispatch_shipped(status, when),
                     lingxing_eta=beijing_date(arrival_at),
                 )
         ordered: dict[tuple[str, str, str], list[_ListInfo]] = {}
         for key, lists in result.items():
             ordered[key] = sorted(
                 lists.values(),
-                key=lambda li: (li.ship_date is None, li.ship_date or date.max, li.code),
+                key=lambda li: rules.dispatch_order(li.shipped, li.shipped_at, li.code),
             )
         return ordered
 
@@ -433,7 +429,7 @@ class BoardBuilder:
                 )
             if group == "pending_details":
                 shipped = False
-            ship_date = main.ship_date if main else None
+            ship_date = beijing_date(main.shipped_at) if main else None
 
             fc_state_missing = bool(ship.fc_code) and rules.fc_region(ship.fc_code) is None
             if fc_state_missing:
