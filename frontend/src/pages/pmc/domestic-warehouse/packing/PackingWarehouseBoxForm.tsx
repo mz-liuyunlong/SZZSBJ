@@ -3,6 +3,7 @@
  * 换箱：从耗材清单选纸箱，尺寸带出不可改。快递袋可不选。 */
 import { Alert, Button, Checkbox, Col, Divider, Form, Input, InputNumber, Modal, Radio, Row, Select, Space, Typography, message, type FormInstance } from "antd";
 import { useState, type ReactNode } from "react";
+import { formatMeasurement } from "./packingMeasurement";
 import { BackendRequestError } from "@/api/backendApi";
 import PackingPackageFields from "./PackingPackageFields";
 import { bagsPerBox, estimateMaterialFee, materialLabel, materialReason, usePackingMaterials, yuan, type MaterialKind, type PackingMaterial } from "./packingMaterialsApi";
@@ -53,10 +54,9 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
     gross_weight_kg: inRange(spec.gross_weight_kg, 0.01, 200),
     units_per_box: spec.units_per_box != null && Number.isInteger(spec.units_per_box) ? inRange(spec.units_per_box, 1, 100000) : null,
   } : null;
-  const shown = (value: number | null) => (value == null ? "—" : String(value));
   const hasCarton = !!lxCarton && Object.values(lxCarton).some((value) => value != null);
   const specText = lxCarton && hasCarton
-    ? `${shown(lxCarton.length_cm)}×${shown(lxCarton.width_cm)}×${shown(lxCarton.height_cm)} cm，每箱 ${shown(lxCarton.units_per_box)} 件，毛重 ${shown(lxCarton.gross_weight_kg)} kg` : "";
+    ? `${formatMeasurement(lxCarton.length_cm)}×${formatMeasurement(lxCarton.width_cm)}×${formatMeasurement(lxCarton.height_cm)} cm，每箱 ${lxCarton.units_per_box ?? "—"} 件，毛重 ${formatMeasurement(lxCarton.gross_weight_kg)} kg` : "";
   /** 选「原箱」：领星外箱规格只填进空着的格子，已经填了的不动；「—」的不带。 */
   const fillCarton = (line: number) => {
     if (!lxCarton) return;

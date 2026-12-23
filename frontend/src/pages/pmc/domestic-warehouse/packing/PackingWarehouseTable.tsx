@@ -1,6 +1,7 @@
 /** Approved PKs only; reference stock and warehouse-owned packing remain separate. */
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Empty, Pagination, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { formatMeasurement } from "./packingMeasurement";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import ResizableColumnTitle from "@/components/report-table/ResizableColumnTitle";
 import { CopyableTextCell, WalmartProductIdCell } from "@/components/report-table/cells";
@@ -27,12 +28,11 @@ interface Props {
   selectedIds?: string[]; onSelect?: (rows: PackingWarehouseRow[], selected: boolean) => void;
 }
 const copy = (value: string | null, label: string) => value ? <CopyableTextCell text={value} label={label} /> : "—";
-const num = (value: number | string | null | undefined) => (value == null ? "?" : String(Number(value)));
 function boxText(line: BoxLine, specs: Record<string, string> = {}) {
-  const size = `${num(line.length_cm)}×${num(line.width_cm)}×${num(line.height_cm)}`;
+  const size = `${formatMeasurement(line.length_cm)}×${formatMeasurement(line.width_cm)}×${formatMeasurement(line.height_cm)}`;
   const head = line.packaging_mode === "replaced" ? `换箱 ${size}` : line.packaging_mode === "original" ? `原箱 ${size}` : `${line.box_type}箱`;
   const bag = line.bag_material_id && line.bags_per_box ? ` · 袋 ${specs[line.bag_material_id] ?? ""}×${line.bags_per_box}/箱` : "";
-  return `${head} ${line.boxes}×${line.units_per_box}件 · ${line.gross_weight_kg}kg/箱${bag}`;
+  return `${head} ${line.boxes}×${line.units_per_box}件 · ${formatMeasurement(line.gross_weight_kg)}kg/箱${bag}`;
 }
 /** Completed boxes saved before 耗材清单 carry no packaging data; Rocky 2026-11-04: they can no
  * longer be changed. A legacy draft stays editable and is re-entered in the new format. */
@@ -84,7 +84,7 @@ export default function PackingWarehouseTable(p: Props) {
           options={[{ value: "declare", label: "报关" }, { value: "skip", label: "不报关" }, { value: "unknown", label: "未知" }]}
           onChange={(choice: "declare" | "skip" | "unknown") => { const next = choice === "declare" ? true : choice === "skip" ? false : null; if (next !== shown) p.onCustomsChange(row, next); }} />;
       }
-      case "package": { const values = row.box_set?.package_snapshot?.values ?? row.product_requirement.package; return values ? <span>{values.length_cm}×{values.width_cm}×{values.height_cm} cm<br />毛重 {values.gross_weight_g} g</span> : <Tag color="warning">缺资料，仓库须补填</Tag>; }
+      case "package": { const values = row.box_set?.package_snapshot?.values ?? row.product_requirement.package; return values ? <span>{formatMeasurement(values.length_cm)}×{formatMeasurement(values.width_cm)}×{formatMeasurement(values.height_cm)} cm<br />毛重 {formatMeasurement(values.gross_weight_g)} g</span> : <Tag color="warning">缺资料，仓库须补填</Tag>; }
       case "note": return <PackingNoteCell row={row} editable={p.can("notes") && !!p.onNoteSave} busy={p.busy} onSave={p.onNoteSave ?? (async () => false)} />;
       case "labels": return row.label_open_count ? <Tooltip title={`打开 ${row.label_open_count} 次，最后一次：${row.label_last_opened_by ?? "—"} · ${row.label_last_opened_at ? new Date(row.label_last_opened_at).toLocaleString("zh-CN", { hour12: false }) : "—"}`}>打开 {row.label_open_count} 次</Tooltip>
         : row.label_ready ? "未打开" : <Tooltip title={labelReason(row.label_block_reason)}><Tag color="warning">不能出标签</Tag></Tooltip>;
