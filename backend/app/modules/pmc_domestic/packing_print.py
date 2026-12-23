@@ -14,19 +14,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
+from app.modules.pmc_domestic.packing_label_data import label_data
 from app.modules.pmc_domestic.packing_models import PackingOrder, now
-from app.modules.pmc_domestic.packing_schemas import Candidate
 from app.modules.pmc_domestic.packing_service import missing, require_writable_database
 from app.modules.pmc_domestic.packing_users import user_names
-from app.modules.pmc_domestic.product_label import block_reason
 from app.modules.pmc_domestic.warehouse_models import PackingPrintLog
 from app.modules.pmc_domestic.warehouse_schemas import PrintCountRead, PrintKind, PrintLogRead
-
-
-def label_block(order: PackingOrder):
-    """这张单为什么出不了产品标签（None = 能出）；只看审批快照，与标签接口同一个校验。"""
-    snap = Candidate.model_validate(order.snapshot_json)
-    return block_reason(snap.gtin, snap.msku)
 
 
 def print_counts(
@@ -91,7 +84,7 @@ def record_prints(
     if set(visible) != set(unique):
         missing()
     if kind == "product_label":
-        reason = label_block(visible[unique[0]])
+        _, _, reason = label_data(session, [visible[unique[0]]])[unique[0]]
         if reason is not None:
             raise ApiError(code=reason, status_code=422)
     batch = uuid4()

@@ -47,6 +47,8 @@ test("packing-slip prints keep the old request body", async () => {
 
 test("422 label codes become plain reasons", () => {
   const Err = BackendRequestError as unknown as new (status: number, code: string) => Error;
+  expect(labelError(new Err(422, "PACKING_LABEL_LISTING_MISMATCH"))).toContain("Listing");
+  expect(labelError(new Err(422, "PACKING_LABEL_TEXT_INVALID"))).toContain("英文品名");
   expect(labelError(new Err(422, "PACKING_LABEL_MSKU_INVALID"))).toContain("MSKU 含特殊字符");
   expect(labelError(new Err(404, "NOT_FOUND"))).toContain("未审批");
 });

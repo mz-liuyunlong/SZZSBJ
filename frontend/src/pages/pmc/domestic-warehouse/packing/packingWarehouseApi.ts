@@ -23,7 +23,7 @@ export const recordPrints = (orderIds: string[], kind: PrintKind = "packing_slip
   backendRequest<{ batch_id: string; kind?: PrintKind; items: PrintCount[] }>(`${warehousePrefix}/print-logs`, { method: "POST", body: JSON.stringify(kind === "packing_slip" ? { order_ids: orderIds } : { order_ids: orderIds, kind }) });
 /** 产品标签（PRP pmc-domestic-packing-product-label）：带登录头取 PDF，再在新窗口打开。 */
 export const getProductLabel = (id: string) => backendFile(`${warehousePrefix}/orders/${encodeURIComponent(id)}/product-label.pdf`, "application/pdf");
-const labelReasons: Record<string, string> = { PACKING_LABEL_GTIN_MISSING: "审批快照里没有 GTIN，不能出标签", PACKING_LABEL_GTIN_INVALID: "GTIN 不对（不是 12～14 位数字或校验位不对），不能出标签", PACKING_LABEL_MSKU_MISSING: "审批快照里没有 MSKU，不能出标签", PACKING_LABEL_MSKU_INVALID: "MSKU 含特殊字符（只支持英文字母、数字和常用符号），不能出标签" };
+const labelReasons: Record<string, string> = { PACKING_LABEL_LISTING_MISMATCH: "找不到与审批快照一致的 Listing，请核对店铺、ItemID、SKU、MSKU 和 GTIN", PACKING_LABEL_TEXT_INVALID: "英文品名或 SKU 缺失或含不支持的字符，请核对商品资料", PACKING_LABEL_GTIN_MISSING: "审批快照里没有 GTIN，不能出标签", PACKING_LABEL_GTIN_INVALID: "GTIN 不对（不是 12～14 位数字或校验位不对），不能出标签", PACKING_LABEL_MSKU_MISSING: "审批快照里没有 MSKU，不能出标签", PACKING_LABEL_MSKU_INVALID: "MSKU 含特殊字符（只支持英文字母、数字和常用符号），不能出标签" };
 export const labelReason = (code?: string | null) => (code ? labelReasons[code] ?? "暂时不能出标签" : "");
 export const labelHelp = "产品标签：50×30mm，一张打包单 1 张，份数在打印机上设置";
 export function labelError(error: unknown) {

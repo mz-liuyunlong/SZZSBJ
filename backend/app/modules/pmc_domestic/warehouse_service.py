@@ -13,6 +13,7 @@ from app.modules.pmc_domestic.inbound_models import DomesticInboundBoard
 from app.modules.pmc_domestic.packing_fee import PackingPrices, resolve_line_materials
 from app.modules.pmc_domestic.packing_fee_review import frozen_fees
 from app.modules.pmc_domestic.packing_images import primary_images
+from app.modules.pmc_domestic.packing_label_data import label_data
 from app.modules.pmc_domestic.packing_models import (
     PackingAllocation,
     PackingEvent,
@@ -22,11 +23,10 @@ from app.modules.pmc_domestic.packing_models import (
 )
 from app.modules.pmc_domestic.packing_print import print_counts
 from app.modules.pmc_domestic.packing_rules import fingerprint
-from app.modules.pmc_domestic.packing_schemas import Candidate
 from app.modules.pmc_domestic.packing_service import PackingService, conflict, missing
 from app.modules.pmc_domestic.packing_stock_models import PackingExtraAllocation
 from app.modules.pmc_domestic.packing_users import user_names
-from app.modules.pmc_domestic.product_label import block_reason, filename, render_label
+from app.modules.pmc_domestic.product_label import filename, render_label
 from app.modules.pmc_domestic.warehouse_completion_rules import UNDER_REASONS
 from app.modules.pmc_domestic.warehouse_models import (
     PackingBoxLine,
@@ -195,16 +195,16 @@ class WarehouseService:
         prints = print_counts(self.session, [o.id for o in orders])
         labels = print_counts(self.session, [o.id for o in orders], "product_label")
         reviews = frozen_fees(self.session, {o.id: sets[o.id] for o in orders if o.id in sets})
+        label_info = label_data(self.session, orders)
         result = []
         for order in orders:
-            snap = Candidate.model_validate(order.snapshot_json)
+            snap, _, label_reason = label_info[order.id]
             box = sets.get(order.id)
             note = notes.get(order.id)
             product_rows = products.get((order.source_account_ref, order.sku), [])
             product = requirement(product_rows)
             printed = prints.get(order.id)
             opened = labels.get(order.id)
-            label_reason = block_reason(snap.gtin, snap.msku)
             balance = balances.get((order.source_account_ref, order.source_board_id))
             done = bool(box and box.completed_at)
             variance = cases.get(order.id)
@@ -373,11 +373,11 @@ class WarehouseService:
 
     def product_label(self, ident, accounts):
         """已审批、看得到的单的产品标签 PDF 和文件名；出不了 → 422 + 原因码。只读，不写库。"""
-        snap = Candidate.model_validate(self.order(ident, accounts).snapshot_json)
-        reason = block_reason(snap.gtin, snap.msku)
+        order = self.order(ident, accounts)
+        snap, title, reason = label_data(self.session, [order])[order.id]
         if reason is not None:
             raise ApiError(code=reason, status_code=422)
-        return render_label(snap.gtin, snap.msku), filename(snap.gtin, snap.msku)
+        return render_label(snap.gtin, snap.sku, title), filename(snap.gtin, snap.msku)
 
     def summary(self, q, accounts):
         ids = (

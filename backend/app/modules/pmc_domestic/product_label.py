@@ -2,19 +2,13 @@
 
 PRP：PRPs/pmc-domestic-packing-product-label.md。
 
-版式沿用 8088 在用的标签生成器（2026-10-10 按 Seller Center 官方样张解码核对，Rocky 2026-12-16
-看样张确认）：条码 → 条码下居中 GTIN 号 → 底行左 MSKU、右 "Made in China"；不印品名、不画静区。
-
-纯 Python，不加依赖：Code128 只用 Subset C（14 位数字 = 7 对），PDF 手写（矢量条、标准 14 字体
-Helvetica、不嵌字体）。输出与输入一一对应、不含时间戳，同一张单每次生成的字节相同。
-
-``block_reason`` 是唯一的校验：列表 / 详情的 ``label_ready`` / ``label_block_reason``、标签接口的
-422、计次接口的 422 都用它，三处口径不会分叉。
+快照确定条码和 SKU，已匹配的 Listing 提供英文标题。标准 PDF 字体，无额外依赖。
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Literal
 
 BlockReason = Literal[
@@ -22,6 +16,8 @@ BlockReason = Literal[
     "PACKING_LABEL_GTIN_INVALID",
     "PACKING_LABEL_MSKU_MISSING",
     "PACKING_LABEL_MSKU_INVALID",
+    "PACKING_LABEL_LISTING_MISMATCH",
+    "PACKING_LABEL_TEXT_INVALID",
 ]
 
 # Code128 码字 0..106 的条 / 空宽度（模块数，条起头）；106 = Stop（7 段 13 模块，含终止条）。
@@ -45,15 +41,44 @@ STOP = 106
 MM = 72 / 25.4
 PAGE_W_MM, PAGE_H_MM = 50.0, 30.0
 BAR_TOTAL_MM = PAGE_W_MM * 0.86  # 条码总宽约占标签 86%（与样张一致）
-BAR_HEIGHT_MM = 12.5
-BAR_BOTTOM_MM = 15.5
-GTIN_SIZE, GTIN_BASELINE_MM = 11, 11.0
-MSKU_SIZE, FOOT_BASELINE_MM, SIDE_MM = 10.5, 3.2, 3.0
-ORIGIN_SIZE = 9
-ORIGIN_TEXT = "Made in China"
-# Helvetica 字宽（AFM，千分之一字号）：数字都是 556；"Made in China" 合计 6447
+BAR_HEIGHT_MM = 11.5
+BAR_BOTTOM_MM = 15.8
+GTIN_SIZE, GTIN_BASELINE_MM = 9.8, 11.1
+FOOT_SIZE, FOOT_BASELINE_MM = 9.3, 2.3
 DIGIT_EM = 0.556
-ORIGIN_EM = 6.447
+# Times-Roman 的可打印 ASCII 字宽，单位为 1/1000 em，避免宽字符越过纸边。
+# fmt: off
+_TIMES_WIDTHS = (
+    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278,
+    500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444,
+    921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722,
+    556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500,
+    333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500,
+    500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+)
+# fmt: on
+TITLE_SIZE = 7.35
+
+
+def printable_title(title: str | None) -> str:
+    value = unicodedata.normalize("NFKC", " ".join((title or "").split()))
+    value = value.translate(str.maketrans("×‐‑–—‘’“”", "x----''" + '"' * 2))
+    if not value.isascii() or not value.isprintable() or not re.search("[A-Za-z]", value):
+        return ""
+    return value
+
+
+def short_title(title: str) -> str:
+    def fits(line):
+        return sum(_TIMES_WIDTHS[ord(c) - 32] for c in line) * TITLE_SIZE / 1000 <= 42 * MM
+
+    if len(title) <= 35 and fits(title):
+        return title
+    prefix = title[:30]
+    suffix = "..." + title[-2:]
+    while not fits(prefix + suffix):
+        prefix = prefix[:-1]
+    return prefix + suffix
 
 
 def gtin_check_ok(digits: str) -> bool:
@@ -118,39 +143,45 @@ def _pdf_text(value: str) -> str:
     return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def _content(gtin14: str, msku: str) -> bytes:
+def _content(gtin14: str, sku: str, title: str) -> bytes:
     width = PAGE_W_MM * MM
     y, height = BAR_BOTTOM_MM * MM, BAR_HEIGHT_MM * MM
     lines = ["0 g"]
     lines += [f"{_num(x)} {_num(y)} {_num(w)} {_num(height)} re" for x, w in bars(gtin14)]
     lines.append("f")
     gtin_x = (width - len(gtin14) * DIGIT_EM * GTIN_SIZE) / 2
-    origin_x = width - SIDE_MM * MM - ORIGIN_EM * ORIGIN_SIZE
-    for size, x, base, text in (
-        (GTIN_SIZE, gtin_x, GTIN_BASELINE_MM * MM, gtin14),
-        (MSKU_SIZE, SIDE_MM * MM, FOOT_BASELINE_MM * MM, msku),
-        (ORIGIN_SIZE, origin_x, FOOT_BASELINE_MM * MM, ORIGIN_TEXT),
+    # Helvetica 数字、字母的宽度上限按字符类别估算，长 SKU 缩小字号，留出 CN 的独立区域。
+    sku_em = sum(DIGIT_EM if c.isdigit() else 1 for c in sku)
+    sku_size = min(FOOT_SIZE, 34 * MM / sku_em)
+    for font, size, x, base, text in (
+        ("F1", GTIN_SIZE, gtin_x, GTIN_BASELINE_MM * MM, gtin14),
+        ("F2", TITLE_SIZE, 3.8 * MM, 7.8 * MM, short_title(title)),
+        ("F1", sku_size, 3.2 * MM, FOOT_BASELINE_MM * MM, sku),
+        ("F1", FOOT_SIZE, 40 * MM, FOOT_BASELINE_MM * MM, "CN"),
     ):
-        lines.append(f"BT /F1 {_num(size)} Tf {_num(x)} {_num(base)} Td ({_pdf_text(text)}) Tj ET")
+        lines.append(
+            f"BT /{font} {_num(size)} Tf {_num(x)} {_num(base)} Td ({_pdf_text(text)}) Tj ET"
+        )
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
-def render_label(gtin: str, msku: str) -> bytes:
-    """一张 50×30mm 单页 PDF。调用方先用 ``block_reason`` 拦掉不能出的单。"""
-    if block_reason(gtin, msku) is not None:
-        raise ValueError("label inputs must pass block_reason first")
-    gtin14 = gtin.strip().zfill(14)
-    stream = _content(gtin14, msku.strip())
+def render_label(gtin: str, sku: str, title: str) -> bytes:
+    """只接受通过身份核对的标签内容。"""
+    title = printable_title(title)
+    if block_reason(gtin, sku) is not None or not title:
+        raise ValueError("invalid label text")
+    stream = _content(gtin.strip().zfill(14), sku.strip(), title)
     w, h = _num(PAGE_W_MM * MM), _num(PAGE_H_MM * MM)
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] "
-            "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            "/Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R >>"
         ).encode("ascii"),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>",
     ]
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
