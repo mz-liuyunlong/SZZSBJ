@@ -212,6 +212,12 @@ export const navigation: NavigationGroup[] = [
       page('ads', 'sem_billing', 'SEM 账单', '/ads/sem/billing', {
         sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem:view',
       }),
+      page('ads', 'billing', 'ADS账单', '/ads/sem/ads-billing', {
+        sidebarSection: 'ads-sem', status: 'testing', readOnly: true,
+        viewPermissionKey: 'page:ads:billing:view', source: 'new_postgres',
+        help: { enabled: true, title: 'ADS账单使用说明', helpUrl: '/help/ads-billing.html', openInNewTab: true },
+        sourceTables: ['fact_ads_billing_invoices', 'fact_ads_billing_invoice_items'],
+      }),
     ],
   },
   {

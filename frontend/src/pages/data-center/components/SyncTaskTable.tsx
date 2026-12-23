@@ -130,7 +130,9 @@ function SyncTaskTable({
       dataIndex: "lastStatus",
       key: "lastStatus",
       width: 124,
-      render: (_, row) => row.lastStatus === "已调度" && row.wfsReports?.length
+      render: (_, row) => row.adsBillingProgress
+        ? <StatusTagCell label={row.adsBillingProgress} color={statusColors[row.lastStatus]} />
+        : row.lastStatus === "已调度" && row.wfsReports?.length
         ? <WfsProgress reports={row.wfsReports} compact />
         : <StatusTagCell label={row.lastStatus} color={statusColors[row.lastStatus]} />,
     },

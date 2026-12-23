@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## ADS-BILLING-1223 · 仅 CN2501 本机试点
+
+[决策](../data-sources/decisions/ads-billing-decision.md) · [API](../api/ads-billing-cn2501.md) · [PRP](../../PRPs/ads-billing-cn2501.md)。Windows → /api/ads/billing/device → gov_ads_billing_attempts → Celery → fact_ads_billing_invoices / fact_ads_billing_invoice_items → GET /api/ads/billing/invoices 和单据详情。任务中心按账户范围返回 ads_billing_progress。状态 candidate，禁止用于财务结算或生产。
+
 ## 2026-12-18 仓库打包产品标签（迁移 0132，candidate）
 
 PRP：`PRPs/pmc-domestic-packing-product-label.md`；API：`docs/api/pmc-domestic-packing-materials-api.md` D5。不调领星 / 沃尔玛，GTIN / MSKU / SKU 只取打包单审批快照。列表、详情、PDF 和标签计次按来源账号、店铺、ItemID、SKU、MSKU 和 GTIN 校验 dim_walmart_listings，仅使用匹配的 title。详见 [取数决策](../data-sources/decisions/pmc-warehouse-label-title-decision.md)。

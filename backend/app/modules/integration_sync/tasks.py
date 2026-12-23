@@ -1,6 +1,7 @@
 import logging
 from uuid import UUID
 
+import app.modules.ads_billing.publish  # noqa: F401
 import app.modules.media_assets.tasks  # noqa: F401
 from app.celery_app import (
     celery_app,
@@ -53,6 +54,14 @@ def scheduler_tick() -> None:
     with get_session_factory()() as session:
         scheduler = IntegrationSchedulerService(session)
         scheduler.recover_expired_runs()
+        # Local pilot failures must not block unrelated scheduled tasks.
+        try:
+            from app.modules.ads_billing.publish import recover_handoffs
+
+            recover_handoffs(session)
+        except Exception as exc:
+            session.rollback()
+            logger.warning("ads_handoff_recovery_failed error_type=%s", type(exc).__name__)
         if integration_sync_execution_queue_enabled():
             canceled = IntegrationSyncRepository(session).cancel_covered_scheduled_runs(utc_now())
             session.commit()
