@@ -178,25 +178,6 @@ def wfs_lines(
     )
 
 
-def latest_storage_period(session: Session, *, store_id: str, before: date) -> str | None:
-    """当期没有仓储费报表时用最近一期（主方案 §0.3）。"""
-    line = WalmartWfsFeeLine
-    return session.scalar(
-        select(line.report_key)
-        .where(
-            line.source_account_ref == SOURCE_REF,
-            line.store_id == store_id,
-            line.fee_source == "storage",
-            line.report_key.is_not(None),
-            line.report_date < before,
-            line.missing_since.is_(None),
-            not_superseded(line.extra),
-        )
-        .order_by(line.report_date.desc())
-        .limit(1)
-    )
-
-
 def sem_spend(
     session: Session, *, store_id: str, start: date, end: date
 ) -> list[tuple[date, str, Decimal]]:

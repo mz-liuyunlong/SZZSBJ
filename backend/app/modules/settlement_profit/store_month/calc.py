@@ -235,7 +235,6 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         bill_rows=bill_rows,
         settlement_wfs=[_wfs_in(r) for r in settlement],
         storage_wfs=storage,
-        storage_fallback={},
         inbound_wfs=[_wfs_in(r) for r in fee_periods.inbound_lines(settlement, plan)],
         fee_periods=plan,
         sem=sem,

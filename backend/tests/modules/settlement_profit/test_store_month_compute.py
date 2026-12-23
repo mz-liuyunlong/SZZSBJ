@@ -116,7 +116,6 @@ def inputs(**changes) -> StoreMonthInputs:
         bill_rows={P1.key: []},
         settlement_wfs=[],
         storage_wfs={},
-        storage_fallback={},
         inbound_wfs=[],
         sem=[],
         ads=None,

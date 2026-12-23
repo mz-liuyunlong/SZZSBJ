@@ -143,8 +143,7 @@ class StoreMonthInputs:
     order_lines: list[OrderLineIn]
     bill_rows: dict[str, list[BillRow]]  # 期 → 该期全部账单明细
     settlement_wfs: list[WfsLineIn]  # WFS 费用明细 settlement 来源（原行 + 分摊子行）
-    storage_wfs: dict[str, list[WfsLineIn]]  # 期 → 该期（或最近一期）仓储费报表行
-    storage_fallback: dict[str, str]  # 期 → 用了哪一期的报表（当期没有时）
+    storage_wfs: dict[str, list[WfsLineIn]]  # 期 → 当期仓储费报表行
     inbound_wfs: list[WfsLineIn]
     sem: list[tuple[date, str, Decimal]]  # (日期, ItemID, 花费)
     ads: Sequence[tuple[date, str | None, str | None, Decimal | None]] | None
@@ -276,6 +275,38 @@ def _store_profit(
     }
 
 
+def _storage_weights(
+    lines: Iterable[WfsLineIn], report_key: str
+) -> tuple[dict[str, Decimal], str | None]:
+    report = [row for row in lines if row.period_key == report_key and row.fee_type == "StorageFee"]
+    if not report:
+        return {}, "no_storage_report"
+
+    # WFS preserves both the original fee and its split rows. Count its item attribution once.
+    parent_amounts = {row.id: row.amount_usd for row in report if not row.parent_id}
+    child_totals: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for row in report:
+        if row.parent_id:
+            child_totals[row.parent_id] += row.amount_usd
+    if any(parent_amounts.get(key) != amount for key, amount in child_totals.items()):
+        return {}, "storage_split_incomplete"
+
+    net: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for row in report:
+        if row.id in child_totals or not row.amount_usd:
+            continue
+        if not row.item_id:
+            return {}, "storage_item_missing"
+        net[row.item_id] += row.amount_usd
+
+    # Net reversals on the same item before computing its share. Opposite net signs
+    # across items cannot be expressed by the existing non-negative allocation weights.
+    if any(v > 0 for v in net.values()) and any(v < 0 for v in net.values()):
+        return {}, "storage_mixed_sign_basis"
+    weights = {item: abs(value) for item, value in net.items() if value}
+    return weights, None if weights else "storage_zero_basis"
+
+
 def _in_period(day: date, period: PeriodIn) -> bool:
     return period.start is not None and period.end is not None and period.start <= day <= period.end
 
@@ -381,7 +412,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     # 3. 评价加速器权重（按月：快照日落在本月各期窗口内）
     windows = [(p.start, p.end) for p in inputs.periods if p.start and p.end]
     chosen = month_snapshots(inputs.snapshots, windows)  # type: ignore[arg-type]
-    enrolled = {s.item_id for s in inputs.snapshots}
+    enrolled = {s.item_id for s in chosen}
     enrolled_sales = {item: sales_amount[item] for item in enrolled}
     ra = review_accelerator_weights(chosen, enrolled_sales, inputs.price_formula)
 
@@ -529,15 +560,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     for period in inputs.periods:
         dests = by_dest.get(period.key, Counter())
         # 仓储费：按当期明细分摊，不借其他账期的商品权重
-        storage_weights: Counter[str] = Counter()
-        for line in inputs.storage_wfs.get(period.key, []):
-            if line.item_id:
-                storage_weights[line.item_id] += abs(line.amount_usd)
-        notes = []
-        if period.key in inputs.storage_fallback:
-            notes.append(f"latest_report:{inputs.storage_fallback[period.key]}")
-        if not storage_weights and dests.get("storage_fee"):
-            notes.append("no_storage_report")
+        storage_weights, gap = _storage_weights(inputs.storage_wfs.get(period.key, []), period.key)
+        notes = [gap] if gap and dests.get("storage_fee") else []
         allocate(
             "storage_fee",
             period,
