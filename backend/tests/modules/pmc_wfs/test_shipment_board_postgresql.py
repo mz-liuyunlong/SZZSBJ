@@ -291,6 +291,42 @@ def test_shipping_list_link_shipped_and_lingxing_eta(session: Session) -> None:
     assert rows["SYNNOLISTGDM"].shipped and rows["SYNNOLISTGDM"].main_shipping_list_code is None
 
 
+def test_valid_primary_dispatch_and_actual_date(session: Session) -> None:
+    void = sp_record("SP-A", cargo_codes=["SYNMIXGDM", "SYNVOIDGDM"], logistics=[])
+    void["shipping_status"] = "已作废"
+    void["arrival_time"] = "2026-11-03"
+    waiting = sp_record("SP-B", cargo_codes=["SYNMIXGDM"], logistics=[])
+    waiting["shipping_status"] = "待发货"
+    later = sp_record("SP-C", cargo_codes=["SYNMIXGDM"], logistics=[])
+    later["actual_delivery_time"] = "2026-10-08 13:00:00"
+    first = sp_record("SP-D", cargo_codes=["SYNMIXGDM", "SYNPENDGDM"], logistics=[])
+    first["actual_delivery_time"] = "2026-10-08 00:01:00"
+    seed(
+        session,
+        [
+            cargo("SYNMIXGDM"),
+            cargo(
+                "SYNVOIDGDM",
+                status="AWAITING_DELIVERY",
+                goods=[{**good("SYN-A"), "shipments_num": "0"}],
+            ),
+            cargo("SYNPENDGDM", status="PENDING_SHIPMENT_DETAILS"),
+        ],
+        lists=[void, waiting, later, first],
+    )
+    rows = shipments_of(session, build(session))
+    mixed = rows["SYNMIXGDM"]
+    assert mixed.main_shipping_list_code == "SP-D" and mixed.shipped
+    assert mixed.other_shipping_list_codes == ["SP-C", "SP-B"]
+    assert mixed.ship_date == date(2026, 10, 8)
+    only_void = rows["SYNVOIDGDM"]
+    assert only_void.main_shipping_list_code is None and not only_void.other_shipping_list_codes
+    assert only_void.ship_date is None and only_void.arrival_date is None
+    assert not only_void.shipped and not only_void.in_transit
+    pending = rows["SYNPENDGDM"]
+    assert pending.ship_date == mixed.ship_date and not pending.in_transit
+
+
 def test_pending_details_or_zero_shipped_awaiting_is_not_shipped(session: Session) -> None:
     zero = cargo(
         "SYNZEROGDM", status="AWAITING_DELIVERY", goods=[{**good("SYN-A"), "shipments_num": "0"}]

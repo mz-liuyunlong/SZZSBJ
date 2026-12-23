@@ -415,12 +415,19 @@ def _verify_sp(db, monkeypatch):
     lx.sync(
         db,
         lx.LingxingWfsShipmentListSyncHandler,
-        [lx.ship_page([lx.cargo("S1", shipping_lists=["SP1"]), lx.cargo("S2")])],
+        [lx.ship_page([lx.cargo("S1", shipping_lists=["SP1", "SPX"]), lx.cargo("S2")])],
     )
     sp1 = lx.sp_record("SP1", cargo_codes=["S1", "S2"], logistics=[("L1", "T1")])
     sp2 = lx.sp_record("SP2", cargo_codes=["S2"], logistics=[])
     sp2["shipping_status"] = "待发货"
-    lx.sync(db, lx.LingxingWfsShippingListSyncHandler, [lx.sp_page([sp1, sp2])])
+    void = lx.sp_record("SPX", cargo_codes=["S1"], logistics=[("DEAD", "VOIDTRACK")])
+    void["shipping_status"] = "已作废"
+    sp1["actual_delivery_time"] = "2026-10-05 16:00:00"
+    lx.sync(
+        db,
+        lx.LingxingWfsShippingListSyncHandler,
+        [lx.sp_page([sp1, sp2], total=3), lx.sp_page([void], total=3, no=2)],
+    )
     _ticket(db, order, "SUCCEEDED")
     ticket = db.scalar(sa.select(WfsCreationTicket))
     ticket.result = {"shipments": {"S1": {}, "S2": {}, "S3": {}}}
@@ -430,6 +437,9 @@ def _verify_sp(db, monkeypatch):
     assert result.counts.shipped == 1 and result.counts.created == 2
     assert [r.shipment_id for r in result.items] == ["S1"]
     assert result.items[0].shipping.dispatches[0].numbers == ["L1", "T1"]
+    assert [d.code for d in result.items[0].shipping.dispatches] == ["SP1"]
+    assert result.items[0].shipping.dispatches[0].shipped_at.day == 5
+    assert reader.list(RowQuery(keyword="VOIDTRACK")).total == 0
     assert reader.list(RowQuery(keyword="T1")).total == 2
     assert reader.list(RowQuery(keyword="S1")).total == 1
     for accounts, stores in (({account}, frozenset({"other"})), ({"other"}, None)):
@@ -438,7 +448,7 @@ def _verify_sp(db, monkeypatch):
     assert reader.list(RowQuery(keyword="S2")).items[0].shipping.message == "部分发货"
     assert reader.list(RowQuery(keyword="S3")).items[0].shipping.message == "等待领星同步"
     db.scalar(
-        sa.select(lx.LingxingShippingListItem).filter_by(cargo_code="S1")
+        sa.select(lx.LingxingShippingListItem).filter_by(cargo_code="S1", shipping_list_code="SP1")
     ).missing_since = lx.NOW
     db.flush()
     assert reader.list(RowQuery(statuses=["shipped"])).total == 0
