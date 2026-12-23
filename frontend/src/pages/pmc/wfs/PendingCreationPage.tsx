@@ -27,10 +27,10 @@ export const STORE_SETTINGS_PATH = "/pmc/settings/wfs/stores";
 type CardKey = RowStatus | "overdue";
 const initialFilters = (): BoardFilters => ({ keyword: "", only_test: false, statuses: [], only_overdue: false });
 const cardTone: Record<CardKey, "normal" | "success" | "warning" | "danger"> = {
-  pending: "normal", overdue: "danger", submitting: "normal", failed: "danger", created: "success",
+  pending: "normal", overdue: "danger", submitting: "normal", failed: "danger", created: "warning", shipped: "success",
 };
-const cardIcon: Record<CardKey, string> = { pending: "待", overdue: "超", submitting: "提", failed: "败", created: "建" };
-const CARDS: CardKey[] = ["pending", "overdue", "submitting", "failed", "created"];
+const cardIcon: Record<CardKey, string> = { pending: "待", overdue: "超", submitting: "提", failed: "败", created: "建", shipped: "发" };
+const CARDS: CardKey[] = ["pending", "overdue", "submitting", "failed", "created", "shipped"];
 
 export default function PendingCreationPage({ page, scope = "anonymous" }: { page: NavigationPage; scope?: string }) {
   const client = useQueryClient();
@@ -64,7 +64,8 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
     overdue: `打包完成满 ${overdueDays} 天还没建货件`,
     submitting: "已确认创建，在等 Walmart 结果",
     failed: "Walmart 拒绝或查询超时",
-    created: "已有货件号，还没发货",
+    created: "包括待同步、未发货、部分发货和待核实货件",
+    shipped: "关联的领星发货单均已发货",
   };
   return <PageShell page={page}>
     {messageHolder}
@@ -74,7 +75,7 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
         <div className="wfs-create__title-row">
           <div>
             <h1>待创建货件</h1>
-            <Typography.Text type="secondary">国内仓打包完成 → 选择发货箱数 → 确认创建（直接提交 Walmart）→ 已创建未发货。{meta?.pending_from ? ` 只列 ${meta.pending_from} 及以后打包完成的单。` : ""}</Typography.Text>
+            <Typography.Text type="secondary">国内仓打包完成 → 选择发货箱数 → 确认创建（直接提交 Walmart）→ 领星同步确认发货。{meta?.pending_from ? ` 只列 ${meta.pending_from} 及以后打包完成的单。` : ""}</Typography.Text>
           </div>
           <Space size={8} wrap>
             <Button disabled={list.isFetching} onClick={() => void refresh()}>刷新</Button>
@@ -90,7 +91,7 @@ export default function PendingCreationPage({ page, scope = "anonymous" }: { pag
               const [from, to] = values ?? [null, null];
               commit({ ...filters, completed_from: from?.format("YYYY-MM-DD"), completed_to: to?.format("YYYY-MM-DD") });
             }} />
-            <CommittedSearch key={filters.keyword} className="wfs-create__search" typeAriaLabel="待创建货件搜索类型" typeValue="all" typeOptions={[{ value: "all", label: "全部" }]} inputAriaLabel="搜索待创建货件" inputValue={filters.keyword} inputPlaceholder="PK / SKU / ItemID / GTIN / 单号 / 货件号" searchAriaLabel="搜索待创建货件" onCommit={({ keyword }) => commit({ ...filters, keyword })} />
+            <CommittedSearch key={filters.keyword} className="wfs-create__search" typeAriaLabel="待创建货件搜索类型" typeValue="all" typeOptions={[{ value: "all", label: "全部" }]} inputAriaLabel="搜索待创建货件" inputValue={filters.keyword} inputPlaceholder="PK / SKU / ItemID / GTIN / 单号 / 货件号 / SP / 运单" searchAriaLabel="搜索待创建货件" onCommit={({ keyword }) => commit({ ...filters, keyword })} />
             <Checkbox checked={filters.only_test} onChange={(e) => commit({ ...filters, only_test: e.target.checked })}>只看测试单</Checkbox>
             <ResetButton aria-label="重置待创建货件筛选" onClick={() => commit(initialFilters())} />
             <span className="wfs-create__toolbar-actions">

@@ -10,7 +10,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/rows` | 一行 = 一个打包单 × 一个货件。待创建行：惠州仓（16168）已审批、已点打包完成、还有箱子没被货件占用的打包单（被挡住的也列出并写明原因）；货件行：`ops_wfs_creation_tickets` 每票一行，建成后每个货件一行。参数：`store_id`、`keyword`（PK / SKU / ItemID / GTIN / MSKU / 单号 / 货件号；四种状态都按这些字段搜）、`only_test`、`completed_from` / `completed_to`（北京日期）、`statuses`（可重复：`pending` / `submitting` / `failed` / `created`）、`only_overdue`、`page`、`page_size`（≤200）。返回 `items`、`total`、`counts`（四种状态 + `overdue`）。 |
+| GET | `/rows` | 一行 = 一个打包单 × 一个货件。待创建行：惠州仓（16168）已审批、已点打包完成、还有箱子没被货件占用的打包单（被挡住的也列出并写明原因）；货件行：`ops_wfs_creation_tickets` 每票一行，建成后每个货件一行。参数：`store_id`、`keyword`（PK / SKU / ItemID / GTIN / MSKU / 单号 / 货件号；另可搜发货单号和运单号）、`only_test`、`completed_from` / `completed_to`（北京日期）、`statuses`（可重复：`pending` / `submitting` / `failed` / `created` / `shipped`）、`only_overdue`、`page`、`page_size`（≤200）。返回 `items`、`total`、`counts`（五种状态 + `overdue`）。 |
 | GET | `/options` | 店铺下拉（`dim_lingxing_stores`）和标红天数 `overdue_days`（固定 3）。 |
 
 ## 起算日（Rocky 2026-12-08）
@@ -51,3 +51,8 @@
 执行（`creation_worker`，与 8088 的 14 次真实创建同顺序）：首次提交前分配我方单号 `PMC-<店铺码>-<YYYYMMDD>-<序号>`（= Walmart `inboundOrderId`），先按单号查一次（Walmart 已有就换下一个号），再创建，创建后马上回读拿 FC，再取箱唛。Walmart 拒绝 → 创建失败、写原因、放回箱子；结果不明（超时 / 5xx）→ 提交中，每 3 分钟按单号回查一次，最多 10 次，仍查不到 → 失败、放回箱子。同一单号绝不盲目重发。
 
 任务中心：「WFS 创建结果拉取」（provider `walmart`，interface `wfsCreationResultPoll`，执行族 `wfs_creation`），发版时用 `scripts/bootstrap_wfs_creation_task.py <来源账号>` 登记（配置开、定时关），上线时在任务中心打开每 3 分钟的定时。这个任务只接手动 / 定时 / 重试，不接补数据（建补数据运行 409 `WFS_CREATION_BACKFILL_NOT_SUPPORTED`）。「确认创建」和「重试」只在这个任务已登记、开着、且每 3 分钟的定时已打开时才放行（否则 503 `WFS_CREATION_TASK_NOT_READY`，不占箱子；页面按钮置灰写原因；定时打开但时间写错、不会触发的也算没准备好），保证确认过的票不会停在队列里没人处理（#413 终审）。回查时只有 Walmart 明确回复「没有这票」才计入 10 次；回查本身失败（超时 / 429 / 5xx / 网络）只记一条 `poll_query_failed` 事件，不计次、不判失败、不放箱子，3 分钟后再查。提交过程中程序中途断掉的票（提交中、超过 10 分钟没有回查记录）同样并入 3 分钟回查。立即运行没建出来时，操作记录里有一条 `waiting_task_center` 事件，`evidence.code` 写原因（`WFS_CREATION_TASK_NOT_REGISTERED` / `SYNC_CONFIG_DISABLED` / `SYNC_INTERFACE_DISABLED` / 任务中心的错误码）。
+
+## 方案 A · GET /rows
+成功货件的 shipping 提供 message、last_seen_at 和 dispatches。每张发货单含 code、status、shipped_at（优先 actual_delivery_at，其次 delivery_at）、provider_id、numbers 和 last_seen_at。时间按 UTC 返回。无对应货件时仅提示等待同步。未映射店铺、缺失记录和不属于该来源账号的 SP 不作发货凭证。
+
+已关联且单号齐全、所有有效 SP 均为已发货、已签收或已完成时计入 shipped。状态为空值且有发货时间可作为补充证据。部分发货或待核实仍计入 created。计数在状态筛选和分页前计算。账号、店铺及权限校验与原列表相同。回退本切片无需迁移。
