@@ -47,7 +47,12 @@ interface Invoice {
 interface Listing {
   is_preview?: boolean;
   last_success: string | null;
-  stores: { store_id: string; store_code: string; store_name: string; advertiser_id: string }[];
+  stores: {
+    store_id: string;
+    store_code: string;
+    store_name: string;
+    advertiser_id: string;
+  }[];
   currency_code: string;
   invoices: Invoice[];
 }
@@ -80,7 +85,9 @@ const status = (i: Invoice) =>
   i.payment_status === "PAID" ? (
     <Tag color="success">已支付</Tag>
   ) : (
-    <Tag color={i.payment_status === "FAILED" ? "error" : "warning"}>{i.payment_status === "FAILED" ? "支付失败" : "待支付"}</Tag>
+    <Tag color={i.payment_status === "FAILED" ? "error" : "warning"}>
+      {i.payment_status === "FAILED" ? "支付失败" : "待支付"}
+    </Tag>
   );
 function Metrics({ items }: { items: [string, string | number][] }) {
   return (
@@ -182,7 +189,7 @@ function Detail({
         <Typography.Text type="secondary">
           投放总额 {money(invoice.total_delivery_amount)} − 广告抵扣{" "}
           {money(invoice.credit_amount)} + 税额 {money(invoice.tax_amount)} =
-          含税净额 {sum([invoice.net_billable_amount,invoice.tax_amount])}
+          含税净额 {sum([invoice.net_billable_amount, invoice.tax_amount])}
         </Typography.Text>
         <Flex justify="space-between">
           <Typography.Text strong>
@@ -251,7 +258,7 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
     retry: false,
   });
   const data = query.data;
-  const stores = new Map(data?.stores.map(s => [s.store_id, s]));
+  const stores = new Map(data?.stores.map((s) => [s.store_id, s]));
   const label = (id: string) => {
     const s = stores.get(id);
     return s ? s.store_name + "（" + s.store_code + "）" : "—";
@@ -354,16 +361,16 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
             message="测试环境 · 以下为模拟账单，仅用于核对页面交互。紫鸟采集与定时同步已关闭。"
           />
         )}
-        {query.isError && (
-          query.error instanceof BackendRequestError && query.error.status === 403 ? (
+        {query.isError &&
+          (query.error instanceof BackendRequestError &&
+          query.error.status === 403 ? (
             <Alert
               type="info"
               message="当前环境尚未开放 ADS 账单，或账号没有对应店铺的查看权限。"
             />
           ) : (
             <Alert type="error" message="账单加载失败，请稍后刷新" />
-          )
-        )}
+          ))}
         {!query.isError && (
           <>
             <Card size="small">
@@ -374,7 +381,12 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
                   allowClear
                   placeholder="全部店铺"
                   style={{ width: 205 }}
-                  options={data?.stores.map(s => ({label: label(s.store_id), value:s.store_id})) ?? []}
+                  options={
+                    data?.stores.map((s) => ({
+                      label: label(s.store_id),
+                      value: s.store_id,
+                    })) ?? []
+                  }
                   value={filters.store}
                   onChange={(v) => update({ store: v })}
                 />
@@ -420,7 +432,11 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
                   placeholder="支付状态"
                   style={{ width: 110 }}
                   value={filters.status}
-                  options={[{ label: "已支付", value: "PAID" },{ label:"待支付", value:"PENDING" },{label:"支付失败",value:"FAILED"}]}
+                  options={[
+                    { label: "已支付", value: "PAID" },
+                    { label: "待支付", value: "PENDING" },
+                    { label: "支付失败", value: "FAILED" },
+                  ]}
                   onChange={(v) => update({ status: v })}
                 />
                 <Button

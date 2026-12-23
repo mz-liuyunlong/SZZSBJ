@@ -19,10 +19,20 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
       };
     if (path === "/api/ads/billing/invoices")
       data = {
-        stores: [{store_id: "fixture",
-        store_code: "TEST01",
-        store_name: "模拟店铺",
-        advertiser_id: "123"},{store_id:"second",store_code:"TEST02",store_name:"第二店铺",advertiser_id:"456"}],
+        stores: [
+          {
+            store_id: "fixture",
+            store_code: "TEST01",
+            store_name: "模拟店铺",
+            advertiser_id: "123",
+          },
+          {
+            store_id: "second",
+            store_code: "TEST02",
+            store_name: "第二店铺",
+            advertiser_id: "456",
+          },
+        ],
         currency_code: "USD",
         last_success: "2026-12-01T09:00:00Z",
         invoices: ["10001", "10002"].map((invoice_id, i) => ({
@@ -77,7 +87,7 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
     .click();
   await expect(page.getByText("10002", { exact: true })).toHaveCount(0);
   await page.getByPlaceholder("搜索账单号").fill("10001");
-  await expect(page.getByText("10002", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("10001", { exact: true })).toBeVisible();
   await page.getByText("查看明细", { exact: true }).click();
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByText("模拟广告")).toBeVisible();

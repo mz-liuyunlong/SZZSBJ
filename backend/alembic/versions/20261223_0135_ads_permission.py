@@ -22,7 +22,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     if op.get_bind().scalar(
         sa.text(
-            "SELECT 1 FROM app_role_permissions WHERE permission_key='page:ads:billing:view' LIMIT 1"
+            "SELECT 1 FROM app_role_permissions "
+            "WHERE permission_key='page:ads:billing:view' LIMIT 1"
         )
     ):
         raise RuntimeError("Remove ADS billing role grants before downgrade")
