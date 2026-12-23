@@ -110,7 +110,7 @@ test("choosing 原箱 fills the empty fields from the Lingxing carton spec and k
   expect(screen.getByDisplayValue("35.0000")).toBeInTheDocument();
   expect(screen.getByDisplayValue("11.9000")).toBeInTheDocument();
   expect(screen.getByDisplayValue("50")).toBeInTheDocument(); // units per box already filled: not replaced by 40
-  expect(screen.getByText(/领星外箱规格：51×36×35 cm，每箱 40 件，毛重 11\.9 kg/)).toBeInTheDocument();
+  expect(screen.getByText(/领星外箱规格：51\.00×36\.00×35\.00 cm，每箱 40 件，毛重 11\.90 kg/)).toBeInTheDocument();
 });
 
 test("without a Lingxing carton spec 原箱 asks for manual entry", async () => {
@@ -130,5 +130,5 @@ test("out-of-range or zero Lingxing values are shown as — and not filled in (#
   expect(await screen.findByDisplayValue("36.0000")).toBeInTheDocument();
   expect(screen.queryByDisplayValue("0.0000")).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue("500.0000")).not.toBeInTheDocument();
-  expect(screen.getByText(/领星外箱规格：—×36×— cm，每箱 40 件，毛重 — kg/)).toBeInTheDocument();
+  expect(screen.getByText(/领星外箱规格：—×36\.00×— cm，每箱 40 件，毛重 — kg/)).toBeInTheDocument();
 });
