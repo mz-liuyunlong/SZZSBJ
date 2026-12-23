@@ -8,13 +8,13 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from app.modules.settlement_profit.order_review.rules import BillRow
+from app.modules.settlement_profit.order_review.rules import BillRow, group_order_rows
 from app.modules.settlement_profit.store_month import bill_types
 from app.modules.settlement_profit.store_month.allocate import (
     PriceFormula,
@@ -23,7 +23,11 @@ from app.modules.settlement_profit.store_month.allocate import (
     month_snapshots,
     review_accelerator_weights,
 )
+from app.modules.settlement_profit.store_month.fee_periods import FeePeriods
 from app.modules.settlement_profit.transaction_types import type_code
+
+if TYPE_CHECKING:
+    from app.modules.integration_sync.ad_store_attribution import StoreSpend
 
 ZERO = Decimal("0")
 TOLERANCE = Decimal("0.01")
@@ -51,6 +55,7 @@ ALLOCATED_COLUMN = {
 }
 # 没有数据源的列（方案 §9 第 5 条）：每行都记；包装费不挡结账（SP-4 用）
 GAP_AD_SB = "ad_sb_no_source"
+AD_GAPS = {"sp": "ad_sp", "sb": GAP_AD_SB, "sv": "ad_sv", "sem": "sem"}
 GAP_DISPOSAL_VALUE = "disposal_value"
 GAP_PACKING = "packing_fee"
 GAP_LAYER2 = "pending_layer2"
@@ -69,6 +74,7 @@ class PeriodIn:
     end: date | None
     rate: Decimal | None  # 该期账单日所在月的美元汇率
     walmart_payable: Decimal | None = None
+    line_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,10 +147,14 @@ class StoreMonthInputs:
     storage_fallback: dict[str, str]  # 期 → 用了哪一期的报表（当期没有时）
     inbound_wfs: list[WfsLineIn]
     sem: list[tuple[date, str, Decimal]]  # (日期, ItemID, 花费)
-    ads: list[tuple[date, str, str, Decimal]] | None  # None = 待数据
+    ads: Sequence[tuple[date, str | None, str | None, Decimal | None]] | None
     snapshots: list[Snapshot]  # 每份快照带自己快照日的售价
     price_formula: PriceFormula = field(default_factory=PriceFormula)
     adjustments: list[AdjustmentIn] = field(default_factory=list)  # 只放生效中（active）的
+    ad_covered: set[tuple[date, str]] = field(default_factory=set)
+    ad_issues: Counter[date] = field(default_factory=Counter)
+    fee_periods: FeePeriods | None = None
+    ad_store_only: list[StoreSpend] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- 输出
@@ -216,6 +226,56 @@ def _item_key(
     return None, (msku or "").strip() or (sku or "").strip() or "未知"
 
 
+STORE_PROFIT_VERSION = "walmart_paid_v1"
+
+
+def _store_profit(
+    period: PeriodIn,
+    rows: list[BillRow],
+    orders: list[OrderLineIn],
+    bill: Decimal,
+    destinations: Mapping[str, Decimal],
+    failed: bool,
+    unknown: bool,
+) -> dict[str, Any]:
+    """店铺实扣独立于商品归属。先核原始应付，再排除公司项和已含在头程的入仓费。"""
+    ads = destinations.get("ad_diff", ZERO)
+    inbound = destinations.get("inbound_diff", ZERO)
+    company = destinations.get("company_income", ZERO)
+    net = bill + ads
+    snapshot = {
+        "version": STORE_PROFIT_VERSION,
+        "line_count": len(rows),
+        "ads_charged_usd": str(-ads),
+        "net_usd": str(net),
+    }
+    if not rows or period.line_count != len(rows):
+        return {**snapshot, "blocked": "bill_lines"}
+    if period.walmart_payable is None or net + inbound + company != period.walmart_payable:
+        return {**snapshot, "blocked": "payable"}
+    if failed or unknown or any((r.currency_code or "").upper() != "USD" for r in rows):
+        return {**snapshot, "blocked": "reconcile"}
+    # 正负订单可能互抵，即使金额对平也必须检查成本来源的订单组数。
+    if len(group_order_rows(rows)) != len(orders):
+        return {**snapshot, "blocked": "orders"}
+    if period.rate is None or period.rate <= ZERO:
+        return {**snapshot, "blocked": "fx"}
+    usd = cny = ZERO
+    for line in orders:
+        if line.cost_total_usd is None or line.cost_total_cny is None:
+            return {**snapshot, "blocked": "cost"}
+        usd += line.cost_total_usd
+        cny += line.cost_total_cny
+    return {
+        **snapshot,
+        "cost_usd": str(usd),
+        "cost_cny": str(cny),
+        "rate": str(period.rate),
+        "profit_usd": str(net - usd),
+        "profit_cny": str(net * period.rate - cny),
+    }
+
+
 def _in_period(day: date, period: PeriodIn) -> bool:
     return period.start is not None and period.end is not None and period.start <= day <= period.end
 
@@ -234,7 +294,9 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     sales_qty: dict[str, Counter[str]] = defaultdict(Counter)  # 期 → ItemID → 销售件数
     sales_amount: Counter[str] = Counter()  # ItemID → 本月销售额
     order_total: Counter[str] = Counter()  # 期 → 订单行结算金额
+    order_costs: dict[str, list[OrderLineIn]] = defaultdict(list)
     for line in inputs.order_lines:
+        order_costs[line.period_key].append(line)
         key = _item_key(line.item_id, line.msku, line.sku)
         a = acc[key][line.period_key]
         a.active = True
@@ -275,6 +337,8 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
     # 2. 店铺级账单行归类
     from app.modules.settlement_profit.store_month.sources import store_level_rows
 
+    sem_refunds: dict[str, Decimal] = defaultdict(Decimal)
+    sem_bill_charges: dict[str, Decimal] = defaultdict(Decimal)
     for period_key, all_rows in inputs.bill_rows.items():
         # 非美元行拦下（终审 P2-03）：不进商品行、店铺级、对平合计，只计行数
         rows = []
@@ -289,6 +353,17 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 bill_total[period_key] += row.amount  # 订单行部分
                 continue
             dest = bill_types.destination(row.transaction_description)
+            if (
+                row.transaction_type == "Campaigns"
+                and row.transaction_description == "SEM Marketing"
+                and row.amount_type == "SEM Marketing Fee"
+                and row.amount > 0
+            ):
+                # SEM 账单的正数返还是公司收入，只在本期另列。
+                dest = "company_income"
+                sem_refunds[period_key] += row.amount
+            elif dest == "ad_diff" and row.transaction_description == "SEM Marketing":
+                sem_bill_charges[period_key] += row.amount
             by_dest[period_key][dest] += row.amount
             if dest not in bill_types.OUTSIDE_TOTAL:
                 bill_total[period_key] += row.amount
@@ -453,7 +528,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
 
     for period in inputs.periods:
         dests = by_dest.get(period.key, Counter())
-        # 仓储费：按报表各 ItemID 金额占比；当期没有报表用最近一期并标注
+        # 仓储费：按当期明细分摊，不借其他账期的商品权重
         storage_weights: Counter[str] = Counter()
         for line in inputs.storage_wfs.get(period.key, []):
             if line.item_id:
@@ -575,32 +650,130 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 assign_status="not_applicable",
             )
 
-    # 5. SEM：日期落在某期 [起, 止] → 该期；落不到任何期的天数记下
-    sem_total: Counter[str] = Counter()
-    outside_days: set[date] = set()
-    for day, item, spend in inputs.sem:
-        period = next((p for p in inputs.periods if _in_period(day, p)), None)
-        if period is None:
-            outside_days.add(day)
-            continue
+    # 5. 广告按实际业务日归期。只扣能定位商品、类型与 USD 金额的日报行。
+    ad_totals: dict[str, dict[str, Decimal]] = defaultdict(dict)
+    seen_days: dict[tuple[str, str], set[date]] = defaultdict(set)
+    seen_items: dict[str, set[str]] = defaultdict(set)
+    unresolved: Counter[str] = Counter()
+    outside: dict[str, set[date]] = defaultdict(set)
+    overlapping: set[date] = set()
+
+    plan = inputs.fee_periods
+    disputed: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+
+    def owners(day: date, kind: str | None) -> set[str]:
+        if plan is None:
+            return {p.key for p in inputs.periods if _in_period(day, p)}
+        if kind == "sem":
+            return {plan.sem[day]} if day in plan.sem else set()
+        return plan.offsite.get(day, set())
+
+    def add_spend(day: date, item: str | None, kind: str | None, spend: Decimal | None) -> None:
+        matches = owners(day, kind)
+        if not matches:
+            outside["sem" if kind == "sem" else "ads"].add(day)
+            return
+        if len(matches) > 1:
+            if spend == ZERO:
+                return
+            overlapping.add(day)
+            for key in matches.intersection(periods):
+                unresolved[key] += 1
+                if spend is not None:
+                    disputed[key][f"{day}:{kind}"] += spend
+            return
+        period = periods[next(iter(matches))]
+        item = (item or "").strip()
+        if not item:
+            unresolved[period.key] += 1
+            return
         a = acc[(item, None)][period.key]
-        a.amounts["sem_usd"] += spend
         a.active = True
-        sem_total[period.key] += spend
-    if inputs.ads is not None:
-        for day, item, kind, spend in inputs.ads:
-            period = next((p for p in inputs.periods if _in_period(day, p)), None)
-            if period is not None:
-                a = acc[(item, None)][period.key]
-                a.amounts[f"ad_{kind}_usd"] += spend
-                a.active = True
+        if kind is None or kind not in AD_GAPS or spend is None:
+            unresolved[period.key] += 1
+            return
+        column = "sem_usd" if kind == "sem" else f"ad_{kind}_usd"
+        a.amounts[column] += spend
+        totals = ad_totals[period.key]
+        totals[kind] = totals.get(kind, ZERO) + spend
+        if kind == "sem":
+            seen_days[(period.key, kind)].add(day)
+        seen_items[item].add(kind)
+
+    # 广告核对旁列，绝不写入商品花费、账单实扣或利润。跨期仍归待核。
+    store_only: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    for entry in inputs.ad_store_only:
+        if entry.store_id != inputs.store_id:
+            raise ValueError("ad store scope mismatch")
+        matches = owners(entry.day, entry.channel)
+        if len(matches) == 1:
+            key = next(iter(matches))
+            store_only[key][entry.channel] += entry.amount
+            totals = ad_totals[key]
+            totals[entry.channel] = totals.get(entry.channel, ZERO) + entry.amount
+        elif matches:
+            overlapping.add(entry.day)
+            for key in matches.intersection(periods):
+                disputed[key][f"{entry.day}:{entry.channel}"] += entry.amount
+                unresolved[key] += 1
+        else:
+            outside["ads"].add(entry.day)
+
+    for day, item, spend in inputs.sem:
+        add_spend(day, item, "sem", spend)
+    for day, ad_item, kind, ad_spend in inputs.ads or []:
+        add_spend(day, ad_item, kind, ad_spend)
+
+    # 站外日报是否收齐与费用能否归期独立。已发布零报表在重叠日仍能证明零消耗。
+    for covered_day, channel in inputs.ad_covered:
+        matched = owners(covered_day, channel)
+        for period_key in matched.intersection(periods):
+            seen_days[period_key, channel].add(covered_day)
+    for issue_day, count in inputs.ad_issues.items():
+        for issue_key in owners(issue_day, None).intersection(periods):
+            unresolved[issue_key] += count
+    complete_channels = {"sp", "sb", "sv"} if inputs.periods else set()
+    missing_days: dict[str, list[str]] = {}
+    for period in inputs.periods:
+        days = (period.end - period.start).days + 1 if period.start and period.end else None
+        if plan is None:
+            missing_days[period.key] = [
+                kind for kind in AD_GAPS if days != len(seen_days[(period.key, kind)])
+            ]
+        else:
+            if plan.billing:
+                billing = plan.billing
+                missing_days[period.key] = sorted(billing.gaps.get(period.key, set()))
+                if billing.pending[period.key]:
+                    unresolved[period.key] += billing.pending[period.key]
+                    complete_channels.clear()
+            else:
+                expected = {day for day, keys in plan.offsite.items() if period.key in keys}
+                missing_days[period.key] = [
+                    k
+                    for k in ("sp", "sb", "sv")
+                    if not expected or expected != seen_days[period.key, k]
+                ]
+            pending_sem = plan.sem_pending.get(period.key, [])
+            if pending_sem or not seen_days[period.key, "sem"]:
+                missing_days[period.key].append("sem")
+            if pending_sem:
+                unresolved[period.key] += len(pending_sem)
+        complete_channels.difference_update(missing_days[period.key])
+        # 有金额待核的渠道不能把未分到商品的部分显示成确认的零。
+        pending_channels = {k.split(":")[-1] for k, value in disputed[period.key].items() if value}
+        complete_channels.difference_update(pending_channels)
+        for channel in ("sp", "sb", "sv"):
+            if plan and plan.billing and plan.billing.pending[period.key]:
+                continue
+            if channel not in missing_days[period.key] and channel not in pending_channels:
+                ad_totals[period.key].setdefault(channel, ZERO)
 
     # 6. 商品行
-    gaps_base = [GAP_AD_SB, GAP_DISPOSAL_VALUE, GAP_PACKING, GAP_LAYER2]
-    if inputs.ads is None:
-        gaps_base += ["ad_sp", "ad_sv"]
-    if outside_days:
-        gaps_base.append("sem_outside_periods")
+    gaps_base = [GAP_DISPOSAL_VALUE, GAP_PACKING, GAP_LAYER2]
+    if any(missing_days.values()) or unresolved:
+        gaps_base.append("ad_coverage_incomplete")
+    gaps_base.extend(f"{source}_outside_periods" for source in outside)
     if non_usd:
         gaps_base.append(GAP_NON_USD)
     items: list[ItemOut] = []
@@ -608,7 +781,9 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         per = acc[key]
         if not any(a.active for a in per.values()):
             continue
-        items.append(_item_out(key, per, periods, meta.get(key), sorted(set(gaps_base))))
+        seen = seen_items.get(key[0] or "", set()) | complete_channels
+        gaps = gaps_base + [gap for kind, gap in AD_GAPS.items() if kind not in seen]
+        items.append(_item_out(key, per, periods, meta.get(key), sorted(gaps)))
 
     # 7. 每期对平
     reconcile: list[ReconcileOut] = []
@@ -634,15 +809,63 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
         else:
             status = "ok"
         detail: dict[str, Any] = {
+            "store_profit": _store_profit(
+                period,
+                inputs.bill_rows.get(period.key, []),
+                order_costs[period.key],
+                bill,
+                dests,
+                status == "reconcile_failed",
+                period.key in unknown_types,
+            ),
             "pending_count": pending_count[period.key],
             "by_destination": {k: str(v) for k, v in sorted(dests.items())},
-            # 沃尔玛实际打款额：只并排显示，不进对平（方案 §9 第 4 条，做法乙）
+            # 沃尔玛实际打款额：另用于店铺实扣核验，不改变原商品对平（方案 §9 第 4 条，做法乙）
             "walmart_payable": None
             if period.walmart_payable is None
             else str(period.walmart_payable),
-            "sem_spend": str(sem_total[period.key]),
-            "ads": "pending_data" if inputs.ads is None else "ok",
+            "sem_spend": (
+                str(ad_totals[period.key]["sem"]) if "sem" in ad_totals[period.key] else None
+            ),
+            "sem_refund_usd": str(sem_refunds[period.key]),
+            "sem_bill_usd": str(sem_bill_charges[period.key]),
+            "offsite_ad_bill_usd": str(dests.get("ad_diff", ZERO) - sem_bill_charges[period.key]),
+            # 保留旧客户端读取的字段，两个名称指向同一笔账单金额。
+            "onsite_ad_bill_usd": str(dests.get("ad_diff", ZERO) - sem_bill_charges[period.key]),
+            "ad_spend_by_type": {k: str(v) for k, v in sorted(ad_totals[period.key].items())},
+            "ad_period_coverage_gaps": missing_days[period.key],
+            "ad_unresolved_rows": unresolved[period.key],
+            "ads": (
+                "pending_data"
+                if not any(k != "sem" for k in ad_totals[period.key])
+                else "partial"
+                if any(k != "sem" for k in missing_days[period.key]) or unresolved[period.key]
+                else "observed"
+            ),
         }
+        if period.key in store_only:
+            detail["ad_store_only_usd"] = {
+                k: str(v) for k, v in sorted(store_only[period.key].items())
+            }
+        if plan is not None:
+            if plan.billing:
+                billing = plan.billing
+                detail["offsite_matched_cycles"] = billing.matched.get(period.key, [])
+                detail["offsite_pending_debits"] = billing.pending[period.key]
+                detail["offsite_unmatched_usd"] = {
+                    kind: str(amount)
+                    for kind, amount in billing.unmatched.get(period.key, {}).items()
+                }
+            detail["ad_ambiguous_usd"] = {
+                k: str(v) for k, v in sorted(disputed[period.key].items())
+            }
+            detail["sem_corrected_dates"] = [
+                day.isoformat() for day in sorted(plan.sem_corrected.get(period.key, []))
+            ]
+            detail["sem_pending_charges"] = [
+                {"posted_date": day.isoformat(), "amount_usd": str(amount)}
+                for day, amount in plan.sem_pending.get(period.key, [])
+            ]
         if period.key in unknown_types:
             detail["unknown_types"] = unknown_types[period.key]
         if non_usd.get(period.key):
@@ -670,15 +893,18 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                     "wfs_detail_vs_bill_usd": wfs_detail_total[period.key]
                     - dests.get("wfs_service_bill", ZERO),
                     "inbound_vs_bill_usd": inbound_detail - dests.get("inbound_diff", ZERO),
-                    "ad_vs_bill_usd": dests.get("ad_diff", ZERO) + sem_total[period.key],
+                    "ad_vs_bill_usd": dests.get("ad_diff", ZERO)
+                    + sum(ad_totals[period.key].values(), ZERO),
                     "company_income_usd": dests.get("company_income", ZERO),
                     "status": status,
                     "detail": detail,
                 },
             )
         )
-    if outside_days:
-        warnings.append(f"sem_outside_periods:{len(outside_days)}")
+    if overlapping:
+        warnings.append(f"ads_overlapping_periods:{len(overlapping)}")
+    for source, dates in sorted(outside.items()):
+        warnings.append(f"{source}_outside_periods:{len(dates)}")
     return StoreMonthOut(items, store_items, reconcile, warnings)
 
 

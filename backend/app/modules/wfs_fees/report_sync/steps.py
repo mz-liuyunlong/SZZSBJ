@@ -3,7 +3,7 @@
 状态机（任务表 ops_walmart_wfs_report_jobs）：
   queued     → submit：先列已有请求，同类同范围 30 天内有就复用请求号；没有才下单
                （同店同类一小时只下一单；下单前先把 last_post_at 写进库，被杀也不会一小时内再下）
-  submitted  → poll：查状态。提交后前 30 分钟每 5 分钟一次，之后每 15 分钟；超过 6 小时没生成记失败
+  submitted  → poll：前 30 分钟每 5 分钟一次，之后每 15 分钟；仓储费满 1 小时重申，结算满 6 小时失败
   submitted + walmart_status=READY → download：下载 → 个人信息检查 → （仓储费）天数核对 → 导入
   queued 的评价加速器任务 → review_accelerator：按状态过滤、scrollId 翻页、写快照
 
@@ -79,6 +79,7 @@ FAST_POLL: Final = timedelta(minutes=5)
 SLOW_POLL: Final = timedelta(minutes=15)
 FAST_POLL_FOR: Final = timedelta(minutes=30)
 GENERATION_LIMIT: Final = timedelta(hours=6)
+STORAGE_LIMIT: Final = timedelta(hours=1)
 REMOTE_RETRY: Final = timedelta(minutes=5)
 NOT_READY_RETRY: Final = timedelta(minutes=15)
 PAUSED_RETRY: Final = timedelta(minutes=5)
@@ -366,10 +367,11 @@ def _too_large(session: Session, job_id: UUID, ctx: StepContext) -> str:
     if job is None or job.status not in ACTIVE_STATUSES:
         return "stale"
     job.warnings = [
+        *receipt.timed_out(job),
         {
             "text": ("报表超过通道体积上限（ZIP 3.5MB）；结算报表可调小回看天数后重新拉取"),
             "known": False,
-        }
+        },
     ]
     _finish(job, "failed", ctx.now(), "WFS_REPORT_TOO_LARGE")
     session.commit()
@@ -480,6 +482,8 @@ def _mark_submitted(
     job.remote_failures = 0
     job.error_code = None
     job.next_action_at = now if status == READY else now + FAST_POLL
+    if job.report_type == STORAGE:
+        job.next_action_at = min(job.next_action_at, max(now, submitted + STORAGE_LIMIT))
     job.updated_at = now
 
 
@@ -516,11 +520,15 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             job.walmart_status = None
             job.submission_ref = None
             session.flush()
+    expired = {w["expired_request"] for w in receipt.timed_out(job)}
     reuse = reusable_request(
         [
             r
             for r in requests or []
-            if isinstance(r, Mapping) and r.get("reportType", job.report_type) == job.report_type
+            if isinstance(r, Mapping)
+            and r.get("reportType", job.report_type) == job.report_type
+            and str(r.get("requestId")) not in expired
+            and (not expired or job.walmart_status == SUBMIT_UNKNOWN)
         ],
         job.period_start,
         job.period_end,
@@ -647,6 +655,7 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     if job.submission_ref:
         receipt.verify_receipt(session, job, _data(result), _range_body(job))
     job.polls += 1
+    job.error_code = None
     job.walmart_status = status[:32] or None
     job.remote_failures = 0
     job.updated_at = now
@@ -657,10 +666,31 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
         _finish(job, "failed", now, "WFS_REPORT_WALMART_ERROR")
         return "failed"
     age = now - (job.submitted_at or now)
+    if job.report_type == STORAGE and age >= STORAGE_LIMIT and status in {"RECEIVED", "INPROGRESS"}:
+        if job.submit_attempts >= MAX_SUBMITS:
+            _finish(job, "failed", now, "WFS_REPORT_NOT_GENERATED")
+            return "failed"
+        # Preserve the task center job link and the per-store POST window.
+        job.warnings = [
+            *(job.warnings or []),
+            {
+                "expired_request": job.request_id,
+                "failed_at": now.isoformat(),
+                "text": "仓储费报表等待满一小时仍未生成，本次申请失败，重新申请",
+                "known": True,
+            },
+        ]
+        job.status = "queued"
+        job.error_code = "WFS_REPORT_NOT_GENERATED"
+        job.request_id = job.submission_ref = job.walmart_status = job.submitted_at = None
+        job.next_action_at = now
+        return "generation_retry"
     if age >= GENERATION_LIMIT:
         _finish(job, "failed", now, "WFS_REPORT_NOT_GENERATED")
         return "failed"
     job.next_action_at = now + (FAST_POLL if age < FAST_POLL_FOR else SLOW_POLL)
+    if job.report_type == STORAGE and age < STORAGE_LIMIT:
+        job.next_action_at = min(job.next_action_at, now + (STORAGE_LIMIT - age))
     return "pending"
 
 
@@ -688,7 +718,10 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
     hits = sorted({column for _, content in files for column in pii.scan(content)})
     if hits:
         # 不存原件、不导入，只记列名；定时和按钮都不自动重排
-        job.warnings = [{"text": "疑似个人信息列：" + "、".join(hits)[:400], "known": False}]
+        job.warnings = [
+            *receipt.timed_out(job),
+            {"text": "疑似个人信息列：" + "、".join(hits)[:400], "known": False},
+        ]
         _finish(job, "pii_blocked", now, "WFS_REPORT_PII_BLOCKED")
         return "pii_blocked"
     if job.report_type == STORAGE:
@@ -705,7 +738,7 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
                 continue  # 交给导入拒收，原因原样给财务
             mismatch.extend(storage_days_check(report))
         if mismatch:
-            job.warnings = warning_entries(mismatch)
+            job.warnings = receipt.timed_out(job) + warning_entries(mismatch)
             _finish(job, "failed", now, "WFS_STORAGE_DAYS_MISMATCH")
             return "failed"
     service = ctx.service_factory(session)
@@ -735,10 +768,10 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
     rejected = [r for r in results if r.status == "rejected"]
     if rejected:
         warnings += [f"拒收：{r.reject_reason or ''}" for r in rejected]
-        job.warnings = warning_entries(warnings)
+        job.warnings = receipt.timed_out(job) + warning_entries(warnings)
         _finish(job, "failed", now, "WFS_REPORT_IMPORT_REJECTED")
         return "failed"
-    job.warnings = warning_entries(warnings)
+    job.warnings = receipt.timed_out(job) + warning_entries(warnings)
     job.import_failures = 0
     status = "empty" if all(r.status == "empty" for r in results) else "imported"
     _finish(job, status, now)

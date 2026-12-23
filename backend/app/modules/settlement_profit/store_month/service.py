@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import desc, func, or_, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -35,6 +35,7 @@ from app.modules.settlement_profit.store_month.schemas import (
     ReconcileRow,
     StoreColumn,
     StoreOption,
+    StoreProfit,
     StoresData,
     SummaryData,
 )
@@ -49,6 +50,7 @@ RECALC_TIMEOUT_MS: Final = 60_000
 MAX_PAGE_SIZE: Final = 500
 STORE_COLUMN_KINDS: Final = (
     "discount_back",
+    "mcf",
     "other_wfs_service",
     "unassigned_bill",
     # 主方案的种类（来自 WFS 费用表的待指定）：SP-1 还没有产出它的地方，SP-2 待指定处理接上
@@ -107,12 +109,64 @@ def _names(session: Session, store_ids: set[str]) -> dict[str, str]:
 
 
 def months(session: Session) -> list[date]:
-    profit = SettlementProfitItemMonth
-    return list(
-        session.scalars(
-            select(profit.bill_month).distinct().order_by(profit.bill_month.desc())
-        ).all()
+    """月份下拉也要包含只有店铺单列项的月份，已退出账单的留痕项除外。"""
+    item = SettlementStoreMonthItem
+    store_months = select(item.bill_month).where(
+        item.source_kind.in_(STORE_COLUMN_KINDS),
+        ~item.reasons.contains([NOT_IN_BILL]),
     )
+    query = select(SettlementProfitItemMonth.bill_month).union(store_months)
+    return list(session.scalars(query.order_by(desc("bill_month"))).all())
+
+
+def _store_profit_summary(
+    session: Session, bill_month: date, store_ids: list[str] | None
+) -> tuple[StoreProfit | None, str | None]:
+    from app.modules.settlement_profit.order_review.calc import load_settings
+    from app.modules.settlement_profit.store_month.compute import STORE_PROFIT_VERSION
+    from app.modules.settlement_profit.store_month.sources import expected_periods
+
+    cutoff = load_settings(session, bill_month=bill_month).bill_month_cutoff_day
+    expected = expected_periods(session, bill_month, cutoff, store_ids)
+    rec = SettlementReconcileStorePeriod
+    query = select(rec).where(rec.bill_month == bill_month)
+    if store_ids is not None:
+        query = query.where(rec.store_id.in_(store_ids))
+    records = {(r.store_id, r.period_key): r for r in session.scalars(query)}
+    if not expected and not records:
+        return None, "no_periods"
+    if expected.keys() != records.keys() or (
+        store_ids and set(store_ids) != {store for store, _ in expected}
+    ):
+        return None, "periods"
+    usd = cny = ads = difference = pending = Decimal(0)
+    for key, (count, payable) in sorted(expected.items()):
+        row = records[key]
+        detail = row.detail or {}
+        snapshot = detail.get("store_profit") or {}
+        if snapshot.get("version") != STORE_PROFIT_VERSION:
+            return None, "snapshot"
+        if reason := snapshot.get("blocked"):
+            return None, reason
+        if (
+            count != snapshot["line_count"]
+            or payable is None
+            or payable != Decimal(detail["walmart_payable"])
+        ):
+            return None, "periods"
+        usd += Decimal(snapshot["profit_usd"])
+        cny += Decimal(snapshot["profit_cny"])
+        ads += Decimal(snapshot["ads_charged_usd"])
+        difference += row.ad_vs_bill_usd
+        pending += row.pending_usd
+    return StoreProfit(
+        profit_usd=format(usd, ".4f"),
+        profit_cny=format(cny, ".4f"),
+        ads_charged_usd=format(ads, ".4f"),
+        ads_difference_usd=format(difference, ".4f"),
+        pending_bill_usd=format(pending, ".4f"),
+        period_count=len(records),
+    ), None
 
 
 def summary(
@@ -184,7 +238,10 @@ def summary(
         # 已审、后来不在账单里的项目只为留痕保留，不再算进店铺合计单列
         if NOT_IN_BILL not in (item.reasons or [])
     ]
+    store_profit, reason = _store_profit_summary(session, bill_month, store_ids)
     return SummaryData(
+        store_profit=store_profit,
+        store_profit_pending=reason,
         items=[_row(row, names) for row in rows],
         total=int(total),
         page=page,

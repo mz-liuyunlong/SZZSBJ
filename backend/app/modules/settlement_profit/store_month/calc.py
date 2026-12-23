@@ -35,7 +35,7 @@ from app.modules.settlement_profit.order_review.calc import (
     load_settings,
     month_is_closed,
 )
-from app.modules.settlement_profit.store_month import sources
+from app.modules.settlement_profit.store_month import fee_periods, sources
 from app.modules.settlement_profit.store_month.allocate import PriceFormula, Snapshot
 from app.modules.settlement_profit.store_month.calc_inputs import CALC_VERSION
 from app.modules.settlement_profit.store_month.compute import (
@@ -151,6 +151,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
             end=p.end,
             rate=usd_cny_rate_for(rates, p.report_date),
             walmart_payable=p.walmart_payable,
+            line_count=p.line_count,
         )
         for p in periods
     ]
@@ -180,7 +181,6 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         for p in periods
     }
     storage: dict[str, list[WfsLineIn]] = {}
-    fallback: dict[str, str] = {}
     own = [
         _wfs_in(r)
         for r in sources.wfs_lines(
@@ -189,32 +189,23 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     ]
     for p in periods:
         mine = [line for line in own if line.period_key == p.key]
-        if not mine:
-            earlier = sources.latest_storage_period(
-                session, store_id=store_id, before=p.report_date
-            )
-            if earlier:
-                mine = [
-                    _wfs_in(r)
-                    for r in sources.wfs_lines(
-                        session, store_id=store_id, period_keys=[earlier], fee_source="storage"
-                    )
-                ]
-                fallback[p.key] = earlier
         storage[p.key] = mine
     windows = [(p.start, p.end) for p in periods if p.start and p.end]
     first = min((w[0] for w in windows), default=None)
     last = max((w[1] for w in windows), default=None)
-    sem = (
-        sources.sem_spend(session, store_id=store_id, start=first, end=last)
-        if first and last
-        else []
-    )
+    plan, sem = fee_periods.load(session, store_id, bill_rows)
+    requested = set(plan.offsite)
+    if plan.billing:
+        requested.update(plan.billing.requested())
     ads = (
-        sources.read_ads(session, store_id=store_id, start=first, end=last)
-        if first and last
-        else None
+        sources.read_ads(session, store_id=store_id, start=min(requested), end=max(requested))
+        if requested
+        else sources.AdReports()
     )
+    if plan.billing:
+        plan.offsite = plan.billing.reconcile(plan.offsite, ads)
+        ads.spend = [row for row in ads.spend if row[0] in plan.offsite]
+        ads.store_only = [row for row in ads.store_only if row.day in plan.offsite]
     snaps = (
         sources.review_snapshots(session, store_id=store_id, start=first, end=last)
         if first and last
@@ -233,28 +224,25 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
         )
         for s in snaps
     ]
+    settlement = sources.wfs_lines(
+        session, store_id=store_id, period_keys=keys, fee_source="settlement"
+    )
     return StoreMonthInputs(
         store_id=store_id,
         bill_month=bill_month,
         periods=period_in,
         order_lines=lines,
         bill_rows=bill_rows,
-        settlement_wfs=[
-            _wfs_in(r)
-            for r in sources.wfs_lines(
-                session, store_id=store_id, period_keys=keys, fee_source="settlement"
-            )
-        ],
+        settlement_wfs=[_wfs_in(r) for r in settlement],
         storage_wfs=storage,
-        storage_fallback=fallback,
-        inbound_wfs=[
-            _wfs_in(r)
-            for r in sources.wfs_lines(
-                session, store_id=store_id, period_keys=keys, fee_source="inbound"
-            )
-        ],
+        storage_fallback={},
+        inbound_wfs=[_wfs_in(r) for r in fee_periods.inbound_lines(settlement, plan)],
+        fee_periods=plan,
         sem=sem,
-        ads=ads,
+        ads=ads.spend,
+        ad_covered=ads.covered,
+        ad_issues=ads.issues,
+        ad_store_only=ads.store_only,
         snapshots=snapshots,
         price_formula=_price_formula(session, bill_month),
         adjustments=_active_adjustments(session, store_id=store_id, bill_month=bill_month),

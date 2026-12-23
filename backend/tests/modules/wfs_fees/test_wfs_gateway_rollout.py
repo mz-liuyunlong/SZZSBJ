@@ -223,3 +223,44 @@ def test_shared_partial_list_blocks_submission(session, settings, shared, total)
     assert job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
     assert job.submit_attempts == 0 and job.submission_ref is None
     assert [c.args[1] for c in shared.call.call_args_list] == ["report_requests_list"]
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_shared_storage_retry_checks_list_before_new_post(session, settings, shared, count):  # noqa: F811
+    from datetime import date
+
+    clock = Clock(T0)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    period = (date(2026, 11, 1), date(2026, 11, 30))
+    submitted = T0 - timedelta(hours=1)
+    job = _job(
+        session,
+        "WFS_STORAGE_FEE",
+        period,
+        store_code=CODE,
+        status="submitted",
+        request_id="expired",
+        submitted_at=submitted,
+        last_post_at=submitted,
+        submit_attempts=1,
+    )
+    old_key = receipt.reference(job)
+    old = _requested("expired", period, "READY", submitted)
+    shared.call.side_effect = [
+        _Result(200, {"requestId": "expired", "requestStatus": "RECEIVED"}),
+        _Result(200, {"requests": [old], "totalCount": count}),
+        _Result(200, {"requestId": "replacement", "requestStatus": "RECEIVED"}),
+    ]
+    assert _tick(session, ctx, clock) == ["generation_retry"]
+    outcome = _tick(session, ctx, clock)
+    calls = shared.call.call_args_list
+    assert calls[1].args[1] == "report_requests_list"
+    assert calls[1].kwargs["params"] == {"reportType": "WFS_STORAGE_FEE"}
+    if count == 2:
+        assert outcome == ["failed"] and job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
+        assert len(calls) == 2 and job.submit_attempts == 1
+    else:
+        assert outcome == ["submitted"] and job.request_id == "replacement"
+        assert len(calls) == 3 and calls[2].args[1] == "report_request_create"
+        assert calls[2].kwargs["idempotency_key"] == job.submission_ref != old_key
+        assert job.submit_attempts == 2
