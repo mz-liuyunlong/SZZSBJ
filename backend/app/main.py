@@ -51,6 +51,7 @@ from app.modules.pmc_domestic.warehouse_router import (
     router as domestic_packing_warehouse_router,
 )
 from app.modules.pmc_purchase.router import router as pmc_purchase_router
+from app.modules.pmc_wfs.board_router import router as pmc_wfs_board_router
 from app.modules.pmc_wfs.pending_router import router as pmc_wfs_pending_router
 from app.modules.pmc_wfs.store_defaults_router import router as pmc_wfs_store_settings_router
 from app.modules.product_management.router import router as product_management_router
@@ -134,6 +135,7 @@ def create_app() -> FastAPI:
     application.include_router(pmc_purchase_router)
     application.include_router(pmc_domestic_router)
     application.include_router(pmc_wfs_pending_router)
+    application.include_router(pmc_wfs_board_router)
     application.include_router(pmc_wfs_store_settings_router)
     application.include_router(domestic_inbound_router)
     application.include_router(domestic_packing_approval_router)

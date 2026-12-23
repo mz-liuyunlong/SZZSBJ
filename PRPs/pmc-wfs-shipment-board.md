@@ -59,14 +59,14 @@
 
 ## 5. Permissions
 
-新增 4 个权限，迁移时按「跟打包单一样」授给现有角色：
+新增 4 个权限。按 2026-12-18 定的角色权限规则（硬要求第七节）：迁移**只登记权限键、不授给任何角色**；管理员（权限里有 `*`）默认全有，其他人由管理员在角色权限页按角色勾；代码不写死角色名 / 用户名。
 
-| 权限 | 做什么 | 默认授给 |
+| 权限 | 做什么 | 所在 PR |
 |---|---|---|
-| `page:pmc:wfs-shipment-board:view` | 看货件看板 | 现有持有 `page:pmc:domestic-warehouse-board:view` 的角色 |
-| `page:pmc:wfs-shipment-exceptions:view` | 看货件异常 | 同上 |
-| `action:pmc:wfs-shipment-exceptions:handle` | 改异常处理状态 / 负责人 / 备注 | 现有持有 `action:pmc:domestic-warehouse-board:packing-approve` 的角色 |
-| `page:pmc:logistics:view` | 看货代看板、到仓预测 | 现有持有 `page:pmc:domestic-warehouse-board:view` 的角色 |
+| `page:pmc:wfs-shipment-board:view` | 看货件看板 | PR-4 |
+| `page:pmc:wfs-shipment-exceptions:view` | 看货件异常 | PR-5 |
+| `action:pmc:wfs-shipment-exceptions:handle` | 改异常处理状态 / 负责人 / 备注 | PR-5 |
+| `page:pmc:logistics:view` | 看货代看板、到仓预测 | PR-6 |
 
 众壹配置沿用业务配置页现有的管理权限。店铺范围沿用现有店铺数据权限，看不到的店铺不出现在任何列表、汇总和导出里。
 
@@ -112,6 +112,8 @@
 | 航程（开船 → 到港，按渠道名关键字） | COSCO、EMC 16；美东限时达 13；美东直航 44；芝加哥 13；休斯顿 32；都不中 → 不走「实际开船 + 航程」这一档 |
 | 渠道 → 地区 | 含「COSCO、EMC」或「洛杉矶 / LALB」→ 美西；含「美东 / 萨凡纳 / NY」→ 美东；含「芝加哥 / 休斯顿 / HOU」→ 美中；都不中 → 三个地区都可能（用 FC 所在州判地区） |
 | FC 所在州 → 地区 | CA WA OR NV AZ UT → 美西；TX IN MS AR LA IL KY OH MO TN WI MN KS OK CO → 美中；NJ PA FL GA NY VA NC SC MD MA CT → 美东 |
+| FC → 州（PR-4 常量 `FC_STATE`） | LAX2T CA、IND2T IN、IND3 IN、ORD1S IL、DFW5S TX、PHL5S PA、MEM1S TN；新 FC 出现时加常量（看板提示「有 N 个 FC 还没有州」） |
+| 地区未知（渠道、FC 都判不出） | 兜底按美东最长周期（80 天）估，到仓来源记 `fallback_unknown_region`，页面写明 |
 | 地区兜底（发货日 + 天数） | 美西 50 / 美中 60 / 美东 80 |
 | 未上架时可售日 = 到仓日 + | 10 天 |
 | 产品维度分段（可售日 − 今天） | < 0 已过预计可售日未上架；0～15；16～30；31～60；> 60；无预计日期 |
@@ -120,7 +122,7 @@
 ### 6.4 可售日、产品维度、件数
 
 - 可售日按「货件 × SKU」：已上架 ≥ 1 件 → 「已到·收货中」，可售日 = 首批上架日；没上架（含已签收没上架）→ 可售日 = 到仓日 + 10 天。
-- 产品维度（店铺 + ItemID）分段：已过预计可售日未上架 / 15 天内 / 15～30 / 30～60 / 超过 60 天 / 无预计日期；按「可售日 − 今天」。
+- 产品维度（店铺 + ItemID；ItemID 未知时按 MSKU）分段：已过预计可售日未上架（< 0）/ 0～15 / 16～30 / 31～60 / > 60 天 / 无预计日期；按「可售日 − 今天」。
 - 件数按发货件数；另列「其中：已签收未上架」；上架了一部分的，余量留在「已到·收货中」。
 - 已发货：所属发货单状态为已发货；没有发货单但不是「待补发货信息」的也算。已关闭不计在途。
 
@@ -168,7 +170,7 @@
 
 ## 7. API Contract（前缀 `/api/pmc/wfs`、`/api/pmc/logistics`；读接口 GET，处理接口 POST）
 
-- `GET /shipments`（货件维度，分页 / 筛选 / 排序）、`GET /shipments/{id}`（详情：商品行、上架流水、到仓来源、关联打包单 / 发货单）
+- `GET /shipments`（货件维度，分页 / 筛选 / 排序）、`GET /shipments/{store_id}/{shipment_id}`（详情：商品行、上架流水、到仓来源、关联打包单 / 发货单）
 - `GET /products`（产品维度）
 - `GET /shipment-exceptions`、`POST /shipment-exceptions/{shipment_id}/state`（body 带 `version`；版本不对返回 409）
 - `GET /logistics/forwarder`、`GET /logistics/forwarder/{waybill}`（轨迹）、`GET /logistics/arrival-forecast`
@@ -214,7 +216,7 @@
 ## 13. 迁移与回滚
 
 - 每个 PR 至多一个迁移，单 head；迁移只建新表 / 加权限，不改已有表。
-- 权限迁移（PR-4、PR-5、PR-6 各带自己的键）：upgrade 登记新权限键，并按**升级当时**持有 `page:pmc:domestic-warehouse-board:view`（查看类）或 `action:pmc:domestic-warehouse-board:packing-approve`（处理类）的角色插入授权，`ON CONFLICT DO NOTHING`，重复升级不重复插；downgrade 只删这些新键的授权和键本身，不动原有授权。
+- 权限迁移（PR-4、PR-5、PR-6 各带自己的键）：upgrade 只登记新权限键（`ON CONFLICT DO NOTHING`），不插任何角色授权；downgrade 时如果新键已被勾给某个角色就拒绝（免得丢管理员勾的授权），否则删键。
 - 回滚：代码退回上一版；迁移 downgrade 删新表；`ops_wfs_shipment_exception_states` 或 `ref_zhongyi_config` 有数据时 downgrade 拒绝（免得丢人填的内容和账号）。
 - 同步默认关闭，发版本身不调任何外部接口。
 
@@ -233,7 +235,7 @@
 | PR-5 | 货件异常：规则、异常表、处理接口、页面、权限 | 1 |
 | PR-6 | 货代看板、到仓预测页面、权限 | 0～1 |
 
-上线顺序同 PR 顺序；PR-1～3 上线并跑出数据后，PR-4 起才有内容可看。PR-4 / PR-5 不依赖 PR-2 / PR-3 有数据：没有签收日、没有众壹时按 §11 降级照常发布。PR-2 有生产只读核对前置（§6.2）。
+上线顺序同 PR 顺序；PR-1～3 上线并跑出数据后，PR-4 起才有内容可看。**2026-12-18 调整**：PR-2 交给新 IT、PR-3 未开始，PR-4 先于 PR-2 / PR-3 做；沃尔玛、众壹两类数据走 PR-4 的「来源适配」（`pmc_wfs/board_sources.py` 的 `SOURCES`，默认「未接入」），PR-2 / PR-3 合并时各自换成真实实现并补用例，PR-4 不用再改（细节 `PRPs/pmc-wfs-shipment-board-pr4.md`）。PR-4 / PR-5 不依赖 PR-2 / PR-3 有数据：没有签收日、没有众壹时按 §11 降级照常发布。PR-2 有生产只读核对前置（§6.2）。
 
 ## 16. Validation Gates
 

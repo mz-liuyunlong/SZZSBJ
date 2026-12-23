@@ -436,7 +436,7 @@ jobs:
         run: |
           # PRP pmc-wfs-shipment-board §16：PMC WFS 货件看板各 PR 的 PG 用例都放这里（显式清单）
           uv sync --frozen
-          uv run pytest -v -rs tests/modules/integration_sync/test_pmc_wfs_shipment_sync_postgresql.py --junitxml=pmc-wfs-board-results.xml
+          uv run pytest -v -rs tests/modules/integration_sync/test_pmc_wfs_shipment_sync_postgresql.py tests/modules/pmc_wfs/test_shipment_board_postgresql.py --junitxml=pmc-wfs-board-results.xml
       - name: PMC WFS board PostgreSQL cases must all execute, never skip
         working-directory: backend
         run: |
@@ -466,6 +466,21 @@ jobs:
               "test_concurrent_run_for_same_interface_is_rejected_without_requests",
               "test_execution_layer_runs_default_window_and_releases_lease",
               "test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded",
+              "test_empty_database_endpoints_return_200_and_unpublished",
+              "test_publish_after_sync_and_republish_swaps_the_current_one",
+              "test_failed_build_keeps_the_previous_publication",
+              "test_range_cancelled_and_test_orders",
+              "test_shipping_list_link_shipped_and_lingxing_eta",
+              "test_pending_details_or_zero_shipped_awaiting_is_not_shipped",
+              "test_listing_flow_first_date_negative_and_saleable",
+              "test_flow_history_floor_rules",
+              "test_walmart_sign_from_adapter_only_for_its_own_shipment",
+              "test_walmart_reinbound_and_type_pending",
+              "test_quantities_null_and_product_dimension",
+              "test_retention_keeps_seven_published",
+              "test_tick_merges_and_rebuilds_on_new_day",
+              "test_permissions_and_store_scope",
+              "test_migration_downgrade_refused_when_granted_and_clean_otherwise",
           }
           print(f"pmc wfs board job: total={len(cases)} skipped={len(skipped)} failed={len(failed)}")
           for name in sorted(skipped):

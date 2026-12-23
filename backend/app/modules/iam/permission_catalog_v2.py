@@ -193,6 +193,7 @@ MODULES: tuple[ModuleDefinition, ...] = (
             _page("pmc", "domestic_warehouse_board", "国内仓看板", 20),
             _page("pmc", "logistics", "物流", 30),
             _page("pmc", "wfs_pending_packing", "待创建货件", 40),
+            _page("pmc", "wfs_shipment_board", "WFS 货件看板", 45),
             _page("pmc", "wfs_store_settings", "WFS 店铺设置", 50),
         ),
     ),
