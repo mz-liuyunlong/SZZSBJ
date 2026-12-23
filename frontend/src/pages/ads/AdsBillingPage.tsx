@@ -18,7 +18,7 @@ import {
   Typography,
 } from "antd";
 import type { Dayjs } from "dayjs";
-import { backendRequest } from "@/api/backendApi";
+import { BackendRequestError, backendRequest } from "@/api/backendApi";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
 
@@ -30,6 +30,8 @@ const methods: Record<string, string> = {
   [balance]: "卖家余额",
 };
 interface Invoice {
+  store_id: string;
+  net_billable_amount: string;
   id: string;
   invoice_id: string;
   payment_method: string;
@@ -45,11 +47,8 @@ interface Invoice {
 interface Listing {
   is_preview?: boolean;
   last_success: string | null;
-  store_id: string;
-  store_code: string;
-  store_name: string;
+  stores: { store_id: string; store_code: string; store_name: string; advertiser_id: string }[];
   currency_code: string;
-  advertiser_id: string;
   invoices: Invoice[];
 }
 interface Line {
@@ -81,7 +80,7 @@ const status = (i: Invoice) =>
   i.payment_status === "PAID" ? (
     <Tag color="success">已支付</Tag>
   ) : (
-    i.payment_status
+    <Tag color={i.payment_status === "FAILED" ? "error" : "warning"}>{i.payment_status === "FAILED" ? "支付失败" : "待支付"}</Tag>
   );
 function Metrics({ items }: { items: [string, string | number][] }) {
   return (
@@ -173,7 +172,7 @@ function Detail({
         <Card size="small">
           <Metrics
             items={[
-              ["账单金额 (USD)", money(invoice.amount)],
+              ["交易金额 (USD)", money(invoice.amount)],
               ["投放总额", money(invoice.total_delivery_amount)],
               ["广告抵扣", money(invoice.credit_amount)],
               ["税额", money(invoice.tax_amount)],
@@ -183,7 +182,7 @@ function Detail({
         <Typography.Text type="secondary">
           投放总额 {money(invoice.total_delivery_amount)} − 广告抵扣{" "}
           {money(invoice.credit_amount)} + 税额 {money(invoice.tax_amount)} =
-          账单金额 {money(invoice.amount)}
+          含税净额 {sum([invoice.net_billable_amount,invoice.tax_amount])}
         </Typography.Text>
         <Flex justify="space-between">
           <Typography.Text strong>
@@ -252,10 +251,14 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
     retry: false,
   });
   const data = query.data;
-  const store = data ? data.store_name + "（" + data.store_code + "）" : "";
+  const stores = new Map(data?.stores.map(s => [s.store_id, s]));
+  const label = (id: string) => {
+    const s = stores.get(id);
+    return s ? s.store_name + "（" + s.store_code + "）" : "—";
+  };
   const rows = (data?.invoices ?? []).filter(
     (i) =>
-      (!filters.store || filters.store === data?.store_id) &&
+      (!filters.store || filters.store === i.store_id) &&
       (!filters.search || i.invoice_id.includes(filters.search.trim())) &&
       (!filters.dates ||
         (i.transaction_date >= filters.dates[0].format("YYYY-MM-DD") &&
@@ -271,10 +274,10 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
         .filter(
           (i) => i.payment_method === method && i.payment_status === "PAID",
         )
-        .map((i) => i.amount),
+        .flatMap((i) => [i.net_billable_amount, i.tax_amount]),
     );
   const columns: ProColumns<Invoice>[] = [
-    { title: "店铺", render: () => store, width: 180 },
+    { title: "店铺", render: (_, i) => label(i.store_id), width: 180 },
     {
       title: "账单号",
       render: (_, i) => (
@@ -290,7 +293,7 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
     },
     { title: "账期", render: (_, i) => period(i), width: 220 },
     {
-      title: "账单金额 (USD)",
+      title: "交易金额 (USD)",
       align: "right",
       render: (_, i) => <strong>{money(i.amount)}</strong>,
       sorter: (a, b) => Number(a.amount) - Number(b.amount),
@@ -352,7 +355,14 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
           />
         )}
         {query.isError && (
-          <Alert type="error" message="账单加载失败，请检查访问权限后刷新" />
+          query.error instanceof BackendRequestError && query.error.status === 403 ? (
+            <Alert
+              type="info"
+              message="当前环境尚未开放 ADS 账单，或账号没有对应店铺的查看权限。"
+            />
+          ) : (
+            <Alert type="error" message="账单加载失败，请稍后刷新" />
+          )
         )}
         {!query.isError && (
           <>
@@ -364,7 +374,7 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
                   allowClear
                   placeholder="全部店铺"
                   style={{ width: 205 }}
-                  options={data ? [{ label: store, value: data.store_id }] : []}
+                  options={data?.stores.map(s => ({label: label(s.store_id), value:s.store_id})) ?? []}
                   value={filters.store}
                   onChange={(v) => update({ store: v })}
                 />
@@ -410,7 +420,7 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
                   placeholder="支付状态"
                   style={{ width: 110 }}
                   value={filters.status}
-                  options={[{ label: "已支付", value: "PAID" }]}
+                  options={[{ label: "已支付", value: "PAID" },{ label:"待支付", value:"PENDING" },{label:"支付失败",value:"FAILED"}]}
                   onChange={(v) => update({ status: v })}
                 />
                 <Button
@@ -425,10 +435,10 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
               {data && (
                 <Metrics
                   items={[
-                    ["账单金额合计 (USD)", sum(rows.map((i) => i.amount))],
+                    ["交易金额合计 (USD)", sum(rows.map((i) => i.amount))],
                     ["账单数", rows.length],
-                    ["信用卡支付", paid(card)],
-                    ["卖家余额支付", paid(balance)],
+                    ["信用卡已付账单净额", paid(card)],
+                    ["余额已付账单净额", paid(balance)],
                     ["广告抵扣", sum(rows.map((i) => i.credit_amount))],
                   ]}
                 />
@@ -459,8 +469,8 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
               <Detail
                 key={active.id}
                 invoice={active}
-                store={store}
-                advertiser={data.advertiser_id}
+                store={label(active.store_id)}
+                advertiser={stores.get(active.store_id)?.advertiser_id ?? "—"}
                 close={() => open(undefined)}
               />
             )}

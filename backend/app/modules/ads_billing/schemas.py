@@ -42,12 +42,32 @@ class Header(Strict):
     credit_amount: Money
     tax_amount: Money
     payment_method: Literal["CREDIT_CARD_PANGAEA", "SELLER_CENTER_DEDUCTION"]
-    payment_status: Literal["PAID"]
+    payment_status: Literal["PAID", "PENDING", "FAILED"]
     bill_type: Literal["1000"]
 
 
 class Invoice(Header):
     lines: list[Line] = Field(min_length=1, max_length=5000)
+
+
+ADVERTISERS = {
+    "CN2501": "497124",
+    "CN2601": "571910",
+    "CN2602": "574861",
+    "CN2603": "583087",
+    "HK2612": "583324",
+    "HK2613": "584494",
+    "HK2614": "585251",
+    "HK2615": "585910",
+}
+
+
+class StoreBatch(Strict):
+    store_code: str
+    advertiser_id: Identifier
+    currency_code: Literal["USD"]
+    captured_at: AwareDatetime
+    invoices: list[Invoice] = Field(min_length=1, max_length=500)
 
 
 class Batch(Strict):
@@ -82,17 +102,22 @@ class Claim(Strict):
     lease: str
 
 
+class Store(Strict):
+    store_id: str
+    store_name: str
+    store_code: str
+    advertiser_id: str
+
+
 class Summary(Header):
     id: UUID
     captured_at: datetime
+    store_id: str
 
 
 class Listing(Strict):
     is_preview: bool = False
     last_success: datetime | None
-    store_id: str
-    store_name: str
-    store_code: str = STORE
-    advertiser_id: str = ADVERTISER
+    stores: list[Store]
     currency_code: str = "USD"
     invoices: list[Summary]

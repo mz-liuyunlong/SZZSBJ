@@ -1,5 +1,6 @@
 """Bounded, single-device pilot. The job only targets the isolated CN2501 scope."""
 
+import json
 import os
 import secrets
 from datetime import timedelta
@@ -22,7 +23,7 @@ from app.modules.integration_sync.models import IntegrationSyncLock, Integration
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 
 from .publish import LA, digest, finish, publish
-from .schemas import KEY, REF, Batch, Claim, Line, Listing, Receipt, Summary
+from .schemas import ADVERTISERS, KEY, REF, Batch, Claim, Line, Listing, Receipt, Store, Summary
 from .task import event, local
 
 router = APIRouter(prefix="/api/ads/billing", tags=["ADS Billing"])
@@ -50,9 +51,16 @@ def access(
     db: Db,
     user: Annotated[Principal, Depends(require_permission("page:ads:billing:view"))],
     refs: Annotated[frozenset[str], Depends(require_source_account_scope)],
-) -> None:
-    if REF not in refs or not (local() or staging_preview(db)):
+) -> list[str]:
+    prefix = "pilot" if local() or staging_preview(db) else "ads"
+    allowed = sorted(refs.intersection(f"{prefix}:{code}" for code in ADVERTISERS))
+    if not allowed:
         raise ApiError(code="FORBIDDEN", status_code=403)
+
+    return allowed
+
+
+ReadRefs = Annotated[list[str], Depends(access)]
 
 
 def device(user: Annotated[Principal, Depends(require_permission(DEVICE))]) -> None:
@@ -205,30 +213,42 @@ def receipt(run_id: UUID, lease: Lease, request: Request, db: Db) -> SuccessEnve
     return success_response(request, data=result, meta=META)
 
 
-@router.get("/invoices", dependencies=[Depends(access)])
-def invoices(request: Request, db: Db) -> SuccessEnvelope[Listing, Meta]:
+@router.get("/invoices")
+def invoices(request: Request, db: Db, refs: ReadRefs) -> SuccessEnvelope[Listing, Meta]:
     rows = (
         db.execute(
-            text("""SELECT * FROM fact_ads_billing_invoices
-        WHERE source_account_ref=:ref AND store_id=:ref AND is_current
-        ORDER BY transaction_date DESC,invoice_id DESC LIMIT 501"""),
-            dict(ref=REF),
+            text("""
+        SELECT * FROM fact_ads_billing_invoices
+        WHERE source_account_ref=ANY(:refs) AND is_current
+        ORDER BY transaction_date DESC,invoice_id DESC,store_id LIMIT 4001
+    """),
+            dict(refs=refs),
         )
         .mappings()
         .all()
     )
-    if len(rows) > 500:
+    if len(rows) > 4000:
         raise ApiError(code="ADS_LIST_LIMIT", status_code=409)
+    names = store_names(db, {row["store_id"] for row in rows})
+    stores = {}
+    for row in rows:
+        code = row["source_account_ref"].split(":", 1)[1]
+        sid = row["store_id"]
+        if ADVERTISERS[code] != row["advertiser_id"]:
+            raise ApiError(code="ADS_STORE_MISMATCH", status_code=409)
+        name = names.get(sid, MISSING_NOTE).removeprefix(code + "-")
+        stores[code] = Store(
+            store_id=sid, store_code=code, advertiser_id=ADVERTISERS[code], store_name=name
+        )
     data = Listing(
         is_preview=staging_preview(db),
         last_success=db.scalar(
             text("""SELECT max(finished_at) FROM gov_integration_sync_runs
-            WHERE source_account_ref=:ref AND interface_key=:key AND status='succeeded'
+            WHERE source_account_ref=ANY(:refs) AND interface_key=:key AND status='succeeded'
         """),
-            dict(ref=REF, key=KEY),
+            dict(refs=refs, key=KEY),
         ),
-        store_id=REF,
-        store_name=store_names(db, [REF]).get(REF, f"{REF}（{MISSING_NOTE}）"),
+        stores=[stores[k] for k in sorted(stores)],
         invoices=[Summary.model_validate({k: r[k] for k in Summary.model_fields}) for r in rows],
     )
     return success_response(
@@ -236,16 +256,19 @@ def invoices(request: Request, db: Db) -> SuccessEnvelope[Listing, Meta]:
     )
 
 
-@router.get("/invoices/{invoice_id}", dependencies=[Depends(access)])
-def lines(invoice_id: UUID, request: Request, db: Db) -> SuccessEnvelope[list[Line], Meta]:
+@router.get("/invoices/{invoice_id}")
+def lines(
+    invoice_id: UUID, request: Request, db: Db, refs: ReadRefs
+) -> SuccessEnvelope[list[Line], Meta]:
     rows = (
         db.execute(
             text("""SELECT l.campaign_id,l.campaign_name,l.source_system,
         l.source_system_id,l.charge,l.ad_spend FROM fact_ads_billing_invoice_items l
         JOIN fact_ads_billing_invoices h ON h.id=l.invoice_version_id
-        WHERE h.id=:id AND h.source_account_ref=:ref AND h.store_id=:ref AND h.is_current
+        WHERE h.id=:id AND h.source_account_ref=ANY(:refs) AND h.is_current
+        AND h.advertiser_id=(CAST(:accounts AS jsonb)->>split_part(h.source_account_ref,':',2))
         ORDER BY l.charge DESC,l.source_row_no"""),
-            dict(id=invoice_id, ref=REF),
+            dict(id=invoice_id, refs=refs, accounts=json.dumps(ADVERTISERS)),
         )
         .mappings()
         .all()

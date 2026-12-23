@@ -83,3 +83,55 @@ def test_truncated(sample: Batch) -> None:
 def test_binding_and_allowlist(sample: Batch, key: str) -> None:
     with pytest.raises(ValidationError):
         Batch.model_validate({**sample.model_dump(), key: "untrusted"})
+
+
+def test_store_import_reconciles_gross_and_preserves_pending(sample: Batch) -> None:
+    from app.modules.ads_billing.schemas import StoreBatch
+    from app.modules.ads_billing.store_import import check
+
+    data = sample.model_dump(
+        include={"store_code", "currency_code", "advertiser_id", "captured_at", "invoices"}
+    )
+    batch = StoreBatch.model_validate(data)
+    check(batch)
+    item = batch.invoices[0]
+    item.payment_status = "PENDING"
+    item.amount = item.total_delivery_amount + item.tax_amount
+    check(batch)
+    item.amount += Decimal("0.01")
+    with pytest.raises(ValueError, match="reconciliation"):
+        check(batch)
+    batch.store_code = "CN2601"
+    with pytest.raises(ValueError, match="unbound"):
+        check(batch)
+
+
+def test_production_account_scope_is_disjoint_from_pilot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.modules.ads_billing import router
+
+    monkeypatch.setattr(router, "local", lambda: False)
+    monkeypatch.setattr(router, "staging_preview", lambda _: False)
+    refs = frozenset({"pilot:CN2501", "ads:CN2601", "ads:unknown", "primary"})
+    assert router.access(MagicMock(), MagicMock(), refs) == ["ads:CN2601"]
+
+
+def test_production_store_mapping_rejects_ambiguity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.modules.ads_billing import store_import as loader
+
+    monkeypatch.setattr(loader, "local", lambda: False)
+    monkeypatch.setattr(
+        loader, "get_settings", lambda: SimpleNamespace(app_env=loader.AppEnvironment.PRODUCTION)
+    )
+    db = MagicMock()
+    row = SimpleNamespace(store_id="123", currency_code="USD")
+    db.execute.return_value.all.return_value = [row]
+    assert loader.resolve_store(db, "CN2501") == ("ads:CN2501", "123")
+    for rows in ([], [row, row], [SimpleNamespace(store_id="pilot:CN2501", currency_code="USD")]):
+        db.execute.return_value.all.return_value = rows
+        with pytest.raises(ValueError, match="mapping"):
+            loader.resolve_store(db, "CN2501")

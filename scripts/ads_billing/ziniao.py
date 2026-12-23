@@ -27,8 +27,10 @@ def require(condition):
         raise ValueError("Scope or coverage mismatch")
 
 
-def project(item, detail):
-    require(str(item["advertiserId"]) == ADV and detail["id"] == item["invoiceId"])
+def project(item, detail, advertiser=ADV):
+    require(
+        str(item["advertiserId"]) == advertiser and detail["id"] == item["invoiceId"]
+    )
     require(
         not item.get("disputed")
         and not item.get("creditMemoInvoiceIds")

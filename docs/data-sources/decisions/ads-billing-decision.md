@@ -54,3 +54,11 @@
 
 2026-12-23 负责人已确认 CN2501、497124、USD、单台专用 Windows、一次登录态只读采集、本机隔离 PostgreSQL 和队列。紫鸟列表中该环境平台为沃尔玛全球，中文展示名掌上便捷。正式库未授权，隔离库两张维表为空。仅本机用带 pilot 前缀的店铺 ID 和合成维表行验证 store_names，不能从该 ID 反推正式 ID。只保留核对必须的白名单字段，不留原始会话和原报文。无 PDF，无其他账号，无生产。
 本机接口总体状态：READY_FOR_PRP。账号和币种绑定归 NEW_SYSTEM_OWNED，获批试点配置为唯一来源，测试名称经维表读取；交易和活动沿用 REBUILD_SYNC；无未决的本机数据集。正式环境仍 BLOCKED_BY_OWNER_DECISION，需另行核定真实维表 ID 与留存。接口见 PRPs/ads-billing-cn2501.md。
+
+## 12 月 23 日增补 · 八店两日观察数据源决策
+
+本机临时试点采用 Windows 已验证的 batch_download_all_stores.py 的单店启动、导航、登录与账单读函数。仅以 by_store 已完成导出中 8 个店铺编码和广告主白名单为来源，用已保存浏览器标识本地比对，禁止上传浏览器凭据。按列表原值保留 transactionAmount、paymentStatus，独立保留明细 netBillableAmount、totalDeliveryAmount、creditAmount、taxAmount。空 creditAmount 仅在明细总额等于净额时按零核算，原始文件保留。允许列表金额等于含税净额或含税抵扣前金额，禁止将其汇总为实付。平台状态原值保留，非 PAID 不计入实付。其他差异整店拒绝。仅复用本机试点表，不新增业务 API、生产映射及权限。结论 READY_FOR_PRP，仅限此次两日观察。
+
+## 正式八店来源决策（2026-12-23 负责人已确认，取代前述单店限制中的查询及导入部分）
+
+正式店铺主键只使用生产 dim_lingxing_stores 的 primary 来源、Walmart 平台、店铺编码前缀唯一匹配的 store_id。禁止按文件夹名或 pilot 主键写生产。每店单独 ads:店铺编码 来源范围，读取需 page:ads:billing:view 和相应来源权限。仅保存允许字段与历史版本，不存支付工具、登录凭据、PDF 和原始响应。未知店铺、广告主错配、维表不唯一、币种及金额不符拒绝入库。沿用现有账单表。通过 SSH 上受控一次性导入进程处理核验后的批次，不开放生产设备接口。状态 READY_FOR_PRP。正式写入仍以负责人完成合并和部署、核对版本与逐店映射为前提。

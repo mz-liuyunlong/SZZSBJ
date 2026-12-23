@@ -14,7 +14,7 @@ from app.db.session import get_session_factory
 from app.modules.integration_sync.models import IntegrationSyncRun, utc_now
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 
-from .schemas import ADVERTISER, KEY, REF, Batch, Invoice, Receipt
+from .schemas import KEY, REF, Batch, Invoice, Receipt, StoreBatch
 from .task import event, local
 
 LA = ZoneInfo("America/Los_Angeles")
@@ -34,7 +34,8 @@ def validate(batch: Batch) -> None:
         raise ValueError("coverage")
     for i in batch.invoices:
         if not (
-            batch.start <= i.transaction_date <= batch.end
+            i.payment_status == "PAID"
+            and batch.start <= i.transaction_date <= batch.end
             and i.period_start <= i.period_end
             and sum(line.charge for line in i.lines) == i.total_delivery_amount
             and i.total_delivery_amount - i.credit_amount == i.net_billable_amount
@@ -43,13 +44,21 @@ def validate(batch: Batch) -> None:
             raise ValueError("reconciliation")
 
 
-def write_invoice(session: Session, run: IntegrationSyncRun, batch: Batch, i: Invoice) -> str:
+def write_invoice(
+    session: Session,
+    run: IntegrationSyncRun,
+    batch: Batch | StoreBatch,
+    i: Invoice,
+    *,
+    source: str = REF,
+    store_id: str = REF,
+) -> str:
     header = i.model_dump(exclude={"lines"})
     fingerprint = digest(
         json.dumps(header, sort_keys=True, default=str)
         + json.dumps(sorted(line.model_dump_json() for line in i.lines))
     )
-    params = dict(source=REF, adv=ADVERTISER, invoice=i.invoice_id)
+    params = dict(source=source, adv=batch.advertiser_id, invoice=i.invoice_id)
     old = session.execute(
         text("""
         SELECT id,version_no,content_hash,captured_at FROM fact_ads_billing_invoices
@@ -60,7 +69,9 @@ def write_invoice(session: Session, run: IntegrationSyncRun, batch: Batch, i: In
     if old:
         if old.content_hash == fingerprint:
             return "unchanged"
-        if batch.source == "windows_export" or old.captured_at >= batch.captured_at:
+        if (
+            isinstance(batch, Batch) and batch.source == "windows_export"
+        ) or old.captured_at >= batch.captured_at:
             raise ValueError("stale")
         session.execute(
             text("UPDATE fact_ads_billing_invoices SET is_current=false WHERE id=:id"),
@@ -74,13 +85,14 @@ def write_invoice(session: Session, run: IntegrationSyncRun, batch: Batch, i: In
          period_start, period_end, currency_code, amount, total_delivery_amount,
          net_billable_amount, credit_amount, tax_amount, payment_method, payment_status,
          bill_type, captured_at, content_hash, version_no, is_current)
-        VALUES (:id,:run,:source,:source,:adv,:invoice,:transaction_date,:period_start,:period_end,
+        VALUES (:id,:run,:source,:store,:adv,:invoice,:transaction_date,:period_start,:period_end,
         'USD',:amount,:total_delivery_amount,:net_billable_amount,:credit_amount,:tax_amount,
         :payment_method,:payment_status,:bill_type,:captured,:hash,:version,true)
     """),
         dict(
             **header,
             **params,
+            store=store_id,
             id=key,
             run=run.id,
             captured=batch.captured_at,
