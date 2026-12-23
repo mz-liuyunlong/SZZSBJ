@@ -7,6 +7,8 @@ test("从创建记录定位到同店货件，查看领星到仓依据", async ({
   const ticket = { id: "t1", number: 1, state: "SUCCEEDED", allocation: { boxes: 1, units: 2 }, shipments: [shipment] };
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    // Vite also serves TypeScript modules under /src/api/. Only mock backend requests.
+    if (!path.startsWith("/api/")) return route.fallback();
     const data = path === "/api/auth/me" ? { id: 16, username: "board-fixture", display_name: "看板验收", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] }
       : path.endsWith("/options") ? { stores: [], overdue_days: 3 }
       : path.endsWith("/rows") ? { items: [{ key: "r1", kind: "shipment", status: "created", status_label: "已创建", order_id: "o1", pk: "PK001", store_id: "9001" }], total: 1 }
