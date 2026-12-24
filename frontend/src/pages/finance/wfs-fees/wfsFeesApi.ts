@@ -44,7 +44,7 @@ export interface ApiBillPeriod { store_id: string; store_code: string; store_nam
 
 export interface LineFilter {
   store_id?: string; report_key?: string; fee_type?: string; fee_source?: string; attribution?: string; split?: string;
-  date_from?: string; date_to?: string; q?: string; include_missing?: boolean; page: number; page_size: number;
+  unassigned?: boolean; date_from?: string; date_to?: string; q?: string; include_missing?: boolean; page: number; page_size: number;
 }
 /** 归属筛选按三档传给后端（逗号分隔多个细分码） */
 export const attributionParam = (groups: AttributionGroup[]) => (groups.length ? groups.flatMap((g) => ATTRIBUTION_GROUP_CODES[g]).join(",") : undefined);
@@ -78,13 +78,13 @@ export const CHECK_TEXT: Record<ApiCheck["status"], string> = { ok: "一致", di
 export function useFeeTypes() {
   return useQuery({ queryKey: [...ROOT_KEY, "types"], queryFn: async () => (await backendRequest<ApiFeeType[]>(`${BASE}/fee-types`)).data, staleTime: 3_600_000, retry: false });
 }
-export function useLines(filter: LineFilter) {
-  return useQuery({ queryKey: [...ROOT_KEY, "lines", filter], queryFn: async () => (await backendRequest<ApiLineList>(`${BASE}/lines${qs(filter)}`)).data, retry: false, placeholderData: (previous) => previous });
+export function useLines(filter: LineFilter, enabled = true) {
+  return useQuery({ enabled, queryKey: [...ROOT_KEY, "lines", filter], queryFn: async () => (await backendRequest<ApiLineList>(`${BASE}/lines${qs(filter)}`)).data, retry: false, placeholderData: (previous) => previous });
 }
 /** 合计和明细同一套筛选（复审 P2-7），只是不分页。 */
-export function useSummary(filter: LineFilter) {
+export function useSummary(filter: LineFilter, enabled = true) {
   const params = { ...filter, page: undefined, page_size: undefined };
-  return useQuery({ queryKey: [...ROOT_KEY, "summary", params], queryFn: async () => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(params)}`)).data, retry: false });
+  return useQuery({ enabled, queryKey: [...ROOT_KEY, "summary", params], queryFn: async () => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(params)}`)).data, retry: false });
 }
 export function useChecks(filter: { store_id?: string; report_key?: string }) {
   return useQuery({ queryKey: [...ROOT_KEY, "checks", filter], queryFn: async () => (await backendRequest<{ items: ApiCheck[] }>(`${BASE}/checks${qs({ ...filter, only_problem: true })}`)).data.items, retry: false });

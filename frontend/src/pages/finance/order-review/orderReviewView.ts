@@ -1,6 +1,8 @@
 /** 订单审核页面的纯显示逻辑（不调接口），单独放出来便于测试。 */
 import { COST_ENTRY_BATCH_MAX, COST_FIELD_KEY, SOURCE_KIND_TEXT, periodValue, type ApiCostSource, type ApiLine, type ApiPeriod, type CostField, type ReviewDecision, type ReviewStage, type ReviewStatus } from "./orderReviewApi";
 
+type PickerPeriod = Pick<ApiPeriod, "store_id" | "store_name" | "period_key" | "report_date">;
+
 /** 店铺名：只用期列表里的店铺名（后端从店铺维表取）；维表没有这家店时显示店铺 ID */
 export const storeLabel = (p: Pick<ApiPeriod, "store_id" | "store_name">): string => p.store_name || `${p.store_id}（店铺维表无此店）`;
 
@@ -8,7 +10,7 @@ export const storeLabel = (p: Pick<ApiPeriod, "store_id" | "store_name">): strin
  * 期的下拉（Rocky 2026-12-02）：每项「回款日 · 店铺名」，不显示后面的结算周期；
  * 回款日从新到旧、同一天按店铺名；选了店铺时只列这些店的期；最新回款日的标「最新」。
  */
-export function periodOptionsOf(periods: ApiPeriod[], storeIds: string[], latestDate?: string): { value: string; label: string }[] {
+export function periodOptionsOf(periods: PickerPeriod[], storeIds: string[], latestDate?: string): { value: string; label: string }[] {
   const picked = new Set(storeIds);
   return periods
     .filter((p) => !picked.size || picked.has(p.store_id))
@@ -21,7 +23,7 @@ export function periodOptionsOf(periods: ApiPeriod[], storeIds: string[], latest
 const DATE_PREFIX = "date:";
 export const dateValue = (reportDate: string) => `${DATE_PREFIX}${reportDate}`;
 
-const visiblePeriods = (periods: ApiPeriod[], storeIds: string[]) => {
+const visiblePeriods = (periods: PickerPeriod[], storeIds: string[]) => {
   const picked = new Set(storeIds);
   return periods.filter((p) => !picked.size || picked.has(p.store_id));
 };
@@ -30,7 +32,7 @@ const visiblePeriods = (periods: ApiPeriod[], storeIds: string[]) => {
  * 期的下拉（Rocky 2026-12-08）：每个结算日先一行「2026-12-01（4 家店）」一次选这天全部店铺，
  * 下面照旧逐期列「回款日 · 店铺名」可单独勾；选了店铺时只算这些店。
  */
-export function periodPickerOptions(periods: ApiPeriod[], storeIds: string[], latestDate?: string): { value: string; label: string }[] {
+export function periodPickerOptions(periods: PickerPeriod[], storeIds: string[], latestDate?: string): { value: string; label: string }[] {
   const shown = visiblePeriods(periods, storeIds);
   const dateOf = new Map(shown.map((p) => [periodValue(p.store_id, p.period_key), p.report_date]));
   const storesOn = new Map<string, Set<string>>();
@@ -49,7 +51,7 @@ export function periodPickerOptions(periods: ApiPeriod[], storeIds: string[], la
 }
 
 /** 已选的期 → 下拉里显示的值：某个结算日的期（在所选店铺内）全选了，就显示成那一天的整行 */
-export function collapsePeriodValues(selected: string[], periods: ApiPeriod[], storeIds: string[]): string[] {
+export function collapsePeriodValues(selected: string[], periods: PickerPeriod[], storeIds: string[]): string[] {
   const chosen = new Set(selected);
   const byDate = new Map<string, string[]>();
   for (const p of visiblePeriods(periods, storeIds)) byDate.set(p.report_date, [...(byDate.get(p.report_date) ?? []), periodValue(p.store_id, p.period_key)]);
@@ -64,7 +66,7 @@ export function collapsePeriodValues(selected: string[], periods: ApiPeriod[], s
 }
 
 /** 下拉选中的值 → 要查的期：结算日整行展开成这一天（所选店铺内）的全部期，去重 */
-export function expandPeriodValues(values: string[], periods: ApiPeriod[], storeIds: string[]): string[] {
+export function expandPeriodValues(values: string[], periods: PickerPeriod[], storeIds: string[]): string[] {
   const out: string[] = [];
   for (const value of values) {
     if (!value.startsWith(DATE_PREFIX)) { out.push(value); continue; }

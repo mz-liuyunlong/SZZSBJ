@@ -6,7 +6,7 @@
  * 全部读写 /api/finance/wfs-fees/report-sync，页面不调沃尔玛。
  */
 import { Alert, Button, Drawer, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   JOB_STATUS_TEXT, REPORT_TYPE_TEXT, jobErrorText, pullBlockedReason, reportTypeTotal as total, startReportSync, useReportJobs, wfsErrorText,
   type ApiReportJob, type ApiReportSyncStatus, type ApiTypeCount, type JobStatus, type ReportType,
@@ -71,32 +71,21 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
 
 export function PullAlerts({ status, onOpenRecords }: { status: ApiReportSyncStatus | undefined; onOpenRecords: (status?: JobStatus[]) => void }) {
   if (!status) return null;
-  const alerts: ReactNode[] = [];
-  if (!status.schedule_enabled && status.unfinished > 0) {
-    alerts.push(<Alert key="schedule" type="info" showIcon className="fin-wfs__checks" message={`还有 ${status.unfinished} 个任务没完成`} description={SCHEDULE_OFF_TEXT} />);
-  }
-  if (status.not_ready.length) {
-    alerts.push(
-      <Alert key="route" type="warning" showIcon className="fin-wfs__checks"
-        message={`店铺子服务器线路未就绪：${status.not_ready.map((n) => `${n.store_code}（${time(n.since)} 起）`).join("、")}`}
-        description="这些店的报表每 15 分钟自动重试，不计失败；超过 1 小时任务中心会标红，请找运维看子服务器。" />,
-    );
-  }
-  if (status.failed_7d > 0) {
-    alerts.push(
-      <Alert key="failed" type="error" showIcon className="fin-wfs__checks"
-        message={<span>近 7 天有 <b>{status.failed_7d}</b> 份报表拉取失败<Button type="link" size="small" onClick={() => onOpenRecords(["failed", "pii_blocked"])}>看拉取记录</Button></span>}
-        description="失败的结算报表第二天会自动重排；仓储费天数不符、疑似个人信息的要人看。" />,
-    );
-  }
-  const last = status.last_run;
-  if (last && last.status === "failed") {
-    alerts.push(
-      <Alert key="run" type="warning" showIcon className="fin-wfs__checks"
-        message={`最近一次拉取运行失败（${time(last.finished_at)}）：${jobErrorText(last.error_code) || "原因见任务中心"}`} />,
-    );
-  }
-  return alerts.length ? <>{alerts}</> : null;
+  const notes = [
+    !status.schedule_enabled && status.unfinished > 0 && `还有 ${status.unfinished} 个任务没完成`,
+    status.not_ready.length > 0 && `店铺子服务器线路未就绪：${status.not_ready.map(n=>n.store_code).join("、")}`,
+    status.failed_7d > 0 && `近 7 天 ${status.failed_7d} 份报表拉取失败`,
+    status.last_run?.status === "failed" && "最近一次拉取运行失败",
+    !status.schedule_enabled && status.unfinished > 0 && SCHEDULE_OFF_TEXT,
+  ].filter(Boolean);
+  if (!notes.length) return null;
+  const detail = [...notes, ...status.not_ready.map((n) => `${n.store_code}（${time(n.since)} 起）每 15 分钟重试`),
+    status.last_run?.status === "failed" && jobErrorText(status.last_run.error_code),
+  ].filter(Boolean).join(" · ");
+  return <div className="fin-wfs__notice">
+    <Tooltip title={detail}><span>{notes.map((note,i)=><span key={String(note)}>{i ? " · " : ""}{note}</span>)}</span></Tooltip>
+    <Button type="link" size="small" onClick={() => onOpenRecords(status.failed_7d ? ["failed","pii_blocked"] : undefined)}>看拉取记录</Button>
+  </div>;
 }
 
 const STATUS_OPTIONS = (Object.keys(JOB_STATUS_TEXT) as JobStatus[]).map((value) => ({ value, label: JOB_STATUS_TEXT[value] }));
