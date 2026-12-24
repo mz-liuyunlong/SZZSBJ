@@ -864,7 +864,7 @@ GET /api/finance/wfs-fees/periods/reconciliation，reconcileFinanceWfsPeriods，
 
 ## WFS 审批（0138，关闭）
 
-POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/history。按账号、店铺、账期、版本读取 cfg_wfs_period_review、audit_wfs_period_actions、ops_walmart_wfs_report_jobs 和核对快照。同步成功后在已批准范围内复核。详见[接口说明](../api/finance-wfs-fees.md)。
+POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/history。按账号、店铺、账期、版本读取 cfg_wfs_period_review、audit_wfs_period_actions、ops_walmart_wfs_report_jobs 和核对快照。同步成功后在已批准范围内自动确认容差内金额。超差由 adjust 权限逐期确认并留痕，财务人工初审、终审。详见[接口说明](../api/finance-wfs-fees.md)。
 
 ## WFS 账期与结算利润
 

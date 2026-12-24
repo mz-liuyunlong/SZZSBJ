@@ -1,6 +1,5 @@
 """Period review state is derived from immutable events and the current financial snapshot."""
 
-import os
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Literal
@@ -35,7 +34,8 @@ from app.modules.wfs_fees.service import (
 FIRST = "action:finance:wfs-fees:review1"
 FINAL = "action:finance:wfs-fees:review2"
 SYSTEM = "system:wfs"
-PASSED = {"auto_first", "first_passed", "final_passed"}
+CONFIRM = "action:finance:wfs-fees:adjust"
+PASSED = {"first_passed", "final_passed"}
 
 
 class Selection(BaseModel):
@@ -49,13 +49,17 @@ class Selection(BaseModel):
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     items: list[Selection] = Field(min_length=1, max_length=100)
-    stage: Literal["first", "final"]
+    stage: Literal["confirm", "first", "final"]
     decision: Literal["pass", "reject", "revert"]
     comment: str = Field(max_length=2000, default="")
     confirmed: Literal[True]
 
     @model_validator(mode="after")
     def validate_batch(self) -> "Command":
+        if self.stage == "confirm" and (
+            self.decision != "pass" or not self.comment or len(self.items) != 1
+        ):
+            raise ValueError("请逐期填写差异确认原因")
         if self.decision == "reject" and not self.comment:
             raise ValueError("退回需要填写原因")
         if len({(i.store_id, i.report_key) for i in self.items}) != len(self.items):
@@ -213,7 +217,11 @@ def annotate(
     session: Session, p: Period, rules: list[WfsReviewRule], actor: Principal | None
 ) -> None:
     rule = rule_for(rules, p.report_date)
-    if not rule or not p.report_key or not p.bill_month:
+    if not p.report_key or not p.bill_month:
+        return
+    if p.status in ("matched", "diff") and covered(session, p):
+        p.confirmation_status = "auto_confirmed" if p.status == "matched" else "pending"
+    if not rule:
         return
     p.rule_version = rule.rule_version
     p.review_status = "pending"
@@ -225,6 +233,17 @@ def annotate(
         p.first_actor = event.payload["first_actor"]
         p.final_actor = event.payload["final_actor"]
         p.review_comment = event.payload["comment"]
+        if p.review_status == "auto_first" or (
+            p.review_status in PASSED and p.first_actor in (None, SYSTEM)
+        ):
+            p.review_status = "pending"
+            p.first_actor = p.final_actor = None
+        if (
+            p.confirmation_status == "pending"
+            and event.payload.get("confirmation_status") == "manual_confirmed"
+            and event.payload["snapshot"] == p.snapshot
+        ):
+            p.confirmation_status = "manual_confirmed"
         p.changed_after_review = (
             p.review_status in PASSED and event.payload["snapshot"] != p.snapshot
         )
@@ -235,13 +254,13 @@ def annotate(
         p.blocker = "MONTH_CLOSED"
     elif p.changed_after_review:
         p.blocker = "CHANGED_AFTER_REVIEW"
-    elif p.status != "matched":
-        p.blocker = "AMOUNT_MISMATCH" if p.status == "diff" else "SOURCE_INCOMPLETE"
-    elif not covered(session, p):
+    elif p.confirmation_status == "pending":
+        p.blocker = "CONFIRMATION_REQUIRED"
+    elif p.confirmation_status == "incomplete":
         p.blocker = "SOURCE_INCOMPLETE"
     else:
         p.blocker = None
-    if not p.blocker and p.review_status in ("first_passed", "auto_first"):
+    if not p.blocker and p.review_status == "first_passed":
         if p.unresolved:
             p.final_blocker = "ALLOCATION_PENDING"
         elif actor and actor.user_id == p.first_actor:
@@ -278,9 +297,7 @@ def _event(
     signature: str,
 ) -> None:
     assert p.report_key
-    first = (
-        actor if status in ("first_passed", "auto_first") and stage == "first" else p.first_actor
-    )
+    first = actor if status == "first_passed" and stage == "first" else p.first_actor
     session.add(
         WfsReviewEvent(
             store_id=p.store_id,
@@ -291,6 +308,7 @@ def _event(
             signature=signature,
             payload={
                 "status": status,
+                "confirmation_status": p.confirmation_status,
                 "stage": stage,
                 "decision": decision,
                 "comment": comment,
@@ -311,7 +329,7 @@ def _event(
 
 def refresh(session: Session, sid: str, keys: set[str] | None = None) -> None:
     rules = active_rules(session)
-    if not rules or keys == set() or os.getenv("SZZSBJ_WFS_AUTO_FIRST_ENABLED", "").strip() != "1":
+    if not rules or keys == set():
         return
     lock_store(session, sid)
     page = read_periods(
@@ -325,39 +343,31 @@ def refresh(session: Session, sid: str, keys: set[str] | None = None) -> None:
     )
     for p in page.items:
         annotate(session, p, rules, None)
-        if not p.rule_version or p.closed or p.review_status not in ("pending", "auto_first"):
+        if not p.rule_version or p.closed or p.review_status in PASSED:
             continue
-        if p.review_status == "pending" and p.review_version:
-            # 只有系统自行失效的记录可自动恢复。人工撤销与退回必须人工重审。
-            last = latest(session, sid, p.report_key or "")
-            if not last or last.actor != SYSTEM:
-                continue
-        if p.review_status == "auto_first" and not p.changed_after_review and not p.blocker:
+        last = latest(session, sid, p.report_key or "")
+        previous = last.payload.get("confirmation_status") if last else None
+        if last and previous == p.confirmation_status and last.payload["snapshot"] == p.snapshot:
             continue
-        if p.changed_after_review:
-            p.changed_after_review = False
-            p.blocker = (
-                None if p.status == "matched" and covered(session, p) else "SOURCE_INCOMPLETE"
-            )
-        if not p.blocker:
+        if p.confirmation_status == "auto_confirmed":
             _event(
                 session,
                 p,
-                "auto_first",
+                p.review_status,
                 SYSTEM,
-                "first",
-                "pass",
-                "整期总额核对通过",
+                "confirm",
+                "auto",
+                "整期总额在容差内",
                 uuid4().hex,
                 p.snapshot,
             )
-        elif p.review_status == "auto_first":
+        elif previous in ("manual_confirmed", "auto_confirmed"):
             _event(
                 session,
                 p,
-                "pending",
+                p.review_status,
                 SYSTEM,
-                "first",
+                "confirm",
                 "invalidate",
                 "来源发生变化",
                 uuid4().hex,
@@ -389,16 +399,21 @@ def transition(p: Period, cmd: Command) -> str:
     current = p.review_status
     if p.closed or not p.rule_version:
         raise ApiError(code=p.blocker or "REVIEW_DISABLED", status_code=409)
+    if cmd.stage == "confirm":
+        if current not in ("pending", "rejected") or p.blocker != "CONFIRMATION_REQUIRED":
+            raise ApiError(code=p.blocker or "STAGE_ORDER", status_code=409)
+        p.confirmation_status = "manual_confirmed"
+        return current
     if cmd.decision == "revert":
-        if first and current in ("auto_first", "first_passed"):
+        if first and current == "first_passed":
             return "pending"
         if not first and current == "final_passed":
             if p.changed_after_review:
                 # A stale final cannot give a fresh first approval to changed financial data.
                 return "pending"
-            return "auto_first" if p.first_actor == SYSTEM else "first_passed"
+            return "first_passed"
         raise ApiError(code="STAGE_ORDER", status_code=409)
-    expected = ("pending", "rejected") if first else ("first_passed", "auto_first")
+    expected = ("pending", "rejected") if first else ("first_passed",)
     if current not in expected:
         raise ApiError(code="STAGE_ORDER", status_code=409)
     if cmd.decision == "reject":
@@ -411,7 +426,9 @@ def transition(p: Period, cmd: Command) -> str:
 
 
 def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[Outcome]:
-    if not has_permission(actor, FIRST if cmd.stage == "first" else FINAL):
+    if actor.user_id == SYSTEM or not has_permission(
+        actor, {"confirm": CONFIRM, "first": FIRST, "final": FINAL}[cmd.stage]
+    ):
         raise ApiError(code="FORBIDDEN", status_code=403)
     allowed_stores(session, actor, list({i.store_id for i in cmd.items}))
     signature = sha256(cmd.model_dump_json().encode()).hexdigest()

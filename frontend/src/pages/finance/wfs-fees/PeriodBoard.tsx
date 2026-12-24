@@ -41,6 +41,7 @@ interface Category extends Amounts {
   verified_reason: string | null;
 }
 export interface Period extends Amounts {
+  confirmation_status: string;
   review_status: string;
   review_version: number;
   snapshot: string;
@@ -214,6 +215,12 @@ export function PeriodList({
           "—"
         ),
     },
+    {
+      key: "confirmation",
+      title: "金额确认",
+      width: 116,
+      render: (_, p) => <ReviewActions rows={[p]} confirmOnly onDone={() => setSelected([])} />,
+    },
     { key: "approval", title: "审批状态", width: 120, render: (_, p) => <ReviewLabel p={p} /> },
     { key: "count", title: "报表笔数", width: 94, dataIndex: "report_rows" },
     { key: "todo", title: "待归属", width: 90, dataIndex: "unresolved" },
@@ -277,7 +284,6 @@ export function PeriodList({
           options={Object.entries({
             disabled: "未启用",
             pending: "待初审",
-            auto_first: "自动初审",
             first_passed: "人工初审",
             final_passed: "已终审",
             rejected: "已退回",
@@ -437,6 +443,7 @@ export function PeriodDetail({
               差额 <FinMoney value={num(p.delta)} cur="USD" />
             </span>
             {badge(p)}
+            <ReviewActions rows={[p]} confirmOnly />
             <ReviewLabel p={p} />
             <ReviewActions rows={[p]} />
             {!categories && p.differences > 0 && (

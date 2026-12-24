@@ -102,7 +102,7 @@ GET `/api/finance/wfs-fees/periods/reconciliation` 只读，operationId 为 reco
 
 参数 store_id、report_key、period 可重复，period 取 店铺ID|账期键 以支持多店精确匹配，与 report_key 互斥。month 按订单审核生效分界日计算账单月 YYYY-MM，months 提供候选月份，status 按整期状态筛选，page 从 1 开始，page_size 默认 50、上限 100。total 为过滤后数量，counts 为选择状态前的分组数量。未归期明细通过 /lines、/summary 加 unassigned=true 查询。
 
-matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异抵消。bill_only、report_only、unassigned、pending_period、currency_error、missing_report 分别为仅账单、仅报表、未归期、账期未就绪、币种异常、缺少对应报表。no_fees 只表示当前两侧无费用记录。金额核对不代表来源完整、自动初审或月结放行。专报缺失按来源类别提示，读取不写归期和审批状态。
+matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异抵消。bill_only、report_only、unassigned、pending_period、currency_error、missing_report 分别为仅账单、仅报表、未归期、账期未就绪、币种异常、缺少对应报表。no_fees 只表示当前两侧无费用记录。金额核对不代表来源完整、初审或月结放行。专报缺失按来源类别提示，读取不写归期和审批状态。
 
 401 未登录，403 无权限或无店铺范围，422 参数非法。0136 只注册 field:finance:wfs-fees:amount，不给角色自动授权。上线前管理员须为授权用户配置此字段与店铺范围，结合 page:finance:wfs-fees:view 使用。账期选项、明细、汇总、核对和文件同受保护，调整与核实继续要求动作权限。回退先撤销新增字段授权，再回退 0136。
 
@@ -116,12 +116,12 @@ matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异
 
 迁移只建规则、事件和动作目录，cfg_wfs_period_review 默认空表，不授予权限。无适用的有效签批规则时 review_status 为 disabled，不自动生成历史，写操作返回 REVIEW_DISABLED。规则按账单日匹配且不得重叠，profit_enabled 单独默认关闭。
 
-GET /api/finance/wfs-fees/periods/reconciliation 支持 review_status 和 finalizable。返回 review_version、snapshot、review_status、first_actor、final_actor、review_comment、blocker、final_blocker、changed_after_review、can_finalize。GET /api/finance/wfs-fees/periods/history 按 store_id、report_key 查历史。POST /api/finance/wfs-fees/periods/review 传 Idempotency-Key、items（1 到 100 个 store_id、report_key、version、snapshot）、stage（first/final）、decision（pass/reject/revert）、comment（退回必填）、confirmed=true。逐期事务返回 status、error、replayed。初审和终审分别要求 action:finance:wfs-fees:review1、review2，均要求页面、金额字段、店铺授权。无审批或数据权限返回 403，参数非法 422。
+GET /api/finance/wfs-fees/periods/reconciliation 支持 review_status 和 finalizable。返回 confirmation_status（incomplete 数据待齐、pending 待确认、auto_confirmed 自动确认、manual_confirmed 人工确认）、review_version、snapshot、review_status、first_actor、final_actor、review_comment、blocker、final_blocker、changed_after_review、can_finalize。GET /api/finance/wfs-fees/periods/history 按 store_id、report_key 查历史。POST /api/finance/wfs-fees/periods/review 传 Idempotency-Key、items（1 到 100 个 store_id、report_key、version、snapshot）、stage（confirm/first/final）、decision（pass/reject/revert）、comment（退回必填）、confirmed=true。逐期事务返回 status、error、replayed。初审和终审分别要求 action:finance:wfs-fees:review1、review2，均要求页面、金额字段、店铺授权。无审批或数据权限返回 403，参数非法 422。
 
-仅当存在适用签批规则且 SZZSBJ_WFS_AUTO_FIRST_ENABLED=1 时才运行自动初审。未设置时不自动通过，人工审核仍按签批范围校验。整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动初审。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
+账期超差返回 CONFIRMATION_REQUIRED。凭 action:finance:wfs-fees:adjust 和原金额、店铺、页面权限，逐期提交 confirm/pass 并填写原因。保留原差额，来源快照变更须重新判断。未配置规则只展示核对结论，不落审批事件。系统确认不改变审批阶段。仅人工初审后可按规则准入利润，历史系统初审不具备准入资格。整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动确认。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
 
 ## 账期来源与定向补拉
 
 GET /api/finance/wfs-fees/periods 另返回可空的 storage_start_date 和 storage_end_date，表示任务中心认可的已结束仓储区间，含首尾日。沿用 #513 的 PaymentSummary 和唯一 periodRange 回退规则。原 period_start_date 和 period_end_date 保留入账范围，不推断仓储账期。配送费两种拼写均排除，Walmart Fault Return Restocked 按 WFSWalmartFaultReturnRestockedFee 核对。分类、整期和审核签名使用相同范围。
 
-指定补拉读取唯一启用配置，沿用任务中心 options、preview、backfill 接口及权限、店铺范围、幂等和自动跟进。财务页入口另检查 WFS 同步权限。自动初审随有效报表导入、金额编辑、归属变化、账单晚到及结算任务完成复核，结算任务结束时仅复核相交账期。页面查询不写审核结论。
+指定补拉读取唯一启用配置，沿用任务中心 options、preview、backfill 接口及权限、店铺范围、幂等和自动跟进。财务页入口另检查 WFS 同步权限。自动确认随有效报表导入、金额编辑、归属变化、账单晚到及结算任务完成复核，结算任务结束时仅复核相交账期。页面查询不写审核结论。

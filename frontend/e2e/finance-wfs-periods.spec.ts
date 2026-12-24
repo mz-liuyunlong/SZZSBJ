@@ -192,7 +192,8 @@ test("WFS 仅看可终审，跨期批量确认并提交快照版本", async ({ p
     differences: 0,
     missing_sources: [],
     unresolved: 0,
-    review_status: "auto_first",
+    confirmation_status: "auto_confirmed",
+    review_status: "first_passed",
     review_version: 3,
     snapshot: "a".repeat(64),
     can_finalize: true,
@@ -274,4 +275,53 @@ test("WFS 指定补拉分别带入入账日期和沃尔玛实际仓储区间", a
     settlement: { start: "2026-11-12", end: "2026-11-27" },
     storage_periods: [storage],
   });
+});
+
+test("WFS 超差确认保留金额，不提交审核", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
+  const rows = ["one"].map((key, i) => ({
+    store_id: String(i + 1),
+    store_code: "ZZ0" + i,
+    report_key: key,
+    report_date: "2026-12-18",
+    bill_amount: "-100.0000",
+    report_amount: "-99.0000",
+    original_total: "-99.0000",
+    edited_rows: 1,
+    status: "diff",
+    blocker: "CONFIRMATION_REQUIRED",
+    delta: "-1.0000",
+    categories: [],
+    differences: 0,
+    missing_sources: [],
+    unresolved: 0,
+    confirmation_status: "pending",
+    review_status: "pending",
+    review_version: 3,
+    snapshot: "a".repeat(64),
+    can_finalize: false,
+    rule_version: "test",
+  }));
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.startsWith("/api/")) return route.fallback();
+    let data: unknown = null;
+    if (url.pathname === "/api/auth/me")
+      data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] };
+    else if (url.pathname.endsWith("/periods")) data = { items: rows };
+    else if (url.pathname.endsWith("/reconciliation"))
+      data = { items: rows, total: 1, counts: { diff: 1 }, months: ["2026-12"] };
+    else if (url.pathname.endsWith("/review")) data = rows.map((r) => ({ ...r, status: "pending", error: null }));
+    else if (url.pathname.endsWith("/fee-types")) data = [];
+    await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
+  });
+  await page.goto("/#/finance/wfs-fees");
+  await page.getByRole("button", { name: "确认差异" }).click();
+  await expect(page.getByRole("dialog").getByText(/0.015 美元/)).toBeVisible();
+  const button = page.getByRole("button", { name: "确认提交" });
+  await expect(button).toBeDisabled();
+  await page.getByPlaceholder("差异确认原因（必填）").fill("已核对原始凭证");
+  const sent = page.waitForRequest((r) => r.url().endsWith("/periods/review"));
+  await button.click();
+  expect((await sent).postDataJSON()).toMatchObject({ stage: "confirm", decision: "pass", comment: "已核对原始凭证" });
 });

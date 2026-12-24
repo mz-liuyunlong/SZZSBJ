@@ -85,6 +85,7 @@ class Period(Comparison):
     unresolved: int
     missing_sources: list[str]
     categories: list[Category]
+    confirmation_status: str = "incomplete"
     review_status: str = "disabled"
     review_version: int = 0
     snapshot: str = ""

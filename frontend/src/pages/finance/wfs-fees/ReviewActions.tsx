@@ -12,7 +12,7 @@ import type { Period } from "./PeriodBoard";
 const states: Record<string, string> = {
   disabled: "未启用",
   pending: "待初审",
-  auto_first: "自动初审",
+  auto_first: "历史自动初审（已失效）",
   first_passed: "人工初审",
   final_passed: "已终审",
   rejected: "已退回",
@@ -21,7 +21,7 @@ const reasons: Record<string, string> = {
   REVIEW_DISABLED: "审批尚未启用",
   MONTH_CLOSED: "已月结",
   CHANGED_AFTER_REVIEW: "审核后数据有变，请撤审",
-  AMOUNT_MISMATCH: "总额超差",
+  CONFIRMATION_REQUIRED: "请先确认本期金额差异，再由财务初审",
   SOURCE_INCOMPLETE: "报表或账期数据未齐",
   ALLOCATION_PENDING: "商品归属待处理",
   EDITOR_CANNOT_FINALIZE: "编辑人不能终审",
@@ -31,6 +31,8 @@ const reasons: Record<string, string> = {
   FORBIDDEN: "无权限",
   IDEMPOTENCY_KEY_REUSED: "请求已变更，请重新确认",
 };
+const tolerance = "整期差额绝对值小于 0.015 美元且报表齐全时自动确认，按未舍入金额判断。确认后仍需财务初审和终审。";
+const confirmAction = { key: "confirm:pass", label: "确认差异" };
 const actions = [
   { key: "first:pass", label: "初审通过" },
   { key: "first:reject", label: "退回（初审）" },
@@ -55,7 +57,8 @@ type Result = { store_id: string; report_key: string; error: string | null };
 function allowed(p: Period, key: string) {
   if (!p.rule_version || p.closed) return false;
   const pending = ["pending", "rejected"].includes(p.review_status);
-  const first = ["first_passed", "auto_first"].includes(p.review_status);
+  if (key === confirmAction.key) return pending && p.blocker === "CONFIRMATION_REQUIRED";
+  const first = p.review_status === "first_passed";
   switch (key) {
     case "first:pass":
       return pending && !p.blocker;
@@ -118,10 +121,12 @@ export function ReviewLabel({ p }: { p: Period }) {
 export function ReviewActions({
   rows,
   batch = false,
+  confirmOnly = false,
   onDone,
 }: {
   rows: Period[];
   batch?: boolean;
+  confirmOnly?: boolean;
   onDone?: () => void;
 }) {
   const [cmd, setCmd] = useState<{ key: string; id: string; items: Period[] }>();
@@ -157,7 +162,30 @@ export function ReviewActions({
       },
     }));
   const blocked = cmd?.items.filter((p) => !allowed(p, cmd.key)) ?? [];
-  const stage = row && ["auto_first", "first_passed", "final_passed"].includes(row.review_status) ? "终审" : "初审";
+  const stage = row && ["first_passed", "final_passed"].includes(row.review_status) ? "终审" : "初审";
+  const confirming = cmd?.key === confirmAction.key;
+  if (
+    confirmOnly &&
+    !(row.confirmation_status === "pending" && hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust"))
+  ) {
+    const auto = row.confirmation_status === "auto_confirmed";
+    const manual = row.confirmation_status === "manual_confirmed";
+    return (
+      <Tooltip title={tolerance}>
+        <Tag color={auto ? "green" : manual ? "blue" : "default"}>
+          {auto
+            ? "自动确认"
+            : manual
+              ? "人工确认"
+              : row.confirmation_status === "pending"
+                ? "待确认"
+                : row.status === "no_fees"
+                  ? "无需确认"
+                  : "数据待齐"}
+        </Tag>
+      </Tooltip>
+    );
+  }
   async function submit() {
     if (!cmd || busy || blocked.length) return;
     setBusy(true);
@@ -208,14 +236,28 @@ export function ReviewActions({
   return (
     <Space size={2}>
       {holder}
-      {menu.length > 0 && (
+      {confirmOnly && (
+        <Tooltip title={tolerance}>
+          <Button
+            type="link"
+            size="small"
+            onClick={() => {
+              setComment("");
+              setCmd({ key: confirmAction.key, id: requestId(), items: rows });
+            }}
+          >
+            确认差异
+          </Button>
+        </Tooltip>
+      )}
+      {!confirmOnly && menu.length > 0 && (
         <Dropdown menu={{ items: menu }} disabled={!rows.length} trigger={["click"]}>
           <Button type={batch ? "primary" : "link"} size={batch ? "middle" : "small"}>
             {batch ? `批量审核（${rows.length}）` : stage} <span aria-hidden="true">▾</span>
           </Button>
         </Dropdown>
       )}
-      {!batch && row?.report_key && (
+      {!confirmOnly && !batch && row?.report_key && (
         <Button type="link" size="small" onClick={() => setHistory(true)}>
           记录
         </Button>
@@ -232,7 +274,7 @@ export function ReviewActions({
             pagination={{ pageSize: 8 }}
             columns={[
               {
-                title: "时间 / 审核人",
+                title: "时间 / 操作人",
                 render: (_, r) => (
                   <>
                     {new Date(r.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Taipei" })}
@@ -243,7 +285,11 @@ export function ReviewActions({
               },
               {
                 title: "动作",
-                render: (_, r) => actions.find((a) => a.key === r.stage + ":" + r.decision)?.label ?? "自动失效",
+                render: (_, r) =>
+                  r.stage === "confirm" && r.decision === "auto"
+                    ? "自动确认"
+                    : ([confirmAction, ...actions].find((a) => a.key === r.stage + ":" + r.decision)?.label ??
+                      "自动失效"),
               },
               { title: "状态", render: (_, r) => states[r.status] },
               { title: "差额", render: (_, r) => <FinMoney cur="USD" value={num(r.delta)} /> },
@@ -255,7 +301,9 @@ export function ReviewActions({
       {cmd && (
         <Modal
           open
-          title={actions.find((a) => a.key === cmd.key)?.label + " · " + cmd.items.length + " 个账期"}
+          title={
+            [confirmAction, ...actions].find((a) => a.key === cmd.key)?.label + " · " + cmd.items.length + " 个账期"
+          }
           width={690}
           confirmLoading={busy}
           okText="确认提交"
@@ -266,7 +314,7 @@ export function ReviewActions({
           cancelButtonProps={{ disabled: busy }}
           okButtonProps={{
             danger: cmd.key.endsWith(":reject"),
-            disabled: !!blocked.length || (cmd.key.endsWith("reject") && !comment.trim()),
+            disabled: !!blocked.length || ((confirming || cmd.key.endsWith("reject")) && !comment.trim()),
           }}
         >
           {blocked.length > 0 && (
@@ -280,6 +328,9 @@ export function ReviewActions({
               }
             />
           )}
+          {confirming && (
+            <Alert type="info" message="确认将保留原差额，不会修改金额或通过初审。" description={tolerance} />
+          )}
           <Table<Period>
             size="small"
             rowKey={(p) => p.store_id + "|" + p.report_key}
@@ -288,6 +339,8 @@ export function ReviewActions({
             columns={[
               { title: "店铺", render: (_, p: Period) => p.store_name || p.store_code },
               { title: "账单日", dataIndex: "report_date" },
+              { title: "账单金额", render: (_, p) => <FinMoney cur="USD" value={num(p.bill_amount)} /> },
+              { title: "差额", render: (_, p) => <FinMoney cur="USD" value={num(p.delta)} /> },
               { title: "生效金额", render: (_, p) => <FinMoney cur="USD" value={num(p.report_amount)} /> },
               { title: "分类差异", dataIndex: "differences" },
               { title: "已编辑", dataIndex: "edited_rows" },
@@ -302,7 +355,9 @@ export function ReviewActions({
             ]}
           />
           <Input.TextArea
-            placeholder={cmd.key.endsWith("reject") ? "退回原因（必填）" : "审核备注（选填）"}
+            placeholder={
+              confirming ? "差异确认原因（必填）" : cmd.key.endsWith("reject") ? "退回原因（必填）" : "审核备注（选填）"
+            }
             maxLength={2000}
             disabled={busy || !!blocked.length}
             value={comment}

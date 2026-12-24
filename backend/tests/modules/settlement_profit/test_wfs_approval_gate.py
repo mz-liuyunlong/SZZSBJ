@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 import tests.modules.wfs_fees.synth as S
+from app.core.auth import Principal
 from app.modules.settlement_profit.store_month.calc import _wfs_in, recalc_store_month
 from app.modules.settlement_profit.store_month.service import summary
 from app.modules.settlement_profit.store_month.sources import Period
@@ -24,7 +25,7 @@ from tests.modules.wfs_fees.test_postgresql import (
 )
 
 
-def test_default_off_edited_auto_first_final_and_stale(session, service, monkeypatch):
+def test_default_off_edited_auto_confirm_final_and_stale(session, service, monkeypatch):
     monkeypatch.setenv("SZZSBJ_WFS_AUTO_FIRST_ENABLED", "1")
     period = Period(
         RK_1103, date(2026, 11, 3), date(2026, 10, 17), date(2026, 10, 30), None, Decimal(6)
@@ -52,6 +53,13 @@ def test_default_off_edited_auto_first_final_and_stale(session, service, monkeyp
         gate()
     _, edit = prepare(session, row, "6.27")
     amount_edits.save(session, ACTOR, row.id, edit, "edit", "test")
+    with pytest.raises(WfsApprovalRequired):
+        gate()
+    finance = Principal(user_id="finance-test", permissions=frozenset({"*"}))
+    assert (
+        period_review.submit(session, finance, command(state(session), "first"), "first")[0].status
+        == "first_passed"
+    )
     assert gate() == {RK_1103}
     assert _wfs_in(row, gate()).amount_usd == Decimal("6.27")
     assert _wfs_in(row, set()).amount_usd == Decimal("5.27")

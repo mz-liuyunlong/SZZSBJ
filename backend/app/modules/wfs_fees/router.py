@@ -166,9 +166,8 @@ def reconcile_periods(
         page_size=2**31 - 1 if finalizable or review_status else page_size,
     )
     rules = period_review.active_rules(session)
-    if rules:
-        for p in data.items:
-            period_review.annotate(session, p, rules, principal)
+    for p in data.items:
+        period_review.annotate(session, p, rules, principal)
     if finalizable or review_status:
         items = [
             p
