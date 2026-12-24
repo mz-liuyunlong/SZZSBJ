@@ -271,6 +271,10 @@ def exercise(engine, m):
     assert plan["status"] == "preview"
     assert plan["finance"]["locked_lines"] == 1 and not plan["finance"]["uncovered"]
     assert len(plan["people"]) == 23
+    sections = [r["add_by_module"] for r in plan["roles"].values()]
+    assert {
+        group: sum(len(v[group]) for v in sections) for group in ("original", "wfs", "ads")
+    } == {"original": 30, "wfs": 10, "ads": 2}
     assert sum(len(r["add"]) for r in plan["roles"].values()) == 42
     assert sum(r["add_accounts"] for r in plan["roles"].values()) == 45
     print("preview 23 users, 42 grants, 45 scopes, stages", plan["finance"]["stages"])

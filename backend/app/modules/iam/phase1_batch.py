@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import Principal
 
-from .phase1_access import TYPES, lost, members
+from .phase1_access import TYPES, lost, members, sections
 from .phase1_plan import FIRST, HEAD, NEW_ROLE, Manifest, digest, proposal, public_diff, require
 from .phase1_snapshot import check_effective, finance, snapshot
 from .rbac_service import AuditContext, RbacService
@@ -292,6 +292,11 @@ def execute(
                 "roles": {
                     k: {
                         "add": v["permissions"],
+                        "add_by_module": sections(v["permissions"]),
+                        "lost": lost(
+                            state["roles"].get(k, {}).get("permissions", []),
+                            target["roles"][k]["permissions"],
+                        ),
                         "scope_add": {
                             kind: [digest(x)[:12] for x in v.get(kind, [])] for kind in TYPES
                         },

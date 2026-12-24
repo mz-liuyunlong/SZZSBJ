@@ -137,7 +137,20 @@ def public_diff(before, after):
                             for k in access.TYPES
                         },
                         "denied": u["blocked"],
-                        "lost": access.lost(old["permissions"]),
+                        "lost": access.lost(old["permissions"], new["permissions"]),
+                        "add_by_module": access.sections(
+                            set(new["permissions"]) - set(old["permissions"])
+                        ),
+                        "shared_pages_changed": sorted(
+                            p
+                            for p in new["permissions"]
+                            if p.startswith("page:")
+                            and p in old["permissions"]
+                            and any(
+                                access.scope(before, uid, t) != access.scope(after, uid, t)
+                                for t in access.TYPES
+                            )
+                        ),
                     }
                     if "blocked" in u
                     else {}

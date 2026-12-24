@@ -150,3 +150,13 @@ def test_no_arbitrary_manifest_grants(example):
     m, _ = example
     with pytest.raises(ValidationError):
         Manifest.model_validate({**m.model_dump(), "permissions": ["*"]})
+
+
+def test_v2_reports_only_actual_losses_and_splits_new_grants():
+    from app.modules.iam.phase1_access import ACTION, BILLING, PROFIT, WFS, lost, sections
+
+    old = [ACTION + "adjust"]
+    assert lost(old, old + [ACTION + "period-confirm"]) == [ACTION + "check-verify"]
+    assert sections([BILLING, PROFIT, WFS, PAGE]) == dict(
+        original=[PAGE], wfs=[WFS], ads=sorted([BILLING, PROFIT])
+    )

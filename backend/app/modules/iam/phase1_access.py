@@ -51,13 +51,26 @@ def scope(state, uid, kind):
     return sorted(set(u[kind]) or {v for k in u["roles"] for v in state["roles"][k][kind]})
 
 
-def lost(keys):
+def sections(keys):
+    result = {"original": [], "wfs": [], "ads": []}
+    for key in sorted(keys):
+        group = (
+            "wfs"
+            if key.startswith(ACTION) or key in (WFS, AMOUNT)
+            else ("ads" if key in (BILLING, PROFIT) else "original")
+        )
+        result[group].append(key)
+    return result
+
+
+def lost(keys, after=None):
+    retained = keys if after is None else after
     return sorted(
         ACTION + y
         for x, group in SPLIT.items()
         if ACTION + x in keys
         for y in group
-        if ACTION + y not in keys
+        if ACTION + y not in retained
     )
 
 

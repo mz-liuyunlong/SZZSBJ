@@ -26,7 +26,7 @@
 - 每项列出确切 stores。wfs 开启时需要 primary。经办取得页面、金额、编辑和差异确认，初审及主管分别取得页面、金额与对应一级审核。其余旧权限保留，遇到混岗停止。请单独复核旧 adjust 失去的确认、标核实及旧编辑、审核失去的撤销能力。
 - ads 只选 none、billing 或 reconcile。billing 显式映射每个 ads:编码 到唯一店铺，reconcile 追加利润页及 primary。账单只读不会因 ADS 自动得到利润页或 primary。不得通过新范围间接取得未批准的对账资格。
 - shared_pages 逐项记录负责人批准共享新增范围的已有页面。核对全部在职及停用成员、多角色并集、个人指定与拒绝、拟扩大的跨模块页面。未批准时删去专项分配，不能用通配符或改个人拒绝绕过。无法满足时停在只读阶段。
-- 清单按角色展示 add、already、scope_add，按用户展示 before、after、added、denied、lost、scope_diff。按前缀区分原权限、WFS、ADS，利润页计入 ADS。store 和 source_account 输出摘要，对照表仅在发布目录保管。核对人员、目录、映射、索引、日记账和 WFS 指纹，无变化才批准。
+- 清单按角色展示 add、already、scope_add，按用户展示 before、after、added、denied、lost、scope_diff。add_by_module 分列原权限、WFS、ADS，利润页计入 ADS。lost 只列最终没有保留的能力。shared_pages_changed 列出共享范围变化时需要核对的原有页面。store 和 source_account 输出摘要，对照表仅在发布目录保管。核对人员、目录、映射、索引、日记账和 WFS 指纹，无变化才批准。
 - 先停旧任务与通知消费者，隔离旧明文队列，切换后只允许新版分派。回退前停止发送，隔离尚未处理的引用，禁止旧进程消费。已发消息无法收回。撤回授权后核对新动作无绑定，再按迁移链降级。任何后续审核或人工变更冲突均停止，禁止覆盖现行数据。
 
 ## 五种模式
