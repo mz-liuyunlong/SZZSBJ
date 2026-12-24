@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
+from functools import cache
 from typing import Literal
 
 from pydantic import BaseModel
@@ -14,6 +15,8 @@ from app.core.api import ApiError, ErrorCode
 from app.core.auth import Principal
 from app.core.permissions import has_permission
 from app.modules.iam.rbac_repository import RbacRepository
+from app.modules.settlement_profit.order_review.calc import load_settings
+from app.modules.settlement_profit.order_review.rules import bill_month_of
 from app.modules.walmart_bills.payout_service import store_code
 from app.modules.wfs_fees.models import SUPERSEDED_BY_KEY
 from app.modules.wfs_fees.parsing import FULFILLMENT_FEE, INBOUND_FEE, STORAGE_FEE
@@ -22,6 +25,7 @@ from app.modules.wfs_fees.service import CHECK_TOLERANCE, LX_FEE_NAMES, SOURCE_R
 AMOUNTS = "field:finance:wfs-fees:amount"
 TABLES = [
     "mart_walmart_bill_periods",
+    "cfg_finance_settlement_settings",
     "ods_lingxing_walmart_bill_lines",
     "fact_walmart_wfs_fee_lines",
     "mart_walmart_wfs_fee_checks",
@@ -63,6 +67,7 @@ class Period(Comparison):
     store_code: str
     report_key: str | None
     report_date: date | None
+    bill_month: str | None
     period_start_date: date | None
     period_end_date: date | None
     currency_code: str | None
@@ -78,6 +83,7 @@ class PeriodPage(BaseModel):
     page: int
     page_size: int
     counts: dict[str, int]
+    months: list[str]
 
 
 def allowed_stores(
@@ -193,19 +199,28 @@ def read_periods(
             "superseded": SUPERSEDED_BY_KEY,
         },
     ).mappings()
+
+    @cache
+    def cutoff(first_day: date) -> int:
+        return load_settings(session, bill_month=first_day).bill_month_cutoff_day
+
+    months: set[str] = set()
     grouped = defaultdict(list)
     for row in rows:
         if pairs and (row.store_id, row.report_key) not in pairs:
             continue
         rd = row.report_date or row.rd or row.fd
-        if month and (not rd or rd.isoformat()[:7] != month):
+        billing = bill_month_of(rd, cutoff(rd.replace(day=1))).isoformat()[:7] if rd else None
+        if billing:
+            months.add(billing)
+        if month and billing != month:
             continue
-        grouped[(row.store_id, row.report_key)].append(row)
+        grouped[(row.store_id, row.report_key, billing)].append(row)
 
     items: list[Period] = []
     counts: dict[str, int] = defaultdict(int)
     total = 0
-    for (sid, key), group in grouped.items():
+    for (sid, key, billing), group in grouped.items():
         first = group[0]
         invalid = any(x.usd is False for x in group) or (
             first.report_date is not None and first.currency_code != "USD"
@@ -262,6 +277,7 @@ def read_periods(
                 store_id=sid,
                 store_code=store_code(first.store_name, sid),
                 report_key=key,
+                bill_month=billing,
                 report_date=first.report_date or first.rd or first.fd,
                 period_start_date=first.period_start_date,
                 period_end_date=first.period_end_date,
@@ -272,4 +288,11 @@ def read_periods(
                 categories=categories,
             )
         )
-    return PeriodPage(items=items, total=total, page=page, page_size=page_size, counts=counts)
+    return PeriodPage(
+        months=sorted(months, reverse=True),
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        counts=counts,
+    )

@@ -100,7 +100,7 @@ PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH
 
 GET `/api/finance/wfs-fees/periods/reconciliation` 只读，operationId 为 reconcileFinanceWfsPeriods。保留原 /periods 作为筛选器。统一响应 data.items 含店铺、账期、起止、账单日、currency_code、bill_amount、report_amount、delta、双方笔数、分类差异数 differences、待归属笔数 unresolved、缺失来源 missing_sources 与 categories 分类明细。金额精确十进制字符串，缺侧和无法比较的差额为 null。meta 记录来源与表。
 
-参数 store_id、report_key、period 可重复，period 取 店铺ID|账期键 以支持多店精确匹配，与 report_key 互斥。month 按账单日 YYYY-MM，status 按整期状态筛选，page 从 1 开始，page_size 默认 50、上限 100。total 为过滤后数量，counts 为选择状态前的分组数量。未归期明细通过 /lines、/summary 加 unassigned=true 查询。
+参数 store_id、report_key、period 可重复，period 取 店铺ID|账期键 以支持多店精确匹配，与 report_key 互斥。month 按订单审核生效分界日计算账单月 YYYY-MM，months 提供候选月份，status 按整期状态筛选，page 从 1 开始，page_size 默认 50、上限 100。total 为过滤后数量，counts 为选择状态前的分组数量。未归期明细通过 /lines、/summary 加 unassigned=true 查询。
 
 matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异抵消。bill_only、report_only、unassigned、pending_period、currency_error、missing_report 分别为仅账单、仅报表、未归期、账期未就绪、币种异常、缺少对应报表。no_fees 只表示当前两侧无费用记录。金额核对不代表来源完整、自动初审或月结放行。专报缺失按来源类别提示，读取不写归期和审批状态。
 

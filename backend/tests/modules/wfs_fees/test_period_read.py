@@ -112,6 +112,11 @@ def test_scope_fields_and_envelope(session, service, monkeypatch):
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["request_id"] and body["meta"]["source_tables"] == periods.TABLES
+    assert body["data"]["total"] == 2
+    assert body["data"]["items"][0]["bill_month"] == "2026-10"
+    assert body["data"]["items"][0]["report_date"] == "2026-11-03"
+    res = client.get(URL, params={"period": f"{S.STORE_A}|{RK_1020}"})
+    body = res.json()
     assert body["data"]["total"] == 1
     assert body["data"]["items"][0]["bill_amount"] == "21.0200"
     assert client.get(URL, params={"page_size": 101}).status_code == 422
