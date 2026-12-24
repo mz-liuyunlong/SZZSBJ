@@ -264,6 +264,17 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         job.updated_at = now
         session.commit()
         return "paused"
+    if job.report_type == STORAGE:
+        from app.modules.wfs_fees.report_sync.storage_periods import loaded_state
+
+        state = loaded_state(session, job.store_id, job.period_start, job.period_end)
+        if state != "missing":
+            if state == "covered":
+                _finish(job, "imported", ctx.now())
+            else:
+                _finish(job, "failed", ctx.now(), "WFS_STORAGE_PERIOD_OVERLAP")
+            session.commit()
+            return job.status
     session.commit()
     handler = {
         STEP_SUBMIT: _submit,

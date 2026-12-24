@@ -20,8 +20,8 @@ from app.modules.wfs_fees.report_sync.planner import (
     ExistingJob,
     PlannedJob,
     plan,
-    previous_month,
 )
+from app.modules.wfs_fees.report_sync.storage_periods import states
 from app.modules.wfs_fees.service import SOURCE_REF
 
 SHANGHAI: Final = ZoneInfo("Asia/Shanghai")
@@ -30,8 +30,6 @@ ACTOR: Final = "walmart-wfs-report-sync"
 
 
 def _existing(session: Session, now: datetime, stores: list[str]) -> list[ExistingJob]:
-    today = now.astimezone(SHANGHAI).date()
-    month_start, _ = previous_month(today)
     rows = session.scalars(
         select(WalmartWfsReportJob).where(
             WalmartWfsReportJob.source_account_ref == SOURCE_REF,
@@ -39,9 +37,6 @@ def _existing(session: Session, now: datetime, stores: list[str]) -> list[Existi
             or_(
                 WalmartWfsReportJob.created_at >= now - LOOKBACK,
                 WalmartWfsReportJob.status.in_(("queued", "submitted")),
-                # 上个月的仓储费：导入成功过就不再下单，不论多早建的
-                (WalmartWfsReportJob.report_type == STORAGE)
-                & (WalmartWfsReportJob.period_start == month_start),
             ),
         )
     ).all()
@@ -71,10 +66,17 @@ def preview(
     stores = sorted(store_codes)
     if not stores:
         return []
+    la_today = now.astimezone(ZoneInfo("America/Los_Angeles")).date()
+    storage = states(session, stores, la_today, la_today - timedelta(days=SETTLEMENT_LOOKBACK_DAYS))
     return plan(
         now.astimezone(SHANGHAI).date(),
         stores,
         _existing(session, now, stores),
+        storage_windows=[
+            PlannedJob(store, STORAGE, a, b)
+            for (store, a, b), state in sorted(storage.items())
+            if state == "missing"
+        ],
         review_accelerator_enabled=review_accelerator_enabled,
         settlement_lookback_days=settlement_lookback_days,
     )
@@ -91,15 +93,10 @@ def schedule(
     requested_by: str = ACTOR,
 ) -> list[PlannedJob]:
     """store_codes：店铺编号 → 沃尔玛店铺代码。调用方提交事务。"""
-    today = now.astimezone(SHANGHAI).date()
-    stores = sorted(store_codes)
-    if not stores:
-        return []
-    existing = _existing(session, now, stores)
-    planned = plan(
-        today,
-        stores,
-        existing,
+    planned = preview(
+        session,
+        now,
+        store_codes,
         review_accelerator_enabled=review_accelerator_enabled,
         settlement_lookback_days=settlement_lookback_days,
     )

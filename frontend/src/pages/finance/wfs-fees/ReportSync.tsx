@@ -59,7 +59,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
             {status.skipped_today.length > 0 && (
               <Typography.Text type="secondary">今天已排过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
             )}
-            <Typography.Text type="secondary">结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。</Typography.Text>
+            <Typography.Text type="secondary">结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费按各店已结束的结算账期补拉，跳过已覆盖、处理中和重叠的账期。</Typography.Text>
             {status.schedule_enabled
               ? <Typography.Text type="secondary">点一次，系统自动完成：沃尔玛生成报表要一段时间，系统会接着看，生成好自动导入，不用一直点。</Typography.Text>
               : <Typography.Text type="warning">{SCHEDULE_OFF_TEXT}</Typography.Text>}
