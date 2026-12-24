@@ -4,6 +4,7 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
   await page.addInitScript(() =>
     localStorage.setItem("szzsbj_auth_token", crypto.randomUUID()),
   );
+  let combined = false;
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith("/api/")) return route.fallback();
@@ -72,7 +73,9 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
           due: "13.25",
           balance: "13.25",
           card: "0",
-          observed: "13.25",
+          observed: combined ? "14.25" : "13.25",
+          settlement_credit: combined ? "1" : "0",
+          observed_net: "13.25",
           pending: 0,
           failed: 0,
         },
@@ -116,8 +119,12 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
                     candidates: [
                       {
                         posted: "2026-11-29",
-                        amount: "-13.25",
-                        complete: false,
+                        amount: combined ? "-14.25" : "-13.25",
+                        settlement_credit: combined ? "1" : "0",
+                        net_debit: "13.25",
+                        is_credit: false,
+                        credit_conflict: false,
+                        complete: combined,
                         corroborated: true,
                         start: "2026-11-15",
                         end: "2026-11-29",
@@ -182,10 +189,18 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
   await expect(page.getByText("金额已对平 · 差额 $0.00")).toBeVisible();
   await expect(page.getByText("唯一同额候选")).toBeVisible();
   await expect(page.getByText(/初审、终审和核销由财务人员操作/)).toBeVisible();
-  await expect(page.getByRole("button", { name: /初审|终审|核销/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /初审|终审|核销/ }),
+  ).toHaveCount(0);
   await expect(page.getByText("结算报表分页不全")).toBeVisible();
   await expect(page.getByText("缺少唯一平台行")).toHaveCount(0);
   await expect(page.getByText(/2026-11-29 · -\$13.25/)).toBeVisible();
+  combined = true;
+  await page.getByRole("button", { name: "刷新对账" }).click();
+  await expect(page.getByText("扣款与抵扣组合候选")).toBeVisible();
+  await expect(page.getByText("抵扣返还 +$1.00")).toBeVisible();
+  await expect(page.getByText("净扣款 $13.25", { exact: true })).toBeVisible();
+  await expect(page.getByText("金额已对平 · 差额 $0.00")).toBeVisible();
   await page.getByRole("button", { name: "活动明细" }).click();
   await expect(drawer.getByText("模拟广告")).toBeVisible();
   await page.keyboard.press("Escape");

@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from app.modules.settlement_profit.store_month.sources import AdReports
 
@@ -24,6 +24,16 @@ class Debit(BaseModel):
     end: date | None
     complete: bool | None
     corroborated: bool
+    settlement_credit: Decimal = ZERO
+    credit_conflict: bool = False
+    is_credit: bool = False
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def net_debit(self) -> Decimal | None:
+        if self.amount >= 0 or self.credit_conflict or self.is_credit:
+            return None
+        return -self.amount - self.settlement_credit
 
 
 class Evidence(BaseModel):
@@ -64,6 +74,8 @@ class Totals(BaseModel):
     card: Decimal = ZERO
     balance: Decimal = ZERO
     observed: Decimal | None = None
+    settlement_credit: Decimal = ZERO
+    observed_net: Decimal | None = None
     pending: int = 0
     failed: int = 0
 
@@ -111,8 +123,16 @@ def compare(
         if i.payment_status == "PAID" and i.payment_method == BALANCE:
             for n, d in enumerate(debits):
                 if (
-                    d.amount < 0
-                    and -d.amount == payable(i)
+                    d.net_debit == payable(i)
+                    and (
+                        not d.settlement_credit
+                        or (
+                            d.complete
+                            and d.corroborated
+                            and i.credit_amount == d.settlement_credit
+                            and i.total_delivery_amount + i.tax_amount == -d.amount
+                        )
+                    )
                     and abs(i.transaction_date - d.posted) <= WINDOW
                 ):
                     links[str(i.id)].append(n)
@@ -134,10 +154,15 @@ def compare(
             totals.balance += payable(i)
     for n, d in enumerate(debits):
         if method != CARD and selected(d.posted):
-            if d.amount < 0:
+            if d.amount < 0 and not d.is_credit:
                 totals.observed = (totals.observed or ZERO) - d.amount
+                totals.settlement_credit += d.settlement_credit
+                totals.observed_net = totals.observed - totals.settlement_credit
             if not claims[n]:
                 report.unlinked.append(Unlinked(store=store, debit=d))
+    if any(d.credit_conflict and selected(d.posted) for d in debits):
+        totals.observed_net = None
+
     daily: dict[date, Decimal] = defaultdict(Decimal)
     for day, _, _, amount in ads.spend:
         daily[day] += amount
@@ -181,7 +206,8 @@ def compare(
                 # Signed ledger debit against the invoice after credits and tax.
                 # A unique amount match cannot establish invoice identity.
                 if balanced:
-                    entry.payment_difference = entry.due + entry.candidates[0].amount
+                    debit = entry.candidates[0]
+                    entry.payment_difference = entry.due + debit.amount + debit.settlement_credit
             evidence.append(entry)
             if not entry.included:
                 continue

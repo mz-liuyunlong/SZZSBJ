@@ -79,6 +79,17 @@ def test_schema_only_and_orm_parity():
             )
             assert sql.count(old_check) == 1
             sql = sql.replace(old_check, new_check)
+            # 0139 adds a page index to the original observations table. CONCURRENTLY
+            # affects how PostgreSQL builds the index, not its stored definition.
+            evidence = runpy.run_path(
+                str(ROOT / "backend/alembic/versions/20261224_0139_ads_evidence.py")
+            )
+            offset = out.tell()
+            with Operations.context(ctx):
+                evidence["upgrade"]()
+            ddl = out.getvalue()[offset:]
+            assert ddl.count("CREATE INDEX CONCURRENTLY ") == 1
+            sql += ddl.replace("CREATE INDEX CONCURRENTLY ", "CREATE INDEX ")
             for name in names:
                 table = Base.metadata.tables[name]
                 assert all(fk.column.table.name in names for fk in table.foreign_keys)

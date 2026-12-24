@@ -37,6 +37,8 @@ _EVIDENCE = text("""
     WITH pages AS (
         SELECT DISTINCT * FROM jsonb_to_recordset(CAST(:pages AS jsonb))
           AS p(day date, advertiser text, kind text, parser text, blob uuid)
+    ), requested_days AS (
+        SELECT day, array_agg(DISTINCT blob) AS blobs FROM pages GROUP BY day
     ), names AS (
         SELECT trim(store_name) AS name, array_agg(DISTINCT store_id) AS stores
         FROM dim_lingxing_stores
@@ -47,9 +49,17 @@ _EVIDENCE = text("""
     SELECT p.day, p.advertiser, p.kind, o.source_blob_id, o.source_ordinal,
            o.payload_json AS evidence,
            n.stores, m.mapping_status, m.store_id AS mapped_store
-    FROM pages p
-    JOIN dwd_walmart_ad_source_observations o
-      ON o.source_account_ref = :account AND o.business_date_la = p.day
+    FROM requested_days d
+    -- Keep each day as a parameterized scope-index lookup, even when PostgreSQL
+    -- estimates 100 rows for jsonb_to_recordset. Scan once per day, not per page.
+    CROSS JOIN LATERAL (
+        SELECT business_date_la, source_blob_id, source_interface, source_ordinal, payload_json
+        FROM dwd_walmart_ad_source_observations
+        WHERE source_account_ref = :account AND business_date_la = d.day
+          AND source_blob_id = ANY(d.blobs)
+        OFFSET 0
+    ) o
+    JOIN pages p ON p.day = o.business_date_la
      AND o.source_blob_id = p.blob AND o.source_interface = p.parser
      AND trim(o.payload_json->>'advertiserId') = p.advertiser
     LEFT JOIN names n ON n.name = trim(o.payload_json->>'mpSellerName')
@@ -63,7 +73,7 @@ def _candidate(row: Any, witnesses: set[str]) -> str | None:
         return None
     if not row.stores or len(row.stores) != 1:
         return None
-    store = row.stores[0]
+    store: str = row.stores[0]
     if not store.strip() or witnesses != {store} or row.mapping_status == "rejected":
         return None
     if row.mapping_status == "confirmed" and row.mapped_store != store:

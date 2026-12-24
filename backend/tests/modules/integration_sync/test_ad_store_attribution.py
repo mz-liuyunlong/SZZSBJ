@@ -1,7 +1,7 @@
 """Synthetic published ads only. No provider calls or persistent writes."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from uuid import uuid4
 
@@ -136,6 +136,26 @@ def seed(db):
 def read(db, store=STORE):
     db.flush()
     return read_ads(db, store_id=store, start=DAY, end=DAY)
+
+
+def test_requested_days_verify_every_selected_page_only_in_its_scope(db):
+    _, sv, _, obs = seed(db)
+    other_blob = uuid4()
+    sv.pages = [{"id": str(obs.source_blob_id)}, {"id": str(other_blob)}]
+    extra = observation(other_blob, RAW, 1)
+    wrong = RAW | {"mpSellerName": "Other"}
+    next_day = observation(other_blob, wrong, 2)
+    next_day.business_date_la = DAY + timedelta(days=1)
+    other_source = observation(other_blob, wrong, 3)
+    other_source.source_account_ref = "secondary"
+    other_parser = observation(other_blob, wrong, 4)
+    other_parser.source_interface = "walmart_ad_item_sp_list"
+    db.add_all([extra, next_day, other_source, other_parser, observation(uuid4(), wrong)])
+    result = read(db)
+    assert not result.issues
+    assert set(result.store_only[0].evidence) == {(obs.source_blob_id, 0), (other_blob, 1)}
+    db.add(observation(other_blob, wrong, 5))
+    assert read(db).issues[DAY] == 1
 
 
 def test_sp_confirms_sv_once_and_only_current_pages_count(db):
