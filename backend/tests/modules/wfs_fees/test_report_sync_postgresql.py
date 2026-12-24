@@ -631,6 +631,7 @@ def test_review_accelerator_pages_and_writes_snapshots_with_date_range(session, 
 
 
 def test_schedule_is_idempotent_and_records_store_codes(session):
+    S.storage_bill(session, A, B)
     first = schedule(session, T0, CODES)
     assert len(first) == 4
     assert schedule(session, T0 + timedelta(minutes=5), CODES) == []
@@ -708,6 +709,7 @@ def test_task_centre_accepts_manual_runs_and_refuses_backfill(session):
 @pytest.mark.parametrize(("trigger", "planned"), [("schedule", 0), ("manual", 4)])
 def test_manual_run_plans_before_one_am_and_records_who_pressed(session, trigger, planned):
     """定时等上海 01:00；手动（任务中心「立即同步」/ 页面「立即拉取」）不等，任务行记发起人。"""
+    S.storage_bill(session, A, B)
     from app.modules.integration_sync.catalog import IntegrationCatalogService
     from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
         WalmartWfsFeeReportsHandler,

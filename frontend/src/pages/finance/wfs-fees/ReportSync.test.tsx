@@ -37,7 +37,7 @@ describe("立即拉取", () => {
     expect(pullBlockedReason(status({ enabled: false }))).toMatch(/还没打开/);
     expect(pullBlockedReason(status({ stores: [] }))).toMatch(/没有能拉的店/);
     expect(pullBlockedReason(status({ running: true }))).toBe("正在拉取，稍等");
-    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表，也没有未完成的任务（今天已排过 2 份；仓储费上个月已拉过或还没到 3 日）");
+    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表，也没有未完成的任务（今天已排过 2 份；仓储费没有待补的结算账期）");
     // 没有新排的、但还有未完成的任务：照样能点，用来推进（终审 P1）
     expect(pullBlockedReason(status({ planned: [], unfinished: 3 }))).toBeNull();
     expect(pullBlockedReason(status())).toBeNull();
