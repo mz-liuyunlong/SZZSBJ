@@ -78,6 +78,18 @@ class Period(Comparison):
     unresolved: int
     missing_sources: list[str]
     categories: list[Category]
+    review_status: str = "disabled"
+    review_version: int = 0
+    snapshot: str = ""
+    rule_version: str | None = None
+    first_actor: str | None = None
+    final_actor: str | None = None
+    review_comment: str = ""
+    closed: bool = False
+    changed_after_review: bool = False
+    blocker: str | None = "REVIEW_DISABLED"
+    final_blocker: str | None = None
+    can_finalize: bool = False
 
 
 class PeriodPage(BaseModel):

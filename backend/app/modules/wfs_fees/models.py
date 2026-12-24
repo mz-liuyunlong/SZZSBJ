@@ -239,3 +239,35 @@ class WalmartWfsFeeCheck(Base):
     refreshed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
+
+
+class WfsReviewRule(Base):
+    """空表表示关闭。规则签批和首个生效账期由上线决策确定。"""
+
+    __tablename__ = "cfg_wfs_period_review"
+    rule_version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    effective_from: Mapped[date]
+    effective_to: Mapped[date | None]
+    approved_by: Mapped[str] = mapped_column(String(255))
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    change_reason: Mapped[str] = mapped_column(Text)
+    profit_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class WfsReviewEvent(Base):
+    __tablename__ = "audit_wfs_period_actions"
+    __table_args__ = (
+        UniqueConstraint(
+            "actor", "request_key", "store_id", "report_key", name="uq_wfs_review_action"
+        ),
+    )
+    store_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    report_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(255))
+    request_key: Mapped[str] = mapped_column(String(128))
+    signature: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )

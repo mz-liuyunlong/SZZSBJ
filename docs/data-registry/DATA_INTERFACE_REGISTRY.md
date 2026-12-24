@@ -861,3 +861,7 @@ GET /api/finance/wfs-fees/periods/reconciliation，reconcileFinanceWfsPeriods，
 ## WFS 平账（0137）
 
 财务 → WFS 费用明细。GET /api/finance/wfs-fees/lines/{line_id}/amount-edits，POST 同路径及 /api/finance/wfs-fees/lines/{line_id}/amount-preview。manual_wfs_amount_versions 仅追加，fact_walmart_wfs_fee_lines.override_usd 为当前投影。读写授权、撤销和冲突见[接口说明](../api/finance-wfs-fees.md)。未启用审批或利润准入。
+
+## WFS 审批（0138，关闭）
+
+POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/history。按账号、店铺、账期、版本读取 cfg_wfs_period_review、audit_wfs_period_actions、ops_walmart_wfs_report_jobs 和核对快照。同步成功后在已批准范围内复核。详见[接口说明](../api/finance-wfs-fees.md)。

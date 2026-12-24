@@ -107,6 +107,9 @@ def history(session: Session, actor: Principal, line_id: UUID) -> list[Record]:
 
 
 def preview(session: Session, row: WalmartWfsFeeLine, target: Target) -> Preview:
+    from app.modules.wfs_fees.period_review import guard_edit
+
+    guard_edit(session, row.store_id, row.report_key)
     if row.edit_version != target.expected_version:
         raise _error("STALE_VERSION", "金额已改变，请刷新后重新预览")
     if not row.report_key or row.missing_since or SUPERSEDED_BY_KEY in row.extra:
@@ -258,6 +261,9 @@ def save(
     session.add(entry)
     session.flush()
     WfsFeeService(session, get_settings()).refresh_checks(row.store_id, {result.report_key})
+    from app.modules.wfs_fees.period_review import refresh
+
+    refresh(session, row.store_id, {result.report_key})
     record = _record(entry)
     session.commit()
     return record

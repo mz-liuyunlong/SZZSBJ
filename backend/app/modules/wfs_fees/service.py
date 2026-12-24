@@ -611,6 +611,9 @@ class WfsFeeService:
         record.status = "parsed" if report.lines else "empty"
         # 标 missing 的行所在账单期也要重算核对（空报表重传后核对要回到汇总行口径，审核 P2-1）
         self.refresh_checks(store_id, affected_keys)
+        from app.modules.wfs_fees.period_review import refresh
+
+        refresh(self.session, store_id, affected_keys)
         return ImportResult(
             record.id,
             record.file_name,
@@ -1146,6 +1149,9 @@ class WfsFeeService:
             )
         if not reason.strip():
             raise WfsFeeError("WFS_FEE_REASON_REQUIRED", "要写原因")
+        from app.modules.wfs_fees.period_review import guard_edit, refresh
+
+        guard_edit(self.session, row.store_id, row.report_key)
         if row.override_usd is not None:
             raise WfsFeeError("EDIT_LOCKED", "先撤销金额编辑，再变更归属", 409)
         if kind == "company":
@@ -1198,6 +1204,9 @@ class WfsFeeService:
             )
         )
         row.updated_at = utc_now()
+        self.session.flush()
+        if row.report_key:
+            refresh(self.session, row.store_id, {row.report_key})
         self.session.commit()
         return row
 
@@ -1248,7 +1257,9 @@ class _BillIndex:
             (p.report_key, p.report_date, p.period_start_date, p.period_end_date)
             for p in session.scalars(
                 select(WalmartBillPeriod).where(
-                    WalmartBillPeriod.store_id == store_id, WalmartBillPeriod.status != "voided"
+                    WalmartBillPeriod.source_account_ref == SOURCE_REF,
+                    WalmartBillPeriod.store_id == store_id,
+                    WalmartBillPeriod.status != "voided",
                 )
             )
         ]

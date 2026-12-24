@@ -775,6 +775,10 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
     job.import_failures = 0
     status = "empty" if all(r.status == "empty" for r in results) else "imported"
     _finish(job, status, now)
+    from app.modules.wfs_fees.period_review import refresh
+
+    session.flush()
+    refresh(session, job.store_id)
     return status
 
 

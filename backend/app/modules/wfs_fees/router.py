@@ -24,7 +24,7 @@ from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
-from app.modules.wfs_fees import amount_edits, period_read, reader
+from app.modules.wfs_fees import amount_edits, period_read, period_review, reader
 from app.modules.wfs_fees.models import WalmartWfsFeeLine
 from app.modules.wfs_fees.parsing import ParseError, expand_upload
 from app.modules.wfs_fees.report_sync import page as report_page
@@ -141,6 +141,8 @@ def reconcile_periods(
     period: Annotated[list[str] | None, Query(max_length=500)] = None,
     month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
     status: period_read.Status | None = None,
+    review_status: Annotated[str | None, Query(max_length=32)] = None,
+    finalizable: bool = False,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> SuccessEnvelope[period_read.PeriodPage, period_read.PeriodMeta]:
@@ -160,10 +162,55 @@ def reconcile_periods(
         pairs=pairs,
         month=month,
         status=status,
-        page=page,
-        page_size=page_size,
+        page=1 if finalizable or review_status else page,
+        page_size=2**31 - 1 if finalizable or review_status else page_size,
     )
+    rules = period_review.active_rules(session)
+    if rules:
+        for p in data.items:
+            period_review.annotate(session, p, rules, principal)
+    if finalizable or review_status:
+        items = [
+            p
+            for p in data.items
+            if (not finalizable or p.can_finalize)
+            and (not review_status or p.review_status == review_status)
+        ]
+        data.total = len(items)
+        data.page = page
+        data.page_size = page_size
+        data.items = items[(page - 1) * page_size : page * page_size]
     return success_response(request, data=data, meta=period_read.PeriodMeta())
+
+
+@router.post(
+    "/periods/review",
+    responses=ERRORS,
+    operation_id="reviewFinanceWfsPeriods",
+    summary="批量初审、终审、退回或撤销 WFS 账期",
+)
+def review_periods(
+    request: Request,
+    session: db_session,
+    principal: viewer,
+    body: period_review.Command,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[list[period_review.Outcome], None]:
+    return success_response(request, data=period_review.submit(session, principal, body, key))
+
+
+@router.get(
+    "/periods/history",
+    responses=ERRORS,
+    operation_id="historyFinanceWfsPeriods",
+    summary="WFS 账期审批历史",
+)
+def review_history(
+    request: Request, session: db_session, principal: viewer, store_id: str, report_key: str
+) -> SuccessEnvelope[list[period_review.History], None]:
+    return success_response(
+        request, data=period_review.history(session, principal, store_id, report_key)
+    )
 
 
 def line_filter(

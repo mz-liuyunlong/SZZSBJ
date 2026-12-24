@@ -111,3 +111,11 @@ matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异
 以 /api/finance/wfs-fees/lines/{line_id} 为前缀。GET /amount-edits 按版本倒序展示原行历史。POST /amount-preview 传 currency_code=USD、expected_version 和 amount（最多四位小数的目标金额，显式 null 表示撤销）。返回报表原额、当前和拟生效金额、分类与全期前后差额、分摊预览及 preview_token。POST /amount-edits 另传预览令牌、confirmed=true、非空 reason、evidence 与 Idempotency-Key 请求头。锁定账期并重新验证快照，一次提交原行、子行、版本证据与核对结果。返回版本与审核依据。撤销使用同一命令并追加记录。
 
 要求页面、金额字段及店铺授权。预览及写入另需 action:finance:wfs-fees:amount-edit。409 包括月结、预览过期、幂等键冲突、来源未齐、分摊不守恒。确认填入最终带符号金额。amount_usd 的接口值为生效金额，report_amount_usd 为报表净额，original_amount 仍指折扣前金额。edit_conflict 表示来源变化需复核。账期增加 original_total、edited_rows。原始金额不写回，已有编辑历史禁止删表降级。
+
+## WFS 账期审批（0138）
+
+迁移只建规则、事件和动作目录，cfg_wfs_period_review 默认空表，不授予权限。无适用的有效签批规则时 review_status 为 disabled，不自动生成历史，写操作返回 REVIEW_DISABLED。规则按账单日匹配且不得重叠，profit_enabled 单独默认关闭。
+
+GET /api/finance/wfs-fees/periods/reconciliation 支持 review_status 和 finalizable。返回 review_version、snapshot、review_status、first_actor、final_actor、review_comment、blocker、final_blocker、changed_after_review、can_finalize。GET /api/finance/wfs-fees/periods/history 按 store_id、report_key 查历史。POST /api/finance/wfs-fees/periods/review 传 Idempotency-Key、items（1 到 100 个 store_id、report_key、version、snapshot）、stage（first/final）、decision（pass/reject/revert）、comment（退回必填）、confirmed=true。逐期事务返回 status、error、replayed。初审和终审分别要求 action:finance:wfs-fees:review1、review2，均要求页面、金额字段、店铺授权。无审批或数据权限返回 403，参数非法 422。
+
+整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动初审。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
