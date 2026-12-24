@@ -189,7 +189,7 @@ def wfs_report_options(
     config = wfs.checked_config(session, config_id, account_refs)
     return success_response(
         request,
-        data=wfs.options(session, config, principal.user_id),
+        data=wfs.display_options(session, config, principal.user_id, utc_now()),
         meta=_meta("gov_integration_sync_configs"),
     )
 

@@ -89,6 +89,17 @@ def scheduler_tick() -> None:
             # it up after the recovery grace window.
             logger.warning("integration_sync_dispatch_deferred run_id=%s", run_id)
 
+    # Continue confirmed reports only after normal scheduler dispatch, in a separate transaction.
+    try:
+        from app.modules.integration_sync.handlers.walmart_wfs_fee_reports import (
+            WalmartWfsFeeReportsHandler,
+        )
+
+        with get_session_factory()() as session:
+            WalmartWfsFeeReportsHandler(session).follow_up()
+    except Exception as exc:
+        logger.warning("wfs_follow_up_deferred error_type=%s", type(exc).__name__)
+
 
 def dispatch_sync_run(run_id: UUID) -> None:
     try:

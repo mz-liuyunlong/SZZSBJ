@@ -25,7 +25,7 @@ const params = [
 ];
 export const wfsReportApiDocs: ApiDocLevel = {
   name: "财务 WFS 补拉",
-  desc: "任务中心单店或多店定向报表申请",
+  desc: "单店或多店定向补拉，确认一次后按所选范围自动跟进，无需开启日常定时",
   apis: [
     {
       suffix: "options",
@@ -33,8 +33,11 @@ export const wfsReportApiDocs: ApiDocLevel = {
       method: "GET" as const,
       body: null,
       params: [],
-      result: { stores: { "101": "CN2501" }, diagnostic: null, schedule_cron: "*/5 * * * *" },
-      fields: "stores、diagnostic、schedule_cron",
+      result: {
+        stores: { "101": "CN2501" }, store_names: { "101": "CN2501-示例店铺" },
+        latest_storage_month: "2026-11", diagnostic: null, schedule_cron: null,
+      },
+      fields: "stores、store_names、latest_storage_month、diagnostic、schedule_cron",
     },
     {
       suffix: "preview",

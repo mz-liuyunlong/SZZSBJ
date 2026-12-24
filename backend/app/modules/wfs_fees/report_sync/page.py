@@ -146,6 +146,7 @@ def sync_status(
         .where(
             jobs.source_account_ref == SOURCE_REF,
             jobs.status.in_(("failed", "pii_blocked")),
+            jobs.error_code.is_distinct_from("WFS_REPORT_CANCELLED_BY_USER"),
             jobs.updated_at >= now - FAILED_WINDOW,
         )
     )

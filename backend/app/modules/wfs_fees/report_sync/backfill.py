@@ -11,6 +11,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
+from app.modules.data_pages.store_names import store_names
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.integration_sync.models import (
     IntegrationInterface,
@@ -62,9 +63,25 @@ class PreviewRow(Target):
 
 
 class Options(StrictSchema):
+    store_names: dict[str, str] = Field(default_factory=dict)
+    latest_storage_month: str | None = None
     stores: dict[str, str]
     diagnostic: str | None
     schedule_cron: str | None
+
+
+def latest_storage_month(today: date) -> date:
+    last = previous_month(today)[0]
+    return last if today.day >= 3 else previous_month(last)[0]
+
+
+def display_options(
+    session: Session, config: IntegrationSyncConfig, actor: str, now: datetime
+) -> Options:
+    result = options(session, config, actor)
+    result.store_names = store_names(session, result.stores, source_account_ref=SOURCE_REF)
+    result.latest_storage_month = latest_storage_month(now.astimezone(LA).date()).isoformat()[:7]
+    return result
 
 
 def ranges(selection: Selection, now: datetime) -> list[tuple[Report, date, date]]:
@@ -80,7 +97,7 @@ def ranges(selection: Selection, now: datetime) -> list[tuple[Report, date, date
         except ValueError:
             raise ApiError(code="WFS_REPORT_INVALID_STORAGE_MONTH", status_code=422) from None
         end = start.replace(day=monthrange(start.year, start.month)[1])
-        if end >= today or (today.day < 3 and start == previous_month(today)[0]):
+        if start > latest_storage_month(today):
             raise ApiError(code="WFS_REPORT_INVALID_STORAGE_MONTH", status_code=422)
         result.append(("WFS_STORAGE_FEE", start, end))
     if not result or len(set(selection.store_ids)) != len(selection.store_ids):
@@ -223,7 +240,12 @@ def snapshot(session: Session, run: IntegrationSyncRun) -> list[Target]:
     items = IntegrationSyncRepository(session).list_work_items_for_run(run.id)
     if not items or len(items) != run.work_items_total:
         raise ApiError(code="WFS_REPORT_SELECTION_REQUIRED", status_code=409)
-    return [Target.model_validate(item.request_safe_params) for item in items]
+    targets = []
+    for item in items:
+        params = dict(item.request_safe_params)
+        params.pop("auto_follow_up", None)
+        targets.append(Target.model_validate(params))
+    return targets
 
 
 def authorize_targets(

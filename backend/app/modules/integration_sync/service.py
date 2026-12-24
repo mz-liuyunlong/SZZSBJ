@@ -989,7 +989,10 @@ class IntegrationSyncService:
                             length_value=1,
                             scope_key=t.store_id,
                             attempt_count=0,
-                            request_safe_params=t.model_dump(mode="json"),
+                            request_safe_params={
+                                **t.model_dump(mode="json"),
+                                "auto_follow_up": True,
+                            },
                         )
                         for n, t in enumerate(wfs_targets, start=1)
                     ]
