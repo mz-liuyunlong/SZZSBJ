@@ -49,6 +49,19 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
           lingxing_amount: "-100.0000",
         })),
       };
+    else if (path.endsWith("/amount-preview")) {
+      data = {
+        original: "-98.0000",
+        before: "-98.0000",
+        after: "-100.0000",
+        category_before: "-2",
+        category_after: "0",
+        delta_before: "-2",
+        delta_after: "0",
+        portions: [],
+        preview_token: "X".repeat(64),
+      };
+    } else if (path.endsWith("/amount-edits")) data = route.request().method() === "GET" ? [] : { version: 1 };
     else if (path.endsWith("/lines"))
       data = {
         items: [
@@ -60,6 +73,10 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
             msku: "TEST-SKU",
             gtin: "123",
             amount_usd: "-98.0000",
+            report_amount_usd: "-98.0000",
+            edited: false,
+            edit_version: 0,
+            edit_conflict: false,
             children: [],
             attribution: "matched",
             transaction_date: "2026-12-09",
@@ -91,6 +108,24 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
     .first()
     .click();
   await expect(row).toBeInViewport();
+  await page.getByRole("button", { name: "编辑金额" }).first().click();
+  await page.getByLabel("调整后金额", { exact: true }).fill("-100.00");
+  await page.getByLabel("平账原因").fill("合成核实");
+  await page.getByLabel("凭证编号").fill("E-1");
+  await page.getByRole("button", { name: "预览平账" }).click();
+  await expect(page.getByText(/整期对账差额/)).toBeVisible();
+  const saving = page.waitForRequest((r) => r.url().endsWith("/lines/x/amount-edits") && r.method() === "POST");
+  await page.getByRole("button", { name: "确认保存" }).click();
+  const saved = await saving;
+  expect(saved.postDataJSON()).toMatchObject({
+    amount: "-100.00",
+    expected_version: 0,
+    confirmed: true,
+    evidence: "E-1",
+    reason: "合成核实",
+  });
+  expect(saved.headers()["idempotency-key"]).toBeTruthy();
+  await expect(page.getByText("平账记录已保存")).toBeVisible();
   await page.getByRole("button", { name: "返回账期列表" }).click();
   await page.getByRole("button", { name: "费用明细" }).first().click();
   await expect(row).toBeInViewport();

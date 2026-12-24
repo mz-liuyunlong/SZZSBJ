@@ -12,6 +12,7 @@ import { collapsePeriodValues, expandPeriodValues, periodPickerOptions } from ".
 import { type ApiBillPeriod, ROOT_KEY, num, wfsErrorText, useFeeTypes } from "./wfsFeesApi";
 
 const labels = {
+  edit_conflict: "编辑待复核",
   matched: "总额一致",
   diff: "超出容差",
   bill_only: "仅账单",
@@ -43,6 +44,7 @@ interface Period extends Amounts {
   report_date: string | null;
   period_start_date: string | null;
   period_end_date: string | null;
+  original_total:string|null; edited_rows:number;
   differences: number;
   unresolved: number;
   categories: Category[];
@@ -67,7 +69,7 @@ function usePeriods(params: URLSearchParams) {
 function amountColumns<T extends Amounts>(): ProColumns<T>[] {
   return (["bill_amount", "report_amount", "delta"] as const).map((key, i) => ({
     key,
-    title: ["账单金额", "报表合计", "差额"][i],
+    title: ["账单金额", "生效合计", "差额"][i],
     width: 122,
     align: "right",
     render: (_, row) => (
@@ -162,6 +164,8 @@ export function PeriodList({
       render: (_, p) => (p.period_start_date ? `${p.period_start_date} 至 ${p.period_end_date ?? "—"}` : "—"),
     },
     ...amountColumns<Period>(),
+    {key:"original",title:"报表原额",width:125,align:"right",render:(_,p)=><FinMoney value={num(p.original_total)} cur="USD"/>},
+    {key:"edited",title:"已编辑",width:86,dataIndex:"edited_rows"},
     {
       key: "status",
       title: "对账状态",
@@ -254,7 +258,7 @@ export function PeriodList({
     <div className="fin-wfs__periods" ref={wrapper}>
       <FinanceBoardFrame
         title="WFS 费用明细"
-        subtitle="账期对账 · USD · 差额为账单金额减报表合计"
+        subtitle="账期对账 · USD · 差额为账单金额减生效合计"
         preview={false}
         loading={result.isPending}
         toolbar={toolbar}
@@ -378,7 +382,7 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
               账单 <FinMoney value={num(p.bill_amount)} cur="USD" />
             </span>
             <span>
-              报表 <FinMoney value={num(p.report_amount)} cur="USD" />
+              生效 <FinMoney value={num(p.report_amount)} cur="USD" />
             </span>
             <span>
               差额 <FinMoney value={num(p.delta)} cur="USD" />

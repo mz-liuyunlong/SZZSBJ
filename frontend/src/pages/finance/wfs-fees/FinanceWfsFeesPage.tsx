@@ -26,6 +26,7 @@ import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import { useSearchParams } from "react-router-dom";
 import { PeriodDetail, PeriodList } from "./PeriodBoard";
+import AmountDialog from "./AmountDialog";
 import AdjustModal from "./AdjustModal";
 import ChecksBar from "./ChecksBar";
 import ImportDrawer from "./ImportDrawer";
@@ -114,6 +115,9 @@ function Workbench({ page }: { page: NavigationPage }) {
   const refresh = useWfsRefresh();
   const reportSync = useReportSync();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
+  const [amountLine,setAmountLine] = useState<ApiLine>();
+  const canEdit = hasPermission(me.data?.permissions, "action:finance:wfs-fees:amount-edit");
+  const canAdjust = hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust");
   const canPull = hasPermission(me.data?.permissions, "action:finance:wfs-fees:sync");
   const [records, setRecords] = useState<{ open: boolean; status?: JobStatus[] }>({ open: false });
 
@@ -159,7 +163,18 @@ function Workbench({ page }: { page: NavigationPage }) {
     { key: "basis", title: "依据", width: 240, ellipsis: true, render: (_, row) => { const text = [ATTRIBUTION_TEXT[row.attribution], row.allocation_basis, row.bill_match].filter(Boolean).join(" · "); return <Tooltip title={text}>{text}</Tooltip>; } },
     { key: "source", title: "来源", width: 110, render: (_, row) => <span>{SOURCE_TEXT[row.fee_source]}{row.missing_since ? <Tag color="default" bordered={false}>重传后消失</Tag> : null}</span> },
     { key: "detail", title: "说明", width: 300, render: (_, row) => (row.detail ? <Tooltip title={row.detail}><Bi zh={detailText(row.detail)} en={row.detail} /></Tooltip> : "—") },
-    { key: "actions", title: "操作", width: 72, fixed: "right", render: (_, row) => (row.share || !row.gtin ? <Button type="link" size="small" onClick={() => setAdjusting(row)}>调整</Button> : null) },
+    { key: "actions", title: "操作", width: 158, fixed: "right", render: (_, row) => (
+      <Space size={0}>
+        {canAdjust && !row.edited && (row.share || !row.gtin || row.attribution==="unmatched") &&
+          <Button type="link" size="small" onClick={() => setAdjusting(row)}>调整</Button>}
+        {((canEdit && row.report_key) || row.edit_version>0) &&
+          <Button type="link" size="small" danger={row.edit_conflict}
+            onClick={()=>setAmountLine(lines.data?.items.find(item=>item.id===row.parentId))}>
+            {row.edit_conflict ? "编辑待复核" : !canEdit ? "平账记录" : row.edited ? "已编辑" : row.share ? "编辑原行" : "编辑金额"}
+          </Button>}
+      </Space>
+    ) },
+
   ];
 
   // 按列配置的顺序和显示与否取列（店铺、操作固定）
@@ -271,6 +286,8 @@ function Workbench({ page }: { page: NavigationPage }) {
       {records.open && <PullRecordsDrawer open initialStatus={records.status} stores={reportSync.data?.stores ?? []} onClose={() => setRecords({ open: false })} />}
       <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={WFS_COLUMN_GROUPS} fixedKeys={WFS_FIXED_KEYS} defaultKeys={WFS_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置只保存在本浏览器")} />
+      {amountLine && <AmountDialog line={amountLine} canEdit={canEdit} onClose={()=>setAmountLine(undefined)}
+        onDone={()=>{setAmountLine(undefined);void messageApi.success("平账记录已保存");void refresh();}}/>}
       {adjusting && adjustingLine && <AdjustModal key={adjustingLine.id} row={adjustingLine} title={`调整归属 · ${adjusting.storeCode} · ${adjusting.typeName} · ${adjusting.date_charged}`} onClose={() => setAdjusting(undefined)} onDone={() => { setAdjusting(undefined); void messageApi.success("已调整"); void refresh(); }} />}
     </PageShell>
   );
