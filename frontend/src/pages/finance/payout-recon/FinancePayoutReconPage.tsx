@@ -104,7 +104,7 @@ function ReconWorkbench({ data }: { data: ApiPeriodList }) {
       <Tooltip title="马上从领星重拉最近 35 天的沃尔玛账单（要手动同步权限）">
         <Button loading={sync.data?.status === "running" || sync.data?.status === "queued"} onClick={() => void runSync()}>手动同步</Button>
       </Tooltip>
-      <Tooltip title="从沃尔玛对账报表拉每期实际打款额（只拉每期第一页；要手动同步权限，开关由业务负责人授权打开）">
+      <Tooltip title="从沃尔玛对账报表拉每期实际打款额（逐页补齐缺失的结算明细；要手动同步权限，开关由业务负责人授权打开）">
         <Button onClick={() => void runReconPayout()}>拉沃尔玛打款额</Button>
       </Tooltip>
     </>
