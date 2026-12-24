@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import Principal
 
+from .phase1_access import TYPES, lost, members
 from .phase1_plan import FIRST, HEAD, NEW_ROLE, Manifest, digest, proposal, public_diff, require
 from .phase1_snapshot import check_effective, finance, snapshot
 from .rbac_service import AuditContext, RbacService
@@ -76,7 +77,10 @@ def change(s, actor, batch, expected, original, delta, undo):
     for key, items in sorted(delta.items()):
         perms = items["permissions"]
         cash = items["cash"]
-        if not perms and not cash:
+        scopes = [("cash_account", v) for v in cash] + [
+            (k, v) for k in TYPES for v in items.get(k, [])
+        ]
+        if not perms and not scopes:
             continue
         prev = original["roles"].get(key)
         dest = expected["roles"].get(key)
@@ -95,7 +99,7 @@ def change(s, actor, batch, expected, original, delta, undo):
                 "version-conflict",
             )
         service._assert_actor_can_grant(actor, service._validated_permission_keys(perms))
-        service._assert_actor_can_grant_scopes(actor, tuple(("cash_account", v) for v in cash))
+        service._assert_actor_can_grant_scopes(actor, tuple(scopes))
         for perm in perms:
             sql = (
                 "delete from app_role_permissions where role_id=:id and permission_key=:value"
@@ -110,21 +114,22 @@ def change(s, actor, batch, expected, original, delta, undo):
                 s.execute(text(sql), {"id": rid, "value": perm}).rowcount == 1,
                 "permission-conflict",
             )
-        for acct in cash:
+        for kind, acct in scopes:
             sql = (
                 (
                     "delete from app_role_data_scopes where role_id=:id and "
-                    "scope_type='cash_account' and scope_value=:value"
+                    "scope_type=:kind and scope_value=:value"
                 )
                 if undo
                 else (
                     "insert into "
                     "app_role_data_scopes(role_id,scope_type,scope_value,created_at) "
-                    "values (:id,'cash_account',:value,now())"
+                    "values (:id,:kind,:value,now())"
                 )
             )
             require(
-                s.execute(text(sql), {"id": rid, "value": acct}).rowcount == 1, "account-conflict"
+                s.execute(text(sql), {"id": rid, "kind": kind, "value": acct}).rowcount == 1,
+                "account-conflict",
             )
         if undo and key == FIRST:
             require(
@@ -149,7 +154,7 @@ def inverse(state, delta):
         if key == FIRST or not any(items.values()):
             continue
         r = desired["roles"][key]
-        for col in ("cash", "permissions"):
+        for col in items:
             r[col] = sorted(set(r[col]) - set(items[col]))
         # Keep optimistic locking monotonic even after compensating changes.
         r["version"] += 1
@@ -199,7 +204,20 @@ def execute(
         text("select current_database(),oid from pg_database where datname=current_database()")
     ).one()
     require(db[0] == manifest.database, "database")
-    state = snapshot(s)
+    v2 = manifest.template == "rbac511-v2"
+    require(v2 or manifest.assignments is None, "v1-fields")
+    require(v2 or mode in ("inventory", "verify", "rollback"), "v2-required")
+    if write and v2:
+        s.execute(
+            text(
+                "LOCK TABLE dim_lingxing_stores, gov_integration_sync_configs, "
+                "fact_walmart_wfs_fee_lines,manual_wfs_amount_versions,"
+                "manual_walmart_wfs_fee_adjustments,"
+                "mart_walmart_wfs_fee_checks,cfg_wfs_period_review,"
+                "audit_wfs_period_actions IN SHARE MODE"
+            )
+        )
+    state = snapshot(s, v2=v2, legacy=not v2)
     money = finance(s, state)
     if mode == "inventory":
         return {
@@ -211,6 +229,8 @@ def execute(
                 k: {
                     "version": r["version"],
                     "permissions": r["permissions"],
+                    "members": members(state, k),
+                    "lost": lost(r["permissions"]),
                     "cash_count": len(r["cash"]),
                 }
                 for k, r in state["roles"].items()
@@ -218,7 +238,13 @@ def execute(
         }
     marker = committed(s, batch)
     identity = [db[1], s.get_bind().url.host, s.get_bind().url.port]
-    binding = digest([manifest.model_dump(mode="json"), identity, batch])
+    binding = digest(
+        [
+            manifest.model_dump(mode="json", exclude=set() if v2 else {"assignments"}),
+            identity,
+            batch,
+        ]
+    )
     if marker:
         require(marker["binding"] == binding, "batch-content-drift")
         require(marker["state"] == digest(state), "post-image-conflict")
@@ -266,6 +292,10 @@ def execute(
                 "roles": {
                     k: {
                         "add": v["permissions"],
+                        "scope_add": {
+                            kind: [digest(x)[:12] for x in v.get(kind, [])] for kind in TYPES
+                        },
+                        "already": state["roles"].get(k, {}).get("permissions", []),
                         "add_accounts": len(v["cash"]),
                         "account_digest": digest(v["cash"]),
                     }
@@ -287,7 +317,7 @@ def execute(
         )
         actor, reviewer = authorize(s, approval, batch, mode, plan_id)
     change(s, actor, batch, target, state, delta, mode == "rollback")
-    actual = snapshot(s)
+    actual = snapshot(s, v2=v2, legacy=not v2)
     require(actual == target, "unexpected-grants")
     check_effective(s, actual)
     require(finance(s, actual) == money, "financial-change")

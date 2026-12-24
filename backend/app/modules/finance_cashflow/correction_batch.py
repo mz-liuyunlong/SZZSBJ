@@ -68,6 +68,15 @@ def allowed_schema(s):
         s.execute(text("select version_num from alembic_version")).scalar_one() == BASE,
         "correction-requires-0139",
     )
+    require(
+        s.scalar(
+            text(
+                "select indisvalid and indisready from pg_index "
+                "where indexrelid=to_regclass('ix_ad_source_obs_blob_scope')"
+            )
+        ),
+        "ads-index",
+    )
     pending = s.scalar(
         text(
             "select count(*) from iam_audit_events where "

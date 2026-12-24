@@ -42,6 +42,29 @@ def seed_roles(engine):
         assert s.scalar(text("select version_num from alembic_version")) == BASE
         assert not s.scalar(text("select count(*) from app_users"))
         assert not s.scalar(text("select count(*) from dim_finance_cash_accounts"))
+        command(
+            s,
+            """insert into dim_lingxing_stores
+           (id,source_account_ref,platform_code_raw,store_id,store_name,synced_at,created_at,updated_at)
+           values(gen_random_uuid(),'primary','walmart','517','CN2501-SYNTH',now(),now(),now())""",
+        )
+        command(
+            s,
+            """insert into gov_integration_interfaces
+            (id,provider,interface_key,display_name,method,endpoint_path,request_kind,handler_key,
+             contract_version,created_at,updated_at)
+            values(gen_random_uuid(),'walmart','fake511','test','GET','/fake','offset_page',
+            'test','v1',now(),now())""",
+        )
+        for ref in ("primary", "ads:CN2501"):
+            command(
+                s,
+                """insert into gov_integration_sync_configs
+                (id,interface_id,source_account_ref,is_enabled,schedule_enabled,max_attempts,
+                 created_at,updated_at) select gen_random_uuid(),id,:ref,false,false,1,now(),now()
+                 from gov_integration_interfaces where interface_key='fake511'""",
+                ref=ref,
+            )
         repo = IamRepository(s)
         for key, label in [("supervisor", "财务主管"), ("middle", "中台"), ("sample", "测试")]:
             repo.create_role(role_key=key, name=label, description=None)
@@ -92,7 +115,7 @@ def seed_roles(engine):
             (
                 "insert into "
                 "app_role_data_scopes(role_id,scope_type,scope_value,created_at) "
-                "select id,'source_account','*',now() from app_roles where "
+                "select id,'source_account','primary',now() from app_roles where "
                 "role_key='finance' on conflict do nothing"
             ),
         )
@@ -160,8 +183,32 @@ def manifest(engine):
             for k, rid in command(s, "select role_key,id from app_roles")
             if k in REQUIRED
         }
+        from app.modules.iam.phase1_access import members
+        from app.modules.iam.phase1_snapshot import snapshot
+
+        state = snapshot(s, v2=True)
+        pages = sorted(
+            {
+                p
+                for role in state["roles"].values()
+                for p in role["permissions"]
+                if p.startswith("page:")
+            }
+        )
+        assignments = {
+            key: dict(
+                members=members(state, key),
+                wfs=True,
+                stores=["517"],
+                ads="reconcile" if key == "supervisor" else "none",
+                billing={"ads:CN2501": "517"} if key == "supervisor" else {},
+                shared_pages=pages,
+            )
+            for key in ("finance", "supervisor", FIRST)
+        }
     return Manifest(
-        template="rbac511-v1",
+        template="rbac511-v2",
+        assignments=assignments,
         environment="test",
         database=NAME,
         release="a" * 40,
@@ -201,13 +248,32 @@ def exercise(engine, m):
         update={"expires": datetime.now(UTC) - timedelta(minutes=1), "forecast": None}
     )
     blocked(lambda: run(engine, "apply", expired, BATCH), "plan-expired")
+    blocked(
+        lambda: run(
+            engine,
+            "plan",
+            m.model_copy(update={"template": "rbac511-v1", "assignments": None}),
+            BATCH,
+        ),
+        "v2-required",
+    )
+    for field, value, error in [
+        ("members", "0" * 64, "member-drift"),
+        ("stores", ["*"], "invalid-stores"),
+        ("stores", ["999"], "invalid-stores"),
+        ("shared_pages", ["*"], "unknown-shared-page"),
+        ("shared_pages", [], "shared-page-expansion"),
+    ]:
+        invalid = m.model_copy(deep=True)
+        setattr(invalid.assignments["finance"], field, value)
+        blocked(lambda invalid=invalid: run(engine, "plan", invalid, BATCH), error)
     plan = invoke("plan")
     assert plan["status"] == "preview"
     assert plan["finance"]["locked_lines"] == 1 and not plan["finance"]["uncovered"]
     assert len(plan["people"]) == 23
-    assert sum(len(r["add"]) for r in plan["roles"].values()) == 30
+    assert sum(len(r["add"]) for r in plan["roles"].values()) == 42
     assert sum(r["add_accounts"] for r in plan["roles"].values()) == 45
-    print("preview 23 users, 30 grants, 45 scopes, stages", plan["finance"]["stages"])
+    print("preview 23 users, 42 grants, 45 scopes, stages", plan["finance"]["stages"])
     a = Approval(operator, reviewer, f"apply:{BATCH}:{plan['plan']}")
     undo = Approval(operator, reviewer, f"rollback:{BATCH}:{plan['plan']}")
     blocked(
@@ -260,9 +326,11 @@ def exercise(engine, m):
     with Session(engine) as s:
         repo = RbacRepository(s)
         assert repo.resolve_user_data_scope(user_id=9004, scope_type="cash_account") == set(KEYS)
-        assert repo.resolve_user_data_scope(user_id=9004, scope_type="source_account") == {"*"}
+        assert repo.resolve_user_data_scope(user_id=9004, scope_type="source_account") == {
+            "primary"
+        }
         assert repo.resolve_user_data_scope(user_id=9003, scope_type="cash_account") == set()
-        assert len(repo.role_permission_keys(FIRST)) == 4
+        assert len(repo.role_permission_keys(FIRST)) == 7
         assert s.scalar(text("select count(*) from app_user_roles")) == 26
         assert (
             s.scalar(text("select count(*) from iam_audit_events where event_type='rbac511.grant'"))
@@ -291,7 +359,7 @@ def exercise(engine, m):
     downgrade = subprocess.run(
         ["alembic", "downgrade", BASE], capture_output=True, text=True, check=False
     )
-    assert downgrade.returncode and "Resolve assigned permissions" in downgrade.stderr
+    assert downgrade.returncode and "Revoke assigned WFS actions" in downgrade.stderr
     assert invoke("verify")["finance_matches"]
     print("downgrade blocked while in use")
     write(
@@ -339,8 +407,8 @@ def exercise(engine, m):
         assert s.scalar(text("select version_num from alembic_version")) == HEAD
 
 
-def assert_main_catalog(engine):
-    # This fixture has no WFS grants. The journal batch must leave those decisions to the owner.
+def assert_main_catalog(engine, granted=False):
+    # Explicit assignments only. Migrations must not grant any actions.
     keys = [
         "field:finance:wfs-fees:amount",
         "action:finance:wfs-fees:amount-edit",
@@ -348,7 +416,10 @@ def assert_main_catalog(engine):
         "action:finance:wfs-fees:review2",
     ]
     with Session(engine) as s:
-        for table, expected in (("app_permissions", 4), ("app_role_permissions", 0)):
+        for table, expected in (
+            ("app_permissions", 4),
+            ("app_role_permissions", 6 if granted else 0),
+        ):
             assert (
                 s.scalar(
                     text(f"select count(*) from {table} where permission_key=any(:keys)"),
@@ -386,9 +457,29 @@ def main(stage):
         before = run(engine, "plan", m, BATCH)
         assert before["status"] == "forecast-only"
         m = m.model_copy(update={"forecast": before["forecast"]})
+        migrate("upgrade", "20261224_0145_j01g")
         migrate("upgrade", HEAD)
+        with Session(engine) as s:
+            from app.modules.iam.phase1_access import NEW
+
+            assert (
+                s.scalar(
+                    text(
+                        "select count(*) from app_permissions where permission_key=any(:p) "
+                        "and page_key='finance_wfs_fees' and permission_type='action' "
+                        "and is_active "
+                        "and risk_level='high'"
+                    ),
+                    dict(p=list(NEW)),
+                )
+                == 5
+            )
+            assert not s.scalar(
+                text("select count(*) from app_role_permissions where permission_key=any(:p)"),
+                dict(p=list(NEW)),
+            )
         assert run(engine, "plan", m, BATCH)["forecast"] == before["forecast"]
-        print("0139 to 0145 forecast matched")
+        print("0139 to 0146 forecast matched")
         exercise(engine, m)
         migrate("downgrade", BASE)
         assert_main_catalog(engine)

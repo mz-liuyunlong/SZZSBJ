@@ -209,8 +209,8 @@ def scenario(engine, branch):
     approved = grants.run(engine, "plan", gm, grants.BATCH)
     gauth = authorize("apply", grants.BATCH, approved["plan"], users)
     gout = grants.run(engine, "apply", gm, grants.BATCH, gauth)
-    grants.assert_main_catalog(engine)
-    assert gout["verified"] and gout["finance"] == out["finance"]
+    grants.assert_main_catalog(engine, granted=True)
+    assert gout["verified"] and gout["finance"] == {**out["finance"], "wfs": old["finance"]["wfs"]}
     print("corrected 75; 132 todo; protected 380; uncovered=0; grant verified")
     revoke = authorize("rollback", m.batch, plan["plan"], users)
     grants.blocked(lambda: batch.run(engine, "rollback", m, revoke), "correction-requires-0139")

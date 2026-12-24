@@ -19,14 +19,81 @@ def rows(s, sql):
     return [tuple(row) for row in s.execute(text(sql))]
 
 
-def snapshot(s: Session):
+def expand_scopes(s, roles, users):
+    from app.modules.ads_billing.schemas import ADVERTISERS
+
+    from .phase1_access import TYPES
+
+    for r in roles.values():
+        r.update(store=[], source_account=[])
+    for u in users.values():
+        u.update(store=[], source_account=[], blocked=[])
+    for key, kind, v in rows(
+        s,
+        "select role_key,scope_type,scope_value from app_role_data_scopes "
+        "join app_roles on role_id=id order by 1,2,3",
+    ):
+        if kind in TYPES:
+            roles[key][kind].append(v)
+    for uid, kind, v in rows(
+        s, "select user_id,scope_type,scope_value from app_user_data_scopes order by 1,2,3"
+    ):
+        if kind in TYPES:
+            users[str(uid)][kind].append(v)
+    for uid, kind in rows(
+        s, "select user_id,scope_type from app_user_data_scope_denials order by 1,2"
+    ):
+        if kind in TYPES:
+            users[str(uid)]["blocked"].append(kind)
+    stores = rows(
+        s,
+        """select store_id,split_part(trim(store_name),'-',1)
+        from dim_lingxing_stores where source_account_ref='primary' and
+        (lower(platform_code)='walmart' or lower(platform_code_raw)='walmart'
+         or lower(platform_name_raw) in ('walmart','沃尔玛')) order by 1,2""",
+    )
+    codes = Counter(k for _, k in stores)
+    ids = Counter(v for v, _ in stores)
+    return {
+        "stores": sorted(v for v in ids if ids[v] == 1),
+        "ads": {"ads:" + k: v for v, k in stores if k in ADVERTISERS and codes[k] == ids[v] == 1},
+        "sources": sorted(RbacRepository(s).list_configured_source_account_refs()),
+    }
+
+
+def snapshot(s: Session, *, v2=False, legacy=False):
+    from .phase1_access import ACTION, AMOUNT, BILLING, NEW, PROFIT, WFS
+
     version = s.execute(text("select version_num from alembic_version")).scalar_one()
-    require(version in {BASE, HEAD}, "wrong-schema")
+    require(version in {BASE, HEAD} or (legacy and version == "20261224_0145_j01g"), "wrong-schema")
+    if v2:
+        require(
+            s.scalar(
+                text(
+                    "select indisvalid and indisready from pg_index "
+                    "where indexrelid=to_regclass('ix_ad_source_obs_blob_scope')"
+                )
+            ),
+            "ads-index",
+        )
+    extra = NEW if v2 else set()
     keys = set.union(*TARGET.values(), *REQUIRED.values())
+    if v2:
+        keys.update(
+            {
+                WFS,
+                AMOUNT,
+                ACTION + "amount-edit",
+                ACTION + "review1",
+                ACTION + "review2",
+                BILLING,
+                PROFIT,
+            }
+        )
     if version == BASE:
         keys -= NEW_ACTIONS
     else:
-        keys |= NEW_ACTIONS
+        keys |= NEW_ACTIONS | extra
     require(
         set(RbacRepository(s).existing_permission_keys(keys)) == keys,
         "inactive-or-missing-permission",
@@ -104,13 +171,18 @@ def snapshot(s: Session):
     )
     catalog = rows(s, "select permission_key,is_active,risk_level from app_permissions order by 1")
     baseline = [
-        [item for item in catalog if item[0] not in NEW_ACTIONS],
+        [item for item in catalog if item[0] not in NEW_ACTIONS | extra],
     ] + [
         rows(s, sql)
         for sql in (
             (
                 "select role_id,scope_type,scope_value from app_role_data_scopes "
-                "where scope_type<>'cash_account' order by 1,2,3"
+                + (
+                    "where scope_type not in ('cash_account','store','source_account') "
+                    "order by 1,2,3"
+                    if v2
+                    else "where scope_type<>'cash_account' order by 1,2,3"
+                )
             ),
             "select user_id,scope_type,scope_value from app_user_data_scopes order by 1,2,3",
             "select user_id,scope_type from app_user_data_scope_denials order by 1,2",
@@ -118,6 +190,7 @@ def snapshot(s: Session):
         )
     ]
     return {
+        **(expand_scopes(s, roles, users) if v2 else {}),
         "schema": version,
         "catalog": digest(catalog),
         "roles": roles,
@@ -134,6 +207,15 @@ def check_effective(s, state):
         if u["super"]:
             continue
         expected = effective(state, uid)
+        if "blocked" in u:
+            from .phase1_access import TYPES, scope
+
+            for kind in TYPES:
+                require(
+                    sorted(repo.resolve_user_data_scope(user_id=int(uid), scope_type=kind))
+                    == scope(state, uid, kind),
+                    "shared-scope-mismatch",
+                )
         require(
             sorted(repo.resolve_user_data_scope(user_id=int(uid), scope_type="cash_account"))
             == expected["accounts"],
@@ -197,6 +279,7 @@ def finance(s, state):
         s, "select id,line_uid,kind,actor,created_at from evt_finance_cash_line_reviews order by id"
     )
     return {
+        **({"wfs": wfs_evidence(s)} if "stores" in state else {}),
         "active_lines": len(lines),
         "stages": dict(stages),
         "locked_months": len(closed),
@@ -204,3 +287,20 @@ def finance(s, state):
         "uncovered": missing,
         "fingerprint": digest([amounts, facts, history, sorted(closed)]),
     }
+
+
+def wfs_evidence(s):
+    # Stable row fingerprints, never include fee amounts or operator details in CLI output.
+    evidence = {}
+    for table in (
+        "fact_walmart_wfs_fee_lines",
+        "manual_wfs_amount_versions",
+        "manual_walmart_wfs_fee_adjustments",
+        "mart_walmart_wfs_fee_checks",
+        "cfg_wfs_period_review",
+        "audit_wfs_period_actions",
+    ):
+        evidence[table] = digest(
+            rows(s, f"select md5(to_jsonb(t)::text) from {table} t order by 1")
+        )
+    return evidence

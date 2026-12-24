@@ -1,5 +1,5 @@
 {
-  "template": "rbac511-v1",
+  "template": "rbac511-v2",
   "environment": "test",
   "database": "rbac511_accept_test",
   "release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -38,5 +38,45 @@
     "T12",
     "T13",
     "T14"
-  ]
+  ],
+  "assignments": {
+    "finance": {
+      "members": "0000000000000000000000000000000000000000000000000000000000000000",
+      "wfs": true,
+      "stores": [
+        "517"
+      ],
+      "ads": "none",
+      "billing": {},
+      "shared_pages": [
+        "page:finance:cash-flow:view"
+      ]
+    },
+    "finance_review_1": {
+      "members": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "wfs": true,
+      "stores": [
+        "517"
+      ],
+      "ads": "none",
+      "billing": {},
+      "shared_pages": [
+        "page:finance:cash-flow:view"
+      ]
+    },
+    "supervisor": {
+      "members": "0000000000000000000000000000000000000000000000000000000000000000",
+      "wfs": true,
+      "stores": [
+        "517"
+      ],
+      "ads": "reconcile",
+      "billing": {
+        "ads:CN2501": "517"
+      },
+      "shared_pages": [
+        "page:finance:cash-flow:view"
+      ]
+    }
+  }
 }

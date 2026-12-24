@@ -10,6 +10,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.modules.finance_cashflow.access import PAGE, PREFIX
 
+from . import phase1_access as access
+
 FIRST = "finance_review_1"
 NEW_ROLE = "财务初审"
 LABELS = {
@@ -58,7 +60,7 @@ NEW_ACTIONS = set.union(*TARGET.values()) - {PAGE, CLEARANCE + "request"} | {
     "action:data-center:walmart-remote:recover",
 }
 BASE = "20261224_0139_ads_evidence"
-HEAD = "20261224_0145_j01g"
+HEAD = "20261224_0146_wfs_actions"
 
 
 class Blocked(Exception):
@@ -84,7 +86,8 @@ class Binding(BaseModel):
 
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    template: Literal["rbac511-v1"]
+    template: Literal["rbac511-v1", "rbac511-v2"]
+    assignments: dict[str, access.Assignment] | None = None
     environment: Literal["test", "local", "dev", "staging", "production"]
     database: str
     release: str = Field(pattern=r"^[0-9a-f]{40}$")
@@ -124,6 +127,21 @@ def public_diff(before, after):
                 "before": old["permissions"],
                 "after": new["permissions"],
                 "added": sorted(set(new["permissions"]) - set(old["permissions"])),
+                **(
+                    {
+                        "scope_diff": {
+                            k: {
+                                "before": [digest(x)[:12] for x in access.scope(before, uid, k)],
+                                "after": [digest(x)[:12] for x in access.scope(after, uid, k)],
+                            }
+                            for k in access.TYPES
+                        },
+                        "denied": u["blocked"],
+                        "lost": access.lost(old["permissions"]),
+                    }
+                    if "blocked" in u
+                    else {}
+                ),
                 "cash_before": len(old["accounts"]),
                 "cash_after": len(new["accounts"]),
                 "coverage": "denied" if u["deny"] else "personal" if u["cash"] else "inherited",
@@ -199,4 +217,6 @@ def proposal(m, state):
             require(set(resolved["accounts"]) == set(m.accounts), "personal-override")
         if PAGE not in effective(state, uid)["permissions"]:
             require(PAGE not in keys, "unexpected-journal-reader")
+    if m.template == "rbac511-v2":
+        access.extend(m, state, expected, delta)
     return expected, delta
