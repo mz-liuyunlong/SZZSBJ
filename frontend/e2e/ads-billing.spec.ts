@@ -181,6 +181,8 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
   await expect(page.getByText("缺 2 天")).toBeVisible();
   await expect(page.getByText("金额已对平 · 差额 $0.00")).toBeVisible();
   await expect(page.getByText("唯一同额候选")).toBeVisible();
+  await expect(page.getByText(/初审、终审和核销由财务人员操作/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /初审|终审|核销/ })).toHaveCount(0);
   await expect(page.getByText("结算报表分页不全")).toBeVisible();
   await expect(page.getByText("缺少唯一平台行")).toHaveCount(0);
   await expect(page.getByText(/2026-11-29 · -\$13.25/)).toBeVisible();

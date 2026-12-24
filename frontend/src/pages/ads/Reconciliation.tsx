@@ -368,7 +368,7 @@ export default function Reconciliation({
               ? "点击账期展开核对证据。差异筛选仅影响下方结果。"
               : "按交易月汇总全部状态。"}
             账期按完整周期核对，差额为归店消耗减投放。扣款按入账月独立统计，缺数显示
-            —，候选不自动核销。
+            —。系统只核对金额和提示异常，初审、终审和核销由财务人员操作。
           </Typography.Text>
           {data.total === 0 && <Empty description="当前条件下没有对账记录" />}
           {data.cycles.length > 0 && (

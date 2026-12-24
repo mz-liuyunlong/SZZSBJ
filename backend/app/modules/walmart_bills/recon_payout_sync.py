@@ -1,12 +1,12 @@
 """把沃尔玛对账报表的每期打款额写到 mart_walmart_bill_periods（0097）。
 
-一次同步：每家店 1 次「可用日期」+ 每个缺的期 1 次「第一页」（100 行），只读 GET。
+一次同步：每家店 1 次「可用日期」+ 缺期和不完整期逐页补齐，只读 GET。
 严格模式和并存模式下已选店走公共执行网关。仅允许 recon_payout.ALLOWED_PATHS。
 - 只拉账单日 ≥ RECON_PAYOUT_START（2026-11-01）的期：10 月及以前已人工对完，不碰
   （Rocky 2026-11-26）。
 - 每页先原样落 raw_walmart_recon_report_pages（RAW），再解析写期表。
 - 每期先把原始页单独落 RAW（独立保存点，拉到就留下），再开第二个保存点解析写期表：解析失败只回滚
-  期表改动，RAW 保留；每店结束后单独提交（限流时这家店已拉到的 RAW 和已写的期也保留）。
+  期表改动，RAW 保留；各期独立提交（限流时这家店已拉到的 RAW 和已写的期也保留）。
 - 领星比沃尔玛晚 1~3 天出账单：沃尔玛有、领星还没有这期的先跳过，下次再补。
 - 这期已配对或审核过、应付变化 > 0.01：照改应付，追加一条 reset 审核事件退回待初审，任务结果列出。
 """
@@ -17,12 +17,12 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.modules.walmart_bills import payout_match as rules
@@ -34,8 +34,10 @@ from app.modules.walmart_bills.recon_payout import (
     RECON_DATES_PATH,
     RECON_FILE_PATH,
     RECON_PAGE_SIZE,
+    SUMMARY_TYPE,
     PaymentSummary,
     ReconPayoutError,
+    account_lines,
     extract_payment_summary,
     lingxing_payable,
     parse_available_dates,
@@ -47,6 +49,7 @@ ENABLED_ENV: Final = "SZZSBJ_WALMART_RECON_PAYOUT_ENABLED"
 # 只拉这一天起的账单日（Rocky 2026-11-26：10 月已人工对完，不拉、不改）
 RECON_PAYOUT_START: Final = date(2026, 11, 1)
 MAX_DATES_PER_STORE: Final = 40
+MAX_PAGES_PER_REPORT: Final = 500
 SOURCE_REF: Final = "primary"
 TOLERANCE: Final = Decimal("0.01")
 SYNC_ACTOR: Final = "walmart-recon-payout-sync"
@@ -128,18 +131,21 @@ def _store_raw_page(
     store_id: str,
     store_code: str,
     report_date: date,
+    page_offset: int,
     payload: Any,
     request_id: str | None,
     now: datetime,
 ) -> WalmartReconReportPage:
     body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    existing = session.get(WalmartReconReportPage, (source_account_ref, store_id, report_date, 0))
+    existing = session.get(
+        WalmartReconReportPage, (source_account_ref, store_id, report_date, page_offset)
+    )
     page = WalmartReconReportPage(
         source_account_ref=source_account_ref,
         store_id=store_id,
         store_code=store_code,
         report_date=report_date,
-        page_offset=0,
+        page_offset=page_offset,
         payload=payload,
         payload_bytes=len(body.encode("utf-8")),
         sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
@@ -147,8 +153,7 @@ def _store_raw_page(
         received_at=now,
         previous_sha256=existing.sha256 if existing and existing.sha256 else None,
     )
-    session.merge(page)
-    return page
+    return session.merge(page)
 
 
 def _period_is_in_review(session: Session, row: WalmartBillPeriod) -> bool:
@@ -233,6 +238,129 @@ def apply_summary(
     return False
 
 
+def _digest(payload: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _read_report(
+    session: Session,
+    *,
+    call: WalmartCall,
+    store_id: str,
+    store_code: str,
+    source_account_ref: str,
+    report_date: date,
+    now: datetime,
+    resume: bool,
+) -> PaymentSummary:
+    # 同店同期仅一个写者。网络请求期间不锁业务行。
+    if not session.scalar(
+        text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"recon:{source_account_ref}:{store_id}:{report_date}"},
+    ):
+        raise ReconPayoutError("WALMART_RECON_BUSY")
+    key = (source_account_ref, store_id, report_date)
+    generation: datetime | None = None
+    summary: PaymentSummary | None = None
+    lines: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    offset = 0
+    count = 0
+    for _ in range(MAX_PAGES_PER_REPORT):
+        cached = session.get(WalmartReconReportPage, (*key, offset))
+        if (
+            offset
+            and generation is not None
+            and cached
+            and cached.received_at == generation
+            and cached.store_code == store_code
+            and cached.sha256 == _digest(cached.payload)
+        ):
+            payload = cached.payload
+            raw = cached
+        else:
+            result = _get(
+                call,
+                store_code,
+                RECON_FILE_PATH,
+                {
+                    "reportDate": report_date_param(report_date),
+                    "offset": offset,
+                    "noOfRecords": RECON_PAGE_SIZE,
+                },
+            )
+            payload = result.data
+            # 每次重新读取首页。只有同一份首页和同一批次的连续前缀才可复用。
+            generation = (
+                cached.received_at
+                if resume
+                and offset == 0
+                and cached
+                and cached.store_code == store_code
+                and cached.sha256 == _digest(payload)
+                else None
+            )
+            with session.begin_nested():
+                raw = _store_raw_page(
+                    session,
+                    source_account_ref=source_account_ref,
+                    store_id=store_id,
+                    store_code=store_code,
+                    report_date=report_date,
+                    page_offset=offset,
+                    payload=payload,
+                    request_id=getattr(result, "request_id", None),
+                    now=utc_now(),
+                )
+        if offset == 0:
+            summary = extract_payment_summary(report_date, payload)
+        rows = payload.get("reportData") if isinstance(payload, dict) else None
+        if (
+            not isinstance(rows, list)
+            or len(rows) > RECON_PAGE_SIZE
+            or type(payload.get("totalRecords")) is not int
+            or payload["totalRecords"] != len(rows)
+            or any(not isinstance(r, dict) or not r.get("Transaction Type") for r in rows)
+        ):
+            raise ReconPayoutError("WALMART_RECON_REPORT_INVALID")
+        fingerprint = _digest(rows)
+        if fingerprint in seen or (
+            offset and any(r["Transaction Type"] == SUMMARY_TYPE for r in rows)
+        ):
+            raise ReconPayoutError("WALMART_RECON_REPEATED_PAGE")
+        seen.add(fingerprint)
+        lines.extend(account_lines(rows))
+        count += len(rows)
+        cursor = payload.get("nextOffset")
+        if type(cursor) is int and cursor == -1 and rows:
+            raw.received_at = now
+            assert summary is not None
+            return replace(summary, account_rows=lines, page_rows=count, has_more=False)
+        if not rows or type(cursor) is not int or not offset < cursor <= 2147483647:
+            raise ReconPayoutError("WALMART_RECON_CURSOR_INVALID")
+        raw.received_at = now
+        offset = cursor
+    raise ReconPayoutError("WALMART_RECON_PAGE_LIMIT")
+
+
+def _repair(row: WalmartBillPeriod, summary: PaymentSummary, now: datetime) -> None:
+    """补齐历史证据，不重算应付、不变更配对或审核。"""
+    if (
+        row.walmart_total_payable != summary.total_payable
+        or row.currency_code != summary.currency_code
+        or row.walmart_period_start_date != summary.period_start_date
+        or row.walmart_period_end_date != summary.period_end_date
+        or row.walmart_posted_date != summary.posted_date
+        or summary.account_rows[: len(row.walmart_account_rows)] != row.walmart_account_rows
+    ):
+        raise ReconPayoutError("WALMART_RECON_HISTORY_CHANGED")
+    row.walmart_account_rows = summary.account_rows
+    row.walmart_account_rows_complete = True
+    row.walmart_synced_at = now
+
+
 def _sync_store(
     session: Session,
     *,
@@ -243,15 +371,15 @@ def _sync_store(
     now: datetime,
     refresh_existing: bool,
     outcome: StoreOutcome,
+    repair_date: date | None,
+    commit_between_periods: bool,
 ) -> None:
     rows = session.scalars(
-        select(WalmartBillPeriod)
-        .where(
+        select(WalmartBillPeriod).where(
             WalmartBillPeriod.source_account_ref == source_account_ref,
             WalmartBillPeriod.store_id == store_id,
             WalmartBillPeriod.report_date >= RECON_PAYOUT_START,
         )
-        .with_for_update()
     ).all()
     periods: dict[date, WalmartBillPeriod] = {}
     duplicated: set[date] = set()
@@ -267,61 +395,71 @@ def _sync_store(
         for d in dates
         if d >= RECON_PAYOUT_START
         and d in periods
-        and (refresh_existing or periods[d].walmart_total_payable is None)
+        and (
+            (repair_date is None and (refresh_existing or periods[d].walmart_total_payable is None))
+            or (
+                (repair_date is None or repair_date == d)
+                and periods[d].walmart_total_payable is not None
+                and not periods[d].walmart_account_rows_complete
+            )
+        )
     ][-MAX_DATES_PER_STORE:]
-    for report_date in picked:
+    for index, report_date in enumerate(picked):
+        # 发布一期的账户行后先释放行锁，再请求下一期，避免跨期持锁。
+        if index and commit_between_periods:
+            try:
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                outcome.periods[-1] = PeriodOutcome(
+                    picked[index - 1], "error", f"COMMIT_FAILED:{type(exc).__name__}"
+                )
+                raise
         if report_date in duplicated:
             outcome.periods.append(
                 PeriodOutcome(report_date, "error", "WALMART_RECON_DUPLICATE_PERIOD")
             )
             continue
-        # 第一步：拉第一页并原样落 RAW（拉到就留下，后面解析失败也不回滚）
+        repair = periods[report_date].walmart_total_payable is not None and not refresh_existing
         try:
-            result = _get(
-                call,
-                store_code,
-                RECON_FILE_PATH,
-                {
-                    "reportDate": report_date_param(report_date),
-                    "offset": 0,
-                    "noOfRecords": RECON_PAGE_SIZE,
-                },
+            summary = _read_report(
+                session,
+                call=call,
+                store_id=store_id,
+                store_code=store_code,
+                source_account_ref=source_account_ref,
+                report_date=report_date,
+                now=now,
+                resume=not refresh_existing,
             )
+            with session.begin_nested():
+                current = session.scalars(
+                    select(WalmartBillPeriod)
+                    .where(
+                        WalmartBillPeriod.source_account_ref == source_account_ref,
+                        WalmartBillPeriod.store_id == store_id,
+                        WalmartBillPeriod.report_date == report_date,
+                    )
+                    .execution_options(populate_existing=True)
+                    .with_for_update()
+                ).one()
+                if current.report_key != periods[report_date].report_key:
+                    raise ReconPayoutError("WALMART_RECON_HISTORY_CHANGED")
+                reset = False
+                if current.walmart_total_payable is not None and not refresh_existing:
+                    if current.walmart_account_rows_complete:
+                        raise ReconPayoutError("WALMART_RECON_ALREADY_COMPLETE")
+                    _repair(current, summary, now)
+                elif repair_date is not None or repair:
+                    raise ReconPayoutError("WALMART_RECON_HISTORY_CHANGED")
+                else:
+                    reset = apply_summary(session, current, summary, now=now)
+            outcome.periods.append(PeriodOutcome(report_date, "reset" if reset else "written"))
         except Exception as exc:
             code = _error_code(exc)
             outcome.periods.append(PeriodOutcome(report_date, "error", code))
             if code == "WALMART_RECON_RATE_LIMITED":
                 raise
-            continue
-        raw_point = session.begin_nested()
-        try:
-            _store_raw_page(
-                session,
-                source_account_ref=source_account_ref,
-                store_id=store_id,
-                store_code=store_code,
-                report_date=report_date,
-                payload=result.data,
-                request_id=getattr(result, "request_id", None),
-                now=now,
-            )
-            session.flush()
-            raw_point.commit()
-        except Exception as exc:
-            raw_point.rollback()
-            outcome.periods.append(PeriodOutcome(report_date, "error", _error_code(exc)))
-            continue
-        # 第二步：解析写期表；失败只回滚这一步
-        savepoint = session.begin_nested()
-        try:
-            summary = extract_payment_summary(report_date, result.data)
-            reset = apply_summary(session, periods[report_date], summary, now=now)
-            session.flush()
-            savepoint.commit()
-            outcome.periods.append(PeriodOutcome(report_date, "reset" if reset else "written"))
-        except Exception as exc:
-            savepoint.rollback()
-            outcome.periods.append(PeriodOutcome(report_date, "error", _error_code(exc)))
 
 
 def sync_recon_payouts(
@@ -333,12 +471,15 @@ def sync_recon_payouts(
     now: datetime | None = None,
     refresh_existing: bool = False,
     commit_each_store: bool = True,
+    repair_date: date | None = None,
 ) -> ReconPayoutSyncResult:
     """store_codes: 领星 store_id → 沃尔玛店铺编码（reviewed_store_id_map）。
 
-    每店结束后单独提交。可用日期拉不到 / 限流 → 这家店记错误停止，已落的 RAW 和已写的期保留，
+    各期独立提交。可用日期拉不到 / 限流 → 这家店记错误停止，已落的 RAW 和已写的期保留，
     其他店照常。
     """
+    if repair_date is not None and refresh_existing:
+        raise ValueError("repair_date excludes refresh_existing")
     now = now or utc_now()
     result = ReconPayoutSyncResult(started_at=now)
     for store_id, store_code in sorted(store_codes.items(), key=lambda item: item[1]):
@@ -354,6 +495,8 @@ def sync_recon_payouts(
                 now=now,
                 refresh_existing=refresh_existing,
                 outcome=outcome,
+                repair_date=repair_date,
+                commit_between_periods=commit_each_store,
             )
         except Exception as exc:
             outcome.error = _error_code(exc)
@@ -363,7 +506,8 @@ def sync_recon_payouts(
             except Exception as exc:
                 session.rollback()
                 outcome.error = outcome.error or f"COMMIT_FAILED:{type(exc).__name__}"
-                outcome.periods = [p for p in outcome.periods if p.status == "error"]
+                if outcome.periods and outcome.periods[-1].status != "error":
+                    outcome.periods.pop()
     result.finished_at = utc_now()
     return result
 
@@ -385,7 +529,7 @@ def production_call() -> WalmartCall:
         return call_walmart
 
     @cache
-    def production_gateway():
+    def production_gateway() -> Any:
         from app.db.session import get_session_factory
         from app.modules.walmart_scf.persistence import build_production_gateway
 

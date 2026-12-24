@@ -184,6 +184,41 @@ def test_api_and_permission_intersection() -> None:
         assert client.get(path + "?month=2026-11").json()["data"]["total"] == 0
 
 
+def test_balanced_debit_is_read_only_even_with_review_permissions() -> None:
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value.all.return_value = [
+        dict(
+            invoice().model_dump(),
+            advertiser_id=STORE.advertiser_id,
+            currency_code="USD",
+            charges=D("10"),
+        )
+    ]
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[require_source_account_scope] = lambda: REFS
+    app.dependency_overrides[require_principal] = lambda: Principal(
+        user_id="1", permissions=frozenset({"*"})
+    )
+    path = "/api/ads/billing/reconciliation"
+    assert set(app.openapi()["paths"][path]) == {"get"}
+    module = "app.modules.ads_billing.reconciliation"
+    with (
+        patch(f"{module}.authorized_stores", return_value=[STORE]),
+        patch(f"{module}.read_ads", return_value=AdReports()),
+        patch(f"{module}.read_debits", return_value=[debit(complete=True)]),
+    ):
+        response = TestClient(app).get(path + "?month=2026-11")
+    assert response.status_code == 200
+    cycle = response.json()["data"]["cycles"][0]
+    entry = cycle["invoices"][0]
+    assert D(str(entry["payment_difference"])) == 0
+    assert entry["payment"] == "candidate" and "账单关联待确认" in cycle["issues"]
+    assert [call[0] for call in db.method_calls] == ["execute"]
+    assert str(db.execute.call_args.args[0]).strip().startswith("WITH current_invoices")
+
+
 def test_pagination_keeps_unfiltered_totals() -> None:
     def load(db: object, r: Report, s: Store, first: date, last: date, method: str | None) -> None:
         compare(r, s, first, last, [invoice()], {}, [debit(amount="-55")], AdReports())
