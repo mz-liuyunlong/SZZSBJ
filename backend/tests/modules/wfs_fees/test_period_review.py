@@ -27,6 +27,20 @@ from tests.modules.wfs_fees.test_postgresql import (
 SECOND = Principal(user_id="bob", permissions=frozenset({"*"}))
 
 
+@pytest.fixture(autouse=True)
+def auto_first(monkeypatch):
+    monkeypatch.setenv("SZZSBJ_WFS_AUTO_FIRST_ENABLED", "1")
+
+
+def test_manual_without_auto(session, service, monkeypatch):
+    monkeypatch.delenv("SZZSBJ_WFS_AUTO_FIRST_ENABLED")
+    enable(session)
+    upload(service, "-6.26")
+    p = state(session)
+    assert p.review_status == "pending"
+    assert review.submit(session, ACTOR, command(p, "first"), "manual")[0].status == "first_passed"
+
+
 def enable(db):
     db.add(
         WfsReviewRule(

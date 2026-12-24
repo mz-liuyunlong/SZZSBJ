@@ -55,7 +55,11 @@ def read(db, **kwargs):
 
 
 def test_total_not_category_or_delivery(service, session):
-    _bill_lines(session, RK_1020, [("WFS FulfillmentFee", "2026-10-09", "-8")])
+    _bill_lines(
+        session,
+        RK_1020,
+        [("WFS FulfillmentFee", "2026-10-09", "-8"), ("WFS Fulfillment fee", "2026-10-09", "-9")],
+    )
     _upload(
         service,
         S.settlement(

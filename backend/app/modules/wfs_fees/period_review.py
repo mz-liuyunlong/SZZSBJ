@@ -1,5 +1,6 @@
 """Period review state is derived from immutable events and the current financial snapshot."""
 
+import os
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Literal
@@ -23,7 +24,13 @@ from app.modules.wfs_fees.models import (
 )
 from app.modules.wfs_fees.period_read import Period, allowed_stores, read_periods
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
-from app.modules.wfs_fees.service import CHECK_TOLERANCE, SOURCE_REF, lock_store, utc_now
+from app.modules.wfs_fees.service import (
+    CHECK_TOLERANCE,
+    SOURCE_REF,
+    bill_fee_filter,
+    lock_store,
+    utc_now,
+)
 
 FIRST = "action:finance:wfs-fees:review1"
 FINAL = "action:finance:wfs-fees:review2"
@@ -194,8 +201,7 @@ def stamp(session: Session, p: Period, rule: WfsReviewRule) -> str:
             b.report_key == p.report_key,
             b.delete_flag == 0,
             b.missing_since.is_(None),
-            b.transaction_description.like("WFS %"),
-            b.transaction_description != "WFS FulfillmentFee",
+            bill_fee_filter(),
         )
         .order_by(b.line_key)
     ):
@@ -305,7 +311,7 @@ def _event(
 
 def refresh(session: Session, sid: str, keys: set[str] | None = None) -> None:
     rules = active_rules(session)
-    if not rules or keys == set():
+    if not rules or keys == set() or os.getenv("SZZSBJ_WFS_AUTO_FIRST_ENABLED", "").strip() != "1":
         return
     lock_store(session, sid)
     page = read_periods(

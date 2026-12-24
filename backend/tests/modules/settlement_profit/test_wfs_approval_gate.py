@@ -24,7 +24,8 @@ from tests.modules.wfs_fees.test_postgresql import (
 )
 
 
-def test_default_off_edited_auto_first_final_and_stale(session, service):
+def test_default_off_edited_auto_first_final_and_stale(session, service, monkeypatch):
+    monkeypatch.setenv("SZZSBJ_WFS_AUTO_FIRST_ENABLED", "1")
     period = Period(
         RK_1103, date(2026, 11, 3), date(2026, 10, 17), date(2026, 10, 30), None, Decimal(6)
     )

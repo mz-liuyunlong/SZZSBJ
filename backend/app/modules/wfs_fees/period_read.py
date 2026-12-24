@@ -19,8 +19,15 @@ from app.modules.settlement_profit.order_review.calc import load_settings
 from app.modules.settlement_profit.order_review.rules import bill_month_of
 from app.modules.walmart_bills.payout_service import store_code
 from app.modules.wfs_fees.models import SUPERSEDED_BY_KEY
-from app.modules.wfs_fees.parsing import FULFILLMENT_FEE, INBOUND_FEE, STORAGE_FEE
-from app.modules.wfs_fees.service import CHECK_TOLERANCE, LX_FEE_NAMES, SOURCE_REF
+from app.modules.wfs_fees.parsing import INBOUND_FEE, STORAGE_FEE
+from app.modules.wfs_fees.service import (
+    CHECK_TOLERANCE,
+    DELIVERY_DESCRIPTIONS,
+    LX_FEE_NAMES,
+    RESTOCK_DESCRIPTION,
+    RESTOCK_FEE,
+    SOURCE_REF,
+)
 
 AMOUNTS = "field:finance:wfs-fees:amount"
 TABLES = [
@@ -147,12 +154,14 @@ def compare(bill: Decimal | None, report: Decimal | None, nb: int, nr: int) -> C
 _SQL = text("""
 WITH bill AS (
  SELECT store_id, report_key, max(report_date) AS rd,
-        COALESCE(CAST(:names AS jsonb) ->> substr(transaction_description,5),
-                 substr(transaction_description,5)) AS fee,
+        CASE WHEN transaction_description = :restock THEN :restock_fee
+          ELSE COALESCE(CAST(:names AS jsonb) ->> substr(transaction_description,5),
+                 substr(transaction_description,5)) END AS fee,
         sum(amount) AS b, count(*) AS nb, bool_and(currency_code='USD') AS usd
  FROM ods_lingxing_walmart_bill_lines
  WHERE source_account_ref=:src AND delete_flag=0 AND missing_since IS NULL
-   AND transaction_description LIKE 'WFS %' AND transaction_description <> :delivery
+   AND (transaction_description LIKE 'WFS %' OR transaction_description = :restock)
+   AND transaction_description NOT IN (:delivery, :delivery_spaced)
    AND (:all_stores OR store_id=ANY(CAST(:stores AS text[])))
    AND (:all_keys OR report_key=ANY(CAST(:keys AS text[])))
  GROUP BY store_id,report_key,fee
@@ -212,7 +221,10 @@ def read_periods(
             "keys": keys,
             "all_keys": not keys,
             "names": json.dumps(LX_FEE_NAMES),
-            "delivery": f"WFS {FULFILLMENT_FEE}",
+            "delivery": DELIVERY_DESCRIPTIONS[0],
+            "delivery_spaced": DELIVERY_DESCRIPTIONS[1],
+            "restock": RESTOCK_DESCRIPTION,
+            "restock_fee": RESTOCK_FEE,
             "superseded": SUPERSEDED_BY_KEY,
         },
     ).mappings()

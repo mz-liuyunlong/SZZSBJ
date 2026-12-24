@@ -61,6 +61,20 @@ from app.modules.wfs_fees.report_models import WalmartWfsInboundItem
 SOURCE_REF: Final = "primary"
 INBOUND_STORE_HINT: Final = "（入库运输报告没有商品，要等入库货件明细同步后才能自动认店）"
 # 领星账单里的描述 → 本表 fee_type（领星把退货两类写成带空格的英文名）
+RESTOCK_DESCRIPTION: Final = "Walmart Fault Return Restocked"
+RESTOCK_FEE: Final = "WFSWalmartFaultReturnRestockedFee"
+DELIVERY_DESCRIPTIONS: Final = ("WFS FulfillmentFee", "WFS Fulfillment fee")
+
+
+def bill_fee_filter():
+    desc = WalmartBillLine.transaction_description
+    return (desc.like("WFS %") | (desc == RESTOCK_DESCRIPTION)) & desc.not_in(DELIVERY_DESCRIPTIONS)
+
+
+def bill_fee_type(desc: str) -> str:
+    return RESTOCK_FEE if desc == RESTOCK_DESCRIPTION else LX_FEE_NAMES.get(desc[4:], desc[4:])
+
+
 LX_FEE_NAMES: Final = {
     "Returned Item Disposal Fee": "RC_InventoryDisposalFee",
     "Return Processing Fee": RETURN_PROCESSING_FEE,
@@ -1058,13 +1072,10 @@ class WfsFeeService:
                 WalmartBillLine.report_key.in_(report_keys),
                 WalmartBillLine.delete_flag == 0,
                 WalmartBillLine.missing_since.is_(None),
-                WalmartBillLine.transaction_description.like("WFS %"),
+                bill_fee_filter(),
             )
         ):
-            fee_type = LX_FEE_NAMES.get(desc[4:], desc[4:])
-            if fee_type == FULFILLMENT_FEE:
-                # 配送费从领星账单订单行取，不进本表、不核对
-                continue
+            fee_type = bill_fee_type(desc)
             entry = lx[(rk, fee_type)]
             entry[0] += amount
             entry[1] += 1
@@ -1245,12 +1256,12 @@ class _BillIndex:
             ).where(
                 WalmartBillLine.source_account_ref == SOURCE_REF,
                 WalmartBillLine.store_id == store_id,
-                WalmartBillLine.transaction_description.like("WFS %"),
+                bill_fee_filter(),
                 WalmartBillLine.delete_flag == 0,
                 WalmartBillLine.missing_since.is_(None),
             )
         ):
-            fee_type = LX_FEE_NAMES.get(desc[4:], desc[4:])
+            fee_type = bill_fee_type(desc)
             self.by_type.setdefault((fee_type, posted), (rk, rd))
             self.by_day[posted].add((rk, rd))
         self.periods = [
