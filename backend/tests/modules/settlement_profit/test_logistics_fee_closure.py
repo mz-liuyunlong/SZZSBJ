@@ -147,6 +147,7 @@ def test_mcf_and_inbound_reconcile_once_in_their_own_destinations():
 def test_summary_selects_active_mcf_for_requested_store_and_month(monkeypatch):
     # 此处只验证单列项 SQL。实扣汇总的多表查询由隔离库测试覆盖。
     monkeypatch.setattr(service, "_snapshots", lambda *_: ({}, {}))
+    monkeypatch.setattr("app.modules.wfs_fees.period_review.active_rules", lambda _: [])
     session = Mock()
     session.scalar.return_value = 0
     session.execute.return_value.one.return_value = SimpleNamespace(

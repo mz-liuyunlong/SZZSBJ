@@ -114,7 +114,7 @@ def allowed_stores(
 ) -> list[str] | None:
     if not has_permission(principal, AMOUNTS):
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
-    if "*" in principal.permissions:
+    if has_permission(principal, "*"):
         return requested or None
     if not principal.user_id.isdecimal():
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
