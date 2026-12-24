@@ -18,6 +18,7 @@ from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.settlement_profit.order_review.calc import load_settings
 from app.modules.settlement_profit.order_review.rules import bill_month_of
 from app.modules.walmart_bills.payout_service import store_code
+from app.modules.wfs_fees.inbound_period import MATCH
 from app.modules.wfs_fees.models import SUPERSEDED_BY_KEY
 from app.modules.wfs_fees.parsing import INBOUND_FEE, STORAGE_FEE
 from app.modules.wfs_fees.service import (
@@ -173,7 +174,8 @@ WITH bill AS (
         bool_or(edit_conflict) AS conflict,
         count(*) FILTER (WHERE
             attribution IN ('unmatched','unallocated','allocated_check')) AS unresolved,
-        bool_or(fee_source='storage') AS storage, bool_or(fee_source='inbound') AS inbound,
+        bool_or(fee_source='storage') AS storage,
+        bool_and(fee_source='inbound' AND bill_match=:inbound_match) AS inbound,
         bool_or(fee_source='settlement') AS settlement
  FROM fact_walmart_wfs_fee_lines
  WHERE source_account_ref=:src AND missing_since IS NULL AND parent_line_id IS NULL
@@ -227,6 +229,7 @@ def read_periods(
             "restock": RESTOCK_DESCRIPTION,
             "restock_fee": RESTOCK_FEE,
             "superseded": SUPERSEDED_BY_KEY,
+            "inbound_match": MATCH,
         },
     ).mappings()
 

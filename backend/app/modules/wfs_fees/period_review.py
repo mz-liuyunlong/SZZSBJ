@@ -501,6 +501,8 @@ def match_late_bills(session: Session, sid: str, keys: set[str]) -> None:
     from app.core.config import get_settings
     from app.modules.settlement_profit.order_review.calc import load_settings
     from app.modules.settlement_profit.order_review.rules import bill_month_of
+    from app.modules.wfs_fees.inbound_period import reconcile_inbound
+    from app.modules.wfs_fees.parsing import FEE_SOURCE_INBOUND
     from app.modules.wfs_fees.service import WfsFeeService, _BillIndex
 
     rules = active_rules(session)
@@ -528,6 +530,8 @@ def match_late_bills(session: Session, sid: str, keys: set[str]) -> None:
         )
     )
     for row in rows:
+        if row.fee_source == FEE_SOURCE_INBOUND:
+            continue
         rk, rd, reason = bills.locate(
             row.fee_type, row.date_charged, row.period_start, row.period_end
         )
@@ -547,6 +551,7 @@ def match_late_bills(session: Session, sid: str, keys: set[str]) -> None:
             part.updated_at = utc_now()
     session.flush()
     service = WfsFeeService(session, get_settings())
+    reconcile_inbound(session, sid, changed, eligible=eligible)
     service._supersede_summary_rows(sid, changed)
     session.flush()
     service.refresh_checks(sid, changed)

@@ -13,7 +13,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 | `storage` | 仓储费报表（WFS_STORAGE_FEE） | StorageFee | 报表自带 GTIN / Item ID |
 | `inbound` | 入库运输报告（卖家后台） | InboundTransportationFee | 按货件 → 货件商品件数分（沃尔玛远程采集的入库货件明细 `fact_walmart_wfs_inbound_items`：itemQty，没有时 receivedQty）；报告里的货件号都属于同一家店时自动认店 |
 
-结算报表里的 **FulfillmentFee（配送费）不入表**；StorageFee / InboundTransportationFee 的店铺级周汇总行也不入表（另有专门报表），只用于核对。
+结算报表里的 **FulfillmentFee（配送费）不入表**；有交易日期的仓储费和入库运费汇总行保留作核对依据，按下述规则替换。
 
 金额 `amount_usd`：我方视角，正 = Walmart 付我们，负 = 扣费（结算报表 Net Payable 取反）。
 
@@ -26,7 +26,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 ## 归期与归属
 
-- 归期：结算报表按扣费周五（`date_charged`）找领星同店同类同日账单行 → 同店同日任一账单 → 账单期起止包含 → 多期重叠取较晚（`bill_match` 记依据）；RC_InventoryDisposalFee、ReturnProcessingFee 领星按天出账，按交易日。仓储 / 入库按账期止日。
+- 归期：结算报表按扣费周五（`date_charged`）找领星同店同类同日账单行 → 同店同日任一账单 → 账单期起止包含 → 多期重叠取较晚（`bill_match` 记依据）；RC_InventoryDisposalFee、ReturnProcessingFee 领星按天出账，按交易日。仓储按账期止日。入库运输专报保留原报告区间，按同店货件的结算交易归期。
 - 归属 `attribution`：matched（GTIN 对上商品表）、unmatched、allocated、allocated_check（新卖家补贴基数 × 10% 与返还额差 > 1%）、unallocated、company。规则见 `app/modules/wfs_fees/attribution.py`，和 7~10 月手工表一致。
 - 分摊：按比例最大余数法分到分，每行与原行同号，Σ = 原行；人工分摊过的行重导后原金额变了 → 标「已分摊，基数待核」，依据写「原金额已变，人工分摊需重做」。
 - 导入规则：同一文件再传只刷新；仓储报表同一 GTIN 多行：同 SKU 合并、不同 SKU 各一行；仓储 / 入库同账期重传 = 覆盖；账期交叉但起止不同 = 拒收；仓储头部 Total 与明细差 > 0.5 拒收；空报告留 0 行记录。人工调整过的行重新导入不重算。
@@ -93,7 +93,7 @@ PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH
 
 - 结算报表只有配送费（`FulfillmentFee`）行不入表（配送费从领星账单订单行取）；仓储费（`StorageFee`）、入库运费（`InboundTransportationFee`）的店铺周汇总行（无 GTIN）入表，归属 `company`，只用于和领星账单的现金核对，不进结算利润。
 - 真实结算报表里的仓储费汇总行**没有交易日期**（一份跨多期的文件只有一行）：无法归到账单期，跳过不入表，导入提示写「仓储费汇总行没有交易日期 N 行，未入表」，不再拒收整份文件；入库运费按货件的行带日期，照常入表。其他类型缺日期仍拒收。
-- 同店同账单期导入了按商品的仓储费报表（`fee_source = storage`）/ 入库运输报告（`inbound`）后，对应的汇总行被顶掉：`extra.superseded_by_file` 记顶掉它的文件 id，列表（默认）、合计、核对都不再算它；报表行被标 missing 后汇总行自动回来。接口 `superseded_by_file_id` 字段给页面。
+- 入库运输按同来源、同店和货件号匹配专报期间内的结算交易。原额合计须精确相等并唯一指向可确认的账期。仅匹配成功的结算行被替换，分摊子行跟随专报原行。缺失、跨期或金额不一致时专报保留未归期，剩余结算汇总不代表专报已齐。仓储仍按同店同账单期替换。`extra.superseded_by_file` 记顶掉它的文件 id，列表（默认）、合计、核对都不再算它；报表行被标 missing 后汇总行自动回来。接口 `superseded_by_file_id` 字段给页面。
 - 核对（`mart_walmart_wfs_fee_checks`）两边都不含配送费；重传空报表（按商品行全部标 missing）后，该期核对也重算，回到汇总行口径。
 - 账单期（`report_key`）只在导入时按当时已同步的领星账单归期，之后不自动补：**先同步沃尔玛账单，再导 WFS 报表**。账单晚到的，重导同一份文件即可重新归期并重算顶掉标记。
 - 上线步骤：线上任务中心若已登记 `walmart` / `walmartWfsFeeReports` 接口，停用（`is_enabled=false`）或归档；按票据重导 16 个历史结算 CSV（同一份文件重传只补行、不重复入账）。
