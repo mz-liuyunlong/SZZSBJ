@@ -523,3 +523,13 @@ PR #260 原有预览同时修复：批处理固定使用同一规则版本、UUI
 ## ADS 八店美元账单校正（2026-12-23）
 
 负责人确认现有八个 Walmart 广告账户的账单均为 USD。按店铺编码与广告主 ID 绑定校验美元批次及明细。领星店铺币种仅为主数据属性，不作为广告账单币种或换汇依据。保留正式店铺唯一匹配、金额核对和来源权限。部署后复核版本与迁移，逐店预览再提交。回退代码即可恢复原校验，已导入数据按批次另行核对。
+
+## WFS 账期核对、原行平账、审批与利润准入（2026-12-24）
+
+负责人确认开发，审批与利润准入保持关闭，首个适用账期上线前另定。基线 5218145c。按依赖顺序审查 codex/wfs-period-review-prp、wfs-period-read、wfs-period-ui、wfs-amount-edits、wfs-amount-ui、wfs-period-approval、wfs-review-ui、wfs-profit-gate（均为 codex/ 分支）。本地联调，未发 PR 或发布。
+
+- [方案](PRPs/finance-wfs-period-review.md)、[数据源](docs/data-sources/decisions/finance-wfs-period-review.md)、[操作说明](docs/sop/finance-wfs-fees.md)、[WFS 接口](docs/api/finance-wfs-fees.md)、[利润接口](docs/api/finance-settlement-profit.md)。
+- 上线前核对 0136–0138 迁移和店铺授权。原有金额读取也要求 field:finance:wfs-fees:amount，未获授权可能返回 403。编辑、初审、终审分别授权，不自动分配。不得先行填入生效规则。未启用时利润沿用原额。
+- 启用后有效初审允许重算，撤审或来源变化后汇总隐藏失效快照。仓库无正式月结写入口，现提供 approved_periods(closing=True) 校验。接入时在同一事务内校验终审、归属及已发布快照，再落月结锁。
+- 本机隔离 PostgreSQL 合成数据。三模块 pytest 868 通过、13 跳过，补充快照验证后店月回归 130 通过、5 跳过，统计有重叠。另跑 WFS 迁移测试 2 项及无业务历史的 0138 → 0135 → 0138，规则表仍为空。Windows 使用仅供导入的 fcntl 占位，未验证 Linux 网关锁。Ruff 通过，店月已有 mypy 问题与基线一致，需在 Linux 完整 CI 再核验。Node 24 下 Vitest 53 项、Playwright 模拟接口 3 项、TypeScript 和 Vite 构建通过。
+- 回退先暂停写入及受影响月份发布，保留审批事件、编辑版本和有效金额读取。存在业务历史时勿直接降表。正式启用前补齐完整 CI、权限实测、真实月结接入和首期确认。

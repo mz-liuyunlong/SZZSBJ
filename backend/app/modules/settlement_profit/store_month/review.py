@@ -551,7 +551,13 @@ def _recalc_after_change(session: Session, store_id: str, bill_month: date) -> s
     """调整 / 撤销写完，同一个事务里同步重算这家店这个月（锁已在调用方拿到）。"""
     if session.get_bind().dialect.name == "postgresql":
         session.execute(text(f"SET LOCAL statement_timeout = {RECALC_TIMEOUT_MS}"))
-    result = recalc_store_month(session, store_id=store_id, bill_month=bill_month, lock=False)
+    from app.modules.settlement_profit.store_month.wfs_gate import WfsApprovalRequired
+
+    try:
+        result = recalc_store_month(session, store_id=store_id, bill_month=bill_month, lock=False)
+    except WfsApprovalRequired as exc:
+        session.rollback()
+        raise StoreMonthError(409, "WFS_APPROVAL_REQUIRED", str(exc)) from None
     return result.status
 
 

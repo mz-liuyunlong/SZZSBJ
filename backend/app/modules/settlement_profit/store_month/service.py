@@ -43,6 +43,7 @@ from app.modules.settlement_profit.store_month.schemas import (
     SummaryData,
 )
 from app.modules.settlement_profit.store_month.sources import SOURCE_REF
+from app.modules.settlement_profit.store_month.wfs_gate import WfsApprovalRequired
 
 ERR_BUSY: Final = "STORE_MONTH_RECALC_BUSY"
 ERR_TIMEOUT: Final = "STORE_MONTH_RECALC_TIMEOUT"
@@ -328,6 +329,51 @@ def summary(
     index, records = _snapshots(session, bill_month, store_ids, period)
     choices = {o.value: o for o in (_period_option(*v[2:]) for v in index.values())}
     options = [choices[k] for k in sorted(choices)]
+    from app.modules.settlement_profit.store_month.sources import Period
+    from app.modules.settlement_profit.store_month.wfs_gate import approved_periods
+    from app.modules.wfs_fees.period_review import active_rules
+
+    if any(r.profit_enabled for r in active_rules(session)):
+        # 撤回、重导或调整后不能继续展示旧的完整利润。只读检查不生成审批事件。
+        grouped: dict[str, list[Period]] = {}
+        for (sid, key), (count, payable, day, start, end) in index.items():
+            if period and _period_option(day, start, end).value != period:
+                continue
+            grouped.setdefault(sid, []).append(
+                Period(key, day, start, end, payable, Decimal(0), count)
+            )
+        pending = []
+        for sid, selected in grouped.items():
+            stamps: dict[str, str] = {}
+            try:
+                approved_periods(
+                    session,
+                    store_id=sid,
+                    bill_month=bill_month,
+                    periods=selected,
+                    fingerprints=stamps,
+                    writing=False,
+                )
+            except WfsApprovalRequired as exc:
+                pending.append(f"{sid} · {exc}")
+                continue
+            for key, stamp in stamps.items():
+                rec = records.get((sid, key))
+                if rec is None or (rec.detail or {}).get("wfs_snapshot") != stamp:
+                    pending.append(f"{sid} · {key} WFS 费用待重算")
+        if pending:
+            return SummaryData(
+                periods=options,
+                period_pending=pending,
+                store_profit_pending="wfs_review_pending",
+                items=[],
+                total=0,
+                page=page,
+                page_size=page_size,
+                store_columns=[],
+                totals={},
+                months=months(session),
+            )
     if period:
         return _period_summary(session, period, options, index, records, q, page, page_size)
     profit = SettlementProfitItemMonth
@@ -618,6 +664,9 @@ def recalc(
         )
         session.flush()
         session.commit()
+    except WfsApprovalRequired as exc:
+        session.rollback()
+        raise StoreMonthError(409, "WFS_APPROVAL_REQUIRED", str(exc)) from None
     except PeriodRecalcError as exc:
         session.rollback()
         code = str(exc)

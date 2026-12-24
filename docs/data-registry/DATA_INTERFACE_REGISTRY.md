@@ -865,3 +865,7 @@ GET /api/finance/wfs-fees/periods/reconciliation，reconcileFinanceWfsPeriods，
 ## WFS 审批（0138，关闭）
 
 POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/history。按账号、店铺、账期、版本读取 cfg_wfs_period_review、audit_wfs_period_actions、ops_walmart_wfs_report_jobs 和核对快照。同步成功后在已批准范围内复核。详见[接口说明](../api/finance-wfs-fees.md)。
+
+## WFS 账期与结算利润
+
+店月汇总和重算按账单日读取已批准的 cfg_wfs_period_review 和 WFS 当前审批快照，启用范围内使用有效费用并记录 wfs_snapshot。默认关闭，不回填。详见[结算利润接口](../api/finance-settlement-profit.md)。

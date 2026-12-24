@@ -154,6 +154,7 @@ class StoreMonthInputs:
     ad_issues: Counter[date] = field(default_factory=Counter)
     fee_periods: FeePeriods | None = None
     ad_store_only: list[StoreSpend] = field(default_factory=list)
+    wfs_snapshots: dict[str, str] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- 输出

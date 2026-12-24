@@ -74,3 +74,9 @@ GET /api/finance/settlement-profit/summary 沿用原查看权限和店铺筛选�
 | period_count | 汇总期数，整数 |
 
 任何一期不满足条件，整组返回 null。根字段 `store_profit_pending` 成功时为 null，否则为 no_periods（无期）、periods（期集合、行数或应付变化）、snapshot（旧快照）、bill_lines（明细不齐）、payable（应付缺失或不等）、reconcile（对平、币种或未知类型）、orders（订单组数不符）、cost（缺成本）、fx（缺汇率）。原有对平结果 detail.store_profit 保存版本和分期计算依据。错误码、权限、重算及冻结规则不变。
+
+## WFS 审批与有效金额
+
+店月汇总和重算沿用原权限与店铺范围。仅在账单日命中已批准的 WFS 规则且 profit_enabled 为真时检查开放账期。已覆盖且无费用的账期免审，有费用时须有当前版本的有效初审或终审。重算使用有效金额，将 wfs_snapshot 记入账期详情。无配置、范围外或已锁定月份沿用原口径。
+
+重算或联动重算不满足准入时返回 HTTP 409，错误码 WFS_APPROVAL_REQUIRED。查询时若审批失效或已存快照过期，返回 store_profit_pending=wfs_review_pending，period_pending 列出待处理账期，明细和合计留空。处理后重新计算。只读查询不会发起审批。正式月结写入方后续需在事务内调用 approved_periods(closing=True) 并核对发布快照。
