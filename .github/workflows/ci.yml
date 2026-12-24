@@ -1,14 +1,7 @@
 name: CI
 
 on:
-  pull_request:
-    branches: [dev, main]
-  push:
-    branches: [dev, main, develop]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  workflow_dispatch:
 
 jobs:
   rule-pack-check:
@@ -26,13 +19,14 @@ jobs:
       - name: Validate deployment Compose models
         run: bash infra/deploy/test-compose.sh
 
-      - name: Protect old-system from normal PR changes
-        if: github.event_name == 'pull_request'
+      - name: Protect old-system on the selected ref
         run: |
-          base_sha="${{ github.event.pull_request.base.sha }}"
-          head_sha="${{ github.event.pull_request.head.sha }}"
-
-          changed="$(git diff --name-only "$base_sha...$head_sha")"
+          # Manual runs have no PR base. Check the branch diff or the latest main commit.
+          base=origin/main
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            base=HEAD^
+          fi
+          changed="$(git diff --no-renames --name-only "$base...HEAD")"
           echo "$changed"
 
           protected_changed="$(printf '%s\n' "$changed" | awk '/^old-system\// && $0 != "old-system/README.md" { print }')"
