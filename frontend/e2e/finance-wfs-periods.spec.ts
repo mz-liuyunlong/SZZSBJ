@@ -94,13 +94,18 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await expect(page.getByText("CNTEST-合成店铺", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: /全部账期|超出容差|分类对账/ })).toHaveCount(0);
   await page.getByRole("button", { name: /^初\s*审/ }).first().click();
-  await expect(page.getByText("该账期尚未启用审核")).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "初审通过" })).toHaveAttribute("aria-disabled","true");
-  await expect(page.getByRole("menuitem", { name: "终审通过" })).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
+    "初审通过", "退回（初审）", "撤销初审", "终审通过", "退回（终审）", "撤销终审",
+  ]);
+  await page.getByRole("menuitem", { name: "初审通过" }).click();
+  await expect(page.getByText("该账期未启用人工审核，暂不能提交")).toBeVisible();
+  await expect(page.getByRole("button", { name: "确认提交" })).toBeDisabled();
+  await page.getByRole("dialog").getByRole("button", { name: /取\s*消/ }).click();
   await page.locator("thead input[type=checkbox]").first().check();
   await page.getByRole("button", { name: "批量审核（1）" }).click();
-  await expect(page.getByText("该账期尚未启用审核").last()).toBeVisible();
+  await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
+    "批量初审通过", "退回（初审）", "撤销初审", "批量终审通过", "退回（终审）", "撤销终审",
+  ]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "1 类" }).click();
   await expect(page.getByText("只看差异")).toBeVisible();
@@ -191,7 +196,7 @@ test("WFS 仅看可终审，跨期批量确认并提交快照版本", async ({ p
   await filtered;
   await page.locator("thead input[type=checkbox]").first().check();
   await page.getByRole("button", { name: "批量审核（2）" }).click();
-  await page.getByText("终审通过", { exact: true }).click();
+  await page.getByText("批量终审通过", { exact: true }).click();
   const submit = page.waitForRequest((r) => r.url().endsWith("/periods/review"));
   await page.getByRole("button", { name: "确认提交" }).click();
   const request = await submit;

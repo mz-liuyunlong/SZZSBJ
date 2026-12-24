@@ -33,10 +33,10 @@ const reasons: Record<string, string> = {
 };
 const actions = [
   { key: "first:pass", label: "初审通过" },
-  { key: "first:reject", label: "初审退回" },
+  { key: "first:reject", label: "退回（初审）" },
   { key: "first:revert", label: "撤销初审" },
   { key: "final:pass", label: "终审通过" },
-  { key: "final:reject", label: "终审退回" },
+  { key: "final:reject", label: "退回（终审）" },
   { key: "final:revert", label: "撤销终审" },
 ];
 const path = "/api/finance/wfs-fees/periods";
@@ -72,6 +72,17 @@ function allowed(p: Period, key: string) {
     default:
       return false;
   }
+}
+
+function blockReason(p: Period, key: string) {
+  if (!p.report_key) return "费用尚未归期，请先核对账期";
+  if (!p.rule_version) return "该账期未启用人工审核，暂不能提交";
+  if (p.closed) return "该账期已月结";
+  if (key.endsWith(":pass")) {
+    const reason = p.blocker || (key === "final:pass" && p.final_blocker);
+    if (reason && reasons[reason]) return reasons[reason];
+  }
+  return "当前状态为「" + (states[p.review_status] ?? "未启用") + "」，无法执行此操作";
 }
 
 export function ReviewLabel({ p }: { p: Period }) {
@@ -138,25 +149,17 @@ export function ReviewActions({
     )
     .map((a) => ({
       ...a,
-      disabled: !rows.length || !rows.every((p) => allowed(p, a.key)),
+      label: batch && a.key.endsWith(":pass") ? "批量" + a.label : a.label,
+      danger: a.key.endsWith(":reject"),
       onClick: () => {
         setComment("");
         setCmd({ key: a.key, id: requestId(), items: rows });
       },
     }));
-  const blocked = rows.find((p) => !p.rule_version || p.closed || p.blocker || p.final_blocker);
-  const hint = !rows.length
-    ? "请先勾选账期"
-    : blocked && !blocked.rule_version
-      ? "该账期尚未启用审核"
-      : blocked?.closed
-        ? "已月结"
-        : blocked
-          ? reasons[blocked.blocker || blocked.final_blocker || ""]
-          : undefined;
+  const blocked = cmd?.items.filter((p) => !allowed(p, cmd.key)) ?? [];
   const stage = row && ["auto_first", "first_passed", "final_passed"].includes(row.review_status) ? "终审" : "初审";
   async function submit() {
-    if (!cmd || busy) return;
+    if (!cmd || busy || blocked.length) return;
     setBusy(true);
     const [stage, decision] = cmd.key.split(":");
     try {
@@ -206,10 +209,7 @@ export function ReviewActions({
     <Space size={2}>
       {holder}
       {menu.length > 0 && (
-        <Dropdown
-          menu={{ items: hint ? [{ key: "reason", label: hint, disabled: true }, { type: "divider" }, ...menu] : menu }}
-          trigger={["click"]}
-        >
+        <Dropdown menu={{ items: menu }} disabled={!rows.length} trigger={["click"]}>
           <Button type={batch ? "primary" : "link"} size={batch ? "middle" : "small"}>
             {batch ? `批量审核（${rows.length}）` : stage} <span aria-hidden="true">▾</span>
           </Button>
@@ -264,8 +264,22 @@ export function ReviewActions({
           closable={!busy}
           maskClosable={false}
           cancelButtonProps={{ disabled: busy }}
-          okButtonProps={{ disabled: cmd.key.endsWith("reject") && !comment.trim() }}
+          okButtonProps={{
+            danger: cmd.key.endsWith(":reject"),
+            disabled: !!blocked.length || (cmd.key.endsWith("reject") && !comment.trim()),
+          }}
         >
+          {blocked.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message={
+                blocked.length === 1 && cmd.items.length === 1
+                  ? blockReason(blocked[0], cmd.key)
+                  : blocked.length + " 个账期暂不能执行该操作，请检查后重新选择"
+              }
+            />
+          )}
           <Table<Period>
             size="small"
             rowKey={(p) => p.store_id + "|" + p.report_key}
@@ -277,12 +291,20 @@ export function ReviewActions({
               { title: "生效金额", render: (_, p) => <FinMoney cur="USD" value={num(p.report_amount)} /> },
               { title: "分类差异", dataIndex: "differences" },
               { title: "已编辑", dataIndex: "edited_rows" },
+              ...(blocked.length && cmd.items.length > 1
+                ? [
+                    {
+                      title: "无法提交原因",
+                      render: (_: unknown, p: Period) => (allowed(p, cmd.key) ? "—" : blockReason(p, cmd.key)),
+                    },
+                  ]
+                : []),
             ]}
           />
           <Input.TextArea
             placeholder={cmd.key.endsWith("reject") ? "退回原因（必填）" : "审核备注（选填）"}
             maxLength={2000}
-            disabled={busy}
+            disabled={busy || !!blocked.length}
             value={comment}
             onChange={(e) => {
               setComment(e.target.value);
