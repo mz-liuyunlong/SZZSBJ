@@ -528,6 +528,8 @@ def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[O
                     raise ApiError(code="STALE_VERSION", status_code=409)
                 if cmd.stage == "final" and actor.user_id == p.first_actor:
                     raise ApiError(code="SAME_REVIEWER", status_code=409)
+                if cmd.stage == "final" and p.final_blocker == "EDITOR_CANNOT_FINALIZE":
+                    raise ApiError(code=p.final_blocker, status_code=409)
                 if cmd.stage != "confirm" and handler_conflict(session, p, actor.user_id):
                     raise ApiError(code="WFS_HANDLER_CONFLICT", status_code=409)
                 out.status = transition(p, cmd)
