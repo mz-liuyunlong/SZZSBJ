@@ -1,3 +1,4 @@
+import { requestId } from "./requestId";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Dropdown, Input, Modal, Space, Table, Tag, Tooltip, message } from "antd";
@@ -140,7 +141,7 @@ export function ReviewActions({
       disabled: !rows.length || !rows.every((p) => allowed(p, a.key)),
       onClick: () => {
         setComment("");
-        setCmd({ key: a.key, id: crypto.randomUUID(), items: rows });
+        setCmd({ key: a.key, id: requestId(), items: rows });
       },
     }));
   async function submit() {
@@ -271,7 +272,7 @@ export function ReviewActions({
             value={comment}
             onChange={(e) => {
               setComment(e.target.value);
-              setCmd({ ...cmd, id: crypto.randomUUID() });
+              setCmd({ ...cmd, id: requestId() });
             }}
           />
         </Modal>

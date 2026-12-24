@@ -1,3 +1,4 @@
+import { requestId } from "./requestId";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Input, Modal, Space, Table, Tooltip, Typography } from "antd";
@@ -67,7 +68,7 @@ export default function AmountDialog({
       ).data;
       setPending({
         preview: result,
-        key: crypto.randomUUID(),
+        key: requestId(),
         undo,
         body: JSON.stringify({
           ...target,
