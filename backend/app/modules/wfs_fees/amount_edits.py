@@ -76,11 +76,14 @@ def _error(code: str, msg: str) -> ApiError:
 
 
 def _line(session: Session, actor: Principal, line_id: UUID) -> WalmartWfsFeeLine:
+    from .reader import consistent_line
+
     stores = allowed_stores(session, actor, [])
     row = session.get(WalmartWfsFeeLine, line_id)
     if (
         not row
         or row.parent_line_id
+        or not consistent_line(session, line_id)
         or row.source_account_ref != SOURCE_REF
         or (stores is not None and row.store_id not in stores)
     ):
@@ -191,13 +194,27 @@ def preview(session: Session, row: WalmartWfsFeeLine, target: Target) -> Preview
     return result
 
 
+def authorize_amount(actor: Principal, target: Target) -> None:
+    from app.core.permissions import has_permission
+
+    revoke = target.amount is None
+    key = "action:finance:wfs-fees:amount-revoke" if revoke else EDIT
+    if not has_permission(actor, key):
+        raise ApiError(code="FORBIDDEN", status_code=403)
+    if revoke:
+        # No independent approval receipt is available in this flow.
+        raise ApiError(code="WFS_APPROVAL_REQUIRED", status_code=403)
+
+
 def preview_for(session: Session, actor: Principal, line_id: UUID, target: Target) -> Preview:
+    authorize_amount(actor, target)
     return preview(session, _line(session, actor, line_id), target)
 
 
 def save(
     session: Session, actor: Principal, line_id: UUID, body: Confirm, key: str, request_id: str
 ) -> Record:
+    authorize_amount(actor, body)
     row = _line(session, actor, line_id)
     signature = sha256((str(line_id) + body.model_dump_json()).encode()).hexdigest()
     session.execute(

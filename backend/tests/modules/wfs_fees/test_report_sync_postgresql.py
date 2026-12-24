@@ -707,7 +707,12 @@ def test_task_centre_accepts_manual_runs_and_refuses_backfill(session):
 
 
 @pytest.mark.parametrize(("trigger", "planned"), [("schedule", 0), ("manual", 4)])
-def test_manual_run_plans_before_one_am_and_records_who_pressed(session, trigger, planned):
+def test_manual_run_plans_before_one_am_and_records_who_pressed(
+    session, trigger, planned, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.modules.wfs_fees.report_sync.backfill.full_pull_allowed", lambda *_: True
+    )
     """定时等上海 01:00；手动（任务中心「立即同步」/ 页面「立即拉取」）不等，任务行记发起人。"""
     S.storage_bill(session, A, B)
     from app.modules.integration_sync.catalog import IntegrationCatalogService

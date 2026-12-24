@@ -13,8 +13,8 @@ import type { ProColumns } from "@ant-design/pro-components";
 import { EyeInvisibleOutlined, EyeOutlined, SettingOutlined } from "@ant-design/icons";
 import ManagementStatCards, { type ManagementStatCardItem } from "@/components/report-table/ManagementStatCards";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import PageShell from "@/components/page/PageShell";
 import { REPORT_TABLE_DEFAULT_PAGE_SIZE } from "@/components/report-table/pagination";
 import ResetButton from "@/components/report-table/ResetButton";
@@ -43,6 +43,7 @@ import {
 import "./wfs-fees.css";
 
 const HELP: HelpSection[] = [
+  { title: "岗位与范围", body: "需页面、金额、primary 和店铺权限。金额编辑、差异确认、标核实分别授权。经办不能自审，初终审不能同人。撤销金额和两级撤审暂未开放。" },
   { title: "账期对账", body: "选结算日可查看同日多店。点详情查看整期明细，点分类差异查看各项金额。整期差额按账单减报表计算，绝对差小于 0.015 美元认定总额一致。总额一致仍可有分类差异。缺报表需先补齐。核实只记原因，不修改金额。" },
   { title: "这页做什么", body: "沃尔玛 WFS 收的各项费用，按店铺、账单期、费用类型落到每个商品（ITEM ID）上，给结算利润、订单审核取数。一张表，「费用类型」一列区分。" },
   { title: "费用范围", body: `结算报表里的服务费（费用返还、丢失赔付、${ITS_FEE_NAME}、移除、弃置、找回冲回、新卖家补贴返还、仓内损坏赔付、退货中心弃置、预处理、多渠道履约、其他扣费）+ 退货处理费；仓储费（仓储费报表，按 GTIN）；入库运输费（入库运输报告，按货件分到商品）。配送费不进这张表。` },
@@ -86,6 +87,21 @@ export interface Row extends Omit<ApiLine, "children"> {
 }
 
 function FinanceWfsFeesPage({page}: {page: NavigationPage}) {
+  const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 0, refetchOnMount: "always" });
+  const client = useQueryClient();
+  useEffect(() => {
+    if (me.isFetching || me.isError) {
+      client.removeQueries({ queryKey: ["finance-wfs-fees"] });
+    }
+  }, [client, me.isFetching, me.isError]);
+  if (me.isPending || me.isFetching) return <PageShell page={page}>正在核对权限…</PageShell>;
+  if (me.isError || !me.data || !hasPermission(me.data?.permissions, "page:finance:wfs-fees:view") || !hasPermission(me.data?.permissions, "field:finance:wfs-fees:amount")) {
+    return <PageShell page={page}><Alert type="warning" showIcon message="无法读取 WFS 费用" description="请联系管理员核对页面、账期金额字段和店铺范围。" /></PageShell>;
+  }
+  return <AuthorizedFees key={JSON.stringify([me.data.id, me.data.permissions])} page={page} />;
+}
+
+function AuthorizedFees({page}: {page: NavigationPage}) {
   const [params] = useSearchParams();
   const identity = ["view","store","key","fee"].map(k=>params.get(k));
   return <Workbench key={JSON.stringify(identity)} page={page} />;
@@ -119,6 +135,8 @@ function Workbench({ page }: { page: NavigationPage }) {
   const reportSync = useReportSync();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
   const [amountLine,setAmountLine] = useState<ApiLine>();
+  const canImport = hasPermission(me.data?.permissions, "action:finance:wfs-fees:import");
+  const canVerify = hasPermission(me.data?.permissions, "action:finance:wfs-fees:check-verify");
   const canEdit = hasPermission(me.data?.permissions, "action:finance:wfs-fees:amount-edit");
   const canAdjust = hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust");
   const canPull = hasPermission(me.data?.permissions, "action:finance:wfs-fees:sync");
@@ -229,7 +247,7 @@ function Workbench({ page }: { page: NavigationPage }) {
         {backfill}
       {canPull && <PullButton status={reportSync.data} onDone={() => { void reportSync.refetch(); void refresh(); }} />}
         <Button onClick={() => setRecords({ open: true })}>拉取记录</Button>
-        <Button type="primary" onClick={() => setImportOpen(true)}>导入</Button>
+        {canImport && <Button type="primary" onClick={() => setImportOpen(true)}>导入</Button>}
         <Tooltip title="导出当前这一页的行（含分摊行）；要导更多请加筛选"><Button onClick={() => exportLines(rows, typeName)} disabled={!rows.length}>导出本页</Button></Tooltip>
         <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnConfigOpen(true)} />
       </Space>
@@ -265,7 +283,7 @@ function Workbench({ page }: { page: NavigationPage }) {
         summary={<>
           {statisticsVisible && <ManagementStatCards<StatKey> ariaLabel="WFS 费用统计" className="fin-wfs__cards" cards={statCards} activeKey={activeStat} onCardClick={pickStat} />}
           <PullAlerts status={reportSync.data} onOpenRecords={(status) => setRecords({ open: true, status })} />
-          {!filter.unassigned && <ChecksBar storeId={filter.store_id} reportKey={filter.report_key} storeCode={storeCode} typeName={typeName} onChanged={() => void refresh()} />}
+          {!filter.unassigned && <ChecksBar canVerify={canVerify} storeId={filter.store_id} reportKey={filter.report_key} storeCode={storeCode} typeName={typeName} onChanged={() => void refresh()} />}
         </>}>
         {lines.error ? <Alert type="error" showIcon message={wfsErrorText(lines.error)} /> : (
           <BoardTable<Row> label="WFS 费用明细表格" rowKey="key" rows={rows} columns={shownColumns} resizeKey="finance-wfs-fees" pageSize={PAGE_SIZE}
@@ -295,12 +313,12 @@ function Workbench({ page }: { page: NavigationPage }) {
           {backfill}
       {canPull && <PullButton status={reportSync.data} onDone={() => void refresh()} />}
           <Button onClick={() => setRecords({open:true})}>拉取记录</Button>
-          <Button type="primary" onClick={()=>setImportOpen(true)}>导入</Button>
+          {canImport && <Button type="primary" onClick={()=>setImportOpen(true)}>导入</Button>}
         </Space>}
         notice={<PullAlerts status={reportSync.data} onOpenRecords={(status)=>setRecords({open:true,status})} />} />
         : scoped ? <PeriodDetail period={detailPeriod} storeName={storeCode.get(params.get("store") ?? "")}>{lineBoard}</PeriodDetail> : lineBoard}
       {records.open && <PullRecordsDrawer open initialStatus={records.status} stores={reportSync.data?.stores ?? []} onClose={() => setRecords({ open: false })} />}
-      <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />
+      {canImport && <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />}
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={WFS_COLUMN_GROUPS} fixedKeys={WFS_FIXED_KEYS} defaultKeys={WFS_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置只保存在本浏览器")} />
       {amountLine && <AmountDialog line={amountLine} canEdit={canEdit} onClose={()=>setAmountLine(undefined)}
         onDone={()=>{setAmountLine(undefined);void messageApi.success("平账记录已保存");void refresh();}}/>}

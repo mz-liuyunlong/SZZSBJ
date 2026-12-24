@@ -75,7 +75,9 @@ def test_view_permission_reads_but_cannot_import_or_adjust(client_for, monkeypat
     for endpoint in ("periods", "lines", "summary", "checks", "files", "periods/reconciliation"):
         assert client.get(f"/api/finance/wfs-fees/{endpoint}").status_code == 403
     monkeypatch.setattr(
-        wfs_router.period_read.RbacRepository, "resolve_user_data_scope", lambda *a, **k: {"1"}
+        wfs_router.period_read.RbacRepository,
+        "resolve_user_data_scope",
+        lambda *a, **k: {"primary"} if k["scope_type"] == "source_account" else {"1"},
     )
     client = client_for(
         Principal(user_id="1", permissions=frozenset({READ, wfs_router.period_read.AMOUNTS}))
@@ -101,7 +103,7 @@ def test_view_permission_reads_but_cannot_import_or_adjust(client_for, monkeypat
 
 
 def test_import_permission_rejects_empty_and_oversized_bodies(client_for) -> None:
-    client = client_for(user(IMPORT))
+    client = client_for(user(IMPORT, READ))
     assert client.post("/api/finance/wfs-fees/imports", content=b"").status_code == 422
     too_big = client.post(
         "/api/finance/wfs-fees/imports",
@@ -115,7 +117,7 @@ def test_import_permission_rejects_empty_and_oversized_bodies(client_for) -> Non
 
 
 def test_adjust_validation(client_for) -> None:
-    client = client_for(user(ADJUST))
+    client = client_for(user(READ, ADJUST, "action:finance:wfs-fees:check-verify"))
     assert (
         client.post(
             f"/api/finance/wfs-fees/lines/{LINE}/adjust", json={"kind": "verified", "reason": "r"}
@@ -165,9 +167,13 @@ def test_view_permission_reads_pull_status_and_records_but_cannot_pull(
         seen.update(kwargs)
         return WfsReportJobListData(items=[], total=0, page=1, page_size=50)
 
-    monkeypatch.setattr(wfs_router.report_page, "sync_status", lambda session: _sync_status())
+    monkeypatch.setattr(
+        wfs_router.report_page, "sync_status", lambda session, **kwargs: _sync_status()
+    )
     monkeypatch.setattr(wfs_router.report_page, "list_jobs", jobs)
     client = client_for(user(READ))
+    assert client.get("/api/finance/wfs-fees/report-sync").status_code == 403
+    monkeypatch.setattr(wfs_router.period_read, "allowed_stores", lambda *args: ["1"])
     assert client.get("/api/finance/wfs-fees/report-sync").json()["data"]["stores"] == ["ZZ1"]
     response = client.get(
         "/api/finance/wfs-fees/report-sync/jobs?store_code=ZZ1,ZZ2&status=failed,pii_blocked"
@@ -184,6 +190,7 @@ def test_sync_permission_pulls_and_business_refusals_keep_their_codes(
 ) -> None:
     from app.modules.wfs_fees.service import WfsFeeError
 
+    monkeypatch.setattr(wfs_router.backfill, "full_pull_allowed", lambda *_: True)
     calls: list[str] = []
 
     def start(session, *, actor, request_id):
@@ -192,6 +199,10 @@ def test_sync_permission_pulls_and_business_refusals_keep_their_codes(
 
     monkeypatch.setattr(wfs_router.report_page, "start_pull", start)
     client = client_for(user(READ, SYNC))
+    monkeypatch.setattr(wfs_router.period_read, "allowed_stores", lambda *args: ["1"])
+    assert client.post("/api/finance/wfs-fees/report-sync").status_code == 403
+    assert not calls
+    monkeypatch.setattr(wfs_router.period_read, "allowed_stores", lambda *args: None)
     response = client.post("/api/finance/wfs-fees/report-sync")
     assert response.status_code == 202 and response.json()["data"]["started"] is True
     assert calls == ["u1"]

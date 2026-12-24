@@ -42,6 +42,7 @@ MAX_PAGE_SIZE: Final = 1000  # 和报表通用分页一致：50 / 100 / 200 / 50
 # （迁移 0013 加的列，ORM 模型里没有）
 ORDER_ITEMS: Final = table(
     "fact_walmart_order_items",
+    column("source_account_ref"),
     column("store_id"),
     column("platform_order_no"),
     column("reference_no"),
@@ -65,6 +66,7 @@ def customer_order_nos(session: Session, pairs: set[tuple[str, str]]) -> dict[tu
         WalmartBillLine.purchase_order_no,
         func.min(WalmartBillLine.customer_order_no),
     ).where(
+        WalmartBillLine.source_account_ref == SOURCE_REF,
         WalmartBillLine.store_id.in_(stores),
         WalmartBillLine.purchase_order_no.in_(numbers),
         WalmartBillLine.customer_order_no.is_not(None),
@@ -84,6 +86,7 @@ def customer_order_nos(session: Session, pairs: set[tuple[str, str]]) -> dict[tu
                 func.min(ORDER_ITEMS.c.reference_no),
             )
             .where(
+                ORDER_ITEMS.c.source_account_ref == SOURCE_REF,
                 ORDER_ITEMS.c.store_id.in_({store for store, _ in missing}),
                 ORDER_ITEMS.c.platform_order_no.in_({po for _, po in missing}),
                 ORDER_ITEMS.c.reference_no.is_not(None),
@@ -200,9 +203,39 @@ class LineFilter:
     unassigned: bool = False
 
 
+def consistent_parent():
+    line = WalmartWfsFeeLine
+    child = line.__table__.alias("linked_child").c
+    file = WalmartWfsFeeFile
+    foreign_child = exists().where(
+        child.parent_line_id == line.id,
+        or_(child.store_id != line.store_id, child.source_account_ref != line.source_account_ref),
+    )
+    foreign_file = exists().where(
+        or_(file.id == line.raw_file_id, file.id == line.last_file_id),
+        or_(file.store_id != line.store_id, file.source_account_ref != line.source_account_ref),
+    )
+    return (~foreign_child) & (~foreign_file)
+
+
+def consistent_line(session, line_id):
+    return (
+        session.scalar(
+            select(WalmartWfsFeeLine.id).where(
+                WalmartWfsFeeLine.id == line_id,
+                WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
+                WalmartWfsFeeLine.parent_line_id.is_(None),
+                consistent_parent(),
+            )
+        )
+        is not None
+    )
+
+
 def _apply(query, f: LineFilter):  # type: ignore[no-untyped-def]
     query = query.where(
         WalmartWfsFeeLine.parent_line_id.is_(None),
+        consistent_parent(),
         WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
     )
     if f.unassigned:
@@ -306,7 +339,7 @@ def list_lines(
 
 def get_line(session: Session, line_id: UUID) -> WfsFeeLineRead | None:
     row = session.get(WalmartWfsFeeLine, line_id)
-    if row is None:
+    if row is None or not consistent_line(session, line_id):
         return None
     adjusted = set(
         session.scalars(
@@ -537,7 +570,19 @@ def list_files(
 ) -> list[WfsFeeFileRead]:
     query = (
         select(WalmartWfsFeeFile)
-        .where(WalmartWfsFeeFile.source_account_ref == SOURCE_REF)
+        .where(
+            WalmartWfsFeeFile.source_account_ref == SOURCE_REF,
+            ~exists().where(
+                or_(
+                    WalmartWfsFeeLine.raw_file_id == WalmartWfsFeeFile.id,
+                    WalmartWfsFeeLine.last_file_id == WalmartWfsFeeFile.id,
+                ),
+                or_(
+                    WalmartWfsFeeLine.store_id != WalmartWfsFeeFile.store_id,
+                    WalmartWfsFeeLine.source_account_ref != SOURCE_REF,
+                ),
+            ),
+        )
         .order_by(WalmartWfsFeeFile.created_at.desc())
         .limit(MAX_PAGE_SIZE)
     )

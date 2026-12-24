@@ -171,7 +171,7 @@ def test_manual_import_checks_each_csv_in_mixed_zip(service, session, monkeypatc
     app = create_app()
     app.dependency_overrides[get_db_session] = lambda: session
     app.dependency_overrides[get_optional_principal] = lambda: Principal(
-        user_id="synthetic-user", permissions=frozenset({"action:finance:wfs-fees:import"})
+        user_id="1", permissions=frozenset({"*"})
     )
     monkeypatch.setattr(router, "get_settings", lambda: service.settings)
     archive = io.BytesIO()
@@ -190,15 +190,9 @@ def test_manual_import_checks_each_csv_in_mixed_zip(service, session, monkeypatc
         content=archive.getvalue(),
         headers={"X-Store-Id": S.STORE_A, "X-File-Name": "reports.zip"},
     )
-    assert response.status_code == 200
-    items = response.json()["data"]["items"]
-    assert [item["status"] for item in items] == ["rejected", "rejected", "parsed", "empty"]
-    assert [item["fee_source"] for item in items] == ["settlement", "storage", "inbound", "inbound"]
-    for item in items[:2]:
-        assert "仅支持入库运输报告" in item["reject_reason"]
-        assert not item["needs_store"]
-    [row] = _lines(session)
-    assert row.fee_type == "InboundTransportationFee"
+    assert response.status_code == 403
+    assert not _lines(session)
+    assert not session.scalars(select(WalmartWfsFeeFile)).all()
 
 
 def test_settlement_upload_matches_items_bills_periods_and_checks(service, session, tmp_path):
@@ -415,6 +409,18 @@ def test_inbound_is_unallocated_until_adjusted_and_adjustments_are_recorded(serv
         ("30000000001", Decimal("-70.20")),
         ("30000000002", Decimal("-23.40")),
     ]
+    assert reader.get_line(session, row.id)
+    with session.begin_nested() as nested:
+        children[0].store_id = S.STORE_B
+        session.flush()
+        assert reader.get_line(session, row.id) is None
+        assert (
+            reader.list_lines(session, reader.LineFilter(store_id=S.STORE_A), page=1, page_size=20)[
+                1
+            ]
+            == 0
+        )
+        nested.rollback()
     # 入库运费多收退款按这个货件的比例分
     refund = _upload(
         service,

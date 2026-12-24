@@ -102,13 +102,33 @@ def test_disabled_by_default_and_over_tolerance(session, service, monkeypatch):
     confirm = command(p, "confirm")
     with pytest.raises(ValueError):
         review.Command.model_validate({**confirm.model_dump(), "comment": " "})
-    monkeypatch.setattr(RbacRepository, "resolve_user_data_scope", lambda *a, **kw: {S.STORE_A})
+    monkeypatch.setattr(
+        RbacRepository,
+        "resolve_user_data_scope",
+        lambda *a, **kw: {"primary"} if kw["scope_type"] == "source_account" else {S.STORE_A},
+    )
+    with pytest.raises(ApiError):
+        review.submit(
+            session,
+            Principal("123", frozenset({"action:finance:wfs-fees:adjust", AMOUNTS})),
+            confirm,
+            "legacy",
+        )
     verifier = Principal(user_id="123", permissions=frozenset({review.CONFIRM, AMOUNTS}))
     with pytest.raises(ApiError):
         review.submit(session, verifier, command(p, "first"), "no")
     assert review.submit(session, verifier, confirm, "confirm")[0].status == "pending"
     assert review.submit(session, verifier, confirm, "confirm")[0].replayed
     current = state(session)
+    assert (
+        review.submit(
+            session,
+            Principal("123", frozenset({review.FIRST, AMOUNTS})),
+            command(current, "first"),
+            "self",
+        )[0].error
+        == "WFS_HANDLER_CONFLICT"
+    )
     assert current.confirmation_status == "manual_confirmed" and current.delta == p.delta
     assert (
         review.submit(session, ACTOR, command(current, "first"), "first")[0].status
@@ -190,3 +210,25 @@ def test_late_bill_restores_unassigned_without_reimport(session, service):
     enable(session)
     review.match_late_bills(session, S.STORE_A, {RK_1103})
     assert row.report_key == RK_1103 and state(session).confirmation_status == "auto_confirmed"
+
+
+@pytest.mark.parametrize(("stage", "key"), [("first", review.FIRST), ("final", review.FINAL)])
+def test_veto_revert_without_receipt_even_when_authorized(stage, key):
+    cmd = review.Command(
+        stage=stage,
+        decision="revert",
+        confirmed=True,
+        items=[review.Selection(store_id="1", report_key="test", version=0, snapshot="a" * 64)],
+    )
+    for permission, reason in [
+        (key, "FORBIDDEN"),
+        (key + "-revert", "WFS_APPROVAL_REQUIRED"),
+        ("*", "WFS_APPROVAL_REQUIRED"),
+    ]:
+        with pytest.raises(ApiError) as error:
+            review.submit(None, Principal("42", frozenset({permission})), cmd, "fixture")
+        assert error.value.code == reason
+    cmd.decision = "pass"
+    with pytest.raises(ApiError) as error:
+        review.submit(None, Principal("42", frozenset({key + "-revert"})), cmd, "fixture")
+    assert error.value.code == "FORBIDDEN"

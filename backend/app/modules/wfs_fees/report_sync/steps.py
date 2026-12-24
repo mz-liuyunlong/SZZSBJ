@@ -251,7 +251,7 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
     blocked = ctx.gate(session, job.store_code) if ctx.gate is not None else None
     if not blocked and job.submission_ref and not store_route.routed_gateway(job.store_code):
         blocked = "WFS_REPORT_GATEWAY_REQUIRED"
-    if not blocked and job.last_run_id is not None:
+    if not blocked and (job.last_run_id is not None or job.origin == "manual"):
         from app.modules.wfs_fees.report_sync.backfill import scoped_step_block
 
         blocked = scoped_step_block(session, job)
@@ -402,7 +402,7 @@ def _import_failure(job: WalmartWfsReportJob, code: str, now: datetime) -> str:
 
 
 def _call(session: Session, ctx: StepContext, job: WalmartWfsReportJob, key: str, **kw: Any) -> Any:
-    if job.last_run_id is not None:
+    if job.last_run_id is not None or job.origin == "manual":
         from app.modules.wfs_fees.report_sync.backfill import scoped_step_block
 
         block = (ctx.gate(session, job.store_code) if ctx.gate else None) or scoped_step_block(

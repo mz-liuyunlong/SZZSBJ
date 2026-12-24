@@ -119,9 +119,13 @@ def allowed_stores(
         return requested or None
     if not principal.user_id.isdecimal():
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
-    values = RbacRepository(session).resolve_user_data_scope(
-        user_id=int(principal.user_id), scope_type="store"
+    repo = RbacRepository(session)
+    sources = repo.resolve_user_data_scope(
+        user_id=int(principal.user_id), scope_type="source_account"
     )
+    if not sources.intersection({"*", SOURCE_REF}):
+        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
+    values = repo.resolve_user_data_scope(user_id=int(principal.user_id), scope_type="store")
     if "*" in values:
         return requested or None
     if not values or set(requested) - values:

@@ -105,10 +105,8 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
     "初审通过",
     "退回（初审）",
-    "撤销初审",
     "终审通过",
     "退回（终审）",
-    "撤销终审",
   ]);
   await page.getByRole("menuitem", { name: "初审通过" }).click();
   await expect(page.getByText("该账期未启用人工审核，暂不能提交")).toBeVisible();
@@ -122,10 +120,8 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
     "批量初审通过",
     "退回（初审）",
-    "撤销初审",
     "批量终审通过",
     "退回（终审）",
-    "撤销终审",
   ]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "1 类" }).click();
@@ -166,10 +162,13 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await page.getByRole("button", { name: "返回账期列表" }).click();
   await page.getByRole("button", { name: "费用明细" }).first().click();
   await expect(row).toBeInViewport();
+  await expect(page.locator(".ant-spin-spinning:visible")).toHaveCount(0);
+  await row.click({ trial: true });
   const before = await row.boundingBox();
+  expect(before).not.toBeNull();
   await page.getByRole("button", { name: "核实记录", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "差异核实" })).toBeVisible();
-  expect((await row.boundingBox())?.y).toBe(before?.y);
+  await expect.poll(async () => (await row.boundingBox())?.y).toBe(before?.y);
   await page.keyboard.press("Escape");
   await expect(row).toBeInViewport();
   expect(errors).toEqual([]);
@@ -204,7 +203,7 @@ test("WFS 仅看可终审，跨期批量确认并提交快照版本", async ({ p
     if (!url.pathname.startsWith("/api/")) return route.fallback();
     let data: unknown = null;
     if (url.pathname === "/api/auth/me")
-      data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] };
+      data = { id: 1, username: "synthetic", is_super_admin: false, permissions: ["page:finance:wfs-fees:view","field:finance:wfs-fees:amount","action:finance:wfs-fees:review2"], role_names: [], role_keys: [] };
     else if (url.pathname.endsWith("/periods")) data = { items: rows };
     else if (url.pathname.endsWith("/reconciliation"))
       data = { items: rows, total: 2, counts: { matched: 2 }, months: ["2026-12"] };
@@ -308,7 +307,7 @@ test("WFS 超差确认保留金额，不提交审核", async ({ page }) => {
     if (!url.pathname.startsWith("/api/")) return route.fallback();
     let data: unknown = null;
     if (url.pathname === "/api/auth/me")
-      data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] };
+      data = { id: 1, username: "synthetic", is_super_admin: false, permissions: ["page:finance:wfs-fees:view","field:finance:wfs-fees:amount","action:finance:wfs-fees:period-confirm"], role_names: [], role_keys: [] };
     else if (url.pathname.endsWith("/periods")) data = { items: rows };
     else if (url.pathname.endsWith("/reconciliation"))
       data = { items: rows, total: 1, counts: { diff: 1 }, months: ["2026-12"] };
@@ -325,4 +324,20 @@ test("WFS 超差确认保留金额，不提交审核", async ({ page }) => {
   const sent = page.waitForRequest((r) => r.url().endsWith("/periods/review"));
   await button.click();
   expect((await sent).postDataJSON()).toMatchObject({ stage: "confirm", decision: "pass", comment: "已核对原始凭证" });
+});
+
+test("WFS 只有页面权限时不请求金额或任务接口", async ({ page }) => {
+  let reads = 0;
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic"));
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
+    if (path.includes("/api/finance/wfs")) reads++;
+    await route.fulfill({ json: { success: true, error: null, meta: null, request_id: "limited", data: path === "/api/auth/me" ?
+      { id: 77, username: "limited", permissions: ["page:finance:wfs-fees:view"],
+        is_super_admin: false, role_names: [], role_keys: [] } : [] } });
+  });
+  await page.goto("/#/finance/wfs-fees");
+  await expect(page.getByText("无法读取 WFS 费用")).toBeVisible();
+  expect(reads).toBe(0);
 });

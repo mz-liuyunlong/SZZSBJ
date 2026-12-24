@@ -177,7 +177,10 @@ def _statuses(session: Session) -> dict[str, str]:
     return {j.report_type: j.status for j in session.scalars(select(WalmartWfsReportJob)).all()}
 
 
-def test_schedule_on_one_press_then_ticks_import_both_reports(session, settings):
+def test_schedule_on_one_press_then_ticks_import_both_reports(session, settings, monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.wfs_fees.report_sync.backfill.full_pull_allowed", lambda *a: a[1] == "u-fin"
+    )
     S.storage_bill(session, A)
     config = _register(session, schedule=True)
     clock, walmart = Clock(T0), RoutedWalmart()
@@ -195,7 +198,12 @@ def test_schedule_on_one_press_then_ticks_import_both_reports(session, settings)
     assert walmart.count("report_request_create") == 2  # 每类只下一单
 
 
-def test_schedule_off_each_press_moves_one_step_until_done_then_nothing_to_pull(session, settings):
+def test_schedule_off_each_press_moves_one_step_until_done_then_nothing_to_pull(
+    session, settings, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.modules.wfs_fees.report_sync.backfill.full_pull_allowed", lambda *a: a[1] == "u-fin"
+    )
     S.storage_bill(session, A)
     _register(session, schedule=False)
     clock, walmart = Clock(T0), RoutedWalmart()

@@ -1,12 +1,4 @@
-"""WFS 费用明细接口（财务 → WFS 费用明细）。
-
-权限：
-- 看：page:finance:wfs-fees:view
-- 导入：action:finance:wfs-fees:import（所有店铺都可上传卖家后台下载的报表；Rocky 2026-11-12）
-- 调整 / 标已核实：action:finance:wfs-fees:adjust
-- 立即拉取：action:finance:wfs-fees:sync（WF-2，2026-12-13）：建一次任务中心手动运行，
-  页面不调沃尔玛；拉取状态 / 拉取记录只要看的权限
-"""
+"""WFS fees: page, field, action and store are checked independently."""
 
 from __future__ import annotations
 
@@ -27,6 +19,7 @@ from app.db.session import get_db_session
 from app.modules.wfs_fees import amount_edits, period_read, period_review, reader
 from app.modules.wfs_fees.models import WalmartWfsFeeLine
 from app.modules.wfs_fees.parsing import ParseError, expand_upload
+from app.modules.wfs_fees.report_sync import backfill
 from app.modules.wfs_fees.report_sync import page as report_page
 from app.modules.wfs_fees.schemas import (
     WfsFeeAdjustRequest,
@@ -60,6 +53,7 @@ router = APIRouter(prefix="/api/finance/wfs-fees", tags=["Finance WFS Fees"])
 db_session = Annotated[Session, Depends(get_db_session)]
 viewer = Annotated[Principal, Depends(require_permission(READ_PERMISSION))]
 importer = Annotated[Principal, Depends(require_permission(IMPORT_PERMISSION))]
+verifier = Annotated[Principal, Depends(require_permission("action:finance:wfs-fees:check-verify"))]
 adjuster = Annotated[Principal, Depends(require_permission(ADJUST_PERMISSION))]
 syncer = Annotated[Principal, Depends(require_permission(SYNC_PERMISSION))]
 
@@ -354,6 +348,7 @@ async def upload_report(
     request: Request,
     session: db_session,
     principal: importer,
+    _: viewer,
     file_name: Annotated[str | None, Header(alias="X-File-Name")] = None,
     store_id: Annotated[str | None, Header(alias="X-Store-Id", pattern=r"^[0-9]+$")] = None,
     period_start: Annotated[date | None, Header(alias="X-Period-Start")] = None,
@@ -364,20 +359,26 @@ async def upload_report(
         raise ApiError(code=ERR_EMPTY_UPLOAD, status_code=422, message="文件不能为空")
     name = unquote(file_name or "未命名文件")[:200]
     try:
-        parts = expand_upload(name, content)
+        parts = list(expand_upload(name, content))
     except ParseError as exc:
         raise ApiError(code=ERR_BAD_ZIP, status_code=422, message=str(exc)) from exc
     service = WfsFeeService(session, get_settings())
+    allowed = period_read.allowed_stores(session, principal, [])
+    # Check the entire archive before upload() can persist even a rejected file.
+    resolved = [
+        service.checked_upload_store(data, store_id, period_start, period_end, allowed)
+        for _, data in parts
+    ]
     items: list[WfsFeeImportData] = []
     try:
-        for part_name, part in parts:
+        for (part_name, part), actual in zip(parts, resolved, strict=True):
             result = service.upload(
                 inbound_only=True,
                 file_name=part_name[:255],
                 content=part,
                 actor=principal.user_id,
                 request_id=get_request_id(request),
-                store_id=store_id,
+                store_id=actual,
                 period_start=period_start,
                 period_end=period_end,
             )
@@ -397,6 +398,7 @@ def adjust_line(
     request: Request,
     session: db_session,
     principal: adjuster,
+    _: viewer,
     line_id: UUID,
     body: WfsFeeAdjustRequest,
 ) -> SuccessEnvelope[WfsFeeLineRead, None]:
@@ -431,7 +433,7 @@ def adjust_line(
     summary="核对差异标已核实（必填原因）",
 )
 def verify_check(
-    request: Request, session: db_session, principal: adjuster, body: WfsFeeVerifyRequest
+    request: Request, session: db_session, principal: verifier, _: viewer, body: WfsFeeVerifyRequest
 ) -> SuccessEnvelope[WfsFeeCheckRead, None]:
     period_read.allowed_stores(session, principal, [body.store_id])
     try:
@@ -458,9 +460,6 @@ def verify_check(
 LIST_PATTERN: Final = r"^[A-Z0-9_]+(,[A-Z0-9_]+)*$"
 
 
-editor = Annotated[Principal, Depends(require_permission(amount_edits.EDIT))]
-
-
 @router.post(
     "/lines/{line_id}/amount-preview",
     responses=ERRORS,
@@ -470,8 +469,7 @@ editor = Annotated[Principal, Depends(require_permission(amount_edits.EDIT))]
 def preview_amount(
     request: Request,
     session: db_session,
-    principal: editor,
-    _: viewer,
+    principal: viewer,
     line_id: UUID,
     body: amount_edits.Target,
 ) -> SuccessEnvelope[amount_edits.Preview, None]:
@@ -489,8 +487,7 @@ def preview_amount(
 def edit_amount(
     request: Request,
     session: db_session,
-    principal: editor,
-    _: viewer,
+    principal: viewer,
     line_id: UUID,
     body: amount_edits.Confirm,
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
@@ -522,9 +519,11 @@ def _split(value: str | None) -> list[str] | None:
     summary="自动拉取状态：能拉的店、现在拉会拉哪些、今天拉过跳过的、线路和失败提示",
 )
 def get_report_sync(
-    request: Request, session: db_session, _: viewer
+    request: Request, session: db_session, principal: viewer
 ) -> SuccessEnvelope[WfsReportSyncStatus, None]:
-    return success_response(request, data=report_page.sync_status(session))
+    allowed = period_read.allowed_stores(session, principal, [])
+    data = report_page.sync_status(session, allowed_ids=allowed)
+    return success_response(request, data=data)
 
 
 @router.post(
@@ -535,9 +534,13 @@ def get_report_sync(
     summary="立即拉取：一键全拉（不选店不选期，当天拉过的跳过；建任务中心手动运行）",
 )
 def post_report_sync(
-    request: Request, session: db_session, principal: syncer
+    request: Request, session: db_session, principal: syncer, _: viewer
 ) -> SuccessEnvelope[WfsReportSyncStatus, None]:
     try:
+        if period_read.allowed_stores(
+            session, principal, []
+        ) is not None or not backfill.full_pull_allowed(session, principal.user_id, SOURCE_REF):
+            raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
         data = report_page.start_pull(
             session, actor=principal.user_id, request_id=get_request_id(request)
         )
@@ -555,7 +558,7 @@ def post_report_sync(
 def list_report_jobs(
     request: Request,
     session: db_session,
-    _: viewer,
+    principal: viewer,
     store_code: Annotated[str | None, Query(pattern=LIST_PATTERN, max_length=200)] = None,
     report_type: Annotated[str | None, Query(pattern=LIST_PATTERN, max_length=200)] = None,
     status: Annotated[str | None, Query(pattern=r"^[a-z_]+(,[a-z_]+)*$", max_length=200)] = None,
@@ -566,6 +569,7 @@ def list_report_jobs(
         request,
         data=report_page.list_jobs(
             session,
+            allowed_ids=period_read.allowed_stores(session, principal, []),
             store_codes=_split(store_code),
             report_types=_split(report_type),
             statuses=_split(status),
