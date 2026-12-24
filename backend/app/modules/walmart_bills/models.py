@@ -151,7 +151,7 @@ class WalmartBillPeriod(Base):
     walmart_account_rows: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
-    # 第一页就是全部行时为真；报表不止一页时账户级交易可能不全，页面要提示
+    # 仅在全部页面验证通过后发布完整账户行
     walmart_account_rows_complete: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
@@ -159,9 +159,9 @@ class WalmartBillPeriod(Base):
 
 
 class WalmartReconReportPage(Base):
-    """沃尔玛对账报表原始页（RAW）：每店每期第一页原样落库，再解析写期表（0097）。
+    """沃尔玛对账报表原始页（RAW）：每店每期按字节偏移原样落库，再解析写期表（0097）。
 
-    每期只拉第一页（PaymentSummary 在第一页）；同一页重拉覆盖。只读凭证，不含 token。
+    按 nextOffset 逐页拉取（PaymentSummary 在第一页）；同一页重拉覆盖。只读凭证，不含 token。
     """
 
     __tablename__ = "raw_walmart_recon_report_pages"

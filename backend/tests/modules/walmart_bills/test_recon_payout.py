@@ -56,7 +56,7 @@ def page(
     total: str,
     *,
     extra_rows: list[dict] | None = None,
-    next_offset: int | None = 19904,
+    next_offset: int | None = -1,
     start: str = "10/29/2026",
     end: str = "11/13/2026",
 ) -> dict:
@@ -106,8 +106,12 @@ def test_extract_summary_keeps_account_rows_without_order_or_gtin() -> None:
     )
     assert summary.posted_date == date(2026, 11, 13)
     assert summary.currency_code == "USD"
-    assert summary.page_rows == 5 and not summary.has_more  # 不满 100 行就没有下一页
-    full = page("1.00", extra_rows=[row("Sale", "1", order=f"o{i}") for i in range(97)])
+    assert summary.page_rows == 5 and not summary.has_more  # 不满一页就没有下一页
+    full = page(
+        "1.00",
+        next_offset=19904,
+        extra_rows=[row("Sale", "1", order=f"o{i}") for i in range(rp.RECON_PAGE_SIZE - 3)],
+    )
     assert rp.extract_payment_summary(D1117, full).has_more
     assert not rp.extract_payment_summary(D1117, {**full, "nextOffset": None}).has_more
     assert [r["Transaction Type"] for r in summary.account_rows] == ["Release Reserve"]
@@ -135,7 +139,10 @@ def test_extract_summary_rejects_missing_or_duplicate_summary(payload: Any) -> N
 
 
 def test_summary_not_on_first_page_gets_its_own_code() -> None:
-    full = {"reportData": [row("Sale", "1", order=f"o{i}") for i in range(100)], "nextOffset": 100}
+    full = {
+        "reportData": [row("Sale", "1", order=f"o{i}") for i in range(rp.RECON_PAGE_SIZE)],
+        "nextOffset": 100,
+    }
     with pytest.raises(rp.ReconPayoutError, match="WALMART_RECON_SUMMARY_NOT_ON_FIRST_PAGE"):
         rp.extract_payment_summary(D1117, full)
 
@@ -169,7 +176,7 @@ class FakeWalmart:
                 return Result(400, {"error": "no store"})
             return Result(200, {"availableApReportDates": dates})
         if path == rp.RECON_FILE_PATH:
-            assert query["offset"] == 0 and query["noOfRecords"] == 100
+            assert query["offset"] == 0 and query["noOfRecords"] == rp.RECON_PAGE_SIZE
             found = self.pages.get((store_code, query["reportDate"]))
             if isinstance(found, int):
                 return Result(found, {"error": "synthetic"})
@@ -342,7 +349,7 @@ def test_each_period_has_its_own_savepoint_and_store_keeps_going(session: Sessio
         pages={
             ("SYN01", "11032026"): page("10", start="10/15/2026", end="11/03/2026"),
             ("SYN01", "11172026"): {"reportData": [row("Sale", "1", order="o")]},  # 没有汇总行
-            ("SYN01", "11202026"): page("31", next_offset=None, end="11/20/2026"),
+            ("SYN01", "11202026"): page("31", end="11/20/2026"),
         },
     )
     result = run(session, fake)
@@ -365,7 +372,10 @@ def test_each_period_has_its_own_savepoint_and_store_keeps_going(session: Sessio
 
 def test_summary_not_on_first_page_keeps_raw_but_not_period(session: Session) -> None:
     a = add_period(session, STORE_A, "rk-a", D1117, "20")
-    full = {"reportData": [row("Sale", "1", order=f"o{i}") for i in range(100)], "nextOffset": 100}
+    full = {
+        "reportData": [row("Sale", "1", order=f"o{i}") for i in range(rp.RECON_PAGE_SIZE)],
+        "nextOffset": 100,
+    }
     fake = FakeWalmart(
         dates={"SYN01": ["11172026"], "SYN02": []}, pages={("SYN01", "11172026"): full}
     )
@@ -757,3 +767,86 @@ def test_recon_coexistence_per_store_and_no_fallback(monkeypatch):
     with pytest.raises(rp.ReconPayoutError, match="WALMART_STORE_NOT_AUTHORIZED"):
         call("CN9901", "GET", rp.RECON_FILE_PATH, query={}, response_kind="json")
     legacy.assert_called_once()
+
+
+def paged(session: Session, replies: dict[int, Any], offsets: list[int]) -> sync.StoreOutcome:
+    def call(code: str, method: str, path: str, *, query: dict, response_kind: str) -> Result:
+        if path == rp.RECON_DATES_PATH:
+            return Result(200, {"availableApReportDates": ["11032026", "11172026"]})
+        assert query["reportDate"] == "11172026"
+        offsets.append(query["offset"])
+        payload = replies[query["offset"]]
+        return Result(payload, None) if isinstance(payload, int) else Result(200, payload)
+
+    return sync.sync_recon_payouts(
+        session,
+        call=call,
+        store_codes={STORE_A: "SYN01"},
+        commit_each_store=False,
+        repair_date=D1117,
+    ).stores[0]
+
+
+def incomplete(session: Session) -> WalmartBillPeriod:
+    period = add_period(session, STORE_A, "repair", D1117, "95")
+    sync.apply_summary(
+        session, period, rp.extract_payment_summary(D1117, page("100", next_offset=34171)), now=NOW
+    )
+    session.flush()
+    return period
+
+
+def test_resume_and_repair_only_the_selected_period(session: Session) -> None:
+    period = incomplete(session)
+    add_period(session, STORE_A, "other", D1103, "99")
+    offsets: list[int] = []
+    fee = row("Adjustment", "-5")
+    replies: dict[int, Any] = {
+        0: page("100", next_offset=34171),
+        34171: {
+            "reportData": [fee, row("Sale", "3", order="order")],
+            "nextOffset": 67011,
+            "totalRecords": 2,
+        },
+        67011: 429,
+    }
+    assert paged(session, replies, offsets).error == "WALMART_RECON_RATE_LIMITED"
+    assert offsets == [0, 34171, 67011]
+    assert not period.walmart_account_rows_complete and period.walmart_account_rows == []
+    replies[67011] = {"reportData": [fee], "nextOffset": -1, "totalRecords": 1}
+    offsets.clear()
+    assert paged(session, replies, offsets).written == 1
+    assert offsets == [0, 67011]
+    assert period.walmart_account_rows_complete
+    assert [line["Amount"] for line in period.walmart_account_rows] == ["-5", "-5"]
+    assert all("Ship to City" not in line for line in period.walmart_account_rows)
+    assert period.walmart_diff == 5 and period.payable_amount == 100
+    assert session.get(WalmartReconReportPage, ("primary", STORE_A, D1117, 67011))
+    assert paged(session, replies, offsets).written == 0 and offsets == [0, 67011]
+
+
+@pytest.mark.parametrize("cursor", [None, 0, False, "-1", 34171, 2**31])
+def test_bad_cursor_can_be_retried(session: Session, cursor: Any) -> None:
+    period = incomplete(session)
+    tail = {"reportData": [row("Fee", "-1")], "totalRecords": 1, "nextOffset": cursor}
+    replies = {0: page("100", next_offset=34171), 34171: tail}
+    assert paged(session, replies, []).failed_periods == [(D1117, "WALMART_RECON_CURSOR_INVALID")]
+    assert not period.walmart_account_rows_complete
+    replies[34171] = {**tail, "nextOffset": -1}
+    assert paged(session, replies, []).written == 1
+
+
+def test_changed_header_and_bad_pages_do_not_publish(session: Session) -> None:
+    period = incomplete(session)
+    head = page("100", next_offset=34171)
+    for tail in [
+        page("100"),
+        {**head, "totalRecords": 0},
+        {"reportData": [], "totalRecords": 0, "nextOffset": -1},
+    ]:
+        assert paged(session, {0: head, 34171: tail}, []).failed_periods
+    assert paged(session, {0: page("101")}, []).failed_periods == [
+        (D1117, "WALMART_RECON_HISTORY_CHANGED")
+    ]
+    assert period.payable_amount == 100 and not period.walmart_account_rows_complete
+    assert period.walmart_synced_at == NOW

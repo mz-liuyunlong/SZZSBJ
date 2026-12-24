@@ -42,7 +42,7 @@ class PayoutPeriodRead(BaseModel):
     lingxing_payable: Decimal | None = None
     walmart_total_payable: Decimal | None = None
     walmart_diff: Decimal | None = None
-    # 第一页里的账户级交易（保证金扣留 / 释放等）各几行，解释差额用；没有就空
+    # 已发布的账户级交易（保证金扣留 / 释放等）各几行，解释差额用；没有就空
     walmart_note: str | None = None
     period_status: str
     pay_state: str
