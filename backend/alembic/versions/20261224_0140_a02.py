@@ -19,6 +19,21 @@ ACTIONS = [
 
 
 def upgrade() -> None:
+    # Older cross-version rollbacks could commit DROP INDEX but keep revision 0139.
+    # Fail before registering permissions instead of silently accepting that state.
+    op.execute("""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_index
+                WHERE indexrelid = to_regclass('ix_ad_source_obs_blob_scope')
+                  AND indrelid = to_regclass('dwd_walmart_ad_source_observations')
+                  AND indisvalid AND indisready
+            ) THEN
+                RAISE EXCEPTION '0139 ADS evidence index missing or invalid';
+            END IF;
+        END $$;
+    """)
     bind = op.get_bind()
     for key, name, action, risk, order in ACTIONS:
         bind.execute(

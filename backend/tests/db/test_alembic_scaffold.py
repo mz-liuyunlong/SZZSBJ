@@ -145,6 +145,26 @@ def test_ads_evidence_index_is_concurrent_in_both_directions() -> None:
     assert "COMMIT; DROP INDEX CONCURRENTLY ix_ad_source_obs_blob_scope; BEGIN;" in sql
 
 
+@pytest.mark.parametrize(
+    ("destination", "concurrent"),
+    [(WFS_PERIOD_REVIEW, True), ("20261102_0070_ai_skill_soft_delete", False), ("-8", False)],
+)
+def test_ads_evidence_rollback_does_not_commit_before_later_guards(destination, concurrent):
+    script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output, "destination_rev": destination},
+    )
+    with Operations.context(context):
+        script.get_revision(ADS_EVIDENCE_REVISION).module.downgrade()
+    sql = " ".join(output.getvalue().split())
+    if concurrent:
+        assert "COMMIT; DROP INDEX CONCURRENTLY ix_ad_source_obs_blob_scope; BEGIN;" in sql
+    else:
+        assert sql == "DROP INDEX ix_ad_source_obs_blob_scope;"
+
+
 def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     script = ScriptDirectory.from_config(config)
