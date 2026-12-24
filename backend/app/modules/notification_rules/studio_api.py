@@ -235,6 +235,8 @@ def change(
             raise fail("NOTICE_NOT_ACTIVE")
         spec = Spec.model_validate(row["spec"])
     else:
+        if not rt.privacy.safe_config(spec):
+            raise fail("NOTICE_UNSAFE_TEMPLATE", 422)
         spec = bind_rule(db, spec, refs)
     if payload.action == "上线":
         require_send(db, spec)
@@ -253,7 +255,8 @@ def change(
         args,
     )
     db.execute(
-        text("""UPDATE ops_notice_outbox SET status='blocked',reason='RULE_CHANGED'
+        text("""UPDATE ops_notice_outbox SET status='blocked',reason='RULE_CHANGED',
+        title='系统通知',body='[redacted]'
         WHERE rule_id=:id AND status IN ('queued','retry')"""),
         args,
     )
@@ -309,12 +312,7 @@ def trial(
             user.user_id,
             spec,
             target,
-            "【试发】"
-            + spec.name
-            + "\n"
-            + rt.render(
-                spec, {"label": "示例对象", **{k: f.sample for k, f in rt.DATA[spec.k].items()}}
-            ),
+            "trial-v2",
             now,
         )
     return success_response(request, data=Queued(count=len(spec.to)))
@@ -326,7 +324,8 @@ def logs(request: Request, user: write_perm, db: runtime_db) -> SuccessEnvelope[
         raise fail("NOTICE_ACCOUNT_DENIED", 403)
     rows = (
         db.execute(
-            text("""SELECT id,title,target,status,attempts,reason,receipt,created_at,
+            text("""SELECT id,'系统通知' title,'***' target,status,attempts,
+      CASE WHEN reason IS NOT NULL THEN 'DELIVERY_RESTRICTED' END reason,NULL receipt,created_at,
       rule_id,version FROM ops_notice_outbox ORDER BY created_at DESC LIMIT 200""")
         ).mappings()
         if installed(db)

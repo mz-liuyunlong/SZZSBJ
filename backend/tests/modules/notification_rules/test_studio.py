@@ -98,7 +98,8 @@ def test_studio_pg(monkeypatch):
                 interface_key text,source_account_ref text,
                 provider text,started_at timestamptz,finished_at timestamptz,status text,
                 work_items_total int,work_items_failed int,
-                work_items_succeeded int,records_seen int, records_written int)""")
+                work_items_succeeded int,records_seen int, records_written int,
+                trigger_type text)""")
             )
         verify_merge(url, engine, "20261216_0124_pmc_wfs_lingxing_shipments")
         factory = sessionmaker(engine)
@@ -192,7 +193,8 @@ def test_studio_pg(monkeypatch):
         rt.run_studio_tick()
         assert len(sent) == 3 and sent[0] == sent[2]
         assert all(
-            item["receipt"] == "receipt" for item in c.get(BASE + "/deliveries").json()["data"]
+            item["receipt"] is None and item["target"] == "***"
+            for item in c.get(BASE + "/deliveries").json()["data"]
         )
         purchase = dict(
             rule(),
@@ -211,7 +213,7 @@ def test_studio_pg(monkeypatch):
                 )
         rt.run_studio_tick()
         rt.run_studio_tick()
-        assert len(sent) == 4 and "逾期天数" in sent[-1][0]
+        assert len(sent) == 3 and sent[1][0] == rt.privacy.GENERIC
         with factory.begin() as s:
             rt.enqueue(
                 s,
@@ -227,7 +229,7 @@ def test_studio_pg(monkeypatch):
         assert c.post(BASE, json=dict(cmd, version=2, action="暂停")).status_code == 200
         assert len(c.get(BASE + "/" + cmd["id"] + "/versions").json()["data"]) == 3
         rt.run_studio_tick()
-        assert len(sent) == 4
+        assert len(sent) == 3
         assert c.get(BASE + "/deliveries").json()["data"][0]["status"] == "blocked"
         person = "ou_" + "b" * 32
         with factory.begin() as s:
@@ -298,7 +300,7 @@ def test_studio_pg(monkeypatch):
                         text("SELECT count(*) FROM ops_notice_outbox WHERE rule_id=:id"),
                         dict(id=UUID(cmd2["id"])),
                     )
-                    == count
+                    == 0  # purchase conditions cannot trigger group messages
                 )
         with factory.begin() as s:
             s.execute(text("UPDATE ops_notification_rule_maintenance SET maintenance_on=true"))
@@ -494,7 +496,8 @@ def exercise_connector(app, factory, monkeypatch):
                 text("select body from ops_notice_outbox where target=:t"), dict(t=target)
             ),
         )
-        assert "写入记录数" in item["body"] and "失败" in item["body"]
+        assert item["body"] == "trial-v2"
+        item["body"] = rt.privacy.TRIAL
         assert rt.send_hook(db, item, now) == ("sent", None)
         db.execute(
             text("UPDATE ops_notice_outbox SET first_attempt_at=:n WHERE target=:t"),

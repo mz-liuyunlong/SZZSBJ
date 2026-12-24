@@ -39,7 +39,7 @@ export const studioDocs: ApiDocModule = {
               : "id + version + action + spec"
             : "按路径查询",
         successReturn: result,
-        authScope: "超级管理员，受账号及投递授权限制",
+        authScope: "有效超管配置，个人按原页面、范围和字段复核。群仅任务状态通用提醒，试发仅固定示例",
         queryParams: [],
         bodyParams: [],
         returnFields: [

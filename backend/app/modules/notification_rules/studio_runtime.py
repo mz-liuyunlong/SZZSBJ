@@ -18,6 +18,7 @@ from app.modules.iam.feishu_service import FeishuDeliveryError, FeishuService
 from app.modules.iam.rbac_repository import RbacRepository
 
 from . import live_targets, quarantine
+from . import studio_privacy as privacy
 from .studio_sources import DATA, QUERIES, TASK, TOKEN, Spec, bound, evaluate
 
 logger = logging.getLogger(__name__)
@@ -171,7 +172,7 @@ def enqueue(
         dict(
             i=ident,
             actor=actor,
-            title=spec.name,
+            title=privacy.TITLE,
             target=target,
             body=body,
             now=now,
@@ -279,36 +280,9 @@ def scoped_source(page: str, scope: str) -> str:
       CROSS JOIN LATERAL ({query}) data {join}"""
 
 
-def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
-    spec = Spec.model_validate(head["spec"])
-    rid, v, actor = head["rule_id"], head["version"], head["actor"]
-    keys = {"rid": rid, "v": v}
-
-    def mark(reason: str | None) -> None:
-        db.execute(
-            text("""UPDATE ops_notice_heads SET checked_at=:now,error_code=:reason
-            WHERE rule_id=:rid AND version=:v"""),
-            dict(**keys, now=now, reason=reason),
-        )
-
-    if not can_run(db, actor, spec):
-        mark("ACCOUNT_OR_TARGET_UNAVAILABLE")
-        return
-    if not due(spec, now, head["checked_at"]):
-        return
+def scan(db, head, spec, now):
     day = now.astimezone(LA).date()
-    start = now.astimezone(LOCAL).replace(hour=0, minute=0, second=0, microsecond=0)
-    remaining = spec.limit - int(
-        db.scalar(
-            text("""SELECT count(*) FROM ops_notice_outbox
-        WHERE rule_id=:rid AND created_at>=:start"""),
-            dict(rid=rid, start=start),
-        )
-        or 0
-    )
-    if remaining <= 0:
-        mark("DAILY_LIMIT")
-        return
+    keys = dict(rid=head["rule_id"], v=head["version"])
     lower = max(head["created_at"], now - timedelta(minutes=spec.maxAge or 0))
     # Reject inconsistent UTC overdue snapshots in the purchase adapter.
     rows = (
@@ -339,6 +313,87 @@ def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
         .mappings()
         .all()
     )
+    return rows
+
+
+def rebuild(db, item, active, now):
+    if item["title"] != privacy.TITLE:
+        return None
+    target = item["target"]
+    if not item["rule_id"]:
+        return privacy.TRIAL if item["body"] == "trial-v2" else None
+    if not active or active["actor"] != item["actor"]:
+        return None
+    spec = Spec.model_validate(active["spec"])
+    try:
+        refs = json.loads(item["body"])
+    except ValueError:
+        return None
+    if (
+        not isinstance(refs, list)
+        or not 1 <= len(refs) <= 10000
+        or not all(isinstance(x, str) for x in refs)
+    ):
+        return None
+    wanted = set(refs)
+    rows = scan(db, active, spec, now)
+    if len(rows) > 10000:
+        return None
+    messages = []
+    for data in rows:
+        row = dict(data)
+        if not isinstance(spec.account, str):
+            row["obj"] = row["scoped_key"]
+        if target not in spec.to and (
+            "owner" not in spec.to
+            or resolve_owner(db, row["origin"], row.get("owner_uid")) != target
+        ):
+            continue
+        access = privacy.authorize(db, spec, row, target)
+        if not access:
+            continue
+        ref = privacy.reference(spec, row, target, access[0])
+        if ref not in wanted or evaluate(spec, row) is not (spec.trigger != "恢复正常时"):
+            continue
+        wanted.remove(ref)
+        messages.append(privacy.message(spec, row, access))
+    if not messages or wanted:
+        return None
+    if not target.startswith("ou_"):
+        return privacy.GENERIC
+    return TITLES[spec.k] + f" · 共 {len(messages)} 条\n" + "\n".join(messages[:5])
+
+
+def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
+    spec = Spec.model_validate(head["spec"])
+    rid, v, actor = head["rule_id"], head["version"], head["actor"]
+    keys = {"rid": rid, "v": v}
+
+    def mark(reason: str | None) -> None:
+        db.execute(
+            text("""UPDATE ops_notice_heads SET checked_at=:now,error_code=:reason
+            WHERE rule_id=:rid AND version=:v"""),
+            dict(**keys, now=now, reason=reason),
+        )
+
+    if not can_run(db, actor, spec):
+        mark("ACCOUNT_OR_TARGET_UNAVAILABLE")
+        return
+    if not due(spec, now, head["checked_at"]):
+        return
+    start = now.astimezone(LOCAL).replace(hour=0, minute=0, second=0, microsecond=0)
+    remaining = spec.limit - int(
+        db.scalar(
+            text("""SELECT count(*) FROM ops_notice_outbox
+        WHERE rule_id=:rid AND created_at>=:start"""),
+            dict(rid=rid, start=start),
+        )
+        or 0
+    )
+    if remaining <= 0:
+        mark("DAILY_LIMIT")
+        return
+    rows = scan(db, head, spec, now)
     if len(rows) > 10000:
         mark("SCAN_LIMIT")
         return
@@ -375,13 +430,19 @@ def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
                     reason = "OWNER_UNAVAILABLE"
                     continue
                 targets.add(owner)
+            allowed = {
+                t: access for t in targets if (access := privacy.authorize(db, spec, row, t))
+            }
+            if not allowed:
+                reason = "NOTICE_TARGET_DENIED"
+            targets = set(allowed)
             extra = len(targets - set(buckets)) if spec.timing != "立即发送" else len(targets)
             if remaining < extra:
                 reason = "DAILY_LIMIT"
                 continue
             remaining -= extra
             for target in targets:
-                msg = render(spec, row)
+                msg = privacy.reference(spec, row, target, allowed[target][0])
                 if spec.timing == "立即发送":
                     token = json.dumps([v, row["obj"], target, now.isoformat()], ensure_ascii=True)
                     enqueue(
@@ -390,22 +451,21 @@ def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
                         actor,
                         spec,
                         target,
-                        spec.name + "\n" + msg,
+                        json.dumps([msg]),
                         now,
                         rid,
                         v,
                     )
                 else:
                     buckets[target].append(msg)
-            last = now
+            if targets:
+                last = now
         if row["observed_at"] != row["observed"] or should or hit != row["matched"]:
             changes.append(
                 dict(**keys, obj=row["obj"], observed=row["observed"], hit=hit, last=last)
             )
     for target, items in buckets.items():
-        body = f"{spec.name} · 共 {len(items)} 条\n" + "\n".join(items[:5])
-        if len(items) > 5:
-            body += "\n仅展示前 5 条，请前往" + TITLES[spec.k] + "查看"
+        body = json.dumps(items)
         enqueue(
             db,
             uuid5(rid, f"{v}:{target}:{now.isoformat()}"),
@@ -467,22 +527,9 @@ def dispatch(
         current_spec = Spec.model_validate(active["spec"])
         if current_spec.quiet and not 8 <= now.astimezone(LOCAL).hour < 22:
             ok = False
-        if ok and item["target"] not in current_spec.to:
-            # Recheck active membership only within monitored sources.
-            monitored = {item.ref for item in current_spec.selections} or bound(
-                current_spec.account
-            )
-            ok = bool(
-                "owner" in current_spec.to
-                and db.scalar(
-                    text("""
-                SELECT EXISTS (SELECT FROM ops_lingxing_owner_user_mappings m
-                JOIN app_users u ON u.id=m.app_user_id
-                WHERE m.source_account_ref=ANY(CAST(:account AS text[])) AND u.is_active::int=1
-                AND u.feishu_open_id=:target)"""),
-                    {"account": sorted(monitored), "target": item["target"]},
-                )
-            )
+    rebuilt = rebuild(db, item, active, now) if ok else None
+    ok = bool(rebuilt)
+    item = dict(item, body=rebuilt)
     reason = "RULE_OR_TARGET_CHANGED" if not ok else None
     if ok:
         try:
@@ -520,7 +567,9 @@ def dispatch(
             )
             reason = "FEISHU_RESPONSE_UNKNOWN" if retryable or attempts > 1 else "FEISHU_REJECTED"
     db.execute(
-        text("""UPDATE ops_notice_outbox SET status=:status,attempts=:n,reason=:reason,
+        text("""UPDATE ops_notice_outbox SET status=:status,
+        body=CASE WHEN :status='retry' THEN body ELSE '[redacted]' END,
+        title=CASE WHEN :status='retry' THEN title ELSE '系统通知' END,attempts=:n,reason=:reason,
         first_attempt_at=CASE WHEN :n>0 THEN coalesce(first_attempt_at,:now) END,
         receipt=:receipt,sent_at=CASE WHEN :status='sent' THEN :now END,
         due_at=:due WHERE id=:id"""),
@@ -529,7 +578,7 @@ def dispatch(
             status=status,
             n=attempts,
             reason=reason,
-            receipt=receipt,
+            receipt=privacy.fingerprint(receipt)[:16] if receipt else None,
             now=now,
             due=now + timedelta(minutes=2**attempts),
         ),

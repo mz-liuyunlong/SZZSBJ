@@ -213,6 +213,7 @@ test("select page, create, simulate, activate, pause and reload rule", async ({
   await select("指定人员", "测试员工乙");
   await page.keyboard.press("Escape");
   await expect(panel).toContainText("合计已选 6 / 10");
+  await expect(panel).toContainText("群及机器人仅接收任务状态通用提醒");
   await panel.getByRole("tab", { name: /条件设置/ }).click();
   await expect(
     panel.getByText("全部有权限的数据", { exact: true }),

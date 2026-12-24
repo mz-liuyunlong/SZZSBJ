@@ -62,3 +62,7 @@ spec.messageFields 为当前页面字段键的有序数组，省略或 null 表�
 `ctr` = `round(100.0*clicks/nullif(impressions,0),2)`、`roas` = `round(sales/nullif(ad_spend,0),2)` 是同表同列算式（0 分母返回 NULL，不补 0）；其余字段是来源表既有列。`store_name` 对 SEM / 评价加速器取自既有店铺维表 `dim_lingxing_stores`（scope=store 用），新品两页取 `biz_new_product_registry.store_name`；`local_sku` 取 `biz_new_product_registry.sku`。`status` 的 choices 是页面显示值（ENROLLED=报名中、COMPLETED=已完成、EXPIRED=已过期、UNENROLLED=已退出、CANCELLED=已取消），`final_result` 的 choices 为「打品成功 / 打品失败」。`sample` / `initial` / `op` 只是 UI 演示合成值，不是业务阈值。缺值保持 NULL → `evaluate` 返回 None → `MISSING_FACTS`，不得当 0。
 
 本轮只接 t1 §3 的 4 页：5 个需数据源决策页（products_woocommerce_product_management、products_clearance_center、ads_sem_billing、ads_keyword_library、ads_campaigns）与 21 个 ComingSoon 占位页不写 DATA，未编造字段。0 新表、0 索引、0 Alembic 迁移；未改 `navigation.ts`、`studio_api.py` 返回协议与 `evaluate` / `OPS` / `Condition` 类型。
+
+## #511 投递边界
+
+有效超管配置。标题和自由正文仅供配置，正式出站按固定格式生成，忽略对象名、链接、自由文本。个人需唯一有效绑定及原页面和数据范围，命中条件无权则不发，展示字段无权则剔除。群和机器人仅可收到全范围任务状态的固定提醒。试发使用固定示例，不能验证真实业务值。版本、归属或权限变化后重试重新核对，旧明文不可重发。发送记录隐藏标题、目标和原始回执。按规则版本、时间、状态和批次排查。
