@@ -20,15 +20,24 @@ DAY = timedelta(days=1)
 def actual(
     session: Session, stores: list[str], today: date, since: date | None = None
 ) -> dict[str, set[Window]]:
+    result: dict[str, set[Window]] = defaultdict(set)
+    for (store, _), window in by_period(session, stores, today, since).items():
+        result[store].add(window)
+    return dict(result)
+
+
+def by_period(
+    session: Session, stores: list[str], today: date, since: date | None = None
+) -> dict[tuple[str, str], Window]:
     if not stores:
         return {}
     p = WalmartBillPeriod
-    result: dict[str, set[Window]] = defaultdict(set)
+    result: dict[tuple[str, str], Window] = {}
     missing = []
 
-    def add(store: str, start: date, stop: date) -> None:
+    def add(store: str, key: str, start: date, stop: date) -> None:
         if start < stop <= today and (since is None or stop > since):
-            result[store].add((start, stop - DAY))
+            result[store, key] = (start, stop - DAY)
 
     for store, key, start, stop in session.execute(
         select(
@@ -42,7 +51,7 @@ def actual(
         )
     ):
         if start and stop:
-            add(store, start, stop)
+            add(store, key, start, stop)
         elif not start and not stop:
             missing.append((store, key))
     if missing:
@@ -63,13 +72,13 @@ def actual(
         ):
             if value:
                 ranges[store, key].add(value)
-        for (store, _), values in ranges.items():
+        for (store, key), values in ranges.items():
             if len(values) != 1:
                 continue
             value = next(iter(values))
             if len(value) == 21 and value[10] == "-":
                 try:
-                    add(store, date.fromisoformat(value[:10]), date.fromisoformat(value[11:]))
+                    add(store, key, date.fromisoformat(value[:10]), date.fromisoformat(value[11:]))
                 except ValueError:
                     continue
     return dict(result)

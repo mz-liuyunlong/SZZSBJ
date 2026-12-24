@@ -125,7 +125,7 @@ def _price_formula(session: Session, bill_month: date) -> PriceFormula:
         return PriceFormula()
 
 
-def _wfs_in(row: Any) -> WfsLineIn:
+def _wfs_in(row: Any, approved: set[str]) -> WfsLineIn:
     return WfsLineIn(
         id=str(row.id),
         parent_id=str(row.parent_line_id) if row.parent_line_id else None,
@@ -133,7 +133,7 @@ def _wfs_in(row: Any) -> WfsLineIn:
         fee_type=row.fee_type,
         item_id=(row.item_id or "").strip(),
         quantity=row.quantity,
-        amount_usd=row.amount_usd,
+        amount_usd=row.effective_usd if row.report_key in approved else row.amount_usd,
     )
 
 
@@ -141,6 +141,16 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     settings = load_settings(session, bill_month=bill_month)
     periods = sources.month_periods(
         session, store_id=store_id, bill_month=bill_month, cutoff_day=settings.bill_month_cutoff_day
+    )
+    from app.modules.settlement_profit.store_month.wfs_gate import approved_periods
+
+    wfs_snapshots: dict[str, str] = {}
+    approved = approved_periods(
+        session,
+        store_id=store_id,
+        bill_month=bill_month,
+        periods=periods,
+        fingerprints=wfs_snapshots,
     )
     rates = load_usd_cny_rates(session)
     keys = [p.key for p in periods]
@@ -184,7 +194,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     }
     storage: dict[str, list[WfsLineIn]] = {}
     own = [
-        _wfs_in(r)
+        _wfs_in(r, approved)
         for r in sources.wfs_lines(
             session, store_id=store_id, period_keys=keys, fee_source="storage"
         )
@@ -229,15 +239,26 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     settlement = sources.wfs_lines(
         session, store_id=store_id, period_keys=keys, fee_source="settlement"
     )
+    inbound = [
+        r for r in fee_periods.inbound_lines(settlement, plan) if r.report_key not in approved
+    ]
+    if approved:
+        # 审批启用期使用入库专报替代结算汇总，仅参与入库核对，不追加成本。
+        inbound.extend(
+            sources.wfs_lines(
+                session, store_id=store_id, period_keys=sorted(approved), fee_source="inbound"
+            )
+        )
     return StoreMonthInputs(
         store_id=store_id,
         bill_month=bill_month,
         periods=period_in,
         order_lines=lines,
         bill_rows=bill_rows,
-        settlement_wfs=[_wfs_in(r) for r in settlement],
+        wfs_snapshots=wfs_snapshots,
+        settlement_wfs=[_wfs_in(r, approved) for r in settlement],
         storage_wfs=storage,
-        inbound_wfs=[_wfs_in(r) for r in fee_periods.inbound_lines(settlement, plan)],
+        inbound_wfs=[_wfs_in(r, approved) for r in inbound],
         fee_periods=plan,
         sem=sem,
         ads=ads.spend,
@@ -341,6 +362,7 @@ def _restrict_period(
         if (
             not isinstance(old.get("period_items_v1"), list)
             or len(prior.get("meta", [])) != len(old["period_items_v1"])
+            or old.get("wfs_snapshot") != new.get("wfs_snapshot")
             or old.get("period_dates") != new["period_dates"]
             or any(prior.get(k) != new["period_rollup_v1"][k] for k in ("sem_days", "ad_days"))
         ):
@@ -381,6 +403,9 @@ def recalc_store_month(
         result.items_deleted = _clear_month(session, store_id, bill_month, at, result)
         return result
     out = compute(inputs)
+    for rec in out.reconcile:
+        if rec.period_key in inputs.wfs_snapshots:
+            rec.values["detail"]["wfs_snapshot"] = inputs.wfs_snapshots[rec.period_key]
     if closed:
         diffs = _post_close_diffs(session, store_id, bill_month, out, at)
         return StoreMonthResult(

@@ -22,6 +22,7 @@ SYNC = "action:finance:wfs-fees:sync"
 LINE = uuid4()
 ENDPOINTS = [
     ("GET", "/api/finance/wfs-fees/fee-types"),
+    ("GET", "/api/finance/wfs-fees/periods/reconciliation"),
     ("GET", "/api/finance/wfs-fees/periods"),
     ("GET", "/api/finance/wfs-fees/lines"),
     ("GET", "/api/finance/wfs-fees/summary"),
@@ -71,6 +72,14 @@ def test_view_permission_reads_but_cannot_import_or_adjust(client_for, monkeypat
     monkeypatch.setattr(wfs_router.reader, "list_checks", lambda *a, **k: [])
     monkeypatch.setattr(wfs_router.reader, "list_periods", lambda *a, **k: [])
     client = client_for(user(READ))
+    for endpoint in ("periods", "lines", "summary", "checks", "files", "periods/reconciliation"):
+        assert client.get(f"/api/finance/wfs-fees/{endpoint}").status_code == 403
+    monkeypatch.setattr(
+        wfs_router.period_read.RbacRepository, "resolve_user_data_scope", lambda *a, **k: {"1"}
+    )
+    client = client_for(
+        Principal(user_id="1", permissions=frozenset({READ, wfs_router.period_read.AMOUNTS}))
+    )
     assert client.get("/api/finance/wfs-fees/fee-types").status_code == 200
     assert client.get("/api/finance/wfs-fees/lines").json()["data"]["total"] == 0
     assert client.get("/api/finance/wfs-fees/checks").status_code == 200

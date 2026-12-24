@@ -37,6 +37,10 @@ class WfsFeeLineRead(BaseModel):
     local_sku: str
     quantity: str | None
     amount_usd: str
+    report_amount_usd: str
+    edit_version: int
+    edit_conflict: bool
+    edited: bool
     original_amount: str | None
     discount_savings: str | None
     attribution: str
@@ -182,6 +186,8 @@ class WfsFeePeriodRead(BaseModel):
     report_date: date | None
     period_start_date: date | None
     period_end_date: date | None
+    storage_start_date: date | None = None
+    storage_end_date: date | None = None
 
 
 class WfsFeePeriodListData(BaseModel):

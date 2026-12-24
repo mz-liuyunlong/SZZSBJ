@@ -13,7 +13,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 | `storage` | 仓储费报表（WFS_STORAGE_FEE） | StorageFee | 报表自带 GTIN / Item ID |
 | `inbound` | 入库运输报告（卖家后台） | InboundTransportationFee | 按货件 → 货件商品件数分（沃尔玛远程采集的入库货件明细 `fact_walmart_wfs_inbound_items`：itemQty，没有时 receivedQty）；报告里的货件号都属于同一家店时自动认店 |
 
-结算报表里的 **FulfillmentFee（配送费）不入表**；StorageFee / InboundTransportationFee 的店铺级周汇总行也不入表（另有专门报表），只用于核对。
+结算报表里的 **FulfillmentFee（配送费）不入表**；有交易日期的仓储费和入库运费汇总行保留作核对依据，按下述规则替换。
 
 金额 `amount_usd`：我方视角，正 = Walmart 付我们，负 = 扣费（结算报表 Net Payable 取反）。
 
@@ -26,7 +26,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 
 ## 归期与归属
 
-- 归期：结算报表按扣费周五（`date_charged`）找领星同店同类同日账单行 → 同店同日任一账单 → 账单期起止包含 → 多期重叠取较晚（`bill_match` 记依据）；RC_InventoryDisposalFee、ReturnProcessingFee 领星按天出账，按交易日。仓储 / 入库按账期止日。
+- 归期：结算报表按扣费周五（`date_charged`）找领星同店同类同日账单行 → 同店同日任一账单 → 账单期起止包含 → 多期重叠取较晚（`bill_match` 记依据）；RC_InventoryDisposalFee、ReturnProcessingFee 领星按天出账，按交易日。仓储按账期止日。入库运输专报保留原报告区间，按同店货件的结算交易归期。
 - 归属 `attribution`：matched（GTIN 对上商品表）、unmatched、allocated、allocated_check（新卖家补贴基数 × 10% 与返还额差 > 1%）、unallocated、company。规则见 `app/modules/wfs_fees/attribution.py`，和 7~10 月手工表一致。
 - 分摊：按比例最大余数法分到分，每行与原行同号，Σ = 原行；人工分摊过的行重导后原金额变了 → 标「已分摊，基数待核」，依据写「原金额已变，人工分摊需重做」。
 - 导入规则：同一文件再传只刷新；仓储报表同一 GTIN 多行：同 SKU 合并、不同 SKU 各一行；仓储 / 入库同账期重传 = 覆盖；账期交叉但起止不同 = 拒收；仓储头部 Total 与明细差 > 0.5 拒收；空报告留 0 行记录。人工调整过的行重新导入不重算。
@@ -67,7 +67,7 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 
 - **任务中心**：`walmart` / `walmartWfsFeeReports`，每 5 分钟一次；只排期、挑步骤投 Celery，不调沃尔玛。
   启用与定时由配置控制。任务中心「立即同步」选择有权限的可运行店铺、类型和期间，预览后按精确范围排期和投步骤。财务页「立即拉取」仍按 WF-2 的当日范围运行。两种手动入口都无需等待上海 01:00。普通补数据接口缺少选择范围时拒绝执行。定向提交和重试见[任务中心接口](integration-sync-task-api.md)。
-- **排期**（上海 01:00 以后，幂等）：结算报表每店每天一单，日期「今天往前 45 天～昨天」；仓储费每月 3 日起要上个自然月，
+- **排期**（上海 01:00 以后，幂等）：结算报表每店每天一单，日期「今天往前 45 天～昨天」；仓储费按各店已结束的沃尔玛结算区间补缺，跳过覆盖、重叠及处理中区间，
   导入成功（含空报告）就不再下单，失败的第二天再排一次，个人信息拦下或天数不符的要人看、不自动重排；
   评价加速器每周一次，单独开关 `…_WFS_REVIEW_ACCELERATOR_ENABLED`（全名见 `PRPs/finance-wfs-fees-v1.md` §17），默认关。
 - **一步一个 Celery 任务** `wfs_fees.report_step`：
@@ -93,7 +93,37 @@ PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH
 
 - 结算报表只有配送费（`FulfillmentFee`）行不入表（配送费从领星账单订单行取）；仓储费（`StorageFee`）、入库运费（`InboundTransportationFee`）的店铺周汇总行（无 GTIN）入表，归属 `company`，只用于和领星账单的现金核对，不进结算利润。
 - 真实结算报表里的仓储费汇总行**没有交易日期**（一份跨多期的文件只有一行）：无法归到账单期，跳过不入表，导入提示写「仓储费汇总行没有交易日期 N 行，未入表」，不再拒收整份文件；入库运费按货件的行带日期，照常入表。其他类型缺日期仍拒收。
-- 同店同账单期导入了按商品的仓储费报表（`fee_source = storage`）/ 入库运输报告（`inbound`）后，对应的汇总行被顶掉：`extra.superseded_by_file` 记顶掉它的文件 id，列表（默认）、合计、核对都不再算它；报表行被标 missing 后汇总行自动回来。接口 `superseded_by_file_id` 字段给页面。
+- 入库运输按同来源、同店和货件号匹配专报期间内的结算交易。原额合计须精确相等并唯一指向可确认的账期。仅匹配成功的结算行被替换，分摊子行跟随专报原行。缺失、跨期或金额不一致时专报保留未归期，剩余结算汇总不代表专报已齐。仓储仍按同店同账单期替换。`extra.superseded_by_file` 记顶掉它的文件 id，列表（默认）、合计、核对都不再算它；报表行被标 missing 后汇总行自动回来。接口 `superseded_by_file_id` 字段给页面。
 - 核对（`mart_walmart_wfs_fee_checks`）两边都不含配送费；重传空报表（按商品行全部标 missing）后，该期核对也重算，回到汇总行口径。
 - 账单期（`report_key`）只在导入时按当时已同步的领星账单归期，之后不自动补：**先同步沃尔玛账单，再导 WFS 报表**。账单晚到的，重导同一份文件即可重新归期并重算顶掉标记。
 - 上线步骤：线上任务中心若已登记 `walmart` / `walmartWfsFeeReports` 接口，停用（`is_enabled=false`）或归档；按票据重导 16 个历史结算 CSV（同一份文件重传只补行、不重复入账）。
+
+## 账期核对查询（切片一）
+
+GET `/api/finance/wfs-fees/periods/reconciliation` 只读，operationId 为 reconcileFinanceWfsPeriods。保留原 /periods 作为筛选器。统一响应 data.items 含店铺、账期、起止、账单日、currency_code、bill_amount、report_amount、delta、双方笔数、分类差异数 differences、待归属笔数 unresolved、缺失来源 missing_sources 与 categories 分类明细。金额精确十进制字符串，缺侧和无法比较的差额为 null。meta 记录来源与表。
+
+参数 store_id、report_key、period 可重复，period 取 店铺ID|账期键 以支持多店精确匹配，与 report_key 互斥。month 按订单审核生效分界日计算账单月 YYYY-MM，months 提供候选月份，status 按整期状态筛选，page 从 1 开始，page_size 默认 50、上限 100。total 为过滤后数量，counts 为选择状态前的分组数量。未归期明细通过 /lines、/summary 加 unassigned=true 查询。
+
+matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异抵消。bill_only、report_only、unassigned、pending_period、currency_error、missing_report 分别为仅账单、仅报表、未归期、账期未就绪、币种异常、缺少对应报表。no_fees 只表示当前两侧无费用记录。金额核对不代表来源完整、初审或月结放行。专报缺失按来源类别提示，读取不写归期和审批状态。
+
+401 未登录，403 无权限或无店铺范围，422 参数非法。0136 只注册 field:finance:wfs-fees:amount，不给角色自动授权。上线前管理员须为授权用户配置此字段与店铺范围，结合 page:finance:wfs-fees:view 使用。账期选项、明细、汇总、核对和文件同受保护，调整与核实继续要求动作权限。回退先撤销新增字段授权，再回退 0136。
+
+## 平账接口（0137，默认不授予权限）
+
+以 /api/finance/wfs-fees/lines/{line_id} 为前缀。GET /amount-edits 按版本倒序展示原行历史。POST /amount-preview 传 currency_code=USD、expected_version 和 amount（最多四位小数的目标金额，显式 null 表示撤销）。返回报表原额、当前和拟生效金额、分类与全期前后差额、分摊预览及 preview_token。POST /amount-edits 另传预览令牌、confirmed=true、非空 reason、evidence 与 Idempotency-Key 请求头。锁定账期并重新验证快照，一次提交原行、子行、版本证据与核对结果。返回版本与审核依据。撤销使用同一命令并追加记录。
+
+要求页面、金额字段及店铺授权。预览及写入另需 action:finance:wfs-fees:amount-edit。409 包括月结、预览过期、幂等键冲突、来源未齐、分摊不守恒。确认填入最终带符号金额。amount_usd 的接口值为生效金额，report_amount_usd 为报表净额，original_amount 仍指折扣前金额。edit_conflict 表示来源变化需复核。账期增加 original_total、edited_rows。原始金额不写回，已有编辑历史禁止删表降级。
+
+## WFS 账期审批（0138）
+
+迁移只建规则、事件和动作目录，cfg_wfs_period_review 默认空表，不授予权限。无适用的有效签批规则时 review_status 为 disabled，不自动生成历史，写操作返回 REVIEW_DISABLED。规则按账单日匹配且不得重叠，profit_enabled 单独默认关闭。
+
+GET /api/finance/wfs-fees/periods/reconciliation 支持 review_status 和 finalizable。返回 confirmation_status（incomplete 数据待齐、pending 待确认、auto_confirmed 自动确认、manual_confirmed 人工确认）、review_version、snapshot、review_status、first_actor、final_actor、review_comment、blocker、final_blocker、changed_after_review、can_finalize。GET /api/finance/wfs-fees/periods/history 按 store_id、report_key 查历史。POST /api/finance/wfs-fees/periods/review 传 Idempotency-Key、items（1 到 100 个 store_id、report_key、version、snapshot）、stage（confirm/first/final）、decision（pass/reject/revert）、comment（退回必填）、confirmed=true。逐期事务返回 status、error、replayed。初审和终审分别要求 action:finance:wfs-fees:review1、review2，均要求页面、金额字段、店铺授权。无审批或数据权限返回 403，参数非法 422。
+
+账期超差返回 CONFIRMATION_REQUIRED。凭 action:finance:wfs-fees:adjust 和原金额、店铺、页面权限，逐期提交 confirm/pass 并填写原因。保留原差额，来源快照变更须重新判断。未配置规则只展示核对结论，不落审批事件。系统确认不改变审批阶段。仅人工初审后可按规则准入利润，历史系统初审不具备准入资格。整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动确认。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
+
+## 账期来源与定向补拉
+
+GET /api/finance/wfs-fees/periods 另返回可空的 storage_start_date 和 storage_end_date，表示任务中心认可的已结束仓储区间，含首尾日。沿用 #513 的 PaymentSummary 和唯一 periodRange 回退规则。原 period_start_date 和 period_end_date 保留入账范围，不推断仓储账期。配送费两种拼写均排除，Walmart Fault Return Restocked 按 WFSWalmartFaultReturnRestockedFee 核对。分类、整期和审核签名使用相同范围。
+
+指定补拉读取唯一启用配置，沿用任务中心 options、preview、backfill 接口及权限、店铺范围、幂等和自动跟进。财务页入口另检查 WFS 同步权限。自动确认随有效报表导入、金额编辑、归属变化、账单晚到及结算任务完成复核，结算任务结束时仅复核相交账期。页面查询不写审核结论。
