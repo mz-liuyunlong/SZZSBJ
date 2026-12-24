@@ -885,3 +885,8 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ## WFS 账期与结算利润
 
 店月汇总和重算按账单日读取已批准的 cfg_wfs_period_review 和 WFS 当前审批快照，启用范围内使用有效费用并记录 wfs_snapshot。默认关闭，不回填。详见[结算利润接口](../api/finance-settlement-profit.md)。
+
+
+### #511 M1–M8 既有接口权限更新
+
+沿用 [来源决策](../data-sources/decisions/rbac-phase1-m1-m8.md)。[WFS](../api/finance-wfs-fees.md) 按来源店铺过滤后聚合，任务重新核权。[ADS](../api/ads-billing-reconciliation.md) 按来源、店铺及广告主匹配。[通知](../api/notification-studio.md) 按收件人重读受控引用。无新增外部接口或业务表。

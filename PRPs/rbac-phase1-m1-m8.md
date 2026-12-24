@@ -1,6 +1,6 @@
 # #511 专项 PRP · WFS 分权、广告对账、通知保护与自动补权 V2
 
-**V1.0 · 待负责人评审**　M1–M8 业务方向已确认。本文提出实现和验收细则，尚未开发。基于 #511 的 70fc69ae，已集成 main d0f41b9d。主执行角色为架构师。沿用原工作树、分支及 [PR #511](https://github.com/mz-liuyunlong/SZZSBJ/pull/511)，按分片独立提交和复核。
+**V1.0 · 负责人已批准 P1–P5**　M1–M8 业务方向已确认。本文提出实现和验收细则，已批准开发及 247 隔离验收。基于 #511 的 70fc69ae，已集成 main d0f41b9d。主执行角色为架构师。沿用原工作树、分支及 [PR #511](https://github.com/mz-liuyunlong/SZZSBJ/pull/511)，按分片独立提交和复核。
 
 [需求](rbac-phase1-m1-m8-initial.md) · [数据源决策](../docs/data-sources/decisions/rbac-phase1-m1-m8.md) · [排查证据](../docs/delivery/rbac-phase1/main-permissions.md) · [原补权 PRP](rbac-phase1-grants.md) · [历史纠正 PRP](rbac-phase1-review-correction.md)
 
@@ -175,6 +175,6 @@ WFS 页面可见时，缺金额字段仍会导致旧明细、汇总等返回 403
 ## 14. 当前状态
 
 - [x] M1–M8 业务方向已确认，完成需求、数据源决策和专项设计。
-- [ ] 负责人确认 P1–P5 及分片边界后开发。
-- [ ] T01–T12 完成，提供与实际授权差异分开的合成演练证据。
+- [x] 负责人确认 P1–P5 及分片边界后开发。
+- [x] 提供与实际授权差异分开的 [T01–T12 合成演练证据](../docs/delivery/rbac-phase1/m8-CODEX_HANDOFF.md)。远端 CI 结论按 #511 最新 SHA 核验。
 - [ ] 另获只读许可后核实真实名单及影响。生产执行、合并与上线均另行批准。
