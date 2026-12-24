@@ -167,7 +167,7 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await page.getByRole("button", { name: "费用明细" }).first().click();
   await expect(row).toBeInViewport();
   const before = await row.boundingBox();
-  await page.getByRole("button", { name: "查看差异" }).click();
+  await page.getByRole("button", { name: "核实记录", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "差异核实" })).toBeVisible();
   expect((await row.boundingBox())?.y).toBe(before?.y);
   await page.keyboard.press("Escape");
@@ -248,6 +248,7 @@ test("WFS 指定补拉分别带入入账日期和沃尔玛实际仓储区间", a
   await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
     let data: unknown = { items: [] };
     if (path.endsWith("/auth/me"))
       data = { id: 1, username: "test", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] };
