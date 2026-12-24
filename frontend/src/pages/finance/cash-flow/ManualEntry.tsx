@@ -5,7 +5,8 @@
 import { Button, DatePicker, Form, Input, InputNumber, Modal, Radio, Select, Typography, message } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useMemo, useState } from "react";
-import { manualErrorText, useAdminAccounts, useCreateManualLine } from "@/pages/finance/cash-flow/accountsApi";
+import { useLiveJournal } from "@/pages/finance/cash-flow/journalApi";
+import { manualErrorText, useCreateManualLine } from "@/pages/finance/cash-flow/accountsApi";
 import { accountLabel, DEFAULT_MANUAL_CURRENCY, defaultAccountKey, MANUAL_CURRENCIES, manualAccounts, manualCategoryOptions, type ManualCurrency } from "@/pages/finance/cash-flow/manualEntryOptions";
 import { currencyName, currencyText } from "@/pages/finance/currencyName";
 import type { CashSnapshot } from "@/pages/finance/localFinData";
@@ -33,18 +34,18 @@ function ManualEntryModal({ data, onClose }: { data: CashSnapshot; onClose: () =
   const [form] = Form.useForm<FormValues>();
   const [messageApi, holder] = message.useMessage();
   const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
-  const accounts = useAdminAccounts();
+  const accounts = useLiveJournal(true);
   const create = useCreateManualLine();
   const type = Form.useWatch("type", form) ?? "normal";
   const currency = Form.useWatch("currency", form) ?? DEFAULT_MANUAL_CURRENCY;
-  const active = useMemo(() => manualAccounts((accounts.data ?? []).filter((row) => row.is_active), currency), [accounts.data, currency]);
+  const active = useMemo(() => manualAccounts((accounts.data?.accounts ?? []).filter((row) => row.is_active), currency), [accounts.data, currency]);
   /* 账户读到后默认选现金；财务已经选过就不动。 */
   useEffect(() => {
     if (!form.getFieldValue("account_key")) form.setFieldsValue({ account_key: defaultAccountKey(active) });
   }, [active, form]);
   /* 换币种要重选账户：人民币回到现金，美元让财务自己选。 */
   const pickCurrency = (next: ManualCurrency) => {
-    form.setFieldsValue({ account_key: defaultAccountKey(manualAccounts(accounts.data?.filter((row) => row.is_active) ?? [], next)) });
+    form.setFieldsValue({ account_key: defaultAccountKey(manualAccounts(accounts.data?.accounts.filter((row) => row.is_active) ?? [], next)) });
   };
   const catOptions = useMemo(() => manualCategoryOptions(data.cats), [data.cats]);
 

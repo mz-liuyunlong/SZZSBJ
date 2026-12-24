@@ -11,7 +11,7 @@ from app.main import create_app
 from app.modules.notification_rules import metric_registry
 
 BASE = "/api/business-rules/notification-rules"
-DIRECTORY = "page:settings:fee-rules:view"
+DIRECTORY = "page:settings:business-config:view"
 SOURCE = "page:pmc:purchase-board:view"
 
 
@@ -35,6 +35,9 @@ def test_directory_permission_matrix() -> None:
     assert none.get(f"{BASE}/pages").status_code == 403
     assert none.get(f"{BASE}/metrics?page_key=pmc_purchase_board").status_code == 403
 
+    fees = _client(Principal("u3", frozenset({"page:settings:fee-rules:view", SOURCE})))
+    assert fees.get(f"{BASE}/pages").status_code == 403
+    assert fees.get(f"{BASE}/metrics?page_key=pmc_purchase_board").status_code == 403
     directory_only = _client(Principal("u1", frozenset({DIRECTORY})))
     assert directory_only.get(f"{BASE}/pages").status_code == 200
     assert directory_only.get(f"{BASE}/pages").json()["data"] == []

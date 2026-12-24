@@ -101,10 +101,10 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
   };
   const reviewOf = (line: CashLine) => reviews[line.id] ?? baseReview(line);
   /* 接口模式重读后，详情要用最新的那一行，否则带着旧版本号去写会被拒。 */
-  const freshLine = lineOpen ? data.lines.find((line) => line.id === lineOpen.id) ?? lineOpen : undefined;
+  const freshLine = lineOpen ? data.lines.find((line) => line.id === lineOpen.id) : undefined;
   /* 接口模式：写一条事件，成功或失败都重读（失败多半是别人刚改过）；返回是否写成功。 */
   const send = async (line: CashLine, kind: LineEventKind, fields: { payload?: Record<string, unknown>; reason?: string } = {}, done?: string | ((result: LineEventResult) => string)): Promise<boolean> => {
-    const target = canWrite && canEvent(kind) ? asLive(line) : undefined;
+    const target = canWrite && !asLive(line)?.monthClosed && canEvent(kind) ? asLive(line) : undefined;
     if (!target) return false;
     let ok = false;
     try {
@@ -227,22 +227,22 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
   const columnDefs: Record<string, ProColumns<CashLine>[]> = {
     date: [{ key: "date", title: "日期", dataIndex: "date", width: 116, fixed: "left", }],
     acct: [{ key: "acct", title: "账户", dataIndex: "acct", width: 200, render: (_, row) => accountMap.get(row.acct)?.name ?? row.acct }],
-    sum: [{ key: "sum", title: "摘要", dataIndex: "sum", width: 180, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} editable={live && can("edit-text")} field="description"><Typography.Text ellipsis={{ tooltip: row.sum }} style={{ maxWidth: 164 }}>{row.sum || EMPTY}</Typography.Text></CellText>) }],
-    memo: [{ key: "memo", title: "备注", dataIndex: "memo", width: 300, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} editable={live && can("edit-text")} field="memo">{row.parts?.length ? <Typography.Text className="finance-board__fulltext" style={{ display: "block" }}>{splitSummary(row)}</Typography.Text> : null}{row.memo && row.memo !== row.sum ? <Typography.Text type="secondary" className="finance-board__fulltext">{row.memo}</Typography.Text> : EMPTY}</CellText>) }],
+    sum: [{ key: "sum", title: "摘要", dataIndex: "sum", width: 180, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} editable={live && !asLive(row)?.monthClosed && can("edit-text")} field="description"><Typography.Text ellipsis={{ tooltip: row.sum }} style={{ maxWidth: 164 }}>{row.sum || EMPTY}</Typography.Text></CellText>) }],
+    memo: [{ key: "memo", title: "备注", dataIndex: "memo", width: 300, render: (_, row) => (row.masked ? <Typography.Text type="secondary">****</Typography.Text> : <CellText line={row} editable={live && !asLive(row)?.monthClosed && can("edit-text")} field="memo">{row.parts?.length ? <Typography.Text className="finance-board__fulltext" style={{ display: "block" }}>{splitSummary(row)}</Typography.Text> : null}{row.memo && row.memo !== row.sum ? <Typography.Text type="secondary" className="finance-board__fulltext">{row.memo}</Typography.Text> : EMPTY}</CellText>) }],
     party: [{ key: "party", title: "对方", dataIndex: "party", width: 200, render: (_, row) => (row.party ? <Typography.Text ellipsis={{ tooltip: row.party }} style={{ maxWidth: 184 }}>{row.party}</Typography.Text> : EMPTY) }],
     amt: [{ key: "amt", title: "金额", dataIndex: "amt", width: 150, align: "right", tooltip: "剔除过的在金额下面写剔除了多少、保留多少", render: (_, row) => { const note = row.masked ? undefined : exclNote(row); return note ? <span className="finance-board__stack"><FinMoney value={row.amt} cur={row.cur} masked={row.masked} /><span className="finance-board__sub fin-cash-flow__excl-note">{note}</span></span> : <FinMoney value={row.amt} cur={row.cur} masked={row.masked} />; } }],
     cny: [{ key: "cny", title: "折人民币", dataIndex: "cny", width: 130, align: "right", render: (_, row) => (row.cur === "CNY" ? EMPTY : fxNote(row) ? <span className="finance-board__stack"><FinMoney value={row.cny} masked={row.masked} /><span className="finance-board__sub">{fxNote(row)}</span></span> : <FinMoney value={row.cny} masked={row.masked} />) }],
     bal: [{ key: "bal", title: "余额", dataIndex: "bal", width: 140, align: "right", render: (_, row) => <FinMoney value={row.bal ?? null} cur={row.cur} masked={row.masked} /> }],
     cat: [{ key: "cat", title: "类别", dataIndex: "cat", width: 230, tooltip: "直接在行上选类别；人工改过的优先于审批单与规则", render: (_, row) => (row.parts ? <Typography.Text type="secondary">见下方拆分行</Typography.Text> : (
       <span className="finance-board__stack">
-        {can("edit-category") ? <Tooltip title={live ? (row.cat === "X01" ? (asLive(row)?.autoExcludeReason ? "规则自动剔除（已在主账号记录）；选一个类别就撤销" : "已整笔剔除，要改类别先撤销剔除") : "") : LOCKED_TIP}><Select size="small" showSearch filterOption={catFilter} popupMatchSelectWidth={280} disabled={!live || (row.cat === "X01" && !asLive(row)?.autoExcludeReason)} style={{ width: 200 }} value={row.cat || undefined} placeholder={<Typography.Text type="danger">待分类</Typography.Text>} options={live && row.cat === "X01" ? [{ value: "X01", label: "X01 剔除" }, ...catOptions] : catOptions} allowClear={live} onChange={(value?: string) => void send(row, "set_category", { payload: { category_code: value ?? null } })} /></Tooltip> : (data.cats.find((cat) => cat.code === row.cat)?.name ?? (row.cat || "待分类"))}
+        {!asLive(row)?.monthClosed && can("edit-category") ? <Tooltip title={live ? (row.cat === "X01" ? (asLive(row)?.autoExcludeReason ? "规则自动剔除（已在主账号记录）；选一个类别就撤销" : "已整笔剔除，要改类别先撤销剔除") : "") : LOCKED_TIP}><Select size="small" showSearch filterOption={catFilter} popupMatchSelectWidth={280} disabled={!live || (row.cat === "X01" && !asLive(row)?.autoExcludeReason)} style={{ width: 200 }} value={row.cat || undefined} placeholder={<Typography.Text type="danger">待分类</Typography.Text>} options={live && row.cat === "X01" ? [{ value: "X01", label: "X01 剔除" }, ...catOptions] : catOptions} allowClear={live} onChange={(value?: string) => void send(row, "set_category", { payload: { category_code: value ?? null } })} /></Tooltip> : (data.cats.find((cat) => cat.code === row.cat)?.name ?? (row.cat || "待分类"))}
         <span className="finance-board__sub">来源：{row.cat_src || "—"}</span>
       </span>)) }],
     refs: [{ key: "refs", title: "审批单", dataIndex: "refs", width: 230, tooltip: "这笔付款对应哪张飞书审批单。自动：备注里有单号直接关联；金额 + 收款人 + 45 天内唯一候选自动关联。对不上的在这里输入或选未付审批单", render: (_, row) => (
       <span className="finance-board__stack">
-        {row.refs.length > 0 && <Space size={4} wrap>{row.refs.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `${item.kind} · ${item.state} · 点击看审批单` : "飞书里没找到"}><Tag bordered={false} className="finance-board__ref" color={item ? STATE_COLOR[item.state] ?? "blue" : "red"} closable={live && can("detach")} onClose={(event) => { event.preventDefault(); void send(row, "detach_ref", { payload: { ref } }); }} onClick={() => item && setApprovalOpen(item)}>{ref}</Tag></Tooltip>; })}</Space>}
-        {live && can("attach") && !row.refs.length && (asLive(row)?.candidates.length ?? 0) > 0 && <Space size={4} wrap className="fin-cash-flow__candidates"><Typography.Text type="secondary">候选：</Typography.Text>{asLive(row)?.candidates.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `点击挂上 · ${item.kind} · ${fmtMoney(item.amount, item.cur)} · 收款人 ${item.payee || EMPTY} · ${maskCards(item.reason || "").slice(0, 30)}` : "点击挂上"}><Tag bordered={false} color="gold" className="finance-board__ref" onClick={() => { void send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref)); }}>{ref}</Tag></Tooltip>; })}</Space>}
-        {live && can("attach") && <ApprovalPicker approvals={openApprovals} candidates={asLive(row)?.candidates} onPreview={setApprovalOpen} onPick={(ref) => send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref))} />}
+        {row.refs.length > 0 && <Space size={4} wrap>{row.refs.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `${item.kind} · ${item.state} · 点击看审批单` : "飞书里没找到"}><Tag bordered={false} className="finance-board__ref" color={item ? STATE_COLOR[item.state] ?? "blue" : "red"} closable={live && !asLive(row)?.monthClosed && can("detach")} onClose={(event) => { event.preventDefault(); void send(row, "detach_ref", { payload: { ref } }); }} onClick={() => item && setApprovalOpen(item)}>{ref}</Tag></Tooltip>; })}</Space>}
+        {live && !asLive(row)?.monthClosed && can("attach") && !row.refs.length && (asLive(row)?.candidates.length ?? 0) > 0 && <Space size={4} wrap className="fin-cash-flow__candidates"><Typography.Text type="secondary">候选：</Typography.Text>{asLive(row)?.candidates.map((ref) => { const item = approvals.get(ref); return <Tooltip key={ref} title={item ? `点击挂上 · ${item.kind} · ${fmtMoney(item.amount, item.cur)} · 收款人 ${item.payee || EMPTY} · ${maskCards(item.reason || "").slice(0, 30)}` : "点击挂上"}><Tag bordered={false} color="gold" className="finance-board__ref" onClick={() => { void send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref)); }}>{ref}</Tag></Tooltip>; })}</Space>}
+        {live && !asLive(row)?.monthClosed && can("attach") && <ApprovalPicker approvals={openApprovals} candidates={asLive(row)?.candidates} onPreview={setApprovalOpen} onPick={(ref) => send(row, "attach_ref", { payload: { ref } }, (result) => attachedText(result, ref))} />}
         {can("attach") && !live && <Tooltip title={LOCKED_TIP}><AutoComplete size="small" disabled style={{ width: 200 }} placeholder="关联审批单（输入或选未付单）" options={openApprovalOptions} /></Tooltip>}
       </span>) }],
     alert: [{ key: "alert", title: "异常", width: 150, tooltip: "这笔流水上待处理的异常（灰色是数据提示，不算异常）；点详情看说明和处理方法", render: (_, row) => {
@@ -252,12 +252,12 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
     review: [
       { key: "review_state", title: "审核状态", width: 150, fixed: "right", tooltip: "审批流转：待初审 → 财务专员 ✓ → 待终审 → 财务主管 ✓ / ✗ → 已终审（按钮变灰）。初审、终审驳回须填原因，驳回到待初审。审核后再改类别 / 关联审批单 / 拆分 / 剔除会自动退回待初审", render: (_, row) => { const mark = reviewOf(row); return (
         <span className="finance-board__stack">
-          <Tag color={REVIEW_TAG[mark.stage].color} bordered={false}>{REVIEW_TAG[mark.stage].text}</Tag>
+          <Tag color={REVIEW_TAG[mark.stage].color} bordered={false}>{asLive(row)?.monthClosed ? "已终审 · 已锁月" : REVIEW_TAG[mark.stage].text}</Tag>
           {mark.reason && <Typography.Text type="danger" className="finance-board__fulltext finance-board__sub">原因：{mark.reason}</Typography.Text>}
         </span>); } },
     ],
     reviewActions: [
-      { key: "review_act", title: "审核", width: 84, fixed: "right", tooltip: "轮到初审时是初审、轮到终审时是终审（看左边审核状态）；✓ 通过；终审还有 ✗ 驳回（须填原因）；已终审变灰", render: (_, row) => { const stage = reviewOf(row).stage; const level: 1 | 2 | undefined = isFirstPending(stage) ? 1 : stage === "ok1" ? 2 : undefined; const name = level === 1 ? "初审" : "终审"; return (
+      { key: "review_act", title: "审核", width: 84, fixed: "right", tooltip: "轮到初审时是初审、轮到终审时是终审（看左边审核状态）；✓ 通过；终审还有 ✗ 驳回（须填原因）；已终审变灰", render: (_, row) => { if (asLive(row)?.monthClosed) return null; const stage = reviewOf(row).stage; const level: 1 | 2 | undefined = isFirstPending(stage) ? 1 : stage === "ok1" ? 2 : undefined; const name = level === 1 ? "初审" : "终审"; return (
         <span className="finance-board__review-row">
           {can(level === 1 ? "review1" : "review2") && <Tooltip title={level ? `${name}通过` : "已终审"}><Button size="small" type="text" className="finance-board__review-pass" aria-label={`${name}通过`} icon={<CheckOutlined aria-hidden="true" />} disabled={!level} onClick={() => level && pass(row, level)} /></Tooltip>}
           {can(level === 1 ? "reject1" : "reject2") && <Tooltip title={level ? "不通过（填原因）" : "已终审"}><Button size="small" type="text" danger aria-label={name + "不通过"} icon={<CloseOutlined aria-hidden="true" />} disabled={!level} onClick={() => level && setRejecting({ line: row, level })} /></Tooltip>}
@@ -273,7 +273,8 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
   ];
   /* 拆分子行：日期列写第几行（手续费行带标签），金额、类别有值，其余列空着。 */
   const partCell = (key: string, row: PartRow, inherited: () => unknown): ReactNode => {
-    const parent = canWrite ? asLive(data.lines.find((line) => line.id === row.partOf) ?? row) : null;
+    const source = canWrite ? asLive(data.lines.find((line) => line.id === row.partOf) ?? row) : null;
+    const parent = source?.monthClosed ? null : source;
     if (key === "acct" || key === "party") return inherited() as ReactNode;
     if (key === "sum" || key === "memo") {
       const text = key === "sum" ? <Typography.Text type={row.ownSum ? undefined : "secondary"} ellipsis={{ tooltip: row.sum }}>{row.sum || EMPTY}</Typography.Text> : row.memo ? <Typography.Text className="finance-board__fulltext" style={{ display: "block" }}>{row.memo}</Typography.Text> : EMPTY;

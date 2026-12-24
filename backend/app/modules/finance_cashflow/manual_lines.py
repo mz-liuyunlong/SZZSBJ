@@ -35,6 +35,7 @@ from app.modules.finance_cashflow.models import (
     FinanceCashLineState,
     FinanceCashRawFile,
 )
+from app.modules.finance_cashflow.month_guard import guard_months
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 KIND_MANUAL_CREATE = "manual_create"
@@ -82,6 +83,7 @@ def create_manual_line(
     replayed = _replay(session, payload.idempotency_key, actor, payload.account_key)
     if replayed is not None:
         return replayed
+    guard_months(session, [(payload.account_key, payload.business_date)])
     account = session.get(FinanceCashAccount, payload.account_key)
     if account is None:
         raise ManualLineRejectedError("账户不存在", status_code=404)

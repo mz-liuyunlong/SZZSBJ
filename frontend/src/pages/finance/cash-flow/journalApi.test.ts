@@ -133,7 +133,7 @@ describe("nextImportNode", () => {
 
 describe("cashErrorText", () => {
   it("explains status codes", () => {
-    expect(cashErrorText(new BackendRequestError(403, "FORBIDDEN"))).toBe("只有超级管理员能操作");
+    expect(cashErrorText(new BackendRequestError(403, "FORBIDDEN"))).toBe("无操作权限、账户不在授权范围内或审核职责冲突，请核对后重试");
     expect(cashErrorText(new BackendRequestError(413, "X"))).toBe("文件超过 20MB");
     expect(cashErrorText(new Error("x"))).toBe("操作失败，请稍后重试");
   });

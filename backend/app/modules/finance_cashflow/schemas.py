@@ -131,6 +131,7 @@ class CashflowLineRead(BaseModel):
     exclude_amount: Decimal | None = None
     exclude_reason: str | None = None
     list_excluded_cny: Decimal = Decimal("0")
+    month_closed: bool = False
     stage: str = "todo"
     stage_reason: str | None = None
     review_note: str | None = None

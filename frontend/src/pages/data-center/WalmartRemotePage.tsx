@@ -9,6 +9,7 @@ interface StoreChoice {
   store_code: string;
   display_name: string;
   route_ready: boolean;
+  recovery_ready: boolean;
 }
 
 type JobStatus = "queued" | "running" | "succeeded" | "failed" | "needs_review" | "recovering";
@@ -133,6 +134,8 @@ export default function WalmartRemotePage({ page, permissions = [] }: { page: Na
       </Typography.Paragraph>
       {storesError && <Typography.Text type="danger">{storesError}</Typography.Text>}
       <Card title="创建手动采集任务" style={{ marginBottom: 16 }}>
+        {!canCreate ? <Typography.Paragraph type="secondary">未授权创建采集任务</Typography.Paragraph>
+          : !stores.some((store) => store.route_ready) && <Typography.Paragraph type="secondary">当前没有已授权且执行通道可用的店铺，暂不能提交。</Typography.Paragraph>}
         <Form form={form} layout="inline" onFinish={(values) => void create(values)}
           initialValues={{ operations: ["wfs_inventory"] }}>
           <Form.Item name="store" label="店铺" rules={[{ required: true }]}>
@@ -160,7 +163,7 @@ export default function WalmartRemotePage({ page, permissions = [] }: { page: Na
             { title: "校验文件", dataIndex: "files_verified", width: 90, render: (v: number | null) => v ?? "—" },
             { title: "错误码", dataIndex: "error_code", width: 190, render: (v: string | null) => v ?? "—" },
             { title: "创建时间", dataIndex: "created_at", width: 190 },
-            { title: "操作", width: 100, render: (_: unknown, record: RemoteJob) => <Space><Button size="small" onClick={() => void refresh(record)}>刷新</Button>{canRecover && record.status === "needs_review" && <Button size="small" disabled={loading} onClick={() => void recover(record)}>只回收</Button>}</Space> },
+            { title: "操作", width: 100, render: (_: unknown, record: RemoteJob) => <Space><Button size="small" onClick={() => void refresh(record)}>刷新</Button>{canRecover && record.status === "needs_review" && <Button size="small" disabled={loading || !stores.some((s) => s.store_id === record.store_id && s.recovery_ready)} onClick={() => void recover(record)}>只回收</Button>}</Space> },
           ]}
         />
       </Card>

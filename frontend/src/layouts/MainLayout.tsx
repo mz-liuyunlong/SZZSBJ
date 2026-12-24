@@ -233,7 +233,8 @@ function MainLayout({
   };
 
   const openOnboardingGuide = () => {
-    if (activePage.path === "/data-center/task-center") {
+    if (activePage.help.enabled && activePage.help.openInNewTab &&
+        activePage.help.helpUrl.startsWith("/help/") && activePage.help.helpUrl.endsWith(".html")) {
       window.open(activePage.help.helpUrl, "_blank", "noopener,noreferrer");
       return;
     }

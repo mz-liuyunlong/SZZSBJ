@@ -77,6 +77,7 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
     const pairedWith: string[] = [];
     const accountName = (id: string) => data.accounts.find((item) => item.id === id)?.name ?? id;
     for (const line of selected) {
+      if (asLive(line)?.monthClosed) { wrongStage += 1; continue; }
       const stage = reviewOf(line).stage;
       if (kind === "exclude") {
         if (isExcluded(line) || line.parts) { wrongStage += 1; continue; }
@@ -144,6 +145,7 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
     }
     setRunning(true);
     const failed: { line: CashLine; why: string }[] = [];
+    let notAttempted: CashLine[] = [];
     let ok = 0;
     let autoReset = 0;
     const key = "journal-batch";
@@ -157,7 +159,10 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
         if (result.auto_reset) autoReset += 1;
       } catch (error) {
         failed.push({ line, why: cashErrorText(error) });
-        if (error instanceof Error && "status" in error && error.status === 403) break;
+        if (error instanceof Error && "status" in error && (error.status === 403 || error.status === 401)) {
+          notAttempted = current.todo.slice(index + 1);
+          break;
+        }
       }
     }
     messageApi.destroy(key);
@@ -168,12 +173,12 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
     const tail = `${skipped ? `，跳过 ${skipped} 笔` : ""}${autoReset ? `；其中 ${autoReset} 笔已审过，自动退回待初审` : ""}`;
     if (!failed.length) { void messageApi.success(`${def.done} ${ok} 笔${tail}`); return; }
     modal.warning({
-      title: `${def.label}：成功 ${ok} 笔，失败 ${failed.length} 笔${skipped ? `，跳过 ${skipped} 笔` : ""}`,
+      title: `${def.label}：成功 ${ok} 笔，失败 ${failed.length} 笔，未执行 ${notAttempted.length} 笔${skipped ? `，跳过 ${skipped} 笔` : ""}`,
       width: 560,
       content: (
         <ul>
-          {failed.slice(0, 20).map(({ line, why }) => <li key={line.id}>{line.date} · {line.id.split(":").pop()} · {why}</li>)}
-          {failed.length > 20 && <li>……另有 {failed.length - 20} 笔</li>}
+          {failed.map(({ line, why }) => <li key={line.id}>{line.date} · {line.id.split(":").pop()} · {why}</li>)}
+          {notAttempted.map((line) => <li key={line.id}>{line.date} · {line.id.split(":").pop()} · 权限失效，未执行</li>)}
         </ul>
       ),
     });

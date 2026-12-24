@@ -136,7 +136,18 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [ADS_PERMISSION_REVISION]
+    chain = [
+        ADS_PERMISSION_REVISION,
+        "20261224_0136_a02",
+        "20261224_0137_a03",
+        "20261224_0138_a04",
+        "20261224_0139_a05",
+        "20261224_0140_cash_scope",
+        "20261224_0141_j01g",
+    ]
+    assert script.get_heads() == [chain[-1]]
+    for previous, current in zip(chain, chain[1:], strict=False):
+        assert script.get_revision(current).down_revision == previous
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION
     assert set(script.get_revision(ADS_PMC_MERGE_REVISION).down_revision) == {
         ADS_BILLING_REVISION,
@@ -634,7 +645,18 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [ADS_PERMISSION_REVISION]
+    chain = [
+        ADS_PERMISSION_REVISION,
+        "20261224_0136_a02",
+        "20261224_0137_a03",
+        "20261224_0138_a04",
+        "20261224_0139_a05",
+        "20261224_0140_cash_scope",
+        "20261224_0141_j01g",
+    ]
+    assert script.get_heads() == [chain[-1]]
+    for previous, current in zip(chain, chain[1:], strict=False):
+        assert script.get_revision(current).down_revision == previous
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION
     assert set(script.get_revision(ADS_PMC_MERGE_REVISION).down_revision) == {
         ADS_BILLING_REVISION,

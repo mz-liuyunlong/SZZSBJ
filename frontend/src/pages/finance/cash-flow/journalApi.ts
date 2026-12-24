@@ -35,7 +35,7 @@ export interface ApiLine {
   line_uid: string; account_key: string; business_date: string; month: string; time: string | null; currency_code: string;
   amount: string; amount_cny: string | null; balance_after: string | null; description: string; memo: string; counterparty_name: string; counterparty_account_last4: string;
   source_ref: string; file_row_order: number; category_code: string | null; category_source: string; pair_id: string | null; flags: string[]; refs: string[];
-  exclude_amount: string | null; exclude_reason: string | null; list_excluded_cny: string; stage: string; stage_reason: string | null; review_note: string | null; version: number;
+  exclude_amount: string | null; exclude_reason: string | null; list_excluded_cny: string; month_closed?: boolean; stage: string; stage_reason: string | null; review_note: string | null; version: number;
   approval_candidates?: string[];
   /** 人工改过的摘要 / 备注；null = 没改 */
   manual_description?: string | null; manual_memo?: string | null;
@@ -55,7 +55,7 @@ export interface ApiFileResult {
 }
 
 /** 接口流水：页面的 CashLine 加上写操作要用的字段。 */
-export interface LiveCashLine extends CashLine { uid: string; version: number; stage: string; stageReason?: string; reviewNote?: string; excludeReason?: string; candidates: string[];
+export interface LiveCashLine extends CashLine { uid: string; monthClosed?: boolean; version: number; stage: string; stageReason?: string; reviewNote?: string; excludeReason?: string; candidates: string[];
   /** 银行原文（摘要 / 备注改过时用来对照） */
   origSum: string; origMemo: string;
   manualPair?: string; autoExcludeReason?: string;
@@ -111,6 +111,7 @@ export function toCashLine(row: ApiLine): LiveCashLine {
     ord: row.file_row_order,
     excl: row.exclude_amount != null || Number(row.list_excluded_cny) > 0,
     stage: row.stage,
+    monthClosed: row.month_closed ?? false,
     stageReason: row.stage_reason ?? undefined,
     reviewNote: row.review_note ?? undefined,
     excludeReason: row.exclude_reason ?? undefined,
@@ -309,8 +310,9 @@ export async function uploadStatement(file: File, importId: string): Promise<Api
 export function cashErrorText(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
   if (error.status === 401) return "登录已过期，请重新登录";
-  if (error.status === 403) return "只有超级管理员能操作";
+  if (error.status === 403) return "无操作权限、账户不在授权范围内或审核职责冲突，请核对后重试";
   if (error.status === 404) return "这笔流水不存在，可能所在批次已作废";
+  if (error.code === "CASHFLOW_MONTH_CLOSED") return "该资金账户当月已全部终审并锁账，不能新增、补录或修改";
   if (error.status === 409) return "这笔的状态已经变了，页面已刷新，请看过后再操作";
   if (error.status === 413) return "文件超过 20MB";
   if (error.status === 422) return "填写的内容不符合要求，请检查后再提交";

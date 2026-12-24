@@ -60,14 +60,15 @@ export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can,
   const finalTurn = mark.stage === "ok1";
   const turnTip = finalTurn ? "" : mark.stage === "ok2" ? "已终审" : "还没初审通过，轮不到终审";
   const liveLine = live ? asLive(line) : undefined;
-  const editableLine = can("set-cny") ? liveLine : undefined;
+  const locked = liveLine?.monthClosed;
+  const editableLine = !locked && can("set-cny") ? liveLine : undefined;
   return (
     <Drawer open width={720} rootClassName="fin-cash-flow__drawer" onClose={onClose} title={`流水 ${line.date} · ${accountLabel(account) || line.acct}`}
-      extra={liveLine && <Space>
+      extra={locked ? <Tag>已锁月</Tag> : liveLine && <Space>
         {can(liveLine.manualPair ? "unpair" : "pair") && <PairButton key={liveLine.id + "-pair"} line={liveLine} data={data} stageOf={stageOf ?? ((item) => baseReview(item).stage)} />}
         {can(liveLine.parts?.length ? "unsplit" : "split") && <SplitButton key={liveLine.id} line={liveLine} />}
       </Space>}
-      footer={(can("review2") || can("reject2")) && <div className="fin-cash-flow__footer">
+      footer={!locked && (can("review2") || can("reject2")) && <div className="fin-cash-flow__footer">
 
         {can("review2") && <Tooltip title={turnTip || (live ? "" : PREVIEW_ACTION_TIP)}><Button type="primary" icon={<CheckOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onPass(line)}>终审通过</Button></Tooltip>}
         {can("reject2") && <Tooltip title={turnTip || "必填原因，驳回到待初审"}><Button danger icon={<CloseOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onReject(line)}>终审不通过</Button></Tooltip>}
@@ -78,17 +79,17 @@ export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can,
         <Descriptions.Item label="金额"><FinMoney value={line.amt} cur={line.cur} masked={line.masked} /></Descriptions.Item>
         {line.cur !== "CNY" && <Descriptions.Item label="折人民币"><FinMoney value={line.cny} masked={line.masked} />{fxNote(line) && <Typography.Text type="secondary">（{fxNote(line)}）</Typography.Text>}{editableLine && <CnyEditButton key={`${editableLine.id}-cny`} line={editableLine} />}</Descriptions.Item>}
         <Descriptions.Item label="余额"><FinMoney value={line.bal ?? null} cur={line.cur} masked={line.masked} /></Descriptions.Item>
-        <Descriptions.Item label="摘要">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-sum`} line={liveLine} field="description" editable={can("edit-text")} /> : line.sum || EMPTY}</Descriptions.Item>
-        <Descriptions.Item label="备注">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-memo`} line={liveLine} field="memo" editable={can("edit-text")} /> : line.memo || EMPTY}</Descriptions.Item>
+        <Descriptions.Item label="摘要">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-sum`} line={liveLine} field="description" editable={!locked && can("edit-text")} /> : line.sum || EMPTY}</Descriptions.Item>
+        <Descriptions.Item label="备注">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-memo`} line={liveLine} field="memo" editable={!locked && can("edit-text")} /> : line.memo || EMPTY}</Descriptions.Item>
         <Descriptions.Item label="对方">{line.party || EMPTY}</Descriptions.Item>
-        {liveLine?.parts?.length ? <Descriptions.Item label={`拆分（${liveLine.parts.length} 行）`}><SplitParts line={liveLine} data={data} editable={can("edit-category")} /></Descriptions.Item> : <Descriptions.Item label="类别">{line.cat ? `${line.cat} ${cat?.big ?? ""}·${cat?.name ?? ""}` : <Tag color="red" bordered={false}>待分类</Tag>}<Typography.Text type="secondary">（来源：{line.cat_src || "—"}）</Typography.Text></Descriptions.Item>}
+        {liveLine?.parts?.length ? <Descriptions.Item label={`拆分（${liveLine.parts.length} 行）`}><SplitParts line={liveLine} data={data} editable={!locked && can("edit-category")} /></Descriptions.Item> : <Descriptions.Item label="类别">{line.cat ? `${line.cat} ${cat?.big ?? ""}·${cat?.name ?? ""}` : <Tag color="red" bordered={false}>待分类</Tag>}<Typography.Text type="secondary">（来源：{line.cat_src || "—"}）</Typography.Text></Descriptions.Item>}
         <Descriptions.Item label="配对">{line.pair ? <Space size={6}>{line.pair}{liveLine?.manualPair && <Tag bordered={false} color="blue">人工配对</Tag>}{(() => { const others = data.lines.filter((item) => item.pair === line.pair && item.id !== line.id); return others.length ? <Typography.Text type="secondary">对方：{others.map((item) => `${item.date} ${accountLabel(data.accounts.find((acct) => acct.id === item.acct)) || item.acct} ${item.amt ?? ""}`).join("；")}</Typography.Text> : null; })()}</Space> : EMPTY}</Descriptions.Item>
         <Descriptions.Item label="标记">{line.flags.length ? line.flags.map((flag) => <Tag key={flag} bordered={false}>{flag}</Tag>) : EMPTY}</Descriptions.Item>
         {liveLine && exclNote(liveLine) && <Descriptions.Item label="剔除金额">{exclNote(liveLine)}</Descriptions.Item>}
         {(liveLine?.excludeReason || liveLine?.autoExcludeReason) && <Descriptions.Item label="剔除原因">{liveLine.excludeReason ?? `${liveLine.autoExcludeReason}（自动剔除，改类别即可撤销）`}</Descriptions.Item>}
         <Descriptions.Item label="审核"><Tag bordered={false} color={REVIEW_TAG[mark.stage].color}>{REVIEW_TAG[mark.stage].text}</Tag>{mark.reason && <Typography.Text type="danger">原因：{mark.reason}</Typography.Text>}</Descriptions.Item>
       </Descriptions>
-      <AlertSection alerts={alerts} line={liveLine} can={can} closedReasons={closedReasons} />
+      <AlertSection alerts={alerts} line={liveLine} can={locked ? undefined : can} closedReasons={closedReasons} />
       <Divider orientation="left">关联审批单（{approvalRefCount(line)}）</Divider>
       {views.length === 0 && partGroups.length === 0 ? <Typography.Text type="secondary">无审批单。日记账不强制匹配审批单，照样可以初审、终审。</Typography.Text> : <>
         {views.length > 0 && <>

@@ -63,6 +63,7 @@ from app.modules.finance_cashflow.schemas import (
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 
 from .access import JournalAccess, denied
+from .month_guard import closed_months, guard_months
 from .review_evidence import check_review
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -179,7 +180,7 @@ class CashflowService:
         return files.exists() & ~invalid.exists()
 
     def _preflight_upload(self, import_id: UUID | None, actor: str, content: bytes) -> None:
-        if import_id:
+        if import_id and self.access:
             batch = self.session.get(FinanceCashImport, import_id, with_for_update=True)
             if batch and (
                 batch.uploader != actor
@@ -190,20 +191,37 @@ class CashflowService:
                 )
             ):
                 denied()
-        if not self.access or self.access.full:
-            return
-        # Parse before touching original storage, deduplication or batch attribution.
         try:
             if payoneer_statement.is_statement(content):
-                keys = {payoneer_statement.parse_statement(content, self._seed()).account_key}
+                statement = payoneer_statement.parse_statement(content, self._seed())
+                targets = {(statement.account_key, row.business_date) for row in statement.rows}
             else:
-                keys = {line.account_key for line in parse_file(content, self._seed()).lines}
+                targets = {
+                    (row.account_key, row.business_date)
+                    for row in parse_file(content, self._seed()).lines
+                }
         except (RejectFile, *payoneer_statement.UNEXPECTED_ERRORS):
-            denied()
-        self.access.check_accounts(*keys)
-        duplicate = self._active_duplicate(hashlib.sha256(content).hexdigest())
-        if duplicate:
-            self.access.check_accounts(*duplicate.account_keys)
+            if self.access and not self.access.full:
+                denied()
+            return
+        if self.access:
+            self.access.check_accounts(*(key for key, _ in targets))
+            duplicate = self._active_duplicate(hashlib.sha256(content).hexdigest())
+            if duplicate:
+                self.access.check_accounts(*duplicate.account_keys)
+        guard_months(self.session, targets)
+
+    def _guard_lines(self, uids: list[str]) -> None:
+        targets = self.session.execute(
+            select(FinanceCashLine.account_key, FinanceCashLine.business_date).where(
+                FinanceCashLine.line_uid.in_(uids), FinanceCashLine.voided_at.is_(None)
+            )
+        ).all()
+        if len(targets) != len(uids):
+            raise LineNotFoundError
+        if self.access:
+            self.access.check_accounts(*(key for key, _ in targets))
+        guard_months(self.session, targets)
 
     def _seed(self) -> Seed:
         rows = self.session.scalars(select(FinanceCashAccount)).all()
@@ -269,8 +287,7 @@ class CashflowService:
         root = self.settings.media_storage_root
         if root is None:
             raise StorageNotConfiguredError
-        if self.access:
-            self._preflight_upload(import_id, actor, content)
+        self._preflight_upload(import_id, actor, content)
         sha256 = hashlib.sha256(content).hexdigest()
         batch = self._import_for_upload(import_id, actor, request_id)
         duplicate = self._active_duplicate(sha256)
@@ -796,6 +813,19 @@ class CashflowService:
         allowed_refs = (
             self.access.visible_refs(self.session) if self.access and not self.access.full else None
         )
+        hidden_pairs = set()
+        if allowed_refs is not None:
+            visible_ids = {
+                line.line_uid
+                for line, _, _ in rows
+                if line.line_uid not in states
+                or set(journal.all_refs(states[line.line_uid])) <= allowed_refs
+            }
+            hidden_pairs = {
+                state.manual_pair
+                for uid, state in states.items()
+                if state.manual_pair and uid not in visible_ids
+            }
         for line, provider, account_last4 in rows:
             state = states.get(line.line_uid)
             # Do not expose a shared approval or recalculate its split from partial evidence.
@@ -829,7 +859,9 @@ class CashflowService:
                     parts=_parts_with_approval(state.parts, approval_cats)
                     if state and state.parts
                     else None,
-                    manual_pair=state.manual_pair if state else None,
+                    manual_pair=state.manual_pair
+                    if state and state.manual_pair not in hidden_pairs
+                    else None,
                     counterparty_last4=line.counterparty_account_last4 or "",
                     account_last4=account_last4 or "",
                     source_time=line.source_time,
@@ -1070,6 +1102,7 @@ class CashflowService:
         candidates = (
             {} if self.access and not self.access.full else self._approval_candidates(result)
         )
+        locked = closed_months(self.session, {item.source.account_key for item in window})
         return CashflowLineListData(
             items=[
                 self._line_read(
@@ -1077,6 +1110,8 @@ class CashflowService:
                     by_uid[item.source.line_uid],
                     states.get(item.source.line_uid),
                     candidates.get(item.source.line_uid, []),
+                    month_closed=(item.source.account_key, item.source.business_date.replace(day=1))
+                    in locked,
                 )
                 for item in window
             ],
@@ -1091,9 +1126,11 @@ class CashflowService:
         line: FinanceCashLine,
         state: FinanceCashLineState | None,
         candidates: list[str] | None = None,
+        month_closed: bool = False,
     ) -> CashflowLineRead:
         local_time = line.source_time.astimezone(SHANGHAI) if line.source_time else None
         return CashflowLineRead(
+            month_closed=month_closed,
             line_uid=line.line_uid,
             account_key=line.account_key,
             business_date=line.business_date,
@@ -1127,7 +1164,7 @@ class CashflowService:
             parts=[CashflowLinePartRead(**part) for part in item.source.parts]
             if item.source.parts
             else None,
-            manual_pair=state.manual_pair if state else None,
+            manual_pair=item.source.manual_pair,
             manual_cny_reason=state.manual_cny_reason if state else None,
             auto_exclude_reason=item.auto_exclude_reason,
             version=state.version if state else 0,
@@ -1370,6 +1407,7 @@ class CashflowService:
         if request.kind in {journal.KIND_PAIR, journal.KIND_UNPAIR}:
             # 只留批量接口一条路，否则一笔一笔发又可能只成功一半。
             raise journal.EventRejectedError(422, "配对和取消配对要走 /lines/pair-events")
+        self._guard_lines([line_uid])
         line = self.session.get(FinanceCashLine, line_uid, with_for_update=True)
         if line is None or line.voided_at is not None:
             raise LineNotFoundError
@@ -1474,6 +1512,7 @@ class CashflowService:
             raise journal.EventRejectedError(422, "同一笔不能写两次")
         # 按流水号排序加锁，两个请求同时配到同一笔也不会互相等死。
         uids = sorted(expected)
+        self._guard_lines(uids)
         lines: list[FinanceCashLine] = []
         for uid in uids:
             line = self.session.get(FinanceCashLine, uid, with_for_update=True)

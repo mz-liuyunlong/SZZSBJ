@@ -25,3 +25,16 @@ def test_route_grant(endpoint, parameter, key):
     ):
         with pytest.raises(ApiError):
             check(Principal("1", frozenset({wrong})))
+
+
+def test_disabled_route_never_dispatches(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.modules.walmart_remote.router import create_job, request_remote_recovery
+
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", raising=False)
+    db = Mock()
+    for endpoint in (create_job, request_remote_recovery):
+        with pytest.raises(ApiError, match="REMOTE_COLLECTION_DISABLED"):
+            endpoint(Mock(), Mock(), db, Principal("2", frozenset({"*"})), frozenset({"test"}))
+    assert not db.mock_calls

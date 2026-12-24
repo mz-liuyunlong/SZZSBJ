@@ -79,6 +79,7 @@ class StoreChoice(BaseModel):
     store_code: str
     display_name: str
     route_ready: bool
+    recovery_ready: bool = False
 
 
 @router.get("/stores", response_model=SuccessEnvelope[list[StoreChoice], None])
@@ -120,13 +121,19 @@ def list_remote_stores(
             verify_store_grant(principal=principal, session=session, store_id=item.store_id)
         except ApiError:
             continue
+        ready = (
+            os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") == "1"
+            and code in routes
+            and code in approved
+        )
         choices.append(
             StoreChoice(
                 source_account_ref=item.source_account_ref,
                 store_id=item.store_id,
                 store_code=code,
                 display_name=item.store_name or code,
-                route_ready=code in routes and code in approved,
+                route_ready=ready,
+                recovery_ready=ready and os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") == "1",
             )
         )
     choices.sort(key=lambda item: item.store_code)

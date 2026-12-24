@@ -1,15 +1,16 @@
 """Journal capabilities. A source account does not confer a cash account grant."""
 
+import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.api import ApiError, ErrorCode
+from app.core.api import ApiError, ErrorCode, get_request_id
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
@@ -95,11 +96,29 @@ class JournalAccess:
             denied()
 
 
-def journal_access(action: str = "", *, global_only: bool = False) -> Callable[..., JournalAccess]:
+def journal_access(
+    action: str = "", *, global_only: bool = False
+) -> Callable[..., Iterator[JournalAccess]]:
     def resolve(
+        request: Request,
         principal: Annotated[Principal, Depends(require_permission(PAGE))],
         session: Annotated[Session, Depends(get_db_session)],
-    ) -> JournalAccess:
+    ) -> Iterator[JournalAccess]:
+        try:
+            access = validate(principal, session)
+            yield access
+        except ApiError as error:
+            logging.getLogger("app.finance_cashflow").warning(
+                "journal_denied actor=%s action=%s status=%s code=%s request_id=%s",
+                principal.user_id,
+                action or "view",
+                error.status_code,
+                error.code,
+                get_request_id(request),
+            )
+            raise
+
+    def validate(principal: Principal, session: Session) -> JournalAccess:
         require_approval(action)
         options = (
             EVENTS.values()
