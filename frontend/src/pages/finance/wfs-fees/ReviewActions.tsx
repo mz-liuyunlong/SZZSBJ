@@ -75,7 +75,7 @@ function allowed(p: Period, key: string) {
 }
 
 export function ReviewLabel({ p }: { p: Period }) {
-  const reason = p.blocker || p.final_blocker;
+  const reason = !p.rule_version ? "REVIEW_DISABLED" : p.blocker || p.final_blocker;
   return (
     <Tooltip
       title={[
@@ -144,6 +144,17 @@ export function ReviewActions({
         setCmd({ key: a.key, id: requestId(), items: rows });
       },
     }));
+  const blocked = rows.find((p) => !p.rule_version || p.closed || p.blocker || p.final_blocker);
+  const hint = !rows.length
+    ? "请先勾选账期"
+    : blocked && !blocked.rule_version
+      ? "该账期尚未启用审核"
+      : blocked?.closed
+        ? "已月结"
+        : blocked
+          ? reasons[blocked.blocker || blocked.final_blocker || ""]
+          : undefined;
+  const stage = row && ["auto_first", "first_passed", "final_passed"].includes(row.review_status) ? "终审" : "初审";
   async function submit() {
     if (!cmd || busy) return;
     setBusy(true);
@@ -195,9 +206,12 @@ export function ReviewActions({
     <Space size={2}>
       {holder}
       {menu.length > 0 && (
-        <Dropdown menu={{ items: menu }} trigger={["click"]} disabled={!rows.length || !menu.some((a) => !a.disabled)}>
+        <Dropdown
+          menu={{ items: hint ? [{ key: "reason", label: hint, disabled: true }, { type: "divider" }, ...menu] : menu }}
+          trigger={["click"]}
+        >
           <Button type={batch ? "primary" : "link"} size={batch ? "middle" : "small"}>
-            {batch ? `批量审核（${rows.length}）` : "审核"}
+            {batch ? `批量审核（${rows.length}）` : stage} <span aria-hidden="true">▾</span>
           </Button>
         </Dropdown>
       )}
@@ -258,7 +272,7 @@ export function ReviewActions({
             dataSource={cmd.items}
             pagination={{ pageSize: 6 }}
             columns={[
-              { title: "店铺", dataIndex: "store_code" },
+              { title: "店铺", render: (_, p: Period) => p.store_name || p.store_code },
               { title: "账单日", dataIndex: "report_date" },
               { title: "生效金额", render: (_, p) => <FinMoney cur="USD" value={num(p.report_amount)} /> },
               { title: "分类差异", dataIndex: "differences" },

@@ -6,7 +6,7 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
     bill_month: "2026-12",
     store_id: "123",
     store_code: "CNTEST",
-    store_name: "CNTEST",
+    store_name: "CNTEST-合成店铺",
     report_key: "rk-1",
     report_date: "2026-12-18",
     period_start_date: "2026-12-01",
@@ -91,6 +91,17 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
     await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
   });
   await page.goto("/#/finance/wfs-fees");
+  await expect(page.getByText("CNTEST-合成店铺", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /全部账期|超出容差|分类对账/ })).toHaveCount(0);
+  await page.getByRole("button", { name: /^初\s*审/ }).first().click();
+  await expect(page.getByText("该账期尚未启用审核")).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "初审通过" })).toHaveAttribute("aria-disabled","true");
+  await expect(page.getByRole("menuitem", { name: "终审通过" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator("thead input[type=checkbox]").first().check();
+  await page.getByRole("button", { name: "批量审核（1）" }).click();
+  await expect(page.getByText("该账期尚未启用审核").last()).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "1 类" }).click();
   await expect(page.getByText("只看差异")).toBeVisible();
   const req = page.waitForRequest((r) => r.url().includes("/lines?"));

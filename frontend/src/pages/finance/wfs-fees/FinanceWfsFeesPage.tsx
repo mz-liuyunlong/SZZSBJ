@@ -121,13 +121,13 @@ function Workbench({ page }: { page: NavigationPage }) {
   const canPull = hasPermission(me.data?.permissions, "action:finance:wfs-fees:sync");
   const [records, setRecords] = useState<{ open: boolean; status?: JobStatus[] }>({ open: false });
 
-  const storeCode = useMemo(() => new Map((periods.data ?? []).map((p) => [p.store_id, p.store_code])), [periods.data]);
+  const storeCode = useMemo(() => new Map((periods.data ?? []).map((p) => [p.store_id, p.store_name || p.store_code])), [periods.data]);
   const typeName = useMemo(() => new Map((types.data ?? []).map((t) => [t.code, t.name])), [types.data]);
   const stores = useMemo(() => Array.from(storeCode.entries()).sort((a, b) => a[1].localeCompare(b[1])), [storeCode]);
   const periodOptions = useMemo(() => {
     const list = (periods.data ?? []).filter((p) => !picked.stores.length || picked.stores.includes(p.store_id));
     const seen = new Map<string, string>();
-    for (const p of list) if (p.report_key) seen.set(p.report_key, `${p.report_date}${picked.stores.length === 1 ? "" : ` · ${p.store_code}`}${p.period_start_date ? `（${p.period_start_date} ~ ${p.period_end_date}）` : ""}`);
+    for (const p of list) if (p.report_key) seen.set(p.report_key, `${p.report_date}${picked.stores.length === 1 ? "" : ` · ${p.store_name || p.store_code}`}${p.period_start_date ? `（${p.period_start_date} ~ ${p.period_end_date}）` : ""}`);
     return Array.from(seen.entries()).map(([value, label]) => ({ value, label })).sort((a, b) => b.label.localeCompare(a.label));
   }, [periods.data, picked.stores]);
 
@@ -144,7 +144,7 @@ function Workbench({ page }: { page: NavigationPage }) {
   const set = (patch: Partial<LineFilter>) => setFilter((current) => ({ ...current, ...patch, page: 1 }));
 
   const columns: ProColumns<Row>[] = [
-    { key: "store", title: "店铺", width: 84, fixed: "left", render: (_, row) => row.storeCode },
+    { key: "store", title: "店铺", width: 218, ellipsis: true, fixed: "left", render: (_, row) => row.storeCode },
     { key: "report_date", title: "账单日", width: 100, render: (_, row) => row.report_date ?? <Typography.Text type="secondary">未归期</Typography.Text> },
     { key: "date_charged", title: "扣费日期", width: 100, render: (_, row) => row.date_charged },
     { key: "transaction_date", title: "交易日期", width: 100, render: (_, row) => row.transaction_date },
@@ -282,7 +282,7 @@ function Workbench({ page }: { page: NavigationPage }) {
           <Button type="primary" onClick={()=>setImportOpen(true)}>导入</Button>
         </Space>}
         notice={<PullAlerts status={reportSync.data} onOpenRecords={(status)=>setRecords({open:true,status})} />} />
-        : scoped ? <PeriodDetail>{lineBoard}</PeriodDetail> : lineBoard}
+        : scoped ? <PeriodDetail storeName={storeCode.get(params.get("store") ?? "")}>{lineBoard}</PeriodDetail> : lineBoard}
       {records.open && <PullRecordsDrawer open initialStatus={records.status} stores={reportSync.data?.stores ?? []} onClose={() => setRecords({ open: false })} />}
       <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={WFS_COLUMN_GROUPS} fixedKeys={WFS_FIXED_KEYS} defaultKeys={WFS_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置只保存在本浏览器")} />

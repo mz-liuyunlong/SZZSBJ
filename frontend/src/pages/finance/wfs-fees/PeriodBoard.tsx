@@ -4,6 +4,8 @@ import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Space, Tag, Tooltip } from "antd";
 import type { ProColumns } from "@ant-design/pro-components";
+import { fetchCurrentUser } from "@/pages/auth/authApi";
+import { hasPermission } from "@/shared/permissions/mockAccess";
 import { backendRequest } from "@/api/backendApi";
 import ReportFacetSelect from "@/shared/report-filters";
 import ResetButton from "@/components/report-table/ResetButton";
@@ -53,6 +55,7 @@ export interface Period extends Amounts {
   bill_month: string | null;
   store_id: string;
   store_code: string;
+  store_name?: string;
   report_key: string | null;
   report_date: string | null;
   period_start_date: string | null;
@@ -68,7 +71,6 @@ interface Result {
   months: string[];
   items: Period[];
   total: number;
-  counts: Partial<Record<Status, number>>;
 }
 
 function usePeriods(params: URLSearchParams) {
@@ -128,14 +130,14 @@ export function PeriodList({
       ? [
           {
             store_id: p.store_id,
-            store_name: p.store_code,
+            store_name: p.store_name || p.store_code,
             period_key: p.report_key,
             report_date: p.report_date,
           },
         ]
       : [],
   );
-  const names = new Map(periods.map((p) => [p.store_id, p.store_code]));
+  const names = new Map(periods.map((p) => [p.store_id, p.store_name || p.store_code] as const).reverse());
   const latest = options.find((p) => !stores.length || stores.includes(p.store_id))?.report_date;
   const chosen = collapsePeriodValues(params.getAll("period"), options, stores);
   const filters = new URLSearchParams();
@@ -145,9 +147,12 @@ export function PeriodList({
   const result = usePeriods(filters);
   const [selected, setSelected] = useState<React.Key[]>([]);
   const keyOf = (p: Period) => JSON.stringify([p.store_id, p.report_key]);
-  const chosenRows = (result.data?.items ?? []).filter((p) => selected.includes(keyOf(p)));
-  const active =
-    result.data?.items.some((p) => p.rule_version) || params.has("finalizable") || params.has("review_status");
+  const rows = (result.data?.items ?? []).map((p) => ({ ...p, store_name: names.get(p.store_id) || p.store_code }));
+  const chosenRows = rows.filter((p) => selected.includes(keyOf(p)));
+  const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 300000 });
+  const canReview = ["review1", "review2"].some((key) =>
+    hasPermission(me.data?.permissions, "action:finance:wfs-fees:" + key),
+  );
   const current = Number(params.get("page")) || 1;
   const size = Number(params.get("page_size")) || 50;
   const wrapper = useRef<HTMLDivElement>(null);
@@ -175,7 +180,7 @@ export function PeriodList({
     navigate(next);
   }
   const columns: ProColumns<Period>[] = [
-    { key: "store", title: "店铺", width: 100, fixed: "left", render: (_, p) => p.store_code },
+    { key: "store", title: "店铺", width: 218, ellipsis: true, fixed: "left", render: (_, p) => p.store_name },
     { key: "date", title: "账单日", width: 110, fixed: "left", render: (_, p) => p.report_date ?? "未归期" },
     { key: "month", title: "账单月", width: 92, dataIndex: "bill_month" },
     {
@@ -226,16 +231,13 @@ export function PeriodList({
     {
       key: "actions",
       title: "操作",
-      width: active ? 236 : 130,
+      width: 178,
       fixed: "right",
       render: (_, p) => (
         <Space size={0}>
-          {p.rule_version && <ReviewActions rows={[p]} onDone={() => setSelected([])} />}
+          <ReviewActions rows={[p]} onDone={() => setSelected([])} />
           <Button type="link" size="small" onClick={() => open(p, "lines")}>
             详情
-          </Button>
-          <Button type="link" size="small" onClick={() => open(p, "categories")}>
-            分类对账
           </Button>
         </Space>
       ),
@@ -278,30 +280,31 @@ export function PeriodList({
         options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
         onChange={(v) => set({ status: typeof v === "string" ? [v] : [] })}
       />
-      {active && (
-        <>
-          <ReportFacetSelect
-            ariaLabel="审批状态"
-            placeholder="审批状态"
-            value={params.get("review_status") ?? undefined}
-            options={Object.entries({
-              pending: "待初审",
-              auto_first: "自动初审",
-              first_passed: "人工初审",
-              final_passed: "已终审",
-              rejected: "已退回",
-            }).map(([value, label]) => ({ value, label }))}
-            onChange={(v) => set({ review_status: typeof v === "string" ? [v] : [] })}
-          />
+      <>
+        <ReportFacetSelect
+          ariaLabel="审批状态"
+          placeholder="审批状态"
+          value={params.get("review_status") ?? undefined}
+          options={Object.entries({
+            disabled: "未启用",
+            pending: "待初审",
+            auto_first: "自动初审",
+            first_passed: "人工初审",
+            final_passed: "已终审",
+            rejected: "已退回",
+          }).map(([value, label]) => ({ value, label }))}
+          onChange={(v) => set({ review_status: typeof v === "string" ? [v] : [] })}
+        />
+        {canReview && (
           <Checkbox
             checked={params.has("finalizable")}
             onChange={(e) => set({ finalizable: e.target.checked ? ["true"] : [] })}
           >
             仅看可终审
           </Checkbox>
-          <ReviewActions rows={chosenRows} batch onDone={() => setSelected([])} />
-        </>
-      )}
+        )}
+        <ReviewActions rows={chosenRows} batch onDone={() => setSelected([])} />
+      </>
       <ResetButton
         onClick={() => {
           setSelected([]);
@@ -311,7 +314,7 @@ export function PeriodList({
       {actions}
     </>
   );
-  const counts = result.data?.counts ?? {};
+
   return (
     <div className="fin-wfs__periods" ref={wrapper}>
       <FinanceBoardFrame
@@ -320,27 +323,7 @@ export function PeriodList({
         preview={false}
         loading={result.isPending}
         toolbar={toolbar}
-        summary={
-          <>
-            <div className="fin-wfs__stats">
-              <Button type={!params.has("status") ? "primary" : "default"} onClick={() => set({ status: [] })}>
-                全部账期 {Object.values(counts).reduce((a, b) => a + b, 0)}
-              </Button>
-              {(Object.keys(labels) as Status[])
-                .filter((s) => counts[s] || params.get("status") === s)
-                .map((s) => (
-                  <Button
-                    key={s}
-                    type={params.get("status") === s ? "primary" : "default"}
-                    onClick={() => set({ status: [s] })}
-                  >
-                    {labels[s]} {counts[s] ?? 0}
-                  </Button>
-                ))}
-            </div>
-            {notice}
-          </>
-        }
+        summary={notice}
       >
         {result.error ? (
           <Alert
@@ -354,15 +337,15 @@ export function PeriodList({
             label="WFS 账期对账"
             rowKey={keyOf}
             rowSelection={
-              active
+              canReview
                 ? {
                     selectedRowKeys: selected,
                     onChange: (keys) => setSelected(keys),
-                    getCheckboxProps: (p) => ({ disabled: !p.rule_version || p.closed }),
+                    getCheckboxProps: (p) => ({ disabled: !p.report_key || p.closed }),
                   }
                 : undefined
             }
-            rows={result.data?.items ?? []}
+            rows={rows}
             columns={columns}
             resizeKey="finance-wfs-periods"
             pageSize={size}
@@ -382,7 +365,7 @@ export function PeriodList({
   );
 }
 
-export function PeriodDetail({ children }: { children: ReactNode }) {
+export function PeriodDetail({ children, storeName }: { children: ReactNode; storeName?: string }) {
   const [params, navigate] = useSearchParams();
   const [onlyDiff, setOnlyDiff] = useState(params.get("view") === "diff");
   const categories = params.get("view") !== "lines";
@@ -393,7 +376,8 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
   else query.set("status", "unassigned");
   const result = usePeriods(query);
   const types = useFeeTypes();
-  const p = result.data?.items[0];
+  const current = result.data?.items[0];
+  const p = current && { ...current, store_name: storeName || current.store_code };
   function go(view: string, fee?: string) {
     const next = new URLSearchParams(params);
     next.set("view", view);
@@ -435,13 +419,13 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
       <div className="fin-wfs__context">
         <Button onClick={back}>← 返回账期列表</Button>
         <strong>
-          {p?.store_code ?? store} · {p?.report_date ?? (key ? "账期" : "未归期")}
+          {storeName ?? p?.store_code ?? store} · {p?.report_date ?? (key ? "账期" : "未归期")}
         </strong>
         <Button type={categories ? "default" : "primary"} onClick={() => go("lines")}>
           费用明细
         </Button>
         <Button type={categories ? "primary" : "default"} onClick={() => go("categories")}>
-          费用分类对账
+          按费用类型核对
         </Button>
         {p && (
           <>
@@ -455,12 +439,8 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
               差额 <FinMoney value={num(p.delta)} cur="USD" />
             </span>
             {badge(p)}
-            {p.rule_version && (
-              <>
-                <ReviewLabel p={p} />
-                <ReviewActions rows={[p]} />
-              </>
-            )}
+            <ReviewLabel p={p} />
+            <ReviewActions rows={[p]} />
             {!categories && p.differences > 0 && (
               <Button type="link" onClick={() => go("diff")}>
                 查看差异（{p.differences} 类）
@@ -475,7 +455,7 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
         <Alert type="info" message={result.isPending ? "正在加载账期" : "账期已变更，请返回列表刷新"} />
       ) : categories ? (
         <FinanceBoardFrame
-          title="费用分类对账"
+          title="按费用类型核对"
           preview={false}
           toolbar={
             <Checkbox checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)}>
@@ -484,7 +464,7 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
           }
         >
           <BoardTable<Category>
-            label="费用分类对账"
+            label="按费用类型核对"
             rowKey="fee_type"
             rows={p.categories.filter((c) => !onlyDiff || c.status !== "matched")}
             columns={columns}
