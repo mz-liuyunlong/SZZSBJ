@@ -29,6 +29,10 @@ type Debit = {
   end: string | null;
   complete: boolean | null;
   corroborated: boolean;
+  settlement_credit: string;
+  net_debit: string | null;
+  credit_conflict: boolean;
+  is_credit: boolean;
 };
 const payments = {
   credit: "待信用卡流水",
@@ -75,6 +79,8 @@ type Report = {
     card: string;
     balance: string;
     observed: string | null;
+    settlement_credit: string;
+    observed_net: string | null;
     pending: number;
     failed: number;
   };
@@ -94,7 +100,8 @@ const storeLabel = (s: Store) => s.store_name + "（" + s.store_code + "）";
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
-  maximumFractionDigits: 4,
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
 });
 const money = (v: string | null) => (v === null ? "—" : usd.format(Number(v)));
 function DebitLine({ d }: { d: Debit }) {
@@ -103,7 +110,14 @@ function DebitLine({ d }: { d: Debit }) {
       <strong>
         {d.posted} · {money(d.amount)}
       </strong>
-      {d.corroborated ? (
+      {Number(d.settlement_credit) > 0 && (
+        <>
+          <Tag color="cyan">抵扣返还 +{money(d.settlement_credit)}</Tag>
+          <strong>净扣款 {money(d.net_debit)}</strong>
+        </>
+      )}
+      {d.credit_conflict && <Tag color="orange">抵扣组合待核实</Tag>}
+      {d.is_credit ? null : d.corroborated ? (
         <span>
           扣款周期 {d.start} 至 {d.end}
         </span>
@@ -183,7 +197,11 @@ function InvoiceEvidence({
               </Tag>
             )}
             {item.payment === "candidate" && (
-              <Tag color="blue">唯一同额候选</Tag>
+              <Tag color="blue">
+                {Number(item.candidates[0]?.settlement_credit) > 0
+                  ? "扣款与抵扣组合候选"
+                  : "唯一同额候选"}
+              </Tag>
             )}
             <Tag color={item.payment === "failed" ? "red" : "gold"}>
               {payments[item.payment]}
@@ -353,6 +371,8 @@ export default function Reconciliation({
                 ["平台已付 · 余额", t.balance],
                 ["待卡流水 · 已付", t.card],
                 ["入账月已见扣款", t.observed],
+                ["入账月抵扣返还", t.settlement_credit],
+                ["入账月净扣款", t.observed_net],
               ].map(([label, v]) => (
                 <Statistic
                   key={label}
@@ -367,7 +387,7 @@ export default function Reconciliation({
             {issues
               ? "点击账期展开核对证据。差异筛选仅影响下方结果。"
               : "按交易月汇总全部状态。"}
-            账期按完整周期核对，差额为归店消耗减投放。扣款按入账月独立统计，缺数显示
+            账期按完整周期核对，差额为归店消耗减投放。扣款按入账月汇总，净扣款只减去已核对的抵扣返还。缺数或抵扣冲突显示
             —。系统只核对金额和提示异常，初审、终审和核销由财务人员操作。
           </Typography.Text>
           {data.total === 0 && <Empty description="当前条件下没有对账记录" />}
@@ -422,7 +442,10 @@ export default function Reconciliation({
                       </Tag>
                     ) : (
                       <Tag color={Number(c.difference) === 0 ? "green" : "red"}>
-                        {money(c.difference)}
+                        {Number(c.difference) !== 0 &&
+                        Math.abs(Number(c.difference)) < 0.005
+                          ? "差额不足 $0.01"
+                          : money(c.difference)}
                       </Tag>
                     ),
                 },
@@ -454,7 +477,11 @@ export default function Reconciliation({
               {data.unlinked.map(({ store: s, debit: d }, n) => (
                 <Flex key={n} gap={14} wrap>
                   <strong>{storeLabel(s)}</strong>
-                  {Number(d.amount) >= 0 ? "冲销或调整" : "扣款"}
+                  {d.is_credit
+                    ? "广告抵扣流水"
+                    : Number(d.amount) >= 0
+                      ? "冲销或调整"
+                      : "扣款"}
                   <DebitLine d={d} />
                 </Flex>
               ))}

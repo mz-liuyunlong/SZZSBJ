@@ -19,7 +19,8 @@ export const adsReconciliationDocs: ApiDocModule = {
           method: "GET",
           title: "ADS 账期与付款核对",
           path,
-          purpose: "按交易月核对完整广告账期及结算流水候选。",
+          purpose:
+            "按交易月核对完整账期。扣款与同日同周期的广告抵扣返还须双源唯一，按净扣款列候选，不自动审核或核销。",
           requestMode: "GET 查询参数",
           successReturn: "统一响应，USD 金额为十进制字符串",
           scenario: "广告 SEM → ADS账单 → 广告对账",
@@ -112,6 +113,8 @@ export const adsReconciliationDocs: ApiDocModule = {
                 card: "0",
                 balance: "0",
                 observed: null,
+                settlement_credit: "0",
+                observed_net: null,
                 pending: 0,
                 failed: 0,
               },

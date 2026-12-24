@@ -858,4 +858,4 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 
 ADS-BILLING-1223 增补 · 八店授权读取和受控批次入库使用同一事实表，详见 [八店契约](../api/ads-billing-cn2501.md)。正式来源 ads:店铺编码，设备接口仅限本机，禁止用于财务结算。
 
-ADS-RECON-1223 · [对账接口](../api/ads-billing-reconciliation.md) · [来源决策](../data-sources/decisions/ads-billing-reconciliation-decision.md) · [PRP](../../PRPs/ads-billing-reconciliation.md)。GET /api/ads/billing/reconciliation 按正式店铺、广告主和账期读取 ADS 当前版本、已发布日报及有效结算流水。只读候选，不自动核销，不影响利润。
+ADS-RECON-1223 · [对账接口](../api/ads-billing-reconciliation.md) · [来源决策](../data-sources/decisions/ads-billing-reconciliation-decision.md) · [PRP](../../PRPs/ads-billing-reconciliation.md)。GET /api/ads/billing/reconciliation 按正式店铺、广告主和账期读取 ADS 当前版本、已发布日报及有效结算流水。同一结算报表内的广告抵扣返还与原扣款按唯一证据组合核对。只读候选，不自动审核或核销，不影响利润。

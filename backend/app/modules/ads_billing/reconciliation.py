@@ -1,9 +1,10 @@
 """Read an authorized monthly slice. No payment state changes or external calls."""
 
 from calendar import monthrange
-from collections import Counter
-from datetime import date
-from decimal import Decimal
+from collections import Counter, defaultdict
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -72,41 +73,119 @@ def authorized_stores(
     return stores
 
 
+WPA_CREDITS = "Walmart Product Advertising Credits"
+
+
+def _has_platform_credit(row: Any) -> bool:
+    for line in row.evidence or []:
+        if line.get("Transaction Description") != WPA_CREDITS:
+            continue
+        try:
+            posted = datetime.strptime(line["Transaction Posted Timestamp"], "%m/%d/%Y").date()
+        except (KeyError, ValueError, TypeError):
+            return True
+        if posted == row.posted_date:
+            return True
+    return False
+
+
+def _credit_pair(rows: list[Any]) -> Decimal | None:
+    """Require one ledger pair and the same unique pair in the complete platform report."""
+    if len(rows) != 2:
+        return None
+    debit, credit = sorted(rows, key=lambda r: r.amount)
+    if (
+        debit.transaction_description != WPA
+        or credit.transaction_description != WPA_CREDITS
+        or not debit.walmart_synced_at
+        or not debit.walmart_account_rows_complete
+        or not 0 < credit.amount <= -debit.amount
+    ):
+        return None
+    matches = []
+    for r in debit.evidence or []:
+        try:
+            if (
+                datetime.strptime(r["Transaction Posted Timestamp"], "%m/%d/%Y").date()
+                != debit.posted_date
+            ):
+                continue
+            start, end = (
+                datetime.strptime(r[k], "%m/%d/%Y").date()
+                for k in ("Period Start Date", "Period End Date")
+            )
+            amount = Decimal(str(r["Amount"]))
+            if (
+                not amount.is_finite()
+                or not start <= end <= debit.posted_date
+                or (end - start).days > 366
+            ):
+                return None
+            matches.append((r["Transaction Description"], amount, start, end))
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return None
+    if (
+        len(matches) == 2
+        and matches[0][2:] == matches[1][2:]
+        and {m[:2] for m in matches} == {(WPA, debit.amount), (WPA_CREDITS, credit.amount)}
+    ):
+        return Decimal(credit.amount)
+    return None
+
+
 def read_debits(db: Session, sid: str, first: date, last: date) -> list[Debit]:
     rows = db.execute(
         text("""
-        SELECT l.report_key,l.posted_date,l.amount,p.walmart_synced_at,
+        SELECT l.report_key,l.posted_date,l.amount,l.transaction_description,p.walmart_synced_at,
         p.walmart_account_rows_complete,
         (SELECT jsonb_agg(r) FROM jsonb_array_elements(p.walmart_account_rows::jsonb) r
-        WHERE r->>'Transaction Description'=:wpa) AS evidence,
-        count(*) over(partition by l.report_key,l.posted_date,l.amount) AS copies
+        WHERE r->>'Transaction Description' IN (:wpa,:credits)) AS evidence,
+        count(*) over(partition by l.report_key,l.posted_date,
+                      l.transaction_description,l.amount) AS copies
         FROM ods_lingxing_walmart_bill_lines l
         LEFT JOIN mart_walmart_bill_periods p USING(source_account_ref,store_id,report_key)
         WHERE l.source_account_ref='primary' AND l.store_id=:sid
         AND l.delete_flag=0 AND l.missing_since IS NULL AND p.status IS DISTINCT FROM 'voided'
-        AND l.transaction_description=:wpa AND l.currency_code='USD'
+        AND l.transaction_description IN (:wpa,:credits) AND l.currency_code='USD'
         AND (p.currency_code IS NULL OR p.currency_code='USD')
         AND l.posted_date BETWEEN :lo AND :hi ORDER BY l.posted_date,l.line_key
     """),
-        dict(sid=sid, wpa=WPA, lo=first, hi=last),
+        dict(sid=sid, wpa=WPA, credits=WPA_CREDITS, lo=first, hi=last),
     )
-    result = []
+    groups: dict[tuple[str, date], list[Any]] = defaultdict(list)
     for row in rows:
-        evidence = Billing()
-        evidence.add_period(row.report_key, row.evidence or [])
-        cycles = evidence.cycles.get(BillKey(row.report_key, row.posted_date, row.amount), [])
-        days = cycles[0] if len(cycles) == row.copies == 1 else ()
-        result.append(
-            Debit(
-                posted=row.posted_date,
-                amount=row.amount,
-                start=min(days, default=None),
-                end=max(days, default=None),
-                complete=row.walmart_account_rows_complete if row.walmart_synced_at else None,
-                corroborated=bool(days),
-            )
+        groups[row.report_key, row.posted_date].append(row)
+    result = []
+    for group in groups.values():
+        paired = _credit_pair(group)
+        conflict = paired is None and (
+            any(r.transaction_description == WPA_CREDITS for r in group)
+            or _has_platform_credit(group[0])
         )
+        for row in group:
+            is_credit = row.transaction_description == WPA_CREDITS
+            if is_credit and paired is not None:
+                continue
+            result.append(_debit(row, paired, conflict, is_credit))
     return result
+
+
+def _debit(row: Any, paired: Decimal | None, conflict: bool, is_credit: bool) -> Debit:
+    evidence = Billing()
+    evidence.add_period(row.report_key, row.evidence or [])
+    cycles = evidence.cycles.get(BillKey(row.report_key, row.posted_date, row.amount), [])
+    days = cycles[0] if len(cycles) == row.copies == 1 else ()
+    return Debit(
+        settlement_credit=paired or Decimal(0),
+        credit_conflict=conflict,
+        is_credit=is_credit,
+        posted=row.posted_date,
+        amount=row.amount,
+        start=min(days, default=None),
+        end=max(days, default=None),
+        complete=row.walmart_account_rows_complete if row.walmart_synced_at else None,
+        corroborated=bool(days),
+    )
 
 
 def load_store(

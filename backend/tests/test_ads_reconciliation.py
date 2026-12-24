@@ -12,10 +12,16 @@ from app.core.api import ApiError
 from app.core.auth import Principal, require_principal
 from app.db.session import get_db_session
 from app.modules.ads_billing.reconcile import CARD, Debit, Report, compare
-from app.modules.ads_billing.reconciliation import authorized_stores, reconcile
+from app.modules.ads_billing.reconciliation import (
+    WPA_CREDITS,
+    authorized_stores,
+    read_debits,
+    reconcile,
+)
 from app.modules.ads_billing.router import router
 from app.modules.ads_billing.schemas import Store, Summary
 from app.modules.integration_sync.dependencies import require_source_account_scope
+from app.modules.settlement_profit.store_month.ad_billing import WPA
 from app.modules.settlement_profit.store_month.sources import AdReports, read_ads
 
 DAY = date(2026, 11, 1)
@@ -253,3 +259,108 @@ def test_method_subtotal_preserves_full_cycle_and_all_candidates() -> None:
     assert report.cycles[0].delivery == 20 and report.totals.observed is None
     assert report.cycles[0].issues == ["待信用卡流水", "消耗覆盖不足"]
     assert [i.included for i in report.cycles[0].invoices] == [False, True]
+
+
+def credit_rows() -> list[SimpleNamespace]:
+    evidence = [
+        {
+            "Transaction Description": label,
+            "Amount": value,
+            "Transaction Posted Timestamp": "11/01/2026",
+            "Period Start Date": "10/31/2026",
+            "Period End Date": "11/01/2026",
+        }
+        for label, value in [(WPA, "-10.25"), (WPA_CREDITS, "1.00")]
+    ]
+    return [
+        SimpleNamespace(
+            report_key="r1",
+            posted_date=DAY,
+            transaction_description=line["Transaction Description"],
+            evidence=evidence,
+            amount=D(line["Amount"]),
+            copies=1,
+            walmart_account_rows_complete=True,
+            walmart_synced_at=datetime.now(UTC),
+        )
+        for line in evidence
+    ]
+
+
+def ledger(rows: list[SimpleNamespace]) -> list[Debit]:
+    db = MagicMock()
+    db.execute.return_value = rows
+    return read_debits(db, "123", DAY, END)
+
+
+def test_combined_credit_preserves_signs_and_never_posts_a_review() -> None:
+    rows = ledger(credit_rows()[::-1])
+    r = trial([invoice()], rows)
+    assert len(rows) == 1 and not r.unlinked
+    entry = r.cycles[0].invoices[0]
+    assert entry.payment_difference == 0 and entry.payment == "candidate"
+    assert rows[0].amount == D("-10.25") and rows[0].settlement_credit == 1
+    assert r.totals.observed == D("10.25") and r.totals.observed_net == D("9.25")
+    assert r.totals.settlement_credit == 1
+    assert (
+        r.model_dump(mode="json")["cycles"][0]["invoices"][0]["candidates"][0]["net_debit"]
+        == "9.25"
+    )
+    assert "账单关联待确认" in r.cycles[0].issues
+    dup = trial([invoice(), invoice(invoice_id="2")], rows)
+    assert all(
+        x.payment == "ambiguous" and x.payment_difference is None for x in dup.cycles[0].invoices
+    )
+    assert dup.totals.settlement_credit == 1
+    other = invoice(amount="9.25", credit_amount="0", total_delivery_amount="9")
+    assert trial([other], rows).cycles[0].invoices[0].payment == "missing"
+    invalid = trial([invoice(amount="8.25")], rows)
+    assert invalid.cycles[0].invoices[0].payment_difference is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "period",
+        "day",
+        "duplicate",
+        "partial",
+        "amount",
+        "different_cycle",
+        "missing_ledger",
+        "missing_platform",
+        "bad_date",
+        "negative",
+        "duplicate_platform",
+    ],
+)
+def test_unverified_ad_credit_is_not_netted(case: str) -> None:
+    rows = credit_rows()
+    debit_row, credit = rows
+    if case == "period":
+        credit.report_key = "r2"
+    elif case == "day":
+        credit.posted_date = END
+    elif case == "duplicate":
+        rows.append(credit)
+    elif case == "partial":
+        debit_row.walmart_account_rows_complete = False
+    elif case == "amount":
+        credit.amount = D("1.01")
+    elif case == "different_cycle":
+        credit.evidence[1]["Period Start Date"] = "11/01/2026"
+    elif case == "missing_ledger":
+        rows.pop()
+    elif case == "missing_platform":
+        credit.evidence.pop()
+    elif case == "bad_date":
+        credit.evidence[1]["Period End Date"] = "invalid"
+    elif case == "negative":
+        credit.amount = -credit.amount
+    elif case == "duplicate_platform":
+        credit.evidence.append(credit.evidence[1])
+    r = trial([invoice()], ledger(rows))
+    assert r.totals.observed_net is None and r.totals.settlement_credit == 0
+    assert r.totals.observed == D("10.25")
+    assert r.cycles[0].invoices[0].payment_difference is None
+    assert len(r.unlinked) == len(rows)
