@@ -654,12 +654,20 @@ def test_live_role_sessions_and_month_close(service, session, monkeypatch):
         body["business_date"] = "2025-03-03"
         assert client.post(manual, json=body, headers=auth[1]).status_code == 201
         # An explicit user denial overrides the same session's inherited grant.
-        session.execute(text("insert into app_user_data_scope_denials(user_id,scope_type) "
-            "values(9182300,'cash_account')"))
-        assert client.get(base+"/lines",headers=auth[0]).status_code==403
-        session.execute(text("delete from app_user_data_scope_denials "
-            "where user_id=9182300 and scope_type='cash_account'"))
-        assert client.get(base+"/lines",headers=auth[0]).status_code==200
+        session.execute(
+            text(
+                "insert into app_user_data_scope_denials(user_id,scope_type) "
+                "values(9182300,'cash_account')"
+            )
+        )
+        assert client.get(base + "/lines", headers=auth[0]).status_code == 403
+        session.execute(
+            text(
+                "delete from app_user_data_scope_denials "
+                "where user_id=9182300 and scope_type='cash_account'"
+            )
+        )
+        assert client.get(base + "/lines", headers=auth[0]).status_code == 200
         for n in roles:
             session.execute(
                 text("delete from app_role_permissions where role_id=:role"), dict(role=roles[n])
