@@ -26,17 +26,25 @@ backend() {
   uv run python -c "import app.main"
 }
 frontend() {
-  echo "[preflight] frontend"
+  local suite="${1:-all}"
+  echo "[preflight] frontend $suite"
   cd "$ROOT/frontend"
   test -f package-lock.json || { echo "Missing frontend/package-lock.json" >&2; exit 1; }
   npm ci
-  npm run lint --if-present
-  npm run typecheck --if-present
-  npm run test --if-present -- --run
-  npm run build --if-present
+  if [[ "$suite" == all || "$suite" == static ]]; then
+    npm run lint --if-present
+    npm run typecheck --if-present
+  fi
+  if [[ "$suite" == all || "$suite" == unit ]]; then
+    npm run test --if-present -- --run
+  fi
+  if [[ "$suite" == all || "$suite" == static ]]; then
+    npm run build --if-present
+  fi
+  [[ "$suite" == all || "$suite" == e2e ]] || return 0
   if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['test:e2e'] ? 0 : 1)"; then
     if [[ "${CI:-}" == "true" ]]; then
-      npx playwright install --with-deps
+      npx playwright install --with-deps chromium
     else
       npx playwright install
     fi
@@ -47,11 +55,12 @@ case "$MODE" in
   rules) rules ;;
   backend) backend ;;
   frontend) frontend ;;
+  frontend-static|frontend-unit|frontend-e2e) frontend "${MODE#frontend-}" ;;
   all)
     rules
     [[ ! -f backend/pyproject.toml ]] || backend
     [[ ! -f frontend/package.json ]] || frontend
     ;;
-  *) echo "Usage: bash scripts/ci-preflight.sh [rules|backend|frontend|all]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/ci-preflight.sh [rules|backend|frontend|frontend-static|frontend-unit|frontend-e2e|all]" >&2; exit 2 ;;
 esac
 echo "[preflight] PASS: $MODE"

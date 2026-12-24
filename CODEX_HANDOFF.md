@@ -1,3 +1,7 @@
+# ci-p0-1224 前端 CI 并行
+
+基线 d0f41b9d。用 scripts/ci-preflight.sh 的 frontend-static、frontend-unit、frontend-e2e 分别复验，frontend 仍跑全套。CI 两个 worker，默认 E2E 仅使用 Chromium。新增浏览器项目时需同步更新安装列表。原 frontend-if-present 汇总三组结果，三个工作流仅自动取消同 PR 的过期运行。实测与验证见 PR。无生产变更，回退本 PR 即可恢复串行。
+
 # fin-its-1224 预留金核验与 ITS调拨费展示
 
 基线 aa83a4af，见 PRPs/fin-its-1224.md。预留金只在同店同期核对应付，正负方向或证据异常保留 payable。使用原始账单净额算利润，保留缺成本、缺汇率等校验。复用费用字典、筛选、审核、回款提示和 Excel 原文列。无新增权限、接口、表或迁移。回退应用版本，已算结果不自动重写。未部署、未重算。

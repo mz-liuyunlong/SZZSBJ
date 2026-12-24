@@ -8,8 +8,8 @@ export default defineConfig({
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
     testTimeout: 15_000,
-    fileParallelism: false,
-    maxWorkers: 1,
+    fileParallelism: process.env.CI === 'true',
+    maxWorkers: process.env.CI === 'true' ? 2 : 1,
     hookTimeout: 15_000,
   },
   server: {

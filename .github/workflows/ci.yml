@@ -6,6 +6,10 @@ on:
   push:
     branches: [dev, main, develop]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rule-pack-check:
     runs-on: ubuntu-latest
@@ -122,8 +126,12 @@ jobs:
           uv run alembic current --check-heads
           uv run pytest -q -rs tests/modules/ai_runtime/test_postgresql_acceptance.py
 
-  frontend-if-present:
+  frontend:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [static, unit, e2e]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -138,7 +146,16 @@ jobs:
         if: hashFiles('frontend/package.json') != ''
         working-directory: .
         run: |
-          bash scripts/ci-preflight.sh frontend
+          bash scripts/ci-preflight.sh frontend-${{ matrix.suite }}
+
+  # Preserve the original required check and propagate every matrix failure.
+  frontend-if-present:
+    needs: frontend
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all frontend checks
+        run: test "${{ needs.frontend.result }}" = success
 
   backend-if-present:
     runs-on: ubuntu-latest
