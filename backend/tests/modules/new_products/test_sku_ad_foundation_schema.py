@@ -79,10 +79,10 @@ def test_schema_only_and_orm_parity():
             )
             assert sql.count(old_check) == 1
             sql = sql.replace(old_check, new_check)
-            # 0136 adds a page index to the original observations table. CONCURRENTLY
+            # 0139 adds a page index to the original observations table. CONCURRENTLY
             # affects how PostgreSQL builds the index, not its stored definition.
             evidence = runpy.run_path(
-                str(ROOT / "backend/alembic/versions/20261224_0136_ads_evidence.py")
+                str(ROOT / "backend/alembic/versions/20261224_0139_ads_evidence.py")
             )
             offset = out.tell()
             with Operations.context(ctx):

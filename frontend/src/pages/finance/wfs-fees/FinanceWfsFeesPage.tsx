@@ -25,6 +25,11 @@ import { hasPermission } from "@/shared/permissions/mockAccess";
 import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
+import { useSearchParams } from "react-router-dom";
+import BackfillButton from "./BackfillButton";
+import { periodRange } from "./periodPicker";
+import { PeriodDetail, PeriodList } from "./PeriodBoard";
+import AmountDialog from "./AmountDialog";
 import AdjustModal from "./AdjustModal";
 import ChecksBar from "./ChecksBar";
 import ImportDrawer from "./ImportDrawer";
@@ -38,6 +43,7 @@ import {
 import "./wfs-fees.css";
 
 const HELP: HelpSection[] = [
+  { title: "账期对账", body: "选结算日可查看同日多店。点详情查看整期明细，点分类差异查看各项金额。整期差额按账单减报表计算，绝对差小于 0.015 美元认定总额一致。总额一致仍可有分类差异。缺报表需先补齐。核实只记原因，不修改金额。" },
   { title: "这页做什么", body: "沃尔玛 WFS 收的各项费用，按店铺、账单期、费用类型落到每个商品（ITEM ID）上，给结算利润、订单审核取数。一张表，「费用类型」一列区分。" },
   { title: "费用范围", body: `结算报表里的服务费（费用返还、丢失赔付、${ITS_FEE_NAME}、移除、弃置、找回冲回、新卖家补贴返还、仓内损坏赔付、退货中心弃置、预处理、多渠道履约、其他扣费）+ 退货处理费；仓储费（仓储费报表，按 GTIN）；入库运输费（入库运输报告，按货件分到商品）。配送费不进这张表。` },
   { title: "金额", body: "我方视角，美元：正数 = Walmart 付给我们（赔付 / 返还），负数 = 扣费。" },
@@ -79,37 +85,63 @@ export interface Row extends Omit<ApiLine, "children"> {
   parentId: string; share?: string; shareBasis?: string;
 }
 
-function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
-  const [filter, setFilter] = useState<LineFilter>({ page: 1, page_size: PAGE_SIZE });
+function FinanceWfsFeesPage({page}: {page: NavigationPage}) {
+  const [params] = useSearchParams();
+  const identity = ["view","store","key","fee"].map(k=>params.get(k));
+  return <Workbench key={JSON.stringify(identity)} page={page} />;
+}
+
+function Workbench({ page }: { page: NavigationPage }) {
+  const [params, navigate] = useSearchParams();
+  const view = params.get("view") ?? "periods";
+  const list = view === "periods";
+  const scoped = !list && !!params.get("store") && params.has("key");
+  const fixed = scoped ? {store_id: params.get("store")!, report_key: params.get("key") || undefined, unassigned: !params.get("key")} : {};
+  const fee = params.get("fee") || undefined;
+  const [filter, setFilter] = useState<LineFilter>({ ...fixed, fee_type: fee, page: 1, page_size: PAGE_SIZE });
   const [q, setQ] = useState("");
   const [importOpen, setImportOpen] = useState(false);
   const [adjusting, setAdjusting] = useState<Row>();
   const [columnKeys, setColumnKeys] = useState<string[]>(readWfsColumns);
   const [columnConfigOpen, setColumnConfigOpen] = useState(false);
-  const [statisticsVisible, setStatisticsVisible] = useState(true);
+  const [statisticsVisible, setStatisticsVisible] = useState(!scoped);
   const applyColumns = (keys: string[]) => { setColumnKeys(keys); writeWfsColumns(keys); setColumnConfigOpen(false); };
   // 筛选都可多选（Rocky 11-13）：页面上存数组，传接口时逗号拼接
-  const [picked, setPicked] = useState<{ stores: string[]; periods: string[]; types: string[]; sources: FeeSource[]; groups: AttributionGroup[]; splits: string[] }>({ stores: [], periods: [], types: [], sources: [], groups: [], splits: [] });
+  const [picked, setPicked] = useState<{ stores: string[]; periods: string[]; types: string[]; sources: FeeSource[]; groups: AttributionGroup[]; splits: string[] }>({ stores: [], periods: [], types: fee ? [fee] : [], sources: [], groups: [], splits: [] });
   const join = (values: string[]) => (values.length ? values.join(",") : undefined);
   const [messageApi, messageHolder] = message.useMessage();
   const types = useFeeTypes();
   const periods = useBillPeriods();
-  const lines = useLines(filter);
+  const lines = useLines(filter, view === "lines");
   const adjustingLine = adjusting ? (lines.data?.items ?? []).find((l) => l.id === adjusting.parentId) : undefined;
-  const summary = useSummary(filter);
+  const summary = useSummary(filter, view === "lines");
   const refresh = useWfsRefresh();
   const reportSync = useReportSync();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
+  const [amountLine,setAmountLine] = useState<ApiLine>();
+  const canEdit = hasPermission(me.data?.permissions, "action:finance:wfs-fees:amount-edit");
+  const canAdjust = hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust");
   const canPull = hasPermission(me.data?.permissions, "action:finance:wfs-fees:sync");
+  const detailPeriod = periods.data?.find((p) => p.store_id === params.get("store") && p.report_key === params.get("key"));
+  const selectedPeriods = new Set(list ? params.getAll("period") : picked.periods);
+  const selectedStores = list ? params.getAll("store_id") : picked.stores;
+  const backfill = canPull && ["integrations:read", "integrations:execute", "action:data-center:task-center:execute"].every((key) => hasPermission(me.data?.permissions,key)) && (
+    <BackfillButton enabled={reportSync.data?.enabled}
+      stores={scoped ? [params.get("store")!] : selectedStores}
+      periods={scoped ? (detailPeriod ? [detailPeriod] : []) : (periods.data ?? []).filter((p) =>
+        p.report_key && selectedPeriods.has(list ? p.store_id + "|" + p.report_key : p.report_key) &&
+        (!selectedStores.length || selectedStores.includes(p.store_id)))}
+      onDone={() => void refresh()} />
+  );
   const [records, setRecords] = useState<{ open: boolean; status?: JobStatus[] }>({ open: false });
 
-  const storeCode = useMemo(() => new Map((periods.data ?? []).map((p) => [p.store_id, p.store_code])), [periods.data]);
+  const storeCode = useMemo(() => new Map((periods.data ?? []).map((p) => [p.store_id, p.store_name || p.store_code])), [periods.data]);
   const typeName = useMemo(() => new Map((types.data ?? []).map((t) => [t.code, walmartFeeName(t.code, t.name)])), [types.data]);
   const stores = useMemo(() => Array.from(storeCode.entries()).sort((a, b) => a[1].localeCompare(b[1])), [storeCode]);
   const periodOptions = useMemo(() => {
     const list = (periods.data ?? []).filter((p) => !picked.stores.length || picked.stores.includes(p.store_id));
     const seen = new Map<string, string>();
-    for (const p of list) if (p.report_key) seen.set(p.report_key, `${p.report_date}${picked.stores.length === 1 ? "" : ` · ${p.store_code}`}${p.period_start_date ? `（${p.period_start_date} ~ ${p.period_end_date}）` : ""}`);
+    for (const p of list) if (p.report_key) seen.set(p.report_key, `${p.report_date}${picked.stores.length === 1 ? "" : ` · ${p.store_name || p.store_code}`} ｜ ${periodRange(p)}`);
     return Array.from(seen.entries()).map(([value, label]) => ({ value, label })).sort((a, b) => b.label.localeCompare(a.label));
   }, [periods.data, picked.stores]);
 
@@ -126,7 +158,7 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
   const set = (patch: Partial<LineFilter>) => setFilter((current) => ({ ...current, ...patch, page: 1 }));
 
   const columns: ProColumns<Row>[] = [
-    { key: "store", title: "店铺", width: 84, fixed: "left", render: (_, row) => row.storeCode },
+    { key: "store", title: "店铺", width: 218, ellipsis: true, fixed: "left", render: (_, row) => row.storeCode },
     { key: "report_date", title: "账单日", width: 100, render: (_, row) => row.report_date ?? <Typography.Text type="secondary">未归期</Typography.Text> },
     { key: "date_charged", title: "扣费日期", width: 100, render: (_, row) => row.date_charged },
     { key: "transaction_date", title: "交易日期", width: 100, render: (_, row) => row.transaction_date },
@@ -145,7 +177,18 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
     { key: "basis", title: "依据", width: 240, ellipsis: true, render: (_, row) => { const text = [ATTRIBUTION_TEXT[row.attribution], row.allocation_basis, row.bill_match].filter(Boolean).join(" · "); return <Tooltip title={text}>{text}</Tooltip>; } },
     { key: "source", title: "来源", width: 110, render: (_, row) => <span>{SOURCE_TEXT[row.fee_source]}{row.missing_since ? <Tag color="default" bordered={false}>重传后消失</Tag> : null}</span> },
     { key: "detail", title: "说明", width: 300, render: (_, row) => (row.detail ? <Tooltip title={row.detail}><Bi zh={detailText(row.detail)} en={row.detail} /></Tooltip> : "—") },
-    { key: "actions", title: "操作", width: 72, fixed: "right", render: (_, row) => (row.share || !row.gtin ? <Button type="link" size="small" onClick={() => setAdjusting(row)}>调整</Button> : null) },
+    { key: "actions", title: "操作", width: 158, fixed: "right", render: (_, row) => (
+      <Space size={0}>
+        {canAdjust && !row.edited && (row.share || !row.gtin || row.attribution==="unmatched") &&
+          <Button type="link" size="small" onClick={() => setAdjusting(row)}>调整</Button>}
+        {((canEdit && row.report_key) || row.edit_version>0) &&
+          <Button type="link" size="small" danger={row.edit_conflict}
+            onClick={()=>setAmountLine(lines.data?.items.find(item=>item.id===row.parentId))}>
+            {row.edit_conflict ? "编辑待复核" : !canEdit ? "平账记录" : row.edited ? "已编辑" : row.share ? "编辑原行" : "编辑金额"}
+          </Button>}
+      </Space>
+    ) },
+
   ];
 
   // 按列配置的顺序和显示与否取列（店铺、操作固定）
@@ -158,12 +201,13 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
   const pageQuantity = rows.reduce((sum, row) => sum + (num(row.quantity) ?? 0), 0);
   const toolbar = (
     <>
+      {!scoped && <><Button onClick={()=>navigate({})}>账期列表</Button><Button type="primary">费用明细</Button>
       <ReportFacetSelect mode="multiple" ariaLabel="店铺" placeholder="店铺" unit="家" value={picked.stores}
         options={stores.map(([value, label]) => ({ value, label }))}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, stores: next, periods: [] })); set({ store_id: join(next), report_key: undefined }); }} />
-      <ReportFacetSelect mode="multiple" ariaLabel="账单期" placeholder="账单期" unit="期" value={picked.periods} popupWidth={320}
+      <ReportFacetSelect mode="multiple" ariaLabel="账单期" placeholder="账单期" unit="期" value={picked.periods} popupWidth={620}
         options={periodOptions}
-        onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, periods: next })); set({ report_key: join(next) }); }} />
+        onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, periods: next })); set({ report_key: join(next) }); }} /></>}
       <ReportFacetSelect mode="multiple" ariaLabel="费用类型" placeholder="费用类型" unit="类" value={picked.types}
         options={(types.data ?? []).map((t) => ({ value: t.code, label: typeName.get(t.code) ?? t.name }))}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, types: next })); set({ fee_type: join(next) }); }} />
@@ -177,12 +221,13 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
         options={(Object.keys(SPLIT_TEXT) as ("yes" | "no")[]).map((value) => ({ value, label: SPLIT_TEXT[value] }))}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, splits: next })); set({ split: join(next) }); }} />
       <Input.Search allowClear placeholder="商品 ID / SKU / 条码 / 货件号" style={{ width: 260 }} value={q} onChange={(e) => setQ(e.target.value)} onSearch={(value) => set({ q: value.trim() || undefined })} />
-      <ResetButton onClick={() => { setQ(""); setPicked({ stores: [], periods: [], types: [], sources: [], groups: [], splits: [] }); setFilter({ page: 1, page_size: PAGE_SIZE }); }} />
+      <ResetButton onClick={() => { setQ(""); setPicked({ stores: [], periods: [], types: [], sources: [], groups: [], splits: [] }); setFilter({ ...fixed, page: 1, page_size: PAGE_SIZE }); }} />
       <Space className="finance-board__toolbar-actions" size={8}>
         <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
           {statisticsVisible ? "隐藏统计" : "显示统计"}
         </Button>
-        {canPull && <PullButton status={reportSync.data} onDone={() => { void reportSync.refetch(); void refresh(); }} />}
+        {backfill}
+      {canPull && <PullButton status={reportSync.data} onDone={() => { void reportSync.refetch(); void refresh(); }} />}
         <Button onClick={() => setRecords({ open: true })}>拉取记录</Button>
         <Button type="primary" onClick={() => setImportOpen(true)}>导入</Button>
         <Tooltip title="导出当前这一页的行（含分摊行）；要导更多请加筛选"><Button onClick={() => exportLines(rows, typeName)} disabled={!rows.length}>导出本页</Button></Tooltip>
@@ -215,14 +260,12 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
   };
   const subtitle = lines.data ? `${lines.data.total.toLocaleString()} 笔 · 第 ${lines.data.page} 页${total != null ? ` · 筛选范围合计 ${total < 0 ? "-" : ""}$${Math.abs(total).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""}` : "";
 
-  return (
-    <PageShell page={page} headerActions={<HelpButton title="WFS 费用明细" sections={HELP} />}>
-      {messageHolder}
+  const lineBoard = (
       <FinanceBoardFrame title="WFS 费用明细" subtitle={subtitle} preview={false} loading={lines.isPending} toolbar={toolbar}
         summary={<>
           {statisticsVisible && <ManagementStatCards<StatKey> ariaLabel="WFS 费用统计" className="fin-wfs__cards" cards={statCards} activeKey={activeStat} onCardClick={pickStat} />}
           <PullAlerts status={reportSync.data} onOpenRecords={(status) => setRecords({ open: true, status })} />
-          <ChecksBar storeId={filter.store_id} reportKey={filter.report_key} storeCode={storeCode} typeName={typeName} onChanged={() => void refresh()} />
+          {!filter.unassigned && <ChecksBar storeId={filter.store_id} reportKey={filter.report_key} storeCode={storeCode} typeName={typeName} onChanged={() => void refresh()} />}
         </>}>
         {lines.error ? <Alert type="error" showIcon message={wfsErrorText(lines.error)} /> : (
           <BoardTable<Row> label="WFS 费用明细表格" rowKey="key" rows={rows} columns={shownColumns} resizeKey="finance-wfs-fees" pageSize={PAGE_SIZE}
@@ -243,9 +286,24 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
             emptyTitle="没有费用" emptyText={filter.store_id || filter.report_key || filter.fee_type || filter.q ? "当前筛选下没有费用" : "还没有导入或拉取任何报表，点右上角「立即拉取」或「导入」"} />
         )}
       </FinanceBoardFrame>
+  );
+  return (
+    <PageShell page={page} headerActions={<HelpButton title="WFS 费用明细" sections={HELP} />}>
+      {messageHolder}
+      {list ? <PeriodList periods={periods.data ?? []}
+        actions={<Space className="finance-board__toolbar-actions">
+          {backfill}
+      {canPull && <PullButton status={reportSync.data} onDone={() => void refresh()} />}
+          <Button onClick={() => setRecords({open:true})}>拉取记录</Button>
+          <Button type="primary" onClick={()=>setImportOpen(true)}>导入</Button>
+        </Space>}
+        notice={<PullAlerts status={reportSync.data} onOpenRecords={(status)=>setRecords({open:true,status})} />} />
+        : scoped ? <PeriodDetail period={detailPeriod} storeName={storeCode.get(params.get("store") ?? "")}>{lineBoard}</PeriodDetail> : lineBoard}
       {records.open && <PullRecordsDrawer open initialStatus={records.status} stores={reportSync.data?.stores ?? []} onClose={() => setRecords({ open: false })} />}
       <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={WFS_COLUMN_GROUPS} fixedKeys={WFS_FIXED_KEYS} defaultKeys={WFS_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置只保存在本浏览器")} />
+      {amountLine && <AmountDialog line={amountLine} canEdit={canEdit} onClose={()=>setAmountLine(undefined)}
+        onDone={()=>{setAmountLine(undefined);void messageApi.success("平账记录已保存");void refresh();}}/>}
       {adjusting && adjustingLine && <AdjustModal key={adjustingLine.id} row={adjustingLine} title={`调整归属 · ${adjusting.storeCode} · ${adjusting.typeName} · ${adjusting.date_charged}`} onClose={() => setAdjusting(undefined)} onDone={() => { setAdjusting(undefined); void messageApi.success("已调整"); void refresh(); }} />}
     </PageShell>
   );

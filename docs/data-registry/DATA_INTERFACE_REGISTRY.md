@@ -859,3 +859,19 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 ADS-BILLING-1223 增补 · 八店授权读取和受控批次入库使用同一事实表，详见 [八店契约](../api/ads-billing-cn2501.md)。正式来源 ads:店铺编码，设备接口仅限本机，禁止用于财务结算。
 
 ADS-RECON-1223 · [对账接口](../api/ads-billing-reconciliation.md) · [来源决策](../data-sources/decisions/ads-billing-reconciliation-decision.md) · [PRP](../../PRPs/ads-billing-reconciliation.md)。GET /api/ads/billing/reconciliation 按正式店铺、广告主和账期读取 ADS 当前版本、已发布日报及有效结算流水。同一结算报表内的广告抵扣返还与原扣款按唯一证据组合核对。只读候选，不自动审核或核销，不影响利润。
+
+## 2026-12-24 WFS 账期核对查询
+
+GET /api/finance/wfs-fees/periods/reconciliation，reconcileFinanceWfsPeriods，财务 WFS 模块只读，账号 × 店铺 × 账期。来源、权限与新鲜度见[数据源决策](../data-sources/decisions/finance-wfs-period-review.md)和[接口说明](../api/finance-wfs-fees.md)。同一 PostgreSQL 快照汇总有效行，明细和汇总支持 unassigned，0136 登记金额字段，尚未部署。
+
+## WFS 平账（0137）
+
+财务 → WFS 费用明细。GET /api/finance/wfs-fees/lines/{line_id}/amount-edits，POST 同路径及 /api/finance/wfs-fees/lines/{line_id}/amount-preview。manual_wfs_amount_versions 仅追加，fact_walmart_wfs_fee_lines.override_usd 为当前投影。读写授权、撤销和冲突见[接口说明](../api/finance-wfs-fees.md)。未启用审批或利润准入。
+
+## WFS 审批（0138，关闭）
+
+POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/history。按账号、店铺、账期、版本读取 cfg_wfs_period_review、audit_wfs_period_actions、ops_walmart_wfs_report_jobs 和核对快照。同步成功后在已批准范围内自动确认容差内金额。超差由 adjust 权限逐期确认并留痕，财务人工初审、终审。详见[接口说明](../api/finance-wfs-fees.md)。
+
+## WFS 账期与结算利润
+
+店月汇总和重算按账单日读取已批准的 cfg_wfs_period_review 和 WFS 当前审批快照，启用范围内使用有效费用并记录 wfs_snapshot。默认关闭，不回填。详见[结算利润接口](../api/finance-settlement-profit.md)。

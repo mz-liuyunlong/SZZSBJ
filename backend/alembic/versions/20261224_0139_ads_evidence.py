@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "20261224_0136_ads_evidence"
-down_revision = "20261223_0135_ads_permission"
+revision = "20261224_0139_ads_evidence"
+down_revision = "20261224_0138_wfs_period_review"
 branch_labels = None
 depends_on = None
 
