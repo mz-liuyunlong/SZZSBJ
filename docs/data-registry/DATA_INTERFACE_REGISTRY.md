@@ -853,3 +853,7 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 任务中心 WFS 进度沿用原任务，`wfs_reports[].download_ready` 来自任务最近一次 Walmart READY 状态。已提交时默认显示等待平台生成，就绪显示待下载。仓储费满一小时仍在生成则重新申请，每任务最多提交三次，详见 [WFS 报表运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
 
 ADS-BILLING-1223 增补 · 八店授权读取和受控批次入库使用同一事实表，详见 [八店契约](../api/ads-billing-cn2501.md)。正式来源 ads:店铺编码，设备接口仅限本机，禁止用于财务结算。
+
+## 2026-12-24 WFS 账期核对查询
+
+GET /api/finance/wfs-fees/periods/reconciliation，reconcileFinanceWfsPeriods，财务 WFS 模块只读，账号 × 店铺 × 账期。来源、权限与新鲜度见[数据源决策](../data-sources/decisions/finance-wfs-period-review.md)和[接口说明](../api/finance-wfs-fees.md)。同一 PostgreSQL 快照汇总有效行，明细和汇总支持 unassigned，0136 登记金额字段，尚未部署。

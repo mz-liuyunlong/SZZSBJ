@@ -16,6 +16,7 @@ from urllib.parse import unquote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
@@ -23,7 +24,8 @@ from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
-from app.modules.wfs_fees import reader
+from app.modules.wfs_fees import period_read, reader
+from app.modules.wfs_fees.models import WalmartWfsFeeLine
 from app.modules.wfs_fees.parsing import ParseError, expand_upload
 from app.modules.wfs_fees.report_sync import page as report_page
 from app.modules.wfs_fees.schemas import (
@@ -107,14 +109,67 @@ def list_fee_types(request: Request, _: viewer) -> SuccessEnvelope[list[WfsFeeTy
     summary="店铺 × 账单期（领星账单），做筛选用",
 )
 def list_periods(
-    request: Request, session: db_session, _: viewer
+    request: Request, session: db_session, principal: viewer
 ) -> SuccessEnvelope[WfsFeePeriodListData, None]:
     return success_response(
-        request, data=WfsFeePeriodListData(items=reader.list_periods(session, SOURCE_REF))
+        request,
+        data=WfsFeePeriodListData(
+            items=reader.list_periods(
+                session, SOURCE_REF, period_read.allowed_stores(session, principal, [])
+            )
+        ),
     )
 
 
+def _scoped_csv(session: Session, actor: Principal, requested: str | None) -> str | None:
+    stores = period_read.allowed_stores(session, actor, requested.split(",") if requested else [])
+    return ",".join(stores) if stores is not None else None
+
+
+@router.get(
+    "/periods/reconciliation",
+    responses=ERRORS,
+    operation_id="reconcileFinanceWfsPeriods",
+    summary="按店铺与账期核对 WFS 账单及报表，含分类与未归期异常",
+)
+def reconcile_periods(
+    request: Request,
+    session: db_session,
+    principal: viewer,
+    store_id: Annotated[list[str] | None, Query(max_length=100)] = None,
+    report_key: Annotated[list[str] | None, Query(max_length=500)] = None,
+    period: Annotated[list[str] | None, Query(max_length=500)] = None,
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
+    status: period_read.Status | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> SuccessEnvelope[period_read.PeriodPage, period_read.PeriodMeta]:
+    pairs: set[tuple[str, str]] = set()
+    for token in period or []:
+        sid, _, key = token.partition("|")
+        if not sid.isdecimal() or not key or len(key) > 64 or report_key:
+            raise ApiError(code="INVALID_PERIOD", status_code=422)
+        pairs.add((sid, key))
+    stores = period_read.allowed_stores(session, principal, store_id or [])
+    if stores is not None and any(sid not in stores for sid, _ in pairs):
+        raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
+    data = period_read.read_periods(
+        session,
+        stores=stores,
+        keys=report_key or [key for _, key in pairs],
+        pairs=pairs,
+        month=month,
+        status=status,
+        page=page,
+        page_size=page_size,
+    )
+    return success_response(request, data=data, meta=period_read.PeriodMeta())
+
+
 def line_filter(
+    session: db_session,
+    principal: viewer,
+    unassigned: bool = False,
     store_id: Annotated[str | None, Query(pattern=r"^[0-9]+(,[0-9]+)*$", max_length=600)] = None,
     report_key: Annotated[str | None, Query(max_length=2000)] = None,
     fee_type: Annotated[str | None, Query(max_length=600)] = None,
@@ -132,7 +187,8 @@ def line_filter(
 ) -> reader.LineFilter:
     """明细和合计共用的筛选；都可逗号分隔多选（Rocky 11-13）。split = 有 / 无分摊。"""
     return reader.LineFilter(
-        store_id=store_id,
+        store_id=_scoped_csv(session, principal, store_id),
+        unassigned=unassigned,
         report_key=report_key,
         fee_type=fee_type,
         fee_source=fee_source,
@@ -199,7 +255,7 @@ def summarize(
 def list_checks(
     request: Request,
     session: db_session,
-    _: viewer,
+    principal: viewer,
     store_id: Annotated[str | None, Query(pattern=r"^[0-9]+(,[0-9]+)*$", max_length=600)] = None,
     report_key: Annotated[str | None, Query(max_length=2000)] = None,
     only_problem: bool = True,
@@ -208,7 +264,10 @@ def list_checks(
         request,
         data=WfsFeeCheckListData(
             items=reader.list_checks(
-                session, store_id=store_id, report_key=report_key, only_problem=only_problem
+                session,
+                store_id=_scoped_csv(session, principal, store_id),
+                report_key=report_key,
+                only_problem=only_problem,
             )
         ),
     )
@@ -223,7 +282,7 @@ def list_checks(
 def list_files(
     request: Request,
     session: db_session,
-    _: viewer,
+    principal: viewer,
     store_id: Annotated[str | None, Query(pattern=r"^[0-9]+(,[0-9]+)*$", max_length=600)] = None,
     fee_source: Annotated[
         str | None, Query(pattern=r"^(settlement|storage|inbound)(,(settlement|storage|inbound))*$")
@@ -232,7 +291,9 @@ def list_files(
     return success_response(
         request,
         data=WfsFeeFileListData(
-            items=reader.list_files(session, store_id=store_id, fee_source=fee_source)
+            items=reader.list_files(
+                session, store_id=_scoped_csv(session, principal, store_id), fee_source=fee_source
+            )
         ),
     )
 
@@ -293,6 +354,14 @@ def adjust_line(
     line_id: UUID,
     body: WfsFeeAdjustRequest,
 ) -> SuccessEnvelope[WfsFeeLineRead, None]:
+    stores = period_read.allowed_stores(session, principal, [])
+    target = session.scalar(
+        select(WalmartWfsFeeLine.store_id).where(
+            WalmartWfsFeeLine.id == line_id, WalmartWfsFeeLine.source_account_ref == SOURCE_REF
+        )
+    )
+    if target is None or (stores is not None and target not in stores):
+        raise ApiError(code="WFS_FEE_LINE_NOT_FOUND", status_code=404)
     try:
         row = WfsFeeService(session, get_settings()).adjust(
             line_id,
@@ -318,6 +387,7 @@ def adjust_line(
 def verify_check(
     request: Request, session: db_session, principal: adjuster, body: WfsFeeVerifyRequest
 ) -> SuccessEnvelope[WfsFeeCheckRead, None]:
+    period_read.allowed_stores(session, principal, [body.store_id])
     try:
         check = WfsFeeService(session, get_settings()).verify_check(
             store_id=body.store_id,

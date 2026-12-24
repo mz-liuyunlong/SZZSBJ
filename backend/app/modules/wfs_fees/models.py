@@ -88,7 +88,7 @@ class WalmartWfsFeeFile(Base):
     )
 
 
-def not_superseded(column):  # type: ignore[no-untyped-def]
+def not_superseded(column: Any) -> Any:
     """SQL 条件：extra 里没有 superseded_by_file（给列表 / 合计 / 核对用）。"""
     return ~column.has_key(SUPERSEDED_BY_KEY)
 

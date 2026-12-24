@@ -95,3 +95,13 @@ PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH
 - 核对（`mart_walmart_wfs_fee_checks`）两边都不含配送费；重传空报表（按商品行全部标 missing）后，该期核对也重算，回到汇总行口径。
 - 账单期（`report_key`）只在导入时按当时已同步的领星账单归期，之后不自动补：**先同步沃尔玛账单，再导 WFS 报表**。账单晚到的，重导同一份文件即可重新归期并重算顶掉标记。
 - 上线步骤：线上任务中心若已登记 `walmart` / `walmartWfsFeeReports` 接口，停用（`is_enabled=false`）或归档；按票据重导 16 个历史结算 CSV（同一份文件重传只补行、不重复入账）。
+
+## 账期核对查询（切片一）
+
+GET `/api/finance/wfs-fees/periods/reconciliation` 只读，operationId 为 reconcileFinanceWfsPeriods。保留原 /periods 作为筛选器。统一响应 data.items 含店铺、账期、起止、账单日、currency_code、bill_amount、report_amount、delta、双方笔数、分类差异数 differences、待归属笔数 unresolved、缺失来源 missing_sources 与 categories 分类明细。金额精确十进制字符串，缺侧和无法比较的差额为 null。meta 记录来源与表。
+
+参数 store_id、report_key、period 可重复，period 取 店铺ID|账期键 以支持多店精确匹配，与 report_key 互斥。month 按账单日 YYYY-MM，status 按整期状态筛选，page 从 1 开始，page_size 默认 50、上限 100。total 为过滤后数量，counts 为选择状态前的分组数量。未归期明细通过 /lines、/summary 加 unassigned=true 查询。
+
+matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异抵消。bill_only、report_only、unassigned、pending_period、currency_error、missing_report 分别为仅账单、仅报表、未归期、账期未就绪、币种异常、缺少对应报表。no_fees 只表示当前两侧无费用记录。金额核对不代表来源完整、自动初审或月结放行。专报缺失按来源类别提示，读取不写归期和审批状态。
+
+401 未登录，403 无权限或无店铺范围，422 参数非法。0136 只注册 field:finance:wfs-fees:amount，不给角色自动授权。上线前管理员须为授权用户配置此字段与店铺范围，结合 page:finance:wfs-fees:view 使用。账期选项、明细、汇总、核对和文件同受保护，调整与核实继续要求动作权限。回退先撤销新增字段授权，再回退 0136。
