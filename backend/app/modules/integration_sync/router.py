@@ -189,7 +189,7 @@ def wfs_report_options(
     config = wfs.checked_config(session, config_id, account_refs)
     return success_response(
         request,
-        data=wfs.options(session, config, principal.user_id),
+        data=wfs.display_options(session, config, principal.user_id, utc_now()),
         meta=_meta("gov_integration_sync_configs"),
     )
 
@@ -208,8 +208,20 @@ def wfs_report_preview(
     account_refs: source_scope,
 ) -> SuccessEnvelope[list[wfs.PreviewRow], ReadMeta]:
     config = wfs.checked_config(session, config_id, account_refs)
-    selected = wfs.targets(payload, wfs.options(session, config, principal.user_id), utc_now())
-    rows = [wfs.decide(session, target)[0] for target in selected]
+    now = utc_now()
+    available = wfs.display_options(session, config, principal.user_id, now)
+    selected = wfs.targets(payload, available, now)
+    states = {(p.store_id, p.start, p.end): p.state for p in available.storage_periods}
+    rows = []
+    for target in selected:
+        row = wfs.decide(session, target)[0]
+        if target.report_type == "WFS_STORAGE_FEE":
+            state = states[target.store_id, target.start, target.end]
+            if state == "covered":
+                row.action = "imported"
+            elif state in ("partial", "review"):
+                row.action = "review"
+        rows.append(row)
     return success_response(request, data=rows, meta=_meta("ops_walmart_wfs_report_jobs"))
 
 
@@ -228,7 +240,9 @@ def wfs_report_backfill(
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncRunCreated, ReadMeta]:
     config = wfs.checked_config(session, config_id, account_refs)
-    selected = wfs.targets(payload, wfs.options(session, config, principal.user_id), utc_now())
+    now = utc_now()
+    available = wfs.display_options(session, config, principal.user_id, now)
+    selected = wfs.targets(payload, available, now)
     if selected != payload.confirmed:
         from app.core.api import ApiError
 

@@ -20,3 +20,10 @@
 | 原件 ARCHIVE_ONLY | 沿用现有归档和个人信息检查。原件用于追溯；预览只读授权、任务元数据和配置。 |
 
 数据源批准沿用 WF-1 的子服务器路线。正式共享网关支持报表契约，但此财务调用方尚走 store_server。严格共享模式拒绝此路径；本任务不授权更改模式或迁移调用方。生产线路就绪、真实申请及对账需另有票据。
+
+
+## 2026-12-24 仓储费账期补充
+
+负责人确认手动和定时统一按已结束的实际结算账期补缺。按 primary、授权店铺、有效账单读取 mart_walmart_bill_periods 的 Walmart 起止日。两端都缺失时只接受相同店铺和 report_key 下有效 WFS StorageFee 行唯一的 periodRange。不用交易日期极值、固定 14 天或其他店铺推算。平台结束日为下一期首日，报表请求取前一天为含尾日期。
+
+以 raw_walmart_wfs_fee_files 的 parsed、empty 和 ops_walmart_wfs_report_jobs 的 imported、empty 为已覆盖依据，连续区间可合并。部分重叠保留待核，拒收记录不作为覆盖依据。沿用原权限、网关、任务快照、原件存档和费用入库规则，不重算利润。

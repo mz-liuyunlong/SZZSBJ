@@ -1,10 +1,26 @@
-import { Alert, Checkbox, DatePicker, Form, Input, Modal, Select } from "antd";
+import { Alert, Button, Checkbox, DatePicker, Form, Input, Modal, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { backendRequest } from "@/api/backendApi";
 import { formatSyncTaskOperationError } from "../syncTaskOperationMessages";
 
+type StoragePeriod = {
+  store_id: string;
+  start: string;
+  end: string;
+  state: "missing" | "covered" | "partial" | "active" | "review";
+};
+const rangeKey = (row: StoragePeriod) => row.start + " ～ " + row.end;
+const states = {
+  missing: "待拉",
+  covered: "已覆盖",
+  partial: "部分重叠",
+  active: "处理中",
+  review: "待核",
+};
 type Options = {
   stores: Record<string, string>;
+  store_names?: Record<string, string>;
+  storage_periods?: StoragePeriod[];
   diagnostic: string | null;
   schedule_cron: string | null;
 };
@@ -34,7 +50,7 @@ const errors: Record<string, string> = {
   WFS_STORE_SERVER_V3_REQUIRED: "当前网关模式不支持已登记的财务子服务器线路。",
   DATA_SCOPE_DENIED: "当前账号没有所选店铺的执行权限。",
   WFS_REPORT_INVALID_SETTLEMENT_RANGE: "结算报表限已结束的洛杉矶业务日，含首尾最多 45 天。",
-  WFS_REPORT_INVALID_STORAGE_MONTH: "请选择已结束的月份，上月仓储费从本月 3 日起可补拉。",
+  WFS_REPORT_INVALID_STORAGE_PERIOD: "账期已变化，请重新打开补拉窗口选择实际结算账期。",
   WFS_REPORT_RANGE_BLOCKED: "已有任务冲突或报表需人工复核，请重新预览。",
 };
 
@@ -48,42 +64,85 @@ export default function WfsReportBackfillModal({
   onSubmitted: () => void;
 }) {
   const base = "/api/integrations/sync-configs/" + configId + "/wfs-report-";
+  const [form] = Form.useForm();
   const [options, setOptions] = useState<Options>();
   const [stores, setStores] = useState<string[]>([]);
   const [types, setTypes] = useState<string[]>([]);
   const [period, setPeriod] = useState<[string, string]>();
-  const [month, setMonth] = useState("");
+  const [ranges, setRanges] = useState<string[]>([]);
   const [reason, setReason] = useState("");
   const [rows, setRows] = useState<PreviewRow[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const submission = useRef<string>(undefined);
+  const choices = Object.entries(options?.stores ?? {})
+    .map(([value, code]) => {
+      const name = options?.store_names?.[value];
+      const label = name
+        ? name.startsWith(code)
+          ? name
+          : code + " · " + name
+        : code + " · " + value + "（店铺维表无此店）";
+      return { value, label };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const periods = (options?.storage_periods ?? []).filter((p) => stores.includes(p.store_id));
+  const groups = new Map<string, StoragePeriod[]>();
+  for (const p of periods) {
+    const key = rangeKey(p);
+    groups.set(key, [...(groups.get(key) ?? []), p]);
+  }
+  const rangeOptions = Array.from(groups, ([value, entries]) => {
+    const counts = Object.entries(states).flatMap(([state, label]) => {
+      const count = entries.filter((p) => p.state === state).length;
+      return count ? [label + " " + count + " 店"] : [];
+    });
+    return {
+      value,
+      label: value + " · " + counts.join("，"),
+      disabled: !entries.some((p) => p.state === "missing"),
+    };
+  }).sort((a, b) => b.value.localeCompare(a.value));
+  const selected = periods
+    .filter((p) => ranges.includes(rangeKey(p)) && p.state === "missing")
+    .map(({ store_id, start, end }) => ({ store_id, start, end }));
+  const noPeriod = stores.filter((id) => !periods.some((p) => p.store_id === id));
+
   const settlement = types.includes("SETTLEMENT");
   const storage = types.includes("WFS_STORAGE_FEE");
   const ready =
     stores.length > 0 &&
     types.length > 0 &&
     (!settlement || period) &&
-    (!storage || month) &&
+    (!storage || selected.length > 0) &&
+    (!storage || selected.length + (settlement ? stores.length : 0) <= 200) &&
     reason.trim();
-  const blocked = rows?.some((row) => row.action === "conflict" || row.action === "review");
+  const blocked = rows?.some(
+    (row) =>
+      row.action === "conflict" ||
+      row.action === "review" ||
+      (row.report_type === "WFS_STORAGE_FEE" && row.action !== "check_provider")
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     backendRequest<Options>(base + "options", { signal: controller.signal })
-      .then((result) => setOptions(result.data))
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setOptions(data);
+      })
       .catch((err) => {
         if (!controller.signal.aborted) setError(formatSyncTaskOperationError(err));
       });
     return () => controller.abort();
-  }, [base]);
+  }, [base, form]);
 
   const submit = async () => {
     if (!ready || busy || blocked) return;
     const selection = {
       store_ids: stores,
       ...(settlement && period ? { settlement: { start: period[0], end: period[1] } } : {}),
-      ...(storage ? { storage_month: month } : {}),
+      ...(storage ? { storage_periods: selected } : {}),
     };
     setBusy(true);
     setError("");
@@ -137,6 +196,7 @@ export default function WfsReportBackfillModal({
       okButtonProps={{ disabled: !ready || blocked || !!options?.diagnostic }}
     >
       <Form
+        form={form}
         layout="vertical"
         disabled={busy}
         onValuesChange={() => {
@@ -148,24 +208,59 @@ export default function WfsReportBackfillModal({
         {options?.diagnostic && (
           <Alert type="warning" message={errors[options.diagnostic] ?? options.diagnostic} />
         )}
-        {options && options.schedule_cron !== "*/5 * * * *" && (
+        {options && (
           <Alert
             type="info"
             message={
-              options.schedule_cron
-                ? "建议每 5 分钟推进一次。上海 01:00 前只推进已有任务，只设 00:30 会错过自动排期。"
-                : "定时未开启。每次手动补拉只推进到期步骤，可稍后按原范围再次执行。"
+              options.schedule_cron && options.schedule_cron !== "*/5 * * * *"
+                ? "本次补拉确认一次即可，后台自动跟进。日常定时只设 00:30 会错过自动排期。"
+                : "确认一次即可关闭窗口。后台自动跟进所选报表，无需开启日常定时。请在任务记录查看入库结果或待核原因。"
             }
           />
         )}
-        <Form.Item label="店铺" name="stores" required>
-          <Select
-            mode="multiple"
-            placeholder="选择要补拉的店铺"
-            loading={!options && !error}
-            options={Object.entries(options?.stores ?? {}).map(([value, label]) => ({ value, label }))}
-            onChange={setStores}
-          />
+        <Form.Item
+          label="店铺"
+          required
+          extra={choices.length === 1 ? "当前仅 1 家可用，请核对 WFS 线路及账号店铺权限。" : undefined}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Form.Item name="stores" noStyle>
+              <Select
+                mode="multiple"
+                showSearch
+                allowClear
+                optionFilterProp="label"
+                maxTagCount={2}
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder="按店铺代码或中文名搜索，可多选"
+                loading={!options && !error}
+                options={choices}
+                onChange={(ids: string[]) => {
+                  setStores(ids);
+                  const remaining = ranges.filter((key) =>
+                    groups.get(key)?.some((p) => ids.includes(p.store_id) && p.state === "missing")
+                  );
+                  form.setFieldValue("storagePeriods", remaining);
+                  setRanges(remaining);
+                }}
+              />
+            </Form.Item>
+            <Button
+              disabled={
+                busy || !choices.length || choices.length > 100 || stores.length === choices.length
+              }
+              onClick={() => {
+                const ids = choices.map(({ value }) => value);
+                form.setFieldValue("stores", ids);
+                setStores(ids);
+                submission.current = undefined;
+                setRows(undefined);
+                setError("");
+              }}
+            >
+              全选（{choices.length}）
+            </Button>
+          </div>
         </Form.Item>
         <Form.Item label="报表类型" name="types" required>
           <Checkbox.Group
@@ -182,9 +277,33 @@ export default function WfsReportBackfillModal({
           </Form.Item>
         )}
         {storage && (
-          <Form.Item name="month" label="仓储费自然月" required>
-            <DatePicker picker="month" onChange={(v) => setMonth(v?.format("YYYY-MM") ?? "")} />
+          <Form.Item
+            name="storagePeriods"
+            label="仓储费结算账期"
+            required
+            extra={
+              stores.length === 0
+                ? "请先选择店铺"
+                : noPeriod.length
+                  ? "暂无已结束的实际账期：" + noPeriod.map((id) => options?.stores[id]).join("、")
+                  : "仅补拉所选账期中缺少明细的店铺。已覆盖、处理中或部分重叠的店铺自动跳过。"
+            }
+          >
+            <Select
+              mode="multiple"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="选择已结束的账期，可多选"
+              disabled={busy || !stores.length}
+              options={rangeOptions}
+              notFoundContent="暂无可选账期"
+              onChange={setRanges}
+            />
           </Form.Item>
+        )}
+        {storage && selected.length + (settlement ? stores.length : 0) > 200 && (
+          <Alert type="warning" message="每次最多 200 份报表，请减少店铺或账期。" />
         )}
         <Form.Item name="reason" label="补拉原因" required>
           <Input.TextArea
@@ -197,9 +316,10 @@ export default function WfsReportBackfillModal({
       {rows && (
         <ul aria-label="实际补拉范围">
           {rows.map((row) => (
-            <li key={row.store_code + row.report_type}>
-              {row.store_code} · {row.report_type === "SETTLEMENT" ? "结算" : "仓储"} · {row.start} ～{" "}
-              {row.end} · {actions[row.action]}
+            <li key={[row.store_id, row.report_type, row.start, row.end].join("/")}>
+              {choices.find((choice) => choice.value === row.store_id)?.label ?? row.store_code} ·{" "}
+              {row.report_type === "SETTLEMENT" ? "结算" : "仓储"} · {row.start} ～ {row.end} ·{" "}
+              {actions[row.action]}
             </li>
           ))}
         </ul>

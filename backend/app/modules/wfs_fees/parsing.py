@@ -439,7 +439,7 @@ def parse_storage(
 def storage_days_check(report: ParsedReport) -> list[str]:
     """仓储费报表的「Days in report period」和账期天数对不上就给警告（不拦，只记）。
 
-    自动拉取按自然月下单，2026-12 实测 11 月 250 行全是 30 天；哪天沃尔玛改了口径要能看出来。
+    自动拉取按实际结算账期下单，校验报表天数与所选起止日是否一致。
     只回天数和行数，不回金额。
     """
     if report.fee_source != FEE_SOURCE_STORAGE or not report.lines:

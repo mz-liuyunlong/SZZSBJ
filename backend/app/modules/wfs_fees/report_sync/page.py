@@ -7,8 +7,8 @@ Rocky 定：一键全拉——不选店、不选期；确认框写店数和报�
   （同店同类同范围今天排过就跳过），再投到点的步骤。页面本身不调沃尔玛、不碰线路。
 - 拉不了直接拒（409）：任务中心这条没打开 ``WFS_REPORT_TASK_DISABLED``；
   没有能跑的店（按线路、授权与店铺映射筛选）``WFS_REPORT_NO_STORES``；
-  现在没有要新拉的 ``WFS_REPORT_NOTHING_TO_PULL``（结算报表今天已排过；仓储费上个月已拉过或
-  还没到 3 日；不建运行）。已有一次在排队 / 在跑：不另开，返回它的状态（``started = false``）；
+  无待补报表且无在途任务时返回 WFS_REPORT_NOTHING_TO_PULL。
+  已有一次在排队或运行时返回原状态（started = false）。
   建运行前锁住任务中心这条配置再查一次，两人同时点也只建一次（审核 P3-3）。
 - ``skipped_today`` = 今天已排过的任务行（确认框写「今天已排过」，审核 P3-1）。
 - 终审 P1（导师回复 40）：一次手动运行只排期 + 投一步，后面的查状态、下载、导入靠任务中心定时。
@@ -146,6 +146,7 @@ def sync_status(
         .where(
             jobs.source_account_ref == SOURCE_REF,
             jobs.status.in_(("failed", "pii_blocked")),
+            jobs.error_code.is_distinct_from("WFS_REPORT_CANCELLED_BY_USER"),
             jobs.updated_at >= now - FAILED_WINDOW,
         )
     )
@@ -210,7 +211,7 @@ def start_pull(
     if not status.planned and not status.unfinished:
         raise WfsFeeError(
             ERR_NOTHING,
-            "现在没有要新拉的报表（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日），"
+            "现在没有要新拉的报表（结算报表今天已排过；仓储费没有待补的结算账期），"
             "也没有未完成的任务",
             409,
         )

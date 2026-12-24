@@ -12,12 +12,13 @@ import {
   type ApiReportJob, type ApiReportSyncStatus, type ApiTypeCount, type JobStatus, type ReportType,
 } from "./wfsFeesApi";
 
+const cancelled = (j: ApiReportJob) => j.status === "failed" && j.error_code === "WFS_REPORT_CANCELLED_BY_USER";
 const JOB_COLOR: Record<JobStatus, string> = { queued: "default", submitted: "processing", imported: "green", empty: "default", failed: "red", pii_blocked: "red" };
 const ORIGIN_TEXT: Record<string, string> = { schedule: "定时", manual: "手动" };
 const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—");
 const countsText = (items: ApiTypeCount[]) => items.map((c) => `${REPORT_TYPE_TEXT[c.report_type] ?? c.report_type} ${c.count} 份`).join("、");
 const PULL_SCOPE = "任务中心「沃尔玛 WFS 费用报表自动拉取」会处理所有可运行店铺，不受当前店铺和账期筛选影响。指定店铺或历史日期请到任务中心补拉。";
-const SCHEDULE_OFF_TEXT = "任务中心定时没开：点一次只推进一步，报表生成要 7～20 分钟，请隔几分钟再点，直到全部导入。";
+const SCHEDULE_OFF_TEXT = "任务中心的定向补拉会自动跟进，无需重复提交。本页全店拉取未开定时，请隔几分钟再点以推进。";
 
 export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | undefined; onDone: () => void }) {
   const [open, setOpen] = useState(false);
@@ -60,7 +61,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
             {status.skipped_today.length > 0 && (
               <Typography.Text type="secondary">今天已排过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
             )}
-            <Typography.Text type="secondary">结算报表默认拉截至昨天的 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。</Typography.Text>
+            <Typography.Text type="secondary">结算报表默认拉截至昨天的 45 天（导入按 Reference 去重，不会多出行）；仓储费按各店已结束的结算账期补拉，跳过已覆盖、处理中和重叠的账期。</Typography.Text>
             {status.schedule_enabled
               ? <Typography.Text type="secondary">点一次，系统自动完成：沃尔玛生成报表要一段时间，系统会接着看，生成好自动导入，不用一直点。</Typography.Text>
               : <Typography.Text type="warning">{SCHEDULE_OFF_TEXT}</Typography.Text>}
@@ -116,10 +117,10 @@ export function PullRecordsDrawer({ open, initialStatus, stores = [], onClose }:
             { title: "店铺", dataIndex: "store_code", width: 80 },
             { title: "报表", width: 100, render: (_, j) => REPORT_TYPE_TEXT[j.report_type] ?? j.report_type },
             { title: "日期范围", width: 190, render: (_, j) => `${j.period_start} ~ ${j.period_end}` },
-            { title: "状态", width: 120, render: (_, j) => <Tag color={JOB_COLOR[j.status] ?? "default"} bordered={false}>{JOB_STATUS_TEXT[j.status] ?? j.status}</Tag> },
+            { title: "状态", width: 120, render: (_, j) => cancelled(j) ? <Tag bordered={false}>已取消</Tag> : <Tag color={JOB_COLOR[j.status] ?? "default"} bordered={false}>{JOB_STATUS_TEXT[j.status] ?? j.status}</Tag> },
             { title: "说明", width: 280, render: (_, j) => {
-              const text = [jobErrorText(j.error_code), ...j.warnings].filter(Boolean).join("；");
-              return text ? <Tooltip title={j.error_code ?? undefined}><Typography.Text type={j.status === "failed" || j.status === "pii_blocked" ? "danger" : "secondary"}>{text}</Typography.Text></Tooltip> : "—";
+              const text = [cancelled(j) ? "已手动取消，可在任务中心按原范围重新预览" : jobErrorText(j.error_code), ...j.warnings].filter(Boolean).join("；");
+              return text ? <Tooltip title={j.error_code ?? undefined}><Typography.Text type={!cancelled(j) && (j.status === "failed" || j.status === "pii_blocked") ? "danger" : "secondary"}>{text}</Typography.Text></Tooltip> : "—";
             } },
             { title: "发起", width: 120, render: (_, j) => (j.origin === "manual"
               ? <Tooltip title={`用户编号 ${j.requested_by}`}>{j.requested_by_name ? `手动 · ${j.requested_by_name}` : "手动"}</Tooltip>

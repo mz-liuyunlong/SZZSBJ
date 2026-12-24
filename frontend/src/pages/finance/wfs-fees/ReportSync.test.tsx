@@ -37,7 +37,7 @@ describe("立即拉取", () => {
     expect(pullBlockedReason(status({ enabled: false }))).toMatch(/还没打开/);
     expect(pullBlockedReason(status({ stores: [] }))).toMatch(/没有能拉的店/);
     expect(pullBlockedReason(status({ running: true }))).toBe("正在拉取，稍等");
-    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表，也没有未完成的任务（今天已排过 2 份；仓储费上个月已拉过或还没到 3 日）");
+    expect(pullBlockedReason(status({ planned: [], skipped_today: [{ report_type: "SETTLEMENT", count: 2 }] }))).toBe("现在没有要新拉的报表，也没有未完成的任务（今天已排过 2 份；仓储费没有待补的结算账期）");
     // 没有新排的、但还有未完成的任务：照样能点，用来推进（终审 P1）
     expect(pullBlockedReason(status({ planned: [], unfinished: 3 }))).toBeNull();
     expect(pullBlockedReason(status())).toBeNull();
@@ -66,7 +66,7 @@ describe("立即拉取", () => {
     fireEvent.click(screen.getByRole("button", { name: "立即拉取" }));
     expect(await screen.findByText(/继续推进/)).toBeTruthy();
     expect(screen.queryByText(/将拉取/)).toBeNull();
-    expect(screen.getByText(/定时没开：点一次只推进一步/)).toBeTruthy();
+    expect(screen.getByText(/定向补拉会自动跟进/)).toBeTruthy();
   });
 
   it("定时开着：确认框写系统自动完成", async () => {
@@ -106,6 +106,16 @@ describe("拉取提示和记录", () => {
   it("一切正常时不显示提示条", () => {
     const { container } = wrap(<PullAlerts status={status()} onOpenRecords={vi.fn()} />);
     expect(container.textContent).toBe("");
+  });
+
+  it("手动取消显示为已取消", async () => {
+    vi.mocked(backendRequest).mockResolvedValue({ data: { items: [{
+      id: "cancel", store_code: "CN2501", report_type: "WFS_STORAGE_FEE", period_start: "2026-11-01", period_end: "2026-11-30",
+      origin: "manual", status: "failed", error_code: "WFS_REPORT_CANCELLED_BY_USER", warnings: [], file_count: 0,
+    }], total: 1, page: 1, page_size: 20 } } as never);
+    wrap(<PullRecordsDrawer open onClose={vi.fn()} />);
+    expect(await screen.findByText("已取消")).toBeTruthy();
+    expect(screen.getByText(/按原范围重新预览/)).toBeTruthy();
   });
 
   it("记录抽屉按状态筛选查接口，显示状态和中文原因", async () => {

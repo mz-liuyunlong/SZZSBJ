@@ -4,10 +4,11 @@ const scope = {
   store_id: "101",
   store_code: "CN2501",
   report_type: "WFS_STORAGE_FEE",
-  start: "2026-11-01",
-  end: "2026-11-30",
+  start: "2026-11-14",
+  end: "2026-11-27",
 };
-const selection = { store_ids: ["101"], storage_month: "2026-11" };
+const storage = { store_id: scope.store_id, start: scope.start, end: scope.end };
+const selection = { store_ids: ["101"], storage_periods: [storage] };
 const params = [
   { name: "store_ids", type: "string[]", required: true, description: "已授权且可运行的店铺编号" },
   {
@@ -17,15 +18,15 @@ const params = [
     description: "start、end 为含首尾的业务日期，最多 45 天",
   },
   {
-    name: "storage_month",
-    type: "YYYY-MM",
+    name: "storage_periods",
+    type: "object[]",
     required: false,
-    description: "完整仓储月，两种报表至少选一类",
+    description: "从可选账期中传入 store_id、start、end，起止日均计入。两类报表至少选一类",
   },
 ];
 export const wfsReportApiDocs: ApiDocLevel = {
   name: "财务 WFS 补拉",
-  desc: "任务中心单店或多店定向报表申请",
+  desc: "单店或多店定向补拉，确认一次后按所选范围自动跟进，无需开启日常定时",
   apis: [
     {
       suffix: "options",
@@ -33,8 +34,11 @@ export const wfsReportApiDocs: ApiDocLevel = {
       method: "GET" as const,
       body: null,
       params: [],
-      result: { stores: { "101": "CN2501" }, diagnostic: null, schedule_cron: "*/5 * * * *" },
-      fields: "stores、diagnostic、schedule_cron",
+      result: {
+        stores: { "101": "CN2501" }, store_names: { "101": "CN2501-示例店铺" },
+        storage_periods: [{ ...storage, state: "missing" }], diagnostic: null, schedule_cron: null,
+      },
+      fields: "stores、store_names、storage_periods、diagnostic、schedule_cron",
     },
     {
       suffix: "preview",

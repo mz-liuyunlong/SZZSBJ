@@ -187,7 +187,7 @@ export function pullBlockedReason(status: ApiReportSyncStatus | undefined): stri
   if (!status.stores.length) return "没有能拉的店（白名单 / 店铺子服务器没配好）";
   if (status.running) return "正在拉取，稍等";
   // 没有新排的、但还有未完成的任务：照样能点，用来推进它们（终审 P1）
-  if (!status.planned.length && !status.unfinished) return `现在没有要新拉的报表，也没有未完成的任务（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费上个月已拉过或还没到 3 日）`;
+  if (!status.planned.length && !status.unfinished) return `现在没有要新拉的报表，也没有未完成的任务（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费没有待补的结算账期）`;
   return null;
 }
 
@@ -202,7 +202,7 @@ const CODE_TEXT: Record<string, string> = {
   EDIT_LOCKED: "请先撤销金额编辑，再修改归属。",
   WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
   WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
-  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表，也没有未完成的任务（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
+  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表，也没有未完成的任务（结算报表今天已排过；仓储费没有待补的结算账期）",
   WFS_REPORT_DISPATCH_UNAVAILABLE: "任务队列暂时不可用，请稍后再试",
   WFS_FEE_STORE_MISMATCH: "文件里的 Partner ID 和选的店铺不一致",
   WFS_FEE_LINE_NOT_FOUND: "这笔费用不存在，或者它是分摊子行（请调整原行）",

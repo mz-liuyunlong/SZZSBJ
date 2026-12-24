@@ -340,6 +340,7 @@ class IntegrationSyncService:
             decide,
             lock_planning,
             options,
+            require_missing_storage,
             snapshot,
         )
 
@@ -372,6 +373,7 @@ class IntegrationSyncService:
                 # Release the planning lock before the route wakes the dispatcher.
                 self.session.commit()
                 return self._created(existing)
+        require_missing_storage(self.session, selected, utc_now())
         for target in selected:
             if decide(self.session, target)[0].action in ("conflict", "review"):
                 raise ApiError(code="WFS_REPORT_RANGE_BLOCKED", status_code=409)
@@ -989,7 +991,10 @@ class IntegrationSyncService:
                             length_value=1,
                             scope_key=t.store_id,
                             attempt_count=0,
-                            request_safe_params=t.model_dump(mode="json"),
+                            request_safe_params={
+                                **t.model_dump(mode="json"),
+                                "auto_follow_up": True,
+                            },
                         )
                         for n, t in enumerate(wfs_targets, start=1)
                     ]

@@ -69,12 +69,12 @@ def settings(tmp_path: Path) -> Settings:
     return value
 
 
-# 上海 2026-12-13 10:00：上个月（11 月，30 天）仓储费到期
+# 上海 2026-12-13 10:00：11 月 14 至 27 日仓储账期已结束
 T0 = datetime(2026, 12, 13, 2, 0, tzinfo=UTC)
 A = S.STORE_A
 STORES = {A: "ZZ1"}
 ENV: dict[str, str] = {}
-STORAGE_CSV = S.storage([(S.GTIN_1, "SKU-1", "1.00", "1.00", "0")]).replace(b",14,", b",30,")
+STORAGE_CSV = S.storage([(S.GTIN_1, "SKU-1", "1.00", "1.00", "0")])
 
 
 class RoutedWalmart(FakeWalmart):
@@ -178,6 +178,7 @@ def _statuses(session: Session) -> dict[str, str]:
 
 
 def test_schedule_on_one_press_then_ticks_import_both_reports(session, settings):
+    S.storage_bill(session, A)
     config = _register(session, schedule=True)
     clock, walmart = Clock(T0), RoutedWalmart()
     ctx = _ctx(settings, walmart, clock)
@@ -195,6 +196,7 @@ def test_schedule_on_one_press_then_ticks_import_both_reports(session, settings)
 
 
 def test_schedule_off_each_press_moves_one_step_until_done_then_nothing_to_pull(session, settings):
+    S.storage_bill(session, A)
     _register(session, schedule=False)
     clock, walmart = Clock(T0), RoutedWalmart()
     ctx = _ctx(settings, walmart, clock)

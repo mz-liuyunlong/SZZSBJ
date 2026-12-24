@@ -1,6 +1,5 @@
 """Explicit Task Center scopes. Preview and execution use the same decisions."""
 
-from calendar import monthrange
 from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -11,6 +10,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
+from app.modules.data_pages.store_names import store_names
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.integration_sync.models import (
     IntegrationInterface,
@@ -21,8 +21,8 @@ from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.schemas import Reason, StrictSchema
 from app.modules.integration_sync.walmart_wfs_fee_catalog import WALMART_WFS_FEE_SYNC_SPEC
 from app.modules.wfs_fees.report_models import ACTIVE_STATUSES, WalmartWfsReportJob
-from app.modules.wfs_fees.report_sync import store_route
-from app.modules.wfs_fees.report_sync.planner import DONE_OK, NEEDS_PERSON, previous_month
+from app.modules.wfs_fees.report_sync import storage_periods, store_route
+from app.modules.wfs_fees.report_sync.planner import DONE_OK, NEEDS_PERSON
 from app.modules.wfs_fees.service import SOURCE_REF
 
 StoreId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,32}$")]
@@ -35,12 +35,18 @@ class Settlement(StrictSchema):
     end: date
 
 
+class StoragePeriod(Settlement):
+    store_id: StoreId
+
+
+class StorageOption(StoragePeriod):
+    state: storage_periods.State
+
+
 class Selection(StrictSchema):
     store_ids: Annotated[list[StoreId], Field(min_length=1, max_length=100)]
     settlement: Settlement | None = None
-    storage_month: (
-        Annotated[str, StringConstraints(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")] | None
-    ) = None
+    storage_periods: list[StoragePeriod] = Field(default_factory=list, max_length=200)
 
 
 class Target(StrictSchema):
@@ -62,9 +68,26 @@ class PreviewRow(Target):
 
 
 class Options(StrictSchema):
+    store_names: dict[str, str] = Field(default_factory=dict)
+    storage_periods: list[StorageOption] = Field(default_factory=list)
     stores: dict[str, str]
     diagnostic: str | None
     schedule_cron: str | None
+
+
+def display_options(
+    session: Session, config: IntegrationSyncConfig, actor: str, now: datetime
+) -> Options:
+    result = options(session, config, actor)
+    if not result.stores:
+        return result
+    result.store_names = store_names(session, result.stores, source_account_ref=SOURCE_REF)
+    states = storage_periods.states(session, list(result.stores), now.astimezone(LA).date())
+    result.storage_periods = [
+        StorageOption(store_id=store, start=a, end=b, state=state)
+        for (store, a, b), state in sorted(states.items(), reverse=True)
+    ]
+    return result
 
 
 def ranges(selection: Selection, now: datetime) -> list[tuple[Report, date, date]]:
@@ -74,16 +97,11 @@ def ranges(selection: Selection, now: datetime) -> list[tuple[Report, date, date
         if not 0 <= (settlement.end - settlement.start).days < 45 or settlement.end >= today:
             raise ApiError(code="WFS_REPORT_INVALID_SETTLEMENT_RANGE", status_code=422)
         result.append(("SETTLEMENT", settlement.start, settlement.end))
-    if selection.storage_month:
-        try:
-            start = date.fromisoformat(selection.storage_month + "-01")
-        except ValueError:
-            raise ApiError(code="WFS_REPORT_INVALID_STORAGE_MONTH", status_code=422) from None
-        end = start.replace(day=monthrange(start.year, start.month)[1])
-        if end >= today or (today.day < 3 and start == previous_month(today)[0]):
-            raise ApiError(code="WFS_REPORT_INVALID_STORAGE_MONTH", status_code=422)
-        result.append(("WFS_STORAGE_FEE", start, end))
-    if not result or len(set(selection.store_ids)) != len(selection.store_ids):
+    if any(p.end >= today or p.start > p.end for p in selection.storage_periods):
+        raise ApiError(code="WFS_REPORT_INVALID_STORAGE_PERIOD", status_code=422)
+    if (not result and not selection.storage_periods) or len(set(selection.store_ids)) != len(
+        selection.store_ids
+    ):
         raise ApiError(code="WFS_REPORT_SELECTION_REQUIRED", status_code=422)
     return result
 
@@ -169,6 +187,14 @@ def targets(selection: Selection, available: Options, now: datetime) -> list[Tar
     if not set(selection.store_ids).issubset(available.stores):
         raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
     windows = ranges(selection, now)
+    available_periods = {(p.store_id, p.start, p.end) for p in available.storage_periods}
+    requested = {(p.store_id, p.start, p.end) for p in selection.storage_periods}
+    if any(store not in selection.store_ids for store, _, _ in requested):
+        raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
+    if len(requested) != len(selection.storage_periods) or not requested <= available_periods:
+        raise ApiError(code="WFS_REPORT_INVALID_STORAGE_PERIOD", status_code=422)
+    if len(requested) + len(windows) * len(selection.store_ids) > 200:
+        raise ApiError(code="WFS_REPORT_SELECTION_REQUIRED", status_code=422)
     return [
         Target(
             store_id=store,
@@ -179,6 +205,7 @@ def targets(selection: Selection, available: Options, now: datetime) -> list[Tar
         )
         for store in sorted(selection.store_ids)
         for kind, start, end in windows
+        + [("WFS_STORAGE_FEE", a, b) for sid, a, b in sorted(requested) if sid == store]
     ]
 
 
@@ -215,6 +242,10 @@ def decide(session: Session, target: Target) -> tuple[PreviewRow, WalmartWfsRepo
             action, match = "review", job
             break
         if job.status in ACTIVE_STATUSES:
+            if target.report_type == "WFS_STORAGE_FEE" and (
+                job.period_end < target.start or job.period_start > target.end
+            ):
+                continue
             action, match = ("resume" if exact else "conflict"), job
     return PreviewRow(**target.model_dump(), action=action), match
 
@@ -223,7 +254,12 @@ def snapshot(session: Session, run: IntegrationSyncRun) -> list[Target]:
     items = IntegrationSyncRepository(session).list_work_items_for_run(run.id)
     if not items or len(items) != run.work_items_total:
         raise ApiError(code="WFS_REPORT_SELECTION_REQUIRED", status_code=409)
-    return [Target.model_validate(item.request_safe_params) for item in items]
+    targets = []
+    for item in items:
+        params = dict(item.request_safe_params)
+        params.pop("auto_follow_up", None)
+        targets.append(Target.model_validate(params))
+    return targets
 
 
 def authorize_targets(
@@ -259,9 +295,21 @@ def lock_planning(session: Session, interface_id: UUID) -> None:
     ).one()
 
 
+def require_missing_storage(session: Session, selected: list[Target], now: datetime) -> None:
+    keys = {(t.store_id, t.start, t.end) for t in selected if t.report_type == "WFS_STORAGE_FEE"}
+    if not keys:
+        return
+    states = storage_periods.states(
+        session, sorted({k[0] for k in keys}), now.astimezone(LA).date()
+    )
+    if any(states.get(key) != "missing" for key in keys):
+        raise ApiError(code="WFS_REPORT_PREVIEW_CHANGED", status_code=409)
+
+
 def prepare_jobs(
     session: Session, run: IntegrationSyncRun, selected: list[Target], now: datetime
 ) -> tuple[list[UUID], int]:
+    require_missing_storage(session, selected, now)
     ids: list[UUID] = []
     created = 0
     for target in selected:

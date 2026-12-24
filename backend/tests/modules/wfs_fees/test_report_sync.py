@@ -25,9 +25,7 @@ from app.modules.wfs_fees.report_sync.planner import (
     ExistingJob,
     PlannedJob,
     plan,
-    previous_month,
     settlement_window,
-    storage_due,
 )
 from app.modules.wfs_fees.report_sync.review_accelerator import collect, snapshot_rows
 from app.modules.wfs_fees.report_sync.steps import (
@@ -89,24 +87,28 @@ def _job(store: str, kind: str, start: date, end: date, status: str, created: da
 # ---------------------------------------------------------------- 排期
 
 
-def test_windows_settlement_45_days_to_yesterday_and_storage_previous_month_from_3rd():
+def test_settlement_window_does_not_create_storage_without_bills():
     today = date(2026, 12, 12)
     assert settlement_window(today) == (date(2026, 10, 28), date(2026, 12, 11))
-    assert previous_month(today) == (date(2026, 11, 1), date(2026, 11, 30))
-    assert previous_month(date(2026, 3, 5)) == (date(2026, 2, 1), date(2026, 2, 28))
     assert settlement_window(today, 14) == (date(2026, 11, 28), date(2026, 12, 11))
-    assert storage_due(date(2026, 12, 2)) is None
-    assert storage_due(date(2026, 12, 3)) == (date(2026, 11, 1), date(2026, 11, 30))
+    assert plan(today, [A], []) == [PlannedJob(A, SETTLEMENT, *settlement_window(today))]
 
 
 def test_plan_first_day_two_types_per_store_review_only_when_switched_on():
     today = date(2026, 12, 12)
-    planned = plan(today, [B, A], [])
+    planned = plan(
+        today,
+        [B, A],
+        [],
+        storage_windows=[
+            PlannedJob(s, STORAGE, date(2026, 11, 14), date(2026, 11, 27)) for s in [A, B]
+        ],
+    )
     assert planned == [
         PlannedJob(A, SETTLEMENT, date(2026, 10, 28), date(2026, 12, 11)),
-        PlannedJob(A, STORAGE, date(2026, 11, 1), date(2026, 11, 30)),
+        PlannedJob(A, STORAGE, date(2026, 11, 14), date(2026, 11, 27)),
         PlannedJob(B, SETTLEMENT, date(2026, 10, 28), date(2026, 12, 11)),
-        PlannedJob(B, STORAGE, date(2026, 11, 1), date(2026, 11, 30)),
+        PlannedJob(B, STORAGE, date(2026, 11, 14), date(2026, 11, 27)),
     ]
     with_review = plan(today, [A], [], review_accelerator_enabled=True)
     assert PlannedJob(A, REVIEW_ACCELERATOR, today, today) in with_review
@@ -115,12 +117,12 @@ def test_plan_first_day_two_types_per_store_review_only_when_switched_on():
 def test_plan_is_idempotent_within_a_day_and_skips_active_jobs():
     today = date(2026, 12, 12)
     window = settlement_window(today)
-    month = previous_month(today)
+    month = (date(2026, 11, 14), date(2026, 11, 27))
     existing = [
         _job(A, SETTLEMENT, *window, "imported", today),
         _job(A, STORAGE, *month, "submitted", today),
     ]
-    assert plan(today, [A], existing) == []
+    assert plan(today, [A], existing, storage_windows=[PlannedJob(A, STORAGE, *month)]) == []
     # 第二天：结算报表换了窗口要再排；仓储费还在等就不排
     tomorrow = today + timedelta(days=1)
     assert plan(tomorrow, [A], existing) == [
@@ -130,27 +132,29 @@ def test_plan_is_idempotent_within_a_day_and_skips_active_jobs():
 
 def test_plan_storage_stops_after_import_retries_failed_next_day_but_not_pii_or_days():
     today = date(2026, 12, 12)
-    month = previous_month(today)
+    month = (date(2026, 11, 14), date(2026, 11, 27))
     window = settlement_window(today)
     base = [_job(A, SETTLEMENT, *window, "imported", today)]
     done = base + [_job(A, STORAGE, *month, "empty", date(2026, 12, 3))]
-    assert plan(today, [A], done) == []
+    assert plan(today, [A], done, storage_windows=[PlannedJob(A, STORAGE, *month)]) == []
     failed_yesterday = base + [_job(A, STORAGE, *month, "failed", date(2026, 12, 11))]
-    assert plan(today, [A], failed_yesterday) == [PlannedJob(A, STORAGE, *month)]
+    assert plan(today, [A], failed_yesterday, storage_windows=[PlannedJob(A, STORAGE, *month)]) == [
+        PlannedJob(A, STORAGE, *month)
+    ]
     failed_today = base + [_job(A, STORAGE, *month, "failed", today)]
-    assert plan(today, [A], failed_today) == []
+    assert plan(today, [A], failed_today, storage_windows=[PlannedJob(A, STORAGE, *month)]) == []
     pii_blocked = base + [_job(A, STORAGE, *month, "pii_blocked", date(2026, 12, 4))]
-    assert plan(today, [A], pii_blocked) == []
+    assert plan(today, [A], pii_blocked, storage_windows=[PlannedJob(A, STORAGE, *month)]) == []
     days = base + [
         _job(A, STORAGE, *month, "failed", date(2026, 12, 4), "WFS_STORAGE_DAYS_MISMATCH")
     ]
-    assert plan(today, [A], days) == []
+    assert plan(today, [A], days, storage_windows=[PlannedJob(A, STORAGE, *month)]) == []
 
 
 def test_plan_review_accelerator_weekly():
     today = date(2026, 12, 12)
     window = settlement_window(today)
-    month = previous_month(today)
+    month = (date(2026, 11, 14), date(2026, 11, 27))
     base = [
         _job(A, SETTLEMENT, *window, "imported", today),
         _job(A, STORAGE, *month, "imported", today),

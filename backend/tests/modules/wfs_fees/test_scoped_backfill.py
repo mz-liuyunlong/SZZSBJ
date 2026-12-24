@@ -17,6 +17,7 @@ from app.modules.integration_sync.models import IntegrationSyncRun
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
 from app.modules.wfs_fees.report_sync import backfill as bf
 from app.modules.wfs_fees.report_sync import steps
+from tests.modules.wfs_fees.synth import storage_bill
 from tests.modules.wfs_fees.test_report_page_flow_postgresql import RoutedWalmart, _register
 from tests.modules.wfs_fees.test_report_sync_postgresql import (
     A,
@@ -43,7 +44,7 @@ EXECUTE = "action:data-center:task-center:execute"
         {"settlement": {"start": "2026-11-01", "end": "2026-12-16"}},
         {"settlement": {"start": "2026-12-21", "end": "2026-12-21"}},
         {"settlement": {"start": "2026-11-15", "end": "2026-11-14"}},
-        {"storage_month": "2026-12"},
+        {"storage_periods": [{"store_id": A, "start": "2026-12-10", "end": "2026-12-21"}]},
     ],
 )
 def test_range_limits_use_completed_la_dates(payload):
@@ -51,11 +52,109 @@ def test_range_limits_use_completed_la_dates(payload):
         bf.ranges(bf.Selection(store_ids=[A], **payload), NOW)
 
 
-def test_month_gate_and_dst():
-    selection = bf.Selection(store_ids=[A], storage_month="2026-02")
-    with pytest.raises(ApiError):
-        bf.ranges(selection, datetime(2026, 3, 3, 7, 59, tzinfo=UTC))
-    assert bf.ranges(selection, datetime(2026, 3, 3, 8, tzinfo=UTC))[0][2] == date(2026, 2, 28)
+def test_cancelled_storage_can_be_checked_again(session):  # noqa: F811
+    job = _job(
+        session,
+        report_type="WFS_STORAGE_FEE",
+        period=(date(2026, 11, 1), date(2026, 11, 30)),
+        store_code="CN2501",
+        status="failed",
+        error_code="WFS_REPORT_CANCELLED_BY_USER",
+        walmart_status="RECEIVED",
+    )
+    target = bf.Target(
+        store_id=A,
+        store_code=job.store_code,
+        report_type="WFS_STORAGE_FEE",
+        start=job.period_start,
+        end=job.period_end,
+    )
+    assert bf.decide(session, target)[0].action == "check_provider"
+
+
+def test_multi_store_follow_up_retries_dispatch_and_respects_scope(session, monkeypatch):  # noqa: F811
+    from app.modules.integration_sync.models import IntegrationInterface
+    from app.modules.integration_sync.service import IntegrationSyncService
+
+    monkeypatch.setattr("app.modules.integration_sync.service.utc_now", lambda: NOW)
+    cfg = _register(session, schedule=False)
+    stores = {A: "CN2501", B: "HK2612"}
+    monkeypatch.setattr(bf.store_route, "runnable_stores", lambda: (stores, None))
+    monkeypatch.setattr(bf, "store_grants", lambda *args: {"*"})
+    storage_bill(session, A, B)
+    selection = bf.Selection(
+        store_ids=[A, B],
+        storage_periods=[
+            bf.StoragePeriod(store_id=s, start="2026-11-14", end="2026-11-27") for s in (A, B)
+        ],
+    )
+    selected = bf.targets(selection, bf.display_options(session, cfg, "101", NOW), NOW)
+    service = IntegrationSyncService(session)
+    created = service.create_wfs_backfill(
+        cfg.id, selected, "两店仓储核对", "101", "fixture", frozenset({cfg.source_account_ref})
+    )
+    run = session.get(IntegrationSyncRun, created.run_id)
+    run.status = "running"
+    sent = []
+    handler = WalmartWfsFeeReportsHandler(
+        session, store_codes=stores, dispatch=sent.append, clock=Clock(NOW)
+    )
+    assert handler.execute(run, session.get(IntegrationInterface, cfg.interface_id)) == "succeeded"
+    assert len(sent) == 1
+    jobs = session.scalars(
+        select(WalmartWfsReportJob).where(WalmartWfsReportJob.last_run_id == run.id)
+    ).all()
+    assert len(jobs) == 2
+    waiting = next(j for j in jobs if j.id != sent[0].job_id)
+    item = next(
+        i
+        for i in service.repository.list_work_items_for_run(run.id)
+        if i.scope_key == waiting.store_id
+    )
+    original = dict(item.request_safe_params)
+    for change in ({"auto_follow_up": False}, {"start": "2026-10-01"}):
+        item.request_safe_params = {**original, **change}
+        session.commit()
+        assert handler.follow_up() == 0
+    item.request_safe_params = original
+    waiting.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+    session.commit()
+    assert handler.follow_up() == 0
+    waiting.error_code = None
+    session.commit()
+
+    def unavailable(_):
+        raise RuntimeError
+
+    broken = WalmartWfsFeeReportsHandler(session, dispatch=unavailable, clock=Clock(NOW))
+    assert broken.follow_up() == 0
+    assert waiting.dispatch_token is None and waiting.remote_failures == 0
+    # Exercise the real minute tick without dispatching any other integration or using Redis.
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.modules.integration_sync import tasks
+
+    scheduler = SimpleNamespace(
+        recover_expired_runs=lambda: None,
+        create_due_runs=lambda: [],
+        recoverable_queued_run_ids=lambda: [],
+    )
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: nullcontext(session))
+    monkeypatch.setattr(tasks, "IntegrationSchedulerService", lambda db: scheduler)
+    monkeypatch.setattr(tasks, "integration_sync_execution_queue_enabled", lambda: False)
+    monkeypatch.setattr("app.modules.ads_billing.publish.recover_handoffs", lambda db: None)
+    monkeypatch.setattr("app.modules.wfs_fees.tasks.dispatch_step", sent.append)
+    monkeypatch.setattr(
+        "app.modules.integration_sync.handlers.walmart_wfs_fee_reports.datetime",
+        SimpleNamespace(now=lambda tz: NOW),
+    )
+    tasks.scheduler_tick.run()
+    assert {s.job_id for s in sent} == {j.id for j in jobs}
+    assert handler.follow_up() == 0
+
+
+def test_settlement_dst():
     selection = bf.Selection(store_ids=[A], settlement={"start": "2026-03-08", "end": "2026-03-08"})
     with pytest.raises(ApiError):
         bf.ranges(selection, datetime(2026, 3, 9, 6, 59, tzinfo=UTC))
@@ -65,7 +164,9 @@ def test_month_gate_and_dst():
 @pytest.mark.parametrize("settlement_end", ["2026-11-14", "2026-11-30"])
 def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settlement_end):  # noqa: F811
     monkeypatch.setattr(router, "utc_now", lambda: NOW)
+    monkeypatch.setattr("app.modules.integration_sync.service.utc_now", lambda: NOW)
     cfg = _register(session, schedule=False)
+    storage_bill(session, A)
     user = 79821453
     role = uuid4()
     session.execute(
@@ -119,22 +220,39 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     monkeypatch.setattr(router, "_dispatch", dispatched.append)
     client = TestClient(app)
     base = f"/api/integrations/sync-configs/{cfg.id}/"
-    assert client.get(base + "wfs-report-options").json()["data"]["stores"] == {A: "CN2501"}
+
+    def names(db, ids, *, source_account_ref):
+        assert set(ids) == {A} and source_account_ref == "primary"
+        return {A: "CN2501-测试店"}
+
+    monkeypatch.setattr(bf, "store_names", names)
+    available = client.get(base + "wfs-report-options").json()["data"]
+    assert available["stores"] == {A: "CN2501"}
+    assert available["store_names"] == {A: "CN2501-测试店"}
+    assert available["storage_periods"] == [
+        dict(store_id=A, start="2026-11-14", end="2026-11-27", state="missing")
+    ]
     request = {
         "store_ids": [A],
         "settlement": {"start": "2026-11-01", "end": settlement_end},
-        "storage_month": "2026-11",
+        "storage_periods": [dict(store_id=A, start="2026-11-14", end="2026-11-27")],
     }
 
     def preview(body):
         return client.post(base + "wfs-report-preview", json=body)
 
     assert preview({**request, "store_ids": [A, B]}).status_code == 403
+    assert (
+        preview(
+            {**request, "storage_periods": [dict(store_id=A, start="2026-11-01", end="2026-11-30")]}
+        ).status_code
+        == 422
+    )
     assert client.post(base + "run", json={"reason": "test"}).status_code == 409
     rows = preview(request).json()["data"]
     assert [(r["end"], r["action"]) for r in rows] == [
         (settlement_end, "check_provider"),
-        ("2026-11-30", "check_provider"),
+        ("2026-11-27", "check_provider"),
     ]
     confirmed = [{k: v for k, v in row.items() if k != "action"} for row in rows]
     body = {**request, "reason": "11月费用明细试点", "confirmed": confirmed}
@@ -236,10 +354,17 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     assert not walmart.calls
     assert reports() is None
     session.execute(scope_sql, {"uid": user, "kind": "store", "val": A})
+    session.commit()
+    follower = WalmartWfsFeeReportsHandler(session, clock=clock, dispatch=sends.append)
+    cfg.is_enabled = False
+    session.commit()
+    clock.now += timedelta(minutes=15)
+    assert follower.follow_up() == 0 and not sends
+    cfg.is_enabled = True
+    session.commit()
     for _ in range(14):
         clock.now += timedelta(minutes=15)
-        run = get_run(submit())
-        assert execute(run) == "succeeded"
+        follower.follow_up()
         for claim in sends:
             assert claim.job_id != other.id
             steps.run_step(session, claim.job_id, claim.token, context)
@@ -256,6 +381,8 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
         "WFS_STORAGE_FEE",
     }
     assert {r["status"] for r in reports()} == {"imported"}
+    assert follower.follow_up() == 0 and not sends
+    assert set(dispatched) == {first.id, run.id}
     assert all(store == "CN2501" for store, _, _ in walmart.calls)
     assert len([k for _, k, _ in walmart.calls if k == "report_request_create"]) == 2
     assert other.status == "queued" and other.dispatch_token is None
@@ -278,6 +405,12 @@ def test_simultaneous_planners_share_one_active_report(session, other_is_schedul
     relation = uuid4()
     with engine.begin() as conn:
         conn.execute(text(f"create schema {schema}"))
+        conn.execute(
+            text(
+                f"create table {schema}.mart_walmart_bill_periods "
+                "(like public.mart_walmart_bill_periods)"
+            )
+        )
         conn.execute(
             text(f"create table {schema}.gov_integration_interfaces (id uuid primary key)")
         )
@@ -329,20 +462,33 @@ def test_simultaneous_planners_share_one_active_report(session, other_is_schedul
 
 
 def test_conflicting_period_stops_the_whole_selection(session):  # noqa: F811
-    old = _job(session, report_type="WFS_STORAGE_FEE", store_code="CN2501")
-    selected = bf.targets(
-        bf.Selection(
-            store_ids=[A],
-            settlement={"start": "2026-11-01", "end": "2026-11-30"},
-            storage_month="2026-11",
-        ),
-        bf.Options(stores={A: "CN2501"}, diagnostic=None, schedule_cron=None),
-        NOW,
+    storage_bill(session, A)
+    old = _job(
+        session,
+        report_type="WFS_STORAGE_FEE",
+        store_code="CN2501",
+        period=(date(2026, 11, 1), date(2026, 11, 30)),
     )
+    selected = [
+        bf.Target(
+            store_id=A,
+            store_code="CN2501",
+            report_type="SETTLEMENT",
+            start="2026-11-01",
+            end="2026-11-30",
+        ),
+        bf.Target(
+            store_id=A,
+            store_code="CN2501",
+            report_type="WFS_STORAGE_FEE",
+            start="2026-11-14",
+            end="2026-11-27",
+        ),
+    ]
     assert bf.decide(session, selected[1])[0].action == "conflict"
     with pytest.raises(ApiError) as caught, session.begin_nested():
         bf.prepare_jobs(session, IntegrationSyncRun(id=uuid4(), requested_by="test"), selected, NOW)
-    assert caught.value.code == "WFS_REPORT_RANGE_BLOCKED"
+    assert caught.value.code == "WFS_REPORT_PREVIEW_CHANGED"
     assert session.scalars(select(WalmartWfsReportJob)).all() == [old]
     historic = _job(
         session,
@@ -404,3 +550,95 @@ def test_incomplete_provider_listing_never_creates_another_report(session, setti
         end=job.period_end,
     )
     assert bf.decide(session, target)[0].action == "review"
+
+
+def _storage_file(session, store, start, end, status="parsed"):
+    from app.modules.wfs_fees.models import WalmartWfsFeeFile
+
+    session.add(
+        WalmartWfsFeeFile(
+            source_account_ref="primary",
+            store_id=store,
+            origin="history",
+            fee_source="storage",
+            file_name="fixture.csv",
+            sha256=uuid4().hex * 2,
+            period_start=date.fromisoformat(start),
+            period_end=date.fromisoformat(end),
+            status=status,
+            actor="test",
+            created_at=NOW,
+            storage_path="synthetic",
+        )
+    )
+    session.flush()
+
+
+def test_long_and_adjacent_storage_periods(session):  # noqa: F811
+    from app.modules.wfs_fees.report_sync.schedule import schedule
+    from app.modules.wfs_fees.report_sync.storage_periods import states
+
+    storage_bill(session, A, start="2026-10-03", stop="2026-11-14")
+    storage_bill(session, A, B)
+    storage_bill(session, A, start="2026-11-28", stop="2026-12-12")
+    storage_bill(session, A, start="2026-12-12", stop="2026-12-26")
+    _storage_file(session, A, "2026-10-03", "2026-10-16")
+    _storage_file(session, A, "2026-10-17", "2026-10-30")
+    _storage_file(session, A, "2026-10-31", "2026-11-13")
+    _storage_file(session, A, "2026-11-14", "2026-11-27", "rejected")
+    _storage_file(session, B, "2026-11-14", "2026-11-20")
+    windows = states(session, [A, B], NOW.date())
+    assert windows == {
+        (A, date(2026, 10, 3), date(2026, 11, 13)): "covered",
+        (A, date(2026, 11, 14), date(2026, 11, 27)): "missing",
+        (B, date(2026, 11, 14), date(2026, 11, 27)): "partial",
+        (A, date(2026, 11, 28), date(2026, 12, 11)): "missing",
+    }
+    stores = {A: "CN2501", B: "HK2612"}
+    planned = schedule(session, NOW, stores)
+    assert [
+        (p.store_id, p.period_start, p.period_end)
+        for p in planned
+        if p.report_type == "WFS_STORAGE_FEE"
+    ] == [(A, date(2026, 11, 14), date(2026, 11, 27)), (A, date(2026, 11, 28), date(2026, 12, 11))]
+    assert schedule(session, NOW, stores) == []
+
+
+def test_upload_before_dispatch_skips_provider(session, settings):  # noqa: F811
+    job = _job(session, report_type="WFS_STORAGE_FEE")
+    [claim] = steps.claim_due(session, NOW, job_ids=[job.id])
+    session.commit()
+    _storage_file(session, A, job.period_start.isoformat(), job.period_end.isoformat())
+    walmart = RoutedWalmart()
+    assert (
+        steps.run_step(session, job.id, claim.token, _ctx(settings, walmart, Clock(NOW)))
+        == "imported"
+    )
+    assert not walmart.calls
+
+
+def test_only_unambiguous_bill_range_can_replace_missing_summary(session):  # noqa: F811
+    from app.modules.walmart_bills.models import WalmartBillLine
+    from app.modules.wfs_fees.report_sync.storage_periods import actual
+    from tests.modules.wfs_fees.test_postgresql import _bill
+
+    _bill(
+        session,
+        "fixture",
+        "2026-12-15",
+        "2026-11-26",
+        "2026-12-11",
+        [("WFS StorageFee", "2026-12-04", "-1"), ("WFS StorageFee", "2026-12-11", "-2")],
+    )
+    session.flush()
+    assert actual(session, [A], NOW.date()) == {}
+    lines = session.scalars(
+        select(WalmartBillLine).where(WalmartBillLine.report_key == "fixture")
+    ).all()
+    for line in lines:
+        line.extra_fields = {"periodRange": "2026-11-28-2026-12-12"}
+    session.flush()
+    assert actual(session, [A], NOW.date()) == {A: {(date(2026, 11, 28), date(2026, 12, 11))}}
+    lines[0].extra_fields = {"periodRange": "2026-11-27-2026-12-12"}
+    session.flush()
+    assert actual(session, [A], NOW.date()) == {}
