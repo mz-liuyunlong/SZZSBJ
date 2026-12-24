@@ -160,3 +160,83 @@ def test_v2_reports_only_actual_losses_and_splits_new_grants():
     assert sections([BILLING, PROFIT, WFS, PAGE]) == dict(
         original=[PAGE], wfs=[WFS], ads=sorted([BILLING, PROFIT])
     )
+
+
+def n12(example):
+    from app.modules.ads_billing.schemas import ADVERTISERS
+    from app.modules.iam.phase1_access import Assignment, members
+
+    m, state = example
+    m.template = "rbac511-v2.1"
+    m.accounts = [*m.accounts, "sample15", "sample16"]
+    state["active_accounts"] = sorted(m.accounts)
+    mapping = {"ads:" + k: str(n) for n, k in enumerate(ADVERTISERS, 1)}
+    state.update(stores=list(mapping.values()), sources=["primary", *mapping], ads=mapping)
+    for item in [*state["roles"].values(), *state["users"].values()]:
+        item.update(store=[], source_account=[], blocked=[])
+    pages = sorted(
+        {p for r in state["roles"].values() for p in r["permissions"] if p.startswith("page:")}
+    )
+    m.assignments = {
+        k: Assignment(
+            members=members(state, k),
+            wfs=True,
+            stores=state["stores"],
+            ads="none" if k == FIRST else "reconcile",
+            billing={} if k == FIRST else mapping,
+            shared_pages=pages,
+        )
+        for k in ("finance", "supervisor", FIRST)
+    }
+    return m, state
+
+
+def test_n12_simulation_cannot_authorize_shared_wildcard(example):
+    from app.modules.iam.phase1_access import impact
+
+    m, state = n12(example)
+    state["roles"]["finance"]["source_account"] = ["*"]
+    snapshot = deepcopy(state)
+    report = impact(m, state)
+    assert report and report[0]["scope"]["source_account"]["role_excess"]
+    assert state == snapshot
+    with pytest.raises(Blocked, match="role-excess-source_account"):
+        proposal(m, state)
+
+
+def test_n12_drift_and_denials(example):
+    m, state = n12(example)
+    target, delta = proposal(m, state)
+    assert sum(len(v["cash"]) for v in delta.values()) == 51
+    for accounts in [m.accounts + ["extra"], m.accounts[:-1] + ["replaced"], m.accounts[:-1]]:
+        with pytest.raises(Blocked, match="account-drift"):
+            proposal(m, dict(state, active_accounts=accounts))
+    uid = next(uid for uid, u in state["users"].items() if "finance" in u["roles"])
+    u = state["users"][uid]
+    u["blocked"] = ["store"]
+    with pytest.raises(Blocked, match="store-override"):
+        proposal(m, state)
+    u["blocked"] = []
+    u["source_account"] = ["*"]
+    with pytest.raises(Blocked, match="source-override"):
+        proposal(m, state)
+    u["source_account"] = []
+    state["users"]["new"] = {**u, "active": False}
+    with pytest.raises(Blocked, match="member-drift"):
+        proposal(m, state)
+
+
+def test_listing_binding_is_not_delivery_authorization(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.modules.iam.phase1_snapshot import listing_delivery
+    from app.modules.notification_rules import studio_privacy
+
+    spec = {"k": "products_listing_management", "to": ["ou_PRIVATE", "webhook:PRIVATE"]}
+    row = {"spec": spec, "status": "运行中", "version": 2, "rule_id": "PRIVATE"}
+    db = SimpleNamespace(execute=lambda *_: SimpleNamespace(mappings=lambda: [row]))
+    for match, expected in [(None, "unverified-recipient"), ((1, 1, 0), "row-check-required")]:
+        monkeypatch.setattr(studio_privacy, "identity", lambda *_args, match=match: match)
+        report = listing_delivery(db)
+        assert [v["reason"] for v in report] == [expected, "business-channel-blocked"]
+        assert "PRIVATE" not in str(report)

@@ -120,21 +120,23 @@ def test_no_public_entry_even_for_admin(kind, pair):
         access.check_event(kind, pair=pair)
 
 
-@pytest.mark.parametrize("n", [74, 75, 76])
+@pytest.mark.parametrize("n", [75, 112, 113, 114])
 def test_exact_list_and_disjoint(n):
     args = dict(
-        template="review511-v1",
+        template="review511-v2",
         environment="test",
         database="demo",
         release="a" * 40,
         batch="RC511-test",
         expires=datetime.now(UTC),
         targets=[str(k) for k in range(n)],
-        protected=[str(k) for k in range(100, 480)],
+        original=[str(k) for k in range(75)],
+        protected_digest="a" * 64,
+        protected=[str(k) for k in range(200, 580)],
     )
-    if n != 75:
-        with pytest.raises(ValidationError):
-            CorrectionManifest(**args)
+    if n != 113:
+        with pytest.raises((ValidationError, Blocked)):
+            CorrectionManifest(**args).check()
     else:
         m = CorrectionManifest(**args)
         m.check()
@@ -145,10 +147,22 @@ def test_exact_list_and_disjoint(n):
 
 def test_same_count_cannot_replace_period():
     months = [(0, 11)] * 4 + [
-        (k, 12) for k, n in enumerate([1, 4, 6, 13, 8, 4, 9, 11, 15]) for _ in range(n)
+        (k, 12) for k, n in enumerate([2, 4, 6, 13, 2, 6, 9, 11, 18, 38]) for _ in range(n)
     ]
     lines = [SimpleNamespace(account_key=k, business_date=date(2026, m, 1)) for k, m in months]
     validate_distribution(lines)
     lines[-1].business_date = date(2026, 11, 1)
     with pytest.raises(Blocked):
         validate_distribution(lines)
+
+
+@pytest.mark.parametrize(
+    "raw", ["legacy:7", "007", "0", "７", "", None, "12345678901234567890", "8"]
+)
+def test_untrusted_uploaders_fail_closed(raw):
+    from app.modules.finance_cashflow.review_evidence import verified_uploaders
+
+    session = SimpleNamespace(scalars=lambda *args: ["7"])
+    with pytest.raises(ApiError):
+        verified_uploaders(session, [SimpleNamespace(uploader="7"), SimpleNamespace(uploader=raw)])
+    assert verified_uploaders(session, [SimpleNamespace(uploader="7")]) == {"7"}

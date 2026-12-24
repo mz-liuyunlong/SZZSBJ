@@ -143,6 +143,25 @@ def validate_review(
             )
 
 
+def verified_uploaders(session: Session, batches):
+    # The upload endpoint stores principal.user_id verbatim. Service labels,
+    # aliases and padded decimal IDs are not evidence of a human principal.
+    ids = {row.uploader for row in batches}
+    if not ids or any(
+        not v or not v.isascii() or not v.isdecimal() or v.startswith("0") or len(v) > 19
+        for v in ids
+    ):
+        _unverified()
+    known = set(
+        session.scalars(
+            text("select id::text from app_users where id::text=any(:ids)"), {"ids": sorted(ids)}
+        )
+    )
+    if known != ids:
+        _unverified()
+    return ids
+
+
 def evidence(session: Session, line: FinanceCashLine):
     imports = set(
         session.scalars(
@@ -172,7 +191,7 @@ def evidence(session: Session, line: FinanceCashLine):
             .order_by(FinanceCashLineEvent.created_at)
         )
     )
-    return {row.uploader for row in batches}, events
+    return verified_uploaders(session, batches), events
 
 
 def receipts_for(session, events):

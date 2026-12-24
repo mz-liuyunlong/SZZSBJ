@@ -34,6 +34,7 @@ class Assignment(BaseModel):
     # Complete ADS source -> store mapping, not a Cartesian product.
     billing: dict[str, str]
     shared_pages: list[str]
+    retained: list[str] = Field(default_factory=list)
 
 
 def members(state, key):
@@ -78,6 +79,15 @@ def extend(m, state, target, delta):
     from .phase1_plan import effective, require
 
     require(m.assignments and set(m.assignments) <= set(DUTIES), "missing-assignments")
+    from app.modules.ads_billing.schemas import ADVERTISERS
+
+    mapping = {"ads:" + code: state["ads"].get("ads:" + code) for code in ADVERTISERS}
+    require(
+        set(m.assignments) == set(DUTIES)
+        and None not in mapping.values()
+        and len(set(mapping.values())) == 8,
+        "eight-store-roster",
+    )
     target["roles"][FIRST_KEY].update(store=[], source_account=[])
     affected = {}
     for slot, entry in m.assignments.items():
@@ -100,7 +110,12 @@ def extend(m, state, target, delta):
             ),
             "unknown-shared-page",
         )
-        require(entry.wfs or entry.ads != "none", "empty-assignment")
+        require(entry.wfs and stores == set(mapping.values()), "eight-store-roster")
+        require(
+            entry.ads == ("none" if slot == FIRST_KEY else "reconcile")
+            and entry.billing == ({} if slot == FIRST_KEY else mapping),
+            "billing-roster",
+        )
         keys = set()
         sources = set()
         if entry.wfs:
@@ -125,6 +140,19 @@ def extend(m, state, target, delta):
         r = target["roles"][key]
         changes = delta[key]
         old = state["roles"].get(key)
+        # Retention is evidence of an existing finance grant, never a grant source.
+        retained = set(entry.retained)
+        require(
+            len(retained) == len(entry.retained)
+            and retained
+            <= ({ACTION + x for x in ("adjust", "sync", "import")} if slot == "finance" else set())
+            and retained <= set(r["permissions"]),
+            "unapproved-retention",
+        )
+        require(
+            {p for p in r["permissions"] if p.startswith(ACTION)} - keys == retained,
+            "mixed-wfs-actions",
+        )
         changes["permissions"] = sorted(
             set(changes["permissions"]) | (keys - set(r["permissions"]))
         )
@@ -140,7 +168,7 @@ def extend(m, state, target, delta):
             if key not in u["roles"]:
                 continue
             require(uid not in affected and not u["super"], "mixed-duties")
-            affected[uid] = (entry, keys, stores, sources)
+            affected[uid] = (entry, keys | retained, stores, sources)
     for uid, (entry, keys, stores, sources) in affected.items():
         after = effective(target, uid)["permissions"]
         require(set(scope(target, uid, "store")) == stores, "store-override")
@@ -164,3 +192,53 @@ def extend(m, state, target, delta):
                 pages <= set(entry.shared_pages) and "*" not in entry.shared_pages,
                 "shared-page-expansion",
             )
+
+
+def impact(m, state):
+    """Read-only simulation, including users whose role scope blocks a real plan."""
+    from .phase1_plan import digest, effective
+
+    report = []
+    for slot, entry in (m.assignments or {}).items():
+        if slot not in m.roles:
+            continue
+        key = m.roles[slot].key
+        if key not in state["roles"]:
+            continue
+        candidate = {"store": set(entry.stores), "source_account": set(entry.billing) | {"primary"}}
+        for uid, u in state["users"].items():
+            if key not in u["roles"]:
+                continue
+            grants = effective(state, uid)["permissions"]
+            pages = sorted(p for p in grants if p.startswith("page:"))
+            scopes = {}
+            for kind, values in candidate.items():
+                before = set(scope(state, uid, kind))
+                after = before if u["super"] else (set() if kind in u["blocked"] else values)
+                scopes[kind] = {
+                    "role_excess": bool(set(state["roles"][key][kind]) - values),
+                    "personal": bool(u[kind]),
+                    "denied": kind in u["blocked"],
+                    "before": sorted(digest(v)[:12] for v in before),
+                    "proposed_personal": sorted(digest(v)[:12] for v in after),
+                    "changed": before != after,
+                }
+            report.append(
+                {
+                    "subject": digest(uid)[:12],
+                    "slot": slot,
+                    "active": u["active"],
+                    "scope": scopes,
+                    "pages": pages,
+                    "unapproved_pages": sorted(
+                        set(pages) - set(entry.shared_pages) - {WFS, PROFIT, BILLING}
+                    ),
+                    "actions_by_page": {
+                        p: sorted(a for a in grants if a.startswith("action:" + p[5:-4]))
+                        for p in pages
+                    },
+                    "retained": sorted(set(grants) & set(entry.retained)),
+                    "full_pull": "*" in candidate["store"] and "*" in candidate["source_account"],
+                }
+            )
+    return report

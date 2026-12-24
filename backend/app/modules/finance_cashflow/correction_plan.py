@@ -18,18 +18,35 @@ from .review_evidence import CORRECTIONS, REVIEWS, evidence, replay
 
 class CorrectionManifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    template: Literal["review511-v1"]
+    template: Literal["review511-v1", "review511-v2"]
     environment: Literal["test", "staging", "production"]
     database: str
     release: str = Field(pattern=r"^[0-9a-f]{40}$")
     batch: str = Field(pattern=r"^RC511-[a-zA-Z0-9_-]{1,40}$")
     expires: AwareDatetime
-    targets: list[str] = Field(min_length=75, max_length=75)
+    targets: list[str] = Field(min_length=75, max_length=113)
     protected: list[str] = Field(min_length=380, max_length=380)
 
+    original: list[str] | None = None
+    protected_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
     def check(self):
+        if self.template == "review511-v2":
+            require(
+                len(self.targets) == 113
+                and self.original is not None
+                and len(self.original) == len(set(self.original)) == 75
+                and set(self.original) < set(self.targets)
+                and self.protected_digest,
+                "original-roster",
+            )
+        else:
+            require(
+                len(self.targets) == 75 and self.original is None and self.protected_digest is None,
+                "legacy-roster",
+            )
         require(
-            len(set(self.targets + self.protected)) == 455
+            len(set(self.targets + self.protected)) == len(self.targets) + 380
             and all(k and k == k.strip() for k in self.targets + self.protected),
             "invalid-roster",
         )
@@ -54,7 +71,7 @@ def validate_distribution(lines):
     accounts = {a for a, _ in split}
     pairs = sorted((split[a, "2026-11"], split[a, "2026-12"]) for a in accounts)
     require(
-        pairs == [(0, n) for n in [4, 4, 6, 8, 9, 11, 13, 15]] + [(4, 1)] and len(split) == 10,
+        pairs == [(0, n) for n in [2, 4, 6, 6, 9, 11, 13, 18, 38]] + [(4, 2)] and len(split) == 11,
         "period-drift",
     )
 

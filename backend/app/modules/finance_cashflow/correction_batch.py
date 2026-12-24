@@ -51,7 +51,7 @@ def lock_targets(s, m):
             FinanceCashLine.line_uid.in_(m.targets)
         )
     ).all()
-    require(len(pairs) == 75, "missing-line")
+    require(len(pairs) == len(m.targets), "missing-line")
     guard_months(s, pairs)
     for model in (FinanceCashLine, FinanceCashLineState):
         locked = s.scalars(
@@ -199,7 +199,12 @@ def execute(s, mode, m, approval):
     ).one()
     require(name == m.database and m.environment == get_settings().app_env.value, "target-database")
     identity = digest(
-        [m.model_dump(mode="json"), oid, s.get_bind().url.host, s.get_bind().url.port]
+        [
+            m.model_dump(mode="json", exclude_none=True),
+            oid,
+            s.get_bind().url.host,
+            s.get_bind().url.port,
+        ]
     )
     if write:
         allowed_schema(s)
@@ -227,10 +232,18 @@ def execute(s, mode, m, approval):
     else:
         require(mode in ("plan", "apply"), "no-correction")
         allowed_schema(s)
+        require(m.template == "review511-v2", "new-roster-required")
+        require(before["protected"] == m.protected_digest, "protected-drift")
+        require(len(lines) == 523 and before["locked_months"] == 24, "ledger-drift")
         prior = inspect_targets(s, m, lines)
         iam = snapshot(s)
         blocked = finance(s, iam)
-        require(blocked["uncovered"] == 75, "other-uncovered")
+        require(
+            blocked["locked_lines"] == 346
+            and blocked["stages"] == {"todo": 30, "ok1": 113, "ok2": 380},
+            "stage-drift",
+        )
+        require(blocked["uncovered"] == len(m.targets), "other-uncovered")
         plan = digest([identity, iam, before, blocked])
         if mode == "plan":
             return {
@@ -238,8 +251,8 @@ def execute(s, mode, m, approval):
                 "plan": plan,
                 "changed": False,
                 "protected_count": 380,
-                "target_count": 75,
-                "uncovered_before": 75,
+                "target_count": len(m.targets),
+                "uncovered_before": len(m.targets),
                 "expected_after": 0,
                 "ledger": before,
                 "members": [
@@ -264,7 +277,7 @@ def execute(s, mode, m, approval):
     events = [change(s, *lines[k], prior.get(k), actor, m.batch, undo) for k in sorted(m.targets)]
     after = ledger(s, m)
     require(
-        after["events"] == before["events"] + 75
+        after["events"] == before["events"] + len(m.targets)
         and after["invariant"] == before["invariant"]
         and after["protected"] == before["protected"],
         "ledger-drift",
@@ -294,9 +307,12 @@ def execute(s, mode, m, approval):
         user_agent=None,
     )
     check = result(s, m, record, after, lines)
-    require(check["progress"] == {j.STAGE_OK1 if undo else j.STAGE_TODO: 75}, "transition-count")
+    require(
+        check["progress"] == {j.STAGE_OK1 if undo else j.STAGE_TODO: len(m.targets)},
+        "transition-count",
+    )
     totals = finance(s, snapshot(s))
-    require(totals["uncovered"] == (75 if undo else 0), "coverage-mismatch")
+    require(totals["uncovered"] == (len(m.targets) if undo else 0), "coverage-mismatch")
     return {**check, "changed": True, "finance": totals}
 
 

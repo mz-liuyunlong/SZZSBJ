@@ -1676,6 +1676,10 @@ def test_scoped_import_and_three_distinct_actors(service, session):
             request_id="test",
         )
 
+    # A numeric label alone cannot establish who imported this file.
+    with pytest.raises(ApiError):
+        review("2", 1)
+    S.journal_users(session, 1)
     with pytest.raises(ApiError):
         review("1", 1)
     assert review("2", 1).stage == J.STAGE_OK1

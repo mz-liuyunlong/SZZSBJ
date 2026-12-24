@@ -38,10 +38,10 @@ from app.modules.iam.security import issue_access_token
 def seed(engine):
     grants.seed_roles(engine)
     targets = [(0, 11)] * 4 + [
-        (k, 12) for k, n in enumerate([1, 4, 6, 13, 8, 4, 9, 11, 15]) for _ in range(n)
+        (k, 12) for k, n in enumerate([2, 4, 6, 13, 2, 6, 9, 11, 18, 38]) for _ in range(n)
     ]
     finished = [(1 + n % 12, 10 + n % 24 // 12) for n in range(346)] + [(1, 12)] * 34
-    pending = [(n % 9, 12) for n in range(57)]
+    pending = [(n % 9, 12) for n in range(19)] + [(15, 12)] * 2 + [(16, 12)] * 9
     with Session(engine) as s:
         ids = []
         for n, (k, month) in enumerate(targets + finished + pending):
@@ -53,31 +53,31 @@ def seed(engine):
                     direction="out",
                     amount=Decimal(n + 1) / 100,
                     description=f"演练样本{n:03}",
-                    category_code="G01" if n < 483 else None,
+                    category_code="G01" if n < 493 else None,
                     idempotency_key=f"fixture-correction-{n}",
                 ),
                 actor="9000",
                 request_id=f"seed-{n}",
             )
             ids.append(line.line_uid)
-        for n, uid in enumerate(ids[:455]):
+        for n, uid in enumerate(ids[:493]):
             st = s.get(State, uid)
             tick = datetime.now(UTC)
-            st.stage = "ok1" if n < 75 else "ok2"
+            st.stage = "ok1" if n < 113 else "ok2"
             st.review_note = "旧意见"
-            st.version = 1 if n < 75 else 2
-            if n < 38 or 75 <= n < 85:
+            st.version = 1 if n < 113 else 2
+            if n < 38 or 113 <= n < 123:
                 s.add(
                     Event(
                         line_uid=uid,
-                        actor="9000" if n < 75 else "legacy",
+                        actor="9000" if n < 113 else "legacy",
                         kind="set_text",
                         payload={},
                         created_at=tick,
                     )
                 )
                 st.version += 1
-            if n in (0, 75):
+            if n in (0, 113):
                 st.manual_pair = "pair-test"
                 st.parts = [{"amount": "0.0100", "category_code": "G01"}]
             s.add(
@@ -89,7 +89,7 @@ def seed(engine):
                     created_at=tick + timedelta(microseconds=2),
                 )
             )
-            if n >= 75:
+            if n >= 113:
                 s.add(
                     Event(
                         line_uid=uid,
@@ -100,7 +100,7 @@ def seed(engine):
                     )
                 )
         s.commit()
-    print("seeded 512 synthetic lines")
+    print("seeded 523 synthetic lines")
 
 
 def roster(engine):
@@ -108,17 +108,22 @@ def roster(engine):
         ids = list(
             s.scalars(text("select line_uid from std_finance_cashflow_lines order by description"))
         )
-        assert len(ids) == 512
-    return CorrectionManifest(
-        template="review511-v1",
+        assert len(ids) == 523
+    m = CorrectionManifest(
+        template="review511-v2",
         batch="RC511-rehearse",
         database=grants.NAME,
         environment="test",
         release="b" * 40,
         expires=datetime(2099, 1, 1, tzinfo=UTC),
-        targets=ids[:75],
-        protected=ids[75:455],
+        original=ids[:75],
+        targets=ids[:113],
+        protected=ids[113:493],
     )
+    with Session(engine) as s:
+        s.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        m.protected_digest = ledger(s, m)["protected"]
+    return m
 
 
 def tokens(engine):
@@ -142,20 +147,44 @@ def authorize(mode, key, digest, users):
 def scenario(engine, branch):
     m = roster(engine)
     users = tokens(engine)
+    if branch == "undo":
+        grants.blocked(
+            lambda: batch.run(engine, "plan", m.model_copy(update={"protected_digest": "0" * 64})),
+            "protected-drift",
+        )
+        # Dirty synthetic imports are rolled back before the clean rehearsal.
+        from app.modules.iam.phase1_snapshot import finance, snapshot
+
+        with Session(engine) as s:
+            assert (
+                s.execute(
+                    text(
+                        "update landing_finance_cashflow_imports set uploader='service:9000' "
+                        "where import_id in (select first_import_id "
+                        "from std_finance_cashflow_lines where account_key in ('T15','T16'))"
+                    )
+                ).rowcount
+                == 11
+            )
+            report = finance(s, snapshot(s, v2=True))
+            assert report["uncovered"] == 124 and len(report["unverified_imports"]) == 11
+            assert "service:9000" not in str(report)
+            print("identity gate PASS 124 uncovered, 11 unverified")
+            s.rollback()
     plan = batch.run(engine, "plan", m)
     before = plan["ledger"]
-    assert plan["uncovered_before"] == 75 and before["locked_months"] == 24
+    assert plan["uncovered_before"] == 113 and before["locked_months"] == 24
     gm = grants.manifest(engine)
     old = grants.run(engine, "plan", gm, grants.BATCH)
-    assert old["finance"]["uncovered"] == 75 and old["finance"]["locked_lines"] == 346
-    print("baseline 512 / 57 todo / 75 blocked / 380 final / 24 locked months")
+    assert old["finance"]["uncovered"] == 113 and old["finance"]["locked_lines"] == 346
+    print("baseline 523 / 30 todo / 113 blocked / 380 final / 24 locked months")
     auth = authorize("apply", m.batch, plan["plan"], users)
 
     def apply():
         return batch.run(engine, "apply", m, auth)
 
     if branch == "undo":
-        bad = m.model_copy(update={"targets": [*m.targets[1:], m.targets[1]]})
+        bad = m.model_copy(update={"targets": [*m.targets[:-1], m.targets[1]]})
         grants.blocked(lambda: batch.run(engine, "plan", bad), "invalid-roster")
         grants.blocked(
             lambda: batch.run(engine, "apply", m, Approval(users[0], users[1], auth.confirmation)),
@@ -191,7 +220,7 @@ def scenario(engine, branch):
     else:
         out = apply()
     assert out["verified"] and out["finance"]["uncovered"] == 0
-    assert out["finance"]["stages"] == {"todo": 132, "ok2": 380}
+    assert out["finance"]["stages"] == {"todo": 143, "ok2": 380}
     assert out["finance"]["locked_lines"] == 346
     assert not apply()["changed"]
     with Session(engine) as s:
@@ -210,8 +239,9 @@ def scenario(engine, branch):
     gauth = authorize("apply", grants.BATCH, approved["plan"], users)
     gout = grants.run(engine, "apply", gm, grants.BATCH, gauth)
     grants.assert_main_catalog(engine, granted=True)
-    assert gout["verified"] and gout["finance"] == {**out["finance"], "wfs": old["finance"]["wfs"]}
-    print("corrected 75; 132 todo; protected 380; uncovered=0; grant verified")
+    assert gout["verified"] and gout["finance"] == forecast["finance"]
+    assert all(gout["finance"][k] == v for k, v in out["finance"].items())
+    print("corrected 113; 143 todo; protected 380; uncovered=0; grant verified")
     revoke = authorize("rollback", m.batch, plan["plan"], users)
     grants.blocked(lambda: batch.run(engine, "rollback", m, revoke), "correction-requires-0139")
     if branch == "undo":
@@ -219,14 +249,14 @@ def scenario(engine, branch):
         assert grants.run(engine, "rollback", gm, grants.BATCH, undo)["verified"]
         migrate("downgrade", BASE)
         back = batch.run(engine, "rollback", m, revoke)
-        assert back["verified"] and back["finance"]["uncovered"] == 75
+        assert back["verified"] and back["finance"]["uncovered"] == 113
         assert not batch.run(engine, "rollback", m, revoke)["changed"]
         assert not apply()["changed"]
         with Session(engine) as s:
             tail = ledger(s, m)
             assert (
                 tail["invariant"] == before["invariant"]
-                and tail["events"] == before["events"] + 150
+                and tail["events"] == before["events"] + 226
             )
             assert all(s.get(State, k).review_note == "旧意见" for k in m.targets)
             assert not s.scalar(
@@ -242,7 +272,7 @@ def scenario(engine, branch):
                 == 2
             )
         print(
-            "full rollback PASS; 75 original conclusions restored by compensation, 150 new events"
+            "full rollback PASS; 113 original conclusions restored by compensation, 226 new events"
         )
     else:
         rereview(engine, m)
@@ -297,14 +327,14 @@ def rereview(engine, m):
         assert act(uid, "9001", "review1_pass").stage == "ok1"
         assert act(uid, "9002", "review2_pass").stage == "ok2"
     status = batch.run(engine, "verify", m)
-    assert status["progress"] == {"ok2": 75} and not status["exact"]
+    assert status["progress"] == {"ok2": 113} and not status["exact"]
     with Session(engine) as s:
         assert ledger(s, m)["locked_months"] == 25
         assert (
             s.scalar(text("select count(*) from manual_finance_cash_line_state where stage='ok2'"))
-            == 455
+            == 493
         )
-    print("75 independent re-reviews PASS; previous month locked, 455 total final")
+    print("113 independent re-reviews PASS; previous month locked, 493 total final")
 
 
 def main():
@@ -329,8 +359,8 @@ def main():
             "verified"
         ]
         return
-    assert mode in {"undo", "review", "retry"}
-    scenario(engine, "undo" if mode == "retry" else mode)
+    assert mode in {"undo", "review", "retry", "retry-review"}
+    scenario(engine, {"retry": "undo", "retry-review": "review"}.get(mode, mode))
 
 
 if __name__ == "__main__":

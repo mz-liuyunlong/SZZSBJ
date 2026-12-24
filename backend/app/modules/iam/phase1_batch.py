@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import Principal
 
-from .phase1_access import TYPES, lost, members, sections
+from .phase1_access import TYPES, impact, lost, members, sections
 from .phase1_plan import FIRST, HEAD, NEW_ROLE, Manifest, digest, proposal, public_diff, require
-from .phase1_snapshot import check_effective, finance, snapshot
+from .phase1_snapshot import check_effective, finance, listing_delivery, snapshot
 from .rbac_service import AuditContext, RbacService
 from .security import token_hash
 
@@ -204,9 +204,11 @@ def execute(
         text("select current_database(),oid from pg_database where datname=current_database()")
     ).one()
     require(db[0] == manifest.database, "database")
-    v2 = manifest.template == "rbac511-v2"
+    v2 = manifest.template != "rbac511-v1"
     require(v2 or manifest.assignments is None, "v1-fields")
     require(v2 or mode in ("inventory", "verify", "rollback"), "v2-required")
+    if mode in ("plan", "apply"):
+        require(manifest.template == "rbac511-v2.1", "v2.1-required")
     if write and v2:
         s.execute(
             text(
@@ -222,6 +224,8 @@ def execute(
     if mode == "inventory":
         return {
             "schema": state["schema"],
+            "personal_simulation": impact(manifest, state) if v2 else [],
+            "listing_delivery": listing_delivery(s) if v2 else [],
             "state": digest(state),
             "people": public_diff(state, state),
             "finance": money,
@@ -240,7 +244,16 @@ def execute(
     identity = [db[1], s.get_bind().url.host, s.get_bind().url.port]
     binding = digest(
         [
-            manifest.model_dump(mode="json", exclude=set() if v2 else {"assignments"}),
+            manifest.model_dump(
+                mode="json",
+                exclude=(
+                    {"assignments": {"__all__": {"retained"}}}
+                    if manifest.template == "rbac511-v2"
+                    else set()
+                )
+                if v2
+                else {"assignments"},
+            ),
             identity,
             batch,
         ]

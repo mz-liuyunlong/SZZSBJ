@@ -516,7 +516,9 @@ def test_manual_three_person_review_with_access(service, session):
     from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
     from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
     from app.modules.iam.rbac_repository import RbacRepository
+    from tests.modules.finance_cashflow.synth import journal_users
 
+    journal_users(session, 101)
     key = new_cash(session)
     assert RbacRepository(session).registered_cash_accounts({key, "absent"}) == {key}
 

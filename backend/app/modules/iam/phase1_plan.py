@@ -86,7 +86,7 @@ class Binding(BaseModel):
 
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    template: Literal["rbac511-v1", "rbac511-v2"]
+    template: Literal["rbac511-v1", "rbac511-v2", "rbac511-v2.1"]
     assignments: dict[str, access.Assignment] | None = None
     environment: Literal["test", "local", "dev", "staging", "production"]
     database: str
@@ -94,7 +94,7 @@ class Manifest(BaseModel):
     forecast: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     expires: AwareDatetime
     roles: dict[str, Binding]
-    accounts: list[str] = Field(min_length=15, max_length=15)
+    accounts: list[str] = Field(min_length=15, max_length=17)
 
 
 def effective(state, uid):
@@ -173,7 +173,10 @@ def proposal(m, state):
     require(len({b.id for b in m.roles.values()}) == 4, "duplicate-role")
     require(set(m.roles) == set(REQUIRED), "bindings")
     require(
-        len(set(m.accounts)) == 15 and "*" not in m.accounts and all(m.accounts), "account-list"
+        len(m.accounts) == len(set(m.accounts)) == (17 if m.template == "rbac511-v2.1" else 15)
+        and "*" not in m.accounts
+        and all(m.accounts),
+        "account-list",
     )
     require(sorted(m.accounts) == state["active_accounts"], "account-drift")
     roles = state["roles"]
@@ -230,6 +233,6 @@ def proposal(m, state):
             require(set(resolved["accounts"]) == set(m.accounts), "personal-override")
         if PAGE not in effective(state, uid)["permissions"]:
             require(PAGE not in keys, "unexpected-journal-reader")
-    if m.template == "rbac511-v2":
+    if m.template != "rbac511-v1":
         access.extend(m, state, expected, delta)
     return expected, delta

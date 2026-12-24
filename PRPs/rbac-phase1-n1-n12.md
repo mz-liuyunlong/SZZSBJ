@@ -1,6 +1,6 @@
 # #511 专项 PRP · V2 存量补权、经办身份与历史审核整改
 
-**待负责人评审 · N1–N12 方向已确认**　基于 04f24eb9，架构师主责。沿用 [PR #511](https://github.com/mz-liuyunlong/SZZSBJ/pull/511)。批准本文仅进入开发和 247 隔离测试。真实名单、身份认定、生产访问和各项执行均另行授权。
+**负责人已确认 N1–N12 和 Q1–Q5，授权开发与 247 隔离验收**　基于 04f24eb9，架构师主责。沿用 [PR #511](https://github.com/mz-liuyunlong/SZZSBJ/pull/511)。批准本文仅进入开发和 247 隔离测试。真实名单、身份认定、生产访问和各项执行均另行授权。
 
 [需求](rbac-phase1-n1-n12-initial.md) · [数据源决策](../docs/data-sources/decisions/rbac-phase1-n1-n12.md) · [原补权](rbac-phase1-grants.md) · [方案 B](rbac-phase1-review-correction.md) · [V2](rbac-phase1-m1-m8.md) · [上轮验收](../docs/delivery/rbac-phase1/m8-CODEX_HANDOFF.md)
 

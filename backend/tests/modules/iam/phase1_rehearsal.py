@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError
 from app.core.auth import Principal
 from app.core.config import get_database_url, get_settings
+from app.modules.ads_billing.schemas import ADVERTISERS
 from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
 from app.modules.finance_cashflow.account_schemas import ManualLineCreate
 from app.modules.finance_cashflow.high_risk import RESTRICTED
@@ -21,6 +22,7 @@ from app.modules.finance_cashflow.manual_lines import create_manual_line
 from app.modules.finance_cashflow.models import FinanceCashAccount
 from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
 from app.modules.finance_cashflow.service import CashflowService
+from app.modules.iam.phase1_access import ACTION, PROFIT, WFS
 from app.modules.iam.phase1_batch import Approval
 from app.modules.iam.phase1_cli import run
 from app.modules.iam.phase1_plan import BASE, FIRST, HEAD, REQUIRED, Blocked, Manifest
@@ -30,7 +32,9 @@ from app.modules.iam.security import issue_access_token
 
 NAME = "rbac511_accept_test"
 BATCH = "RBAC511-acceptance"
-KEYS = [f"T{i:02}" for i in range(15)]
+MAPPING = {"ads:" + code: str(517 + n) for n, code in enumerate(sorted(ADVERTISERS))}
+KEEP = [ACTION + k for k in ("import", "sync", "adjust")]
+KEYS = [f"T{i:02}" for i in range(17)]
 
 
 def command(s, sql, **values):
@@ -42,12 +46,15 @@ def seed_roles(engine):
         assert s.scalar(text("select version_num from alembic_version")) == BASE
         assert not s.scalar(text("select count(*) from app_users"))
         assert not s.scalar(text("select count(*) from dim_finance_cash_accounts"))
-        command(
-            s,
-            """insert into dim_lingxing_stores
+        for ref, store in MAPPING.items():
+            command(
+                s,
+                """insert into dim_lingxing_stores
            (id,source_account_ref,platform_code_raw,store_id,store_name,synced_at,created_at,updated_at)
-           values(gen_random_uuid(),'primary','walmart','517','CN2501-SYNTH',now(),now(),now())""",
-        )
+           values(gen_random_uuid(),'primary','walmart',:store,:name,now(),now(),now())""",
+                store=store,
+                name=ref[4:] + "-SYNTH",
+            )
         command(
             s,
             """insert into gov_integration_interfaces
@@ -56,7 +63,7 @@ def seed_roles(engine):
             values(gen_random_uuid(),'walmart','fake511','test','GET','/fake','offset_page',
             'test','v1',now(),now())""",
         )
-        for ref in ("primary", "ads:CN2501"):
+        for ref in ("primary", *MAPPING):
             command(
                 s,
                 """insert into gov_integration_sync_configs
@@ -69,6 +76,11 @@ def seed_roles(engine):
         for key, label in [("supervisor", "财务主管"), ("middle", "中台"), ("sample", "测试")]:
             repo.create_role(role_key=key, name=label, description=None)
         for key, perms in REQUIRED.items():
+            perms = set(perms)
+            if key in ("supervisor", "finance"):
+                perms.update((WFS, PROFIT))
+            if key == "finance":
+                perms.update(KEEP)
             for perm in sorted(perms):
                 command(
                     s,
@@ -123,7 +135,7 @@ def seed_roles(engine):
             s, ("insert into app_user_data_scope_denials(user_id,scope_type) values(9007,'store')")
         )
         for i, key in enumerate(KEYS):
-            kind = (["现金"] + ["对公"] * 6 + ["平台"] * 6 + ["对私"] * 2)[i]
+            kind = (["现金"] + ["对公"] * 6 + ["平台"] * 8 + ["对私"] * 2)[i]
             s.add(
                 FinanceCashAccount(
                     account_key=key,
@@ -199,15 +211,16 @@ def manifest(engine):
             key: dict(
                 members=members(state, key),
                 wfs=True,
-                stores=["517"],
-                ads="reconcile" if key == "supervisor" else "none",
-                billing={"ads:CN2501": "517"} if key == "supervisor" else {},
+                stores=sorted(MAPPING.values()),
+                retained=KEEP if key == "finance" else [],
+                ads="reconcile" if key != FIRST else "none",
+                billing=MAPPING if key != FIRST else {},
                 shared_pages=pages,
             )
             for key in ("finance", "supervisor", FIRST)
         }
     return Manifest(
-        template="rbac511-v2",
+        template="rbac511-v2.1",
         assignments=assignments,
         environment="test",
         database=NAME,
@@ -258,6 +271,9 @@ def exercise(engine, m):
         "v2-required",
     )
     for field, value, error in [
+        ("retained", [], "mixed-wfs-actions"),
+        ("retained", [*KEEP, ACTION + "check-verify"], "unapproved-retention"),
+        ("billing", dict.fromkeys(MAPPING, "517"), "billing-roster"),
         ("members", "0" * 64, "member-drift"),
         ("stores", ["*"], "invalid-stores"),
         ("stores", ["999"], "invalid-stores"),
@@ -274,10 +290,10 @@ def exercise(engine, m):
     sections = [r["add_by_module"] for r in plan["roles"].values()]
     assert {
         group: sum(len(v[group]) for v in sections) for group in ("original", "wfs", "ads")
-    } == {"original": 30, "wfs": 10, "ads": 2}
-    assert sum(len(r["add"]) for r in plan["roles"].values()) == 42
-    assert sum(r["add_accounts"] for r in plan["roles"].values()) == 45
-    print("preview 23 users, 42 grants, 45 scopes, stages", plan["finance"]["stages"])
+    } == {"original": 30, "wfs": 8, "ads": 2}
+    assert sum(len(r["add"]) for r in plan["roles"].values()) == 40
+    assert sum(r["add_accounts"] for r in plan["roles"].values()) == 51
+    print("preview 23 users, 40 grants, 51 scopes, stages", plan["finance"]["stages"])
     a = Approval(operator, reviewer, f"apply:{BATCH}:{plan['plan']}")
     undo = Approval(operator, reviewer, f"rollback:{BATCH}:{plan['plan']}")
     blocked(
@@ -331,8 +347,14 @@ def exercise(engine, m):
         repo = RbacRepository(s)
         assert repo.resolve_user_data_scope(user_id=9004, scope_type="cash_account") == set(KEYS)
         assert repo.resolve_user_data_scope(user_id=9004, scope_type="source_account") == {
-            "primary"
+            "primary",
+            *MAPPING,
         }
+        assert repo.resolve_user_data_scope(user_id=9004, scope_type="store") == set(
+            MAPPING.values()
+        )
+        assert set(KEEP) <= set(repo.role_permission_keys("finance"))
+        assert ACTION + "check-verify" not in repo.role_permission_keys("finance")
         assert repo.resolve_user_data_scope(user_id=9003, scope_type="cash_account") == set()
         assert len(repo.role_permission_keys(FIRST)) == 7
         assert s.scalar(text("select count(*) from app_user_roles")) == 26
@@ -454,7 +476,16 @@ def main(stage):
         def migrate(way, rev):
             subprocess.run(["alembic", way, rev], check=True, stdout=subprocess.DEVNULL)
 
+        from app.modules.iam.phase1_snapshot import snapshot
+
+        migrate("upgrade", "20261223_0135_ads_permission")
+        with Session(engine) as s:
+            blocked(lambda: snapshot(s, v2=True), "wrong-schema")
         migrate("upgrade", BASE)
+        with Session(engine) as s:
+            s.execute(text("alter index ix_ad_source_obs_blob_scope rename to test_hidden_index"))
+            blocked(lambda: snapshot(s, v2=True), "ads-index")
+            s.rollback()
         assert_main_catalog(engine)
         seed(engine)
         m = manifest(engine)

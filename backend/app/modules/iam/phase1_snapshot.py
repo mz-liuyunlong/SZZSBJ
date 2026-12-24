@@ -9,7 +9,7 @@ from app.core.api import ApiError
 from app.modules.finance_cashflow import journal as j
 from app.modules.finance_cashflow.models import FinanceCashLine, FinanceCashLineState
 from app.modules.finance_cashflow.month_guard import closed_months
-from app.modules.finance_cashflow.review_evidence import check_review
+from app.modules.finance_cashflow.review_evidence import evidence, receipts_for, validate_review
 
 from .phase1_plan import BASE, HEAD, NEW_ACTIONS, REQUIRED, TARGET, digest, effective, require
 from .rbac_repository import RbacRepository
@@ -232,6 +232,7 @@ def finance(s, state):
     reviewers = [uid for uid, u in state["users"].items() if u["active"] and u["super"]]
     stages = Counter()
     missing = 0
+    unresolved = []
     lines = s.execute(
         select(FinanceCashLine, FinanceCashLineState.stage)
         .outerjoin(FinanceCashLineState, FinanceCashLine.line_uid == FinanceCashLineState.line_uid)
@@ -246,9 +247,29 @@ def finance(s, state):
             continue
         second = stage == j.STAGE_OK1
         need = 1 if second else 2
+        try:
+            uploaders, events = evidence(s, line)
+        except ApiError:
+            missing += 1
+            unresolved.append(
+                {
+                    "line": digest(line.line_uid)[:16],
+                    "account": digest(line.account_key)[:12],
+                    "month": line.business_date.strftime("%Y-%m"),
+                    "reason": "unverified-import",
+                }
+            )
+            continue
+        receipts = receipts_for(s, events)
         for uid in reviewers:
             try:
-                check_review(s, line, uid, j.KIND_REVIEW2_PASS if second else j.KIND_REVIEW1_PASS)
+                validate_review(
+                    uid,
+                    j.KIND_REVIEW2_PASS if second else j.KIND_REVIEW1_PASS,
+                    uploaders,
+                    events,
+                    receipts,
+                )
             except ApiError:
                 continue
             need -= 1
@@ -280,6 +301,25 @@ def finance(s, state):
     )
     return {
         **({"wfs": wfs_evidence(s)} if "stores" in state else {}),
+        **(
+            {
+                "unverified_imports": sorted(unresolved, key=lambda x: x["line"]),
+                "import_evidence": digest(
+                    rows(
+                        s,
+                        "select import_id,uploader,voided_at "
+                        "from landing_finance_cashflow_imports order by import_id",
+                    )
+                    + rows(
+                        s,
+                        "select line_uid,import_id "
+                        "from std_finance_cashflow_line_occurrences order by 1,2",
+                    )
+                ),
+            }
+            if "stores" in state
+            else {}
+        ),
         "active_lines": len(lines),
         "stages": dict(stages),
         "locked_months": len(closed),
@@ -304,3 +344,30 @@ def wfs_evidence(s):
             rows(s, f"select md5(to_jsonb(t)::text) from {table} t order by 1")
         )
     return evidence
+
+
+def listing_delivery(s):
+    """Inventory only. Never fetch a directory, scan metrics, render or dispatch."""
+    from app.modules.notification_rules.studio_privacy import identity
+    from app.modules.notification_rules.studio_runtime import CURRENT
+    from app.modules.notification_rules.studio_sources import LISTING
+
+    result = []
+    for rule in s.execute(text(CURRENT + " ORDER BY v.rule_id")).mappings():
+        spec = rule["spec"]
+        if rule["status"] != "运行中" or spec.get("k") != LISTING:
+            continue
+        for target in spec.get("to", []):
+            person = target.startswith("ou_")
+            reason = "business-channel-blocked"
+            if person:
+                reason = "row-check-required" if identity(s, target) else "unverified-recipient"
+            result.append(
+                {
+                    "rule": digest(rule["rule_id"])[:12],
+                    "version": rule["version"],
+                    "channel": "person" if person else "shared",
+                    "reason": reason,
+                }
+            )
+    return result
