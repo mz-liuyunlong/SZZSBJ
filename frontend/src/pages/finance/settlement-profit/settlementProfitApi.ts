@@ -1,3 +1,4 @@
+import { ITS_FEE_NAME } from "../walmartFeeNames";
 /**
  * 结算利润接口层（/api/finance/settlement-profit，SP-1 只读 + 手动重算）。
  * 金额后端给字符串，前端只显示、不做加减（方案 §5）；合计、利润率都由后端算好。
@@ -114,7 +115,7 @@ const CODE_TEXT: Record<string, string> = {
   NOT_REVIEWABLE: "这一项不需要审核",
   ALREADY_REVOKED: "这条调整已撤销或已驳回",
   CONFIRM_REQUIRED: "批量审核 20 行以上要二次确认",
-  NOT_ASSIGNABLE: "这一笔不能这样处理（只有分不出的仓储费 / 调拨费 / 评价加速器能指定商品）",
+  NOT_ASSIGNABLE: `这一笔不能这样处理（只有分不出的仓储费 / ${ITS_FEE_NAME} / 评价加速器能指定商品）`,
   TARGET_ITEM_UNKNOWN: "这家店这个月没有这个 ItemID（只能指定本店本月已有的商品）",
   ADJUSTMENT_EXISTS: "这一笔已经有生效中的调整，先撤销",
   MONTH_CLOSED: "该月已结账，先解锁",

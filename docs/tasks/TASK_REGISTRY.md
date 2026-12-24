@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fin-its-1224 | ITS调拨费展示与预留金核验 | Backend Engineer | in_review | fin-its-1224 | codex/fin-its-1224 | aa83a4af | [PRP](../../PRPs/fin-its-1224.md) | 财务展示、预留金应付校验、测试和文档 | — | — | 见 CODEX_HANDOFF.md | active | 不重算、不部署 | 评审 | 仅汇总核查 |
 | ads-usd-1223 | ADS 八店账单币种校正 | Backend Engineer | approved | ads-usd | codex/ads-billing-usd | 37f1583c | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS 导入、测试、文档 | — | — | 八店文件离线核验 | active | 不写生产 | 待部署 | 负责人确认八店美元 |
 | ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |
 | fin-period-list-1223 | 结算利润商品账期筛选、单期重算与费用去重 | Backend Engineer | in_review | d90b | codex/fin-period-list-1223 | 39667739 | [口径](../data-sources/decisions/finance-settlement-profit-v3-decision.md) | 结算利润、页面及测试文档 | — | — | 见 CODEX_HANDOFF.md | active | 无生产重算或部署 | 评审 | 无迁移 |

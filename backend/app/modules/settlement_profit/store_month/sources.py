@@ -22,6 +22,7 @@ from app.modules.integration_sync.ad_store_attribution import StoreSpend, resolv
 from app.modules.sem_ads.models import WalmartSemPerformanceDaily
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot, SettlementOrderLine
 from app.modules.settlement_profit.order_review.rules import BillRow, bill_month_of
+from app.modules.settlement_profit.store_month.reserves import reserve_amounts
 from app.modules.walmart_bills.models import WalmartBillPeriod
 from app.modules.walmart_monitor.models import StandardizedWalmartMonitorListingObservation
 from app.modules.wfs_fees.models import WalmartWfsFeeLine, not_superseded
@@ -51,6 +52,7 @@ class Period:
     walmart_payable: Decimal | None
     bill_payable: Decimal
     line_count: int | None = None
+    reserves: tuple[Decimal, ...] | None = ()
 
 
 def month_periods(
@@ -83,6 +85,11 @@ def month_periods(
             walmart_payable=row.walmart_total_payable,
             bill_payable=row.payable_amount,
             line_count=row.line_count,
+            reserves=reserve_amounts(
+                row.walmart_account_rows,
+                complete=row.walmart_account_rows_complete,
+                currency=row.currency_code,
+            ),
         )
         for row in rows
         if bill_month_of(row.report_date, cutoff_day) == bill_month

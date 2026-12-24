@@ -18,6 +18,8 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
+from app.modules.walmart_bills.fee_names import ITS_FEE_CODES, ITS_FEE_NAME
+
 RECON_DATES_PATH: Final = "/v3/report/reconreport/availableReconFiles"
 RECON_FILE_PATH: Final = "/v3/report/reconreport/reconFileJson"
 RECON_PAGE_SIZE: Final = 100
@@ -156,6 +158,8 @@ def account_rows_note(rows: list[dict[str, Any]], *, complete: bool = True) -> s
     counts: dict[str, int] = {}
     for row in rows:
         kind = str(row.get("Transaction Type") or "（空）")
+        if kind in ITS_FEE_CODES or str(row.get("Transaction Description")) in ITS_FEE_CODES:
+            kind = ITS_FEE_NAME
         counts[kind] = counts.get(kind, 0) + 1
     note = "、".join(f"{kind} {count} 行" for kind, count in sorted(counts.items()))
     if not complete:
