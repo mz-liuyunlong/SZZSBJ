@@ -65,7 +65,7 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
 
 - **任务中心**：`walmart` / `walmartWfsFeeReports`，每 5 分钟一次；只排期、挑步骤投 Celery，不调沃尔玛。
   启用与定时由配置控制。任务中心「立即同步」选择有权限的可运行店铺、类型和期间，预览后按精确范围排期和投步骤。财务页「立即拉取」仍按 WF-2 的当日范围运行。两种手动入口都无需等待上海 01:00。普通补数据接口缺少选择范围时拒绝执行。定向提交和重试见[任务中心接口](integration-sync-task-api.md)。
-- **排期**（上海 01:00 以后，幂等）：结算报表每店每天一单，日期「今天往前 45 天～昨天」；仓储费每月 3 日起要上个自然月，
+- **排期**（上海 01:00 以后，幂等）：结算报表每店每天一单，日期「今天往前 45 天～昨天」；仓储费按各店已结束的沃尔玛结算区间补缺，跳过覆盖、重叠及处理中区间，
   导入成功（含空报告）就不再下单，失败的第二天再排一次，个人信息拦下或天数不符的要人看、不自动重排；
   评价加速器每周一次，单独开关 `…_WFS_REVIEW_ACCELERATOR_ENABLED`（全名见 `PRPs/finance-wfs-fees-v1.md` §17），默认关。
 - **一步一个 Celery 任务** `wfs_fees.report_step`：
@@ -118,4 +118,10 @@ matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异
 
 GET /api/finance/wfs-fees/periods/reconciliation 支持 review_status 和 finalizable。返回 review_version、snapshot、review_status、first_actor、final_actor、review_comment、blocker、final_blocker、changed_after_review、can_finalize。GET /api/finance/wfs-fees/periods/history 按 store_id、report_key 查历史。POST /api/finance/wfs-fees/periods/review 传 Idempotency-Key、items（1 到 100 个 store_id、report_key、version、snapshot）、stage（first/final）、decision（pass/reject/revert）、comment（退回必填）、confirmed=true。逐期事务返回 status、error、replayed。初审和终审分别要求 action:finance:wfs-fees:review1、review2，均要求页面、金额字段、店铺授权。无审批或数据权限返回 403，参数非法 422。
 
-整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动初审。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
+仅当存在适用签批规则且 SZZSBJ_WFS_AUTO_FIRST_ENABLED=1 时才运行自动初审。未设置时不自动通过，人工审核仍按签批范围校验。整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动初审。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
+
+## 账期来源与定向补拉
+
+GET /api/finance/wfs-fees/periods 另返回可空的 storage_start_date 和 storage_end_date，表示任务中心认可的已结束仓储区间，含首尾日。沿用 #513 的 PaymentSummary 和唯一 periodRange 回退规则。原 period_start_date 和 period_end_date 保留入账范围，不推断仓储账期。配送费两种拼写均排除，Walmart Fault Return Restocked 按 WFSWalmartFaultReturnRestockedFee 核对。分类、整期和审核签名使用相同范围。
+
+指定补拉读取唯一启用配置，沿用任务中心 options、preview、backfill 接口及权限、店铺范围、幂等和自动跟进。财务页入口另检查 WFS 同步权限。自动初审随有效报表导入、金额编辑、归属变化、账单晚到及结算任务完成复核，结算任务结束时仅复核相交账期。页面查询不写审核结论。

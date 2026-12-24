@@ -41,7 +41,7 @@ export interface ApiImport {
   status: "parsed" | "rejected" | "empty"; rows_parsed: number; rows_new: number; rows_duplicate: number; duplicate_of_file: boolean;
   reject_reason: string | null; warnings: string[]; needs_store: boolean;
 }
-export interface ApiBillPeriod { store_id: string; store_code: string; store_name: string | null; report_key: string | null; report_date: string | null; period_start_date: string | null; period_end_date: string | null }
+export interface ApiBillPeriod { storage_start_date?: string | null; storage_end_date?: string | null; store_id: string; store_code: string; store_name: string | null; report_key: string | null; report_date: string | null; period_start_date: string | null; period_end_date: string | null }
 
 export interface LineFilter {
   store_id?: string; report_key?: string; fee_type?: string; fee_source?: string; attribution?: string; split?: string;

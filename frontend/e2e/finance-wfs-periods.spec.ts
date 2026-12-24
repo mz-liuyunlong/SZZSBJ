@@ -92,24 +92,40 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   });
   await page.goto("/#/finance/wfs-fees");
   await expect(page.getByText("CNTEST-合成店铺", { exact: true }).first()).toBeVisible();
-  await page.getByRole("combobox", {name:"账期", exact:true}).click();
+  await page.getByRole("combobox", { name: "账期", exact: true }).click();
   const picker = page.locator(".report-filter-select-dropdown:visible");
   await expect(picker.getByText(/账单日 2026-12-18.*2026-12-01 至 2026-12-14.*CNTEST/)).toBeVisible();
   await expect(picker.getByText(/1 家店/)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: /全部账期|超出容差|分类对账/ })).toHaveCount(0);
-  await page.getByRole("button", { name: /^初\s*审/ }).first().click();
+  await page
+    .getByRole("button", { name: /^初\s*审/ })
+    .first()
+    .click();
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
-    "初审通过", "退回（初审）", "撤销初审", "终审通过", "退回（终审）", "撤销终审",
+    "初审通过",
+    "退回（初审）",
+    "撤销初审",
+    "终审通过",
+    "退回（终审）",
+    "撤销终审",
   ]);
   await page.getByRole("menuitem", { name: "初审通过" }).click();
   await expect(page.getByText("该账期未启用人工审核，暂不能提交")).toBeVisible();
   await expect(page.getByRole("button", { name: "确认提交" })).toBeDisabled();
-  await page.getByRole("dialog").getByRole("button", { name: /取\s*消/ }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /取\s*消/ })
+    .click();
   await page.locator("thead input[type=checkbox]").first().check();
   await page.getByRole("button", { name: "批量审核（1）" }).click();
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
-    "批量初审通过", "退回（初审）", "撤销初审", "批量终审通过", "退回（终审）", "撤销终审",
+    "批量初审通过",
+    "退回（初审）",
+    "撤销初审",
+    "批量终审通过",
+    "退回（终审）",
+    "撤销终审",
   ]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "1 类" }).click();
@@ -213,4 +229,49 @@ test("WFS 仅看可终审，跨期批量确认并提交快照版本", async ({ p
   });
   expect(request.headers()["idempotency-key"]).toBeTruthy();
   await expect(page.getByText("已处理 2 个账期")).toBeVisible();
+});
+
+test("WFS 指定补拉分别带入入账日期和沃尔玛实际仓储区间", async ({ page }) => {
+  const p = {
+    store_id: "101",
+    store_code: "S01",
+    store_name: "S01-测试店",
+    report_key: "key1",
+    report_date: "2026-12-01",
+    period_start_date: "2026-11-12",
+    period_end_date: "2026-11-27",
+    storage_start_date: "2026-11-14",
+    storage_end_date: "2026-11-27",
+  };
+  const storage = { store_id: "101", start: "2026-11-14", end: "2026-11-27" };
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let data: unknown = { items: [] };
+    if (path.endsWith("/auth/me"))
+      data = { id: 1, username: "test", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] };
+    if (path.endsWith("/periods")) data = { items: [p] };
+    if (path.endsWith("/fee-types")) data = [];
+    if (path.endsWith("/reconciliation")) data = { items: [], months: [], total: 0 };
+    if (path.endsWith("/report-sync"))
+      data = { enabled: true, stores: ["S01"], planned: [], skipped_today: [], not_ready: [], unfinished: 0 };
+    if (path.endsWith("/sync-configs")) data = { items: [{ id: "abc", is_enabled: true }] };
+    if (path.endsWith("/wfs-report-options"))
+      data = { stores: { "101": "S01" }, storage_periods: [{ ...storage, state: "missing" }] };
+    if (path.endsWith("/wfs-report-preview"))
+      data = [{ ...storage, store_code: "S01", report_type: "WFS_STORAGE_FEE", action: "check_provider" }];
+    await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
+  });
+  await page.goto("/#/finance/wfs-fees?period=101%7Ckey1");
+  await page.getByRole("button", { name: "指定补拉" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("仓储费结算账期", { exact: true })).toBeVisible();
+  await dialog.getByLabel("补拉原因").fill("测试");
+  const request = page.waitForRequest((r) => r.url().endsWith("/wfs-report-preview"));
+  await dialog.getByRole("button", { name: "预览范围" }).click();
+  expect((await request).postDataJSON()).toEqual({
+    store_ids: ["101"],
+    settlement: { start: "2026-11-12", end: "2026-11-27" },
+    storage_periods: [storage],
+  });
 });

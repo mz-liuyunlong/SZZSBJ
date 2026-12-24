@@ -25,6 +25,7 @@ import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import { useSearchParams } from "react-router-dom";
+import BackfillButton from "./BackfillButton";
 import { periodRange } from "./periodPicker";
 import { PeriodDetail, PeriodList } from "./PeriodBoard";
 import AmountDialog from "./AmountDialog";
@@ -120,6 +121,17 @@ function Workbench({ page }: { page: NavigationPage }) {
   const canEdit = hasPermission(me.data?.permissions, "action:finance:wfs-fees:amount-edit");
   const canAdjust = hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust");
   const canPull = hasPermission(me.data?.permissions, "action:finance:wfs-fees:sync");
+  const detailPeriod = periods.data?.find((p) => p.store_id === params.get("store") && p.report_key === params.get("key"));
+  const selectedPeriods = new Set(list ? params.getAll("period") : picked.periods);
+  const selectedStores = list ? params.getAll("store_id") : picked.stores;
+  const backfill = canPull && ["integrations:read", "integrations:execute", "action:data-center:task-center:execute"].every((key) => hasPermission(me.data?.permissions,key)) && (
+    <BackfillButton enabled={reportSync.data?.enabled}
+      stores={scoped ? [params.get("store")!] : selectedStores}
+      periods={scoped ? (detailPeriod ? [detailPeriod] : []) : (periods.data ?? []).filter((p) =>
+        p.report_key && selectedPeriods.has(list ? p.store_id + "|" + p.report_key : p.report_key) &&
+        (!selectedStores.length || selectedStores.includes(p.store_id)))}
+      onDone={() => void refresh()} />
+  );
   const [records, setRecords] = useState<{ open: boolean; status?: JobStatus[] }>({ open: false });
 
   const storeCode = useMemo(() => new Map((periods.data ?? []).map((p) => [p.store_id, p.store_name || p.store_code])), [periods.data]);
@@ -213,7 +225,8 @@ function Workbench({ page }: { page: NavigationPage }) {
         <Button icon={statisticsVisible ? <EyeInvisibleOutlined aria-hidden="true" /> : <EyeOutlined aria-hidden="true" />} onClick={() => setStatisticsVisible((visible) => !visible)}>
           {statisticsVisible ? "隐藏统计" : "显示统计"}
         </Button>
-        {canPull && <PullButton status={reportSync.data} onDone={() => { void reportSync.refetch(); void refresh(); }} />}
+        {backfill}
+      {canPull && <PullButton status={reportSync.data} onDone={() => { void reportSync.refetch(); void refresh(); }} />}
         <Button onClick={() => setRecords({ open: true })}>拉取记录</Button>
         <Button type="primary" onClick={() => setImportOpen(true)}>导入</Button>
         <Tooltip title="导出当前这一页的行（含分摊行）；要导更多请加筛选"><Button onClick={() => exportLines(rows, typeName)} disabled={!rows.length}>导出本页</Button></Tooltip>
@@ -278,12 +291,13 @@ function Workbench({ page }: { page: NavigationPage }) {
       {messageHolder}
       {list ? <PeriodList periods={periods.data ?? []}
         actions={<Space className="finance-board__toolbar-actions">
-          {canPull && <PullButton status={reportSync.data} onDone={() => void refresh()} />}
+          {backfill}
+      {canPull && <PullButton status={reportSync.data} onDone={() => void refresh()} />}
           <Button onClick={() => setRecords({open:true})}>拉取记录</Button>
           <Button type="primary" onClick={()=>setImportOpen(true)}>导入</Button>
         </Space>}
         notice={<PullAlerts status={reportSync.data} onOpenRecords={(status)=>setRecords({open:true,status})} />} />
-        : scoped ? <PeriodDetail storeName={storeCode.get(params.get("store") ?? "")}>{lineBoard}</PeriodDetail> : lineBoard}
+        : scoped ? <PeriodDetail period={detailPeriod} storeName={storeCode.get(params.get("store") ?? "")}>{lineBoard}</PeriodDetail> : lineBoard}
       {records.open && <PullRecordsDrawer open initialStatus={records.status} stores={reportSync.data?.stores ?? []} onClose={() => setRecords({ open: false })} />}
       <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={WFS_COLUMN_GROUPS} fixedKeys={WFS_FIXED_KEYS} defaultKeys={WFS_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置只保存在本浏览器")} />

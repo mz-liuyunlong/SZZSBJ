@@ -127,6 +127,7 @@ export function PeriodList({
   const [params, navigate] = useSearchParams();
   const stores = params.getAll("store_id");
   const { options, choices, chosen } = wfsPeriodPicker(periods, stores, params.getAll("period"));
+  const ranges = new Map(periods.map((p) => [JSON.stringify([p.store_id, p.report_key]), p]));
   const names = new Map(periods.map((p) => [p.store_id, p.store_name || p.store_code] as const).reverse());
   const filters = new URLSearchParams();
   for (const [key, value] of params)
@@ -174,8 +175,8 @@ export function PeriodList({
     {
       key: "period",
       title: "账期",
-      width: 215,
-      render: (_, p) => periodRange(p),
+      width: 248,
+      render: (_, p) => periodRange(ranges.get(keyOf(p)) ?? p),
     },
     ...amountColumns<Period>(),
     {
@@ -353,7 +354,15 @@ export function PeriodList({
   );
 }
 
-export function PeriodDetail({ children, storeName }: { children: ReactNode; storeName?: string }) {
+export function PeriodDetail({
+  children,
+  storeName,
+  period,
+}: {
+  children: ReactNode;
+  storeName?: string;
+  period?: ApiBillPeriod;
+}) {
   const [params, navigate] = useSearchParams();
   const [onlyDiff, setOnlyDiff] = useState(params.get("view") === "diff");
   const categories = params.get("view") !== "lines";
@@ -408,7 +417,7 @@ export function PeriodDetail({ children, storeName }: { children: ReactNode; sto
         <Button onClick={back}>← 返回账期列表</Button>
         <strong>
           {storeName ?? p?.store_code ?? store} · {p?.report_date ?? (key ? "账期" : "未归期")}
-          {p?.report_date && " · " + periodRange(p)}
+          {p?.report_date && " · " + periodRange(period ?? p)}
         </strong>
         <Button type={categories ? "default" : "primary"} onClick={() => go("lines")}>
           费用明细

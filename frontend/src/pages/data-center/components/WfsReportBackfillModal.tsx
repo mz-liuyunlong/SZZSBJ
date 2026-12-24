@@ -1,4 +1,5 @@
 import { Alert, Button, Checkbox, DatePicker, Form, Input, Modal, Select } from "antd";
+import dayjs from "dayjs";
 import { useEffect, useRef, useState } from "react";
 import { backendRequest } from "@/api/backendApi";
 import { formatSyncTaskOperationError } from "../syncTaskOperationMessages";
@@ -56,10 +57,12 @@ const errors: Record<string, string> = {
 
 export default function WfsReportBackfillModal({
   configId,
+  preset,
   onCancel,
   onSubmitted,
 }: {
   configId: string;
+  preset?: { stores: string[]; settlement?: [string, string]; storage?: [string, string] };
   onCancel: () => void;
   onSubmitted: () => void;
 }) {
@@ -114,7 +117,7 @@ export default function WfsReportBackfillModal({
     stores.length > 0 &&
     types.length > 0 &&
     (!settlement || period) &&
-    (!storage || selected.length > 0) &&
+    !!options && !options.diagnostic && (!storage || selected.length > 0) &&
     (!storage || selected.length + (settlement ? stores.length : 0) <= 200) &&
     reason.trim();
   const blocked = rows?.some(
@@ -130,12 +133,33 @@ export default function WfsReportBackfillModal({
       .then(({ data }) => {
         if (controller.signal.aborted) return;
         setOptions(data);
+        if (preset) {
+          const ids = preset.stores.filter((id) => Object.hasOwn(data.stores, id));
+          if (ids.length !== preset.stores.length) {
+            setError("部分店铺不在当前授权或线路范围，已排除，请重新核对。");
+          }
+          const dates = preset.settlement;
+          const storageRange = preset.storage;
+          const available = data.storage_periods?.find((p) =>
+            ids.includes(p.store_id) && p.state === "missing" &&
+            p.start === storageRange?.[0] && p.end === storageRange?.[1]);
+          const selectedTypes = [...(dates ? ["SETTLEMENT"] : []), ...(available ? ["WFS_STORAGE_FEE"] : [])];
+          const keys = available ? [rangeKey(available)] : [];
+          setStores(ids);
+          setTypes(selectedTypes);
+          setPeriod(dates);
+          setRanges(keys);
+          form.setFieldsValue({
+            stores: ids, types: selectedTypes, storagePeriods: keys,
+            range: dates?.map((value) => dayjs(value)),
+          });
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted) setError(formatSyncTaskOperationError(err));
       });
     return () => controller.abort();
-  }, [base, form]);
+  }, [base, form, preset]);
 
   const submit = async () => {
     if (!ready || busy || blocked) return;

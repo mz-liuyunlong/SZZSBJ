@@ -2,8 +2,9 @@ import { periodValue } from "../order-review/orderReviewApi";
 import { collapsePeriodValues, dateValue, periodPickerOptions } from "../order-review/orderReviewView";
 import type { ApiBillPeriod } from "./wfsFeesApi";
 
-export function periodRange(p: Pick<ApiBillPeriod, "period_start_date" | "period_end_date">) {
-  return p.period_start_date && p.period_end_date ? p.period_start_date + " 至 " + p.period_end_date : "账期范围待补充";
+export function periodRange(p: Pick<ApiBillPeriod, "period_start_date" | "period_end_date" | "storage_start_date" | "storage_end_date">) {
+  if (p.storage_start_date && p.storage_end_date) return p.storage_start_date + " 至 " + p.storage_end_date;
+  return p.period_start_date && p.period_end_date ? "入账 " + p.period_start_date + " 至 " + p.period_end_date : "账期范围待补充";
 }
 
 export function wfsPeriodPicker(periods: ApiBillPeriod[], stores: string[], selected: string[]) {

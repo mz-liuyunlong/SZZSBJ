@@ -17,7 +17,7 @@ const JOB_COLOR: Record<JobStatus, string> = { queued: "default", submitted: "pr
 const ORIGIN_TEXT: Record<string, string> = { schedule: "定时", manual: "手动" };
 const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—");
 const countsText = (items: ApiTypeCount[]) => items.map((c) => `${REPORT_TYPE_TEXT[c.report_type] ?? c.report_type} ${c.count} 份`).join("、");
-const PULL_SCOPE = "任务中心「沃尔玛 WFS 费用报表自动拉取」会处理所有可运行店铺，不受当前店铺和账期筛选影响。指定店铺或历史日期请到任务中心补拉。";
+const PULL_SCOPE = "任务中心「沃尔玛 WFS 费用报表自动拉取」会处理所有可运行店铺，不受当前店铺和账期筛选影响。指定店铺或历史日期请用「指定补拉」。";
 const SCHEDULE_OFF_TEXT = "任务中心的定向补拉会自动跟进，无需重复提交。本页全店拉取未开定时，请隔几分钟再点以推进。";
 
 export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | undefined; onDone: () => void }) {
