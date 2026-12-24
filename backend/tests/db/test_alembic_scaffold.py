@@ -84,6 +84,9 @@ BOARD_REVISION = "20261223_0133_pmc_wfs_shipment_board"
 ADS_BILLING_REVISION = "20261223_0133_ads_billing"
 ADS_PMC_MERGE_REVISION = "20261223_0134_ads_pmc_merge"
 ADS_PERMISSION_REVISION = "20261223_0135_ads_permission"
+WFS_PERIOD_AMOUNT = "20261224_0136_wfs_period_amount"
+WFS_AMOUNT_EDITS = "20261224_0137_wfs_amount_edits"
+WFS_PERIOD_REVIEW = "20261224_0138_wfs_period_review"
 STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
 ADS_DAILY_REVISION = "20261221_0127_ads_daily"
 RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
@@ -136,7 +139,10 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [ADS_PERMISSION_REVISION]
+    assert script.get_heads() == [WFS_PERIOD_REVIEW]
+    assert script.get_revision(WFS_PERIOD_REVIEW).down_revision == WFS_AMOUNT_EDITS
+    assert script.get_revision(WFS_AMOUNT_EDITS).down_revision == WFS_PERIOD_AMOUNT
+    assert script.get_revision(WFS_PERIOD_AMOUNT).down_revision == ADS_PERMISSION_REVISION
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION
     assert set(script.get_revision(ADS_PMC_MERGE_REVISION).down_revision) == {
         ADS_BILLING_REVISION,
@@ -634,7 +640,10 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [ADS_PERMISSION_REVISION]
+    assert script.get_heads() == [WFS_PERIOD_REVIEW]
+    assert script.get_revision(WFS_PERIOD_REVIEW).down_revision == WFS_AMOUNT_EDITS
+    assert script.get_revision(WFS_AMOUNT_EDITS).down_revision == WFS_PERIOD_AMOUNT
+    assert script.get_revision(WFS_PERIOD_AMOUNT).down_revision == ADS_PERMISSION_REVISION
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION
     assert set(script.get_revision(ADS_PMC_MERGE_REVISION).down_revision) == {
         ADS_BILLING_REVISION,
