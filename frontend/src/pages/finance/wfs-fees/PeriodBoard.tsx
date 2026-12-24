@@ -11,7 +11,8 @@ import ReportFacetSelect from "@/shared/report-filters";
 import ResetButton from "@/components/report-table/ResetButton";
 import FinanceBoardFrame, { FinMoney } from "../FinanceBoardFrame";
 import BoardTable from "../payout-recon/BoardTable";
-import { collapsePeriodValues, expandPeriodValues, periodPickerOptions } from "../order-review/orderReviewView";
+import { periodRange, wfsPeriodPicker } from "./periodPicker";
+import { expandPeriodValues } from "../order-review/orderReviewView";
 import { type ApiBillPeriod, ROOT_KEY, num, wfsErrorText, useFeeTypes } from "./wfsFeesApi";
 
 const labels = {
@@ -125,21 +126,8 @@ export function PeriodList({
 }) {
   const [params, navigate] = useSearchParams();
   const stores = params.getAll("store_id");
-  const options = periods.flatMap((p) =>
-    p.report_key && p.report_date
-      ? [
-          {
-            store_id: p.store_id,
-            store_name: p.store_name || p.store_code,
-            period_key: p.report_key,
-            report_date: p.report_date,
-          },
-        ]
-      : [],
-  );
+  const { options, choices, chosen } = wfsPeriodPicker(periods, stores, params.getAll("period"));
   const names = new Map(periods.map((p) => [p.store_id, p.store_name || p.store_code] as const).reverse());
-  const latest = options.find((p) => !stores.length || stores.includes(p.store_id))?.report_date;
-  const chosen = collapsePeriodValues(params.getAll("period"), options, stores);
   const filters = new URLSearchParams();
   for (const [key, value] of params)
     if (["store_id", "period", "month", "status", "review_status", "finalizable", "page", "page_size"].includes(key))
@@ -186,8 +174,8 @@ export function PeriodList({
     {
       key: "period",
       title: "账期",
-      width: 198,
-      render: (_, p) => (p.period_start_date ? `${p.period_start_date} 至 ${p.period_end_date ?? "—"}` : "—"),
+      width: 215,
+      render: (_, p) => periodRange(p),
     },
     ...amountColumns<Period>(),
     {
@@ -262,8 +250,8 @@ export function PeriodList({
         placeholder="账期"
         value={chosen}
         unit="期"
-        popupWidth={330}
-        options={periodPickerOptions(options, stores, latest)}
+        popupWidth={620}
+        options={choices}
         onChange={(v) => set({ period: expandPeriodValues(Array.isArray(v) ? v : [], options, stores) })}
       />
       <ReportFacetSelect
@@ -420,6 +408,7 @@ export function PeriodDetail({ children, storeName }: { children: ReactNode; sto
         <Button onClick={back}>← 返回账期列表</Button>
         <strong>
           {storeName ?? p?.store_code ?? store} · {p?.report_date ?? (key ? "账期" : "未归期")}
+          {p?.report_date && " · " + periodRange(p)}
         </strong>
         <Button type={categories ? "default" : "primary"} onClick={() => go("lines")}>
           费用明细

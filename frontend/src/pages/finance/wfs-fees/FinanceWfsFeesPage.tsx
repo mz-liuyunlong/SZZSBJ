@@ -25,6 +25,7 @@ import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import HelpButton, { type HelpSection } from "@/pages/finance/payout-recon/HelpButton";
 import { useSearchParams } from "react-router-dom";
+import { periodRange } from "./periodPicker";
 import { PeriodDetail, PeriodList } from "./PeriodBoard";
 import AmountDialog from "./AmountDialog";
 import AdjustModal from "./AdjustModal";
@@ -127,7 +128,7 @@ function Workbench({ page }: { page: NavigationPage }) {
   const periodOptions = useMemo(() => {
     const list = (periods.data ?? []).filter((p) => !picked.stores.length || picked.stores.includes(p.store_id));
     const seen = new Map<string, string>();
-    for (const p of list) if (p.report_key) seen.set(p.report_key, `${p.report_date}${picked.stores.length === 1 ? "" : ` · ${p.store_name || p.store_code}`}${p.period_start_date ? `（${p.period_start_date} ~ ${p.period_end_date}）` : ""}`);
+    for (const p of list) if (p.report_key) seen.set(p.report_key, `${p.report_date}${picked.stores.length === 1 ? "" : ` · ${p.store_name || p.store_code}`} ｜ ${periodRange(p)}`);
     return Array.from(seen.entries()).map(([value, label]) => ({ value, label })).sort((a, b) => b.label.localeCompare(a.label));
   }, [periods.data, picked.stores]);
 
@@ -191,7 +192,7 @@ function Workbench({ page }: { page: NavigationPage }) {
       <ReportFacetSelect mode="multiple" ariaLabel="店铺" placeholder="店铺" unit="家" value={picked.stores}
         options={stores.map(([value, label]) => ({ value, label }))}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, stores: next, periods: [] })); set({ store_id: join(next), report_key: undefined }); }} />
-      <ReportFacetSelect mode="multiple" ariaLabel="账单期" placeholder="账单期" unit="期" value={picked.periods} popupWidth={320}
+      <ReportFacetSelect mode="multiple" ariaLabel="账单期" placeholder="账单期" unit="期" value={picked.periods} popupWidth={620}
         options={periodOptions}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, periods: next })); set({ report_key: join(next) }); }} /></>}
       <ReportFacetSelect mode="multiple" ariaLabel="费用类型" placeholder="费用类型" unit="类" value={picked.types}

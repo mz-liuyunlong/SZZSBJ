@@ -16,6 +16,7 @@ const JOB_COLOR: Record<JobStatus, string> = { queued: "default", submitted: "pr
 const ORIGIN_TEXT: Record<string, string> = { schedule: "定时", manual: "手动" };
 const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—");
 const countsText = (items: ApiTypeCount[]) => items.map((c) => `${REPORT_TYPE_TEXT[c.report_type] ?? c.report_type} ${c.count} 份`).join("、");
+const PULL_SCOPE = "任务中心「沃尔玛 WFS 费用报表自动拉取」会处理所有可运行店铺，不受当前店铺和账期筛选影响。指定店铺或历史日期请到任务中心补拉。";
 const SCHEDULE_OFF_TEXT = "任务中心定时没开：点一次只推进一步，报表生成要 7～20 分钟，请隔几分钟再点，直到全部导入。";
 
 export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | undefined; onDone: () => void }) {
@@ -27,7 +28,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
     setBusy(true);
     try {
       const result = await startReportSync();
-      void messageApi.success(result.started ? "已开始拉取，报表生成好会自动导入" : "已经在拉取中，这次没有重复开");
+      void messageApi.success(result.started ? (status?.schedule_enabled ? "已开始拉取，报表生成好会自动导入" : "已提交本轮拉取，定时未开启，请稍后查看拉取记录") : "已经在拉取中，这次没有重复开");
       setOpen(false);
       onDone();
     } catch (error) {
@@ -40,7 +41,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
   return (
     <>
       {holder}
-      <Tooltip title={blocked ?? "拉所有能拉的店、今天该有的报表（今天拉过的跳过）"}>
+      <Tooltip title={blocked ? blocked + "。" + PULL_SCOPE : PULL_SCOPE}>
         <Button loading={Boolean(status?.running)} disabled={Boolean(blocked) && !status?.running} onClick={() => setOpen(true)}>
           {status?.running ? "拉取中" : "立即拉取"}
         </Button>
@@ -49,6 +50,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
         onOk={() => void submit()} onCancel={() => setOpen(false)} destroyOnHidden>
         {status && (
           <Space direction="vertical" size={4}>
+            <Typography.Text strong>{PULL_SCOPE}</Typography.Text>
             {status.planned.length > 0 && (
               <Typography.Text>
                 将拉取 <b>{status.stores.length}</b> 家店（{status.stores.join("、")}）：{countsText(status.planned)}。
@@ -58,7 +60,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
             {status.skipped_today.length > 0 && (
               <Typography.Text type="secondary">今天已排过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
             )}
-            <Typography.Text type="secondary">结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。</Typography.Text>
+            <Typography.Text type="secondary">结算报表默认拉截至昨天的 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。</Typography.Text>
             {status.schedule_enabled
               ? <Typography.Text type="secondary">点一次，系统自动完成：沃尔玛生成报表要一段时间，系统会接着看，生成好自动导入，不用一直点。</Typography.Text>
               : <Typography.Text type="warning">{SCHEDULE_OFF_TEXT}</Typography.Text>}

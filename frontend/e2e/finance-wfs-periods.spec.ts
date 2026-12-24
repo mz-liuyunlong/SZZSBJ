@@ -92,6 +92,11 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   });
   await page.goto("/#/finance/wfs-fees");
   await expect(page.getByText("CNTEST-合成店铺", { exact: true }).first()).toBeVisible();
+  await page.getByRole("combobox", {name:"账期", exact:true}).click();
+  const picker = page.locator(".report-filter-select-dropdown:visible");
+  await expect(picker.getByText(/账单日 2026-12-18.*2026-12-01 至 2026-12-14.*CNTEST/)).toBeVisible();
+  await expect(picker.getByText(/1 家店/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: /全部账期|超出容差|分类对账/ })).toHaveCount(0);
   await page.getByRole("button", { name: /^初\s*审/ }).first().click();
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
