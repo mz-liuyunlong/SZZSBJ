@@ -186,6 +186,8 @@ class WfsFeePeriodRead(BaseModel):
     report_date: date | None
     period_start_date: date | None
     period_end_date: date | None
+    storage_start_date: date | None = None
+    storage_end_date: date | None = None
 
 
 class WfsFeePeriodListData(BaseModel):

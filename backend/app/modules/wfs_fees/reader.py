@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Final
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import column, exists, func, or_, select, table, true
 from sqlalchemy.orm import Session
@@ -466,6 +467,18 @@ def list_periods(
         .order_by(WalmartBillPeriod.report_date.desc(), WalmartBillPeriod.store_id)
         .limit(MAX_PERIODS)
     ).all()
+    from app.modules.wfs_fees.report_sync.storage_periods import by_period
+    from app.modules.wfs_fees.service import SOURCE_REF
+
+    windows = (
+        by_period(
+            session,
+            sorted({row[0] for row in rows}),
+            datetime.now(ZoneInfo("America/Los_Angeles")).date(),
+        )
+        if source_account_ref == SOURCE_REF
+        else {}
+    )
     items = [
         WfsFeePeriodRead(
             store_id=sid,
@@ -475,6 +488,8 @@ def list_periods(
             report_date=report_date,
             period_start_date=start,
             period_end_date=end,
+            storage_start_date=windows[sid, key][0] if (sid, key) in windows else None,
+            storage_end_date=windows[sid, key][1] if (sid, key) in windows else None,
         )
         for sid, name, key, report_date, start, end in rows
     ]

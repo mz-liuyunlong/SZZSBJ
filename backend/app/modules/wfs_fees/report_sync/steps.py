@@ -789,7 +789,22 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
     from app.modules.wfs_fees.period_review import refresh
 
     session.flush()
-    refresh(session, job.store_id)
+    # 补拉完成只重核与任务范围相交的账期，避免同店无关历史账期被顺带初审。
+    if job.report_type == SETTLEMENT:
+        from app.modules.walmart_bills.models import WalmartBillPeriod as Bill
+
+        keys = set(
+            session.scalars(
+                select(Bill.report_key).where(
+                    Bill.source_account_ref == job.source_account_ref,
+                    Bill.store_id == job.store_id,
+                    Bill.period_start_date <= job.period_end,
+                    Bill.period_end_date >= job.period_start,
+                    Bill.status != "voided",
+                )
+            )
+        )
+        refresh(session, job.store_id, keys)
     return status
 
 

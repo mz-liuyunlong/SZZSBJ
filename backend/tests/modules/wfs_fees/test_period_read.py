@@ -124,3 +124,10 @@ def test_scope_fields_and_envelope(session, service, monkeypatch):
     assert body["data"]["total"] == 1
     assert body["data"]["items"][0]["bill_amount"] == "21.0200"
     assert client.get(URL, params={"page_size": 101}).status_code == 422
+
+
+def test_restock_is_wfs_excluding_delivery(service, session):
+    _bill_lines(session, RK_1020, [("Walmart Fault Return Restocked", "2026-10-09", "-4.33")])
+    item = read(session, keys=[RK_1020]).items[0]
+    assert item.bill_amount == Decimal("16.69")
+    assert any(c.fee_type == "WFSWalmartFaultReturnRestockedFee" for c in item.categories)
