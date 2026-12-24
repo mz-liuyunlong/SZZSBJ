@@ -194,6 +194,7 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261224_0143_a05",
         "20261224_0144_cash_scope",
         "20261224_0145_j01g",
+        "20261224_0146_wfs_actions",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):
@@ -707,6 +708,7 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         "20261224_0143_a05",
         "20261224_0144_cash_scope",
         "20261224_0145_j01g",
+        "20261224_0146_wfs_actions",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):
