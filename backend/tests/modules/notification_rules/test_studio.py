@@ -519,10 +519,10 @@ def test_directory_without_sending(monkeypatch):
     monkeypatch.setattr(directory, "get_settings", lambda: settings)
     monkeypatch.setattr(directory, "_CACHED", None)
     monkeypatch.setattr(directory, "_CACHED_UNTIL", 0)
-    monkeypatch.delenv("<repo>_FEISHU_DIRECTORY_READ_ENABLED", raising=False)
+    monkeypatch.delenv("SZZSBJ_FEISHU_DIRECTORY_READ_ENABLED", raising=False)
     with pytest.raises(directory.FeishuTargetsError):
         directory.fetch_live_targets()
-    monkeypatch.setenv("<repo>_FEISHU_DIRECTORY_READ_ENABLED", "true")
+    monkeypatch.setenv("SZZSBJ_FEISHU_DIRECTORY_READ_ENABLED", "true")
     client = SimpleNamespace(
         _fetch_tenant_access_token=lambda: "fixture", list_visible_users=lambda: []
     )
