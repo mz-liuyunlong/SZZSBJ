@@ -17,5 +17,5 @@
 - `frontend/src/pages/products/ListingManagementPage.tsx`
 - `frontend/src/pages/products/components/ListingEvaluationMonitor.tsx`
 - `frontend/src/router/routes.tsx`
-- `backend/alembic/versions/20261224_0136_a02.py`
+- `backend/alembic/versions/20261224_0140_a02.py`
 - `backend/tests/core/test_rbac1_a02.py`

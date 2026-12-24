@@ -22,6 +22,6 @@
 - `backend/tests/modules/finance_cashflow/test_postgresql.py`
 - `backend/tests/modules/finance_cashflow/test_router_permissions.py`
 - `docs/api/finance-cashflow-import.md`
-- `backend/alembic/versions/20261224_0141_j01g.py`
+- `backend/alembic/versions/20261224_0145_j01g.py`
 - `backend/app/modules/finance_cashflow/access.py`
 - `backend/tests/core/test_rbac1_j01_g.py`

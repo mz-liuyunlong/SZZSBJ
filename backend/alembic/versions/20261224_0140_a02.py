@@ -4,11 +4,17 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261224_0139_a05"
-down_revision = "20261224_0138_a04"
+revision = "20261224_0140_a02"
+down_revision = "20261224_0139_ads_evidence"
 branch_labels = depends_on = None
 ACTIONS = [
-    ("action:data-center:task-center:handle-anomaly", "处理同步异常", "handle_anomaly", "high", 70)
+    (
+        "action:products:listing-management:manage-followups",
+        "处理C/D等级跟进",
+        "manage_followups",
+        "high",
+        70,
+    )
 ]
 
 
@@ -20,8 +26,8 @@ def upgrade() -> None:
             INSERT INTO app_permissions
               (permission_key, name, group_key, description, permission_type, module_key,
                page_key, action_key, risk_level, sort_order, is_active, created_at, updated_at)
-            VALUES (:key, :name, 'data_center', :description, 'action', 'data_center',
-                    'data_center_task_center', :action, :risk, :sort_order, true, now(), now())
+            VALUES (:key, :name, 'products', :description, 'action', 'products',
+                    'products_listing_management', :action, :risk, :sort_order, true, now(), now())
             ON CONFLICT (permission_key) DO NOTHING
         """),
             dict(

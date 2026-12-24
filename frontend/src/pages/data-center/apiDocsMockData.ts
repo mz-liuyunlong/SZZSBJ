@@ -3,6 +3,7 @@ import { domesticWarehouseApiDocs } from "./pmcDomesticApiDocs";
 import { keywordPlanningApiDocs } from "./keywordPlanningApiDocs";
 import { notificationPilotApiDocs } from "./notificationPilotApiDocs";
 import { wfsReportApiDocs } from "./wfsReportApiDocs";
+import { adsReconciliationDocs } from "./adsReconciliationDocs";
 import { studioDocs } from "./studioDocs";
 import { notificationMetricsApiDocs } from "./notificationMetricsApiDocs";
 
@@ -304,4 +305,5 @@ export const apiDocModules: ApiDocModule[] = [
     ],
   },
   domesticWarehouseApiDocs,
+  adsReconciliationDocs,
 ];

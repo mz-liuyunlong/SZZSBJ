@@ -1,4 +1,4 @@
-"""One transactional correction on 0135; compensation requires exact post-images."""
+"""One transactional correction on 0139; compensation requires exact post-images."""
 
 from datetime import UTC, datetime
 
@@ -66,7 +66,7 @@ def lock_targets(s, m):
 def allowed_schema(s):
     require(
         s.execute(text("select version_num from alembic_version")).scalar_one() == BASE,
-        "correction-requires-0135",
+        "correction-requires-0139",
     )
     pending = s.scalar(
         text(

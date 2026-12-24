@@ -22,6 +22,7 @@ from app.modules.integration_sync.ad_store_attribution import StoreSpend, resolv
 from app.modules.sem_ads.models import WalmartSemPerformanceDaily
 from app.modules.settlement_profit.models import ReviewAcceleratorSnapshot, SettlementOrderLine
 from app.modules.settlement_profit.order_review.rules import BillRow, bill_month_of
+from app.modules.settlement_profit.store_month.reserves import reserve_amounts
 from app.modules.walmart_bills.models import WalmartBillPeriod
 from app.modules.walmart_monitor.models import StandardizedWalmartMonitorListingObservation
 from app.modules.wfs_fees.models import WalmartWfsFeeLine, not_superseded
@@ -51,6 +52,7 @@ class Period:
     walmart_payable: Decimal | None
     bill_payable: Decimal
     line_count: int | None = None
+    reserves: tuple[Decimal, ...] | None = ()
 
 
 def month_periods(
@@ -83,6 +85,11 @@ def month_periods(
             walmart_payable=row.walmart_total_payable,
             bill_payable=row.payable_amount,
             line_count=row.line_count,
+            reserves=reserve_amounts(
+                row.walmart_account_rows,
+                complete=row.walmart_account_rows_complete,
+                currency=row.currency_code,
+            ),
         )
         for row in rows
         if bill_month_of(row.report_date, cutoff_day) == bill_month
@@ -237,6 +244,7 @@ _AD_REPORTS = text(
                source_line_hash, ad_spend_amount, ad_spend_currency_code
         FROM fact_walmart_ad_item_sp_daily f
         WHERE source_account_ref = :account AND business_date_la BETWEEN :start AND :end
+          AND (CAST(:billing_adv AS text) IS NULL OR advertiser_id = :billing_adv)
     ), totals AS (
         SELECT business_date_la, advertiser_id, ad_type, count(*) AS actual_rows,
                sum(ad_spend_amount) AS actual_spend,
@@ -258,6 +266,7 @@ _AD_REPORTS = text(
                row_count, ad_spend_amount, pages, run_id
         FROM gov_walmart_ad_daily_coverage
         WHERE source_account_ref = :account AND business_date_la BETWEEN :start AND :end
+          AND (CAST(:billing_adv AS text) IS NULL OR advertiser_id = :billing_adv)
     ), items AS (
         SELECT business_date_la, advertiser_id, ad_type, item_id, sum(ad_spend_amount) AS spend
         FROM facts WHERE store_id = :store AND item_id IS NOT NULL
@@ -276,7 +285,9 @@ _AD_REPORTS = text(
 )
 
 
-def read_ads(session: Session, *, store_id: str, start: date, end: date) -> AdReports:
+def read_ads(
+    session: Session, *, store_id: str, start: date, end: date, advertiser_id: str | None = None
+) -> AdReports:
     """核验 #477 发布的每一批。只把本店金额、完整渠道日期和异常数传给计算。"""
     result = AdReports()
     advertisers: dict[date, set[str]] = defaultdict(set)
@@ -285,10 +296,13 @@ def read_ads(session: Session, *, store_id: str, start: date, end: date) -> AdRe
     witnesses: dict[tuple[date, str], set[str]] = defaultdict(set)
     missing = {}
     rows = session.execute(
-        _AD_REPORTS, {"account": SOURCE_REF, "store": store_id, "start": start, "end": end}
+        _AD_REPORTS.bindparams(billing_adv=advertiser_id),
+        {"account": SOURCE_REF, "store": store_id, "start": start, "end": end},
     )
     batches = groupby(rows, key=attrgetter("business_date_la", "advertiser_id", "ad_type"))
     for (day, advertiser, kind), group in batches:
+        if advertiser_id is not None and advertiser != advertiser_id:
+            continue
         items = list(group)
         row = items[0]
         advertisers[day].add(advertiser)

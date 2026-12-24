@@ -420,6 +420,12 @@ class LingxingWalmartBillSyncHandler:
                 page_size=page_size,
                 max_pages=max_pages,
             )
+            from app.modules.wfs_fees.period_review import active_rules, match_late_bills
+            from app.modules.wfs_fees.service import SOURCE_REF, lock_store
+
+            reconcile = run.source_account_ref == SOURCE_REF and bool(active_rules(self.session))
+            if reconcile:
+                lock_store(self.session, store_id)
             written = refresh_periods(
                 self.session,
                 source_account_ref=run.source_account_ref,
@@ -427,6 +433,8 @@ class LingxingWalmartBillSyncHandler:
                 store_names=names,
                 run_id=run.id,
             )
+            if reconcile:
+                match_late_bills(self.session, store_id, set(keys))
             # 评审 P1-1：明细真的变了的期在这家店的保存点里写进重算队列，和明细一起提交；整店
             # 回滚时一起撤掉，下次同步还会判出变化
             from app.modules.settlement_profit.tasks import enqueue_changed_bill_periods

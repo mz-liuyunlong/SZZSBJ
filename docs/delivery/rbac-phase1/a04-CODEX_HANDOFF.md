@@ -16,5 +16,5 @@ view、新增 create、recover。专用清理无人工入口时仅保留内部�
 - `backend/app/modules/walmart_remote/router.py`
 - `frontend/src/pages/data-center/WalmartRemotePage.tsx`
 - `frontend/src/router/routes.tsx`
-- `backend/alembic/versions/20261224_0138_a04.py`
+- `backend/alembic/versions/20261224_0142_a04.py`
 - `backend/tests/core/test_rbac1_a04.py`

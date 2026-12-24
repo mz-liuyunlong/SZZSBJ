@@ -813,6 +813,12 @@ sa.Index(
     WalmartAdSourceObservation_table.c.source_account_ref,
     WalmartAdSourceObservation_table.c.business_date_la,
 )
+sa.Index(
+    "ix_ad_source_obs_blob_scope",
+    WalmartAdSourceObservation_table.c.source_blob_id,
+    WalmartAdSourceObservation_table.c.source_account_ref,
+    WalmartAdSourceObservation_table.c.business_date_la,
+)
 
 
 class WalmartAdSourceObservation(Base):

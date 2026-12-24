@@ -1,5 +1,9 @@
 # 数据源决策：财务 · 结算利润 V3
 
+## 2026-12-24 预留金只用于回款核验
+
+负责人确认。继续使用 primary 同店、同一 report_key 的 mart_walmart_bill_periods.walmart_account_rows、walmart_account_rows_complete、currency_code 与 walmart_total_payable。只认 Reserve 扣留及 Release Reserve 返还的指定描述和方向。领星有效经营明细加平台有符号预留金净变动核对应付。重复或不完整凭证不得抵平差额。付款摘要不算收入。仅在重算时使用，不写回来源，不改已结账期。
+
 ## 2026-12-23 结算利润口径更新
 
 本节替代下文有关退货中心弃置费计入利润的旧口径。按负责人要求，账单层 WFS RC_InventoryDisposalFee、WFS Returned Item Disposal Fee（别名见 wfs_fees.service.LX_FEE_NAMES）及 WFS 服务费明细对应父子行只核账，排除正负金额。普通 InventoryDisposalOrder 继续计入。入库运输费不重复计入。

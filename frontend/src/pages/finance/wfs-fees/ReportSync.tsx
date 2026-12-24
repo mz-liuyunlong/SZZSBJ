@@ -6,7 +6,7 @@
  * 全部读写 /api/finance/wfs-fees/report-sync，页面不调沃尔玛。
  */
 import { Alert, Button, Drawer, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   JOB_STATUS_TEXT, REPORT_TYPE_TEXT, jobErrorText, pullBlockedReason, reportTypeTotal as total, startReportSync, useReportJobs, wfsErrorText,
   type ApiReportJob, type ApiReportSyncStatus, type ApiTypeCount, type JobStatus, type ReportType,
@@ -17,6 +17,7 @@ const JOB_COLOR: Record<JobStatus, string> = { queued: "default", submitted: "pr
 const ORIGIN_TEXT: Record<string, string> = { schedule: "定时", manual: "手动" };
 const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—");
 const countsText = (items: ApiTypeCount[]) => items.map((c) => `${REPORT_TYPE_TEXT[c.report_type] ?? c.report_type} ${c.count} 份`).join("、");
+const PULL_SCOPE = "任务中心「沃尔玛 WFS 费用报表自动拉取」会处理所有可运行店铺，不受当前店铺和账期筛选影响。指定店铺或历史日期请用「指定补拉」。";
 const SCHEDULE_OFF_TEXT = "任务中心的定向补拉会自动跟进，无需重复提交。本页全店拉取未开定时，请隔几分钟再点以推进。";
 
 export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | undefined; onDone: () => void }) {
@@ -28,7 +29,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
     setBusy(true);
     try {
       const result = await startReportSync();
-      void messageApi.success(result.started ? "已开始拉取，报表生成好会自动导入" : "已经在拉取中，这次没有重复开");
+      void messageApi.success(result.started ? (status?.schedule_enabled ? "已开始拉取，报表生成好会自动导入" : "已提交本轮拉取，定时未开启，请稍后查看拉取记录") : "已经在拉取中，这次没有重复开");
       setOpen(false);
       onDone();
     } catch (error) {
@@ -41,7 +42,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
   return (
     <>
       {holder}
-      <Tooltip title={blocked ?? "拉所有能拉的店、今天该有的报表（今天拉过的跳过）"}>
+      <Tooltip title={blocked ? blocked + "。" + PULL_SCOPE : PULL_SCOPE}>
         <Button loading={Boolean(status?.running)} disabled={Boolean(blocked) && !status?.running} onClick={() => setOpen(true)}>
           {status?.running ? "拉取中" : "立即拉取"}
         </Button>
@@ -50,6 +51,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
         onOk={() => void submit()} onCancel={() => setOpen(false)} destroyOnHidden>
         {status && (
           <Space direction="vertical" size={4}>
+            <Typography.Text strong>{PULL_SCOPE}</Typography.Text>
             {status.planned.length > 0 && (
               <Typography.Text>
                 将拉取 <b>{status.stores.length}</b> 家店（{status.stores.join("、")}）：{countsText(status.planned)}。
@@ -59,7 +61,7 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
             {status.skipped_today.length > 0 && (
               <Typography.Text type="secondary">今天已排过的 {total(status.skipped_today)} 份跳过（{countsText(status.skipped_today)}）。</Typography.Text>
             )}
-            <Typography.Text type="secondary">结算报表拉最近 45 天（导入按 Reference 去重，不会多出行）；仓储费报表拉上个月，每月 3 日起才有。</Typography.Text>
+            <Typography.Text type="secondary">结算报表默认拉截至昨天的 45 天（导入按 Reference 去重，不会多出行）；仓储费按各店已结束的结算账期补拉，跳过已覆盖、处理中和重叠的账期。</Typography.Text>
             {status.schedule_enabled
               ? <Typography.Text type="secondary">点一次，系统自动完成：沃尔玛生成报表要一段时间，系统会接着看，生成好自动导入，不用一直点。</Typography.Text>
               : <Typography.Text type="warning">{SCHEDULE_OFF_TEXT}</Typography.Text>}
@@ -72,32 +74,21 @@ export function PullButton({ status, onDone }: { status: ApiReportSyncStatus | u
 
 export function PullAlerts({ status, onOpenRecords }: { status: ApiReportSyncStatus | undefined; onOpenRecords: (status?: JobStatus[]) => void }) {
   if (!status) return null;
-  const alerts: ReactNode[] = [];
-  if (!status.schedule_enabled && status.unfinished > 0) {
-    alerts.push(<Alert key="schedule" type="info" showIcon className="fin-wfs__checks" message={`还有 ${status.unfinished} 个任务没完成`} description={SCHEDULE_OFF_TEXT} />);
-  }
-  if (status.not_ready.length) {
-    alerts.push(
-      <Alert key="route" type="warning" showIcon className="fin-wfs__checks"
-        message={`店铺子服务器线路未就绪：${status.not_ready.map((n) => `${n.store_code}（${time(n.since)} 起）`).join("、")}`}
-        description="这些店的报表每 15 分钟自动重试，不计失败；超过 1 小时任务中心会标红，请找运维看子服务器。" />,
-    );
-  }
-  if (status.failed_7d > 0) {
-    alerts.push(
-      <Alert key="failed" type="error" showIcon className="fin-wfs__checks"
-        message={<span>近 7 天有 <b>{status.failed_7d}</b> 份报表拉取失败<Button type="link" size="small" onClick={() => onOpenRecords(["failed", "pii_blocked"])}>看拉取记录</Button></span>}
-        description="失败的结算报表第二天会自动重排；仓储费天数不符、疑似个人信息的要人看。" />,
-    );
-  }
-  const last = status.last_run;
-  if (last && last.status === "failed") {
-    alerts.push(
-      <Alert key="run" type="warning" showIcon className="fin-wfs__checks"
-        message={`最近一次拉取运行失败（${time(last.finished_at)}）：${jobErrorText(last.error_code) || "原因见任务中心"}`} />,
-    );
-  }
-  return alerts.length ? <>{alerts}</> : null;
+  const notes = [
+    !status.schedule_enabled && status.unfinished > 0 && `还有 ${status.unfinished} 个任务没完成`,
+    status.not_ready.length > 0 && `店铺子服务器线路未就绪：${status.not_ready.map(n=>n.store_code).join("、")}`,
+    status.failed_7d > 0 && `近 7 天 ${status.failed_7d} 份报表拉取失败`,
+    status.last_run?.status === "failed" && "最近一次拉取运行失败",
+    !status.schedule_enabled && status.unfinished > 0 && SCHEDULE_OFF_TEXT,
+  ].filter(Boolean);
+  if (!notes.length) return null;
+  const detail = [...notes, ...status.not_ready.map((n) => `${n.store_code}（${time(n.since)} 起）每 15 分钟重试`),
+    status.last_run?.status === "failed" && jobErrorText(status.last_run.error_code),
+  ].filter(Boolean).join(" · ");
+  return <div className="fin-wfs__notice">
+    <Tooltip title={detail}><span>{notes.map((note,i)=><span key={String(note)}>{i ? " · " : ""}{note}</span>)}</span></Tooltip>
+    <Button type="link" size="small" onClick={() => onOpenRecords(status.failed_7d ? ["failed","pii_blocked"] : undefined)}>看拉取记录</Button>
+  </div>;
 }
 
 const STATUS_OPTIONS = (Object.keys(JOB_STATUS_TEXT) as JobStatus[]).map((value) => ({ value, label: JOB_STATUS_TEXT[value] }));

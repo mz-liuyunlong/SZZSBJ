@@ -2,12 +2,15 @@ import ast
 import runpy
 from collections.abc import Iterator
 from contextlib import nullcontext
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 
 import alembic
@@ -83,7 +86,11 @@ PMC_WFS_LINGXING_SHIPMENTS_0124_REVISION = "20261216_0124_pmc_wfs_lingxing_shipm
 BOARD_REVISION = "20261223_0133_pmc_wfs_shipment_board"
 ADS_BILLING_REVISION = "20261223_0133_ads_billing"
 ADS_PMC_MERGE_REVISION = "20261223_0134_ads_pmc_merge"
+ADS_EVIDENCE_REVISION = "20261224_0139_ads_evidence"
 ADS_PERMISSION_REVISION = "20261223_0135_ads_permission"
+WFS_PERIOD_AMOUNT = "20261224_0136_wfs_period_amount"
+WFS_AMOUNT_EDITS = "20261224_0137_wfs_amount_edits"
+WFS_PERIOD_REVIEW = "20261224_0138_wfs_period_review"
 STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
 ADS_DAILY_REVISION = "20261221_0127_ads_daily"
 RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
@@ -119,6 +126,25 @@ def run_offline_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return configured
 
 
+def test_ads_evidence_index_is_concurrent_in_both_directions() -> None:
+    script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
+    migration = script.get_revision(ADS_EVIDENCE_REVISION).module
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output}
+    )
+    with Operations.context(context):
+        migration.upgrade()
+        migration.downgrade()
+    sql = " ".join(output.getvalue().split())
+    assert (
+        "COMMIT; CREATE INDEX CONCURRENTLY ix_ad_source_obs_blob_scope "
+        "ON dwd_walmart_ad_source_observations "
+        "(source_blob_id, source_account_ref, business_date_la); BEGIN;" in sql
+    )
+    assert "COMMIT; DROP INDEX CONCURRENTLY ix_ad_source_obs_blob_scope; BEGIN;" in sql
+
+
 def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     script = ScriptDirectory.from_config(config)
@@ -138,12 +164,16 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
     }
     chain = [
         ADS_PERMISSION_REVISION,
-        "20261224_0136_a02",
-        "20261224_0137_a03",
-        "20261224_0138_a04",
-        "20261224_0139_a05",
-        "20261224_0140_cash_scope",
-        "20261224_0141_j01g",
+        WFS_PERIOD_AMOUNT,
+        WFS_AMOUNT_EDITS,
+        WFS_PERIOD_REVIEW,
+        ADS_EVIDENCE_REVISION,
+        "20261224_0140_a02",
+        "20261224_0141_a03",
+        "20261224_0142_a04",
+        "20261224_0143_a05",
+        "20261224_0144_cash_scope",
+        "20261224_0145_j01g",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):
@@ -647,12 +677,16 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
     chain = [
         ADS_PERMISSION_REVISION,
-        "20261224_0136_a02",
-        "20261224_0137_a03",
-        "20261224_0138_a04",
-        "20261224_0139_a05",
-        "20261224_0140_cash_scope",
-        "20261224_0141_j01g",
+        WFS_PERIOD_AMOUNT,
+        WFS_AMOUNT_EDITS,
+        WFS_PERIOD_REVIEW,
+        ADS_EVIDENCE_REVISION,
+        "20261224_0140_a02",
+        "20261224_0141_a03",
+        "20261224_0142_a04",
+        "20261224_0143_a05",
+        "20261224_0144_cash_scope",
+        "20261224_0145_j01g",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):

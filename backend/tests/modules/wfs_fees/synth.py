@@ -231,3 +231,28 @@ def inbound(rows: list[tuple[str, str, str, str, str]], period: tuple[str, str])
     for cargo, day, service, reason, charge in rows:
         out.append([f'="{cargo}"', day, service, reason, charge] + [""] * 13)
     return _csv(out)
+
+
+def storage_bill(session, *stores, start="2026-11-14", stop="2026-11-28"):
+    from datetime import UTC, date, datetime
+
+    from app.modules.walmart_bills.models import WalmartBillPeriod
+
+    for store in stores:
+        session.add(
+            WalmartBillPeriod(
+                source_account_ref="primary",
+                store_id=store,
+                report_key=f"storage-{store}-{start}",
+                report_date=date.fromisoformat(stop),
+                walmart_period_start_date=date.fromisoformat(start),
+                walmart_period_end_date=date.fromisoformat(stop),
+                line_count=1,
+                excluded_line_count=0,
+                amount_sum=0,
+                payable_amount=0,
+                status="normal",
+                refreshed_at=datetime.now(UTC),
+            )
+        )
+    session.flush()

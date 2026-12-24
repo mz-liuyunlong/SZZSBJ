@@ -4,8 +4,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261224_0140_cash_scope"
-down_revision = "20261224_0139_a05"
+revision = "20261224_0144_cash_scope"
+down_revision = "20261224_0143_a05"
 branch_labels = depends_on = None
 TABLE = "app_user_data_scope_denials"
 NAME = "ck_app_user_data_scope_denials_scope_type"

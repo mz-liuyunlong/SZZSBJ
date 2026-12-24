@@ -4,12 +4,13 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261224_0138_a04"
-down_revision = "20261224_0137_a03"
+revision = "20261224_0141_a03"
+down_revision = "20261224_0140_a02"
 branch_labels = depends_on = None
 ACTIONS = [
-    ("action:data-center:walmart-remote:create", "创建远程采集任务", "create", "high", 70),
-    ("action:data-center:walmart-remote:recover", "恢复远程采集任务", "recover", "high", 71),
+    ("action:products:clearance-center:cancel", "撤销本人清货申请", "cancel", "high", 70),
+    ("action:products:clearance-center:recalculate", "重算清货数据", "recalculate", "high", 71),
+    ("action:products:clearance-center:reconcile", "核对清货销量及状态", "reconcile", "high", 72),
 ]
 
 
@@ -21,8 +22,8 @@ def upgrade() -> None:
             INSERT INTO app_permissions
               (permission_key, name, group_key, description, permission_type, module_key,
                page_key, action_key, risk_level, sort_order, is_active, created_at, updated_at)
-            VALUES (:key, :name, 'data_center', :description, 'action', 'data_center',
-                    'data_center_walmart_remote', :action, :risk, :sort_order, true, now(), now())
+            VALUES (:key, :name, 'products', :description, 'action', 'products',
+                    'products_clearance_center', :action, :risk, :sort_order, true, now(), now())
             ON CONFLICT (permission_key) DO NOTHING
         """),
             dict(

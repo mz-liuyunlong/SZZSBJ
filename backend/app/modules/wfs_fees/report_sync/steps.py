@@ -264,6 +264,17 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         job.updated_at = now
         session.commit()
         return "paused"
+    if job.report_type == STORAGE:
+        from app.modules.wfs_fees.report_sync.storage_periods import loaded_state
+
+        state = loaded_state(session, job.store_id, job.period_start, job.period_end)
+        if state != "missing":
+            if state == "covered":
+                _finish(job, "imported", ctx.now())
+            else:
+                _finish(job, "failed", ctx.now(), "WFS_STORAGE_PERIOD_OVERLAP")
+            session.commit()
+            return job.status
     session.commit()
     handler = {
         STEP_SUBMIT: _submit,
@@ -775,6 +786,25 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
     job.import_failures = 0
     status = "empty" if all(r.status == "empty" for r in results) else "imported"
     _finish(job, status, now)
+    from app.modules.wfs_fees.period_review import refresh
+
+    session.flush()
+    # 补拉完成只重核与任务范围相交的账期，避免同店无关历史账期被顺带初审。
+    if job.report_type == SETTLEMENT:
+        from app.modules.walmart_bills.models import WalmartBillPeriod as Bill
+
+        keys = set(
+            session.scalars(
+                select(Bill.report_key).where(
+                    Bill.source_account_ref == job.source_account_ref,
+                    Bill.store_id == job.store_id,
+                    Bill.period_start_date <= job.period_end,
+                    Bill.period_end_date >= job.period_start,
+                    Bill.status != "voided",
+                )
+            )
+        )
+        refresh(session, job.store_id, keys)
     return status
 
 

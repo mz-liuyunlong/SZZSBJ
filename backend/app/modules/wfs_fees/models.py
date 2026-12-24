@@ -88,7 +88,7 @@ class WalmartWfsFeeFile(Base):
     )
 
 
-def not_superseded(column):  # type: ignore[no-untyped-def]
+def not_superseded(column: Any) -> Any:
     """SQL 条件：extra 里没有 superseded_by_file（给列表 / 合计 / 核对用）。"""
     return ~column.has_key(SUPERSEDED_BY_KEY)
 
@@ -139,6 +139,17 @@ class WalmartWfsFeeLine(Base):
     local_sku: Mapped[str] = mapped_column(Text, nullable=False, default="")
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    # 仅投影最新生效值。报表金额 amount_usd 与折扣前 original_amount 均不被平账改写。
+    override_usd: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    edit_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    edit_conflict: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+
+    @property
+    def effective_usd(self) -> Decimal:
+        return self.override_usd if self.override_usd is not None else self.amount_usd
+
     original_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     discount_savings: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     attribution: Mapped[str] = mapped_column(String(24), nullable=False)
@@ -161,6 +172,22 @@ class WalmartWfsFeeLine(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class AmountVersion(Base):
+    # 不级联删除财务证据。
+    __tablename__ = "manual_wfs_amount_versions"
+    __table_args__ = (UniqueConstraint("actor", "request_key", name="uq_wfs_amount_actor_request"),)
+    line_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(255))
+    request_key: Mapped[str] = mapped_column(String(128))
+    request_id: Mapped[str] = mapped_column(String(128))
+    signature: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
     )
 
 
@@ -211,4 +238,36 @@ class WalmartWfsFeeCheck(Base):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     refreshed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class WfsReviewRule(Base):
+    """空表表示关闭。规则签批和首个生效账期由上线决策确定。"""
+
+    __tablename__ = "cfg_wfs_period_review"
+    rule_version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    effective_from: Mapped[date]
+    effective_to: Mapped[date | None]
+    approved_by: Mapped[str] = mapped_column(String(255))
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    change_reason: Mapped[str] = mapped_column(Text)
+    profit_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class WfsReviewEvent(Base):
+    __tablename__ = "audit_wfs_period_actions"
+    __table_args__ = (
+        UniqueConstraint(
+            "actor", "request_key", "store_id", "report_key", name="uq_wfs_review_action"
+        ),
+    )
+    store_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    report_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(255))
+    request_key: Mapped[str] = mapped_column(String(128))
+    signature: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
     )

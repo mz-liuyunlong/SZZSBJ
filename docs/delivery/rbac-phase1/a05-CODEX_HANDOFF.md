@@ -17,5 +17,5 @@
 - `frontend/src/pages/data-center/SyncTaskPage.tsx`
 - `frontend/src/pages/data-center/components/SyncTaskAnomalyCenter.tsx`
 - `frontend/src/router/routes.tsx`
-- `backend/alembic/versions/20261224_0139_a05.py`
+- `backend/alembic/versions/20261224_0143_a05.py`
 - `backend/tests/core/test_rbac1_a05.py`

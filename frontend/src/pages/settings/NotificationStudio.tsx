@@ -60,6 +60,7 @@ import {
 } from "@/api/notificationRulesApi";
 import NotificationRulesPanel from "./NotificationRulesPanel";
 import NotificationPilotPanel from "./NotificationPilotPanel";
+import { randomId } from "./safeUuid";
 import "./NotificationStudio.css";
 
 import {
@@ -451,7 +452,7 @@ function Editor({
   const [logs, setLogs] = useState<Log[]>([]);
   const [view, setView] = useState("规则列表");
   const [r, set] = useState<Rule>(() =>
-    draft("pmc_purchase_board", crypto.randomUUID()),
+    draft("pmc_purchase_board", randomId()),
   );
   const [directoryRows, populate] = useState<
     { label: string; value: string }[]
@@ -677,7 +678,7 @@ function Editor({
       );
       return;
     }
-    const requestId = crypto.randomUUID();
+    const requestId = randomId();
     if (
       kind === "保存草稿" &&
       rows.find((a) => a.id === x.id)?.status !== "运行中"
@@ -868,7 +869,7 @@ function Editor({
                   edit({
                     ...draft(
                       category || "pmc_purchase_board",
-                      crypto.randomUUID(),
+                      randomId(),
                     ),
                     name: "",
                     to: [],
@@ -1057,7 +1058,7 @@ function Editor({
                                   key === "复制"
                                     ? edit({
                                         ...x,
-                                        id: crypto.randomUUID(),
+                                        id: randomId(),
                                         name: x.name.slice(0, 75) + "（副本）",
                                         status: "草稿",
                                         version: 0,
@@ -1351,6 +1352,8 @@ function Editor({
                         <div className="row" key={i}>
                           <Select
                             aria-label="条件字段"
+                            showSearch
+                            optionFilterProp="label"
                             options={fields(k).map((value) => ({
                               value,
                               label: defs[value].label,

@@ -18,5 +18,5 @@
 - `frontend/src/pages/settings/roleManagementApi.ts`
 - `frontend/src/pages/settings/roleManagementTypes.ts`
 - `frontend/src/pages/settings/userManagementApi.ts`
-- `backend/alembic/versions/20261224_0140_cash_account_scope.py`
+- `backend/alembic/versions/20261224_0144_cash_account_scope.py`
 - `backend/tests/core/test_rbac1_j01_s.py`

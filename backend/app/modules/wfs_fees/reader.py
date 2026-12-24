@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Final
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import column, exists, func, or_, select, table
+from sqlalchemy import column, exists, func, or_, select, table, true
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import LingxingStoreDimension
+from app.modules.walmart_bills.fee_names import ITS_FEE_NAME
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.walmart_bills.payout_service import store_code
 from app.modules.wfs_fees.models import (
@@ -32,6 +34,7 @@ from app.modules.wfs_fees.schemas import (
     WfsFeeSummaryRow,
     WfsFeeTypeRead,
 )
+from app.modules.wfs_fees.service import SOURCE_REF
 
 MAX_PAGE_SIZE: Final = 1000  # 和报表通用分页一致：50 / 100 / 200 / 500 / 1000
 
@@ -107,7 +110,7 @@ FEE_TYPE_NAMES: Final[dict[str, tuple[str, str]]] = {
     "PrepServiceFee": ("预处理费", "settlement"),
     "MultiChannelFulfillmentFee": ("多渠道履约费", "settlement"),
     "LostInventory": ("丢失赔付", "settlement"),
-    "InventoryTransferFee": ("库存调拨费", "settlement"),
+    "InventoryTransferFee": (ITS_FEE_NAME, "settlement"),
     "InventoryRemovalOrder": ("移除费", "settlement"),
     "InventoryDisposalOrder": ("弃置费", "settlement"),
     "FoundInventory": ("找回冲回", "settlement"),
@@ -163,7 +166,11 @@ def _line(row: WalmartWfsFeeLine, adjusted: set[UUID]) -> WfsFeeLineRead:
         msku=row.msku,
         local_sku=row.local_sku,
         quantity=_money(row.quantity),
-        amount_usd=_money(row.amount_usd) or "0",
+        amount_usd=_money(row.effective_usd) or "0",
+        report_amount_usd=_money(row.amount_usd) or "0",
+        edit_version=row.edit_version,
+        edit_conflict=row.edit_conflict,
+        edited=row.override_usd is not None,
         original_amount=_money(row.original_amount),
         discount_savings=_money(row.discount_savings),
         attribution=row.attribution,
@@ -190,10 +197,16 @@ class LineFilter:
     q: str | None = None
     include_missing: bool = False
     split: str | None = None
+    unassigned: bool = False
 
 
 def _apply(query, f: LineFilter):  # type: ignore[no-untyped-def]
-    query = query.where(WalmartWfsFeeLine.parent_line_id.is_(None))
+    query = query.where(
+        WalmartWfsFeeLine.parent_line_id.is_(None),
+        WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
+    )
+    if f.unassigned:
+        query = query.where(WalmartWfsFeeLine.report_key.is_(None))
     if not f.include_missing:
         query = query.where(WalmartWfsFeeLine.missing_since.is_(None))
         query = query.where(not_superseded(WalmartWfsFeeLine.extra))
@@ -329,7 +342,9 @@ def summary(session: Session, f: LineFilter) -> tuple[list[WfsFeeSummaryRow], De
                 WalmartWfsFeeLine.report_date,
                 WalmartWfsFeeLine.fee_type,
                 func.count(),
-                func.sum(WalmartWfsFeeLine.amount_usd),
+                func.sum(
+                    func.coalesce(WalmartWfsFeeLine.override_usd, WalmartWfsFeeLine.amount_usd)
+                ),
             ),
             f,
         )
@@ -376,7 +391,7 @@ def attribution_totals(session: Session, f: LineFilter) -> list[WfsFeeAttributio
         select(
             WalmartWfsFeeLine.attribution,
             func.count(),
-            func.sum(WalmartWfsFeeLine.amount_usd),
+            func.sum(func.coalesce(WalmartWfsFeeLine.override_usd, WalmartWfsFeeLine.amount_usd)),
         ),
         replace(f, attribution=None),
     ).group_by(WalmartWfsFeeLine.attribution)
@@ -391,10 +406,14 @@ def attribution_totals(session: Session, f: LineFilter) -> list[WfsFeeAttributio
 def list_checks(
     session: Session, *, store_id: str | None, report_key: str | None, only_problem: bool
 ) -> list[WfsFeeCheckRead]:
-    query = select(WalmartWfsFeeCheck).order_by(
-        WalmartWfsFeeCheck.report_date.desc(),
-        WalmartWfsFeeCheck.store_id,
-        WalmartWfsFeeCheck.fee_type,
+    query = (
+        select(WalmartWfsFeeCheck)
+        .where(WalmartWfsFeeCheck.source_account_ref == SOURCE_REF)
+        .order_by(
+            WalmartWfsFeeCheck.report_date.desc(),
+            WalmartWfsFeeCheck.store_id,
+            WalmartWfsFeeCheck.fee_type,
+        )
     )
     if store_id:
         query = query.where(WalmartWfsFeeCheck.store_id.in_(_many(store_id)))
@@ -424,7 +443,9 @@ def list_checks(
     ]
 
 
-def list_periods(session: Session, source_account_ref: str) -> list[WfsFeePeriodRead]:
+def list_periods(
+    session: Session, source_account_ref: str, stores_allowed: list[str] | None = None
+) -> list[WfsFeePeriodRead]:
     """领星同步的沃尔玛账单期（新到旧，最多 MAX_PERIODS 期）。
 
     只有费用行、还没账单的店铺也给一行（没有账单期）。
@@ -438,10 +459,27 @@ def list_periods(session: Session, source_account_ref: str) -> list[WfsFeePeriod
             WalmartBillPeriod.period_start_date,
             WalmartBillPeriod.period_end_date,
         )
-        .where(WalmartBillPeriod.source_account_ref == source_account_ref)
+        .where(
+            WalmartBillPeriod.source_account_ref == source_account_ref,
+            WalmartBillPeriod.store_id.in_(stores_allowed)
+            if stores_allowed is not None
+            else true(),
+        )
         .order_by(WalmartBillPeriod.report_date.desc(), WalmartBillPeriod.store_id)
         .limit(MAX_PERIODS)
     ).all()
+    from app.modules.wfs_fees.report_sync.storage_periods import by_period
+    from app.modules.wfs_fees.service import SOURCE_REF
+
+    windows = (
+        by_period(
+            session,
+            sorted({row[0] for row in rows}),
+            datetime.now(ZoneInfo("America/Los_Angeles")).date(),
+        )
+        if source_account_ref == SOURCE_REF
+        else {}
+    )
     items = [
         WfsFeePeriodRead(
             store_id=sid,
@@ -451,6 +489,8 @@ def list_periods(session: Session, source_account_ref: str) -> list[WfsFeePeriod
             report_date=report_date,
             period_start_date=start,
             period_end_date=end,
+            storage_start_date=windows[sid, key][0] if (sid, key) in windows else None,
+            storage_end_date=windows[sid, key][1] if (sid, key) in windows else None,
         )
         for sid, name, key, report_date, start, end in rows
     ]
@@ -460,12 +500,20 @@ def list_periods(session: Session, source_account_ref: str) -> list[WfsFeePeriod
         select(LingxingStoreDimension.store_id, LingxingStoreDimension.store_name).where(
             LingxingStoreDimension.source_account_ref == source_account_ref,
             LingxingStoreDimension.platform_code == "walmart",
+            LingxingStoreDimension.store_id.in_(stores_allowed)
+            if stores_allowed is not None
+            else true(),
         )
     ).all()
     names = {sid: name for sid, name in stores}
     extra = session.scalars(
         select(WalmartWfsFeeLine.store_id)
-        .where(WalmartWfsFeeLine.source_account_ref == source_account_ref)
+        .where(
+            WalmartWfsFeeLine.source_account_ref == source_account_ref,
+            WalmartWfsFeeLine.store_id.in_(stores_allowed)
+            if stores_allowed is not None
+            else true(),
+        )
         .distinct()
     ).all()
     for sid in sorted((set(names) | set(extra)) - known):
@@ -488,7 +536,10 @@ def list_files(
     session: Session, *, store_id: str | None, fee_source: str | None
 ) -> list[WfsFeeFileRead]:
     query = (
-        select(WalmartWfsFeeFile).order_by(WalmartWfsFeeFile.created_at.desc()).limit(MAX_PAGE_SIZE)
+        select(WalmartWfsFeeFile)
+        .where(WalmartWfsFeeFile.source_account_ref == SOURCE_REF)
+        .order_by(WalmartWfsFeeFile.created_at.desc())
+        .limit(MAX_PAGE_SIZE)
     )
     if store_id:
         query = query.where(WalmartWfsFeeFile.store_id.in_(_many(store_id)))

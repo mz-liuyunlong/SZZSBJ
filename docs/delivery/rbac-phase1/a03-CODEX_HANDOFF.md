@@ -17,5 +17,5 @@
 - `frontend/src/pages/products/ClearanceCenterPage.tsx`
 - `frontend/src/pages/products/clearance/clearanceDialogs.tsx`
 - `frontend/src/pages/products/clearance/clearanceUi.tsx`
-- `backend/alembic/versions/20261224_0137_a03.py`
+- `backend/alembic/versions/20261224_0141_a03.py`
 - `backend/tests/core/test_rbac1_a03.py`

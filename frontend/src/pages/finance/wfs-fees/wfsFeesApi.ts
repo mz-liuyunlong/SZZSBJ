@@ -14,6 +14,7 @@ export type Attribution = "matched" | "unmatched" | "allocated" | "allocated_che
 
 export interface ApiFeeType { code: string; name: string; source: FeeSource }
 export interface ApiLine {
+  report_amount_usd: string; edit_version: number; edited: boolean; edit_conflict: boolean;
   id: string; store_id: string; fee_source: FeeSource; fee_type: string; reason_code: string; detail: string; source_ref: string;
   transaction_date: string; date_charged: string; period_start: string | null; period_end: string | null;
   report_key: string | null; report_date: string | null; bill_match: string; po_number: string; customer_order_no: string | null; partner_id: string;
@@ -40,11 +41,11 @@ export interface ApiImport {
   status: "parsed" | "rejected" | "empty"; rows_parsed: number; rows_new: number; rows_duplicate: number; duplicate_of_file: boolean;
   reject_reason: string | null; warnings: string[]; needs_store: boolean;
 }
-export interface ApiBillPeriod { store_id: string; store_code: string; store_name: string | null; report_key: string | null; report_date: string | null; period_start_date: string | null; period_end_date: string | null }
+export interface ApiBillPeriod { storage_start_date?: string | null; storage_end_date?: string | null; store_id: string; store_code: string; store_name: string | null; report_key: string | null; report_date: string | null; period_start_date: string | null; period_end_date: string | null }
 
 export interface LineFilter {
   store_id?: string; report_key?: string; fee_type?: string; fee_source?: string; attribution?: string; split?: string;
-  date_from?: string; date_to?: string; q?: string; include_missing?: boolean; page: number; page_size: number;
+  unassigned?: boolean; date_from?: string; date_to?: string; q?: string; include_missing?: boolean; page: number; page_size: number;
 }
 /** 归属筛选按三档传给后端（逗号分隔多个细分码） */
 export const attributionParam = (groups: AttributionGroup[]) => (groups.length ? groups.flatMap((g) => ATTRIBUTION_GROUP_CODES[g]).join(",") : undefined);
@@ -78,13 +79,13 @@ export const CHECK_TEXT: Record<ApiCheck["status"], string> = { ok: "一致", di
 export function useFeeTypes() {
   return useQuery({ queryKey: [...ROOT_KEY, "types"], queryFn: async () => (await backendRequest<ApiFeeType[]>(`${BASE}/fee-types`)).data, staleTime: 3_600_000, retry: false });
 }
-export function useLines(filter: LineFilter) {
-  return useQuery({ queryKey: [...ROOT_KEY, "lines", filter], queryFn: async () => (await backendRequest<ApiLineList>(`${BASE}/lines${qs(filter)}`)).data, retry: false, placeholderData: (previous) => previous });
+export function useLines(filter: LineFilter, enabled = true) {
+  return useQuery({ enabled, queryKey: [...ROOT_KEY, "lines", filter], queryFn: async () => (await backendRequest<ApiLineList>(`${BASE}/lines${qs(filter)}`)).data, retry: false, placeholderData: (previous) => previous });
 }
 /** 合计和明细同一套筛选（复审 P2-7），只是不分页。 */
-export function useSummary(filter: LineFilter) {
+export function useSummary(filter: LineFilter, enabled = true) {
   const params = { ...filter, page: undefined, page_size: undefined };
-  return useQuery({ queryKey: [...ROOT_KEY, "summary", params], queryFn: async () => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(params)}`)).data, retry: false });
+  return useQuery({ enabled, queryKey: [...ROOT_KEY, "summary", params], queryFn: async () => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(params)}`)).data, retry: false });
 }
 export function useChecks(filter: { store_id?: string; report_key?: string }) {
   return useQuery({ queryKey: [...ROOT_KEY, "checks", filter], queryFn: async () => (await backendRequest<{ items: ApiCheck[] }>(`${BASE}/checks${qs({ ...filter, only_problem: true })}`)).data.items, retry: false });
@@ -186,15 +187,22 @@ export function pullBlockedReason(status: ApiReportSyncStatus | undefined): stri
   if (!status.stores.length) return "没有能拉的店（白名单 / 店铺子服务器没配好）";
   if (status.running) return "正在拉取，稍等";
   // 没有新排的、但还有未完成的任务：照样能点，用来推进它们（终审 P1）
-  if (!status.planned.length && !status.unfinished) return `现在没有要新拉的报表，也没有未完成的任务（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费上个月已拉过或还没到 3 日）`;
+  if (!status.planned.length && !status.unfinished) return `现在没有要新拉的报表，也没有未完成的任务（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费没有待补的结算账期）`;
   return null;
 }
 
 
 const CODE_TEXT: Record<string, string> = {
+  STALE_VERSION: "预览已过期，请重新打开费用核对后再提交。",
+  SOURCE_INCOMPLETE: "请先补齐账单和报表并确认归期。",
+  MONTH_CLOSED: "本月已结账，无法修改。",
+  NO_CHANGE: "调整后金额与当前金额相同。",
+  ALLOCATION_PENDING: "分摊金额无法守恒，请先核实。",
+  REVIEWED_LOCKED: "请先撤销该账期已有的审批，再编辑金额或归属。",
+  EDIT_LOCKED: "请先撤销金额编辑，再修改归属。",
   WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
   WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
-  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表，也没有未完成的任务（结算报表今天已排过；仓储费上个月已拉过或还没到 3 日）",
+  WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表，也没有未完成的任务（结算报表今天已排过；仓储费没有待补的结算账期）",
   WFS_REPORT_DISPATCH_UNAVAILABLE: "任务队列暂时不可用，请稍后再试",
   WFS_FEE_STORE_MISMATCH: "文件里的 Partner ID 和选的店铺不一致",
   WFS_FEE_LINE_NOT_FOUND: "这笔费用不存在，或者它是分摊子行（请调整原行）",

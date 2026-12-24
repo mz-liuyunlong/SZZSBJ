@@ -34,7 +34,7 @@ from app.modules.wfs_fees.report_sync import page
 from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE
 from app.modules.wfs_fees.service import SOURCE_REF, WfsFeeError
 
-# 上海 2026-12-13 00:30：定时要等 01:00，手动不等；13 日 ≥ 3 日，上个月（11 月）仓储费到期
+# 上海 2026-12-13 00:30：定时要等 01:00，手动不等；11 月仓储账期已结束
 T0 = datetime(2026, 12, 12, 16, 30, tzinfo=UTC)
 A, B = S.STORE_A, S.STORE_B
 CODES = {A: "ZZ1", B: "ZZ2"}
@@ -132,6 +132,7 @@ def test_refused_until_the_task_is_on_and_a_store_can_run(session):
 
 
 def test_confirm_box_shows_store_count_and_report_types(session):
+    S.storage_bill(session, A, B)
     _register(session, enabled=True)
     status = page.sync_status(session, now=T0, stores=CODES, env=ENV)
     assert status.enabled is True and status.stores == ["ZZ1", "ZZ2"]
@@ -142,6 +143,7 @@ def test_confirm_box_shows_store_count_and_report_types(session):
 
 
 def test_one_press_pulls_everything_and_a_second_press_never_doubles(session):
+    S.storage_bill(session, A, B)
     _register(session, enabled=True)
     sent: list[UUID] = []
     first = _press(session, sent)
@@ -162,7 +164,7 @@ def test_one_press_pulls_everything_and_a_second_press_never_doubles(session):
     ]
     assert {(j.origin, j.requested_by) for j in jobs} == {("manual", "u-fin")}
     storage = next(j for j in jobs if j.report_type == STORAGE)
-    assert (storage.period_start, storage.period_end) == (date(2026, 11, 1), date(2026, 11, 30))
+    assert (storage.period_start, storage.period_end) == (date(2026, 11, 14), date(2026, 11, 27))
 
     # 当天拉过的不重复建报表；但还有未完成任务时再按 = 再建一次手动运行推进它们（终审 P1）
     later = T0 + timedelta(hours=2)

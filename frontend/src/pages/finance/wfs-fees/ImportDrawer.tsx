@@ -1,3 +1,4 @@
+import { requestId } from "./requestId";
 /**
  * 手工导入卖家后台下载的入库运输报告，支持 CSV 和 ZIP。
  * 系统按内容认报表类型，按 Partner ID / 文件里的商品认店铺，按报表自带的账期归期。
@@ -38,7 +39,7 @@ function ImportDrawer({ open, stores, onClose, onDone }: { open: boolean; stores
   const upload = async (files: File[]) => {
     if (!files.length) return;
     setUploading(true);
-    const batch = crypto.randomUUID();
+    const batch = requestId();
     const added = files.map((file, index) => ({ key: `${batch}-${index}`, file }));
     setRows(added);
     for (const row of added) patchRow(row.key, await send(row.file));

@@ -339,6 +339,31 @@ def exercise(engine, m):
         assert s.scalar(text("select version_num from alembic_version")) == HEAD
 
 
+def assert_main_catalog(engine):
+    # This fixture has no WFS grants. The journal batch must leave those decisions to the owner.
+    keys = [
+        "field:finance:wfs-fees:amount",
+        "action:finance:wfs-fees:amount-edit",
+        "action:finance:wfs-fees:review1",
+        "action:finance:wfs-fees:review2",
+    ]
+    with Session(engine) as s:
+        for table, expected in (("app_permissions", 4), ("app_role_permissions", 0)):
+            assert (
+                s.scalar(
+                    text(f"select count(*) from {table} where permission_key=any(:keys)"),
+                    {"keys": keys},
+                )
+                == expected
+            )
+        assert s.scalar(
+            text(
+                "select indisvalid from pg_index "
+                "where indexrelid='ix_ad_source_obs_blob_scope'::regclass"
+            )
+        )
+
+
 def main(stage):
     url = get_database_url()
     if (
@@ -355,6 +380,7 @@ def main(stage):
             subprocess.run(["alembic", way, rev], check=True, stdout=subprocess.DEVNULL)
 
         migrate("upgrade", BASE)
+        assert_main_catalog(engine)
         seed(engine)
         m = manifest(engine)
         before = run(engine, "plan", m, BATCH)
@@ -362,11 +388,13 @@ def main(stage):
         m = m.model_copy(update={"forecast": before["forecast"]})
         migrate("upgrade", HEAD)
         assert run(engine, "plan", m, BATCH)["forecast"] == before["forecast"]
-        print("0135 to 0141 forecast matched")
+        print("0139 to 0145 forecast matched")
         exercise(engine, m)
         migrate("downgrade", BASE)
+        assert_main_catalog(engine)
         main("restored")
         migrate("upgrade", HEAD)
+        assert_main_catalog(engine)
         main("restored")
         print("full PASS")
         return

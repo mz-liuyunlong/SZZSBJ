@@ -5,7 +5,7 @@
   仓储 / 入库同账期重传 = 覆盖；账期交叉但起止不同 = 拒收（旧系统教训：CN2601 曾因此重复累加）。
   空报告也留一条 0 行的文件记录，区分「导过为空」和「没导」。
 - 归期：结算报表每笔按扣费周五找领星同店同类同日账单行 → 同店同日任一账单 → 账单期起止包含；
-  按天出账的退货类按交易日。仓储 / 入库按账期止日。
+  按天出账的退货类按交易日。仓储按账期止日，入库按货件匹配结算归期。
 - 归属：attribution.py 的规则；分摊子行 parent_line_id 指向原行。
 - 核对：店铺 × 账单期 × 费用类型，领星 vs 本表，结果存 mart_walmart_wfs_fee_checks。
 - 调整：另存一张表，不改原行的报表字段；归属和子行按调整结果重写。
@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Final
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -33,6 +33,7 @@ from app.modules.finance_cashflow.service import store_original
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.walmart_bills.payout_service import store_code
 from app.modules.wfs_fees import attribution as rules
+from app.modules.wfs_fees.inbound_period import PENDING, reconcile_inbound
 from app.modules.wfs_fees.models import (
     SUPERSEDED_BY_KEY,
     WalmartWfsFeeAdjustment,
@@ -61,6 +62,20 @@ from app.modules.wfs_fees.report_models import WalmartWfsInboundItem
 SOURCE_REF: Final = "primary"
 INBOUND_STORE_HINT: Final = "（入库运输报告没有商品，要等入库货件明细同步后才能自动认店）"
 # 领星账单里的描述 → 本表 fee_type（领星把退货两类写成带空格的英文名）
+RESTOCK_DESCRIPTION: Final = "Walmart Fault Return Restocked"
+RESTOCK_FEE: Final = "WFSWalmartFaultReturnRestockedFee"
+DELIVERY_DESCRIPTIONS: Final = ("WFS FulfillmentFee", "WFS Fulfillment fee")
+
+
+def bill_fee_filter():
+    desc = WalmartBillLine.transaction_description
+    return (desc.like("WFS %") | (desc == RESTOCK_DESCRIPTION)) & desc.not_in(DELIVERY_DESCRIPTIONS)
+
+
+def bill_fee_type(desc: str) -> str:
+    return RESTOCK_FEE if desc == RESTOCK_DESCRIPTION else LX_FEE_NAMES.get(desc[4:], desc[4:])
+
+
 LX_FEE_NAMES: Final = {
     "Returned Item Disposal Fee": "RC_InventoryDisposalFee",
     "Return Processing Fee": RETURN_PROCESSING_FEE,
@@ -69,6 +84,14 @@ LX_FEE_NAMES: Final = {
 DAILY_TYPES: Final = frozenset({"RC_InventoryDisposalFee", RETURN_PROCESSING_FEE})
 CHECK_TOLERANCE: Final = Decimal("0.015")
 PARTNER_MAP_SETTING: Final = "finance_wfs_partner_store_map"
+
+
+def lock_store(session: Session, store_id: str) -> None:
+    # 导入可能把一笔费用移到另一账期。按店串行化导入、平账、归属和审核。
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:store,0))"),
+        {"store": f"wfs-period:{SOURCE_REF}:{store_id}"},
+    )
 
 
 class WfsFeeError(Exception):
@@ -517,13 +540,16 @@ class WfsFeeService:
         request_id: str | None,
     ) -> ImportResult:
         now = utc_now()
+        lock_store(self.session, store_id)
         keys = [line.line_key for line in report.lines]
         existing = (
             {
                 row.line_key: row
                 for row in self.session.scalars(
                     select(WalmartWfsFeeLine).where(
-                        WalmartWfsFeeLine.store_id == store_id, WalmartWfsFeeLine.line_key.in_(keys)
+                        WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
+                        WalmartWfsFeeLine.store_id == store_id,
+                        WalmartWfsFeeLine.line_key.in_(keys),
                     )
                 )
             }
@@ -531,7 +557,11 @@ class WfsFeeService:
             else {}
         )
         bills = _BillIndex(self.session, store_id)
+        shipments = {
+            r.po_number.strip().upper() for r in existing.values() if r.fee_type == INBOUND_FEE
+        }
         new_rows = 0
+        prior_keys = {r.report_key for r in existing.values() if r.report_key}
         touched: list[WalmartWfsFeeLine] = []
         amount_changed: set[UUID] = set()
         for parsed in report.lines:
@@ -554,15 +584,26 @@ class WfsFeeService:
                 before = None
             else:
                 before = row.amount_usd
+            prior = (row.report_key, row.fee_type, row.gtin, row.po_number, row.amount_usd)
             self._fill(row, parsed, report, bills)
+            if row.override_usd is not None and prior != (
+                row.report_key,
+                row.fee_type,
+                row.gtin,
+                row.po_number,
+                row.amount_usd,
+            ):
+                row.edit_conflict = True
             if before is not None and before != row.amount_usd:
                 amount_changed.add(row.id)
             row.last_file_id = record.id
             row.missing_since = None
             row.updated_at = now
             touched.append(row)
+            if row.fee_type == INBOUND_FEE:
+                shipments.add(row.po_number.strip().upper())
         # 仓储 / 入库同账期重传：上次有、这次没有的行标 missing
-        affected_keys = {row.report_key for row in touched if row.report_key}
+        affected_keys = prior_keys | {row.report_key for row in touched if row.report_key}
         if report.fee_source in (FEE_SOURCE_STORAGE, FEE_SOURCE_INBOUND) and report.period_start:
             for row in self.session.scalars(
                 select(WalmartWfsFeeLine).where(
@@ -575,10 +616,16 @@ class WfsFeeService:
                 )
             ):
                 if row.line_key not in {line.line_key for line in report.lines}:
+                    if row.override_usd is not None:
+                        row.edit_conflict = True
                     row.missing_since = now
+                    if row.fee_type == INBOUND_FEE:
+                        shipments.add(row.po_number.strip().upper())
                     if row.report_key:
                         affected_keys.add(row.report_key)
         self.session.flush()
+        if shipments:
+            reconcile_inbound(self.session, store_id, affected_keys, shipments=shipments)
         self.attribute(touched, amount_changed=amount_changed)
         # 标 missing 的行所在账单期也要重算顶掉标记（空报表重传后汇总行要回来）
         self._supersede_summary_rows(store_id, affected_keys)
@@ -588,6 +635,9 @@ class WfsFeeService:
         record.status = "parsed" if report.lines else "empty"
         # 标 missing 的行所在账单期也要重算核对（空报表重传后核对要回到汇总行口径，审核 P2-1）
         self.refresh_checks(store_id, affected_keys)
+        from app.modules.wfs_fees.period_review import refresh
+
+        refresh(self.session, store_id, affected_keys)
         return ImportResult(
             record.id,
             record.file_name,
@@ -603,52 +653,52 @@ class WfsFeeService:
         )
 
     def _supersede_summary_rows(self, store_id: str, report_keys: set[str]) -> None:
-        """结算单里的仓储费 / 入库运费店铺周汇总行，同店同账单期有按商品报表就顶掉。
+        """仓储费按同店同账期替换。入库费单独按货件匹配。
 
-        仓储费看 fee_source = storage 的行，入库运费看 fee_source = inbound 的行；有 → 汇总行
+        仓储费看 fee_source = storage 的行；有 → 汇总行
         extra 里记 superseded_by_file（顶掉它的最新文件），没有 → 清掉标记（报表被标 missing
         后汇总行自动回来）。不删行、不改金额，核对和列表按标记过滤。
         """
         if not report_keys:
             return
-        pairs = ((STORAGE_FEE, FEE_SOURCE_STORAGE), (INBOUND_FEE, FEE_SOURCE_INBOUND))
-        for fee_type, fee_source in pairs:
-            covered: dict[str, UUID] = {}
-            latest: dict[str, datetime] = {}
-            for rk, file_id, seen_at in self.session.execute(
-                select(
-                    WalmartWfsFeeLine.report_key,
-                    WalmartWfsFeeLine.last_file_id,
-                    WalmartWfsFeeLine.updated_at,
-                ).where(
-                    WalmartWfsFeeLine.store_id == store_id,
-                    WalmartWfsFeeLine.fee_source == fee_source,
-                    WalmartWfsFeeLine.report_key.in_(report_keys),
-                    WalmartWfsFeeLine.parent_line_id.is_(None),
-                    WalmartWfsFeeLine.missing_since.is_(None),
-                )
-            ):
-                # 同一账单期可能有多份报表行：记最近更新那份的文件 id
-                if rk not in latest or seen_at > latest[rk]:
-                    latest[rk] = seen_at
-                    covered[rk] = file_id
-            for row in self.session.scalars(
-                select(WalmartWfsFeeLine).where(
-                    WalmartWfsFeeLine.store_id == store_id,
-                    WalmartWfsFeeLine.fee_source == FEE_SOURCE_SETTLEMENT,
-                    WalmartWfsFeeLine.fee_type == fee_type,
-                    WalmartWfsFeeLine.report_key.in_(report_keys),
-                    WalmartWfsFeeLine.parent_line_id.is_(None),
-                )
-            ):
-                extra = dict(row.extra or {})
-                file_id = covered.get(row.report_key or "")
-                if file_id is not None:
-                    extra[SUPERSEDED_BY_KEY] = str(file_id)
-                else:
-                    extra.pop(SUPERSEDED_BY_KEY, None)
-                if extra != (row.extra or {}):
-                    row.extra = extra
+        covered: dict[str, UUID] = {}
+        latest: dict[str, datetime] = {}
+        for rk, file_id, seen_at in self.session.execute(
+            select(
+                WalmartWfsFeeLine.report_key,
+                WalmartWfsFeeLine.last_file_id,
+                WalmartWfsFeeLine.updated_at,
+            ).where(
+                WalmartWfsFeeLine.store_id == store_id,
+                WalmartWfsFeeLine.fee_source == FEE_SOURCE_STORAGE,
+                WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
+                WalmartWfsFeeLine.report_key.in_(report_keys),
+                WalmartWfsFeeLine.parent_line_id.is_(None),
+                WalmartWfsFeeLine.missing_since.is_(None),
+            )
+        ):
+            # 同一账单期可能有多份报表行：记最近更新那份的文件 id
+            if rk not in latest or seen_at > latest[rk]:
+                latest[rk] = seen_at
+                covered[rk] = file_id
+        for row in self.session.scalars(
+            select(WalmartWfsFeeLine).where(
+                WalmartWfsFeeLine.store_id == store_id,
+                WalmartWfsFeeLine.fee_source == FEE_SOURCE_SETTLEMENT,
+                WalmartWfsFeeLine.fee_type == STORAGE_FEE,
+                WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
+                WalmartWfsFeeLine.report_key.in_(report_keys),
+                WalmartWfsFeeLine.parent_line_id.is_(None),
+            )
+        ):
+            extra = dict(row.extra or {})
+            file_id = covered.get(row.report_key or "")
+            if file_id is not None:
+                extra[SUPERSEDED_BY_KEY] = str(file_id)
+            else:
+                extra.pop(SUPERSEDED_BY_KEY, None)
+            if extra != (row.extra or {}):
+                row.extra = extra
         self.session.flush()
 
     def _fill(
@@ -666,7 +716,14 @@ class WfsFeeService:
         row.amount_usd = parsed.amount_usd
         row.original_amount = parsed.original_amount
         row.discount_savings = parsed.discount_savings
+        previous_file = (row.extra or {}).get(SUPERSEDED_BY_KEY)
         row.extra = dict(parsed.extra)
+        if (
+            previous_file
+            and row.fee_type == INBOUND_FEE
+            and report.fee_source == FEE_SOURCE_SETTLEMENT
+        ):
+            row.extra[SUPERSEDED_BY_KEY] = previous_file
         if parsed.item_id and not row.item_id:
             row.item_id = parsed.item_id
         if parsed.sku and not row.msku:
@@ -681,6 +738,11 @@ class WfsFeeService:
         else:
             row.period_start, row.period_end = report.period_start, report.period_end
             row.date_charged = report.period_end or parsed.transaction_date
+        if report.fee_source == FEE_SOURCE_INBOUND:
+            # Preserve the previous assignment until all settlement rows are available.
+            if not row.report_key:
+                row.bill_match = PENDING
+            return
         row.report_key, row.report_date, row.bill_match = bills.locate(
             row.fee_type, row.date_charged, row.period_start, row.period_end
         )
@@ -702,6 +764,9 @@ class WfsFeeService:
         listings = self._listings(store_ids)
         for row in rows:
             if row.parent_line_id is not None:
+                continue
+            if row.override_usd is not None:
+                # 同内容重传时保留已确认的分摊子行。变更时等待财务复核。
                 continue
             if row.id in adjusted:
                 # 记公司的不受金额影响；人工分到商品的才需要重做
@@ -1022,17 +1087,15 @@ class WfsFeeService:
                 WalmartBillLine.report_date,
                 WalmartBillLine.amount,
             ).where(
+                WalmartBillLine.source_account_ref == SOURCE_REF,
                 WalmartBillLine.store_id == store_id,
                 WalmartBillLine.report_key.in_(report_keys),
                 WalmartBillLine.delete_flag == 0,
                 WalmartBillLine.missing_since.is_(None),
-                WalmartBillLine.transaction_description.like("WFS %"),
+                bill_fee_filter(),
             )
         ):
-            fee_type = LX_FEE_NAMES.get(desc[4:], desc[4:])
-            if fee_type == FULFILLMENT_FEE:
-                # 配送费从领星账单订单行取，不进本表、不核对
-                continue
+            fee_type = bill_fee_type(desc)
             entry = lx[(rk, fee_type)]
             entry[0] += amount
             entry[1] += 1
@@ -1043,9 +1106,10 @@ class WfsFeeService:
                 WalmartWfsFeeLine.fee_type,
                 WalmartWfsFeeLine.report_key,
                 WalmartWfsFeeLine.report_date,
-                WalmartWfsFeeLine.amount_usd,
+                func.coalesce(WalmartWfsFeeLine.override_usd, WalmartWfsFeeLine.amount_usd),
             ).where(
                 WalmartWfsFeeLine.store_id == store_id,
+                WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
                 WalmartWfsFeeLine.report_key.in_(report_keys),
                 WalmartWfsFeeLine.parent_line_id.is_(None),
                 WalmartWfsFeeLine.missing_since.is_(None),
@@ -1060,11 +1124,15 @@ class WfsFeeService:
             (c.report_key, c.fee_type): c
             for c in self.session.scalars(
                 select(WalmartWfsFeeCheck).where(
+                    WalmartWfsFeeCheck.source_account_ref == SOURCE_REF,
                     WalmartWfsFeeCheck.store_id == store_id,
                     WalmartWfsFeeCheck.report_key.in_(report_keys),
                 )
             )
         }
+        for key in existing.keys() - lx.keys() - ours.keys():
+            if key[1] == INBOUND_FEE and not existing[key].verified_reason:
+                self.session.delete(existing[key])
         for key in set(lx) | set(ours):
             a, b = lx.get(key), ours.get(key)
             if a and b:
@@ -1076,10 +1144,14 @@ class WfsFeeService:
             )
             if check not in existing.values():
                 self.session.add(check)
+            amounts_changed = (check.lingxing_amount, check.report_amount) != (
+                a[0] if a else None,
+                b[0] if b else None,
+            )
             check.report_date = (a or b)[2]
             check.lingxing_amount, check.lingxing_rows = (a[0], a[1]) if a else (None, 0)
             check.report_amount, check.report_rows = (b[0], b[1]) if b else (None, 0)
-            if check.status != status:
+            if check.status != status or amounts_changed:
                 check.verified_reason = check.verified_by = check.verified_at = None
             check.status = status
             check.refreshed_at = now
@@ -1097,13 +1169,25 @@ class WfsFeeService:
         actor: str,
         request_id: str | None,
     ) -> WalmartWfsFeeLine:
-        row = self.session.get(WalmartWfsFeeLine, line_id)
+        store = self.session.scalar(
+            select(WalmartWfsFeeLine.store_id).where(WalmartWfsFeeLine.id == line_id)
+        )
+        if store:
+            lock_store(self.session, store)
+        row = self.session.get(
+            WalmartWfsFeeLine, line_id, with_for_update=True, populate_existing=True
+        )
         if row is None or row.parent_line_id is not None:
             raise WfsFeeError(
                 "WFS_FEE_LINE_NOT_FOUND", "这笔费用不存在，或它是分摊子行（请调整原行）", 404
             )
         if not reason.strip():
             raise WfsFeeError("WFS_FEE_REASON_REQUIRED", "要写原因")
+        from app.modules.wfs_fees.period_review import guard_edit, refresh
+
+        guard_edit(self.session, row.store_id, row.report_key)
+        if row.override_usd is not None:
+            raise WfsFeeError("EDIT_LOCKED", "先撤销金额编辑，再变更归属", 409)
         if kind == "company":
             self._drop_children(row)
             row.attribution = rules.ATTR_COMPANY
@@ -1154,6 +1238,9 @@ class WfsFeeService:
             )
         )
         row.updated_at = utc_now()
+        self.session.flush()
+        if row.report_key:
+            refresh(self.session, row.store_id, {row.report_key})
         self.session.commit()
         return row
 
@@ -1190,20 +1277,23 @@ class _BillIndex:
                 WalmartBillLine.report_key,
                 WalmartBillLine.report_date,
             ).where(
+                WalmartBillLine.source_account_ref == SOURCE_REF,
                 WalmartBillLine.store_id == store_id,
-                WalmartBillLine.transaction_description.like("WFS %"),
+                bill_fee_filter(),
                 WalmartBillLine.delete_flag == 0,
                 WalmartBillLine.missing_since.is_(None),
             )
         ):
-            fee_type = LX_FEE_NAMES.get(desc[4:], desc[4:])
+            fee_type = bill_fee_type(desc)
             self.by_type.setdefault((fee_type, posted), (rk, rd))
             self.by_day[posted].add((rk, rd))
         self.periods = [
             (p.report_key, p.report_date, p.period_start_date, p.period_end_date)
             for p in session.scalars(
                 select(WalmartBillPeriod).where(
-                    WalmartBillPeriod.store_id == store_id, WalmartBillPeriod.status != "voided"
+                    WalmartBillPeriod.source_account_ref == SOURCE_REF,
+                    WalmartBillPeriod.store_id == store_id,
+                    WalmartBillPeriod.status != "voided",
                 )
             )
         ]

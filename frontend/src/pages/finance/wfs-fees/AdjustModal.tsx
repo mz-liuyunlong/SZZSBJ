@@ -1,3 +1,4 @@
+import { requestId } from "./requestId";
 /** 无 GTIN 费用的调整：改分摊（分到哪些商品、各多少，合计 = 原金额）或记公司；必填原因，留痕。 */
 import { Alert, Button, Input, InputNumber, Modal, Radio, Space, Table, Typography, message } from "antd";
 import { useState } from "react";
@@ -53,7 +54,7 @@ function AdjustModal({ row, title, onClose, onDone }: { row: ApiLine; title: str
               { title: "", width: 60, render: (_, s) => <Button type="link" size="small" danger onClick={() => setShares((c) => c.filter((x) => x.key !== s.key))}>删</Button> },
             ]} />
             <Space>
-              <Button size="small" onClick={() => setShares((c) => [...c, { key: crypto.randomUUID(), gtin: "", item_id: "", msku: "", amount: null }])}>加一行</Button>
+              <Button size="small" onClick={() => setShares((c) => [...c, { key: requestId(), gtin: "", item_id: "", msku: "", amount: null }])}>加一行</Button>
               <Button size="small" disabled={!shares.length} onClick={() => setShares((c) => {
                 const each = round2(target / c.length);
                 return c.map((s, i) => ({ ...s, amount: i === c.length - 1 ? round2(target - each * (c.length - 1)) : each }));

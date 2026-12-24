@@ -242,7 +242,7 @@ def execute(
     else:
         require(mode in {"plan", "apply"}, "unknown-batch")
         target, delta = proposal(manifest, state)
-        # Only catalog registrations and the Alembic revision may differ from 0135.
+        # Only catalog registrations and the Alembic revision may differ from 0139.
         forecast = digest(
             [
                 identity,

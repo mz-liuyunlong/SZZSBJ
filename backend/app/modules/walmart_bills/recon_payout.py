@@ -3,7 +3,7 @@
 接口（V4 通用通道，只读 GET，只允许这两个路径）：
 - GET /v3/report/reconreport/availableReconFiles?reportVersion=v1
   → {"availableApReportDates": ["MMDDYYYY", …]}
-- GET /v3/report/reconreport/reconFileJson?reportDate=MMDDYYYY&offset=0&noOfRecords=100
+- GET /v3/report/reconreport/reconFileJson?reportDate=MMDDYYYY&offset=0&noOfRecords=500
   → {"reportData": [行…], "nextOffset", "totalRecords", "description"}；
   行里 "Transaction Type" == "PaymentSummary" 的那一行给本期打款：
   "Total Payable"、"Period Start Date" / "Period End Date"（MM/DD/YYYY）、
@@ -18,9 +18,11 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
+from app.modules.walmart_bills.fee_names import ITS_FEE_CODES, ITS_FEE_NAME
+
 RECON_DATES_PATH: Final = "/v3/report/reconreport/availableReconFiles"
 RECON_FILE_PATH: Final = "/v3/report/reconreport/reconFileJson"
-RECON_PAGE_SIZE: Final = 100
+RECON_PAGE_SIZE: Final = 500  # 1000 行 JSON 会超过云函数 1 MB 上限
 ALLOWED_PATHS: Final = frozenset({RECON_DATES_PATH, RECON_FILE_PATH})
 
 SUMMARY_TYPE: Final = "PaymentSummary"
@@ -108,6 +110,17 @@ def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
+def account_lines(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {key: row.get(key) for key in _ACCOUNT_ROW_KEYS if not _blank(row.get(key))}
+        for row in rows
+        if row.get("Transaction Type") != SUMMARY_TYPE
+        and _blank(row.get("Customer Order #"))
+        and _blank(row.get("Purchase Order #"))
+        and _blank(row.get("Partner GTIN"))
+    ]
+
+
 def extract_payment_summary(report_date: date, payload: Any) -> PaymentSummary:
     """从对账报表第一页取 PaymentSummary；没有或不止一行都算报表形状不对。"""
     if not isinstance(payload, dict) or not isinstance(payload.get("reportData"), list):
@@ -115,7 +128,7 @@ def extract_payment_summary(report_date: date, payload: Any) -> PaymentSummary:
     rows = [row for row in payload["reportData"] if isinstance(row, dict)]
     summaries = [row for row in rows if row.get("Transaction Type") == SUMMARY_TYPE]
     next_offset = payload.get("nextOffset")
-    has_more = isinstance(next_offset, int) and next_offset > 0 and len(rows) >= RECON_PAGE_SIZE
+    has_more = isinstance(next_offset, int) and next_offset > 0
     if len(summaries) != 1:
         raise ReconPayoutError(
             "WALMART_RECON_SUMMARY_NOT_ON_FIRST_PAGE"
@@ -124,16 +137,8 @@ def extract_payment_summary(report_date: date, payload: Any) -> PaymentSummary:
         )
     summary = summaries[0]
     total = _decimal(summary.get("Total Payable"))
-    if total is None:
+    if total is None or not total.is_finite():
         raise ReconPayoutError("WALMART_RECON_SUMMARY_MISSING")
-    account_rows = [
-        {key: row.get(key) for key in _ACCOUNT_ROW_KEYS if not _blank(row.get(key))}
-        for row in rows
-        if row.get("Transaction Type") != SUMMARY_TYPE
-        and _blank(row.get("Customer Order #"))
-        and _blank(row.get("Purchase Order #"))
-        and _blank(row.get("Partner GTIN"))
-    ]
     currency = summary.get("Currency")
     return PaymentSummary(
         report_date=report_date,
@@ -145,7 +150,7 @@ def extract_payment_summary(report_date: date, payload: Any) -> PaymentSummary:
         description=summary.get("Transaction Description")
         if isinstance(summary.get("Transaction Description"), str)
         else None,
-        account_rows=account_rows,
+        account_rows=account_lines(rows),
         page_rows=len(rows),
         has_more=has_more,
     )
@@ -156,6 +161,8 @@ def account_rows_note(rows: list[dict[str, Any]], *, complete: bool = True) -> s
     counts: dict[str, int] = {}
     for row in rows:
         kind = str(row.get("Transaction Type") or "（空）")
+        if kind in ITS_FEE_CODES or str(row.get("Transaction Description")) in ITS_FEE_CODES:
+            kind = ITS_FEE_NAME
         counts[kind] = counts.get(kind, 0) + 1
     note = "、".join(f"{kind} {count} 行" for kind, count in sorted(counts.items()))
     if not complete:
@@ -175,7 +182,8 @@ def period_start_note(lingxing_start: date | None, walmart_start: date | None) -
 def lingxing_payable(row: Any) -> Decimal:
     """领星口径的应付：账单总额（有给时）否则明细合计；periods.refresh_periods 同一规则。"""
     stated = getattr(row, "total_payable", None)
-    return stated if stated is not None else row.amount_sum
+    amount: Decimal = stated if stated is not None else row.amount_sum
+    return amount
 
 
 def utc_now() -> datetime:

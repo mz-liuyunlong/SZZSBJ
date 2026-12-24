@@ -1,13 +1,27 @@
-import dayjs from "dayjs";
 import { Alert, Button, Checkbox, DatePicker, Form, Input, Modal, Select } from "antd";
+import dayjs from "dayjs";
 import { useEffect, useRef, useState } from "react";
 import { backendRequest } from "@/api/backendApi";
 import { formatSyncTaskOperationError } from "../syncTaskOperationMessages";
 
+type StoragePeriod = {
+  store_id: string;
+  start: string;
+  end: string;
+  state: "missing" | "covered" | "partial" | "active" | "review";
+};
+const rangeKey = (row: StoragePeriod) => row.start + " ～ " + row.end;
+const states = {
+  missing: "待拉",
+  covered: "已覆盖",
+  partial: "部分重叠",
+  active: "处理中",
+  review: "待核",
+};
 type Options = {
   stores: Record<string, string>;
   store_names?: Record<string, string>;
-  latest_storage_month?: string;
+  storage_periods?: StoragePeriod[];
   diagnostic: string | null;
   schedule_cron: string | null;
 };
@@ -37,16 +51,18 @@ const errors: Record<string, string> = {
   WFS_STORE_SERVER_V3_REQUIRED: "当前网关模式不支持已登记的财务子服务器线路。",
   DATA_SCOPE_DENIED: "当前账号没有所选店铺的执行权限。",
   WFS_REPORT_INVALID_SETTLEMENT_RANGE: "结算报表限已结束的洛杉矶业务日，含首尾最多 45 天。",
-  WFS_REPORT_INVALID_STORAGE_MONTH: "请选择已结束的月份，上月仓储费从本月 3 日起可补拉。",
+  WFS_REPORT_INVALID_STORAGE_PERIOD: "账期已变化，请重新打开补拉窗口选择实际结算账期。",
   WFS_REPORT_RANGE_BLOCKED: "已有任务冲突或报表需人工复核，请重新预览。",
 };
 
 export default function WfsReportBackfillModal({
   configId,
+  preset,
   onCancel,
   onSubmitted,
 }: {
   configId: string;
+  preset?: { stores: string[]; settlement?: [string, string]; storage?: [string, string] };
   onCancel: () => void;
   onSubmitted: () => void;
 }) {
@@ -56,7 +72,7 @@ export default function WfsReportBackfillModal({
   const [stores, setStores] = useState<string[]>([]);
   const [types, setTypes] = useState<string[]>([]);
   const [period, setPeriod] = useState<[string, string]>();
-  const [month, setMonth] = useState("");
+  const [ranges, setRanges] = useState<string[]>([]);
   const [reason, setReason] = useState("");
   const [rows, setRows] = useState<PreviewRow[]>();
   const [error, setError] = useState("");
@@ -73,16 +89,43 @@ export default function WfsReportBackfillModal({
       return { value, label };
     })
     .sort((a, b) => a.label.localeCompare(b.label));
-  const latest = options?.latest_storage_month;
+  const periods = (options?.storage_periods ?? []).filter((p) => stores.includes(p.store_id));
+  const groups = new Map<string, StoragePeriod[]>();
+  for (const p of periods) {
+    const key = rangeKey(p);
+    groups.set(key, [...(groups.get(key) ?? []), p]);
+  }
+  const rangeOptions = Array.from(groups, ([value, entries]) => {
+    const counts = Object.entries(states).flatMap(([state, label]) => {
+      const count = entries.filter((p) => p.state === state).length;
+      return count ? [label + " " + count + " 店"] : [];
+    });
+    return {
+      value,
+      label: value + " · " + counts.join("，"),
+      disabled: !entries.some((p) => p.state === "missing"),
+    };
+  }).sort((a, b) => b.value.localeCompare(a.value));
+  const selected = periods
+    .filter((p) => ranges.includes(rangeKey(p)) && p.state === "missing")
+    .map(({ store_id, start, end }) => ({ store_id, start, end }));
+  const noPeriod = stores.filter((id) => !periods.some((p) => p.store_id === id));
+
   const settlement = types.includes("SETTLEMENT");
   const storage = types.includes("WFS_STORAGE_FEE");
   const ready =
     stores.length > 0 &&
     types.length > 0 &&
     (!settlement || period) &&
-    (!storage || month) &&
+    !!options && !options.diagnostic && (!storage || selected.length > 0) &&
+    (!storage || selected.length + (settlement ? stores.length : 0) <= 200) &&
     reason.trim();
-  const blocked = rows?.some((row) => row.action === "conflict" || row.action === "review");
+  const blocked = rows?.some(
+    (row) =>
+      row.action === "conflict" ||
+      row.action === "review" ||
+      (row.report_type === "WFS_STORAGE_FEE" && row.action !== "check_provider")
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -90,23 +133,40 @@ export default function WfsReportBackfillModal({
       .then(({ data }) => {
         if (controller.signal.aborted) return;
         setOptions(data);
-        if (data.latest_storage_month && !form.getFieldValue("month")) {
-          form.setFieldValue("month", dayjs(data.latest_storage_month + "-01"));
-          setMonth(data.latest_storage_month);
+        if (preset) {
+          const ids = preset.stores.filter((id) => Object.hasOwn(data.stores, id));
+          if (ids.length !== preset.stores.length) {
+            setError("部分店铺不在当前授权或线路范围，已排除，请重新核对。");
+          }
+          const dates = preset.settlement;
+          const storageRange = preset.storage;
+          const available = data.storage_periods?.find((p) =>
+            ids.includes(p.store_id) && p.state === "missing" &&
+            p.start === storageRange?.[0] && p.end === storageRange?.[1]);
+          const selectedTypes = [...(dates ? ["SETTLEMENT"] : []), ...(available ? ["WFS_STORAGE_FEE"] : [])];
+          const keys = available ? [rangeKey(available)] : [];
+          setStores(ids);
+          setTypes(selectedTypes);
+          setPeriod(dates);
+          setRanges(keys);
+          form.setFieldsValue({
+            stores: ids, types: selectedTypes, storagePeriods: keys,
+            range: dates?.map((value) => dayjs(value)),
+          });
         }
       })
       .catch((err) => {
         if (!controller.signal.aborted) setError(formatSyncTaskOperationError(err));
       });
     return () => controller.abort();
-  }, [base, form]);
+  }, [base, form, preset]);
 
   const submit = async () => {
     if (!ready || busy || blocked) return;
     const selection = {
       store_ids: stores,
       ...(settlement && period ? { settlement: { start: period[0], end: period[1] } } : {}),
-      ...(storage ? { storage_month: month } : {}),
+      ...(storage ? { storage_periods: selected } : {}),
     };
     setBusy(true);
     setError("");
@@ -199,7 +259,14 @@ export default function WfsReportBackfillModal({
                 placeholder="按店铺代码或中文名搜索，可多选"
                 loading={!options && !error}
                 options={choices}
-                onChange={setStores}
+                onChange={(ids: string[]) => {
+                  setStores(ids);
+                  const remaining = ranges.filter((key) =>
+                    groups.get(key)?.some((p) => ids.includes(p.store_id) && p.state === "missing")
+                  );
+                  form.setFieldValue("storagePeriods", remaining);
+                  setRanges(remaining);
+                }}
               />
             </Form.Item>
             <Button
@@ -235,17 +302,32 @@ export default function WfsReportBackfillModal({
         )}
         {storage && (
           <Form.Item
-            name="month"
-            label="仓储费自然月"
+            name="storagePeriods"
+            label="仓储费结算账期"
             required
-            extra={latest && `最晚可选 ${latest}。每月 3 日起可补拉上月（洛杉矶时间）。`}
+            extra={
+              stores.length === 0
+                ? "请先选择店铺"
+                : noPeriod.length
+                  ? "暂无已结束的实际账期：" + noPeriod.map((id) => options?.stores[id]).join("、")
+                  : "仅补拉所选账期中缺少明细的店铺。已覆盖、处理中或部分重叠的店铺自动跳过。"
+            }
           >
-            <DatePicker
-              picker="month"
-              disabledDate={(date) => !!latest && date.format("YYYY-MM") > latest}
-              onChange={(v) => setMonth(v?.format("YYYY-MM") ?? "")}
+            <Select
+              mode="multiple"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="选择已结束的账期，可多选"
+              disabled={busy || !stores.length}
+              options={rangeOptions}
+              notFoundContent="暂无可选账期"
+              onChange={setRanges}
             />
           </Form.Item>
+        )}
+        {storage && selected.length + (settlement ? stores.length : 0) > 200 && (
+          <Alert type="warning" message="每次最多 200 份报表，请减少店铺或账期。" />
         )}
         <Form.Item name="reason" label="补拉原因" required>
           <Input.TextArea
@@ -258,7 +340,7 @@ export default function WfsReportBackfillModal({
       {rows && (
         <ul aria-label="实际补拉范围">
           {rows.map((row) => (
-            <li key={row.store_code + row.report_type}>
+            <li key={[row.store_id, row.report_type, row.start, row.end].join("/")}>
               {choices.find((choice) => choice.value === row.store_id)?.label ?? row.store_code} ·{" "}
               {row.report_type === "SETTLEMENT" ? "结算" : "仓储"} · {row.start} ～ {row.end} ·{" "}
               {actions[row.action]}
