@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ReviewActions, ReviewLabel } from "./ReviewActions";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Space, Tag, Tooltip } from "antd";
@@ -36,7 +37,19 @@ interface Category extends Amounts {
   fee_type: string;
   verified_reason: string | null;
 }
-interface Period extends Amounts {
+export interface Period extends Amounts {
+  review_status: string;
+  review_version: number;
+  snapshot: string;
+  rule_version: string | null;
+  first_actor: string | null;
+  final_actor: string | null;
+  review_comment: string;
+  closed: boolean;
+  changed_after_review: boolean;
+  blocker: string | null;
+  final_blocker: string | null;
+  can_finalize: boolean;
   bill_month: string | null;
   store_id: string;
   store_code: string;
@@ -44,7 +57,8 @@ interface Period extends Amounts {
   report_date: string | null;
   period_start_date: string | null;
   period_end_date: string | null;
-  original_total:string|null; edited_rows:number;
+  original_total: string | null;
+  edited_rows: number;
   differences: number;
   unresolved: number;
   categories: Category[];
@@ -126,8 +140,14 @@ export function PeriodList({
   const chosen = collapsePeriodValues(params.getAll("period"), options, stores);
   const filters = new URLSearchParams();
   for (const [key, value] of params)
-    if (["store_id", "period", "month", "status", "page", "page_size"].includes(key)) filters.append(key, value);
+    if (["store_id", "period", "month", "status", "review_status", "finalizable", "page", "page_size"].includes(key))
+      filters.append(key, value);
   const result = usePeriods(filters);
+  const [selected, setSelected] = useState<React.Key[]>([]);
+  const keyOf = (p: Period) => JSON.stringify([p.store_id, p.report_key]);
+  const chosenRows = (result.data?.items ?? []).filter((p) => selected.includes(keyOf(p)));
+  const active =
+    result.data?.items.some((p) => p.rule_version) || params.has("finalizable") || params.has("review_status");
   const current = Number(params.get("page")) || 1;
   const size = Number(params.get("page_size")) || 50;
   const wrapper = useRef<HTMLDivElement>(null);
@@ -138,6 +158,7 @@ export function PeriodList({
 
   function set(values: Record<string, string[]>) {
     const next = new URLSearchParams(filters);
+    setSelected([]);
     next.delete("page");
     for (const [key, list] of Object.entries(values)) {
       next.delete(key);
@@ -164,8 +185,14 @@ export function PeriodList({
       render: (_, p) => (p.period_start_date ? `${p.period_start_date} 至 ${p.period_end_date ?? "—"}` : "—"),
     },
     ...amountColumns<Period>(),
-    {key:"original",title:"报表原额",width:125,align:"right",render:(_,p)=><FinMoney value={num(p.original_total)} cur="USD"/>},
-    {key:"edited",title:"已编辑",width:86,dataIndex:"edited_rows"},
+    {
+      key: "original",
+      title: "报表原额",
+      width: 125,
+      align: "right",
+      render: (_, p) => <FinMoney value={num(p.original_total)} cur="USD" />,
+    },
+    { key: "edited", title: "已编辑", width: 86, dataIndex: "edited_rows" },
     {
       key: "status",
       title: "对账状态",
@@ -193,15 +220,17 @@ export function PeriodList({
           "—"
         ),
     },
+    { key: "approval", title: "审批状态", width: 120, render: (_, p) => <ReviewLabel p={p} /> },
     { key: "count", title: "报表笔数", width: 94, dataIndex: "report_rows" },
     { key: "todo", title: "待归属", width: 90, dataIndex: "unresolved" },
     {
       key: "actions",
       title: "操作",
-      width: 130,
+      width: active ? 236 : 130,
       fixed: "right",
       render: (_, p) => (
         <Space size={0}>
+          {p.rule_version && <ReviewActions rows={[p]} onDone={() => setSelected([])} />}
           <Button type="link" size="small" onClick={() => open(p, "lines")}>
             详情
           </Button>
@@ -249,7 +278,36 @@ export function PeriodList({
         options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
         onChange={(v) => set({ status: typeof v === "string" ? [v] : [] })}
       />
-      <ResetButton onClick={() => navigate({}, { replace: true })} />
+      {active && (
+        <>
+          <ReportFacetSelect
+            ariaLabel="审批状态"
+            placeholder="审批状态"
+            value={params.get("review_status") ?? undefined}
+            options={Object.entries({
+              pending: "待初审",
+              auto_first: "自动初审",
+              first_passed: "人工初审",
+              final_passed: "已终审",
+              rejected: "已退回",
+            }).map(([value, label]) => ({ value, label }))}
+            onChange={(v) => set({ review_status: typeof v === "string" ? [v] : [] })}
+          />
+          <Checkbox
+            checked={params.has("finalizable")}
+            onChange={(e) => set({ finalizable: e.target.checked ? ["true"] : [] })}
+          >
+            仅看可终审
+          </Checkbox>
+          <ReviewActions rows={chosenRows} batch onDone={() => setSelected([])} />
+        </>
+      )}
+      <ResetButton
+        onClick={() => {
+          setSelected([]);
+          navigate({}, { replace: true });
+        }}
+      />
       {actions}
     </>
   );
@@ -294,7 +352,16 @@ export function PeriodList({
         ) : (
           <BoardTable<Period>
             label="WFS 账期对账"
-            rowKey={(p) => JSON.stringify([p.store_id, p.report_key])}
+            rowKey={keyOf}
+            rowSelection={
+              active
+                ? {
+                    selectedRowKeys: selected,
+                    onChange: (keys) => setSelected(keys),
+                    getCheckboxProps: (p) => ({ disabled: !p.rule_version || p.closed }),
+                  }
+                : undefined
+            }
             rows={result.data?.items ?? []}
             columns={columns}
             resizeKey="finance-wfs-periods"
@@ -388,6 +455,12 @@ export function PeriodDetail({ children }: { children: ReactNode }) {
               差额 <FinMoney value={num(p.delta)} cur="USD" />
             </span>
             {badge(p)}
+            {p.rule_version && (
+              <>
+                <ReviewLabel p={p} />
+                <ReviewActions rows={[p]} />
+              </>
+            )}
             {!categories && p.differences > 0 && (
               <Button type="link" onClick={() => go("diff")}>
                 查看差异（{p.differences} 类）

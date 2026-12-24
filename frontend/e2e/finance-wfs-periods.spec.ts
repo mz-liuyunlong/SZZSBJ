@@ -137,3 +137,59 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await expect(row).toBeInViewport();
   expect(errors).toEqual([]);
 });
+
+test("WFS 仅看可终审，跨期批量确认并提交快照版本", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
+  const rows = ["one", "two"].map((key, i) => ({
+    store_id: String(i + 1),
+    store_code: "ZZ0" + i,
+    report_key: key,
+    report_date: "2026-12-18",
+    bill_amount: "-100.0000",
+    report_amount: "-100.0000",
+    original_total: "-99.0000",
+    edited_rows: 1,
+    status: "matched",
+    delta: "0.0000",
+    categories: [],
+    differences: 0,
+    missing_sources: [],
+    unresolved: 0,
+    review_status: "auto_first",
+    review_version: 3,
+    snapshot: "a".repeat(64),
+    can_finalize: true,
+    rule_version: "test",
+  }));
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.startsWith("/api/")) return route.fallback();
+    let data: unknown = null;
+    if (url.pathname === "/api/auth/me")
+      data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_names: [], role_keys: [] };
+    else if (url.pathname.endsWith("/periods")) data = { items: rows };
+    else if (url.pathname.endsWith("/reconciliation"))
+      data = { items: rows, total: 2, counts: { matched: 2 }, months: ["2026-12"] };
+    else if (url.pathname.endsWith("/review")) data = rows.map((r) => ({ ...r, status: "final_passed", error: null }));
+    else if (url.pathname.endsWith("/fee-types")) data = [];
+    await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
+  });
+  await page.goto("/#/finance/wfs-fees");
+  const filtered = page.waitForRequest((r) => r.url().includes("finalizable=true"));
+  await page.getByText("仅看可终审").click();
+  await filtered;
+  await page.locator("thead input[type=checkbox]").first().check();
+  await page.getByRole("button", { name: "批量审核（2）" }).click();
+  await page.getByText("终审通过", { exact: true }).click();
+  const submit = page.waitForRequest((r) => r.url().endsWith("/periods/review"));
+  await page.getByRole("button", { name: "确认提交" }).click();
+  const request = await submit;
+  expect(request.postDataJSON()).toMatchObject({
+    stage: "final",
+    decision: "pass",
+    confirmed: true,
+    items: rows.map((r) => ({ store_id: r.store_id, report_key: r.report_key, snapshot: r.snapshot, version: 3 })),
+  });
+  expect(request.headers()["idempotency-key"]).toBeTruthy();
+  await expect(page.getByText("已处理 2 个账期")).toBeVisible();
+});

@@ -198,6 +198,7 @@ const CODE_TEXT: Record<string, string> = {
   MONTH_CLOSED: "本月已结账，无法修改。",
   NO_CHANGE: "调整后金额与当前金额相同。",
   ALLOCATION_PENDING: "分摊金额无法守恒，请先核实。",
+  REVIEWED_LOCKED: "请先撤销该账期已有的审批，再编辑金额或归属。",
   EDIT_LOCKED: "请先撤销金额编辑，再修改归属。",
   WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
   WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
