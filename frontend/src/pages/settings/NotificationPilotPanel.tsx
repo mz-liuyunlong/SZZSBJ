@@ -1,6 +1,7 @@
 import { Alert, Button, Card, message, Popconfirm, Select, Space, Table, Tag } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BackendRequestError } from "@/api/backendApi";
+import { randomId } from "./safeUuid";
 import {
   activateNotificationPilot, getNotificationPilot, getPilotDeliveries, pauseNotificationPilot,
   queueNotificationPilotTest, type NotificationPilot, type PilotDelivery, type StoredNotificationRule,
@@ -90,7 +91,7 @@ export default function NotificationPilotPanel({ rules }: { rules: StoredNotific
         </Popconfirm>
         <Popconfirm title="向已配置的试点群发送一条固定验收消息？"
           onConfirm={() => perform(async () => {
-            requestId.current ??= crypto.randomUUID();
+            requestId.current ??= randomId();
             await queueNotificationPilotTest(requestId.current);
             requestId.current = null;
             messageApi.success("试发已入队，请刷新发送记录查看结果。");
