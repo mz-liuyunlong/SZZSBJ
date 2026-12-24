@@ -19,6 +19,7 @@ it.each([
   ["queued", "WFS_REPORT_SUBMIT_PENDING_REVIEW", "待核对"],
   ["submitted", null, "等待平台生成"],
   ["queued", "WFS_REPORT_NOT_GENERATED", "生成超时，重新申请中"],
+  ["failed", "WFS_REPORT_CANCELLED_BY_USER", "已取消"],
   ["failed", "WFS_REPORT_HTTP_400", "拉取失败"],
   ["empty", null, "空报表"],
   ["imported", null, "已入库"],

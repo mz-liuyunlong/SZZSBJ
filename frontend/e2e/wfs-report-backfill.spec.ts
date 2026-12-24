@@ -67,17 +67,21 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
     if (path.endsWith("/wfs-report-options"))
       data = {
         stores: { "101": "CN2501", "102": "HK2612" },
+        store_names: { "101": "CN2501-掌上便捷", "102": "测试二店" },
+        latest_storage_month: "2026-11",
         schedule_cron: "30 16 * * *",
         diagnostic: null,
       };
     if (path.endsWith("/wfs-report-preview")) {
       const both = !!req.postDataJSON().settlement;
+      const all = req.postDataJSON().store_ids.length === 2;
       expect(req.postDataJSON()).toEqual({
-        store_ids: ["101"],
+        store_ids: all ? ["101", "102"] : ["101"],
         storage_month: "2026-11",
         ...(both ? { settlement: dates } : {}),
       });
-      data = (both ? [settlement, preview] : [preview]).map((row) => ({
+      const second = { ...preview, store_id: "102", store_code: "HK2612" };
+      data = (both ? [settlement, preview] : all ? [preview, second] : [preview]).map((row) => ({
         ...row,
         action: "check_provider",
       }));
@@ -103,15 +107,26 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
     .click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/只设 00:30/)).toBeVisible();
+  await dialog.getByRole("button", { name: "全选（2）" }).click();
+  await expect(dialog.getByText("HK2612 · 测试二店")).toBeVisible();
+  await dialog.locator(".ant-select-selection-item-remove").last().click();
   await dialog.getByRole("combobox").click();
-  await page.locator(".ant-select-item-option").filter({ hasText: "CN2501" }).click();
+  await dialog.getByRole("combobox").fill("掌上");
+  await expect(page.locator(".ant-select-item-option")).toHaveCount(1);
   await dialog.getByRole("combobox").press("Escape");
   await dialog.getByText("仓储费报表", { exact: true }).click();
-  await dialog.locator(".ant-picker input").fill("2026-11");
-  await dialog.locator(".ant-picker input").press("Enter");
+  await expect(dialog.locator(".ant-picker input")).toHaveValue("2026-11");
+  await dialog.locator(".ant-picker input").click();
+  await expect(page.locator('td[title="2026-12"]')).toHaveClass(/disabled/);
+  await page.locator('td[title="2026-11"]').click();
   await dialog.getByLabel("补拉原因").fill("十一月核对");
   await dialog.getByRole("button", { name: "预览范围" }).click();
-  await expect(dialog.getByRole("listitem")).toContainText("CN2501 · 仓储 · 2026-11-01 ～ 2026-11-30");
+  await expect(dialog.getByRole("listitem")).toContainText("CN2501-掌上便捷 · 仓储 · 2026-11-01 ～ 2026-11-30");
+  await dialog.getByRole("button", { name: "全选（2）" }).click();
+  await dialog.getByRole("button", { name: "预览范围" }).click();
+  await expect(dialog.getByRole("listitem")).toHaveCount(2);
+  await expect(dialog.getByRole("listitem").last()).toContainText("HK2612 · 测试二店");
+  await dialog.locator(".ant-select-selection-item-remove").last().click();
   await dialog.getByText("结算报表", { exact: true }).click();
   await expect(dialog.getByRole("button", { name: "确认补拉" })).toHaveCount(0);
   const days = dialog.locator(".ant-picker-range input");
@@ -121,8 +136,8 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
   await days.nth(1).press("Enter");
   await dialog.getByRole("button", { name: "预览范围" }).click();
   await expect(dialog.getByRole("listitem")).toHaveText([
-    /CN2501 · 结算 · 2026-11-01 ～ 2026-11-14/,
-    /CN2501 · 仓储 · 2026-11-01 ～ 2026-11-30/,
+    /CN2501-掌上便捷 · 结算 · 2026-11-01 ～ 2026-11-14/,
+    /CN2501-掌上便捷 · 仓储 · 2026-11-01 ～ 2026-11-30/,
   ]);
   expect(submitted).toEqual([]);
   await dialog.getByRole("button", { name: "确认补拉" }).click();

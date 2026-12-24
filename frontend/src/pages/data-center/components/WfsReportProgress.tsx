@@ -9,6 +9,8 @@ function reportState(report: WfsReportProgress) {
   if (report.status === "imported") return { label: "已入库", color: "success" };
   if (report.status === "empty") return { label: "空报表", color: "default" };
   if (report.status === "pii_blocked") return { label: "已拦截", color: "error" };
+  if (report.status === "failed" && report.error_code === "WFS_REPORT_CANCELLED_BY_USER")
+    return { label: "已取消", color: "default" };
   if (report.status === "failed") return { label: "拉取失败", color: "error" };
   if (report.error_code?.includes("PENDING_REVIEW")) return { label: "待核对", color: "warning" };
   if (report.error_code === "WFS_REPORT_PAUSED") return { label: "已暂停", color: "warning" };

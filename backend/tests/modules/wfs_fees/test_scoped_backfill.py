@@ -51,6 +51,101 @@ def test_range_limits_use_completed_la_dates(payload):
         bf.ranges(bf.Selection(store_ids=[A], **payload), NOW)
 
 
+def test_cancelled_storage_can_be_checked_again(session):  # noqa: F811
+    job = _job(
+        session,
+        report_type="WFS_STORAGE_FEE",
+        period=(date(2026, 11, 1), date(2026, 11, 30)),
+        store_code="CN2501",
+        status="failed",
+        error_code="WFS_REPORT_CANCELLED_BY_USER",
+        walmart_status="RECEIVED",
+    )
+    target = bf.Target(
+        store_id=A,
+        store_code=job.store_code,
+        report_type="WFS_STORAGE_FEE",
+        start=job.period_start,
+        end=job.period_end,
+    )
+    assert bf.decide(session, target)[0].action == "check_provider"
+
+
+def test_multi_store_follow_up_retries_dispatch_and_respects_scope(session, monkeypatch):  # noqa: F811
+    from app.modules.integration_sync.models import IntegrationInterface
+    from app.modules.integration_sync.service import IntegrationSyncService
+
+    cfg = _register(session, schedule=False)
+    stores = {A: "CN2501", B: "HK2612"}
+    monkeypatch.setattr(bf.store_route, "runnable_stores", lambda: (stores, None))
+    monkeypatch.setattr(bf, "store_grants", lambda *args: {"*"})
+    selection = bf.Selection(store_ids=[A, B], storage_month="2026-11")
+    selected = bf.targets(selection, bf.options(session, cfg, "101"), NOW)
+    service = IntegrationSyncService(session)
+    created = service.create_wfs_backfill(
+        cfg.id, selected, "两店仓储核对", "101", "fixture", frozenset({cfg.source_account_ref})
+    )
+    run = session.get(IntegrationSyncRun, created.run_id)
+    run.status = "running"
+    sent = []
+    handler = WalmartWfsFeeReportsHandler(
+        session, store_codes=stores, dispatch=sent.append, clock=Clock(NOW)
+    )
+    assert handler.execute(run, session.get(IntegrationInterface, cfg.interface_id)) == "succeeded"
+    assert len(sent) == 1
+    jobs = session.scalars(
+        select(WalmartWfsReportJob).where(WalmartWfsReportJob.last_run_id == run.id)
+    ).all()
+    assert len(jobs) == 2
+    waiting = next(j for j in jobs if j.id != sent[0].job_id)
+    item = next(
+        i
+        for i in service.repository.list_work_items_for_run(run.id)
+        if i.scope_key == waiting.store_id
+    )
+    original = dict(item.request_safe_params)
+    for change in ({"auto_follow_up": False}, {"start": "2026-10-01"}):
+        item.request_safe_params = {**original, **change}
+        session.commit()
+        assert handler.follow_up() == 0
+    item.request_safe_params = original
+    waiting.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+    session.commit()
+    assert handler.follow_up() == 0
+    waiting.error_code = None
+    session.commit()
+
+    def unavailable(_):
+        raise RuntimeError
+
+    broken = WalmartWfsFeeReportsHandler(session, dispatch=unavailable, clock=Clock(NOW))
+    assert broken.follow_up() == 0
+    assert waiting.dispatch_token is None and waiting.remote_failures == 0
+    # Exercise the real minute tick without dispatching any other integration or using Redis.
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.modules.integration_sync import tasks
+
+    scheduler = SimpleNamespace(
+        recover_expired_runs=lambda: None,
+        create_due_runs=lambda: [],
+        recoverable_queued_run_ids=lambda: [],
+    )
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: lambda: nullcontext(session))
+    monkeypatch.setattr(tasks, "IntegrationSchedulerService", lambda db: scheduler)
+    monkeypatch.setattr(tasks, "integration_sync_execution_queue_enabled", lambda: False)
+    monkeypatch.setattr("app.modules.ads_billing.publish.recover_handoffs", lambda db: None)
+    monkeypatch.setattr("app.modules.wfs_fees.tasks.dispatch_step", sent.append)
+    monkeypatch.setattr(
+        "app.modules.integration_sync.handlers.walmart_wfs_fee_reports.datetime",
+        SimpleNamespace(now=lambda tz: NOW),
+    )
+    tasks.scheduler_tick.run()
+    assert {s.job_id for s in sent} == {j.id for j in jobs}
+    assert handler.follow_up() == 0
+
+
 def test_month_gate_and_dst():
     selection = bf.Selection(store_ids=[A], storage_month="2026-02")
     with pytest.raises(ApiError):
@@ -119,7 +214,16 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     monkeypatch.setattr(router, "_dispatch", dispatched.append)
     client = TestClient(app)
     base = f"/api/integrations/sync-configs/{cfg.id}/"
-    assert client.get(base + "wfs-report-options").json()["data"]["stores"] == {A: "CN2501"}
+
+    def names(db, ids, *, source_account_ref):
+        assert set(ids) == {A} and source_account_ref == "primary"
+        return {A: "CN2501-测试店"}
+
+    monkeypatch.setattr(bf, "store_names", names)
+    available = client.get(base + "wfs-report-options").json()["data"]
+    assert available["stores"] == {A: "CN2501"}
+    assert available["store_names"] == {A: "CN2501-测试店"}
+    assert available["latest_storage_month"] == "2026-11"
     request = {
         "store_ids": [A],
         "settlement": {"start": "2026-11-01", "end": settlement_end},
@@ -236,10 +340,17 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
     assert not walmart.calls
     assert reports() is None
     session.execute(scope_sql, {"uid": user, "kind": "store", "val": A})
+    session.commit()
+    follower = WalmartWfsFeeReportsHandler(session, clock=clock, dispatch=sends.append)
+    cfg.is_enabled = False
+    session.commit()
+    clock.now += timedelta(minutes=15)
+    assert follower.follow_up() == 0 and not sends
+    cfg.is_enabled = True
+    session.commit()
     for _ in range(14):
         clock.now += timedelta(minutes=15)
-        run = get_run(submit())
-        assert execute(run) == "succeeded"
+        follower.follow_up()
         for claim in sends:
             assert claim.job_id != other.id
             steps.run_step(session, claim.job_id, claim.token, context)
@@ -256,6 +367,8 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
         "WFS_STORAGE_FEE",
     }
     assert {r["status"] for r in reports()} == {"imported"}
+    assert follower.follow_up() == 0 and not sends
+    assert set(dispatched) == {first.id, run.id}
     assert all(store == "CN2501" for store, _, _ in walmart.calls)
     assert len([k for _, k, _ in walmart.calls if k == "report_request_create"]) == 2
     assert other.status == "queued" and other.dispatch_token is None
