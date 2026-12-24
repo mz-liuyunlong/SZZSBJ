@@ -64,7 +64,7 @@ from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 
 from .access import JournalAccess, denied
 from .month_guard import closed_months, guard_months
-from .review_evidence import check_review
+from .review_evidence import CORRECTIONS, check_review
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 STORAGE_SUBDIR = Path("finance") / "cashflow"
@@ -1402,7 +1402,7 @@ class CashflowService:
         actor: str,
         request_id: str | None,
     ) -> CashflowLineEventData:
-        if request.kind == journal.KIND_AUTO_RESET:
+        if request.kind == journal.KIND_AUTO_RESET or request.kind in CORRECTIONS:
             raise journal.EventRejectedError(422, "不支持的操作")
         if request.kind in {journal.KIND_PAIR, journal.KIND_UNPAIR}:
             # 只留批量接口一条路，否则一笔一笔发又可能只成功一半。

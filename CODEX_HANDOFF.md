@@ -545,6 +545,10 @@ PR #260 原有预览同时修复：批处理固定使用同一规则版本、UUI
 - 生产发布前请确认既有运行中规则、积压的消息及 API 与 Worker 的开关一致。生产未配置总开关时，本版本允许手动试发和运行中规则的自动投递。如需仅试发，将 NOTICE_STUDIO_AUTO_ENABLED 设为 false。显式 BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED=false 可紧急停发。非生产未设置总开关时默认不投递。
 - 回滚先关闭总开关，检查未完成的投递，保留历史记录，再回退页面、API 和 Worker 版本。无新迁移。本次只做本地隔离测试，不含真实外发或发布。
 
+## #511 历史初审纠正 C01–C05
+
+[操作与 247 验收](docs/delivery/rbac-phase1/correction.md)。0135 先纠正，重做预测，再升级 0141 和独立补权。无后续变化才允许反向补偿。原 380 笔只核对。合成库完成撤销、复审和浏览器两条审核路径。未接触生产，生产清单、窗口和执行另批。
+
 ## ads-billing-1223 · CN2501 单店隔离试点
 
 - 基线 cc52262f，e6da，codex/ads-billing-cn2501，主执行角色后端工程师。任务登记见 docs/tasks/TASK_REGISTRY.md。未提交、推送或上线。

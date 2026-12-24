@@ -1,0 +1,336 @@
+"""Two isolated 247 rehearsal branches. Never execute against a shared database."""
+
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from unittest.mock import patch
+
+import phase1_rehearsal as grants
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from app.core.api import ApiError
+from app.core.auth import Principal
+from app.core.config import get_database_url, get_settings
+from app.modules.finance_cashflow import correction_batch as batch
+from app.modules.finance_cashflow import journal as j
+from app.modules.finance_cashflow.access import JournalAccess
+from app.modules.finance_cashflow.account_schemas import ManualLineCreate
+from app.modules.finance_cashflow.correction_plan import CorrectionManifest, ledger
+from app.modules.finance_cashflow.manual_lines import create_manual_line
+from app.modules.finance_cashflow.models import (
+    FinanceCashLineEvent as Event,
+)
+from app.modules.finance_cashflow.models import (
+    FinanceCashLineState as State,
+)
+from app.modules.finance_cashflow.review_evidence import CORRECT, REVERT
+from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
+from app.modules.finance_cashflow.service import CashflowService
+from app.modules.iam.phase1_batch import Approval
+from app.modules.iam.phase1_plan import BASE, HEAD, Blocked
+from app.modules.iam.rbac_repository import RbacRepository
+from app.modules.iam.security import issue_access_token
+
+
+def seed(engine):
+    grants.seed_roles(engine)
+    targets = [(0, 11)] * 4 + [
+        (k, 12) for k, n in enumerate([1, 4, 6, 13, 8, 4, 9, 11, 15]) for _ in range(n)
+    ]
+    finished = [(1 + n % 12, 10 + n % 24 // 12) for n in range(346)] + [(1, 12)] * 34
+    pending = [(n % 9, 12) for n in range(57)]
+    with Session(engine) as s:
+        ids = []
+        for n, (k, month) in enumerate(targets + finished + pending):
+            line = create_manual_line(
+                s,
+                ManualLineCreate(
+                    account_key=grants.KEYS[k],
+                    business_date=date(2026, month, 1 + n % 20),
+                    direction="out",
+                    amount=Decimal(n + 1) / 100,
+                    description=f"演练样本{n:03}",
+                    category_code="G01" if n < 483 else None,
+                    idempotency_key=f"fixture-correction-{n}",
+                ),
+                actor="9000",
+                request_id=f"seed-{n}",
+            )
+            ids.append(line.line_uid)
+        for n, uid in enumerate(ids[:455]):
+            st = s.get(State, uid)
+            tick = datetime.now(UTC)
+            st.stage = "ok1" if n < 75 else "ok2"
+            st.review_note = "旧意见"
+            st.version = 1 if n < 75 else 2
+            if n < 38 or 75 <= n < 85:
+                s.add(
+                    Event(
+                        line_uid=uid,
+                        actor="9000" if n < 75 else "legacy",
+                        kind="set_text",
+                        payload={},
+                        created_at=tick,
+                    )
+                )
+                st.version += 1
+            if n in (0, 75):
+                st.manual_pair = "pair-test"
+                st.parts = [{"amount": "0.0100", "category_code": "G01"}]
+            s.add(
+                Event(
+                    line_uid=uid,
+                    actor="9000",
+                    kind="review1_pass",
+                    payload={"note": "旧意见"},
+                    created_at=tick + timedelta(microseconds=2),
+                )
+            )
+            if n >= 75:
+                s.add(
+                    Event(
+                        line_uid=uid,
+                        actor="9000",
+                        kind="review2_pass",
+                        payload={},
+                        created_at=tick + timedelta(microseconds=4),
+                    )
+                )
+        s.commit()
+    print("seeded 512 synthetic lines")
+
+
+def roster(engine):
+    with Session(engine) as s:
+        ids = list(
+            s.scalars(text("select line_uid from std_finance_cashflow_lines order by description"))
+        )
+        assert len(ids) == 512
+    return CorrectionManifest(
+        template="review511-v1",
+        batch="RC511-rehearse",
+        database=grants.NAME,
+        environment="test",
+        release="b" * 40,
+        expires=datetime(2099, 1, 1, tzinfo=UTC),
+        targets=ids[:75],
+        protected=ids[75:455],
+    )
+
+
+def tokens(engine):
+    with Session(engine) as s, s.begin():
+        values = []
+        for uid in [9000, 9001, 9002]:
+            token, h, t = issue_access_token()
+            grants.IamRepository(s).create_session(user_id=uid, token_hash=h, expires_at=t)
+            values.append(token)
+        return values
+
+
+def migrate(direction, rev):
+    subprocess.run(["alembic", direction, rev], check=True)
+
+
+def authorize(mode, key, digest, users):
+    return Approval(users[1], users[2], f"{mode}:{key}:{digest}")
+
+
+def scenario(engine, branch):
+    m = roster(engine)
+    users = tokens(engine)
+    plan = batch.run(engine, "plan", m)
+    before = plan["ledger"]
+    assert plan["uncovered_before"] == 75 and before["locked_months"] == 24
+    gm = grants.manifest(engine)
+    old = grants.run(engine, "plan", gm, grants.BATCH)
+    assert old["finance"]["uncovered"] == 75 and old["finance"]["locked_lines"] == 346
+    print("baseline 512 / 57 todo / 75 blocked / 380 final / 24 locked months")
+    auth = authorize("apply", m.batch, plan["plan"], users)
+
+    def apply():
+        return batch.run(engine, "apply", m, auth)
+
+    if branch == "undo":
+        bad = m.model_copy(update={"targets": [*m.targets[1:], m.targets[1]]})
+        grants.blocked(lambda: batch.run(engine, "plan", bad), "invalid-roster")
+        grants.blocked(
+            lambda: batch.run(engine, "apply", m, Approval(users[0], users[1], auth.confirmation)),
+            "original-reviewer",
+        )
+        with patch.object(
+            RbacRepository, "append_audit_event", side_effect=Blocked("audit-failure")
+        ):
+            grants.blocked(apply, "audit-failure")
+        change = batch.change
+
+        def fail_half(s, line, *args):
+            if line.line_uid == sorted(m.targets)[37]:
+                raise Blocked("half-failure")
+            return change(s, line, *args)
+
+        with patch.object(batch, "change", fail_half):
+            grants.blocked(apply, "half-failure")
+        assert batch.run(engine, "plan", m) == plan
+
+        def competing(_):
+            try:
+                return apply()
+            except Blocked as exc:
+                assert str(exc) == "batch-busy"
+                print("blocked batch-busy")
+                return {"changed": False}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outputs = list(pool.map(competing, range(2)))
+        assert sum(r["changed"] for r in outputs) == 1
+        out = next(r for r in outputs if r["changed"])
+    else:
+        out = apply()
+    assert out["verified"] and out["finance"]["uncovered"] == 0
+    assert out["finance"]["stages"] == {"todo": 132, "ok2": 380}
+    assert out["finance"]["locked_lines"] == 346
+    assert not apply()["changed"]
+    with Session(engine) as s:
+        assert all(s.get(State, uid).review_note is None for uid in m.targets)
+    forecast = grants.run(engine, "plan", gm, grants.BATCH)
+    assert old["forecast"] != forecast["forecast"]
+    migrate("upgrade", HEAD)
+    grants.blocked(
+        lambda: grants.run(
+            engine, "plan", gm.model_copy(update={"forecast": old["forecast"]}), grants.BATCH
+        ),
+        "forecast-drift",
+    )
+    gm = gm.model_copy(update={"forecast": forecast["forecast"]})
+    approved = grants.run(engine, "plan", gm, grants.BATCH)
+    gauth = authorize("apply", grants.BATCH, approved["plan"], users)
+    gout = grants.run(engine, "apply", gm, grants.BATCH, gauth)
+    assert gout["verified"] and gout["finance"] == out["finance"]
+    print("corrected 75; 132 todo; protected 380; uncovered=0; grant verified")
+    revoke = authorize("rollback", m.batch, plan["plan"], users)
+    grants.blocked(lambda: batch.run(engine, "rollback", m, revoke), "correction-requires-0135")
+    if branch == "undo":
+        undo = authorize("rollback", grants.BATCH, approved["plan"], users)
+        assert grants.run(engine, "rollback", gm, grants.BATCH, undo)["verified"]
+        migrate("downgrade", BASE)
+        back = batch.run(engine, "rollback", m, revoke)
+        assert back["verified"] and back["finance"]["uncovered"] == 75
+        assert not batch.run(engine, "rollback", m, revoke)["changed"]
+        assert not apply()["changed"]
+        with Session(engine) as s:
+            tail = ledger(s, m)
+            assert (
+                tail["invariant"] == before["invariant"]
+                and tail["events"] == before["events"] + 150
+            )
+            assert all(s.get(State, k).review_note == "旧意见" for k in m.targets)
+            assert not s.scalar(
+                text("select count(*) from app_role_data_scopes where scope_type='cash_account'")
+            )
+            assert (
+                s.scalar(
+                    text(
+                        "select count(*) from iam_audit_events where "
+                        "target_type='journal511_correction'"
+                    )
+                )
+                == 2
+            )
+        print(
+            "full rollback PASS; 75 original conclusions restored by compensation, 150 new events"
+        )
+    else:
+        rereview(engine, m)
+        undo = authorize("rollback", grants.BATCH, approved["plan"], users)
+        assert grants.run(engine, "rollback", gm, grants.BATCH, undo)["verified"]
+        migrate("downgrade", BASE)
+        grants.blocked(lambda: batch.run(engine, "rollback", m, revoke), "post-image-conflict")
+        print("legitimate later reviews protected PASS")
+
+
+def rereview(engine, m):
+    def act(k, uid, kind, reason=None, version=None):
+        with Session(engine) as s:
+            svc = CashflowService(s, get_settings())
+            svc.access = JournalAccess(Principal(uid, frozenset({"*"})), frozenset({"*"}))
+            svc.access.check_event(kind)
+            st = s.get(State, k)
+            dto = CashflowLineEventRequest(
+                kind=kind,
+                payload={},
+                reason=reason,
+                expected_version=st.version if version is None else version,
+                idempotency_key=f"flow-{k}-{kind}-{st.version}",
+            )
+            return svc.post_event(k, dto, actor=uid, request_id="recheck")
+
+    def denied(*args):
+        try:
+            act(*args)
+        except ApiError as e:
+            assert e.status_code == 403
+        else:
+            raise AssertionError("expected denial")
+
+    k = m.targets[1]
+    denied(k, "9000", "review1_pass")
+    denied(k, "9000", "review1_reject", "拒绝")
+    denied(k, "9001", CORRECT)
+    denied(k, "9001", REVERT)
+    try:
+        act(k, "9001", "review1_pass", None, 0)
+    except j.EventRejectedError:
+        pass
+    else:
+        raise AssertionError("stale version")
+    assert act(k, "9001", "review1_reject", "资料待核对").stage == "rej1"
+    assert act(k, "9001", "review1_pass").stage == "ok1"
+    denied(k, "9001", "review2_pass")
+    denied(k, "9000", "review2_pass")
+    assert act(k, "9002", "review2_reject", "重新复核").stage == "rej2"
+    for uid in m.targets:
+        assert act(uid, "9001", "review1_pass").stage == "ok1"
+        assert act(uid, "9002", "review2_pass").stage == "ok2"
+    status = batch.run(engine, "verify", m)
+    assert status["progress"] == {"ok2": 75} and not status["exact"]
+    with Session(engine) as s:
+        assert ledger(s, m)["locked_months"] == 25
+        assert (
+            s.scalar(text("select count(*) from manual_finance_cash_line_state where stage='ok2'"))
+            == 455
+        )
+    print("75 independent re-reviews PASS; previous month locked, 455 total final")
+
+
+def main():
+    url = get_database_url()
+    if (
+        not __debug__
+        or get_settings().app_env.value != "test"
+        or url.host != "db"
+        or url.database != grants.NAME
+    ):
+        raise RuntimeError("isolated Compose only")
+    engine = create_engine(url, hide_parameters=True)
+    mode = sys.argv[1]
+    if mode in {"undo", "review", "ui"}:
+        migrate("upgrade", BASE)
+        seed(engine)
+    if mode == "ui":
+        m = roster(engine)
+        users = tokens(engine)
+        p = batch.run(engine, "plan", m)
+        assert batch.run(engine, "apply", m, authorize("apply", m.batch, p["plan"], users))[
+            "verified"
+        ]
+        return
+    assert mode in {"undo", "review", "retry"}
+    scenario(engine, "undo" if mode == "retry" else mode)
+
+
+if __name__ == "__main__":
+    main()

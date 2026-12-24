@@ -1,5 +1,7 @@
 # #511 上线自动补权 · 发布与回退手册
 
+如存在原 75 笔历史自审阻断，先按[纠正手册](correction.md)在 0135 单独处理并复验。纠正前预测立即失效。回退须先撤销补权，再按手册处理纠正。
+
 [批准的专项 PRP](../../../PRPs/rbac-phase1-grants.md) · [配置模板](manifest.example.json) · [演练记录](grants-acceptance.md) · [应用发布手册](../../../infra/deploy/README.md)
 
 ## 适用边界

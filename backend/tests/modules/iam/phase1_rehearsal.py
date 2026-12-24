@@ -37,7 +37,7 @@ def command(s, sql, **values):
     return s.execute(text(sql), values)
 
 
-def seed(engine):
+def seed_roles(engine):
     with Session(engine) as s, s.begin():
         assert s.scalar(text("select version_num from alembic_version")) == BASE
         assert not s.scalar(text("select count(*) from app_users"))
@@ -114,6 +114,10 @@ def seed(engine):
                     sort_order=i,
                 )
             )
+
+
+def seed(engine):
+    seed_roles(engine)
     today = datetime.now(ZoneInfo("Asia/Taipei")).date()
     for n in range(3):
         with Session(engine) as s:
