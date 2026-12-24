@@ -341,3 +341,18 @@ test("WFS 只有页面权限时不请求金额或任务接口", async ({ page })
   await expect(page.getByText("无法读取 WFS 费用")).toBeVisible();
   expect(reads).toBe(0);
 });
+
+test("WFS 未授权店铺时提示核对范围", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic"));
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
+    if (path.startsWith("/api/finance/wfs-fees/"))
+      return route.fulfill({ status: 403, json: { success: false, data: null, error: { code: "DATA_SCOPE_DENIED", message: "denied" }, meta: null, request_id: "scope" } });
+    await route.fulfill({ json: { success: true, error: null, meta: null, request_id: "scope", data: path === "/api/auth/me" ?
+      { id: 78, username: "scoped", permissions: ["page:finance:wfs-fees:view", "field:finance:wfs-fees:amount"],
+        is_super_admin: false, role_names: [], role_keys: [] } : [] } });
+  });
+  await page.goto("/#/finance/wfs-fees");
+  await expect(page.getByText(/来源或店铺不在授权范围内/).first()).toBeVisible();
+});
