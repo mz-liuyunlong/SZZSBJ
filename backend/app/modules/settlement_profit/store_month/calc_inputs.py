@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-23.period.1"  # 分期商品快照、退货中心弃置费只核差
+CALC_VERSION: Final = "2026-12-24.reserve.1"  # 预留金只核对应付，不计入利润

@@ -13,6 +13,7 @@ from sqlalchemy import column, exists, func, or_, select, table
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import LingxingStoreDimension
+from app.modules.walmart_bills.fee_names import ITS_FEE_NAME
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.walmart_bills.payout_service import store_code
 from app.modules.wfs_fees.models import (
@@ -107,7 +108,7 @@ FEE_TYPE_NAMES: Final[dict[str, tuple[str, str]]] = {
     "PrepServiceFee": ("预处理费", "settlement"),
     "MultiChannelFulfillmentFee": ("多渠道履约费", "settlement"),
     "LostInventory": ("丢失赔付", "settlement"),
-    "InventoryTransferFee": ("库存调拨费", "settlement"),
+    "InventoryTransferFee": (ITS_FEE_NAME, "settlement"),
     "InventoryRemovalOrder": ("移除费", "settlement"),
     "InventoryDisposalOrder": ("弃置费", "settlement"),
     "FoundInventory": ("找回冲回", "settlement"),

@@ -1,3 +1,4 @@
+import { ITS_FEE_NAME, walmartFeeName } from "../walmartFeeNames";
 /**
  * 财务 · WFS 费用明细（Rocky 2026-11-12）：一个 tab、一张表、一列费用类型。
  * - 展示已经归属到商品的全部 WFS 费用：结算报表里的服务费各类 + 退货处理费、仓储费、入库运费；配送费不进。
@@ -38,7 +39,7 @@ import "./wfs-fees.css";
 
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "沃尔玛 WFS 收的各项费用，按店铺、账单期、费用类型落到每个商品（ITEM ID）上，给结算利润、订单审核取数。一张表，「费用类型」一列区分。" },
-  { title: "费用范围", body: "结算报表里的服务费（费用返还、丢失赔付、库存调拨、移除、弃置、找回冲回、新卖家补贴返还、仓内损坏赔付、退货中心弃置、预处理、多渠道履约、其他扣费）+ 退货处理费；仓储费（仓储费报表，按 GTIN）；入库运输费（入库运输报告，按货件分到商品）。配送费不进这张表。" },
+  { title: "费用范围", body: `结算报表里的服务费（费用返还、丢失赔付、${ITS_FEE_NAME}、移除、弃置、找回冲回、新卖家补贴返还、仓内损坏赔付、退货中心弃置、预处理、多渠道履约、其他扣费）+ 退货处理费；仓储费（仓储费报表，按 GTIN）；入库运输费（入库运输报告，按货件分到商品）。配送费不进这张表。` },
   { title: "金额", body: "我方视角，美元：正数 = Walmart 付给我们（赔付 / 返还），负数 = 扣费。" },
   { title: "归属", body: "三档：已到商品（GTIN 对上商品，或按规则分摊到了商品）、待处理（GTIN 对不上、等货件明细还没分摊、分摊基数对不上待核）、记公司（不分到商品，比如仓储费争议退款）。细分原因在「依据」列。分摊规则：入库运费按货件商品实发数量分（没有实发按申报），入库运费多收退款按该货件的比例分，新卖家补贴按明细期间（配送费 = 无逐行折扣原价 × 10%，仓储费 = 各 SKU 仓储费原价 × 10%）。" },
   { title: "两个单号", body: "沃尔玛一个订单两个号。费用报表只给采购订单号（PO 号），「客户订单号」是系统按 店铺 + PO 号 从账单明细（没有再从领星订单明细）反查来的；入库运费那类填的是货件号，不是订单，客户订单号为空。" },
@@ -103,7 +104,7 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
   const [records, setRecords] = useState<{ open: boolean; status?: JobStatus[] }>({ open: false });
 
   const storeCode = useMemo(() => new Map((periods.data ?? []).map((p) => [p.store_id, p.store_code])), [periods.data]);
-  const typeName = useMemo(() => new Map((types.data ?? []).map((t) => [t.code, t.name])), [types.data]);
+  const typeName = useMemo(() => new Map((types.data ?? []).map((t) => [t.code, walmartFeeName(t.code, t.name)])), [types.data]);
   const stores = useMemo(() => Array.from(storeCode.entries()).sort((a, b) => a[1].localeCompare(b[1])), [storeCode]);
   const periodOptions = useMemo(() => {
     const list = (periods.data ?? []).filter((p) => !picked.stores.length || picked.stores.includes(p.store_id));
@@ -114,7 +115,7 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
 
   const toRows = (line: ApiLine): Row[] => {
     const { children, ...parent } = line;
-    const base = { ...parent, storeCode: storeCode.get(line.store_id) ?? line.store_id, typeName: typeName.get(line.fee_type) ?? line.fee_type, parentId: line.id };
+    const base = { ...parent, storeCode: storeCode.get(line.store_id) ?? line.store_id, typeName: walmartFeeName(line.fee_type, typeName.get(line.fee_type)), parentId: line.id };
     if (!children.length) return [{ ...base, key: line.id, amount: num(line.amount_usd) }];
     return children.map((c, i) => ({
       ...base, key: c.id, gtin: c.gtin, item_id: c.item_id, msku: c.msku, local_sku: c.local_sku, quantity: c.quantity,
@@ -164,7 +165,7 @@ function FinanceWfsFeesPage({ page }: { page: NavigationPage }) {
         options={periodOptions}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, periods: next })); set({ report_key: join(next) }); }} />
       <ReportFacetSelect mode="multiple" ariaLabel="费用类型" placeholder="费用类型" unit="类" value={picked.types}
-        options={(types.data ?? []).map((t) => ({ value: t.code, label: t.name }))}
+        options={(types.data ?? []).map((t) => ({ value: t.code, label: typeName.get(t.code) ?? t.name }))}
         onChange={(value) => { const next = (value as string[] | undefined) ?? []; setPicked((c) => ({ ...c, types: next })); set({ fee_type: join(next) }); }} />
       <ReportFacetSelect mode="multiple" ariaLabel="来源" placeholder="来源" unit="种" value={picked.sources} showSearch={false}
         options={(Object.keys(SOURCE_TEXT) as FeeSource[]).map((value) => ({ value, label: SOURCE_TEXT[value] }))}

@@ -43,14 +43,14 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 | 接口 | 权限 | 说明 |
 |---|---|---|
 | `GET /store-items?bill_month&store_id&kind&review_status&assign_status&page&page_size` | `page:finance:settlement-profit:view` | 店铺级项目（9 种）：金额、分摊方式与结果、指定状态（assigned / pending / not_applicable）、审核状态（pending / auto / first_passed / final_passed / rejected）、`needs_review`、原因、版本、最近一次审核动作、生效中的调整编号。`page_size ≤ 200` |
-| `POST /store-items/review` `{items: [{id, expected_version}], stage, decision, comment, confirm_token}`，头 `Idempotency-Key` | 初审 `review1`、终审 `review2` | 批量初审 / 终审 / 退回 / 撤销，每行单独成败。`items` 1～500 行、每行带列表里看到的 `version`（≥ 1），同一行出现两次 422 `VALIDATION_ERROR`；拿到行锁后先比版本，不一致这一行失败 `STALE_VERSION`（「数据已变化，请刷新后再审」，返回当前状态和版本，其他行照常；重算改了金额、别人审过都会让版本 +1）。只有要审的种类能审（评价加速器、WFS 费用返还、调拨费、没有订单号的多渠道配送费），别的 409 `NOT_REVIEWABLE`；终审前须初审（`STAGE_ORDER`）；双人审核：同一行的终审道动作（终审通过、终审退回）不能由这一行当前的初审人做（`SAME_REVIEWER`），撤销不受限、退回必填原因（422）、撤销先撤终审再撤初审；≥ 20 行要 `confirm_token`（`CONFIRM_REQUIRED`）；已结账月 `MONTH_CLOSED`。同一人同一个键同一批同一动作 → 原样返回第一次的结果；同一个键换内容（包括换了某行的版本）→ 409 `IDEMPOTENCY_KEY_REUSED`（请求摘要含板块标记、涉及的店铺月和每行的版本，订单审核用过的键会被拒） |
+| `POST /store-items/review` `{items: [{id, expected_version}], stage, decision, comment, confirm_token}`，头 `Idempotency-Key` | 初审 `review1`、终审 `review2` | 批量初审 / 终审 / 退回 / 撤销，每行单独成败。`items` 1～500 行、每行带列表里看到的 `version`（≥ 1），同一行出现两次 422 `VALIDATION_ERROR`；拿到行锁后先比版本，不一致这一行失败 `STALE_VERSION`（「数据已变化，请刷新后再审」，返回当前状态和版本，其他行照常；重算改了金额、别人审过都会让版本 +1）。只有要审的种类能审（评价加速器、WFS 费用返还、ITS调拨费、没有订单号的多渠道配送费），别的 409 `NOT_REVIEWABLE`；终审前须初审（`STAGE_ORDER`）；双人审核：同一行的终审道动作（终审通过、终审退回）不能由这一行当前的初审人做（`SAME_REVIEWER`），撤销不受限、退回必填原因（422）、撤销先撤终审再撤初审；≥ 20 行要 `confirm_token`（`CONFIRM_REQUIRED`）；已结账月 `MONTH_CLOSED`。同一人同一个键同一批同一动作 → 原样返回第一次的结果；同一个键换内容（包括换了某行的版本）→ 409 `IDEMPOTENCY_KEY_REUSED`（请求摘要含板块标记、涉及的店铺月和每行的版本，订单审核用过的键会被拒） |
 | `GET /adjustments?bill_month&store_id` | 页面权限 | 调整记录（含已撤销 / 已驳回）：指定商品、改按销售额分（`action = sales_weight`）、备注；状态、审核状态、版本、撤销人和原因 |
-| `POST /adjustments` `{store_item_id, kind, target_item_id, action, note, reason, expected_version}`，头 `Idempotency-Key` | `action:finance:settlement-profit:adjust` | `kind = assign_item`：只能对分不出、待指定的仓储费 / 调拨费 / 评价加速器指定 ItemID（别的 422 `NOT_ASSIGNABLE`；没见过的账单类型先补对照表），目标必须是本店本月已有的商品（422 `TARGET_ITEM_UNKNOWN`）。`kind = note` + `action = sales_weight`：只能用于缺售价的评价加速器待指定，计算只认这个字段、不看备注正文；普通备注 `kind = note` 不带 action，只记录。同一笔只能有一条生效中的指定 / 改按销售额分（409 `ADJUSTMENT_EXISTS`；数据库部分唯一索引兜底，并发撞索引同样返回这个码）；版本不对 409 `STALE_VERSION`。写完在同一事务里重算这家店这个月（拿同一把锁，拿不到 409 `STORE_MONTH_RECALC_BUSY`，超时 503），返回调整、店铺级项目新版本、重算状态。同一人同一个键同内容 → 回放 |
+| `POST /adjustments` `{store_item_id, kind, target_item_id, action, note, reason, expected_version}`，头 `Idempotency-Key` | `action:finance:settlement-profit:adjust` | `kind = assign_item`：只能对分不出、待指定的仓储费 / ITS调拨费 / 评价加速器指定 ItemID（别的 422 `NOT_ASSIGNABLE`；没见过的账单类型先补对照表），目标必须是本店本月已有的商品（422 `TARGET_ITEM_UNKNOWN`）。`kind = note` + `action = sales_weight`：只能用于缺售价的评价加速器待指定，计算只认这个字段、不看备注正文；普通备注 `kind = note` 不带 action，只记录。同一笔只能有一条生效中的指定 / 改按销售额分（409 `ADJUSTMENT_EXISTS`；数据库部分唯一索引兜底，并发撞索引同样返回这个码）；版本不对 409 `STALE_VERSION`。写完在同一事务里重算这家店这个月（拿同一把锁，拿不到 409 `STORE_MONTH_RECALC_BUSY`，超时 503），返回调整、店铺级项目新版本、重算状态。同一人同一个键同内容 → 回放 |
 | `POST /adjustments/{id}/revoke` `{reason, expected_version}`，头 `Idempotency-Key` | `adjust` | 撤销调整（原因必填、乐观锁），同步重算，这笔回到待指定 / 原分法。**这个接口的 `Idempotency-Key` 只做必填校验、不入库**：同一人同一原因再撤一次按回放；换原因或别人再撤 → 409 `ALREADY_REVOKED` |
 | `POST /adjustments/review` | 初审 `review1`、终审 `review2` | 调整记录批量审核，规则同店铺级项目；另：**驳回 = 立即失效**（status = revoked、review_status = rejected、记驳回人和意见），同一事务里重算；初审时、终审后都能驳回，终审道驳回同样不能由初审人做（`SAME_REVIEWER`，不拿锁、不重算）；已撤销 / 已驳回的再审 409 `ALREADY_REVOKED`。调整的版本在它对应那一笔的金额被重算改变时也 +1。失效后可以对同一笔再建新调整 |
 
 口径（SP-2，CALC_VERSION 2026-12-15.1）：
-- 要人审：评价加速器、WFS 费用返还、调拨费、没有订单号落到店铺级的多渠道配送费；不审（auto）：仓储费、其他 WFS 服务费、两种待指定。
+- 要人审：评价加速器、WFS 费用返还、ITS调拨费、没有订单号落到店铺级的多渠道配送费；不审（auto）：仓储费、其他 WFS 服务费、两种待指定。
 - 没有订单号的多渠道配送费单独一项店铺级项目（店铺合计单列、计入对平），带订单号的跟订单行走。
 - 调整立刻进计算（只认生效中的），调整记录本身走初审 / 终审；结账（SP-4）要求生效中的调整都终审通过。
 - **什么时候已审项目会回到待审**：只看「审核依据」——`amount_usd`、`transaction_type`、`allocation_method`、`allocation`（分到哪些商品、各多少，数字按值比较）、`assign_status`、是否要审。这些都没变就保留原审核结果；变了才回到 `pending` 并标 `changed_after_review`。老行没存指纹时，用库里这一行原有的值现算旧指纹再比（金额变了照样回到待审）；每次审核动作也把当时的指纹记下。计算版本（CALC_VERSION）变、备注 / 原因、汇率与人民币金额、期 不算审核依据。依据存在 `review_hash`（老行为空：下次重算补上，不改审核状态）。
@@ -67,10 +67,12 @@ GET /api/finance/settlement-profit/summary 沿用原查看权限和店铺筛选�
 
 | 字段 | 含义 |
 | --- | --- |
-| profit_usd / profit_cny | 应付剔除公司专属收支和头程已含入仓费后减订单成本。人民币先按每期汇率换算净收支，再减人民币成本，全月汇总后取舍 |
+| profit_usd / profit_cny | 经营净额扣除订单成本。付款摘要、预留金扣留和返还、公司专属收支、头程已含入仓费及退货中心弃置费不计利润。人民币先按每期汇率换算净收支，再减人民币成本，全月汇总后取舍 |
 | ads_charged_usd | 账单广告净扣款，扣款为正，含 SEM |
 | ads_difference_usd | 已计日报减实扣，仅核差，日报缺失时只代表已计部分 |
 | pending_bill_usd | 已含在店铺利润内的待分配账单净额，沿用账单正负号 |
 | period_count | 汇总期数，整数 |
+
+应付校验只在同一店铺和账期使用完整账户明细中的预留金变动。原账单金额（不含资金流水）加预留金返还、减扣留，与沃尔玛应付精确对比。有凭证时内部快照记录有符号 reserve_delta_usd。凭证冲突、预留金明细不全或差额未解释时仍返回 payable。
 
 任何一期不满足条件，整组返回 null。根字段 `store_profit_pending` 成功时为 null，否则为 no_periods（无期）、periods（期集合、行数或应付变化）、snapshot（旧快照）、bill_lines（明细不齐）、payable（应付缺失或不等）、reconcile（对平、币种或未知类型）、orders（订单组数不符）、cost（缺成本）、fx（缺汇率）。原有对平结果 detail.store_profit 保存版本和分期计算依据。错误码、权限、重算及冻结规则不变。

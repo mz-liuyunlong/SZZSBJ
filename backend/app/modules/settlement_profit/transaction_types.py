@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from app.modules.walmart_bills.fee_names import ITS_FEE_CODES, ITS_FEE_NAME
+
 # 订单行金额列（fact_settlement_order_lines 的列名去掉 _usd）
 LineColumn = Literal[
     "sales",
@@ -62,7 +64,7 @@ DESCRIPTION_ZH: Final[dict[str, str]] = {
     "Walmart Fault Return Restocked": "沃尔玛责任退货重新上架费",
     "WFS StorageFee": "WFS 仓储费",
     "WFS InboundTransportationFee": "WFS 入库运输费",
-    "WFS InventoryTransferFee": "WFS 调拨费",
+    **dict.fromkeys(ITS_FEE_CODES, ITS_FEE_NAME),
     "WFS FoundInventory": "WFS 找回库存",
     "WFS LostInventory": "WFS 丢失库存",
     "WFS DamageInWarehouse": "WFS 仓内损坏",
