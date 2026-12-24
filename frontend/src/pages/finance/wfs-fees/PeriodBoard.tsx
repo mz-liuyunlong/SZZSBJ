@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { walmartFeeName } from "../walmartFeeNames";
 import { ReviewActions, ReviewLabel } from "./ReviewActions";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -398,7 +399,7 @@ export function PeriodDetail({
       key: "type",
       title: "费用类型",
       width: 205,
-      render: (_, c) => types.data?.find((t) => t.code === c.fee_type)?.name ?? c.fee_type,
+      render: (_, c) => walmartFeeName(c.fee_type, types.data?.find((t) => t.code === c.fee_type)?.name),
     },
     ...amountColumns<Category>(),
     { key: "bill", title: "账单笔数", width: 90, dataIndex: "bill_rows" },

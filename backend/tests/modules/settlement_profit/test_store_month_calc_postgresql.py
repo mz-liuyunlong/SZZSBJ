@@ -712,3 +712,33 @@ def test_missing_sibling_does_not_silently_recalc_whole_month(session):
     with pytest.raises(calc_module.PeriodRecalcError, match="STORE_MONTH_BASE_REQUIRED"):
         recalc_store_month(session, store_id=STORE, bill_month=MONTH, period_key=P1)
     assert not rows(session)
+
+
+def test_reserve_from_period_only_explains_payout_and_preserves_its(session):
+    seed_month(session)
+    period = session.get(WalmartBillPeriod, (ACCOUNT, STORE, P1))
+    period.line_count = 4
+    period.currency_code = "USD"
+    period.payable_source = "walmart"
+    period.walmart_total_payable = period.payable_amount = Decimal("12.50")
+    period.walmart_account_rows_complete = True
+    period.walmart_account_rows = [
+        {
+            "Transaction Type": "Reserve",
+            "Transaction Description": "Funds withheld to cover future refunds",
+            "Amount": "-4.00",
+        }
+    ]
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    rec = session.scalars(
+        select(SettlementReconcileStorePeriod).where(
+            SettlementReconcileStorePeriod.store_id == STORE,
+            SettlementReconcileStorePeriod.period_key == P1,
+        )
+    ).one()
+    assert rec.bill_total_usd == Decimal("16.50")
+    paid = rec.detail["store_profit"]
+    assert Decimal(paid["reserve_delta_usd"]) == -4
+    assert Decimal(paid["profit_usd"]) == Decimal("13.50")
+    assert rows(session)[0].transfer_fee_usd == -2

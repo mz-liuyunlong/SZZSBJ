@@ -26,6 +26,7 @@ from app.modules.settlement_profit.store_month.compute import (
     WfsLineIn,
     compute,
 )
+from app.modules.settlement_profit.store_month.reserves import RELEASED, WITHHELD, reserve_amounts
 
 STORE = "990000000000000001"
 MONTH = date(2026, 10, 1)
@@ -534,3 +535,106 @@ def test_rc_and_inbound_only_reconcile_keep_ordinary_disposal():
     assert D(paid["excluded_rc_disposal_usd"]) == -4
     assert D(paid["profit_usd"]) == item.values["settlement_profit_usd"] == 22
     assert D(paid["profit_cny"]) == item.values["settlement_profit_cny"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "description"),
+    [
+        ("PaymentSummary", "Deposited in PAYONEER account"),
+        ("PaymentSummary", "Deposited in PINGPONG account"),
+        ("PaymentSummary", "Debited from Credit Card account"),
+        ("Reserve", "Funds withheld to cover future refunds"),
+        ("Release Reserve", "Reserve credited back"),
+    ],
+)
+def test_account_rows_are_not_product_fees(kind, description):
+    # 模拟领星未来也返回账户流水，核查不会生成商品利润或可用的店铺利润。
+    period = replace(P1, line_count=1, walmart_payable=D("1"))
+    out = compute(
+        inputs(periods=[period], bill_rows={P1.key: [bill(description, "1", ttype=kind)]})
+    )
+    assert not out.items and not out.store_items
+    assert out.reconcile[0].values["bill_total_usd"] == 0
+    assert "profit_usd" not in out.reconcile[0].values["detail"]["store_profit"]
+
+
+def _reserve(amount):
+    return {
+        "Transaction Type": "Reserve" if D(amount) < 0 else "Release Reserve",
+        "Transaction Description": WITHHELD if D(amount) < 0 else RELEASED,
+        "Amount": amount,
+    }
+
+
+def _with_reserve(rows, payable, *, extra=(), complete=True):
+    bills = sale("A", "15", "-2") + list(extra)
+    period = replace(
+        P1,
+        line_count=len(bills),
+        walmart_payable=D(payable),
+        reserves=reserve_amounts(rows, complete=complete, currency="USD"),
+    )
+    return compute(
+        inputs(periods=[period], bill_rows={P1.key: bills}, order_lines=[line("111", "15", "-2")])
+    )
+
+
+@pytest.mark.parametrize("amount", ["-4.20", "2.30"])
+def test_reserve_changes_only_payment_check(amount):
+    before = _with_reserve([], "13")
+    out = _with_reserve([_reserve(amount)], D("13") + D(amount))
+    rec = out.reconcile[0].values
+    paid = rec["detail"]["store_profit"]
+    assert paid["profit_usd"] == before.reconcile[0].values["detail"]["store_profit"]["profit_usd"]
+    assert D(paid["profit_usd"]) == 10
+    assert D(paid["reserve_delta_usd"]) == D(amount)
+    assert by_item(out) == by_item(before)
+    assert rec["bill_total_usd"] == 13 and rec["pending_usd"] == 0
+    assert not out.store_items
+
+
+def test_same_period_withholding_and_release_not_counted_twice():
+    extra = [bill(WITHHELD, "-5", ttype="Reserve"), bill(RELEASED, "2", ttype="Release Reserve")]
+    out = _with_reserve([_reserve("-5"), _reserve("2")], "10", extra=extra)
+    assert D(out.reconcile[0].values["detail"]["store_profit"]["profit_usd"]) == 10
+    assert not out.store_items
+
+
+@pytest.mark.parametrize(
+    ("rows", "payable", "complete"),
+    [
+        ([_reserve("-4")], "9.01", True),
+        ([_reserve("-4")], "9", False),
+        ([_reserve("-2"), _reserve("-2")], "9", True),
+        ([_reserve("-4") | {"Amount": "4"}], "17", True),
+        ([_reserve("-4") | {"Amount": "NaN"}], "13", True),
+        ([_reserve("-4") | {"Transaction Type": "Adjustment"}], "9", True),
+        ([_reserve("-4") | {"Transaction Description": "Other"}], "9", True),
+        (
+            [
+                _reserve("-4") | {"Transaction Key": "same"},
+                _reserve("2") | {"Transaction Key": "same"},
+            ],
+            "11",
+            True,
+        ),
+    ],
+)
+def test_reserve_does_not_mask_unexplained_difference(rows, payable, complete):
+    result = _with_reserve(rows, payable, complete=complete)
+    assert result.reconcile[0].values["detail"]["store_profit"]["blocked"] == "payable"
+
+
+def test_reserve_cannot_move_between_periods():
+    data = inputs(
+        periods=[
+            replace(P1, reserves=(D("-5"),), walmart_payable=D("13"), line_count=2),
+            replace(P2, walmart_payable=D("8"), line_count=2),
+        ],
+        bill_rows={p.key: sale(p.key, "15", "-2", period=p) for p in (P1, P2)},
+        order_lines=[line("111", "15", "-2", period=p) for p in (P1, P2)],
+    )
+    assert [r.values["detail"]["store_profit"]["blocked"] for r in compute(data).reconcile] == [
+        "payable",
+        "payable",
+    ]

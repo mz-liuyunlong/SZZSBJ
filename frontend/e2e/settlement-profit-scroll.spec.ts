@@ -29,6 +29,7 @@ for (const height of [600, 900]) {
     const period = page.getByRole("combobox", { name: "账期" });
     await expect(period).toBeAttached();
     await expect(page.getByText(/店铺级费用：审核与待指定|对平（每店每期）|店铺合计单列/)).toHaveCount(0);
+    await expect(page.getByText("ITS调拨费", { exact: true }).first()).toBeVisible();
     const body = page.locator(".report-table-shell .ant-table-body");
     await expect(page.locator(".report-table-shell .ant-table-tbody > tr.ant-table-row").first()).toBeInViewport();
     await expect.poll(() => body.evaluate((el) => el.clientHeight)).toBeGreaterThan(100);

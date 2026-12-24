@@ -24,6 +24,12 @@ from app.modules.settlement_profit.store_month.allocate import (
     review_accelerator_weights,
 )
 from app.modules.settlement_profit.store_month.fee_periods import FeePeriods
+from app.modules.settlement_profit.store_month.reserves import (
+    PAYMENTS,
+    RELEASED,
+    RESERVE_TYPES,
+    WITHHELD,
+)
 from app.modules.settlement_profit.transaction_types import type_code
 
 if TYPE_CHECKING:
@@ -75,6 +81,7 @@ class PeriodIn:
     rate: Decimal | None  # 该期账单日所在月的美元汇率
     walmart_payable: Decimal | None = None
     line_count: int | None = None
+    reserves: tuple[Decimal, ...] | None = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +264,22 @@ def _store_profit(
     }
     if not rows or period.line_count != len(rows):
         return {**snapshot, "blocked": "bill_lines"}
-    if period.walmart_payable is None or net + rc + inbound + company != period.walmart_payable:
+    # 账单经营金额与平台打款之间只允许有凭证的资金变动，绝不加到利润 net。
+    if period.walmart_payable is None or period.reserves is None:
+        return {**snapshot, "blocked": "payable"}
+    # 领星若也返回预留金，已在经营明细中排除，必须能逐笔对应平台凭证。
+    reported = Counter(
+        ((r.transaction_description or "").strip(), r.amount)
+        for r in rows
+        if (r.transaction_description or "").strip() in RESERVE_TYPES
+    )
+    evidence = Counter((WITHHELD if a < 0 else RELEASED, a) for a in period.reserves)
+    if reported - evidence:
+        return {**snapshot, "blocked": "payable"}
+    reserve = sum(period.reserves, ZERO)
+    if period.reserves:
+        snapshot["reserve_delta_usd"] = str(reserve)
+    if net + rc + inbound + company + reserve != period.walmart_payable:
         return {**snapshot, "blocked": "payable"}
     if failed or unknown or any((r.currency_code or "").upper() != "USD" for r in rows):
         return {**snapshot, "blocked": "reconcile"}
@@ -388,6 +410,9 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 non_usd[period_key] += 1
         store_rows = {id(r) for r in store_level_rows(rows)}
         for row in rows:
+            desc = (row.transaction_description or "").strip()
+            if desc in PAYMENTS or desc in RESERVE_TYPES:
+                continue
             if id(row) not in store_rows:
                 bill_total[period_key] += row.amount  # 订单行部分
                 continue

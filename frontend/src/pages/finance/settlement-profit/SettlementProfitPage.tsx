@@ -1,3 +1,4 @@
+import { ITS_FEE_NAME } from "../walmartFeeNames";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, DatePicker, Input, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from "antd";
 import dayjs from "dayjs";
@@ -127,7 +128,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "tax", title: "代扣税", width: 100, align: "right", render: (_, r) => <Money row={r} column="tax_withheld_usd" /> },
     { key: "mcf", title: "多渠道配送费", width: 120, align: "right", render: (_, r) => <Money row={r} column="mcf_fee_usd" /> },
     { key: "storage", title: "仓储费", width: 100, align: "right", render: (_, r) => <Money row={r} column="storage_fee_usd" /> },
-    { key: "transfer", title: "调拨费", width: 100, align: "right", render: (_, r) => <Money row={r} column="transfer_fee_usd" /> },
+    { key: "transfer", title: ITS_FEE_NAME, width: 100, align: "right", render: (_, r) => <Money row={r} column="transfer_fee_usd" /> },
     { key: "review", title: "评价加速器", width: 110, align: "right", render: (_, r) => <Money row={r} column="review_accelerator_usd" /> },
     { key: "other_wfs", title: "其他 WFS 服务费", width: 120, align: "right", render: (_, r) => <Money row={r} column="other_wfs_service_usd" /> },
     { key: "disposal", title: "库存弃置订单费", width: 130, align: "right", render: (_, r) => <Money row={r} column="disposal_loss_usd" /> },

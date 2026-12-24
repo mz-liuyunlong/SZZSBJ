@@ -1,3 +1,4 @@
+import { walmartFeeName } from "../walmartFeeNames";
 /** 表格上方的核对提示条：和领星账单对不上的 店铺 × 账单期 × 费用类型；财务核实后标「已核实」（必填原因）。 */
 import { Button, Input, Modal, Space, Table, Tag, Typography, message } from "antd";
 import { useState } from "react";
@@ -37,7 +38,7 @@ function ChecksBar({ storeId, reportKey, storeCode, typeName, onChanged }: {
           <Table<ApiCheck> size="small" bordered pagination={{ pageSize: 10, showSizeChanger: false }} scroll={{ x: 900, y: '50vh' }} rowKey={(c) => `${c.store_id}|${c.report_key}|${c.fee_type}`} dataSource={items} columns={[
             { title: "店铺", width: 80, render: (_, c) => storeCode.get(c.store_id) ?? c.store_id },
             { title: "账单日", dataIndex: "report_date", width: 100 },
-            { title: "费用类型", width: 180, render: (_, c) => `${typeName.get(c.fee_type) ?? c.fee_type} ${c.fee_type}` },
+            { title: "费用类型", width: 180, render: (_, c) => `${walmartFeeName(c.fee_type, typeName.get(c.fee_type))} ${c.fee_type}` },
             { title: "领星", width: 110, align: "right", render: (_, c) => <FinMoney value={num(c.lingxing_amount)} cur="USD" /> },
             { title: "报表", width: 110, align: "right", render: (_, c) => <FinMoney value={num(c.report_amount)} cur="USD" /> },
             { title: "差", width: 100, align: "right", render: (_, c) => <FinMoney value={c.lingxing_amount == null || c.report_amount == null ? null : Number(c.lingxing_amount) - Number(c.report_amount)} cur="USD" /> },
@@ -47,7 +48,7 @@ function ChecksBar({ storeId, reportKey, storeCode, typeName, onChanged }: {
       </Modal>
       <Modal open={Boolean(verifying)} title="标为已核实" okText="确定" cancelText="取消" okButtonProps={{ disabled: !reason.trim() }} onOk={() => void submit()} onCancel={() => { setVerifying(undefined); setReason(""); }} destroyOnHidden>
         {verifying && <Space direction="vertical" style={{ width: "100%" }}>
-          <Typography.Text type="secondary">{storeCode.get(verifying.store_id) ?? verifying.store_id} · {verifying.report_date} · {typeName.get(verifying.fee_type) ?? verifying.fee_type}：领星 {verifying.lingxing_amount ?? "—"}，报表 {verifying.report_amount ?? "—"}</Typography.Text>
+          <Typography.Text type="secondary">{storeCode.get(verifying.store_id) ?? verifying.store_id} · {verifying.report_date} · {walmartFeeName(verifying.fee_type, typeName.get(verifying.fee_type))}：领星 {verifying.lingxing_amount ?? "—"}，报表 {verifying.report_amount ?? "—"}</Typography.Text>
           <Input.TextArea autoFocus rows={3} maxLength={500} showCount placeholder="必填：核实结果（比如：报表漏一行，已向 Walmart 核实 / 期末一天时区差，下一期多出同样的数）" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Space>}
       </Modal>

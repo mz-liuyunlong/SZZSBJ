@@ -1,5 +1,7 @@
 # 财务 · WFS 费用明细（`/api/finance/wfs-fees`）
 
+`InventoryTransferFee` 在明细、筛选、核对和 Excel 中文列统一显示为「ITS调拨费」。筛选参数及原文列保留英文，入库运输费单独列示。
+
 Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示已归属到商品的全部 WFS 费用；导入按钮所有店铺可用；
 页面仅支持手工导入入库运输报告。结算与仓储费报表走「自动拉取」。PRP：`PRPs/finance-wfs-fees-v1.md`、`PRPs/finance-settlement-profit-v3.md` PR-0。
 

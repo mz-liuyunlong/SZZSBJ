@@ -1,3 +1,4 @@
+import { ITS_FEE_NAME } from "../walmartFeeNames";
 /**
  * 结算利润 SP-2 接口层：店铺级项目审核、指定商品 / 改按销售额分 / 备注、调整记录（方案 SP-2 v2）。
  * 写接口都带 Idempotency-Key：每次点按钮生成新编号（同一个编号 = 同一次请求）。
@@ -74,14 +75,14 @@ export const revokeAdjustment = async (id: string, reason: string, expectedVersi
 export const REASON_TEXT: Record<string, string> = { price_missing: "缺售价", not_in_bill: "不在账单里（已审结果保留）", auto_available: "数据已到齐，可改为自动分摊" };
 /** 店铺级项目种类的中文名 */
 export const KIND_TEXT: Record<string, string> = {
-  review_accelerator: "评价加速器", discount_back: "WFS 费用返还", transfer_fee: "调拨费", mcf: "多渠道配送费（无订单号）", storage_fee: "仓储费",
+  review_accelerator: "评价加速器", discount_back: "WFS 费用返还", transfer_fee: ITS_FEE_NAME, mcf: "多渠道配送费（无订单号）", storage_fee: "仓储费",
   other_wfs_service: "其他 WFS 服务费（未分到商品）", unassigned_bill: "待指定（来自账单）", unassigned_wfs: "待指定（来自 WFS 费用表）",
 };
 export const REVIEW_TEXT: Record<string, string> = {
   pending: "待初审", pending_first: "待初审", first_passed: "待终审", final_passed: "终审通过", rejected: "已退回", auto: "不审", revoked: "已失效",
 };
 export const ASSIGN_TEXT: Record<string, string> = { assigned: "已分到商品", pending: "待指定", not_applicable: "—" };
-/** 能指定商品的待指定：分不出的仓储费 / 调拨费 / 评价加速器（没见过的账单类型要先补对照表） */
+/** 能指定商品的待指定：分不出的仓储费 / ITS调拨费 / 评价加速器（没见过的账单类型要先补对照表） */
 export const ASSIGNABLE = new Set(["storage_fee", "transfer_fee", "review_accelerator"]);
 export const canAssign = (row: ApiStoreItem) => row.source_kind === "unassigned_bill" && row.assign_status === "pending" && ASSIGNABLE.has(row.transaction_type ?? "") && !row.active_adjustment_id;
 export const canSalesWeight = (row: ApiStoreItem) => canAssign(row) && row.transaction_type === "review_accelerator" && row.reasons.includes("price_missing");

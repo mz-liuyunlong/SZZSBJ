@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## fin-its-1224 · 预留金与回款核对
+
+[决策](../data-sources/decisions/finance-settlement-profit-v3-decision.md) · [PRP](../../PRPs/fin-its-1224.md)。结算利润重算只读同店同账期沃尔玛账户行，预留金变动只用于应付核对，沿用原始应付和既有结算汇总权限。无新增接口、采集、迁移。
+
 ## ADS-BILLING-1223 · 仅 CN2501 本机试点
 
 [决策](../data-sources/decisions/ads-billing-decision.md) · [API](../api/ads-billing-cn2501.md) · [PRP](../../PRPs/ads-billing-cn2501.md)。Windows → /api/ads/billing/device → gov_ads_billing_attempts → Celery → fact_ads_billing_invoices / fact_ads_billing_invoice_items → GET /api/ads/billing/invoices 和单据详情。任务中心按账户范围返回 ads_billing_progress。状态 candidate，禁止用于财务结算或生产。
