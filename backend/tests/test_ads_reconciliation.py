@@ -68,7 +68,9 @@ def test_mixed_payments_deduct_once_and_compare_full_period() -> None:
     (c,) = r.cycles
     assert c.delivery == 20 and c.difference == 0 and all(e.balanced for e in c.invoices)
     assert [e.payment for e in c.invoices] == ["candidate", "credit"]
-    assert "结算证据不全" in c.issues
+    assert "结算报表分页不全" in c.issues and "缺少唯一平台行" not in c.issues
+    assert c.invoices[0].payment_difference == 0
+    assert c.invoices[1].payment_difference is None
     assert r.totals.card == r.totals.balance == r.totals.observed == D("9.25")
     assert r.totals.due == D("18.50") and not r.unlinked
 
@@ -78,6 +80,7 @@ def test_cross_month_and_competing_invoice() -> None:
     assert r.totals.invoices == 1 and r.cycles[0].delivery == 20
     assert not r.cycles[0].invoices[1].in_month
     assert all(e.payment == "ambiguous" for e in r.cycles[0].invoices)
+    assert all(e.payment_difference is None for e in r.cycles[0].invoices)
     assert r.totals.observed == D("9.25")
     r = trial([invoice()], [debit(posted=date(2026, 10, 29))])
     assert r.totals.observed is None and r.cycles[0].invoices[0].payment == "candidate"
@@ -93,6 +96,22 @@ def test_duplicate_debits_reversal_unpaid_and_unknown_coverage() -> None:
     assert r.cycles[0].difference is None and len(r.unlinked) == 1
     assert r.totals.balance == D("9.25") and r.totals.observed == D("18.50")
     assert r.totals.failed == r.totals.pending == 1
+
+
+def test_payment_amount_is_independent_of_report_and_identity() -> None:
+    for complete in (True, False, None):
+        (cycle,) = trial([invoice()], [debit(complete=complete, corroborated=False)]).cycles
+        assert cycle.invoices[0].payment_difference == 0
+        assert "账单关联待确认" in cycle.issues and "缺少唯一平台行" in cycle.issues
+        assert ("结算报表分页不全" in cycle.issues) == (complete is False)
+        assert ("结算报表未获取" in cycle.issues) == (complete is None)
+    for row in [
+        invoice(amount="10.24"),
+        invoice(payment_status="FAILED"),
+        invoice(payment_status="PENDING"),
+    ]:
+        assert trial([row], [debit()]).cycles[0].invoices[0].payment_difference is None
+    assert trial([invoice()], []).cycles[0].invoices[0].payment_difference is None
 
 
 def test_overlap_and_exact_amounts() -> None:

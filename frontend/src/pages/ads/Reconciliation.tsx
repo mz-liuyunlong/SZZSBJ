@@ -27,7 +27,7 @@ type Debit = {
   amount: string;
   start: string | null;
   end: string | null;
-  complete: boolean;
+  complete: boolean | null;
   corroborated: boolean;
 };
 const payments = {
@@ -35,7 +35,7 @@ const payments = {
   pending: "待支付",
   failed: "支付失败",
   missing: "缺少扣款证据",
-  candidate: "待核实扣款",
+  candidate: "账单关联待确认",
   ambiguous: "候选冲突",
 };
 type Evidence = {
@@ -45,6 +45,7 @@ type Evidence = {
   charges: string | null;
   due: string;
   balanced: boolean;
+  payment_difference: string | null;
   payment: keyof typeof payments;
   candidates: Debit[];
 };
@@ -84,7 +85,9 @@ const reasons = [
   "消耗覆盖不足",
   "消耗金额差异",
   "账单金额异常",
-  "结算证据不全",
+  "结算报表分页不全",
+  "结算报表未获取",
+  "缺少唯一平台行",
   "账期重叠",
 ];
 const storeLabel = (s: Store) => s.store_name + "（" + s.store_code + "）";
@@ -107,7 +110,13 @@ function DebitLine({ d }: { d: Debit }) {
       ) : (
         <Tag color="orange">缺少唯一平台行</Tag>
       )}
-      {!d.complete && <Tag color="orange">平台证据不全</Tag>}
+      <Tag color={d.complete ? "green" : "orange"}>
+        {d.complete === null
+          ? "结算报表未获取"
+          : d.complete
+            ? "结算报表分页完整"
+            : "结算报表分页不全"}
+      </Tag>
     </Space>
   );
 }
@@ -135,7 +144,11 @@ function InvoiceEvidence({
           {item.in_month && !item.included && (
             <Tag>其他支付方式 · 不计小计</Tag>
           )}
-          {!item.balanced && <Tag color="red">账单金额异常</Tag>}
+          {item.balanced ? (
+            <Tag color="green">账单明细已对平</Tag>
+          ) : (
+            <Tag color="red">账单金额异常</Tag>
+          )}
         </Space>
       }
       extra={
@@ -163,17 +176,25 @@ function InvoiceEvidence({
           }))}
         />
         <Flex vertical gap={6} style={{ flex: "1 1 320px" }}>
-          <div>
+          <Space wrap size={4}>
+            {item.payment_difference != null && (
+              <Tag color="green">
+                金额已对平 · 差额 {money(item.payment_difference)}
+              </Tag>
+            )}
+            {item.payment === "candidate" && (
+              <Tag color="blue">唯一同额候选</Tag>
+            )}
             <Tag color={item.payment === "failed" ? "red" : "gold"}>
               {payments[item.payment]}
             </Tag>
-          </div>
+          </Space>
           {item.candidates.map((d, n) => (
             <DebitLine key={n} d={d} />
           ))}
           <Typography.Text type="secondary">
             {item.candidates.length
-              ? "同店同额、交易日前后 31 天内。缺少共同交易编号，仅供核对。"
+              ? "按交易日前后 31 天内的同店扣款比对。缺少共同交易编号，尚未核销。"
               : item.payment === "credit"
                 ? "平台显示已付，尚无银行流水。"
                 : item.payment === "missing"

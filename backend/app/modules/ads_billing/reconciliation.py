@@ -75,7 +75,8 @@ def authorized_stores(
 def read_debits(db: Session, sid: str, first: date, last: date) -> list[Debit]:
     rows = db.execute(
         text("""
-        SELECT l.report_key,l.posted_date,l.amount,p.walmart_account_rows_complete,
+        SELECT l.report_key,l.posted_date,l.amount,p.walmart_synced_at,
+        p.walmart_account_rows_complete,
         (SELECT jsonb_agg(r) FROM jsonb_array_elements(p.walmart_account_rows::jsonb) r
         WHERE r->>'Transaction Description'=:wpa) AS evidence,
         count(*) over(partition by l.report_key,l.posted_date,l.amount) AS copies
@@ -101,7 +102,7 @@ def read_debits(db: Session, sid: str, first: date, last: date) -> list[Debit]:
                 amount=row.amount,
                 start=min(days, default=None),
                 end=max(days, default=None),
-                complete=bool(row.walmart_account_rows_complete),
+                complete=row.walmart_account_rows_complete if row.walmart_synced_at else None,
                 corroborated=bool(days),
             )
         )

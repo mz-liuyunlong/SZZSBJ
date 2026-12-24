@@ -22,7 +22,7 @@ class Debit(BaseModel):
     amount: Decimal
     start: date | None
     end: date | None
-    complete: bool
+    complete: bool | None
     corroborated: bool
 
 
@@ -35,6 +35,7 @@ class Evidence(BaseModel):
     candidates: list[Debit] = Field(default_factory=list)
     payment: Literal["credit", "pending", "failed", "candidate", "ambiguous", "missing"]
     balanced: bool
+    payment_difference: Decimal | None = None
 
 
 class Cycle(BaseModel):
@@ -177,6 +178,10 @@ def compare(
                 entry.payment = "ambiguous"
             elif refs:
                 entry.payment = "candidate"
+                # Signed ledger debit against the invoice after credits and tax.
+                # A unique amount match cannot establish invoice identity.
+                if balanced:
+                    entry.payment_difference = entry.due + entry.candidates[0].amount
             evidence.append(entry)
             if not entry.included:
                 continue
@@ -186,12 +191,17 @@ def compare(
                     "failed": "支付失败",
                     "pending": "待支付",
                     "ambiguous": "候选冲突",
-                    "candidate": "待核实扣款",
+                    "candidate": "账单关联待确认",
                     "missing": "缺少扣款证据",
                 }[entry.payment]
             )
-            if any(not d.complete or not d.corroborated for d in entry.candidates):
-                issues.add("结算证据不全")
+            for candidate in entry.candidates:
+                if candidate.complete is None:
+                    issues.add("结算报表未获取")
+                elif not candidate.complete:
+                    issues.add("结算报表分页不全")
+                if not candidate.corroborated:
+                    issues.add("缺少唯一平台行")
         overlap = any(a <= end and b >= start and (a, b) != (start, end) for a, b in periods)
         if overlap:
             issues.add("账期重叠")

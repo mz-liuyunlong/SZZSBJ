@@ -21,3 +21,5 @@ GET `/api/ads/billing/reconciliation?month=2026-11&store_code=CN2501`。页面�
 - 同一条流水在冲突发票下可供多次查阅，月实扣观察值只累计一次。不将候选当成已支付凭证，无独立银行流水不确认信用卡实扣。
 
 来源、审计和边界见[数据源决策](../data-sources/decisions/ads-billing-reconciliation-decision.md)。回退本功能代码即可，无新表或权限授予。
+
+金额核对独立于证据覆盖。invoices[].payment_difference 是含税应付加有符号扣款，仅账内核对通过且已付余额单双向唯一同额匹配时返回十进制零，其他情况 null。该字段与账期消耗差额 difference 分开。candidate 对应“账单关联待确认”。候选 complete 的 true、false、null 分别指平台报表分页完整、不完整、无同步记录。corroborated 单独标记平台扣款周期证据。可按“结算报表分页不全”“结算报表未获取”“缺少唯一平台行”分别过滤。金额对平不自动核销。

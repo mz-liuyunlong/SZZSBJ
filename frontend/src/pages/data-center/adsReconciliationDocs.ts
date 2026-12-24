@@ -75,7 +75,8 @@ export const adsReconciliationDocs: ApiDocModule = {
               name: "cycles",
               type: "array",
               required: true,
-              description: "完整账期、覆盖、发票与候选",
+              description:
+                "完整账期、发票与候选。payment_difference 为余额金额差，complete 为报表完整性，corroborated 为平台行证据",
             },
             {
               name: "unlinked",

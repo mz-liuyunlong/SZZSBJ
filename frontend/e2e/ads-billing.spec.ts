@@ -88,7 +88,7 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
                 spend: null,
                 difference: null,
                 missing_days: 2,
-                issues: ["消耗覆盖不足", "待核实扣款"],
+                issues: ["消耗覆盖不足", "账单关联待确认"],
                 invoices: [
                   {
                     invoice: {
@@ -107,6 +107,7 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
                       tax_amount: "0",
                     },
                     payment: "candidate",
+                    payment_difference: "0.0000",
                     in_month: true,
                     included: true,
                     balanced: true,
@@ -117,7 +118,9 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
                         posted: "2026-11-29",
                         amount: "-13.25",
                         complete: false,
-                        corroborated: false,
+                        corroborated: true,
+                        start: "2026-11-15",
+                        end: "2026-11-29",
                       },
                     ],
                   },
@@ -176,7 +179,10 @@ test("ADS 账单按店铺过滤、核对抵扣并查看活动明细", async ({ p
   await expect(page.getByText("PDF", { exact: true })).toHaveCount(0);
   await page.getByRole("tab", { name: "广告对账" }).click();
   await expect(page.getByText("缺 2 天")).toBeVisible();
-  await expect(page.getByText("平台证据不全")).toBeVisible();
+  await expect(page.getByText("金额已对平 · 差额 $0.00")).toBeVisible();
+  await expect(page.getByText("唯一同额候选")).toBeVisible();
+  await expect(page.getByText("结算报表分页不全")).toBeVisible();
+  await expect(page.getByText("缺少唯一平台行")).toHaveCount(0);
   await expect(page.getByText(/2026-11-29 · -\$13.25/)).toBeVisible();
   await page.getByRole("button", { name: "活动明细" }).click();
   await expect(drawer.getByText("模拟广告")).toBeVisible();
