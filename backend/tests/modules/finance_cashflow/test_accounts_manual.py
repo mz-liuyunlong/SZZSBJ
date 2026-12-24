@@ -508,3 +508,59 @@ def test_switching_a_usd_account_to_manual_is_rejected(session: Session) -> None
     admin = AccountAdminService(session)
     with pytest.raises(AccountRejectedError, match="手工账户只记人民币"):
         admin.update(_usd_bank(admin), CashAccountUpdate(provider="manual", identity={}))
+
+
+def test_manual_three_person_review_with_access(service, session):
+    from app.core.api import ApiError
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
+    from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
+    from app.modules.iam.rbac_repository import RbacRepository
+
+    key = new_cash(session)
+    assert RbacRepository(session).registered_cash_accounts({key, "absent"}) == {key}
+
+    def login(uid, action):
+        service.access = JournalAccess(
+            Principal(uid, frozenset({PAGE, PREFIX + action})), frozenset({key})
+        )
+        service.access.check_accounts(key)
+
+    login("101", "manual-entry")
+    created = create_manual_line(
+        session,
+        ManualLineCreate(
+            account_key=key,
+            business_date=date(2026, 10, 1),
+            direction="out",
+            amount=Decimal("8.50"),
+            description="合成费用",
+            category_code="G01",
+            idempotency_key="entry-rbac-test",
+        ),
+        actor="101",
+        request_id="create",
+    )
+
+    def apply(uid, action, kind, version, **payload):
+        login(uid, action)
+        service.access.check_event(kind)
+        return service.post_event(
+            created.line_uid,
+            CashflowLineEventRequest(
+                kind=kind,
+                payload=payload,
+                expected_version=version,
+                idempotency_key=f"test-{uid}-{kind}",
+            ),
+            actor=uid,
+            request_id="review",
+        )
+
+    assert apply("101", "edit-text", "set_text", 0, memo="合成备注").version == 1
+    with pytest.raises(ApiError):
+        apply("101", "review1", "review1_pass", 1)
+    assert apply("102", "review1", "review1_pass", 1).version == 2
+    with pytest.raises(ApiError):
+        apply("102", "review2", "review2_pass", 2)
+    assert apply("103", "review2", "review2_pass", 2).stage == "ok2"

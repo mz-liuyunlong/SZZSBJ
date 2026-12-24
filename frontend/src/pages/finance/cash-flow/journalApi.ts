@@ -220,8 +220,26 @@ async function fetchSnapshot() {
 
 const QUERY_KEY = ["finance-cashflow", "journal"];
 
+export interface ImportRecord {
+  import_id: string;
+  created_at: string;
+  status: string;
+  files: ApiFileResult[];
+}
+
+export function useImportRecords(page: number) {
+  return useQuery({
+    queryKey: [...QUERY_KEY, "imports", page],
+    retry: false,
+    gcTime: 0,
+    queryFn: async () => (await backendRequest<{ total: number; items: ImportRecord[] }>(
+      `${BASE}/imports?page=${page}&page_size=20`,
+    )).data,
+  });
+}
+
 export function useLiveJournal(enabled: boolean) {
-  return useQuery({ queryKey: QUERY_KEY, queryFn: fetchSnapshot, enabled, retry: false });
+  return useQuery({ queryKey: QUERY_KEY, queryFn: fetchSnapshot, enabled, retry: false, gcTime: 0 });
 }
 
 export function useRefreshJournal() {
@@ -246,7 +264,7 @@ export function useApprovalSync(enabled: boolean) {
     mutationFn: async () => (await backendRequest<ApprovalSyncState>(`${BASE}/approvals/sync`, { method: "POST" })).data,
     onSuccess: (data) => client.setQueryData(SYNC_KEY, data),
   });
-  return { state: state.data, running: start.isPending || isSyncActive(state.data?.status), start: start.mutateAsync };
+  return { state: enabled ? state.data : undefined, running: start.isPending || (enabled && isSyncActive(state.data?.status)), start: start.mutateAsync };
 }
 
 /** 同步失败的原因：飞书错误码原样带上，方便查。 */

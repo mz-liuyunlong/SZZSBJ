@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.core.api import SuccessEnvelope, success_response
+from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_any_permission, require_permission
 from app.db.session import get_db_session
@@ -25,6 +25,27 @@ router = APIRouter(prefix="/api/clearance", tags=["WFS Clearance Center"])
 db_session = Annotated[Session, Depends(get_db_session)]
 account_scope = Annotated[frozenset[str], Depends(require_source_account_scope)]
 CLEARANCE_VIEW = "page:products:clearance-center:view"
+
+
+def _action(name: str):
+    """A clearance write always needs both the page and its own grant."""
+
+    def authorized(
+        principal: Annotated[Principal, Depends(require_permission(CLEARANCE_VIEW))],
+    ) -> Principal:
+        key = f"action:products:clearance-center:{name}"
+        if not has_permission(principal, key):
+            raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+        return principal
+
+    return authorized
+
+
+requester = Annotated[Principal, Depends(_action("request"))]
+canceller = Annotated[Principal, Depends(_action("cancel"))]
+recalculator = Annotated[Principal, Depends(_action("recalculate"))]
+reconciler = Annotated[Principal, Depends(_action("reconcile"))]
+completer = Annotated[Principal, Depends(_action("complete"))]
 view = Annotated[Principal, Depends(require_permission(CLEARANCE_VIEW))]
 # These callers already use their own page permissions and the same account scope.
 approval_view = Annotated[
@@ -132,7 +153,9 @@ def rules_save(request: Request, payload: RuleUpdate, session: db_session, princ
 
 
 @router.post("/recalculate", response_model=SuccessEnvelope[dict[str, Any], None])
-def recalculate(request: Request, session: db_session, principal: manage, accounts: account_scope):
+def recalculate(
+    request: Request, session: db_session, principal: recalculator, accounts: account_scope
+):
     # Explicitly authorized manual recalculation; never dispatch an automatic task.
     # In local mode the source Session reads 15432 and the storage Session writes 55433.
     if is_local():
@@ -232,7 +255,7 @@ def apply(
     request: Request,
     payload: ClearanceApply,
     session: db_session,
-    principal: view,
+    principal: requester,
     accounts: account_scope,
 ):
     with storage_session(session, writable=True) as write:
@@ -326,7 +349,7 @@ def cancel(
     application_id: UUID,
     payload: NoteWrite,
     session: db_session,
-    principal: view,
+    principal: canceller,
     accounts: account_scope,
 ):
     with storage_session(session, writable=True) as write:
@@ -375,7 +398,7 @@ def complete(
     application_id: UUID,
     payload: NoteWrite,
     session: db_session,
-    principal: view,
+    principal: completer,
     accounts: account_scope,
 ):
     can_manage = has_permission(principal, "action:products:clearance-center:complete")
@@ -402,7 +425,7 @@ def reconcile(
     request: Request,
     application_id: UUID,
     session: db_session,
-    principal: view,
+    principal: reconciler,
     accounts: account_scope,
 ):
     with storage_session(session, writable=True) as write:

@@ -35,7 +35,9 @@ const operations = [
   { value: "inventory_log", label: "库存流水" },
 ];
 
-export default function WalmartRemotePage({ page }: { page: NavigationPage }) {
+export default function WalmartRemotePage({ page, permissions = [] }: { page: NavigationPage; permissions?: readonly string[] }) {
+  const canCreate = permissions.includes("*") || permissions.includes("action:data-center:walmart-remote:create");
+  const canRecover = permissions.includes("*") || permissions.includes("action:data-center:walmart-remote:recover");
   const [form] = Form.useForm<{ store: string; operations: string[]; requestKey: string }>();
   const [jobs, setJobs] = useState<RemoteJob[]>([]);
   const [loading, setLoading] = useState(false);
@@ -71,6 +73,7 @@ export default function WalmartRemotePage({ page }: { page: NavigationPage }) {
   }, []);
 
   const create = async (values: { store: string; operations: string[]; requestKey: string }) => {
+    if (!canCreate) return;
     const chosen = stores.find((store) => store.store_id === values.store && store.route_ready);
     if (!chosen) return;
     setLoading(true);
@@ -94,6 +97,7 @@ export default function WalmartRemotePage({ page }: { page: NavigationPage }) {
   };
 
   const recover = async (job: RemoteJob) => {
+    if (!canRecover) return;
     setLoading(true);
     try {
       await backendRequest<RemoteJob>(
@@ -142,7 +146,7 @@ export default function WalmartRemotePage({ page }: { page: NavigationPage }) {
             <Input style={{ width: 195 }} placeholder="自定义唯一任务编号" />
           </Form.Item>
           <Form.Item>
-            <Button type="primary" htmlType="submit" loading={loading} disabled={!stores.some((s) => s.route_ready)}>提交任务</Button>
+            <Button type="primary" htmlType="submit" loading={loading} disabled={!canCreate || !stores.some((s) => s.route_ready)}>提交任务</Button>
           </Form.Item>
         </Form>
       </Card>
@@ -156,7 +160,7 @@ export default function WalmartRemotePage({ page }: { page: NavigationPage }) {
             { title: "校验文件", dataIndex: "files_verified", width: 90, render: (v: number | null) => v ?? "—" },
             { title: "错误码", dataIndex: "error_code", width: 190, render: (v: string | null) => v ?? "—" },
             { title: "创建时间", dataIndex: "created_at", width: 190 },
-            { title: "操作", width: 100, render: (_: unknown, record: RemoteJob) => <Space><Button size="small" onClick={() => void refresh(record)}>刷新</Button>{record.status === "needs_review" && <Button size="small" disabled={loading} onClick={() => void recover(record)}>只回收</Button>}</Space> },
+            { title: "操作", width: 100, render: (_: unknown, record: RemoteJob) => <Space><Button size="small" onClick={() => void refresh(record)}>刷新</Button>{canRecover && record.status === "needs_review" && <Button size="small" disabled={loading} onClick={() => void recover(record)}>只回收</Button>}</Space> },
           ]}
         />
       </Card>

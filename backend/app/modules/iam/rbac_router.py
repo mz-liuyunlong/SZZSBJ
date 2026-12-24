@@ -125,6 +125,7 @@ def update_rbac_role(
         Principal,
         Depends(
             require_any_permission(
+                "action:settings:role-management:edit",
                 "action:settings:role-management:configure-permissions",
                 "settings:roles:write",
             )

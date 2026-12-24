@@ -56,7 +56,9 @@ def _today() -> date:
     return datetime.now(SHANGHAI).date()
 
 
-def _replay(session: Session, key: str | None) -> ManualLineCreated | None:
+def _replay(
+    session: Session, key: str | None, actor: str, account: str
+) -> ManualLineCreated | None:
     if not key:
         return None
     seen = session.scalars(
@@ -64,9 +66,11 @@ def _replay(session: Session, key: str | None) -> ManualLineCreated | None:
     ).first()
     if seen is None:
         return None
-    if seen.kind != KIND_MANUAL_CREATE:
+    if seen.kind != KIND_MANUAL_CREATE or seen.actor != actor:
         raise ManualLineRejectedError("这个幂等键已经用在别的操作上", status_code=409)
     line = session.get(FinanceCashLine, seen.line_uid)
+    if not line or line.account_key != account:
+        raise ManualLineRejectedError("幂等键与账户不匹配", status_code=409)
     return ManualLineCreated(
         line_uid=seen.line_uid, account_key=line.account_key if line else "", replayed=True
     )
@@ -75,7 +79,7 @@ def _replay(session: Session, key: str | None) -> ManualLineCreated | None:
 def create_manual_line(
     session: Session, payload: ManualLineCreate, *, actor: str, request_id: str | None
 ) -> ManualLineCreated:
-    replayed = _replay(session, payload.idempotency_key)
+    replayed = _replay(session, payload.idempotency_key, actor, payload.account_key)
     if replayed is not None:
         return replayed
     account = session.get(FinanceCashAccount, payload.account_key)

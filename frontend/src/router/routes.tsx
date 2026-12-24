@@ -190,7 +190,7 @@ function BusinessRoute({
         ) : page.key === "products_woocommerce_product_management" ? (
           <WooCommerceProductManagementPage page={page} canManage={activeUser.permissions.includes("*")} />
         ) : page.key === "products_listing_management" ? (
-          <ListingManagementPage page={page} />
+          <ListingManagementPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "products_new_product_analysis" ? (
           <NewProductPages page={page} mode="performance" permissions={activeUser.permissions} />
         ) : page.key === "products_launch_tracking" ? (
@@ -245,9 +245,9 @@ function BusinessRoute({
         ) : page.key === "data_center_api_docs" ? (
           <ApiDocsPage page={page} />
         ) : page.key === "data_center_walmart_remote" ? (
-          <WalmartRemotePage page={page} />
+          <WalmartRemotePage page={page} permissions={activeUser.permissions} />
         ) : page.key === "data_center_task_center" ? (
-          <SyncTaskPage page={page} />
+          <SyncTaskPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "settings_user_management" ? (
           <UserManagementPage page={page} />
         ) : page.key === "settings_role_management" ? (

@@ -18,6 +18,7 @@ import {
   permissionKeysToState,
   saveRoleDataScopes,
   saveRolePermissions,
+  saveRoleMetadata,
   type RolePermissionCatalog,
 } from "@/pages/settings/roleManagementApi";
 import {
@@ -55,6 +56,7 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
   const [activeRoleId, setActiveRoleId] = useState("");
   const [activeTab, setActiveTab] = useState<PermissionTabKey>("pages");
   const [roleKeyword, setRoleKeyword] = useState("");
+  const [editing, setEditing] = useState<RoleManagementRow>();
   const [createOpen, setCreateOpen] = useState(false);
   const [loadError, setLoadError] = useState<string>();
   const [permissionsByRole, setPermissionsByRole] = useState<Record<string, RolePermissionState>>({});
@@ -145,6 +147,20 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
       : []
   ), [activeRole, auditEvents]);
   const protectedSystemRole = activeRole?.roleKey === "admin" && !currentUser?.isSuperAdmin;
+  const canEditRole = permitted(currentUser, "action:settings:role-management:edit", "settings:roles:write") && !protectedSystemRole;
+  const saveMetadata = async (values: RoleFormValues) => {
+    if (!editing || !canEditRole) return;
+    try {
+      const saved = await saveRoleMetadata(editing, values);
+      setRoles(rows => rows.map(row => row.id === saved.id ? saved : row));
+      setEditing(undefined);
+      setAuditEvents([]);
+      void messageApi.success("角色信息已保存");
+    } catch (error) {
+      void messageApi.error(error instanceof BackendRequestError && error.status === 409
+        ? "角色已变化，请刷新后重试" : "角色信息保存失败，请检查权限和名称");
+    }
+  };
   const mayConfigurePermissions = canConfigurePermissions && !protectedSystemRole;
   const mayConfigureDataScope = canConfigureDataScope && !protectedSystemRole;
 
@@ -346,6 +362,9 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
                 页面、功能、字段和数据权限均由后端 RBAC 目录动态驱动。
               </Typography.Text>
             </div>
+            {activeRole && canEditRole && (
+              <Button onClick={() => setEditing(activeRole)}>编辑角色信息</Button>
+            )}
             {canCreateRole && (
               <Button
                 type="primary"
@@ -409,6 +428,12 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
           )}
         </section>
       </div>
+      <RoleCreateModal
+        open={Boolean(editing) && canEditRole}
+        initial={editing}
+        onCancel={() => setEditing(undefined)}
+        onSubmit={(values) => void saveMetadata(values)}
+      />
       <RoleCreateModal
         open={createOpen && canCreateRole}
         onCancel={() => setCreateOpen(false)}

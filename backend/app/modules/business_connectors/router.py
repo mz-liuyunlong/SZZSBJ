@@ -22,14 +22,16 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission, require_super_admin
+from app.core.permissions import require_any_permission, require_super_admin
 from app.db.session import get_session_factory
 from app.integrations.llm.openai_provider import failed_call_reservation, generate_text
 
 from .encryption_key import EncryptionKeyUnavailable, get_business_fernet
 
 router = APIRouter(prefix="/api/business-rules/connectors", tags=["Business connectors"])
-read_perm = Annotated[Principal, Depends(require_permission("business-rules:read"))]
+read_perm = Annotated[
+    Principal, Depends(require_any_permission("page:settings:business-config:view"))
+]
 admin_perm = Annotated[Principal, Depends(require_super_admin)]
 EVENT_KEYS = frozenset(
     {
@@ -501,7 +503,7 @@ def save_template(
 
 @router.get("/deliveries/list")
 def list_deliveries(
-    request: Request, _: read_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, _: admin_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (
@@ -521,7 +523,7 @@ def list_deliveries(
 
 
 @router.get("/audit/list")
-def list_audit(request: Request, _: read_perm) -> SuccessEnvelope[list[dict[str, Any]], None]:
+def list_audit(request: Request, _: admin_perm) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (
             session.execute(
@@ -535,7 +537,7 @@ def list_audit(request: Request, _: read_perm) -> SuccessEnvelope[list[dict[str,
 
 @router.get("/usage/ai")
 def ai_usage_rows(
-    request: Request, _: read_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, _: admin_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (

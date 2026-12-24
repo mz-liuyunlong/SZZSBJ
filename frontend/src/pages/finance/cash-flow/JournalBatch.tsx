@@ -39,6 +39,8 @@ function pairHint(lines: CashLine[]) {
 }
 
 interface Props {
+  can: (action: string) => boolean;
+  admin: boolean;
   live: boolean;
   data: CashSnapshot;
   /** 当前筛选下的全部流水（导出用） */
@@ -55,7 +57,7 @@ interface Props {
   onDone: () => void;
 }
 
-export function JournalBatchActions({ live, data, rows, selected, reviewOf, needsNote, alertsText, onLocalReview, onDone }: Props) {
+export function JournalBatchActions({ can, admin, live, data, rows, selected, reviewOf, needsNote, alertsText, onLocalReview, onDone }: Props) {
   const [messageApi, holder] = message.useMessage();
   const [modal, modalHolder] = Modal.useModal();
   const [pending, setPending] = useState<BatchKind>();
@@ -110,8 +112,12 @@ export function JournalBatchActions({ live, data, rows, selected, reviewOf, need
   const current = pending ? plan(pending) : undefined;
   const close = () => { setPending(undefined); setReason(""); setCategory(undefined); };
 
+  const allowed = (kind: BatchKind) => kind !== "exclude" && can({
+    pass1: "review1", pass2: "review2", reject2: "reject2", category: "edit-category", pair: "pair",
+  }[kind]);
   const run = async () => {
     if (!pending || !current || !current.todo.length) return;
+    if (!allowed(pending)) return;
     const def = BATCH[pending];
     const text = reason.trim();
     if (def.reason && !text) return;
@@ -151,6 +157,7 @@ export function JournalBatchActions({ live, data, rows, selected, reviewOf, need
         if (result.auto_reset) autoReset += 1;
       } catch (error) {
         failed.push({ line, why: cashErrorText(error) });
+        if (error instanceof Error && "status" in error && error.status === 403) break;
       }
     }
     messageApi.destroy(key);
@@ -195,7 +202,7 @@ export function JournalBatchActions({ live, data, rows, selected, reviewOf, need
     void messageApi.success(`已导出 ${source.length} 笔${selected.length ? "（勾选的）" : "（当前筛选）"}`);
   };
 
-  const items = (Object.keys(BATCH) as BatchKind[]).map((kind) => {
+  const items = (Object.keys(BATCH) as BatchKind[]).filter(allowed).map((kind) => {
     const locked = BATCH[kind].liveOnly && !live;
     return { key: kind, danger: BATCH[kind].danger, disabled: locked, label: locked ? <Tooltip title="本地预览不能改类别">{BATCH[kind].label}</Tooltip> : BATCH[kind].label };
   });
@@ -206,12 +213,12 @@ export function JournalBatchActions({ live, data, rows, selected, reviewOf, need
       {holder}
       {modalHolder}
       <Tooltip title={selected.length ? "" : "先在表格最左边勾选流水"}>
-        <Dropdown disabled={!selected.length || running} trigger={["click"]} menu={{ items, onClick: ({ key }) => setPending(key as BatchKind) }}>
+        {items.length > 0 && <Dropdown disabled={!selected.length || running} trigger={["click"]} menu={{ items, onClick: ({ key }) => setPending(key as BatchKind) }}>
           <Button loading={running}>批量操作{selected.length ? `（${selected.length}）` : ""} <DownOutlined aria-hidden="true" /></Button>
-        </Dropdown>
+        </Dropdown>}
       </Tooltip>
       <Tooltip title={selected.length ? `导出勾选的 ${selected.length} 笔` : `导出当前筛选下的 ${rows.length} 笔`}>
-        <Button onClick={exportExcel} disabled={running}>导出 Excel</Button>
+        {admin && <Button onClick={exportExcel} disabled={running}>导出 Excel</Button>}
       </Tooltip>
       <Modal open={Boolean(pending)} title={def?.label} okText={`确定（${current?.todo.length ?? 0} 笔）`} cancelText="取消" confirmLoading={running}
         okButtonProps={{ danger: def?.danger, disabled: !current?.todo.length || (def?.reason && !reason.trim()) || (pending === "category" && !category) || (pending === "pair" && current && !pairable(liveOf(current.todo))) }} onOk={() => void run()} onCancel={() => !running && close()} destroyOnHidden>

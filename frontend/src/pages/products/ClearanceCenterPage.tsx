@@ -40,6 +40,8 @@ const analysisDefaults=ANALYSIS_FIELDS.map(([key])=>key);
 const managementDefaults=MANAGEMENT_FIELDS.map(([key])=>key);
 
 export default function ClearanceCenterPage({page,permissions}:{page:NavigationPage;permissions:readonly string[]}){
+ const canRequest=hasPermission(permissions,"action:products:clearance-center:request");
+ const canComplete=hasPermission(permissions,"action:products:clearance-center:complete");
  const canExport=hasPermission(permissions,"action:products:listing-management:export");
  const [data,setData] = useState<StoredClearance>(()=>({
   tasks:(import.meta.env.DEV && import.meta.env.MODE !== "test") ? [{
@@ -373,13 +375,13 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
       <ConnectedSearch typeAriaLabel="清货搜索范围" typeOptions={[{value:"all",label:"全部"},{value:"sku",label:"SKU"},{value:"msku",label:"MSKU"},{value:"item",label:"商品 ID"},{value:"name",label:"品名"}]} typeValue={searchType} onTypeChange={value=>{setSearchType(value);changeFilter({query:searchDraft});}} inputAriaLabel="搜索清货记录" inputPlaceholder={tab==="analysis"?"搜索 SKU / MSKU / 商品ID / 品名":"搜索清货单号 / SKU / 申请说明"} inputValue={searchDraft} onInputChange={setSearchDraft} onSearch={()=>{changeFilter({query:searchDraft});if(tab==="analysis")void loadLive(1,remoteSize,searchDraft);}}/>
        {tab==="analysis"&&<div className="clearance-period-control"><span className="clearance-period-label">数据周期：</span><Segmented aria-label="数据周期" className="clearance-period-segmented" value={period} options={PERIODS.map(n=>({label:n+"天",value:n}))} onChange={value=>setPeriod(value as PeriodDays)}/></div>}
       </div>
-      {tab!=="system"&&<Button type="primary" icon={<FileAddOutlined/>} onClick={()=>setManualOpen(true)}>申请 SKU</Button>}
+      {tab!=="system"&&canRequest&&<Button type="primary" icon={<FileAddOutlined/>} onClick={()=>setManualOpen(true)}>申请 SKU</Button>}
       <Button icon={<ReloadOutlined/>} onClick={()=>{setSearchDraft("");setSearchType("all");setFilters({...blankFilters});setActiveStat("");setTableState({page:1});if(tab==="analysis")void loadLive(1,remoteSize,"",blankFilters);window.dispatchEvent(new Event("szzsbj-clearance-application-updated"));}}>刷新</Button>
      </div>
      {tab==="analysis"&&<div className="clearance-quick"><Typography.Text type="secondary">快速定位</Typography.Text>{[
       ["all","全部风险"],["untreated","待评估"],["auto","系统识别"],["manual","人工申请"],["age","库龄 ≥"+data.rules.mediumAge+"天"],["coverage","售罄 ≥"+data.rules.highCoverage+"天"],["decline","近期销量下滑"],
      ].map(([key,title])=><Button size="small" key={key} type={filters.quick===key?"primary":"default"} onClick={()=>changeFilter({quick:key})}>{title}</Button>)}</div>}
-     {tab==="analysis"?<ClearanceAnalysisTable loading={loading} rows={analysisRows} rules={data.rules} tasks={realTasks} manual={data.manual} period={period} state={{...tables.analysis,page:remotePage,pageSize:remoteSize}} total={remoteTotal ?? ((remotePage-1)*remoteSize+candidates.length+(hasMore?1:0))} onPage={(page,pageSize)=>{setTableState({page,pageSize});void loadLive(page,pageSize,filters.query);}} onInspect={setApplicant} onApply={id=>{const p=liveRows.find(x=>x.id===id);if(!p){void message.error("未找到商品 ID");return;}setApply({ids:[id],source:data.manual.includes(id)?"manual":"auto"});}} onTask={setTaskId}/>:<ClearanceLiveManagementTable key={tab} systemTab={tab==="system"} loading={applicationsLoading} rows={managementDisplayRows} state={tables[tab]} total={managementDisplayRows.length} onPage={(page,pageSize)=>setTableState({page,pageSize})} onTask={setTaskId}/>}
+     {tab==="analysis"?<ClearanceAnalysisTable loading={loading} rows={analysisRows} rules={data.rules} tasks={realTasks} manual={data.manual} period={period} state={{...tables.analysis,page:remotePage,pageSize:remoteSize}} total={remoteTotal ?? ((remotePage-1)*remoteSize+candidates.length+(hasMore?1:0))} onPage={(page,pageSize)=>{setTableState({page,pageSize});void loadLive(page,pageSize,filters.query);}} onInspect={setApplicant} onApply={canRequest ? id=>{const p=liveRows.find(x=>x.id===id);if(!p){void message.error("未找到商品 ID");return;}setApply({ids:[id],source:data.manual.includes(id)?"manual":"auto"});} : undefined} onTask={setTaskId}/>:<ClearanceLiveManagementTable key={tab} systemTab={tab==="system"} loading={applicationsLoading} rows={managementDisplayRows} state={tables[tab]} total={managementDisplayRows.length} onPage={(page,pageSize)=>setTableState({page,pageSize})} onTask={setTaskId}/>}
     </>
    </Card>
   </div>
@@ -403,6 +405,6 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
     />
   </Drawer>
 
-  {!loading&&!loadError&&<ClearanceDialogs taskApplication={managementApplications.find(row=>row.id===taskId)} products={liveRows} data={{...data,tasks:realTasks}} onChange={update} role={role} applicant={applicant} setApplicant={setApplicant} manualOpen={manualOpen} setManualOpen={setManualOpen} taskId={taskId} setTaskId={setTaskId} apply={apply} setApply={setApply}/>}
+  {!loading&&!loadError&&<ClearanceDialogs canRequest={canRequest} canComplete={canComplete} taskApplication={managementApplications.find(row=>row.id===taskId)} products={liveRows} data={{...data,tasks:realTasks}} onChange={update} role={role} applicant={applicant} setApplicant={setApplicant} manualOpen={manualOpen} setManualOpen={setManualOpen} taskId={taskId} setTaskId={setTaskId} apply={canRequest ? apply : null} setApply={setApply}/>}
  </PageShell>;
 }

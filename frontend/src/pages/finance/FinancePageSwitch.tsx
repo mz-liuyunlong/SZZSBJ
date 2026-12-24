@@ -3,7 +3,6 @@
  * 新增 / 改名标签只改这里和 config/navigation.ts，路由文件 router/routes.tsx 不再逐个列财务页面。
  */
 import type { NavigationPage } from "@/config/navigation";
-import { hasPermission } from "@/shared/permissions/mockAccess";
 import FinanceCashFlowPage from "@/pages/finance/FinanceCashFlowPage";
 import FinancePlaceholderPage from "@/pages/finance/FinancePlaceholderPage";
 import AccountsAdminPage from "@/pages/finance/cash-flow/AccountsAdminPage";
@@ -26,7 +25,7 @@ function FinancePageSwitch({ page, permissions }: { page: NavigationPage; permis
   if (page.key.startsWith("finance_cash_")) {
     // 第 7 组：资金流水共用一个页面文件（账户总览 / 日记账 / 备货资金）
     const view = CASH_VIEWS[page.key as keyof typeof CASH_VIEWS] ?? "accounts";
-    return <FinanceCashFlowPage page={page} view={view} canManage={hasPermission(permissions, "*")} />;
+    return <FinanceCashFlowPage page={page} view={view} permissions={permissions} />;
   }
   const Page = PAGES[page.key] ?? FinancePlaceholderPage;
   return <Page page={page} />;

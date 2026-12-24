@@ -52,7 +52,7 @@ function metricTone(key:string):"sales"|"ads"|"profit"|null {
 export function ClearanceAnalysisTable({rows,rules,tasks,manual,period,state,total,onPage,onInspect,onApply,onTask,loading}:TableCommon&{
   loading?:boolean;
   rows:ClearanceProduct[];rules:ClearanceRules;tasks:ClearanceTask[];manual:string[];period:PeriodDays;
-  onInspect:(id:string)=>void;onApply:(id:string)=>void;onTask:(id:string)=>void;
+  onInspect:(id:string)=>void;onApply?:(id:string)=>void;onTask:(id:string)=>void;
 }){
   const [widths,setWidths]=useState<Record<string,number>>({});
   const onWidth=(key:string,value:number)=>setWidths(old=>({...old,[key]:value}));
@@ -93,7 +93,7 @@ export function ClearanceAnalysisTable({rows,rules,tasks,manual,period,state,tot
       <Button type="link" onClick={()=>onInspect(x.id)}>详情</Button>
       {active
         ? <Button type="link" onClick={()=>onTask(active.id)}>任务</Button>
-        : <Button type="link" onClick={()=>onApply(x.id)}>申请清货</Button>}
+        : <Button type="link" disabled={!onApply} onClick={()=>onApply?.(x.id)}>申请清货</Button>}
     </Space>;
 
     default:return "—";

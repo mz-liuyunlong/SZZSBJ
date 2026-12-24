@@ -267,6 +267,24 @@ def permission_for_request(method: str, path: str, declared_permission: str) -> 
         and path.endswith("/wfs-report-options")
     ):
         return "action:data-center:task-center:execute"
+    if normalized_method == "PATCH" and path.startswith("/api/listings/evaluation-followups/"):
+        task_id = path.removeprefix("/api/listings/evaluation-followups/")
+        if task_id and "/" not in task_id:
+            return "action:products:listing-management:manage-followups"
+    # Read-only POSTs share the listing namespace with state changes.
+    if normalized_method == "POST" and path.startswith("/api/listings/walmart/"):
+        suffix = path.removeprefix("/api/listings/walmart/")
+        if suffix in {"export/query", "export/batch-search"}:
+            return "action:products:listing-management:export"
+        if suffix in {
+            "query",
+            "batch-search",
+            "summary/query",
+            "summary/batch-search",
+            "facet-options",
+            "facet-options/batch",
+        }:
+            return "page:products:listing-management:view"
     if normalized_method == "GET" and path.startswith("/api/products/skus/"):
         suffix_permissions = {
             "/sync-history": "action:products:product-management:view-sync-history",

@@ -156,10 +156,11 @@ const buildConfigPayload = (interfaceKey: string, values: SyncTaskConfigFormValu
 };
 
 interface SyncTaskPageProps {
+  permissions?: readonly string[];
   page: NavigationPage;
 }
 
-function SyncTaskPage({ page }: SyncTaskPageProps) {
+function SyncTaskPage({ page, permissions = [] }: SyncTaskPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
   const [wfsConfig, setWfsConfig] = useState<string>();
   const [modalApi, modalContextHolder] = Modal.useModal();
@@ -711,7 +712,7 @@ function SyncTaskPage({ page }: SyncTaskPageProps) {
           <Button type={activeTab === "anomalies" ? "primary" : "default"}
             onClick={() => setActiveTab("anomalies")}>异常中心</Button>
         </nav>
-        {activeTab === "anomalies" ? <SyncTaskAnomalyCenter /> : <section className="sync-task__card">
+        {activeTab === "anomalies" ? <SyncTaskAnomalyCenter canHandle={permissions.includes("*") || permissions.includes("action:data-center:task-center:handle-anomaly")} /> : <section className="sync-task__card">
           <div className="sync-task__card-head">
             <div>
               <span className="sync-task__card-title">任务总控</span>

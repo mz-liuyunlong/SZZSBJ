@@ -19,7 +19,7 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import has_permission, require_permission, require_super_admin
+from app.core.permissions import has_permission, require_any_permission, require_super_admin
 from app.db.session import get_session_factory
 from app.modules.business_connectors.encryption_key import (
     EncryptionKeyUnavailable,
@@ -41,10 +41,12 @@ from .metric_registry import (
 from .runtime_service import configured_pilot
 
 router = APIRouter(prefix="/api/business-rules/notification-rules", tags=["Notification rules"])
-read_perm = Annotated[Principal, Depends(require_permission("business-rules:read"))]
+read_perm = Annotated[
+    Principal, Depends(require_any_permission("page:settings:business-config:view"))
+]
 write_perm = Annotated[Principal, Depends(require_super_admin)]
 catalog_read_perm = Annotated[
-    Principal, Depends(require_permission("page:settings:fee-rules:view"))
+    Principal, Depends(require_any_permission("page:settings:business-config:view"))
 ]
 RULE_PREFIX = "nr2_"
 PERSON_PREFIX = "nc2_"
@@ -603,14 +605,14 @@ def simulate_endpoint(
 
 @router.get("/instances")
 def instances(
-    request: Request, _: read_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, _: write_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     raise fail("NOTIFICATION_RUNTIME_STORAGE_NOT_AVAILABLE")
 
 
 @router.get("/deliveries")
 def deliveries(
-    request: Request, _: read_perm, limit: Annotated[int, Query(ge=1, le=200)] = 100
+    request: Request, _: write_perm, limit: Annotated[int, Query(ge=1, le=200)] = 100
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     raise fail("NOTIFICATION_RUNTIME_STORAGE_NOT_AVAILABLE")
 

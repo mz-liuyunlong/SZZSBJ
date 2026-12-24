@@ -62,6 +62,9 @@ from app.modules.finance_cashflow.schemas import (
 )
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 
+from .access import JournalAccess, denied
+from .review_evidence import check_review
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 STORAGE_SUBDIR = Path("finance") / "cashflow"
 STATUS_PARSED = "parsed"
@@ -149,11 +152,58 @@ def store_original(root: Path, sha256: str, kind: str, content: bytes) -> str:
 
 
 class CashflowService:
-    def __init__(self, session: Session, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        session: Session,
+        settings: Settings | None = None,
+        *,
+        access: JournalAccess | None = None,
+    ) -> None:
+        self.access = access
         self.session = session
         self.settings = settings or get_settings()
 
     # ------------------------------------------------------------ 导入
+
+    def _allowed_batch(self):
+        # A batch is visible only if every file has a known, authorized account set.
+        if not self.access or self.access.full:
+            return True
+        files = select(FinanceCashRawFile.file_id).where(
+            FinanceCashRawFile.import_id == FinanceCashImport.import_id
+        )
+        keys = FinanceCashRawFile.account_keys
+        invalid = files.where(
+            (func.jsonb_array_length(keys) == 0) | ~keys.contained_by(sorted(self.access.accounts))
+        )
+        return files.exists() & ~invalid.exists()
+
+    def _preflight_upload(self, import_id: UUID | None, actor: str, content: bytes) -> None:
+        if import_id:
+            batch = self.session.get(FinanceCashImport, import_id, with_for_update=True)
+            if batch and (
+                batch.uploader != actor
+                or not self.session.scalar(
+                    select(FinanceCashImport.import_id).where(
+                        FinanceCashImport.import_id == import_id, self._allowed_batch()
+                    )
+                )
+            ):
+                denied()
+        if not self.access or self.access.full:
+            return
+        # Parse before touching original storage, deduplication or batch attribution.
+        try:
+            if payoneer_statement.is_statement(content):
+                keys = {payoneer_statement.parse_statement(content, self._seed()).account_key}
+            else:
+                keys = {line.account_key for line in parse_file(content, self._seed()).lines}
+        except (RejectFile, *payoneer_statement.UNEXPECTED_ERRORS):
+            denied()
+        self.access.check_accounts(*keys)
+        duplicate = self._active_duplicate(hashlib.sha256(content).hexdigest())
+        if duplicate:
+            self.access.check_accounts(*duplicate.account_keys)
 
     def _seed(self) -> Seed:
         rows = self.session.scalars(select(FinanceCashAccount)).all()
@@ -219,6 +269,8 @@ class CashflowService:
         root = self.settings.media_storage_root
         if root is None:
             raise StorageNotConfiguredError
+        if self.access:
+            self._preflight_upload(import_id, actor, content)
         sha256 = hashlib.sha256(content).hexdigest()
         batch = self._import_for_upload(import_id, actor, request_id)
         duplicate = self._active_duplicate(sha256)
@@ -662,7 +714,11 @@ class CashflowService:
         )
 
     def get_import(self, import_id: UUID) -> CashflowImportRead:
-        batch = self.session.get(FinanceCashImport, import_id)
+        batch = self.session.scalar(
+            select(FinanceCashImport).where(
+                FinanceCashImport.import_id == import_id, self._allowed_batch()
+            )
+        )
         if batch is None:
             raise ImportNotFoundError
         return self._import_read(batch)
@@ -676,7 +732,7 @@ class CashflowService:
         page: int,
         page_size: int,
     ) -> CashflowImportListData:
-        filters = []
+        filters = [self._allowed_batch()]
         if status:
             filters.append(FinanceCashImport.status == status)
         if from_date:
@@ -720,6 +776,11 @@ class CashflowService:
                 FinanceCashAccount.account_key == FinanceCashLine.account_key,
             )
             .where(FinanceCashLine.voided_at.is_(None))
+            .where(
+                FinanceCashLine.account_key.in_(self.access.accounts)
+                if self.access and not self.access.full
+                else True
+            )
         ).all()
         states = {
             state.line_uid: state for state in self.session.scalars(select(FinanceCashLineState))
@@ -732,8 +793,18 @@ class CashflowService:
         approval_cats = self._approval_categories(classifier)
         inputs: list[journal.LineInput] = []
         by_uid: dict[str, FinanceCashLine] = {}
+        allowed_refs = (
+            self.access.visible_refs(self.session) if self.access and not self.access.full else None
+        )
         for line, provider, account_last4 in rows:
             state = states.get(line.line_uid)
+            # Do not expose a shared approval or recalculate its split from partial evidence.
+            if (
+                state
+                and allowed_refs is not None
+                and not set(journal.all_refs(state)) <= allowed_refs
+            ):
+                continue
             by_uid[line.line_uid] = line
             refs = list(state.refs or []) if state else []
             from_refs = [approval_cats[ref] for ref in refs if ref in approval_cats]
@@ -809,6 +880,11 @@ class CashflowService:
                 FinanceCashImport.import_id == FinancePayoneerStatementRow.import_id,
             )
             .where(FinanceCashImport.status != STATUS_VOIDED)
+            .where(
+                FinancePayoneerStatementRow.account_key.in_(self.access.accounts)
+                if self.access and not self.access.full
+                else True
+            )
             .order_by(FinancePayoneerStatementRow.id)
         ).all()
         return [
@@ -854,6 +930,8 @@ class CashflowService:
             return request
         line_org = self.account_orgs().get(line.account_key, approval_orgs.ORG_MAIN)
         ref = approval_orgs.org_serial(line_org, raw)
+        if self.access:
+            self.access.check_refs(self.session, [ref])
         approval = self.session.scalars(
             select(FinanceCashApproval).where(FinanceCashApproval.serial_number == ref).limit(1)
         ).first()
@@ -969,6 +1047,8 @@ class CashflowService:
         page: int,
         page_size: int,
     ) -> CashflowLineListData:
+        if self.access and account_key:
+            self.access.check_accounts(account_key)
         result, by_uid, states = self._compute()
         selected = [
             item
@@ -987,7 +1067,9 @@ class CashflowService:
             reverse=True,
         )
         window = selected[(page - 1) * page_size : page * page_size]
-        candidates = self._approval_candidates(result)
+        candidates = (
+            {} if self.access and not self.access.full else self._approval_candidates(result)
+        )
         return CashflowLineListData(
             items=[
                 self._line_read(
@@ -1069,6 +1151,7 @@ class CashflowService:
                 closed_at=row.closed_at,
             )
             for row in rows
+            if not self.access or self.access.visible_alert(row.alert_key)
         ]
 
     def _open_closure(self, key: str) -> FinanceCashAlertClosure | None:
@@ -1176,6 +1259,7 @@ class CashflowService:
                 line_uid=alert.line_uid,
             )
             for alert in result.alerts
+            if not self.access or self.access.full or alert.account_key in self.access.accounts
         ]
 
     def list_categories(self) -> list[CashflowCategoryRead]:
@@ -1226,6 +1310,12 @@ class CashflowService:
         ).all()
         out: list[CashflowAccountRead] = []
         for account in accounts:
+            if (
+                self.access
+                and not self.access.full
+                and account.account_key not in self.access.accounts
+            ):
+                continue
             stat = stats.get(account.account_key)
             own_files = [raw for raw in files if account.account_key in (raw.account_keys or [])]
             declared_to = [raw.declared_range_to for raw in own_files if raw.declared_range_to]
@@ -1283,7 +1373,12 @@ class CashflowService:
         line = self.session.get(FinanceCashLine, line_uid, with_for_update=True)
         if line is None or line.voided_at is not None:
             raise LineNotFoundError
+        if self.access:
+            self.access.check_accounts(line.account_key)
         state = self._state_for_update(line_uid)
+        if self.access:
+            self.access.check_refs(self.session, journal.all_refs(state))
+            check_review(self.session, line, actor, request.kind)
         replayed = self._replay_if_seen(line_uid, request)
         if replayed is not None:
             return replayed
@@ -1384,8 +1479,14 @@ class CashflowService:
             line = self.session.get(FinanceCashLine, uid, with_for_update=True)
             if line is None or line.voided_at is not None:
                 raise LineNotFoundError
+            if self.access:
+                self.access.check_accounts(line.account_key)
             lines.append(line)
         states = {uid: self._state_for_update(uid) for uid in uids}
+        if self.access and not self.access.full:
+            self.access.check_refs(
+                self.session, [ref for state in states.values() for ref in journal.all_refs(state)]
+            )
         replayed = self._replay_pair_if_seen(request, uids)
         if replayed is not None:
             return replayed
@@ -1535,7 +1636,11 @@ class CashflowService:
         seen = self._find_event_by_key(request.idempotency_key)
         if seen is None:
             return None
-        if seen.line_uid != line_uid or seen.kind != request.kind:
+        if (
+            (self.access and seen.actor != self.access.user_id)
+            or seen.line_uid != line_uid
+            or seen.kind != request.kind
+        ):
             raise journal.EventRejectedError(
                 409, "这个幂等键已经用在别的操作上", journal.ERR_IDEMPOTENCY_KEY_REUSED
             )

@@ -147,7 +147,7 @@ interface ListingManagementTableProps {
   onBatchSetTags: () => void;
   onBatchArchive?: () => void;
   onBatchRestore?: () => void;
-  onBulkExport: () => void;
+  onBulkExport?: () => void;
   onSetLifecycle?: (row: ListingManagementRow, stage: string) => Promise<boolean>;
   onBatchEditLifecycle?: () => void;
   lifecycleSaving?: boolean;
@@ -895,6 +895,7 @@ function ListingManagementTable({
             <Button type="link" onClick={() => onOpenDetail(row)}>详情</Button>
           </Tooltip>
           <Popconfirm
+            disabled={row.isArchived ? !onRestoreListing : !onArchiveListing}
             title={row.isArchived ? "确认恢复该 Listing？" : "确认归档该 Listing？"}
             description={
               row.isArchived
@@ -907,7 +908,7 @@ function ListingManagementTable({
               row.isArchived ? onRestoreListing?.(row) : onArchiveListing?.(row)
             )}
           >
-            <Button type="link" danger={!row.isArchived}>
+            <Button type="link" disabled={row.isArchived ? !onRestoreListing : !onArchiveListing} danger={!row.isArchived}>
               {row.isArchived ? "恢复" : "归档"}
             </Button>
           </Popconfirm>
@@ -1036,8 +1037,8 @@ function ListingManagementTable({
               {
                 key: "export",
                 label: "导出已选",
-                disabled: selectedRowKeys.length === 0 || exporting,
-                onClick: onBulkExport,
+                disabled: selectedRowKeys.length === 0 || exporting || !onBulkExport,
+                onClick: () => onBulkExport?.(),
               },
             ]}
           />

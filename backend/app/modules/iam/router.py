@@ -351,6 +351,7 @@ def update_role(
         Principal,
         Depends(
             require_any_permission(
+                "action:settings:role-management:edit",
                 "action:settings:role-management:configure-permissions",
                 "settings:roles:write",
             )
@@ -358,6 +359,8 @@ def update_role(
     ],
     session: Annotated[Session, Depends(get_db_session)],
 ) -> SuccessEnvelope[RoleRead, None]:
+    if "permission_keys" in payload.model_fields_set and payload.permission_keys is None:
+        raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
     rbac = RbacService(session)
     current = rbac.repository.get_role(role_key)
     if current is None:

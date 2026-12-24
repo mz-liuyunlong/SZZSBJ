@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
 from app.core.config import AppEnvironment, get_settings
-from app.core.permissions import require_permission
+from app.core.permissions import require_any_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.listing_rule_config.calculation_cycle import resolve_listing_cycle
@@ -299,6 +299,7 @@ class ListingFollowUpUpdateRequest(BaseModel):
 
 @router.patch(
     "/evaluation-followups/{task_id}",
+    dependencies=[Depends(require_any_permission("page:products:listing-management:view"))],
     response_model=SuccessEnvelope[ListingFollowUpItem, dict[str, str]],
     responses={403: {"model": ErrorEnvelope}, 404: {"model": ErrorEnvelope}},
 )

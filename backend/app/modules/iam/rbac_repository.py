@@ -239,7 +239,7 @@ class RbacRepository:
         self,
         *,
         role_key: str,
-        permission_keys: Iterable[str],
+        permission_keys: Iterable[str] | None,
         expected_version: int,
         name: str | None = None,
         description: str | None = None,
@@ -268,6 +268,8 @@ class RbacRepository:
         ).one_or_none()
         if updated is None:
             return False
+        if permission_keys is None:
+            return True
         self.session.execute(
             text(
                 """
@@ -484,6 +486,15 @@ class RbacRepository:
             {"user_id": user_id, "scope_type": scope_type},
         ).scalars()
         return {str(item) for item in rows}
+
+    def registered_cash_accounts(self, values: set[str]) -> set[str]:
+        rows = self.session.execute(
+            text(
+                "SELECT account_key FROM dim_finance_cash_accounts WHERE account_key = ANY(:keys)"
+            ),
+            {"keys": sorted(values)},
+        ).scalars()
+        return set(rows)
 
     def list_configured_source_account_refs(self) -> set[str]:
         """Return source-account values registered by sync governance."""

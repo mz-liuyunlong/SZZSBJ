@@ -24,11 +24,11 @@ const line: ApiLine = {
 const snapshot = buildLiveSnapshot([], [], [line], [], []);
 const closure = { alert_key: "test-alert", alert_type: "余额不连续", closed_at: "2026-12-15", closed_by: "audit", reason: "验收用关闭原因" };
 
-function showJournal(canManage: boolean) {
+function showJournal(canManage: boolean, permissions?: string[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const board = (manage: boolean) => (
     <QueryClientProvider client={client}>
-      <JournalBoard data={snapshot} live canManage={manage} />
+      <JournalBoard data={snapshot} live canManage={manage} permissions={permissions} />
     </QueryClientProvider>
   );
   const view = render(board(canManage));
@@ -58,6 +58,14 @@ afterEach(() => {
 });
 
 describe("cash journal frontend permissions", () => {
+  it("allows a first reviewer to approve without import, sync or rejection", () => {
+    showJournal(false, ["action:finance:cash-flow:journal-review1"]);
+    expect(screen.getByRole("button", { name: "初审通过" })).toBeTruthy();
+    for (const name of ["流水导入", "同步审批单", "初审不通过", "终审通过", "导出 Excel"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
   it("shows journal details while hiding write actions and avoiding the sync-status request for a reader", async () => {
     showJournal(false);
 
