@@ -15,12 +15,17 @@ import {
   Space,
   Statistic,
   Tag,
+  Tabs,
   Typography,
 } from "antd";
 import type { Dayjs } from "dayjs";
 import { BackendRequestError, backendRequest } from "@/api/backendApi";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
+
+import { fetchCurrentUser } from "@/pages/auth/authApi";
+import { hasPermission } from "@/shared/permissions/mockAccess";
+import Reconciliation from "./Reconciliation";
 
 const base = "/api/ads/billing/invoices";
 const card = "CREDIT_CARD_PANGAEA";
@@ -29,7 +34,7 @@ const methods: Record<string, string> = {
   [card]: "信用卡",
   [balance]: "卖家余额",
 };
-interface Invoice {
+export interface Invoice {
   store_id: string;
   net_billable_amount: string;
   id: string;
@@ -244,6 +249,16 @@ type Filters = {
 };
 
 export default function AdsBillingPage({ page }: { page: NavigationPage }) {
+  const [tab, setTab] = useState("list");
+  const me = useQuery({
+    queryKey: ["auth", "current-user"],
+    queryFn: fetchCurrentUser,
+    staleTime: 300000,
+  });
+  const canCompare = hasPermission(
+    me.data?.permissions,
+    "page:finance:settlement-profit:view",
+  );
   const [filters, setFilters] = useState<Filters>({});
   const [active, open] = useState<Invoice>();
   const [current, setCurrent] = useState(1);
@@ -253,7 +268,8 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
     setCurrent(1);
   };
   const query = useQuery({
-    queryKey: ["ads-billing-list"],
+    queryKey: ["ads-billing-list", me.data?.id],
+    enabled: !!me.data,
     queryFn: async () => (await backendRequest<Listing>(base)).data,
     retry: false,
   });
@@ -332,165 +348,196 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
         gap={14}
         style={{ height: "100%", overflow: "auto", padding: 12 }}
       >
-        <Flex justify="space-between" align="center">
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            ADS账单
-          </Typography.Title>
-          <Space>
-            {data?.last_success && (
-              <Typography.Text type="secondary">
-                最近成功同步{" "}
-                {new Date(data.last_success).toLocaleString("zh-CN", {
-                  timeZone: "Asia/Taipei",
-                  hour12: false,
-                })}
-              </Typography.Text>
-            )}
-            <Button
-              onClick={() => void query.refetch()}
-              loading={query.isFetching}
-            >
-              刷新
-            </Button>
-          </Space>
-        </Flex>
-        {data?.is_preview && (
-          <Alert
-            type="info"
-            showIcon
-            message="测试环境 · 以下为模拟账单，仅用于核对页面交互。紫鸟采集与定时同步已关闭。"
+        {canCompare && (
+          <Tabs
+            activeKey={tab}
+            onChange={(key) => {
+              open(undefined);
+              setTab(key);
+            }}
+            items={[
+              { key: "list", label: "账单列表" },
+              { key: "compare", label: "广告对账" },
+              { key: "issues", label: "差异明细" },
+            ]}
           />
         )}
-        {query.isError &&
-          (query.error instanceof BackendRequestError &&
-          query.error.status === 403 ? (
-            <Alert
-              type="info"
-              message="当前环境尚未开放 ADS 账单，或账号没有对应店铺的查看权限。"
-            />
-          ) : (
-            <Alert type="error" message="账单加载失败，请稍后刷新" />
-          ))}
-        {!query.isError && (
+        {canCompare && tab !== "list" ? (
+          <Reconciliation
+            issues={tab === "issues"}
+            userId={String(me.data?.id)}
+            open={open}
+          />
+        ) : (
           <>
-            <Card size="small">
-              <Flex wrap gap={10} align="center" style={{ marginBottom: 18 }}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  allowClear
-                  placeholder="全部店铺"
-                  style={{ width: 205 }}
-                  options={
-                    data?.stores.map((s) => ({
-                      label: label(s.store_id),
-                      value: s.store_id,
-                    })) ?? []
-                  }
-                  value={filters.store}
-                  onChange={(v) => update({ store: v })}
-                />
-                <Input
-                  allowClear
-                  placeholder="搜索账单号"
-                  style={{ width: 160 }}
-                  value={filters.search ?? ""}
-                  onChange={(e) => update({ search: e.target.value })}
-                />
-                交易日期
-                <DatePicker.RangePicker
-                  placeholder={["开始日期", "结束日期"]}
-                  value={filters.dates ?? null}
-                  onChange={(v) =>
-                    update({ dates: v?.[0] && v[1] ? [v[0], v[1]] : null })
-                  }
-                />
-                <Select
-                  allowClear
-                  placeholder="支付方式"
-                  style={{ width: 115 }}
-                  value={filters.method}
-                  options={Object.entries(methods).map(([value, label]) => ({
-                    value,
-                    label,
-                  }))}
-                  onChange={(v) => update({ method: v })}
-                />
-                <Select
-                  allowClear
-                  placeholder="广告抵扣"
-                  style={{ width: 110 }}
-                  value={filters.credit}
-                  options={[
-                    { label: "有抵扣", value: "yes" },
-                    { label: "无抵扣", value: "no" },
-                  ]}
-                  onChange={(v) => update({ credit: v })}
-                />
-                <Select
-                  allowClear
-                  placeholder="支付状态"
-                  style={{ width: 110 }}
-                  value={filters.status}
-                  options={[
-                    { label: "已支付", value: "PAID" },
-                    { label: "待支付", value: "PENDING" },
-                    { label: "支付失败", value: "FAILED" },
-                  ]}
-                  onChange={(v) => update({ status: v })}
-                />
+            <Flex justify="space-between" align="center">
+              <Typography.Title level={4} style={{ margin: 0 }}>
+                ADS账单
+              </Typography.Title>
+              <Space>
+                {data?.last_success && (
+                  <Typography.Text type="secondary">
+                    最近成功同步{" "}
+                    {new Date(data.last_success).toLocaleString("zh-CN", {
+                      timeZone: "Asia/Taipei",
+                      hour12: false,
+                    })}
+                  </Typography.Text>
+                )}
                 <Button
-                  onClick={() => {
-                    setFilters({});
-                    setCurrent(1);
-                  }}
+                  onClick={() => void query.refetch()}
+                  loading={query.isFetching}
                 >
-                  重置
+                  刷新
                 </Button>
-              </Flex>
-              {data && (
-                <Metrics
-                  items={[
-                    ["交易金额合计 (USD)", sum(rows.map((i) => i.amount))],
-                    ["账单数", rows.length],
-                    ["信用卡已付账单净额", paid(card)],
-                    ["余额已付账单净额", paid(balance)],
-                    ["广告抵扣", sum(rows.map((i) => i.credit_amount))],
-                  ]}
-                />
-              )}
-            </Card>
-            <ProTable<Invoice>
-              headerTitle={"账单列表 · " + rows.length + " 张"}
-              rowKey="id"
-              loading={query.isPending}
-              dataSource={rows}
-              columns={columns}
-              options={false}
-              search={false}
-              scroll={{ x: 1200 }}
-              size="middle"
-              pagination={{
-                current,
-                pageSize: size,
-                showSizeChanger: true,
-                showTotal: (n) => "共 " + n + " 张",
-                onChange: (p, n) => {
-                  setSize(n);
-                  setCurrent(p);
-                },
-              }}
-            />
-            {active && data && (
-              <Detail
-                key={active.id}
-                invoice={active}
-                store={label(active.store_id)}
-                advertiser={stores.get(active.store_id)?.advertiser_id ?? "—"}
-                close={() => open(undefined)}
+              </Space>
+            </Flex>
+            {data?.is_preview && (
+              <Alert
+                type="info"
+                showIcon
+                message="测试环境 · 以下为模拟账单，仅用于核对页面交互。紫鸟采集与定时同步已关闭。"
               />
             )}
+            {query.isError &&
+              (query.error instanceof BackendRequestError &&
+              query.error.status === 403 ? (
+                <Alert
+                  type="info"
+                  message="当前环境尚未开放 ADS 账单，或账号没有对应店铺的查看权限。"
+                />
+              ) : (
+                <Alert type="error" message="账单加载失败，请稍后刷新" />
+              ))}
+            {!query.isError && (
+              <>
+                <Card size="small">
+                  <Flex
+                    wrap
+                    gap={10}
+                    align="center"
+                    style={{ marginBottom: 18 }}
+                  >
+                    <Select
+                      showSearch
+                      optionFilterProp="label"
+                      allowClear
+                      placeholder="全部店铺"
+                      style={{ width: 205 }}
+                      options={
+                        data?.stores.map((s) => ({
+                          label: label(s.store_id),
+                          value: s.store_id,
+                        })) ?? []
+                      }
+                      value={filters.store}
+                      onChange={(v) => update({ store: v })}
+                    />
+                    <Input
+                      allowClear
+                      placeholder="搜索账单号"
+                      style={{ width: 160 }}
+                      value={filters.search ?? ""}
+                      onChange={(e) => update({ search: e.target.value })}
+                    />
+                    交易日期
+                    <DatePicker.RangePicker
+                      placeholder={["开始日期", "结束日期"]}
+                      value={filters.dates ?? null}
+                      onChange={(v) =>
+                        update({ dates: v?.[0] && v[1] ? [v[0], v[1]] : null })
+                      }
+                    />
+                    <Select
+                      allowClear
+                      placeholder="支付方式"
+                      style={{ width: 115 }}
+                      value={filters.method}
+                      options={Object.entries(methods).map(
+                        ([value, label]) => ({
+                          value,
+                          label,
+                        }),
+                      )}
+                      onChange={(v) => update({ method: v })}
+                    />
+                    <Select
+                      allowClear
+                      placeholder="广告抵扣"
+                      style={{ width: 110 }}
+                      value={filters.credit}
+                      options={[
+                        { label: "有抵扣", value: "yes" },
+                        { label: "无抵扣", value: "no" },
+                      ]}
+                      onChange={(v) => update({ credit: v })}
+                    />
+                    <Select
+                      allowClear
+                      placeholder="支付状态"
+                      style={{ width: 110 }}
+                      value={filters.status}
+                      options={[
+                        { label: "已支付", value: "PAID" },
+                        { label: "待支付", value: "PENDING" },
+                        { label: "支付失败", value: "FAILED" },
+                      ]}
+                      onChange={(v) => update({ status: v })}
+                    />
+                    <Button
+                      onClick={() => {
+                        setFilters({});
+                        setCurrent(1);
+                      }}
+                    >
+                      重置
+                    </Button>
+                  </Flex>
+                  {data && (
+                    <Metrics
+                      items={[
+                        ["交易金额合计 (USD)", sum(rows.map((i) => i.amount))],
+                        ["账单数", rows.length],
+                        ["信用卡已付账单净额", paid(card)],
+                        ["余额已付账单净额", paid(balance)],
+                        ["广告抵扣", sum(rows.map((i) => i.credit_amount))],
+                      ]}
+                    />
+                  )}
+                </Card>
+                <ProTable<Invoice>
+                  headerTitle={"账单列表 · " + rows.length + " 张"}
+                  rowKey="id"
+                  loading={query.isPending}
+                  dataSource={rows}
+                  columns={columns}
+                  options={false}
+                  search={false}
+                  scroll={{ x: 1200 }}
+                  size="middle"
+                  pagination={{
+                    current,
+                    pageSize: size,
+                    showSizeChanger: true,
+                    showTotal: (n) => "共 " + n + " 张",
+                    onChange: (p, n) => {
+                      setSize(n);
+                      setCurrent(p);
+                    },
+                  }}
+                />
+              </>
+            )}
           </>
+        )}
+        {active && data && !query.isError && (
+          <Detail
+            key={active.id}
+            invoice={active}
+            store={label(active.store_id)}
+            advertiser={stores.get(active.store_id)?.advertiser_id ?? "—"}
+            close={() => open(undefined)}
+          />
         )}
       </Flex>
     </PageShell>
