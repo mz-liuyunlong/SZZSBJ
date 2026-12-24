@@ -118,7 +118,19 @@ def test_production_account_scope_is_disjoint_from_pilot(monkeypatch: pytest.Mon
     monkeypatch.setattr(router, "local", lambda: False)
     monkeypatch.setattr(router, "staging_preview", lambda _: False)
     refs = frozenset({"pilot:CN2501", "ads:CN2601", "ads:unknown", "primary"})
-    assert router.access(MagicMock(), MagicMock(), refs) == ["ads:CN2601"]
+    from types import SimpleNamespace
+
+    from app.core.auth import Principal
+    from app.modules.iam.rbac_repository import RbacRepository
+
+    db = MagicMock()
+    db.execute.return_value.all.return_value = [
+        SimpleNamespace(store_id="123", code="CN2601", name="CN2601-fixture")
+    ]
+    monkeypatch.setattr(RbacRepository, "resolve_user_data_scope", lambda *a, **kw: {"123"})
+    actor = Principal("1", frozenset({"page:ads:billing:view"}))
+    assert router.access(db, actor, refs) == {"ads:CN2601": "123"}
+    assert db.execute.call_args.args[1]["codes"] == ["CN2601"]
 
 
 @pytest.mark.parametrize("store_currency", ["CNY", "USD"])

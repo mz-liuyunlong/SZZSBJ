@@ -22,11 +22,16 @@ from .schemas import ADVERTISERS, Store, Summary
 
 
 def authorized_stores(
-    db: Session, user: Principal, refs: frozenset[str], requested: str | None
+    db: Session,
+    user: Principal,
+    refs: frozenset[str],
+    requested: str | None,
+    *,
+    billing_only: bool = False,
 ) -> list[Store]:
     denied = ApiError(code="DATA_SCOPE_DENIED", status_code=403)
     if (
-        "primary" not in refs
+        (not billing_only and "primary" not in refs)
         or user.user_id == PREVIEW_PRINCIPAL_ID
         or not user.user_id.isdecimal()
     ):
