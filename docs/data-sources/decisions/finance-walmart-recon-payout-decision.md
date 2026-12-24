@@ -38,3 +38,11 @@
 - 不接领星 `payout/list`（Rocky 2026-11-08 已否）。
 
 实现：`PRPs/finance-walmart-settlement-sync-v1.md`（回款对账）+ `docs/api/finance-payout-recon.md` §1、`docs/api/finance-walmart-bills.md`。
+
+## 2026-12-24 分页增补
+
+沿用既有操作和业务口径，取代原先每期只取首页的限制。按 [Walmart JSON 报表](https://developer.walmart.com/us-marketplace/reference/getavailablev1reconreportasjson-1) 的字节位置从零开始。实际公共网关每页请求 500 行，totalRecords 是本页条数，实测末页 nextOffset 为 -1。只按明确结束标志发布，不按短页猜测。原始明细仍仅限 RAW，期表只发布账户级白名单字段。
+
+### 操作与交接
+
+回款对账的「拉沃尔玛打款额」及定时任务均复用原权限、店铺路由与开关。缺失汇总按原规则处理，已有但不完整的汇总只补证据。失败后重新投递，首页校验一致才复用同批连续页。游标异常、分页重复或历史数据变化须核对来源，禁止手工标记完整。受控单期补页传单个正式店铺映射与 repair_date，禁止 refresh_existing。若旧通道拒绝，请按既有财务网关审批流程确认路由，禁止自动降级。
