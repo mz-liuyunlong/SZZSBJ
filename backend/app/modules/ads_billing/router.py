@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Header as HttpHeader
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -23,6 +23,8 @@ from app.modules.integration_sync.models import IntegrationSyncLock, Integration
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 
 from .publish import LA, digest, finish, publish
+from .reconcile import Report
+from .reconciliation import reconcile
 from .schemas import ADVERTISERS, KEY, REF, Batch, Claim, Line, Listing, Receipt, Store, Summary
 from .task import event, local
 
@@ -211,6 +213,38 @@ def submit(
 def receipt(run_id: UUID, lease: Lease, request: Request, db: Db) -> SuccessEnvelope[Receipt, Meta]:
     _, result, _ = held(db, run_id, lease)
     return success_response(request, data=result, meta=META)
+
+
+@router.get(
+    "/reconciliation",
+    response_model=SuccessEnvelope[Report, Meta],
+    summary="ADS 广告账期、投放和付款证据核对",
+    dependencies=[Depends(require_permission("page:ads:billing:view"))],
+)
+def reconciliation(
+    request: Request,
+    db: Db,
+    user: Annotated[Principal, Depends(require_permission("page:finance:settlement-profit:view"))],
+    refs: Annotated[frozenset[str], Depends(require_source_account_scope)],
+    month: Annotated[str, Query(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")],
+    store_code: Annotated[str | None, Query(pattern=r"^[A-Z]{2}[0-9]{4}$")] = None,
+    page: Annotated[int, Query(ge=1, le=10000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+    method: Literal["CREDIT_CARD_PANGAEA", "SELLER_CENTER_DEDUCTION"] | None = None,
+    issue: Annotated[str | None, Query(min_length=1, max_length=30)] = None,
+) -> SuccessEnvelope[Report, Meta]:
+    return success_response(
+        request,
+        data=reconcile(db, user, refs, month, store_code, page, page_size, issue, method),
+        meta={
+            **META,
+            "source_tables": (
+                "fact_ads_billing_invoices, fact_ads_billing_invoice_items, "
+                "mart_walmart_bill_periods, ods_lingxing_walmart_bill_lines, "
+                "gov_walmart_ad_daily_coverage, fact_walmart_ad_item_sp_daily"
+            ),
+        },
+    )
 
 
 @router.get("/invoices")
