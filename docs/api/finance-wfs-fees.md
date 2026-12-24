@@ -105,3 +105,9 @@ GET `/api/finance/wfs-fees/periods/reconciliation` 只读，operationId 为 reco
 matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异抵消。bill_only、report_only、unassigned、pending_period、currency_error、missing_report 分别为仅账单、仅报表、未归期、账期未就绪、币种异常、缺少对应报表。no_fees 只表示当前两侧无费用记录。金额核对不代表来源完整、自动初审或月结放行。专报缺失按来源类别提示，读取不写归期和审批状态。
 
 401 未登录，403 无权限或无店铺范围，422 参数非法。0136 只注册 field:finance:wfs-fees:amount，不给角色自动授权。上线前管理员须为授权用户配置此字段与店铺范围，结合 page:finance:wfs-fees:view 使用。账期选项、明细、汇总、核对和文件同受保护，调整与核实继续要求动作权限。回退先撤销新增字段授权，再回退 0136。
+
+## 平账接口（0137，默认不授予权限）
+
+以 /api/finance/wfs-fees/lines/{line_id} 为前缀。GET /amount-edits 按版本倒序展示原行历史。POST /amount-preview 传 currency_code=USD、expected_version 和 amount（最多四位小数的目标金额，显式 null 表示撤销）。返回报表原额、当前和拟生效金额、分类与全期前后差额、分摊预览及 preview_token。POST /amount-edits 另传预览令牌、confirmed=true、非空 reason、evidence 与 Idempotency-Key 请求头。锁定账期并重新验证快照，一次提交原行、子行、版本证据与核对结果。返回版本与审核依据。撤销使用同一命令并追加记录。
+
+要求页面、金额字段及店铺授权。预览及写入另需 action:finance:wfs-fees:amount-edit。409 包括月结、预览过期、幂等键冲突、来源未齐、分摊不守恒。确认填入最终带符号金额。amount_usd 的接口值为生效金额，report_amount_usd 为报表净额，original_amount 仍指折扣前金额。edit_conflict 表示来源变化需复核。账期增加 original_total、edited_rows。原始金额不写回，已有编辑历史禁止删表降级。

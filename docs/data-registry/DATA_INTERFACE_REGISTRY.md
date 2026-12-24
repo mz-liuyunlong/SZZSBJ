@@ -857,3 +857,7 @@ ADS-BILLING-1223 增补 · 八店授权读取和受控批次入库使用同一�
 ## 2026-12-24 WFS 账期核对查询
 
 GET /api/finance/wfs-fees/periods/reconciliation，reconcileFinanceWfsPeriods，财务 WFS 模块只读，账号 × 店铺 × 账期。来源、权限与新鲜度见[数据源决策](../data-sources/decisions/finance-wfs-period-review.md)和[接口说明](../api/finance-wfs-fees.md)。同一 PostgreSQL 快照汇总有效行，明细和汇总支持 unassigned，0136 登记金额字段，尚未部署。
+
+## WFS 平账（0137）
+
+财务 → WFS 费用明细。GET /api/finance/wfs-fees/lines/{line_id}/amount-edits，POST 同路径及 /api/finance/wfs-fees/lines/{line_id}/amount-preview。manual_wfs_amount_versions 仅追加，fact_walmart_wfs_fee_lines.override_usd 为当前投影。读写授权、撤销和冲突见[接口说明](../api/finance-wfs-fees.md)。未启用审批或利润准入。

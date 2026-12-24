@@ -24,7 +24,7 @@ from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
-from app.modules.wfs_fees import period_read, reader
+from app.modules.wfs_fees import amount_edits, period_read, reader
 from app.modules.wfs_fees.models import WalmartWfsFeeLine
 from app.modules.wfs_fees.parsing import ParseError, expand_upload
 from app.modules.wfs_fees.report_sync import page as report_page
@@ -410,6 +410,59 @@ def verify_check(
 # ---------------------------------------------------------------- 自动拉取（WF-2）
 
 LIST_PATTERN: Final = r"^[A-Z0-9_]+(,[A-Z0-9_]+)*$"
+
+
+editor = Annotated[Principal, Depends(require_permission(amount_edits.EDIT))]
+
+
+@router.post(
+    "/lines/{line_id}/amount-preview",
+    responses=ERRORS,
+    operation_id="previewFinanceWfsAmount",
+    summary="预览原行平账和分摊",
+)
+def preview_amount(
+    request: Request,
+    session: db_session,
+    principal: editor,
+    _: viewer,
+    line_id: UUID,
+    body: amount_edits.Target,
+) -> SuccessEnvelope[amount_edits.Preview, None]:
+    return success_response(
+        request, data=amount_edits.preview_for(session, principal, line_id, body)
+    )
+
+
+@router.post(
+    "/lines/{line_id}/amount-edits",
+    responses=ERRORS,
+    operation_id="editFinanceWfsAmount",
+    summary="确认平账或撤销当前平账",
+)
+def edit_amount(
+    request: Request,
+    session: db_session,
+    principal: editor,
+    _: viewer,
+    line_id: UUID,
+    body: amount_edits.Confirm,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> SuccessEnvelope[amount_edits.Record, None]:
+    data = amount_edits.save(session, principal, line_id, body, key, get_request_id(request))
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/lines/{line_id}/amount-edits",
+    responses=ERRORS,
+    operation_id="listFinanceWfsAmountEdits",
+    summary="查看原行平账记录",
+)
+def amount_history(
+    request: Request, session: db_session, principal: viewer, line_id: UUID
+) -> SuccessEnvelope[list[amount_edits.Record], None]:
+    return success_response(request, data=amount_edits.history(session, principal, line_id))
 
 
 def _split(value: str | None) -> list[str] | None:

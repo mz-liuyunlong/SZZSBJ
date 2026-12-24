@@ -139,6 +139,17 @@ class WalmartWfsFeeLine(Base):
     local_sku: Mapped[str] = mapped_column(Text, nullable=False, default="")
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    # 仅投影最新生效值。报表金额 amount_usd 与折扣前 original_amount 均不被平账改写。
+    override_usd: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    edit_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    edit_conflict: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+
+    @property
+    def effective_usd(self) -> Decimal:
+        return self.override_usd if self.override_usd is not None else self.amount_usd
+
     original_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     discount_savings: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     attribution: Mapped[str] = mapped_column(String(24), nullable=False)
@@ -161,6 +172,22 @@ class WalmartWfsFeeLine(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class AmountVersion(Base):
+    # 不级联删除财务证据。
+    __tablename__ = "manual_wfs_amount_versions"
+    __table_args__ = (UniqueConstraint("actor", "request_key", name="uq_wfs_amount_actor_request"),)
+    line_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(255))
+    request_key: Mapped[str] = mapped_column(String(128))
+    request_id: Mapped[str] = mapped_column(String(128))
+    signature: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
     )
 
 

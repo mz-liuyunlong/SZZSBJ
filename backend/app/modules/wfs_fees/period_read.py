@@ -40,6 +40,7 @@ type Status = Literal[
     "currency_error",
     "no_fees",
     "pending_period",
+    "edit_conflict",
 ]
 
 
@@ -71,6 +72,8 @@ class Period(Comparison):
     period_start_date: date | None
     period_end_date: date | None
     currency_code: str | None
+    original_total: Decimal | None
+    edited_rows: int
     differences: int
     unresolved: int
     missing_sources: list[str]
@@ -143,7 +146,9 @@ WITH bill AS (
  GROUP BY store_id,report_key,fee
 ), fees AS (
  SELECT store_id,report_key,max(report_date) AS fd,fee_type AS fee,
-        sum(amount_usd) AS r,count(*) AS nr,
+        sum(coalesce(override_usd,amount_usd)) AS r,count(*) AS nr,
+        sum(amount_usd) AS original, count(override_usd) AS edits,
+        bool_or(edit_conflict) AS conflict,
         count(*) FILTER (WHERE
             attribution IN ('unmatched','unallocated','allocated_check')) AS unresolved,
         bool_or(fee_source='storage') AS storage, bool_or(fee_source='inbound') AS inbound,
@@ -263,6 +268,8 @@ def read_periods(
             amounts.status = "unassigned"
         elif first.report_date is None and nb:
             amounts.status = "pending_period"
+        elif any(x.conflict for x in group):
+            amounts.status = "edit_conflict"
         elif nr and nb and missing:
             amounts.status = "missing_report"
         counts[amounts.status] += 1
@@ -282,6 +289,8 @@ def read_periods(
                 period_start_date=first.period_start_date,
                 period_end_date=first.period_end_date,
                 currency_code=None if invalid else "USD",
+                original_total=sum((x.original for x in group if x.nr), Decimal(0)) if nr else None,
+                edited_rows=sum(x.edits or 0 for x in group),
                 differences=sum(c.status != "matched" for c in categories),
                 unresolved=sum(x.unresolved or 0 for x in group),
                 missing_sources=missing,

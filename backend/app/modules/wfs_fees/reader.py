@@ -164,7 +164,11 @@ def _line(row: WalmartWfsFeeLine, adjusted: set[UUID]) -> WfsFeeLineRead:
         msku=row.msku,
         local_sku=row.local_sku,
         quantity=_money(row.quantity),
-        amount_usd=_money(row.amount_usd) or "0",
+        amount_usd=_money(row.effective_usd) or "0",
+        report_amount_usd=_money(row.amount_usd) or "0",
+        edit_version=row.edit_version,
+        edit_conflict=row.edit_conflict,
+        edited=row.override_usd is not None,
         original_amount=_money(row.original_amount),
         discount_savings=_money(row.discount_savings),
         attribution=row.attribution,
@@ -336,7 +340,9 @@ def summary(session: Session, f: LineFilter) -> tuple[list[WfsFeeSummaryRow], De
                 WalmartWfsFeeLine.report_date,
                 WalmartWfsFeeLine.fee_type,
                 func.count(),
-                func.sum(WalmartWfsFeeLine.amount_usd),
+                func.sum(
+                    func.coalesce(WalmartWfsFeeLine.override_usd, WalmartWfsFeeLine.amount_usd)
+                ),
             ),
             f,
         )
@@ -383,7 +389,7 @@ def attribution_totals(session: Session, f: LineFilter) -> list[WfsFeeAttributio
         select(
             WalmartWfsFeeLine.attribution,
             func.count(),
-            func.sum(WalmartWfsFeeLine.amount_usd),
+            func.sum(func.coalesce(WalmartWfsFeeLine.override_usd, WalmartWfsFeeLine.amount_usd)),
         ),
         replace(f, attribution=None),
     ).group_by(WalmartWfsFeeLine.attribution)
