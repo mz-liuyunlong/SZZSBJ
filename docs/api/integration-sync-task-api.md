@@ -146,9 +146,9 @@ GET `/api/integrations/sync-tasks/dashboard` 的 latest_runs、GET `/api/integra
 
 | 方法与后缀 | 请求与结果 |
 |---|---|
-| GET wfs-report-options | 返回 stores（店号 → 店铺代码）、diagnostic、schedule_cron（UTC，null 为关闭）。只做本地检查。 |
+| GET wfs-report-options | 返回 stores（店号 → 店铺代码）、store_names（仅可执行店铺，来自 primary 领星店铺维表）、latest_storage_month（洛杉矶时间最近可补拉月 YYYY-MM）、diagnostic、schedule_cron（UTC，null 为关闭）。只做本地检查。 |
 | POST wfs-report-preview | store_ids 必填；settlement={start,end} 与 storage_month 至少一项。返回每店每类的 store_id、store_code、report_type、start、end、action。 |
-| POST wfs-report-backfill | 可传 idempotency_key；同一操作人、配置及相同请求复用 run_id，换范围需换键。加入非空 reason 与 confirmed（按原顺序带回预览的范围字段，去除 action）。202 返回 run_id、trigger_type、status、retry_of_run_id。Worker 重查范围，执行状态见任务记录。 |
+| POST wfs-report-backfill | 可传 idempotency_key；同一操作人、配置及相同请求复用 run_id，换范围需换键。加入非空 reason 与 confirmed（按原顺序带回预览的范围字段，去除 action）。202 返回 run_id、trigger_type、status、retry_of_run_id。Worker 重查范围，确认一次后系统按原范围自动跟进，不依赖日常定时。执行状态见任务记录。 |
 
 结算使用洛杉矶已结束日期，闭区间最多 45 天。仓储用 YYYY-MM 展开为月首月末，上月从本月 3 日起可选。提交、重试和出站均复查授权。options、preview 不调外部平台。403 表示授权不足；422 表示日期或选择无效；409 包括线路未就绪、范围变化、已阻塞或需要人工复核。旧运行没有范围快照时请重新选择。来源和步骤见[数据源决策](../data-sources/decisions/finance-wfs-report-backfill-decision.md)及[财务运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
 

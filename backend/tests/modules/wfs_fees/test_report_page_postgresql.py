@@ -315,6 +315,7 @@ def test_status_flags_route_not_ready_and_recent_failures(session):
         error_code="WFS_REPORT_ROUTE_SSH_FAILED",
         warnings=[{"text": "线路未就绪", "route_not_ready_since": since.isoformat()}],
     )
+    _job(session, A, STORAGE, "failed", error_code="WFS_REPORT_CANCELLED_BY_USER", updated_at=T0)
     _job(session, B, STORAGE, "failed", updated_at=T0 - timedelta(days=2))
     _job(session, B, SETTLEMENT, "failed", updated_at=T0 - timedelta(days=8))  # 7 天外不算
     status = page.sync_status(session, now=T0, stores=CODES, env=ENV)

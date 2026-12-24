@@ -218,6 +218,74 @@ class WalmartWfsFeeReportsHandler:
                 found.setdefault(job.store_code, job.error_code or "WFS_REPORT_ROUTE_NOT_READY")
         return [f"{code}:{error}" for code, error in sorted(found.items())]
 
+    def follow_up(self) -> int:
+        """One due step per scheduler tick, no new planning or unscoped job discovery."""
+        from sqlalchemy import func, select
+
+        from app.modules.integration_sync.models import (
+            IntegrationSyncConfig as Config,
+        )
+        from app.modules.integration_sync.models import (
+            IntegrationSyncRunWorkItem as Item,
+        )
+        from app.modules.wfs_fees.report_models import ACTIVE_STATUSES
+        from app.modules.wfs_fees.report_models import WalmartWfsReportJob as Job
+        from app.modules.wfs_fees.report_sync.steps import claim_due
+        from app.modules.wfs_fees.service import SOURCE_REF
+
+        now = self._clock()
+        run = IntegrationSyncRun
+        params = Item.request_safe_params
+        # Match the immutable selection as well as the current owner. Old snapshots
+        # without opt-in and finance-page/global jobs are never picked up here.
+        due = self.session.scalar(
+            select(Job.id)
+            .join(run, run.id == Job.last_run_id)
+            .join(Config, Config.id == run.config_id)
+            .join(IntegrationInterface, IntegrationInterface.id == run.interface_id)
+            .join(Item, Item.run_id == run.id)
+            .where(
+                Job.source_account_ref == SOURCE_REF,
+                Job.status.in_(ACTIVE_STATUSES),
+                Job.next_action_at <= now,
+                Job.error_code.is_distinct_from("WFS_REPORT_SUBMIT_PENDING_REVIEW"),
+                Job.report_type.in_(("SETTLEMENT", "WFS_STORAGE_FEE")),
+                run.provider == WALMART_WFS_FEE_PROVIDER,
+                run.interface_key == SPEC.interface_key,
+                run.trigger_type.in_(("backfill", "retry")),
+                Config.is_enabled.is_(True),
+                Config.interface_id == run.interface_id,
+                Config.source_account_ref == run.source_account_ref,
+                IntegrationInterface.outbound_enabled.is_(True),
+                IntegrationInterface.handler_key == SPEC.handler_key,
+                Item.status == "succeeded",
+                params["auto_follow_up"].as_boolean().is_(True),
+                params["store_id"].astext == Job.store_id,
+                params["store_code"].astext == Job.store_code,
+                params["report_type"].astext == Job.report_type,
+                params["start"].astext == func.to_char(Job.period_start, "YYYY-MM-DD"),
+                params["end"].astext == func.to_char(Job.period_end, "YYYY-MM-DD"),
+            )
+            .order_by(Job.next_action_at, Job.created_at, Job.id)
+            .limit(1)
+            .with_for_update(of=Job, skip_locked=True)
+        )
+        if due is None:
+            return 0
+        # run_step rechecks actor permissions, config and route before any provider call.
+        claimed = claim_due(self.session, now, job_ids=[due], max_steps=1)
+        self.session.commit()
+        if not claimed:
+            return 0
+        dispatch = self._dispatch or self._production_dispatch()
+        try:
+            dispatch(claimed[0])
+        except Exception:
+            self._release(claimed[0])
+            logger.warning("wfs_follow_up_dispatch_deferred job_id=%s", due)
+            return 0
+        return 1
+
     def _release(self, item: object) -> None:
         """投 Celery 失败（broker 不可用）：就地还原 token 和租约。
 
