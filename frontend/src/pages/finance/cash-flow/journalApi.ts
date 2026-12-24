@@ -3,6 +3,7 @@
  * 数据来源由 VITE_FINANCE_CASH_SOURCE 决定：demo 读 Demo 快照，api 读接口；不设时开发环境 demo、正式构建 api。
  * 接口结果转成页面现有的 CashSnapshot 结构，页面组件不用分两套。金额后端按字符串给，这里才转数字，只用来显示。
  */
+import { journalRequestId } from "./journalRequestId";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import type { CashAccount, CashLine, CashSnapshot, FeishuApproval } from "@/pages/finance/localFinData";
@@ -283,7 +284,7 @@ export const attachedText = (result: LineEventResult, typed: string, prefix = ""
 export async function postLineEvent(line: LiveCashLine, kind: LineEventKind, fields: { payload?: Record<string, unknown>; reason?: string } = {}) {
   const { data } = await backendRequest<LineEventResult>(`${BASE}/lines/${line.uid}/events`, {
     method: "POST",
-    body: JSON.stringify({ kind, payload: fields.payload ?? {}, reason: fields.reason, expected_version: line.version, idempotency_key: crypto.randomUUID() }),
+    body: JSON.stringify({ kind, payload: fields.payload ?? {}, reason: fields.reason, expected_version: line.version, idempotency_key: journalRequestId() }),
   });
   return data;
 }
@@ -292,7 +293,7 @@ export async function postLineEvent(line: LiveCashLine, kind: LineEventKind, fie
 export async function postPairEvent(lines: LiveCashLine[], kind: "pair" | "unpair", reason?: string) {
   const { data } = await backendRequest<{ pair_id: string; lines: { line_uid: string; version: number }[] }>(`${BASE}/lines/pair-events`, {
     method: "POST",
-    body: JSON.stringify({ kind, lines: lines.map((line) => ({ line_uid: line.uid, expected_version: line.version })), reason, idempotency_key: crypto.randomUUID() }),
+    body: JSON.stringify({ kind, lines: lines.map((line) => ({ line_uid: line.uid, expected_version: line.version })), reason, idempotency_key: journalRequestId() }),
   });
   return data;
 }

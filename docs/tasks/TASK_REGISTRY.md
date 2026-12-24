@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| rbac511-grants | 上线补权 S01–S08 | Backend | approved | rbac1/bl02 | codex/rbac1-bl02 | 30d4143e | [PRP](../../PRPs/rbac-phase1-grants.md) | 一次性补权、回退、日记账兼容与提示 | — | — | 247 隔离演练和浏览器验证 | active | 不合并、不上线 | 负责人评审 | 负责人确认并入 #511 |
 | rbac1-bl02 | 权限一期集成验收（BL01、A01–A07、J01、BL02） | Architect | approved | rbac1/bl02 | codex/rbac1-bl02 | e26b7bbb | [PRP](../../PRPs/rbac-phase1.md) | 角色授权、日记账、相关页面及验证 | — | — | 隔离库、前端、浏览器、回退 | active | 不合并、不上线 | 负责人评审 | 2026-12-24 负责人批准汇总为一个 PR |
 | ads-usd-1223 | ADS 八店账单币种校正 | Backend Engineer | approved | ads-usd | codex/ads-billing-usd | 37f1583c | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS 导入、测试、文档 | — | — | 八店文件离线核验 | active | 不写生产 | 待部署 | 负责人确认八店美元 |
 | ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |

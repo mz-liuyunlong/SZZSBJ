@@ -1,0 +1,42 @@
+{
+  "template": "rbac511-v1",
+  "environment": "test",
+  "database": "rbac511_accept_test",
+  "release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "expires": "2000-01-01T00:00:00Z",
+  "roles": {
+    "finance": {
+      "key": "finance",
+      "id": "00000000-0000-4000-8000-000000000001"
+    },
+    "operations": {
+      "key": "operations",
+      "id": "00000000-0000-4000-8000-000000000002"
+    },
+    "admin": {
+      "key": "admin",
+      "id": "00000000-0000-4000-8000-000000000003"
+    },
+    "supervisor": {
+      "key": "supervisor",
+      "id": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  "accounts": [
+    "T00",
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "T06",
+    "T07",
+    "T08",
+    "T09",
+    "T10",
+    "T11",
+    "T12",
+    "T13",
+    "T14"
+  ]
+}

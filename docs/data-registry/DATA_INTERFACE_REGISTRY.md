@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## RBAC511 上线自动补权
+
+[授权工具](../delivery/rbac-phase1/grants.md) 复用应用 IAM 会话、权限、角色、用户与范围和审计。仅写批准的角色与增量授权、逆差集和审计。资金账户、流水及审核证据只读。没有新表、外部调用或 HTTP API。[数据源决策](../data-sources/decisions/iam-rbac-phase1-decision.md)。
+
 ## ADS-BILLING-1223 · 仅 CN2501 本机试点
 
 [决策](../data-sources/decisions/ads-billing-decision.md) · [API](../api/ads-billing-cn2501.md) · [PRP](../../PRPs/ads-billing-cn2501.md)。Windows → /api/ads/billing/device → gov_ads_billing_attempts → Celery → fact_ads_billing_invoices / fact_ads_billing_invoice_items → GET /api/ads/billing/invoices 和单据详情。任务中心按账户范围返回 ads_billing_progress。状态 candidate，禁止用于财务结算或生产。

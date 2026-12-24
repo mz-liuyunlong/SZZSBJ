@@ -3,6 +3,7 @@
  * 内容取自「数据导入」的「现金流账户报表」一项：交表节点、文件格式、各账户最近一次导入与覆盖范围。
  * 开发环境读 imports.json，上传按钮置灰（LOCKED_TIP）；正式构建读接口，可以上传。交表人一律写角色。
  */
+import { journalRequestId } from "./journalRequestId";
 import { Alert, Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from "antd";
 import { BackendRequestError } from "@/api/backendApi";
 import { useRef, useState } from "react";
@@ -93,7 +94,7 @@ function LiveImportDrawer({ open, onClose }: { open: boolean; onClose: () => voi
   const upload = async (files: File[]) => {
     if (!files.length) return;
     setUploading(true);
-    const importId = crypto.randomUUID();
+    const importId = journalRequestId();
     const started = files.map((file, index): UploadRow => ({ key: `${importId}-${index}`, name: file.name }));
     setRows(started);
     for (const [index, file] of files.entries()) {

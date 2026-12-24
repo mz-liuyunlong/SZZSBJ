@@ -32,6 +32,7 @@ for (const canImport of [false, true]) {
 test("经办只用日记账范围账户提交手工流水", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-journal"));
   const calls: string[] = [];
+  await page.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined }));
   const writes: unknown[] = [];
   await page.route("**/api/**", async (route) => {
     const request = route.request();
@@ -57,11 +58,13 @@ test("经办只用日记账范围账户提交手工流水", async ({ page }) => 
   await page.goto("/#/finance/cash/journal");
   await page.getByRole("button", { name: "手工录入" }).click();
   const modal = page.getByRole("dialog");
+  await expect(modal).toContainText("联系管理员核验");
+  await expect(modal).not.toContainText("剔除");
   await modal.getByPlaceholder("正数，方向看上面").fill("8.50");
   await modal.getByPlaceholder(/例如：期初余额/).fill("合成经办测试");
   await modal.getByRole("button", { name: /^保\s*存$/ }).click();
   await expect.poll(() => writes.length).toBe(1);
-  expect(writes[0]).toMatchObject({ account_key: "CASH_CNY", description: "合成经办测试" });
+  expect(writes[0]).toMatchObject({ idempotency_key: expect.stringMatching(/^[a-f0-9-]{36}$/), account_key: "CASH_CNY", description: "合成经办测试" });
   expect(calls).not.toContain("/api/finance/cashflow/accounts/admin");
   expect(calls).not.toContain("/api/finance/cashflow/approvals/sync");
 });
