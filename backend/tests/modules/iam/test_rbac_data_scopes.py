@@ -294,3 +294,23 @@ def test_super_admin_can_assign_role_with_wildcard_scope() -> None:
         ("admin",),
     )
     repository.permissions_for_roles.assert_not_called()
+
+
+def test_finance_store_read_only_and_preserved_by_role_editor():
+    from pydantic import ValidationError
+
+    from app.modules.iam.rbac_schemas import RoleDataScopeUpdateRequest
+
+    service, repo = _service()
+    repo.get_role_data_scopes.return_value = [{"scope_type": "finance_store", "scope_value": "8"}]
+    with pytest.raises(ValidationError):
+        RoleDataScopeUpdateRequest.model_validate({"items": repo.get_role_data_scopes.return_value})
+    service.update_role_data_scopes(
+        actor=Principal("1", frozenset({"*"})),
+        role_key="demo",
+        payload=RoleDataScopeUpdateRequest(items=[]),
+        audit=AuditContext(),
+    )
+    repo.set_role_data_scopes.assert_called_once_with(
+        role_key="demo", scopes=(("finance_store", "8"),)
+    )

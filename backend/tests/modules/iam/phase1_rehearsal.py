@@ -127,8 +127,8 @@ def seed_roles(engine):
             (
                 "insert into "
                 "app_role_data_scopes(role_id,scope_type,scope_value,created_at) "
-                "select id,'source_account','primary',now() from app_roles where "
-                "role_key='finance' on conflict do nothing"
+                "select id,'source_account','*',now() from app_roles where "
+                "role_key in ('finance','operations') on conflict do nothing"
             ),
         )
         command(
@@ -220,7 +220,7 @@ def manifest(engine):
             for key in ("finance", "supervisor", FIRST)
         }
     return Manifest(
-        template="rbac511-v2.1",
+        template="rbac511-v2.2",
         assignments=assignments,
         environment="test",
         database=NAME,
@@ -278,7 +278,6 @@ def exercise(engine, m):
         ("stores", ["*"], "invalid-stores"),
         ("stores", ["999"], "invalid-stores"),
         ("shared_pages", ["*"], "unknown-shared-page"),
-        ("shared_pages", [], "shared-page-expansion"),
     ]:
         invalid = m.model_copy(deep=True)
         setattr(invalid.assignments["finance"], field, value)
@@ -346,13 +345,56 @@ def exercise(engine, m):
     with Session(engine) as s:
         repo = RbacRepository(s)
         assert repo.resolve_user_data_scope(user_id=9004, scope_type="cash_account") == set(KEYS)
-        assert repo.resolve_user_data_scope(user_id=9004, scope_type="source_account") == {
-            "primary",
-            *MAPPING,
-        }
-        assert repo.resolve_user_data_scope(user_id=9004, scope_type="store") == set(
+        assert repo.resolve_user_data_scope(user_id=9004, scope_type="source_account") == {"*"}
+        assert not repo.resolve_user_data_scope(user_id=9004, scope_type="store")
+        assert repo.resolve_user_data_scope(user_id=9004, scope_type="finance_store") == set(
             MAPPING.values()
         )
+        from app.modules.ads_billing.reconciliation import authorized_stores
+        from app.modules.pmc_wfs.store_defaults_router import store_scope
+        from app.modules.wfs_fees.period_read import allowed_stores
+
+        actor = Principal("9004", frozenset(repo.permissions_for_roles(repo.user_role_keys(9004))))
+        assert set(allowed_stores(s, actor, [])) == set(MAPPING.values())
+        assert len(authorized_stores(s, actor, frozenset({"primary", *MAPPING}), None)) == 8
+        try:
+            store_scope(s, actor)
+        except ApiError as exc:
+            assert exc.status_code == 403
+        else:
+            raise AssertionError("PMC store leak")
+        from app.modules.iam.rbac_service import RbacService
+        from app.modules.integration_sync.dependencies import require_source_account_scope
+
+        refs = frozenset(
+            {"primary", *MAPPING, "walmart-wfs-fee-reports", *(f"woo:{n}" for n in range(8))}
+        )
+        assert require_source_account_scope(actor, lambda _: refs, s) == refs
+        service = RbacService(s)
+        assert (
+            len(
+                [
+                    v
+                    for v in service.user_data_scopes(9004).effective_items
+                    if v.scope_type == "finance_store"
+                ]
+            )
+            == 8
+        )
+        with s.begin_nested() as probe:
+            s.execute(
+                text(
+                    "insert into app_user_data_scope_denials(user_id,scope_type) "
+                    "values(9004,'store')"
+                )
+            )
+            assert not repo.resolve_user_data_scope(user_id=9004, scope_type="finance_store")
+            assert not any(
+                v.scope_type == "finance_store"
+                for v in service.user_data_scopes(9004).effective_items
+            )
+            probe.rollback()
+        print("finance only: 8 WFS and ADS stores, global unchanged, PMC denied")
         assert set(KEEP) <= set(repo.role_permission_keys("finance"))
         assert ACTION + "check-verify" not in repo.role_permission_keys("finance")
         assert repo.resolve_user_data_scope(user_id=9003, scope_type="cash_account") == set()

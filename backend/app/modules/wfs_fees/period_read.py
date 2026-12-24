@@ -125,7 +125,9 @@ def allowed_stores(
     )
     if not sources.intersection({"*", SOURCE_REF}):
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
-    values = repo.resolve_user_data_scope(user_id=int(principal.user_id), scope_type="store")
+    values = repo.resolve_user_data_scope(
+        user_id=int(principal.user_id), scope_type="finance_store"
+    )
     if "*" in values:
         return requested or None
     if not values or set(requested) - values:

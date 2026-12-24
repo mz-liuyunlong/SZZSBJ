@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import Principal
 
-from .phase1_access import TYPES, impact, lost, members, sections
+from .phase1_access import BATCH_TYPES, impact, lost, members, sections
 from .phase1_plan import FIRST, HEAD, NEW_ROLE, Manifest, digest, proposal, public_diff, require
 from .phase1_snapshot import check_effective, finance, listing_delivery, snapshot
 from .rbac_service import AuditContext, RbacService
@@ -78,7 +78,7 @@ def change(s, actor, batch, expected, original, delta, undo):
         perms = items["permissions"]
         cash = items["cash"]
         scopes = [("cash_account", v) for v in cash] + [
-            (k, v) for k in TYPES for v in items.get(k, [])
+            (k, v) for k in BATCH_TYPES for v in items.get(k, [])
         ]
         if not perms and not scopes:
             continue
@@ -208,7 +208,7 @@ def execute(
     require(v2 or manifest.assignments is None, "v1-fields")
     require(v2 or mode in ("inventory", "verify", "rollback"), "v2-required")
     if mode in ("plan", "apply"):
-        require(manifest.template == "rbac511-v2.1", "v2.1-required")
+        require(manifest.template == "rbac511-v2.2", "v2.2-required")
     if write and v2:
         s.execute(
             text(
@@ -219,12 +219,14 @@ def execute(
                 "audit_wfs_period_actions IN SHARE MODE"
             )
         )
-    state = snapshot(s, v2=v2, legacy=not v2)
+    state = snapshot(s, v2=v2, legacy=not v2, isolated=manifest.template == "rbac511-v2.2")
     money = finance(s, state)
     if mode == "inventory":
         return {
             "schema": state["schema"],
-            "personal_simulation": impact(manifest, state) if v2 else [],
+            (
+                "scope_simulation" if manifest.template == "rbac511-v2.2" else "personal_simulation"
+            ): impact(manifest, state) if v2 else [],
             "listing_delivery": listing_delivery(s) if v2 else [],
             "state": digest(state),
             "people": public_diff(state, state),
@@ -311,7 +313,7 @@ def execute(
                             target["roles"][k]["permissions"],
                         ),
                         "scope_add": {
-                            kind: [digest(x)[:12] for x in v.get(kind, [])] for kind in TYPES
+                            kind: [digest(x)[:12] for x in v.get(kind, [])] for kind in BATCH_TYPES
                         },
                         "already": state["roles"].get(k, {}).get("permissions", []),
                         "add_accounts": len(v["cash"]),
@@ -335,7 +337,7 @@ def execute(
         )
         actor, reviewer = authorize(s, approval, batch, mode, plan_id)
     change(s, actor, batch, target, state, delta, mode == "rollback")
-    actual = snapshot(s, v2=v2, legacy=not v2)
+    actual = snapshot(s, v2=v2, legacy=not v2, isolated=manifest.template == "rbac511-v2.2")
     require(actual == target, "unexpected-grants")
     check_effective(s, actual)
     require(finance(s, actual) == money, "financial-change")

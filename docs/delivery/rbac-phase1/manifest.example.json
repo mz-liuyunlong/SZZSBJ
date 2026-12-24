@@ -1,5 +1,5 @@
 {
-  "template": "rbac511-v2.1",
+  "template": "rbac511-v2.2",
   "environment": "test",
   "database": "rbac511_accept_test",
   "release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

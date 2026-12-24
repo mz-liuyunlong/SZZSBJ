@@ -237,14 +237,20 @@ def execute(s, mode, m, approval):
         require(len(lines) == 523 and before["locked_months"] == 24, "ledger-drift")
         prior = inspect_targets(s, m, lines)
         iam = snapshot(s)
+        from .supplement import attribution
+
+        require(m.supplement is not None, "supplement-required")
+        attachment = attribution(s, m.supplement, lines, prior)
         blocked = finance(s, iam)
+        projected = finance(s, iam, supplement=attachment)
+        require(projected["uncovered"] == len(m.targets), "unresolved-supplement")
         require(
             blocked["locked_lines"] == 346
             and blocked["stages"] == {"todo": 30, "ok1": 113, "ok2": 380},
             "stage-drift",
         )
-        require(blocked["uncovered"] == len(m.targets), "other-uncovered")
-        plan = digest([identity, iam, before, blocked])
+        require(blocked["uncovered"] == len(m.targets) + 11, "other-uncovered")
+        plan = digest([identity, iam, before, blocked, attachment])
         if mode == "plan":
             return {
                 "status": "preview",
@@ -252,7 +258,9 @@ def execute(s, mode, m, approval):
                 "changed": False,
                 "protected_count": 380,
                 "target_count": len(m.targets),
-                "uncovered_before": len(m.targets),
+                "uncovered_before": blocked["uncovered"],
+                "supplement_count": 11,
+                "supplement_proof": digest(attachment),
                 "expected_after": 0,
                 "ledger": before,
                 "members": [
@@ -284,6 +292,7 @@ def execute(s, mode, m, approval):
     )
     kind = REVERT if undo else CORRECT
     record = {
+        **({"supplement": attachment} if not undo else {}),
         "identity": identity,
         "plan": plan,
         "kind": kind,
@@ -312,7 +321,10 @@ def execute(s, mode, m, approval):
         "transition-count",
     )
     totals = finance(s, snapshot(s))
-    require(totals["uncovered"] == (len(m.targets) if undo else 0), "coverage-mismatch")
+    require(
+        totals["uncovered"] == (len(m.targets) + (11 if m.supplement else 0) if undo else 0),
+        "coverage-mismatch",
+    )
     return {**check, "changed": True, "finance": totals}
 
 

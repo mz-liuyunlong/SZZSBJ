@@ -365,7 +365,7 @@ export async function saveRoleDataScopes(
       method: "PUT",
       body: JSON.stringify({
         replace_cash_accounts: true,
-        items: normalizedItems.map((item) => ({
+        items: normalizedItems.filter((item) => item.scopeType !== "finance_store").map((item) => ({
           scope_type: item.scopeType,
           scope_value: item.scopeValue,
         })),

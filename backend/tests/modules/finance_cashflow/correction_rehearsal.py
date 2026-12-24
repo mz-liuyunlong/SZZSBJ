@@ -99,6 +99,50 @@ def seed(engine):
                         created_at=tick + timedelta(microseconds=4),
                     )
                 )
+        # Single supplemental batch and file. Keep a different original file.
+        s.flush()
+
+        def raw(key):
+            return s.execute(
+                text(
+                    "select first_import_id,first_raw_file_id from "
+                    "std_finance_cashflow_lines where line_uid=:k"
+                ),
+                {"k": key},
+            ).one()
+
+        batch_id, file_id = raw(ids[-1])
+        original = raw(ids[-12])[1]
+        args = {"batch": batch_id, "file": file_id, "orig": original, "keys": ids[-11:]}
+        s.execute(
+            text(
+                "update raw_finance_cashflow_files set provider='pingpong' "
+                "where file_id in (:orig,:file)"
+            ),
+            args,
+        )
+        s.execute(
+            text(
+                "update landing_finance_cashflow_imports set uploader='service:9000' "
+                "where import_id=:batch"
+            ),
+            args,
+        )
+        s.execute(
+            text(
+                "update std_finance_cashflow_lines set first_import_id=:batch,"
+                "last_import_id=:batch,first_raw_file_id=:file,last_raw_file_id=:file "
+                "where line_uid=any(:keys)"
+            ),
+            args,
+        )
+        s.execute(
+            text(
+                "update std_finance_cashflow_line_occurrences set import_id=:batch,"
+                "raw_file_id=:file where line_uid=any(:keys)"
+            ),
+            args,
+        )
         s.commit()
     print("seeded 523 synthetic lines")
 
@@ -109,6 +153,18 @@ def roster(engine):
             s.scalars(text("select line_uid from std_finance_cashflow_lines order by description"))
         )
         assert len(ids) == 523
+        original, sha = s.execute(
+            text(
+                "select f.file_id,f.sha256 from raw_finance_cashflow_files f "
+                "join std_finance_cashflow_lines l on l.first_raw_file_id=f.file_id "
+                "where l.line_uid=:k"
+            ),
+            {"k": ids[-12]},
+        ).one()
+        bid = s.scalar(
+            text("select first_import_id from std_finance_cashflow_lines where line_uid=:k"),
+            {"k": ids[-1]},
+        )
     m = CorrectionManifest(
         template="review511-v2",
         batch="RC511-rehearse",
@@ -116,6 +172,9 @@ def roster(engine):
         environment="test",
         release="b" * 40,
         expires=datetime(2099, 1, 1, tzinfo=UTC),
+        supplement=dict(
+            original_file=original, original_sha=sha, handler=9000, import_id=bid, lines=ids[-11:]
+        ),
         original=ids[:75],
         targets=ids[:113],
         protected=ids[113:493],
@@ -152,20 +211,17 @@ def scenario(engine, branch):
             lambda: batch.run(engine, "plan", m.model_copy(update={"protected_digest": "0" * 64})),
             "protected-drift",
         )
-        # Dirty synthetic imports are rolled back before the clean rehearsal.
         from app.modules.iam.phase1_snapshot import finance, snapshot
 
+        for field, value, code in [
+            ("handler", 9001, "wrong-original-actor"),
+            ("original_sha", "0" * 64, "wrong-original-actor"),
+            ("lines", [m.supplement.lines[0]] * 11, "supplement-roster"),
+        ]:
+            bad = m.model_copy(deep=True)
+            setattr(bad.supplement, field, value)
+            grants.blocked(lambda bad=bad: batch.run(engine, "plan", bad), code)
         with Session(engine) as s:
-            assert (
-                s.execute(
-                    text(
-                        "update landing_finance_cashflow_imports set uploader='service:9000' "
-                        "where import_id in (select first_import_id "
-                        "from std_finance_cashflow_lines where account_key in ('T15','T16'))"
-                    )
-                ).rowcount
-                == 11
-            )
             report = finance(s, snapshot(s, v2=True))
             assert report["uncovered"] == 124 and len(report["unverified_imports"]) == 11
             assert "service:9000" not in str(report)
@@ -173,11 +229,11 @@ def scenario(engine, branch):
             s.rollback()
     plan = batch.run(engine, "plan", m)
     before = plan["ledger"]
-    assert plan["uncovered_before"] == 113 and before["locked_months"] == 24
+    assert plan["uncovered_before"] == 124 and before["locked_months"] == 24
     gm = grants.manifest(engine)
     old = grants.run(engine, "plan", gm, grants.BATCH)
-    assert old["finance"]["uncovered"] == 113 and old["finance"]["locked_lines"] == 346
-    print("baseline 523 / 30 todo / 113 blocked / 380 final / 24 locked months")
+    assert old["finance"]["uncovered"] == 124 and old["finance"]["locked_lines"] == 346
+    print("baseline 523 / 30 todo / 124 blocked / 380 final / 24 locked months")
     auth = authorize("apply", m.batch, plan["plan"], users)
 
     def apply():
@@ -223,6 +279,21 @@ def scenario(engine, branch):
     assert out["finance"]["stages"] == {"todo": 143, "ok2": 380}
     assert out["finance"]["locked_lines"] == 346
     assert not apply()["changed"]
+    from app.modules.finance_cashflow.models import FinanceCashLine
+    from app.modules.finance_cashflow.review_evidence import check_review, evidence
+
+    with Session(engine) as s:
+        for uid in m.supplement.lines:
+            line = s.get(FinanceCashLine, uid)
+            assert evidence(s, line)[0] == {"9000"}
+            try:
+                check_review(s, line, "9000", "review1_pass")
+            except ApiError:
+                pass
+            else:
+                raise AssertionError("supplement self-review")
+            check_review(s, line, "9001", "review1_pass")
+        print("11 bound, self-review denied, independent reviewer allowed")
     with Session(engine) as s:
         assert all(s.get(State, uid).review_note is None for uid in m.targets)
     forecast = grants.run(engine, "plan", gm, grants.BATCH)
@@ -249,7 +320,7 @@ def scenario(engine, branch):
         assert grants.run(engine, "rollback", gm, grants.BATCH, undo)["verified"]
         migrate("downgrade", BASE)
         back = batch.run(engine, "rollback", m, revoke)
-        assert back["verified"] and back["finance"]["uncovered"] == 113
+        assert back["verified"] and back["finance"]["uncovered"] == 124
         assert not batch.run(engine, "rollback", m, revoke)["changed"]
         assert not apply()["changed"]
         with Session(engine) as s:

@@ -14,6 +14,7 @@ from . import journal as j
 from .models import FinanceCashLine, FinanceCashLineState
 from .month_guard import closed_months
 from .review_evidence import CORRECTIONS, REVIEWS, evidence, replay
+from .supplement import Supplement
 
 
 class CorrectionManifest(BaseModel):
@@ -27,10 +28,17 @@ class CorrectionManifest(BaseModel):
     targets: list[str] = Field(min_length=75, max_length=113)
     protected: list[str] = Field(min_length=380, max_length=380)
 
+    supplement: Supplement | None = None
     original: list[str] | None = None
     protected_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     def check(self):
+        if self.supplement is not None:
+            require(
+                self.template == "review511-v2"
+                and not set(self.supplement.lines).intersection(self.targets + self.protected),
+                "supplement-overlap",
+            )
         if self.template == "review511-v2":
             require(
                 len(self.targets) == 113

@@ -435,6 +435,12 @@ class RbacService:
                 if s.scope_type == "cash_account"
             )
         self._assert_actor_can_grant_scopes(actor, scopes)
+        # The release batch is the sole writer. A generic editor cannot remove this cap.
+        scopes += tuple(
+            (item.scope_type, item.scope_value)
+            for item in before.items
+            if item.scope_type == "finance_store"
+        )
         self.repository.set_role_data_scopes(role_key=role_key, scopes=scopes)
         after = RoleDataScopeRead(
             role_key=role_key,
@@ -501,6 +507,15 @@ class RbacService:
             for item in role_items
             if item.scope_type not in user_types and item.scope_type not in denied
         ]
+        if any(row.scope_type == "finance_store" for row in role_items):
+            allowed = self.repository.resolve_user_data_scope(
+                user_id=user_id, scope_type="finance_store"
+            )
+            effective_items = [
+                item
+                for item in effective_items
+                if item.scope_type != "finance_store" or item.scope_value in allowed
+            ]
         version = sha256(
             json.dumps(
                 [

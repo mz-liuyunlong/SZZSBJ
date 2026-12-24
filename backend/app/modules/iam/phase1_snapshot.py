@@ -19,21 +19,25 @@ def rows(s, sql):
     return [tuple(row) for row in s.execute(text(sql))]
 
 
-def expand_scopes(s, roles, users):
+def expand_scopes(s, roles, users, isolated=False):
     from app.modules.ads_billing.schemas import ADVERTISERS
 
     from .phase1_access import TYPES
 
     for r in roles.values():
         r.update(store=[], source_account=[])
+        if isolated:
+            r["finance_store"] = []
     for u in users.values():
         u.update(store=[], source_account=[], blocked=[])
+        if isolated:
+            u["finance_store"] = []
     for key, kind, v in rows(
         s,
         "select role_key,scope_type,scope_value from app_role_data_scopes "
         "join app_roles on role_id=id order by 1,2,3",
     ):
-        if kind in TYPES:
+        if kind in TYPES or (isolated and kind == "finance_store"):
             roles[key][kind].append(v)
     for uid, kind, v in rows(
         s, "select user_id,scope_type,scope_value from app_user_data_scopes order by 1,2,3"
@@ -61,7 +65,7 @@ def expand_scopes(s, roles, users):
     }
 
 
-def snapshot(s: Session, *, v2=False, legacy=False):
+def snapshot(s: Session, *, v2=False, legacy=False, isolated=False):
     from .phase1_access import ACTION, AMOUNT, BILLING, NEW, PROFIT, WFS
 
     version = s.execute(text("select version_num from alembic_version")).scalar_one()
@@ -170,6 +174,11 @@ def snapshot(s: Session, *, v2=False, legacy=False):
         ),
     )
     catalog = rows(s, "select permission_key,is_active,risk_level from app_permissions order by 1")
+    exclude = (
+        "('cash_account','store','source_account','finance_store')"
+        if isolated
+        else "('cash_account','store','source_account')"
+    )
     baseline = [
         [item for item in catalog if item[0] not in NEW_ACTIONS | extra],
     ] + [
@@ -178,8 +187,7 @@ def snapshot(s: Session, *, v2=False, legacy=False):
             (
                 "select role_id,scope_type,scope_value from app_role_data_scopes "
                 + (
-                    "where scope_type not in ('cash_account','store','source_account') "
-                    "order by 1,2,3"
+                    f"where scope_type not in {exclude} order by 1,2,3"
                     if v2
                     else "where scope_type<>'cash_account' order by 1,2,3"
                 )
@@ -190,7 +198,7 @@ def snapshot(s: Session, *, v2=False, legacy=False):
         )
     ]
     return {
-        **(expand_scopes(s, roles, users) if v2 else {}),
+        **(expand_scopes(s, roles, users, isolated) if v2 else {}),
         "schema": version,
         "catalog": digest(catalog),
         "roles": roles,
@@ -210,7 +218,7 @@ def check_effective(s, state):
         if "blocked" in u:
             from .phase1_access import TYPES, scope
 
-            for kind in TYPES:
+            for kind in (*TYPES, "finance_store") if "finance_store" in u else TYPES:
                 require(
                     sorted(repo.resolve_user_data_scope(user_id=int(uid), scope_type=kind))
                     == scope(state, uid, kind),
@@ -227,7 +235,7 @@ def check_effective(s, state):
         )
 
 
-def finance(s, state):
+def finance(s, state, *, supplement=None):
     # Only the existing super admins are assigned to cover reviews in D5.
     reviewers = [uid for uid, u in state["users"].items() if u["active"] and u["super"]]
     stages = Counter()
@@ -248,7 +256,7 @@ def finance(s, state):
         second = stage == j.STAGE_OK1
         need = 1 if second else 2
         try:
-            uploaders, events = evidence(s, line)
+            uploaders, events = evidence(s, line, supplement=supplement)
         except ApiError:
             missing += 1
             unresolved.append(

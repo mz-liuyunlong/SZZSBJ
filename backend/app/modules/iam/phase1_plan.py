@@ -86,7 +86,7 @@ class Binding(BaseModel):
 
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    template: Literal["rbac511-v1", "rbac511-v2", "rbac511-v2.1"]
+    template: Literal["rbac511-v1", "rbac511-v2", "rbac511-v2.1", "rbac511-v2.2"]
     assignments: dict[str, access.Assignment] | None = None
     environment: Literal["test", "local", "dev", "staging", "production"]
     database: str
@@ -136,6 +136,16 @@ def public_diff(before, after):
                             }
                             for k in access.TYPES
                         },
+                        **(
+                            {
+                                "finance_store_after": [
+                                    digest(v)[:12]
+                                    for v in access.scope(after, uid, "finance_store")
+                                ]
+                            }
+                            if "finance_store" in u
+                            else {}
+                        ),
                         "denied": u["blocked"],
                         "lost": access.lost(old["permissions"], new["permissions"]),
                         "add_by_module": access.sections(
@@ -173,7 +183,9 @@ def proposal(m, state):
     require(len({b.id for b in m.roles.values()}) == 4, "duplicate-role")
     require(set(m.roles) == set(REQUIRED), "bindings")
     require(
-        len(m.accounts) == len(set(m.accounts)) == (17 if m.template == "rbac511-v2.1" else 15)
+        len(m.accounts)
+        == len(set(m.accounts))
+        == (17 if m.template in {"rbac511-v2.1", "rbac511-v2.2"} else 15)
         and "*" not in m.accounts
         and all(m.accounts),
         "account-list",

@@ -162,7 +162,7 @@ def verified_uploaders(session: Session, batches):
     return ids
 
 
-def evidence(session: Session, line: FinanceCashLine):
+def evidence(session: Session, line: FinanceCashLine, *, supplement=None):
     imports = set(
         session.scalars(
             select(FinanceCashLineOccurrence.import_id)
@@ -191,6 +191,15 @@ def evidence(session: Session, line: FinanceCashLine):
             .order_by(FinanceCashLineEvent.created_at)
         )
     )
+    if any(not row.uploader or not row.uploader.isdecimal() for row in batches):
+        from types import SimpleNamespace
+
+        from .supplement import resolve
+
+        handler = resolve(session, line, batches, supplement)
+        if not handler:
+            _unverified()
+        batches = [SimpleNamespace(uploader=handler)]
     return verified_uploaders(session, batches), events
 
 

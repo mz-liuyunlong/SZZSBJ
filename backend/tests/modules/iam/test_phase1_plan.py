@@ -240,3 +240,29 @@ def test_listing_binding_is_not_delivery_authorization(monkeypatch):
         report = listing_delivery(db)
         assert [v["reason"] for v in report] == [expected, "business-channel-blocked"]
         assert "PRIVATE" not in str(report)
+
+
+def test_isolated_finance_stores_preserve_mixed_roles(example):
+    from app.modules.iam.phase1_access import impact, scope
+
+    m, state = n12(example)
+    m.template = "rbac511-v2.2"
+    for row in [*state["roles"].values(), *state["users"].values()]:
+        row["finance_store"] = []
+    with pytest.raises(Blocked, match="mixed-baseline"):
+        proposal(m, state)
+    for k in ("finance", "operations"):
+        state["roles"][k]["source_account"] = ["*"]
+    state["sources"].append("woo:sample")
+    snapshot = deepcopy(state)
+    view = impact(m, state)[0]["scope"]
+    assert not view["store"]["changed"] and not view["source_account"]["changed"]
+    assert len(view["finance_store"]["proposed_effective"]) == 8
+    target, _ = proposal(m, state)
+    assert state == snapshot
+    assert scope(target, "42", "store") == []
+    assert scope(target, "42", "source_account") == ["*"]
+    assert scope(target, "42", "finance_store") == sorted(state["stores"])
+    state["users"]["42"]["blocked"] = ["store"]
+    with pytest.raises(Blocked, match="store-override"):
+        proposal(m, state)

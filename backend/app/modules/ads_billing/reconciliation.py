@@ -37,7 +37,7 @@ def authorized_stores(
     ):
         raise denied
     grants = RbacRepository(db).resolve_user_data_scope(
-        user_id=int(user.user_id), scope_type="store"
+        user_id=int(user.user_id), scope_type="finance_store"
     )
     codes = [c for c in ADVERTISERS if "ads:" + c in refs]
     if not grants or not codes or (requested and requested not in codes):

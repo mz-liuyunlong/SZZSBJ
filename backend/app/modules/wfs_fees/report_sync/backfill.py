@@ -151,7 +151,7 @@ def store_grants(session: Session, actor: str, source: str, permission: str) -> 
     sources = repo.resolve_user_data_scope(user_id=uid, scope_type="source_account")
     if not {source, "*"}.intersection(sources):
         return set()
-    return repo.resolve_user_data_scope(user_id=uid, scope_type="store")
+    return repo.resolve_user_data_scope(user_id=uid, scope_type="finance_store")
 
 
 def actor_stores(

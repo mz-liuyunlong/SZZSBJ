@@ -23,6 +23,7 @@ SPLIT = {
 }
 NEW = {ACTION + k for group in SPLIT.values() for k in group}
 TYPES = ("store", "source_account")
+BATCH_TYPES = (*TYPES, "finance_store")
 
 
 class Assignment(BaseModel):
@@ -47,6 +48,14 @@ def scope(state, uid, kind):
     u = state["users"][uid]
     if u["super"]:
         return ["*"]
+    if kind == "finance_store":
+        stores = {v for k in u["roles"] for v in state["roles"][k].get(kind, [])}
+        if not stores:
+            return scope(state, uid, "store")
+        if "store" in u["blocked"]:
+            return []
+        personal = set(u["store"])
+        return sorted(stores if not personal or "*" in personal else stores & personal)
     if kind in u["blocked"]:
         return []
     return sorted(set(u[kind]) or {v for k in u["roles"] for v in state["roles"][k][kind]})
@@ -89,6 +98,13 @@ def extend(m, state, target, delta):
         "eight-store-roster",
     )
     target["roles"][FIRST_KEY].update(store=[], source_account=[])
+    isolated = m.template == "rbac511-v2.2"
+    if isolated:
+        require(
+            not any(r.get("finance_store") for r in state["roles"].values()),
+            "existing-finance-scope",
+        )
+        target["roles"][FIRST_KEY]["finance_store"] = []
     affected = {}
     for slot, entry in m.assignments.items():
         key = FIRST_KEY if slot == FIRST_KEY else m.roles[slot].key
@@ -157,7 +173,20 @@ def extend(m, state, target, delta):
             set(changes["permissions"]) | (keys - set(r["permissions"]))
         )
         r["permissions"] = sorted(keys | set(r["permissions"]))
-        for kind, values in (("store", stores), ("source_account", sources)):
+        if isolated and slot == "finance":
+            # Only preserve a pre-existing wildcard. Never add one, or change the
+            # source set of the mixed finance/operations user.
+            require(set(r["source_account"]) == {"*"} and not r["store"], "mixed-baseline")
+            sources = {"*"}
+        elif isolated:
+            require(
+                not any(key in u["roles"] for u in state["users"].values()), "review-role-in-use"
+            )
+        for kind, values in (
+            ("finance_store" if isolated else "store", stores),
+            ("source_account", sources),
+        ):
+            r.setdefault(kind, [])
             if values:
                 require(set(r[kind]) <= values, "role-excess-" + kind)
             changes[kind] = sorted(values - set(r[kind]))
@@ -171,7 +200,19 @@ def extend(m, state, target, delta):
             affected[uid] = (entry, keys | retained, stores, sources)
     for uid, (entry, keys, stores, sources) in affected.items():
         after = effective(target, uid)["permissions"]
-        require(set(scope(target, uid, "store")) == stores, "store-override")
+        require(
+            set(scope(target, uid, "finance_store" if isolated else "store")) == stores,
+            "store-override",
+        )
+        if isolated:
+            require(
+                all(scope(target, uid, t) == scope(state, uid, t) for t in TYPES),
+                "shared-scope-change",
+            )
+            require(
+                not state["users"][uid]["source_account"] and not state["users"][uid]["store"],
+                "personal-scope-conflict",
+            )
         if sources:
             require(set(scope(target, uid, "source_account")) == sources, "source-override")
         if entry.wfs:
@@ -212,15 +253,26 @@ def impact(m, state):
             grants = effective(state, uid)["permissions"]
             pages = sorted(p for p in grants if p.startswith("page:"))
             scopes = {}
+            isolated = m.template == "rbac511-v2.2"
+            if isolated:
+                candidate = {kind: set(scope(state, uid, kind)) for kind in TYPES}
+                candidate["finance_store"] = set(entry.stores)
             for kind, values in candidate.items():
                 before = set(scope(state, uid, kind))
                 after = before if u["super"] else (set() if kind in u["blocked"] else values)
+                if isolated and kind == "finance_store":
+                    if "store" in u["blocked"]:
+                        after = set()
+                    elif u["store"] and "*" not in u["store"]:
+                        after = after.intersection(u["store"])
                 scopes[kind] = {
-                    "role_excess": bool(set(state["roles"][key][kind]) - values),
-                    "personal": bool(u[kind]),
+                    "role_excess": bool(set(state["roles"][key].get(kind, [])) - values),
+                    "personal": bool(u.get(kind)),
                     "denied": kind in u["blocked"],
                     "before": sorted(digest(v)[:12] for v in before),
-                    "proposed_personal": sorted(digest(v)[:12] for v in after),
+                    ("proposed_effective" if isolated else "proposed_personal"): sorted(
+                        digest(v)[:12] for v in after
+                    ),
                     "changed": before != after,
                 }
             report.append(
@@ -230,15 +282,17 @@ def impact(m, state):
                     "active": u["active"],
                     "scope": scopes,
                     "pages": pages,
-                    "unapproved_pages": sorted(
-                        set(pages) - set(entry.shared_pages) - {WFS, PROFIT, BILLING}
-                    ),
+                    "unapproved_pages": []
+                    if isolated
+                    else sorted(set(pages) - set(entry.shared_pages) - {WFS, PROFIT, BILLING}),
                     "actions_by_page": {
                         p: sorted(a for a in grants if a.startswith("action:" + p[5:-4]))
                         for p in pages
                     },
                     "retained": sorted(set(grants) & set(entry.retained)),
-                    "full_pull": "*" in candidate["store"] and "*" in candidate["source_account"],
+                    "full_pull": not isolated
+                    and "*" in candidate["store"]
+                    and "*" in candidate["source_account"],
                 }
             )
     return report

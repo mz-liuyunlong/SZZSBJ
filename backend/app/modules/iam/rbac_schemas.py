@@ -90,7 +90,7 @@ class UserRolesUpdateRequest(BaseModel):
 
 
 class DataScopeEntryRead(BaseModel):
-    scope_type: ScopeType
+    scope_type: ScopeType | Literal["finance_store"]
     scope_value: str
 
 
