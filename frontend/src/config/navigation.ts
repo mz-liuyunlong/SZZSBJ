@@ -34,7 +34,6 @@ import {
   RobotOutlined,
   SettingOutlined,
   ShoppingCartOutlined,
-  ShoppingOutlined,
   SoundOutlined,
 } from '@ant-design/icons';
 import { createElement, type ReactElement } from 'react';
@@ -306,15 +305,7 @@ export const navigation: NavigationGroup[] = [
       }),
     ],
   },
-  {
-    key: 'purchase',
-    title: '采购',
-    icon: createElement(ShoppingOutlined, { 'aria-hidden': true }),
-    children: [
-      page('purchase', 'plan', '采购计划', '/purchase/plan'),
-      page('purchase', 'order', '采购单', '/purchase/order'),
-    ],
-  },
+  // 2026-12-25 负责人要求：去掉「采购」一级菜单（采购计划、采购单），不再保留入口。
   {
     // PMC group approved by Rocky 2026-09-24 (PRP pmc-purchase-board §2, option A); owner review in PR.
     sidebarSections: [{ key: 'pmc-domestic', title: '国内仓' }, { key: 'pmc-wfs', title: 'WFS' }, { key: 'pmc-settings', title: 'PMC 设置' }],
