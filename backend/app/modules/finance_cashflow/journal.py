@@ -1229,6 +1229,10 @@ def apply_event(
             state.manual_cny_reason = _required_reason(reason, "改折人民币")
             state.manual_amount_cny = value.quantize(Q4, rounding=ROUND_HALF_UP)
     elif kind == KIND_EXCLUDE:
+        if state.parts:
+            raise EventRejectedError(409, "先还原拆分再剔除")
+        if state.exclude_amount is not None:
+            raise EventRejectedError(409, "这笔已剔除，先撤销剔除再修改")
         state.exclude_reason = _required_reason(reason, "剔除")
         state.exclude_amount = _exclude_amount(payload, line_amount)
     elif kind == KIND_UNEXCLUDE:

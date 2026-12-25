@@ -1,3 +1,4 @@
+import { backendRequest } from "@/api/backendApi";
 /**
  * 日记账：勾选列、批量操作（初审通过 / 终审 / 改类别 / 剔除 / 配对）、导出 Excel。
  * rocky 11-05：初审只有通过（点错了在详情里撤销）；批量剔除填一次原因写到每一笔；勾两笔可以配对。
@@ -71,6 +72,7 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
   const plan = (kind: BatchKind) => {
     const todo: CashLine[] = [];
     let wrongStage = 0;
+    let missingUndo = 0;
     let noteNeeded = 0;
     let reviewed = 0;
     /* 配对跳过的：写清楚已经和哪一笔配上了（Rocky 11-10：只说「已配对」不知道是被谁配走了） */
@@ -79,6 +81,9 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
     for (const line of selected) {
       if (asLive(line)?.monthClosed) { wrongStage += 1; continue; }
       const stage = reviewOf(line).stage;
+      if ((kind === "exclude" || kind === "category") && ((stage === "ok1" || stage === "ok2") && !can("review1-undo") || stage === "ok2" && !can("review2-undo"))) {
+        missingUndo += 1; continue;
+      }
       if (kind === "exclude") {
         if (isExcluded(line) || line.parts) { wrongStage += 1; continue; }
         if (stage === "ok1" || stage === "ok2") reviewed += 1;
@@ -108,12 +113,12 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
       if (kind === "pass1" && needsNote(line)) { noteNeeded += 1; continue; }
       todo.push(line);
     }
-    return { todo, wrongStage, noteNeeded, reviewed, pairedWith };
+    return { todo, missingUndo, wrongStage, noteNeeded, reviewed, pairedWith };
   };
   const current = pending ? plan(pending) : undefined;
   const close = () => { setPending(undefined); setReason(""); setCategory(undefined); };
 
-  const allowed = (kind: BatchKind) => kind !== "exclude" && can({
+  const allowed = (kind: BatchKind) => can({ exclude: "exclude",
     pass1: "review1", pass2: "review2", reject2: "reject2", category: "edit-category", pair: "pair",
   }[kind]);
   const run = async () => {
@@ -169,7 +174,7 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
     setRunning(false);
     close();
     onDone();
-    const skipped = current.wrongStage + current.noteNeeded;
+    const skipped = current.wrongStage + current.noteNeeded + current.missingUndo;
     const tail = `${skipped ? `，跳过 ${skipped} 笔` : ""}${autoReset ? `；其中 ${autoReset} 笔已审过，自动退回待初审` : ""}`;
     if (!failed.length) { void messageApi.success(`${def.done} ${ok} 笔${tail}`); return; }
     modal.warning({
@@ -184,9 +189,20 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
     });
   };
 
-  const exportExcel = () => {
+  const exportExcel = async () => {
     const source = selected.length ? selected : rows;
     if (!source.length) { void messageApi.info("当前筛选下没有流水"); return; }
+    if (live) {
+      const lines = liveOf(source);
+      if (lines.length !== source.length) { void messageApi.error("请刷新后导出"); return; }
+      setRunning(true);
+      try {
+        await backendRequest("/api/finance/cashflow/exports", {method:"POST",body:JSON.stringify({
+          versions:Object.fromEntries(lines.map(line => [line.uid, line.version])),
+        })});
+      } catch(e) { void messageApi.error(cashErrorText(e)); return; }
+      finally { setRunning(false); }
+    }
     const accountName = new Map(data.accounts.map((item) => [item.id, item.name]));
     const catName = new Map(data.cats.map((cat) => [cat.code, `${cat.code} ${cat.big}·${cat.name}`]));
     const hide = (line: CashLine, value: string | number | null | undefined) => (line.masked ? "****" : value ?? "");
@@ -229,12 +245,13 @@ export function JournalBatchActions({ can, admin, live, data, rows, selected, re
         okButtonProps={{ danger: def?.danger, disabled: !current?.todo.length || (def?.reason && !reason.trim()) || (pending === "category" && !category) || (pending === "pair" && current && !pairable(liveOf(current.todo))) }} onOk={() => void run()} onCancel={() => !running && close()} destroyOnHidden>
         {current && def && <>
           <Typography.Paragraph>勾选 {selected.length} 笔，这次处理 <Typography.Text strong>{current.todo.length}</Typography.Text> 笔。</Typography.Paragraph>
+          {current.missingUndo > 0 && <Typography.Paragraph type="warning">跳过 {current.missingUndo} 笔：缺少对应的撤审权限。</Typography.Paragraph>}
           {current.wrongStage > 0 && <Typography.Paragraph type="secondary">跳过 {current.wrongStage} 笔：{def.skipText}。</Typography.Paragraph>}
           {pending === "pair" && current.pairedWith.length > 0 && <ul className="fin-cash-flow__skip-list">{current.pairedWith.map((text) => <li key={text}><Typography.Text type="warning">{text}</Typography.Text></li>)}</ul>}
           {current.noteNeeded > 0 && <Typography.Paragraph type="warning">跳过 {current.noteNeeded} 笔：审批单金额和流水金额对不上，要逐笔点 ✓ 写差额说明。</Typography.Paragraph>}
           {pending === "category" && <Select showSearch autoFocus style={{ width: "100%" }} placeholder="选类别（可输入代码或名称模糊搜索）" value={category} onChange={setCategory} options={categoryOptions}
             filterOption={catFilter} />}
-          {(pending === "category" || pending === "exclude") && current.reviewed > 0 && <Typography.Paragraph type="warning" style={{ marginTop: 8 }}>其中 {current.reviewed} 笔已经审过，改类别后会自动退回待初审。</Typography.Paragraph>}
+          {(pending === "category" || pending === "exclude") && current.reviewed > 0 && <Typography.Paragraph type="warning" style={{ marginTop: 8 }}>其中 {current.reviewed} 笔已经审过，操作后会自动退回待初审。</Typography.Paragraph>}
           {pending === "reject2" && <Typography.Paragraph type="secondary">驳回后回到待初审。</Typography.Paragraph>}
           {pending === "exclude" && <Typography.Paragraph type="secondary">整笔剔除（记 X01，不算本公司收支）；要剔一部分的请逐笔在详情里剔除。可以逐笔撤销剔除。</Typography.Paragraph>}
           {pending === "pair" && <Typography.Paragraph type={pairable(liveOf(current.todo)) ? "secondary" : "danger"}>{pairHint(current.todo)}</Typography.Paragraph>}

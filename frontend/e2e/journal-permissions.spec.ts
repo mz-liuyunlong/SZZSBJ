@@ -58,8 +58,8 @@ test("经办只用日记账范围账户提交手工流水", async ({ page }) => 
   await page.goto("/#/finance/cash/journal");
   await page.getByRole("button", { name: "手工录入" }).click();
   const modal = page.getByRole("dialog");
-  await expect(modal).toContainText("联系管理员核验");
-  await expect(modal).not.toContainText("剔除");
+  await expect(modal).toContainText("有剔除权限");
+  await expect(modal.getByRole("button", { name: "剔除" })).toHaveCount(0);
   await modal.getByPlaceholder("正数，方向看上面").fill("8.50");
   await modal.getByPlaceholder(/例如：期初余额/).fill("合成经办测试");
   await modal.getByRole("button", { name: /^保\s*存$/ }).click();

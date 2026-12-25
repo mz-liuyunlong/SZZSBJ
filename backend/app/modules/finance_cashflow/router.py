@@ -7,6 +7,7 @@ from urllib.parse import unquote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
@@ -76,8 +77,11 @@ from app.modules.finance_cashflow.service import (
     StorageNotConfiguredError,
 )
 from app.modules.fx_rates.reader import list_usd_cny_rates
+from app.modules.iam.rbac_repository import RbacRepository
 
 from .access import JournalAccess, denied, journal_access
+from .models import FinanceCashLine, FinanceCashLineState
+from .schemas import JournalExportData, JournalExportRequest
 
 logger = logging.getLogger("app.finance_cashflow")
 
@@ -246,9 +250,9 @@ def get_import(
     operation_id="voidFinanceCashflowImport",
     description=(
         "需 page:finance:cash-flow:view 和 cash_account "
-        "范围。动作 暂停，缺少独立审批与补偿。权限不足返回 403。"
+        "范围。动作 journal-void-import，必填原因。权限不足返回 403。"
     ),
-    summary="整批作废（暂停开放）",
+    summary="整批作废（必填原因）",
 )
 def void_import(
     request: Request,
@@ -568,7 +572,7 @@ def post_approval_sync(
     operation_id="postFinanceCashflowLineEvent",
     description=(
         "需 page:finance:cash-flow:view 和 cash_account "
-        "范围。动作 按 kind 校验，撤审、剔除和恢复暂停。权限不足返回 403。"
+        "范围。动作 按 kind 校验，撤审、剔除和恢复分别授权。权限不足返回 403。"
     ),
     summary="人工动作：初审、终审、改类别、挂单号",
 )
@@ -724,3 +728,55 @@ def post_manual_line(
             message=exc.message,
         ) from exc
     return success_response(request, data=data)
+
+
+@router.post(
+    "/exports",
+    response_model=SuccessEnvelope[JournalExportData, None],
+    responses=ERRORS,
+    operation_id="authorizeFinanceCashflowExport",
+    summary="核验日记账导出范围并留痕",
+    description="需日记账页面、journal-export 和每笔资金账户权限，变更后请刷新。",
+)
+def authorize_export(
+    request: Request,
+    session: db_session,
+    principal: Annotated[JournalAccess, Depends(journal_access("export"))],
+    payload: JournalExportRequest,
+) -> SuccessEnvelope[JournalExportData, None]:
+    ids = sorted(payload.versions)
+    for start in range(0, len(ids), 1000):
+        part = ids[start : start + 1000]
+        rows = session.execute(
+            select(
+                FinanceCashLine.line_uid,
+                FinanceCashLine.account_key,
+                func.coalesce(FinanceCashLineState.version, 0),
+            )
+            .outerjoin(
+                FinanceCashLineState, FinanceCashLineState.line_uid == FinanceCashLine.line_uid
+            )
+            .where(FinanceCashLine.line_uid.in_(part), FinanceCashLine.voided_at.is_(None))
+        ).all()
+        if len(rows) != len(part):
+            denied()
+        principal.check_accounts(*(r[1] for r in rows))
+        if any(payload.versions[uid] != version for uid, _, version in rows):
+            raise ApiError(
+                code="CASHFLOW_VERSION_CONFLICT",
+                status_code=409,
+                message="流水已变化，请刷新后导出",
+            )
+    RbacRepository(session).append_audit_event(
+        actor_user_id=int(principal.user_id),
+        event_type="journal.export.authorized",
+        target_type="cashflow",
+        target_key="journal",
+        before=None,
+        after={"count": len(ids)},
+        request_id=get_request_id(request),
+        request_ip=None,
+        user_agent=None,
+    )
+    session.commit()
+    return success_response(request, data=JournalExportData(count=len(ids)))

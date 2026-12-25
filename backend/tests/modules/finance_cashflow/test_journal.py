@@ -354,6 +354,14 @@ def test_exclude_amount_rules():
     state = J.ReviewState()
     apply(state, J.KIND_EXCLUDE, {"amount": "3.5"}, "其他部门")
     assert state.exclude_amount == Decimal("3.5000")
+    with pytest.raises(J.EventRejectedError):
+        apply(state, J.KIND_EXCLUDE, {}, "重复剔除")
+    apply(state, J.KIND_UNEXCLUDE, {}, None)
+    assert state.exclude_amount is None and state.exclude_reason is None
+    apply(state, J.KIND_EXCLUDE, {"amount": "2.3456"}, "部分剔除")
+    assert state.exclude_amount == Decimal("2.3456")
+    with pytest.raises(J.EventRejectedError):
+        apply(J.ReviewState(parts=[{"amount": "10"}]), J.KIND_EXCLUDE, {}, "拆分流水")
     full = J.ReviewState()
     apply(full, J.KIND_EXCLUDE, {}, "其他部门")
     assert full.exclude_amount == Decimal("10")

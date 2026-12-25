@@ -35,6 +35,7 @@ class CashflowUploadData(BaseModel):
 
 
 class CashflowImportRead(BaseModel):
+    void_impact: dict[str, int] | None = None
     import_id: UUID
     uploader: str
     status: str
@@ -303,3 +304,11 @@ class CashflowAlertClosureRead(BaseModel):
     reason: str
     closed_by: str
     closed_at: datetime
+
+
+class JournalExportRequest(BaseModel):
+    versions: dict[str, int] = Field(min_length=1)
+
+
+class JournalExportData(BaseModel):
+    count: int

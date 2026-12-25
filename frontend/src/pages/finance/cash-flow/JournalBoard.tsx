@@ -13,7 +13,7 @@ import ImportDrawer, { ImportHistory } from "@/pages/finance/cash-flow/ImportDra
 import { ManualEntryButton } from "@/pages/finance/cash-flow/ManualEntry";
 import { CellText, PartCategoryCell, PartTextCell } from "@/pages/finance/cash-flow/LineActions";
 import { isPartRow, lineHasCat, splitSummary, wholeCompareLine, withPartRows, type PartRow } from "@/pages/finance/cash-flow/journalParts";
-import { asLive, attachedText, cashErrorText, exclNote, fxNote, useAlertClosures, postLineEvent, syncErrorText, syncFailedText, useApprovalSync, useRefreshJournal, type LineEventKind, type LineEventResult } from "@/pages/finance/cash-flow/journalApi";
+import { type LiveCashLine, asLive, attachedText, cashErrorText, exclNote, fxNote, useAlertClosures, postLineEvent, syncErrorText, syncFailedText, useApprovalSync, useRefreshJournal, type LineEventKind, type LineEventResult } from "@/pages/finance/cash-flow/journalApi";
 import { ALERT_GUIDE, alertShort, toCashAlerts, useApprovals, type CashAlert, type FsDetail, alertTagView } from "@/pages/finance/cash-flow/data";
 import { accountLabel, fmtMoney, type CashLine, type CashSnapshot, type FeishuApproval } from "@/pages/finance/localFinData";
 import ReportFacetSelect from "@/shared/report-filters";
@@ -31,6 +31,9 @@ import { catFilter, groupedCatOptions, journalRowSelection } from "@/pages/finan
 /* ======================================================= 日记账 */
 export function JournalBoard({ data, live = false, canManage: legacyAdmin, permissions, liveDetails }: { data: CashSnapshot; live?: boolean; canManage?: boolean; permissions?: readonly string[]; liveDetails?: Record<string, FsDetail> }) {
   const { can, event: canEvent, batch, review, admin, any: canManage } = journalGrants(permissions ?? (legacyAdmin ? ["*"] : []));
+  const [excluding, setExcluding] = useState<LiveCashLine>();
+  const [excludeAmount, setExcludeAmount] = useState("");
+  const [excludeReason, setExcludeReason] = useState("");
   const refresh = useRefreshJournal();
   const handoff = useMemo(() => readHandoff(), []);
   const [accounts, setAccounts] = useState<string[]>(handoff.account ? [handoff.account] : []);
@@ -139,6 +142,13 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
     pass(noting, 1, noteText.trim());
     setNoting(undefined);
     setNoteText("");
+  };
+  const confirmExclude = () => {
+    if (!excluding || !excludeReason.trim()) return;
+    void send(excluding, "exclude", { reason: excludeReason.trim(), payload: excludeAmount.trim() ? { amount: excludeAmount.trim() } : {} }, "已剔除");
+    setExcluding(undefined);
+    setExcludeAmount("");
+    setExcludeReason("");
   };
   const confirmReject = () => {
     if (!canManage || !rejecting || !rejectReason.trim()) return;
@@ -336,9 +346,9 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
           {canManage && (
             <>
               {can("manual-entry") && <ManualEntryButton data={data} live={live} />}
-              {live && can("imports-view") && <ImportHistory />}
+              {live && can("imports-view") && <ImportHistory canVoid={can("void-import")} />}
               {can("import") && <Button type="primary" onClick={() => setImportOpen(true)}>流水导入</Button>}
-              <JournalBatchActions can={can} admin={admin}
+              <JournalBatchActions can={can} admin={admin || can("export")}
                 live={live}
                 data={data}
                 rows={rows}
@@ -367,7 +377,7 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
               {live && can("close-alert") && <AlertCloseButton alert={item} />}</li>); })}</ul>} />
       )}
       {live && closures.length > 0 && <div className="fin-cash-flow__closed"><ClosedAlertsButton closures={closures} canReopen={live && can("reopen-alert")} /></div>}
-      <BoardTable<CashLine> label="日记账表格" resizeKey="finance-cash-journal" rowKey="id" rows={withPartRows(rows)} columns={tableColumns} rowSelection={batch || admin ? journalRowSelection(selectedKeys, setSelectedKeys) : undefined}
+      <BoardTable<CashLine> label="日记账表格" resizeKey="finance-cash-journal" rowKey="id" rows={withPartRows(rows)} columns={tableColumns} rowSelection={batch || can("export") ? journalRowSelection(selectedKeys, setSelectedKeys) : undefined}
         expandable={{ expandedRowKeys: rows.filter((line) => line.parts?.length && !collapsed.includes(line.id)).map((line) => line.id), onExpand: (open, row) => setCollapsed((current) => (open ? current.filter((key) => key !== row.id) : [...current, row.id])) }} emptyTitle={refHint ? "没有对应的流水" : "暂无流水"} emptyText={refHint || (alertTypes.length && shownOrphans.length ? "选中的异常没有对应流水，见上方提示条" : "当前筛选下没有流水")} />
       {messageHolder}
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={JOURNAL_COLUMN_GROUPS} fixedKeys={JOURNAL_FIXED_KEYS} defaultKeys={JOURNAL_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置仅保存在本浏览器")} />
@@ -379,8 +389,18 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
         {noting && <Typography.Paragraph>审批单金额和这笔流水对不上：<Typography.Text type="danger">差额 {fmtMoney(amountDiff(wholeCompareLine(noting), approvalsOf(noting)), compareAmount(wholeCompareLine(noting), approvalsOf(noting))?.cur ?? wholeCompareLine(noting).cur)}</Typography.Text>（审批单合计 − 流水金额）。写清楚原因，终审会看到。</Typography.Paragraph>}
         <Input.TextArea autoFocus rows={3} placeholder="必填：为什么有差额（例如：手续费由我方承担、分两笔付、汇率差……）" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
       </Modal>
+      <Modal open={canWrite && Boolean(excluding)} title="剔除这笔流水" okText="确定剔除" okButtonProps={{ danger: true, disabled: !excludeReason.trim() }} cancelText="取消" onOk={confirmExclude} onCancel={() => { setExcluding(undefined); setExcludeAmount(""); setExcludeReason(""); }} destroyOnHidden>
+        {excluding && ["ok1","ok2"].includes(excluding.stage) && <Typography.Paragraph type="danger">
+          此操作将撤销{excluding.stage === "ok2" ? "终审和初审" : "初审"}，退回待初审。原审核记录保留。
+        </Typography.Paragraph>}
+        {excluding && <Typography.Paragraph type="secondary">{excluding.date} · {accountMap.get(excluding.acct)?.name ?? excluding.acct} · {fmtMoney(excluding.amt, excluding.cur)}。剔除只是不算本公司收支，不改银行余额。</Typography.Paragraph>}
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          <Input aria-label="剔除金额" placeholder="剔除金额（原币）；不填就是整笔" value={excludeAmount} onChange={(event) => setExcludeAmount(event.target.value)} />
+          <Input.TextArea rows={3} maxLength={200} showCount placeholder="必填：为什么剔除" value={excludeReason} onChange={(event) => setExcludeReason(event.target.value)} />
+        </Space>
+      </Modal>
       <LineDrawer line={freshLine} review={freshLine ? reviewOf(freshLine) : undefined} data={data} details={details} approvalsOf={approvalsOf} alerts={freshLine ? alertsOf(freshLine) : []} live={live} can={can} stageOf={(line) => reviewOf(line).stage} onClose={() => setLineOpen(undefined)} onOpenApproval={setApprovalOpen}
-        closedReasons={closedReasons} onPass={(line) => pass(line, 2)} onReject={(line) => setRejecting({ line, level: 2 })} />
+        onExclude={setExcluding} onUnexclude={(row) => void send(row, "unexclude", {})} closedReasons={closedReasons} onPass={(line) => pass(line, 2)} onReject={(line) => setRejecting({ line, level: 2 })} />
       <ApprovalDrawer item={approvalOpen} data={data} details={details} onClose={() => setApprovalOpen(undefined)} />
       {can("import") && <ImportDrawer open={importOpen} live={live} onClose={() => setImportOpen(false)} />}
     </FinanceBoardFrame>

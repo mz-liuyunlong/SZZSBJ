@@ -63,6 +63,7 @@ from app.modules.finance_cashflow.schemas import (
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 
 from .access import JournalAccess, denied
+from .high_risk import authorize_reset
 from .month_guard import closed_months, guard_months
 from .review_evidence import CORRECTIONS, check_review
 
@@ -628,22 +629,31 @@ class CashflowService:
             raise ImportNotFoundError
         if batch.status == STATUS_VOIDED:
             raise ImportVoidedError
-        blocked = self._reviewed_lines_only_in(import_id)
-        if blocked:
-            self.session.rollback()
-            raise ImportHasReviewedLinesError(blocked)
-        batch.status = STATUS_VOIDED
-        batch.voided_at = datetime.now(UTC)
-        batch.voided_by = actor
-        batch.void_reason = reason.strip()
-        self.session.flush()
-        uids = list(
+        if self.access:
+            if not self.access.allowed("void-import") or not self.session.scalar(
+                select(FinanceCashImport.import_id).where(
+                    FinanceCashImport.import_id == import_id, self._allowed_batch()
+                )
+            ):
+                denied()
+        affected = list(
             self.session.scalars(
                 select(FinanceCashLineOccurrence.line_uid)
                 .where(FinanceCashLineOccurrence.import_id == import_id)
                 .distinct()
             )
         )
+        if affected:
+            self._guard_lines(affected)
+            if blocked := self._reviewed_lines_only_in(import_id):
+                self.session.rollback()
+                raise ImportHasReviewedLinesError(blocked)
+        batch.status = STATUS_VOIDED
+        batch.voided_at = datetime.now(UTC)
+        batch.voided_by = actor
+        batch.void_reason = reason.strip()
+        self.session.flush()
+        uids = affected
         for uid in uids:
             self._refresh_attribution(uid)
         self.session.commit()
@@ -738,7 +748,43 @@ class CashflowService:
         )
         if batch is None:
             raise ImportNotFoundError
-        return self._import_read(batch)
+        data = self._import_read(batch)
+        if self.access and self.access.allowed("void-import") and batch.status != STATUS_VOIDED:
+            other = FinanceCashLineOccurrence
+            shared = (
+                select(other.line_uid)
+                .join(FinanceCashImport, FinanceCashImport.import_id == other.import_id)
+                .where(other.import_id != import_id, FinanceCashImport.status != STATUS_VOIDED)
+            )
+            rows = self.session.execute(
+                select(
+                    FinanceCashLine.account_key,
+                    FinanceCashLine.business_date,
+                    FinanceCashLineState.stage,
+                    FinanceCashLine.line_uid.in_(shared),
+                )
+                .outerjoin(
+                    FinanceCashLineState, FinanceCashLineState.line_uid == FinanceCashLine.line_uid
+                )
+                .where(
+                    FinanceCashLine.line_uid.in_(
+                        select(other.line_uid).where(other.import_id == import_id)
+                    ),
+                    FinanceCashLine.voided_at.is_(None),
+                )
+            ).all()
+            if rows:
+                self.access.check_accounts(*(r[0] for r in rows))
+            closed = closed_months(self.session, {r[0] for r in rows})
+            data.void_impact = {
+                "total": len(rows),
+                "shared": sum(bool(r[3]) for r in rows),
+                "reviewed": sum(
+                    not r[3] and r[2] in (journal.STAGE_OK1, journal.STAGE_OK2) for r in rows
+                ),
+                "locked": sum((r[0], r[1].replace(day=1)) in closed for r in rows),
+            }
+        return data
 
     def list_imports(
         self,
@@ -1452,6 +1498,8 @@ class CashflowService:
             line_amount=line.amount,
             valid_categories=self._category_codes(),
         )
+        if auto_reset and self.access:
+            authorize_reset(self.access, state.stage)
         state.manual_category = draft.manual_category
         state.refs = draft.refs
         state.exclude_amount = draft.exclude_amount

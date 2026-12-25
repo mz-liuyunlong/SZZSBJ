@@ -17,13 +17,16 @@ from app.db.session import get_db_session
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.iam.repository import IamRepository
 
-from .high_risk import require_approval
 from .journal import part_refs
 from .models import FinanceCashLine, FinanceCashLineState
 
 PAGE = "page:finance:cash-flow:view"
 PREFIX = "action:finance:cash-flow:journal-"
 EVENTS = {
+    "review1_undo": "review1-undo",
+    "review2_undo": "review2-undo",
+    "exclude": "exclude",
+    "unexclude": "unexclude",
     "review1_pass": "review1",
     "review1_reject": "reject1",
     "review2_pass": "review2",
@@ -65,7 +68,6 @@ class JournalAccess:
         return has_permission(self.principal, PREFIX + action)
 
     def check_event(self, kind: str, *, pair: bool = False) -> None:
-        require_approval(kind)
         action = (PAIRS if pair else EVENTS).get(kind)
         if not action or not self.allowed(action):
             raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
@@ -119,7 +121,6 @@ def journal_access(
             raise
 
     def validate(principal: Principal, session: Session) -> JournalAccess:
-        require_approval(action)
         options = (
             EVENTS.values()
             if action == "event"

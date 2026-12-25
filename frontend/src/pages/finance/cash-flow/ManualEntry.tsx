@@ -1,6 +1,6 @@
 /**
  * 日记账 ·「手工录入」：现金账户的收支，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。
- * 录进去的流水和导入的一样走分类、初审终审；录错后保留凭据并联系管理员核验。手工账户的余额从第一笔往下累计，期初就录一笔「期初余额」。
+ * 录进去的流水和导入的一样走分类、初审终审；录错后可授权剔除。手工账户的余额从第一笔往下累计，期初就录一笔「期初余额」。
  */
 import { journalRequestId } from "./journalRequestId";
 import { Button, DatePicker, Form, Input, InputNumber, Modal, Radio, Select, Typography, message } from "antd";
@@ -90,7 +90,7 @@ function ManualEntryModal({ data, onClose }: { data: CashSnapshot; onClose: () =
       ]}>
       {holder}
       <Typography.Paragraph type="secondary">
-        用于现金账户，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。现金只记人民币。录完和导入的流水一样走初审、终审；录错后请保留流水号和凭据，联系管理员核验。
+        用于现金账户，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。现金只记人民币。录完和导入的流水一样走初审、终审；录错后请保留流水号和凭据，由有剔除权限的人员在流水详情中剔除。
       </Typography.Paragraph>
       <Form<FormValues> form={form} layout="vertical" requiredMark="optional"
         initialValues={{ type: "normal", direction: "out", business_date: dayjs(), currency: DEFAULT_MANUAL_CURRENCY }}>
