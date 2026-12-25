@@ -29,7 +29,7 @@ from tests.modules.notification_rules._pg_support import (
 )
 
 BASE = "/api/business-rules/notification-rules"
-DIRECTORY = "page:settings:fee-rules:view"
+DIRECTORY = "page:settings:business-config:view"
 SOURCE = "page:pmc:purchase-board:view"
 ADMIN = Principal("tester-admin", frozenset({"*"}))
 DIRECTORY_ONLY = Principal("tester-directory", frozenset({DIRECTORY}))
@@ -243,6 +243,8 @@ def test_metric_read_paths_recheck_source_permission(client_for) -> None:
     assert old_created.status_code == 200
     old_id = old_created.json()["data"]["id"]
 
+    fees = client_for(Principal("fees", frozenset({"page:settings:fee-rules:view", SOURCE})))
+    assert fees.get(BASE).status_code == 403
     directory_only = client_for(DIRECTORY_ONLY)
     assert [row["id"] for row in directory_only.get(BASE).json()["data"]] == [old_id]
     assert directory_only.get(f"{BASE}/{metric_id}/versions").status_code == 403

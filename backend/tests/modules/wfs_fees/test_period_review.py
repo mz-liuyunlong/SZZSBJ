@@ -179,6 +179,11 @@ def test_auto_manual_revert_reject_and_separation(session, service):
     upload(service, "-5.26")
     assert state(session).changed_after_review
     assert len(review.history(session, SECOND, S.STORE_A, RK_1103)) == 5
+    root = Principal("9000", frozenset({"*"}), is_super_admin=True)
+    changed = state(session, root)
+    result = review.submit(session, root, command(changed, "final", "revert"), "undo-stale-final")
+    assert result[0].status == "pending"
+    assert len(review.history(session, root, S.STORE_A, RK_1103)) == 6
 
 
 def test_missing_coverage_and_stale(session, service):
@@ -213,7 +218,7 @@ def test_late_bill_restores_unassigned_without_reimport(session, service):
 
 
 @pytest.mark.parametrize(("stage", "key"), [("first", review.FIRST), ("final", review.FINAL)])
-def test_veto_revert_without_receipt_even_when_authorized(stage, key):
+def test_revert_and_pass_are_distinct_grants(stage, key):
     cmd = review.Command(
         stage=stage,
         decision="revert",
@@ -222,8 +227,6 @@ def test_veto_revert_without_receipt_even_when_authorized(stage, key):
     )
     for permission, reason in [
         (key, "FORBIDDEN"),
-        (key + "-revert", "WFS_APPROVAL_REQUIRED"),
-        ("*", "WFS_APPROVAL_REQUIRED"),
     ]:
         with pytest.raises(ApiError) as error:
             review.submit(None, Principal("42", frozenset({permission})), cmd, "fixture")
@@ -250,3 +253,17 @@ def test_super_admin_can_handle_both_stages_without_skipping_state_checks(sessio
     p = state(session, root)
     assert p.can_finalize and not p.final_blocker
     assert review.submit(session, root, command(p), "final-root")[0].status == "final_passed"
+
+    for stage, status in [("final", "first_passed"), ("first", "pending")]:
+        p = state(session, root)
+        assert (
+            review.submit(session, root, command(p, stage, "revert"), "undo-" + stage)[0].status
+            == status
+        )
+
+    for stage, expected in [("first", "first_passed"), ("final", "final_passed")]:
+        row = state(session, root)
+        assert (
+            review.submit(session, root, command(row, stage), "again-" + stage)[0].status
+            == expected
+        )

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal, require_principal
-from app.core.permissions import has_permission, require_any_permission, require_super_admin
+from app.core.permissions import has_permission, require_any_permission
 from app.modules.decodo import local_test
 from app.modules.decodo.parse import amazon_document, walmart_document
 from app.modules.decodo.schemas import (
@@ -29,13 +29,13 @@ from app.modules.decodo.service import (
     scrape,
     usage_read,
 )
+from app.modules.notification_rules.capabilities import DecodoEditor
 
 settings_router = APIRouter(prefix="/api/business-rules/decodo", tags=["Decodo Configuration"])
 research_router = APIRouter(prefix="/api/keyword-planning", tags=["Keyword Research"])
 read_perm = Annotated[
     Principal, Depends(require_any_permission("page:settings:business-config:view"))
 ]
-write_perm = Annotated[Principal, Depends(require_super_admin)]
 
 
 def require_decodo_research_access(
@@ -67,7 +67,7 @@ def get_config(request: Request, _: read_perm) -> SuccessEnvelope[DecodoConfigRe
 
 @settings_router.put("", response_model=SuccessEnvelope[DecodoConfigRead, Any])
 def put_config(
-    request: Request, payload: DecodoConfigWrite, principal: write_perm
+    request: Request, payload: DecodoConfigWrite, principal: DecodoEditor
 ) -> SuccessEnvelope[DecodoConfigRead, Any]:
     try:
         value = config_write(

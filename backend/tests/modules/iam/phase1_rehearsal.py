@@ -17,7 +17,6 @@ from app.core.config import get_database_url, get_settings
 from app.modules.ads_billing.schemas import ADVERTISERS
 from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
 from app.modules.finance_cashflow.account_schemas import ManualLineCreate
-from app.modules.finance_cashflow.high_risk import RESTRICTED
 from app.modules.finance_cashflow.manual_lines import create_manual_line
 from app.modules.finance_cashflow.models import FinanceCashAccount
 from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
@@ -415,14 +414,18 @@ def exercise(engine, m):
                 assert "action:data-center:task-center:handle-anomaly" in grants
             else:
                 assert "action:products:clearance-center:request" in grants
-        power = JournalAccess(Principal("9000", frozenset({"*"})), frozenset({"*"}))
-        for kind in RESTRICTED:
+        limits = JournalAccess(
+            Principal("9004", frozenset(repo.permissions_for_roles(repo.user_role_keys(9004)))),
+            frozenset(KEYS),
+        )
+        for kind in ("review1_undo", "review2_undo", "exclude", "unexclude"):
             try:
-                power.check_event(kind)
+                limits.check_event(kind)
             except ApiError as exc:
                 assert exc.status_code == 403
             else:
-                raise AssertionError("high risk action allowed")
+                raise AssertionError("unassigned action allowed")
+        assert not limits.allowed("void-import")
     with Session(engine) as s:
         row = s.execute(
             text(
@@ -566,7 +569,7 @@ def main(stage):
                 dict(p=list(NEW)),
             )
         assert run(engine, "plan", m, BATCH)["forecast"] == before["forecast"]
-        print("0139 to 0146 forecast matched")
+        print("0139 to 0147 forecast matched")
         exercise(engine, m)
         migrate("downgrade", BASE)
         assert_main_catalog(engine)

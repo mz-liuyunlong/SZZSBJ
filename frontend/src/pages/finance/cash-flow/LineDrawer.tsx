@@ -1,13 +1,13 @@
 /** 流水详情抽屉和其中的异常说明；从 FinanceCashFlowPage.tsx 原样搬出。 */
 import { CheckOutlined, CloseOutlined } from "@ant-design/icons";
-import { Button, Descriptions, Divider, Drawer, Space, Tag, Tooltip, Typography } from "antd";
+import { Popconfirm, Button, Descriptions, Divider, Drawer, Space, Tag, Tooltip, Typography } from "antd";
 import { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import { asLive, exclNote, fxNote, type LiveCashLine } from "@/pages/finance/cash-flow/journalApi";
 import { ALERT_GUIDE, alertSectionView, type CashAlert, type FsDetail } from "@/pages/finance/cash-flow/data";
 import { accountLabel, type CashLine, type CashSnapshot, type FeishuApproval } from "@/pages/finance/localFinData";
 import { EMPTY, type ReviewMark, REVIEW_TAG, baseReview, PREVIEW_ACTION_TIP, type ApprovalView, amountDiff, compareRows } from "@/pages/finance/cash-flow/journalShared";
 import { CompareTable, ApprovalPanel } from "@/pages/finance/cash-flow/ApprovalDrawer";
-import { EditableText, FeeConfirm, PairButton, SplitButton, SplitParts } from "@/pages/finance/cash-flow/LineActions";
+import { EditableText, FeeConfirm, PairButton, ReviewUndo, SplitButton, SplitParts } from "@/pages/finance/cash-flow/LineActions";
 import { AlertCloseButton, CnyEditButton } from "@/pages/finance/cash-flow/LineExtraActions";
 import { approvalRefCount, partApprovalGroups, partGroupCompareLine, wholeCompareLine } from "@/pages/finance/cash-flow/journalParts";
 import type { ReviewStage } from "@/pages/finance/cash-flow/journalShared";
@@ -41,7 +41,9 @@ export function AlertSection({ alerts, line, can, closedReasons = new Map() }: {
 
 /* ======================================================= 流水详情抽屉
  * 顺序（Rocky 11-03）：流水字段 → 关联审批单（比对 + 字段 + 凭证）→ 底部终审按钮。终审一笔一笔点；终审不通过必填原因，驳回到待初审。 */
-export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can, stageOf, onClose, onOpenApproval, onPass, onReject, closedReasons }: {
+export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can, stageOf, onClose, onOpenApproval, onPass, onReject, onExclude, onUnexclude, closedReasons }: {
+  onExclude?: (line: LiveCashLine) => void;
+  onUnexclude?: (line: LiveCashLine) => void;
   line?: CashLine; review?: ReviewMark; data: CashSnapshot; alerts: CashAlert[]; details: Record<string, FsDetail>; approvalsOf: (line: CashLine) => ApprovalView[];
   live?: boolean; can: (action: string) => boolean; stageOf?: (line: CashLine) => ReviewStage; onClose: () => void; onOpenApproval: (item: FeishuApproval) => void; onPass: (line: CashLine) => void; onReject: (line: CashLine) => void;
   /** 已关闭的异常：编号 → 关闭原因（详情和表格同一个显示规则） */
@@ -61,15 +63,24 @@ export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can,
   const turnTip = finalTurn ? "" : mark.stage === "ok2" ? "已终审" : "还没初审通过，轮不到终审";
   const liveLine = live ? asLive(line) : undefined;
   const locked = liveLine?.monthClosed;
+  const undo = mark.stage === "ok1" || mark.stage === "rej1" ? can("review1-undo") : (mark.stage === "ok2" || mark.stage === "rej2") && can("review2-undo");
+  const resets = mark.stage === "ok1" || mark.stage === "ok2";
+  const canReset = !resets || (can("review1-undo") && (mark.stage !== "ok2" || can("review2-undo")));
   const editableLine = !locked && can("set-cny") ? liveLine : undefined;
   return (
     <Drawer open width={720} rootClassName="fin-cash-flow__drawer" onClose={onClose} title={`流水 ${line.date} · ${accountLabel(account) || line.acct}`}
       extra={locked ? <Tag>已锁月</Tag> : liveLine && <Space>
+        {liveLine.autoExcludeReason ? <Tag>自动剔除，改分类可恢复</Tag> : liveLine.excludeReason ?
+          can("unexclude") && <Popconfirm title={resets ? "撤销剔除并退回待初审？" : "撤销剔除？"} onConfirm={() => onUnexclude?.(liveLine)}>
+            <Button disabled={!canReset} title={canReset ? undefined : "需要对应撤审权限"}>撤销剔除</Button>
+          </Popconfirm> :
+          can("exclude") && <Button danger disabled={!canReset || !!liveLine.parts?.length} title={!canReset ? "需要对应撤审权限" : liveLine.parts?.length ? "先还原拆分" : undefined} onClick={() => onExclude?.(liveLine)}>剔除</Button>}
         {can(liveLine.manualPair ? "unpair" : "pair") && <PairButton key={liveLine.id + "-pair"} line={liveLine} data={data} stageOf={stageOf ?? ((item) => baseReview(item).stage)} />}
         {can(liveLine.parts?.length ? "unsplit" : "split") && <SplitButton key={liveLine.id} line={liveLine} />}
       </Space>}
-      footer={!locked && (can("review2") || can("reject2")) && <div className="fin-cash-flow__footer">
+      footer={!locked && (undo || can("review2") || can("reject2")) && <div className="fin-cash-flow__footer">
 
+        {undo && liveLine && <ReviewUndo key={liveLine.id} line={liveLine} stage={mark.stage} />}
         {can("review2") && <Tooltip title={turnTip || (live ? "" : PREVIEW_ACTION_TIP)}><Button type="primary" icon={<CheckOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onPass(line)}>终审通过</Button></Tooltip>}
         {can("reject2") && <Tooltip title={turnTip || "必填原因，驳回到待初审"}><Button danger icon={<CloseOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onReject(line)}>终审不通过</Button></Tooltip>}
       </div>}>

@@ -33,4 +33,4 @@
 
 账期、金额、历史、明细及任务须同时具备页面、金额字段、primary 和有效店铺。个人拒绝优先，个人指定替代角色范围。混合越界批次或归属不明的上传整批拒绝。全量拉取只允许有 sync 和全部店铺范围的有效账号，定向补拉继续受任务中心校验。任务执行和重试重新核权。
 
-动作前缀 action:finance:wfs-fees:。adjust 仅调整旧明细，check-verify 标核实，period-confirm 确认差异，amount-edit 编辑金额，review1、review2 各自通过或驳回。普通用户不能自审或兼任两级审核。有效超级管理员可经办及完成两级审核，仍按账期、状态和版本校验并留痕。amount-revoke、review1-revert、review2-revert 独立登记，缺少独立审批凭据时统一关闭。未启用审核规则时仍不能审核。
+动作前缀 action:finance:wfs-fees:。adjust 仅调整旧明细，check-verify 标核实，period-confirm 确认差异，amount-edit 编辑金额，review1、review2 各自通过或驳回。普通用户不能自审或兼任两级审核。有效超级管理员可经办及完成两级审核，仍按账期、状态和版本校验并留痕。amount-revoke、review1-revert、review2-revert 独立登记，分别允许在金额弹窗预览并撤销编辑、在审核菜单撤销初审、撤销终审。先撤终审再撤初审，校验版本和账期。未启用审核规则时仍不能审核。

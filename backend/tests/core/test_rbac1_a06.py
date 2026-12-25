@@ -26,3 +26,33 @@ def test_route_grant(endpoint, parameter, key):
     ):
         with pytest.raises(ApiError):
             check(Principal("1", frozenset({wrong})))
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "action"),
+    [
+        ("create_connector", "connector-edit"),
+        ("update_connector", "connector-edit"),
+        ("disable_connector", "connector-edit"),
+        ("test_connector", "connector-test"),
+        ("list_deliveries", "notice-deliveries"),
+        ("list_audit", "connector-audit"),
+        ("ai_usage_rows", "ai-usage"),
+        ("save_route", "route-edit"),
+        ("save_template", "template-edit"),
+        ("enqueue_notification", "notice-dispatch"),
+        ("dispatch_notifications", "notice-dispatch"),
+        ("ai_generate", "ai-generate"),
+    ],
+)
+def test_delegate_one_business_action(endpoint, action):
+    page = "page:settings:business-config:view"
+    perm = "action:settings:business-config:" + action
+    route = next(r for r in router.routes if r.endpoint.__name__ == endpoint)
+    check = next(d.call for d in route.dependant.dependencies if d.name in {"principal", "_"})
+    p = Principal("1", frozenset({page, perm}))
+    assert check(p) == p
+    for keys in [{page}, {perm}, {page, "action:settings:business-config:notice-edit"}]:
+        with pytest.raises(ApiError) as denied:
+            check(Principal("1", frozenset(keys)))
+        assert denied.value.status_code == 403

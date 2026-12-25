@@ -19,11 +19,18 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import has_permission, require_any_permission, require_super_admin
+from app.core.permissions import has_permission, require_any_permission
 from app.db.session import get_session_factory
 from app.modules.business_connectors.encryption_key import (
     EncryptionKeyUnavailable,
     get_business_fernet,
+)
+from app.modules.notification_rules.capabilities import (
+    Dispatcher,
+    HistoryReader,
+    InstanceReader,
+    LegacyEditor,
+    TargetReader,
 )
 
 from . import quarantine as quarantine_ops
@@ -44,7 +51,7 @@ router = APIRouter(prefix="/api/business-rules/notification-rules", tags=["Notif
 read_perm = Annotated[
     Principal, Depends(require_any_permission("page:settings:business-config:view"))
 ]
-write_perm = Annotated[Principal, Depends(require_super_admin)]
+
 catalog_read_perm = Annotated[
     Principal, Depends(require_any_permission("page:settings:business-config:view"))
 ]
@@ -347,7 +354,7 @@ def metric_catalog(
 
 # FEISHU_LIVE_TARGETS_V1: Existing Feishu app, no DB migrations or outbound messages.
 @router.get("/targets")
-def targets(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], None]:
+def targets(request: Request, _: TargetReader) -> SuccessEnvelope[dict[str, Any], None]:
     config = configured_pilot()
     source = "feishu_app_live"
     try:
@@ -426,7 +433,7 @@ def targets(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], 
 
 @router.post("/people")
 def save_person(
-    request: Request, body: PersonWrite, principal: write_perm
+    request: Request, body: PersonWrite, principal: LegacyEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     try:
         encrypted = get_business_fernet().encrypt(body.feishu_open_id.encode()).decode("ascii")
@@ -536,14 +543,14 @@ def list_rules(
 
 @router.post("")
 def create_rule(
-    request: Request, body: RuleSpec, principal: write_perm
+    request: Request, body: RuleSpec, principal: LegacyEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     return success_response(request, data=save_rule(body, None, str(principal.user_id), principal))
 
 
 @router.put("/{rule_id}")
 def update_rule(
-    rule_id: UUID, request: Request, body: RuleSpec, principal: write_perm
+    rule_id: UUID, request: Request, body: RuleSpec, principal: LegacyEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     return success_response(
         request, data=save_rule(body, rule_id, str(principal.user_id), principal)
@@ -576,7 +583,7 @@ def revisions(
 
 @router.post("/{rule_id}/restore/{version}")
 def restore(
-    rule_id: UUID, version: int, request: Request, principal: write_perm
+    rule_id: UUID, version: int, request: Request, principal: LegacyEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     with get_session_factory()() as session:
         row = read_rule(session, rule_id)
@@ -605,30 +612,30 @@ def simulate_endpoint(
 
 @router.get("/instances")
 def instances(
-    request: Request, _: write_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, _: InstanceReader, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     raise fail("NOTIFICATION_RUNTIME_STORAGE_NOT_AVAILABLE")
 
 
 @router.get("/deliveries")
 def deliveries(
-    request: Request, _: write_perm, limit: Annotated[int, Query(ge=1, le=200)] = 100
+    request: Request, _: HistoryReader, limit: Annotated[int, Query(ge=1, le=200)] = 100
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     raise fail("NOTIFICATION_RUNTIME_STORAGE_NOT_AVAILABLE")
 
 
 @router.post("/evaluate")
-def evaluate_endpoint(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], None]:
+def evaluate_endpoint(request: Request, _: Dispatcher) -> SuccessEnvelope[dict[str, Any], None]:
     raise fail("NOTIFICATION_RUNTIME_DISABLED_NO_DDL")
 
 
 @router.post("/dispatch")
-def dispatch_endpoint(request: Request, _: write_perm) -> SuccessEnvelope[dict[str, Any], None]:
+def dispatch_endpoint(request: Request, _: Dispatcher) -> SuccessEnvelope[dict[str, Any], None]:
     raise fail("NOTIFICATION_RUNTIME_DISABLED_NO_DDL")
 
 
 @router.post("/{rule_id}/instances/{object_key}/ack")
 def ack_endpoint(
-    rule_id: UUID, object_key: str, request: Request, _: write_perm
+    rule_id: UUID, object_key: str, request: Request, _: LegacyEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     raise fail("NOTIFICATION_RUNTIME_STORAGE_NOT_AVAILABLE")

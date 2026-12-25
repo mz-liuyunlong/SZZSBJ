@@ -4,8 +4,8 @@
  * 开发环境读 imports.json，上传按钮置灰（LOCKED_TIP）；正式构建读接口，可以上传。交表人一律写角色。
  */
 import { journalRequestId } from "./journalRequestId";
-import { Alert, Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from "antd";
-import { BackendRequestError } from "@/api/backendApi";
+import { Modal, Input, Alert, Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from "antd";
+import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import { useRef, useState } from "react";
 import { LOCKED_TIP } from "@/pages/finance/FinanceBoardFrame";
 import { cashErrorText, nextImportNode, uploadStatement, useImportRecords, type ImportRecord, useLiveJournal, useRefreshJournal, type ApiAccount, type ApiFileResult } from "@/pages/finance/cash-flow/journalApi";
@@ -143,15 +143,44 @@ function ImportDrawer({ open, live, onClose }: { open: boolean; live?: boolean; 
   return live ? <LiveImportDrawer open={open} onClose={onClose} /> : <DemoImportDrawer open={open} onClose={onClose} />;
 }
 
-export function ImportHistory() {
+export function ImportHistory({ canVoid = false }: { canVoid?: boolean } = {}) {
   const [open, setOpen] = useState(false);
   return <>
     <Button onClick={() => setOpen(true)}>导入记录</Button>
-    {open && <HistoryDrawer onClose={() => setOpen(false)} />}
+    {open && <HistoryDrawer canVoid={canVoid} onClose={() => setOpen(false)} />}
   </>;
 }
 
-function HistoryDrawer({ onClose }: { onClose: () => void }) {
+function HistoryDrawer({ onClose, canVoid }: { onClose: () => void; canVoid: boolean }) {
+  const [target, setTarget] = useState<ImportRecord>();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const refresh = useRefreshJournal();
+  type Impact = {total:number; shared:number; reviewed:number; locked:number};
+  const [impact, setImpact] = useState<Impact>();
+  async function preview(row:ImportRecord) {
+    if (busy) return;
+    setReason("");setError("");setImpact(undefined);setTarget(row);setBusy(true);
+    try {
+      const {data}=await backendRequest<{void_impact?:Impact}>("/api/finance/cashflow/imports/"+row.import_id);
+      if (!data.void_impact) setError("当前批次不可作废，请刷新导入记录");
+      setImpact(data.void_impact);
+    } catch(e) {setError(cashErrorText(e));}
+    finally {setBusy(false);}
+  }
+  async function confirmVoid() {
+    if (!canVoid || !impact || impact.reviewed || impact.locked || !target || busy || !reason.trim()) return;
+    setBusy(true);
+    try {
+      await backendRequest("/api/finance/cashflow/imports/" + target.import_id + "/void", {
+        method: "POST", body: JSON.stringify({reason: reason.trim()}),
+      });
+      setTarget(undefined);
+      await refresh();
+    } catch (e) { setError(cashErrorText(e)); }
+    finally { setBusy(false); }
+  }
   const [page, setPage] = useState(1);
   const records = useImportRecords(page);
   return <Drawer open title="流水导入记录" onClose={onClose} size="large">
@@ -159,10 +188,20 @@ function HistoryDrawer({ onClose }: { onClose: () => void }) {
       <Table<ImportRecord> dataSource={records.data?.items} rowKey="import_id" loading={records.isPending}
         pagination={{ current: page, total: records.data?.total, pageSize: 20, showSizeChanger: false, onChange: setPage }}
         columns={[
+          { title: "操作", render: (_, row) => canVoid && row.status === "parsed" &&
+            <Button danger disabled={busy} onClick={() => void preview(row)}>整批作废</Button> },
           { title: "导入时间", render: (_, row) => new Date(row.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Taipei" }) },
           { title: "状态", render: (_, row) => ({ parsed: "已解析", rejected: "已拒收", voided: "已作废" } as Record<string, string>)[row.status] ?? row.status },
           { title: "文件", render: (_, row) => row.files.map((file) => file.file_name).join("、") },
         ]} />}
+    <Modal open={!!target} title="确认整批作废" okText="确认作废" cancelText="取消" confirmLoading={busy}
+      okButtonProps={{danger:true,disabled:!impact || !!impact.reviewed || !!impact.locked || !reason.trim()}} onCancel={() => !busy && setTarget(undefined)} onOk={confirmVoid}>
+      <p>{target?.files.map(file => file.file_name + "（解析 " + file.rows_parsed + " 行）").join("、")}</p>
+      {impact && <p>涉及 {impact.total} 笔，独占 {impact.total-impact.shared} 笔，共享 {impact.shared} 笔，独占已审 {impact.reviewed} 笔，已锁月 {impact.locked} 笔。</p>}
+      <p>仅属于此批次的流水将失效，共享流水保留其他有效归属。已锁月或独占已审流水会阻止整批作废。无法一键撤回。</p>
+      <Input.TextArea placeholder="必填：作废原因" maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} />
+      {error && <Alert type="error" message={error} />}
+    </Modal>
   </Drawer>;
 }
 

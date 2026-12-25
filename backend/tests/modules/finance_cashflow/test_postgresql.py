@@ -1731,3 +1731,21 @@ def test_scoped_computation_keeps_amounts_and_hides_external_pair(service, sessi
     assert scoped[0].amount_cny == complete.amount_cny
     assert scoped[0].manual_pair is None and scoped[0].pair_id is None
     assert second.account_key not in str(service.list_anomalies())
+
+
+def test_restore_void_counts_do_not_mutate_shared_lines(service, session):
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
+
+    rows = boc_rows("UNDO", 3)
+    upload(service, S.boc(S.BOC_A, rows), batch=BATCH_1)
+    upload(service, S.boc(S.BOC_A, rows[:2], range_=("20261001", "20261029")), batch=BATCH_2)
+    service.access = JournalAccess(
+        Principal("1", frozenset({PAGE, PREFIX + "imports-view", PREFIX + "void-import"})),
+        frozenset({"BOC_CNY"}),
+    )
+    impact = service.get_import(BATCH_1).void_impact
+    assert impact == dict(total=3, shared=2, reviewed=0, locked=0)
+    assert len(active(service, "BOC_CNY")) == 3
+    service.void_import(BATCH_1, reason="test", actor="1")
+    assert len(active(service, "BOC_CNY")) == 2

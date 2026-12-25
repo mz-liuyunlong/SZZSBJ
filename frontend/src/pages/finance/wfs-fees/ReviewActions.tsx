@@ -149,8 +149,8 @@ export function ReviewActions({
     retry: false,
   });
   const menu = actions
-    .filter((a) => !a.key.endsWith(":revert") &&
-      hasPermission(me.data?.permissions, "action:finance:wfs-fees:review" + (a.key.startsWith("first") ? "1" : "2")),
+    .filter((a) =>
+      hasPermission(me.data?.permissions, "action:finance:wfs-fees:review" + (a.key.startsWith("first") ? "1" : "2") + (a.key.endsWith(":revert") ? "-revert" : "")),
     )
     .map((a) => ({
       ...a,

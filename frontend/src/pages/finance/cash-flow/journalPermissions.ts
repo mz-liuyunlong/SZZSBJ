@@ -1,4 +1,6 @@
 const events: Record<string, string> = {
+  review1_undo: "review1-undo", review2_undo: "review2-undo",
+  exclude: "exclude", unexclude: "unexclude",
   "review1_pass": "review1",
   "review1_reject": "reject1",
   "review2_pass": "review2",
@@ -21,7 +23,7 @@ const prefix = "action:finance:cash-flow:journal-";
 export function journalGrants(keys: readonly string[]) {
   const admin = keys.includes("*");
   const can = (action: string) => Boolean(action) && (admin || keys.includes(prefix + action));
-  const batch = ["review1", "review2", "reject2", "edit-category", "pair"].some(can);
+  const batch = ["exclude", "review1", "review2", "reject2", "edit-category", "pair"].some(can);
   const review = ["review1", "review2", "reject1", "reject2"].some(can);
   return { admin, can, batch, review, event: (kind: string) => Object.hasOwn(events, kind) && can(events[kind]),
     any: admin || keys.some((key) => key.startsWith(prefix)) };

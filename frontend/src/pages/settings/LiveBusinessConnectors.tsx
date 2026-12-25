@@ -17,8 +17,12 @@ const events = [
   { value: "finance_completed", label: "财务任务完成" },
 ];
 
-export default function LiveBusinessConnectors({ canManage, category, keyword, status, section = "all" }: {
+export default function LiveBusinessConnectors({ canManage, editRoutes = canManage, editTemplates = canManage, showDeliveries = canManage, showUsage = canManage, category, keyword, status, section = "all" }: {
   canManage: boolean;
+  showDeliveries?: boolean;
+  editRoutes?: boolean;
+  editTemplates?: boolean;
+  showUsage?: boolean;
   section?: "all" | "policies" | "usage";
   category: string;
   keyword: string;
@@ -50,18 +54,18 @@ export default function LiveBusinessConnectors({ canManage, category, keyword, s
     setLoading(true);
     try {
       const [connectors, loadedRoutes, loadedTemplates, loadedDeliveries] = await Promise.all([
-        listBusinessConnectors(), listFeishuRoutes(), listNotificationTemplates(), canManage ? listNotificationDeliveries() : [],
+        listBusinessConnectors(), listFeishuRoutes(), listNotificationTemplates(), showDeliveries ? listNotificationDeliveries() : [],
       ]);
       setItems(connectors); setRoutes(loadedRoutes); setTemplates(loadedTemplates); setDeliveries(loadedDeliveries);
       setError(false);
       void listBusinessUsage().then(setUsage).catch(() => setUsage(null));
-      if (canManage) void listAIUsage().then(setAIUsage).catch(() => setAIUsage([]));
+      if (showUsage) void listAIUsage().then(setAIUsage).catch(() => setAIUsage([]));
     } catch {
       setError(true);
     } finally {
       setLoading(false);
     }
-  }, [canManage]);
+  }, [showDeliveries, showUsage]);
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(() => { if (active) void refresh(); });
@@ -116,7 +120,7 @@ export default function LiveBusinessConnectors({ canManage, category, keyword, s
       ]} />
     </>}
     {(section === "all" || section === "policies") && showFeishu && <><div className="business-config__draft-heading"><strong>飞书通知路由</strong>
-      {canManage && <Button size="small" onClick={() => { routeForm.resetFields(); routeForm.setFieldsValue({
+      {editRoutes && <Button size="small" onClick={() => { routeForm.resetFields(); routeForm.setFieldsValue({
         enabled: false, cooldown_seconds: 60, daily_limit: 100,
       }); setDrawer("route"); }}>新增通知路由</Button>}</div>
     <Table<FeishuRoute> size="small" rowKey="id" dataSource={routes} pagination={{ pageSize: 8 }}
@@ -124,15 +128,15 @@ export default function LiveBusinessConnectors({ canManage, category, keyword, s
         { title: "目标飞书群", dataIndex: "connector_id", render: (id: string) => items.find(x => x.id === id)?.name ?? id },
         { title: "状态", dataIndex: "enabled", render: (v: boolean) => v ? "已启用" : "已停用" },
         { title: "冷却秒数", dataIndex: "cooldown_seconds" }, { title: "每日上限", dataIndex: "daily_limit" },
-        { title: "操作", key: "edit", render: (_, row) => canManage ? <Button type="link" onClick={() => {
+        { title: "操作", key: "edit", render: (_, row) => editRoutes ? <Button type="link" onClick={() => {
           routeForm.setFieldsValue(row); setDrawer("route"); }}>编辑</Button> : null },
       ]}/>
     <div className="business-config__draft-heading"><strong>通知模板</strong>
-      {canManage && <Button size="small" onClick={() => { templateForm.resetFields(); templateForm.setFieldsValue({ enabled: true }); setDrawer("template"); }}>新增模板</Button>}</div>
+      {editTemplates && <Button size="small" onClick={() => { templateForm.resetFields(); templateForm.setFieldsValue({ enabled: true }); setDrawer("template"); }}>新增模板</Button>}</div>
     <Table<NotificationTemplate> size="small" rowKey="event_key" dataSource={templates} pagination={{ pageSize: 8 }}
       columns={[{ title: "事件", dataIndex: "event_key" }, { title: "标题", dataIndex: "title" },
         { title: "启用", dataIndex: "enabled", render: (v: boolean) => v ? "是" : "否" },
-        { title: "操作", key: "edit", render: (_, row) => canManage ? <Button type="link" onClick={() => {
+        { title: "操作", key: "edit", render: (_, row) => editTemplates ? <Button type="link" onClick={() => {
           templateForm.setFieldsValue(row); setDrawer("template"); }}>编辑</Button> : null }]}/>
     </>}
     {(section === "usage" || section === "all") && <><div className="business-config__draft-heading"><strong>用量与统计（最近30天）</strong></div>
@@ -145,12 +149,12 @@ export default function LiveBusinessConnectors({ canManage, category, keyword, s
       <span>AI 费用：按已配置的估算单价计量，最终以服务商账单为准</span>
     </div>}
     <div className="business-config__draft-heading"><strong>发送记录</strong></div>
-    <Table<NotificationDelivery> size="small" rowKey="id" dataSource={canManage ? deliveries : []} pagination={{ pageSize: 10 }}
+    <Table<NotificationDelivery> size="small" rowKey="id" dataSource={showDeliveries ? deliveries : []} pagination={{ pageSize: 10 }}
       columns={[{ title: "事件", dataIndex: "event_key" }, { title: "状态", dataIndex: "status" },
         { title: "尝试", dataIndex: "attempts" }, { title: "失败码", dataIndex: "error_code" }, { title: "创建时间", dataIndex: "created_at" }]}/>
     </>}
     {(section === "usage" || section === "all") && showAI && <><div className="business-config__draft-heading"><strong>AI 单次调用明细</strong></div>
-      <Table<AIUsageRow> size="small" rowKey="id" dataSource={canManage ? aiUsage : []} pagination={{ pageSize: 10 }}
+      <Table<AIUsageRow> size="small" rowKey="id" dataSource={showUsage ? aiUsage : []} pagination={{ pageSize: 10 }}
         columns={[
           {title: "时间", dataIndex: "created_at"},
           {title: "模型", dataIndex: "model"},

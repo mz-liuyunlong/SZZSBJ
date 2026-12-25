@@ -64,11 +64,11 @@ def test_preview_edit_replay_stale_reimport_revoke(service, session):
     assert reader.list_lines(session, f, page=1, page_size=50)[1] == 1
     upload(service, "-4.10")
     assert row.edit_conflict
-    with pytest.raises(ApiError) as denied:
-        prepare(session, row, None)
-    assert denied.value.code == "WFS_APPROVAL_REQUIRED"
-    assert row.edit_conflict
-    assert [e.action for e in edits.history(session, ACTOR, row.id)] == ["edit"]
+    _, undo = prepare(session, row, None)
+    edits.save(session, ACTOR, row.id, undo, "undo", "req-undo")
+    assert row.override_usd is None
+    assert not row.edit_conflict and row.edit_version == 2
+    assert [e.action for e in edits.history(session, ACTOR, row.id)] == ["revoke", "edit"]
 
 
 def test_edit_preserves_allocations_and_requires_fresh_preview(service, session):

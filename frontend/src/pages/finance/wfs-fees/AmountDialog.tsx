@@ -36,12 +36,12 @@ const money = (value: string | null) => (
 
 export default function AmountDialog({
   line,
-  canEdit,
+  canEdit, canRevoke = false,
   onClose,
   onDone,
 }: {
   line: ApiLine;
-  canEdit: boolean;
+  canEdit: boolean; canRevoke?: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -116,21 +116,21 @@ export default function AmountDialog({
           <Button disabled={busy} onClick={() => (pending ? setPending(undefined) : onClose())}>
             {pending ? "返回修改" : "关闭"}
           </Button>
-          {canEdit &&
+          {(canEdit || (canRevoke && line.edited)) &&
             (pending ? (
               <Button loading={busy} type="primary" onClick={() => void save()}>
                 {pending.undo ? "确认撤销" : "确认保存"}
               </Button>
             ) : (
               <>
-                {line.edited && <span>撤销需独立审批，暂未开放</span>}
-                <Button
+                {line.edited && canRevoke && <Button danger disabled={disabled} onClick={() => void preview(true)}>预览撤销</Button>}
+                {canEdit && <Button
                   type="primary"
                   disabled={disabled || !/^-?\d{1,14}(\.\d{1,4})?$/.test(amount.trim())}
                   onClick={() => void preview(false)}
                 >
                   预览平账
-                </Button>
+                </Button>}
               </>
             ))}
         </Space>
@@ -145,13 +145,13 @@ export default function AmountDialog({
         </span>
         {line.edit_conflict && <Alert type="warning" message="来源发生变化，请核实原额与分摊后重新确认。" />}
         {error && <Alert type="error" message={error} />}
-        {canEdit && !pending && (
+        {(canEdit || (canRevoke && line.edited)) && !pending && (
           <>
             <label>
               调整后金额（USD，扣款为负，最多四位小数）
               <Input
                 aria-label="调整后金额"
-                value={amount}
+                readOnly={!canEdit} value={amount}
                 disabled={busy}
                 onChange={(e) => setAmount(e.target.value)}
               />

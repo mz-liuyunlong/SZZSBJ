@@ -292,12 +292,14 @@ const group = (k: string) =>
   navigation.find((g) => g.children.some((p) => p.key === k))!;
 const page = (k: string) => group(k).children.find((p) => p.key === k)!;
 export default function NotificationStudio({
-  canManage,
+  canManage, allowed = () => canManage,
   connectors,
   onCreated,
 }: Robots & {
   canManage: boolean;
+  allowed?: (key:string)=>boolean;
 }) {
+  const hasStudio = ["notice-edit","notice-trial","notice-send","notice-deliveries"].some(allowed);
   const [data, update] = useState<Studio>();
   const [failure, error] = useState("");
   const [legacy, toggle] = useState(false);
@@ -312,7 +314,7 @@ export default function NotificationStudio({
     }
   }, []);
   useEffect(() => {
-    if (!canManage) return;
+    if (!hasStudio) return;
     let active = true;
     fetchStudio()
       .then((value) => {
@@ -327,11 +329,11 @@ export default function NotificationStudio({
     return () => {
       active = false;
     };
-  }, [canManage]);
-  if (!canManage) return <NotificationRulesPanel canManage={false} />;
+  }, [hasStudio]);
+  if (!hasStudio && !allowed("notice-dispatch")) return <NotificationRulesPanel canManage={allowed("notice-legacy")} />;
   return (
     <>
-      <div className="notice-mode">
+      {(allowed("notice-legacy") || allowed("notice-dispatch")) && <div className="notice-mode">
         <Button
           size="small"
           onClick={() => {
@@ -341,11 +343,11 @@ export default function NotificationStudio({
         >
           {legacy ? "返回通知规则" : "旧版草稿与采购计划试点"}
         </Button>
-      </div>
-      {legacy ? (
+      </div>}
+      {(legacy || !hasStudio) && (allowed("notice-legacy") || allowed("notice-dispatch")) ? (
         <>
-          <NotificationRulesPanel canManage />
-          <Button
+          <NotificationRulesPanel canManage={allowed("notice-legacy")} />
+          {allowed("notice-dispatch") && <Button
             onClick={() => {
               void getNotificationRules()
                 .then((items) => {
@@ -356,7 +358,7 @@ export default function NotificationStudio({
             }}
           >
             管理采购计划试点
-          </Button>
+          </Button>}
           {pilotOpen && <NotificationPilotPanel rules={pilot} />}
         </>
       ) : failure ? (
@@ -369,7 +371,7 @@ export default function NotificationStudio({
         <Editor
           connectors={connectors}
           onCreated={onCreated}
-          data={data}
+          allowed={allowed} root={allowed("notice-channel")} data={data}
           reload={load}
         />
       ) : (
@@ -380,14 +382,20 @@ export default function NotificationStudio({
 }
 
 function Editor({
+  allowed, root,
   data,
   reload,
   connectors,
   onCreated,
 }: Robots & {
+  allowed: (key:string)=>boolean;
+  root: boolean;
   data: Studio;
   reload: () => Promise<void>;
 }) {
+  const canEdit = allowed("notice-edit");
+  const canSend = canEdit && allowed("notice-send");
+  const canTrial = allowed("notice-trial");
   const trialEnabled = data.trial_enabled ?? data.outbound;
   const autoEnabled = data.auto_enabled ?? data.outbound;
   const groups = navigation
@@ -543,7 +551,7 @@ function Editor({
   }
   const [modal, context] = Modal.useModal();
   const [query, search] = useState("");
-  const patch = (x: Partial<Rule>) => set({ ...r, ...x });
+  const patch = (x: Partial<Rule>) => set({ ...r, ...(x.to ? {groupFields:null} : {}), ...x });
   const k = r.k,
     g = groups.find((a) => a.children.some((c) => c.key === k))!,
     p = page(k),
@@ -625,6 +633,10 @@ function Editor({
     }
   }
   function action(x: Rule, kind: string) {
+    if (!(kind === "试发" ? canTrial : kind === "上线" ? canSend : canEdit)) {
+      toast.warning("请在角色管理中申请对应的通知功能权限");
+      return;
+    }
     function locate(message: string, field: string, tab = "条件设置") {
       if (!editing) edit(x);
       go(tab);
@@ -859,7 +871,7 @@ function Editor({
               <Button icon={<ReloadOutlined />} onClick={reload}>
                 刷新
               </Button>
-              <Button icon={<HistoryOutlined />} onClick={() => deliveries()}>
+              <Button disabled={!allowed("notice-deliveries")} icon={<HistoryOutlined />} onClick={() => deliveries()}>
                 发送记录
               </Button>
               <Button
@@ -1020,7 +1032,7 @@ function Editor({
                         <td>
                           <div className="ops">
                             <button onClick={() => edit(x)}>编辑</button>
-                            <button
+                            <button disabled={x.status === "运行中" ? !canEdit : !canSend}
                               onClick={() =>
                                 action(
                                   x,
@@ -1039,7 +1051,7 @@ function Editor({
                               menu={{
                                 items: [
                                   {
-                                    key: "试发",
+                                    key: "试发", disabled: !canTrial,
                                     icon: <SendOutlined />,
                                     label: "试发",
                                   },
@@ -1191,14 +1203,14 @@ function Editor({
         }
         footer={
           <div className="footer">
-            <Button icon={<SendOutlined />} onClick={() => action(r, "试发")}>
+            <Button disabled={!canTrial} icon={<SendOutlined />} onClick={() => action(r, "试发")}>
               试发
             </Button>
             <Button onClick={close}>取消</Button>
-            <Button onClick={() => action(r, "保存草稿")}>
+            <Button disabled={!canEdit} onClick={() => action(r, "保存草稿")}>
               {isLive ? "转为草稿" : "保存草稿"}
             </Button>
-            <Button type="primary" onClick={() => action(r, "上线")}>
+            <Button disabled={!canSend} type="primary" onClick={() => action(r, "上线")}>
               {isLive ? "更新并上线" : "保存并上线"}
             </Button>
           </div>
@@ -1452,7 +1464,7 @@ function Editor({
                     "群聊机器人",
                     "选择一个或多个群机器人",
                   )}
-                  {r.to.length < 10 && (
+                  {allowed("connector-edit") && r.to.length < 10 && (
                     <AddRobot
                       created={(row) => {
                         onCreated(row);
@@ -1463,7 +1475,7 @@ function Editor({
                             ? prev
                             : {
                                 ...prev,
-                                to: [...prev.to, "webhook:" + row.id],
+                                groupFields: null, to: [...prev.to, "webhook:" + row.id],
                               },
                         );
                         toast.success("群机器人已保存");
@@ -1681,10 +1693,18 @@ function Editor({
               </div>
             </div>
             <aside className="stack">
+              {root && r.to.some(id=>id!=="owner" && !id.startsWith("ou_")) && <section>
+                <label>当前群及机器人可公开字段
+                  <Select mode="multiple" style={{width:"100%"}} value={r.groupFields ?? []}
+                    options={(data.public_fields?.[k] ?? []).map(value=>({value,label:data.pages[k][value].label}))}
+                    onChange={groupFields=>patch({groupFields})}/>
+                </label>
+                <small>变更接收对象后需重新选择。请确认标题和正文不含敏感内容。</small>
+              </section>}
               <section className="preview">
                 <h2>
                   <EyeOutlined />
-                  消息预览<small>仅供配置，试发使用固定示例。正式发送不含自定义标题、正文、对象名或链接。个人按当前权限过滤，条件无权则不发。群及机器人仅接收任务状态通用提醒。</small>
+                  消息预览<small>试发使用示例值。正式发送按接收人权限过滤，条件无权则不发。群及机器人只显示获准公开的字段。</small>
                 </h2>
                 <div className="stage">
                   <div className="bot">

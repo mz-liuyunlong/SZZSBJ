@@ -479,8 +479,6 @@ def handler_conflict(session: Session, p: Period, actor: str) -> bool:
 def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[Outcome]:
     if actor.user_id == SYSTEM or not has_permission(actor, review_permission(cmd)):
         raise ApiError(code="FORBIDDEN", status_code=403)
-    if cmd.decision == "revert":
-        raise ApiError(code="WFS_APPROVAL_REQUIRED", status_code=403)
     allowed_stores(session, actor, list({i.store_id for i in cmd.items}))
     signature = sha256(cmd.model_dump_json().encode()).hexdigest()
     results = []

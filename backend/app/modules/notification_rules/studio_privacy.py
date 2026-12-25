@@ -1,4 +1,4 @@
-"""Only controlled references cross the outbox boundary. No user text is delivered."""
+"""Only controlled references cross the outbox boundary. Render at dispatch."""
 
 import hashlib
 import json
@@ -164,6 +164,9 @@ def visible(page, key, grants):
 def authorize(db, spec, row, target):
     conditions = {c.key for c in spec.conditions}
     if target.startswith(("oc_", "webhook:")):
+        approved = set(spec.groupFields or ())
+        if approved and approved <= PUBLIC and conditions and conditions <= approved:
+            return "channel", approved
         if spec.scope == "all" and conditions and all((spec.k, k) in GROUP for k in conditions):
             return "group", set()
         return None
@@ -176,7 +179,7 @@ def authorize(db, spec, row, target):
 def reference(spec, row, target, uid):
     return fingerprint(
         [
-            spec.model_dump(),
+            spec.model_dump(exclude={"groupFields"} if spec.groupFields is None else set()),
             target,
             uid,
             {k: v for k, v in row.items() if k not in {"matched", "notified_at", "observed_at"}},
@@ -213,11 +216,13 @@ def message(spec, row, access):
 
 
 def safe_config(spec):
-    """Titles and literals are never used as delivery text, including for old versions."""
+    """Check template literals again before delivering any current or legacy rule."""
     import re
 
     labels = TOKEN.sub("", spec.body)
     literals = spec.name + " " + labels
+    if spec.groupFields and not set(spec.groupFields) <= PUBLIC:
+        return False
     return (
         spec.k in INVENTORY
         and set(DATA[spec.k]) == INVENTORY[spec.k]

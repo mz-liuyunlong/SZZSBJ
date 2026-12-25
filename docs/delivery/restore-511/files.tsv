@@ -1,0 +1,216 @@
+group	type	file	511_change	baseline_endpoint_or_entry	decision	verification	rollback
+M8	doc	.planning/current/rbac511-correction/findings.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	.planning/current/rbac511-correction/progress.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	.planning/current/rbac511-correction/task_plan.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	.planning/current/rbac511-grants/findings.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-grants/progress.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-grants/task_plan.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-m1-m8/findings.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-m1-m8/progress.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-m1-m8/task_plan.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-n12/findings.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-n12/progress.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	.planning/current/rbac511-n12/task_plan.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	CODEX_HANDOFF.md	M	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-baseline.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-grants-initial.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-grants.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-initial.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-m1-m8-initial.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-m1-m8.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-n1-n12-initial.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-n1-n12.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	PRPs/rbac-phase1-review-correction-initial.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	PRPs/rbac-phase1-review-correction.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	PRPs/rbac-phase1.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M5	migration	backend/alembic/versions/20261224_0139_ads_evidence.py	M	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0140_a02.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0141_a03.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0142_a04.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0143_a05.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0144_cash_account_scope.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0145_j01g.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	migration	backend/alembic/versions/20261224_0146_wfs_actions.py	A	已发布目录或范围定义	保留	T38–40	保留 0140–0146
+M8	runtime	backend/app/core/auth.py	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+M8	runtime	backend/app/core/permission_policy_v2.py	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+M5	runtime	backend/app/modules/ads_billing/reconciliation.py	M	ADS 账单	保留	T33	回切 0146 兼容版本，保留业务事件
+M5	runtime	backend/app/modules/ads_billing/router.py	M	GET '/device/{run_id}/receipt' | GET '/invoices' | GET '/invoices/{invoice_id}' | GET '/reconciliation' | POST '/device/claim' | POST '/device/{run_id}/heartbeat' | POST '/device/{run_id}/result'	保留	T33	回切 0146 兼容版本，保留业务事件
+M6	runtime	backend/app/modules/business_connectors/router.py	M	DELETE '/{connector_id}' | GET '' | GET '/audit/list' | GET '/deliveries/list' | GET '/routes/list' | GET '/templates/list' | GET '/usage/ai' | GET '/usage/summary' | POST '' | POST '/ai/generate' | POST '/notifications/dispatch' | POST '/notifications/queue' | POST '/routes' | POST '/templates' | POST '/{connector_id}/test' | PUT '/{connector_id}'	本次修订	T34	回切 0146 兼容版本，保留业务事件
+M2	runtime	backend/app/modules/clearance/router.py	M	GET '/applications' | GET '/applications/{application_id}' | GET '/filter-options' | GET '/lifecycle-overrides' | GET '/listing' | GET '/listings' | GET '/rules' | GET '/rules/history' | POST '/applications' | POST '/applications/{application_id}/cancel' | POST '/applications/{application_id}/complete' | POST '/applications/{application_id}/reconcile' | POST '/applications/{application_id}/review' | POST '/recalculate' | PUT '/rules'	保留	T30	回切 0146 兼容版本，保留业务事件
+M1	runtime	backend/app/modules/data_pages/router.py	M	DELETE '/api/listings/tags/{tag_id}' | GET '/api/data-pages/filter-options' | GET '/api/listings/tags' | GET '/api/listings/walmart/export' | GET _DAILY_SALES_REGISTRY.route_path | GET _LISTING_REGISTRY.route_path | GET _ORDER_PROFIT_REGISTRY.route_path | GET f'{_DAILY_SALES_REGISTRY.route_path}/export' | GET f'{_LISTING_REGISTRY.route_path}/filter-options' | GET f'{_LISTING_REGISTRY.route_path}/summary' | GET f'{_LISTING_REGISTRY.route_path}/{{listing_id}}/gpt-analysis' | GET f'{_ORDER_PROFIT_REGISTRY.route_path}/export' | GET f'{_ORDER_PROFIT_REGISTRY.route_path}/filter-options' | GET f'{_ORDER_PROFIT_REGISTRY.route_path}/trend' | PATCH '/api/listings/tags/{tag_id}' | POST '/api/listings/tags' | POST '/api/listings/tags/batch-set' | POST f'{_LISTING_REGISTRY.route_path}/batch-search' | POST f'{_LISTING_REGISTRY.route_path}/export/batch-search' | POST f'{_LISTING_REGISTRY.route_path}/export/query' | POST f'{_LISTING_REGISTRY.route_path}/facet-options' | POST f'{_LISTING_REGISTRY.route_path}/facet-options/batch' | POST f'{_LISTING_REGISTRY.route_path}/lifecycle/batch-set' | POST f'{_LISTING_REGISTRY.route_path}/query' | POST f'{_LISTING_REGISTRY.route_path}/summary/batch-search' | POST f'{_LISTING_REGISTRY.route_path}/summary/query' | POST f'{_LISTING_REGISTRY.route_path}/{{listing_id}}/archive' | POST f'{_LISTING_REGISTRY.route_path}/{{listing_id}}/restore' | PUT f'{_LISTING_REGISTRY.route_path}/{{listing_id}}/gpt-analysis'	保留	T29	回切 0146 兼容版本，保留业务事件
+M6	runtime	backend/app/modules/decodo/router.py	M	GET '' | GET '/usage' | POST '/amazon/research' | POST '/products/confirm' | PUT ''	本次修订	T34	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/access.py	A	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/approval_service.py	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/approval_sync.py	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/correction_batch.py	A	日记账	保留，禁止自动纠正	T39–40	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/correction_cli.py	A	日记账	保留，禁止自动纠正	T39–40	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/correction_plan.py	A	日记账	保留，禁止自动纠正	T39–40	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/high_risk.py	A	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/manual_lines.py	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/month_guard.py	A	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/review_evidence.py	A	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/router.py	M	GET '/accounts' | GET '/accounts/admin' | GET '/alert-closures' | GET '/anomalies' | GET '/approvals' | GET '/approvals/sync' | GET '/categories' | GET '/fx-rates' | GET '/fx-rates/sync' | GET '/imports' | GET '/imports/{import_id}' | GET '/lines' | PATCH '/accounts/{account_key}' | POST '/accounts' | POST '/alert-closures' | POST '/alert-closures/reopen' | POST '/approvals/sync' | POST '/fx-rates/sync' | POST '/imports' | POST '/imports/{import_id}/void' | POST '/lines/pair-events' | POST '/lines/{line_uid}/events' | POST '/manual-lines'	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/schemas.py	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/service.py	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/finance_cashflow/supplement.py	A	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/permission_catalog_v2.py	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/phase1_access.py	A	用户和角色管理	保留	T37–40	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/phase1_batch.py	A	用户和角色管理	保留	T37–40	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/phase1_cli.py	A	用户和角色管理	保留	T37–40	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/phase1_plan.py	A	用户和角色管理	本次修订	T37–40	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/phase1_snapshot.py	A	用户和角色管理	本次修订	T37–40	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/rbac_repository.py	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/rbac_router.py	M	GET '/api/settings/rbac/audit-events' | GET '/api/settings/rbac/catalog' | GET '/api/settings/rbac/roles' | GET '/api/settings/rbac/roles/{role_key}/data-scopes' | GET '/api/settings/rbac/users/{user_id}/data-scopes' | GET '/api/settings/user-role-options' | PATCH '/api/settings/rbac/roles/{role_key}' | POST '/api/settings/rbac/roles' | PUT '/api/settings/rbac/roles/{role_key}/data-scopes' | PUT '/api/settings/rbac/users/{user_id}/data-scopes' | PUT '/api/settings/users/{user_id}/roles'	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/rbac_schemas.py	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/rbac_service.py	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/repository.py	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/router.py	M	DELETE '/api/settings/users/{user_id}' | GET '/api/auth/me' | GET '/api/settings/permissions' | GET '/api/settings/roles' | GET '/api/settings/users' | GET '/api/settings/users/feishu/search' | PATCH '/api/settings/roles/{role_key}' | PATCH '/api/settings/users/{user_id}' | POST '/api/auth/login' | POST '/api/auth/logout' | POST '/api/settings/roles' | POST '/api/settings/users' | POST '/api/settings/users/{user_id}/reset-password'	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	backend/app/modules/iam/service.py	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+A	runtime	backend/app/modules/integration_sync/handlers/feishu_finance_approval_sync.py	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/integration_sync/handlers/walmart_wfs_fee_reports.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+M3	runtime	backend/app/modules/integration_sync/router.py	M	GET '/interfaces' | GET '/sync-anomalies' | GET '/sync-anomalies/{anomaly_id}/history' | GET '/sync-configs' | GET '/sync-configs/{config_id}/wfs-report-options' | GET '/sync-runs' | GET '/sync-runs/{run_id}' | GET '/sync-runs/{run_id}/raw-request-refs' | GET '/sync-runs/{run_id}/work-items' | GET '/sync-tasks/dashboard' | GET '/sync-tasks/refund-mart-pending' | PATCH '/sync-anomalies/{anomaly_id}' | PATCH '/sync-configs/{config_id}' | POST '/sync-configs/{config_id}/backfill' | POST '/sync-configs/{config_id}/run' | POST '/sync-configs/{config_id}/wfs-report-backfill' | POST '/sync-configs/{config_id}/wfs-report-preview' | POST '/sync-runs/{run_id}/retry'	保留	T31	回切 0146 兼容版本，保留业务事件
+M1	runtime	backend/app/modules/listing_rule_config/preview_router.py	M	GET '/evaluation-candidate-preview' | GET '/evaluation-followups' | GET '/evaluation-preview' | GET '/evaluation-runs' | PATCH '/evaluation-followups/{task_id}' | POST '/evaluation-preview/batch'	保留	T29	回切 0146 兼容版本，保留业务事件
+C	runtime	backend/app/modules/notification_rules/router.py	M	GET '' | GET '/deliveries' | GET '/fields' | GET '/instances' | GET '/metrics' | GET '/mode' | GET '/pages' | GET '/targets' | GET '/{rule_id}/versions' | POST '' | POST '/dispatch' | POST '/evaluate' | POST '/people' | POST '/simulate' | POST '/{rule_id}/instances/{object_key}/ack' | POST '/{rule_id}/restore/{version}' | PUT '/{rule_id}'	本次修订	T24–28	回切 0146 兼容版本，保留业务事件
+C	runtime	backend/app/modules/notification_rules/studio_api.py	M	GET '' | GET '/deliveries' | GET '/{rule_id}/versions' | POST '' | POST '/trial'	本次修订	T24–28	回切 0146 兼容版本，保留业务事件
+C	runtime	backend/app/modules/notification_rules/studio_privacy.py	A	通知工作室	本次修订	T24–28	回切 0146 兼容版本，保留业务事件
+C	runtime	backend/app/modules/notification_rules/studio_runtime.py	M	通知工作室	本次修订	T24–28	回切 0146 兼容版本，保留业务事件
+M4	runtime	backend/app/modules/walmart_remote/router.py	M	GET '/jobs' | GET '/jobs/{job_id}' | GET '/stores' | POST '/jobs' | POST '/jobs/{job_id}/recover'	保留	T32	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/amount_edits.py	M	WFS 费用明细	本次修订	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/period_read.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/period_review.py	M	WFS 费用明细	本次修订	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/reader.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/report_sync/backfill.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/report_sync/page.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/report_sync/steps.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/router.py	M	GET '/checks' | GET '/fee-types' | GET '/files' | GET '/lines' | GET '/lines/{line_id}/amount-edits' | GET '/periods' | GET '/periods/history' | GET '/periods/reconciliation' | GET '/report-sync' | GET '/report-sync/jobs' | GET '/summary' | POST '/checks/verify' | POST '/imports' | POST '/lines/{line_id}/adjust' | POST '/lines/{line_id}/amount-edits' | POST '/lines/{line_id}/amount-preview' | POST '/periods/review' | POST '/report-sync'	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	backend/app/modules/wfs_fees/service.py	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+M8	test	backend/tests/core/test_rbac1_a01.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_a02.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_a03.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_a04.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_a05.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_a06.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_a07.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_j01_g.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_j01_h.py	A	测试，无业务写入口	本次修订	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_j01_r.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/core/test_rbac1_j01_s.py	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	backend/tests/db/test_alembic_scaffold.py	M	测试，无业务写入口	本次修订	T36	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/correction_rehearsal.py	A	测试，无业务写入口	保留，禁止自动纠正	T39–40	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/synth.py	M	测试，无业务写入口	保留	T02–18	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/test_accounts_manual.py	M	测试，无业务写入口	保留	T02–18	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/test_approvals_postgresql.py	M	测试，无业务写入口	保留	T02–18	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/test_correction.py	A	测试，无业务写入口	保留，禁止自动纠正	T39–40	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/test_postgresql.py	M	测试，无业务写入口	本次修订	T02–18	回切配套测试
+A	test	backend/tests/modules/finance_cashflow/test_router_permissions.py	M	测试，无业务写入口	本次修订	T02–18	回切配套测试
+M7	test	backend/tests/modules/iam/phase1_rehearsal.py	A	测试，无业务写入口	本次修订	T37–40	回切配套测试
+M7	test	backend/tests/modules/iam/test_auth_postgresql_integration.py	M	测试，无业务写入口	保留	T35	回切配套测试
+M7	test	backend/tests/modules/iam/test_phase1_plan.py	A	测试，无业务写入口	保留	T37–40	回切配套测试
+M7	test	backend/tests/modules/iam/test_rbac_data_scopes.py	M	测试，无业务写入口	保留	T35	回切配套测试
+C	test	backend/tests/modules/notification_rules/test_m8_privacy.py	A	测试，无业务写入口	本次修订	T24–28	回切配套测试
+C	test	backend/tests/modules/notification_rules/test_metric_catalog_router.py	M	测试，无业务写入口	保留	T24–28	回切配套测试
+C	test	backend/tests/modules/notification_rules/test_studio.py	M	测试，无业务写入口	本次修订	T24–28	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_amount_edits.py	M	测试，无业务写入口	本次修订	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_m8_boundaries.py	A	测试，无业务写入口	保留	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_period_read.py	M	测试，无业务写入口	保留	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_period_review.py	M	测试，无业务写入口	本次修订	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_postgresql.py	M	测试，无业务写入口	保留	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_report_page_flow_postgresql.py	M	测试，无业务写入口	保留	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_report_page_postgresql.py	M	测试，无业务写入口	保留	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_report_sync_postgresql.py	M	测试，无业务写入口	保留	T19–23	回切配套测试
+B	test	backend/tests/modules/wfs_fees/test_router_permissions.py	M	测试，无业务写入口	保留	T19–23	回切配套测试
+M5	test	backend/tests/test_ads_billing.py	M	测试，无业务写入口	保留	T33	回切配套测试
+M5	doc	docs/api/ads-billing-reconciliation.md	M	文档或配置样例，无运行入口	保留	T01	同版本文档
+A	doc	docs/api/finance-cashflow-accounts.md	M	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+A	doc	docs/api/finance-cashflow-import.md	M	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+B	doc	docs/api/finance-wfs-fees.md	M	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+C	doc	docs/api/notification-studio.md	M	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+M8	doc	docs/data-registry/DATA_INTERFACE_REGISTRY.md	M	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+M7	doc	docs/data-sources/decisions/iam-rbac-phase1-decision.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/data-sources/decisions/rbac-phase1-m1-m8.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/data-sources/decisions/rbac-phase1-n1-n12.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/data-sources/decisions/rbac-phase1-review-correction.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a01-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a02-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a03-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a04-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a05-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a06-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/a07-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/acceptance.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/correction.md	A	文档或配置样例，无运行入口	保留，禁止自动纠正	T39–40	同版本文档
+M8	doc	docs/delivery/rbac-phase1/g-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/grants-acceptance.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/grants.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/j01-g-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/j01-h-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/j01-r-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/j01-s-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/j01-u-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/m8-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/main-permissions.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/manifest.example.json	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/n12-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	docs/delivery/rbac-phase1/simple-CODEX_HANDOFF.md	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+B	doc	docs/sop/finance-wfs-fees.md	M	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+M8	doc	docs/sop/rbac511-m8.md	A	文档或配置样例，无运行入口	本次修订	T01	同版本文档
+M8	doc	docs/tasks/TASK_REGISTRY.md	M	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	test	frontend/e2e/finance-wfs-periods.spec.ts	M	测试，无业务写入口	本次修订	T36	回切配套测试
+M7	test	frontend/e2e/iam-user-data-scopes.spec.ts	M	测试，无业务写入口	保留	T35	回切配套测试
+M8	test	frontend/e2e/journal-permissions.spec.ts	A	测试，无业务写入口	本次修订	T36	回切配套测试
+C	test	frontend/e2e/notification-studio.spec.ts	M	测试，无业务写入口	本次修订	T24–28	回切配套测试
+M8	test	frontend/e2e/rbac-phase1.spec.ts	A	测试，无业务写入口	保留	T36	回切配套测试
+M8	test	frontend/playwright.config.ts	M	测试，无业务写入口	保留	T36	回切配套测试
+M8	doc	frontend/public/help/cash-journal.html	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M2	doc	frontend/public/help/clearance-center.html	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M1	doc	frontend/public/help/listing-management.html	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+C	doc	frontend/public/help/notification-studio.html	M	文档或配置样例，无运行入口	保留	T01	同版本文档
+M7	doc	frontend/public/help/role-management.html	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	doc	frontend/public/help/task-center.html	M	文档或配置样例，无运行入口	保留	T01	同版本文档
+M4	doc	frontend/public/help/walmart-remote.html	A	文档或配置样例，无运行入口	保留	T01	同版本文档
+M8	runtime	frontend/src/config/navigation.ts	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+M8	runtime	frontend/src/layouts/MainLayout.tsx	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+M5	runtime	frontend/src/pages/ads/AdsBillingPage.tsx	M	ADS 账单	保留	T33	回切 0146 兼容版本，保留业务事件
+M3	runtime	frontend/src/pages/data-center/SyncTaskPage.tsx	M	任务中心	保留	T31	回切 0146 兼容版本，保留业务事件
+M4	runtime	frontend/src/pages/data-center/WalmartRemotePage.tsx	M	沃尔玛采集	保留	T32	回切 0146 兼容版本，保留业务事件
+M5	runtime	frontend/src/pages/data-center/adsReconciliationDocs.ts	M	ADS 账单	保留	T33	回切 0146 兼容版本，保留业务事件
+M8	runtime	frontend/src/pages/data-center/apiDocsMockData.ts	M	导航、权限策略和交付	本次修订	T36	回切 0146 兼容版本，保留业务事件
+M8	runtime	frontend/src/pages/data-center/apiDocsTypes.ts	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+M3	runtime	frontend/src/pages/data-center/components/SyncTaskAnomalyCenter.tsx	M	任务中心	保留	T31	回切 0146 兼容版本，保留业务事件
+C	runtime	frontend/src/pages/data-center/studioDocs.ts	M	通知工作室	本次修订	T24–28	回切 0146 兼容版本，保留业务事件
+M8	runtime	frontend/src/pages/data-center/wfsReportApiDocs.ts	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/FinanceCashFlowPage.tsx	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+M8	runtime	frontend/src/pages/finance/FinancePageSwitch.tsx	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/ImportDrawer.tsx	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/JournalBatch.tsx	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/JournalBoard.tsx	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/LineDrawer.tsx	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/ManualEntry.tsx	M	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	test	frontend/src/pages/finance/cash-flow/journalAccess.test.tsx	M	测试，无业务写入口	保留	T02–18	回切配套测试
+A	test	frontend/src/pages/finance/cash-flow/journalApi.test.ts	M	测试，无业务写入口	保留	T02–18	回切配套测试
+A	runtime	frontend/src/pages/finance/cash-flow/journalApi.ts	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/journalPermissions.ts	A	日记账	本次修订	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/journalRequestId.ts	A	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+A	runtime	frontend/src/pages/finance/cash-flow/journalSelection.ts	M	日记账	保留	T02–18	回切 0146 兼容版本，保留业务事件
+B	runtime	frontend/src/pages/finance/wfs-fees/AmountDialog.tsx	M	WFS 费用明细	本次修订	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	frontend/src/pages/finance/wfs-fees/ChecksBar.tsx	M	WFS 费用明细	保留	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	frontend/src/pages/finance/wfs-fees/FinanceWfsFeesPage.tsx	M	WFS 费用明细	本次修订	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	frontend/src/pages/finance/wfs-fees/ReviewActions.tsx	M	WFS 费用明细	本次修订	T19–23	回切 0146 兼容版本，保留业务事件
+B	runtime	frontend/src/pages/finance/wfs-fees/wfsFeesApi.ts	M	WFS 费用明细	本次修订	T19–23	回切 0146 兼容版本，保留业务事件
+M2	runtime	frontend/src/pages/products/ClearanceCenterPage.tsx	M	清货	保留	T30	回切 0146 兼容版本，保留业务事件
+M1	runtime	frontend/src/pages/products/ListingManagementPage.tsx	M	Listing	保留	T29	回切 0146 兼容版本，保留业务事件
+M2	runtime	frontend/src/pages/products/clearance/clearanceDialogs.tsx	M	清货	保留	T30	回切 0146 兼容版本，保留业务事件
+M2	runtime	frontend/src/pages/products/clearance/clearanceUi.tsx	M	清货	保留	T30	回切 0146 兼容版本，保留业务事件
+M1	runtime	frontend/src/pages/products/components/ListingEvaluationMonitor.tsx	M	Listing	保留	T29	回切 0146 兼容版本，保留业务事件
+M1	runtime	frontend/src/pages/products/components/ListingManagementTable.tsx	M	Listing	保留	T29	回切 0146 兼容版本，保留业务事件
+M6	runtime	frontend/src/pages/settings/LiveBusinessConnectors.tsx	M	业务配置	本次修订	T34	回切 0146 兼容版本，保留业务事件
+C	runtime	frontend/src/pages/settings/NotificationStudio.tsx	M	通知工作室	本次修订	T24–28	回切 0146 兼容版本，保留业务事件
+M7	runtime	frontend/src/pages/settings/RoleManagementPage.tsx	M	用户和角色管理	本次修订	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	frontend/src/pages/settings/components/RoleCreateModal.tsx	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	frontend/src/pages/settings/components/RoleDataScopeEditor.tsx	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	frontend/src/pages/settings/components/UserDataScopeModal.tsx	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	frontend/src/pages/settings/roleManagementApi.ts	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	runtime	frontend/src/pages/settings/roleManagementTypes.ts	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M7	test	frontend/src/pages/settings/userManagementApi.test.ts	M	测试，无业务写入口	保留	T35	回切配套测试
+M7	runtime	frontend/src/pages/settings/userManagementApi.ts	M	用户和角色管理	保留	T35	回切 0146 兼容版本，保留业务事件
+M8	runtime	frontend/src/router/routes.tsx	M	导航、权限策略和交付	保留	T36	回切 0146 兼容版本，保留业务事件

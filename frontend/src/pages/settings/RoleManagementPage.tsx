@@ -313,7 +313,7 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
     ) {
       Modal.confirm({
         title: "确认授予全部数据范围？",
-        content: "通配符会扩大该角色在对应维度的访问范围；后端仅允许具备现有全量范围的管理员保存。",
+        content: "全部范围包含未来新增的数据。日记账同步审批单和查看同步状态需对应功能权限和全部资金账户（*），逐个勾选现有账户无法替代。",
         okText: "确认保存",
         cancelText: "取消",
         okButtonProps: { danger: true },

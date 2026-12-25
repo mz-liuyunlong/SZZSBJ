@@ -60,7 +60,7 @@ NEW_ACTIONS = set.union(*TARGET.values()) - {PAGE, CLEARANCE + "request"} | {
     "action:data-center:walmart-remote:recover",
 }
 BASE = "20261224_0139_ads_evidence"
-HEAD = "20261224_0146_wfs_actions"
+HEAD = "20261225_0147_restore_actions"
 
 
 class Blocked(Exception):

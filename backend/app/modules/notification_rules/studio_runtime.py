@@ -19,6 +19,7 @@ from app.modules.iam.rbac_repository import RbacRepository
 
 from . import live_targets, quarantine
 from . import studio_privacy as privacy
+from .capabilities import PAGE, PREFIX
 from .studio_sources import DATA, QUERIES, TASK, TOKEN, Spec, bound, evaluate
 
 logger = logging.getLogger(__name__)
@@ -121,14 +122,21 @@ def valid_targets(db: Session, targets: list[str], directory: DirectorySnapshot)
     return directory_ids <= directory.visible()
 
 
-def accounts(db: Session, actor: str) -> set[str]:
+def accounts(db: Session, actor: str, action: str | None = None) -> set[str]:
     if not actor.isdecimal():
         return set()
     repo = RbacRepository(db)
     user = repo.get_user(int(actor))
-    if not user or not user["is_active"] or not user["is_super_admin"]:
+    if not user or not user["is_active"]:
         return set()
-    return repo.list_configured_source_account_refs()
+    configured = repo.list_configured_source_account_refs()
+    if user["is_super_admin"]:
+        return configured
+    keys = repo.permissions_for_roles(repo.user_role_keys(int(actor)))
+    if PAGE not in keys or (action and PREFIX + action not in keys):
+        return set()
+    scope = repo.resolve_user_data_scope(user_id=int(actor), scope_type="source_account")
+    return configured if "*" in scope else configured & scope
 
 
 def can_run(db: Session, actor: str, spec: Spec) -> bool:
@@ -136,7 +144,8 @@ def can_run(db: Session, actor: str, spec: Spec) -> bool:
         spec.maxAge
         and spec.to
         and bound(spec.account)
-        and bound(spec.account) <= accounts(db, actor)
+        and bound(spec.account) <= accounts(db, actor, "notice-send")
+        and (not spec.groupFields or bound(spec.account) <= accounts(db, actor, "notice-channel"))
         and channels_ready(spec.to)
     )
 
@@ -316,12 +325,73 @@ def scan(db, head, spec, now):
     return rows
 
 
+PAGE_PATHS = {
+    "products_product_management": "/products/management",
+    "products_listing_management": "/products/listing-management",
+    "products_new_product_analysis": "/products/new-product-analysis",
+    "products_launch_tracking": "/products/launch-tracking",
+    "sales_daily_sales": "/sales/daily-sales",
+    "sales_order_profit": "/sales/order-profit",
+    "sales_review_accelerator": "/sales/review-accelerator",
+    "warehouse_inventory_alert": "/warehouse/inventory-alert",
+    "warehouse_wfs_fee_alert": "/warehouse/wfs-fee-alert",
+    "ads_sem_campaigns": "/ads/sem/campaigns",
+    "pmc_purchase_board": "/pmc/purchase-board",
+    "data_center_task_center": "/data-center/task-center",
+}
+
+
+def delivery_text(spec: Spec, row: dict, access) -> str:
+    # Never interpolate a value that has not passed recipient checks.
+    uid, grants = access
+    if not privacy.safe_config(spec) or uid == "group":
+        return privacy.message(spec, row, access)
+    fields = DATA[spec.k]
+    permitted = {
+        k
+        for k in fields
+        if (k in grants if uid == "channel" else privacy.visible(spec.k, k, grants))
+    }
+    safe = {k: row.get(k) for k in permitted}
+    safe["label"] = "业务提醒" if uid == "channel" else row.get("label", "业务提醒")
+    return render(spec, safe)
+
+
 def rebuild(db, item, active, now):
     if item["title"] != privacy.TITLE:
         return None
     target = item["target"]
     if not item["rule_id"]:
-        return privacy.TRIAL if item["body"] == "trial-v2" else None
+        if not item["body"].startswith("trial-ref:"):
+            return privacy.TRIAL if item["body"] == "trial-v2" else None
+        ref = item["body"].removeprefix("trial-ref:")
+        raw = db.scalar(
+            text("""SELECT spec FROM ops_notice_versions WHERE rule_id::text=:ref
+            AND version=1 AND actor=:actor AND status='草稿'
+            AND created_at>=:since"""),
+            dict(ref=ref, actor=item["actor"], since=now - timedelta(minutes=30)),
+        )
+        if not raw:
+            return None
+        trial = Spec.model_validate(raw)
+        if (
+            target not in trial.to
+            or not bound(trial.account) <= accounts(db, item["actor"], "notice-trial")
+            or (
+                trial.groupFields
+                and not bound(trial.account) <= accounts(db, item["actor"], "notice-channel")
+            )
+            or not privacy.safe_config(trial)
+        ):
+            return None
+        sample = {key: f.sample for key, f in DATA[trial.k].items()}
+        sample["label"] = "示例记录"
+        body = (
+            delivery_text(trial, sample, ("channel", set(trial.groupFields)))
+            if trial.groupFields and not target.startswith("ou_")
+            else render(trial, sample)
+        )
+        return "【试发】" + trial.name + "\n" + body + "\n/app#" + PAGE_PATHS[trial.k]
     if not active or active["actor"] != item["actor"]:
         return None
     spec = Spec.model_validate(active["spec"])
@@ -356,12 +426,21 @@ def rebuild(db, item, active, now):
         if ref not in wanted or evaluate(spec, row) is not (spec.trigger != "恢复正常时"):
             continue
         wanted.remove(ref)
-        messages.append(privacy.message(spec, row, access))
+        messages.append(delivery_text(spec, row, access))
     if not messages or wanted:
         return None
-    if not target.startswith("ou_"):
+    if not target.startswith("ou_") and not spec.groupFields:
         return privacy.GENERIC
-    return TITLES[spec.k] + f" · 共 {len(messages)} 条\n" + "\n".join(messages[:5])
+    title = spec.name if privacy.safe_config(spec) else TITLES[spec.k]
+    more = "\n仅展示前 5 条" if len(messages) > 5 else ""
+    return (
+        title
+        + f" · 共 {len(messages)} 条\n"
+        + "\n".join(messages[:5])
+        + more
+        + "\n/app#"
+        + PAGE_PATHS[spec.k]
+    )
 
 
 def collect(db: Session, head: dict[str, Any], now: datetime) -> None:
@@ -505,7 +584,7 @@ def dispatch(
     if item is None:
         return False
     ok = channels_ready([item["target"]], trial=item["rule_id"] is None) and bool(
-        accounts(db, item["actor"])
+        accounts(db, item["actor"], "notice-send" if item["rule_id"] else "notice-trial")
     )
     active = None
     if item["rule_id"]:

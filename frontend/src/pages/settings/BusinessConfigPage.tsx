@@ -95,6 +95,8 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
   const [usageLoading, setUsageLoading] = useState(true);
   const [configError, setConfigError] = useState(false);
   const [usageError, setUsageError] = useState(false);
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const allowed = (key: string) => canEdit || permissions.includes("action:settings:business-config:" + key);
   const [canEdit, setCanEdit] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -155,7 +157,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
 
     void fetchCurrentUser()
       .then((user) => {
-        if (active) setCanEdit(Boolean(user?.isSuperAdmin));
+        if (active) { setCanEdit(Boolean(user?.isSuperAdmin)); setPermissions(user?.permissions ?? []); }
       })
       .catch(() => {
         if (active) setCanEdit(false);
@@ -221,7 +223,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   const openEditor = () => {
-    if (!config || isLocalMode || !canEdit) return;
+    if (!config || isLocalMode || !allowed("decodo-edit")) return;
     setDraftZip(config.us_zip);
     setDraftEnabled(config.enabled);
     setDraftAuthorization("");
@@ -229,7 +231,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
   };
 
   const save = async () => {
-    if (!config || !canEdit || isLocalMode || saving) return;
+    if (!config || !allowed("decodo-edit") || isLocalMode || saving) return;
     if (!/^[0-9]{5}$/.test(draftZip)) {
       messageApi.error("请输入 5 位美国邮编");
       return;
@@ -305,7 +307,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
     { title: "最近修改", dataIndex: "updated", width: 145 },
     { title: "操作", key: "actions", width: 172, render: (_, item) => <Space size={0}>
       <Button type="link" size="small" onClick={() => item.decodo ? setDetailsOpen(true) : item.connector || item.draft ? openServiceEditor(item.connector, item.draft) : undefined}>详情</Button>
-      {item.connector && canEdit && item.connector.enabled && <Popconfirm
+      {item.connector && allowed("connector-test") && item.connector.enabled && <Popconfirm
         title="测试真实服务连接？" description={item.connector.kind === "feishu_webhook" ? "将向真实飞书群发送固定测试消息，需服务端允许测试。" : "将检查模型可访问性，不执行文本生成。"}
         okText="确认测试" cancelText="取消"
         onConfirm={() => void testBusinessConnector(item.connector!.id)
@@ -314,7 +316,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
         <Button type="link" size="small">测试</Button>
       </Popconfirm>}
       {item.decodo && <Button type="link" size="small" onClick={goToUsage}>用量</Button>}
-      {canEdit && (item.connector || item.draft || (item.decodo && !isLocalMode)) &&
+      {allowed(item.decodo ? "decodo-edit" : "connector-edit") && (item.connector || item.draft || (item.decodo && !isLocalMode)) &&
         <Button type="link" size="small" onClick={() => item.decodo ? openEditor() : openServiceEditor(item.connector, item.draft)}>编辑</Button>}
     </Space> },
   ];
@@ -335,7 +337,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
               <p>第三方服务统一接入、调用统计与使用策略管理</p>
             </div>
             <Space>
-              {canEdit && section !== "notifications" && <Button icon={<PlusOutlined />} type="primary" onClick={() => openServiceEditor()}>新增服务配置</Button>}
+              {allowed("connector-edit") && section !== "notifications" && <Button icon={<PlusOutlined />} type="primary" onClick={() => openServiceEditor()}>新增服务配置</Button>}
             </Space>
           </section>
           {isLocalMode && <Alert type="warning" showIcon message="Decodo 处于本地 SQLite 测试模式" description="本地测试环境中 Decodo 配置只读，不允许编辑授权信息。" />}
@@ -351,7 +353,7 @@ export default function BusinessConfigPage({ page }: BusinessConfigPageProps) {
 
           {section === "notifications" ? (
             <div className="business-config__body">
-              <NotificationStudio canManage={canEdit} connectors={live} onCreated={row => setLive(rows => [...rows, row])} />
+              <NotificationStudio allowed={allowed} canManage={canEdit} connectors={live} onCreated={row => setLive(rows => [...rows, row])} />
             </div>
           ) : (
 section === "connections" ? (
@@ -378,7 +380,7 @@ section === "connections" ? (
               </div>
 
               <Card className="business-config__list-card" title={category === "all" ? "全部服务" : BUSINESS_CONFIG_CATEGORIES.find((item) => item.key === category)?.label}
-                extra={<Space><span className="business-config__muted">{filteredRows.length} 个实例</span>{canEdit && <Button size="small" icon={<PlusOutlined />} onClick={() => openServiceEditor()}>新增配置</Button>}</Space>}>
+                extra={<Space><span className="business-config__muted">{filteredRows.length} 个实例</span>{allowed("connector-edit") && <Button size="small" icon={<PlusOutlined />} onClick={() => openServiceEditor()}>新增配置</Button>}</Space>}>
                 <div className="business-config__filters">
                   <Input.Search aria-label="搜索服务配置" allowClear placeholder="搜索服务名称、实例、业务用途"
                     value={keyword} onChange={(event) => setKeyword(event.target.value)} className="business-config__search" />
@@ -404,7 +406,7 @@ section === "connections" ? (
                       </div>
                       <p>{item.purpose}</p><div className="business-config__instance-meta"><span>{item.billing}</span><span>{item.updated}</span></div>
                       <Space><Button size="small" onClick={() => item.decodo ? setDetailsOpen(true) : openServiceEditor(item.connector, item.draft)}>详情</Button>
-                        {canEdit && <Button size="small" onClick={() => item.decodo ? openEditor() : openServiceEditor(item.connector, item.draft)}>编辑</Button>}</Space>
+                        {allowed(item.decodo ? "decodo-edit" : "connector-edit") && <Button size="small" onClick={() => item.decodo ? openEditor() : openServiceEditor(item.connector, item.draft)}>编辑</Button>}</Space>
                     </div>)}
                     {filteredRows.length === 0 && <Empty description="该分类暂无服务配置" />}
                   </div>
@@ -454,7 +456,7 @@ section === "connections" ? (
                   <Tag color="warning">计费未启用</Tag>
                 </Card>
               </div>
-              <Card className="business-config__related-panel"><LiveBusinessConnectors section="usage" canManage={canEdit} category="all" keyword="" status="all" /></Card>
+              <Card className="business-config__related-panel"><LiveBusinessConnectors showDeliveries={allowed("notice-deliveries")} showUsage={allowed("ai-usage")} section="usage" canManage={canEdit} category="all" keyword="" status="all" /></Card>
               <Card title="Decodo 每日调用明细" className="business-config__detail">
                 <Table<DecodoUsageDay> size="small" rowKey="date" loading={usageLoading} pagination={{ pageSize: 10, showSizeChanger: false }}
                   dataSource={usageError ? [] : usageRows} columns={[
@@ -479,11 +481,14 @@ section === "connections" ? (
                     <div><span>运行模式</span><strong>{isLocalMode ? "本地 SQLite 测试" : "数据库配置"}</strong></div>
                     <div><span>最近更新</span><strong>{labelDate(config.updated_at)}</strong></div>
                     <div><span>修改权限</span><strong>超级管理员</strong></div>
-                    {canEdit && !isLocalMode ? <Button type="primary" onClick={openEditor}>编辑现有策略</Button> : null}
+                    {allowed("decodo-edit") && !isLocalMode ? <Button type="primary" onClick={openEditor}>编辑现有策略</Button> : null}
                   </div>
                 ) : <Empty description="尚未读取到 Decodo 配置" />}
               </Card>
 
+              <Card><LiveBusinessConnectors section="policies" canManage={false}
+                editRoutes={allowed("route-edit")} editTemplates={allowed("template-edit")}
+                category="all" keyword="" status="all" /></Card>
               <Card><BusinessConfigDraftManager section="policies" category="all" keyword="" status="all" canManage={canEdit}/></Card>
             </div>
           )
@@ -504,7 +509,7 @@ section === "connections" ? (
           <strong>今日请求次数</strong><span>{usageError ? "读取失败" : (todayRow?.total ?? 0)}</span>
           <strong>计费方式</strong><span>未配置计价</span>
           <strong>授权凭据</strong><span>不回显、不进入浏览器存储</span>
-          {canEdit && !isLocalMode && <Button type="primary" onClick={() => { setDetailsOpen(false); openEditor(); }}>编辑真实 Decodo 配置</Button>}
+          {allowed("decodo-edit") && !isLocalMode && <Button type="primary" onClick={() => { setDetailsOpen(false); openEditor(); }}>编辑真实 Decodo 配置</Button>}
           {isLocalMode && <Alert type="warning" showIcon message="本地测试模式使用后端环境变量，不能在此编辑真实授权。" />}
         </div>
       </Drawer>
