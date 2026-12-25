@@ -81,7 +81,10 @@ export const apiDocModules: ApiDocModule[] = [
         ["GET", "/api/finance/cashflow/lines", "查看日记账", "page:finance:cash-flow:view 和 cash_account 范围"],
         ["POST", "/api/finance/cashflow/manual-lines", "手工录入", "action:finance:cash-flow:journal-manual-entry"],
         ["POST", "/api/finance/cashflow/imports", "导入流水", "action:finance:cash-flow:journal-import"],
-        ["POST", "/api/finance/cashflow/lines/{line_uid}/events", "日记账事件", "按 kind 校验 journal-review1、review2、reject1、reject2 或具体编辑动作。经办和两次审核需分离"],
+        ["POST", "/api/finance/cashflow/lines/{line_uid}/events", "日记账事件", "按 kind 校验 journal-review1、review2、reject1、reject2、review1-undo、review2-undo、exclude、unexclude 或具体编辑动作。普通账号经办和两次审核需分离"],
+        ["POST", "/api/finance/cashflow/exports", "核验日记账导出", "journal-export，versions 为流水 UID 对应版本，返回 count，按资金账户复核"],
+        ["GET", "/api/finance/cashflow/imports/{import_id}", "导入批次详情", "journal-imports-view，具备作废权限时返回 void_impact"],
+        ["POST", "/api/finance/cashflow/imports/{import_id}/void", "作废导入", "journal-void-import，reason 必填，整批校验账户、锁月和审核状态"],
         ["POST", "/api/finance/cashflow/lines/pair-events", "流水配对", "journal-pair 或 journal-unpair，所有账户均需授权"],
       ] as const).map(([method, path, title, authScope]) => ({
         id: method + path, moduleKey: "role_access", moduleName: "业务权限", levelName: "页面与动作",

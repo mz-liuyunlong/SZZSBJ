@@ -1,3 +1,13 @@
+# #511 功能恢复交接
+
+基线 74c05c58，按[已确认的专项方案](PRPs/restore-511.md)恢复日记账五项、WFS 三项和通知能力。普通角色通过页面、动作与范围授权，超管无需额外角色绑定。业务状态与版本约束仍生效。0147 登记 22 个动作，沿用 WFS 三项撤销键，保持原绑定，不自动授予用户。未改历史流水或线上配置。
+
+- [验收与回退记录](docs/delivery/restore-511/acceptance.md)列出 40 组场景及测试边界。[文件对照](docs/delivery/restore-511/files.tsv)覆盖 #511 的 215 个文件。
+- [配置及回退手册](docs/delivery/restore-511/access.md)列明各动作。上线前应复核 WFS 既有三项授权和接收渠道。降级前收回本批新增且未被后续修改的授权，保留合法业务事件和发送记录。
+- 当前只提交评审。不要在生产执行演练、自动补权或历史纠正。旧库结构差异按负责人要求保留，未将全库检查标成通过。
+
+---
+
 # ci-p0-1224 前端 CI 并行
 
 基线 d0f41b9d。三个工作流均仅手动运行。合并后在 Actions 分别选择 CI、Listing evaluation PostgreSQL、WooCommerce auto-publish PostgreSQL，点击 Run workflow 并选择分支。主 CI 在 main 检查最新提交的 old-system 差异，其他分支与 origin/main 的共同祖先比较。PR 和推送不自动运行。

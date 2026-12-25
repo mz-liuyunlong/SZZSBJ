@@ -5,7 +5,7 @@ const routes = [
     "GET",
     "",
     "规则与页面字段",
-    "pages、scopes、options、accounts、rules、installed、trial_enabled、auto_enabled、outbound",
+    "pages、public_fields、scopes、options、accounts、rules、installed、trial_enabled、auto_enabled、outbound",
   ],
   ["POST", "", "保存、上线或暂停", "id、version、status、规则配置"],
   ["GET", "/{rule_id}/versions", "历史版本", "最近 50 个版本"],
@@ -39,7 +39,7 @@ export const studioDocs: ApiDocModule = {
               : "id + version + action + spec"
             : "按路径查询",
         successReturn: result,
-        authScope: "有效超管配置，个人按原页面、范围和字段复核。群仅任务状态通用提醒，试发仅固定示例",
+        authScope: "业务配置页分别授权编辑、试发、上线和记录。个人按当前页面、范围和字段复核，群按公开字段配置。试发使用示例值。",
         queryParams: [],
         bodyParams: [],
         returnFields: [

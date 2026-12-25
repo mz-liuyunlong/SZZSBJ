@@ -890,3 +890,8 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ### #511 M1–M8 既有接口权限更新
 
 沿用 [来源决策](../data-sources/decisions/rbac-phase1-m1-m8.md)。[WFS](../api/finance-wfs-fees.md) 按来源店铺过滤后聚合，任务重新核权。[ADS](../api/ads-billing-reconciliation.md) 按来源、店铺及广告主匹配。[通知](../api/notification-studio.md) 按收件人重读受控引用。无新增外部接口或业务表。
+
+
+### 日记账导出复核（0147）
+
+`POST /api/finance/cashflow/exports` 读取 std_finance_cashflow_lines、manual_finance_cash_line_state，按资金账户及版本复核后写 iam_audit_events。实现和授权见 [日记账 API](../api/finance-cashflow-import.md)。无新数据源、外发、文件存储或财务写入。导入详情新增可选 void_impact，通知版本 JSON 新增可选 groupFields，沿用原有表。

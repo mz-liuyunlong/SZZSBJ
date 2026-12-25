@@ -1,6 +1,6 @@
 # PRP · #511 原有功能恢复与角色授权整改
 
-**V1.0 · 待负责人评审 · 仅方案**　[需求](restore-511-initial.md) ｜ [接口数据源决策](../docs/data-sources/decisions/restore-511.md) ｜ [原 PR](https://github.com/mz-liuyunlong/SZZSBJ/pull/511) ｜ [合并差异](https://github.com/mz-liuyunlong/SZZSBJ/compare/0bb3f4e5a10ae1b93c6f0b8a4ff754b6394f9341...74c05c58bbb783af5326c26dc9230a98faf067dd)
+**V1.0 · D1–D8 已确认 · 实施中**　[需求](restore-511-initial.md) ｜ [接口数据源决策](../docs/data-sources/decisions/restore-511.md) ｜ [原 PR](https://github.com/mz-liuyunlong/SZZSBJ/pull/511) ｜ [合并差异](https://github.com/mz-liuyunlong/SZZSBJ/compare/0bb3f4e5a10ae1b93c6f0b8a4ff754b6394f9341...74c05c58bbb783af5326c26dc9230a98faf067dd)
 
 ## 1. 交付目标和决策
 
@@ -156,4 +156,4 @@
 4. 回退先停新写入口和发送者，冻结待发引用，核对已提交及在途状态。已发消息不可撤回，禁止重放。角色回退仅撤本批新增且后续未改的差集。权限键仍被使用时拒绝删除，优先保留兼容目录并回退代码。前端、API、Worker 和调度器按兼容矩阵一起验证。
 5. 已发生的合法业务事件永久保留。需要纠错时按单据独立授权，按原业务重新审核、反向事件或经核验的重导方案处理。已作废批次不假设支持直接反作废，须先演练可恢复路径。禁止整库覆盖、删除审计或静默复写财务历史。
 
-**评审结论栏**　D1、D2 为已明确要求。D3–D8 为建议，当前待确认。实施完成判据为 8 项恢复、其余原有入口与通知路径逐项有证据、40 组通过、清单未解释差异为 0、受影响角色与剩余风险已披露。
+**评审结论栏**　D1–D8 已获负责人确认。按负责人要求汇总为一个 PR，验收通过前不提交发布。实施完成判据为 8 项恢复、其余原有入口与通知路径逐项有证据、40 组通过、清单未解释差异为 0、受影响角色与剩余风险已披露。
