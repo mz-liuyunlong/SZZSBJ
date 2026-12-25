@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal
-from app.core.permissions import require_permission
+from app.core.permissions import require_capability, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 
@@ -66,15 +66,6 @@ def _account_allowed(account: str, allowed: frozenset[str], principal: Principal
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
 
 
-def _require_opted_in_writes() -> None:
-    if os.environ.get("KEYWORD_V11_WRITE_ENABLED") != "1":
-        raise ApiError(
-            code=ErrorCode.FORBIDDEN,
-            status_code=403,
-            details={"reason_code": "KEYWORD_WRITES_DISABLED"},
-        )
-
-
 @router.post("/imports/xlsx", response_model=SuccessEnvelope[UploadRead, None])
 async def upload_keyword_xlsx(
     request: Request,
@@ -85,11 +76,15 @@ async def upload_keyword_xlsx(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-launch:manage"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:upload"
+            )
+        ),
     ],
 ) -> SuccessEnvelope[UploadRead, None]:
     _account_allowed(source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     root = os.environ.get("SZZSBJ_KEYWORD_PRIVATE_ROOT")
     if not root:
         raise ApiError(
@@ -155,11 +150,15 @@ def create_analysis(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-launch:manage"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:analyze"
+            )
+        ),
     ],
 ) -> SuccessEnvelope[CreateRunRead, None]:
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     try:
         receipt = create_analysis_from_stored_sources(
             session,

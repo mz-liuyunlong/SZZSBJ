@@ -490,11 +490,7 @@ def attach_purchase_options(db: Session, data: dict, authorized: bool) -> None:
 
     from .sku_progress_purchase import confirmed_grade
 
-    enabled = (
-        authorized
-        and os.getenv("SZZSBJ_SKU_PROGRESS_PURCHASE_ENABLED", "").strip().upper() == "YES"
-        and not os.getenv("NEW_PRODUCTS_READ_DATABASE_URL", "").strip()
-    )
+    enabled = authorized and not os.getenv("NEW_PRODUCTS_READ_DATABASE_URL", "").strip()
     keys = []
     candidates = []
     for row in data["items"]:

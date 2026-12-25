@@ -415,7 +415,7 @@ section === "connections" ? (
               </Card>
             </div>
           ) : section === "skills" ? (
-            <SkillLibraryPanel canEdit={canEdit} />
+            allowed("skills-view") ? <SkillLibraryPanel canEdit={allowed("skills-edit")} canPublish={allowed("skills-publish")} /> : <span>缺少技能库查看权限</span>
           ) : section === "usage" ? (
             <div className="business-config__body">
               <div className="business-config__usage-toolbar">

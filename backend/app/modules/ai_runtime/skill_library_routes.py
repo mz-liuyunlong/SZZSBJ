@@ -21,7 +21,7 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, ErrorCode, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_super_admin
+from app.core.permissions import require_capability
 from app.db.session import get_session_factory
 from app.modules.ai_runtime.attachment_extraction import (
     AttachmentBody,
@@ -31,7 +31,7 @@ from app.modules.ai_runtime.attachment_extraction import (
 from app.modules.ai_runtime.provider import SCENES, AIUnavailable, resolve_runtime_instructions
 
 router = APIRouter(prefix="/api/ai-runtime/skill-library", tags=["AI Skill Library"])
-admin = Annotated[Principal, Depends(require_super_admin)]
+
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_SKILL_TEXT = 150000
 
@@ -197,7 +197,17 @@ def _rows(session, query: str, **values):
 
 
 @router.get("")
-def list_skills(request: Request, principal: admin):
+def list_skills(
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-view"
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         rows = _rows(
             session,
@@ -210,7 +220,17 @@ def list_skills(request: Request, principal: admin):
 
 
 @router.get("/published")
-def published_skills(request: Request, principal: admin):
+def published_skills(
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-view"
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         rows = _rows(
             session,
@@ -223,7 +243,18 @@ def published_skills(request: Request, principal: admin):
 
 
 @router.get("/bindings")
-def get_bindings(request: Request, connector_id: UUID, principal: admin):
+def get_bindings(
+    request: Request,
+    connector_id: UUID,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-view"
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         rows = _rows(
             session,
@@ -235,7 +266,20 @@ def get_bindings(request: Request, connector_id: UUID, principal: admin):
 
 
 @router.put("/bindings/{connector_id}")
-def save_bindings(connector_id: UUID, body: BindingsWrite, request: Request, principal: admin):
+def save_bindings(
+    connector_id: UUID,
+    body: BindingsWrite,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view",
+                "action:settings:business-config:skills-publish",
+            )
+        ),
+    ],
+):
     if not set(body.bindings).issubset(SCENES):
         raise ApiError(code=ErrorCode.INVALID_REQUEST, status_code=422)
     with get_session_factory()() as session:
@@ -279,7 +323,18 @@ def save_bindings(connector_id: UUID, body: BindingsWrite, request: Request, pri
 
 
 @router.post("")
-def create_skill(body: SkillDraft, request: Request, principal: admin):
+def create_skill(
+    body: SkillDraft,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-edit"
+            )
+        ),
+    ],
+):
     _check_scene(body.scene)
     sid, revision = uuid4(), uuid4()
     with get_session_factory()() as session:
@@ -317,7 +372,18 @@ def create_skill(body: SkillDraft, request: Request, principal: admin):
 
 
 @router.post("/import")
-def import_skill(body: UploadBody, request: Request, principal: admin):
+def import_skill(
+    body: UploadBody,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-edit"
+            )
+        ),
+    ],
+):
     _filename, suffix, raw = _decode_file(body)
     if suffix != ".zip":
         raise ApiError(
@@ -342,7 +408,18 @@ def import_skill(body: UploadBody, request: Request, principal: admin):
 
 
 @router.get("/{skill_id}/versions")
-def list_versions(skill_id: UUID, request: Request, principal: admin):
+def list_versions(
+    skill_id: UUID,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-view"
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         if not _current_skill(session, skill_id):
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
@@ -356,7 +433,19 @@ def list_versions(skill_id: UUID, request: Request, principal: admin):
 
 
 @router.post("/{skill_id}/drafts")
-def new_draft(skill_id: UUID, body: RevisionDraft, request: Request, principal: admin):
+def new_draft(
+    skill_id: UUID,
+    body: RevisionDraft,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-edit"
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         skill = _current_skill(session, skill_id, lock=True)
         if not skill:
@@ -388,7 +477,20 @@ def new_draft(skill_id: UUID, body: RevisionDraft, request: Request, principal: 
 
 
 @router.post("/{skill_id}/versions/{revision_id}/publish")
-def publish(skill_id: UUID, revision_id: UUID, request: Request, principal: admin):
+def publish(
+    skill_id: UUID,
+    revision_id: UUID,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view",
+                "action:settings:business-config:skills-publish",
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         skill = _current_skill(session, skill_id, lock=True)
         row = (
@@ -449,7 +551,18 @@ def publish(skill_id: UUID, revision_id: UUID, request: Request, principal: admi
 
 
 @router.delete("/{skill_id}")
-def remove_skill(skill_id: UUID, request: Request, principal: admin):
+def remove_skill(
+    skill_id: UUID,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-edit"
+            )
+        ),
+    ],
+):
     with get_session_factory()() as session:
         if not _current_skill(session, skill_id, lock=True):
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
@@ -474,7 +587,18 @@ def remove_skill(skill_id: UUID, request: Request, principal: admin):
 
 @router.post("/{skill_id}/versions/{revision_id}/documents")
 def upload_document(
-    skill_id: UUID, revision_id: UUID, body: UploadBody, request: Request, principal: admin
+    skill_id: UUID,
+    revision_id: UUID,
+    body: UploadBody,
+    request: Request,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:settings:business-config:view", "action:settings:business-config:skills-edit"
+            )
+        ),
+    ],
 ):
     filename, suffix, raw = _decode_file(body)
     if suffix == ".zip":

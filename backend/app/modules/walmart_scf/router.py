@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission
+from app.core.permissions import require_capability
 from app.db.session import get_db_session
 from app.integrations.walmart.gateway import Actor
 from app.modules.integration_sync.dependencies import require_source_account_scope
@@ -51,7 +51,14 @@ def read_approved_operation(
     payload: ReadRequest,
     request: Request,
     scope: Annotated[frozenset[str], Depends(require_source_account_scope)],
-    principal: Annotated[Principal, Depends(require_permission("integrations:execute"))],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:data-center:task-center:view", "action:data-center:task-center:scf-execute"
+            )
+        ),
+    ],
     session: Annotated[Session, Depends(get_db_session)],
 ) -> SuccessEnvelope[ReadResponse, None]:
     # POST is only a request envelope; the remote operation remains GET-only.
@@ -102,7 +109,14 @@ def get_wfs_inventory(
     source_account_ref: Annotated[str, Query(min_length=1, max_length=128)],
     store_id: Annotated[str, Query(min_length=1, max_length=128)],
     scope: Annotated[frozenset[str], Depends(require_source_account_scope)],
-    principal: Annotated[Principal, Depends(require_permission("integrations:execute"))],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:data-center:task-center:view", "action:data-center:task-center:scf-read"
+            )
+        ),
+    ],
     session: Annotated[Session, Depends(get_db_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 1,
 ) -> SuccessEnvelope[ReadResponse, None]:

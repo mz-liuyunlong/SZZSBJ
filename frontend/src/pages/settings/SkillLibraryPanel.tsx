@@ -41,7 +41,7 @@ async function encodeFile(file: File): Promise<{ name: string; content_base64: s
   return { name: file.name, content_base64: btoa(binary) };
 }
 
-export default function SkillLibraryPanel({ canEdit }: { canEdit: boolean }) {
+export default function SkillLibraryPanel({ canEdit, canPublish = canEdit }: { canEdit: boolean; canPublish?: boolean }) {
   const [messageApi, holder] = message.useMessage();
   const [rows, setRows] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(false);
@@ -324,7 +324,7 @@ export default function SkillLibraryPanel({ canEdit }: { canEdit: boolean }) {
               <Button size="small" onClick={()=>{setForm(x=>({...x,instructions:version.instructions,runtime:version.runtime_instructions??""}));
                 setActiveId(version.id);setDraftId(version.status==="draft"?version.id:null);}}>
                 查看 / 复制</Button>
-              {canEdit && version.status==="draft" && <Popconfirm title={`发布 V${version.version}？`}
+              {canPublish && version.status==="draft" && <Popconfirm title={`发布 V${version.version}？`}
                 description="发布后可在 OpenAI 服务配置中选择，原已发布版本成为历史版本。" onConfirm={()=>void publish(version.id)}>
                 <Button type="primary" ghost size="small" icon={<CheckCircleOutlined/>}>发布</Button>
               </Popconfirm>}

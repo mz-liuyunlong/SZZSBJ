@@ -41,8 +41,9 @@ read_perm = Annotated[
 def require_decodo_research_access(
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> Principal:
-    # Existing products:read permission remains valid in all environments.
-    if has_permission(principal, "products:read"):
+    if has_permission(principal, "page:ai-center:keyword-launch:view") and has_permission(
+        principal, "action:ai-center:keyword-launch:research"
+    ):
         return principal
     # The standard RBAC product-page view permission grants research execution
     # ONLY in explicitly opted-in local SQLite mode, not production.

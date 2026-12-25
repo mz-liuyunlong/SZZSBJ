@@ -10,8 +10,8 @@ from app.core.auth import Principal
 from app.core.permissions import (
     has_permission,
     require_any_permission,
+    require_capability,
     require_permission,
-    require_super_admin,
 )
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 
@@ -42,7 +42,15 @@ ListingLinkReader = Annotated[
 ]
 SyncReader = Annotated[Principal, Depends(require_permission("page:data-center:task-center:view"))]
 Scope = Annotated[WooScope, Depends(resolve_woo_scope)]
-Admin = Annotated[Principal, Depends(require_super_admin)]
+Admin = Annotated[
+    Principal,
+    Depends(
+        require_capability(
+            "page:products:woocommerce-product-management:view",
+            "action:products:woocommerce-product-management:rules-view",
+        )
+    ),
+]
 # Reuse the existing pricing action; do not grant remote writes with read access alone.
 PRICE_EDIT_PERMISSION = "action:products:product-management:recalculate-pricing"
 
@@ -122,7 +130,15 @@ def get_rules(request: Request, _: Admin):
 def put_rules(
     request: Request,
     payload: RuleWrite,
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:products:woocommerce-product-management:view",
+                "action:products:woocommerce-product-management:rules-edit",
+            )
+        ),
+    ],
 ):
     try:
         return success_response(
@@ -216,7 +232,15 @@ def put_product_price(
 )
 def publish_records(
     request: Request,
-    _: Annotated[Principal, Depends(require_super_admin)],
+    _: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:products:woocommerce-product-management:view",
+                "action:products:woocommerce-product-management:publish-records",
+            )
+        ),
+    ],
     page: int = Query(1, ge=1, le=1000000),
     page_size: int = Query(50, ge=1, le=200),
 ):

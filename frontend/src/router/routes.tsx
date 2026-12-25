@@ -188,7 +188,7 @@ function BusinessRoute({
         ) : page.key === "products_product_management" ? (
           <ProductManagementPage page={page} preferenceScope={activeUser.username} />
         ) : page.key === "products_woocommerce_product_management" ? (
-          <WooCommerceProductManagementPage page={page} canManage={activeUser.permissions.includes("*")} />
+          <WooCommerceProductManagementPage permissions={activeUser.permissions} page={page} canManage={activeUser.permissions.includes("*")} />
         ) : page.key === "products_listing_management" ? (
           <ListingManagementPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "products_new_product_analysis" ? (
@@ -206,9 +206,9 @@ function BusinessRoute({
         ) : page.key === "ai_center_assistant" ? (
           <AIAssistantPage page={page} preferenceScope={activeUser.username} userAvatar={activeUser.avatarSrc} userDisplayName={activeUser.displayName} />
         ) : page.key === "ai_center_keyword_launch" ? (
-          <KeywordLaunchPage page={page} />
+          <KeywordLaunchPage permissions={activeUser.permissions} page={page} />
         ) : page.key === "ads_keyword_library" ? (
-          <KeywordLibraryPage page={page} />
+          <KeywordLibraryPage permissions={activeUser.permissions} page={page} />
         ) : page.key === "ads_campaigns" ? (
           <AdsCampaignsPage page={page} />
         ) : page.key === "ads_sem_campaigns" ? (

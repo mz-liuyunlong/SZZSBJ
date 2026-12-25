@@ -100,7 +100,7 @@ Filters = Annotated[dict, Depends(query_filters)]
 
 def may_purchase(principal: Principal) -> bool:
     return is_approval_admin(principal) or has_permission(
-        principal, "action:products:new-product-analysis:review"
+        principal, "action:products:new-product-analysis:first-purchase"
     )
 
 
@@ -162,7 +162,7 @@ def sku_progress_purchase(
 ):
     if not may_purchase(principal):
         raise ApiError(
-            code="SKU_PURCHASE_PERMISSION_DENIED", status_code=403, message="无采购审批权限"
+            code="SKU_PURCHASE_PERMISSION_DENIED", status_code=403, message="无首批采购权限"
         )
     try:
         data = submit_purchase(

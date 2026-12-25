@@ -207,6 +207,7 @@ def update_scoring_draft(
     account: str,
     version_id: UUID,
     actor: str,
+    is_super_admin: bool = False,
     limits: ColdStartLimits,
     confirmed_brands: Mapping[str, str],
     suspected_brands: Mapping[str, str],
@@ -221,7 +222,7 @@ def update_scoring_draft(
     )
     with session.begin():
         version, owner = _owned_version(session, account=account, version_id=version_id)
-        if version.status != "draft" or owner.created_by != actor:
+        if version.status != "draft" or (not is_super_admin and (owner.created_by != actor)):
             raise RuleGovernanceBlocked("DRAFT_NOT_EDITABLE")
         if (
             session.scalar(
@@ -306,6 +307,7 @@ def submit_rule_decision(
     version_id: UUID,
     decision_key: str,
     actor: str,
+    is_super_admin: bool = False,
     proposal: dict[str, object],
     evidence_ref: str,
 ) -> UUID:
@@ -321,7 +323,7 @@ def submit_rule_decision(
         raise RuleGovernanceBlocked("D04_STRATEGY_REQUIRED")
     with session.begin():
         version, owner = _owned_version(session, account=account, version_id=version_id)
-        if version.status != "draft" or actor != owner.created_by:
+        if version.status != "draft" or (not is_super_admin and (actor != owner.created_by)):
             raise RuleGovernanceBlocked("DECISION_SUBMITTER_NOT_OWNER")
         row = session.scalar(
             select(AiKwRuleDecision)
@@ -374,6 +376,7 @@ def review_rule_decision(
     version_id: UUID,
     decision_key: str,
     actor: str,
+    is_super_admin: bool = False,
     approved: bool,
     evidence_ref: str,
 ) -> str:
@@ -391,7 +394,7 @@ def review_rule_decision(
         )
         if version.status != "draft" or row is None or row.status != "pending_review":
             raise RuleGovernanceBlocked("DECISION_NOT_PENDING")
-        if actor in (owner.created_by, row.submitted_by):
+        if not is_super_admin and (actor in (owner.created_by, row.submitted_by)):
             raise RuleGovernanceBlocked("INDEPENDENT_REVIEWER_REQUIRED")
         if row.config_sha256 != version.config_sha256:
             raise RuleGovernanceBlocked("DECISION_CONFIG_CHANGED")
@@ -417,11 +420,12 @@ def publish_scoring_rule(
     account: str,
     version_id: UUID,
     actor: str,
+    is_super_admin: bool = False,
 ) -> RuleVersionReceipt:
-    """Only a separate publisher may activate a frozen draft with eight approvals."""
+    """Eight approvals are mandatory. Only a super administrator may combine duties."""
     with session.begin():
         version, owner = _owned_version(session, account=account, version_id=version_id)
-        if version.status != "draft" or actor == owner.created_by:
+        if version.status != "draft" or (not is_super_admin and (actor == owner.created_by)):
             raise RuleGovernanceBlocked("INDEPENDENT_PUBLISHER_REQUIRED")
         decisions = list(
             session.scalars(
@@ -445,7 +449,7 @@ def publish_scoring_rule(
         ):
             raise RuleGovernanceBlocked("INDEPENDENT_D01_D08_APPROVAL_REQUIRED")
         reviewers = {d.reviewed_by for d in decisions}
-        if len(reviewers) < 2 or actor in reviewers:
+        if not is_super_admin and (len(reviewers) < 2 or actor in reviewers):
             raise RuleGovernanceBlocked("SEPARATE_REVIEW_AND_PUBLISH_REQUIRED")
         version.status = "published"
         version.published_by = actor

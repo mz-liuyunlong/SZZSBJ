@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.permissions import require_permission, require_super_admin
 from app.db.session import get_db_session
 from app.modules.approvals.service import ApprovalService
+from app.modules.iam.global_access import require_global_access
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.warehouse_wfs.automation_service import preview_persisted_wfs_detection
 from app.modules.warehouse_wfs.schemas import (
@@ -148,7 +149,15 @@ def preview_wfs_fee_detection(
 def preview_sync_legacy_wfs_fee_cases(
     request: Request,
     session: db_session,
-    _: sync_principal,
+    _: Annotated[
+        Principal,
+        Depends(
+            require_global_access(
+                "page:warehouse:wfs-fee-alert:view",
+                action="action:warehouse:wfs-fee-alert:legacy-preview",
+            )
+        ),
+    ],
 ) -> SuccessEnvelope[WfsFeeLegacySyncResult, None]:
     result = WfsFeeAlertService(session).sync_legacy_cases(execute=False)
     return success_response(request, data=result, meta=None)
@@ -162,7 +171,15 @@ def preview_sync_legacy_wfs_fee_cases(
 def execute_sync_legacy_wfs_fee_cases(
     request: Request,
     session: db_session,
-    _: sync_principal,
+    _: Annotated[
+        Principal,
+        Depends(
+            require_global_access(
+                "page:warehouse:wfs-fee-alert:view",
+                action="action:warehouse:wfs-fee-alert:legacy-execute",
+            )
+        ),
+    ],
 ) -> SuccessEnvelope[WfsFeeLegacySyncResult, None]:
     result = WfsFeeAlertService(session).sync_legacy_cases(execute=True)
     return success_response(request, data=result, meta=None)
