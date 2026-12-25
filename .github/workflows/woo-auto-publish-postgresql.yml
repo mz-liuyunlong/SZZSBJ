@@ -1,10 +1,9 @@
 name: WooCommerce auto-publish PostgreSQL
 on:
-  pull_request:
-    branches: [main, dev]
   workflow_dispatch:
 permissions:
   contents: read
+
 jobs:
   woo-auto-publish-postgresql:
     runs-on: ubuntu-latest
