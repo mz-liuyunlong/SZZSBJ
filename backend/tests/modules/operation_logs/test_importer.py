@@ -383,3 +383,32 @@ def test_manual_log_detail_is_separate_from_current_editor() -> None:
     assert data["revision"] == 0
     assert len(data["manual_entries"]) == 1
     assert data["manual_entries"][0]["authorName"] == "另一位运营"
+
+
+@pytest.mark.parametrize("super_admin", [False, True])
+def test_business_scope_only_trusts_persisted_super_admin(monkeypatch, super_admin):
+    from app.core.auth import Principal
+    from app.modules.operation_logs import access
+
+    session = MagicMock()
+    session.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "id": 42,
+        "username": "admin",
+        "display_name": "admin",
+        "is_super_admin": int(super_admin),
+    }
+    session.scalar.return_value = True  # has the legacy IAM admin role
+    monkeypatch.setattr(
+        access.IntegrationSyncRepository,
+        "list_configured_source_account_refs",
+        lambda self: frozenset({"one", "two"}),
+    )
+    monkeypatch.setattr(
+        access.RbacRepository, "resolve_user_data_scope", lambda self, **kw: {"one"}
+    )
+    principal = Principal("42", frozenset({"*"}), is_super_admin=not super_admin)
+    result = access.resolve_log_access(session, principal)
+    assert result.is_admin is super_admin
+    assert result.accounts == ({"one", "two"} if super_admin else {"one"})
+    mapping = access.resolve_log_access(session, principal, for_owner_mapping=True)
+    assert mapping.is_admin

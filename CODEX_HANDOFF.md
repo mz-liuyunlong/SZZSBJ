@@ -1,3 +1,9 @@
+# 运营日志查看权限修复
+
+独立分支 `codex/oplog-superadmin` 基于 `4bf00e03`。按[运营日志手册](docs/runbooks/operation-logs-phase1.md)复验分页、负责人多选和“查看全部”。用户无需重新绑定。普通 admin 角色保留原绑定管理入口，不能凭角色名跨负责人查看日志。无数据库迁移或补权。回退时一起恢复原版前后端，权限表与业务日志无需回写。
+
+247 在单独 Compose 项目中使用合成数据和 PostgreSQL 14。按 `backend/tests/modules/operation_logs/test_postgresql_integration.py` 的 CI 条件验证实际 SQL，运行运营日志目录 pytest，应用、回滚、重上分别通过 44、41、44 项。对照版本号、人工日志、系统事件、负责人映射、角色成员和授权行数均一致。前端模块 Vitest 30 项通过，Playwright 使用模拟 API 验证跨页负责人选项和请求。未做生产数据量压测或生产登录。
+
 # 权限专项 0148
 
 基于 e54415d8，统一交付一个评审分支。D1–D5 已确认，参见[中台补权发布步骤](docs/delivery/permissions-only/rollout-521.md)。见[授权对照与回退](docs/delivery/permissions-only/access.md)和[验收记录](docs/delivery/permissions-only/acceptance.md)。0148 只登记目录。上线流程须另行执行中台六项差量脚本，尚未在生产运行。普通用户原有宽权限不再包含部分高风险操作，发布前由负责人按实际名单核定。超管跳过人员限制，未开启真实线路。线上数据、配置和服务未操作。

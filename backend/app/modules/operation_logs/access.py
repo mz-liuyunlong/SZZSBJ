@@ -80,6 +80,7 @@ def resolve_log_access(
     session: Session,
     principal: Principal,
     *,
+    for_owner_mapping: bool = False,
     restricted_accounts: frozenset[str] | None = None,
 ) -> LogAccess:
     try:
@@ -102,7 +103,9 @@ def resolve_log_access(
     if user is None:
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
     is_admin = int(user["is_super_admin"] or 0) == 1
-    if not is_admin:
+    # The existing onboarding grant applies only to managing UID mappings.
+    # A role name must never bypass SKU ownership on business data.
+    if for_owner_mapping and not is_admin:
         is_admin = bool(
             session.scalar(
                 text("""

@@ -24,12 +24,25 @@ from app.modules.operation_logs.access import LogAccess, owns_sku_sql, require_l
 router = APIRouter()
 
 _SQL = f"""
-with current_keys as (
+with sku_owners as (
+  -- Names are display/filter values only. Authorization always uses the verified UID.
+  select pi.source_account_ref, pi.lingxing_sku_code,
+         case when count(distinct nullif(btrim(pi.owner_uid), '')) = 1
+                   and bool_and(nullif(btrim(pi.owner_uid), '') is not null)
+                   and count(distinct nullif(btrim(pi.owner_name), '')) = 1
+              then max(nullif(btrim(pi.owner_name), '')) end as name
+  from dwd_lingxing_sku_product_info_current pi
+  where pi.source_account_ref = any(:accounts)
+    and nullif(btrim(pi.lingxing_sku_code), '') is not null
+  group by pi.source_account_ref, pi.lingxing_sku_code
+), current_keys as (
   select l.source_account_ref, l.store_id, l.store_name, l.item_id,
          coalesce(l.msku, '') as msku, coalesce(l.local_sku, '') as sku,
-         coalesce(l.title, '') as title, coalesce(l.owner_ref, '') as owner,
+         coalesce(l.title, '') as title, coalesce(o.name, :unknown_owner) as owner,
          l.sale_price_amount as price, dates.day::date as log_date
   from mart_listing_management_current l
+  left join sku_owners o on o.source_account_ref = l.source_account_ref
+    and o.lingxing_sku_code = l.local_sku
   cross join generate_series(
     cast(:start as date), cast(:end as date), interval '1 day'
   ) dates(day)
@@ -102,10 +115,8 @@ with current_keys as (
   ) m on true
 ), filtered as (
   select a.* from annotated a
-  -- OPLOG_OWNER_SCOPED_ROWS_V1
-  -- The list is scoped to the authenticated user's verified SKU owner mapping.
-  -- Admin access does not automatically expand the personal work list.
-  where (
+  -- Keep the final ownership check for ordinary users, including prior authors.
+  where (:is_admin or
     exists (
       select 1
       from mart_listing_management_current l
@@ -252,6 +263,7 @@ def query_rows(
     params = {
         "accounts": allowed,
         "is_admin": access.is_admin,
+        "unknown_owner": "未确认" if access.is_admin else access.display_name,
         "user_id": access.user_id,
         "start": start,
         "end": end,
@@ -519,73 +531,15 @@ def query_rows(
             (m["day"], m["account"], m["store"], m["item"], m["msku"]): m for m in metrics
         }
 
-    # OPLOG_VERIFIED_OWNER_DISPLAY_V1
-    # Resolve display names through the authenticated UID mapping.
-    # Never grant access by comparing a person's name.
-    owner_keys = sorted(
-        {
-            (str(r["source_account_ref"]), str(r["sku"]))
-            for r in results
-            if r["source_account_ref"] and r["sku"]
-        }
+    # Options span the full matching result, independent of page and selected names.
+    owners = (
+        session.scalars(
+            text(_SQL + "select distinct owner from filtered order by owner"),
+            {**params, "owners_empty": True},
+        ).all()
+        if access.is_admin
+        else sorted({r["owner"] for r in results if r["owner"]})
     )
-
-    owner_names = {}
-
-    if owner_keys:
-        owner_rows = (
-            session.execute(
-                text("""
-                WITH identities AS (
-                    SELECT DISTINCT
-                        k.account,
-                        k.sku
-                    FROM jsonb_to_recordset(
-                        CAST(:owner_keys AS jsonb)
-                    ) AS k(account text, sku text)
-                )
-                SELECT
-                    k.account,
-                    k.sku,
-                    CASE
-                        WHEN COUNT(DISTINCT NULLIF(
-                            btrim(pi.owner_uid), ''
-                        )) = 1
-                         AND COUNT(DISTINCT NULLIF(
-                            btrim(pi.owner_name), ''
-                        )) <= 1
-                        THEN MAX(NULLIF(
-                            btrim(pi.owner_name), ''
-                        ))
-                        ELSE NULL
-                    END AS owner_name
-                FROM identities k
-                JOIN dwd_lingxing_sku_product_info_current pi
-                  ON pi.source_account_ref = k.account
-                 AND pi.lingxing_sku_code = k.sku
-                JOIN ops_lingxing_owner_user_mappings m
-                  ON m.source_account_ref = pi.source_account_ref
-                 AND m.owner_uid = btrim(pi.owner_uid)
-                 AND m.app_user_id = :user_id
-                GROUP BY k.account, k.sku
-            """),
-                {
-                    "owner_keys": dumps(
-                        [{"account": account, "sku": sku} for account, sku in owner_keys],
-                        ensure_ascii=False,
-                    ),
-                    "user_id": access.user_id,
-                },
-            )
-            .mappings()
-            .all()
-        )
-
-        owner_names = {
-            (str(row["account"]), str(row["sku"])): str(row["owner_name"]).strip()
-            for row in owner_rows
-            if row["owner_name"]
-        }
 
     rows = []
     revisions = {}
@@ -636,15 +590,7 @@ def query_rows(
                 "sku": r["sku"],
                 "productName": r["title"],
                 "store": r["store_name"],
-                "owner": (
-                    owner_names.get(
-                        (
-                            str(r["source_account_ref"]),
-                            str(r["sku"]),
-                        )
-                    )
-                    or access.display_name
-                ),
+                "owner": r["owner"],
                 "workType": r["work_type"],
                 "workTypes": list(r["work_types_json"] or []),
                 "observeDays": r["observe_days"],
@@ -757,6 +703,7 @@ def query_rows(
         request,
         data={
             "rows": rows,
+            "owners": owners,
             "revisions": revisions,
             "systemRecords": events,
             "total": total,
