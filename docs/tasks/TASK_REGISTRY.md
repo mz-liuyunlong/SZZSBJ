@@ -131,3 +131,5 @@ Registry Status: `draft; approved only after owner review and merge`
 | pmc-packing-no-passcode-20261212 | 打包单审批 / 驳回取消国内仓口令：有动作权限和数据范围就能操作 | in_review | `pmc/packing-no-passcode` | TBD | 起因：2026-12-12 中台批量审批报「服务器尚未设置国内仓口令」，Rocky 决定不要口令 | 权限校验、数据范围、审计主体不变；不改其他模块 |
 | notification-studio-v2 | 业务配置通知规则与运行任务 | candidate | codex/notification-studio | local | 本地验证，单次飞书试发完成，自动外发关闭 | 见 PRPs/notification-studio.md |
 | notice-delivery-controls | 通知中心试发与上线独立控制、投递前复核目标 | in_review | codex/notice-delivery-controls | local | 仅隔离验收，未部署 | 见 PRPs/notification-studio.md |
+
+- permissions-only-2 · codex/permissions-only-2 · 权限专项，247 隔离验收与回退通过，待评审，禁止上线。
