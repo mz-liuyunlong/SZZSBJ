@@ -1,6 +1,6 @@
 # 权限专项 0148
 
-基于 e54415d8，统一交付一个评审分支。见[授权对照与回退](docs/delivery/permissions-only/access.md)和[验收记录](docs/delivery/permissions-only/acceptance.md)。0148 只登记目录，未自动补权。普通用户原有宽权限不再包含部分高风险操作，发布前由负责人按实际名单核定。超管跳过人员限制，未开启真实线路。线上数据、配置和服务未操作。
+基于 e54415d8，统一交付一个评审分支。D1–D5 已确认，参见[中台补权发布步骤](docs/delivery/permissions-only/rollout-521.md)。见[授权对照与回退](docs/delivery/permissions-only/access.md)和[验收记录](docs/delivery/permissions-only/acceptance.md)。0148 只登记目录。上线流程须另行执行中台六项差量脚本，尚未在生产运行。普通用户原有宽权限不再包含部分高风险操作，发布前由负责人按实际名单核定。超管跳过人员限制，未开启真实线路。线上数据、配置和服务未操作。
 
 # #511 功能恢复交接
 

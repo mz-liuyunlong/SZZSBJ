@@ -22,3 +22,13 @@
 ## 复核入口
 
 使用隔离的 0139 测试库和 phase1_rehearsal.seed 构造模拟身份，升级到 0147 后记录目录及合成数据，再运行 0148 往返。另一路使用 correction_rehearsal.seed，仅创建测试样本。集成验证仅允许 APP_ENV=test 和一次性的 db/restore_http_test。在该库运行 restore_rehearsal.py 后再运行 permissions_only_rehearsal.py，独立执行 restore_month_lock.py。授权操作由外层测试事务回滚。浏览器执行 permissions-only、rbac-phase1、finance-wfs-periods、notification-studio 和 pmc-wfs-board 用例。
+
+## D1–D5 增补复验
+
+在 247 重新创建独立 Docker 项目。只使用模拟角色、测试用户和临时数据库。SCF、远程调用授权、IAM 及 PMC 待建单用例合跑 107 项通过，15 项要求单独的国内仓测试集群。SCF 的 PostgreSQL 账本用例已显式启用。验证超管无普通店铺范围可通过人员检查，错误来源、店铺缺失、映射不符、预览主体和只有通配的普通用户仍拒绝。
+
+运行 rollout_521_rehearsal.py 的 seed 和 check，在两个并发申请中实际只授权一次。两名模拟成员各得到六项，对照用户不变，角色成员及范围不变。模拟审计失败全部回滚。已有打印权限时只补五项，回退保留打印。成员停用、来源变化和授权后的角色版本变化均拒绝操作。
+
+另一独立库使用正式模块入口和 --target test。按 preview → apply → apply → rollback → rollback → preview 运行，角色权限数 2 → 8 → 8 → 2 → 2，对照角色始终为 2。角色版本 1 → 2 → 3。只有两个审计事件，授权请求 af7c6450-7438-4acb-8b1f-377edf78ed43，回退请求 8bcb78ca-4bfd-44d0-beaf-7e104ab11840。详见[发布和撤销顺序](rollout-521.md)。
+
+国内仓专库重跑同一 PMC 文件，17 项全通过，包含上述 15 项，另 2 项为重复验证。此次增补共 122 项不同用例通过。CLI 回退后继续用 Alembic 从 0148 降至 0147 并升级回 0148，两步均保留两项原授权和两条审计记录。
