@@ -521,6 +521,21 @@ class RbacRepository:
         ).scalars()
         return {str(item) for item in rows}
 
+    def registered_finance_stores(self, values: set[str]) -> set[str]:
+        if not values:
+            return set()
+        return set(
+            self.session.scalars(
+                text("""
+            SELECT store_id::text FROM dim_lingxing_stores
+            WHERE source_account_ref='primary' AND store_id::text=ANY(:ids)
+              AND (lower(platform_code)='walmart' OR lower(platform_code_raw)='walmart'
+                   OR lower(platform_name_raw) IN ('walmart','沃尔玛'))
+        """),
+                {"ids": sorted(values)},
+            )
+        )
+
     def registered_cash_accounts(self, values: set[str]) -> set[str]:
         rows = self.session.execute(
             text(

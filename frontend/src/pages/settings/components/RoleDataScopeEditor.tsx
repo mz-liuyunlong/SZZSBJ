@@ -6,6 +6,7 @@ import { scopeTypeOptions, type RoleDataScopeEntry } from "@/pages/settings/role
 interface RoleDataScopeEditorProps {
   items: RoleDataScopeEntry[];
   loading: boolean;
+  canEditFinanceStores?: boolean;
   disabled: boolean;
   subjectLabel?: string;
   onChange: (items: RoleDataScopeEntry[]) => void;
@@ -16,6 +17,7 @@ function RoleDataScopeEditor({
   loading,
   disabled,
   subjectLabel = "角色",
+  canEditFinanceStores = false,
   onChange,
 }: RoleDataScopeEditorProps) {
   const updateItem = (index: number, next: Partial<RoleDataScopeEntry>) => {
@@ -64,10 +66,10 @@ function RoleDataScopeEditor({
           />
         ) : (
           <div className="role-management__data-scope-list">
-            {items.filter((item) => item.scopeType === "finance_store").map((item) => (
+            {!canEditFinanceStores && items.filter((item) => item.scopeType === "finance_store").map((item) => (
               <Tag key={item.scopeValue}>财务店铺（WFS / ADS，只读） {item.scopeValue}</Tag>
             ))}
-            {items.map((item, index) => item.scopeType === "finance_store" ? null : (
+            {items.map((item, index) => !canEditFinanceStores && item.scopeType === "finance_store" ? null : (
               <div
                 className="role-management__data-scope-row"
                 key={`${item.scopeType}-${index}`}
@@ -75,7 +77,7 @@ function RoleDataScopeEditor({
                 <Select
                   aria-label={`第${index + 1}条数据范围类型`}
                   value={item.scopeType}
-                  options={scopeTypeOptions}
+                  options={canEditFinanceStores ? [...scopeTypeOptions, {value:"finance_store" as const, label:"财务店铺（WFS / ADS）"}] : scopeTypeOptions}
                   disabled={disabled}
                   onChange={(scopeType) => updateItem(index, { scopeType })}
                 />
@@ -83,7 +85,7 @@ function RoleDataScopeEditor({
                   aria-label={`第${index + 1}条数据范围值`}
                   value={item.scopeValue}
                   disabled={disabled}
-                  placeholder="输入真实范围值；* 表示全部"
+                  placeholder={item.scopeType === "finance_store" ? "沃尔玛店铺编号，不可用 *" : "输入真实范围值；* 表示全部"}
                   onChange={(event) => updateItem(index, {
                     scopeValue: event.target.value,
                   })}

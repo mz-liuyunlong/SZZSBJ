@@ -106,12 +106,17 @@ class RoleDataScopeRead(BaseModel):
     items: list[DataScopeEntryRead] = Field(default_factory=list)
 
 
+class RoleScopeWrite(DataScopeEntryWrite):
+    # The user editor must not be able to override a role's finance-only cap.
+    scope_type: ScopeType | Literal["finance_store"]
+
+
 class RoleDataScopeUpdateRequest(BaseModel):
     # Clients predating cash accounts must never erase a financial grant by omission.
     replace_cash_accounts: bool = False
     model_config = ConfigDict(extra="forbid")
 
-    items: list[DataScopeEntryWrite] = Field(max_length=500)
+    items: list[RoleScopeWrite | DataScopeEntryWrite] = Field(max_length=500)
 
 
 class EffectiveDataScopeEntryRead(DataScopeEntryRead):

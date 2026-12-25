@@ -9,12 +9,18 @@ from app.core.permission_policy_v2 import permission_for_request
 
 
 def has_permission(principal: Principal, permission_key: str) -> bool:
-    return "*" in principal.permissions or permission_key in principal.permissions
+    return (
+        principal.is_super_admin
+        or "*" in principal.permissions
+        or permission_key in principal.permissions
+    )
 
 
 def has_any_permission(principal: Principal, permission_keys: tuple[str, ...]) -> bool:
-    return "*" in principal.permissions or any(
-        permission_key in principal.permissions for permission_key in permission_keys
+    return (
+        principal.is_super_admin
+        or "*" in principal.permissions
+        or any(permission_key in principal.permissions for permission_key in permission_keys)
     )
 
 
@@ -65,6 +71,19 @@ def require_any_permission(*permission_keys: str) -> Callable[..., Principal]:
 def require_super_admin(
     principal: Annotated[Principal, Depends(require_principal)],
 ) -> Principal:
-    if "*" in principal.permissions:
+    if has_permission(principal, "*"):
         return principal
     raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+
+
+def require_capability(page: str, *actions: str) -> Callable[..., Principal]:
+    """Canonical keys only. A broad legacy path rule must never replace an action."""
+
+    def dependency(principal: Annotated[Principal, Depends(require_principal)]) -> Principal:
+        if has_permission(principal, page) and (
+            not actions or has_any_permission(principal, actions)
+        ):
+            return principal
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+
+    return dependency
