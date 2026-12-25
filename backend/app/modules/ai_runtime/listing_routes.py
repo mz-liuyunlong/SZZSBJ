@@ -12,10 +12,9 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal
-from app.core.permissions import require_permission
+from app.core.permissions import require_capability
 from app.db.session import get_session_factory
 from app.modules.integration_sync.dependencies import require_source_account_scope
-from app.modules.keyword_planning.analysis_routes import _require_opted_in_writes
 
 from .provider import AIUnavailable, invoke
 
@@ -39,7 +38,13 @@ async def draft(
     body: ListingDraftRequest,
     accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-launch:manage"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view",
+                "action:ai-center:keyword-launch:listing-draft",
+            )
+        ),
     ],
 ):
     if principal.user_id == PREVIEW_PRINCIPAL_ID or body.source_account_ref not in accounts:
@@ -83,7 +88,6 @@ async def draft(
         "Confirmed facts: " + json.dumps(facts, ensure_ascii=False)[:2800] + "\n"
         "Candidate keywords: " + json.dumps(terms, ensure_ascii=False)[:1800]
     )
-    _require_opted_in_writes()
     try:
         raw, _, _ = await invoke(
             scene="listing_optimization",

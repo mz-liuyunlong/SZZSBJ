@@ -85,7 +85,8 @@ function keywordReadError(kind:'rule'|'source'|'history',error:unknown):string{
  return `${label}读取失败（HTTP ${error.status}）${trace}`;
 }
 
-export default function KeywordLaunchPage({page}:{page:NavigationPage}){
+export default function KeywordLaunchPage({page,permissions=[]}:{page:NavigationPage;permissions?:readonly string[]}){
+ const may=(key:string)=>permissions.includes('*')||permissions.includes('action:ai-center:keyword-launch:'+key);
  const navigate=useNavigate();
  const [panel,setPanel]=useState<'workspace'|'rules'>('workspace');
  const {skus,keywords,entries,staged,rules,analyses,setStaged,installServerRun,upsertProductSku,updateTranslation,listing,saveListing}=useKeywordStore();
@@ -596,6 +597,7 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
      const stored=new Set(source.item_id===itemId?source.asin_references:[]);
      const missing=asinsForRun.filter(asin=>!stored.has(asin));
      if(missing.length){
+       if(!may('research')||!may('import-asin'))return message.warning('缺少调研或 ASIN 导入权限');
        const output=await researchAmazonAsins(missing,targetSku);
        if(ticket!==confirmationSeq.current)return;
        if(output.failures.length||output.items.length!==missing.length){
@@ -709,7 +711,7 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
      message.success('GPT-6 Luna 已生成 Listing 草稿，请核对商品事实后再使用');
    }catch{message.error('AI Listing 生成失败，请检查服务配置、模型额度和该分析版本');}
  };
- const keywordCol:ProColumns<KeywordRow>={title:'关键词 / 中文翻译',key:'term',width:260,render:(_,r)=><><KeywordTextCell keyword={r.keyword} onEdit={openTranslation}/><div className="kw-v2-muted">{r.keyword.source==='excel'?'Excel':'人工新增'} · {r.keyword.root}</div></>};
+ const keywordCol:ProColumns<KeywordRow>={title:'关键词 / 中文翻译',key:'term',width:260,render:(_,r)=><><KeywordTextCell keyword={r.keyword} onEdit={may('translate')?openTranslation:undefined}/><div className="kw-v2-muted">{r.keyword.source==='excel'?'Excel':'人工新增'} · {r.keyword.root}</div></>};
 
  const suggestedBid=(r:KeywordRow):string=>r.entry.suggestedBid?`$${r.entry.suggestedBid}`:'—';
 
@@ -723,7 +725,7 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
      render:(_,r)=>
        <KeywordTextCell
          keyword={r.keyword}
-         onEdit={openTranslation}
+         onEdit={may('translate')?openTranslation:undefined}
        />
    },
    {
@@ -896,7 +898,7 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
   <div className="kw-v2-pagehead__actions">{panel==='rules'?<Button onClick={()=>setPanel('workspace')}>返回关键词投放</Button>:(<Space size={6} wrap><Tag color="blue">生效规则 V{rules.version}.0</Tag><Button onClick={()=>setAiTasksOpen(true)}>AI 任务</Button><Button icon={<HistoryOutlined/>} onClick={()=>setHistoryOpen(true)}>分析历史</Button><Button onClick={()=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['关键词','关键词翻译','月搜索量','月购买量','购买率','PPC竞价','相关ASIN']]),'Keyword');XLSX.writeFile(wb,'关键词导入模板.xlsx')}}>下载关键词模板</Button><Button icon={<SettingOutlined/>} onClick={()=>setPanel('rules')}>规则配置</Button></Space>)}</div>
 </div>
 
-   {panel==='rules'?<KeywordRulesPanel sourceAccountRef={sourceAccountRef}/>:<>
+   {panel==='rules'?<KeywordRulesPanel may={may} sourceAccountRef={sourceAccountRef}/>:<>
    {editing&&hasAnalysis?<div className="kw-v2-resume"><Button onClick={()=>{setEditing(false);setStaged(null)}}>取消修改，返回上次分析结果</Button></div>:null}
    <Card size="small" className="kw-v2-flow"><Steps size="small" current={step} items={[{title:'选择 SKU'},{title:`参考 ASIN（≥${rules.asin.min}）`},{title:'关键词数据'},{title:'确认并分析'}]}/><Text type="secondary" className="kw-v2-small">SKU 为词库主键；店铺及 Item ID 不拆分词库。</Text></Card>
    <div className="kw-v2-setup">
@@ -952,7 +954,7 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
 
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:12,marginTop:14,paddingTop:12,borderTop:'1px solid #f0f0f0'}}>
         <Text type="secondary" className="kw-v2-small">{productConfirmed?(walmartError?'商品已选择，可以继续操作':'Walmart 已验证，可以继续操作'):productPending?'Walmart 后台采集中，请直接填写 ASIN 和上传 Excel':'确认商品后立即解锁后续步骤，Walmart 在后台采集'}</Text>
-        <Button type={productConfirmed?'default':'primary'} disabled={!canConfirmProduct} loading={confirmingProduct} onClick={()=>void confirmProduct()}>{productConfirmed?'重新确认商品':'确认商品'}</Button>
+        <Button type={productConfirmed?'default':'primary'} disabled={!may('research')||!canConfirmProduct} loading={confirmingProduct} onClick={()=>void confirmProduct()}>{productConfirmed?'重新确认商品':'确认商品'}</Button>
        </div>
 
      </Card>
@@ -965,11 +967,11 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
    <Card size="small" className="kw-v2-section" title={<Space><Tag color="blue">03</Tag>关键词数据</Space>} extra={<Tag>{existing?'已有 SKU 词库':'新品 · Excel 上传'}</Tag>}>
     {existing?<Alert showIcon type="info" message="当前 SKU 已有关键词词库" description={`已收录 ${rows.length} 个关键词。建议直接进入词库查看或导出，不重复上传或重建。`} action={<Space wrap><Button onClick={()=>navigate('/ads/keyword-library',{state:{skuId:sku.id}})}>打开词库</Button><Button type="primary" onClick={downloadAll}>直接下载词库</Button><Button onClick={()=>{setEditing(true);setConfirmed(false);setStaged(null)}}>导入新 Excel / 重新分析</Button></Space>}/>:<>
        {!step02Unlocked?<Alert type="warning" showIcon style={{marginBottom:10}} message="请先点击确认商品"/>:null}
-      <Upload.Dragger showUploadList={false} accept=".xlsx" disabled={busy||!step02Unlocked} beforeUpload={file=>{void loadFile(file);return false}}><InboxOutlined className="kw-v2-upload-icon"/><div>导入你的卖家精灵关键词 Excel（真实文件解析）</div><div className="kw-v2-muted">支持 xlsx · 文件最大 12MB；上传后预览，不直接生成投放结果</div></Upload.Dragger>
+      <Upload.Dragger showUploadList={false} accept=".xlsx" disabled={!may('upload')||busy||!step02Unlocked} beforeUpload={file=>{void loadFile(file);return false}}><InboxOutlined className="kw-v2-upload-icon"/><div>导入你的卖家精灵关键词 Excel（真实文件解析）</div><div className="kw-v2-muted">支持 xlsx · 文件最大 12MB；上传后预览，不直接生成投放结果</div></Upload.Dragger>
       {staged?<><div className="kw-v2-filemeta"><Tag icon={<FileExcelOutlined/>} color="green">{staged.fileName}</Tag>{staged.keywords.length} 个去重词 · 词根 {staged.roots.length} · 待翻译 {staged.keywords.filter(k=>!k.translation).length}</div><ProTable rowKey="id" size="small" search={false} options={false} toolBarRender={false} pagination={false} columns={[{title:'关键词',dataIndex:'term'},{title:'中文释义',dataIndex:'translation',render:(_,r)=>r.translation||'待翻译'},{title:'月搜索量',dataIndex:'monthlySearches'},{title:'PPC',dataIndex:'amazonPpc'}]} dataSource={staged.keywords.slice(0,5)}/>{staged.warnings.length?<Alert type="warning" showIcon message={staged.warnings.join('；')}/>:null}</>:storedUpload?<div className="kw-v2-filemeta"><Tag icon={<FileExcelOutlined/>} color="green">{storedUpload.filename}</Tag>{storedUpload.rows} 行原始来源已保存；重新分析请重新选择文件</div>:null}
      </>}
    </Card>
-   {!existing?<Card size="small" className="kw-v2-preflight"><Space><Button onClick={openFacts} disabled={!ready} loading={waitingForWalmart}>核对商品信息</Button>{waitingForWalmart?<Text type="secondary">正在获取 Walmart 商品资料，完成后自动允许核对</Text>:null}<Button type="primary" disabled={!ready||!confirmed||!parametersComplete||busy} loading={busy} onClick={()=>void doAnalysis()}>开始分析</Button></Space></Card>:null}
+   {!existing?<Card size="small" className="kw-v2-preflight"><Space><Button onClick={openFacts} disabled={!ready} loading={waitingForWalmart}>核对商品信息</Button>{waitingForWalmart?<Text type="secondary">正在获取 Walmart 商品资料，完成后自动允许核对</Text>:null}<Button type="primary" disabled={!ready||!confirmed||!may('job-create')||!parametersComplete||busy} loading={busy} onClick={()=>void doAnalysis()}>开始分析</Button></Space></Card>:null}
    {analyzed&&rows.length?<div className="kw-v2-results">
     <div className="kw-v2-results-toolbar">
       <Space wrap><Tag color="blue">SKU：{sku.sku}</Tag><Text type="secondary">来源：{lastAnalysis?.sourceFile||'已保存来源'}</Text><Tag color="orange">后端冻结分析 · 证据不足的词待人工复核 · 无广告实绩</Tag></Space>
@@ -989,13 +991,13 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
       <div className="kw-v2-plan-layout"><Card size="small" title="本次广告执行目标"><Text strong>店铺 / 账号</Text><Select className="kw-v2-block" value={selectedListing?.listing.store} disabled options={selectedListing?[{label:selectedListing.listing.store,value:selectedListing.listing.store}]:[]}/><div className="kw-v2-muted">当前已选择 Item ID：{itemId||'未选择'}{selectedListing?` · ${selectedListing.listing.store}`:''}</div><Divider/><Text strong>手动 Campaign</Text><div>{sku.sku?sku.sku+'-Manual':'—'}</div><Text strong>自动 Campaign</Text><div>{sku.sku?sku.sku+'-Auto':'—'}</div></Card><Card size="small" title="本地广告参数建议（未执行）"><Descriptions size="small" bordered column={1} items={[{key:'bid',label:'手动 Bid',children:currentRuleVersionId&&rules.bid.exact>0?dollarText(rules.bid.exact):'未配置'},{key:'auto',label:'自动 Bid',children:currentRuleVersionId&&rules.bid.auto>0?dollarText(rules.bid.auto):'未配置'},{key:'budget',label:'手动 / 自动每日预算',children:currentRuleVersionId&&rules.bid.dailyBudget>0?`$${rules.bid.dailyBudget} / $${rules.bid.dailyBudget}`:'未配置'},{key:'start',label:'美国开始日期',children:currentRuleVersionId?rulesDate||'未配置':'未加载'},{key:'rule',label:'分析规则版本',children:lastAnalysis?.ruleVersionId||currentRuleVersionId||'未加载'} ]}/></Card></div>
       <div className="kw-v2-exportbar"><Button onClick={()=>csvDownload(`${sku.sku}_分析报告.csv`,['关键词','中文','得分','等级','Exact','Broad','市场搜索量'],filtered.map(({entry:e,keyword:k})=>[k.term,k.translation||'',e.score,e.grade,e.exact?'Y':'N',e.broad?'Y':'N',k.monthlySearches]))}>下载分析报告 CSV</Button><Button onClick={downloadFourSheet}>下载四表 AI 审阅 Excel</Button><Button onClick={downloadConfirmedV1}>生成 V1.0 正式五表</Button><Button type="primary" onClick={downloadAll}>下载五表分析 Excel</Button></div>
      </>:null}
-     {resultsTab==='listing'?<div className="kw-v2-listing"><div className="kw-v2-listing-main"><Card size="small" title={`Title · ${effectiveDraft.title.length} 字符`} extra={<Button type="link" onClick={()=>void navigator.clipboard.writeText(effectiveDraft.title)}>复制</Button>}><Input.TextArea rows={3} value={effectiveDraft.title} onChange={e=>setDraft({...effectiveDraft,title:e.target.value})}/></Card><Card size="small" title={`Key Features · ${effectiveDraft.features.split('\n').filter(Boolean).length} / 5 条`} extra={<Button type="link" onClick={()=>void navigator.clipboard.writeText(effectiveDraft.features)}>复制</Button>}><Input.TextArea rows={6} value={effectiveDraft.features} onChange={e=>setDraft({...effectiveDraft,features:e.target.value})}/></Card><Card size="small" title={`Description · ${effectiveDraft.description.length} 字符`} extra={<Button type="link" onClick={()=>void navigator.clipboard.writeText(effectiveDraft.description)}>复制</Button>}><Input.TextArea rows={5} value={effectiveDraft.description} onChange={e=>setDraft({...effectiveDraft,description:e.target.value})}/></Card></div><Card size="small" title="Listing 生成依据"><p className="kw-v2-muted">已核对的商品事实、风险词和当前候选关键词。根据已保存商品事实和关键词由 GPT-6 Luna 生成；输出需人工核对，不会自动发布。</p><Alert type="warning" message="模板英文文案必须人工核对，不能直接作为正式 Listing 发布"/><Divider/><Space wrap>{rows.filter(x=>x.entry.exact).slice(0,7).map(x=><Tag key={x.keyword.id}>{x.keyword.term}</Tag>)}</Space><Divider/><Button type="primary" block onClick={makeListing}>生成文案草稿</Button><Button block onClick={()=>{saveListing(sku.id,effectiveDraft);message.success('草稿已保存到当前浏览器会话')}}>保存当前草稿</Button><Button block onClick={()=>csvDownload(`${sku.sku}_Listing.csv`,['字段','文案'],[['Title',effectiveDraft.title],['Key Features',effectiveDraft.features],['Description',effectiveDraft.description]])}>导出 Listing 文案 CSV</Button></Card></div>:null}
+     {resultsTab==='listing'?<div className="kw-v2-listing"><div className="kw-v2-listing-main"><Card size="small" title={`Title · ${effectiveDraft.title.length} 字符`} extra={<Button type="link" onClick={()=>void navigator.clipboard.writeText(effectiveDraft.title)}>复制</Button>}><Input.TextArea rows={3} value={effectiveDraft.title} onChange={e=>setDraft({...effectiveDraft,title:e.target.value})}/></Card><Card size="small" title={`Key Features · ${effectiveDraft.features.split('\n').filter(Boolean).length} / 5 条`} extra={<Button type="link" onClick={()=>void navigator.clipboard.writeText(effectiveDraft.features)}>复制</Button>}><Input.TextArea rows={6} value={effectiveDraft.features} onChange={e=>setDraft({...effectiveDraft,features:e.target.value})}/></Card><Card size="small" title={`Description · ${effectiveDraft.description.length} 字符`} extra={<Button type="link" onClick={()=>void navigator.clipboard.writeText(effectiveDraft.description)}>复制</Button>}><Input.TextArea rows={5} value={effectiveDraft.description} onChange={e=>setDraft({...effectiveDraft,description:e.target.value})}/></Card></div><Card size="small" title="Listing 生成依据"><p className="kw-v2-muted">已核对的商品事实、风险词和当前候选关键词。根据已保存商品事实和关键词由 GPT-6 Luna 生成；输出需人工核对，不会自动发布。</p><Alert type="warning" message="模板英文文案必须人工核对，不能直接作为正式 Listing 发布"/><Divider/><Space wrap>{rows.filter(x=>x.entry.exact).slice(0,7).map(x=><Tag key={x.keyword.id}>{x.keyword.term}</Tag>)}</Space><Divider/><Button type="primary" block disabled={!may('listing-draft')} onClick={makeListing}>生成文案草稿</Button><Button block onClick={()=>{saveListing(sku.id,effectiveDraft);message.success('草稿已保存到当前浏览器会话')}}>保存当前草稿</Button><Button block onClick={()=>csvDownload(`${sku.sku}_Listing.csv`,['字段','文案'],[['Title',effectiveDraft.title],['Key Features',effectiveDraft.features],['Description',effectiveDraft.description]])}>导出 Listing 文案 CSV</Button></Card></div>:null}
     </Card>
    </div>:null}
    {!analyzed&&existing?<Empty description="该 SKU 已收录关键词。若需重新分析，请在词库中操作；本页按新品流程设计。"/>:null}
    </>}
   </div>
-  <Modal open={factOpen} width={830} onCancel={()=>setFactOpen(false)} title="核对商品信息" okText="确认参数" okButtonProps={{disabled:!ready||!consent||!parametersComplete,loading:busy}} onOk={()=>{void confirmParameters()}}>
+  <Modal open={factOpen} width={830} onCancel={()=>setFactOpen(false)} title="核对商品信息" okText="确认参数" okButtonProps={{disabled:!may('confirm-walmart')||Boolean(sourceFile&&!may('upload'))||!ready||!consent||!parametersComplete,loading:busy}} onOk={()=>{void confirmParameters()}}>
 
    {walmartError?
      <Alert
@@ -1135,8 +1137,8 @@ export default function KeywordLaunchPage({page}:{page:NavigationPage}){
           {r.run_id?<><Button type="link" size="small" onClick={()=>void openAiTaskResult(r,'keywords')}>关键词筛选</Button>
             <Button type="link" size="small" onClick={()=>void openAiTaskResult(r,'plan')}>投放方案</Button>
             <Button type="link" size="small" onClick={()=>void openAiTaskResult(r,'listing')}>Listing 文案</Button></>:null}
-          {['queued','running'].includes(r.status)?<Button danger size="small" onClick={()=>void cancelKeywordAiJob(r.id,r.source_account_ref).then(()=>reloadAiTasks())}>取消</Button>:null}
-          {['failed','partial_success'].includes(r.status)?<Button size="small" onClick={()=>void retryKeywordAiJob(r.id,r.source_account_ref).then(()=>reloadAiTasks())}>重试失败部分</Button>:null}
+          {may('job-cancel')&&['queued','running'].includes(r.status)?<Button danger size="small" onClick={()=>void cancelKeywordAiJob(r.id,r.source_account_ref).then(()=>reloadAiTasks())}>取消</Button>:null}
+          {may('job-retry')&&['failed','partial_success'].includes(r.status)?<Button size="small" onClick={()=>void retryKeywordAiJob(r.id,r.source_account_ref).then(()=>reloadAiTasks())}>重试失败部分</Button>:null}
         </Space>},
       ]}/>
   </Drawer>

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.celery_app import AI_QUEUE
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal
-from app.core.permissions import has_permission, require_permission
+from app.core.permissions import has_permission, require_capability, require_permission
 from app.db.session import get_db_session, get_session_factory
 from app.modules.ai_runtime.four_sheet_export import generate_four_sheet_review
 from app.modules.ai_runtime.provider import (
@@ -32,7 +32,7 @@ from app.modules.ai_runtime.v1_bulk_workbook import (
     read_review_primary_sheet,
 )
 from app.modules.integration_sync.dependencies import require_source_account_scope
-from app.modules.keyword_planning.analysis_routes import CreateRunRequest, _require_opted_in_writes
+from app.modules.keyword_planning.analysis_routes import CreateRunRequest
 from app.modules.keyword_planning.internal_export import HEADERS_01
 from app.modules.keyword_planning.models import AiKwAnalysisRun, AiKwRunKeyword, DimKwTerm
 
@@ -62,7 +62,12 @@ class JobList(BaseModel):
 scope_dep = Annotated[frozenset[str], Depends(require_source_account_scope)]
 read_perm = Annotated[Principal, Depends(require_permission("page:ai-center:keyword-launch:view"))]
 write_perm = Annotated[
-    Principal, Depends(require_permission("action:ai-center:keyword-launch:manage"))
+    Principal,
+    Depends(
+        require_capability(
+            "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:job-create"
+        )
+    ),
 ]
 
 
@@ -72,7 +77,9 @@ def _check(account: str, accounts: frozenset[str], principal: Principal) -> None
 
 
 def _assert_job_owner(requested_by: str, principal: Principal) -> None:
-    if requested_by != principal.user_id and not has_permission(principal, "business-rules:write"):
+    if requested_by != principal.user_id and not has_permission(
+        principal, "action:ai-center:keyword-launch:jobs-view-others"
+    ):
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
 
 
@@ -103,7 +110,6 @@ def create_keyword_ai_job(
     principal: write_perm,
 ):
     _check(body.source_account_ref, accounts, principal)
-    _require_opted_in_writes()
     payload = body.model_dump(mode="json")
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     # The source-account dependency already queried its own Session; use a new
@@ -186,7 +192,9 @@ def list_keyword_ai_jobs(
             {
                 "account": source_account_ref,
                 "actor": principal.user_id,
-                "manager": has_permission(principal, "business-rules:write"),
+                "manager": has_permission(
+                    principal, "action:ai-center:keyword-launch:jobs-view-others"
+                ),
                 "lim": limit,
             },
         )
@@ -218,11 +226,21 @@ def cancel_keyword_ai_job(
     source_account_ref: Annotated[str, Query(min_length=1)],
     session: Annotated[Session, Depends(get_db_session)],
     accounts: scope_dep,
-    principal: write_perm,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:job-cancel"
+            )
+        ),
+    ],
 ):
     _check(source_account_ref, accounts, principal)
-    _require_opted_in_writes()
-    _job(session, job_id, source_account_ref, principal)
+    row = _job(session, job_id, source_account_ref, principal)
+    if row["requested_by"] != principal.user_id and not has_permission(
+        principal, "action:ai-center:keyword-launch:jobs-manage-others"
+    ):
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
     session.execute(
         text("""UPDATE ai_runtime_jobs SET status='cancelled',phase='cancelled',finished_at=now()
       WHERE id=:id AND status IN ('queued','running')"""),
@@ -241,11 +259,21 @@ def retry_keyword_ai_job(
     source_account_ref: Annotated[str, Query(min_length=1)],
     session: Annotated[Session, Depends(get_db_session)],
     accounts: scope_dep,
-    principal: write_perm,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:job-retry"
+            )
+        ),
+    ],
 ):
     _check(source_account_ref, accounts, principal)
-    _require_opted_in_writes()
     row = _job(session, job_id, source_account_ref, principal)
+    if row["requested_by"] != principal.user_id and not has_permission(
+        principal, "action:ai-center:keyword-launch:jobs-manage-others"
+    ):
+        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
     if row["status"] not in ("failed", "partial_success"):
         raise ApiError(code=ErrorCode.INVALID_REQUEST, status_code=409)
     session.execute(

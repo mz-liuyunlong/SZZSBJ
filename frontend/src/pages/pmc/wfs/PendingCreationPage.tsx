@@ -53,6 +53,8 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
   const refresh = () => { setSelected([]); return client.invalidateQueries({ queryKey: base }); };
   const picked = rows.filter((r) => r.pending && selected.includes(r.order_id));
   const pickedBoxes = picked.reduce((n, r) => n + (r.pending?.available_boxes ?? 0), 0);
+  const may = (action: string) => permissions.includes("*") || permissions.includes("action:pmc:wfs-pending-packing:" + action);
+  const mayPreview = !!meta?.can_create || may("preview");
   const createHint = !meta?.creation_enabled ? meta?.creation_reason : selected.length ? undefined : "先在表格左边勾选要建货件的打包单（同一家店铺）";
   const pickedRows = picked.flatMap((r) => (r.pending ? [r.pending] : []));
   const loadError = list.error ? pendingError(list.error) : undefined;
@@ -96,7 +98,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
             <Checkbox checked={filters.only_test} onChange={(e) => commit({ ...filters, only_test: e.target.checked })}>只看测试单</Checkbox>
             <ResetButton aria-label="重置待创建货件筛选" onClick={() => commit(initialFilters())} />
             <span className="wfs-create__toolbar-actions">
-              {meta?.can_create && <Space size={8}>
+              {meta && mayPreview && <Space size={8}>
                 {selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
                 {selected.length > 0 && <Button type="link" size="small" onClick={() => setSelected([])}>清空</Button>}
                 <Tooltip title={createHint}>
@@ -114,16 +116,16 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         <div className="wfs-create__table-wrap">
           <PendingCreationTable rows={rows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
             page={pagination.page} size={pagination.size} error={loadError}
-            canSelect={!!meta?.can_create} selected={selected} onSelect={setSelected}
+            canRetry={may("retry")} canPrint={may("print")} canSelect={mayPreview} selected={selected} onSelect={setSelected}
             onPageChange={(next, size) => { setPagination({ page: next, size }); setSelected([]); }}
             onOpenRecords={setRecords} onChanged={refresh}
             onMessage={(kind, text) => void messages[kind](text)} />
         </div>
       </Card>
     </div>
-    {dialog && pickedRows.length > 0 && <CreationDialog rows={pickedRows} scope={scope} enabled={!!meta?.creation_enabled} reason={meta?.creation_reason}
+    {dialog && pickedRows.length > 0 && <CreationDialog canSubmit={!!meta?.can_create} canBatch={may("batch")} rows={pickedRows} scope={scope} enabled={!!meta?.creation_enabled} reason={meta?.creation_reason}
       onCancel={() => setDialog(false)}
       onCreated={(op) => { setDialog(false); void messages.success("已确认创建，正在提交 Walmart"); setRecords(op.order_id); void refresh(); }} />}
-    {records && <CreationRecords orderId={records} storeId={rows.find((r) => r.order_id === records)?.store_id ?? undefined} scope={scope} canCreate={!!meta?.can_create} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
+    {records && <CreationRecords orderId={records} storeId={rows.find((r) => r.order_id === records)?.store_id ?? undefined} scope={scope} canRecover={may} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
   </PageShell>;
 }

@@ -264,7 +264,12 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
     try {
       if (activeTab === "dataScopes") {
         if (!mayConfigureDataScope) return;
-        const items = await saveRoleDataScopes(activeRole.roleKey, activeDataScopes);
+        const hadFinanceStores = savedDataScopesByRole[activeRole.id]?.some((item) => item.scopeType === "finance_store");
+        if (hadFinanceStores && !activeDataScopes.some((item) => item.scopeType === "finance_store" && item.scopeValue.trim())) {
+          void messageApi.error("请保留至少一个财务店铺，避免回退到通用店铺范围");
+          return;
+        }
+        const items = await saveRoleDataScopes(activeRole.roleKey, activeDataScopes, !!currentUser?.isSuperAdmin);
         setDataScopesByRole((current) => ({
           ...current,
           [activeRole.id]: cloneDataScopes(items),
@@ -401,6 +406,7 @@ function RoleManagementPage({ page }: RoleManagementPageProps) {
                     auditLoading={auditLoading}
                     canConfigurePermissions={mayConfigurePermissions}
                     canConfigureDataScope={mayConfigureDataScope}
+                    canEditFinanceStores={!!currentUser?.isSuperAdmin}
                     canViewAudit={canViewAudit}
                     onTabChange={setActiveTab}
                     onChange={updateActivePermissions}

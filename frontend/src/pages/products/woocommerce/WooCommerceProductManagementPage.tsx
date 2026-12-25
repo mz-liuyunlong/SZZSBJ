@@ -65,7 +65,8 @@ const statuses = [{ value: "all", label: "全部商品" }, { value: "publish", l
 const statusLabel = (status: string) => status === "missing" ? "独立站未返回" : statuses.find(item => item.value === status)?.label ?? status;
 
 
-export default function WooCommerceProductManagementPage({ page, canManage }: { page: NavigationPage; canManage: boolean }) {
+export default function WooCommerceProductManagementPage({ page, canManage, permissions = [] }: { page: NavigationPage; canManage: boolean; permissions?: readonly string[] }) {
+  const may = (action: string) => canManage || permissions.includes("action:products:woocommerce-product-management:" + action);
   const [catalog, setCatalog] = useState<WooCatalog>({items: [], total: 0, summary: {}, stores: [], brands: []});
   const [rulesPreviewOpen, setRulesPreviewOpen] = useState(false);
   const [recordsOpen, setRecordsOpen] = useState(false);
@@ -138,7 +139,7 @@ export default function WooCommerceProductManagementPage({ page, canManage }: { 
   const summary = statuses.map(item => ({ ...item, count: catalog.summary[item.value] ?? 0 }));
   return <PageShell page={page}>
     <Card size="small" className="woo-products">
-      <div className="woo-products__heading"><h1>独立站产品</h1><div><Button loading={loading} onClick={() => setReload(n => n + 1)}>刷新数据</Button> {canManage && <><Button onClick={() => setRecordsOpen(true)}>刊登记录</Button> <Button onClick={() => setRulesPreviewOpen(true)}>自动刊登规则</Button></>}</div></div>
+      <div className="woo-products__heading"><h1>独立站产品</h1><div><Button loading={loading} onClick={() => setReload(n => n + 1)}>刷新数据</Button> {may("publish-records") && <Button onClick={() => setRecordsOpen(true)}>刊登记录</Button>} {may("rules-view") && <Button onClick={() => setRulesPreviewOpen(true)}>自动刊登规则</Button>}</div></div>
       {error && <Alert type="error" showIcon message={`商品读取失败：${error}`} />}
       <div className="woo-products__summary" aria-label="发布状态筛选">
         {summary.map(item => <Button key={item.value} type="text" className={`woo-products__metric ${status === item.value ? "woo-products__metric--active" : ""}`} aria-pressed={status === item.value} onClick={() => { setStatus(item.value); setCurrent(1); }}><span>{item.label}</span><strong>{item.count}</strong></Button>)}
@@ -153,7 +154,7 @@ export default function WooCommerceProductManagementPage({ page, canManage }: { 
         <ProTable<WooProductRow> rowKey={row => `${row.storeId}:${row.id}`} loading={loading} columns={columns} dataSource={rows} onChange={(_, __, sorter) => { const value = Array.isArray(sorter) ? sorter[0] : sorter; const key = String(value?.columnKey ?? "createdAt"); const order = value?.order === "ascend" ? "ascend" : "descend"; if (key !== sortKey || order !== sortOrder) { setSortKey(key); setSortOrder(order); setCurrent(1); } }} search={false} options={false} tableAlertRender={false} toolBarRender={false} bordered size="small" tableLayout="fixed" scroll={{ x: Math.max(2422, columns.reduce((total, column) => total + (typeof column.width === "number" ? column.width : 320), 0)), y: "100%" }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? "商品读取失败" : "没有符合条件的商品"} /> }} pagination={{ current, pageSize, total: catalog.total, showSizeChanger: true, showQuickJumper: true, pageSizeOptions: REPORT_TABLE_PAGE_SIZE_OPTIONS.map(String), showTotal: total => `共 ${total.toLocaleString()} 条数据`, onChange: (next, size) => { setCurrent(size === pageSize ? next : 1); setPageSize(size); } }} />
       </ReportTableShell>
     </Card>
-    <WooPublishRecordsDrawer open={canManage && recordsOpen} onClose={() => setRecordsOpen(false)} />
-    <WooCommercePublishRulesPreview open={canManage && rulesPreviewOpen} onClose={() => setRulesPreviewOpen(false)} />
+    <WooPublishRecordsDrawer open={may("publish-records") && recordsOpen} onClose={() => setRecordsOpen(false)} />
+    <WooCommercePublishRulesPreview canEdit={may("rules-edit")} open={may("rules-view") && rulesPreviewOpen} onClose={() => setRulesPreviewOpen(false)} />
   </PageShell>;
 }

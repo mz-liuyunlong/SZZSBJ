@@ -386,7 +386,7 @@ def test_clearance_export_columns_follow_field_permissions():
     export = core.LISTING_EXPORT
 
     def allowed(*permissions):
-        principal = SimpleNamespace(user_id="42", permissions=frozenset(permissions))
+        principal = Principal(user_id="42", permissions=frozenset(permissions))
         return {
             field.key
             for _, fields in core.allowed_fields(principal, "clearance-analysis")
@@ -406,7 +406,7 @@ def test_clearance_export_columns_follow_field_permissions():
     management = {
         field.key
         for _, fields in core.allowed_fields(
-            SimpleNamespace(user_id="42", permissions=frozenset([page, export])),
+            Principal(user_id="42", permissions=frozenset([page, export])),
             "clearance-management",
         )
         for field in fields
@@ -415,7 +415,7 @@ def test_clearance_export_columns_follow_field_permissions():
     management_gross = {
         field.key
         for _, fields in core.allowed_fields(
-            SimpleNamespace(user_id="42", permissions=frozenset([page, export, core.PROFIT])),
+            Principal(user_id="42", permissions=frozenset([page, export, core.PROFIT])),
             "clearance-management",
         )
         for field in fields
@@ -426,7 +426,7 @@ def test_clearance_export_columns_follow_field_permissions():
 def test_clearance_export_value_sort_is_forbidden_without_gross_profit():
     from app.modules.product_report_exports.export_service import clearance_rows
 
-    principal = SimpleNamespace(
+    principal = Principal(
         user_id="42",
         permissions=frozenset(["page:products:clearance-center:view"]),
     )

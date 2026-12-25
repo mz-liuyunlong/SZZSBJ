@@ -296,15 +296,19 @@ def test_super_admin_can_assign_role_with_wildcard_scope() -> None:
     repository.permissions_for_roles.assert_not_called()
 
 
-def test_finance_store_read_only_and_preserved_by_role_editor():
-    from pydantic import ValidationError
-
+def test_finance_store_super_admin_only_and_preserved_by_legacy_clients():
     from app.modules.iam.rbac_schemas import RoleDataScopeUpdateRequest
 
     service, repo = _service()
     repo.get_role_data_scopes.return_value = [{"scope_type": "finance_store", "scope_value": "8"}]
-    with pytest.raises(ValidationError):
-        RoleDataScopeUpdateRequest.model_validate({"items": repo.get_role_data_scopes.return_value})
+    payload = RoleDataScopeUpdateRequest.model_validate(
+        {"items": repo.get_role_data_scopes.return_value}
+    )
+    with pytest.raises(ApiError) as ex:
+        service.update_role_data_scopes(
+            actor=Principal("2"), role_key="demo", payload=payload, audit=AuditContext()
+        )
+    assert ex.value.status_code == 403
     service.update_role_data_scopes(
         actor=Principal("1", frozenset({"*"})),
         role_key="demo",
@@ -314,3 +318,16 @@ def test_finance_store_read_only_and_preserved_by_role_editor():
     repo.set_role_data_scopes.assert_called_once_with(
         role_key="demo", scopes=(("finance_store", "8"),)
     )
+
+    repo.registered_finance_stores.return_value = set()
+    root = Principal("1", is_super_admin=True)
+    with pytest.raises(ApiError) as ex:
+        service.update_role_data_scopes(
+            actor=root, role_key="demo", payload=payload, audit=AuditContext()
+        )
+    assert ex.value.status_code == 422
+    repo.registered_finance_stores.return_value = {"8"}
+    service.update_role_data_scopes(
+        actor=root, role_key="demo", payload=payload, audit=AuditContext()
+    )
+    assert repo.set_role_data_scopes.call_count == 2

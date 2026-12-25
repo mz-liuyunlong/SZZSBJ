@@ -115,8 +115,6 @@ def submit_purchase(
         fail("SKU_PURCHASE_SCOPE_DENIED", "无该账号的数据权限", 403)
     if os.getenv("NEW_PRODUCTS_READ_DATABASE_URL", "").strip():
         fail("SKU_PURCHASE_SPLIT_SOURCE_DENIED", "首批采购仅允许同一权威业务数据库", 403)
-    if os.getenv("SZZSBJ_SKU_PROGRESS_PURCHASE_ENABLED", "").strip().upper() != "YES":
-        fail("SKU_PURCHASE_DISABLED", "SKU首批采购尚未启用", 403)
     # Fail closed before credentials, token preflight, claim writes or provider calls.
     if not db.scalar(text("SELECT " + LISTING_PURCHASE_SCHEMA_READY_SQL)):
         fail("SKU_PURCHASE_SCHEMA_NOT_READY", "Listing独立采购数据结构未就绪，禁止提交", 409)

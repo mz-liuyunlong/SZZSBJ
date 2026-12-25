@@ -14,12 +14,12 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission
+from app.core.permissions import require_capability, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.products.models import Product
 
-from .analysis_routes import _account_allowed, _require_opted_in_writes
+from .analysis_routes import _account_allowed
 from .models import (
     AiKwAnalysisRun,
     AiKwRunKeyword,
@@ -467,11 +467,15 @@ def update_library_translation(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-launch:manage"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:translate"
+            )
+        ),
     ],
 ):
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     if session.new or session.dirty or session.deleted:
         raise ApiError(code=ErrorCode.INVALID_REQUEST, status_code=409)
     session.rollback()
@@ -514,11 +518,15 @@ def add_manual_words(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-launch:manage"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:add-words"
+            )
+        ),
     ],
 ):
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     normalized = [normalize_keyword(word.keyword) for word in body.words]
     if (
         not all(normalized)

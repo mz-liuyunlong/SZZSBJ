@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
+import { fetchCurrentUser } from "@/pages/auth/authApi";
 /**
- * 资金流水 ·「账户管理」：新增 / 修改 / 停用账户（只有超级管理员能用，接口同日记账）。
+ * 资金流水 ·「账户管理」：新增 / 修改 / 停用账户（管理权限独立于日记账）。
  * - 识别值（完整账号、查询账号、用户号）只写不读：列表只显示尾号和「已填」，修改时留空 = 不改。
  * - 已有流水的账户不能改平台和币种，也不能删除，只能停用；停用后导入不再认它，已有流水照常显示。
  */
@@ -146,6 +148,8 @@ function AccountForm({ editing, onClose }: { editing?: AdminAccount; onClose: ()
 }
 
 function AccountsAdminBoard() {
+  const { data: user } = useQuery({ queryKey: ["finance", "accounts-admin", "current-user"], queryFn: fetchCurrentUser, retry: false });
+  const may = (op: string) => user?.isSuperAdmin || user?.permissions?.some((p) => p === "*" || p === "action:finance:cash-account-admin:accounts-" + op);
   const accounts = useAdminAccounts();
   const save = useSaveAccount();
   const [messageApi, holder] = message.useMessage();
@@ -170,7 +174,7 @@ function AccountsAdminBoard() {
     { title: "识别号", width: 90, render: (_, row) => (row.provider === "manual" || row.provider === "worldfirst" ? <Typography.Text type="secondary">不用</Typography.Text> : row.identity_fields.length ? <Tag color="green" bordered={false}>已填</Tag> : <Tag color="red" bordered={false}>未填</Tag>) },
     { title: "流水数", dataIndex: "line_count", width: 80, align: "right" },
     { title: "状态", dataIndex: "is_active", width: 80, render: (_, row) => (row.is_active ? <Tag color="blue" bordered={false}>启用</Tag> : <Tag bordered={false}>停用</Tag>) },
-    { title: "操作", width: 130, fixed: "right", render: (_, row) => (
+    { title: "操作", width: 130, fixed: "right", render: (_, row) => may("edit") && (
       <Space size={0}>
         <Button type="link" size="small" onClick={() => setEditing(row)}>修改</Button>
         <Popconfirm title={row.is_active ? "停用后导入时不再认这个账户，已有流水照常显示。确定停用？" : "确定启用？"} okText="确定" cancelText="取消" onConfirm={() => void toggle(row)}>
@@ -183,7 +187,7 @@ function AccountsAdminBoard() {
   return (
     <FinanceBoardFrame title="账户管理" preview={false} loading={accounts.isPending}
       subtitle="新增银行 / 平台账户，或者现金这种手工录入的账户；账户不能删除，不用了就停用"
-      toolbar={<span className="finance-board__toolbar-actions"><Button type="primary" onClick={() => setEditing("new")}>新增账户</Button></span>}>
+      toolbar={may("create") && <span className="finance-board__toolbar-actions"><Button type="primary" onClick={() => setEditing("new")}>新增账户</Button></span>}>
       {holder}
       {accounts.error ? <EmptyState title="账户读取失败" description={cashErrorText(accounts.error)} />
         : <BoardTable<AdminAccount> label="账户管理表格" rowKey="account_key" rows={accounts.data ?? []} columns={columns} emptyTitle="还没有账户" emptyText="点右上角「新增账户」" />}

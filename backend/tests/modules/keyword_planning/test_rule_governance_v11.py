@@ -382,3 +382,28 @@ def test_global_rules_are_read_only_to_account_scope():
             suspected_brands={},
         )
     assert not s.added
+
+
+def test_super_admin_can_combine_duties_but_must_complete_all_decisions():
+    session = ApprovalSession()
+    actor = dict(
+        account="tenant-a", version_id=session.version_id, actor="maker", is_super_admin=True
+    )
+    with pytest.raises(RuleGovernanceBlocked, match="INDEPENDENT_D01_D08_APPROVAL_REQUIRED"):
+        publish_scoring_rule(session, **actor)
+    for i in range(1, 9):
+        key = f"D{i:02d}"
+        submit_rule_decision(
+            session,
+            **actor,
+            decision_key=key,
+            proposal={"strategy": "null_review"}
+            if key == "D04"
+            else {"choice": "synthetic-review"},
+            evidence_ref="test:proposal",
+        )
+        review_rule_decision(
+            session, **actor, decision_key=key, approved=True, evidence_ref="test:review"
+        )
+    assert publish_scoring_rule(session, **actor).status == "published"
+    assert session.version.config_json == {"synthetic": True}

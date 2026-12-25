@@ -87,8 +87,6 @@ export interface RolePermissionCatalog {
   activeBackendPermissionKeys: ReadonlySet<string>;
 }
 
-/** 只给超管（*）的页面权限点：不出现在角色管理里，不分配给任何角色（资金 汇率；广告 → SEM，Rocky 2026-12-01）。 */
-export const SUPER_ADMIN_ONLY_PAGE_KEYS: ReadonlySet<string> = new Set(["page:finance:fx-rates:view", "page:ads:sem:view", "page:sales:review-accelerator:view"]);
 
 export const emptyRolePermissionCatalog: RolePermissionCatalog = {
   pagePermissionGroups: [],
@@ -159,8 +157,6 @@ export function buildRolePermissionCatalog(
     if (allowed && !allowed.includes(page.key)) return;
     if (page.status === "hidden" || page.status === "disabled") return;
     const key = getPagePermissionKey(page);
-    // The exchange-rate and SEM routes are intentionally super-admin-only.
-    if (SUPER_ADMIN_ONLY_PAGE_KEYS.has(key)) return;
     const titles = liveRoutes.get(key) ?? [];
     if (!titles.includes(page.title)) titles.push(page.title);
     liveRoutes.set(key, titles);
@@ -180,7 +176,7 @@ export function buildRolePermissionCatalog(
       activeBackendPermissionKeys.add(page.permission_key);
       page.actions.forEach((item) => activeBackendPermissionKeys.add(item.permission_key));
       page.fields.forEach((item) => activeBackendPermissionKeys.add(item.permission_key));
-      const titles = liveRoutes.get(page.permission_key);
+      const titles = liveRoutes.get(page.permission_key) ?? (page.permission_key === "page:ai-center:keyword-rules:view" ? ["关键词规则"] : undefined);
       if (!titles) return; // Retired page: hide it, do not revoke historic grants.
       const displayName = titles.join(" / ");
       pageItems.push(page.permission_key);
@@ -357,6 +353,7 @@ export async function loadRoleDataScopes(roleKey: string): Promise<RoleDataScope
 export async function saveRoleDataScopes(
   roleKey: string,
   items: RoleDataScopeEntry[],
+  canEditFinanceStores = false,
 ): Promise<RoleDataScopeEntry[]> {
   const normalizedItems = normalizeRoleDataScopes(items);
   const response = await backendRequest<BackendRoleDataScope>(
@@ -365,7 +362,7 @@ export async function saveRoleDataScopes(
       method: "PUT",
       body: JSON.stringify({
         replace_cash_accounts: true,
-        items: normalizedItems.filter((item) => item.scopeType !== "finance_store").map((item) => ({
+        items: normalizedItems.filter((item) => canEditFinanceStores || item.scopeType !== "finance_store").map((item) => ({
           scope_type: item.scopeType,
           scope_value: item.scopeValue,
         })),

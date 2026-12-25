@@ -27,7 +27,7 @@ const payloadOf = (draft: Draft): Rules => ({
   submission_stores: draft.submission_stores.map(({ source_account_ref, source_store_id, submission_store_id }) => ({ source_account_ref, source_store_id, submission_store_id })),
 });
 
-export default function WooCommercePublishRulesPreview({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function WooCommercePublishRulesPreview({ open, onClose, canEdit = true }: { canEdit?: boolean; open: boolean; onClose: () => void }) {
   const [saved, setSaved] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [data, setData] = useState<RulesData | null>(null);
@@ -55,7 +55,7 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [open, reload]);
-  const update = (patch: Partial<Draft>) => { setDraft(old => old ? { ...old, ...patch } : old); setNotice(""); };
+  const update = (patch: Partial<Draft>) => { if (!canEdit) return; setDraft(old => old ? { ...old, ...patch } : old); setNotice(""); };
   const editMapping = (key: string, patch: Partial<Mapping>) => setDraft(old => old ? { ...old, mappings: old.mappings.map(row => row.key === key ? { ...row, ...patch } : row) } : old);
   const editSubmission = (key: string, patch: Partial<Submission>) => setDraft(old => old ? { ...old, submission_stores: old.submission_stores.map(row => row.key === key ? { ...row, ...patch } : row) } : old);
   const select = (label: string, value: string, choices: WooOption[], onChange: (value: string) => void, allowClear = true) => (
@@ -69,7 +69,7 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
   const invalid = !draft || !data || duplicate || mappings.some(row => !row.source_brand.trim() || !row.target_store_id || !row.target_brand_id || !row.target_category_id) || submissions.some(row => !row.source_account_ref || !row.source_store_id || !row.submission_store_id.trim());
   const dirty = Boolean(draft && saved && JSON.stringify(payloadOf(draft)) !== JSON.stringify(payloadOf(saved)));
   const submit = async () => {
-    if (!draft || invalid || !dirty || saving) return;
+    if (!canEdit || !draft || invalid || !dirty || saving) return;
     setSaving(true); setError(""); setNotice("");
     try {
       const result = await saveWooRules(payloadOf(draft));
@@ -92,7 +92,7 @@ export default function WooCommercePublishRulesPreview({ open, onClose }: { open
     { title: "操作", key: "actions", width: 76, render: (_, row) => <Button type="text" danger icon={<DeleteOutlined />} aria-label="删除店铺配置" onClick={() => update({ submission_stores: submissions.filter(r => r.key !== row.key) })} /> },
   ];
   return <Drawer title="自动刊登规则" placement="right" width="min(1120px, 100vw)" open={open} onClose={() => !saving && onClose()} maskClosable={false} closable={!saving} keyboard={!saving}
-    footer={<div className="woo-rules__footer"><Text type="secondary">{notice || (dirty ? "有未保存的修改" : "规则配置 · 自动刊登任务")}</Text><div className="woo-rules__actions"><Button disabled={saving} onClick={onClose}>关闭</Button><ResetButton disabled={!dirty || saving} onClick={() => { setDraft(saved); setError(""); setNotice(""); }} /><Button type="primary" loading={saving} disabled={!dirty || invalid || loading} onClick={() => void submit()}>保存规则</Button></div></div>}>
+    footer={<div className="woo-rules__footer"><Text type="secondary">{notice || (dirty ? "有未保存的修改" : "规则配置 · 自动刊登任务")}</Text><div className="woo-rules__actions"><Button disabled={saving} onClick={onClose}>关闭</Button><ResetButton disabled={!dirty || saving} onClick={() => { setDraft(saved); setError(""); setNotice(""); }} /><Button type="primary" loading={saving} disabled={!canEdit || !dirty || invalid || loading} onClick={() => void submit()}>保存规则</Button></div></div>}>
     {error && <Alert type="error" showIcon message={error} action={!saving && <Button onClick={() => setReload(n => n + 1)}>重新读取</Button>} />}
     <Spin spinning={loading || saving}>
     {draft && data && <div className="woo-rules">

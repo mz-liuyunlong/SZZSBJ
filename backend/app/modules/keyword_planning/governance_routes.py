@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission, require_super_admin
+from app.core.permissions import has_permission, require_capability, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 
-from .analysis_routes import _account_allowed, _require_opted_in_writes
+from .analysis_routes import _account_allowed
 from .models import AiKwRuleDecision, AiKwRuleDecisionEvent, AiKwRuleSet, AiKwRuleVersion
 from .rule_gates import ColdStartLimits
 from .rule_governance import (
@@ -64,7 +64,6 @@ class DecisionReviewBody(RetireBody):
 
 
 def _isolated_write(session: Session) -> None:
-    _require_opted_in_writes()
     if session.new or session.dirty or session.deleted:
         raise ApiError(
             code=ErrorCode.INVALID_REQUEST,
@@ -234,10 +233,17 @@ def create_scoring_rule_set(
     body: CreateRuleSetBody,
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view",
+                "action:ai-center:keyword-launch:ruleset-create",
+            )
+        ),
+    ],
 ):
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     if session.new or session.dirty or session.deleted:
         raise ApiError(
             code=ErrorCode.INVALID_REQUEST,
@@ -271,10 +277,16 @@ def create_draft(
     body: CreateDraftBody,
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:draft-create"
+            )
+        ),
+    ],
 ) -> SuccessEnvelope[RuleDraftRead, None]:
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     if session.new or session.dirty or session.deleted:
         raise ApiError(
             code=ErrorCode.INVALID_REQUEST,
@@ -310,7 +322,14 @@ def save_draft(
     body: CreateDraftBody,
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:draft-edit"
+            )
+        ),
+    ],
 ) -> SuccessEnvelope[RuleDraftRead, None]:
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
     _isolated_write(session)
@@ -322,6 +341,7 @@ def save_draft(
             account=body.source_account_ref,
             version_id=version_id,
             actor=principal.user_id,
+            is_super_admin=has_permission(principal, "*"),
             limits=ColdStartLimits(**body.limits),
             confirmed_brands=body.confirmed_brands,
             suspected_brands=body.suspected_brands,
@@ -339,10 +359,16 @@ def retire_rule(
     body: RetireBody,
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
-    principal: Annotated[Principal, Depends(require_super_admin)],
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-launch:retire"
+            )
+        ),
+    ],
 ) -> SuccessEnvelope[RuleDraftRead, None]:
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
-    _require_opted_in_writes()
     if session.new or session.dirty or session.deleted:
         raise ApiError(
             code=ErrorCode.INVALID_REQUEST,
@@ -444,7 +470,12 @@ def submit_decision(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-rules:submit"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-rules:submit"
+            )
+        ),
     ],
 ):
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
@@ -456,6 +487,7 @@ def submit_decision(
             version_id=version_id,
             decision_key=decision_key,
             actor=principal.user_id,
+            is_super_admin=has_permission(principal, "*"),
             proposal=body.proposal,
             evidence_ref=body.evidence_ref,
         )
@@ -478,7 +510,12 @@ def review_decision(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-rules:review"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-rules:review"
+            )
+        ),
     ],
 ):
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
@@ -490,6 +527,7 @@ def review_decision(
             version_id=version_id,
             decision_key=decision_key,
             actor=principal.user_id,
+            is_super_admin=has_permission(principal, "*"),
             approved=body.approved,
             evidence_ref=body.evidence_ref,
         )
@@ -508,7 +546,12 @@ def publish_rule(
     session: Annotated[Session, Depends(get_db_session)],
     allowed_accounts: Annotated[frozenset[str], Depends(require_source_account_scope)],
     principal: Annotated[
-        Principal, Depends(require_permission("action:ai-center:keyword-rules:publish"))
+        Principal,
+        Depends(
+            require_capability(
+                "page:ai-center:keyword-launch:view", "action:ai-center:keyword-rules:publish"
+            )
+        ),
     ],
 ) -> SuccessEnvelope[RuleDraftRead, None]:
     _account_allowed(body.source_account_ref, allowed_accounts, principal)
@@ -519,6 +562,7 @@ def publish_rule(
             account=body.source_account_ref,
             version_id=version_id,
             actor=principal.user_id,
+            is_super_admin=has_permission(principal, "*"),
         )
     except RuleGovernanceBlocked as exc:
         raise _invalid(exc) from exc

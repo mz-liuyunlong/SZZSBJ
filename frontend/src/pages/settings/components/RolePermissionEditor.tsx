@@ -24,6 +24,7 @@ interface RolePermissionEditorProps {
   auditLoading: boolean;
   canConfigurePermissions: boolean;
   canConfigureDataScope: boolean;
+  canEditFinanceStores?: boolean;
   canViewAudit: boolean;
   onTabChange: (tab: PermissionTabKey) => void;
   onChange: (permissions: RolePermissionState) => void;
@@ -96,6 +97,7 @@ function RolePermissionEditor({
   auditLoading,
   canConfigurePermissions,
   canConfigureDataScope,
+  canEditFinanceStores,
   canViewAudit,
   onTabChange,
   onChange,
@@ -161,6 +163,7 @@ function RolePermissionEditor({
       {activeTab === "dataScopes" && (
         <RoleDataScopeEditor
           items={dataScopes}
+          canEditFinanceStores={canEditFinanceStores}
           loading={dataScopeLoading}
           disabled={!canConfigureDataScope}
           onChange={onDataScopeChange}

@@ -1,5 +1,5 @@
-"""待创建货件接口。查看要「待创建货件」页面权限；分票预览、确认创建、重试、立即回查、补取箱唛
-要「创建 WFS 货件」权限（high）；下载 / 打印箱唛要查看权限。
+"""待创建货件。所有入口检查页面权限，预览也接受原创建权。
+多票需同时具备创建和批量权限。重试、回查、补取、下载和打印独立授权。
 
 C2a：列表（``/rows``、``/options``）。C2b：确认创建后直接发 Walmart（Rocky 2026-12-08：
 按权限，不再逐张批准），是否真的调 Walmart 由服务器变量 ``WFS_CREATION_MODE`` 决定（默认 off）。
@@ -12,10 +12,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from app.core.api import ErrorEnvelope, SuccessEnvelope, success_response
+from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
 from app.core.config import get_settings
-from app.core.permissions import has_permission, require_permission
+from app.core.permissions import has_permission, require_capability, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.pmc_wfs.board import BoardRowList, CreationRows, RowQuery
@@ -50,7 +50,11 @@ router = APIRouter(prefix="/api/pmc/wfs/pending-packing", tags=["PMC WFS Pending
 DB = Annotated[Session, Depends(get_db_session)]
 Accounts = Annotated[frozenset[str], Depends(require_source_account_scope)]
 Read = Annotated[Principal, Depends(require_permission(VIEW_PERMISSION))]
-Create = Annotated[Principal, Depends(require_permission(CREATE_PERMISSION))]
+ACTION = "action:pmc:wfs-pending-packing:"
+Create = Annotated[Principal, Depends(require_capability(VIEW_PERMISSION, CREATE_PERMISSION))]
+Preview = Annotated[
+    Principal, Depends(require_capability(VIEW_PERMISSION, ACTION + "preview", CREATE_PERMISSION))
+]
 
 
 def creation_gateway(
@@ -147,7 +151,7 @@ def options(request: Request, svc: Reader, viewer: Read, gateway: Gateway):
 def creation_defaults(
     request: Request,
     svc: Creation,
-    viewer: Create,
+    viewer: Preview,
     gateway: Gateway,
     source_account_ref: Annotated[str, Query(min_length=1, max_length=128)],
     store_id: Annotated[str | None, Query(max_length=64)] = None,
@@ -162,7 +166,7 @@ def creation_defaults(
     responses=ERRORS,
 )
 def allocation_preview(
-    request: Request, body: AllocationCommand, svc: Creation, actor: Create, gateway: Gateway
+    request: Request, body: AllocationCommand, svc: Creation, actor: Preview, gateway: Gateway
 ):
     """按箱数分票预览；确认时用返回的 ``preview_hash``，期间箱子有变就拒绝。"""
     return _response(request, svc.preview(body), actor, gateway)
@@ -177,6 +181,8 @@ def confirm(
     request: Request, body: CreationCommand, svc: Creation, actor: Create, gateway: Gateway
 ):
     """「确认创建」：占箱、记操作，然后立即在任务中心建一次运行发 Walmart。"""
+    if body.shipment_count > 1 and not has_permission(actor, ACTION + "batch"):
+        raise ApiError(code="FORBIDDEN", status_code=403)
     return _response(request, svc.confirm(body, actor.user_id), actor, gateway)
 
 
@@ -217,10 +223,12 @@ def recover(
     ident: UUID,
     body: RecoverAction,
     svc: Creation,
-    actor: Create,
+    actor: Read,
     gateway: Gateway,
 ):
     """retry = 重新提交失败的票（先按同一单号回查）；reconcile = 立即回查；labels = 补取箱唛。"""
+    if not has_permission(actor, ACTION + body.action):
+        raise ApiError(code="FORBIDDEN", status_code=403)
     return _response(request, svc.recover(ident, actor.user_id, body.action), actor, gateway)
 
 
@@ -229,7 +237,12 @@ def recover(
     responses=ERRORS,
     response_class=Response,
 )
-def label(ident: UUID, shipment_id: str, svc: Creation, viewer: Read):
+def label(
+    ident: UUID,
+    shipment_id: str,
+    svc: Creation,
+    viewer: Annotated[Principal, Depends(require_capability(VIEW_PERMISSION, ACTION + "download"))],
+):
     """下载箱唛 PDF（不记打印次数）。"""
     return Response(
         content=svc.label(ident, shipment_id),
@@ -243,7 +256,12 @@ def label(ident: UUID, shipment_id: str, svc: Creation, viewer: Read):
     responses=ERRORS,
     response_class=Response,
 )
-def print_label(ident: UUID, shipment_id: str, svc: Creation, viewer: Read):
+def print_label(
+    ident: UUID,
+    shipment_id: str,
+    svc: Creation,
+    viewer: Annotated[Principal, Depends(require_capability(VIEW_PERMISSION, ACTION + "print"))],
+):
     """「打印箱唛」：返回 PDF，并给这个货件记一次打印（已打印 x 次）。"""
     return Response(
         content=svc.label(ident, shipment_id, viewer.user_id),

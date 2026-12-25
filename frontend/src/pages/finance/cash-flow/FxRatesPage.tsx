@@ -13,7 +13,7 @@ import type { NavigationPage } from "@/config/navigation";
 import FinanceBoardFrame, { LOCKED_TIP } from "@/pages/finance/FinanceBoardFrame";
 import { BoardTable } from "@/pages/finance/cash-flow/BoardTable";
 import HelpButton from "@/pages/finance/cash-flow/HelpButton";
-import { diffFxRates, fxAdjacentYear, FX_PAIR_LABEL, fxReadDenied, FX_SOURCE_LABEL, FX_SYNC_SUPER_ADMIN_ONLY, fxRateText, fxSyncDoneText, fxSyncErrorText, fxSyncFailedText, fxYearRows, fxYears, type FxRateRow, type FxSyncState } from "@/pages/finance/cash-flow/fxRates";
+import { diffFxRates, fxAdjacentYear, FX_PAIR_LABEL, fxReadDenied, FX_SOURCE_LABEL, FX_SYNC_PERMISSION_REQUIRED, fxRateText, fxSyncDoneText, fxSyncErrorText, fxSyncFailedText, fxYearRows, fxYears, type FxRateRow, type FxSyncState } from "@/pages/finance/cash-flow/fxRates";
 import { cashErrorText, isCashLive } from "@/pages/finance/cash-flow/journalApi";
 import { useCashSnapshot } from "@/pages/finance/localFinData";
 import "@/pages/finance/cash-flow/cash-flow.css";
@@ -54,13 +54,6 @@ function FxRatesPage({ page }: { page: NavigationPage }) {
     queryFn: async () => (await backendRequest<{ month: string; my_rate: string | null }[]>(RATES_URL)).data,
   });
   const demo = useCashSnapshot();
-  const syncState = useQuery({
-    queryKey: SYNC_KEY,
-    enabled: isCashLive,
-    retry: false,
-    refetchInterval: (query) => (isActive(query.state.data?.status) ? 3000 : false),
-    queryFn: async () => (await backendRequest<FxSyncState>(`${RATES_URL}/sync`)).data,
-  });
   const currentUser = useQuery({
     queryKey: ["finance", "fx-rates", "current-user"],
     enabled: isCashLive,
@@ -68,6 +61,16 @@ function FxRatesPage({ page }: { page: NavigationPage }) {
     staleTime: 30_000,
     queryFn: fetchCurrentUser,
   });
+  const canSync = currentUser.data?.isSuperAdmin === true || currentUser.data?.permissions?.some((key) => key === "*" || key === "action:finance:fx-rates:sync");
+  const canReadSync = canSync || currentUser.data?.permissions?.includes("action:finance:fx-rates:sync-status");
+  const syncState = useQuery({
+    queryKey: SYNC_KEY,
+    enabled: isCashLive && !!canReadSync,
+    retry: false,
+    refetchInterval: (query) => (isActive(query.state.data?.status) ? 3000 : false),
+    queryFn: async () => (await backendRequest<FxSyncState>(`${RATES_URL}/sync`)).data,
+  });
+
   const liveRows = (data?: { month: string; my_rate: string | null }[]): FxRateRow[] =>
     (data ?? []).map((row) => ({ month: row.month, rate: row.my_rate }));
   /* 记下点按钮前的汇率和这次的任务号，任务结束后对比出新增、更新、未变。 */
@@ -99,11 +102,11 @@ function FxRatesPage({ page }: { page: NavigationPage }) {
   const failure = isCashLive && live.error ? cashErrorText(live.error) : null;
   const years = fxYears(rows, currentYear);
   const busy = start.isPending || isActive(status);
-  const isSuperAdmin = currentUser.data?.isSuperAdmin === true;
+
   /* 还没查到身份时先置灰但不提示；查到不是超管（或查询失败）才提示。真正的权限在后端，返回 403 时提示同一句话。 */
-  const syncTip = !isCashLive ? LOCKED_TIP : !currentUser.isPending && !isSuperAdmin ? FX_SYNC_SUPER_ADMIN_ONLY : null;
+  const syncTip = !isCashLive ? LOCKED_TIP : !currentUser.isPending && !canSync ? FX_SYNC_PERMISSION_REQUIRED : null;
   const syncButton = (
-    <Button type="primary" loading={busy} disabled={!isCashLive || !isSuperAdmin || busy} onClick={() => start.mutate()}>
+    <Button type="primary" loading={busy} disabled={!isCashLive || !canSync || busy} onClick={() => start.mutate()}>
       {busy ? "同步中" : "手动同步"}
     </Button>
   );

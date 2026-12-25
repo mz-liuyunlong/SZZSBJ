@@ -16,8 +16,8 @@ import type { ReturnAddress } from "./storeSettingsApi";
 interface Values extends ReturnAddress { its: boolean; delivery_date: string }
 const levelText = { store: "本店铺的设置", common: "全部店铺通用的设置", default: "系统默认值" } as const;
 
-export default function CreationDialog({ rows, scope, enabled, reason, onCancel, onCreated }: {
-  rows: PendingRow[]; scope: string; enabled: boolean; reason?: string | null;
+export default function CreationDialog({ canSubmit = true, canBatch = true, rows, scope, enabled, reason, onCancel, onCreated }: {
+  canSubmit?: boolean; canBatch?: boolean; rows: PendingRow[]; scope: string; enabled: boolean; reason?: string | null;
   onCancel: () => void; onCreated: (result: CreationOperation) => void;
 }) {
   const row = rows[0];
@@ -71,10 +71,12 @@ export default function CreationDialog({ rows, scope, enabled, reason, onCancel,
   };
   return <Modal open width={920} title={`创建 WFS 货件 · ${rows.map((r) => r.order.pk).join("、")}`} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<Space>
     <Button disabled={busy} onClick={onCancel}>取消</Button>
-    <Button aria-label="确认创建" type="primary" disabled={busy || !valid || !preview || !enabled} loading={busy}
+    <Button aria-label="确认创建" type="primary" disabled={busy || !valid || !preview || !enabled || !canSubmit || (!canBatch && preview.tickets.length > 1)} loading={busy}
       onClick={() => void perform(async () => onCreated((await createShipments(await body())).data))}>确认创建</Button>
   </Space>}>
     <Typography.Paragraph>选好本次发货箱数和分几票，点「核对分箱」看每票是哪几箱，再确认创建。确认后先占住这些箱子，然后直接提交 Walmart（先按单号查一次，再创建），这一行变成「提交中」，拿到货件号后等待领星同步确认发货。</Typography.Paragraph>
+    {enabled && !canSubmit && <Alert type="info" showIcon message="仅可预览，提交货件需要创建权限" />}
+    {enabled && canSubmit && !canBatch && preview && preview.tickets.length > 1 && <Alert type="info" showIcon message="创建多票货件需要批量权限" />}
     {!enabled && reason && <Alert type="warning" showIcon message={reason} />}
     {defaults.data?.data && <Alert type="success" showIcon message={`已按${levelText[defaults.data.data.level]}带出退货地址、预计到仓日期（今天 + ${defaults.data.data.ship_date_offset} 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。`} />}
     {(error || defaults.error) && <Alert type="error" showIcon message={error ?? creationError(defaults.error)} />}

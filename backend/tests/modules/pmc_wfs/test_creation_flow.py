@@ -432,7 +432,7 @@ def test_task_finds_due_work_and_bootstrap_is_idempotent(factory):
 @pytest.mark.parametrize(
     ("gateway", "code", "words"),
     [
-        (DisabledGateway(), "WFS_CREATION_DISABLED", "没打开"),
+        (DisabledGateway(), "WFS_CREATION_DISABLED", "WFS 建单通道未启用"),
         # #420 审核 P1: the run carries the gateway's own code, same as 确认创建
         (
             DisabledGateway(ROUTE_OFF_REASON, code=ROUTE_OFF_CODE),

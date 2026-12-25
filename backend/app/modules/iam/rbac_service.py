@@ -434,13 +434,29 @@ class RbacService:
                 for s in before.items
                 if s.scope_type == "cash_account"
             )
+        # Omitting finance_store preserves the existing cap, including for older
+        # clients. Clearing it would fall back to the wider generic store scope.
+        requested = [
+            item.scope_value.strip() for item in payload.items if item.scope_type == "finance_store"
+        ]
+        if requested:
+            if not self._is_super_admin(actor):
+                raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+            if not all(
+                v.isascii() and v.isdecimal() for v in requested
+            ) or self.repository.registered_finance_stores(set(requested)) != set(requested):
+                raise ApiError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    status_code=422,
+                    message="财务店铺须为已登记的沃尔玛店铺编号",
+                )
         self._assert_actor_can_grant_scopes(actor, scopes)
-        # The release batch is the sole writer. A generic editor cannot remove this cap.
-        scopes += tuple(
-            (item.scope_type, item.scope_value)
-            for item in before.items
-            if item.scope_type == "finance_store"
-        )
+        if not requested:
+            scopes += tuple(
+                (item.scope_type, item.scope_value)
+                for item in before.items
+                if item.scope_type == "finance_store"
+            )
         self.repository.set_role_data_scopes(role_key=role_key, scopes=scopes)
         after = RoleDataScopeRead(
             role_key=role_key,
@@ -686,7 +702,7 @@ class RbacService:
         return set(actor.permissions)
 
     def _is_super_admin(self, actor: Principal) -> bool:
-        return "*" in actor.permissions
+        return actor.is_super_admin or "*" in actor.permissions
 
     def _assert_actor_can_grant(self, actor: Principal, permission_keys: tuple[str, ...]) -> None:
         if self._is_super_admin(actor):

@@ -147,7 +147,8 @@ describe("secondary menu cleanup", () => {
     for (const key of ["ads_sem_campaigns", "ads_sem_billing"]) {
       const semPage = group.children.find((item) => item.key === key);
       if (!semPage) throw new Error(`${key} missing`);
-      expect(semPage.viewPermissionKey).toBe("page:ads:sem:view");
+      expect(semPage.viewPermissionKey).toBe(`page:${key.replaceAll("_", "-").replace("ads-", "ads:")}:view`);
+      expect(isMockPageAccessibleForRole("user", semPage, [semPage.viewPermissionKey!])).toBe(true);
       expect(isMockPageVisibleForRole("user", semPage, adsUser)).toBe(false);
       expect(isMockPageAccessibleForRole("user", semPage, adsUser)).toBe(false);
       expect(isMockPageVisibleForRole("admin", semPage, ["*"])).toBe(true);

@@ -1,10 +1,4 @@
-"""SEM 页面接口（广告 → SEM：SEM 广告活动、SEM 账单），只读。
-
-权限（Rocky 2026-12-01）：暂时只给超管，后续统一设计权限时再新增权限点、分给角色。
-导出（Rocky 2026-12-14）：每页单独一个导出动作键（action:ads:sem-campaigns:export、
-action:ads:sem-billing:export），同时要能看这一页（现在 = 超管）；SEM 页面开放给角色时，
-这两个键和 page:ads:sem:view 一起登记进权限表。每次导出写审计（finance_export.common）。
-"""
+"""SEM 活动及账单分别授权，共用元数据需要其中一个页面。"""
 
 from __future__ import annotations
 
@@ -17,9 +11,9 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission, require_super_admin
 from app.db.session import get_db_session
 from app.modules.finance_export.common import export_xlsx, too_large
+from app.modules.iam.global_access import require_global_access
 from app.modules.sem_ads import export, service
 from app.modules.sem_ads.schemas import (
     SemBillingListData,
@@ -37,9 +31,17 @@ ERR_STORE_INVALID: Final = "SEM_STORE_INVALID"
 router = APIRouter(prefix="/api/ads/sem", tags=["Ads SEM"])
 
 db_session = Annotated[Session, Depends(get_db_session)]
-admin_principal = Annotated[Principal, Depends(require_super_admin)]
-campaign_exporter = Annotated[Principal, Depends(require_permission(export.CAMPAIGNS_EXPORT))]
-billing_exporter = Annotated[Principal, Depends(require_permission(export.BILLING_EXPORT))]
+CAMPAIGNS = "page:ads:sem-campaigns:view"
+BILLING = "page:ads:sem-billing:view"
+sem_reader = Annotated[Principal, Depends(require_global_access(CAMPAIGNS, BILLING))]
+campaign_reader = Annotated[Principal, Depends(require_global_access(CAMPAIGNS))]
+billing_reader = Annotated[Principal, Depends(require_global_access(BILLING))]
+campaign_exporter = Annotated[
+    Principal, Depends(require_global_access(CAMPAIGNS, action=export.CAMPAIGNS_EXPORT))
+]
+billing_exporter = Annotated[
+    Principal, Depends(require_global_access(BILLING, action=export.BILLING_EXPORT))
+]
 GranularityParam = Annotated[service.Granularity, Query()]
 CurrencyParam = Annotated[service.Currency, Query()]
 StoreIds = Annotated[list[str] | None, Query(max_length=50)]
@@ -117,7 +119,7 @@ def _campaign_row(row: service.CampaignItemRow) -> SemCampaignRowRead:
 def list_sem_billing(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: billing_reader,
     granularity: GranularityParam,
     start: date,
     end: date,
@@ -158,7 +160,7 @@ def list_sem_billing(
 def list_sem_campaigns(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: campaign_reader,
     granularity: GranularityParam,
     start: date,
     end: date,
@@ -210,7 +212,7 @@ def list_sem_campaigns(
     summary="SEM 数据新鲜度：效果报表 / 扣费记录最新日期、最后同步时间（开关和运行记录在任务中心）",
 )
 def get_sem_freshness(
-    request: Request, session: db_session, principal: admin_principal
+    request: Request, session: db_session, principal: sem_reader
 ) -> SuccessEnvelope[SemFreshnessRead, None]:
     fresh = service.freshness(session)
     return success_response(
@@ -230,7 +232,7 @@ def get_sem_freshness(
     summary="有 SEM 数据的店铺（给页面店铺下拉；名称只从店铺维表取）",
 )
 def list_sem_stores(
-    request: Request, session: db_session, principal: admin_principal
+    request: Request, session: db_session, principal: sem_reader
 ) -> SuccessEnvelope[SemStoreListData, None]:
     items = [
         SemStoreRead(store_id=s.store_id, store_name=s.store_name)
@@ -249,7 +251,7 @@ def list_sem_stores(
 def export_sem_campaigns(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: campaign_reader,
     exporter: campaign_exporter,
     granularity: GranularityParam,
     start: date,
@@ -305,7 +307,7 @@ def export_sem_campaigns(
 def export_sem_billing(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: billing_reader,
     exporter: billing_exporter,
     granularity: GranularityParam,
     start: date,
