@@ -180,7 +180,6 @@ export const navigation: NavigationGroup[] = [
       page('sales', 'daily_sales', '每日销售', '/sales/daily-sales'),
       page('sales', 'order_profit', '订单利润', '/sales/order-profit'),
       // 2026-12-14 Rocky：销售下新增「评价加速器」，排在订单利润后面（只读 /api/sales/review-accelerator）。
-      // 用自己的权限点 page:sales:review-accelerator:view，暂时只有超管（*）能看到入口和打开页面，以后和导出键一起登记分给角色。
       page('sales', 'review_accelerator', '评价加速器', '/sales/review-accelerator', {
         status: 'building', readOnly: true, viewPermissionKey: 'page:sales:review-accelerator:view',
       }),
@@ -225,12 +224,11 @@ export const navigation: NavigationGroup[] = [
       page('ads', 'bid_adjustment_log', '调价记录', '/ads/bid-adjustment-log'),
       page('ads', 'operation_log', '操作日志', '/ads/operation-log'),
       // 2026-12-01 Rocky：广告 → SEM 分组两页（PR-SEM-2），只读 /api/ads/sem。
-      // 用自己的权限点 page:ads:sem:view，暂时不分配给任何角色，只有超管（*）能看到入口和打开页面（同资金 汇率）。
       page('ads', 'sem_campaigns', 'SEM 广告活动', '/ads/sem/campaigns', {
-        sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem:view',
+        sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem-campaigns:view',
       }),
       page('ads', 'sem_billing', 'SEM 账单', '/ads/sem/billing', {
-        sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem:view',
+        sidebarSection: 'ads-sem', status: 'building', readOnly: true, viewPermissionKey: 'page:ads:sem-billing:view',
       }),
       page('ads', 'billing', 'ADS账单', '/ads/sem/ads-billing', {
         sidebarSection: 'ads-sem', status: 'testing', readOnly: true,
@@ -288,13 +286,11 @@ export const navigation: NavigationGroup[] = [
       }),
       // 2026-11-05 Rocky：新增账户在页面上做（含现金这种手工录入的账户），不用再改配置文件。
       page('finance', 'cash_account_admin', '账户管理', '/finance/cash/account-admin', {
-        sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: '*',
+        sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: 'page:finance:cash-account-admin:view',
       }),
       page('finance', 'cash_stock', '备货资金', '/finance/cash/stock', {
         sidebarSection: 'finance-cash', status: 'building', readOnly: true, viewPermissionKey: 'page:finance:cash-flow:view',
       }),
-      // 2026-11-05 Rocky：这次上线新增汇率页面，只读，读领星月汇率。接口只给超管，所以不沿用资金流水的页面权限：
-      // 用自己的权限点 page:finance:fx-rates:view，这个权限点不分配给任何角色，只有超管（*）能看到入口和打开页面。
       page('finance', 'fx_rates', '资金 汇率', '/finance/fund-settings/fx-rates', {
         sidebarSection: 'finance-settings', status: 'building', readOnly: true, viewPermissionKey: 'page:finance:fx-rates:view',
       }),

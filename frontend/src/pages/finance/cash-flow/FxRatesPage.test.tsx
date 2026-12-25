@@ -134,7 +134,7 @@ describe("failure text", () => {
     expect(fxSyncFailedText(null)).toContain("同步失败");
     expect(fxSyncErrorText(new BackendRequestError(409, "X"))).toContain("还没打开");
     expect(fxSyncErrorText(new BackendRequestError(503, "X"))).toContain("任务队列");
-    expect(fxSyncErrorText(new BackendRequestError(403, "X"))).toBe("只有超级管理员能同步");
+    expect(fxSyncErrorText(new BackendRequestError(403, "X"))).toBe("缺少汇率同步权限");
   });
 });
 
@@ -189,7 +189,7 @@ describe("FxRatesPage", () => {
     serve({ rates: () => [], syncPost: posts });
     showPage();
     const button = await screen.findByRole("button", { name: "手动同步" });
-    await waitFor(() => expect(button.parentElement?.getAttribute("title")).toBe("只有超级管理员能同步"));
+    await waitFor(() => expect(button.parentElement?.getAttribute("title")).toBe("缺少汇率同步权限"));
     expect((button as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button);
     expect(posts).not.toHaveBeenCalled();
@@ -199,7 +199,7 @@ describe("FxRatesPage", () => {
     serve({ rates: () => [] });
     showPage();
     await waitFor(() => expect((screen.getByRole("button", { name: "手动同步" }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.queryByTitle("只有超级管理员能同步")).toBeNull();
+    expect(screen.queryByTitle("缺少汇率同步权限")).toBeNull();
   });
 
   it("says the same thing when the backend answers 403", async () => {
@@ -207,7 +207,7 @@ describe("FxRatesPage", () => {
     showPage();
     await waitFor(() => expect((screen.getByRole("button", { name: "手动同步" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "手动同步" }));
-    await waitFor(() => expect(messages.error).toHaveBeenCalledWith("只有超级管理员能同步"));
+    await waitFor(() => expect(messages.error).toHaveBeenCalledWith("缺少汇率同步权限"));
   });
 
   it("disables the button while syncing, then refreshes and reports the counts", async () => {

@@ -1,8 +1,7 @@
 """销售 → 评价加速器接口（只读，Rocky 2026-12-14）。
 
 权限：看页面 page:sales:review-accelerator:view；导出另要 action:sales:review-accelerator:export。
-两个键先不登记进权限表（只有超管 * 有），和财务各页导出键一起在后面的权限登记迁移里登记，
-默认只给管理员。
+全量报表要求同一角色具备全店和全部来源，个人限制优先。
 每次导出写审计（finance_export.common）。
 """
 
@@ -17,9 +16,9 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission
 from app.db.session import get_db_session
 from app.modules.finance_export.common import EXPORT_MAX_ROWS, export_xlsx, too_large
+from app.modules.iam.global_access import require_global_access
 from app.modules.review_accelerator import export, service
 from app.modules.review_accelerator.schemas import (
     ReviewAccListData,
@@ -34,8 +33,11 @@ ERR_STORE_INVALID: Final = "REVIEW_ACC_STORE_INVALID"
 router = APIRouter(prefix="/api/sales/review-accelerator", tags=["Sales Review Accelerator"])
 
 db_session = Annotated[Session, Depends(get_db_session)]
-reader = Annotated[Principal, Depends(require_permission(export.VIEW_PERMISSION))]
-exporter = Annotated[Principal, Depends(require_permission(export.EXPORT_PERMISSION))]
+reader = Annotated[Principal, Depends(require_global_access(export.VIEW_PERMISSION))]
+exporter = Annotated[
+    Principal,
+    Depends(require_global_access(export.VIEW_PERMISSION, action=export.EXPORT_PERMISSION)),
+]
 StoreIds = Annotated[list[str] | None, Query(max_length=50)]
 Text = Annotated[str | None, Query(max_length=128)]
 

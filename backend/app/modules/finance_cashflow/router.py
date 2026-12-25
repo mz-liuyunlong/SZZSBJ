@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal
 from app.core.config import get_settings
-from app.core.permissions import require_super_admin
+from app.core.permissions import require_capability
 from app.db.session import get_db_session
 from app.modules.finance_cashflow.account_schemas import (
     CashAccountAdminRead,
@@ -77,6 +77,7 @@ from app.modules.finance_cashflow.service import (
     StorageNotConfiguredError,
 )
 from app.modules.fx_rates.reader import list_usd_cny_rates
+from app.modules.iam.global_access import require_global_access
 from app.modules.iam.rbac_repository import RbacRepository
 
 from .access import JournalAccess, denied, journal_access
@@ -89,7 +90,6 @@ router = APIRouter(prefix="/api/finance/cashflow", tags=["Finance Cashflow"])
 
 db_session = Annotated[Session, Depends(get_db_session)]
 journal_reader = Annotated[JournalAccess, Depends(journal_access())]
-admin_principal = Annotated[Principal, Depends(require_super_admin)]
 
 # 固定错误码，前端按 code 判断，文案只给人看（docs/api/finance-cashflow-import.md 有对照表）。
 ERR_IMPORT_NOT_FOUND = "CASHFLOW_IMPORT_NOT_FOUND"
@@ -324,7 +324,7 @@ def list_categories(
 def list_fx_rates(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[Principal, Depends(require_capability("page:finance:fx-rates:view"))],
 ) -> SuccessEnvelope[list[CashflowFxRateRead], None]:
     rows = list_usd_cny_rates(session)
     return success_response(
@@ -347,7 +347,16 @@ def list_fx_rates(
 def get_fx_sync(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_capability(
+                "page:finance:fx-rates:view",
+                "action:finance:fx-rates:sync-status",
+                "action:finance:fx-rates:sync",
+            )
+        ),
+    ],
 ) -> SuccessEnvelope[CashflowApprovalSyncData, None]:
     return success_response(request, data=latest_fx_sync(session))
 
@@ -362,7 +371,10 @@ def get_fx_sync(
 def post_fx_sync(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[
+        Principal,
+        Depends(require_capability("page:finance:fx-rates:view", "action:finance:fx-rates:sync")),
+    ],
 ) -> SuccessEnvelope[CashflowApprovalSyncData, None]:
     try:
         data = start_fx_sync(session, actor=principal.user_id, request_id=get_request_id(request))
@@ -642,7 +654,12 @@ def post_pair_event(
 def list_accounts_admin(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_global_access("page:finance:cash-account-admin:view", scopes=("cash_account",))
+        ),
+    ],
 ) -> SuccessEnvelope[list[CashAccountAdminRead], None]:
     return success_response(request, data=AccountAdminService(session).list_accounts())
 
@@ -661,7 +678,16 @@ def _account_error(exc: AccountRejectedError) -> ApiError:
 def create_account(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_global_access(
+                "page:finance:cash-account-admin:view",
+                action="action:finance:cash-account-admin:accounts-create",
+                scopes=("cash_account",),
+            )
+        ),
+    ],
     payload: CashAccountCreate,
 ) -> SuccessEnvelope[CashAccountAdminRead, None]:
     try:
@@ -682,7 +708,16 @@ def create_account(
 def update_account(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[
+        Principal,
+        Depends(
+            require_global_access(
+                "page:finance:cash-account-admin:view",
+                action="action:finance:cash-account-admin:accounts-edit",
+                scopes=("cash_account",),
+            )
+        ),
+    ],
     account_key: str,
     payload: CashAccountUpdate,
 ) -> SuccessEnvelope[CashAccountAdminRead, None]:

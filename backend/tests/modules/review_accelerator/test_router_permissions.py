@@ -34,7 +34,10 @@ def client_for(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., TestCl
     def build(principal: Principal | None) -> TestClient:
         app = create_app()
         app.dependency_overrides[get_optional_principal] = lambda: principal
-        app.dependency_overrides[get_db_session] = lambda: MagicMock()
+        session = MagicMock()
+        session.execute.return_value.scalars.return_value = ["*"]
+        session.scalar.return_value = 1
+        app.dependency_overrides[get_db_session] = lambda: session
         return TestClient(app, raise_server_exceptions=False)
 
     yield build
@@ -159,3 +162,13 @@ def test_export_over_limit_is_422_and_audited(client_for, monkeypatch, audits) -
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "EXPORT_TOO_LARGE"
     assert audits[0]["after"]["status"] == "failed"
+
+
+def test_no_unfiltered_report_for_limited_user(client_for, monkeypatch, fake):
+    from app.modules.iam.rbac_repository import RbacRepository
+
+    monkeypatch.setattr(RbacRepository, "resolve_user_data_scope", lambda *a, **k: {"one"})
+    client = client_for(user(VIEW, EXPORT))
+    for path in [*READS, f"{BASE}/items/export?{QUERY}"]:
+        assert client.get(path).status_code == 403
+    assert not fake
