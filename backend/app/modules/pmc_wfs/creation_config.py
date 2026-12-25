@@ -28,7 +28,7 @@ def creation_mode() -> Mode:
 
 
 MODE_REASONS: Final[dict[str, str]] = {
-    "off": "建 WFS 货件的功能还没打开（管理员在服务器上开启后可用），现在只能查看待创建的打包单",
+    "off": "WFS 建单通道未启用，当前无法提交货件。更改角色权限不会开启通道。",
     "single": "当前为单个测试模式：每次只能创建 1 个计划货件",
     "batch": "",
 }

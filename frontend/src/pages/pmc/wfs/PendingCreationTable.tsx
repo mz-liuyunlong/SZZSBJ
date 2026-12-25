@@ -24,9 +24,9 @@ const printBlocked = (r: BoardRow) => {
   return undefined;
 };
 
-export default function PendingCreationTable({ rows, total, loading, page, size, error, canSelect, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
+export default function PendingCreationTable({ rows, total, loading, page, size, error, canSelect, canRetry, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
   rows: BoardRow[]; total: number; loading: boolean; page: number; size: number; error?: string;
-  canSelect: boolean; selected: string[]; onSelect: (ids: string[]) => void;
+  canSelect: boolean; canRetry?: boolean; canPrint?: boolean; selected: string[]; onSelect: (ids: string[]) => void;
   onPageChange: (page: number, size: number) => void;
   onOpenRecords: (orderId: string) => void;
   onChanged: () => Promise<unknown>;
@@ -85,8 +85,8 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
       const blocked = ticket ? printBlocked(r) : undefined;
       return <span>
         <Space size={0} wrap>
-          {ticket && <Tooltip title={blocked}><span><Button type="link" size="small" disabled={!!blocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
-          {r.status === "failed" && canSelect && ticket && <Button type="link" size="small" disabled={!!busy} loading={busy === `retry:${r.key}`} onClick={() => void perform(`retry:${r.key}`, () => recoverCreation(ticket.operation_id, "retry"), "已重新提交")}>重试</Button>}
+          {ticket && canPrint && <Tooltip title={blocked}><span><Button type="link" size="small" disabled={!!blocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
+          {r.status === "failed" && canRetry && ticket && <Button type="link" size="small" disabled={!!busy} loading={busy === `retry:${r.key}`} onClick={() => void perform(`retry:${r.key}`, () => recoverCreation(ticket.operation_id, "retry"), "已重新提交")}>重试</Button>}
           <Button type="link" size="small" onClick={() => onOpenRecords(r.order_id)}>创建记录</Button>
         </Space>
         {r.print_count > 0 && <span className="wfs-create__sub">箱唛已打印 {r.print_count} 次</span>}
