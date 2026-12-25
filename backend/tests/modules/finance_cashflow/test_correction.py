@@ -166,3 +166,24 @@ def test_untrusted_uploaders_fail_closed(raw):
     with pytest.raises(ApiError):
         verified_uploaders(session, [SimpleNamespace(uploader="7"), SimpleNamespace(uploader=raw)])
     assert verified_uploaders(session, [SimpleNamespace(uploader="7")]) == {"7"}
+
+
+def test_no_production_history_write_even_with_approval(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from app.modules.finance_cashflow import correction_batch
+    from app.modules.iam.phase1_plan import Blocked
+
+    monkeypatch.setattr(
+        correction_batch,
+        "get_settings",
+        lambda: SimpleNamespace(app_env=SimpleNamespace(value="production")),
+    )
+    for mode in ("apply", "rollback"):
+        db = Mock()
+        with pytest.raises(Blocked, match="historical-writes-disabled"):
+            correction_batch.execute(db, mode, Mock(environment="production"), Mock())
+        assert not db.mock_calls

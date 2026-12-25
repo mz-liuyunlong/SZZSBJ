@@ -266,3 +266,29 @@ def test_isolated_finance_stores_preserve_mixed_roles(example):
     state["users"]["42"]["blocked"] = ["store"]
     with pytest.raises(Blocked, match="store-override"):
         proposal(m, state)
+
+
+@pytest.mark.parametrize(
+    "mode,matched,expected", [("plan", True, 0), ("verify", True, 0), ("verify", False, 3)]
+)
+def test_grants_only_cli_preserves_finance_verification(
+    monkeypatch, tmp_path, example, mode, matched, expected
+):
+    import sys
+    from unittest.mock import MagicMock
+
+    from app.modules.iam import phase1_cli as cli
+
+    m, _ = n12(example)
+    m.template = "rbac511-v2.2"
+    path = tmp_path / "manifest.json"
+    path.write_text(m.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv", ["grant", mode, "--manifest", str(path), "--batch", "RBAC511-test"]
+    )
+    monkeypatch.setattr(cli, "get_database_url", lambda: "unused")
+    monkeypatch.setattr(cli, "create_engine", MagicMock())
+    monkeypatch.setattr(
+        cli, "run", lambda *_: {"finance": {"uncovered": 124}, "finance_matches": matched}
+    )
+    assert cli.main() == expected

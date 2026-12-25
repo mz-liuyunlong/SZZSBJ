@@ -28,6 +28,9 @@ def main():
     manifest = CorrectionManifest.model_validate_json(args.manifest.read_bytes())
     approval = None
     if args.mode in {"apply", "rollback"}:
+        from app.core.config import get_settings
+
+        require(get_settings().app_env.value == "test", "historical-writes-disabled")
         require(sys.stdin.isatty() and sys.stderr.isatty(), "interactive-terminal-required")
         warnings.simplefilter("error", GetPassWarning)
         proof = input("Confirm mode:batch:approved-plan-digest > ").strip()

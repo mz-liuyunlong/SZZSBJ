@@ -232,3 +232,21 @@ def test_veto_revert_without_receipt_even_when_authorized(stage, key):
     with pytest.raises(ApiError) as error:
         review.submit(None, Principal("42", frozenset({key + "-revert"})), cmd, "fixture")
     assert error.value.code == "FORBIDDEN"
+
+
+def test_super_admin_can_handle_both_stages_without_skipping_state_checks(session, service):
+    enable(session)
+    upload(service)
+    root = Principal("9000", frozenset({"*"}), is_super_admin=True)
+    p = state(session, root)
+    assert (
+        review.submit(session, root, command(p, "confirm"), "confirm-root")[0].status == "pending"
+    )
+    p = state(session, root)
+    assert review.submit(session, root, command(p), "skip-root")[0].error == "STAGE_ORDER"
+    assert (
+        review.submit(session, root, command(p, "first"), "first-root")[0].status == "first_passed"
+    )
+    p = state(session, root)
+    assert p.can_finalize and not p.final_blocker
+    assert review.submit(session, root, command(p), "final-root")[0].status == "final_passed"

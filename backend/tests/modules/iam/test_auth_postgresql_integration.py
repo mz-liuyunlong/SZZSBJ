@@ -374,6 +374,7 @@ def test_real_postgresql_session_and_role_semantics(postgres_engine: Engine) -> 
             row = repository.get_session_principal(token_hash(_TOKENS[token_key]))
             assert row is not None
             assert list(row["permission_keys"]) == permission_keys
+            assert bool(row["is_super_admin"]) == (token_key == "super")
 
         assert repository.get_session_principal(token_hash(_TOKENS["disabled"])) is None
         assert repository.get_session_principal(token_hash(_TOKENS["expired"])) is None

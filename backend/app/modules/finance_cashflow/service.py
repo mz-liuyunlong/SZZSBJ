@@ -1416,7 +1416,8 @@ class CashflowService:
         state = self._state_for_update(line_uid)
         if self.access:
             self.access.check_refs(self.session, journal.all_refs(state))
-            check_review(self.session, line, actor, request.kind)
+            if not (self.access.principal.is_super_admin and self.access.user_id == actor):
+                check_review(self.session, line, actor, request.kind)
         replayed = self._replay_if_seen(line_uid, request)
         if replayed is not None:
             return replayed

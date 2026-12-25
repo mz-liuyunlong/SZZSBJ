@@ -408,6 +408,79 @@ def rereview(engine, m):
     print("113 independent re-reviews PASS; previous month locked, 493 total final")
 
 
+def grants_without_correction(engine):
+    from app.modules.iam.service import resolve_principal_from_token
+
+    m = roster(engine)
+    users = tokens(engine)
+    root = resolve_principal_from_token(users[0])
+    assert root and root.is_super_admin and root.user_id == "9000"
+    manifest = grants.manifest(engine)
+
+    def facts():
+        with Session(engine) as s:
+            s.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+            assert not s.scalar(
+                text(
+                    "select count(*) from iam_audit_events "
+                    "where target_type='journal511_correction'"
+                )
+            )
+            return ledger(s, m)
+
+    original = facts()
+    forecast = grants.run(engine, "plan", manifest, grants.BATCH)
+    assert forecast["ordinary_review_conflicts"] == 124 and not forecast["historical_writes"]
+    manifest = manifest.model_copy(update={"forecast": forecast["forecast"]})
+    migrate("upgrade", HEAD)
+    plan = grants.run(engine, "plan", manifest, grants.BATCH)
+    assert plan["finance"]["stages"] == {"ok2": 380, "ok1": 113, "todo": 30}
+    assert len(plan["finance"]["unverified_imports"]) == 11
+    for mode in ("apply", "rollback"):
+        auth = authorize(mode, grants.BATCH, plan["plan"], users)
+        result = grants.run(engine, mode, manifest, grants.BATCH, auth)
+        assert result["verified"] and facts() == original
+        assert grants.run(engine, "verify", manifest, grants.BATCH)["finance_matches"]
+        print(mode, "PASS 523 unchanged, no corrections or handler assignments")
+
+    # Separate, intentional user actions in this disposable database after rollback.
+    def act(k, principal, kind, version):
+        with Session(engine) as s:
+            svc = CashflowService(s, get_settings())
+            svc.access = JournalAccess(principal, frozenset({"*"}))
+            svc.access.check_event(kind)
+            dto = CashflowLineEventRequest(
+                kind=kind,
+                payload={},
+                expected_version=version,
+                idempotency_key=f"root-{k}-{kind}-{version}",
+            )
+            return svc.post_event(k, dto, actor=principal.user_id, request_id="explicit-review")
+
+    key = m.targets[1]
+    with Session(engine) as s:
+        version = s.get(State, key).version
+    try:
+        act(
+            key,
+            Principal("9001", frozenset({"action:finance:cash-flow:journal-review2"})),
+            "review2_pass",
+            version,
+        )
+    except ApiError as exc:
+        assert exc.status_code == 403
+    else:
+        raise AssertionError("ordinary reviewer accepted self-review")
+    try:
+        act(key, root, "review2_pass", version - 1)
+    except j.EventRejectedError:
+        pass
+    else:
+        raise AssertionError("stale version accepted")
+    assert act(key, root, "review2_pass", version).stage == "ok2"
+    print("PASS super admin explicit final review, ordinary conflict denied")
+
+
 def main():
     url = get_database_url()
     if (
@@ -419,9 +492,12 @@ def main():
         raise RuntimeError("isolated Compose only")
     engine = create_engine(url, hide_parameters=True)
     mode = sys.argv[1]
-    if mode in {"undo", "review", "ui"}:
+    if mode in {"undo", "review", "ui", "grants-only"}:
         migrate("upgrade", BASE)
         seed(engine)
+    if mode == "grants-only":
+        grants_without_correction(engine)
+        return
     if mode == "ui":
         m = roster(engine)
         users = tokens(engine)

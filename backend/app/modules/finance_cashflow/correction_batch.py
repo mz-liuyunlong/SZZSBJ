@@ -190,6 +190,10 @@ def execute(s, mode, m, approval):
     m.check()
     write = mode in ("apply", "rollback")
     if write:
+        require(
+            get_settings().app_env.value == "test" and m.environment == "test",
+            "historical-writes-disabled",
+        )
         # Fail before contending for any IAM or journal table locks.
         require(s.scalar(text("select pg_try_advisory_xact_lock(511, 75)")), "batch-busy")
     begin(s, write)

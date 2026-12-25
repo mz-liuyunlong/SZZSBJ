@@ -313,7 +313,7 @@ def exercise(engine, m):
     blocked(lambda: invoke("apply", a), "account-drift")
     write("update dim_finance_cash_accounts set is_active=true where account_key='T01'")
     write("update app_users set is_active=0 where id=9002")
-    blocked(lambda: invoke("apply", a), "missing-review-coverage")
+    blocked(lambda: invoke("apply", a), "forecast-drift" if m.forecast else "confirmation")
     write("update app_users set is_active=1 where id=9002")
     write("insert into app_user_data_scope_denials(user_id,scope_type) values(9004,'cash_account')")
     blocked(lambda: invoke("apply", a), "cash-override")

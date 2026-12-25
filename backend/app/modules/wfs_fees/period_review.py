@@ -265,10 +265,11 @@ def annotate(
     if not p.blocker and p.review_status == "first_passed":
         if p.unresolved:
             p.final_blocker = "ALLOCATION_PENDING"
-        elif actor and actor.user_id == p.first_actor:
+        elif actor and not actor.is_super_admin and actor.user_id == p.first_actor:
             p.final_blocker = "SAME_REVIEWER"
         elif (
             actor
+            and not actor.is_super_admin
             and session.scalar(
                 select(AmountVersion.version)
                 .join(WalmartWfsFeeLine, WalmartWfsFeeLine.id == AmountVersion.line_id)
@@ -526,11 +527,19 @@ def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[O
                     raise ApiError(code="REVIEW_DISABLED", status_code=409)
                 if item.snapshot != p.snapshot or item.version != p.review_version:
                     raise ApiError(code="STALE_VERSION", status_code=409)
-                if cmd.stage == "final" and actor.user_id == p.first_actor:
+                if (
+                    cmd.stage == "final"
+                    and not actor.is_super_admin
+                    and actor.user_id == p.first_actor
+                ):
                     raise ApiError(code="SAME_REVIEWER", status_code=409)
                 if cmd.stage == "final" and p.final_blocker == "EDITOR_CANNOT_FINALIZE":
                     raise ApiError(code=p.final_blocker, status_code=409)
-                if cmd.stage != "confirm" and handler_conflict(session, p, actor.user_id):
+                if (
+                    cmd.stage != "confirm"
+                    and not actor.is_super_admin
+                    and handler_conflict(session, p, actor.user_id)
+                ):
                     raise ApiError(code="WFS_HANDLER_CONFLICT", status_code=409)
                 out.status = transition(p, cmd)
                 _event(

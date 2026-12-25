@@ -302,6 +302,8 @@ def execute(
                 require(manifest.forecast == forecast, "forecast-drift")
             return {
                 "status": "preview" if state["schema"] == HEAD else "forecast-only",
+                "historical_writes": False,
+                "ordinary_review_conflicts": money["uncovered"],
                 "plan": plan_id,
                 "forecast": forecast,
                 "roles": {
@@ -326,7 +328,8 @@ def execute(
                 "logical": baseline,
             }
         require(state["schema"] == HEAD, "migration-required")
-        require(not money["uncovered"], "missing-review-coverage")
+        # The grant batch never corrects the journal. Ordinary-role conflicts remain
+        # visible in the report, but authenticated super admins can review those rows.
         if manifest.forecast is not None:
             require(manifest.forecast == forecast, "forecast-drift")
         if manifest.environment in ("staging", "production"):

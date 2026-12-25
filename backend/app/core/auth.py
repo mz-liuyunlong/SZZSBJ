@@ -120,6 +120,7 @@ def _constant_time_ascii_equals(provided: str, expected: SecretStr) -> bool:
 class Principal:
     user_id: str
     permissions: frozenset[str] = frozenset()
+    is_super_admin: bool = False
 
     def __post_init__(self) -> None:
         if not self.user_id or self.user_id != self.user_id.strip():
