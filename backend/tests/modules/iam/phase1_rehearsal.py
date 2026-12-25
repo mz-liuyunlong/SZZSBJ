@@ -23,7 +23,7 @@ from app.modules.finance_cashflow.models import FinanceCashAccount
 from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
 from app.modules.finance_cashflow.service import CashflowService
 from app.modules.iam.phase1_access import ACTION, PROFIT, WFS
-from app.modules.iam.phase1_batch import Approval
+from app.modules.iam.phase1_batch import GrantApproval
 from app.modules.iam.phase1_cli import run
 from app.modules.iam.phase1_plan import BASE, FIRST, HEAD, REQUIRED, Blocked, Manifest
 from app.modules.iam.rbac_repository import RbacRepository
@@ -234,7 +234,7 @@ def manifest(engine):
 def sessions(engine):
     with Session(engine) as s, s.begin():
         result = []
-        for uid in (9000, 9001, 9003):
+        for uid in (9000, 9003):
             token, h, expires = issue_access_token()
             IamRepository(s).create_session(user_id=uid, token_hash=h, expires_at=expires)
             result.append(token)
@@ -252,7 +252,7 @@ def blocked(fn, code):
 
 
 def exercise(engine, m):
-    operator, reviewer, ordinary = sessions(engine)
+    operator, ordinary = sessions(engine)
 
     def invoke(mode, app=None):
         return run(engine, mode, m, BATCH, app)
@@ -293,15 +293,15 @@ def exercise(engine, m):
     assert sum(len(r["add"]) for r in plan["roles"].values()) == 40
     assert sum(r["add_accounts"] for r in plan["roles"].values()) == 51
     print("preview 23 users, 40 grants, 51 scopes, stages", plan["finance"]["stages"])
-    a = Approval(operator, reviewer, f"apply:{BATCH}:{plan['plan']}")
-    undo = Approval(operator, reviewer, f"rollback:{BATCH}:{plan['plan']}")
+    a = GrantApproval(operator, f"apply:{BATCH}:{plan['plan']}")
+    undo = GrantApproval(operator, f"rollback:{BATCH}:{plan['plan']}")
     blocked(
-        lambda: invoke("apply", Approval(operator, ordinary, a.confirmation)),
+        lambda: invoke("apply", GrantApproval(ordinary, a.confirmation)),
         "active-super-admin-required",
     )
     blocked(
-        lambda: invoke("apply", Approval(operator, operator, a.confirmation)),
-        "separate-approval-required",
+        lambda: invoke("apply", GrantApproval("invalid", a.confirmation)),
+        "active-super-admin-required",
     )
     blocked(lambda: invoke("apply", undo), "confirmation")
 
@@ -423,6 +423,16 @@ def exercise(engine, m):
                 assert exc.status_code == 403
             else:
                 raise AssertionError("high risk action allowed")
+    with Session(engine) as s:
+        row = s.execute(
+            text(
+                "select actor_user_id,after_json from iam_audit_events "
+                "where event_type='rbac511.apply'"
+            )
+        ).one()
+        assert row.actor_user_id == row.after_json["operator"] == 9000
+        assert row.after_json["approval_mode"] == "single_super_admin"
+        assert "reviewer" not in row.after_json and operator not in str(row.after_json)
     print("grants and scopes verified")
     downgrade = subprocess.run(
         ["alembic", "downgrade", BASE], capture_output=True, text=True, check=False

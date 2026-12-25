@@ -292,3 +292,34 @@ def test_grants_only_cli_preserves_finance_verification(
         cli, "run", lambda *_: {"finance": {"uncovered": 124}, "finance_matches": matched}
     )
     assert cli.main() == expected
+
+
+@pytest.mark.parametrize("mode", ["apply", "rollback"])
+def test_grant_cli_prompts_once(monkeypatch, tmp_path, example, mode, capsys):
+    import sys
+    from unittest.mock import MagicMock
+
+    from app.modules.iam import phase1_cli as cli
+
+    m, _ = n12(example)
+    m.template = "rbac511-v2.2"
+    path = tmp_path / "manifest.json"
+    path.write_text(m.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv", ["grant", mode, "--manifest", str(path), "--batch", "RBAC511-test"]
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    proof = f"{mode}:RBAC511-test:approved"
+    monkeypatch.setattr("builtins.input", lambda _: proof)
+    prompt = MagicMock(return_value="synthetic-secret")
+    monkeypatch.setattr(cli, "getpass", prompt)
+    monkeypatch.setattr(cli, "get_database_url", lambda: "unused")
+    monkeypatch.setattr(cli, "create_engine", MagicMock())
+    run = MagicMock(return_value={"verified": True})
+    monkeypatch.setattr(cli, "run", run)
+    assert cli.main() == 0
+    prompt.assert_called_once()
+    approval = run.call_args.args[-1]
+    assert approval == cli.GrantApproval("synthetic-secret", proof)
+    assert approval.operator not in repr(approval) + capsys.readouterr().out

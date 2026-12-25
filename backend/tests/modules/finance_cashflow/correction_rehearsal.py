@@ -200,6 +200,8 @@ def migrate(direction, rev):
 
 
 def authorize(mode, key, digest, users):
+    if key == grants.BATCH:
+        return grants.GrantApproval(users[1], f"{mode}:{key}:{digest}")
     return Approval(users[1], users[2], f"{mode}:{key}:{digest}")
 
 

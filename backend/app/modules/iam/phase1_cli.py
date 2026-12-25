@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_database_url, get_settings
 
-from .phase1_batch import Approval, execute
+from .phase1_batch import GrantApproval, execute
 from .phase1_plan import Blocked, Manifest, require
 
 
@@ -51,9 +51,7 @@ def main():
         require(sys.stdin.isatty() and sys.stderr.isatty(), "interactive-terminal-required")
         warnings.simplefilter("error", GetPassWarning)
         confirmation = input("Confirm mode:batch:approved-plan-digest > ").strip()
-        approval = Approval(
-            getpass("Operator session > "), getpass("Independent reviewer session > "), confirmation
-        )
+        approval = GrantApproval(getpass("Super admin session > "), confirmation)
     manifest = Manifest.model_validate_json(args.manifest.read_bytes())
     engine = create_engine(get_database_url(), hide_parameters=True)
     try:

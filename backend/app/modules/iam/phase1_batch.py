@@ -24,22 +24,35 @@ class Approval:
     confirmation: str
 
 
+@dataclass(frozen=True, repr=False)
+class GrantApproval:
+    operator: str
+    confirmation: str
+
+
+def _active_admin(s, secret):
+    row = RbacService(s).iam_repository.get_session_principal(token_hash(secret))
+    require(row and row["is_super_admin"] == 1, "active-super-admin-required")
+    return int(row["id"])
+
+
+def authorize_grant(s, approval, batch, mode, plan_id):
+    require(
+        isinstance(approval, GrantApproval)
+        and approval.confirmation == f"{mode}:{batch}:{plan_id}",
+        "confirmation",
+    )
+    uid = _active_admin(s, approval.operator)
+    return Principal(str(uid), frozenset({"*"}), is_super_admin=True)
+
+
 def authorize(s, approval, batch, mode, plan_id):
-    require(approval and approval.confirmation == f"{mode}:{batch}:{plan_id}", "confirmation")
-    repo = RbacService(s).iam_repository
-    people = []
-    for secret in (approval.operator, approval.reviewer):
-        row = repo.get_session_principal(token_hash(secret))
-        require(
-            row
-            and s.scalar(
-                text("select is_super_admin from app_users where id=:id and is_active=1"),
-                {"id": row["id"]},
-            )
-            == 1,
-            "active-super-admin-required",
-        )
-        people.append(int(row["id"]))
+    """Separate approval for the test-only historical correction rehearsal."""
+    require(
+        isinstance(approval, Approval) and approval.confirmation == f"{mode}:{batch}:{plan_id}",
+        "confirmation",
+    )
+    people = [_active_admin(s, secret) for secret in (approval.operator, approval.reviewer)]
     require(people[0] != people[1], "separate-approval-required")
     return Principal(str(people[0]), frozenset({"*"})), people[1]
 
@@ -195,7 +208,7 @@ def begin(s, write):
 
 
 def execute(
-    s: Session, mode: str, manifest: Manifest, batch: str, approval: Approval | None = None
+    s: Session, mode: str, manifest: Manifest, batch: str, approval: GrantApproval | None = None
 ):
     require(mode in {"inventory", "plan", "apply", "verify", "rollback"}, "mode")
     write = mode in {"apply", "rollback"}
@@ -266,7 +279,7 @@ def execute(
         check_effective(s, state)
         plan_id = marker["plan"]
         if write:
-            actor, reviewer = authorize(s, approval, batch, mode, plan_id)
+            actor = authorize_grant(s, approval, batch, mode, plan_id)
         if mode != "rollback" or marker["status"] == "rolled-back":
             return {
                 "status": marker["status"],
@@ -338,7 +351,7 @@ def execute(
             s.scalar(text("select clock_timestamp() < :expiry"), {"expiry": manifest.expires}),
             "plan-expired",
         )
-        actor, reviewer = authorize(s, approval, batch, mode, plan_id)
+        actor = authorize_grant(s, approval, batch, mode, plan_id)
     change(s, actor, batch, target, state, delta, mode == "rollback")
     actual = snapshot(s, v2=v2, legacy=not v2, isolated=manifest.template == "rbac511-v2.2")
     require(actual == target, "unexpected-grants")
@@ -350,7 +363,8 @@ def execute(
         "status": status,
         "state": digest(actual),
         "baseline": baseline,
-        "reviewer": reviewer,
+        "approval_mode": "single_super_admin",
+        "operator": int(actor.user_id),
         "release": manifest.release,
         "environment": manifest.environment,
         "template": manifest.template,
