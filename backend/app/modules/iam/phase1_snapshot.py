@@ -81,6 +81,8 @@ def snapshot(s: Session, *, v2=False, legacy=False, isolated=False):
             "ads-index",
         )
     extra = NEW if v2 else set()
+    if version == HEAD:
+        extra = extra | RESTORED_ACTIONS
     keys = set.union(*TARGET.values(), *REQUIRED.values())
     if v2:
         keys.update(
@@ -174,13 +176,19 @@ def snapshot(s: Session, *, v2=False, legacy=False, isolated=False):
         ),
     )
     catalog = rows(s, "select permission_key,is_active,risk_level from app_permissions order by 1")
+    registered = {k for k, active, risk in catalog if k in RESTORED_ACTIONS}
+    require(registered == (RESTORED_ACTIONS if version == HEAD else set()), "restore-catalog")
+    require(
+        all(active and risk == "high" for k, active, risk in catalog if k in RESTORED_ACTIONS),
+        "restore-risk",
+    )
     exclude = (
         "('cash_account','store','source_account','finance_store')"
         if isolated
         else "('cash_account','store','source_account')"
     )
     baseline = [
-        [item for item in catalog if item[0] not in NEW_ACTIONS | extra],
+        [item for item in catalog if item[0] not in NEW_ACTIONS | extra | RESTORED_ACTIONS],
     ] + [
         rows(s, sql)
         for sql in (
@@ -379,3 +387,30 @@ def listing_delivery(s):
                 }
             )
     return result
+
+
+# 0147 registers these actions without adding them to any grant template.
+RESTORED_ACTIONS = {
+    "action:finance:cash-flow:journal-exclude",
+    "action:finance:cash-flow:journal-export",
+    "action:finance:cash-flow:journal-review1-undo",
+    "action:finance:cash-flow:journal-review2-undo",
+    "action:finance:cash-flow:journal-unexclude",
+    "action:finance:cash-flow:journal-void-import",
+    "action:settings:business-config:ai-generate",
+    "action:settings:business-config:ai-usage",
+    "action:settings:business-config:connector-audit",
+    "action:settings:business-config:connector-edit",
+    "action:settings:business-config:connector-test",
+    "action:settings:business-config:decodo-edit",
+    "action:settings:business-config:notice-channel",
+    "action:settings:business-config:notice-deliveries",
+    "action:settings:business-config:notice-dispatch",
+    "action:settings:business-config:notice-edit",
+    "action:settings:business-config:notice-instances",
+    "action:settings:business-config:notice-legacy",
+    "action:settings:business-config:notice-send",
+    "action:settings:business-config:notice-trial",
+    "action:settings:business-config:route-edit",
+    "action:settings:business-config:template-edit",
+}
