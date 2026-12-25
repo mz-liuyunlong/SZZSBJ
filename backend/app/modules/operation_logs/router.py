@@ -11,11 +11,16 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, ErrorEnvelope, SuccessEnvelope, success_response
-from app.core.auth import Principal
+from app.core.auth import Principal, require_principal
 from app.core.permissions import require_any_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
-from app.modules.operation_logs.access import LogAccess, require_log_access, require_owned_identity
+from app.modules.operation_logs.access import (
+    LogAccess,
+    require_log_access,
+    require_owned_identity,
+    resolve_log_access,
+)
 from app.modules.operation_logs.service import read_detail, save_batch, save_link
 
 router = APIRouter(prefix="/api/operations/logs", tags=["Operation Logs"])
@@ -167,6 +172,16 @@ class OwnerMappingWrite(BaseModel):
     app_user_id: int = Field(ge=1)
 
 
+def require_mapping_access(
+    principal: Annotated[Principal, Depends(require_principal)],
+    session: db_dep,
+) -> LogAccess:
+    return resolve_log_access(session, principal, for_owner_mapping=True)
+
+
+mapping_access_dep = Annotated[LogAccess, Depends(require_mapping_access)]
+
+
 def _admin_only(access: LogAccess) -> None:
     if not access.is_admin:
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
@@ -179,7 +194,7 @@ def list_owner_mappings(
     request: Request,
     session: db_dep,
     _: mapping_read_dep,
-    access: access_dep,
+    access: mapping_access_dep,
 ) -> SuccessEnvelope[list[dict[str, Any]], Any]:
     _admin_only(access)
     records = (
@@ -208,7 +223,7 @@ def put_owner_mapping(
     payload: OwnerMappingWrite,
     session: db_dep,
     _: mapping_write_dep,
-    access: access_dep,
+    access: mapping_access_dep,
 ) -> SuccessEnvelope[dict[str, bool], Any]:
     # Preserve the original API contract, but never allow a silent re-assignment.
     # Delegate to the exact-UID, account-scoped, audited create-only endpoint.
@@ -227,7 +242,7 @@ def list_owner_mapping_candidates(
     request: Request,
     session: db_dep,
     _: mapping_read_dep,
-    access: access_dep,
+    access: mapping_access_dep,
 ) -> SuccessEnvelope[list[dict[str, Any]], Any]:
     _admin_only(access)
     rows = (
@@ -277,7 +292,7 @@ def assign_owner_mapping(
     payload: OwnerMappingWrite,
     session: db_dep,
     _: mapping_write_dep,
-    access: access_dep,
+    access: mapping_access_dep,
 ) -> SuccessEnvelope[dict[str, bool], Any]:
     """Only insert an administrator-confirmed UID; never replace another user's binding."""
     _admin_only(access)
@@ -393,7 +408,7 @@ def delete_owner_mapping(
     source_account_ref: str,
     session: db_dep,
     _: mapping_write_dep,
-    access: access_dep,
+    access: mapping_access_dep,
 ) -> SuccessEnvelope[dict[str, bool], Any]:
     _admin_only(access)
     access.require_account(source_account_ref)

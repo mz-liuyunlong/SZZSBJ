@@ -1,16 +1,18 @@
-
-export async function fetchPagedOperationLogRows(
-  filters: import("./operationLogTypes").OperationLogFilters,
-  page: number,
-  pageSize: number,
-): Promise<{
+type OperationLogPageResult = {
+  owners?: string[];
   rows: OperationLogRow[];
   revisions: Record<string, number>;
   systemRecords: import("./operationLogTypes").OperationLogSystemRecord[];
   total: number;
   page: number;
   pageSize: number;
-}> {
+};
+
+export async function fetchPagedOperationLogRows(
+  filters: import("./operationLogTypes").OperationLogFilters,
+  page: number,
+  pageSize: number,
+): Promise<OperationLogPageResult> {
   const params = new URLSearchParams({
     start_date: filters.dateRange[0],
     end_date: filters.dateRange[1],
@@ -29,14 +31,7 @@ export async function fetchPagedOperationLogRows(
     if (value.trim()) params.append("batch_value", value.trim());
   });
 
-  const response = await backendRequest<{
-    rows: OperationLogRow[];
-    revisions: Record<string, number>;
-    systemRecords: import("./operationLogTypes").OperationLogSystemRecord[];
-    total: number;
-    page: number;
-    pageSize: number;
-  }>(`/api/operations/logs/rows/query?${params}`);
+  const response = await backendRequest<OperationLogPageResult>(`/api/operations/logs/rows/query?${params}`);
 
   return response.data;
 }

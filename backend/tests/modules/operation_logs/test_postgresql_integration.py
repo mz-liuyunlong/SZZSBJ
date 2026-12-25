@@ -17,9 +17,11 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
+from app.core.auth import Principal
 from app.core.config import get_database_url
 from app.modules.operation_logs.access import LogAccess, require_owned_identity
 from app.modules.operation_logs.daily_sales import load_daily_sales_log_summaries
+from app.modules.operation_logs.paged_router import query_rows
 from app.modules.operation_logs.router import get_logs
 from app.modules.operation_logs.rows_router import get_rows
 from app.modules.operation_logs.service import _import_batch, save_batch, save_link
@@ -291,3 +293,101 @@ def test_event_reconciliation_catches_individual_field_corrections(
         == new_value
     )
     assert _import_batch(pg_session, kind="system", rows=[changed], mapping=mapping) == 0
+
+
+def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
+    s = pg_session
+    # CI stops at the operation-log migration. Shadow the later listing and metric inputs.
+    for ddl in (
+        "alter table pg_temp.mart_listing_management_current add column id serial",
+        "alter table pg_temp.dwd_lingxing_sku_product_info_current add column owner_name text",
+        "alter table pg_temp.mart_daily_sales_item_day add column gross_profit_amount numeric, "
+        "add column cost_status text, add column gross_profit_currency_code text",
+        "create temp table listing_archive_states (listing_id int, is_archived bool)",
+        "create temp table fact_walmart_listing_inventory_daily (source_account_ref text, "
+        "store_id text, item_id text, snapshot_date_la date, wfs_available_quantity numeric)",
+        "update pg_temp.dwd_lingxing_sku_product_info_current "
+        "set owner_name=upper(right(owner_uid,1))",
+        "update pg_temp.mart_listing_management_current set owner_ref='stale'",
+        "update pg_temp.mart_listing_management_current "
+        "set store_id='other' where item_id='item-b'",
+        "insert into pg_temp.mart_listing_management_current "
+        "(source_account_ref, store_id,store_name,item_id,msku,local_sku,title) "
+        "select source_account_ref,'other','Other','item-c','msku-c','sku-c','C' "
+        "from pg_temp.mart_listing_management_current where item_id='item-a'",
+    ):
+        s.execute(text(ddl))
+    alice = access(A_ID)
+    root = LogAccess(user_id=9227003, accounts=alice.accounts, is_admin=True, display_name="root")
+    save_batch(s, accounts=alice.accounts, rows=[log_row("a")], actor=str(A_ID), access=alice)
+
+    def page(caller, **kwargs):
+        return query_rows(
+            request=request("/api/operations/logs/rows/query"),
+            session=s,
+            _=Principal(str(caller.user_id), is_super_admin=caller.is_admin),
+            accounts=caller.accounts,
+            access=caller,
+            start_date=DAY,
+            end_date=DAY,
+            page=1,
+            page_size=1,
+            include_events=True,
+            **kwargs,
+        ).data
+
+    event = dict(
+        id=9227100,
+        event_date=DAY,
+        store_id="other",
+        item_id="item-b",
+        msku="msku-b",
+        action_type="bid_changed",
+        object_name="keyword",
+        log_content="event-b",
+        highlight=False,
+        verify_status="pending",
+        updated_at=datetime(2026, 10, 17),
+        detected_at=datetime(2026, 10, 17),
+    )
+    assert _import_batch(s, kind="system", rows=[event], mapping=({"other": ACCOUNT}, {})) == 1
+    all_rows = page(root)
+    assert all_rows["total"] == 3
+    assert set(all_rows["owners"]) == {"A", "B", "未确认"}
+    selected = page(root, owner=["B"])
+    assert selected["total"] == 1 and selected["rows"][0]["storeId"] == "other"
+    assert selected["rows"][0]["owner"] == "B"
+    assert [e["detail"] for e in selected["systemRecords"]] == ["event-b"]
+    assert page(alice, system_log="has")["systemRecords"] == []
+    assert set(selected["owners"]) == set(all_rows["owners"])
+    assert page(root, owner=["A", "B"])["total"] == 2
+    assert page(root, search_field="owner", keyword="A")["total"] == 1
+    assert page(root, owner=["未确认"])["rows"][0]["productId"] == "item-c"
+    assert page(alice)["owners"] == ["A"]
+    assert page(alice)["total"] == 1 and page(alice, owner=["B"])["total"] == 0
+    assert page(root, owner=["A"])["rows"][0]["manualLog"] == ""
+    detail = get_logs(
+        request=request("/api/operations/logs"),
+        session=s,
+        _=None,
+        accounts=root.accounts,
+        access=root,
+        **identity("a"),
+    ).data
+    assert detail["manual_entries"][0]["content"] == "note-a"
+    assert detail["operation_log"] == ""
+    s.execute(
+        text(
+            "insert into listing_archive_states select id,true from "
+            "mart_listing_management_current where item_id='item-a'"
+        )
+    )
+    s.execute(
+        text(
+            "insert into fact_walmart_listing_inventory_daily values "
+            "(:account,'other','item-b',:day,0)"
+        ),
+        dict(account=ACCOUNT, day=DAY),
+    )
+    assert page(root)["owners"] == ["未确认"]
+    assert page(alice)["total"] == 0

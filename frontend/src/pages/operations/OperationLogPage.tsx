@@ -65,6 +65,7 @@ function OperationLogPage({ page }: OperationLogPageProps) {
   const pendingPageQueries = useRef(
     new Map<string, ReturnType<typeof fetchPagedOperationLogRows>>()
   );
+  const [owners, setOwners] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
   const [settledRequestKey, setSettledRequestKey] = useState<string | null>(null);
   const [debouncedKeyword, setDebouncedKeyword] = useState(filters.keyword);
@@ -114,12 +115,14 @@ function OperationLogPage({ page }: OperationLogPageProps) {
         setRows(data.rows);
         setRevisions(data.revisions);
         setSystemRecords(data.systemRecords);
+        setOwners(data.owners ?? Array.from(new Set(data.rows.map((row) => row.owner).filter(Boolean))));
         setTotal(data.total);
       })
       .catch(() => {
         if (!active) return;
         setRows([]);
         setSystemRecords([]);
+        setOwners([]);
         setTotal(0);
         void messageApi.error("运营日志读取失败");
       })
@@ -310,7 +313,7 @@ function OperationLogPage({ page }: OperationLogPageProps) {
         <Card size="small" className="operation-log__toolbar-card">
           <OperationLogToolbar
             filters={filters}
-            owners={Array.from(new Set(rows.map((row) => row.owner).filter(Boolean)))}
+            owners={owners}
             stores={Array.from(new Set(rows.map((row) => row.store).filter(Boolean)))}
             workTypes={operationLogWorkTypes}
             onChange={updateFilters}
