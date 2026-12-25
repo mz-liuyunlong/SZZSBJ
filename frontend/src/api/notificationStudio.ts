@@ -29,10 +29,12 @@ export type Rule = {
   limit: number;
   quiet: boolean;
   trigger: string;
+  groupFields?: string[] | null;
   messageFields?: string[] | null;
   body: string;
 };
 export type Studio = {
+  public_fields?: Record<string,string[]>;
   pages: Record<string, Record<string, Parameter>>;
   accounts: string[];
   scopes: Record<string, string[]>;

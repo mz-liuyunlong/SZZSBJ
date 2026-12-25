@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.db.session import get_session_factory
 
+from .capabilities import Dispatcher, HistoryReader
 from .engine import RuleSpec
-from .router import decode_rule, read_rule, write_perm
+from .router import decode_rule, read_rule
 from .runtime_repository import RuntimeRepository
 from .runtime_schemas import ActivatePilot, DeliveryRead, PilotRead, TestDelivery
 from .runtime_service import bind_pilot, configured_pilot, queue_test, read_pilot, require_config
@@ -46,7 +47,7 @@ def require_storage(session: Session) -> None:
 
 
 @router.get("")
-def pilot(request: Request, _: write_perm, session: runtime_db) -> SuccessEnvelope[PilotRead, None]:
+def pilot(request: Request, _: Dispatcher, session: runtime_db) -> SuccessEnvelope[PilotRead, None]:
     config = configured_pilot()
     ready = storage_ready(session)
     current = RuntimeRepository(session).pilot() if ready else None
@@ -57,7 +58,7 @@ def pilot(request: Request, _: write_perm, session: runtime_db) -> SuccessEnvelo
 def activate(
     request: Request,
     body: ActivatePilot,
-    principal: write_perm,
+    principal: Dispatcher,
     session: runtime_db,
 ) -> SuccessEnvelope[PilotRead, None]:
     config = require_config()
@@ -83,7 +84,7 @@ def activate(
 
 @router.post("/pause")
 def pause(
-    request: Request, principal: write_perm, session: runtime_db
+    request: Request, principal: Dispatcher, session: runtime_db
 ) -> SuccessEnvelope[PilotRead, None]:
     require_storage(session)
     repo = RuntimeRepository(session)
@@ -96,7 +97,7 @@ def pause(
 def enqueue_test(
     request: Request,
     body: TestDelivery,
-    principal: write_perm,
+    principal: Dispatcher,
     session: runtime_db,
 ) -> SuccessEnvelope[DeliveryRead, None]:
     config = require_config()
@@ -110,7 +111,7 @@ def enqueue_test(
 @router.get("/deliveries")
 def deliveries(
     request: Request,
-    _: write_perm,
+    _: HistoryReader,
     session: runtime_db,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> SuccessEnvelope[list[DeliveryRead], None]:

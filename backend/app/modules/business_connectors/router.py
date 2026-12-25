@@ -22,9 +22,20 @@ from sqlalchemy import text
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_any_permission, require_super_admin
+from app.core.permissions import require_any_permission
 from app.db.session import get_session_factory
 from app.integrations.llm.openai_provider import failed_call_reservation, generate_text
+from app.modules.notification_rules.capabilities import (
+    AuditReader,
+    ConnectorEditor,
+    ConnectorTester,
+    Dispatcher,
+    Generator,
+    HistoryReader,
+    RouteEditor,
+    TemplateEditor,
+    UsageReader,
+)
 
 from .encryption_key import EncryptionKeyUnavailable, get_business_fernet
 
@@ -32,7 +43,7 @@ router = APIRouter(prefix="/api/business-rules/connectors", tags=["Business conn
 read_perm = Annotated[
     Principal, Depends(require_any_permission("page:settings:business-config:view"))
 ]
-admin_perm = Annotated[Principal, Depends(require_super_admin)]
+
 EVENT_KEYS = frozenset(
     {
         "inventory_alert",
@@ -244,7 +255,7 @@ def list_connectors(request: Request, _: read_perm) -> SuccessEnvelope[list[dict
 
 @router.post("")
 def create_connector(
-    request: Request, payload: ConnectorWrite, principal: admin_perm
+    request: Request, payload: ConnectorWrite, principal: ConnectorEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     try:
         cfg = _config(payload)
@@ -291,7 +302,7 @@ def create_connector(
 
 @router.put("/{connector_id}")
 def update_connector(
-    connector_id: UUID, request: Request, payload: ConnectorWrite, principal: admin_perm
+    connector_id: UUID, request: Request, payload: ConnectorWrite, principal: ConnectorEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     try:
         with get_session_factory()() as session:
@@ -342,7 +353,7 @@ def update_connector(
 
 @router.delete("/{connector_id}")
 def disable_connector(
-    connector_id: UUID, request: Request, principal: admin_perm
+    connector_id: UUID, request: Request, principal: ConnectorEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     with get_session_factory()() as session:
         _get(session, connector_id)
@@ -358,7 +369,7 @@ def disable_connector(
 
 @router.post("/{connector_id}/test")
 def test_connector(
-    connector_id: UUID, request: Request, principal: admin_perm
+    connector_id: UUID, request: Request, principal: ConnectorTester
 ) -> SuccessEnvelope[dict[str, Any], None]:
     # Explicit user action. Never send on save, list, page load, or migration.
     if os.getenv("BUSINESS_CONNECTOR_TEST_CALLS_ENABLED", "").lower() != "true":
@@ -421,7 +432,7 @@ def list_routes(request: Request, _: read_perm) -> SuccessEnvelope[list[dict[str
 
 @router.post("/routes")
 def save_route(
-    request: Request, payload: RouteWrite, principal: admin_perm
+    request: Request, payload: RouteWrite, principal: RouteEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     if payload.event_key not in EVENT_KEYS:
         raise ApiError(code="EVENT_NOT_ALLOWED", status_code=422)
@@ -472,7 +483,7 @@ def list_templates(request: Request, _: read_perm) -> SuccessEnvelope[list[dict[
 
 @router.post("/templates")
 def save_template(
-    request: Request, payload: TemplateWrite, principal: admin_perm
+    request: Request, payload: TemplateWrite, principal: TemplateEditor
 ) -> SuccessEnvelope[dict[str, Any], None]:
     if payload.event_key not in EVENT_KEYS:
         raise ApiError(code="EVENT_NOT_ALLOWED", status_code=422)
@@ -503,7 +514,7 @@ def save_template(
 
 @router.get("/deliveries/list")
 def list_deliveries(
-    request: Request, _: admin_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, _: HistoryReader, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (
@@ -523,7 +534,7 @@ def list_deliveries(
 
 
 @router.get("/audit/list")
-def list_audit(request: Request, _: admin_perm) -> SuccessEnvelope[list[dict[str, Any]], None]:
+def list_audit(request: Request, _: AuditReader) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (
             session.execute(
@@ -537,7 +548,7 @@ def list_audit(request: Request, _: admin_perm) -> SuccessEnvelope[list[dict[str
 
 @router.get("/usage/ai")
 def ai_usage_rows(
-    request: Request, _: admin_perm, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, _: UsageReader, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> SuccessEnvelope[list[dict[str, Any]], None]:
     with get_session_factory()() as session:
         rows = (
@@ -615,7 +626,7 @@ def _post_feishu(row: Any, text_value: str) -> None:
 
 @router.post("/notifications/queue")
 def enqueue_notification(
-    request: Request, payload: NotifyRequest, principal: admin_perm
+    request: Request, payload: NotifyRequest, principal: Dispatcher
 ) -> SuccessEnvelope[dict[str, int], None]:
     if payload.event_key not in EVENT_KEYS:
         raise ApiError(code="EVENT_NOT_ALLOWED", status_code=422)
@@ -771,7 +782,7 @@ def dispatch_pending(*, limit: int, actor: str) -> dict[str, int]:
 
 @router.post("/notifications/dispatch")
 def dispatch_notifications(
-    request: Request, principal: admin_perm, limit: Annotated[int, Query(ge=1, le=10)] = 5
+    request: Request, principal: Dispatcher, limit: Annotated[int, Query(ge=1, le=10)] = 5
 ) -> SuccessEnvelope[dict[str, int], None]:
     # Explicit manual dispatch, subject to the same outbound guard as Celery.
     return success_response(request, data=dispatch_pending(limit=limit, actor=principal.user_id))
@@ -779,7 +790,7 @@ def dispatch_notifications(
 
 @router.post("/ai/generate")
 async def ai_generate(
-    request: Request, payload: AIRequest, principal: admin_perm
+    request: Request, payload: AIRequest, principal: Generator
 ) -> SuccessEnvelope[dict[str, Any], None]:
     try:
         # Prices must be explicitly checked against the model provider's current pricing.

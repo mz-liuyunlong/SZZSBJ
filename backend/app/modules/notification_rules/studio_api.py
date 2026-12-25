@@ -14,8 +14,8 @@ from app.core.api import ApiError, SuccessEnvelope, success_response
 
 from . import live_targets, quarantine
 from . import studio_runtime as rt
+from .capabilities import Editor, HistoryReader, StudioReader, Tester, require_action
 from .pilot_router import runtime_db
-from .router import write_perm
 from .studio_sources import DATA, SCOPES, Parameter, ScopeItem, Spec, Strict, bound
 
 router = APIRouter(prefix="/api/business-rules/notification-studio", tags=["Notification studio"])
@@ -30,6 +30,7 @@ class RuleOut(Spec):
 
 
 class Studio(BaseModel):
+    public_fields: dict[str, list[str]] = Field(default_factory=dict)
     pages: dict[str, dict[str, Parameter]]
     accounts: list[str]
     scopes: dict[str, list[str]]
@@ -161,7 +162,7 @@ def bind_rule(db: Session, spec: Spec, refs: set[str]) -> Spec:
 @router.get("", response_model=SuccessEnvelope[Studio, None])
 def studio(
     request: Request,
-    user: write_perm,
+    user: StudioReader,
     db: runtime_db,
     scope_page: str = "",
     scope_kind: str = "",
@@ -187,6 +188,9 @@ def studio(
         request,
         data=Studio(
             pages=DATA,
+            public_fields={
+                page: sorted(set(fields) & rt.privacy.PUBLIC) for page, fields in DATA.items()
+            },
             accounts=sorted(refs),
             scopes=SCOPES,
             options=choices(db, refs, scope_page, scope_kind, term) if scope_kind else [],
@@ -214,7 +218,7 @@ def studio(
 
 @router.post("", response_model=SuccessEnvelope[RuleOut, None])
 def change(
-    payload: Change, request: Request, user: write_perm, db: runtime_db
+    payload: Change, request: Request, user: Editor, db: runtime_db
 ) -> SuccessEnvelope[RuleOut, None]:
     gate(db)
     actor = user.user_id
@@ -228,6 +232,8 @@ def change(
     if payload.version != (row["version"] if row else 0):
         raise fail("NOTICE_VERSION_CONFLICT")
     spec = payload.spec
+    if spec.groupFields and payload.action != "暂停":
+        require_action("notice-channel")(user)
     if not refs or row and not bound(row["spec"]["account"]) <= refs:
         raise fail("NOTICE_ACCOUNT_DENIED", 403)
     if payload.action == "暂停":
@@ -239,6 +245,7 @@ def change(
             raise fail("NOTICE_UNSAFE_TEMPLATE", 422)
         spec = bind_rule(db, spec, refs)
     if payload.action == "上线":
+        require_action("notice-send")(user)
         require_send(db, spec)
     status = {"保存草稿": "草稿", "暂停": "已暂停", "上线": "运行中"}[payload.action]
     ver = payload.version + 1
@@ -267,7 +274,7 @@ def change(
 
 @router.get("/{rule_id}/versions", response_model=SuccessEnvelope[list[RuleOut], None])
 def versions(
-    rule_id: UUID, request: Request, user: write_perm, db: runtime_db
+    rule_id: UUID, request: Request, user: StudioReader, db: runtime_db
 ) -> SuccessEnvelope[list[RuleOut], None]:
     refs = rt.accounts(db, user.user_id)
     rows = (
@@ -292,10 +299,14 @@ def versions(
 
 @router.post("/trial", response_model=SuccessEnvelope[Queued, None])
 def trial(
-    payload: Trial, request: Request, user: write_perm, db: runtime_db
+    payload: Trial, request: Request, user: Tester, db: runtime_db
 ) -> SuccessEnvelope[Queued, None]:
     gate(db)
     spec = bind_rule(db, payload.spec, rt.accounts(db, user.user_id))
+    if not rt.privacy.safe_config(spec):
+        raise fail("NOTICE_UNSAFE_TEMPLATE", 422)
+    if spec.groupFields:
+        require_action("notice-channel")(user)
     require_send(db, spec, True)
     now = datetime.now(UTC)
     count = db.scalar(
@@ -305,6 +316,19 @@ def trial(
     )
     if (count or 0) + len(spec.to) > 10:
         raise fail("NOTICE_RATE_LIMIT", 429)
+    # Keep trial metadata out of the outbox. No head => never scheduled as a rule.
+    trial_id = uuid5(UUID(payload.request_id), "trial:" + user.user_id)
+    db.execute(
+        text("""INSERT INTO ops_notice_versions(rule_id,version,spec,status,actor)
+        VALUES (:id,1,CAST(:spec AS jsonb),'草稿',:actor) ON CONFLICT DO NOTHING"""),
+        dict(id=trial_id, spec=spec.model_dump_json(), actor=user.user_id),
+    )
+    if not db.scalar(
+        text("""SELECT 1 FROM ops_notice_versions WHERE rule_id=:id AND version=1
+        AND actor=:actor AND spec=CAST(:spec AS jsonb) AND status='草稿'"""),
+        dict(id=trial_id, spec=spec.model_dump_json(), actor=user.user_id),
+    ):
+        raise fail("NOTICE_VERSION_CONFLICT")
     for target in spec.to:
         rt.enqueue(
             db,
@@ -312,23 +336,37 @@ def trial(
             user.user_id,
             spec,
             target,
-            "trial-v2",
+            "trial-ref:" + str(trial_id),
             now,
         )
     return success_response(request, data=Queued(count=len(spec.to)))
 
 
 @router.get("/deliveries", response_model=SuccessEnvelope[list[Log], None])
-def logs(request: Request, user: write_perm, db: runtime_db) -> SuccessEnvelope[list[Log], None]:
-    if not rt.accounts(db, user.user_id):
+def logs(request: Request, user: HistoryReader, db: runtime_db) -> SuccessEnvelope[list[Log], None]:
+    refs = rt.accounts(db, user.user_id)
+    if not refs:
         raise fail("NOTICE_ACCOUNT_DENIED", 403)
     rows = (
         db.execute(
-            text("""SELECT id,'系统通知' title,'***' target,status,attempts,
-      CASE WHEN reason IS NOT NULL THEN 'DELIVERY_RESTRICTED' END reason,NULL receipt,created_at,
-      rule_id,version FROM ops_notice_outbox ORDER BY created_at DESC LIMIT 200""")
+            text("""SELECT o.id,coalesce(v.spec->>'name',o.title) title,
+            o.target,o.status,o.attempts,
+            o.reason,o.receipt,o.created_at,o.rule_id,o.version,
+            v.spec->'account' as sources FROM ops_notice_outbox o
+            LEFT JOIN ops_notice_versions v ON v.rule_id=o.rule_id AND v.version=o.version
+            WHERE :root OR o.actor=:actor ORDER BY o.created_at DESC LIMIT 200"""),
+            dict(root=user.is_super_admin, actor=user.user_id),
         ).mappings()
         if installed(db)
         else []
     )
-    return success_response(request, data=[Log(**r) for r in rows])
+    return success_response(
+        request,
+        data=[
+            Log(**r)
+            for r in rows
+            if user.is_super_admin
+            or not r["rule_id"]
+            or (bound(r["sources"]) and bound(r["sources"]) <= refs)
+        ],
+    )

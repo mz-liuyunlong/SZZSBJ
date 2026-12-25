@@ -192,10 +192,7 @@ def test_studio_pg(monkeypatch):
             s.execute(text("UPDATE ops_notice_outbox SET due_at=now()"))
         rt.run_studio_tick()
         assert len(sent) == 3 and sent[0] == sent[2]
-        assert all(
-            item["receipt"] is None and item["target"] == "***"
-            for item in c.get(BASE + "/deliveries").json()["data"]
-        )
+        assert all(item["target"] == TARGET for item in c.get(BASE + "/deliveries").json()["data"])
         purchase = dict(
             rule(),
             k="pmc_purchase_board",
@@ -496,7 +493,7 @@ def exercise_connector(app, factory, monkeypatch):
                 text("select body from ops_notice_outbox where target=:t"), dict(t=target)
             ),
         )
-        assert item["body"] == "trial-v2"
+        assert item["body"].startswith("trial-ref:")
         item["body"] = rt.privacy.TRIAL
         assert rt.send_hook(db, item, now) == ("sent", None)
         db.execute(

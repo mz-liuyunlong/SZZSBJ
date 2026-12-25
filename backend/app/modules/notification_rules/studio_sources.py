@@ -476,6 +476,8 @@ class Spec(Strict):
     limit: int = Field(ge=1, le=1000)
     quiet: bool
     messageFields: list[str] | None = Field(default=None, max_length=24)
+    # Explicitly approved public fields for the fixed group/robot recipients of this version.
+    groupFields: list[str] | None = Field(default=None, max_length=24)
     body: str = Field(max_length=600)
 
     @model_validator(mode="after")
@@ -492,6 +494,11 @@ class Spec(Strict):
                 raise ValueError("unexpected selections")
         elif self.scope not in SCOPES[self.k] or not self.selections:
             raise ValueError("invalid monitoring scope")
+        if self.groupFields is not None and (
+            len(set(self.groupFields)) != len(self.groupFields)
+            or not set(self.groupFields) <= DATA[self.k].keys()
+        ):
+            raise ValueError("invalid channel fields")
         if self.messageFields is not None and (
             len(set(self.messageFields)) != len(self.messageFields)
             or not set(self.messageFields) <= DATA[self.k].keys()
