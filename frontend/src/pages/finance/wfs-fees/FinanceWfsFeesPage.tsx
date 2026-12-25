@@ -43,7 +43,7 @@ import {
 import "./wfs-fees.css";
 
 const HELP: HelpSection[] = [
-  { title: "岗位与范围", body: "需页面、金额、primary 和店铺权限。金额编辑、差异确认、标核实分别授权。经办不能自审，初终审不能同人。撤销金额和两级撤审暂未开放。" },
+  { title: "岗位与范围", body: "需页面、金额、primary 和店铺权限。金额编辑、差异确认、标核实分别授权。普通账号经办不能自审，初终审不能同人。撤销金额和两级撤审分别授权。" },
   { title: "账期对账", body: "选结算日可查看同日多店。点详情查看整期明细，点分类差异查看各项金额。整期差额按账单减报表计算，绝对差小于 0.015 美元认定总额一致。总额一致仍可有分类差异。缺报表需先补齐。核实只记原因，不修改金额。" },
   { title: "这页做什么", body: "沃尔玛 WFS 收的各项费用，按店铺、账单期、费用类型落到每个商品（ITEM ID）上，给结算利润、订单审核取数。一张表，「费用类型」一列区分。" },
   { title: "费用范围", body: `结算报表里的服务费（费用返还、丢失赔付、${ITS_FEE_NAME}、移除、弃置、找回冲回、新卖家补贴返还、仓内损坏赔付、退货中心弃置、预处理、多渠道履约、其他扣费）+ 退货处理费；仓储费（仓储费报表，按 GTIN）；入库运输费（入库运输报告，按货件分到商品）。配送费不进这张表。` },
@@ -137,6 +137,7 @@ function Workbench({ page }: { page: NavigationPage }) {
   const [amountLine,setAmountLine] = useState<ApiLine>();
   const canImport = hasPermission(me.data?.permissions, "action:finance:wfs-fees:import");
   const canVerify = hasPermission(me.data?.permissions, "action:finance:wfs-fees:check-verify");
+  const canRevoke = hasPermission(me.data?.permissions, "action:finance:wfs-fees:amount-revoke");
   const canEdit = hasPermission(me.data?.permissions, "action:finance:wfs-fees:amount-edit");
   const canAdjust = hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust");
   const canPull = hasPermission(me.data?.permissions, "action:finance:wfs-fees:sync");
@@ -320,7 +321,7 @@ function Workbench({ page }: { page: NavigationPage }) {
       {records.open && <PullRecordsDrawer open initialStatus={records.status} stores={reportSync.data?.stores ?? []} onClose={() => setRecords({ open: false })} />}
       {canImport && <ImportDrawer open={importOpen} stores={stores} onClose={() => setImportOpen(false)} onDone={() => void refresh()} />}
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={WFS_COLUMN_GROUPS} fixedKeys={WFS_FIXED_KEYS} defaultKeys={WFS_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置只保存在本浏览器")} />
-      {amountLine && <AmountDialog line={amountLine} canEdit={canEdit} onClose={()=>setAmountLine(undefined)}
+      {amountLine && <AmountDialog line={amountLine} canEdit={canEdit} canRevoke={canRevoke} onClose={()=>setAmountLine(undefined)}
         onDone={()=>{setAmountLine(undefined);void messageApi.success("平账记录已保存");void refresh();}}/>}
       {adjusting && adjustingLine && <AdjustModal key={adjustingLine.id} row={adjustingLine} title={`调整归属 · ${adjusting.storeCode} · ${adjusting.typeName} · ${adjusting.date_charged}`} onClose={() => setAdjusting(undefined)} onDone={() => { setAdjusting(undefined); void messageApi.success("已调整"); void refresh(); }} />}
     </PageShell>

@@ -105,8 +105,10 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
     "初审通过",
     "退回（初审）",
+    "撤销初审",
     "终审通过",
     "退回（终审）",
+    "撤销终审",
   ]);
   await page.getByRole("menuitem", { name: "初审通过" }).click();
   await expect(page.getByText("该账期未启用人工审核，暂不能提交")).toBeVisible();
@@ -120,8 +122,10 @@ test("WFS 账期分类定位、返回和大批差异不挤占明细", async ({ p
   await expect(page.locator(".ant-dropdown:visible").getByRole("menuitem")).toHaveText([
     "批量初审通过",
     "退回（初审）",
+    "撤销初审",
     "批量终审通过",
     "退回（终审）",
+    "撤销终审",
   ]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "1 类" }).click();

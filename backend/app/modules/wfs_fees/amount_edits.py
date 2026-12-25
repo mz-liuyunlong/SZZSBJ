@@ -201,9 +201,6 @@ def authorize_amount(actor: Principal, target: Target) -> None:
     key = "action:finance:wfs-fees:amount-revoke" if revoke else EDIT
     if not has_permission(actor, key):
         raise ApiError(code="FORBIDDEN", status_code=403)
-    if revoke:
-        # No independent approval receipt is available in this flow.
-        raise ApiError(code="WFS_APPROVAL_REQUIRED", status_code=403)
 
 
 def preview_for(session: Session, actor: Principal, line_id: UUID, target: Target) -> Preview:
