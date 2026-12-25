@@ -239,4 +239,12 @@ describe("secondary menu cleanup", () => {
     expect(byKey.get("warehouse_wfs_fee_alert")!.path).toBe("/warehouse/wfs-fee-alert");
     expect(byKey.get("operations_log")!.path).toBe("/operations/log");
   });
+
+  it("removes the purchase menu and its two page entries (2026-12-25)", () => {
+    expect(navigation.find((group) => group.key === "purchase")).toBeUndefined();
+    expect(navigation.some((group) => group.title === "采购")).toBe(false);
+    const pages = navigation.flatMap((group) => group.children);
+    expect(pages.find((page) => page.key === "purchase_plan")).toBeUndefined();
+    expect(pages.find((page) => page.key === "purchase_order")).toBeUndefined();
+  });
 });
