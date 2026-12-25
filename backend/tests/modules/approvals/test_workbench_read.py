@@ -1,3 +1,4 @@
+from app.core.auth import Principal
 from app.modules.approvals.schemas import ApprovalQuery
 from app.modules.approvals.workbench_purchase_read import _display_owner, _page_sql
 from app.modules.approvals.workbench_read import _clearance_match, _merge_page
@@ -100,7 +101,7 @@ def test_purchase_catalog_matches_canonical_page_permission(monkeypatch):
     scope = frozenset({account})
 
     def read(*permissions):
-        return mod._catalog(None, SimpleNamespace(permissions=permissions), scope, keys)
+        return mod._catalog(None, Principal(user_id="42", permissions=permissions), scope, keys)
 
     assert read("page:data-center:approval-workspace:view") == {}
     assert read("products:read", field) == {}

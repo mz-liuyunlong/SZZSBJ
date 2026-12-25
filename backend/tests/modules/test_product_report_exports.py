@@ -6,12 +6,13 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.api import ApiError
+from app.core.auth import Principal
 from app.modules.product_report_exports import export_core as c
 from app.modules.product_report_exports import export_rows as r
 
 
 def principal(*permissions):
-    return SimpleNamespace(user_id="42", permissions=frozenset(permissions))
+    return Principal(user_id="42", permissions=frozenset(permissions))
 
 
 def test_five_catalogs_unique_and_full():
