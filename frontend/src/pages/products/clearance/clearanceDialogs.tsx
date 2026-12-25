@@ -86,6 +86,7 @@ export function ClearanceRulesPanel({data,readOnly=false,onSaveRule}:Props){
 interface ApplyDraft {ids:string[];editId?:string;source:"auto"|"manual"}
 interface ApplyValues {reason:string;methods:string[];due:dayjs.Dayjs;remark:string;quantities:Record<string,number>}
 interface ModalsProps extends Props {
+  canRequest?: boolean; canComplete?: boolean;
  taskApplication?:ApplicationDetail["application"];
  products:ClearanceProduct[];
  applicant:string|null;setApplicant:(x:string|null)=>void;
@@ -98,7 +99,7 @@ interface SkuDeepAnalysisModalProps {
   data: StoredClearance;
   role: string;
   onClose: () => void;
-  onApply: () => void;
+  onApply?: () => void;
   onRemoveManual: () => void;
 }
 type SkuDetailTab = "business" | "inventory";
@@ -323,7 +324,7 @@ function SkuDeepAnalysisModal({ product, data, onClose, onApply, onRemoveManual 
 
       <div className="clearance-sku-dialog__footer">
         <Button onClick={onClose}>关闭</Button>
-        <Button type="primary" disabled={!eligible} onClick={onApply}>申请清货</Button>
+        <Button type="primary" disabled={!eligible || !onApply} onClick={onApply}>申请清货</Button>
       </div>
     </div>
   </Modal>;
@@ -378,7 +379,7 @@ function clearanceEventV53(event: ClearanceTaskEventV53) {
   };
 }
 
-export function ClearanceDialogs({taskApplication,products,data,onChange,role,readOnly=false,applicant,setApplicant,manualOpen,setManualOpen,taskId,setTaskId,apply,setApply}:ModalsProps){
+export function ClearanceDialogs({canRequest=false,canComplete=false,taskApplication,products,data,onChange,role,readOnly=false,applicant,setApplicant,manualOpen,setManualOpen,taskId,setTaskId,apply,setApply}:ModalsProps){
  const [manualSelection,setManualSelection]=useState<string[]>([]);
  const [manualWizardActive,setManualWizardActive]=useState(false);
  const [manualSearch,setManualSearch]=useState("");
@@ -452,6 +453,7 @@ const taskProductV7 = task ? findProduct(task.lines[0]?.id) : undefined;
  };
  const change=(patch:Partial<StoredClearance>)=>{if(readOnly){void message.warning("当前仅开放真实清货数据查询");return;}onChange({...data,...patch});};
  const begin=(ids:string[],source:"auto"|"manual",editId?:string,preserveSelection=false)=>{
+  if(!canRequest)return;
   if(!ids.length)return;
   const ps=ids.map(findProduct);
   if(ps.some(x=>!x)){void message.error("未找到商品 ID");return;}
@@ -530,6 +532,7 @@ const reasonAliases: Record<string,string> = {
   ? Math.min(100,Math.round(totalPlannedQuantity/totalAvailable*100))
   : 0;
  const submit=async (values:ApplyValues)=>{
+  if(!canRequest)return;
   if(!apply || applyProducts.length!==1){void message.error("一次只能申请一个WFS商品");return;}
   const selected=applyProducts[0];
   const identity=selected.id.split("::");
@@ -647,7 +650,7 @@ const reasonAliases: Record<string,string> = {
     data={data}
     role={role}
     onClose={() => setApplicant(null)}
-    onApply={() => begin([product.id], data.manual.includes(product.id) ? "manual" : "auto")}
+    onApply={canRequest ? () => begin([product.id], data.manual.includes(product.id) ? "manual" : "auto") : undefined}
     onRemoveManual={() => setRemoveTarget(product.id)}
   />}
 
@@ -1240,7 +1243,7 @@ const reasonAliases: Record<string,string> = {
     <span>审批在独立审批工作台完成；执行中的任务可经权限校验后人工完成。</span>
     <Space size={12}>
       <Button onClick={()=>setTaskId(null)} disabled={completingV53}>关闭</Button>
-      {task.status==="running"&&!readOnly&&
+      {task.status==="running"&&canComplete&&!readOnly&&
         <Button type="primary" className="task-v7-complete-action" disabled={completingV53} onClick={()=>{setCompleteNoteV53("");setCompleteOpenV53(true);}}>
           完成清货
         </Button>}
@@ -1251,7 +1254,7 @@ const reasonAliases: Record<string,string> = {
 </Modal>
   <Modal
     title="确认完成清货"
-    open={completeOpenV53&&task?.status==="running"}
+    open={canComplete&&completeOpenV53&&task?.status==="running"}
     centered
     destroyOnHidden
     maskClosable={!completingV53}

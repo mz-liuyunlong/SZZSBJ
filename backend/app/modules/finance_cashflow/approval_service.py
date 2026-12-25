@@ -25,6 +25,8 @@ from app.modules.finance_cashflow.schemas import (
 )
 from app.modules.finance_cashflow.service import CashflowService
 
+from .access import JournalAccess
+
 LOCKED_STAGES = frozenset({journal.STAGE_OK1, journal.STAGE_OK2})
 FEN = Decimal("0.01")
 
@@ -188,8 +190,8 @@ class ApprovalService:
         self.session.commit()
         return done
 
-    def list_approvals(self) -> list[CashflowApprovalRead]:
-        cash = CashflowService(self.session, self.settings)
+    def list_approvals(self, *, access: JournalAccess | None = None) -> list[CashflowApprovalRead]:
+        cash = CashflowService(self.session, self.settings, access=access)
         result, _by_uid, _states = cash._compute()
         by_ref: dict[str, list[journal.ComputedLine]] = defaultdict(list)
         for item in result.lines:
@@ -197,6 +199,9 @@ class ApprovalService:
                 by_ref[ref].append(item)
         rate_of = cash._usd_rate_lookup()
         rows = sorted(cash.approval_rows(), key=lambda row: row.serial_number, reverse=True)
+        if access and not access.full:
+            allowed = access.visible_refs(self.session)
+            rows = [row for row in rows if row.serial_number in allowed]
         by_serial = {row.serial_number: row for row in rows}
         shares = {
             item.source.line_uid: _line_shares(item, by_serial, rate_of(item.source.business_date))

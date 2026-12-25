@@ -233,6 +233,7 @@ const columnGroups: RuntimeColumnGroup[] = [
 ];
 
 interface ListingManagementPageProps {
+  permissions?: readonly string[];
   page: NavigationPage;
 }
 
@@ -251,7 +252,12 @@ interface ListingGptAnalysisFormValues {
   adAnalysisUrl: string;
 }
 
-function ListingManagementPage({ page }: ListingManagementPageProps) {
+function ListingManagementPage({ page, permissions = [] }: ListingManagementPageProps) {
+  const allowed = (action: string) => permissions.includes("*") ||
+    permissions.includes(`action:products:listing-management:${action}`);
+  const canExport = allowed("export");
+  const canArchive = allowed("archive");
+  const canRestore = allowed("restore");
   const [messageApi, messageContextHolder] = message.useMessage();
   const [gptAnalysisForm] = Form.useForm<ListingGptAnalysisFormValues>();
   const [managedTags, setManagedTags] = useState<CustomProductTag[]>([]);
@@ -1051,7 +1057,7 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
     <PageShell page={page}>
       {messageContextHolder}
       <ListingRuleConfigDrawer open={ruleConfigOpen} onClose={() => setRuleConfigOpen(false)} />
-      <ListingEvaluationMonitor open={evaluationMonitorOpen} onClose={() => setEvaluationMonitorOpen(false)} />
+      <ListingEvaluationMonitor canManage={permissions.includes("*") || permissions.includes("action:products:listing-management:manage-followups")} open={evaluationMonitorOpen} onClose={() => setEvaluationMonitorOpen(false)} />
       <div ref={listingManagementPageRootRef} className="listing-management">
         <Card size="small" className="listing-management__page-card">
           <div className="listing-management__title-row">
@@ -1078,7 +1084,7 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
               onOpenRuleConfig={() => setRuleConfigOpen(true)}
               onOpenColumnConfig={() => setColumnConfigOpen(true)}
               onDownload={openExportModal}
-              downloadDisabled={isExporting}
+              downloadDisabled={!canExport || isExporting}
               downloadLoading={isExporting}
             />
           </Card>
@@ -1121,8 +1127,8 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
               onSelectionChange={setSelectedRowKeys}
               onOpenDetail={openListingAnalysis}
               onOpenGptAnalysis={openGptAnalysisModal}
-              onArchiveListing={(row) => void handleArchiveListing(row)}
-              onRestoreListing={(row) => void handleRestoreListing(row)}
+              onArchiveListing={canArchive ? (row) => void handleArchiveListing(row) : undefined}
+              onRestoreListing={canRestore ? (row) => void handleRestoreListing(row) : undefined}
               onSetLifecycle={handleSetLifecycleSingle}
               onBatchEditLifecycle={() => {
                 if (!selectedListingRows.length) {
@@ -1132,8 +1138,8 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
                 setBulkLifecycleOpen(true);
               }}
               lifecycleSaving={lifecycleSaving}
-              onBatchArchive={handleBatchArchiveListings}
-              onBatchRestore={handleBatchRestoreListings}
+              onBatchArchive={canArchive ? handleBatchArchiveListings : undefined}
+              onBatchRestore={canRestore ? handleBatchRestoreListings : undefined}
               onBatchSetTags={() => {
                 if (selectedRowKeys.length === 0) {
                   void messageApi.warning("请先选择商品");
@@ -1141,14 +1147,14 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
                 }
                 setBatchTagOpen(true);
               }}
-              onBulkExport={openExportModal}
+              onBulkExport={canExport ? openExportModal : undefined}
               exporting={isExporting}
             />
           </div>
         </Card>
 
         <ListExportModal
-          open={exportModalOpen}
+          open={canExport && exportModalOpen}
           title="导出数据"
           subtitle="配置导出字段"
           columnGroups={listingExportColumnGroups}
@@ -1291,7 +1297,7 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
           title={archiveDialog?.mode === "batch"
             ? `批量归档 ${archiveDialog.rows.length} 个 Listing`
             : "填写归档原因"}
-          open={archiveDialog !== null}
+          open={canArchive && archiveDialog !== null}
           okText={archiveDialog?.mode === "batch" ? "确认批量归档" : "确认归档"}
           cancelText="取消"
           confirmLoading={archiveSubmitting}
@@ -1316,7 +1322,7 @@ function ListingManagementPage({ page }: ListingManagementPageProps) {
 
         <Modal
           title={`批量恢复 ${restoreDialog?.rows.length ?? 0} 个 Listing`}
-          open={restoreDialog !== null}
+          open={canRestore && restoreDialog !== null}
           okText="确认恢复"
           cancelText="取消"
           confirmLoading={restoreSubmitting}

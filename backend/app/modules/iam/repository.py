@@ -231,6 +231,7 @@ class IamRepository:
                     """
                 select
                     u.id,
+                    u.is_super_admin,
                     case
                         when u.is_super_admin = 1 then array['*']::varchar[]
                         else coalesce(

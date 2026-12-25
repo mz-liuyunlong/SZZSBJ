@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import has_permission, require_permission
+from app.core.permissions import has_permission, require_any_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.data_pages.daily_sales_export import (
     DAILY_SALES_EXPORT_COLUMNS,
@@ -400,6 +400,7 @@ def order_profit_trend(
 
 @router.post(
     f"{_LISTING_REGISTRY.route_path}/export/batch-search",
+    dependencies=[Depends(require_any_permission("page:products:listing-management:view"))],
     response_class=Response,
     responses=ERRORS,
 )
@@ -425,6 +426,7 @@ def export_listing_management_batch_search(
 
 @router.get(
     "/api/listings/walmart/export",
+    dependencies=[Depends(require_any_permission("page:products:listing-management:view"))],
     response_class=Response,
     responses=ERRORS,
 )
@@ -644,6 +646,7 @@ def set_listing_lifecycle_batch(
 
 @router.post(
     f"{_LISTING_REGISTRY.route_path}/{{listing_id}}/archive",
+    dependencies=[Depends(require_any_permission("page:products:listing-management:view"))],
     response_model=SuccessEnvelope[ListingArchiveActionData, Any],
     responses=ERRORS,
 )
@@ -669,6 +672,7 @@ def archive_listing_management_item(
 
 @router.post(
     f"{_LISTING_REGISTRY.route_path}/{{listing_id}}/restore",
+    dependencies=[Depends(require_any_permission("page:products:listing-management:view"))],
     response_model=SuccessEnvelope[ListingArchiveActionData, Any],
     responses=ERRORS,
 )
@@ -825,6 +829,7 @@ def summary_listing_exact(
 
 @router.post(
     f"{_LISTING_REGISTRY.route_path}/export/query",
+    dependencies=[Depends(require_any_permission("page:products:listing-management:view"))],
     response_class=Response,
     responses=ERRORS,
 )

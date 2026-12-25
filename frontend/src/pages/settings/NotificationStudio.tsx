@@ -1684,7 +1684,7 @@ function Editor({
               <section className="preview">
                 <h2>
                   <EyeOutlined />
-                  消息预览<small>示例数据</small>
+                  消息预览<small>仅供配置，试发使用固定示例。正式发送不含自定义标题、正文、对象名或链接。个人按当前权限过滤，条件无权则不发。群及机器人仅接收任务状态通用提醒。</small>
                 </h2>
                 <div className="stage">
                   <div className="bot">

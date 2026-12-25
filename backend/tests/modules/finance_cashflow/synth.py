@@ -356,3 +356,17 @@ def pingpong(data):
             ]
         )
     return xlsx(rows)
+
+
+def journal_users(session, first_id: int):
+    """The three journal participants must exist in IAM, even for service-level tests."""
+    from sqlalchemy import text
+
+    session.execute(
+        text(
+            "insert into app_users(id,username,password_hash,is_active,is_super_admin,"
+            "created_at,updated_at) "
+            "values(:uid,:name,'!',1,0,now(),now())"
+        ),
+        [{"uid": uid, "name": f"journal_fixture_{uid}"} for uid in range(first_id, first_id + 3)],
+    )

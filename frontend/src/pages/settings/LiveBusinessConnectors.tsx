@@ -50,27 +50,23 @@ export default function LiveBusinessConnectors({ canManage, category, keyword, s
     setLoading(true);
     try {
       const [connectors, loadedRoutes, loadedTemplates, loadedDeliveries] = await Promise.all([
-        listBusinessConnectors(), listFeishuRoutes(), listNotificationTemplates(), listNotificationDeliveries(),
+        listBusinessConnectors(), listFeishuRoutes(), listNotificationTemplates(), canManage ? listNotificationDeliveries() : [],
       ]);
       setItems(connectors); setRoutes(loadedRoutes); setTemplates(loadedTemplates); setDeliveries(loadedDeliveries);
       setError(false);
       void listBusinessUsage().then(setUsage).catch(() => setUsage(null));
-      void listAIUsage().then(setAIUsage).catch(() => setAIUsage([]));
+      if (canManage) void listAIUsage().then(setAIUsage).catch(() => setAIUsage([]));
     } catch {
       setError(true);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManage]);
   useEffect(() => {
-    void Promise.all([
-      listBusinessConnectors(), listFeishuRoutes(), listNotificationTemplates(), listNotificationDeliveries(),
-    ]).then(([connectors, loadedRoutes, loadedTemplates, loadedDeliveries]) => {
-      setItems(connectors); setRoutes(loadedRoutes); setTemplates(loadedTemplates); setDeliveries(loadedDeliveries);
-      setError(false);
-      void listBusinessUsage().then(setUsage).catch(() => setUsage(null));
-    }).catch(() => setError(true)).finally(() => setLoading(false));
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => { if (active) void refresh(); });
+    return () => { active = false; };
+  }, [refresh]);
   const openConnector = (item?: BusinessConnector) => {
     setEditing(item ?? null);
     setDrawer("connector");
@@ -149,12 +145,12 @@ export default function LiveBusinessConnectors({ canManage, category, keyword, s
       <span>AI 费用：按已配置的估算单价计量，最终以服务商账单为准</span>
     </div>}
     <div className="business-config__draft-heading"><strong>发送记录</strong></div>
-    <Table<NotificationDelivery> size="small" rowKey="id" dataSource={deliveries} pagination={{ pageSize: 10 }}
+    <Table<NotificationDelivery> size="small" rowKey="id" dataSource={canManage ? deliveries : []} pagination={{ pageSize: 10 }}
       columns={[{ title: "事件", dataIndex: "event_key" }, { title: "状态", dataIndex: "status" },
         { title: "尝试", dataIndex: "attempts" }, { title: "失败码", dataIndex: "error_code" }, { title: "创建时间", dataIndex: "created_at" }]}/>
     </>}
     {(section === "usage" || section === "all") && showAI && <><div className="business-config__draft-heading"><strong>AI 单次调用明细</strong></div>
-      <Table<AIUsageRow> size="small" rowKey="id" dataSource={aiUsage} pagination={{ pageSize: 10 }}
+      <Table<AIUsageRow> size="small" rowKey="id" dataSource={canManage ? aiUsage : []} pagination={{ pageSize: 10 }}
         columns={[
           {title: "时间", dataIndex: "created_at"},
           {title: "模型", dataIndex: "model"},

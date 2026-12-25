@@ -23,5 +23,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A concurrent DROP commits earlier revisions before a later guard can refuse
+    # the rollback. Keep downgrades past 0138 atomic, including relative targets.
+    destination = op.get_context().opts.get("destination_rev")
+    if destination is not None and destination != down_revision:
+        op.drop_index(_INDEX, table_name=_TABLE)
+        return
     with op.get_context().autocommit_block():
         op.drop_index(_INDEX, table_name=_TABLE, postgresql_concurrently=True)

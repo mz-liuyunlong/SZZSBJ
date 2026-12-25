@@ -64,7 +64,10 @@ function RoleDataScopeEditor({
           />
         ) : (
           <div className="role-management__data-scope-list">
-            {items.map((item, index) => (
+            {items.filter((item) => item.scopeType === "finance_store").map((item) => (
+              <Tag key={item.scopeValue}>财务店铺（WFS / ADS，只读） {item.scopeValue}</Tag>
+            ))}
+            {items.map((item, index) => item.scopeType === "finance_store" ? null : (
               <div
                 className="role-management__data-scope-row"
                 key={`${item.scopeType}-${index}`}

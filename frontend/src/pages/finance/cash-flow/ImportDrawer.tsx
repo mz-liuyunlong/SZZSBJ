@@ -3,10 +3,12 @@
  * 内容取自「数据导入」的「现金流账户报表」一项：交表节点、文件格式、各账户最近一次导入与覆盖范围。
  * 开发环境读 imports.json，上传按钮置灰（LOCKED_TIP）；正式构建读接口，可以上传。交表人一律写角色。
  */
+import { journalRequestId } from "./journalRequestId";
 import { Alert, Button, Descriptions, Drawer, Space, Table, Tag, Tooltip, Typography } from "antd";
+import { BackendRequestError } from "@/api/backendApi";
 import { useRef, useState } from "react";
 import { LOCKED_TIP } from "@/pages/finance/FinanceBoardFrame";
-import { cashErrorText, nextImportNode, uploadStatement, useLiveJournal, useRefreshJournal, type ApiAccount, type ApiFileResult } from "@/pages/finance/cash-flow/journalApi";
+import { cashErrorText, nextImportNode, uploadStatement, useImportRecords, type ImportRecord, useLiveJournal, useRefreshJournal, type ApiAccount, type ApiFileResult } from "@/pages/finance/cash-flow/journalApi";
 import { useImportsSnapshot, type ImportDetail } from "@/pages/finance/localFinData";
 import EmptyState from "@/shared/states/EmptyState";
 
@@ -71,7 +73,7 @@ function DemoImportDrawer({ open, onClose }: { open: boolean; onClose: () => voi
       {snapshot.isPending && <Typography.Text type="secondary">正在读取本地预览数据…</Typography.Text>}
       {snapshot.error && <EmptyState title="本地预览数据未就绪" description={(snapshot.error as Error).message} />}
       {snapshot.data && !item && <EmptyState title="没有流水导入的配置" description="imports.json 里没有「现金流账户报表」这一项" />}
-      {item && <DrawerBody node={item.node} description={snapshot.data?.meta.note} name={item.name} nextNode={item.next_node ?? ""} cover={item.cover} stale={item.stale} details={details} missing={details.filter((row) => row.missing).length} footer="本地预览不能上传，按钮置灰；正式上传等流水导入的后端接口上线后开放。导入历史、失败记录以后也放在这里。" />}
+      {item && <DrawerBody node={item.node} description={snapshot.data?.meta.note} name={item.name} nextNode={item.next_node ?? ""} cover={item.cover} stale={item.stale} details={details} missing={details.filter((row) => row.missing).length} footer="本地预览不能上传，按钮置灰；正式上传等流水导入的后端接口上线后开放。" />}
     </Drawer>
   );
 }
@@ -92,7 +94,7 @@ function LiveImportDrawer({ open, onClose }: { open: boolean; onClose: () => voi
   const upload = async (files: File[]) => {
     if (!files.length) return;
     setUploading(true);
-    const importId = crypto.randomUUID();
+    const importId = journalRequestId();
     const started = files.map((file, index): UploadRow => ({ key: `${importId}-${index}`, name: file.name }));
     setRows(started);
     for (const [index, file] of files.entries()) {
@@ -100,7 +102,18 @@ function LiveImportDrawer({ open, onClose }: { open: boolean; onClose: () => voi
         setRows((current) => current.map((row, position) => (position === index ? { ...row, error: "超过 20MB，未上传" } : row)));
         continue;
       }
-      const patch: Partial<UploadRow> = await uploadStatement(file, importId).then((result) => ({ result }), (error: unknown) => ({ error: cashErrorText(error) }));
+      let patch: Partial<UploadRow>;
+      try {
+        patch = { result: await uploadStatement(file, importId) };
+      } catch (error) {
+        if (error instanceof BackendRequestError && error.status === 403) {
+          setRows((current) => current.map((row, position) => position < index ? row : {
+            ...row, error: position === index ? cashErrorText(error) : "权限不足，已停止上传",
+          }));
+          break;
+        }
+        patch = { error: cashErrorText(error) };
+      }
       setRows((current) => current.map((row, position) => (position === index ? { ...row, ...patch } : row)));
     }
     setUploading(false);
@@ -128,6 +141,29 @@ function LiveImportDrawer({ open, onClose }: { open: boolean; onClose: () => voi
 
 function ImportDrawer({ open, live, onClose }: { open: boolean; live?: boolean; onClose: () => void }) {
   return live ? <LiveImportDrawer open={open} onClose={onClose} /> : <DemoImportDrawer open={open} onClose={onClose} />;
+}
+
+export function ImportHistory() {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button onClick={() => setOpen(true)}>导入记录</Button>
+    {open && <HistoryDrawer onClose={() => setOpen(false)} />}
+  </>;
+}
+
+function HistoryDrawer({ onClose }: { onClose: () => void }) {
+  const [page, setPage] = useState(1);
+  const records = useImportRecords(page);
+  return <Drawer open title="流水导入记录" onClose={onClose} size="large">
+    {records.error ? <Alert type="error" message={cashErrorText(records.error)} /> :
+      <Table<ImportRecord> dataSource={records.data?.items} rowKey="import_id" loading={records.isPending}
+        pagination={{ current: page, total: records.data?.total, pageSize: 20, showSizeChanger: false, onChange: setPage }}
+        columns={[
+          { title: "导入时间", render: (_, row) => new Date(row.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Taipei" }) },
+          { title: "状态", render: (_, row) => ({ parsed: "已解析", rejected: "已拒收", voided: "已作废" } as Record<string, string>)[row.status] ?? row.status },
+          { title: "文件", render: (_, row) => row.files.map((file) => file.file_name).join("、") },
+        ]} />}
+  </Drawer>;
 }
 
 export default ImportDrawer;

@@ -1,8 +1,9 @@
 export type PermissionTabKey = "pages" | "actions" | "fields" | "dataScopes" | "audit";
 
-export type RoleDataScopeType = "source_account" | "store" | "owner" | "sku" | "product";
+export type RoleDataScopeType = "source_account" | "store" | "owner" | "sku" | "product" | "cash_account" | "finance_store";
 
 export const scopeTypeOptions: { value: RoleDataScopeType; label: string }[] = [
+  { value: "cash_account", label: "资金账户（账户编号）" },
   { value: "source_account", label: "数据源账号" },
   { value: "store", label: "店铺" },
   { value: "owner", label: "负责人" },

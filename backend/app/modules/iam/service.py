@@ -425,6 +425,10 @@ def resolve_principal_from_token(access_token: str) -> Principal | None:
             return None
         user_id = int(session_principal["id"])
         permissions = frozenset(str(key) for key in session_principal["permission_keys"])
-        return Principal(user_id=str(user_id), permissions=permissions)
+        return Principal(
+            user_id=str(user_id),
+            permissions=permissions,
+            is_super_admin=session_principal.get("is_super_admin") == 1,
+        )
     finally:
         session.close()

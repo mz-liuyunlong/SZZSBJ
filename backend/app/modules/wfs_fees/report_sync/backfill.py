@@ -151,7 +151,7 @@ def store_grants(session: Session, actor: str, source: str, permission: str) -> 
     sources = repo.resolve_user_data_scope(user_id=uid, scope_type="source_account")
     if not {source, "*"}.intersection(sources):
         return set()
-    return repo.resolve_user_data_scope(user_id=uid, scope_type="store")
+    return repo.resolve_user_data_scope(user_id=uid, scope_type="finance_store")
 
 
 def actor_stores(
@@ -270,8 +270,24 @@ def authorize_targets(
         raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
 
 
+def full_pull_allowed(session: Session, actor: str, source: str) -> bool:
+    # A full manual tick may claim jobs for any configured store.
+    return all(
+        "*" in store_grants(session, actor, source, key)
+        for key in (
+            "page:finance:wfs-fees:view",
+            "action:finance:wfs-fees:sync",
+            "field:finance:wfs-fees:amount",
+        )
+    )
+
+
 def scoped_step_block(session: Session, job: WalmartWfsReportJob) -> str | None:
     if job.last_run_id is None:
+        if job.origin == "manual" and not full_pull_allowed(
+            session, job.requested_by or "", job.source_account_ref
+        ):
+            return "DATA_SCOPE_DENIED"
         return None
     run = session.get(IntegrationSyncRun, job.last_run_id)
     if run is None or run.config_id is None:

@@ -864,3 +864,25 @@ def test_manual_attach_unknown_number_is_404(session):
     assert caught.value.status_code == 404
     assert "先同步再挂" in str(caught.value)
     assert caught.value.code == J.ERR_APPROVAL_NOT_FOUND
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_revoked_journal_sync_fails_before_any_external_request(session, retry):
+    from unittest.mock import Mock
+
+    from app.modules.finance_cashflow.access import SYNC_REASON
+
+    origin = make_run(session)
+    origin.requested_by = "9100212"
+    origin.reason = SYNC_REASON
+    session.flush()
+    run = origin
+    if retry:
+        run = make_run(session, "retry")
+        run.retry_of_run_id = origin.id
+        run.requested_by = "other"
+    client = Mock()
+    _, result = execute(session, client, run)
+    assert result.status == "failed"
+    assert run.error_code == "SYNC_FEISHU_APPROVAL_PERMISSION_REVOKED"
+    assert not client.mock_calls

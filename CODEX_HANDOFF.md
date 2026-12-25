@@ -37,6 +37,51 @@ fin-ad-fix-1222 基于 232f970c，整合 #494 与 #495 的改动及归期和零�
 - 保留原始证据和冻结月份。未上线或重算生产。上线后按授权复核相邻月份再处理未冻结快照，旧快照不自动改变。回退应用版本即可恢复原计算入口。
 - 验证覆盖同店两期、跨月重复、SEM 发票、渠道零值、自动归店后利润不变、商品筛选、权限与浏览器页面。
 
+# 角色权限第一阶段 · 本地联调交接
+
+## #511 历史初审纠正 C01–C05
+
+已集成 main d0f41b9d。[迁移复验与新增模块权限清单](docs/delivery/rbac-phase1/main-permissions.md) 中 M1–M8 待确认，自动补权未扩围。
+
+[操作与 247 验收](docs/delivery/rbac-phase1/correction.md)。0139 先纠正，重做预测，再升级 0145 和独立补权。无后续变化才允许反向补偿。原 380 笔只核对。合成库完成撤销、复审和浏览器两条审核路径。未接触生产，生产清单、窗口和执行另批。
+
+## #511 上线自动补权专项
+
+S01–S08 已按批准方案实现。先阅读[执行和回退手册](docs/delivery/rbac-phase1/grants.md)及[247 验收](docs/delivery/rbac-phase1/grants-acceptance.md)。工具仅在受控窗口内手动执行，不随迁移或服务启动执行。日记账 HTTP 请求编号及录错提示已修复。真实授权、上线和合并尚未执行，原有 Alembic 全局历史差异披露继续有效。下文为早期交接记录。
+
+2026-12-24 · 基线 `5218145c` · 本地分片已实现，待验收。本文与下方历史交接分开阅读。
+
+## 工作树与集成
+
+原评审工作树 `1ac4/SZZSBJ` 保留批准稿、数据源决策、BL01 合成差异和回归清单。各实现目录均位于同级 `rbac1/<分片>`，分支前缀 `codex/rbac1-`。`bl02` 集成分支包含复核后的最终修正，各分片保留为实现快照。独立工作树基于同一基线，涉及共享文件和迁移时，须按依赖顺序集成后验证。
+
+|分片|改动与核对重点|
+|---|---|
+|[A01](docs/delivery/rbac-phase1/a01-CODEX_HANDOFF.md)、[A02](docs/delivery/rbac-phase1/a02-CODEX_HANDOFF.md)|Listing 查询、导出、归档、恢复、跟进分开。两片需合并同一页面和请求策略|
+|[A03](docs/delivery/rbac-phase1/a03-CODEX_HANDOFF.md)|清货申请、本人撤销、重算、销量核对、完成分开|
+|[A04](docs/delivery/rbac-phase1/a04-CODEX_HANDOFF.md)、[A05](docs/delivery/rbac-phase1/a05-CODEX_HANDOFF.md)|采集授权与任务中心分开。异常单独处理。保留业务停用限制|
+|[A06](docs/delivery/rbac-phase1/a06-CODEX_HANDOFF.md)|业务配置读取单独授权，真实测试、审计和敏感明细保持受限|
+|[A07](docs/delivery/rbac-phase1/a07-CODEX_HANDOFF.md)|角色名称与授权差异校验。省略列表保持原值，空数组清空，显式 null 拒绝|
+|[J01-S](docs/delivery/rbac-phase1/j01-s-CODEX_HANDOFF.md)、[J01-R](docs/delivery/rbac-phase1/j01-r-CODEX_HANDOFF.md)、[J01-H](docs/delivery/rbac-phase1/j01-h-CODEX_HANDOFF.md)|资金范围、审核证据、高危拒绝先行|
+|[J01-G](docs/delivery/rbac-phase1/j01-g-CODEX_HANDOFF.md)、[J01-U](docs/delivery/rbac-phase1/j01-u-CODEX_HANDOFF.md)|先合入服务端，再开放页面动作。见[接口和操作说明](docs/api/finance-cashflow-import.md)|
+
+## 验收证据
+
+见[验收记录](docs/delivery/rbac-phase1/acceptance.md)。本地验证包含隔离 PostgreSQL、四个浏览器会话、分片集成、账户月结并发与带授权回退保护。分片文档中的待验收状态为集成前快照。
+
+## 评审边界
+
+- 负责人确认由 BL02 汇总提交单个 PR。已有业务分片不再分别提 PR。基于 main e26b7bbb 联调，保留原任务中心的多店补拉逻辑。
+- [最终验收记录](docs/delivery/rbac-phase1/acceptance.md)补充本节早期测试。按账户和业务月自动锁定，范围外人工配对号隐藏，手工录入使用日记账范围内的账户。
+- 不变更线上授权。切换前按 D4 确认已有动作持有人及实际资金范围，未配置资金范围将拒绝读取。
+- D3 所列高危动作暂停，审批与补偿流程未开放。保守计入历史经办人。全局 Alembic 检查仍包含基线差异，已按负责人决定比较独立空库的结构。
+
+## 回退
+
+停止相应写入，保存脱敏授权差异和审计记录，先回退前端，再按依赖逆序回退后端。已分配新权限或资金范围的数据库应先核对分配与拒绝项，迁移保护触发时停止。不得删除历史流水、审计记录、拒绝项来强行降级。
+
+---
+
 # 店铺结算利润按沃尔玛实际扣款汇总 · 2026-12-22
 
 fin-store-total-1222，基于 232f970c。按已确认 PRP 使用分期实扣口径，商品日报、店铺实扣并列核差。已知仓储和广告先计入，入仓及公司项剔除。沿用既有权限和月结冻结规则。未新增表、任务或迁移。

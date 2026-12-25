@@ -508,3 +508,194 @@ def test_switching_a_usd_account_to_manual_is_rejected(session: Session) -> None
     admin = AccountAdminService(session)
     with pytest.raises(AccountRejectedError, match="手工账户只记人民币"):
         admin.update(_usd_bank(admin), CashAccountUpdate(provider="manual", identity={}))
+
+
+def test_manual_three_person_review_with_access(service, session):
+    from app.core.api import ApiError
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
+    from app.modules.finance_cashflow.schemas import CashflowLineEventRequest
+    from app.modules.iam.rbac_repository import RbacRepository
+    from tests.modules.finance_cashflow.synth import journal_users
+
+    journal_users(session, 101)
+    key = new_cash(session)
+    assert RbacRepository(session).registered_cash_accounts({key, "absent"}) == {key}
+
+    def login(uid, action):
+        service.access = JournalAccess(
+            Principal(uid, frozenset({PAGE, PREFIX + action})), frozenset({key})
+        )
+        service.access.check_accounts(key)
+
+    login("101", "manual-entry")
+    created = create_manual_line(
+        session,
+        ManualLineCreate(
+            account_key=key,
+            business_date=date(2026, 10, 1),
+            direction="out",
+            amount=Decimal("8.50"),
+            description="合成费用",
+            category_code="G01",
+            idempotency_key="entry-rbac-test",
+        ),
+        actor="101",
+        request_id="create",
+    )
+
+    def apply(uid, action, kind, version, **payload):
+        login(uid, action)
+        service.access.check_event(kind)
+        return service.post_event(
+            created.line_uid,
+            CashflowLineEventRequest(
+                kind=kind,
+                payload=payload,
+                expected_version=version,
+                idempotency_key=f"test-{uid}-{kind}",
+            ),
+            actor=uid,
+            request_id="review",
+        )
+
+    assert apply("101", "edit-text", "set_text", 0, memo="合成备注").version == 1
+    with pytest.raises(ApiError):
+        apply("101", "review1", "review1_pass", 1)
+    assert apply("102", "review1", "review1_pass", 1).version == 2
+    with pytest.raises(ApiError):
+        apply("102", "review2", "review2_pass", 2)
+    assert apply("103", "review2", "review2_pass", 2).stage == "ok2"
+
+
+def test_live_role_sessions_and_month_close(service, session, monkeypatch):
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.main import create_app
+    from app.modules.finance_cashflow.access import PAGE, PREFIX
+    from app.modules.iam.security import hash_password
+
+    key = new_cash(session)
+    factory = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
+    monkeypatch.setattr("app.modules.iam.service.get_session_factory", lambda: factory)
+    from functools import cache
+
+    monkeypatch.setattr("app.db.session.get_session_factory", cache(lambda: factory))
+    password = uuid4().hex
+    digest = hash_password(password)
+    roles = {}
+    for n, ops in enumerate([[], ["manual-entry", "edit-text"], ["review1"], ["review2"]]):
+        role = roles[n] = uuid4()
+        args = dict(uid=9182300 + n, role=role, name=f"journal_test_{n}", digest=digest, key=key)
+        for statement in [
+            "insert into app_users (id,username,password_hash,is_active,is_super_admin,"
+            "display_name,created_at,updated_at) values (:uid,:name,:digest,1,0,:name,now(),now())",
+            "insert into app_roles (id,role_key,name,is_system,created_at,updated_at,"
+            "version) values (:role,:name,:name,0,now(),now(),1)",
+            "insert into app_user_roles(user_id,role_id,created_at) values(:uid,:role,now())",
+            "insert into app_role_data_scopes(role_id,scope_type,scope_value,created_at) "
+            "values(:role,'cash_account',:key,now())",
+        ]:
+            session.execute(text(statement), args)
+        for perm in [PAGE, *[PREFIX + op for op in ops]]:
+            session.execute(
+                text(
+                    "insert into app_role_permissions(role_id,permission_key,created_at) "
+                    "values(:role,:perm,now())"
+                ),
+                dict(role=role, perm=perm),
+            )
+
+    with TestClient(create_app()) as client:
+        auth = []
+        for n in roles:
+            login = client.post(
+                "/api/auth/login", json={"username": f"journal_test_{n}", "password": password}
+            )
+            assert login.status_code == 200, login.text
+            auth.append({"Authorization": "Bearer " + login.json()["data"]["access_token"]})
+        base = "/api/finance/cashflow"
+        manual = base + "/manual-lines"
+        body = dict(
+            account_key=key,
+            business_date="2025-02-03",
+            direction="in",
+            amount="5.10",
+            description="合成",
+            category_code="G01",
+        )
+        assert client.post(manual, json=body, headers=auth[0]).status_code == 403
+        result = client.post(manual, json=body, headers=auth[1])
+        assert result.status_code == 201, result.text
+        uid = result.json()["data"]["line_uid"]
+
+        def send(n, kind, version, **payload):
+            return client.post(
+                f"{base}/lines/{uid}/events",
+                headers=auth[n],
+                json=dict(
+                    kind=kind,
+                    expected_version=version,
+                    idempotency_key=uuid4().hex,
+                    payload=payload,
+                ),
+            )
+
+        assert send(1, "set_text", 0, memo="备注").status_code == 200
+        assert send(2, "review1_pass", 1).status_code == 200
+        assert send(3, "review2_pass", 2).status_code == 200
+        assert client.get(base + "/lines", headers=auth[0]).json()["data"]["items"][0][
+            "month_closed"
+        ]
+        assert send(1, "set_text", 3, memo="禁止").status_code == 409
+        assert client.post(manual, json=body, headers=auth[1]).status_code == 409
+        body["business_date"] = "2025-03-03"
+        assert client.post(manual, json=body, headers=auth[1]).status_code == 201
+        # An explicit user denial overrides the same session's inherited grant.
+        session.execute(
+            text(
+                "insert into app_user_data_scope_denials(user_id,scope_type) "
+                "values(9182300,'cash_account')"
+            )
+        )
+        assert client.get(base + "/lines", headers=auth[0]).status_code == 403
+        session.execute(
+            text(
+                "delete from app_user_data_scope_denials "
+                "where user_id=9182300 and scope_type='cash_account'"
+            )
+        )
+        assert client.get(base + "/lines", headers=auth[0]).status_code == 200
+        for n in roles:
+            session.execute(
+                text("delete from app_role_permissions where role_id=:role"), dict(role=roles[n])
+            )
+            assert client.get(base + "/lines", headers=auth[n]).status_code == 403
+
+
+def test_month_guard_uses_business_month_not_review_timestamp(service, session):
+    from app.modules.finance_cashflow.manual_lines import _today
+    from app.modules.finance_cashflow.month_guard import closed_months
+
+    key = new_cash(session)
+    today = _today()
+    past = date(2025, 1, 1)
+    assert not closed_months(session, {key})
+    previous = manual(session, key, "2", "in", past)
+    current = manual(session, key, "3", "in", today)
+    other = manual(session, key, "4", "in", past)
+    for row in (previous, current):
+        service._state_for_update(row.line_uid).stage = "ok2"
+    session.flush()
+    assert not closed_months(session, {key})
+    state = service._state_for_update(other.line_uid)
+    state.stage = "rej2"
+    session.flush()
+    assert not closed_months(session, {key})
+    state.stage = "ok2"
+    session.flush()
+    assert closed_months(session, {key}) == {(key, past)}

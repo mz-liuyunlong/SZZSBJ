@@ -70,7 +70,7 @@ test("clearing a user range denies it until the admin explicitly inherits it", a
   await dialog.getByRole("button", { name: "保存用户范围" }).click();
   await expect(dialog).toHaveCount(0);
   expect(writes[0]).toEqual({
-    items: [], expected_version: "a".repeat(64), inherit_scope_types: [], deny_scope_types: [],
+    items: [], replace_cash_accounts: true, expected_version: "a".repeat(64), inherit_scope_types: [], deny_scope_types: [],
   });
 
   await page.getByRole("button", { name: "数据范围", exact: true }).click();
@@ -81,7 +81,7 @@ test("clearing a user range denies it until the admin explicitly inherits it", a
   await dialog.getByRole("button", { name: "保存用户范围" }).click();
   await expect(dialog).toHaveCount(0);
   expect(writes[1]).toEqual({
-    items: [], expected_version: "b".repeat(64),
+    items: [], replace_cash_accounts: true, expected_version: "b".repeat(64),
     inherit_scope_types: ["source_account"], deny_scope_types: [],
   });
 });

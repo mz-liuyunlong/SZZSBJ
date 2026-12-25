@@ -317,6 +317,9 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("products_new_product_analysis", "request", "申请新品采购", 30),
     ActionDefinition("products_new_product_analysis", "review", "审核新品采购申请", 40, "high"),
     ActionDefinition("products_new_product_analysis", "tracking", "人工判定打品结果", 50),
+    ActionDefinition("products_clearance_center", "cancel", "撤销本人清货申请", 70, "high"),
+    ActionDefinition("products_clearance_center", "recalculate", "重算清货数据", 71, "high"),
+    ActionDefinition("products_clearance_center", "reconcile", "核对清货销量及状态", 72, "high"),
     ActionDefinition("products_listing_management", "export", "导出Listing", 10),
     ActionDefinition("products_listing_management", "manage_tags", "管理标签", 20),
     ActionDefinition("products_listing_management", "archive", "归档Listing", 30, "high"),
@@ -338,8 +341,11 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("operations_plan", "edit", "编辑运营计划", 20),
     ActionDefinition("operations_plan", "import", "导入运营计划", 30),
     ActionDefinition("pmc_purchase_board", "override", "维护采购周期覆盖", 10, "high"),
+    ActionDefinition("data_center_walmart_remote", "create", "创建远程采集任务", 70, "high"),
+    ActionDefinition("data_center_walmart_remote", "recover", "恢复远程采集任务", 71, "high"),
     ActionDefinition("data_center_task_center", "configure", "维护同步配置", 10),
     ActionDefinition("data_center_task_center", "execute", "执行同步任务", 20, "high"),
+    ActionDefinition("data_center_task_center", "handle_anomaly", "处理同步异常", 70, "high"),
     ActionDefinition("settings_fee_rules", "edit", "维护费用规则", 10),
     ActionDefinition("settings_fee_rules", "recalculate", "执行规则重算", 20, "high"),
     ActionDefinition("settings_user_management", "create", "新增用户", 10),
@@ -355,6 +361,37 @@ ACTIONS: tuple[ActionDefinition, ...] = (
         70,
         "high",
     ),
+    ActionDefinition(
+        "finance_cash_flow", "journal_imports_view", "日记账 · 查看导入记录", 70, "normal"
+    ),
+    ActionDefinition("finance_cash_flow", "journal_import", "日记账 · 导入流水", 71, "high"),
+    ActionDefinition("finance_cash_flow", "journal_manual_entry", "日记账 · 手工录入", 72, "high"),
+    ActionDefinition(
+        "finance_cash_flow", "journal_edit_text", "日记账 · 修改摘要备注", 73, "normal"
+    ),
+    ActionDefinition(
+        "finance_cash_flow", "journal_edit_category", "日记账 · 修改分类", 74, "normal"
+    ),
+    ActionDefinition(
+        "finance_cash_flow", "journal_set_cny", "日记账 · 修改折人民币金额", 75, "high"
+    ),
+    ActionDefinition("finance_cash_flow", "journal_confirm_fee", "日记账 · 确认手续费", 76, "high"),
+    ActionDefinition("finance_cash_flow", "journal_attach", "日记账 · 关联审批单", 77, "high"),
+    ActionDefinition("finance_cash_flow", "journal_detach", "日记账 · 解除关联", 78, "high"),
+    ActionDefinition("finance_cash_flow", "journal_split", "日记账 · 拆分流水", 79, "high"),
+    ActionDefinition("finance_cash_flow", "journal_unsplit", "日记账 · 还原拆分", 80, "high"),
+    ActionDefinition("finance_cash_flow", "journal_pair", "日记账 · 配对流水", 81, "high"),
+    ActionDefinition("finance_cash_flow", "journal_unpair", "日记账 · 取消配对", 82, "high"),
+    ActionDefinition(
+        "finance_cash_flow", "journal_sync_status", "日记账 · 查看同步状态", 83, "normal"
+    ),
+    ActionDefinition("finance_cash_flow", "journal_sync", "日记账 · 同步审批单", 84, "high"),
+    ActionDefinition("finance_cash_flow", "journal_review1", "日记账 · 初审通过", 85, "high"),
+    ActionDefinition("finance_cash_flow", "journal_reject1", "日记账 · 初审驳回", 86, "high"),
+    ActionDefinition("finance_cash_flow", "journal_review2", "日记账 · 终审通过", 87, "high"),
+    ActionDefinition("finance_cash_flow", "journal_reject2", "日记账 · 终审驳回", 88, "high"),
+    ActionDefinition("finance_cash_flow", "journal_close_alert", "日记账 · 关闭异常", 89, "high"),
+    ActionDefinition("finance_cash_flow", "journal_reopen_alert", "日记账 · 重开异常", 90, "high"),
     ActionDefinition("settings_role_management", "create", "新增角色", 10),
     ActionDefinition("settings_role_management", "edit", "编辑角色", 20),
     ActionDefinition(

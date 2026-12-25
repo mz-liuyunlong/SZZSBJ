@@ -302,6 +302,21 @@ export async function createRole(values: RoleFormValues): Promise<RoleManagement
   return toRow(response.data);
 }
 
+export async function saveRoleMetadata(role: RoleManagementRow, values: RoleFormValues) {
+  const result = await backendRequest<BackendRole>(
+    `/api/settings/rbac/roles/${encodeURIComponent(role.roleKey)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: values.name.trim(),
+        description: values.description?.trim() ?? "",
+        expected_version: role.version,
+      }),
+    },
+  );
+  return toRow(result.data);
+}
+
 export async function saveRolePermissions(
   role: RoleManagementRow,
   permissions: RolePermissionState,
@@ -349,7 +364,8 @@ export async function saveRoleDataScopes(
     {
       method: "PUT",
       body: JSON.stringify({
-        items: normalizedItems.map((item) => ({
+        replace_cash_accounts: true,
+        items: normalizedItems.filter((item) => item.scopeType !== "finance_store").map((item) => ({
           scope_type: item.scopeType,
           scope_value: item.scopeValue,
         })),

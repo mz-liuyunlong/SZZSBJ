@@ -152,6 +152,31 @@ class WfsFeeService:
 
     # ------------------------------------------------------------ 导入
 
+    def checked_upload_store(self, content, store_id, period_start, period_end, allowed):
+        from app.core.api import ApiError
+
+        denied = ApiError(code="DATA_SCOPE_DENIED", status_code=403)
+        try:
+            if detect(content) != FEE_SOURCE_INBOUND:
+                raise denied
+            report = parse(
+                content,
+                fee_source=FEE_SOURCE_INBOUND,
+                period_start=period_start,
+                period_end=period_end,
+            )
+        except ParseError as exc:
+            raise denied from exc
+        actual = self._shipment_store(report)
+        if not actual or any(not line.po_number.strip() for line in report.lines):
+            raise denied
+        if (allowed is not None and actual not in allowed) or (store_id and actual != store_id):
+            raise denied
+        prior = self._duplicate_file(hashlib.sha256(content).hexdigest())
+        if (prior and prior.store_id != actual) or self._resolve_store(report, None)[0] != actual:
+            raise denied
+        return actual
+
     def upload(
         self,
         *,
@@ -1177,7 +1202,13 @@ class WfsFeeService:
         row = self.session.get(
             WalmartWfsFeeLine, line_id, with_for_update=True, populate_existing=True
         )
-        if row is None or row.parent_line_id is not None:
+        from .reader import consistent_line
+
+        if (
+            row is None
+            or row.parent_line_id is not None
+            or not consistent_line(self.session, line_id)
+        ):
             raise WfsFeeError(
                 "WFS_FEE_LINE_NOT_FOUND", "这笔费用不存在，或它是分摊子行（请调整原行）", 404
             )

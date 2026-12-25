@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import {
   Alert,
@@ -249,6 +249,22 @@ type Filters = {
 };
 
 export default function AdsBillingPage({ page }: { page: NavigationPage }) {
+  const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 0, refetchOnMount: "always" });
+  const client = useQueryClient();
+  useEffect(() => {
+    if (me.isFetching || me.isError) {
+      client.removeQueries({ queryKey: ["ads-billing-list"] });
+      client.removeQueries({ queryKey: ["ads-reconciliation"] });
+      client.removeQueries({ queryKey: ["ads-invoice"] });
+    }
+  }, [client, me.isFetching, me.isError]);
+  if (me.isPending || me.isFetching) return <PageShell page={page}>正在核对权限…</PageShell>;
+  if (me.isError || !me.data || !hasPermission(me.data.permissions, "page:ads:billing:view"))
+    return <PageShell page={page}><Alert type="warning" message="无法读取广告账单" /></PageShell>;
+  return <AuthorizedBilling key={JSON.stringify([me.data.id, me.data.permissions])} page={page} />;
+}
+
+function AuthorizedBilling({ page }: { page: NavigationPage }) {
   const [tab, setTab] = useState("list");
   const me = useQuery({
     queryKey: ["auth", "current-user"],
@@ -269,7 +285,7 @@ export default function AdsBillingPage({ page }: { page: NavigationPage }) {
   };
   const query = useQuery({
     queryKey: ["ads-billing-list", me.data?.id],
-    enabled: !!me.data,
+    enabled: hasPermission(me.data?.permissions, "page:ads:billing:view"),
     queryFn: async () => (await backendRequest<Listing>(base)).data,
     retry: false,
   });

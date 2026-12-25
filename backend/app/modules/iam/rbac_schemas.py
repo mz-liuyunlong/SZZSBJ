@@ -3,11 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 PermissionType = Literal["page", "action", "field"]
 RiskLevel = Literal["normal", "high"]
-ScopeType = Literal["source_account", "store", "owner", "sku", "product"]
+ScopeType = Literal["source_account", "store", "owner", "sku", "product", "cash_account"]
 
 
 class PermissionItemRead(BaseModel):
@@ -63,10 +63,18 @@ class RbacRoleCreateRequest(BaseModel):
 
 
 class RbacRoleUpdateRequest(BaseModel):
-    permission_keys: list[str]
+    model_config = ConfigDict(extra="forbid")
+    permission_keys: list[str] | None = None
     expected_version: int = Field(ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=64)
     description: str | None = Field(default=None, max_length=255)
+
+    @field_validator("permission_keys", mode="before")
+    @classmethod
+    def reject_explicit_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("省略权限列表表示不修改，清空请使用空列表")
+        return value
 
 
 class UserRoleOptionRead(BaseModel):
@@ -82,7 +90,7 @@ class UserRolesUpdateRequest(BaseModel):
 
 
 class DataScopeEntryRead(BaseModel):
-    scope_type: ScopeType
+    scope_type: ScopeType | Literal["finance_store"]
     scope_value: str
 
 
@@ -99,6 +107,8 @@ class RoleDataScopeRead(BaseModel):
 
 
 class RoleDataScopeUpdateRequest(BaseModel):
+    # Clients predating cash accounts must never erase a financial grant by omission.
+    replace_cash_accounts: bool = False
     model_config = ConfigDict(extra="forbid")
 
     items: list[DataScopeEntryWrite] = Field(max_length=500)
@@ -118,12 +128,13 @@ class UserDataScopeRead(BaseModel):
 
 
 class UserDataScopeUpdateRequest(BaseModel):
+    replace_cash_accounts: bool = False
     model_config = ConfigDict(extra="forbid")
 
     items: list[DataScopeEntryWrite] = Field(max_length=500)
     expected_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    inherit_scope_types: list[ScopeType] = Field(default_factory=list, max_length=5)
-    deny_scope_types: list[ScopeType] = Field(default_factory=list, max_length=5)
+    inherit_scope_types: list[ScopeType] = Field(default_factory=list, max_length=6)
+    deny_scope_types: list[ScopeType] = Field(default_factory=list, max_length=6)
 
 
 class AuditEventRead(BaseModel):

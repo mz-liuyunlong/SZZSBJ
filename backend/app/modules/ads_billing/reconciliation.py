@@ -22,17 +22,22 @@ from .schemas import ADVERTISERS, Store, Summary
 
 
 def authorized_stores(
-    db: Session, user: Principal, refs: frozenset[str], requested: str | None
+    db: Session,
+    user: Principal,
+    refs: frozenset[str],
+    requested: str | None,
+    *,
+    billing_only: bool = False,
 ) -> list[Store]:
     denied = ApiError(code="DATA_SCOPE_DENIED", status_code=403)
     if (
-        "primary" not in refs
+        (not billing_only and "primary" not in refs)
         or user.user_id == PREVIEW_PRINCIPAL_ID
         or not user.user_id.isdecimal()
     ):
         raise denied
     grants = RbacRepository(db).resolve_user_data_scope(
-        user_id=int(user.user_id), scope_type="store"
+        user_id=int(user.user_id), scope_type="finance_store"
     )
     codes = [c for c in ADVERTISERS if "ads:" + c in refs]
     if not grants or not codes or (requested and requested not in codes):

@@ -53,16 +53,22 @@ def access(
     db: Db,
     user: Annotated[Principal, Depends(require_permission("page:ads:billing:view"))],
     refs: Annotated[frozenset[str], Depends(require_source_account_scope)],
-) -> list[str]:
+) -> dict[str, str]:
     prefix = "pilot" if local() or staging_preview(db) else "ads"
     allowed = sorted(refs.intersection(f"{prefix}:{code}" for code in ADVERTISERS))
     if not allowed:
         raise ApiError(code="FORBIDDEN", status_code=403)
 
-    return allowed
+    from .reconciliation import authorized_stores
+
+    if prefix == "pilot":
+        # The synthetic pilot uses its own explicitly scoped source, never live invoices.
+        return {ref: "" for ref in allowed}
+    stores = authorized_stores(db, user, refs, None, billing_only=True)
+    return {"ads:" + s.store_code: s.store_id for s in stores}
 
 
-ReadRefs = Annotated[list[str], Depends(access)]
+ReadRefs = Annotated[dict[str, str], Depends(access)]
 
 
 def device(user: Annotated[Principal, Depends(require_permission(DEVICE))]) -> None:
@@ -254,9 +260,11 @@ def invoices(request: Request, db: Db, refs: ReadRefs) -> SuccessEnvelope[Listin
             text("""
         SELECT * FROM fact_ads_billing_invoices
         WHERE source_account_ref=ANY(:refs) AND is_current
+        AND (source_account_ref LIKE 'pilot:%'
+             OR store_id=CAST(:stores AS jsonb)->>source_account_ref)
         ORDER BY transaction_date DESC,invoice_id DESC,store_id LIMIT 4001
     """),
-            dict(refs=refs),
+            dict(refs=list(refs), stores=json.dumps(refs)),
         )
         .mappings()
         .all()
@@ -280,7 +288,7 @@ def invoices(request: Request, db: Db, refs: ReadRefs) -> SuccessEnvelope[Listin
             text("""SELECT max(finished_at) FROM gov_integration_sync_runs
             WHERE source_account_ref=ANY(:refs) AND interface_key=:key AND status='succeeded'
         """),
-            dict(refs=refs, key=KEY),
+            dict(refs=list(refs), key=KEY),
         ),
         stores=[stores[k] for k in sorted(stores)],
         invoices=[Summary.model_validate({k: r[k] for k in Summary.model_fields}) for r in rows],
@@ -300,9 +308,16 @@ def lines(
         l.source_system_id,l.charge,l.ad_spend FROM fact_ads_billing_invoice_items l
         JOIN fact_ads_billing_invoices h ON h.id=l.invoice_version_id
         WHERE h.id=:id AND h.source_account_ref=ANY(:refs) AND h.is_current
+        AND (h.source_account_ref LIKE 'pilot:%'
+             OR h.store_id=CAST(:stores AS jsonb)->>h.source_account_ref)
         AND h.advertiser_id=(CAST(:accounts AS jsonb)->>split_part(h.source_account_ref,':',2))
         ORDER BY l.charge DESC,l.source_row_no"""),
-            dict(id=invoice_id, refs=refs, accounts=json.dumps(ADVERTISERS)),
+            dict(
+                id=invoice_id,
+                refs=list(refs),
+                stores=json.dumps(refs),
+                accounts=json.dumps(ADVERTISERS),
+            ),
         )
         .mappings()
         .all()

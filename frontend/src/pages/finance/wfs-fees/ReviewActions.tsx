@@ -149,7 +149,7 @@ export function ReviewActions({
     retry: false,
   });
   const menu = actions
-    .filter((a) =>
+    .filter((a) => !a.key.endsWith(":revert") &&
       hasPermission(me.data?.permissions, "action:finance:wfs-fees:review" + (a.key.startsWith("first") ? "1" : "2")),
     )
     .map((a) => ({
@@ -166,7 +166,7 @@ export function ReviewActions({
   const confirming = cmd?.key === confirmAction.key;
   if (
     confirmOnly &&
-    !(row.confirmation_status === "pending" && hasPermission(me.data?.permissions, "action:finance:wfs-fees:adjust"))
+    !(row.confirmation_status === "pending" && hasPermission(me.data?.permissions, "action:finance:wfs-fees:period-confirm"))
   ) {
     const auto = row.confirmation_status === "auto_confirmed";
     const manual = row.confirmation_status === "manual_confirmed";

@@ -109,7 +109,9 @@ def test_scope_fields_and_envelope(session, service, monkeypatch):
     assert client.get(URL).status_code == 403
     actor = Principal(user_id="42", permissions=frozenset({READ_PERMISSION, periods.AMOUNTS}))
     monkeypatch.setattr(
-        periods.RbacRepository, "resolve_user_data_scope", lambda *a, **k: {S.STORE_A}
+        periods.RbacRepository,
+        "resolve_user_data_scope",
+        lambda *a, **k: {"primary"} if k["scope_type"] == "source_account" else {S.STORE_A},
     )
     assert client.get(URL, params={"store_id": "999999"}).status_code == 403
     res = client.get(URL, params={"month": "2026-10", "page_size": 1})

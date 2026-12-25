@@ -50,7 +50,7 @@ function UserDataScopeModal({
     ...denyTypes,
   ].filter((type) => !currentTypes.has(type) && !inheritTypes.includes(type)));
   const inheritedItems = (snapshot?.roleItems ?? []).filter((item) => inheritTypes.includes(item.scopeType));
-  const label = (type: RoleDataScopeType) => scopeTypeOptions.find((option) => option.value === type)?.label ?? type;
+  const label = (type: RoleDataScopeType) => type === "finance_store" ? "财务店铺（WFS / ADS）" : scopeTypeOptions.find((option) => option.value === type)?.label ?? type;
   return (
     <Modal
       title={user ? `用户数据范围：${user.username}` : "用户数据范围"}

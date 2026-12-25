@@ -120,10 +120,16 @@ matched 为总额绝对差小于 0.015 USD，diff 为超差。分类允许差异
 
 GET /api/finance/wfs-fees/periods/reconciliation 支持 review_status 和 finalizable。返回 confirmation_status（incomplete 数据待齐、pending 待确认、auto_confirmed 自动确认、manual_confirmed 人工确认）、review_version、snapshot、review_status、first_actor、final_actor、review_comment、blocker、final_blocker、changed_after_review、can_finalize。GET /api/finance/wfs-fees/periods/history 按 store_id、report_key 查历史。POST /api/finance/wfs-fees/periods/review 传 Idempotency-Key、items（1 到 100 个 store_id、report_key、version、snapshot）、stage（confirm/first/final）、decision（pass/reject/revert）、comment（退回必填）、confirmed=true。逐期事务返回 status、error、replayed。初审和终审分别要求 action:finance:wfs-fees:review1、review2，均要求页面、金额字段、店铺授权。无审批或数据权限返回 403，参数非法 422。
 
-账期超差返回 CONFIRMATION_REQUIRED。凭 action:finance:wfs-fees:adjust 和原金额、店铺、页面权限，逐期提交 confirm/pass 并填写原因。保留原差额，来源快照变更须重新判断。未配置规则只展示核对结论，不落审批事件。系统确认不改变审批阶段。仅人工初审后可按规则准入利润，历史系统初审不具备准入资格。整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动确认。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
+账期超差返回 CONFIRMATION_REQUIRED。凭 action:finance:wfs-fees:period-confirm 和原金额、店铺、页面权限，逐期提交 confirm/pass 并填写原因。保留原差额，来源快照变更须重新判断。未配置规则只展示核对结论，不落审批事件。系统确认不改变审批阶段。仅人工初审后可按规则准入利润，历史系统初审不具备准入资格。整期总额在容差内、无待复核编辑、专报来源齐全且结算任务已覆盖账期时可自动确认。仅分类差异不拦截。状态失效、月结、来源缺失、未处理归属、初终审同人、编辑人终审、过期版本均由后端检查。账单同步在生效后复核受影响开放期。规则与审批事件只追加，降级前检查有无历史和授权。未获首期批准不得配置规则。
 
 ## 账期来源与定向补拉
 
 GET /api/finance/wfs-fees/periods 另返回可空的 storage_start_date 和 storage_end_date，表示任务中心认可的已结束仓储区间，含首尾日。沿用 #513 的 PaymentSummary 和唯一 periodRange 回退规则。原 period_start_date 和 period_end_date 保留入账范围，不推断仓储账期。配送费两种拼写均排除，Walmart Fault Return Restocked 按 WFSWalmartFaultReturnRestockedFee 核对。分类、整期和审核签名使用相同范围。
 
 指定补拉读取唯一启用配置，沿用任务中心 options、preview、backfill 接口及权限、店铺范围、幂等和自动跟进。财务页入口另检查 WFS 同步权限。自动确认随有效报表导入、金额编辑、归属变化、账单晚到及结算任务完成复核，结算任务结束时仅复核相交账期。页面查询不写审核结论。
+
+## #511 权限变更（优先于历史示例）
+
+账期、金额、历史、明细及任务须同时具备页面、金额字段、primary 和有效店铺。个人拒绝优先，个人指定替代角色范围。混合越界批次或归属不明的上传整批拒绝。全量拉取只允许有 sync 和全部店铺范围的有效账号，定向补拉继续受任务中心校验。任务执行和重试重新核权。
+
+动作前缀 action:finance:wfs-fees:。adjust 仅调整旧明细，check-verify 标核实，period-confirm 确认差异，amount-edit 编辑金额，review1、review2 各自通过或驳回。普通用户不能自审或兼任两级审核。有效超级管理员可经办及完成两级审核，仍按账期、状态和版本校验并留痕。amount-revoke、review1-revert、review2-revert 独立登记，缺少独立审批凭据时统一关闭。未启用审核规则时仍不能审核。

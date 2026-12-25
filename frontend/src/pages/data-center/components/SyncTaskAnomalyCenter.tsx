@@ -59,7 +59,7 @@ const guide: Record<string, string> = {
 
 const display = (value: string | null | undefined) => value?.trim() || "待定位";
 
-export default function SyncTaskAnomalyCenter() {
+export default function SyncTaskAnomalyCenter({ canHandle = false }: { canHandle?: boolean }) {
   const [items, setItems] = useState<Anomaly[]>([]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Anomaly | null>(null);
@@ -111,6 +111,7 @@ export default function SyncTaskAnomalyCenter() {
   }, [selected]);
 
   const submit = async () => {
+    if (!canHandle) return;
     if (!selected || note.trim().length < 3) {
       messageApi.warning("请填写至少3个字符的核对说明");
       return;
@@ -243,7 +244,7 @@ export default function SyncTaskAnomalyCenter() {
               }))} />
             <Input.TextArea rows={4} value={note} onChange={event => setNote(event.target.value)}
               placeholder="填写领星核对结论、差异原因及处理依据；解决/误报关闭均须说明" />
-            <Button type="primary" loading={saving} onClick={() => { void submit(); }}>保存核对记录</Button>
+            <Button type="primary" disabled={!canHandle} loading={saving} onClick={() => { void submit(); }}>保存核对记录</Button>
           </Space>
         </>}
       </Drawer>

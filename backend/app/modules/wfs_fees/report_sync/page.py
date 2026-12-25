@@ -96,6 +96,7 @@ def _counts(types: list[str]) -> list[WfsReportTypeCount]:
 def sync_status(
     session: Session,
     *,
+    allowed_ids: list[str] | None = None,
     now: datetime | None = None,
     stores: Mapping[str, str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -103,6 +104,8 @@ def sync_status(
     """stores：店铺编号 → 店铺代码；不给就按生产规则算能跑的店。"""
     now = now or _utc_now()
     stores = dict(store_route.eligible_stores(env) if stores is None else stores)
+    if allowed_ids is not None:
+        stores = {k: v for k, v in stores.items() if k in allowed_ids}
     store_ids = sorted(stores)
     planned = preview(
         session,
@@ -125,8 +128,11 @@ def sync_status(
         if store_ids
         else []
     )
+    scope = jobs.store_id.in_(allowed_ids) if allowed_ids is not None else True
     active = session.scalars(
-        select(jobs).where(jobs.source_account_ref == SOURCE_REF, jobs.status.in_(ACTIVE_STATUSES))
+        select(jobs).where(
+            scope, jobs.source_account_ref == SOURCE_REF, jobs.status.in_(ACTIVE_STATUSES)
+        )
     ).all()
     unfinished = sum(1 for job in active if job.store_id in stores)
     not_ready: dict[str, WfsReportNotReadyStore] = {}
@@ -145,15 +151,26 @@ def sync_status(
         .select_from(jobs)
         .where(
             jobs.source_account_ref == SOURCE_REF,
+            scope,
             jobs.status.in_(("failed", "pii_blocked")),
             jobs.error_code.is_distinct_from("WFS_REPORT_CANCELLED_BY_USER"),
             jobs.updated_at >= now - FAILED_WINDOW,
         )
     )
-    last = session.scalars(_runs().order_by(IntegrationSyncRun.queued_at.desc()).limit(1)).first()
+    last = (
+        None
+        if allowed_ids is not None
+        else session.scalars(_runs().order_by(IntegrationSyncRun.queued_at.desc()).limit(1)).first()
+    )
     running = (
-        session.scalars(_runs().where(IntegrationSyncRun.status.in_(RUN_ACTIVE)).limit(1)).first()
-        is not None
+        bool(unfinished)
+        if allowed_ids is not None
+        else (
+            session.scalars(
+                _runs().where(IntegrationSyncRun.status.in_(RUN_ACTIVE)).limit(1)
+            ).first()
+            is not None
+        )
     )
     config = _enabled_config(session)
     return WfsReportSyncStatus(
@@ -243,6 +260,7 @@ def start_pull(
 def list_jobs(
     session: Session,
     *,
+    allowed_ids: list[str] | None = None,
     store_codes: list[str] | None = None,
     report_types: list[str] | None = None,
     statuses: list[str] | None = None,
@@ -254,6 +272,14 @@ def list_jobs(
     page_size = max(1, min(MAX_PAGE_SIZE, page_size))
     jobs = WalmartWfsReportJob
     query = select(jobs).where(jobs.source_account_ref == SOURCE_REF)
+    if allowed_ids is not None:
+        from app.core.api import ApiError
+
+        query = query.where(jobs.store_id.in_(allowed_ids))
+        if store_codes:
+            codes = store_route.eligible_stores()
+            if set(store_codes) - {v for k, v in codes.items() if k in allowed_ids}:
+                raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
     if store_codes:
         query = query.where(jobs.store_code.in_(store_codes))
     if report_types:

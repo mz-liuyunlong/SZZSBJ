@@ -83,6 +83,7 @@ describe("user data scope API", () => {
         body: JSON.stringify({
           items: [{ scope_type: "source_account", scope_value: "account-a" }],
           expected_version: "previous-version",
+          replace_cash_accounts: true,
           inherit_scope_types: ["store"],
           deny_scope_types: ["product"],
         }),

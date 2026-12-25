@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.celery_app import INTEGRATION_QUEUE
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal
-from app.core.permissions import require_permission
+from app.core.permissions import require_any_permission
 from app.db.session import get_db_session
 from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.remote_dispatch import (
@@ -37,8 +37,14 @@ from app.modules.walmart_scf.store_scope import verify_http_store, verify_store_
 router = APIRouter(prefix="/api/integrations/walmart-remote", tags=["Walmart Remote"])
 db = Annotated[Session, Depends(get_db_session)]
 scope = Annotated[frozenset[str], Depends(require_source_account_scope)]
-reader = Annotated[Principal, Depends(require_permission("integrations:read"))]
-executor = Annotated[Principal, Depends(require_permission("integrations:execute"))]
+REMOTE_PAGE = "page:data-center:walmart-remote:view"
+reader = Annotated[Principal, Depends(require_any_permission(REMOTE_PAGE))]
+creator = Annotated[
+    Principal, Depends(require_any_permission("action:data-center:walmart-remote:create"))
+]
+recoverer = Annotated[
+    Principal, Depends(require_any_permission("action:data-center:walmart-remote:recover"))
+]
 
 
 class CreateJob(BaseModel):
@@ -73,6 +79,7 @@ class StoreChoice(BaseModel):
     store_code: str
     display_name: str
     route_ready: bool
+    recovery_ready: bool = False
 
 
 @router.get("/stores", response_model=SuccessEnvelope[list[StoreChoice], None])
@@ -114,13 +121,19 @@ def list_remote_stores(
             verify_store_grant(principal=principal, session=session, store_id=item.store_id)
         except ApiError:
             continue
+        ready = (
+            os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") == "1"
+            and code in routes
+            and code in approved
+        )
         choices.append(
             StoreChoice(
                 source_account_ref=item.source_account_ref,
                 store_id=item.store_id,
                 store_code=code,
                 display_name=item.store_name or code,
-                route_ready=code in routes and code in approved,
+                route_ready=ready,
+                recovery_ready=ready and os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") == "1",
             )
         )
     choices.sort(key=lambda item: item.store_code)
@@ -129,6 +142,7 @@ def list_remote_stores(
 
 @router.post(
     "/jobs",
+    dependencies=[Depends(require_any_permission(REMOTE_PAGE))],
     response_model=SuccessEnvelope[JobView, None],
     responses={
         403: {"model": ErrorEnvelope},
@@ -140,7 +154,7 @@ def create_job(
     payload: CreateJob,
     request: Request,
     session: db,
-    principal: executor,
+    principal: creator,
     account_scope: scope,
 ) -> SuccessEnvelope[JobView, None]:
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
@@ -272,6 +286,7 @@ def get_job(
 
 @router.post(
     "/jobs/{job_id}/recover",
+    dependencies=[Depends(require_any_permission(REMOTE_PAGE))],
     response_model=SuccessEnvelope[JobView, None],
     responses={403: {"model": ErrorEnvelope}, 409: {"model": ErrorEnvelope}},
 )
@@ -279,10 +294,15 @@ def request_remote_recovery(
     job_id: UUID,
     request: Request,
     session: db,
-    principal: executor,
+    principal: recoverer,
     account_scope: scope,
 ) -> SuccessEnvelope[JobView, None]:
     """Queue a token-free collect-only attempt for the identical existing run."""
+    if (
+        os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1"
+        or os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") != "1"
+    ):
+        raise ApiError(code="REMOTE_COLLECTION_DISABLED", status_code=503)
     item = session.get(WalmartRemoteJob, job_id)
     if item is None:
         raise ApiError(code="REMOTE_JOB_NOT_FOUND", status_code=404)

@@ -1,19 +1,19 @@
 /** 流水详情抽屉和其中的异常说明；从 FinanceCashFlowPage.tsx 原样搬出。 */
 import { CheckOutlined, CloseOutlined } from "@ant-design/icons";
 import { Button, Descriptions, Divider, Drawer, Space, Tag, Tooltip, Typography } from "antd";
-import { FinMoney, LOCKED_TIP } from "@/pages/finance/FinanceBoardFrame";
+import { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import { asLive, exclNote, fxNote, type LiveCashLine } from "@/pages/finance/cash-flow/journalApi";
 import { ALERT_GUIDE, alertSectionView, type CashAlert, type FsDetail } from "@/pages/finance/cash-flow/data";
 import { accountLabel, type CashLine, type CashSnapshot, type FeishuApproval } from "@/pages/finance/localFinData";
 import { EMPTY, type ReviewMark, REVIEW_TAG, baseReview, PREVIEW_ACTION_TIP, type ApprovalView, amountDiff, compareRows } from "@/pages/finance/cash-flow/journalShared";
 import { CompareTable, ApprovalPanel } from "@/pages/finance/cash-flow/ApprovalDrawer";
-import { EditableText, FeeConfirm, PairButton, ReviewUndo, SplitButton, SplitParts } from "@/pages/finance/cash-flow/LineActions";
+import { EditableText, FeeConfirm, PairButton, SplitButton, SplitParts } from "@/pages/finance/cash-flow/LineActions";
 import { AlertCloseButton, CnyEditButton } from "@/pages/finance/cash-flow/LineExtraActions";
 import { approvalRefCount, partApprovalGroups, partGroupCompareLine, wholeCompareLine } from "@/pages/finance/cash-flow/journalParts";
 import type { ReviewStage } from "@/pages/finance/cash-flow/journalShared";
 
 /* ======================================================= 异常（并入日记账；不分等级，所有异常都要处理） */
-export function AlertSection({ alerts, line, closedReasons = new Map() }: { alerts: CashAlert[]; line?: LiveCashLine; closedReasons?: Map<string, string> }) {
+export function AlertSection({ alerts, line, can, closedReasons = new Map() }: { can?: (key: string) => boolean; alerts: CashAlert[]; line?: LiveCashLine; closedReasons?: Map<string, string> }) {
   if (!alerts.length) return null;
   const { count, items, hints } = alertSectionView(alerts, closedReasons);
   return (
@@ -25,7 +25,7 @@ export function AlertSection({ alerts, line, closedReasons = new Map() }: { aler
             <Space size={8} wrap><Tooltip title={view.tip}><Tag color={view.color} bordered={false}>{view.text}</Tag></Tooltip><Typography.Text type="secondary">编号 {item.ref}</Typography.Text></Space>
             <Typography.Paragraph type={closed ? "secondary" : undefined} className="fin-cash-flow__alert-msg">{item.msg}</Typography.Paragraph>
             {closed ? <Typography.Text type="secondary">{view.tip}</Typography.Text> : ALERT_GUIDE[item.type] && <Typography.Text type="secondary">处理：{ALERT_GUIDE[item.type].guide}</Typography.Text>}
-            {line && !closed && <Space size={8}><FeeConfirm key={`${line.id}-${item.id}`} line={line} alert={item} /><AlertCloseButton alert={item} /></Space>}
+            {line && !closed && <Space size={8}>{can?.("confirm-fee") && <FeeConfirm key={`${line.id}-${item.id}`} line={line} alert={item} />}{can?.("close-alert") && <AlertCloseButton alert={item} />}</Space>}
           </div>
         ))}
         {hints.map((item) => (
@@ -41,9 +41,9 @@ export function AlertSection({ alerts, line, closedReasons = new Map() }: { aler
 
 /* ======================================================= 流水详情抽屉
  * 顺序（Rocky 11-03）：流水字段 → 关联审批单（比对 + 字段 + 凭证）→ 底部终审按钮。终审一笔一笔点；终审不通过必填原因，驳回到待初审。 */
-export function LineDrawer({ line, review, data, details, approvalsOf, alerts, live, canManage, stageOf, onClose, onOpenApproval, onPass, onReject, onExclude, onUnexclude, closedReasons }: {
+export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can, stageOf, onClose, onOpenApproval, onPass, onReject, closedReasons }: {
   line?: CashLine; review?: ReviewMark; data: CashSnapshot; alerts: CashAlert[]; details: Record<string, FsDetail>; approvalsOf: (line: CashLine) => ApprovalView[];
-  live?: boolean; canManage: boolean; stageOf?: (line: CashLine) => ReviewStage; onClose: () => void; onOpenApproval: (item: FeishuApproval) => void; onPass: (line: CashLine) => void; onReject: (line: CashLine) => void; onExclude?: (line: LiveCashLine) => void; onUnexclude?: (line: LiveCashLine) => void;
+  live?: boolean; can: (action: string) => boolean; stageOf?: (line: CashLine) => ReviewStage; onClose: () => void; onOpenApproval: (item: FeishuApproval) => void; onPass: (line: CashLine) => void; onReject: (line: CashLine) => void;
   /** 已关闭的异常：编号 → 关闭原因（详情和表格同一个显示规则） */
   closedReasons?: Map<string, string>;
 }) {
@@ -60,14 +60,18 @@ export function LineDrawer({ line, review, data, details, approvalsOf, alerts, l
   const finalTurn = mark.stage === "ok1";
   const turnTip = finalTurn ? "" : mark.stage === "ok2" ? "已终审" : "还没初审通过，轮不到终审";
   const liveLine = live ? asLive(line) : undefined;
-  const editableLine = canManage ? liveLine : undefined;
+  const locked = liveLine?.monthClosed;
+  const editableLine = !locked && can("set-cny") ? liveLine : undefined;
   return (
     <Drawer open width={720} rootClassName="fin-cash-flow__drawer" onClose={onClose} title={`流水 ${line.date} · ${accountLabel(account) || line.acct}`}
-      extra={canManage && <Space>{liveLine && <PairButton key={`${liveLine.id}-pair`} line={liveLine} data={data} stageOf={stageOf ?? ((item) => baseReview(item).stage)} />}{liveLine ? <SplitButton key={liveLine.id} line={liveLine} /> : <Tooltip title={LOCKED_TIP}><Button disabled>拆分</Button></Tooltip>}{liveLine ? (liveLine.autoExcludeReason ? <Tooltip title="规则自动剔除的：在表格里给这笔选一个类别就撤销了"><Button danger disabled>已自动剔除</Button></Tooltip> : liveLine.excludeReason ? <Button danger onClick={() => onUnexclude?.(liveLine)}>撤销剔除</Button> : <Button danger onClick={() => onExclude?.(liveLine)}>剔除</Button>) : <Tooltip title={LOCKED_TIP}><Button danger disabled>剔除</Button></Tooltip>}</Space>}
-      footer={canManage && <div className="fin-cash-flow__footer">
-        {liveLine && <ReviewUndo key={liveLine.id} line={liveLine} stage={mark.stage} />}
-        <Tooltip title={turnTip || (live ? "" : PREVIEW_ACTION_TIP)}><Button type="primary" icon={<CheckOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onPass(line)}>终审通过</Button></Tooltip>
-        <Tooltip title={turnTip || "必填原因，驳回到待初审"}><Button danger icon={<CloseOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onReject(line)}>终审不通过</Button></Tooltip>
+      extra={locked ? <Tag>已锁月</Tag> : liveLine && <Space>
+        {can(liveLine.manualPair ? "unpair" : "pair") && <PairButton key={liveLine.id + "-pair"} line={liveLine} data={data} stageOf={stageOf ?? ((item) => baseReview(item).stage)} />}
+        {can(liveLine.parts?.length ? "unsplit" : "split") && <SplitButton key={liveLine.id} line={liveLine} />}
+      </Space>}
+      footer={!locked && (can("review2") || can("reject2")) && <div className="fin-cash-flow__footer">
+
+        {can("review2") && <Tooltip title={turnTip || (live ? "" : PREVIEW_ACTION_TIP)}><Button type="primary" icon={<CheckOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onPass(line)}>终审通过</Button></Tooltip>}
+        {can("reject2") && <Tooltip title={turnTip || "必填原因，驳回到待初审"}><Button danger icon={<CloseOutlined aria-hidden="true" />} disabled={!finalTurn} onClick={() => onReject(line)}>终审不通过</Button></Tooltip>}
       </div>}>
       <Descriptions size="small" column={1} bordered>
         <Descriptions.Item label="流水 id">{line.id}</Descriptions.Item>
@@ -75,17 +79,17 @@ export function LineDrawer({ line, review, data, details, approvalsOf, alerts, l
         <Descriptions.Item label="金额"><FinMoney value={line.amt} cur={line.cur} masked={line.masked} /></Descriptions.Item>
         {line.cur !== "CNY" && <Descriptions.Item label="折人民币"><FinMoney value={line.cny} masked={line.masked} />{fxNote(line) && <Typography.Text type="secondary">（{fxNote(line)}）</Typography.Text>}{editableLine && <CnyEditButton key={`${editableLine.id}-cny`} line={editableLine} />}</Descriptions.Item>}
         <Descriptions.Item label="余额"><FinMoney value={line.bal ?? null} cur={line.cur} masked={line.masked} /></Descriptions.Item>
-        <Descriptions.Item label="摘要">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-sum`} line={liveLine} field="description" editable={canManage} /> : line.sum || EMPTY}</Descriptions.Item>
-        <Descriptions.Item label="备注">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-memo`} line={liveLine} field="memo" editable={canManage} /> : line.memo || EMPTY}</Descriptions.Item>
+        <Descriptions.Item label="摘要">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-sum`} line={liveLine} field="description" editable={!locked && can("edit-text")} /> : line.sum || EMPTY}</Descriptions.Item>
+        <Descriptions.Item label="备注">{line.masked ? "****" : liveLine ? <EditableText key={`${liveLine.id}-memo`} line={liveLine} field="memo" editable={!locked && can("edit-text")} /> : line.memo || EMPTY}</Descriptions.Item>
         <Descriptions.Item label="对方">{line.party || EMPTY}</Descriptions.Item>
-        {liveLine?.parts?.length ? <Descriptions.Item label={`拆分（${liveLine.parts.length} 行）`}><SplitParts line={liveLine} data={data} editable={canManage} /></Descriptions.Item> : <Descriptions.Item label="类别">{line.cat ? `${line.cat} ${cat?.big ?? ""}·${cat?.name ?? ""}` : <Tag color="red" bordered={false}>待分类</Tag>}<Typography.Text type="secondary">（来源：{line.cat_src || "—"}）</Typography.Text></Descriptions.Item>}
+        {liveLine?.parts?.length ? <Descriptions.Item label={`拆分（${liveLine.parts.length} 行）`}><SplitParts line={liveLine} data={data} editable={!locked && can("edit-category")} /></Descriptions.Item> : <Descriptions.Item label="类别">{line.cat ? `${line.cat} ${cat?.big ?? ""}·${cat?.name ?? ""}` : <Tag color="red" bordered={false}>待分类</Tag>}<Typography.Text type="secondary">（来源：{line.cat_src || "—"}）</Typography.Text></Descriptions.Item>}
         <Descriptions.Item label="配对">{line.pair ? <Space size={6}>{line.pair}{liveLine?.manualPair && <Tag bordered={false} color="blue">人工配对</Tag>}{(() => { const others = data.lines.filter((item) => item.pair === line.pair && item.id !== line.id); return others.length ? <Typography.Text type="secondary">对方：{others.map((item) => `${item.date} ${accountLabel(data.accounts.find((acct) => acct.id === item.acct)) || item.acct} ${item.amt ?? ""}`).join("；")}</Typography.Text> : null; })()}</Space> : EMPTY}</Descriptions.Item>
         <Descriptions.Item label="标记">{line.flags.length ? line.flags.map((flag) => <Tag key={flag} bordered={false}>{flag}</Tag>) : EMPTY}</Descriptions.Item>
         {liveLine && exclNote(liveLine) && <Descriptions.Item label="剔除金额">{exclNote(liveLine)}</Descriptions.Item>}
         {(liveLine?.excludeReason || liveLine?.autoExcludeReason) && <Descriptions.Item label="剔除原因">{liveLine.excludeReason ?? `${liveLine.autoExcludeReason}（自动剔除，改类别即可撤销）`}</Descriptions.Item>}
         <Descriptions.Item label="审核"><Tag bordered={false} color={REVIEW_TAG[mark.stage].color}>{REVIEW_TAG[mark.stage].text}</Tag>{mark.reason && <Typography.Text type="danger">原因：{mark.reason}</Typography.Text>}</Descriptions.Item>
       </Descriptions>
-      <AlertSection alerts={alerts} line={editableLine} closedReasons={closedReasons} />
+      <AlertSection alerts={alerts} line={liveLine} can={locked ? undefined : can} closedReasons={closedReasons} />
       <Divider orientation="left">关联审批单（{approvalRefCount(line)}）</Divider>
       {views.length === 0 && partGroups.length === 0 ? <Typography.Text type="secondary">无审批单。日记账不强制匹配审批单，照样可以初审、终审。</Typography.Text> : <>
         {views.length > 0 && <>
@@ -113,7 +117,7 @@ export function LineDrawer({ line, review, data, details, approvalsOf, alerts, l
           );
         })}
       </>}
-      {canManage && <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>类别、关联审批单在表格行上直接改；初审在表格右侧点 ✓（只有通过），终审可以在这里点；初审、终审点错了可以在底部撤销。审核后再改类别 / 关联审批单 / 拆分 / 剔除会自动退回待初审；改摘要、备注不会。{live ? "审批单内容和凭证要等飞书同步上线后才有。" : Object.keys(details).length ? "" : "（审批单凭证数据没读到：先在 Mac 上运行 local_export/cash-flow.py）"}</Typography.Paragraph>}
+      <Typography.Paragraph type="secondary">经办、初审、终审须由不同人员操作。驳回时请填写原因。</Typography.Paragraph>
     </Drawer>
   );
 }

@@ -1,0 +1,128 @@
+{
+  "template": "rbac511-v2.2",
+  "environment": "test",
+  "database": "rbac511_accept_test",
+  "release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "expires": "2000-01-01T00:00:00Z",
+  "roles": {
+    "finance": {
+      "key": "finance",
+      "id": "00000000-0000-4000-8000-000000000001"
+    },
+    "operations": {
+      "key": "operations",
+      "id": "00000000-0000-4000-8000-000000000002"
+    },
+    "admin": {
+      "key": "admin",
+      "id": "00000000-0000-4000-8000-000000000003"
+    },
+    "supervisor": {
+      "key": "supervisor",
+      "id": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  "accounts": [
+    "T00",
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "T06",
+    "T07",
+    "T08",
+    "T09",
+    "T10",
+    "T11",
+    "T12",
+    "T13",
+    "T14",
+    "T15",
+    "T16"
+  ],
+  "assignments": {
+    "finance": {
+      "members": "0000000000000000000000000000000000000000000000000000000000000000",
+      "wfs": true,
+      "stores": [
+        "517",
+        "518",
+        "519",
+        "520",
+        "521",
+        "522",
+        "523",
+        "524"
+      ],
+      "ads": "reconcile",
+      "billing": {
+        "ads:CN2501": "517",
+        "ads:CN2601": "518",
+        "ads:CN2602": "519",
+        "ads:CN2603": "520",
+        "ads:HK2612": "521",
+        "ads:HK2613": "522",
+        "ads:HK2614": "523",
+        "ads:HK2615": "524"
+      },
+      "shared_pages": [
+        "page:finance:cash-flow:view"
+      ],
+      "retained": [
+        "action:finance:wfs-fees:import",
+        "action:finance:wfs-fees:sync",
+        "action:finance:wfs-fees:adjust"
+      ]
+    },
+    "finance_review_1": {
+      "members": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "wfs": true,
+      "stores": [
+        "517",
+        "518",
+        "519",
+        "520",
+        "521",
+        "522",
+        "523",
+        "524"
+      ],
+      "ads": "none",
+      "billing": {},
+      "shared_pages": [
+        "page:finance:cash-flow:view"
+      ],
+      "retained": []
+    },
+    "supervisor": {
+      "members": "0000000000000000000000000000000000000000000000000000000000000000",
+      "wfs": true,
+      "stores": [
+        "517",
+        "518",
+        "519",
+        "520",
+        "521",
+        "522",
+        "523",
+        "524"
+      ],
+      "ads": "reconcile",
+      "billing": {
+        "ads:CN2501": "517",
+        "ads:CN2601": "518",
+        "ads:CN2602": "519",
+        "ads:CN2603": "520",
+        "ads:HK2612": "521",
+        "ads:HK2613": "522",
+        "ads:HK2614": "523",
+        "ads:HK2615": "524"
+      },
+      "shared_pages": [
+        "page:finance:cash-flow:view"
+      ],
+      "retained": []
+    }
+  }
+}

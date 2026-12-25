@@ -16,7 +16,7 @@ export function journalRowSelection(keys: string[], onChange: (keys: string[]) =
     selections: [Table.SELECTION_ALL, Table.SELECTION_INVERT, Table.SELECTION_NONE],
     /* 拆分子行不能勾，勾父行也不连带子行 */
     checkStrictly: true,
-    getCheckboxProps: (row) => ({ disabled: isPartRow(row) }),
+    getCheckboxProps: (row) => ({ disabled: isPartRow(row) || ("monthClosed" in row && row.monthClosed === true) }),
   };
 }
 

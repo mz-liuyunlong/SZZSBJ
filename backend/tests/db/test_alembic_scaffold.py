@@ -145,6 +145,26 @@ def test_ads_evidence_index_is_concurrent_in_both_directions() -> None:
     assert "COMMIT; DROP INDEX CONCURRENTLY ix_ad_source_obs_blob_scope; BEGIN;" in sql
 
 
+@pytest.mark.parametrize(
+    ("destination", "concurrent"),
+    [(WFS_PERIOD_REVIEW, True), ("20261102_0070_ai_skill_soft_delete", False), ("-8", False)],
+)
+def test_ads_evidence_rollback_does_not_commit_before_later_guards(destination, concurrent):
+    script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output, "destination_rev": destination},
+    )
+    with Operations.context(context):
+        script.get_revision(ADS_EVIDENCE_REVISION).module.downgrade()
+    sql = " ".join(output.getvalue().split())
+    if concurrent:
+        assert "COMMIT; DROP INDEX CONCURRENTLY ix_ad_source_obs_blob_scope; BEGIN;" in sql
+    else:
+        assert sql == "DROP INDEX ix_ad_source_obs_blob_scope;"
+
+
 def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     script = ScriptDirectory.from_config(config)
@@ -162,11 +182,23 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261026_0055_purchase_board_draft_no",
         LISTING_INTEGRATION_HEAD_REVISION,
     }
-    assert script.get_heads() == [ADS_EVIDENCE_REVISION]
-    assert script.get_revision(ADS_EVIDENCE_REVISION).down_revision == WFS_PERIOD_REVIEW
-    assert script.get_revision(WFS_PERIOD_REVIEW).down_revision == WFS_AMOUNT_EDITS
-    assert script.get_revision(WFS_AMOUNT_EDITS).down_revision == WFS_PERIOD_AMOUNT
-    assert script.get_revision(WFS_PERIOD_AMOUNT).down_revision == ADS_PERMISSION_REVISION
+    chain = [
+        ADS_PERMISSION_REVISION,
+        WFS_PERIOD_AMOUNT,
+        WFS_AMOUNT_EDITS,
+        WFS_PERIOD_REVIEW,
+        ADS_EVIDENCE_REVISION,
+        "20261224_0140_a02",
+        "20261224_0141_a03",
+        "20261224_0142_a04",
+        "20261224_0143_a05",
+        "20261224_0144_cash_scope",
+        "20261224_0145_j01g",
+        "20261224_0146_wfs_actions",
+    ]
+    assert script.get_heads() == [chain[-1]]
+    for previous, current in zip(chain, chain[1:], strict=False):
+        assert script.get_revision(current).down_revision == previous
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION
     assert set(script.get_revision(ADS_PMC_MERGE_REVISION).down_revision) == {
         ADS_BILLING_REVISION,
@@ -664,11 +696,23 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
                     revisions.append(ast.literal_eval(node.value))
     assert len(revisions) == len(set(revisions)), "duplicate full Alembic revision ID"
     script = ScriptDirectory.from_config(Config(str(BACKEND_ROOT / "alembic.ini")))
-    assert script.get_heads() == [ADS_EVIDENCE_REVISION]
-    assert script.get_revision(ADS_EVIDENCE_REVISION).down_revision == WFS_PERIOD_REVIEW
-    assert script.get_revision(WFS_PERIOD_REVIEW).down_revision == WFS_AMOUNT_EDITS
-    assert script.get_revision(WFS_AMOUNT_EDITS).down_revision == WFS_PERIOD_AMOUNT
-    assert script.get_revision(WFS_PERIOD_AMOUNT).down_revision == ADS_PERMISSION_REVISION
+    chain = [
+        ADS_PERMISSION_REVISION,
+        WFS_PERIOD_AMOUNT,
+        WFS_AMOUNT_EDITS,
+        WFS_PERIOD_REVIEW,
+        ADS_EVIDENCE_REVISION,
+        "20261224_0140_a02",
+        "20261224_0141_a03",
+        "20261224_0142_a04",
+        "20261224_0143_a05",
+        "20261224_0144_cash_scope",
+        "20261224_0145_j01g",
+        "20261224_0146_wfs_actions",
+    ]
+    assert script.get_heads() == [chain[-1]]
+    for previous, current in zip(chain, chain[1:], strict=False):
+        assert script.get_revision(current).down_revision == previous
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION
     assert set(script.get_revision(ADS_PMC_MERGE_REVISION).down_revision) == {
         ADS_BILLING_REVISION,

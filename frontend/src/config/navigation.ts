@@ -156,9 +156,12 @@ export const navigation: NavigationGroup[] = [
     icon: createElement(AppstoreOutlined, { 'aria-hidden': true }),
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
-      page('products', 'listing_management', 'Listing管理', '/products/listing-management'),
+      page('products', 'listing_management', 'Listing管理', '/products/listing-management', {
+        help: { enabled: true, title: 'Listing管理使用说明', helpUrl: '/help/listing-management.html', openInNewTab: true },
+      }),
       page('products', 'woocommerce_product_management', '独立站产品', '/products/woocommerce-product-management', { status: 'testing', viewPermissionKey: 'page:products:woocommerce-product-management:view', readOnly: true, migrationMode: 'native', source: 'pending' }),
       page('products', 'clearance_center', '清货中心', '/products/clearance-center', {
+        help: { enabled: true, title: '清货中心使用说明', helpUrl: '/help/clearance-center.html', openInNewTab: true },
         status: 'testing', readOnly: true, migrationMode: 'native',
         viewPermissionKey: 'page:products:clearance-center:view',
       }),
@@ -280,6 +283,7 @@ export const navigation: NavigationGroup[] = [
       }),
       // 2026-11-04 Rocky：「日记账（初审·终审）」改名「日记账」；资金异常并入日记账显示，去掉「异常」页。
       page('finance', 'cash_journal', '日记账', '/finance/cash/journal', {
+        help: { enabled: true, title: '日记账使用说明', helpUrl: '/help/cash-journal.html', openInNewTab: true },
         sidebarSection: 'finance-cash', status: 'building', readOnly: false, viewPermissionKey: 'page:finance:cash-flow:view',
       }),
       // 2026-11-05 Rocky：新增账户在页面上做（含现金这种手工录入的账户），不用再改配置文件。
@@ -403,7 +407,9 @@ export const navigation: NavigationGroup[] = [
       page('data_center', 'data_export', '数据导出', '/data-center/data-export', {
         tabs: [{ key: 'tasks', title: '导出任务' }, { key: 'history', title: '导出历史' }],
       }),
-      page('data_center', 'walmart_remote', '沃尔玛采集', '/data-center/walmart-remote'),
+      page('data_center', 'walmart_remote', '沃尔玛采集', '/data-center/walmart-remote', {
+        help: { enabled: true, title: '沃尔玛采集使用说明', helpUrl: '/help/walmart-remote.html', openInNewTab: true },
+      }),
       page('data_center', 'task_center', '任务中心', '/data-center/task-center', {
         help: { enabled: true, title: '任务中心同步任务帮助', helpUrl: '/help/task-center.html', openInNewTab: true },
         tabs: [{ key: 'sync', title: '同步任务' }, { key: 'schedule', title: '定时任务' }, { key: 'history', title: '历史记录' }, { key: 'failed', title: '失败记录' }],
@@ -444,6 +450,7 @@ export const navigation: NavigationGroup[] = [
       }),
       page('settings', 'fee_rules', '费用规则', '/settings/fee-rules'),
       page('settings', 'role_management', '角色管理', '/settings/role-management', {
+        help: { enabled: true, title: '角色管理使用说明', helpUrl: '/help/role-management.html', openInNewTab: true },
         tabs: [{ key: 'roles', title: '角色列表' }, { key: 'pages', title: '页面权限' }, { key: 'actions', title: '动作权限' }, { key: 'data-scope', title: '数据权限' }, { key: 'high-risk', title: '高危动作' }, { key: 'changes', title: '权限变更记录' }],
       }),
     page('settings', 'business_config', '业务配置', '/settings/business-config', {

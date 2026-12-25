@@ -29,3 +29,7 @@ GET `/api/ads/billing/reconciliation?month=2026-11&store_code=CN2501`。页面�
 - 对同店、同一 report_key 和入账日，分别读取有效 USD 扣款及 Walmart Product Advertising Credits。两端唯一、金额符号与原始周期一致且平台报表完整时，合并展示一组证据。账单抵扣须等于返还，投放加税须等于原扣款绝对值。无抵扣返还流水时沿用直接匹配。候选冲突或未确认不核销。
 - candidates 与 unlinked.debit 保留有符号 amount，新增 settlement_credit（已核实返还正额）、net_debit（净扣款绝对额）、is_credit（未组合返还行）、credit_conflict（证据冲突）。缺证、重复、错期时分列未关联流水。totals.observed 仍为原扣款绝对额，totals.settlement_credit 为入账月已核实返还，observed_net 为该月净扣款，冲突或未见扣款时为 null。金额为 USD 十进制字符串，页面保留两位，比较保留原精度。
 - 权限、来源范围、只读审计及审核流程不变。新字段不修改费用规则、结算利润或历史账本。
+
+## #511 账单与对账
+
+账单和活动明细校验 page:ads:billing:view、ads:编码及对应店铺。改发票 ID 无法读取别店。广告对账另需 page:finance:settlement-profit:view 和 primary。先核对授权，再核对店铺代码、广告主和发票来源。仅有账单权限时不显示对账页签。此授权不能发起采集或重算。

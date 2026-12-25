@@ -123,11 +123,7 @@ export default function AmountDialog({
               </Button>
             ) : (
               <>
-                {line.edited && (
-                  <Button danger disabled={disabled} onClick={() => void preview(true)}>
-                    预览撤销
-                  </Button>
-                )}
+                {line.edited && <span>撤销需独立审批，暂未开放</span>}
                 <Button
                   type="primary"
                   disabled={disabled || !/^-?\d{1,14}(\.\d{1,4})?$/.test(amount.trim())}

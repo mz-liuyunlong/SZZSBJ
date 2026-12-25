@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.finance_cashflow.access import SYNC_REASON
 from app.modules.finance_cashflow.schemas import CashflowApprovalSyncData
 from app.modules.integration_sync.finance_approval_catalog import (
     FINANCE_APPROVAL_PROVIDER,
@@ -76,7 +77,7 @@ def start_sync(session: Session, *, actor: str, request_id: str) -> CashflowAppr
         raise ApprovalSyncNotConfiguredError
     created = IntegrationSyncService(session).create_manual_run(
         config.id,
-        TriggerRequest(reason="财务手动同步审批单"),
+        TriggerRequest(reason=SYNC_REASON),
         actor_ref=actor,
         request_id=request_id,
         account_refs=frozenset({FINANCE_APPROVAL_SOURCE_REF}),

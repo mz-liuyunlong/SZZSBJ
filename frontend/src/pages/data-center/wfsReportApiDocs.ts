@@ -26,7 +26,7 @@ const params = [
 ];
 export const wfsReportApiDocs: ApiDocLevel = {
   name: "财务 WFS 补拉",
-  desc: "单店或多店定向补拉，确认一次后按所选范围自动跟进，无需开启日常定时",
+  desc: "单店或多店定向补拉，确认一次后按所选范围自动跟进，执行与重试复核来源及店铺。财务页另需页面、金额、primary 和店铺，全量另需 sync 和全店",
   apis: [
     {
       suffix: "options",

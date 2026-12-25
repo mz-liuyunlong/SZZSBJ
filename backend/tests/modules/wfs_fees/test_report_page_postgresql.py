@@ -142,7 +142,10 @@ def test_confirm_box_shows_store_count_and_report_types(session):
     assert session.scalars(select(WalmartWfsReportJob)).all() == []
 
 
-def test_one_press_pulls_everything_and_a_second_press_never_doubles(session):
+def test_one_press_pulls_everything_and_a_second_press_never_doubles(session, monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.wfs_fees.report_sync.backfill.full_pull_allowed", lambda *a: a[1] == "u-fin"
+    )
     S.storage_bill(session, A, B)
     _register(session, enabled=True)
     sent: list[UUID] = []

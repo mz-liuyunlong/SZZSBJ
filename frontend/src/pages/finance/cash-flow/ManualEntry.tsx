@@ -1,11 +1,13 @@
 /**
  * 日记账 ·「手工录入」：现金账户的收支，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。
- * 录进去的流水和导入的一样走分类、初审终审；录错了用剔除。手工账户的余额从第一笔往下累计，期初就录一笔「期初余额」。
+ * 录进去的流水和导入的一样走分类、初审终审；录错后保留凭据并联系管理员核验。手工账户的余额从第一笔往下累计，期初就录一笔「期初余额」。
  */
+import { journalRequestId } from "./journalRequestId";
 import { Button, DatePicker, Form, Input, InputNumber, Modal, Radio, Select, Typography, message } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useMemo, useState } from "react";
-import { manualErrorText, useAdminAccounts, useCreateManualLine } from "@/pages/finance/cash-flow/accountsApi";
+import { useLiveJournal } from "@/pages/finance/cash-flow/journalApi";
+import { manualErrorText, useCreateManualLine } from "@/pages/finance/cash-flow/accountsApi";
 import { accountLabel, DEFAULT_MANUAL_CURRENCY, defaultAccountKey, MANUAL_CURRENCIES, manualAccounts, manualCategoryOptions, type ManualCurrency } from "@/pages/finance/cash-flow/manualEntryOptions";
 import { currencyName, currencyText } from "@/pages/finance/currencyName";
 import type { CashSnapshot } from "@/pages/finance/localFinData";
@@ -32,19 +34,19 @@ export function ManualEntryButton({ data, live }: { data: CashSnapshot; live: bo
 function ManualEntryModal({ data, onClose }: { data: CashSnapshot; onClose: () => void }) {
   const [form] = Form.useForm<FormValues>();
   const [messageApi, holder] = message.useMessage();
-  const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
-  const accounts = useAdminAccounts();
+  const [requestKey, setRequestKey] = useState(() => journalRequestId());
+  const accounts = useLiveJournal(true);
   const create = useCreateManualLine();
   const type = Form.useWatch("type", form) ?? "normal";
   const currency = Form.useWatch("currency", form) ?? DEFAULT_MANUAL_CURRENCY;
-  const active = useMemo(() => manualAccounts((accounts.data ?? []).filter((row) => row.is_active), currency), [accounts.data, currency]);
+  const active = useMemo(() => manualAccounts((accounts.data?.accounts ?? []).filter((row) => row.is_active), currency), [accounts.data, currency]);
   /* 账户读到后默认选现金；财务已经选过就不动。 */
   useEffect(() => {
     if (!form.getFieldValue("account_key")) form.setFieldsValue({ account_key: defaultAccountKey(active) });
   }, [active, form]);
   /* 换币种要重选账户：人民币回到现金，美元让财务自己选。 */
   const pickCurrency = (next: ManualCurrency) => {
-    form.setFieldsValue({ account_key: defaultAccountKey(manualAccounts(accounts.data?.filter((row) => row.is_active) ?? [], next)) });
+    form.setFieldsValue({ account_key: defaultAccountKey(manualAccounts(accounts.data?.accounts.filter((row) => row.is_active) ?? [], next)) });
   };
   const catOptions = useMemo(() => manualCategoryOptions(data.cats), [data.cats]);
 
@@ -66,7 +68,7 @@ function ManualEntryModal({ data, onClose }: { data: CashSnapshot; onClose: () =
         category_code: values.category_code || null,
         idempotency_key: requestKey,
       });
-      setRequestKey(crypto.randomUUID());
+      setRequestKey(journalRequestId());
       if (keepOpen) {
         void messageApi.success("已录入，可以接着录下一笔");
         form.setFieldsValue({ amount: undefined, description: type === "fee" ? "手续费" : "", counterparty_name: "", memo: "" });
@@ -88,7 +90,7 @@ function ManualEntryModal({ data, onClose }: { data: CashSnapshot; onClose: () =
       ]}>
       {holder}
       <Typography.Paragraph type="secondary">
-        用于现金账户，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。现金只记人民币。录完和导入的流水一样走初审、终审；录错了用「剔除」。
+        用于现金账户，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。现金只记人民币。录完和导入的流水一样走初审、终审；录错后请保留流水号和凭据，联系管理员核验。
       </Typography.Paragraph>
       <Form<FormValues> form={form} layout="vertical" requiredMark="optional"
         initialValues={{ type: "normal", direction: "out", business_date: dayjs(), currency: DEFAULT_MANUAL_CURRENCY }}>

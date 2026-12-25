@@ -16,6 +16,8 @@ from app.modules.settlement_profit.order_review.calc import month_is_closed
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.wfs_fees.models import (
     AmountVersion,
+    WalmartWfsFeeAdjustment,
+    WalmartWfsFeeCheck,
     WalmartWfsFeeLine,
     WfsReviewEvent,
     WfsReviewRule,
@@ -34,7 +36,7 @@ from app.modules.wfs_fees.service import (
 FIRST = "action:finance:wfs-fees:review1"
 FINAL = "action:finance:wfs-fees:review2"
 SYSTEM = "system:wfs"
-CONFIRM = "action:finance:wfs-fees:adjust"
+CONFIRM = "action:finance:wfs-fees:period-confirm"
 PASSED = {"first_passed", "final_passed"}
 
 
@@ -263,10 +265,11 @@ def annotate(
     if not p.blocker and p.review_status == "first_passed":
         if p.unresolved:
             p.final_blocker = "ALLOCATION_PENDING"
-        elif actor and actor.user_id == p.first_actor:
+        elif actor and not actor.is_super_admin and actor.user_id == p.first_actor:
             p.final_blocker = "SAME_REVIEWER"
         elif (
             actor
+            and not actor.is_super_admin
             and session.scalar(
                 select(AmountVersion.version)
                 .join(WalmartWfsFeeLine, WalmartWfsFeeLine.id == AmountVersion.line_id)
@@ -425,11 +428,59 @@ def transition(p: Period, cmd: Command) -> str:
     return "first_passed" if first else "final_passed"
 
 
-def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[Outcome]:
-    if actor.user_id == SYSTEM or not has_permission(
-        actor, {"confirm": CONFIRM, "first": FIRST, "final": FINAL}[cmd.stage]
+def review_permission(cmd: Command) -> str:
+    key = {"confirm": CONFIRM, "first": FIRST, "final": FINAL}[cmd.stage]
+    return key + "-revert" if cmd.decision == "revert" else key
+
+
+def handler_conflict(session: Session, p: Period, actor: str) -> bool:
+    # Preserve contributors across reimports and previous confirmation rounds.
+    line = WalmartWfsFeeLine
+    for model in (AmountVersion, WalmartWfsFeeAdjustment):
+        if session.scalar(
+            select(model.line_id)
+            .join(line, line.id == model.line_id)
+            .where(
+                line.store_id == p.store_id,
+                line.source_account_ref == SOURCE_REF,
+                line.report_key == p.report_key,
+                model.actor == actor,
+            )
+            .limit(1)
+        ):
+            return True
+    check = WalmartWfsFeeCheck
+    if session.scalar(
+        select(check.verified_by)
+        .where(
+            check.source_account_ref == SOURCE_REF,
+            check.store_id == p.store_id,
+            check.report_key == p.report_key,
+            check.verified_by == actor,
+        )
+        .limit(1)
     ):
+        return True
+    event = WfsReviewEvent
+    return bool(
+        session.scalar(
+            select(event.version)
+            .where(
+                event.store_id == p.store_id,
+                event.report_key == p.report_key,
+                event.actor == actor,
+                event.payload["stage"].astext == "confirm",
+            )
+            .limit(1)
+        )
+    )
+
+
+def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[Outcome]:
+    if actor.user_id == SYSTEM or not has_permission(actor, review_permission(cmd)):
         raise ApiError(code="FORBIDDEN", status_code=403)
+    if cmd.decision == "revert":
+        raise ApiError(code="WFS_APPROVAL_REQUIRED", status_code=403)
     allowed_stores(session, actor, list({i.store_id for i in cmd.items}))
     signature = sha256(cmd.model_dump_json().encode()).hexdigest()
     results = []
@@ -476,6 +527,20 @@ def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[O
                     raise ApiError(code="REVIEW_DISABLED", status_code=409)
                 if item.snapshot != p.snapshot or item.version != p.review_version:
                     raise ApiError(code="STALE_VERSION", status_code=409)
+                if (
+                    cmd.stage == "final"
+                    and not actor.is_super_admin
+                    and actor.user_id == p.first_actor
+                ):
+                    raise ApiError(code="SAME_REVIEWER", status_code=409)
+                if cmd.stage == "final" and p.final_blocker == "EDITOR_CANNOT_FINALIZE":
+                    raise ApiError(code=p.final_blocker, status_code=409)
+                if (
+                    cmd.stage != "confirm"
+                    and not actor.is_super_admin
+                    and handler_conflict(session, p, actor.user_id)
+                ):
+                    raise ApiError(code="WFS_HANDLER_CONFLICT", status_code=409)
                 out.status = transition(p, cmd)
                 _event(
                     session,

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal
-from app.core.permissions import require_permission
+from app.core.permissions import require_any_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.integration_sync.models import (
@@ -591,6 +591,7 @@ def list_sync_anomalies(
 
 @router.patch(
     "/sync-anomalies/{anomaly_id}",
+    dependencies=[Depends(require_any_permission("page:data-center:task-center:view"))],
     response_model=SuccessEnvelope[SyncAnomalyRead, ReadMeta],
     responses=WRITE_ERRORS,
     operation_id="updateIntegrationSyncAnomaly",
@@ -600,7 +601,9 @@ def update_sync_anomaly(
     anomaly_id: UUID,
     payload: SyncAnomalyResolution,
     session: db_session,
-    principal: update_principal,
+    principal: Annotated[
+        Principal, Depends(require_any_permission("action:data-center:task-center:handle-anomaly"))
+    ],
     account_refs: source_scope,
 ) -> SuccessEnvelope[SyncAnomalyRead, ReadMeta]:
     from app.core.api import ApiError

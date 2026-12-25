@@ -64,6 +64,35 @@ const makeApi = ({
 });
 
 export const apiDocModules: ApiDocModule[] = [
+  {
+    key: "role_access", name: "业务权限", icon: "安全", desc: "按页面和动作核对业务接口权限",
+    levels: [{
+      name: "页面与动作", desc: "权限不足返回 403，版本冲突或资金账户已锁月返回 409。",
+      apis: ([
+        ["POST", "/api/listings/walmart/query", "查询 Listing", "page:products:listing-management:view"],
+        ["POST", "/api/listings/walmart/export/query", "导出 Listing", "action:products:listing-management:export"],
+        ["PATCH", "/api/listings/evaluation-followups/{task_id}", "更新跟进", "action:products:listing-management:manage-followups"],
+        ["POST", "/api/clearance/applications", "申请清货", "action:products:clearance-center:request"],
+        ["POST", "/api/clearance/recalculate", "重算清货", "action:products:clearance-center:recalculate"],
+        ["POST", "/api/integrations/walmart-remote/jobs", "创建采集任务", "action:data-center:walmart-remote:create"],
+        ["PATCH", "/api/integrations/sync-anomalies/{anomaly_id}", "处理同步异常", "action:data-center:task-center:handle-anomaly"],
+        ["GET", "/api/business-rules/connectors", "查看业务连接", "page:settings:business-config:view"],
+        ["PATCH", "/api/settings/rbac/roles/{role_key}", "修改角色", "修改说明需 edit，授权变化需 configure-permissions，混合修改两者均需具备"],
+        ["GET", "/api/finance/cashflow/lines", "查看日记账", "page:finance:cash-flow:view 和 cash_account 范围"],
+        ["POST", "/api/finance/cashflow/manual-lines", "手工录入", "action:finance:cash-flow:journal-manual-entry"],
+        ["POST", "/api/finance/cashflow/imports", "导入流水", "action:finance:cash-flow:journal-import"],
+        ["POST", "/api/finance/cashflow/lines/{line_uid}/events", "日记账事件", "按 kind 校验 journal-review1、review2、reject1、reject2 或具体编辑动作。经办和两次审核需分离"],
+        ["POST", "/api/finance/cashflow/lines/pair-events", "流水配对", "journal-pair 或 journal-unpair，所有账户均需授权"],
+      ] as const).map(([method, path, title, authScope]) => ({
+        id: method + path, moduleKey: "role_access", moduleName: "业务权限", levelName: "页面与动作",
+        levelDesc: "页面和数据范围必须同时满足", method, title, path, purpose: title,
+        requestMode: "登录后访问。请求字段见对应接口契约。", scenario: "角色授权核对",
+        authScope, successReturn: "统一响应中的 data 字段", queryParams: [], bodyParams: [],
+        returnFields: [{ name: "request_id", type: "string", required: true, description: "请求追踪编号" }],
+        requestExample: { method, path }, responseExample: { success: false, data: null, error: { code: "FORBIDDEN" }, meta: null, request_id: "example" },
+      })),
+    }],
+  },
   keywordPlanningApiDocs,
   notificationMetricsApiDocs,
   notificationPilotApiDocs,

@@ -93,7 +93,11 @@ def test_anonymous_gets_401(client_for, method, path):
 def test_journal_read_allows_page_permission(client_for, monkeypatch, resource, permission):
     service, method, data = JOURNAL_READS[resource]
     monkeypatch.setattr(service, method, MagicMock(return_value=data))
-    principal = Principal(user_id="u1", permissions=frozenset({permission}))
+    monkeypatch.setattr(
+        "app.modules.iam.rbac_repository.RbacRepository.resolve_user_data_scope",
+        lambda *a, **kw: ["wallet"],
+    )
+    principal = Principal(user_id="1", permissions=frozenset({permission}))
 
     response = client_for(principal).get(CASHFLOW_PREFIX + resource)
 
@@ -186,7 +190,30 @@ def test_pair_event_refusal_returns_its_code(client_for, monkeypatch):
     assert response.json()["error"]["code"] == J.ERR_VERSION_CONFLICT
 
 
-def test_void_blocked_returns_code_count_and_line_ids(client_for, monkeypatch):
+def test_missing_scope_and_unapproved_void_fail_before_service(client_for, monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.iam.rbac_repository.RbacRepository.resolve_user_data_scope",
+        lambda *a, **kw: [],
+    )
+    user = Principal(user_id="1", permissions=frozenset({PAGE_PERMISSION}))
+    assert client_for(user).get("/api/finance/cashflow/accounts").status_code == 403
+    assert (
+        client_for(super_admin())
+        .post(f"/api/finance/cashflow/imports/{IMPORT_ID}/void", json={"reason": "测试"})
+        .status_code
+        == 403
+    )
+
+
+@pytest.fixture
+def approved_for_error_mapping(monkeypatch):
+    # Exercise existing response mapping independently of the default-deny approval gate.
+    monkeypatch.setattr("app.modules.finance_cashflow.access.require_approval", lambda _: None)
+
+
+def test_void_blocked_returns_code_count_and_line_ids(
+    client_for, monkeypatch, approved_for_error_mapping
+):
     def refuse(self, import_id, *, reason, actor):
         raise ImportHasReviewedLinesError([UID])
 
@@ -285,6 +312,7 @@ def _raise(error: Exception):
         ),
     ],
 )
+@pytest.mark.usefixtures("approved_for_error_mapping")
 def test_service_errors_map_to_fixed_codes(
     client_for, monkeypatch, method_name, error, http, path, body, status, code
 ):
@@ -306,7 +334,7 @@ def test_service_errors_map_to_fixed_codes(
     assert response.json()["error"]["code"] == code
 
 
-def test_void_with_blank_reason_has_code(client_for):
+def test_void_with_blank_reason_has_code(client_for, approved_for_error_mapping):
     response = client_for(super_admin()).post(
         f"/api/finance/cashflow/imports/{IMPORT_ID}/void", json={"reason": "   "}
     )

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal
 from app.core.config import get_settings
-from app.core.permissions import require_permission, require_super_admin
+from app.core.permissions import require_super_admin
 from app.db.session import get_db_session
 from app.modules.finance_cashflow.account_schemas import (
     CashAccountAdminRead,
@@ -77,12 +77,14 @@ from app.modules.finance_cashflow.service import (
 )
 from app.modules.fx_rates.reader import list_usd_cny_rates
 
+from .access import JournalAccess, denied, journal_access
+
 logger = logging.getLogger("app.finance_cashflow")
 
 router = APIRouter(prefix="/api/finance/cashflow", tags=["Finance Cashflow"])
 
 db_session = Annotated[Session, Depends(get_db_session)]
-journal_reader = Annotated[Principal, Depends(require_permission("page:finance:cash-flow:view"))]
+journal_reader = Annotated[JournalAccess, Depends(journal_access())]
 admin_principal = Annotated[Principal, Depends(require_super_admin)]
 
 # 固定错误码，前端按 code 判断，文案只给人看（docs/api/finance-cashflow-import.md 有对照表）。
@@ -144,12 +146,16 @@ async def _read_limited_body(request: Request, limit: int) -> bytes:
     "/imports",
     responses=ERRORS,
     operation_id="uploadFinanceCashflowFile",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-import。权限不足返回 403。"
+    ),
     summary="上传一份银行或平台流水文件；多文件 = 多次调用，用 X-Import-Id 归入同一批",
 )
 async def upload_file(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("import"))],
     file_name: Annotated[str | None, Header(alias="X-File-Name")] = None,
     import_id: Annotated[UUID | None, Header(alias="X-Import-Id")] = None,
 ) -> SuccessEnvelope[CashflowUploadData, None]:
@@ -158,7 +164,7 @@ async def upload_file(
     if not content:
         raise ApiError(code=ERR_EMPTY_UPLOAD, status_code=422, message="文件不能为空")
     try:
-        data = CashflowService(session, settings).upload(
+        data = CashflowService(session, settings, access=principal).upload(
             import_id=import_id,
             file_name=unquote(file_name or "未命名文件")[:255],
             content=content,
@@ -171,7 +177,7 @@ async def upload_file(
         ) from exc
     except ImportVoidedError as exc:
         raise _import_voided() from exc
-    if data.file.status == "parsed":
+    if data.file.status == "parsed" and principal.full:
         _auto_match_quietly(session, get_request_id(request))
     return success_response(request, data=data)
 
@@ -189,19 +195,23 @@ def _auto_match_quietly(session: Session, request_id: str) -> None:
     "/imports",
     responses=ERRORS,
     operation_id="listFinanceCashflowImports",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-imports-view。权限不足返回 403。"
+    ),
     summary="导入批次列表",
 )
 def list_imports(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("imports-view"))],
     status: Annotated[str | None, Query(max_length=16)] = None,
     from_date: Annotated[date | None, Query(alias="from")] = None,
     to_date: Annotated[date | None, Query(alias="to")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> SuccessEnvelope[CashflowImportListData, None]:
-    data = CashflowService(session).list_imports(
+    data = CashflowService(session, access=principal).list_imports(
         status=status, from_date=from_date, to_date=to_date, page=page, page_size=page_size
     )
     return success_response(request, data=data)
@@ -211,16 +221,20 @@ def list_imports(
     "/imports/{import_id}",
     responses=ERRORS,
     operation_id="getFinanceCashflowImport",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-imports-view。权限不足返回 403。"
+    ),
     summary="一批导入的详情",
 )
 def get_import(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("imports-view"))],
     import_id: UUID,
 ) -> SuccessEnvelope[CashflowImportRead, None]:
     try:
-        data = CashflowService(session).get_import(import_id)
+        data = CashflowService(session, access=principal).get_import(import_id)
     except ImportNotFoundError as exc:
         raise _import_not_found() from exc
     return success_response(request, data=data)
@@ -230,19 +244,23 @@ def get_import(
     "/imports/{import_id}/void",
     responses=ERRORS,
     operation_id="voidFinanceCashflowImport",
-    summary="整批作废（必填原因）",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 暂停，缺少独立审批与补偿。权限不足返回 403。"
+    ),
+    summary="整批作废（暂停开放）",
 )
 def void_import(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("void-import"))],
     import_id: UUID,
     payload: CashflowVoidRequest,
 ) -> SuccessEnvelope[CashflowVoidData, None]:
     if not payload.reason.strip():
         raise ApiError(code=ERR_VOID_REASON_REQUIRED, status_code=422, message="作废必须填原因")
     try:
-        data = CashflowService(session).void_import(
+        data = CashflowService(session, access=principal).void_import(
             import_id, reason=payload.reason, actor=principal.user_id
         )
     except ImportHasReviewedLinesError as exc:
@@ -263,6 +281,7 @@ def void_import(
     "/accounts",
     responses=ERRORS,
     operation_id="listFinanceCashflowAccounts",
+    description=("需 page:finance:cash-flow:view 和 cash_account 范围。权限不足返回 403。"),
     summary="账户，含流水条数、最近文件和覆盖区间",
 )
 def list_accounts(
@@ -270,13 +289,16 @@ def list_accounts(
     session: db_session,
     principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowAccountRead], None]:
-    return success_response(request, data=CashflowService(session).list_accounts())
+    return success_response(
+        request, data=CashflowService(session, access=principal).list_accounts()
+    )
 
 
 @router.get(
     "/categories",
     responses=ERRORS,
     operation_id="listFinanceCashflowCategories",
+    description=("需 page:finance:cash-flow:view 和 cash_account 范围。权限不足返回 403。"),
     summary="类别字典",
 )
 def list_categories(
@@ -284,7 +306,9 @@ def list_categories(
     session: db_session,
     principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowCategoryRead], None]:
-    return success_response(request, data=CashflowService(session).list_categories())
+    return success_response(
+        request, data=CashflowService(session, access=principal).list_categories()
+    )
 
 
 @router.get(
@@ -357,6 +381,7 @@ def post_fx_sync(
     "/lines",
     responses=ERRORS,
     operation_id="listFinanceCashflowLines",
+    description=("需 page:finance:cash-flow:view 和 cash_account 范围。权限不足返回 403。"),
     summary="日记账流水",
 )
 def list_lines(
@@ -369,7 +394,7 @@ def list_lines(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=2000)] = 500,
 ) -> SuccessEnvelope[CashflowLineListData, None]:
-    data = CashflowService(session).list_lines(
+    data = CashflowService(session, access=principal).list_lines(
         account_key=account_key,
         from_date=from_date,
         to_date=to_date,
@@ -385,6 +410,7 @@ def list_lines(
     "/anomalies",
     responses=ERRORS,
     operation_id="listFinanceCashflowAnomalies",
+    description=("需 page:finance:cash-flow:view 和 cash_account 范围。权限不足返回 403。"),
     summary="日记账异常（读时计算）",
 )
 def list_anomalies(
@@ -392,13 +418,16 @@ def list_anomalies(
     session: db_session,
     principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowAnomalyRead], None]:
-    return success_response(request, data=CashflowService(session).list_anomalies())
+    return success_response(
+        request, data=CashflowService(session, access=principal).list_anomalies()
+    )
 
 
 @router.get(
     "/alert-closures",
     responses=ERRORS,
     operation_id="listFinanceCashflowAlertClosures",
+    description=("需 page:finance:cash-flow:view 和 cash_account 范围。权限不足返回 403。"),
     summary="已关闭的日记账异常",
 )
 def list_alert_closures(
@@ -406,23 +435,31 @@ def list_alert_closures(
     session: db_session,
     principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowAlertClosureRead], None]:
-    return success_response(request, data=CashflowService(session).list_alert_closures())
+    return success_response(
+        request, data=CashflowService(session, access=principal).list_alert_closures()
+    )
 
 
 @router.post(
     "/alert-closures",
     responses=ERRORS,
     operation_id="closeFinanceCashflowAlert",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-close-alert。权限不足返回 403。"
+    ),
     summary="关闭一条日记账异常（写原因）",
 )
 def close_alert(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("close-alert"))],
     payload: CashflowAlertCloseRequest,
 ) -> SuccessEnvelope[None, None]:
     try:
-        CashflowService(session).close_alert(payload, actor=principal.user_id)
+        if not principal.visible_alert(payload.alert_key):
+            denied()
+        CashflowService(session, access=principal).close_alert(payload, actor=principal.user_id)
     except AlertClosureError as exc:
         session.rollback()
         raise ApiError(
@@ -435,16 +472,22 @@ def close_alert(
     "/alert-closures/reopen",
     responses=ERRORS,
     operation_id="reopenFinanceCashflowAlert",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-reopen-alert。权限不足返回 403。"
+    ),
     summary="重新打开一条关闭过的日记账异常（写原因）",
 )
 def reopen_alert(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("reopen-alert"))],
     payload: CashflowAlertReopenRequest,
 ) -> SuccessEnvelope[None, None]:
     try:
-        CashflowService(session).reopen_alert(payload, actor=principal.user_id)
+        if not principal.visible_alert(payload.alert_key):
+            denied()
+        CashflowService(session, access=principal).reopen_alert(payload, actor=principal.user_id)
     except AlertClosureError as exc:
         session.rollback()
         raise ApiError(
@@ -457,6 +500,7 @@ def reopen_alert(
     "/approvals",
     responses=ERRORS,
     operation_id="listFinanceCashflowApprovals",
+    description=("需 page:finance:cash-flow:view 和 cash_account 范围。权限不足返回 403。"),
     summary="飞书审批单，含已付情况",
 )
 def list_approvals(
@@ -464,19 +508,23 @@ def list_approvals(
     session: db_session,
     principal: journal_reader,
 ) -> SuccessEnvelope[list[CashflowApprovalRead], None]:
-    return success_response(request, data=ApprovalService(session).list_approvals())
+    return success_response(request, data=ApprovalService(session).list_approvals(access=principal))
 
 
 @router.get(
     "/approvals/sync",
     responses=ERRORS,
     operation_id="getFinanceCashflowApprovalSync",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-sync-status（全部账户）。权限不足返回 403。"
+    ),
     summary="最近一次同步审批单的状态",
 )
 def get_approval_sync(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("sync-status", global_only=True))],
 ) -> SuccessEnvelope[CashflowApprovalSyncData, None]:
     return success_response(request, data=latest_sync(session))
 
@@ -486,12 +534,16 @@ def get_approval_sync(
     status_code=202,
     responses=ERRORS,
     operation_id="startFinanceCashflowApprovalSync",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-sync（全部账户）。权限不足返回 403。"
+    ),
     summary="手动同步审批单（走任务中心的同步任务，已在跑就不重复开）",
 )
 def post_approval_sync(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("sync", global_only=True))],
 ) -> SuccessEnvelope[CashflowApprovalSyncData, None]:
     try:
         data = start_sync(session, actor=principal.user_id, request_id=get_request_id(request))
@@ -514,17 +566,22 @@ def post_approval_sync(
     "/lines/{line_uid}/events",
     responses=ERRORS,
     operation_id="postFinanceCashflowLineEvent",
-    summary="人工动作：初审、终审、改类别、挂单号、剔除",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 按 kind 校验，撤审、剔除和恢复暂停。权限不足返回 403。"
+    ),
+    summary="人工动作：初审、终审、改类别、挂单号",
 )
 def post_line_event(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("event"))],
     line_uid: str,
     payload: CashflowLineEventRequest,
 ) -> SuccessEnvelope[CashflowLineEventData, None]:
     try:
-        data = CashflowService(session).post_event(
+        principal.check_event(payload.kind)
+        data = CashflowService(session, access=principal).post_event(
             line_uid,
             payload,
             actor=principal.user_id,
@@ -543,16 +600,21 @@ def post_line_event(
     "/lines/pair-events",
     responses=ERRORS,
     operation_id="postFinanceCashflowPairEvent",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-pair 或 unpair。权限不足返回 403。"
+    ),
     summary="配对 / 取消配对：几笔全部成功或者都不变",
 )
 def post_pair_event(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("pair-event"))],
     payload: CashflowPairEventRequest,
 ) -> SuccessEnvelope[CashflowPairEventData, None]:
     try:
-        data = CashflowService(session).post_pair_event(
+        principal.check_event(payload.kind, pair=True)
+        data = CashflowService(session, access=principal).post_pair_event(
             payload,
             actor=principal.user_id,
             request_id=get_request_id(request),
@@ -637,15 +699,20 @@ def update_account(
     status_code=201,
     responses=ERRORS,
     operation_id="createFinanceCashflowManualLine",
+    description=(
+        "需 page:finance:cash-flow:view 和 cash_account "
+        "范围。动作 action:finance:cash-flow:journal-manual-entry。权限不足返回 403。"
+    ),
     summary="手工录入一笔流水（现金，或银行 / 平台流水里没有的费用）",
 )
 def post_manual_line(
     request: Request,
     session: db_session,
-    principal: admin_principal,
+    principal: Annotated[JournalAccess, Depends(journal_access("manual-entry"))],
     payload: ManualLineCreate,
 ) -> SuccessEnvelope[ManualLineCreated, None]:
     try:
+        principal.check_accounts(payload.account_key)
         data = create_manual_line(
             session, payload, actor=principal.user_id, request_id=get_request_id(request)
         )

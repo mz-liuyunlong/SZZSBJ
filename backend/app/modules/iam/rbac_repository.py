@@ -239,7 +239,7 @@ class RbacRepository:
         self,
         *,
         role_key: str,
-        permission_keys: Iterable[str],
+        permission_keys: Iterable[str] | None,
         expected_version: int,
         name: str | None = None,
         description: str | None = None,
@@ -268,6 +268,8 @@ class RbacRepository:
         ).one_or_none()
         if updated is None:
             return False
+        if permission_keys is None:
+            return True
         self.session.execute(
             text(
                 """
@@ -458,6 +460,40 @@ class RbacRepository:
             )
 
     def resolve_user_data_scope(self, *, user_id: int, scope_type: str) -> set[str]:
+        if scope_type == "finance_store":
+            # A dedicated financial grant never flows back to the global store scope.
+            financial = set(
+                self.session.scalars(
+                    text("""
+                select distinct s.scope_value from app_role_data_scopes s
+                join app_user_roles ur on ur.role_id=s.role_id
+                where ur.user_id=:uid and s.scope_type='finance_store'
+            """),
+                    {"uid": user_id},
+                )
+            )
+            if not financial:
+                return self.resolve_user_data_scope(user_id=user_id, scope_type="store")
+            if not all(v.isascii() and v.isdecimal() for v in financial):
+                return set()
+            if self.session.scalar(
+                text("""
+                select exists(select 1 from app_user_data_scope_denials
+                  where user_id=:uid and scope_type='store')
+            """),
+                {"uid": user_id},
+            ):
+                return set()
+            personal = set(
+                self.session.scalars(
+                    text("""
+                select scope_value from app_user_data_scopes
+                where user_id=:uid and scope_type='store'
+            """),
+                    {"uid": user_id},
+                )
+            )
+            return financial if not personal or "*" in personal else financial & personal
         rows = self.session.execute(
             text(
                 """
@@ -484,6 +520,15 @@ class RbacRepository:
             {"user_id": user_id, "scope_type": scope_type},
         ).scalars()
         return {str(item) for item in rows}
+
+    def registered_cash_accounts(self, values: set[str]) -> set[str]:
+        rows = self.session.execute(
+            text(
+                "SELECT account_key FROM dim_finance_cash_accounts WHERE account_key = ANY(:keys)"
+            ),
+            {"keys": sorted(values)},
+        ).scalars()
+        return set(rows)
 
     def list_configured_source_account_refs(self) -> set[str]:
         """Return source-account values registered by sync governance."""

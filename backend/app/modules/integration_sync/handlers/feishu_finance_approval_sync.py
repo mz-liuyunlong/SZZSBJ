@@ -188,6 +188,21 @@ class FeishuFinanceApprovalSyncHandler:
             client.close()
 
     def _preflight(self, run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
+        from app.modules.finance_cashflow.access import SYNC_REASON, sync_still_allowed
+
+        origin = run
+        seen = set()
+        while origin.retry_of_run_id is not None:
+            if origin.id in seen:
+                raise FinanceApprovalSyncError("SYNC_FEISHU_APPROVAL_ORIGIN_INVALID")
+            seen.add(origin.id)
+            origin = self.session.get(IntegrationSyncRun, origin.retry_of_run_id)
+            if origin is None:
+                raise FinanceApprovalSyncError("SYNC_FEISHU_APPROVAL_ORIGIN_INVALID")
+        if origin.reason == SYNC_REASON and not sync_still_allowed(
+            self.session, origin.requested_by
+        ):
+            raise FinanceApprovalSyncError("SYNC_FEISHU_APPROVAL_PERMISSION_REVOKED")
         if (
             run.trigger_type not in EXECUTABLE_TRIGGERS
             or run.provider != FINANCE_APPROVAL_PROVIDER

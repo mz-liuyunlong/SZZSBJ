@@ -31,7 +31,7 @@ interface FollowUp {
   status: string;
   resolution_note: string | null;
 }
-interface Props { open: boolean; onClose: () => void; }
+interface Props { canManage?: boolean; open: boolean; onClose: () => void; }
 
 const runColumns: ColumnsType<EvaluationRun> = [
   { title: "执行日期（中国）", dataIndex: "schedule_date_cn", width: 135 },
@@ -52,7 +52,7 @@ const followUpColumns: ColumnsType<FollowUp> = [
   { title: "状态", dataIndex: "status", width: 100 },
 ];
 
-export default function ListingEvaluationMonitor({ open, onClose }: Props) {
+export default function ListingEvaluationMonitor({ open, onClose, canManage = false }: Props) {
   const [runs, setRuns] = useState<EvaluationRun[]>([]);
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
   const [loading, setLoading] = useState(false);
@@ -87,7 +87,7 @@ export default function ListingEvaluationMonitor({ open, onClose }: Props) {
   }, [open]);
 
   const completeFollowUp = async () => {
-    if (!activeFollowUp || resolutionNote.trim().length < 3) return;
+    if (!canManage || !activeFollowUp || resolutionNote.trim().length < 3) return;
     setSavingFollowUp(true);
     try {
       const result = await backendRequest<FollowUp>(
@@ -122,12 +122,12 @@ export default function ListingEvaluationMonitor({ open, onClose }: Props) {
         {followUps.length ? <Table<FollowUp> rowKey="id" size="small" columns={[
           ...followUpColumns,
           { title: "操作", key: "action", width: 100, render: (_, row) => (
-            <Button size="small" disabled={row.status === "completed" || row.status === "canceled"}
+            <Button size="small" disabled={!canManage || row.status === "completed" || row.status === "canceled"}
               onClick={() => { setActiveFollowUp(row); setResolutionNote(""); }}>完成检查</Button>
           ) },
         ]} dataSource={followUps} pagination={{ pageSize: 10 }} scroll={{ x: 950 }} /> : <Empty description="暂无正式C/D跟进任务" />}
       </Spin>
-      <Modal title="完成C/D每日检查" open={activeFollowUp !== null}
+      <Modal title="完成C/D每日检查" open={canManage && activeFollowUp !== null}
         confirmLoading={savingFollowUp} okText="保存完成记录" cancelText="取消"
         onCancel={() => setActiveFollowUp(null)} onOk={() => void completeFollowUp()}
       >

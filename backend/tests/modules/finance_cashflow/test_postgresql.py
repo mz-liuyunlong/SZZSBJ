@@ -1219,8 +1219,10 @@ def test_pair_event_version_conflict_on_one_line_changes_nothing(service, sessio
 
 
 def test_pair_event_rolls_back_the_first_line_when_a_later_one_is_refused(service, session):
-    # 第一笔已经在事务里改好了，第二笔已终审被拒：第一笔也要退回去。
+    # 留一笔未审，单独验证行级拒绝触发的事务回退，避免先被整月锁拦截。
     first, second = two_accounts(service)
+    bank = S.BOC_A if second.account_key == "BOC_CNY" else S.BOC_B
+    upload(service, S.boc(bank, boc_rows(prefix="OTHER", n=2)))
     for version, kind in enumerate((J.KIND_REVIEW1_PASS, J.KIND_REVIEW2_PASS)):
         event(service, second.line_uid, kind, expected_version=version)
     with pytest.raises(J.EventRejectedError) as refused:
@@ -1622,3 +1624,110 @@ def test_page_computed_no_flow_alert_closes_when_the_approval_exists(service):
     assert [item.alert_type for item in service.list_alert_closures()] == ["审批单无付款流水"]
     # 账户 + 日期 + 金额 这种编号：账户存在就能关
     _close(service, alert_type="余额不连续", key="余额不连续|BOC_CNY:2026-10-10:12.5")
+
+
+def test_scoped_import_and_three_distinct_actors(service, session):
+    from app.core.api import ApiError
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
+
+    def use(actor, action, key="BOC_CNY"):
+        service.access = JournalAccess(
+            Principal(actor, frozenset({PAGE, PREFIX + action})), frozenset({key})
+        )
+
+    def upload_one():
+        return service.upload(
+            import_id=BATCH_1,
+            file_name="sample.xlsx",
+            content=S.boc(S.BOC_A, boc_rows()),
+            actor="1",
+            request_id="scope-test",
+        )
+
+    use("1", "import", "other")
+    with pytest.raises(ApiError):
+        upload_one()
+    assert not active(service)
+    use("1", "import")
+    upload_one()
+    uid = active(service)[0].line_uid
+    assert (
+        service.list_imports(status=None, from_date=None, to_date=None, page=1, page_size=10).total
+        == 1
+    )
+    use("1", "imports-view", "other")
+    assert not active(service)
+    assert (
+        service.list_imports(status=None, from_date=None, to_date=None, page=1, page_size=10).total
+        == 0
+    )
+
+    def review(actor, level):
+        use(actor, f"review{level}")
+        kind = f"review{level}_pass"
+        service.access.check_event(kind)
+        return service.post_event(
+            uid,
+            CashflowLineEventRequest(
+                kind=kind, expected_version=level - 1, idempotency_key=f"check-{level}-{actor}"
+            ),
+            actor=actor,
+            request_id="test",
+        )
+
+    # A numeric label alone cannot establish who imported this file.
+    with pytest.raises(ApiError):
+        review("2", 1)
+    S.journal_users(session, 1)
+    with pytest.raises(ApiError):
+        review("1", 1)
+    assert review("2", 1).stage == J.STAGE_OK1
+    with pytest.raises(ApiError):
+        review("2", 2)
+    assert review("3", 2).stage == J.STAGE_OK2
+
+
+def test_final_line_locks_past_month_before_upload_or_pair(service, session, tmp_path):
+    from app.core.api import ApiError
+    from app.modules.finance_cashflow.month_guard import closed_months
+
+    first, second = two_accounts(service)
+    for version, kind in enumerate((J.KIND_REVIEW1_PASS, J.KIND_REVIEW2_PASS)):
+        event(service, second.line_uid, kind, expected_version=version)
+    assert active(service, second.account_key)[0].month_closed
+    assert not active(service, first.account_key)[0].month_closed
+    with pytest.raises(ApiError, match="CASHFLOW_MONTH_CLOSED"):
+        send_pair(service, pair_request("pair", [first, second], versions=[0, 2]))
+    assert_unpaired(service, session, [first, second], [0, 2])
+    bank = S.BOC_A if second.account_key == "BOC_CNY" else S.BOC_B
+    before = list(tmp_path.rglob("*"))
+    with pytest.raises(ApiError, match="CASHFLOW_MONTH_CLOSED"):
+        upload(service, S.boc(bank, boc_rows(prefix="NEW", n=2)))
+    assert before == list(tmp_path.rglob("*"))
+    assert len(closed_months(session, {second.account_key})) == 1
+    with pytest.raises(ApiError, match="CASHFLOW_MONTH_CLOSED"):
+        event(
+            service,
+            second.line_uid,
+            J.KIND_SET_TEXT,
+            payload={"memo": "locked"},
+            expected_version=2,
+        )
+
+
+def test_scoped_computation_keeps_amounts_and_hides_external_pair(service, session):
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, JournalAccess
+
+    first, second = two_accounts(service)
+    send_pair(service, pair_request("pair", [first, second]))
+    complete = active(service, first.account_key)[0]
+    service.access = JournalAccess(
+        Principal("19", frozenset({PAGE})), frozenset({first.account_key})
+    )
+    scoped = active(service)
+    assert len(scoped) == 1
+    assert scoped[0].amount_cny == complete.amount_cny
+    assert scoped[0].manual_pair is None and scoped[0].pair_id is None
+    assert second.account_key not in str(service.list_anomalies())

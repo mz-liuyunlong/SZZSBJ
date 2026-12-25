@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
 from app.core.auth import Principal
+from app.core.permissions import has_any_permission
 from app.modules.iam.permission_catalog_v2 import MODULE_NAMES
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.iam.rbac_schemas import (
@@ -158,14 +159,48 @@ class RbacService:
         if role_key == "admin" and not self._is_super_admin(actor):
             raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
 
-        permission_keys = self._validated_permission_keys(payload.permission_keys)
-        self._assert_actor_can_grant(actor, permission_keys)
+        def allowed(action: str) -> bool:
+            return has_any_permission(
+                actor, (f"action:settings:role-management:{action}", "settings:roles:write")
+            )
+
+        if not has_any_permission(
+            actor, ("page:settings:role-management:view", "settings:roles:read")
+        ):
+            raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+        name = payload.name.strip() if payload.name is not None else None
+        description = payload.description.strip() if payload.description is not None else None
+        if name == "":
+            raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
+        metadata_changed = (name is not None and name != before.name) or (
+            description is not None and description != before.description
+        )
+        if metadata_changed and not allowed("edit"):
+            raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+        permission_keys = None
+        # Older clients resend the entire unchanged list when editing the label.
+        if payload.permission_keys is not None and set(payload.permission_keys) != set(
+            before.permission_keys
+        ):
+            if not allowed("configure-permissions"):
+                raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+            if not self._is_super_admin(actor) and (
+                not actor.user_id.isdecimal()
+                or role_key in self.repository.user_role_keys(int(actor.user_id))
+            ):
+                raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+            permission_keys = self._validated_permission_keys(payload.permission_keys)
+            self._assert_actor_can_grant(actor, permission_keys)
+        if permission_keys is None and not metadata_changed:
+            if payload.expected_version != before.version:
+                raise ApiError(code=ErrorCode.INVALID_REQUEST, status_code=409)
+            return before
         updated = self.repository.set_role_permissions(
             role_key=role_key,
             permission_keys=permission_keys,
             expected_version=payload.expected_version,
-            name=payload.name.strip() if payload.name else None,
-            description=payload.description.strip() if payload.description else None,
+            name=name if metadata_changed else None,
+            description=description if metadata_changed else None,
         )
         if not updated:
             raise ApiError(
@@ -180,7 +215,9 @@ class RbacService:
         after = _to_role_read(after_row)
         self._audit(
             actor=actor,
-            event_type="role.permissions.updated",
+            event_type="role.permissions.updated"
+            if permission_keys is not None
+            else "role.metadata.updated",
             target_type="role",
             target_key=role_key,
             before=before.model_dump(mode="json"),
@@ -391,7 +428,19 @@ class RbacService:
             for item in payload.items
             if item.scope_value.strip()
         )
+        if not payload.replace_cash_accounts and not any(t == "cash_account" for t, _ in scopes):
+            scopes += tuple(
+                (s.scope_type, s.scope_value)
+                for s in before.items
+                if s.scope_type == "cash_account"
+            )
         self._assert_actor_can_grant_scopes(actor, scopes)
+        # The release batch is the sole writer. A generic editor cannot remove this cap.
+        scopes += tuple(
+            (item.scope_type, item.scope_value)
+            for item in before.items
+            if item.scope_type == "finance_store"
+        )
         self.repository.set_role_data_scopes(role_key=role_key, scopes=scopes)
         after = RoleDataScopeRead(
             role_key=role_key,
@@ -458,6 +507,15 @@ class RbacService:
             for item in role_items
             if item.scope_type not in user_types and item.scope_type not in denied
         ]
+        if any(row.scope_type == "finance_store" for row in role_items):
+            allowed = self.repository.resolve_user_data_scope(
+                user_id=user_id, scope_type="finance_store"
+            )
+            effective_items = [
+                item
+                for item in effective_items
+                if item.scope_type != "finance_store" or item.scope_value in allowed
+            ]
         version = sha256(
             json.dumps(
                 [
@@ -499,6 +557,13 @@ class RbacService:
         specified = {scope_type for scope_type, _ in scopes}
         inherit = set(payload.inherit_scope_types)
         deny = set(payload.deny_scope_types)
+        if not payload.replace_cash_accounts and "cash_account" not in specified | inherit | deny:
+            scopes += tuple(
+                (s.scope_type, s.scope_value)
+                for s in before.items
+                if s.scope_type == "cash_account"
+            )
+            specified = {t for t, _ in scopes}
         if (specified & (inherit | deny)) or (inherit & deny):
             raise ApiError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -696,6 +761,19 @@ class RbacService:
         actor: Principal,
         scopes: tuple[tuple[str, str], ...],
     ) -> None:
+        cash = {v for t, v in scopes if t == "cash_account"}
+        if "*" in cash and len(cash) > 1:
+            raise ApiError(
+                code=ErrorCode.VALIDATION_ERROR,
+                status_code=422,
+                message="全部资金账户与指定账户不能混用",
+            )
+        if cash and "*" not in cash and cash != self.repository.registered_cash_accounts(cash):
+            raise ApiError(
+                code=ErrorCode.VALIDATION_ERROR,
+                status_code=422,
+                message="请使用已登记的资金账户编号",
+            )
         requested_source_accounts = {
             scope_value
             for scope_type, scope_value in scopes

@@ -102,6 +102,10 @@ class WalmartWfsFeeReportsHandler:
             scoped = run.trigger_type in ("backfill", "retry")
             job_ids = None
             manual = run.trigger_type == "manual"
+            if manual and not backfill.full_pull_allowed(
+                self.session, run.requested_by or "", run.source_account_ref
+            ):
+                raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
             if scoped:
                 selected = backfill.snapshot(self.session, run)
                 backfill.authorize_targets(self.session, run, selected, stores)

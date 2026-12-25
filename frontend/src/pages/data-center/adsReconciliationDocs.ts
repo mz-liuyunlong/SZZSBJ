@@ -25,7 +25,7 @@ export const adsReconciliationDocs: ApiDocModule = {
           successReturn: "统一响应，USD 金额为十进制字符串",
           scenario: "广告 SEM → ADS账单 → 广告对账",
           authScope:
-            "page:ads:billing:view + page:finance:settlement-profit:view，primary、ads:店铺编码及正式店铺权限交集",
+            "page:ads:billing:view + page:finance:settlement-profit:view，primary、ads:店铺编码及正式店铺权限交集。仅看账单需账单页、ads 来源和对应店铺",
           queryParams: [
             {
               name: "month",

@@ -316,6 +316,7 @@ export async function saveUserDataScopes(
       body: JSON.stringify({
         items: normalized,
         expected_version: change.version,
+        replace_cash_accounts: true,
         inherit_scope_types: change.inheritScopeTypes,
         deny_scope_types: change.denyScopeTypes,
       }),

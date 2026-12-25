@@ -5,8 +5,8 @@ import { useState } from "react";
 import { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import { CHECK_TEXT, isForbidden, num, useChecks, verifyCheck, wfsErrorText, type ApiCheck } from "./wfsFeesApi";
 
-function ChecksBar({ storeId, reportKey, storeCode, typeName, onChanged }: {
-  storeId?: string; reportKey?: string; storeCode: Map<string, string>; typeName: Map<string, string>; onChanged: () => void;
+function ChecksBar({ canVerify, storeId, reportKey, storeCode, typeName, onChanged }: {
+  canVerify: boolean; storeId?: string; reportKey?: string; storeCode: Map<string, string>; typeName: Map<string, string>; onChanged: () => void;
 }) {
   const checks = useChecks({ store_id: storeId, report_key: reportKey });
   const [open, setOpen] = useState(false);
@@ -43,7 +43,7 @@ function ChecksBar({ storeId, reportKey, storeCode, typeName, onChanged }: {
             { title: "报表", width: 110, align: "right", render: (_, c) => <FinMoney value={num(c.report_amount)} cur="USD" /> },
             { title: "差", width: 100, align: "right", render: (_, c) => <FinMoney value={c.lingxing_amount == null || c.report_amount == null ? null : Number(c.lingxing_amount) - Number(c.report_amount)} cur="USD" /> },
             { title: "状态", width: 90, render: (_, c) => <Tag color={c.status === "ok" ? "green" : "red"} bordered={false}>{CHECK_TEXT[c.status]}</Tag> },
-            { title: "操作", width: 90, render: (_, c) => <Button type="link" size="small" onClick={() => setVerifying(c)}>已核实</Button> },
+            { title: "操作", width: 90, render: (_, c) => canVerify && <Button type="link" size="small" onClick={() => setVerifying(c)}>已核实</Button> },
           ]} />
       </Modal>
       <Modal open={Boolean(verifying)} title="标为已核实" okText="确定" cancelText="取消" okButtonProps={{ disabled: !reason.trim() }} onOk={() => void submit()} onCancel={() => { setVerifying(undefined); setReason(""); }} destroyOnHidden>

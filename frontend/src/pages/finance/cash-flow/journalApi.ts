@@ -3,6 +3,7 @@
  * 数据来源由 VITE_FINANCE_CASH_SOURCE 决定：demo 读 Demo 快照，api 读接口；不设时开发环境 demo、正式构建 api。
  * 接口结果转成页面现有的 CashSnapshot 结构，页面组件不用分两套。金额后端按字符串给，这里才转数字，只用来显示。
  */
+import { journalRequestId } from "./journalRequestId";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import type { CashAccount, CashLine, CashSnapshot, FeishuApproval } from "@/pages/finance/localFinData";
@@ -35,7 +36,7 @@ export interface ApiLine {
   line_uid: string; account_key: string; business_date: string; month: string; time: string | null; currency_code: string;
   amount: string; amount_cny: string | null; balance_after: string | null; description: string; memo: string; counterparty_name: string; counterparty_account_last4: string;
   source_ref: string; file_row_order: number; category_code: string | null; category_source: string; pair_id: string | null; flags: string[]; refs: string[];
-  exclude_amount: string | null; exclude_reason: string | null; list_excluded_cny: string; stage: string; stage_reason: string | null; review_note: string | null; version: number;
+  exclude_amount: string | null; exclude_reason: string | null; list_excluded_cny: string; month_closed?: boolean; stage: string; stage_reason: string | null; review_note: string | null; version: number;
   approval_candidates?: string[];
   /** 人工改过的摘要 / 备注；null = 没改 */
   manual_description?: string | null; manual_memo?: string | null;
@@ -55,7 +56,7 @@ export interface ApiFileResult {
 }
 
 /** 接口流水：页面的 CashLine 加上写操作要用的字段。 */
-export interface LiveCashLine extends CashLine { uid: string; version: number; stage: string; stageReason?: string; reviewNote?: string; excludeReason?: string; candidates: string[];
+export interface LiveCashLine extends CashLine { uid: string; monthClosed?: boolean; version: number; stage: string; stageReason?: string; reviewNote?: string; excludeReason?: string; candidates: string[];
   /** 银行原文（摘要 / 备注改过时用来对照） */
   origSum: string; origMemo: string;
   manualPair?: string; autoExcludeReason?: string;
@@ -111,6 +112,7 @@ export function toCashLine(row: ApiLine): LiveCashLine {
     ord: row.file_row_order,
     excl: row.exclude_amount != null || Number(row.list_excluded_cny) > 0,
     stage: row.stage,
+    monthClosed: row.month_closed ?? false,
     stageReason: row.stage_reason ?? undefined,
     reviewNote: row.review_note ?? undefined,
     excludeReason: row.exclude_reason ?? undefined,
@@ -220,8 +222,26 @@ async function fetchSnapshot() {
 
 const QUERY_KEY = ["finance-cashflow", "journal"];
 
+export interface ImportRecord {
+  import_id: string;
+  created_at: string;
+  status: string;
+  files: ApiFileResult[];
+}
+
+export function useImportRecords(page: number) {
+  return useQuery({
+    queryKey: [...QUERY_KEY, "imports", page],
+    retry: false,
+    gcTime: 0,
+    queryFn: async () => (await backendRequest<{ total: number; items: ImportRecord[] }>(
+      `${BASE}/imports?page=${page}&page_size=20`,
+    )).data,
+  });
+}
+
 export function useLiveJournal(enabled: boolean) {
-  return useQuery({ queryKey: QUERY_KEY, queryFn: fetchSnapshot, enabled, retry: false });
+  return useQuery({ queryKey: QUERY_KEY, queryFn: fetchSnapshot, enabled, retry: false, gcTime: 0 });
 }
 
 export function useRefreshJournal() {
@@ -246,7 +266,7 @@ export function useApprovalSync(enabled: boolean) {
     mutationFn: async () => (await backendRequest<ApprovalSyncState>(`${BASE}/approvals/sync`, { method: "POST" })).data,
     onSuccess: (data) => client.setQueryData(SYNC_KEY, data),
   });
-  return { state: state.data, running: start.isPending || isSyncActive(state.data?.status), start: start.mutateAsync };
+  return { state: enabled ? state.data : undefined, running: start.isPending || (enabled && isSyncActive(state.data?.status)), start: start.mutateAsync };
 }
 
 /** 同步失败的原因：飞书错误码原样带上，方便查。 */
@@ -264,7 +284,7 @@ export const attachedText = (result: LineEventResult, typed: string, prefix = ""
 export async function postLineEvent(line: LiveCashLine, kind: LineEventKind, fields: { payload?: Record<string, unknown>; reason?: string } = {}) {
   const { data } = await backendRequest<LineEventResult>(`${BASE}/lines/${line.uid}/events`, {
     method: "POST",
-    body: JSON.stringify({ kind, payload: fields.payload ?? {}, reason: fields.reason, expected_version: line.version, idempotency_key: crypto.randomUUID() }),
+    body: JSON.stringify({ kind, payload: fields.payload ?? {}, reason: fields.reason, expected_version: line.version, idempotency_key: journalRequestId() }),
   });
   return data;
 }
@@ -273,7 +293,7 @@ export async function postLineEvent(line: LiveCashLine, kind: LineEventKind, fie
 export async function postPairEvent(lines: LiveCashLine[], kind: "pair" | "unpair", reason?: string) {
   const { data } = await backendRequest<{ pair_id: string; lines: { line_uid: string; version: number }[] }>(`${BASE}/lines/pair-events`, {
     method: "POST",
-    body: JSON.stringify({ kind, lines: lines.map((line) => ({ line_uid: line.uid, expected_version: line.version })), reason, idempotency_key: crypto.randomUUID() }),
+    body: JSON.stringify({ kind, lines: lines.map((line) => ({ line_uid: line.uid, expected_version: line.version })), reason, idempotency_key: journalRequestId() }),
   });
   return data;
 }
@@ -291,8 +311,9 @@ export async function uploadStatement(file: File, importId: string): Promise<Api
 export function cashErrorText(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
   if (error.status === 401) return "登录已过期，请重新登录";
-  if (error.status === 403) return "只有超级管理员能操作";
+  if (error.status === 403) return "无操作权限、账户不在授权范围内或审核职责冲突，请核对后重试";
   if (error.status === 404) return "这笔流水不存在，可能所在批次已作废";
+  if (error.code === "CASHFLOW_MONTH_CLOSED") return "该资金账户当月已全部终审并锁账，不能新增、补录或修改";
   if (error.status === 409) return "这笔的状态已经变了，页面已刷新，请看过后再操作";
   if (error.status === 413) return "文件超过 20MB";
   if (error.status === 422) return "填写的内容不符合要求，请检查后再提交";

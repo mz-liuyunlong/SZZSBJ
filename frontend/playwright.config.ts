@@ -10,6 +10,8 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:4173",
   },
   webServer: {
+    // Journal tests intercept the API. The developer demo uses a different data contract.
+    env: { VITE_FINANCE_CASH_SOURCE: "api" },
     command: "npm run dev -- --host 127.0.0.1 --port 4173 --strictPort",
     url: "http://127.0.0.1:4173",
     reuseExistingServer: !process.env.CI,
