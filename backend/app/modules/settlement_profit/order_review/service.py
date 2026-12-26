@@ -920,11 +920,7 @@ def transaction_types(session: Session) -> list[TransactionTypeRead]:
     # 固定交易类型代码的字符顺序，避免不同数据库区域设置改变下拉列表顺序。
     code_value = element.c.value.collate("C")
     rows = session.execute(
-        select(code_value)
-        .select_from(arrays)
-        .join(element, true())
-        .distinct()
-        .order_by(code_value)
+        select(code_value).select_from(arrays).join(element, true()).distinct().order_by(code_value)
     ).all()
     out: list[TransactionTypeRead] = []
     for (code,) in rows:
