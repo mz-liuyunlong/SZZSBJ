@@ -132,6 +132,15 @@ describe("nextImportNode", () => {
 });
 
 describe("cashErrorText", () => {
+  it("仅在后端明确报告原件目录缺失时提示配置存储", () => {
+    expect(cashErrorText(new BackendRequestError(503, "CASHFLOW_STORAGE_NOT_CONFIGURED"))).toContain("原件存储目录未配置");
+    for (const code of ["NON_JSON_RESPONSE", "BACKEND_REQUEST_FAILED", "INVALID_API_ENVELOPE"]) {
+      const message = cashErrorText(new BackendRequestError(503, code));
+      expect(message).toContain("服务暂时不可用");
+      expect(message).not.toContain("目录");
+    }
+  });
+
   it("explains status codes", () => {
     expect(cashErrorText(new BackendRequestError(403, "FORBIDDEN"))).toBe("请检查日记账操作权限和资金账户授权范围");
     expect(cashErrorText(new BackendRequestError(413, "X"))).toBe("文件超过 20MB");

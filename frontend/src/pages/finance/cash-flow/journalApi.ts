@@ -317,7 +317,10 @@ export function cashErrorText(error: unknown): string {
   if (error.status === 409) return "这笔的状态已经变了，页面已刷新，请看过后再操作";
   if (error.status === 413) return "文件超过 20MB";
   if (error.status === 422) return "填写的内容不符合要求，请检查后再提交";
-  if (error.status === 503) return "服务器还没配好文件存放目录，请联系管理员";
+  if (error.status === 503 && error.code === "CASHFLOW_STORAGE_NOT_CONFIGURED") {
+    return "银行流水原件存储目录未配置，请联系管理员";
+  }
+  if (error.status === 503) return "服务暂时不可用，请稍后刷新并核对操作结果后再重试";
   return "操作失败，请稍后重试";
 }
 
