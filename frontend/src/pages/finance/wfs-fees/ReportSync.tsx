@@ -2,7 +2,7 @@
  * WFS 费用报表自动拉取（WF-2，Rocky 2026-12-13）：「立即拉取」按钮、页面提示条、拉取记录抽屉。
  * - 一键全拉：不选店、不选期；确认框写店数和报表类型；今天已经拉过的跳过（后端按排期规则算，页面只显示）。
  * - 点确认 = 在任务中心那条同步上建一次手动运行；报表生成要一段时间，系统接着看，生成好自动导入。
- * - 提示条：店铺子服务器线路未就绪、近 7 天拉取失败、最近一次运行失败。
+ * - 提示条：店铺公共网关未就绪、近 7 天拉取失败、最近一次运行失败。
  * 全部读写 /api/finance/wfs-fees/report-sync，页面不调沃尔玛。
  */
 import { Alert, Button, Drawer, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
@@ -76,7 +76,7 @@ export function PullAlerts({ status, onOpenRecords }: { status: ApiReportSyncSta
   if (!status) return null;
   const notes = [
     !status.schedule_enabled && status.unfinished > 0 && `还有 ${status.unfinished} 个任务没完成`,
-    status.not_ready.length > 0 && `店铺子服务器线路未就绪：${status.not_ready.map(n=>n.store_code).join("、")}`,
+    status.not_ready.length > 0 && `店铺公共网关未就绪：${status.not_ready.map(n=>n.store_code).join("、")}`,
     status.failed_7d > 0 && `近 7 天 ${status.failed_7d} 份报表拉取失败`,
     status.last_run?.status === "failed" && "最近一次拉取运行失败",
     !status.schedule_enabled && status.unfinished > 0 && SCHEDULE_OFF_TEXT,

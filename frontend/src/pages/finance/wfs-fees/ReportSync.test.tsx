@@ -90,7 +90,7 @@ describe("拉取提示和记录", () => {
       failed_7d: 3,
       last_run: { run_id: "r", status: "failed", trigger_type: "schedule", queued_at: null, finished_at: null, error_code: "WFS_REPORT_ROUTE_NOT_READY", error_message: null },
     })} onOpenRecords={open} />);
-    expect(screen.getByText(/店铺子服务器线路未就绪：HK2612/)).toBeTruthy();
+    expect(screen.getByText(/店铺公共网关未就绪：HK2612/)).toBeTruthy();
     expect(screen.getByText(/份报表拉取失败/)).toBeTruthy();
     expect(screen.getByText(/最近一次拉取运行失败/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "看拉取记录" }));
