@@ -12,6 +12,11 @@ from app.integrations.walmart.remote_dispatch import REMOTE_COLLECTION_STORES
 from app.modules.walmart_remote.schedule import eligible_schedule, queue_due_stores
 
 
+@pytest.fixture(autouse=True)
+def archive(monkeypatch, tmp_path):
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", str(tmp_path))
+
+
 def test_twice_weekly_pacific_schedule():
     assert eligible_schedule(datetime(2026, 10, 28, 16, 0, tzinfo=UTC)) == "20261028"
     assert eligible_schedule(datetime(2026, 10, 31, 16, 0, tzinfo=UTC)) == "20261031"
@@ -26,17 +31,10 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
     mapping = {str(index): store for index, store in enumerate(stores, start=1)}
     if include_cn2502:
         mapping["99"] = "CN2502"
-    routes = {
-        store: {
-            "ssh_host": "wmt-" + store.lower(),
-            "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-        }
-        for store in stores
-    }
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", ",".join(stores))
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_ROUTES", json.dumps(routes))
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps(mapping))
 
     session = MagicMock()
@@ -65,17 +63,10 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
 
 def test_does_not_schedule_with_missing_approved_store(monkeypatch):
     stores = sorted(REMOTE_COLLECTION_STORES)
-    routes = {
-        store: {
-            "ssh_host": "wmt-" + store.lower(),
-            "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-        }
-        for store in stores
-    }
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "HK2613")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_ROUTES", json.dumps(routes))
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     monkeypatch.setenv(
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP",
         json.dumps({str(i): s for i, s in enumerate(stores, 1)}),

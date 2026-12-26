@@ -20,12 +20,10 @@ from app.db.session import get_db_session
 from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.remote_dispatch import (
     ALLOWED_KEYS,
-    REMOTE_COLLECTION_STORES,
     STORES,
     DispatchRejected,
-    parse_routes,
-    require_legacy_worker_route,
 )
+from app.integrations.walmart.remote_pipeline import approved_stores, authorize_reads, require_v3
 from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.integration_sync.dependencies import require_source_account_scope
@@ -95,14 +93,10 @@ def list_remote_stores(
     except ApiError:
         mapping = {}
     try:
-        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
-    except Exception:
-        routes = {}
-    approved = frozenset(
-        item.strip()
-        for item in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-        if item.strip()
-    )
+        require_v3()
+        approved = approved_stores()
+    except DispatchRejected:
+        approved = frozenset()
     rows = session.scalars(
         select(LingxingStoreDimension).where(
             LingxingStoreDimension.platform_code == "walmart",
@@ -121,11 +115,12 @@ def list_remote_stores(
             verify_store_grant(principal=principal, session=session, store_id=item.store_id)
         except ApiError:
             continue
-        ready = (
-            os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") == "1"
-            and code in routes
-            and code in approved
-        )
+        ready = os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") == "1" and code in approved
+        if ready:
+            try:
+                authorize_reads(code, ALLOWED_KEYS)
+            except DispatchRejected:
+                ready = False
         choices.append(
             StoreChoice(
                 source_account_ref=item.source_account_ref,
@@ -133,7 +128,9 @@ def list_remote_stores(
                 store_code=code,
                 display_name=item.store_name or code,
                 route_ready=ready,
-                recovery_ready=ready and os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") == "1",
+                recovery_ready=code in approved
+                and os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") == "1"
+                and os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") == "1",
             )
         )
     choices.sort(key=lambda item: item.store_code)
@@ -160,7 +157,7 @@ def create_job(
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise ApiError(code="REMOTE_COLLECTION_DISABLED", status_code=503)
     try:
-        require_legacy_worker_route()
+        require_v3()
     except DispatchRejected as error:
         raise ApiError(code=str(error), status_code=503) from None
     store = remote_store_code_for(payload.store_id)
@@ -172,16 +169,7 @@ def create_job(
         verified_source_account_scope=account_scope,
         store_code=store,
     )
-    try:
-        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
-        allowed = frozenset(
-            part.strip()
-            for part in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-            if part.strip()
-        )
-    except Exception:
-        raise ApiError(code="REMOTE_ROUTES_UNAVAILABLE", status_code=503) from None
-    if store not in routes or store not in allowed or not allowed <= REMOTE_COLLECTION_STORES:
+    if store not in approved_stores():
         raise ApiError(code="REMOTE_STORE_DISABLED", status_code=503)
     if len(set(payload.operations)) != len(payload.operations):
         raise ApiError(code="REMOTE_OPERATION_INVALID", status_code=422)
@@ -204,6 +192,10 @@ def create_job(
         if current.operations != payload.operations:
             raise ApiError(code="REMOTE_JOB_CONFLICT", status_code=409)
         return success_response(request, data=job_view(current))
+    try:
+        authorize_reads(store, payload.operations)
+    except DispatchRejected as error:
+        raise ApiError(code=str(error), status_code=503) from None
     job = WalmartRemoteJob(
         id=uuid4(),
         source_account_ref=payload.source_account_ref,
@@ -297,7 +289,7 @@ def request_remote_recovery(
     principal: recoverer,
     account_scope: scope,
 ) -> SuccessEnvelope[JobView, None]:
-    """Queue a token-free collect-only attempt for the identical existing run."""
+    """Verify the original archive or resume its last trusted V3 page."""
     if (
         os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1"
         or os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") != "1"
@@ -317,6 +309,12 @@ def request_remote_recovery(
     )
     if item.status != "needs_review" or not item.run_id:
         raise ApiError(code="REMOTE_RECOVERY_NOT_ALLOWED", status_code=409)
+    try:
+        require_v3()
+    except DispatchRejected as error:
+        raise ApiError(code=str(error), status_code=503) from None
+    if item.store_code != code or code not in approved_stores():
+        raise ApiError(code="REMOTE_STORE_DISABLED", status_code=503)
     try:
         recover_remote_job.apply_async(
             args=(str(item.id),),
