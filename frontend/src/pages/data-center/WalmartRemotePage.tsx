@@ -105,10 +105,10 @@ export default function WalmartRemotePage({ page, permissions = [] }: { page: Na
         `/api/integrations/walmart-remote/jobs/${encodeURIComponent(job.id)}/recover`,
         { method: "POST" },
       );
-      void messageApi.success("只回收任务已提交，不会重新调用 Walmart");
+      void messageApi.success("已提交恢复请求。系统会校验原文件，必要时从已验证的断点续采。");
       await reloadJobs();
     } catch (error) {
-      void messageApi.error(error instanceof Error ? error.message : "只回收提交失败");
+      void messageApi.error(error instanceof Error ? error.message : "恢复请求提交失败");
     } finally {
       setLoading(false);
     }
@@ -130,7 +130,7 @@ export default function WalmartRemotePage({ page, permissions = [] }: { page: Na
       {holder}
       <Typography.Title level={4}>{page.title}</Typography.Title>
       <Typography.Paragraph type="secondary">
-        九店固定路由采集 · 腾讯云保管长期密钥 · 子服务器执行只读 API。任务状态和错误码不包含凭证。
+        通过 Walmart 公共网关只读采集。恢复时优先校验原文件，有可信断点时只续采缺失页。
       </Typography.Paragraph>
       {storesError && <Typography.Text type="danger">{storesError}</Typography.Text>}
       <Card title="创建手动采集任务" style={{ marginBottom: 16 }}>
@@ -163,7 +163,7 @@ export default function WalmartRemotePage({ page, permissions = [] }: { page: Na
             { title: "校验文件", dataIndex: "files_verified", width: 90, render: (v: number | null) => v ?? "—" },
             { title: "错误码", dataIndex: "error_code", width: 190, render: (v: string | null) => v ?? "—" },
             { title: "创建时间", dataIndex: "created_at", width: 190 },
-            { title: "操作", width: 100, render: (_: unknown, record: RemoteJob) => <Space><Button size="small" onClick={() => void refresh(record)}>刷新</Button>{canRecover && record.status === "needs_review" && <Button size="small" disabled={loading || !stores.some((s) => s.store_id === record.store_id && s.recovery_ready)} onClick={() => void recover(record)}>只回收</Button>}</Space> },
+            { title: "操作", width: 100, render: (_: unknown, record: RemoteJob) => <Space><Button size="small" onClick={() => void refresh(record)}>刷新</Button>{canRecover && record.status === "needs_review" && <Button size="small" disabled={loading || !stores.some((s) => s.store_id === record.store_id && s.recovery_ready)} onClick={() => void recover(record)}>恢复采集</Button>}</Space> },
           ]}
         />
       </Card>
