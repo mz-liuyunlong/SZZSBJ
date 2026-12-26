@@ -21,6 +21,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -28,7 +29,13 @@ from uuid import uuid4
 
 from app.integrations.walmart import public_wire
 from app.integrations.walmart.auto_approval import ReadRelay, route_approval
-from app.integrations.walmart.client import WalmartClient, WalmartResult
+from app.integrations.walmart.client import (
+    WalmartClient,
+    WalmartResult,
+    WriteGuard,
+    WriteLeaseLost,
+    write_options,
+)
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import (
     ContractError,
@@ -658,6 +665,7 @@ class WalmartGateway:
         body: Any = None,
         approval_ref: str | None = None,
         idempotency_key: str | None = None,
+        write_guard: WriteGuard | None = None,
     ) -> WalmartResult:
         """Execute one operation. Non-2xx answers are returned (``provider_error`` set);
         anything that prevents a trustworthy answer raises ``GatewayError``.
@@ -681,9 +689,24 @@ class WalmartGateway:
                 operation_key=operation_key,
                 approval_ref=approval_ref,
             )
+            write_options(actor.as_event(), operation.method, write_guard)
             prepared = self._registry.prepare(
                 operation_key, params=params, body=body, allow_writes=True
             )
+            if actor.uid == "pmc-wfs-creation" and operation_key == "wfs_inbound_shipment_create":
+                # Pin the validated order across ledger/audit waits. Delegated key
+                # generation must never give a second identity to this inbound order.
+                body = deepcopy(prepared.body)
+                order = body.get("inboundOrderId") if isinstance(body, dict) else None
+                if (
+                    type(order) is not str
+                    or not order.strip()
+                    or type(idempotency_key) is not str
+                    or idempotency_key != "create:" + order
+                ):
+                    idempotency_key = None  # Keep untrusted keys out of the denial audit.
+                    raise GatewayError("WALMART_WRITE_IDEMPOTENCY_MISMATCH")
+                prepared = replace(prepared, body=body)
             _check_public_admission(
                 prepared, store_code, budget=self._budget, protected=self._protected_non_get
             )
@@ -726,6 +749,7 @@ class WalmartGateway:
                 if not self._flush_outbox():
                     # Earlier evidence is still unpersisted: no new write until it is.
                     raise GatewayError("WALMART_AUDIT_UNAVAILABLE")
+                write_options(actor.as_event(), operation.method, write_guard)
                 try:
                     self._ledger.begin(
                         idempotency_key,
@@ -740,6 +764,7 @@ class WalmartGateway:
                 except Exception as error:  # a persistent ledger's own stable codes
                     raise GatewayError(_ledger_error_code(error)) from None
                 ledger_open = True
+                write_options(actor.as_event(), operation.method, write_guard)
                 # The intent must be on record before anything leaves the server.
                 persisted = self._record(
                     store_code,
@@ -756,6 +781,7 @@ class WalmartGateway:
                     idempotency_key,
                 )
                 if not persisted:
+                    write_options(actor.as_event(), operation.method, write_guard)
                     self._ledger.finish(
                         idempotency_key,
                         outcome="failed",
@@ -774,6 +800,7 @@ class WalmartGateway:
                 allow_writes=True,
                 approval_ref=approval_ref,
                 actor=actor.as_event(),
+                **write_options(actor.as_event(), operation.method, write_guard),
             )
             if prepared.wire is not None:
                 if result.verification_required != (prepared.is_write and result.http_ok):
@@ -784,7 +811,13 @@ class WalmartGateway:
                     result = replace(result, verification_required=False)
             if self._budget is not None:
                 self._budget.observe_operation(store_code, prepared, result)
+        except WriteLeaseLost:
+            # A separately committed attempt stays open for reconciliation.
+            # A stale worker cannot finish it or record a business outcome.
+            raise
         except GatewayNotDispatched as error:
+            if ledger_open:
+                write_options(actor.as_event(), operation.method, write_guard)
             # Only the bridge's typed local pre-dispatch refusal carries this
             # guarantee. An identical string from an invoked endpoint does not.
             code = str(error)
@@ -814,6 +847,8 @@ class WalmartGateway:
             )
             raise GatewayError(code) from None
         except (GatewayError, ContractError) as error:
+            if ledger_open:
+                write_options(actor.as_event(), operation.method, write_guard)
             code = error.code if isinstance(error, GatewayError) else str(error)
             outcome = "denied" if isinstance(error, GatewayError) else "gateway_error"
             if (
@@ -847,6 +882,8 @@ class WalmartGateway:
                 raise
             raise GatewayError(code) from None
         except Exception as error:  # transport, STS, SCF: the outcome is unknown
+            if ledger_open:
+                write_options(actor.as_event(), operation.method, write_guard)
             code = str(error) if isinstance(error, (RuntimeError, ValueError)) else ""
             code = code if re.fullmatch(r"[A-Z0-9_]{4,64}", code) else "WALMART_GATEWAY_UNAVAILABLE"
             outcome = "failed" if query_post else "unknown"
@@ -881,6 +918,8 @@ class WalmartGateway:
                 idempotency_key,
             )
             raise GatewayError(code) from None
+        if ledger_open:
+            write_options(actor.as_event(), operation.method, write_guard)
         rejection_audit = None
         verification_required = False
         if ledger_open and idempotency_key is not None:

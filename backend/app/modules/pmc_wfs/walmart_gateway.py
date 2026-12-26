@@ -1,31 +1,16 @@
-"""Production WFS creation adapter over the reviewed unified Walmart gateway.
-
-Nothing here holds or reads a Walmart credential: every call goes through the unified
-``WalmartGateway`` (persistent write ledger, audit rows) over the store-server route
-(``store_server.StoreServerTransport``, the only write route; #424). The adapter only
-
-* builds the inbound-order body from the operation snapshot (our order id =
-  ``PMC-<店铺码>-<YYYYMMDD>-<序号>``, assigned by the worker, same format as 8088),
-* sends the reviewed write ``wfs_inbound_shipment_create`` with the business key
-  ``create:<order id>`` so the ledger refuses a second POST while the first is open,
-* reads back by ``inboundOrderId`` (``inbound_shipments``) to confirm or deny a shipment,
-* fetches labels (``wfs_shipment_label``).
-
-The rollout switch (``WFS_CREATION_MODE``) decides whether any of these may run. Ported from the
-5173 standard version (``pmc/local-preview`` b3dfc4f4) without the probe / preview calls
-(Rocky 2026-12-08). The approval reference sent to the ledger is the one recorded when the
-operator clicked 「确认创建」 (``confirm:<idempotency key>``).
-"""
+"""WFS operations over the protected public gateway."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from app.core.api import ApiError
+from app.integrations.walmart.client import WriteLeaseLost
 from app.modules.pmc_wfs.creation_config import CREATION_MODES, MODE_REASONS
 
 CREATE = "wfs_inbound_shipment_create"
@@ -131,286 +116,344 @@ def load_types(cartons: int, mixed_boxes: int) -> list[dict[str, str]]:
     return result
 
 
-def _records(data: Any) -> list[dict[str, Any]]:
-    if isinstance(data, list):
-        return [r for r in data if isinstance(r, dict)]
-    if isinstance(data, dict):
-        for key in ("payload", "shipments", "elements", "data"):
-            if key in data:
-                return _records(data[key])
-        if data.get("shipmentId"):
+def _records(data):
+    while isinstance(data, dict):
+        if "shipmentId" in data:
             return [data]
-    return []
+        keys = [k for k in ("payload", "shipments", "elements", "data") if k in data]
+        if len(keys) != 1:
+            raise ResultUnknown()
+        data = data[keys[0]]
+    if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+        raise ResultUnknown()
+    return data
 
 
-def shipments_from(data: Any, inbound_order_id: str | None = None) -> list[dict[str, Any]]:
-    """Walmart shipment records -> our stored shape (shipment id, FC, address, status)."""
-    result = []
+def shipments_from(data, inbound_order_id=None):
+    records = []
+    seen = set()
     for row in _records(data):
         sid = row.get("shipmentId")
-        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9]{1,32}", sid):
-            continue
-        if inbound_order_id and row.get("inboundOrderId") not in (None, inbound_order_id):
-            continue
-        ship_to = row.get("shipToAddress") if isinstance(row.get("shipToAddress"), dict) else {}
-        items = row.get("shipmentItems") if isinstance(row.get("shipmentItems"), list) else []
+        if (
+            not isinstance(sid, str)
+            or not re.fullmatch(r"[A-Za-z0-9]{1,32}", sid)
+            or sid in seen
+            or (inbound_order_id and row.get("inboundOrderId") != inbound_order_id)
+        ):
+            raise ResultUnknown()
+        seen.add(sid)
+        address = row.get("shipToAddress") or {}
+        if not isinstance(address, dict):
+            raise ResultUnknown()
         cartons = 0
-        for item in items:
-            try:
-                cartons += int(item.get("itemQty", 0)) // max(int(item.get("vendorPackQty", 1)), 1)
-            except (TypeError, ValueError):
+        for item in row.get("shipmentItems") or []:
+            if not isinstance(item, dict):
+                raise ResultUnknown()
+            qty, pack = item.get("itemQty"), item.get("vendorPackQty")
+            if type(qty) is not int or type(pack) is not int or min(qty, pack) <= 0 or qty % pack:
                 cartons = 0
                 break
-        result.append(
+            cartons += qty // pack
+        status = row.get("status")
+        fc = address.get("fcName") or row.get("shipNodeName")
+        if any(v is not None and not isinstance(v, str) for v in (fc, status)):
+            raise ResultUnknown()
+        records.append(
             {
                 "shipment_id": sid,
-                "fc": ship_to.get("fcName") or row.get("shipNodeName"),
-                "ship_to": {
-                    k: ship_to.get(k)
-                    for k in ("addressLine1", "city", "stateCode", "postalCode")
-                    if ship_to.get(k)
-                },
-                "status": row.get("status"),
+                "status": status,
+                "fc": fc,
                 "cartons": cartons or None,
+                "ship_to": {
+                    k: address[k]
+                    for k in ("addressLine1", "city", "stateCode", "postalCode")
+                    if address.get(k)
+                },
             }
         )
-    return result
-
-
-def provider_reason(error: Any) -> str:
-    """Walmart's error body -> one readable line (descriptions only, never raw bodies)."""
-    found: list[str] = []
-
-    def walk(node: Any) -> None:
-        if len(found) >= 5:
-            return
-        if isinstance(node, dict):
-            for key in ("description", "message", "info", "code"):
-                value = node.get(key)
-                if isinstance(value, str) and value.strip() and key != "code":
-                    found.append(value.strip())
-                    break
-            for value in node.values():
-                if isinstance(value, (dict, list)):
-                    walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-        elif isinstance(node, str) and node.strip() and not found:
-            found.append(node.strip())
-
-    walk(error)
-    text = "；".join(dict.fromkeys(found)) or "Walmart 拒绝了请求（未返回原因）"
-    return text[:500]
-
-
-# ----- adapter ----------------------------------------------------------------------
+    return records
 
 
 class WalmartCreationGateway:
-    """Implements ``app.modules.pmc_wfs.gateway.CreationGateway`` for production."""
+    def __init__(self, walmart, *, mode, store_map, clock=lambda: datetime.now(UTC), factory=None):
+        from app.modules.pmc_wfs.creation_config import write_enabled
 
-    def __init__(
-        self,
-        walmart: Any,
-        *,
-        mode: str,
-        store_map: Mapping[str, str],
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        stores: frozenset[str] | None = None,
-        readiness: Callable[[str], None] | None = None,
-    ) -> None:
-        from app.integrations.walmart.gateway import Actor
-
+        self.heartbeat = None
+        self.write_fence = None
         self._walmart = walmart
         self._store_map = dict(store_map)
-        # Stores whose write route is configured (store-server route: those with an SSH
-        # alias). None = every mapped store (SCF route).
-        self._stores = stores
-        # Store-server route: checks SSH / executor / token without calling Walmart; raises
-        # with a stable ``code`` when the route is not ready (#424 终审).
-        self._readiness = readiness
         self._clock = clock
+        self.factory = factory
         self.mode = mode
-        self.enabled = mode in CREATION_MODES
-        self.reason = MODE_REASONS.get(mode) or None
-        self._actor = Actor.system(ACTOR_UID, operations=OPERATIONS)
+        self.enabled = mode in CREATION_MODES and (factory is None or write_enabled("create"))
+        self.reason = None if self.enabled else MODE_REASONS["off"]
 
-    # -- helpers
-    def _store(self, snapshot: Mapping[str, Any]) -> str:
-        store_id = str((snapshot.get("order") or {}).get("store_id") or "")
-        code = self._store_map.get(store_id)
-        if not code:
-            raise NotSent("WFS_STORE_NOT_MAPPED", f"店铺 {store_id or '空'} 没有配置 Walmart 通道")
-        if self._stores is not None and code not in self._stores:
-            raise NotSent("WFS_STORE_NOT_ENABLED", f"店铺 {code} 还没开通建货件通道，请联系管理员")
+    def store_code(self, snapshot):
+        sid = snapshot["order"]["store_id"]
+        account = snapshot.get("source_account_ref")
+        code = self._store_map.get(sid)
+        if not code or not account:
+            raise NotSent("WFS_STORE_NOT_MAPPED", "店铺未映射")
+        if (
+            list(self._store_map.values()).count(code) != 1
+            or snapshot.get("gateway_store", code) != code
+        ):
+            raise NotSent("WFS_STORE_MAPPING_AMBIGUOUS")
+        if self.factory:
+            from sqlalchemy import select
+
+            from app.modules.data_pages.models import LingxingStoreDimension as Store
+
+            with self.factory() as session:
+                accounts = set(
+                    session.scalars(select(Store.source_account_ref).where(Store.store_id == sid))
+                )
+            if accounts != {account}:
+                raise NotSent("WFS_STORE_MAPPING_AMBIGUOUS")
+            if code not in self._walmart.delegated_stores:
+                raise NotSent("WFS_STORE_NOT_ENABLED")
         return code
 
-    def _ready(self, store: str) -> None:
-        """线路没准备好 → ``NotSent``：一定没发出，箱子不占（validate）或马上放回（create）。"""
-        if self._readiness is None:
-            return
+    def _actor(self, store, key):
+        from app.integrations.walmart.gateway import Actor
+
+        return Actor.system(ACTOR_UID, operations={key}, store_codes={store})
+
+    def check(self, snapshot, action):
+        from app.modules.pmc_wfs.creation_config import write_enabled
+
+        key = {"create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
+        if (action == "create" and not self.enabled) or (
+            action != "reconcile" and self.factory and not write_enabled(action)
+        ):
+            raise ApiError(code="WFS_WRITE_PAUSED", status_code=503)
+        if action == "create" and self.mode == "single" and snapshot.get("shipment_count", 1) != 1:
+            raise ApiError(code="WFS_SINGLE_MODE_ONE_SHIPMENT", status_code=409)
         try:
-            self._readiness(store)
-        except Exception as error:
-            from app.modules.pmc_wfs.store_server import readiness_reason
+            store = self.store_code(snapshot)
+            if self.factory and key != READ_BACK:
+                from sqlalchemy import text
 
-            code = getattr(error, "code", None)
-            if not (isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{4,64}", code)):
-                code = "WFS_STORE_SERVER_NOT_READY"
-            raise NotSent(
-                code, f"店铺 {store} 的子服务器线路没准备好：{readiness_reason(code)}（{code}）"
-            ) from None
-
-    def _approval(self, snapshot: Mapping[str, Any]) -> str:
-        ref = snapshot.get("approval_ref")
-        if not isinstance(ref, str) or not ref:
-            raise NotSent("WFS_APPROVAL_REQUIRED", "缺少「确认创建」记录")
-        return ref[:128]
-
-    def _call(self, store: str, operation: str, **kwargs: Any):
-        from app.integrations.walmart.gateway import GatewayError
-
-        key = kwargs.get("idempotency_key")
-        try:
-            return self._walmart.call(store, operation, actor=self._actor, **kwargs)
-        except GatewayError as error:
-            from app.modules.pmc_wfs.store_server import NOT_SENT_CODES, readiness_reason
-
-            if error.code in NOT_SENT_CODES:
-                # 子服务器线路在交出请求之前就失败了（#424 复审）：一定没发出。统一网关已把
-                # 台账记成 unknown，这里收成 failed，票判失败、箱子放回；收不了就仍按结果不明。
-                if key is not None:
-                    try:
-                        if self._walmart.ledger.status(key) in ("attempting", "unknown"):
-                            self._walmart.ledger.resolve(
-                                key, outcome="failed", note=f"not sent: {error.code}"
-                            )
-                    except Exception:
-                        raise ResultUnknown(error.code) from None
-                raise NotSent(
-                    error.code,
-                    f"店铺 {store} 的子服务器线路出错，请求没有发出：{readiness_reason(error.code)}"
-                    f"（{error.code}）",
-                ) from None
-            if key is None:
-                raise ResultUnknown(error.code) from None
-            status = None
-            try:
-                status = self._walmart.ledger.status(key)
-            except Exception:
-                status = "unknown"
-            if error.code == "WALMART_WRITE_ALREADY_DONE":
-                raise ResultUnknown(error.code) from None  # created before: read it back
-            if status in (None, "failed", "provider_error") and error.code not in (
-                "WALMART_GATEWAY_UNAVAILABLE",
-            ):
-                # The ledger never opened (or closed it as not sent): nothing left the server.
-                raise NotSent(error.code, f"未发出：{error.code}") from None
-            raise ResultUnknown(error.code) from None
-
-    def store_code(self, snapshot: Mapping[str, Any]) -> str:
-        """Walmart store code (e.g. HK2614) used in our order id."""
-        return self._store(snapshot)
-
-    # -- CreationGateway
-    def validate(self, snapshot: dict) -> None:
-        if not self.enabled:
-            raise ApiError(
-                code="WFS_EXECUTION_DISABLED",
-                status_code=503,
-                message=(self.reason or "Walmart 创建未启用") + "；未创建货件，也未占用箱子",
+                with self.factory() as session:
+                    if not session.scalar(
+                        text(
+                            "SELECT has_table_privilege('integration_walmart_calls','INSERT') "
+                            "AND has_table_privilege('integration_walmart_write_ledger','INSERT') "
+                            "AND has_table_privilege('integration_walmart_write_ledger','UPDATE')"
+                        )
+                    ):
+                        raise ValueError
+            op = self._walmart.authorize(
+                actor=self._actor(store, key),
+                store_code=store,
+                operation_key=key,
+                approval_ref=None
+                if key == READ_BACK
+                else snapshot.get("approval_ref", "confirm:preflight"),
             )
-        if self.mode == "single" and int(snapshot.get("shipment_count", 1)) != 1:
-            raise ApiError(
-                code="WFS_SINGLE_MODE_ONE_SHIPMENT",
-                status_code=409,
-                message="单个测试模式下每次只能创建 1 个计划货件",
-            )
-        try:
-            store = self._store(snapshot)
+            if not op.enabled:
+                raise ValueError
+            return store
         except NotSent as error:
-            raise ApiError(code=error.code, status_code=409, message=error.reason) from None
-        try:
-            self._ready(store)
-        except NotSent as error:
-            raise ApiError(
-                code=error.code,
-                status_code=503,
-                message=f"{error.reason}；未创建货件，也未占用箱子",
-                details={"reason": error.code},
-            ) from None
-
-    def create(self, order_id: str, snapshot: dict, allocation: dict) -> list[dict]:
-        store = self._store(snapshot)
-        body = inbound_order(order_id, snapshot, allocation)
-        self._ready(store)  # 发出建货件请求之前再查一次；不通过就不发，箱子放回
-        result = self._call(
-            store,
-            CREATE,
-            body=body,
-            approval_ref=self._approval(snapshot),
-            idempotency_key=f"create:{order_id}",
-        )
-        if result.ok:
-            return shipments_from(result.data, str(order_id))
-        status = result.status_code
-        if status >= 500 or status in (408, 429):
-            raise ResultUnknown(f"WALMART_HTTP_{status}")
-        raise DefinitiveRejection(provider_reason(result.provider_error or result.data))
-
-    def reconcile(self, order_id: str, snapshot: dict) -> list[dict] | None:
-        """Read back by our order id. ``None`` = Walmart has nothing under it: on 8088 that
-        answer was HTTP 204 (no body); 404 is read the same way."""
-        store = self._store(snapshot)
-        now = self._clock().astimezone(UTC)
-        params = {
-            "inboundOrderId": str(order_id),
-            "fromCreateDate": (now - timedelta(days=30))
-            .isoformat(timespec="milliseconds")
-            .replace("+00:00", "Z"),
-            "toCreateDate": (now + timedelta(days=1))
-            .isoformat(timespec="milliseconds")
-            .replace("+00:00", "Z"),
-            "limit": 50,
-            "offset": 0,
-        }
-        result = self._call(store, READ_BACK, params=params)
-        if result.status_code in (204, 404):
-            return None
-        if not result.ok:
-            raise ResultUnknown(f"WALMART_HTTP_{result.status_code}")
-        found = shipments_from(result.data, str(order_id))
-        return found or None
-
-    def resolve(self, order_id: str, outcome: str, note: str) -> None:
-        """Close the ledger key after a read-back (ok / failed); best effort."""
-        try:
-            if self._walmart.ledger.status(f"create:{order_id}") in ("attempting", "unknown"):
-                self._walmart.ledger.resolve(f"create:{order_id}", outcome=outcome, note=note)
+            raise ApiError(code=error.code, status_code=409) from None
         except Exception:
-            pass
+            code = {
+                CREATE: "WFS_GATEWAY_UNAVAILABLE",
+                READ_BACK: "WFS_READBACK_UNAVAILABLE",
+                LABEL: "WFS_LABEL_UNAVAILABLE",
+            }[key]
+            raise ApiError(code=code, status_code=503) from None
 
-    def label(self, shipment_id: str, snapshot: dict, cartons: int | None = None) -> bytes:
-        store = self._store(snapshot)
-        defaults = snapshot.get("creation_defaults") or {}
-        count = cartons or int(snapshot.get("ticket_boxes") or 0)
-        if count <= 0:
-            raise ValueError("carton count unknown")
+    def validate(self, snapshot):
+        self.check(snapshot, "create")
+        self.check(snapshot, "reconcile")
+
+    def _call(self, snapshot, action, key, **kw):
+        store = self.check(snapshot, action)
+        if key != READ_BACK:
+            if not snapshot.get("approval_ref"):
+                raise NotSent("WFS_APPROVAL_REQUIRED")
+            kw["approval_ref"] = snapshot["approval_ref"]
+        if (
+            self.factory
+            and key != READ_BACK
+            and (
+                snapshot.get("execution_version") != 3
+                or snapshot.get("gateway_store") != store
+                or (snapshot.get("confirmation") or {}).get("approval_ref") != kw["approval_ref"]
+            )
+        ):
+            raise ResultUnknown()
+        if self.factory and self.heartbeat is None:
+            raise ResultUnknown()
+        if self.heartbeat:
+            self.heartbeat()
+        if self.factory and key != READ_BACK and self.write_fence is None:
+            raise ResultUnknown()
+        fence = self.write_fence() if key != READ_BACK and self.write_fence else nullcontext()
+        with fence as guard:
+            if guard is not None:
+                kw["write_guard"] = guard
+            try:
+                return self._walmart.call(store, key, actor=self._actor(store, key), **kw)
+            except WriteLeaseLost:
+                raise
+            except Exception:
+                raise ResultUnknown() from None
+
+    def unused(self, order):
+        return self._walmart.ledger.status("create:" + order) is None
+
+    def create(self, order_id, snapshot, allocation):
+        if not self.unused(order_id):
+            raise ResultUnknown()
+        body = inbound_order(order_id, snapshot, allocation)
+        result = self._call(
+            snapshot, "create", CREATE, body=body, idempotency_key="create:" + order_id
+        )
+        if not result.ok or result.status_code == 202 or result.verification_required:
+            raise ResultUnknown()
+        rows = _records(result.data)
+        if any(
+            row.get("storeCode", self._store_map[snapshot["order"]["store_id"]])
+            != self._store_map[snapshot["order"]["store_id"]]
+            or row.get("storeId", snapshot["order"]["store_id"]) != snapshot["order"]["store_id"]
+            for row in rows
+        ):
+            raise ResultUnknown()
+        records = shipments_from(rows, order_id)
+        if not records:
+            raise ResultUnknown()
+        return records
+
+    def reconcile(self, order_id, snapshot):
+        now = self._clock().astimezone(UTC)
+        start = datetime.fromisoformat(
+            snapshot.get("submitted_at")
+            or (snapshot.get("confirmation") or {}).get("at")
+            or (now - timedelta(days=29)).isoformat()
+        )
+        params = {
+            "inboundOrderId": order_id,
+            "fromCreateDate": walmart_date((start - timedelta(days=1)).isoformat()),
+            "toCreateDate": walmart_date((now + timedelta(days=1)).isoformat()),
+            "limit": 50,
+        }
+        records = []
+        seen = set()
+        total = None
+        for _ in range(101):
+            result = self._call(
+                snapshot, "reconcile", READ_BACK, params={**params, "offset": len(records)}
+            )
+            if result.status_code == 204 and total in (None, len(records)):
+                return records or None
+            if not result.ok or result.status_code != 200:
+                raise ResultUnknown()
+            data = result.data
+            more = False
+            if isinstance(data, dict):
+                for obj in (data, data.get("meta"), data.get("pagination"), data.get("payload")):
+                    if not isinstance(obj, dict):
+                        continue
+                    if (
+                        obj.get("nextCursor")
+                        or obj.get("nextPageToken")
+                        or obj.get("offset", len(records)) != len(records)
+                    ):
+                        raise ResultUnknown()
+                    more = more or bool(
+                        obj.get("hasMore") or obj.get("nextOffset") or obj.get("nextPage")
+                    )
+                    for k in ("total", "totalCount", "totalRecords"):
+                        if k in obj:
+                            if type(obj[k]) is not int or total not in (None, obj[k]):
+                                raise ResultUnknown()
+                            total = obj[k]
+            rows = _records(data)
+            if len(rows) > 50 or any(
+                r.get("storeCode", self._store_map[snapshot["order"]["store_id"]])
+                != self._store_map[snapshot["order"]["store_id"]]
+                or r.get("storeId", snapshot["order"]["store_id"]) != snapshot["order"]["store_id"]
+                for r in rows
+            ):
+                raise ResultUnknown()
+            page = shipments_from(rows, order_id)
+            for row in page:
+                if row["shipment_id"] in seen:
+                    raise ResultUnknown()
+                seen.add(row["shipment_id"])
+                records.append(row)
+            if total is not None and (len(records) > total or (not page and len(records) < total)):
+                raise ResultUnknown()
+            if more:
+                if not page or len(records) == total:
+                    raise ResultUnknown()
+                continue
+            if len(records) == total or (total is None and len(page) < 50):
+                return records or None
+        raise ResultUnknown()
+
+    def resolve(self, order, snapshot, allocation):
+        from sqlalchemy import select
+
+        from app.integrations.walmart.gateway import sha256_hex
+        from app.modules.walmart_scf.persistence import WalmartWriteLedgerEntry as Entry
+
+        key = "create:" + order
+        if self.factory:
+            expected = sha256_hex(
+                {
+                    "method": "POST",
+                    "path": "/v3/fulfillment/inbound-shipments",
+                    "params": {},
+                    "body": inbound_order(order, snapshot, allocation),
+                }
+            )
+            with self.factory() as session:
+                entry = session.scalar(select(Entry).where(Entry.idempotency_key == key))
+                if not entry or (
+                    entry.store_code,
+                    entry.operation_key,
+                    entry.request_sha256,
+                    entry.approval_ref,
+                    entry.actor_uid,
+                ) != (
+                    self.store_code(snapshot),
+                    CREATE,
+                    expected,
+                    snapshot["approval_ref"],
+                    ACTOR_UID,
+                ):
+                    raise ResultUnknown()
+        if self._walmart.ledger.status(key) in ("attempting", "unknown"):
+            self._walmart.ledger.resolve(key, outcome="ok", note="verified inbound order")
+        if self._walmart.ledger.status(key) != "ok":
+            raise ResultUnknown()
+
+    def label(self, shipment_id, snapshot, cartons=None):
+        if type(cartons) is not int or cartons <= 0:
+            raise ValueError
         body = {
             "shipmentId": shipment_id,
             "labelSize": "X4_6",
             "labelFormat": "PDF",
-            "loadTypes": load_types(count, int(defaults.get("mixed_boxes") or 0)),
+            "loadTypes": load_types(
+                cartons, int(snapshot["creation_defaults"].get("mixed_boxes") or 0)
+            ),
         }
-        # Labels have no side effect at Walmart; a fresh key per attempt allows re-fetching.
         result = self._call(
-            store,
+            snapshot,
+            "labels",
             LABEL,
             body=body,
-            approval_ref=self._approval(snapshot),
             idempotency_key=f"label:{shipment_id}:{uuid4().hex[:12]}",
         )
-        if not result.ok or not isinstance(result.pdf, bytes):
-            raise ValueError("label unavailable")
+        if (
+            not result.ok
+            or result.status_code != 200
+            or result.verification_required
+            or not isinstance(result.pdf, bytes)
+        ):
+            raise ValueError
         return result.pdf

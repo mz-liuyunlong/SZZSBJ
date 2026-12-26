@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from app.integrations.walmart.client import WalmartClient, WalmartResult
+from app.integrations.walmart.client import WalmartClient, WalmartResult, WriteGuard, write_options
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import ContractRegistry, PreparedRequest
 from app.integrations.walmart.planner import STORE_ROUTES, WalmartPlanError
@@ -62,6 +62,7 @@ class RoutedScfGateway:
         request: PreparedRequest,
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
+        write_guard: WriteGuard | None = None,
     ) -> WalmartResult:
         from app.integrations.walmart.gateway import require_legacy_execution
 
@@ -77,6 +78,7 @@ class RoutedScfGateway:
             request=request,
             approval_ref=approval_ref,
             actor=actor,
+            **write_options(actor, request.method, write_guard),
         )
         return WalmartResult(
             status_code=reply.status_code,

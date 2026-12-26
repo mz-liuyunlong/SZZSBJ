@@ -781,7 +781,9 @@ class RecordingInvoker:
         self.executor = executor
         self.events: list[dict[str, Any]] = []
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, write_guard=None):
+        if payload.get("method") == "POST":
+            assert write_guard is not None and write_guard() > 0
         self.events.append(copy.deepcopy(payload))
         return self.executor.handle(payload)
 
@@ -898,7 +900,11 @@ def test_bridge_v3_label_pdf_and_provider_error(signer, live_verifier):
         allow_writes=True,
     )
     reply = bridge.execute(
-        store_code=STORE, request=request, approval_ref="wfs-ticket:1", actor=ACTOR
+        store_code=STORE,
+        request=request,
+        approval_ref="wfs-ticket:1",
+        actor=ACTOR,
+        write_guard=lambda: 30,
     )
     assert reply.pdf == pdf and reply.content_type == "application/pdf"
     rejected = ProtectedScfBridge(
@@ -910,7 +916,13 @@ def test_bridge_v3_label_pdf_and_provider_error(signer, live_verifier):
         version=3,
         signer=signer,
         function_name=FUNCTION,
-    ).execute(store_code=STORE, request=request, approval_ref="wfs-ticket:1", actor=ACTOR)
+    ).execute(
+        store_code=STORE,
+        request=request,
+        approval_ref="wfs-ticket:1",
+        actor=ACTOR,
+        write_guard=lambda: 30,
+    )
     assert (
         rejected.status_code == 404
         and rejected.provider_error == {"errors": []}
@@ -1212,7 +1224,8 @@ def test_bridge_approves_exact_same_event_before_dispatch(signer):
         return sha256_hex(event)
 
     class Invoker:
-        def invoke(self, event):
+        def invoke(self, event, *, write_guard):
+            assert write_guard() > 0 and "write_guard" not in event
             calls.append(("invoke", sha256_hex(event)))
             return {
                 "success": True,
@@ -1237,6 +1250,7 @@ def test_bridge_approves_exact_same_event_before_dispatch(signer):
             store_code=STORE,
             request=prepared,
             approval_ref="test:approval",
+            write_guard=lambda: 30,
             actor=ACTOR,
         ).status_code
         == 200
@@ -1253,7 +1267,11 @@ def test_bridge_approves_exact_same_event_before_dispatch(signer):
     )
     with pytest.raises(GatewayRejected, match="WALMART_CLOUD_APPROVAL_DENIED"):
         denied.execute(
-            store_code=STORE, request=prepared, approval_ref="test:approval", actor=ACTOR
+            store_code=STORE,
+            request=prepared,
+            approval_ref="test:approval",
+            actor=ACTOR,
+            write_guard=lambda: 30,
         )
     assert calls == []
 

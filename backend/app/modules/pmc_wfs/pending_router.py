@@ -29,8 +29,8 @@ from app.modules.pmc_wfs.creation_schemas import (
     RecoverAction,
 )
 from app.modules.pmc_wfs.creation_service import CreationService
-from app.modules.pmc_wfs.creation_task import get_creation_dispatcher, task_not_ready
-from app.modules.pmc_wfs.gateway import DisabledGateway, get_creation_gateway
+from app.modules.pmc_wfs.creation_task import get_creation_dispatcher
+from app.modules.pmc_wfs.gateway import get_creation_gateway
 from app.modules.pmc_wfs.pending import PendingOptions, PendingReader
 from app.modules.pmc_wfs.store_defaults_router import VIEW_PERMISSION as STORE_SETTINGS_VIEW
 from app.modules.pmc_wfs.store_defaults_router import store_scope
@@ -57,22 +57,7 @@ Preview = Annotated[
 ]
 
 
-def creation_gateway(
-    session: DB,
-    accounts: Accounts,
-    gateway: Annotated[Any, Depends(get_creation_gateway)],
-):
-    """The switch alone is not enough (#413 终审 P1-2): while the task-center task cannot carry
-    the work for any account in scope, the page shows creation as off, with the reason."""
-    if not gateway.enabled:
-        return gateway
-    reasons = [task_not_ready(session, account) for account in sorted(accounts)]
-    if reasons and all(reasons):
-        return DisabledGateway(f"{reasons[0]}，请联系管理员", code="WFS_CREATION_TASK_NOT_READY")
-    return gateway
-
-
-Gateway = Annotated[Any, Depends(creation_gateway)]
+Gateway = Annotated[Any, Depends(get_creation_gateway)]
 ERRORS = {code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422, 500, 503)}
 PDF_HEADERS = {
     "Content-Disposition": 'attachment; filename="wfs-label.pdf"',
@@ -94,20 +79,47 @@ Reader = Annotated[PendingReader, Depends(reader)]
 
 def creation_service(
     base: Reader,
+    viewer: Read,
     gateway: Gateway,
     dispatcher: Annotated[Any, Depends(get_creation_dispatcher)],
 ) -> CreationService:
-    return CreationService(base, gateway, dispatcher)
+    service = CreationService(base, gateway, dispatcher)
+    service.can_retry = has_permission(viewer, ACTION + "retry")
+    return service
 
 
 Creation = Annotated[CreationService, Depends(creation_service)]
 
 
-def _response(request: Request, data, actor: Principal, gateway):
+def capabilities(service, actor, snapshot):
+    result = {}
+    for action in ("create", "reconcile", "labels"):
+        code = None
+        if not has_permission(actor, ACTION + action):
+            code = "FORBIDDEN"
+        elif not (snapshot.get("order") or {}).get("store_id"):
+            code = "WFS_STORE_NOT_MAPPED"
+        else:
+            try:
+                if action == "create":
+                    service.gateway.validate(snapshot)
+                    service.task_check(service.s, snapshot["source_account_ref"])
+                else:
+                    service.gateway.check(snapshot, action)
+                    if action == "labels" and snapshot.get("execution_version", 3) != 3:
+                        code = "WFS_REVIEW_REQUIRED"
+            except ApiError as error:
+                code = error.code
+        result[action] = {"enabled": code is None, "reason_code": code}
+    return result
+
+
+def _response(request: Request, data, actor: Principal, gateway, caps=None):
     return success_response(
         request,
         data=data,
         meta={
+            **({"capabilities": caps} if caps is not None else {}),
             "source": "new_system_postgresql",
             "source_tables": SOURCE_TABLES,
             "creation_enabled": bool(gateway.enabled),
@@ -157,7 +169,16 @@ def creation_defaults(
     store_id: Annotated[str | None, Query(max_length=64)] = None,
 ):
     """创建弹窗自动带出的默认值（WFS 店铺设置：本店铺 → 全部店铺通用 → 系统默认）。"""
-    return _response(request, svc.defaults(source_account_ref, store_id), viewer, gateway)
+    data = svc.defaults(source_account_ref, store_id)
+    return _response(
+        request,
+        data,
+        viewer,
+        gateway,
+        capabilities(
+            svc, viewer, {"source_account_ref": source_account_ref, "order": {"store_id": store_id}}
+        ),
+    )
 
 
 @router.post(
@@ -210,7 +231,9 @@ def operations(
     responses=ERRORS,
 )
 def operation(request: Request, ident: UUID, svc: Creation, viewer: Read, gateway: Gateway):
-    return _response(request, svc.read(ident), viewer, gateway)
+    op = svc.operation(ident)
+    snapshot = {"execution_version": None, **op.snapshot}
+    return _response(request, svc.read(ident), viewer, gateway, capabilities(svc, viewer, snapshot))
 
 
 @router.post(
@@ -226,7 +249,7 @@ def recover(
     actor: Read,
     gateway: Gateway,
 ):
-    """retry = 重新提交失败的票（先按同一单号回查）；reconcile = 立即回查；labels = 补取箱唛。"""
+    """retry = 仅重试已证实未发的票；reconcile = 立即回查；labels = 补取箱唛。"""
     if not has_permission(actor, ACTION + body.action):
         raise ApiError(code="FORBIDDEN", status_code=403)
     return _response(request, svc.recover(ident, actor.user_id, body.action), actor, gateway)

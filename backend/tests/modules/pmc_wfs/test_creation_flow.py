@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from app.core.api import ApiError
 from app.modules.integration_sync.execution_registry import EXECUTION_FAMILIES
@@ -30,12 +30,13 @@ from app.modules.pmc_wfs.creation_models import (
 from app.modules.pmc_wfs.creation_schemas import AllocationCommand, CreationCommand
 from app.modules.pmc_wfs.creation_service import CreationService, confirmation
 from app.modules.pmc_wfs.creation_worker import run_operation
-from app.modules.pmc_wfs.gateway import ROUTE_OFF_CODE, ROUTE_OFF_REASON, DisabledGateway
+from app.modules.pmc_wfs.gateway import DisabledGateway
 from app.modules.pmc_wfs.pending import PendingReader
 from app.modules.pmc_wfs.walmart_gateway import DefinitiveRejection, ResultUnknown
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
 from tests.db.test_domestic_chain_postgresql import _alembic
 from tests.modules.pmc_domestic.test_packing_fee import seed
+from tests.modules.pmc_wfs.test_creation_v3 import label_bytes
 
 STORE_CODE = "HK9901"
 ADDRESS = {
@@ -45,7 +46,7 @@ ADDRESS = {
     "postal_code": "90000",
     "country_code": "US",
 }
-PDF = b"%PDF-1.4 synthetic label"
+PDF = label_bytes("SHIP001", [1, 2])
 
 
 class FakeWalmart:
@@ -59,6 +60,15 @@ class FakeWalmart:
         self.create_answers = list(create or [])
         self.reconcile_answers = list(reconcile or [])
         self.calls: list[tuple] = []
+
+    def unused(self, order):
+        return True
+
+    def resolve(self, *args):
+        pass
+
+    def check(self, snapshot, action):
+        pass
 
     def validate(self, snapshot):
         self.calls.append(("validate",))
@@ -89,7 +99,7 @@ class FakeWalmart:
 
 
 def shipped(sid="SHIP001", fc="ATL1"):
-    return [{"shipment_id": sid, "fc": fc, "cartons": None}]
+    return [{"shipment_id": sid, "fc": fc, "cartons": 2}]
 
 
 # ----- unit -----------------------------------------------------------------------------
@@ -190,7 +200,8 @@ def _confirm(factory, gateway, boxes=(2,), dispatch=None, register=False):
         check = None
         if register:
             _register(s, account)
-            check = creation_task.require_task_ready
+            # Task registration is tested separately from consumer freshness.
+            check = None
         svc = _service(s, account, gateway, dispatched, dispatch, check)
         allocation = AllocationCommand(
             order_id=order.id,
@@ -285,7 +296,7 @@ def _key(factory, ident):
         return s.get(WfsCreation, ident).idempotency_key
 
 
-def test_rejection_frees_boxes_and_retry_reads_back_before_resending(factory):
+def test_rejection_never_resends(factory):
     gateway = FakeWalmart(
         create=[DefinitiveRejection("GTIN not set up for WFS"), shipped()],
         reconcile=[None, None, None, shipped()],
@@ -293,19 +304,14 @@ def test_rejection_frees_boxes_and_retry_reads_back_before_resending(factory):
     account, order, _box, op, _ = _confirm(factory, gateway)
     run_operation(factory, gateway, op.id, "execute")
     (ticket,) = _tickets(factory, op.id)
-    assert ticket.state == "FAILED" and ticket.result["error_message"] == "GTIN not set up for WFS"
-    assert _holds(factory, order.id) == 0  # boxes back to 待创建
-    dispatched: list[str] = []
-    with factory() as s:
-        _service(s, account, gateway, dispatched).recover(op.id, "7", "retry")
-    assert dispatched == ["retry"] and _holds(factory, order.id) == 2
-    run_operation(factory, gateway, op.id, "retry")
-    (ticket,) = _tickets(factory, op.id)
-    assert ticket.state == "SUCCEEDED" and ticket.result["submissions"] == 2
-    assert gateway.kinds().count("create") == 2
+    assert ticket.result["delivery_state"] == "REJECTED"
+    assert _holds(factory, order.id) == 2
+    with factory() as session, pytest.raises(ApiError):
+        _service(session, account, gateway, []).recover(op.id, "7", "retry")
+    assert gateway.kinds().count("create") == 1
 
 
-def test_unknown_result_is_polled_ten_times_then_failed(factory):
+def test_unknown_result_is_polled_ten_times_then_review(factory):
     gateway = FakeWalmart(create=[ResultUnknown("WALMART_HTTP_504")])
     _account, order, _box, op, _ = _confirm(factory, gateway)
     run_operation(factory, gateway, op.id, "execute")
@@ -319,8 +325,8 @@ def test_unknown_result_is_polled_ten_times_then_failed(factory):
             s.commit()
         run_operation(factory, gateway, op.id, "poll")
     (ticket,) = _tickets(factory, op.id)
-    assert ticket.state == "FAILED" and ticket.error_code == "WFS_RESULT_TIMEOUT"
-    assert _holds(factory, order.id) == 0
+    assert ticket.state == "UNKNOWN" and ticket.error_code == "WFS_REVIEW_REQUIRED"
+    assert _holds(factory, order.id) == 2
     assert gateway.kinds().count("create") == 1  # never re-sent blindly
 
 
@@ -429,79 +435,27 @@ def test_task_finds_due_work_and_bootstrap_is_idempotent(factory):
         assert config.is_enabled and not config.schedule_enabled
 
 
-@pytest.mark.parametrize(
-    ("gateway", "code", "words"),
-    [
-        (DisabledGateway(), "WFS_CREATION_DISABLED", "WFS 建单通道未启用"),
-        # #420 审核 P1: the run carries the gateway's own code, same as 确认创建
-        (
-            DisabledGateway(ROUTE_OFF_REASON, code=ROUTE_OFF_CODE),
-            ROUTE_OFF_CODE,
-            "子服务器线路",
-        ),
-    ],
-)
-def test_task_run_with_the_switch_off_fails_with_the_reason(factory, gateway, code, words):
-    _account, order, _box, op, _ = _confirm(factory, FakeWalmart())
-    assert _holds(factory, order.id) == 2
-    with Session(bind=factory.kw["bind"]) as s:
-        account = s.get(WfsCreation, op.id).source_account_ref
-        run = SimpleNamespace(
-            id=uuid4(),
-            provider="walmart",
-            interface_key=creation_task.INTERFACE_KEY,
-            source_account_ref=account,
-            status="running",
-            started_at=datetime.now(UTC),
-            finished_at=None,
-            error_code=None,
-            error_message=None,
-        )
-        interface = SimpleNamespace(handler_key=creation_task.HANDLER_KEY)
-        handler = creation_task.WfsCreationResultPollHandler(s, gateway=gateway, factory=factory)
-        s.commit = lambda: None  # the fake run is not a database row
-        handler.execute(run, interface)
-    assert run.status == "failed" and run.error_code == code
-    assert words in run.error_message
-    # #424 终审：停止建货件时，还没发出的票判失败、箱子放回，不一直占着
-    (ticket,) = _tickets(factory, op.id)
-    assert ticket.state == "FAILED" and ticket.error_code == code
-    assert "箱子已放回" in ticket.result["error_message"]
-    assert _holds(factory, order.id) == 0
-
-
-def test_route_not_ready_after_confirm_fails_unsent_tickets_and_frees_boxes(factory):
-    """#424 终审 2：确认之后子服务器线路出问题（Token / SSH / 脚本），worker 不发请求，
-    票判失败、箱子放回；修好后可以点重试。"""
-
-    class BrokenRoute(FakeWalmart):
-        broken = False
+def test_preflight_failure_can_retry_once(factory):
+    class Broken(FakeWalmart):
+        blocked = False
 
         def validate(self, snapshot):
-            self.calls.append(("validate",))
-            if self.broken:
-                raise ApiError(
-                    code="WFS_STORE_SERVER_SSH_FAILED",
-                    status_code=503,
-                    message="店铺 HK9901 的子服务器线路没准备好：主服务器连不上店铺子服务器"
-                    "（WFS_STORE_SERVER_SSH_FAILED）；未创建货件，也未占用箱子",
-                )
+            if self.blocked:
+                raise ApiError(code="WFS_WRITE_PAUSED", status_code=503)
 
-    gateway = BrokenRoute(create=[shipped()])
-    _account, order, _box, op, _ = _confirm(factory, gateway)
-    assert _holds(factory, order.id) == 2
-    gateway.broken = True
-    gateway.calls.clear()
-    with pytest.raises(ApiError):
-        run_operation(factory, gateway, op.id, "execute")
-    assert gateway.kinds() == ["validate"]  # no read-back, no create
+    gateway = Broken(create=[shipped()])
+    account, order, _, op, _ = _confirm(factory, gateway)
+    gateway.blocked = True
+    run_operation(factory, gateway, op.id)
     (ticket,) = _tickets(factory, op.id)
-    assert ticket.state == "FAILED" and ticket.error_code == "WFS_STORE_SERVER_SSH_FAILED"
-    assert "箱子已放回" in ticket.result["error_message"]
-    assert "未占用箱子" not in ticket.result["error_message"]
+    assert ticket.result["delivery_state"] == "NOT_SENT_PROVEN"
     assert _holds(factory, order.id) == 0
-    with factory() as s:
-        assert s.get(WfsCreation, op.id).state == "FAILED"
+    gateway.blocked = False
+    with factory() as session:
+        _service(session, account, gateway, []).recover(op.id, "7", "retry")
+    run_operation(factory, gateway, op.id, "retry")
+    assert gateway.kinds().count("create") == 1
+    assert _holds(factory, order.id) == 2
 
 
 # ----- 任务中心真实运行（#413 审核 P1-1 / P2-1）---------------------------------------------
@@ -695,29 +649,15 @@ def test_confirm_is_refused_until_the_task_schedule_is_on(factory):
         assert "定时没打开" in (creation_task.task_not_ready(s, account) or "")
 
 
-def test_page_shows_creation_off_until_the_task_is_ready(factory):
-    from app.modules.pmc_wfs.pending_router import creation_gateway
-
-    gateway = FakeWalmart()
+def test_task_needs_recent_consumer_evidence(factory):
     with factory() as s:
-        account, _order, _box, _lines = seed(s)
+        account, *_ = seed(s)
+        _register(s, account)
+        assert creation_task.task_not_ready(s, account)
+        _, config = creation_task.interface_and_config(s, account)
+        config.schedule_cron = "*/5 * * * *"
         s.commit()
-        shown = creation_gateway(s, frozenset({account}), gateway)
-        assert not shown.enabled and "还没登记" in shown.reason
-        _register(s, account, schedule=False)
-        shown = creation_gateway(s, frozenset({account}), gateway)
-        assert not shown.enabled and "定时没打开" in shown.reason
-        with pytest.raises(ApiError) as caught:  # same code as the service check (P3-2)
-            shown.validate({})
-        assert caught.value.code == "WFS_CREATION_TASK_NOT_READY"
-        _register(s, account, schedule=True)
-        assert creation_gateway(s, frozenset({account}), gateway) is gateway
-        # Schedule on but unparsable: it would never fire, so not ready (P3-3).
-        _interface, config = creation_task.interface_and_config(s, account)
-        config.schedule_cron = "not a cron"
-        s.commit()
-        assert "写得不对" in (creation_task.task_not_ready(s, account) or "")
-        assert not creation_gateway(s, frozenset({account}), gateway).enabled
+        assert "三分钟" in creation_task.task_not_ready(s, account)
 
 
 def test_ticket_stuck_inside_create_joins_the_read_back(factory):
@@ -742,3 +682,530 @@ def test_ticket_stuck_inside_create_joins_the_read_back(factory):
     assert ticket.state == "RUNNING" and ticket.result["polling"]["count"] == 0
     assert _holds(factory, order.id) == 2
     assert "create" not in gateway.kinds()
+
+
+def _expire_and_recover(factory, run_id, *, recover=True):
+    from app.modules.integration_sync.models import IntegrationSyncLock as Lock
+    from app.modules.integration_sync.scheduler import IntegrationSchedulerService
+
+    with factory() as session:
+        lock = session.scalar(select(Lock).where(Lock.run_id == run_id).with_for_update())
+        now = session.scalar(select(func.clock_timestamp()))
+        lock.acquired_at = now - timedelta(minutes=10)
+        lock.heartbeat_at = now - timedelta(minutes=9)
+        lock.expires_at = now - timedelta(seconds=2)
+        session.commit()
+    if recover:
+        with factory() as session:
+            assert run_id in IntegrationSchedulerService(session).recover_expired_runs()
+
+
+@pytest.mark.parametrize(
+    "stage,phase",
+    [
+        *(
+            (stage, phase)
+            for stage in ("live", "expired", "reaped", "takeover")
+            for phase in ("before_heartbeat", "after_heartbeat")
+        ),
+        ("expired", "after_precheck"),
+        ("ledger_busy", "inside_call"),
+        ("natural_expiry", "inside_call"),
+        ("ledger_expiry", "inside_call"),
+        ("response_expiry", "inside_call"),
+    ],
+)
+def test_g05_send_and_b06_paused(factory, task_center, monkeypatch, phase, stage):
+    """Pause on either side of heartbeat. Only the transport is synthetic."""
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.modules.integration_sync.models import (
+        IntegrationSyncLock as Lock,
+    )
+    from app.modules.integration_sync.models import (
+        IntegrationSyncRunWorkItem,
+    )
+    from app.modules.walmart_scf.persistence import DbAuditSink, DbWriteLedger, WalmartCallAudit
+    from tests.modules.pmc_wfs import test_creation_walmart as w
+
+    def two_boxes(session):
+        account, order, box, lines = seed_original(session)
+        for line in lines:
+            line.units_per_box = 5
+        session.commit()
+        return account, order, box, lines
+
+    seed_original = seed
+    monkeypatch.setattr(sys.modules[__name__], "seed", two_boxes)
+    monkeypatch.setitem(
+        w.walmart_gateway_routes.STORE_ROUTES, STORE_CODE, (STORE_CODE, "192.0.2.1")
+    )
+    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "1")
+    monkeypatch.setenv("WFS_V3_LABELS", "0")
+    monkeypatch.setattr(creation_task, "require_task_ready", lambda *_: None)
+    calls = []
+
+    class Transport:
+        def execute(self, *, store_code, request, **kw):
+            assert store_code == STORE_CODE
+            if request.method == "GET":
+                calls.append("GET")
+                return w.WalmartResult(200, {"payload": []})
+            if "label" in request.path:
+                calls.append("LABEL")
+                return w.WalmartResult(200, None, content_type="application/pdf", pdf=PDF)
+            calls.append("CREATE")
+            if stage == "response_expiry":
+                with factory() as probe:
+                    probe.execute(select(func.pg_sleep(1.1)))
+            return w.WalmartResult(
+                200,
+                {
+                    "payload": [
+                        {
+                            "inboundOrderId": request.body["inboundOrderId"],
+                            "shipmentId": "SHIP001",
+                            "shipNodeName": "ATL1",
+                            "shipmentItems": [{"itemQty": 10, "vendorPackQty": 5}],
+                        }
+                    ]
+                },
+            )
+
+    client = w.WalmartClient(
+        w.reviewed_registry(), allowed_stores=frozenset({STORE_CODE}), gateway=Transport()
+    )
+
+    def ledger_factory():
+        session = factory()
+        session.execute(sa.text("SET LOCAL lock_timeout='250ms'"))
+        return session
+
+    ledger = DbWriteLedger(ledger_factory)
+    if stage == "ledger_expiry":
+        original_begin = ledger.begin
+
+        def delayed_begin(*args, **kwargs):
+            original_begin(*args, **kwargs)
+            with factory() as probe:
+                probe.execute(select(func.pg_sleep(1.1)))
+
+        monkeypatch.setattr(ledger, "begin", delayed_begin)
+
+    public = w.WalmartGateway(
+        client,
+        audit=DbAuditSink(factory),
+        ledger=ledger,
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE_CODE}),
+    )
+    gw = w.WalmartCreationGateway(
+        public, mode="batch", store_map={"fixture-store": STORE_CODE}, factory=factory
+    )
+    monkeypatch.setattr(gw, "store_code", lambda snap: STORE_CODE)
+    task_center.gateway = gw
+    _, order, _, op, _ = _confirm(factory, gw, dispatch=task_center.dispatch, register=True)
+    (old,) = task_center.run_ids
+    initial_process = creation_task.WfsCreationResultPollHandler._process
+    ready, release = Event(), Event()
+
+    def pause_new(handler, run):
+        if run.id != old:
+            ready.set()
+            assert release.wait(10)
+        return initial_process(handler, run)
+
+    monkeypatch.setattr(creation_task.WfsCreationResultPollHandler, "_process", pause_new)
+    taken = []
+
+    def pause():
+        if stage in ("live", "ledger_busy"):
+            return
+        if stage in ("natural_expiry", "ledger_expiry", "response_expiry"):
+            with factory() as session:
+                lock = session.scalar(select(Lock).where(Lock.run_id == old).with_for_update())
+                # Pin both ends of this one-second fixture to the database clock.
+                now = session.scalar(select(func.clock_timestamp()))
+                lock.acquired_at = min(lock.acquired_at, now)
+                lock.expires_at = now + timedelta(seconds=1)
+                session.commit()
+            return
+        _expire_and_recover(factory, old, recover=stage != "expired")
+        if stage == "takeover":
+            task_center.gateway = FakeWalmart()
+            new = creation_task.dispatch_creation(op.id, "execute", factory=factory)
+            future = pool.submit(_execute, factory, new)
+            taken.append((new, future))
+            assert ready.wait(10)
+
+    if phase == "after_precheck":
+        original_get = gw.reconcile
+
+        def after_get(*args):
+            response = original_get(*args)
+            pause()
+            return response
+
+        monkeypatch.setattr(gw, "reconcile", after_get)
+
+    blocked = []
+    original_call = public.call
+
+    def inside(store, key, **kw):
+        if key != "wfs_inbound_shipment_create":
+            return original_call(store, key, **kw)
+        # Observe lock conflict from a separate connection, never wait for
+        # recovery synchronously while the sender holds both rows.
+        with factory() as probe:
+            for model, condition in (
+                (Lock, Lock.run_id == old),
+                (creation_task.IntegrationSyncRun, creation_task.IntegrationSyncRun.id == old),
+            ):
+                with pytest.raises(sa.exc.OperationalError) as exc:
+                    probe.scalar(select(model).where(condition).with_for_update(nowait=True))
+                assert exc.value.orig.sqlstate == "55P03"
+                probe.rollback()
+                blocked.append(model.__name__)
+            if stage == "ledger_busy":
+                probe.execute(sa.text("LOCK TABLE integration_walmart_write_ledger IN SHARE MODE"))
+            if stage == "natural_expiry":
+                probe.execute(select(func.pg_sleep(1.1)))
+                assert probe.scalar(
+                    select(Lock.expires_at < func.clock_timestamp()).where(Lock.run_id == old)
+                )
+                from app.modules.integration_sync.scheduler import IntegrationSchedulerService
+
+                assert old not in IntegrationSchedulerService(probe).recover_expired_runs()
+            return original_call(store, key, **kw)
+
+    monkeypatch.setattr(public, "call", inside)
+    original_create = gw.create
+
+    def create(*args):
+        if phase == "before_heartbeat":
+            pause()
+        else:
+            original_fence = gw.write_fence
+
+            def after():
+                pause()
+                return original_fence()
+
+            gw.write_fence = after
+        return original_create(*args)
+
+    monkeypatch.setattr(gw, "create", create)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            run = _execute(factory, old)
+            if stage == "takeover":
+                with factory() as session:
+                    assert session.scalar(select(Lock.run_id)) == taken[0][0]
+        finally:
+            release.set()
+        if taken:
+            assert taken[0][1].result(timeout=10).status == "succeeded"
+    (ticket,) = _tickets(factory, op.id)
+    outcome = ledger.status("create:" + ticket.inbound_order_id)
+    assert _holds(factory, order.id) == 2
+    with factory() as session:
+        work = session.scalar(
+            select(IntegrationSyncRunWorkItem).where(IntegrationSyncRunWorkItem.run_id == old)
+        )
+        creates = session.scalar(
+            select(func.count())
+            .select_from(WalmartCallAudit)
+            .where(WalmartCallAudit.idempotency_key == "create:" + ticket.inbound_order_id)
+        )
+        events = list(
+            session.scalars(
+                select(WfsCreationEvent.kind).where(WfsCreationEvent.operation_id == op.id)
+            )
+        )
+    print(
+        f"{stage} {phase} GET={calls.count('GET')} CREATE={calls.count('CREATE')} "
+        f"LABEL={calls.count('LABEL')} ledger={outcome} ticket={ticket.state}/{ticket.error_code} "
+        f"run={run.status}/{run.error_code} item={work.status} holds=2 "
+        f"new_success={bool(taken)} blocked_rows={len(blocked)}"
+    )
+    if stage in ("live", "ledger_busy", "natural_expiry"):
+        assert len(blocked) == 2
+    if stage in ("ledger_expiry", "response_expiry"):
+        assert len(blocked) == 2
+        assert run.status == work.status == "failed" and run.error_code == "SYNC_LOCK_LEASE_EXPIRED"
+        assert ticket.state == "RUNNING" and ticket.error_code is None
+        assert outcome == "attempting"
+        expected = stage == "response_expiry"
+        assert calls == (["GET", "CREATE"] if expected else ["GET"])
+        assert creates == int(expected)
+    elif stage == "natural_expiry":
+        assert run.status == work.status == "failed" and run.error_code == "SYNC_LOCK_LEASE_EXPIRED"
+        assert ticket.state == "RUNNING" and ticket.error_code is None
+        assert calls == ["GET"] and outcome is None and creates == 0
+    elif stage == "ledger_busy":
+        assert calls == ["GET"] and outcome is None
+        assert ticket.state == "RUNNING" and ticket.error_code == "WFS_RESULT_UNKNOWN"
+    elif stage == "live":
+        assert calls == ["GET", "CREATE"] and outcome == "ok" and creates == 2
+        assert run.status == work.status == "succeeded" and ticket.state == "SUCCEEDED"
+        assert ticket.error_code is None and ticket.result["labels"]["SHIP001"] == {
+            "state": "PENDING"
+        }
+        monkeypatch.setenv("WFS_V3_LABELS", "1")
+        followup = creation_task.dispatch_creation(op.id, "labels", factory=factory)
+        assert _execute(factory, followup).status == "succeeded"
+        assert calls == ["GET", "CREATE", "LABEL"]
+        assert _tickets(factory, op.id)[0].result["labels"]["SHIP001"]["state"] == "READY"
+        print("B06 resumed GET=1 CREATE=1 LABEL=1 PDF=READY")
+    else:
+        assert calls == ["GET"] and outcome is None and creates == 0
+        assert (
+            run.status == work.status == "failed"
+            and run.error_code == work.error_code == "SYNC_LOCK_LEASE_EXPIRED"
+        )
+        assert (
+            ticket.state == "RUNNING"
+            and ticket.error_code is None
+            and not ticket.result.get("polling")
+        )
+        assert not {"polling_started", "succeeded", "labels", "ledger_conflict"}.intersection(
+            events
+        )
+
+
+@pytest.mark.parametrize("exception", [False, True])
+def test_g05_stale_terminal_commit(factory, task_center, monkeypatch, exception):
+    task_center.gateway = FakeWalmart()
+    _, _, _, op, _ = _confirm(
+        factory, task_center.gateway, dispatch=task_center.dispatch, register=True
+    )
+    (old,) = task_center.run_ids
+
+    def recover_before_terminal(session, account, now):
+        _expire_and_recover(factory, old)
+        if exception:
+            raise ValueError
+        return []
+
+    monkeypatch.setattr(creation_task, "pending_operations", recover_before_terminal)
+    run = _execute(factory, old)
+    assert (run.status, run.error_code) == ("failed", "SYNC_LOCK_LEASE_EXPIRED")
+    assert _tickets(factory, op.id)[0].state == "QUEUED"
+    print(f"exception={exception} run=failed/SYNC_LOCK_LEASE_EXPIRED ticket=QUEUED CREATE=0")
+
+
+def test_g05_connection_exit_releases_both_rows(factory, task_center, monkeypatch):
+    import subprocess
+    import sys
+
+    from app.modules.integration_sync.models import IntegrationSyncLock as Lock
+
+    task_center.gateway = FakeWalmart()
+    _, _, _, op, _ = _confirm(
+        factory, task_center.gateway, dispatch=task_center.dispatch, register=True
+    )
+    (old,) = task_center.run_ids
+
+    def simulate_exit(handler, run):
+        # A terminated DB client must release both rows without a final COMMIT.
+        code = """
+import os,sys,psycopg
+from uuid import UUID
+conn=psycopg.connect(sys.stdin.readline().strip(),connect_timeout=3)
+ident=UUID(sys.stdin.readline().strip())
+conn.execute("SET LOCAL lock_timeout='2s'")
+for table,column in [('gov_integration_sync_locks','run_id'),('gov_integration_sync_runs','id')]:
+    assert conn.execute(f"SELECT 1 FROM {table} WHERE {column}=%s FOR UPDATE",(ident,)).fetchone()
+os._exit(17)
+"""
+        url = factory.kw["bind"].url.set(drivername="postgresql")
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            input=url.render_as_string(hide_password=False) + "\n" + str(run.id) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        assert result.returncode == 17
+        with factory() as session:
+            assert session.scalar(select(Lock.run_id).with_for_update(nowait=True)) == old
+            handler.lease.guard(session)
+        _expire_and_recover(factory, old)
+        handler.lease.beat()
+
+    monkeypatch.setattr(creation_task.WfsCreationResultPollHandler, "_process", simulate_exit)
+    run = _execute(factory, old)
+    assert run.status == "failed" and run.error_code == "SYNC_LOCK_LEASE_EXPIRED"
+    assert _tickets(factory, op.id)[0].state == "QUEUED"
+    print("owner connection exit released run+lease; recovered=failed CREATE=0")
+
+
+@pytest.mark.parametrize("revoke", ["token", "run"])
+def test_g05_same_run_revoked_before_deadline(factory, task_center, monkeypatch, revoke):
+    from app.modules.integration_sync.models import IntegrationSyncLock as Lock
+
+    task_center.gateway = FakeWalmart()
+    _, _, _, op, _ = _confirm(
+        factory, task_center.gateway, dispatch=task_center.dispatch, register=True
+    )
+    (old,) = task_center.run_ids
+    seen = []
+
+    def revoke_now(handler, run):
+        with factory() as other:
+            lock = other.scalar(select(Lock).where(Lock.run_id == old).with_for_update())
+            if revoke == "token":
+                lock.lock_token_hash = "0" * 64
+            else:
+                record = other.get(creation_task.IntegrationSyncRun, old)
+                record.status = "failed"
+                record.error_code = "SYNC_LOCK_LEASE_EXPIRED"
+                record.finished_at = datetime.now(UTC)
+            deadline = lock.expires_at
+            other.commit()
+        with pytest.raises(creation_task.LeaseLost):
+            handler.lease.beat()
+        with factory() as other:
+            assert other.scalar(select(Lock.expires_at).where(Lock.run_id == old)) == deadline
+        seen.append(True)
+        handler.lease.beat()
+
+    monkeypatch.setattr(creation_task.WfsCreationResultPollHandler, "_process", revoke_now)
+    run = _execute(factory, old)
+    assert seen == [True] and run.status == "failed"
+    assert _tickets(factory, op.id)[0].state == "QUEUED"
+    print(f"{revoke} revoked, lease not renewed, CREATE=0 status={run.status}/{run.error_code}")
+
+
+def test_pmc_alternate_create_key_cannot_replay_unknown_order(factory, monkeypatch):
+    from app.integrations.walmart.gateway import Actor, GatewayError
+    from app.modules.walmart_scf.persistence import DbAuditSink, DbWriteLedger
+    from tests.modules.pmc_wfs import test_creation_walmart as w
+
+    monkeypatch.setitem(
+        w.walmart_gateway_routes.STORE_ROUTES, STORE_CODE, (STORE_CODE, "192.0.2.1")
+    )
+    attempts, receipts = [], []
+
+    class Receiver:
+        def execute(self, *, request, **kwargs):
+            attempts.append(request.body["inboundOrderId"])
+            receipts.append(uuid4())  # Even identical requests create a fresh order.
+            raise TimeoutError
+
+    ledger = DbWriteLedger(factory)
+    api = w.WalmartGateway(
+        w.WalmartClient(
+            w.reviewed_registry(), allowed_stores=frozenset({STORE_CODE}), gateway=Receiver()
+        ),
+        audit=DbAuditSink(factory),
+        ledger=ledger,
+        protected_non_get=True,
+        delegated_stores=frozenset({STORE_CODE}),
+    )
+    operation = "wfs_inbound_shipment_create"
+    order = "PMC-" + uuid4().hex[:20]
+    key = "create:" + order
+
+    def send(candidate):
+        api.call(
+            STORE_CODE,
+            operation,
+            actor=Actor.system("pmc-wfs-creation", operations={operation}),
+            body=w.inbound_order(order, w.snapshot(), w.ALLOCATION),
+            approval_ref=w.snapshot()["approval_ref"],
+            idempotency_key=candidate,
+            write_guard=lambda: 60.0,
+        )
+
+    with pytest.raises(GatewayError):
+        send(key)
+    assert ledger.status(key) == "unknown"
+    for candidate, code in (
+        (key, "WALMART_WRITE_PENDING_REVIEW"),
+        (key + "X", "WALMART_WRITE_IDEMPOTENCY_MISMATCH"),
+    ):
+        with pytest.raises(GatewayError) as error:
+            send(candidate)
+        assert error.value.code == code
+    assert ledger.status(key) == "unknown" and ledger.status(key + "X") is None
+    assert attempts == [order] and len(receipts) == 1
+    print("attempts=1 independent_receipts=1 ledger=unknown alternate_ledger=None")
+
+
+def test_accepted_then_local_commit_fails_recovers_original_ticket(factory):
+    """B07: lose the business transaction after a successful platform response."""
+    gateway = FakeWalmart(create=[shipped()], reconcile=[None, shipped()])
+    _, order, _, op, _ = _confirm(factory, gateway)
+
+    def fail_business_commit(session):
+        if any(isinstance(e, WfsCreationEvent) and e.kind == "succeeded" for e in session.new):
+            session.flush()
+            raise RuntimeError("synthetic business commit failure")
+
+    sa.event.listen(factory, "before_commit", fail_business_commit)
+    try:
+        with pytest.raises(RuntimeError, match="synthetic business commit failure"):
+            run_operation(factory, gateway, op.id)
+    finally:
+        sa.event.remove(factory, "before_commit", fail_business_commit)
+
+    (failed,) = _tickets(factory, op.id)
+    assert failed.state == "RUNNING" and failed.result["submissions"] == 1
+    assert _holds(factory, order.id) == 2
+    with factory() as session:
+        ticket = session.get(WfsCreationTicket, failed.id)
+        ticket.result = {
+            **ticket.result,
+            "started_at": (datetime.now(UTC) - timedelta(minutes=11)).isoformat(),
+        }
+        session.commit()
+    run_operation(factory, gateway, op.id, "execute")
+    run_operation(factory, gateway, op.id, "reconcile")
+    (done,) = _tickets(factory, op.id)
+    assert (done.id, done.inbound_order_id) == (failed.id, failed.inbound_order_id)
+    assert done.state == "SUCCEEDED" and _holds(factory, order.id) == 2
+    assert gateway.kinds().count("create") == 1
+    assert gateway.calls[-1] == ("reconcile", failed.inbound_order_id)
+
+
+def test_manual_readback_while_scheduled_response_is_in_flight(factory, monkeypatch):
+    """C04: a delayed empty response must not overwrite the newer manual success."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    gateway = FakeWalmart(create=[ResultUnknown()])
+    _, order, _, op, _ = _confirm(factory, gateway)
+    run_operation(factory, gateway, op.id)
+    (ticket,) = _tickets(factory, op.id)
+    _make_poll_due(factory, ticket.id)
+    entered, resume = Event(), Event()
+
+    def readback(number, snapshot):
+        assert number == ticket.inbound_order_id
+        if entered.is_set():
+            return shipped()
+        entered.set()
+        assert resume.wait(10)
+        return None
+
+    monkeypatch.setattr(gateway, "reconcile", readback)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        poll = pool.submit(run_operation, factory, gateway, op.id, "poll")
+        try:
+            assert entered.wait(10)
+            run_operation(factory, gateway, op.id, "reconcile")
+        finally:
+            resume.set()
+        poll.result(timeout=10)
+    (done,) = _tickets(factory, op.id)
+    assert done.state == "SUCCEEDED" and "polling" not in done.result
+    assert _holds(factory, order.id) == 2 and gateway.kinds().count("create") == 1
+    with factory() as session:
+        events = session.scalars(
+            select(WfsCreationEvent.kind).where(WfsCreationEvent.operation_id == op.id)
+        ).all()
+        assert events.count("succeeded") == 1

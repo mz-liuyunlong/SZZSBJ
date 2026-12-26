@@ -1,3 +1,52 @@
+# WM-SSH · PMC 待创建货件 V3 · 2026-12-26
+
+基线 d93349f0。后端 codex/pmc-wfs-v3-resume，前端 wm-ssh-02-20261225。仅交付 PMC 创建、原号回查与取唛。保留分票、箱位、角色、来源和店铺范围，补唛沿用 actions，绝不调用创建。数据中心采集与财务另行实施。无数据库变更。见 [PRP](PRPs/pmc-wfs-creation-v3.md) 和 [API](docs/api/pmc-wfs-pending-creation-api.md)。
+
+## 交付与复核
+
+- 交接包 WM-SSH-Codex-20261226-1135。候选 01.sha256 摘要前缀 b416909e，兼容回退 01-history.sha256 为 f70b463b，前端 02.sha256 为 431d4026。前后端运行文件保留冻结内容。后端另补业务提交失败和并发回查回归，调整租约测试时钟，更新协议测试传入写前检查。交接摘要仅标识原制品，不能替代最终 Git 差异。
+- 247 上独立 PostgreSQL、Redis、Celery 与 FastAPI。进程仅可使用回环网络，合成账号、票箱、签名、模拟平台和故障注入。调度由测试驱动原 scheduler_tick 到期执行。浏览器在本机运行，通过测试转接访问 247 接口。打印验证到文件和审计计数，未连接打印机。
+- 按负责人指定的方案 A 验收。主机检查和网络发送之间仍可能迟发，已在途请求不可撤销。未决票禁止释放和重发。真实平台幂等、生产配置、云端与实单均未经本轮验证。不得据此启用真实写入。
+
+## 247 验收记录
+
+本地证据包 WM-SSH-Codex-20261226-247-acceptance。下列索引对应同名日志，含复验前失败记录。B03 浏览器专用服务在首次确认后关闭，随后页面刷新触发转接错误。双击请求计数、HTTP 结果、同键重放与业务落库另行核验。C04 两次读取合法，按原号成功事件和箱位核对防重。
+
+|用例|通过依据|证据|
+|---|---|---|
+|A01|超管登录、预览、批量确认、重试、回查、补唛、下载及打印|create follow prove04 double|
+|A02|逐权撤销返回 403。预览允许 preview 或 create，撤销两者后拒绝|matrix access create|
+|A03|同来源异店及异来源访问详情、回查、文件和打印被拒，业务快照不变|access|
+|A04|有效双票预览，无 batch 拒绝确认，超管同载荷通过|create|
+|A05|只读、仅下载、仅打印三组页面按钮和接口权限一致|browser access|
+|B01|单票单箱一次受理，箱唛 READY|verify06|
+|B02|双票独立建单和回查，各自保留原号|create off compare|
+|B03|浏览器双击只发一次确认，同键重放返回原操作，变载荷拒绝|double bweb access|
+|B04|独立事务内部同步争箱，200 和 409 各一次，胜者独占|b04 verify06|
+|B05|同批成功票不重发，确证未发票才允许重试|follow|
+|B06|预取后强制退出，继任者收回同一任务，未二次受理|killreserved workers verify06|
+|B07|模拟受理后业务事务提交前中断，重启后重试被拒，原号查回，成功事件一次|launch2 workers recover07|
+|C01|模拟受理后丢响应，保箱不重发|create workers access|
+|C02|十次空查保留原号和箱位|off workers|
+|C03|第十一次回查命中原号，不影响原 PDF|off compare|
+|C04|到期定时回查与人工触发重叠，两次合法读取，一次成功事件和一次 FC 更新|c04check finish04 prove04|
+|C05|同票跨页两货件正确聚合，混入异单时拒绝整组并保箱|prove04 checktwo|
+|D01|下载与打印文件摘要一致，打印计数增加|access browser|
+|D02|分别验证两货件文件和同货件两页箱序|prove04 checktwo|
+|D03|错货件、损坏、缺页、超限或服务故障拒绝，修复后重新取件|plus checktwo|
+|D04|READY 再补取被拒，模拟建单数未增加|plus prove04|
+|D05|停写后仍可下载和打印已存 PDF|off browser|
+|G01|建单失联、查询和补唛故障均无业务 SSH|workers checktwo plus|
+|G02|消费者无 SSH 客户端，业务链可运行|workers|
+|G03|无店铺 SSH 密钥挂载，合成签验、仅回环网络|fixture workers compose.yaml|
+|G04|停写时拒绝确认、补唛，原号 GET 可用|pause off|
+|G05|方案 A，新旧进程交错时兼容版拒写，隔离在途任务并只读回收，保箱原号恢复|gate checkstale quarantine renew qend drain5 stalefinal|
+|G06|同库同卷候选版、兼容只读版、候选版，双向切换比对通过|before back oldend newagain final compare|
+
+## 回滚边界
+
+停止确认、重试、取唛、调度和派发，核实旧进程退出和外呼隔离。逐条核对已预取、未确认消息及租约，只读回收。保留原库、原队列数据及 PDF，切到兼容制品，独立限制仅允许指定原号的 V3 GET。比对票箱、确认内容、台账、审计和文件摘要后重升。任一差异未解释时保持停写。禁止回滚数据库、恢复业务 SSH 或自动取消平台单。前端可独立回退，服务端写入开关仍须关闭。
+
 # 运营日志查看权限修复
 
 独立分支 `codex/oplog-superadmin` 基于 `4bf00e03`。按[运营日志手册](docs/runbooks/operation-logs-phase1.md)复验分页、负责人多选和“查看全部”。用户无需重新绑定。普通 admin 角色保留原绑定管理入口，不能凭角色名跨负责人查看日志。无数据库迁移或补权。回退时一起恢复原版前后端，权限表与业务日志无需回写。

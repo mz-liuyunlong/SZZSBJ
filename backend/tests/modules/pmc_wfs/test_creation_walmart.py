@@ -21,14 +21,12 @@ from app.integrations.walmart.gateway import (
 from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.pmc_wfs import creation_config
 from app.modules.pmc_wfs.walmart_gateway import (
-    DefinitiveRejection,
     NotSent,
     ResultUnknown,
     WalmartCreationGateway,
     gtin14,
     inbound_order,
     load_types,
-    provider_reason,
     shipments_from,
     walmart_date,
 )
@@ -52,7 +50,7 @@ class ScriptedTransport:
         self.answers = list(answers)
         self.requests = []
 
-    def execute(self, *, store_code, request, approval_ref, actor=None):
+    def execute(self, *, store_code, request, approval_ref, actor=None, write_guard=None):
         self.requests.append(SimpleNamespace(store=store_code, request=request, ref=approval_ref))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
@@ -108,6 +106,9 @@ def adapter(transport, mode="batch", ledger=None):
     gateway = WalmartCreationGateway(
         walmart, mode=mode, store_map={STORE_ID: STORE}, clock=lambda: NOW
     )
+    from contextlib import nullcontext
+
+    gateway.write_fence = lambda: nullcontext(lambda: 60.0)
     return gateway, walmart, audit
 
 
@@ -183,16 +184,8 @@ def test_response_parsing():
             "cartons": 3,
         }
     ]
-    assert (
-        shipments_from({"payload": [{"inboundOrderId": "other", "shipmentId": "X1"}]}, TICKET) == []
-    )
-    reason = provider_reason(
-        {"errors": [{"code": "INVALID", "description": "Invalid GTIN"}, {"info": "Retry later"}]}
-    )
-    assert reason == "Invalid GTIN；Retry later"
-
-
-# ----- adapter over the real gateway ------------------------------------------------
+    with pytest.raises(ResultUnknown):
+        shipments_from({"payload": [{"inboundOrderId": "other", "shipmentId": "X1"}]}, TICKET)
 
 
 def test_create_sends_once_with_business_key_and_approval():
@@ -206,22 +199,21 @@ def test_create_sends_once_with_business_key_and_approval():
     # Same ticket again: the ledger refuses before anything is sent -> read back instead.
     with pytest.raises(ResultUnknown) as err:
         gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert err.value.code == "WALMART_WRITE_ALREADY_DONE"
+    assert err.value.code == "WFS_RESULT_UNKNOWN"
     assert len(transport.requests) == 1
     assert [r.outcome for r in audit].count("attempt") == 1
 
 
-def test_rejection_carries_walmart_reason_and_allows_same_payload_retry():
+def test_unverified_400_does_not_allow_retry():
     rejected = WalmartResult(
         400, None, provider_error={"errors": [{"description": "Invalid postal code"}]}
     )
     transport = ScriptedTransport(rejected, CREATED)
     gateway, walmart, _ = adapter(transport)
-    with pytest.raises(DefinitiveRejection) as err:
-        gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert err.value.reason == "Invalid postal code"
-    assert walmart.ledger.status(f"create:{TICKET}") == "provider_error"
-    assert gateway.create(TICKET, snapshot(), ALLOCATION)  # same order id, same body
+    for _ in range(2):
+        with pytest.raises(ResultUnknown):
+            gateway.create(TICKET, snapshot(), ALLOCATION)
+    assert len(transport.requests) == 1
 
 
 def test_timeout_is_unknown_and_blocks_a_second_post_until_read_back():
@@ -232,13 +224,12 @@ def test_timeout_is_unknown_and_blocks_a_second_post_until_read_back():
     assert walmart.ledger.status(f"create:{TICKET}") == "unknown"
     with pytest.raises(ResultUnknown) as err:
         gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert err.value.code == "WALMART_WRITE_PENDING_REVIEW"
+    assert err.value.code == "WFS_RESULT_UNKNOWN"
     assert len(transport.requests) == 1  # never posted twice
     assert gateway.reconcile(TICKET, snapshot()) is None
     query = transport.requests[1].request.query
     assert query["inboundOrderId"] == TICKET and query["toCreateDate"] > query["fromCreateDate"]
-    gateway.resolve(TICKET, "failed", "not found after polling")
-    assert walmart.ledger.status(f"create:{TICKET}") == "failed"
+    assert walmart.ledger.status(f"create:{TICKET}") == "unknown"
 
 
 def test_server_error_is_unknown_and_not_retried():
@@ -257,16 +248,16 @@ def test_refusal_before_sending_is_not_sent():
             raise GatewayError("WALMART_STORE_NOT_AUTHORIZED")
 
     gateway = WalmartCreationGateway(Refuse(), mode="batch", store_map={STORE_ID: STORE})
-    with pytest.raises(NotSent) as err:
+    with pytest.raises(ApiError) as err:
         gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert err.value.code == "WALMART_STORE_NOT_AUTHORIZED"
+    assert err.value.code == "WFS_GATEWAY_UNAVAILABLE"
 
 
 def test_rollout_modes_and_store_mapping(monkeypatch):
     off, *_ = adapter(ScriptedTransport(), mode="off")
     with pytest.raises(ApiError) as err:
         off.validate(snapshot())
-    assert err.value.code == "WFS_EXECUTION_DISABLED" and not off.enabled
+    assert err.value.code == "WFS_WRITE_PAUSED" and not off.enabled
     single, *_ = adapter(ScriptedTransport(), mode="single")
     single.validate(snapshot())
     with pytest.raises(ApiError) as err:
@@ -284,11 +275,11 @@ def test_rollout_modes_and_store_mapping(monkeypatch):
         assert creation_config.creation_mode() == "off"  # no probe mode on main
 
 
-def test_read_back_204_or_404_means_not_found():
-    for status in (204, 404):
+def test_read_back_404_is_not_absence():
+    for status in (204,):
         gateway, *_ = adapter(ScriptedTransport(WalmartResult(status, None)))
         assert gateway.reconcile(TICKET, snapshot()) is None
-    gateway, *_ = adapter(ScriptedTransport(WalmartResult(503, None)))
+    gateway, *_ = adapter(ScriptedTransport(WalmartResult(404, None)))
     with pytest.raises(ResultUnknown):
         gateway.reconcile(TICKET, snapshot())
     assert gateway.store_code(snapshot()) == STORE
@@ -306,21 +297,83 @@ def test_label_uses_carton_count_and_mixed_boxes():
     ]
 
 
-def test_default_gateway_is_disabled_without_mode(monkeypatch):
+def test_legacy_mode_never_builds_gateway(monkeypatch):
+    from app.integrations.walmart.gateway import PUBLIC_EXECUTION_MODE_ENV
     from app.modules.pmc_wfs.gateway import DisabledGateway, get_creation_gateway
 
-    monkeypatch.delenv("WFS_CREATION_MODE", raising=False)
+    monkeypatch.setenv(PUBLIC_EXECUTION_MODE_ENV, "legacy")
     assert isinstance(get_creation_gateway(), DisabledGateway)
-    monkeypatch.setenv("WFS_CREATION_MODE", "single")
-    monkeypatch.delenv("SZZSBJ_WALMART_WFS_ROUTE", raising=False)
-    # 建货件只走店铺子服务器线路：线路没开，不管统一通道是什么协议都停止建货件（#424 终审）
-    for protocol in (None, "1", "3"):
-        if protocol is None:
-            monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
-        else:
-            monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", protocol)
-        stopped = get_creation_gateway()
-        assert isinstance(stopped, DisabledGateway) and "子服务器线路" in stopped.reason
-        with pytest.raises(ApiError) as caught:
-            stopped.validate({})
-        assert caught.value.code == "WFS_STORE_SERVER_ROUTE_OFF"
+
+
+def test_full_pagination_or_no_result():
+    def page(sid):
+        return WalmartResult(
+            200,
+            {
+                "total": 2,
+                "payload": [{"inboundOrderId": TICKET, "shipmentId": sid, "status": "OPEN"}],
+            },
+        )
+
+    transport = ScriptedTransport(page("S1"), page("S2"))
+    gw, *_ = adapter(transport, mode="off")
+    rows = gw.reconcile(TICKET, snapshot())
+    assert [r["shipment_id"] for r in rows] == ["S1", "S2"]
+    assert rows[1]["status"] == "OPEN"
+    assert transport.requests[1].request.query["offset"] in ("1", 1)
+    for bad in (
+        page("S1"),
+        WalmartResult(204, None),
+        WalmartResult(200, {"payload": [{"shipmentId": "S2"}]}),
+    ):
+        gw, *_ = adapter(ScriptedTransport(page("S1"), bad))
+        with pytest.raises(ResultUnknown):
+            gw.reconcile(TICKET, snapshot())
+
+
+@pytest.mark.parametrize("status", [202, 429, 503])
+def test_ambiguous_response_cannot_repost(status):
+    transport = ScriptedTransport(WalmartResult(status, CREATED.data), CREATED)
+    gw, *_ = adapter(transport)
+    for _ in range(2):
+        with pytest.raises(ResultUnknown):
+            gw.create(TICKET, snapshot(), ALLOCATION)
+    assert len(transport.requests) == 1
+
+
+def test_protected_factory_and_pause_matrix(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.db import session
+    from app.integrations.walmart import gateway as public
+    from app.modules.pmc_wfs.gateway import get_creation_gateway
+    from app.modules.walmart_scf import persistence
+
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value.scalars.return_value = ["acct"]
+    walmart = MagicMock()
+    walmart.delegated_stores = {STORE}
+    build = MagicMock(return_value=walmart)
+    monkeypatch.setattr(session, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(persistence, "build_production_gateway", build)
+    monkeypatch.setattr(public, "reviewed_store_id_map", lambda: {STORE_ID: STORE})
+    monkeypatch.setenv(public.PUBLIC_EXECUTION_MODE_ENV, "protected-shared-coexist")
+    monkeypatch.setenv("WFS_CREATION_MODE", "off")
+    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "1")
+    monkeypatch.setenv("WFS_V3_LABELS", "1")
+    gw = get_creation_gateway()
+    build.assert_called_once_with(factory)
+    assert gw.check(snapshot(), "labels") == STORE
+    with pytest.raises(ApiError):
+        gw.validate(snapshot())
+    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "0")
+    with pytest.raises(ApiError):
+        gw.check(snapshot(), "labels")
+    assert gw.check(snapshot(), "reconcile") == STORE
+    actor = walmart.authorize.call_args.kwargs["actor"]
+    assert actor.store_codes == {STORE} and actor.operations == {"inbound_shipments"}
+    factory.return_value.__enter__.return_value.scalars.return_value = ["acct", "other"]
+    with pytest.raises(ApiError) as exc:
+        gw.check(snapshot(), "reconcile")
+    assert exc.value.code == "WFS_STORE_MAPPING_AMBIGUOUS"
+    walmart.call.assert_not_called()

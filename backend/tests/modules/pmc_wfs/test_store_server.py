@@ -6,17 +6,13 @@
 
 from __future__ import annotations
 
-import io
 import json
 import shlex
 from types import SimpleNamespace
 
 import pytest
 
-from app.core.api import ApiError
-from app.integrations.walmart.client import WalmartClient
 from app.integrations.walmart.contracts import PreparedRequest
-from app.integrations.walmart.gateway import InMemoryWriteLedger, WalmartGateway
 from app.integrations.walmart.unified_api import reviewed_registry
 from app.modules.pmc_wfs import wfs_store_exec as ex
 from app.modules.pmc_wfs.store_server import (
@@ -27,8 +23,6 @@ from app.modules.pmc_wfs.store_server import (
     parse_hosts,
     script_sha256,
 )
-from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
-from tests.modules.pmc_wfs.test_creation_walmart import ALLOCATION, CREATED, STORE_ID, snapshot
 
 STORE = "HK0002"
 ALIAS = "wmt-hk0002"
@@ -193,94 +187,6 @@ def test_shipped_executor_is_the_file_next_to_the_transport():
     assert len(script_sha256()) == 64
 
 
-# ----- end to end: creation gateway → WalmartGateway → transport → real executor ---------
-
-
-class FakeHttps:
-    def __init__(self, *answers):
-        self.answers = list(answers)
-        self.urls = []
-
-    def open(self, request, timeout=None):
-        self.urls.append((request.get_method(), request.full_url))
-        status, body = self.answers.pop(0)
-        return _Response(status, body)
-
-
-class _Response:
-    def __init__(self, status, body):
-        self.status, self._body = status, io.BytesIO(body)
-
-    def read(self, n=-1):
-        return self._body.read(n)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-def creation(runner, stores=frozenset({STORE}), provider=None):
-    route = transport(runner, provider=provider)
-    client = WalmartClient(
-        reviewed_registry(),
-        allowed_stores=frozenset({STORE}),
-        configured_stores=frozenset({STORE}),
-        gateway=route,
-    )
-    walmart = WalmartGateway(client, audit=lambda record: None, ledger=InMemoryWriteLedger())
-    gateway = WalmartCreationGateway(
-        walmart,
-        mode="single",
-        store_map={STORE_ID: STORE},
-        stores=stores,
-        readiness=route.readiness,
-    )
-    return gateway, walmart
-
-
-def test_create_then_label_through_the_store_server():
-    walmart_answer = json.dumps(CREATED.data).replace("PMC-HK9901-20261104-01", TICKET).encode()
-    https = FakeHttps((200, walmart_answer), (200, b"%PDF-1.4 label"))
-    runner = Runner(walmart=https)
-    gateway, walmart = creation(runner)
-    gateway.validate(snapshot())
-    shipments = gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert shipments[0]["shipment_id"] == "SHIP123"
-    assert walmart.ledger.status(f"create:{TICKET}") == "ok"
-    assert gateway.label("SHIP123", snapshot(), cartons=3) == b"%PDF-1.4 label"
-    assert https.urls == [
-        ("POST", "https://marketplace.walmartapis.com/v3/fulfillment/inbound-shipments"),
-        ("POST", "https://marketplace.walmartapis.com/v3/fulfillment/shipment-label"),
-    ]
-    stdin_payloads = [data for _args, data in runner.calls if data]
-    assert all(TOKEN not in json.dumps(json.loads(d.split("\n", 1)[1])) for d in stdin_payloads)
-
-
-def test_store_without_a_route_is_refused_before_holding_boxes():
-    gateway, _ = creation(Runner(reply(200, {})), stores=frozenset({"HK0003"}))
-    with pytest.raises(ApiError) as caught:
-        gateway.validate(snapshot())
-    assert caught.value.code == "WFS_STORE_NOT_ENABLED" and caught.value.status_code == 409
-
-
-def test_unknown_create_keeps_the_ledger_open_for_read_back():
-    from app.modules.pmc_wfs.walmart_gateway import ResultUnknown
-
-    gateway, walmart = creation(Runner(reply(None, error="WFS_EXEC_TRANSPORT_FAILURE")))
-    with pytest.raises(ResultUnknown):
-        gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert walmart.ledger.status(f"create:{TICKET}") == "unknown"
-
-
-# ----- 就绪检查（#424 终审 2）：线路没准备好，不占箱子、不发请求 ------------------------
-
-
-def _ran_executor(runner):
-    return [args for args, _ in runner.calls if "python3" in remote_of(args)]
-
-
 def test_readiness_checks_ssh_executor_and_token_without_calling_walmart():
     calls = []
     runner = Runner(reply(200, {}))
@@ -288,128 +194,6 @@ def test_readiness_checks_ssh_executor_and_token_without_calling_walmart():
     assert calls == [STORE]
     assert [remote_of(args) for args, _ in runner.calls] == [["sha256sum", REMOTE_SCRIPT]]
     assert all(data is None for _args, data in runner.calls)  # the token goes nowhere
-
-
-def _no_token(store):
-    raise RuntimeError("SCF said no")
-
-
-@pytest.mark.parametrize(
-    ("down", "provider", "code"),
-    [
-        ("ssh", None, "WFS_STORE_SERVER_SSH_FAILED"),
-        ("missing", None, "WFS_STORE_EXECUTOR_MISMATCH"),
-        (None, _no_token, "WFS_STORE_TOKEN_UNAVAILABLE"),
-        (None, lambda store: SimpleNamespace(access_token=""), "WFS_STORE_TOKEN_UNAVAILABLE"),
-    ],
-)
-def test_route_not_ready_refuses_before_holding_boxes_and_before_sending(down, provider, code):
-    runner = Runner(reply(200, {}), down=down)
-    gateway, walmart = creation(runner, provider=provider)
-    with pytest.raises(ApiError) as caught:
-        gateway.validate(snapshot())  # 确认创建 / 重试: before any box is held
-    assert caught.value.code == code and caught.value.status_code == 503
-    assert "未占用箱子" in caught.value.message and "HK0002" in caught.value.message
-    from app.modules.pmc_wfs.walmart_gateway import NotSent
-
-    with pytest.raises(NotSent) as stopped:
-        gateway.create(TICKET, snapshot(), ALLOCATION)  # worker: before the POST
-    assert stopped.value.code == code
-    assert walmart.ledger.status(f"create:{TICKET}") is None  # nothing opened, nothing sent
-    assert _ran_executor(runner) == []
-
-
-# ----- 正式执行时在交出请求之前失败（#424 复审）：没发出，台账收成 failed、箱子放回 -------
-
-
-class FlipRunner(Runner):
-    """The executor checks out at the readiness check, then no longer at the real run."""
-
-    def __call__(self, args, *, data=None, timeout=120):
-        remote = remote_of(args)
-        if remote[0] == "sha256sum" and sum(
-            1 for a, _ in self.calls if "sha256sum" in remote_of(a)
-        ):
-            self.calls.append((args, data))
-            return 0, f"{'0' * 64}  {REMOTE_SCRIPT}\n"
-        return super().__call__(args, data=data, timeout=timeout)
-
-
-class Tokens:
-    """Token provider that fails on the given call numbers (1 = the readiness check)."""
-
-    def __init__(self, fail_at=()):
-        self.calls, self.fail_at = 0, set(fail_at)
-
-    def __call__(self, store):
-        self.calls += 1
-        if self.calls in self.fail_at:
-            raise RuntimeError("SCF said no")
-        return SimpleNamespace(access_token=TOKEN, store_code=store)
-
-
-@pytest.mark.parametrize(
-    ("runner", "provider", "code"),
-    [
-        (lambda: Runner(reply(200, {})), lambda: Tokens({2}), "WFS_STORE_TOKEN_UNAVAILABLE"),
-        (lambda: FlipRunner(reply(200, {})), None, "WFS_STORE_EXECUTOR_MISMATCH"),
-        (
-            lambda: Runner(reply(None, error="WFS_EXEC_BODY_DENIED", sent=False)),
-            None,
-            "WFS_EXEC_BODY_DENIED",
-        ),
-    ],
-)
-def test_failure_before_the_request_is_handed_over_is_not_sent(runner, provider, code):
-    from app.modules.pmc_wfs.walmart_gateway import NotSent
-
-    fake = runner()
-    gateway, walmart = creation(fake, provider=provider() if provider else None)
-    with pytest.raises(NotSent) as stopped:
-        gateway.create(TICKET, snapshot(), ALLOCATION)  # readiness passed, then this
-    assert stopped.value.code == code and "没有发出" in stopped.value.reason
-    # The unified gateway recorded "unknown"; the adapter closed it: nothing was sent.
-    assert walmart.ledger.status(f"create:{TICKET}") == "failed"
-    if code != "WFS_EXEC_BODY_DENIED":
-        assert _ran_executor(fake) == []
-
-
-def test_a_not_sent_failure_can_be_retried_with_the_same_order_id():
-    from app.modules.pmc_wfs.walmart_gateway import NotSent
-
-    walmart_answer = json.dumps(CREATED.data).replace("PMC-HK9901-20261104-01", TICKET).encode()
-    runner = Runner(walmart=FakeHttps((200, walmart_answer)))
-    gateway, walmart = creation(runner, provider=Tokens({2}))  # only the 2nd Token fails
-    with pytest.raises(NotSent):
-        gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert _ran_executor(runner) == []
-    assert gateway.create(TICKET, snapshot(), ALLOCATION)[0]["shipment_id"] == "SHIP123"
-    assert walmart.ledger.status(f"create:{TICKET}") == "ok"
-
-
-def test_a_refusal_code_claimed_as_sent_stays_unknown():
-    from app.modules.pmc_wfs.walmart_gateway import ResultUnknown
-
-    gateway, walmart = creation(Runner(reply(None, error="WFS_EXEC_BODY_DENIED", sent=True)))
-    with pytest.raises(ResultUnknown):
-        gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert walmart.ledger.status(f"create:{TICKET}") == "unknown"
-
-
-def test_no_reply_after_handing_over_stays_unknown():
-    from app.modules.pmc_wfs.walmart_gateway import ResultUnknown
-
-    class Silent(Runner):
-        def __call__(self, args, *, data=None, timeout=120):
-            if "python3" in remote_of(args):
-                self.calls.append((args, data))
-                return 255, ""  # SSH dropped after the request was handed over
-            return super().__call__(args, data=data, timeout=timeout)
-
-    gateway, walmart = creation(Silent())
-    with pytest.raises(ResultUnknown):
-        gateway.create(TICKET, snapshot(), ALLOCATION)
-    assert walmart.ledger.status(f"create:{TICKET}") == "unknown"  # read back, never resend
 
 
 # ----- SSH 写法与已上线的子服务器下发一致（刘云龙 2026-12-12） -------------------------
@@ -435,40 +219,18 @@ def test_ssh_argv_is_the_same_form_as_the_existing_dispatch(monkeypatch):
     assert shlex.split(run[-1]) == ["python3", REMOTE_SCRIPT, "--store", STORE]
 
 
-# ----- wiring in pmc_wfs.gateway -------------------------------------------------------
+def test_business_factory_has_no_store_server_fallback(monkeypatch):
+    from app.db import session
+    from app.modules.pmc_wfs import gateway
+    from app.modules.walmart_scf import persistence
 
+    monkeypatch.setattr(session, "get_session_factory", lambda: object())
 
-def test_only_the_store_server_route_can_write(monkeypatch):
-    """#424 终审 1：线路关了就停止建货件，统一通道协议 3 也不会换成云函数直连。"""
-    from app.modules.pmc_wfs import gateway as module
+    def unavailable(factory):
+        raise RuntimeError
 
-    monkeypatch.setenv("WFS_CREATION_MODE", "single")
-    monkeypatch.delenv(module.ROUTE_ENV, raising=False)
-    for protocol in (None, "1", "3"):
-        if protocol is None:
-            monkeypatch.delenv("SZZSBJ_WALMART_SCF_PROTOCOL", raising=False)
-        else:
-            monkeypatch.setenv("SZZSBJ_WALMART_SCF_PROTOCOL", protocol)
-        assert module.channel_can_write() is False
-        stopped = module.get_creation_gateway()
-        assert not stopped.enabled and stopped.code == "WFS_STORE_SERVER_ROUTE_OFF"
-        with pytest.raises(ApiError) as caught:
-            stopped.validate({})
-        assert caught.value.code == "WFS_STORE_SERVER_ROUTE_OFF"
-        assert caught.value.status_code == 503
-    assert not hasattr(module, "_production_gateway")  # no cloud-function adapter left
-    monkeypatch.setenv(module.ROUTE_ENV, "store-server")
-    assert module.channel_can_write() is True
-
-
-def test_store_server_route_with_bad_hosts_is_disabled_with_a_reason(monkeypatch):
-    from app.modules.pmc_wfs import gateway as module
-
-    monkeypatch.setenv("WFS_CREATION_MODE", "single")
-    monkeypatch.setenv(module.ROUTE_ENV, "store-server")
-    monkeypatch.setenv(module.HOSTS_ENV, "not json")
-    module._store_server_gateway.cache_clear()
-    disabled = module.get_creation_gateway()
-    assert not disabled.enabled and "Walmart 通道配置不可用" in disabled.reason
-    assert "WFS_STORE_HOSTS_INVALID" in disabled.reason
-    module._store_server_gateway.cache_clear()
+    monkeypatch.setattr(persistence, "build_production_gateway", unavailable)
+    monkeypatch.setenv("SZZSBJ_WALMART_WFS_ROUTE", "store-server")
+    monkeypatch.setenv("WFS_CREATION_MODE", "batch")
+    assert gateway.get_creation_gateway().code == "WFS_GATEWAY_UNAVAILABLE"
+    assert not hasattr(gateway, "_store_server_gateway")

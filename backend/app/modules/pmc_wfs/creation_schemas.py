@@ -88,11 +88,15 @@ class CreationCommand(AllocationCommand):
 class ShipmentRead(Strict):
     shipment_id: str
     label_state: Literal["PENDING", "READY", "FAILED"] = "PENDING"
+    platform_status: str | None = None
     fc: str | None = None
     prints: int = 0
 
 
 class TicketRead(Strict):
+    delivery_state: Literal["NOT_SENT_PROVEN", "UNRESOLVED", "ACCEPTED", "REJECTED"] = "UNRESOLVED"
+    retry_allowed: bool = False
+    retry_block_code: str | None = "WFS_RETRY_UNSAFE"
     id: UUID
     number: int
     inbound_order_id: str | None = None  # 我方单号 = Walmart inboundOrderId（提交后才有）
