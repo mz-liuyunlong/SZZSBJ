@@ -33,7 +33,7 @@ def require_global_access(
         # Check personal restrictions as well as the role. Never combine a page
         # from one role with unrelated unrestricted scopes on other roles.
         if all(
-            "*" in repo.resolve_user_data_scope(user_id=uid, scope_type=k) for k in scopes
+            "*" in repo.resolve_business_scope(principal, scope_type=k) for k in scopes
         ) and session.scalar(
             text("""
             SELECT 1 FROM app_user_roles u JOIN app_role_permissions p ON p.role_id=u.role_id

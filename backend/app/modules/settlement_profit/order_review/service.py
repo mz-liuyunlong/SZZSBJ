@@ -1,6 +1,6 @@
 """订单审核服务层（PRP §7、§8.4）：期列表、订单行、精确搜索、交易类型、录成本、审核、重算。
 
-写操作留痕（actor_id / actor_role / request_id），审核记录只增不改；同一人不可对同一行既初审
+写操作留痕（actor_id / actor_role / request_id），审核记录只增不改；普通用户不可对同一行既初审
 又终审；已结账的月拒绝写。
 """
 
@@ -2126,6 +2126,7 @@ def review_lines(
     actor_role: str,
     request_id: str | None,
     idempotency_key: str | None = None,
+    allow_same_reviewer: bool = False,
 ) -> ReviewResultData:
     if payload.decision in {"reject"} and not (payload.comment or "").strip():
         raise OrderReviewError(422, ERR_VALIDATION, "退回必须填原因")
@@ -2202,6 +2203,7 @@ def review_lines(
                 request_id,
                 key,
                 entry_pending=line.id in pending_entry,
+                allow_same_reviewer=allow_same_reviewer,
             )
         except OrderReviewError as exc:
             items.append(
@@ -2324,6 +2326,7 @@ def _apply_review(
     idempotency_key: str | None = None,
     *,
     entry_pending: bool = False,
+    allow_same_reviewer: bool = False,
 ) -> None:
     if month_is_closed(session, store_id=review.store_id, bill_month=review.bill_month):
         raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
@@ -2374,7 +2377,7 @@ def _apply_review(
         else:
             if status != "first_passed":
                 raise OrderReviewError(409, ERR_STAGE_ORDER, "终审前须初审")
-            if review.first_reviewed_by == actor:
+            if review.first_reviewed_by == actor and not allow_same_reviewer:
                 raise OrderReviewError(409, ERR_SAME_REVIEWER, "同一人不能既初审又终审")
             review.final_reviewed_by = actor
             review.final_reviewed_at = utc_now()

@@ -231,13 +231,9 @@ def list_jobs(
         raise ApiError(code="REMOTE_PAGE_INVALID", status_code=422)
     if principal.user_id == PREVIEW_PRINCIPAL_ID:
         raise ApiError(code="REMOTE_SCOPE_DENIED", status_code=403)
-    try:
-        user_id = int(principal.user_id)
-    except (TypeError, ValueError):
-        raise ApiError(code="REMOTE_SCOPE_DENIED", status_code=403) from None
-    store_scope = RbacRepository(session).resolve_user_data_scope(
-        user_id=user_id, scope_type="store"
-    )
+    if not principal.user_id.isdecimal():
+        raise ApiError(code="REMOTE_SCOPE_DENIED", status_code=403)
+    store_scope = RbacRepository(session).resolve_business_scope(principal, scope_type="store")
     if not store_scope or not account_scope:
         return success_response(request, data=[])
     query = select(WalmartRemoteJob).where(WalmartRemoteJob.source_account_ref.in_(account_scope))

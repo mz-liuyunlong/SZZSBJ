@@ -38,11 +38,7 @@ def store_scope(session: Session, actor: Principal) -> frozenset[str] | None:
     """店铺数据范围：None = 不限；空集合 = 一家都不能看（拒绝）。"""
     if "*" in actor.permissions:
         return None
-    try:
-        uid = int(actor.user_id)
-    except ValueError:
-        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403) from None
-    values = RbacRepository(session).resolve_user_data_scope(user_id=uid, scope_type="store")
+    values = RbacRepository(session).resolve_business_scope(actor, scope_type="store")
     stores = None if "*" in values else frozenset(values)
     if stores == frozenset():
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)

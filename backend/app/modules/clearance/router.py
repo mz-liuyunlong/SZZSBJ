@@ -356,7 +356,13 @@ def cancel(
         return success_response(
             request,
             data=hybrid_v28.cancel_application(
-                session, write, application_id, accounts, principal.user_id, payload.note
+                session,
+                write,
+                application_id,
+                accounts,
+                principal.user_id,
+                payload.note,
+                allow_other_applicant=principal.is_business_super_admin,
             ),
             meta=None,
         )

@@ -145,3 +145,4 @@ Registry Status: `draft; approved only after owner review and merge`
 | notice-delivery-controls | 通知中心试发与上线独立控制、投递前复核目标 | in_review | codex/notice-delivery-controls | local | 仅隔离验收，未部署 | 见 PRPs/notification-studio.md |
 
 - permissions-only-2 · codex/permissions-only-2 · 权限专项，247 隔离验收与回退通过，待评审，禁止上线。
+- IAM-SUPERADMIN-POLICY · 后端工程师 · candidate · D:/projects/SZZSBJ-iam-policy · codex/iam-superadmin-policy · 86c7e218 · PRPs/permissions-only.md · 统一业务数据与审核资格，限 core、IAM、业务鉴权调用、权限测试及文档，禁止发布。

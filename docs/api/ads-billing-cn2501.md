@@ -6,7 +6,7 @@
 
 任务中心 → 广告 → 沃尔玛 ADS 账单同步 · CN2501。复用 integration_sync 的配置、执行和来源范围权限，配置键 walmartAdsBilling。注册函数 app.modules.ads_billing.task.register(session) 仅用于迁移 0133 后的隔离库，默认同步和定时都关闭。客户端只在操作员明确启动时运行。禁止在批量采集期间启动。不得在生产加载测试映射。
 
-页面入口为 /#/ads/sem/ads-billing。后端校验 page:ads:billing:view 和来源范围。正式库取 ads:店铺编码，隔离库取 pilot:店铺编码，两者禁止混用。姓名从 store_names 读取。本机需单独准备 store_id 为 pilot:CN2501 的测试维表行。未向任何业务角色授权。操作说明见 [页面帮助](../../frontend/public/help/ads-billing.html)。
+页面入口为 /#/ads/sem/ads-billing。普通用户须具备 page:ads:billing:view、来源及财务店铺范围。系统超管可查全部已配置且映射有效的广告店铺。正式库取 ads:店铺编码，隔离库取 pilot:店铺编码，两者禁止混用。姓名从 store_names 读取。本机需单独准备 store_id 为 pilot:CN2501 的测试维表行。未向任何业务角色授权。操作说明见 [页面帮助](../../frontend/public/help/ads-billing.html)。
 
 ## API
 

@@ -95,7 +95,7 @@ _REVIEW_EVENTS = text("""
 """)
 
 
-def _review_detail(row, saved, events, actor):
+def _review_detail(row, saved, events, actor, *, allow_other_applicant=False):
     # Same fields and authorization ceiling as ApprovalService.detail for a
     # new_product_evaluation_review. The input row was already authorized by
     # the workbench, and review_identity verified its current version/status.
@@ -109,7 +109,8 @@ def _review_detail(row, saved, events, actor):
         evidence=saved.get("evidence"),
         current_case=None,
         data_changed=False,
-        can_supplement=row.status == "info_required" and row.applicant_id == actor,
+        can_supplement=row.status == "info_required"
+        and (allow_other_applicant or row.applicant_id == actor),
         events=[ApprovalEventRead(**event) for event in events],
     ).model_dump(mode="json")
 
@@ -239,7 +240,13 @@ def enrich_review_page(session, principal, accounts, provider, items):
         for aid, key in visible.items():
             row = rows_by_id[aid]
             display = review_display(key, listing_rows.get(key, {}))
-            detail = _review_detail(row, saved[aid], events[aid], principal.user_id)
+            detail = _review_detail(
+                row,
+                saved[aid],
+                events[aid],
+                principal.user_id,
+                allow_other_applicant=principal.is_business_super_admin,
+            )
             display["preloaded"] = _review_preload(
                 row, key, detail, listings.get(key), daily.get(key)
             )

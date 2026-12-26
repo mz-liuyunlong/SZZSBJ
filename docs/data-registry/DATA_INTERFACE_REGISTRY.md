@@ -911,3 +911,7 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ### 日记账导出复核（0147）
 
 `POST /api/finance/cashflow/exports` 读取 std_finance_cashflow_lines、manual_finance_cash_line_state，按资金账户及版本复核后写 iam_audit_events。实现和授权见 [日记账 API](../api/finance-cashflow-import.md)。无新数据源、外发、文件存储或财务写入。导入详情新增可选 void_impact，通知版本 JSON 新增可选 groupFields，沿用原有表。
+
+## 超管业务资格复核
+
+[接口与验收说明](../delivery/permissions-only/business-super-admin.md)覆盖 ADS、采集历史、结算审核、审批补充和清货撤销。沿用会话、权限、范围及原业务事实表，接口字段、来源、粒度和同步条件不变。

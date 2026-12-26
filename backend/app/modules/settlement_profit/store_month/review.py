@@ -3,7 +3,7 @@
 依据：方案 v0.8 §5，主方案 §8.11、§8.12，导师回复 44。
 
 - 店铺级项目：只有要人审的种类（review_rules.NEEDS_REVIEW）能审；初审 → 终审，终审前须初审，
-  同一人不能两道都审（从审核记录里找初审人），退回必填原因，撤销先撤终审再撤初审；
+  普通用户不能两道都审（从审核记录里找初审人），退回必填原因，撤销先撤终审再撤初审；
 - 调整：指定商品（待指定 → ItemID）、备注（含评价加速器缺售价「改按销售额分」）。调整立刻进计算
   （写完同步重算这家店这个月，和层一拿同一把锁），调整记录本身走初审 / 终审；撤销后回到待指定；
 - 已结账月一律 MONTH_CLOSED；批量审核 ≥ 20 行要 confirm_token；写接口都带 Idempotency-Key：
@@ -280,15 +280,23 @@ def _first_reviewer(session: Session, target: Target, target_id: UUID) -> str | 
     return last.actor_id if last is not None and last.decision == "pass" else None
 
 
-def _check_two_person(stage: str, first_reviewer: str | None, actor: str) -> None:
-    """双人审核（终审 P2，写死一句）：同一行的终审道动作（终审通过、终审退回 / 驳回）
+def _check_two_person(
+    stage: str, first_reviewer: str | None, actor: str, *, allow_same_reviewer: bool = False
+) -> None:
+    """普通账号双人审核：同一行的终审道动作（终审通过、终审退回 / 驳回）
     不能由这一行当前的初审人做。撤销不受限：撤销是收回自己的结论，不产生新结论。"""
-    if stage == "final" and first_reviewer is not None and first_reviewer == actor:
+    if stage == "final" and first_reviewer == actor and not allow_same_reviewer:
         raise StoreMonthError(409, ERR_SAME_REVIEWER, "同一人不能既初审又终审")
 
 
 def _next_status(
-    status: str, pending: str, payload: ReviewRequest, first_reviewer: str | None, actor: str
+    status: str,
+    pending: str,
+    payload: ReviewRequest,
+    first_reviewer: str | None,
+    actor: str,
+    *,
+    allow_same_reviewer: bool = False,
 ) -> str:
     """初审 / 终审 / 退回 / 撤销的状态推进（照订单审核 _apply_review）。
 
@@ -308,7 +316,9 @@ def _next_status(
             raise StoreMonthError(409, ERR_STAGE_ORDER, "已终审的先撤销终审")
         if payload.stage == "final" and status != "first_passed":
             raise StoreMonthError(409, ERR_STAGE_ORDER, "终审前须初审")
-        _check_two_person(payload.stage, first_reviewer, actor)
+        _check_two_person(
+            payload.stage, first_reviewer, actor, allow_same_reviewer=allow_same_reviewer
+        )
         return "rejected"
     if payload.stage == "first":
         if status not in {pending, "rejected"}:
@@ -316,7 +326,7 @@ def _next_status(
         return "first_passed"
     if status != "first_passed":
         raise StoreMonthError(409, ERR_STAGE_ORDER, "终审前须初审")
-    _check_two_person(payload.stage, first_reviewer, actor)
+    _check_two_person(payload.stage, first_reviewer, actor, allow_same_reviewer=allow_same_reviewer)
     return "final_passed"
 
 
@@ -329,6 +339,7 @@ def review(
     actor_role: str,
     request_id: str | None,
     idempotency_key: str,
+    allow_same_reviewer: bool = False,
 ) -> ReviewResultData:
     """批量初审 / 终审 / 退回 / 撤销店铺级项目或调整；每行单独成败，整批一次提交。
 
@@ -454,7 +465,12 @@ def review(
                 if row.review_status not in allowed:
                     raise StoreMonthError(409, ERR_STAGE_ORDER, "这一道不能驳回这条调整")
                 # 双人：终审道驳回不能由初审人做；在拿锁、重算之前拦
-                _check_two_person(payload.stage, _first_reviewer(session, target, row.id), actor)
+                _check_two_person(
+                    payload.stage,
+                    _first_reviewer(session, target, row.id),
+                    actor,
+                    allow_same_reviewer=allow_same_reviewer,
+                )
                 if not try_lock(session, row.store_id, row.bill_month):
                     raise StoreMonthError(409, ERR_BUSY, "这家店这个月正在重算或被修改，稍后再试")
                 new_status = "rejected"
@@ -465,6 +481,7 @@ def review(
                     payload,
                     _first_reviewer(session, target, row.id),
                     actor,
+                    allow_same_reviewer=allow_same_reviewer,
                 )
             row.review_status = new_status
             if rejects_adjustment:
