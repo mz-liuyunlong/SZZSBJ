@@ -11,9 +11,9 @@
 
 ## 财务公共网关切换（本地验证，生产另批）
 
-共存模式 protected-shared-coexist 下，按批准的店号设置 `<项目前缀>_FINANCE_WALMART_GATEWAY_WFS`，多店用英文逗号分隔。空值保留原线路，星号覆盖所有店，单店试点不用星号。严格模式 protected-shared 强制全量使用公共网关。旧模式禁止配置迁移店。已迁移店失败时禁止回退旧线路。
+共存模式 protected-shared-coexist 下，按批准的店号设置 `<项目前缀>_FINANCE_WALMART_GATEWAY_WFS`，多店用英文逗号分隔。空值暂停拉取，星号覆盖所有店，单店试点不用星号。严格模式 protected-shared 强制全量使用公共网关。旧模式禁止配置迁移店。已迁移店失败时禁止回退旧线路。
 
-WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射、网关授权、任务开关和操作人数据权限筛选，无需 FINANCE_WFS_REPORT_STORES 或 SSH 主机别名。未切店仍需原财务白名单、别名和映射。评价报名保留独立开关。先应用 0131 迁移。已有 request_id 直接续查，新申请先保存 submission_ref，同店报表共用写入台账。429 等公共恢复流程核实，未决或查询不完整时禁止重发。
+WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射、网关授权、任务开关和操作人数据权限筛选，旧白名单不再生效。未选中的店铺不出站，保留历史数据。评价报名保留独立开关。先应用 0131 迁移。已有 request_id 直接续查，新申请先保存 submission_ref，同店报表共用写入台账。429 等公共恢复流程核实，未决或查询不完整时禁止重发。
 
 部署前核对 API、任务调度与执行进程的模式、配置和网关授权一致。异常时先暂停对应任务，核实在途请求、回执和审计，确认兼容后再按票撤回代码或配置。切换线路不授予真实调用、历史补拉或重算权限。
 
@@ -38,7 +38,7 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 
 ## 3. 试跑一家店（Rocky 批准后）
 
-1. 按下方 CN2501 试点步骤核对获批试点店、网关授权及候选范围。其他店可能仍有原线路或在途任务，试点期间保持定时关闭。
+1. 按下方 CN2501 试点步骤核对获批试点店、网关授权及候选范围。其他店可能仍有历史在途任务，试点期间保持定时关闭。
    任务中心打开这条的「启用」，不开「定时」；在任务中心点「立即同步」，选择获批店铺、报表和期间，核对预览后提交。每次运行最多投 `batch_size` 步。
 2. 每 5 分钟手动点一次（或短时开定时），看任务表：`queued → submitted → imported / empty`。
 3. 核对：行数、账期、和领星账单仓储费合计的差额；任务 `warnings` 里 `known = false` 的条目逐条看。
@@ -90,7 +90,7 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 | WFS_REPORT_LIST_INCOMPLETE | 已检查的远端请求列表还有后页，当前页无可复用报表 | 保留失败记录，交线路负责人核查，避免重复申请 |
 | `WFS_REPORT_RATE_LIMITED` | 429 | 自动顺延 61 分钟，不算失败 |
 | `WFS_REPORT_STEP_TIMEOUT` | 一步超时 / 被杀 / 消息丢了 | 自动重试，连续 12 次失败 |
-| `WFS_REPORT_GATEWAY_REQUIRED` | 已有公共网关申请引用 | 暂停，核实原线路和申请状态，禁止切回 SSH |
+| `WFS_REPORT_GATEWAY_REQUIRED` | 店铺未通过选店或授权 | 暂停，核实网关、映射和申请状态，禁止切回 SSH |
 | `WFS_REPORT_RECEIPT_UNVERIFIED` / `WFS_REPORT_RECEIPT_MISSING` | 回执与台账证据不一致或缺失 | 保留未决，核对请求号和任务引用 |
 | `WFS_REPORT_REMOTE_*` / `WFS_REPORT_HTTP_*` | 网关拒绝 / 非 2xx | 同上 |
 | `WFS_REPORT_WALMART_ERROR` | 沃尔玛请求 ERROR | 第二天自动重排（结算报表换窗口；仓储费重排一次） |
@@ -99,9 +99,9 @@ WALMART_WFS_FEE_BOOTSTRAP_AUTHORIZED=true python scripts/bootstrap_walmart_wfs_f
 | `WFS_STORAGE_DAYS_MISMATCH` | 仓储费天数和账期不符 | 不导入、不自动重排；财务核对报告覆盖的日期后再处理 |
 | `WFS_REPORT_IMPORT_REJECTED` | 导入拒收（原因在 `warnings`） | 照原因处理，和手动导入一样 |
 | `WFS_REPORT_PAUSED` | 任务中心关了 / 店铺线路不可用 | 不调沃尔玛、不计失败；开关回来自动继续 |
-| `WFS_REPORT_ROUTE_*`（`NOT_ROUTED` / `SSH_FAILED` / `EXECUTOR_MISMATCH` / `TOKEN_UNAVAILABLE`） | 线路没就绪，一定没发出 | 不计失败、15 分钟后再试；超过 1 小时任务中心标红：查子服务器、脚本指纹、Token 云函数 |
-| `WFS_REPORT_ROUTE_NO_REPLY` / `_RESULT_UNKNOWN` | 请求已交给子服务器、没拿到可信答复 | 计一次远端失败；下单时任务记 `SUBMIT_UNKNOWN`，下一轮先列请求找它，未核实前禁止重下 |
-| `WFS_REPORT_EXEC_*` | 子服务器脚本拒绝或下载出错（如 `DOWNLOAD_HOST_DENIED`） | 计一次远端失败；拒绝类（QUERY / BODY / OPERATION_DENIED）说明代码和脚本版本不一致，交代码AI |
+| `WFS_REPORT_ROUTE_*`（`NOT_ROUTED` / `SSH_FAILED` / `EXECUTOR_MISMATCH` / `TOKEN_UNAVAILABLE`） | 历史线路未就绪，一定没发出 | 不计失败、15 分钟后再试；超过 1 小时任务中心标红：核对当前网关授权、选店和映射 |
+| `WFS_REPORT_ROUTE_NO_REPLY` / `_RESULT_UNKNOWN` | 历史请求结果不明 | 计一次远端失败；下单时任务记 `SUBMIT_UNKNOWN`，下一轮先列请求找它，未核实前禁止重下 |
+| `WFS_REPORT_EXEC_*` | 历史执行拒绝或下载出错（如 `DOWNLOAD_HOST_DENIED`） | 计一次远端失败；拒绝类（QUERY / BODY / OPERATION_DENIED）说明代码和脚本版本不一致，交代码AI |
 | `WFS_REPORT_TOO_LARGE` | 报表超过通道体积上限（ZIP 3.5MB） | 直接失败不重试；调小结算报表回看天数后重新拉取 |
 | `WFS_REPORT_SUBMIT_EXHAUSTED` | 同一任务下单 3 次都没拿到请求号 | 第二天重排 |
 

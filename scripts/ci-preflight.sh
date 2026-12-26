@@ -10,6 +10,10 @@ rules() {
   git diff --check
   git diff --cached --check
   bash scripts/check-rule-pack.sh
+  if grep -E 'INSTALL_SSH_CLIENT|openssh-client' backend/Dockerfile.runtime backend/Dockerfile infra/deploy/build-images.sh; then
+    echo "Business image must not install an SSH client" >&2
+    return 1
+  fi
   python3 -B scripts/test_walmart_policy_stage.py
   for script in frontend/build.sh infra/deploy/*.sh; do bash -n "$script"; done
   bash infra/deploy/test-production-policy.sh

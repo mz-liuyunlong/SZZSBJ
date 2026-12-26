@@ -4,15 +4,13 @@ cd "$(dirname "$0")/../../backend"
 : "${IMAGE_TAG:?set release tag}"
 
 # Only dependency inputs enter the environment build context.
-ssh_client=${INSTALL_SSH_CLIENT:-0}
-[[ $ssh_client == 0 || $ssh_client == 1 ]] || { echo "INSTALL_SSH_CLIENT must be 0 or 1" >&2; exit 2; }
-runtime_tag=$({ sha256sum Dockerfile.runtime pyproject.toml uv.lock; echo "ssh=$ssh_client"; } | sha256sum | cut -d' ' -f1)
+runtime_tag=$(sha256sum Dockerfile.runtime pyproject.toml uv.lock | sha256sum | cut -d' ' -f1)
 runtime="szzsbj-runtime:$runtime_tag"
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 if ! docker image inspect "$runtime" >/dev/null 2>&1; then
     cp -- Dockerfile.runtime pyproject.toml uv.lock "$context/"
-    docker build --build-arg "INSTALL_SSH_CLIENT=$ssh_client" -f "$context/Dockerfile.runtime" -t "$runtime" "$context"
+    docker build -f "$context/Dockerfile.runtime" -t "$runtime" "$context"
 fi
 # Stage only executable modules, migration scripts and the three runtime data assets.
 code="$context/code"
