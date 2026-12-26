@@ -49,9 +49,15 @@ def refresh_operating_day(session: Session, account: str, day: date) -> None:
     after = snapshot_automatic_marts(session, account, day)
     assert_protected_daily(before.daily.rows, after.daily.rows)
     from app.modules.base_data_linkage.replay_guard import check_wfs
+    from app.modules.integration_sync.wfs_rebuild_guard import frozen_rates
     from app.modules.warehouse_wfs.operating_rates import period_rates
 
-    check_wfs(before.daily.rows, after.daily.rows, period_rates(session, account, day))
+    rates = (
+        period_rates(session, account, day)
+        if q.release_policy.allow_wfs_period_write()
+        else frozen_rates(before.daily.rows)
+    )
+    check_wfs(before.daily.rows, after.daily.rows, rates)
     assert_profit_rollup(after.daily.rows, after.order_profit.rows)
 
 

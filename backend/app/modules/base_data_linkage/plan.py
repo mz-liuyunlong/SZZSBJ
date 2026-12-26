@@ -363,19 +363,9 @@ def main() -> None:
         if args.local_capture:
             if not local_linkage_enabled():
                 raise RuntimeError("LOCAL_DEV_ONLY")
-            session.execute(text("SET LOCAL lock_timeout = '3s'"))
-            for table in (
-                "dwd_lingxing_sku_product_info_current",
-                "dwd_lingxing_sku_identity_index",
-                "products",
-                "dim_walmart_listings",
-                "fact_lingxing_fx_rate",
-                "ref_product_pricing_rule_versions",
-                "ref_store_commission_rule_versions",
-            ):
-                session.execute(
-                    text(f"ALTER TABLE public.{table} ENABLE TRIGGER trg_base_data_capture")
-                )
+            from app.modules.base_data_linkage.capture_control import sync_capture
+
+            sync_capture(session, apply=True)
         if args.register or args.schedule:
             print("registered", stage_registration(session, accounts=frozenset({account})))
         for cid in args.collection or []:

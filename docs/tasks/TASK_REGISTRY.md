@@ -6,7 +6,10 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |
 | WM3-A | 移除 Walmart 旧业务执行与传输 | 后端工程师 | review | wm3-core | codex/wm3-core | 8295287c | PRPs/WM3-A.md | 移除 Walmart 旧业务执行与传输 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
+| PERF-ORDER-SEEK | 订单交易类型索引跳读 | 后端工程师 | review | perf-seek | codex/perf-order-seek | 37714196 | 现有查询优化 | 订单服务、测试、说明 | — | — | PostgreSQL | active | 无新迁移 | 复验 | docs/api/finance-order-review.md |
+| PERF-ORDER-TYPES | 订单复核交易类型优化 | 后端工程师 | review | perf-types | codex/perf-order-types | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 63 + 40 通过 | active | 未发布 | 评审 | docs/api/finance-order-review.md |
 | WM2-C | 数据中心沃尔玛四项只读采集 | 后端工程师 | review | wm2-collect | codex/wm2-collect | 50a6fb0e | 二阶段确认方案 | 数据中心沃尔玛四项只读采集 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | OPLOG-SCOPE | 运营日志超管可见范围及负责人筛选 | 后端工程师 | review | oplog | codex/oplog-superadmin | 4bf00e03 | 现有权限缺陷修复 | 日志访问、筛选、测试及说明 | — | — | 见交接记录 | active | 无迁移、生产变更 | 独立评审 |
 | ci-p0-1224 | CI 仅手动触发与前端并行 | Frontend Engineer | in_review | d22a | codex/ci-p0-parallel | d0f41b9d | 负责人确认 P0 及方案 C | workflows、预检、前端测试配置、登记交接 | #518 | — | 实测见 PR | active | 不按路径裁剪 | 评审 | 保留全部检查 |
@@ -145,3 +148,4 @@ Registry Status: `draft; approved only after owner review and merge`
 | notice-delivery-controls | 通知中心试发与上线独立控制、投递前复核目标 | in_review | codex/notice-delivery-controls | local | 仅隔离验收，未部署 | 见 PRPs/notification-studio.md |
 
 - permissions-only-2 · codex/permissions-only-2 · 权限专项，247 隔离验收与回退通过，待评审，禁止上线。
+- IAM-SUPERADMIN-POLICY · 后端工程师 · candidate · iam-policy · codex/iam-superadmin-policy · 86c7e218 · PRPs/permissions-only.md · 统一业务数据与审核资格，限 core、IAM、业务鉴权调用、权限测试及文档，禁止发布。

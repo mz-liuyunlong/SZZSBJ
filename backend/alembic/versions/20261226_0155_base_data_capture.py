@@ -11,8 +11,8 @@ from sqlalchemy import DDL
 
 from alembic import op
 
-revision: str = "20261225_0152_base_data_capture"
-down_revision: str | Sequence[str] | None = "20261225_0151_wfs_order_unit"
+revision: str = "20261226_0155_base_data_capture"
+down_revision: str | Sequence[str] | None = "20261226_0154_wfs_order_unit"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -105,6 +105,10 @@ def scope(db, p):
                 or ms is not None
             ):
                 raise ValueError(ERR)
+        if kind == "sku_identity" and "msku" in raw and not (ms or "").strip():
+            # Unlinked side of an old/new listing pair cannot address any sale.
+            parts.append("(FALSE)")
+            continue
         (window,) = scope_ranges(dict(source_kind=kind, new_scope=s))
         terms = []
 
@@ -186,6 +190,7 @@ def process(db, claim, p):
     today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
     if claim.queue == "intent":
         _, p, now = q._locked_claim(db, claim)
+        q.require_released(p["source_kind"])
         where, args, names, ids = scope(db, p)
         kind = p["source_kind"]
         cursor = p["cursor_date"]
@@ -253,6 +258,7 @@ def process(db, claim, p):
         .mappings()
         .one()
     )
+    q.require_released(intent["source_kind"])
     key, target = p["scope_key"], p["target_kind"]
     if target == "operating_day":
         d = date.fromisoformat(key[:10])
@@ -276,6 +282,17 @@ def process(db, claim, p):
     return True
 
 
+LISTING_MAPPING = """
+JOIN LATERAL (
+   SELECT min(nullif(trim(l.local_sku),'')) AS mapped
+   FROM dim_walmart_listings l
+   WHERE l.source_account_ref=k.source_account_ref AND l.store_id=k.store_id
+     AND l.item_id=k.item_id AND trim(l.msku)=trim(k.msku)
+   HAVING count(*)=1
+) l ON l.mapped IS NOT NULL
+"""
+
+
 def replay(db, p, day):
     import json
 
@@ -290,18 +307,19 @@ def replay(db, p, day):
         _apply(db, args, where)
         return
     if kind == "wfs_rate":
+        q.require_released(kind)
         from app.modules.warehouse_wfs.rate_replay import replay_wfs
 
         replay_wfs(db, account, day, where, args, period_rates(db, account, day, True))
         return
-    rates = period_rates(db, account, day)
     select_cols, joins = "", ""
     if kind == "sku_identity" and any(
         s and s["store_ids"] for s in (p["old_scope"], p["new_scope"])
     ):
-        select_cols = ",nullif(trim(l.local_sku),'') mapped"
-        joins = """LEFT JOIN dim_walmart_listings l ON l.source_account_ref=k.source_account_ref
-            AND l.store_id=k.store_id AND l.item_id=k.item_id AND trim(l.msku)=trim(k.msku)"""
+        # Only a unique live identity can reassign sales. Missing/unbound sides
+        # remain byte-for-byte intact while other rows in the same intent proceed.
+        select_cols = ",l.mapped"
+        joins = LISTING_MAPPING
     before = (
         db.execute(
             text(f"""SELECT k.* {select_cols} FROM {DAILY} k {joins}
@@ -311,13 +329,16 @@ def replay(db, p, day):
         .mappings()
         .all()
     )
-    rows = []
-    for r in before:
-        if "mapped" in r and not r["mapped"]:
-            raise ValueError(ERR)
-        rows.append(dict(r, local_sku=r.get("mapped", r["local_sku"])))
+    rows = [dict(r, local_sku=r.get("mapped", r["local_sku"])) for r in before]
     if not rows:
         return
+    from app.modules.integration_sync.wfs_rebuild_guard import frozen_rates
+
+    rates = (
+        period_rates(db, account, day, True)
+        if q.release_policy.allow_wfs_period_write()
+        else frozen_rates(before)
+    )
     ids = [r["id"] for r in rows]
     selected = set(ids)
     original = [r for r in before if r["id"] in selected]
@@ -338,7 +359,10 @@ def replay(db, p, day):
         max_advertisers=20,
     )
     now = v._now()
-    params = runner._cost_rows(rows, costs, rates, now, {}, {}, True, True, {}, {}, scoped=True)
+    actual = {}
+    if v.ACTUAL_WFS_SALES_DATE_RELEASED:
+        actual = v.load_actual_sales_costs(db, source_account_ref=account, business_date=day)
+    params = runner._cost_rows(rows, costs, rates, now, actual, {}, True, True, {}, {}, scoped=True)
     keys = set()
     for r, old, (stmt, values) in zip(rows, original, params, strict=True):
         values.update(

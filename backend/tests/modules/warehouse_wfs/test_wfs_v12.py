@@ -1,4 +1,4 @@
-"""V12 targeted regressions. Only disposable PostgreSQL on a private socket."""
+"""V12 regressions for isolated PostgreSQL only."""
 
 import os
 from datetime import date
@@ -24,22 +24,32 @@ ARGS = dict(account="a", day=DAY, eps=D(".0001"))
 
 
 @pytest.fixture
-def db():
+def db(monkeypatch):
+    from app.modules.base_data_linkage import release_policy
+
+    monkeypatch.setattr(release_policy, "WFS_PERIOD_RELEASED", True)
     sock = os.getenv("WFS_EVIDENCE_TEST_SOCKET")
-    if not sock:
-        pytest.skip("private WFS test socket required")
-    url = make_url(os.environ["DATABASE_URL"])
-    assert url.host is None and url.database == "wfs_dev_test" and url.username == "fixture"
-    assert dict(url.query) == dict(host=sock, port="55467") and Path(sock).is_absolute()
-    engine = create_engine(url)
+    loopback = os.getenv("WFS_TEST_CLUSTER")
+    if loopback:
+        from ._private_pg import private_engine
+
+        engine = private_engine()
+    else:
+        if not sock:
+            pytest.skip("private WFS test socket required")
+        url = make_url(os.environ["DATABASE_URL"])
+        assert url.host is None and url.database == "wfs_dev_test" and url.username == "fixture"
+        assert dict(url.query) == dict(host=sock, port="55467") and Path(sock).is_absolute()
+        engine = create_engine(url)
     try:
         with engine.connect() as cx:
-            info = cx.execute(
-                text("""select current_user, current_database(), host(inet_server_addr()),
-                current_setting('listen_addresses'),current_setting('data_directory')""")
-            ).one()
-            assert tuple(info[:4]) == ("fixture", "wfs_dev_test", None, "")
-            assert Path(info[4]).resolve() == Path(sock).resolve().parent / "data"
+            if not loopback:
+                info = cx.execute(
+                    text("""select current_user, current_database(), host(inet_server_addr()),
+                    current_setting('listen_addresses'),current_setting('data_directory')""")
+                ).one()
+                assert tuple(info[:4]) == ("fixture", "wfs_dev_test", None, "")
+                assert Path(info[4]).resolve() == Path(sock).resolve().parent / "data"
             cx.execute(text("SET LOCAL search_path=pg_temp,pg_catalog"))
             nums = (set(guard.ROLLUP_AMOUNTS) | set(guard.PROTECTED)) - {
                 "sales_currency_code",

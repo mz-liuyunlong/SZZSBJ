@@ -92,10 +92,10 @@ WFS_PERIOD_AMOUNT = "20261224_0136_wfs_period_amount"
 WFS_AMOUNT_EDITS = "20261224_0137_wfs_amount_edits"
 WFS_PERIOD_REVIEW = "20261224_0138_wfs_period_review"
 STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
-BASE_LINKAGE_0149_REVISION = "20261225_0149_base_data_linkage"
-WFS_RATES_0150_REVISION = "20261225_0150_wfs_operating_rates"
-WFS_ORDER_UNIT_REVISION = "20261225_0151_wfs_order_unit"
-BASE_CAPTURE_0152_REVISION = "20261225_0152_base_data_capture"
+BASE_LINKAGE_0152_REVISION = "20261226_0152_base_data_linkage"
+WFS_RATES_0153_REVISION = "20261226_0153_wfs_operating_rates"
+WFS_ORDER_UNIT_REVISION = "20261226_0154_wfs_order_unit"
+BASE_CAPTURE_0155_REVISION = "20261226_0155_base_data_capture"
 ADS_DAILY_REVISION = "20261221_0127_ads_daily"
 RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
 PACKING_PRINT_KIND_REVISION = "20261223_0132_domestic_packing_print_kind"
@@ -201,18 +201,20 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261224_0146_wfs_actions",
         "20261225_0147_restore_actions",
         "20261225_0148_permissions_only",
-        BASE_LINKAGE_0149_REVISION,
-        WFS_RATES_0150_REVISION,
+        "20261226_0149_sem_stores",
+        "20261226_0150_types_large",
+        "20261226_0151_types_small",
+        BASE_LINKAGE_0152_REVISION,
+        WFS_RATES_0153_REVISION,
         WFS_ORDER_UNIT_REVISION,
-        BASE_CAPTURE_0152_REVISION,
+        BASE_CAPTURE_0155_REVISION,
     ]
     assert script.get_heads() == [chain[-1]]
-    assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0150_REVISION
-    assert script.get_revision(WFS_RATES_0150_REVISION).down_revision == BASE_LINKAGE_0149_REVISION
-    assert script.get_revision(BASE_CAPTURE_0152_REVISION).down_revision == WFS_ORDER_UNIT_REVISION
+    assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0153_REVISION
+    assert script.get_revision(WFS_RATES_0153_REVISION).down_revision == BASE_LINKAGE_0152_REVISION
+    assert script.get_revision(BASE_CAPTURE_0155_REVISION).down_revision == WFS_ORDER_UNIT_REVISION
     assert (
-        script.get_revision(BASE_LINKAGE_0149_REVISION).down_revision
-        == "20261225_0148_permissions_only"
+        script.get_revision(BASE_LINKAGE_0152_REVISION).down_revision == "20261226_0151_types_small"
     )
     for previous, current in zip(chain, chain[1:], strict=False):
         assert script.get_revision(current).down_revision == previous
@@ -728,10 +730,13 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         "20261224_0146_wfs_actions",
         "20261225_0147_restore_actions",
         "20261225_0148_permissions_only",
-        BASE_LINKAGE_0149_REVISION,
-        WFS_RATES_0150_REVISION,
+        "20261226_0149_sem_stores",
+        "20261226_0150_types_large",
+        "20261226_0151_types_small",
+        BASE_LINKAGE_0152_REVISION,
+        WFS_RATES_0153_REVISION,
         WFS_ORDER_UNIT_REVISION,
-        BASE_CAPTURE_0152_REVISION,
+        BASE_CAPTURE_0155_REVISION,
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):

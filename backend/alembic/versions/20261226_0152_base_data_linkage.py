@@ -1,7 +1,7 @@
 """Operating data change intents and work queue (no data backfill).
 
-Revision ID: 20261225_0149_base_data_linkage
-Revises: 20261225_0148_permissions_only
+Revision ID: 20261226_0152_base_data_linkage
+Revises: 20261226_0151_types_small
 """
 
 from collections.abc import Sequence
@@ -11,8 +11,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from alembic import op
 
-revision: str = "20261225_0149_base_data_linkage"
-down_revision: str | Sequence[str] | None = "20261225_0148_permissions_only"
+revision: str = "20261226_0152_base_data_linkage"
+down_revision: str | Sequence[str] | None = "20261226_0151_types_small"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

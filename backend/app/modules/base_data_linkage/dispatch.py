@@ -28,7 +28,9 @@ def queue_counts(session: Session, account: str) -> dict[str, int]:
     # A single statement observes both queues in the same database snapshot.
     combined = sa.union_all(
         *(
-            sa.select(table.c.status.label("status")).where(table.c.source_account_ref == account)
+            sa.select(table.c.status.label("status")).where(
+                table.c.source_account_ref == account, q.released_row(table, account)
+            )
             for table in (change_intents, recalc_work)
         )
     ).subquery()

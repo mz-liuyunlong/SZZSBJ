@@ -220,6 +220,7 @@ def _review(
             payload,
             actor=principal.user_id,
             actor_role=needed,
+            allow_same_reviewer=principal.is_business_super_admin,
             request_id=get_request_id(request),
             idempotency_key=idempotency_key,
         )

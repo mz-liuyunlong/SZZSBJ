@@ -13,6 +13,9 @@ from app.modules.integration_sync import wfs_rebuild_guard as g
 
 
 def test_history_rebuild(monkeypatch):
+    from app.modules.base_data_linkage import release_policy
+
+    monkeypatch.setattr(release_policy, "WFS_PERIOD_RELEASED", True)
     db = MagicMock()
     day = date(2026, 10, 1)
     args = (db, "a", day)

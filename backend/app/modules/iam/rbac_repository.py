@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core.auth import Principal
 from app.modules.iam.security import now_utc
 
 
@@ -458,6 +459,14 @@ class RbacRepository:
                     "now": now_utc(),
                 },
             )
+
+    def resolve_business_scope(self, principal: Principal, *, scope_type: str) -> set[str]:
+        """Effective business access. Keep stored grants unchanged for IAM editing and audit."""
+        if principal.is_business_super_admin:
+            return {"*"}
+        if not principal.user_id.isdecimal():
+            return set()
+        return self.resolve_user_data_scope(user_id=int(principal.user_id), scope_type=scope_type)
 
     def resolve_user_data_scope(self, *, user_id: int, scope_type: str) -> set[str]:
         if scope_type == "finance_store":

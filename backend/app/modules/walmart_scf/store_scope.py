@@ -56,15 +56,7 @@ def verify_store_grant(
     # No implicit grant from source_account=primary or general execute permission.
     if principal.user_id == PREVIEW_PRINCIPAL_ID:
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
-    try:
-        user_id = int(principal.user_id)
-    except (TypeError, ValueError):
-        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403) from None
-    # Only a real, server-resolved super administrator bypasses the personal grant.
-    # Keep source-account, active store and routing identity checks in verify_http_store.
-    if principal.is_super_admin and user_id > 0:
-        return
-    grants = RbacRepository(session).resolve_user_data_scope(user_id=user_id, scope_type="store")
+    grants = RbacRepository(session).resolve_business_scope(principal, scope_type="store")
     if store_id not in grants and "*" not in grants:
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
 

@@ -122,6 +122,11 @@ class Principal:
     permissions: frozenset[str] = frozenset()
     is_super_admin: bool = False
 
+    @property
+    def is_business_super_admin(self) -> bool:
+        """Only a persisted IAM identity can override personal scope and reviewer limits."""
+        return self.is_super_admin and self.user_id.isdecimal() and int(self.user_id) > 0
+
     def __post_init__(self) -> None:
         if not self.user_id or self.user_id != self.user_id.strip():
             raise ValueError("user_id must be a non-empty canonical value")

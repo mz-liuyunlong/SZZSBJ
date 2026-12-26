@@ -427,7 +427,9 @@ def test_purchase_exception_applicant_can_supplement_with_pmc_permission(
     monkeypatch.setattr(
         ApprovalService,
         "supplement",
-        lambda _self, _id, _payload, _accounts, actor: calls.append(actor),
+        lambda _self, _id, _payload, _accounts, actor, *, allow_other_applicant: calls.append(
+            "unexpected override" if allow_other_applicant else actor
+        ),
     )
     client = _approval_client(
         monkeypatch,

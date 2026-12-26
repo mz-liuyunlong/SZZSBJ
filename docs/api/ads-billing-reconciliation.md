@@ -2,7 +2,7 @@
 
 GET `/api/ads/billing/reconciliation?month=2026-11&store_code=CN2501`。页面路径为广告 SEM → ADS账单 → 广告对账或差异明细。使用现有登录凭据。仅查询已入库数据，不触发重算、抓取或核销。
 
-必须同时持有 `page:ads:billing:view`、`page:finance:settlement-profit:view`，来源包含 primary、对应 ads:店铺编码，并持有正式 store ID 范围。通配范围由服务端 RBAC 解析，试点来源和预览用户不参与。请求无权店铺或无交集返回 403。映射冲突或超长账期返回 409（ADS_STORE_MISMATCH、ADS_PERIOD_RANGE）。未登录 401，格式错误 422。
+系统超管可核对全部已配置且映射有效的广告店铺，仍按选定店铺和账期查询。普通用户必须同时持有 `page:ads:billing:view`、`page:finance:settlement-profit:view`，来源包含 primary、对应 ads:店铺编码，并持有正式 store ID 范围。通配范围由服务端 RBAC 解析，试点来源和预览用户不参与。请求无权店铺或无交集返回 403。映射冲突或超长账期返回 409（ADS_STORE_MISMATCH、ADS_PERIOD_RANGE）。未登录 401，格式错误 422。
 
 |参数|约束|
 |---|---|

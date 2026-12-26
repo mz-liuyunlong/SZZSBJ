@@ -28,6 +28,7 @@ NEW = date(2026, 11, 30)
 
 @pytest.fixture
 def ctx(monkeypatch):
+    monkeypatch.setattr(q.release_policy, "OPERATING_LINKAGE_RELEASED", True)
     clock = datetime(2026, 12, 14, tzinfo=UTC)
     monkeypatch.setattr(q, "_now", lambda session: clock)
     engine = sa.create_engine("sqlite://")

@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.modules.base_data_linkage import release_policy
 from app.modules.base_data_linkage.models import change_intents, recalc_work
 
 QueueKind = Literal["intent", "work"]
@@ -337,6 +338,36 @@ def _released(
     )
 
 
+def released_row(table, account):
+    """Check the owning intent before locking, expiring or retrying any work."""
+    allowed = set()
+    if release_policy.allow_operating():
+        allowed.update(SOURCE_KINDS - {"wfs_rate"})
+    if release_policy.allow_wfs_period_write():
+        allowed.add("wfs_rate")
+    c = change_intents.c
+    permitted = c.source_kind.in_(sorted(allowed))
+    if table is change_intents:
+        return permitted
+    return sa.exists(
+        sa.select(c.id).where(
+            c.id == table.c.last_intent_id,
+            c.source_account_ref == account,
+            permitted,
+            sa.or_(c.source_kind != "wfs_rate", table.c.target_kind == "operating_day"),
+        )
+    )
+
+
+def require_released(kind):
+    if kind not in SOURCE_KINDS or not (
+        release_policy.allow_wfs_period_write()
+        if kind == "wfs_rate"
+        else release_policy.allow_operating()
+    ):
+        raise RuntimeError("BASE_LINKAGE_SOURCE_PAUSED")
+
+
 def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -> Claim | None:
     """One account, one row. Expired leases consume the same bounded retry budget."""
     table = _table(queue)
@@ -349,6 +380,7 @@ def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -
                 sa.select(table)
                 .where(
                     c.source_account_ref == account,
+                    released_row(table, account),
                     sa.or_(
                         sa.and_(c.status == "queued", c.not_before <= now),
                         sa.and_(c.status == "running", c.lease_until <= now),
@@ -487,6 +519,7 @@ def retry_failed(
         .where(
             table.c.id == row_id,
             table.c.source_account_ref == account,
+            released_row(table, account),
             table.c.status == "failed",
         )
         .values(**_released("queued", now, attempts=0))

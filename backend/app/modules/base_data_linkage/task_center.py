@@ -36,7 +36,7 @@ def is_linkage_interface(interface: object) -> bool:
 def ready_processor() -> Processor | None:
     # Period rates use the normal operating runner. Never require enabling
     # the unrelated experimental statement-amount reader.
-    if not (release_policy.OPERATING_LINKAGE_RELEASED or release_policy.local_linkage_enabled()):
+    if not (release_policy.allow_operating() or release_policy.allow_wfs_period_write()):
         return None
     from app.modules.base_data_linkage.consumer import build_staged_processor
 
@@ -205,7 +205,8 @@ def execute_linkage(service, run) -> None:
     from app.modules.base_data_linkage.plan import enqueue_rule_boundaries
 
     fence()
-    enqueue_rule_boundaries(session, account)
+    if release_policy.allow_operating():
+        enqueue_rule_boundaries(session, account)
     session.commit()
 
     result = drain_batch(session, account=account, process=process, fence=fence, progress=progress)

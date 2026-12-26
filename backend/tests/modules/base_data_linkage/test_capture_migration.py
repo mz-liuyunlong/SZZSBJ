@@ -14,7 +14,7 @@ from app.modules.base_data_linkage.queue import SOURCE_KINDS, ImpactScope
 @pytest.fixture(scope="module")
 def migration():
     backend = Path(__file__).resolve().parents[3]
-    path = backend / "alembic/versions/20261225_0152_base_data_capture.py"
+    path = backend / "alembic/versions/20261226_0155_base_data_capture.py"
     spec = importlib.util.spec_from_file_location("base_linkage_capture_migration", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -33,8 +33,8 @@ def _render(operation):
 
 
 def test_capture_migration_chain(migration):
-    assert migration.down_revision == "20261225_0151_wfs_order_unit"
-    assert migration.revision == "20261225_0152_base_data_capture"
+    assert migration.down_revision == "20261226_0154_wfs_order_unit"
+    assert migration.revision == "20261226_0155_base_data_capture"
 
 
 def test_capture_is_disabled_on_install(migration):

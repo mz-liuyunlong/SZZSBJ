@@ -15,6 +15,7 @@ from app.modules.base_data_linkage.models import change_intents, recalc_work
 
 @pytest.fixture
 def ctx(monkeypatch):
+    monkeypatch.setattr(q.release_policy, "OPERATING_LINKAGE_RELEASED", True)
     now = datetime(2026, 12, 14, tzinfo=UTC)
     monkeypatch.setattr(q, "_now", lambda session: now)
     engine = sa.create_engine("sqlite://")
