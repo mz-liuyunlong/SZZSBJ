@@ -145,7 +145,7 @@ export const JOB_STATUS_TEXT: Record<JobStatus, string> = {
 };
 /** 拉取记录里常见的错误码（没列到的照原文显示） */
 export const JOB_ERROR_TEXT: Record<string, string> = {
-  WFS_REPORT_PAUSED: "已暂停：任务中心关了或这家店不在白名单",
+  WFS_REPORT_PAUSED: "已暂停，请核对任务开关、网关选店与授权",
   WFS_STORAGE_DAYS_MISMATCH: "仓储费报表天数和账期对不上，没导入，要人看",
   WFS_REPORT_PII_BLOCKED: "报表里疑似有个人信息列，没导入，要人看",
   WFS_REPORT_NOT_GENERATED: "沃尔玛报表生成超时",
@@ -158,7 +158,7 @@ export const JOB_ERROR_TEXT: Record<string, string> = {
 export const jobErrorText = (code: string | null) => {
   if (!code) return "";
   if (JOB_ERROR_TEXT[code]) return JOB_ERROR_TEXT[code];
-  if (code.startsWith("WFS_REPORT_ROUTE_")) return "店铺子服务器线路未就绪（每 15 分钟自动重试，不计失败）";
+  if (code.startsWith("WFS_REPORT_ROUTE_")) return "店铺公共网关未就绪（每 15 分钟自动重试，不计失败）";
   return code;
 };
 const REPORT_SYNC = `${BASE}/report-sync`;
@@ -184,7 +184,7 @@ export const reportTypeTotal = (items: ApiTypeCount[]) => items.reduce((sum, c) 
 export function pullBlockedReason(status: ApiReportSyncStatus | undefined): string | null {
   if (!status) return "正在读取拉取状态";
   if (!status.enabled) return "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开";
-  if (!status.stores.length) return "没有能拉的店（白名单 / 店铺子服务器没配好）";
+  if (!status.stores.length) return "没有能拉的店（请核对公共网关选店、授权和映射）";
   if (status.running) return "正在拉取，稍等";
   // 没有新排的、但还有未完成的任务：照样能点，用来推进它们（终审 P1）
   if (!status.planned.length && !status.unfinished) return `现在没有要新拉的报表，也没有未完成的任务（今天已排过 ${reportTypeTotal(status.skipped_today)} 份；仓储费没有待补的结算账期）`;
@@ -204,7 +204,7 @@ const CODE_TEXT: Record<string, string> = {
   REVIEWED_LOCKED: "该账期已审核，金额和归属已锁定。请先撤审。",
   EDIT_LOCKED: "该费用已有金额编辑，归属已锁定。请先撤销金额编辑。",
   WFS_REPORT_TASK_DISABLED: "任务中心「沃尔玛 WFS 费用报表自动拉取」还没打开，请找管理员",
-  WFS_REPORT_NO_STORES: "没有能拉的店（白名单 / 店铺子服务器没配好），请找管理员",
+  WFS_REPORT_NO_STORES: "没有能拉的店（请核对公共网关选店、授权和映射），请找管理员",
   WFS_REPORT_NOTHING_TO_PULL: "现在没有要新拉的报表，也没有未完成的任务（结算报表今天已排过；仓储费没有待补的结算账期）",
   WFS_REPORT_DISPATCH_UNAVAILABLE: "任务队列暂时不可用，请稍后再试",
   WFS_FEE_STORE_MISMATCH: "文件里的 Partner ID 和选的店铺不一致",
