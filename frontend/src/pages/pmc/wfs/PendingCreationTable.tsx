@@ -2,7 +2,8 @@
  * 待创建货件单列表：一行 = 一个打包单 × 一个货件（Rocky 2026-11-04 第 12–16 条）。
  * 还有箱子没建的打包单每单一行（待创建）；已确认创建的每票一行，建成后每个货件一行。
  * 勾选：有「创建 WFS 货件」权限、还有可建箱子的待创建行才能勾；同一次只能勾同一家店铺（Rocky 11-04）。
- * C2b：已创建的行可打印箱唛（记打印次数）；失败的行可重试；每行可看创建记录。
+ * C2b / WM-SSH-02：已创建的行按 download / print 权限下载或打印已就绪箱唛（打印记次数）；
+ * 重试不在主表提供（操作级入口在创建记录里）；投递状态与引导只按后端权威字段展示。
  */
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Checkbox, Space, Tag, Tooltip, Typography } from "antd";
@@ -11,32 +12,61 @@ import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import { WalmartItemLink } from "@/components/report-table/cells";
 import EmptyState from "@/shared/states/EmptyState";
-import { creationError, printCreationLabel, recoverCreation } from "./creationApi";
-import type { BoardRow, RowStatus } from "./pendingCreationApi";
+import { creationError, downloadCreationLabel, printCreationLabel } from "./creationApi";
+import {
+  deliveryStateText, isDeliveryState, retryBlockText,
+  type BoardRow, type DeliveryState, type RowStatus,
+} from "./pendingCreationApi";
 
 const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" }).format(new Date(v)) : "—";
 const statusColor: Record<RowStatus, string> = { pending: "default", submitting: "processing", failed: "error", created: "warning", shipped: "success" };
+const deliveryColor: Record<DeliveryState, string> = {
+  NOT_SENT_PROVEN: "orange", UNRESOLVED: "processing", ACCEPTED: "success", REJECTED: "error",
+};
 
-const printBlocked = (r: BoardRow) => {
-  if (r.status !== "created" && r.status !== "shipped") return "创建成功、取到箱唛后才能打印";
+const labelBlocked = (r: BoardRow, verb: string) => {
+  if (r.status !== "created" && r.status !== "shipped") return `创建成功、取到箱唛后才能${verb}`;
   if (r.label_state === "FAILED") return "箱唛获取失败，请在「创建记录」里点「补取箱唛」";
   if (r.label_state !== "READY") return "箱唛还在获取中";
   return undefined;
 };
 
-export default function PendingCreationTable({ rows, total, loading, page, size, error, canSelect, canRetry, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
+/** 主表只展示投递状态与引导，不提供基于旧状态推断的重试入口；重试在创建记录里按操作级校验。 */
+const deliveryGuidance = (r: BoardRow): string | undefined => {
+  const ticket = r.ticket;
+  if (!ticket) return undefined;
+  if (!isDeliveryState(ticket.delivery_state)) {
+    return r.status === "failed" || r.status === "submitting"
+      ? "投递状态未提供，请查看创建记录或人工核实"
+      : undefined;
+  }
+  const state = ticket.delivery_state;
+  if (state === "UNRESOLVED") return "结果未决，保持占箱；请等待回查或人工核实";
+  if (state === "ACCEPTED") return "Walmart 已接收，禁止重建";
+  if (typeof ticket.retry_allowed !== "boolean") return "投递或重试许可未提供，请查看创建记录或人工核实";
+  if (state === "NOT_SENT_PROVEN") {
+    if (ticket.retry_allowed) return "未发送已证实；可在创建记录按权限重试";
+    return ticket.retry_block_code ? `暂不可重试：${retryBlockText(ticket.retry_block_code)}` : "暂不可重试，请查看创建记录或人工核实";
+  }
+  // REJECTED 一律禁止重试，即使 retry_allowed=true 也不得显示重试引导（批准 PRP §7.2）。
+  return ticket.retry_block_code
+    ? `Walmart 已明确拒绝，禁止重试；${retryBlockText(ticket.retry_block_code)}`
+    : "Walmart 已明确拒绝，禁止重试；请查看创建记录或人工处理";
+};
+
+export default function PendingCreationTable({ rows, total, loading, page, size, error, canSelect, canDownload, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
   rows: BoardRow[]; total: number; loading: boolean; page: number; size: number; error?: string;
-  canSelect: boolean; canRetry?: boolean; canPrint?: boolean; selected: string[]; onSelect: (ids: string[]) => void;
+  canSelect: boolean; canDownload?: boolean; canPrint?: boolean; selected: string[]; onSelect: (ids: string[]) => void;
   onPageChange: (page: number, size: number) => void;
   onOpenRecords: (orderId: string) => void;
   onChanged: () => Promise<unknown>;
   onMessage: (kind: "success" | "error", text: string) => void;
 }) {
   const [busy, setBusy] = useState<string>();
-  const perform = async (key: string, action: () => Promise<unknown>, done?: string) => {
+  const perform = async (key: string, kind: "download" | "print", action: () => Promise<unknown>, done?: string) => {
     setBusy(key);
     try { await action(); if (done) onMessage("success", done); await onChanged(); }
-    catch (e) { onMessage("error", creationError(e)); }
+    catch (e) { onMessage("error", creationError(e, kind)); }
     finally { setBusy(undefined); }
   };
   const chosenStore = rows.find((r) => r.pending && selected.includes(r.order_id))?.store_id;
@@ -63,13 +93,23 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
         <span className="wfs-create__sub">发货单同步 {time(d.last_seen_at)}</span>
       </div>)}
     </div> : "—" },
-    { title: "状态", width: 170, render: (_, r) => <span><Tag color={statusColor[r.status]} bordered={false}>{r.status_label}</Tag>{r.detail && <span className={r.status === "failed" || r.pending?.blocked_reasons.length ? "wfs-create__reason" : "wfs-create__sub"}>{r.detail}</span>}</span> },
+    { title: "状态", width: 210, render: (_, r) => {
+      const deliveryState = r.ticket && isDeliveryState(r.ticket.delivery_state) ? r.ticket.delivery_state : undefined;
+      const guidance = deliveryGuidance(r);
+      return <span>
+        <Tag color={statusColor[r.status]} bordered={false}>{r.status_label}</Tag>
+        {deliveryState && <Tag color={deliveryColor[deliveryState]} bordered={false}>{deliveryStateText[deliveryState]}</Tag>}
+        {r.detail && <span className={r.status === "failed" || r.pending?.blocked_reasons.length ? "wfs-create__reason" : "wfs-create__sub"}>{r.detail}</span>}
+        {guidance && <span className="wfs-create__sub">{guidance}</span>}
+      </span>;
+    } },
     { title: "系统打包单", width: 210, render: (_, r) => <span className="wfs-create__strong">{r.pk}{r.business_test && <Tag color="orange">测试</Tag>}{r.pending?.overdue && <Tag color="red">打包完成 {r.pending.packed_days} 天未建货件</Tag>}{r.ticket && <span className="wfs-create__sub">计划货件 {r.ticket.number}</span>}</span> },
     { title: "单号 / 货件号 · FC", width: 210, render: (_, r) => {
       if (!r.ticket) return "—";
+      const platformStatus = r.ticket.shipments?.find((s) => s.shipment_id === r.shipment_id)?.platform_status;
       return <span>
         {r.ticket.inbound_order_id ?? <Typography.Text type="secondary">提交后生成单号</Typography.Text>}
-        {r.shipment_id && <span className="wfs-create__sub"><span className="wfs-create__strong">{r.shipment_id}</span> · {r.fc ?? "FC 待返回"}</span>}
+        {r.shipment_id && <span className="wfs-create__sub"><span className="wfs-create__strong">{r.shipment_id}</span> · {r.fc ?? "FC 待返回"} · 平台状态：{platformStatus ?? "—"}</span>}
       </span>;
     } },
     { title: "店铺", width: 150, render: (_, r) => r.store_name ?? r.store_id ?? "—" },
@@ -80,13 +120,14 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
       if (r.pending) return <span>{r.pending.completed_by_name ?? r.pending.order.box_set?.completed_by ?? "—"}<span className="wfs-create__sub">打包完成 {time(r.pending.order.box_set?.completed_at)}</span></span>;
       return r.ticket ? <span>{r.ticket.created_by_name ?? r.ticket.created_by}<span className="wfs-create__sub">确认创建 {time(r.ticket.created_at)}</span></span> : "—";
     } },
-    { title: "操作", width: 200, render: (_, r) => {
+    { title: "操作", width: 240, render: (_, r) => {
       const ticket = r.ticket;
-      const blocked = ticket ? printBlocked(r) : undefined;
+      const downloadBlocked = ticket ? labelBlocked(r, "下载") : undefined;
+      const printBlocked = ticket ? labelBlocked(r, "打印") : undefined;
       return <span>
         <Space size={0} wrap>
-          {ticket && canPrint && <Tooltip title={blocked}><span><Button type="link" size="small" disabled={!!blocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
-          {r.status === "failed" && canRetry && ticket && <Button type="link" size="small" disabled={!!busy} loading={busy === `retry:${r.key}`} onClick={() => void perform(`retry:${r.key}`, () => recoverCreation(ticket.operation_id, "retry"), "已重新提交")}>重试</Button>}
+          {ticket && canDownload && <Tooltip title={downloadBlocked}><span><Button type="link" size="small" disabled={!!downloadBlocked || !!busy} loading={busy === `download:${r.key}`} onClick={() => void perform(`download:${r.key}`, "download", () => downloadCreationLabel(ticket.operation_id, r.shipment_id!))}>下载箱唛</Button></span></Tooltip>}
+          {ticket && canPrint && <Tooltip title={printBlocked}><span><Button type="link" size="small" disabled={!!printBlocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, "print", () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
           <Button type="link" size="small" onClick={() => onOpenRecords(r.order_id)}>创建记录</Button>
         </Space>
         {r.print_count > 0 && <span className="wfs-create__sub">箱唛已打印 {r.print_count} 次</span>}

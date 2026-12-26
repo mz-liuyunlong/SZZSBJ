@@ -3,7 +3,8 @@
  * 国内仓打包完成的打包单在这里等着建 WFS 货件；一行 = 一个打包单 × 一个货件。
  * 右上角「WFS 店铺设置」跳到 PMC 设置页；打包完成满 3 天还有箱子没建货件的标红。
  * 建货件：勾选同一店铺的待创建行 → 「创建 WFS 货件」→ 弹窗里选箱数、分票 → 确认创建（C2b）。
- * 开关（服务器变量 WFS_CREATION_MODE）关着时按钮置灰并写明原因。页面不放帮助按钮。
+ * WM-SSH-02：写入口只认 meta.capabilities（create/reconcile/labels）；旧开关字段仅兼容展示。
+ * 帮助入口复用导航顶栏（navigation.ts 的 help 配置），页面内不另放帮助按钮。
  */
 import { SettingOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +22,9 @@ import CreationDialog from "./CreationDialog";
 import CreationRecords from "./CreationRecords";
 import { canViewBoard } from "./shipmentBoardApi";
 import PendingCreationTable from "./PendingCreationTable";
-import { ROW_STATUSES, listBoardRows, pendingError, pendingOptions, statusText, type BoardFilters, type RowStatus } from "./pendingCreationApi";
+import {
+  ROW_STATUSES, listBoardRows, pendingError, pendingOptions, statusText, type BoardFilters, type RowStatus,
+} from "./pendingCreationApi";
 import "./PendingCreationPage.css";
 
 export const STORE_SETTINGS_PATH = "/pmc/settings/wfs/stores";
@@ -53,11 +56,20 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
   const refresh = () => { setSelected([]); return client.invalidateQueries({ queryKey: base }); };
   const picked = rows.filter((r) => r.pending && selected.includes(r.order_id));
   const pickedBoxes = picked.reduce((n, r) => n + (r.pending?.available_boxes ?? 0), 0);
-  const may = (action: string) => permissions.includes("*") || permissions.includes("action:pmc:wfs-pending-packing:" + action);
-  const mayPreview = !!meta?.can_create || may("preview");
-  const createHint = !meta?.creation_enabled ? meta?.creation_reason : selected.length ? undefined : "先在表格左边勾选要建货件的打包单（同一家店铺）";
+  const hasPermission = (key: string) => permissions.includes("*") || permissions.includes(key);
+  const may = (action: string) => hasPermission("action:pmc:wfs-pending-packing:" + action);
+  /** 勾选 / 默认值 / 分票预览 / 打开创建弹窗：view +（preview 或 create）；写能力由弹窗按 defaults meta 判定。 */
+  const mayPreview = may("preview") || may("create");
+  const previewOnlyReason = !may("create") ? "仅可预览：提交货件需要创建权限" : undefined;
+  const selectionHint = selected.length ? undefined : "请先在表格左边勾选要建货件的打包单（同一家店铺）";
+  const createHint = previewOnlyReason ?? selectionHint;
+  const canViewSettings = list.data?.meta?.can_view_store_settings === true
+    || options.data?.meta?.can_view_store_settings === true
+    || hasPermission("page:pmc:wfs-store-settings:view");
   const pickedRows = picked.flatMap((r) => (r.pending ? [r.pending] : []));
+  const dialogKey = pickedRows.map((r) => `${r.order.id}:${r.order.source_account_ref}:${r.order.store_id ?? ""}`).join("|");
   const loadError = list.error ? pendingError(list.error) : undefined;
+  const rowsFresh = list.status === "success" && !list.isPending && !list.isFetching && !list.isError;
   const active: CardKey | "" = filters.only_overdue ? "overdue" : filters.statuses.length === 1 ? filters.statuses[0] : "";
   const clickCard = (key: CardKey) => commit(active === key
     ? { ...filters, statuses: [], only_overdue: false }
@@ -66,23 +78,30 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
     pending: "打包完成、还有箱子没建货件",
     overdue: `打包完成满 ${overdueDays} 天还没建货件`,
     submitting: "已确认创建，在等 Walmart 结果",
-    failed: "Walmart 拒绝或查询超时",
+    failed: "创建失败（原因与能否重试以创建记录为准）",
     created: "包括待同步、未发货、部分发货和待核实货件",
     shipped: "关联的领星发货单均已发货",
   };
   return <PageShell page={page}>
     {messageHolder}
+    <style>{`
+      .wfs-create__toolbar .report-table-connected-search.wfs-create__search {
+        min-width: 0;
+        flex: 1 1 240px;
+        max-width: min(420px, 100%);
+      }
+    `}</style>
     <div className="wfs-create">
       <Card size="small" className="wfs-create__page-card">
         <RequestLoadingOverlay spinning={list.isFetching && !list.data} label="正在加载待创建货件，请稍候" />
         <div className="wfs-create__title-row">
           <div>
             <h1>待创建货件</h1>
-            <Typography.Text type="secondary">国内仓打包完成 → 选择发货箱数 → 确认创建（直接提交 Walmart）→ 领星同步确认发货。{meta?.pending_from ? ` 只列 ${meta.pending_from} 及以后打包完成的单。` : ""}</Typography.Text>
+            <Typography.Text type="secondary">国内仓打包完成 → 选择发货箱数 → 确认创建（直接提交 Walmart）→ 领星同步确认发货。{(list.data?.meta?.pending_from ?? options.data?.meta?.pending_from) ? ` 只列 ${list.data?.meta?.pending_from ?? options.data?.meta?.pending_from} 及以后打包完成的单。` : ""}</Typography.Text>
           </div>
           <Space size={8} wrap>
             <Button disabled={list.isFetching} onClick={() => void refresh()}>刷新</Button>
-            {meta?.can_view_store_settings && <Button icon={<SettingOutlined />} onClick={() => navigate(STORE_SETTINGS_PATH)}>WFS 店铺设置</Button>}
+            {canViewSettings && <Button icon={<SettingOutlined />} onClick={() => navigate(STORE_SETTINGS_PATH)}>WFS 店铺设置</Button>}
           </Space>
         </div>
         <Card size="small" className="wfs-create__toolbar-card">
@@ -102,8 +121,10 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
                 {selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
                 {selected.length > 0 && <Button type="link" size="small" onClick={() => setSelected([])}>清空</Button>}
                 <Tooltip title={createHint}>
-                  <span><Button type="primary" disabled={!meta.creation_enabled || !selected.length || list.isFetching} onClick={() => setDialog(true)}>创建 WFS 货件</Button></span>
+                  <span><Button type="primary" disabled={!selected.length || list.isFetching} onClick={() => setDialog(true)}>创建 WFS 货件</Button></span>
                 </Tooltip>
+                {previewOnlyReason && <Typography.Text type="warning" className="wfs-create__reason">{previewOnlyReason}</Typography.Text>}
+                {selectionHint && <Typography.Text type="secondary" className="wfs-create__reason">{selectionHint}</Typography.Text>}
               </Space>}
             </span>
           </div>
@@ -116,16 +137,16 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         <div className="wfs-create__table-wrap">
           <PendingCreationTable rows={rows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
             page={pagination.page} size={pagination.size} error={loadError}
-            canRetry={may("retry")} canPrint={may("print")} canSelect={mayPreview} selected={selected} onSelect={setSelected}
+            canDownload={may("download")} canPrint={may("print")} canSelect={mayPreview} selected={selected} onSelect={setSelected}
             onPageChange={(next, size) => { setPagination({ page: next, size }); setSelected([]); }}
             onOpenRecords={setRecords} onChanged={refresh}
             onMessage={(kind, text) => void messages[kind](text)} />
         </div>
       </Card>
     </div>
-    {dialog && pickedRows.length > 0 && <CreationDialog canSubmit={!!meta?.can_create} canBatch={may("batch")} rows={pickedRows} scope={scope} enabled={!!meta?.creation_enabled} reason={meta?.creation_reason}
+    {dialog && pickedRows.length > 0 && <CreationDialog key={dialogKey} canSubmit={may("create")} canBatch={may("batch")} rows={pickedRows} scope={scope}
       onCancel={() => setDialog(false)}
       onCreated={(op) => { setDialog(false); void messages.success("已确认创建，正在提交 Walmart"); setRecords(op.order_id); void refresh(); }} />}
-    {records && <CreationRecords orderId={records} storeId={rows.find((r) => r.order_id === records)?.store_id ?? undefined} scope={scope} canRecover={may} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
+    {records && <CreationRecords orderId={records} storeId={rows.find((r) => r.order_id === records)?.store_id ?? undefined} rows={rows} rowsFresh={rowsFresh} rowsError={list.isError} scope={scope} permissions={permissions} canRecover={may} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
   </PageShell>;
 }

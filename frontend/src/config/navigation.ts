@@ -344,6 +344,7 @@ export const navigation: NavigationGroup[] = [
         sidebarSection: 'pmc-wfs', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:wfs-pending-packing:view',
         sourceTables: ['ops_domestic_packing_orders', 'ops_domestic_packing_box_sets', 'ops_wfs_box_holds', 'ops_wfs_creation_operations', 'ops_wfs_creation_tickets'],
+        help: { enabled: true, title: '待创建货件使用说明', helpUrl: '/help/pmc-wfs-pending-creation.html', openInNewTab: true },
       }),
       // WFS 货件看板（PMC PR-4，2026-12-18）：权限点只登记不自动授权，管理员默认可见，其他人按角色勾。
       page('pmc', 'wfs_shipment_board', 'WFS 货件看板', '/pmc/wfs/shipments', {

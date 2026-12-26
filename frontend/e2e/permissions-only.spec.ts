@@ -14,10 +14,8 @@ for (const mode of ["viewer", "preview", "creator", "root"]) {
       const path = new URL(route.request().url()).pathname;
       if (!path.startsWith("/api/")) return route.fallback();
       if (route.request().method() !== "GET") writes.push(path);
-      const meta = {
-        creation_enabled: false, creation_reason: "WFS 建单通道未启用",
-        can_create: create, can_view_store_settings: false, pending_from: "2026-11-01",
-      };
+      // 01 实际契约：/rows、/options 的 meta 不含 capabilities；创建按钮按权限与选择启用。
+      const meta = { can_view_store_settings: false, pending_from: "2026-11-01" };
       const data = path === "/api/auth/me"
         ? { id: 13, username: "synthetic", is_super_admin: root, role_keys: [], role_names: [], permissions }
         : path.endsWith("/options") ? { stores: [], overdue_days: 3 }
@@ -31,8 +29,12 @@ for (const mode of ["viewer", "preview", "creator", "root"]) {
       await expect(button).toHaveCount(0);
     } else {
       await expect(button).toBeDisabled();
-      await button.locator("..").hover();
-      await expect(page.getByText("WFS 建单通道未启用")).toBeVisible();
+      if (mode === "preview") {
+        // 仅预览原因常显在按钮旁，不只在 tooltip 或弹窗里。
+        await expect(page.getByText("仅可预览：提交货件需要创建权限")).toBeVisible();
+      } else {
+        await expect(page.getByText("请先在表格左边勾选要建货件的打包单（同一家店铺）")).toBeVisible();
+      }
     }
     expect(writes).toEqual([]);
     const path = info.outputPath("wfs-" + mode + ".png");
