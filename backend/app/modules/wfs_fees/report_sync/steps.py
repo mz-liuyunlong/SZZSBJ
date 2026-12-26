@@ -546,12 +546,16 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         ):
             _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
             return "failed"
-    # The gateway's recovery task alone settles 429. Retry only after a closed refusal.
-    if job.submission_ref and job.walmart_status == SUBMIT_UNKNOWN:
-        if receipt.ledger_status(session, job) in {"failed", "provider_error"}:
-            job.walmart_status = None
-            job.submission_ref = None
-            session.flush()
+    # Keep the ledger reference through deferrals. Dropping it before the
+    # rate window closes would turn a proven refusal into a legacy unknown.
+    refused = bool(
+        job.submission_ref
+        and job.submission_ref == receipt.reference(job)
+        and receipt.ledger_status(session, job) in {"failed", "provider_error"}
+    )
+    if refused:
+        job.walmart_status = None
+        session.flush()
     reuse = reusable_request(
         [
             r
@@ -559,7 +563,6 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             if isinstance(r, Mapping)
             and r.get("reportType", job.report_type) == job.report_type
             and str(r.get("requestId")) not in expired
-            and (not expired or job.walmart_status == SUBMIT_UNKNOWN)
         ],
         job.period_start,
         job.period_end,
@@ -568,6 +571,9 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     )
     if reuse is not None:
         request_id, status, submitted = reuse
+        if refused:
+            # A matching report from another attempt cannot close this refusal.
+            job.submission_ref = None
         _mark_submitted(job, request_id, status, submitted or now, now)
         return "reused"
     # 2. 同店同类一小时一单
@@ -598,7 +604,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         return "failed"
     # Persist uncertain intent BEFORE dispatch, including a worker hard kill.
     previous_post, previous_attempts = job.last_post_at, job.submit_attempts
-    previous_status = job.walmart_status
+    previous_status, previous_ref = job.walmart_status, job.submission_ref
     job.submission_ref = receipt.reference(job)
     job.last_post_at = now
     job.walmart_status = SUBMIT_UNKNOWN
@@ -620,7 +626,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         job.last_post_at = previous_post
         job.submit_attempts = previous_attempts
         job.walmart_status = previous_status
-        job.submission_ref = None
+        job.submission_ref = previous_ref
         session.commit()
         raise
     except wm.RemoteFailure as exc:
@@ -636,7 +642,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
                 "attempting",
                 "ok",
             }:
-                job.submission_ref = None
+                job.submission_ref = previous_ref
                 job.last_post_at = previous_post
                 job.submit_attempts = previous_attempts
                 job.walmart_status = previous_status
