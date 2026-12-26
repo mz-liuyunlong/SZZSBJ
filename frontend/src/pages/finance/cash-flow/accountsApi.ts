@@ -72,6 +72,19 @@ export function useSaveAccount() {
   });
 }
 
+export function useEditManualLine() {
+  const client = useQueryClient();
+  const refresh = () => void client.invalidateQueries({ queryKey: JOURNAL_KEY });
+  return useMutation({
+    mutationFn: async ({ uid, ...body }: ManualLineInput & { uid: string; expected_version: number; reason: string }) =>
+      (await backendRequest<{ line_uid: string; version: number; replayed: boolean }>(
+        `${BASE}/manual-lines/${encodeURIComponent(uid)}`, { method: "PATCH", body: JSON.stringify(body) },
+      )).data,
+    onSuccess: refresh,
+    onError: (error) => { if (error instanceof BackendRequestError && error.status === 409) refresh(); },
+  });
+}
+
 export function useCreateManualLine() {
   const client = useQueryClient();
   return useMutation({

@@ -12,9 +12,9 @@ from app.integrations.walmart.remote_dispatch import DispatchRejected, verify_re
 @pytest.fixture
 def case(tmp_path, monkeypatch):
     for name, value in {
-        "REMOTE_COLLECTION_ENABLED": "1",
+        "REMOTE_COLLECTION_ENABLED": "0",
         "REMOTE_ARCHIVE_ROOT": str(tmp_path),
-        "REMOTE_APPROVED_STORES": "HK2612",
+        "REMOTE_APPROVED_STORES": "CN2502",
         "SCF_STORE_ID_MAP": '{"123":"HK2612"}',
         "PUBLIC_EXECUTION_MODE": "protected-shared",
         "REMOTE_CLEANUP_ENABLED": "1",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { attachedText, buildLiveSnapshot, syncErrorText, syncFailedText, toFsDetail, type ApiApproval, cashErrorText, cashViewSource, fxNote, nextImportNode, postLineEvent, resolveCashSource, toCashLine, type ApiAccount, type ApiAnomaly, type ApiCategory, type ApiLine } from "@/pages/finance/cash-flow/journalApi";
+import { editableManualLine, attachedText, buildLiveSnapshot, syncErrorText, syncFailedText, toFsDetail, type ApiApproval, cashErrorText, cashViewSource, fxNote, nextImportNode, postLineEvent, resolveCashSource, toCashLine, type ApiAccount, type ApiAnomaly, type ApiCategory, type ApiLine } from "@/pages/finance/cash-flow/journalApi";
 import { pairLines } from "@/pages/finance/cash-flow/journalPair";
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
 
@@ -11,6 +11,18 @@ const line = (over: Partial<ApiLine> = {}): ApiLine => ({
   source_ref: "R1", file_row_order: 3, category_code: null, category_source: "", pair_id: null, flags: [], refs: [],
   exclude_amount: null, exclude_reason: null, list_excluded_cny: "0", stage: "todo", stage_reason: null, review_note: null, version: 2, ...over,
 });
+it("只允许有效待初审的手工流水编辑，保留原币金额字符串", () => {
+  const entry = toCashLine(line({ manual_entry: true, amount: "99999999999999.9900" }));
+  expect(editableManualLine(entry)).toBe(true);
+  expect(entry.originalAmount).toBe("99999999999999.9900");
+  expect(editableManualLine(toCashLine(line({ source_ref: "手工" })))).toBe(false);
+  for (const blocked of [
+    { monthClosed: true }, { stage: "ok1" }, { stage: "ok2" }, { stage: "rej1" },
+    { refs: ["approval"] }, { pair: "auto" }, { manualPair: "pair" }, { excl: true },
+    { fxSource: "manual" }, { masked: true }, { cat: "X01" }, { amt: null },
+  ]) expect(editableManualLine({ ...entry, ...blocked })).toBe(false);
+});
+
 const account: ApiAccount = { account_key: "A1", display_name: "假账户", entity: "甲", currency_code: "USD", kind: "平台", provider: "boc", account_no_last4: "0011", is_active: true, line_count: 1, last_file_name: "a.xlsx", cover_from: "2026-10-01", cover_to: "2026-10-31", cover_source: "表头" };
 const category: ApiCategory = { code: "T02", big: "往来与资金", name: "内部调拨", is_internal: true, is_exclude: false };
 

@@ -68,3 +68,58 @@ test("经办只用日记账范围账户提交手工流水", async ({ page }) => 
   expect(calls).not.toContain("/api/finance/cashflow/accounts/admin");
   expect(calls).not.toContain("/api/finance/cashflow/approvals/sync");
 });
+
+test("仅待初审手工流水可编辑，保存时提交原版本并刷新", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-journal"));
+  const line = {
+    account_key: "CASH_CNY", business_date: "2025-03-02", month: "2025-03", currency_code: "CNY",
+    line_uid: "M000001", manual_entry: true, source_ref: "手工", amount: "-8.5000", amount_cny: "-8.5000",
+    balance_after: "-8.5000", description: "手工采购", memo: "原备注", counterparty_name: "供应商",
+    category_code: null, category_source: "", flags: [], refs: [], file_row_order: 1, version: 4,
+    list_excluded_cny: "0", stage: "todo", pair_id: null, exclude_amount: null,
+  };
+  const writes: unknown[] = [];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
+    let data: unknown = [];
+    if (path === "/api/auth/me") data = {
+      id: 101, username: "synthetic", is_super_admin: false, role_keys: [], role_names: [],
+      permissions: ["page:finance:cash-flow:view", "action:finance:cash-flow:journal-manual-entry"],
+    };
+    if (path.endsWith("/accounts")) data = [{
+      account_key: "CASH_CNY", display_name: "现金", entity: "合成公司", currency_code: "CNY",
+      kind: "现金", provider: "manual", account_no_last4: "", is_active: true, line_count: 3,
+    }];
+    if (path.endsWith("/lines")) data = { items: [
+      line, { ...line, line_uid: "M000002", manual_entry: false }, { ...line, line_uid: "M000003", stage: "ok1" },
+    ], total: 3 };
+    if (path.endsWith("/manual-lines/M000001") && request.method() === "PATCH") {
+      const body = request.postDataJSON();
+      writes.push(body);
+      line.amount = "-" + body.amount;
+      line.version++;
+      data = { line_uid: line.line_uid, version: line.version, replayed: false };
+    }
+    await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
+  });
+  await page.goto("/#/finance/cash/journal");
+  const edit = page.getByRole("button", { name: /^编\s*辑$/ });
+  await expect(edit).toHaveCount(1, { timeout: 20000 });
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "编辑手工流水" });
+  await expect(dialog.getByPlaceholder(/例如：期初余额/)).toBeDisabled();
+  await expect(dialog.getByText("保存并录下一笔")).toHaveCount(0);
+  const amount = dialog.getByPlaceholder("正数，方向看上面");
+  await expect(amount).toHaveValue("8.50");
+  await amount.fill("12.75");
+  await dialog.getByPlaceholder("填写修改原因").fill("核对凭证");
+  await dialog.getByRole("button", { name: "保存修改" }).click();
+  await expect(page.getByText("金额：8.50 → 12.75")).toBeVisible();
+  await page.getByRole("button", { name: "确认修改" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toMatchObject([{ amount: "12.75", direction: "out", expected_version: 4, reason: "核对凭证", memo: "原备注" }]);
+  await edit.click();
+  await expect(amount).toHaveValue("12.75");
+});

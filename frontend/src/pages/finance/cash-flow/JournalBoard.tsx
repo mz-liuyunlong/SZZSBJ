@@ -10,10 +10,10 @@ import ResetButton from "@/components/report-table/ResetButton";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import FinanceBoardFrame, { FinMoney, LOCKED_TIP } from "@/pages/finance/FinanceBoardFrame";
 import ImportDrawer, { ImportHistory } from "@/pages/finance/cash-flow/ImportDrawer";
-import { ManualEntryButton } from "@/pages/finance/cash-flow/ManualEntry";
+import { ManualEntryButton, ManualEntryModal } from "@/pages/finance/cash-flow/ManualEntry";
 import { CellText, PartCategoryCell, PartTextCell } from "@/pages/finance/cash-flow/LineActions";
 import { isPartRow, lineHasCat, splitSummary, wholeCompareLine, withPartRows, type PartRow } from "@/pages/finance/cash-flow/journalParts";
-import { type LiveCashLine, asLive, attachedText, cashErrorText, exclNote, fxNote, useAlertClosures, postLineEvent, syncErrorText, syncFailedText, useApprovalSync, useRefreshJournal, type LineEventKind, type LineEventResult } from "@/pages/finance/cash-flow/journalApi";
+import { editableManualLine, type EditableManualLine, type LiveCashLine, asLive, attachedText, cashErrorText, exclNote, fxNote, useAlertClosures, postLineEvent, syncErrorText, syncFailedText, useApprovalSync, useRefreshJournal, type LineEventKind, type LineEventResult } from "@/pages/finance/cash-flow/journalApi";
 import { ALERT_GUIDE, alertShort, toCashAlerts, useApprovals, type CashAlert, type FsDetail, alertTagView } from "@/pages/finance/cash-flow/data";
 import { accountLabel, fmtMoney, type CashLine, type CashSnapshot, type FeishuApproval } from "@/pages/finance/localFinData";
 import ReportFacetSelect from "@/shared/report-filters";
@@ -60,6 +60,7 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
     window.addEventListener(HANDOFF_EVENT, apply);
     return () => window.removeEventListener(HANDOFF_EVENT, apply);
   }, []);
+  const [editing, setEditing] = useState<EditableManualLine>();
   const [lineOpen, setLineOpen] = useState<CashLine>();
   const [approvalOpen, setApprovalOpen] = useState<FeishuApproval>();
   const [reviews, setReviews] = useState<Record<string, ReviewMark>>({});
@@ -279,7 +280,14 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
     ...columnKeys.filter((key) => !JOURNAL_FIXED_KEYS.includes(key)).flatMap((key) => columnDefs[key] ?? []),
     ...columnDefs.review,
     ...(review ? columnDefs.reviewActions : []),
-    { key: "actions", title: "操作", width: 72, fixed: "right", render: (_, row) => <Space size={0}><Button type="link" size="small" onClick={() => setLineOpen(row)}>详情</Button></Space> },
+    { key: "actions", title: "操作", width: can("manual-entry") ? 116 : 72, fixed: "right", render: (_, row) => {
+      const target = asLive(row);
+      return <Space size={0}>
+        <Button type="link" size="small" onClick={() => setLineOpen(row)}>详情</Button>
+        {live && can("manual-entry") && editableManualLine(target) &&
+          <Button type="link" size="small" onClick={() => setEditing(target)}>编辑</Button>}
+      </Space>;
+    } },
   ];
   /* 拆分子行：日期列写第几行（手续费行带标签），金额、类别有值，其余列空着。 */
   const partCell = (key: string, row: PartRow, inherited: () => unknown): ReactNode => {
@@ -399,6 +407,7 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
           <Input.TextArea rows={3} maxLength={200} showCount placeholder="必填：为什么剔除" value={excludeReason} onChange={(event) => setExcludeReason(event.target.value)} />
         </Space>
       </Modal>
+      {editing && live && can("manual-entry") && <ManualEntryModal line={editing} data={data} can={can} onClose={() => setEditing(undefined)} />}
       <LineDrawer line={freshLine} review={freshLine ? reviewOf(freshLine) : undefined} data={data} details={details} approvalsOf={approvalsOf} alerts={freshLine ? alertsOf(freshLine) : []} live={live} can={can} stageOf={(line) => reviewOf(line).stage} onClose={() => setLineOpen(undefined)} onOpenApproval={setApprovalOpen}
         onExclude={setExcluding} onUnexclude={(row) => void send(row, "unexclude", {})} closedReasons={closedReasons} onPass={(line) => pass(line, 2)} onReject={(line) => setRejecting({ line, level: 2 })} />
       <ApprovalDrawer item={approvalOpen} data={data} details={details} onClose={() => setApprovalOpen(undefined)} />
