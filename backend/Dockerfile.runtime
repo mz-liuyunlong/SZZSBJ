@@ -5,8 +5,6 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
 FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
-ARG INSTALL_SSH_CLIENT=0
-RUN if [ "$INSTALL_SSH_CLIENT" = 1 ]; then apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*; fi
 ENV PATH="/srv/backend/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /srv/backend
 RUN useradd --create-home --uid 10001 runner && mkdir /media-cache /schedule && chown runner:runner /media-cache /schedule

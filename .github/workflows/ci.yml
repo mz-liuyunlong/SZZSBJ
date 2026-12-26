@@ -866,7 +866,7 @@ jobs:
         run: |
           test_stage="$(mktemp -d "$RUNNER_TEMP/walmart-foundation.XXXXXX")"
           cp -R "$RUNNER_TEMP/walmart-scf-stage/app" "$test_stage/app"
-          for module in auto_approval owner_approval policy_sync scan_recovery pagination client planner provider_rate provider_rate_catalog; do
+          for module in auto_approval owner_approval policy_sync scan_recovery pagination provider_rate provider_rate_catalog; do
             cp "backend/app/integrations/walmart/$module.py" "$test_stage/app/integrations/walmart/"
           done
           PYTHONPATH="$test_stage:$RUNNER_TEMP/walmart-scf-stage" python backend/scripts/test_walmart_foundation_redis.py
@@ -875,20 +875,6 @@ jobs:
         with:
           name: walmart-scf-v3-direct-readonly-py310
           path: backend/dist/walmart-scf-v3-py310.zip
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Build and smoke test isolated Token Broker ZIP
-        run: |
-          python -m pip install --disable-pip-version-check --only-binary=:all: --platform manylinux2014_x86_64 --implementation cp --python-version 310 --target "$RUNNER_TEMP/walmart-broker-stage" -r backend/scf-direct-readonly-requirements.txt
-          python backend/scripts/check_walmart_scf_glibc.py --stage "$RUNNER_TEMP/walmart-broker-stage" --max-glibc 2.17
-          python backend/scripts/build_walmart_scf_direct_bundle.py --kind token-broker --stage "$RUNNER_TEMP/walmart-broker-stage" --output backend/dist/walmart-token-broker-py310.zip
-          python backend/scripts/test_walmart_scf_token_bundle.py backend/dist/walmart-token-broker-py310.zip
-      - name: Upload tested dedicated Token Broker ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: walmart-token-broker-py310
-          path: backend/dist/walmart-token-broker-py310.zip
           if-no-files-found: error
           retention-days: 7
 
