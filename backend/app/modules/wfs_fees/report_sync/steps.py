@@ -50,7 +50,7 @@ from app.modules.wfs_fees.report_models import (
 )
 from app.modules.wfs_fees.report_sync import pii, receipt, store_route
 from app.modules.wfs_fees.report_sync import walmart as wm
-from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE
+from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE, submission_ready_at
 
 logger = logging.getLogger("app.wfs_fees.report_sync")
 
@@ -521,6 +521,11 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     expired = {w["expired_request"] for w in receipt.timed_out(job)}
     if job.submission_ref or (not expired and (job.last_post_at or job.submit_attempts)):
         job.walmart_status = SUBMIT_UNKNOWN
+    ready_at = submission_ready_at(job.report_type, job.period_end, now)
+    if ready_at > now and job.walmart_status != SUBMIT_UNKNOWN:
+        job.next_action_at = ready_at
+        job.updated_at = now
+        return "deferred_utc_window"
     params = {"reportType": job.report_type}
     listed = _call(session, ctx, job, "report_requests_list", params=params)
     data = _data(listed)
@@ -576,9 +581,25 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             job.submission_ref = None
         _mark_submitted(job, request_id, status, submitted or now, now)
         return "reused"
+    # A previously unknown attempt can become a confirmed refusal during read-back.
+    if ready_at > now:
+        job.next_action_at = ready_at
+        job.updated_at = now
+        return "deferred_utc_window"
     # 2. 同店同类一小时一单
     last = _last_post(session, job)
-    if last is not None and now - last < RATE_WINDOW:
+    interval = RATE_WINDOW
+    if job.report_type == SETTLEMENT:
+        # Local intent precedes the actual POST by a list call and gateway approval.
+        # A different date range still consumes the same store/type quota.
+        interval = RATE_WAIT
+        for row in requests:
+            if row.get("reportType", job.report_type) != job.report_type:
+                continue
+            submitted = _parse_time(row.get("requestSubmissionDate"))
+            if submitted is not None and (last is None or submitted > last):
+                last = submitted
+    if last is not None and now - last < interval:
         job.next_action_at = last + RATE_WAIT
         job.updated_at = now
         return "deferred_rate_window"
@@ -596,7 +617,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     )
     if job.walmart_status == SUBMIT_UNKNOWN or pending is not None:
         job.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
-        job.next_action_at = now + SLOW_POLL
+        job.next_action_at = now + (RATE_WINDOW if job.report_type == SETTLEMENT else SLOW_POLL)
         job.updated_at = now
         return "pending_review"
     if job.submit_attempts >= MAX_SUBMITS:
