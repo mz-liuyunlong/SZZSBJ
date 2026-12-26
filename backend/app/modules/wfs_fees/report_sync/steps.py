@@ -60,8 +60,6 @@ STEP_SUBMIT: Final = "submit"
 STEP_POLL: Final = "poll"
 STEP_DOWNLOAD: Final = "download"
 STEP_REVIEW: Final = "review_accelerator"
-# One store call can spend 30s on SSH verification, up to 170s on
-# identity/token acquisition, then 50s on ordinary SSH or 110s on ZIP SSH.
 # Submit may make two sequential calls. Review remains a bounded multi-page step.
 SOFT_LIMIT_SECONDS: Final = {
     STEP_SUBMIT: 540,
@@ -234,7 +232,7 @@ class StepContext:
     review_writer: Callable[..., int] | None = None
     # (session, store_code) -> None 放行 / 错误码 不放行：
     # 调沃尔玛之前的开关和线路复查（刘云龙第 4 条）
-    gate: Callable[[Session, str], str | None] | None = None
+    gate: Callable[[Session, str, str], str | None] | None = None
     calls: list[str] = field(default_factory=list)  # 观察用：调了哪些路径（不含参数）
 
 
@@ -248,7 +246,7 @@ def run_step(session: Session, job_id: UUID, token: UUID, ctx: StepContext) -> s
         return "stale"
     step = step_of(job)
     job.dispatch_token = None  # 用掉：同一个 token 的第二个任务进来就对不上
-    blocked = ctx.gate(session, job.store_code) if ctx.gate is not None else None
+    blocked = ctx.gate(session, job.store_code, job.store_id) if ctx.gate is not None else None
     if not blocked and job.submission_ref and not store_route.routed_gateway(job.store_code):
         blocked = "WFS_REPORT_GATEWAY_REQUIRED"
     if not blocked and (job.last_run_id is not None or job.origin == "manual"):
@@ -405,9 +403,9 @@ def _call(session: Session, ctx: StepContext, job: WalmartWfsReportJob, key: str
     if job.last_run_id is not None or job.origin == "manual":
         from app.modules.wfs_fees.report_sync.backfill import scoped_step_block
 
-        block = (ctx.gate(session, job.store_code) if ctx.gate else None) or scoped_step_block(
-            session, job
-        )
+        block = (
+            ctx.gate(session, job.store_code, job.store_id) if ctx.gate else None
+        ) or scoped_step_block(session, job)
         if block:
             raise wm.NotReady(block)
     if job.submission_ref:
@@ -515,23 +513,45 @@ def _last_post(session: Session, job: WalmartWfsReportJob) -> datetime | None:
 def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     # 1. 先列已有请求：同范围就复用，不下新单（也兜住「下单发出、请求号没存上就被杀」）
     now = ctx.now()
-    shared = store_route.routed_gateway(job.store_code)
-    # A client-side 30-day cutoff is already too old by the time Walmart receives it.
+    if job.request_id:
+        # A migrated job may still be queued despite having a durable receipt.
+        job.status = "submitted"
+        job.next_action_at = now
+        return "reused"
+    expired = {w["expired_request"] for w in receipt.timed_out(job)}
+    if job.submission_ref or (not expired and (job.last_post_at or job.submit_attempts)):
+        job.walmart_status = SUBMIT_UNKNOWN
     params = {"reportType": job.report_type}
-    if not shared:
-        params["requestSubmissionStartDate"] = (now - timedelta(days=REUSE_DAYS)).date().isoformat()
     listed = _call(session, ctx, job, "report_requests_list", params=params)
     data = _data(listed)
     requests = data.get("requests")
-    if (shared or job.last_run_id is not None) and not isinstance(requests, list):
+    if not isinstance(requests, list) or any(
+        not isinstance(r, Mapping)
+        or not isinstance(r.get("requestId"), str)
+        or not wm.REQUEST_ID_RE.fullmatch(r["requestId"])
+        or r.get("storeCode", job.store_code) != job.store_code
+        or str(r.get("storeId", job.store_id)) != job.store_id
+        for r in requests
+    ):
         raise wm.RemoteFailure("WFS_REPORT_LIST_INVALID")
+    for meta in (data, data.get("meta"), data.get("pagination")):
+        if isinstance(meta, Mapping) and (
+            meta.get("nextCursor")
+            or meta.get("nextPageToken")
+            or meta.get("hasMore")
+            or any(
+                k in meta and str(meta[k]) != str(len(requests))
+                for k in ("totalCount", "totalRecords")
+            )
+        ):
+            _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
+            return "failed"
     # The gateway's recovery task alone settles 429. Retry only after a closed refusal.
     if job.submission_ref and job.walmart_status == SUBMIT_UNKNOWN:
         if receipt.ledger_status(session, job) in {"failed", "provider_error"}:
             job.walmart_status = None
             job.submission_ref = None
             session.flush()
-    expired = {w["expired_request"] for w in receipt.timed_out(job)}
     reuse = reusable_request(
         [
             r
@@ -550,14 +570,6 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         request_id, status, submitted = reuse
         _mark_submitted(job, request_id, status, submitted or now, now)
         return "reused"
-    meta = data.get("meta")
-    if (shared or job.last_run_id is not None) and (
-        data.get("nextCursor")
-        or (isinstance(meta, Mapping) and meta.get("nextCursor"))
-        or (shared and "totalCount" in data and str(data["totalCount"]) != str(len(requests or [])))
-    ):
-        _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
-        return "failed"
     # 2. 同店同类一小时一单
     last = _last_post(session, job)
     if last is not None and now - last < RATE_WINDOW:
@@ -573,7 +585,6 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             WalmartWfsReportJob.store_id == job.store_id,
             WalmartWfsReportJob.report_type == job.report_type,
             WalmartWfsReportJob.walmart_status == SUBMIT_UNKNOWN,
-            WalmartWfsReportJob.last_post_at.is_not(None),
         )
         .limit(1)
     )
@@ -588,8 +599,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
     # Persist uncertain intent BEFORE dispatch, including a worker hard kill.
     previous_post, previous_attempts = job.last_post_at, job.submit_attempts
     previous_status = job.walmart_status
-    if shared:
-        job.submission_ref = receipt.reference(job)
+    job.submission_ref = receipt.reference(job)
     job.last_post_at = now
     job.walmart_status = SUBMIT_UNKNOWN
     job.submit_attempts += 1
@@ -605,7 +615,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
             body=_range_body(job),
         )
     except (wm.NotReady, wm.NotSent):
-        # 确定没发出（交出请求之前就失败，或子服务器脚本联网前拒绝）：把下单标记还原，
+        # 确定没发出（交出请求之前就失败，或执行前拒绝）：把下单标记还原，
         # 否则要白等一小时才能再下单；也不记 SUBMIT_UNKNOWN（导师回复 33）
         job.last_post_at = previous_post
         job.submit_attempts = previous_attempts
@@ -639,8 +649,6 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         raise
     except wm.RateLimited:
         # A received provider rate-limit response is not a transport timeout.
-        if not shared:
-            job.walmart_status = previous_status
         job.next_action_at = ctx.now() + RATE_WAIT
         job.error_code = "WFS_REPORT_RATE_LIMITED"
         return "rate_limited"
@@ -663,6 +671,14 @@ def _poll(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
         return "rate_limited"
     now = ctx.now()
     status = str(_data(result).get("requestStatus") or "").upper()
+    data = _data(result)
+    if (
+        data.get("requestId", job.request_id) != job.request_id
+        or data.get("reportType", job.report_type) != job.report_type
+        or data.get("storeCode", job.store_code) != job.store_code
+        or str(data.get("storeId", job.store_id)) != job.store_id
+    ):
+        raise wm.RemoteFailure("WFS_REPORT_RECEIPT_UNVERIFIED")
     if job.submission_ref:
         receipt.verify_receipt(session, job, _data(result), _range_body(job))
     job.polls += 1

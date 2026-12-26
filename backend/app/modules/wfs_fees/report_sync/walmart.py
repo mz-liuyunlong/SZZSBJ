@@ -1,16 +1,4 @@
-"""调沃尔玛：按店铺选择公共网关或旧线路，保留授权、调用审计和契约校验。
-只许财务的 5 个操作（``REPORT_OPERATIONS``）。
-公共层的错误码（``WFS_STORE_*`` / ``WFS_EXEC_*``）在这里翻成
-财务的 ``WFS_REPORT_*``（PMC 条件 C4：公共层不出财务的码），并分成几类：
-- ``NotReady``：线路没就绪（没配子服务器、SSH 不通、脚本版本不对、取不到 Token），一定没发出；
-  任务留在原状态、不计入 12 次失败（导师回复 28）。
-- ``TooLarge``：报表超过体积上限，直接失败、不重试（审核 P2-1）。
-- ``NotSent``：其他「一定没发出」的码（公共层 ``NOT_SENT_CODES`` 里线路就绪以外的：
-  操作不允许、脚本联网前拒绝），计一次失败；下单时把下单标记还原（导师回复 33）。
-- ``OutcomeUnknown``：请求已交给子服务器、没拿到可信答复；下单按结果不明处理（下一轮先列请求找它）。
-- ``RateLimited``：429，只顺延。
-- ``RemoteFailure``：其余，计一次远端失败。
-"""
+"""财务 WFS 五项 V3 操作。保留历史错误码分类和不确定结果保护。"""
 
 from __future__ import annotations
 
@@ -18,10 +6,38 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
-from app.integrations.walmart.store_server.transport import (
-    NOT_SENT_CODES,
-    READINESS_REASONS,
-    REPORT_OPERATIONS,
+REPORT_OPERATIONS: Final = frozenset(
+    {
+        "report_requests_list",
+        "report_request_create",
+        "report_request_status_get",
+        "report_download",
+        "review_accelerator_items",
+    }
+)
+# Compatibility for existing report error classifications only.
+NOT_READY_CODES: Final = frozenset(
+    {
+        "WFS_STORE_SERVER_NOT_ROUTED",
+        "WFS_STORE_SERVER_SSH_FAILED",
+        "WFS_STORE_EXECUTOR_MISMATCH",
+        "WFS_STORE_TOKEN_UNAVAILABLE",
+        "WFS_STORE_SERVER_V3_REQUIRED",
+        "WFS_STORE_HOSTS_INVALID",
+    }
+)
+NOT_SENT_CODES: Final = frozenset(
+    {
+        "WFS_STORE_SERVER_OPERATION_DENIED",
+        "WFS_EXEC_TOKEN_INVALID",
+        "WFS_EXEC_REQUEST_INVALID",
+        "WFS_EXEC_CROSS_STORE_DENIED",
+        "WFS_EXEC_OPERATION_DENIED",
+        "WFS_EXEC_QUERY_DENIED",
+        "WFS_EXEC_BODY_DENIED",
+        "WFS_EXEC_STORE_INVALID",
+        "WFS_EXEC_INPUT_TOO_LARGE",
+    }
 )
 
 REQUEST_ID_RE: Final = re.compile(r"[A-Za-z0-9-]{1,128}")
@@ -31,8 +47,6 @@ _CODE: Final = re.compile(r"[A-Z0-9_]{4,64}")
 #   -> 有 status_code / data / zip_bytes 的结果
 WalmartCall = Callable[..., Any]
 
-# 线路没就绪：交出请求之前就失败，一定没发出（同公共层就绪检查的 4 个码 + 别名表配置错）
-NOT_READY_CODES: Final = frozenset(READINESS_REASONS) | {"WFS_STORE_HOSTS_INVALID"}
 # 请求已交出、没有可信答复
 UNKNOWN_CODES: Final = frozenset(
     {
@@ -53,18 +67,18 @@ class RemoteFailure(RuntimeError):  # noqa: N818 - 业务信号：远端没跑�
 
 
 class TooLarge(RemoteFailure):  # noqa: N818 - 业务信号：报表超过体积上限，重试没用
-    """子服务器报 ``WFS_EXEC_DOWNLOAD_TOO_LARGE``（ZIP 上限 3.5MB）。
+    """执行端报 ``WFS_EXEC_DOWNLOAD_TOO_LARGE``（ZIP 上限 3.5MB）。
 
     审核 P2-1：直接失败，不重试。
     """
 
 
 class OutcomeUnknown(RemoteFailure):  # noqa: N818 - 业务信号：请求可能已发出
-    """请求已交给子服务器，没拿到可信答复。"""
+    """请求已交给执行端，没拿到可信答复。"""
 
 
 class NotSent(RemoteFailure):  # noqa: N818 - 业务信号：一定没发出，但不是线路问题
-    """操作不允许、子服务器脚本联网前拒绝（``sent=false``）：一定没发出。
+    """操作不允许、执行端脚本联网前拒绝（``sent=false``）：一定没发出。
 
     计一次失败（多半是代码和脚本版本不一致）。
     """

@@ -553,22 +553,22 @@ def test_registry_family_and_time_limit():
 # ---------------------------------------------------------------- 线路：能跑的店（刘云龙第 3 条）
 
 
-def test_only_whitelisted_stores_with_a_store_server_may_run():
+def test_legacy_hosts_cannot_authorize_or_exclude_gateway_stores():
     from app.integrations.walmart.gateway import ENV_STORE_MAP
     from app.modules.wfs_fees.report_sync import store_route
 
     env = {
         store_route.STORES_ENV: "HK2612, hk2613,bad",
-        store_route.HOSTS_ENV: '{"HK2612": "wmt-hk2612"}',
-        ENV_STORE_MAP: '{"1001": "HK2612", "1002": "HK2613"}',
+        "SZZSBJ_WALMART_WFS_STORE_HOSTS": '{"HK2612":"wmt-hk2612"}',
+        ENV_STORE_MAP: '{"1001":"HK2612","1002":"HK2613"}',
     }
-    assert store_route.allowed_store_codes(env) == {"HK2612", "HK2613"}
-    # HK2613 在白名单里但没配子服务器：不跑
-    assert store_route.eligible_stores(env) == {"1001": "HK2612"}
-    # 白名单没设 = 一家都不跑
-    assert store_route.eligible_stores({**env, store_route.STORES_ENV: ""}) == {}
-    # 别名表配错 = 当作没有子服务器，不回落
-    assert store_route.eligible_stores({**env, store_route.HOSTS_ENV: "not json"}) == {}
+    assert store_route.eligible_stores(env) == {}
+    env["SZZSBJ_FINANCE_WALMART_GATEWAY_WFS"] = "HK2613"
+    env[store_route.STORES_ENV] = "HK2612"
+    assert store_route.eligible_stores(env) == {"1002": "HK2613"}
+    assert store_route.gate(None, "HK2613", "1001", env) == store_route.PAUSED
+    env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"] = "legacy"
+    assert store_route.eligible_stores(env) == {}
 
 
 def test_handler_with_no_store_to_run_schedules_and_dispatches_nothing(monkeypatch):

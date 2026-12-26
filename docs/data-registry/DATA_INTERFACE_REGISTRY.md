@@ -4,6 +4,10 @@
 
 [决定](../data-sources/decisions/pmc-wfs-creation-v3-decision.md) · [字典](../data-sources/pmc-wfs-creation-v3-fields.md) · [API](../api/pmc-wfs-pending-creation-api.md)。既有 /api/pmc/wfs/pending-packing 十路由，wfsCreationResultPoll 消费确认快照，经公共 V3 wfs_inbound_shipment_create / inbound_shipments / wfs_shipment_label 写回 ops_wfs_creation_tickets，沿用占箱、事件及审计台账。按账号、店铺和动作鉴权，未决只查。待独立验收，无迁移。
 
+## WM2-F · 财务 WFS 五项网关操作
+
+[调用契约与回滚](../tasks/WM2-F.md)。仅变更原接口内部 V3 出站，不新增数据源、字段或迁移。
+
 ## fin-its-1224 · 预留金与回款核对
 
 [决策](../data-sources/decisions/finance-settlement-profit-v3-decision.md) · [PRP](../../PRPs/fin-its-1224.md)。结算利润重算只读同店同账期沃尔玛账户行，预留金变动只用于应付核对，沿用原始应付和既有结算汇总权限。无新增接口、采集、迁移。

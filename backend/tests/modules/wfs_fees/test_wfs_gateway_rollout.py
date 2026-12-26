@@ -51,7 +51,7 @@ def test_wfs_selected_store_does_not_require_ssh_or_legacy_allowlist(monkeypatch
 def shared(monkeypatch):
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
     monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", CODE)
-    monkeypatch.setattr(store_route, "_gateway", lambda *args: pytest.fail("SSH fallback"))
+    assert not hasattr(store_route, "_gateway")
     monkeypatch.setattr(database, "get_session_factory", lambda: Mock())
     gateway = Mock(stores=frozenset({CODE}))
     monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: gateway)
@@ -264,3 +264,59 @@ def test_shared_storage_retry_checks_list_before_new_post(session, settings, sha
         assert len(calls) == 3 and calls[2].args[1] == "report_request_create"
         assert calls[2].kwargs["idempotency_key"] == job.submission_ref != old_key
         assert job.submit_attempts == 2
+
+
+def test_no_route_never_invokes_gateway(shared, monkeypatch):
+    monkeypatch.delenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS")
+    with pytest.raises(GatewayError):
+        store_route.production_call()(CODE, "report_requests_list")
+    shared.call.assert_not_called()
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_unresolved_intent_never_reposts(session, settings, shared, old):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    job.last_post_at = T0 - timedelta(hours=3)
+    job.walmart_status = "SUBMIT_UNKNOWN"
+    if not old:
+        job.submission_ref = receipt.reference(job)
+    session.commit()
+    shared.call.return_value = _Result(200, {"requests": []})
+    assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == [
+        "pending_review"
+    ]
+    assert [c.args[1] for c in shared.call.call_args_list] == ["report_requests_list"]
+
+
+@pytest.mark.parametrize("marker", ["intent", "request", "cross_store", "broken", "throttle"])
+def test_migration_fences(session, settings, shared, marker):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    shared.call.return_value = _Result(200, {"requests": []})
+    if marker == "intent":
+        job.last_post_at = T0 - timedelta(hours=3)
+        job.submit_attempts = 1
+        assert _tick(session, ctx, clock) == ["pending_review"]
+    elif marker == "request":
+        job.request_id = "prior"
+        assert _tick(session, ctx, clock) == ["reused"]
+        assert job.status == "submitted" and job.request_id == "prior"
+        shared.call.assert_not_called()
+    elif marker == "throttle":
+        shared.call.side_effect = [
+            _Result(200, {"requests": []}),
+            _Result(429),
+            _Result(200, {"requests": []}),
+        ]
+        assert _tick(session, ctx, clock) == ["rate_limited"]
+        clock.now += timedelta(hours=2)
+        assert _tick(session, ctx, clock) == ["pending_review"]
+        assert [c.args[1] for c in shared.call.call_args_list].count("report_request_create") == 1
+        return
+    else:
+        bad = {"storeCode": "HK0000", "requestId": "other"} if marker == "cross_store" else {}
+        shared.call.return_value = _Result(200, {"requests": [bad]})
+        assert _tick(session, ctx, clock) == ["remote_failure"]
+    assert all(c.args[1] != "report_request_create" for c in shared.call.call_args_list)
