@@ -19,6 +19,13 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.integrations.walmart.client import (
+    WriteGuard,
+    WriteLeaseLost,
+    remaining_seconds,
+    write_options,
+)
+
 _ENDPOINTS = {
     "ssm": ("ssm.tencentcloudapi.com", "GetSecretValue", "2019-09-23"),
     "scf": ("scf.tencentcloudapi.com", "Invoke", "2018-04-16"),
@@ -182,6 +189,46 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
 
 
+def guarded_options(payload, guard):
+    try:
+        event = json.loads(payload.get("ClientContext", "{}"))
+    except (TypeError, ValueError):
+        event = None
+    options = {}
+    if isinstance(event, dict) and isinstance(event.get("actor"), dict):
+        options = write_options(event["actor"], event.get("method"), guard)
+    if guard is not None and not options:
+        raise WriteLeaseLost("SYNC_LOCK_LEASE_LOST")
+    return options
+
+
+def _send_extensions(guard, timeout):
+    # HTTPX phase timeouts alone cannot account for queueing, TLS or a
+    # connection being reselected. Recheck every httpcore send attempt.
+    limits = httpx.Timeout(timeout).as_dict()
+
+    def check():
+        left = remaining_seconds(guard)
+        for phase in limits:
+            limits[phase] = min(limits[phase], left)
+
+    def trace(name, info):
+        if name.endswith(
+            (
+                ".connect_tcp.started",
+                ".start_tls.started",
+                ".send_request_headers.started",
+                ".send_request_body.started",
+            )
+        ):
+            check()
+            if "timeout" in info:
+                info["timeout"] = limits["connect"]
+
+    check()
+    return {"trace": trace, "timeout": limits}
+
+
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
 
@@ -205,11 +252,15 @@ class TencentApiClient:
         self._transport = transport
         self._scf_response_limit = scf_response_limit
 
-    def request(self, service: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def request(
+        self, service: str, payload: dict[str, Any], *, write_guard: WriteGuard | None = None
+    ) -> dict[str, Any]:
         if service not in _ENDPOINTS:
             raise TencentApiRejected("TC_SERVICE_NOT_ALLOWED")
+        guarded = False
         if service == "scf":
             _require_protected_marketplace_invocation(payload)
+            guarded = bool(guarded_options(payload, write_guard))
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
         limit = (
             MAX_PUBLIC_SCF_REQUEST_BYTES
@@ -238,8 +289,11 @@ class TencentApiClient:
                 timeout=timeout, transport=self._transport, trust_env=False, follow_redirects=False
             ) as client:
                 limit = self._scf_response_limit if service == "scf" else MAX_BYTES
+                options = {}
+                if guarded:
+                    options["extensions"] = _send_extensions(write_guard, timeout)
                 with client.stream(
-                    "POST", f"https://{host}/", content=body, headers=headers
+                    "POST", f"https://{host}/", content=body, headers=headers, **options
                 ) as response:
                     response.raise_for_status()
                     content = bytearray()
@@ -252,7 +306,7 @@ class TencentApiClient:
             if not isinstance(item, dict) or "Error" in item:
                 raise TencentApiRejected("TC_REMOTE_REJECTED")
             return item
-        except TencentApiRejected:
+        except (TencentApiRejected, WriteLeaseLost):
             raise
         except Exception:
             raise TencentApiRejected("TC_TRANSPORT_ERROR") from None

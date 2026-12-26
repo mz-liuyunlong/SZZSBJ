@@ -6,12 +6,40 @@ execute requests, and gateway MUST re-authorize store and operation independentl
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.integrations.walmart.contracts import ContractRegistry, PreparedRequest
 from app.integrations.walmart.planner import STORE_ROUTES, WalmartPlanError
+
+WriteGuard = Callable[[], float]
+
+
+class WriteLeaseLost(RuntimeError):
+    """Local ownership failure. Never translate this into a platform response."""
+
+
+def remaining_seconds(guard: WriteGuard | None) -> float:
+    if guard is not None:
+        try:
+            seconds = guard()
+            if type(seconds) in (float, int) and math.isfinite(seconds) and seconds > 0:
+                return seconds
+        except WriteLeaseLost:
+            raise
+        except Exception:
+            pass
+    raise WriteLeaseLost("SYNC_LOCK_LEASE_LOST")
+
+
+def write_options(actor, method, guard):
+    """Forward the local lease capability only on PMC writes, never into the signed event."""
+    if actor and actor.get("uid") == "pmc-wfs-creation" and method != "GET":
+        remaining_seconds(guard)
+        return {"write_guard": guard}
+    return {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +79,7 @@ class ProtectedGateway(Protocol):
         request: PreparedRequest,
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
+        write_guard: WriteGuard | None = None,
     ) -> WalmartResult: ...
 
 
@@ -92,6 +121,7 @@ class WalmartClient:
         allow_writes: bool = False,
         approval_ref: str | None = None,
         actor: Mapping[str, str] | None = None,
+        write_guard: WriteGuard | None = None,
     ) -> WalmartResult:
         self._validate_store(store_code)
         request = self.registry.prepare(
@@ -107,7 +137,11 @@ class WalmartClient:
                 store_code=store_code, request=request, approval_ref=approval_ref
             )
         return self.gateway.execute(
-            store_code=store_code, request=request, approval_ref=approval_ref, actor=actor
+            store_code=store_code,
+            request=request,
+            approval_ref=approval_ref,
+            actor=actor,
+            **write_options(actor, request.method, write_guard),
         )
 
     def _validate_store(self, store_code: str) -> None:

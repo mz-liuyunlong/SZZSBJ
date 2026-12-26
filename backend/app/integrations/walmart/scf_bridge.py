@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from app.integrations.walmart import file_stage, public_wire
+from app.integrations.walmart.client import WriteGuard, WriteLeaseLost, write_options
 from app.integrations.walmart.contract_signing import ContractSigner, contract_risk, validate_actor
 from app.integrations.walmart.contracts import ContractError, PreparedRequest, sha256_hex
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
@@ -34,7 +35,9 @@ OwnerApproval = Callable[[Mapping[str, Any]], str]
 
 
 class CloudInvoker(Protocol):
-    def invoke(self, payload: Mapping[str, Any]) -> Mapping[str, Any]: ...
+    def invoke(
+        self, payload: Mapping[str, Any], *, write_guard: WriteGuard | None = None
+    ) -> Mapping[str, Any]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +99,9 @@ class ProtectedScfBridge:
         request: PreparedRequest,
         approval_ref: str | None,
         actor: Mapping[str, str] | None = None,
+        write_guard: WriteGuard | None = None,
     ) -> SafeResult:
+        write_options(actor, request.method, write_guard)
         if request.wire is not None and (self._version != 3 or self._owner_approval is None):
             raise GatewayNotDispatched("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if request.key in PROTECTED_WRITE_KEYS and (
@@ -135,6 +140,7 @@ class ProtectedScfBridge:
                 > 6_000_000
             ):
                 raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
+        write_options(actor, request.method, write_guard)
         if self._owner_approval is not None and (request.is_write or request.method != "GET"):
             if not approval_ref:
                 raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
@@ -148,7 +154,11 @@ class ProtectedScfBridge:
                 # strand the business idempotency key in an unknown state.
                 raise GatewayNotDispatched("WALMART_CLOUD_APPROVAL_DENIED") from None
         try:
-            result = self._invoker.invoke(event)
+            result = self._invoker.invoke(
+                event, **write_options(actor, request.method, write_guard)
+            )
+        except WriteLeaseLost:
+            raise
         except Exception:
             raise GatewayRejected("WALMART_GATEWAY_UNAVAILABLE") from None
         if not isinstance(result, Mapping):

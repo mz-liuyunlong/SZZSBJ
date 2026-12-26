@@ -10,6 +10,7 @@ import os
 from collections.abc import Mapping
 from typing import Any, Protocol
 
+from app.integrations.walmart.client import WriteGuard, remaining_seconds
 from app.integrations.walmart.routed_scf import create_scoped_client
 from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
 from app.integrations.walmart.tencent_api import (
@@ -17,6 +18,7 @@ from app.integrations.walmart.tencent_api import (
     MAX_BYTES,
     TemporaryTencentIdentity,
     TencentApiClient,
+    guarded_options,
 )
 from app.integrations.walmart.unified_api import WalmartReadAPI, load_unified_registry
 
@@ -39,20 +41,27 @@ class RefreshingScfApi(TencentApiClient):
         self._scf_response_limit = scf_response_limit
         self._scf_read_timeout = scf_read_timeout
 
-    def request(self, service: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def request(
+        self, service: str, payload: dict[str, Any], *, write_guard: WriteGuard | None = None
+    ) -> dict[str, Any]:
         if service != "scf":
             raise ValueError("SCF_ONLY")
+        guarded_options(payload, write_guard)
         identity = self._provider.get_identity()
+        options = {}
+        if write_guard is not None:
+            remaining_seconds(write_guard)
+            options["write_guard"] = write_guard
         if (
             self._scf_response_limit == MAX_BYTES
             and self._scf_read_timeout == DEFAULT_TC_TIMEOUT_SECONDS
         ):
-            return TencentApiClient(identity).request("scf", payload)
+            return TencentApiClient(identity).request("scf", payload, **options)
         return TencentApiClient(
             identity,
             scf_response_limit=self._scf_response_limit,
             scf_read_timeout=self._scf_read_timeout,
-        ).request("scf", payload)
+        ).request("scf", payload, **options)
 
 
 def make_walmart_read_api(

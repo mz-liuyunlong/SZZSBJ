@@ -87,6 +87,10 @@ Registry Status: `draft; approved only after owner review and merge`
 | lingxing-fx-rate-v1 | 统一汇率：领星月汇率表、任务中心同步、公共读取函数，日记账改读 | Backend Engineer | approved | TBD | TBD | TBD | `PRPs/lingxing-fx-rate-v1.md` | TBD | TBD | TBD | TBD | TBD | 定价、日销利润、WFS、结算利润改读（PR-2） | PR-2 | 同步默认关闭，生产首次运行要 rocky 授权 |
 | finance-journal-backend-v1 | 财务日记账后端：流水导入、分类、配对、初审终审、剔除、异常、折人民币 | Backend Engineer | approved | TBD | TBD | TBD | `PRPs/finance-journal-backend-v1.md` | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
 
+## WM-SSH-01 / 02 · PMC 待创建货件 V3 · approved
+
+2026-12-26 恢复第一阶段，基线 d93349f0。[PRP](../../PRPs/pmc-wfs-creation-v3.md) · [API](../api/pmc-wfs-pending-creation-api.md) · [验收及回退](../../CODEX_HANDOFF.md)。后端 codex/pmc-wfs-v3-resume 含 PMC 八个文件和主机网关七个文件及配套测试和文档，前端 wm-ssh-02-20261225 独立评审。沿用 walmart / wfsCreationResultPoll 和 180 秒调度。方案 A，247 合成验收，未合并、未启用真实写入。采集与财务另案。
+
 ## Update Checklist
 
 - [ ] 使用 `docs/STATUS_AND_LIFECYCLE_RULES.md` 中的状态。

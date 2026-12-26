@@ -1,30 +1,8 @@
-"""Durable execution boundary: uncertain writes are read back, never blindly re-sent.
-
-Per planned shipment (ticket), Rocky 2026-11-04:
-
-* Walmart refuses, or the request provably never left -> FAILED with the reason; boxes freed.
-* Walmart answers with the shipment -> SUCCEEDED, labels fetched.
-* Our order id (Walmart ``inboundOrderId``) follows 8088: ``PMC-<店铺码>-<YYYYMMDD>-<序号>``,
-  assigned once before the first submission and kept for every retry / read-back.
-* Same call order as the 14 real 8088 creations (2026-10-14..16): look the order id up first
-  (only send when Walmart has nothing under it; an id already used elsewhere moves to the next
-  number), POST, then read back right away -- the destination FC (``fcName``) only comes back
-  in the read-back, never in the create response.
-* No trustworthy answer (timeout, 5xx, accepted without ids) -> stays RUNNING ("提交中") and
-  is read back by our order id every 3 minutes; after 10 read-backs that *succeeded* and
-  found nothing -> FAILED ("查询超时"), boxes freed. A read-back that itself fails
-  (timeout, 429, 5xx, network) is not a "not found": it is recorded, never counted, and the
-  ticket keeps its boxes and its duplicate-submission guard (#413 终审 P1-1).
-* Nothing here schedules itself: the 数据中心 · 任务中心 task 「WFS 创建结果拉取」
-  (``creation_task``) runs every 3 minutes and calls ``run_operation`` for what is due.
-* Only operations with a 「确认创建」 record (``creation_service.confirmation``) ever reach
-  Walmart; ported from the 5173 standard version (b3dfc4f4) with that record replacing the old
-  approval columns (Rocky 2026-12-08: no separate approval step).
-* Retry (FAILED only) first reads back by the same order id; only if Walmart has nothing is
-  the same order sent again, so one batch of boxes can never become two shipments.
-"""
+"""Durable attempt before dispatch. Lost responses may only be recovered by GET."""
 
 import base64
+import hashlib
+import io
 import re
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
@@ -41,13 +19,13 @@ from app.modules.pmc_wfs.creation_models import (
     WfsCreationEvent,
     WfsCreationTicket,
 )
-from app.modules.pmc_wfs.creation_service import confirmation
+from app.modules.pmc_wfs.creation_service import binding, bound, confirmation, delivery_state
+from app.modules.pmc_wfs.creation_task import LeaseLost
 from app.modules.pmc_wfs.walmart_gateway import DefinitiveRejection, NotSent, ResultUnknown
 
 __all__ = ["DefinitiveRejection", "next_order_id", "order_ref", "run_operation", "shipments_of"]
 
 ORDER_ZONE = ZoneInfo("Asia/Shanghai")
-ORDER_ID_TRIES = 5  # numbers skipped when Walmart already has the id (e.g. made on 8088)
 _STORE_CODE = re.compile(r"^[A-Z0-9]{2,12}$")
 
 
@@ -75,12 +53,6 @@ def next_order_id(session, store_code: str, today: date | None = None) -> str:
 def _store_code(gateway, snapshot) -> str:
     code_of = getattr(gateway, "store_code", None)
     return code_of(snapshot) if code_of else ""
-
-
-TIMEOUT_REASON = (
-    f"已每 {POLL_INTERVAL_SECONDS // 60} 分钟查询一次、共 {POLL_MAX_ATTEMPTS} 次，"
-    "Walmart 都明确回复没有这票货件，按失败处理"
-)
 
 
 def shipments_of(values) -> list[dict]:
@@ -116,13 +88,14 @@ def _event(session, ident, kind, **evidence):
 def _snapshot(op, ticket):
     return {
         **op.snapshot,
+        "submitted_at": ticket.result.get("submitted_at"),
         "approval_ref": (confirmation(op) or {}).get("approval_ref"),
         "ticket_boxes": ticket.allocation.get("boxes"),
     }
 
 
 def release_holds(session, ident, ticket, reason_code):
-    """Failed or rejected: the ticket's boxes go back to the packing order."""
+    """Only a proven pre-dispatch failure: the ticket's boxes go back to the packing order."""
     count = session.scalar(
         select(func.count()).select_from(WfsBoxHold).where(WfsBoxHold.ticket_id == ticket.id)
     )
@@ -139,47 +112,6 @@ def release_holds(session, ident, ticket, reason_code):
     return count
 
 
-def _fail(session, ident, ticket, code, reason):
-    ticket.state, ticket.error_code = "FAILED", code[:64]
-    result = {k: v for k, v in ticket.result.items() if k != "polling"}
-    ticket.result = {
-        **result,
-        "error_message": reason[:500],
-        "failed_at": datetime.now(UTC).isoformat(),
-    }
-    _event(session, ident, "failed", ticket_id=str(ticket.id), code=code, reason=reason[:500])
-    release_holds(session, ident, ticket, code)
-
-
-def _fail_unsent(session, ident, error) -> None:
-    """Fail every QUEUED (never sent) ticket of the operation and release its boxes."""
-    code = str(getattr(error, "code", None) or "WFS_EXECUTION_BLOCKED")[:64]
-    if code == "WFS_EXECUTION_DISABLED":
-        code = "WFS_CREATION_DISABLED"  # 与任务中心运行记录的错误码一致（#420 审核 P1）
-    reason = str(getattr(error, "message", None) or code).split("；未创建货件")[0]
-    reason = f"{reason}；未提交 Walmart，箱子已放回，可以点重试"
-    tickets = session.scalars(
-        select(WfsCreationTicket)
-        .where(WfsCreationTicket.operation_id == ident, WfsCreationTicket.state == "QUEUED")
-        .with_for_update()
-    )
-    failed = 0
-    for ticket in tickets:
-        _fail(session, ident, ticket, code, reason)
-        failed += 1
-    if failed:
-        op = session.get(WfsCreation, ident)
-        states = set(
-            session.scalars(
-                select(WfsCreationTicket.state).where(WfsCreationTicket.operation_id == ident)
-            )
-        )
-        if states <= {"FAILED"}:
-            op.state = "FAILED"
-        elif "SUCCEEDED" in states and states <= {"SUCCEEDED", "FAILED"}:
-            op.state = "PARTIAL"
-
-
 def _succeed(session, ident, ticket, records):
     shipments = {r["shipment_id"]: r for r in records}
     ticket.state, ticket.error_code = "SUCCEEDED", None
@@ -193,6 +125,7 @@ def _succeed(session, ident, ticket, records):
         result[FC_CHECK] = _next_check({"count": 0, "max": POLL_MAX_ATTEMPTS})
     ticket.result = {
         **result,
+        "delivery_state": "ACCEPTED",
         "shipments": shipments,
         "labels": labels,
         "succeeded_at": datetime.now(UTC).isoformat(),
@@ -230,9 +163,18 @@ def _start_polling(session, ident, ticket, code):
     return True
 
 
-def run_operation(factory, gateway, ident, action="execute") -> bool:
+def _commit(session, lease):
+    if lease is None:
+        session.commit()
+    else:
+        lease.commit(session)
+
+
+def run_operation(factory, gateway, ident, action="execute", *, lease=None) -> bool:
     """Run one action for one operation; returns True while a ticket still waits for a
     read-back. Called by the task-center task (``creation_task``) or an isolated test."""
+    if getattr(gateway, "factory", None) and lease is None:
+        raise LeaseLost("SYNC_LOCK_LEASE_LOST")
     ident = UUID(str(ident))
     with factory() as session:
         require_writable_database(session)
@@ -243,17 +185,10 @@ def run_operation(factory, gateway, ident, action="execute") -> bool:
             # No Walmart call (create, read-back or label) without the 「确认创建」 record.
             # Record the refusal, touch nothing else.
             _event(session, ident, "refused_unapproved", action=action, state=op.state)
-            session.commit()
+            _commit(session, lease)
             return False
-        if action in ("execute", "retry"):
-            try:
-                gateway.validate(op.snapshot)
-            except ApiError as error:
-                # 开关、线路或店铺在确认之后变了（如子服务器线路没准备好）：还没发出的票
-                # 一张都不发，直接判失败并放回箱子，不让箱子一直被占着（#424 终审）。
-                _fail_unsent(session, ident, error)
-                session.commit()
-                raise
+        if action in ("execute", "retry", "labels") and getattr(gateway, "code", None):
+            gateway.validate(op.snapshot)
         ticket_ids = list(
             session.scalars(
                 select(WfsCreationTicket.id)
@@ -263,7 +198,7 @@ def run_operation(factory, gateway, ident, action="execute") -> bool:
         )
     poll_again = False
     for ticket_id in ticket_ids:
-        poll_again |= execute_ticket(factory, gateway, ident, ticket_id, action)
+        poll_again |= execute_ticket(factory, gateway, ident, ticket_id, action, lease=lease)
     with factory() as session:
         op = session.scalar(select(WfsCreation).where(WfsCreation.id == ident).with_for_update())
         states = list(
@@ -283,33 +218,41 @@ def run_operation(factory, gateway, ident, action="execute") -> bool:
             op.state = "PARTIAL"
         else:
             op.state = "FAILED"
-        session.commit()
+        _commit(session, lease)
     return poll_again
 
 
-POLL_GRACE = timedelta(seconds=30)
-
-
 def poll_due(polling, now=None) -> bool:
-    """A 3-minute task run may start a few seconds before ``next_at``; allow 30 s."""
+    """Never poll before the next eligible instant."""
     next_at = polling.get("next_at")
     if not next_at:
         return True
-    return datetime.fromisoformat(next_at) <= (now or datetime.now(UTC)) + POLL_GRACE
+    return datetime.fromisoformat(next_at) <= (now or datetime.now(UTC))
 
 
-def _claim(factory, gateway, ident, ticket_id, action):
+def _claim(factory, gateway, ident, ticket_id, action, *, lease=None):
     """Decide under the ticket row lock what this run does; returns (mode, snapshot, ...)."""
     with factory() as session:
+        op = session.get(WfsCreation, ident, with_for_update=True)
         ticket = session.scalar(
             select(WfsCreationTicket).where(WfsCreationTicket.id == ticket_id).with_for_update()
         )
-        op = session.get(WfsCreation, ident)
         if confirmation(op) is None:
             return None
         polling = ticket.result.get("polling")
         mode = None
-        if ticket.state == "QUEUED" and action in ("execute", "retry", "reconcile"):
+        if ticket.operation_id != ident:
+            return None
+        if ticket.state == "QUEUED" and action in ("execute", "retry"):
+            if (
+                not bound(op, ticket)
+                or set(ticket.result) != {"binding", "dispatch"}
+                or ticket.result["dispatch"] not in ("initial", "retry")
+                or (action == "retry" and ticket.result["dispatch"] != "retry")
+                or (ticket.result["dispatch"] == "initial") != (ticket.inbound_order_id is None)
+                or not _held(session, ticket)
+            ):
+                return None
             mode = "create"
         elif ticket.state == "RUNNING" and polling and action == "poll":
             if not poll_due(polling):
@@ -322,93 +265,112 @@ def _claim(factory, gateway, ident, ticket_id, action):
                     return None  # a worker is still inside the create call
             mode = "check"
         elif ticket.state == "SUCCEEDED":
-            return ("labels", _snapshot(op, ticket), ticket.allocation, None, order_ref(ticket))
+            if action == "labels" and bound(op, ticket):
+                return ("labels", _snapshot(op, ticket), ticket.allocation, None, order_ref(ticket))
+            if action == "reconcile":
+                _refresh_fc(
+                    session,
+                    gateway,
+                    ident,
+                    ticket,
+                    _snapshot(op, ticket),
+                    ticket.result.get(FC_CHECK) or {},
+                )
+                _commit(session, lease)
+            return None
         if mode is None:
             return None
         attempt = str(uuid4())
         if mode == "create":
             if ticket.inbound_order_id is None:
-                try:
-                    ticket.inbound_order_id = next_order_id(
-                        session, _store_code(gateway, op.snapshot)
-                    )
-                except NotSent as error:
-                    _fail(session, ident, ticket, error.code, error.reason)
-                    session.commit()
-                    return None
-            submissions = int(ticket.result.get("submissions", 0))
+                ticket.inbound_order_id = next_order_id(session, op.snapshot["gateway_store"])
             ticket.result = {
-                **{k: v for k, v in ticket.result.items() if k != "error_message"},
+                "binding": binding(op, ticket),
                 "started_at": datetime.now(UTC).isoformat(),
                 "attempt": attempt,
-                "submissions": submissions + 1,
+                "submissions": 0,
+                "delivery_state": "UNRESOLVED",
             }
-            ticket.state, ticket.error_code = "RUNNING", None
-            op.state = "RUNNING"
+            ticket.state = op.state = "RUNNING"
             _event(
                 session,
                 ident,
-                "started_create",
+                "claimed",
                 ticket_id=str(ticket_id),
-                submission=submissions + 1,
-                inbound_order_id=ticket.inbound_order_id,
+                attempt=attempt,
+                order=ticket.inbound_order_id,
             )
-            mode = "resubmit" if submissions else "create"
         else:
+            if not ticket.inbound_order_id:
+                return None
             ticket.result = {**ticket.result, "attempt": attempt}
-        session.commit()
+        _commit(session, lease)
         return (mode, _snapshot(op, ticket), ticket.allocation, attempt, order_ref(ticket))
 
 
-def _next_number(factory, gateway, ident, ticket_id, attempt, taken):
-    """Walmart already has ``taken`` (not ours: we never sent it) -> the next free number."""
+def _held(session, t):
+    expected = {
+        (r["order_id"], r["line_id"], r["box_version"], i)
+        for r in t.allocation["ranges"]
+        for i in range(r["start"], r["end"] + 1)
+    }
+    actual = {
+        (str(h.order_id), str(h.box_line_id), h.box_version, h.box_ordinal)
+        for h in session.scalars(
+            select(WfsBoxHold).where(WfsBoxHold.ticket_id == t.id).with_for_update()
+        )
+    }
+    return expected == actual and len(actual) == t.allocation["boxes"] > 0
+
+
+def _prepare(factory, gateway, ident, ticket_id, attempt, *, lease=None):
     with factory() as session:
-        ticket = session.scalar(
-            select(WfsCreationTicket).where(WfsCreationTicket.id == ticket_id).with_for_update()
-        )
-        if ticket.result.get("attempt") != attempt:
-            return None
+        t = session.get(WfsCreationTicket, ticket_id, with_for_update=True)
         op = session.get(WfsCreation, ident)
-        ticket.inbound_order_id = next_order_id(session, _store_code(gateway, op.snapshot))
-        skipped = [*ticket.result.get("skipped_order_ids", []), taken][-ORDER_ID_TRIES:]
-        ticket.result = {**ticket.result, "skipped_order_ids": skipped}
-        _event(
-            session,
-            ident,
-            "order_id_taken",
-            ticket_id=str(ticket_id),
-            taken=taken,
-            next=ticket.inbound_order_id,
-        )
-        session.commit()
-        return ticket.inbound_order_id
+        if not bound(op, t) or t.result.get("attempt") != attempt or t.state != "RUNNING":
+            return False
+        order = t.inbound_order_id
+        snap = _snapshot(op, t)
+        if gateway.unused(order):
+            checking_order = False
+            try:
+                gateway.validate(snap)
+                if getattr(gateway, "factory", None):
+                    from app.modules.pmc_wfs.creation_task import require_task_ready
 
-
-def _precheck(factory, gateway, ident, ticket_id, attempt, order, snapshot):
-    """Before the first POST (8088 did this every time): send only if Walmart has nothing
-    under the order id. Returns (order, None) to go on, or (order, (code, reason)) to stop
-    without sending anything."""
-    for _ in range(ORDER_ID_TRIES):
-        try:
-            found = gateway.reconcile(order, snapshot)
-        except Exception as error:
-            code = getattr(error, "code", None) or "WFS_PRECHECK_FAILED"
-            return order, (
-                "WFS_PRECHECK_FAILED",
-                f"提交前去 Walmart 查单号没有成功（{code}），未提交；可以点重试",
-            )
-        if not found:
-            return order, None
-        try:
-            order = _next_number(factory, gateway, ident, ticket_id, attempt, order)
-        except NotSent as error:
-            return order, (error.code, error.reason)
-        if order is None:
-            return order, ("WFS_ATTEMPT_SUPERSEDED", "这票已被另一次运行接手")
-    return order, (
-        "WFS_ORDER_ID_CONFLICT",
-        f"连续 {ORDER_ID_TRIES} 个单号在 Walmart 已存在，未提交；请联系管理员",
-    )
+                    require_task_ready(session, op.source_account_ref)
+                checking_order = True
+                found = gateway.reconcile(order, snap)
+                if lease:
+                    lease.guard(session)
+            except LeaseLost:
+                raise
+            except Exception:
+                if not checking_order and gateway.unused(order):
+                    t.state, t.error_code = "FAILED", "WFS_NOT_SENT"
+                    t.result = {
+                        **t.result,
+                        "delivery_state": "NOT_SENT_PROVEN",
+                        "unsent_attempt": attempt,
+                    }
+                    release_holds(session, ident, t, t.error_code)
+                    _event(session, ident, "not_sent", ticket_id=str(t.id), attempt=attempt)
+                    _commit(session, lease)
+                    return False
+            else:
+                if not found:
+                    t.result = {
+                        **t.result,
+                        "submitted_at": datetime.now(UTC).isoformat(),
+                        "submissions": 1,
+                    }
+                    _event(session, ident, "dispatch_marked", ticket_id=str(t.id), attempt=attempt)
+                    _commit(session, lease)
+                    return True
+        t.state, t.error_code = "UNKNOWN", "WFS_REVIEW_REQUIRED"
+        _event(session, ident, "review_required", ticket_id=str(t.id))
+        _commit(session, lease)
+        return False
 
 
 def _merge_readback(records, found):
@@ -428,46 +390,44 @@ def _missing_fc(records) -> bool:
     return any(not (r.get("fc") if isinstance(r, dict) else None) for r in records)
 
 
-def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
+def execute_ticket(factory, gateway, ident, ticket_id, action, *, lease=None) -> bool:
     """Run one ticket; returns True when a later poll must be scheduled."""
-    claimed = _claim(factory, gateway, ident, ticket_id, action)
+    claimed = _claim(factory, gateway, ident, ticket_id, action, lease=lease)
     if claimed is None:
         return False
     mode, snapshot, allocation, attempt, order = claimed
     if mode == "labels":
-        _labels(factory, gateway, ident, ticket_id, snapshot)
+        _labels(factory, gateway, ident, ticket_id, snapshot, lease=lease)
         return False
     outcome, payload = None, None
     if mode == "create":
-        order, stop = _precheck(factory, gateway, ident, ticket_id, attempt, order, snapshot)
-        if stop is not None:
-            outcome, payload = "precheck", stop
-    if mode == "resubmit":
-        # Retry: ask Walmart first whether our order id already exists.
+        if not _prepare(factory, gateway, ident, ticket_id, attempt, lease=lease):
+            return False
         try:
-            found = gateway.reconcile(order, snapshot)
-            if found:
-                outcome, payload = "ok", shipments_of(found)
-        except Exception as error:
-            outcome, payload = "unknown", getattr(error, "code", "WFS_RESULT_UNKNOWN")
-    if outcome is None and mode in ("create", "resubmit"):
-        try:
-            records = shipments_of(gateway.create(order, snapshot, allocation))
-            outcome, payload = ("ok", records) if records else ("unknown", "WFS_ACCEPTED")
+            with factory() as session:
+                t = session.get(WfsCreationTicket, ticket_id, with_for_update=True)
+                op = session.get(WfsCreation, ident)
+                if t.result.get("attempt") != attempt or not bound(op, t) or not _held(session, t):
+                    return False
+                snapshot = _snapshot(op, t)
+                records = shipments_of(gateway.create(order, snapshot, allocation))
+                outcome, payload = ("ok", records) if records else ("unknown", "WFS_RESULT_UNKNOWN")
         except DefinitiveRejection as error:
             outcome, payload = "rejected", (error.code, error.reason or "Walmart 拒绝了请求")
-        except NotSent as error:
-            outcome, payload = "not_sent", (error.code, error.reason or error.code)
-        except ResultUnknown as error:
-            outcome, payload = "unknown", error.code
+        except (NotSent, ResultUnknown):
+            outcome, payload = "unknown", "WFS_RESULT_UNKNOWN"
+        except LeaseLost:
+            raise
         except Exception:
             # No response, malformed result and process/network ambiguity keep all holds.
             outcome, payload = "unknown", "WFS_RESULT_UNKNOWN"
-        if outcome == "ok" and _missing_fc(payload):
+        if outcome == "ok" and (_missing_fc(payload) or any(not r.get("cartons") for r in payload)):
             # 8088: the create answer has no fcName; the read-back right after does.
             try:
                 found = shipments_of(gateway.reconcile(order, snapshot) or [])
                 payload = _merge_readback(payload, found)
+            except LeaseLost:
+                raise
             except Exception:
                 pass  # created anyway; the 3-minute task fills the FC in later
     if mode in ("poll", "check"):
@@ -477,6 +437,8 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
         try:
             found = gateway.reconcile(order, snapshot)
             outcome, payload = ("ok", shipments_of(found)) if found else ("missing", None)
+        except LeaseLost:
+            raise
         except Exception as error:
             outcome = "query_error"
             payload = getattr(error, "code", None) or type(error).__name__
@@ -487,31 +449,37 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
         )
         if ticket.result.get("attempt") != attempt:
             return False  # A newer run owns this ticket; do not overwrite it.
-        if outcome == "ok":
-            _succeed(session, ident, ticket, payload)
-            _resolve(gateway, order, "ok", "read back / created")
-        elif outcome == "precheck":
-            # Nothing was sent: this does not count as a submission.
-            ticket.result = {
-                **ticket.result,
-                "submissions": max(int(ticket.result.get("submissions", 1)) - 1, 0),
-            }
-            if payload[0] != "WFS_ATTEMPT_SUPERSEDED":
-                _fail(session, ident, ticket, *payload)
-        elif outcome in ("rejected", "not_sent"):
-            _fail(session, ident, ticket, *payload)
+        if outcome == "ok" and not bound(session.get(WfsCreation, ident), ticket):
+            ticket.state, ticket.error_code = "UNKNOWN", "WFS_REVIEW_REQUIRED"
+            _event(session, ident, "binding_conflict", ticket_id=str(ticket.id))
+        elif outcome == "ok":
+            try:
+                if lease:
+                    lease.guard(session)
+                gateway.resolve(order, snapshot, allocation)
+            except LeaseLost:
+                raise
+            except Exception:
+                ticket.state, ticket.error_code = "UNKNOWN", "WFS_REVIEW_REQUIRED"
+                _event(session, ident, "ledger_conflict", ticket_id=str(ticket.id))
+            else:
+                _succeed(session, ident, ticket, payload)
+        elif outcome == "rejected":
+            ticket.state, ticket.error_code = "FAILED", "WFS_PLATFORM_REJECTED"
+            ticket.result = {**ticket.result, "delivery_state": "REJECTED"}
+            _event(session, ident, "rejected", ticket_id=str(ticket.id))
         elif outcome == "unknown":
             poll_again = _start_polling(session, ident, ticket, payload)
-        elif outcome == "missing" and mode == "poll":
+        elif outcome == "missing" and ticket.state == "RUNNING" and ticket.result.get("polling"):
             polling = dict(ticket.result["polling"])
             polling["count"] += 1
             polling["last_checked_at"] = datetime.now(UTC).isoformat()
             if payload:
                 polling["last_error"] = payload
-            if polling["count"] >= polling.get("max", POLL_MAX_ATTEMPTS):
+            if polling["count"] >= POLL_MAX_ATTEMPTS:
                 ticket.result = {**ticket.result, "polling": polling}
-                _fail(session, ident, ticket, "WFS_RESULT_TIMEOUT", TIMEOUT_REASON)
-                _resolve(gateway, order, "failed", "not found after polling")
+                ticket.state, ticket.error_code = "UNKNOWN", "WFS_REVIEW_REQUIRED"
+                _event(session, ident, "review_required", ticket_id=str(ticket.id))
             else:
                 polling["next_at"] = (
                     datetime.now(UTC) + timedelta(seconds=POLL_INTERVAL_SECONDS)
@@ -519,7 +487,9 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
                 ticket.result = {**ticket.result, "polling": polling}
                 _event(session, ident, "polled", ticket_id=str(ticket_id), count=polling["count"])
                 poll_again = True
-        elif outcome == "query_error" and mode == "poll":
+        elif (
+            outcome == "query_error" and ticket.state == "RUNNING" and ticket.result.get("polling")
+        ):
             now = datetime.now(UTC)
             polling = dict(ticket.result["polling"])
             polling["errors"] = int(polling.get("errors", 0)) + 1
@@ -537,32 +507,13 @@ def execute_ticket(factory, gateway, ident, ticket_id, action) -> bool:
                 code=str(payload)[:64],
             )
             poll_again = True
-        elif (
-            outcome in ("missing", "query_error")
-            and mode == "check"
-            and (
-                ticket.state == "UNKNOWN"
-                # A worker died inside the create call (RUNNING, never polled, > 10 min):
-                # it may have been sent, so it joins the same read-back (#413 review P3-1).
-                or (ticket.state == "RUNNING" and not ticket.result.get("polling"))
-            )
-        ):
-            # Joins the regular 3-minute schedule: 10 clear "not found" fail it, read-back
-            # errors never count.
-            poll_again = _start_polling(
-                session, ident, ticket, str(payload) if payload else "WFS_RESULT_UNKNOWN"
-            )
-        session.commit()
+        elif mode == "check" and ticket.state == "RUNNING" and not ticket.result.get("polling"):
+            poll_again = _start_polling(session, ident, ticket, "WFS_RESULT_UNKNOWN")
+        _commit(session, lease)
         succeeded = ticket.state == "SUCCEEDED"
-    if succeeded:
-        _labels(factory, gateway, ident, ticket_id, snapshot)
+    if succeeded and mode == "create":
+        _labels(factory, gateway, ident, ticket_id, snapshot, lease=lease)
     return poll_again
-
-
-def _resolve(gateway, ticket_id, outcome, note):
-    resolve = getattr(gateway, "resolve", None)
-    if resolve is not None:
-        resolve(str(ticket_id), outcome, note)
 
 
 def _refresh_fc(session, gateway, ident, ticket, snapshot, check):
@@ -570,11 +521,24 @@ def _refresh_fc(session, gateway, ident, ticket, snapshot, check):
     shipments = dict(ticket.result.get("shipments", {}))
     try:
         found = shipments_of(gateway.reconcile(order_ref(ticket), snapshot) or [])
+    except LeaseLost:
+        raise
     except Exception:
         found = []
+    if any(
+        shipments.get(r["shipment_id"], {}).get("cartons") not in (None, r.get("cartons"))
+        and r.get("cartons")
+        for r in found
+    ):
+        ticket.error_code = "WFS_REVIEW_REQUIRED"
+        _event(session, ident, "carton_conflict", ticket_id=str(ticket.id))
+        return
     merged = {r["shipment_id"]: r for r in _merge_readback(list(shipments.values()), found)}
     count = int(check.get("count", 0)) + 1
-    result = {**ticket.result, "shipments": merged}
+    labels = dict(ticket.result.get("labels", {}))
+    for sid in merged:
+        labels.setdefault(sid, {"state": "PENDING"})
+    result = {**ticket.result, "shipments": merged, "labels": labels}
     if not _missing_fc(list(merged.values())) or count >= int(check.get("max", POLL_MAX_ATTEMPTS)):
         result.pop(FC_CHECK, None)
     else:
@@ -590,43 +554,101 @@ def _refresh_fc(session, gateway, ident, ticket, snapshot, check):
     )
 
 
-def _labels(factory, gateway, ident, ticket_id, snapshot):
-    # Serializing label retrieval on the ticket prevents concurrent retries overwriting results.
+def validate_pdf(pdf, sid, cartons):
+    from pypdf import PdfReader
+
+    if (
+        not isinstance(pdf, bytes)
+        or not pdf.startswith(b"%PDF-")
+        or len(pdf) > 6 * 1024 * 1024
+        or not pdf.rstrip().endswith(b"%%EOF")
+    ):
+        raise ValueError
+    reader = PdfReader(io.BytesIO(pdf), strict=True)
+    if reader.is_encrypted or len(reader.pages) != cartons:
+        raise ValueError
+    seen = set()
+    for page in reader.pages:
+        text = page.extract_text()
+        if not re.search(rf"(?<![A-Za-z0-9]){re.escape(sid)}(?![A-Za-z0-9])", text):
+            raise ValueError
+        matches = re.findall(r"(?i)\b(?:box|carton)\s*#?\s*(\d+)\s*(?:of|/)\s*(\d+)\b", text)
+        if len(matches) != 1 or int(matches[0][1]) != cartons:
+            raise ValueError
+        seen.add(int(matches[0][0]))
+    if seen != set(range(1, cartons + 1)):
+        raise ValueError
+
+
+def _labels(factory, gateway, ident, ticket_id, snapshot, *, lease=None):
     with factory() as session:
-        ticket = session.scalar(
-            select(WfsCreationTicket).where(WfsCreationTicket.id == ticket_id).with_for_update()
-        )
-        if ticket.state != "SUCCEEDED":
+        ticket = session.get(WfsCreationTicket, ticket_id, with_for_update=True)
+        op = session.get(WfsCreation, ident)
+        if (
+            ticket.error_code == "WFS_REVIEW_REQUIRED"
+            or delivery_state(ticket) != "ACCEPTED"
+            or ticket.result.get("delivery_state") != "ACCEPTED"
+            or not bound(op, ticket)
+            or not _held(session, ticket)
+        ):
             return
-        check = ticket.result.get(FC_CHECK)
-        if check and poll_due(check):
-            _refresh_fc(session, gateway, ident, ticket, snapshot, check)
         labels = dict(ticket.result.get("labels", {}))
         shipments = ticket.result.get("shipments", {})
-        single = len(labels) == 1
+        if not shipments or set(labels) != set(shipments):
+            return
+        counts = {sid: r.get("cartons") for sid, r in shipments.items()}
+        mixed = snapshot["creation_defaults"].get("mixed_boxes", 0)
+        valid = (
+            all(type(c) is int and c > 0 for c in counts.values())
+            and sum(counts.values()) == ticket.allocation["boxes"]
+            and (not mixed or len(labels) == 1 and 0 < mixed <= ticket.allocation["boxes"])
+        )
         for sid, value in labels.items():
-            if value["state"] == "READY":
+            if value.get("state") == "READY":
                 continue
-            cartons = (shipments.get(sid) or {}).get("cartons") or (
-                ticket.allocation.get("boxes") if single else None
-            )
+            if (
+                not valid
+                or value.get("state") not in ("PENDING", "FAILED")
+                or shipments[sid].get("shipment_id") != sid
+            ):
+                labels[sid] = {"state": "FAILED", "error_code": "WFS_LABEL_UNAVAILABLE"}
+                continue
             try:
-                pdf = gateway.label(sid, snapshot, cartons=cartons)
-                if (
-                    not isinstance(pdf, bytes)
-                    or not pdf.startswith(b"%PDF-")
-                    or len(pdf) > 10_000_000
-                ):
-                    raise ValueError("invalid label")
-                labels[sid] = {"state": "READY", "pdf": base64.b64encode(pdf).decode("ascii")}
+                pdf = gateway.label(sid, snapshot, cartons=counts[sid])
+            except ApiError as error:
+                if error.code == "WFS_WRITE_PAUSED":
+                    # No file was requested. Keep PENDING or the previous real failure.
+                    break
+                labels[sid] = {"state": "FAILED", "error_code": "WFS_LABEL_UNAVAILABLE"}
+                continue
+            except LeaseLost:
+                raise
             except Exception:
-                labels[sid] = {"state": "FAILED"}
+                labels[sid] = {"state": "FAILED", "error_code": "WFS_LABEL_UNAVAILABLE"}
+                continue
+            try:
+                validate_pdf(pdf, sid, counts[sid])
+            except Exception:
+                labels[sid] = {"state": "FAILED", "error_code": "WFS_LABEL_INVALID"}
+                continue
+            labels[sid] = {
+                "state": "READY",
+                "pdf": base64.b64encode(pdf).decode("ascii"),
+                "sha256": hashlib.sha256(pdf).hexdigest(),
+            }
+        errors = {v.get("error_code") for v in labels.values() if v.get("state") == "FAILED"}
+        if errors:
+            ticket.error_code = (
+                "WFS_LABEL_INVALID" if "WFS_LABEL_INVALID" in errors else "WFS_LABEL_UNAVAILABLE"
+            )
+        elif ticket.error_code in ("WFS_LABEL_INVALID", "WFS_LABEL_UNAVAILABLE"):
+            ticket.error_code = None
         ticket.result = {**ticket.result, "labels": labels}
         _event(
             session,
             ident,
             "labels",
-            ticket_id=str(ticket_id),
+            ticket_id=str(ticket.id),
             states={sid: v["state"] for sid, v in labels.items()},
         )
-        session.commit()
+        _commit(session, lease)

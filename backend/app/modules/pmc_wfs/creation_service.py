@@ -68,6 +68,78 @@ def _occupied(session, order_ids) -> set[tuple[UUID, int]]:
     }
 
 
+def binding(op, t):
+    return fingerprint(
+        [
+            str(op.id),
+            str(t.id),
+            op.request_hash,
+            op.snapshot,
+            op.store_id,
+            op.source_account_ref,
+            t.number,
+            t.allocation,
+            t.inbound_order_id,
+        ]
+    )
+
+
+def bound(op, t):
+    return (
+        op.snapshot.get("execution_version") == 3
+        and bool(op.snapshot.get("gateway_store"))
+        and t.operation_id == op.id
+        and op.snapshot.get("source_account_ref") == op.source_account_ref
+        and (op.snapshot.get("order") or {}).get("store_id") == op.store_id
+        and (confirmation(op) or {}).get("approval_ref") == f"confirm:{op.idempotency_key}"
+        and t.result.get("binding") == binding(op, t)
+    )
+
+
+def delivery_state(t):
+    result = t.result or {}
+    state = result.get("delivery_state")
+    if t.state == "SUCCEEDED" and result.get("shipments") and state in (None, "ACCEPTED"):
+        return "ACCEPTED"
+    if t.state == "FAILED" and not result.get("shipments") and not result.get("polling"):
+        if state == "REJECTED":
+            return state
+        if (
+            state == "NOT_SENT_PROVEN"
+            and result.get("attempt")
+            and result.get("unsent_attempt") == result["attempt"]
+            and result.get("submissions") == 0
+            and not result.get("submitted_at")
+            and not result.get("labels")
+            and result.get("binding")
+        ):
+            return state
+    return "UNRESOLVED"
+
+
+def eligible(op, tickets, gateway):
+    if (
+        len(tickets) != op.snapshot.get("shipment_count")
+        or {t.number for t in tickets} != set(range(1, len(tickets) + 1))
+        or any(not bound(op, t) or delivery_state(t) == "UNRESOLVED" for t in tickets)
+    ):
+        return set()
+    # Any contradictory evidence invalidates the whole batch, including
+    # otherwise eligible siblings. Do not silently discard the conflicting row.
+    try:
+        candidates = set()
+        for ticket in tickets:
+            if not ticket.inbound_order_id or not ticket.result.get("delivery_state"):
+                return set()
+            if delivery_state(ticket) == "NOT_SENT_PROVEN":
+                if not gateway.unused(ticket.inbound_order_id):
+                    return set()
+                candidates.add(ticket.id)
+        return candidates
+    except Exception:
+        return set()
+
+
 class CreationService:
     """``reader`` = ``PendingReader`` (accounts, stores, order / detail in scope)."""
 
@@ -75,6 +147,7 @@ class CreationService:
         self.reader, self.s, self.gateway, self.dispatch = reader, reader.session, gateway, dispatch
         # The task-center task must be able to carry the work before any box is held.
         self.task_check = task_check
+        self.can_retry = False
 
     # ----- read -------------------------------------------------------------------------
 
@@ -99,7 +172,16 @@ class CreationService:
             order_ids.append(order.id)
         if len({(o.source_account_ref, o.store_id, o.business_test) for o, _ in sources}) != 1:
             conflict("STORE_OR_TEST_MIXED")
-        return allocate(command, sources, _occupied(self.s, order_ids))
+        try:
+            return allocate(command, sources, _occupied(self.s, order_ids))
+        except ApiError as error:
+            if (error.details or {}).get("reason") == "WFS_INSUFFICIENT_BOXES":
+                raise ApiError(
+                    code="WFS_NO_ELIGIBLE_BOXES",
+                    status_code=409,
+                    details={"reason": "WFS_NO_ELIGIBLE_BOXES"},
+                ) from None
+            raise
 
     def operation(self, ident, lock=False):
         stmt = select(WfsCreation).where(
@@ -120,6 +202,15 @@ class CreationService:
             .where(WfsCreationTicket.operation_id == op.id)
             .order_by(WfsCreationTicket.number)
         )
+        tickets = list(tickets)
+        allowed = set()
+        if self.can_retry and any(delivery_state(t) == "NOT_SENT_PROVEN" for t in tickets):
+            try:
+                self.gateway.validate(op.snapshot)
+                self.task_check(self.s, op.source_account_ref)
+                allowed = eligible(op, tickets, self.gateway)
+            except ApiError:
+                pass
         if names is None:
             names = user_names(self.s, [op.actor_uid])
         return OperationRead(
@@ -129,16 +220,23 @@ class CreationService:
             created_at=op.created_at,
             created_by=op.actor_uid,
             created_by_name=names.get(op.actor_uid, op.actor_uid),
-            tickets=[self._ticket(t) for t in tickets],
+            tickets=[self._ticket(t, t.id in allowed) for t in tickets],
         )
 
     @staticmethod
-    def _ticket(t) -> TicketRead:
+    def _ticket(t, allowed=False) -> TicketRead:
         result = t.result or {}
         polling = result.get("polling") or {}
         shipments = result.get("shipments") or {}
         return TicketRead(
             id=t.id,
+            delivery_state=delivery_state(t),
+            retry_allowed=allowed,
+            retry_block_code=None
+            if allowed
+            else (
+                "WFS_RESULT_UNKNOWN" if delivery_state(t) == "UNRESOLVED" else "WFS_RETRY_UNSAFE"
+            ),
             number=t.number,
             inbound_order_id=t.inbound_order_id,
             state=t.state,
@@ -147,13 +245,14 @@ class CreationService:
                 ShipmentRead(
                     shipment_id=sid,
                     label_state=value.get("state", "PENDING"),
+                    platform_status=(shipments.get(sid) or {}).get("status"),
                     fc=(shipments.get(sid) or {}).get("fc"),
                     prints=int(value.get("prints", 0)),
                 )
                 for sid, value in (result.get("labels") or {}).items()
             ],
             error_code=t.error_code,
-            error_message=result.get("error_message"),
+            error_message="请核对货件处理结果" if t.error_code else None,
             submissions=int(result.get("submissions", 0)),
             polls=polling.get("count") if polling else None,
             max_polls=polling.get("max", POLL_MAX_ATTEMPTS) if polling else None,
@@ -242,7 +341,9 @@ class CreationService:
             snapshot["creation_defaults"] = defaults
             if not snapshot.get("expected_delivery_at"):
                 snapshot["expected_delivery_at"] = default_delivery_at(defaults).isoformat()
+            snapshot["execution_version"] = 3
             self.gateway.validate(snapshot)  # refused before any hold when switched off
+            snapshot["gateway_store"] = self.gateway.store_code(snapshot)
             self.task_check(self.s, cmd.source_account_ref)
             snapshot["confirmation"] = {
                 "approval_ref": f"confirm:{cmd.idempotency_key}",
@@ -272,6 +373,7 @@ class CreationService:
                     allocation=allocation.model_dump(mode="json"),
                     result={},
                 )
+                ticket.result = {"binding": binding(op, ticket), "dispatch": "initial"}
                 self.s.add(ticket)
                 self.s.flush()
                 self.s.add_all(
@@ -331,7 +433,7 @@ class CreationService:
             self.s.commit()
 
     def recover(self, ident, actor, action):
-        """retry = 重新提交失败的票（先按同一单号回查）；reconcile = 立即回查；
+        """retry = 只重试已证实未发的票；reconcile = 立即回查；
         labels = 补取箱唛。"""
         require_writable_database(self.s)
         if action == "retry":
@@ -339,7 +441,27 @@ class CreationService:
         op = self.operation(ident)
         if confirmation(op) is None:
             conflict("WFS_CONFIRMATION_REQUIRED")
-        self.gateway.validate(op.snapshot)
+        self.gateway.check(op.snapshot, action)
+        if action == "labels" and (
+            op.snapshot.get("execution_version") != 3
+            or not any(
+                t.state == "SUCCEEDED"
+                and bound(op, t)
+                and delivery_state(t) == "ACCEPTED"
+                and any(
+                    v.get("state") in ("PENDING", "FAILED")
+                    for v in t.result.get("labels", {}).values()
+                )
+                for t in self.s.scalars(
+                    select(WfsCreationTicket).where(WfsCreationTicket.operation_id == op.id)
+                )
+            )
+        ):
+            raise ApiError(
+                code="WFS_REVIEW_REQUIRED",
+                status_code=409,
+                details={"reason": "WFS_REVIEW_REQUIRED"},
+            ) from None
         self.s.add(
             WfsCreationEvent(
                 operation_id=op.id, actor_uid=actor, kind=f"requested_{action}", evidence={}
@@ -354,14 +476,12 @@ class CreationService:
         return self.read(ident)
 
     def retry(self, ident, actor):
-        """只重试失败的票。先把这票的箱子重新占上；这批还有提交中 / 待核实的票时拒绝。"""
+        """只重试已证实未发的票。先把这票的箱子重新占上；这批还有提交中 / 待核实的票时拒绝。"""
         try:
             self.s.execute(text("SET LOCAL lock_timeout='5s'"))
             op = self.operation(ident, lock=True)
             if confirmation(op) is None:
                 conflict("WFS_CONFIRMATION_REQUIRED")
-            self.gateway.validate(op.snapshot)
-            self.task_check(self.s, op.source_account_ref)
             PackingService(self.s).lock(domestic_packing_lock_key(op.source_account_ref))
             tickets = list(
                 self.s.scalars(
@@ -371,18 +491,17 @@ class CreationService:
                     .with_for_update()
                 )
             )
-            if any(t.state in ("RUNNING", "QUEUED", "UNKNOWN") for t in tickets):
-                raise ApiError(
-                    code="WFS_SUBMITTING",
-                    status_code=409,
-                    message="这批货件正在提交或等待 Walmart 结果，不能重复提交",
-                    details={"reason": "WFS_SUBMITTING"},
-                )
-            failed = [t for t in tickets if t.state == "FAILED"]
+            ids = eligible(op, tickets, self.gateway)
+            failed = [t for t in tickets if t.id in ids]
             if not failed:
-                conflict("WFS_NOTHING_TO_RETRY")
+                raise ApiError(
+                    code="WFS_RETRY_UNSAFE", status_code=409, details={"reason": "WFS_RETRY_UNSAFE"}
+                ) from None
+            self.gateway.validate(op.snapshot)
+            self.task_check(self.s, op.source_account_ref)
             for ticket in failed:
-                self._hold_again(ticket)
+                self._hold_again(ticket, op)
+                ticket.result = {"binding": binding(op, ticket), "dispatch": "retry"}
                 ticket.state, ticket.error_code = "QUEUED", None
             op.state = "QUEUED"
             self.s.add(
@@ -410,11 +529,19 @@ class CreationService:
         self.s.expire_all()
         return self.read(ident)
 
-    def _hold_again(self, ticket):
+    def _hold_again(self, ticket, op):
         ranges = ticket.allocation["ranges"]
         for order_id in {r["order_id"] for r in ranges}:
             row = self.reader.detail(UUID(str(order_id)), lock=True)
             box = row.order.box_set
+            frozen = next((v for v in op.snapshot["orders"] if str(v["id"]) == str(order_id)), None)
+            if (
+                not frozen
+                or row.order.store_id != op.store_id
+                or row.order.source_account_ref != op.source_account_ref
+                or row.order.version != frozen["version"]
+            ):
+                conflict("ORDER_VERSION_CHANGED")
             if not box or any(
                 r["box_version"] != box.version for r in ranges if r["order_id"] == order_id
             ):
@@ -423,7 +550,9 @@ class CreationService:
             select(func.count()).select_from(WfsBoxHold).where(WfsBoxHold.ticket_id == ticket.id)
         )
         if held:
-            return
+            raise ApiError(
+                code="WFS_RETRY_UNSAFE", status_code=409, details={"reason": "WFS_RETRY_UNSAFE"}
+            ) from None
         self.s.add_all(
             [
                 WfsBoxHold(
@@ -455,7 +584,11 @@ class CreationService:
             entry = labels.get(shipment_id)
             if not entry or entry.get("state") != "READY":
                 continue
+            import hashlib
+
             pdf = base64.b64decode(entry["pdf"], validate=True)
+            if entry.get("sha256") and entry["sha256"] != hashlib.sha256(pdf).hexdigest():
+                raise ApiError(code="WFS_LABEL_INVALID", status_code=409)
             if actor is not None:
                 labels[shipment_id] = {
                     **entry,

@@ -1,10 +1,10 @@
 # WFS 待创建货件 API（C2a 只读列表 + C2b 建货件，迁移 0114）
 
-2026-12-08。来源：`PRPs/pmc-wfs-creation.md`。复用统一 `SuccessEnvelope`。C2a 不调领星、不调 Walmart，也不写任何表。
+2026-12-25 更新，见 [WM-SSH-01](../../PRPs/pmc-wfs-creation-v3.md)。复用统一 `SuccessEnvelope`。C2a 不调领星、不调 Walmart，也不写任何表。
 
 ## 权限与范围
 
-前缀 `/api/pmc/wfs/pending-packing`。查看需 `page:pmc:wfs-pending-packing:view`。`action:pmc:wfs-pending-packing:create`（高风险，会调 Walmart）本期只登记，C2b 才用。两个权限都不默认授予任何角色。打包单按用户的来源账号范围和店铺数据范围过滤。
+前缀 `/api/pmc/wfs/pending-packing`。查看需 `page:pmc:wfs-pending-packing:view`。`action:pmc:wfs-pending-packing:create`用于确认创建。两个权限都不默认授予任何角色。打包单按用户的来源账号范围和店铺数据范围过滤。
 
 ## 端点
 
@@ -17,7 +17,7 @@
 
 只列打包完成（北京日期）不早于起算日的打包单；更早的历史单不列入、不在系统里补建。起算日由服务器环境变量 `WFS_PENDING_FROM`（YYYY-MM-DD）设置，默认 2026-12-08（国内仓 D1～D4 生产上线当天）。因此生产首日页面只会出现 12-08 及以后在新系统里点了打包完成的单；在那之前仓库还用老办法装箱，生产库里没有这样的历史单。本机预览可把起算日调早以看演示数据。
 
-两个端点的 `meta`：`creation_enabled`（C2a 固定 `false`）、`creation_reason`（按钮置灰原因）、`can_create`、`can_view_store_settings`（决定是否显示「WFS 店铺设置」按钮）、`pending_from`（起算日）。
+两个端点的 `meta`：`creation_enabled`（全局创建开关）、`creation_reason`（按钮置灰原因）、`can_create`、`can_view_store_settings`（决定是否显示「WFS 店铺设置」按钮）、`pending_from`（起算日）。
 
 ## 标红
 
@@ -33,24 +33,40 @@
 
 `ops_wfs_creation_operations`（一次确认创建）、`ops_wfs_creation_tickets`（计划货件，`inbound_order_id` 唯一）、`ops_wfs_box_holds`（箱子占用，同一箱只能占一次）、`evt_wfs_creation_events`（只追加记录）。任一表有数据时拒绝回退到 0113。
 
-## C2b：建 WFS 货件（Rocky 2026-11-04 / 2026-12-08）
+## 公共网关 V3 · WM-SSH-01
 
-运营有「创建 WFS 货件」权限（`action:pmc:wfs-pending-packing:create`，high）就能直接建，不再逐张批准；点「确认创建」的人和时间记在 `snapshot.confirmation`（`approval_ref = confirm:<幂等键>`），没有这条记录的操作 worker 一律不调 Walmart。是否真的调 Walmart 由服务器变量 `WFS_CREATION_MODE` 决定：`off`（默认）/ `single`（每次只建 1 票，上线单店测试用）/ `batch`。关着时 `meta.creation_enabled=false`、`meta.creation_reason` 写原因，确认创建返回 503 `WFS_EXECUTION_DISABLED`，不占箱子。建货件只走店铺子服务器线路（C2c，`*_WALMART_WFS_ROUTE=store-server`）：主服务器取短期 Token，经 SSH 交给该店子服务器去请求 Walmart。开关打开但线路没开（或已关闭）时置灰写原因，确认创建 503 `WFS_STORE_SERVER_ROUTE_OFF`，不占箱子，不会换成云函数直连（#424 终审；替代 #420 的 `WFS_CHANNEL_READ_ONLY`）。只有 `*_WALMART_WFS_STORE_HOSTS` 里列出的店铺能建，其余店铺确认创建 409 `WFS_STORE_NOT_ENABLED`、不占箱子。线路没准备好（连不上子服务器、执行脚本不在或版本不对、取不到 Token）时确认创建 / 重试 503，错误码分别为 `WFS_STORE_SERVER_SSH_FAILED` / `WFS_STORE_EXECUTOR_MISMATCH` / `WFS_STORE_TOKEN_UNAVAILABLE`，不占箱子；已确认的票在发出前遇到这些情况会判失败、箱子放回，可重试。
+所有操作均需页面查看权并校验来源账号、店铺和对象范围。下表动作前缀为 `action:pmc:wfs-pending-packing:`。系统认定的超级管理员放行业务权限，仍受网关、映射、箱位、租约、审批和台账约束。普通管理员依权限判断。沿用数据中心 API 文档入口及 `data_center.api_docs.view`。不返回网关地址、审批引用或原始报文。
 
-| 方法 | 路径 | 权限 | 说明 |
+|方法|路径|动作|语义|
 |---|---|---|---|
-| GET | `/creation-defaults?source_account_ref=&store_id=` | create | 弹窗带出的默认值（WFS 店铺设置：本店铺 → 全部店铺通用 → 系统默认），`expected_delivery_date` = 今天（北京）+ 发货日往后天数 |
-| POST | `/allocation-preview` | create | 按箱数分票预览（第一张打包单在顶层，同店铺其他打包单放 `additional_selections`），返回每票实际箱子和 `preview_hash` |
-| POST | `/creation-operations` | create | 「确认创建」：同一把国内仓锁下复核版本 / 分票（`preview_hash` 变了 409）→ 占箱 → 记操作；提交后立即在任务中心建一次运行发 Walmart。同一 `idempotency_key` 重放返回原操作，内容不同 409 |
-| GET | `/creation-operations?order_id=` | view | 一个打包单的创建记录 |
-| GET | `/creation-operations/{id}` | view | 一次确认创建：每票单号、状态、失败原因、回查次数、货件号、FC、箱唛状态、打印次数 |
-| POST | `/creation-operations/{id}/actions` `{"action": "retry" \| "reconcile" \| "labels"}` | create | retry：只重试失败的票，先重新占箱，worker 先按同一单号回查、查不到才重发；reconcile：立即回查；labels：补取箱唛 |
-| GET | `/creation-operations/{id}/labels/{shipment_id}` | view | 下载箱唛 PDF |
-| POST | `/creation-operations/{id}/labels/{shipment_id}/print` | view | 打印箱唛：返回 PDF 并记一次打印 |
+|GET|/creation-defaults?source_account_ref=&store_id=|preview 或 create|店铺、通用、系统默认值依次回退，日期按北京原规则|
+|POST|/allocation-preview|preview 或 create|同店多单 additional_selections，版本校验，返回 preview_hash|
+|POST|/creation-operations|create，多票另需 batch|来源账号和 UUID 幂等，原内容返回原操作，异载荷拒绝。复核订单、分配和箱版本后占箱|
+|GET|/creation-operations?order_id=|view|主单或参与分配的操作记录|
+|GET|/creation-operations/{id}|view|本地票、货件、平台状态和能力|
+|POST|/creation-operations/{id}/actions|与 action 同名|只接收 retry、reconcile 或 labels，禁止传待重发集合|
+|GET|/creation-operations/{id}/labels/{shipment_id}|download|读取 READY 文件，不外呼|
+|POST|/creation-operations/{id}/labels/{shipment_id}/print|print|读 READY 文件并记次数与操作者，不外呼|
 
-执行（`creation_worker`，与 8088 的 14 次真实创建同顺序）：首次提交前分配我方单号 `PMC-<店铺码>-<YYYYMMDD>-<序号>`（= Walmart `inboundOrderId`），先按单号查一次（Walmart 已有就换下一个号），再创建，创建后马上回读拿 FC，再取箱唛。Walmart 拒绝 → 创建失败、写原因、放回箱子；结果不明（超时 / 5xx）→ 提交中，每 3 分钟按单号回查一次，最多 10 次，仍查不到 → 失败、放回箱子。同一单号绝不盲目重发。
+JSON 沿用 success / data / error / meta / request_id，下载与打印返回受控二进制。defaults 和详情的 meta.capabilities 分 create、reconcile、labels，各返 enabled 布尔与 reason_code 字符串或 null。无店铺上下文禁用，旧 meta.creation_enabled 不代表单店可用。retry 独立于 create 和 batch，按 tickets[].retry_allowed 和 retry_block_code 判断。delivery_state 取 NOT_SENT_PROVEN、UNRESOLVED、ACCEPTED、REJECTED。shipments[].platform_status 可空，label_state 为 PENDING、READY、FAILED。旧字段缺失、未知或相矛盾不得推断可以写入。
 
-任务中心：「WFS 创建结果拉取」（provider `walmart`，interface `wfsCreationResultPoll`，执行族 `wfs_creation`），发版时用 `scripts/bootstrap_wfs_creation_task.py <来源账号>` 登记（配置开、定时关），上线时在任务中心打开每 3 分钟的定时。这个任务只接手动 / 定时 / 重试，不接补数据（建补数据运行 409 `WFS_CREATION_BACKFILL_NOT_SUPPORTED`）。「确认创建」和「重试」只在这个任务已登记、开着、且每 3 分钟的定时已打开时才放行（否则 503 `WFS_CREATION_TASK_NOT_READY`，不占箱子；页面按钮置灰写原因；定时打开但时间写错、不会触发的也算没准备好），保证确认过的票不会停在队列里没人处理（#413 终审）。回查时只有 Walmart 明确回复「没有这票」才计入 10 次；回查本身失败（超时 / 429 / 5xx / 网络）只记一条 `poll_query_failed` 事件，不计次、不判失败、不放箱子，3 分钟后再查。提交过程中程序中途断掉的票（提交中、超过 10 分钟没有回查记录）同样并入 3 分钟回查。立即运行没建出来时，操作记录里有一条 `waiting_task_center` 事件，`evidence.code` 写原因（`WFS_CREATION_TASK_NOT_REGISTERED` / `SYNC_CONFIG_DISABLED` / `SYNC_INTERFACE_DISABLED` / 任务中心的错误码）。
+### 恢复与任务中心
+
+walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试前检查登记、出站、启用、每三分钟 cron 与最近七分钟成功定时消费记录。新建或重试只发已确认快照。立即派发使用版本、操作 ID 和动作，定时处理漏派发，任务重投不产生重试资格。每次平台调用前续验租约。
+
+受保护公共工厂只用 V3，逐店映射唯一且须在网关委托范围，按动作限单店系统身份。WFS_V3_EXCLUSIVE 默认关闭，只有旧消费者、租约、延迟消息和旧出站授权已隔离后才能由部署方另行置 1。未置 1 时所有 POST 禁用。WFS_CREATION_MODE 为 off、single 或 batch，off 仅停新建和重试。WFS_V3_LABELS 独立置 1 才允许取唛。GET 和现存 PDF 不依赖写开关。上述均为技术条件，不授人员权限。
+
+- 创建 POST wfs_inbound_shipment_create，原号固定，键 create:<原号>。先查冲突，出站前持久标记，202、429、断连、无法确认的拒绝及保存异常均保箱。成功或明确拒绝不再提交。仅本次调用前确证未发且无相悖台账才可释放；重试时锁定整批，逐票重算资格、核原摘要和版本并重新占箱，全批无未决才处理合格票。
+- 回查 GET inbound_shipments，按提交日覆盖时间窗、店铺和原号逐页核对。网络错误、404 和解析异常不算空，180 秒间隔，十次空后 UNKNOWN 保箱转人工。晚到结果须核对台账店铺、动作、请求摘要、审批和调用身份。回查永不触发创建或取唛。
+- 平台取唛 POST wfs_shipment_label，独立审批台账。按货件箱数守恒，混装归属不明禁取。受保护响应上限 6 MiB，封装后可用 PDF 空间可能更小。按货件号和可提取的 Box / Carton 序号及总数逐页校验，缺证或图像不可读时拒绝存档。存摘要和受控副本，READY 不覆盖。失败仅补唛。
+
+### 错误
+
+401 未登录，403 FORBIDDEN 或 DATA_SCOPE_DENIED，越域对象 404，参数 422。409 包含 WFS_NO_ELIGIBLE_BOXES、WFS_RETRY_UNSAFE、WFS_STORE_MAPPING_AMBIGUOUS、WFS_STORE_NOT_MAPPED、WFS_STORE_NOT_ENABLED、WFS_REVIEW_REQUIRED，既有冲突如 IDEMPOTENCY_KEY_REUSED 仍见 details.reason。503 包含 WFS_CREATION_TASK_NOT_READY、WFS_WRITE_PAUSED、WFS_GATEWAY_UNAVAILABLE、WFS_READBACK_UNAVAILABLE、WFS_LABEL_UNAVAILABLE。异步结果看票级 WFS_RESULT_UNKNOWN、WFS_REVIEW_REQUIRED、WFS_LABEL_UNAVAILABLE、WFS_LABEL_INVALID，不将失败状态当成重试许可。
+
+建单成功后，取唛暂停时新文件保持 PENDING，不增加票级错误。已有失败原因及 READY 文件保留。服务拒绝、传输异常或无法确认箱数归属记 WFS_LABEL_UNAVAILABLE。收到文件后校验不合格记 WFS_LABEL_INVALID。上述情况均保持货件 SUCCEEDED。恢复后仅通过原 actions 的 labels 补缺，成功后清除箱唛错误，不触发 CREATE。
+
+任务必须持有同一有效租约并处于运行中。失租后停止当前任务，不以票级平台错误覆盖已回收状态。已登记尝试未取得可靠终态的创建票保箱并按原号回查。主机最后校验后的冻结和云端转发仍有风险，采用方案 A 核对单票受理、保箱和新旧版本隔离。停写必须先隔离旧消费者和存量连接，不能仅切换环境变量。详见专项 PRP，真实外部写保持关闭。
 
 ## 方案 A · GET /rows
 成功货件的 shipping 提供 message、last_seen_at 和 dispatches。每张发货单含 code、status、shipped_at（优先 actual_delivery_at，其次 delivery_at）、provider_id、numbers 和 last_seen_at。时间按 UTC 返回。作废单不参与发货判断、主单选择或物流查询。有效单中优先选已发货的单据，按实际发货时间（缺失时用领星发货时间）从早到晚排列，无时间的排在同状态组最后，同时间按单号排序。明确待发货的单据不显示发货时间。货件头残留的单号仅在同账号、店铺、货件的明细确认作废时排除。仅有关联作废单时 dispatches 为空，状态为 created。无对应货件时仅提示等待同步。未映射店铺、缺失记录和不属于该来源账号的 SP 不作发货凭证。

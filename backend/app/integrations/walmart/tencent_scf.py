@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from app.integrations.walmart.client import WriteGuard, write_options
 from app.integrations.walmart.public_wire import INLINE_EVENT_MAX
 from app.integrations.walmart.tencent_api import (
     MAX_PUBLIC_SCF_REQUEST_BYTES,
@@ -49,7 +50,9 @@ class TencentScfInvoker:
         self._namespace = namespace
         self._qualifier = qualifier
 
-    def invoke(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    def invoke(
+        self, payload: Mapping[str, Any], *, write_guard: WriteGuard | None = None
+    ) -> Mapping[str, Any]:
         try:
             context = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
             request = {
@@ -69,7 +72,11 @@ class TencentScfInvoker:
                 > MAX_PUBLIC_SCF_REQUEST_BYTES
             ):
                 raise ScfInvokeRejected("SCF_INPUT_TOO_LARGE")
-            response = self._client.request("scf", request)
+            response = self._client.request(
+                "scf",
+                request,
+                **write_options(payload.get("actor"), payload.get("method"), write_guard),
+            )
             result = response.get("Result")
             if not isinstance(result, dict) or result.get("InvokeResult") != 0:
                 raise ScfInvokeRejected("SCF_INVOKE_FAILED")
