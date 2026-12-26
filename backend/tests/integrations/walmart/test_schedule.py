@@ -12,6 +12,11 @@ from app.integrations.walmart.remote_dispatch import REMOTE_COLLECTION_STORES
 from app.modules.walmart_remote.schedule import eligible_schedule, queue_due_stores
 
 
+@pytest.fixture(autouse=True)
+def archive(monkeypatch, tmp_path):
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", str(tmp_path))
+
+
 def test_twice_weekly_pacific_schedule():
     assert eligible_schedule(datetime(2026, 10, 28, 16, 0, tzinfo=UTC)) == "20261028"
     assert eligible_schedule(datetime(2026, 10, 31, 16, 0, tzinfo=UTC)) == "20261031"

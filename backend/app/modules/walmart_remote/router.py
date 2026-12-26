@@ -92,7 +92,11 @@ def list_remote_stores(
         mapping = remote_store_mapping()
     except ApiError:
         mapping = {}
-    approved = approved_stores()
+    try:
+        require_v3()
+        approved = approved_stores()
+    except DispatchRejected:
+        approved = frozenset()
     rows = session.scalars(
         select(LingxingStoreDimension).where(
             LingxingStoreDimension.platform_code == "walmart",
@@ -305,6 +309,12 @@ def request_remote_recovery(
     )
     if item.status != "needs_review" or not item.run_id:
         raise ApiError(code="REMOTE_RECOVERY_NOT_ALLOWED", status_code=409)
+    try:
+        require_v3()
+    except DispatchRejected as error:
+        raise ApiError(code=str(error), status_code=503) from None
+    if item.store_code != code or code not in approved_stores():
+        raise ApiError(code="REMOTE_STORE_DISABLED", status_code=503)
     try:
         recover_remote_job.apply_async(
             args=(str(item.id),),

@@ -38,6 +38,14 @@ def require_v3():
             raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED")
     except GatewayError:
         raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
+    root = Path(os.getenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", ""))
+    if (
+        not root.is_absolute()
+        or root.is_symlink()
+        or not root.is_dir()
+        or not os.access(root, os.R_OK | os.W_OK | os.X_OK)
+    ):
+        raise DispatchRejected("REMOTE_ARCHIVE_INVALID")
 
 
 def approved_stores():

@@ -13,6 +13,7 @@ from app.integrations.walmart.remote_dispatch import DispatchRejected, verify_re
 def case(tmp_path, monkeypatch):
     for name, value in {
         "REMOTE_COLLECTION_ENABLED": "1",
+        "REMOTE_ARCHIVE_ROOT": str(tmp_path),
         "REMOTE_APPROVED_STORES": "HK2612",
         "SCF_STORE_ID_MAP": '{"123":"HK2612"}',
         "PUBLIC_EXECUTION_MODE": "protected-shared",
@@ -134,3 +135,18 @@ def test_recovery_rejects_changed_input(case, monkeypatch):
     with pytest.raises(DispatchRejected, match="CHECKPOINT"):
         pipeline.collect_store_read_only(**a, recover=True)
     assert g.call.call_count == 2
+
+
+@pytest.mark.parametrize("target", ["", "relative", "missing", "file"])
+def test_unavailable_archive_blocks_before_gateway(case, monkeypatch, target):
+    g, a = case
+    root = a["archive_root"]
+    (root / "file").write_bytes(b"invalid")
+    monkeypatch.setenv(
+        "SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT",
+        str(root / target) if target in ("missing", "file") else target,
+    )
+    with pytest.raises(DispatchRejected, match="REMOTE_ARCHIVE_INVALID"):
+        pipeline.authorize_reads("HK2612", a["operations"])
+    g.authorize.assert_not_called()
+    g.call.assert_not_called()
