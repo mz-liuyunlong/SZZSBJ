@@ -21,6 +21,8 @@ from app.modules.finance_cashflow.account_schemas import (
     CashAccountUpdate,
     ManualLineCreate,
     ManualLineCreated,
+    ManualLineEdit,
+    ManualLineEdited,
 )
 from app.modules.finance_cashflow.accounts import (
     AccountAdminService,
@@ -41,6 +43,7 @@ from app.modules.finance_cashflow.fx_sync import (
     start_fx_sync,
 )
 from app.modules.finance_cashflow.journal import EventRejectedError
+from app.modules.finance_cashflow.manual_edit import edit_manual_line
 from app.modules.finance_cashflow.manual_lines import (
     ManualLineRejectedError,
     apply_running_balances,
@@ -761,6 +764,31 @@ def post_manual_line(
             code=ERR_MANUAL_LINE_REJECTED if exc.status_code != 404 else ERR_ACCOUNT_NOT_FOUND,
             status_code=exc.status_code,
             message=exc.message,
+        ) from exc
+    return success_response(request, data=data)
+
+
+@router.patch(
+    "/manual-lines/{line_uid}",
+    response_model=SuccessEnvelope[ManualLineEdited, None],
+    responses=ERRORS,
+    operation_id="editFinanceCashflowManualLine",
+    summary="编辑未审核的手工流水",
+    description="需日记账页面、journal-manual-entry 和资金账户范围，修改文本或类别另验对应权限。",
+)
+def patch_manual_line(
+    line_uid: str,
+    request: Request,
+    session: db_session,
+    principal: Annotated[JournalAccess, Depends(journal_access("manual-entry"))],
+    payload: ManualLineEdit,
+) -> SuccessEnvelope[ManualLineEdited, None]:
+    try:
+        data = edit_manual_line(session, principal, line_uid, payload, get_request_id(request))
+    except ManualLineRejectedError as exc:
+        session.rollback()
+        raise ApiError(
+            code=ERR_MANUAL_LINE_REJECTED, status_code=exc.status_code, message=exc.message
         ) from exc
     return success_response(request, data=data)
 

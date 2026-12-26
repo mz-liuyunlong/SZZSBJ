@@ -915,3 +915,7 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ## 超管业务资格复核
 
 [接口与验收说明](../delivery/permissions-only/business-super-admin.md)覆盖 ADS、采集历史、结算审核、审批补充和清货撤销。沿用会话、权限、范围及原业务事实表，接口字段、来源、粒度和同步条件不变。
+
+### 日记账手工编辑（codex/journal-manual-edit）
+
+仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
