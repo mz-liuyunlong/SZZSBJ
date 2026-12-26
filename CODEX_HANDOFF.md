@@ -1,3 +1,7 @@
+# WFS 结算报表跨日申请修复
+
+基线 7c8bb85f。walmartWfsFeeReports 保持原账期，按 UTC 日结束时间延后结算申请，按平台与本地较晚时间预留 61 分钟间隔，运行摘要显示等待与待核实数量。未决结算单回查无匹配后按小时复查。无迁移、权限或利润口径变化。验证覆盖 UTC 跨日、400 与 429 保留原引用及匹配复用。回退时保留原任务和网关台账，参见 [运行手册](docs/runbooks/finance-wfs-fee-report-sync.md)。
+
 # WM-SSH · PMC 待创建货件 V3 · 2026-12-26
 
 基线 d93349f0。后端 codex/pmc-wfs-v3-resume，前端 wm-ssh-02-20261225。仅交付 PMC 创建、原号回查与取唛。保留分票、箱位、角色、来源和店铺范围，补唛沿用 actions，绝不调用创建。数据中心采集与财务另行实施。无数据库变更。见 [PRP](PRPs/pmc-wfs-creation-v3.md) 和 [API](docs/api/pmc-wfs-pending-creation-api.md)。

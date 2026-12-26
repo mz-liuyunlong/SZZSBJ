@@ -775,6 +775,14 @@ def test_manual_run_plans_before_one_am_and_records_who_pressed(
     if planned:
         assert {(j.origin, j.requested_by) for j in jobs} == {("manual", "u-fin")}
         assert {j.report_type for j in jobs} == {SETTLEMENT, STORAGE}
+        assert "等待截止日结束" in run.error_message
+        for job in jobs:
+            if job.report_type == SETTLEMENT:
+                assert job.next_action_at == datetime(2026, 12, 13, tzinfo=UTC)
+                assert all(item.job_id != job.id for item in sent)
+                job.walmart_status = "SUBMIT_UNKNOWN"
+        session.flush()
+        assert handler._job_health(early, CODES)[1:] == (2, 0)
 
 
 # ---------------------------------------------------------------- 线路（刘云龙终审 #427）
@@ -818,11 +826,11 @@ def test_route_not_ready_is_not_counted_and_flagged_after_an_hour(session, setti
     assert steps.not_ready_since(job) == T0
     assert job.next_action_at == T0 + steps.NOT_READY_RETRY
     handler = WalmartWfsFeeReportsHandler(session, clock=lambda: clock.now)
-    assert handler._long_not_ready(T0 + timedelta(minutes=30), {A: "ZZ1"}) == []
+    assert handler._job_health(T0 + timedelta(minutes=30), {A: "ZZ1"})[0] == []
     clock.now = job.next_action_at
     assert _tick(session, ctx, clock) == ["not_ready"]
     assert steps.not_ready_since(job) == T0  # 起始时间不动
-    assert handler._long_not_ready(T0 + timedelta(minutes=61), {A: "ZZ1"}) == [
+    assert handler._job_health(T0 + timedelta(minutes=61), {A: "ZZ1"})[0] == [
         "ZZ1:WFS_REPORT_ROUTE_SSH_FAILED"
     ]
     # 线路恢复：照常下单，未就绪标记清掉
