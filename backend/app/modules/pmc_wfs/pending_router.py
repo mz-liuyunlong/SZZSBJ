@@ -1,8 +1,7 @@
 """待创建货件。所有入口检查页面权限，预览也接受原创建权。
 多票需同时具备创建和批量权限。重试、回查、补取、下载和打印独立授权。
 
-C2a：列表（``/rows``、``/options``）。C2b：确认创建后直接发 Walmart（Rocky 2026-12-08：
-按权限，不再逐张批准），是否真的调 Walmart 由服务器变量 ``WFS_CREATION_MODE`` 决定（默认 off）。
+确认创建按角色动作和数据范围授权，由任务中心通过公共网关 V3 执行。
 """
 
 from datetime import date
@@ -124,7 +123,8 @@ def _response(request: Request, data, actor: Principal, gateway, caps=None):
             "source_tables": SOURCE_TABLES,
             "creation_enabled": bool(gateway.enabled),
             "creation_reason": None if gateway.enabled else gateway.reason,
-            "creation_mode": getattr(gateway, "mode", "off"),
+            # Legacy response only. The client uses per-action capabilities.
+            "creation_mode": "batch" if gateway.enabled else "off",
             "can_create": has_permission(actor, CREATE_PERMISSION),
             "can_view_store_settings": has_permission(actor, STORE_SETTINGS_VIEW),
             "pending_from": pending_from().isoformat(),

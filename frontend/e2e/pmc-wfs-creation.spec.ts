@@ -2756,5 +2756,6 @@ test("导航帮助按钮按现有机制新标签页打开帮助页且 SOP 可读
   await expect(helpPage.getByText(/已保存为就绪的箱唛 PDF/)).toBeVisible();
   await expect(helpPage.getByText(/58\.00×40\.00×45\.00 cm \/ 3\.00 kg/)).toBeVisible();
   await expect(helpPage.getByRole("heading", { name: "常见提示" })).toBeVisible();
+  await expect(helpPage.getByText(/创建多票需要同时具备创建和批量创建权限/)).toBeVisible();
   await helpPage.close();
 });

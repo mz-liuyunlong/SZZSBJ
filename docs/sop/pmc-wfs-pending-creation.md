@@ -13,7 +13,7 @@
 
 ## 2. 权限矩阵
 
-权限键保持现有角色体系，不新增或修改授权。超级管理员以 `permissions` 含 `"*"`（或后端 `is_super_admin`）放行全部业务权限；技术约束与能力开关仍然生效。
+权限键保持现有角色体系，不新增或修改授权。超级管理员以 `permissions` 含 `"*"`（或后端 `is_super_admin`）放行全部业务权限；网关委托、店铺映射、回查任务就绪、占箱和防重校验仍然生效。创建、分票、重试、回查、获取和补取箱唛均不读取业务开关环境变量。
 
 | 动作 | 权限 |
 |---|---|
@@ -64,7 +64,7 @@
 - 「部分成功」：保留逐票 / 逐货件行与操作标签，不新增汇总行 / 弹窗；成功票禁止重建。
 - 十次空结果、超时、仅状态标记都不得自动判失败放箱或重发；结果不明保持占箱、只读回查或转人工；晚到成功归 `ACCEPTED` 且不重复建单。
 
-## 5. 停发与可用性分离
+## 5. 各动作的可用条件
 
 - 创建按钮本身只按权限与选择启用（`preview` 或 `create` 可勾选 / 预览 / 打开弹窗；未选时提示先勾选；仅预览者原因常显按钮旁），不使用 `/rows`、`/options` 的 meta 置灰。创建能力在弹窗内只认当前店铺 `GET /creation-defaults` 的新鲜响应 `meta.capabilities`：请求未决 / 重新校验中（含缓存已有旧结果，如重新打开弹窗或切换店铺）确认禁用并显示加载 / 校验中原因；失败（503 / 网络等）确认禁用并显示错误；响应店铺 `store_id` 或 `source_account_ref` 与当前 `row.order` 不一致时确认禁用并显示身份不一致原因；已载入但 capabilities 缺失 / 非法时显示「后端未提供安全能力信息」；`capabilities.create.enabled = false` 时禁确认并显示原因；只有当前 query 成功且非 fetching、身份匹配、`create.enabled === true`、具 `create` 权限、多票 batch 条件满足且已核对分箱时才可确认。切换店铺 / 来源账号或 rows 身份变化时组件状态与查询隔离（queryKey 用 `rows[0].order.source_account_ref/store_id`，父页 key 与内部重置清空 filled/preview/error 等），前一店铺晚到响应与旧店缓存不得覆盖或放开当前禁用店铺。核对分箱 / 预览不因 create 能力关闭或 defaults 未决 / 失败而禁用。
 - 停创建不挡已发 / 未决票只读回查：仅需 `view` + `reconcile` 权限，且该操作详情（`GET /creation-operations/{id}`）的 `meta.capabilities.reconcile.enabled = true`、详情 tickets 为 `UNRESOLVED`（或只读回查适用场景）时「立即回查」保持可用；不叠加 create / retry 能力或权限。停止创建、没有创建 / 重试权限都不阻挡回查。详情未载入 / 失败 / 缺失能力时 fail-closed 并显示原因。
@@ -93,7 +93,7 @@
 | 503 `WFS_LABEL_UNAVAILABLE` | 货件已创建，箱唛获取失败，请补取箱唛；补取动作提示箱唛服务暂不可用 |
 | 503 `WFS_EXECUTION_DISABLED` | 建 WFS 货件的功能还没打开；没有创建货件，也没有占用箱子 |
 | 403（按动作） | 没有对应动作权限或不在数据范围；不再把全部 403 说成「没有创建权限」 |
-| 旧码 | 保留 `WFS_SINGLE_MODE_ONE_SHIPMENT`、`WFS_STORE_NOT_MAPPED`、`WFS_STORE_NOT_ENABLED`、`WFS_SUBMITTING`、`WFS_BOXES_OCCUPIED_OR_INVALID`、`WFS_DISPATCH_FAILED`、`WFS_CREATION_TASK_NOT_READY`、`WFS_CONFIRMATION_REQUIRED`、`WFS_NOTHING_TO_RETRY`、分票/版本冲突、`WFS_PLATFORM_REJECTED` 等映射 |
+| 旧码 | 保留 `WFS_STORE_NOT_MAPPED`、`WFS_STORE_NOT_ENABLED`、`WFS_SUBMITTING`、`WFS_BOXES_OCCUPIED_OR_INVALID`、`WFS_DISPATCH_FAILED`、`WFS_CREATION_TASK_NOT_READY`、`WFS_CONFIRMATION_REQUIRED`、`WFS_NOTHING_TO_RETRY`、分票/版本冲突、`WFS_PLATFORM_REJECTED` 等映射 |
 
 未知错误码回退为按动作的安全通用提示，不猜测新字段；网络超时 / 结果不明提示先查看创建记录并等待回查，切勿重复创建。
 
