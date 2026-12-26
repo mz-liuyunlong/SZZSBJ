@@ -115,7 +115,8 @@ def build_system_gtin_input(
         .where(
             WalmartListingDimension.source_account_ref == source_account_ref,
             WalmartListingDimension.store_id == store_id,
-            WalmartListingDimension.platform_code == "walmart",
+            # Lingxing listings use 10008, while normalized rows use walmart.
+            WalmartListingDimension.platform_code.in_(("10008", "walmart")),
         )
         .order_by(WalmartListingDimension.item_id)
         .limit(100001)
