@@ -150,3 +150,68 @@ def test_unavailable_archive_blocks_before_gateway(case, monkeypatch, target):
         pipeline.authorize_reads("HK2612", a["operations"])
     g.authorize.assert_not_called()
     g.call.assert_not_called()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_inventory_overlap_never_publishes(case, resume):
+    g, a = case
+    a["operations"] = ("wfs_inventory",)
+
+    def page(skus, qty):
+        return reply(
+            {
+                "inventory": [
+                    {
+                        "itemInformation": {"sku": sku, "itemID": sku},
+                        "inventoryData": {"availableUnits": qty},
+                    }
+                    for sku in skus
+                ]
+            },
+            headers={"totalCount": 4},
+        )
+
+    g.call.side_effect = [page("AB", 1), *([TimeoutError()] if resume else []), page("BC", 2)]
+    if resume:
+        with pytest.raises(DispatchRejected, match="REQUEST_FAILED"):
+            pipeline.collect_store_read_only(**a)
+    with pytest.raises(DispatchRejected, match="IDENTITY_INVALID"):
+        pipeline.collect_store_read_only(**a, recover=resume)
+    assert not (a["archive_root"] / "daily").exists()
+    assert not (a["archive_root"] / a["store_code"] / a["run_id"]).exists()
+    assert [v.kwargs["params"]["offset"] for v in g.call.call_args_list] == (
+        [0, 2, 2] if resume else [0, 2]
+    )
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_inventory_gtin_from_unique_item_only(case, monkeypatch, nested):
+    g, a = case
+    a["operations"] = ("wfs_inventory", "inventory_log")
+    monkeypatch.setattr(
+        pipeline, "_inputs", lambda *_: [("1", ""), ("2", ""), ("3", "01234567890123")]
+    )
+
+    def item(sku, i, gtin):
+        if nested:
+            return {"itemInformation": {"itemID": i, "sku": sku, "gtin": gtin}}
+        return {"itemId": i, "sku": sku, "gtin": gtin}
+
+    g.call.side_effect = [
+        reply(
+            {
+                "inventory": [
+                    item("A", 1, "01234567890121"),
+                    item("B", 2, "01234567890122"),
+                    item("C", 2, "01234567890124"),
+                ]
+            }
+        ),
+        reply({"inventoryLog": [{"sku": "A"}, {"sku": "A"}]}),
+        reply({"inventoryLog": []}),
+    ]
+    pipeline.collect_store_read_only(**a)
+    assert [v.kwargs["params"]["gtin"] for v in g.call.call_args_list[1:]] == [
+        "01234567890121",
+        "01234567890123",
+    ]

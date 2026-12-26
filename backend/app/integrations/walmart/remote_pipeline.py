@@ -99,6 +99,26 @@ def _inputs(store_code, store_id, account):
             return [(r["item_id"], r["gtin"].strip()) for r in csv.DictReader(handle)]
 
 
+def _inventory_fields(row):
+    # The daily feed nests these fields. Older responses can be flat.
+    info = row.get("itemInformation", {})
+    if not isinstance(info, dict):
+        raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+
+    def field(*names):
+        values = {
+            str(source[name]).strip()
+            for source in (info, row)
+            for name in names
+            if source.get(name) not in (None, "")
+        }
+        if len(values) > 1:
+            raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+        return next(iter(values), "")
+
+    return field("sku"), field("offerID", "offerId"), field("itemID", "itemId"), field("gtin")
+
+
 def _queries(inputs, stock, day, start):
     # Only fill missing GTINs from a unique match in this same run and store.
     resolved = set()
@@ -274,6 +294,7 @@ def _publish(folder, local, identity, inputs, gateway, actor):
     start = (day - timedelta(days=89)).isoformat()
     shipments = {}
     stock = {}
+    inventory_keys = set()
     files = {}
     outcomes = {}
     with tempfile.TemporaryDirectory(dir=local.parent) as tmp:
@@ -299,8 +320,22 @@ def _publish(folder, local, identity, inputs, gateway, actor):
                 for query in queries:
                     for row in pages.fetch(key, query, output):
                         count += 1
-                        if key == "wfs_inventory" and row.get("itemId") and row.get("gtin"):
-                            stock.setdefault(str(row["itemId"]), set()).add(str(row["gtin"]))
+                        if key == "wfs_inventory":
+                            # Rebuild the same identity set from cached pages on resume.
+                            # Movements can legitimately repeat a SKU, so only check stock.
+                            sku, offer, item, gtin = _inventory_fields(row)
+                            identity_key = (
+                                ("sku", sku)
+                                if sku
+                                else ("offer", offer)
+                                if offer
+                                else ("item", item)
+                            )
+                            if not identity_key[1] or identity_key in inventory_keys:
+                                raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+                            inventory_keys.add(identity_key)
+                            if item and gtin:
+                                stock.setdefault(item, set()).add(gtin)
                         if key == "inbound_shipments":
                             sid = row.get("shipmentId")
                             if not isinstance(sid, str) or not sid.strip() or sid in shipments:
