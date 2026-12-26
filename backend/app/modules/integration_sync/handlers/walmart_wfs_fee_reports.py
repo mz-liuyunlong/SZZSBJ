@@ -126,7 +126,7 @@ class WalmartWfsFeeReportsHandler:
             claimed = claim_due(
                 self.session, now, max_steps=steps, store_ids=frozenset(stores), job_ids=job_ids
             )
-            not_ready = self._long_not_ready(now, stores, job_ids)
+            not_ready, pending, waiting = self._job_health(now, stores, job_ids)
             if scoped:
                 items = self.repository.list_work_items_for_run(run.id)
                 for item in items:
@@ -191,6 +191,11 @@ class WalmartWfsFeeReportsHandler:
             and now.astimezone(SHANGHAI).hour < PLAN_FROM_HOUR
         ):
             run.error_message += " 上海 01:00 前仅推进已有任务，建议每 5 分钟运行一次"
+        if run.status == "succeeded":
+            if pending:
+                run.error_message += f" 结算报表 {pending} 份待核实受理结果，核实前仅回查"
+            if waiting:
+                run.error_message += f" 结算报表 {waiting} 份等待截止日结束（北京时间次日 08:00）"
         self.session.commit()
         logger.info(
             "wfs_report_tick run_id=%s planned=%s dispatched=%s failed=%s",
@@ -201,12 +206,19 @@ class WalmartWfsFeeReportsHandler:
         )
         return run.status
 
-    def _long_not_ready(self, now: datetime, stores: Mapping[str, str], job_ids=None) -> list[str]:
-        """同一家店有任务连续超过 1 小时线路没就绪：返回「店铺代码:错误码」（导师回复 28）。"""
+    def _job_health(
+        self, now: datetime, stores: Mapping[str, str], job_ids=None
+    ) -> tuple[list[str], int, int]:
+        """按本轮可见范围汇总线路超时、待核实和等待 UTC 日结束的任务。"""
         from sqlalchemy import select
 
         from app.modules.wfs_fees.report_models import ACTIVE_STATUSES, WalmartWfsReportJob
-        from app.modules.wfs_fees.report_sync.steps import NOT_READY_ALERT, not_ready_since
+        from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, submission_ready_at
+        from app.modules.wfs_fees.report_sync.steps import (
+            NOT_READY_ALERT,
+            SUBMIT_UNKNOWN,
+            not_ready_since,
+        )
 
         jobs = self.session.scalars(
             select(WalmartWfsReportJob).where(
@@ -216,11 +228,23 @@ class WalmartWfsFeeReportsHandler:
             )
         ).all()
         found: dict[str, str] = {}
+        pending = waiting = 0
         for job in jobs:
+            if job.report_type == SETTLEMENT and job.status == "queued":
+                if (
+                    job.walmart_status == SUBMIT_UNKNOWN
+                    or job.error_code == "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+                ):
+                    pending += 1
+                elif (
+                    not job.request_id
+                    and submission_ready_at(job.report_type, job.period_end, now) > now
+                ):
+                    waiting += 1
             since = not_ready_since(job)
             if since is not None and now - since >= NOT_READY_ALERT:
                 found.setdefault(job.store_code, job.error_code or "WFS_REPORT_ROUTE_NOT_READY")
-        return [f"{code}:{error}" for code, error in sorted(found.items())]
+        return [f"{code}:{error}" for code, error in sorted(found.items())], pending, waiting
 
     def follow_up(self) -> int:
         """One due step per scheduler tick, no new planning or unscoped job discovery."""

@@ -20,6 +20,7 @@ from app.modules.wfs_fees.report_sync.planner import (
     ExistingJob,
     PlannedJob,
     plan,
+    submission_ready_at,
 )
 from app.modules.wfs_fees.report_sync.storage_periods import states
 from app.modules.wfs_fees.service import SOURCE_REF
@@ -112,7 +113,7 @@ def schedule(
                 origin=origin,
                 requested_by=requested_by,
                 status="queued",
-                next_action_at=now,
+                next_action_at=submission_ready_at(item.report_type, item.period_end, now),
                 created_at=now,
                 updated_at=now,
             )

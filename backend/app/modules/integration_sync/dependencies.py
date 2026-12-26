@@ -52,31 +52,29 @@ def require_source_account_scope(
             configured_refs
             or IntegrationSyncRepository(session).list_configured_source_account_refs()
         )
-        try:
-            user_id = int(principal.user_id)
-        except (TypeError, ValueError):
+        if not principal.user_id.isdecimal():
             # Only the dedicated preview principal may use configured in-memory
             # scope. Every other principal must resolve to a persisted IAM user;
             # otherwise a forged non-numeric id could inherit the full registry.
             allowed = frozenset()
         else:
-            if "*" in principal.permissions:
-                allowed = configured_refs
-            else:
-                scoped_values = RbacRepository(session).resolve_user_data_scope(
-                    user_id=user_id,
-                    scope_type="source_account",
+            scoped_values = (
+                {"*"}
+                if "*" in principal.permissions
+                else RbacRepository(session).resolve_business_scope(
+                    principal, scope_type="source_account"
                 )
-                if "*" in scoped_values:
-                    allowed = configured_refs
-                elif scoped_values:
-                    allowed = frozenset(scoped_values).intersection(configured_refs)
-                else:
-                    allowed = frozenset()
+            )
+            allowed = (
+                configured_refs
+                if "*" in scoped_values
+                else frozenset(scoped_values).intersection(configured_refs)
+            )
 
     # A global cross-store publishing task must not be executable by a partial-scope user.
     if "system:woo-auto-publish" in allowed and (
-        principal.user_id == PREVIEW_PRINCIPAL_ID or "*" not in principal.permissions
+        principal.user_id == PREVIEW_PRINCIPAL_ID
+        or (not principal.is_business_super_admin and "*" not in principal.permissions)
     ):
         allowed = frozenset(allowed) - {"system:woo-auto-publish"}
     if "system:listing-evaluation" in allowed:

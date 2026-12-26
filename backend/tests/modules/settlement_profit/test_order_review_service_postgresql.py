@@ -135,6 +135,50 @@ def test_periods_and_lines_listing(session: Session) -> None:
     assert all(t.translated for t in types)
 
 
+def test_type_options_preserve_long_arrays_duplicates_and_current_scope(session: Session) -> None:
+    prepare_pending(session)
+    row = session.scalars(select(SettlementOrderLine)).one()
+    known = "Sale|Purchase|Product Price"
+    # 不可压缩的超宽数组不能因为新增索引导致写入失败。
+    unknown = [hashlib.sha256(str(i).encode()).hexdigest() for i in range(100)]
+    for values in ([], [known, known], unknown + [known, known]):
+        row.transaction_types = values
+        session.flush()
+        options = service.transaction_types(session)
+        assert [item.code for item in options] == sorted(set(values))
+        assert {item.code for item in options if item.translated} == set(values) & {known}
+    row.source_account_ref = "other"
+    session.flush()
+    assert not service.transaction_types(session)
+    row.source_account_ref = base.ACCOUNT
+    row.is_current = False
+    session.flush()
+    assert not service.transaction_types(session)
+
+
+def test_type_groups_seek_across_duplicates_and_overflow(session: Session) -> None:
+    prepare_pending(session)
+    line = SettlementOrderLine
+    row = session.scalars(select(line)).one()
+    row.transaction_types = []
+    values = {
+        c.name: getattr(row, c.name)
+        for c in line.__table__.columns
+        if c.name not in {"id", "line_key", "transaction_types"}
+    }
+    long_code = "x" * 800
+    groups = [["b"], ["b"], ["a", "b"], ["b", "c"], ["b", long_code]]
+    for i, group in enumerate(groups):
+        session.add(line(**values, line_key=f"test-{i}", transaction_types=group))
+    session.flush()
+    assert [t.code for t in service.transaction_types(session)] == ["a", "b", "c", long_code]
+    row.is_current = False
+    for other in session.scalars(select(line).where(line.line_key != row.line_key)):
+        other.is_current = long_code in other.transaction_types
+    session.flush()
+    assert [t.code for t in service.transaction_types(session)] == ["b", long_code]
+
+
 def test_period_store_name_comes_from_store_dimension_only(session: Session) -> None:
     """期列表的店铺名只从店铺维表取；维表没有这家店时为空，页面显示店铺 ID（Rocky 2026-12-01）。"""
     prepare_pending(session)
@@ -1833,3 +1877,18 @@ def test_cost_history_lists_every_change_newest_first(session: Session) -> None:
     assert (history[0].field, history[0].replaces_entry_id) == ("head", first.entry.id)
     assert (history[1].status, history[1].revoke_reason) == ("revoked", service.REPLACED_REASON)
     assert history[1].before["purchase_cny"] == "3.0000"
+
+
+def test_super_admin_can_finish_own_order_review(session: Session) -> None:
+    row = prepare_pending(session)
+    for stage, status in (("first", "first_passed"), ("final", "final_passed")):
+        result = service.review_lines(
+            session,
+            ReviewRequest(review_ids=[row.id], stage=stage, decision="pass"),
+            actor="17",
+            actor_role=stage,
+            request_id=None,
+            allow_same_reviewer=True,
+        )
+        assert result.items[0].review_status == status
+    assert row.first_reviewed_by == row.final_reviewed_by == "17"

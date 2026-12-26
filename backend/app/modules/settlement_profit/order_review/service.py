@@ -1,6 +1,6 @@
 """订单审核服务层（PRP §7、§8.4）：期列表、订单行、精确搜索、交易类型、录成本、审核、重算。
 
-写操作留痕（actor_id / actor_role / request_id），审核记录只增不改；同一人不可对同一行既初审
+写操作留痕（actor_id / actor_role / request_id），审核记录只增不改；普通用户不可对同一行既初审
 又终审；已结账的月拒绝写。
 """
 
@@ -18,12 +18,14 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     BigInteger,
     Date,
+    Text,
     and_,
     bindparam,
     case,
     cast,
     column,
     func,
+    literal,
     not_,
     or_,
     select,
@@ -890,19 +892,35 @@ def lookup(session: Session, *, kind: str, q: str, limit: int) -> LookupData:
 
 def transaction_types(session: Session) -> list[TransactionTypeRead]:
     """当前订单行里实际出现过的交易类型，附中文名；没翻译的 translated=false。"""
+    # 与两个局部索引的分界保持一致。超长数组仍查原行，避免宽索引键阻断重算写入。
+    line = SettlementOrderLine
+    current = select(line.transaction_types).where(
+        line.source_account_ref == SOURCE_REF, line.is_current.is_(True)
+    )
+    size = func.octet_length(cast(line.transaction_types, Text))
+    limit = literal(768, literal_execute=True)
+    # 短数组重复率高。沿 (来源, 数组) 索引每次只取严格大于上一组的首行，
+    # 避免 PostgreSQL 14 对所有当前行回表并将宽数组排序落盘。
+    small = current.where(size <= limit).order_by(line.transaction_types).limit(1)
+    first = small.subquery()
+    groups = select(first.c.transaction_types).cte("type_groups", recursive=True)
+    following = (
+        small.where(line.transaction_types > groups.c.transaction_types).correlate(groups).lateral()
+    )
+    groups = groups.union_all(
+        select(following.c.transaction_types).select_from(groups).join(following, true())
+    )
+    # 长数组仍全量保留，展开后按原规则去重，跨组共享的类型只返回一次。
+    arrays = select(groups.c.transaction_types).union_all(current.where(size > limit)).subquery()
     element = (
-        func.jsonb_array_elements_text(cast(SettlementOrderLine.transaction_types, JSONB))
+        func.jsonb_array_elements_text(arrays.c.transaction_types)
         .table_valued("value")
         .lateral("tx")
     )
     rows = session.execute(
         select(element.c.value)
-        .select_from(SettlementOrderLine)
+        .select_from(arrays)
         .join(element, true())
-        .where(
-            SettlementOrderLine.source_account_ref == SOURCE_REF,
-            SettlementOrderLine.is_current.is_(True),
-        )
         .distinct()
         .order_by(element.c.value)
     ).all()
@@ -2126,6 +2144,7 @@ def review_lines(
     actor_role: str,
     request_id: str | None,
     idempotency_key: str | None = None,
+    allow_same_reviewer: bool = False,
 ) -> ReviewResultData:
     if payload.decision in {"reject"} and not (payload.comment or "").strip():
         raise OrderReviewError(422, ERR_VALIDATION, "退回必须填原因")
@@ -2202,6 +2221,7 @@ def review_lines(
                 request_id,
                 key,
                 entry_pending=line.id in pending_entry,
+                allow_same_reviewer=allow_same_reviewer,
             )
         except OrderReviewError as exc:
             items.append(
@@ -2324,6 +2344,7 @@ def _apply_review(
     idempotency_key: str | None = None,
     *,
     entry_pending: bool = False,
+    allow_same_reviewer: bool = False,
 ) -> None:
     if month_is_closed(session, store_id=review.store_id, bill_month=review.bill_month):
         raise OrderReviewError(409, ERR_MONTH_CLOSED, "该月已结账，先解锁")
@@ -2374,7 +2395,7 @@ def _apply_review(
         else:
             if status != "first_passed":
                 raise OrderReviewError(409, ERR_STAGE_ORDER, "终审前须初审")
-            if review.first_reviewed_by == actor:
+            if review.first_reviewed_by == actor and not allow_same_reviewer:
                 raise OrderReviewError(409, ERR_SAME_REVIEWER, "同一人不能既初审又终审")
             review.final_reviewed_by = actor
             review.final_reviewed_at = utc_now()

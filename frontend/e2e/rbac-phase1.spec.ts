@@ -31,10 +31,12 @@ for (const [path, help, name] of pages) {
           data = [{ id: "13", role_key: "demo", name: "样例", user_count: 1, version: 1, is_system: false, permission_keys: [] }];
         } else if (url.endsWith("/catalog")) {
           data = { modules: [], version: "v2" };
+        } else if (grant && help === "clearance-center" && url === "/api/clearance/applications") {
+          data = { items: [], total: 0, page: 1, page_size: 20 };
         } else if (url.endsWith("/lines")) {
           data = { items: [], total: 0 };
         } else if (!url.includes("/cashflow/") && !url.includes("/walmart-remote/")) {
-          await route.fulfill({ status: 403, json: { success: false, error: { code: "FORBIDDEN" }, request_id: "test" } });
+          await route.fulfill({ status: 403, json: { success: false, data: null, error: { code: "FORBIDDEN", message: "无权限", details: null }, meta: null, request_id: "test" } });
           return;
         }
         await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });

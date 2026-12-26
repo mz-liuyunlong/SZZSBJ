@@ -399,3 +399,75 @@ def test_deferral_preserves_ledger_evidence(session, settings, shared, outcome):
     else:
         assert _tick(session, ctx, clock) == ["pending_review"]
         assert job.submit_attempts == 1 and "report_request_create" not in ctx.calls
+
+
+def test_settlement_waits_for_complete_utc_day(session, settings, shared):  # noqa: F811
+    midnight = (T0 + timedelta(days=1)).replace(hour=0)
+    clock = Clock(midnight - timedelta(seconds=1))
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    job = _job(session, store_code=CODE, period=(T0.date() - timedelta(days=44), T0.date()))
+    assert _tick(session, ctx, clock) == ["deferred_utc_window"]
+    assert job.next_action_at == midnight and job.submit_attempts == 0
+    assert job.submission_ref is None and not shared.call.called
+    clock.now = midnight
+    shared.call.side_effect = [
+        _Result(200, {"requests": []}),
+        _Result(200, {"requestId": "new1", "requestStatus": "RECEIVED"}),
+    ]
+    assert _tick(session, ctx, clock) == ["submitted"]
+    assert job.submit_attempts == 1 and job.request_id == "new1"
+
+
+@pytest.mark.parametrize("http_status", [400, 429])
+def test_unproven_rejection_only_reads_back(session, settings, shared, http_status):  # noqa: F811
+    clock = Clock(T0)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    job = _job(session, store_code=CODE, last_post_at=T0 - timedelta(hours=2), submit_attempts=1)
+    key = job.submission_ref = receipt.reference(job)
+    session.add(
+        persistence.WalmartWriteLedgerEntry(
+            idempotency_key=key,
+            approval_ref=key,
+            store_code=CODE,
+            operation_key="report_request_create",
+            actor_uid=store_route.GATEWAY_ACTOR,
+            request_sha256="0" * 64,
+            outcome="unknown",
+            status_code=http_status,
+        )
+    )
+    session.commit()
+    shared.call.return_value = _Result(200, {"requests": []})
+    assert _tick(session, ctx, clock) == ["pending_review"]
+    assert job.next_action_at == T0 + timedelta(hours=1)
+    assert job.submission_ref == key and job.submit_attempts == 1
+    clock.now = job.next_action_at
+    shared.call.return_value = _Result(
+        200, {"requests": [_requested("found1", (job.period_start, job.period_end), "READY", T0)]}
+    )
+    assert _tick(session, ctx, clock) == ["reused"]
+    assert job.request_id == "found1" and job.error_code is None
+    assert ctx.calls == ["report_requests_list", "report_requests_list"]
+
+
+@pytest.mark.parametrize("provider_delay", [0, 9])
+def test_settlement_rate_uses_later_provider_submission(session, settings, shared, provider_delay):  # noqa: F811
+    clock = Clock(T0)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    previous = (T0.date() - timedelta(days=12), T0.date() - timedelta(days=2))
+    intent = T0 - timedelta(hours=1)
+    _job(session, store_code=CODE, period=previous, status="imported", last_post_at=intent)
+    job = _job(session, store_code=CODE)
+    accepted = intent + timedelta(seconds=provider_delay)
+    listed = _Result(200, {"requests": [_requested("prior", previous, "READY", accepted)]})
+    shared.call.side_effect = [
+        listed,
+        listed,
+        _Result(200, {"requestId": "next1", "requestStatus": "RECEIVED"}),
+    ]
+    assert _tick(session, ctx, clock) == ["deferred_rate_window"]
+    assert job.next_action_at == accepted + timedelta(minutes=61)
+    assert job.submit_attempts == 0 and ctx.calls == ["report_requests_list"]
+    clock.now = job.next_action_at
+    assert _tick(session, ctx, clock) == ["submitted"]
+    assert job.request_id == "next1" and job.submit_attempts == 1

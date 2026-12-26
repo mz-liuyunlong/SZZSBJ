@@ -303,7 +303,13 @@ def supplement(
         )
     if not allowed:
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
-    ApprovalService(session).supplement(approval_id, payload, accounts, principal.user_id)
+    ApprovalService(session).supplement(
+        approval_id,
+        payload,
+        accounts,
+        principal.user_id,
+        allow_other_applicant=principal.is_business_super_admin,
+    )
     return success_response(request, data={"updated": True}, meta=None)
 
 

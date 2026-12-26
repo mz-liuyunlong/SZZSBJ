@@ -22,7 +22,7 @@ from app.modules.integration_sync.schemas import Reason, StrictSchema
 from app.modules.integration_sync.walmart_wfs_fee_catalog import WALMART_WFS_FEE_SYNC_SPEC
 from app.modules.wfs_fees.report_models import ACTIVE_STATUSES, WalmartWfsReportJob
 from app.modules.wfs_fees.report_sync import storage_periods, store_route
-from app.modules.wfs_fees.report_sync.planner import DONE_OK, NEEDS_PERSON
+from app.modules.wfs_fees.report_sync.planner import DONE_OK, NEEDS_PERSON, submission_ready_at
 from app.modules.wfs_fees.service import SOURCE_REF
 
 StoreId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,32}$")]
@@ -343,7 +343,7 @@ def prepare_jobs(
                 origin="manual",
                 requested_by=run.requested_by,
                 status="queued",
-                next_action_at=now,
+                next_action_at=submission_ready_at(target.report_type, target.end, now),
                 created_at=now,
                 updated_at=now,
             )
