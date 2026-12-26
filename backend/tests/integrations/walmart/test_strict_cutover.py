@@ -17,7 +17,6 @@ from scripts import audit_walmart_strict_cutover as audit
 def test_audit_separates_source_from_deployment(capsys, monkeypatch):
     for key in audit.OLD_SETTINGS:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
     audit.main()
     output = capsys.readouterr().out
     assert "BUSINESS_SSH_SOURCE_CHECK=PASS" in output
@@ -50,8 +49,7 @@ def test_reintroduced_transport_fails_audit(tmp_path, source):
 
 
 def test_strict_mode_requires_verified_v3_executor(monkeypatch, tmp_path):
-    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "legacy")
     with pytest.raises(remote_dispatch.DispatchRejected, match="REMOTE_V3_EXECUTOR_REQUIRED"):
         remote_pipeline.collect_store_read_only(
             store_code="HK2612", operations=("wfs_inventory",), archive_root=tmp_path
@@ -64,9 +62,7 @@ def test_strict_mode_prevents_legacy_scheduling_and_preserves_queued_jobs(monkey
 
     from app.modules.walmart_remote import schedule, tasks
 
-    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "legacy")
     session = Mock()
     monkeypatch.setattr(tasks, "get_session_factory", Mock(side_effect=AssertionError("database")))
     job_id = uuid4()
@@ -76,6 +72,8 @@ def test_strict_mode_prevents_legacy_scheduling_and_preserves_queued_jobs(monkey
         tasks.dispatch_remote_job(job_id)
     tasks.scheduler_tick()
     tasks.execute_remote_job(str(job_id))
+    tasks.recover_remote_job(str(job_id))
+    tasks.recovery_tick()
 
 
 def test_wfs_report_planning_requires_mapping_in_strict_mode(monkeypatch):

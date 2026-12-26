@@ -18,6 +18,7 @@ def test_route_grant(endpoint, parameter, key):
     check = next(d.call for d in route.dependant.dependencies if d.name == parameter)
     principal = Principal("1", frozenset({key}))
     assert check(principal) == principal
+    assert check(Principal("2", frozenset({"*"})))
     for wrong in (
         "page:settings:fee-rules:view",
         "page:data-center:task-center:view",
@@ -27,14 +28,13 @@ def test_route_grant(endpoint, parameter, key):
             check(Principal("1", frozenset({wrong})))
 
 
-def test_disabled_route_never_dispatches(monkeypatch):
+def test_missing_archive_never_dispatches(monkeypatch):
     from unittest.mock import Mock
 
-    from app.modules.walmart_remote.router import create_job, request_remote_recovery
+    from app.modules.walmart_remote.router import create_job
 
-    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", raising=False)
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", raising=False)
     db = Mock()
-    for endpoint in (create_job, request_remote_recovery):
-        with pytest.raises(ApiError, match="REMOTE_COLLECTION_DISABLED"):
-            endpoint(Mock(), Mock(), db, Principal("2", frozenset({"*"})), frozenset({"test"}))
+    with pytest.raises(ApiError, match="REMOTE_ARCHIVE_INVALID"):
+        create_job(Mock(), Mock(), db, Principal("2", frozenset({"*"})), frozenset({"test"}))
     assert not db.mock_calls
