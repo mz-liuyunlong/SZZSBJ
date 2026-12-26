@@ -14,6 +14,10 @@ rules() {
     echo "Business image must not install an SSH client" >&2
     return 1
   fi
+  if grep -Ein 'token[-_ ]broker|walmart-broker-stage|test_walmart_scf_token_bundle' .github/workflows/*.yml; then
+    echo "Retired Walmart token broker must not be built, tested or uploaded" >&2
+    return 1
+  fi
   python3 -B scripts/test_walmart_policy_stage.py
   for script in frontend/build.sh infra/deploy/*.sh; do bash -n "$script"; done
   bash infra/deploy/test-production-policy.sh
