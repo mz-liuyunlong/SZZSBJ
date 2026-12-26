@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## WM2-C · 数据中心沃尔玛四项只读采集
+
+[调用契约与回滚](../tasks/WM2-C.md)。仅变更原接口内部 V3 出站，不新增数据源、字段或迁移。
+
 ## WM-SSH-01 · PMC 待创建货件 V3
 
 [决定](../data-sources/decisions/pmc-wfs-creation-v3-decision.md) · [字典](../data-sources/pmc-wfs-creation-v3-fields.md) · [API](../api/pmc-wfs-pending-creation-api.md)。既有 /api/pmc/wfs/pending-packing 十路由，wfsCreationResultPoll 消费确认快照，经公共 V3 wfs_inbound_shipment_create / inbound_shipments / wfs_shipment_label 写回 ops_wfs_creation_tickets，沿用占箱、事件及审计台账。按账号、店铺和动作鉴权，未决只查。待独立验收，无迁移。

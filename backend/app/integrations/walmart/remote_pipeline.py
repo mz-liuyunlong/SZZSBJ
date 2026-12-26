@@ -1,144 +1,441 @@
-"""Disabled-by-default, owner-controlled remote read-only collection pipeline.
-
-Worker credentials are only used in the protected scheduler process. No token
-is ever put in a task payload, result, database or log.
-"""
+"""Store-bound V3 GET collection. Publish only complete, verified page archives."""
 
 from __future__ import annotations
 
+import csv
+import hashlib
 import json
 import os
+import shutil
 import tempfile
-from datetime import UTC, datetime
+import time
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
 
 from app.db.session import get_session_factory
+from app.integrations.walmart.collector import CollectorError, _sanitize, _total_count
+from app.integrations.walmart.gateway import Actor, GatewayError, public_execution_mode
 from app.integrations.walmart.gtin_input import (
+    GTIN_RE,
     GtinSourceRejected,
     build_gtin_input,
     build_system_gtin_input,
 )
-from app.integrations.walmart.legacy_execution import collect_with_legacy_worker
 from app.integrations.walmart.remote_daily import convert_verified_run
 from app.integrations.walmart.remote_dispatch import (
     ALLOWED_KEYS,
     REMOTE_COLLECTION_STORES,
+    RUN_PATTERN,
     DispatchRejected,
-    parse_routes,
-    require_legacy_worker_route,
+    verify_result,
 )
-from app.integrations.walmart.remote_recovery import cleanup_verified_run
-from app.integrations.walmart.scf_read_factory import RefreshingScfApi
-from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
-from app.integrations.walmart.token_client import store_token_invoker
+from app.integrations.walmart.remote_recovery import _converted_files
+
+
+def require_v3():
+    try:
+        if public_execution_mode(os.environ) == "legacy" or not approved_stores():
+            raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED")
+    except GatewayError:
+        raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
+
+
+def approved_stores():
+    codes = frozenset(
+        x.strip()
+        for x in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
+        if x.strip()
+    )
+    return codes if codes <= REMOTE_COLLECTION_STORES else frozenset()
+
+
+def _gateway():
+    from app.modules.walmart_scf.persistence import build_production_gateway
+
+    return build_production_gateway(get_session_factory())
+
+
+def authorize_reads(code, operations):
+    require_v3()
+    if code not in approved_stores():
+        raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")
+    actor = Actor.system(
+        "walmart-remote-collection", operations=frozenset(operations), store_codes=frozenset({code})
+    )
+    try:
+        gateway = _gateway()
+        for key in operations:
+            op = gateway.authorize(
+                actor=actor, store_code=code, operation_key=key, approval_ref=None
+            )
+            if key not in ALLOWED_KEYS or op.method != "GET" or not op.enabled:
+                raise DispatchRejected("REMOTE_OPERATION_DENIED")
+        return gateway, actor
+    except Exception:
+        raise DispatchRejected("REMOTE_V3_UNAVAILABLE") from None
+
+
+def _inputs(store_code, store_id, account):
+    with tempfile.TemporaryDirectory(prefix="walmart-gtin-") as temp:
+        if os.getenv("SZZSBJ_WALMART_GTIN_SOURCE_MODE", "system") == "system":
+            with get_session_factory()() as session:
+                path = build_system_gtin_input(
+                    session=session,
+                    source_account_ref=account,
+                    store_id=store_id,
+                    directory=Path(temp),
+                )
+        else:
+            path = build_gtin_input(store_code=store_code, store_id=store_id, directory=Path(temp))
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            return [(r["item_id"], r["gtin"].strip()) for r in csv.DictReader(handle)]
+
+
+def _queries(inputs, stock, day, start):
+    # Only fill missing GTINs from a unique match in this same run and store.
+    resolved = set()
+    missing = 0
+    for item, value in inputs:
+        choices = stock.get(item, set())
+        if not value and len(choices) == 1:
+            value = next(iter(choices))
+        if not GTIN_RE.fullmatch(value):
+            missing += 1
+            continue
+        resolved.add(value)
+    if not resolved or len(resolved) > 1000:
+        raise GtinSourceRejected("GTIN_SOURCE_INVALID")
+    return [
+        dict(gtin=g, startDate=start, endDate=day.isoformat()) for g in sorted(resolved)
+    ], missing
+
+
+def _json(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _save(path, obj):
+    # One rename publishes both page and checksum, never an incomplete cursor.
+    data = _json(obj)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(_sha(data).encode() + b"\n" + data)
+    os.replace(tmp.name, path)
+
+
+def _load(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 50 * 1024 * 1024:
+        raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+    digest, _, data = path.read_bytes().partition(b"\n")
+    if digest != _sha(data).encode():
+        raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+    return json.loads(data)
+
+
+def _rows(key, body, params, identity):
+    payload = body.get("payload")
+    if key in ("inventory_log", "wfs_inventory"):
+        field = "inventoryLog" if key == "inventory_log" else "inventory"
+        payload = payload.get(field) if isinstance(payload, dict) else None
+    if not isinstance(payload, list) or len(payload) > params["limit"]:
+        raise DispatchRejected("REMOTE_PAGE_INVALID")
+    for row in [body, *payload]:
+        if (
+            not isinstance(row, dict)
+            or row.get("storeCode", identity["store_code"]) != identity["store_code"]
+            or str(row.get("storeId", identity["store_id"])) != identity["store_id"]
+            or (
+                "shipmentId" in params
+                and row.get("shipmentId", params["shipmentId"]) != params["shipmentId"]
+            )
+            or ("gtin" in params and str(row.get("gtin", params["gtin"])) != params["gtin"])
+        ):
+            raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+    return payload
+
+
+class _Pages:
+    def __init__(self, folder, identity, gateway, actor):
+        self.folder = folder
+        self.identity = identity
+        self.gateway = gateway
+        self.actor = actor
+        self.index = 0
+        existing = {p.name for p in folder.glob("*.page")}
+        self.cached = len(existing)
+        if existing != {f"{i}.page" for i in range(self.cached)}:
+            raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+        self.last = 0.0
+
+    def read(self, key, params):
+        path = self.folder / f"{self.index}.page"
+        request = dict(key=key, params=params, run=_sha(_json(self.identity)))
+        if self.index < self.cached:
+            page = _load(path)
+            if page["request"] != request:
+                raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+            body = page["body"]
+        else:
+            if path.exists() or path.is_symlink():
+                raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+            time.sleep(max(0, self.last + 1.2 - time.monotonic()))
+            self.last = time.monotonic()
+            try:
+                result = self.gateway.call(
+                    self.identity["store_code"], key, actor=self.actor, params=dict(params)
+                )
+            except Exception:
+                raise DispatchRejected("REMOTE_V3_REQUEST_FAILED") from None
+            if not result.ok or result.status_code != 200 or not isinstance(result.data, dict):
+                raise DispatchRejected("REMOTE_V3_REQUEST_FAILED")
+            body, _ = _sanitize(result.data)
+        return path, request, body
+
+    def fetch(self, key, query, output):
+        offset = 0
+        total = None
+        seen = set()
+        for _ in range(100):
+            params = {**query, "limit": 100, "offset": offset}
+            path, request, body = self.read(key, params)
+            rows = _rows(key, body, params, self.identity)
+            for meta in [
+                body,
+                body.get("headers"),
+                body.get("meta"),
+                body.get("pagination"),
+                body.get("payload"),
+            ]:
+                if not isinstance(meta, dict):
+                    continue
+                if (
+                    meta.get("nextCursor")
+                    or meta.get("nextPageToken")
+                    or str(meta.get("offset", offset)) != str(offset)
+                ):
+                    raise DispatchRejected("REMOTE_PAGE_INVALID")
+                if "totalCount" in meta or "totalRecords" in meta or "total" in meta:
+                    count = _total_count(
+                        {
+                            "headers": {
+                                "totalCount": meta.get(
+                                    "totalCount", meta.get("totalRecords", meta.get("total"))
+                                )
+                            }
+                        }
+                    )
+                    if count is None or total not in (None, count):
+                        raise DispatchRejected("REMOTE_TOTAL_CHANGED")
+                    total = count
+            offset += len(rows)
+            digest = _sha(_json(rows))
+            if digest in seen or (
+                total is not None and (offset > total or (not rows and offset < total))
+            ):
+                raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
+            seen.add(digest)
+            more = any(
+                isinstance(m, dict)
+                and (m.get("hasMore") or m.get("nextOffset") or m.get("nextPage"))
+                for m in [
+                    body,
+                    body.get("meta"),
+                    body.get("headers"),
+                    body.get("pagination"),
+                    body.get("payload"),
+                ]
+            )
+            if more and (not rows or total == offset):
+                raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
+            if self.index >= self.cached:
+                _save(path, dict(request=request, body=body))
+            self.index += 1
+            output.write(_json(dict(params=params, body=body)) + b"\n")
+            yield from rows
+            if not more and (offset == total or (total is None and len(rows) < 100)):
+                return
+        raise DispatchRejected("REMOTE_PAGE_LIMIT")
+
+
+def _publish(folder, local, identity, inputs, gateway, actor):
+    pages = _Pages(folder, identity, gateway, actor)
+    day = date.fromisoformat(identity["date"])
+    start = (day - timedelta(days=89)).isoformat()
+    shipments = {}
+    stock = {}
+    files = {}
+    outcomes = {}
+    with tempfile.TemporaryDirectory(dir=local.parent) as tmp:
+        stage = Path(tmp) / "result"
+        (stage / "raw").mkdir(parents=True)
+        for key in identity["endpoints_requested"]:
+            queries = [{}]
+            if key == "inbound_shipments":
+                queries = [
+                    dict(
+                        fromCreateDate=start + "T00:00:00.000Z",
+                        toCreateDate=day.isoformat() + "T23:59:59.999Z",
+                    )
+                ]
+            elif key == "inbound_shipment_items":
+                queries = [dict(shipmentId=s) for s in shipments]
+            elif key == "inventory_log":
+                queries, missing = _queries(inputs, stock, day, start)
+            name = f"raw/{key}.jsonl"
+            before = pages.index
+            count = 0
+            with (stage / name).open("wb") as output:
+                for query in queries:
+                    for row in pages.fetch(key, query, output):
+                        count += 1
+                        if key == "wfs_inventory" and row.get("itemId") and row.get("gtin"):
+                            stock.setdefault(str(row["itemId"]), set()).add(str(row["gtin"]))
+                        if key == "inbound_shipments":
+                            sid = row.get("shipmentId")
+                            if not isinstance(sid, str) or not sid.strip() or sid in shipments:
+                                raise DispatchRejected("REMOTE_SHIPMENT_INVALID")
+                            shipments[sid] = True
+                    if output.tell() > 50 * 1024 * 1024:
+                        raise DispatchRejected("REMOTE_RESULT_TOO_LARGE")
+            files[name] = {"sha256": _sha((stage / name).read_bytes())}
+            outcomes[key] = dict(status="SUCCESS", rows=count, pages=pages.index - before)
+            if key == "inventory_log":
+                outcomes[key]["missing_gtins"] = missing
+        if pages.index < pages.cached:
+            raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+        manifest = dict(
+            identity,
+            manifest_version=2,
+            auth_failed=False,
+            credential_files_read=0,
+            status="SUCCESS",
+            endpoints=outcomes,
+            files=files,
+        )
+        (stage / "manifest.json").write_bytes(_json(manifest))
+        hashes = {name: f["sha256"] for name, f in files.items()}
+        hashes["manifest.json"] = _sha(_json(manifest))
+        (stage / "SHA256SUMS").write_text(
+            "".join(f"{v}  {k}\n" for k, v in hashes.items()), encoding="ascii"
+        )
+        verify_result(stage, run_id=identity["run_id"])
+        stage.rename(local)
 
 
 def collect_store_read_only(
     *,
-    store_code: str,
-    operations: tuple[str, ...],
-    archive_root: Path,
-    run_id: str | None = None,
-    store_id: str | None = None,
-    source_account_ref: str | None = None,
-) -> dict[str, object]:
-    """Fail closed on missing config, unauthorized store or unverified results.
+    store_code,
+    operations,
+    archive_root,
+    run_id=None,
+    store_id=None,
+    source_account_ref=None,
+    recover=False,
+):
+    """An existing local archive can be converted without any platform request."""
+    import fcntl
 
-    Must be called only by an owner-controlled, explicitly approved scheduler.
-    The owner must install the compatible worker and approve egress/SSM IAM.
-    """
-    require_legacy_worker_route()
+    from app.modules.walmart_remote.store_mapping import remote_store_code_for
+
+    require_v3()
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
-    routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
-    allowed = frozenset(
-        store.strip()
-        for store in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-        if store.strip()
-    )
-    if not allowed or not allowed <= REMOTE_COLLECTION_STORES or store_code not in allowed:
+    if (
+        not run_id
+        or not RUN_PATTERN.fullmatch(run_id)
+        or not store_id
+        or not store_id.isdecimal()
+        or not source_account_ref
+        or store_code not in approved_stores()
+        or remote_store_code_for(store_id) != store_code
+    ):
         raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")
-    if not operations or not set(operations) <= ALLOWED_KEYS:
+    if (
+        not operations
+        or len(set(operations)) != len(operations)
+        or not set(operations) <= ALLOWED_KEYS
+    ):
         raise DispatchRejected("REMOTE_OPERATION_DENIED")
-    if "inbound_shipment_items" in operations and (
-        "inbound_shipments" not in operations
-        or operations.index("inbound_shipments") > operations.index("inbound_shipment_items")
+    if (
+        "inbound_shipment_items" in operations
+        and "inbound_shipments" not in operations[: operations.index("inbound_shipment_items")]
     ):
         raise DispatchRejected("REMOTE_SHIPMENT_DEPENDENCY_INVALID")
-    rid = run_id or ("wmt-" + uuid4().hex)
-    if not store_id:
-        raise DispatchRejected("REMOTE_STORE_ID_REQUIRED")
-    cvm_role = os.getenv("SZZSBJ_WALMART_SCF_CVM_ROLE", "")
-    target_role = os.getenv("SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN", "")
-    if not cvm_role or not target_role:
-        raise DispatchRejected("REMOTE_CLOUD_IDENTITY_MISSING")
-
-    def obtain_token() -> str:
-        cloud_api = RefreshingScfApi(
-            CachedScfAssumeRoleIdentity(cvm_role=cvm_role, target_role_arn=target_role)
+    parent = archive_root / store_code
+    local = parent / run_id
+    folder = parent / ("." + run_id + ".pending")
+    if (
+        not archive_root.is_absolute()
+        or not archive_root.is_dir()
+        or any(
+            p.is_symlink()
+            for p in (archive_root, parent, local, folder, local / "raw", archive_root / "daily")
         )
-        token = store_token_invoker(
-            cloud_api=cloud_api, store_code=store_code, authorized_stores=allowed
-        )
-        return token.access_token
-
-    # GTIN input is an ephemeral per-run file, never placed in task messages.
-    with tempfile.TemporaryDirectory(prefix="walmart-gtin-") as temporary_dir:
-        gtin_csv = None
-        if "inventory_log" in operations:
-            try:
-                if os.getenv("SZZSBJ_WALMART_GTIN_SOURCE_MODE", "system") == "system":
-                    if not source_account_ref:
-                        raise GtinSourceRejected("GTIN_SOURCE_ACCOUNT_REQUIRED")
-                    with get_session_factory()() as session:
-                        gtin_csv = build_system_gtin_input(
-                            session=session,
-                            source_account_ref=source_account_ref,
-                            store_id=store_id,
-                            directory=Path(temporary_dir),
-                        )
-                else:
-                    gtin_csv = build_gtin_input(
-                        store_code=store_code,
-                        store_id=store_id,
-                        directory=Path(temporary_dir),
-                    )
-            except GtinSourceRejected as exc:
-                raise DispatchRejected(str(exc)) from None
-        verified = collect_with_legacy_worker(
-            route=routes[store_code],
-            store_id=store_id,
-            run_id=rid,
-            operations=operations,
-            archive_root=archive_root,
-            date_iso=datetime.now(UTC).date().isoformat(),
-            expected_worker_hash=os.getenv("SZZSBJ_WALMART_LEGACY_WORKER_SHA256", ""),
-            token_supplier=obtain_token,
-            gtin_csv=gtin_csv,
-        )
-    conversion = convert_verified_run(
-        run_dir=archive_root / store_code / rid,
-        output_root=archive_root / "daily",
-        run_id=rid,
+    ):
+        raise DispatchRejected("REMOTE_ARCHIVE_INVALID")
+    parent.mkdir(mode=0o700, exist_ok=True)
+    identity = dict(
         store_id=store_id,
+        store_code=store_code,
+        run_id=run_id,
+        source_account_ref=source_account_ref,
+        endpoints_requested=list(operations),
     )
-    manifest_path = archive_root / store_code / rid / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    cleaned = cleanup_verified_run(
-        route=routes[store_code],
-        store_id=store_id,
-        run_id=rid,
-        archive_root=archive_root,
-        manifest=manifest,
-    )
-    # Task status points to verified JSONL/CSV artifacts; no business-data SQL writes.
-    # Never return raw data or tokens to the calling task.
-    return {
-        "store_code": store_code,
-        "run_id": rid,
-        "status": "verified",
-        "files_verified": verified["files_verified"],
-        "files_converted": conversion["files"],
-        "remote_cleaned": cleaned,
-    }
+    # Workers share this store directory. Never race another collector or conversion.
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not local.exists():
+            if recover and not (folder / "0.page").is_file():
+                raise DispatchRejected("REMOTE_RECOVERY_UNCONFIRMED")
+            if not recover and folder.exists():
+                raise DispatchRejected("REMOTE_ARCHIVE_ALREADY_EXISTS")
+            gateway, actor = authorize_reads(store_code, operations)
+            inputs = (
+                _inputs(store_code, store_id, source_account_ref)
+                if "inventory_log" in operations
+                else []
+            )
+            identity["input_sha256"] = _sha(_json(inputs))
+            if recover:
+                saved = _load(folder / "run")
+                identity["date"] = saved.get("date")
+                if saved != identity:
+                    raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+            else:
+                identity["date"] = datetime.now(UTC).date().isoformat()
+                folder.mkdir(mode=0o700)
+                _save(folder / "run", identity)
+            _publish(folder, local, identity, inputs, gateway, actor)
+            # Atomic archive is already durable. Only discard our scratch pages.
+            shutil.rmtree(folder, ignore_errors=True)
+        verified = verify_result(local, run_id=run_id)
+        manifest = json.loads((local / "manifest.json").read_bytes())
+        # Older local v2 archives have only store_id and run_id. Accept them only
+        # for their original database job; never create a new checkpoint from one.
+        if recover and "input_sha256" not in manifest and "source_account_ref" not in manifest:
+            identity.pop("source_account_ref")
+            if "store_code" not in manifest:
+                identity.pop("store_code")
+        if any(manifest.get(k) != v for k, v in identity.items()) or not all(
+            f"raw/{key}.jsonl" in manifest["files"] for key in operations
+        ):
+            raise DispatchRejected("REMOTE_RECOVERY_MANIFEST_INVALID")
+        root = archive_root / "daily"
+        count = _converted_files(root, manifest, store_id, run_id)
+        if count is None:
+            count = convert_verified_run(
+                run_dir=local, output_root=root, run_id=run_id, store_id=store_id
+            )["files"]
+        return dict(verified, store_code=store_code, files_converted=count, remote_cleaned=False)
+    except (GtinSourceRejected, CollectorError) as exc:
+        raise DispatchRejected(str(exc)) from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if isinstance(exc, DispatchRejected):
+            raise
+        raise DispatchRejected("REMOTE_ARCHIVE_INVALID") from None
+    finally:
+        os.close(fd)

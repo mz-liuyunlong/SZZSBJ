@@ -13,13 +13,43 @@ from app.celery_app import INTEGRATION_QUEUE, celery_app
 from app.db.session import get_session_factory
 from app.integrations.walmart.remote_dispatch import (
     DispatchRejected,
-    parse_routes,
-    require_legacy_worker_route,
 )
-from app.integrations.walmart.remote_pipeline import collect_store_read_only
-from app.integrations.walmart.remote_recovery import recover_completed_run
+from app.integrations.walmart.remote_pipeline import collect_store_read_only, require_v3
+from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.walmart_remote.models import WalmartRemoteJob
 from app.modules.walmart_remote.schedule import queue_due_stores
+
+
+def _available(session, job):
+    # Global PostgreSQL transaction lock serializes slot acquisition across workers.
+    session.execute(text("SELECT pg_advisory_xact_lock(98261029)"))
+    active = session.scalar(
+        select(func.count(WalmartRemoteJob.id)).where(
+            WalmartRemoteJob.status.in_(("running", "recovering"))
+        )
+    )
+    if active is None or active >= 3:
+        return False
+    same_store = session.scalar(
+        select(func.count(WalmartRemoteJob.id)).where(
+            WalmartRemoteJob.store_id == job.store_id,
+            WalmartRemoteJob.status.in_(("running", "recovering")),
+        )
+    )
+    if same_store:
+        return False
+    stores = session.scalars(
+        select(LingxingStoreDimension).where(
+            LingxingStoreDimension.store_id == job.store_id,
+            LingxingStoreDimension.platform_code == "walmart",
+            LingxingStoreDimension.is_sync.is_(True),
+        )
+    ).all()
+    return (
+        len(stores) == 1
+        and stores[0].source_account_ref == job.source_account_ref
+        and (stores[0].store_name or "").startswith(job.store_code + "-")
+    )
 
 
 @celery_app.task(name="walmart_remote.execute", ignore_result=True)  # type: ignore[misc]
@@ -28,7 +58,7 @@ def execute_remote_job(job_id: str) -> None:
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         return
     try:
-        require_legacy_worker_route()
+        require_v3()
     except DispatchRejected:
         return  # Preserve queued jobs; recovery of existing runs is separate.
     job_uuid = UUID(job_id)
@@ -38,22 +68,7 @@ def execute_remote_job(job_id: str) -> None:
         )
         if job is None or job.status != "queued":
             return
-        # Global PostgreSQL transaction lock serializes slot acquisition across workers.
-        session.execute(text("SELECT pg_advisory_xact_lock(98261029)"))
-        active = session.scalar(
-            select(func.count(WalmartRemoteJob.id)).where(
-                WalmartRemoteJob.status.in_(("running", "recovering"))
-            )
-        )
-        if active is None or active >= 3:
-            return
-        same_store = session.scalar(
-            select(func.count(WalmartRemoteJob.id)).where(
-                WalmartRemoteJob.store_id == job.store_id,
-                WalmartRemoteJob.status.in_(("running", "recovering")),
-            )
-        )
-        if same_store:
+        if not _available(session, job):
             return
         store_code = job.store_code
         source_account_ref = job.source_account_ref
@@ -62,7 +77,7 @@ def execute_remote_job(job_id: str) -> None:
         run_id = "wmt-" + job.id.hex
         job.run_id = run_id
         job.status = "running"
-        job.started_at = datetime.now(UTC)
+        job.started_at = started = datetime.now(UTC)
         session.commit()
     try:
         archive_path = os.getenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", "")
@@ -87,26 +102,23 @@ def execute_remote_job(job_id: str) -> None:
         job = session.scalar(
             select(WalmartRemoteJob).where(WalmartRemoteJob.id == job_uuid).with_for_update()
         )
-        if job is None or job.status != "running" or job.run_id != run_id:
+        if (
+            job is None
+            or job.status != "running"
+            or job.run_id != run_id
+            or job.started_at != started
+        ):
             return
-        uncertain = error_code in {
-            "REMOTE_WORKER_UNCONFIRMED",
-            "REMOTE_ALREADY_UNKNOWN",
-            "REMOTE_ALREADY_RUNNING",
-            "REMOTE_FETCH_TIMEOUT",
-            "REMOTE_FETCH_FAILED",
-            "REMOTE_FETCH_UNAVAILABLE",
-            "REMOTE_ARCHIVE_ALREADY_EXISTS",
-            "REMOTE_CLEANUP_UNCONFIRMED",
-            "REMOTE_CLEANUP_HASH_MISMATCH",
-            "REMOTE_CLEANUP_CONVERSION_MISSING",
-            "REMOTE_RECOVERY_UNCONFIRMED",
-            "REMOTE_CONVERSION_ALREADY_EXISTS",
-            "REMOTE_CONVERSION_FAILED",
-            "REMOTE_RESULT_VERIFICATION_FAILED",
-            "REMOTE_RESULT_INCOMPLETE",
+        # Definite preflight rejections have no job to recover.
+        rejected = (error_code or "").startswith("GTIN_") or error_code in {
+            "REMOTE_STORE_NOT_APPROVED",
+            "REMOTE_OPERATION_DENIED",
+            "REMOTE_SHIPMENT_DEPENDENCY_INVALID",
+            "REMOTE_V3_EXECUTOR_REQUIRED",
+            "REMOTE_V3_UNAVAILABLE",
+            "REMOTE_COLLECTION_DISABLED",
         }
-        job.status = "succeeded" if result else "needs_review" if uncertain else "failed"
+        job.status = "succeeded" if result else "failed" if rejected else "needs_review"
         job.error_code = error_code
         job.files_verified = result["files_verified"] if result else None
         job.finished_at = datetime.now(UTC)
@@ -117,7 +129,7 @@ def dispatch_remote_job(job_id: UUID) -> None:
     """Celery stores only the opaque UUID; strictly opt-in."""
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         raise ValueError("REMOTE_COLLECTION_DISABLED")
-    require_legacy_worker_route()
+    require_v3()
     execute_remote_job.apply_async(
         args=(str(job_id),), queue=INTEGRATION_QUEUE, routing_key=INTEGRATION_QUEUE
     )
@@ -129,7 +141,7 @@ def scheduler_tick() -> None:
     if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
         return
     try:
-        require_legacy_worker_route()
+        require_v3()
     except DispatchRejected:
         return
     with get_session_factory()() as session:
@@ -153,7 +165,9 @@ def scheduler_tick() -> None:
 
 @celery_app.task(name="walmart_remote.recover", ignore_result=True)  # type: ignore[misc]
 def recover_remote_job(job_id: str) -> None:
-    """Only recover an existing run; never request a token or restart Worker."""
+    """Recover verified local artifacts or resume a bound V3 checkpoint."""
+    if os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") != "1":
+        return
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         return
     with get_session_factory()() as session:
@@ -165,37 +179,52 @@ def recover_remote_job(job_id: str) -> None:
         store_code = job.store_code
         store_id = job.store_id
         operations = tuple(job.operations)
+        if job.run_id != "wmt-" + job.id.hex or not _available(session, job):
+            return
+        account = job.source_account_ref
         run_id = job.run_id
-        job.started_at = datetime.now(UTC)
+        job.started_at = started = datetime.now(UTC)
         job.status = "recovering"
         session.commit()
     try:
-        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
         archive_root = Path(os.environ["SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT"])
-        result = recover_completed_run(
-            route=routes[store_code],
+        result = collect_store_read_only(
+            store_code=store_code,
+            source_account_ref=account,
+            recover=True,
             store_id=store_id,
             run_id=run_id,
             operations=operations,
             archive_root=archive_root,
         )
     except Exception:
-        # No guessing, no worker restart. Preserve remote artifacts and status.
+        # Keep the original run and its checkpoints for manual inspection.
         with get_session_factory()() as session:
             job = session.scalar(
                 select(WalmartRemoteJob)
                 .where(WalmartRemoteJob.id == UUID(job_id))
                 .with_for_update()
             )
-            if job is not None and job.status == "recovering" and job.run_id == run_id:
+            if (
+                job is not None
+                and job.status == "recovering"
+                and job.run_id == run_id
+                and job.started_at == started
+            ):
                 job.status = "needs_review"
+                job.finished_at = datetime.now(UTC)
                 session.commit()
         return
     with get_session_factory()() as session:
         job = session.scalar(
             select(WalmartRemoteJob).where(WalmartRemoteJob.id == UUID(job_id)).with_for_update()
         )
-        if job is None or job.status != "recovering" or job.run_id != run_id:
+        if (
+            job is None
+            or job.status != "recovering"
+            or job.run_id != run_id
+            or job.started_at != started
+        ):
             return
         job.status = "succeeded"
         job.error_code = None
@@ -206,7 +235,7 @@ def recover_remote_job(job_id: str) -> None:
 
 @celery_app.task(name="walmart_remote.recovery_tick", ignore_result=True)  # type: ignore[misc]
 def recovery_tick() -> None:
-    """Inspect a bounded number of uncertain runs; no worker restarts or tokens."""
+    """Inspect a bounded number of uncertain runs; never start a fresh run."""
     if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
         return
     if os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") != "1":

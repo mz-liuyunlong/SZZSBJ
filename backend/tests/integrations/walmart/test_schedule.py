@@ -26,17 +26,10 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
     mapping = {str(index): store for index, store in enumerate(stores, start=1)}
     if include_cn2502:
         mapping["99"] = "CN2502"
-    routes = {
-        store: {
-            "ssh_host": "wmt-" + store.lower(),
-            "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-        }
-        for store in stores
-    }
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", ",".join(stores))
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_ROUTES", json.dumps(routes))
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps(mapping))
 
     session = MagicMock()
@@ -65,17 +58,10 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
 
 def test_does_not_schedule_with_missing_approved_store(monkeypatch):
     stores = sorted(REMOTE_COLLECTION_STORES)
-    routes = {
-        store: {
-            "ssh_host": "wmt-" + store.lower(),
-            "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-        }
-        for store in stores
-    }
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "HK2613")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_ROUTES", json.dumps(routes))
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     monkeypatch.setenv(
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP",
         json.dumps({str(i): s for i, s in enumerate(stores, 1)}),

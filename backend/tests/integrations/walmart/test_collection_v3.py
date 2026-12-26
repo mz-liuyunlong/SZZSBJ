@@ -1,0 +1,136 @@
+"""Offline V3 collection and artifact recovery, no token or real API."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from app.integrations.walmart import remote_pipeline as pipeline
+from app.integrations.walmart.remote_dispatch import DispatchRejected, verify_result
+
+
+@pytest.fixture
+def case(tmp_path, monkeypatch):
+    for name, value in {
+        "REMOTE_COLLECTION_ENABLED": "1",
+        "REMOTE_APPROVED_STORES": "HK2612",
+        "SCF_STORE_ID_MAP": '{"123":"HK2612"}',
+        "PUBLIC_EXECUTION_MODE": "protected-shared",
+        "REMOTE_CLEANUP_ENABLED": "1",
+    }.items():
+        monkeypatch.setenv("SZZSBJ_WALMART_" + name, value)
+    monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
+    gateway = Mock()
+    gateway.authorize.return_value = SimpleNamespace(enabled=True, method="GET")
+    monkeypatch.setattr(pipeline, "_gateway", lambda: gateway)
+    monkeypatch.setattr(pipeline, "_inputs", lambda *a: [("a", "01234567890123")])
+    monkeypatch.setattr(pipeline.time, "sleep", lambda x: None)
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: pytest.fail("external command"))
+    args = dict(
+        store_id="123",
+        store_code="HK2612",
+        source_account_ref="acct",
+        operations=(
+            "wfs_inventory",
+            "inbound_shipments",
+            "inbound_shipment_items",
+            "inventory_log",
+        ),
+        run_id="wmt-12345678",
+        archive_root=tmp_path,
+    )
+    return gateway, args
+
+
+def reply(payload, **meta):
+    return SimpleNamespace(ok=True, status_code=200, data={"payload": payload, **meta})
+
+
+def test_four_gets_and_local_recovery(case):
+    g, a = case
+    g.call.side_effect = [
+        reply({"inventory": [{"sku": "one"}]}),
+        reply([{"shipmentId": "S"}]),
+        reply([{"sku": "two"}]),
+        reply({"inventoryLog": [{"qty": 3}]}),
+    ]
+    assert pipeline.collect_store_read_only(**a)["files_converted"] == 4
+    assert [x.args[1] for x in g.call.call_args_list] == list(a["operations"])
+    assert g.call.call_args_list[2].kwargs["params"]["shipmentId"] == "S"
+    root = a["archive_root"]
+    raw = root / a["store_code"] / a["run_id"]
+    verify_result(raw, run_id=a["run_id"])
+    assert len(list((root / "daily").rglob("*.csv"))) == 4
+    assert pipeline.collect_store_read_only(**a, recover=True)["files_converted"] == 4
+    assert g.call.call_count == 4
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**(a | {"source_account_ref": "other"}), recover=True)
+    (raw / "raw/wfs_inventory.jsonl").write_bytes(b"corrupt")
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**a, recover=True)
+    assert g.call.call_count == 4
+
+
+def test_missing_local_run_never_restarts(case):
+    g, a = case
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**a, recover=True)
+    g.call.assert_not_called()
+
+
+def test_checkpoint_resumes_only_missing_page(case):
+    g, a = case
+    a["operations"] = ("wfs_inventory",)
+    g.call.side_effect = [
+        reply({"inventory": [{"sku": "A"}]}, headers={"totalCount": 2}),
+        reply({"inventory": []}, headers={"totalCount": 2}),
+        reply({"inventory": [{"sku": "B"}]}, headers={"totalCount": 2}),
+    ]
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**a)
+    pipeline.collect_store_read_only(**a, recover=True)
+    assert [v.kwargs["params"]["offset"] for v in g.call.call_args_list] == [0, 1, 1]
+
+
+@pytest.mark.parametrize("body", [{}, {"inventory": "bad"}, {"inventory": [{"storeId": "999"}]}])
+def test_malformed_or_wrong_store_never_published(case, body):
+    g, a = case
+    g.call.return_value = reply(body)
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**a)
+    assert not (a["archive_root"] / "daily").exists()
+
+
+def test_legacy_and_unapproved_denied(case, monkeypatch):
+    g, a = case
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "legacy")
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**a)
+    g.call.assert_not_called()
+
+
+def test_missing_gtin_only_uses_unique_item_in_same_run(case, monkeypatch):
+    g, a = case
+    a["operations"] = ("wfs_inventory", "inventory_log")
+    monkeypatch.setattr(
+        pipeline, "_inputs", lambda *a: [("A", ""), ("B", ""), ("A", "01234567890123")]
+    )
+    g.call.side_effect = [
+        reply({"inventory": [{"itemId": "A", "gtin": "01234567890123"}]}),
+        reply({"inventoryLog": []}),
+    ]
+    pipeline.collect_store_read_only(**a)
+    assert g.call.call_count == 2
+    assert g.call.call_args.kwargs["params"]["gtin"] == "01234567890123"
+
+
+def test_recovery_rejects_changed_input(case, monkeypatch):
+    g, a = case
+    a["operations"] = ("wfs_inventory", "inventory_log")
+    g.call.side_effect = [reply({"inventory": []}), TimeoutError()]
+    with pytest.raises(DispatchRejected):
+        pipeline.collect_store_read_only(**a)
+    monkeypatch.setattr(pipeline, "_inputs", lambda *a: [("B", "01234567890124")])
+    with pytest.raises(DispatchRejected, match="CHECKPOINT"):
+        pipeline.collect_store_read_only(**a, recover=True)
+    assert g.call.call_count == 2

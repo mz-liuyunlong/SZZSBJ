@@ -13,9 +13,8 @@ from app.core.api import ApiError
 from app.integrations.walmart.remote_dispatch import (
     REMOTE_COLLECTION_STORES,
     DispatchRejected,
-    parse_routes,
-    require_legacy_worker_route,
 )
+from app.integrations.walmart.remote_pipeline import require_v3
 from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.walmart_remote.models import WalmartRemoteJob
 from app.modules.walmart_remote.store_mapping import remote_store_mapping
@@ -37,7 +36,7 @@ def eligible_schedule(now: datetime) -> str | None:
 def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     """Return pending job IDs, never secrets. Caller enqueues after commit.
 
-    All eight selected stores must have distinct approved hosts and verified persisted
+    All eight selected stores must have distinct approved identities and verified persisted
     Walmart identities. CN2502 can remain in the legacy store map but is not scheduled.
     """
     date_key = eligible_schedule(now)
@@ -48,8 +47,7 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
         return []
     try:
-        require_legacy_worker_route()
-        routes = parse_routes(os.getenv("SZZSBJ_WALMART_REMOTE_ROUTES", ""))
+        require_v3()
         mapping = remote_store_mapping()
     except (ApiError, DispatchRejected):
         return []
@@ -62,8 +60,7 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
         store_id: code for store_id, code in mapping.items() if code in REMOTE_COLLECTION_STORES
     }
     if (
-        set(routes) != REMOTE_COLLECTION_STORES
-        or approved != REMOTE_COLLECTION_STORES
+        approved != REMOTE_COLLECTION_STORES
         or set(active_mapping.values()) != REMOTE_COLLECTION_STORES
         or len(active_mapping) != len(REMOTE_COLLECTION_STORES)
     ):
