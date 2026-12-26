@@ -97,3 +97,94 @@ def test_paid_units_with_samples():
     assert not lp.disputed_sale(row)
     assert lp.decide(row, ([(1, D(8)), (2, D(10))], 2, 3), True)[0] == 1
     assert lp.disputed_sale(dict(row, cost_quantity=2))
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_cost_state_at_constant_fee(request, monkeypatch, other):
+    db = request.getfixturevalue("pg_db")
+    observe(db, DAY, "3.45", "3.45")
+    daily = "mart_daily_sales_item_day"
+    profit = "mart_order_profit_sku_day"
+    db.execute(
+        text(f"""UPDATE {daily} SET wfs_fee_expected_unit_amount=3.45,
+        calculation_warnings_json='["keep"]'""")
+    )
+    if other:
+        db.execute(
+            text(f"""UPDATE {daily} SET cost_status='partial',
+            missing_cost_codes_json='["purchase_cost_missing"]'""")
+        )
+
+    def read(table):
+        return db.execute(
+            text(f"""SELECT cost_status,missing_cost_codes_json,
+            wfs_fee_total_amount,gross_profit_amount FROM {table}""")
+        ).one()
+
+    full = ([(D(10), D("8.99"))], 1, D(10))
+    for pending in (True, False, True, False):
+        evidence = {} if pending else {KEY: full}
+        monkeypatch.setattr(lp, "load_day", lambda *a, e=evidence: e)
+        change(db)
+        missing = (["purchase_cost_missing"] if other else []) + ([lp.PENDING] if pending else [])
+        status = "partial" if missing else "complete"
+        summary = ["daily_sales_cost_incomplete"] if missing else []
+        assert read(daily) == (status, missing, D("44.50"), 20)
+        assert read(profit) == (status, summary, D("44.50"), 20)
+        warnings = db.scalar(text(f"SELECT calculation_warnings_json FROM {daily}"))
+        assert warnings == ["keep"] + ([lp.PENDING] if pending else [])
+        for table in (daily, profit):
+            db.execute(text(f"UPDATE {table} SET updated_at=NULL"))
+        change(db)
+        for table in (daily, profit):
+            assert db.scalar(text(f"SELECT updated_at FROM {table}")) is None
+
+
+def test_cost_state_rollup_includes_untouched_sibling(request, monkeypatch):
+    db = request.getfixturevalue("pg_db")
+    observe(db, DAY, "3.45", "3.45")
+    db.execute(
+        text("""UPDATE mart_daily_sales_item_day SET wfs_fee_expected_unit_amount=3.45,
+        cost_status='partial',missing_cost_codes_json='["wfs_order_price_pending"]';
+        INSERT INTO mart_daily_sales_item_day
+        (id,item_id,msku,cost_status,missing_cost_codes_json,gross_profit_amount)
+        VALUES (2,'j','other','missing','["storage_fee_missing"]',0)""")
+    )
+    monkeypatch.setattr(lp, "load_day", lambda *a: {KEY: ([(10, D("8.99"))], 1, D(10))})
+    change(db)
+    assert db.execute(
+        text("""SELECT cost_status,missing_cost_codes_json
+        FROM mart_daily_sales_item_day ORDER BY id""")
+    ).all() == [("complete", []), ("missing", ["storage_fee_missing"])]
+    assert db.execute(
+        text("""SELECT cost_status,missing_cost_codes_json
+        FROM mart_order_profit_sku_day""")
+    ).one() == ("partial", ["daily_sales_cost_incomplete"])
+
+
+def test_cost_state_repair_without_price_change(request, monkeypatch):
+    from .test_wfs_v12 import selected
+
+    db = request.getfixturevalue("pg_db")
+    observe(db, DAY, "3.45", "3.45")
+    db.execute(text("UPDATE mart_daily_sales_item_day SET wfs_fee_expected_unit_amount=3.45"))
+    monkeypatch.setattr(lp, "load_day", lambda *a: {KEY: ([(10, D("8.99"))], 1, D(10))})
+    change(db)
+    assert selected(db) == 0
+    db.execute(
+        text("""UPDATE mart_daily_sales_item_day SET cost_status='partial',
+        missing_cost_codes_json='["wfs_order_price_pending"]',
+        calculation_warnings_json='["wfs_order_price_pending"]'""")
+    )
+    assert selected(db) == 1
+    change(db)
+    assert selected(db) == 0
+    db.execute(
+        text("""UPDATE mart_order_profit_sku_day SET cost_status='partial',
+        missing_cost_codes_json='["daily_sales_cost_incomplete"]'""")
+    )
+    change(db)
+    assert db.execute(
+        text("""SELECT cost_status,missing_cost_codes_json,gross_profit_amount
+        FROM mart_order_profit_sku_day""")
+    ).one() == ("complete", [], 20)
