@@ -65,7 +65,7 @@ from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 from .access import JournalAccess, denied
 from .high_risk import authorize_reset
 from .month_guard import closed_months, guard_months
-from .review_evidence import CORRECTIONS, check_review
+from .review_evidence import CORRECTIONS
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 STORAGE_SUBDIR = Path("finance") / "cashflow"
@@ -1453,6 +1453,10 @@ class CashflowService:
         if request.kind in {journal.KIND_PAIR, journal.KIND_UNPAIR}:
             # 只留批量接口一条路，否则一笔一笔发又可能只成功一半。
             raise journal.EventRejectedError(422, "配对和取消配对要走 /lines/pair-events")
+        if self.access:
+            # 在线审核按当前会话的动作授权，历史上传标识仅供追溯。
+            self.access.check_event(request.kind)
+            actor = self.access.user_id
         self._guard_lines([line_uid])
         line = self.session.get(FinanceCashLine, line_uid, with_for_update=True)
         if line is None or line.voided_at is not None:
@@ -1462,8 +1466,6 @@ class CashflowService:
         state = self._state_for_update(line_uid)
         if self.access:
             self.access.check_refs(self.session, journal.all_refs(state))
-            if not (self.access.principal.is_super_admin and self.access.user_id == actor):
-                check_review(self.session, line, actor, request.kind)
         replayed = self._replay_if_seen(line_uid, request)
         if replayed is not None:
             return replayed

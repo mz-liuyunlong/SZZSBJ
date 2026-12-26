@@ -128,7 +128,7 @@ export function LineDrawer({ line, review, data, approvalsOf, alerts, live, can,
           );
         })}
       </>}
-      <Typography.Paragraph type="secondary">经办、初审、终审须由不同人员操作。驳回时请填写原因。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">可按授权审核本人经办的流水。初审通过后才能终审。驳回时请填写原因。</Typography.Paragraph>
     </Drawer>
   );
 }

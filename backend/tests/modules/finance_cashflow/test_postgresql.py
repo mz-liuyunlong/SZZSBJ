@@ -1626,7 +1626,8 @@ def test_page_computed_no_flow_alert_closes_when_the_approval_exists(service):
     _close(service, alert_type="余额不连续", key="余额不连续|BOC_CNY:2026-10-10:12.5")
 
 
-def test_scoped_import_and_three_distinct_actors(service, session):
+@pytest.mark.parametrize("uploader", ["1", "service:synthetic-supplement"])
+def test_scoped_import_and_permission_based_reviews(service, session, uploader):
     from app.core.api import ApiError
     from app.core.auth import Principal
     from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
@@ -1636,12 +1637,14 @@ def test_scoped_import_and_three_distinct_actors(service, session):
             Principal(actor, frozenset({PAGE, PREFIX + action})), frozenset({key})
         )
 
+    S.journal_users(session, 1)
+
     def upload_one():
         return service.upload(
             import_id=BATCH_1,
             file_name="sample.xlsx",
             content=S.boc(S.BOC_A, boc_rows()),
-            actor="1",
+            actor=uploader,
             request_id="scope-test",
         )
 
@@ -1663,29 +1666,43 @@ def test_scoped_import_and_three_distinct_actors(service, session):
         == 0
     )
 
-    def review(actor, level):
-        use(actor, f"review{level}")
-        kind = f"review{level}_pass"
-        service.access.check_event(kind)
+    def submit(action, kind, version, *, account="BOC_CNY", payload=None, reason=None):
+        use("1", action, account)
         return service.post_event(
             uid,
             CashflowLineEventRequest(
-                kind=kind, expected_version=level - 1, idempotency_key=f"check-{level}-{actor}"
+                kind=kind,
+                expected_version=version,
+                idempotency_key=f"check-{version}-{kind}",
+                payload=payload or {},
+                reason=reason,
             ),
-            actor=actor,
+            actor="1",
             request_id="test",
         )
 
-    # A numeric label alone cannot establish who imported this file.
+    submit("edit-text", "set_text", 0, payload={"memo": "经办"})
     with pytest.raises(ApiError):
-        review("2", 1)
-    S.journal_users(session, 1)
+        submit("review1", "review1_pass", 1, account="other")
     with pytest.raises(ApiError):
-        review("1", 1)
-    assert review("2", 1).stage == J.STAGE_OK1
+        submit("review1", "review1_reject", 1, reason="核对")
+    with pytest.raises(J.EventRejectedError):
+        submit("review2", "review2_pass", 1)
+    assert submit("review1", "review1_pass", 1).stage == J.STAGE_OK1
     with pytest.raises(ApiError):
-        review("2", 2)
-    assert review("3", 2).stage == J.STAGE_OK2
+        submit("review1", "review2_pass", 2)
+    with pytest.raises(ApiError):
+        submit("review2", "review2_reject", 2, reason="核对")
+    assert submit("reject2", "review2_reject", 2, reason="核对").stage == J.STAGE_REJ2
+    assert submit("reject1", "review1_reject", 3, reason="核对").stage == J.STAGE_REJ1
+    assert submit("review1", "review1_pass", 4).stage == J.STAGE_OK1
+    assert submit("review2", "review2_pass", 5).stage == J.STAGE_OK2
+    events = session.scalars(
+        select(FinanceCashLineEvent).where(FinanceCashLineEvent.line_uid == uid)
+    ).all()
+    assert len(events) == 6
+    assert all(e.actor == "1" and e.request_id == "test" for e in events)
+    assert session.get(FinanceCashImport, BATCH_1).uploader == uploader
 
 
 def test_final_line_locks_past_month_before_upload_or_pair(service, session, tmp_path):

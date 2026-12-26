@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-for (const role of ["view", "exclude", "root", "export", "void-import", "batch", "batch-denied"]) {
-  test("日记账详情 · 剔除权限及确认 " + role, async ({page}) => {
+for (const role of ["self-review", "view", "exclude", "root", "export", "void-import", "batch", "batch-denied"]) {
+  const title = role === "self-review"
+    ? "日记账 · 同一普通用户依次初审和终审，未授权驳回"
+    : "日记账详情 · 剔除权限及确认 " + role;
+  test(title, async ({page}) => {
     const writes: Record<string, unknown>[] = [];
     await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token","synthetic-restore"));
     const permissions = ["page:finance:cash-flow:view"];
@@ -9,6 +12,9 @@ for (const role of ["view", "exclude", "root", "export", "void-import", "batch",
     if(role==="void-import") permissions.push("action:finance:cash-flow:journal-imports-view");
     if (role === "exclude" || role.startsWith("batch")) permissions.push("action:finance:cash-flow:journal-exclude");
     if (role === "root") permissions.push("*");
+    if (role === "self-review") {
+      permissions.push("action:finance:cash-flow:journal-review1", "action:finance:cash-flow:journal-review2");
+    }
     await page.route("**/api/**", async route => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
@@ -22,6 +28,11 @@ for (const role of ["view", "exclude", "root", "export", "void-import", "batch",
   source_ref: "R1", file_row_order: 3, category_code: null, category_source: "", pair_id: null, flags: [], refs: [],
   exclude_amount: null, exclude_reason: null, list_excluded_cny: "0", stage: "todo", stage_reason: null, review_note: null, version: 2,
       }]};
+      if (role === "self-review" && path.endsWith("/lines")) {
+        const [sample] = (data as { items: Record<string, unknown>[] }).items;
+        sample.stage = ["todo", "ok1", "ok2"][writes.length];
+        sample.version = 2 + writes.length;
+      }
       if (role==="batch-denied" && path.endsWith("/lines")) {
         const [sample] = (data as {items:Record<string,unknown>[]}).items;
         data={total:4,items:[1,2,3,4].map(k=>({...sample,line_uid:"0123456789abcde"+k,stage:k===4?"ok1":"todo"}))};
@@ -36,12 +47,27 @@ for (const role of ["view", "exclude", "root", "export", "void-import", "batch",
         if (role==="batch-denied" && writes.length===2) {
           return route.fulfill({status:403,json:{success:false,data:null,error:{code:"FORBIDDEN",message:"撤权"},meta:null,request_id:"fixture"}});
         }
-        data = {version:3,auto_reset:false};
+        data = {version:2 + writes.length,auto_reset:false};
       }
       await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"fixture"}});
     });
     await page.goto("/#/finance/cash/journal");
     await expect(page.getByText("详情",{exact:true}).first()).toBeVisible();
+    if (role === "self-review") {
+      const row = page.locator("tbody tr[data-row-key]").first();
+      for (const name of ["初审", "终审"]) {
+        const pass = row.getByRole("button", { name: name + "通过", exact: true });
+        await expect(pass).toBeEnabled();
+        await expect(row.getByRole("button", { name: name + "不通过" })).toHaveCount(0);
+        await pass.click();
+      }
+      await expect.poll(() => writes.length).toBe(2);
+      expect(writes).toMatchObject([
+        { kind: "review1_pass", expected_version: 2 },
+        { kind: "review2_pass", expected_version: 3 },
+      ]);
+      return;
+    }
     if(role==="void-import"){
       await page.getByText("导入记录",{exact:true}).click();
       await page.getByText("整批作废",{exact:true}).click();

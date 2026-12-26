@@ -311,7 +311,7 @@ export async function uploadStatement(file: File, importId: string): Promise<Api
 export function cashErrorText(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
   if (error.status === 401) return "登录已过期，请重新登录";
-  if (error.status === 403) return "无操作权限、账户不在授权范围内或审核职责冲突，请核对后重试";
+  if (error.status === 403) return "请检查日记账操作权限和资金账户授权范围";
   if (error.status === 404) return "这笔流水不存在，可能所在批次已作废";
   if (error.code === "CASHFLOW_MONTH_CLOSED") return "该资金账户当月已全部终审并锁账，不能新增、补录或修改";
   if (error.status === 409) return "这笔的状态已经变了，页面已刷新，请看过后再操作";

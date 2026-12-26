@@ -226,7 +226,7 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
   const cards: ManagementStatCardItem<ReviewCard>[] = [
     { key: "all", title: "全部流水", subtitle: "当前筛选", value: counts.all, tone: "normal", icon: icon("全") },
     { key: "todo", title: "待初审", subtitle: "含初审不通过 / 终审驳回", value: counts.todo, tone: counts.todo ? "warning" : "normal", icon: icon("初") },
-    { key: "ok1", title: "待终审", subtitle: "初审已通过，等财务主管", value: counts.ok1, tone: "normal", icon: icon("终") },
+    { key: "ok1", title: "待终审", subtitle: "初审已通过，等待终审", value: counts.ok1, tone: "normal", icon: icon("终") },
     { key: "alert", title: "异常", subtitle: "有异常的流水 + 找不到流水的异常，都要处理", value: counts.alert + cardOrphans, tone: counts.alert + cardOrphans ? "danger" : "normal", icon: icon("!") },
     { key: "excluded", title: "已剔除", subtitle: "X01 非本公司", value: counts.excluded, tone: "normal", icon: icon("剔") },
   ];
@@ -260,14 +260,14 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
       return list.length ? <Space size={4} wrap>{list.map((item) => { const view = alertTagView(item, closedReasons.get(item.id)); return <Tooltip key={item.id} title={view.tip}><Tag bordered={false} color={view.color}>{view.text}</Tag></Tooltip>; })}</Space> : EMPTY;
     } }],
     review: [
-      { key: "review_state", title: "审核状态", width: 150, fixed: "right", tooltip: "审批流转：待初审 → 财务专员 ✓ → 待终审 → 财务主管 ✓ / ✗ → 已终审（按钮变灰）。初审、终审驳回须填原因，驳回到待初审。审核后再改类别 / 关联审批单 / 拆分 / 剔除会自动退回待初审", render: (_, row) => { const mark = reviewOf(row); return (
+      { key: "review_state", title: "审核状态", width: 150, fixed: "right", tooltip: "待初审 → 待终审 → 已终审。按权限逐级审核，可审核本人经办的流水。初审、终审驳回须填原因，驳回到待初审。审核后再改类别 / 关联审批单 / 拆分 / 剔除会自动退回待初审", render: (_, row) => { const mark = reviewOf(row); return (
         <span className="finance-board__stack">
           <Tag color={REVIEW_TAG[mark.stage].color} bordered={false}>{asLive(row)?.monthClosed ? "已终审 · 已锁月" : REVIEW_TAG[mark.stage].text}</Tag>
           {mark.reason && <Typography.Text type="danger" className="finance-board__fulltext finance-board__sub">原因：{mark.reason}</Typography.Text>}
         </span>); } },
     ],
     reviewActions: [
-      { key: "review_act", title: "审核", width: 84, fixed: "right", tooltip: "轮到初审时是初审、轮到终审时是终审（看左边审核状态）；✓ 通过；终审还有 ✗ 驳回（须填原因）；已终审变灰", render: (_, row) => { if (asLive(row)?.monthClosed) return null; const stage = reviewOf(row).stage; const level: 1 | 2 | undefined = isFirstPending(stage) ? 1 : stage === "ok1" ? 2 : undefined; const name = level === 1 ? "初审" : "终审"; return (
+      { key: "review_act", title: "审核", width: 84, fixed: "right", tooltip: "按当前阶段和授权显示操作。✓ 通过，✗ 驳回。驳回须填写原因。", render: (_, row) => { if (asLive(row)?.monthClosed) return null; const stage = reviewOf(row).stage; const level: 1 | 2 | undefined = isFirstPending(stage) ? 1 : stage === "ok1" ? 2 : undefined; const name = level === 1 ? "初审" : "终审"; return (
         <span className="finance-board__review-row">
           {can(level === 1 ? "review1" : "review2") && <Tooltip title={level ? `${name}通过` : "已终审"}><Button size="small" type="text" className="finance-board__review-pass" aria-label={`${name}通过`} icon={<CheckOutlined aria-hidden="true" />} disabled={!level} onClick={() => level && pass(row, level)} /></Tooltip>}
           {can(level === 1 ? "reject1" : "reject2") && <Tooltip title={level ? "不通过（填原因）" : "已终审"}><Button size="small" type="text" danger aria-label={name + "不通过"} icon={<CloseOutlined aria-hidden="true" />} disabled={!level} onClick={() => level && setRejecting({ line: row, level })} /></Tooltip>}
@@ -383,7 +383,7 @@ export function JournalBoard({ data, live = false, canManage: legacyAdmin, permi
       <RuntimeColumnConfigDrawer open={columnConfigOpen} groups={JOURNAL_COLUMN_GROUPS} fixedKeys={JOURNAL_FIXED_KEYS} defaultKeys={JOURNAL_DEFAULT_KEYS} appliedKeys={columnKeys} onApply={applyColumns} onClose={() => setColumnConfigOpen(false)} onSaveTemplate={() => void messageApi.info("列模板暂未开放；当前列配置仅保存在本浏览器")} />
       <Modal open={canManage && Boolean(rejecting)} title={rejecting?.level === 2 ? "终审不通过 · 驳回到待初审" : "初审不通过"} okText="确定不通过" okButtonProps={{ danger: true, disabled: !rejectReason.trim() }} cancelText="取消" onOk={confirmReject} onCancel={() => { setRejecting(undefined); setRejectReason(""); }} destroyOnHidden>
         {rejecting && <Typography.Paragraph type="secondary">{rejecting.line.date} · {accountMap.get(rejecting.line.acct)?.name ?? rejecting.line.acct} · {rejecting.line.masked ? "****" : fmtMoney(rejecting.line.amt, rejecting.line.cur)}</Typography.Paragraph>}
-        <Input.TextArea autoFocus rows={3} maxLength={200} showCount placeholder="必填：不通过的原因（会显示在审核状态下，财务专员据此修改）" value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
+        <Input.TextArea autoFocus rows={3} maxLength={200} showCount placeholder="必填：不通过的原因（会显示在审核状态下，经办人据此修改）" value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
       </Modal>
       <Modal open={canManage && Boolean(noting)} title="初审通过 · 写差额说明" okText="初审通过" okButtonProps={{ disabled: !noteText.trim() }} cancelText="取消" onOk={confirmNote} onCancel={() => { setNoting(undefined); setNoteText(""); }} destroyOnHidden>
         {noting && <Typography.Paragraph>审批单金额和这笔流水对不上：<Typography.Text type="danger">差额 {fmtMoney(amountDiff(wholeCompareLine(noting), approvalsOf(noting)), compareAmount(wholeCompareLine(noting), approvalsOf(noting))?.cur ?? wholeCompareLine(noting).cur)}</Typography.Text>（审批单合计 − 流水金额）。写清楚原因，终审会看到。</Typography.Paragraph>}

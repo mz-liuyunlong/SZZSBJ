@@ -510,7 +510,7 @@ def test_switching_a_usd_account_to_manual_is_rejected(session: Session) -> None
         admin.update(_usd_bank(admin), CashAccountUpdate(provider="manual", identity={}))
 
 
-def test_manual_three_person_review_with_access(service, session):
+def test_manual_self_review_requires_each_action(service, session):
     from app.core.api import ApiError
     from app.core.auth import Principal
     from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
@@ -561,14 +561,15 @@ def test_manual_three_person_review_with_access(service, session):
 
     assert apply("101", "edit-text", "set_text", 0, memo="合成备注").version == 1
     with pytest.raises(ApiError):
-        apply("101", "review1", "review1_pass", 1)
-    assert apply("102", "review1", "review1_pass", 1).version == 2
+        apply("101", "edit-text", "review1_pass", 1)
+    assert apply("101", "review1", "review1_pass", 1).version == 2
     with pytest.raises(ApiError):
-        apply("102", "review2", "review2_pass", 2)
-    assert apply("103", "review2", "review2_pass", 2).stage == "ok2"
+        apply("101", "review1", "review2_pass", 2)
+    assert apply("101", "review2", "review2_pass", 2).stage == "ok2"
 
 
-def test_live_role_sessions_and_month_close(service, session, monkeypatch):
+@pytest.mark.parametrize("self_review", [False, True])
+def test_live_role_sessions_and_month_close(service, session, monkeypatch, self_review):
     from uuid import uuid4
 
     from fastapi.testclient import TestClient
@@ -646,8 +647,19 @@ def test_live_role_sessions_and_month_close(service, session, monkeypatch):
             )
 
         assert send(1, "set_text", 0, memo="备注").status_code == 200
-        assert send(2, "review1_pass", 1).status_code == 200
-        assert send(3, "review2_pass", 2).status_code == 200
+        for level, reviewer in [(1, 2), (2, 3)]:
+            kind = f"review{level}_pass"
+            assert send(1, kind, level).status_code == 403
+            if self_review:
+                session.execute(
+                    text(
+                        "insert into app_role_permissions(role_id,permission_key,created_at) "
+                        "values(:role,:perm,now())"
+                    ),
+                    dict(role=roles[1], perm=PREFIX + f"review{level}"),
+                )
+                reviewer = 1
+            assert send(reviewer, kind, level).status_code == 200
         assert client.get(base + "/lines", headers=auth[0]).json()["data"]["items"][0][
             "month_closed"
         ]
