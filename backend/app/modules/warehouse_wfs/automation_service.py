@@ -22,7 +22,10 @@ from app.modules.warehouse_wfs.sales_reader import (
     WfsSalesReadError,
     read_walmart_lifetime_sales_batch,
 )
-from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository, rate_batch_candidate
+from app.modules.warehouse_wfs.settlement_repository import (
+    WfsSettlementRepository,
+    rate_batch_candidate,
+)
 from app.modules.warehouse_wfs.standard_fee_reader import read_product_management_wfs_fees
 from app.modules.warehouse_wfs.store_discovery import discover_walmart_stores
 
@@ -146,12 +149,15 @@ def detect_store_from_persisted_evidence(
     from app.modules.base_data_linkage.release_policy import allow_wfs_period_write
 
     if (
-        persist_evidence and not backtest and allow_wfs_period_write()
+        persist_evidence
+        and not backtest
+        and allow_wfs_period_write()
         and rate_batch_candidate(collection)
     ):
         orders = matched_orders(session, source_account_ref, store_id, collection.id)
 
     from app.modules.warehouse_wfs import settlement_repository as bill_module
+
     bill_decisions = None
     for actual in resolved:
         item_ids = item_ids_by_msku.get(actual.msku, [])
@@ -194,14 +200,21 @@ def detect_store_from_persisted_evidence(
                     is_backtest=backtest,
                 )
         if (
-            evidence_id is not None and orders is not None
+            evidence_id is not None
+            and orders is not None
             and standard.low_price_surcharge_applicable is not None
             and bool(detection.normal_evidence)
         ):
             observe(
-                session, actual=actual, item=item_id, standard=standard.unit_fee,
+                session,
+                actual=actual,
+                item=item_id,
+                standard=standard.unit_fee,
                 standard_item=standard.low_price_surcharge_applicable,
-                evidence=evidence_id, orders=orders, as_of=effective_date, batch=observations,
+                evidence=evidence_id,
+                orders=orders,
+                as_of=effective_date,
+                batch=observations,
             )
         review_required += detection.unresolved_price
         if not detection.candidates:
@@ -211,17 +224,28 @@ def detect_store_from_persisted_evidence(
         case_candidate = candidate
         if candidate.case_eligible and not backtest:
             from dataclasses import replace
+
+            from app.modules.warehouse_wfs.billing_mode import case_for_period, prepare_live
             from app.modules.warehouse_wfs.operating_rates import matched_orders as read_bill_orders
-            from app.modules.warehouse_wfs.billing_mode import prepare_live, case_for_period
+
             if bill_decisions is None:
                 bill_decisions = {}
                 if bill_module.rate_batch_candidate(collection):
-                    live_orders = orders if orders is not None else read_bill_orders(
-                        session, source_account_ref, store_id, collection.id
+                    live_orders = (
+                        orders
+                        if orders is not None
+                        else read_bill_orders(session, source_account_ref, store_id, collection.id)
                     )
                     bill_decisions = prepare_live(
-                        session, collection, source_account_ref, store_id, resolved,
-                        item_ids_by_msku, standards_by_identity, live_orders, effective_date
+                        session,
+                        collection,
+                        source_account_ref,
+                        store_id,
+                        resolved,
+                        item_ids_by_msku,
+                        standards_by_identity,
+                        live_orders,
+                        effective_date,
                     )
             selected = case_for_period(candidate, standard, bill_decisions, item_id, actual.msku)
             if selected is None:
@@ -251,14 +275,21 @@ def detect_store_from_persisted_evidence(
             is_backtest=backtest,
         )
         if (
-            evidence_id is not None and orders is not None
+            evidence_id is not None
+            and orders is not None
             and standard.low_price_surcharge_applicable is not None
             and candidate.evidence_status == "OVERCHARGE_CANDIDATE"
         ):
             observe(
-                session, actual=actual, item=item_id, standard=standard.unit_fee,
+                session,
+                actual=actual,
+                item=item_id,
+                standard=standard.unit_fee,
                 standard_item=standard.low_price_surcharge_applicable,
-                evidence=evidence_id, orders=orders, as_of=effective_date, batch=observations,
+                evidence=evidence_id,
+                orders=orders,
+                as_of=effective_date,
+                batch=observations,
             )
         if result.action == "dry_run":
             would_create += 1

@@ -1,4 +1,5 @@
 """Existing WFS evidence only. Never write facts or call external providers."""
+
 from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
@@ -100,8 +101,9 @@ CASE WHEN jsonb_typeof(b.payload_json #> '{data,dataList}')='array'
 
 def _params(query: EvidencePage, accounts: frozenset[str]) -> dict[str, Any]:
     values = query.model_dump()
-    values.update(accounts=sorted(accounts), limit=query.page_size,
-                  offset=(query.page - 1) * query.page_size)
+    values.update(
+        accounts=sorted(accounts), limit=query.page_size, offset=(query.page - 1) * query.page_size
+    )
     for key in ("keyword", "store_id"):
         if key in values and values[key] is not None:
             values[key] = values[key].strip() or None
@@ -149,7 +151,9 @@ class WfsEvidenceRepository:
             SELECT *, count(*) OVER () AS total_count FROM {source}
             ORDER BY settlement_date DESC NULLS LAST, id DESC LIMIT :limit OFFSET :offset
         )"""
-        sql = cte + f"""
+        sql = (
+            cte
+            + f"""
         SELECT {_FEE_FIELDS}, p.local_sku, p.store_name, p.snapshot_count, p.version_count,
                ord.sale_date, ord.order_quantity AS matched_order_quantity,
                exp.expected_unit AS stored_expected_unit,
@@ -193,6 +197,7 @@ class WfsEvidenceRepository:
         ) exp ON true
         ORDER BY p.settlement_date DESC NULLS LAST, p.id DESC
         """
+        )
         return self._page(sql, cte + f" SELECT count(*) FROM {source}", params)
 
     def snapshots(
@@ -219,18 +224,24 @@ class WfsEvidenceRepository:
              AND c.source_account_ref=p.source_account_ref AND c.store_id=p.store_id
         WHERE p.source_account_ref=ANY(:accounts) AND p.source_type='lingxing_profit_order_v2'
         """
-        sql = (f"SELECT {_FEE_FIELDS}, count(*) OVER () AS total_count " + source
-               + " ORDER BY p.source_observed_at DESC NULLS LAST, p.created_at DESC, p.id DESC"
-               + " LIMIT :limit OFFSET :offset")
+        sql = (
+            f"SELECT {_FEE_FIELDS}, count(*) OVER () AS total_count "
+            + source
+            + " ORDER BY p.source_observed_at DESC NULLS LAST, p.created_at DESC, p.id DESC"
+            + " LIMIT :limit OFFSET :offset"
+        )
         return self._page(sql, "SELECT count(*) " + source, params)
 
     def raw_pages(
         self, query: EvidenceQuery, accounts: frozenset[str]
     ) -> tuple[list[dict[str, Any]], int]:
         params = _params(query, accounts)
-        source = _RAW_FROM + """
+        source = (
+            _RAW_FROM
+            + """
         AND (CAST(:store_id AS text) IS NULL OR r.request_safe_params->>'store_id'=:store_id)
         """
+        )
         if query.keyword or query.settlement_start or query.settlement_end:
             # Search the actual transaction array, not merely the requested date window.
             # Retain all requests by default (including failures and repeated payloads).
@@ -252,12 +263,18 @@ class WfsEvidenceRepository:
                      left(t.row_json->>'settlementTime',10)<=CAST(:settlement_end AS text))
             )
             """
-        sql = (f"SELECT {_RAW_FIELDS}, count(*) OVER () AS total_count " + source
-               + " ORDER BY r.received_at DESC, r.id DESC LIMIT :limit OFFSET :offset")
+        sql = (
+            f"SELECT {_RAW_FIELDS}, count(*) OVER () AS total_count "
+            + source
+            + " ORDER BY r.received_at DESC, r.id DESC LIMIT :limit OFFSET :offset"
+        )
         return self._page(sql, "SELECT count(*) " + source, params)
 
     def raw_detail(self, ref_id: UUID, accounts: frozenset[str]) -> dict[str, Any] | None:
-        sql = f"SELECT {_RAW_FIELDS}, b.payload_json AS payload, b.payload_json::text AS payload_text " + _RAW_FROM + " AND r.id=:id"
+        sql = (
+            f"SELECT {_RAW_FIELDS}, b.payload_json AS payload, "
+            "b.payload_json::text AS payload_text " + _RAW_FROM + " AND r.id=:id"
+        )
         row = self.session.execute(text(sql), {"accounts": sorted(accounts), "id": ref_id})
         value = row.mappings().one_or_none()
         return dict(value) if value is not None else None
@@ -278,7 +295,7 @@ class WfsEvidenceRepository:
             WITH sizes AS MATERIALIZED (
                 SELECT r.id, r.received_at, jsonb_array_length({_RAW_ROW_ARRAY}) AS n
                 {_RAW_FROM}
-                AND (CAST(:store_id AS text) IS NULL OR r.request_safe_params->>'store_id'=:store_id)
+              AND (CAST(:store_id AS text) IS NULL OR r.request_safe_params->>'store_id'=:store_id)
             ), bounds AS (
                 SELECT *,sum(n) OVER (ORDER BY received_at DESC,id DESC) AS last_no FROM sizes
             ), page_keys AS (
@@ -323,11 +340,15 @@ class WfsEvidenceRepository:
 
     @staticmethod
     def _raw_transaction_source() -> str:
-        source = _RAW_FROM.replace(
-            "WHERE s.source_account_ref", f"""CROSS JOIN LATERAL
+        source = (
+            _RAW_FROM.replace(
+                "WHERE s.source_account_ref",
+                f"""CROSS JOIN LATERAL
             jsonb_array_elements({_RAW_ROW_ARRAY}) WITH ORDINALITY AS t(row_json, ordinal)
-            WHERE s.source_account_ref""", 1,
-        ) + """
+            WHERE s.source_account_ref""",
+                1,
+            )
+            + """
         AND (CAST(:store_id AS text) IS NULL OR r.request_safe_params->>'store_id'=:store_id)
         AND (CAST(:keyword AS text) IS NULL OR
              t.row_json->>'platformOrderNo'=:keyword OR t.row_json->>'msku'=:keyword
@@ -344,4 +365,5 @@ class WfsEvidenceRepository:
              left(coalesce(t.row_json->>'settlementTime',t.row_json->>'settlementDate'),10)
                 <=CAST(:settlement_end AS text))
         """
+        )
         return source

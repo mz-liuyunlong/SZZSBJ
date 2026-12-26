@@ -237,12 +237,20 @@ def test_case_display_is_scoped_and_cached():
         ("other-store", "item", (None, None, None)),
     ]:
         create_wfs_case(
-            session, item_id=item, candidate=replace(candidate(), store_id=store),
-            execute=True, detect_enabled=True, case_create_enabled=True, display_cache=cache,
+            session,
+            item_id=item,
+            candidate=replace(candidate(), store_id=store),
+            execute=True,
+            detect_enabled=True,
+            case_create_enabled=True,
+            display_cache=cache,
         )
         stmt = session.execute.call_args.args[0]
         params = stmt.compile(dialect=postgresql.dialect()).params
-        assert (params["local_sku_snapshot"], params["store_name_snapshot"],
-                params["owner_name_snapshot"]) == expected
+        assert (
+            params["local_sku_snapshot"],
+            params["store_name_snapshot"],
+            params["owner_name_snapshot"],
+        ) == expected
         assert "owner_ref" not in params
     assert session.execute.call_count == 5

@@ -936,13 +936,28 @@ def test_migration_upgrades_from_empty_matches_orm_and_downgrade_is_guarded() ->
                 connection.scalars(sa.text("select version_num from alembic_version")).one() == head
             )
 
+    finally:
+        if created is not None:
+            created.dispose()
+        drop_database(url, database)
+
+    # Keep the head/ORM check above. Exercise the shipment rollback on a separate
+    # database before the forward-only order price migration, without deleting prices.
+    head = "20261225_0148_permissions_only"
+    database = create_database(url, "pmcwfsrollback")
+    created = None
+    try:
+        upgraded = _alembic(url, database, head)
+        assert upgraded.returncode == 0, upgraded.stderr
+        created = sa.create_engine(url.set(database=database), hide_parameters=True)
+        _assert_schema_matches_orm(created)
         down = _alembic(url, database, PREVIOUS, command="downgrade")
         assert down.returncode == 0, down.stderr
         names = set(sa.inspect(created).get_table_names())
         assert names.isdisjoint(PMC_WFS_LINGXING_TABLES)
         assert "gov_integration_sync_runs" in names  # 只删本迁移的表
 
-        again = _alembic(url, database, "head")
+        again = _alembic(url, database, head)
         assert again.returncode == 0, again.stderr
         _assert_schema_matches_orm(created)
 

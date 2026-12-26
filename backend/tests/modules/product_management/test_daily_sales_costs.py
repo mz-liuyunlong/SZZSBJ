@@ -109,9 +109,7 @@ def test_daily_sales_reads_lingxing_first_leg(
     assert november.fx_date == date(2026, 11, 1)
     assert november.first_leg_cost_unit_cny == Decimal("5")
 
-    _, november_first_leg, _, _ = _cost_totals(
-        november, Decimal("2")
-    )
+    _, november_first_leg, _, _ = _cost_totals(november, Decimal("2"))
     assert november_first_leg == Decimal("10") / Decimal("7.2")
 
     missing_fx = load_daily_sales_costs(
@@ -124,9 +122,7 @@ def test_daily_sales_reads_lingxing_first_leg(
     assert missing_fx.fx_date is None
     assert missing_fx.fx_source == "lingxing_my_rate_missing"
 
-    purchase, first_leg, _, _ = _cost_totals(
-        missing_fx, Decimal("2")
-    )
+    purchase, first_leg, _, _ = _cost_totals(missing_fx, Decimal("2"))
     assert purchase is None
     assert first_leg is None
 
@@ -149,10 +145,14 @@ def test_standard_manual_rate_is_scoped(currency, amount):
 
     def calculate(key):
         return calculate_sku_pricing(
-            identity_id=key, rule=rule, product_gross_weight_g=Decimal(500),
+            identity_id=key,
+            rule=rule,
+            product_gross_weight_g=Decimal(500),
             dimensions_cm=(Decimal(10), Decimal(10), Decimal(10)),
-            purchase_cost_cny=Decimal(3), first_leg_cost=Decimal(1),
-            first_leg_currency="CNY", image_count=2,
+            purchase_cost_cny=Decimal(3),
+            first_leg_cost=Decimal(1),
+            first_leg_currency="CNY",
+            image_count=2,
         )
 
     assert calculate(identity).wfs_fulfillment_fee_usd == Decimal("5.45")

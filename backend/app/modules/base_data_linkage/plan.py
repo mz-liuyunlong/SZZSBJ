@@ -54,7 +54,8 @@ def _history_bases(session, account, store, orders):
     days = sorted({o.day for o in orders.values() if o.day is not None})
     if not days:
         return {}
-    rows = session.execute(text(f"""
+    rows = session.execute(
+        text(f"""
         SELECT item_id, trim(msku), business_date_la, min({BASE_UNIT_SQL})
         FROM mart_daily_sales_item_day d
         WHERE source_account_ref=:ac AND store_id=:st AND business_date_la=ANY(:days)
@@ -64,13 +65,17 @@ def _history_bases(session, account, store, orders):
           AND min(wfs_fee_expected_unit_amount)>0
           AND min(wfs_low_price_surcharge_amount) BETWEEN 0 AND min(cost_quantity)
           AND min(wfs_low_price_surcharge_amount)=trunc(min(wfs_low_price_surcharge_amount))
-    """), dict(ac=account, st=store, days=days))
+    """),
+        dict(ac=account, st=store, days=days),
+    )
     return {(item, sku, day): fee for item, sku, day, fee in rows if fee is not None}
 
 
-def _history_orders(c, e, r, orders, bases, base=None, standard_item=None, *, isolate_missing=False):
+def _history_orders(
+    c, e, r, orders, bases, base=None, standard_item=None, *, isolate_missing=False
+):
     """Match by item, MSKU and order. Quarantine known conflicting days."""
-    from decimal import Decimal, ROUND_HALF_UP
+    from decimal import ROUND_HALF_UP, Decimal
 
     from app.modules.product_management.calculations import wfs_low_price_surcharge_usd
 
@@ -91,20 +96,20 @@ def _history_orders(c, e, r, orders, bases, base=None, standard_item=None, *, is
             x.retail_unit_price_usd, standard_item=standard_item is not False
         )
         if (
-            o.qty != x.sales_units or o.qty <= 0
+            o.qty != x.sales_units
+            or o.qty <= 0
             or x.retail_unit_price_usd is None
             or not x.retail_unit_price_usd.is_finite()
-            or extra is None or (extra and standard_item is None)
+            or extra is None
+            or (extra and standard_item is None)
             or x.unit_fee <= extra
             or o.settlement_date != x.settlement_date
             or o.day > o.settlement_date
             or not c.window_start <= o.settlement_date <= c.window_end
             or o.settlement_date > e.business_as_of_date
-            or (bases is not None and
-                bases.get((e.item_id, sku, o.day)) != base)
-            or (o.actual_fee_amount / o.qty).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            ) != x.unit_fee
+            or (bases is not None and bases.get((e.item_id, sku, o.day)) != base)
+            or (o.actual_fee_amount / o.qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            != x.unit_fee
         ):
             blocked.add(o.day)
         else:
@@ -118,28 +123,41 @@ def _snapshot_matches(c, e, r, base, standard_item):
     from app.modules.warehouse_wfs.anomaly_detection import WfsStandardFee, detect_wfs_anomalies
 
     if (
-        base <= 0 or e.is_backtest
-        or e.collection_id != c.id or e.source_account_ref != c.source_account_ref
-        or e.store_id != c.store_id or e.msku != r.msku
-        or r.source_account_ref != c.source_account_ref or r.store_id != c.store_id
-        or e.fee_scope_status != "verified_wfs" or r.fee_scope_status != "verified_wfs"
-        or not e.latest_settlement_date or not e.business_as_of_date
+        base <= 0
+        or e.is_backtest
+        or e.collection_id != c.id
+        or e.source_account_ref != c.source_account_ref
+        or e.store_id != c.store_id
+        or e.msku != r.msku
+        or r.source_account_ref != c.source_account_ref
+        or r.store_id != c.store_id
+        or e.fee_scope_status != "verified_wfs"
+        or r.fee_scope_status != "verified_wfs"
+        or not e.latest_settlement_date
+        or not e.business_as_of_date
         or not c.window_start <= e.latest_settlement_date <= c.window_end
         or e.latest_settlement_date > e.business_as_of_date
-        or not e.standard_unit_fee.is_finite() or e.standard_unit_fee <= 0
-        or not e.actual_unit_fee.is_finite() or e.actual_unit_fee <= 0
-        or not r.order_samples or r.skipped_no_qty
-        or e.sample_orders != len(r.order_samples) or e.sample_units != r.sample_units
+        or not e.standard_unit_fee.is_finite()
+        or e.standard_unit_fee <= 0
+        or not e.actual_unit_fee.is_finite()
+        or e.actual_unit_fee <= 0
+        or not r.order_samples
+        or r.skipped_no_qty
+        or e.sample_orders != len(r.order_samples)
+        or e.sample_units != r.sample_units
     ):
         return False
 
     standard = WfsStandardFee(
-        e.source_account_ref, e.store_id, e.msku, base,
-        e.standard_fee_source, e.rule_version,
+        e.source_account_ref,
+        e.store_id,
+        e.msku,
+        base,
+        e.standard_fee_source,
+        e.rule_version,
         low_price_surcharge_applicable=standard_item,
     )
-    replay = detect_wfs_anomalies([r], [standard], as_of=e.business_as_of_date,
-                                  min_sample_units=1)
+    replay = detect_wfs_anomalies([r], [standard], as_of=e.business_as_of_date, min_sample_units=1)
     pairs = (*replay.candidates, *replay.normal_evidence)
     if len(pairs) != 1:
         return False
@@ -149,8 +167,10 @@ def _snapshot_matches(c, e, r, base, standard_item):
     ):
         return False
     return (
-        x.actual_unit_fee == e.actual_unit_fee and x.standard_unit_fee == e.standard_unit_fee
-        and x.unit_overcharge == e.unit_fee_diff and x.mode_count == e.mode_count
+        x.actual_unit_fee == e.actual_unit_fee
+        and x.standard_unit_fee == e.standard_unit_fee
+        and x.unit_overcharge == e.unit_fee_diff
+        and x.mode_count == e.mode_count
         and x.latest_settlement_date == e.latest_settlement_date
         and x.theoretical_overcharge == e.theoretical_overcharge
         and x.net_sample_difference == e.net_sample_difference
@@ -160,11 +180,13 @@ def _snapshot_matches(c, e, r, base, standard_item):
 def restore_archived_collections(session, account, collections, scope, until):
     """Explicit archive replay only. No collector or scheduler is invoked."""
     from app.modules.warehouse_wfs.settled_basis import archive_run
+
     return archive_run(session, account, collections, scope, until, write=True)
 
 
 def preview_archived_collections(session, account, collections, scope, until):
     from app.modules.warehouse_wfs.settled_basis import archive_run
+
     return archive_run(session, account, collections, scope, until, write=False)
 
 
@@ -180,7 +202,10 @@ def restore_collection(
         observe,
         save_batch,
     )
-    from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository, rate_batch_candidate
+    from app.modules.warehouse_wfs.settlement_repository import (
+        WfsSettlementRepository,
+        rate_batch_candidate,
+    )
 
     c = session.scalar(
         select(Collection).where(
@@ -204,7 +229,11 @@ def restore_collection(
     orders = matched_orders(session, account, c.store_id, c.id)
     observations = []
     held = 0
-    from app.modules.warehouse_wfs.history_fee_basis import legacy_review, review_days, reviewed_orders
+    from app.modules.warehouse_wfs.history_fee_basis import (
+        legacy_review,
+        review_days,
+        reviewed_orders,
+    )
 
     bases = None
     booked = None
@@ -222,8 +251,11 @@ def restore_collection(
             # The explicit archive reader checks these against raw statement lines again.
             continue
         review = legacy_review(e)
-        if (e.fee_scope_status != "verified_wfs" or
-                not review and e.evidence_status not in ("NO_OVERCHARGE", "OVERCHARGE_CANDIDATE", "STALE")):
+        if (
+            e.fee_scope_status != "verified_wfs"
+            or not review
+            and e.evidence_status not in ("NO_OVERCHARGE", "OVERCHARGE_CANDIDATE", "STALE")
+        ):
             held += 1
             continue
         r = resolved.get(e.msku)
@@ -231,11 +263,16 @@ def restore_collection(
             held += 1
             continue
         from app.modules.product_management.calculations import (
-            WFS_LOW_PRICE_RULE_VERSION, WFS_LOW_PRICE_SURCHARGE_USD, wfs_low_price_surcharge_usd,
+            WFS_LOW_PRICE_RULE_VERSION,
+            WFS_LOW_PRICE_SURCHARGE_USD,
+            wfs_low_price_surcharge_usd,
         )
+
         stale = e.evidence_status == "STALE"
-        low = any(wfs_low_price_surcharge_usd(x.retail_unit_price_usd, standard_item=True)
-                  for x in r.order_samples)
+        low = any(
+            wfs_low_price_surcharge_usd(x.retail_unit_price_usd, standard_item=True)
+            for x in r.order_samples
+        )
         base, standard_item = e.standard_unit_fee, None
         if review:
             # Reproduce the original unpriced snapshot first. A legacy candidate
@@ -247,13 +284,14 @@ def restore_collection(
                 booked = review_days(session, account, c.store_id, orders)
             standard_item = True if low else None
         elif stale or low:
-            priced = (getattr(e, "rule_version", "") or "").startswith(WFS_LOW_PRICE_RULE_VERSION + ":")
+            priced = (getattr(e, "rule_version", "") or "").startswith(
+                WFS_LOW_PRICE_RULE_VERSION + ":"
+            )
             options = [(base, True if priced else None)]
             if low and priced:
                 # Standard in a priced snapshot may already include the selected order's add-on.
                 options.append((base - WFS_LOW_PRICE_SURCHARGE_USD, True))
-            matches = [(b, kind) for b, kind in options
-                       if _snapshot_matches(c, e, r, b, kind)]
+            matches = [(b, kind) for b, kind in options if _snapshot_matches(c, e, r, b, kind)]
             if not matches:
                 held += 1
                 continue
@@ -264,11 +302,18 @@ def restore_collection(
                 continue
             base, standard_item = matches[0]
         from app.modules.warehouse_wfs.history_archive import active as archive_active
+
         archive_index = archive_active(session)
         if review and archive_index is not None:
             archive_index.review_ok.add((str(c.id), e.item_id, e.msku.strip()))
         eligible = _history_orders(
-            c, e, r, orders, None if review else (bases if stale or low else None), base, standard_item,
+            c,
+            e,
+            r,
+            orders,
+            None if review else (bases if stale or low else None),
+            base,
+            standard_item,
             isolate_missing=archive_active(session) is not None,
         )
         if review:
@@ -302,9 +347,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--account", required=True)
-    parser.add_argument(
-        "--plan-key", help="enqueue full operating history once per key"
-    )
+    parser.add_argument("--plan-key", help="enqueue full operating history once per key")
     parser.add_argument("--collection", type=UUID, action="append")
     parser.add_argument("--local-capture", action="store_true")
     parser.add_argument("--register", action="store_true")
@@ -331,21 +374,15 @@ def main() -> None:
                 "ref_store_commission_rule_versions",
             ):
                 session.execute(
-                    text(
-                        f"ALTER TABLE public.{table} ENABLE TRIGGER trg_base_data_capture"
-                    )
+                    text(f"ALTER TABLE public.{table} ENABLE TRIGGER trg_base_data_capture")
                 )
         if args.register or args.schedule:
-            print(
-                "registered", stage_registration(session, accounts=frozenset({account}))
-            )
+            print("registered", stage_registration(session, accounts=frozenset({account})))
         for cid in args.collection or []:
             added, held = restore_collection(session, account, cid)
             print(cid, "new days", added, "held identities", held)
         if args.plan_key:
-            print(
-                "intent", seed_account(session, account=account, plan_key=args.plan_key)
-            )
+            print("intent", seed_account(session, account=account, plan_key=args.plan_key))
         if args.schedule:
             if ready_processor() is None:
                 raise RuntimeError("BASE_LINKAGE_CONSUMER_NOT_READY")

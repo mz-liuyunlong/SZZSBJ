@@ -207,9 +207,7 @@ def test_dws_calculation_rejects_numeric_overflow() -> None:
         ("10.5000", "USD"),
     ],
 )
-def test_first_leg_preserves_lingxing_amount(
-    amount: str, currency: str
-) -> None:
+def test_first_leg_preserves_lingxing_amount(amount: str, currency: str) -> None:
     fixture = _detail_fixture()
     data = fixture["data"]
     assert isinstance(data, dict)
@@ -221,9 +219,7 @@ def test_first_leg_preserves_lingxing_amount(
         }
     ]
 
-    result = calculate_sku_profile(
-        parse_product_info_fixture(fixture)
-    )
+    result = calculate_sku_profile(parse_product_info_fixture(fixture))
 
     assert result.us_first_leg_cost == Decimal(amount)
     assert result.unit_first_leg_cost == Decimal(amount)

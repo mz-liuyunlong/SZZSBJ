@@ -20,11 +20,11 @@ from app.modules.integration_sync.models import (
     IntegrationSyncRunEvent,
 )
 from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
+from app.modules.warehouse_wfs.lingxing_order_price import settlement_prices
 from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
-from app.modules.warehouse_wfs.lingxing_order_price import settlement_prices
 from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
 V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
@@ -325,8 +325,11 @@ class WfsSettlementRepository:
             ):
                 raise WfsSettlementPersistenceError("WFS_COLLECTION_NOT_VERIFIED")
         prices = settlement_prices(
-            self.session, facts=facts, collection_id=collection.id,
-            source_account_ref=source_account_ref, store_id=store_id,
+            self.session,
+            facts=facts,
+            collection_id=collection.id,
+            source_account_ref=source_account_ref,
+            store_id=store_id,
         )
         rows = []
         for fact in facts:

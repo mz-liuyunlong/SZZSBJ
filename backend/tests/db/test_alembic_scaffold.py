@@ -210,7 +210,10 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
     assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0150_REVISION
     assert script.get_revision(WFS_RATES_0150_REVISION).down_revision == BASE_LINKAGE_0149_REVISION
     assert script.get_revision(BASE_CAPTURE_0152_REVISION).down_revision == WFS_ORDER_UNIT_REVISION
-    assert script.get_revision(BASE_LINKAGE_0149_REVISION).down_revision == "20261225_0148_permissions_only"
+    assert (
+        script.get_revision(BASE_LINKAGE_0149_REVISION).down_revision
+        == "20261225_0148_permissions_only"
+    )
     for previous, current in zip(chain, chain[1:], strict=False):
         assert script.get_revision(current).down_revision == previous
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION

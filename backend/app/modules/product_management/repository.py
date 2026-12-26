@@ -950,9 +950,7 @@ class ProductManagementRepository:
             or_(
                 LingxingSkuProductInfoCurrent.purchase_cost_cny.is_(None),
                 LingxingSkuProductInfoCurrent.purchase_cost_cny <= 0,
-                LingxingSkuProductInfoCurrent.purchase_cost_currency_code.is_distinct_from(
-                    "CNY"
-                ),
+                LingxingSkuProductInfoCurrent.purchase_cost_currency_code.is_distinct_from("CNY"),
             ),
             or_(
                 LingxingSkuProductInfoCurrent.product_gross_weight_g.is_(None),

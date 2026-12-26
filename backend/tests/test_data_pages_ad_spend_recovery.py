@@ -15,9 +15,16 @@ def _result(value):
     return result
 
 
+def _assert_lock(session):
+    call = session.execute.call_args_list[0]
+    assert "pg_advisory_xact_lock" in str(call.args[0])
+    assert call.args[1] == {"key": "data-pages-sem-mart:account"}
+
+
 def test_recovery_updates_daily_and_profit_only_when_totals_agree():
     session = Mock()
     session.execute.side_effect = [
+        _result(None),  # account transaction lock
         _result(0),  # no ambiguous Daily Sales business keys
         _result(285),
         _result(6185),
@@ -28,6 +35,9 @@ def test_recovery_updates_daily_and_profit_only_when_totals_agree():
     ]
     assert recover_standard_ad_spend(session, "account", "2026-10-29") == Decimal("2020.51")
     sql = [str(call.args[0]).lower() for call in session.execute.call_args_list]
+    _assert_lock(session)
+    assert len(sql) == 8
+    sql = sql[1:]
     assert len(sql) == 7
     assert "update mart_daily_sales_item_day" in sql[3]
     assert "update mart_daily_sales_item_day" in sql[4]
@@ -44,23 +54,26 @@ def test_recovery_updates_daily_and_profit_only_when_totals_agree():
 
 def test_recovery_refuses_ambiguous_mart_keys():
     session = Mock()
-    session.execute.return_value = _result(1)
+    session.execute.side_effect = [_result(None), _result(1)]
     with pytest.raises(ValueError, match="DUPLICATE_MART_KEYS"):
         recover_standard_ad_spend(session, "account", "2026-10-29")
-    assert session.execute.call_count == 1
+    _assert_lock(session)
+    assert session.execute.call_count == 2
 
 
 def test_recovery_refuses_missing_daily_sales():
     session = Mock()
-    session.execute.side_effect = [_result(0), _result(0)]
+    session.execute.side_effect = [_result(None), _result(0), _result(0)]
     with pytest.raises(ValueError, match="MART_MISSING"):
         recover_standard_ad_spend(session, "account", "2026-10-29")
-    assert session.execute.call_count == 2
+    _assert_lock(session)
+    assert session.execute.call_count == 3
 
 
 def test_recovery_refuses_inconsistent_profit_rollup():
     session = Mock()
     session.execute.side_effect = [
+        _result(None),  # account transaction lock
         _result(0),
         _result(285),
         _result(6185),
@@ -71,11 +84,14 @@ def test_recovery_refuses_inconsistent_profit_rollup():
     ]
     with pytest.raises(ValueError, match="PROFIT_ROLLUP_MISMATCH"):
         recover_standard_ad_spend(session, "account", "2026-10-29")
+    _assert_lock(session)
+    assert session.execute.call_count == 8
 
 
 def test_recovery_refuses_missing_source_snapshot():
     session = Mock()
-    session.execute.side_effect = [_result(0), _result(285), _result(0)]
+    session.execute.side_effect = [_result(None), _result(0), _result(285), _result(0)]
     with pytest.raises(ValueError, match="SOURCE_MISSING"):
         recover_standard_ad_spend(session, "account", "2026-10-29")
-    assert session.execute.call_count == 3
+    _assert_lock(session)
+    assert session.execute.call_count == 4

@@ -23,7 +23,16 @@ from app.modules.base_data_linkage.models import change_intents, recalc_work
 QueueKind = Literal["intent", "work"]
 TargetKind = Literal["operating_day", "listing_current", "product_current"]
 SOURCE_KINDS = frozenset(
-    {"sku_detail", "sku_identity", "fx", "storage", "wfs_standard", "wfs_rate", "commission", "initial"}
+    {
+        "sku_detail",
+        "sku_identity",
+        "fx",
+        "storage",
+        "wfs_standard",
+        "wfs_rate",
+        "commission",
+        "initial",
+    }
 )
 LEASE = timedelta(minutes=10)
 RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))

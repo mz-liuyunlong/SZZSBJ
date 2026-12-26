@@ -94,14 +94,16 @@ def test_release_defaults_remain_closed(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("env","host","allowed"),
-    [("local","127.0.0.1",True),("production","127.0.0.1",False),("dev","db",False)],
+    ("env", "host", "allowed"),
+    [("local", "127.0.0.1", True), ("production", "127.0.0.1", False), ("dev", "db", False)],
 )
-def test_dev_gate(monkeypatch,env,host,allowed):
+def test_dev_gate(monkeypatch, env, host, allowed):
     from app.core import config
 
-    monkeypatch.setenv("SZZSBJ_LOCAL_LINKAGE","1")
-    monkeypatch.setattr(config,"get_settings",lambda: SimpleNamespace(app_env=config.AppEnvironment(env)))
-    monkeypatch.setattr(config,"get_database_url",lambda _: SimpleNamespace(host=host,query={}))
+    monkeypatch.setenv("SZZSBJ_LOCAL_LINKAGE", "1")
+    monkeypatch.setattr(
+        config, "get_settings", lambda: SimpleNamespace(app_env=config.AppEnvironment(env))
+    )
+    monkeypatch.setattr(config, "get_database_url", lambda _: SimpleNamespace(host=host, query={}))
     assert policy.local_linkage_enabled() is allowed
     assert policy.ACTUAL_WFS_SALES_DATE_RELEASED is False

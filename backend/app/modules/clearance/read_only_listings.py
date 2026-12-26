@@ -271,8 +271,33 @@ def _owner_names_for_listings(
     listings: list[ListingManagementCurrentMart],
 ) -> dict[tuple[str, str], str | None]:
     # Return an explicit None for cleared, ambiguous or missing current owners.
-    keys = {(r.source_account_ref, r.local_sku) for r in listings if r.local_sku}
+    keys = {
+        (r.source_account_ref, r.local_sku)
+        for r in listings
+        if r.source_account_ref and (r.local_sku or "").strip()
+    }
     if not keys:
+        return {}
+    # Check all relations used by the shared alias lookup before querying them.
+    # A missing relation must not abort the caller's read transaction.
+    sources = (
+        "dwd_lingxing_sku_product_info_current",
+        "dwd_lingxing_sku_identity_index",
+        "products",
+    )
+    if session.get_bind().dialect.name == "sqlite":
+        from sqlalchemy import inspect
+
+        inspector = inspect(session.connection())
+        if not all(inspector.has_table(name) for name in sources):
+            return {}
+    elif not session.scalar(
+        text(
+            "SELECT to_regclass(:people) IS NOT NULL "
+            "AND to_regclass(:identities) IS NOT NULL AND to_regclass(:products) IS NOT NULL"
+        ),
+        dict(zip(("people", "identities", "products"), sources, strict=True)),
+    ):
         return {}
     lookup = current_people_lookup()
     pairs = {(account, sku.strip().lower()) for account, sku in keys}

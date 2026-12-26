@@ -77,20 +77,28 @@ def test_raw_detail_is_scoped_and_does_not_retrieve_by_unscoped_blob_id() -> Non
 def test_snapshot_lookup_fails_closed_on_out_of_scope_anchor() -> None:
     session = MagicMock()
     session.execute.return_value.scalar_one_or_none.return_value = None
-    assert WfsEvidenceRepository(session).snapshots(
-        uuid4(), EvidencePage(), frozenset({"account-a"})
-    ) is None
+    assert (
+        WfsEvidenceRepository(session).snapshots(uuid4(), EvidencePage(), frozenset({"account-a"}))
+        is None
+    )
     assert session.execute.call_count == 1
     assert "source_account_ref=ANY(:accounts)" in str(session.execute.call_args.args[0])
-
 
 
 def test_raw_transaction_flatten_preserves_all_fields_and_exact_numbers() -> None:
     import json
     from decimal import Decimal
+
     from app.modules.warehouse_wfs.evidence_schemas import flatten_raw_transaction
 
-    raw = '{"uniqueId":' + str(2**60 + 1) + ',"profitItems":{"walmartWfsDeliveryFee":-22.2800,"other":null},"extra":{"a/b":true},"array":[1,2]}'
+    raw = (
+        '{"uniqueId":'
+        + str(2**60 + 1)
+        + (
+            ',"profitItems":{"walmartWfsDeliveryFee":-22.2800,"other":null},'
+            '"extra":{"a/b":true},"array":[1,2]}'
+        )
+    )
     value = json.loads(raw, parse_float=Decimal)
     fields = flatten_raw_transaction(value)
     assert fields["/uniqueId"] == str(2**60 + 1)

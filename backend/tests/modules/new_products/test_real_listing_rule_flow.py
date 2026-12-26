@@ -156,11 +156,11 @@ def test_stage_one_page_enriches_owner_and_first_wfs_in_bounded_batches():
             mappings=lambda: [
                 {
                     "source_account_ref": "primary",
-                    "lingxing_sku_code": "SKU1",
+                    "lingxing_sku_code": "sku1",
                     "owner_uid": "u1",
                     "owner_name": "张三",
-                    "developer_uid": None,
-                    "developer_name": None,
+                    "product_developer_uid": "d1",
+                    "product_developer_name": "李四",
                 },
             ]
         ),
@@ -190,6 +190,9 @@ def test_stage_one_page_enriches_owner_and_first_wfs_in_bounded_batches():
     page, total, _ = repo.page(frozenset({"primary"}), page=1, page_size=200)
     assert total == 2 and len(page.items) == 2
     assert page.items[0].owner_name == "张三"
+    assert page.items[0].owner_ref == "张三"
+    assert page.items[0].product_developer_name == "李四"
+    assert page.items[0].product_developer_uid == "d1"
     assert page.items[0].first_wfs_available_date_la == date(2026, 11, 1)
     assert page.items[1].owner_name is None
     assert page.items[1].first_wfs_available_date_la is None

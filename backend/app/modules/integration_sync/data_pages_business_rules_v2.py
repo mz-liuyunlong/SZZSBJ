@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from app.modules.warehouse_wfs import order_surcharge as lp
-from app.modules.warehouse_wfs.operating_rates import active_rates, confirmed_nonstandard, protected_cost
+from app.modules.warehouse_wfs.operating_rates import (
+    active_rates,
+    confirmed_nonstandard,
+    protected_cost,
+)
 from app.modules.base_data_linkage.release_policy import ACTUAL_WFS_SALES_DATE_RELEASED
 
 from datetime import date, datetime, timedelta
@@ -421,8 +425,11 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                             "update fact_walmart_order_items set synced_at=:synced_at,lingxing_unit_price_usd=coalesce(lingxing_unit_price_usd,:raw_usd) "
                             "where id=cast(:current_id as uuid)"
                         ),
-                        {"synced_at": values["synced_at"], "current_id": str(current["id"]),
-                         "raw_usd": values["lingxing_unit_price_usd"]},
+                        {
+                            "synced_at": values["synced_at"],
+                            "current_id": str(current["id"]),
+                            "raw_usd": values["lingxing_unit_price_usd"],
+                        },
                     )
                     count += 1
                     continue
@@ -593,6 +600,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
 
         lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         from app.modules.integration_sync.wfs_rebuild_guard import snapshot, verify
+
         scope = (self.session, self.source_account_ref, self.business_date)
         previous, history = snapshot(*scope)
         prior_charges = lp.previous_day(*scope)
@@ -1046,9 +1054,19 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             .all()
         )
 
-        for stmt, params in self._cost_rows(mart_rows, costs, protected_rates, now,
-                actual_wfs_map, sample_state_map, history_7d_complete, history_30d_complete,
-                rolling_map, trend_map, prior_charges=prior_charges):
+        for stmt, params in self._cost_rows(
+            mart_rows,
+            costs,
+            protected_rates,
+            now,
+            actual_wfs_map,
+            sample_state_map,
+            history_7d_complete,
+            history_30d_complete,
+            rolling_map,
+            trend_map,
+            prior_charges=prior_charges,
+        ):
             self.session.execute(stmt, params)
 
         provider_spend = _decimal(
@@ -1144,9 +1162,21 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             self.business_date,
         )
 
-    def _cost_rows(self, mart_rows, costs, protected_rates, now, actual_wfs_map,
-                   sample_state_map, history_7d_complete, history_30d_complete,
-                   rolling_map, trend_map, scoped=False, prior_charges=None):
+    def _cost_rows(
+        self,
+        mart_rows,
+        costs,
+        protected_rates,
+        now,
+        actual_wfs_map,
+        sample_state_map,
+        history_7d_complete,
+        history_30d_complete,
+        rolling_map,
+        trend_map,
+        scoped=False,
+        prior_charges=None,
+    ):
         mart_rows = list(mart_rows)
         evidence = lp.load_day(self.session, self.source_account_ref, self.business_date, mart_rows)
         for row in mart_rows:
@@ -1203,17 +1233,17 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 warnings.append("sample_exceeds_salestat_pending_review")
                 if not scoped:
                     record_sample_dispute(
-                    self.session,
-                    source_account_ref=self.source_account_ref,
-                    business_date=self.business_date,
-                    store_id=str(row["store_id"]),
-                    item_id=str(row["item_id"]),
-                    msku=str(row["msku"]),
-                    sample_qty=sample_qty,
-                    sales_qty=gross_qty,
-                    sample_amount=sample_amount,
-                    sales_amount=gross_sales,
-                )
+                        self.session,
+                        source_account_ref=self.source_account_ref,
+                        business_date=self.business_date,
+                        store_id=str(row["store_id"]),
+                        item_id=str(row["item_id"]),
+                        msku=str(row["msku"]),
+                        sample_qty=sample_qty,
+                        sales_qty=gross_qty,
+                        sample_amount=sample_amount,
+                        sales_amount=gross_sales,
+                    )
             sample_disputed = sample_disputed or evidence_disputed
             paid_sales = (
                 gross_sales if sample_disputed else max(gross_sales - sample_amount, Decimal("0"))
@@ -1265,18 +1295,21 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 warnings.append(lp.PENDING)
             if protected_base is not None and not scoped:
                 from app.modules.warehouse_wfs.rate_replay import refine_row
-                protected_base = refine_row(protected_rates, row, low_price_surcharge, sample_disputed)
+
+                protected_base = refine_row(
+                    protected_rates, row, low_price_surcharge, sample_disputed
+                )
             if protected_base is not None:
                 # Apply once, before gross profit, ROI, margin and the SKU rollup.
                 # Do not manufacture settled coverage or update the standard.
                 wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
-                wfs_unit, wfs_total = protected_cost(protected_base, cost_quantity, low_price_surcharge)
+                wfs_unit, wfs_total = protected_cost(
+                    protected_base, cost_quantity, low_price_surcharge
+                )
                 wfs_source = "wfs_anomaly_period"
                 wfs_actual_total = wfs_variance = wfs_variance_rate = None
             elif ACTUAL_WFS_SALES_DATE_RELEASED:
-                wfs_expected_unit = (
-                    cost.wfs_fee_unit_usd if cost is not None else None
-                )
+                wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
 
                 effective_wfs = compose_wfs_cost(
                     cost_quantity=cost_quantity,
@@ -1302,19 +1335,16 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 if wfs_total is None:
                     missing.append("wfs_fee_missing")
 
-                warnings.extend(
-                    code for code in effective_wfs.warnings
-                    if code not in warnings
-                )
-                warnings.extend(
-                    code for code in missing if code not in warnings
-                )
+                warnings.extend(code for code in effective_wfs.warnings if code not in warnings)
+                warnings.extend(code for code in missing if code not in warnings)
             else:
                 wfs_actual_total = actual_wfs_map.get(identity)
                 wfs_total = (
-                    wfs_actual_total if wfs_actual_total is not None
+                    wfs_actual_total
+                    if wfs_actual_total is not None
                     else wfs_expected_total + low_price_surcharge
-                    if wfs_expected_total is not None else None
+                    if wfs_expected_total is not None
+                    else None
                 )
                 wfs_unit = (
                     wfs_total / cost_quantity
@@ -1416,11 +1446,19 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             if scoped:
                 trend = row["sales_7d_trend_json"]
                 return_rate_30d = row["return_rate_30d"]
-                warnings = list(dict.fromkeys([
-                    *(x for x in row["calculation_warnings_json"] or []
-                      if x != lp.PENDING and x not in (row["missing_cost_codes_json"] or [])),
-                    *(x for x in warnings if x != "sample_data_not_observed"),
-                ]))
+                warnings = list(
+                    dict.fromkeys(
+                        [
+                            *(
+                                x
+                                for x in row["calculation_warnings_json"] or []
+                                if x != lp.PENDING
+                                and x not in (row["missing_cost_codes_json"] or [])
+                            ),
+                            *(x for x in warnings if x != "sample_data_not_observed"),
+                        ]
+                    )
+                )
             yield (
                 text(
                     "update mart_daily_sales_item_day set owner_ref=:owner_ref,return_rate_30d=:return_rate_30d,"
@@ -1462,22 +1500,30 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "wfs_variance": wfs_variance,
                     "wfs_variance_rate": wfs_variance_rate,
                     "wfs_source": wfs_source,
-                    "wfs_lineage": (_json({
-                        lp.PROOF: proof,
-                        "wfs_cost_basis": wfs_source,
-                        "wfs_protected_base_usd": str(protected_base),
-                        "wfs_period_nonstandard": exempt,
-                    }) if protected_base is not None else _json({
-                        lp.PROOF: proof,
-                        "wfs_actual_covered_quantity": str(
-                            effective_wfs.covered_quantity
-                        ),
-                        "wfs_estimated_surcharge_usd": str(
-                            effective_wfs.estimated_surcharge_usd
-                        ),
-                        "wfs_reference_surcharge_usd": str(low_price_surcharge),
-                        "wfs_cost_basis": wfs_source,
-                    }) if ACTUAL_WFS_SALES_DATE_RELEASED else _json({lp.PROOF: proof})),
+                    "wfs_lineage": (
+                        _json(
+                            {
+                                lp.PROOF: proof,
+                                "wfs_cost_basis": wfs_source,
+                                "wfs_protected_base_usd": str(protected_base),
+                                "wfs_period_nonstandard": exempt,
+                            }
+                        )
+                        if protected_base is not None
+                        else _json(
+                            {
+                                lp.PROOF: proof,
+                                "wfs_actual_covered_quantity": str(effective_wfs.covered_quantity),
+                                "wfs_estimated_surcharge_usd": str(
+                                    effective_wfs.estimated_surcharge_usd
+                                ),
+                                "wfs_reference_surcharge_usd": str(low_price_surcharge),
+                                "wfs_cost_basis": wfs_source,
+                            }
+                        )
+                        if ACTUAL_WFS_SALES_DATE_RELEASED
+                        else _json({lp.PROOF: proof})
+                    ),
                     "purchase_unit": cost.purchase_cost_unit_cny if cost is not None else None,
                     "purchase_total": purchase_total,
                     "purchase_source": "product_management" if cost is not None else None,
@@ -1489,9 +1535,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "storage_source": "product_management" if cost is not None else None,
                     "exchange_rate": cost.exchange_rate if cost is not None else None,
                     "fx_date": cost.fx_date if cost is not None else None,
-                    "fx_source": cost.fx_source
-                    if cost is not None
-                    else "lingxing_my_rate_missing",
+                    "fx_source": cost.fx_source if cost is not None else "lingxing_my_rate_missing",
                     "commission": net_commission,
                     "gross_profit": gross_profit,
                     "gross_margin": gross_margin,

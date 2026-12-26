@@ -1,12 +1,16 @@
 """Use original order line prices for the low-price fee, once per paid unit."""
+
 from __future__ import annotations
 
-from decimal import Decimal as D, InvalidOperation
+from decimal import Decimal as D
+from decimal import InvalidOperation
 
 from sqlalchemy import text
 
 from app.modules.product_management.calculations import (
     WFS_LOW_PRICE_SURCHARGE_USD as ADDON,
+)
+from app.modules.product_management.calculations import (
     wfs_low_price_surcharge_usd,
 )
 from app.modules.warehouse_wfs.lingxing_order_price import day_prices
@@ -20,7 +24,9 @@ def key(r):
 
 
 def previous_day(db, account, day):
-    rows = db.execute(text("""
+    rows = (
+        db.execute(
+            text("""
         SELECT store_id,item_id,msku,sales_qty,sales_amount,cost_quantity,
                sample_qty,sales_currency_code,wfs_low_price_surcharge_amount,
                wfs_fee_currency_code,wfs_fee_source,wfs_fee_total_amount,
@@ -28,7 +34,12 @@ def previous_day(db, account, day):
         FROM mart_daily_sales_item_day
         WHERE source_account_ref=:account AND business_date_la=:day
           AND lower(trim(coalesce(platform_code,'walmart'))) IN ('walmart','10008')
-    """), dict(account=account, day=day)).mappings().all()
+    """),
+            dict(account=account, day=day),
+        )
+        .mappings()
+        .all()
+    )
     old = {}
     for r in rows:
         k = key(r)
@@ -55,9 +66,20 @@ def consolidate(by_order, prices):
 
 
 def retained(row, old):
-    if not old or any(old.get(k) != row.get(k) for k in (
-        "sales_qty","sales_amount","cost_quantity","sample_qty","sales_currency_code"
-    )) or old.get("wfs_fee_currency_code") != "USD":
+    if (
+        not old
+        or any(
+            old.get(k) != row.get(k)
+            for k in (
+                "sales_qty",
+                "sales_amount",
+                "cost_quantity",
+                "sample_qty",
+                "sales_currency_code",
+            )
+        )
+        or old.get("wfs_fee_currency_code") != "USD"
+    ):
         return None
     extra = old.get("wfs_low_price_surcharge_amount")
     if extra is None or not 0 <= extra <= row["sales_qty"] * ADDON or extra % ADDON:
@@ -73,7 +95,11 @@ def retained(row, old):
     else:
         return None
     total = old.get("wfs_fee_total_amount")
-    return extra if base is not None and total is not None and abs(total-base-extra) <= D(".0001") else None
+    return (
+        extra
+        if base is not None and total is not None and abs(total - base - extra) <= D(".0001")
+        else None
+    )
 
 
 def decide(row, evidence, standard, old=None, disputed=False):
@@ -87,17 +113,32 @@ def decide(row, evidence, standard, old=None, disputed=False):
         records = []
     if not qty or standard is False:
         return D(0), {"state": "exempt", "units": "0", "covered": "0"}
-    if (disputed or standard is None or row.get("sales_currency_code") != "USD"
-            or str(row.get("platform_code") or "walmart").strip().lower() not in ("10008","walmart")):
+    if (
+        disputed
+        or standard is None
+        or row.get("sales_currency_code") != "USD"
+        or str(row.get("platform_code") or "walmart").strip().lower() not in ("10008", "walmart")
+    ):
         records = []
     covered = sum((n for n, _ in records), D(0))
-    amount = sum((n*price for n, price in records), D(0))
-    low = sum((n for n, price in records if wfs_low_price_surcharge_usd(
-        price, standard_item=True) == ADDON), D(0))
-    full = (len(records) == count and covered == qty and (
-        evidence[2] == qty if raw else
-        row["sales_amount"] is not None and abs(amount - row["sales_amount"]) <= D(".01")
-    ))
+    amount = sum((n * price for n, price in records), D(0))
+    low = sum(
+        (
+            n
+            for n, price in records
+            if wfs_low_price_surcharge_usd(price, standard_item=True) == ADDON
+        ),
+        D(0),
+    )
+    full = (
+        len(records) == count
+        and covered == qty
+        and (
+            evidence[2] == qty
+            if raw
+            else row["sales_amount"] is not None and abs(amount - row["sales_amount"]) <= D(".01")
+        )
+    )
     state = "complete"
     if not full:
         previous = retained(row, old)
@@ -125,10 +166,15 @@ def checked_extra(row):
     qty = D(row["sales_qty"] or 0)
     units, covered = D(data["units"]), D(data["covered"])
     state = data["state"]
-    if (state not in {"complete", "retained", "partial", "exempt"}
-            or units < 0 or units > qty or units % 1 or covered < 0
-            or (state == "complete" and covered != qty)
-            or (state == "partial" and units > covered)
-            or (state == "exempt" and units)):
+    if (
+        state not in {"complete", "retained", "partial", "exempt"}
+        or units < 0
+        or units > qty
+        or units % 1
+        or covered < 0
+        or (state == "complete" and covered != qty)
+        or (state == "partial" and units > covered)
+        or (state == "exempt" and units)
+    ):
         raise ValueError("WFS_SURCHARGE_INCONSISTENT")
     return units * ADDON

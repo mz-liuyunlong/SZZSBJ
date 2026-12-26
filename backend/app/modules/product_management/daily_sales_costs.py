@@ -82,7 +82,8 @@ def load_daily_sales_costs(
     *,
     source_account_ref: str,
     at: datetime | None = None,
-    business_date: date | None = None, sku_keys=None,
+    business_date: date | None = None,
+    sku_keys=None,
 ) -> dict[str, DailySalesCostResolution]:
     """Resolve SKU costs with the exact Product Management pricing formula and defaults.
 
@@ -100,13 +101,20 @@ def load_daily_sales_costs(
         params["sku_keys"] = sorted(sku_keys)
         # Keep every potential alias owner. Non-ASCII or control characters
         # fall through to Python's strip/casefold, including e.g. ß -> ss.
-        fields = ("i.lingxing_sku_code", "c.lingxing_sku_code",
-                  "(case when i.mapping_status='confirmed' then p.sku end)")
-        alias_filter = " AND (" + " OR ".join(
-            f'lower(trim({key}) COLLATE "C") = ANY(:sku_keys) OR '
-            f"""{key} COLLATE "C" ~ '[^ -~]'"""
-            for key in fields
-        ) + ") "
+        fields = (
+            "i.lingxing_sku_code",
+            "c.lingxing_sku_code",
+            "(case when i.mapping_status='confirmed' then p.sku end)",
+        )
+        alias_filter = (
+            " AND ("
+            + " OR ".join(
+                f'lower(trim({key}) COLLATE "C") = ANY(:sku_keys) OR '
+                f"""{key} COLLATE "C" ~ '[^ -~]'"""
+                for key in fields
+            )
+            + ") "
+        )
 
     effective_at = at or datetime.now(UTC)
     repository = ProductManagementRepository(session)
@@ -186,7 +194,9 @@ def load_daily_sales_costs(
         if not aliases:
             continue
         calculation = calculate_sku_pricing(
-            identity_id=UUID(identity_id) if pricing_rule.wfs_overrides or pricing_rule.wfs_rates else None,
+            identity_id=UUID(identity_id)
+            if pricing_rule.wfs_overrides or pricing_rule.wfs_rates
+            else None,
             purchase_cost_cny=row["purchase_cost_cny"],
             product_gross_weight_g=row["product_gross_weight_g"],
             dimensions_cm=(
@@ -213,8 +223,11 @@ def load_daily_sales_costs(
             root_missing_codes=tuple(calculation.root_missing_codes),
             standard_item=is_wfs_standard_item(
                 gross_weight_g=calculation.product_gross_weight_g,
-                dimensions_cm=(calculation.package_length_cm, calculation.package_width_cm,
-                               calculation.package_height_cm),
+                dimensions_cm=(
+                    calculation.package_length_cm,
+                    calculation.package_width_cm,
+                    calculation.package_height_cm,
+                ),
             ),
         )
         for alias in sorted(aliases):

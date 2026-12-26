@@ -342,7 +342,8 @@ def calculate_sku_pricing(
         wfs_fulfillment_fee_usd=wfs_fulfillment_fee_usd,
         wfs_calc_status=("ok" if wfs_fulfillment_fee_usd is not None else "unavailable"),
         wfs_fee_source=wfs_source,
-        wfs_calc_reason=wfs_failure or (
+        wfs_calc_reason=wfs_failure
+        or (
             None
             if wfs_fulfillment_fee_usd is not None
             else "invalid_pricing_rule"

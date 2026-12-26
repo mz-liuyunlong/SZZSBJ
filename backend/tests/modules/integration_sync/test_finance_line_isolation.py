@@ -76,7 +76,9 @@ def test_business_rule_does_not_abort_day_for_one_sample_item() -> None:
 
     from app.modules.integration_sync.data_pages_business_rules_v2 import DataPagesRealSyncRunner
 
-    src = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart)
+    refresh = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart)
+    assert "self._cost_rows(" in refresh
+    src = refresh + "\n" + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
     assert "sample_disputed = sample_qty > gross_qty or sample_amount > gross_sales" in src
     assert "record_sample_dispute(" in src
     assert "if not sample_disputed" in src

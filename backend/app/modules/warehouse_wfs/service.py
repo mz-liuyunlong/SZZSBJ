@@ -93,7 +93,10 @@ def stable_legacy_uuid_expr(alias: str = "l") -> str:
 
 def _recovery_view(row: dict) -> dict:
     """Estimate for the case view only. Preserve settlement and claim evidence."""
-    if row.get("source_kind") != "future_lingxing_profit_order" or row.get("currency_code") != "USD":
+    if (
+        row.get("source_kind") != "future_lingxing_profit_order"
+        or row.get("currency_code") != "USD"
+    ):
         return row
     units = row.get("affected_units")
     actual = row.get("actual_unit_fee")

@@ -90,12 +90,8 @@ DWS_SOURCE_PATHS = {
     "purchase_cost_currency_code": ("$.data.cg_price",),
     "us_first_leg_cost": ("$.data.product_logistics_relation.US_cg_transport_costs",),
     "us_first_leg_currency": ("$.data.product_logistics_relation.US_currency",),
-    "unit_first_leg_cost": (
-        "$.data.product_logistics_relation.US_cg_transport_costs",
-    ),
-    "unit_first_leg_currency": (
-        "$.data.product_logistics_relation.US_currency",
-    ),
+    "unit_first_leg_cost": ("$.data.product_logistics_relation.US_cg_transport_costs",),
+    "unit_first_leg_currency": ("$.data.product_logistics_relation.US_currency",),
     "has_customs_info": (
         "$.data.bg_customs_export_name",
         "$.data.bg_customs_import_name",

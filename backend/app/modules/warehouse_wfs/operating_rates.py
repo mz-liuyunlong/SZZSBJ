@@ -16,8 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.modules.base_data_linkage import queue
-from app.modules.product_management.calculations import wfs_low_price_surcharge_usd
-from app.modules.warehouse_wfs.fee_detection import ResolvedWfsFee, is_wfs_overcharge
+from app.modules.warehouse_wfs.fee_detection import ResolvedWfsFee
 
 Identity = tuple[str, str, str]
 
@@ -60,10 +59,9 @@ WHERE o.day<=b.settlement_date
 
 
 def matched_orders(session: Session, account: str, store: str, collection: UUID):
-    rows = session.execute(
-        text(MATCHED), dict(account=account, store=store, collection=collection)
-    )
+    rows = session.execute(text(MATCHED), dict(account=account, store=store, collection=collection))
     from app.modules.warehouse_wfs.history_archive import active
+
     result = {(r.item, r.sku, r.platform_order_no): r for r in rows}
     archive = active(session)
     if archive is not None:
@@ -85,6 +83,7 @@ def observe(
 ) -> int:
     """Collect validated orders first. Count votes only once all snapshots are known."""
     from app.modules.warehouse_wfs.billing_mode import ballots
+
     votes = ballots(actual, item, standard, standard_item, evidence, orders, as_of)
     if batch is None:
         return save_batch(session, actual.source_account_ref, actual.store_id, votes)
@@ -96,6 +95,7 @@ def save_batch(session: Session, account: str, store: str, observations: list) -
     """Reduce order ballots to sale days before passing them to the writer."""
     from app.modules.base_data_linkage.release_policy import allow_wfs_period_write
     from app.modules.warehouse_wfs.billing_mode import prepare_days
+
     if not observations:
         return 0
     if not allow_wfs_period_write():
@@ -116,6 +116,7 @@ def _write_daily(session: Session, account: str, store: str, observations: list)
 
     # Serialize publication with daily sales, including days not yet booked.
     from app.modules.warehouse_wfs.billing_mode import protected_days
+
     lock_operating_mart(session, account)
     observations = protected_days(session, account, store, observations)
     if not observations:
@@ -123,22 +124,31 @@ def _write_daily(session: Session, account: str, store: str, observations: list)
     prices = defaultdict(set)
     for row in observations:
         key = row["item"], row["sku"], row["sale_date"]
-        prices[key].add((Decimal(row["value"]), Decimal(row["standard"]), row.get("low_price_applicable")))
-    observations = [row for row in observations
-                    if len(prices[row["item"], row["sku"], row["sale_date"]]) == 1]
+        prices[key].add(
+            (Decimal(row["value"]), Decimal(row["standard"]), row.get("low_price_applicable"))
+        )
+    observations = [
+        row for row in observations if len(prices[row["item"], row["sku"], row["sale_date"]]) == 1
+    ]
     added = []
     for offset in range(0, len(observations), 1000):
         added.extend(
             session.execute(
-                text("""
-          INSERT INTO ops_wfs_operating_rates
-          (source_account_ref,store_id,item_id,msku,sale_day,charged_base,standard_base,evidence_id,low_price_applicable)
-          SELECT :account,:store,item,sku,sale_date,value,standard,evidence,low_price_applicable
-          FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS x(
-              item text,sku text,sale_date date,value numeric,standard numeric,evidence uuid,low_price_applicable boolean)
-          ORDER BY item,sku,sale_date
-          ON CONFLICT DO NOTHING RETURNING sale_day,evidence_id,item_id,msku
-        """),
+                text(
+                    "\n"
+                    "          INSERT INTO ops_wfs_operating_rates\n"
+                    "          (source_account_ref,store_id,item_id,msku,sale_day,"
+                    "charged_base,standard_base,evidence_id,low_price_applicable)\n"
+                    "          SELECT :account,:store,item,sku,sale_date,value,standard,"
+                    "evidence,low_price_applicable\n"
+                    "          FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS x(\n"
+                    "              item text,sku text,sale_date date,value numeric,standard "
+                    "numeric,evidence uuid,low_price_applicable boolean)\n"
+                    "          ORDER BY item,sku,sale_date\n"
+                    "          ON CONFLICT DO NOTHING RETURNING sale_day,evidence_id,item_id,"
+                    "msku\n"
+                    "        "
+                ),
                 dict(
                     account=account,
                     store=store,
@@ -152,10 +162,19 @@ def _write_daily(session: Session, account: str, store: str, observations: list)
         if key not in earliest or row.sale_day < earliest[key].sale_day:
             earliest[key] = row
     for r in earliest.values():
-        queue.record_intent(session, source_account_ref=account, source_kind="wfs_rate",
+        queue.record_intent(
+            session,
+            source_account_ref=account,
+            source_kind="wfs_rate",
             source_event_key=f"rate:{r.evidence_id}:{r.sale_day}",
-            old_scope=None, new_scope=queue.ImpactScope(store_ids=(store,), item_ids=(r.item_id,),
-                sku_aliases=(r.msku,), date_from=r.sale_day))
+            old_scope=None,
+            new_scope=queue.ImpactScope(
+                store_ids=(store,),
+                item_ids=(r.item_id,),
+                sku_aliases=(r.msku,),
+                date_from=r.sale_day,
+            ),
+        )
     return len(added)
 
 
@@ -171,6 +190,7 @@ class PeriodRates(dict):
         for row in rows:
             key = row.store_id, row.item_id, row.msku
             from app.modules.warehouse_wfs.settled_basis import period_adjustment
+
             self.eligibility[key] = row.low_price_applicable
             abnormal = period_adjustment(row.charged_base, row.standard_base)
             self[key] = row.charged_base if abnormal else None
@@ -186,7 +206,9 @@ def confirmed_nonstandard(rates, key: Identity) -> bool:
     return isinstance(rates, PeriodRates) and key in rates.nonstandard
 
 
-def period_rates(session: Session, account: str, day: date, rebuilding: bool = False) -> dict[Identity, Decimal | None]:
+def period_rates(
+    session: Session, account: str, day: date, rebuilding: bool = False
+) -> dict[Identity, Decimal | None]:
     """A normal observation is distinct from missing history."""
     rows = session.execute(
         text("""
@@ -200,23 +222,25 @@ def period_rates(session: Session, account: str, day: date, rebuilding: bool = F
         dict(account=account, day=day),
     )
     from app.modules.warehouse_wfs.settled_basis import refine_amounts
+
     materialized = list(rows)
     if rebuilding:
         from app.modules.warehouse_wfs.rate_replay import raw_amounts
+
         return raw_amounts(session, account, day, PeriodRates(materialized), materialized)
     return refine_amounts(session, account, day, PeriodRates(materialized), materialized)
 
 
-def active_rates(session: Session, account: str, day: date, rebuilding: bool = False) -> dict[Identity, Decimal]:
+def active_rates(
+    session: Session, account: str, day: date, rebuilding: bool = False
+) -> dict[Identity, Decimal]:
     rates = period_rates(session, account, day, rebuilding)
     for key in [key for key, amount in rates.items() if amount is None]:
         del rates[key]
     return rates
 
 
-def protected_cost(
-    base: Decimal, quantity: Decimal, surcharge: Decimal
-) -> tuple[Decimal, Decimal]:
+def protected_cost(base: Decimal, quantity: Decimal, surcharge: Decimal) -> tuple[Decimal, Decimal]:
     if base <= 0 or quantity < 0 or surcharge < 0:
         raise ValueError("WFS_OPERATING_COST_INVALID")
     total = base * quantity + surcharge

@@ -1124,7 +1124,8 @@ class ProductManagementService:
         rule: SkuPricingRule,
     ) -> SkuPricingResult:
         return calculate_sku_pricing(
-            identity_id=getattr(current, "identity_id", None) or getattr(profile, "identity_id", None),
+            identity_id=getattr(current, "identity_id", None)
+            or getattr(profile, "identity_id", None),
             purchase_cost_cny=ProductManagementService._purchase_cost_cny(current)[0],
             product_gross_weight_g=(
                 current.product_gross_weight_g if current is not None else None

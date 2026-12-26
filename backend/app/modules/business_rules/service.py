@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_database_url, get_settings
+from app.modules.business_rules import manual_commission as manual
 from app.modules.business_rules.repository import (
     ALL_DATES_EFFECTIVE_FROM,
     BusinessRulesRepository,
@@ -24,8 +25,6 @@ from app.modules.business_rules.schemas import (
     StoreCommissionRecalculateRequest,
     StoreCommissionUpsertRequest,
 )
-
-from app.modules.business_rules import manual_commission as manual
 
 
 def _decimal(value: object) -> Decimal:

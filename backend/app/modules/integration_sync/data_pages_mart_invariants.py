@@ -162,17 +162,23 @@ def validate_automatic_mart_replay(
             business_date=day,
         )
     from app.modules.warehouse_wfs.order_surcharge import checked_extra
+
     for row in replay.daily.rows:
         expected = checked_extra(row)
         if expected is None:
             if surcharge_for is None:
                 raise DataPagesMartInvariantError(
-                    "DATA_PAGES_MART_LPDS_FORMULA_MISMATCH", business_date=day,
+                    "DATA_PAGES_MART_LPDS_FORMULA_MISMATCH",
+                    business_date=day,
                 )
             # Only historical snapshots pre-dating order proofs use the caller's legacy validator.
-            expected = surcharge_for(_decimal(row.get("sales_amount")), _decimal(row.get("sales_qty")))
-        if (row.get("wfs_fee_source") == "wfs_anomaly_period"
-                and (row.get("source_lineage_json") or {}).get("wfs_period_nonstandard") is True):
+            expected = surcharge_for(
+                _decimal(row.get("sales_amount")), _decimal(row.get("sales_qty"))
+            )
+        if (
+            row.get("wfs_fee_source") == "wfs_anomaly_period"
+            and (row.get("source_lineage_json") or {}).get("wfs_period_nonstandard") is True
+        ):
             expected = Decimal(0)
         if _decimal(row.get("wfs_low_price_surcharge_amount")) != expected:
             raise DataPagesMartInvariantError(

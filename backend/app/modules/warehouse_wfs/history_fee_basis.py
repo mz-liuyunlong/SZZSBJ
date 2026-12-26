@@ -47,7 +47,8 @@ def review_days(session, account, store, orders):
     days = sorted({o.day for o in orders.values() if o.day is not None})
     if not days:
         return {}
-    rows = session.execute(text(f"""
+    rows = session.execute(
+        text(f"""
         SELECT d.item_id, trim(d.msku), d.business_date_la,
                min({BASE_UNIT_SQL}), min(d.cost_quantity),
                min(d.wfs_low_price_surcharge_amount), min(d.sales_amount)
@@ -64,9 +65,14 @@ def review_days(session, account, store, orders):
           AND min(d.sales_amount)>0
           AND coalesce(min(d.source_lineage_json->'wfs_order_surcharge_v1'->>'state'),'')
               NOT IN ('partial','retained')
-    """), dict(ac=account, st=store, days=days))
-    return {(item, sku, day): (fee, qty, extra, sales)
-            for item, sku, day, fee, qty, extra, sales in rows if fee is not None}
+    """),
+        dict(ac=account, st=store, days=days),
+    )
+    return {
+        (item, sku, day): (fee, qty, extra, sales)
+        for item, sku, day, fee, qty, extra, sales in rows
+        if fee is not None
+    }
 
 
 def legacy_review(e):
@@ -104,8 +110,14 @@ def reviewed_orders(e, actual, eligible, booked, *, bill_vote=False):
         for key, x, order in records:
             price = x.retail_unit_price_usd
             add = wfs_low_price_surcharge_usd(price, standard_item=True)
-            if (key in seen or add is None or x.unit_fee <= add
-                    or order.qty != x.sales_units or order.qty <= 0 or order.qty % 1):
+            if (
+                key in seen
+                or add is None
+                or x.unit_fee <= add
+                or order.qty != x.sales_units
+                or order.qty <= 0
+                or order.qty % 1
+            ):
                 break
             seen.add(key)
             units += order.qty
@@ -113,7 +125,11 @@ def reviewed_orders(e, actual, eligible, booked, *, bill_vote=False):
             low += add * order.qty
             rates.add(x.unit_fee - add)
         else:
-            if units > qty or (not bill_vote and len(rates) != 1) or sales > amount + Decimal("0.01"):
+            if (
+                units > qty
+                or (not bill_vote and len(rates) != 1)
+                or sales > amount + Decimal("0.01")
+            ):
                 continue
             if units == qty:
                 if low != extra or abs(sales - amount) > Decimal("0.01"):
@@ -129,12 +145,14 @@ def reviewed_orders(e, actual, eligible, booked, *, bill_vote=False):
 # The read-only evidence view can run against older, narrower projections.
 # Missing component columns cannot prove a second dollar is due.
 _DISPLAY_BASE = BASE_UNIT_SQL
-for _name in ("wfs_fee_expected_total_amount", "wfs_fee_total_amount",
-              "wfs_fee_actual_total_amount", "wfs_fee_source"):
+for _name in (
+    "wfs_fee_expected_total_amount",
+    "wfs_fee_total_amount",
+    "wfs_fee_actual_total_amount",
+    "wfs_fee_source",
+):
     _type = "text" if _name == "wfs_fee_source" else "numeric"
-    _DISPLAY_BASE = _DISPLAY_BASE.replace(
-        "d." + _name, f"CAST(to_jsonb(d)->>'{_name}' AS {_type})"
-    )
+    _DISPLAY_BASE = _DISPLAY_BASE.replace("d." + _name, f"CAST(to_jsonb(d)->>'{_name}' AS {_type})")
 
 DISPLAY_UNIT_SQL = f"""
 CASE WHEN (to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state')

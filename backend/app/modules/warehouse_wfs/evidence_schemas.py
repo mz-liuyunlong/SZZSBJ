@@ -1,4 +1,5 @@
 """Read-only evidence contracts; never imply a fee is ready for profit publication."""
+
 import json
 from datetime import date, datetime
 from decimal import Decimal
@@ -118,9 +119,16 @@ def _encode_exact(item: object) -> str:
     if isinstance(item, list):
         return "[" + ",".join(_encode_exact(child) for child in item) + "]"
     if isinstance(item, dict):
-        return "{" + ",".join(json.dumps(key, ensure_ascii=False) + ":" + _encode_exact(child)
-                              for key, child in item.items()) + "}"
+        return (
+            "{"
+            + ",".join(
+                json.dumps(key, ensure_ascii=False) + ":" + _encode_exact(child)
+                for key, child in item.items()
+            )
+            + "}"
+        )
     return json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+
 
 class RequestTransaction(BaseModel):
     raw_json: str
@@ -177,7 +185,9 @@ def flatten_raw_transaction(value: object) -> dict[str, str | None]:
             for key, child in item.items():
                 visit(child, path + "/" + str(key).replace("~", "~0").replace("/", "~1"))
         else:
-            fields[path or "/"] = item if isinstance(item, str) or item is None else _encode_exact(item)
+            fields[path or "/"] = (
+                item if isinstance(item, str) or item is None else _encode_exact(item)
+            )
 
     visit(value, "")
     return fields

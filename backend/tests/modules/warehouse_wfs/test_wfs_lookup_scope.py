@@ -15,8 +15,12 @@ def test_no_detail_lookup_for_carry_or_no_discount(monkeypatch, price, observed)
     monkeypatch.setattr(basis, "books", books)
     monkeypatch.setattr(basis, "read", debit)
     row = SimpleNamespace(
-        store_id="s", item_id="i", msku="m", observed_today=observed,
-        charged_base=Decimal(price), standard_base=Decimal("3.45"),
+        store_id="s",
+        item_id="i",
+        msku="m",
+        observed_today=observed,
+        charged_base=Decimal(price),
+        standard_base=Decimal("3.45"),
     )
     rates = {("s", "i", "m"): row.charged_base}
     result = basis.refine_amounts(None, "a", date(2026, 12, 4), rates, [row])
@@ -30,7 +34,10 @@ def test_only_observed_lower_fee_reads_bill(monkeypatch):
     keys = [("s", "i", sku) for sku in ("current", "carry", "high", "invalid")]
     rows = [
         SimpleNamespace(
-            store_id=s, item_id=i, msku=m, observed_today=m != "carry",
+            store_id=s,
+            item_id=i,
+            msku=m,
+            observed_today=m != "carry",
             charged_base=Decimal("4.00" if m == "high" else "3.01"),
             standard_base=Decimal("3.45"),
         )
@@ -46,7 +53,9 @@ def test_only_observed_lower_fee_reads_bill(monkeypatch):
     monkeypatch.setattr(basis, "read", debit)
     monkeypatch.setattr(basis, "valid_cost_day", lambda row: row["valid"])
     daily[(*wanted, str(day))].update(
-        cost_quantity=1, wfs_low_price_surcharge_amount=0, sales_amount=10,
+        cost_quantity=1,
+        wfs_low_price_surcharge_amount=0,
+        sales_amount=10,
     )
     expected = dict(rates)
     assert basis.refine_amounts(None, "a", day, rates, rows) == expected

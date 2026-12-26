@@ -66,7 +66,7 @@ def test_summary_and_list_reuse_same_predicate(monkeypatch, card):
     helper = MagicMock(wraps=getattr(module, name))
     monkeypatch.setattr(module, name, helper)
     session = MagicMock(spec=Session)
-    session.execute.return_value.one.return_value = (0, 0, 0, 0, 0, 0, 0)
+    session.execute.return_value.one.return_value = (7, 4, 0, 0, 0, 0, 0, 3)
     repo = ListingManagementRepository(session)
     filters = dict(
         account_refs=frozenset({"primary"}),
@@ -79,7 +79,9 @@ def test_summary_and_list_reuse_same_predicate(monkeypatch, card):
         keyword="",
         batch_values="",
     )
-    repo.listing_summary(**filters)
+    result = repo.listing_summary(**filters)
+    assert result == (7, 4, 0, 0, 0, 0, 0, 3)
+    assert len(session.execute.call_args.args[0].selected_columns) == 8
     assert helper.call_count == 1
     repo._filtered_listing_statement(**filters, summary_filter=card)
     assert helper.call_count == 2

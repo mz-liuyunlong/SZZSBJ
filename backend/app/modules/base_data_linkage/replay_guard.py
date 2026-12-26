@@ -119,6 +119,7 @@ def assert_profit_rollup(daily: Sequence[Row], order: Sequence[Row]) -> None:
 
 def check_wfs(before, after, rates):
     from decimal import ROUND_HALF_UP
+
     from app.modules.warehouse_wfs.operating_rates import confirmed_nonstandard
     from app.modules.warehouse_wfs.order_surcharge import checked_extra
 
