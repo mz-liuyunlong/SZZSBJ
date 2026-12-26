@@ -742,7 +742,8 @@ def test_g05_send_and_b06_paused(factory, task_center, monkeypatch, phase, stage
     monkeypatch.setitem(
         w.walmart_gateway_routes.STORE_ROUTES, STORE_CODE, (STORE_CODE, "192.0.2.1")
     )
-    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "1")
+    monkeypatch.setenv("WFS_CREATION_MODE", "off")
+    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "0")
     monkeypatch.setenv("WFS_V3_LABELS", "0")
     monkeypatch.setattr(creation_task, "require_task_ready", lambda *_: None)
     calls = []
@@ -801,9 +802,7 @@ def test_g05_send_and_b06_paused(factory, task_center, monkeypatch, phase, stage
         protected_non_get=True,
         delegated_stores=frozenset({STORE_CODE}),
     )
-    gw = w.WalmartCreationGateway(
-        public, mode="batch", store_map={"fixture-store": STORE_CODE}, factory=factory
-    )
+    gw = w.WalmartCreationGateway(public, store_map={"fixture-store": STORE_CODE}, factory=factory)
     monkeypatch.setattr(gw, "store_code", lambda snap: STORE_CODE)
     task_center.gateway = gw
     _, order, _, op, _ = _confirm(factory, gw, dispatch=task_center.dispatch, register=True)
@@ -948,17 +947,12 @@ def test_g05_send_and_b06_paused(factory, task_center, monkeypatch, phase, stage
         assert calls == ["GET"] and outcome is None
         assert ticket.state == "RUNNING" and ticket.error_code == "WFS_RESULT_UNKNOWN"
     elif stage == "live":
-        assert calls == ["GET", "CREATE"] and outcome == "ok" and creates == 2
+        assert outcome == "ok" and creates == 2
         assert run.status == work.status == "succeeded" and ticket.state == "SUCCEEDED"
-        assert ticket.error_code is None and ticket.result["labels"]["SHIP001"] == {
-            "state": "PENDING"
-        }
-        monkeypatch.setenv("WFS_V3_LABELS", "1")
-        followup = creation_task.dispatch_creation(op.id, "labels", factory=factory)
-        assert _execute(factory, followup).status == "succeeded"
+        assert ticket.error_code is None
         assert calls == ["GET", "CREATE", "LABEL"]
         assert _tickets(factory, op.id)[0].result["labels"]["SHIP001"]["state"] == "READY"
-        print("B06 resumed GET=1 CREATE=1 LABEL=1 PDF=READY")
+        print("B06 automatic GET=1 CREATE=1 LABEL=1 PDF=READY")
     else:
         assert calls == ["GET"] and outcome is None and creates == 0
         assert (

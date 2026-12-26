@@ -342,7 +342,7 @@ class CreationService:
             if not snapshot.get("expected_delivery_at"):
                 snapshot["expected_delivery_at"] = default_delivery_at(defaults).isoformat()
             snapshot["execution_version"] = 3
-            self.gateway.validate(snapshot)  # refused before any hold when switched off
+            self.gateway.validate(snapshot)  # check gateway before holding boxes
             snapshot["gateway_store"] = self.gateway.store_code(snapshot)
             self.task_check(self.s, cmd.source_account_ref)
             snapshot["confirmation"] = {
