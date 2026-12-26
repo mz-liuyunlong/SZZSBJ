@@ -35,7 +35,7 @@ export interface ApiCategory { code: string; big: string; name: string; is_inter
 export interface ApiLine {
   line_uid: string; account_key: string; business_date: string; month: string; time: string | null; currency_code: string;
   amount: string; amount_cny: string | null; balance_after: string | null; description: string; memo: string; counterparty_name: string; counterparty_account_last4: string;
-  source_ref: string; file_row_order: number; category_code: string | null; category_source: string; pair_id: string | null; flags: string[]; refs: string[];
+  manual_entry?: boolean; source_ref: string; file_row_order: number; category_code: string | null; category_source: string; pair_id: string | null; flags: string[]; refs: string[];
   exclude_amount: string | null; exclude_reason: string | null; list_excluded_cny: string; month_closed?: boolean; stage: string; stage_reason: string | null; review_note: string | null; version: number;
   approval_candidates?: string[];
   /** 人工改过的摘要 / 备注；null = 没改 */
@@ -56,7 +56,7 @@ export interface ApiFileResult {
 }
 
 /** 接口流水：页面的 CashLine 加上写操作要用的字段。 */
-export interface LiveCashLine extends CashLine { uid: string; monthClosed?: boolean; version: number; stage: string; stageReason?: string; reviewNote?: string; excludeReason?: string; candidates: string[];
+export interface LiveCashLine extends CashLine { uid: string; manualEntry?: boolean; originalAmount?: string; monthClosed?: boolean; version: number; stage: string; stageReason?: string; reviewNote?: string; excludeReason?: string; candidates: string[];
   /** 银行原文（摘要 / 备注改过时用来对照） */
   origSum: string; origMemo: string;
   manualPair?: string; autoExcludeReason?: string;
@@ -84,10 +84,19 @@ export function toCashAccount(row: ApiAccount): CashAccount {
   return { id: row.account_key, name: currencyText(row.display_name), entity: row.entity, cur: row.currency_code, kind: row.kind, stmt: row.account_no_last4 ? `尾号 ${row.account_no_last4}` : "" };
 }
 
+export type EditableManualLine = LiveCashLine & { amt: number; originalAmount: string };
+
+export function editableManualLine(line?: LiveCashLine | null): line is EditableManualLine {
+  return Boolean(line?.manualEntry && line.originalAmount && line.amt != null && !line.masked && line.stage === "todo" && !line.monthClosed &&
+    !line.parts?.length && !line.refs.length && !line.pair && !line.manualPair && !line.excl &&
+    !line.autoExcludeReason && line.cat !== "X01" && line.fxSource !== "manual");
+}
+
 export function toCashLine(row: ApiLine): LiveCashLine {
   return {
     id: `${row.account_key}:${row.business_date}:${row.line_uid.slice(-6)}`,
     uid: row.line_uid,
+    ...(row.manual_entry ? { manualEntry: true, originalAmount: row.amount } : {}),
     version: row.version,
     acct: row.account_key,
     date: row.business_date,

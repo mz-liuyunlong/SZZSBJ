@@ -105,6 +105,7 @@ class CashflowLinePartRead(BaseModel):
 
 
 class CashflowLineRead(BaseModel):
+    manual_entry: bool = False
     line_uid: str
     account_key: str
     business_date: date

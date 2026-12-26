@@ -309,6 +309,40 @@ def test_manual_line_on_bank_account_has_no_running_balance(service, session):
     row = lines_of(service, created.account_key)[0]
     assert (row.line_uid, row.balance_after, row.amount) == (made.line_uid, None, Decimal("-15"))
 
+    assert row.manual_entry
+    _edit_bank(session, row)
+    updated = lines_of(service, created.account_key)[0]
+    assert (updated.line_uid, updated.amount, updated.balance_after) == (
+        made.line_uid,
+        Decimal("-25.15"),
+        None,
+    )
+    assert updated.counterparty_name == "测试收款方"
+    assert updated.category_code == "F01"
+
+
+def _edit_bank(session, row):
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
+    from app.modules.finance_cashflow.account_schemas import ManualLineEdit
+    from app.modules.finance_cashflow.manual_edit import edit_manual_line
+
+    keys = frozenset({PAGE, PREFIX + "manual-entry", PREFIX + "edit-category"})
+    access = JournalAccess(Principal("101", keys), frozenset({row.account_key}))
+    body = ManualLineEdit(
+        account_key=row.account_key,
+        business_date=row.business_date,
+        direction="out",
+        amount=Decimal("25.15"),
+        description=row.description or "合成",
+        counterparty_name="测试收款方",
+        category_code="F01",
+        expected_version=row.version,
+        reason="核对凭证",
+        idempotency_key="bank-edit-1",
+    )
+    return edit_manual_line(session, access, row.line_uid, body, "test-edit")
+
 
 def test_manual_line_rejections_and_idempotency(service, session):
     key = new_cash(session)
@@ -412,7 +446,12 @@ def test_imported_cmb_lines_land_on_the_new_account(service, session, monkeypatc
     )
     assert result.file.status == "parsed", result.file.reject_reason
     assert sorted(result.file.account_keys) == ["CMB_CNY_0042", "CMB_USD_0042"]
-    assert len(lines_of(service, "CMB_CNY_0042")) == 4
+    rows = lines_of(service, "CMB_CNY_0042")
+    assert len(rows) == 4
+    assert not any(row.manual_entry for row in rows)
+    with pytest.raises(ManualLineRejectedError, match="只能编辑"):
+        _edit_bank(session, rows[0])
+    assert lines_of(service, "CMB_CNY_0042")[0].amount == rows[0].amount
 
 
 def test_ensure_cash_account_is_repeatable_and_keeps_a_stopped_one(session: Session) -> None:
@@ -634,6 +673,18 @@ def test_live_role_sessions_and_month_close(service, session, monkeypatch, self_
         assert result.status_code == 201, result.text
         uid = result.json()["data"]["line_uid"]
 
+        url = f"{manual}/{uid}"
+        change = dict(
+            body,
+            reason="更正",
+            expected_version=0,
+            idempotency_key=uuid4().hex,
+            amount="6.10",
+            category_code="F01",
+        )
+        assert client.patch(url, json=change, headers=auth[0]).status_code == 403
+        assert client.patch(url, json=change, headers=auth[1]).status_code == 403
+
         def send(n, kind, version, **payload):
             return client.post(
                 f"{base}/lines/{uid}/events",
@@ -663,10 +714,39 @@ def test_live_role_sessions_and_month_close(service, session, monkeypatch, self_
         assert client.get(base + "/lines", headers=auth[0]).json()["data"]["items"][0][
             "month_closed"
         ]
+        assert (
+            client.patch(url, json={**change, "expected_version": 3}, headers=auth[1]).status_code
+            == 409
+        )
         assert send(1, "set_text", 3, memo="禁止").status_code == 409
         assert client.post(manual, json=body, headers=auth[1]).status_code == 409
         body["business_date"] = "2025-03-03"
         assert client.post(manual, json=body, headers=auth[1]).status_code == 201
+        other = next(
+            row
+            for row in client.get(base + "/lines", headers=auth[1]).json()["data"]["items"]
+            if row["line_uid"] != uid
+        )
+        assert other["manual_entry"]
+        url = f"{manual}/{other['line_uid']}"
+        change.update(category_code="G01", direction="out", description="修正后的摘要")
+        assert client.patch(url, json=change, headers=auth[1]).status_code == 409
+        change.update(business_date="2025-03-05")
+        edited = client.patch(url, json=change, headers=auth[1])
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["data"]["version"] == 1
+        assert client.patch(url, json=change, headers=auth[1]).json()["data"]["replayed"]
+        change["idempotency_key"] = uuid4().hex
+        assert client.patch(url, json=change, headers=auth[1]).status_code == 409
+        rows = client.get(base + "/lines", headers=auth[1]).json()["data"]["items"]
+        assert len(rows) == 2
+        changed = next(row for row in rows if row["line_uid"] != uid)
+        assert Decimal(changed["balance_after"]) == Decimal("-1")
+        assert changed["description"] == "修正后的摘要"
+        event = session.scalar(select(FinanceCashLineEvent).filter_by(kind="manual_edit"))
+        assert event.reason == "更正"
+        assert event.payload["before"]["amount"] == "5.10"
+        assert event.payload["after"]["amount"] == "-6.10"
         # An explicit user denial overrides the same session's inherited grant.
         session.execute(
             text(
