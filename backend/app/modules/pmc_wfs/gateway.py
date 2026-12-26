@@ -4,7 +4,6 @@ import os
 from typing import Protocol
 
 from app.core.api import ApiError
-from app.modules.pmc_wfs.creation_config import MODE_REASONS, creation_mode
 
 
 class CreationGateway(Protocol):
@@ -21,7 +20,7 @@ class DisabledGateway:
     enabled = False
 
     def __init__(self, reason: str | None = None, code: str = "WFS_EXECUTION_DISABLED") -> None:
-        self.reason = reason or MODE_REASONS["off"]
+        self.reason = reason or "Walmart 公共网关暂不可用"
         self.code = code
 
     def validate(self, snapshot: dict) -> None:
@@ -47,8 +46,6 @@ def get_creation_gateway() -> CreationGateway:
             raise ValueError
         factory = get_session_factory()
         walmart = build_production_gateway(factory)
-        return WalmartCreationGateway(
-            walmart, mode=creation_mode(), store_map=reviewed_store_id_map(), factory=factory
-        )
+        return WalmartCreationGateway(walmart, store_map=reviewed_store_id_map(), factory=factory)
     except Exception:
         return DisabledGateway("Walmart 公共网关暂不可用", "WFS_GATEWAY_UNAVAILABLE")

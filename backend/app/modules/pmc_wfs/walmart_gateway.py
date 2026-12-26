@@ -11,7 +11,6 @@ from uuid import uuid4
 
 from app.core.api import ApiError
 from app.integrations.walmart.client import WriteLeaseLost
-from app.modules.pmc_wfs.creation_config import CREATION_MODES, MODE_REASONS
 
 CREATE = "wfs_inbound_shipment_create"
 LABEL = "wfs_shipment_label"
@@ -175,18 +174,16 @@ def shipments_from(data, inbound_order_id=None):
 
 
 class WalmartCreationGateway:
-    def __init__(self, walmart, *, mode, store_map, clock=lambda: datetime.now(UTC), factory=None):
-        from app.modules.pmc_wfs.creation_config import write_enabled
-
+    def __init__(self, walmart, *, store_map, clock=lambda: datetime.now(UTC), factory=None):
         self.heartbeat = None
         self.write_fence = None
         self._walmart = walmart
         self._store_map = dict(store_map)
         self._clock = clock
         self.factory = factory
-        self.mode = mode
-        self.enabled = mode in CREATION_MODES and (factory is None or write_enabled("create"))
-        self.reason = None if self.enabled else MODE_REASONS["off"]
+
+    enabled = True
+    reason = None
 
     def store_code(self, snapshot):
         sid = snapshot["order"]["store_id"]
@@ -220,15 +217,7 @@ class WalmartCreationGateway:
         return Actor.system(ACTOR_UID, operations={key}, store_codes={store})
 
     def check(self, snapshot, action):
-        from app.modules.pmc_wfs.creation_config import write_enabled
-
         key = {"create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
-        if (action == "create" and not self.enabled) or (
-            action != "reconcile" and self.factory and not write_enabled(action)
-        ):
-            raise ApiError(code="WFS_WRITE_PAUSED", status_code=503)
-        if action == "create" and self.mode == "single" and snapshot.get("shipment_count", 1) != 1:
-            raise ApiError(code="WFS_SINGLE_MODE_ONE_SHIPMENT", status_code=409)
         try:
             store = self.store_code(snapshot)
             if self.factory and key != READ_BACK:
