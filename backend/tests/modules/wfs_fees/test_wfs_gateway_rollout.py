@@ -51,7 +51,7 @@ def test_wfs_selected_store_does_not_require_ssh_or_legacy_allowlist(monkeypatch
 def shared(monkeypatch):
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
     monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", CODE)
-    monkeypatch.setattr(store_route, "_gateway", lambda *args: pytest.fail("SSH fallback"))
+    assert not hasattr(store_route, "_gateway")
     monkeypatch.setattr(database, "get_session_factory", lambda: Mock())
     gateway = Mock(stores=frozenset({CODE}))
     monkeypatch.setattr(persistence, "build_production_gateway", lambda factory: gateway)
@@ -264,3 +264,138 @@ def test_shared_storage_retry_checks_list_before_new_post(session, settings, sha
         assert len(calls) == 3 and calls[2].args[1] == "report_request_create"
         assert calls[2].kwargs["idempotency_key"] == job.submission_ref != old_key
         assert job.submit_attempts == 2
+
+
+def test_no_route_never_invokes_gateway(shared, monkeypatch):
+    monkeypatch.delenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS")
+    with pytest.raises(GatewayError):
+        store_route.production_call()(CODE, "report_requests_list")
+    shared.call.assert_not_called()
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_unresolved_intent_never_reposts(session, settings, shared, old):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    job.last_post_at = T0 - timedelta(hours=3)
+    job.walmart_status = "SUBMIT_UNKNOWN"
+    if not old:
+        job.submission_ref = receipt.reference(job)
+    session.commit()
+    shared.call.return_value = _Result(200, {"requests": []})
+    assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == [
+        "pending_review"
+    ]
+    assert [c.args[1] for c in shared.call.call_args_list] == ["report_requests_list"]
+
+
+@pytest.mark.parametrize("marker", ["intent", "request", "cross_store", "broken", "throttle"])
+def test_migration_fences(session, settings, shared, marker):  # noqa: F811
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    shared.call.return_value = _Result(200, {"requests": []})
+    if marker == "intent":
+        job.last_post_at = T0 - timedelta(hours=3)
+        job.submit_attempts = 1
+        assert _tick(session, ctx, clock) == ["pending_review"]
+    elif marker == "request":
+        job.request_id = "prior"
+        assert _tick(session, ctx, clock) == ["reused"]
+        assert job.status == "submitted" and job.request_id == "prior"
+        shared.call.assert_not_called()
+    elif marker == "throttle":
+        shared.call.side_effect = [
+            _Result(200, {"requests": []}),
+            _Result(429),
+            _Result(200, {"requests": []}),
+        ]
+        assert _tick(session, ctx, clock) == ["rate_limited"]
+        clock.now += timedelta(hours=2)
+        assert _tick(session, ctx, clock) == ["pending_review"]
+        assert [c.args[1] for c in shared.call.call_args_list].count("report_request_create") == 1
+        return
+    else:
+        bad = {"storeCode": "HK0000", "requestId": "other"} if marker == "cross_store" else {}
+        shared.call.return_value = _Result(200, {"requests": [bad]})
+        assert _tick(session, ctx, clock) == ["remote_failure"]
+    assert all(c.args[1] != "report_request_create" for c in shared.call.call_args_list)
+
+
+@pytest.mark.parametrize("status", ["READY", "INPROGRESS"])
+def test_storage_timeout_reuses_other_request(session, settings, shared, status):  # noqa: F811
+    clock = Clock(T0)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    submitted = T0 - timedelta(hours=2)
+    job = _job(
+        session,
+        "WFS_STORAGE_FEE",
+        store_code=CODE,
+        status="submitted",
+        request_id="expired",
+        submitted_at=submitted,
+        last_post_at=submitted,
+        submit_attempts=1,
+    )
+    period = job.period_start, job.period_end
+    requests = [
+        _requested("expired", period, "READY", submitted),
+        _requested("second", period, status, T0 - timedelta(minutes=40)),
+        dict(_requested("wrong-type", period, "READY", T0), reportType="SETTLEMENT"),
+        _requested("wrong-range", (period[0], period[1] - timedelta(days=1)), "READY", T0),
+    ]
+    shared.call.side_effect = [
+        _Result(200, {"requestId": "expired", "requestStatus": "INPROGRESS"}),
+        _Result(200, {"requests": requests, "totalCount": len(requests)}),
+    ]
+    assert _tick(session, ctx, clock) == ["generation_retry"]
+    assert _tick(session, ctx, clock) == ["reused"]
+    assert job.request_id == "second" and job.submit_attempts == 1
+    assert [c.args[1] for c in shared.call.call_args_list] == [
+        "report_request_status_get",
+        "report_requests_list",
+    ]
+
+
+@pytest.mark.parametrize("outcome", ["provider_error", "failed", "unknown", "attempting", None])
+def test_deferral_preserves_ledger_evidence(session, settings, shared, outcome):  # noqa: F811
+    clock = Clock(T0)
+    ctx = _ctx(settings, store_route.production_call(), clock)
+    job = _job(
+        session,
+        store_code=CODE,
+        last_post_at=T0 - timedelta(minutes=5),
+        submit_attempts=1,
+        walmart_status="SUBMIT_UNKNOWN",
+    )
+    key = job.submission_ref = receipt.reference(job)
+    if outcome:
+        session.add(
+            persistence.WalmartWriteLedgerEntry(
+                idempotency_key=key,
+                approval_ref=key,
+                store_code=CODE,
+                operation_key="report_request_create",
+                actor_uid=store_route.GATEWAY_ACTOR,
+                request_sha256="0" * 64,
+                outcome=outcome,
+            )
+        )
+    session.commit()
+    shared.call.side_effect = [
+        _Result(200, {"requests": []}),
+        _Result(200, {"requests": []}),
+        _Result(200, {"requestId": "retry", "requestStatus": "RECEIVED"}),
+    ]
+    assert _tick(session, ctx, clock) == ["deferred_rate_window"]
+    session.expire_all()
+    assert job.submission_ref == key
+    clock.now = job.next_action_at
+    if outcome in {"failed", "provider_error"}:
+        assert _tick(session, ctx, clock) == ["submitted"]
+        assert job.request_id == "retry" and job.submit_attempts == 2
+        assert shared.call.call_args.kwargs["idempotency_key"] == key
+        assert ctx.calls.count("report_request_create") == 1
+    else:
+        assert _tick(session, ctx, clock) == ["pending_review"]
+        assert job.submit_attempts == 1 and "report_request_create" not in ctx.calls

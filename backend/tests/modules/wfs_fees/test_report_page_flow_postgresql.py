@@ -45,6 +45,9 @@ from tests.modules.wfs_fees.test_report_sync_postgresql import (
     _Result,
     _zip,
 )
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    fake_gateway_receipts as fake_gateway_receipts,
+)
 
 
 @pytest.fixture
@@ -84,9 +87,10 @@ class RoutedWalmart(FakeWalmart):
         super().__init__()
         self.polls: dict[str, int] = {}
 
-    def __call__(self, store, key, *, params=None, body=None):
+    def __call__(self, store, key, *, params=None, body=None, submission_ref=None):
         params = dict(params or {})
         if key == "report_request_create":
+            assert submission_ref
             self.calls.append((store, key, params))
             rid = "r-" + params["reportType"].replace("_", "-")  # 请求号只许字母数字和连字符
             return _Result(200, {"requestId": rid, "requestStatus": "RECEIVED"})

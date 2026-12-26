@@ -1,6 +1,6 @@
 """任务中心目录：沃尔玛 WFS 费用报表自动拉取（WF-1，2026-12-12）。
 
-由 report_sync.store_route 按店选择公共网关或原线路，不经领星。
+由 report_sync.store_route 只经授权店铺的公共网关 V3，不经领星。
 登记后接口可用、配置关闭、定时关闭；
 打开同步、打开定时都在任务中心页面上做，上线步骤见 docs/runbooks/finance-wfs-fee-report-sync.md。
 每次运行只排期、挑出到点的步骤投 Celery（wfs_fees.report_step），本身不调沃尔玛，几秒结束。

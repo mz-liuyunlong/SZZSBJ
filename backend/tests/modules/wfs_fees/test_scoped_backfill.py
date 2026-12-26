@@ -27,6 +27,9 @@ from tests.modules.wfs_fees.test_report_sync_postgresql import (
     _job,
 )
 from tests.modules.wfs_fees.test_report_sync_postgresql import (
+    fake_gateway_receipts as fake_gateway_receipts,
+)
+from tests.modules.wfs_fees.test_report_sync_postgresql import (
     session as session,
 )
 from tests.modules.wfs_fees.test_report_sync_postgresql import (
@@ -202,10 +205,9 @@ def test_cn2501_api_worker_and_revocation(session, settings, monkeypatch, settle
             {"uid": user, "kind": "source_account", "val": cfg.source_account_ref},
         ],
     )
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
     monkeypatch.setenv("FINANCE_WFS_REPORT_STORES", "CN2501,HK2612")
-    monkeypatch.setenv(
-        "SZZSBJ_WALMART_WFS_STORE_HOSTS", '{"CN2501":"wmt-cn2501","HK2612":"wmt-hk2612"}'
-    )
+    monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", "CN2501,HK2612")
     import json
 
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps({A: "CN2501", B: "HK2612"}))
@@ -505,11 +507,11 @@ def test_conflicting_period_stops_the_whole_selection(session):  # noqa: F811
     ("env", "error"),
     [
         ({}, "WFS_REPORT_ALLOWLIST_EMPTY"),
-        ({"FINANCE_WFS_REPORT_STORES": "CN2501"}, "WFS_REPORT_HOSTS_MISSING"),
+        ({"FINANCE_WFS_REPORT_STORES": "CN2501"}, "WFS_REPORT_GATEWAY_REQUIRED"),
         (
             {
                 "FINANCE_WFS_REPORT_STORES": "CN2501",
-                "SZZSBJ_WALMART_WFS_STORE_HOSTS": '{"CN2501":"wmt-cn2501"}',
+                "SZZSBJ_FINANCE_WALMART_GATEWAY_WFS": "CN2501",
             },
             "WFS_REPORT_MAPPING_MISSING",
         ),

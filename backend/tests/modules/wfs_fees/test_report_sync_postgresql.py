@@ -77,6 +77,19 @@ class SoftTimeout(Exception):  # noqa: N818 - 模拟 Celery 软超时
     pass
 
 
+@pytest.fixture(autouse=True)
+def fake_gateway_receipts(monkeypatch):
+    # FakeWalmart has no gateway ledger. Real ledger binding is exercised in
+    # test_wfs_gateway_rollout, outside this module-local fixture.
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+
+    def check(session, job, data, body):
+        assert job.submission_ref == steps.receipt.reference(job)
+        assert job.request_id
+
+    monkeypatch.setattr(steps.receipt, "verify_receipt", check)
+
+
 class FakeWalmart:
     """按操作 key 给响应（和生产的 WalmartGateway.call 同形）。
 
@@ -94,7 +107,7 @@ class FakeWalmart:
         self.review: Any = lambda status, scroll, body: _Result(200, {"items": []})
         self.fail: str | None = None  # 设了就每次都抛这个线路码（模拟子服务器线路的错误）
 
-    def __call__(self, store, key, *, params=None, body=None):
+    def __call__(self, store, key, *, params=None, body=None, submission_ref=None):
         params = dict(params or {})
         self.calls.append((store, key, params))
         if self.fail is not None:
@@ -102,6 +115,7 @@ class FakeWalmart:
         if key == "report_requests_list":
             return _Result(200, {"requests": list(self.requests)})
         if key == "report_request_create":
+            assert submission_ref and submission_ref.startswith("wfs:report:")
             assert params == {"reportType": params["reportType"], "reportVersion": "v1"}
             return self.post(body)
         if key == "report_request_status_get":
@@ -218,7 +232,7 @@ def test_chain_submit_poll_download_import_and_settlement_always_archived(sessio
     # 列请求只要 30 天内提交的（审核 P3-2）
     assert walmart.calls[0][1:] == (
         "report_requests_list",
-        {"reportType": "SETTLEMENT", "requestSubmissionStartDate": "2026-11-12"},
+        {"reportType": "SETTLEMENT"},
     )
     assert job.last_post_at == T0 and job.dispatched_at is None
     assert walmart.count("report_request_create") == 1
@@ -771,7 +785,7 @@ def test_paused_step_never_calls_walmart(session, settings):
     clock, walmart = Clock(T0), FakeWalmart()
     seen = []
 
-    def gate(session_, store_code):
+    def gate(session_, store_code, store_id):
         seen.append(store_code)
         return "WFS_REPORT_PAUSED"
 
@@ -783,7 +797,7 @@ def test_paused_step_never_calls_walmart(session, settings):
     assert job.dispatched_at is None and job.next_action_at == T0 + steps.PAUSED_RETRY
     # 开关回来就照常
     clock.now = job.next_action_at
-    assert _tick(session, _ctx(settings, walmart, clock, gate=lambda s, c: None), clock) == [
+    assert _tick(session, _ctx(settings, walmart, clock, gate=lambda s, c, i: None), clock) == [
         "submitted"
     ]
 
