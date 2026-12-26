@@ -1,24 +1,12 @@
-"""Fail-closed store-bound SSH dispatch for the legacy Walmart read-only worker.
-
-Run only from a protected, isolated scheduler process. SSH identities, routes,
-worker source and outputs are provided by the deployment owner; no fallbacks.
-"""
+"""Shared collection scope and offline archive verification."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from app.integrations.walmart.legacy_worker_contract import (
-    build_legacy_worker_argv,
-    build_ssh_command,
-)
 
 STORES = frozenset(
     {"HK2612", "HK2613", "HK2614", "HK2615", "CN2501", "CN2502", "CN2601", "CN2602", "CN2603"}
@@ -26,7 +14,6 @@ STORES = frozenset(
 REMOTE_COLLECTION_STORES = STORES - frozenset({"CN2502"})
 
 RUN_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{8,80}$")
-HOST_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9.-]{0,127}$")
 ALLOWED_KEYS = frozenset(
     {"wfs_inventory", "inbound_shipments", "inbound_shipment_items", "inventory_log"}
 )
@@ -34,53 +21,6 @@ ALLOWED_KEYS = frozenset(
 
 class DispatchRejected(RuntimeError):
     """Stable, non-sensitive rejection reason."""
-
-
-def require_legacy_worker_route() -> None:
-    """The old SSH worker may not bypass strict V3 admission."""
-    from app.integrations.walmart.gateway import GatewayError, require_legacy_execution
-
-    try:
-        require_legacy_execution(os.environ)
-    except GatewayError:
-        raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
-
-
-@dataclass(frozen=True)
-class WorkerRoute:
-    store_code: str
-    ssh_host: str
-    worker_path: str
-
-
-def parse_routes(raw: str) -> dict[str, WorkerRoute]:
-    """Exactly eight approved remote collection routes; retain CN2502 as a known legacy store."""
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        raise DispatchRejected("REMOTE_ROUTES_INVALID") from None
-    if not isinstance(data, dict) or set(data) != REMOTE_COLLECTION_STORES:
-        raise DispatchRejected("REMOTE_ROUTES_INCOMPLETE")
-    routes = {}
-    hosts = set()
-    for store, item in data.items():
-        if not isinstance(item, dict) or set(item) != {"ssh_host", "worker_path"}:
-            raise DispatchRejected("REMOTE_ROUTE_INVALID")
-        host, worker_path = item["ssh_host"], item["worker_path"]
-        if not isinstance(host, str) or not HOST_PATTERN.fullmatch(host):
-            raise DispatchRejected("REMOTE_HOST_INVALID")
-        if host in hosts:
-            raise DispatchRejected("REMOTE_HOST_REUSED")
-        if (
-            not isinstance(worker_path, str)
-            or not worker_path.startswith("/opt/szzsbj/walmart/")
-            or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", worker_path)
-            or ".." in Path(worker_path).parts
-        ):
-            raise DispatchRejected("REMOTE_WORKER_PATH_INVALID")
-        hosts.add(host)
-        routes[store] = WorkerRoute(store, host, worker_path)
-    return routes
 
 
 def verify_result(run_dir: Path, *, run_id: str) -> dict[str, Any]:
@@ -155,77 +95,3 @@ def verify_result(run_dir: Path, *, run_id: str) -> dict[str, Any]:
         return {"status": "verified", "run_id": run_id, "files_verified": len(checked)}
     except (OSError, UnicodeError, ValueError):
         raise DispatchRejected("REMOTE_RESULT_VERIFICATION_FAILED") from None
-
-
-def run_existing_worker(
-    *,
-    route: WorkerRoute,
-    run_id: str,
-    operations: tuple[str, ...],
-    token: str,
-    timeout_seconds: int = 600,
-    store_id: str | None = None,
-    date_iso: str | None = None,
-) -> None:
-    """Invoke an owner-installed worker. Token ONLY in SSH stdin, never argv/logs.
-
-    Worker must accept --run-id / --operations; adapter does not guess legacy CLI.
-    The worker is responsible for atomic lock and status/manifest emission.
-    """
-    require_legacy_worker_route()
-    if not RUN_PATTERN.fullmatch(run_id) or not operations:
-        raise DispatchRejected("REMOTE_RUN_INVALID")
-    if not set(operations) <= ALLOWED_KEYS or len(set(operations)) != len(operations):
-        raise DispatchRejected("REMOTE_OPERATION_DENIED")
-    if not isinstance(token, str) or not 1 <= len(token) <= 8192:
-        raise DispatchRejected("REMOTE_TOKEN_INVALID")
-    if not 1 <= timeout_seconds <= 900:
-        raise DispatchRejected("REMOTE_TIMEOUT_INVALID")
-    # No arbitrary command parameters, no password-based fallback.
-    if store_id is None or date_iso is None:
-        raise DispatchRejected("REMOTE_WORKER_PARAMETERS_MISSING")
-    if route.worker_path != "/opt/szzsbj/walmart/run_worker.py":
-        raise DispatchRejected("REMOTE_WORKER_UNVERIFIED")
-    try:
-        worker_args = build_legacy_worker_argv(
-            store_id=store_id,
-            run_id=run_id,
-            endpoints=operations,
-            date_iso=date_iso,
-        )
-        remote_command = build_ssh_command(worker_args)
-    except ValueError:
-        raise DispatchRejected("REMOTE_WORKER_PARAMETERS_INVALID") from None
-    command = [
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "ConnectTimeout=10",
-        "--",
-        route.ssh_host,
-        remote_command,
-    ]
-    try:
-        result = subprocess.run(
-            command,
-            input=token + "\n",
-            text=True,
-            encoding="utf-8",
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout_seconds,
-            check=False,
-            env={
-                "HOME": os.environ.get("HOME", "/nonexistent"),
-                "PATH": "/usr/bin:/bin",
-            },
-        )
-        if result.returncode != 0:
-            raise DispatchRejected("REMOTE_EXECUTION_FAILED")
-    except subprocess.TimeoutExpired:
-        raise DispatchRejected("REMOTE_EXECUTION_TIMEOUT") from None
-    except OSError:
-        raise DispatchRejected("REMOTE_EXECUTION_UNAVAILABLE") from None

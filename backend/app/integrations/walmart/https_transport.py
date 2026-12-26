@@ -131,7 +131,7 @@ class WalmartHttpsTransport:
         if self._direct_store is not None:
             if store_code != self._direct_store:
                 raise TransportRejected("WALMART_STORE_NOT_AUTHORIZED")
-            # This branch is only shipped in the executor, not the token broker.
+            # Only the executor may use direct store access.
             from app.integrations.walmart.contracts import ContractError
             from app.integrations.walmart.generic_protocol import validate_path
 

@@ -10,7 +10,6 @@ import pytest
 
 from app.integrations.walmart.tencent_api import (
     PROTECTED_SCF_READ_TIMEOUT_SECONDS,
-    TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS,
     TemporaryTencentIdentity,
     TencentApiClient,
     TencentApiRejected,
@@ -150,7 +149,7 @@ def test_strict_mode_rejects_old_marketplace_alias_before_network(monkeypatch, v
         )
 
 
-def test_legacy_token_broker_timeout_and_strict_raw_token_denial(monkeypatch) -> None:
+def test_retired_token_broker_denied_even_in_coexistence(monkeypatch) -> None:
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "legacy")
     calls: list[httpx.Request] = []
 
@@ -166,8 +165,10 @@ def test_legacy_token_broker_timeout_and_strict_raw_token_denial(monkeypatch) ->
             {"version": 1, "operation": "issue_store_token", "store_code": "CN2601"}
         ),
     }
-    client.request("scf", payload)
-    assert calls[0].extensions["timeout"]["read"] == TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS
+    for mode in ("legacy", "protected-shared-coexist"):
+        monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", mode)
+        with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+            client.request("scf", payload)
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
     for changed in (
         {},
@@ -179,7 +180,7 @@ def test_legacy_token_broker_timeout_and_strict_raw_token_denial(monkeypatch) ->
     ):
         with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
             client.request("scf", {**payload, **changed})
-    assert len(calls) == 1
+    assert not calls
 
 
 def test_invalid_public_execution_mode_never_downgrades(monkeypatch) -> None:
