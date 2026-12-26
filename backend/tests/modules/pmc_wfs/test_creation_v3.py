@@ -326,3 +326,67 @@ def test_b06_label_outcomes_and_recovery(scenario, failure, state, error_code):
     assert ticket.result["labels"]["S1"] == saved
     assert gateway.label.call_count == 2
     gateway.create.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["create", "batch", "reconcile", "retry", "labels"])
+def test_role_and_super_admin_action_routes(action, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+    from fastapi.testclient import TestClient
+
+    from app.core.api import ApiError
+    from app.core.auth import Principal, require_principal
+    from app.modules.pmc_wfs import pending_router as router
+
+    app = FastAPI()
+    app.include_router(router.router)
+    service = MagicMock()
+    app.dependency_overrides[router.creation_service] = lambda: service
+    app.dependency_overrides[router.get_creation_gateway] = lambda: service.gateway
+    monkeypatch.setattr(router, "_response", lambda *_: JSONResponse({"ok": True}))
+
+    @app.exception_handler(ApiError)
+    async def error_response(request, exc):
+        return JSONResponse({}, status_code=exc.status_code)
+
+    url = "/api/pmc/wfs/pending-packing/creation-operations"
+    required = {router.ACTION + action}
+    if action in {"create", "batch"}:
+        required.add(router.CREATE_PERMISSION)
+        count = 2 if action == "batch" else 1
+        body = {
+            "order_id": str(uuid4()),
+            "expected_version": 1,
+            "expected_box_version": 1,
+            "shipping_boxes": count,
+            "shipment_count": count,
+            "shipment_boxes": [1] * count,
+            "source_account_ref": "fixture",
+            "preview_hash": "a" * 64,
+            "idempotency_key": str(uuid4()),
+            "return_address": {
+                "address_line1": "100 Test Way",
+                "city": "Austin",
+                "state_code": "TX",
+                "postal_code": "78701",
+            },
+        }
+        target = service.confirm
+    else:
+        url += f"/{uuid4()}/actions"
+        body = {"action": action}
+        target = service.recover
+
+    def post(permissions, *, super_admin=False):
+        actor = Principal("7", frozenset(permissions), is_super_admin=super_admin)
+        app.dependency_overrides[require_principal] = lambda: actor
+        return client.post(url, json=body).status_code
+
+    with TestClient(app) as client:
+        allowed = required | {router.VIEW_PERMISSION}
+        for key in allowed:
+            assert post(allowed - {key}) == 403
+        target.assert_not_called()
+        assert post(allowed) == 200
+        assert post(set(), super_admin=True) == 200
+        assert target.call_count == 2

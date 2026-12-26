@@ -19,7 +19,6 @@ from app.integrations.walmart.gateway import (
     WalmartGateway,
 )
 from app.integrations.walmart.unified_api import reviewed_registry
-from app.modules.pmc_wfs import creation_config
 from app.modules.pmc_wfs.walmart_gateway import (
     NotSent,
     ResultUnknown,
@@ -97,15 +96,13 @@ ALLOCATION = {
 }
 
 
-def adapter(transport, mode="batch", ledger=None):
+def adapter(transport, ledger=None):
     client = WalmartClient(
         reviewed_registry(), allowed_stores=frozenset({STORE}), gateway=transport
     )
     audit = []
     walmart = WalmartGateway(client, audit=audit.append, ledger=ledger or InMemoryWriteLedger())
-    gateway = WalmartCreationGateway(
-        walmart, mode=mode, store_map={STORE_ID: STORE}, clock=lambda: NOW
-    )
+    gateway = WalmartCreationGateway(walmart, store_map={STORE_ID: STORE}, clock=lambda: NOW)
     from contextlib import nullcontext
 
     gateway.write_fence = lambda: nullcontext(lambda: 60.0)
@@ -247,32 +244,18 @@ def test_refusal_before_sending_is_not_sent():
         def call(self, *a, **k):
             raise GatewayError("WALMART_STORE_NOT_AUTHORIZED")
 
-    gateway = WalmartCreationGateway(Refuse(), mode="batch", store_map={STORE_ID: STORE})
+    gateway = WalmartCreationGateway(Refuse(), store_map={STORE_ID: STORE})
     with pytest.raises(ApiError) as err:
         gateway.create(TICKET, snapshot(), ALLOCATION)
     assert err.value.code == "WFS_GATEWAY_UNAVAILABLE"
 
 
-def test_rollout_modes_and_store_mapping(monkeypatch):
-    off, *_ = adapter(ScriptedTransport(), mode="off")
+def test_batch_still_requires_store_mapping():
+    gateway, *_ = adapter(ScriptedTransport())
+    gateway.validate(snapshot(shipment_count=5))
     with pytest.raises(ApiError) as err:
-        off.validate(snapshot())
-    assert err.value.code == "WFS_WRITE_PAUSED" and not off.enabled
-    single, *_ = adapter(ScriptedTransport(), mode="single")
-    single.validate(snapshot())
-    with pytest.raises(ApiError) as err:
-        single.validate(snapshot(shipment_count=2))
-    assert err.value.code == "WFS_SINGLE_MODE_ONE_SHIPMENT"
-    batch, *_ = adapter(ScriptedTransport(), mode="batch")
-    batch.validate(snapshot(shipment_count=5))
-    with pytest.raises(ApiError) as err:
-        batch.validate(snapshot(order={**snapshot()["order"], "store_id": "unknown"}))
+        gateway.validate(snapshot(order={**snapshot()["order"], "store_id": "unknown"}))
     assert err.value.code == "WFS_STORE_NOT_MAPPED"
-    monkeypatch.setenv("WFS_CREATION_MODE", "BATCH")
-    assert creation_config.creation_mode() == "batch"
-    for value in ("probe", "everything", ""):
-        monkeypatch.setenv("WFS_CREATION_MODE", value)
-        assert creation_config.creation_mode() == "off"  # no probe mode on main
 
 
 def test_read_back_404_is_not_absence():
@@ -316,7 +299,7 @@ def test_full_pagination_or_no_result():
         )
 
     transport = ScriptedTransport(page("S1"), page("S2"))
-    gw, *_ = adapter(transport, mode="off")
+    gw, *_ = adapter(transport)
     rows = gw.reconcile(TICKET, snapshot())
     assert [r["shipment_id"] for r in rows] == ["S1", "S2"]
     assert rows[1]["status"] == "OPEN"
@@ -341,7 +324,8 @@ def test_ambiguous_response_cannot_repost(status):
     assert len(transport.requests) == 1
 
 
-def test_protected_factory_and_pause_matrix(monkeypatch):
+@pytest.mark.parametrize("mode", [None, "off", "single", "invalid", "batch"])
+def test_protected_factory_ignores_retired_business_switches(monkeypatch, mode):
     from unittest.mock import MagicMock
 
     from app.db import session
@@ -358,17 +342,17 @@ def test_protected_factory_and_pause_matrix(monkeypatch):
     monkeypatch.setattr(persistence, "build_production_gateway", build)
     monkeypatch.setattr(public, "reviewed_store_id_map", lambda: {STORE_ID: STORE})
     monkeypatch.setenv(public.PUBLIC_EXECUTION_MODE_ENV, "protected-shared-coexist")
-    monkeypatch.setenv("WFS_CREATION_MODE", "off")
-    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "1")
-    monkeypatch.setenv("WFS_V3_LABELS", "1")
+    for name in ("WFS_CREATION_MODE", "WFS_V3_EXCLUSIVE", "WFS_V3_LABELS"):
+        if mode is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, mode if name == "WFS_CREATION_MODE" else "0")
     gw = get_creation_gateway()
     build.assert_called_once_with(factory)
+    assert gw.enabled
+    gw.validate(snapshot())
+    gw.validate(snapshot(shipment_count=3))
     assert gw.check(snapshot(), "labels") == STORE
-    with pytest.raises(ApiError):
-        gw.validate(snapshot())
-    monkeypatch.setenv("WFS_V3_EXCLUSIVE", "0")
-    with pytest.raises(ApiError):
-        gw.check(snapshot(), "labels")
     assert gw.check(snapshot(), "reconcile") == STORE
     actor = walmart.authorize.call_args.kwargs["actor"]
     assert actor.store_codes == {STORE} and actor.operations == {"inbound_shipments"}

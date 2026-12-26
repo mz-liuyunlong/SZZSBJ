@@ -166,7 +166,6 @@ const KNOWN_WFS_ERRORS: Record<string, string> = {
   WFS_GATEWAY_UNAVAILABLE: "Walmart 公共网关暂不可用，请稍后再试",
   WFS_READBACK_UNAVAILABLE: "货件回查任务尚未就绪/回查不可用，请稍后再试",
   WFS_EXECUTION_DISABLED: "建 WFS 货件的功能还没打开；没有创建货件，也没有占用箱子",
-  WFS_SINGLE_MODE_ONE_SHIPMENT: "当前为单个测试模式，每次只能建 1 个计划货件",
   WFS_STORE_NOT_MAPPED: "这家店铺还没配置 Walmart 通道，请联系管理员",
   WFS_STORE_NOT_ENABLED: "这家店铺还没开通 WFS 建货件，请联系管理员",
   WFS_SUBMITTING: "这批货件正在提交或等待 Walmart 结果，不能重复提交",

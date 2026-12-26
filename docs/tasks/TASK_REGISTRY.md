@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | WM3-A | 移除 Walmart 旧业务执行与传输 | 后端工程师 | review | wm3-core | codex/wm3-core | 8295287c | PRPs/WM3-A.md | 移除 Walmart 旧业务执行与传输 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | WM2-C | 数据中心沃尔玛四项只读采集 | 后端工程师 | review | wm2-collect | codex/wm2-collect | 50a6fb0e | 二阶段确认方案 | 数据中心沃尔玛四项只读采集 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | OPLOG-SCOPE | 运营日志超管可见范围及负责人筛选 | 后端工程师 | review | oplog | codex/oplog-superadmin | 4bf00e03 | 现有权限缺陷修复 | 日志访问、筛选、测试及说明 | — | — | 见交接记录 | active | 无迁移、生产变更 | 独立评审 |

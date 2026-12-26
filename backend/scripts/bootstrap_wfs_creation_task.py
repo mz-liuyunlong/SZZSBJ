@@ -6,7 +6,7 @@
 
 <来源账号> = 国内仓打包单的 source_account_ref（和国内仓同步任务同一个）。登记后配置是开的
 （「确认创建」能马上建一次运行），每 3 分钟的定时默认关，上线时在任务中心打开。
-是否真的调 Walmart 仍由服务器变量 WFS_CREATION_MODE 决定（默认 off）。
+登记不授予建单权限。业务按角色授权，建单前需核对网关和回查任务就绪。
 """
 
 from __future__ import annotations
