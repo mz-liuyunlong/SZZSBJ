@@ -49,6 +49,7 @@ MUST_RECOVER = (
     ("woocommerce", "woocommerceProducts"),
     ("woocommerce", "woocommerceAutoPublish"),
     ("internal", "listingLifecycleGrade"),
+    ("internal", "baseDataOperatingLinkage"),
 )
 
 
@@ -87,6 +88,7 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         ("woocommerce", "woocommerceProducts"),
         ("woocommerce", "woocommerceAutoPublish"),
         ("internal", "listingLifecycleGrade"),
+        ("internal", "baseDataOperatingLinkage"),
         # PMC · WFS「WFS 创建结果拉取」（C2b）
         ("walmart", "wfsCreationResultPoll"),
         # 财务 · WFS 费用报表自动拉取（WF-1）

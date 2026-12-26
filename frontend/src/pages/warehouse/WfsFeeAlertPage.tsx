@@ -6,7 +6,7 @@ import {
   EyeOutlined,
   SettingOutlined,
 } from "@ant-design/icons";
-import { Button, Card, Tooltip, Typography, message } from "antd";
+import { Button, Card, Tabs, Tooltip, Typography, message } from "antd";
 import { useEffect, useMemo, useState, type Key } from "react";
 import PageShell from "@/components/page/PageShell";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
@@ -16,6 +16,7 @@ import {
 } from "@/components/report-table/pagination";
 import type { NavigationPage } from "@/config/navigation";
 import { hasPermission } from "@/shared/permissions/mockAccess";
+import WfsFeeEvidencePanel from "@/pages/warehouse/components/WfsFeeEvidencePanel";
 import WfsFeeAlertDetailModal from "@/pages/warehouse/components/WfsFeeAlertDetailModal";
 import WfsAbandonRequestModal from "@/pages/warehouse/components/WfsAbandonRequestModal";
 import WfsFeeAlertSummaryCards from "@/pages/warehouse/components/WfsFeeAlertSummaryCards";
@@ -68,6 +69,7 @@ const defaultColumnWidths: Record<string, number> = Object.fromEntries(wfsFeeAle
 const columnGroups = [{ title: "WFS费用异常字段", fields: wfsFeeAlertColumnFields }];
 function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [activeTab, setActiveTab] = useState("cases");
   const [filters, setFilters] = useState<WfsFeeAlertFilters>(createWfsFeeAlertInitialFilters);
   const [toolbarResetKey, setToolbarResetKey] = useState(0);
   const [statisticsVisible, setStatisticsVisible] = useState(true);
@@ -273,8 +275,10 @@ function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   );
 
   return (
-    <PageShell page={page} headerActions={headerActions}>
+    <PageShell page={page} headerActions={activeTab === "cases" ? headerActions : undefined}>
       {messageContextHolder}
+      <Tabs className="wfs-fee-alert-tabs" activeKey={activeTab} onChange={setActiveTab} items={[
+        { key: "cases", label: "费用异常管理", children: (
       <div className="wfs-fee-alert">
         <section className="wfs-fee-alert__page-header" aria-label="WFS费用异常页面说明">
           <div>
@@ -323,6 +327,12 @@ function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
           onOpenDetail={setDetailRow}
         />
       </div>
+        ) },
+        ...(canPreviewDetection ? [
+          { key: "orders", label: "实际费用明细", children: <WfsFeeEvidencePanel mode="orders" /> },
+          { key: "raw", label: "原始接口数据", children: <WfsFeeEvidencePanel mode="raw-pages" /> },
+        ] : []),
+      ]} />
 
       <RuntimeColumnConfigDrawer
         open={columnConfigOpen}

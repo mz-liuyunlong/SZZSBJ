@@ -158,7 +158,8 @@ def test_downgrade_refuses_when_boxes_use_materials(monkeypatch):
     url = admin_url()  # skips unless DOMESTIC_CHAIN_DB_TESTS=1 on the dedicated CI cluster
     database = create_database(url, "packing_0108_boxes")
     try:
-        upgraded = _alembic(url, database, "head")
+        # Test the packing guard before 0151, which independently forbids downgrades.
+        upgraded = _alembic(url, database, "20261225_0148_permissions_only")
         assert upgraded.returncode == 0, upgraded.stderr
         head = _version(url, database)
         monkeypatch.setattr(packing_service, "database_write_allowed", lambda env, url: True)

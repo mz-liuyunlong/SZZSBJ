@@ -725,6 +725,11 @@ class IntegrationSyncService:
         from app.modules.listing_rule_config.task_center import is_listing_interface
 
         is_listing = is_listing_interface(interface)
+        from app.modules.base_data_linkage.task_center import is_linkage_interface
+
+        is_linkage = is_linkage_interface(interface)
+        if is_linkage and trigger is TriggerType.BACKFILL:
+            raise ApiError(code="BASE_LINKAGE_BACKFILL_NOT_SUPPORTED", status_code=409)
         if is_listing and trigger is TriggerType.BACKFILL:
             raise ApiError(code="LISTING_BACKFILL_NOT_SUPPORTED", status_code=409)
         if (is_woo or is_woo_publish) and trigger is TriggerType.BACKFILL:
@@ -859,6 +864,7 @@ class IntegrationSyncService:
             or is_woo
             or is_woo_publish
             or is_listing
+            or is_linkage
             or is_walmart_sem
             or (
                 interface.provider == "walmart"

@@ -1,5 +1,14 @@
 from __future__ import annotations
 
+from app.modules.base_data_linkage import release_policy
+from app.modules.warehouse_wfs import order_surcharge as lp
+from app.modules.warehouse_wfs.operating_rates import (
+    active_rates,
+    confirmed_nonstandard,
+    protected_cost,
+)
+from app.modules.base_data_linkage.release_policy import ACTUAL_WFS_SALES_DATE_RELEASED
+
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Mapping
@@ -50,7 +59,12 @@ from app.modules.product_management.daily_sales_costs import (
 
 from app.modules.business_rules.constants import DEFAULT_STORE_COMMISSION_RATE
 
-DAILY_SALES_V2_VERSION = f"{BUSINESS_RULE_RUNNER_VERSION}+refund-v3-lpds+sampleguard-v5"
+from app.modules.warehouse_wfs.actual_sales_cost_reader import (
+    compose_wfs_cost,
+    load_actual_sales_costs,
+)
+
+DAILY_SALES_V2_VERSION = f"{BUSINESS_RULE_RUNNER_VERSION}+refund-v3-lpds+sampleguard-v5+c1"
 LOW_PRICE_DELIVERY_THRESHOLD = Decimal("10")
 LOW_PRICE_DELIVERY_SURCHARGE_PER_UNIT = Decimal("1")
 
@@ -66,6 +80,7 @@ ORDER_SNAPSHOT_FIELDS = (
     "order_status_raw",
     "order_sub_status_raw",
     "flow_node_raw",
+    "lingxing_unit_price_usd",
     "sales_revenue_amount",
     "sales_revenue_currency_code",
     "order_total_amount",
@@ -272,6 +287,8 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
 
     def _write_orders(self, rows: Iterable[dict[str, Any]]) -> int:
         """Adopt one current row per immutable provider line without deleting history."""
+        from app.modules.warehouse_wfs.lingxing_order_price import from_order
+
         count = 0
         for row in rows:
             order_id = _field(row, "global_order_no", "order_id", "platform_order_no")
@@ -348,6 +365,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "order_status_raw": _field(row, "status"),
                     "order_sub_status_raw": _field(row, "status_sub"),
                     "flow_node_raw": _field(row, "flow_node"),
+                    "lingxing_unit_price_usd": from_order(row, item),
                     "sales_revenue_amount": _money_decimal(item.get("sales_revenue_amount")),
                     "sales_revenue_currency_code": _field(row, "amount_currency") or "USD",
                     "order_total_amount": _money_decimal(
@@ -371,7 +389,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                             "platform_order_no,reference_no,provider_item_id,item_id,"
                             "item_id_resolution_source,msku,local_sku,"
                             "quantity,source_purchase_at_raw,business_date_la,order_status_raw,"
-                            "order_sub_status_raw,flow_node_raw,sales_revenue_amount,"
+                            "order_sub_status_raw,flow_node_raw,lingxing_unit_price_usd,sales_revenue_amount,"
                             "sales_revenue_currency_code,order_total_amount,"
                             "order_total_currency_code,discount_amount,discount_currency_code,"
                             "synced_at,created_at,updated_at "
@@ -397,15 +415,22 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     and current["item_id"] != provider_item_id
                 ):
                     raise DataPagesRealSyncError("DATA_PAGES_ORDER_ITEM_ID_RESOLUTION_CONFLICT")
-                if current is not None and not _changed_order_fields(dict(current), values):
+                comparison = dict(current) if current is not None else {}
+                if current is not None and comparison.get("lingxing_unit_price_usd") is None:
+                    comparison["lingxing_unit_price_usd"] = values["lingxing_unit_price_usd"]
+                if current is not None and not _changed_order_fields(comparison, values):
                     # A successful identical observation advances freshness,
                     # not the business-update timestamp.
                     self.session.execute(
                         text(
-                            "update fact_walmart_order_items set synced_at=:synced_at "
+                            "update fact_walmart_order_items set synced_at=:synced_at,lingxing_unit_price_usd=coalesce(lingxing_unit_price_usd,:raw_usd) "
                             "where id=cast(:current_id as uuid)"
                         ),
-                        {"synced_at": values["synced_at"], "current_id": str(current["id"])},
+                        {
+                            "synced_at": values["synced_at"],
+                            "current_id": str(current["id"]),
+                            "raw_usd": values["lingxing_unit_price_usd"],
+                        },
                     )
                     count += 1
                     continue
@@ -430,7 +455,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                         "is_identity_current,source_line_ordinal,provider_item_id,item_id,"
                         "item_id_resolution_source,msku,local_sku,"
                         "quantity,source_purchase_at_raw,business_date_la,order_status_raw,order_sub_status_raw,"
-                        "flow_node_raw,sales_revenue_amount,sales_revenue_currency_code,order_total_amount,"
+                        "flow_node_raw,lingxing_unit_price_usd,sales_revenue_amount,sales_revenue_currency_code,order_total_amount,"
                         "order_total_currency_code,discount_amount,discount_currency_code,is_sample_order,"
                         "synced_at,created_at,updated_at) values "
                         "(:id,:source_account_ref,:store_id,:source_order_id,:source_order_line_id,"
@@ -438,7 +463,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                         ":source_line_ordinal,:provider_item_id,:item_id,"
                         ":item_id_resolution_source,:msku,"
                         ":local_sku,:quantity,:source_purchase_at_raw,:business_date_la,:order_status_raw,"
-                        ":order_sub_status_raw,:flow_node_raw,:sales_revenue_amount,:sales_revenue_currency_code,"
+                        ":order_sub_status_raw,:flow_node_raw,:lingxing_unit_price_usd,:sales_revenue_amount,:sales_revenue_currency_code,"
                         ":order_total_amount,:order_total_currency_code,:discount_amount,:discount_currency_code,"
                         ":is_sample_order,:synced_at,:created_at,:updated_at)"
                     ),
@@ -572,6 +597,16 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
 
     def _refresh_daily_sales_mart(self) -> int:
         """Build the auditable paid-sales truth and snapshot all effective cost inputs."""
+        from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+        lock_sem_mart(self.session, self.source_account_ref, self.business_date)
+        from app.modules.integration_sync.wfs_rebuild_guard import snapshot, verify
+
+        scope = (self.session, self.source_account_ref, self.business_date)
+        previous, history = snapshot(*scope)
+        prior_charges = (
+            lp.previous_day(*scope) if previous or release_policy.use_order_prices() else {}
+        )
         now = _now()
         unsupported_verified = int(
             self.session.execute(
@@ -793,11 +828,12 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             },
         )
 
-        # Product Management current data is the single source of truth for base/estimated costs.
-        # Historical sales dates are intentionally re-evaluated with the current PM inputs/rules.
+        # WFS overrides in CNY use the rate for the sales month.
         costs = load_daily_sales_costs(
             self.session,
             source_account_ref=self.source_account_ref,
+            business_date=self.business_date,
+            preserve_other_costs=True,
         )
 
         history_7d_start = self.business_date - timedelta(days=7)
@@ -970,9 +1006,21 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 for key, sales_qty in rolling_sales_map.items()
             }
 
-        # Emergency operating-profit guard: settlement-date fees are not sale-date costs.
-        # Keep source facts intact; use standard fees until order-level release is verified.
-        actual_wfs_map: dict[tuple[str, str, str], Decimal | None] = {}
+        protected_rates = (
+            history
+            if previous or not release_policy.allow_wfs_period_write()
+            else active_rates(*scope, True)
+        )
+        if ACTUAL_WFS_SALES_DATE_RELEASED:
+            actual_wfs_map = load_actual_sales_costs(
+                self.session,
+                source_account_ref=self.source_account_ref,
+                business_date=self.business_date,
+            )
+        else:
+            # Preserve main #454: settlement-date fees are not sale-date costs.
+            # Until release, use standard WFS fees only.
+            actual_wfs_map = {}
 
         sample_state_rows = (
             self.session.execute(
@@ -1003,7 +1051,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 text(
                     "select m.id,m.store_id,m.item_id,m.msku,m.local_sku,m.gross_sales_qty,"
                     "m.gross_order_count,m.gross_sales_amount,m.sample_order_count,m.sample_qty,m.sample_amount,"
-                    "m.cost_quantity,sample_qty,return_qty,m.sales_qty,m.sales_amount,m.refund_amount,m.ad_spend_amount,"
+                    "m.cost_quantity,m.sales_currency_code,m.platform_code,return_qty,m.sales_qty,m.sales_amount,m.refund_amount,m.ad_spend_amount,"
                     "m.sem_ad_spend_amount,m.commission_rate,m.commission_fee_amount,"
                     "m.calculation_warnings_json "
                     "from mart_daily_sales_item_day m where m.source_account_ref=:account and m.business_date_la=:day"
@@ -1014,279 +1062,20 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             .all()
         )
 
-        for row in mart_rows:
-            cost_quantity = _decimal(row["cost_quantity"]) or Decimal("0")
-            sales = _decimal(row["sales_amount"]) or Decimal("0")
-            sales_qty = _decimal(row["sales_qty"]) or Decimal("0")
-            return_qty = _decimal(row["return_qty"]) or Decimal("0")
-            ad_spend = _decimal(row["ad_spend_amount"]) or Decimal("0")
-            sem_ad_spend = _decimal(row["sem_ad_spend_amount"]) or Decimal("0")
-            commission_rate = _decimal(row["commission_rate"]) or Decimal("0")
-            gross_qty = _decimal(row["gross_sales_qty"]) or Decimal("0")
-            gross_orders = _decimal(row["gross_order_count"]) or Decimal("0")
-            gross_sales = _decimal(row["gross_sales_amount"]) or Decimal("0")
-            sample_orders = _decimal(row["sample_order_count"]) or Decimal("0")
-            sample_qty = _decimal(row["sample_qty"]) or Decimal("0")
-            sample_amount = _decimal(row["sample_amount"]) or Decimal("0")
-            refund_amount = _estimated_refund_sales_amount(sales, sales_qty, return_qty)
-            net_commission = (
-                _net_commission_after_refund(sales, refund_amount, commission_rate)
-                if refund_amount is not None
-                else None
-            )
-
-            sku_key = normalize_sku_key(row["local_sku"])
-            cost = costs.get(sku_key) if sku_key is not None else None
-            missing: list[str] = []
-            warnings: list[str] = []
-            sample_state = sample_state_map.get(
-                (str(row["store_id"]), str(row["item_id"]), str(row["msku"]))
-            )
-            if sample_state is None or sample_state[0] == 0:
-                warnings.append("sample_data_not_observed")
-            elif sample_state[1] > 0:
-                warnings.append("sample_verification_pending")
-            if sample_orders > gross_orders:
-                warnings.append("sample_order_count_exceeds_gross_order_count")
-            if sample_qty > gross_qty:
-                warnings.append("sample_qty_exceeds_gross_sales_qty")
-            if sample_amount > gross_sales:
-                warnings.append("sample_amount_exceeds_gross_sales_amount")
-            sample_disputed = sample_qty > gross_qty or sample_amount > gross_sales
-            evidence_disputed = SAMPLE_CONFLICT_WARNING in (row["calculation_warnings_json"] or [])
-            if evidence_disputed:
-                missing.append(SAMPLE_CONFLICT_WARNING)
-                warnings.append(SAMPLE_CONFLICT_WARNING)
-                refund_amount = None
-                net_commission = None
-            if sample_disputed:
-                # Disputed sample evidence must not reduce SaleStat quantities or amounts,
-                # nor produce a fabricated refund or commission estimate for this SKU-day.
-                refund_amount = None
-                net_commission = None
-                missing.append("sample_exceeds_salestat_pending_review")
-                warnings.append("sample_exceeds_salestat_pending_review")
-                record_sample_dispute(
-                    self.session,
-                    source_account_ref=self.source_account_ref,
-                    business_date=self.business_date,
-                    store_id=str(row["store_id"]),
-                    item_id=str(row["item_id"]),
-                    msku=str(row["msku"]),
-                    sample_qty=sample_qty,
-                    sales_qty=gross_qty,
-                    sample_amount=sample_amount,
-                    sales_amount=gross_sales,
-                )
-            sample_disputed = sample_disputed or evidence_disputed
-            paid_sales = (
-                gross_sales if sample_disputed else max(gross_sales - sample_amount, Decimal("0"))
-            )
-            if refund_amount is None:
-                missing.append("refund_amount_missing")
-                warnings.append("refund_amount_missing")
-            elif refund_amount > paid_sales:
-                warnings.append("refund_amount_exceeds_paid_sales_amount")
-
-            purchase_total = first_leg_total = wfs_expected_total = storage_total = None
-            if cost is None:
-                missing.append("product_management_sku_unmatched")
-                warnings.append("product_management_sku_unmatched")
-            else:
-                purchase_total, first_leg_total, wfs_expected_total, storage_total = _cost_totals(
-                    cost, cost_quantity
-                )
-                if cost.purchase_cost_unit_cny is None:
-                    missing.append("purchase_cost_missing")
-                if cost.wfs_fee_unit_usd is None:
-                    missing.append("wfs_fee_missing")
-                if cost.first_leg_cost_unit_cny is None:
-                    missing.append("first_leg_cost_missing")
-                if cost.storage_fee_unit_usd is None:
-                    missing.append("storage_fee_missing")
-                if (
-                    cost.purchase_cost_unit_cny is not None
-                    or cost.first_leg_cost_unit_cny is not None
-                ) and (cost.exchange_rate is None or cost.exchange_rate <= 0):
-                    missing.append("fx_rate_missing")
-            warnings.extend(code for code in missing if code not in warnings)
-            if not history_7d_complete:
-                warnings.append("sales_history_7d_incomplete")
-            if not history_30d_complete:
-                warnings.append("sales_history_30d_incomplete")
-
-            identity = (str(row["store_id"]), str(row["item_id"]), str(row["msku"]))
-            wfs_actual_total = actual_wfs_map.get(identity)
-            wfs_effective_total = (
-                wfs_actual_total if wfs_actual_total is not None else wfs_expected_total
-            )
-            low_price_surcharge = _low_price_delivery_surcharge(sales, sales_qty)
-            wfs_total = (
-                wfs_effective_total + low_price_surcharge
-                if wfs_effective_total is not None
-                else None
-            )
-            wfs_unit = (
-                wfs_total / cost_quantity
-                if wfs_total is not None and cost_quantity > 0
-                else (cost.wfs_fee_unit_usd if cost is not None else None)
-            )
-            wfs_variance = (
-                wfs_actual_total - wfs_expected_total
-                if wfs_actual_total is not None and wfs_expected_total is not None
-                else None
-            )
-            wfs_variance_rate = (
-                wfs_variance / wfs_expected_total
-                if wfs_variance is not None
-                and wfs_expected_total is not None
-                and wfs_expected_total > 0
-                else None
-            )
-            wfs_source = (
-                "walmart_statement" if wfs_actual_total is not None else "product_management"
-            )
-            if wfs_actual_total is not None and wfs_expected_total is None:
-                warnings.append("wfs_actual_without_expected_fee")
-            elif wfs_variance is not None and wfs_variance > 0:
-                warnings.append("wfs_overcharge_detected")
-
-            complete_costs = all(
-                value is not None
-                for value in (purchase_total, first_leg_total, wfs_total, storage_total)
-            )
-            if not missing and complete_costs:
-                cost_status = "complete"
-            elif cost is not None or refund_amount is None:
-                cost_status = "partial"
-            else:
-                cost_status = "missing"
-
-            # An over-counted sample cannot yield a trustworthy paid-sales profit.
-            # Publish other SKUs, while leaving this SKU's profit explicitly unknown.
-            gross_profit = (
-                sales
-                - ad_spend
-                - sem_ad_spend
-                - (refund_amount or Decimal("0"))
-                - (net_commission or Decimal("0"))
-                - purchase_total
-                - first_leg_total
-                - wfs_total
-                - storage_total
-                if not sample_disputed
-                and complete_costs
-                and refund_amount is not None
-                and net_commission is not None
-                and purchase_total is not None
-                and first_leg_total is not None
-                and wfs_total is not None
-                and storage_total is not None
-                else None
-            )
-            gross_margin = gross_profit / sales if gross_profit is not None and sales > 0 else None
-            roi_denominator = (
-                purchase_total + first_leg_total
-                if purchase_total is not None and first_leg_total is not None
-                else None
-            )
-            roi = (
-                gross_profit / roi_denominator
-                if gross_profit is not None and roi_denominator is not None and roi_denominator > 0
-                else None
-            )
-            rolling_return, rolling_sales = rolling_map.get(identity, (Decimal("0"), Decimal("0")))
-            return_rate_30d = (
-                rolling_return / rolling_sales
-                if history_30d_complete and rolling_sales > 0
-                else None
-            )
-            trend = (
-                [
-                    {
-                        "date": (self.business_date - timedelta(days=offset)).isoformat(),
-                        "sales_qty": str(
-                            trend_map.get(
-                                (
-                                    str(row["store_id"]),
-                                    str(row["item_id"]),
-                                    str(row["msku"]),
-                                    self.business_date - timedelta(days=offset),
-                                ),
-                                Decimal("0"),
-                            )
-                        ),
-                    }
-                    for offset in range(7, 0, -1)
-                ]
-                if history_7d_complete
-                else []
-            )
-            self.session.execute(
-                text(
-                    "update mart_daily_sales_item_day set owner_ref=:owner_ref,return_rate_30d=:return_rate_30d,"
-                    "refund_amount=:refund_amount,refund_currency_code='USD',"
-                    "wfs_fee_unit_amount=:wfs_unit,wfs_fee_total_amount=:wfs_total,"
-                    "wfs_low_price_surcharge_amount=:wfs_low_price_surcharge,wfs_fee_currency_code='USD',"
-                    "wfs_fee_expected_unit_amount=:wfs_expected_unit,wfs_fee_expected_total_amount=:wfs_expected_total,"
-                    "wfs_fee_actual_total_amount=:wfs_actual_total,wfs_fee_variance_amount=:wfs_variance,"
-                    "wfs_fee_variance_rate=:wfs_variance_rate,wfs_fee_source=:wfs_source,"
-                    "purchase_cost_unit_cny=:purchase_unit,purchase_cost_total_usd=:purchase_total,"
-                    "purchase_cost_estimated_total_usd=:purchase_total,purchase_cost_actual_total_usd=null,"
-                    "purchase_cost_source=:purchase_source,"
-                    "first_leg_cost_unit_cny=:first_leg_unit,first_leg_cost_total_usd=:first_leg_total,"
-                    "first_leg_cost_estimated_total_usd=:first_leg_total,first_leg_cost_actual_total_usd=null,"
-                    "first_leg_cost_source=:first_leg_source,"
-                    "storage_fee_unit_amount=:storage_unit,storage_fee_total_amount=:storage_total,"
-                    "storage_fee_estimated_total_amount=:storage_total,storage_fee_actual_total_amount=null,"
-                    "storage_fee_source=:storage_source,storage_fee_currency_code='USD',"
-                    "exchange_rate=:exchange_rate,fx_date=:fx_date,fx_source=:fx_source,"
-                    "commission_fee_amount=:commission,"
-                    "gross_profit_amount=:gross_profit,gross_profit_currency_code='USD',gross_margin=:gross_margin,"
-                    "roi=:roi,cost_status=:cost_status,missing_cost_codes_json=cast(:missing_codes as jsonb),"
-                    "calculation_warnings_json=cast(:warnings as jsonb),"
-                    "sales_7d_trend_json=cast(:trend as jsonb),calc_version=:runner,updated_at=:now where id=:id"
-                ),
-                {
-                    "id": str(row["id"]),
-                    "owner_ref": cost.owner_ref if cost is not None else None,
-                    "return_rate_30d": return_rate_30d,
-                    "refund_amount": refund_amount,
-                    "wfs_unit": wfs_unit,
-                    "wfs_total": wfs_total,
-                    "wfs_low_price_surcharge": low_price_surcharge,
-                    "wfs_expected_unit": cost.wfs_fee_unit_usd if cost is not None else None,
-                    "wfs_expected_total": wfs_expected_total,
-                    "wfs_actual_total": wfs_actual_total,
-                    "wfs_variance": wfs_variance,
-                    "wfs_variance_rate": wfs_variance_rate,
-                    "wfs_source": wfs_source,
-                    "purchase_unit": cost.purchase_cost_unit_cny if cost is not None else None,
-                    "purchase_total": purchase_total,
-                    "purchase_source": "product_management" if cost is not None else None,
-                    "first_leg_unit": cost.first_leg_cost_unit_cny if cost is not None else None,
-                    "first_leg_total": first_leg_total,
-                    "first_leg_source": "product_management" if cost is not None else None,
-                    "storage_unit": cost.storage_fee_unit_usd if cost is not None else None,
-                    "storage_total": storage_total,
-                    "storage_source": "product_management" if cost is not None else None,
-                    "exchange_rate": cost.exchange_rate if cost is not None else None,
-                    "fx_date": cost.fx_date if cost is not None else self.business_date,
-                    "fx_source": cost.fx_source
-                    if cost is not None
-                    else "daily-sales-default-fx-6.6",
-                    "commission": net_commission,
-                    "gross_profit": gross_profit,
-                    "gross_margin": gross_margin,
-                    "roi": roi,
-                    "cost_status": cost_status,
-                    "missing_codes": _json(missing),
-                    "warnings": _json(warnings),
-                    "trend": _json(trend),
-                    "runner": DAILY_SALES_V2_VERSION,
-                    "now": now,
-                },
-            )
+        for stmt, params in self._cost_rows(
+            mart_rows,
+            costs,
+            protected_rates,
+            now,
+            actual_wfs_map,
+            sample_state_map,
+            history_7d_complete,
+            history_30d_complete,
+            rolling_map,
+            trend_map,
+            prior_charges=prior_charges,
+        ):
+            self.session.execute(stmt, params)
 
         provider_spend = _decimal(
             self.session.execute(
@@ -1373,6 +1162,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 "DATA_PAGES_SEM_SPEND_UNATTRIBUTED",
                 business_date=self.business_date,
             )
+        verify(*scope, previous, protected_rates)
         return _row_count(
             self.session,
             "mart_daily_sales_item_day",
@@ -1380,8 +1170,415 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             self.business_date,
         )
 
+    def _cost_rows(
+        self,
+        mart_rows,
+        costs,
+        protected_rates,
+        now,
+        actual_wfs_map,
+        sample_state_map,
+        history_7d_complete,
+        history_30d_complete,
+        rolling_map,
+        trend_map,
+        scoped=False,
+        prior_charges=None,
+    ):
+        mart_rows = list(mart_rows)
+        order_prices = release_policy.use_order_prices()
+        evidence = (
+            lp.load_day(self.session, self.source_account_ref, self.business_date, mart_rows)
+            if order_prices
+            else {}
+        )
+        for row in mart_rows:
+            cost_quantity = _decimal(row["cost_quantity"]) or Decimal("0")
+            sales = _decimal(row["sales_amount"]) or Decimal("0")
+            sales_qty = _decimal(row["sales_qty"]) or Decimal("0")
+            return_qty = _decimal(row["return_qty"]) or Decimal("0")
+            ad_spend = _decimal(row["ad_spend_amount"]) or Decimal("0")
+            sem_ad_spend = _decimal(row["sem_ad_spend_amount"]) or Decimal("0")
+            commission_rate = _decimal(row["commission_rate"]) or Decimal("0")
+            gross_qty = _decimal(row["gross_sales_qty"]) or Decimal("0")
+            gross_orders = _decimal(row["gross_order_count"]) or Decimal("0")
+            gross_sales = _decimal(row["gross_sales_amount"]) or Decimal("0")
+            sample_orders = _decimal(row["sample_order_count"]) or Decimal("0")
+            sample_qty = _decimal(row["sample_qty"]) or Decimal("0")
+            sample_amount = _decimal(row["sample_amount"]) or Decimal("0")
+            refund_amount = _estimated_refund_sales_amount(sales, sales_qty, return_qty)
+            net_commission = (
+                _net_commission_after_refund(sales, refund_amount, commission_rate)
+                if refund_amount is not None
+                else None
+            )
+
+            sku_key = normalize_sku_key(row["local_sku"])
+            cost = costs.get(sku_key) if sku_key is not None else None
+            missing: list[str] = []
+            warnings: list[str] = []
+            sample_state = sample_state_map.get(
+                (str(row["store_id"]), str(row["item_id"]), str(row["msku"]))
+            )
+            if sample_state is None or sample_state[0] == 0:
+                warnings.append("sample_data_not_observed")
+            elif sample_state[1] > 0:
+                warnings.append("sample_verification_pending")
+            if sample_orders > gross_orders:
+                warnings.append("sample_order_count_exceeds_gross_order_count")
+            if sample_qty > gross_qty:
+                warnings.append("sample_qty_exceeds_gross_sales_qty")
+            if sample_amount > gross_sales:
+                warnings.append("sample_amount_exceeds_gross_sales_amount")
+            sample_disputed = sample_qty > gross_qty or sample_amount > gross_sales
+            evidence_disputed = SAMPLE_CONFLICT_WARNING in (row["calculation_warnings_json"] or [])
+            if evidence_disputed:
+                missing.append(SAMPLE_CONFLICT_WARNING)
+                warnings.append(SAMPLE_CONFLICT_WARNING)
+                refund_amount = None
+                net_commission = None
+            if sample_disputed:
+                # Disputed sample evidence must not reduce SaleStat quantities or amounts,
+                # nor produce a fabricated refund or commission estimate for this SKU-day.
+                refund_amount = None
+                net_commission = None
+                missing.append("sample_exceeds_salestat_pending_review")
+                warnings.append("sample_exceeds_salestat_pending_review")
+                if not scoped:
+                    record_sample_dispute(
+                        self.session,
+                        source_account_ref=self.source_account_ref,
+                        business_date=self.business_date,
+                        store_id=str(row["store_id"]),
+                        item_id=str(row["item_id"]),
+                        msku=str(row["msku"]),
+                        sample_qty=sample_qty,
+                        sales_qty=gross_qty,
+                        sample_amount=sample_amount,
+                        sales_amount=gross_sales,
+                    )
+            sample_disputed = sample_disputed or evidence_disputed
+            paid_sales = (
+                gross_sales if sample_disputed else max(gross_sales - sample_amount, Decimal("0"))
+            )
+            if refund_amount is None:
+                missing.append("refund_amount_missing")
+                warnings.append("refund_amount_missing")
+            elif refund_amount > paid_sales:
+                warnings.append("refund_amount_exceeds_paid_sales_amount")
+
+            purchase_total = first_leg_total = wfs_expected_total = storage_total = None
+            if cost is None:
+                missing.append("product_management_sku_unmatched")
+                warnings.append("product_management_sku_unmatched")
+            else:
+                purchase_total, first_leg_total, wfs_expected_total, storage_total = _cost_totals(
+                    cost, cost_quantity
+                )
+                if cost.purchase_cost_unit_cny is None:
+                    missing.append("purchase_cost_missing")
+                if cost.first_leg_cost_unit_cny is None:
+                    missing.append("first_leg_cost_missing")
+                if cost.storage_fee_unit_usd is None:
+                    missing.append("storage_fee_missing")
+                if (
+                    cost.purchase_cost_unit_cny is not None
+                    or cost.first_leg_cost_unit_cny is not None
+                ) and (cost.exchange_rate is None or cost.exchange_rate <= 0):
+                    missing.append("fx_rate_missing")
+            warnings.extend(code for code in missing if code not in warnings)
+            if not history_7d_complete:
+                warnings.append("sales_history_7d_incomplete")
+            if not history_30d_complete:
+                warnings.append("sales_history_30d_incomplete")
+
+            identity = (str(row["store_id"]), str(row["item_id"]), str(row["msku"]))
+            protected_base = protected_rates.get((identity[0], identity[1], identity[2].strip()))
+            k = lp.key(row)
+            exempt = confirmed_nonstandard(protected_rates, k)
+            standard = False if exempt else getattr(cost, "standard_item", None)
+            if k in getattr(protected_rates, "eligibility", {}):
+                standard = protected_rates.eligibility[k]
+            old = row if scoped else (prior_charges or {}).get(k)
+            if protected_base is not None and not release_policy.allow_wfs_period_write():
+                # Freeze a previously published period, including the paid surcharge.
+                low_price_surcharge = lp.booked_extra(row, old)
+                proof = (old.get("source_lineage_json") or {}).get(lp.PROOF) or {
+                    "state": "retained",
+                    "covered": "0",
+                    "units": str(int(low_price_surcharge)),
+                }
+            elif order_prices:
+                low_price_surcharge, proof = lp.decide(
+                    row, evidence.get(k), standard, old, sample_disputed or lp.disputed_sale(row)
+                )
+            else:
+                low_price_surcharge = _low_price_delivery_surcharge(sales, sales_qty)
+                proof = None
+            if proof and proof["state"] in ("retained", "partial"):
+                missing.append(lp.PENDING)
+                warnings.append(lp.PENDING)
+            if protected_base is not None and release_policy.allow_wfs_period_write():
+                from app.modules.warehouse_wfs.rate_replay import refine_row
+
+                protected_base = refine_row(
+                    protected_rates, row, low_price_surcharge, sample_disputed
+                )
+            if protected_base is not None:
+                # Apply once, before gross profit, ROI, margin and the SKU rollup.
+                # Do not manufacture settled coverage or update the standard.
+                wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
+                wfs_unit, wfs_total = protected_cost(
+                    protected_base, cost_quantity, low_price_surcharge
+                )
+                wfs_source = "wfs_anomaly_period"
+                wfs_actual_total = wfs_variance = wfs_variance_rate = None
+            elif ACTUAL_WFS_SALES_DATE_RELEASED:
+                wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
+
+                effective_wfs = compose_wfs_cost(
+                    cost_quantity=cost_quantity,
+                    paid_quantity=sales_qty,
+                    expected_unit_usd=wfs_expected_unit,
+                    reference_surcharge=low_price_surcharge,
+                    actual=actual_wfs_map.get(identity),
+                    sample_disputed=sample_disputed,
+                )
+
+                wfs_actual_total = effective_wfs.actual_usd
+                wfs_total = effective_wfs.total_usd
+                wfs_variance = effective_wfs.variance_usd
+                wfs_variance_rate = effective_wfs.variance_rate
+                wfs_source = effective_wfs.source
+
+                wfs_unit = (
+                    wfs_total / cost_quantity
+                    if wfs_total is not None and cost_quantity > 0
+                    else wfs_expected_unit
+                )
+
+                if wfs_total is None:
+                    missing.append("wfs_fee_missing")
+
+                warnings.extend(code for code in effective_wfs.warnings if code not in warnings)
+                warnings.extend(code for code in missing if code not in warnings)
+            else:
+                wfs_actual_total = actual_wfs_map.get(identity)
+                wfs_total = (
+                    wfs_actual_total
+                    if wfs_actual_total is not None
+                    else wfs_expected_total + low_price_surcharge
+                    if wfs_expected_total is not None
+                    else None
+                )
+                wfs_unit = (
+                    wfs_total / cost_quantity
+                    if wfs_total is not None and cost_quantity > 0
+                    else (cost.wfs_fee_unit_usd if cost is not None else None)
+                )
+                wfs_variance = (
+                    wfs_actual_total - wfs_expected_total
+                    if wfs_actual_total is not None and wfs_expected_total is not None
+                    else None
+                )
+                wfs_variance_rate = (
+                    wfs_variance / wfs_expected_total
+                    if wfs_variance is not None
+                    and wfs_expected_total is not None
+                    and wfs_expected_total > 0
+                    else None
+                )
+                wfs_source = (
+                    "walmart_statement" if wfs_actual_total is not None else "product_management"
+                )
+                if wfs_actual_total is not None and wfs_expected_total is None:
+                    warnings.append("wfs_actual_without_expected_fee")
+                elif wfs_variance is not None and wfs_variance > low_price_surcharge:
+                    warnings.append("wfs_overcharge_detected")
+                wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
+
+            complete_costs = all(
+                value is not None
+                for value in (purchase_total, first_leg_total, wfs_total, storage_total)
+            )
+            if not missing and complete_costs:
+                cost_status = "complete"
+            elif cost is not None or refund_amount is None:
+                cost_status = "partial"
+            else:
+                cost_status = "missing"
+
+            # An over-counted sample cannot yield a trustworthy paid-sales profit.
+            # Publish other SKUs, while leaving this SKU's profit explicitly unknown.
+            gross_profit = (
+                sales
+                - ad_spend
+                - sem_ad_spend
+                - (refund_amount or Decimal("0"))
+                - (net_commission or Decimal("0"))
+                - purchase_total
+                - first_leg_total
+                - wfs_total
+                - storage_total
+                if not sample_disputed
+                and complete_costs
+                and refund_amount is not None
+                and net_commission is not None
+                and purchase_total is not None
+                and first_leg_total is not None
+                and wfs_total is not None
+                and storage_total is not None
+                else None
+            )
+            gross_margin = gross_profit / sales if gross_profit is not None and sales > 0 else None
+            roi_denominator = (
+                purchase_total + first_leg_total
+                if purchase_total is not None and first_leg_total is not None
+                else None
+            )
+            roi = (
+                gross_profit / roi_denominator
+                if gross_profit is not None and roi_denominator is not None and roi_denominator > 0
+                else None
+            )
+            rolling_return, rolling_sales = rolling_map.get(identity, (Decimal("0"), Decimal("0")))
+            return_rate_30d = (
+                rolling_return / rolling_sales
+                if history_30d_complete and rolling_sales > 0
+                else None
+            )
+            trend = (
+                [
+                    {
+                        "date": (self.business_date - timedelta(days=offset)).isoformat(),
+                        "sales_qty": str(
+                            trend_map.get(
+                                (
+                                    str(row["store_id"]),
+                                    str(row["item_id"]),
+                                    str(row["msku"]),
+                                    self.business_date - timedelta(days=offset),
+                                ),
+                                Decimal("0"),
+                            )
+                        ),
+                    }
+                    for offset in range(7, 0, -1)
+                ]
+                if history_7d_complete
+                else []
+            )
+            if scoped:
+                trend = row["sales_7d_trend_json"]
+                return_rate_30d = row["return_rate_30d"]
+                warnings = list(
+                    dict.fromkeys(
+                        [
+                            *(
+                                x
+                                for x in row["calculation_warnings_json"] or []
+                                if x != lp.PENDING
+                                and x not in (row["missing_cost_codes_json"] or [])
+                            ),
+                            *(x for x in warnings if x != "sample_data_not_observed"),
+                        ]
+                    )
+                )
+            yield (
+                text(
+                    "update mart_daily_sales_item_day set owner_ref=:owner_ref,return_rate_30d=:return_rate_30d,"
+                    "refund_amount=:refund_amount,refund_currency_code='USD',"
+                    "wfs_fee_unit_amount=:wfs_unit,wfs_fee_total_amount=:wfs_total,"
+                    "wfs_low_price_surcharge_amount=:wfs_low_price_surcharge,wfs_fee_currency_code='USD',"
+                    "wfs_fee_expected_unit_amount=:wfs_expected_unit,wfs_fee_expected_total_amount=:wfs_expected_total,"
+                    "wfs_fee_actual_total_amount=:wfs_actual_total,wfs_fee_variance_amount=:wfs_variance,"
+                    "wfs_fee_variance_rate=:wfs_variance_rate,wfs_fee_source=:wfs_source,"
+                    "purchase_cost_unit_cny=:purchase_unit,purchase_cost_total_usd=:purchase_total,"
+                    "purchase_cost_estimated_total_usd=:purchase_total,purchase_cost_actual_total_usd=null,"
+                    "purchase_cost_source=:purchase_source,"
+                    "first_leg_cost_unit_cny=:first_leg_unit,first_leg_cost_total_usd=:first_leg_total,"
+                    "first_leg_cost_estimated_total_usd=:first_leg_total,first_leg_cost_actual_total_usd=null,"
+                    "first_leg_cost_source=:first_leg_source,"
+                    "storage_fee_unit_amount=:storage_unit,storage_fee_total_amount=:storage_total,"
+                    "storage_fee_estimated_total_amount=:storage_total,storage_fee_actual_total_amount=null,"
+                    "storage_fee_source=:storage_source,storage_fee_currency_code='USD',"
+                    "exchange_rate=:exchange_rate,fx_date=:fx_date,fx_source=:fx_source,"
+                    "commission_fee_amount=:commission,"
+                    "gross_profit_amount=:gross_profit,gross_profit_currency_code='USD',gross_margin=:gross_margin,"
+                    "roi=:roi,cost_status=:cost_status,missing_cost_codes_json=cast(:missing_codes as jsonb),"
+                    "calculation_warnings_json=cast(:warnings as jsonb),"
+                    "source_lineage_json=coalesce(source_lineage_json,'{}'::jsonb)"
+                    "||cast(:wfs_lineage as jsonb),"
+                    "sales_7d_trend_json=cast(:trend as jsonb),calc_version=:runner,updated_at=:now where id=:id"
+                ),
+                {
+                    "id": str(row["id"]),
+                    "owner_ref": cost.owner_ref if cost is not None else None,
+                    "return_rate_30d": return_rate_30d,
+                    "refund_amount": refund_amount,
+                    "wfs_unit": wfs_unit,
+                    "wfs_total": wfs_total,
+                    "wfs_low_price_surcharge": low_price_surcharge,
+                    "wfs_expected_unit": wfs_expected_unit,
+                    "wfs_expected_total": wfs_expected_total,
+                    "wfs_actual_total": wfs_actual_total,
+                    "wfs_variance": wfs_variance,
+                    "wfs_variance_rate": wfs_variance_rate,
+                    "wfs_source": wfs_source,
+                    "wfs_lineage": (
+                        _json(
+                            {
+                                lp.PROOF: proof,
+                                "wfs_cost_basis": wfs_source,
+                                "wfs_protected_base_usd": str(protected_base),
+                                "wfs_period_nonstandard": exempt,
+                            }
+                        )
+                        if protected_base is not None
+                        else _json(
+                            {
+                                lp.PROOF: proof,
+                                "wfs_actual_covered_quantity": str(effective_wfs.covered_quantity),
+                                "wfs_estimated_surcharge_usd": str(
+                                    effective_wfs.estimated_surcharge_usd
+                                ),
+                                "wfs_reference_surcharge_usd": str(low_price_surcharge),
+                                "wfs_cost_basis": wfs_source,
+                            }
+                        )
+                        if ACTUAL_WFS_SALES_DATE_RELEASED
+                        else _json({lp.PROOF: proof})
+                    ),
+                    "purchase_unit": cost.purchase_cost_unit_cny if cost is not None else None,
+                    "purchase_total": purchase_total,
+                    "purchase_source": "product_management" if cost is not None else None,
+                    "first_leg_unit": cost.first_leg_cost_unit_cny if cost is not None else None,
+                    "first_leg_total": first_leg_total,
+                    "first_leg_source": "product_management" if cost is not None else None,
+                    "storage_unit": cost.storage_fee_unit_usd if cost is not None else None,
+                    "storage_total": storage_total,
+                    "storage_source": "product_management" if cost is not None else None,
+                    "exchange_rate": cost.exchange_rate if cost is not None else None,
+                    "fx_date": cost.fx_date if cost is not None else self.business_date,
+                    "fx_source": cost.fx_source if cost is not None else "lingxing_my_rate_missing",
+                    "commission": net_commission,
+                    "gross_profit": gross_profit,
+                    "gross_margin": gross_margin,
+                    "roi": roi,
+                    "cost_status": cost_status,
+                    "missing_codes": _json(missing),
+                    "warnings": _json(warnings),
+                    "trend": _json(trend),
+                    "runner": DAILY_SALES_V2_VERSION,
+                    "now": now,
+                },
+            )
+
     def _refresh_order_profit_mart(self) -> int:
         """Keep the persisted SKU-day rollup aligned with the Daily Sales truth."""
+        from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+        lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         now = _now()
         self.session.execute(
             text(

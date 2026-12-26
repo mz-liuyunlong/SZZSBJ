@@ -1,0 +1,99 @@
+"""Shared release gates and real PostgreSQL replay checks."""
+
+from decimal import Decimal as D
+
+import pytest
+from sqlalchemy import text
+
+from app.modules.base_data_linkage import release_policy as policy
+from app.modules.integration_sync import wfs_rebuild_guard as guard
+from app.modules.warehouse_wfs import order_surcharge as lp
+
+from .test_wfs_v12 import DAY, KEY, change, observe
+from .test_wfs_v12 import db as pg_db  # noqa: F401
+
+
+def test_default_and_invalid_values(monkeypatch):
+    from runpy import run_path
+
+    names = [
+        "SZZSBJ_" + k + "_RELEASED"
+        for k in ("ACTUAL_WFS_SALES_DATE", "OPERATING_LINKAGE", "WFS_PERIOD")
+    ]
+    for k in names:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.delenv("SZZSBJ_LOCAL_LINKAGE", raising=False)
+    env = run_path(policy.__file__)
+    assert not any(env[k[7:]] for k in names)
+    for k in names:
+        monkeypatch.setenv(k, "1")
+        env = run_path(policy.__file__)
+        assert env["allow_wfs_period_write"]() == (k == names[2])
+        assert env["allow_operating"]() == (k == names[1])
+        assert env["use_order_prices"]() == (k != names[1])
+        monkeypatch.setenv(k, "yes")
+        with pytest.raises(ValueError):
+            run_path(policy.__file__)
+        monkeypatch.delenv(k)
+    monkeypatch.setenv(names[0], "1")
+    monkeypatch.setenv(names[2], "1")
+    with pytest.raises(ValueError):
+        run_path(policy.__file__)
+
+
+@pytest.mark.parametrize("base", ["5.00", "3.45"])
+def test_partial_evidence_progress_and_freeze(request, monkeypatch, base):
+    db = request.getfixturevalue("pg_db")
+    observe(db, DAY, base, "3.45")
+    total = D(base) * 3
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        db.execute(
+            text(f"""UPDATE {table} SET sales_qty=3,cost_quantity=3,sales_amount=30,
+        wfs_fee_expected_unit_amount=3.45,wfs_fee_expected_total_amount=10.35,
+        wfs_fee_total_amount=11.35,wfs_low_price_surcharge_amount=1,
+        source_lineage_json=jsonb_build_object('wfs_order_surcharge_v1',
+        jsonb_build_object('state','partial','covered','1','units','1'))""")
+        )
+
+    def daily():
+        return db.execute(text("select * from mart_daily_sales_item_day")).mappings().one()
+
+    for prices, expected, state in [
+        ([8, 9], 2, "partial"),
+        ([8], 2, "retained"),
+        ([8, 9, 13], 2, "complete"),
+        ([13, 9, 8], 2, "complete"),
+        ([10, 11, 9], 1, "complete"),
+    ]:
+        evidence = ([(D(1), D(p)) for p in prices], 3, D(3))
+        monkeypatch.setattr(lp, "load_day", lambda *a, e=evidence: {KEY: e})
+        before = daily()
+        fee, proof = lp.decide(before, evidence, True, before)
+        assert fee == expected and proof["state"] == state
+        change(db)
+        after = daily()
+        assert after["source_lineage_json"][lp.PROOF] == proof
+        for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+            assert db.execute(
+                text(f"""select wfs_low_price_surcharge_amount,wfs_fee_total_amount,
+            gross_profit_amount from {table}""")
+            ).one() == (fee, total + fee, D("31.35") - total - fee)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", False)
+    monkeypatch.setattr(guard, "period_rates", lambda *a: pytest.fail("paused rates read"))
+    _, rates = guard.snapshot(db, "a", DAY)
+    if base == "5.00":
+        assert rates[KEY] == 5
+    else:
+        assert not rates
+    assert lp.booked_extra(daily(), daily()) == 1
+    with pytest.raises(RuntimeError, match="WFS_PERIOD_PAUSED"):
+        from app.modules.warehouse_wfs.rate_replay import replay_wfs
+
+        replay_wfs(db, "a", DAY, "TRUE", {}, rates)
+
+
+def test_paid_units_with_samples():
+    row = dict(sales_qty=D(3), cost_quantity=D(4), sample_qty=D(1), sales_currency_code="USD")
+    assert not lp.disputed_sale(row)
+    assert lp.decide(row, ([(1, D(8)), (2, D(10))], 2, 3), True)[0] == 1
+    assert lp.disputed_sale(dict(row, cost_quantity=2))
