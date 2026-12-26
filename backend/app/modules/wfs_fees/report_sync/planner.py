@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
 
 from app.modules.wfs_fees.report_models import (
@@ -30,6 +30,13 @@ SETTLEMENT_LOOKBACK_DAYS: Final = 45  # 默认；环境变量可在 14～45 之�
 REVIEW_ACCELERATOR_EVERY_DAYS: Final = 7
 DONE_OK: Final = frozenset({"imported", "empty"})
 NEEDS_PERSON: Final = frozenset({"WFS_STORAGE_DAYS_MISMATCH", "WFS_REPORT_PII_BLOCKED"})
+
+
+def submission_ready_at(report_type: str, end: date, now: datetime) -> datetime:
+    """Keep the Shanghai business window, but never request a future UTC day-end."""
+    if report_type != SETTLEMENT or end < now.astimezone(UTC).date():
+        return now
+    return datetime.combine(end + timedelta(days=1), time.min, tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
