@@ -452,10 +452,10 @@ def test_daily_sales_mart_is_based_on_salestat_and_joins_sku_cost_sources() -> N
     runner._refresh_daily_sales_mart()
 
     statements = [sql.lower() for sql, _ in session.calls]
-    insert_at, = [
+    (insert_at,) = [
         i for i, sql in enumerate(statements) if "insert into mart_daily_sales_item_day" in sql
     ]
-    delete_at, = [
+    (delete_at,) = [
         i for i, sql in enumerate(statements) if "delete from mart_daily_sales_item_day" in sql
     ]
     assert delete_at < insert_at

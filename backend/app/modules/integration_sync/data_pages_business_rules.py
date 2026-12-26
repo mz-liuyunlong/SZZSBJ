@@ -1166,6 +1166,7 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
 
         lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         from app.modules.integration_sync.wfs_rebuild_guard import booked
+
         if booked(self.session, self.source_account_ref, self.business_date):
             raise ValueError("WFS_RATE_REQUIRES_V4")
         # These retired writers cannot reproduce sale-day rate history.
@@ -1341,6 +1342,7 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
 
         lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         from app.modules.integration_sync.wfs_rebuild_guard import booked
+
         if booked(self.session, self.source_account_ref, self.business_date):
             raise ValueError("WFS_RATE_REQUIRES_V4")
         now = _now()

@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
-
 from app.modules.base_data_linkage import queue as q
 
 _SCOPE_KEYS = frozenset(

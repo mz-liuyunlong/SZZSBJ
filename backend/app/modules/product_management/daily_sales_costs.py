@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -12,7 +12,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
-from app.modules.product_management.calculations import calculate_sku_pricing, is_wfs_standard_item, select_wfs_fee
+from app.modules.product_management.calculations import (
+    calculate_sku_pricing,
+    is_wfs_standard_item,
+    select_wfs_fee,
+)
 from app.modules.product_management.repository import ProductManagementRepository
 from app.modules.product_management.service import ProductManagementService
 
@@ -81,8 +85,11 @@ def _wfs_amount(calc, ident, overrides, tiers, fx):
     if not overrides and not tiers:
         return calc.wfs_fulfillment_fee_usd
     v = select_wfs_fee(
-        identity_id=UUID(str(ident)), identity_overrides=overrides,
-        listing_overrides=(), rates=tiers, gross_weight_kg=calc.gross_weight_kg,
+        identity_id=UUID(str(ident)),
+        identity_overrides=overrides,
+        listing_overrides=(),
+        rates=tiers,
+        gross_weight_kg=calc.gross_weight_kg,
         dimensions_cm=(calc.package_length_cm, calc.package_width_cm, calc.package_height_cm),
     )
     if v.status == "needs_confirm":
@@ -101,7 +108,9 @@ def load_daily_sales_costs(
     *,
     source_account_ref: str,
     at: datetime | None = None,
-    business_date: date | None = None, sku_keys=None, preserve_other_costs: bool = False,
+    business_date: date | None = None,
+    sku_keys=None,
+    preserve_other_costs: bool = False,
 ) -> dict[str, DailySalesCostResolution]:
     """Resolve SKU costs with the exact Product Management pricing formula and defaults.
 
@@ -119,13 +128,20 @@ def load_daily_sales_costs(
         params["sku_keys"] = sorted(sku_keys)
         # Keep every potential alias owner. Non-ASCII or control characters
         # fall through to Python's strip/casefold, including e.g. ß -> ss.
-        fields = ("i.lingxing_sku_code", "c.lingxing_sku_code",
-                  "(case when i.mapping_status='confirmed' then p.sku end)")
-        alias_filter = " AND (" + " OR ".join(
-            f'lower(trim({key}) COLLATE "C") = ANY(:sku_keys) OR '
-            f"""{key} COLLATE "C" ~ '[^ -~]'"""
-            for key in fields
-        ) + ") "
+        fields = (
+            "i.lingxing_sku_code",
+            "c.lingxing_sku_code",
+            "(case when i.mapping_status='confirmed' then p.sku end)",
+        )
+        alias_filter = (
+            " AND ("
+            + " OR ".join(
+                f'lower(trim({key}) COLLATE "C") = ANY(:sku_keys) OR '
+                f"""{key} COLLATE "C" ~ '[^ -~]'"""
+                for key in fields
+            )
+            + ") "
+        )
 
     effective_at = at or datetime.now(UTC)
     repository = ProductManagementRepository(session)
@@ -145,10 +161,14 @@ def load_daily_sales_costs(
         else "daily-sales-default-fx-6.6"
     )
 
-    overrides = tuple(ProductManagementService._identity_override(item)
-                      for item in (getattr(effective_rule, "identity_wfs_overrides_json", None) or ()))
-    tiers = tuple(ProductManagementService._fulfillment_rate(item)
-                  for item in (getattr(effective_rule, "wfs_fulfillment_rates_json", None) or ()))
+    overrides = tuple(
+        ProductManagementService._identity_override(item)
+        for item in (getattr(effective_rule, "identity_wfs_overrides_json", None) or ())
+    )
+    tiers = tuple(
+        ProductManagementService._fulfillment_rate(item)
+        for item in (getattr(effective_rule, "wfs_fulfillment_rates_json", None) or ())
+    )
     day = business_date or effective_at.astimezone(ZoneInfo("America/Los_Angeles")).date()
     wfs_fx = None
     if any(x.currency_code == "CNY" for x in overrides + tiers):
@@ -201,7 +221,10 @@ def load_daily_sales_costs(
             aliases &= sku_keys
         common = set()
         if preserve_other_costs and sku_keys is None:
-            common = {normalize_sku_key(row[k]) for k in ("main_product_sku","identity_sku","current_sku")} - {None}
+            common = {
+                normalize_sku_key(row[k])
+                for k in ("main_product_sku", "identity_sku", "current_sku")
+            } - {None}
         if not (aliases or common):
             continue
         calculation = calculate_sku_pricing(
@@ -229,8 +252,11 @@ def load_daily_sales_costs(
             root_missing_codes=tuple(calculation.root_missing_codes),
             standard_item=is_wfs_standard_item(
                 gross_weight_g=calculation.product_gross_weight_g,
-                dimensions_cm=(calculation.package_length_cm, calculation.package_width_cm,
-                               calculation.package_height_cm),
+                dimensions_cm=(
+                    calculation.package_length_cm,
+                    calculation.package_width_cm,
+                    calculation.package_height_cm,
+                ),
             ),
         )
         if preserve_other_costs and sku_keys is None:
@@ -238,8 +264,11 @@ def load_daily_sales_costs(
                 if alias not in resolved:
                     resolved[alias] = replace(value, wfs_fee_unit_usd=None, standard_item=None)
             for alias in aliases:
-                resolved[alias] = replace(resolved[alias], wfs_fee_unit_usd=value.wfs_fee_unit_usd,
-                                          standard_item=value.standard_item)
+                resolved[alias] = replace(
+                    resolved[alias],
+                    wfs_fee_unit_usd=value.wfs_fee_unit_usd,
+                    standard_item=value.standard_item,
+                )
         else:
             for alias in sorted(aliases):
                 resolved.setdefault(alias, value)

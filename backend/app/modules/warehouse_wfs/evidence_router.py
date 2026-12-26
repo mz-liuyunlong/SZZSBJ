@@ -1,4 +1,5 @@
 """Warehouse WFS evidence inspection; deliberately admin-only and read-only."""
+
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -41,9 +42,13 @@ ERRORS: dict[int | str, dict[str, Any]] = {
     response_model=SuccessEnvelope[FeeEvidenceData, EvidenceMeta],
     responses=ERRORS,
 )
-def list_orders(request: Request, query: Annotated[FeeEvidenceQuery, Query()],
-                session: db, _: admin, account_refs: scope
-                ) -> SuccessEnvelope[FeeEvidenceData, EvidenceMeta]:
+def list_orders(
+    request: Request,
+    query: Annotated[FeeEvidenceQuery, Query()],
+    session: db,
+    _: admin,
+    account_refs: scope,
+) -> SuccessEnvelope[FeeEvidenceData, EvidenceMeta]:
     data, meta = WfsEvidenceService(session).fees(query, account_refs)
     return success_response(request, data=data, meta=meta)
 
@@ -54,9 +59,14 @@ def list_orders(request: Request, query: Annotated[FeeEvidenceQuery, Query()],
     response_model=SuccessEnvelope[FeeSnapshotsData, EvidenceMeta],
     responses=ERRORS,
 )
-def list_snapshots(request: Request, fact_id: UUID, query: Annotated[EvidencePage, Query()],
-                   session: db, _: admin, account_refs: scope
-                   ) -> SuccessEnvelope[FeeSnapshotsData, EvidenceMeta]:
+def list_snapshots(
+    request: Request,
+    fact_id: UUID,
+    query: Annotated[EvidencePage, Query()],
+    session: db,
+    _: admin,
+    account_refs: scope,
+) -> SuccessEnvelope[FeeSnapshotsData, EvidenceMeta]:
     data, meta = WfsEvidenceService(session).snapshots(fact_id, query, account_refs)
     return success_response(request, data=data, meta=meta)
 
@@ -67,9 +77,13 @@ def list_snapshots(request: Request, fact_id: UUID, query: Annotated[EvidencePag
     response_model=SuccessEnvelope[RawEvidenceData, EvidenceMeta],
     responses=ERRORS,
 )
-def list_raw_pages(request: Request, query: Annotated[EvidenceQuery, Query()],
-                   session: db, _: admin, account_refs: scope
-                   ) -> SuccessEnvelope[RawEvidenceData, EvidenceMeta]:
+def list_raw_pages(
+    request: Request,
+    query: Annotated[EvidenceQuery, Query()],
+    session: db,
+    _: admin,
+    account_refs: scope,
+) -> SuccessEnvelope[RawEvidenceData, EvidenceMeta]:
     data, meta = WfsEvidenceService(session).raw_pages(query, account_refs)
     return success_response(request, data=data, meta=meta)
 
@@ -80,8 +94,9 @@ def list_raw_pages(request: Request, query: Annotated[EvidenceQuery, Query()],
     response_model=SuccessEnvelope[RawEvidenceDetail, None],
     responses=ERRORS,
 )
-def get_raw_page(request: Request, ref_id: UUID, session: db, _: admin,
-                 account_refs: scope) -> SuccessEnvelope[RawEvidenceDetail, None]:
+def get_raw_page(
+    request: Request, ref_id: UUID, session: db, _: admin, account_refs: scope
+) -> SuccessEnvelope[RawEvidenceDetail, None]:
     return success_response(
         request, data=WfsEvidenceService(session).raw_detail(ref_id, account_refs)
     )
@@ -93,8 +108,12 @@ def get_raw_page(request: Request, ref_id: UUID, session: db, _: admin,
     response_model=SuccessEnvelope[RawTransactionData, EvidenceMeta],
     responses=ERRORS,
 )
-def list_raw_transactions(request: Request, query: Annotated[EvidenceQuery, Query()],
-                          session: db, _: admin, account_refs: scope
-                          ) -> SuccessEnvelope[RawTransactionData, EvidenceMeta]:
+def list_raw_transactions(
+    request: Request,
+    query: Annotated[EvidenceQuery, Query()],
+    session: db,
+    _: admin,
+    account_refs: scope,
+) -> SuccessEnvelope[RawTransactionData, EvidenceMeta]:
     data, meta = WfsEvidenceService(session).raw_transactions(query, account_refs)
     return success_response(request, data=data, meta=meta)

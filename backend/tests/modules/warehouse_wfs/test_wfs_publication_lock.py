@@ -35,7 +35,8 @@ def test_wfs_conflict_check_is_inside_the_lock(monkeypatch):
     sequence = []
     monkeypatch.setattr(release_policy, "allow_wfs_period_write", lambda: True)
     monkeypatch.setattr(
-        data_pages_sem_source, "lock_operating_mart",
+        data_pages_sem_source,
+        "lock_operating_mart",
         lambda db, account: sequence.append(("lock", db, account)),
     )
 

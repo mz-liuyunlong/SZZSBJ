@@ -209,9 +209,13 @@ class CaseDisplay:
 CaseDisplayCache = dict[tuple[str, str], dict[tuple[str, str], CaseDisplay]]
 
 
-def _case_displays(session: Session, account: str, store: str) -> dict[tuple[str, str], CaseDisplay]:
+def _case_displays(
+    session: Session, account: str, store: str
+) -> dict[tuple[str, str], CaseDisplay]:
     """One account/store per detection run. Ambiguous aliases never supply an owner."""
-    sql = SKU_ALIAS_CTE + """
+    sql = (
+        SKU_ALIAS_CTE
+        + """
     SELECT l.item_id, trim(l.msku), nullif(trim(l.local_sku), ''),
            coalesce(nullif(trim(l.store_name), ''), (
                SELECT min(trim(d.store_name)) FROM dim_lingxing_stores d
@@ -228,13 +232,19 @@ def _case_displays(session: Session, account: str, store: str) -> dict[tuple[str
       AND cast(p.source_snapshot_id AS text)=a.snapshot_ref
     WHERE l.source_account_ref=:account AND l.store_id=:shop AND nullif(trim(l.msku),'') IS NOT NULL
     """
+    )
     rows = session.execute(text(sql), {"account": account, "shop": store})
     result: dict[tuple[str, str], CaseDisplay] = {}
     for item, msku, sku, shop, owner in rows:
         key = (item, msku)
-        result[key] = CaseDisplay() if key in result else CaseDisplay(
-            sku, shop if shop and len(shop) <= 255 else None,
-            owner if owner and len(owner) <= 128 else None,
+        result[key] = (
+            CaseDisplay()
+            if key in result
+            else CaseDisplay(
+                sku,
+                shop if shop and len(shop) <= 255 else None,
+                owner if owner and len(owner) <= 128 else None,
+            )
         )
     return result
 

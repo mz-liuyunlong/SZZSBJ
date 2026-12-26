@@ -12,24 +12,27 @@ from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
 from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository
 
 
-@pytest.mark.parametrize("case", [
-    "high",
-    "normal",
-    "legacy",
-    "review",
-    "future",
-    "scope",
-    "backtest",
-    "missing_date",
-    "wrong_fee",
-    "wrong_units",
-    "missing_order",
-    "low",
-    "wrong_day_base",
-    "wrong_amount",
-    "missing_price",
-    "wrong_store",
-])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "high",
+        "normal",
+        "legacy",
+        "review",
+        "future",
+        "scope",
+        "backtest",
+        "missing_date",
+        "wrong_fee",
+        "wrong_units",
+        "missing_order",
+        "low",
+        "wrong_day_base",
+        "wrong_amount",
+        "missing_price",
+        "wrong_store",
+    ],
+)
 def test_history_expiry(monkeypatch, case):
     sale = date(2026, 10, 20)
     settled = sale + timedelta(days=3)
@@ -65,11 +68,11 @@ def test_history_expiry(monkeypatch, case):
         sample_orders=1,
         mode_count=1,
         unit_fee_diff=diff,
-        theoretical_overcharge=2*diff,
-        net_sample_difference=2*diff,
+        theoretical_overcharge=2 * diff,
+        net_sample_difference=2 * diff,
         standard_fee_source="product_management_default_unconfirmed",
         latest_settlement_date=settled,
-        business_as_of_date=settled+timedelta(days=60),
+        business_as_of_date=settled + timedelta(days=60),
         rule_version="walmart_wfs_low_price_v1:v1",
     )
 
@@ -87,14 +90,16 @@ def test_history_expiry(monkeypatch, case):
 
     vars(e).update(changes.get(case, {}))
 
-    retail = (
-        None if case == "missing_price"
-        else D("9.99" if case == "low" else "10")
-    )
+    retail = None if case == "missing_price" else D("9.99" if case == "low" else "10")
 
     row = SettlementFeeRow(
-        "a", "s", "m", "n",
-        D(2), D(0), fee*2,
+        "a",
+        "s",
+        "m",
+        "n",
+        D(2),
+        D(0),
+        fee * 2,
         settled.isoformat(),
         "line",
         "verified_wfs",
@@ -105,7 +110,7 @@ def test_history_expiry(monkeypatch, case):
         qty=D(2),
         day=sale,
         settlement_date=settled,
-        actual_fee_amount=D(99) if case == "wrong_amount" else fee*2,
+        actual_fee_amount=D(99) if case == "wrong_amount" else fee * 2,
     )
 
     db = Mock()
@@ -133,10 +138,7 @@ def test_history_expiry(monkeypatch, case):
         lambda *a, **kw: (row,),
     )
 
-    orders = (
-        {} if case == "missing_order"
-        else {("i", "m", "n"): o}
-    )
+    orders = {} if case == "missing_order" else {("i", "m", "n"): o}
 
     monkeypatch.setattr(
         rates,

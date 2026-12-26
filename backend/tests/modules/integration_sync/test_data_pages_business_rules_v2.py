@@ -112,7 +112,9 @@ def test_daily_sales_cost_totals_use_product_management_units_and_sales_qty() ->
 
 
 def test_daily_sales_uses_strict_triple_and_includes_sample_only_rows() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     assert "store_id+item_id+msku" in source
     assert "select business_date_la,source_account_ref,store_id,item_id,msku from sample" in source
@@ -131,14 +133,18 @@ def test_daily_sales_uses_strict_triple_and_includes_sample_only_rows() -> None:
 
 
 def test_daily_sales_storage_fee_sql_matches_persisted_model_column() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     assert "storage_fee_estimated_total_amount=:storage_total" in source
     assert "storage_fee_expected_total_amount" not in source
 
 
 def test_daily_sales_sales_amount_does_not_subtract_refunds() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     expected_sales_formula = (
         "greatest(coalesce(s.sales_amount,0)-coalesce(sample.sample_amount,0),0)"
@@ -155,7 +161,9 @@ def test_daily_sales_sales_amount_does_not_subtract_refunds() -> None:
 
 
 def test_daily_sales_refund_truth_does_not_use_legacy_refund_chain() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     assert "after_sales_refund_items" in source
     assert "fact_walmart_refund_items" not in source
@@ -166,7 +174,9 @@ def test_daily_sales_refund_truth_does_not_use_legacy_refund_chain() -> None:
 
 
 def test_daily_sales_uses_current_product_management_and_fact_backed_history() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     assert "at=effective_at" not in source
     assert "load_daily_sales_costs(" in source
@@ -182,7 +192,9 @@ def test_daily_sales_uses_current_product_management_and_fact_backed_history() -
 
 
 def test_rolling_return_rate_uses_refund_purchase_dates_without_timezone_conversion() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     assert "r.purchase_time_at::date between :start_day and :end_day" in source
     assert "sum(coalesce(r.return_qty,0)) return_qty" in source
@@ -194,7 +206,9 @@ def test_rolling_return_rate_uses_refund_purchase_dates_without_timezone_convers
 
 
 def test_daily_sales_preserves_sample_sales_amount() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
 
     assert "sum(coalesce(s.unit_price_amount,0)*coalesce(s.quantity,0)) sample_amount" in source
     assert "sample_amount=:sample_amount" not in source
@@ -202,7 +216,9 @@ def test_daily_sales_preserves_sample_sales_amount() -> None:
 
 
 def test_daily_sales_profit_deducts_refund_sales_and_sem_spend_without_merging_ad_spend() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
     order_profit_source = inspect.getsource(DataPagesRealSyncRunner._refresh_order_profit_mart)
 
     assert "m.sem_ad_spend_amount,m.commission_rate,m.commission_fee_amount" in source
@@ -344,7 +360,9 @@ def test_order_snapshot_ignores_listing_resolved_item_id() -> None:
 
 
 def test_sample_mart_accepts_historical_v3_v5_and_owner_approved_raw() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
     assert (
         "(:historical_sample_rule_version,:verified_sample_rule_version,"
         "'owner-approved-raw-zero-full-discount-v1')"
@@ -360,7 +378,9 @@ def test_sample_mart_accepts_historical_v3_v5_and_owner_approved_raw() -> None:
 
 def test_daily_sales_sem_only_rows_are_attributed_once() -> None:
     """An SEM-only item is a MART key; ambiguous Listing identities stay reserved."""
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
     assert "sem_resolved as (select sem.sem_date,sem.store_id,sem.item_id,l.msku," in source
     assert "select store_id,item_id,min(trim(msku)) msku" in source
     assert "where source_account_ref=:account and nullif(trim(msku),'') is not null" in source
@@ -376,7 +396,9 @@ def test_daily_sales_sem_only_rows_are_attributed_once() -> None:
 
 
 def test_daily_sales_sem_fee_remains_outside_walmart_ad_spend() -> None:
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
     assert "coalesce(a.ad_spend,0),coalesce(sem.sem_ad_spend,0)" in source
     assert "- sem_ad_spend" in source
     assert "DATA_PAGES_DAILY_SALES_AD_SPEND_MISMATCH" in source
@@ -389,10 +411,13 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     captured = []
     source_reads = []
     from app.modules.warehouse_wfs import order_surcharge
+
     prices = [Decimal(9), Decimal(9)]
-    monkeypatch.setattr(order_surcharge, "load_day", lambda *args: {
-        ("store-a", "item-a", "msku-a"): ([(Decimal(1), p) for p in prices], 2)
-    })
+    monkeypatch.setattr(
+        order_surcharge,
+        "load_day",
+        lambda *args: {("store-a", "item-a", "msku-a"): ([(Decimal(1), p) for p in prices], 2)},
+    )
     cost = DailySalesCostResolution(
         owner_ref="owner-a",
         standard_item=True,
@@ -480,11 +505,21 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     # Real daily update parameters, including repeats and cost-only changes.
     from dataclasses import replace
 
-    monkeypatch.setattr(v2_module, "active_rates", lambda *_: {
-        ("store-a", "item-a", "msku-a"): Decimal("5"),
-    })
-    for standard, purchase, expected in [("3","7","1.1"), ("4","14","-0.9"), ("4","14","-0.9")]:
-        cost = replace(cost, wfs_fee_unit_usd=Decimal(standard), purchase_cost_unit_cny=Decimal(purchase))
+    monkeypatch.setattr(
+        v2_module,
+        "active_rates",
+        lambda *_: {
+            ("store-a", "item-a", "msku-a"): Decimal("5"),
+        },
+    )
+    for standard, purchase, expected in [
+        ("3", "7", "1.1"),
+        ("4", "14", "-0.9"),
+        ("4", "14", "-0.9"),
+    ]:
+        cost = replace(
+            cost, wfs_fee_unit_usd=Decimal(standard), purchase_cost_unit_cny=Decimal(purchase)
+        )
         runner._refresh_daily_sales_mart()
         saved = captured[-1]
         assert saved["wfs_expected_unit"] == Decimal(standard)
@@ -493,7 +528,6 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
         assert saved["gross_profit"] == Decimal(expected)
         assert saved["wfs_source"] == "wfs_anomaly_period"
         assert saved["wfs_actual_total"] is None
-
 
     # USD 8 and USD 10 have the same aggregate revenue as two USD 9 orders.
     prices[:] = [Decimal(8), Decimal(10)]
@@ -506,12 +540,21 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
 
     # A confirmed nonstandard WFS rate on the same two USD 9 sales has no add-on.
     from types import SimpleNamespace
+
     from app.modules.warehouse_wfs.operating_rates import PeriodRates
 
-    periods = PeriodRates([SimpleNamespace(
-        store_id="store-a", item_id="item-a", msku="msku-a", charged_base=Decimal(5),
-        standard_base=Decimal(3), low_price_applicable=False,
-    )])
+    periods = PeriodRates(
+        [
+            SimpleNamespace(
+                store_id="store-a",
+                item_id="item-a",
+                msku="msku-a",
+                charged_base=Decimal(5),
+                standard_base=Decimal(3),
+                low_price_applicable=False,
+            )
+        ]
+    )
     monkeypatch.setattr(v2_module, "active_rates", lambda *_: periods)
     runner._refresh_daily_sales_mart()
     assert captured[-1]["wfs_total"] == Decimal("10")
@@ -526,31 +569,48 @@ def test_wfs_experimental_cost_path_preserves_main_stop_loss() -> None:
     from app.modules.base_data_linkage.release_policy import ACTUAL_WFS_SALES_DATE_RELEASED
 
     assert ACTUAL_WFS_SALES_DATE_RELEASED is False
-    source = inspect.getsource(DataPagesRealSyncRunner._refresh_daily_sales_mart) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
+    source = inspect.getsource(
+        DataPagesRealSyncRunner._refresh_daily_sales_mart
+    ) + inspect.getsource(DataPagesRealSyncRunner._cost_rows)
     assert "fact_walmart_wfs_fee_actual" not in source
     assert "sum(actual_fee_amount)" not in source
     tree = ast.parse(textwrap.dedent(source))
     gates = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
         and node.test.id == "ACTUAL_WFS_SALES_DATE_RELEASED"
     ]
     assert len(gates) == 2
     for name in ("load_actual_sales_costs", "compose_wfs_cost"):
         matching = [
-            gate for gate in gates
-            if any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
-                   and child.func.id == name
-                   for stmt in gate.body for child in ast.walk(stmt))
+            gate
+            for gate in gates
+            if any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == name
+                for stmt in gate.body
+                for child in ast.walk(stmt)
+            )
         ]
         assert len(matching) == 1
-        assert not any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
-                       and child.func.id == name
-                       for stmt in matching[0].orelse for child in ast.walk(stmt))
+        assert not any(
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == name
+            for stmt in matching[0].orelse
+            for child in ast.walk(stmt)
+        )
     assert any(
-        isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Dict)
+        isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Dict)
         and not stmt.value.keys
-        and any(isinstance(target, ast.Name) and target.id == "actual_wfs_map"
-                for target in stmt.targets)
-        for gate in gates for stmt in gate.orelse
+        and any(
+            isinstance(target, ast.Name) and target.id == "actual_wfs_map"
+            for target in stmt.targets
+        )
+        for gate in gates
+        for stmt in gate.orelse
     )

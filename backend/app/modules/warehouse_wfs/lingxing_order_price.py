@@ -1,9 +1,10 @@
 """Unit prices from Lingxing orderV2List. Settlement facts supply fees only."""
+
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-import json
 
 from sqlalchemy import text
 
@@ -23,16 +24,27 @@ def from_order(row, item):
     info = row.get("platform_info")
     info = info if isinstance(info, dict) else {}
     for source in (row, info, item):
-        if str(source.get("cancel_time") or "").strip() not in ("", "0", "0.0", "0000-00-00 00:00:00"):
+        if str(source.get("cancel_time") or "").strip() not in (
+            "",
+            "0",
+            "0.0",
+            "0000-00-00 00:00:00",
+        ):
             return None
         if str(source.get("status") or "").strip().lower() in {"7", "cancelled", "canceled"}:
             return None
         if str(source.get("platform_code") or "10008").strip().lower() not in ("10008", "walmart"):
             return None
-    currencies = {str(x).strip().upper() for x in (
-        item.get("unit_price_currency_code"), item.get("currency"),
-        item.get("amount_currency"), row.get("amount_currency")
-    ) if x is not None and str(x).strip()}
+    currencies = {
+        str(x).strip().upper()
+        for x in (
+            item.get("unit_price_currency_code"),
+            item.get("currency"),
+            item.get("amount_currency"),
+            row.get("amount_currency"),
+        )
+        if x is not None and str(x).strip()
+    }
     if currencies != {"USD"}:
         return None
     return _positive(item.get("unit_price_amount"))
@@ -58,22 +70,33 @@ WHERE x.source_account_ref=:account AND x.is_identity_current
         AND (s.is_valid_sample IS TRUE OR s.is_cancelled IS TRUE)
   )
 """
-DAY_SQL = _SELECT + """
+DAY_SQL = (
+    _SELECT
+    + """
 JOIN (SELECT DISTINCT * FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
       AS t(st text,it text,sk text)) w
  ON x.store_id=w.st AND x.item_id=w.it AND trim(x.msku)=w.sk
-""" + _FILTER + " AND x.business_date_la=:day"
+"""
+    + _FILTER
+    + " AND x.business_date_la=:day"
+)
 
-FEE_SQL = """
+FEE_SQL = (
+    """
 WITH wanted AS MATERIALIZED (
  SELECT DISTINCT platform_order_no pn,trim(msku) sk
  FROM fact_walmart_wfs_fee_actual
  WHERE source_account_ref=:account AND store_id=:store AND collection_id=:batch
    AND source_type='lingxing_profit_order_v2' AND currency_code='USD'
 )
-""" + _SELECT + """
+"""
+    + _SELECT
+    + """
 JOIN wanted w ON w.pn=x.platform_order_no AND w.sk=trim(x.msku)
-""" + _FILTER + " AND x.store_id=:store"
+"""
+    + _FILTER
+    + " AND x.store_id=:store"
+)
 
 
 # Pre-column facts may have an exact request reference. Do not guess by
@@ -111,24 +134,36 @@ def _page_prices(payload):
         if epoch is None:
             continue
         try:
-            day = datetime.fromtimestamp(float(epoch / 1000 if epoch >= 10**11 else epoch),
-                                         ZoneInfo("America/Los_Angeles")).date()
+            day = datetime.fromtimestamp(
+                float(epoch / 1000 if epoch >= 10**11 else epoch), ZoneInfo("America/Los_Angeles")
+            ).date()
         except (OverflowError, OSError, ValueError):
             continue
         items = row.get("item_info")
         for item in items if isinstance(items, list) else [row]:
             if not isinstance(item, dict):
                 continue
-            key = (_value(row, "store_id"), _value(row, "global_order_no","order_id","platform_order_no"),
-                   _value(item,"order_item_no","global_item_no","id"))
-            found[key].add((_value(item,"platform_order_no") or _value(row,"platform_order_no"),
-                            _value(item,"item_id","platform_product_id"), _value(item,"msku"), day,
-                            _positive(item.get("quantity")), from_order(row, item)))
+            key = (
+                _value(row, "store_id"),
+                _value(row, "global_order_no", "order_id", "platform_order_no"),
+                _value(item, "order_item_no", "global_item_no", "id"),
+            )
+            found[key].add(
+                (
+                    _value(item, "platform_order_no") or _value(row, "platform_order_no"),
+                    _value(item, "item_id", "platform_product_id"),
+                    _value(item, "msku"),
+                    day,
+                    _positive(item.get("quantity")),
+                    from_order(row, item),
+                )
+            )
     return found
 
 
 def _read_lines(db, stmt, params):
     from app.modules.warehouse_wfs.history_archive import active
+
     archive = active(db)
     pending = defaultdict(list)
     for r in db.execute(text(stmt), params).mappings():
@@ -140,14 +175,14 @@ def _read_lines(db, stmt, params):
             yield r
     ids = list(pending)
     for offset in range(0, len(ids), 8):
-        batch = ids[offset:offset + 8]
+        batch = ids[offset : offset + 8]
         for ref, raw in db.execute(text(_LINKED), dict(account=params["account"], ids=batch)):
             page = _page_prices(json.loads(raw, parse_float=Decimal) if raw else None)
             for r in pending[ref]:
-                matches = page.get((r["st"],r["oid"],r["lid"]), ())
+                matches = page.get((r["st"], r["oid"], r["lid"]), ())
                 if len(matches) == 1:
                     pn, it, sk, day, qty, price = next(iter(matches))
-                    if (pn, it, sk, day, qty) == (r["pn"],r["it"],r["sk"],r["day"],r["qty"]):
+                    if (pn, it, sk, day, qty) == (r["pn"], r["it"], r["sk"], r["day"], r["qty"]):
                         r["price"] = price
         for ref in batch:
             yield from pending.pop(ref)
@@ -178,12 +213,13 @@ def day_prices(db, account, day, scope):
     for r in _read_lines(db, DAY_SQL, params):
         groups[r["st"], r["it"], r["sk"]].append(r)
     from app.modules.warehouse_wfs.history_archive import active
+
     archive = active(db)
     if archive is not None:
-        scope_keys = {(r["st"],r["it"],r["sk"]) for r in wanted}
-        for (ac,st,it,sk,_), lines in archive.daily.items():
-            if ac==account and (st,it,sk) in scope_keys and lines[0]["day"]==str(day):
-                groups[st,it,sk].extend(lines)
+        scope_keys = {(r["st"], r["it"], r["sk"]) for r in wanted}
+        for (ac, st, it, sk, _), lines in archive.daily.items():
+            if ac == account and (st, it, sk) in scope_keys and lines[0]["day"] == str(day):
+                groups[st, it, sk].extend(lines)
     out = {}
     for key, rows in groups.items():
         lines = _paid_lines(rows)
@@ -204,27 +240,42 @@ def settlement_prices(db, *, facts, collection_id, source_account_ref, store_id)
     for r in _read_lines(db, FEE_SQL, args):
         groups[r["pn"], r["sk"]].append(r)
     from datetime import date
+
     from app.modules.warehouse_wfs.history_archive import active
+
     archive = active(db)
     if archive is not None:
-        for (ac,st,it,sk,n), (lines,proof) in archive.past.items():
-            if ac==source_account_ref and st==store_id and str(collection_id) in proof['batches']:
-                groups[n,sk].extend(dict(r,day=date.fromisoformat(r['day'])) for r in lines)
+        for (ac, st, _item, sk, n), (lines, proof) in archive.past.items():
+            if (
+                ac == source_account_ref
+                and st == store_id
+                and str(collection_id) in proof["batches"]
+            ):
+                groups[n, sk].extend(dict(r, day=date.fromisoformat(r["day"])) for r in lines)
     result = {}
     for f in facts:
-        if (f.collection_id != collection_id or f.store_id != store_id
-                or f.source_account_ref != source_account_ref
-                or f.source_type != "lingxing_profit_order_v2" or f.currency_code != "USD"
-                or not f.settlement_date or not f.item_id):
+        if (
+            f.collection_id != collection_id
+            or f.store_id != store_id
+            or f.source_account_ref != source_account_ref
+            or f.source_type != "lingxing_profit_order_v2"
+            or f.currency_code != "USD"
+            or not f.settlement_date
+            or not f.item_id
+        ):
             continue
         rows = groups.get((f.platform_order_no, (f.msku or "").strip()))
         if not rows:
             continue
         lines = _paid_lines(rows)
-        if (not lines or len({r["oid"] for r in rows}) != 1
-                or len({r["day"] for r in rows}) != 1 or rows[0]["day"] > f.settlement_date
-                or any(r["it"] != f.item_id for r in rows)
-                or sum(q for q, _ in lines) != f.sales_num):
+        if (
+            not lines
+            or len({r["oid"] for r in rows}) != 1
+            or len({r["day"] for r in rows}) != 1
+            or rows[0]["day"] > f.settlement_date
+            or any(r["it"] != f.item_id for r in rows)
+            or sum(q for q, _ in lines) != f.sales_num
+        ):
             continue
         prices = {p for _, p in lines}
         if None not in prices and len(prices) == 1:

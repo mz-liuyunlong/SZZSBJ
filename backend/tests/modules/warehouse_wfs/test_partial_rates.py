@@ -19,14 +19,14 @@ def test_partial_both_paths(monkeypatch, fee):
     # These fixture days belong to separate bills. Cross-day voting under a
     # single real period key has a separate regression in test_billing_mode.
     from decimal import Decimal as BillDecimal
+
     from app.modules.warehouse_wfs import billing_mode as bill_logic
 
     def _fixture_ledger(db, account, store, seeds, origin):
         dates = sorted({r["sale_date"] for r in seeds})
         periods = {d: f"fixture-bill-{i}" for i, d in enumerate(dates)}
         return {
-            bill_logic.identity(r): (periods[r["sale_date"]], BillDecimal(r["_qty"]))
-            for r in seeds
+            bill_logic.identity(r): (periods[r["sale_date"]], BillDecimal(r["_qty"])) for r in seeds
         }, []
 
     monkeypatch.setattr(bill_logic, "load_bill_inputs", _fixture_ledger)
@@ -35,15 +35,22 @@ def test_partial_both_paths(monkeypatch, fee):
     db = Mock()
 
     c = N(
-        id=uuid4(), run_id=uuid4(),
-        source_account_ref="a", store_id="s",
-        window_start=day, window_end=day,
-        finished_at=now, collection_status="partial",
+        id=uuid4(),
+        run_id=uuid4(),
+        source_account_ref="a",
+        store_id="s",
+        window_start=day,
+        window_end=day,
+        finished_at=now,
+        collection_status="partial",
         error_code=repo.V2_ORDER_REVIEW_CODE,
         wfs_scope_status="verified_wfs",
-        expected_total=3, captured_count=3,
-        accepted_count=2, verified_count=2,
-        invalid_count=1, duplicate_count=0,
+        expected_total=3,
+        captured_count=3,
+        accepted_count=2,
+        verified_count=2,
+        invalid_count=1,
+        duplicate_count=0,
         missing_store_count=0,
         missing_identity_count=0,
         business_excluded_count=0,
@@ -51,11 +58,13 @@ def test_partial_both_paths(monkeypatch, fee):
 
     db.get.return_value = db.scalar.return_value = c
 
-    proof = N(safe_details=dict(
-        store_id="s",
-        review_count=1,
-        isolated_mskus=[" BAD "],
-    ))
+    proof = N(
+        safe_details=dict(
+            store_id="s",
+            review_count=1,
+            isolated_mskus=[" BAD "],
+        )
+    )
 
     facts = [
         N(
@@ -76,19 +85,22 @@ def test_partial_both_paths(monkeypatch, fee):
     ]
 
     monkeypatch.setattr(
-        repo, "settlement_prices",
+        repo,
+        "settlement_prices",
         lambda *a, **kw: {f.id: D("15") for f in facts},
     )
 
     monkeypatch.setattr(
-        release_policy, "allow_wfs_period_write",
+        release_policy,
+        "allow_wfs_period_write",
         lambda: True,
     )
 
     saved = []
 
     monkeypatch.setattr(
-        rates, "save_batch",
+        rates,
+        "save_batch",
         lambda db, ac, st, rows: saved.extend(rows) or len(rows),
     )
 
@@ -100,39 +112,44 @@ def test_partial_both_paths(monkeypatch, fee):
     )
 
     monkeypatch.setattr(
-        rates, "matched_orders",
-        lambda *a: {
-            ("i", k, k): order
-            for k in ("BAD", "GOOD")
-        },
+        rates,
+        "matched_orders",
+        lambda *a: {("i", k, k): order for k in ("BAD", "GOOD")},
     )
 
-    db.execute.return_value.all.return_value = [
-        ("GOOD", "i"), ("BAD", "i")
-    ]
+    db.execute.return_value.all.return_value = [("GOOD", "i"), ("BAD", "i")]
 
     std = WfsStandardFee(
-        "a", "s", "GOOD", D("4.95"), "test", "v1",
+        "a",
+        "s",
+        "GOOD",
+        D("4.95"),
+        "test",
+        "v1",
         low_price_surcharge_applicable=True,
     )
 
     monkeypatch.setattr(
-        live, "read_product_management_wfs_fees",
+        live,
+        "read_product_management_wfs_fees",
         lambda *a, **kw: {("a", "s", "i", "GOOD"): std},
     )
 
     monkeypatch.setattr(
-        live, "read_walmart_lifetime_sales_batch",
+        live,
+        "read_walmart_lifetime_sales_batch",
         lambda *a, **kw: {},
     )
 
     monkeypatch.setattr(
-        live, "record_wfs_detection_evidence",
+        live,
+        "record_wfs_detection_evidence",
         lambda *a, **kw: uuid4(),
     )
 
     monkeypatch.setattr(
-        live, "create_wfs_case",
+        live,
+        "create_wfs_case",
         lambda *a, **kw: N(case_id=None, action="dry_run"),
     )
 
@@ -144,8 +161,7 @@ def test_partial_both_paths(monkeypatch, fee):
     )
 
     db.scalars.side_effect = [
-        Mock(all=lambda rows=rows: rows)
-        for rows in ([proof], facts, [proof])
+        Mock(all=lambda rows=rows: rows) for rows in ([proof], facts, [proof])
     ]
 
     result = live.detect_store_from_persisted_evidence(
@@ -161,17 +177,11 @@ def test_partial_both_paths(monkeypatch, fee):
 
     assert result.scanned_skus == 1
 
-    assert [
-        (x["sku"], D(x["value"])) for x in saved
-    ] == [("GOOD", D(fee))]
+    assert [(x["sku"], D(x["value"])) for x in saved] == [("GOOD", D(fee))]
 
     saved.clear()
 
-    status = (
-        "NO_OVERCHARGE"
-        if fee == "4.95"
-        else "OVERCHARGE_CANDIDATE"
-    )
+    status = "NO_OVERCHARGE" if fee == "4.95" else "OVERCHARGE_CANDIDATE"
 
     evidence = [
         N(
@@ -198,10 +208,8 @@ def test_partial_both_paths(monkeypatch, fee):
     saved.clear()
 
     for events in ([], [proof, proof]):
-        db.scalars.side_effect = [Mock(all=lambda: events)]
-        with pytest.raises(
-            ValueError, match="ISOLATION_PROOF_MISSING"
-        ):
+        db.scalars.side_effect = [Mock(all=lambda events=events: events)]
+        with pytest.raises(ValueError, match="ISOLATION_PROOF_MISSING"):
             plan.restore_collection(db, "a", c.id)
 
     db.scalars.side_effect = [
@@ -209,16 +217,12 @@ def test_partial_both_paths(monkeypatch, fee):
         Mock(all=lambda: facts[:1]),
     ]
 
-    with pytest.raises(
-        ValueError, match="FACT_COUNT_MISMATCH"
-    ):
+    with pytest.raises(ValueError, match="FACT_COUNT_MISMATCH"):
         plan.restore_collection(db, "a", c.id)
 
     c.captured_count = 2
 
-    with pytest.raises(
-        ValueError, match="COLLECTION_NOT_VERIFIED"
-    ):
+    with pytest.raises(ValueError, match="COLLECTION_NOT_VERIFIED"):
         plan.restore_collection(db, "a", c.id)
 
     c.captured_count = 3

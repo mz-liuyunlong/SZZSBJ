@@ -76,4 +76,6 @@ class WfsEvidenceService:
             # Preserve long numeric order IDs and decimal precision, without JS Number coercion.
             value = json.loads(row["raw_json"], parse_float=Decimal)
             row["fields"] = flatten_raw_transaction(value)
-        return RawTransactionData(items=[RawTransactionRow.model_validate(row) for row in rows]), _meta(query, total)
+        return RawTransactionData(
+            items=[RawTransactionRow.model_validate(row) for row in rows]
+        ), _meta(query, total)

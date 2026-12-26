@@ -283,14 +283,20 @@ def _released(
 
 def wfs_row(table, account):
     c = table.c
-    return (c.source_kind == "wfs_rate" if table is change_intents else
-                sa.and_(c.target_kind == "operating_day", sa.exists(
-                    sa.select(change_intents.c.id).where(
-                        change_intents.c.id == c.last_intent_id,
-                        change_intents.c.source_account_ref == account,
-                        change_intents.c.source_kind == "wfs_rate",
-                    )
-                )))
+    return (
+        c.source_kind == "wfs_rate"
+        if table is change_intents
+        else sa.and_(
+            c.target_kind == "operating_day",
+            sa.exists(
+                sa.select(change_intents.c.id).where(
+                    change_intents.c.id == c.last_intent_id,
+                    change_intents.c.source_account_ref == account,
+                    change_intents.c.source_kind == "wfs_rate",
+                )
+            ),
+        )
+    )
 
 
 def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -> Claim | None:
@@ -305,7 +311,8 @@ def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -
             session.execute(
                 sa.select(table)
                 .where(
-                    c.source_account_ref == account, relevant,
+                    c.source_account_ref == account,
+                    relevant,
                     sa.or_(
                         sa.and_(c.status == "queued", c.not_before <= now),
                         sa.and_(c.status == "running", c.lease_until <= now),
@@ -444,7 +451,8 @@ def retry_failed(
         .where(
             table.c.id == row_id,
             table.c.source_account_ref == account,
-            table.c.status == "failed", wfs_row(table, account),
+            table.c.status == "failed",
+            wfs_row(table, account),
         )
         .values(**_released("queued", now, attempts=0))
         .returning(table.c.id)
