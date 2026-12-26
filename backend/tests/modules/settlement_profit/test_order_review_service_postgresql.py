@@ -1833,3 +1833,18 @@ def test_cost_history_lists_every_change_newest_first(session: Session) -> None:
     assert (history[0].field, history[0].replaces_entry_id) == ("head", first.entry.id)
     assert (history[1].status, history[1].revoke_reason) == ("revoked", service.REPLACED_REASON)
     assert history[1].before["purchase_cny"] == "3.0000"
+
+
+def test_super_admin_can_finish_own_order_review(session: Session) -> None:
+    row = prepare_pending(session)
+    for stage, status in (("first", "first_passed"), ("final", "final_passed")):
+        result = service.review_lines(
+            session,
+            ReviewRequest(review_ids=[row.id], stage=stage, decision="pass"),
+            actor="17",
+            actor_role=stage,
+            request_id=None,
+            allow_same_reviewer=True,
+        )
+        assert result.items[0].review_status == status
+    assert row.first_reviewed_by == row.final_reviewed_by == "17"

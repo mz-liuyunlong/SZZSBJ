@@ -615,8 +615,10 @@ class ApprovalService:
         if query.view == "mine":
             if not is_admin:
                 formal_where.append("a.applicant_id<>:actor")
-            if query.tab == "pending" and not is_admin:
-                legacy_where.append("c.archive_requested_by is distinct from :actor")
+            if query.tab == "pending":
+                # Pending rows have no reviewer yet. Only ordinary reviewers exclude self.
+                if not is_admin:
+                    legacy_where.append("c.archive_requested_by is distinct from :actor")
             else:
                 legacy_where.append("c.archive_reviewed_by=:actor")
         if query.approval_type:
@@ -949,7 +951,8 @@ class ApprovalService:
                 current_case=None,
                 data_changed=False,
                 can_supplement=(
-                    record["status"] == "info_required" and record["applicant_id"] == actor
+                    record["status"] == "info_required"
+                    and (is_admin or record["applicant_id"] == actor)
                 ),
                 events=[ApprovalEventRead(**dict(e)) for e in events],
             )
@@ -970,7 +973,8 @@ class ApprovalService:
             current_case=current,
             data_changed=changed,
             can_supplement=(
-                record["status"] == "info_required" and record["applicant_id"] == actor
+                record["status"] == "info_required"
+                and (is_admin or record["applicant_id"] == actor)
             ),
             events=[ApprovalEventRead(**dict(e)) for e in events],
         )
@@ -1145,12 +1149,14 @@ class ApprovalService:
         payload: ApprovalSupplementWrite,
         account_refs: frozenset[str],
         actor: str,
+        *,
+        allow_other_applicant: bool = False,
     ):
         r = self._record(approval_id, account_refs, lock=True)
         if (
             r["status"] != "info_required"
             or r["version"] != payload.expected_version
-            or r["applicant_id"] != actor
+            or (not allow_other_applicant and r["applicant_id"] != actor)
         ):
             blocked()
         if r["approval_type"] == "wfs_case_abandon":

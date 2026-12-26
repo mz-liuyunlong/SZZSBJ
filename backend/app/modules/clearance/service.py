@@ -887,7 +887,13 @@ def submit_application(
 
 
 def cancel_application(
-    session: Session, app_id: UUID, accounts: frozenset[str], actor: str, note: str
+    session: Session,
+    app_id: UUID,
+    accounts: frozenset[str],
+    actor: str,
+    note: str,
+    *,
+    allow_other_applicant: bool = False,
 ) -> dict:
     row = _application_row(session, app_id, accounts, lock=True)
     from app.modules.listing_rule_config.decision_reversal import is_forced_application
@@ -898,7 +904,7 @@ def cancel_application(
             status_code=409,
             message="系统自动清货须由原业务流程核验，不允许直接操作",
         )
-    if row["applicant_ref"] != actor:
+    if not allow_other_applicant and row["applicant_ref"] != actor:
         denied()
     if row["status"] != "pending":
         invalid()
@@ -1243,7 +1249,7 @@ def list_applications(
         "offset": (page - 1) * page_size,
     }
     # Viewers can inspect work within their authorized source accounts. Action
-    # checks remain independent: only applicant may cancel; reviewer may decide.
+    # checks remain independent: applicant or system super admin may cancel; reviewer may decide.
     where = "a.source_account_ref=ANY(:accounts)"
     if status is not None:
         if status == "approved":
