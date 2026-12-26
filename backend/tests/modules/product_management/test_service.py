@@ -79,34 +79,70 @@ def _mutate(record: object, values: dict[str, object]) -> object:
     return record
 
 
-def test_product_core_manual_purchase_cost_precedes_synced_profile() -> None:
+def test_lingxing_purchase_cost_precedes_manual_and_profile() -> None:
+    identity = LingxingSkuIdentity(id=UUID(int=1))
+
     product = Product(
-        id=UUID("00000000-0000-0000-0000-000000000001"),
+        id=UUID(int=2),
         sku="SYNTHETIC-SKU",
         product_name="Synthetic Product",
         purchase_price=Decimal("9.00"),
         currency_code="USD",
     )
-    profile = SkuBaseProfileCurrent(purchase_cost_cny=Decimal("12.00"))
 
-    amount, source = ProductManagementService._purchase_cost_cny(product, profile, Decimal("7.00"))
+    profile = SkuBaseProfileCurrent(
+        purchase_cost_cny=Decimal("12.00"),
+    )
 
-    assert amount == Decimal("63.0000")
-    assert source == "product_core_manual"
+    current = LingxingSkuProductInfoCurrent(
+        purchase_cost_cny=Decimal("27.09"),
+        purchase_cost_currency_code="CNY",
+    )
+
+    amount, source = ProductManagementService._purchase_cost_cny(current)
+
+    assert amount == Decimal("27.09")
+    assert source == "lingxing_detail"
+
+    item = ProductManagementService._list_item(
+        (identity, product, current, profile, None, None, None),
+        [],
+        0,
+        include_costs=True,
+    )
+
+    assert item.purchase_cost_cny == Decimal("27.09")
 
 
-def test_synced_profile_is_used_when_manual_purchase_cost_is_absent() -> None:
+def test_missing_lingxing_purchase_cost_does_not_use_fallback() -> None:
+    identity = LingxingSkuIdentity(id=UUID(int=1))
+
     product = Product(
-        id=UUID("00000000-0000-0000-0000-000000000001"),
+        id=UUID(int=2),
         sku="SYNTHETIC-SKU",
         product_name="Synthetic Product",
+        purchase_price=Decimal("99"),
+        currency_code="CNY",
     )
-    profile = SkuBaseProfileCurrent(purchase_cost_cny=Decimal("12.00"))
 
-    amount, source = ProductManagementService._purchase_cost_cny(product, profile, None)
+    profile = SkuBaseProfileCurrent(
+        purchase_cost_cny=Decimal("12.00"),
+    )
 
-    assert amount == Decimal("12.00")
-    assert source == "lingxing_profile"
+    amount, source = ProductManagementService._purchase_cost_cny(None)
+
+    assert amount is None
+    assert source == "missing"
+
+    item = ProductManagementService._list_item(
+        (identity, product, None, profile, None, None, None),
+        [],
+        0,
+        include_costs=True,
+    )
+
+    assert item.purchase_cost_cny is None
+    assert "missing_purchase_cost" in item.root_missing_codes
 
 
 def test_product_core_manual_grade_precedes_calculated_grade() -> None:
@@ -278,6 +314,7 @@ def test_recalculation_preview_does_not_write_projection_and_execute_does(
     execute.repository.update_record.side_effect = _mutate
     execute_calculation = MagicMock(return_value=0)
     monkeypatch.setattr(execute, "_recalculate_one", execute_calculation)
+    monkeypatch.setattr(execute, "_monthly_fx", lambda at: Decimal("7.25"))
 
     execute_result = execute.recalculate(
         _recalculation_payload(preview_only=False),
@@ -290,6 +327,8 @@ def test_recalculation_preview_does_not_write_projection_and_execute_does(
     assert execute_result.status == "succeeded"
     assert execute_result.affected_count == 1
     execute_calculation.assert_called_once()
+    actual_rule = execute_calculation.call_args.kwargs["calculation_rule_override"]
+    assert actual_rule.usd_cny_rate == Decimal("7.25")
     execute_session.commit.assert_called_once_with()
 
 

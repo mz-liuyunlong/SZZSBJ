@@ -78,6 +78,8 @@ def _listing(
 
 def test_sku_pricing_reproduces_wfs_formula_and_three_price_tiers() -> None:
     result = calculate_sku_pricing(
+        first_leg_cost=Decimal("9.6000"),
+        first_leg_currency="CNY",
         purchase_cost_cny=Decimal("20"),
         product_gross_weight_g=Decimal("800"),
         dimensions_cm=(Decimal("16"), Decimal("13"), Decimal("13")),
@@ -104,6 +106,8 @@ def test_sku_pricing_reproduces_wfs_formula_and_three_price_tiers() -> None:
 
 def test_sku_pricing_uses_fixed_thirty_day_wfs_storage_rate() -> None:
     result = calculate_sku_pricing(
+        first_leg_cost=Decimal("56.6337"),
+        first_leg_currency="CNY",
         purchase_cost_cny=Decimal("20"),
         product_gross_weight_g=Decimal("800"),
         dimensions_cm=(Decimal("30.48"), Decimal("30.48"), Decimal("30.48")),
@@ -135,6 +139,8 @@ def test_sku_pricing_missing_billing_inputs_fail_closed(
     changes: dict[str, object], missing_code: str
 ) -> None:
     inputs: dict[str, object] = {
+        "first_leg_cost": Decimal("9.6000"),
+        "first_leg_currency": "CNY",
         "purchase_cost_cny": Decimal("20"),
         "product_gross_weight_g": Decimal("800"),
         "dimensions_cm": (Decimal("16"), Decimal("13"), Decimal("13")),
@@ -155,12 +161,14 @@ def test_sku_pricing_missing_billing_inputs_fail_closed(
         assert result.wfs_fulfillment_fee_usd is None
     if missing_code == "missing_package_dimensions":
         assert result.first_leg_volume_weight_kg is None
-        assert result.first_leg_fee_cny is None
+        assert result.first_leg_fee_cny == Decimal("9.6000")
         assert result.storage_fee_usd is None
 
 
 def test_missing_dimension_image_does_not_block_sku_pricing() -> None:
     result = calculate_sku_pricing(
+        first_leg_cost=Decimal("9.6000"),
+        first_leg_currency="CNY",
         purchase_cost_cny=Decimal("20"),
         product_gross_weight_g=Decimal("800"),
         dimensions_cm=(Decimal("16"), Decimal("13"), Decimal("13")),
@@ -176,6 +184,8 @@ def test_missing_dimension_image_does_not_block_sku_pricing() -> None:
 
 def test_invalid_sku_pricing_denominator_fails_closed() -> None:
     result = calculate_sku_pricing(
+        first_leg_cost=Decimal("9.6000"),
+        first_leg_currency="CNY",
         purchase_cost_cny=Decimal("20"),
         product_gross_weight_g=Decimal("800"),
         dimensions_cm=(Decimal("16"), Decimal("13"), Decimal("13")),
@@ -318,6 +328,8 @@ def test_pricing_formula_rounding_roi_and_grade_are_decimal_only() -> None:
     result = calculate_pricing(
         purchase_cost_cny=Decimal("10"),
         gross_weight_kg=Decimal("1.5"),
+        first_leg_cost=Decimal("18.00"),
+        first_leg_currency="CNY",
         wfs=_wfs_ok(),
         storage=_storage_ok(),
         rule=_rule(),
@@ -377,6 +389,8 @@ def test_pricing_safe_failures(changes: dict[str, object], expected: str) -> Non
     result = calculate_pricing(
         purchase_cost_cny=Decimal("10"),
         gross_weight_kg=Decimal("1"),
+        first_leg_cost=Decimal("12.00"),
+        first_leg_currency="CNY",
         wfs=_wfs_ok(),
         storage=_storage_ok(),
         rule=_rule(**changes),
@@ -394,6 +408,8 @@ def test_pricing_missing_inputs_and_default_zero_commission() -> None:
         calculate_pricing(
             purchase_cost_cny=None,
             gross_weight_kg=Decimal("1"),
+            first_leg_cost=Decimal("12.00"),
+            first_leg_currency="CNY",
             wfs=_wfs_ok(),
             storage=_storage_ok(),
             rule=_rule(),
@@ -404,15 +420,19 @@ def test_pricing_missing_inputs_and_default_zero_commission() -> None:
         calculate_pricing(
             purchase_cost_cny=Decimal("10"),
             gross_weight_kg=None,
+            first_leg_cost=None,
+            first_leg_currency=None,
             wfs=_wfs_ok(),
             storage=_storage_ok(),
             rule=_rule(),
         ).status
-        == "missing_weight"
+        == "missing_first_leg_cost"
     )
     result = calculate_pricing(
         purchase_cost_cny=Decimal("10"),
         gross_weight_kg=Decimal("1"),
+        first_leg_cost=Decimal("12.00"),
+        first_leg_currency="CNY",
         wfs=_wfs_ok(),
         storage=_storage_ok(),
         rule=_rule(platform_commission_rate=None, roi_base="total_cost"),
@@ -426,6 +446,8 @@ def test_pricing_rejects_unconvertible_wfs_currency() -> None:
     result = calculate_pricing(
         purchase_cost_cny=Decimal("10"),
         gross_weight_kg=Decimal("1"),
+        first_leg_cost=Decimal("12.00"),
+        first_leg_currency="CNY",
         wfs=WfsFeeResult("ok", None, "manual_override", Decimal("5"), "EUR"),
         storage=_storage_ok(),
         rule=_rule(),
@@ -454,6 +476,8 @@ def test_product_grade_thresholds_are_versioned_inputs(
     result = calculate_pricing(
         purchase_cost_cny=Decimal("10"),
         gross_weight_kg=Decimal("1"),
+        first_leg_cost=Decimal("12.00"),
+        first_leg_currency="CNY",
         wfs=_wfs_ok(),
         storage=_storage_ok(),
         rule=_rule(**grade_thresholds),
@@ -467,6 +491,8 @@ def test_manual_minimum_price_is_a_floor() -> None:
     result = calculate_pricing(
         purchase_cost_cny=Decimal("10"),
         gross_weight_kg=Decimal("1"),
+        first_leg_cost=Decimal("12.00"),
+        first_leg_currency="CNY",
         wfs=_wfs_ok(),
         storage=_storage_ok(),
         rule=_rule(),
@@ -480,3 +506,55 @@ def test_manual_minimum_price_is_a_floor() -> None:
     assert isinstance(prices, list)
     assert prices[0]["final_price_usd"] == "99.01"
     assert prices[0]["source"] == "manual_override"
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "expected"),
+    [
+        ("0", "CNY", "0.0000"),
+        ("0", "USD", "0.0000"),
+        ("27.09", "CNY", "27.0900"),
+        ("10.50", "USD", "69.3000"),
+    ],
+)
+def test_sku_first_leg_uses_source_without_measurements(
+    amount: str, currency: str, expected: str
+) -> None:
+    result = calculate_sku_pricing(
+        purchase_cost_cny=Decimal("20"),
+        product_gross_weight_g=None,
+        dimensions_cm=(None, None, None),
+        image_count=0,
+        first_leg_cost=Decimal(amount),
+        first_leg_currency=currency,
+    )
+    assert result.first_leg_fee_cny == Decimal(expected)
+    assert result.first_leg_calc_status == "ok"
+    assert "missing_first_leg_cost" not in result.root_missing_codes
+
+
+def test_missing_source_first_leg_never_uses_weight_estimate() -> None:
+    result = calculate_sku_pricing(
+        purchase_cost_cny=Decimal("20"),
+        product_gross_weight_g=Decimal("800"),
+        dimensions_cm=(Decimal("16"), Decimal("13"), Decimal("13")),
+        image_count=2,
+    )
+    assert result.first_leg_fee_cny is None
+    assert result.calculation_status == "pricing_unavailable"
+    assert "missing_first_leg_cost" in result.root_missing_codes
+    assert result.fixed_cost_usd is None
+
+
+def test_manual_pricing_accepts_zero_source_first_leg() -> None:
+    result = calculate_pricing(
+        purchase_cost_cny=Decimal("10"),
+        gross_weight_kg=None,
+        first_leg_cost=Decimal("0"),
+        first_leg_currency="CNY",
+        wfs=_wfs_ok(),
+        storage=_storage_ok(),
+        rule=_rule(),
+    )
+    assert result.status == "ok"
+    assert result.first_leg_fee_cny == Decimal("0")

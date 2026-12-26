@@ -12,7 +12,11 @@ from app.modules.integration_sync.listing_product_tags_sync import (
 
 def test_product_tags_update_is_scoped_and_never_mutates_custom_tags() -> None:
     statement = PRODUCT_TAG_SQL.lower()
-    assert "where p.source_account_ref = :account" in statement
+    assert "where i.source_account_ref = :account" in statement
+    assert "i.is_active = true" in statement
+    assert "i.mapping_status = 'confirmed'" in statement
+    assert "c.source_account_ref = i.source_account_ref" in statement
+    assert "when s.snapshot_ref is null then 'unmatched'" in statement
     assert "where l.source_account_ref = :account" in statement
     assert "target.product_tags_json" in statement
     assert "target.product_tags_match_status" in statement

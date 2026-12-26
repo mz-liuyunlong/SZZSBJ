@@ -16,7 +16,7 @@ beforeEach(() => {
   calls.backendDownload.mockReset();
   calls.backendRequest.mockImplementation((path: string) => Promise.resolve(
     path.includes("facet-options") ? { data: { options: [{ value: 'v:"SKU,1"', label: "SKU,1", count: 7 }], has_more: false } }
-      : path.includes("summary") ? { data: { total: 7, online: 7, listing_exception: 1, buybox_exception: 1, rating_warning: 1, resold_warning: 0, strike_price_exception: 0 } }
+      : path.includes("summary") ? { data: { total: 7, active_total: 7, archived: 0, online: 7, listing_exception: 1, buybox_exception: 1, rating_warning: 1, resold_warning: 0, strike_price_exception: 0 } }
       : { data: { items: [] }, meta: { page: 2, page_size: 50, total: 7, latest_calculated_at: null } },
   ));
   calls.backendDownload.mockResolvedValue(undefined);

@@ -1,5 +1,8 @@
-"""WFS account-scoped alias resolution."""
+"""Read-only, account-scoped SKU alias and current personnel resolution."""
 
+from sqlalchemy import String, text
+
+# One canonical alias rule for provider tags and current people.
 SKU_ALIAS_CTE = """
 WITH identity_rows AS (
     SELECT
@@ -45,3 +48,39 @@ sku_candidates AS (
     GROUP BY source_account_ref, sku
 )
 """
+
+PEOPLE_SQL = (
+    SKU_ALIAS_CTE.replace(
+        "WHERE i.source_account_ref = :account\n      AND i.is_active = true",
+        "WHERE i.is_active = true",
+    )
+    + """
+SELECT a.source_account_ref, a.sku AS lingxing_sku_code,
+       a.candidates, a.snapshot_ref,
+       nullif(trim(c.owner_uid), '') AS owner_uid,
+       nullif(trim(c.owner_name), '') AS owner_name,
+       nullif(trim(c.product_developer_uid), '') AS product_developer_uid,
+       nullif(trim(c.product_developer_name), '') AS product_developer_name
+FROM sku_candidates a
+LEFT JOIN dwd_lingxing_sku_product_info_current c
+  ON a.candidates = 1
+ AND a.source_account_ref = c.source_account_ref
+ AND a.identity_ref = CAST(c.identity_id AS TEXT)
+ AND a.snapshot_ref = CAST(c.source_snapshot_id AS TEXT)
+"""
+)
+
+
+def current_people_lookup():
+    return (
+        text(PEOPLE_SQL)
+        .columns(
+            source_account_ref=String(),
+            lingxing_sku_code=String(),
+            owner_uid=String(),
+            owner_name=String(),
+            product_developer_uid=String(),
+            product_developer_name=String(),
+        )
+        .subquery()
+    )

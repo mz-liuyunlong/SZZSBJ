@@ -941,7 +941,7 @@
   margin-left: auto;
 }
 .listing-management .listing-management__summary-cards.management-stat-cards {
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 8px;
 }
 @media (max-width: 1200px) {

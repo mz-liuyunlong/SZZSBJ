@@ -95,6 +95,7 @@ STUDIO_MERGE_REVISION = "20261219_0126_notice_main_merge"
 BASE_LINKAGE_0152_REVISION = "20261226_0152_base_data_linkage"
 WFS_RATES_0153_REVISION = "20261226_0153_wfs_operating_rates"
 WFS_ORDER_UNIT_REVISION = "20261226_0154_wfs_order_unit"
+BASE_CAPTURE_0155_REVISION = "20261226_0155_base_data_capture"
 ADS_DAILY_REVISION = "20261221_0127_ads_daily"
 RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
 PACKING_PRINT_KIND_REVISION = "20261223_0132_domestic_packing_print_kind"
@@ -206,10 +207,12 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         BASE_LINKAGE_0152_REVISION,
         WFS_RATES_0153_REVISION,
         WFS_ORDER_UNIT_REVISION,
+        BASE_CAPTURE_0155_REVISION,
     ]
     assert script.get_heads() == [chain[-1]]
     assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0153_REVISION
     assert script.get_revision(WFS_RATES_0153_REVISION).down_revision == BASE_LINKAGE_0152_REVISION
+    assert script.get_revision(BASE_CAPTURE_0155_REVISION).down_revision == WFS_ORDER_UNIT_REVISION
     assert (
         script.get_revision(BASE_LINKAGE_0152_REVISION).down_revision == "20261226_0151_types_small"
     )
@@ -733,6 +736,7 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         BASE_LINKAGE_0152_REVISION,
         WFS_RATES_0153_REVISION,
         WFS_ORDER_UNIT_REVISION,
+        BASE_CAPTURE_0155_REVISION,
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):

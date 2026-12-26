@@ -643,6 +643,17 @@ function ListingManagementPage({ page, permissions = [] }: ListingManagementPage
   };
 
   const handleSummaryCardClick = (key: ListingManagementSummaryCardKey) => {
+    if (key === "total" || key === "archived") {
+      setFilters((current) => ({
+        ...current,
+        archiveStatuses: [],
+        exactFilters: Object.fromEntries(
+          Object.entries(current.exactFilters ?? {}).filter(
+            ([field]) => field !== "archiveStatus",
+          ),
+        ),
+      }));
+    }
     setSummaryFilterKey(key);
     resetPageAndSelection();
   };

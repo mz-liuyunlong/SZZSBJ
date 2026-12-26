@@ -97,3 +97,103 @@ def test_paid_units_with_samples():
     assert not lp.disputed_sale(row)
     assert lp.decide(row, ([(1, D(8)), (2, D(10))], 2, 3), True)[0] == 1
     assert lp.disputed_sale(dict(row, cost_quantity=2))
+
+
+def test_pause_before_claiming_intents_and_work(request, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    from app.modules.base_data_linkage import dispatch, task_center
+    from app.modules.base_data_linkage import queue as q
+
+    db = request.getfixturevalue("pg_db")
+    db.execute(text("SET LOCAL search_path=pg_temp"))
+    q.change_intents.create(db)
+    q.recalc_work.create(db)
+    with Session(bind=db, join_transaction_mode="create_savepoint") as session:
+        for kind in ("wfs_rate", "sku_identity"):
+            iid = q.record_intent(
+                session,
+                source_account_ref="a",
+                source_kind=kind,
+                source_event_key=kind,
+                old_scope=None,
+                new_scope=q.ImpactScope(date_from=DAY),
+            )
+            q._upsert_work_scopes(
+                session, "a", "operating_day", [f"{DAY}:{iid}"], iid, q._now(session)
+            )
+        for period, general, source in [
+            (False, False, None),
+            (False, True, "sku_identity"),
+            (True, False, "wfs_rate"),
+        ]:
+            monkeypatch.setattr(policy, "OPERATING_LINKAGE_RELEASED", general)
+            monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", period)
+            assert (task_center.ready_processor() is not None) == bool(source)
+            assert dispatch.queue_counts(session, "a")["queued"] == (2 if source else 0)
+            for name in ("intent", "work"):
+                claim = q.claim_next(session, queue=name, source_account_ref="a")
+                if source is None:
+                    assert claim is None
+                    continue
+                assert claim.attempt == 1
+                payload = q.read_claim(session, claim)
+                iid = payload["last_intent_id"] if name == "work" else claim.row_id
+                t = q.change_intents
+                assert (
+                    session.scalar(
+                        t.select().with_only_columns(t.c.source_kind).where(t.c.id == iid)
+                    )
+                    == source
+                )
+                assert q.claim_next(session, queue=name, source_account_ref="a") is None
+                q.finish(session, claim)
+
+
+def test_listing_change_preserves_unresolved_sales(request, monkeypatch):
+    from app.modules.base_data_linkage import queue as q
+    from app.modules.base_data_linkage import scoped
+
+    db = request.getfixturevalue("pg_db")
+    monkeypatch.setattr(policy, "OPERATING_LINKAGE_RELEASED", True)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", False)
+    monkeypatch.setattr(scoped, "period_rates", lambda *a: pytest.fail("WFS paused"))
+    db.execute(
+        text("""create temp table dim_walmart_listings (source_account_ref text,store_id text,
+        item_id text,msku text,local_sku text)""")
+    )
+    old = dict(
+        q.ImpactScope(store_ids=("s",), item_ids=("i",), sku_aliases=("k",)).payload(), msku="m"
+    )
+    p = dict(source_account_ref="a", source_kind="sku_identity", old_scope=old, new_scope=None)
+
+    def read():
+        return [
+            db.execute(text(f"select * from {table}")).one()
+            for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day")
+        ]
+
+    original = read()
+    for ms, sku in [(None, None), ("other", "changed"), ("m", None), ("m", " ")]:
+        db.execute(text("delete from dim_walmart_listings"))
+        if ms:
+            db.execute(
+                text("insert into dim_walmart_listings values ('a','s','i',:ms,:sku)"),
+                dict(ms=ms, sku=sku),
+            )
+        scoped.replay(db, dict(p, new_scope=dict(old, msku=ms) if ms else None), DAY)
+        assert read() == original
+    db.execute(text("delete from dim_walmart_listings"))
+    db.execute(
+        text(
+            "insert into dim_walmart_listings values ('a','s','i','m','new'),"
+            "('b','s','i','m','wrong')"
+        )
+    )
+    query = text(
+        "select k.local_sku,l.mapped from mart_daily_sales_item_day k " + scoped.LISTING_MAPPING
+    )
+    assert db.execute(query).one() == ("k", "new")
+    db.execute(text("insert into dim_walmart_listings values ('a','s','i','m','double')"))
+    scoped.replay(db, p, DAY)
+    assert read() == original

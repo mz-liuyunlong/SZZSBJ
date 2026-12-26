@@ -21,7 +21,7 @@ beforeEach(() => {
   calls.backendDownload.mockReset();
   calls.backendRequest.mockImplementation((path: string) => Promise.resolve(
     path.split("?")[0].includes("/summary")
-      ? { data: { total: 0, online: 0, listing_exception: 3, buybox_exception: 0, rating_warning: 0, resold_warning: 0, strike_price_exception: 0 } }
+      ? { data: { total: 5, active_total: 3, archived: 2, online: 0, listing_exception: 3, buybox_exception: 0, rating_warning: 0, resold_warning: 0, strike_price_exception: 0 } }
       : { data: { items: [] }, meta: { page: 1, page_size: 50, total: 0, latest_calculated_at: null } },
   ));
   calls.backendDownload.mockResolvedValue(undefined);
@@ -109,6 +109,7 @@ describe("Listing independent filter transport", () => {
     }
     expect(JSON.parse(calls.backendDownload.mock.calls[0][2].body).query).toMatchObject(expected);
     expect(result.listingException).toBe(3);
+    expect(result).toMatchObject({ total: 3, archived: 2 });
   });
 });
 

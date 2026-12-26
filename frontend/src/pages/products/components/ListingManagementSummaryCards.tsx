@@ -11,7 +11,8 @@ export type ListingManagementSummaryCardKey =
   | "buybox"
   | "rating"
   | "resold"
-  | "strike";
+  | "strike"
+  | "archived";
 
 interface ListingManagementSummaryCardsProps {
   summary: ListingManagementSummary;
@@ -82,6 +83,15 @@ function StrikeIcon() {
   );
 }
 
+function ArchiveIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="5" rx="1.5" />
+      <path d="M5 9v10h14V9M10 13h4" />
+    </svg>
+  );
+}
+
 const icon = (node: ReactNode) => node;
 
 const cardsFromSummary = (
@@ -91,7 +101,7 @@ const cardsFromSummary = (
     key: "total",
     title: "Listing概览",
     ariaLabel: "Listing总数",
-    subtitle: "当前Listing整体状态",
+    subtitle: "当前未归档Listing",
     value: summary.total,
     tone: "normal",
     icon: icon(<ListingIcon />),
@@ -149,6 +159,17 @@ const cardsFromSummary = (
     value: summary.strikePriceException,
     tone: "warning",
     icon: icon(<StrikeIcon />),
+  },
+  {
+    key: "archived",
+    title: "已归档",
+    ariaLabel: "已归档",
+    subtitle: "已归档Listing数量",
+    value: summary.archived ?? "—",
+    tone: "normal",
+    icon: icon(<ArchiveIcon />),
+    accent: "#64748b",
+    glow: "rgba(100, 116, 139, 0.08)",
   },
 ];
 

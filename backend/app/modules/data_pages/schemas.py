@@ -650,6 +650,8 @@ class ListingManagementItemRead(StrictSchema):
 
 class ListingManagementSummaryData(StrictSchema):
     total: int = 0
+    active_total: int = 0
+    archived: int = 0
     online: int = 0
     listing_exception: int = 0
     buybox_exception: int = 0

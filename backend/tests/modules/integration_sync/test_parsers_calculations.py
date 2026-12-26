@@ -174,7 +174,8 @@ def test_dws_calculations_use_decimal_half_up_and_23_checks() -> None:
     assert result.box_volume_cbm == Decimal("0.0240")
     assert result.product_net_weight_kg == Decimal("0.5000")
     assert result.unit_box_weight_kg == Decimal("2.0000")
-    assert result.unit_first_leg_cost == Decimal("2.0000")
+    assert result.unit_first_leg_cost == Decimal("8.0000")
+    assert result.unit_first_leg_currency == "USD"
     assert result.data_quality_score == Decimal("100.00")
     assert result.missing_fields_json == []
 
@@ -184,7 +185,8 @@ def test_dws_zero_box_pieces_does_not_divide() -> None:
     fixture["data"]["cg_box_pcs"] = "0"  # type: ignore[index]
     result = calculate_sku_profile(parse_product_info_fixture(fixture))
     assert result.unit_box_weight_kg is None
-    assert result.unit_first_leg_cost is None
+    assert result.unit_first_leg_cost == Decimal("8.0000")
+    assert result.unit_first_leg_currency == "USD"
 
 
 def test_dws_calculation_rejects_numeric_overflow() -> None:
@@ -194,3 +196,32 @@ def test_dws_calculation_rejects_numeric_overflow() -> None:
 
     with pytest.raises(ArithmeticError, match="NUMERIC_OUT_OF_RANGE"):
         calculate_sku_profile(parse_product_info_fixture(fixture))
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency"),
+    [
+        ("0", "CNY"),
+        ("0", "USD"),
+        ("27.0900", "CNY"),
+        ("10.5000", "USD"),
+    ],
+)
+def test_first_leg_preserves_lingxing_amount(amount: str, currency: str) -> None:
+    fixture = _detail_fixture()
+    data = fixture["data"]
+    assert isinstance(data, dict)
+    data["cg_box_pcs"] = "20"
+    data["product_logistics_relation"] = [
+        {
+            "US_cg_transport_costs": amount,
+            "US_currency": currency,
+        }
+    ]
+
+    result = calculate_sku_profile(parse_product_info_fixture(fixture))
+
+    assert result.us_first_leg_cost == Decimal(amount)
+    assert result.unit_first_leg_cost == Decimal(amount)
+    assert result.us_first_leg_currency == currency
+    assert result.unit_first_leg_currency == currency

@@ -22,8 +22,19 @@ from app.modules.base_data_linkage import release_policy
 from app.modules.base_data_linkage.models import change_intents, recalc_work
 
 QueueKind = Literal["intent", "work"]
-TargetKind = Literal["operating_day"]
-SOURCE_KINDS = frozenset({"wfs_rate"})
+TargetKind = Literal["operating_day", "listing_current", "product_current"]
+SOURCE_KINDS = frozenset(
+    {
+        "sku_detail",
+        "sku_identity",
+        "fx",
+        "storage",
+        "wfs_standard",
+        "wfs_rate",
+        "commission",
+        "initial",
+    }
+)
 LEASE = timedelta(minutes=10)
 RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
 MAX_ATTEMPTS = 1 + len(RETRY_DELAYS)
@@ -209,6 +220,8 @@ def enqueue_work(
         raise ValueError("BASE_LINKAGE_SCOPE_INVALID")
     if target_kind == "operating_day" and type(business_date) is date:
         scope = business_date.isoformat()
+    elif target_kind in ("listing_current", "product_current") and business_date is None:
+        scope = "current"
     else:
         raise ValueError("BASE_LINKAGE_SCOPE_INVALID")
     _, _, now = _locked_claim(session, claim)
@@ -260,6 +273,49 @@ def _upsert_work_scopes(
     return list(session.scalars(stmt))
 
 
+def enqueue_product_identities(session: Session, claim: Claim) -> int:
+    """Atomically fan out an owned current projection into independent SKU work.
+
+    The parent only completes planning. Its children are separate durable
+    work items. No SKU business writes or commits occur here.
+    """
+    if claim.queue != "work":
+        raise ValueError("BASE_LINKAGE_SCOPE_INVALID")
+    _, row, now = _locked_claim(session, claim)
+    if row["target_kind"] != "product_current" or row["scope_key"] != "current":
+        raise ValueError("BASE_LINKAGE_SCOPE_INVALID")
+    # Read all account identities, including inactive mappings with old caches.
+    # Never lock source rows during planning or cross account boundaries.
+    source = sa.table(
+        "dwd_lingxing_sku_identity_index",
+        sa.column("id", sa.Uuid()),
+        sa.column("source_account_ref", sa.String()),
+        sa.column("provider", sa.String()),
+    )
+    cursor = None
+    count = 0
+    while True:
+        stmt = sa.select(source.c.id).where(
+            source.c.source_account_ref == claim.source_account_ref,
+            source.c.provider == "lingxing",
+        )
+        if cursor is not None:
+            stmt = stmt.where(source.c.id > cursor)
+        ids = list(session.scalars(stmt.order_by(source.c.id).limit(256)))
+        if not ids:
+            return count
+        _upsert_work_scopes(
+            session,
+            claim.source_account_ref,
+            "product_current",
+            [str(identity_id) for identity_id in ids],
+            row["last_intent_id"],
+            now,
+        )
+        count += len(ids)
+        cursor = ids[-1]
+
+
 def _released(
     status: str,
     now: datetime,
@@ -282,24 +338,34 @@ def _released(
     )
 
 
-def wfs_row(table, account):
-    if not release_policy.allow_wfs_period_write():
-        return sa.false()
-    c = table.c
-    return (
-        c.source_kind == "wfs_rate"
-        if table is change_intents
-        else sa.and_(
-            c.target_kind == "operating_day",
-            sa.exists(
-                sa.select(change_intents.c.id).where(
-                    change_intents.c.id == c.last_intent_id,
-                    change_intents.c.source_account_ref == account,
-                    change_intents.c.source_kind == "wfs_rate",
-                )
-            ),
+def released_row(table, account):
+    """Check the owning intent before locking, expiring or retrying any work."""
+    allowed = set()
+    if release_policy.allow_operating():
+        allowed.update(SOURCE_KINDS - {"wfs_rate"})
+    if release_policy.allow_wfs_period_write():
+        allowed.add("wfs_rate")
+    c = change_intents.c
+    permitted = c.source_kind.in_(sorted(allowed))
+    if table is change_intents:
+        return permitted
+    return sa.exists(
+        sa.select(c.id).where(
+            c.id == table.c.last_intent_id,
+            c.source_account_ref == account,
+            permitted,
+            sa.or_(c.source_kind != "wfs_rate", table.c.target_kind == "operating_day"),
         )
     )
+
+
+def require_released(kind):
+    if kind not in SOURCE_KINDS or not (
+        release_policy.allow_wfs_period_write()
+        if kind == "wfs_rate"
+        else release_policy.allow_operating()
+    ):
+        raise RuntimeError("BASE_LINKAGE_SOURCE_PAUSED")
 
 
 def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -> Claim | None:
@@ -307,7 +373,6 @@ def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -
     table = _table(queue)
     account = _key(source_account_ref, 128)
     c = table.c
-    relevant = wfs_row(table, account)
     for _ in range(32):
         now = _now(session)
         row = (
@@ -315,7 +380,7 @@ def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -
                 sa.select(table)
                 .where(
                     c.source_account_ref == account,
-                    relevant,
+                    released_row(table, account),
                     sa.or_(
                         sa.and_(c.status == "queued", c.not_before <= now),
                         sa.and_(c.status == "running", c.lease_until <= now),
@@ -454,8 +519,8 @@ def retry_failed(
         .where(
             table.c.id == row_id,
             table.c.source_account_ref == account,
+            released_row(table, account),
             table.c.status == "failed",
-            wfs_row(table, account),
         )
         .values(**_released("queued", now, attempts=0))
         .returning(table.c.id)

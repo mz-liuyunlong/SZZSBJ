@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.modules.base_data_linkage import queue as q
+from app.modules.base_data_linkage.history import seed_account
 from app.modules.base_data_linkage.task_center import (
     INTERFACE_KEY,
     PROVIDER,
@@ -16,6 +17,34 @@ from app.modules.base_data_linkage.task_center import (
     ready_processor,
     stage_registration,
 )
+
+
+def enqueue_rule_boundaries(session: Session, account: str) -> None:
+    """An active interval can start or end without another UPDATE on that day."""
+    now = q._now(session)
+    row = session.execute(
+        text("""
+        SELECT max(t) AS boundary FROM (
+          SELECT effective_from AS t FROM ref_product_pricing_rule_versions
+          WHERE source_account_ref=:account AND rule_key='product_management'
+            AND is_active AND effective_from<=:at
+          UNION ALL
+          SELECT effective_to AS t FROM ref_product_pricing_rule_versions
+          WHERE source_account_ref=:account AND rule_key='product_management'
+            AND is_active AND effective_to<=:at
+        ) b
+    """),
+        {"account": account, "at": now},
+    ).scalar_one()
+    if row is not None:
+        q.record_intent(
+            session,
+            source_account_ref=account,
+            source_kind="wfs_standard",
+            source_event_key=f"pricing-boundary:{row.timestamp():.6f}",
+            old_scope=None,
+            new_scope=q.ImpactScope(account_wide=True),
+        )
 
 
 def _history_bases(session, account, store, orders):
@@ -318,7 +347,9 @@ def main() -> None:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--account", required=True)
+    parser.add_argument("--plan-key", help="enqueue full operating history once per key")
     parser.add_argument("--collection", type=UUID, action="append")
+    parser.add_argument("--local-capture", action="store_true")
     parser.add_argument("--register", action="store_true")
     parser.add_argument("--schedule", action="store_true")
     parser.add_argument("--commit", action="store_true")
@@ -329,11 +360,19 @@ def main() -> None:
         raise RuntimeError("LOCAL_DEV_ONLY")
     account = q._key(args.account, 128)
     with get_session_factory()() as session:
+        if args.local_capture:
+            if not local_linkage_enabled():
+                raise RuntimeError("LOCAL_DEV_ONLY")
+            from app.modules.base_data_linkage.capture_control import sync_capture
+
+            sync_capture(session, apply=True)
         if args.register or args.schedule:
             print("registered", stage_registration(session, accounts=frozenset({account})))
         for cid in args.collection or []:
             added, held = restore_collection(session, account, cid)
             print(cid, "new days", added, "held identities", held)
+        if args.plan_key:
+            print("intent", seed_account(session, account=account, plan_key=args.plan_key))
         if args.schedule:
             if ready_processor() is None:
                 raise RuntimeError("BASE_LINKAGE_CONSUMER_NOT_READY")

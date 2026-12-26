@@ -435,6 +435,91 @@ def test_protected_wfs_history(isolated_session, monkeypatch):
     assert not confirmed_nonstandard(active_rates(s, "a", day(12)), key)
 
 
+def test_transactional_capture_and_future_boundary(isolated_session):
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from app.modules.base_data_linkage.plan import enqueue_rule_boundaries
+
+    session = isolated_session
+    root = Path.cwd() / "alembic/versions"
+    if not root.exists():
+        root = Path(__file__).resolve().parents[3] / "alembic/versions"
+    migration = run_path(str(next(root.glob("20261226_0155_base_data_capture.py"))))
+    session.execute(text("SET LOCAL search_path=public"))
+    with Operations.context(MigrationContext.configure(session.connection())):
+        foundation = run_path(str(next(root.glob("20261226_0152_base_data_linkage.py"))))
+        foundation["upgrade"]()
+        for name in migration["SOURCES"]:
+            session.execute(
+                text(f"""CREATE TABLE public.{name} (
+                id uuid primary key, source_account_ref text, rule_key text, is_active boolean,
+                effective_from timestamptz, effective_to timestamptz, store_id text,
+                item_id text, msku text, local_sku text)""")
+            )
+        migration["upgrade"]()
+        session.execute(
+            text("""ALTER TABLE public.dim_walmart_listings
+            ENABLE TRIGGER trg_base_data_capture""")
+        )
+        insert = text("""INSERT INTO public.dim_walmart_listings
+            (id,source_account_ref,store_id,item_id,msku,local_sku)
+            VALUES(gen_random_uuid(),'a','shop','item','sku','a1')""")
+        count = text("SELECT count(*) FROM gov_base_data_change_intents")
+        savepoint = session.begin_nested()
+        session.execute(insert)
+        assert session.scalar(count) == 1
+        savepoint.rollback()
+        assert session.scalar(count) == 0
+        session.execute(insert)
+        session.execute(text("UPDATE public.dim_walmart_listings SET local_sku='a2'"))
+        assert session.scalar(count) == 2
+        session.execute(
+            text("""INSERT INTO ref_product_pricing_rule_versions
+            (id,source_account_ref,rule_key,is_active,effective_from)
+            VALUES(gen_random_uuid(),'a','product_management',true,now()+interval '1 day')""")
+        )
+        enqueue_rule_boundaries(session, "a")
+        assert session.scalar(count) == 2
+        session.execute(text("UPDATE ref_product_pricing_rule_versions SET effective_from=now()"))
+        for _ in range(2):
+            enqueue_rule_boundaries(session, "a")
+        assert session.scalar(count) == 3
+        session.execute(
+            text("""ALTER TABLE public.ref_store_commission_rule_versions
+            ADD COLUMN platform_code text, ADD COLUMN rule_scope text,
+            ADD COLUMN price_min_amount numeric, ADD COLUMN price_max_amount numeric""")
+        )
+        session.execute(
+            text("""ALTER TABLE public.ref_store_commission_rule_versions
+            ENABLE TRIGGER trg_base_data_capture""")
+        )
+        session.execute(
+            text("""INSERT INTO public.ref_store_commission_rule_versions
+            (id,source_account_ref,platform_code,store_id,rule_scope,price_min_amount,
+             price_max_amount,effective_from,effective_to,is_active)
+            VALUES(gen_random_uuid(),'a','walmart','s','price_range',9,10,
+                   '2026-10-01','2026-10-04',true)""")
+        )
+        session.execute(
+            text("""UPDATE public.ref_store_commission_rule_versions
+            SET price_min_amount=12,price_max_amount=NULL,effective_from='2026-10-02'""")
+        )
+        old_band, new_band = session.execute(
+            text("""SELECT old_scope,new_scope
+            FROM public.gov_base_data_change_intents WHERE source_kind='commission'
+              AND old_scope IS NOT NULL""")
+        ).one()
+        assert old_band["price_min_amount"] == "9" and old_band["price_max_amount"] == "10"
+        assert new_band["price_min_amount"] == "12" and new_band["price_max_amount"] is None
+        assert old_band["date_from"] == "2026-10-01" and new_band["date_from"] == "2026-10-02"
+        migration["downgrade"]()
+        with pytest.raises(RuntimeError, match="BASE_LINKAGE_DOWNGRADE_NONEMPTY"):
+            foundation["downgrade"]()
+
+
 def test_two_workers_and_new_generation(isolated_session, monkeypatch):
     """Use two real connections to the disposable fixture, never an app URL."""
     from runpy import run_path
@@ -504,6 +589,139 @@ def test_two_workers_and_new_generation(isolated_session, monkeypatch):
             a.commit()
 
 
+def test_commission_capture_and_scoped_replay(isolated_session, monkeypatch):
+    from decimal import Decimal
+    from runpy import run_path
+
+    from app.modules.base_data_linkage import scoped
+    from app.modules.integration_sync.data_pages_mart_invariants import DAILY_TABLE, ORDER_TABLE
+
+    db = isolated_session
+
+    def sql(statement, **params):
+        return db.execute(text(statement), params)
+
+    root = Path.cwd() / "alembic/versions"
+    if not root.exists():
+        root = Path(__file__).resolve().parents[3] / "alembic/versions"
+    migration = run_path(str(root / "20261226_0155_base_data_capture.py"))
+    for name in ("SCOPE_SQL", "ROW_SCOPE_SQL"):
+        db.connection().exec_driver_sql(migration[name])
+    sql("DROP TABLE pg_temp.mart_daily_sales_item_day")
+    for table in (DAILY_TABLE, ORDER_TABLE):
+        columns = ", ".join(
+            f"{c.name} {c.type.compile(dialect=db.get_bind().dialect)}" for c in table.columns
+        )
+        sql(f"CREATE TEMP TABLE {table.name} ({columns}, PRIMARY KEY(id))")
+    sql("""CREATE TEMP TABLE ref_store_commission_rule_versions(
+        id uuid, platform_code text, source_account_ref text, store_id text, item_id text,
+        rule_scope text, commission_rate numeric, rule_version int, price_min_amount numeric,
+        price_max_amount numeric, priority int, effective_from date, effective_to date,
+        created_at timestamp, is_active bool)""")
+    sql("""INSERT INTO ref_store_commission_rule_versions VALUES
+        (gen_random_uuid(),'walmart','a','s',NULL,'price_range',.20,1,9,10,1,
+         '2026-10-02','2026-10-03',now(),true)""")
+    day = date(2026, 10, 2)
+    ids = []
+    for account, shop, sku, price, platform in (
+        ("a", "s", "hit", 9, "10008"),
+        ("a", "s", "upper", 10, "walmart"),
+        ("a", "s", "low", 8, "walmart"),
+        ("a", "shop2", "other", 9, "walmart"),
+        ("b", "s", "hit", 9, "walmart"),
+        ("a", "s", "foreign", 9, "other"),
+    ):
+        ids.append(uuid4())
+        db.execute(
+            DAILY_TABLE.insert().values(
+                id=ids[-1],
+                source_account_ref=account,
+                business_date_la=day,
+                platform_code=platform,
+                store_id=shop,
+                item_id=sku,
+                msku=sku,
+                local_sku=sku,
+                gross_sales_qty=2,
+                gross_sales_amount=price * 2,
+                sales_qty=2,
+                sales_amount=price * 2,
+                order_count=2,
+                sample_qty=0,
+                sample_amount=0,
+                refund_amount=2,
+                commission_rate=Decimal(".10"),
+                commission_fee_amount=Decimal("1.6"),
+                purchase_cost_total_usd=1,
+                first_leg_cost_total_usd=1,
+                storage_fee_total_amount=0,
+                cost_quantity=2,
+                wfs_fee_source="wfs_anomaly_period",
+                wfs_fee_total_amount=12,
+                wfs_fee_unit_amount=6,
+                wfs_fee_expected_unit_amount=3,
+                wfs_low_price_surcharge_amount=2,
+                calculation_warnings_json=[],
+                source_lineage_json={"wfs_protected_base_usd": "5"},
+                cost_status="complete",
+                gross_profit_amount=Decimal(".4"),
+            )
+        )
+    sql(
+        scoped.ROLL,
+        account="a",
+        day=day,
+        keys=["hit", "upper", "low", "other", "foreign"],
+        now=scoped.v._now(),
+        runner="test",
+    )
+
+    def read(table):
+        return dict(sql(f"SELECT id,to_jsonb(t) FROM {table} t").all())
+
+    daily, profit = DAILY_TABLE.name, ORDER_TABLE.name
+    before, totals = read(daily), read(profit)
+
+    def band(lower, upper, start, end):
+        return sql(
+            """SELECT public.base_linkage_row_scope('ref_store_commission_rule_versions',
+            jsonb_build_object('store_id','s','platform_code','walmart','rule_scope','price_range',
+            'price_min_amount',CAST(:lo AS numeric),'price_max_amount',CAST(:hi AS numeric),
+            'effective_from',CAST(:start AS date),'effective_to',CAST(:end AS date)))""",
+            lo=lower,
+            hi=upper,
+            start=start,
+            end=end,
+        ).scalar_one()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("commission replay must preserve booked costs")
+
+    monkeypatch.setattr(scoped, "period_rates", forbidden)
+    monkeypatch.setattr(scoped.v, "load_daily_sales_costs", forbidden)
+    intent = dict(
+        source_account_ref="a",
+        source_kind="commission",
+        old_scope=band(10, 12, "2026-10-01", "2026-10-02"),
+        new_scope=band(9, 10, "2026-10-02", "2026-10-03"),
+    )
+    scoped.replay(db, intent, day)
+    after, updated = read(daily), read(profit)
+    assert {i for i in ids if before[i] != after[i]} == {ids[0]}
+    hit = after[ids[0]]
+    assert hit["commission_fee_amount"] == 3.2 and hit["gross_profit_amount"] == -1.2
+    assert hit["wfs_fee_total_amount"] == 12 and hit["wfs_fee_source"] == "wfs_anomaly_period"
+    assert hit["source_lineage_json"]["wfs_protected_base_usd"] == "5"
+    assert updated.keys() == totals.keys()
+    for key, row in updated.items():
+        if row["local_sku"] == "hit":
+            assert row["gross_profit_amount"] == -1.2 and row["wfs_fee_total_amount"] == 12
+        else:
+            assert row == totals[key]
+    scoped.replay(db, intent, day)
+    assert after == read(daily) and updated == read(profit)
+
+
 def test_cost_scope_keeps_ambiguous_aliases(isolated_session, monkeypatch):
     from decimal import Decimal
 
@@ -513,10 +731,6 @@ def test_cost_scope_keeps_ambiguous_aliases(isolated_session, monkeypatch):
     monkeypatch.setattr(costs.ProductManagementRepository, "get_effective_rule", lambda *_: None)
     monkeypatch.setattr(costs, "load_usd_cny_rates", lambda _: {"2026-10": Decimal(7)})
     for ddl in (
-        (
-            "CREATE TEMP TABLE dws_sku_base_profile_current(identity_id uuid, "
-            "purchase_cost_cny numeric)"
-        ),
         "CREATE TEMP TABLE products(id uuid, sku text, deleted_at timestamp)",
         "CREATE TEMP TABLE dwd_lingxing_sku_product_images(source_snapshot_id uuid)",
         """CREATE TEMP TABLE dwd_lingxing_sku_identity_index(

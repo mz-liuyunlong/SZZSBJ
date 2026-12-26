@@ -108,8 +108,8 @@ def calculate_sku_profile(value: SnapshotValues) -> CalculatedSkuProfile:
         purchase_cost_currency_code=value.purchase_cost_currency_code,
         us_first_leg_cost=_quantize(value.us_first_leg_cost),
         us_first_leg_currency=value.us_first_leg_currency,
-        unit_first_leg_cost=_divide(value.us_first_leg_cost, box_pcs),
-        unit_first_leg_currency=(value.us_first_leg_currency if box_pcs is not None else None),
+        unit_first_leg_cost=_quantize(value.us_first_leg_cost),
+        unit_first_leg_currency=value.us_first_leg_currency,
         has_customs_info=any(
             field is not None
             for field in (

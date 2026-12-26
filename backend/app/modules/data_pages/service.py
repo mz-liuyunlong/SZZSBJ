@@ -714,6 +714,7 @@ class ListingManagementService:
             resold_warning,
             strike_price_exception,
             listing_exception,
+            archived,
         ) = self.repository.listing_summary(
             account_refs=account_refs,
             store_id=query.store_id,
@@ -734,6 +735,8 @@ class ListingManagementService:
 
         return ListingManagementSummaryData(
             total=total,
+            active_total=total - archived,
+            archived=archived,
             online=online,
             buybox_exception=buybox_exception,
             rating_warning=rating_warning,
@@ -1304,7 +1307,11 @@ class ListingManagementService:
             title=title,
             picture_url=image_url,
             item_url=listing.item_url,
-            owner_ref=listing.owner_ref,
+            owner_ref=(
+                row.owner_name
+                if isinstance(row, ListingManagementRowProjection)
+                else listing.owner_ref
+            ),
             owner_uid=getattr(row, "owner_uid", None),
             owner_name=getattr(row, "owner_name", None),
             product_developer_uid=getattr(row, "product_developer_uid", None),

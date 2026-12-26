@@ -16,6 +16,9 @@ def recover_standard_ad_spend(session: Session, account: str, day) -> Decimal:
     Caller must have rolled back the failed financial transaction first.
     Any SQL failure must roll back the entire recovery transaction.
     """
+    from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+    lock_sem_mart(session, account, day)
     params = {"account": account, "day": day}
     # Refuse ambiguous MART identities: joining to multiple rows would duplicate spend.
     duplicate_keys = session.execute(

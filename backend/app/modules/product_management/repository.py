@@ -214,6 +214,7 @@ class ProductManagementRepository:
                 missing_purchase_delivery.label("missing_purchase_delivery"),
                 missing_weight.label("missing_weight"),
                 missing_dimensions.label("missing_dimensions"),
+                self._missing_first_leg_condition().label("missing_first_leg"),
                 image_count.label("image_count"),
             )
             .order_by(None)
@@ -261,6 +262,7 @@ class ProductManagementRepository:
                                 projections.c.missing_purchase.is_(False),
                                 projections.c.missing_weight.is_(False),
                                 projections.c.missing_dimensions.is_(False),
+                                projections.c.missing_first_leg.is_(False),
                                 projections.c.source_account_ref.in_(pricing_ready_account_refs),
                             ),
                             1,
@@ -895,6 +897,7 @@ class ProductManagementRepository:
                 missing_purchase.is_(False),
                 missing_weight.is_(False),
                 missing_dimensions.is_(False),
+                ProductManagementRepository._missing_first_leg_condition().is_(False),
             )
             if calculation_status == "ok":
                 statement = statement.where(
@@ -907,7 +910,12 @@ class ProductManagementRepository:
                 )
             elif calculation_status == "pricing_unavailable":
                 statement = statement.where(
-                    or_(missing_purchase, missing_weight, missing_dimensions)
+                    or_(
+                        missing_purchase,
+                        missing_weight,
+                        missing_dimensions,
+                        ProductManagementRepository._missing_first_leg_condition(),
+                    )
                 )
             elif calculation_status == "storage_unavailable":
                 statement = statement.where(
@@ -924,20 +932,25 @@ class ProductManagementRepository:
         return statement
 
     @staticmethod
+    def _missing_first_leg_condition() -> ColumnElement[bool]:
+        """Zero is a valid source amount; no estimated cost fallback."""
+        current = LingxingSkuProductInfoCurrent
+        return or_(
+            current.us_first_leg_cost.is_(None),
+            current.us_first_leg_cost < 0,
+            current.us_first_leg_currency.is_(None),
+            current.us_first_leg_currency.not_in(("CNY", "USD")),
+        )
+
+    @staticmethod
     def _root_missing_conditions() -> tuple[
         ColumnElement[bool], ColumnElement[bool], ColumnElement[bool]
     ]:
         return (
             or_(
-                func.coalesce(
-                    SkuBaseProfileCurrent.purchase_cost_cny,
-                    LingxingSkuProductInfoCurrent.purchase_cost_cny,
-                ).is_(None),
-                func.coalesce(
-                    SkuBaseProfileCurrent.purchase_cost_cny,
-                    LingxingSkuProductInfoCurrent.purchase_cost_cny,
-                )
-                <= 0,
+                LingxingSkuProductInfoCurrent.purchase_cost_cny.is_(None),
+                LingxingSkuProductInfoCurrent.purchase_cost_cny <= 0,
+                LingxingSkuProductInfoCurrent.purchase_cost_currency_code.is_distinct_from("CNY"),
             ),
             or_(
                 LingxingSkuProductInfoCurrent.product_gross_weight_g.is_(None),

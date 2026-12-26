@@ -2,32 +2,46 @@
 
 from types import SimpleNamespace
 
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+
 from app.modules.clearance.read_only_listings import _owner_names_for_listings
 
 
-class FakeResult:
-    def __init__(self, values):
-        self.values = values
+def _session(rows, table_exists=True):
+    engine = create_engine("sqlite://")
+    if table_exists:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("create table products (id text, sku text, deleted_at text)")
+            conn.exec_driver_sql(
+                "create table dwd_lingxing_sku_identity_index (id text, source_account_ref text, "
+                "lingxing_sku_code text, product_id text, mapping_status text, is_active boolean)"
+            )
+            conn.exec_driver_sql(
+                "create table dwd_lingxing_sku_product_info_current (identity_id text, "
+                "source_account_ref text, lingxing_sku_code text, source_snapshot_id text, "
+                "owner_name text, owner_uid text, product_developer_uid text, "
+                "product_developer_name text)"
+            )
+            for i, (account, sku, owner) in enumerate(rows):
+                conn.exec_driver_sql(
+                    "insert into dwd_lingxing_sku_identity_index values (?,?,?,NULL,'unmapped',1)",
+                    (str(i), account, sku),
+                )
+                conn.exec_driver_sql(
+                    "insert into dwd_lingxing_sku_product_info_current "
+                    "values (?,?,?,'snapshot',?,NULL,NULL,NULL)",
+                    (str(i), account, sku, owner),
+                )
+    session = Session(engine)
+    session.sqls = []
 
-    def all(self):
-        return self.values
+    @event.listens_for(engine, "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, many):
+        if not statement.lstrip().upper().startswith("PRAGMA"):
+            session.sqls.append(statement)
 
-
-class FakeReadSession:
-    def __init__(self, rows, table_exists=True):
-        self.rows = rows
-        self.table_exists = table_exists
-        self.sqls = []
-        self.params = []
-
-    def scalar(self, stmt, params):
-        self.sqls.append(str(stmt))
-        return "dwd_lingxing_sku_product_info_current" if self.table_exists else None
-
-    def execute(self, stmt, params):
-        self.sqls.append(str(stmt))
-        self.params.append(params)
-        return FakeResult(self.rows)
+    return session
 
 
 def listing(account, sku):
@@ -35,7 +49,7 @@ def listing(account, sku):
 
 
 def test_owner_matches_account_and_local_sku_not_item_or_title():
-    session = FakeReadSession(
+    session = _session(
         [
             ("A", "SKU-1", "负责人甲"),
             ("B", "SKU-1", "负责人乙"),
@@ -44,22 +58,38 @@ def test_owner_matches_account_and_local_sku_not_item_or_title():
     )
     result = _owner_names_for_listings(session, [listing("A", "SKU-1"), listing("B", "SKU-1")])
     assert result == {("A", "SKU-1"): "负责人甲", ("B", "SKU-1"): "负责人乙"}
-    assert len(session.params) == 1
-    assert "MAX(NULLIF(BTRIM(owner_name)" in session.sqls[-1]
+    assert len(session.sqls) == 1
+    assert "a.candidates = 1" in session.sqls[-1]
 
 
 def test_table_absent_returns_no_owner_and_executes_no_data_sql():
-    session = FakeReadSession([], table_exists=False)
+    session = _session([], table_exists=False)
     assert _owner_names_for_listings(session, [listing("A", "SKU-1")]) == {}
-    assert session.params == []
+    assert session.sqls == []
 
 
 def test_missing_or_blank_sku_does_not_query():
-    session = FakeReadSession([])
+    session = _session([])
     assert _owner_names_for_listings(session, [listing("A", "")]) == {}
     assert session.sqls == []
 
 
 def test_empty_owner_is_not_fabricated():
-    session = FakeReadSession([("A", "SKU-1", None)])
+    session = _session([("A", "SKU-1", None)])
+    assert _owner_names_for_listings(session, [listing("A", "SKU-1")]) == {("A", "SKU-1"): None}
+
+
+def test_ambiguous_normalized_alias_never_picks_one_owner():
+    with _session([("A", "sku-1", "甲"), ("A", " SKU-1 ", "乙")]) as session:
+        assert _owner_names_for_listings(session, [listing("A", "SKU-1")]) == {("A", "SKU-1"): None}
+
+
+def test_missing_owner_source_postgres_does_not_run_lookup():
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.scalar.return_value = False
     assert _owner_names_for_listings(session, [listing("A", "SKU-1")]) == {}
+    session.scalar.assert_called_once()
+    session.execute.assert_not_called()

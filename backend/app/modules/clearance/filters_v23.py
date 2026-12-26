@@ -9,6 +9,8 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.modules.sku_detail.alias_resolution import PEOPLE_SQL
+
 STORE_SEPARATOR = "::"
 RISK_LEVELS = frozenset({"high", "medium", "low", "none", "unknown"})
 WFS_PREDICATE = (
@@ -26,15 +28,12 @@ def owner_parts(session: Session) -> tuple[str, str]:
     )
     if relation is None:
         return "", "COALESCE(NULLIF(BTRIM(l.owner_ref), ''), '未分配')"
-    join = """
-        LEFT JOIN LATERAL (
-            SELECT MAX(NULLIF(BTRIM(d.owner_name), '')) AS owner_name
-            FROM dwd_lingxing_sku_product_info_current AS d
-            WHERE d.source_account_ref = l.source_account_ref
-              AND d.lingxing_sku_code = l.local_sku
-        ) AS owner_match ON TRUE
+    join = f"""
+        LEFT JOIN LATERAL ({PEOPLE_SQL}) AS owner_match
+          ON owner_match.source_account_ref = l.source_account_ref
+         AND owner_match.lingxing_sku_code = lower(trim(l.local_sku))
     """
-    return join, "COALESCE(owner_match.owner_name, NULLIF(BTRIM(l.owner_ref), ''), '未分配')"
+    return join, "COALESCE(owner_match.owner_name, owner_match.owner_uid, '未分配')"
 
 
 def scoped_parts(
@@ -281,10 +280,10 @@ def search_risk_filtered(
                 risk_capital += float(capital)
         if risk_levels and level not in risk_levels:
             continue
-        owner = owner_map.get((listing.source_account_ref, listing.local_sku))
-        if owner:
-            row["owner"] = owner
-            row["owner_name"] = owner
+        owner_key = (listing.source_account_ref, listing.local_sku)
+        if owner_key in owner_map:
+            row["owner"] = owner_map[owner_key]
+            row["owner_name"] = owner_map[owner_key]
         matched.append(row)
     rank = {"high": 0, "medium": 1, "low": 2, "none": 3, "unknown": 4}
     matched.sort(

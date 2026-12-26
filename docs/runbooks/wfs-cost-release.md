@@ -19,3 +19,14 @@
 主线 `20261226_0151_types_small` 后依次为 0152 联动队列、0153 WFS 费率历史、0154 原始单价。0154 只允许前进。生产变更前需核对当前版本及可恢复备份。运行过旧 PR 编号的临时库应重建，禁止对业务库直接改版本号。
 
 在 backend 运行 `uv run python scripts/wfs_isolated_ci.py`。需要 PostgreSQL 服务端二进制和非 root 用户。脚本创建仅监听本机随机端口的独立临时库，验证实例及数据目录，执行原始证据、费用和队列测试，有跳过即失败，结束时关闭并清理。GitHub 后端预检会额外运行此步骤。
+
+## 0155 基础资料变更触发器
+
+先完成 0154，再安装 0155。七个触发器安装时均禁用，只控制基础资料变更采集。WFS 账期任务走独立投递路径。两类队列分别按开关领取，暂停的队列保留原任务，重新启用前要复核积压。Listing 删除、解除关联、旧 MSKU 找不到唯一映射时，原销售和原利润留在原 SKU 上。唯一的新映射生效时重建新旧 SKU 汇总。
+
+在维护窗口内让下列命令使用正确服务环境，在 backend 运行。预览不会执行 DDL。
+
+- 预览使用 `python -m app.modules.base_data_linkage.capture_control`。
+- 仅在基础联动开关为 1 时，可显式执行 `python -m app.modules.base_data_linkage.capture_control --apply enable`。
+- 关闭时将基础联动开关设为 0，在维护窗口执行 `python -m app.modules.base_data_linkage.capture_control --apply disable`。请确保没有启用本地开发覆盖选项。
+- 操作后重做预览，确认待变更清单为空。命令不修改费率历史保护、调度或订单数据。七张表在同一事务处理，锁超时或触发器不匹配时回滚。关闭期间不会捕获变更，恢复前按需安排缺口复核。

@@ -29,7 +29,7 @@ def queue_counts(session: Session, account: str) -> dict[str, int]:
     combined = sa.union_all(
         *(
             sa.select(table.c.status.label("status")).where(
-                table.c.source_account_ref == account, q.wfs_row(table, account)
+                table.c.source_account_ref == account, q.released_row(table, account)
             )
             for table in (change_intents, recalc_work)
         )

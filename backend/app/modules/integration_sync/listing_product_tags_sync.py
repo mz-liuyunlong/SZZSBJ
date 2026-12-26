@@ -1,4 +1,4 @@
-"""Copy Product Management source tags into Listing MART by exact account + SKU.
+"""Copy Product Management source tags into Listing MART by unique account + SKU identity.
 
 Never mix these provider tags with operator-owned custom Listing tags.
 Caller controls the transaction: this module never commits.
@@ -9,20 +9,14 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-PRODUCT_TAG_SQL = """
-WITH sku_candidates AS (
-    SELECT p.source_account_ref,
-           btrim(p.lingxing_sku_code) AS sku,
-           COUNT(*) AS candidates,
-           MIN(p.source_snapshot_id::text) AS snapshot_ref
-      FROM dwd_lingxing_sku_product_info_current p
-     WHERE p.source_account_ref = :account
-       AND nullif(btrim(p.lingxing_sku_code), '') IS NOT NULL
-     GROUP BY p.source_account_ref, btrim(p.lingxing_sku_code)
-),
+from app.modules.sku_detail.alias_resolution import SKU_ALIAS_CTE
+
+PRODUCT_TAG_SQL = (
+    SKU_ALIAS_CTE
+    + """,
 lookup AS (
-    SELECT c.source_account_ref, c.sku, c.candidates,
-           CASE WHEN c.candidates = 1 THEN
+    SELECT c.source_account_ref, c.sku, c.candidates, c.snapshot_ref,
+           CASE WHEN c.candidates = 1 AND c.snapshot_ref IS NOT NULL THEN
              COALESCE((
                  SELECT jsonb_agg(
                      jsonb_build_object(
@@ -44,11 +38,12 @@ resolved AS (
            CASE WHEN nullif(btrim(l.local_sku), '') IS NULL THEN 'no_sku'
                 WHEN s.sku IS NULL THEN 'unmatched'
                 WHEN s.candidates > 1 THEN 'ambiguous'
+                WHEN s.snapshot_ref IS NULL THEN 'unmatched'
                 ELSE 'matched' END AS match_status
       FROM mart_listing_management_current l
       LEFT JOIN lookup s
         ON s.source_account_ref = l.source_account_ref
-       AND s.sku = btrim(l.local_sku)
+       AND s.sku = lower(trim(l.local_sku))
      WHERE l.source_account_ref = :account
 )
 UPDATE mart_listing_management_current target
@@ -59,6 +54,7 @@ UPDATE mart_listing_management_current target
    AND (target.product_tags_json IS DISTINCT FROM resolved.product_tags
         OR target.product_tags_match_status IS DISTINCT FROM resolved.match_status)
 """
+)
 
 
 def refresh_listing_product_tags(session: Session, source_account_ref: str) -> int:
