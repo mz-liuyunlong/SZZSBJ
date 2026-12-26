@@ -135,6 +135,27 @@ def test_periods_and_lines_listing(session: Session) -> None:
     assert all(t.translated for t in types)
 
 
+def test_type_options_preserve_long_arrays_duplicates_and_current_scope(session: Session) -> None:
+    prepare_pending(session)
+    row = session.scalars(select(SettlementOrderLine)).one()
+    known = "Sale|Purchase|Product Price"
+    # 不可压缩的超宽数组不能因为新增索引导致写入失败。
+    unknown = [hashlib.sha256(str(i).encode()).hexdigest() for i in range(100)]
+    for values in ([], [known, known], unknown + [known, known]):
+        row.transaction_types = values
+        session.flush()
+        options = service.transaction_types(session)
+        assert [item.code for item in options] == sorted(set(values))
+        assert {item.code for item in options if item.translated} == set(values) & {known}
+    row.source_account_ref = "other"
+    session.flush()
+    assert not service.transaction_types(session)
+    row.source_account_ref = base.ACCOUNT
+    row.is_current = False
+    session.flush()
+    assert not service.transaction_types(session)
+
+
 def test_period_store_name_comes_from_store_dimension_only(session: Session) -> None:
     """期列表的店铺名只从店铺维表取；维表没有这家店时为空，页面显示店铺 ID（Rocky 2026-12-01）。"""
     prepare_pending(session)

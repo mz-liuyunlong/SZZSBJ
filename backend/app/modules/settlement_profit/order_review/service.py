@@ -18,12 +18,14 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     BigInteger,
     Date,
+    Text,
     and_,
     bindparam,
     case,
     cast,
     column,
     func,
+    literal,
     not_,
     or_,
     select,
@@ -890,19 +892,24 @@ def lookup(session: Session, *, kind: str, q: str, limit: int) -> LookupData:
 
 def transaction_types(session: Session) -> list[TransactionTypeRead]:
     """当前订单行里实际出现过的交易类型，附中文名；没翻译的 translated=false。"""
+    # 与两个局部索引的分界保持一致。超长数组仍查原行，避免宽索引键阻断重算写入。
+    line = SettlementOrderLine
+    current = select(line.transaction_types).where(
+        line.source_account_ref == SOURCE_REF, line.is_current.is_(True)
+    )
+    size = func.octet_length(cast(line.transaction_types, Text))
+    limit = literal(768, literal_execute=True)
+    arrays = current.where(size <= limit).union(current.where(size > limit)).subquery()
+    # UNION 先合并相同数组，展开后不同数组仍可能共享类型。
     element = (
-        func.jsonb_array_elements_text(cast(SettlementOrderLine.transaction_types, JSONB))
+        func.jsonb_array_elements_text(arrays.c.transaction_types)
         .table_valued("value")
         .lateral("tx")
     )
     rows = session.execute(
         select(element.c.value)
-        .select_from(SettlementOrderLine)
+        .select_from(arrays)
         .join(element, true())
-        .where(
-            SettlementOrderLine.source_account_ref == SOURCE_REF,
-            SettlementOrderLine.is_current.is_(True),
-        )
         .distinct()
         .order_by(element.c.value)
     ).all()

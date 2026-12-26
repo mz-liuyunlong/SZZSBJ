@@ -198,6 +198,8 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261225_0147_restore_actions",
         "20261225_0148_permissions_only",
         "20261226_0149_sem_stores",
+        "20261226_0150_types_large",
+        "20261226_0151_types_small",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):
@@ -715,6 +717,8 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         "20261225_0147_restore_actions",
         "20261225_0148_permissions_only",
         "20261226_0149_sem_stores",
+        "20261226_0150_types_large",
+        "20261226_0151_types_small",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):

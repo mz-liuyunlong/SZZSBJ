@@ -271,7 +271,19 @@ def test_index_count_matches_migration() -> None:
     cost_cell = COST_CELL_MIGRATION.read_text(encoding="utf-8")
     store_month = STORE_MONTH_MIGRATION.read_text(encoding="utf-8")
     review = REVIEW_MIGRATION.read_text(encoding="utf-8")
-    assert orm == 21
+    assert orm == 23
+    table = m.SettlementOrderLine.__table__
+    for revision, suffix in (("0150", "large"), ("0151", "small")):
+        migration = MIGRATION.parent / f"20261226_{revision}_types_{suffix}.py"
+        ddl = migration.read_text(encoding="utf-8")
+        name = f"ix_fact_settlement_order_lines_types_{suffix}"
+        index = next(idx for idx in table.indexes if idx.name == name)
+        assert name in ddl
+        assert str(index.dialect_options["postgresql"]["where"]) in ddl
+        assert ddl.count("op.create_index(") == 1
+        # 单步并发回退与多步事务回退各有一条删除语句。
+        assert ddl.count("op.drop_index(") == 2
+        assert ddl.count("postgresql_concurrently=True") == 2
     assert source.count("op.create_index(") == 15
     assert source.count("op.drop_index(") == 15
     assert later.count("op.create_index(") == 1
