@@ -390,9 +390,9 @@ def enrich_application_rows(session: Session, items, accounts, rules, version):
             )
             if name:
                 data["display_product_name"] = name
-            owner = owners.get((key[0], listing.local_sku))
-            if owner:
-                data["display_owner_name"] = owner
+            owner_key = (key[0], listing.local_sku)
+            if owner_key in owners:
+                data["display_owner_name"] = owners[owner_key]
         if snap is not None:
             metrics = snap["metrics"]
             stock = snap.get("available")

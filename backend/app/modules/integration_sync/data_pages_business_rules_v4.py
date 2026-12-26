@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import date
 from typing import Any
 
 from sqlalchemy import text
@@ -123,7 +124,7 @@ class DataPagesRealSyncRunner(HistoricalAdRunner):
         )
         return 0
 
-    def _refresh_daily_sales_mart(self) -> int:
+    def _refresh_daily_sales_mart(self, *, expected_day: date | None = None) -> int:
         """Refresh and replay-validate current and refund-affected purchase days."""
 
         current_day = self.business_date
@@ -134,6 +135,9 @@ class DataPagesRealSyncRunner(HistoricalAdRunner):
             )
         )
         affected_days = tuple(day for day in affected_days if day != current_day)
+        # Cost-only work is one date. Normal synchronization retains its refund/sample scope.
+        if expected_day is not None and (current_day != expected_day or affected_days):
+            raise ValueError("BASE_LINKAGE_RECONCILIATION_FAILED")
         current_daily_rows = 0
         current_order_rows = 0
         try:

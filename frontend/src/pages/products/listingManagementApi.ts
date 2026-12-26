@@ -71,6 +71,8 @@ interface BackendListingData {
 
 interface BackendListingSummaryData {
   total: number;
+  active_total: number;
+  archived: number;
   online: number;
   buybox_exception: number;
   listing_exception?: number;
@@ -175,6 +177,7 @@ const toListingGptAnalysisLink = (item: BackendListingGptAnalysisLink): ListingG
 
 export interface ListingManagementSummary {
   total: number;
+  archived?: number;
   online: number;
   buyboxException: number;
   listingException?: number;
@@ -369,13 +372,23 @@ const appendListingFilters = (search: URLSearchParams, params: ListingManagement
   appendMultiParam(search, "product_type", params.productTypes);
   appendMultiParam(search, "status", params.productStatuses);
   appendMultiParam(search, "tag", params.tagValues);
-  appendMultiParam(search, "archive_status", params.archiveStatuses);
+  const cardArchiveStatuses =
+    params.summaryFilter === "total"
+      ? ["active"]
+      : params.summaryFilter === "archived"
+        ? ["archived"]
+        : params.archiveStatuses;
+  appendMultiParam(search, "archive_status", cardArchiveStatuses);
   if (params.productTagValues?.length) search.set("product_tag", JSON.stringify(params.productTagValues));
   if (params.customTagValues?.length) search.set("custom_tag", JSON.stringify(params.customTagValues));
   appendMultiParam(search, "lifecycle", params.lifecycleValues);
   appendMultiParam(search, "grade", params.gradeValues);
 
-  if (params.summaryFilter && params.summaryFilter !== "total") {
+  if (
+    params.summaryFilter &&
+    params.summaryFilter !== "total" &&
+    params.summaryFilter !== "archived"
+  ) {
     search.set("summary_filter", params.summaryFilter);
   }
 
@@ -476,7 +489,7 @@ async function fetchListingManagementSummaryFromApi(
   params: ListingManagementParams = {},
 ): Promise<ListingManagementSummary> {
   const search = new URLSearchParams();
-  appendListingFilters(search, { ...params, summaryFilter: "total" });
+  appendListingFilters(search, { ...params, summaryFilter: undefined });
 
   const batchValues = listingBatchValues(params);
   const envelope = batchValues.length > 0 || search.has("exact_filters")
@@ -488,8 +501,19 @@ async function fetchListingManagementSummaryFromApi(
       `/api/listings/walmart/summary?${search.toString()}`,
     );
 
+  if (
+    !Number.isInteger(envelope.data.active_total) ||
+    !Number.isInteger(envelope.data.archived) ||
+    envelope.data.active_total < 0 ||
+    envelope.data.archived < 0 ||
+    envelope.data.active_total + envelope.data.archived !== envelope.data.total
+  ) {
+    throw new Error("Invalid Listing archive summary");
+  }
+
   return {
-    total: envelope.data.total,
+    total: envelope.data.active_total,
+    archived: envelope.data.archived,
     online: envelope.data.online,
     buyboxException: envelope.data.buybox_exception,
     listingException: envelope.data.listing_exception,

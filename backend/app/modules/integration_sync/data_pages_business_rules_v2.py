@@ -817,11 +817,11 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             },
         )
 
-        # WFS overrides in CNY use the rate for the sales month.
+        # Current SKU cost inputs use the FX rate of the sales business month.
         costs = load_daily_sales_costs(
             self.session,
             source_account_ref=self.source_account_ref,
-            business_date=self.business_date, preserve_other_costs=True,
+            business_date=self.business_date,
         )
 
         history_7d_start = self.business_date - timedelta(days=7)
@@ -1488,7 +1488,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "storage_total": storage_total,
                     "storage_source": "product_management" if cost is not None else None,
                     "exchange_rate": cost.exchange_rate if cost is not None else None,
-                    "fx_date": cost.fx_date if cost is not None else self.business_date,
+                    "fx_date": cost.fx_date if cost is not None else None,
                     "fx_source": cost.fx_source
                     if cost is not None
                     else "lingxing_my_rate_missing",

@@ -17,12 +17,12 @@ from app.modules.data_pages.models import (
 )
 from app.modules.data_pages.repository import (
     LISTING_WFS_LA_LOCKED,
-    PRODUCT_INFO_CURRENT,
     ListingManagementRepository,
 )
 from app.modules.data_pages.schemas import ListingManagementListData
 from app.modules.data_pages.service import ListingManagementService
 
+from .current_people import current_owner_filter, load_current_people, sku_people_key
 from .historical_tracking import listing_scope
 from .models import ActionEvent, MarketScore, PurchaseApplication, RuleVersion, TrackingDecision
 
@@ -98,7 +98,7 @@ class NewProductRepository:
             stmt = stmt.where(or_(mart.store_id.in_(stores), mart.store_name.in_(stores)))
         owners = [v.strip() for v in owner.split(",") if v.strip()]
         if owners:
-            stmt = stmt.where(mart.owner_ref.in_(owners))
+            stmt = stmt.where(current_owner_filter(mart, owners))
         value = keyword.strip()
         if value:
             pattern = f"%{value}%"
@@ -184,45 +184,28 @@ class NewProductRepository:
         if not items:
             return ListingManagementListData(items=[]), total, None
 
-        owner_by_sku = {}
-        sku_keys = sorted(
-            {(item.source_account_ref, item.local_sku) for item in items if item.local_sku}
-        )
-        if sku_keys:
-            owner_rows = self.session.execute(
-                select(
-                    PRODUCT_INFO_CURRENT.c.source_account_ref,
-                    PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-                    func.max(PRODUCT_INFO_CURRENT.c.owner_uid).label("owner_uid"),
-                    func.max(PRODUCT_INFO_CURRENT.c.owner_name).label("owner_name"),
-                )
-                .where(
-                    tuple_(
-                        PRODUCT_INFO_CURRENT.c.source_account_ref,
-                        PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-                    ).in_(sku_keys)
-                )
-                .group_by(
-                    PRODUCT_INFO_CURRENT.c.source_account_ref,
-                    PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-                )
-            ).mappings()
-            owner_by_sku = {
-                (r["source_account_ref"], r["lingxing_sku_code"]): r for r in owner_rows
-            }
+        sku_keys = {(item.source_account_ref, item.local_sku) for item in items if item.local_sku}
+        owner_by_sku = load_current_people(self.session, sku_keys)
 
         identity_keys = [(item.source_account_ref, item.store_id, item.item_id) for item in items]
         first_by_item = self.first_available_dates(identity_keys)
 
         enriched = []
         for item in items:
-            owner = owner_by_sku.get((item.source_account_ref, item.local_sku))
+            owner = owner_by_sku.get(sku_people_key(item.source_account_ref, item.local_sku))
             first_date = first_by_item.get((item.source_account_ref, item.store_id, item.item_id))
             enriched.append(
                 item.model_copy(
                     update={
                         "owner_uid": owner["owner_uid"] if owner else None,
-                        "owner_name": owner["owner_name"] if owner else None,
+                        "owner_name": (owner["owner_name"] or owner["owner_uid"])
+                        if owner
+                        else None,
+                        "owner_ref": (owner["owner_name"] or owner["owner_uid"]) if owner else None,
+                        "product_developer_uid": owner["product_developer_uid"] if owner else None,
+                        "product_developer_name": (
+                            owner["product_developer_name"] if owner else None
+                        ),
                         "first_wfs_available_date_la": first_date,
                     }
                 )

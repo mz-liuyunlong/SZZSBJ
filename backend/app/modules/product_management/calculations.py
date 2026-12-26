@@ -26,7 +26,7 @@ DEFAULT_AD_COST_RATE = Decimal("0.15")
 DEFAULT_SUGGESTED_MARGIN_RATE = Decimal("0.20")
 DEFAULT_MINIMUM_MARGIN_RATE = Decimal("0.10")
 DEFAULT_WFS_STORAGE_RATE_USD_PER_CUFT = Decimal("0.75")
-SKU_PRICING_FORMULA_VERSION = "sku_pricing_formula_v1"
+SKU_PRICING_FORMULA_VERSION = "sku_pricing_formula_v2"
 WFS_FORMULA_VERSION = "walmart_wfs_formula_v1"
 WFS_LOW_PRICE_RULE_VERSION = "walmart_wfs_low_price_v1"
 WFS_LOW_PRICE_THRESHOLD_USD = Decimal("10")
@@ -43,6 +43,7 @@ WFS_THRESHOLDS = (
 
 type RootMissingCode = Literal[
     "missing_purchase_cost",
+    "missing_first_leg_cost",
     "missing_gross_weight",
     "missing_package_dimensions",
     "missing_dimension_image",
@@ -66,6 +67,8 @@ class SkuPricingRule:
     monthly_storage_rate_usd_per_cuft: Decimal | None = DEFAULT_WFS_STORAGE_RATE_USD_PER_CUFT
     storage_month_basis_days: int = 30
     pricing_storage_days: int = 30
+    wfs_overrides: tuple[IdentityWfsOverride, ...] = ()
+    wfs_rates: tuple[WfsFulfillmentRate, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +105,26 @@ class SkuPricingResult:
     minimum_price_usd: Decimal | None
     clearance_price_usd: Decimal | None
     detail_messages: tuple[str, ...]
+    wfs_fee_source: str = "excel_formula"
     formula_version: str = SKU_PRICING_FORMULA_VERSION
     wfs_formula_version: str = WFS_FORMULA_VERSION
+
+
+def resolve_lingxing_first_leg_cny(
+    amount: Decimal | None,
+    currency_code: str | None,
+    fx: Decimal | None,
+) -> Decimal | None:
+    """Use the provider unit cost without estimation or box allocation."""
+    if amount is None or amount < 0:
+        return None
+    if currency_code not in {"CNY", "USD"}:
+        return None
+    if currency_code == "CNY" or amount == 0:
+        return _money(amount)
+    if fx is None or fx <= 0:
+        return None
+    return _money(amount * fx)
 
 
 def calculate_sku_pricing(
@@ -114,6 +135,9 @@ def calculate_sku_pricing(
     image_count: int,
     rule: SkuPricingRule | None = None,
     storage_fee_usd: Decimal | None = None,
+    first_leg_cost: Decimal | None = None,
+    first_leg_currency: str | None = None,
+    identity_id: UUID | None = None,
 ) -> SkuPricingResult:
     """Calculate SKU-level display costs without requiring a Product mapping."""
     if rule is None:
@@ -139,7 +163,11 @@ def calculate_sku_pricing(
     gross_weight_kg: Decimal | None = None
     first_leg_volume_weight_kg: Decimal | None = None
     first_leg_chargeable_weight_kg: Decimal | None = None
-    first_leg_fee_cny: Decimal | None = None
+    first_leg_fee_cny = resolve_lingxing_first_leg_cny(
+        first_leg_cost, first_leg_currency, rule.usd_cny_rate
+    )
+    if first_leg_fee_cny is None:
+        root_missing.append("missing_first_leg_cost")
     wfs_actual_weight_lb: Decimal | None = None
     wfs_dimensional_weight_lb: Decimal | None = None
     wfs_chargeable_weight_lb: Decimal | None = None
@@ -160,7 +188,6 @@ def calculate_sku_pricing(
         first_leg_chargeable_weight_kg = max(gross_weight_kg, first_leg_volume_weight_kg).quantize(
             SIX_PLACES, rounding=ROUND_HALF_UP
         )
-        first_leg_fee_cny = _money(first_leg_chargeable_weight_kg * rule.first_leg_cost_per_kg_cny)
 
         wfs_actual_weight_lb = (product_gross_weight_g / rule.grams_per_lb).quantize(
             SIX_PLACES, rounding=ROUND_HALF_UP
@@ -177,6 +204,31 @@ def calculate_sku_pricing(
         wfs_fulfillment_fee_usd = _money(
             Decimal("0.4") * wfs_chargeable_weight_lb + wfs_base_fee_usd
         )
+
+    wfs_source = "excel_formula"
+    wfs_failure = None
+    if identity_id is not None and (rule.wfs_overrides or rule.wfs_rates):
+        selected = select_wfs_fee(
+            identity_id=identity_id,
+            identity_overrides=rule.wfs_overrides,
+            listing_overrides=(),
+            rates=rule.wfs_rates,
+            gross_weight_kg=gross_weight_kg,
+            dimensions_cm=dimensions_cm,
+        )
+        if selected.status == "ok" and selected.amount is not None:
+            wfs_source = selected.source
+            if selected.currency_code == "USD":
+                wfs_fulfillment_fee_usd = selected.amount
+            elif selected.currency_code == "CNY" and rule.usd_cny_rate > 0:
+                wfs_fulfillment_fee_usd = _money(selected.amount / rule.usd_cny_rate)
+            else:
+                wfs_failure = "wfs_conversion_unavailable"
+        elif selected.status == "needs_confirm":
+            wfs_failure = selected.reason or "ambiguous_wfs_rate"
+        if wfs_failure:
+            wfs_fulfillment_fee_usd = None
+            wfs_source = "unavailable"
 
     if missing_dimensions:
         storage_fee_usd = None
@@ -228,10 +280,11 @@ def calculate_sku_pricing(
     if invalid_rule:
         root_missing.append("invalid_pricing_rule")
 
-    billing_root_complete = not any(
+    billing_root_complete = wfs_failure is None and not any(
         code
         in {
             "missing_purchase_cost",
+            "missing_first_leg_cost",
             "missing_gross_weight",
             "missing_package_dimensions",
             "invalid_pricing_rule",
@@ -288,7 +341,8 @@ def calculate_sku_pricing(
         wfs_base_fee_usd=wfs_base_fee_usd,
         wfs_fulfillment_fee_usd=wfs_fulfillment_fee_usd,
         wfs_calc_status=("ok" if wfs_fulfillment_fee_usd is not None else "unavailable"),
-        wfs_calc_reason=(
+        wfs_fee_source=wfs_source,
+        wfs_calc_reason=wfs_failure or (
             None
             if wfs_fulfillment_fee_usd is not None
             else "invalid_pricing_rule"
@@ -559,6 +613,8 @@ def calculate_pricing(
     rule: PricingRule,
     manual_min_price_usd: Decimal | None = None,
     purchase_cost_source: str = "input",
+    first_leg_cost: Decimal | None = None,
+    first_leg_currency: str | None = None,
 ) -> PricingResult:
     commission_rate = rule.platform_commission_rate or Decimal(0)
     commission_source = "default_zero" if rule.platform_commission_rate is None else "configured"
@@ -578,17 +634,17 @@ def calculate_pricing(
             first_leg_status=first_leg_status,
         )
 
-    if rule.usd_cny_rate is None:
+    if rule.usd_cny_rate is None or not rule.usd_cny_rate.is_finite() or rule.usd_cny_rate <= 0:
         return failure("missing_fx_rate")
     if purchase_cost_cny is None:
         return failure("missing_purchase_cost")
     if rule.include_first_leg_fee:
-        if gross_weight_kg is None or gross_weight_kg <= 0:
-            first_leg_status = "missing_weight"
-            return failure("missing_weight")
-        first_leg_fee = (gross_weight_kg * rule.first_leg_cost_per_kg_cny).quantize(
-            CENT, rounding=ROUND_HALF_UP
+        first_leg_fee = resolve_lingxing_first_leg_cny(
+            first_leg_cost, first_leg_currency, rule.usd_cny_rate
         )
+        if first_leg_fee is None:
+            first_leg_status = "missing_first_leg_cost"
+            return failure("missing_first_leg_cost")
         first_leg_status = "ok"
     if rule.include_wfs_fulfillment_fee and wfs.status != "ok":
         wfs_status = "missing_wfs_rate" if wfs.status == "missing_rate" else wfs.status
@@ -755,7 +811,7 @@ def _pricing_failure(
     return PricingResult(
         status=status,
         first_leg_status=first_leg_status,
-        first_leg_fee_cny=None,
+        first_leg_fee_cny=first_leg_fee_cny,
         suggested_price_usd=None,
         minimum_price_usd=None,
         clearance_price_usd=None,
@@ -810,7 +866,7 @@ def _cost_components(
             "name": "first_leg",
             "amount": _optional_decimal_text(first_leg_fee_cny),
             "currency": "CNY",
-            "source": "pricing_rule_config",
+            "source": "lingxing_detail",
             "included": rule.include_first_leg_fee,
             "status": _component_status(first_leg_status, rule.include_first_leg_fee),
             "reason": first_leg_status if first_leg_status not in {"ok", "not_included"} else None,
@@ -865,7 +921,7 @@ def _cost_components(
 def _purchase_component_source(source: str) -> str:
     if source == "product_core_manual":
         return "manual_override"
-    if source == "lingxing_profile":
+    if source in {"lingxing_profile", "lingxing_detail"}:
         return "lingxing_detail"
     return "missing"
 

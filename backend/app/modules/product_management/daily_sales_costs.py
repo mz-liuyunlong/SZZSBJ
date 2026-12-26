@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
-from app.modules.product_management.calculations import calculate_sku_pricing, is_wfs_standard_item, select_wfs_fee
+from app.modules.product_management.calculations import calculate_sku_pricing, is_wfs_standard_item
 from app.modules.product_management.repository import ProductManagementRepository
 from app.modules.product_management.service import ProductManagementService
 
@@ -77,31 +77,12 @@ def unique_sku_alias_owners(
     }
 
 
-def _wfs_amount(calc, ident, overrides, tiers, fx):
-    if not overrides and not tiers:
-        return calc.wfs_fulfillment_fee_usd
-    v = select_wfs_fee(
-        identity_id=UUID(str(ident)), identity_overrides=overrides,
-        listing_overrides=(), rates=tiers, gross_weight_kg=calc.gross_weight_kg,
-        dimensions_cm=(calc.package_length_cm, calc.package_width_cm, calc.package_height_cm),
-    )
-    if v.status == "needs_confirm":
-        return None
-    if v.status != "ok" or v.amount is None:
-        return calc.wfs_fulfillment_fee_usd
-    if v.currency_code == "USD":
-        return v.amount
-    if v.currency_code == "CNY" and fx and fx.is_finite() and fx > 0:
-        return (v.amount / fx).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-    return None
-
-
 def load_daily_sales_costs(
     session: Session,
     *,
     source_account_ref: str,
     at: datetime | None = None,
-    business_date: date | None = None, sku_keys=None, preserve_other_costs: bool = False,
+    business_date: date | None = None, sku_keys=None,
 ) -> dict[str, DailySalesCostResolution]:
     """Resolve SKU costs with the exact Product Management pricing formula and defaults.
 
@@ -130,46 +111,49 @@ def load_daily_sales_costs(
     effective_at = at or datetime.now(UTC)
     repository = ProductManagementRepository(session)
     effective_rule = repository.get_effective_rule(effective_at, source_account_ref)
-    pricing_rule = ProductManagementService._sku_pricing_rule(effective_rule)
+    pricing_rule = ProductManagementService._sku_pricing_rule(
+        effective_rule,
+        business_month=(
+            business_date or effective_at.astimezone(ZoneInfo("America/Los_Angeles")).date()
+        ).month,
+    )
     rule_version = (
         effective_rule.version if effective_rule is not None else "sku-pricing-defaults-v1"
     )
-    fx_date = (
-        effective_rule.fx_date
-        if effective_rule is not None and effective_rule.fx_date is not None
-        else effective_at.date()
-    )
-    fx_source = (
-        effective_rule.fx_source
-        if effective_rule is not None and effective_rule.fx_source
-        else "daily-sales-default-fx-6.6"
-    )
-
-    overrides = tuple(ProductManagementService._identity_override(item)
-                      for item in (getattr(effective_rule, "identity_wfs_overrides_json", None) or ()))
-    tiers = tuple(ProductManagementService._fulfillment_rate(item)
-                  for item in (getattr(effective_rule, "wfs_fulfillment_rates_json", None) or ()))
     day = business_date or effective_at.astimezone(ZoneInfo("America/Los_Angeles")).date()
-    wfs_fx = None
-    if any(x.currency_code == "CNY" for x in overrides + tiers):
-        wfs_fx = usd_cny_rate_for(load_usd_cny_rates(session), day)
+
+    rates = load_usd_cny_rates(session)
+    fx = usd_cny_rate_for(rates, day)
+
+    if fx is not None and (not fx.is_finite() or fx <= 0):
+        fx = None
+
+    fx_date = day.replace(day=1) if fx is not None else None
+    fx_source = "lingxing_my_rate" if fx is not None else "lingxing_my_rate_missing"
+
+    # Keep current cost inputs, but convert using the sale month.
+    # Zero here is an unavailable-rate sentinel, not a published FX rate.
+    pricing_rule = replace(
+        pricing_rule,
+        usd_cny_rate=fx if fx is not None else Decimal("0"),
+    )
 
     rows = (
         session.execute(
             text(
                 "select i.id identity_id,i.mapping_status,i.updated_at identity_updated_at,"
-                "p.sku main_product_sku,"
                 "case when i.mapping_status='confirmed' then p.sku end product_sku,"
                 "i.lingxing_sku_code identity_sku,c.lingxing_sku_code current_sku,"
                 "coalesce(nullif(trim(c.owner_name),''),nullif(trim(c.owner_uid),'')) owner_ref,"
-                "coalesce(b.purchase_cost_cny,c.purchase_cost_cny) purchase_cost_cny,"
+                "case when c.purchase_cost_currency_code='CNY' "
+                "then c.purchase_cost_cny end purchase_cost_cny,"
+                "c.us_first_leg_cost,c.us_first_leg_currency,"
                 "c.product_gross_weight_g,c.package_length_cm,c.package_width_cm,c.package_height_cm,"
                 "c.source_observed_at,coalesce(img.image_count,0) image_count "
                 "from dwd_lingxing_sku_identity_index i "
                 "left join products p on p.id=i.product_id and p.deleted_at is null "
                 "left join dwd_lingxing_sku_product_info_current c on c.identity_id=i.id "
                 "and c.source_account_ref=i.source_account_ref "
-                "left join dws_sku_base_profile_current b on b.identity_id=i.id "
                 "left join lateral (select count(*) image_count from dwd_lingxing_sku_product_images x "
                 "where c.source_snapshot_id is not null and x.source_snapshot_id=c.source_snapshot_id) img on true "
                 "where i.source_account_ref=:account and i.is_active=true "
@@ -199,12 +183,10 @@ def load_daily_sales_costs(
 
         if sku_keys is not None:
             aliases &= sku_keys
-        common = set()
-        if preserve_other_costs and sku_keys is None:
-            common = {normalize_sku_key(row[k]) for k in ("main_product_sku","identity_sku","current_sku")} - {None}
-        if not (aliases or common):
+        if not aliases:
             continue
         calculation = calculate_sku_pricing(
+            identity_id=UUID(identity_id) if pricing_rule.wfs_overrides or pricing_rule.wfs_rates else None,
             purchase_cost_cny=row["purchase_cost_cny"],
             product_gross_weight_g=row["product_gross_weight_g"],
             dimensions_cm=(
@@ -214,14 +196,16 @@ def load_daily_sales_costs(
             ),
             image_count=int(row["image_count"] or 0),
             rule=pricing_rule,
+            first_leg_cost=row["us_first_leg_cost"],
+            first_leg_currency=row["us_first_leg_currency"],
         )
         value = DailySalesCostResolution(
             owner_ref=row["owner_ref"],
             purchase_cost_unit_cny=calculation.purchase_cost_cny,
             first_leg_cost_unit_cny=calculation.first_leg_fee_cny,
-            wfs_fee_unit_usd=_wfs_amount(calculation, identity_id, overrides, tiers, wfs_fx),
+            wfs_fee_unit_usd=calculation.wfs_fulfillment_fee_usd,
             storage_fee_unit_usd=calculation.daily_storage_fee_per_unit_usd,
-            exchange_rate=pricing_rule.usd_cny_rate,
+            exchange_rate=fx,
             fx_date=fx_date,
             fx_source=fx_source,
             rule_version=rule_version,
@@ -233,15 +217,8 @@ def load_daily_sales_costs(
                                calculation.package_height_cm),
             ),
         )
-        if preserve_other_costs and sku_keys is None:
-            for alias in common:
-                if alias not in resolved:
-                    resolved[alias] = replace(value, wfs_fee_unit_usd=None, standard_item=None)
-            for alias in aliases:
-                resolved[alias] = replace(resolved[alias], wfs_fee_unit_usd=value.wfs_fee_unit_usd,
-                                          standard_item=value.standard_item)
-        else:
-            for alias in sorted(aliases):
-                resolved.setdefault(alias, value)
+        for alias in sorted(aliases):
+            if alias not in resolved:
+                resolved[alias] = value
 
     return resolved

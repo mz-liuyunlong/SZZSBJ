@@ -4,16 +4,19 @@ import csv
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from io import StringIO
 from typing import Literal, Never, cast
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
+from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 from app.modules.media_assets.read_service import MediaAssetReadService, MediaImageUrls
 from app.modules.product_management.calculations import (
     SIX_PLACES,
@@ -116,10 +119,7 @@ class ProductManagementService:
     ) -> tuple[ProductManagementListData, int, datetime | None, datetime | None]:
         now = datetime.now(UTC)
         effective_rules = self.repository.list_effective_rules(now, account_refs)
-        sku_rules = {
-            account_ref: self._sku_pricing_rule(rule)
-            for account_ref, rule in effective_rules.items()
-        }
+        sku_rules = self._runtime_sku_rules(effective_rules, account_refs, now)
         ready_accounts, invalid_accounts = self._sku_rule_account_sets(account_refs, sku_rules)
         rows, total = self.repository.list_projections(
             account_refs=account_refs,
@@ -166,7 +166,9 @@ class ProductManagementService:
                     row[2],
                     row[3],
                     image_counts.get(row[2].source_snapshot_id, 0) if row[2] is not None else 0,
-                    sku_rules.get(row[0].source_account_ref, SkuPricingRule()),
+                    sku_rules.get(
+                        row[0].source_account_ref, SkuPricingRule(usd_cny_rate=Decimal(0))
+                    ),
                 ),
                 calculation_rule_version=(
                     effective_rules[row[0].source_account_ref].version
@@ -208,10 +210,9 @@ class ProductManagementService:
         account_refs: frozenset[str],
     ) -> ProductManagementSummaryData:
         now = datetime.now(UTC)
-        sku_rules = {
-            account_ref: self._sku_pricing_rule(rule)
-            for account_ref, rule in self.repository.list_effective_rules(now, account_refs).items()
-        }
+        sku_rules = self._runtime_sku_rules(
+            self.repository.list_effective_rules(now, account_refs), account_refs, now
+        )
         ready_accounts, invalid_accounts = self._sku_rule_account_sets(account_refs, sku_rules)
         (
             total,
@@ -281,10 +282,9 @@ class ProductManagementService:
         source_tags = (
             [] if current is None else self.repository.list_source_tags(current.source_snapshot_id)
         )
-        effective_rule = self.repository.get_effective_rule(
-            datetime.now(UTC), identity.source_account_ref
-        )
-        sku_rule = self._sku_pricing_rule(effective_rule)
+        now = datetime.now(UTC)
+        effective_rule = self.repository.get_effective_rule(now, identity.source_account_ref)
+        sku_rule = self._runtime_sku_rule(effective_rule, now)
         calculation = self._sku_pricing_calculation(current, profile, len(images), sku_rule)
         from app.modules.new_products.sku_ad_foundation_runtime import read_dates
 
@@ -357,10 +357,9 @@ class ProductManagementService:
     ) -> ProductManagementOptionsData:
         active_query = query or ProductManagementSummaryQuery()
         now = datetime.now(UTC)
-        sku_rules = {
-            account_ref: self._sku_pricing_rule(rule)
-            for account_ref, rule in self.repository.list_effective_rules(now, account_refs).items()
-        }
+        sku_rules = self._runtime_sku_rules(
+            self.repository.list_effective_rules(now, account_refs), account_refs, now
+        )
         ready_accounts, invalid_accounts = self._sku_rule_account_sets(account_refs, sku_rules)
         counts = self.repository.option_counts(
             account_refs=account_refs,
@@ -763,16 +762,18 @@ class ProductManagementService:
 
         failed = 0
         try:
+            calculation_rule = self._runtime_calculation_rule(rule, effective_at)
             for row in rows:
                 failed += self._recalculate_one(
                     row,
                     rule,
                     pricing_effective_at=effective_at,
-                    business_month=effective_at.month,
+                    business_month=effective_at.astimezone(ZoneInfo("America/Los_Angeles")).month,
                     run_id=run.id,
                     idempotency_key=payload.idempotency_key,
                     reason=payload.reason,
                     actor_ref=actor_ref,
+                    calculation_rule_override=calculation_rule,
                 )
             status = "no_items" if not rows else "partial" if failed else "succeeded"
             self.repository.update_record(
@@ -814,7 +815,7 @@ class ProductManagementService:
         images = [] if current is None else self.repository.list_images(current.source_snapshot_id)
         now = datetime.now(UTC)
         rule = self.repository.get_effective_rule(now, identity.source_account_ref)
-        sku_rule = self._sku_pricing_rule(rule)
+        sku_rule = self._runtime_sku_rule(rule, now)
         return self._sku_pricing_read(
             sku_id,
             self._sku_pricing_calculation(current, profile, len(images), sku_rule),
@@ -884,9 +885,15 @@ class ProductManagementService:
         idempotency_key: str,
         reason: str,
         actor_ref: str,
+        calculation_rule_override: PricingRule | None = None,
     ) -> int:
         identity, product, current, profile, existing, _, _ = row
         assert product is not None
+        calculation_rule = (
+            calculation_rule_override
+            if calculation_rule_override is not None
+            else self._runtime_calculation_rule(rule, pricing_effective_at)
+        )
         fulfillment_rates = tuple(
             self._fulfillment_rate(item) for item in rule.wfs_fulfillment_rates_json
         )
@@ -917,18 +924,18 @@ class ProductManagementService:
             storage_month_basis_days=rule.storage_month_basis_days,
             pricing_storage_days=rule.pricing_storage_days,
         )
-        purchase_cost_cny, purchase_cost_source = self._purchase_cost_cny(
-            product, profile, rule.usd_cny_rate
-        )
+        purchase_cost_cny, purchase_cost_source = self._purchase_cost_cny(current)
         result = calculate_pricing(
             purchase_cost_cny=purchase_cost_cny,
             gross_weight_kg=profile.product_gross_weight_kg if profile is not None else None,
             wfs=wfs,
             storage=storage,
-            rule=self._calculation_rule(rule),
+            rule=calculation_rule,
             purchase_cost_source=purchase_cost_source,
+            first_leg_cost=(current.us_first_leg_cost if current is not None else None),
+            first_leg_currency=(current.us_first_leg_currency if current is not None else None),
         )
-        fx = rule.usd_cny_rate
+        fx = calculation_rule.usd_cny_rate
         now = datetime.now(UTC)
         values: dict[str, object] = {
             "product_id": product.id,
@@ -943,7 +950,7 @@ class ProductManagementService:
                 rule,
                 pricing_effective_at,
             ),
-            "calc_version": "product_management_pricing_v1",
+            "calc_version": "product_management_pricing_v2",
             "calculation_status": result.status,
             "wfs_calc_status": wfs.status,
             "wfs_calc_reason": wfs.reason,
@@ -992,6 +999,20 @@ class ProductManagementService:
             "calculated_at": now,
             "updated_at": now,
         }
+        # Record the actual monthly FX, including unavailable input, on every path.
+        fx_date = pricing_effective_at.astimezone(ZoneInfo("America/Los_Angeles")).date()
+        breakdown = dict(result.breakdown)
+        breakdown.update(
+            fx_date=fx_date.replace(day=1).isoformat(),
+            fx_source="lingxing_my_rate" if fx is not None else "lingxing_my_rate_missing",
+        )
+        values["pricing_breakdown_json"] = breakdown
+        values["input_hash"] = hashlib.sha256(
+            json.dumps(
+                [values["input_hash"], str(fx), breakdown["fx_date"], values["calc_version"]],
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
         if existing is None:
             self.repository.add_pricing(
                 ProductManagementPricingCurrent(
@@ -1002,12 +1023,64 @@ class ProductManagementService:
             self.repository.update_record(existing, values)
         return int(result.status != "ok")
 
+    def _monthly_fx(self, at: datetime) -> Decimal | None:
+        if at.utcoffset() is None:
+            raise ValueError("PRICING_FX_TIMEZONE_REQUIRED")
+        day = at.astimezone(ZoneInfo("America/Los_Angeles")).date()
+        rate = usd_cny_rate_for(load_usd_cny_rates(self.session), day)
+        return rate if rate is not None and rate.is_finite() and rate > 0 else None
+
     @staticmethod
-    def _sku_pricing_rule(rule: ProductPricingRuleVersion | None) -> SkuPricingRule:
+    def _sku_rule_with_fx(
+        rule: ProductPricingRuleVersion | None, month: int, fx: Decimal | None
+    ) -> SkuPricingRule:
+        base = ProductManagementService._sku_pricing_rule(rule, business_month=month)
+        # The display engine uses zero only as an unavailable-rate sentinel.
+        return replace(base, usd_cny_rate=fx if fx is not None else Decimal(0))
+
+    def _runtime_sku_rule(
+        self, rule: ProductPricingRuleVersion | None, at: datetime
+    ) -> SkuPricingRule:
+        fx = self._monthly_fx(at)
+        month = at.astimezone(ZoneInfo("America/Los_Angeles")).month
+        return self._sku_rule_with_fx(rule, month, fx)
+
+    def _runtime_sku_rules(
+        self,
+        rules: dict[str, ProductPricingRuleVersion],
+        account_refs: frozenset[str],
+        at: datetime,
+    ) -> dict[str, SkuPricingRule]:
+        fx = self._monthly_fx(at)
+        month = at.astimezone(ZoneInfo("America/Los_Angeles")).month
+        return {
+            account: self._sku_rule_with_fx(rules.get(account), month, fx)
+            for account in account_refs
+        }
+
+    def _runtime_calculation_rule(
+        self, rule: ProductPricingRuleVersion, at: datetime
+    ) -> PricingRule:
+        return replace(self._calculation_rule(rule), usd_cny_rate=self._monthly_fx(at))
+
+    @staticmethod
+    def _sku_pricing_rule(
+        rule: ProductPricingRuleVersion | None,
+        *,
+        business_month: int | None = None,
+    ) -> SkuPricingRule:
         defaults = SkuPricingRule()
         if rule is None:
             return defaults
         return SkuPricingRule(
+            wfs_overrides=tuple(
+                ProductManagementService._identity_override(item)
+                for item in (getattr(rule, "identity_wfs_overrides_json", None) or ())
+            ),
+            wfs_rates=tuple(
+                ProductManagementService._fulfillment_rate(item)
+                for item in (getattr(rule, "wfs_fulfillment_rates_json", None) or ())
+            ),
             usd_cny_rate=(
                 rule.usd_cny_rate if rule.usd_cny_rate is not None else defaults.usd_cny_rate
             ),
@@ -1019,9 +1092,14 @@ class ProductManagementService:
             ),
             suggested_margin_rate=rule.suggested_gross_margin_rate,
             minimum_margin_rate=rule.minimum_gross_margin_rate,
-            monthly_storage_rate_usd_per_cuft=defaults.monthly_storage_rate_usd_per_cuft,
-            storage_month_basis_days=defaults.storage_month_basis_days,
-            pricing_storage_days=defaults.pricing_storage_days,
+            monthly_storage_rate_usd_per_cuft=ProductManagementService._storage_rate(
+                rule,
+                business_month
+                if business_month is not None
+                else datetime.now(ZoneInfo("America/Los_Angeles")).month,
+            ),
+            storage_month_basis_days=rule.storage_month_basis_days,
+            pricing_storage_days=rule.pricing_storage_days,
         )
 
     @staticmethod
@@ -1046,13 +1124,8 @@ class ProductManagementService:
         rule: SkuPricingRule,
     ) -> SkuPricingResult:
         return calculate_sku_pricing(
-            purchase_cost_cny=(
-                profile.purchase_cost_cny
-                if profile is not None and profile.purchase_cost_cny is not None
-                else current.purchase_cost_cny
-                if current is not None
-                else None
-            ),
+            identity_id=getattr(current, "identity_id", None) or getattr(profile, "identity_id", None),
+            purchase_cost_cny=ProductManagementService._purchase_cost_cny(current)[0],
             product_gross_weight_g=(
                 current.product_gross_weight_g if current is not None else None
             ),
@@ -1063,6 +1136,8 @@ class ProductManagementService:
             ),
             image_count=image_count,
             rule=rule,
+            first_leg_cost=(current.us_first_leg_cost if current is not None else None),
+            first_leg_currency=(current.us_first_leg_currency if current is not None else None),
         )
 
     @staticmethod
@@ -1290,7 +1365,7 @@ class ProductManagementService:
             calculation_status=calculation.calculation_status,
             wfs_calc_status=calculation.wfs_calc_status,
             wfs_calc_reason=calculation.wfs_calc_reason,
-            wfs_fee_source="excel_formula",
+            wfs_fee_source=calculation.wfs_fee_source,
             storage_calc_status=calculation.storage_calc_status,
             first_leg_calc_status=calculation.first_leg_calc_status,
             product_grade=cast(Literal["A", "B", "C", "exception"], grade),
@@ -1333,7 +1408,7 @@ class ProductManagementService:
             package_height_cm=calculation.package_height_cm,
             first_leg_volume_weight_kg=calculation.first_leg_volume_weight_kg,
             first_leg_chargeable_weight_kg=calculation.first_leg_chargeable_weight_kg,
-            first_leg_cost_per_kg_cny=(rule.first_leg_cost_per_kg_cny if include_costs else None),
+            first_leg_cost_per_kg_cny=None,
             first_leg_fee_cny=calculation.first_leg_fee_cny if include_costs else None,
             wfs_actual_weight_lb=calculation.wfs_actual_weight_lb,
             wfs_dimensional_weight_lb=calculation.wfs_dimensional_weight_lb,
@@ -1342,7 +1417,7 @@ class ProductManagementService:
             wfs_base_fee_usd=calculation.wfs_base_fee_usd if include_costs else None,
             storage_fee_usd=calculation.storage_fee_usd if include_costs else None,
             fixed_cost_usd=calculation.fixed_cost_usd if include_costs else None,
-            usd_cny_rate=rule.usd_cny_rate if include_costs else None,
+            usd_cny_rate=(rule.usd_cny_rate if include_costs and rule.usd_cny_rate > 0 else None),
             commission_rate=rule.commission_rate,
             after_sales_rate=rule.after_sales_rate,
             ad_cost_rate=rule.ad_cost_rate,
@@ -1464,7 +1539,7 @@ class ProductManagementService:
     def _storage_rate(rule: ProductPricingRuleVersion, month: int) -> Decimal | None:
         matches = [
             parsed.monthly_rate_usd_per_cuft
-            for item in rule.wfs_storage_rates_json
+            for item in (rule.wfs_storage_rates_json or [])
             if (parsed := WfsStorageRateConfig.model_validate(item)).month_start
             <= month
             <= parsed.month_end
@@ -1473,18 +1548,14 @@ class ProductManagementService:
 
     @staticmethod
     def _purchase_cost_cny(
-        product: Product,
-        profile: SkuBaseProfileCurrent | None,
-        usd_cny_rate: Decimal | None,
+        current: LingxingSkuProductInfoCurrent | None,
     ) -> tuple[Decimal | None, str]:
-        if product.purchase_price is not None:
-            if product.currency_code == "CNY":
-                return product.purchase_price, "product_core_manual"
-            if product.currency_code == "USD" and usd_cny_rate is not None:
-                return product.purchase_price * usd_cny_rate, "product_core_manual"
-            return None, "product_core_manual_unsupported_currency"
-        if profile is not None and profile.purchase_cost_cny is not None:
-            return profile.purchase_cost_cny, "lingxing_profile"
+        if (
+            current is not None
+            and current.purchase_cost_currency_code == "CNY"
+            and current.purchase_cost_cny is not None
+        ):
+            return current.purchase_cost_cny, "lingxing_detail"
         return None, "missing"
 
     @staticmethod

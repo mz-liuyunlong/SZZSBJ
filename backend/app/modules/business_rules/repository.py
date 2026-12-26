@@ -510,8 +510,8 @@ class BusinessRulesRepository:
             .first()
         )
 
-    def mark_job_running(self, *, job_id: str) -> None:
-        self.session.execute(
+    def mark_job_running(self, *, job_id: str) -> bool:
+        result = self.session.execute(
             text(
                 """
                 update business_rule_operation_logs
@@ -520,11 +520,14 @@ class BusinessRulesRepository:
                     updated_at=now(),
                     message='重算中'
                 where cast(id as text)=:job_id
-                  and status in ('queued','running')
+                  and operation_type='commission_recalculate'
+                  and status='queued'
+                returning id
                 """
             ),
             {"job_id": job_id},
         )
+        return result.scalar_one_or_none() is not None
 
     def mark_job_succeeded(
         self,

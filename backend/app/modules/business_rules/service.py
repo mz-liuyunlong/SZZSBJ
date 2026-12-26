@@ -25,9 +25,7 @@ from app.modules.business_rules.schemas import (
     StoreCommissionUpsertRequest,
 )
 
-DEFAULT_PAGE_SIZE = 100
-DEFAULT_CAMPAIGN_TYPE = "SP"
-DEFAULT_MAX_ADVERTISERS = 20
+from app.modules.business_rules import manual_commission as manual
 
 
 def _decimal(value: object) -> Decimal:
@@ -282,6 +280,7 @@ class BusinessRulesService:
                 message="该店铺已有重算任务正在执行",
             )
 
+        manual.validate(payload.model_dump())
         item_ids = payload.item_ids if payload.rule_scope == "item" else []
         row = self.repository.create_recalculate_job(
             source_account_ref=payload.source_account_ref,
@@ -310,25 +309,30 @@ class BusinessRulesService:
 
     def execute_recalculate_job(self, job_id: str) -> None:
         job = self.repository.get_operation_job(job_id=job_id)
-        if job is None:
+        if job is None or job.get("operation_type") != "commission_recalculate":
             return
 
-        self.repository.mark_job_running(job_id=job_id)
+        if not self.repository.mark_job_running(job_id=job_id):
+            self.session.rollback()
+            return
         self.session.commit()
 
         try:
+            manual.validate(job)
             item_ids = list(job.get("item_ids") or []) if job.get("rule_scope") == "item" else []
             start_date = job.get("start_date")
             end_date = job.get("end_date")
 
             if start_date is None or end_date is None:
-                start_date, end_date = self.repository.date_bounds_for_recalculate(
+                first_day, last_day = self.repository.date_bounds_for_recalculate(
                     source_account_ref=job["source_account_ref"],
                     store_id=job["store_id"],
                     item_ids=item_ids,
                 )
+                start_date = start_date if start_date is not None else first_day
+                end_date = end_date if end_date is not None else last_day
 
-            if start_date is None or end_date is None:
+            if start_date is None or end_date is None or start_date > end_date:
                 self.repository.mark_job_succeeded(
                     job_id=job_id,
                     start_date=start_date,
@@ -348,31 +352,20 @@ class BusinessRulesService:
                 end_date=end_date,
             )
 
-            from app.modules.integration_sync.data_pages_business_rules_v2 import (
-                DataPagesRealSyncRunner as DataPagesBusinessRulesV2Runner,
-            )
-
-            daily_sales_rows = 0
-            order_profit_rows = 0
-
-            for business_date in dates:
-                runner = DataPagesBusinessRulesV2Runner(
-                    session=self.session,
-                    client=None,
-                    source_account_ref=job["source_account_ref"],
-                    business_date=business_date,
-                    page_size=DEFAULT_PAGE_SIZE,
-                    campaign_type=DEFAULT_CAMPAIGN_TYPE,
-                    max_advertisers=DEFAULT_MAX_ADVERTISERS,
-                )
-                daily_sales_rows += runner._refresh_daily_sales_mart()
-                order_profit_rows += runner._refresh_order_profit_mart()
+            daily_sales_rows = order_profit_rows = changed_days = 0
+            for day in sorted(set(dates)):
+                if not start_date <= day <= end_date:
+                    raise ValueError("COMMISSION_DATE_OUT_OF_SCOPE")
+                n, groups = manual.apply_day(self.session, job, day)
+                daily_sales_rows += n
+                order_profit_rows += groups
+                changed_days += int(n > 0)
 
             self.repository.mark_job_succeeded(
                 job_id=job_id,
                 start_date=start_date,
                 end_date=end_date,
-                days_recalculated=len(dates),
+                days_recalculated=changed_days,
                 daily_sales_rows=daily_sales_rows,
                 order_profit_rows=order_profit_rows,
             )

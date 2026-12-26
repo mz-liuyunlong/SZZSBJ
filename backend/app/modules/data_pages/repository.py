@@ -55,6 +55,7 @@ from app.modules.data_pages.models import (
     WalmartListingInventoryDailyFact,
 )
 from app.modules.data_pages.sales_report_sort import sql_order
+from app.modules.sku_detail.alias_resolution import current_people_lookup
 from app.modules.walmart_monitor.models import (
     RawWalmartMonitorEvent,
     WalmartMonitorListingCurrent,
@@ -81,6 +82,7 @@ LISTING_SEARCH_COLUMNS: dict[str, ColumnElement[str | None]] = {
 }
 
 
+# Compatibility for existing readers; new person resolution uses the shared lookup.
 PRODUCT_INFO_CURRENT = table(
     "dwd_lingxing_sku_product_info_current",
     sql_column("source_account_ref", String()),
@@ -1118,7 +1120,7 @@ class ListingManagementRepository:
         search_field: str,
         keyword: str,
         batch_values: str,
-    ) -> tuple[int, int, int, int, int, int, int]:
+    ) -> tuple[int, int, int, int, int, int, int, int]:
         statement = self._filtered_listing_statement(
             account_refs=account_refs,
             store_id=store_id,
@@ -1138,6 +1140,16 @@ class ListingManagementRepository:
             batch_values=batch_values,
         )
         base = statement.order_by(None).subquery()
+
+        archived_condition = (
+            select(ListingArchiveState.listing_id)
+            .where(
+                ListingArchiveState.listing_id == base.c.id,
+                ListingArchiveState.is_archived.is_(True),
+            )
+            .correlate(base)
+            .exists()
+        )
 
         online_condition = func.coalesce(base.c.wfs_available_quantity, 0) > 0
         buybox_exception_condition = _listing_buybox_exception_condition(
@@ -1164,6 +1176,7 @@ class ListingManagementRepository:
                 func.coalesce(func.sum(case((resold_warning_condition, 1), else_=0)), 0),
                 func.coalesce(func.sum(case((strike_price_exception_condition, 1), else_=0)), 0),
                 func.coalesce(func.sum(case((listing_exception_condition, 1), else_=0)), 0),
+                func.count().filter(archived_condition),
             ).select_from(base)
         ).one()
 
@@ -1175,6 +1188,7 @@ class ListingManagementRepository:
             int(row[4] or 0),
             int(row[5] or 0),
             int(row[6] or 0),
+            int(row[7] or 0),
         )
 
     def listing_complete_facet_batch(
@@ -1257,7 +1271,7 @@ class ListingManagementRepository:
         base = statement.order_by(None).subquery()
 
         store_value = func.coalesce(base.c.store_name, base.c.store_id)
-        owner_value = func.coalesce(base.c.owner_name, base.c.owner_ref, base.c.owner_uid)
+        owner_value = base.c.owner_name
         product_type_value = base.c.effective_category
 
         store_rows = self.session.execute(
@@ -1362,26 +1376,7 @@ class ListingManagementRepository:
         }
 
     def _owner_lookup(self):
-        return (
-            select(
-                PRODUCT_INFO_CURRENT.c.source_account_ref.label("source_account_ref"),
-                PRODUCT_INFO_CURRENT.c.lingxing_sku_code.label("lingxing_sku_code"),
-                func.max(PRODUCT_INFO_CURRENT.c.owner_uid).label("owner_uid"),
-                func.max(PRODUCT_INFO_CURRENT.c.owner_name).label("owner_name"),
-                func.max(PRODUCT_INFO_CURRENT.c.product_developer_uid).label(
-                    "product_developer_uid"
-                ),
-                func.max(PRODUCT_INFO_CURRENT.c.product_developer_name).label(
-                    "product_developer_name"
-                ),
-            )
-            .where(PRODUCT_INFO_CURRENT.c.lingxing_sku_code.is_not(None))
-            .group_by(
-                PRODUCT_INFO_CURRENT.c.source_account_ref,
-                PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-            )
-            .subquery()
-        )
+        return current_people_lookup()
 
     def _filtered_listing_statement(
         self,
@@ -1404,6 +1399,8 @@ class ListingManagementRepository:
         batch_values: str,
     ):
         owner_lookup = self._owner_lookup()
+
+        owner_display_value = func.coalesce(owner_lookup.c.owner_name, owner_lookup.c.owner_uid)
         # The current monitor row only contains a successfully published
         # observation. Read its ORIGINAL parsed fields from immutable RAW.
         monitor_raw_parsed = RawWalmartMonitorEvent.payload_json["final_observation"][
@@ -1538,7 +1535,7 @@ class ListingManagementRepository:
                 ListingWfsFirstStock.launch_date_cn,
                 ListingWfsFirstStock.first_wfs_seen_at_utc,
                 owner_lookup.c.owner_uid,
-                owner_lookup.c.owner_name,
+                owner_display_value.label("owner_name"),
                 owner_lookup.c.product_developer_uid,
                 owner_lookup.c.product_developer_name,
                 effective_title.label("effective_title"),
@@ -1583,7 +1580,8 @@ class ListingManagementRepository:
                 and_(
                     owner_lookup.c.source_account_ref
                     == ListingManagementCurrentMart.source_account_ref,
-                    owner_lookup.c.lingxing_sku_code == ListingManagementCurrentMart.local_sku,
+                    owner_lookup.c.lingxing_sku_code
+                    == func.lower(func.trim(ListingManagementCurrentMart.local_sku)),
                 ),
             )
             .outerjoin(
@@ -1634,17 +1632,10 @@ class ListingManagementRepository:
 
         owner_values = _csv_values(owner_ref)
         if owner_values:
-            owner_display_value = func.coalesce(
-                owner_lookup.c.owner_name,
-                ListingManagementCurrentMart.owner_ref,
-                owner_lookup.c.owner_uid,
-            )
             statement = statement.where(
                 or_(
                     owner_lookup.c.owner_uid.in_(owner_values),
-                    owner_lookup.c.owner_name.in_(owner_values),
-                    ListingManagementCurrentMart.owner_ref.in_(owner_values),
-                    owner_display_value.in_(owner_values),
+                    func.coalesce(owner_display_value, "未分配").in_(owner_values),
                 )
             )
 

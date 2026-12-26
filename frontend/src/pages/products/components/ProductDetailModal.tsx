@@ -123,15 +123,14 @@ function DetailFieldGrid({ items }: { items: DetailFieldItem[] }) {
 function calculationFallback(row: ProductManagementRow) {
   if (row.rootMissingCodes.some((code) => [
     "missing_purchase_cost",
+    "missing_first_leg_cost",
     "missing_gross_weight",
     "missing_package_dimensions",
   ].includes(code))) return "缺基础数据";
   return row.calculationStatus === "invalid_denominator" ? "规则异常" : "无法计算";
 }
 
-const withUnit = (value: string | null | undefined, unit: string) => (
-  value == null ? null : `${value} ${unit}`
-);
+
 
 
 
@@ -294,10 +293,10 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
           <DetailFieldGrid
             items={[
               { label: "产品采购价", value: row.purchasePrice },
-              { label: "头程运费", value: row.firstLegFreight ?? calculationFallback(row) },
               {
-                label: "头程计费重",
-                value: withUnit(row.pricingBreakdown?.firstLegChargeableWeightKg, "kg"),
+                label: "头程运费",
+                value: row.firstLegFreight ?? calculationFallback(row),
+                extra: "来源：领星，按人民币折算展示",
               },
               {
                 label: "每日仓储费",

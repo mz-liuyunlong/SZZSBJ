@@ -881,10 +881,6 @@ class SyncRunExecutionService:
                             and error.code == "DATA_PAGES_SEM_SPEND_UNATTRIBUTED"
                         ):
                             try:
-                                # Serialize changes to the same daily gross profit as WFS replay.
-                                from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
-                                lock_sem_mart(self.session, active_run.source_account_ref,
-                                              error.business_date or business_date)
                                 recover_standard_ad_spend(
                                     self.session,
                                     active_run.source_account_ref,
