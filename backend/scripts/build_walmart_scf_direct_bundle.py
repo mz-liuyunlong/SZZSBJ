@@ -22,6 +22,7 @@ import zipfile
 
 MODULES = (
     "_catalog_base.py",
+    "client.py",
     "cloud_contracts.py",
     "cloud_executor.py",
     "cloud_safety.py",
@@ -40,6 +41,7 @@ MODULES = (
     "misc_catalog.py",
     "operations_catalog.py",
     "payment_catalog.py",
+    "planner.py",
     "public_wire.py",
     "recon_catalog.py",
     "reports_catalog.py",

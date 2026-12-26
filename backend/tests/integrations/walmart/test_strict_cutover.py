@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -101,3 +105,32 @@ def test_business_factory_has_no_store_server_fallback(monkeypatch):
     monkeypatch.setenv("WFS_CREATION_MODE", "batch")
     assert gateway.get_creation_gateway().code == "WFS_GATEWAY_UNAVAILABLE"
     assert not hasattr(gateway, "_store_server_gateway")
+
+
+def test_executor_imports_from_packaged_sources_only(tmp_path):
+    from scripts import build_walmart_scf_direct_bundle as bundle
+
+    root = Path(bundle.__file__).resolve().parents[1]
+    archive = tmp_path / "executor.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        for parent in ("app", "app/integrations", "app/integrations/walmart"):
+            output.writestr(f"{parent}/__init__.py", "")
+        output.writestr("index.py", bundle.ENTRYPOINT)
+        for module in bundle.MODULES:
+            path = bundle.PACKAGE / module
+            output.write(root / path, path.as_posix())
+
+    # No checkout or PYTHONPATH to mask a missing transitive dependency.
+    probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import index
+assert callable(index.main_handler)
+assert not any(name.endswith((".token_broker", ".token_client")) for name in sys.modules)
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-c", probe, str(archive)],
+        cwd=tmp_path,
+        check=True,
+        timeout=30,
+    )
