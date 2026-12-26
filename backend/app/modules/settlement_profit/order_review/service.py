@@ -899,8 +899,19 @@ def transaction_types(session: Session) -> list[TransactionTypeRead]:
     )
     size = func.octet_length(cast(line.transaction_types, Text))
     limit = literal(768, literal_execute=True)
-    arrays = current.where(size <= limit).union(current.where(size > limit)).subquery()
-    # UNION 先合并相同数组，展开后不同数组仍可能共享类型。
+    # 短数组重复率高。沿 (来源, 数组) 索引每次只取严格大于上一组的首行，
+    # 避免 PostgreSQL 14 对所有当前行回表并将宽数组排序落盘。
+    small = current.where(size <= limit).order_by(line.transaction_types).limit(1)
+    first = small.subquery()
+    groups = select(first.c.transaction_types).cte("type_groups", recursive=True)
+    following = (
+        small.where(line.transaction_types > groups.c.transaction_types).correlate(groups).lateral()
+    )
+    groups = groups.union_all(
+        select(following.c.transaction_types).select_from(groups).join(following, true())
+    )
+    # 长数组仍全量保留，展开后按原规则去重，跨组共享的类型只返回一次。
+    arrays = select(groups.c.transaction_types).union_all(current.where(size > limit)).subquery()
     element = (
         func.jsonb_array_elements_text(arrays.c.transaction_types)
         .table_valued("value")
