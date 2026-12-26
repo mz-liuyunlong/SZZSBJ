@@ -51,6 +51,18 @@ class WalmartBillLine(Base):
         ),
         Index("ix_walmart_bill_lines_store_lx_line", "store_id", "lx_line_id"),
         Index("ix_walmart_bill_lines_store_posted", "store_id", "posted_date"),
+        Index(
+            "ix_ods_lingxing_walmart_bill_lines_sem_stores",
+            "source_account_ref",
+            "store_id",
+            postgresql_where=text(
+                "transaction_type = 'Campaigns' "
+                "AND transaction_description = 'SEM Marketing' "
+                "AND amount_type = 'SEM Marketing Fee' "
+                "AND delete_flag = 0 "
+                "AND missing_since IS NULL"
+            ),
+        ),
         Index("ix_walmart_bill_lines_store_report", "store_id", "report_key"),
         CheckConstraint("store_id ~ '^[0-9]+$'", name="store_id_digits"),
         CheckConstraint("delete_flag IN (0, 1)", name="delete_flag"),

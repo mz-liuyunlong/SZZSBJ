@@ -28,7 +28,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
 
-from sqlalchemy import Date, case, cast, func, or_, select, tuple_
+from sqlalchemy import Date, case, cast, func, literal, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.data_pages.listing_info import like_pattern, listing_info, owner_keys, sku_keys
@@ -428,13 +428,14 @@ def sem_stores(session: Session) -> list[SemStore]:
     line = WalmartBillLine
     record = WalmartSemBillingRecord
     perf = WalmartSemPerformanceDaily
+    # 固定业务常量在执行时渲染，通用预编译计划也能匹配账单局部索引。
     queries = (
         select(line.store_id).where(
             line.source_account_ref == SOURCE_REF,
-            line.transaction_type == SEM_TRANSACTION_TYPE,
-            line.transaction_description == SEM_DESCRIPTION,
-            line.amount_type == SEM_AMOUNT_TYPE,
-            line.delete_flag == 0,
+            line.transaction_type == literal(SEM_TRANSACTION_TYPE, literal_execute=True),
+            line.transaction_description == literal(SEM_DESCRIPTION, literal_execute=True),
+            line.amount_type == literal(SEM_AMOUNT_TYPE, literal_execute=True),
+            line.delete_flag == literal(0, literal_execute=True),
             line.missing_since.is_(None),
         ),
         select(record.store_id).where(
