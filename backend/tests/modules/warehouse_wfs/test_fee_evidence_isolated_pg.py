@@ -1,4 +1,4 @@
-"""Opt-in integration test; only a private, disposable Unix-socket PG instance."""
+"""Opt-in integration test; only a private, disposable PG instance."""
 
 import json
 import os
@@ -18,20 +18,26 @@ from app.modules.warehouse_wfs.evidence_schemas import EvidencePage, EvidenceQue
 @pytest.fixture
 def isolated_session() -> Iterator[Session]:
     socket = os.environ.get("WFS_EVIDENCE_TEST_SOCKET")
-    if not socket:
-        pytest.skip("private WFS evidence PostgreSQL fixture not started")
-    path = Path(socket).resolve()
-    assert path.parent.name.startswith("szzsbj-wfs-evidence.") and path.name == "socket"
-    assert path.parent.parent == Path("/tmp").resolve()
-    assert path.is_dir()
-    engine = create_engine(
-        URL.create(
-            "postgresql+psycopg",
-            username="fixture",
-            database="postgres",
-            query={"host": str(path), "port": "55467"},
+    loopback = os.getenv("WFS_TEST_CLUSTER")
+    if loopback:
+        from ._private_pg import private_engine
+
+        engine = private_engine()
+    else:
+        if not socket:
+            pytest.skip("private WFS evidence PostgreSQL fixture not started")
+        path = Path(socket).resolve()
+        assert path.parent.name.startswith("szzsbj-wfs-evidence.") and path.name == "socket"
+        assert path.parent.parent == Path("/tmp").resolve()
+        assert path.is_dir()
+        engine = create_engine(
+            URL.create(
+                "postgresql+psycopg",
+                username="fixture",
+                database="postgres",
+                query={"host": str(path), "port": "55467"},
+            )
         )
-    )
     with Session(engine) as session:
         assert session.execute(text("SELECT current_user")).scalar_one() == "fixture"
         for ddl in [
@@ -306,8 +312,8 @@ def test_protected_wfs_history(isolated_session, monkeypatch):
     if not root.exists():
         root = Path(__file__).resolve().parents[3] / "alembic/versions"
     with Operations.context(MigrationContext.configure(s.connection())):
-        run_path(str(next(root.glob("20261225_0149_base_data_linkage.py"))))["upgrade"]()
-        migration = run_path(str(next(root.glob("20261225_0150_wfs_operating_rates.py"))))
+        run_path(str(next(root.glob("20261226_0152_base_data_linkage.py"))))["upgrade"]()
+        migration = run_path(str(next(root.glob("20261226_0153_wfs_operating_rates.py"))))
         migration["upgrade"]()
         migration["downgrade"]()
         migration["upgrade"]()
@@ -429,7 +435,7 @@ def test_protected_wfs_history(isolated_session, monkeypatch):
     assert not confirmed_nonstandard(active_rates(s, "a", day(12)), key)
 
 
-def test_two_workers_and_new_generation(isolated_session):
+def test_two_workers_and_new_generation(isolated_session, monkeypatch):
     """Use two real connections to the disposable fixture, never an app URL."""
     from runpy import run_path
 
@@ -441,6 +447,9 @@ def test_two_workers_and_new_generation(isolated_session):
     root = Path.cwd() / "alembic/versions"
     if not root.exists():
         root = Path(__file__).resolve().parents[3] / "alembic/versions"
+    from app.modules.base_data_linkage import release_policy
+
+    monkeypatch.setattr(release_policy, "WFS_PERIOD_RELEASED", True)
     schema = "lease_" + uuid4().hex
     engine = isolated_session.get_bind()
     with Session(engine) as a, Session(engine) as b:
@@ -449,7 +458,7 @@ def test_two_workers_and_new_generation(isolated_session):
             db.execute(text(f"SET search_path TO {schema}"))
             db.execute(text("SET lock_timeout='2s'"))
         with Operations.context(MigrationContext.configure(a.connection())):
-            run_path(str(next(root.glob("20261225_0149_base_data_linkage.py"))))["upgrade"]()
+            run_path(str(next(root.glob("20261226_0152_base_data_linkage.py"))))["upgrade"]()
         a.commit()
         try:
 

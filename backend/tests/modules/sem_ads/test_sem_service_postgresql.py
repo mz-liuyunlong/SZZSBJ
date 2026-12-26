@@ -427,3 +427,20 @@ def test_sem_stores_lists_stores_with_any_sem_data(session: Session) -> None:
         (STORE_A, "SYN01-合成店"),
         (STORE_B, None),
     ]
+
+
+def test_store_options_preserve_single_sources_and_exclusions(session: Session) -> None:
+    bill_line(session, "2030-05-01", "-1.00", store=STORE_B)
+    bill_line(session, "2030-05-02", "-1.00", store=STORE_B)
+    perf(session, "2031-01-10", "9001", "90000001", "SYN-SKU-1", "3.00")
+    excluded = "990000000000000105"
+    bill_line(session, "2030-05-03", "-1.00", store=excluded)
+    session.flush()
+    row = session.scalars(select(WalmartBillLine).where(WalmartBillLine.store_id == excluded)).one()
+    row.delete_flag = 1
+    session.flush()
+    assert [s.store_id for s in service.sem_stores(session)] == [STORE_A, STORE_B]
+    row.delete_flag = 0
+    row.source_account_ref = "other"
+    session.flush()
+    assert [s.store_id for s in service.sem_stores(session)] == [STORE_A, STORE_B]

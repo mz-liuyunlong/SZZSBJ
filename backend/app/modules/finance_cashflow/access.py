@@ -132,14 +132,10 @@ def journal_access(
             raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
         if has_permission(principal, "*"):
             accounts = frozenset({"*"})
-        elif principal.user_id.isdecimal():
-            accounts = frozenset(
-                RbacRepository(session).resolve_user_data_scope(
-                    user_id=int(principal.user_id), scope_type="cash_account"
-                )
-            )
         else:
-            accounts = frozenset()
+            accounts = frozenset(
+                RbacRepository(session).resolve_business_scope(principal, scope_type="cash_account")
+            )
         access = JournalAccess(principal, accounts)
         if not accounts or (global_only and not access.full):
             denied()

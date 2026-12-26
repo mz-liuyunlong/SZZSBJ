@@ -6,8 +6,10 @@ from typing import Any
 from sqlalchemy import text
 
 from app.modules.after_sales.classification import AfterSalesReasonClassifier
+from app.modules.base_data_linkage import release_policy
 from app.modules.integration_sync.data_pages_business_rules_v2 import (
     DAILY_SALES_V2_VERSION,
+    _low_price_delivery_surcharge,
 )
 from app.modules.integration_sync.data_pages_business_rules_v3 import (
     DataPagesRealSyncRunner as HistoricalAdRunner,
@@ -160,7 +162,9 @@ class DataPagesRealSyncRunner(HistoricalAdRunner):
                     first,
                     replay,
                     expected_calc_version=DAILY_SALES_V2_VERSION,
-                    surcharge_for=None,
+                    surcharge_for=None
+                    if release_policy.use_order_prices()
+                    else _low_price_delivery_surcharge,
                 )
                 if day == current_day:
                     current_daily_rows = daily_rows

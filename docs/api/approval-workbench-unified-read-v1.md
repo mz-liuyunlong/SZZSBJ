@@ -12,3 +12,7 @@ SOP: enter workbench or refresh; wait for the page result; click any new-product
 
 <!-- NP_REVIEW_WORKBENCH_PRELOAD_V1 -->
 Evaluation review current-page preload (local candidate): `review_details.preloaded` contains the same authorized review detail fields (snapshot, evidence, events, version) and a read model shaped like `PurchasePageRead`, with `unit_purchase_cost_cny=null`. Current Listing and operating data reuse the existing page-bounded purchase batch readers and read-only source scope; they are not the immutable review snapshot. Only exact account/store/Item ID and authorized review application/version/status/applicant are joined. Normal valid-cache drawer opens make no detail GET; missing/invalid cache keeps the old guarded fetch path. Direct review actions keep their fresh read and existing versioned review endpoint. No new endpoint, database write, external provider call or scoring change. List latency and full project tests pending local acceptance.
+
+## 待审与补充材料
+
+系统超管的待审视图包含未分配审核人的历史 WFS 待审记录。待补充记录允许系统超管代提交，仍检查当前版本和业务状态，并记录实际操作人。普通用户保留原动作和申请人限制。详见[权限交接](../delivery/permissions-only/business-super-admin.md)。

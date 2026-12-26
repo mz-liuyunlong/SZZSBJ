@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "20261225_0150_wfs_operating_rates"
-down_revision = "20261225_0149_base_data_linkage"
+revision = "20261226_0153_wfs_operating_rates"
+down_revision = "20261226_0152_base_data_linkage"
 branch_labels = None
 depends_on = None
 

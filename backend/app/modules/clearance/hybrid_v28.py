@@ -650,11 +650,18 @@ def review_application(
 
 
 def cancel_application(
-    read: Session, write: Session, app_id: UUID, accounts: frozenset[str], actor: str, note: str
+    read: Session,
+    write: Session,
+    app_id: UUID,
+    accounts: frozenset[str],
+    actor: str,
+    note: str,
+    *,
+    allow_other_applicant: bool = False,
 ):
-    if read is write:
-        return original.cancel_application(read, app_id, accounts, actor, note)
-    return original.cancel_application(write, app_id, accounts, actor, note)
+    return original.cancel_application(
+        write, app_id, accounts, actor, note, allow_other_applicant=allow_other_applicant
+    )
 
 
 def complete_application(

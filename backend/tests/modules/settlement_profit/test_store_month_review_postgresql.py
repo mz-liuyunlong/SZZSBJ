@@ -1454,3 +1454,24 @@ def test_an_assignment_survives_the_report_arriving_and_revoking_switches_to_aut
     revoked = session.get(SettlementOrderAdjustment, done.adjustment.id)
     assert revoked.status == "revoked" and revoked.revoke_reason != "source_removed"
     assert reconcile_status(session) == "ok"
+
+
+def test_super_admin_can_finish_own_store_review(session):
+    seed(session)
+    target = item(session, "discount_back").id
+    do_review(session, "store_item", [target], "first", "pass", "17", "first")
+    result = review.review(
+        session,
+        "store_item",
+        ReviewRequest(
+            items=[{"id": target, "expected_version": item(session, "discount_back").version}],
+            stage="final",
+            decision="pass",
+        ),
+        actor="17",
+        actor_role="review2",
+        request_id="req",
+        idempotency_key="final",
+        allow_same_reviewer=True,
+    )
+    assert result.items[0].review_status == "final_passed"

@@ -22,6 +22,9 @@ DAY_FILTER = """
  AND k.cost_quantity>0 AND lower(trim(coalesce(k.platform_code,'10008'))) IN ('walmart','10008')
  AND (SELECT abs(r.charged_base-r.standard_base)>:eps
              OR k.wfs_fee_source='wfs_anomaly_period'
+             OR (k.wfs_fee_source='product_management'
+                 AND coalesce(k.source_lineage_json->'wfs_order_surcharge_v1'->>'state','')
+                     IN ('','retained','partial'))
       FROM ops_wfs_operating_rates r
       WHERE r.source_account_ref=k.source_account_ref
         AND r.store_id=k.store_id AND r.item_id=k.item_id
@@ -88,7 +91,7 @@ def adjust(row, rates, evidence):
             raise ValueError("WFS_MISSING_RATE_HISTORY")
         return
     normal = rates[k] is None
-    if normal and not was:
+    if normal and not was and row["wfs_fee_source"] != "product_management":
         return
     qty = row["cost_quantity"]
     old = row["wfs_fee_total_amount"]
@@ -107,15 +110,15 @@ def adjust(row, rates, evidence):
         raise ValueError("WFS_BOOK_REQUIRES_REVIEW")
     eligible = rates.eligibility[k]
     old_extra = row["wfs_low_price_surcharge_amount"]
-    disputed = bool(row["sample_qty"] or row["sales_qty"] != qty)
+    disputed = lp.disputed_sale(row)
     extra, proof = lp.decide(row, evidence, eligible, row, disputed)
     if proof["state"] in ("partial", "retained"):
-        if lp.retained(row, row) is None:
-            raise ValueError("WFS_UNVERIFIED_PREVIOUS_EXTRA")
-        extra = old_extra
-        proof = dict(proof, state="retained", units=str(int(extra)))
+        # Reject corrupt books, but never override a newly verified partial amount.
+        lp.booked_extra(row, row)
     rate = refine_row(rates, row, extra, disputed)
-    basis = getattr(rates, "normal_today", {}).get(k, row["basis"]) if normal else row["basis"]
+    basis = (
+        getattr(rates, "normal_today", {}).get(k, row["basis"]) if normal and was else row["basis"]
+    )
     charge = basis if normal else rate
     total = (charge * qty + extra).quantize(D("0.0001"), ROUND_HALF_UP)
     unit = (total / qty).quantize(D("0.0001"), ROUND_HALF_UP)
@@ -175,6 +178,10 @@ UPDATE mart_order_profit_sku_day SET
 
 
 def replay_wfs(db, account, day, where, args, rates):
+    from app.modules.base_data_linkage import release_policy
+
+    if not release_policy.allow_wfs_period_write():
+        raise RuntimeError("WFS_PERIOD_PAUSED")
     query = f"""SELECT k.*, ({BASE_UNIT_SQL.replace("d.", "k.")}) AS basis
         FROM mart_daily_sales_item_day k WHERE ({where})
         AND k.cost_quantity>0

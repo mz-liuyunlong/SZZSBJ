@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.modules.base_data_linkage import release_policy
 from app.modules.warehouse_wfs import order_surcharge as lp
 from app.modules.warehouse_wfs.operating_rates import (
     active_rates,
@@ -603,7 +604,9 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
 
         scope = (self.session, self.source_account_ref, self.business_date)
         previous, history = snapshot(*scope)
-        prior_charges = lp.previous_day(*scope)
+        prior_charges = (
+            lp.previous_day(*scope) if previous or release_policy.use_order_prices() else {}
+        )
         now = _now()
         unsupported_verified = int(
             self.session.execute(
@@ -1003,7 +1006,11 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 for key, sales_qty in rolling_sales_map.items()
             }
 
-        protected_rates = history if previous else active_rates(*scope, True)
+        protected_rates = (
+            history
+            if previous or not release_policy.allow_wfs_period_write()
+            else active_rates(*scope, True)
+        )
         if ACTUAL_WFS_SALES_DATE_RELEASED:
             actual_wfs_map = load_actual_sales_costs(
                 self.session,
@@ -1179,7 +1186,12 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
         prior_charges=None,
     ):
         mart_rows = list(mart_rows)
-        evidence = lp.load_day(self.session, self.source_account_ref, self.business_date, mart_rows)
+        order_prices = release_policy.use_order_prices()
+        evidence = (
+            lp.load_day(self.session, self.source_account_ref, self.business_date, mart_rows)
+            if order_prices
+            else {}
+        )
         for row in mart_rows:
             cost_quantity = _decimal(row["cost_quantity"]) or Decimal("0")
             sales = _decimal(row["sales_amount"]) or Decimal("0")
@@ -1285,16 +1297,28 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             k = lp.key(row)
             exempt = confirmed_nonstandard(protected_rates, k)
             standard = False if exempt else getattr(cost, "standard_item", None)
-            if protected_base is not None and k in getattr(protected_rates, "standard", ()):
-                standard = True
+            if k in getattr(protected_rates, "eligibility", {}):
+                standard = protected_rates.eligibility[k]
             old = row if scoped else (prior_charges or {}).get(k)
-            low_price_surcharge, proof = lp.decide(
-                row, evidence.get(k), standard, old, sample_disputed
-            )
-            if proof["state"] in ("retained", "partial"):
+            if protected_base is not None and not release_policy.allow_wfs_period_write():
+                # Freeze a previously published period, including the paid surcharge.
+                low_price_surcharge = lp.booked_extra(row, old)
+                proof = (old.get("source_lineage_json") or {}).get(lp.PROOF) or {
+                    "state": "retained",
+                    "covered": "0",
+                    "units": str(int(low_price_surcharge)),
+                }
+            elif order_prices:
+                low_price_surcharge, proof = lp.decide(
+                    row, evidence.get(k), standard, old, sample_disputed or lp.disputed_sale(row)
+                )
+            else:
+                low_price_surcharge = _low_price_delivery_surcharge(sales, sales_qty)
+                proof = None
+            if proof and proof["state"] in ("retained", "partial"):
                 missing.append(lp.PENDING)
                 warnings.append(lp.PENDING)
-            if protected_base is not None and not scoped:
+            if protected_base is not None and release_policy.allow_wfs_period_write():
                 from app.modules.warehouse_wfs.rate_replay import refine_row
 
                 protected_base = refine_row(

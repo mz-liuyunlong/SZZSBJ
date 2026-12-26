@@ -412,6 +412,7 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     source_reads = []
     from app.modules.warehouse_wfs import order_surcharge
 
+    monkeypatch.setattr(v2_module.release_policy, "WFS_PERIOD_RELEASED", True)
     prices = [Decimal(9), Decimal(9)]
     monkeypatch.setattr(
         order_surcharge,
@@ -560,6 +561,28 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     assert captured[-1]["wfs_total"] == Decimal("10")
     assert captured[-1]["wfs_low_price_surcharge"] == Decimal("0")
     assert captured[-1]["gross_profit"] == Decimal("1.1")
+
+    # Daily refresh and a scoped replay must both adopt newly covered paid lines.
+    monkeypatch.setattr(v2_module, "active_rates", lambda *_: {})
+    row.update(
+        sales_qty=3, cost_quantity=3, gross_sales_qty=3, sales_amount=30, gross_sales_amount=30
+    )
+    monkeypatch.setattr(
+        order_surcharge,
+        "load_day",
+        lambda *a: {
+            ("store-a", "item-a", "msku-a"): ([(Decimal(1), p) for p in prices], 3, Decimal(3))
+        },
+    )
+    for amounts, expected in [([8], 1), ([8, 9], 2), ([8, 9, 13], 2), ([10, 10, 10], 0)]:
+        prices[:] = [Decimal(p) for p in amounts]
+        runner._refresh_daily_sales_mart()
+        assert captured[-1]["wfs_low_price_surcharge"] == expected
+    monkeypatch.setattr(v2_module.release_policy, "WFS_PERIOD_RELEASED", False)
+    monkeypatch.setattr(order_surcharge, "load_day", lambda *a: pytest.fail("order prices paused"))
+    monkeypatch.setattr(v2_module, "active_rates", lambda *a: pytest.fail("period rates paused"))
+    runner._refresh_daily_sales_mart()
+    assert captured[-1]["wfs_low_price_surcharge"] == 0
 
 
 def test_wfs_experimental_cost_path_preserves_main_stop_loss() -> None:

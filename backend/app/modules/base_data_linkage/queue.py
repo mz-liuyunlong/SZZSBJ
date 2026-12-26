@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.modules.base_data_linkage import release_policy
 from app.modules.base_data_linkage.models import change_intents, recalc_work
 
 QueueKind = Literal["intent", "work"]
@@ -282,6 +283,8 @@ def _released(
 
 
 def wfs_row(table, account):
+    if not release_policy.allow_wfs_period_write():
+        return sa.false()
     c = table.c
     return (
         c.source_kind == "wfs_rate"

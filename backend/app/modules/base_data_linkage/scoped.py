@@ -51,6 +51,8 @@ def scope(db, p):
 
 
 def process(db, claim, p):
+    if not q.release_policy.allow_wfs_period_write():
+        raise RuntimeError("WFS_PERIOD_PAUSED")
     account = claim.source_account_ref
     if p["source_account_ref"] != account:
         raise ValueError(ERR)
@@ -100,6 +102,8 @@ def process(db, claim, p):
 
 
 def replay(db, p, day):
+    if not q.release_policy.allow_wfs_period_write():
+        raise RuntimeError("WFS_PERIOD_PAUSED")
     account = p["source_account_ref"]
     lock_sem_mart(db, account, day)
     where, args, _, _ = scope(db, p)

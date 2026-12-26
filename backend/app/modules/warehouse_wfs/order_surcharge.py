@@ -102,6 +102,24 @@ def retained(row, old):
     )
 
 
+def disputed_sale(row):
+    from app.modules.integration_sync.data_pages_sample_isolation import SAMPLE_CONFLICT_WARNING
+
+    return (
+        (row.get("sales_qty") or 0) + (row.get("sample_qty") or 0) != row.get("cost_quantity")
+        or (row.get("sample_amount") or 0) > (row.get("gross_sales_amount") or 0)
+        or SAMPLE_CONFLICT_WARNING in (row.get("calculation_warnings_json") or [])
+    )
+
+
+def booked_extra(row, old):
+    """Only reuse an amount reconciled to the same sale and a known fee basis."""
+    value = retained(row, old)
+    if value is None:
+        raise ValueError("WFS_UNVERIFIED_PREVIOUS_EXTRA")
+    return value
+
+
 def decide(row, evidence, standard, old=None, disputed=False):
     """Return one replacement total. Never add a new amount to a booked amount."""
     qty = D(row["sales_qty"] or 0)
@@ -148,7 +166,9 @@ def decide(row, evidence, standard, old=None, disputed=False):
             low = D(0)
         state = "partial"
         if previous is not None:
-            if prior.get("state") != "partial" or previous > low * ADDON:
+            if previous > low * ADDON or (
+                prior.get("state") != "partial" and previous == low * ADDON
+            ):
                 low, state = previous / ADDON, "retained"
     proof = {"state": state, "units": str(int(low)), "covered": str(int(covered))}
     if raw:
