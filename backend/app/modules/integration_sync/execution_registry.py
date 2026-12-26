@@ -46,6 +46,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("woocommerce", "woocommerceProducts"): "woo",
     ("woocommerce", "woocommerceAutoPublish"): "woo_publish",
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
+    ("internal", "baseDataOperatingLinkage"): "base_data_linkage",
     ("feishu", "financeApprovalInstances"): "feishu",
     ("walmart", "walmartAdsBilling"): "ads_billing",
     ("walmart", "walmartSemAds"): "walmart_sem",

@@ -1162,6 +1162,17 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
         return _decimal(value) or DEFAULT_STORE_COMMISSION_RATE
 
     def _refresh_daily_sales_mart(self) -> int:
+        from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+        lock_sem_mart(self.session, self.source_account_ref, self.business_date)
+        from app.modules.integration_sync.wfs_rebuild_guard import booked
+        if booked(self.session, self.source_account_ref, self.business_date):
+            raise ValueError("WFS_RATE_REQUIRES_V4")
+        # These retired writers cannot reproduce sale-day rate history.
+        from app.modules.warehouse_wfs.operating_rates import active_rates
+
+        if active_rates(self.session, self.source_account_ref, self.business_date):
+            raise ValueError("WFS_RATE_REQUIRES_V4")
         now = _now()
         return_status = (
             "provider_permission_403" if self.summary.return_permission_403 else "loaded"
@@ -1326,6 +1337,12 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
         )
 
     def _refresh_order_profit_mart(self) -> int:
+        from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+        lock_sem_mart(self.session, self.source_account_ref, self.business_date)
+        from app.modules.integration_sync.wfs_rebuild_guard import booked
+        if booked(self.session, self.source_account_ref, self.business_date):
+            raise ValueError("WFS_RATE_REQUIRES_V4")
         now = _now()
         self.session.execute(
             text(

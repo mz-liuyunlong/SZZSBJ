@@ -14,6 +14,7 @@ from app.modules.approvals.service import ApprovalService
 from app.modules.iam.global_access import require_global_access
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.warehouse_wfs.automation_service import preview_persisted_wfs_detection
+from app.modules.warehouse_wfs.evidence_router import router as evidence_router
 from app.modules.warehouse_wfs.schemas import (
     WfsFeeAlertListData,
     WfsFeeAlertMeta,
@@ -307,3 +308,6 @@ def mark_wfs_fee_case_recovered(
 ) -> SuccessEnvelope[dict[str, bool], None]:
     WfsFeeAlertService(session).mark_recovered(case_id, payload, account_refs, principal.user_id)
     return success_response(request, data={"updated": True}, meta=None)
+
+
+router.include_router(evidence_router)

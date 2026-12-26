@@ -32,14 +32,17 @@ def sem_source_mode(account: str, day: date) -> str:
     return "history" if day < OFFICIAL_START else "official"
 
 
+def lock_operating_mart(session: Session, account: str) -> None:
+    """Serialize rate publication and daily MART updates for the same account."""
+    session.execute(
+        text("select pg_advisory_xact_lock(hashtextextended(:key,0))"),
+        {"key": f"data-pages-sem-mart:{account}"},
+    )
+
+
 def lock_sem_mart(session: Session, account: str, day: date) -> None:
-    # Account-wide ordering avoids deadlocks between current-day and
-    # refund-affected historical-day replays. The lock is transaction scoped.
-    if account == HISTORY_ACCOUNT and day >= HISTORY_START:
-        session.execute(
-            text("select pg_advisory_xact_lock(hashtextextended(:key,0))"),
-            {"key": f"data-pages-sem-mart:{account}"},
-        )
+    # Retain the date argument for the existing daily and refund writers.
+    lock_operating_mart(session, account)
 
 
 def _money(value: object) -> Decimal:

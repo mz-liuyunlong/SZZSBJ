@@ -1,0 +1,263 @@
+"""V12 targeted regressions. Only disposable PostgreSQL on a private socket."""
+from datetime import date
+from decimal import Decimal as D
+import os
+from pathlib import Path
+from types import SimpleNamespace as N
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from app.modules.base_data_linkage import replay_guard as guard
+from app.modules.warehouse_wfs import billing_mode as bill, rate_replay as replay
+from app.modules.warehouse_wfs.operating_rates import period_rates, active_rates
+from app.modules.warehouse_wfs.anomaly_detection import WfsAnomalyCandidate
+from app.modules.integration_sync import wfs_rebuild_guard as rebuild
+
+DAY = date(2026, 12, 3)
+KEY = ('s','i','m')
+WHERE = 'k.source_account_ref=:account AND k.business_date_la=:day'
+ARGS = dict(account='a',day=DAY,eps=D('.0001'))
+
+@pytest.fixture
+def db():
+    sock = os.getenv("WFS_EVIDENCE_TEST_SOCKET")
+    if not sock:
+        pytest.skip("private WFS test socket required")
+    url = make_url(os.environ["DATABASE_URL"])
+    assert url.host is None and url.database == 'wfs_dev_test' and url.username=='fixture'
+    assert dict(url.query)==dict(host=sock,port="55467") and Path(sock).is_absolute()
+    engine = create_engine(url)
+    try:
+        with engine.connect() as cx:
+            info = cx.execute(text("""select current_user, current_database(), host(inet_server_addr()),
+                current_setting('listen_addresses'),current_setting('data_directory')""")).one()
+            assert tuple(info[:4])==('fixture','wfs_dev_test',None,'')
+            assert Path(info[4]).resolve()==Path(sock).resolve().parent/'data'
+            cx.execute(text("SET LOCAL search_path=pg_temp,pg_catalog"))
+            nums = (set(guard.ROLLUP_AMOUNTS)|set(guard.PROTECTED)) - {
+                'sales_currency_code','ad_spend_currency_code','refund_currency_code'}
+            cx.execute(text("""CREATE TEMP TABLE mart_daily_sales_item_day (
+                id int primary key, source_account_ref text default 'a',store_id text default 's',
+                item_id text default 'i',msku text default 'm',local_sku text default 'k',
+                business_date_la date default '2026-12-03',platform_code text default '10008',
+                sales_currency_code text default 'USD',ad_spend_currency_code text default 'USD',
+                refund_currency_code text default 'USD',wfs_fee_currency_code text default 'USD',
+                wfs_fee_expected_unit_amount numeric default 4.45,wfs_fee_expected_total_amount numeric default 34.50,
+                wfs_fee_unit_amount numeric default 4.45,wfs_fee_source text default 'product_management',
+                source_lineage_json jsonb default '{}',gross_profit_amount numeric default 20,
+                owner_name text default 'original',fx numeric default 7.2,
+                gross_margin numeric, roi numeric, updated_at timestamptz,"""+
+                ','.join(n+' numeric default 0' for n in sorted(nums))+')'))
+            cx.execute(text("""INSERT INTO mart_daily_sales_item_day
+              (id,sales_qty,cost_quantity,sales_amount,wfs_fee_total_amount,wfs_low_price_surcharge_amount,
+               purchase_cost_total_usd,first_leg_cost_total_usd,storage_fee_total_amount)
+              values(1,10,10,89.90,44.50,10,9,1,6)"""))
+            cx.execute(text("CREATE TEMP TABLE mart_order_profit_sku_day AS SELECT * FROM mart_daily_sales_item_day"))
+            cx.execute(text("""CREATE TEMP TABLE ops_wfs_operating_rates (
+               source_account_ref text,store_id text,item_id text,msku text,sale_day date,
+               charged_base numeric,standard_base numeric,low_price_applicable boolean)"""))
+            yield cx
+    finally:
+        engine.dispose()
+
+def observe(db, day, charge, standard, flag=True):
+    db.execute(text("INSERT INTO ops_wfs_operating_rates VALUES ('a','s','i','m',:d,:c,:s,:f)"),
+               dict(d=day,c=charge,s=standard,f=flag))
+
+def selected(db):
+    return db.scalar(text("select count(*) from mart_daily_sales_item_day k where "+WHERE+replay.DAY_FILTER),ARGS)
+
+def change(db):
+    replay.replay_wfs(db,'a',DAY,WHERE,ARGS,period_rates(db,'a',DAY,True))
+
+def facts(monkeypatch):
+    pieces={'o':dict(pn='o',customer='c',qty=10,debit='40.05',gross='89.90',bids=['1'],period='p')}
+    monkeypatch.setattr(replay,'read',lambda *a: {('a',*KEY,str(DAY)):pieces})
+    monkeypatch.setattr(replay.lp,'load_day',lambda *a: {KEY: ([(D(10),D('8.99'))],1,D(10))})
+
+def test_first_drop_and_legacy_replay(db,monkeypatch):
+    facts(monkeypatch)
+    observe(db,DAY,'3.01','3.45')
+    assert selected(db)==1
+    change(db)
+    db.execute(text("UPDATE mart_daily_sales_item_day SET updated_at=NULL"))
+    change(db)
+    d=db.execute(text('select * from mart_daily_sales_item_day')).mappings().one()
+    assert d['updated_at'] is None and d['wfs_fee_expected_unit_amount']==D('3.45')
+    for table in ('mart_daily_sales_item_day','mart_order_profit_sku_day'):
+        r=db.execute(text('select * from '+table)).mappings().one()
+        assert r['wfs_fee_total_amount']==D('40.05') and r['gross_profit_amount']==D('24.45')
+        assert r['wfs_low_price_surcharge_amount']==10 and r['roi']==D('2.445')
+        assert r['owner_name']=='original' and r['fx']==D('7.2')
+        assert (r['purchase_cost_total_usd'],r['first_leg_cost_total_usd'],r['storage_fee_total_amount'])==(9,1,6)
+
+def test_refresh_rounding_before_and_after_old_anomaly(db,monkeypatch):
+    facts(monkeypatch)
+    observe(db,DAY,'3.01','3.45')
+    for expected in (False,True):
+        prev,history=rebuild.snapshot(db,'a',DAY)
+        assert bool(prev)==expected
+        rates=history if prev else active_rates(db,'a',DAY,True)
+        row=db.execute(text("select * from mart_daily_sales_item_day")).mappings().one()
+        fresh=dict(row,wfs_fee_expected_unit_amount=None,wfs_fee_source=None,wfs_fee_total_amount=None)
+        assert replay.refine_row(rates,fresh,10)*10+10==D('40.05')
+        if not expected:
+            change(db)
+        rebuild.verify(db,'a',DAY,prev,rates)
+    assert period_rates(db,'a',date(2026,12,4),True)[KEY]==D('3.01')
+
+def test_same_actual_new_standard_restores(db,monkeypatch):
+    facts(monkeypatch)
+    observe(db,'2026-12-01','4.95','3.45')
+    change(db)
+    assert db.scalar(text('select wfs_fee_total_amount from mart_daily_sales_item_day'))==D('59.50')
+    observe(db,DAY,'4.95','4.95')
+    assert period_rates(db,'a',DAY,True)[KEY] is None and selected(db)==1
+    change(db)
+    assert db.scalar(text("select wfs_fee_source from mart_daily_sales_item_day"))=='product_management'
+    assert db.scalar(text('select wfs_fee_total_amount from mart_daily_sales_item_day'))==D('59.50')
+    assert selected(db)==0
+
+def test_flag_only_change(db,monkeypatch):
+    facts(monkeypatch)
+    observe(db,'2026-12-01','4.95','3.45')
+    change(db)
+    observe(db,DAY,'4.95','3.45',False)
+    change(db)
+    assert db.scalar(text("select wfs_fee_total_amount from mart_order_profit_sku_day"))==D('49.5')
+    assert db.scalar(text("select wfs_low_price_surcharge_amount from mart_daily_sales_item_day"))==0
+
+def test_profit_mismatch_stops_before_update(db,monkeypatch):
+    facts(monkeypatch)
+    observe(db,DAY,'3.01','3.45')
+    db.execute(text('update mart_order_profit_sku_day set gross_profit_amount=999'))
+    with pytest.raises(ValueError,match=guard.ERROR):
+        change(db)
+    assert db.scalar(text('select wfs_fee_total_amount from mart_daily_sales_item_day'))==D('44.50')
+
+def test_zero_qty_does_not_invent_charges(db):
+    observe(db,DAY,'4.95','3.45')
+    db.execute(text('update mart_daily_sales_item_day set cost_quantity=0'))
+    assert selected(db)==0
+    change(db)
+
+def vote(n='o',fee='5.00',settled='2026-12-04',extra='0'):
+    return dict(_order=n,_account='a',_store='s',_origin=1,_settled=settled,_qty='1',
+                _amount=str(D(fee)+D(extra)),_extra=extra,item='i',sku='m',standard='3.45',
+                low_price_applicable=True,value=fee,sale_date=str(DAY),evidence='proof')
+
+def links(rows):
+    return bill.read_links(None,'a','s',[('i','m',r['_order'],'P',D(1),None,D(r['_amount'])) for r in rows])
+
+@pytest.mark.parametrize('bad',[None,0,'4.99','-5.00'])
+def test_unconfirmed_statement_does_not_block_peer(bad):
+    rows=[vote(),vote('ok','4.01',extra='1')]
+    ledger=links(rows)
+    ledger.debits['i','m','o']=bad
+    d=bill.decide(rows+[rows[1]],ledger,'a','s')
+    assert d['i','m','P']==(D('4.01'),1,[rows[1]])
+
+def test_matching_debit_cutoff_is_shared(monkeypatch):
+    seed=vote()
+    peers=[vote(n,'6','2026-12-10') for n in ('a','b')]
+    ledger=links([seed,*peers])
+    monkeypatch.setattr(bill,'load_bill_inputs',lambda *a: (ledger,peers))
+    cutoff=date(2026,12,5)
+    seed['_as_of']=cutoff
+    preview,_=bill.resolve(None,'a','s',[seed],1,as_of=cutoff)
+    saved=bill.prepare_days(None,'a','s',[seed])
+    assert preview==saved.decisions and D(saved[0]['value'])==5
+    assert bill.resolve(None,'a','s',[seed],1)[0]['i','m','P'][0]==6
+    with pytest.raises(ValueError,match='MIXED_CUTOFF'):
+        bill.prepare_days(None,'a','s',[seed,peers[0]])
+
+@pytest.mark.parametrize('cost,flag',[('4.00',True),('3.45',False)])
+def test_preexisting_day_basis_conflict(db,cost,flag):
+    observe(db,DAY,5,cost,flag)
+    decisions=bill.decide([vote()],links([vote()]),'a','s')
+    bill.check_existing(db,'a','s',decisions)
+    assert decisions['i','m','P'][0] is None
+
+def test_last_bill_display_economics():
+    c=WfsAnomalyCandidate('a','s','m',D(9),D(4),D(5),D(100),90,D('888'),'catalog','v')
+    rows=[vote(),vote('low','5',extra='1'),vote('less','3')]
+    decisions=bill.decide(rows,links(rows),'a','s')
+    decisions['i','m','old']=(D(9),1,[vote('old','9','2026-11-01')])
+    x=bill.case_for_period(c,N(unit_fee=D('3.45')),decisions,'i','m')
+    assert (x.sample_orders,x.sample_units,x.mode_count)==(3,3,2)
+    assert x.net_sample_difference==D('2.65')
+    assert x.theoretical_overcharge==x.estimated_sample_overcharge==D('3.10')
+    assert x.rule_version.endswith(':bill12') and c.estimated_sample_overcharge==888
+
+
+def test_ordinary_sql_matches_exact_ledger_once(db):
+    for table, cols in {
+        'fact_walmart_order_items': """source_account_ref text,store_id text,item_id text,msku text,
+            platform_order_no text, reference_no text,quantity numeric,business_date_la date,
+            is_identity_current boolean, source_order_id text""",
+        'fact_walmart_wfs_fee_actual': """source_account_ref text,store_id text,item_id text,msku text,
+            platform_order_no text,sales_num numeric,actual_fee_amount numeric,settlement_date date,
+            currency_code text,collection_id uuid,source_type text""",
+        'ods_lingxing_walmart_bill_lines': """source_account_ref text, store_id text,report_key text,
+            customer_order_no text,purchase_order_no text,customer_order_line_no text,purchase_order_line_no text,
+            partner_gtin text,partner_item_id text,transaction_type text,transaction_description text,
+            amount_type text,ship_qty int, amount numeric,fulfillment_type text,currency_code text,
+            lx_line_id text,raw_request_ref_id text,delete_flag int,missing_since date""",
+        'fact_settlement_order_lines': """source_account_ref text,store_id text,item_id text,msku text,
+            purchase_order_no text,platform_order_no text,period_key text,quantity numeric,order_line_no text,
+            gtin text,wfs_fulfillment_fee_usd numeric,is_current boolean,line_kind text,fulfillment_type text"""
+    }.items():
+        db.execute(text('CREATE TEMP TABLE '+table+' ('+cols+')'))
+    db.execute(text("""INSERT INTO fact_walmart_order_items VALUES
+          ('a','s','i','m','o','cu',2,'2026-12-03',true,'oid')"""))
+    db.execute(text("""INSERT INTO fact_settlement_order_lines VALUES
+          ('a','s','i','m','o','cu','P',1,'1','g',-5,true,'sale','wfs'),
+          ('a','s','i','m','o','cu','P',1,'2','g',-5,true,'sale','wfs')"""))
+    seed=dict(vote(),_qty='2',_amount='10')
+    def run():
+        data=db.execute(text(bill.VOTE_LINKS),dict(a='a',s='s',items=['i']))
+        return bill.decide([seed],bill.read_links(db,'a','s',data),'a','s')
+    assert run()['i','m','P'][0]==5
+    db.execute(text("UPDATE fact_settlement_order_lines SET order_line_no='1'"))
+    assert not run()
+    db.execute(text("""DELETE FROM fact_settlement_order_lines"""))
+    db.execute(text("""INSERT INTO fact_settlement_order_lines VALUES
+          ('a','s','i','m','o','cu','P',2,'1','g',-9.99,true,'sale','wfs')"""))
+    assert not run()
+
+
+def test_projection_keeps_case_money_and_old_evidence(db):
+    from pathlib import Path
+    import ast
+    source=Path(bill.__file__).with_name('service.py').read_text()
+    method,=[n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.FunctionDef) and n.name=='_case_select_sql']
+    sql=ast.literal_eval(method.body[0].value)
+    projection=sql.split("left join lateral (")[-1].split("from ops_wfs_fee_detection_evidence e")[0]
+    import re
+    columns=set(re.findall(r'\be\.([a-z_]+)',projection))
+    stmt=text("""select latest_evidence.* from (values (:v)) as ops_wfs_fee_anomaly_cases(calculation_version)
+              left join lateral ("""+projection+" FROM (SELECT "+','.join('99 as '+n for n in sorted(columns))+
+              ") e) latest_evidence on true")
+    for v,expected in [('original',99),('version:bill12',None)]:
+        r=db.execute(stmt,dict(v=v)).mappings().one()
+        assert r['detected_at']==99
+        for k in ('actual_unit_fee','standard_unit_fee','sample_units','sample_orders',
+                  'theoretical_overcharge','net_sample_difference','mode_count'):
+            assert r[k]==expected
+
+
+def test_wfs_task_excludes_foreign_sales_and_preserves_sku_total(db,monkeypatch):
+    from app.modules.base_data_linkage import scoped, queue
+    facts(monkeypatch)
+    observe(db,DAY,'3.01','3.45')
+    db.execute(text("""insert into mart_daily_sales_item_day
+        (id,item_id,msku,platform_code,sales_qty,cost_quantity,sales_amount,wfs_fee_total_amount,
+        wfs_low_price_surcharge_amount) values (2,'j','other','OTHER',10,10,89.90,44.50,10)"""))
+    db.execute(text("""update mart_order_profit_sku_day set sales_qty=20,sales_amount=179.8,
+        wfs_fee_total_amount=89,wfs_low_price_surcharge_amount=20,gross_profit_amount=40"""))
+    scope=queue.ImpactScope(store_ids=('s',),item_ids=('i',),sku_aliases=('m',),date_from=DAY)
+    scoped.replay(db,dict(source_account_ref='a',source_kind='wfs_rate',old_scope=None,new_scope=scope.payload()),DAY)
+    assert db.scalar(text("SELECT wfs_fee_total_amount FROM mart_daily_sales_item_day WHERE id=2"))==D('44.5')
+    assert db.scalar(text("SELECT gross_profit_amount FROM mart_order_profit_sku_day"))==D('44.45')
+    assert db.scalar(text("SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND granted"))>0

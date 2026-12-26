@@ -659,3 +659,73 @@
 .wfs-fee-alert__summary-card small {
   line-height: 18px;
 }
+
+
+/* WFS tab layout height propagation */
+
+.page-shell:has(> .page-shell__content .wfs-fee-alert-tabs) {
+  overflow: hidden;
+}
+
+.page-shell:has(> .page-shell__content .wfs-fee-alert-tabs)
+> .page-shell__content {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wfs-fee-alert-tabs {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wfs-fee-alert-tabs > .ant-tabs-nav {
+  flex: 0 0 auto;
+}
+
+.wfs-fee-alert-tabs > .ant-tabs-content-holder {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wfs-fee-alert-tabs > .ant-tabs-content-holder
+> .ant-tabs-content {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.wfs-fee-alert-tabs .ant-tabs-tabpane-active {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wfs-fee-alert-tabs .wfs-fee-alert {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.wfs-fee-alert-tabs .wfs-fee-alert__table {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.wfs-fee-alert-tabs .wfs-fee-alert__table .ant-table-body {
+  min-height: 0;
+}

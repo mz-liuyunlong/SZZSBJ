@@ -197,7 +197,7 @@ export const getWfsFeeAlertSummary = (rows: WfsFeeAlertRow[]) => {
     alertSkuCount: rows.length,
     totalOverFee,
     totalRecoveredAmount,
-    pendingAmount: rows.reduce((total, row) => total + getPendingWfsAmount(row), 0),
+    pendingAmount: rows.reduce((sum, row) => sum + getPendingWfsAmount(row), 0),
     openedCaseCount,
     unopenedCaseCount: rows.length - openedCaseCount,
     followDueCount: rows.filter((row) => row.nextFollowAt !== "-" && row.status !== "已追回" && row.status !== "已关闭" && row.status !== "已归档").length,

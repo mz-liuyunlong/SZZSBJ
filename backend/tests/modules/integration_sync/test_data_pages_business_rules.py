@@ -19,6 +19,12 @@ from app.modules.integration_sync.data_pages_real_sync import _order_purchase_da
 
 
 class _ScalarResult:
+    def all(self) -> list[dict[str, object]]:
+        return []
+
+    def __iter__(self):
+        return iter(self.all())
+
     def scalar_one(self) -> int:
         return 0
 
@@ -445,7 +451,17 @@ def test_daily_sales_mart_is_based_on_salestat_and_joins_sku_cost_sources() -> N
 
     runner._refresh_daily_sales_mart()
 
-    insert_sql = session.calls[1][0]
+    statements = [sql.lower() for sql, _ in session.calls]
+    insert_at, = [
+        i for i, sql in enumerate(statements) if "insert into mart_daily_sales_item_day" in sql
+    ]
+    delete_at, = [
+        i for i, sql in enumerate(statements) if "delete from mart_daily_sales_item_day" in sql
+    ]
+    assert delete_at < insert_at
+    assert any("pg_advisory_xact_lock" in sql for sql in statements[:delete_at])
+    assert any("mart_daily_sales_item_day" in sql for sql in statements[:delete_at])
+    insert_sql = session.calls[insert_at][0]
     assert "from fact_walmart_sales_item_daily" in insert_sql
     assert "fact_walmart_sample_order_items" in insert_sql
     assert "dws_walmart_refund_business_amounts" in insert_sql

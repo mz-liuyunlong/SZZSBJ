@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
 from sqlalchemy import text
@@ -91,6 +91,26 @@ def stable_legacy_uuid_expr(alias: str = "l") -> str:
     )
 
 
+def _recovery_view(row: dict) -> dict:
+    """Estimate for the case view only. Preserve settlement and claim evidence."""
+    if row.get("source_kind") != "future_lingxing_profit_order" or row.get("currency_code") != "USD":
+        return row
+    units = row.get("affected_units")
+    actual = row.get("actual_unit_fee")
+    expected = row.get("manual_unit_fee")
+    if any(x is None or x <= 0 for x in (units, actual, expected)):
+        return row
+    amount = (max(actual - expected, Decimal(0)) * units).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    return {
+        **row,
+        "estimate_formula": "unit_excess_x_affected_units",
+        "estimated_recover_amount": amount,
+        "pending_recover_amount": max(amount - (row.get("recovered_amount") or 0), Decimal(0)),
+    }
+
+
 class WfsFeeAlertService:
     """Manage formal WFS anomaly cases.
 
@@ -149,7 +169,7 @@ class WfsFeeAlertService:
         )
         if row is None:
             raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
-        case = dict(row)
+        case = _recovery_view(dict(row))
         self._attach_product_management_fees([case], account_refs)
         return WfsFeeCaseRead(**case)
 
@@ -670,7 +690,7 @@ class WfsFeeAlertService:
             .mappings()
             .all()
         )
-        return [dict(row) for row in rows], total
+        return [_recovery_view(dict(row)) for row in rows], total
 
     def _attach_product_management_fees(
         self,
@@ -1225,28 +1245,42 @@ class WfsFeeAlertService:
         from ops_wfs_fee_anomaly_cases
         left join lateral (
           select
-            e.actual_unit_fee,
-            e.standard_unit_fee,
-            e.unit_fee_diff,
-            e.sample_units,
-            e.sample_orders,
-            e.mode_count,
-            e.historical_units,
-            e.sales_start_date,
-            e.sales_end_date,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.actual_unit_fee END AS actual_unit_fee,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.standard_unit_fee END AS standard_unit_fee,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.unit_fee_diff END AS unit_fee_diff,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.sample_units END AS sample_units,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.sample_orders END AS sample_orders,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.mode_count END AS mode_count,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.historical_units END AS historical_units,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.sales_start_date END AS sales_start_date,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.sales_end_date END AS sales_end_date,
             e.sales_coverage_status,
             e.sales_coverage_reason,
             e.sales_coverage_start_date,
             e.sales_coverage_end_date,
             e.sales_source_watermark,
             e.fee_scope_status,
-            e.legacy_estimated_overcharge,
-            e.theoretical_overcharge,
-            e.net_sample_difference,
-            e.latest_settlement_date,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.legacy_estimated_overcharge END AS legacy_estimated_overcharge,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.theoretical_overcharge END AS theoretical_overcharge,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.net_sample_difference END AS net_sample_difference,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.latest_settlement_date END AS latest_settlement_date,
             e.evidence_status,
             e.standard_fee_source,
-            e.rule_version,
+            CASE WHEN right(ops_wfs_fee_anomaly_cases.calculation_version,6) = 'bill12'
+                 THEN NULL ELSE e.rule_version END AS rule_version,
             e.detected_at
           from ops_wfs_fee_detection_evidence e
           where e.source_account_ref = ops_wfs_fee_anomaly_cases.source_account_ref

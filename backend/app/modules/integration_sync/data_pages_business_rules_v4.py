@@ -8,7 +8,6 @@ from sqlalchemy import text
 from app.modules.after_sales.classification import AfterSalesReasonClassifier
 from app.modules.integration_sync.data_pages_business_rules_v2 import (
     DAILY_SALES_V2_VERSION,
-    _low_price_delivery_surcharge,
 )
 from app.modules.integration_sync.data_pages_business_rules_v3 import (
     DataPagesRealSyncRunner as HistoricalAdRunner,
@@ -161,7 +160,7 @@ class DataPagesRealSyncRunner(HistoricalAdRunner):
                     first,
                     replay,
                     expected_calc_version=DAILY_SALES_V2_VERSION,
-                    surcharge_for=_low_price_delivery_surcharge,
+                    surcharge_for=None,
                 )
                 if day == current_day:
                     current_daily_rows = daily_rows

@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.modules.data_pages.models import WalmartListingDimension
 from app.modules.warehouse_wfs.anomaly_detection import WfsSalesEvidence, detect_wfs_anomalies
 from app.modules.warehouse_wfs.auto_case_writer import (
+    CaseDisplayCache,
     create_wfs_case,
     record_wfs_detection_evidence,
 )
@@ -21,7 +22,7 @@ from app.modules.warehouse_wfs.sales_reader import (
     WfsSalesReadError,
     read_walmart_lifetime_sales_batch,
 )
-from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository
+from app.modules.warehouse_wfs.settlement_repository import WfsSettlementRepository, rate_batch_candidate
 from app.modules.warehouse_wfs.standard_fee_reader import read_product_management_wfs_fees
 from app.modules.warehouse_wfs.store_discovery import discover_walmart_stores
 
@@ -95,6 +96,7 @@ def detect_store_from_persisted_evidence(
         min_sample_units=settings.wfs_detect_min_sample_units,
     )
 
+    display_cache: CaseDisplayCache = {}
     candidates = 0
     would_create = 0
     already_exists = 0
@@ -136,6 +138,21 @@ def detect_store_from_persisted_evidence(
     if effective_date is None:
         raise ValueError("WFS_BACKTEST_DATE_REQUIRED")
 
+    # Only live, persisted detector results are allowed to create rate history.
+    from app.modules.warehouse_wfs.operating_rates import matched_orders, observe, save_batch
+
+    observations: list[dict[str, str]] = []
+    orders = None
+    from app.modules.base_data_linkage.release_policy import allow_wfs_period_write
+
+    if (
+        persist_evidence and not backtest and allow_wfs_period_write()
+        and rate_batch_candidate(collection)
+    ):
+        orders = matched_orders(session, source_account_ref, store_id, collection.id)
+
+    from app.modules.warehouse_wfs import settlement_repository as bill_module
+    bill_decisions = None
     for actual in resolved:
         item_ids = item_ids_by_msku.get(actual.msku, [])
         if len(item_ids) != 1:
@@ -162,9 +179,10 @@ def detect_store_from_persisted_evidence(
             max_stale_days=settings.wfs_detect_max_stale_days,
             min_sample_units=settings.wfs_detect_min_sample_units,
         )
+        evidence_id = None
         for normal in detection.normal_evidence:
             if normal.evidence_status == "NO_OVERCHARGE" and persist_evidence:
-                record_wfs_detection_evidence(
+                evidence_id = record_wfs_detection_evidence(
                     session,
                     collection_id=collection.id,
                     item_id=item_id,
@@ -175,21 +193,53 @@ def detect_store_from_persisted_evidence(
                     persist=persist_evidence,
                     is_backtest=backtest,
                 )
+        if (
+            evidence_id is not None and orders is not None
+            and standard.low_price_surcharge_applicable is not None
+            and bool(detection.normal_evidence)
+        ):
+            observe(
+                session, actual=actual, item=item_id, standard=standard.unit_fee,
+                standard_item=standard.low_price_surcharge_applicable,
+                evidence=evidence_id, orders=orders, as_of=effective_date, batch=observations,
+            )
         review_required += detection.unresolved_price
         if not detection.candidates:
             skipped += 1
             continue
         candidate = detection.candidates[0]
+        case_candidate = candidate
+        if candidate.case_eligible and not backtest:
+            from dataclasses import replace
+            from app.modules.warehouse_wfs.operating_rates import matched_orders as read_bill_orders
+            from app.modules.warehouse_wfs.billing_mode import prepare_live, case_for_period
+            if bill_decisions is None:
+                bill_decisions = {}
+                if bill_module.rate_batch_candidate(collection):
+                    live_orders = orders if orders is not None else read_bill_orders(
+                        session, source_account_ref, store_id, collection.id
+                    )
+                    bill_decisions = prepare_live(
+                        session, collection, source_account_ref, store_id, resolved,
+                        item_ids_by_msku, standards_by_identity, live_orders, effective_date
+                    )
+            selected = case_for_period(candidate, standard, bill_decisions, item_id, actual.msku)
+            if selected is None:
+                candidates -= 1
+                case_candidate = replace(candidate, case_eligible=False)
+            else:
+                case_candidate = selected
         candidates += 1
         result = create_wfs_case(
             session,
+            display_cache=display_cache,
             item_id=item_id,
-            candidate=candidate,
+            candidate=case_candidate,
             execute=execute_cases,
             detect_enabled=settings.wfs_auto_detect_enabled,
             case_create_enabled=settings.wfs_auto_case_create_enabled,
         )
-        record_wfs_detection_evidence(
+        evidence_id = record_wfs_detection_evidence(
             session,
             collection_id=collection.id,
             item_id=item_id,
@@ -200,6 +250,16 @@ def detect_store_from_persisted_evidence(
             persist=persist_evidence,
             is_backtest=backtest,
         )
+        if (
+            evidence_id is not None and orders is not None
+            and standard.low_price_surcharge_applicable is not None
+            and candidate.evidence_status == "OVERCHARGE_CANDIDATE"
+        ):
+            observe(
+                session, actual=actual, item=item_id, standard=standard.unit_fee,
+                standard_item=standard.low_price_surcharge_applicable,
+                evidence=evidence_id, orders=orders, as_of=effective_date, batch=observations,
+            )
         if result.action == "dry_run":
             would_create += 1
         elif result.action == "created":
@@ -208,6 +268,12 @@ def detect_store_from_persisted_evidence(
             already_exists += 1
         else:
             review_required += 1
+
+    if observations:
+        for vote in observations:
+            vote["_origin"] = collection.id
+            vote["_as_of"] = effective_date
+        save_batch(session, source_account_ref, store_id, observations)
 
     return WfsStoreDetectionPreview(
         source_account_ref=source_account_ref,

@@ -24,7 +24,7 @@ from app.modules.warehouse_wfs.models import (
     WalmartWfsFeeActualFact,
     WfsSettlementCollection,
 )
-from app.modules.warehouse_wfs.retail_price_reader import read_v2_retail_unit_prices
+from app.modules.warehouse_wfs.lingxing_order_price import settlement_prices
 from app.modules.warehouse_wfs.settlement_v2 import WfsV2Order, WfsV2OrderReview
 
 V2_ORDER_REVIEW_CODE = "SYNC_WFS_V2_ORDER_REVIEW_REQUIRED"
@@ -33,6 +33,18 @@ V2_ORDER_REVIEW_EVENT = "wfs_v2_order_isolation"
 
 class WfsSettlementPersistenceError(ValueError):
     """Safe persistence error."""
+
+
+def rate_batch_candidate(c: WfsSettlementCollection) -> bool:
+    """Precheck only. Both callers must use list_rows for the isolation proof."""
+    return (
+        c.finished_at is not None
+        and c.wfs_scope_status == "verified_wfs"
+        and (
+            c.collection_status == "verified"
+            or (c.collection_status == "partial" and c.error_code == V2_ORDER_REVIEW_CODE)
+        )
+    )
 
 
 class WfsSettlementRepository:
@@ -303,12 +315,18 @@ class WfsSettlementRepository:
                 WalmartWfsFeeActualFact.settlement_date <= end_date,
             )
         ).all()
-        prices = read_v2_retail_unit_prices(
-            self.session,
-            collection_id=collection.id,
-            run_id=collection.run_id,
-            source_account_ref=source_account_ref,
-            store_id=store_id,
+        if len(facts) != collection.verified_count:
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_FACT_COUNT_MISMATCH")
+        if isolated_skus:
+            facts = [f for f in facts if f.msku.strip() not in isolated_skus]
+            if any(
+                f.currency_code != "USD" or f.source_type != "lingxing_profit_order_v2"
+                for f in facts
+            ):
+                raise WfsSettlementPersistenceError("WFS_COLLECTION_NOT_VERIFIED")
+        prices = settlement_prices(
+            self.session, facts=facts, collection_id=collection.id,
+            source_account_ref=source_account_ref, store_id=store_id,
         )
         rows = []
         for fact in facts:
@@ -334,11 +352,7 @@ class WfsSettlementRepository:
                     retail_unit_price_usd=prices.get(fact.id),
                 )
             )
-        if len(rows) != collection.verified_count:
-            raise WfsSettlementPersistenceError("WFS_COLLECTION_FACT_COUNT_MISMATCH")
-        # Order facts remain auditable even when another order for the same
-        # MSKU is unresolved; exclude the entire affected MSKU from modal fees.
-        return tuple(row for row in rows if row.msku not in isolated_skus)
+        return tuple(rows)
 
     def isolated_skus(self, collection: WfsSettlementCollection) -> frozenset[str]:
         if collection.collection_status == "verified":
@@ -370,18 +384,21 @@ class WfsSettlementRepository:
         if len(events) != 1:
             raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_MISSING")
         details = events[0].safe_details or {}
+        if not isinstance(details, dict):
+            raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_INVALID")
         skus = details.get("isolated_mskus")
         if (
             details.get("store_id") != collection.store_id
+            or type(details.get("review_count")) is not int
             or details.get("review_count") != collection.invalid_count
             or not isinstance(skus, list)
             or not skus
-            or any(not isinstance(sku, str) or not sku for sku in skus)
-            or len(set(skus)) != len(skus)
+            or any(not isinstance(sku, str) or not sku.strip() for sku in skus)
+            or len({sku.strip() for sku in skus}) != len(skus)
             or len(skus) > collection.invalid_count
         ):
             raise WfsSettlementPersistenceError("WFS_COLLECTION_ISOLATION_PROOF_INVALID")
-        return frozenset(skus)
+        return frozenset(sku.strip() for sku in skus)
 
     def get_detection_collection(
         self,
