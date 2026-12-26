@@ -34,7 +34,7 @@ from app.integrations.walmart.remote_recovery import _converted_files
 
 def require_v3():
     try:
-        if public_execution_mode(os.environ) == "legacy" or not approved_stores():
+        if public_execution_mode(os.environ) == "legacy":
             raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED")
     except GatewayError:
         raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
@@ -48,15 +48,6 @@ def require_v3():
         raise DispatchRejected("REMOTE_ARCHIVE_INVALID")
 
 
-def approved_stores():
-    codes = frozenset(
-        x.strip()
-        for x in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-        if x.strip()
-    )
-    return codes if codes <= REMOTE_COLLECTION_STORES else frozenset()
-
-
 def _gateway():
     from app.modules.walmart_scf.persistence import build_production_gateway
 
@@ -65,7 +56,7 @@ def _gateway():
 
 def authorize_reads(code, operations):
     require_v3()
-    if code not in approved_stores():
+    if code not in REMOTE_COLLECTION_STORES:
         raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")
     actor = Actor.system(
         "walmart-remote-collection", operations=frozenset(operations), store_codes=frozenset({code})
@@ -384,15 +375,13 @@ def collect_store_read_only(
     from app.modules.walmart_remote.store_mapping import remote_store_code_for
 
     require_v3()
-    if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
-        raise DispatchRejected("REMOTE_COLLECTION_DISABLED")
     if (
         not run_id
         or not RUN_PATTERN.fullmatch(run_id)
         or not store_id
         or not store_id.isdecimal()
         or not source_account_ref
-        or store_code not in approved_stores()
+        or store_code not in REMOTE_COLLECTION_STORES
         or remote_store_code_for(store_id) != store_code
     ):
         raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")

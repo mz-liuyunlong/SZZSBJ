@@ -55,8 +55,6 @@ def _available(session, job):
 @celery_app.task(name="walmart_remote.execute", ignore_result=True)  # type: ignore[misc]
 def execute_remote_job(job_id: str) -> None:
     """Only job ID in Celery; no token, credentials or data in broker/results."""
-    if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
-        return
     try:
         require_v3()
     except DispatchRejected:
@@ -116,7 +114,6 @@ def execute_remote_job(job_id: str) -> None:
             "REMOTE_SHIPMENT_DEPENDENCY_INVALID",
             "REMOTE_V3_EXECUTOR_REQUIRED",
             "REMOTE_V3_UNAVAILABLE",
-            "REMOTE_COLLECTION_DISABLED",
         }
         job.status = "succeeded" if result else "failed" if rejected else "needs_review"
         job.error_code = error_code
@@ -126,9 +123,7 @@ def execute_remote_job(job_id: str) -> None:
 
 
 def dispatch_remote_job(job_id: UUID) -> None:
-    """Celery stores only the opaque UUID; strictly opt-in."""
-    if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
-        raise ValueError("REMOTE_COLLECTION_DISABLED")
+    """Celery stores only the opaque UUID."""
     require_v3()
     execute_remote_job.apply_async(
         args=(str(job_id),), queue=INTEGRATION_QUEUE, routing_key=INTEGRATION_QUEUE
@@ -138,8 +133,6 @@ def dispatch_remote_job(job_id: UUID) -> None:
 @celery_app.task(name="walmart_remote.scheduler_tick", ignore_result=True)  # type: ignore[misc]
 def scheduler_tick() -> None:
     """Periodic scheduling; never passes Walmart credentials into Celery."""
-    if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
-        return
     try:
         require_v3()
     except DispatchRejected:
@@ -166,9 +159,9 @@ def scheduler_tick() -> None:
 @celery_app.task(name="walmart_remote.recover", ignore_result=True)  # type: ignore[misc]
 def recover_remote_job(job_id: str) -> None:
     """Recover verified local artifacts or resume a bound V3 checkpoint."""
-    if os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") != "1":
-        return
-    if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
+    try:
+        require_v3()
+    except DispatchRejected:
         return
     with get_session_factory()() as session:
         job = session.scalar(
@@ -236,9 +229,9 @@ def recover_remote_job(job_id: str) -> None:
 @celery_app.task(name="walmart_remote.recovery_tick", ignore_result=True)  # type: ignore[misc]
 def recovery_tick() -> None:
     """Inspect a bounded number of uncertain runs; never start a fresh run."""
-    if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
-        return
-    if os.getenv("SZZSBJ_WALMART_REMOTE_RECOVERY_ENABLED") != "1":
+    try:
+        require_v3()
+    except DispatchRejected:
         return
     cutoff = datetime.now(UTC) - timedelta(minutes=45)
     with get_session_factory()() as session:
