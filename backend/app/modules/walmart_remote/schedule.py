@@ -1,8 +1,7 @@
-"""Explicitly gated twice-weekly eight-store remote scheduler, read-only jobs only."""
+"""Twice-weekly eight-store remote scheduler, read-only jobs only."""
 
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -42,26 +41,16 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     date_key = eligible_schedule(now)
     if date_key is None:
         return []
-    if os.getenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED") != "1":
-        return []
-    if os.getenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED") != "1":
-        return []
     try:
         require_v3()
         mapping = remote_store_mapping()
     except (ApiError, DispatchRejected):
         return []
-    approved = frozenset(
-        code.strip()
-        for code in os.getenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "").split(",")
-        if code.strip()
-    )
     active_mapping = {
         store_id: code for store_id, code in mapping.items() if code in REMOTE_COLLECTION_STORES
     }
     if (
-        approved != REMOTE_COLLECTION_STORES
-        or set(active_mapping.values()) != REMOTE_COLLECTION_STORES
+        set(active_mapping.values()) != REMOTE_COLLECTION_STORES
         or len(active_mapping) != len(REMOTE_COLLECTION_STORES)
     ):
         return []

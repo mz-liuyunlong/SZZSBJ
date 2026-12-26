@@ -31,9 +31,9 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
     mapping = {str(index): store for index, store in enumerate(stores, start=1)}
     if include_cn2502:
         mapping["99"] = "CN2502"
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", ",".join(stores))
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "CN2502")
     monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps(mapping))
 
@@ -61,24 +61,25 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
     assert all("CN2502" not in job.request_key for job in jobs)
 
 
-def test_does_not_schedule_with_missing_approved_store(monkeypatch):
+def test_does_not_schedule_with_missing_mapped_store(monkeypatch):
     stores = sorted(REMOTE_COLLECTION_STORES)
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "0")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "HK2613")
     monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     monkeypatch.setenv(
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP",
-        json.dumps({str(i): s for i, s in enumerate(stores, 1)}),
+        json.dumps({str(i): s for i, s in enumerate(stores[:-1], 1)}),
     )
     session = MagicMock()
     assert queue_due_stores(session, now=datetime(2026, 10, 28, 16, 0, tzinfo=UTC)) == []
     session.scalars.assert_not_called()
 
 
-def test_missing_routes_do_not_raise_from_scheduler(monkeypatch):
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "1")
-    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "1")
+def test_missing_mapping_does_not_raise_from_scheduler(monkeypatch):
+    monkeypatch.delenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", raising=False)
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "0")
+    monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "0")
     monkeypatch.delenv("SZZSBJ_WALMART_REMOTE_ROUTES", raising=False)
     session = MagicMock()
     assert queue_due_stores(session, now=datetime(2026, 10, 28, 16, 0, tzinfo=UTC)) == []

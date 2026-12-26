@@ -66,6 +66,19 @@ class ManualLineCreate(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
+class ManualLineEdit(ManualLineCreate):
+    model_config = {"extra": "forbid"}
+    expected_version: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+class ManualLineEdited(BaseModel):
+    line_uid: str
+    version: int
+    replayed: bool = False
+
+
 class ManualLineCreated(BaseModel):
     line_uid: str
     account_key: str

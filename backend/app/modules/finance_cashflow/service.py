@@ -64,6 +64,7 @@ from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
 
 from .access import JournalAccess, denied
 from .high_risk import authorize_reset
+from .manual_lines import MANUAL_PARSER_VERSION, MANUAL_SOURCE_REF
 from .month_guard import closed_months, guard_months
 from .review_evidence import CORRECTIONS
 
@@ -1177,6 +1178,8 @@ class CashflowService:
         local_time = line.source_time.astimezone(SHANGHAI) if line.source_time else None
         return CashflowLineRead(
             month_closed=month_closed,
+            manual_entry=line.parser_version == MANUAL_PARSER_VERSION
+            and line.source_ref == MANUAL_SOURCE_REF,
             line_uid=line.line_uid,
             account_key=line.account_key,
             business_date=line.business_date,
