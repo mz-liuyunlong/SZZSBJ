@@ -161,7 +161,8 @@ describe("creationError action-aware mapping", () => {
     expect(creationError(err(503, "WFS_STORE_NOT_ENABLED"), "preview")).toContain("还没开通");
     expect(creationError(err(503, "WFS_STORE_NOT_MAPPED"), "create")).toContain("还没配置 Walmart 通道");
     expect(creationError(err(409, "WFS_PLATFORM_REJECTED"), "create")).toContain("拒绝了本次创建");
-    expect(creationError(err(503, "WFS_STORE_SERVER_ROUTE_OFF"), "create")).toContain("线路还没打开");
+    expect(creationError(err(503, "WFS_STORE_SERVER_SSH_FAILED"), "create")).toContain("先回查货件状态");
+    expect(creationError(err(503, "WFS_STORE_SERVER_ROUTE_OFF"), "create")).toContain("公共网关未启用");
     expect(creationError(err(409, "STORE_OR_TEST_MIXED"), "create")).toContain("同一家店铺");
     expect(creationError(err(409, "ALLOCATION_PREVIEW_CHANGED"), "create")).toContain("分票结果已变化");
     expect(creationError(err(409, "BOX_VERSION_CHANGED"), "create")).toContain("装箱版本已变化");
