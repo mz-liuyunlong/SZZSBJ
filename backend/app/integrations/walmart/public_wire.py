@@ -267,12 +267,16 @@ def selected_rules(profile: Mapping[str, Any], query: Mapping[str, Any]) -> list
     return _select_rate_rules(profile["rate_rules"], query)
 
 
-def selected_rate_rules(rules: Any, query: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Validate and select rate rules for a packaged operation outside a wire profile."""
+def validate_rate_rules(rules: Any) -> None:
+    """Check signed packaged limits before selecting a request variant."""
     if not isinstance(rules, list) or not 1 <= len(rules) <= 32:
         raise WireRejected("WALMART_RATE_RULE_REQUIRED")
     for rule in rules:
         _validate_rule(rule, INLINE_BODY_MAX)
+
+
+def selected_rate_rules(rules: Any, query: Mapping[str, Any]) -> list[dict[str, Any]]:
+    validate_rate_rules(rules)
     return _select_rate_rules(rules, query)
 
 

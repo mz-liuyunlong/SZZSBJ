@@ -47,6 +47,7 @@ def test_profiles_exactly_match_packaged_contracts() -> None:
         assert rules
         for rule in rules:
             query = {"sample": "value"} if rule.get("query_present") is True else {}
+            query.update(rule.get("match", {}))
             request = _request(key, query)
             assert selected_rules_for_request(request)
 
@@ -97,3 +98,83 @@ def test_sem_item_recommendation_aliases_share_one_store_bucket() -> None:
         == rules[1]
         == [{"group": "provider_sem_items_recommendations", "limit": 10, "window_ms": 60000}]
     )
+
+
+def test_all_reviewed_limits_match_signed_cloud_policy():
+    from app.integrations.walmart import public_wire
+    from app.integrations.walmart.cloud_safety import shared_contract_scope
+    from app.integrations.walmart.contracts import contract_dict, operation_from_contract
+
+    registry = reviewed_registry()
+    assert len(registry.keys()) == 228
+    for key in registry.keys():
+        contract = registry.contract_for(key)
+        profile = contract.get("wire", contract)
+        assert profile["rate_rules"]
+        assert contract_dict(operation_from_contract(contract)) == contract_dict(registry.get(key))
+        assert shared_contract_scope("HK0001", contract) != shared_contract_scope(
+            "HK0002", contract
+        )
+        for rule in profile["rate_rules"]:
+            query = {"limit": 1} if rule.get("query_present") else {}
+            query.update(rule.get("match", {}))
+            selected = (
+                public_wire.selected_rules(profile, query)
+                if "wire" in contract
+                else public_wire.selected_rate_rules(profile["rate_rules"], query)
+            )
+            assert rule in selected
+            request = PreparedRequest(
+                key,
+                contract["method"],
+                contract["path"],
+                query,
+                None,
+                contract["mutating"],
+                contract=contract,
+                wire=contract.get("wire"),
+            )
+            assert selected_rules_for_request(request) == selected
+
+
+def test_rate_changes_require_policy_publication_and_cannot_be_mixed():
+    from copy import deepcopy
+
+    from app.integrations.walmart.cloud_safety import shared_contract_scope
+    from app.integrations.walmart.contracts import ContractError, operation_from_contract
+
+    registry = reviewed_registry()
+    original = registry.contract_for("inbound_shipments")
+    mutated = deepcopy(original)
+    mutated["rate_rules"][0]["limit"] += 1
+    assert shared_contract_scope("HK0001", original) != shared_contract_scope("HK0001", mutated)
+    for bad in ([], None, [{"group": "shipments", "limit": True, "window_ms": 60000}]):
+        with pytest.raises(ContractError):
+            operation_from_contract({**original, "rate_rules": bad})
+    with pytest.raises(ContractError):
+        operation_from_contract(
+            {**registry.contract_for("catalog_search"), "rate_rules": original["rate_rules"]}
+        )
+
+
+def test_wfs_limits_and_independent_resource_groups():
+    reg = reviewed_registry()
+    caps = {
+        "wfs_inventory": 100,
+        "inbound_shipments": 32,
+        "inbound_shipment_items": 300,
+        "inventory_log": 500,
+    }
+    for key, limit in caps.items():
+        assert reg.contract_for(key)["rate_rules"] == [
+            {"group": "provider_" + key, "limit": limit, "window_ms": 60_000}
+        ]
+    for keys in [
+        ("return_get", "returns_list"),
+        ("recon_report_json", "recon_report_dates", "recon_legacy_file"),
+    ]:
+        groups = set()
+        for key in keys:
+            contract = reg.contract_for(key)
+            groups.add(contract.get("wire", contract)["rate_rules"][0]["group"])
+        assert len(groups) == len(keys)

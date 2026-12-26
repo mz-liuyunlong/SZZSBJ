@@ -9,16 +9,19 @@ import hashlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import redis
 
-from app.integrations.walmart.cloud_safety import CloudSafetyGate
+from app.integrations.walmart.cloud_safety import _RATE_PREFIX, CloudSafetyGate
 from app.integrations.walmart.contracts import ContractError
 
 CONTROL = "{walmart-cloud-safety}:control"
 LAST = "{walmart-cloud-safety}:last-admission"
 AUDIT = "{walmart-cloud-safety}:audit"
 CONSUMED = "{walmart-cloud-safety}:consumed-approvals"
+RATE_KEYS = [_RATE_PREFIX + s for s in ("HK2614", "HK2613")]
+RATES = [{"group": "ci", "limit": 1, "window_ms": 60000}]
 USER = "ci-admission-runtime"
 KEY = "ci-key"
 KEY_FIELD = "key:" + hashlib.sha256(KEY.encode()).hexdigest()
@@ -33,6 +36,78 @@ def expect_denied(gate: CloudSafetyGate, code: str, request_id: str) -> None:
         raise AssertionError("unexpected admission")
 
 
+def verify_scoped_admission(owner, gate, scope, other_scope):
+    # The old interval can still be busy. It must not fence a store bucket.
+    before = owner.get(LAST)
+    policy = {
+        "schema": 1,
+        "store": "HK2613",
+        "revision": 1,
+        "manifest_sha256": "a" * 64,
+        "scopes": {other_scope: 1},
+    }
+    owner.hset(CONTROL, "policy:HK2613", json.dumps(policy))
+
+    def take(index, scope=scope, groups=("shipment",), approval=None):
+        try:
+            gate.admit(
+                f"rate-{index}",
+                key_id=KEY,
+                contract_scope=scope,
+                approval_digest=approval,
+                rate_rules=[{"group": g, "limit": 2, "window_ms": 3600000} for g in groups],
+            )
+            return "allowed"
+        except ContractError as error:
+            return str(error)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(take, range(32)))
+    quota = "WALMART_CLOUD_QUOTA_DENIED"
+    assert results.count("allowed") == 2 and results.count(quota) == 30, results
+    assert take(32, other_scope) == "allowed"
+    assert take(33, groups=("items", "shipment")) == quota
+    assert take(34, groups=("items",)) == "allowed"
+    assert take(35, groups=("items",)) == "allowed"
+    assert take(36, groups=("items",)) == quota
+    digest = "e" * 64
+    owner.hset(
+        CONTROL,
+        mapping={
+            "approval:" + digest: owner.time()[0] * 1000 + 60000,
+            "approval-policy:" + digest: "a" * 64,
+        },
+    )
+    assert take(37, approval=digest) == quota
+    assert not owner.hexists(CONSUMED, digest)
+    owner.hset(CONTROL, "enabled", "0")
+    assert take(38, other_scope) == "WALMART_CLOUD_HALTED"
+    owner.hset(CONTROL, "enabled", "1")
+    assert owner.get(LAST) == before
+    owner.delete(RATE_KEYS[1])
+    assert take(39, other_scope) == "WALMART_CLOUD_CONTROL_UNAVAILABLE"
+    assert not owner.exists(RATE_KEYS[1])
+    prepare = Path(__file__).with_name("prepare_walmart_store_rates.lua").read_text()
+    saved = owner.hgetall(RATE_KEYS[0])
+    assert owner.eval(prepare, 3, CONTROL, *RATE_KEYS)[3] == b"would_create=1"
+    assert not owner.exists(RATE_KEYS[1])
+    bad = _RATE_PREFIX + "CN9999"
+    try:
+        owner.eval(prepare, 4, CONTROL, *RATE_KEYS, bad, "apply")
+    except redis.ResponseError as exc:
+        assert "STOP" in str(exc)
+    else:
+        raise AssertionError("invalid policy accepted")
+    assert not owner.exists(RATE_KEYS[1], bad)
+    for count in (1, 0):
+        assert (
+            owner.eval(prepare, 3, CONTROL, *RATE_KEYS, "apply")[3] == f"created={count}".encode()
+        )
+    assert owner.hgetall(RATE_KEYS[0]) == saved
+    assert owner.hget(RATE_KEYS[1], "store") == b"HK2613"
+    print("STORE_QUOTA_REDIS_OK isolation=PASS multigroup=PASS no_double_spend=PASS")
+
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("isolated CI only")
@@ -41,6 +116,8 @@ def main() -> None:
     assert owner.execute_command("ACL", "GETUSER", USER) is None, "test identity already exists"
     owner.hset(CONTROL, mapping={"enabled": "1", "min_interval_ms": "60000", KEY_FIELD: "1"})
     owner.set(LAST, 0)
+    for k in RATE_KEYS:
+        owner.hset(k, "store", k.split(":")[-1])
     owner.xadd(AUDIT, {"event": "ci_seed"})
     owner.hset(CONSUMED, "ci_seed", "1")
     owner.execute_command(
@@ -56,6 +133,8 @@ def main() -> None:
         "+time",
         "~" + CONTROL,
         "~" + LAST,
+        "~" + _RATE_PREFIX + "*",
+        f"(+hget +hset +pttl ~{_RATE_PREFIX}*)",
         "~" + AUDIT,
         "~" + CONSUMED,
         f"(+hmget +hget +pttl ~{CONTROL})",
@@ -151,7 +230,12 @@ def main() -> None:
             owner.set(LAST, 0)
             for denied_scope in (scope, other_scope):
                 try:
-                    gate.admit("ci-unapproved-contract", key_id=KEY, contract_scope=denied_scope)
+                    gate.admit(
+                        "ci-unapproved-contract",
+                        key_id=KEY,
+                        contract_scope=denied_scope,
+                        rate_rules=RATES,
+                    )
                 except ContractError as exc:
                     assert str(exc) == "WALMART_CLOUD_CONTRACT_DENIED"
                 else:
@@ -165,7 +249,7 @@ def main() -> None:
             # Raw scope fields are not a policy publication.
             owner.hset(CONTROL, scope, "1")
             try:
-                gate.admit("ci-raw-field", key_id=KEY, contract_scope=scope)
+                gate.admit("ci-raw-field", key_id=KEY, contract_scope=scope, rate_rules=RATES)
             except ContractError as exc:
                 assert str(exc) == "WALMART_CLOUD_CONTRACT_DENIED"
             else:
@@ -178,17 +262,20 @@ def main() -> None:
                 "scopes": {scope: 1},
             }
             owner.hset(CONTROL, "policy:HK2614", json.dumps(snapshot))
-            gate.admit("ci-approved-contract", key_id=KEY, contract_scope=scope)
+            gate.admit("ci-approved-contract", key_id=KEY, contract_scope=scope, rate_rules=RATES)
             admitted = owner.xrevrange(AUDIT, count=1)[0][1]
             assert admitted[b"contract_scope"] == scope.encode()
             assert admitted[b"policy_sha256"] == b"a" * 64
+            verify_scoped_admission(owner, gate, scope, other_scope)
             snapshot["revision"] = 2
             snapshot["manifest_sha256"] = "b" * 64
             snapshot["scopes"] = {}
             owner.hset(CONTROL, "policy:HK2614", json.dumps(snapshot))
             owner.set(LAST, 0)
             try:
-                gate.admit("ci-revoked-contract", key_id=KEY, contract_scope=scope)
+                gate.admit(
+                    "ci-revoked-contract", key_id=KEY, contract_scope=scope, rate_rules=RATES
+                )
             except ContractError as exc:
                 assert str(exc) == "WALMART_CLOUD_CONTRACT_DENIED"
             else:
@@ -203,7 +290,7 @@ def main() -> None:
         print("CLOUD_ADMISSION_REAL_REDIS_OK admitted=1 quota_denied=63")
     finally:
         owner.execute_command("ACL", "DELUSER", USER)
-        owner.delete(CONTROL, LAST, AUDIT, CONSUMED)
+        owner.delete(CONTROL, LAST, AUDIT, CONSUMED, *RATE_KEYS)
         owner.close()
 
 

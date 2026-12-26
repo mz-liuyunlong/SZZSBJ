@@ -16,8 +16,8 @@
 
 - WFS 货件查询使用 `fromCreateDate` 和 `toCreateDate`，传 UTC 时间，如 `2026-10-01T00:00:00.000Z`。库存流水使用 `startDate` 和 `endDate`，传年月日。采集和货件回查已同步调整。创建入库单须提供退货地址，询价须传版本头，预计发货日按月/日/年填写。
 - SEM 活动创建、更新使用 `metadata` 和 `itemsOperations`，业绩查询支持筛选、排序和分页。账单同步继续使用 `page`。选品、评价加速、商品质量、激励、商品查询和报表等参数样例见[回归测试](../../../tests/integrations/walmart/test_us_registry_catalog.py)。
-- 配送设置查询改用 `/v3/settings/shippingprofile`，与配送资料查询共享额度。库存多节点查询的两个名称也共享额度。商品规格查询按较低的每分钟 3 次执行。商品搜索的 SPEC 模式还受每日 1000 次限制。
-- 以下为本地保护值，仍需根据店铺实际响应调整。单笔退货与列表共享每分钟 50 次，对账日期和 JSON 明细与旧文件共享每分钟 100 次，商品质量计数和 WFS 数量更新各每分钟 1 次。常规报表申请共享每分钟 1 次，SEM_PERFORMANCE、WFS_STORAGE_FEE、SETTLEMENT 三类已有任务分别按每分钟 1 次控制。
+- 配送设置查询改用 `/v3/settings/shippingprofile`，与配送资料查询共享额度。库存多节点查询的两个名称也共享额度。商品规格查询按[接口专页](https://developer.walmart.com/us-marketplace/reference/getspec)每店每分钟 3 次执行。商品搜索的 SPEC 模式还受每日 1000 次限制。
+- 以下为本地保护值，仍需根据店铺实际响应调整。单笔退货与列表各每分钟 50 次，对账日期、JSON 明细、旧文件各每分钟 100 次，商品质量计数和 WFS 数量更新各每分钟 1 次。常规报表申请共享每分钟 1 次，SEM_PERFORMANCE、WFS_STORAGE_FEE、SETTLEMENT 三类已有任务分别按每分钟 1 次控制。
 - 单品改价仍不支持按 offer 覆盖促销，单品改库存不开放可售日期，通知状态更新不允许更换回调地址或凭据。更新请求格式不会自动授予写权限。
 
 ## 限流、写入校验与文件传输
@@ -48,3 +48,22 @@
 | mcs_channel_get | loggedinuser、partnerId | loggedInUser、partnerId |
 | mcs_channel_update | loggedinuser | loggedInUser |
 | wfs_unpublished | wm_audit.origin_source | wm_audit.origin_source |
+
+## protected-shared 按店铺与接口限流的发布顺序
+
+主服和云端均按店铺与[美国站接口额度](https://developer.walmart.com/us-marketplace/docs/rate-limiting)分组扣减。分页及重试逐次计数，同一路由的别名及官方共用额度的接口仍在同组。SCF 仅执行已签名且已获该店策略批准的规则。原总预算和最小间隔仅用于旧通道，保留原配置以备回滚。
+
+1. 在维护窗口暂停新任务，等待在途调用及待审批写请求处理完毕。保留旧版主服、审批服务、SCF 别名指向及各店策略清单。保持紧急停用、写权限和店铺映射不变。
+2. 在仓库根目录用审批侧管理连接预览。下例中 `redis_owner` 代表已配置 TLS 和认证的 redis-cli 命令，`stores` 是经核对的完整店铺代码数组。核对店数、待创建清单及 Redis 持久化后才执行第二条命令。首次准备以外若已有店缺少状态，应先停下排查，不应重建以清除限流。
+
+```bash
+keys=('{walmart-cloud-safety}:control')
+for store in "${stores[@]}"; do keys+=("{walmart-cloud-safety}:rates:v1:$store"); done
+redis_owner --eval backend/scripts/prepare_walmart_store_rates.lua "${keys[@]}"
+# 确认预览后执行，再次预览应为 would_create=0
+redis_owner --eval backend/scripts/prepare_walmart_store_rates.lua "${keys[@]}" , apply
+```
+
+3. 为每个执行身份仅增加所服务店铺的额度键权限。Redis 7 根规则需允许 EVAL 声明 `~{walmart-cloud-safety}:rates:v1:<STORE>`，独立选择器为 `(+hget +hset +pttl ~{walmart-cloud-safety}:rates:v1:<STORE>)`。替换占位符，沿用原有独立选择器，不给控制键写权限。用 ACL DRYRUN 核对正反例并持久化。脚本只初始化无过期时间的店铺标记，不修改 ACL 或已有额度。
+4. 各店执行器发布同一版本的已测 SCF 包，仍使用 protected-shared。审批端与主服切到同一提交，按原流程预览并核准各店合约差异、同步策略，再次预览应无变化。旧策略不能匹配新增的限流字段。所有调用进程升级完成前保持暂停。
+5. 用两店四个只读接口做小流量验证，检查店铺额度键、审计和 429 反馈，确认旧全局计数未被这些调用更新后再恢复。若缺少规则、策略或状态，停止发布。回滚时暂停并排空请求，恢复旧执行器、审批服务和主服，按原策略清单以新修订号重新发布并验证，保留所有新旧计数。

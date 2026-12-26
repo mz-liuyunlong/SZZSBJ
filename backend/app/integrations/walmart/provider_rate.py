@@ -129,8 +129,8 @@ def _cooldown(headers: Mapping[str, str]) -> int:
 
 def claim(client: Any, store: str, request: Any) -> int:
     rules = selected_rules_for_request(request)
-    if rules is None:
-        return 1
+    if not rules:
+        raise ValueError("WALMART_RATE_RULE_REQUIRED")
     keys = _keys(store, rules)
     args = [value for rule in rules for value in (rule["limit"], rule["window_ms"])]
     return client.eval(_CLAIM, len(keys), *keys, *args)

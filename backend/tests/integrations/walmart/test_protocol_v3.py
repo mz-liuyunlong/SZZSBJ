@@ -1405,7 +1405,10 @@ def shared_policy_runtime(monkeypatch):
     approvals: set[str] = set()
 
     class Gate:
-        def admit(self, request_id, *, key_id, approval_digest=None, contract_scope=None):
+        def admit(
+            self, request_id, *, key_id, approval_digest=None, contract_scope=None, rate_rules=None
+        ):
+            assert rate_rules
             if contract_scope not in allowed:
                 raise ContractError("WALMART_CLOUD_CONTRACT_DENIED")
             if approval_digest is not None:
@@ -1431,6 +1434,7 @@ def test_shared_v3_new_get_requires_only_independent_policy_update(
     transport, allowed, _ = shared_policy_runtime
     op = Operation(
         key="synthetic_new_get",
+        rate_rules=[{"group": "fixture", "limit": 2, "window_ms": 60000}],
         method="GET",
         path="/v3/reports/synthetic-new",
         fields=(Field("limit", "query", kind="integer", maximum=50),),
@@ -1503,6 +1507,7 @@ def test_shared_v3_new_write_requires_policy_and_exact_approval(monkeypatch, sha
     monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
     op = Operation(
         key="synthetic_new_post",
+        rate_rules=[{"group": "fixture", "limit": 2, "window_ms": 60000}],
         method="POST",
         path="/v3/reports/synthetic-post",
         fields=(),
