@@ -359,7 +359,7 @@ class WalmartWfsFeeReportsHandler:
         run.error_code = error[:128]
         run.error_message = {
             "WFS_REPORT_NO_STORES": "没有可运行的店，请核对财务线路、网关授权和店铺映射",
-            "WFS_REPORT_ALLOWLIST_EMPTY": "财务 WFS 店铺白名单为空",
+            "WFS_REPORT_ALLOWLIST_EMPTY": "财务 WFS 尚未选择公共网关店铺",
             "WFS_REPORT_GATEWAY_REQUIRED": "财务 WFS 店铺未启用公共网关或缺少授权，已暂停",
             "WFS_REPORT_MAPPING_MISSING": "财务线路或网关授权未匹配有效店铺映射",
             "WALMART_FINANCE_ROUTE_INVALID": "财务网关店铺配置与执行模式不匹配",

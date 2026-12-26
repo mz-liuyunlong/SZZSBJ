@@ -507,7 +507,7 @@ def test_conflicting_period_stops_the_whole_selection(session):  # noqa: F811
     ("env", "error"),
     [
         ({}, "WFS_REPORT_ALLOWLIST_EMPTY"),
-        ({"FINANCE_WFS_REPORT_STORES": "CN2501"}, "WFS_REPORT_GATEWAY_REQUIRED"),
+        ({"FINANCE_WFS_REPORT_STORES": "CN2501"}, "WFS_REPORT_ALLOWLIST_EMPTY"),
         (
             {
                 "FINANCE_WFS_REPORT_STORES": "CN2501",

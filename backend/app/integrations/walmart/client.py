@@ -51,7 +51,7 @@ class WalmartResult:
     provider_error: Any = None
     content_type: str = "application/json"
     pdf: bytes | None = None
-    # 店铺子服务器线路的报表下载（2026-12-12）：ZIP 原始字节；其他调用方永远是 None
+    # 报表下载的 ZIP 原始字节，其他调用返回 None
     zip_bytes: bytes | None = None
     report_request_id: str | None = None
     # Verified SCF request correlation ID; not the provider's report request ID.

@@ -558,13 +558,13 @@ def test_legacy_hosts_cannot_authorize_or_exclude_gateway_stores():
     from app.modules.wfs_fees.report_sync import store_route
 
     env = {
-        store_route.STORES_ENV: "HK2612, hk2613,bad",
+        "FINANCE_WFS_REPORT_STORES": "HK2612, hk2613,bad",
         "SZZSBJ_WALMART_WFS_STORE_HOSTS": '{"HK2612":"wmt-hk2612"}',
         ENV_STORE_MAP: '{"1001":"HK2612","1002":"HK2613"}',
     }
     assert store_route.eligible_stores(env) == {}
     env["SZZSBJ_FINANCE_WALMART_GATEWAY_WFS"] = "HK2613"
-    env[store_route.STORES_ENV] = "HK2612"
+    env["FINANCE_WFS_REPORT_STORES"] = "HK2612"
     assert store_route.eligible_stores(env) == {"1002": "HK2613"}
     assert store_route.gate(None, "HK2613", "1001", env) == store_route.PAUSED
     env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"] = "legacy"

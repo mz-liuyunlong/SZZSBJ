@@ -1,9 +1,8 @@
-"""财务 WFS 仅使用公共网关。旧白名单仅用于提示未迁移配置。"""
+"""财务 WFS 仅使用公共网关。仅按网关授权选店。"""
 
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Mapping
 from functools import lru_cache
 from typing import Any, Final
@@ -17,16 +16,7 @@ from app.modules.wfs_fees.report_sync.walmart import REPORT_OPERATIONS
 
 GATEWAY_ACTOR = "walmart-finance-wfs"
 
-STORES_ENV: Final = "FINANCE_WFS_REPORT_STORES"
 PAUSED: Final = "WFS_REPORT_PAUSED"
-_STORE: Final = re.compile(r"^(?:HK|CN)[0-9]{4}$")
-
-
-def allowed_store_codes(env: Mapping[str, str] | None = None) -> frozenset[str]:
-    """财务白名单（店铺代码，逗号分隔）；不合规的项忽略。没设 = 空。"""
-    env = os.environ if env is None else env
-    parts = (part.strip().upper() for part in env.get(STORES_ENV, "").split(","))
-    return frozenset(part for part in parts if _STORE.fullmatch(part))
 
 
 def routed_gateway(code: str) -> bool:
@@ -44,9 +34,7 @@ def runnable_stores(env: Mapping[str, str] | None = None) -> tuple[dict[str, str
     except GatewayError as error:
         return {}, error.code
     if not migrated:
-        return {}, "WFS_REPORT_GATEWAY_REQUIRED" if allowed_store_codes(
-            env
-        ) else "WFS_REPORT_ALLOWLIST_EMPTY"
+        return {}, "WFS_REPORT_ALLOWLIST_EMPTY"
     try:
         mapping = reviewed_store_id_map(env)
     except GatewayError:

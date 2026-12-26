@@ -10,47 +10,13 @@ import pytest
 from app.integrations.walmart.remote_dispatch import (
     REMOTE_COLLECTION_STORES,
     DispatchRejected,
-    parse_routes,
     verify_result,
 )
 
 
-def test_all_eight_collection_routes_without_cn2502():
-    raw = {
-        store: {
-            "ssh_host": "worker-" + store.lower(),
-            "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-        }
-        for store in REMOTE_COLLECTION_STORES
-    }
-    assert len(raw) == 8
-    assert "CN2502" not in raw
-    assert set(parse_routes(json.dumps(raw))) == REMOTE_COLLECTION_STORES
-
-
-def test_missing_extra_or_shared_routes_are_rejected():
-    raw = {
-        store: {
-            "ssh_host": "worker-" + store.lower(),
-            "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-        }
-        for store in REMOTE_COLLECTION_STORES
-    }
-    missing = dict(raw)
-    missing.pop("HK2612")
-    with pytest.raises(DispatchRejected, match="REMOTE_ROUTES_INCOMPLETE"):
-        parse_routes(json.dumps(missing))
-    extra = dict(raw)
-    extra["CN2502"] = {
-        "ssh_host": "worker-cn2502",
-        "worker_path": "/opt/szzsbj/walmart/run_worker.py",
-    }
-    with pytest.raises(DispatchRejected, match="REMOTE_ROUTES_INCOMPLETE"):
-        parse_routes(json.dumps(extra))
-    duplicate = dict(raw)
-    duplicate["HK2612"] = raw["HK2613"]
-    with pytest.raises(DispatchRejected, match="REMOTE_HOST_REUSED"):
-        parse_routes(json.dumps(duplicate))
+def test_collection_scope():
+    assert len(REMOTE_COLLECTION_STORES) == 8
+    assert "CN2502" not in REMOTE_COLLECTION_STORES
 
 
 def test_verifies_manifest_hash_and_detects_tamper(tmp_path):

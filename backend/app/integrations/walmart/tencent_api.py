@@ -37,9 +37,6 @@ DEFAULT_TC_TIMEOUT_SECONDS = 12.0
 # Deployment contract: initialization <= 60s and execution <= 180s.
 # Leave 30s for response/network overhead within synchronous Invoke's 300s ceiling.
 PROTECTED_SCF_READ_TIMEOUT_SECONDS = 270.0
-# The token broker has its own short bounded execution contract. Do not give
-# SSM or arbitrary SCF functions the marketplace executor's long read timeout.
-TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS = 120.0
 _STORE_FUNCTION = re.compile(r"szzsbj-walmart-((?:hk|cn)[0-9]{4})-(executor|token-broker)")
 
 
@@ -158,17 +155,14 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     ).strip()
     if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
         raise TencentApiRejected("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
+    target = _store_function(payload)
+    if target is not None and target.group(2) != "executor":
+        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
     if mode != "protected-shared":
         return
-    target = _store_function(payload)
     if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
-    store, kind = target.groups()
-    if kind != "executor":
-        # Legacy token issuance is not an admitted V3 marketplace operation.
-        # Retain it only for unmigrated existing callers during transition.
-        # The final shared SCF executor never uses a token-broker/SSH route.
-        raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    store = target.group(1)
     try:
         event = json.loads(payload["ClientContext"])
         if not isinstance(event, dict):
@@ -277,9 +271,6 @@ class TencentApiClient:
             read_timeout = (
                 self._scf_read_timeout if service == "scf" else DEFAULT_TC_TIMEOUT_SECONDS
             )
-            target = _store_function(payload) if service == "scf" else None
-            if target is not None and target.group(2) == "token-broker":
-                read_timeout = TOKEN_BROKER_SCF_READ_TIMEOUT_SECONDS
             timeout = (
                 httpx.Timeout(read_timeout, connect=5.0, write=12.0, pool=5.0)
                 if read_timeout != DEFAULT_TC_TIMEOUT_SECONDS
