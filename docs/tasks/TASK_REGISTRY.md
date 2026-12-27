@@ -14,6 +14,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | WM2-C | 数据中心沃尔玛四项只读采集 | 后端工程师 | review | wm2-collect | codex/wm2-collect | 50a6fb0e | 二阶段确认方案 | 数据中心沃尔玛四项只读采集 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | OPLOG-SCOPE | 运营日志超管可见范围及负责人筛选 | 后端工程师 | review | oplog | codex/oplog-superadmin | 4bf00e03 | 现有权限缺陷修复 | 日志访问、筛选、测试及说明 | — | — | 见交接记录 | active | 无迁移、生产变更 | 独立评审 |
 | ci-p0-1224 | CI 仅手动触发与前端并行 | Frontend Engineer | in_review | d22a | codex/ci-p0-parallel | d0f41b9d | 负责人确认 P0 及方案 C | workflows、预检、前端测试配置、登记交接 | #518 | — | 实测见 PR | active | 不按路径裁剪 | 评审 | 保留全部检查 |
+| SLOW-NEW | 新品广告窗口及 SKU 进度读取 | 后端工程师 | in_review | slow-new | codex/slow-new | 4714a464 | 现有查询优化 | new_products、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-recon-1223 | ADS 广告对账一期 | Backend Engineer | approved | ads-recon | codex/ads-billing-reconciliation | e26b7bbb | [PRP](../../PRPs/ads-billing-reconciliation.md) | ADS 对账、广告主过滤、文档与测试 | — | — | 见 CODEX_HANDOFF.md | active | 无核销、重算、生产发布 | 负责人评审 | 只读 |
 | ads-usd-1223 | ADS 八店账单币种校正 | Backend Engineer | approved | ads-usd | codex/ads-billing-usd | 37f1583c | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS 导入、测试、文档 | — | — | 八店文件离线核验 | active | 不写生产 | 待部署 | 负责人确认八店美元 |
 | ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |

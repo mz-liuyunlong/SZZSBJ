@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, SuccessEnvelope, success_response
@@ -30,7 +31,16 @@ from .sku_progress_query import (
 
 router = APIRouter(prefix="/sku-progress", tags=["SKU Progress"])
 DB = Annotated[Session, Depends(get_db_session)]
-ReadDB = Annotated[Session, Depends(get_new_product_read_session)]
+
+
+def _progress_read(db: Annotated[Session, Depends(get_new_product_read_session)]) -> Session:
+    # Compiling the SKU JSON and facet expressions dominates these short reads.
+    # The dedicated read dependency rolls this back on every request.
+    db.execute(text("SET LOCAL jit = off"))
+    return db
+
+
+ReadDB = Annotated[Session, Depends(_progress_read)]
 Auth = Annotated[Principal, Depends(require_permission(PERFORMANCE_VIEW))]
 Scope = Annotated[frozenset[str], Depends(require_new_product_scope)]
 Multi = Annotated[list[str] | None, Query(max_length=100)]

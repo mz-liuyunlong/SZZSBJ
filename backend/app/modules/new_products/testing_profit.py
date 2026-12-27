@@ -101,8 +101,11 @@ WITH wanted AS (
  SELECT account,store,item FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
  AS j(account text,store text,item text)
 )
-SELECT w.account,w.store,w.item,
-       COUNT(a.id) AS source_rows,
+-- Keep the LEFT JOIN's empty result (zero counts and NULL spend). Binding
+-- each unique page key here lets PostgreSQL use the existing item/date index.
+SELECT w.account,w.store,w.item,metrics.*
+FROM wanted w CROSS JOIN LATERAL (
+ SELECT COUNT(a.id) AS source_rows,
        COUNT(a.id) FILTER (
           WHERE a.ad_spend_amount IS NULL
              OR a.ad_spend_currency_code IS DISTINCT FROM 'USD'
@@ -110,10 +113,10 @@ SELECT w.account,w.store,w.item,
        SUM(a.ad_spend_amount) FILTER (
           WHERE a.ad_spend_currency_code='USD'
        ) AS sp_spend
-FROM wanted w LEFT JOIN fact_walmart_ad_item_sp_daily a
- ON a.source_account_ref=w.account AND a.store_id=w.store AND a.item_id=w.item
+ FROM fact_walmart_ad_item_sp_daily a
+ WHERE a.source_account_ref=w.account AND a.store_id=w.store AND a.item_id=w.item
  AND a.business_date_la <= :cutoff
-GROUP BY w.account,w.store,w.item
+) metrics
 """)
 
 
