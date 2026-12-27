@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -321,14 +321,14 @@ def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
     root = LogAccess(user_id=9227003, accounts=alice.accounts, is_admin=True, display_name="root")
     save_batch(s, accounts=alice.accounts, rows=[log_row("a")], actor=str(A_ID), access=alice)
 
-    def page(caller, **kwargs):
+    def page(caller, start=DAY, **kwargs):
         return query_rows(
             request=request("/api/operations/logs/rows/query"),
             session=s,
             _=Principal(str(caller.user_id), is_super_admin=caller.is_admin),
             accounts=caller.accounts,
             access=caller,
-            start_date=DAY,
+            start_date=start,
             end_date=DAY,
             page=1,
             page_size=1,
@@ -391,3 +391,6 @@ def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
     )
     assert page(root)["owners"] == ["未确认"]
     assert page(alice)["total"] == 0
+    # Archive applies across dates. Zero stock hides item-b only on DAY.
+    assert page(root, start=DAY - timedelta(days=1))["total"] == 3
+    assert page(root, start=DAY - timedelta(days=30))["total"] == 61
