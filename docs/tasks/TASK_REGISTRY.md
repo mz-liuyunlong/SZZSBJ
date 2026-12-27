@@ -28,6 +28,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | WM3-B | PMC 历史错误和网关帮助 | 前端工程师 | review | wm3-ui | codex/wm3-ui | 8295287c | PRPs/WM3-B.md | PMC 历史错误和网关帮助 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | WM2-C-UI | 采集页面和帮助 | 前端工程师 | review | wm2-collect-ui | codex/wm2-collect-ui | 50a6fb0e | 二阶段确认方案 | 采集页面和帮助 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | WM-C-ROLE | 沃尔玛四项采集按角色授权 | 后端工程师 | review | wm-collect-role-26 | codex/walmart-collection-role | aadf846d | PRPs/walmart-collection-v3.md | 采集与恢复 | — | — | 见 PR | active | 不部署 | 评审 | 247 隔离验收与回退 |
+| WM-LOG-PAGE | 库存流水分页总数变化续采 | 后端工程师 | review | wm-pages-1227 | codex/wm-inventory-page-recovery | 4714a464 | PRPs/walmart-collection-v3.md | 流水断点及回归测试 | — | — | 见 PR | active | 不部署 | 评审 | 八店模拟、回退与复升 |
 | WM-GTIN-P02 | 库存流水兼容领星商品平台编码 | 后端工程师 | review | wm-gtin-p02 | codex/walmart-gtin-platform | ae6772de | PRPs/walmart-collection-v3.md | GTIN 输入与回归测试 | — | — | 见 PR | active | 不部署 | 评审 | 247 隔离验收与回退 |
 | fin-period-list-1223 | 结算利润商品账期筛选、单期重算与费用去重 | Backend Engineer | in_review | d90b | codex/fin-period-list-1223 | 39667739 | [口径](../data-sources/decisions/finance-settlement-profit-v3-decision.md) | 结算利润、页面及测试文档 | — | — | 见 CODEX_HANDOFF.md | active | 无生产重算或部署 | 评审 | 无迁移 |
 | fin-its-1224 | ITS调拨费展示与预留金核验 | Backend Engineer | in_review | fin-its-1224 | codex/fin-its-1224 | aa83a4af | [PRP](../../PRPs/fin-its-1224.md) | 财务展示、预留金应付校验、测试和文档 | — | — | 见 CODEX_HANDOFF.md | active | 不重算、不部署 | 评审 | 仅汇总核查 |
