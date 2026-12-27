@@ -6,9 +6,10 @@ import json
 import logging
 import os
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import NAMESPACE_URL, uuid5
 
+from celery import Task
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -28,28 +29,31 @@ def _outbound_enabled() -> bool:
     return os.getenv("SZZSBJ_ALERT_SCRIPTS_OUTBOUND_ENABLED", "").strip().lower() == "true"
 
 
-def _claim(session: Session, rule_code: str, run_date: str) -> bool:
+def _claim(session: Session, rule_code: str, run_date: str) -> dict | None:
     claimed = session.execute(
         text(
             """
             INSERT INTO ops_alert_script_runs (rule_code, run_date, status)
             VALUES (:rule_code, CAST(:run_date AS date), 'running')
-            ON CONFLICT (rule_code, run_date) DO NOTHING
-            RETURNING rule_code
+            ON CONFLICT (rule_code, run_date) DO UPDATE
+            SET status='running', started_at=now(), finished_at=NULL
+            WHERE ops_alert_script_runs.status='failed' AND :enabled
+            RETURNING summary
             """
         ),
-        {"rule_code": rule_code, "run_date": run_date},
+        {"rule_code": rule_code, "run_date": run_date, "enabled": _outbound_enabled()},
     ).scalar()
     session.commit()
-    return claimed is not None
+    return claimed
 
 
-def _finish(session: Session, rule_code: str, run_date: str, status: str, result: dict) -> None:
+def _save(session: Session, rule_code: str, run_date: str, status: str, result: dict) -> None:
     session.execute(
         text(
             """
             UPDATE ops_alert_script_runs
-            SET status=:status, summary=CAST(:summary AS jsonb), finished_at=now()
+            SET status=CAST(:status AS varchar), summary=CAST(:summary AS jsonb),
+                finished_at=CASE WHEN CAST(:status AS varchar)='running' THEN NULL ELSE now() END
             WHERE rule_code=:rule_code AND run_date=CAST(:run_date AS date)
             """
         ),
@@ -63,107 +67,186 @@ def _finish(session: Session, rule_code: str, run_date: str, status: str, result
     session.commit()
 
 
-def _deliver(session: Session, evaluation: service.Evaluation, run_date: str) -> dict[str, object]:
-    messages = list(evaluation.messages)
-    unconfigured: list[str] = []
-    for code, body in evaluation.broadcasts.items():
-        targets = recipients.targets_for_rule(session, code)
-        if not targets:
-            unconfigured.append(code)
-            continue
-        for target in targets:
-            messages.append(
-                service.AlertMessage(
-                    rule_code=code, target=target, object_key=f"{code}:broadcast", body=body
-                )
-            )
-    if not _outbound_enabled():
-        return {
-            "delivered": 0,
-            "dry_run": len(messages),
-            "failed": 0,
-            "messages": len(messages),
-            "broadcast_unconfigured": unconfigured,
-        }
-    sender = FeishuService.from_settings()
-    if not sender.enabled:
-        return {
-            "delivered": 0,
-            "dry_run": 0,
-            "failed": len(messages),
-            "messages": len(messages),
-            "broadcast_unconfigured": unconfigured,
-        }
-    delivered = failed = 0
-    for message in messages:
-        delivery_id = uuid5(
-            NAMESPACE_URL,
-            f"alert-script:{message.rule_code}:{run_date}:{message.target}:{message.object_key}",
+def _receipt(target: str, key: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"ARR-05:{target}:{key}"))
+
+
+def _mark(session: Session, code: str, keys: set[str], day: date | None) -> None:
+    if keys:
+        if day is None:
+            raise ValueError("Missing ARR-05 data date")
+        session.execute(
+            text("""
+            INSERT INTO ops_alert_script_marks(rule_code, object_key, marked_on)
+            VALUES (:code, :key, :day) ON CONFLICT DO NOTHING
+        """),
+            [{"code": code, "key": key, "day": day} for key in sorted(keys)],
         )
-        try:
-            sender.send_notice_text(
-                chat_id=message.target, message=message.body, delivery_id=delivery_id
+
+
+def _deliver(
+    session: Session, evaluation: service.Evaluation, run_date: str, summary: dict
+) -> None:
+    messages = list(evaluation.messages)
+    unconfigured = summary["broadcast_unconfigured"]
+    targets = []
+    for code, body in evaluation.broadcasts.items():
+        audience = list(dict.fromkeys(recipients.targets_for_rule(session, code)))
+        if not audience:
+            unconfigured.append(code)
+        if code == "ARR-05":
+            targets = audience
+        for target in audience:
+            messages.append(service.AlertMessage(code, target, f"{code}:broadcast", body))
+    # PROD-09 includes unmatched rows in the group text, unlike owner DMs.
+    summary["missing_owners"] = (
+        0
+        if evaluation.rule_code == "PROD-09"
+        else evaluation.stats.get("owner_unmatched_skipped", 0)
+        + evaluation.stats.get("arr-04_owner_unmatched", 0)
+    )
+    summary["messages"] = len(messages)
+    if not _outbound_enabled():
+        summary["dry_run"] = len(messages)
+        return
+
+    # ARR-05 is once per item, even when only part of a group succeeded yesterday.
+    keys = set(evaluation.escalation_keys)
+    receipts = set()
+    if targets and keys:
+        receipts = set(
+            session.scalars(
+                text("""
+            SELECT object_key FROM ops_alert_script_marks
+            WHERE rule_code='ARR-05-ACK' AND object_key=ANY(:ids)
+        """),
+                {"ids": [_receipt(t, k) for t in targets for k in keys]},
             )
-            delivered += 1
+        )
+    sender = FeishuService.from_settings() if messages else None
+    for message in messages:
+        code, target, body = message.rule_code, message.target, message.body
+        # Evaluators produce one daily digest per rule and recipient.
+        identity = f"alert-script:{code}:{run_date}:{target}"
+        pending = set()
+        if code == "ARR-05":
+            pending = {k for k in keys if _receipt(target, k) not in receipts}
+            if keys and not pending:
+                summary["deduplicated"] += 1
+                continue
+            if pending != keys:
+                if evaluation.render_escalation is None:
+                    raise ValueError("Missing escalation renderer")
+                body = evaluation.render_escalation(pending)
+            identity += json.dumps(sorted(pending))
+        delivery_id = uuid5(NAMESPACE_URL, identity)
+        if str(delivery_id) in summary["confirmed"]:
+            summary["deduplicated"] += 1
+            continue
+        if not sender or not sender.enabled:
+            summary["failed"] += 1
+            continue
+        try:
+            sender.send_notice_text(chat_id=target, message=body, delivery_id=delivery_id)
         except (FeishuDeliveryError, TimeoutError):
-            failed += 1
-            logger.warning("alert_script_delivery_failed rule=%s", message.rule_code)
-    return {
-        "delivered": delivered,
-        "dry_run": 0,
-        "failed": failed,
-        "messages": len(messages),
-        "broadcast_unconfigured": unconfigured,
-    }
+            summary["failed"] += 1
+            logger.warning("alert_script_delivery_failed rule=%s", code)
+            continue
+        if pending:
+            new = {_receipt(target, k) for k in pending}
+            _mark(session, "ARR-05-ACK", new, evaluation.data_date)
+            receipts.update(new)
+        summary["confirmed"].append(str(delivery_id))
+        summary["delivered"] += 1
+        # Persist each acknowledgement before calling the next recipient.
+        _save(session, evaluation.rule_code, run_date, "running", summary)
+    if targets:
+        complete = {k for k in keys if all(_receipt(t, k) in receipts for t in targets)}
+        _mark(session, "ARR-05", complete, evaluation.data_date)
 
 
-def _run(rule_code: str, evaluator: RunFn) -> dict[str, object]:
+def _run(rule_code: str, evaluator: RunFn, task: Task, retry_day: str | None = None) -> dict:
     now = datetime.now(UTC)
     run_date = now.astimezone(service.SHANGHAI).date().isoformat()
+    if retry_day and retry_day != run_date:
+        return {"status": "expired", "rule_code": rule_code, "run_date": retry_day}
     with get_session_factory()() as session:
-        if not _claim(session, rule_code, run_date):
+        previous = _claim(session, rule_code, run_date)
+        if previous is None:
             return {"status": "already_ran", "rule_code": rule_code, "run_date": run_date}
+        summary = dict(
+            rule_code=rule_code,
+            status="running",
+            confirmed=previous.get("confirmed", []),
+            delivered=0,
+            failed=0,
+            dry_run=0,
+            deduplicated=0,
+            broadcast_unconfigured=[],
+            attempt=previous.get("attempt", 0) + 1,
+        )
         try:
             result = evaluator(session, now)
-            delivery = _deliver(session, result, run_date)
-            session.commit()
-            summary = {
-                "status": "succeeded",
-                "rule_code": rule_code,
-                "data_date": result.data_date.isoformat() if result.data_date else None,
-                "skipped": result.skipped,
-                "stats": result.stats,
-                **delivery,
-            }
-            _finish(session, rule_code, run_date, "succeeded", summary)
-            return summary
+            if result.rule_code != rule_code:
+                raise ValueError("Mismatched alert rule")
+            summary.update(
+                data_date=result.data_date.isoformat() if result.data_date else None,
+                skipped=result.skipped,
+                stats=result.stats,
+            )
+            _deliver(session, result, run_date, summary)
+            if not _outbound_enabled():
+                status = "dry_run"
+            elif (
+                summary["failed"] or summary["broadcast_unconfigured"] or summary["missing_owners"]
+            ):
+                status = "failed"
+            elif result.skipped and previous:
+                # No fresh input does not prove that a previous failure was resolved.
+                status = "failed"
+            elif result.skipped:
+                status = "skipped"
+            else:
+                status = "succeeded"
         except Exception:
             session.rollback()
-            _finish(session, rule_code, run_date, "failed", {"rule_code": rule_code})
             logger.exception("alert_script_failed rule=%s", rule_code)
-            raise
+            status = "failed"
+            summary["execution_error"] = True
+        summary["status"] = status
+        _save(session, rule_code, run_date, status, summary)
+    if status == "failed" and _outbound_enabled():
+        raise task.retry(
+            exc=RuntimeError(f"alert_script_failed:{rule_code}"),
+            kwargs={"retry_day": run_date},
+            countdown=30 * 2**task.request.retries,
+            max_retries=3,
+        )
+    if summary.get("execution_error"):
+        raise RuntimeError(f"alert_script_failed:{rule_code}")
+    return summary
 
 
-@celery_app.task(name="alert_scripts.sale_no_order", ignore_result=True)
-def sale_no_order() -> dict[str, object]:
-    return _run("SALE-01/02/03", service.evaluate_sale_no_order)
+@celery_app.task(name="alert_scripts.sale_no_order", bind=True, ignore_result=True)
+def sale_no_order(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("SALE-01/02/03", service.evaluate_sale_no_order, self, retry_day)
 
 
-@celery_app.task(name="alert_scripts.sale_low_margin", ignore_result=True)
-def sale_low_margin() -> dict[str, object]:
-    return _run("SALE-04", service.evaluate_sale_low_margin)
+@celery_app.task(name="alert_scripts.sale_low_margin", bind=True, ignore_result=True)
+def sale_low_margin(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("SALE-04", service.evaluate_sale_low_margin, self, retry_day)
 
 
-@celery_app.task(name="alert_scripts.wfs_arrival", ignore_result=True)
-def wfs_arrival() -> dict[str, object]:
-    return _run("ARR-03", service.evaluate_wfs_arrival)
+@celery_app.task(name="alert_scripts.wfs_arrival", bind=True, ignore_result=True)
+def wfs_arrival(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("ARR-03", service.evaluate_wfs_arrival, self, retry_day)
 
 
-@celery_app.task(name="alert_scripts.wfs_no_ads", ignore_result=True)
-def wfs_no_ads() -> dict[str, object]:
-    return _run("ARR-04/05", service.evaluate_wfs_no_ads)
+@celery_app.task(name="alert_scripts.wfs_no_ads", bind=True, ignore_result=True)
+def wfs_no_ads(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("ARR-04/05", service.evaluate_wfs_no_ads, self, retry_day)
 
 
-@celery_app.task(name="alert_scripts.prod_09", ignore_result=True)
-def prod_09() -> dict[str, object]:
-    return _run("PROD-09", service.evaluate_prod_09)
+@celery_app.task(name="alert_scripts.prod_09", bind=True, ignore_result=True)
+def prod_09(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("PROD-09", service.evaluate_prod_09, self, retry_day)

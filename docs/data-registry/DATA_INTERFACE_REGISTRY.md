@@ -924,3 +924,7 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ### ALERT-03A 运营业绩日周月报
 
 GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期日行，按账号、店铺、本人绑定及字段权限过滤后仅汇总已有 USD，异常币种仅提示，不换汇。无外部调用、写库或新表。见[来源决策](../data-sources/decisions/sales-performance-report-decision.md)、[接口](../delivery/alert-03a-api.md)及[交接](../delivery/alert-03a-handoff.md)。
+
+### 告警投递重试（#556 后续修复）
+
+五个 alert_scripts 任务复用 ops_alert_script_runs.summary 保存当日已确认的投递 UUID、尝试次数、失败及去重数量。ops_alert_script_marks 中 ARR-05-ACK 记录目标和商品组合的回执，ARR-05 表示商品已获全部当前目标确认。无新表、接口或权限。见[投递与回滚说明](../delivery/alert-delivery-retry.md)。
