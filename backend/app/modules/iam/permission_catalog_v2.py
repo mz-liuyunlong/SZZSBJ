@@ -89,6 +89,7 @@ MODULES: tuple[ModuleDefinition, ...] = (
         (
             _page("sales", "daily_sales", "每日销售", 10),
             _page("sales", "order_profit", "订单利润", 20),
+            _page("sales", "performance_report", "运营业绩报表", 25),
             _page("sales", "review_dashboard", "Review看板", 30),
             _page("sales", "restock_suggestion", "补货建议", 40),
             _page("sales", "shipping_plan", "发货计划", 50),
@@ -336,6 +337,7 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ),
     ActionDefinition("sales_daily_sales", "export", "导出每日销售", 10),
     ActionDefinition("sales_order_profit", "export", "导出订单利润", 10),
+    ActionDefinition("sales_performance_report", "view_all", "查看全部运营业绩", 10, "high"),
     ActionDefinition("warehouse_wfs_fee_alert", "mark-recovered", "确认WFS费用已追回", 30, "high"),
     ActionDefinition("operations_plan", "create", "新增运营计划", 10),
     ActionDefinition("operations_plan", "edit", "编辑运营计划", 20),

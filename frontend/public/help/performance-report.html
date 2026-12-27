@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>运营业绩报表使用说明</title>
+<body style="font:16px/1.8 system-ui;max-width:780px;margin:48px auto;padding:0 22px;color:#1f2937">
+<h1>运营业绩报表使用说明</h1>
+<p>入口：销售 → 运营业绩报表。页面只读，用于按美国太平洋业务日（America/Los_Angeles）查看运营日报、周报和月报；不提供导出、写入、重算或外发。</p>
+
+<h2>权限与数据范围</h2>
+<ul>
+  <li>页面权限：需要同时具备「运营业绩报表」页面权限（<code>page:sales:performance-report:view</code>）与「订单利润」页面权限（<code>page:sales:order-profit:view</code>）；系统超级管理员沿用旁路。</li>
+  <li>普通运营：仅能查看本人授权映射范围内的业绩；不显示负责人筛选，也不显示负责人排名与他人数据。后端会强制校验并返回本人口径，前端隐藏入口不代替后端鉴权。</li>
+  <li>查看全部：具备「查看全部运营业绩」动作权限（<code>action:sales:performance-report:view-all</code>）时，可按负责人筛选并查看负责人业绩及排名；数据仍受账号与店铺授权范围限制。</li>
+  <li>字段权限：<code>field:sales:order-profit:gross-profit</code> 控制订单利润、广告费及相关缺项与提示；利润率还需要 <code>field:sales:order-profit:profit-margin</code>。无权限的指标显示「无权限」，不显示数值。</li>
+</ul>
+
+<h2>报表周期与日期</h2>
+<ul>
+  <li><strong>日报</strong>：选择一个业务日（单日）。</li>
+  <li><strong>周报</strong>：选择周期内任意参考日，系统自动取完整周六至周五；跨周以周六为一周开始。</li>
+  <li><strong>月报</strong>：选择自然月，取该月 1 日至月末。</li>
+  <li>上一周期（前一天、前一周、前一自然月）由接口自动计算；当期与上期日期显示在页头标签和筛选项下方。</li>
+</ul>
+
+<h2>筛选项</h2>
+<ul>
+  <li><strong>店铺</strong>：单值精确匹配，选「全部店铺」时不传该参数。</li>
+  <li><strong>负责人</strong>：仅具备「查看全部运营业绩」权限时可用，单值精确匹配；本人视图不传负责人参数。</li>
+  <li><strong>币种</strong>：报表统一使用美元（USD）展示，页面不提供币种选择器，也不向接口传币种参数（契约规定传 <code>currency</code> / <code>currency_code</code> 会返回 422）。接口当前仅统计订单利润已有的 USD 口径，不读取汇率、不做换汇；<code>currencies</code> 为空或仅含 USD。其他币种或未知单位行不计入 USD 汇总，接口按当期/上期异常行数写入顶层 <code>data.warnings</code>，页面在空结果分支前完整展示。</li>
+</ul>
+
+<h2>指标与展示口径</h2>
+<ul>
+  <li><strong>销售额</strong>、<strong>订单利润</strong>、<strong>广告费（含 SEM）</strong>：金额原样来自接口的 Decimal 字符串，统一以美元符号 <code>$</code> 固定展示两位小数（千分位），不转成浮点数丢失原始精度。</li>
+  <li><strong>利润率</strong>：接口返回的百分数（已乘 100），固定展示两位小数并加 %；销售额非正、销售额缺失、币种不一致或无权限时接口不返回利润率，页面显示「—」。</li>
+  <li><strong>环比</strong>：接口返回的环比为（当期 − 上期）/ |上期| × 100，固定展示带符号两位小数；上期为零、任一期无值或无权限时显示「环比 —」。</li>
+  <li><strong>计数</strong>：数据行数、缺项计数等整数按整数展示，不强行加两位小数。</li>
+  <li><strong>趋势图</strong>：使用接口返回的当期有行日期的销售额、订单利润与利润率（按权限显示）；悬停提示使用接口原始 Decimal 字符串格式化。</li>
+  <li><strong>店铺业绩 / 负责人业绩及排名</strong>：使用接口已排好序的排名与汇总；负责人排名仅在具备「查看全部运营业绩」权限时展示；<code>null</code> 键显示为「未归属」。</li>
+</ul>
+
+<h2>数据质量与缺失数据</h2>
+<p>接口会返回顶层 <code>data.warnings</code>（授权与筛选后两期存在异常币种的行数提示，空结果也展示）、当前币种的 <code>warnings</code>（可直接展示的中文提示）与 <code>missing</code>（销售额、利润、广告费、SEM 广告费、成本不完整、币种、币种不一致等缺项计数）。页面在结果区（含空结果）前完整展示顶层提示，并在数据质量卡与店铺/负责人行的「数据质量」列展示对应缺项与提示。</p>
+<p>缺失的金额或比率显示「—」，不会显示为 0。需要注意：已知币种的缺项金额按订单利润页面汇总口径计入合计零值（利润不再扣广告，广告含 SEM 合计不重复扣减），因此看到 0.00 或数值时必须同时阅读缺项行数与提示，不能据此认为数据完整。无利润字段权限时，利润、广告费及相关缺项与提示不会返回，页面会明确提示，不能据此判断数据完整。</p>
+
+<h2>常见错误</h2>
+<ul>
+  <li><strong>401</strong>：登录状态失效，请重新登录。</li>
+  <li><strong>403（无权限）</strong>：缺少页面权限或订单利润查看权限，请联系管理员授权。</li>
+  <li><strong>403 DATA_SCOPE_DENIED</strong>：账号/店铺数据范围不足、本人映射不可用，或所选负责人超出权限；如已选负责人可清除筛选后重试，并联系管理员核对数据权限。</li>
+  <li><strong>422</strong>：日期或筛选参数无效，请确认为完整单日、周六至周五或自然月。</li>
+  <li><strong>5xx / 网络错误</strong>：服务暂时不可用或网络异常，可稍后重试。</li>
+</ul>
+
+<h2>数据来源</h2>
+<p>接口：<code>GET /api/sales/performance-report</code>（只读）。数据来自新系统订单利润日汇总口径与账号/店铺/负责人授权范围，不调用外部平台，不触发同步，不写数据库。</p>
+</body>
+</html>

@@ -920,3 +920,7 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ### 日记账手工编辑（codex/journal-manual-edit）
 
 仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
+
+### ALERT-03A 运营业绩日周月报
+
+GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期日行，按账号、店铺、本人绑定及字段权限过滤后仅汇总已有 USD，异常币种仅提示，不换汇。无外部调用、写库或新表。见[来源决策](../data-sources/decisions/sales-performance-report-decision.md)、[接口](../delivery/alert-03a-api.md)及[交接](../delivery/alert-03a-handoff.md)。

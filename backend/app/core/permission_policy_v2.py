@@ -141,6 +141,9 @@ _RULES: tuple[RequestPermissionRule, ...] = (
     ),
     RequestPermissionRule(None, "/api/sales/order-profit", "page:sales:order-profit:view"),
     RequestPermissionRule(
+        "GET", "/api/sales/performance-report", "page:sales:performance-report:view"
+    ),
+    RequestPermissionRule(
         None,
         "/api/data-pages/filter-options",
         "page:sales:daily-sales:view",

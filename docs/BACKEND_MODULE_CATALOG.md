@@ -426,3 +426,15 @@ Module：既有pmc_domestic的独立入库模型（非收货行），inbound_rou
 ## PMC WFS（pmc_wfs，2026-12-08 起）
 
 Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref_wfs_store_creation_defaults`、`evt_wfs_settings_changes`，迁移 0113）、`store_defaults.py`（取值顺序 本店铺 → 全部店铺通用 → 系统默认；保存留修改记录）、`store_defaults_router.py`（`/api/pmc/wfs/store-settings`）。写入复用国内仓 `require_writable_database`。不调领星 / Walmart。C2a（迁移 0114）：`creation_models.py`（`ops_wfs_creation_operations` / `_tickets`、`ops_wfs_box_holds`、`evt_wfs_creation_events`）、`holds.py`（国内仓占箱保护 `assert_not_held`、与国内仓同一把锁的键）、`pending.py`（待创建读侧、满 3 天标红）、`board.py`（单列表）、`pending_router.py`（`/api/pmc/wfs/pending-packing`，只读）。C2b：`creation_config.py`（回查间隔及次数上限，建单按角色授权）、`allocation.py`（按整箱分票）、`creation_service.py`（确认创建、重试、回查、箱唛）、`creation_worker.py`（发 Walmart、回查、取箱唛）、`walmart_gateway.py`（经统一 Walmart 通道 `walmart_scf`，不碰凭证）、`gateway.py`、`creation_task.py`（任务中心「WFS 创建结果拉取」，执行族 `wfs_creation`）；登记脚本 `scripts/bootstrap_wfs_creation_task.py`。PRP：`PRPs/pmc-wfs-creation.md`。
+
+## Alert Scripts（alert_scripts，2026-12-25 起）
+
+Module：`backend/app/modules/alert_scripts/`。第一批 Celery Beat 告警脚本（SALE-01/02/03、SALE-04、ARR-03、ARR-04/05、PROD-09），覆盖通知规则中心不能表达的天数窗口与跨日状态。`pure.py` 纯判定；`service.py` 只读 SQL 与消息；`tasks.py` 5 个任务；`celery_app.py` 已注册 `TASK_IMPORTS`、`alert_scripts.*` → notifications 队列与 beat_schedule。迁移 `20261225_0132_alert_script_state` 增 `ops_alert_script_runs`/`ops_alert_script_marks`。默认不外发（`SZZSBJ_ALERT_SCRIPTS_OUTBOUND_ENABLED=true` 才发送）。实现记录：docs/delivery/alert-scripts-implementation-20261225.md。
+
+## Alert Scripts · SALE-11（ALERT-01）
+
+后端工程师负责 `backend/app/modules/alert_scripts/` 的包入口、`sale_11.py`（candidate_preview）和 `sale_11_repository.py`（load_preview）。仅内部授权调用者只读当前 Listing、归档、人工及系统日志，返回候选和行覆盖，无写入、接口、调度或发送。负责人已批本切片，专测 `backend/tests/modules/alert_scripts/test_sale_11.py` 本地通过，实库待验，未开 PR。详见[独立交付说明](delivery/alert-01-sale-11.md)。
+
+## 运营业绩报表（ALERT-03A）
+
+backend/app/modules/alert_scripts/ 复用 ALERT-02 和订单利润范围汇总。只读 GET /api/sales/performance-report。见[契约](delivery/alert-03a-api.md)和[权限、验证、回滚交接](delivery/alert-03a-handoff.md)。
