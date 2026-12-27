@@ -51,6 +51,15 @@ class WalmartBillLine(Base):
         ),
         Index("ix_walmart_bill_lines_store_lx_line", "store_id", "lx_line_id"),
         Index("ix_walmart_bill_lines_store_posted", "store_id", "posted_date"),
+        # WFS 费用按来源、店铺和 PO 反查客户单号；不能额外排除历史缺失行。
+        Index(
+            "ix_walmart_bill_lines_customer_by_po",
+            "source_account_ref",
+            "store_id",
+            "purchase_order_no",
+            postgresql_include=["customer_order_no", "delete_flag"],
+            postgresql_where=text("customer_order_no IS NOT NULL"),
+        ),
         Index(
             "ix_ods_lingxing_walmart_bill_lines_sem_stores",
             "source_account_ref",
