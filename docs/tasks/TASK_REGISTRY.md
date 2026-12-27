@@ -11,6 +11,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | WM3-A | 移除 Walmart 旧业务执行与传输 | 后端工程师 | review | wm3-core | codex/wm3-core | 8295287c | PRPs/WM3-A.md | 移除 Walmart 旧业务执行与传输 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | PERF-ORDER-SEEK | 订单交易类型索引跳读 | 后端工程师 | review | perf-seek | codex/perf-order-seek | 37714196 | 现有查询优化 | 订单服务、测试、说明 | — | — | PostgreSQL | active | 无新迁移 | 复验 | docs/api/finance-order-review.md |
 | PERF-ORDER-TYPES | 订单复核交易类型优化 | 后端工程师 | review | perf-types | codex/perf-order-types | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 63 + 40 通过 | active | 未发布 | 评审 | docs/api/finance-order-review.md |
+| SLOW-REFUND | 退款商品名称批量读取 | 后端工程师 | in_review | slow-refund | codex/slow-refund | 4714a464 | 现有查询优化 | after_sales、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | WM2-C | 数据中心沃尔玛四项只读采集 | 后端工程师 | review | wm2-collect | codex/wm2-collect | 50a6fb0e | 二阶段确认方案 | 数据中心沃尔玛四项只读采集 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | OPLOG-SCOPE | 运营日志超管可见范围及负责人筛选 | 后端工程师 | review | oplog | codex/oplog-superadmin | 4bf00e03 | 现有权限缺陷修复 | 日志访问、筛选、测试及说明 | — | — | 见交接记录 | active | 无迁移、生产变更 | 独立评审 |
 | ci-p0-1224 | CI 仅手动触发与前端并行 | Frontend Engineer | in_review | d22a | codex/ci-p0-parallel | d0f41b9d | 负责人确认 P0 及方案 C | workflows、预检、前端测试配置、登记交接 | #518 | — | 实测见 PR | active | 不按路径裁剪 | 评审 | 保留全部检查 |
