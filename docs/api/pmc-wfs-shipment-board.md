@@ -42,3 +42,7 @@
 ## 来源适配
 
 `board_sources.SOURCES` 是唯一登记处：`walmart`（PR-2 沃尔玛入库货件：签收日、沃尔玛申报 / 已收）、`zhongyi`（PR-3 众壹：柜的签收、预计入仓、船期）。PR-4 内置「未接入」实现：没有这两类数据时按规则降级照常发布，页面写「未接入」。PR-2 / PR-3 合并时把自己的实现换进去并补用例。
+
+## 货件看板店铺中文名
+
+GET /api/pmc/wfs/shipments、/products 和货件详情按已授权的来源账号和店铺编号从 dim_lingxing_stores 取 Walmart 名称。store_name 可空，列表 meta.stores 返回当前发布内的可见选项。只读，沿用 page:pmc:wfs-shipment-board:view。

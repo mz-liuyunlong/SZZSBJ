@@ -4,7 +4,7 @@ test("从创建记录定位到同店货件，查看领星到仓依据", async ({
   await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-pmc-board"));
   const orderId = "00000000-0000-4000-8000-000000000001";
   const operationId = "11111111-1111-4111-8111-111111111111";
-  const shipment = { id: "s1", store_id: "9001", shipment_id: "SYN001", other_shipping_list_codes: [],
+  const shipment = { id: "s1", store_name: "中文测试店", store_id: "9001", shipment_id: "SYN001", other_shipping_list_codes: [],
     status_group: "receiving", shipment_type: "normal", arrival_source: "lingxing_eta", arrival_date: "2026-12-23" };
   const ticket = { id: "t1", number: 1, state: "SUCCEEDED", allocation: { boxes: 1, units: 2 }, shipments: [shipment] };
   await page.route("**/api/**", async (route) => {
@@ -30,5 +30,6 @@ test("从创建记录定位到同店货件，查看领星到仓依据", async ({
   await expect(link).toHaveAttribute("href", /shipments\?store_id=9001&shipment=SYN001/);
   await link.click();
   await expect(page.getByText("货件 SYN001", { exact: true })).toBeVisible();
+  await expect(page.getByText("中文测试店 · 9001", {exact:true})).toBeVisible();
   await expect(page.getByText("2026-12-23（领星预计到货）")).toBeVisible();
 });

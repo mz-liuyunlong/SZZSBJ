@@ -26,7 +26,7 @@ export const segmentText: Record<Segment, string> = {
 export const listingStateText: Record<string, string> = { listed: "已上架", receiving: "已到·收货中", not_listed: "未上架", unknown: "上架未知" };
 
 export interface ShipmentRow {
-  id: string; source_account_ref: string; store_id: string; shipment_id: string; inbound_order_id: string | null;
+  id: string; source_account_ref: string; store_id: string; store_name?: string | null; shipment_id: string; inbound_order_id: string | null;
   shipment_status: string | null; status_group: StatusGroup; shipment_type: ShipmentType; fc_code: string | null; region: string | null;
   main_shipping_list_code: string | null; other_shipping_list_codes: string[]; ship_date: string | null; shipped: boolean;
   arrival_date: string | null; arrival_source: string; region_unknown: boolean; walmart_signed_date: string | null;
@@ -42,12 +42,13 @@ export interface ItemRow {
   signed_not_listed_qty: number; in_transit: boolean;
 }
 export interface ProductRow {
-  id: string; store_id: string; item_key: string; item_id: string | null; msku: string | null; local_sku: string | null; product_name: string | null;
+  id: string; store_id: string; store_name?: string | null; item_key: string; item_id: string | null; msku: string | null; local_sku: string | null; product_name: string | null;
   seg_overdue: number; seg_d0_15: number; seg_d16_30: number; seg_d31_60: number; seg_over_60: number; seg_no_date: number;
   in_transit_shipments: number; signed_not_listed_qty: number; earliest_saleable_date: string | null;
 }
 export interface SourceStatus { state: "not_connected" | "ok" | "failed" | "stale"; last_sync_at: string | null; last_error: string | null }
 export interface BoardMeta {
+  stores?: { store_id: string; store_name: string | null }[];
   published: boolean; built_at: string | null; as_of_date: string | null; flow_history_floor: string | null;
   sources: Record<string, SourceStatus>; counts: Record<string, number | string[]>;
   last_failure: { built_at: string; error_code: string | null } | null; rules: Record<string, unknown>;
