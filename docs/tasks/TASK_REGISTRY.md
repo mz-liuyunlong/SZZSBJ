@@ -21,6 +21,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | ads-recon-1223 | ADS 广告对账一期 | Backend Engineer | approved | ads-recon | codex/ads-billing-reconciliation | e26b7bbb | [PRP](../../PRPs/ads-billing-reconciliation.md) | ADS 对账、广告主过滤、文档与测试 | — | — | 见 CODEX_HANDOFF.md | active | 无核销、重算、生产发布 | 负责人评审 | 只读 |
 | SLOW-PLANS | 运营计划店铺分组 | 后端工程师 | in_review | slow-plans | codex/slow-plans | 4714a464 | 现有查询优化 | operation_plans、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-usd-1223 | ADS 八店账单币种校正 | Backend Engineer | approved | ads-usd | codex/ads-billing-usd | 37f1583c | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS 导入、测试、文档 | — | — | 八店文件离线核验 | active | 不写生产 | 待部署 | 负责人确认八店美元 |
+| SLOW-PERIODS | 订单复核账期统计 | 后端工程师 | in_review | slow-period-release | codex/slow-period-release | 055f2033 | 现有查询优化 | settlement_profit、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | SLOW-CHAIN | WFS 费用订单反查 | 后端工程师 | in_review | slow-chain | codex/slow-chain | 88941368 | 并行迁移串联 | walmart_bills 索引及迁移、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | SLOW-FEES | WFS 费用订单反查 | 后端工程师 | in_review | slow-fees | codex/slow-fees | 4714a464 | 现有查询优化 | walmart_bills 索引及迁移、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |
