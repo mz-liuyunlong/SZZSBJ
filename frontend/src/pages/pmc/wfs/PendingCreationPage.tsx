@@ -18,12 +18,13 @@ import ResetButton from "@/components/report-table/ResetButton";
 import PageShell from "@/components/page/PageShell";
 import RequestLoadingOverlay from "@/components/page/RequestLoadingOverlay";
 import type { NavigationPage } from "@/config/navigation";
+import BoxDialog from "./BoxDialog";
 import CreationDialog from "./CreationDialog";
 import CreationRecords from "./CreationRecords";
 import { canViewBoard } from "./shipmentBoardApi";
 import PendingCreationTable from "./PendingCreationTable";
 import {
-  ROW_STATUSES, listBoardRows, pendingError, pendingOptions, statusText, type BoardFilters, type RowStatus,
+  ROW_STATUSES, listBoardRows, pendingError, pendingOptions, statusText, type BoardRow, type BoardFilters, type RowStatus,
 } from "./pendingCreationApi";
 import "./PendingCreationPage.css";
 
@@ -50,12 +51,19 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
   const options = useQuery({ queryKey: [...base, "options"], queryFn: ({ signal }) => pendingOptions(signal), retry: false });
   const meta = list.data?.meta ?? options.data?.meta;
   const overdueDays = options.data?.data.overdue_days ?? 3;
-  const rows = list.data?.data.items ?? [];
+  const [splits, setSplits] = useState<Record<string, number>>({});
+  const [box, setBox] = useState<{ key: string; action: "edit" | "split" }>();
+  const keyFor = (r: BoardRow) => JSON.stringify([r.order_id, r.pending?.order.version, r.pending?.order.box_set?.version, r.pending?.available_by_line]);
+  const rows = (list.data?.data.items ?? []).map((r) => {
+    const count = splits[keyFor(r)];
+    return r.pending && count ? { ...r, pending: { ...r.pending, selected_boxes: count } } : r;
+  });
+  const current = rows.find((r) => keyFor(r) === box?.key)?.pending;
   const counts = list.data?.data.counts;
-  const commit = (next: BoardFilters) => { setFilters(next); setPagination((p) => ({ ...p, page: 1 })); setSelected([]); };
-  const refresh = () => { setSelected([]); return client.invalidateQueries({ queryKey: base }); };
+  const commit = (next: BoardFilters) => { setBox(undefined); setSplits({}); setFilters(next); setPagination((p) => ({ ...p, page: 1 })); setSelected([]); };
+  const refresh = () => { setSplits({}); setBox(undefined); setSelected([]); return client.invalidateQueries({ queryKey: base }); };
   const picked = rows.filter((r) => r.pending && selected.includes(r.order_id));
-  const pickedBoxes = picked.reduce((n, r) => n + (r.pending?.available_boxes ?? 0), 0);
+  const pickedBoxes = picked.reduce((n, r) => n + (r.pending?.selected_boxes ?? r.pending?.available_boxes ?? 0), 0);
   const hasPermission = (key: string) => permissions.includes("*") || permissions.includes(key);
   const may = (action: string) => hasPermission("action:pmc:wfs-pending-packing:" + action);
   /** 勾选 / 默认值 / 分票预览 / 打开创建弹窗：view +（preview 或 create）；写能力由弹窗按 defaults meta 判定。 */
@@ -67,7 +75,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
     || options.data?.meta?.can_view_store_settings === true
     || hasPermission("page:pmc:wfs-store-settings:view");
   const pickedRows = picked.flatMap((r) => (r.pending ? [r.pending] : []));
-  const dialogKey = pickedRows.map((r) => `${r.order.id}:${r.order.source_account_ref}:${r.order.store_id ?? ""}`).join("|");
+  const dialogKey = pickedRows.map((r) => `${r.order.id}:${r.order.version}:${r.order.box_set?.version}:${r.selected_boxes}:${r.order.source_account_ref}:${r.order.store_id ?? ""}`).join("|");
   const loadError = list.error ? pendingError(list.error) : undefined;
   const rowsFresh = list.status === "success" && !list.isPending && !list.isFetching && !list.isError;
   const active: CardKey | "" = filters.only_overdue ? "overdue" : filters.statuses.length === 1 ? filters.statuses[0] : "";
@@ -119,7 +127,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
             <span className="wfs-create__toolbar-actions">
               {meta && mayPreview && <Space size={8}>
                 {selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
-                {selected.length > 0 && <Button type="link" size="small" onClick={() => setSelected([])}>清空</Button>}
+                {selected.length > 0 && <Button type="link" size="small" onClick={() => { setSelected([]); setSplits({}); }}>清空</Button>}
                 <Tooltip title={createHint}>
                   <span><Button type="primary" disabled={!selected.length || list.isFetching} onClick={() => setDialog(true)}>创建 WFS 货件</Button></span>
                 </Tooltip>
@@ -135,7 +143,8 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         }))} activeKey={active as CardKey} onCardClick={clickCard} />
         {loadError && <Alert className="wfs-create__error" type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void refresh()}>重试</Button>} />}
         <div className="wfs-create__table-wrap">
-          <PendingCreationTable rows={rows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
+          <PendingCreationTable canEdit={hasPermission("action:pmc:domestic-warehouse-board:packing-rebox")}
+            onBox={(row, action) => setBox({ key: keyFor(row), action })} rows={rows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
             page={pagination.page} size={pagination.size} error={loadError}
             canDownload={may("download")} canPrint={may("print")} canSelect={mayPreview} selected={selected} onSelect={setSelected}
             onPageChange={(next, size) => { setPagination({ page: next, size }); setSelected([]); }}
@@ -144,6 +153,9 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         </div>
       </Card>
     </div>
+    {box && current && <BoxDialog key={box.key} row={current} action={box.action} close={() => setBox(undefined)}
+      save={(n) => { setSplits({ ...splits, [box.key]: n }); setBox(undefined); }}
+      updated={() => { void messages.success("已同步修正仓库打包单"); void refresh(); }} />}
     {dialog && pickedRows.length > 0 && <CreationDialog key={dialogKey} canSubmit={may("create")} canBatch={may("batch")} rows={pickedRows} scope={scope}
       onCancel={() => setDialog(false)}
       onCreated={(op) => { setDialog(false); void messages.success("已确认创建，正在提交 Walmart"); setRecords(op.order_id); void refresh(); }} />}

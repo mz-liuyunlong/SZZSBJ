@@ -78,7 +78,7 @@ const pendingRow = (overdue: boolean): BoardRow => ({
   key: `pending:${overdue ? ORDER_2 : ORDER_1}`, kind: "pending", status: "pending", status_label: "待创建", detail: "可建 2 箱 / 10 件",
   sort_at: "2026-12-04T03:00:00Z", order_id: overdue ? ORDER_2 : ORDER_1, pk: overdue ? "PK-TEST-0002" : "PK-TEST-0001",
   store_id: overdue ? "9900000001" : "9900000002", store_name: overdue ? "测试店 A" : "测试店 B", sku: "TEST-SKU", product_name: "测试商品", item_id: "123456", gtin: "00000000000001",
-  business_test: true, ticket: null, shipment_id: null, fc: null, label_state: null,
+  business_test: false, ticket: null, shipment_id: null, fc: null, label_state: null,
   print_count: 0, printed_at: null, printed_by: null,
   pending: {
     order: {
@@ -86,7 +86,7 @@ const pendingRow = (overdue: boolean): BoardRow => ({
       source_account_ref: "acct", store_id: overdue ? "9900000001" : "9900000002",
       box_set: { version: 1, completed_by: "7", completed_at: "2026-12-04T03:00:00Z" },
     } as never,
-    business_test: true, occupied_line_ids: [], available_line_ids: ["l1"], blocked_reasons: [],
+    business_test: false, occupied_line_ids: [], available_line_ids: ["l1"], blocked_reasons: [],
     total_boxes: 2, occupied_boxes: 0, available_boxes: 2, available_units: 10, packed_days: overdue ? 4 : 1, overdue,
     completed_by_name: "仓库测试",
   } as PendingRow,
@@ -437,6 +437,9 @@ function mockApi(state: ApiState = {}) {
     if (path === "/api/pmc/wfs/pending-packing/options") {
       return { data: { stores: [{ value: "9900000001", label: "测试店 A" }, { value: "9900000002", label: "测试店 B" }], overdue_days: 3 }, meta: rowsMeta };
     }
+    if (path.endsWith("/shipping-addresses")) return { data: { total: 1, items: [{ address_id: "a1", address: {
+      ...defaults.return_address, address_line1: url.includes("9900000002") ? "2 New Store St" : "1 Main St",
+    }, use_count: 2 }] } };
     if (path === "/api/pmc/wfs/pending-packing/creation-defaults") {
       if (state.defaultsError) throw state.defaultsError;
       const meta = state.defaultsMeta === null ? baseMeta() : (state.defaultsMeta ?? metaWithCaps());
@@ -574,7 +577,7 @@ test("rows/options meta has no capabilities: page button follows permissions + s
   expect(create).toBeEnabled();
   fireEvent.click(create);
   expect(await screen.findByText("创建 WFS 货件 · PK-TEST-0002")).toBeInTheDocument();
-  expect(await screen.findByText("已按系统默认值带出退货地址、预计到仓日期（今天 + 15 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。")).toBeInTheDocument();
+  expect(await screen.findByText("已按系统默认值带出预计到仓日期（今天 + 15 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。")).toBeInTheDocument();
 });
 
 test("preview-only: can tick and preview, shows the preview-only reason beside the button, and cannot confirm create", async () => {
@@ -672,7 +675,7 @@ test("reopening dialog while defaults is refetching stays fail-closed despite ca
   renderPage(permissionsFor("preview", "create", "batch"));
   await openCreateDialog();
   expect(await screen.findByText(/已按系统默认值带出/)).toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByLabelText("退货街道地址")).toHaveValue("1 Main St"));
+  await vi.waitFor(() => expect(screen.getByText(/1 Main St/)).toBeInTheDocument());
   fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
   await vi.waitFor(() => expect(screen.getByRole("button", { name: "确认创建" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: /取\s*消/ }));
@@ -739,7 +742,7 @@ test("switching from enabled store to disabled store isolates query/state; a lat
   fireEvent.click(screen.getByRole("button", { name: "创建 WFS 货件" }));
   expect(await screen.findByText("创建 WFS 货件 · PK-TEST-0001")).toBeInTheDocument();
   expect(await screen.findByText("当前已暂停创建货件/写入")).toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByLabelText("退货街道地址")).toHaveValue("2 New Store St"));
+  await vi.waitFor(() => expect(screen.getByText(/2 New Store St/)).toBeInTheDocument());
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
   resolveOld({
     data: {
@@ -750,7 +753,7 @@ test("switching from enabled store to disabled store isolates query/state; a lat
   });
   await vi.waitFor(() => expect(defaultsCalls).toEqual(["9900000001", "9900000002"]));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(screen.getByLabelText("退货街道地址")).toHaveValue("2 New Store St");
+  expect(screen.getByText(/2 New Store St/)).toBeInTheDocument();
   expect(screen.getByText("当前已暂停创建货件/写入")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
   expect(requests.some((r) => r.method === "POST" && r.path === "/api/pmc/wfs/pending-packing/creation-operations")).toBe(false);
@@ -1149,7 +1152,7 @@ test("create + batch flow: defaults capabilities enable confirm after preview an
   renderPage(permissionsFor("preview", "create", "batch"));
   await openCreateDialog();
   expect(await screen.findByText(/已按系统默认值带出/)).toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByLabelText("退货街道地址")).toHaveValue("1 Main St"));
+  await vi.waitFor(() => expect(screen.getByText(/1 Main St/)).toBeInTheDocument());
   const confirm = screen.getByRole("button", { name: "确认创建" });
   expect(confirm).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
@@ -1160,6 +1163,8 @@ test("create + batch flow: defaults capabilities enable confirm after preview an
     expect(call).toBeTruthy();
     const payload = JSON.parse(String(call?.body));
     expect(payload.preview_hash).toBe("a".repeat(64));
+    expect(payload.address_id).toBe("a1");
+    expect(payload.return_address).toEqual(defaults.return_address);
     expect(payload.order_id).toBe(ORDER_2);
     expect(payload.shipment_count).toBe(1);
   });

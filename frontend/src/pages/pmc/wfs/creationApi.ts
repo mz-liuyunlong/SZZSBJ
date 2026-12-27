@@ -5,7 +5,7 @@ import { BackendRequestError, backendDownload, backendRequest } from "@/api/back
 import { isDeliveryState, pendingPrefix, retryBlockText, type BoardMeta, type DeliveryState } from "./pendingCreationApi";
 import type { ReturnAddress } from "./storeSettingsApi";
 
-export interface OrderSelection { order_id: string; expected_version: number; expected_box_version: number }
+export interface OrderSelection { selected_boxes?: number; order_id: string; expected_version: number; expected_box_version: number }
 export interface AllocationInput extends OrderSelection {
   additional_selections: OrderSelection[];
   shipping_boxes: number; shipment_count: number; shipment_boxes: number[];
@@ -23,6 +23,7 @@ export interface AllocationPreview {
 }
 export interface CreationInput extends AllocationInput {
   source_account_ref: string; preview_hash: string; idempotency_key: string;
+  address_id: string; remark?: string;
   return_address: ReturnAddress; its: boolean; expected_delivery_at: string;
 }
 export type CreationState = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "UNKNOWN" | "PARTIAL";
@@ -285,6 +286,8 @@ export function creationError(error: unknown, action: CreationAction = "create")
           ? "箱子已被其他货件占用，不能重试，请刷新后重新核对分箱"
           : "箱子已被其他货件占用，请刷新后重新选择";
       }
+      if (code === "WFS_ADDRESS_CHANGED") return "发货地址已变化，请重新选择并核对分箱";
+      if (code === "WFS_TEST_ORDER") return "测试单仅可模拟，无法提交到店铺";
       const known = KNOWN_WFS_ERRORS[code];
       if (known) return known;
     }
@@ -298,7 +301,7 @@ export function creationError(error: unknown, action: CreationAction = "create")
     if (error.status === 409) return CONFLICT_BY_ACTION[action];
     if (error.status === 422) {
       if (action === "create" || action === "preview" || action === "defaults") {
-        return "请检查箱数分配、退货地址和预计到仓日期";
+        return "请检查箱数分配、发货地址和预计到仓日期";
       }
       return "请求参数不对，请刷新后重试";
     }

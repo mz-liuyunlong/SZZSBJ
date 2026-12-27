@@ -10,6 +10,7 @@ class CreationGateway(Protocol):
     enabled: bool
     reason: str | None
 
+    def preview_destinations(self, snapshot: dict, order: dict, uid: str) -> dict: ...
     def validate(self, snapshot: dict) -> None: ...
     def create(self, order_id: str, snapshot: dict, allocation: dict) -> list: ...
     def reconcile(self, order_id: str, snapshot: dict) -> list | None: ...
@@ -30,6 +31,9 @@ class DisabledGateway:
             message=f"{self.reason}；未创建货件，也未占用箱子",
             details={"reason": self.code},
         )
+
+    def preview_destinations(self, snapshot, order, uid):
+        raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503)
 
     def check(self, snapshot, action):
         self.validate(snapshot)

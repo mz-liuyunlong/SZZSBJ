@@ -121,6 +121,7 @@ export function mergeCapabilities(...metas: (Partial<BoardMeta> | undefined)[]):
 
 export interface PendingRow {
   order: PackingWarehouseRow; business_test: boolean; occupied_line_ids: string[];
+  available_by_line?: Record<string, number>; selected_boxes?: number;
   available_line_ids: string[]; blocked_reasons: string[];
   total_boxes: number; occupied_boxes: number; available_boxes: number; available_units: number;
   /** 打包完成到今天的天数（北京时间）；overdue = 满 3 天还有箱子没建货件。 */

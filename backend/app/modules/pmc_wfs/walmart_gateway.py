@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from app.core.api import ApiError
 from app.integrations.walmart.client import WriteLeaseLost
+from app.modules.pmc_wfs.creation_config import verification_only
 
 CREATE = "wfs_inbound_shipment_create"
 LABEL = "wfs_shipment_label"
@@ -92,6 +93,7 @@ def inbound_order(order_id: str, snapshot: Mapping[str, Any], allocation: Mappin
         "inboundOrderId": str(order_id),
         "returnAddress": {
             "addressLine1": address["address_line1"],
+            **({"addressLine2": address["address_line2"]} if address.get("address_line2") else {}),
             "city": address["city"],
             "stateCode": address["state_code"],
             "countryCode": address.get("country_code", "US"),
@@ -217,6 +219,8 @@ class WalmartCreationGateway:
         return Actor.system(ACTOR_UID, operations={key}, store_codes={store})
 
     def check(self, snapshot, action):
+        if action == "create" and verification_only():
+            raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
         key = {"create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
         try:
             store = self.store_code(snapshot)
@@ -254,11 +258,15 @@ class WalmartCreationGateway:
             raise ApiError(code=code, status_code=503) from None
 
     def validate(self, snapshot):
+        if snapshot.get("order", {}).get("is_test"):
+            raise ApiError(code="WFS_TEST_ORDER", status_code=409)
         self.check(snapshot, "create")
         self.check(snapshot, "reconcile")
 
     def _call(self, snapshot, action, key, **kw):
         store = self.check(snapshot, action)
+        if key != READ_BACK and snapshot.get("order", {}).get("is_test"):
+            raise NotSent("WFS_TEST_ORDER")
         if key != READ_BACK:
             if not snapshot.get("approval_ref"):
                 raise NotSent("WFS_APPROVAL_REQUIRED")
@@ -289,6 +297,41 @@ class WalmartCreationGateway:
                 raise
             except Exception:
                 raise ResultUnknown() from None
+
+    def preview_destinations(self, snapshot, order, uid):
+        """Dedicated delegated query. No creation actor, ticket, worker or write fallback."""
+        from app.integrations.walmart.gateway import Actor, GatewayError
+
+        key = "wfs_inbound_preview"
+        try:
+            store = self.store_code(snapshot)
+            if store not in self._walmart.delegated_stores:
+                raise NotSent("WFS_STORE_NOT_ENABLED")
+            actor = Actor.system("pmc-wfs-preview", operations={key}, store_codes={store})
+            result = self._walmart.call(
+                store,
+                key,
+                actor=actor,
+                body={
+                    "header": {"headerAttributes": {"buId": "0", "martId": "0"}},
+                    "payload": order,
+                },
+                idempotency_key="preview:" + order["inboundOrderId"],
+                approval_ref=f"preview:{uid}:{order['inboundOrderId']}",
+            )
+        except NotSent as exc:
+            raise ApiError(code=exc.code, status_code=409) from None
+        except GatewayError as exc:
+            if exc.status_code == 429 or "RATE_LIMIT" in exc.code:
+                raise ApiError(code="WFS_PREVIEW_THROTTLED", status_code=429) from None
+            raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503) from None
+        except Exception:
+            raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503) from None
+        if result.status_code == 429:
+            raise ApiError(code="WFS_PREVIEW_THROTTLED", status_code=429)
+        if result.status_code != 200 or result.verification_required:
+            raise ApiError(code="WFS_PREVIEW_FAILED", status_code=502)
+        return result.data
 
     def unused(self, order):
         return self._walmart.ledger.status("create:" + order) is None
