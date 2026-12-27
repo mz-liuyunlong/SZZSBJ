@@ -121,9 +121,11 @@ def test_failed_refresh_retains_checkpoint(tmp_path, monkeypatch, retry):
     saved = (tmp_path / "0.page").read_bytes()
     with pytest.raises(p.DispatchRejected):
         read(tmp_path, [page(3, [2, 3]), *retry])
-    assert [v.name for v in tmp_path.iterdir()] == ["0.page"]
+    assert {v.name for v in tmp_path.iterdir()} == {"0.page", ".movement-guard"}
     assert (tmp_path / "0.page").read_bytes() == saved
-    assert read(tmp_path, [page(3, [2, 3]), page(3, [1, 2, 3])]) == ([1, 2, 3], [1, 0])
+    # Even a rejected attempt may have revealed ID 4 or a higher total.
+    assert read(tmp_path, [page(4, [1, 2, 3, 4])]) == ([1, 2, 3, 4], [0])
+    assert not (tmp_path / ".movement-guard").exists()
 
 
 def test_decreasing_total_cannot_silently_drop_rows(tmp_path, monkeypatch):
@@ -170,3 +172,72 @@ def test_interrupted_promotion_finishes_without_get(tmp_path, monkeypatch):
             read(tmp_path, [page(2, [1]), page(3, [1, 2]), page(3, [3, 1]), page(3, [2])])
     assert read(tmp_path, []) == ([3, 1, 2], [])
     assert not (tmp_path / ".movement-ready").exists()
+
+
+@pytest.mark.parametrize("store", sorted(p.REMOTE_COLLECTION_STORES))
+def test_interrupted_refresh_keeps_peak_and_all_ids(tmp_path, monkeypatch, store):
+    monkeypatch.setattr(p.time, "sleep", lambda _: None)
+    g = Mock()
+    identity = {"store_code": store, "store_id": "123"}
+
+    def run(*replies):
+        g.call.side_effect = replies
+        scan = p._Pages(tmp_path, identity, g, None)
+        return [r["id"] for r in scan.fetch("inventory_log", {"gtin": GTIN}, io.BytesIO())]
+
+    with pytest.raises(p.DispatchRejected, match="REQUEST_FAILED"):
+        run(page(117, range(1, 101)), TimeoutError())
+    with pytest.raises(p.DispatchRejected, match="REQUEST_FAILED"):
+        run(page(118, range(100, 118)), page(118, [999, *range(1, 100)]), TimeoutError())
+    with pytest.raises(p.DispatchRejected, match="PAGE_INCOMPLETE"):
+        run(page(117, range(1, 101)), page(117, range(101, 118)))
+    with pytest.raises(p.DispatchRejected, match="PAGE_INCOMPLETE"):
+        run(page(118, range(1, 101)), page(118, range(101, 119)))
+    with pytest.raises(p.DispatchRejected, match="REQUEST_FAILED"):
+        run(page(120, range(1, 101)), TimeoutError())
+    with pytest.raises(p.DispatchRejected, match="PAGE_INCOMPLETE"):
+        run(page(119, range(1, 101)), page(119, [*range(101, 119), 999]))
+    result = run(page(120, range(1, 101)), page(120, [*range(101, 120), 999]))
+    assert result == [*range(1, 120), 999]
+    assert run() == result
+    offsets = [c.kwargs["params"]["offset"] for c in g.call.call_args_list]
+    assert offsets == [0, 100, 100] + [0, 100] * 6
+
+
+def test_invalid_drift_page_cannot_erase_new_total(tmp_path, monkeypatch):
+    monkeypatch.setattr(p.time, "sleep", lambda _: None)
+    with pytest.raises(p.DispatchRejected, match="IDENTITY_INVALID"):
+        read(tmp_path, [page(2, [1]), page(3, [None, 3])])
+    with pytest.raises(p.DispatchRejected, match="PAGE_INCOMPLETE"):
+        read(tmp_path, [page(2, [1, 3])])
+    assert read(tmp_path, [page(3, [1, 2, 3])]) == ([1, 2, 3], [0])
+
+
+@pytest.mark.parametrize("store", sorted(p.REMOTE_COLLECTION_STORES))
+@pytest.mark.parametrize(
+    "rows", [[{"qty": 2}, {"qty": 2}], [{"id": 1}, {}], [{"id": False}], [{"id": "  "}]]
+)
+def test_headerless_short_page_requires_ids(tmp_path, store, rows):
+    g = Mock()
+    g.call.return_value = SimpleNamespace(
+        ok=True, status_code=200, data={"payload": {"inventoryLog": rows}}
+    )
+    scan = p._Pages(tmp_path, {"store_code": store, "store_id": "123"}, g, None)
+    with pytest.raises(p.DispatchRejected, match="IDENTITY_INVALID"):
+        list(scan.fetch("inventory_log", {"gtin": GTIN}, io.BytesIO()))
+    assert not list(tmp_path.iterdir())
+
+
+def test_guard_bound_to_original_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(p.time, "sleep", lambda _: None)
+    with pytest.raises(p.DispatchRejected):
+        read(tmp_path, [page(2, [1]), page(3, [2, 3]), TimeoutError()])
+    guard = tmp_path / ".movement-guard"
+    value = p._load(guard)
+    value["binding"]["run"] = "different"
+    p._save(guard, value)
+    with pytest.raises(p.DispatchRejected, match="CHECKPOINT_INVALID"):
+        read(tmp_path, [])
+    guard.write_bytes(b"broken")
+    with pytest.raises(p.DispatchRejected, match="CHECKPOINT_INVALID"):
+        read(tmp_path, [])

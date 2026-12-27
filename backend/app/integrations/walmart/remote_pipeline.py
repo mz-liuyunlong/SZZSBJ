@@ -186,9 +186,8 @@ def _movement_ids(rows):
     ids = []
     for row in rows:
         value = row.get("id")
-        if type(value) not in (str, int) or not str(value).strip():
-            raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
-        ids.append(str(value).strip())
+        if type(value) in (str, int) and str(value).strip():
+            ids.append(str(value).strip())
     return ids
 
 
@@ -199,7 +198,9 @@ class _Pages:
         self.gateway = gateway
         self.actor = actor
         self.index = 0
+        self.guard = folder / ".movement-guard"
         self._finish_refresh()
+        self.pending = _load(self.guard) if self.guard.exists() or self.guard.is_symlink() else None
         existing = {p.name for p in folder.glob("*.page")}
         self.cached = len(existing)
         if existing != {f"{i}.page" for i in range(self.cached)}:
@@ -226,6 +227,8 @@ class _Pages:
             ):
                 raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
             os.replace(path, self.folder / path.name)
+        # The validated batch is now durable, even if interrupted before rmdir.
+        self.guard.unlink(missing_ok=True)
         ready.rmdir()
 
     def read(self, key, params):
@@ -260,12 +263,30 @@ class _Pages:
         # The caller must never count or publish the discarded prefix.
         start, position = self.index, output.tell()
         observed = set()
+        binding = dict(run=_sha(_json(self.identity)), query=query, start=start)
+        pending = None
+        if self.pending is not None and self.pending["binding"]["start"] <= start:
+            if self.pending["binding"] != binding:
+                raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+            pending = self.pending
         try:
-            rows = list(self._scan(key, query, output, observed))
+            rows = list(self._scan(key, query, output, observed, pending=pending))
         except _MovementDrift as drift:
-            # A completed cached query (or a later GTIN) cannot be rewritten.
             if self.index < self.cached:
                 raise DispatchRejected("REMOTE_CHECKPOINT_INVALID") from None
+            minimum = drift.minimum
+            if pending:
+                observed.update(pending["ids"])
+
+            # Keep evidence outside the disposable scan. A later retry cannot
+            # silently accept an older total or substitute a different ID.
+            def remember(count, ids):
+                nonlocal minimum
+                minimum = max(minimum, count)
+                observed.update(ids)
+                _save(self.guard, dict(binding=binding, minimum=minimum, ids=sorted(observed)))
+
+            remember(minimum, ())
             output.seek(position)
             output.truncate()
             with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
@@ -274,29 +295,35 @@ class _Pages:
                 fresh = _Pages(stage, self.identity, self.gateway, self.actor)
                 fresh.last = self.last
                 current = set()
-                # Exactly one clean scan, never recursively refresh a moving result.
-                rows = list(fresh._scan(key, query, output, current, refresh=True))
+                rows = list(fresh._scan(key, query, output, current, refresh=remember))
                 if (
-                    len(current) < drift.minimum
+                    len(current) < minimum
                     or not observed <= current
                     or start + fresh.index < self.index
                 ):
                     raise DispatchRejected("REMOTE_PAGE_INCOMPLETE") from None
-                # Commit the whole batch before replacing any original page.
                 if start:
                     for i in reversed(range(fresh.index)):
                         (stage / f"{i}.page").rename(stage / f"{start + i}.page")
                 stage.rename(self.folder / ".movement-ready")
                 self._finish_refresh()
+                self.pending = None
                 self.index = start + fresh.index
                 self.last = fresh.last
+        else:
+            if pending:
+                raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
         yield from rows
 
-    def _scan(self, key, query, output, observed=None, *, refresh=False):
+    def _scan(self, key, query, output, observed=None, *, refresh=None, pending=None):
+        start_index = self.index
         offset = 0
         total = None
         seen = set()
         for _ in range(100):
+            if pending and self.index == self.cached:
+                # Replay and verify the old prefix, but do not request its stale tail.
+                raise _MovementDrift(pending["minimum"])
             params = {**query, "limit": 100, "offset": offset}
             path, request, body = self.read(key, params)
             rows = _rows(key, body, params, self.identity)
@@ -331,16 +358,30 @@ class _Pages:
                     count = value
             changed = count is not None and total not in (None, count)
             if observed is not None:
+                ids = _movement_ids(rows)
+                if refresh:
+                    refresh(count if count is not None else 0, ids)
+                if len(ids) != len(rows):
+                    if changed and not refresh and self.index >= self.cached:
+                        _save(
+                            self.guard,
+                            dict(
+                                binding=dict(
+                                    run=_sha(_json(self.identity)), query=query, start=start_index
+                                ),
+                                minimum=max(total, count),
+                                ids=sorted(observed.union(ids)),
+                            ),
+                        )
+                    raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
                 if (refresh or total is not None) and count is None:
                     raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
-                if count is not None or offset or len(rows) == 100 or any("id" in r for r in rows):
-                    ids = _movement_ids(rows)
-                    overlap = len(set(ids)) != len(ids) or not observed.isdisjoint(ids)
-                    observed.update(ids)
-                    if changed and not refresh:
-                        raise _MovementDrift(max(total, count))
-                    if overlap:
-                        raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
+                overlap = len(set(ids)) != len(ids) or not observed.isdisjoint(ids)
+                observed.update(ids)
+                if changed and not refresh:
+                    raise _MovementDrift(max(total, count))
+                if overlap:
+                    raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
             if changed:
                 raise DispatchRejected("REMOTE_TOTAL_CHANGED")
             if count is not None:
@@ -434,7 +475,7 @@ def _publish(folder, local, identity, inputs, gateway, actor):
             outcomes[key] = dict(status="SUCCESS", rows=count, pages=pages.index - before)
             if key == "inventory_log":
                 outcomes[key]["missing_gtins"] = missing
-        if pages.index < pages.cached:
+        if pages.index < pages.cached or pages.guard.exists():
             raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
         manifest = dict(
             identity,
