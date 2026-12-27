@@ -45,6 +45,9 @@ class Strict(BaseModel):
 
 class ReturnAddress(Strict):
     address_line1: str = Field(min_length=1, max_length=200)
+    address_line2: str | None = Field(
+        default=None, min_length=1, max_length=200, exclude_if=lambda v: v is None
+    )
     city: str = Field(min_length=1, max_length=100)
     state_code: str = Field(pattern=r"^[A-Z]{2}$")
     postal_code: str = Field(pattern=r"^\d{5}(-\d{4})?$")

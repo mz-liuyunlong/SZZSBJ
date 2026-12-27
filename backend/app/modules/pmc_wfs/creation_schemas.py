@@ -19,10 +19,14 @@ class OrderSelection(Strict):
     expected_box_version: int = Field(strict=True, ge=1)
 
 
-class AllocationCommand(OrderSelection):
+class BoxSelection(OrderSelection):
+    selected_boxes: Count | None = None
+
+
+class AllocationCommand(BoxSelection):
     """第一张打包单在顶层，同一店铺的其余打包单放 ``additional_selections``。"""
 
-    additional_selections: list[OrderSelection] = Field(default_factory=list, max_length=99)
+    additional_selections: list[BoxSelection] = Field(default_factory=list, max_length=99)
     shipping_boxes: Count
     shipment_count: Count
     shipment_boxes: list[Count] = Field(min_length=1, max_length=9999)
@@ -32,6 +36,10 @@ class AllocationCommand(OrderSelection):
         ids = [self.order_id, *(s.order_id for s in self.additional_selections)]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate packing order")
+        amounts = [self.selected_boxes, *(s.selected_boxes for s in self.additional_selections)]
+        if any(n is not None for n in amounts):
+            if None in amounts or sum(n for n in amounts if n is not None) != self.shipping_boxes:
+                raise ValueError("each order must specify its share of the shipment")
         if len(self.shipment_boxes) != self.shipment_count:
             raise ValueError("shipment count does not match allocations")
         if sum(self.shipment_boxes) != self.shipping_boxes:
@@ -79,6 +87,8 @@ class CreationCommand(AllocationCommand):
     source_account_ref: str = Field(min_length=1, max_length=128)
     preview_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     idempotency_key: UUID
+    address_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    remark: str | None = Field(default=None, max_length=300, exclude_if=lambda v: v is None)
     return_address: ReturnAddress
     # 空 = WFS 店铺设置里的「发货日往后天数」（今天 + N 天）。
     expected_delivery_at: AwareDatetime | None = None

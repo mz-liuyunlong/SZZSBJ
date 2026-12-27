@@ -48,6 +48,7 @@ interface ApiState {
   defaultsMeta?: Record<string, unknown> | null;
   defaultsError?: { status: number; code: string };
   defaultsGate?: Promise<void>;
+  inbound?: (ticket: number) => { status?: number; data?: unknown };
   records?: Record<string, unknown>[];
   recordsListMeta?: Record<string, unknown>;
   recordsError?: { status: number; code: string };
@@ -230,17 +231,26 @@ async function installApi(page: Page, state: ApiState) {
     };
 
     if (path === "/api/auth/me") return json(user);
+    if (path.endsWith("/rebox")) return json({ version: 2 });
     if (path === "/api/pmc/wfs/pending-packing/rows") {
       if (state.rowsGate) await state.rowsGate;
       if (state.rowsError) return json(null, state.rowsError.status, state.rowsError.code);
       return json({ items: rows, total: rows.length, counts }, 200, "FORBIDDEN", state.rowsMeta ?? baseMeta());
     }
     if (path === "/api/pmc/wfs/pending-packing/options") return json({ stores: [{ value: "9900000001", label: "测试店 A" }], overdue_days: 3 });
+    if (path.endsWith("/shipping-addresses") && route.request().method() === "POST") {
+      return json({ address_id: "a2", address: { ...defaults.return_address, address_line1: "20 Main St", address_line2: "Unit B" }, use_count: 0 });
+    }
+    if (path.endsWith("/shipping-addresses")) return json({ total: 1, items: [{ address_id: "a1", address: defaults.return_address, use_count: 3 }] });
     if (path === "/api/pmc/wfs/pending-packing/creation-defaults") {
       if (state.defaultsGate) await state.defaultsGate;
       if (state.defaultsError) return json(null, state.defaultsError.status, state.defaultsError.code);
       const meta = state.defaultsMeta === null ? baseMeta() : (state.defaultsMeta ?? capsMeta());
       return json(state.defaults ?? defaults, 200, "FORBIDDEN", meta);
+    }
+    if (path.endsWith("/inbound-preview")) {
+      const reply = state.inbound?.((body as { ticket_number: number }).ticket_number);
+      return json(reply?.data, reply?.status ?? 200);
     }
     if (path === "/api/pmc/wfs/pending-packing/allocation-preview") {
       return json(state.preview ?? {
@@ -329,6 +339,42 @@ test("仅预览：rows/options 无 capabilities 也能勾选并打开弹窗，�
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
   await expect(dialog.getByText("仅可预览，提交货件需要创建权限")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+});
+
+test("装箱修正仅提交仓库原单并保持数量和精度", async ({ page }) => {
+  const row = pendingRow();
+  const pending = row.pending as { order: Record<string, unknown> };
+  pending.order.box_set = { version: 3, lines: [{ id: "l1", line_no: 1, packaging_mode: "original",
+    boxes: 2, units_per_box: 5, length_cm: "20.1234", width_cm: 30, height_cm: 50, gross_weight_kg: "2.3456" }] };
+  const { requests } = await installApi(page, { rows: [row], permissions: [VIEW, "action:pmc:domestic-warehouse-board:packing-rebox"] });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  await page.getByRole("button", { name: /修\s*改/ }).click();
+  await page.getByLabel("单箱毛重 (kg)").fill("2.4567");
+  await page.getByText("保存并同步").click();
+  await expect(page.getByText("已同步修正仓库打包单")).toBeVisible();
+  expect(requests.filter((r) => r.method === "POST" && r.path.endsWith("/rebox"))).toMatchObject([{
+    path: "/api/pmc/domestic/packing-warehouse/orders/" + ORDER_DEFAULT + "/rebox",
+    body: { expected_version: 1, expected_box_version: 3, lines: [{ boxes: 2, units_per_box: 5, length_cm: 20.1234, gross_weight_kg: 2.4567 }] },
+  }]);
+});
+
+test("逐单拆箱限制与装箱汇总", async ({ page }) => {
+  const row = pendingRow();
+  const pending = row.pending as { order: Record<string, unknown>; available_by_line?: Record<string, number> };
+  pending.available_by_line = { l1: 2 };
+  pending.order.box_set = { version: 1, lines: [{ id: "l1", line_no: 1, boxes: 2, units_per_box: 5, length_cm: 20, width_cm: 30, height_cm: 50, gross_weight_kg: "2.3456" }] };
+  await installApi(page, { rows: [row], permissions: [VIEW, ACT("create"), ACT("preview")] });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  await page.getByRole("button", { name: /拆\s*箱/ }).click();
+  const input = page.getByLabel("本次发货箱数");
+  await input.fill("2");
+  await expect(page.getByRole("button", { name: "确认拆箱" })).toBeDisabled();
+  await input.fill("1");
+  await expect(page.getByText("本次 1 箱 / 5 件", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "确认拆箱" }).click();
+  await openCreateDialog(page);
+  await expect(page.getByText("毛重 2.35 kg", { exact: true })).toBeVisible();
+  await expect(page.getByText("体积 0.03 m³")).toBeVisible();
 });
 
 test("真实端点形状：rows/options 无 capabilities 时可打开创建弹窗，defaults 能力启用后核对分箱即可确认", async ({ page }) => {
@@ -2758,4 +2804,104 @@ test("导航帮助按钮按现有机制新标签页打开帮助页且 SOP 可读
   await expect(helpPage.getByRole("heading", { name: "常见提示" })).toBeVisible();
   await expect(helpPage.getByText(/创建多票需要同时具备创建和批量创建权限/)).toBeVisible();
   await helpPage.close();
+});
+
+test("地址新增后选用且失效原预览，模拟不提交", async ({ page }) => {
+  const { requests } = await installApi(page, { permissions: [VIEW, ACT("create"), ACT("preview"), ACT("batch")] });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  await openCreateDialog(page);
+  const dialog = page.getByRole("dialog").first();
+  await expect(dialog.getByText(/1 Main St/)).toBeVisible();
+  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
+  await dialog.getByText(/1 Main St/).click();
+  await page.getByText(/新增发货地址/).click();
+  const add = page.getByRole("dialog", { name: "新增发货地址" });
+  await add.getByLabel("街道地址").fill("20 Main St");
+  await add.getByLabel(/地址第二行/).fill("Unit B");
+  await add.getByLabel("城市").fill("LA");
+  await add.getByLabel("州代码").fill("CA");
+  await add.getByLabel("邮编").fill("90001");
+  await add.getByText("保存并选用").click();
+  await expect(dialog.getByText(/20 Main St, Unit B/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "测试创建" }).click();
+  await expect(page.getByText(/未占箱，未推送/)).toBeVisible();
+  expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
+});
+
+test("测试单无法正式提交", async ({ page }) => {
+  const row = pendingRow();
+  row.business_test = true;
+  (row.pending as Record<string, unknown>).business_test = true;
+  await installApi(page, { rows: [row], permissions: [VIEW, ACT("create"), ACT("preview"), ACT("batch")] });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  await expect(dialog.getByText(/1 Main St/)).toBeVisible();
+  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText(/本次安排后剩余/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "测试创建" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "预览分仓" })).toBeDisabled();
+});
+
+
+function inboundResult(ticket: number, units = 10) {
+  const fee = { currency_code: "USD", amount: "2.5000" };
+  const node = (fc: string, address: string, count: number, its = false) => ({
+    node: fc, fc, address, fee: its ? fee : null,
+    items: [{ sku: "TEST-SKU", gtin: "00000000000001", units: count, fee: its ? fee : null }],
+  });
+  return { ticket_number: ticket, units,
+    ordinary: { status: "available", destinations: [
+      node("ORD1s", "Joliet, IL 60436, US", units - 2), node("LAX1", "Chino, CA 91710, US", 2),
+    ] },
+    its: { status: "available", total_fee: fee, destinations: [node("LAX2T", "Chino, CA 91708, US", units, true)] },
+  };
+}
+
+test("预览分仓只展示普通和 ITS，不自动建单或允许从结果提交", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1480, height: 900 });
+  const { requests } = await installApi(page, { permissions: [VIEW, ACT("preview")],
+    inbound: (n) => ({ data: inboundResult(n) }) });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  await dialog.getByRole("button", { name: "预览分仓" }).click();
+  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
+  for (const text of ["ORD1s", "LAX1", "LAX2T", "2 个目的仓", "USD 2.50"]) {
+    await expect(modal.getByText(text, { exact: true }).first()).toBeVisible();
+  }
+  await expect(modal.getByRole("button", { name: "确认创建" })).toHaveCount(0);
+  await modal.screenshot({ path: info.outputPath("wfs-preview.png"), animations: "disabled" });
+  await modal.getByText(/关\s*闭/).last().click();
+  await expect(modal).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  const posts = requests.filter((r) => r.method === "POST" && r.path.includes("pending-packing"));
+  expect(posts.map((r) => r.path.split("/").pop())).toEqual(["allocation-preview", "inbound-preview"]);
+  expect(posts[1].body).toMatchObject({ address_id: "a1", ticket_number: 1, preview_hash: "a".repeat(64),
+    return_address: defaults.return_address, shipping_boxes: 2 });
+});
+
+test("预览分仓多票手动请求，限流不回退，切换后不沿用上一票", async ({ page }) => {
+  let calls = 0;
+  const { requests } = await installApi(page, { permissions: [VIEW, ACT("create"), ACT("batch")],
+    preview: { tickets: [{ units: 5 }, { units: 5 }], preview_hash: "a".repeat(64) },
+    inbound: (n) => ++calls === 1 ? { status: 429 } : { data: { ...inboundResult(n, 5), its: { status: "unavailable", destinations: [] } } } });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  await dialog.getByLabel("计划货件数量").fill("2");
+  await dialog.getByRole("button", { name: "预览分仓" }).click();
+  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
+  await modal.getByText("预览本票").click();
+  await expect(modal.getByText(/过于频繁/)).toBeVisible();
+  await modal.getByText("重新预览").click();
+  await expect(modal.getByText("Walmart 未提供该方案")).toBeVisible();
+  await modal.getByText(/第 1 票/).first().click();
+  await page.getByText(/第 2 票 · 1 箱/).last().click();
+  await expect(modal.getByText("ORD1s")).toHaveCount(0);
+  expect(calls).toBe(2);
+  await modal.getByText("预览本票").click();
+  await expect(modal.getByText("ORD1s")).toBeVisible();
+  expect(requests.filter((r) => r.path.endsWith("/inbound-preview")).at(-1)?.body).toMatchObject({ ticket_number: 2 });
+  expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });

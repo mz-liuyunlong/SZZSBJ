@@ -14,17 +14,25 @@ def _text(value) -> str:
 def allocate(command, sources, occupied) -> AllocationPreview:
     """``sources`` = [(PackingOrder, PackingBoxSet)]；``occupied`` = {(box_line_id, 第几箱)}。"""
     boxes = []
+    available = 0
+    requested = {s.order_id: s.selected_boxes for s in [command, *command.additional_selections]}
     for order, box_set in sorted(sources, key=lambda source: source[0].pk):
         if not box_set.completed_at:
             conflict("WFS_PACKING_NOT_COMPLETED")
         if sum(line.boxes * line.units_per_box for line in box_set.lines) != box_set.total_qty:
             conflict("WFS_PACKING_TOTAL_MISMATCH")
-        boxes.extend(
+        free = [
             (order, box_set.version, line, ordinal)
             for line in sorted(box_set.lines, key=lambda line: line.line_no)
             for ordinal in range(1, line.boxes + 1)
             if (line.id, ordinal) not in occupied
-        )
+        ]
+        available += len(free)
+        count = requested[order.id]
+        if count is not None and count > len(free):
+            conflict("WFS_INSUFFICIENT_BOXES")
+        # Apply per-order limits before combining orders. Never borrow from a sibling order.
+        boxes.extend(free[:count])
     if command.shipping_boxes > len(boxes):
         conflict("WFS_INSUFFICIENT_BOXES")
     cursor, tickets = 0, []
@@ -69,8 +77,8 @@ def allocate(command, sources, occupied) -> AllocationPreview:
             dict(order_id=o.id, expected_version=o.version, expected_box_version=b.version)
             for o, b in sorted(sources, key=lambda source: str(source[0].id))
         ],
-        available_boxes=len(boxes),
-        remaining_boxes=len(boxes) - cursor,
+        available_boxes=available,
+        remaining_boxes=available - cursor,
         tickets=tickets,
     )
     result = AllocationPreview(**data, preview_hash="")

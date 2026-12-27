@@ -209,7 +209,12 @@ def test_openapi_contract():
     ].keys()
     ref = models["TicketRead"]["properties"]["shipments"]["items"]["$ref"].split("/")[-1]
     assert "platform_status" in models[ref]["properties"]
-    assert len(schema["paths"]) == 9
+    assert len(schema["paths"]) == 11
+    assert set(schema["paths"]["/api/pmc/wfs/pending-packing/inbound-preview"]) == {"post"}
+    assert set(schema["paths"]["/api/pmc/wfs/pending-packing/shipping-addresses"]) == {
+        "get",
+        "post",
+    }
     assert set(models["RecoverAction"]["properties"]) == {"action"}
 
 

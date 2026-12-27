@@ -54,8 +54,10 @@ const deliveryGuidance = (r: BoardRow): string | undefined => {
     : "Walmart 已明确拒绝，禁止重试；请查看创建记录或人工处理";
 };
 
-export default function PendingCreationTable({ rows, total, loading, page, size, error, canSelect, canDownload, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
+export default function PendingCreationTable({ onBox, canEdit, rows, total, loading, page, size, error, canSelect, canDownload, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
   rows: BoardRow[]; total: number; loading: boolean; page: number; size: number; error?: string;
+  onBox: (row: BoardRow, action: "edit" | "split") => void;
+  canEdit: boolean;
   canSelect: boolean; canDownload?: boolean; canPrint?: boolean; selected: string[]; onSelect: (ids: string[]) => void;
   onPageChange: (page: number, size: number) => void;
   onOpenRecords: (orderId: string) => void;
@@ -69,10 +71,15 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
     catch (e) { onMessage("error", creationError(e, kind)); }
     finally { setBusy(undefined); }
   };
-  const chosenStore = rows.find((r) => r.pending && selected.includes(r.order_id))?.store_id;
+  const first = rows.find((r) => r.pending && selected.includes(r.order_id));
+  const chosenStore = first?.store_id;
   const blockedReason = (r: BoardRow) => {
     if (!r.pending?.available_boxes) return r.pending?.blocked_reasons.length ? "这单被挡住了，原因见状态列" : "没有可建的箱子";
     if (chosenStore !== undefined && r.store_id !== chosenStore && !selected.includes(r.order_id)) return "一次只能选同一家店铺的打包单";
+    if (first && !selected.includes(r.order_id)) {
+      if (first.pending?.order.source_account_ref !== r.pending.order.source_account_ref) return "一次只能选同一来源账号";
+      if (first.pending?.business_test !== r.pending.business_test) return "测试单和正式单不能混选";
+    }
     return undefined;
   };
   const toggle = (id: string, on: boolean) => onSelect(on ? [...selected, id] : selected.filter((x) => x !== id));
@@ -116,6 +123,19 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
     { title: "SKU · 品名", width: 190, render: (_, r) => <span>{r.sku ?? "—"}<span className="wfs-create__sub">{r.product_name ?? "—"}</span></span> },
     { title: "Item ID / GTIN", width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
     { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
+    { title: "装箱数据", width: 238, render: (_, r) => {
+      const pending = r.pending;
+      const lines = pending?.order.box_set?.lines;
+      if (!pending || !lines?.length) return "—";
+      const fmt = (n?: string | number | null) => n != null && Number(n) > 0 ? Number(n).toFixed(2) : "—";
+      return <div>{lines.map(l => <div key={l.id}>
+        {[l.length_cm, l.width_cm, l.height_cm].map(fmt).join(" × ")} cm
+        <div className="wfs-create__sub">{l.units_per_box} 件/箱 · {fmt(l.gross_weight_kg)} kg/箱</div>
+      </div>)}
+      {canEdit && !pending.occupied_boxes && <Button size="small" type="link" onClick={() => onBox(r, "edit")}>修改</Button>}
+      {pending.selected_boxes != null && <Tag color="blue">本次 {pending.selected_boxes} 箱 · 余 {pending.available_boxes - pending.selected_boxes} 箱</Tag>}
+      </div>;
+    } },
     { title: "打包完成 / 确认创建", width: 200, render: (_, r) => {
       if (r.pending) return <span>{r.pending.completed_by_name ?? r.pending.order.box_set?.completed_by ?? "—"}<span className="wfs-create__sub">打包完成 {time(r.pending.order.box_set?.completed_at)}</span></span>;
       return r.ticket ? <span>{r.ticket.created_by_name ?? r.ticket.created_by}<span className="wfs-create__sub">确认创建 {time(r.ticket.created_at)}</span></span> : "—";
@@ -126,6 +146,8 @@ export default function PendingCreationTable({ rows, total, loading, page, size,
       const printBlocked = ticket ? labelBlocked(r, "打印") : undefined;
       return <span>
         <Space size={0} wrap>
+          {canSelect && r.pending?.available_by_line && r.pending.available_boxes > 1 &&
+            <Button size="small" type="link" onClick={() => onBox(r, "split")}>拆箱</Button>}
           {ticket && canDownload && <Tooltip title={downloadBlocked}><span><Button type="link" size="small" disabled={!!downloadBlocked || !!busy} loading={busy === `download:${r.key}`} onClick={() => void perform(`download:${r.key}`, "download", () => downloadCreationLabel(ticket.operation_id, r.shipment_id!))}>下载箱唛</Button></span></Tooltip>}
           {ticket && canPrint && <Tooltip title={printBlocked}><span><Button type="link" size="small" disabled={!!printBlocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, "print", () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
           <Button type="link" size="small" onClick={() => onOpenRecords(r.order_id)}>创建记录</Button>

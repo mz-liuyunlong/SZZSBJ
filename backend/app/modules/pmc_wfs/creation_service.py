@@ -306,6 +306,11 @@ class CreationService:
         if cmd.source_account_ref not in self.reader.accounts:
             raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
         request = {"actor_uid": actor, **cmd.model_dump(mode="json")}
+        # Preserve old request hashes for retries made before split selection existed.
+        if cmd.selected_boxes is None:
+            request.pop("selected_boxes", None)
+            for choice in request["additional_selections"]:
+                choice.pop("selected_boxes", None)
         digest = fingerprint(request)
         try:
             self.s.execute(text("SET LOCAL lock_timeout='5s'"))
@@ -329,6 +334,10 @@ class CreationService:
             order = self.reader.order(cmd.order_id)
             if order.source_account_ref != cmd.source_account_ref:
                 missing()
+            if cmd.address_id is not None:
+                from app.modules.pmc_wfs.shipping_addresses import verify_selection
+
+                verify_selection(self.reader, order.store_id, cmd)
             if preview.preview_hash != cmd.preview_hash:
                 conflict("ALLOCATION_PREVIEW_CHANGED")
             now = datetime.now(UTC)
