@@ -361,3 +361,15 @@ def test_protected_factory_ignores_retired_business_switches(monkeypatch, mode):
         gw.check(snapshot(), "reconcile")
     assert exc.value.code == "WFS_STORE_MAPPING_AMBIGUOUS"
     walmart.call.assert_not_called()
+
+
+def test_manual_address_and_local_only_test_order():
+    from app.core.api import ApiError
+
+    data = snapshot()
+    data["return_address"]["address_line2"] = "Unit B"
+    assert inbound_order(TICKET, data, ALLOCATION)["returnAddress"]["addressLine2"] == "Unit B"
+    data["order"]["is_test"] = True
+    gateway, _, _ = adapter(ScriptedTransport())
+    with pytest.raises(ApiError):
+        gateway.validate(data)

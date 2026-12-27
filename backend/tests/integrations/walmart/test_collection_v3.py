@@ -53,7 +53,7 @@ def test_four_gets_and_local_recovery(case):
         reply({"inventory": [{"sku": "one"}]}),
         reply([{"shipmentId": "S"}]),
         reply([{"sku": "two"}]),
-        reply({"inventoryLog": [{"qty": 3}]}),
+        reply({"inventoryLog": [{"id": 1, "qty": 3}]}),
     ]
     assert pipeline.collect_store_read_only(**a)["files_converted"] == 4
     assert [x.args[1] for x in g.call.call_args_list] == list(a["operations"])
@@ -207,7 +207,7 @@ def test_inventory_gtin_from_unique_item_only(case, monkeypatch, nested):
                 ]
             }
         ),
-        reply({"inventoryLog": [{"sku": "A"}, {"sku": "A"}]}),
+        reply({"inventoryLog": [{"id": 1, "sku": "A"}, {"id": 2, "sku": "A"}]}),
         reply({"inventoryLog": []}),
     ]
     pipeline.collect_store_read_only(**a)

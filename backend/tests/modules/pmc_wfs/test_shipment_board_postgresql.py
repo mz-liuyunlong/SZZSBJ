@@ -208,6 +208,12 @@ def test_publish_after_sync_and_republish_swaps_the_current_one(session: Session
     seed(session, [cargo("SYNB1GDM", status="AWAITING_DELIVERY")])
     assert board_tasks.needs_build(session, CLOCK) == "first_publication"
     first = build(session)
+    actor = {"value": Principal(user_id="admin", permissions=frozenset({"*"}))}
+    with client_for(session, actor) as client:
+        stores = client.get(PREFIX + "/board/meta").json()["data"]["stores"]
+        row = client.get(PREFIX + "/shipments").json()["data"]["items"][0]
+        assert row["store_name"]
+        assert {"store_id": row["store_id"], "store_name": row["store_name"]} in stores
     assert board_tasks.needs_build(session, CLOCK) is None
     second = build(session)
     assert first.id != second.id

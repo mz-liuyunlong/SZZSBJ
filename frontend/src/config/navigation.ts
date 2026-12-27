@@ -379,7 +379,8 @@ export const navigation: NavigationGroup[] = [
       page('pmc', 'wfs_shipment_board', 'WFS 货件看板', '/pmc/wfs/shipments', {
         sidebarSection: 'pmc-wfs', status: 'testing', source: 'new_postgres', migrationMode: 'native',
         viewPermissionKey: 'page:pmc:wfs-shipment-board:view',
-        sourceTables: ['gov_wfs_board_publications', 'mart_wfs_shipment_board', 'mart_wfs_shipment_item_board', 'mart_wfs_product_board'],
+        help: { enabled: true, title: 'WFS 货件看板使用说明', helpUrl: '/help/pmc-wfs-shipment-board.html', openInNewTab: true },
+        sourceTables: ['gov_wfs_board_publications', 'mart_wfs_shipment_board', 'mart_wfs_shipment_item_board', 'mart_wfs_product_board', 'dim_lingxing_stores'],
       }),
       // PMC 设置第一期只有「WFS 店铺设置」（Rocky 2026-12-08）：建 WFS 货件时自动带出的默认值。
       page('pmc', 'wfs_store_settings', 'WFS 店铺设置', '/pmc/settings/wfs/stores', {

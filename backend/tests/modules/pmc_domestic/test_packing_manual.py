@@ -34,6 +34,13 @@ def request(svc, account, qty=3, **extra):
     )
 
 
+def test_no_manual_drafts_skips_second_candidate_build(db, seeded, monkeypatch):
+    account, _, _ = seeded
+    manual = ManualPackingService(PackingService(db))
+    monkeypatch.setattr(manual, "sources", lambda _: pytest.fail("unnecessary candidate lookup"))
+    assert manual.pending(frozenset({account})) == []
+
+
 def test_submit_is_pending_without_pk_or_allocation_and_is_idempotent(db, seeded):
     account, _, _ = seeded
     base = PackingService(db)

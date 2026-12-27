@@ -120,6 +120,10 @@ def execute_remote_job(job_id: str) -> None:
         job.files_verified = result["files_verified"] if result else None
         job.finished_at = datetime.now(UTC)
         session.commit()
+        if result:
+            from app.modules.pmc_wfs.address_archive import after_archive
+
+            after_archive(session, job, archive_path)
 
 
 def dispatch_remote_job(job_id: UUID) -> None:
@@ -224,6 +228,9 @@ def recover_remote_job(job_id: str) -> None:
         job.files_verified = int(result["files_verified"])
         job.finished_at = datetime.now(UTC)
         session.commit()
+        from app.modules.pmc_wfs.address_archive import after_archive
+
+        after_archive(session, job, archive_root)
 
 
 @celery_app.task(name="walmart_remote.recovery_tick", ignore_result=True)  # type: ignore[misc]

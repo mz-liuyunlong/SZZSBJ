@@ -1,7 +1,7 @@
 """State rows for the first scheduled alert-script batch (staging only until approved).
 
 Revision ID: 20261225_0132_alert_script_state
-Revises: 20261222_0131_wfs_ref
+Revises: 20261227_0153_period_batches
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "20261225_0132_alert_script_state"
-down_revision: str | Sequence[str] | None = "20261222_0131_wfs_ref"
+down_revision: str | Sequence[str] | None = "20261227_0153_period_batches"
 branch_labels = None
 depends_on = None
 

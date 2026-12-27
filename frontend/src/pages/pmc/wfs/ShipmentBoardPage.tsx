@@ -24,6 +24,12 @@ const day = (v?: string | null) => v ?? "—";
 const initialShipments = (): ShipmentFilters => ({ keyword: "", show_cancelled: false, show_test: false });
 const initialProducts = (): ProductFilters => ({ keyword: "" });
 
+type StoreOption = { store_id: string; store_name: string | null };
+
+function storeLabel(row: { store_id: string; store_name?: string | null }) {
+  return <Tooltip title={row.store_id}>{row.store_name || row.store_id}</Tooltip>;
+}
+
 export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page: NavigationPage; scope?: string }) {
   const [params] = useSearchParams();
   const [view, setView] = useState<View>("shipments");
@@ -69,14 +75,14 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
         {empty && <Alert type="info" showIcon message="还没有数据，请先在任务中心运行领星 WFS 货件、发货单同步" />}
         <Segmented<View> aria-label="视角" value={view} options={[{ value: "shipments", label: "货件" }, { value: "products", label: "产品" }]}
           onChange={(v) => { setView(v); setPagination((p) => ({ ...p, page: 1 })); }} />
-        {view === "shipments" ? <ShipmentToolbar value={shipmentFilters} onChange={commitShipments} />
-          : <ProductToolbar value={productFilters} onChange={commitProducts} />}
+        {view === "shipments" ? <ShipmentToolbar stores={info?.stores} value={shipmentFilters} onChange={commitShipments} />
+          : <ProductToolbar stores={info?.stores} value={productFilters} onChange={commitProducts} />}
         {view === "shipments"
           ? <Table<ShipmentRow> size="small" rowKey="id" loading={shipments.isFetching} dataSource={shipments.data?.data.items ?? []} scroll={{ x: 1500 }}
               pagination={{ current: pagination.page, pageSize: pagination.size, total: shipments.data?.data.total ?? 0, showSizeChanger: true, pageSizeOptions: [20, 50, 100, 200], onChange: (p, s) => setPagination({ page: s !== pagination.size ? 1 : p, size: s }) }}
               onRow={(r) => ({ onClick: () => setDetail({ store: r.store_id, shipment: r.shipment_id }) })}
               columns={[
-                { title: "店铺", dataIndex: "store_id", width: 110 },
+                { title: "店铺", width: 185, render: (_, r) => storeLabel(r) },
                 { title: "货件号", dataIndex: "shipment_id", width: 130 },
                 { title: "入库单号", dataIndex: "inbound_order_id", width: 160, render: (v) => v ?? "—" },
                 { title: "类型", width: 120, render: (_, r) => <Space size={2}><Tag>{typeText[r.shipment_type]}</Tag>{r.is_test && <Tag>测试单</Tag>}</Space> },
@@ -93,7 +99,7 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
           : <Table<ProductRow> size="small" rowKey="id" loading={products.isFetching} dataSource={products.data?.data.items ?? []} scroll={{ x: 1300 }}
               pagination={{ current: pagination.page, pageSize: pagination.size, total: products.data?.data.total ?? 0, showSizeChanger: true, pageSizeOptions: [20, 50, 100, 200], onChange: (p, s) => setPagination({ page: s !== pagination.size ? 1 : p, size: s }) }}
               columns={[
-                { title: "店铺", dataIndex: "store_id", width: 110 },
+                { title: "店铺", width: 185, render: (_, r) => storeLabel(r) },
                 { title: "ItemID", width: 140, render: (_, r) => r.item_id ?? <Tag>ItemID 未知</Tag> },
                 { title: "MSKU / SKU", width: 180, render: (_, r) => `${r.msku ?? "—"} / ${r.local_sku ?? "—"}` },
                 ...(["overdue", "d0_15", "d16_30", "d31_60", "over_60", "no_date"] as Segment[]).map((s) => ({
@@ -115,9 +121,13 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
   </PageShell>;
 }
 
-function ShipmentToolbar({ value, onChange }: { value: ShipmentFilters; onChange: (v: ShipmentFilters) => void }) {
+function ShipmentToolbar({ value, onChange, stores }: { stores?: StoreOption[]; value: ShipmentFilters; onChange: (v: ShipmentFilters) => void }) {
   return <Space wrap role="search" aria-label="货件筛选">
-    <Input allowClear aria-label="店铺" placeholder="店铺 ID" style={{ width: 140 }} defaultValue={value.store_id} onPressEnter={(e) => onChange({ ...value, store_id: e.currentTarget.value || undefined })} />
+    <Select allowClear showSearch aria-label="店铺" placeholder="店铺名称 / ID" style={{ width: 215 }}
+      value={value.store_id} onChange={(id) => onChange({ ...value, store_id: id })}
+      optionFilterProp="label" options={stores?.map(({ store_id, store_name }) => ({
+        value: store_id, label: store_name ? [store_name, store_id].join(" · ") : store_id,
+      }))} />
     <Select allowClear aria-label="状态" placeholder="全部状态" style={{ width: 140 }} value={value.status_group}
       options={(Object.keys(statusGroupText) as StatusGroup[]).map((k) => ({ value: k, label: statusGroupText[k] }))} onChange={(v?: StatusGroup) => onChange({ ...value, status_group: v })} />
     <Select allowClear aria-label="类型" placeholder="全部类型" style={{ width: 150 }} value={value.shipment_type}
@@ -131,9 +141,13 @@ function ShipmentToolbar({ value, onChange }: { value: ShipmentFilters; onChange
   </Space>;
 }
 
-function ProductToolbar({ value, onChange }: { value: ProductFilters; onChange: (v: ProductFilters) => void }) {
+function ProductToolbar({ value, onChange, stores }: { stores?: StoreOption[]; value: ProductFilters; onChange: (v: ProductFilters) => void }) {
   return <Space wrap role="search" aria-label="产品筛选">
-    <Input allowClear aria-label="店铺" placeholder="店铺 ID" style={{ width: 140 }} defaultValue={value.store_id} onPressEnter={(e) => onChange({ ...value, store_id: e.currentTarget.value || undefined })} />
+    <Select allowClear showSearch aria-label="店铺" placeholder="店铺名称 / ID" style={{ width: 215 }}
+      value={value.store_id} onChange={(id) => onChange({ ...value, store_id: id })}
+      optionFilterProp="label" options={stores?.map(({ store_id, store_name }) => ({
+        value: store_id, label: store_name ? [store_name, store_id].join(" · ") : store_id,
+      }))} />
     <Select allowClear aria-label="分段" placeholder="全部分段" style={{ width: 200 }} value={value.segment}
       options={(Object.keys(segmentText) as Segment[]).map((k) => ({ value: k, label: segmentText[k] }))} onChange={(v?: Segment) => onChange({ ...value, segment: v })} />
     <Input.Search allowClear aria-label="搜索产品" placeholder="ItemID / MSKU / SKU" style={{ width: 240 }} defaultValue={value.keyword} onSearch={(keyword) => onChange({ ...value, keyword })} />
@@ -146,7 +160,7 @@ function ShipmentDrawer({ store, shipment, scope, onClose }: { store: string; sh
   return <Drawer open width={980} title={`货件 ${shipment}`} onClose={onClose}>
     {query.error && <Alert type="error" showIcon message={boardError(query.error)} />}
     {row && <Descriptions size="small" column={3} bordered items={[
-      { key: "store", label: "店铺", children: row.store_id },
+      { key: "store", label: "店铺", children: row.store_name ? [row.store_name, row.store_id].join(" · ") : row.store_id },
       { key: "type", label: "类型", children: typeText[row.shipment_type] },
       { key: "status", label: "状态", children: `${statusGroupText[row.status_group]}（${row.shipment_status ?? "—"}）` },
       { key: "inbound", label: "入库单号", children: row.inbound_order_id ?? "—" },

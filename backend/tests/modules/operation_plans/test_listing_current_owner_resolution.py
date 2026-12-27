@@ -19,6 +19,15 @@ def _statements(session: MagicMock) -> list[str]:
     return [str(call.args[0]) for call in session.execute.call_args_list]
 
 
+def test_period_store_memberships_are_scoped_before_reuse() -> None:
+    repository, _ = _repository()
+    sql = repository._listing_store_cte_sql()
+    assert "listing_store_memberships as materialized" in sql
+    assert "l.source_account_ref in :account_refs" in sql
+    assert "p.period_id = :period_id" in sql
+    assert "trim(p.item_id::text) = trim(l.item_id::text)" in sql
+
+
 def test_owner_lookup_matches_listing_management_account_and_sku_relation() -> None:
     repository, _ = _repository()
     sql = repository._listing_owner_cte_sql()

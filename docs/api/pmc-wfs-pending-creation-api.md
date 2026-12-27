@@ -1,5 +1,7 @@
 # WFS 待创建货件 API（C2a 只读列表 + C2b 建货件，迁移 0114）
 
+> 生产验证版本仅开放装箱修正、拆箱、地址管理、货件类型和本地分箱核对。装箱修改同步仓库，新增地址保存到本店。确认创建与重试返回 409 WFS_WRITE_PAUSED，真实分仓预览暂时返回 503 WFS_PREVIEW_UNAVAILABLE。后续开通需重新发布。
+
 2026-12-25 更新，见 [WM-SSH-01](../../PRPs/pmc-wfs-creation-v3.md)。复用统一 `SuccessEnvelope`。C2a 不调领星、不调 Walmart，也不写任何表。
 
 ## 权限与范围
@@ -12,6 +14,22 @@
 |---|---|---|
 | GET | `/rows` | 一行 = 一个打包单 × 一个货件。待创建行：惠州仓（16168）已审批、已点打包完成、还有箱子没被货件占用的打包单（被挡住的也列出并写明原因）；货件行：`ops_wfs_creation_tickets` 每票一行，建成后每个货件一行。参数：`store_id`、`keyword`（PK / SKU / ItemID / GTIN / MSKU / 单号 / 货件号；另可搜发货单号和运单号）、`only_test`、`completed_from` / `completed_to`（北京日期）、`statuses`（可重复：`pending` / `submitting` / `failed` / `created` / `shipped`）、`only_overdue`、`page`、`page_size`（≤200）。返回 `items`、`total`、`counts`（五种状态 + `overdue`）。 |
 | GET | `/options` | 店铺下拉（`dim_lingxing_stores`）和标红天数 `overdue_days`（固定 3）。 |
+
+## 预览分仓
+
+POST `/api/pmc/wfs/pending-packing/inbound-preview`。请求沿用分票参数和订单版本，传入已核对的 preview_hash、source_account_ref、ticket_number（从 1 开始）、address_id、return_address、expected_delivery_at（含时区）和 idempotency_key（本次操作 UUID）。每次只预览一票，单票最多 20 个商品。货件类型无需传入，服务端不指定 ITS，比较同一响应中的可用方案。
+
+需要页面查看和 preview 或 create。校验来源账号、店铺、订单属性与地址，拒绝测试单。后端通过公共网关 V3 使用仅限本店的 wfs_inbound_preview 操作，沿用委托、POST 审计、幂等和限流。只返回标准信封，meta.estimated 为 true。无建单、任务投递、占箱或 SP 写回。
+
+| 字段 | 口径 |
+|---|---|
+| ticket_number、units | 计划票序号、本票商品件数 |
+| ordinary、its | selfMirroring、inbound。status 为 available 或 unavailable |
+| destinations | node、fc、address 来自 shipNode、shipToAddress.fcName 和地址分量 |
+| items | sku、gtin、units 取 vendorSku、productId、itemQty。逐 SKU 和 GTIN 核对件数 |
+| fee、total_fee | amount 为十进制字符串，currency_code 为币种。优先仓级费用，否则只合计完整同币种明细。缺失为 null |
+
+拒绝越权 403，箱位或身份变化 409，非法参数 422，限流 429，平台返回无效 502，网关不可用 503。失败时不回退到建单。参考 [Walmart 美国站官方说明](https://developer.walmart.com/us-marketplace/docs/fetch-inbound-preview)。
 
 ## 起算日（Rocky 2026-12-08）
 

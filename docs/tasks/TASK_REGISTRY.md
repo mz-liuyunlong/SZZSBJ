@@ -8,18 +8,27 @@ Registry Status: `draft; approved only after owner review and merge`
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |
+| SLOW-PMC | 装箱审批候选查询 | 后端工程师 | in_review | slow-pmc | codex/slow-pmc | 4714a464 | 现有查询优化 | pmc_domestic、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | WM3-A | 移除 Walmart 旧业务执行与传输 | 后端工程师 | review | wm3-core | codex/wm3-core | 8295287c | PRPs/WM3-A.md | 移除 Walmart 旧业务执行与传输 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | PERF-ORDER-SEEK | 订单交易类型索引跳读 | 后端工程师 | review | perf-seek | codex/perf-order-seek | 37714196 | 现有查询优化 | 订单服务、测试、说明 | — | — | PostgreSQL | active | 无新迁移 | 复验 | docs/api/finance-order-review.md |
 | PERF-ORDER-TYPES | 订单复核交易类型优化 | 后端工程师 | review | perf-types | codex/perf-order-types | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 63 + 40 通过 | active | 未发布 | 评审 | docs/api/finance-order-review.md |
+| SLOW-REFUND | 退款商品名称批量读取 | 后端工程师 | in_review | slow-refund | codex/slow-refund | 4714a464 | 现有查询优化 | after_sales、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | WM2-C | 数据中心沃尔玛四项只读采集 | 后端工程师 | review | wm2-collect | codex/wm2-collect | 50a6fb0e | 二阶段确认方案 | 数据中心沃尔玛四项只读采集 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
+| SLOW-LOGS | 操作日志日期展开 | 后端工程师 | in_review | slow-logs | codex/slow-logs | 4714a464 | 现有查询优化 | operation_logs、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | OPLOG-SCOPE | 运营日志超管可见范围及负责人筛选 | 后端工程师 | review | oplog | codex/oplog-superadmin | 4bf00e03 | 现有权限缺陷修复 | 日志访问、筛选、测试及说明 | — | — | 见交接记录 | active | 无迁移、生产变更 | 独立评审 |
 | ci-p0-1224 | CI 仅手动触发与前端并行 | Frontend Engineer | in_review | d22a | codex/ci-p0-parallel | d0f41b9d | 负责人确认 P0 及方案 C | workflows、预检、前端测试配置、登记交接 | #518 | — | 实测见 PR | active | 不按路径裁剪 | 评审 | 保留全部检查 |
+| SLOW-NEW | 新品广告窗口及 SKU 进度读取 | 后端工程师 | in_review | slow-new | codex/slow-new | 4714a464 | 现有查询优化 | new_products、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-recon-1223 | ADS 广告对账一期 | Backend Engineer | approved | ads-recon | codex/ads-billing-reconciliation | e26b7bbb | [PRP](../../PRPs/ads-billing-reconciliation.md) | ADS 对账、广告主过滤、文档与测试 | — | — | 见 CODEX_HANDOFF.md | active | 无核销、重算、生产发布 | 负责人评审 | 只读 |
+| SLOW-PLANS | 运营计划店铺分组 | 后端工程师 | in_review | slow-plans | codex/slow-plans | 4714a464 | 现有查询优化 | operation_plans、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-usd-1223 | ADS 八店账单币种校正 | Backend Engineer | approved | ads-usd | codex/ads-billing-usd | 37f1583c | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS 导入、测试、文档 | — | — | 八店文件离线核验 | active | 不写生产 | 待部署 | 负责人确认八店美元 |
+| SLOW-PERIODS | 订单复核账期统计 | 后端工程师 | in_review | slow-period-release | codex/slow-period-release | 055f2033 | 现有查询优化 | settlement_profit、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
+| SLOW-CHAIN | WFS 费用订单反查 | 后端工程师 | in_review | slow-chain | codex/slow-chain | 88941368 | 并行迁移串联 | walmart_bills 索引及迁移、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
+| SLOW-FEES | WFS 费用订单反查 | 后端工程师 | in_review | slow-fees | codex/slow-fees | 4714a464 | 现有查询优化 | walmart_bills 索引及迁移、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |
 | WM3-B | PMC 历史错误和网关帮助 | 前端工程师 | review | wm3-ui | codex/wm3-ui | 8295287c | PRPs/WM3-B.md | PMC 历史错误和网关帮助 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | WM2-C-UI | 采集页面和帮助 | 前端工程师 | review | wm2-collect-ui | codex/wm2-collect-ui | 50a6fb0e | 二阶段确认方案 | 采集页面和帮助 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | WM-C-ROLE | 沃尔玛四项采集按角色授权 | 后端工程师 | review | wm-collect-role-26 | codex/walmart-collection-role | aadf846d | PRPs/walmart-collection-v3.md | 采集与恢复 | — | — | 见 PR | active | 不部署 | 评审 | 247 隔离验收与回退 |
+| WM-LOG-PAGE | 库存流水分页总数变化续采 | 后端工程师 | review | wm-pages-1227 | codex/wm-inventory-page-recovery | 4714a464 | PRPs/walmart-collection-v3.md | 流水断点及回归测试 | — | — | 见 PR | active | 不部署 | 评审 | 八店模拟、回退与复升 |
 | WM-GTIN-P02 | 库存流水兼容领星商品平台编码 | 后端工程师 | review | wm-gtin-p02 | codex/walmart-gtin-platform | ae6772de | PRPs/walmart-collection-v3.md | GTIN 输入与回归测试 | — | — | 见 PR | active | 不部署 | 评审 | 247 隔离验收与回退 |
 | fin-period-list-1223 | 结算利润商品账期筛选、单期重算与费用去重 | Backend Engineer | in_review | d90b | codex/fin-period-list-1223 | 39667739 | [口径](../data-sources/decisions/finance-settlement-profit-v3-decision.md) | 结算利润、页面及测试文档 | — | — | 见 CODEX_HANDOFF.md | active | 无生产重算或部署 | 评审 | 无迁移 |
 | fin-its-1224 | ITS调拨费展示与预留金核验 | Backend Engineer | in_review | fin-its-1224 | codex/fin-its-1224 | aa83a4af | [PRP](../../PRPs/fin-its-1224.md) | 财务展示、预留金应付校验、测试和文档 | — | — | 见 CODEX_HANDOFF.md | active | 不重算、不部署 | 评审 | 仅汇总核查 |

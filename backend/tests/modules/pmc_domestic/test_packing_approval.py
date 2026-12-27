@@ -115,7 +115,8 @@ def seeded(db):
         attribution_key="fixture-store",
         arrival_business_date=date(2026, 10, 19),
         balance_num=10,
-        payload_json={"available_good_num": 10, "purchase_order_sns": []},
+        # The attribution reader resolves both SKU listings within a purchase order.
+        payload_json={"available_good_num": 10, "purchase_order_sns": ["SYN-PO-1"]},
     )
     db.add(board)
     for i in range(2):
@@ -150,6 +151,14 @@ def command(row, **kw):
         qty=1,
         **kw,
     )
+
+
+def test_no_purchase_order_still_yields_one_unmapped_candidate(db, seeded):
+    account, board, _ = seeded
+    board.payload_json = {**board.payload_json, "purchase_order_sns": []}
+    db.flush()
+    rows = PackingService(db).pending(PackingQuery(), frozenset({account})).items
+    assert len(rows) == 1 and rows[0].item_id is None and not rows[0].can_approve
 
 
 def test_shared_stock_idempotency_and_rollback(db, seeded):

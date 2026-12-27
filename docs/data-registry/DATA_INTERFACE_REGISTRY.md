@@ -107,7 +107,8 @@ PRP：`PRPs/pmc-wfs-shipment-board-pr4.md`；接口：`docs/api/pmc-wfs-shipment
 | `gov_wfs_board_publications`（0133） | 每次计算一行（published / failed），`is_current` 部分唯一索引保证最多一份当前；已发布留 7 份、失败留 7 天 | candidate |
 | `mart_wfs_shipment_board` / `mart_wfs_shipment_item_board` / `mart_wfs_product_board`（0133） | 由 `ods_lingxing_wfs_shipments` / `_items`、`ods_lingxing_shipping_lists` / `_items`、WFS 成本计价流水「货件补货」行、新系统建货件记录算出，按来源账号及店铺隔离，按发布版本整批替换；外键 CASCADE 到发布表；只有件数 / 日期 / 状态，无价格 | candidate |
 | Celery beat `pmc-wfs-shipment-board-tick`（`pmc_wfs.shipment_board_tick`，integration 队列，300 秒） | 有来源新同步或换天才重算；advisory lock 防并发 | candidate |
-| `GET /api/pmc/wfs/shipments`、`/shipments/{store_id}/{shipment_id}`、`/products`、`/board/meta` | 只读当前发布；`page:pmc:wfs-shipment-board:view` + 来源账号范围 + 店铺数据范围 | candidate |
+| `POST /api/pmc/wfs/pending-packing/inbound-preview` | 单票试算普通货件和 ITS，经公共网关 wfs_inbound_preview，要求页面查看和 preview 或 create、账号及店铺范围。无业务写入。[决策](../data-sources/decisions/pmc-wfs-inbound-preview-decision.md) | testing |
+| `GET /api/pmc/wfs/shipments`、`/shipments/{store_id}/{shipment_id}`、`/products`、`/board/meta` | 只读当前发布与 dim_lingxing_stores 店铺名称；`page:pmc:wfs-shipment-board:view` + 来源账号范围 + 店铺数据范围 | candidate |
 
 ## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0124，candidate）
 

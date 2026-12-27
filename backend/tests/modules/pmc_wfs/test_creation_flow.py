@@ -188,7 +188,7 @@ def _command(order, box, preview_hash, account, boxes=(2,), key=None):
     )
 
 
-def _confirm(factory, gateway, boxes=(2,), dispatch=None, register=False):
+def _confirm(factory, gateway, boxes=(2,), dispatch=None, register=False, formal_fixture=False):
     """Seed one packing order (2 boxes, 4 + 6 pcs), preview and confirm; returns ids.
 
     ``register`` registers the task-center task for the account first, schedule on, and
@@ -197,6 +197,9 @@ def _confirm(factory, gateway, boxes=(2,), dispatch=None, register=False):
     dispatched: list[str] = []
     with factory() as s:
         account, order, box, _lines = seed(s)
+        if formal_fixture:
+            order.business_test = False
+            s.flush()
         check = None
         if register:
             _register(s, account)
@@ -805,7 +808,9 @@ def test_g05_send_and_b06_paused(factory, task_center, monkeypatch, phase, stage
     gw = w.WalmartCreationGateway(public, store_map={"fixture-store": STORE_CODE}, factory=factory)
     monkeypatch.setattr(gw, "store_code", lambda snap: STORE_CODE)
     task_center.gateway = gw
-    _, order, _, op, _ = _confirm(factory, gw, dispatch=task_center.dispatch, register=True)
+    _, order, _, op, _ = _confirm(
+        factory, gw, dispatch=task_center.dispatch, register=True, formal_fixture=True
+    )
     (old,) = task_center.run_ids
     initial_process = creation_task.WfsCreationResultPollHandler._process
     ready, release = Event(), Event()
@@ -1203,3 +1208,188 @@ def test_manual_readback_while_scheduled_response_is_in_flight(factory, monkeypa
             select(WfsCreationEvent.kind).where(WfsCreationEvent.operation_id == op.id)
         ).all()
         assert events.count("succeeded") == 1
+
+
+def test_shipping_address_scope_and_reuse(factory):
+    from pydantic import ValidationError
+
+    from app.modules.pmc_wfs import shipping_addresses as a
+
+    with factory() as db:
+        db.add(
+            a.Store(
+                source_account_ref="acct",
+                platform_code_raw="10008",
+                store_id="S1",
+                synced_at=datetime.now(UTC),
+            )
+        )
+        db.commit()
+        reader = PendingReader(db, frozenset({"acct"}), frozenset({"S1"}))
+        fields = dict(
+            source_account_ref="acct",
+            store_id="S1",
+            address_line1=" 20 Main St ",
+            address_line2="Unit B",
+            city="Boston",
+            state_code="MA",
+            postal_code="02111",
+        )
+        body = a.NewAddress(**fields)
+        item = a.add(reader, body, "user", "r1")
+        assert (
+            a.add(reader, body.model_copy(update={"address_line1": "20 MAIN ST"}), "user", "r2")
+            == item
+        )
+        assert a.candidates(reader, "acct", "S1", "02111").items == [item]
+        assert item.address.address_line2 == "Unit B" and item.use_count == 0
+        cmd = SimpleNamespace(
+            source_account_ref="acct", return_address=item.address, address_id=item.address_id
+        )
+        a.verify_selection(reader, "S1", cmd)
+        cmd.return_address = item.address.model_copy(update={"address_line2": None})
+        with pytest.raises(ApiError):
+            a.verify_selection(reader, "S1", cmd)
+        with pytest.raises(ApiError):
+            a.candidates(reader, "acct", "S2")
+        with pytest.raises(ValidationError):
+            a.NewAddress(**{**fields, "postal_code": ""})
+
+
+def test_archive_usage(factory, monkeypatch, tmp_path):
+    import hashlib
+    import json
+
+    from app.modules.pmc_wfs import address_archive as archive
+    from app.modules.pmc_wfs import shipping_addresses as a
+
+    job = SimpleNamespace(
+        status="succeeded",
+        store_id="S7",
+        store_code="MOCK7",
+        source_account_ref="arch",
+        run_id="test_archive_7",
+        files_verified=2,
+        finished_at=datetime.now(UTC),
+    )
+    monkeypatch.setattr(archive, "reviewed_store_id_map", lambda: {"S7": "MOCK7"})
+    root = tmp_path / job.store_code / job.run_id
+    (root / "raw").mkdir(parents=True)
+    name = "raw/inbound_shipments.jsonl"
+    row = dict(
+        shipmentId="X",
+        createdDate="2026-01-01T00:00:00Z",
+        returnAddress=dict(
+            addressLine1="10 Main St",
+            addressLine2="Apt 3",
+            city="Boston",
+            stateCode="MA",
+            postalCode="02111",
+            countryCode="US",
+        ),
+    )
+    bad = {**row, "shipmentId": "BAD", "returnAddress": {"city": "Boston"}}
+    data = json.dumps(dict(params={"limit": 10}, body={"payload": [row, bad]})).encode()
+    (root / name).write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    m = dict(
+        manifest_version=2,
+        auth_failed=False,
+        credential_files_read=0,
+        status="SUCCESS",
+        endpoints_requested=["inbound_shipments"],
+        endpoints={"inbound_shipments": {"rows": 2, "status": "SUCCESS"}},
+        files={name: {"sha256": digest}},
+        store_code="MOCK7",
+        store_id="S7",
+        source_account_ref="arch",
+        run_id=job.run_id,
+    )
+    manifest = json.dumps(m).encode()
+    (root / "manifest.json").write_bytes(manifest)
+    (root / "SHA256SUMS").write_text(
+        digest + "  " + name + "\n" + hashlib.sha256(manifest).hexdigest() + "  manifest.json\n"
+    )
+    with factory() as db:
+        db.add(
+            a.Store(
+                source_account_ref="arch",
+                platform_code_raw="10008",
+                store_id="S7",
+                synced_at=datetime.now(UTC),
+            )
+        )
+        db.commit()
+        reader = PendingReader(db, frozenset({"arch"}), None)
+        for _ in range(2):
+            archive.project(db, job, tmp_path)
+            db.commit()
+        result = a.candidates(reader, "arch", "S7")
+        assert result.total == 1 and result.items[0].use_count == 1
+        assert result.items[0].address.address_line2 == "Apt 3"
+        (root / name).write_bytes(b"invalid")
+        archive.after_archive(
+            db, SimpleNamespace(**vars(job), operations=["inbound_shipments"]), tmp_path
+        )
+        assert a.candidates(reader, "arch", "S7") == result
+
+
+def test_wfs_address_migration_roundtrip():
+    url = admin_url()
+    database = create_database(url, "wfs_addr")
+    try:
+        for command, target in (
+            ("upgrade", "head"),
+            ("downgrade", "20261226_0151_types_small"),
+            ("upgrade", "head"),
+        ):
+            result = _alembic(url, database, target, command)
+            assert result.returncode == 0, result.stderr
+    finally:
+        drop_database(url, database)
+
+
+def test_concurrent_address_save_and_failed_audit(factory):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.modules.pmc_wfs import shipping_addresses as a
+
+    body = a.NewAddress(
+        source_account_ref="scope1",
+        store_id="S9",
+        address_line1="123 Test St",
+        city="Boston",
+        state_code="MA",
+        postal_code="02111",
+    )
+    with factory() as db:
+        for account in ("scope1", "scope2"):
+            db.add(
+                a.Store(
+                    source_account_ref=account,
+                    platform_code_raw="10008",
+                    store_id="S9",
+                    synced_at=datetime.now(UTC),
+                )
+            )
+        db.commit()
+    gate = Barrier(2)
+
+    def save(index):
+        with factory() as db:
+            reader = PendingReader(db, frozenset({"scope1"}), frozenset({"S9"}))
+            gate.wait(timeout=10)
+            return a.add(reader, body, "user", str(index)).address_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert len(set(pool.map(save, [1, 2]))) == 1
+    with factory() as db:
+        reader = PendingReader(db, frozenset({"scope1"}), frozenset({"S9"}))
+        other = PendingReader(db, frozenset({"scope2"}), frozenset({"S9"}))
+        assert a.candidates(other, "scope2", "S9").total == 0
+        with pytest.raises(ApiError):
+            a.add(other, body, "user", "cross")
+        with pytest.raises(sa.exc.IntegrityError):
+            a.add(reader, body.model_copy(update={"address_line1": "New St"}), None, "failed")
+        assert a.candidates(reader, "scope1", "S9").total == 1

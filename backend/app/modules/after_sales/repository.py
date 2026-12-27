@@ -9,8 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.after_sales.schemas import RefundBaseQuery, RefundItemQuery
 
-_OWNER_CTE = """
-owner_map as (
+_OWNER_ROWS = """
     select distinct on (source_account_ref, store_id, item_id, msku)
         source_account_ref,
         store_id,
@@ -22,8 +21,8 @@ owner_map as (
       and owner_ref is not null
       and btrim(owner_ref) <> ''
     order by source_account_ref, store_id, item_id, msku, business_date_la desc, updated_at desc
-)
 """
+_OWNER_CTE = f"owner_map as ({_OWNER_ROWS})"
 
 _FINAL_REASON_CODE_EXPR = "coalesce(r.manual_reason_code, r.normalized_reason_code, 'UNCLASSIFIED')"
 _FINAL_RESPONSIBILITY_CODE_EXPR = (
@@ -531,17 +530,34 @@ class AfterSalesRefundRepository:
             self.session.execute(
                 text(
                     f"""
-                    with {_OWNER_CTE},
+                    with owner_map as materialized ({_OWNER_ROWS}),
+                    -- Resolve each account/SKU once, preserving the original name priority.
+                    names as materialized (
+                        select distinct on (i.source_account_ref, i.lingxing_sku_code)
+                            i.source_account_ref, i.lingxing_sku_code,
+                            coalesce(nullif(p.product_name,''), nullif(pic.product_name,'')) as name
+                        from dwd_lingxing_sku_identity_index i
+                        left join products p on p.id = i.product_id and p.deleted_at is null
+                        left join dwd_lingxing_sku_product_info_current pic
+                          on pic.identity_id = i.id
+                        where i.source_account_ref = any(:accounts)
+                          and i.is_active = true and nullif(i.lingxing_sku_code,'') is not null
+                        order by i.source_account_ref, i.lingxing_sku_code,
+                            case when nullif(p.product_name,'') is not null then 0 else 1 end,
+                            i.updated_at desc
+                    ),
                     scoped_refunds as (
                         select
                             r.*,
                             {_PRODUCT_KEY_EXPR} as product_key,
                             {_STORE_NAME_EXPR} as display_store_name,
-                            {_PRODUCT_NAME_EXPR} as display_product_name,
+                            names.name as display_product_name,
                             om.owner_ref,
                             {_FINAL_REASON_CODE_EXPR} as final_reason_code,
                             {_FINAL_RESPONSIBILITY_CODE_EXPR} as final_responsibility_code
                         from after_sales_refund_items r
+                        left join names on names.source_account_ref = r.source_account_ref
+                            and names.lingxing_sku_code = r.local_sku
                         left join owner_map om
                           on om.source_account_ref = r.source_account_ref
                          and om.store_id = r.store_id
