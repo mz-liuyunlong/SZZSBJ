@@ -72,17 +72,21 @@ class ManualPackingService:
     def pending(self, accounts):
         if not accounts:
             return []
-        sources = {(r.source_account_ref, r.board_id): r for r in self.sources(accounts)}
-        decided = {r.candidate_id for r in self.base.repo.orders(accounts) if r.status != "voided"}
+        # 无手工草稿时无需再构建一次完整采购证据和已审批候选。
         drafts = self.session.scalars(
             select(Draft)
             .where(Draft.source_account_ref.in_(accounts), Draft.warehouse_id == "16168")
             .order_by(Draft.submitted_at, Draft.id)
-        )
+        ).all()
+        if not drafts:
+            return []
+        decided = {r.candidate_id for r in self.base.repo.orders(accounts) if r.status != "voided"}
+        pending = [draft for draft in drafts if draft.id not in decided]
+        if not pending:
+            return []
+        sources = {(r.source_account_ref, r.board_id): r for r in self.sources(accounts)}
         result = []
-        for draft in drafts:
-            if draft.id in decided:
-                continue
+        for draft in pending:
             saved = Candidate.model_validate(draft.requested_snapshot_json)
             source = sources.get((draft.source_account_ref, draft.source_board_id))
             if source is None:
