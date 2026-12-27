@@ -152,14 +152,24 @@ def _deliver(
             summary["failed"] += 1
             logger.warning("alert_script_delivery_failed rule=%s", code)
             continue
-        if pending:
-            new = {_receipt(target, k) for k in pending}
-            _mark(session, "ARR-05-ACK", new, evaluation.data_date)
-            receipts.update(new)
         summary["confirmed"].append(str(delivery_id))
         summary["delivered"] += 1
-        # Persist each acknowledgement before calling the next recipient.
-        _save(session, evaluation.rule_code, run_date, "running", summary)
+        new = {_receipt(target, k) for k in pending}
+        try:
+            if new:
+                _mark(session, "ARR-05-ACK", new, evaluation.data_date)
+                receipts.update(new)
+            # Persist each acknowledgement before calling the next recipient.
+            _save(session, evaluation.rule_code, run_date, "running", summary)
+        except Exception:
+            # The provider already confirmed. Preserve the exact item receipts in the
+            # failed run so retry can restore them even if the retry's candidates differ.
+            if new and evaluation.data_date:
+                summary["pending_ack"] = {
+                    "ids": sorted(new),
+                    "day": evaluation.data_date.isoformat(),
+                }
+            raise
     if targets:
         complete = {k for k in keys if all(_receipt(t, k) in receipts for t in targets)}
         _mark(session, "ARR-05", complete, evaluation.data_date)
@@ -186,6 +196,13 @@ def _run(rule_code: str, evaluator: RunFn, task: Task, retry_day: str | None = N
             attempt=previous.get("attempt", 0) + 1,
         )
         try:
+            if recovery := previous.get("pending_ack"):
+                summary["pending_ack"] = recovery
+                _mark(
+                    session, "ARR-05-ACK", set(recovery["ids"]), date.fromisoformat(recovery["day"])
+                )
+                session.commit()
+                del summary["pending_ack"]
             result = evaluator(session, now)
             if result.rule_code != rule_code:
                 raise ValueError("Mismatched alert rule")
@@ -208,13 +225,15 @@ def _run(rule_code: str, evaluator: RunFn, task: Task, retry_day: str | None = N
                 status = "skipped"
             else:
                 status = "succeeded"
+            summary["status"] = status
+            _save(session, rule_code, run_date, status, summary)
         except Exception:
             session.rollback()
             logger.exception("alert_script_failed rule=%s", rule_code)
             status = "failed"
             summary["execution_error"] = True
-        summary["status"] = status
-        _save(session, rule_code, run_date, status, summary)
+            summary["status"] = status
+            _save(session, rule_code, run_date, status, summary)
     if status == "failed" and _outbound_enabled():
         raise task.retry(
             exc=RuntimeError(f"alert_script_failed:{rule_code}"),

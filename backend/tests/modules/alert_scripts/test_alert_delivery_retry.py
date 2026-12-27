@@ -261,3 +261,24 @@ def test_daily_retry_without_postgres(sender, monkeypatch):
         assert summary["failed"] == 1 - attempt
         assert summary["deduplicated"] == attempt
     assert [c.kwargs["chat_id"] for c in sender.send_notice_text.call_args_list] == ["a", "b", "b"]
+
+
+@pytest.mark.parametrize("fault", ["mark", "checkpoint", "finish"])
+def test_recover_after_ack_write_failure(db, sender, monkeypatch, fault):
+    original = tasks._mark if fault == "mark" else tasks._save
+    failed = False
+
+    def fail_once(*args):
+        nonlocal failed
+        if not failed and (fault != "finish" or args[3] == "succeeded"):
+            failed = True
+            raise RuntimeError("simulated acknowledgement write failure")
+        return original(*args)
+
+    monkeypatch.setattr(tasks, "_mark" if fault == "mark" else "_save", fail_once)
+    with pytest.raises(RuntimeError, match="alert_script_failed"):
+        tasks.wfs_no_ads.run()
+    assert status(db)[0] == "failed"
+    assert tasks.wfs_no_ads.run()["status"] == "succeeded"
+    assert [c.kwargs["chat_id"] for c in sender.send_notice_text.call_args_list] == ["A", "B"]
+    assert marks(db) == ["ARR-05", "ARR-05-ACK", "ARR-05-ACK"]
