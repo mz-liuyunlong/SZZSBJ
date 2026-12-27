@@ -176,6 +176,22 @@ def _rows(key, body, params, identity):
     return payload
 
 
+class _MovementDrift(DispatchRejected):
+    def __init__(self, minimum):
+        super().__init__("REMOTE_TOTAL_CHANGED")
+        self.minimum = minimum
+
+
+def _movement_ids(rows):
+    ids = []
+    for row in rows:
+        value = row.get("id")
+        if type(value) not in (str, int) or not str(value).strip():
+            raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+        ids.append(str(value).strip())
+    return ids
+
+
 class _Pages:
     def __init__(self, folder, identity, gateway, actor):
         self.folder = folder
@@ -183,11 +199,34 @@ class _Pages:
         self.gateway = gateway
         self.actor = actor
         self.index = 0
+        self._finish_refresh()
         existing = {p.name for p in folder.glob("*.page")}
         self.cached = len(existing)
         if existing != {f"{i}.page" for i in range(self.cached)}:
             raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
         self.last = 0.0
+
+    def _finish_refresh(self):
+        # A process can stop between individual renames. Finish the validated
+        # batch under the store lock before reading any old/new page mixture.
+        ready = self.folder / ".movement-ready"
+        if ready.is_symlink():
+            raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+        if not ready.exists():
+            return
+        if not ready.is_dir():
+            raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+        for path in sorted(ready.iterdir(), key=lambda entry: int(entry.stem)):
+            request = _load(path)["request"]
+            if (
+                path.name != f"{int(path.stem)}.page"
+                or int(path.stem) < 0
+                or request["key"] != "inventory_log"
+                or request["run"] != _sha(_json(self.identity))
+            ):
+                raise DispatchRejected("REMOTE_CHECKPOINT_INVALID")
+            os.replace(path, self.folder / path.name)
+        ready.rmdir()
 
     def read(self, key, params):
         path = self.folder / f"{self.index}.page"
@@ -214,6 +253,46 @@ class _Pages:
         return path, request, body
 
     def fetch(self, key, query, output):
+        if key != "inventory_log":
+            yield from self._scan(key, query, output)
+            return
+
+        # The caller must never count or publish the discarded prefix.
+        start, position = self.index, output.tell()
+        observed = set()
+        try:
+            rows = list(self._scan(key, query, output, observed))
+        except _MovementDrift as drift:
+            # A completed cached query (or a later GTIN) cannot be rewritten.
+            if self.index < self.cached:
+                raise DispatchRejected("REMOTE_CHECKPOINT_INVALID") from None
+            output.seek(position)
+            output.truncate()
+            with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+                stage = Path(tmp) / "pages"
+                stage.mkdir()
+                fresh = _Pages(stage, self.identity, self.gateway, self.actor)
+                fresh.last = self.last
+                current = set()
+                # Exactly one clean scan, never recursively refresh a moving result.
+                rows = list(fresh._scan(key, query, output, current, refresh=True))
+                if (
+                    len(current) < drift.minimum
+                    or not observed <= current
+                    or start + fresh.index < self.index
+                ):
+                    raise DispatchRejected("REMOTE_PAGE_INCOMPLETE") from None
+                # Commit the whole batch before replacing any original page.
+                if start:
+                    for i in reversed(range(fresh.index)):
+                        (stage / f"{i}.page").rename(stage / f"{start + i}.page")
+                stage.rename(self.folder / ".movement-ready")
+                self._finish_refresh()
+                self.index = start + fresh.index
+                self.last = fresh.last
+        yield from rows
+
+    def _scan(self, key, query, output, observed=None, *, refresh=False):
         offset = 0
         total = None
         seen = set()
@@ -221,6 +300,7 @@ class _Pages:
             params = {**query, "limit": 100, "offset": offset}
             path, request, body = self.read(key, params)
             rows = _rows(key, body, params, self.identity)
+            count = None
             for meta in [
                 body,
                 body.get("headers"),
@@ -237,7 +317,7 @@ class _Pages:
                 ):
                     raise DispatchRejected("REMOTE_PAGE_INVALID")
                 if "totalCount" in meta or "totalRecords" in meta or "total" in meta:
-                    count = _total_count(
+                    value = _total_count(
                         {
                             "headers": {
                                 "totalCount": meta.get(
@@ -246,9 +326,25 @@ class _Pages:
                             }
                         }
                     )
-                    if count is None or total not in (None, count):
+                    if value is None or count not in (None, value):
                         raise DispatchRejected("REMOTE_TOTAL_CHANGED")
-                    total = count
+                    count = value
+            changed = count is not None and total not in (None, count)
+            if observed is not None:
+                if (refresh or total is not None) and count is None:
+                    raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
+                if count is not None or offset or len(rows) == 100 or any("id" in r for r in rows):
+                    ids = _movement_ids(rows)
+                    overlap = len(set(ids)) != len(ids) or not observed.isdisjoint(ids)
+                    observed.update(ids)
+                    if changed and not refresh:
+                        raise _MovementDrift(max(total, count))
+                    if overlap:
+                        raise DispatchRejected("REMOTE_PAGE_INCOMPLETE")
+            if changed:
+                raise DispatchRejected("REMOTE_TOTAL_CHANGED")
+            if count is not None:
+                total = count
             offset += len(rows)
             digest = _sha(_json(rows))
             if digest in seen or (
