@@ -295,7 +295,8 @@ def test_event_reconciliation_catches_individual_field_corrections(
     assert _import_batch(pg_session, kind="system", rows=[changed], mapping=mapping) == 0
 
 
-def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
+@pytest.fixture
+def page(pg_session: Session):
     s = pg_session
     # CI stops at the operation-log migration. Shadow the later listing and metric inputs.
     for ddl in (
@@ -317,11 +318,8 @@ def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
         "from pg_temp.mart_listing_management_current where item_id='item-a'",
     ):
         s.execute(text(ddl))
-    alice = access(A_ID)
-    root = LogAccess(user_id=9227003, accounts=alice.accounts, is_admin=True, display_name="root")
-    save_batch(s, accounts=alice.accounts, rows=[log_row("a")], actor=str(A_ID), access=alice)
 
-    def page(caller, start=DAY, **kwargs):
+    def read(caller, start=DAY, number=1, **kwargs):
         return query_rows(
             request=request("/api/operations/logs/rows/query"),
             session=s,
@@ -330,11 +328,20 @@ def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
             access=caller,
             start_date=start,
             end_date=DAY,
-            page=1,
+            page=number,
             page_size=1,
             include_events=True,
             **kwargs,
         ).data
+
+    return read
+
+
+def test_page_owner_scope_and_cross_author_read(pg_session: Session, page) -> None:
+    s = pg_session
+    alice = access(A_ID)
+    root = LogAccess(user_id=9227003, accounts=alice.accounts, is_admin=True, display_name="root")
+    save_batch(s, accounts=alice.accounts, rows=[log_row("a")], actor=str(A_ID), access=alice)
 
     event = dict(
         id=9227100,
@@ -394,3 +401,65 @@ def test_page_owner_scope_and_cross_author_read(pg_session: Session) -> None:
     # Archive applies across dates. Zero stock hides item-b only on DAY.
     assert page(root, start=DAY - timedelta(days=1))["total"] == 3
     assert page(root, start=DAY - timedelta(days=30))["total"] == 61
+
+
+@pytest.mark.parametrize("other_uid", [None, "   ", "uid-b"])
+def test_page_conflicting_uid_blocks_prior_author(pg_session: Session, page, other_uid):
+    alice = access(A_ID)
+    save_batch(
+        pg_session, accounts=alice.accounts, rows=[log_row("a")], actor=str(A_ID), access=alice
+    )
+    pg_session.execute(
+        text(
+            "insert into pg_temp.dwd_lingxing_sku_product_info_current "
+            "values (:account, 'sku-a', :uid, 'A')"
+        ),
+        {"account": ACCOUNT, "uid": other_uid},
+    )
+    result = page(alice)
+    assert result["total"] == 0
+    assert result["rows"] == result["owners"] == result["systemRecords"] == []
+    assert page(access(B_ID), keyword="item-a")["total"] == 0
+
+
+def test_page_verified_uid_is_account_specific_and_does_not_multiply_days(pg_session, page):
+    alice = access(A_ID)
+    pg_session.execute(
+        text(
+            "insert into pg_temp.dwd_lingxing_sku_product_info_current values "
+            "(:account, 'sku-a', ' uid-a ', 'A'), "
+            "('another', 'sku-a', 'uid-b', 'A'), ('another', 'sku-b', 'uid-a', 'A')"
+        ),
+        {"account": ACCOUNT},
+    )
+    pg_session.execute(
+        text("update pg_temp.dwd_lingxing_sku_product_info_current set owner_name='A'")
+    )
+    start = DAY - timedelta(days=30)
+    result = page(alice, start=start, number=31, owner=["A"])
+    assert result["total"] == 31 and result["rows"][0]["productId"] == "item-a"
+    empty = page(alice, start=start, number=32)
+    assert empty["total"] == 31 and empty["rows"] == [] and empty["owners"] == []
+    assert page(alice, keyword="item-b")["total"] == 0
+
+
+def test_page_transfer_and_removal_do_not_grant_access_from_sales_or_authorship(pg_session, page):
+    alice = access(A_ID)
+    save_batch(
+        pg_session, accounts=alice.accounts, rows=[log_row("a")], actor=str(A_ID), access=alice
+    )
+    pg_session.execute(
+        text(
+            "update pg_temp.mart_listing_management_current set local_sku='sku-b' "
+            "where item_id='item-a'"
+        )
+    )
+    assert page(alice)["total"] == 0
+    other = page(access(B_ID), keyword="item-a")
+    assert other["total"] == 1 and other["rows"][0]["manualLog"] == ""
+    pg_session.execute(
+        text("delete from pg_temp.mart_listing_management_current where item_id='item-a'")
+    )
+    assert page(alice)["total"] == 0
+    root = LogAccess(user_id=9227003, accounts=alice.accounts, is_admin=True, display_name="root")
+    assert page(root, keyword="item-a")["total"] == 0
