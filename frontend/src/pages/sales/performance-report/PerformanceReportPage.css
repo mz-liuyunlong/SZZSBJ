@@ -1,0 +1,511 @@
+/* 销售 → 运营业绩报表（只读，ALERT-03B）。版式延续销售/财务报表页：页头、筛选卡、指标卡、图表、维度表、数据质量。 */
+.performance-report {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 2px 4px 12px 2px;
+}
+
+.performance-report__page-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 2px 2px 0;
+}
+
+.performance-report__page-header > div:first-child {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.performance-report__page-header h3.ant-typography {
+  flex: 0 0 auto;
+  margin: 0;
+  color: #101828;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.performance-report__page-header .ant-typography:not(h3) {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #667085;
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.performance-report__header-tags {
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
+.performance-report__toolbar-card,
+.performance-report__state-card,
+.performance-report__card {
+  flex: 0 0 auto;
+  border-color: #dce3ed;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgb(16 24 40 / 3%);
+}
+
+.performance-report__toolbar-card .ant-card-body {
+  padding: 10px 12px;
+}
+
+.performance-report__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.performance-report__period-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.performance-report__period-switch .ant-radio-button-wrapper {
+  min-width: 52px;
+  height: 32px;
+  line-height: 30px;
+  text-align: center;
+}
+
+.performance-report__date-picker.ant-picker {
+  width: 148px;
+  flex: 0 0 148px;
+}
+
+.performance-report__range-hint {
+  color: #667085;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.performance-report__select {
+  width: 190px;
+  min-width: 160px;
+  flex: 0 1 190px;
+}
+
+.performance-report__select-dropdown {
+  min-width: 200px !important;
+}
+
+.performance-report__select-dropdown .ant-select-item-option-content {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.performance-report__state-card .ant-card-body {
+  padding: 20px;
+}
+
+.performance-report__summary {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.performance-report__metric-card {
+  --metric-accent: #1677ff;
+  min-width: 0;
+  border-color: color-mix(in srgb, var(--metric-accent) 18%, #dce3ed);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--metric-accent) 4%, #fff));
+  box-shadow: 0 1px 2px rgb(16 24 40 / 3%);
+}
+
+.performance-report__metric-card .ant-card-body {
+  display: flex;
+  min-height: 156px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px;
+}
+
+.performance-report__metric-inner {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.performance-report__metric-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.performance-report__metric-icon {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--metric-accent) 14%, #fff);
+  color: var(--metric-accent);
+  font-size: 15px;
+}
+
+.performance-report__metric-title {
+  overflow: hidden;
+  color: #475467;
+  font-size: 13px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.performance-report__metric-statistic {
+  margin-top: 2px;
+}
+
+.performance-report__metric-statistic .ant-statistic-content {
+  font-size: clamp(18px, 1.45vw, 24px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.performance-report__metric-change {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.performance-report__metric-change--up {
+  color: #16a34a;
+}
+
+.performance-report__metric-change--down {
+  color: #f04438;
+}
+
+.performance-report__metric-change--flat {
+  color: #667085;
+}
+
+.performance-report__metric-previous,
+.performance-report__metric-note {
+  color: #667085;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.performance-report__metric-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.performance-report__metric-hints .ant-tag {
+  margin-inline-end: 0;
+  font-size: 11px;
+}
+
+.performance-report__locked-tag {
+  align-self: flex-start;
+  margin-inline-end: 0;
+  margin-top: 2px;
+}
+
+.performance-report__card .ant-card-head {
+  min-height: 40px;
+  padding-inline: 14px;
+}
+
+.performance-report__card .ant-card-head-title {
+  color: #1f2937;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.performance-report__card .ant-card-body {
+  padding: 12px 14px;
+}
+
+.performance-report__chart-card .ant-card-extra {
+  color: #667085;
+  font-size: 12px;
+}
+
+.performance-report__chart {
+  width: 100%;
+  min-height: 240px;
+}
+
+.performance-report__chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 0 6px;
+  color: #475467;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.performance-report__chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.performance-report__chart-legend-marker {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  flex: 0 0 14px;
+  border-radius: 2px;
+}
+
+.performance-report__rankings {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.performance-report__rankings:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.performance-report__ranking-section {
+  min-width: 0;
+}
+
+.performance-report__ranking-card .ant-card-body {
+  padding: 10px 12px 12px;
+}
+
+.performance-report__rank {
+  color: #344054;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.performance-report__store-cell {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  line-height: 1.35;
+}
+
+.performance-report__store-id {
+  font-size: 11px;
+}
+
+.performance-report__quality-ok {
+  color: #667085;
+  font-size: 12px;
+}
+
+.performance-report__quality-cell {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.performance-report__quality-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.performance-report__quality-tags .ant-tag {
+  margin-inline-end: 0;
+  font-size: 11px;
+}
+
+.performance-report__quality-warnings {
+  margin: 0;
+  padding-inline-start: 16px;
+  color: #b54708;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.performance-report__self-note {
+  flex: 0 0 auto;
+  margin: 0 !important;
+  font-size: 12px;
+}
+
+.performance-report__quality-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.performance-report__warning-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  line-height: 1.7;
+}
+
+.performance-report__missing-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.performance-report__missing-table .ant-table {
+  font-size: 12px;
+}
+
+.performance-report__quality-note {
+  margin: 0 !important;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@media (max-width: 1280px) {
+  .performance-report__summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .performance-report__rankings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .performance-report__page-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .performance-report__page-header > div:first-child {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .performance-report__page-header .ant-typography:not(h3) {
+    white-space: normal;
+  }
+
+  .performance-report__header-tags {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  .performance-report {
+    gap: 9px;
+    padding: 0 0 12px;
+  }
+
+  .performance-report__page-header {
+    padding: 0;
+  }
+
+  .performance-report__page-header h3.ant-typography {
+    font-size: 20px;
+    white-space: normal;
+  }
+
+  .performance-report__header-tags {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .performance-report__header-tags .ant-tag {
+    max-width: 100%;
+    margin-inline-end: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .performance-report__toolbar-card .ant-card-body {
+    padding: 8px;
+  }
+
+  .performance-report__toolbar {
+    gap: 6px;
+  }
+
+  .performance-report__period-switch {
+    display: flex;
+    width: 100%;
+  }
+
+  .performance-report__period-switch .ant-radio-button-wrapper {
+    min-width: 0;
+    padding-inline: 4px;
+    flex: 1 1 0;
+  }
+
+  .performance-report__date-picker.ant-picker {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .performance-report__range-hint {
+    flex: 1 1 100%;
+    line-height: 18px;
+    white-space: normal;
+  }
+
+  .performance-report__summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .performance-report__metric-card .ant-card-body {
+    min-height: 132px;
+    padding: 12px;
+  }
+
+  .performance-report__select {
+    width: 100%;
+    min-width: 0;
+    flex-basis: 100%;
+  }
+
+  .performance-report__card .ant-card-head {
+    padding-inline: 10px;
+  }
+
+  .performance-report__card .ant-card-head-title {
+    white-space: normal;
+  }
+
+  .performance-report__card .ant-card-extra {
+    display: none;
+  }
+
+  .performance-report__card .ant-card-body {
+    padding: 10px;
+  }
+}

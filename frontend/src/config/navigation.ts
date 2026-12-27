@@ -74,6 +74,12 @@ export interface NavigationPage {
   showWhenDisabled?: boolean;
   /** Preserve existing IAM page grants when one page becomes multiple navigation entries. */
   viewPermissionKey?: string;
+  /**
+   * Optional list of page permissions that must ALL be granted to show/open a
+   * page whose backend API also requires multiple page permissions. When
+   * omitted, the existing single `viewPermissionKey` behavior is unchanged.
+   */
+  viewPermissionKeys?: string[];
   key: string;
   title: string;
   path: string;
@@ -178,6 +184,29 @@ export const navigation: NavigationGroup[] = [
     children: [
       page('sales', 'daily_sales', '每日销售', '/sales/daily-sales'),
       page('sales', 'order_profit', '订单利润', '/sales/order-profit'),
+      // ALERT-03B：运营业绩日报/周报/月报（只读，GET /api/sales/performance-report）。
+      page('sales', 'performance_report', '运营业绩报表', '/sales/performance-report', {
+        status: 'building',
+        readOnly: true,
+        source: 'new_postgres',
+        migrationMode: 'native',
+        viewPermissionKey: 'page:sales:performance-report:view',
+        // ALERT-03A GET /api/sales/performance-report requires BOTH page
+        // permissions; the menu and route guard must match the API gate.
+        // View-all remains an independent action permission (self view works
+        // without it).
+        viewPermissionKeys: [
+          'page:sales:performance-report:view',
+          'page:sales:order-profit:view',
+        ],
+        sourceTables: ['mart_daily_sales_item_day'],
+        help: {
+          enabled: true,
+          title: '运营业绩报表使用说明',
+          helpUrl: '/help/performance-report.html',
+          openInNewTab: true,
+        },
+      }),
       // 2026-12-14 Rocky：销售下新增「评价加速器」，排在订单利润后面（只读 /api/sales/review-accelerator）。
       page('sales', 'review_accelerator', '评价加速器', '/sales/review-accelerator', {
         status: 'building', readOnly: true, viewPermissionKey: 'page:sales:review-accelerator:view',

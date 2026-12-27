@@ -35,3 +35,5 @@ settings.md
 - `keyword-planning-v11.md`（关键词 V1.1 本地开发契约；未部署、未开放正式投放）
 - `notification-metrics-catalog.md`（通知指标目录 P1：唯一采购逾期指标目录、草稿、版本恢复与合成模拟；未启用/未外发）
  - [通知规则中心 V2](notification-studio.md)
+
+- [运营业绩报表（日周月只读）](../delivery/alert-03a-api.md)

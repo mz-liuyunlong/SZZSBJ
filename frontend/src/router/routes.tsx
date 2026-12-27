@@ -23,6 +23,7 @@ import ClearanceCenterPage from "@/pages/products/ClearanceCenterPage";
 import ProductManagementPage from "@/pages/products/ProductManagementPage";
 import DailySalesPage from "@/pages/sales/DailySalesPage";
 import OrderProfitPage from "@/pages/sales/OrderProfitPage";
+import PerformanceReportPage from "@/pages/sales/performance-report/PerformanceReportPage";
 import ReviewAcceleratorPage from "@/pages/sales/review-accelerator/ReviewAcceleratorPage";
 import RefundManagementPage from "@/pages/aftersales/RefundManagementPage";
 import AdsCampaignsPage from "@/pages/ads/campaigns/AdsCampaignsPage";
@@ -201,6 +202,12 @@ function BusinessRoute({
           <DailySalesPage page={page} />
         ) : page.key === "sales_order_profit" ? (
           <OrderProfitPage page={page} />
+        ) : page.key === "sales_performance_report" ? (
+          <PerformanceReportPage
+            page={page}
+            permissions={activeUser.permissions}
+            viewerKey={`${activeUser.id}:${activeUser.username}`}
+          />
         ) : page.key === "sales_review_accelerator" ? (
           <ReviewAcceleratorPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "ai_center_assistant" ? (

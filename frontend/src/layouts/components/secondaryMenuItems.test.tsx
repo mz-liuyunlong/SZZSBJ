@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { navigation } from "@/config/navigation";
 import {
   getPagePermissionKey,
+  getPagePermissionKeys,
   isMockPageAccessibleForRole,
   isMockPageVisibleForRole,
 } from "@/shared/permissions/mockAccess";
@@ -22,6 +23,7 @@ const expected = {
   sales: [
     "sales_daily_sales",
     "sales_order_profit",
+    "sales_performance_report",
     "sales_review_accelerator",
     "warehouse_wfs_fee_alert",
     "warehouse_removal_disposal",
@@ -168,6 +170,40 @@ describe("secondary menu cleanup", () => {
     expect(isMockPageVisibleForRole("user", page, salesUser)).toBe(false);
     expect(isMockPageAccessibleForRole("user", page, salesUser)).toBe(false);
     expect(isMockPageAccessibleForRole("admin", page, ["*"])).toBe(true);
+  });
+
+  it("requires both report and order-profit page permissions for 运营业绩报表 (ALERT-03B)", () => {
+    const group = navigation.find((item) => item.key === "sales");
+    if (!group) throw new Error("sales group missing");
+    const page = group.children.find((item) => item.key === "sales_performance_report");
+    if (!page) throw new Error("sales_performance_report missing");
+    expect(page.title).toBe("运营业绩报表");
+    expect(page.path).toBe("/sales/performance-report");
+    expect(getPagePermissionKey(page)).toBe("page:sales:performance-report:view");
+    expect(page.viewPermissionKeys).toEqual([
+      "page:sales:performance-report:view",
+      "page:sales:order-profit:view",
+    ]);
+    expect(getPagePermissionKeys(page)).toEqual([
+      "page:sales:performance-report:view",
+      "page:sales:order-profit:view",
+    ]);
+    expect(page.help.helpUrl).toBe("/help/performance-report.html");
+    const reportOnly = ["page:sales:performance-report:view"];
+    const orderProfitOnly = ["page:sales:order-profit:view"];
+    const bothPagePermissions = [
+      "page:sales:performance-report:view",
+      "page:sales:order-profit:view",
+    ];
+    expect(isMockPageVisibleForRole("user", page, reportOnly)).toBe(false);
+    expect(isMockPageAccessibleForRole("user", page, reportOnly)).toBe(false);
+    expect(isMockPageVisibleForRole("user", page, orderProfitOnly)).toBe(false);
+    expect(isMockPageAccessibleForRole("user", page, orderProfitOnly)).toBe(false);
+    // Both page permissions, without view-all action, still open self view.
+    expect(isMockPageVisibleForRole("user", page, bothPagePermissions)).toBe(true);
+    expect(isMockPageAccessibleForRole("user", page, bothPagePermissions)).toBe(true);
+    expect(isMockPageAccessibleForRole("admin", page, ["*"])).toBe(true);
+    expect(isMockPageAccessibleForRole("user", page, [])).toBe(false);
   });
 
   it("restores operation logs and hides calendar only in the secondary menu", () => {

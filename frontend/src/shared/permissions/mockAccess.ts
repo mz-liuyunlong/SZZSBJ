@@ -22,7 +22,19 @@ export function isMockImplementedPage(page: NavigationPage) {
 }
 
 export function getPagePermissionKey(page: NavigationPage) {
-  return page.viewPermissionKey ?? PAGE_PERMISSION_BY_KEY.get(page.key) ?? page.permissionKey;
+  return getPagePermissionKeys(page)[0];
+}
+
+/**
+ * Required page permissions for a navigation page. Existing pages declare one
+ * key; pages whose backend also gates on another page permission can opt into
+ * an explicit list and require all of them (super-admin `*` still bypasses).
+ */
+export function getPagePermissionKeys(page: NavigationPage): string[] {
+  if (page.viewPermissionKeys && page.viewPermissionKeys.length > 0) {
+    return [...page.viewPermissionKeys];
+  }
+  return [page.viewPermissionKey ?? PAGE_PERMISSION_BY_KEY.get(page.key) ?? page.permissionKey];
 }
 
 export function hasPermission(
@@ -31,6 +43,15 @@ export function hasPermission(
 ) {
   return Boolean(
     permissions?.includes("*") || permissions?.includes(permissionKey),
+  );
+}
+
+function hasAllPagePermissions(
+  permissions: readonly string[] | undefined,
+  page: NavigationPage,
+) {
+  return getPagePermissionKeys(page).every((permissionKey) =>
+    hasPermission(permissions, permissionKey),
   );
 }
 
@@ -68,10 +89,10 @@ export function isMockPageVisibleForRole(
     return isMockImplementedPage(page);
   }
   if (page.status === "disabled" && page.showWhenDisabled) {
-    return hasPermission(permissions, getPagePermissionKey(page));
+    return hasAllPagePermissions(permissions, page);
   }
   if (page.status === "hidden" || page.status === "disabled") return false;
-  return isMockImplementedPage(page) && hasPermission(permissions, getPagePermissionKey(page));
+  return isMockImplementedPage(page) && hasAllPagePermissions(permissions, page);
 }
 
 export function isMockPageAccessibleForRole(
@@ -83,5 +104,5 @@ export function isMockPageAccessibleForRole(
     return isMockImplementedPage(page);
   }
   if (page.status === "disabled" || page.status === "hidden") return false;
-  return isMockImplementedPage(page) && hasPermission(permissions, getPagePermissionKey(page));
+  return isMockImplementedPage(page) && hasAllPagePermissions(permissions, page);
 }
