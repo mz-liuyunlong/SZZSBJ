@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20261227_0152_wfs_po_lookup"
-down_revision = "20261226_0151_types_small"
+down_revision = "20261226_0152_wfs_address"
 branch_labels = depends_on = None
 
 _TABLE = "ods_lingxing_walmart_bill_lines"
