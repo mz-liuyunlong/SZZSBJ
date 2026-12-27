@@ -8,6 +8,7 @@ Registry Status: `draft; approved only after owner review and merge`
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |
+| SLOW-PMC | 装箱审批候选查询 | 后端工程师 | in_review | slow-pmc | codex/slow-pmc | 4714a464 | 现有查询优化 | pmc_domestic、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | WM3-A | 移除 Walmart 旧业务执行与传输 | 后端工程师 | review | wm3-core | codex/wm3-core | 8295287c | PRPs/WM3-A.md | 移除 Walmart 旧业务执行与传输 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | PERF-ORDER-SEEK | 订单交易类型索引跳读 | 后端工程师 | review | perf-seek | codex/perf-order-seek | 37714196 | 现有查询优化 | 订单服务、测试、说明 | — | — | PostgreSQL | active | 无新迁移 | 复验 | docs/api/finance-order-review.md |
 | PERF-ORDER-TYPES | 订单复核交易类型优化 | 后端工程师 | review | perf-types | codex/perf-order-types | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 63 + 40 通过 | active | 未发布 | 评审 | docs/api/finance-order-review.md |
