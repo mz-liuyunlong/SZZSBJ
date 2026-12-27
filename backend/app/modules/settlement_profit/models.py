@@ -380,6 +380,16 @@ class SettlementOrderLine(_Calc, _Fx, _Created, Base):
                 "is_current IS TRUE AND octet_length(transaction_types::text) <= 768"
             ),
         ),
+        Index(
+            "ix_settlement_order_current_period_batches",
+            "store_id",
+            "period_key",
+            "source_account_ref",
+            "calc_version",
+            "bill_month",
+            "created_at",
+            postgresql_where=text("is_current IS TRUE"),
+        ),
         Index("ix_fact_settlement_order_lines_item", "store_id", "bill_month", "item_id"),
         CheckConstraint(_first_of_month("bill_month"), name="bill_month_first_day"),
         CheckConstraint(_in("line_kind", LINE_KINDS), name="line_kind"),

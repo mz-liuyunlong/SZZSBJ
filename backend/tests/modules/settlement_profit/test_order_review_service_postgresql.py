@@ -735,6 +735,19 @@ def test_periods_filter_is_scoped_by_store_when_period_keys_collide(
     # 期列表也按店分开：同一个期编号两条，各自的行数
     periods = {(p.store_id, p.period_key): p.line_count for p in service.list_periods(session)}
     assert periods == {(STORE, PERIOD): 1, (store_b, PERIOD): 2}
+    selected = service.list_periods(session, store_ids=[store_b])
+    assert [(r.store_id, r.line_count) for r in selected] == [(store_b, 2)]
+    assert service.list_periods(session, store_ids=["000000000000000000"]) == []
+
+
+def test_period_month_and_version_keep_independent_source_rules(session: Session) -> None:
+    prepare_pending(session)
+    line = session.scalars(select(SettlementOrderLine)).one()
+    line.source_account_ref = "another"
+    session.flush()
+    (period,) = service.list_periods(session)
+    assert period.bill_month == line.bill_month
+    assert period.calc_version is None and period.calculated_at is None
 
 
 def test_last_review_note_on_rows_and_in_export(

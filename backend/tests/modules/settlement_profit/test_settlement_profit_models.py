@@ -271,7 +271,10 @@ def test_index_count_matches_migration() -> None:
     cost_cell = COST_CELL_MIGRATION.read_text(encoding="utf-8")
     store_month = STORE_MONTH_MIGRATION.read_text(encoding="utf-8")
     review = REVIEW_MIGRATION.read_text(encoding="utf-8")
-    assert orm == 23
+    assert orm == 24
+    period_ddl = (MIGRATION.parent / "20261227_0153_period_batches.py").read_text(encoding="utf-8")
+    assert "ix_settlement_order_current_period_batches" in period_ddl
+    assert "is_current IS TRUE" in period_ddl
     table = m.SettlementOrderLine.__table__
     for revision, suffix in (("0150", "large"), ("0151", "small")):
         migration = MIGRATION.parent / f"20261226_{revision}_types_{suffix}.py"
