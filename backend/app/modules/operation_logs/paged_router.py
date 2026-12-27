@@ -39,20 +39,19 @@ with sku_owners as (
   select l.source_account_ref, l.store_id, l.store_name, l.item_id,
          coalesce(l.msku, '') as msku, coalesce(l.local_sku, '') as sku,
          coalesce(l.title, '') as title, coalesce(o.name, :unknown_owner) as owner,
-         l.sale_price_amount as price, dates.day::date as log_date
+         l.sale_price_amount as price, (cast(:start as date) + dates.day_offset) as log_date
   from mart_listing_management_current l
   left join sku_owners o on o.source_account_ref = l.source_account_ref
     and o.lingxing_sku_code = l.local_sku
-  cross join generate_series(
-    cast(:start as date), cast(:end as date), interval '1 day'
-  ) dates(day)
+  -- Integer bounds let PostgreSQL estimate the actual 1-31 days instead of 1000.
+  cross join generate_series(0, cast(:end as date) - cast(:start as date)) dates(day_offset)
   where l.source_account_ref = any(:accounts)
     and (:is_admin or {owns_sku_sql("l")} or exists (
       select 1 from ops_manual_operation_logs own
       where own.source_account_ref = l.source_account_ref
         and own.store_id = l.store_id and own.item_id = l.item_id
         and own.msku = coalesce(l.msku, '')
-        and own.log_date = dates.day::date
+        and own.log_date = (cast(:start as date) + dates.day_offset)
         and own.created_by_user_id = :user_id
     ))
 ), history_keys as (
