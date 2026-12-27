@@ -7,8 +7,8 @@ is bounded to one data date; missing data produces no message.
 
 from __future__ import annotations
 
-import os
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -49,6 +49,8 @@ class Evaluation:
     stats: dict[str, int] = field(default_factory=dict)
     skipped: str | None = None
     broadcasts: dict[str, str] = field(default_factory=dict)
+    escalation_keys: tuple[str, ...] = ()
+    render_escalation: Callable[[set[str]], str] | None = None
 
 
 def _dec(value: Any) -> Decimal:
@@ -529,9 +531,10 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
     messages.extend(built)
     stats["arr-04_owner_unmatched"] = unmatched
     broadcasts: dict[str, str] = {}
-    if escalate_rows:
-        broadcast_text, unmatched = _owner_grouped_broadcast(
-            escalate_rows,
+
+    def render(keys: set[str]) -> tuple[str, int]:
+        return _owner_grouped_broadcast(
+            [row for row in escalate_rows if row["object_key"] in keys],
             owners,
             open_ids,
             f"【广告缺失升级通报】数据截至 {data_through}",
@@ -541,18 +544,20 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
                 f"可售日 {r['launch_date_cn']}，已 {r['no_ads_days']} 天仍未创建广告"
             ),
         )
-        broadcasts["ARR-05"] = broadcast_text
-        stats["arr-05_owner_unmatched"] = unmatched
-    if os.getenv("SZZSBJ_ALERT_SCRIPTS_OUTBOUND_ENABLED", "").strip().lower() == "true":
-        for row in escalate_rows:
-            session.execute(
-                text(
-                    "INSERT INTO ops_alert_script_marks (rule_code, object_key, marked_on) "
-                    "VALUES ('ARR-05', :object_key, :data_through) ON CONFLICT DO NOTHING"
-                ),
-                {"object_key": row["object_key"], "data_through": data_through},
-            )
-    return Evaluation("ARR-04/05", data_through, messages, stats, broadcasts=broadcasts)
+
+    keys = tuple(dict.fromkeys(row["object_key"] for row in escalate_rows))
+    if keys:
+        broadcasts["ARR-05"], stats["arr-05_owner_unmatched"] = render(set(keys))
+    # Evaluation must never consume an escalation, even when outbound is enabled.
+    return Evaluation(
+        "ARR-04/05",
+        data_through,
+        messages,
+        stats,
+        broadcasts=broadcasts,
+        escalation_keys=keys,
+        render_escalation=lambda subset: render(subset)[0],
+    )
 
 
 def evaluate_prod_09(session: Session, now: datetime) -> Evaluation:
