@@ -935,3 +935,5 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 任务中心 WFS 同批进度复用现有运行查询。以 gov_integration_sync_run_events 的可见任务为起点，从 ops_walmart_wfs_report_jobs 读取同次排期同范围的自动费用任务，按同店同源关联 raw_walmart_wfs_fee_files 统计行数。仅返回授权店铺，详见 [同步任务 API](../api/integration-sync-task-api.md)。
 
 - 2026-12-28 财务回款对账沿用 availableReconFiles / reconFileJson，增加稀疏交易期核实和部分失败提示。见 [决策](../data-sources/decisions/finance-walmart-recon-payout-decision.md)。
+
+- 2026-12-28 财务官方历史归档复用 availableReconFiles / reconFileJson，仅写 raw_walmart_recon_report_pages，见 [操作手册](../delivery/walmart-recon-history-1228.md)。

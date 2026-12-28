@@ -300,6 +300,7 @@ def _read_report(
     report_date: date,
     now: datetime,
     resume: bool,
+    cache_only: bool = False,
     evidence: DetailEvidence | None = None,
 ) -> PaymentSummary:
     # 同店同期仅一个写者。网络请求期间不锁业务行。
@@ -317,9 +318,10 @@ def _read_report(
     count = 0
     for _ in range(MAX_PAGES_PER_REPORT):
         cached = session.get(WalmartReconReportPage, (*key, offset))
+        if cache_only and not offset and cached:
+            generation = cached.received_at
         if (
-            offset
-            and generation is not None
+            generation is not None
             and cached
             and cached.received_at == generation
             and cached.store_code == store_code
@@ -328,6 +330,8 @@ def _read_report(
             payload = cached.payload
             raw = cached
         else:
+            if cache_only:
+                raise ReconPayoutError("WALMART_RECON_CACHE_INCOMPLETE")
             result = _get(
                 call,
                 store_code,
@@ -385,12 +389,14 @@ def _read_report(
         count += len(rows)
         cursor = payload.get("nextOffset")
         if type(cursor) is int and cursor == -1 and rows:
-            raw.received_at = now
+            if not cache_only:
+                raw.received_at = now
             assert summary is not None
             return replace(summary, account_rows=lines, page_rows=count, has_more=False)
         if not rows or type(cursor) is not int or not offset < cursor <= 2147483647:
             raise ReconPayoutError("WALMART_RECON_CURSOR_INVALID")
-        raw.received_at = now
+        if not cache_only:
+            raw.received_at = now
         offset = cursor
     raise ReconPayoutError("WALMART_RECON_PAGE_LIMIT")
 
