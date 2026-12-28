@@ -2,7 +2,7 @@
 
 ## 1. 工作树与范围
 
-- 工作树：`C:/Users/herring/orca/workspaces/SZZSBJ/alert-03b-20261225`
+- 工作树：`alert-03b-20261225`
 - 分支：`alert-03b-20261225`；基线 HEAD：`d93349f0e68ce75cdb114cc96e645d72ae34b84f`
 - 页面状态：`building`（只读运营业绩报表）；本交接仅涉及前端源码、前端 mock/回归测试与交付文档。
 - 未执行：Git 提交/推送、部署、连接真实数据库、真实后端联调、权限配置写入、外发、修改 `.env`/端口/网关、修改 `old-system/`、修改共享图标/布局（仅按架构师指示修改前端菜单/路由权限对齐所需的 `navigation.ts`/`mockAccess.ts` 及对应测试）。
@@ -32,7 +32,7 @@
 - `docs/delivery/alert-03b-frontend-handoff-20261225.md`（本交接包）
 - `docs/delivery/alert-03b-screenshots/`（27 张构建版实测截图，见交付文档 §4.1/§5）
 - `docs/delivery/alert-03b-change-manifest-d93349f0.txt`（全量修改/新增文件及 SHA256 清单）
-- `docs/delivery/alert-03b-frontend-d93349f0.patch`（相对基线的统一 diff 补丁，含前端与交付文档；见 §6）
+- 历史版本中的 `docs/delivery/alert-03b-frontend-d93349f0.patch`（相对基线的统一 diff 补丁，含前端与交付文档；见 §6）
 
 ## 3. 源码路径、构建产物与关键 SHA256
 
@@ -70,7 +70,7 @@
 ## 4. 菜单/路由双页面权限核对与最小修复证据
 
 ### 后端要求（只读核对 ALERT-03A 并行工作树）
-- `C:/Users/herring/orca/workspaces/SZZSBJ/alert-03a-20261225/backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行：`PAGE="page:sales:performance-report:view"`、`ORDER="page:sales:order-profit:view"`，接口同时执行两个 `require_permission`。
+- `alert-03a-20261225/backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行：`PAGE="page:sales:performance-report:view"`、`ORDER="page:sales:order-profit:view"`，接口同时执行两个 `require_permission`。
 - 该工作树 `docs/delivery/alert-03a-api.md` 第 5 行：必须同时具备两项页面权限；`action:sales:performance-report:view-all` 独立控制查看全部，缺少它仍可用本人视图。
 
 ### 修复前前端不一致（已复现）
@@ -100,11 +100,17 @@
 
 ## 6. 统一 diff 补丁
 
-- 补丁文件：`docs/delivery/alert-03b-frontend-d93349f0.patch`（相对基线 `d93349f0`，包含全部前端修改/新增文件、帮助页、E2E、截图与交付文档；使用临时 Git index 生成，未改变工作树真实 Git index/未提交）。
-- 复核/应用方式（在干净基线副本或测试部署副本中）：`git apply --binary docs/delivery/alert-03b-frontend-d93349f0.patch`；若仅部署构建产物，直接使用 `frontend/dist/` 并核对 §3 SHA256。补丁不包含 `frontend/node_modules`、`frontend/dist` 或被忽略缓存。
+- 补丁文件：历史版本中的 `docs/delivery/alert-03b-frontend-d93349f0.patch`（相对基线 `d93349f0`，包含全部前端修改/新增文件、帮助页、E2E、截图与交付文档；使用临时 Git index 生成，未改变工作树真实 Git index/未提交）。
+- 复核/应用方式（在干净基线副本或测试部署副本中）：`git apply --binary alert-03b.patch`；若仅部署构建产物，直接使用 `frontend/dist/` 并核对 §3 SHA256。补丁不包含 `frontend/node_modules`、`frontend/dist` 或被忽略缓存。
 
 ## 7. 已跑检查与未完成项
 
 - 已通过：`tsc -b` PASS；`eslint` 改动文件无输出、全量 0 errors（6 项既有 warnings）；定向 Vitest 7 文件 94/94 PASS；全量 Vitest 168 文件 1030 项 PASS（964.55s，Node 26 带 `--no-experimental-webstorage`）；`npm run build` exit 0；生产构建 `vite preview` Playwright 22/22 PASS（54.2s，`PLAYWRIGHT_PREVIEW_EXIT=0`）。
 - 交付物：源码、`frontend/dist/`、`docs/delivery/alert-03b-screenshots/`（27 张）、交付说明、交接包、全量清单、统一补丁。
 - 未完成/不属于本角色：247 测试环境实际部署与地址核实、真实 ALERT-03A 后端接口联调/真实账号权限矩阵、真实数据库/订单利润金额一致性对账、真实 E2E；页面保持 `building`，未提交、未部署、未外发。
+
+历史补丁保留在原提交中。在包含该提交的仓库根目录用 Git Bash 提取到新文件，再按原基线复核。
+
+```bash
+git show aee83fd7aaf917eac4b8e733eda397ef14609ae1:docs/delivery/alert-03b-frontend-d93349f0.patch > alert-03b.patch
+```

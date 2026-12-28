@@ -1,8 +1,8 @@
 # ALERT-01 · SALE-11 候选、日志行覆盖与人工填写判定
 
-工作树 C:/Users/herring/orca/workspaces/SZZSBJ/alert-01-20261225，分支 codex/alert-01-20261225，基线 4bf00e0358c25d57eeae8caf9860d1d631d54202。开始时 git status --short 为空。
+工作树 alert-01-20261225，分支 codex/alert-01-20261225，基线 4bf00e0358c25d57eeae8caf9860d1d631d54202。开始时 git status --short 为空。
 
-依据 D:/projects/SZZSBJ/docs/delivery/ 下 alert-scripts-handoff-20261225.md §3 白名单，仅复制缺失包入口 backend/app/modules/alert_scripts/__init__.py，源与目标相对路径相同，SHA256 均为 09A6D303348E20DC3D95D5CECA213B6FF3530BEF9455523065AF733DDE4794C3。没有复制第一批任务、发送器、环境配置、迁移或其他工作区修改。
+依据 docs/delivery/ 下 alert-scripts-handoff-20261225.md §3 白名单，仅复制缺失包入口 backend/app/modules/alert_scripts/__init__.py，源与目标相对路径相同，SHA256 均为 09A6D303348E20DC3D95D5CECA213B6FF3530BEF9455523065AF733DDE4794C3。没有复制第一批任务、发送器、环境配置、迁移或其他工作区修改。
 
 ## 后端模块设计方案
 

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
 from app.core.auth import Principal
+from app.core.permissions import has_permission
 from app.modules.data_pages.models import DailySalesItemDayMart as Mart
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.integration_sync.dependencies import require_source_account_scope
@@ -26,15 +27,13 @@ def scopes(session: Session, principal: Principal) -> tuple[frozenset[str], set[
     ):
         raise denied()
     # The integration dependency recognises the wildcard for a server-resolved root.
-    root = principal.is_super_admin or "*" in principal.permissions
+    root = has_permission(principal, "*")
     effective = replace(principal, permissions=frozenset({"*"})) if root else principal
     accounts = require_source_account_scope(effective, None, session)
     stores = (
         {"*"}
         if root
-        else RbacRepository(session).resolve_user_data_scope(
-            user_id=int(principal.user_id), scope_type="store"
-        )
+        else RbacRepository(session).resolve_business_scope(principal, scope_type="store")
     )
     if not stores:
         raise denied()
