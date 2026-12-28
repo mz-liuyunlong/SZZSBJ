@@ -60,3 +60,5 @@ def recon_payout_sync_task() -> None:
         )
         or "-",
     )
+    if result.failed or any(store.failed_periods for store in result.stores):
+        raise RuntimeError("WALMART_RECON_INCOMPLETE")
