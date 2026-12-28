@@ -100,6 +100,7 @@ def test_no_cross_role_or_personal_scope_escalation(monkeypatch):
     assert check(actor("*"), session) == actor("*")
 
 
+@pytest.mark.usefixtures("pmc_creation_test_settings")
 def test_pmc_no_effect_without_specific_permission():
     service = MagicMock()
     body = MagicMock(shipment_count=2)
