@@ -4,7 +4,15 @@ export const names: Record<string, string> = {
   SETTLEMENT: "结算", WFS_STORAGE_FEE: "仓储费", REVIEW_ACCELERATOR: "评价报名",
 };
 
+const NOT_ENROLLED_CODE = "WFS_REVIEW_SELLER_NOT_ENROLLED";
+export const NOT_ENROLLED_TEXT = "该店铺尚未开通评论加速器，满 7 天后系统将按排期自动复查。";
+
+/** 评论加速器专用原因：类型、状态、错误码三项同时命中才算未开通，其他报表同状态不受影响。 */
+export const reviewNotEnrolled = (report: WfsReportProgress) =>
+  report.report_type === "REVIEW_ACCELERATOR" && report.status === "empty" && report.error_code === NOT_ENROLLED_CODE;
+
 export function reportState(report: WfsReportProgress) {
+  if (reviewNotEnrolled(report)) return { label: "未开通", color: "warning" };
   if (report.status === "imported") return { label: "已入库", color: "success" };
   if (report.status === "empty") return { label: "空报表", color: "default" };
   if (report.status === "pii_blocked") return { label: "已拦截", color: "error" };

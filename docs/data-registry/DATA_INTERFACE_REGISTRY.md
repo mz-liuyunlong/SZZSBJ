@@ -866,6 +866,8 @@ SEM 广告使用 walmart-sem-sync。扣费查询、报表申请、状态和下�
 
 ## 2026-12-22 WFS 费用与评价报名调用迁移（本地）
 
+WF-1（2026-12-26，candidate）沿用 [WFS 费用 PRP](../../PRPs/finance-wfs-fees-v1.md) 的评价报名接口、权限与任务记录。仅首请求明确卖家未加入时，采集记录和任务中心优先按 empty 与 WFS_REVIEW_SELLER_NOT_ENROLLED 显示未开通，从 finished_at 满 168 小时后首次适用调度复查。未开通不写快照或 RAW，其他错误沿用原策略。
+
 WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射、网关授权、任务开关和操作人数据权限筛选，无需 FINANCE_WFS_REPORT_STORES 或 SSH 主机别名。未切店仍需原财务白名单、别名和映射。评价报名保留独立开关。先应用 0131 迁移。已有 request_id 直接续查，新申请先保存 submission_ref，同店报表共用写入台账。429 等公共恢复流程核实，未决或查询不完整时禁止重发。 数据源仍为 Walmart，见[验收和回退](../runbooks/finance-wfs-fee-report-sync.md)。
 
 ## 2026-12-22 打款额对账调用迁移（本地）
