@@ -53,7 +53,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
   const meta = list.data?.meta ?? options.data?.meta;
   const overdueDays = options.data?.data.overdue_days ?? 3;
   const [splits, setSplits] = useState<Record<string, { key: string; byLine: Record<string, number> }>>({});
-  const [box, setBox] = useState<{ key: string; action: "edit" | "split" }>();
+  const [box, setBox] = useState<{ key: string; lineId?: string; action: "edit" | "split" }>();
   const keyFor = (r: BoardRow) => JSON.stringify([r.order_id, r.pending?.order.version, r.pending?.order.box_set?.version, Object.entries(r.pending?.available_by_line ?? {}).sort()]);
   const rows = (list.data?.data.items ?? []).map((r) => {
     const split = splits[r.order_id];
@@ -154,7 +154,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         {loadError && <Alert className="wfs-create__error" type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void refresh()}>重试</Button>} />}
         <div className="wfs-create__table-wrap">
           <PendingCreationTable canEdit={hasPermission("action:pmc:domestic-warehouse-board:packing-rebox")}
-            onBox={(row, action) => setBox({ key: keyFor(row), action })} rows={displayRows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
+            onBox={(row, action) => setBox({ key: keyFor(row), action, lineId: row.portion?.lineId })} rows={displayRows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
             page={pagination.page} size={pagination.size} error={loadError}
             canDownload={may("download")} canPrint={may("print")} canSelect={mayPreview} selected={selected} onSelect={setSelected}
             onPageChange={(next, size) => { setPagination({ page: next, size }); setSelected([]); }}
@@ -163,14 +163,10 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         </div>
       </Card>
     </div>
-    {box && current && <BoxDialog key={box.key} row={current} action={box.action} close={() => setBox(undefined)}
+    {box && current && <BoxDialog key={JSON.stringify([box.key, box.lineId])} lineId={box.lineId} row={current} action={box.action} close={() => setBox(undefined)}
       save={(byLine) => {
         const id = current.order.id;
         setSplits({ ...splits, [id]: { key: box.key, byLine } });
-        if (Object.keys(byLine).length && checked.some(r => r.order_id === id && r.portion)) {
-          setSelected(displayRows.filter(r => r.order_id === id
-            ? r.portion && byLine[r.portion.lineId] : selected.includes(r.key)).map(r => r.key));
-        }
         setBox(undefined);
       }}
       updated={() => { void messages.success("已同步修正仓库打包单"); void refresh(); }} />}
