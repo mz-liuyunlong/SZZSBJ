@@ -1,0 +1,131 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Card, Col, Empty, Flex, message, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
+import { ProTable, type ProColumns } from "@ant-design/pro-components";
+import { backendDownload, backendRequest } from "@/api/backendApi";
+import type { NavigationPage } from "@/config/navigation";
+import PageShell from "@/components/page/PageShell";
+import "./SettlementBills.css";
+
+const base = "/api/finance/settlement-bills";
+type Bill = {
+  key:string; store:string; name:string; currency:string|null; day:string; start:string|null; end:string|null;
+  official:string|null; lingxing:string|null; difference:string|null; complete:boolean; duplicate:boolean;
+  count:number; fees:Record<string,string>; accounts:Record<string,string>; available:boolean;
+};
+type Board = {items:Bill[]; can_download:boolean};
+const filters = ["全部账单","有差异","一致","待核对","缺原件"];
+const format = new Intl.NumberFormat("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2});
+function money(value:string|null, sign=false){
+  if(value===null) return "—";
+  return (sign && Number(value)>0?"+":"")+format.format(Number(value));
+}
+function status(row:Bill){
+  return row.difference===null ? 3 : Number(row.difference)===0 ? 2 : 1;
+}
+function sum(rows:Bill[],field:"official"|"lingxing"|"difference"){
+  const amounts=rows.map(row=>row[field]).filter((v):v is string=>v!==null);
+  if(!amounts.length) return "—";
+  const total=amounts.reduce((acc,v)=>{
+    const [whole,fraction=""]=v.split(".");
+    return acc+BigInt(whole+fraction.padEnd(4,"0"));
+  },0n);
+  return format.format(Number(total)/10000);
+}
+const names:Record<string,string>={"Release Reserve":"保证金释放","Reserve":"保证金扣留","Adjustment":"调整","Sale":"销售","Refund":"退款","Commission":"佣金","Service Fee":"服务费","Product Price":"商品金额"};
+function Detail({item}:{item:Bill}){
+  const fields=(obj:Record<string,string>)=>Object.entries(obj).map(([name,amount])=>
+    <Flex key={name} justify="space-between" gap={12}><span>{names[name]??name}</span><b>{money(amount)}</b></Flex>);
+  return <Row gutter={[36,16]} className="sb-detail">
+    <Col xs={24} md={12}><h4>领星费用分类 · {item.count} 条交易</h4>
+      {Object.keys(item.fees).length?fields(item.fees):"暂无费用分类"}</Col>
+    <Col xs={24} md={12}><h4>沃尔玛账户级交易</h4>
+      {!item.complete?"明细尚未齐全，暂不判断差异来源。":Object.keys(item.accounts).length?fields(item.accounts):"本期没有账户级交易"}
+      {item.complete && item.accounts["Release Reserve"] && Number(item.difference)===Number(item.accounts["Release Reserve"]) &&
+        <Alert type="info" showIcon message="保证金释放金额与本期差额相同" />}
+    </Col>
+  </Row>;
+}
+
+export default function SettlementBills({page}:{page:NavigationPage}){
+  const [toast,holder]=message.useMessage();
+  const [month,setMonth]=useState<string>();
+  const [stores,setStores]=useState<string[]>([]);
+  const [filter,setFilter]=useState(0);
+  const [keys,setKeys]=useState<React.Key[]>([]);
+  const [busy,setBusy]=useState(false);
+  const query=useQuery({queryKey:["finance","settlement-bills"],queryFn:async()=> (await backendRequest<Board>(base)).data});
+  const all=query.data?.items??[];
+  const months=[...new Set(all.map(row=>row.day.slice(0,7)))].sort().reverse();
+  const current=month??months[0];
+  const options=Array.from(new Map(all.map(row=>[row.store,row.name])),([value,label])=>({value,label}));
+  const rows=all.filter(r=>(current==="all"||r.day.startsWith(current))&&(!stores.length||stores.includes(r.store)));
+  const counts=filters.map((_,i)=>rows.filter(r=>i===0||(i===4?!r.available:status(r)===i)).length);
+  const visible=rows.filter(r=>filter===0||(filter===4?!r.available:status(r)===filter));
+  const ready=visible.filter(r=>r.available);
+  const picked=ready.filter(r=>keys.includes(r.key));
+  const can=query.data?.can_download;
+  const download=async (batch:Bill[])=>{
+    if(batch.length>100){void toast.warning("请分批下载，每批最多 100 期");return;}
+    setBusy(true);
+    try{
+      await backendDownload(base+"/download","Walmart-Settlement.zip",{method:"POST",body:JSON.stringify({items:batch.map(({store,day})=>({store,day}))})});
+      void toast.success("已打包 "+batch.length+" 期官方原件");
+    }catch{void toast.error("下载失败，请检查文件状态和权限。文件过大时请分批下载。");}
+    finally{setBusy(false);}
+  };
+  const columns:ProColumns<Bill>[]=[
+    {title:"店铺",dataIndex:"name",width:184,ellipsis:true},
+    {title:"账单日",dataIndex:"day",width:112,sorter:(a,b)=>a.day.localeCompare(b.day)},
+    {title:"账期",width:148,render:(_,r)=>r.start&&r.end?r.start.slice(5)+" 至 "+r.end.slice(5):"—"},
+    {title:"币种",dataIndex:"currency",width:66},
+    {title:"沃尔玛应付",align:"right",width:126,render:(_,r)=><b>{money(r.official)}</b>},
+    {title:"领星合计",align:"right",width:116,render:(_,r)=>money(r.lingxing)},
+    {title:"差额",align:"right",width:100,render:(_,r)=><span className={status(r)===1?"sb-warn":""}>{money(r.difference,true)}</span>},
+    {title:"对账结果",width:105,render:(_,r)=><Tag color={["","orange","green","default"][status(r)]}>{r.duplicate?"日期重复":filters[status(r)]}</Tag>},
+    {title:"官方原件",width:108,fixed:"right",render:(_,r)=>r.available?<Button type="link" size="small" disabled={!can||busy} onClick={()=>void download([r])}>下载</Button>:<Typography.Text type="secondary">未归档</Typography.Text>},
+  ];
+
+  return <PageShell page={page} headerActions={<Button type="link" href="/help/settlement-bills.html" target="_blank" rel="noopener noreferrer">? 帮助</Button>}>
+    {holder}
+    <div className="sb-page">
+      <Flex gap={12} wrap align="center" justify="space-between">
+        <Space wrap>
+          <Select aria-label="账单月份" style={{width:146}} placeholder="账单月份" value={current} onChange={v=>{setMonth(v);setKeys([]);}}
+            options={[{value:"all",label:"全部月份"},...months.map(value=>({value,label:value.replace("-"," 年 ")+" 月"}))]}/>
+          <Select aria-label="店铺" style={{width:270}} mode="multiple" maxTagCount="responsive" optionFilterProp="label" allowClear
+            placeholder="全部授权店铺" value={stores} options={options} onChange={v=>{setStores(v);setKeys([]);}}/>
+          <Button icon={<ReloadOutlined/>} loading={query.isFetching} onClick={()=>{setKeys([]);void query.refetch();}}>刷新</Button>
+        </Space>
+        <Tooltip title={!can?"下载需具备原件下载及敏感字段权限":!ready.length?"当前范围尚无已归档的官方原件":"仅打包已归档的官方文件"}>
+          <Button type="primary" loading={busy} disabled={!can||!ready.length} icon={<DownloadOutlined/>}
+            onClick={()=>void download(picked.length?picked:ready)}>{picked.length?"下载已选":"批量下载原件"} ({picked.length||ready.length})</Button>
+        </Tooltip>
+      </Flex>
+      {query.isError?<Alert type="error" showIcon message="账单读取失败，请确认权限后刷新"/>:<>
+      {[...new Set(rows.map(r=>r.currency))].map(currency=>{
+        const group=rows.filter(r=>r.currency===currency);
+        return <Card key={currency??"unknown"} size="small"><Row gutter={[16,12]}>
+          {["沃尔玛官方应付","领星账单合计","可比差额","有差异 / 可比账单"].map((title,i)=>
+            <Col xs={12} lg={6} key={title}><div className="sb-metric"><span>{title} {i<3?currency:""}</span>
+              <strong className={i===2?"sb-warn":""}>{i===3?group.filter(r=>status(r)===1).length+" / "+group.filter(r=>status(r)!==3).length:sum(group,(["official","lingxing","difference"] as const)[i])}</strong>
+            </div></Col>)}
+        </Row></Card>;
+      })}
+      <Card size="small" className="sb-table">
+        <Flex wrap gap={8} align="center" justify="space-between">
+          <Space wrap size={2}>{filters.map((label,i)=><Button key={label} type={filter===i?"primary":"text"} size="small" onClick={()=>{setFilter(i);setKeys([]);}}>{label} {counts[i]}</Button>)}</Space>
+          <Typography.Text type="secondary">差额 = 沃尔玛 − 领星，缺失金额不参与比较</Typography.Text>
+        </Flex>
+        <ProTable<Bill> rowKey="key" columns={columns} dataSource={visible} search={false} options={false} toolBarRender={false}
+          loading={query.isPending} size="small" scroll={{x:1160}} cardBordered={false} cardProps={false}
+          locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选范围没有账单"/>}}
+          expandable={{expandedRowRender:item=><Detail item={item}/>}}
+          rowSelection={can?{selectedRowKeys:keys,onChange:setKeys,preserveSelectedRowKeys:true,getCheckboxProps:r=>({disabled:!r.available})}:false}
+          tableAlertRender={false} pagination={{defaultPageSize:20,showSizeChanger:true,showTotal:n=>"共 "+n+" 期"}}/>
+        <Typography.Text type="secondary">当前 {visible.length} 期，可下载原件 {ready.length} 期。未归档的文件不会打包。展开行可查看费用分类。</Typography.Text>
+      </Card></>}
+    </div>
+  </PageShell>;
+}
