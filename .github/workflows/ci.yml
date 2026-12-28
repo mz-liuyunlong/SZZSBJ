@@ -909,7 +909,7 @@ jobs:
         run: |
           uv sync --frozen
           uv run alembic upgrade head
-          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/modules/review_accelerator tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
+          uv run pytest -v -rs tests/modules/finance_cashflow tests/modules/walmart_bills tests/modules/wfs_fees tests/modules/settlement_profit tests/modules/sem_ads tests/modules/review_accelerator tests/modules/new_products/test_testing_profit_ads_postgresql.py tests/db/test_alembic_scaffold.py --junitxml=finance-results.xml
       - name: PostgreSQL tests in this job must execute, never skip for a missing test database
         working-directory: backend
         run: |
@@ -925,6 +925,8 @@ jobs:
           print(f"finance job: total={len(cases)} skipped={len(skips)} skipped_for_missing_db={len(bad)}")
           for classname, name, message in skips:
               print(f"  skipped {classname}::{name}: {message[:80]}")
+          ads = [c for c in cases if c.get("classname", "").endswith("test_testing_profit_ads_postgresql")]
+          assert len(ads) >= 2 and all(c.find("skipped") is None for c in ads), "New product ads PostgreSQL tests must run"
           assert cases, "finance job produced no test cases"
           assert not bad, "PostgreSQL tests were skipped although the isolated test database exists"
           PY

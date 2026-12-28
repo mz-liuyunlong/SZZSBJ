@@ -7,6 +7,7 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 
 import redis
@@ -37,7 +38,11 @@ from app.integrations.walmart.owner_approval import (
     publish_reviewed_release,
 )
 from app.integrations.walmart.pagination import PaginationRejected
-from app.integrations.walmart.policy_sync import deployed_rules, sync_deployment
+from app.integrations.walmart.policy_sync import (
+    deployed_rules,
+    sync_deployment,
+    verify_rate_rollout,
+)
 from app.integrations.walmart.scan_recovery import SCAN_STATE_KEY, RedisScanJournal
 from app.integrations.walmart.scf_bridge import ProtectedScfBridge
 
@@ -431,6 +436,113 @@ def verify_policy_sync(client):
     assert deploy(small, "d")["status"] == "PUBLISHED"
     assert all(json.loads(v)["revision"] == 3 for v in snapshot()[1:])
     assert client.hget(control, "policy:CN2601") == other
+    # Rehearse upgrading an existing policy and a forward revert. The archived
+    # contract has no rate_rules, and the previous release may never be replayed.
+    rates = [{"group": "ci_probe", "limit": 10, "window_ms": 60000}]
+    upgraded = ContractRegistry((replace(first, rate_rules=rates),))
+    baseline = snapshot()
+    missing = _RATE_PREFIX + store_b
+    client.hdel(missing, "store")
+    expect_error(
+        lambda: deploy(upgraded, "e", True),
+        OwnerApprovalError,
+        f"WALMART_POLICY_SYNC_DENIED reason=RATE_STATE_NOT_READY store={store_b}",
+    )
+    client.hset(missing, "store", store_b)
+    client.expire(missing, 60)
+    expect_error(
+        lambda: deploy(upgraded, "e"),
+        OwnerApprovalError,
+        f"WALMART_POLICY_SYNC_DENIED reason=RATE_STATE_NOT_READY store={store_b}",
+    )
+    client.persist(missing)
+
+    def lose_state(_old, _new):
+        client.hdel(missing, "store")
+
+    expect_error(
+        lambda: deploy(upgraded, "e", check=lose_state),
+        OwnerApprovalError,
+        "WALMART_POLICY_SYNC_DENIED reason=CONCURRENT_POLICY_CHANGE",
+    )
+    client.hset(missing, "store", store_b)
+    assert snapshot() == baseline
+    assert deploy(upgraded, "e")["status"] == "PUBLISHED"
+    assert deploy(upgraded, "e", True)["status"] == "UNCHANGED"
+    started = time.time_ns() // 1000000
+
+    def verify(release="e", since=started):
+        return verify_rate_rollout(client, upgraded, pins, release=release * 40, since_ms=since)
+
+    def missing_probe(store):
+        expect_error(
+            verify,
+            OwnerApprovalError,
+            f"WALMART_POLICY_SYNC_DENIED reason=RATE_PROBE_MISSING_OR_STALE store={store}",
+        )
+
+    expect_error(
+        lambda: verify("d"),
+        OwnerApprovalError,
+        "WALMART_POLICY_SYNC_DENIED reason=RATE_RELEASE_MISMATCH",
+    )
+    expect_error(
+        lambda: verify(since=started - 901000),
+        OwnerApprovalError,
+        "WALMART_POLICY_SYNC_DENIED reason=RATE_PROBE_WINDOW_INVALID",
+    )
+    missing_probe(store_a)
+    active = deployed_rules(client, upgraded, pins)
+    probe_signer = ContractSigner.generate(kid=kid, registry=upgraded)
+    worker = OwnerWorker(active, upgraded, json.dumps({kid: probe_signer.public_key_b64()}))
+    for store in (store_a, store_b):
+        probe = ProtectedScfBridge(
+            None,
+            version=3,
+            signer=probe_signer,
+            function_name=f"szzsbj-walmart-{store.lower()}-executor",
+        )
+        signed = probe._signed_event(
+            store_code=store,
+            request=upgraded.prepare(first.key, body={"page": {"offset": 0, "limit": 200}}),
+            actor={"kind": "system", "uid": "walmart-sem-sync"},
+            approval_ref="ci-read",
+        )
+        digest = sha256_hex(signed)
+        worker._approve(client, json.dumps(signed).encode(), digest)
+        CloudSafetyGate(client).admit(
+            "ci-proof-" + store,
+            key_id=kid,
+            approval_digest=digest,
+            contract_scope=shared_contract_scope(store, signed["contract"]),
+            rate_rules=rates,
+        )
+        if store == store_a:
+            missing_probe(store_b)
+    saved = client.hgetall(missing)
+    assert verify()["status"] == "RATE_ADMISSION_VERIFIED"
+    assert saved == client.hgetall(missing)
+    for index, invalid in enumerate([started - 2000, "f" * 64, "wrong-scope"]):
+        proof = json.loads(saved[b"last_approved"])
+        proof[index] = invalid
+        client.hset(missing, "last_approved", json.dumps(proof))
+        missing_probe(store_b)
+    client.hset(missing, "last_approved", saved[b"last_approved"])
+
+    def forward_only(previous, release):
+        if not (previous == "e" * 40 and release == "f" * 40):
+            raise ValueError("not a descendant")
+
+    expect_error(lambda: deploy(small, "d", check=forward_only), ValueError, "not a descendant")
+    assert verify()["stores"] == 2
+    assert deploy(small, "f", check=forward_only)["status"] == "PUBLISHED"
+    assert deploy(small, "f", True)["status"] == "UNCHANGED"
+    assert deployed_rules(client, small, pins)
+    for original, restored in zip(baseline[1:], snapshot()[1:], strict=True):
+        assert json.loads(restored)["revision"] == 5
+        assert json.loads(restored)["scopes"] == json.loads(original)["scopes"]
+    assert saved == client.hgetall(missing)
+    print("RATE_ROLLOUT_REDIS_OK preflight=PASS probes=PASS forward_revert=PASS")
     print("POLICY_SYNC_REDIS_OK preview=PASS atomic=PASS owner=PASS revoke=PASS")
 
 

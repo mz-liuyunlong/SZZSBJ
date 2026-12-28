@@ -16,7 +16,7 @@ GET /rows 增加 pending.available_by_line，键是箱行 ID，值为扣除占�
 
 ## 交接
 
-执行角色为后端工程师。工作区 C:\Users\herring\.codex\worktrees\wfs-boxes-1226\SZZSBJ。分支保留，未提交、未推送或发起 PR。临时 PostgreSQL 已停止。未部署、未回填生产。下一步为独立评审与分支集成。
+执行角色为后端工程师。工作区 wfs-boxes-1226。分支保留，未提交、未推送或发起 PR。临时 PostgreSQL 已停止。未部署、未回填生产。下一步为独立评审与分支集成。
 
 临时副本联调记录包括 95 项创建与分箱后端测试、233 项前端测试和 7 项 Playwright 检查。看板隔离库另测 16 项。仓库回写和地址并发另有专项验证。Windows 测试环境对 POSIX 文件锁使用不可调用的导入占位，不验证实际文件锁。
 
@@ -43,3 +43,7 @@ GET /rows 增加 pending.available_by_line，键是箱行 ID，值为扣除占�
 - `frontend/src/pages/pmc/wfs/PendingCreationTable.tsx`
 - `frontend/src/pages/pmc/wfs/creationApi.ts`
 - `frontend/src/pages/pmc/wfs/pendingCreationApi.ts`
+
+## 按箱规拆箱
+
+前后端配套更新。沿用原权限和版本校验，无数据库变更。按行选箱、余量冲突、汇总及兼容请求见 test_box_selection.py 与 pmc-wfs-creation.spec.ts。回滚先撤前端，再撤后端。未发布。

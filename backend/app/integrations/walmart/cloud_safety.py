@@ -140,6 +140,11 @@ if #KEYS == 4 then
     if redis.call('HSETNX', KEYS[4], approval, now) ~= 1 then return 4 end
 end
 if #changes > 0 then
+    if #KEYS == 4 then
+        -- Only a consumed approval on this exact policy can attest the new SCF path.
+        changes[#changes+1] = 'last_approved'
+        changes[#changes+1] = cjson.encode({now,policy_sha,contract_scope})
+    end
     redis.call('HSET', KEYS[2], unpack(changes))
 elseif not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
 if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',

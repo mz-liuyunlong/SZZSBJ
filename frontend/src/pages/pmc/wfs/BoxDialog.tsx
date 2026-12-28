@@ -3,35 +3,55 @@ import { useRef, useState } from "react";
 import { warehouseError, writeWarehouseOrder } from "../domestic-warehouse/packing/packingWarehouseApi";
 import type { PendingRow } from "./pendingCreationApi";
 
-type Props = { row: PendingRow; action: "edit" | "split"; close: () => void; save: (n: number) => void; updated: () => void };
+type Props = { row: PendingRow; action: "edit" | "split"; close: () => void; save: (byLine: Record<string, number>) => void; updated: () => void };
 const fields = { length_cm: "长 (cm)", width_cm: "宽 (cm)", height_cm: "高 (cm)", gross_weight_kg: "单箱毛重 (kg)" };
 type Field = keyof typeof fields;
 const keys = Object.keys(fields) as Field[];
 
 export default function BoxDialog({ row, action, close, save, updated }: Props) {
   const { order, available_boxes: total } = row;
-  const [n, setN] = useState<number | null>(row.selected_boxes ?? null);
+  const [chosen, setChosen] = useState<Record<string, number | null>>(row.selected_by_line ?? {});
   const [lines, setLines] = useState(() => [...(order.box_set?.lines ?? [])].sort((a, b) => a.line_no - b.line_no));
   const retry = useRef<{ key: string; signature: string } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const valid = n !== null && Number.isInteger(n) && n > 0 && n < total;
-  const units = (count: number) => {
-    let left = count;
-    return lines.reduce((sum, l) => {
-      const take = Math.min(left, row.available_by_line?.[l.id] ?? 0);
-      left -= take;
-      return sum + take * l.units_per_box;
-    }, 0);
-  };
-  if (action === "split") return <Modal open title="拆箱" okText="确认拆箱" cancelText="取消" onCancel={close}
-    okButtonProps={{ disabled: !valid }} onOk={() => valid && save(n)}>
-    <p>{order.pk} · {order.sku} · 可建 {total} 箱 / {units(total)} 件</p>
-    <Space>本次发货箱数<InputNumber aria-label="本次发货箱数" value={n} onChange={setN} status={n != null && !valid ? "error" : undefined} />
-      {row.selected_boxes && <Button type="link" onClick={() => save(0)}>恢复全部</Button>}</Space>
-    <p>请输入 1 至 {total - 1} 的整数，整单发货无需拆箱。</p>
-    {valid && <Alert type="info" message={`本次 ${n} 箱 / ${units(n)} 件 · 剩余 ${total - n} 箱 / ${units(total) - units(n)} 件`} />}
-  </Modal>;
+  if (action === "split") {
+    const fmt = (v: unknown) => Number(v) > 0 ? Number(v).toFixed(2) : "—";
+    const rows = lines.map((line) => {
+      const available = row.available_by_line?.[line.id] ?? 0;
+      const count = chosen[line.id] ?? 0;
+      return { ...line, available, count, invalid: !Number.isInteger(count) || count < 0 || count > available };
+    });
+    const n = rows.reduce((sum, l) => sum + l.count, 0);
+    const units = rows.reduce((sum, l) => sum + l.count * l.units_per_box, 0);
+    const allUnits = rows.reduce((sum, l) => sum + l.available * l.units_per_box, 0);
+    const valid = n > 0 && n < total && n <= 9999 && !rows.some((l) => l.invalid);
+    const selected = Object.fromEntries(rows.filter((l) => l.count > 0).map((l) => [l.id, l.count]));
+    return <Modal open width={800} title="拆箱" okText="确认拆箱" cancelText="取消" onCancel={close}
+      okButtonProps={{ disabled: !valid }} onOk={() => valid && save(selected)}>
+      <Space wrap><strong>{order.pk} · {order.sku}</strong>可建 {total} 箱 / {allUnits} 件
+        {row.selected_boxes && <Button type="link" onClick={() => save({})}>恢复全部</Button>}</Space>
+      <p>按箱规填写本次发货箱数，留空或填 0 表示不选。整单发货无需拆箱。</p>
+      <Table size="small" pagination={false} scroll={{ x: 680 }} rowKey="id" dataSource={rows} columns={[
+        { title: "箱规（长 × 宽 × 高）", render: (_, l) => <>{[l.length_cm, l.width_cm, l.height_cm].map(fmt).join(" × ")} cm
+          <div><Typography.Text type="secondary">第 {l.line_no} 行 · {fmt(l.gross_weight_kg)} kg/箱</Typography.Text></div></> },
+        { title: "每箱件数", dataIndex: "units_per_box", align: "right" },
+        { title: "总箱数", dataIndex: "boxes", align: "right" },
+        { title: "可用箱数", dataIndex: "available", align: "right" },
+        { title: "本次发货箱数", align: "center", render: (_, l) =>
+          <InputNumber aria-label={rows.length === 1 ? "本次发货箱数" : `第${l.line_no}行本次发货箱数`}
+            placeholder="0" disabled={!l.available} value={chosen[l.id] ?? null}
+            onChange={(v) => setChosen({ ...chosen, [l.id]: v })} status={l.invalid ? "error" : undefined} /> },
+        { title: "剩余箱数", align: "right", render: (_, l) => l.invalid ? "—" : l.available - l.count },
+      ]} />
+      <div style={{ marginTop: 12 }}>
+        {valid ? <Alert type="info" message={`本次 ${n} 箱 / ${units} 件 · 剩余 ${total - n} 箱 / ${allUnits - units} 件`} /> :
+          <Typography.Text type={rows.some(l => l.invalid) || n >= total || n > 9999 ? "danger" : "secondary"}>
+            {rows.some(l => l.invalid) ? "每行须填非负整数，不能超过该箱规可用箱数。" : `本次合计可选 1 至 ${Math.min(total - 1, 9999)} 箱。`}
+          </Typography.Text>}
+      </div>
+    </Modal>;
+  }
 
   const legacy = lines.some((l) => !l.packaging_mode);
   const invalid = lines.some((l) => keys.some((k) => {

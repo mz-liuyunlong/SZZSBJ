@@ -130,10 +130,14 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
   }, [defaultsReady, defaults.data, responseMatchesRow, form]);
   const total = counts.reduce((a, b) => a + b, 0);
   const valid = (!split || boxes === selectedTotal) && Number.isInteger(boxes) && boxes > 0 && boxes <= Math.min(availableBoxes, 9999) && counts.every((n) => Number.isInteger(n) && n > 0) && total === boxes;
+  const selection = (r: PendingRow) => ({
+    order_id: r.order.id, expected_version: r.order.version, expected_box_version: r.order.box_set!.version,
+    selected_boxes: split ? (r.selected_boxes ?? r.available_boxes) : undefined,
+    selected_lines: r.selected_by_line && Object.entries(r.selected_by_line).map(([line_id, boxes]) => ({ line_id, boxes })),
+  });
   const input = (): AllocationInput => ({
-    selected_boxes: split ? (row.selected_boxes ?? row.available_boxes) : undefined,
-    order_id: row.order.id, expected_version: row.order.version, expected_box_version: row.order.box_set!.version,
-    additional_selections: rows.slice(1).map((r) => ({ selected_boxes: split ? (r.selected_boxes ?? r.available_boxes) : undefined, order_id: r.order.id, expected_version: r.order.version, expected_box_version: r.order.box_set!.version })),
+    ...selection(row),
+    additional_selections: rows.slice(1).map(selection),
     shipping_boxes: boxes, shipment_count: counts.length, shipment_boxes: counts,
   });
   const perform = async (kind: "preview" | "create", action: () => Promise<void>) => {
@@ -152,8 +156,15 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     if (key.current?.signature !== signature) key.current = { signature, key: crypto.randomUUID() };
     return { ...data, idempotency_key: key.current.key };
   };
-  return <Modal open width={1160} style={{ top: 24, maxWidth: "calc(100vw - 32px)" }} styles={{ body: { maxHeight: "calc(100dvh - 220px)", overflowY: "auto" } }}
-    title={<Space wrap><span>{rows.length === 1 ? "创建 WFS 货件 · " + row.order.pk : "创建 WFS 货件"}</span>
+  return <Modal open width={1160} style={{ top: 24, maxWidth: "calc(100vw - 32px)", paddingBottom: 0 }}
+    styles={{
+      // 标题和操作区在窄屏会换行，正文只占剩余空间。
+      content: { display: "flex", flexDirection: "column", maxHeight: "calc(100dvh - 64px)", overflowY: "auto" },
+      header: { height: "auto", flexShrink: 0 },
+      body: { minHeight: 0, overflowY: "auto" },
+      footer: { flexShrink: 0 },
+    }}
+    title={<Space wrap style={{ display: "flex", lineHeight: 1.4, overflowWrap: "anywhere" }}><span>{rows.length === 1 ? "创建 WFS 货件 · " + row.order.pk : "创建 WFS 货件"}</span>
       <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Typography.Text type="secondary">测试创建仅在本地模拟，确认创建会提交 Walmart。</Typography.Text><Space wrap>
     <Button disabled={busy} onClick={onCancel}>取消</Button>
     <Button disabled={busy || !valid || !selected} onClick={() => void perform("preview", async () => {

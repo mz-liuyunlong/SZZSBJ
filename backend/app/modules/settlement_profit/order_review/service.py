@@ -926,14 +926,11 @@ def transaction_types(session: Session) -> list[TransactionTypeRead]:
         .lateral("tx")
     )
     rows = session.execute(
-        select(element.c.value)
-        .select_from(arrays)
-        .join(element, true())
-        .distinct()
-        .order_by(element.c.value)
-    ).all()
+        select(element.c.value).select_from(arrays).join(element, true()).distinct()
+    ).scalars()
     out: list[TransactionTypeRead] = []
-    for (code,) in rows:
+    # 只排序去重后的选项，避免数据库区域设置改变大小写及标点的顺序。
+    for code in sorted(rows):
         parts = (str(code).split("|") + ["", "", ""])[:3]
         info = describe(*parts)
         out.append(

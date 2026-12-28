@@ -90,3 +90,7 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 成功货件的 shipping 提供 message、last_seen_at 和 dispatches。每张发货单含 code、status、shipped_at（优先 actual_delivery_at，其次 delivery_at）、provider_id、numbers 和 last_seen_at。时间按 UTC 返回。作废单不参与发货判断、主单选择或物流查询。有效单中优先选已发货的单据，按实际发货时间（缺失时用领星发货时间）从早到晚排列，无时间的排在同状态组最后，同时间按单号排序。明确待发货的单据不显示发货时间。货件头残留的单号仅在同账号、店铺、货件的明细确认作废时排除。仅有关联作废单时 dispatches 为空，状态为 created。无对应货件时仅提示等待同步。未映射店铺、缺失记录和不属于该来源账号的 SP 不作发货凭证。
 
 已关联且单号齐全、所有有效 SP 均为已发货、已签收或已完成时计入 shipped。状态为空值且有发货时间可作为补充证据。部分发货或待核实仍计入 created。计数在状态筛选和分页前计算。账号、店铺及权限校验与原列表相同。回退本切片无需迁移。
+
+## 按箱规拆箱
+
+分箱请求主单和 additional_selections 各单可传 selected_lines 数组，每项含 line_id（本单装箱行 UUID）和 boxes（正整数）。行号不可重复，合计必须等于本单 selected_boxes。结构错误返回 422，行不属于本单或余量不足返回 409。按箱规行内可用箱序取箱，不跨行补足。省略数组沿用原顺序。

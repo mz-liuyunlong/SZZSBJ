@@ -2759,6 +2759,8 @@ for (const viewport of [
       await expect(createDialog).toBeVisible();
       await expect(createDialog.getByText("创建 WFS 货件 · PK-TEST-0001")).toBeVisible();
       const viewportSize = page.viewportSize()!;
+      // 缩放中的弹窗可能暂时落在视口内，按完整尺寸验收。
+      await expect(createDialog).toHaveCSS("transform", "none");
       const box = await createDialog.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(-1);
@@ -2904,4 +2906,36 @@ test("预览分仓多票手动请求，限流不回退，切换后不沿用上�
   await expect(modal.getByText("ORD1s")).toBeVisible();
   expect(requests.filter((r) => r.path.endsWith("/inbound-preview")).at(-1)?.body).toMatchObject({ ticket_number: 2 });
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
+});
+
+test("按箱规拆箱可单选第二行或多选，预览只传所选箱规", async ({ page }) => {
+  const row = pendingRow();
+  const pending = row.pending as { order: Record<string, unknown> };
+  Object.assign(pending, { available_by_line: { l1: 2, l2: 3 }, available_boxes: 5, available_units: 46, total_boxes: 5 });
+  pending.order.box_set = { version: 1, lines: [
+    { id: "l1", line_no: 1, boxes: 2, units_per_box: 5, length_cm: 20, width_cm: 30, height_cm: 50, gross_weight_kg: "2.3456" },
+    { id: "l2", line_no: 2, boxes: 3, units_per_box: 12, length_cm: 40, width_cm: 30, height_cm: 50, gross_weight_kg: "3.5" },
+  ] };
+  const { requests } = await installApi(page, { rows: [row], permissions: [VIEW, ACT("create"), ACT("preview")] });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  await expect(page.getByText("3 箱", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /拆\s*箱/ }).click();
+  const first = page.getByLabel("第1行本次发货箱数");
+  const second = page.getByLabel("第2行本次发货箱数");
+  const confirm = page.getByRole("button", { name: "确认拆箱" });
+  for (const invalid of ["4", "1.5", "-1"]) {
+    await second.fill(invalid);
+    await expect(confirm).toBeDisabled();
+  }
+  await second.fill("2");
+  await first.fill("1");
+  await expect(page.getByText("本次 3 箱 / 29 件 · 剩余 2 箱 / 17 件")).toBeVisible();
+  await first.clear();
+  await expect(page.getByText("本次 2 箱 / 24 件 · 剩余 3 箱 / 22 件")).toBeVisible();
+  await confirm.click();
+  await openCreateDialog(page);
+  await expect(page.getByText("毛重 7.00 kg", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "核对分箱" }).click();
+  await expect.poll(() => requests.find(r => r.path.endsWith("/allocation-preview"))?.body)
+    .toMatchObject({ selected_boxes: 2, selected_lines: [{ line_id: "l2", boxes: 2 }] });
 });
