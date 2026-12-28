@@ -65,6 +65,25 @@ function comparison(row:Bill){
   return delta===0?"金额一致":delta>0?"沃尔玛更高":"领星更高";
 }
 
+// 仅核对官方保证金类型。其他费用可能已计入领星，不能按金额巧合归因。
+function differenceReason(row:Bill){
+  if(row.duplicate || row.difference===null || status(row)!==1) return null;
+  if(!row.complete) return "明细未齐，待核实";
+  const units=(amount:string)=>{
+    const [whole,fraction=""]=amount.split(".");
+    return BigInt(whole+fraction.padEnd(4,"0"));
+  };
+  const release=row.accounts["Release Reserve"]??"0";
+  const held=row.accounts.Reserve??"0";
+  const amounts=[release,held,row.difference];
+  if(!amounts.every(v=>/^-?\d+(?:\.\d{1,4})?$/.test(v))) return "原因待核实";
+  const credit=units(release), debit=units(held);
+  if(credit<0n || debit>0n || credit+debit!==units(row.difference)
+    || Object.hasOwn(row.fees,"Reserve") || Object.hasOwn(row.fees,"Release Reserve")) return "原因待核实";
+  if(credit && debit) return "保证金净变动 "+money(row.difference,true);
+  return credit?"保证金释放 "+money(release,true):"保证金扣留 "+money(held,true);
+}
+
 function Detail({item}:{item:Bill}){
   const fields=(obj:Record<string,string>)=>Object.entries(obj).map(([name,amount])=>
     <Flex key={name} justify="space-between" gap={12}><span>{names[name]??name}</span><b>{money(amount)}</b></Flex>);
@@ -82,8 +101,8 @@ function Detail({item}:{item:Bill}){
       {Object.keys(item.fees).length?fields(item.fees):"暂无费用分类"}</Col>
     <Col xs={24} md={12}><h4>沃尔玛账户级交易</h4>
       {!item.complete?"沃尔玛明细尚未齐全，暂不能确认差异原因。":Object.keys(item.accounts).length?fields(item.accounts):"本期没有账户级交易"}
-      {item.complete && status(item)===1 && item.accounts["Release Reserve"] && Number(item.difference)===Number(item.accounts["Release Reserve"]) &&
-        <Alert type="info" showIcon message="保证金释放金额与本期差额相同" />}
+      {item.complete && differenceReason(item) &&
+        <Alert type="info" showIcon message={differenceReason(item)} />}
     </Col>
   </Row>;
 }
@@ -123,7 +142,13 @@ export default function SettlementBills({page}:{page:NavigationPage}){
     {title:"沃尔玛结算单应付",align:"right",width:144,render:(_,r)=><b>{money(r.official)}</b>},
     {title:"领星有效明细合计",align:"right",width:144,render:(_,r)=>money(r.lingxing)},
     {title:"差额（沃尔玛 − 领星）",align:"right",width:172,render:(_,r)=><span className={status(r)===1?"sb-warn":""}>{money(r.difference,true)}</span>},
-    {title:"金额对比",width:120,render:(_,r)=><Tag color={["","orange","green","default"][status(r)]}>{comparison(r)}</Tag>},
+    {title:"金额对比 / 差异原因",width:198,render:(_,r)=>{
+      const reason=differenceReason(r);
+      return <Flex vertical align="start" gap={3}>
+        <Tag color={["","orange","green","default"][status(r)]}>{comparison(r)}</Tag>
+        {reason&&<span className="sb-warn">{reason}</span>}
+      </Flex>;
+    }},
     {title:"官方原件",width:108,fixed:"right",render:(_,r)=>r.available?<Button type="link" size="small" disabled={!can||busy} onClick={()=>void download([r])}>下载</Button>:<Typography.Text type="secondary">未归档</Typography.Text>},
   ];
 
@@ -163,7 +188,7 @@ export default function SettlementBills({page}:{page:NavigationPage}){
           <Typography.Text type="secondary">同店同账单日、同币种比较，展开可看计算过程。缺失或重复的账单不计入可比差额。</Typography.Text>
         </Flex>
         <ProTable<Bill> rowKey="key" columns={columns} dataSource={visible} search={false} options={false} toolBarRender={false}
-          loading={query.isPending} size="small" scroll={{x:1300}} cardBordered={false} cardProps={false}
+          loading={query.isPending} size="small" scroll={{x:1380}} cardBordered={false} cardProps={false}
           locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query.data?.has_scope===false?"当前账号没有获授权的账单店铺，请联系管理员":all.length?"当前筛选范围没有账单":"授权范围内暂无账单"}/>}}
           expandable={{expandedRowRender:item=><Detail item={item}/>}}
           rowSelection={can?{selectedRowKeys:keys,onChange:setKeys,preserveSelectedRowKeys:true,getCheckboxProps:r=>({disabled:!r.available})}:false}

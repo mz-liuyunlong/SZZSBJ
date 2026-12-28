@@ -16,7 +16,9 @@ test("账单筛选、差额与原件下载",async({page})=>{
        path.endsWith("/settlement-bills")?{can_download:true,schedules:{
           environment:"staging",lingxing:paused?{state:"disabled"}:{state:"enabled",frequency:"每天 07:35",next_at:"2026-12-29T23:35:00Z"},
           walmart:{state:"overdue",frequency:"每周二 04:30",next_at:"2026-12-28T20:30:00Z"},
-        },items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17",official:"10.0000",difference:"-4.9400",complete:false}]}:[];
+        },items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17",official:"10.0000",difference:"-4.9400",complete:false},
+          {...item,key:"D",day:"2026-11-03",official:"12.0000",difference:"-2.9400",accounts:{Reserve:"-2.94"}},
+          {...item,key:"E",day:"2026-11-02",official:"12.0000",difference:"-2.9400",accounts:{Reserve:"-2.9401"}}]}:[];
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"test"}});
   });
   await page.goto("/#/finance/settlement-bills");
@@ -32,6 +34,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await expect(schedule).toContainText("未启用");
   await expect(schedule).not.toContainText("07:35");
   await expect(page.getByRole("columnheader",{name:"差额（沃尔玛 − 领星）"})).toBeVisible();
+  await expect(page.getByText("保证金释放 +16.81",{exact:true})).toBeVisible();
   await expect(page.getByText("沃尔玛更高",{exact:true})).toBeVisible();
   await expect(page.getByText("缺沃尔玛金额",{exact:true})).toBeVisible();
   await page.locator(".sb-page .ant-select-multiple .ant-select-selector").click();
@@ -49,7 +52,10 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await page.getByText("2026 年 12 月",{exact:true}).click();
   await page.locator(".ant-select-item-option").filter({hasText:"11 月"}).first().click();
   await expect(page.getByText("2026-11-17")).toBeVisible();
-  await expect(page.getByText("领星更高",{exact:true})).toBeVisible();
+  await expect(page.getByText("领星更高",{exact:true})).toHaveCount(3);
+  await expect(page.getByText("保证金扣留 -2.94",{exact:true})).toBeVisible();
+  await expect(page.getByText("原因待核实",{exact:true})).toBeVisible();
+  await expect(page.getByText("明细未齐，待核实",{exact:true})).toBeVisible();
   await page.locator(".ant-table-row-expand-icon").first().click();
   await expect(page.locator(".sb-detail")).toContainText("暂不能确认差异原因");
 });
