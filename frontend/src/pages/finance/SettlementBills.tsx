@@ -58,15 +58,31 @@ function sum(rows:Bill[],field:"official"|"lingxing"|"difference"){
   return format.format(Number(total)/10000);
 }
 const names:Record<string,string>={"Release Reserve":"保证金释放","Reserve":"保证金扣留","Adjustment":"调整","Sale":"销售","Refund":"退款","Commission":"佣金","Service Fee":"服务费","Product Price":"商品金额"};
+function comparison(row:Bill){
+  if(row.duplicate) return "日期重复";
+  if(row.difference===null) return row.official===null?"缺沃尔玛金额":"缺领星金额";
+  const delta=Number(row.difference);
+  return delta===0?"金额一致":delta>0?"沃尔玛更高":"领星更高";
+}
+
 function Detail({item}:{item:Bill}){
   const fields=(obj:Record<string,string>)=>Object.entries(obj).map(([name,amount])=>
     <Flex key={name} justify="space-between" gap={12}><span>{names[name]??name}</span><b>{money(amount)}</b></Flex>);
   return <Row gutter={[36,16]} className="sb-detail">
-    <Col xs={24} md={12}><h4>领星费用分类 · {item.count} 条交易</h4>
+    <Col span={24}>
+      <strong>同店同账单日 · {item.name} · {item.day} · {item.currency}</strong>
+      {item.difference===null
+        ? <div>{comparison(item)}，本期不计算差额。</div>
+        : <div>沃尔玛结算单应付（Total Payable） <b>{money(item.official)}</b>
+            {" − "}领星账单 {item.count.toLocaleString("zh-CN")} 条有效明细合计 <b>{money(item.lingxing)}</b>
+            {" = "}<b className={status(item)===1?"sb-warn":""}>{money(item.difference,true)}</b>
+          </div>}
+    </Col>
+    <Col xs={24} md={12}><h4>领星有效明细 · 按费用类型汇总</h4>
       {Object.keys(item.fees).length?fields(item.fees):"暂无费用分类"}</Col>
     <Col xs={24} md={12}><h4>沃尔玛账户级交易</h4>
-      {!item.complete?"明细尚未齐全，暂不判断差异来源。":Object.keys(item.accounts).length?fields(item.accounts):"本期没有账户级交易"}
-      {item.complete && item.accounts["Release Reserve"] && Number(item.difference)===Number(item.accounts["Release Reserve"]) &&
+      {!item.complete?"沃尔玛明细尚未齐全，暂不能确认差异原因。":Object.keys(item.accounts).length?fields(item.accounts):"本期没有账户级交易"}
+      {item.complete && status(item)===1 && item.accounts["Release Reserve"] && Number(item.difference)===Number(item.accounts["Release Reserve"]) &&
         <Alert type="info" showIcon message="保证金释放金额与本期差额相同" />}
     </Col>
   </Row>;
@@ -104,10 +120,10 @@ export default function SettlementBills({page}:{page:NavigationPage}){
     {title:"账单日",dataIndex:"day",width:112,sorter:(a,b)=>a.day.localeCompare(b.day)},
     {title:"账期",width:148,render:(_,r)=>r.start&&r.end?r.start.slice(5)+" 至 "+r.end.slice(5):"—"},
     {title:"币种",dataIndex:"currency",width:66},
-    {title:"沃尔玛应付",align:"right",width:126,render:(_,r)=><b>{money(r.official)}</b>},
-    {title:"领星合计",align:"right",width:116,render:(_,r)=>money(r.lingxing)},
-    {title:"差额",align:"right",width:100,render:(_,r)=><span className={status(r)===1?"sb-warn":""}>{money(r.difference,true)}</span>},
-    {title:"对账结果",width:105,render:(_,r)=><Tag color={["","orange","green","default"][status(r)]}>{r.duplicate?"日期重复":filters[status(r)]}</Tag>},
+    {title:"沃尔玛结算单应付",align:"right",width:144,render:(_,r)=><b>{money(r.official)}</b>},
+    {title:"领星有效明细合计",align:"right",width:144,render:(_,r)=>money(r.lingxing)},
+    {title:"差额（沃尔玛 − 领星）",align:"right",width:172,render:(_,r)=><span className={status(r)===1?"sb-warn":""}>{money(r.difference,true)}</span>},
+    {title:"金额对比",width:120,render:(_,r)=><Tag color={["","orange","green","default"][status(r)]}>{comparison(r)}</Tag>},
     {title:"官方原件",width:108,fixed:"right",render:(_,r)=>r.available?<Button type="link" size="small" disabled={!can||busy} onClick={()=>void download([r])}>下载</Button>:<Typography.Text type="secondary">未归档</Typography.Text>},
   ];
 
@@ -135,7 +151,7 @@ export default function SettlementBills({page}:{page:NavigationPage}){
       {[...new Set(rows.map(r=>r.currency))].map(currency=>{
         const group=rows.filter(r=>r.currency===currency);
         return <Card key={currency??"unknown"} size="small"><Row gutter={[16,12]}>
-          {["沃尔玛官方应付","领星账单合计","可比差额","有差异 / 可比账单"].map((title,i)=>
+          {["沃尔玛结算单应付","领星有效明细合计","可比差额（沃尔玛 − 领星）","有差异 / 可比账单"].map((title,i)=>
             <Col xs={12} lg={6} key={title}><div className="sb-metric"><span>{title} {i<3?currency:""}</span>
               <strong className={i===2?"sb-warn":""}>{i===3?group.filter(r=>status(r)===1).length+" / "+group.filter(r=>status(r)!==3).length:sum(group,(["official","lingxing","difference"] as const)[i])}</strong>
             </div></Col>)}
@@ -144,10 +160,10 @@ export default function SettlementBills({page}:{page:NavigationPage}){
       <Card size="small" className="sb-table">
         <Flex wrap gap={8} align="center" justify="space-between">
           <Space wrap size={2}>{filters.map((label,i)=><Button key={label} type={filter===i?"primary":"text"} size="small" onClick={()=>{setFilter(i);setKeys([]);}}>{label} {counts[i]}</Button>)}</Space>
-          <Typography.Text type="secondary">差额 = 沃尔玛 − 领星，缺失金额不参与比较</Typography.Text>
+          <Typography.Text type="secondary">同店同账单日、同币种比较，展开可看计算过程。缺失或重复的账单不计入可比差额。</Typography.Text>
         </Flex>
         <ProTable<Bill> rowKey="key" columns={columns} dataSource={visible} search={false} options={false} toolBarRender={false}
-          loading={query.isPending} size="small" scroll={{x:1160}} cardBordered={false} cardProps={false}
+          loading={query.isPending} size="small" scroll={{x:1300}} cardBordered={false} cardProps={false}
           locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query.data?.has_scope===false?"当前账号没有获授权的账单店铺，请联系管理员":all.length?"当前筛选范围没有账单":"授权范围内暂无账单"}/>}}
           expandable={{expandedRowRender:item=><Detail item={item}/>}}
           rowSelection={can?{selectedRowKeys:keys,onChange:setKeys,preserveSelectedRowKeys:true,getCheckboxProps:r=>({disabled:!r.available})}:false}

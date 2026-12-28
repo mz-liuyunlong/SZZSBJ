@@ -16,7 +16,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
        path.endsWith("/settlement-bills")?{can_download:true,schedules:{
           environment:"staging",lingxing:paused?{state:"disabled"}:{state:"enabled",frequency:"每天 07:35",next_at:"2026-12-29T23:35:00Z"},
           walmart:{state:"overdue",frequency:"每周二 04:30",next_at:"2026-12-28T20:30:00Z"},
-        },items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17"}]}:[];
+        },items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17",official:"10.0000",difference:"-4.9400",complete:false}]}:[];
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"test"}});
   });
   await page.goto("/#/finance/settlement-bills");
@@ -31,11 +31,15 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await page.locator(".sb-page button").filter({hasText:/刷\s*新/}).first().click();
   await expect(schedule).toContainText("未启用");
   await expect(schedule).not.toContainText("07:35");
+  await expect(page.getByRole("columnheader",{name:"差额（沃尔玛 − 领星）"})).toBeVisible();
+  await expect(page.getByText("沃尔玛更高",{exact:true})).toBeVisible();
+  await expect(page.getByText("缺沃尔玛金额",{exact:true})).toBeVisible();
   await page.locator(".sb-page .ant-select-multiple .ant-select-selector").click();
   await page.locator(".ant-select-item-option").filter({hasText:"测试店甲"}).first().click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("row").filter({hasText:"测试店乙"})).toHaveCount(0);
   await page.locator(".ant-table-row-expand-icon").first().click();
+  await expect(page.locator(".sb-detail")).toContainText("沃尔玛结算单应付（Total Payable） 31.75 − 领星账单 1 条有效明细合计 14.94 = +16.81");
   await expect(page.getByText("保证金释放", {exact:true})).toBeVisible();
   await page.getByRole("button",{name:/有差异/}).click();
   await expect(page.getByRole("row").filter({hasText:"测试店乙"})).toHaveCount(0);
@@ -45,4 +49,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await page.getByText("2026 年 12 月",{exact:true}).click();
   await page.locator(".ant-select-item-option").filter({hasText:"11 月"}).first().click();
   await expect(page.getByText("2026-11-17")).toBeVisible();
+  await expect(page.getByText("领星更高",{exact:true})).toBeVisible();
+  await page.locator(".ant-table-row-expand-icon").first().click();
+  await expect(page.locator(".sb-detail")).toContainText("暂不能确认差异原因");
 });
