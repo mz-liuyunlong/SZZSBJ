@@ -130,10 +130,14 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
   }, [defaultsReady, defaults.data, responseMatchesRow, form]);
   const total = counts.reduce((a, b) => a + b, 0);
   const valid = (!split || boxes === selectedTotal) && Number.isInteger(boxes) && boxes > 0 && boxes <= Math.min(availableBoxes, 9999) && counts.every((n) => Number.isInteger(n) && n > 0) && total === boxes;
+  const selection = (r: PendingRow) => ({
+    order_id: r.order.id, expected_version: r.order.version, expected_box_version: r.order.box_set!.version,
+    selected_boxes: split ? (r.selected_boxes ?? r.available_boxes) : undefined,
+    selected_lines: r.selected_by_line && Object.entries(r.selected_by_line).map(([line_id, boxes]) => ({ line_id, boxes })),
+  });
   const input = (): AllocationInput => ({
-    selected_boxes: split ? (row.selected_boxes ?? row.available_boxes) : undefined,
-    order_id: row.order.id, expected_version: row.order.version, expected_box_version: row.order.box_set!.version,
-    additional_selections: rows.slice(1).map((r) => ({ selected_boxes: split ? (r.selected_boxes ?? r.available_boxes) : undefined, order_id: r.order.id, expected_version: r.order.version, expected_box_version: r.order.box_set!.version })),
+    ...selection(row),
+    additional_selections: rows.slice(1).map(selection),
     shipping_boxes: boxes, shipment_count: counts.length, shipment_boxes: counts,
   });
   const perform = async (kind: "preview" | "create", action: () => Promise<void>) => {

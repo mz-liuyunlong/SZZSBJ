@@ -7,7 +7,8 @@ function selectedProducts(rows: PendingRow[], boxes: number) {
     const { order } = row;
     let count = Math.min(left, row.selected_boxes ?? row.available_boxes);
     return [...(order.box_set?.lines ?? [])].sort((a, b) => a.line_no - b.line_no).flatMap((line) => {
-      const n = Math.min(count, row.available_by_line?.[line.id] ?? (row.occupied_boxes ? 0 : line.boxes));
+      const available = row.available_by_line?.[line.id] ?? (row.occupied_boxes ? 0 : line.boxes);
+      const n = Math.min(count, available, row.selected_by_line ? row.selected_by_line[line.id] ?? 0 : available);
       if (!n) return [];
       left -= n;
       count -= n;

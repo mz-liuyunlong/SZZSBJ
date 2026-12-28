@@ -108,7 +108,7 @@ export const apiDocModules: ApiDocModule[] = [
         ["POST", "/api/pmc/wfs/pending-packing/shipping-addresses", "WFS 新增本店发货地址", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing:create"],
         ["GET", "/api/pmc/wfs/pending-packing/creation-defaults", "WFS 创建默认项", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 preview 或 create"],
         ["POST", "/api/pmc/wfs/pending-packing/inbound-preview", "WFS 预览分仓（普通货件和 ITS）", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 preview 或 create"],
-        ["POST", "/api/pmc/wfs/pending-packing/allocation-preview", "WFS 分票预览", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 preview 或 create"],
+        ["POST", "/api/pmc/wfs/pending-packing/allocation-preview", "WFS 按箱规选箱与分票预览", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 preview 或 create"],
         ["POST", "/api/pmc/wfs/pending-packing/creation-operations", "WFS 确认创建", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 create，多票另需 batch"],
         ["POST", "/api/pmc/wfs/pending-packing/creation-operations/{ident}/actions", "WFS 重试、回查或补取", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 按动作 retry / reconcile / labels"],
         ["GET", "/api/pmc/wfs/pending-packing/creation-operations/{ident}/labels/{shipment_id}", "WFS 下载箱唛", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing 下的 download"],

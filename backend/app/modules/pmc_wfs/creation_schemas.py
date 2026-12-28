@@ -19,8 +19,26 @@ class OrderSelection(Strict):
     expected_box_version: int = Field(strict=True, ge=1)
 
 
+class LineSelection(Strict):
+    line_id: UUID
+    boxes: Count
+
+
 class BoxSelection(OrderSelection):
     selected_boxes: Count | None = None
+    selected_lines: list[LineSelection] | None = Field(
+        default=None, min_length=1, max_length=9999, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def validate_lines(self):
+        lines = self.selected_lines
+        if lines is not None:
+            if len({line.line_id for line in lines}) != len(lines):
+                raise ValueError("duplicate box line")
+            if sum(line.boxes for line in lines) != self.selected_boxes:
+                raise ValueError("line quantities must sum to selected_boxes")
+        return self
 
 
 class AllocationCommand(BoxSelection):

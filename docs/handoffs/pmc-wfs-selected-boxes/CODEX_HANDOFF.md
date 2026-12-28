@@ -43,3 +43,7 @@ GET /rows 增加 pending.available_by_line，键是箱行 ID，值为扣除占�
 - `frontend/src/pages/pmc/wfs/PendingCreationTable.tsx`
 - `frontend/src/pages/pmc/wfs/creationApi.ts`
 - `frontend/src/pages/pmc/wfs/pendingCreationApi.ts`
+
+## 按箱规拆箱
+
+前后端配套更新。沿用原权限和版本校验，无数据库变更。按行选箱、余量冲突、汇总及兼容请求见 test_box_selection.py 与 pmc-wfs-creation.spec.ts。回滚先撤前端，再撤后端。未发布。
