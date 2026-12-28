@@ -937,3 +937,7 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 ### PMC WFS 已创建货件
 
 `/pmc/wfs/created-shipments` 复用 GET `/api/pmc/wfs/pending-packing/rows` 及 POST `/api/pmc/wfs/pending-packing/label-batch`。见[数据源决策](../delivery/wfs-created-source.md)及[接口、权限和回滚](../api/pmc-wfs-pending-creation-api.md)。无新增同步或建单入口。
+
+- 2026-12-28 [财务结算账单](../api/finance-settlement-bills.md) 读取授权账期，独立下载归档原件。见 [数据源决策](../data-sources/decisions/finance-settlement-bills-decision.md)。
+- 2026-12-28 [结算账单计划](../api/finance-settlement-bills.md) 从任务中心和当前应用的 Beat 配置只读投影，无新增任务、表或授权。
+- 2026-12-28 [沃尔玛原件及历史明细](../api/finance-settlement-bills.md) 使用官方 v1 原始归档与逐页核验的去敏流水，只读展示，不回写已结财务数据。

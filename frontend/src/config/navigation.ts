@@ -298,6 +298,10 @@ export const navigation: NavigationGroup[] = [
       page('finance', 'settlement_reconciliation', '回款对账', '/finance/settlement-reconciliation', {
         status: 'building', readOnly: false, viewPermissionKey: 'page:finance:settlement-reconciliation:view',
       }),
+      page('finance', 'settlement_bills', '结算账单', '/finance/settlement-bills', {
+        status: 'testing', readOnly: true, viewPermissionKey: 'page:finance:settlement-bills:view',
+        help: { enabled: true, title: '结算账单使用说明', helpUrl: '/help/settlement-bills.html', openInNewTab: true },
+      }),
       // 2026-11-12 Rocky：WFS 费用明细（结算服务费 + 仓储费 + 入库运费，一张表一列费用类型），读写 /api/finance/wfs-fees。
       page('finance', 'wfs_fees', 'WFS 费用明细', '/finance/wfs-fees', {
         status: 'building', readOnly: false, viewPermissionKey: 'page:finance:wfs-fees:view',
