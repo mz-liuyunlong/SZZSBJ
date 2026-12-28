@@ -2,7 +2,7 @@
 
 ## 1. 工作树与范围
 
-- 工作树：`alert-03b-20261225`
+- 工作树：`C:/Users/herring/orca/workspaces/SZZSBJ/alert-03b-20261225`
 - 分支：`alert-03b-20261225`；基线 HEAD：`d93349f0e68ce75cdb114cc96e645d72ae34b84f`
 - 页面状态：`building`（只读运营业绩报表）；本交接仅涉及前端源码、前端 mock/回归测试与交付文档。
 - 未执行：Git 提交/推送、部署、连接真实数据库、真实后端联调、权限配置写入、外发、修改 `.env`/端口/网关、修改 `old-system/`、修改共享图标/布局（仅按架构师指示修改前端菜单/路由权限对齐所需的 `navigation.ts`/`mockAccess.ts` 及对应测试）。
@@ -32,7 +32,7 @@
 - `docs/delivery/alert-03b-frontend-handoff-20261225.md`（本交接包）
 - `docs/delivery/alert-03b-screenshots/`（27 张构建版实测截图，见交付文档 §4.1/§5）
 - `docs/delivery/alert-03b-change-manifest-d93349f0.txt`（全量修改/新增文件及 SHA256 清单）
-- `patches/alert-03b-frontend-d93349f0.patch`（相对基线的统一 diff 补丁，含前端与交付文档；见 §6）
+- `docs/delivery/alert-03b-frontend-d93349f0.patch`（相对基线的统一 diff 补丁，含前端与交付文档；见 §6）
 
 ## 3. 源码路径、构建产物与关键 SHA256
 
@@ -70,7 +70,7 @@
 ## 4. 菜单/路由双页面权限核对与最小修复证据
 
 ### 后端要求（只读核对 ALERT-03A 并行工作树）
-- `alert-03a-20261225/backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行：`PAGE="page:sales:performance-report:view"`、`ORDER="page:sales:order-profit:view"`，接口同时执行两个 `require_permission`。
+- `C:/Users/herring/orca/workspaces/SZZSBJ/alert-03a-20261225/backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行：`PAGE="page:sales:performance-report:view"`、`ORDER="page:sales:order-profit:view"`，接口同时执行两个 `require_permission`。
 - 该工作树 `docs/delivery/alert-03a-api.md` 第 5 行：必须同时具备两项页面权限；`action:sales:performance-report:view-all` 独立控制查看全部，缺少它仍可用本人视图。
 
 ### 修复前前端不一致（已复现）
@@ -100,8 +100,8 @@
 
 ## 6. 统一 diff 补丁
 
-- 补丁文件：`patches/alert-03b-frontend-d93349f0.patch`（相对基线 `d93349f0`，包含全部前端修改/新增文件、帮助页、E2E、截图与交付文档；使用临时 Git index 生成，未改变工作树真实 Git index/未提交）。
-- 复核/应用方式（在干净基线副本或测试部署副本中）：`git apply --binary patches/alert-03b-frontend-d93349f0.patch`；若仅部署构建产物，直接使用 `frontend/dist/` 并核对 §3 SHA256。补丁不包含 `frontend/node_modules`、`frontend/dist` 或被忽略缓存。
+- 补丁文件：`docs/delivery/alert-03b-frontend-d93349f0.patch`（相对基线 `d93349f0`，包含全部前端修改/新增文件、帮助页、E2E、截图与交付文档；使用临时 Git index 生成，未改变工作树真实 Git index/未提交）。
+- 复核/应用方式（在干净基线副本或测试部署副本中）：`git apply --binary docs/delivery/alert-03b-frontend-d93349f0.patch`；若仅部署构建产物，直接使用 `frontend/dist/` 并核对 §3 SHA256。补丁不包含 `frontend/node_modules`、`frontend/dist` 或被忽略缓存。
 
 ## 7. 已跑检查与未完成项
 

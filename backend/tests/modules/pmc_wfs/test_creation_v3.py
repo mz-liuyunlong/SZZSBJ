@@ -218,7 +218,6 @@ def test_openapi_contract():
     assert set(models["RecoverAction"]["properties"]) == {"action"}
 
 
-@pytest.mark.usefixtures("pmc_test_env")
 def test_retry_permission_is_independent_and_old_body_cannot_select_tickets(monkeypatch):
     from pydantic import ValidationError
 
@@ -241,7 +240,6 @@ def test_retry_permission_is_independent_and_old_body_cannot_select_tickets(monk
     assert exc.value.status_code == 403
 
 
-@pytest.mark.usefixtures("pmc_test_env")
 def test_capabilities_require_action_identity_and_technical_checks():
     from app.core.api import ApiError
     from app.modules.pmc_wfs import pending_router as router
@@ -336,7 +334,6 @@ def test_b06_label_outcomes_and_recovery(scenario, failure, state, error_code):
 
 
 @pytest.mark.parametrize("action", ["create", "batch", "reconcile", "retry", "labels"])
-@pytest.mark.usefixtures("pmc_test_env")
 def test_role_and_super_admin_action_routes(action, monkeypatch):
     from fastapi import FastAPI
     from fastapi.responses import JSONResponse

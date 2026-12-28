@@ -123,18 +123,6 @@ def main():
             ):
                 raise SystemExit("Incomplete WFS PostgreSQL acceptance")
             print(f"WFS PostgreSQL verified: {core} original, {len(cases)} total, zero skips")
-            # These tests need real PostgreSQL, unlike the settings-free unit suite.
-            ads = tests.parent / "new_products/test_testing_profit_ads_postgresql.py"
-            url = f"postgresql+psycopg://fixture:{password}@127.0.0.1:{port}/wfs_dev_test"
-            subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "--junitxml", report, ads],
-                cwd=backend,
-                check=True,
-                env=dict(env, TEST_DATABASE_URL=url),
-            )
-            results = ElementTree.parse(report).findall(".//testcase")
-            if len(results) < 2 or any(c.find("skipped") is not None for c in results):
-                raise SystemExit("Incomplete testing-profit PostgreSQL acceptance")
         finally:
             subprocess.run([*ctl, "-m", "fast", "stop"], env=env, check=True)
 

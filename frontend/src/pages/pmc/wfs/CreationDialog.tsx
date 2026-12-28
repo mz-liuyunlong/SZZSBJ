@@ -152,16 +152,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     if (key.current?.signature !== signature) key.current = { signature, key: crypto.randomUUID() };
     return { ...data, idempotency_key: key.current.key };
   };
-  return <Modal open width={1160} style={{ top: 24, maxWidth: "calc(100vw - 32px)", paddingBottom: 0 }}
-    styles={{
-      content: {
-        display: "flex", flexDirection: "column", maxHeight: "calc(100dvh - 48px)",
-        boxSizing: "border-box", overflowY: "auto",
-      },
-      header: { flexShrink: 0 },
-      body: { minHeight: 0, overflowY: "auto" },
-      footer: { flexShrink: 0 },
-    }}
+  return <Modal open width={1160} style={{ top: 24, maxWidth: "calc(100vw - 32px)" }} styles={{ body: { maxHeight: "calc(100dvh - 220px)", overflowY: "auto" } }}
     title={<Space wrap><span>{rows.length === 1 ? "创建 WFS 货件 · " + row.order.pk : "创建 WFS 货件"}</span>
       <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Typography.Text type="secondary">测试创建仅在本地模拟，确认创建会提交 Walmart。</Typography.Text><Space wrap>
     <Button disabled={busy} onClick={onCancel}>取消</Button>
