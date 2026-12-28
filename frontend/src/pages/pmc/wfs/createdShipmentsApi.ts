@@ -1,3 +1,4 @@
+import * as xlsx from "xlsx";
 import { backendDownload, backendRequest } from "@/api/backendApi";
 import { pendingPrefix, type BoardRow, type BoardRowList } from "./pendingCreationApi";
 
@@ -46,7 +47,6 @@ export const dispatchText = (r: BoardRow) => {
 export const typeName = (r: BoardRow) => r.shipment_type === "its" ? "ITS 中转" : r.shipment_type === "normal" ? "普通货件" : "待核实";
 
 export async function exportRows(rows: BoardRow[]) {
-  const xlsx = await import("xlsx");
   const book = xlsx.utils.book_new();
   const sheet = xlsx.utils.json_to_sheet(rows.map(r => ({
     系统打包单: r.pk, 店铺: r.store_name, 店铺编号: r.store_id, SKU: r.sku, 品名: r.product_name,

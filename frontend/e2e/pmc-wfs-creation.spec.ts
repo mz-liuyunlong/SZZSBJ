@@ -3008,6 +3008,14 @@ test("已创建货件独立分仓、领星状态、批量箱唛和待创建状�
   await page.goto("/#/pmc/wfs/created-shipments");
   await expect(page.getByText("分至 3 个仓")).toBeVisible();
   await expect(page.getByText("合计 12 箱 / 200 件")).toBeVisible();
+  const workbook = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出本页" }).click();
+  const exported = await workbook;
+  expect(exported.suggestedFilename()).toBe("WFS已创建货件.xlsx");
+  const xlsx = await import("xlsx");
+  const book = xlsx.read(await (await import("node:fs/promises")).readFile(await exported.path()), { type: "buffer" });
+  const lines = xlsx.utils.sheet_to_json<{ 货件号: string; 箱数: number }>(book.Sheets["已创建货件"]);
+  expect(lines.map(line => [line.货件号, line.箱数])).toEqual([["5092343WFB", 6], ["5092344WFB", 5], ["5092345WFB", 1]]);
   await expect(page.getByText("ZYCE26122804912")).toBeVisible();
   await expect(page.getByText("补取箱唛", { exact: true })).toBeVisible();
   await expect(page.getByLabel("选择货件5092344WFB")).toBeDisabled();
