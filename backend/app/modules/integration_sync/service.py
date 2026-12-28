@@ -162,6 +162,7 @@ class IntegrationSyncService:
                     "walmartAdItemSpList",
                     "walmartAdItemSbList",
                     "walmartAdItemSvList",
+                    "walmartSpSearchTermList",
                 }
                 and not 1 <= values["max_pages"] <= 14
             ):

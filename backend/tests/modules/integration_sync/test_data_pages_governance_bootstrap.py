@@ -48,9 +48,9 @@ def test_data_pages_governance_bootstrap_creates_disabled_catalog_records(
         "default"
     )
 
-    assert result.interfaces_created == 9
-    assert result.retention_policies_created == 9
-    assert result.sync_configs_created == 9
+    assert result.interfaces_created == 12
+    assert result.retention_policies_created == 12
+    assert result.sync_configs_created == 12
 
     interfaces = governance_session.scalars(select(IntegrationInterface)).all()
     policies = governance_session.scalars(select(RawRetentionPolicy)).all()

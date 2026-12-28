@@ -26,6 +26,7 @@ import OrderProfitPage from "@/pages/sales/OrderProfitPage";
 import PerformanceReportPage from "@/pages/sales/performance-report/PerformanceReportPage";
 import ReviewAcceleratorPage from "@/pages/sales/review-accelerator/ReviewAcceleratorPage";
 import RefundManagementPage from "@/pages/aftersales/RefundManagementPage";
+import SearchTermsPage from "@/pages/ads/search-terms/SearchTermsPage";
 import AdsCampaignsPage from "@/pages/ads/campaigns/AdsCampaignsPage";
 import AdsBillingPage from "@/pages/ads/AdsBillingPage";
 import SemBillingPage from "@/pages/ads/sem/SemBillingPage";
@@ -214,6 +215,8 @@ function BusinessRoute({
           <AIAssistantPage page={page} preferenceScope={activeUser.username} userAvatar={activeUser.avatarSrc} userDisplayName={activeUser.displayName} />
         ) : page.key === "ai_center_keyword_launch" ? (
           <KeywordLaunchPage permissions={activeUser.permissions} page={page} />
+        ) : page.key === "ads_search_terms" ? (
+          <SearchTermsPage page={page} canManage={activeUser.permissions.includes("*") || activeUser.permissions.includes("action:ads:search-terms:manage-actions")} />
         ) : page.key === "ads_keyword_library" ? (
           <KeywordLibraryPage permissions={activeUser.permissions} page={page} />
         ) : page.key === "ads_campaigns" ? (
