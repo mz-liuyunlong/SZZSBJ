@@ -129,23 +129,48 @@ def assert_fresh_sources(session, rows, now=None):
             fail("WOO_LISTING_SYNC_NOT_FRESH")
 
 
-def load_stores(session):
+def load_stores(session, *, errors=None):
+    """Only enabled, verified destinations. Never decrypt excluded credentials."""
     table = WooCommerceStore.__table__
     stores = {}
+    seen = set()
+    if errors is None:
+        errors = {}
     for row in session.execute(sa.select(table)).mappings():
         host = row["store_url"].removeprefix("https://")
         if host not in SITE_BRANDS:
             continue
-        if host in stores or not row["enabled"] or row["last_test_ok"] is not True:
-            fail("WOO_GLOBAL_STORE_NOT_VERIFIED")
-        stores[host] = (
-            row["id"],
-            _decrypt(row["consumer_key_ciphertext"]),
-            _decrypt(row["consumer_secret_ciphertext"]),
-        )
-    if set(stores) != set(SITE_BRANDS):
-        fail("WOO_GLOBAL_STORE_NOT_VERIFIED")
+        if host in seen:
+            stores.pop(host, None)
+            errors[host] = "WOO_DUPLICATE_STORE"
+            continue
+        seen.add(host)
+        if not row["enabled"]:
+            continue
+        if row["last_test_ok"] is not True:
+            errors[host] = "WOO_STORE_NOT_VERIFIED"
+            continue
+        try:
+            stores[host] = (
+                row["id"],
+                _decrypt(row["consumer_key_ciphertext"]),
+                _decrypt(row["consumer_secret_ciphertext"]),
+            )
+        except (WooCommerceConfigError, UnicodeError) as exc:
+            errors[host] = getattr(exc, "code", "WOO_CREDENTIAL_UNAVAILABLE")
     return stores
+
+
+def assert_store_enabled(session, host, store_id):
+    table = WooCommerceStore.__table__
+    if not session.scalar(
+        sa.select(table.c.enabled).where(
+            table.c.id == store_id,
+            table.c.store_url == "https://" + host,
+            table.c.last_test_ok.is_(True),
+        )
+    ):
+        fail("WOO_STORE_NOT_VERIFIED")
 
 
 def load_mappings(session, stores):
