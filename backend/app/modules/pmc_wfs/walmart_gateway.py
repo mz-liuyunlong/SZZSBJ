@@ -146,7 +146,7 @@ def shipments_from(data, inbound_order_id=None):
         address = row.get("shipToAddress") or {}
         if not isinstance(address, dict):
             raise ResultUnknown()
-        cartons = 0
+        cartons = units = 0
         for item in row.get("shipmentItems") or []:
             if not isinstance(item, dict):
                 raise ResultUnknown()
@@ -155,6 +155,7 @@ def shipments_from(data, inbound_order_id=None):
                 cartons = 0
                 break
             cartons += qty // pack
+            units += qty
         status = row.get("status")
         fc = address.get("fcName") or row.get("shipNodeName")
         if any(v is not None and not isinstance(v, str) for v in (fc, status)):
@@ -165,6 +166,7 @@ def shipments_from(data, inbound_order_id=None):
                 "status": status,
                 "fc": fc,
                 "cartons": cartons or None,
+                **({"units": units} if cartons else {}),
                 "ship_to": {
                     k: address[k]
                     for k in ("addressLine1", "city", "stateCode", "postalCode")
