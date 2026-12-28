@@ -96,6 +96,7 @@ BASE_LINKAGE_0154_REVISION = "20261226_0154_base_data_linkage"
 WFS_RATES_0155_REVISION = "20261226_0155_wfs_operating_rates"
 WFS_ORDER_UNIT_REVISION = "20261226_0156_wfs_order_unit"
 BASE_CAPTURE_0157_REVISION = "20261226_0157_base_data_capture"
+ADS_FOUNDATION = "20261228_0158_ads_foundation"
 ADS_DAILY_REVISION = "20261221_0127_ads_daily"
 RBAC_CATALOG_REVISION = "20261221_0129_new_product_action_catalog"
 PACKING_PRINT_KIND_REVISION = "20261223_0132_domestic_packing_print_kind"
@@ -212,6 +213,7 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         WFS_RATES_0155_REVISION,
         WFS_ORDER_UNIT_REVISION,
         BASE_CAPTURE_0157_REVISION,
+        ADS_FOUNDATION,
     ]
     assert script.get_heads() == [chain[-1]]
     assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0155_REVISION
@@ -744,6 +746,7 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         WFS_RATES_0155_REVISION,
         WFS_ORDER_UNIT_REVISION,
         BASE_CAPTURE_0157_REVISION,
+        ADS_FOUNDATION,
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):
