@@ -39,6 +39,7 @@ test("WFS 日志区分单步调度和同批店铺", async ({ page }) => {
   await page.getByRole("row").filter({ hasText: task.display_name }).getByRole("button", { name: "日志" }).click();
   await page.getByRole("button", { name: "详情", exact: true }).click();
   const detail = page.getByRole("dialog").filter({ hasText: "复制诊断信息" });
+  await expect(detail.getByText("进行中", { exact: true })).toBeVisible();
   await expect(detail.getByText(/同批进度 · 2 家店/)).toBeVisible();
   await expect(detail.getByText("成功 0，失败 0")).toHaveCount(0);
   await detail.getByRole("tab", { name: "同批店铺" }).click();

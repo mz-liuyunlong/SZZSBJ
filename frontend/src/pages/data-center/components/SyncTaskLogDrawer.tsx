@@ -1,4 +1,4 @@
-import { reportEvents, reportSummary } from "./wfsReportDetails";
+import { reportEvents, reportSummary, syncProgress } from "./wfsReportDetails";
 import { WfsBatch, WfsProgress } from "./WfsReportProgress";
 import { wfsOrderReviewCode } from "@/pages/data-center/wfsOrderReview";
 import {
@@ -43,6 +43,9 @@ interface SyncTaskLogDrawerProps {
 }
 
 const statusColors: Record<SyncTaskStatus, string> = {
+  进行中: "processing",
+  已完成: "success",
+  需关注: "warning",
   已调度: "blue",
   成功: "success",
   失败: "error",
@@ -232,6 +235,12 @@ function diagnosisByCode(errorCode?: string | null) {
   };
 }
 
+function WfsSyncStatus({ rows }: { rows?: SyncTaskLog["wfsReports"] }) {
+  if (!rows?.length) return <>—</>;
+  const progress = syncProgress(rows);
+  return <><Tag color={statusColors[progress]}>{progress}</Tag>{reportSummary(rows)}</>;
+}
+
 function buildDiagnosisText(
   task: SyncTaskRow | undefined,
   log: SyncTaskLog,
@@ -248,6 +257,7 @@ function buildDiagnosisText(
     `执行时间：${log.runAt}`,
     `耗时：${log.duration ?? "-"}`,
     ...(log.wfsReports?.length ? [
+      `同步状态 ${syncProgress(log.wfsBatchReports ?? log.wfsReports)}`,
       `本次关联 ${reportSummary(log.wfsReports)}`,
       ...(log.wfsBatchReports?.length ? [`同批进度 ${reportSummary(log.wfsBatchReports)}`] : []),
       ...(log.wfsBatchReports ?? log.wfsReports).map(r =>
@@ -311,7 +321,7 @@ function SyncTaskLogDrawer({
     }),
     enabled: open,
     refetchInterval: (query) =>
-      query.state.data?.items.some((item) => item.status === "运行中" || item.wfsReports?.some((r) => ["queued", "submitted"].includes(r.status))) ? 5_000 : 60_000,
+      query.state.data?.items.some((item) => item.status === "运行中" || (item.wfsBatchReports ?? item.wfsReports)?.some((r) => ["queued", "submitted"].includes(r.status))) ? 5_000 : 60_000,
   });
 
   const latestSuccessQuery = useQuery({
@@ -439,11 +449,11 @@ function SyncTaskLogDrawer({
       render: (value: string | null) => formatDurationToReadable(value),
     },
     {
-      title: wfs ? "同批进度" : "失败阶段",
+      title: wfs ? "同步进度" : "失败阶段",
       key: "stage",
       width: wfs ? 210 : 92,
       render: (_, log) => wfs
-        ? (log.wfsBatchReports?.length ? reportSummary(log.wfsBatchReports) : "—")
+        ? <WfsSyncStatus rows={log.wfsBatchReports ?? log.wfsReports} />
         : failureStage(log.errorSummary),
     },
     {
@@ -599,6 +609,7 @@ function SyncTaskLogDrawer({
   const linked = detailLog?.wfsReports ?? [];
   const batch = detailLog?.wfsBatchReports ?? [];
   const reports = batch.length ? batch : linked;
+  const currentStatus = detailLog?.status === "已调度" ? syncProgress(reports) : detailLog?.status;
   const imported = reports.filter(r => r.status === "imported");
   const importedRows = imported.length && imported.every(r => r.rows_new != null)
     ? `${batch.length ? "同批" : "关联"} ${imported.reduce((n, r) => n + (r.rows_new ?? 0), 0)} 行` : "—";
@@ -722,7 +733,7 @@ function SyncTaskLogDrawer({
         className="sync-task__run-detail-modal"
         title={
           detailLog
-            ? `${detailLog.status} · ${task?.taskName ?? "执行详情"} · ${detailLog.errorSummary ?? "无错误码"}`
+            ? `${currentStatus} · ${task?.taskName ?? "执行详情"} · ${detailLog.errorSummary ?? "无错误码"}`
             : "执行详情"
         }
         open={Boolean(detailLog)}
@@ -802,11 +813,14 @@ function SyncTaskLogDrawer({
                         },
                         {
                           key: "status",
-                          label: "执行状态",
+                          label: wfs ? "同步状态" : "执行状态",
                           children: (
-                            <Tag color={statusColors[detailLog.status]}>
-                              {detailLog.status}
-                            </Tag>
+                            <>
+                              <Tag color={statusColors[currentStatus ?? detailLog.status]}>
+                                {currentStatus}
+                              </Tag>
+                              {currentStatus !== detailLog.status && `本轮${detailLog.status}`}
+                            </>
                           ),
                         },
                         {

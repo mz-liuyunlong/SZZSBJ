@@ -50,3 +50,12 @@ export function reportEvents(rows: WfsReportProgress[]) {
     at: Date.parse(time),
   }] : [])).sort((a, b) => a.at - b.at);
 }
+
+export function syncProgress(rows: WfsReportProgress[] = []) {
+  if (!rows.length) return "已调度";
+  if (rows.some(r => ["failed", "pii_blocked"].includes(r.status)
+      || r.error_code?.includes("PENDING_REVIEW") || r.error_code === "WFS_REPORT_PAUSED"))
+    return "需关注";
+  if (rows.some(r => ["queued", "submitted"].includes(r.status))) return "进行中";
+  return rows.every(r => ["imported", "empty"].includes(r.status)) ? "已完成" : "需关注";
+}

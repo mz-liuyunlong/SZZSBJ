@@ -1,3 +1,4 @@
+import { syncProgress } from "./components/wfsReportDetails";
 import { wfsOrderReviewCode } from "@/pages/data-center/wfsOrderReview";
 import { supportsBackfillDays } from "@/pages/data-center/syncTaskDisplayFormatters";
 import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
@@ -388,6 +389,9 @@ const latestDate = (...values: Array<string | null | undefined>) => (
 );
 
 const statusPriority: Record<SyncTaskStatus, number> = {
+  进行中: 3,
+  已完成: 2,
+  需关注: 4,
   已调度: 0,
   已停用: 0,
   未执行: 1,
@@ -452,7 +456,7 @@ function row(
   config: ConfigDto | undefined,
   run: RunDto | undefined,
 ): SyncTaskRow {
-  const lastStatus = run
+  const dispatchStatus = run
     ? integrationRunDisplayStatus(run)
     : config?.is_enabled === false ? "已停用" : "未执行";
   return {
@@ -460,7 +464,7 @@ function row(
     configId: config?.id ?? run?.config_id ?? null,
     latestRunId: run?.id ?? null,
     adsBillingProgress: run?.ads_billing_progress ?? undefined,
-    wfsReports: run?.wfs_reports ?? undefined,
+    wfsReports: run?.wfs_batch_reports ?? run?.wfs_reports ?? undefined,
     scheduleCron: config?.schedule_cron ?? null,
     backfillDays: supportsBackfillDays(item.interface_key) ? config?.max_pages ?? null : null,
     interfaceId: item.id,
@@ -475,7 +479,8 @@ function row(
     autoSync: config?.schedule_enabled ?? false,
     frequency: config?.schedule_cron ?? "手动任务",
     nextRunAt: config?.next_run_at ?? undefined,
-    lastStatus,
+    lastStatus: dispatchStatus === "已调度"
+      ? syncProgress(run?.wfs_batch_reports ?? run?.wfs_reports ?? []) : dispatchStatus,
     lastRunAt: run?.started_at ?? run?.queued_at ?? null,
     lastRunFinishedAt: run?.finished_at ?? null,
     todaySuccess: 0,

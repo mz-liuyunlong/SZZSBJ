@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { integrationRunDisplayStatus } from "../integrationSyncTaskApi";
-import { reportEvents, reportSummary } from "./wfsReportDetails";
+import { reportEvents, reportSummary, syncProgress } from "./wfsReportDetails";
 import { WfsBatch, WfsProgress } from "./WfsReportProgress";
 
 it("keeps a successful WFS dispatch separate from a confirmed import", () => {
@@ -57,6 +57,11 @@ it("separates batch counts, zero new rows and pending downloads", () => {
   };
   const rows = [imported, { ...imported, store_code: "HK9902", status: "submitted",
     download_ready: true, finished_at: null, rows_new: null, rows_duplicate: null }];
+  expect(syncProgress(rows)).toBe("进行中");
+  expect(syncProgress([imported])).toBe("已完成");
+  expect(syncProgress([{ ...imported, status: "empty" }])).toBe("已完成");
+  expect(syncProgress([...rows, { ...imported, status: "failed" }])).toBe("需关注");
+  expect(syncProgress([])).toBe("已调度");
   expect(reportSummary(rows)).toContain("2 家店 · 2 份报表");
   expect(reportSummary(rows)).toContain("待下载 1");
   expect(reportSummary([imported, { ...imported, report_type: "WFS_STORAGE_FEE" }]))
