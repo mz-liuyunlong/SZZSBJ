@@ -14,6 +14,8 @@ from app.modules.pmc_wfs.creation_service import binding, delivery_state, eligib
 from app.modules.pmc_wfs.creation_worker import validate_pdf
 from app.modules.pmc_wfs.walmart_gateway import ResultUnknown, shipments_from
 
+pytestmark = pytest.mark.usefixtures("pmc_creation_test_settings")
+
 
 def test_old_failure_is_not_proof():
     assert delivery_state(NS(state="FAILED", result={})) == "UNRESOLVED"

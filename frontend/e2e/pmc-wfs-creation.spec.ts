@@ -2759,6 +2759,8 @@ for (const viewport of [
       await expect(createDialog).toBeVisible();
       await expect(createDialog.getByText("创建 WFS 货件 · PK-TEST-0001")).toBeVisible();
       const viewportSize = page.viewportSize()!;
+      // 缩放中的弹窗可能暂时落在视口内，按完整尺寸验收。
+      await expect(createDialog).toHaveCSS("transform", "none");
       const box = await createDialog.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(-1);

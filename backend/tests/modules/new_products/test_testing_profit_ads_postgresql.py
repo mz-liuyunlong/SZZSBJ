@@ -1,22 +1,27 @@
 """Ad spend must remain grouped by scoped identity and cutoff, even with no rows."""
 
+import os
 from datetime import date
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from app.core.config import Settings, SettingsError, get_test_database_url
+from app.core.config import Settings, get_test_database_url
 from app.modules.approvals.workbench_purchase_read import _page_sql
 from app.modules.new_products.testing_profit import _ADS_SQL, keys_json, scoped_keys
 
 
-def test_page_aggregation_retains_empty_and_partial_spend():
-    try:
-        url = get_test_database_url(Settings())
-    except SettingsError:
+@pytest.fixture
+def ads_database_url():
+    # The general backend job has no DB. A configured but invalid URL must still fail.
+    if not os.getenv("TEST_DATABASE_URL"):
         pytest.skip("Requires an isolated PostgreSQL test database")
-    engine = create_engine(url)
+    return get_test_database_url(Settings())
+
+
+def test_page_aggregation_retains_empty_and_partial_spend(ads_database_url):
+    engine = create_engine(ads_database_url)
     try:
         with engine.connect() as db:
             db.execute(
@@ -59,16 +64,12 @@ def test_page_aggregation_retains_empty_and_partial_spend():
         engine.dispose()
 
 
-def test_progress_jit_setting_ends_with_read_transaction():
+def test_progress_jit_setting_ends_with_read_transaction(ads_database_url):
     from sqlalchemy.orm import Session
 
     from app.modules.new_products.sku_progress_router import _progress_read
 
-    try:
-        url = get_test_database_url(Settings())
-    except SettingsError:
-        pytest.skip("Requires an isolated PostgreSQL test database")
-    engine = create_engine(url)
+    engine = create_engine(ads_database_url)
     try:
         with engine.connect() as conn, Session(conn) as db:
             original = db.scalar(text("SHOW jit"))

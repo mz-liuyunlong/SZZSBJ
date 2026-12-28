@@ -30,6 +30,8 @@ from app.modules.pmc_wfs.walmart_gateway import (
     walmart_date,
 )
 
+pytestmark = pytest.mark.usefixtures("pmc_creation_test_settings")
+
 STORE_ID, STORE = "lx-store-1", "HK9901"
 TICKET = "PMC-HK9901-20261104-01"  # our order id: same format as the 8088 creations
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)

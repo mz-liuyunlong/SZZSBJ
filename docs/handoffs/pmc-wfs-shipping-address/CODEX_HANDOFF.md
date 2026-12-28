@@ -16,7 +16,7 @@ GET /shipping-addresses 按 source_account_ref、store_id、keyword、page 和 p
 
 ## 交接
 
-执行角色为后端工程师。工作区 C:\Users\herring\.codex\worktrees\wfs-address-1226\SZZSBJ。分支保留，未提交、未推送或发起 PR。临时 PostgreSQL 已停止。未部署、未回填生产。下一步为独立评审与分支集成。
+执行角色为后端工程师。工作区 wfs-address-1226。分支保留，未提交、未推送或发起 PR。临时 PostgreSQL 已停止。未部署、未回填生产。下一步为独立评审与分支集成。
 
 临时副本联调记录包括 95 项创建与分箱后端测试、233 项前端测试和 7 项 Playwright 检查。看板隔离库另测 16 项。仓库回写和地址并发另有专项验证。Windows 测试环境对 POSIX 文件锁使用不可调用的导入占位，不验证实际文件锁。
 

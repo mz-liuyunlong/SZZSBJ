@@ -49,9 +49,8 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     active_mapping = {
         store_id: code for store_id, code in mapping.items() if code in REMOTE_COLLECTION_STORES
     }
-    if (
-        set(active_mapping.values()) != REMOTE_COLLECTION_STORES
-        or len(active_mapping) != len(REMOTE_COLLECTION_STORES)
+    if set(active_mapping.values()) != REMOTE_COLLECTION_STORES or len(active_mapping) != len(
+        REMOTE_COLLECTION_STORES
     ):
         return []
     existing = session.scalars(
