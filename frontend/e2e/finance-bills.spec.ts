@@ -17,6 +17,10 @@ test("账单筛选、差额与原件下载",async({page})=>{
   });
   await page.goto("/#/finance/settlement-bills");
   await expect(page.getByText("测试店甲").first()).toBeVisible({timeout:15000});
+  const schedule=page.locator(".sb-page .ant-alert").filter({hasText:"生产同步计划（北京时间）"});
+  await expect(schedule).toContainText("领星账单每天 04:00");
+  await expect(schedule).toContainText("沃尔玛账单每周三 04:30");
+  await expect(schedule).toContainText("原件归档后可下载");
   await page.locator(".sb-page .ant-select-multiple .ant-select-selector").click();
   await page.locator(".ant-select-item-option").filter({hasText:"测试店甲"}).first().click();
   await page.keyboard.press("Escape");

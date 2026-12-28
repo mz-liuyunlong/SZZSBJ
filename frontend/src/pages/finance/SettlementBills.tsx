@@ -103,6 +103,15 @@ export default function SettlementBills({page}:{page:NavigationPage}){
             onClick={()=>void download(picked.length?picked:ready)}>{picked.length?"下载已选":"批量下载原件"} ({picked.length||ready.length})</Button>
         </Tooltip>
       </Flex>
+      {/* 生产排期来自领星任务中心与沃尔玛 Beat，调整时同步更新帮助页。 */}
+      <Alert type="info" showIcon message={
+        <Flex wrap gap={12} align="center">
+          <strong>生产同步计划（北京时间）</strong>
+          <span>领星账单每天 04:00</span>
+          <span>沃尔玛账单每周三 04:30</span>
+          <Typography.Text type="secondary">刷新只显示已同步的数据，原件归档后可下载。</Typography.Text>
+        </Flex>
+      }/>
       {query.isError?<Alert type="error" showIcon message="账单读取失败，请确认权限后刷新"/>:<>
       {[...new Set(rows.map(r=>r.currency))].map(currency=>{
         const group=rows.filter(r=>r.currency===currency);
