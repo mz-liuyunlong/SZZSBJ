@@ -48,3 +48,14 @@ Batch 包含账号、币种、日期窗口、UTC 采集时间、分段核对账�
 正式导入前由发布负责人确认目标提交已部署、迁移完成、具备恢复点。使用已部署代码和受控标准输入逐店传递白名单 StoreBatch，不复制原始目录。每包包含 store_code、advertiser_id、currency_code、captured_at 和 invoices，最多 500 张。不得以单店设备凭据或数据库直连替代受控导入。运行 python -m app.modules.ads_billing.store_import 默认执行预演并回滚，在核对映射、笔数、金额、差异后同一包加 --commit 才正式写入。导入顺序为基线、日期递增的成功回执，按店事务，失败暂停该店、保留旧版。已发布的同内容重放不重复写入，版本变化需比当前采集时间新。核对来源、run_id、已发布张数与活动行、可见店铺和越权拒绝。出现异常先停止导入，使用保留的历史版本按审批方案纠正，不直接删除事实。
 
 平台交易金额允许展示抵扣前或抵扣后的值。含税净额使用 net_billable_amount + tax_amount，只有 PAID 进入按支付方式统计的净额，PENDING、FAILED 仍可查看。空抵扣值仅在投放额等于净额时按零核对。
+
+## 八店每日派发与日志
+
+八店正式来源使用专用 Redis 设备通道，开启条件及回退见 [运维步骤](../runbooks/ads-daily-queue.md)。上面的 CN2501 设备 HTTP 端点和 listen_files.bat 仅适用于本机试点，不能用来启动正式监听。
+
+读取需 integrations:read 与对应 ads:店铺编码的来源范围，沿用统一信封和任务中心原有分页。设备凭据不授予网页权限。
+
+- GET /api/integrations/sync-tasks/dashboard 的 latest_runs 及 GET /api/integrations/sync-runs 的 items 提供可选 ads_billing_progress、ads_execution。可按 interface_key=walmartAdsBilling、source_account_ref=ads:CN2501、trigger_type=schedule 过滤列表。
+- GET /api/integrations/sync-runs/{run_id} 对已授权的运行附加 ads_execution.steps。store 为维表店名或编码，progress 为阶段，captured_at 是每日成功批次的采集时间，received_at 是最近记入服务端的步骤时间或运行终态时间。成功时 inserted、updated、unchanged 为账单数，lines 为该批明细总行数。失败与等待期间不返回虚假的零值。
+- steps 按顺序最多 200 条。at 为接收时间，action 为服务端白名单动作，elapsed_ms 为本次采集累计毫秒，count 和 http 为汇总数量及响应状态，未记录时取零。设备心跳、凭据、完整浏览器日志、路径与账单正文不进入展示字段。
+- 401 未登录，403 无读取权限，404 运行不存在或不在来源范围，422 参数错误。ADS_OFFLINE 表示六小时未领取，ADS_BUSY 表示专机被占用，ADS_BLOCKED 表示平台拦截，ADS_TIMEOUT 或 SYNC_LOCK_LEASE_EXPIRED 表示超时。ADS_VALIDATION 和 ADS_STORAGE 表示未通过数据校验或写入失败，保留原发布版本。

@@ -7,6 +7,38 @@ export const adsReconciliationDocs: ApiDocModule = {
   desc: "ADS 账单与结算证据",
   levels: [
     {
+      name: "采集日志",
+      desc: "任务中心按店读取 ADS 回执",
+      apis: [false, true].map((detail) => ({
+        id: detail ? "ads-run-detail" : "ads-run-list",
+        moduleKey: "ads-reconciliation",
+        moduleName: "广告对账",
+        levelName: "采集日志",
+        levelDesc: "仅展示已授权来源",
+        method: "GET" as const,
+        title: detail ? "ADS 采集步骤" : "ADS 任务列表",
+        path: detail ? "/api/integrations/sync-runs/{run_id}" : "/api/integrations/sync-runs",
+        purpose: "查看 Windows 领取、采集、核对及入库状态。历史导入无专机步骤。",
+        requestMode: detail ? "GET 路径参数" : "GET 查询参数",
+        successReturn: "统一响应，只有成功入库才有统计",
+        scenario: "任务中心 → ADS 账单 → 日志",
+        authScope: "integrations:read 和对应 ads:店铺编码来源",
+        queryParams: detail ? [] : [
+          { name: "interface_key", type: "string", required: false, description: "walmartAdsBilling" },
+          { name: "source_account_ref", type: "string", required: false, description: "店铺来源" },
+        ],
+        bodyParams: [],
+        returnFields: [
+          { name: detail ? "ads_execution.steps" : "items[].ads_execution", type: detail ? "array" : "object", required: false,
+            description: detail ? "服务端时间、动作、毫秒数、数量、HTTP 状态" : "店名、进度、最近记录时间和回执数量" },
+        ],
+        requestExample: detail ? { run_id: "00000000-0000-4000-8000-000000000001" } : { interface_key: "walmartAdsBilling" },
+        responseExample: { success: true, error: null, meta: {}, request_id: "example",
+          data: detail ? { ads_execution: { store: "CN2501-示例", progress: "等待专机领取",
+            received_at: "2026-12-27T22:00:00Z", steps: [] } } : { items: [] } },
+      })),
+    },
+    {
       name: "只读核对",
       desc: "按广告账期比对",
       apis: [

@@ -49,6 +49,7 @@ def protect(data: bytes, *, decrypt: bool = False) -> bytes:
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
         input=data,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         stdout=subprocess.PIPE,
         check=True,
         timeout=15,

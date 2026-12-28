@@ -49,6 +49,12 @@ def resolve_store(db: Session, code: str) -> tuple[str, str]:
         return ref, ref
     if get_settings().app_env != AppEnvironment.PRODUCTION:
         raise ValueError("unsupported environment")
+    return official_store(db, code)
+
+
+def official_store(db: Session, code: str) -> tuple[str, str]:
+    if code not in ADVERTISERS:
+        raise ValueError("store mapping")
     matches = db.execute(
         text("""
         SELECT store_id FROM dim_lingxing_stores
@@ -131,17 +137,28 @@ def ingest(db: Session, batch: StoreBatch, *, commit: bool = False) -> Receipt:
         {"id": run.id},
     )
     result = Receipt(run_id=run.id, stage="published" if commit else "preview")
+    write_batch(db, run, batch, result, ref, store_id)
+    if commit:
+        finish(db, run, result, None)
+    else:
+        db.rollback()
+    return result
+
+
+def write_batch(
+    db: Session,
+    run: IntegrationSyncRun,
+    batch: StoreBatch,
+    result: Receipt,
+    ref: str,
+    store_id: str,
+) -> None:
     for i in batch.invoices:
         action = write_invoice(db, run, batch, i, source=ref, store_id=store_id)
         setattr(result, action, getattr(result, action) + 1)
         result.total += i.amount
         result.lines += len(i.lines)
     run.records_written = result.inserted + result.updated
-    if commit:
-        finish(db, run, result, None)
-    else:
-        db.rollback()
-    return result
 
 
 if __name__ == "__main__":
