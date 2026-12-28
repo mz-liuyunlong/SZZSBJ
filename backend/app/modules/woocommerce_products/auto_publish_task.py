@@ -32,6 +32,7 @@ from .auto_publish_gateway import (
     PublishGateway,
     PublishLeaseError,
 )
+from .auto_publish_images import IMAGE_REJECTIONS, repair_candidates
 from .auto_publish_policy import make_plan, product_payload, valid_item_id
 from .auto_publish_repository import (
     LOCK,
@@ -48,6 +49,7 @@ from .auto_publish_repository import (
     load_policy,
     load_sources,
     load_stores,
+    prepare_image_retry,
     reserve,
     review,
     transition,
@@ -278,7 +280,20 @@ def require_exclusive_publish_channel():
         fail("WOO_EXCLUSIVE_CHANNEL_NOT_CONFIRMED")
 
 
-def submit_reserved(session, gateways, stores, gateway, item_id, store_id, payload, actor, guard):
+def submit_reserved(
+    session,
+    gateways,
+    stores,
+    gateway,
+    item_id,
+    store_id,
+    payload,
+    actor,
+    guard,
+    *,
+    retry_images=None,
+    work=None,
+):
     """Commit the sending checkpoint and release the lease before the HTTP call."""
     require_exclusive_publish_channel()
     sending = False
@@ -289,12 +304,17 @@ def submit_reserved(session, gateways, stores, gateway, item_id, store_id, paylo
         # Release the lease before transport; no HTTP while holding a row lock.
         guard()
         begin_submission(session, item_id, store_id, payload)
+        if work is not None:
+            work.attempt_count += 1
         session.commit()
         sending = True
 
     rejection = None
     try:
-        gateway.create_once(payload, before_send=checkpoint)
+        outgoing = payload
+        if retry_images is not None:
+            outgoing = {**payload, "images": [{"src": url} for url in retry_images]}
+        gateway.create_once(outgoing, before_send=checkpoint)
     except (PublishLeaseError, SoftTimeLimitExceeded):
         raise
     except Exception as exc:
@@ -319,6 +339,72 @@ def submit_reserved(session, gateways, stores, gateway, item_id, store_id, paylo
             session.commit()
             return False, rejection
     return _recover(session, gateways, stores, claim, actor, guard), None
+
+
+def _repair_rejected_images(
+    session, gateways, stores, gateway, plan, store_id, payload, actor, guard, policy, work, result
+):
+    def send(images=None):
+        return submit_reserved(
+            session,
+            gateways,
+            stores,
+            gateway,
+            plan.item_id,
+            store_id,
+            payload,
+            actor,
+            guard,
+            retry_images=images,
+            work=work,
+        )
+
+    ok, rejection = result
+    # Only submit_reserved can confirm a definitive REST rejection AND absence.
+    if (
+        ok
+        or rejection not in IMAGE_REJECTIONS
+        or not policy.retry_enabled
+        or not policy.retry_limit
+    ):
+        return ok, rejection
+    claim = get_claim(session, plan.item_id, store_id)
+    session.commit()
+    if claim["state"] != "REJECTED" or claim["attempt_count"] > policy.retry_limit:
+        return False, rejection
+
+    def check_absent():
+        try:
+            if _exact(gateway, plan.item_id) is not None:
+                return "WOO_IMAGE_RETRY_EXISTING"
+        except Exception as exc:
+            if _global_failure(exc) or _publish_error_code(exc) == "WOO_PUBLISH_BACKLOG_REMAINING":
+                raise
+            return "WOO_IMAGE_RETRY_LOOKUP_FAILED"
+        return None
+
+    if reason := check_absent():
+        return False, reason
+    variants = repair_candidates(
+        plan.listing.images, [image["src"] for image in payload["images"]], gateway.heartbeat
+    )
+    if not variants:
+        return False, "WOO_NO_VALID_REPAIR_IMAGE"
+    for images in variants:
+        # Validation takes time. Recheck even though the original request was rejected.
+        if reason := check_absent():
+            return False, reason
+        guard()
+        if not prepare_image_retry(
+            session, plan.item_id, store_id, payload, work.run_id, policy.retry_limit
+        ):
+            session.rollback()
+            break
+        session.commit()
+        ok, rejection = send(images)
+        if ok or rejection not in IMAGE_REJECTIONS:
+            break
+    return ok, rejection
 
 
 def _publish_error_code(exc):
@@ -597,8 +683,10 @@ def _process_site(
     offset = 0
     batch_found: set[str] = set()
 
+    repairs = []
+
     def publish_item(plan):
-        nonlocal failed, terms
+        nonlocal terms
         if plan.status in REVIEW_CODES:
             guard()
             review(session, plan.item_id, store_id, plan.status, run_id, version)
@@ -623,7 +711,7 @@ def _process_site(
             request_kind="offset_page",
             scope_key=f"{plan.site}:{plan.item_id}",
             status="running",
-            attempt_count=1,
+            attempt_count=0,
             offset_value=0,
             length_value=1,
             request_safe_params={"item_id": plan.item_id, "site": plan.site},
@@ -637,9 +725,45 @@ def _process_site(
         run.work_items_total += 1
         run.records_seen += 1
         session.commit()
-        ok, rejection = submit_reserved(
-            session, gateways, stores, gateway, plan.item_id, store_id, payload, actor, guard
+        result = submit_reserved(
+            session,
+            gateways,
+            stores,
+            gateway,
+            plan.item_id,
+            store_id,
+            payload,
+            actor,
+            guard,
+            work=work,
         )
+        if result[1] in IMAGE_REJECTIONS and policy.retry_enabled and policy.retry_limit:
+            # Give normal creates priority; no image downloads in the first pass.
+            repairs.append((plan, work, result))
+            return
+        finish(work, result)
+
+    def repair_item(plan, work, result):
+        check_write()
+        result = _repair_rejected_images(
+            session,
+            gateways,
+            stores,
+            gateway,
+            plan,
+            store_id,
+            product_payload(plan, *terms),
+            actor,
+            guard,
+            policy,
+            work,
+            result,
+        )
+        finish(work, result)
+
+    def finish(work, result):
+        nonlocal failed
+        ok, rejection = result
         work.status = "succeeded" if ok else "failed"
         work.finished_at = datetime.now(UTC)
         work.response_count = int(ok)
@@ -653,20 +777,10 @@ def _process_site(
         guard()
         session.commit()
 
-    for plan in plans:
-        if plan.status not in REVIEW_CODES and plan.status != "READY":
-            continue
-        check_time()
-        if plan.status == "READY":
-            _assert_current_rules(service, session, config_id, version)
-            session.commit()
-            # A failed batch cannot authorize any create in that batch.
-            if offset < len(ready_ids) and plan.item_id == ready_ids[offset]:
-                batch_ids = ready_ids[offset : offset + RECHECK_BATCH_SIZE]
-                batch_found = recheck_site_batch(gateway, products, batch_ids, mapping)
-                offset += len(batch_ids)
+    def isolated(action, plan, *args):
+        nonlocal failed
         try:
-            publish_item(plan)
+            action(plan, *args)
         except Exception as exc:
             code = _publish_error_code(exc)
             if _global_failure(exc) or (
@@ -686,6 +800,23 @@ def _process_site(
                 {"site": host, "item_id": plan.item_id, "error_code": code},
             )
             session.commit()
+
+    for plan in plans:
+        if plan.status not in REVIEW_CODES and plan.status != "READY":
+            continue
+        check_time()
+        if plan.status == "READY":
+            _assert_current_rules(service, session, config_id, version)
+            session.commit()
+            # A failed batch cannot authorize any create in that batch.
+            if offset < len(ready_ids) and plan.item_id == ready_ids[offset]:
+                batch_ids = ready_ids[offset : offset + RECHECK_BATCH_SIZE]
+                batch_found = recheck_site_batch(gateway, products, batch_ids, mapping)
+                offset += len(batch_ids)
+        isolated(publish_item, plan)
+    for plan, work, result in repairs:
+        check_time()
+        isolated(repair_item, plan, work, result)
     return not failed
 
 

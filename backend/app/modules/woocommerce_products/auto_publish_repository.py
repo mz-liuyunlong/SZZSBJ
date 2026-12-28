@@ -15,6 +15,7 @@ from app.modules.data_pages.monitor_raw_fields import parse_monitor_raw_fields
 from app.modules.woocommerce_config.models import WooCommerceStore
 from app.modules.woocommerce_config.service import WooCommerceConfigError, _decrypt
 
+from .auto_publish_images import IMAGE_REJECTIONS
 from .auto_publish_policy import SITE_BRANDS, Listing, PublishPolicy, valid_image, valid_price
 from .catalog import normalize_product
 from .models import (
@@ -294,6 +295,29 @@ def reserve(session, decision, store_id, payload, run_id, version, policy=None, 
         ).scalar_one_or_none()
         is not None
     )
+
+
+def prepare_image_retry(session, item_id, store_id, payload, run_id, retry_limit):
+    """Reopen only this run's proven image rejection, preserving the original budget.
+
+    Keep the source fingerprint across image variants. Otherwise a new image list
+    resets attempt_count and the next daily run can retry forever.
+    """
+    result = session.execute(
+        items.update()
+        .where(
+            _pair(item_id, store_id),
+            items.c.run_id == run_id,
+            items.c.state == "REJECTED",
+            items.c.error_code.in_(IMAGE_REJECTIONS),
+            items.c.woo_product_id.is_(None),
+            items.c.payload_hash == payload_fingerprint(payload),
+            items.c.attempt_count <= retry_limit,
+        )
+        .values(state="PREPARED", error_code=None, updated_at=datetime.now(UTC))
+        .returning(items.c.item_id)
+    )
+    return result.scalar_one_or_none() is not None
 
 
 def begin_submission(session, item_id, store_id, payload):

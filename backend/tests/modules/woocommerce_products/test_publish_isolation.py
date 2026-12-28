@@ -276,3 +276,44 @@ def test_single_item_does_not_block_next_item_on_same_site(job, fault):
         c.args[3] == "WOO_PUBLISH_ITEM_FAILED" and c.args[4]["item_id"] == ITEM
         for c in service._event.call_args_list
     )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_image_repair_waits_for_normal_products_and_does_not_block_other_sites(
+    job, monkeypatch, broken
+):
+    from dataclasses import replace
+
+    service, run, gateways, execute = job
+    run.work_items_failed = 0
+    other = "21600573922"
+    rows = task.load_sources.return_value
+    rows.append(replace(rows[0], item_id=other))
+    events = []
+
+    def send(*args, **kwargs):
+        host = next(h for h, g in gateways.items() if g is args[3])
+        events.append((host, args[4]))
+        if host == FIRST and args[4] == ITEM and not kwargs.get("retry_images"):
+            return False, "WOO_CREATE_INVALID_IMAGE_ID"
+        return True, None
+
+    def repair(*args):
+        events.append("repair")
+        if broken:
+            raise RuntimeError("unreadable image")
+        return [[rows[0].images[0]]]
+
+    task.submit_reserved.side_effect = send
+    monkeypatch.setattr(task, "repair_candidates", repair)
+    monkeypatch.setattr(task, "get_claim", lambda *args: {"state": "REJECTED", "attempt_count": 1})
+    monkeypatch.setattr(task, "prepare_image_retry", lambda *args: True)
+    execute()
+    assert events[:3] == [(FIRST, ITEM), (FIRST, other), "repair"]
+    assert events.count("repair") == 1
+    assert (SECOND, ITEM) in events
+    assert run.records_written == (13 if broken else 14)
+    if broken:
+        service._fail.assert_called_once()
+    else:
+        service._fail.assert_not_called()
