@@ -21,7 +21,7 @@
 
 ## 验证
 
-在本树 backend 以 D:/projects/SZZSBJ/backend/.venv/Scripts/python.exe -B 只读运行，确认 app 导入本树。FastAPI 0.141.1、Pydantic 2.13.5、SQLAlchemy 2.0.52。核对官方 Query Parameter Models、validators 和 text 文档。
+在本树 backend 以 backend/.venv/Scripts/python.exe -B 只读运行，确认 app 导入本树。FastAPI 0.141.1、Pydantic 2.13.5、SQLAlchemy 2.0.52。核对官方 Query Parameter Models、validators 和 text 文档。
 
 - -m pytest -p no:cacheprovider -q tests/modules/alert_scripts --tb=short --maxfail=3，61 通过（02 回归 23、新增 38）。模拟 Session，独立 FastAPI TestClient，覆盖权限及侧漏、周期、混币、缺项、角色目录模拟、请求错误和 OpenAPI。
 - -m ruff check --no-cache 及 -m ruff format --check --no-cache，范围 app/modules/alert_scripts、tests/modules/alert_scripts、app/core/permission_policy_v2.py、app/modules/iam/permission_catalog_v2.py、app/main.py，均通过。

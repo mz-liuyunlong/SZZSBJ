@@ -1,5 +1,7 @@
 # 告警脚本第一批（Celery Beat）实现记录
 
+> 本文中的 `ALERT_SCRIPTS_*` 表示环境变量后缀。配置时请加上 `backend/app/modules/alert_scripts/tasks.py` 中 `ALERT_SCRIPTS_OUTBOUND_ENABLED` 前的完整项目变量前缀（含下划线）。
+
 日期：2026-12-25　状态：本地实现，未部署、未执行迁移、未开启外发。
 
 ## 背景
@@ -27,7 +29,7 @@
 
 ## 开关与边界
 
-- 默认 **不对外发送**：必须 `SZZSBJ_ALERT_SCRIPTS_OUTBOUND_ENABLED=true` 且 `FeishuService.from_settings().enabled`（现有飞书应用凭据）；否则只算不发改算 dry-run（任务 summary 的 `dry_run` 是待发消息数）。
+- 默认 **不对外发送**：必须 `ALERT_SCRIPTS_OUTBOUND_ENABLED=true` 且 `FeishuService.from_settings().enabled`（现有飞书应用凭据）；否则只算不发改算 dry-run（任务 summary 的 `dry_run` 是待发消息数）。
 - 使用现有 `FeishuService.send_notice_text` 发应用机器人文本，目标为 `ops_lingxing_owner_user_mappings` + `app_users.feishu_open_id` 解析出的单人 open_id；一个 owner 多个 open_id 视为歧义跳过。
 - 不依赖老系统；不读 old-system；不写 .env；不调外部 API（除已启用飞书发送）；不改表结构以外的数据库。
 - 数据缺失（最新数据日不存在或 T-2 未到）返回 skipped，不把缺失当零。
@@ -57,7 +59,7 @@ ADS-04（SEM 表无 campaign_type；item_id 不在 DATA 白名单）、REPORT-01
 ## 测试发送（2026-12-25）
 
 - 新增 `backend/app/modules/alert_scripts/smoke.py`：从环境变量
-  `SZZSBJ_ALERT_SCRIPTS_TEST_WEBHOOK_URL` 读取飞书自定义机器人地址（不写文件、不进仓库），
+  `ALERT_SCRIPTS_TEST_WEBHOOK_URL` 读取飞书自定义机器人地址（不写文件、不进仓库），
   按 SALE-01 → SALE-02 → SALE-03 → SALE-04 → ARR-03 → ARR-04 → ARR-05 → PROD-09 的顺序，
   逐条发送带「【测试 · 规则号 …】」前缀的样例文本。
 - 已用该环境变量把 8 条逐条发送到用户指定的飞书群机器人，8/8 返回 success；未把 URL 写入代码或文档。
@@ -82,14 +84,14 @@ owner_name` 按 `本地 SKU` 关联 → `ops_lingxing_owner_user_mappings` → `
 不再用 `mart_listing_management_current.owner_ref` 兜底。消息正文先按负责人汇总 SKU（店面 / SKU
 / MSKU / 品名），并用飞书文本 @ 语法 `<at user_id="ou_...">姓名</at>`。
 
-非负责人型接收人用环境变量 `SZZSBJ_ALERT_SCRIPTS_TARGETS_JSON`：
+非负责人型接收人用环境变量 `ALERT_SCRIPTS_TARGETS_JSON`：
 `{"PROD-09": ["oc_..."], "ARR-05": ["ou_..."]}`；ARR-05 未配置时按 `app_users` 里活跃且名为
 「黄少如」的用户解析 `feishu_open_id`。未配置 PROD-09 的群 id 时 `broadcast_unconfigured`
 会标出来，不静默地当成已发。
 
 ## 线上数据试跑（2026-12-25，测试群）
 
-- 数据：本机可读的线上数据快照 `szzsbj_app1`（业务日最新 2026-12-16；SALE-04 用 T-2 = 2026-12-16，
+- 数据：本机可读的线上数据快照 `本地快照库`（业务日最新 2026-12-16；SALE-04 用 T-2 = 2026-12-16，
   试跑 as-of 用 2026-12-18）。未改库，只读。
 - 按现逻辑命中并发送到用户测试群：**26 条告警正文 + 1 条抬头，27/27 success**。
 - 计数：SALE-01/02/03：7天 233 + 5天 26 + 3天 49 = 308 个候选，40 个无负责人跳过 → 268 个、13 条负责人消息；
@@ -97,7 +99,7 @@ owner_name` 按 `本地 SKU` 关联 → `ops_lingxing_owner_user_mappings` → `
   ARR-05：23 个中 4 个无负责人 → 19 个、1 条升级群通报；PROD-09：21 个中 3 个无负责人 → 18 个、1 条群通报。
 - 方法：把每个 evaluator 的 `messages`（负责人私信正文，含 `<at user_id>姓名</at>` + SKU 分组）和
   `broadcasts`（群通报正文）原样逐条发到同一测试群。由于测试群不是真实的「两个管理群」，
-  PROD-09/ARR-05 只做样式预览，正式目标仍需 `SZZSBJ_ALERT_SCRIPTS_TARGETS_JSON` 配。
-- 为了在 `szzsbj_app1` 这类旧快照里可验证：`_owner_open_ids` 在没有
+  PROD-09/ARR-05 只做样式预览，正式目标仍需 `ALERT_SCRIPTS_TARGETS_JSON` 配。
+- 为了在 `本地快照库` 这类旧快照里可验证：`_owner_open_ids` 在没有
   `ops_lingxing_owner_user_mappings` 表时回退为「产品管理 owner_name == app_users.display_name/feishu_name」；
   正式库有映射表时仍走映射表。`ops_alert_script_marks` 表缺时按无升级历史处理。

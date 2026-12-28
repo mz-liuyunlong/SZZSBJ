@@ -1,8 +1,10 @@
 # 未实现 8 条告警 · 可行性规划报告
 
+> 本文中的 `ALERT_SCRIPTS_*` 表示环境变量后缀。配置时请加上 `backend/app/modules/alert_scripts/tasks.py` 中 `ALERT_SCRIPTS_OUTBOUND_ENABLED` 前的完整项目变量前缀（含下划线）。
+
 日期：2026-12-25
 范围：原表 16 条中尚未实现脚本的 8 条：SALE-11、WFSFEE-01、ADS-04、REPORT-01~05
-性质：只读分析（查代码/查本机可读的线上快照 `szzsbj_app1`），本轮未改业务代码、未发消息。
+性质：只读分析（查代码/查本机可读的线上快照 `本地快照库`），本轮未改业务代码、未发消息。
 
 ## 一、结论（按能不能落地）
 
@@ -18,14 +20,14 @@
 
 建议顺序：**REPORT-03~05 → SALE-11 → WFSFEE-01 → ADS-04 → REPORT-01/02**。
 
-## 二、数据依据（`szzsbj_app1`，最新业务日 2026-12-16）
+## 二、数据依据（`本地快照库`，最新业务日 2026-12-16）
 
 - `mart_daily_sales_item_day`：66,135 行，2026-05-01 ~ 2026-12-16；最新日 139 行 `owner_ref` 全有值（139/139），有 `store_name`、`sales_amount`、`gross_profit_amount`。→ REPORT-03~05 可汇总。
 - `biz_listing_evaluation_snapshots`：41,819 行；最新 cutoff 2026-12-14：A 310 / B 47 / C 30 / **D 70** / E 42 / 空 3435；`biz_listing_evaluation_runs` 最新 schedule 2026-12-16、status=partial。`mart_listing_management_current.product_grade` 的 D 是 58（与快照 D 70 不一致，口径要负责人确认看哪个）。
 - SALE-11 过滤后：`product_grade='D'` 且 `wfs_available_quantity>0` 且未归档 52 个（再剔测品期/清货期/断货期仍 52）。
-- `ops_manual_operation_logs`、`ops_system_operation_events`：`szzsbj_app1` **没有这两张表**；`szzsbj_app`（dev 库）有表但 **0 行**。→ 没有任何“有日志行/实质动作”的可用数据。
+- `ops_manual_operation_logs`、`ops_system_operation_events`：`本地快照库` **没有这两张表**；`开发库`（dev 库）有表但 **0 行**。→ 没有任何“有日志行/实质动作”的可用数据。
 - `fact_walmart_wfs_fee_actual`：102,770 行，2026-10-09～2026-11-27，9 个 store、794 个 MSKU；`gov_wfs_settlement_collections` 58 条只有 20 条 `verified/verified_wfs`；`dws_product_management_pricing_current` **0 行**；`mart_daily_sales_item_day.wfs_fee_actual_total_amount/wfs_fee_variance_amount/wfs_fee_variance_rate` **全 0 行有值**（`wfs_fee_expected_unit_amount` 65,223/66,135 有值）；`ops_wfs_fee_anomaly_cases`、`ops_wfs_fee_detection_evidence` 在线上快照不存在。
-- `ods_walmart_sem_performance_daily`：`szzsbj_app1` 不存在；dev `szzsbj_app` 有表 0 行。新模型 `WalmartSemPerformanceDaily.item_id` 是 `NOT NULL` + 正则 `^[0-9]+$`（models.py:93,104）→ 无法保存 item_id 为空的记录。
+- `ods_walmart_sem_performance_daily`：`本地快照库` 不存在；dev `开发库` 有表 0 行。新模型 `WalmartSemPerformanceDaily.item_id` 是 `NOT NULL` + 正则 `^[0-9]+$`（models.py:93,104）→ 无法保存 item_id 为空的记录。
 - `weekly/monthly/report`：两个库都没有任何经营报告/业绩报表相关表。
 
 ## 三、逐条怎么做（规划）
@@ -37,8 +39,8 @@
   - REPORT-03 日报：取一个业务日，按店铺/负责人汇总 `sales_amount`、`gross_profit_amount`。
   - REPORT-04 周报：业务周 = 最近周五结束，上周六至周五（按执行日算 end=最近周五，start=end-6）。
   - REPORT-05 月报：上一个自然月（1日～月末）。
-  - `排除指定测试店铺`：新增一个配置名单（如 `SZZSBJ_ALERT_SCRIPTS_EXCLUDED_STORES`，旧脚本是 `CN2502-...`）；无数据静默。
-- 发送：业绩群（`SZZSBJ_ALERT_SCRIPTS_TARGETS_JSON` 配 "REPORT-03/04/05" 的群 id）；文本汇总，可按店铺/负责人在一条里给 Top、总数；需要“表格式卡片”的话再升级。
+  - `排除指定测试店铺`：新增一个配置名单（如 `ALERT_SCRIPTS_EXCLUDED_STORES`，旧脚本是 `CN2502-...`）；无数据静默。
+- 发送：业绩群（`ALERT_SCRIPTS_TARGETS_JSON` 配 "REPORT-03/04/05" 的群 id）；文本汇总，可按店铺/负责人在一条里给 Top、总数；需要“表格式卡片”的话再升级。
 - 待负责人确认：①“日报入口时间待核”——建议每天 09:00~09:30 某个时间，需给定；②业绩群 chat id；③“销售/毛利”是否就用 sales_amount/gross_profit_amount；④测试店铺名单。
 - 估：1 个共享汇总函数 + 3 个 task + 测试，约 0.5~1 人日。风险低，纯读、无新表。
 

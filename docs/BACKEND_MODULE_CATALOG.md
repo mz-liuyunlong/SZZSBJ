@@ -429,7 +429,7 @@ Module：`backend/app/modules/pmc_wfs/`。C1：`store_defaults_models.py`（`ref
 
 ## Alert Scripts（alert_scripts，2026-12-25 起）
 
-Module：`backend/app/modules/alert_scripts/`。第一批 Celery Beat 告警脚本（SALE-01/02/03、SALE-04、ARR-03、ARR-04/05、PROD-09），覆盖通知规则中心不能表达的天数窗口与跨日状态。`pure.py` 纯判定；`service.py` 只读 SQL 与消息；`tasks.py` 5 个任务；`celery_app.py` 已注册 `TASK_IMPORTS`、`alert_scripts.*` → notifications 队列与 beat_schedule。迁移 `20261225_0132_alert_script_state` 增 `ops_alert_script_runs`/`ops_alert_script_marks`。默认不外发（`SZZSBJ_ALERT_SCRIPTS_OUTBOUND_ENABLED=true` 才发送）。实现记录：docs/delivery/alert-scripts-implementation-20261225.md。
+Module：`backend/app/modules/alert_scripts/`。第一批 Celery Beat 告警脚本（SALE-01/02/03、SALE-04、ARR-03、ARR-04/05、PROD-09），覆盖通知规则中心不能表达的天数窗口与跨日状态。`pure.py` 纯判定；`service.py` 只读 SQL 与消息；`tasks.py` 5 个任务；`celery_app.py` 已注册 `TASK_IMPORTS`、`alert_scripts.*` → notifications 队列与 beat_schedule。迁移 `20261225_0132_alert_script_state` 增 `ops_alert_script_runs`/`ops_alert_script_marks`。默认不外发（开关完整名称见 `backend/app/modules/alert_scripts/tasks.py`，后缀为 `ALERT_SCRIPTS_OUTBOUND_ENABLED`，设为 `true` 才发送）。实现记录：docs/delivery/alert-scripts-implementation-20261225.md。
 
 ## Alert Scripts · SALE-11（ALERT-01）
 

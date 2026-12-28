@@ -12,10 +12,10 @@
 
 ## 2 资源核实与隔离
 
-infra/deploy/README.md 的 247 章节记录共享 Compose 项目 szzsbj，历史入口 /opt/szzsbj/state/staging-1cfa80f037e6/compose.sh 只适用于当时版本。docs/delivery/notification-studio-four-groups-coverage-staging-deployment.md 另记 12 月 24 日 staging-notifcov4g-20261224 和静态 releases/20261224033727302936610-e49fbe4d。http://192.168.50.247/ 是历史共享站点，基础模板 infra/deploy/docker-compose.yml 的 127.0.0.1:8010 是共享 API 绑定。以上不是本任务入口，不切换 frontend/current，不复用共享项目名、端口、卷、队列或配置。原 03B 和 WM-SSH-02 同改 frontend/src/config/navigation.ts，WM-SSH-01 与本包源码无同路径改动，wm-ssh-qa247 本地工作树干净不代表远端资源空闲。
+infra/deploy/README.md 的 247 章节记录共享 Compose 项目名，历史入口 <部署根目录>/state/staging-1cfa80f037e6/compose.sh 只适用于当时版本。docs/delivery/notification-studio-four-groups-coverage-staging-deployment.md 另记 12 月 24 日 staging-notifcov4g-20261224 和静态 releases/20261224033727302936610-e49fbe4d。http://192.168.50.247/ 是历史共享站点，基础模板 infra/deploy/docker-compose.yml 的 127.0.0.1:8010 是共享 API 绑定。以上不是本任务入口，不切换 frontend/current，不复用共享项目名、端口、卷、队列或配置。原 03B 和 WM-SSH-02 同改 frontend/src/config/navigation.ts，WM-SSH-01 与本包源码无同路径改动，wm-ssh-qa247 本地工作树干净不代表远端资源空闲。
 
 1. 接手人先只读查目标确为 247 测试机、当前版本及站点覆盖，检查 Docker 项目名、容器端口、网络和卷名、宿主监听、磁盘、安全余量和 WM-SSH 等任务预留清单。禁止输出环境、完整 inspect、连接串或认证数据。没有实时证据，不指定所谓空闲端口。任何重名、预留冲突、隔离不明即停。
-2. 建议使用独立项目 alert03qa247、独立目录 /opt/szzsbj/state/alert03qa247-<包摘要前12位> 和独立的两个空闲回环端口。由管理员提供仅测试的服务身份、测试库、登录隔离及出站封锁，禁止用外部只读账号启动服务。核实库版本、授权范围、必要表和身份映射，拒绝任何生产依赖。用独立主机名或回环隧道隔离会话，避免共享域名下 Cookie 串用。
+2. 建议使用独立项目 alert03qa247、独立目录 <部署根目录>/state/alert03qa247-<包摘要前12位> 和独立的两个空闲回环端口。由管理员提供仅测试的服务身份、测试库、登录隔离及出站封锁，禁止用外部只读账号启动服务。核实库版本、授权范围、必要表和身份映射，拒绝任何生产依赖。用独立主机名或回环隧道隔离会话，避免共享域名下 Cookie 串用。
 3. 按 infra/deploy/README.md 双镜像和 Compose 规范，在已核验基线上用独立标签构建，不能直接 git archive 原 HEAD 漏掉 overlay。仅隔离 API 和同源静态预览，必要依赖私有隔离，关闭 Beat、Worker、同步、通知和外部调用，不能直接启动全栈模板。preview 以独立站点根提供 /assets 和 /help，/api 和 /health 仅代理该 API。若走 publish，须在匹配干净检出用 Node 24、frontend/build.sh 重新构建验收，禁止冒用本预览为发布记录。
 
 ## 3 两键与临时角色

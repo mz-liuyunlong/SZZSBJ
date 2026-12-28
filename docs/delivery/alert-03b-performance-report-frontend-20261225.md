@@ -1,11 +1,11 @@
 # Done
 
-ALERT-03B 运营业绩报表前端只读页面已实现（工作树 `C:/Users/herring/orca/workspaces/SZZSBJ/alert-03b-20261225`，分支 `alert-03b-20261225`，基线 `d93349f0 fix(operations): 按系统超管身份放行运营日志并统一负责人筛选 (#522)`）。后续已按最新口径取消币种选择器、统一美元 `$` 两位小数展示，并补齐离线 Playwright 实测与页面截图。2026-12-25 晚接测试专家第一轮验收报告（`C:/Users/herring/AppData/Local/Temp/qa03b_7cfac9/REPORT.md`），已修复 P1 权限降级/403 后旧查询缓存回流和 P2 375×812 趋势图图例压住 USD 轴标签/刻度两项缺陷。随后接第二轮独立验收报告（`C:/Users/herring/AppData/Local/Temp/qa03b_3bd171/REPORT.md`），已修复其阻断项 A（403 重鉴权降权后未清除失效负责人筛选）、B（首次本人升查看全部后数据范围标签/字段/控件与响应不同步）与 C（重鉴权重试未先重新验证身份）。再按第三轮独立验收报告（`C:/Users/herring/AppData/Local/Temp/qa03b_52e736/REPORT.md`）修复 A 时序缺陷（401/403 重验期间暂停后续报表查询，仅按最新筛选/权限发一次请求）与 B 快照冲突缺陷（auth/me 与报表能力范围不一致时阻止展示，有限次对称重验后同步，覆盖双向冲突与重验失败恢复），并补构建版回归与截图。另按架构师新指示只读核对后端预检提示，确认运营业绩报表菜单/路由原本只校验报表页面权限而接口要求报表+订单利润两项页面权限，已在报表前端范围做可选多页面权限最小对齐修复；页面保持 `building`。未提交 Git、未合并/推送/部署、未修改 `old-system/`、未改 `.env`/密钥、未连接数据库或外部 API。
+ALERT-03B 运营业绩报表前端只读页面已实现（工作树 `alert-03b-20261225`，分支 `alert-03b-20261225`，基线 `d93349f0 fix(operations): 按系统超管身份放行运营日志并统一负责人筛选 (#522)`）。后续已按最新口径取消币种选择器、统一美元 `$` 两位小数展示，并补齐离线 Playwright 实测与页面截图。2026-12-25 晚接测试专家第一轮验收报告（`C:/Users/herring/AppData/Local/Temp/qa03b_7cfac9/REPORT.md`），已修复 P1 权限降级/403 后旧查询缓存回流和 P2 375×812 趋势图图例压住 USD 轴标签/刻度两项缺陷。随后接第二轮独立验收报告（`C:/Users/herring/AppData/Local/Temp/qa03b_3bd171/REPORT.md`），已修复其阻断项 A（403 重鉴权降权后未清除失效负责人筛选）、B（首次本人升查看全部后数据范围标签/字段/控件与响应不同步）与 C（重鉴权重试未先重新验证身份）。再按第三轮独立验收报告（`C:/Users/herring/AppData/Local/Temp/qa03b_52e736/REPORT.md`）修复 A 时序缺陷（401/403 重验期间暂停后续报表查询，仅按最新筛选/权限发一次请求）与 B 快照冲突缺陷（auth/me 与报表能力范围不一致时阻止展示，有限次对称重验后同步，覆盖双向冲突与重验失败恢复），并补构建版回归与截图。另按架构师新指示只读核对后端预检提示，确认运营业绩报表菜单/路由原本只校验报表页面权限而接口要求报表+订单利润两项页面权限，已在报表前端范围做可选多页面权限最小对齐修复；页面保持 `building`。未提交 Git、未合并/推送/部署、未修改 `old-system/`、未改 `.env`/密钥、未连接数据库或外部 API。
 
 ## 1. 前置核查与 Demo/契约
 
-- 已读 `AGENTS.md`、`AI_DAILY_RULES.md`、`docs/ui/ADMIN_LAYOUT_RULES.md`、`docs/ui/UI_COMPONENT_USAGE_RULES.md`、`docs/frontend/*`、`docs/API_COMPONENT` 相关规则、`skills/react-component-architect/SKILL.md`，以及 `D:/projects/SZZSBJ/docs/delivery/alert-scripts-*.md`、`unimplemented-alert-scripts-feasibility-20261225.md`。
-- **未找到「运营业绩报表」已确认的 UI Demo/预览**：`exports/`（主树 `D:/projects/SZZSBJ/exports`）只有 `alert-interaction-preview*.html/png`（飞书通知交互预览，与业绩报表无关）；`docs/delivery/` 无业绩报表 Demo；主树无 `exports` 业绩页面文件。按要求记录并回报，未凭空编造 Demo。
+- 已读 `AGENTS.md`、`AI_DAILY_RULES.md`、`docs/ui/ADMIN_LAYOUT_RULES.md`、`docs/ui/UI_COMPONENT_USAGE_RULES.md`、`docs/frontend/*`、`docs/API_COMPONENT` 相关规则、`skills/react-component-architect/SKILL.md`，以及 `docs/delivery/alert-scripts-*.md`、`unimplemented-alert-scripts-feasibility-20261225.md`。
+- **未找到「运营业绩报表」已确认的 UI Demo/预览**：`exports/`（主树 `exports`）只有 `alert-interaction-preview*.html/png`（飞书通知交互预览，与业绩报表无关）；`docs/delivery/` 无业绩报表 Demo；主树无 `exports` 业绩页面文件。按要求记录并回报，未凭空编造 Demo。
 - 找到并行后端工程师 ALERT-03A 的最新契约与实现（只读参考其工作树 `alert-03a-20261225`）：
   - `docs/data-sources/decisions/sales-performance-report-decision.md`（READY_FOR_PRP）
   - `PRPs/alert-03a.md`
@@ -17,7 +17,7 @@ ALERT-03B 运营业绩报表前端只读页面已实现（工作树 `C:/Users/he
 - 已只读核查 QA 证据目录 `C:/Users/herring/AppData/Local/Temp/qa03b_7cfac9/`：`REPORT.md`、`visual.log`、`repeat.log`、`mobile.log`、`bridge.py`、`real.mjs`、`visual.mjs`、`repeat.mjs`、`mobile.mjs`、`chartOpen.png`、`chartClosed.png`。P1 为构建版同一会话内权限降级/403 后旧 scope 缓存被 30 秒 staleTime 复用；P2 为 375px 侧栏展开/折叠时 ECharts 内部图例与 USD/利润率轴名、刻度重叠。共享页头品牌图标破图仅按要求观察，未越界修改 `MainLayout`/favicon。
 - 已只读核查第二轮 QA 证据目录 `C:/Users/herring/AppData/Local/Temp/qa03b_3bd171/`：`REPORT.md`、`bridge.py`、`check.mjs`、`extra.mjs`、`race.mjs`、`charts.mjs`、`icon*.mjs`、`extraRequests.jsonl` 及同名 txt/png。第二轮确认旧金额回显与 P2 遮挡可关闭、共享图标为本地 Playwright 路由拦截造成的假象（基线/构建 favicon 字节一致），但指出 A/B/C 三项新缺陷；本轮均已修复。共享图标与 P2 图例未再改动。
 - 已只读核查第三轮 QA 证据目录 `C:/Users/herring/AppData/Local/Temp/qa03b_52e736/`：`REPORT.md`、`bridge.py`、`cases.mjs`、`fast.mjs`、`charts.mjs`、`summarize.mjs`、`changes.mjs`、`cases.log`、`fast.log` 及同名 txt/png。第三轮确认常规 A/B/C、C 与图表均通过；指出 A 在慢鉴权 + 快速切期/重置时仍重发旧 Other、B 在 auth/me 与报表能力快照冲突时把团队金额标成本人且不恢复，本轮均已修复。
-- 已只读核对后端双页面权限证据：并行 ALERT-03A 工作树 `C:/Users/herring/orca/workspaces/SZZSBJ/alert-03a-20261225` 的 `backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行（同时要求 `PAGE` 与 `ORDER`）及 `docs/delivery/alert-03a-api.md` 第 5 行；并核对本工作树 `frontend/src/config/navigation.ts`、`frontend/src/shared/permissions/mockAccess.ts`、`frontend/src/layouts/MainLayout.tsx` 菜单过滤、`frontend/src/router/routes.tsx` 路由守卫与 `firstAccessibleBusinessPath`。
+- 已只读核对后端双页面权限证据：并行 ALERT-03A 工作树 `alert-03a-20261225` 的 `backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行（同时要求 `PAGE` 与 `ORDER`）及 `docs/delivery/alert-03a-api.md` 第 5 行；并核对本工作树 `frontend/src/config/navigation.ts`、`frontend/src/shared/permissions/mockAccess.ts`、`frontend/src/layouts/MainLayout.tsx` 菜单过滤、`frontend/src/router/routes.tsx` 路由守卫与 `firstAccessibleBusinessPath`。
 - 因此本次前端没有凭空定义业务口径；按 ALERT-03A 契约建立集中类型化 API 层。由于该契约在另一工作树且尚未合并/部署，后续合并时需以最终合入的后端契约为准复核下面“接口假设”。
 
 ## 2. 接口契约（已对齐 ALERT-03A，位于集中 API 层）
@@ -182,7 +182,7 @@ cmd /c "node_modules\.bin\playwright.cmd test e2e/performance-report.spec.ts --w
 ### 4.5 菜单与路由双页面权限对齐（架构师核对指示）
 
 - **只读核对结论（不一致已复现）**：
-  - 后端 ALERT-03A（只读查看并行工作树 `C:/Users/herring/orca/workspaces/SZZSBJ/alert-03a-20261225`）：`backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行定义 `PAGE = page:sales:performance-report:view`、`ORDER = page:sales:order-profit:view`，并同时 `require_permission(PAGE)(user)` 与 `require_permission(ORDER)(user)`；`docs/delivery/alert-03a-api.md` 第 5 行明确「必须同时有 page:sales:performance-report:view 和 page:sales:order-profit:view」。仅缺 `action:sales:performance-report:view-all` 时后端仍允许本人视图。
+  - 后端 ALERT-03A（只读查看并行工作树 `alert-03a-20261225`）：`backend/app/modules/alert_scripts/report_router.py` 第 37–39、114–115 行定义 `PAGE = page:sales:performance-report:view`、`ORDER = page:sales:order-profit:view`，并同时 `require_permission(PAGE)(user)` 与 `require_permission(ORDER)(user)`；`docs/delivery/alert-03a-api.md` 第 5 行明确「必须同时有 page:sales:performance-report:view 和 page:sales:order-profit:view」。仅缺 `action:sales:performance-report:view-all` 时后端仍允许本人视图。
   - 修复前前端：`frontend/src/config/navigation.ts` 的 `sales_performance_report` 只设置单个 `viewPermissionKey: 'page:sales:performance-report:view'`；`frontend/src/shared/permissions/mockAccess.ts` 的 `getPagePermissionKey`/`isMockPageVisibleForRole`/`isMockPageAccessibleForRole` 只校验单个页面键；`MainLayout` 菜单过滤、`routes.tsx` 路由守卫及 `firstAccessibleBusinessPath` 都复用该单一校验。因此仅持报表页面权限而无订单利润页面权限时，菜单可见且直接访问路由通过，但 `GET /api/sales/performance-report` 返回 403 `FORBIDDEN`；仅持订单利润权限时菜单隐藏/路由重定向（该方向原本正确）。
 - **最小修复（仅前端、可选项，未改共享权限键/后端/权限配置）**：
   - `NavigationPage` 新增可选 `viewPermissionKeys?: string[]`，仅 `sales_performance_report` 声明 `['page:sales:performance-report:view', 'page:sales:order-profit:view']`；`viewPermissionKey` 仍保留报表键用于元数据兼容。其他页面未声明该字段，继续按原单键逻辑，行为完全不变。
@@ -197,7 +197,7 @@ cmd /c "node_modules\.bin\playwright.cmd test e2e/performance-report.spec.ts --w
 
 - 交接说明：`docs/delivery/alert-03b-frontend-handoff-20261225.md`（相对基线 `d93349f0` 的改动清单、源码与 `frontend/dist` 关键 SHA256、双页面权限核对/最小修复证据、页面路由/菜单/API 代理/权限键说明、检查与未完成项）。
 - 全量改动清单：`docs/delivery/alert-03b-change-manifest-d93349f0.txt`（前端修改/新增文件、帮助页、E2E、27 张截图、交付文档，共 53 项及 SHA256；清单与补丁自身不计入）。
-- 统一补丁：`docs/delivery/alert-03b-frontend-d93349f0.patch`（使用临时 Git index 生成，包含二进制截图；不改真实 Git index/不提交；已在基线 `d93349f0` 归档副本上通过 `git apply --check --binary`）。
+- 统一补丁：`patches/alert-03b-frontend-d93349f0.patch`（使用临时 Git index 生成，包含二进制截图；不改真实 Git index/不提交；已在基线 `d93349f0` 归档副本上通过 `git apply --check --binary`）。
 - 247 测试环境部署由已授权角色执行；本前端角色未执行部署、未修改端口/环境/网关、未连接真实库或真实后端，页面保持 `building`。
 
 ## 5. Files changed
