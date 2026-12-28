@@ -12,13 +12,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, ErrorEnvelope, SuccessEnvelope, success_response
 from app.core.auth import Principal
 from app.core.permissions import require_permission
 from app.db.session import get_db_session
+from app.modules.data_pages.models import LingxingStoreDimension
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.pmc_wfs import board_rules
 from app.modules.pmc_wfs.board_builder import current_publication, last_failure
@@ -86,6 +87,44 @@ def _row(model, value) -> dict:
         for c in model.__table__.columns
         if c.name != "publication_id"
     }
+
+
+def _names(session, pairs):
+    """Lookup only authorized identities. Conflicting aliases must not pick a random name."""
+    if not pairs:
+        return {}
+    d = LingxingStoreDimension
+    names = {pair: set() for pair in pairs}
+    stmt = select(d.source_account_ref, d.store_id, d.store_name).where(
+        tuple_(d.source_account_ref, d.store_id).in_(pairs),
+        or_(d.platform_code == "walmart", d.platform_code_raw == "10008"),
+    )
+    for account, store, name in session.execute(stmt):
+        if name and name.strip():
+            names[account, store].add(name.strip())
+    return {k: next(iter(v)) if len(v) == 1 else None for k, v in names.items()}
+
+
+def _labeled(session, model, rows):
+    names = _names(session, {(r.source_account_ref, r.store_id) for r in rows})
+    return [{**_row(model, r), "store_name": names[r.source_account_ref, r.store_id]} for r in rows]
+
+
+def _store_options(session, publication_id, accounts, stores):
+    def scoped(m):
+        stmt = select(m.source_account_ref, m.store_id).where(m.publication_id == publication_id)
+        return _limit(stmt, m.store_id, accounts, stores, m.source_account_ref)
+
+    pairs = set(
+        session.execute(scoped(WfsShipmentBoardRow).union(scoped(WfsProductBoardRow))).tuples()
+    )
+    labels: dict[str, set[str | None]] = {}
+    for (_, store), name in _names(session, pairs).items():
+        labels.setdefault(store, set()).add(name)
+    return [
+        {"store_id": k, "store_name": next(iter(v)) if len(v) == 1 else None}
+        for k, v in sorted(labels.items())
+    ]
 
 
 def _empty(request: Request, query) -> dict:
@@ -160,7 +199,7 @@ def shipments(
     ).all()
     return success_response(
         request,
-        data={"items": [_row(m, r) for r in rows], "total": total},
+        data={"items": _labeled(session, m, rows), "total": total},
         meta={
             "published": True,
             "publication_id": str(current.id),
@@ -209,7 +248,10 @@ def shipment_detail(
     ).all()
     return success_response(
         request,
-        data={"shipment": _row(m, row), "items": [_row(WfsShipmentItemBoardRow, i) for i in items]},
+        data={
+            "shipment": _labeled(session, m, [row])[0],
+            "items": [_row(WfsShipmentItemBoardRow, i) for i in items],
+        },
         meta={"publication_id": str(current.id)},
     )
 
@@ -245,7 +287,7 @@ def products(
     ).all()
     return success_response(
         request,
-        data={"items": [_row(m, r) for r in rows], "total": total},
+        data={"items": _labeled(session, m, rows), "total": total},
         meta={
             "published": True,
             "publication_id": str(current.id),
@@ -294,6 +336,7 @@ def board_meta(request: Request, session: DB, actor: Viewer, accounts: Accounts)
             else None,
             "sources": current.sources if current else {},
             "counts": counts,
+            "stores": _store_options(session, current.id, accounts, stores) if current else [],
             "last_failure": {
                 "built_at": failure.built_at.isoformat(),
                 "error_code": failure.error_code,

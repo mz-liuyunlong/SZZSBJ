@@ -11,13 +11,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_response
+from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.permissions import has_permission, require_capability, require_permission
 from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
+from app.modules.pmc_wfs import shipping_addresses as addresses
 from app.modules.pmc_wfs.board import BoardRowList, CreationRows, RowQuery
+from app.modules.pmc_wfs.creation_config import verification_only
 from app.modules.pmc_wfs.creation_schemas import (
     AllocationCommand,
     AllocationPreview,
@@ -30,6 +32,7 @@ from app.modules.pmc_wfs.creation_schemas import (
 from app.modules.pmc_wfs.creation_service import CreationService
 from app.modules.pmc_wfs.creation_task import get_creation_dispatcher
 from app.modules.pmc_wfs.gateway import get_creation_gateway
+from app.modules.pmc_wfs.inbound_preview import PreviewCommand, PreviewResult, estimate
 from app.modules.pmc_wfs.pending import PendingOptions, PendingReader
 from app.modules.pmc_wfs.store_defaults_router import VIEW_PERMISSION as STORE_SETTINGS_VIEW
 from app.modules.pmc_wfs.store_defaults_router import store_scope
@@ -83,7 +86,7 @@ def creation_service(
     dispatcher: Annotated[Any, Depends(get_creation_dispatcher)],
 ) -> CreationService:
     service = CreationService(base, gateway, dispatcher)
-    service.can_retry = has_permission(viewer, ACTION + "retry")
+    service.can_retry = not verification_only() and has_permission(viewer, ACTION + "retry")
     return service
 
 
@@ -94,7 +97,9 @@ def capabilities(service, actor, snapshot):
     result = {}
     for action in ("create", "reconcile", "labels"):
         code = None
-        if not has_permission(actor, ACTION + action):
+        if action == "create" and verification_only():
+            code = "WFS_WRITE_PAUSED"
+        elif not has_permission(actor, ACTION + action):
             code = "FORBIDDEN"
         elif not (snapshot.get("order") or {}).get("store_id"):
             code = "WFS_STORE_NOT_MAPPED"
@@ -121,10 +126,12 @@ def _response(request: Request, data, actor: Principal, gateway, caps=None):
             **({"capabilities": caps} if caps is not None else {}),
             "source": "new_system_postgresql",
             "source_tables": SOURCE_TABLES,
-            "creation_enabled": bool(gateway.enabled),
-            "creation_reason": None if gateway.enabled else gateway.reason,
+            "creation_enabled": bool(gateway.enabled) and not verification_only(),
+            "creation_reason": "WFS_WRITE_PAUSED"
+            if verification_only()
+            else (None if gateway.enabled else gateway.reason),
             # Legacy response only. The client uses per-action capabilities.
-            "creation_mode": "batch" if gateway.enabled else "off",
+            "creation_mode": "batch" if gateway.enabled and not verification_only() else "off",
             "can_create": has_permission(actor, CREATE_PERMISSION),
             "can_view_store_settings": has_permission(actor, STORE_SETTINGS_VIEW),
             "pending_from": pending_from().isoformat(),
@@ -133,6 +140,43 @@ def _response(request: Request, data, actor: Principal, gateway, caps=None):
 
 
 # ----- C2a：列表 -----------------------------------------------------------------------
+
+
+@router.get(
+    "/shipping-addresses", response_model=SuccessEnvelope[addresses.Results, dict], responses=ERRORS
+)
+def shipping_addresses(
+    request: Request,
+    svc: Reader,
+    viewer: Preview,
+    gateway: Gateway,
+    source_account_ref: Annotated[str, Query(min_length=1, max_length=128)],
+    store_id: Annotated[str, Query(min_length=1, max_length=64)],
+    keyword: Annotated[str, Query(max_length=200)] = "",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+):
+    """查询本店发货地址与实际历史覆盖。"""
+    return _response(
+        request,
+        addresses.candidates(svc, source_account_ref, store_id, keyword, page, page_size),
+        viewer,
+        gateway,
+    )
+
+
+@router.post(
+    "/shipping-addresses",
+    response_model=SuccessEnvelope[addresses.Candidate, dict],
+    responses=ERRORS,
+)
+def add_shipping_address(
+    request: Request, body: addresses.NewAddress, svc: Reader, actor: Create, gateway: Gateway
+):
+    """仅在本系统新增并选用本店地址。"""
+    return _response(
+        request, addresses.add(svc, body, actor.user_id, get_request_id(request)), actor, gateway
+    )
 
 
 @router.get("/rows", response_model=SuccessEnvelope[BoardRowList, dict], responses=ERRORS)
@@ -182,6 +226,22 @@ def creation_defaults(
 
 
 @router.post(
+    "/inbound-preview",
+    response_model=SuccessEnvelope[PreviewResult, dict],
+    responses={**ERRORS, 429: {"model": ErrorEnvelope}, 502: {"model": ErrorEnvelope}},
+)
+def inbound_preview(request: Request, body: PreviewCommand, svc: Creation, actor: Preview):
+    """按计划票预览普通货件和 ITS，不创建、不占箱。"""
+    if verification_only():
+        raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503)
+    return success_response(
+        request,
+        data=estimate(svc, body, actor.user_id),
+        meta={"source": "walmart_inbound_preview", "estimated": True},
+    )
+
+
+@router.post(
     "/allocation-preview",
     response_model=SuccessEnvelope[AllocationPreview, dict],
     responses=ERRORS,
@@ -202,6 +262,8 @@ def confirm(
     request: Request, body: CreationCommand, svc: Creation, actor: Create, gateway: Gateway
 ):
     """「确认创建」：占箱、记操作，然后立即在任务中心建一次运行发 Walmart。"""
+    if verification_only():
+        raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
     if body.shipment_count > 1 and not has_permission(actor, ACTION + "batch"):
         raise ApiError(code="FORBIDDEN", status_code=403)
     return _response(request, svc.confirm(body, actor.user_id), actor, gateway)
@@ -252,6 +314,8 @@ def recover(
     """retry = 仅重试已证实未发的票；reconcile = 立即回查；labels = 补取箱唛。"""
     if not has_permission(actor, ACTION + body.action):
         raise ApiError(code="FORBIDDEN", status_code=403)
+    if body.action == "retry" and verification_only():
+        raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
     return _response(request, svc.recover(ident, actor.user_id, body.action), actor, gateway)
 
 

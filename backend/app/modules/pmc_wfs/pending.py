@@ -55,6 +55,7 @@ class PendingRow(Strict):
     business_test: bool
     occupied_line_ids: list[UUID]
     available_line_ids: list[UUID]
+    available_by_line: dict[UUID, int] = {}
     blocked_reasons: list[str]
     total_boxes: int = 0
     occupied_boxes: int = 0
@@ -188,6 +189,7 @@ class PendingReader:
                     order=order,
                     business_test=raw.business_test,
                     occupied_line_ids=used,
+                    available_by_line=free if not reasons else {},
                     available_line_ids=[i for i, n in free.items() if n] if not reasons else [],
                     blocked_reasons=reasons,
                     total_boxes=sum(line.boxes for line in lines),

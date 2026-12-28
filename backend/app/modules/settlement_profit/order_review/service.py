@@ -239,6 +239,8 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
     periods = session.scalars(
         statement.order_by(WalmartBillPeriod.report_date.desc(), WalmartBillPeriod.store_id)
     ).all()
+    if not periods:
+        return []
     counts: dict[tuple[str, str], dict[str, int]] = {}
     for store, key, status, count in session.execute(
         select(
@@ -248,6 +250,7 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
             func.count(),
         )
         .where(
+            SettlementOrderReview.store_id.in_(store_ids) if store_ids else true(),
             SettlementOrderReview.row_kind == "order",
             # 已不在账单里、只为保留审核结果的行不计数
             ~SettlementOrderReview.reasons.contains([LINE_NOT_IN_BILL]),
@@ -259,33 +262,38 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
         )
     ).all():
         counts.setdefault((store, key), {})[status] = count
-    versions = {
-        (store, key): (version, calculated)
-        for store, key, version, calculated in session.execute(
+    # 同一批计算的明细共享版本和时间。用局部索引逐组取完整非空键，
+    # 跳过相同批次，避免读取整张明细表。必须先上线 0153 索引。
+    line = SettlementOrderLine
+    fields = (
+        line.store_id,
+        line.period_key,
+        line.source_account_ref,
+        line.calc_version,
+        line.bill_month,
+        line.created_at,
+    )
+    step = select(*fields).where(line.is_current.is_(True)).order_by(*fields).limit(1)
+    if store_ids:
+        step = step.where(line.store_id.in_(store_ids))
+    first = step.subquery()
+    batches = select(first).cte("period_batches", recursive=True)
+    following = step.where(tuple_(*fields) > tuple_(*batches.c)).correlate(batches).lateral()
+    batches = batches.union_all(select(following).select_from(batches).join(following, true()))
+    # 月份沿用所有来源；版本和计算时间仅取主来源，且各自独立求最大值。
+    batch = batches.c
+    primary = batch.source_account_ref == SOURCE_REF
+    stats = {
+        (store, key): (version, calculated, month)
+        for store, key, version, calculated, month in session.execute(
             select(
-                SettlementOrderLine.store_id,
-                SettlementOrderLine.period_key,
-                func.max(SettlementOrderLine.calc_version),
-                func.max(SettlementOrderLine.created_at),
-            )
-            .where(
-                SettlementOrderLine.source_account_ref == SOURCE_REF,
-                SettlementOrderLine.is_current.is_(True),
-            )
-            .group_by(SettlementOrderLine.store_id, SettlementOrderLine.period_key)
-        ).all()
-    }
-    months = {
-        (store, key): month
-        for store, key, month in session.execute(
-            select(
-                SettlementOrderLine.store_id,
-                SettlementOrderLine.period_key,
-                func.max(SettlementOrderLine.bill_month),
-            )
-            .where(SettlementOrderLine.is_current.is_(True))
-            .group_by(SettlementOrderLine.store_id, SettlementOrderLine.period_key)
-        ).all()
+                batch.store_id,
+                batch.period_key,
+                func.max(batch.calc_version).filter(primary),
+                func.max(batch.created_at).filter(primary),
+                func.max(batch.bill_month),
+            ).group_by(batch.store_id, batch.period_key)
+        )
     }
     # 店铺名只从店铺维表取（Rocky 2026-12-01）；维表没有的店铺返回空，页面显示店铺 ID
     names = store_names(session, (p.store_id for p in periods), source_account_ref=SOURCE_REF)
@@ -293,7 +301,7 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
     for period in periods:
         key = (period.store_id, period.report_key)
         by_status = counts.get(key, {})
-        version, calculated = versions.get(key, (None, None))
+        version, calculated, month = stats.get(key, (None, None, None))
         out.append(
             PeriodRead(
                 store_id=period.store_id,
@@ -302,7 +310,7 @@ def list_periods(session: Session, *, store_ids: Sequence[str] = ()) -> list[Per
                 report_date=period.report_date,
                 period_start_date=period.period_start_date,
                 period_end_date=period.period_end_date,
-                bill_month=months.get(key),
+                bill_month=month,
                 line_count=sum(by_status.values()),
                 pending_count=by_status.get("pending", 0),
                 auto_count=by_status.get("auto", 0),

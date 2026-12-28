@@ -19,160 +19,92 @@ from app.modules.data_pages.field_access import (
     ORDER_PROFIT_GROSS_PROFIT_PERMISSION,
 )
 from app.modules.integration_sync.dependencies import require_source_account_scope
-from app.modules.operation_logs.access import LogAccess, owns_sku_sql, require_log_access
+from app.modules.operation_logs.access import LogAccess, require_log_access
 
 router = APIRouter()
 
-_SQL = f"""
-with sku_owners as (
-  -- Names are display/filter values only. Authorization always uses the verified UID.
+# Group every candidate UID before matching the caller. A missing or conflicting
+# UID vetoes the whole SKU, exactly as in owns_sku_sql. Names never grant access.
+_SKU_OWNERS = """
+sku_owners as (
   select pi.source_account_ref, pi.lingxing_sku_code,
          case when count(distinct nullif(btrim(pi.owner_uid), '')) = 1
                    and bool_and(nullif(btrim(pi.owner_uid), '') is not null)
+              then max(btrim(pi.owner_uid)) end as verified_uid,
+         case when nullif(btrim(pi.lingxing_sku_code), '') is not null
                    and count(distinct nullif(btrim(pi.owner_name), '')) = 1
-              then max(nullif(btrim(pi.owner_name), '')) end as name
+              then max(nullif(btrim(pi.owner_name), '')) end as display_name
   from dwd_lingxing_sku_product_info_current pi
   where pi.source_account_ref = any(:accounts)
-    and nullif(btrim(pi.lingxing_sku_code), '') is not null
   group by pi.source_account_ref, pi.lingxing_sku_code
-), current_keys as (
+), assigned as (
+  select o.source_account_ref, o.lingxing_sku_code
+  from sku_owners o
+  join ops_lingxing_owner_user_mappings m
+    on m.source_account_ref = o.source_account_ref and m.owner_uid = o.verified_uid
+  where m.app_user_id = :user_id
+)
+"""
+
+# A visible row always needs a non-archived current listing. The unique
+# (account, store, item) identifies that same listing for the final owner check.
+# Neither historical sales nor a previous author can grant page visibility.
+_SQL = f"""
+with {_SKU_OWNERS}, visible_listings as materialized (
   select l.source_account_ref, l.store_id, l.store_name, l.item_id,
          coalesce(l.msku, '') as msku, coalesce(l.local_sku, '') as sku,
-         coalesce(l.title, '') as title, coalesce(o.name, :unknown_owner) as owner,
-         l.sale_price_amount as price, dates.day::date as log_date
+         coalesce(l.title, '') as title, coalesce(
+           case when o.verified_uid is not null then o.display_name end, :unknown_owner
+         ) as owner,
+         l.sale_price_amount as price
   from mart_listing_management_current l
   left join sku_owners o on o.source_account_ref = l.source_account_ref
     and o.lingxing_sku_code = l.local_sku
-  cross join generate_series(
-    cast(:start as date), cast(:end as date), interval '1 day'
-  ) dates(day)
   where l.source_account_ref = any(:accounts)
-    and (:is_admin or {owns_sku_sql("l")} or exists (
-      select 1 from ops_manual_operation_logs own
-      where own.source_account_ref = l.source_account_ref
-        and own.store_id = l.store_id and own.item_id = l.item_id
-        and own.msku = coalesce(l.msku, '')
-        and own.log_date = dates.day::date
-        and own.created_by_user_id = :user_id
-    ))
-), history_keys as (
-  select source_account_ref, store_id, item_id, msku, event_date as log_date
-  from ops_system_operation_events
+    and (:is_admin or (l.source_account_ref, l.local_sku) in (select * from assigned))
+    and not exists (
+      select 1 from listing_archive_states archive_state
+      where archive_state.listing_id = l.id and archive_state.is_archived is true
+    )
+), zero_stock as (
+  select source_account_ref, store_id, item_id, snapshot_date_la
+  from fact_walmart_listing_inventory_daily
   where source_account_ref = any(:accounts)
-    and event_date between :start and :end
-  union
-  select source_account_ref, store_id, item_id, msku, log_date
+    and snapshot_date_la between :start and :end
+    and wfs_available_quantity = 0
+), current_keys as materialized (
+  select l.*, (cast(:start as date) + dates.day_offset) as log_date
+  from visible_listings l
+  -- Integer bounds let PostgreSQL estimate the actual 1-31 days instead of 1000.
+  cross join generate_series(0, cast(:end as date) - cast(:start as date)) dates(day_offset)
+), latest_manual as (
+  select distinct on (source_account_ref, log_date, store_id, item_id, msku)
+         source_account_ref, log_date, store_id, item_id, msku,
+         log_content, revision, work_type, work_types_json, observe_days, status
   from ops_manual_operation_logs
   where source_account_ref = any(:accounts)
     and log_date between :start and :end
-), archived_keys as (
-  select h.source_account_ref, h.store_id, h.store_id as store_name,
-         h.item_id, h.msku, ''::text as sku, ''::text as title,
-         ''::text as owner, null::numeric as price, h.log_date
-  from history_keys h
-  where not exists (
-    select 1 from mart_listing_management_current l
-    where l.source_account_ref = h.source_account_ref
-      and l.store_id = h.store_id and l.item_id = h.item_id
-      and coalesce(l.msku, '') = h.msku
-  )
-    and (:is_admin or exists (
-      select 1 from mart_daily_sales_item_day d
-      where d.source_account_ref = h.source_account_ref
-        and d.store_id = h.store_id and d.item_id = h.item_id
-        and coalesce(d.msku, '') = h.msku
-        and d.business_date_la = h.log_date
-        and {owns_sku_sql("d")}
-    ) or exists (
-      select 1 from ops_manual_operation_logs own
-      where own.source_account_ref = h.source_account_ref
-        and own.store_id = h.store_id and own.item_id = h.item_id
-        and own.msku = h.msku and own.log_date = h.log_date
-        and own.created_by_user_id = :user_id
-    ))
-), identities as (
-  select * from current_keys
-  union all
-  select * from archived_keys
+    and created_by_user_id = :user_id and source_kind = 'manual'
+  order by source_account_ref, log_date, store_id, item_id, msku, id desc
 ), annotated as (
   select i.*, coalesce(m.log_content, '') as manual_content,
          coalesce(m.revision, 0) as revision,
          coalesce(m.work_type, '其他') as work_type,
          coalesce(m.work_types_json, '[]'::jsonb) as work_types_json,
          m.observe_days, coalesce(m.status, 'draft') as edit_status
-  from identities i
-  left join lateral (
-    select log_content, revision, work_type, work_types_json,
-           observe_days, status
-    from ops_manual_operation_logs m
-    where m.source_account_ref = i.source_account_ref
-      and m.created_by_user_id = :user_id
-      and m.source_kind = 'manual'
-      and m.log_date = i.log_date
-      and m.store_id = i.store_id and m.item_id = i.item_id
-      and m.msku = i.msku
-    order by m.id desc limit 1
-  ) m on true
+  from current_keys i
+  left join latest_manual m using (source_account_ref, log_date, store_id, item_id, msku)
 ), filtered as (
   select a.* from annotated a
-  -- Keep the final ownership check for ordinary users, including prior authors.
-  where (:is_admin or
-    exists (
-      select 1
-      from mart_listing_management_current l
-      where l.source_account_ref = a.source_account_ref
-        and l.store_id = a.store_id
-        and l.item_id = a.item_id
-        and coalesce(l.msku, '') = a.msku
-        and {owns_sku_sql("l")}
-    )
-    or (
-      not exists (
-        select 1
-        from mart_listing_management_current current_l
-        where current_l.source_account_ref = a.source_account_ref
-          and current_l.store_id = a.store_id
-          and current_l.item_id = a.item_id
-          and coalesce(current_l.msku, '') = a.msku
-      )
-      and exists (
-        select 1
-        from mart_daily_sales_item_day d
-        where d.source_account_ref = a.source_account_ref
-          and d.store_id = a.store_id
-          and d.item_id = a.item_id
-          and coalesce(d.msku, '') = a.msku
-          and d.business_date_la = a.log_date
-          and {owns_sku_sql("d")}
-      )
-    )
-  )
-    and (:owners_empty or a.owner = any(:owners))
+  where (:owners_empty or a.owner = any(:owners))
     -- OPLOG_DATED_WFS_SNAPSHOT_FILTER_V2
-    -- Archive state remains the current Listing archive state.
-    -- Historical WFS stock must come from its exact LA snapshot date.
-    and exists (
-        select 1
-        from mart_listing_management_current listing_visible
-        where listing_visible.source_account_ref = a.source_account_ref
-          and listing_visible.store_id = a.store_id
-          and listing_visible.item_id = a.item_id
-          and coalesce(listing_visible.msku, '') = a.msku
-          and not exists (
-              select 1
-              from listing_archive_states archive_state
-              where archive_state.listing_id = listing_visible.id
-                and archive_state.is_archived is true
-          )
-    )
     and not exists (
         select 1
-        from fact_walmart_listing_inventory_daily inventory_day
+        from zero_stock inventory_day
         where inventory_day.source_account_ref = a.source_account_ref
           and inventory_day.store_id = a.store_id
           and inventory_day.item_id = a.item_id
           and inventory_day.snapshot_date_la = a.log_date
-          and inventory_day.wfs_available_quantity = 0
     )
     and (:stores_empty or a.store_name = any(:stores))
     and (:works_empty or a.work_type = any(:works))
@@ -288,7 +220,14 @@ def query_rows(
             text(
                 _SQL
                 + """
-        select f.*, count(*) over() as page_total,
+        -- Only fetch counters and links for this page, never for skipped rows.
+        , page_rows as (
+          select f.*, count(*) over() as page_total
+          from filtered f
+          order by f.log_date desc, f.source_account_ref, f.store_id, f.item_id, f.msku
+          limit :limit offset :offset
+        )
+        select f.*,
           (select count(*) from ops_system_operation_events e
            where e.source_account_ref = f.source_account_ref
              and e.event_date = f.log_date
@@ -309,10 +248,8 @@ def query_rows(
            where k.source_account_ref = f.source_account_ref
              and k.store_id = f.store_id and k.item_id = f.item_id
              and k.entry_type = 'ad') as ad_url
-        from filtered f
-        order by f.log_date desc, f.source_account_ref,
-                 f.store_id, f.item_id, f.msku
-        limit :limit offset :offset
+        from page_rows f
+        order by f.log_date desc, f.source_account_ref, f.store_id, f.item_id, f.msku
         """
             ),
             params,
@@ -348,7 +285,7 @@ def query_rows(
         historic = (
             session.execute(
                 text(f"""
-                with selected as (
+                with {_SKU_OWNERS}, selected as (
                     select x.day::date as day,
                            x.account, x.store, x.item, x.msku
                     from jsonb_to_recordset(cast(:keys as jsonb))
@@ -371,7 +308,7 @@ def query_rows(
                              and l.store_id = s.store
                              and l.item_id = s.item
                              and coalesce(l.msku, '') = s.msku
-                             and {owns_sku_sql("l")}
+                             and (l.source_account_ref, l.local_sku) in (select * from assigned)
                        )
                        or exists (
                            select 1
@@ -381,7 +318,7 @@ def query_rows(
                              and d.item_id = s.item
                              and coalesce(d.msku, '') = s.msku
                              and d.business_date_la = s.day
-                             and {owns_sku_sql("d")}
+                             and (d.source_account_ref, d.local_sku) in (select * from assigned)
                        )
                 )
                 select
@@ -413,6 +350,7 @@ def query_rows(
             """),
                 {
                     "keys": dumps(keys, ensure_ascii=False),
+                    "accounts": allowed,
                     "is_admin": access.is_admin,
                     "user_id": access.user_id,
                 },

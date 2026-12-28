@@ -1,5 +1,7 @@
 # 待创建货件 SOP（PMC → WFS → 待创建货件）
 
+> 生产验证版本仅开放装箱修正、拆箱、地址管理、货件类型和本地分箱核对。装箱修改同步仓库，新增地址保存到本店。确认创建与重试返回 409 WFS_WRITE_PAUSED，真实分仓预览暂时返回 503 WFS_PREVIEW_UNAVAILABLE。后续开通需重新发布。
+
 适用页面：`/pmc/wfs/pending-packing`（页面键 `pmc_wfs_pending_packing`）。页面帮助：`/help/pmc-wfs-pending-creation.html`。后端接口前缀：`/api/pmc/wfs/pending-packing`（保持 `/rows`、`/options`、`/creation-defaults`、`/allocation-preview`、`/creation-operations`、`/creation-operations/{id}`、`/creation-operations/{id}/actions`、`/creation-operations/{id}/labels/{shipment_id}` 及 `/print`）。
 
 本页只调用同源后端接口；前端不直接连接 Walmart、领星、SSH 或任何外部服务，不新增业务路由。后端返回 `{ success, data, error, meta, request_id }`，能力与状态以后端 `meta` / 字段为唯一依据。
@@ -10,6 +12,14 @@
 - **货件行**：已确认创建的票和货件。展示单号、货件号、FC、箱唛状态、打印次数、领星发货状态（SP 单号、物流商编号、运单等）。
 - **起算日**：只列打包完成日期不早于 `meta.pending_from` 的打包单；更早历史单不列入、不补建。
 - 保留现有布局、筛选（店铺、状态、打包完成日期、关键字、只看测试单、重置）、统计卡、表格、创建弹窗和创建记录。
+
+## 预览分仓
+
+在原创建弹窗选择本店地址、预计到仓日和发货箱数，点击「预览分仓」。单票直接获取结果。多票时选好计划票，再点「预览本票」。本操作会把本票商品、数量、地址和日期发给 Walmart 试算，不占箱、不生成真实货件。
+
+左侧为普通货件，右侧为 ITS。核对预计目的仓、每个 SKU 分配件数和 ITS 转运费。未提供表示平台未返回方案或费用，不代表免费。分仓和费用可能在正式建单时改变。
+
+关闭后可调整地址、日期或箱数，再次点击获取新结果。测试单只能做本地测试。预览失败请先核对店铺权限、商品和箱规，限流时请稍后再试。请勿使用确认创建来测试预览。
 
 ## 2. 权限矩阵
 

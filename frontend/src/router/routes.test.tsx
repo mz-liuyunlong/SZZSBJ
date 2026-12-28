@@ -88,6 +88,16 @@ vi.mock("@/pages/sales/OrderProfitPage", () => ({
   ),
 }));
 
+vi.mock("@/pages/sales/performance-report/PerformanceReportPage", () => ({
+  default: ({ page }: { page: { key: string; status: string; title: string } }) => (
+    <section aria-label="运营业绩报表页面壳">
+      <h1 aria-label="当前页面">{page.title}</h1>
+      <span>{page.key}</span>
+      <span aria-label={`页面状态：${page.status}`}>{page.status}</span>
+    </section>
+  ),
+}));
+
 
 
 vi.mock("@/pages/operations/OperationLogPage", () => ({
@@ -335,7 +345,7 @@ it("uses the approved product page shells for their resolved navigation pages", 
     expect(screen.getByLabelText("当前路径")).toHaveTextContent("/sales/daily-sales");
 
     unmount();
-    renderRoutes("/sales/order-profit", true);
+    const profitView = renderRoutes("/sales/order-profit", true);
     expect(screen.getByRole("region", { name: "订单利润页面壳" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "当前页面" })).toHaveTextContent("订单利润");
     expect(screen.getByText("sales_order_profit")).toBeVisible();
@@ -343,6 +353,47 @@ it("uses the approved product page shells for their resolved navigation pages", 
     expect(screen.queryByRole("region", { name: "统一占位页" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "每日销售页面壳" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("当前路径")).toHaveTextContent("/sales/order-profit");
+
+    profitView.unmount();
+    renderRoutes("/sales/performance-report", true);
+    expect(screen.getByRole("region", { name: "运营业绩报表页面壳" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "当前页面" })).toHaveTextContent("运营业绩报表");
+    expect(screen.getByText("sales_performance_report")).toBeVisible();
+    expect(screen.getByLabelText("页面状态：building")).toHaveTextContent("building");
+    expect(screen.getByLabelText("当前路径")).toHaveTextContent("/sales/performance-report");
+  });
+
+  it("guards direct 运营业绩报表 route with both report and order-profit page permissions", () => {
+    const renderForPermissions = (permissions: string[]) => render(
+      <MemoryRouter initialEntries={["/sales/performance-report"]} useTransitions={false}>
+        <AppRoutes
+          mockLoggedIn
+          currentUser={{ ...DEFAULT_AUTH_USER, permissions }}
+          onLogin={vi.fn()}
+          onLogout={vi.fn()}
+        />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+
+    const reportOnly = renderForPermissions(["page:sales:performance-report:view"]);
+    expect(screen.queryByRole("region", { name: "运营业绩报表页面壳" }))
+      .not.toBeInTheDocument();
+    expect(screen.getByLabelText("当前路径")).not.toHaveTextContent("/sales/performance-report");
+    reportOnly.unmount();
+
+    const orderProfitOnly = renderForPermissions(["page:sales:order-profit:view"]);
+    expect(screen.queryByRole("region", { name: "运营业绩报表页面壳" }))
+      .not.toBeInTheDocument();
+    expect(screen.getByLabelText("当前路径")).not.toHaveTextContent("/sales/performance-report");
+    orderProfitOnly.unmount();
+
+    renderForPermissions([
+      "page:sales:performance-report:view",
+      "page:sales:order-profit:view",
+    ]);
+    expect(screen.getByRole("region", { name: "运营业绩报表页面壳" })).toBeVisible();
+    expect(screen.getByLabelText("当前路径")).toHaveTextContent("/sales/performance-report");
   });
 
 

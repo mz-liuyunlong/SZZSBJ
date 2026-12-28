@@ -107,7 +107,8 @@ PRP：`PRPs/pmc-wfs-shipment-board-pr4.md`；接口：`docs/api/pmc-wfs-shipment
 | `gov_wfs_board_publications`（0133） | 每次计算一行（published / failed），`is_current` 部分唯一索引保证最多一份当前；已发布留 7 份、失败留 7 天 | candidate |
 | `mart_wfs_shipment_board` / `mart_wfs_shipment_item_board` / `mart_wfs_product_board`（0133） | 由 `ods_lingxing_wfs_shipments` / `_items`、`ods_lingxing_shipping_lists` / `_items`、WFS 成本计价流水「货件补货」行、新系统建货件记录算出，按来源账号及店铺隔离，按发布版本整批替换；外键 CASCADE 到发布表；只有件数 / 日期 / 状态，无价格 | candidate |
 | Celery beat `pmc-wfs-shipment-board-tick`（`pmc_wfs.shipment_board_tick`，integration 队列，300 秒） | 有来源新同步或换天才重算；advisory lock 防并发 | candidate |
-| `GET /api/pmc/wfs/shipments`、`/shipments/{store_id}/{shipment_id}`、`/products`、`/board/meta` | 只读当前发布；`page:pmc:wfs-shipment-board:view` + 来源账号范围 + 店铺数据范围 | candidate |
+| `POST /api/pmc/wfs/pending-packing/inbound-preview` | 单票试算普通货件和 ITS，经公共网关 wfs_inbound_preview，要求页面查看和 preview 或 create、账号及店铺范围。无业务写入。[决策](../data-sources/decisions/pmc-wfs-inbound-preview-decision.md) | testing |
+| `GET /api/pmc/wfs/shipments`、`/shipments/{store_id}/{shipment_id}`、`/products`、`/board/meta` | 只读当前发布与 dim_lingxing_stores 店铺名称；`page:pmc:wfs-shipment-board:view` + 来源账号范围 + 店铺数据范围 | candidate |
 
 ## 2026-12-16 WFS 费用证据只读展示（基础联动补充，candidate）
 
@@ -922,3 +923,11 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 ### 日记账手工编辑（codex/journal-manual-edit）
 
 仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
+
+### ALERT-03A 运营业绩日周月报
+
+GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期日行，按账号、店铺、本人绑定及字段权限过滤后仅汇总已有 USD，异常币种仅提示，不换汇。无外部调用、写库或新表。见[来源决策](../data-sources/decisions/sales-performance-report-decision.md)、[接口](../delivery/alert-03a-api.md)及[交接](../delivery/alert-03a-handoff.md)。
+
+### 告警投递重试（#556 后续修复）
+
+五个 alert_scripts 任务复用 ops_alert_script_runs.summary 保存当日已确认的投递 UUID、尝试次数、失败及去重数量。ops_alert_script_marks 中 ARR-05-ACK 记录目标和商品组合的回执，ARR-05 表示商品已获全部当前目标确认。无新表、接口或权限。见[投递与回滚说明](../delivery/alert-delivery-retry.md)。

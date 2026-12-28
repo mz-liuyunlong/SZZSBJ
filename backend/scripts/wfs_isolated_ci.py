@@ -111,7 +111,7 @@ def main():
             cases = xml.findall(".//testcase")
             expected = (
                 21
-                if (backend / "alembic/versions/20261226_0155_base_data_capture.py").exists()
+                if (backend / "alembic/versions/20261226_0157_base_data_capture.py").exists()
                 else 19
             )
             core = sum(

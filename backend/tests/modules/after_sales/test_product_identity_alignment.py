@@ -37,6 +37,11 @@ def test_product_risk_sales_join_uses_store_item_msku_and_same_date_window() -> 
 
     sql, params = session.calls[0]
     assert "group by m.store_id, m.item_id, m.msku" in sql
+    assert "distinct on (i.source_account_ref, i.lingxing_sku_code)" in sql
+    assert "names.source_account_ref = r.source_account_ref" in sql
+    assert "names.lingxing_sku_code = r.local_sku" in sql
+    assert "coalesce(nullif(p.product_name,''), nullif(pic.product_name,''))" in sql
+    assert "case when nullif(p.product_name,'') is not null then 0 else 1 end" in sql
     assert "s.store_id = r.store_id" in sql
     assert "s.item_id = r.item_id" in sql
     assert "s.msku = r.msku" in sql

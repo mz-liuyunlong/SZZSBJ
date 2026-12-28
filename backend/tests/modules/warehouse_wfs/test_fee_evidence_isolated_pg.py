@@ -312,8 +312,8 @@ def test_protected_wfs_history(isolated_session, monkeypatch):
     if not root.exists():
         root = Path(__file__).resolve().parents[3] / "alembic/versions"
     with Operations.context(MigrationContext.configure(s.connection())):
-        run_path(str(next(root.glob("20261226_0152_base_data_linkage.py"))))["upgrade"]()
-        migration = run_path(str(next(root.glob("20261226_0153_wfs_operating_rates.py"))))
+        run_path(str(next(root.glob("20261226_0154_base_data_linkage.py"))))["upgrade"]()
+        migration = run_path(str(next(root.glob("20261226_0155_wfs_operating_rates.py"))))
         migration["upgrade"]()
         migration["downgrade"]()
         migration["upgrade"]()
@@ -458,7 +458,7 @@ def test_two_workers_and_new_generation(isolated_session, monkeypatch):
             db.execute(text(f"SET search_path TO {schema}"))
             db.execute(text("SET lock_timeout='2s'"))
         with Operations.context(MigrationContext.configure(a.connection())):
-            run_path(str(next(root.glob("20261226_0152_base_data_linkage.py"))))["upgrade"]()
+            run_path(str(next(root.glob("20261226_0154_base_data_linkage.py"))))["upgrade"]()
         a.commit()
         try:
 

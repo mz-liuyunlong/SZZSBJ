@@ -38,6 +38,7 @@ TASK_IMPORTS = (
     "app.modules.ai_runtime.tasks",
     "app.modules.new_products.unified_tasks",
     "app.modules.new_products.sku_progress_tasks",
+    "app.modules.alert_scripts.tasks",
     "app.modules.pmc_wfs.board_tasks",
 )
 
@@ -56,6 +57,7 @@ TASK_ROUTES = {
     "walmart_bills.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
     "wfs_fees.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
     "settlement_profit.*": {"queue": INTEGRATION_QUEUE, "routing_key": INTEGRATION_QUEUE},
+    "alert_scripts.*": {"queue": NOTIFICATION_QUEUE, "routing_key": NOTIFICATION_QUEUE},
     "integration_sync.*": {
         "queue": INTEGRATION_QUEUE,
         "routing_key": INTEGRATION_QUEUE,
@@ -177,6 +179,28 @@ def create_celery_app(
             "settlement-order-review-recalc-sweep": {
                 "task": "settlement_profit.order_review_recalc_sweep",
                 "schedule": 600.0,
+            },
+            # 告警脚本第一批（见 app/modules/alert_scripts）。
+            # 全部使用 UTC：01:00 UTC = 09:00 台北时间。
+            "alert-scripts-sale-no-order": {
+                "task": "alert_scripts.sale_no_order",
+                "schedule": crontab(hour=1, minute=0),
+            },
+            "alert-scripts-sale-low-margin": {
+                "task": "alert_scripts.sale_low_margin",
+                "schedule": crontab(hour=1, minute=45, day_of_week="1,4"),
+            },
+            "alert-scripts-wfs-arrival": {
+                "task": "alert_scripts.wfs_arrival",
+                "schedule": crontab(hour=1, minute=20),
+            },
+            "alert-scripts-wfs-no-ads": {
+                "task": "alert_scripts.wfs_no_ads",
+                "schedule": crontab(hour=1, minute=30),
+            },
+            "alert-scripts-prod-09": {
+                "task": "alert_scripts.prod_09",
+                "schedule": crontab(hour=1, minute=50, day_of_week="1,4"),
             },
         },
     )

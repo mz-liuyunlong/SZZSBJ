@@ -924,7 +924,8 @@ class OperationPlanRepository:
     def _listing_store_cte_sql(self) -> str:
         """Current store membership for item-level plans in the selected period."""
         return f"""
-            listing_store_memberships as (
+            -- Reuse the authorized period membership for every product on the page.
+            listing_store_memberships as materialized (
                 select
                     trim(l.item_id::text) as item_id,
                     trim(l.store_id::text) as store_id,
