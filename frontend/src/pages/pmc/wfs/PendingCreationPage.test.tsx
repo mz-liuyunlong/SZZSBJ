@@ -502,10 +502,14 @@ const openRecords = async () => {
   return screen.findByRole("dialog");
 };
 const openRecordsForPk = async (pk: string) => {
-  const cell = await screen.findByText(pk);
-  const row = cell.closest("tr");
-  expect(row).toBeTruthy();
-  fireEvent.click(within(row!).getByRole("button", { name: "创建记录" }));
+  // 同一打包单可按箱规展示多行，每行都应有唯一的整单记录入口。
+  const cells = await screen.findAllByText(pk);
+  const buttons = cells.map(cell => {
+    const row = cell.closest("tr");
+    expect(row).toBeTruthy();
+    return within(row!).getByRole("button", { name: "创建记录" });
+  });
+  fireEvent.click(buttons[buttons.length - 1]);
   return screen.findByRole("dialog");
 };
 const openCreateDialog = async (pk = "PK-TEST-0002") => {
