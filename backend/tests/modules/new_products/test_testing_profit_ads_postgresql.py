@@ -6,14 +6,14 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import create_engine, text
 
-from app.core.config import Settings, SettingsError, get_test_database_url
+from app.core.config import SettingsError, get_settings, get_test_database_url
 from app.modules.approvals.workbench_purchase_read import _page_sql
 from app.modules.new_products.testing_profit import _ADS_SQL, keys_json, scoped_keys
 
 
 def test_page_aggregation_retains_empty_and_partial_spend():
     try:
-        url = get_test_database_url(Settings())
+        url = get_test_database_url(get_settings())
     except SettingsError:
         pytest.skip("Requires an isolated PostgreSQL test database")
     engine = create_engine(url)
@@ -65,7 +65,7 @@ def test_progress_jit_setting_ends_with_read_transaction():
     from app.modules.new_products.sku_progress_router import _progress_read
 
     try:
-        url = get_test_database_url(Settings())
+        url = get_test_database_url(get_settings())
     except SettingsError:
         pytest.skip("Requires an isolated PostgreSQL test database")
     engine = create_engine(url)

@@ -100,7 +100,7 @@ def test_no_cross_role_or_personal_scope_escalation(monkeypatch):
     assert check(actor("*"), session) == actor("*")
 
 
-def test_pmc_no_effect_without_specific_permission():
+def test_pmc_no_effect_without_specific_permission(pmc_test_env):
     service = MagicMock()
     body = MagicMock(shipment_count=2)
     user = actor(pending_router.VIEW_PERMISSION, pending_router.CREATE_PERMISSION)

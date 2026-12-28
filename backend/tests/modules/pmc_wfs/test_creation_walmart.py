@@ -36,7 +36,7 @@ NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def synthetic_store_route(monkeypatch):
+def synthetic_store_route(monkeypatch, pmc_test_env):
     """HK9901 is a made-up store: give it a route for this module only (documentation-range
     address, no credential), so no test names a real store (#413 review P3-1)."""
     monkeypatch.setitem(walmart_gateway_routes.STORE_ROUTES, STORE, (STORE, "192.0.2.1"))

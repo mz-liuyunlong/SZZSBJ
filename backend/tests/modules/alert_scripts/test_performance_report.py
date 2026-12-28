@@ -310,3 +310,19 @@ def test_invalid_window(session, code, start, end):
     with pytest.raises(ValueError):
         report(session, [], code=code, start=start, end=end)
     session.scalars.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "actor", [Principal("42", is_super_admin=True), Principal("42", frozenset({"*"}))]
+)
+def test_report_scope_preserves_global_access(session, actor):
+    from app.modules.alert_scripts.report_scope import scopes
+
+    assert scopes(session, actor) == (frozenset({"a", "b"}), {"*"})
+
+
+def test_report_scope_uses_effective_store_grants(session):
+    from app.modules.alert_scripts.report_scope import scopes
+
+    with patch.object(RbacRepository, "resolve_business_scope", side_effect=[{"a"}, {"s1"}]):
+        assert scopes(session, FULL) == (frozenset({"a"}), {"s1"})
