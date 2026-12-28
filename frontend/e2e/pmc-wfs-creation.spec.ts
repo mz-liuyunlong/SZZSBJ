@@ -2930,22 +2930,62 @@ test("按箱规拆箱可单选第二行或多选，预览只传所选箱规", as
   await expect(page.getByText(/已选 1 单.*可建 5 箱/)).toBeVisible();
   await firstRow.getByRole("checkbox").uncheck();
   await secondRow.getByRole("button", { name: /拆\s*箱/ }).click();
-  const first = page.getByLabel("第1行本次发货箱数");
-  const second = page.getByLabel("第2行本次发货箱数");
-  const confirm = page.getByRole("button", { name: "确认拆箱" });
-  for (const invalid of ["4", "1.5", "-1"]) {
-    await second.fill(invalid);
+  const modal = page.getByRole("dialog");
+  const input = modal.getByLabel("本次发货箱数");
+  const confirm = modal.getByRole("button", { name: "确认拆箱" });
+  await expect(modal.getByRole("spinbutton")).toHaveCount(1);
+  await expect(modal).not.toContainText("20.00 × 30.00 × 50.00");
+  for (const invalid of ["3", "4", "1.5", "-1", "0"]) {
+    await input.fill(invalid);
     await expect(confirm).toBeDisabled();
   }
-  await second.fill("2");
-  await first.fill("1");
-  await expect(page.getByText("本次 3 箱 / 29 件 · 剩余 2 箱 / 17 件")).toBeVisible();
-  await first.clear();
-  await expect(page.getByText("本次 2 箱 / 24 件 · 剩余 3 箱 / 22 件")).toBeVisible();
+  await input.fill("2");
+  await expect(modal).toContainText("本次 2 箱 / 24 件 · 剩余 1 箱 / 12 件");
   await confirm.click();
+  await expect(modal).toHaveCount(0);
+  await firstRow.getByRole("checkbox").check();
+  await firstRow.getByRole("button", { name: /拆\s*箱/ }).click();
+  await expect(input).toHaveValue("");
+  await input.fill("1");
+  await confirm.click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.getByText(/已选 1 单.*可建 3 箱/)).toBeVisible();
+  await firstRow.getByRole("button", { name: /拆\s*箱/ }).click();
+  await modal.getByText("恢复本箱规全部").click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.getByText(/已选 1 单.*可建 4 箱/)).toBeVisible();
+  await firstRow.getByRole("checkbox").uncheck();
+  await expect(secondRow.getByRole("checkbox")).toBeChecked();
   await page.getByRole("button", { name: "创建 WFS 货件" }).click();
   await expect(page.getByText("毛重 7.00 kg", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "核对分箱" }).click();
   await expect.poll(() => requests.find(r => r.path.endsWith("/allocation-preview"))?.body)
     .toMatchObject({ selected_boxes: 2, selected_lines: [{ line_id: "l2", boxes: 2 }] });
+});
+
+test("按箱规分组，11 箱只拆当前行，另 1 箱不能拆", async ({ page }) => {
+  const row = pendingRow();
+  const pending = row.pending as { order: Record<string, unknown> };
+  pending.order.sku = row.sku;
+  Object.assign(pending, { available_by_line: { l1: 11, l2: 1 }, available_boxes: 12, available_units: 200, total_boxes: 12 });
+  pending.order.box_set = { version: 1, lines: [
+    { id: "l1", line_no: 1, boxes: 11, units_per_box: 17, length_cm: 42, width_cm: 32, height_cm: 34.5, gross_weight_kg: "22.4" },
+    { id: "l2", line_no: 2, boxes: 1, units_per_box: 13, length_cm: 38, width_cm: 37, height_cm: 26, gross_weight_kg: "17.2" },
+  ] };
+  await installApi(page, { rows: [row], permissions: [VIEW, ACT("create"), ACT("preview")] });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const first = page.getByRole("row").filter({ hasText: "42.00 × 32.00 × 34.50" });
+  const last = page.getByRole("row").filter({ hasText: "38.00 × 37.00 × 26.00" });
+  await expect(first.locator('td[rowspan="2"]').getByText("2 种箱规")).toBeVisible();
+  await expect(last.getByText("1 / 13", { exact: true })).toBeVisible();
+  await expect(last.getByRole("button", { name: /拆\s*箱/ })).toHaveCount(0);
+  await first.getByRole("button", { name: /拆\s*箱/ }).click();
+  const modal = page.getByRole("dialog");
+  await expect(modal).toContainText("PK-TEST-0001 · TEST-SKU");
+  await expect(modal).toContainText("可建 11 箱 / 187 件");
+  await expect(modal).not.toContainText("38.00 × 37.00 × 26.00");
+  await modal.getByLabel("本次发货箱数").fill("11");
+  await expect(modal.getByRole("button", { name: "确认拆箱" })).toBeDisabled();
+  await modal.getByLabel("本次发货箱数").fill("10");
+  await expect(modal).toContainText("本次 10 箱 / 170 件 · 剩余 1 箱 / 17 件");
 });

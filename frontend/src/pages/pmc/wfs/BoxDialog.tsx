@@ -3,51 +3,53 @@ import { useRef, useState } from "react";
 import { warehouseError, writeWarehouseOrder } from "../domestic-warehouse/packing/packingWarehouseApi";
 import type { PendingRow } from "./pendingCreationApi";
 
-type Props = { row: PendingRow; action: "edit" | "split"; close: () => void; save: (byLine: Record<string, number>) => void; updated: () => void };
+type Props = { lineId?: string; row: PendingRow; action: "edit" | "split"; close: () => void; save: (byLine: Record<string, number>) => void; updated: () => void };
 const fields = { length_cm: "长 (cm)", width_cm: "宽 (cm)", height_cm: "高 (cm)", gross_weight_kg: "单箱毛重 (kg)" };
 type Field = keyof typeof fields;
 const keys = Object.keys(fields) as Field[];
 
-export default function BoxDialog({ row, action, close, save, updated }: Props) {
-  const { order, available_boxes: total } = row;
-  const [chosen, setChosen] = useState<Record<string, number | null>>(row.selected_by_line ?? {});
+export default function BoxDialog({ row, lineId, action, close, save, updated }: Props) {
+  const { order } = row;
+  const source = order.box_set?.lines;
+  const target = source?.length === 1 ? source[0].id : lineId;
+  const [chosen, setChosen] = useState<number | null>(target ? row.selected_by_line?.[target] ?? null : null);
   const [lines, setLines] = useState(() => [...(order.box_set?.lines ?? [])].sort((a, b) => a.line_no - b.line_no));
   const retry = useRef<{ key: string; signature: string } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (action === "split") {
     const fmt = (v: unknown) => Number(v) > 0 ? Number(v).toFixed(2) : "—";
-    const rows = lines.map((line) => {
-      const available = row.available_by_line?.[line.id] ?? 0;
-      const count = chosen[line.id] ?? 0;
-      return { ...line, available, count, invalid: !Number.isInteger(count) || count < 0 || count > available };
-    });
-    const n = rows.reduce((sum, l) => sum + l.count, 0);
-    const units = rows.reduce((sum, l) => sum + l.count * l.units_per_box, 0);
-    const allUnits = rows.reduce((sum, l) => sum + l.available * l.units_per_box, 0);
-    const valid = n > 0 && n < total && n <= 9999 && !rows.some((l) => l.invalid);
-    const selected = Object.fromEntries(rows.filter((l) => l.count > 0).map((l) => [l.id, l.count]));
+    const line = lines.find(l => l.id === target);
+    if (!line) return null;
+    const total = row.available_by_line?.[line.id] ?? 0;
+    if (total <= 1) return null;
+    const max = Math.min(total - 1, 9999);
+    const n = chosen ?? 0;
+    const units = n * line.units_per_box;
+    const allUnits = total * line.units_per_box;
+    const valid = Number.isInteger(n) && n >= 1 && n <= max;
+    const others = { ...row.selected_by_line };
+    delete others[line.id];
     return <Modal open width={800} title="拆箱" okText="确认拆箱" cancelText="取消" onCancel={close}
-      okButtonProps={{ disabled: !valid }} onOk={() => valid && save(selected)}>
+      okButtonProps={{ disabled: !valid }} onOk={() => valid && save({ ...others, [line.id]: n })}>
       <Space wrap><strong>{order.pk} · {order.sku}</strong>可建 {total} 箱 / {allUnits} 件
-        {row.selected_boxes && <Button type="link" onClick={() => save({})}>恢复全部</Button>}</Space>
-      <p>按箱规填写本次发货箱数，留空或填 0 表示不选。整单发货无需拆箱。</p>
-      <Table size="small" pagination={false} scroll={{ x: 680 }} rowKey="id" dataSource={rows} columns={[
+        {row.selected_by_line?.[line.id] && <Button type="link" onClick={() => save(others)}>恢复本箱规全部</Button>}</Space>
+      <p>仅调整当前箱规。全部发货时，直接勾选该行即可。</p>
+      <Table size="small" pagination={false} scroll={{ x: 680 }} rowKey="id" dataSource={[line]} columns={[
         { title: "箱规（长 × 宽 × 高）", render: (_, l) => <>{[l.length_cm, l.width_cm, l.height_cm].map(fmt).join(" × ")} cm
           <div><Typography.Text type="secondary">第 {l.line_no} 行 · {fmt(l.gross_weight_kg)} kg/箱</Typography.Text></div></> },
         { title: "每箱件数", dataIndex: "units_per_box", align: "right" },
         { title: "总箱数", dataIndex: "boxes", align: "right" },
-        { title: "可用箱数", dataIndex: "available", align: "right" },
-        { title: "本次发货箱数", align: "center", render: (_, l) =>
-          <InputNumber aria-label={rows.length === 1 ? "本次发货箱数" : `第${l.line_no}行本次发货箱数`}
-            placeholder="0" disabled={!l.available} value={chosen[l.id] ?? null}
-            onChange={(v) => setChosen({ ...chosen, [l.id]: v })} status={l.invalid ? "error" : undefined} /> },
-        { title: "剩余箱数", align: "right", render: (_, l) => l.invalid ? "—" : l.available - l.count },
+        { title: "可用箱数", render: () => total, align: "right" },
+        { title: "本次发货箱数", align: "center", render: () =>
+          <InputNumber aria-label="本次发货箱数" placeholder={`1–${max}`} value={chosen}
+            onChange={setChosen} status={chosen !== null && !valid ? "error" : undefined} /> },
+        { title: "剩余箱数", align: "right", render: () => chosen === null || valid ? total - n : "—" },
       ]} />
       <div style={{ marginTop: 12 }}>
         {valid ? <Alert type="info" message={`本次 ${n} 箱 / ${units} 件 · 剩余 ${total - n} 箱 / ${allUnits - units} 件`} /> :
-          <Typography.Text type={rows.some(l => l.invalid) || n >= total || n > 9999 ? "danger" : "secondary"}>
-            {rows.some(l => l.invalid) ? "每行须填非负整数，不能超过该箱规可用箱数。" : `本次合计可选 1 至 ${Math.min(total - 1, 9999)} 箱。`}
+          <Typography.Text type={chosen !== null ? "danger" : "secondary"}>
+            本箱规可拆 1 至 {max} 箱，请填写整数。
           </Typography.Text>}
       </div>
     </Modal>;
