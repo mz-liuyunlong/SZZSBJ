@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { integrationRunDisplayStatus } from "../integrationSyncTaskApi";
-import { WfsProgress } from "./WfsReportProgress";
+import { reportEvents, reportSummary, syncProgress } from "./wfsReportDetails";
+import { WfsBatch, WfsProgress } from "./WfsReportProgress";
 
 it("keeps a successful WFS dispatch separate from a confirmed import", () => {
   const run = {
@@ -45,4 +46,30 @@ it("shows a ready report separately from platform generation", () => {
   }]} />);
   expect(html).toContain("待下载");
   expect(html).not.toContain("等待平台生成");
+});
+
+it("separates batch counts, zero new rows and pending downloads", () => {
+  const imported = {
+    store_code: "CN9901", report_type: "SETTLEMENT", period_start: "2026-11-13",
+    period_end: "2026-12-27", status: "imported", error_code: null, next_action_at: null,
+    submitted_at: "2026-12-28T00:00:00Z", finished_at: "2026-12-28T01:31:00Z",
+    rows_new: 0, rows_duplicate: 517,
+  };
+  const rows = [imported, { ...imported, store_code: "HK9902", status: "submitted",
+    download_ready: true, finished_at: null, rows_new: null, rows_duplicate: null }];
+  expect(syncProgress(rows)).toBe("进行中");
+  expect(syncProgress([imported])).toBe("已完成");
+  expect(syncProgress([{ ...imported, status: "empty" }])).toBe("已完成");
+  expect(syncProgress([...rows, { ...imported, status: "failed" }])).toBe("需关注");
+  expect(syncProgress([])).toBe("已调度");
+  expect(reportSummary(rows)).toContain("2 家店 · 2 份报表");
+  expect(reportSummary(rows)).toContain("待下载 1");
+  expect(reportSummary([imported, { ...imported, report_type: "WFS_STORAGE_FEE" }]))
+    .toContain("1 家店 · 2 份报表");
+  const html = renderToStaticMarkup(<WfsBatch rows={rows} />);
+  for (const text of ["CN9901", "HK9902", "0 / 517", "— / —", "09:31", "待下载"])
+    expect(html).toContain(text);
+  expect(reportEvents(rows).map(e => e.label)).toEqual([
+    "CN9901 · 结算 · 已提交", "HK9902 · 结算 · 已提交", "CN9901 · 结算 · 已入库",
+  ]);
 });

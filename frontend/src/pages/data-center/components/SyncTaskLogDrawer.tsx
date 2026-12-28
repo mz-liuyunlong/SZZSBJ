@@ -1,4 +1,5 @@
-import { WfsProgress } from "./WfsReportProgress";
+import { reportEvents, reportSummary, syncProgress } from "./wfsReportDetails";
+import { WfsBatch, WfsProgress } from "./WfsReportProgress";
 import { wfsOrderReviewCode } from "@/pages/data-center/wfsOrderReview";
 import {
   Alert,
@@ -65,6 +66,9 @@ interface SyncTaskLogDrawerProps {
 }
 
 const statusColors: Record<SyncTaskStatus, string> = {
+  进行中: "processing",
+  已完成: "success",
+  需关注: "warning",
   已调度: "blue",
   成功: "success",
   失败: "error",
@@ -254,6 +258,12 @@ function diagnosisByCode(errorCode?: string | null) {
   };
 }
 
+function WfsSyncStatus({ rows }: { rows?: SyncTaskLog["wfsReports"] }) {
+  if (!rows?.length) return <>—</>;
+  const progress = syncProgress(rows);
+  return <><Tag color={statusColors[progress]}>{progress}</Tag>{reportSummary(rows)}</>;
+}
+
 function buildDiagnosisText(
   task: SyncTaskRow | undefined,
   log: SyncTaskLog,
@@ -269,7 +279,13 @@ function buildDiagnosisText(
     `错误码：${log.errorSummary ?? "-"}`,
     `执行时间：${log.runAt}`,
     `耗时：${log.duration ?? "-"}`,
-    `执行批次：成功 ${log.success ?? 0}，失败 ${log.failed ?? 0}`,
+    ...(log.wfsReports?.length ? [
+      `同步状态 ${syncProgress(log.wfsBatchReports ?? log.wfsReports)}`,
+      `本次关联 ${reportSummary(log.wfsReports)}`,
+      ...(log.wfsBatchReports?.length ? [`同批进度 ${reportSummary(log.wfsBatchReports)}`] : []),
+      ...(log.wfsBatchReports ?? log.wfsReports).map(r =>
+        `${r.store_code} ${r.report_type} ${r.period_start} ～ ${r.period_end} ${reportSummary([r])} ${r.error_code ?? ""}`),
+    ] : [`执行批次：成功 ${log.success ?? 0}，失败 ${log.failed ?? 0}`]),
     `执行元信息：${rawRefs.length}`,
     `失败阶段：${failureStage(log.errorSummary)}`,
     `Work Item 错误：${
@@ -329,7 +345,7 @@ function SyncTaskLogDrawer({
     }),
     enabled: open,
     refetchInterval: (query) =>
-      query.state.data?.items.some((item) => item.status === "运行中" || item.wfsReports?.some((r) => ["queued", "submitted"].includes(r.status))) ? 5_000 : 60_000,
+      query.state.data?.items.some((item) => item.status === "运行中" || (item.wfsBatchReports ?? item.wfsReports)?.some((r) => ["queued", "submitted"].includes(r.status))) ? 5_000 : 60_000,
   });
 
   const latestSuccessQuery = useQuery({
@@ -447,7 +463,7 @@ function SyncTaskLogDrawer({
     },
     { title: "触发", dataIndex: "triggerType", key: "triggerType", width: 78 },
     {
-      title: "状态",
+      title: wfs ? "本次关联" : "状态",
       dataIndex: "status",
       key: "status",
       width: 88,
@@ -463,10 +479,12 @@ function SyncTaskLogDrawer({
       render: (value: string | null) => formatDurationToReadable(value),
     },
     {
-      title: ads ? "采集进度" : "失败阶段",
+      title: wfs ? "同步进度" : ads ? "采集进度" : "失败阶段",
       key: "stage",
-      width: ads ? 180 : 92,
-      render: (_, log) => ads ? log.adsExecution?.progress ?? "—" : log.status === "已调度" ? "-" : failureStage(log.errorSummary),
+      width: wfs ? 210 : ads ? 180 : 92,
+      render: (_, log) => wfs
+        ? <WfsSyncStatus rows={log.wfsBatchReports ?? log.wfsReports} />
+        : ads ? log.adsExecution?.progress ?? "—" : failureStage(log.errorSummary),
     },
     {
       title: "错误码",
@@ -618,7 +636,24 @@ function SyncTaskLogDrawer({
     },
   ];
 
-  const diagnosis = diagnosisByCode(detailLog?.errorSummary);
+  const linked = detailLog?.wfsReports ?? [];
+  const batch = detailLog?.wfsBatchReports ?? [];
+  const reports = batch.length ? batch : linked;
+  const currentStatus = detailLog?.status === "已调度" ? syncProgress(reports) : detailLog?.status;
+  const imported = reports.filter(r => r.status === "imported");
+  const importedRows = imported.length && imported.every(r => r.rows_new != null)
+    ? `${batch.length ? "同批" : "关联"} ${imported.reduce((n, r) => n + (r.rows_new ?? 0), 0)} 行` : "—";
+  const issues = reports.filter(r => r.error_code || ["failed", "pii_blocked"].includes(r.status));
+  const diagnosis = detailLog?.status === "已调度" && !detailLog.errorSummary ? {
+    title: issues.length ? "有报表需要关注" : "如何判断是否完成",
+    description: "",
+    suggestions: [
+      ...issues.map(r => `${r.store_code} · ${r.period_start} ～ ${r.period_end} · ${r.error_code ?? r.status}`),
+      "每轮调度只推进部分步骤。等待生成或待下载时，系统会继续处理，无需重复申请。",
+      "已入库表示文件已处理。滚动报表可能包含以前的数据，新增行数可以为零。",
+      "待核对时请先检查平台受理记录，避免重复提交。",
+    ],
+  } : diagnosisByCode(detailLog?.errorSummary);
 
   const timelineItems = detailLog
     ? [
@@ -728,7 +763,7 @@ function SyncTaskLogDrawer({
         className="sync-task__run-detail-modal"
         title={
           detailLog
-            ? `${detailLog.status} · ${task?.taskName ?? "执行详情"} · ${detailLog.errorSummary ?? "无错误码"}`
+            ? `${currentStatus} · ${task?.taskName ?? "执行详情"} · ${detailLog.errorSummary ?? "无错误码"}`
             : "执行详情"
         }
         open={Boolean(detailLog)}
@@ -770,9 +805,9 @@ function SyncTaskLogDrawer({
                     style={{ width: "100%" }}
                   >
                     {detailLog.status === "已调度" ? <Alert
-                      showIcon type="info" message="调度已完成，报表按当前进度显示"
+                      showIcon type={issues.length ? "warning" : "info"} message={batch.length ? `同批进度 · ${reportSummary(batch)}` : "本次调度已完成"}
                       description={detailLog.wfsReports?.length
-                        ? <WfsProgress reports={detailLog.wfsReports} />
+                        ? <><div>本次关联（显示最新状态）</div><WfsProgress reports={linked} /></>
                         : "本次没有可显示的关联报表，不能据此确认入库。"}
                     /> : <Alert
                       showIcon
@@ -812,11 +847,14 @@ function SyncTaskLogDrawer({
                         },
                         {
                           key: "status",
-                          label: "执行状态",
+                          label: wfs ? "同步状态" : "执行状态",
                           children: (
-                            <Tag color={statusColors[detailLog.status]}>
-                              {detailLog.status}
-                            </Tag>
+                            <>
+                              <Tag color={statusColors[currentStatus ?? detailLog.status]}>
+                                {currentStatus}
+                              </Tag>
+                              {currentStatus !== detailLog.status && `本轮${detailLog.status}`}
+                            </>
                           ),
                         },
                         {
@@ -833,13 +871,13 @@ function SyncTaskLogDrawer({
                         },
                         {
                           key: "items",
-                          label: wfs ? "调度批次" : "执行批次",
-                          children: `成功 ${detailLog.success ?? 0}，失败 ${detailLog.failed ?? 0}`,
+                          label: wfs ? "本次关联" : "执行批次",
+                          children: wfs ? `${linked.length} 份可见报表` : `成功 ${detailLog.success ?? 0}，失败 ${detailLog.failed ?? 0}`,
                         },
                         {
                           key: "raw",
-                          label: "执行元信息",
-                          children: rawRefs.length,
+                          label: wfs ? "已入库新增" : "执行元信息",
+                          children: wfs ? importedRows : rawRefs.length,
                         },
                         {
                           key: "records",
@@ -860,13 +898,14 @@ function SyncTaskLogDrawer({
               },
               {
                 key: "work-items",
-                label: wfs ? "调度批次" : "执行批次",
+                label: wfs ? (batch.length ? "同批店铺" : "关联报表") : "执行批次",
                 children: (
                   <Space
                     direction="vertical"
                     size={12}
                     style={{ width: "100%" }}
                   >
+                    {wfs && (reports.length ? <WfsBatch rows={reports} /> : <Empty description="本次没有可见的关联报表" />)}
                     {workItemError && (
                       <Alert
                         showIcon
@@ -893,7 +932,7 @@ function SyncTaskLogDrawer({
                         }
                       />
                     )}
-                    <Table<SyncTaskWorkItem>
+                    {(!wfs || workItems.length > 0) && <Table<SyncTaskWorkItem>
                       size="small"
                       rowKey="id"
                       loading={detailLoading}
@@ -905,19 +944,20 @@ function SyncTaskLogDrawer({
                         showTotal: (total) => `共 ${total} 条`,
                       }}
                       scroll={{ x: "max-content", y: 360 }}
-                    />
+                    />}
                   </Space>
                 ),
               },
               {
                 key: "raw",
-                label: "执行元信息",
+                label: wfs ? "本次执行" : "执行元信息",
                 children: (
                   <Space
                     direction="vertical"
                     size={12}
                     style={{ width: "100%" }}
                   >
+                    {wfs && linked.length > 0 && <WfsBatch rows={linked} />}
                     {rawRefError && (
                       <Alert
                         showIcon
@@ -926,7 +966,7 @@ function SyncTaskLogDrawer({
                         description={rawRefError}
                       />
                     )}
-                    {rawRefs.length === 0 ? (
+                    {wfs && rawRefs.length === 0 ? <span>本次调度没有独立的请求元信息，报表由后台分步处理。</span> : rawRefs.length === 0 ? (
                       <Empty
                         description={
                           <span>
@@ -958,6 +998,9 @@ function SyncTaskLogDrawer({
                 label: "事件时间线",
                 children: (
                   <div className="sync-task__timeline-list">
+                    {wfs && linked.length > 0 && <strong>关联报表时间线（可跨多次调度）</strong>}
+                    {reportEvents(linked).map(item => <div key={item.key}><strong>{item.label}</strong> · {item.children}</div>)}
+                    {wfs && <strong>本次调度</strong>}
                     {timelineItems.map((item) => (
                       <div className="sync-task__timeline-item" key={item.key}>
                         <div className="sync-task__timeline-dot" />
