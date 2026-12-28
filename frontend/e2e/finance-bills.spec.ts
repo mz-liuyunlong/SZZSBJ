@@ -16,7 +16,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
        path.endsWith("/settlement-bills")?{can_download:true,schedules:{
           environment:"staging",lingxing:paused?{state:"disabled"}:{state:"enabled",frequency:"每天 07:35",next_at:"2026-12-29T23:35:00Z"},
           walmart:{state:"overdue",frequency:"每周二 04:30",next_at:"2026-12-28T20:30:00Z"},
-        },items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17",official:"10.0000",difference:"-4.9400",complete:false},
+        },items:[item,{...item,key:"F",name:"边界店",store:"105",official_count:6,available:false},{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17",official:"10.0000",difference:"-4.9400",complete:false},
           {...item,key:"D",day:"2026-11-03",official:"12.0000",difference:"-2.9400",accounts:{Reserve:"-2.94"}},
           {...item,key:"E",day:"2026-11-02",official:"12.0000",difference:"-2.9400",accounts:{Reserve:"-2.9401"}}]}:[];
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"test"}});
@@ -32,6 +32,12 @@ test("账单筛选、差额与原件下载",async({page})=>{
   paused=true;
   await page.locator(".sb-page button").filter({hasText:/刷\s*新/}).first().click();
   await expect(schedule).toContainText("未启用");
+  await expect(page.getByText("领星明细可能不完整",{exact:true})).toBeVisible();
+  await expect(page.getByText("1 / 1",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:/待核对 2/}).click();
+  await page.getByRole("row").filter({hasText:"边界店"}).locator(".ant-table-row-expand-icon").click();
+  await expect(page.locator(".sb-detail")).toContainText("沃尔玛 6 条，领星 1 条");
+  await page.getByRole("button",{name:/全部账单 3/}).click();
   await expect(schedule).not.toContainText("07:35");
   await expect(page.getByRole("columnheader",{name:"差额（沃尔玛 − 领星）"})).toBeVisible();
   await expect(page.getByText("保证金释放 +16.81",{exact:true})).toBeVisible();

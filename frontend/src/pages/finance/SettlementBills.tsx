@@ -46,7 +46,16 @@ function money(value:string|null, sign=false){
   if(value===null) return "—";
   return (sign && Number(value)>0?"+":"")+format.format(Number(value));
 }
+function lineWarning(row:Bill){
+  if(row.duplicate || row.official===null) return null;
+  if(row.lingxing===null) return "领星明细未同步";
+  if(!row.complete || row.official_count==null) return null;
+  // 保证金可能只在官方账单出现。分类数并非逐行计数，笔数异常仅提示复核。
+  const reserves=["Reserve","Release Reserve"].filter(k=>Object.hasOwn(row.accounts,k) && !Object.hasOwn(row.fees,k));
+  return row.official_count>row.count+reserves.length ? "领星明细可能不完整" : null;
+}
 function status(row:Bill){
+  if(lineWarning(row)) return 3;
   return row.difference===null ? 3 : Number(row.difference)===0 ? 2 : 1;
 }
 function sum(rows:Bill[],field:"official"|"lingxing"|"difference"){
@@ -61,6 +70,7 @@ function sum(rows:Bill[],field:"official"|"lingxing"|"difference"){
 const names:Record<string,string>={"Release Reserve":"保证金释放","Reserve":"保证金扣留","Adjustment":"调整","Sale":"销售","Refund":"退款","Commission":"佣金","Service Fee":"服务费","Product Price":"商品金额"};
 function comparison(row:Bill){
   if(row.duplicate) return "日期重复";
+  if(lineWarning(row)) return "待核对";
   if(row.difference===null) return row.official===null?"缺沃尔玛金额":"缺领星金额";
   const delta=Number(row.difference);
   return delta===0?"金额一致":delta>0?"沃尔玛更高":"领星更高";
@@ -99,6 +109,10 @@ function Detail({item}:{item:Bill}){
             {" = "}<b className={status(item)===1?"sb-warn":""}>{money(item.difference,true)}</b>
           </div>}
     </Col>
+    {lineWarning(item)&&<Col span={24}>
+      <Alert type="warning" showIcon message={lineWarning(item)}
+        description={`沃尔玛 ${item.official_count??"未知"} 条，领星 ${item.count} 条。请核对交易日期是否覆盖整个账期。笔数可能受保证金或分类口径影响，本期不计入可比差额。`}/>
+    </Col>}
     {Number(item.official_net_gap??0)!==0&&<Col span={24}>
       <Alert type="warning" showIcon message={"沃尔玛应付 − 沃尔玛交易明细合计 = "+money(item.official_net_gap??null,true)+" "+item.currency+"，待核实。此项不属于领星对账差额。"}/>
     </Col>}
@@ -157,8 +171,9 @@ export default function SettlementBills({page}:{page:NavigationPage}){
     {title:"金额对比 / 差异原因",width:198,render:(_,r)=>{
       const reason=differenceReason(r);
       return <Flex vertical align="start" gap={3}>
-        <Tag color={["","orange","green","default"][status(r)]}>{comparison(r)}</Tag>
+        <Tag color={lineWarning(r)?"orange":["","orange","green","default"][status(r)]}>{comparison(r)}</Tag>
         {Number(r.official_net_gap??0)!==0&&<span className="sb-warn">官方明细待核实</span>}
+        {lineWarning(r)&&<span className="sb-warn">{lineWarning(r)}</span>}
         {reason&&<span className="sb-warn">{reason}</span>}
       </Flex>;
     }},
@@ -199,14 +214,14 @@ export default function SettlementBills({page}:{page:NavigationPage}){
         return <Card key={currency??"unknown"} size="small"><Row gutter={[16,12]}>
           {["沃尔玛结算单应付","领星有效明细合计","可比差额（沃尔玛 − 领星）","有差异 / 可比账单"].map((title,i)=>
             <Col xs={12} lg={6} key={title}><div className="sb-metric"><span>{title} {i<3?currency:""}</span>
-              <strong className={i===2?"sb-warn":""}>{i===3?group.filter(r=>status(r)===1).length+" / "+group.filter(r=>status(r)!==3).length:sum(group,(["official","lingxing","difference"] as const)[i])}</strong>
+              <strong className={i===2?"sb-warn":""}>{i===3?group.filter(r=>status(r)===1).length+" / "+group.filter(r=>status(r)!==3).length:sum(i===2?group.filter(r=>status(r)!==3):group,(["official","lingxing","difference"] as const)[i])}</strong>
             </div></Col>)}
         </Row></Card>;
       })}
       <Card size="small" className="sb-table">
         <Flex wrap gap={8} align="center" justify="space-between">
           <Space wrap size={2}>{filters.map((label,i)=><Button key={label} type={filter===i?"primary":"text"} size="small" onClick={()=>{setFilter(i);setKeys([]);}}>{label} {counts[i]}</Button>)}</Space>
-          <Typography.Text type="secondary">同店同账单日、同币种比较，展开可看计算过程。缺失或重复的账单不计入可比差额。</Typography.Text>
+          <Typography.Text type="secondary">同店同账单日、同币种比较，展开可看计算过程。待核对账单不计入可比差额。</Typography.Text>
         </Flex>
         <ProTable<Bill> rowKey="key" columns={columns} dataSource={visible} search={false} options={false} toolBarRender={false}
           loading={query.isPending} size="small" scroll={{x:1380}} cardBordered={false} cardProps={false}
