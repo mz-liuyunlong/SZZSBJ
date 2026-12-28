@@ -4,7 +4,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await page.addInitScript(()=>localStorage.setItem("szzsbj_auth_token","synthetic-test-token"));
   let paused=false;
   const item={store:"101",name:"测试店甲",day:"2026-12-15",currency:"USD",key:"A",count:1,
-    official:"31.7500",lingxing:"14.9400",difference:"16.8100",accounts:{"Release Reserve":"16.81"},
+    official_count:2,official_types:{Sale:"31.75"},official:"31.7500",lingxing:"14.9400",difference:"16.8100",accounts:{"Release Reserve":"16.81"},
     complete:true,available:true,fees:{Adjustment:"14.94"}};
   await page.route("**/api/**",async route=>{
     const path=new URL(route.request().url()).pathname;
@@ -43,6 +43,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await expect(page.getByRole("row").filter({hasText:"测试店乙"})).toHaveCount(0);
   await page.locator(".ant-table-row-expand-icon").first().click();
   await expect(page.locator(".sb-detail")).toContainText("沃尔玛结算单应付（Total Payable） 31.75 − 领星账单 1 条有效明细合计 14.94 = +16.81");
+  await expect(page.getByText("沃尔玛交易明细 · 2 条")).toBeVisible();
   await expect(page.getByText("保证金释放", {exact:true})).toBeVisible();
   await page.getByRole("button",{name:/有差异/}).click();
   await expect(page.getByRole("row").filter({hasText:"测试店乙"})).toHaveCount(0);
@@ -58,4 +59,32 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await expect(page.getByText("明细未齐，待核实",{exact:true})).toBeVisible();
   await page.locator(".ant-table-row-expand-icon").first().click();
   await expect(page.locator(".sb-detail")).toContainText("暂不能确认差异原因");
+});
+
+
+test("超过 100 期分包，缺原件不打包",async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem("szzsbj_auth_token","synthetic-test-token"));
+  const items=Array.from({length:102},(_,i)=>({store:String(1000+i),key:String(i),day:"2026-12-15",name:"模拟店"+i,currency:"USD",official:"9.83",lingxing:null,difference:null,count:0,accounts:{},fees:{},official_count:8,official_net_gap:"-10.73",available:i<101,complete:true}));
+  const sizes:number[]=[];
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/download")){
+      const posted=route.request().postDataJSON().items;
+      sizes.push(posted.length);
+      expect(posted.map((x:{store:string})=>x.store)).not.toContain("1101");
+      return route.fulfill({contentType:"application/octet-stream",body:"fixture"});
+    }
+    const data=path==="/api/auth/me"?{id:1,username:"synthetic",permissions:["*"],is_super_admin:true,role_names:[],role_keys:[]}:
+      path.endsWith("/settlement-bills")?{can_download:true,items}:[];
+    await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"test"}});
+  });
+  await page.goto("/#/finance/settlement-bills");
+  await expect(page.getByText("官方明细待核实").first()).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/批量下载原件/}).click();
+  for(const i of [1,2]){
+    const pending=page.waitForEvent("download");
+    await page.getByRole("dialog").getByRole("button",{name:new RegExp("第 "+i+" 批")}).click();
+    expect((await pending).suggestedFilename()).toBe("Walmart-Settlement-"+i+".zip");
+  }
+  expect(sizes).toEqual([100,1]);
 });

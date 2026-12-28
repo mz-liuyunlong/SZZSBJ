@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Card, Col, Empty, Flex, message, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Col, Empty, Flex, message, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { BackendRequestError, backendDownload, backendRequest } from "@/api/backendApi";
@@ -12,6 +12,7 @@ const base = "/api/finance/settlement-bills";
 type Bill = {
   key:string; store:string; name:string; currency:string|null; day:string; start:string|null; end:string|null;
   official:string|null; lingxing:string|null; difference:string|null; complete:boolean; duplicate:boolean;
+  official_count?:number|null; official_types?:Record<string,string>; official_net_gap?:string|null;
   count:number; fees:Record<string,string>; accounts:Record<string,string>; available:boolean;
 };
 const states={
@@ -68,6 +69,7 @@ function comparison(row:Bill){
 // 仅核对官方保证金类型。其他费用可能已计入领星，不能按金额巧合归因。
 function differenceReason(row:Bill){
   if(row.duplicate || row.difference===null || status(row)!==1) return null;
+  if(Number(row.official_net_gap??0)!==0) return "原因待核实";
   if(!row.complete) return "明细未齐，待核实";
   const units=(amount:string)=>{
     const [whole,fraction=""]=amount.split(".");
@@ -97,9 +99,15 @@ function Detail({item}:{item:Bill}){
             {" = "}<b className={status(item)===1?"sb-warn":""}>{money(item.difference,true)}</b>
           </div>}
     </Col>
-    <Col xs={24} md={12}><h4>领星有效明细 · 按费用类型汇总</h4>
+    {Number(item.official_net_gap??0)!==0&&<Col span={24}>
+      <Alert type="warning" showIcon message={"沃尔玛应付 − 沃尔玛交易明细合计 = "+money(item.official_net_gap??null,true)+" "+item.currency+"，待核实。此项不属于领星对账差额。"}/>
+    </Col>}
+    <Col xs={24} md={8}><h4>沃尔玛交易明细{item.official_count!=null?" · "+item.official_count.toLocaleString("zh-CN")+" 条":""}</h4>
+      {item.official_types&&Object.keys(item.official_types).length?fields(item.official_types):"暂无交易分类"}
+    </Col>
+    <Col xs={24} md={8}><h4>领星有效明细 · 按费用类型汇总</h4>
       {Object.keys(item.fees).length?fields(item.fees):"暂无费用分类"}</Col>
-    <Col xs={24} md={12}><h4>沃尔玛账户级交易</h4>
+    <Col xs={24} md={8}><h4>其中 · 沃尔玛账户级交易</h4>
       {!item.complete?"沃尔玛明细尚未齐全，暂不能确认差异原因。":Object.keys(item.accounts).length?fields(item.accounts):"本期没有账户级交易"}
       {item.complete && differenceReason(item) &&
         <Alert type="info" showIcon message={differenceReason(item)} />}
@@ -114,6 +122,7 @@ export default function SettlementBills({page}:{page:NavigationPage}){
   const [filter,setFilter]=useState(0);
   const [keys,setKeys]=useState<React.Key[]>([]);
   const [busy,setBusy]=useState(false);
+  const [parts,setParts]=useState<Bill[][]>([]);
   const query=useQuery({queryKey:["finance","settlement-bills"],queryFn:async()=> (await backendRequest<Board>(base)).data});
   const all=query.data?.items??[];
   const months=[...new Set(all.map(row=>row.day.slice(0,7)))].sort().reverse();
@@ -125,11 +134,14 @@ export default function SettlementBills({page}:{page:NavigationPage}){
   const ready=visible.filter(r=>r.available);
   const picked=ready.filter(r=>keys.includes(r.key));
   const can=query.data?.can_download;
-  const download=async (batch:Bill[])=>{
-    if(batch.length>100){void toast.warning("请分批下载，每批最多 100 期");return;}
+  const download=async (batch:Bill[],part?:number)=>{
+    if(batch.length>100){
+      setParts(Array.from({length:Math.ceil(batch.length/100)},(_,i)=>batch.slice(i*100,i*100+100)));
+      return;
+    }
     setBusy(true);
     try{
-      await backendDownload(base+"/download","Walmart-Settlement.zip",{method:"POST",body:JSON.stringify({items:batch.map(({store,day})=>({store,day}))})});
+      await backendDownload(base+"/download",part?"Walmart-Settlement-"+part+".zip":"Walmart-Settlement.zip",{method:"POST",body:JSON.stringify({items:batch.map(({store,day})=>({store,day}))})});
       void toast.success("已打包 "+batch.length+" 期官方原件");
     }catch{void toast.error("下载失败，请检查文件状态和权限。文件过大时请分批下载。");}
     finally{setBusy(false);}
@@ -146,14 +158,23 @@ export default function SettlementBills({page}:{page:NavigationPage}){
       const reason=differenceReason(r);
       return <Flex vertical align="start" gap={3}>
         <Tag color={["","orange","green","default"][status(r)]}>{comparison(r)}</Tag>
+        {Number(r.official_net_gap??0)!==0&&<span className="sb-warn">官方明细待核实</span>}
         {reason&&<span className="sb-warn">{reason}</span>}
       </Flex>;
     }},
-    {title:"官方原件",width:108,fixed:"right",render:(_,r)=>r.available?<Button type="link" size="small" disabled={!can||busy} onClick={()=>void download([r])}>下载</Button>:<Typography.Text type="secondary">未归档</Typography.Text>},
+    {title:"官方原件",width:108,fixed:"right",render:(_,r)=>r.available?<Button type="link" size="small" disabled={!can||busy} onClick={()=>void download([r])}>下载</Button>:<Typography.Text type="secondary">{r.official_count!=null?"仅有明细":"未归档"}</Typography.Text>},
   ];
 
   return <PageShell page={page} headerActions={<Button type="link" href="/help/settlement-bills.html" target="_blank" rel="noopener noreferrer">? 帮助</Button>}>
     {holder}
+    <Modal open={parts.length>0} title="分批下载官方原件" onCancel={()=>setParts([])} footer={null}>
+      <p>共 {parts.flat().length} 期。请分别下载各批，每个压缩包按店铺和账单日整理。</p>
+      <Flex vertical gap={8}>
+        {parts.map((part,i)=><Button key={i} disabled={busy||!can} icon={<DownloadOutlined/>} onClick={()=>void download(part,i+1)}>
+          第 {i+1} 批 · {part.length} 期（{part[0].day} 至 {part[part.length-1].day}）
+        </Button>)}
+      </Flex>
+    </Modal>
     <div className="sb-page">
       <Flex gap={12} wrap align="center" justify="space-between">
         <Space wrap>
@@ -193,7 +214,7 @@ export default function SettlementBills({page}:{page:NavigationPage}){
           expandable={{expandedRowRender:item=><Detail item={item}/>}}
           rowSelection={can?{selectedRowKeys:keys,onChange:setKeys,preserveSelectedRowKeys:true,getCheckboxProps:r=>({disabled:!r.available})}:false}
           tableAlertRender={false} pagination={{defaultPageSize:20,showSizeChanger:true,showTotal:n=>"共 "+n+" 期"}}/>
-        <Typography.Text type="secondary">当前 {visible.length} 期，可下载原件 {ready.length} 期。未归档的文件不会打包。展开行可查看费用分类。</Typography.Text>
+        <Typography.Text type="secondary">当前 {visible.length} 期，可下载原件 {ready.length} 期。缺少原件 {visible.length-ready.length} 期，不参与打包。展开可查看官方交易和领星费用分类。</Typography.Text>
       </Card></>}
     </div>
   </PageShell>;
