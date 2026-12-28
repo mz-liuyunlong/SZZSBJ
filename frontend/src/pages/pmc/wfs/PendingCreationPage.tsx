@@ -1,6 +1,6 @@
 /**
  * WFS · 待创建货件（Rocky 2026-12-08：第一期 = 国内仓 + 这一页）。
- * 国内仓打包完成的打包单在这里等着建 WFS 货件；一行 = 一个打包单 × 一个货件。
+ * 国内仓打包完成的打包单在这里等着建 WFS 货件；待创建按装箱行展示。
  * 右上角「WFS 店铺设置」跳到 PMC 设置页；打包完成满 3 天还有箱子没建货件的标红。
  * 建货件：勾选同一店铺的待创建行 → 「创建 WFS 货件」→ 弹窗里选箱数、分票 → 确认创建（C2b）。
  * WM-SSH-02：写入口只认 meta.capabilities（create/reconcile/labels）；旧开关字段仅兼容展示。
@@ -18,6 +18,7 @@ import ResetButton from "@/components/report-table/ResetButton";
 import PageShell from "@/components/page/PageShell";
 import RequestLoadingOverlay from "@/components/page/RequestLoadingOverlay";
 import type { NavigationPage } from "@/config/navigation";
+import { boxRows, pickedOrders } from "./pendingBoxRows";
 import BoxDialog from "./BoxDialog";
 import CreationDialog from "./CreationDialog";
 import CreationRecords from "./CreationRecords";
@@ -64,8 +65,10 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
   const counts = list.data?.data.counts;
   const commit = (next: BoardFilters) => { setBox(undefined); setSplits({}); setFilters(next); setPagination((p) => ({ ...p, page: 1 })); setSelected([]); };
   const refresh = () => { setSplits({}); setBox(undefined); setSelected([]); return client.invalidateQueries({ queryKey: base }); };
-  const picked = rows.filter((r) => r.pending && selected.includes(r.order_id));
-  const stale = picked.length !== selected.length || picked.some(r => {
+  const displayRows = rows.flatMap(boxRows);
+  const checked = displayRows.filter(r => r.pending && selected.includes(r.key));
+  const picked = pickedOrders(rows, checked);
+  const stale = checked.length !== selected.length || picked.some(r => {
     const split = splits[r.order_id];
     return split && Object.keys(split.byLine).length > 0 && split.key !== keyFor(r);
   });
@@ -133,7 +136,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
             <span className="wfs-create__toolbar-actions">
               {meta && mayPreview && <Space size={8}>
                 {stale && <Typography.Text type="danger">装箱数据或可用箱数已变化，请清空后重新选箱。</Typography.Text>}
-                {!stale && selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
+                {!stale && selected.length > 0 && <Typography.Text>已选 {picked.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
                 {selected.length > 0 && <Button type="link" size="small" onClick={() => { setDialog(false); setSelected([]); setSplits({}); }}>清空</Button>}
                 <Tooltip title={createHint}>
                   <span><Button type="primary" disabled={stale || !selected.length || list.isFetching} onClick={() => setDialog(true)}>创建 WFS 货件</Button></span>
@@ -151,7 +154,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
         {loadError && <Alert className="wfs-create__error" type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void refresh()}>重试</Button>} />}
         <div className="wfs-create__table-wrap">
           <PendingCreationTable canEdit={hasPermission("action:pmc:domestic-warehouse-board:packing-rebox")}
-            onBox={(row, action) => setBox({ key: keyFor(row), action })} rows={rows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
+            onBox={(row, action) => setBox({ key: keyFor(row), action })} rows={displayRows} total={list.data?.data.total ?? 0} loading={list.isFetching && !!list.data}
             page={pagination.page} size={pagination.size} error={loadError}
             canDownload={may("download")} canPrint={may("print")} canSelect={mayPreview} selected={selected} onSelect={setSelected}
             onPageChange={(next, size) => { setPagination({ page: next, size }); setSelected([]); }}
@@ -161,7 +164,15 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
       </Card>
     </div>
     {box && current && <BoxDialog key={box.key} row={current} action={box.action} close={() => setBox(undefined)}
-      save={(byLine) => { setSplits({ ...splits, [current.order.id]: { key: box.key, byLine } }); setBox(undefined); }}
+      save={(byLine) => {
+        const id = current.order.id;
+        setSplits({ ...splits, [id]: { key: box.key, byLine } });
+        if (Object.keys(byLine).length && checked.some(r => r.order_id === id && r.portion)) {
+          setSelected(displayRows.filter(r => r.order_id === id
+            ? r.portion && byLine[r.portion.lineId] : selected.includes(r.key)).map(r => r.key));
+        }
+        setBox(undefined);
+      }}
       updated={() => { void messages.success("已同步修正仓库打包单"); void refresh(); }} />}
     {dialog && !stale && pickedRows.length > 0 && <CreationDialog key={dialogKey} canSubmit={may("create")} canBatch={may("batch")} rows={pickedRows} scope={scope}
       onCancel={() => setDialog(false)}

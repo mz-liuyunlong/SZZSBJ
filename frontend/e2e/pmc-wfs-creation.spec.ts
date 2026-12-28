@@ -2919,7 +2919,17 @@ test("按箱规拆箱可单选第二行或多选，预览只传所选箱规", as
   const { requests } = await installApi(page, { rows: [row], permissions: [VIEW, ACT("create"), ACT("preview")] });
   await page.goto("/#/pmc/wfs/pending-packing");
   await expect(page.getByText("3 箱", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /拆\s*箱/ }).click();
+  const firstRow = page.getByRole("row").filter({ hasText: "20.00 × 30.00 × 50.00" });
+  const secondRow = page.getByRole("row").filter({ hasText: "40.00 × 30.00 × 50.00" });
+  await expect(firstRow.getByText("2 / 10", { exact: true })).toBeVisible();
+  await expect(secondRow.getByText("3 / 36", { exact: true })).toBeVisible();
+  await secondRow.getByRole("checkbox").check();
+  await expect(firstRow.getByRole("checkbox")).not.toBeChecked();
+  await expect(page.getByText(/已选 1 单.*可建 3 箱/)).toBeVisible();
+  await firstRow.getByRole("checkbox").check();
+  await expect(page.getByText(/已选 1 单.*可建 5 箱/)).toBeVisible();
+  await firstRow.getByRole("checkbox").uncheck();
+  await secondRow.getByRole("button", { name: /拆\s*箱/ }).click();
   const first = page.getByLabel("第1行本次发货箱数");
   const second = page.getByLabel("第2行本次发货箱数");
   const confirm = page.getByRole("button", { name: "确认拆箱" });
@@ -2933,7 +2943,7 @@ test("按箱规拆箱可单选第二行或多选，预览只传所选箱规", as
   await first.clear();
   await expect(page.getByText("本次 2 箱 / 24 件 · 剩余 3 箱 / 22 件")).toBeVisible();
   await confirm.click();
-  await openCreateDialog(page);
+  await page.getByRole("button", { name: "创建 WFS 货件" }).click();
   await expect(page.getByText("毛重 7.00 kg", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "核对分箱" }).click();
   await expect.poll(() => requests.find(r => r.path.endsWith("/allocation-preview"))?.body)

@@ -1,12 +1,13 @@
 /**
- * 待创建货件单列表：一行 = 一个打包单 × 一个货件（Rocky 2026-11-04 第 12–16 条）。
- * 还有箱子没建的打包单每单一行（待创建）；已确认创建的每票一行，建成后每个货件一行。
+ * 待创建货件单列表：待创建按装箱行展示（Rocky 2026-11-04 第 12–16 条）。
+ * 同一打包单的各箱规可独立勾选；已确认创建的每票一行，建成后每个货件一行。
  * 勾选：有「创建 WFS 货件」权限、还有可建箱子的待创建行才能勾；同一次只能勾同一家店铺（Rocky 11-04）。
  * C2b / WM-SSH-02：已创建的行按 download / print 权限下载或打印已就绪箱唛（打印记次数）；
  * 重试不在主表提供（操作级入口在创建记录里）；投递状态与引导只按后端权威字段展示。
  */
+import type { BoxRow } from "./pendingBoxRows";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Button, Checkbox, Space, Tag, Tooltip, Typography } from "antd";
+import { Button, Checkbox, Pagination, Space, Tag, Tooltip, Typography } from "antd";
 import { useState } from "react";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
@@ -55,7 +56,7 @@ const deliveryGuidance = (r: BoardRow): string | undefined => {
 };
 
 export default function PendingCreationTable({ onBox, canEdit, rows, total, loading, page, size, error, canSelect, canDownload, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
-  rows: BoardRow[]; total: number; loading: boolean; page: number; size: number; error?: string;
+  rows: BoxRow[]; total: number; loading: boolean; page: number; size: number; error?: string;
   onBox: (row: BoardRow, action: "edit" | "split") => void;
   canEdit: boolean;
   canSelect: boolean; canDownload?: boolean; canPrint?: boolean; selected: string[]; onSelect: (ids: string[]) => void;
@@ -71,23 +72,24 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
     catch (e) { onMessage("error", creationError(e, kind)); }
     finally { setBusy(undefined); }
   };
-  const first = rows.find((r) => r.pending && selected.includes(r.order_id));
+  const first = rows.find((r) => r.pending && selected.includes(r.key));
   const chosenStore = first?.store_id;
-  const blockedReason = (r: BoardRow) => {
+  const blockedReason = (r: BoxRow) => {
+    if (r.portion && !r.portion.boxes) return "该箱规没有可建箱数";
     if (!r.pending?.available_boxes) return r.pending?.blocked_reasons.length ? "这单被挡住了，原因见状态列" : "没有可建的箱子";
-    if (chosenStore !== undefined && r.store_id !== chosenStore && !selected.includes(r.order_id)) return "一次只能选同一家店铺的打包单";
-    if (first && !selected.includes(r.order_id)) {
+    if (chosenStore !== undefined && r.store_id !== chosenStore && !selected.includes(r.key)) return "一次只能选同一家店铺的打包单";
+    if (first && !selected.includes(r.key)) {
       if (first.pending?.order.source_account_ref !== r.pending.order.source_account_ref) return "一次只能选同一来源账号";
       if (first.pending?.business_test !== r.pending.business_test) return "测试单和正式单不能混选";
     }
     return undefined;
   };
   const toggle = (id: string, on: boolean) => onSelect(on ? [...selected, id] : selected.filter((x) => x !== id));
-  const columns: ProColumns<BoardRow>[] = [
-    ...(canSelect ? [{ title: "选择", width: 64, align: "center" as const, render: (_: unknown, r: BoardRow) => {
+  const columns: ProColumns<BoxRow>[] = [
+    ...(canSelect ? [{ title: "选择", width: 64, align: "center" as const, render: (_: unknown, r: BoxRow) => {
       if (!r.pending) return null;
       const reason = blockedReason(r);
-      return <Tooltip title={reason}><Checkbox aria-label={`选择${r.pk}`} disabled={!!reason} checked={selected.includes(r.order_id)} onChange={(e) => toggle(r.order_id, e.target.checked)} /></Tooltip>;
+      return <Tooltip title={reason}><Checkbox aria-label={`选择${r.pk}${r.portion?.label ?? ""}`} disabled={!!reason} checked={selected.includes(r.key)} onChange={(e) => toggle(r.key, e.target.checked)} /></Tooltip>;
     } }] : []),
     { title: "领星发货", width: 240, render: (_, r) => r.shipping ? <div>
       {r.shipping.message}
@@ -122,21 +124,21 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
     { title: "店铺", width: 150, render: (_, r) => r.store_name ?? r.store_id ?? "—" },
     { title: "SKU · 品名", width: 190, render: (_, r) => <span>{r.sku ?? "—"}<span className="wfs-create__sub">{r.product_name ?? "—"}</span></span> },
     { title: "Item ID / GTIN", width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
-    { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
+    { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.portion ? `${r.portion.boxes} / ${r.portion.units}` : r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
     { title: "装箱数据", width: 285, render: (_, r) => {
       const pending = r.pending;
-      const lines = pending?.order.box_set?.lines;
+      const lines = pending?.order.box_set?.lines?.filter(line => !r.portion || line.id === r.portion.lineId);
       if (!pending || !lines?.length) return "—";
       const fmt = (n?: string | number | null) => n != null && Number(n) > 0 ? Number(n).toFixed(2) : "—";
       return <div>{lines.map(l => <div key={l.id}>
         <strong>{l.boxes} 箱</strong> · {[l.length_cm, l.width_cm, l.height_cm].map(fmt).join(" × ")} cm
-        {pending.selected_by_line && <Tag color="blue">本次 {pending.selected_by_line[l.id] ?? 0} 箱</Tag>}
+        {pending.selected_by_line?.[l.id] != null && <Tag color="blue">本次 {pending.selected_by_line[l.id] ?? 0} 箱</Tag>}
         {pending.available_by_line?.[l.id] != null && pending.available_by_line[l.id] < l.boxes &&
           <span className="wfs-create__sub">可用 {pending.available_by_line[l.id]} 箱</span>}
         <div className="wfs-create__sub">{l.units_per_box} 件/箱 · {fmt(l.gross_weight_kg)} kg/箱</div>
       </div>)}
       {canEdit && !pending.occupied_boxes && <Button size="small" type="link" onClick={() => onBox(r, "edit")}>修改</Button>}
-      {pending.selected_boxes != null && <Tag color="blue">本次 {pending.selected_boxes} 箱 · 余 {pending.available_boxes - pending.selected_boxes} 箱</Tag>}
+      {!r.portion && pending.selected_boxes != null && <Tag color="blue">本次 {pending.selected_boxes} 箱 · 余 {pending.available_boxes - pending.selected_boxes} 箱</Tag>}
       </div>;
     } },
     { title: "打包完成 / 确认创建", width: 200, render: (_, r) => {
@@ -160,16 +162,16 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
     } },
   ];
   return <ReportTableShell label="待创建货件表格" className="wfs-create__table-shell">
-    <ProTable<BoardRow>
+    <ProTable<BoxRow>
       rowKey="key" search={false} options={false} toolBarRender={false} tableAlertRender={false}
       size="small" bordered columns={columns} dataSource={rows} loading={loading}
       scroll={{ x: "max-content", y: "100%" }}
       locale={{ emptyText: <EmptyState title={error ? "数据未加载" : "暂无数据"} description={error ?? "当前条件下没有待创建的打包单或货件"} compact /> }}
-      pagination={{
-        current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: REPORT_TABLE_PAGE_SIZE_OPTIONS,
-        showTotal: (n) => `共 ${n} 行`,
-        onChange: (next, nextSize) => onPageChange(nextSize !== size ? 1 : next, nextSize),
-      }}
+      pagination={false}
     />
+    <Pagination size="small" align="end" current={page} pageSize={size} total={total}
+      showSizeChanger pageSizeOptions={REPORT_TABLE_PAGE_SIZE_OPTIONS}
+      showTotal={(n) => `共 ${n} 条记录`}
+      onChange={(next, nextSize) => onPageChange(nextSize !== size ? 1 : next, nextSize)} />
   </ReportTableShell>;
 }
