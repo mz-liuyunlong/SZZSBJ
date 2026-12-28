@@ -24,6 +24,7 @@ AI_QUEUE = "ai-keyword"
 TASK_IMPORTS = (
     "app.modules.media_assets.tasks",
     "app.modules.integration_sync.tasks",
+    "app.modules.ads_billing.daily",
     "app.modules.walmart_scf.tasks",
     "app.modules.walmart_remote.tasks",
     "app.modules.walmart_bills.tasks",
@@ -230,6 +231,12 @@ def create_celery_app(
                     "expires": 60,
                 },
             },
+        }
+    if os.getenv("ADS_QUEUE_ENABLED") == "1":
+        celery.conf.beat_schedule["ads-device-transfer"] = {
+            "task": "ads_billing.transfer",
+            "schedule": 5.0,
+            "options": {"expires": 10, "queue": INTEGRATION_QUEUE},
         }
     if integration_sync_execution_queue_enabled():
         celery.conf.task_queues = (

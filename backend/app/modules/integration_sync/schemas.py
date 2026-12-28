@@ -145,7 +145,28 @@ class WfsReportProgress(StrictSchema):
     next_action_at: datetime | None
 
 
+class AdsStep(StrictSchema):
+    at: datetime
+    action: str
+    elapsed_ms: int
+    count: int
+    http: int
+
+
+class AdsExecution(StrictSchema):
+    captured_at: datetime | None = None
+    store: str
+    progress: str
+    received_at: datetime
+    inserted: int | None = None
+    updated: int | None = None
+    unchanged: int | None = None
+    lines: int | None = None
+    steps: list[AdsStep] | None = None
+
+
 class SyncRunRead(StrictSchema):
+    ads_execution: AdsExecution | None = None
     ads_billing_progress: str | None = None
     wfs_reports: list[WfsReportProgress] | None = None
     id: UUID
